@@ -1,0 +1,8 @@
+(Component name => "converger" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/ccl/src" "userspace/lib/disk-install"
+                "userspace/lib/provisioning" "userspace/lib/storehouse"]
+    language => Ada_Language.Ada_2022
+    libraries => ["sparknacl" "sparktlscrypto"]
+    units => [(Unit_Code ["ccl-scanner.adb" "disk_policy.adb"
+                          "node_enrollment.adb" "provisioning_codec.adb"] "proved")])))

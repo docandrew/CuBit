@@ -1,0 +1,392 @@
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--
+--  Hosted unit tests for Boot_Config, Boot_SHA256 (NIST FIPS 180-4 vectors),
+--  Boot_State (atomic rollback state machine), ELF2PE.Converter, ELF_Loader,
+--  and Multiboot2_Builder.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Ada.Command_Line;
+with Ada.Streams.Stream_IO;
+with Ada.Text_IO;
+with Interfaces; use Interfaces;
+with Boot_Config;
+with Boot_Decompress;
+with Boot_Picker_Logic;
+with Boot_Signature;
+with Boot_State;
+with ELF2PE;
+with ELF2PE.Converter;
+with ELF_Loader;
+with Inflate_Streams;
+with Multiboot2_Builder;
+with SPARKNaCl;
+with SPARKTLSCrypto.Ed25519;
+with Storehouse;
+with Storehouse.Hashing;
+with Storehouse.Hex;
+
+procedure Test_Core is
+   use type Boot_Config.Parse_Status;
+   use type Boot_Config.Boot_Mode;
+   use type Boot_Decompress.Decompress_Status;
+   use type Boot_State.Boot_Decision;
+   use type Boot_State.State_Record;
+   use type ELF2PE.Converter.Status;
+   use type ELF_Loader.Status;
+
+   procedure Test_SHA256_NIST_Vectors is
+      procedure Check_Vector (Input : String; Expected : Storehouse.Hex.Text) is
+         Hash : Storehouse.Hashing.Context;
+         Buf  : Storehouse.Byte_Array (1 .. (if Input'Length = 0 then 1 else Input'Length)) := [others => 0];
+         Dig  : Storehouse.Digest;
+      begin
+         Storehouse.Hashing.Start (Hash);
+         if Input'Length > 0 then
+            for I in 1 .. Input'Length loop
+               Buf (I) := Unsigned_8 (Character'Pos (Input (Input'First + I - 1)));
+            end loop;
+            Storehouse.Hashing.Add (Hash, Buf);
+         end if;
+         Storehouse.Hashing.Finish (Hash, Dig);
+         pragma Assert (Storehouse.Hex.Image (Dig) = Expected);
+         pragma Assert (Boot_Signature.Matches_Digest_Hex (Dig, Expected));
+      end Check_Vector;
+   begin
+      --  Official NIST FIPS 180-4 SHA-256 test vectors
+      Check_Vector ("",
+                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+      Check_Vector ("abc",
+                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+      Check_Vector ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+   end Test_SHA256_NIST_Vectors;
+
+   procedure Test_Boot_State is
+      S0 : constant Boot_State.State_Record := (Current => 1, Pending => 2, Tries => 2, Rolled_Back_From => 0);
+      S1, S2, S3, Parsed : Boot_State.State_Record;
+      Sel : Unsigned_32;
+      Dec : Boot_State.Boot_Decision;
+      Wrt : Boolean;
+      Buf : String (1 .. 512);
+      Len : Natural;
+      OK  : Boolean;
+   begin
+      --  Boot 1: tries pending gen 2, decrements tries 2 -> 1
+      Boot_State.Advance_On_Boot (S0, S1, Sel, Dec, Wrt);
+      pragma Assert (Dec = Boot_State.Trying_Pending and then Sel = 2 and then Wrt and then S1.Tries = 1);
+
+      --  Boot 2: tries pending gen 2 again, decrements tries 1 -> 0
+      Boot_State.Advance_On_Boot (S1, S2, Sel, Dec, Wrt);
+      pragma Assert (Dec = Boot_State.Trying_Pending and then Sel = 2 and then Wrt and then S2.Tries = 0);
+
+      --  Boot 3: tries exhausted -> automatic rollback to gen 1
+      Boot_State.Advance_On_Boot (S2, S3, Sel, Dec, Wrt);
+      pragma Assert (Dec = Boot_State.Rolled_Back and then Sel = 1 and then Wrt
+                     and then S3.Pending = 0 and then S3.Rolled_Back_From = 2);
+
+      --  Format -> Parse round-trip
+      Boot_State.Format (S3, Buf, Len);
+      Boot_State.Parse (Buf (1 .. Len), Parsed, OK);
+      pragma Assert (OK and then Parsed = S3);
+
+      --  Healthy confirmation promotes Pending -> Current
+      declare
+         Confirmed : constant Boot_State.State_Record := Boot_State.Confirm_Healthy (S1);
+      begin
+         pragma Assert (Confirmed.Current = 2 and then Confirmed.Pending = 0 and then Confirmed.Tries = 0);
+      end;
+   end Test_Boot_State;
+
+   procedure Test_Boot_Config is
+      Good_Src : constant String :=
+        "# Comment line" & ASCII.LF &
+        "(cubit-boot v1" & ASCII.LF &
+        "  (default 2)" & ASCII.LF &
+        "  (timeout 5)" & ASCII.LF &
+        "  (mode converge)" & ASCII.LF &
+        "  (require-digests true)" & ASCII.LF &
+        "  (generation 1" & ASCII.LF &
+        "    (kernel ""\\BOOT\\GEN1\\KERNEL"")" & ASCII.LF &
+        "    (initrd ""\\BOOT\\GEN1\\INITRD.IMG"")" & ASCII.LF &
+        "    (kernel-sha256 ""e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"")" & ASCII.LF &
+        "    (label ""Previous""))" & ASCII.LF &
+        "  (generation 2" & ASCII.LF &
+        "    (kernel ""\\BOOT\\GEN2\\KERNEL"")" & ASCII.LF &
+        "    (initrd ""\\BOOT\\GEN2\\INITRD.IMG"")" & ASCII.LF &
+        "    (label ""Current"")))" & ASCII.LF;
+      Cfg : Boot_Config.Manifest;
+      St  : Boot_Config.Parse_Status;
+      Idx : Natural;
+   begin
+      Boot_Config.Parse (Good_Src, Cfg, St);
+      pragma Assert (St = Boot_Config.Valid);
+      pragma Assert (Cfg.Default_Generation = 2);
+      pragma Assert (Cfg.Timeout_Seconds = 5);
+      pragma Assert (Cfg.Mode = Boot_Config.Converge);
+      pragma Assert (Cfg.Require_Digests);
+      pragma Assert (Cfg.Count = 2);
+      pragma Assert (Cfg.Generations (1).Has_Kernel_SHA256);
+      Idx := Boot_Config.Find_Generation (Cfg, 2);
+      pragma Assert (Idx = 2);
+      pragma Assert (Cfg.Generations (2).Kernel.Data (1 .. Cfg.Generations (2).Kernel.Length) = "\BOOT\GEN2\KERNEL");
+      pragma Assert (Cfg.Generations (2).Label.Data (1 .. Cfg.Generations (2).Label.Length) = "Current");
+
+      --  Bad hex length rejected
+      Boot_Config.Parse
+        ("(cubit-boot v1 (generation 1 (kernel ""\\K"") (initrd ""\\I"") (kernel-sha256 ""deadbeef"")))", Cfg, St);
+      pragma Assert (St = Boot_Config.Bad_Value and then Cfg.Count = 0);
+
+      Boot_Config.Parse
+        ("(cubit-boot v1 (default 9) (generation 1 (kernel ""\\K"") (initrd ""\\I"")))", Cfg, St);
+      pragma Assert (St = Boot_Config.Default_Not_Found and then Cfg.Count = 0);
+
+      Boot_Config.Parse ("(cubit-boot v2 (generation 1 (kernel ""\\K"") (initrd ""\\I"")))", Cfg, St);
+      pragma Assert (St = Boot_Config.Bad_Header and then Cfg.Count = 0);
+   end Test_Boot_Config;
+
+   procedure Test_ELF2PE_Rejections is
+      Tiny : constant ELF2PE.Byte_Array (0 .. 15) := [others => 0];
+      OutB : ELF2PE.Byte_Array (0 .. 8191);
+      Len  : Natural;
+      St   : ELF2PE.Converter.Status;
+   begin
+      ELF2PE.Converter.Convert (Tiny, OutB, Len, St);
+      pragma Assert (St = ELF2PE.Converter.Too_Small and then Len = 0);
+
+      declare
+         Bad_Magic : constant ELF2PE.Byte_Array (0 .. 127) := [others => 0];
+      begin
+         ELF2PE.Converter.Convert (Bad_Magic, OutB, Len, St);
+         pragma Assert (St = ELF2PE.Converter.Bad_ELF_Header and then Len = 0);
+      end;
+   end Test_ELF2PE_Rejections;
+
+   procedure Test_ELF_Loader is
+      Tiny : constant ELF_Loader.Byte_Array (0 .. 31) := [others => 0];
+      Plan : ELF_Loader.Load_Plan;
+      St   : ELF_Loader.Status;
+   begin
+      ELF_Loader.Parse_Plan (Tiny, 32, Plan, St);
+      pragma Assert (St = ELF_Loader.Too_Small and then Plan.Count = 0);
+   end Test_ELF_Loader;
+
+   procedure Test_Multiboot2_Builder is
+      Regs : Multiboot2_Builder.Region_Array := [others => <>];
+      Cnt  : Multiboot2_Builder.Region_Count := 0;
+      OK   : Boolean;
+      FB   : constant Multiboot2_Builder.Framebuffer_Info :=
+        (Base => 16#8000_0000#, Pitch => 5120, Width => 1280, Height => 800, others => <>);
+      RSDP : constant Multiboot2_Builder.RSDP_Info := (others => <>);
+      ModI : Multiboot2_Builder.Module_Info := (others => <>);
+      OutB : Multiboot2_Builder.Byte_Array (0 .. 4095);
+      Len  : Natural;
+   begin
+      Multiboot2_Builder.Add_Region (Regs, Cnt, 16#0010_0000#, 16#0010_0000#, Multiboot2_Builder.Kind_Usable, OK);
+      pragma Assert (OK and then Cnt = 1);
+      Multiboot2_Builder.Add_Region (Regs, Cnt, 16#0020_0000#, 16#0020_0000#, Multiboot2_Builder.Kind_Usable, OK);
+      pragma Assert (OK and then Cnt = 1 and then Regs (1).Length = 16#0030_0000#);
+
+      ModI.Present := True;
+      ModI.First := 16#0200_0000#;
+      ModI.Limit := 16#0210_0000#;
+      ModI.Name_Len := 8;
+      ModI.Name (1 .. 8) := "init.img";
+
+      Multiboot2_Builder.Build (Regs, Cnt, FB, RSDP, ModI, OutB, Len, OK);
+      pragma Assert (OK and then Len >= 16 and then Len mod 8 = 0);
+      pragma Assert (Unsigned_32 (OutB (0)) + Shift_Left (Unsigned_32 (OutB (1)), 8) = Unsigned_32 (Len));
+      pragma Assert (OutB (4) = 0 and then OutB (5) = 0 and then OutB (6) = 0 and then OutB (7) = 0);
+
+      --  Headless (no GOP) emits Multiboot2 Tag 8 with EGA Text_Mode (Kind=2)
+      declare
+         Headless_FB : constant Multiboot2_Builder.Framebuffer_Info := (Kind => 2, others => <>);
+         Len_Headless : Natural;
+      begin
+         Multiboot2_Builder.Build (Regs, Cnt, Headless_FB, RSDP, ModI, OutB, Len_Headless, OK);
+         pragma Assert (OK and then Len_Headless >= 16 and then Len_Headless mod 8 = 0);
+         pragma Assert (Len_Headless = Len - 8);
+      end;
+   end Test_Multiboot2_Builder;
+
+   procedure Test_Boot_Picker_Logic is
+      S : Boot_Picker_Logic.Picker_State :=
+        Boot_Picker_Logic.Initial (Count => 3, Default_Index => 2, Timeout_Seconds => 1, Initial_Mode => Boot_Config.Normal);
+   begin
+      pragma Assert (S.Selected = 2 and then S.Countdown_Active and then not S.Done);
+      --  Countdown expiry selects default when untouched
+      for I in 1 .. Boot_Picker_Logic.Ticks_Per_Second loop
+         Boot_Picker_Logic.Tick (S);
+      end loop;
+      pragma Assert (S.Done and then S.Selected = 2 and then S.Chosen_Mode = Boot_Config.Normal);
+
+      --  Navigation cancels countdown and wraps around
+      S := Boot_Picker_Logic.Initial (Count => 3, Default_Index => 1, Timeout_Seconds => 5, Initial_Mode => Boot_Config.Normal);
+      Boot_Picker_Logic.Handle_Key (S, Boot_Picker_Logic.Key_Up);
+      pragma Assert (S.Selected = 3 and then not S.Countdown_Active and then not S.Done);
+      Boot_Picker_Logic.Handle_Key (S, Boot_Picker_Logic.Key_Down);
+      pragma Assert (S.Selected = 1);
+      Boot_Picker_Logic.Handle_Key (S, Boot_Picker_Logic.Key_Converge);
+      pragma Assert (S.Done and then S.Chosen_Mode = Boot_Config.Converge);
+
+      --  Recovery key commits recovery mode
+      S := Boot_Picker_Logic.Initial (Count => 2, Default_Index => 2, Timeout_Seconds => 3, Initial_Mode => Boot_Config.Normal);
+      Boot_Picker_Logic.Handle_Key (S, Boot_Picker_Logic.Key_Recovery);
+      pragma Assert (S.Done and then S.Chosen_Mode = Boot_Config.Recovery and then S.Selected = 2);
+
+      --  Help modal opens, pauses countdown, ignores Tick, and closes cleanly on Esc
+      S := Boot_Picker_Logic.Initial (Count => 2, Default_Index => 1, Timeout_Seconds => 3, Initial_Mode => Boot_Config.Normal);
+      Boot_Picker_Logic.Handle_Key (S, Boot_Picker_Logic.Key_Help);
+      pragma Assert (S.Help_Open and then not S.Countdown_Active and then not S.Done);
+      Boot_Picker_Logic.Tick (S);
+      pragma Assert (S.Help_Open and then not S.Done);
+      Boot_Picker_Logic.Handle_Key (S, Boot_Picker_Logic.Key_Escape);
+      pragma Assert (not S.Help_Open and then not S.Done and then S.Selected = 1);
+   end Test_Boot_Picker_Logic;
+
+   function Bytes_To_Hex (B : SPARKNaCl.Byte_Seq) return String is
+      Hex : constant String := "0123456789abcdef";
+      Out_S : String (1 .. B'Length * 2);
+      Pos : Positive := 1;
+   begin
+      for I in B'Range loop
+         Out_S (Pos)     := Hex (Natural (Shift_Right (B (I), 4)) + 1);
+         Out_S (Pos + 1) := Hex (Natural (B (I) and 16#0F#) + 1);
+         Pos := Pos + 2;
+      end loop;
+      return Out_S;
+   end Bytes_To_Hex;
+
+   procedure Test_Ed25519_Manifest_Signature is
+      Seed : constant SPARKNaCl.Bytes_32 := [for I in SPARKNaCl.Index_32 => Unsigned_8 (I + 1)];
+      PK   : SPARKNaCl.Bytes_32;
+      SK   : SPARKNaCl.Bytes_64;
+      Msg  : constant String := "(cubit-boot v1 (generation 1 (kernel ""\\K"") (initrd ""\\I"")))";
+      M_B  : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Msg'Length - 1));
+      SM   : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Msg'Length + 63));
+      Sig  : Boot_Signature.Signature;
+      Dec_PK : Boot_Signature.Public_Key;
+      Dec_Sig : Boot_Signature.Signature;
+      OK : Boolean;
+      Tampered : String := Msg;
+   begin
+      SPARKTLSCrypto.Ed25519.Keypair (Seed, PK, SK);
+      for I in 0 .. Msg'Length - 1 loop
+         M_B (SPARKNaCl.N32 (I)) := Unsigned_8 (Character'Pos (Msg (1 + I)));
+      end loop;
+      SPARKTLSCrypto.Ed25519.Sign (SM, M_B, SK);
+      for I in SPARKNaCl.Index_64 loop
+         Sig (I) := SM (I);
+      end loop;
+
+      Boot_Signature.Decode_Hex_Key (Bytes_To_Hex (PK), Dec_PK, OK);
+      pragma Assert (OK);
+      Boot_Signature.Decode_Hex_Signature (Bytes_To_Hex (Sig), Dec_Sig, OK);
+      pragma Assert (OK);
+
+      --  Authentic manifest verifies OK
+      pragma Assert (Boot_Signature.Verify_Manifest (Msg, Dec_Sig, Dec_PK));
+      --  1-byte tampered manifest MUST fail
+      Tampered (Tampered'Last - 2) := 'X';
+      pragma Assert (not Boot_Signature.Verify_Manifest (Tampered, Dec_Sig, Dec_PK));
+   end Test_Ed25519_Manifest_Signature;
+
+   procedure Test_Zlib_Decompress is
+      use type Inflate_Streams.Byte_Array;
+      --  zlib.compress(b"CuBitOS compressed boot payload!") -> exact RFC 1950 bytes
+      Zlib_Hello : constant Inflate_Streams.Byte_Array :=
+        [16#78#, 16#9C#, 16#73#, 16#2E#, 16#75#, 16#CA#, 16#2C#, 16#F1#,
+         16#0F#, 16#56#, 16#48#, 16#CE#, 16#CF#, 16#2D#, 16#28#, 16#4A#,
+         16#2D#, 16#2E#, 16#4E#, 16#4D#, 16#51#, 16#48#, 16#CA#, 16#CF#,
+         16#2F#, 16#51#, 16#28#, 16#48#, 16#AC#, 16#CC#, 16#C9#, 16#4F#,
+         16#4C#, 16#51#, 16#04#, 16#00#, 16#C2#, 16#36#, 16#0B#, 16#CE#];
+      Zlib_Trailing : constant Inflate_Streams.Byte_Array := Zlib_Hello & [16#00#];
+      Dec : Inflate_Streams.Inflater;
+      OutB : Inflate_Streams.Byte_Array (1 .. 128) := [others => 0];
+      Len  : Natural;
+      St   : Boot_Decompress.Decompress_Status;
+      Expected : constant String := "CuBitOS compressed boot payload!";
+   begin
+      pragma Assert (Boot_Decompress.Is_Zlib_Header (Zlib_Hello));
+      Boot_Decompress.Inflate_Exact (Dec, Zlib_Hello, OutB, Len, St);
+      pragma Assert (St = Boot_Decompress.Decompress_OK and then Len = Expected'Length);
+      for I in 1 .. Expected'Length loop
+         pragma Assert (OutB (I) = Unsigned_8 (Character'Pos (Expected (I))));
+      end loop;
+
+      --  Trailing polyglot byte MUST be refused!
+      Boot_Decompress.Inflate_Exact (Dec, Zlib_Trailing, OutB, Len, St);
+      pragma Assert (St = Boot_Decompress.Decompress_Trailing_Bytes and then Len = 0);
+
+      --  Output too small MUST be refused!
+      declare
+         Tiny : Inflate_Streams.Byte_Array (1 .. 8) := [others => 0];
+      begin
+         Boot_Decompress.Inflate_Exact (Dec, Zlib_Hello, Tiny, Len, St);
+         pragma Assert (St = Boot_Decompress.Decompress_Output_Too_Small and then Len = 0);
+      end;
+   end Test_Zlib_Decompress;
+
+   procedure Sign_File_CLI (In_Path, Pub_Path, Sig_Path : String) is
+      use Ada.Streams;
+      use Ada.Streams.Stream_IO;
+      F      : File_Type;
+      Seed   : constant SPARKNaCl.Bytes_32 := [for I in SPARKNaCl.Index_32 => Unsigned_8 (I * 7 + 3)];
+      PK     : SPARKNaCl.Bytes_32;
+      SK     : SPARKNaCl.Bytes_64;
+      Buf    : Stream_Element_Array (1 .. Boot_Config.Max_Source_Bytes);
+      Last   : Stream_Element_Offset;
+      Out_F  : Ada.Text_IO.File_Type;
+   begin
+      Open (F, In_File, In_Path);
+      Read (F, Buf, Last);
+      Close (F);
+
+      declare
+         M_Len : constant SPARKNaCl.N32 := SPARKNaCl.N32 (Last);
+         M_B   : SPARKNaCl.Byte_Seq (0 .. M_Len - 1);
+         SM    : SPARKNaCl.Byte_Seq (0 .. M_Len + 63);
+         Sig   : Boot_Signature.Signature;
+      begin
+         SPARKTLSCrypto.Ed25519.Keypair (Seed, PK, SK);
+         for I in 0 .. Natural (Last) - 1 loop
+            M_B (SPARKNaCl.N32 (I)) := Unsigned_8 (Buf (Stream_Element_Offset (I + 1)));
+         end loop;
+         SPARKTLSCrypto.Ed25519.Sign (SM, M_B, SK);
+         for I in SPARKNaCl.Index_64 loop
+            Sig (I) := SM (I);
+         end loop;
+
+         Ada.Text_IO.Create (Out_F, Ada.Text_IO.Out_File, Pub_Path);
+         Ada.Text_IO.Put_Line (Out_F, Bytes_To_Hex (PK));
+         Ada.Text_IO.Close (Out_F);
+
+         Ada.Text_IO.Create (Out_F, Ada.Text_IO.Out_File, Sig_Path);
+         Ada.Text_IO.Put_Line (Out_F, Bytes_To_Hex (Sig));
+         Ada.Text_IO.Close (Out_F);
+      end;
+   end Sign_File_CLI;
+
+begin
+   if Ada.Command_Line.Argument_Count = 4
+     and then Ada.Command_Line.Argument (1) = "--sign-ed25519"
+   then
+      Sign_File_CLI
+        (Ada.Command_Line.Argument (2),
+         Ada.Command_Line.Argument (3),
+         Ada.Command_Line.Argument (4));
+      return;
+   end if;
+
+   Test_SHA256_NIST_Vectors;
+   Test_Boot_State;
+   Test_Boot_Config;
+   Test_Boot_Picker_Logic;
+   Test_Ed25519_Manifest_Signature;
+   Test_Zlib_Decompress;
+   Test_ELF2PE_Rejections;
+   Test_ELF_Loader;
+   Test_Multiboot2_Builder;
+   Ada.Text_IO.Put_Line ("cubit-boot core unit tests: PASS");
+end Test_Core;

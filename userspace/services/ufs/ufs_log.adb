@@ -2,6 +2,7 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
+with CuBit.Console_Route;
 with CuBit.Logging;
 with CuBit.Log_Records;
 with CuBit.Messages;
@@ -42,9 +43,20 @@ package body UFS_Log is
         CuBit.Log_Records.Make (Prefix & Text, Level);
       Submitted : Boolean;
    begin
-      CuBit.Messages.debugPrint (Prefix & Text & ASCII.LF);
-      if Made.Success then
-         CuBit.Logging.Emit (Publisher, Made.Value, Submitted);
+      --  When Console_Route is active (including Awaiting late logstore
+      --  introduction at early boot), emit directly at Information/Warning so
+      --  bring-up lines survive logstore's default severity filter instead of
+      --  being downgraded to Debug by debugPrint.
+      if CuBit.Console_Route.Routed then
+         if Made.Success then
+            CuBit.Console_Route.Emit
+              (Made.Value, Console => True, Accepted => Submitted);
+         end if;
+      else
+         CuBit.Messages.debugPrint (Prefix & Text & ASCII.LF);
+         if Made.Success then
+            CuBit.Logging.Emit (Publisher, Made.Value, Submitted);
+         end if;
       end if;
    end Line;
 

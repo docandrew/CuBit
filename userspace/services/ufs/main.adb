@@ -20,6 +20,7 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Calls;
 with CuBit.Process_Events;
 with CuBit.Busy_Poll;
+with CuBit.Device_Interrupts;
 with CuBit.Driver_Readiness;
 with CuBit.Handles.Devices;
 with CuBit.Handles.IPC;
@@ -46,6 +47,9 @@ procedure Main is
    Link_Startup_Attempts : constant := 3;
    --  How long to sleep between polls while a polled request is in flight.
    Poll_Interval_Milliseconds : constant := 1;
+   --  Safety wakeup ceiling when MSI completion interrupts are active (only
+   --  needed to notice the 30 s SCSI command expiry if an interrupt is lost).
+   Interrupt_Safety_Milliseconds : constant := 100;
 
    procedure Report (Label : Unsigned_32) is
       Ignored : MessageTag;
@@ -95,6 +99,106 @@ procedure Main is
       UIC (DME_Get, Attribute_Argument (Item), 0, Value, Result);
       return (if Result = Step_Done then Value else 0);
    end Attribute;
+
+   --  DME_PEER_GET of a peer attribute (zero if it fails).
+   function Peer_Attribute (Item : UIC_Attribute) return Register_Value is
+      Value : Register_Value;
+      Result : Step_Result;
+   begin
+      UIC (DME_Peer_Get, Attribute_Argument (Item), 0, Value, Result);
+      return (if Result = Step_Done then Value else 0);
+   end Peer_Attribute;
+
+   function Set_Attribute (Item : UIC_Attribute; Value : Register_Value) return Boolean is
+      Ignored : Register_Value;
+      Result  : Step_Result;
+   begin
+      UIC (DME_Set, Attribute_Argument (Item), Value, Ignored, Result);
+      return Result = Step_Done;
+   end Set_Attribute;
+
+   --  Negotiate UniPro High-Speed Gear (up to HS-G3, Series B then Series A)
+   --  over the connected lanes. Safe fallback: leaves the link in PWM-G1 if
+   --  either endpoint reports maxhs=0 (e.g., QEMU) or refuses the shift.
+   procedure Shift_High_Speed_Gear is
+      Local_Max : constant Register_Value := Attribute (PA_Max_RX_HS_Gear);
+      Peer_Max  : constant Register_Value := Peer_Attribute (PA_Max_RX_HS_Gear);
+      TX_Lanes  : Register_Value := Attribute (PA_Connected_TX_Data_Lanes);
+      RX_Lanes  : Register_Value := Attribute (PA_Connected_RX_Data_Lanes);
+      TX_Gear   : Register_Value;
+      RX_Gear   : Register_Value;
+      Changed   : Boolean := False;
+      UPMCRS    : Register_Value := 0;
+      OK        : Boolean;
+
+      function Try_Series (Series : Register_Value) return Boolean is
+         Step_OK : Boolean;
+      begin
+         Step_OK := Set_Attribute (DME_FC0_Protection_Timeout, DL_FC0_Protection_Default);
+         Step_OK := Step_OK and then Set_Attribute (DME_TC0_Replay_Timeout, DL_TC0_Replay_Default);
+         Step_OK := Step_OK and then Set_Attribute (DME_AFC0_Req_Timeout, DL_AFC0_Req_Default);
+         Step_OK := Step_OK and then Set_Attribute (PA_PWR_Mode_User_Data_0, DL_FC0_Protection_Default);
+         Step_OK := Step_OK and then Set_Attribute (PA_PWR_Mode_User_Data_1, DL_TC0_Replay_Default);
+         Step_OK := Step_OK and then Set_Attribute (PA_PWR_Mode_User_Data_2, DL_AFC0_Req_Default);
+         Step_OK := Step_OK and then Set_Attribute (PA_TX_Termination, 1);
+         Step_OK := Step_OK and then Set_Attribute (PA_RX_Termination, 1);
+         Step_OK := Step_OK and then Set_Attribute (PA_Active_TX_Data_Lanes, TX_Lanes);
+         Step_OK := Step_OK and then Set_Attribute (PA_Active_RX_Data_Lanes, RX_Lanes);
+         Step_OK := Step_OK and then Set_Attribute (PA_TX_Gear, TX_Gear);
+         Step_OK := Step_OK and then Set_Attribute (PA_RX_Gear, RX_Gear);
+         Step_OK := Step_OK and then Set_Attribute (PA_HS_Series, Series);
+         if not Step_OK then
+            return False;
+         end if;
+         Acknowledge (UIC_Power_Mode_Status);
+         if not Set_Attribute (PA_PWR_Mode, Fast_Mode_Both) then
+            return False;
+         end if;
+         Wait_Power_Mode_Change (Changed, UPMCRS);
+         return Changed;
+      end Try_Series;
+   begin
+      if Local_Max = 0 or else Peer_Max = 0 or else TX_Lanes = 0 or else RX_Lanes = 0 then
+         UFS_Log.Note ("power-mode stay=PWM" &
+                       UFS_Log.Field ("host_hs", Unsigned_64 (Local_Max)) &
+                       UFS_Log.Field ("peer_hs", Unsigned_64 (Peer_Max)));
+         return;
+      end if;
+      if TX_Lanes > 2 then
+         TX_Lanes := 2;
+      end if;
+      if RX_Lanes > 2 then
+         RX_Lanes := 2;
+      end if;
+      RX_Gear := Register_Value'Min (Local_Max, Max_Safe_HS_Gear);
+      TX_Gear := Register_Value'Min (Peer_Max, Max_Safe_HS_Gear);
+
+      OK := Try_Series (HS_Series_B);
+      if OK then
+         UFS_Log.Note ("power-mode ok gear=HS-G" &
+                       Decimal (Unsigned_64 (Attribute (PA_TX_Gear))) & "/G" &
+                       Decimal (Unsigned_64 (Attribute (PA_RX_Gear))) &
+                       " series=B lanes=" &
+                       Decimal (Unsigned_64 (Attribute (PA_Active_TX_Data_Lanes))) & "/" &
+                       Decimal (Unsigned_64 (Attribute (PA_Active_RX_Data_Lanes))));
+         return;
+      end if;
+
+      OK := Try_Series (HS_Series_A);
+      if OK then
+         UFS_Log.Note ("power-mode ok gear=HS-G" &
+                       Decimal (Unsigned_64 (Attribute (PA_TX_Gear))) & "/G" &
+                       Decimal (Unsigned_64 (Attribute (PA_RX_Gear))) &
+                       " series=A lanes=" &
+                       Decimal (Unsigned_64 (Attribute (PA_Active_TX_Data_Lanes))) & "/" &
+                       Decimal (Unsigned_64 (Attribute (PA_Active_RX_Data_Lanes))));
+         return;
+      end if;
+
+      UFS_Log.Note ("power-mode fallback=PWM" &
+                    UFS_Log.Hex_Field ("upmcrs", Unsigned_64 (UPMCRS), 2) &
+                    UIC_Errors);
+   end Shift_High_Speed_Gear;
 
    procedure Start_Link (Config : LC.Generic_PCI_Configuration; Up : out Boolean)
    is
@@ -158,6 +262,10 @@ procedure Main is
    Version_Info : Interface_Version;
    Device : UFS_Identify.Identity;
    Progressed : Boolean;
+   IRQ : CuBit.Device_Interrupts.Receiver := CuBit.Device_Interrupts.No_Receiver;
+   IRQ_Enabled : Boolean := False;
+   Ignored_IRQ : Unsigned_64;
+   pragma Unreferenced (Ignored_IRQ);
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
@@ -251,25 +359,44 @@ begin
    end if;
    UFS_Log.Passed (UFS_Log.Lists);
 
-   --  Polled: the manifest requests no interrupt yet (the generic launch
-   --  refuses a driver whose interrupt request it cannot meet, and QEMU's
-   --  UFS model has no MSI). IE stays zero; the loop reads IS.
+   --  Keep IE masked during bring-up (all bring-up commands spin directly on
+   --  UTRLDBR / IS); enable MSI completion interrupts once serving begins.
+   Enable_Interrupts (0);
    Acknowledge (Pending_Interrupts);
    Report (CuBit.Driver_Readiness.Ready_Label);
 
    UFS_Identify.Identify (Device, Ready);
    if Ready then
+      Shift_High_Speed_Gear;
       UFS_Identify.Report_Partitions (Device);
       UFS_Service.Start (Device);
+      if Startup.Completion.Present
+        and then Config.Delivery in LC.MSI | LC.MSI_X
+      then
+         IRQ := CuBit.Device_Interrupts.Open
+           (Startup.Completion.Value, Bind_To_Thread => True);
+         if CuBit.Device_Interrupts.Is_Open (IRQ) then
+            Acknowledge (Pending_Interrupts);
+            Enable_Interrupts (Handled_Interrupts (Version_Info));
+            IRQ_Enabled := True;
+         end if;
+      end if;
       UFS_Log.Summary (", serving lun " & Decimal (Unsigned_64 (Device.Unit)) &
-                       ", writes by grant");
+                       ", writes by grant, " &
+                       (if IRQ_Enabled then "irq=" & Delivery_Text (Config.Delivery)
+                        else "polled"));
    else
       UFS_Log.Summary (", nothing served");
    end if;
 
    CuBit.Handles.IPC.Accept_Handles (4);
    loop
-      UFS_Service.Poll (Progressed);
+      --  Drain the thread-bound IRQ notification and acknowledge pending IS
+      --  bits BEFORE polling UTRLDBR, so any completion after Poll cannot lose
+      --  its MSI wakeup edge before Wait_For_Work sleeps.
+      if IRQ_Enabled then
+         Ignored_IRQ := CuBit.Device_Interrupts.Poll (IRQ);
+      end if;
       declare
          Sources : constant Register_Value :=
            Pending_Interrupts and Handled_Interrupts (Version_Info);
@@ -282,11 +409,12 @@ begin
             end if;
          end if;
       end;
+      UFS_Service.Poll (Progressed);
       if not Progressed then
          UFS_Service.Wait_For_Work
-           (if UFS_Service.Outstanding
-            then Deadline_After (Poll_Interval_Milliseconds)
-            else Wait_Forever);
+           (if not UFS_Service.Outstanding then Wait_Forever
+            elsif IRQ_Enabled then Deadline_After (Interrupt_Safety_Milliseconds)
+            else Deadline_After (Poll_Interval_Milliseconds));
          --  Kernel notices (a Stop among them) are read, not left to wake
          --  the wait again at once.
          CuBit.Process_Events.Serve_Defaults;

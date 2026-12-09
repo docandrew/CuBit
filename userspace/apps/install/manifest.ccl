@@ -1,0 +1,13 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# install.app (BOOT-001.7): Interactive CuBitOS Desktop Installer Wizard.
+# Never holds raw block-device or raw filesystem privileges; all disk queries
+# and installations go through installer.svc (CuBit.Installer_Protocol).
+(Executable_Manifest
+  identity => "com.cubit.install"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Install CuBitOS"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "installer" "installer")]
+  optional => ["logstore" "installer"])

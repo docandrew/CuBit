@@ -134,8 +134,8 @@ package body Install_Sources is
       Kind  : Source_Kind := In_Payload;
       First : Index_Position := 1;
       Last  : Index_Position := 0;
-      --  Generated: which text.
-      Text  : Natural range 0 .. 2 := 0;
+      --  Generated: which text (1..2 = generation records, 3 = FWSETUP.REQ).
+      Text  : Natural range 0 .. 3 := 0;
    end record;
    type Source_Table is array (Disk_Layout.Install_Volume, Install_Tree.Entry_Index) of File_Source;
    Sources : Source_Table;
@@ -154,7 +154,7 @@ package body Install_Sources is
       Length : Natural range 0 .. Maximum_Generated := 0;
       Data   : String (1 .. Maximum_Generated) := [others => ' '];
    end record;
-   Generated_Texts : array (1 .. 2) of Generated_Text;
+   Generated_Texts : array (1 .. 3) of Generated_Text;
 
    --  The medium's root: the source directory's volume ("@cd:0").
    function Medium return String is
@@ -497,18 +497,39 @@ package body Install_Sources is
       if Result = Walked then
          Directory (Disk_Layout.Root_Volume, Profiles, "system", System_Profile, Result);
       end if;
-      for G in Generated_Texts'Range loop
+      for G in Generation_Paths'Range loop
          exit when Result /= Walked;
          File (Disk_Layout.Root_Volume, System_Profile, Generation_Paths (G).all,
                Unsigned_64 (Generated_Texts (G).Length), (Kind => Generated, First => 1, Last => 0, Text => G),
                Executable => False, Result => Result);
-         if Result = Walked and then G = Generated_Texts'First then
+         if Result = Walked and then G = Generation_Paths'First then
             Generation_Entry := Trees (Disk_Layout.Root_Volume).Count;
          end if;
       end loop;
    end Add_Generation;
 
-   procedure Walk (Source : String; Result : out Walk_Result) is
+   procedure Add_Firmware_Setup_Marker (Result : in out Walk_Result) is
+      EFI_Dir, Cubit_Dir : Install_Tree.Parent_Index := Install_Tree.Volume_Root;
+      Marker             : constant String := "1" & ASCII.LF;
+   begin
+      Generated_Texts (3) := (Length => Marker'Length, Data => [others => ' ']);
+      Generated_Texts (3).Data (1 .. Marker'Length) := Marker;
+      Directory (Disk_Layout.ESP_Volume, Install_Tree.Volume_Root, "EFI", EFI_Dir, Result);
+      if Result = Walked then
+         Directory (Disk_Layout.ESP_Volume, EFI_Dir, "CUBIT", Cubit_Dir, Result);
+      end if;
+      if Result = Walked and then Child (Disk_Layout.ESP_Volume, Cubit_Dir, "FWSETUP.REQ") = 0 then
+         File (Disk_Layout.ESP_Volume, Cubit_Dir, "FWSETUP.REQ",
+               Unsigned_64 (Marker'Length), (Kind => Generated, First => 1, Last => 0, Text => 3),
+               Executable => False, Result => Result);
+      end if;
+   end Add_Firmware_Setup_Marker;
+
+   procedure Walk
+     (Source         : String;
+      Result         : out Walk_Result;
+      Firmware_Setup : Boolean := False)
+   is
       Line_First : Positive := 1;
    begin
       Finish;
@@ -554,6 +575,9 @@ package body Install_Sources is
       end if;
       if Result = Walked then
          Add_Generation (Result);
+      end if;
+      if Result = Walked and then Firmware_Setup then
+         Add_Firmware_Setup_Marker (Result);
       end if;
    end Walk;
 

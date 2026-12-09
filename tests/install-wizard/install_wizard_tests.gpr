@@ -1,0 +1,20 @@
+project Install_Wizard_Tests is
+   for Source_Dirs use
+     (".",
+      "../../userspace/apps/install",
+      "../../userspace/ccl/runtime-shared");
+   for Source_Files use
+     ("test_install_wizard.adb",
+      "install_wizard_model.ads", "install_wizard_model.adb",
+      "cubit.ads",
+      "cubit-device_identities.ads", "cubit-device_identities.adb",
+      "cubit-disk_install.ads", "cubit-disk_install.adb",
+      "cubit-installer_protocol.ads", "cubit-installer_protocol.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("test_install_wizard.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-O2", "-gnatwa");
+   end Compiler;
+end Install_Wizard_Tests;

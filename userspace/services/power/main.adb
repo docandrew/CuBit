@@ -143,7 +143,7 @@ procedure Main is
                       protocol => 0, ipc => <>, reserved => 0);
       Request.words (STP.Request_Word) := Id;
       Request.words (STP.Final_Word) := STP.Final_Step'Enum_Rep
-        (if Asked = PR.Halt then STP.Halt else STP.Power_Off);
+        (if Asked in PR.Halt | PR.Restart then STP.Halt else STP.Power_Off);
       Request.words (STP.Grace_Word) := STP.Grace_Word_Of
         (STP.Grace_Ms (P.undeclared_grace_ms), STP.Grace_Ms (P.storage_deadline_ms));
       Request.words (STP.Driver_Word) := Unsigned_64 (P.driver_grace_ms);
@@ -205,11 +205,28 @@ procedure Main is
       end if;
    end Prepare;
 
-   --  After procmgr's stop: acpi.svc enters S5, or power.svc halts.
+   --  After procmgr's stop: platform reset (Restart), acpi.svc S5 (Power_Off),
+   --  or power.svc halts.
    procedure Final_Step is
       Request : Message := NULL_MESSAGE;
       Tag : MessageTag;
    begin
+      if Asked = PR.Restart then
+         State := PD.Final;
+         CuBit.Log.Info ("power: requesting platform reset via Platform_Power (FADT reset register)");
+         CuBit.Log.Flush;
+         declare
+            Res : constant CuBit.Handles.Power.Outcome :=
+              CuBit.Handles.Power.Enter_State (Startup.Power, CuBit.Handles.Power.ABI.Reset);
+         begin
+            if Res.Answered then
+               Halt ("platform reset refused: " & CuBit.Handles.Power.ABI.Refusal'Image (Res.Why));
+            else
+               Halt ("platform reset failed: Platform_Power handle unavailable");
+            end if;
+         end;
+         return;
+      end if;
       if not PD.Needs_Firmware (Asked, Firmware.Present) then
          Halt (if Asked = PR.Halt then "halt was asked for" else "no acpi-power endpoint");
          return;

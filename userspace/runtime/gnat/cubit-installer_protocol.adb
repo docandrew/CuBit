@@ -17,6 +17,7 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
    Ratio_At         : constant := 4;
    ESP_At           : constant := 8;
    Source_Length_At : constant := 12;
+   Next_Boot_At     : constant := 14;
    Confirm_Blocks_At : constant := 16;
    Confirm_Size_At  : constant := 24;
    Confirmation_At  : constant := 32;
@@ -71,6 +72,7 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
       Put (Result, Ratio_At, Unsigned_64 (Item.Ratio), 4);
       Put (Result, ESP_At, Unsigned_64 (Item.ESP_Size), 4);
       Put (Result, Source_Length_At, Unsigned_64 (Item.Length), 2);
+      Put (Result, Next_Boot_At, Unsigned_64 (Next_Boot_Target'Enum_Rep (Item.Next_Boot)), 1);
       Put (Result, Confirm_Blocks_At, Item.Confirm_Blocks, 8);
       Put (Result, Confirm_Size_At, Unsigned_64 (Item.Confirm_Block_Size), 4);
       Result (Confirmation_At + 1 .. Confirmation_At + DId.Record_Bytes) :=
@@ -86,18 +88,21 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
       Ratio : constant Unsigned_64 := Get (Data, Ratio_At, 4);
       ESP : constant Unsigned_64 := Get (Data, ESP_At, 4);
       Length : constant Unsigned_64 := Get (Data, Source_Length_At, 2);
+      Next_Boot_Raw : constant Unsigned_64 := Get (Data, Next_Boot_At, 1);
    begin
       Item := (others => <>);
       Valid := Disk <= Unsigned_64 (Disk_Ordinal'Last)
         and then Ratio in Unsigned_64 (Inode_Ratio'First) .. Unsigned_64 (Inode_Ratio'Last)
         and then ESP in Unsigned_64 (ESP_MiB'First) .. Unsigned_64 (ESP_MiB'Last)
-        and then Length in 1 .. Maximum_Source;
+        and then Length in 1 .. Maximum_Source
+        and then Next_Boot_Raw <= Next_Boot_Target'Enum_Rep (Next_Boot_Target'Last);
       if not Valid then
          return;
       end if;
       Item.Disk := Disk_Ordinal (Disk);
       Item.Ratio := Inode_Ratio (Ratio);
       Item.ESP_Size := ESP_MiB (ESP);
+      Item.Next_Boot := Next_Boot_Target'Enum_Val (Next_Boot_Raw);
       Item.Length := Source_Length (Length);
       Item.Confirm_Blocks := Get (Data, Confirm_Blocks_At, 8);
       Item.Confirm_Block_Size := Unsigned_32 (Get (Data, Confirm_Size_At, 4) mod 2 ** 32);

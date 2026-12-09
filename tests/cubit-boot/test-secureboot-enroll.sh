@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Live QEMU + OVMF Secure Boot + SMM end-to-end test proving the complete user
+# enrollment lifecycle:
+#   Stage 1: Booting CuBit-signed BOOTX64.EFI with a non-CuBit ("Factory-only")
+#            Secure Boot NVRAM -> OVMF FIRMWARE REFUSES TO EXECUTE IT.
+#   Stage 2: User clears keys (UEFI Setup Mode ON) and reboots the same ESP ->
+#            cubit-boot displays the 3D-beveled UEFI Secure Boot Key Setup modal
+#            (screenshot captured!), user presses 'Y' -> enrolls db -> KEK -> PK
+#            into real SMM NVRAM and calls UEFI.Warm_Reboot!
+#   Stage 3: Reboot with the exact persisted NVRAM from Stage 2 -> OVMF verifies
+#            Authenticode-signed BOOTX64.EFI against enrolled CuBit CA, boots
+#            cubit-boot with SecureBoot=on SetupMode=off -> CUBIT-BOOT: VERIFY PASS!
+#   Stage 4: Swap in an UNSIGNED BOOTX64.EFI with the enrolled NVRAM ->
+#            OVMF FIRMWARE REFUSES TO EXECUTE IT!
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+SHOT_OUT="${1:-$ROOT_DIR/tests/cubit-boot/build/cubit-boot-secureboot-enroll.png}"
+mkdir -p "$(dirname "$SHOT_OUT")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/cubit-sb-e2e.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+make -C "$ROOT_DIR/boot" all
+EFI_UNSIGNED="$ROOT_DIR/boot/build/BOOTX64.EFI"
+SB_TOOL="$ROOT_DIR/tools/cubit_secureboot.py"
+
+QEMU_SHARE="$(dirname "$(readlink -f "$(command -v qemu-system-x86_64)")")/../share/qemu"
+SB_CODE="$QEMU_SHARE/edk2-x86_64-secure-code.fd"
+SB_VARS_TMPL="$QEMU_SHARE/edk2-i386-vars.fd"
+ACCEL_ARGS=()
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    ACCEL_ARGS=(-accel kvm)
+fi
+
+echo "=== Generating CuBit Secure Boot PKI + Factory-only PKI & signing BOOTX64.EFI ==="
+python3 "$SB_TOOL" init-pki "$WORK/cubit-pki" --prefix "CuBitOS"
+python3 "$SB_TOOL" init-pki "$WORK/factory-pki" --prefix "Factory-OEM-Only"
+python3 "$SB_TOOL" sign-efi "$WORK/cubit-pki" "$EFI_UNSIGNED" "$WORK/BOOTX64.SIGNED.EFI"
+python3 "$SB_TOOL" sign-efi "$WORK/factory-pki" "$EFI_UNSIGNED" "$WORK/BOOTX64.FACTORY.EFI"
+
+# Deterministic self-test payloads + SHA-256 pins
+printf 'CuBit-SecureBoot-Kernel-Authentic\n' > "$WORK/kernel.bin"
+printf 'CuBit-SecureBoot-Initrd-Authentic\n' > "$WORK/initrd.bin"
+K_HASH="$(sha256sum "$WORK/kernel.bin" | awk '{print $1}')"
+I_HASH="$(sha256sum "$WORK/initrd.bin" | awk '{print $1}')"
+
+make_esp() {
+    local IMG="$1"
+    local EFI_SRC="$2"
+    local PKI_DIR="$3"
+    truncate -s 64M "$IMG"
+    mformat -i "$IMG" -F -v "CUBITESP" ::
+    mmd -i "$IMG" ::/EFI ::/EFI/BOOT ::/EFI/CUBIT ::/EFI/CUBIT/KEYS ::/BOOT
+    mcopy -i "$IMG" "$EFI_SRC" ::/EFI/BOOT/BOOTX64.EFI
+    mcopy -i "$IMG" "$WORK/kernel.bin" ::/BOOT/KERNEL
+    mcopy -i "$IMG" "$WORK/initrd.bin" ::/BOOT/INITRD.IMG
+    if [ -n "$PKI_DIR" ]; then
+        mcopy -i "$IMG" "$PKI_DIR/DB.AUT" ::/EFI/CUBIT/KEYS/DB.AUT
+        mcopy -i "$IMG" "$PKI_DIR/KEK.AUT" ::/EFI/CUBIT/KEYS/KEK.AUT
+        mcopy -i "$IMG" "$PKI_DIR/PK.AUT" ::/EFI/CUBIT/KEYS/PK.AUT
+        mcopy -i "$IMG" "$PKI_DIR/CA.FPR" ::/EFI/CUBIT/KEYS/CA.FPR
+    fi
+    cat > "$WORK/BOOT.CCL" <<EOF
+(cubit-boot v1
+  (default 1)
+  (timeout 0)
+  (mode self-test)
+  (require-digests true)
+  (generation 1
+    (kernel "\\\\BOOT\\\\KERNEL")
+    (initrd "\\\\BOOT\\\\INITRD.IMG")
+    (kernel-sha256 "$K_HASH")
+    (initrd-sha256 "$I_HASH")
+    (label "CuBitOS SecureBoot Verified")))
+EOF
+    mcopy -i "$IMG" "$WORK/BOOT.CCL" ::/EFI/CUBIT/BOOT.CCL
+}
+
+ppm_to_png() {
+    python3 - "$1" "$2" <<'PY'
+from PIL import Image
+import sys
+Image.open(sys.argv[1]).save(sys.argv[2])
+print(f"Wrote {sys.argv[2]}")
+PY
+}
+
+# Helper to enroll a PKI into an NVRAM copy interactively (returns with NVRAM enrolled)
+run_enroll_boot() {
+    local IMG="$1"
+    local VARS="$2"
+    local LOG="$3"
+    local CAPTURE_PNG="${4:-}"
+    local SOCK="$WORK/enroll.mon"
+    local PPM="$WORK/enroll.ppm"
+    rm -f "$LOG" "$SOCK" "$PPM"
+
+    qemu-system-x86_64 \
+        -machine q35,smm=on "${ACCEL_ARGS[@]}" -m 512M \
+        -global driver=cfi.pflash01,property=secure,value=on \
+        -display none -no-reboot -serial "file:$LOG" \
+        -monitor "unix:$SOCK,server=on,wait=off" \
+        -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
+        -drive "if=pflash,format=raw,unit=1,file=$VARS" \
+        -drive "file=$IMG,if=none,id=esp,format=raw" \
+        -device virtio-blk-pci,drive=esp,bootindex=0 &
+    local QPID=$!
+
+    for _ in $(seq 1 120); do
+        if grep -qaF "Install CuBit Secure Boot CA" "$LOG" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+    sleep 0.5
+
+    python3 - "$SOCK" "$PPM" "$CAPTURE_PNG" <<'PY'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+time.sleep(0.1)
+if sys.argv[3]:
+    s.sendall(f"screendump {sys.argv[2]}\n".encode())
+    time.sleep(0.3)
+s.sendall(b"sendkey y\n")
+s.close()
+PY
+
+    # Wait for enrollment + Warm_Reboot (which exits QEMU because of -no-reboot)
+    for _ in $(seq 1 120); do
+        if ! kill -0 "$QPID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+    kill "$QPID" 2>/dev/null || true
+    wait "$QPID" 2>/dev/null || true
+
+    if [ -n "$CAPTURE_PNG" ] && [ -s "$PPM" ]; then
+        ppm_to_png "$PPM" "$CAPTURE_PNG"
+    fi
+}
+
+run_sb_boot() {
+    local IMG="$1"
+    local VARS="$2"
+    local LOG="$3"
+    rm -f "$LOG"
+    timeout 20 qemu-system-x86_64 \
+        -machine q35,smm=on "${ACCEL_ARGS[@]}" -m 512M \
+        -global driver=cfi.pflash01,property=secure,value=on \
+        -display none -no-reboot -serial "file:$LOG" \
+        -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
+        -drive "if=pflash,format=raw,unit=1,file=$VARS" \
+        -drive "file=$IMG,if=none,id=esp,format=raw" \
+        -device virtio-blk-pci,drive=esp,bootindex=0 || true
+}
+
+# Prepare a "Factory-only" Secure Boot NVRAM (enrolled with Factory-OEM-Only PK/KEK/db)
+cp "$SB_VARS_TMPL" "$WORK/vars-factory.fd"
+chmod u+w "$WORK/vars-factory.fd"
+make_esp "$WORK/esp-factory-seed.img" "$WORK/BOOTX64.FACTORY.EFI" "$WORK/factory-pki"
+echo "=== Preparing Factory-OEM-Only Secure Boot NVRAM ==="
+run_enroll_boot "$WORK/esp-factory-seed.img" "$WORK/vars-factory.fd" "$WORK/factory-seed.log"
+grep -qaF "CUBIT-BOOT: SECUREBOOT ENROLLED; REBOOTING" "$WORK/factory-seed.log"
+
+# Build the real CuBit installer/live ESP (Authenticode-signed by CuBit CA + CuBit KEYS/*.AUTH)
+make_esp "$WORK/esp-cubit.img" "$WORK/BOOTX64.SIGNED.EFI" "$WORK/cubit-pki"
+
+echo "=== Stage 1: Booting CuBit-signed ESP against Factory-only Secure Boot ON (MUST REFUSE!) ==="
+run_sb_boot "$WORK/esp-cubit.img" "$WORK/vars-factory.fd" "$WORK/stage1.log"
+tr -d '\r' < "$WORK/stage1.log" | tail -n 20
+if grep -qaF "cubit-boot v0.4" "$WORK/stage1.log"; then
+    echo "FAIL: OVMF executed CuBit-signed binary under Factory-only Secure Boot!" >&2
+    exit 1
+fi
+grep -qaE "Access Denied|Security Violation|failed to start Boot" "$WORK/stage1.log"
+echo "Stage 1 PASS: UEFI firmware refused untrusted CuBit binary while Factory Secure Boot is ON."
+
+echo "=== Stage 2: User enters UEFI Setup Mode (cleared keys) -> Interactive Prompt 'Yes' -> Enroll & Reboot ==="
+cp "$SB_VARS_TMPL" "$WORK/vars-user.fd"
+chmod u+w "$WORK/vars-user.fd"
+run_enroll_boot "$WORK/esp-cubit.img" "$WORK/vars-user.fd" "$WORK/stage2.log" "$SHOT_OUT"
+tr -d '\r' < "$WORK/stage2.log"
+grep -qaF "cubit-boot: enrolled Secure Boot db" "$WORK/stage2.log"
+grep -qaF "cubit-boot: enrolled Secure Boot KEK" "$WORK/stage2.log"
+grep -qaF "cubit-boot: enrolled Secure Boot PK" "$WORK/stage2.log"
+grep -qaF "CUBIT-BOOT: SECUREBOOT ENROLLED; REBOOTING" "$WORK/stage2.log"
+echo "Stage 2 PASS: Interactive Setup Mode prompt enrolled db -> KEK -> PK and initiated Warm_Reboot."
+
+echo "=== Stage 3: Reboot with persisted NVRAM -> SecureBoot=on SetupMode=off -> Boots Cleanly! ==="
+run_sb_boot "$WORK/esp-cubit.img" "$WORK/vars-user.fd" "$WORK/stage3.log"
+tr -d '\r' < "$WORK/stage3.log"
+grep -qaF "cubit-boot: SecureBoot=on SetupMode=off" "$WORK/stage3.log"
+grep -qaF "CUBIT-BOOT: VERIFY PASS" "$WORK/stage3.log"
+echo "Stage 3 PASS: OVMF verified CuBit Authenticode signature under SecureBoot=on and booted cubit-boot!"
+
+echo "=== Stage 4: Negative Check — Unsigned BOOTX64.EFI refused by firmware under enrolled Secure Boot ON ==="
+make_esp "$WORK/esp-unsigned.img" "$EFI_UNSIGNED" ""
+run_sb_boot "$WORK/esp-unsigned.img" "$WORK/vars-user.fd" "$WORK/stage4.log"
+tr -d '\r' < "$WORK/stage4.log" | tail -n 20
+if grep -qaF "cubit-boot v0.4" "$WORK/stage4.log"; then
+    echo "FAIL: OVMF executed UNSIGNED BOOTX64.EFI under enrolled Secure Boot ON!" >&2
+    exit 1
+fi
+grep -qaE "Access Denied|Security Violation|failed to start Boot" "$WORK/stage4.log"
+echo "Stage 4 PASS: UEFI firmware refused unsigned BOOTX64.EFI under live CuBit Secure Boot ON!"
+
+echo "========================================================================"
+echo "UEFI SECURE BOOT FULL LIFECYCLE (REFUSE -> SETUP MODE PROMPT -> ENROLL -> VERIFIED BOOT -> UNSIGNED REFUSE): PASS"
+echo "========================================================================"

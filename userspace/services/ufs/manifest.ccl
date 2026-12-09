@@ -1,10 +1,9 @@
 # ufs.drv's authority (CAP-002) and the controllers it drives (HW-002,
 # docs/device-matching.md). devmgr's generic PCI launch answers every
 # binding: BAR 0's register window, the DMA region it divides into request
-# lists, command tables and buffers (UFS_Layout), and its endpoint to
-# devmgr. No interrupt yet: the driver polls its slots (the generic launch
-# refuses a driver whose interrupt request it cannot meet, and QEMU's UFS
-# model has no MSI).
+# lists, command tables and buffers (UFS_Layout), an optional MSI completion
+# interrupt (used on hardware like Intel 8086:54FF; QEMU's UFS model has no
+# MSI so the driver falls back to polled), and its endpoint to devmgr.
 (Executable_Manifest
   identity => "com.cubit.ufs"
   version => "0.1.0"
@@ -21,8 +20,9 @@
     # BAR 0's first 4 KiB: every register the driver uses is below 0x100
     # (UFSHCI 2.0 register block); 8086:54FF's BAR is exactly 4 KiB.
     (device-memory "registers" 0 4096 Access.Read_Write)
+    (interrupt "completion" Interrupt_Mode.MSI 1)
     (dma "queues" 1048576)
     (service "device-manager" "ready")
     # Bring-up stage lines reach the boot-logs view (and serial).
     (service "logstore" "logstore")]
-  optional => ["logstore"])
+  optional => ["completion" "logstore"])

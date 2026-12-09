@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# BOOT-001.1 hosted unit tests + GNATprove level-2 SPARK proofs for
+# ELF2PE.Converter and Boot_Config.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+TEST_GPR="$ROOT_DIR/tests/cubit-boot/test_core.gpr"
+cd "$ROOT_DIR/kernel"
+
+echo "=== Running hosted unit tests ==="
+alr exec -- gprbuild -p -q -P "$TEST_GPR"
+"$ROOT_DIR/tests/cubit-boot/build/test_core"
+
+echo "=== Running GNATprove level 2 (CCL.Scanner + all 8 SPARK boot units) ==="
+alr exec -- gnatprove -P "$TEST_GPR" \
+    -u ccl-scanner.adb elf2pe-converter.adb boot_config.adb boot_decompress.adb boot_picker_logic.adb elf_loader.adb multiboot2_builder.adb boot_signature.adb boot_state.adb \
+    --mode=all --level=2 --report=all --checks-as-errors=on -j4
+cat "$ROOT_DIR/tests/cubit-boot/build/gnatprove/gnatprove.out"
+echo "BOOT-001 SPARK PROOFS: PASS"

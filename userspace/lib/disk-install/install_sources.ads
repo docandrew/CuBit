@@ -64,8 +64,12 @@ package Install_Sources is
    Trees : Payload_Trees;
 
    --  Reads Source/INDEX into Trees and adds the storehouse and generation
-   --  entries.
-   procedure Walk (Source : String; Result : out Walk_Result);
+   --  entries. When Firmware_Setup is True, also stages the one-shot 8.3
+   --  marker EFI/CUBIT/FWSETUP.REQ on the ESP for cubit-boot.
+   procedure Walk
+     (Source         : String;
+      Result         : out Walk_Result;
+      Firmware_Setup : Boolean := False);
 
    --  The root tree's first generation record (Layout_Writer's
    --  Generation_First) after a Walk.

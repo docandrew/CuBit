@@ -7007,9 +7007,9 @@ procedure main is
    begin
       case Desktop_Shutdown.Current is
          when Desktop_Shutdown.Shutting_Down =>
-            return "Shut Down";
+            return Desktop_Shutdown.Progress_Title_Text;
          when Desktop_Shutdown.Refused =>
-            return "Shut Down Refused";
+            return Desktop_Shutdown.Refused_Title_Text;
          when others =>
             return Desktop_Shutdown.Title_Text;
       end case;
@@ -15836,13 +15836,17 @@ procedure main is
             begin
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
                LM.Click_Row (launchMenuState, launchMenu, hitLaunchItem (cursorX, cursorY), result);
-               if result = LM.Shut_Down then
+               if result in LM.Shut_Down | LM.Restart then
                   launchMenuOpen := False;
                   releaseHeldSurfaceKeys;
                   shutdownFocused := 1;
                   shutdownHover := 0;
                   shutdownPressing := 0;
-                  Desktop_Shutdown.Ask;
+                  if result = LM.Restart then
+                     Desktop_Shutdown.Ask_Restart;
+                  else
+                     Desktop_Shutdown.Ask;
+                  end if;
                   damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
                end if;
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
@@ -16520,15 +16524,19 @@ procedure main is
                   if result = LM.Launch then
                      launchMenuOpen := False;
                      performLaunchAction (entryIndex, damage);
-                  elsif result = LM.Shut_Down then
+                  elsif result in LM.Shut_Down | LM.Restart then
                      launchMenuOpen := False;
                      releaseHeldSurfaceKeys;
                      shutdownFocused := 1;
                      shutdownHover := 0;
                      shutdownPressing := 0;
-                     Desktop_Shutdown.Ask;
+                     if result = LM.Restart then
+                        Desktop_Shutdown.Ask_Restart;
+                     else
+                        Desktop_Shutdown.Ask;
+                     end if;
                      damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
-                  elsif result in LM.Close | LM.Restart then
+                  elsif result = LM.Close then
                      launchMenuOpen := False;
                   end if;
                end;

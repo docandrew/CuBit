@@ -1,0 +1,1355 @@
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--
+--  @summary
+--  install.app (BOOT-001.7): Interactive CuBitOS Desktop Installer Wizard.
+--
+--  @description
+--  Themed 3D-beveled CuBit.UI wizard inspired by clean declarative installers:
+--    1. Region, Language, Keyboard Layout & Timezone (extensible catalogs)
+--    2. Target Disk & Partition Layout (live installer.svc Disk_Info + visual
+--       GPT/ESP/Storehouse partition map)
+--    3. Bootloader (cubit-boot) & Personal Local Secure Boot CA Policy
+--    4. Review & Destructive Erase Confirmation
+--    5. Live Installation Progress (installer.svc Install + Install_Status)
+--    6. Completion & Optional Secure Boot Enrollment Walkthrough
+--
+--  All disk I/O is mediated strictly through installer.svc over
+--  CuBit.Installer_Protocol; install.app holds zero raw block or FS scopes.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Interfaces; use Interfaces;
+with CuBit.Console_Route;
+with CuBit.Device_Identities;
+with CuBit.Installer_Protocol;
+with CuBit.Keys;
+with CuBit.Logging;
+with CuBit.Memory_Loans;
+with CuBit.Messages; use CuBit.Messages;
+with CuBit.Monotonic;
+with CuBit.Process_Calls;
+with CuBit.UI;
+with CuBit.UI.App;
+with CuBit.UI.Controls;
+with CuBit.UI.Input;
+with CuBit.UI.Keycaps;
+with CuBit.UI.State;
+with CuBit.UI.Widgets;
+with CuBit.UI_Metrics;
+with Install_Wizard_Model;
+with Startup;
+
+procedure Main is
+   use ASCII;
+   package IP    renames CuBit.Installer_Protocol;
+   package DId   renames CuBit.Device_Identities;
+   package M     renames Install_Wizard_Model;
+   package Keys  renames CuBit.Keys;
+   use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Start_Result,
+            IP.Identity_Proof;
+   use type M.Wizard_Step, M.Install_Mode, M.Boot_Splash_Mode, M.Secure_Boot_Policy;
+
+   INITIAL_WIDTH    : constant Positive := 920;
+   INITIAL_HEIGHT   : constant Positive := 560;
+   MIN_WIDTH        : constant Positive := 780;
+   MIN_HEIGHT       : constant Positive := 520;
+   POLL_INTERVAL_MS : constant Unsigned_64 := 250;
+   CALL_DEADLINE_MS : constant Unsigned_64 := 30_000;
+   SOURCE_PAYLOAD   : constant String := "@cd:0/install";
+
+   --  CuBit brand accent colors for partition bar & step badges (blends cleanly
+   --  with the system theme while echoing the cubit-boot teal/lavender palette).
+   COLOR_ESP_TOP    : constant CuBit.UI.Color := 16#2D8A9E#;
+   COLOR_ESP_BOT    : constant CuBit.UI.Color := 16#1F6A7B#;
+   COLOR_ROOT_TOP   : constant CuBit.UI.Color := 16#6B5E99#;
+   COLOR_ROOT_BOT   : constant CuBit.UI.Color := 16#51457A#;
+   COLOR_DONE_BG    : constant CuBit.UI.Color := 16#2E7D64#;
+   COLOR_WHITE      : constant CuBit.UI.Color := 16#FFFFFF#;
+
+   --  Control IDs
+   CTRL_BACK         : constant CuBit.UI.Controls.Control_ID := 1;
+   CTRL_NEXT         : constant CuBit.UI.Controls.Control_ID := 2;
+   CTRL_RESCAN       : constant CuBit.UI.Controls.Control_ID := 3;
+   CTRL_CONFIRM      : constant CuBit.UI.Controls.Control_ID := 4;
+   CTRL_MODE_FRESH   : constant CuBit.UI.Controls.Control_ID := 10;
+   CTRL_MODE_UPDATE  : constant CuBit.UI.Controls.Control_ID := 11;
+   CTRL_ESP_260      : constant CuBit.UI.Controls.Control_ID := 12;
+   CTRL_ESP_512      : constant CuBit.UI.Controls.Control_ID := 13;
+   CTRL_ESP_1024     : constant CuBit.UI.Controls.Control_ID := 14;
+   CTRL_SPLASH_BGRT  : constant CuBit.UI.Controls.Control_ID := 15;
+   CTRL_SPLASH_MENU  : constant CuBit.UI.Controls.Control_ID := 16;
+   CTRL_SB_LOCAL_CA  : constant CuBit.UI.Controls.Control_ID := 17;
+   CTRL_SB_STANDARD  : constant CuBit.UI.Controls.Control_ID := 18;
+   CTRL_SB_FW_UI     : constant CuBit.UI.Controls.Control_ID := 19;
+   CTRL_SB_FW_UI_LBL : constant CuBit.UI.Controls.Control_ID := 20;
+   CTRL_CONFIRM_LBL  : constant CuBit.UI.Controls.Control_ID := 21;
+   CTRL_LANG_BASE    : constant CuBit.UI.Controls.Control_ID := 40;
+   CTRL_KBD_BASE     : constant CuBit.UI.Controls.Control_ID := 60;
+   CTRL_TZ_BASE      : constant CuBit.UI.Controls.Control_ID := 80;
+   CTRL_DISK_BASE    : constant CuBit.UI.Controls.Control_ID := 100;
+
+   Win      : CuBit.UI.App.Window;
+   UI       : CuBit.UI.State.UI_State;
+   Controls : CuBit.UI.Controls.Control_Map;
+
+   State         : M.Wizard_State := (others => <>);
+   Progress      : IP.Install_Progress := (others => <>);
+   IP_Loan       : CuBit.Memory_Loans.Buffer;
+   Loan_Ready    : Boolean := False;
+   Next_Poll_Ms  : Unsigned_64 := 0;
+   Start_Pending : Boolean := False;
+
+   Status_Buf : String (1 .. 140) := [others => ' '];
+   Status_Len : Natural := 0;
+
+   procedure Set_Status (Text : String) is
+      N : constant Natural := Natural'Min (Text'Length, Status_Buf'Length);
+   begin
+      Status_Len := N;
+      if N > 0 then
+         Status_Buf (1 .. N) := Text (Text'First .. Text'First + N - 1);
+      end if;
+   end Set_Status;
+
+   function Status_Text return String is
+     (Status_Buf (1 .. Status_Len));
+
+   function Trim_Img (S : String) return String is
+   begin
+      if S'Length > 0 and then S (S'First) = ' ' then
+         return S (S'First + 1 .. S'Last);
+      end if;
+      return S;
+   end Trim_Img;
+
+   function U64_Str (V : Unsigned_64) return String is
+     (Trim_Img (Unsigned_64'Image (V)));
+
+   function Step_Num_Str (Step : M.Wizard_Step) return String is
+     (U64_Str (Unsigned_64 (M.Wizard_Step'Pos (Step) + 1)));
+
+   function Step_Name_Only (Step : M.Wizard_Step) return String is
+     (case Step is
+         when M.Step_Region     => "Region & Keyboard",
+         when M.Step_Disk       => "Disk & Layout",
+         when M.Step_Boot       => "Boot & Security",
+         when M.Step_Review     => "Review & Confirm",
+         when M.Step_Installing => "Installing",
+         when M.Step_Complete   => "Complete");
+
+   function Step_Subtitle (Step : M.Wizard_Step) return String is
+     (case Step is
+         when M.Step_Region     => "Choose your system language, keyboard layout, and time zone.",
+         when M.Step_Disk       => "Select an internal drive and configure the GPT + EFI partition layout.",
+         when M.Step_Boot       => "Configure cubit-boot startup polish and personal UEFI Secure Boot CA policy.",
+         when M.Step_Review     => "Verify every setting below before writing CuBitOS to your target disk.",
+         when M.Step_Installing => "Writing GPT, ext2 Storehouse, System Snapshot 1, and cubit-boot ESP...",
+         when M.Step_Complete   => "Review installation results and next steps before rebooting.");
+
+   function Short_Language (Idx : M.Language_Index) return String is
+     (case Idx is
+         when 1 => "en_US",
+         when 2 => "en_GB",
+         when 3 => "de_DE",
+         when 4 => "fr_FR",
+         when 5 => "es_ES");
+
+   function Short_Keyboard (Idx : M.Keyboard_Index) return String is
+     (case Idx is
+         when 1 => "US QWERTY",
+         when 2 => "UK QWERTY",
+         when 3 => "US Dvorak",
+         when 4 => "US Colemak",
+         when 5 => "DE QWERTZ");
+
+   function Short_Timezone (Idx : M.Timezone_Index) return String is
+     (case Idx is
+         when 1 => "America/Denver",
+         when 2 => "America/New_York",
+         when 3 => "America/Chicago",
+         when 4 => "America/Los_Angeles",
+         when 5 => "UTC",
+         when 6 => "Europe/London",
+         when 7 => "Europe/Berlin",
+         when 8 => "Asia/Tokyo");
+
+   function Format_Size (MiB : Unsigned_64) return String is
+   begin
+      if MiB >= 1024 then
+         declare
+            GiB   : constant Unsigned_64 := MiB / 1024;
+            Tenth : constant Unsigned_64 := ((MiB mod 1024) * 10) / 1024;
+         begin
+            return U64_Str (GiB) & "." & U64_Str (Tenth) & " GiB";
+         end;
+      else
+         return U64_Str (MiB) & " MiB";
+      end if;
+   end Format_Size;
+
+   ---------------------------------------------------------------------------
+   --  installer.svc IPC (CuBit.Installer_Protocol)
+   ---------------------------------------------------------------------------
+
+   function Identity_Str (T : DId.Identity_Text) return String is
+     (T.Value (1 .. T.Length));
+
+   function Installer_Available return Boolean is
+     (Loan_Ready and then Startup.Installer.Present);
+
+   function IP_Call (Label : Unsigned_32; Words : MessageWords) return Message is
+      Msg : Message :=
+        (tag          => (label => Label, length => IP.Request_Words, protocol => 0,
+                          ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => Words,
+         senderDomain => <>);
+   begin
+      Msg.tag := capCall (Startup.Installer.Value, Msg, CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
+      return Msg;
+   end IP_Call;
+
+   function IP_Call_Lent (Label : Unsigned_32; Words : MessageWords; Writable : Boolean) return Message is
+      Msg : Message :=
+        (tag          => (label => Label, length => IP.Request_Words, protocol => 0,
+                          ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => Words,
+         senderDomain => <>);
+   begin
+      Msg.tag := CuBit.Memory_Loans.Call_Lending
+        (Startup.Installer.Value, Msg, IP_Loan, Writable => Writable,
+         Deadline => CuBit.Monotonic.Milliseconds + CALL_DEADLINE_MS);
+      return Msg;
+   end IP_Call_Lent;
+
+   procedure Scan_Disks is
+      Reply     : Message;
+      Item      : IP.Disk_Record;
+      Valid     : Boolean;
+      Count     : M.Disk_Count := 0;
+      Answered  : Boolean := False;
+   begin
+      State.Num_Disks := 0;
+      State.Selected_Disk := 1;
+      State.Confirm_Erase := False;
+      State.Installer_Online := False;
+
+      if not Installer_Available then
+         Set_Status ("Preview mode - installer.svc is not running in this session.");
+         return;
+      end if;
+
+      for Ord in IP.Disk_Ordinal range 0 .. IP.Disk_Ordinal (M.Max_Disks - 1) loop
+         Reply := IP_Call_Lent (IP.Disk_Info, [Unsigned_64 (Ord), 0, 0, 0], Writable => True);
+         if Reply.tag.label = IP.Reply_OK then
+            Answered := True;
+            declare
+               Shared : constant IP.Page with Import, Address => IP_Loan.Base;
+               Copy   : constant IP.Page := Shared;
+            begin
+               IP.Decode_Disk (Copy, Item, Valid);
+            end;
+            if Valid and then Count < M.Max_Disks then
+               Count := Count + 1;
+               State.Disks (Count) := (Ordinal => Ord, Info => Item);
+            end if;
+         elsif Reply.tag.label = IP.Reply_No_Device
+           or else Reply.tag.label = IP.Reply_Busy
+           or else Reply.tag.label = IP.Reply_Error
+         then
+            Answered := True;
+         end if;
+      end loop;
+
+      State.Installer_Online := Answered;
+      State.Num_Disks := Count;
+      if not State.Installer_Online then
+         Set_Status ("Preview mode - installer.svc unavailable.");
+      elsif Count = 0 then
+         Set_Status ("No installable internal disks detected. Attach a disk and press F5.");
+      else
+         Set_Status ("Ready - discovered " & U64_Str (Unsigned_64 (Count)) & " installable storage device(s).");
+      end if;
+   end Scan_Disks;
+
+   procedure Launch_Install is
+      Target  : M.Disk_Entry;
+      Req     : IP.Install_Request;
+      Reply   : Message;
+      Started : IP.Start_Result;
+   begin
+      if not Installer_Available or else State.Num_Disks = 0 then
+         M.Mark_Finished (State, Succeeded => False);
+         Progress := (State => IP.Finished, Outcome => IP.No_Such_Disk, others => <>);
+         Set_Status ("Install failed: installer.svc is unavailable.");
+         return;
+      end if;
+
+      Target := State.Disks (State.Selected_Disk);
+      Req :=
+        (Disk               => Target.Ordinal,
+         Confirmation       => Target.Info.Identity,
+         Confirm_Blocks     => Target.Info.Blocks,
+         Confirm_Block_Size => Target.Info.Block_Size,
+         Ratio              => M.Recommended_Inode_Ratio
+                                 (M.Disk_Size_MiB (Target.Info.Blocks, Target.Info.Block_Size)),
+         ESP_Size           => M.ESP_Size_MiB (State.ESP),
+         Next_Boot          => (if State.Secure_Boot = M.Local_Personal_CA
+                                  and then State.Boot_To_Firmware
+                                then IP.Firmware_Setup
+                                else IP.Normal_Boot),
+         Length             => SOURCE_PAYLOAD'Length,
+         Source             => [others => ' ']);
+      Req.Source (1 .. SOURCE_PAYLOAD'Length) := SOURCE_PAYLOAD;
+
+      declare
+         Shared : IP.Page with Import, Address => IP_Loan.Base;
+      begin
+         Shared := IP.Encode_Install (Req);
+      end;
+
+      Reply := IP_Call_Lent (IP.Install, [0, 0, 0, 0], Writable => False);
+      if Reply.tag.label /= IP.Reply_OK
+        or else Reply.words (0) > IP.Start_Result'Enum_Rep (IP.Start_Result'Last)
+      then
+         M.Mark_Finished (State, Succeeded => False);
+         Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
+         Set_Status ("installer.svc rejected the Install IPC request.");
+         return;
+      end if;
+
+      Started := IP.Start_Result'Enum_Val (Reply.words (0));
+      if Started /= IP.Started then
+         M.Mark_Finished (State, Succeeded => False);
+         Progress := (State => IP.Finished, Outcome => IP.Bad_Request, others => <>);
+         Set_Status ("installer.svc refused to start install (busy or rejected).");
+         return;
+      end if;
+
+      Progress := (State => IP.Running, Step => IP.Checking, others => <>);
+      Next_Poll_Ms := CuBit.Monotonic.Milliseconds + POLL_INTERVAL_MS;
+      Set_Status ("Installing CuBitOS onto disk #" & U64_Str (Unsigned_64 (Target.Ordinal)) & "...");
+   end Launch_Install;
+
+   procedure Poll_Install_Status is
+      Reply : Message;
+      P     : IP.Install_Progress;
+      Valid : Boolean;
+   begin
+      if not Installer_Available then
+         return;
+      end if;
+      Reply := IP_Call (IP.Install_Status, [0, 0, 0, 0]);
+      if Reply.tag.label /= IP.Reply_OK or else Reply.tag.length /= IP.Status_Words'Length then
+         return;
+      end if;
+      declare
+         SW : constant IP.Status_Words :=
+           [Reply.words (0), Reply.words (1), Reply.words (2), Reply.words (3)];
+      begin
+         IP.Decode_Status (SW, P, Valid);
+      end;
+      if not Valid then
+         return;
+      end if;
+      Progress := P;
+      if P.State = IP.Finished then
+         M.Mark_Finished (State, Succeeded => P.Outcome = IP.Installed);
+         if P.Outcome = IP.Installed then
+            Set_Status ("CuBitOS installed cleanly! Remove install media and reboot.");
+         else
+            Set_Status ("Install failed: " & M.Outcome_Label (P.Outcome));
+         end if;
+      else
+         Set_Status ("Step: " & M.Install_Step_Label (P.Step));
+      end if;
+   end Poll_Install_Status;
+
+   ---------------------------------------------------------------------------
+   --  Themed 3D-Beveled Step Renderers (CuBit.UI)
+   ---------------------------------------------------------------------------
+
+   procedure Draw_Sunken_Box
+     (C      : CuBit.UI.Canvas;
+      R      : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme;
+      Fill   : CuBit.UI.Color)
+   is
+   begin
+      CuBit.UI.Fill_Rect (C, R, Fill);
+      CuBit.UI.Stroke_Rect (C, R, Colors.shadow, Colors.highlight);
+   end Draw_Sunken_Box;
+
+   procedure Render_Step_Rail
+     (C      : CuBit.UI.Canvas;
+      Bounds : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      Inner  : CuBit.UI.Rect;
+      Y      : Natural;
+      Row_H  : constant Natural := 30;
+      Pill_S : constant Natural := 20;
+   begin
+      CuBit.UI.Widgets.Panel (C, Bounds, Colors, Inner, padding => 10);
+
+      CuBit.UI.Widgets.Label
+        (C, (x => Inner.x + 2, y => Inner.y, w => Inner.w - 4, h => 20),
+         Colors, "SETUP STEPS", muted => True);
+      Y := Inner.y + 24;
+
+      for Step in M.Wizard_Step loop
+         declare
+            Is_Current : constant Boolean := Step = State.Step;
+            Is_Done    : constant Boolean := Step < State.Step;
+            Row_R      : constant CuBit.UI.Rect := (x => Inner.x, y => Y, w => Inner.w, h => Row_H);
+            Pill_R     : constant CuBit.UI.Rect :=
+              (x => Row_R.x + 6, y => Row_R.y + (Row_H - Pill_S) / 2, w => Pill_S, h => Pill_S);
+            Num_S      : constant String := Step_Num_Str (Step);
+            Num_W      : constant Natural := CuBit.UI.UI_Text_Width (Num_S);
+            Text_X     : constant Natural := Pill_R.x + Pill_S + 8;
+         begin
+            if Is_Current then
+               CuBit.UI.Fill_Vertical_Gradient
+                 (C, Row_R, Colors.activeTitleTop, Colors.activeTitleBottom);
+               CuBit.UI.Stroke_Rect (C, Row_R, Colors.highlight, Colors.darkShadow);
+               CuBit.UI.Fill_Rect (C, Pill_R, COLOR_WHITE);
+               CuBit.UI.Stroke_Rect (C, Pill_R, Colors.darkShadow, Colors.highlight);
+               CuBit.UI.Draw_UI_Text
+                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y + 1,
+                  Num_S, Colors.selection, COLOR_WHITE);
+               CuBit.UI.Draw_UI_Text_Transparent
+                 (C, Text_X, Row_R.y + 6, Step_Name_Only (Step), Colors.selectionText);
+            elsif Is_Done then
+               CuBit.UI.Fill_Rect (C, Pill_R, COLOR_DONE_BG);
+               CuBit.UI.Stroke_Rect (C, Pill_R, Colors.highlight, Colors.darkShadow);
+               CuBit.UI.Draw_UI_Text
+                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y + 1,
+                  Num_S, COLOR_WHITE, COLOR_DONE_BG);
+               CuBit.UI.Widgets.Label
+                 (C, (x => Text_X, y => Row_R.y + 5, w => Row_R.w - 38, h => 20),
+                  Colors, Step_Name_Only (Step), muted => False);
+            else
+               Draw_Sunken_Box (C, Pill_R, Colors, Colors.panel);
+               CuBit.UI.Draw_UI_Text
+                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y + 1,
+                  Num_S, Colors.muted, Colors.panel);
+               CuBit.UI.Widgets.Label
+                 (C, (x => Text_X, y => Row_R.y + 5, w => Row_R.w - 38, h => 20),
+                  Colors, Step_Name_Only (Step), muted => True);
+            end if;
+         end;
+         Y := Y + Row_H + 5;
+      end loop;
+
+      --  Live Declarative Summary Card pinned to the bottom of the left rail
+      declare
+         Card_H : constant Natural := 162;
+         Card_Y : constant Natural :=
+           (if Inner.y + Inner.h > Card_H then Inner.y + Inner.h - Card_H else Y + 8);
+         Card_R : constant CuBit.UI.Rect := (x => Inner.x, y => Card_Y, w => Inner.w, h => Card_H);
+         SY     : Natural := Card_Y + 6;
+
+         procedure Summary_Line (K, V : String) is
+         begin
+            CuBit.UI.Widgets.Label
+              (C, (x => Card_R.x + 8, y => SY, w => Card_R.w - 16, h => 17),
+               Colors, K, muted => True);
+            CuBit.UI.Widgets.Label
+              (C, (x => Card_R.x + 8, y => SY + 17, w => Card_R.w - 16, h => 18),
+               Colors, V, muted => False);
+            SY := SY + 38;
+         end Summary_Line;
+      begin
+         if Card_Y >= Y + 4 then
+            Draw_Sunken_Box (C, Card_R, Colors, Colors.panel);
+            Summary_Line ("LOCALE", Short_Language (State.Language) & " / " & Short_Keyboard (State.Keyboard));
+            Summary_Line ("TIME ZONE", Short_Timezone (State.Timezone));
+            if State.Num_Disks > 0 then
+               declare
+                  D : M.Disk_Entry renames State.Disks (State.Selected_Disk);
+               begin
+                  Summary_Line
+                    ("TARGET DISK",
+                     "Disk #" & U64_Str (Unsigned_64 (D.Ordinal)) & " ("
+                     & Format_Size (M.Disk_Size_MiB (D.Info.Blocks, D.Info.Block_Size)) & ")");
+               end;
+            else
+               Summary_Line ("TARGET DISK", "None selected");
+            end if;
+            Summary_Line
+              ("BOOT & SECURITY",
+               (if State.Secure_Boot = M.Local_Personal_CA
+                then "cubit-boot + Local CA"
+                else "cubit-boot (Standard)"));
+         end if;
+      end;
+   end Render_Step_Rail;
+
+   procedure Render_Step_Region
+     (C      : CuBit.UI.Canvas;
+      Area   : CuBit.UI.Rect;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      Gap    : constant Natural := 10;
+      Col_W  : constant Natural := (if Area.w > Gap then (Area.w - Gap) / 2 else Area.w);
+      Top_H  : constant Natural := 178;
+      Bot_Y  : constant Natural := Area.y + Top_H + Gap;
+      Bot_H  : constant Natural := 152;
+      Lang_R : constant CuBit.UI.Rect := (x => Area.x, y => Area.y, w => Col_W, h => Top_H);
+      Kbd_R  : constant CuBit.UI.Rect := (x => Area.x + Col_W + Gap, y => Area.y, w => Area.w - Col_W - Gap, h => Top_H);
+      TZ_R   : constant CuBit.UI.Rect := (x => Area.x, y => Bot_Y, w => Area.w, h => Bot_H);
+      Note_Y : constant Natural := Bot_Y + Bot_H + Gap;
+      Note_H : constant Natural := (if Area.y + Area.h > Note_Y then Area.y + Area.h - Note_Y else 0);
+      In_L, In_K, In_T : CuBit.UI.Rect;
+      Res    : CuBit.UI.Widget_Result;
+      Sel    : Natural;
+   begin
+      CuBit.UI.Widgets.Group_Box (C, Lang_R, Colors, "System Language", In_L, 8);
+      Sel := Natural (State.Language);
+      for I in M.Language_Index loop
+         CuBit.UI.Widgets.List_Item
+           (C, UI, Controls, CTRL_LANG_BASE + I,
+            (x => In_L.x, y => In_L.y + (I - 1) * 28, w => In_L.w, h => 26),
+            Damage, Colors, M.Language_Name (I), I, Sel, Res);
+      end loop;
+      if Sel in M.Language_Index then
+         State.Language := M.Language_Index (Sel);
+      end if;
+
+      CuBit.UI.Widgets.Group_Box (C, Kbd_R, Colors, "Keyboard Layout", In_K, 8);
+      Sel := Natural (State.Keyboard);
+      for I in M.Keyboard_Index loop
+         CuBit.UI.Widgets.List_Item
+           (C, UI, Controls, CTRL_KBD_BASE + I,
+            (x => In_K.x, y => In_K.y + (I - 1) * 28, w => In_K.w, h => 26),
+            Damage, Colors, M.Keyboard_Name (I), I, Sel, Res);
+      end loop;
+      if Sel in M.Keyboard_Index then
+         State.Keyboard := M.Keyboard_Index (Sel);
+      end if;
+
+      CuBit.UI.Widgets.Group_Box (C, TZ_R, Colors, "Time Zone", In_T, 8);
+      Sel := Natural (State.Timezone);
+      declare
+         Half_W : constant Natural := (if In_T.w > 10 then (In_T.w - 10) / 2 else In_T.w);
+      begin
+         for I in M.Timezone_Index loop
+            declare
+               Col_Idx : constant Natural := (if I <= 4 then 0 else 1);
+               Row_Idx : constant Natural := (if I <= 4 then I - 1 else I - 5);
+               RX      : constant Natural := In_T.x + Col_Idx * (Half_W + 10);
+               RY      : constant Natural := In_T.y + Row_Idx * 28;
+            begin
+               CuBit.UI.Widgets.List_Item
+                 (C, UI, Controls, CTRL_TZ_BASE + I,
+                  (x => RX, y => RY, w => Half_W, h => 26),
+                  Damage, Colors, M.Timezone_Name (I), I, Sel, Res);
+            end;
+         end loop;
+      end;
+      if Sel in M.Timezone_Index then
+         State.Timezone := M.Timezone_Index (Sel);
+      end if;
+
+      if Note_H >= 34 then
+         declare
+            Note_R : constant CuBit.UI.Rect := (x => Area.x, y => Note_Y, w => Area.w, h => Natural'Min (Note_H, 44));
+         begin
+            Draw_Sunken_Box (C, Note_R, Colors, Colors.panel);
+            CuBit.UI.Widgets.Label
+              (C, (x => Note_R.x + 10, y => Note_R.y + (Note_R.h - 18) / 2, w => Note_R.w - 20, h => 20),
+               Colors,
+               "Active profile: " & M.Language_Name (State.Language)
+               & "  |  " & Short_Keyboard (State.Keyboard)
+               & "  |  " & Short_Timezone (State.Timezone),
+               muted => False);
+         end;
+      end if;
+   end Render_Step_Region;
+
+   procedure Render_Partition_Bar
+     (C      : CuBit.UI.Canvas;
+      Bounds : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      ESP_MiB  : constant Unsigned_64 := Unsigned_64 (M.ESP_Size_MiB (State.ESP));
+      Disk_MiB : constant Unsigned_64 :=
+        (if State.Num_Disks > 0
+         then M.Disk_Size_MiB
+           (State.Disks (State.Selected_Disk).Info.Blocks,
+            State.Disks (State.Selected_Disk).Info.Block_Size)
+         else 131_072);
+      Root_MiB : constant Unsigned_64 :=
+        (if Disk_MiB > ESP_MiB + 8 then Disk_MiB - ESP_MiB - 8 else 0);
+      Bar_R    : constant CuBit.UI.Rect := (x => Bounds.x, y => Bounds.y, w => Bounds.w, h => 28);
+      In_W     : constant Natural := (if Bar_R.w > 4 then Bar_R.w - 4 else 1);
+      ESP_W    : constant Natural :=
+        Natural'Min (In_W / 3,
+          Natural'Max (156, (case State.ESP is
+                                when M.ESP_260_MiB  => 156,
+                                when M.ESP_512_MiB  => 188,
+                                when M.ESP_1024_MiB => 224)));
+      Root_W   : constant Natural := (if In_W > ESP_W + 2 then In_W - ESP_W - 2 else 0);
+      ESP_R    : constant CuBit.UI.Rect := (x => Bar_R.x + 2, y => Bar_R.y + 2, w => ESP_W, h => Bar_R.h - 4);
+      Root_R   : constant CuBit.UI.Rect := (x => ESP_R.x + ESP_W + 2, y => Bar_R.y + 2, w => Root_W, h => Bar_R.h - 4);
+      ESP_Txt  : constant String := "ESP " & U64_Str (ESP_MiB) & " MiB (FAT32)";
+      Root_Txt : constant String := "CuBitOS Storehouse (" & Format_Size (Root_MiB) & " ext2)";
+   begin
+      Draw_Sunken_Box (C, Bar_R, Colors, Colors.darkShadow);
+      CuBit.UI.Fill_Vertical_Gradient (C, ESP_R, COLOR_ESP_TOP, COLOR_ESP_BOT);
+      CuBit.UI.Stroke_Rect (C, ESP_R, Colors.highlight, Colors.darkShadow);
+      CuBit.UI.Draw_UI_Text_Transparent (C, ESP_R.x + 8, ESP_R.y + 4, ESP_Txt, COLOR_WHITE);
+
+      if Root_W > 60 then
+         CuBit.UI.Fill_Vertical_Gradient (C, Root_R, COLOR_ROOT_TOP, COLOR_ROOT_BOT);
+         CuBit.UI.Stroke_Rect (C, Root_R, Colors.highlight, Colors.darkShadow);
+         CuBit.UI.Draw_UI_Text_Transparent (C, Root_R.x + 10, Root_R.y + 4, Root_Txt, COLOR_WHITE);
+      end if;
+   end Render_Partition_Bar;
+
+   procedure Render_Step_Disk
+     (C      : CuBit.UI.Canvas;
+      Area   : CuBit.UI.Rect;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      Gap     : constant Natural := 10;
+      Disks_H : constant Natural := 184;
+      Disks_R : constant CuBit.UI.Rect := (x => Area.x, y => Area.y, w => Area.w, h => Disks_H);
+      Opts_Y  : constant Natural := Area.y + Disks_H + Gap;
+      Opts_H  : constant Natural := (if Area.y + Area.h > Opts_Y then Area.y + Area.h - Opts_Y else 170);
+      Opts_R  : constant CuBit.UI.Rect := (x => Area.x, y => Opts_Y, w => Area.w, h => Opts_H);
+      In_D, In_O : CuBit.UI.Rect;
+      Res     : CuBit.UI.Widget_Result;
+      Sel     : Natural := Natural (State.Selected_Disk);
+      Mode_V  : Natural := (if State.Mode = M.Fresh_Install then 0 else 1);
+      ESP_V   : Natural := M.ESP_Preset'Pos (State.ESP);
+   begin
+      CuBit.UI.Widgets.Group_Box (C, Disks_R, Colors, "Target Storage Device", In_D, 8);
+      if State.Num_Disks = 0 then
+         CuBit.UI.Widgets.Label
+           (C, (x => In_D.x, y => In_D.y + 8, w => In_D.w, h => 24),
+            Colors,
+            (if State.Installer_Online
+             then "No internal storage devices detected."
+             else "installer.svc not running - previewing wizard without live block devices."),
+            muted => True);
+      else
+         --  Subtle sunken header strip
+         declare
+            Hdr_R : constant CuBit.UI.Rect := (x => In_D.x, y => In_D.y, w => In_D.w, h => 22);
+         begin
+            Draw_Sunken_Box (C, Hdr_R, Colors, Colors.panel);
+            CuBit.UI.Widgets.Label
+              (C, (x => Hdr_R.x + 8, y => Hdr_R.y + 2, w => Hdr_R.w - 16, h => 18),
+               Colors, "Discovered Internal Storage Devices (via installer.svc)", muted => True);
+         end;
+
+         for I in 1 .. State.Num_Disks loop
+            declare
+               D      : M.Disk_Entry renames State.Disks (I);
+               Model  : constant String := Identity_Str (D.Info.Identity.Model);
+               Serial : constant String := Identity_Str (D.Info.Identity.Serial);
+               Size_S : constant String :=
+                 Format_Size (M.Disk_Size_MiB (D.Info.Blocks, D.Info.Block_Size))
+                 & ", " & U64_Str (Unsigned_64 (D.Info.Block_Size)) & "B sectors";
+               Row_S  : constant String :=
+                 "Disk #" & U64_Str (Unsigned_64 (D.Ordinal))
+                 & "  -  " & (if Model'Length > 0 then Model else "Internal Storage")
+                 & (if Serial'Length > 0 then "  [" & Serial & "]" else "")
+                 & "   (" & Size_S & ")";
+            begin
+               CuBit.UI.Widgets.List_Item
+                 (C, UI, Controls, CTRL_DISK_BASE + I,
+                  (x => In_D.x, y => In_D.y + 26 + (I - 1) * 28, w => In_D.w, h => 26),
+                  Damage, Colors, Row_S, I, Sel, Res);
+            end;
+         end loop;
+         if Sel in 1 .. State.Num_Disks then
+            M.Select_Disk (State, M.Disk_Index (Sel));
+         end if;
+      end if;
+
+      declare
+         Btn_W : constant Natural := CuBit.UI.Widgets.Button_Width ("Rescan Disks", Keys.Chord'(Pressed => Keys.F5, others => <>));
+         Btn_Y : constant Natural := In_D.y + (if In_D.h > 28 then In_D.h - 26 else 0);
+      begin
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTRL_RESCAN,
+            (x => In_D.x, y => Btn_Y, w => Btn_W, h => 26),
+            Damage, Colors, "Rescan Disks", Res,
+            retainedInput => True,
+            hint => Keys.Chord'(Pressed => Keys.F5, others => <>));
+      end;
+
+      CuBit.UI.Widgets.Group_Box (C, Opts_R, Colors, "Partitioning & GPT Layout Preview", In_O, 8);
+      CuBit.UI.Widgets.Radio_Button
+        (C, UI, Controls, CTRL_MODE_FRESH,
+         (x => In_O.x, y => In_O.y, w => In_O.w, h => 22),
+         Damage, Colors, M.Mode_Name (M.Fresh_Install), 0, Mode_V, Res);
+      CuBit.UI.Widgets.Radio_Button
+        (C, UI, Controls, CTRL_MODE_UPDATE,
+         (x => In_O.x, y => In_O.y + 26, w => In_O.w, h => 22),
+         Damage, Colors, M.Mode_Name (M.In_Place_Update), 1, Mode_V, Res,
+         enabled => False);
+      State.Mode := (if Mode_V = 0 then M.Fresh_Install else M.In_Place_Update);
+
+      CuBit.UI.Widgets.Label
+        (C, (x => In_O.x, y => In_O.y + 56, w => In_O.w, h => 20),
+         Colors, "EFI System Partition (ESP) size for cubit-boot & compressed System Snapshots:", muted => True);
+      declare
+         RW : constant Natural := 162;
+         RY : constant Natural := In_O.y + 78;
+      begin
+         CuBit.UI.Widgets.Radio_Button
+           (C, UI, Controls, CTRL_ESP_260,
+            (x => In_O.x, y => RY, w => RW, h => 22),
+            Damage, Colors, "260 MiB (Standard)", 0, ESP_V, Res);
+         CuBit.UI.Widgets.Radio_Button
+           (C, UI, Controls, CTRL_ESP_512,
+            (x => In_O.x + RW + 8, y => RY, w => RW + 42, h => 22),
+            Damage, Colors, "512 MiB (Recommended)", 1, ESP_V, Res);
+         CuBit.UI.Widgets.Radio_Button
+           (C, UI, Controls, CTRL_ESP_1024,
+            (x => In_O.x + 2 * RW + 56, y => RY, w => RW, h => 22),
+            Damage, Colors, "1024 MiB (Large)", 2, ESP_V, Res);
+         if ESP_V <= M.ESP_Preset'Pos (M.ESP_Preset'Last) then
+            State.ESP := M.ESP_Preset'Val (ESP_V);
+         end if;
+      end;
+
+      if In_O.h >= 142 then
+         Render_Partition_Bar
+           (C, (x => In_O.x, y => In_O.y + 112, w => In_O.w, h => 28), Colors);
+      end if;
+   end Render_Step_Disk;
+
+   procedure Render_Step_Boot
+     (C      : CuBit.UI.Canvas;
+      Area   : CuBit.UI.Rect;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      Gap     : constant Natural := 10;
+      Boot_H  : constant Natural := 152;
+      Boot_R  : constant CuBit.UI.Rect := (x => Area.x, y => Area.y, w => Area.w, h => Boot_H);
+      SB_Y    : constant Natural := Area.y + Boot_H + Gap;
+      SB_H    : constant Natural := (if Area.y + Area.h > SB_Y then Area.y + Area.h - SB_Y else 196);
+      SB_R    : constant CuBit.UI.Rect := (x => Area.x, y => SB_Y, w => Area.w, h => SB_H);
+      In_B, In_S : CuBit.UI.Rect;
+      Res     : CuBit.UI.Widget_Result;
+      Spl_V   : Natural := M.Boot_Splash_Mode'Pos (State.Splash);
+      SB_V    : Natural := M.Secure_Boot_Policy'Pos (State.Secure_Boot);
+   begin
+      CuBit.UI.Widgets.Group_Box (C, Boot_R, Colors, "Bootloader (cubit-boot Pure Ada/SPARK UEFI)", In_B, 8);
+      CuBit.UI.Widgets.Key_Value
+        (C, (x => In_B.x, y => In_B.y, w => In_B.w, h => 22),
+         Colors, "Loader", "cubit-boot (BOOTX64.EFI - compressed .Z snapshots & rollback)");
+      CuBit.UI.Widgets.Label
+        (C, (x => In_B.x, y => In_B.y + 28, w => In_B.w, h => 20),
+         Colors, "Startup display behavior:", muted => True);
+      CuBit.UI.Widgets.Radio_Button
+        (C, UI, Controls, CTRL_SPLASH_BGRT,
+         (x => In_B.x, y => In_B.y + 52, w => In_B.w, h => 22),
+         Damage, Colors, M.Splash_Name (M.Seamless_BGRT), 0, Spl_V, Res);
+      CuBit.UI.Widgets.Radio_Button
+        (C, UI, Controls, CTRL_SPLASH_MENU,
+         (x => In_B.x, y => In_B.y + 78, w => In_B.w, h => 22),
+         Damage, Colors, M.Splash_Name (M.Always_Show_Menu), 1, Spl_V, Res);
+      if Spl_V <= M.Boot_Splash_Mode'Pos (M.Boot_Splash_Mode'Last) then
+         State.Splash := M.Boot_Splash_Mode'Val (Spl_V);
+      end if;
+
+      CuBit.UI.Widgets.Group_Box (C, SB_R, Colors, "UEFI Secure Boot CA Policy", In_S, 8);
+      CuBit.UI.Widgets.Radio_Button
+        (C, UI, Controls, CTRL_SB_LOCAL_CA,
+         (x => In_S.x, y => In_S.y, w => In_S.w, h => 22),
+         Damage, Colors, M.Secure_Boot_Name (M.Local_Personal_CA), 1, SB_V, Res);
+      CuBit.UI.Widgets.Radio_Button
+        (C, UI, Controls, CTRL_SB_STANDARD,
+         (x => In_S.x, y => In_S.y + 24, w => In_S.w, h => 22),
+         Damage, Colors, M.Secure_Boot_Name (M.Standard_Boot), 0, SB_V, Res);
+      if SB_V <= M.Secure_Boot_Policy'Pos (M.Secure_Boot_Policy'Last) then
+         State.Secure_Boot := M.Secure_Boot_Policy'Val (SB_V);
+      end if;
+
+      CuBit.UI.Widgets.Checkbox
+        (C, UI, Controls, CTRL_SB_FW_UI,
+         (x => In_S.x + 2, y => In_S.y + 52, w => 18, h => 18),
+         Damage, Colors, State.Boot_To_Firmware, Res,
+         enabled => State.Secure_Boot = M.Local_Personal_CA);
+      if Res.activated then
+         CuBit.UI.State.Request_Followup_Render (UI);
+      end if;
+      declare
+         Lbl_R : constant CuBit.UI.Rect :=
+           (x => In_S.x + 26, y => In_S.y + 50, w => In_S.w - 28, h => 20);
+         Lbl_Res : CuBit.UI.Widget_Result;
+      begin
+         if State.Secure_Boot = M.Local_Personal_CA then
+            CuBit.UI.Controls.Add (Controls, CTRL_SB_FW_UI_LBL, Lbl_R, Damage);
+            Lbl_Res := CuBit.UI.State.Button
+              (UI, CuBit.UI.Controls.Bounds (Controls, CTRL_SB_FW_UI_LBL),
+               CuBit.UI.State.Widget_ID (CTRL_SB_FW_UI_LBL));
+            if Lbl_Res.activated then
+               State.Boot_To_Firmware := not State.Boot_To_Firmware;
+               CuBit.UI.State.Request_Followup_Render (UI);
+            end if;
+         end if;
+         CuBit.UI.Widgets.Label
+           (C, Lbl_R, Colors,
+            "Restart into UEFI Setup (BIOS) on first boot to clear Secure Boot keys",
+            muted => State.Secure_Boot /= M.Local_Personal_CA);
+      end;
+
+      --  Sunken walkthrough & safety-guarantee callout
+      declare
+         Box_Y : constant Natural := In_S.y + 76;
+         Box_H : constant Natural := (if In_S.h > 78 then In_S.h - 78 else 84);
+         Box_R : constant CuBit.UI.Rect := (x => In_S.x, y => Box_Y, w => In_S.w, h => Box_H);
+      begin
+         Draw_Sunken_Box (C, Box_R, Colors, Colors.panel);
+         CuBit.UI.Widgets.Label
+           (C, (x => Box_R.x + 10, y => Box_R.y + 6, w => Box_R.w - 20, h => 18),
+            Colors, "Personal Secure Boot Enrollment & Recovery Guarantee:", muted => False);
+         CuBit.UI.Widgets.Label
+           (C, (x => Box_R.x + 10, y => Box_R.y + 26, w => Box_R.w - 20, h => 18),
+            Colors, "1. cubit-boot sets one-shot OsIndications -> reboots straight into UEFI Setup.", muted => True);
+         CuBit.UI.Widgets.Label
+           (C, (x => Box_R.x + 10, y => Box_R.y + 44, w => Box_R.w - 20, h => 18),
+            Colors, "2. Clear Secure Boot keys -> Save & Exit -> cubit-boot enrolls db/KEK/PK.", muted => True);
+         CuBit.UI.Widgets.Label
+           (C, (x => Box_R.x + 10, y => Box_R.y + 62, w => Box_R.w - 20, h => 18),
+            Colors, "3. Reversible: UEFI Setup 'Restore Factory Keys' restores Microsoft defaults anytime.", muted => True);
+      end;
+   end Render_Step_Boot;
+
+   procedure Render_Step_Review
+     (C      : CuBit.UI.Canvas;
+      Area   : CuBit.UI.Rect;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      Gap     : constant Natural := 10;
+      Conf_H  : constant Natural := 94;
+      Sum_H   : constant Natural := (if Area.h > Conf_H + Gap then Area.h - Conf_H - Gap else 200);
+      Sum_R   : constant CuBit.UI.Rect := (x => Area.x, y => Area.y, w => Area.w, h => Sum_H);
+      Conf_R  : constant CuBit.UI.Rect := (x => Area.x, y => Area.y + Sum_H + Gap, w => Area.w, h => Conf_H);
+      In_S, In_C : CuBit.UI.Rect;
+      Y       : Natural;
+      Res     : CuBit.UI.Widget_Result;
+
+      procedure Row (K, V : String) is
+      begin
+         if Y + 22 <= In_S.y + In_S.h then
+            CuBit.UI.Widgets.Key_Value (C, (x => In_S.x, y => Y, w => In_S.w, h => 22), Colors, K, V);
+            Y := Y + 24;
+         end if;
+      end Row;
+   begin
+      CuBit.UI.Widgets.Group_Box (C, Sum_R, Colors, "Declarative Installation Plan", In_S, 10);
+      Y := In_S.y;
+      Row ("Region & Input", Short_Language (State.Language) & "  |  " & Short_Keyboard (State.Keyboard) & "  |  " & Short_Timezone (State.Timezone));
+      if State.Num_Disks > 0 then
+         declare
+            D      : M.Disk_Entry renames State.Disks (State.Selected_Disk);
+            Model  : constant String := Identity_Str (D.Info.Identity.Model);
+            Serial : constant String := Identity_Str (D.Info.Identity.Serial);
+         begin
+            Row ("Target Disk", "Disk #" & U64_Str (Unsigned_64 (D.Ordinal)) & " - "
+                 & (if Model'Length > 0 then Model else "Internal Storage")
+                 & " (" & Format_Size (M.Disk_Size_MiB (D.Info.Blocks, D.Info.Block_Size)) & ")");
+            Row ("Identity Proof", (if Serial'Length > 0 then "Hardware Serial " & Serial else "Model & geometry")
+                 & " (" & U64_Str (Unsigned_64 (D.Info.Block_Size)) & "-byte sectors)");
+         end;
+      else
+         Row ("Target Disk", "(None selected)");
+      end if;
+      Row ("Disk Layout", "GPT + " & U64_Str (Unsigned_64 (M.ESP_Size_MiB (State.ESP))) & " MiB FAT32 ESP + ext2 Storehouse");
+      Row ("Bootloader", "cubit-boot - " & M.Splash_Name (State.Splash));
+      Row ("Secure Boot",
+           M.Secure_Boot_Name (State.Secure_Boot)
+           & (if State.Secure_Boot = M.Local_Personal_CA and then State.Boot_To_Firmware
+              then " + Boot to UEFI Setup" else ""));
+      Row ("Install Source", SOURCE_PAYLOAD);
+
+      if Y + 32 <= In_S.y + In_S.h then
+         Render_Partition_Bar (C, (x => In_S.x, y => Y + 4, w => In_S.w, h => 28), Colors);
+      end if;
+
+      CuBit.UI.Widgets.Group_Box (C, Conf_R, Colors, "Confirm Destructive Disk Write", In_C, 8);
+      CuBit.UI.Widgets.Checkbox
+        (C, UI, Controls, CTRL_CONFIRM,
+         (x => In_C.x, y => In_C.y + 8, w => 18, h => 18),
+         Damage, Colors, State.Confirm_Erase, Res,
+         enabled => State.Installer_Online and then State.Num_Disks > 0);
+      if Res.activated then
+         CuBit.UI.State.Request_Followup_Render (UI);
+      end if;
+      declare
+         Lbl_R : constant CuBit.UI.Rect :=
+           (x => In_C.x + 26, y => In_C.y + 6, w => In_C.w - 28, h => 22);
+         Lbl_Res : CuBit.UI.Widget_Result;
+      begin
+         if State.Installer_Online and then State.Num_Disks > 0 then
+            CuBit.UI.Controls.Add (Controls, CTRL_CONFIRM_LBL, Lbl_R, Damage);
+            Lbl_Res := CuBit.UI.State.Button
+              (UI, CuBit.UI.Controls.Bounds (Controls, CTRL_CONFIRM_LBL),
+               CuBit.UI.State.Widget_ID (CTRL_CONFIRM_LBL));
+            if Lbl_Res.activated then
+               State.Confirm_Erase := not State.Confirm_Erase;
+               CuBit.UI.State.Request_Followup_Render (UI);
+            end if;
+         end if;
+         CuBit.UI.Widgets.Label
+           (C, Lbl_R, Colors,
+            "I understand all existing data on the selected target disk will be permanently erased.");
+      end;
+      CuBit.UI.Widgets.Label
+        (C, (x => In_C.x + 26, y => In_C.y + 30, w => In_C.w - 28, h => 20),
+         Colors,
+         (if State.Installer_Online and then State.Num_Disks > 0
+          then "Press Space or click the checkbox above to arm the Install CuBitOS button."
+          else "Preview mode: start installer.svc from a live install medium to write to disk."),
+         muted => True);
+   end Render_Step_Review;
+
+   procedure Render_Step_Installing
+     (C      : CuBit.UI.Canvas;
+      Area   : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      In_P : CuBit.UI.Rect;
+      Pct  : constant Natural := M.Progress_Percent (Progress);
+      Y    : Natural;
+   begin
+      CuBit.UI.Widgets.Group_Box (C, Area, Colors, "Installing CuBitOS to Disk", In_P, 10);
+      CuBit.UI.Widgets.Label
+        (C, (x => In_P.x, y => In_P.y, w => In_P.w, h => 24),
+         Colors, "Current step: " & M.Install_Step_Label (Progress.Step));
+
+      declare
+         Bar_R   : constant CuBit.UI.Rect := (x => In_P.x, y => In_P.y + 28, w => In_P.w, h => 24);
+         Inner_W : constant Natural := (if Bar_R.w > 4 then Bar_R.w - 4 else 1);
+         Fill_W  : constant Natural := (Inner_W * Natural'Min (Pct, 100)) / 100;
+         Pct_S   : constant String := U64_Str (Unsigned_64 (Pct)) & "%";
+         Pct_W   : constant Natural := CuBit.UI.UI_Text_Width (Pct_S);
+      begin
+         Draw_Sunken_Box (C, Bar_R, Colors, Colors.panel);
+         if Fill_W > 0 then
+            CuBit.UI.Fill_Vertical_Gradient
+              (C, (x => Bar_R.x + 2, y => Bar_R.y + 2, w => Fill_W, h => Bar_R.h - 4),
+               COLOR_ESP_TOP, COLOR_ESP_BOT);
+            CuBit.UI.Stroke_Rect
+              (C, (x => Bar_R.x + 2, y => Bar_R.y + 2, w => Fill_W, h => Bar_R.h - 4),
+               Colors.highlight, Colors.darkShadow);
+         end if;
+         CuBit.UI.Draw_UI_Text_Transparent
+           (C, Bar_R.x + (Bar_R.w - Pct_W) / 2, Bar_R.y + 3, Pct_S,
+            (if Fill_W >= (Inner_W / 2) then COLOR_WHITE else Colors.text));
+      end;
+
+      CuBit.UI.Widgets.Key_Value
+        (C, (x => In_P.x, y => In_P.y + 60, w => In_P.w, h => 22),
+         Colors, "Files Staged",
+         U64_Str (Progress.Files_Done) & " / " & U64_Str (Progress.Files)
+         & "  (" & Format_Size (Progress.Bytes_Done / (1024 * 1024))
+         & " / " & Format_Size (Progress.Bytes / (1024 * 1024)) & ")");
+
+      Y := In_P.y + 92;
+      for Step in IP.Install_Step loop
+         if Y + 21 <= In_P.y + In_P.h then
+            declare
+               Mark : constant String :=
+                 (if Step < Progress.Step then "[x] "
+                  elsif Step = Progress.Step then "> "
+                  else "    ");
+            begin
+               CuBit.UI.Widgets.Label
+                 (C, (x => In_P.x + 8, y => Y, w => In_P.w - 16, h => 20),
+                  Colors, Mark & M.Install_Step_Label (Step),
+                  muted => Step > Progress.Step);
+            end;
+            Y := Y + 21;
+         end if;
+      end loop;
+   end Render_Step_Installing;
+
+   procedure Render_Step_Complete
+     (C      : CuBit.UI.Canvas;
+      Area   : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      In_C : CuBit.UI.Rect;
+      Y    : Natural;
+   begin
+      CuBit.UI.Widgets.Group_Box (C, Area, Colors, "Installation Result", In_C, 12);
+      Y := In_C.y;
+      if State.Install_Succeeded then
+         CuBit.UI.Widgets.Badge
+           (C, (x => In_C.x, y => Y, w => 180, h => 26),
+            Colors, "Installed Cleanly", CuBit.UI.Widgets.Badge_Good);
+         Y := Y + 36;
+         CuBit.UI.Widgets.Label
+           (C, (x => In_C.x, y => Y, w => In_C.w, h => 24),
+            Colors, "CuBitOS System Snapshot 1 and cubit-boot have been written and verified.");
+         Y := Y + 30;
+         CuBit.UI.Widgets.Key_Value
+           (C, (x => In_C.x, y => Y, w => In_C.w, h => 22),
+            Colors, "Disk Proof",
+            (if Progress.Proof = IP.Serial_Number then "Hardware Serial Number" else "Model & Geometry"));
+         Y := Y + 32;
+
+         CuBit.UI.Widgets.Label
+           (C, (x => In_C.x, y => Y, w => In_C.w, h => 22),
+            Colors, "Next Steps:", muted => False);
+         Y := Y + 26;
+         CuBit.UI.Widgets.Label
+           (C, (x => In_C.x + 8, y => Y, w => In_C.w - 16, h => 22),
+            Colors, "1. Open Apps -> Restart... (or Shut Down) and unplug the USB install medium.", muted => True);
+         Y := Y + 24;
+         if State.Secure_Boot = M.Local_Personal_CA then
+            CuBit.UI.Widgets.Label
+              (C, (x => In_C.x + 8, y => Y, w => In_C.w - 16, h => 22),
+               Colors,
+               (if State.Boot_To_Firmware
+                then "2. On first boot, cubit-boot restarts straight into UEFI Setup -> Clear Secure Boot Keys."
+                else "2. Optional Secure Boot: enter UEFI Setup -> Clear Secure Boot Keys (Setup Mode)."),
+               muted => True);
+            Y := Y + 24;
+            CuBit.UI.Widgets.Label
+              (C, (x => In_C.x + 8, y => Y, w => In_C.w - 16, h => 22),
+               Colors, "3. Save & Exit: cubit-boot prompts to enroll your CuBit CA and reboots with Secure Boot ON.", muted => True);
+         else
+            CuBit.UI.Widgets.Label
+              (C, (x => In_C.x + 8, y => Y, w => In_C.w - 16, h => 22),
+               Colors, "2. Your system will boot directly into CuBitOS Snapshot 1 via cubit-boot.", muted => True);
+         end if;
+      else
+         CuBit.UI.Widgets.Badge
+           (C, (x => In_C.x, y => Y, w => 180, h => 26),
+            Colors, "Install Failed", CuBit.UI.Widgets.Badge_Danger);
+         Y := Y + 36;
+         CuBit.UI.Widgets.Key_Value
+           (C, (x => In_C.x, y => Y, w => In_C.w, h => 24),
+            Colors, "Reason", M.Outcome_Label (Progress.Outcome));
+         Y := Y + 28;
+         CuBit.UI.Widgets.Key_Value
+           (C, (x => In_C.x, y => Y, w => In_C.w, h => 24),
+            Colors, "Last Step", M.Install_Step_Label (Progress.Step));
+      end if;
+   end Render_Step_Complete;
+
+   ---------------------------------------------------------------------------
+   --  Main Render & Event Loop (CuBit.UI.App)
+   ---------------------------------------------------------------------------
+
+   procedure Render (Win_Arg : in out CuBit.UI.App.Window; Damage : CuBit.UI.Rect) is
+      Colors    : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Full      : constant CuBit.UI.Rect := CuBit.UI.App.Full_Rect (Win_Arg);
+      C         : constant CuBit.UI.Canvas :=
+        CuBit.UI.With_Repair_Clip (CuBit.UI.App.Canvas (Win_Arg), Damage);
+
+      Pad       : constant Natural := CuBit.UI_Metrics.Space_M;
+      Toolbar_H : constant Natural := 40;
+      Footer_H  : constant Natural := 42;
+      Status_H  : constant Natural := CuBit.UI_Metrics.Compact_Row_Height;
+      Rail_W    : constant Natural := 222;
+
+      Toolbar_R : constant CuBit.UI.Rect := (x => 0, y => 0, w => Full.w, h => Toolbar_H);
+      Status_R  : constant CuBit.UI.Rect :=
+        (x => 0, y => (if Full.h > Status_H then Full.h - Status_H else 0), w => Full.w, h => Status_H);
+      Footer_Y  : constant Natural :=
+        (if Status_R.y > Footer_H then Status_R.y - Footer_H else Toolbar_H);
+      Body_Y    : constant Natural := Toolbar_H + Pad;
+      Body_H    : constant Natural :=
+        (if Footer_Y > Body_Y + Pad then Footer_Y - Body_Y - Pad else 200);
+      Rail_R    : constant CuBit.UI.Rect := (x => Pad, y => Body_Y, w => Rail_W, h => Body_H);
+      Main_X    : constant Natural := Pad + Rail_W + Pad;
+      Main_W    : constant Natural := (if Full.w > Main_X + Pad then Full.w - Main_X - Pad else 300);
+      Sub_H     : constant Natural := 22;
+      Main_R    : constant CuBit.UI.Rect :=
+        (x => Main_X, y => Body_Y + Sub_H + 4, w => Main_W,
+         h => (if Body_H > Sub_H + 4 then Body_H - Sub_H - 4 else 180));
+      Res       : CuBit.UI.Widget_Result;
+   begin
+      CuBit.UI.State.Begin_Frame (UI);
+      CuBit.UI.Controls.Clear (Controls);
+      CuBit.UI.Fill_Rect (C, Full, Colors.face);
+
+      --  1. Top Toolbar with status badge, separator, step title, and step counter pill
+      CuBit.UI.Widgets.Toolbar (C, Toolbar_R, Colors);
+      declare
+         B_Label : constant String :=
+           (if State.Step = M.Step_Installing then "Installing..."
+            elsif State.Step = M.Step_Complete and then State.Install_Succeeded then "Installed"
+            elsif State.Step = M.Step_Complete then "Install Failed"
+            elsif State.Installer_Online then "Installer Ready"
+            else "Preview Mode");
+         B_Style : constant CuBit.UI.Widgets.Badge_Style :=
+           (if State.Step = M.Step_Complete and then not State.Install_Succeeded then CuBit.UI.Widgets.Badge_Danger
+            elsif State.Installer_Online or else State.Install_Succeeded then CuBit.UI.Widgets.Badge_Good
+            else CuBit.UI.Widgets.Badge_Neutral);
+         B_W     : constant Natural := Natural'Max (116, CuBit.UI.UI_Text_Width (B_Label) + 20);
+         Step_S  : constant String := "Step " & Step_Num_Str (State.Step) & " of 6";
+         Step_W  : constant Natural := Natural'Max (92, CuBit.UI.UI_Text_Width (Step_S) + 20);
+         Step_X  : constant Natural := (if Full.w > Pad + Step_W then Full.w - Pad - Step_W else Pad);
+         Sep_X   : constant Natural := Pad + B_W + 10;
+         Title_X : constant Natural := Sep_X + 12;
+         Title_W : constant Natural := (if Step_X > Title_X + 10 then Step_X - Title_X - 10 else 120);
+      begin
+         CuBit.UI.Widgets.Badge (C, (x => Pad, y => 8, w => B_W, h => 24), Colors, B_Label, B_Style);
+         CuBit.UI.Widgets.Toolbar_Separator (C, (x => Sep_X, y => 6, w => 2, h => 28), Colors);
+         CuBit.UI.Widgets.Label
+           (C, (x => Title_X, y => 9, w => Title_W, h => 22),
+            Colors, M.Step_Title (State.Step));
+         CuBit.UI.Widgets.Badge (C, (x => Step_X, y => 8, w => Step_W, h => 24), Colors, Step_S, CuBit.UI.Widgets.Badge_Neutral);
+      end;
+
+      --  2. Left Step Rail + Right Subtitle & Content Pane
+      Render_Step_Rail (C, Rail_R, Colors);
+      CuBit.UI.Widgets.Label
+        (C, (x => Main_X + 2, y => Body_Y, w => Main_W - 4, h => Sub_H),
+         Colors, Step_Subtitle (State.Step), muted => True);
+
+      --  Pass Full (not partial repair Damage!) as each control's actionDamage
+      --  so partial hover/click repaints never intersect away sibling controls
+      --  from Controls and every selection updates the left-rail summary card.
+      case State.Step is
+         when M.Step_Region     => Render_Step_Region (C, Main_R, Full, Colors);
+         when M.Step_Disk       => Render_Step_Disk (C, Main_R, Full, Colors);
+         when M.Step_Boot       => Render_Step_Boot (C, Main_R, Full, Colors);
+         when M.Step_Review     => Render_Step_Review (C, Main_R, Full, Colors);
+         when M.Step_Installing => Render_Step_Installing (C, Main_R, Colors);
+         when M.Step_Complete   => Render_Step_Complete (C, Main_R, Colors);
+      end case;
+
+      --  3. Bottom Navigation Bar (Back / Next / Install / Close)
+      declare
+         Btn_H      : constant Natural := 30;
+         Btn_Y      : constant Natural := Footer_Y + 6;
+         Next_Label : constant String :=
+           (case State.Step is
+               when M.Step_Review     => "Install CuBitOS",
+               when M.Step_Complete   => "Close",
+               when M.Step_Installing => "Installing...",
+               when others            => "Next");
+         Enter_Hint : constant Keys.Chord := (Pressed => Keys.Enter, others => <>);
+         Back_Hint  : constant Keys.Chord := (Pressed => Keys.Backspace, others => <>);
+         Next_W     : constant Natural := CuBit.UI.Widgets.Button_Width (Next_Label, Enter_Hint);
+         Back_W     : constant Natural := CuBit.UI.Widgets.Button_Width ("Back", Back_Hint);
+         Next_X     : constant Natural := (if Full.w > Pad + Next_W then Full.w - Pad - Next_W else Pad);
+         Back_X     : constant Natural := (if Next_X > Back_W + 10 then Next_X - Back_W - 10 else Pad);
+      begin
+         if M.Can_Go_Back (State) then
+            CuBit.UI.Widgets.Button
+              (C, UI, Controls, CTRL_BACK,
+               (x => Back_X, y => Btn_Y, w => Back_W, h => Btn_H),
+               Full, Colors, "Back", Res, retainedInput => True, hint => Back_Hint);
+         elsif State.Step in M.Step_Region .. M.Step_Review then
+            CuBit.UI.Widgets.Disabled_Button
+              (C, (x => Back_X, y => Btn_Y, w => Back_W, h => Btn_H), Colors, "Back");
+         end if;
+
+         if State.Step = M.Step_Complete or else M.Can_Advance (State) then
+            CuBit.UI.Widgets.Button
+              (C, UI, Controls, CTRL_NEXT,
+               (x => Next_X, y => Btn_Y, w => Next_W, h => Btn_H),
+               Full, Colors, Next_Label, Res,
+               retainedInput => True,
+               hint  => Enter_Hint,
+               shade => (if State.Step = M.Step_Review
+                         then CuBit.UI.Keycaps.Danger
+                         else CuBit.UI.Keycaps.Accent));
+         else
+            CuBit.UI.Widgets.Disabled_Button
+              (C, (x => Next_X, y => Btn_Y, w => Next_W, h => Btn_H), Colors, Next_Label);
+         end if;
+      end;
+
+      --  4. Status Bar
+      CuBit.UI.Draw_Status_Parts
+        (C, Status_R, Colors,
+         left  => Status_Text,
+         right => "Enter: next" & CuBit.UI.PART_SEPARATOR &
+                  "Backspace: back" & CuBit.UI.PART_SEPARATOR &
+                  "F5: rescan" & CuBit.UI.PART_SEPARATOR &
+                  "Esc: close");
+
+      CuBit.UI.State.Finish_Frame (UI);
+   end Render;
+
+   procedure Do_Primary_Action (Running : in out Boolean) is
+   begin
+      if State.Step = M.Step_Complete then
+         Running := False;
+      elsif M.Can_Advance (State) then
+         if State.Step = M.Step_Review then
+            M.Advance (State);
+            Start_Pending := True;
+         else
+            M.Advance (State);
+            if State.Step = M.Step_Disk and then State.Num_Disks = 0 then
+               Scan_Disks;
+            end if;
+         end if;
+      end if;
+   end Do_Primary_Action;
+
+   procedure Handle_Event
+     (Win_Arg : in out CuBit.UI.App.Window;
+      Event   : CuBit.UI.App.Input_Event;
+      Dirty   : in out CuBit.UI.Rect;
+      Running : in out Boolean)
+   is
+      X, Y : Natural;
+      Hit  : CuBit.UI.Controls.Control_ID;
+   begin
+      if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         declare
+            Pressed : constant Keys.Key := CuBit.UI.Input.Key_Of (Event);
+         begin
+            case Pressed is
+               when Keys.Escape =>
+                  if State.Step /= M.Step_Installing then
+                     Running := False;
+                  end if;
+               when Keys.Enter =>
+                  Do_Primary_Action (Running);
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               when Keys.Backspace =>
+                  if M.Can_Go_Back (State) then
+                     M.Go_Back (State);
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  end if;
+               when Keys.Up =>
+                  if State.Step = M.Step_Disk and then State.Num_Disks > 0
+                    and then State.Selected_Disk > 1
+                  then
+                     M.Select_Disk (State, State.Selected_Disk - 1);
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  elsif State.Step = M.Step_Region and then State.Timezone > M.Timezone_Index'First then
+                     State.Timezone := State.Timezone - 1;
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  end if;
+               when Keys.Down =>
+                  if State.Step = M.Step_Disk and then State.Num_Disks > 0
+                    and then State.Selected_Disk < State.Num_Disks
+                  then
+                     M.Select_Disk (State, State.Selected_Disk + 1);
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  elsif State.Step = M.Step_Region and then State.Timezone < M.Timezone_Index'Last then
+                     State.Timezone := State.Timezone + 1;
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  end if;
+               when Keys.Space =>
+                  if State.Step = M.Step_Boot
+                    and then State.Secure_Boot = M.Local_Personal_CA
+                  then
+                     State.Boot_To_Firmware := not State.Boot_To_Firmware;
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  elsif State.Step = M.Step_Review and then State.Installer_Online
+                    and then State.Num_Disks > 0
+                  then
+                     State.Confirm_Erase := not State.Confirm_Erase;
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  end if;
+               when Keys.F5 =>
+                  if State.Step /= M.Step_Installing then
+                     Scan_Disks;
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  end if;
+               when others =>
+                  null;
+            end case;
+         end;
+
+      elsif Event.kind = CuBit.UI.App.INPUT_CONFIGURE then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
+         X := Natural (Event.payload0 and 16#FFFF_FFFF#);
+         Y := Natural (Shift_Right (Event.payload0, 32));
+         Hit := CuBit.UI.Controls.Hit (Controls, X, Y);
+         if Hit = CTRL_NEXT and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            Do_Primary_Action (Running);
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         elsif Hit = CTRL_BACK and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            M.Go_Back (State);
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         elsif Hit = CTRL_RESCAN and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            Scan_Disks;
+            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+         end if;
+      end if;
+   end Handle_Event;
+
+   function Next_Deadline return Unsigned_64 is
+     (if Start_Pending then 1
+      elsif State.Step = M.Step_Installing then Next_Poll_Ms
+      else 0);
+
+   procedure On_Deadline
+     (Win_Arg : in out CuBit.UI.App.Window;
+      Dirty   : in out CuBit.UI.Rect;
+      Running : in out Boolean)
+   is
+      pragma Unreferenced (Running);
+      Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+   begin
+      if Start_Pending then
+         Start_Pending := False;
+         Launch_Install;
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      elsif State.Step = M.Step_Installing and then Now_Ms >= Next_Poll_Ms then
+         Poll_Install_Status;
+         Next_Poll_Ms := Now_Ms + POLL_INTERVAL_MS;
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
+   end On_Deadline;
+
+   procedure Run_UI is new CuBit.UI.App.Run
+     (ui            => UI,
+      controls      => Controls,
+      Render        => Render,
+      Handle_Event  => Handle_Event,
+      Next_Deadline => Next_Deadline,
+      On_Deadline   => On_Deadline,
+      Activity_Wait => True);
+
+   Announced    : Boolean;
+   Open_Outcome : CuBit.UI.App.Open_Result;
+   Flags        : constant Unsigned_64 :=
+     CuBit.UI.App.WINDOW_FLAG_DECORATED or
+     CuBit.UI.App.WINDOW_FLAG_RESIZABLE or
+     CuBit.UI.App.WINDOW_FLAG_MINIMIZABLE or
+     CuBit.UI.App.WINDOW_FLAG_MAXIMIZABLE or
+     CuBit.UI.App.WINDOW_FLAG_CLOSEABLE;
+begin
+   CuBit.Console_Route.Route_Named ("logstore");
+   debugPrint ("install-app: starting CuBitOS Installer Wizard" & LF);
+   if Startup.Logstore.Present then
+      CuBit.Logging.Announce ("install-app: started", Announced, Startup.Logstore.Value);
+   end if;
+
+   CuBit.Memory_Loans.Create_Mapped (1, IP_Loan, Loan_Ready);
+   Scan_Disks;
+
+   CuBit.UI.App.Open
+     (Win, INITIAL_WIDTH, INITIAL_HEIGHT, Flags, Open_Outcome,
+      title            => "Install CuBitOS",
+      protected_frames => True,
+      minimum_width    => MIN_WIDTH,
+      minimum_height   => MIN_HEIGHT);
+   if Open_Outcome not in CuBit.UI.App.Opened then
+      CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
+   end if;
+
+   debugPrint ("install-app: native window ready" & LF);
+   Run_UI (Win);
+   CuBit.UI.App.Close (Win);
+   CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
+end Main;

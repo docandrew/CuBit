@@ -1,4 +1,5 @@
 with CCL.Evaluation;
+with CCL.Scanner;
 package body CCL.Declarations with SPARK_Mode => On is
    use type CCL.Language.Interpretation_Status;
    function Select_Format (Token : String) return Format_Selection is
@@ -14,8 +15,6 @@ package body CCL.Declarations with SPARK_Mode => On is
    function Failed (Item : Scanner) return Boolean is (Item.Error /= No_Error);
    function Diagnostic (Item : Scanner) return Diagnostic_Code is (Item.Error);
    function Position (Item : Scanner) return Positive is (Item.Cursor);
-   function Space (C : Character) return Boolean is
-     (C in ' ' | ASCII.HT | ASCII.CR | ASCII.LF);
 
    procedure Start (Item : out Scanner; Source : String) is
    begin
@@ -29,27 +28,8 @@ package body CCL.Declarations with SPARK_Mode => On is
    end Start;
 
    function Next_Position (Item : Scanner) return Positive is
-      Cursor : Positive range 1 .. MAX_SOURCE + 1 := Item.Cursor;
-      Comment : Boolean := False;
-   begin
-      while Cursor <= Item.Last loop
-         pragma Loop_Variant (Increases => Cursor);
-         if Comment then
-            if Item.Text (Cursor) = ASCII.LF then Comment := False; end if;
-         elsif Item.Text (Cursor) = '#' then
-            Comment := True;
-         elsif not Space (Item.Text (Cursor)) then
-            exit;
-         end if;
-         Cursor := Cursor + 1;
-      end loop;
-      return Cursor;
-   end Next_Position;
-
-   procedure Skip (Item : in out Scanner) is
-   begin
-      Item.Cursor := Next_Position (Item);
-   end Skip;
+     (if Item.Cursor > Item.Last then Item.Cursor
+      else CCL.Scanner.Next_Token_Pos (Item.Text (1 .. Item.Last), Item.Cursor));
 
    function At_Close (Item : Scanner) return Boolean is
       Cursor : constant Positive := Next_Position (Item);
@@ -60,12 +40,23 @@ package body CCL.Declarations with SPARK_Mode => On is
    function At_End (Item : Scanner) return Boolean is (Next_Position (Item) > Item.Last);
 
    procedure Expect (Item : in out Scanner; C : Character) is
+      Pos : Positive;
+      OK  : Boolean;
    begin
       if Failed (Item) then return; end if;
-      Skip (Item);
-      if Item.Cursor > Item.Last then Item.Error := Unexpected_End;
-      elsif Item.Text (Item.Cursor) /= C then Item.Error := Expected_Form;
-      else Item.Cursor := Item.Cursor + 1;
+      if Item.Cursor > Item.Last then
+         Item.Error := Unexpected_End;
+         return;
+      end if;
+      Pos := Item.Cursor;
+      CCL.Scanner.Expect_Char (Item.Text (1 .. Item.Last), Pos, C, OK);
+      Item.Cursor := Pos;
+      if not OK then
+         if Pos > Item.Last then
+            Item.Error := Unexpected_End;
+         else
+            Item.Error := Expected_Form;
+         end if;
       end if;
    end Expect;
 
@@ -79,23 +70,25 @@ package body CCL.Declarations with SPARK_Mode => On is
    end Close_Form;
 
    procedure Read_Symbol (Item : in out Scanner; Value : out Symbol) is
+      Pos   : Positive;
       First : Positive;
+      Last  : Natural;
+      OK    : Boolean;
    begin
       Value := (others => <>);
       if Failed (Item) then return; end if;
-      Skip (Item);
-      First := Item.Cursor;
-      while Item.Cursor <= Item.Last and then
-        not Space (Item.Text (Item.Cursor)) and then
-        Item.Text (Item.Cursor) not in '(' | ')' | '#'
-      loop
-         Item.Cursor := Item.Cursor + 1;
-      end loop;
-      if Item.Cursor - First not in 1 .. Value.Data'Length then
+      if Item.Cursor > Item.Last then
+         Item.Error := Expected_Form;
+         return;
+      end if;
+      Pos := Item.Cursor;
+      CCL.Scanner.Read_Symbol_Span (Item.Text (1 .. Item.Last), Pos, First, Last, OK);
+      Item.Cursor := Pos;
+      if not OK or else Last - First + 1 > Value.Data'Length then
          Item.Error := Expected_Form;
       else
-         Value.Length := Item.Cursor - First;
-         Value.Data (1 .. Value.Length) := Item.Text (First .. Item.Cursor - 1);
+         Value.Length := Last - First + 1;
+         Value.Data (1 .. Value.Length) := Item.Text (First .. Last);
       end if;
    end Read_Symbol;
 
@@ -103,85 +96,68 @@ package body CCL.Declarations with SPARK_Mode => On is
      (if First > Last then "" else Item.Text (First .. Last));
 
    procedure Take_Expression (Item : in out Scanner; First : out Positive; Last : out Natural) is
-      Depth : Natural range 0 .. CCL.Language.MAX_NESTING := 0;
-      Quoted, Escaped, Comment : Boolean := False;
-      C : Character;
+      Pos      : Positive;
+      Too_Deep : Boolean;
+      Found    : Boolean;
    begin
       First := 1;
       Last := 0;
-      if Failed (Item) then return; end if;
-      Skip (Item);
-      First := Item.Cursor;
-      while Item.Cursor <= Item.Last and then not Failed (Item) loop
-         C := Item.Text (Item.Cursor);
-         if Comment then
-            if C = ASCII.LF then Comment := False; end if;
-         elsif Quoted then
-            if Escaped then Escaped := False;
-            elsif C = '\' then Escaped := True;
-            elsif C = '"' then Quoted := False;
-            end if;
-         elsif Depth = 0 and then (C = ')' or else Space (C) or else C = '#') then
-            exit;
-         elsif C = '#' then Comment := True;
-         elsif C = '"' then Quoted := True;
-         elsif C = '(' then
-            if Depth = CCL.Language.MAX_NESTING then Item.Error := Nesting_Too_Deep;
-            else Depth := Depth + 1;
-            end if;
-         elsif C = ')' then Depth := Depth - 1;
-         end if;
-         Item.Cursor := Item.Cursor + 1;
-      end loop;
-      if Failed (Item) or else Item.Cursor = First then
+      if Failed (Item) or else Item.Cursor > Item.Last then return; end if;
+      Pos := Item.Cursor;
+      CCL.Scanner.Scan_Expression
+        (Item.Text (1 .. Item.Last), Pos, CCL.Language.MAX_NESTING,
+         First, Last, Too_Deep, Found);
+      Item.Cursor := Pos;
+      if Too_Deep then
+         Item.Error := Nesting_Too_Deep;
          First := 1;
-         return;
+         Last := 0;
+      elsif not Found then
+         First := 1;
+         Last := 0;
       end if;
-      Last := Item.Cursor - 1;
    end Take_Expression;
 
    procedure Evaluate
      (Item : in out Scanner; Value : out CCL.Language.Interpretation_Result)
    is
-      First : Positive;
-      Depth : Natural range 0 .. CCL.Language.MAX_NESTING := 0;
-      Quoted, Escaped, Comment : Boolean := False;
-      C : Character;
+      Pos      : Positive;
+      First    : Positive := 1;
+      Last     : Natural := 0;
+      Too_Deep : Boolean;
+      Found    : Boolean := False;
    begin
       Value := (others => <>);
       if Failed (Item) then return; end if;
-      Skip (Item);
-      First := Item.Cursor;
-      while Item.Cursor <= Item.Last and then not Failed (Item) loop
-         C := Item.Text (Item.Cursor);
-         if Comment then
-            if C = ASCII.LF then Comment := False; end if;
-         elsif Quoted then
-            if Escaped then Escaped := False;
-            elsif C = '\' then Escaped := True;
-            elsif C = '"' then Quoted := False;
-            end if;
-         elsif Depth = 0 and then (C = ')' or else Space (C) or else C = '#') then
-            exit;
-         elsif C = '#' then Comment := True;
-         elsif C = '"' then Quoted := True;
-         elsif C = '(' then
-            if Depth = CCL.Language.MAX_NESTING then Item.Error := Nesting_Too_Deep;
-            else Depth := Depth + 1;
-            end if;
-         elsif C = ')' then Depth := Depth - 1;
-         end if;
-         Item.Cursor := Item.Cursor + 1;
-      end loop;
-      if Failed (Item) then return; end if;
-      CCL.Evaluation.Evaluate (Item.Text (First .. Item.Cursor - 1), 1_024, Value);
-      if Value.Status /= CCL.Language.Succeeded then
-         Item.Error := Invalid_Expression;
-         if Value.Diagnostic_Position > 0 and then
-           Value.Diagnostic_Position <= Item.Cursor - First + 1
-         then
-            Item.Cursor := First + Value.Diagnostic_Position - 1;
+      if Item.Cursor <= Item.Last then
+         Pos := Item.Cursor;
+         CCL.Scanner.Scan_Expression
+           (Item.Text (1 .. Item.Last), Pos, CCL.Language.MAX_NESTING,
+            First, Last, Too_Deep, Found);
+         Item.Cursor := Pos;
+         if Too_Deep then
+            Item.Error := Nesting_Too_Deep;
+            return;
          end if;
       end if;
+      declare
+         Expr_First : constant Positive := (if Found then First else Item.Cursor);
+         Expr_Last  : constant Natural := (if Found then Last else 0);
+      begin
+         if Found then
+            CCL.Evaluation.Evaluate (Item.Text (First .. Last), 1_024, Value);
+         else
+            CCL.Evaluation.Evaluate ("", 1_024, Value);
+         end if;
+         if Value.Status /= CCL.Language.Succeeded then
+            Item.Error := Invalid_Expression;
+            if Value.Diagnostic_Position > 0
+              and then Found
+              and then Value.Diagnostic_Position <= Expr_Last - Expr_First + 2
+            then
+               Item.Cursor := Expr_First + Value.Diagnostic_Position - 1;
+            end if;
+         end if;
+      end;
    end Evaluate;
 end CCL.Declarations;

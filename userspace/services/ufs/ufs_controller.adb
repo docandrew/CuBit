@@ -263,4 +263,22 @@ package body UFS_Controller is
    begin
       Write (Interrupt_Status, Sources);
    end Acknowledge;
+
+   procedure Enable_Interrupts (Mask : Register_Value) is
+   begin
+      Write (Interrupt_Enable, Mask);
+   end Enable_Interrupts;
+
+   procedure Wait_Power_Mode_Change
+     (Done : out Boolean; Status : out Register_Value) is
+   begin
+      Status := 0;
+      Done := Wait_For (Interrupt_Status, UIC_Power_Mode_Status, True,
+                        UIC_Command_Microseconds);
+      if Done then
+         Write (Interrupt_Status, UIC_Power_Mode_Status);
+         Status := Power_Mode_Status (Read (Controller_Status));
+         Done := Status in UPMCRS_Power_OK | UPMCRS_Power_Local;
+      end if;
+   end Wait_Power_Mode_Change;
 end UFS_Controller;

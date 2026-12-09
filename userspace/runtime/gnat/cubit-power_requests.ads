@@ -77,8 +77,9 @@ package CuBit.Power_Requests with Pure, SPARK_Mode is
 
    type Action is
      (Power_Off,   --  stop everything, then firmware power-off (S5)
-      Halt);       --  stop everything, then idle: safe to switch off
-   for Action use (Power_Off => 1, Halt => 2);
+      Halt,        --  stop everything, then idle: safe to switch off
+      Restart);    --  stop everything, then platform reset (FADT reset register)
+   for Action use (Power_Off => 1, Halt => 2, Restart => 3);
 
    type Answer is
      (Accepted,       --  the stop has begun
@@ -96,7 +97,9 @@ package CuBit.Power_Requests with Pure, SPARK_Mode is
    function Valid_Action (Word : Unsigned_64) return Boolean is
      (for some A in Action => Action'Enum_Rep (A) = Word);
    function To_Action (Word : Unsigned_64) return Action is
-     (if Word = Action'Enum_Rep (Halt) then Halt else Power_Off)
+     (if Word = Action'Enum_Rep (Halt) then Halt
+      elsif Word = Action'Enum_Rep (Restart) then Restart
+      else Power_Off)
    with Pre => Valid_Action (Word);
 
    function Valid_Answer (Word : Unsigned_64) return Boolean is
@@ -118,7 +121,10 @@ package CuBit.Power_Requests with Pure, SPARK_Mode is
       Halted_By_Request);      --  Halt was asked for
 
    function Name (A : Action) return String is
-     (case A is when Power_Off => "POWER_OFF", when Halt => "HALT");
+     (case A is
+         when Power_Off => "POWER_OFF",
+         when Halt      => "HALT",
+         when Restart   => "RESTART");
 
    function Name (A : Answer) return String is
      (case A is

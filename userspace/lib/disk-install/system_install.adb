@@ -10,6 +10,7 @@ with CuBit.Disk_Install;
 with CuBit.Disk_Install.Client;
 with CuBit.Hardware_Random;
 with Disk_Layout; use Disk_Layout;
+with Ext2_Image;
 with Install_Sources;
 with Install_Steps;
 with Install_Tree;
@@ -20,7 +21,7 @@ package body System_Install is
    package DIC renames CuBit.Disk_Install.Client;
    package DI renames CuBit.Disk_Install;
    use type Install_Tree.Entry_Kind;
-   use type IP.Install_State, IP.Install_Outcome, IP.Identity_Proof;
+   use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Identity_Proof, IP.Next_Boot_Target;
 
    --  Sessions move up to a writer batch at a time.
    Session_Pages : constant BC.Page_Count := 16;
@@ -37,6 +38,8 @@ package body System_Install is
 
    Current : IP.Install_Progress;
    Installing : Boolean := False;
+   Format_Expected_Blocks : Unsigned_64 := 0;
+   Format_Done_Blocks     : Unsigned_64 := 0;
 
    function Running return Boolean is (Installing);
 
@@ -58,8 +61,24 @@ package body System_Install is
       Now : IP.Install_Progress := Current;
    begin
       if Installing then
-         Now.Files_Done := Unsigned_64'Min (Install_Sources.Files_Read, Now.Files);
-         Now.Bytes_Done := Unsigned_64'Min (Install_Sources.Bytes_Read, Now.Bytes);
+         if Now.Step = IP.Formatting_Root and then Format_Expected_Blocks > 0 then
+            declare
+               Done : constant Unsigned_64 :=
+                 Unsigned_64'Min (Format_Done_Blocks, Format_Expected_Blocks);
+               Pct  : constant Unsigned_64 :=
+                 (if Done >= Format_Expected_Blocks then 100
+                  elsif Format_Expected_Blocks >= 100 then
+                     Unsigned_64'Min (100, Done / (Format_Expected_Blocks / 100))
+                  else
+                     Unsigned_64'Min (100, (Done * 100) / Format_Expected_Blocks));
+            begin
+               Now.Files_Done := 0;
+               Now.Bytes_Done := Unsigned_64'Min (Now.Bytes, (Now.Bytes / 100) * Pct);
+            end;
+         else
+            Now.Files_Done := Unsigned_64'Min (Install_Sources.Files_Read, Now.Files);
+            Now.Bytes_Done := Unsigned_64'Min (Install_Sources.Bytes_Read, Now.Bytes);
+         end if;
       end if;
       return Now;
    end Progress;
@@ -97,6 +116,10 @@ package body System_Install is
       Buffer_Zero := False;
       BC.Write (Disk, Offset / Disk_Block, Unsigned_64 (Data'Length) / Disk_Block, False, Moved, Result);
       Note_Transfer (Result, OK);
+      if OK and then Current.Step = IP.Formatting_Root then
+         Format_Done_Blocks :=
+           Format_Done_Blocks + Unsigned_64 (Data'Length) / Ext2_Image.Block_Bytes;
+      end if;
    end Put;
 
    procedure Zero (Offset : Byte_Offset; Length : Unsigned_64; OK : out Boolean) is
@@ -120,6 +143,10 @@ package body System_Install is
          Step := Unsigned_64'Min (Left, BC.Transfer_Limit (Disk));
          BC.Write (Disk, Next, Step, False, Moved, Result);
          Note_Transfer (Result, OK);
+         if OK and then Current.Step = IP.Formatting_Root then
+            Format_Done_Blocks :=
+              Format_Done_Blocks + (Step * Disk_Block) / Ext2_Image.Block_Bytes;
+         end if;
          Next := Next + Step;
          Left := Left - Step;
       end loop;
@@ -286,7 +313,9 @@ package body System_Install is
          Outcome := IP.Source_Unreadable;
          return;
       end if;
-      Install_Sources.Walk (Item.Source (1 .. Item.Length), Walked);
+      Install_Sources.Walk
+        (Item.Source (1 .. Item.Length), Walked,
+         Firmware_Setup => Item.Next_Boot = IP.Firmware_Setup);
       if Walked /= Install_Sources.Walked then
          if Install_Sources.Last_Failed_Path'Length > 0 then
             Log ("payload: " & Install_Sources.Failure'Image (Install_Sources.Last_Failure) & " at " &
@@ -357,6 +386,15 @@ package body System_Install is
          Disk_Block := Unsigned_64 (Description.logicalBlockSize);
          Buffer_Zero := False;
          Device_Timed_Out := False;
+         declare
+            Root_Bytes : constant Unsigned_64 :=
+              (Root_Last (Shape, Layout.Disk) - Root_First (Shape, Layout.Disk) + 1) * Disk_Block;
+            Vol : constant Ext2_Image.Volume := Ext2_Image.Plan (Root_Bytes, Layout.Root.Inode_Ratio);
+         begin
+            Format_Expected_Blocks :=
+              Unsigned_64 (Vol.Groups) * (Unsigned_64 (Vol.Inode_Table_Blocks) + 2);
+            Format_Done_Blocks := 0;
+         end;
          Log ("installing to disk" & Item.Disk'Image & " """ & Show (Identity.Model) & """/""" &
               Show (Identity.Serial) & """:" & Files'Image & " files (" &
               Natural'Image (Install_Sources.Components) & " components into the storehouse)," &
