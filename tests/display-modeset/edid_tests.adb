@@ -171,12 +171,172 @@ procedure EDID_Tests is
          pragma Assert (List.Count = 4);  --  two base and two extension DTDs
       end;
    end Check_Overrun;
+
+   --  VESA DisplayID 1.3 Type I (0x03) and DisplayID 2.0 Type VII (0x22)
+   --  extensions (> 655.35 MHz pixel clocks, e.g. 4K @ 240 Hz and 1440p @ 240 Hz)
+   --  plus HDMI 2.1 HF-VSDB Max_FRL_Rate and DSC 1.2a.
+   procedure Check_DisplayID_And_HDMI21 is
+      procedure Finalize_EDID (Blk : in out C.Block) is
+         Sum : Unsigned_8 := 0;
+      begin
+         Blk (127) := 0;
+         for B of Blk loop
+            Sum := Sum + B;
+         end loop;
+         Blk (127) := 0 - Sum;
+      end Finalize_EDID;
+
+      procedure Finalize_DisplayID (Blk : in out C.Block) is
+         Len : constant Natural := Natural (Blk (2));
+         Sum : Unsigned_8 := 0;
+      begin
+         Blk (5 + Len) := 0;
+         for I in 1 .. 5 + Len loop
+            Sum := Sum + Blk (I);
+         end loop;
+         Blk (5 + Len) := 0 - Sum;
+         Finalize_EDID (Blk);
+      end Finalize_DisplayID;
+
+      procedure Put_U16 (Blk : in out C.Block; Off : Natural; Val : Natural) is
+      begin
+         Blk (Off) := Unsigned_8 (Val mod 256);
+         Blk (Off + 1) := Unsigned_8 ((Val / 256) mod 256);
+      end Put_U16;
+
+      procedure Write_Timing
+        (Blk : in out C.Block; Off : Natural; Raw_Clock : Unsigned_32; Flags : Unsigned_8;
+         W, HB, HX, HW, H, VB, VX, VW : Positive; H_Pos, V_Pos : Boolean)
+      is
+         HX_Word : constant Natural := (HX - 1) + (if H_Pos then 16#8000# else 0);
+         VX_Word : constant Natural := (VX - 1) + (if V_Pos then 16#8000# else 0);
+      begin
+         Blk (Off) := Unsigned_8 (Raw_Clock and 16#FF#);
+         Blk (Off + 1) := Unsigned_8 (Shift_Right (Raw_Clock, 8) and 16#FF#);
+         Blk (Off + 2) := Unsigned_8 (Shift_Right (Raw_Clock, 16) and 16#FF#);
+         Blk (Off + 3) := Flags;
+         Put_U16 (Blk, Off + 4, W - 1);
+         Put_U16 (Blk, Off + 6, HB - 1);
+         Put_U16 (Blk, Off + 8, HX_Word);
+         Put_U16 (Blk, Off + 10, HW - 1);
+         Put_U16 (Blk, Off + 12, H - 1);
+         Put_U16 (Blk, Off + 14, VB - 1);
+         Put_U16 (Blk, Off + 16, VX_Word);
+         Put_U16 (Blk, Off + 18, VW - 1);
+      end Write_Timing;
+
+      DID20 : C.Block := [others => 0];
+      DID13 : C.Block := [others => 0];
+      HDMI21 : C.Block := [others => 0];
+   begin
+      --  DisplayID 2.0 extension with two Type VII timings:
+      --  1) 3840x2160 @ 240 Hz CVT-RBv2 (2,281,440 kHz -> 228,144 x 10 kHz, VFront=251)
+      --  2) Interlaced 3840x2160 timing (must be rejected)
+      DID20 (0) := 16#70#;
+      DID20 (1) := 16#20#;   --  DisplayID 2.0
+      DID20 (2) := 43;       --  3-byte header + 40-byte payload (2 timings)
+      DID20 (3) := 16#02#;
+      DID20 (4) := 0;
+      DID20 (5) := 16#22#;   --  Type VII detailed timing block
+      DID20 (6) := 0;
+      DID20 (7) := 40;
+      Write_Timing (DID20, 8, 2_281_440 - 1, 16#80#,
+                    3840, 80, 8, 32, 2160, 265, 251, 8, True, False);
+      Write_Timing (DID20, 28, 1_000_000 - 1, 16#10#,  --  interlaced bit set
+                    3840, 80, 8, 32, 2160, 100, 50, 8, True, False);
+      Finalize_DisplayID (DID20);
+
+      --  DisplayID 1.3 extension with Type I timing:
+      --  2560x1440 @ 240 Hz (1,001,720 kHz = 100,172 x 10 kHz, VFront=127)
+      DID13 (0) := 16#70#;
+      DID13 (1) := 16#13#;   --  DisplayID 1.3
+      DID13 (2) := 23;       --  3-byte header + 20-byte payload
+      DID13 (3) := 16#03#;
+      DID13 (4) := 0;
+      DID13 (5) := 16#03#;   --  Type I detailed timing block
+      DID13 (6) := 0;
+      DID13 (7) := 20;
+      Write_Timing (DID13, 8, 100_172 - 1, 16#00#,
+                    2560, 80, 8, 32, 1440, 141, 127, 8, True, False);
+      Finalize_DisplayID (DID13);
+
+      --  CTA-861 extension with HDMI 1.4 LLC VSDB (7 bytes) + HDMI 2.1 HF-VSDB (11 bytes)
+      --  HF-VSDB: OUI D8 5D C4, Ver 1, MaxTMDS 120 (600 MHz), Flags 0x80 (SCDC),
+      --  Byte 6 = 0x60 (Max_FRL_Rate=6 => 48 Gbps 4L12G), Byte 10 = 0x80 (DSC 1.2a).
+      HDMI21 (0) := 16#02#;
+      HDMI21 (1) := 16#03#;
+      HDMI21 (2) := 4 + 8 + 12;  --  DTD offset after the two VSDBs
+      HDMI21 (3) := 0;
+      --  HDMI LLC VSDB: tag=3, len=7 -> header 0x67
+      HDMI21 (4) := 16#67#;
+      HDMI21 (5) := 16#03#; HDMI21 (6) := 16#0C#; HDMI21 (7) := 16#00#;
+      HDMI21 (8) := 16#10#; HDMI21 (9) := 16#00#; HDMI21 (10) := 16#00#; HDMI21 (11) := 68;
+      --  HDMI Forum VSDB: tag=3, len=11 -> header 0x6B
+      HDMI21 (12) := 16#6B#;
+      HDMI21 (13) := 16#D8#; HDMI21 (14) := 16#5D#; HDMI21 (15) := 16#C4#;
+      HDMI21 (16) := 16#01#;
+      HDMI21 (17) := 120;      --  600 MHz TMDS
+      HDMI21 (18) := 16#80#;   --  SCDC present
+      HDMI21 (19) := 16#60#;   --  Max_FRL_Rate = 6 (48 Gbps)
+      HDMI21 (23) := 16#80#;   --  DSC_1p2
+      Finalize_EDID (HDMI21);
+
+      declare
+         Exts : constant C.Block_Array (1 .. 3) := [HDMI21, DID20, DID13];
+         List : constant C.Mode_List := C.Modes (UHD_HDMI_Base, Exts);
+         Sink : constant C.Sink_Limits := C.Limits (UHD_HDMI_Base, Exts);
+         Idx_4K240 : constant Natural := Find (List, 3840, 2160, 228_144);
+         Idx_1440_240 : constant Natural := Find (List, 2560, 1440, 100_172);
+      begin
+         pragma Assert (Idx_4K240 /= 0);
+         pragma Assert (List.Items (Idx_4K240).Source = C.DisplayID_Detailed);
+         pragma Assert (List.Items (Idx_4K240).Timing.Vertical_Front_Porch = 251);
+         pragma Assert (E.Refresh_Millihertz (List.Items (Idx_4K240).Timing) = 240_000);
+         pragma Assert (Idx_1440_240 /= 0);
+         pragma Assert (List.Items (Idx_1440_240).Source = C.DisplayID_Detailed);
+         pragma Assert (E.Refresh_Millihertz (List.Items (Idx_1440_240).Timing) in 239_990 .. 240_010);
+         --  Interlaced DisplayID timing (100_000 x 10 kHz) must not be admitted.
+         pragma Assert (Find (List, 3840, 2160, 100_000) = 0);
+         --  HDMI 2.1 sink limits.
+         pragma Assert (Sink.HDMI and then Sink.SCDC and then Sink.Max_TMDS = 600_000);
+         pragma Assert (Sink.Max_FRL_Rate = 6 and then Sink.DSC_1p2);
+      end;
+
+      --  Bad DisplayID section checksum (even with valid EDID block checksum) must be skipped.
+      declare
+         Bad_DID : C.Block := DID20;
+      begin
+         Bad_DID (5 + Natural (Bad_DID (2))) := Bad_DID (5 + Natural (Bad_DID (2))) xor 1;
+         Finalize_EDID (Bad_DID);
+         declare
+            List : constant C.Mode_List := C.Modes (UHD_HDMI_Base, [1 => Bad_DID]);
+         begin
+            pragma Assert (Find (List, 3840, 2160, 228_144) = 0);
+         end;
+      end;
+
+      --  Reserved FRL rate (> 6) must be ignored (stays 0).
+      declare
+         Bad_FRL : C.Block := HDMI21;
+      begin
+         Bad_FRL (19) := 16#F0#;
+         Finalize_EDID (Bad_FRL);
+         declare
+            Sink : constant C.Sink_Limits := C.Limits (UHD_HDMI_Base, [1 => Bad_FRL]);
+         begin
+            pragma Assert (Sink.Max_FRL_Rate = 0 and then Sink.DSC_1p2);
+         end;
+      end;
+
+      Put_Line ("PASS: DisplayID 1.3/2.0 (4K@240Hz, 1440p@240Hz) and HDMI 2.1 FRL/DSC");
+   end Check_DisplayID_And_HDMI21;
 begin
    Check_UHD;
    Check_Listed;
    Check_Others;
    Check_Corruption;
    Check_Overrun;
+   Check_DisplayID_And_HDMI21;
    for Code in C.Video_Identification loop
       declare
          K : constant C.Known_Code := C.Code_Timing (Code);

@@ -24,6 +24,7 @@ package body Devmgr_Graphics_Report with SPARK_Mode is
         (case Facts.Driver is
             when No_Driver => GR.To_Name ("cpu"),
             when Intel_GPU => GR.To_Name ("intel-gpu"),
+            when Radeon_GPU => GR.To_Name ("radeon-gpu"),
             when Virtio_GPU => GR.To_Name ("virtio-gpu"));
       Base : constant GR.Report_Entry :=
         (Kind => GR.GPU, Id => Facts.Location, Subject => Subject, Path => GR.Software,

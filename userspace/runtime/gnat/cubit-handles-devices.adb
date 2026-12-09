@@ -20,10 +20,15 @@ package body CuBit.Handles.Devices is
 
    function Map_Device
      (Region : Device_Memory; Physical, Virtual, Pages : Unsigned_64;
-      Read_Only : Boolean) return Boolean
+      Read_Only       : Boolean;
+      Write_Combining : Boolean := False;
+      Large_Pages     : Boolean := False) return Boolean
    is
       Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-      Flags  : constant Unsigned_64 := (if Read_Only then 1 else 0);
+      Flags  : constant Unsigned_64 :=
+        (if Read_Only then ABI.Map_Device_Read_Only else 0)
+        or (if Write_Combining then ABI.Map_Device_Write_Combining else 0)
+        or (if Large_Pages then ABI.Map_Device_Large_Pages else 0);
       Result : Unsigned_64;
    begin
       if Pages > Unsigned_64 (Unsigned_32'Last) then

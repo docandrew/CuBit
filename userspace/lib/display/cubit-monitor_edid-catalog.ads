@@ -61,8 +61,12 @@ package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
    ---------------------------------------------------------------------------
    --  Established and Standard: the base block's established-timing bits
    --  and standard-timing slots (VESA E-EDID 1.4 3.8, 3.9), whose timings
-   --  are the VESA DMT ones CuBit knows (DMT_Timing).
-   type Mode_Source is (Base_Detailed, Extension_Detailed, Video_Code, Established, Standard);
+   --  are the VESA DMT ones CuBit knows (DMT_Timing). DisplayID_Detailed:
+   --  VESA DisplayID 1.3 Type I (0x03) or DisplayID 2.0 Type VII (0x22)
+   --  detailed timings (required for pixel clocks above 655.35 MHz, e.g.
+   --  4K @ 240 Hz).
+   type Mode_Source is
+     (Base_Detailed, Extension_Detailed, DisplayID_Detailed, Video_Code, Established, Standard);
    --  CTA-861 Video Identification Code (zero: not from a short descriptor).
    subtype Video_Identification is Natural range 0 .. 255;
    type Mode is record
@@ -136,6 +140,11 @@ package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
    ---------------------------------------------------------------------------
    --  kHz; zero means not stated.
    subtype Clock_kHz is Natural range 0 .. 2_550_000;
+   --  HDMI 2.1 Fixed Rate Link capability (HF-VSDB byte 7 bits 7:4):
+   --  0 = none, 1 = 3L x 3G (9 Gbps), 2 = 3L x 6G (18 Gbps),
+   --  3 = 4L x 6G (24 Gbps), 4 = 4L x 8G (32 Gbps),
+   --  5 = 4L x 10G (40 Gbps), 6 = 4L x 12G (48 Gbps).
+   subtype FRL_Rate is Natural range 0 .. 6;
    type Sink_Limits is record
       --  An HDMI vendor block is present: the sink is HDMI, not DVI.
       HDMI : Boolean := False;
@@ -146,6 +155,10 @@ package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
       SCDC : Boolean := False;
       --  Display range limits descriptor (base block), zero when absent.
       Max_Pixel_Clock : Clock_kHz := 0;
+      --  HDMI Forum VSDB: highest supported HDMI 2.1 FRL link rate (0 = none).
+      Max_FRL_Rate : FRL_Rate := 0;
+      --  HDMI Forum VSDB: sink supports Display Stream Compression 1.2a.
+      DSC_1p2 : Boolean := False;
    end record;
    function Limits (Base : Block; Extensions : Block_Array) return Sink_Limits
      with Pre => Extensions'Length <= Extension_Count'Last;

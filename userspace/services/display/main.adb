@@ -337,9 +337,11 @@ procedure main is
    asyncFlipId     : PS.Submission_ID := PS.Submission_ID'First;
    asyncFlipToken  : Unsigned_64 := 0;
    asyncFlipResult : DSP.Frame_Result;
-   --  DISP-000a: the GPU (intel-gpu) flips the firmware mode's own scanout:
-   --  same geometry, driver buffers, no firmware framebuffer mapping.
+   --  DISP-000a: a native GPU driver (intel-gpu or radeon-gpu) flips the
+   --  firmware mode's own scanout: same geometry, driver buffers, no firmware
+   --  framebuffer mapping.
    intelTakeover : Boolean := False;
+   takeoverSource : OD.Output_Source := OD.Intel_Display;
    outputCatalog : OD.Catalog;
    catalogReady : Boolean := False;
    --  Output mode changes (CuBit.Output_Modes): the catalog's revision, the
@@ -668,10 +670,16 @@ procedure main is
         when OD.Unknown_Connector => "output", when OD.HDMI => "HDMI", when OD.DVI => "DVI",
         when OD.DisplayPort => "DisplayPort", when OD.Embedded_DisplayPort => "eDP");
 
+   function sourceLabel (Source : OD.Output_Source) return String is
+     (case Source is
+        when OD.Radeon_Display => "radeon",
+        when others => "intel");
+
    --  DISP-009/010: the GPU catalog's attached-but-not-lit outputs (entries
    --  after the first) replace Into's; Changed when Into differs. A walk
    --  that goes stale or invalid leaves Into as it was.
-   procedure readDetected (From : OD.Summary; Into : in out OD.Catalog; Changed : out Boolean) is
+   procedure readDetected
+     (Source : OD.Output_Source; From : OD.Summary; Into : in out OD.Catalog; Changed : out Boolean) is
       Fresh : OD.Catalog;
       Response : Message;
       Item : OD.Description_Decoding;
@@ -682,21 +690,22 @@ procedure main is
                               Unsigned_64 (Index));
          Item := OD.Decode_Description (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Response));
          if not Item.Valid or else Item.Value.Requested /= (From.Revision, Index) then
-            debugPrint ("display: intel detected-output walk failed at" & Index'Image & LF);
+            debugPrint ("display: " & sourceLabel (Source) &
+              " detected-output walk failed at" & Index'Image & LF);
             return;
          end if;
-         if Detected.Not_Lit (Item.Value.Item) and then Item.Value.Item.Source = OD.Intel_Display then
+         if Detected.Not_Lit (Item.Value.Item) and then Item.Value.Item.Source = Source then
             Fresh.Count := Fresh.Count + 1;
             Fresh.Items (Fresh.Count) := Item.Value.Item;
          end if;
       end loop;
-      Detected.Replace (Into, OD.Intel_Display, Fresh, Changed);
+      Detected.Replace (Into, Source, Fresh, Changed);
       for Index in 1 .. Into.Count loop
          if Detected.Not_Lit (Into.Items (Index)) then
             declare
                D : OD.Description renames Into.Items (Index);
             begin
-               debugPrint ("display: intel output" & D.Native_Number'Image & " " &
+               debugPrint ("display: " & sourceLabel (Source) & " output" & D.Native_Number'Image & " " &
                  connectorName (D.Connector) & " connected (not in use)" &
                  D.Width_MM'Image & " x" & D.Height_MM'Image & " mm, best mode" &
                  D.Advertised_Width'Image & " x" & D.Advertised_Height'Image & LF);
@@ -725,9 +734,10 @@ procedure main is
             outputStates (selectedOutput).fbWidth, outputStates (selectedOutput).fbHeight);
          Selected := True;
       end if;
-      --  The Intel takeover drives the boot output: intel-gpu's catalog says
-      --  which monitor it is (EDID physical size) and its best admitted
-      --  mode (Advertised), which Desktop may ask for (Set_Mode).
+      --  A native GPU takeover (intel-gpu or radeon-gpu) drives the boot
+      --  output: the backend's catalog says which monitor it is (EDID physical
+      --  size) and its best admitted mode (Advertised), which Desktop may ask
+      --  for (Set_Mode).
       if intelTakeover then
          Response := callGpu (OD.Code (OD.GPU_Backend, OD.Get_Catalog));
          Summary := OD.Decode_Summary (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Response));
@@ -735,18 +745,19 @@ procedure main is
             Response := callGpu (OD.Code (OD.GPU_Backend, OD.Get_Description),
                                  Summary.Value.Revision, 1);
             Item := OD.Decode_Description (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Response));
-            if Item.Valid and then Item.Value.Item.Source = OD.Intel_Display and then
+            if Item.Valid and then OD.Native_GPU_Display (Item.Value.Item.Source) and then
               Item.Value.Item.Role = OD.Backend_Ready and then
               Item.Value.Item.Current_Width = outputStates (selectedOutput).fbWidth and then
               Item.Value.Item.Current_Height = outputStates (selectedOutput).fbHeight
             then
+               takeoverSource := Item.Value.Item.Source;
                Candidate.Items (1) :=
-                 (OD.Selected_For_Desktop, OD.Intel_Display, 0,
+                 (OD.Selected_For_Desktop, takeoverSource, 0,
                   Item.Value.Item.Advertised_Width, Item.Value.Item.Advertised_Height,
                   Item.Value.Item.Width_MM, Item.Value.Item.Height_MM,
                   OD.Lit, Item.Value.Item.Connector,
                   outputStates (selectedOutput).fbWidth, outputStates (selectedOutput).fbHeight);
-               debugPrint ("display: intel output monitor" &
+               debugPrint ("display: " & sourceLabel (takeoverSource) & " output monitor" &
                  Item.Value.Item.Width_MM'Image & " x" & Item.Value.Item.Height_MM'Image & " mm, best mode" &
                  Item.Value.Item.Advertised_Width'Image & " x" & Item.Value.Item.Advertised_Height'Image & LF);
                --  A better mode than the firmware's: start at revision 2 so
@@ -761,9 +772,10 @@ procedure main is
                declare
                   Changed : Boolean;
                begin
-                  readDetected (Summary.Value, Candidate, Changed);
+                  readDetected (takeoverSource, Summary.Value, Candidate, Changed);
                   if not Changed then
-                     debugPrint ("display: intel output catalog: no monitor attached beyond the lit one" & LF);
+                     debugPrint ("display: " & sourceLabel (takeoverSource) &
+                       " output catalog: no monitor attached beyond the lit one" & LF);
                   end if;
                end;
             end if;
@@ -2832,11 +2844,12 @@ procedure main is
             Summary := OD.Decode_Summary (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire
               (callGpu (OD.Code (OD.GPU_Backend, OD.Get_Catalog))));
             if Summary.Valid and then Summary.Value.Count >= 1 then
-               readDetected (Summary.Value, outputCatalog, Changed);
+               readDetected (takeoverSource, Summary.Value, outputCatalog, Changed);
             end if;
             selectedOutput := Saved;
             if Changed then
-               debugPrint ("display: intel outputs changed (hot plug)" & LF);
+               debugPrint ("display: " & sourceLabel (takeoverSource) &
+                 " outputs changed (hot plug)" & LF);
                catalogChanged;
             end if;
          end;
@@ -2895,7 +2908,8 @@ procedure main is
          declare
             K : OD.Description renames outputCatalog.Items (Index);
          begin
-            if K.Source in OD.Virtio_GPU | OD.Intel_Display and then K.Role /= OD.Detected_Only and then
+            if (K.Source = OD.Virtio_GPU or else OD.Native_GPU_Display (K.Source))
+              and then K.Role /= OD.Detected_Only and then
               K.Native_Number = Natural (selectedOutput)
             then
                if K.Role = OD.Selected_For_Desktop then
@@ -3049,7 +3063,8 @@ procedure main is
                         --  DISP-009/010: a monitor attached but not lit
                         --  (read-only: its name and modes for Settings).
                         (catalogReady and then
-                         Detected.Find (outputCatalog, OD.Intel_Display, OD.Native_Output_Number (Output)) /= 0))
+                         (Detected.Find (outputCatalog, OD.Intel_Display, OD.Native_Output_Number (Output)) /= 0
+                          or else Detected.Find (outputCatalog, OD.Radeon_Display, OD.Native_Output_Number (Output)) /= 0)))
             then
                Call := CuBit.Desktop_Messages.From_Wire (DSP.With_Output
                  ((if Listing then OM.Encode_List_Request (OD.GPU_Backend, Wanted.Value)

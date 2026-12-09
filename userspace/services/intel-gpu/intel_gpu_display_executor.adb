@@ -469,6 +469,7 @@ package body Intel_GPU_Display_Executor is
    function Source_Name (Item : C.Mode_Source) return String is
      (case Item is
         when C.Base_Detailed => "base-dtd", when C.Extension_Detailed => "cta-dtd",
+        when C.DisplayID_Detailed => "displayid",
         when C.Video_Code => "cta-vic", when C.Established => "established",
         when C.Standard => "standard");
 

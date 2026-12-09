@@ -103,7 +103,8 @@ procedure Main is
      (case Source is
         when OD.Boot_Framebuffer => "BOOT_FRAMEBUFFER",
         when OD.Virtio_GPU => "VIRTIO_GPU",
-        when OD.Intel_Display => "INTEL_DISPLAY");
+        when OD.Intel_Display => "INTEL_DISPLAY",
+        when OD.Radeon_Display => "RADEON_DISPLAY");
    function Role_Name (Role : OD.Output_Role) return String is
      (case Role is
         when OD.Detected_Only => "DETECTED_ONLY",

@@ -43,8 +43,23 @@ package body CuBit.Monitor_EDID.Catalog with SPARK_Mode is
    HDMI_LLC_Max_TMDS : constant := 6;
    HDMI_Forum_Max_TMDS : constant := 4;
    HDMI_Forum_Flags : constant := 5;
+   HDMI_Forum_FRL : constant := 6;
+   HDMI_Forum_DSC : constant := 10;
    SCDC_Present : constant Unsigned_8 := 16#80#;
+   DSC_1p2_Present : constant Unsigned_8 := 16#80#;
    TMDS_Unit_kHz : constant := 5_000;
+
+   --  VESA DisplayID 1.3 / 2.0 extension block (EDID extension tag 0x70).
+   DisplayID_Tag : constant Unsigned_8 := 16#70#;
+   DisplayID_Version_Byte : constant := 1;
+   DisplayID_Length_Byte : constant := 2;
+   DisplayID_Data_First : constant := 5;
+   DisplayID_Max_Section_Bytes : constant := 121;
+   DisplayID_Block_Header_Bytes : constant := 3;
+   DisplayID_Type_I_Tag : constant Unsigned_8 := 16#03#;
+   DisplayID_Type_VII_Tag : constant Unsigned_8 := 16#22#;
+   DisplayID_Timing_Bytes : constant := 20;
+   DisplayID_Interlace_Stereo : constant Unsigned_8 := 16#70#;
    --  Short video descriptors (CTA-861-G 7.5.1 table 64).
    SVD_Native_First : constant := 129;
    SVD_Native_Last : constant := 192;
@@ -211,8 +226,8 @@ package body CuBit.Monitor_EDID.Catalog with SPARK_Mode is
                      Sync => (Digital_Separate, Positive_Sync, Positive_Sync))))
         with Pre => W <= Extent'Last and then H <= Extent'Last and then
                     HBlank <= Blanking'Last and then VBlank <= Blanking'Last and then
-                    HFront <= 1023 and then HSync <= 1023 and then
-                    VFront <= 63 and then VSync <= 63 and then
+                    HFront <= Blanking'Last and then HSync <= Blanking'Last and then
+                    VFront <= Blanking'Last and then VSync <= Blanking'Last and then
                     HFront + HSync <= HBlank and then VFront + VSync <= VBlank;
    begin
       case Code is
@@ -230,7 +245,10 @@ package body CuBit.Monitor_EDID.Catalog with SPARK_Mode is
          when 63 => return Make (1920, 1080, 88, 44, 280, 4, 5, 45, 29_700, True);
          when 64 => return Make (1920, 1080, 528, 44, 720, 4, 5, 45, 29_700, True);
          when 95 => return Make (3840, 2160, 176, 88, 560, 8, 10, 90, 29_700, True);
+         when 96 => return Make (3840, 2160, 1056, 88, 1440, 8, 10, 90, 59_400, True);
          when 97 => return Make (3840, 2160, 176, 88, 560, 8, 10, 90, 59_400, True);
+         when 117 => return Make (3840, 2160, 1056, 88, 1440, 8, 10, 90, 118_800, True);
+         when 118 => return Make (3840, 2160, 176, 88, 560, 8, 10, 90, 118_800, True);
          when others => return (Known => False);
       end case;
    end Code_Timing;
@@ -354,6 +372,70 @@ package body CuBit.Monitor_EDID.Catalog with SPARK_Mode is
      (Data (0) = CTA_Tag and then Valid_Checksum (Data) and then
       Natural (Data (CTA_DTD_Offset_Byte)) in CTA_Data_First .. Block_Bytes - 1);
 
+   function Valid_DisplayID (Data : Block) return Boolean
+     with Post => (if Valid_DisplayID'Result then
+                     Natural (Data (DisplayID_Length_Byte)) <= DisplayID_Max_Section_Bytes);
+
+   function Valid_DisplayID (Data : Block) return Boolean is
+      Section_Bytes : constant Natural := Natural (Data (DisplayID_Length_Byte));
+      Sum : Unsigned_8 := 0;
+   begin
+      if Data (0) /= DisplayID_Tag or else not Valid_Checksum (Data) or else
+        (Data (DisplayID_Version_Byte) not in 16#12# .. 16#13# and then
+         Data (DisplayID_Version_Byte) not in 16#20# .. 16#21#) or else
+        Section_Bytes > DisplayID_Max_Section_Bytes
+      then
+         return False;
+      end if;
+      for I in 1 .. DisplayID_Data_First + Section_Bytes loop
+         Sum := Sum + Data (I);
+      end loop;
+      return Sum = 0;
+   end Valid_DisplayID;
+
+   --  One 20-byte DisplayID Type I (10 kHz) or Type VII (1 kHz) detailed timing.
+   function Decode_DisplayID_Timing
+     (Data : Block; At_Byte : Natural; Clock_In_1kHz : Boolean) return Detailed_Decoding
+     with Pre => At_Byte <= Block_Bytes - DisplayID_Timing_Bytes
+   is
+      function LE16 (Off : Natural) return Natural is
+        (Natural (Data (Off)) + Natural (Data (Off + 1)) * 256)
+        with Pre => Off <= Block_Bytes - 2;
+      Raw_Clock : constant Unsigned_32 :=
+        Unsigned_32 (Data (At_Byte)) +
+        Unsigned_32 (Data (At_Byte + 1)) * 256 +
+        Unsigned_32 (Data (At_Byte + 2)) * 65_536;
+      Clock_10kHz : constant Unsigned_32 :=
+        (if Clock_In_1kHz then (Raw_Clock + 6) / 10 else Raw_Clock + 1);
+      Flags : constant Unsigned_8 := Data (At_Byte + 3);
+      Width : constant Positive := LE16 (At_Byte + 4) + 1;
+      HB : constant Positive := LE16 (At_Byte + 6) + 1;
+      HFront_Word : constant Unsigned_16 := Unsigned_16 (LE16 (At_Byte + 8));
+      HX : constant Positive := Natural (HFront_Word and 16#7FFF#) + 1;
+      H_Pos : constant Boolean := (HFront_Word and 16#8000#) /= 0;
+      HW : constant Positive := LE16 (At_Byte + 10) + 1;
+      Height : constant Positive := LE16 (At_Byte + 12) + 1;
+      VB : constant Positive := LE16 (At_Byte + 14) + 1;
+      VFront_Word : constant Unsigned_16 := Unsigned_16 (LE16 (At_Byte + 16));
+      VX : constant Positive := Natural (VFront_Word and 16#7FFF#) + 1;
+      V_Pos : constant Boolean := (VFront_Word and 16#8000#) /= 0;
+      VW : constant Positive := LE16 (At_Byte + 18) + 1;
+   begin
+      if (Flags and DisplayID_Interlace_Stereo) /= 0 or else
+        Clock_10kHz not in Unsigned_32 (Pixel_Clock_10kHz'First) .. Unsigned_32 (Pixel_Clock_10kHz'Last) or else
+        Width > Extent'Last or else Height > Extent'Last or else
+        HB > Blanking'Last or else VB > Blanking'Last or else
+        HX > Blanking'Last or else HW > Blanking'Last or else
+        VX > Blanking'Last or else VW > Blanking'Last or else
+        HX + HW > HB or else VX + VW > VB
+      then
+         return (Valid => False);
+      end if;
+      return (True, (Width, Height, HB, VB, Pixel_Clock_10kHz (Clock_10kHz),
+                     0, 0, HX, HW, VX, VW,
+                     (Digital_Separate, H_Pos, V_Pos)));
+   end Decode_DisplayID_Timing;
+
    --  Calls Visit for each data block of a valid CTA extension: its tag and
    --  payload (the bytes after its header), all inside the data collection.
    generic
@@ -434,6 +516,48 @@ package body CuBit.Monitor_EDID.Catalog with SPARK_Mode is
                   At_Byte := At_Byte + Descriptor_Bytes;
                end loop;
             end;
+         elsif Valid_DisplayID (Extensions (E)) then
+            declare
+               Data : Block renames Extensions (E);
+               Limit : constant Natural :=
+                 DisplayID_Data_First + Natural (Data (DisplayID_Length_Byte));
+               At_Byte : Natural := DisplayID_Data_First;
+            begin
+               while At_Byte + DisplayID_Block_Header_Bytes <= Limit loop
+                  pragma Loop_Invariant
+                    (At_Byte in DisplayID_Data_First .. Limit - DisplayID_Block_Header_Bytes);
+                  pragma Loop_Variant (Increases => At_Byte);
+                  declare
+                     Tag : constant Unsigned_8 := Data (At_Byte);
+                     Block_Len : constant Natural := Natural (Data (At_Byte + 2));
+                     Payload : constant Natural := At_Byte + DisplayID_Block_Header_Bytes;
+                  begin
+                     exit when Block_Len > Limit - Payload;
+                     if Tag = DisplayID_Type_I_Tag or else Tag = DisplayID_Type_VII_Tag then
+                        declare
+                           Pos : Natural := Payload;
+                           Payload_End : constant Natural := Payload + Block_Len;
+                        begin
+                           while Pos + DisplayID_Timing_Bytes <= Payload_End loop
+                              pragma Loop_Invariant
+                                (Pos in Payload .. Payload_End - DisplayID_Timing_Bytes);
+                              pragma Loop_Variant (Increases => Pos);
+                              declare
+                                 Item : constant Detailed_Decoding :=
+                                   Decode_DisplayID_Timing (Data, Pos, Tag = DisplayID_Type_VII_Tag);
+                              begin
+                                 if Item.Valid then
+                                    Add (List, (Item.Timing, DisplayID_Detailed, 0, False, False));
+                                 end if;
+                              end;
+                              Pos := Pos + DisplayID_Timing_Bytes;
+                           end loop;
+                        end;
+                     end if;
+                     At_Byte := Payload + Block_Len;
+                  end;
+               end loop;
+            end;
          end if;
       end loop;
       for E in Extensions'Range loop
@@ -501,6 +625,21 @@ package body CuBit.Monitor_EDID.Catalog with SPARK_Mode is
          elsif OUI_Is (Data, First, HDMI_Forum_OUI) and then Length > HDMI_Forum_Flags then
             Raise_TMDS (Data (First + HDMI_Forum_Max_TMDS));
             Result.SCDC := (Data (First + HDMI_Forum_Flags) and SCDC_Present) /= 0;
+            if Length > HDMI_Forum_FRL then
+               declare
+                  FRL : constant Natural :=
+                    Natural (Shift_Right (Data (First + HDMI_Forum_FRL), 4));
+               begin
+                  if FRL <= FRL_Rate'Last and then FRL > Result.Max_FRL_Rate then
+                     Result.Max_FRL_Rate := FRL;
+                  end if;
+               end;
+            end if;
+            if Length > HDMI_Forum_DSC and then
+              (Data (First + HDMI_Forum_DSC) and DSC_1p2_Present) /= 0
+            then
+               Result.DSC_1p2 := True;
+            end if;
          end if;
       end Vendor;
       procedure Each_Vendor is new Each_Data_Block (Vendor);

@@ -55,7 +55,7 @@ package Devmgr_Graphics_Report with SPARK_Mode is
    --  devmgr's own entry: the GPU and its driver (the chain's root).
    ---------------------------------------------------------------------------
    --  The GPU drivers devmgr binds by presence (HW-002).
-   type GPU_Driver is (No_Driver, Intel_GPU, Virtio_GPU);
+   type GPU_Driver is (No_Driver, Intel_GPU, Radeon_GPU, Virtio_GPU);
    type GPU_Facts is record
       Display_Present : Boolean := False;      --  any display controller
       Vendor, Device  : Unsigned_16 := 0;      --  the one a driver binds, or the first

@@ -192,6 +192,7 @@ package PCI_BAR_Extents with Pure, SPARK_Mode is
    Display_Class_Base : constant Unsigned_8 := 16#03#;
    Class_Base_Shift   : constant := 8;
    Intel_Vendor       : constant Unsigned_16 := 16#8086#;
+   AMD_Vendor         : constant Unsigned_16 := 16#1002#;
 
    function Display_Class (Class_Code : Unsigned_16) return Boolean is
      (Unsigned_8 (Shift_Right (Class_Code, Class_Base_Shift)) = Display_Class_Base);
@@ -216,15 +217,27 @@ package PCI_BAR_Extents with Pure, SPARK_Mode is
 
    --  A BAR's documented size, for a device whose BARs are not probed; 0
    --  when none is documented here. Alder Lake-N GTTMMADR (BAR 0): 16 MiB
-   --  (Intel_GPU_Resources); QEMU's standard VGA MMIO (BAR 2): 4 KiB.
-   ADLN_First_Device  : constant Unsigned_16 := 16#46D0#;
-   ADLN_Last_Device   : constant Unsigned_16 := 16#46D4#;
-   ADLN_GTTMMADR_BAR  : constant := 0;
-   ADLN_GTTMMADR_Size : constant := 16#100_0000#;
-   QEMU_VGA_Vendor    : constant Unsigned_16 := 16#1234#;
-   QEMU_VGA_Device    : constant Unsigned_16 := 16#1111#;
-   QEMU_VGA_MMIO_BAR  : constant := 2;
-   QEMU_VGA_MMIO_Size : constant := 16#1000#;
+   --  (Intel_GPU_Resources); QEMU's standard VGA MMIO (BAR 2): 4 KiB;
+   --  AMD Granite Ridge (1002:13C0) / Raphael (1002:164E) iGPU: BAR 2 Doorbell
+   --  2 MiB, BAR 5 MMIO registers 512 KiB (BAR 0 VRAM is bounded without probing).
+   ADLN_First_Device        : constant Unsigned_16 := 16#46D0#;
+   ADLN_Last_Device         : constant Unsigned_16 := 16#46D4#;
+   ADLN_GTTMMADR_BAR        : constant := 0;
+   ADLN_GTTMMADR_Size       : constant := 16#100_0000#;
+   QEMU_VGA_Vendor          : constant Unsigned_16 := 16#1234#;
+   QEMU_VGA_Device          : constant Unsigned_16 := 16#1111#;
+   QEMU_VGA_MMIO_BAR        : constant := 2;
+   QEMU_VGA_MMIO_Size       : constant := 16#1000#;
+   AMD_Granite_Ridge_Device : constant Unsigned_16 := 16#13C0#;
+   AMD_Raphael_Device       : constant Unsigned_16 := 16#164E#;
+   AMD_APU_Doorbell_BAR     : constant := 2;
+   AMD_APU_Doorbell_Size    : constant := 16#20_0000#;
+   AMD_APU_MMIO_BAR         : constant := 5;
+   AMD_APU_MMIO_Size        : constant := 16#8_0000#;
+
+   function Is_AMD_APU_Display (Vendor, Device : Unsigned_16) return Boolean is
+     (Vendor = AMD_Vendor
+      and then (Device = AMD_Granite_Ridge_Device or else Device = AMD_Raphael_Device));
 
    function Documented_Size (Vendor, Device : Unsigned_16; BAR : Natural) return Unsigned_64 is
      (if Vendor = Intel_Vendor and then Device in ADLN_First_Device .. ADLN_Last_Device
@@ -233,6 +246,10 @@ package PCI_BAR_Extents with Pure, SPARK_Mode is
       elsif Vendor = QEMU_VGA_Vendor and then Device = QEMU_VGA_Device
         and then BAR = QEMU_VGA_MMIO_BAR
       then QEMU_VGA_MMIO_Size
+      elsif Is_AMD_APU_Display (Vendor, Device) and then BAR = AMD_APU_Doorbell_BAR
+      then AMD_APU_Doorbell_Size
+      elsif Is_AMD_APU_Display (Vendor, Device) and then BAR = AMD_APU_MMIO_BAR
+      then AMD_APU_MMIO_Size
       else 0);
 
    --  The largest 32-bit memory BAR (bit 31 alone).

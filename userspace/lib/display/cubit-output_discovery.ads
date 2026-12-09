@@ -24,10 +24,13 @@ package CuBit.Output_Discovery with SPARK_Mode, Pure is
    subtype Output_Index is Output_Count range 1 .. Output_Count'Last;
    subtype Native_Output_Number is Natural range 0 .. 15;
    subtype Extent is Natural range 1 .. 65_535;
-   --  Intel_Display: an Intel display-engine output (intel-gpu's display
-   --  executor), today the firmware pipe it took over.
-   type Output_Source is (Boot_Framebuffer, Virtio_GPU, Intel_Display);
-   for Output_Source use (Boot_Framebuffer => 1, Virtio_GPU => 2, Intel_Display => 3);
+   --  Intel_Display / Radeon_Display: native GPU display-engine outputs
+   --  (intel-gpu / radeon-gpu display executors).
+   type Output_Source is (Boot_Framebuffer, Virtio_GPU, Intel_Display, Radeon_Display);
+   for Output_Source use
+     (Boot_Framebuffer => 1, Virtio_GPU => 2, Intel_Display => 3, Radeon_Display => 4);
+   function Native_GPU_Display (Source : Output_Source) return Boolean is
+     (Source in Intel_Display | Radeon_Display);
    --  The monitor's image size from its EDID, millimetres; zero: unknown.
    subtype Millimetres is Natural range 0 .. 65_535;
    type Output_Role is

@@ -196,9 +196,12 @@ package CuBit.Handles.Control is
 
    --  Map pages into Target: boot-image pages (Kind_Boot_Image, Source a
    --  byte offset; Region unused) or device pages Region covers
-   --  (Kind_Device, Source a physical address).
-   Kind_Boot_Image : constant Unsigned_64 := 1;
-   Kind_Device     : constant Unsigned_64 := 2;
+   --  (Kind_Device / Kind_Device_WC / Kind_Device_WC_Large, Source a physical
+   --  address).
+   Kind_Boot_Image      : constant Unsigned_64 := ABI.Map_Into_Boot_Module;
+   Kind_Device          : constant Unsigned_64 := ABI.Map_Into_Device;
+   Kind_Device_WC       : constant Unsigned_64 := ABI.Map_Into_Device_WC;
+   Kind_Device_WC_Large : constant Unsigned_64 := ABI.Map_Into_Device_WC_Large;
    function Map_Into
      (Target : Process_ID; Authority : Process; Region : Device_Memory;
       Source, Virtual, Pages, Kind : Unsigned_64) return Boolean;

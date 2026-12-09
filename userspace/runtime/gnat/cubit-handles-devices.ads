@@ -13,10 +13,14 @@ with System_Publications;
 package CuBit.Handles.Devices is
 
    --  Map Pages device pages at Physical to Virtual in this process; Region
-   --  must cover them (read-write unless Read_Only). True on success.
+   --  must cover them (read-write unless Read_Only; uncached unless
+   --  Write_Combining; 4 KiB pages unless Large_Pages, which requires 2 MiB
+   --  alignment and a multiple of 512 pages). True on success.
    function Map_Device
      (Region : Device_Memory; Physical, Virtual, Pages : Unsigned_64;
-      Read_Only : Boolean) return Boolean;
+      Read_Only       : Boolean;
+      Write_Combining : Boolean := False;
+      Large_Pages     : Boolean := False) return Boolean;
 
    --  Map the boot framebuffer, which Region must cover: the address it
    --  is mapped at, or Unsigned_64'Last when refused.

@@ -413,6 +413,18 @@ package Capability_ABI with Pure, SPARK_Mode is
    Allocate_DMA_Label    : constant Unsigned_32 := 16#140D#;
    Map_Into_Label        : constant Unsigned_32 := 16#140E#;
 
+   --  Map_Device_Label flags (high 32 bits of words(2)):
+   Map_Device_Read_Only       : constant Unsigned_64 := 16#01#;
+   Map_Device_Write_Combining : constant Unsigned_64 := 16#02#;
+   Map_Device_Large_Pages     : constant Unsigned_64 := 16#04#;
+   Map_Device_Flags_Mask      : constant Unsigned_64 := 16#07#;
+
+   --  Map_Into_Label Map_Kind values:
+   Map_Into_Boot_Module       : constant Unsigned_64 := 1;
+   Map_Into_Device            : constant Unsigned_64 := 2;
+   Map_Into_Device_WC         : constant Unsigned_64 := 3;
+   Map_Into_Device_WC_Large   : constant Unsigned_64 := 4;
+
    type DMA_Request_Field is
      (DMA_Target, DMA_Order, DMA_Virtual, DMA_Mode, DMA_Ceiling, DMA_Config_Ports);
    type DMA_Request is array (DMA_Request_Field) of Unsigned_64;

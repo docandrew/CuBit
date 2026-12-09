@@ -16,6 +16,7 @@ with Process_Memory_Budget;
 with Boot_Framebuffer;
 with Boot_Info;
 with Capabilities;
+with Capability_ABI;
 with Capabilities.Operations;
 with Process_Capabilities;
 with Device_Memory_Admission;
@@ -67,13 +68,18 @@ package body Syscall.Memory is
        "the kernel's largest contiguous block is not the one userspace sizes DMA by");
     --  Bound one privileged mapping operation so a malformed request cannot
     --  monopolize the kernel.  Larger regions are mapped by a sequence of
-    --  bounded calls.
+    --  bounded calls, or with 2 MiB big pages (up to 512 MiB = 256 big pages).
     MAX_MAP_INTO_PAGES_PER_CALL : constant Unsigned_64 := 1024;
+    MAX_MAP_LARGE_PAGES_PER_CALL : constant Unsigned_64 := 131_072; -- 512 MiB (256 x 2 MiB)
+    PAGES_PER_BIG_PAGE           : constant Unsigned_64 :=
+      Unsigned_64 (Virtmem.BIG_PAGE_SIZE / Virtmem.PAGE_SIZE);
     -- MAP_INTO arg4: what kind of physical memory is shared.
     -- Boot image: arg1 is a byte offset into the initrd, never a physical
     -- address (docs/syscall-retirement.md); the pages map read-only.
-    MAP_INTO_BOOT_MODULE : constant Unsigned_64 := 1;
-    MAP_INTO_DEVICE      : constant Unsigned_64 := 2;  -- uncached device pages
+    MAP_INTO_BOOT_MODULE     : constant Unsigned_64 := Capability_ABI.Map_Into_Boot_Module;
+    MAP_INTO_DEVICE          : constant Unsigned_64 := Capability_ABI.Map_Into_Device;
+    MAP_INTO_DEVICE_WC       : constant Unsigned_64 := Capability_ABI.Map_Into_Device_WC;
+    MAP_INTO_DEVICE_WC_LARGE : constant Unsigned_64 := Capability_ABI.Map_Into_Device_WC_Large;
     -- Exclusive end of the lower-half user address space.
     USER_ADDRESS_LIMIT   : constant Unsigned_64 := 16#0000_8000_0000_0000#;
 
@@ -191,102 +197,154 @@ package body Syscall.Memory is
             end if;
         end;
 
-        -- arg3: 0 = read/write, 1 = read-only. Never silently widen a
-        -- requested inspection mapping, including when a broader cap exists.
-        if numPages = 0 or else numPages > 1024 or else arg3 > 1 or else
-          arg0 mod 4096 /= 0 or else arg1 = 0 or else arg1 mod 4096 /= 0 or else
-          arg0 > Unsigned_64'Last - numPages * 4096 or else
-          arg1 >= 16#0000_8000_0000_0000# or else
-          numPages * 4096 > 16#0000_8000_0000_0000# - arg1
-        then
-            Device_Memory_Diagnostics.Record_Denial
-              (callerPID, Device_Memory_Publication.Map_Device, arg0,
-               (if numPages <= 1024 then numPages * Unsigned_64 (Virtmem.PAGE_SIZE) else 0),
-               (if arg3 = 1 then Device_Memory_Admission.Read_Only
-                else Device_Memory_Admission.Read_Write),
-               (Why => Device_Memory_Publication.Invalid_Range, others => <>));
-            return;
-        end if;
-        if Memory_Object_Windows.Overlaps_Pages (arg1, numPages)
-          or else Owned_Memory_Layout.Conflicts
-            (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
-          or else In_Debug_Aperture
-            (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
-        then
-            return; -- only memory objects may mutate their aperture
-        end if;
+        -- arg3 flags (Capability_ABI.Map_Device_*):
+        --   bit 0: Read_Only (never silently widen an inspection mapping)
+        --   bit 1: Write_Combining (PG_USERIO_WC for device BARs, e.g. GPU VRAM/Doorbell)
+        --   bit 2: Large_Pages (2 MiB big pages; 2 MiB aligned, up to 512 MiB/call)
+        declare
+            readOnly       : constant Boolean :=
+              (arg3 and Capability_ABI.Map_Device_Read_Only) /= 0;
+            writeCombining : constant Boolean :=
+              (arg3 and Capability_ABI.Map_Device_Write_Combining) /= 0;
+            largePages     : constant Boolean :=
+              (arg3 and Capability_ABI.Map_Device_Large_Pages) /= 0;
+            maxPages       : constant Unsigned_64 :=
+              (if largePages then MAX_MAP_LARGE_PAGES_PER_CALL else 1024);
+            accessMode     : constant Device_Memory_Admission.Access_Mode :=
+              (if readOnly then Device_Memory_Admission.Read_Only
+               else Device_Memory_Admission.Read_Write);
+            procedure mapBigPageInst is new Virtmem.mapBigPage
+                (BuddyAllocator.allocFrame);
+        begin
+            if (arg3 and not Capability_ABI.Map_Device_Flags_Mask) /= 0 or else
+              numPages = 0 or else numPages > maxPages or else
+              arg0 mod 4096 /= 0 or else arg1 = 0 or else arg1 mod 4096 /= 0 or else
+              (largePages and then
+                 (numPages mod PAGES_PER_BIG_PAGE /= 0 or else
+                  arg0 mod Unsigned_64 (Virtmem.BIG_FRAME_SIZE) /= 0 or else
+                  arg1 mod Unsigned_64 (Virtmem.BIG_PAGE_SIZE) /= 0)) or else
+              arg0 > Unsigned_64'Last - numPages * 4096 or else
+              arg1 >= 16#0000_8000_0000_0000# or else
+              numPages * 4096 > 16#0000_8000_0000_0000# - arg1
+            then
+                Device_Memory_Diagnostics.Record_Denial
+                  (callerPID, Device_Memory_Publication.Map_Device, arg0,
+                   (if numPages <= maxPages then numPages * Unsigned_64 (Virtmem.PAGE_SIZE) else 0),
+                   accessMode,
+                   (Why => Device_Memory_Publication.Invalid_Range, others => <>));
+                return;
+            end if;
+            if Memory_Object_Windows.Overlaps_Pages (arg1, numPages)
+              or else Owned_Memory_Layout.Conflicts
+                (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
+              or else In_Debug_Aperture
+                (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
+            then
+                return; -- only memory objects may mutate their aperture
+            end if;
 
-        -- Device-mappable pages only (CAP-001): RAM, kernel memory, boot
-        -- modules, ACPI memory and kernel MMIO are refused whatever
-        -- CAP_DEVICE_MEM the caller holds. Or, through a firmware-memory
-        -- capability only, whole firmware pages of its kind: ACPI NVS and
-        -- the FACS page mapped write-back, PCI segment 0 bus 0 configuration
-        -- uncached and read-only (Device_Memory_Authority.Firmware_Mode).
-        capAllowed := Device_Memory_Authority.Authorize
-          (authority, Physical_Range_Map.Kernel_Map,
-           arg0, numPages * Unsigned_64 (Virtmem.PAGE_SIZE),
-           (if arg3 = 0 then Device_Memory_Admission.Read_Write
-            else Device_Memory_Admission.Read_Only));
-        firmware := not capAllowed and then Device_Memory_Authority.Authorize_Firmware
-          (authority, Physical_Range_Map.Kernel_Map,
-           arg0, numPages * Unsigned_64 (Virtmem.PAGE_SIZE),
-           (if arg3 = 0 then Device_Memory_Admission.Read_Write
-            else Device_Memory_Admission.Read_Only));
-        capAllowed := capAllowed or else firmware;
-        writeBack := firmware and then Device_Memory_Authority.Write_Back
-          (Device_Memory_Authority.Kind_Of (authority.authorityTag));
+            -- Device-mappable pages only (CAP-001): RAM, kernel memory, boot
+            -- modules, ACPI memory and kernel MMIO are refused whatever
+            -- CAP_DEVICE_MEM the caller holds. Or, through a firmware-memory
+            -- capability only, whole firmware pages of its kind: ACPI NVS and
+            -- the FACS page mapped write-back, PCI segment 0 bus 0 configuration
+            -- uncached and read-only (Device_Memory_Authority.Firmware_Mode).
+            capAllowed := Device_Memory_Authority.Authorize
+              (authority, Physical_Range_Map.Kernel_Map,
+               arg0, numPages * Unsigned_64 (Virtmem.PAGE_SIZE), accessMode);
+            firmware := not capAllowed and then Device_Memory_Authority.Authorize_Firmware
+              (authority, Physical_Range_Map.Kernel_Map,
+               arg0, numPages * Unsigned_64 (Virtmem.PAGE_SIZE), accessMode);
+            -- Firmware tables/NVS stay 4 KiB; reject large-page requests on them.
+            if firmware and then largePages then
+                Device_Memory_Diagnostics.Record_Denial
+                  (callerPID, Device_Memory_Publication.Map_Device, arg0,
+                   numPages * Unsigned_64 (Virtmem.PAGE_SIZE), accessMode,
+                   (Why => Device_Memory_Publication.Invalid_Range, others => <>));
+                return;
+            end if;
+            capAllowed := capAllowed or else firmware;
+            writeBack := firmware and then Device_Memory_Authority.Write_Back
+              (Device_Memory_Authority.Kind_Of (authority.authorityTag));
 
-        if not capAllowed then
-            Device_Memory_Diagnostics.Record_Denial
-              (callerPID, Device_Memory_Publication.Map_Device, arg0,
-               numPages * Unsigned_64 (Virtmem.PAGE_SIZE),
-               (if arg3 = 0 then Device_Memory_Admission.Read_Write
-                else Device_Memory_Admission.Read_Only),
-               Device_Memory_Authority.Explain
-                 (authority, Physical_Range_Map.Kernel_Map,
-                  arg0, numPages * Unsigned_64 (Virtmem.PAGE_SIZE),
-                  (if arg3 = 0 then Device_Memory_Admission.Read_Write
-                   else Device_Memory_Admission.Read_Only)));
-            return;
-        end if;
+            if not capAllowed then
+                Device_Memory_Diagnostics.Record_Denial
+                  (callerPID, Device_Memory_Publication.Map_Device, arg0,
+                   numPages * Unsigned_64 (Virtmem.PAGE_SIZE), accessMode,
+                   Device_Memory_Authority.Explain
+                     (authority, Physical_Range_Map.Kernel_Map,
+                      arg0, numPages * Unsigned_64 (Virtmem.PAGE_SIZE), accessMode));
+                return;
+            end if;
 
-        Process.Owned_Memory.Lock;
-        if Process.Owned_Memory.Physical_Conflict
-          (arg0, numPages * Unsigned_64 (Virtmem.PAGE_SIZE)) then
-            Process.Owned_Memory.Unlock;
-            return;
-        end if;
-        Process.lockAddressSpace (callerPID);
-        for i in 0 .. numPages - 1 loop
             declare
-                pageOk : Boolean;
+                pgFlags : constant Unsigned_64 :=
+                  (if writeBack then
+                     (if readOnly then Virtmem.PG_USERDATARO
+                      else Virtmem.PG_USERDATA)
+                   elsif writeCombining then
+                     (if readOnly then Virtmem.PG_USERIO_WC and not Virtmem.PG_WRITABLE
+                      else Virtmem.PG_USERIO_WC)
+                   elsif readOnly then
+                     Virtmem.PG_USERIO and not Virtmem.PG_WRITABLE
+                   else Virtmem.PG_USERIO);
             begin
-                mapPageInst (
-                    phys    => physAddr +
-                        Virtmem.PhysAddress (
-                            i * Unsigned_64 (Virtmem.PAGE_SIZE)),
-                    virt    => virtAddr +
-                        Integer_Address (
-                            i * Unsigned_64 (Virtmem.PAGE_SIZE)),
-                    flags   => (if writeBack then
-                                  (if arg3 = 1 then Virtmem.PG_USERDATARO
-                                   else Virtmem.PG_USERDATA)
-                                elsif arg3 = 1 then
-                                  Virtmem.PG_USERIO and not Virtmem.PG_WRITABLE
-                                else Virtmem.PG_USERIO),
-                    myP4    => Process.addrtab(callerPID),
-                    success => pageOk);
-                if not pageOk then
-                    ok := False;
+                Process.Owned_Memory.Lock;
+                if Process.Owned_Memory.Physical_Conflict
+                  (arg0, numPages * Unsigned_64 (Virtmem.PAGE_SIZE)) then
+                    Process.Owned_Memory.Unlock;
+                    return;
                 end if;
+                Process.lockAddressSpace (callerPID);
+                if largePages then
+                    for i in 0 .. (numPages / PAGES_PER_BIG_PAGE) - 1 loop
+                        declare
+                            pageOk : Boolean;
+                        begin
+                            mapBigPageInst (
+                                phys    => physAddr +
+                                    Virtmem.PhysAddress (
+                                        i * Unsigned_64 (Virtmem.BIG_FRAME_SIZE)),
+                                virt    => virtAddr +
+                                    Integer_Address (
+                                        i * Unsigned_64 (Virtmem.BIG_PAGE_SIZE)),
+                                flags   => pgFlags,
+                                myP4    => Process.addrtab(callerPID),
+                                success => pageOk);
+                            if not pageOk then
+                                ok := False;
+                            end if;
+                        end;
+                    end loop;
+                else
+                    for i in 0 .. numPages - 1 loop
+                        declare
+                            pageOk : Boolean;
+                        begin
+                            mapPageInst (
+                                phys    => physAddr +
+                                    Virtmem.PhysAddress (
+                                        i * Unsigned_64 (Virtmem.PAGE_SIZE)),
+                                virt    => virtAddr +
+                                    Integer_Address (
+                                        i * Unsigned_64 (Virtmem.PAGE_SIZE)),
+                                flags   => pgFlags,
+                                myP4    => Process.addrtab(callerPID),
+                                success => pageOk);
+                            if not pageOk then
+                                ok := False;
+                            end if;
+                        end;
+                    end loop;
+                end if;
+                Process.unlockAddressSpace (callerPID);
+                Process.Owned_Memory.Unlock;
             end;
-        end loop;
-        Process.unlockAddressSpace (callerPID);
-        Process.Owned_Memory.Unlock;
 
-        if ok then
-            retval := 0;
-        end if;
+            if ok then
+                retval := 0;
+            end if;
+        end;
     end handleMapDevice;
 
     ---------------------------------------------------------------------------
@@ -745,7 +803,14 @@ package body Syscall.Memory is
         -- resolved boot-image offset for the boot image.
         physFirst : Unsigned_64 := arg1;
 
+        largeInto : constant Boolean := (arg4 = MAP_INTO_DEVICE_WC_LARGE);
+        maxPages  : constant Unsigned_64 :=
+          (if largeInto then MAX_MAP_LARGE_PAGES_PER_CALL
+           else MAX_MAP_INTO_PAGES_PER_CALL);
+
         procedure mapPage is new Virtmem.mapPage
+            (BuddyAllocator.allocFrame);
+        procedure mapBigPage is new Virtmem.mapBigPage
             (BuddyAllocator.allocFrame);
 
         -- Every refusal of what may be shared is a device-memory denial
@@ -754,7 +819,7 @@ package body Syscall.Memory is
         begin
             Device_Memory_Diagnostics.Record_Denial
               (callerPID, Device_Memory_Publication.Map_Into, arg1,
-               (if arg3 <= MAX_MAP_INTO_PAGES_PER_CALL
+               (if arg3 <= maxPages
                 then arg3 * Unsigned_64 (Virtmem.PAGE_SIZE) else 0),
                (if arg4 = MAP_INTO_BOOT_MODULE then Device_Memory_Admission.Read_Only
                 else Device_Memory_Admission.Read_Write),
@@ -766,9 +831,13 @@ package body Syscall.Memory is
         Process.resolveIdentity (Process_Identities.From_Word (arg0), targetPID, targetGeneration);
         if targetPID = Process.NO_PROCESS then
             return;
-        elsif arg3 = 0 or else arg3 > MAX_MAP_INTO_PAGES_PER_CALL or else
+        elsif arg3 = 0 or else arg3 > maxPages or else
           arg1 mod Unsigned_64 (Virtmem.PAGE_SIZE) /= 0 or else
           arg2 = 0 or else arg2 mod Unsigned_64 (Virtmem.PAGE_SIZE) /= 0 or else
+          (largeInto and then
+             (arg3 mod PAGES_PER_BIG_PAGE /= 0 or else
+              arg1 mod Unsigned_64 (Virtmem.BIG_FRAME_SIZE) /= 0 or else
+              arg2 mod Unsigned_64 (Virtmem.BIG_PAGE_SIZE) /= 0)) or else
           arg2 >= USER_ADDRESS_LIMIT or else
           arg3 * Unsigned_64 (Virtmem.PAGE_SIZE) > USER_ADDRESS_LIMIT - arg2
         then
@@ -797,7 +866,7 @@ package body Syscall.Memory is
                     end if;
                 end;
                 pgFlags := Virtmem.PG_USERDATARO;
-            when MAP_INTO_DEVICE =>
+            when MAP_INTO_DEVICE | MAP_INTO_DEVICE_WC | MAP_INTO_DEVICE_WC_LARGE =>
                 declare
                     -- Bound to the caller (it maps with it): never moves.
                     authority : constant Capabilities.Capability :=
@@ -815,7 +884,8 @@ package body Syscall.Memory is
                         return;
                     end if;
                 end;
-                pgFlags := Virtmem.PG_USERIO;
+                pgFlags := (if arg4 = MAP_INTO_DEVICE then Virtmem.PG_USERIO
+                            else Virtmem.PG_USERIO_WC);
                 -- Device pages mapped into another process are a claim on
                 -- the platform pool, recorded before they are mapped.
                 -- No room for the claim: refused (CAPACITY, kernel log).
@@ -902,32 +972,52 @@ package body Syscall.Memory is
                         end if;
                     end;
                 end if;
-                for i in 0 .. Natural (arg3) - 1 loop
-                    mapPage (
-                        phys    => Virtmem.PhysAddress (physFirst) +
-                            Virtmem.PhysAddress (i * Virtmem.PAGE_SIZE),
-                        virt    => Virtmem.VirtAddress (arg2) +
-                            Virtmem.VirtAddress (i * Virtmem.PAGE_SIZE),
-                        flags   => pgFlags,
-                        myP4    => Process.addrtab (targetPID),
-                        success => ok);
-
-                    if not ok then
-                        -- Pages mapped so far stay mapped and counted; the
-                        -- rest of the acquired span goes back.
-                        if arg4 = MAP_INTO_BOOT_MODULE then
-                            Modules.Note_Mapped (targetPID, Unsigned_64 (i));
-                            Modules.Return_Initrd_Pages
-                              (physFirst + Unsigned_64 (i) * Unsigned_64 (Virtmem.PAGE_SIZE),
-                               (arg3 - Unsigned_64 (i)) * Unsigned_64 (Virtmem.PAGE_SIZE));
+                if largeInto then
+                    for i in 0 .. Natural (arg3 / PAGES_PER_BIG_PAGE) - 1 loop
+                        mapBigPage (
+                            phys    => Virtmem.PhysAddress (physFirst) +
+                                Virtmem.PhysAddress (Unsigned_64 (i) * Unsigned_64 (Virtmem.BIG_FRAME_SIZE)),
+                            virt    => Virtmem.VirtAddress (arg2) +
+                                Virtmem.VirtAddress (Unsigned_64 (i) * Unsigned_64 (Virtmem.BIG_PAGE_SIZE)),
+                            flags   => pgFlags,
+                            myP4    => Process.addrtab (targetPID),
+                            success => ok);
+                        if not ok then
+                            Process.unlockAddressSpace (targetPID);
+                            Process.Owned_Memory.Unlock;
+                            print ("MAP_INTO: big map fail page ");
+                            println (i);
+                            return;
                         end if;
-                        Process.unlockAddressSpace (targetPID);
-                        Process.Owned_Memory.Unlock;
-                        print ("MAP_INTO: map fail page ");
-                        println (i);
-                        return;
-                    end if;
-                end loop;
+                    end loop;
+                else
+                    for i in 0 .. Natural (arg3) - 1 loop
+                        mapPage (
+                            phys    => Virtmem.PhysAddress (physFirst) +
+                                Virtmem.PhysAddress (i * Virtmem.PAGE_SIZE),
+                            virt    => Virtmem.VirtAddress (arg2) +
+                                Virtmem.VirtAddress (i * Virtmem.PAGE_SIZE),
+                            flags   => pgFlags,
+                            myP4    => Process.addrtab (targetPID),
+                            success => ok);
+
+                        if not ok then
+                            -- Pages mapped so far stay mapped and counted; the
+                            -- rest of the acquired span goes back.
+                            if arg4 = MAP_INTO_BOOT_MODULE then
+                                Modules.Note_Mapped (targetPID, Unsigned_64 (i));
+                                Modules.Return_Initrd_Pages
+                                  (physFirst + Unsigned_64 (i) * Unsigned_64 (Virtmem.PAGE_SIZE),
+                                   (arg3 - Unsigned_64 (i)) * Unsigned_64 (Virtmem.PAGE_SIZE));
+                            end if;
+                            Process.unlockAddressSpace (targetPID);
+                            Process.Owned_Memory.Unlock;
+                            print ("MAP_INTO: map fail page ");
+                            println (i);
+                            return;
+                        end if;
+                    end loop;
+                end if;
                 if arg4 = MAP_INTO_BOOT_MODULE then
                     Modules.Note_Mapped (targetPID, arg3);
                 end if;
