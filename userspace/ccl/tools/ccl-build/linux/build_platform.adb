@@ -363,9 +363,9 @@ package body Build_Platform is
 
    function Process_Id return int is (c_getpid);
 
-   procedure Run
+   procedure Start_Child
      (Program : String; Arguments : Argument_List; Directory : String;
-      Standard_Output : String; Exit_Status : out Integer)
+      Standard_Output : String; Child : out Child_Process)
    is
       --  Everything the child touches is made before fork: after it, the
       --  child only makes system calls.
@@ -375,16 +375,14 @@ package body Build_Platform is
         (if Standard_Output'Length > 0 then New_String (Standard_Output) else Null_Ptr);
       Vector : aliased Argument_List (1 .. Arguments'Length + 1) := [others => Null_Ptr];
       Environment : aliased constant Argument_List (1 .. 1) := [others => Null_Ptr];
-      Child : int;
-      Status : aliased int := 0;
-      Usage : aliased Resource_Usage;
+      PID : int;
       Ignored : int;
    begin
       Vector (1 .. Arguments'Length) := Arguments;
       Build_Timing.Count (Build_Timing.Spawns);
       Build_Timing.Enter (Build_Timing.Spawn);
-      Child := c_fork;
-      if Child = 0 then
+      PID := c_fork;
+      if PID = 0 then
          if c_chdir (C_Directory) /= 0 then
             c_exit (Exec_Failed_Status);
          end if;
@@ -404,9 +402,31 @@ package body Build_Platform is
       end if;
       Build_Timing.Leave;
       Free (C_Program); Free (C_Directory); Free (C_Output);
-      if Child < 0 then
+      if PID < 0 then
          raise Platform_Error with "fork " & Program;
       end if;
+      Child := PID;
+   end Start_Child;
+
+   function Decode_Exit (Status : int) return Integer is
+   begin
+      --  WIFEXITED: no terminating signal in the low seven bits.
+      if Integer (Status) mod (Signal_Mask + 1) = 0 then
+         return Integer (Status) / Exit_Code_Shift mod Exit_Code_Range;
+      else
+         return Signalled;
+      end if;
+   end Decode_Exit;
+
+   procedure Run
+     (Program : String; Arguments : Argument_List; Directory : String;
+      Standard_Output : String; Exit_Status : out Integer)
+   is
+      Child : Child_Process;
+      Status : aliased int := 0;
+      Usage : aliased Resource_Usage;
+   begin
+      Start_Child (Program, Arguments, Directory, Standard_Output, Child);
       declare
          Timed : Build_Timing.Scope (Build_Timing.Tool_Wait);
          pragma Unreferenced (Timed);
@@ -419,12 +439,7 @@ package body Build_Platform is
         (Build_Timing.Tool_CPU_Us,
          Interfaces.Unsigned_64'Mod ((Usage.User.Seconds + Usage.System_Time.Seconds) * Microseconds_Per_Second
                                      + Usage.User.Microseconds + Usage.System_Time.Microseconds));
-      --  WIFEXITED: no terminating signal in the low seven bits.
-      if Integer (Status) mod (Signal_Mask + 1) = 0 then
-         Exit_Status := Integer (Status) / Exit_Code_Shift mod Exit_Code_Range;
-      else
-         Exit_Status := Signalled;
-      end if;
+      Exit_Status := Decode_Exit (Status);
    end Run;
 
    --  No per-process places on a Linux host (Build_Platform's spec).
@@ -436,5 +451,39 @@ package body Build_Platform is
    begin
       Run (Program, Arguments, Directory, Standard_Output, Exit_Status);
    end Run_Confined;
+
+   procedure Start_Confined
+     (Program : String; Arguments : Argument_List; Directory : String;
+      Standard_Output : String; Places : Place_List; Child : out Child_Process)
+   is
+      pragma Unreferenced (Places);
+   begin
+      Start_Child (Program, Arguments, Directory, Standard_Output, Child);
+   end Start_Confined;
+
+   procedure Wait_Any (Child : out Child_Process; Exit_Status : out Integer) is
+      Status : aliased int := 0;
+      Usage : aliased Resource_Usage;
+      PID : int;
+   begin
+      declare
+         Timed : Build_Timing.Scope (Build_Timing.Tool_Wait);
+         pragma Unreferenced (Timed);
+      begin
+         loop
+            PID := c_wait4 (-1, Status'Access, 0, Usage'Access);
+            exit when PID > 0 or else GNAT.OS_Lib.Errno /= EINTR;
+         end loop;
+      end;
+      if PID <= 0 then
+         raise Platform_Error with "wait4(-1): errno" & Integer'Image (GNAT.OS_Lib.Errno);
+      end if;
+      Build_Timing.Count
+        (Build_Timing.Tool_CPU_Us,
+         Interfaces.Unsigned_64'Mod ((Usage.User.Seconds + Usage.System_Time.Seconds) * Microseconds_Per_Second
+                                     + Usage.User.Microseconds + Usage.System_Time.Microseconds));
+      Child := PID;
+      Exit_Status := Decode_Exit (Status);
+   end Wait_Any;
 
 end Build_Platform;

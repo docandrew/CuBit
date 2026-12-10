@@ -215,13 +215,20 @@ package Process.Created_Endpoints is
        domSlot : Trust_Domains.Domain_Slot;
        epoch   : Trust_Domains.Domain_Epoch);
 
-    -- Sets Broker_Endpoint or Bridge_Endpoint policy on an existing endpoint.
+    type Policy_Update_Result is
+      (Policy_Updated,
+       Policy_Invalid_Endpoint,
+       Policy_Conflict);
+
+    -- Sets Broker_Endpoint or Bridge_Endpoint policy on an existing endpoint
+    -- under Trust_Domains.Can_Set_Endpoint_Policy (write-once / monotonic).
     procedure Set_Domain_Policy
-      (Ep_Id       : Unsigned_64;
-       Ep_Gen      : Unsigned_32;
-       Kind        : Trust_Domains.Endpoint_Kind;
-       Bridge_Peer : Trust_Domains.Domain_Slot_Or_None;
-       Updated     : out Boolean);
+      (Ep_Id             : Unsigned_64;
+       Ep_Gen            : Unsigned_32;
+       Kind              : Trust_Domains.Endpoint_Kind;
+       Bridge_Peer       : Trust_Domains.Domain_Slot_Or_None;
+       Result            : out Policy_Update_Result;
+       Bridge_Peer_Epoch : Trust_Domains.Domain_Epoch := 1);
 
     -- Advances send generation & wakes all blocked callers with Revoked on
     -- every live endpoint owned by any domain in affected.

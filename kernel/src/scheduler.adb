@@ -254,12 +254,14 @@ package body Scheduler is
             cpuData.tss.rsp0            := Process.threadtab (tid).kernelStackTop;
 
             -- Only change address spaces if we're switching to a user-mode process.
+            -- SEC-027.6 (H5): Run Shielded microarchitectural + TLB scrub BEFORE
+            -- loading the incoming process's address space.
             if Process.threadtab (tid).mode = Process.USER then
                 declare
                     Wake_Sib : Integer := -1;
                 begin
-                    Process.switchAddressSpace (pid);
                     Process.Domains.Prepare_CPU_Switch (cpuData.cpuNum, pid, Wake_Sib);
+                    Process.switchAddressSpace (pid);
                     if Wake_Sib >= 0 then
                         IPI.sendReschedule (Wake_Sib);
                     end if;

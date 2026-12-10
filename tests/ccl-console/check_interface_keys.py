@@ -71,7 +71,14 @@ CHECKS = [
     (SRC / 'ccl-interfaces-archive.ads',
      {'DIGEST': None, 'REQUEST_KEY': 'Unpack_Request', 'REPLY_KEY': 'Unpack_Reply'}),
     (SRC / 'ccl-interfaces-git.ads',
-     {'DIGEST': None, 'REQUEST_KEY': 'Clone_Request', 'CLONE_KEY': 'Git_Clone', 'REPLY_KEY': 'Git_Reply'})]
+     {'DIGEST': None, 'REQUEST_KEY': 'Clone_Request', 'CLONE_KEY': 'Git_Clone', 'REPLY_KEY': 'Git_Reply'}),
+    (SRC / 'ccl-interfaces-snapshots.ads',
+     {'DIGEST': None, 'STATUS_KEY': 'Snapshot_Status', 'INFO_KEY': 'Snapshot_Info',
+      'LIST_KEY': 'List-Snapshot_Info', 'SWITCH_KEY': 'Snapshot_Switch_Report',
+      'GC_KEY': 'Storehouse_GC_Report', 'ACTIVATE_KEY': 'Activate_Request', 'TEXT_KEY': 'String'}),
+    (SRC / 'ccl-interfaces-authority.ads',
+     {'DIGEST': None, 'ZONE_KEY': 'Trust_Zone', 'ZONES_KEY': 'List-Trust_Zone',
+      'AUTHORITY_KEY': 'Effective_Authority'})]
 
 
 def constant(text, name):

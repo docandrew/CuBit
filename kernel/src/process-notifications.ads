@@ -40,6 +40,7 @@
 pragma Ada_2022;
 with Capabilities;
 with Clock_Publication;
+with Trust_Domains;
 with Process.Charges;
 
 package Process.Notifications is
@@ -87,6 +88,10 @@ package Process.Notifications is
 
     -- Process.Wait_Timers.Cancel: t will not run again.
     procedure Cancel (t : ThreadID);
+
+    -- SEC-027.6 (H6): revoke all notification objects owned by any domain in
+    -- affected so cross-domain wakers stop immediately on domain teardown.
+    procedure Revoke_Domain_Notifications (affected : Trust_Domains.Subtree_Mask);
 
     -- t exits or is reaped: its bound notification, if any, is unbound.
     procedure Unbind_Thread_Of (t : ThreadID);

@@ -338,6 +338,18 @@ package body CuBit.Channels is
       if Has_Waker and then not Res.Sent_Taken then
          Ignore_B := N.Close (Own_Waker);
       end if;
+      if not Res.Answered then
+         Close (C);
+         C.Open_Kernel_Refused := True;
+         C.Open_Kernel_Why := Res.Received.Why;
+         C.Open_Refused_Entry := Natural (Res.Refused_Entry);
+         Result := Failed;
+         Refusal :=
+           (if CuBit.Handles.ABI."=" (Res.Received.Why, CuBit.Handles.ABI.Cross_Domain_Refused)
+            then CP.Not_Admitted
+            else CP.Unsupported);
+         return;
+      end if;
       if Res.Received.Count > 0 then
          Absorb_Handles (C, Res.Received);
       end if;

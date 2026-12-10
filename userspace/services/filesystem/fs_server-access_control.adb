@@ -1,3 +1,4 @@
+with Ada.Unchecked_Deallocation;
 with CuBit.Broker_Domains;
 with CuBit.Domain_Control_IPC;
 with Domain_Control_ABI;
@@ -14,13 +15,43 @@ package body Fs_Server.Access_Control is
    package DI renames Domain_Identities;
 
    ---------------------------------------------------------------------------
-   --  Per-process file ACL and Trust Domain ceiling infrastructure (CTX-001)
+   --  Per-process file ACL and unbounded Trust Domain ceiling infrastructure
    ---------------------------------------------------------------------------
    MAX_ACL_ENTRIES : constant := CuBit.File_Access.Maximum_Entries;
-   MAX_ACL_PROFILES : constant := 32;
+   MAX_ACL_PROFILES : constant := 64;
+   --  Maximum entries per single Op_Set_Domain_Ceiling IPC chunk; callers with
+   --  more entries stream additional chunks using words (2) = 1 (Append).
+   MAX_CEILING_BATCH : constant := 256;
    --  Room past the longest scope for a name respelled with a longer
    --  volume name ("@system" is 7 bytes; Volume_Lists names up to 48).
    Volume_Lists_Spare : constant := Volume_List.Maximum_Name_Bytes;
+
+   type Ceiling_Entry is record
+      Prefix : String (1 .. CuBit.File_Access.Maximum_Prefix_Bytes) := [others => ' '];
+      Length : Natural range 0 .. CuBit.File_Access.Maximum_Prefix_Bytes := 0;
+      Rights : CuBit.File_Access.Rights_Set := CuBit.File_Access.No_Rights;
+   end record;
+
+   type Ceiling_Entry_Array is array (Positive range <>) of Ceiling_Entry;
+   type Ceiling_Entry_Array_Access is access Ceiling_Entry_Array;
+
+   procedure Free_Ceiling_Entries is new Ada.Unchecked_Deallocation
+     (Ceiling_Entry_Array, Ceiling_Entry_Array_Access);
+
+   type Dynamic_Ceiling is record
+      Entries : Ceiling_Entry_Array_Access := null;
+      Count   : Natural := 0;
+   end record;
+
+   Empty_Dynamic_Ceiling : constant Dynamic_Ceiling := (Entries => null, Count => 0);
+
+   procedure Free_Ceiling (C : in out Dynamic_Ceiling) is
+   begin
+      if C.Entries /= null then
+         Free_Ceiling_Entries (C.Entries);
+      end if;
+      C.Count := 0;
+   end Free_Ceiling;
 
    type ACLProfile is record
       pid    : Process_ID := No_Process;
@@ -31,19 +62,97 @@ package body Fs_Server.Access_Control is
 
    aclProfiles : array (0 .. MAX_ACL_PROFILES - 1) of ACLProfile;
 
-   function Empty_FS_Policy return CuBit.File_Access.Policy is
-      Empty : CuBit.File_Access.Policy;
-   begin
-      CuBit.File_Access.Clear (Empty);
-      return Empty;
-   end Empty_FS_Policy;
-
    package Domain_Ceilings is new CuBit.Broker_Domains
-     (Ceiling        => CuBit.File_Access.Policy,
-      Empty_Ceiling  => Empty_FS_Policy,
-      Max_Partitions => 32);
+     (Ceiling        => Dynamic_Ceiling,
+      Empty_Ceiling  => Empty_Dynamic_Ceiling,
+      Max_Partitions => 64);
 
    domainCeilings : Domain_Ceilings.Table;
+
+   function ceilingAllowsDirect
+     (pol    : Dynamic_Ceiling;
+      path   : String;
+      rights : CuBit.File_Access.Rights_Set) return Boolean
+   is
+      use type CuBit.File_Access.Rights_Set;
+   begin
+      if rights = CuBit.File_Access.No_Rights
+        or else not CuBit.File_Access.Valid_Path (path)
+        or else pol.Entries = null
+        or else pol.Count = 0
+      then
+         return False;
+      end if;
+      for I in 1 .. pol.Count loop
+         if CuBit.File_Access.Includes (pol.Entries (I).Rights, rights)
+           and then CuBit.File_Access.Scope_Matches
+             (pol.Entries (I).Prefix (1 .. pol.Entries (I).Length), path)
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end ceilingAllowsDirect;
+
+   function ceilingAllows
+     (pol    : Dynamic_Ceiling;
+      path   : String;
+      rights : Unsigned_8) return Boolean
+   is
+      req         : constant CuBit.File_Access.Rights_Set :=
+        CuBit.File_Access.Rights_From_Wire (rights);
+      other       : String (1 .. path'Length + Volume_Lists_Spare);
+      otherLength : Natural;
+      spelled     : Boolean := False;
+   begin
+      if ceilingAllowsDirect (pol, path, req) then
+         return True;
+      end if;
+      if path'Last < Positive'Last then
+         Other_Spelling (Volumes, path, other, otherLength, spelled);
+      end if;
+      return spelled and then ceilingAllowsDirect (pol, other (1 .. otherLength), req);
+   end ceilingAllows;
+
+   function ceilingEnclosesDirect
+     (pol  : Dynamic_Ceiling;
+      path : String) return Boolean
+   is
+   begin
+      if path'Length = 0
+        or else not CuBit.File_Access.Valid_Path (path)
+        or else pol.Entries = null
+        or else pol.Count = 0
+      then
+         return False;
+      end if;
+      for I in 1 .. pol.Count loop
+         if pol.Entries (I).Length > 0
+           and then CuBit.File_Access.Scope_Matches
+             (path, pol.Entries (I).Prefix (1 .. pol.Entries (I).Length))
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end ceilingEnclosesDirect;
+
+   function ceilingEncloses
+     (pol  : Dynamic_Ceiling;
+      path : String) return Boolean
+   is
+      other       : String (1 .. path'Length + Volume_Lists_Spare);
+      otherLength : Natural;
+      spelled     : Boolean := False;
+   begin
+      if ceilingEnclosesDirect (pol, path) then
+         return True;
+      end if;
+      if path'Last < Positive'Last then
+         Other_Spelling (Volumes, path, other, otherLength, spelled);
+      end if;
+      return spelled and then ceilingEnclosesDirect (pol, other (1 .. otherLength));
+   end ceilingEncloses;
 
    function policyAllows
      (pol    : CuBit.File_Access.Policy;
@@ -92,7 +201,7 @@ package body Fs_Server.Access_Control is
    is
       permitted : Boolean;
       isSystem  : Boolean;
-      pol       : CuBit.File_Access.Policy;
+      pol       : Dynamic_Ceiling;
    begin
       Domain_Ceilings.Lookup_Active (domainCeilings, domain, permitted, isSystem, pol);
       if not permitted then
@@ -100,7 +209,7 @@ package body Fs_Server.Access_Control is
       elsif isSystem then
          return True;
       end if;
-      return policyAllows (pol, path, rights);
+      return ceilingAllows (pol, path, rights);
    end domainCeilingAllows;
 
    function domainCeilingEncloses
@@ -109,7 +218,7 @@ package body Fs_Server.Access_Control is
    is
       permitted : Boolean;
       isSystem  : Boolean;
-      pol       : CuBit.File_Access.Policy;
+      pol       : Dynamic_Ceiling;
    begin
       Domain_Ceilings.Lookup_Active (domainCeilings, domain, permitted, isSystem, pol);
       if not permitted then
@@ -117,7 +226,7 @@ package body Fs_Server.Access_Control is
       elsif isSystem then
          return True;
       end if;
-      return policyEncloses (pol, path);
+      return ceilingEncloses (pol, path);
    end domainCeilingEncloses;
 
    procedure noteSenderDomain
@@ -276,11 +385,20 @@ package body Fs_Server.Access_Control is
       --  Publish one validated policy. Invalid requests above neither change
       --  the old policy nor revoke its handles. The service serializes updates.
       releaseHandlesForOwner (targetPID);
-      if not aclProfiles (slotIdx).active or else
-         aclProfiles (slotIdx).pid /= targetPID
-      then
-         aclProfiles (slotIdx).domain := DI.No_Domain;
-      end if;
+      declare
+         explicitDomain : constant DI.Domain_Identity := DI.From_Word (msg.words (2));
+         devmgrAdmin    : constant Process_ID := Registered_Driver (DRIVER_DEVMGR);
+      begin
+         if explicitDomain /= DI.No_Domain then
+            aclProfiles (slotIdx).domain := explicitDomain;
+         elsif entryCount = 0 and then devmgrAdmin /= No_Process and then sender = devmgrAdmin then
+            aclProfiles (slotIdx).domain := DI.System_Domain;
+         elsif not aclProfiles (slotIdx).active or else
+            aclProfiles (slotIdx).pid /= targetPID
+         then
+            aclProfiles (slotIdx).domain := DI.No_Domain;
+         end if;
+      end;
       aclProfiles (slotIdx).pid := targetPID;
       aclProfiles (slotIdx).policy := candidate;
       aclProfiles (slotIdx).active := True;
@@ -288,30 +406,28 @@ package body Fs_Server.Access_Control is
       sendReply (sender, REPLY_OK, 0);
    end handleSetACL;
 
-   --  Handle OP_REVOKE_ACL
-   --  words(0) = target PID
+   procedure Clear_ACL_Slot (Idx : Natural) is
+   begin
+      aclProfiles (Idx).active := False;
+      aclProfiles (Idx).pid    := No_Process;
+      aclProfiles (Idx).domain := DI.No_Domain;
+      CuBit.File_Access.Clear (aclProfiles (Idx).policy);
+   end Clear_ACL_Slot;
+
    procedure handleRevokeACL (sender : Process_ID; msg : Message) is
       targetPID : constant Process_ID := From_Word (msg.words (0));
    begin
       if not isAdmin (sender) then
-         sendReply (sender, REPLY_ACCESS_DENIED, 0);
-         return;
+         sendReply (sender, REPLY_ACCESS_DENIED, 0); return;
       end if;
       bumpNamespace (targetPID);
-
       for i in aclProfiles'Range loop
-         if aclProfiles (i).active and then
-            aclProfiles (i).pid = targetPID
-         then
-            aclProfiles (i).active := False;
-            aclProfiles (i).pid    := No_Process;
-            aclProfiles (i).domain := DI.No_Domain;
-            CuBit.File_Access.Clear (aclProfiles (i).policy);
+         if aclProfiles (i).active and then aclProfiles (i).pid = targetPID then
+            Clear_ACL_Slot (i);
          end if;
       end loop;
-
       releaseHandlesForOwner (targetPID);
-
+      releaseClientQueue (targetPID);
       sendReply (sender, REPLY_OK, 0);
    end handleRevokeACL;
 
@@ -319,25 +435,19 @@ package body Fs_Server.Access_Control is
       targetPID : constant Process_ID := From_Word (msg.words (0));
    begin
       if not isAdmin (sender) then
-         sendReply (sender, REPLY_ACCESS_DENIED, 0);
-         return;
+         sendReply (sender, REPLY_ACCESS_DENIED, 0); return;
       elsif msg.tag.length /= 1 or else targetPID = No_Process then
-         sendReply (sender, REPLY_ERR, 0);
-         return;
+         sendReply (sender, REPLY_ERR, 0); return;
       end if;
       declare
          held : Natural := 0;
       begin
          for f of files loop
-            if f.active and then f.ownerPID = targetPID then
-               held := held + 1;
-            end if;
+            if f.active and then f.ownerPID = targetPID then held := held + 1; end if;
          end loop;
          if held > 0 or else queueOf (targetPID) /= No_Client_Queue then
-            debugPrint ("FS: released exited process" & targetPID'Image & ":" &
-                        held'Image & " handles" &
-                        (if queueOf (targetPID) /= No_Client_Queue then ", its queue"
-                         else "") & LF);
+            debugPrint ("FS: released exited process" & targetPID'Image & ":" & held'Image & " handles" &
+                        (if queueOf (targetPID) /= No_Client_Queue then ", its queue" else "") & LF);
          end if;
       end;
       releaseHandlesForOwner (targetPID);
@@ -345,10 +455,7 @@ package body Fs_Server.Access_Control is
       releaseClientQueue (targetPID);
       for i in aclProfiles'Range loop
          if aclProfiles (i).active and then aclProfiles (i).pid = targetPID then
-            aclProfiles (i).active := False;
-            aclProfiles (i).pid    := No_Process;
-            aclProfiles (i).domain := DI.No_Domain;
-            CuBit.File_Access.Clear (aclProfiles (i).policy);
+            Clear_ACL_Slot (i);
          end if;
       end loop;
       sendReply (sender, REPLY_OK, 0);
@@ -371,6 +478,116 @@ package body Fs_Server.Access_Control is
       wire  : out CuBit.File_Access.Wire_Bytes;
       count : out Natural)
    is
+      package FA renames CuBit.File_Access;
+
+      function Read_Wire_Len (Buf : FA.Wire_Bytes; Idx : Positive) return Natural is
+         Base : constant Positive := (Idx - 1) * FA.Wire_Entry_Bytes + 1;
+      begin
+         return Natural (Buf (Base + 1)) + 256 * Natural (Buf (Base + 2));
+      end Read_Wire_Len;
+
+      function Read_Wire_Path (Buf : FA.Wire_Bytes; Idx : Positive; Len : Natural) return String is
+         Base : constant Positive := (Idx - 1) * FA.Wire_Entry_Bytes + 1;
+         Res  : String (1 .. Len);
+      begin
+         for K in 1 .. Len loop
+            Res (K) := Character'Val (Buf (Base + FA.Wire_Header_Bytes + K - 1));
+         end loop;
+         return Res;
+      end Read_Wire_Path;
+
+      function Strip_Trailing_Slash (S : String) return String is
+      begin
+         if S'Length > 1 and then S (S'Last) = '/' then
+            --  Keep volume roots ("@system/", "@nvme:0/") intact; only strip
+            --  a trailing '/' on subpaths ("@system/domains/work/").
+            for K in S'First .. S'Last - 1 loop
+               if S (K) = '/' then
+                  return S (S'First .. S'Last - 1);
+               end if;
+            end loop;
+         end if;
+         return S;
+      end Strip_Trailing_Slash;
+
+      function Already_Emitted (Path : String) return Boolean is
+         Norm : constant String := Strip_Trailing_Slash (Path);
+      begin
+         for I in 1 .. count loop
+            declare
+               L : constant Natural := Read_Wire_Len (wire, I);
+            begin
+               if L > 0 and then Strip_Trailing_Slash (Read_Wire_Path (wire, I, L)) = Norm then
+                  return True;
+               end if;
+            end;
+         end loop;
+         return False;
+      end Already_Emitted;
+
+      procedure Emit (Rights : Unsigned_8; Path : String) is
+         Norm : constant String := Strip_Trailing_Slash (Path);
+         Base : Positive;
+      begin
+         if Rights = 0 or else Norm'Length > FA.Maximum_Prefix_Bytes
+           or else count >= FA.Maximum_Entries
+           or else Already_Emitted (Norm)
+         then
+            return;
+         end if;
+         count := count + 1;
+         Base := (count - 1) * FA.Wire_Entry_Bytes + 1;
+         wire (Base) := Rights;
+         wire (Base + 1) := Unsigned_8 (Norm'Length mod 256);
+         wire (Base + 2) := Unsigned_8 (Norm'Length / 256);
+         for K in 3 .. FA.Wire_Header_Bytes - 1 loop
+            wire (Base + K) := 0;
+         end loop;
+         for K in 1 .. Norm'Length loop
+            wire (Base + FA.Wire_Header_Bytes + K - 1) :=
+              Unsigned_8 (Character'Pos (Norm (Norm'First + K - 1)));
+         end loop;
+      end Emit;
+
+      function Intersect_Rights
+        (Proc_Pol : FA.Policy;
+         Dom_Pol  : Dynamic_Ceiling;
+         Path     : String) return Unsigned_8
+      is
+         function Both_Allow (Bit : Unsigned_8) return Boolean is
+            P_Direct : constant Boolean := policyAllows (Proc_Pol, Path, Bit);
+            P_Dir    : constant Boolean :=
+              P_Direct
+              or else (Path'Length > 0 and then Path (Path'Last) /= '/'
+                       and then Path'Last < Positive'Last
+                       and then policyAllows (Proc_Pol, Path & "/", Bit));
+            D_Direct : constant Boolean := ceilingAllows (Dom_Pol, Path, Bit);
+            D_Dir    : constant Boolean :=
+              D_Direct
+              or else (Path'Length > 0 and then Path (Path'Last) /= '/'
+                       and then Path'Last < Positive'Last
+                       and then ceilingAllows (Dom_Pol, Path & "/", Bit));
+         begin
+            return P_Dir and then D_Dir;
+         end Both_Allow;
+
+         R : Unsigned_8 := 0;
+      begin
+         for Shift in 0 .. 3 loop
+            declare
+               Bit : constant Unsigned_8 := Shift_Left (1, Shift);
+            begin
+               if Both_Allow (Bit) then R := R or Bit; end if;
+            end;
+         end loop;
+         return R;
+      end Intersect_Rights;
+
+      permitted : Boolean;
+      isSystem  : Boolean;
+      domPol    : Dynamic_Ceiling;
+      procWire  : FA.Wire_Bytes (1 .. FA.Maximum_Entries * FA.Wire_Entry_Bytes);
+      procCount : Natural := 0;
    begin
       wire := [others => 0];
       count := 0;
@@ -379,7 +596,51 @@ package body Fs_Server.Access_Control is
       end if;
       for profile of aclProfiles loop
          if profile.active and then profile.pid = owner then
-            CuBit.File_Access.Encode (profile.policy, wire, count);
+            Domain_Ceilings.Lookup_Active (domainCeilings, profile.domain, permitted, isSystem, domPol);
+            if not permitted then
+               return;
+            elsif isSystem then
+               FA.Encode (profile.policy, wire, count);
+               return;
+            end if;
+
+            --  Non-System Trust Domain: advertise Process_Scope ∩ Domain_Ceiling so
+            --  Queue_List_Places / Queue_List_Scopes only surface reachable places
+            --  (e.g. Files in Work sees @nvme:0/Documents, @nvme:0/work, @nvme:0/Assets
+            --  instead of the denied @nvme:0/ root).
+            FA.Encode (profile.policy, procWire, procCount);
+            for P_Idx in 1 .. procCount loop
+               declare
+                  PLen : constant Natural := Read_Wire_Len (procWire, P_Idx);
+                  PPath : constant String :=
+                    (if PLen <= FA.Maximum_Prefix_Bytes
+                     then Read_Wire_Path (procWire, P_Idx, PLen) else "");
+                  Direct_R : constant Unsigned_8 :=
+                    (if PLen > 0 then Intersect_Rights (profile.policy, domPol, PPath) else 0);
+               begin
+                  if Direct_R /= 0 then
+                     Emit (Direct_R, PPath);
+                  elsif domPol.Entries /= null and then domPol.Count > 0 then
+                     for D_Idx in 1 .. domPol.Count loop
+                        declare
+                           DLen : constant Natural := domPol.Entries (D_Idx).Length;
+                        begin
+                           if DLen in 1 .. FA.Maximum_Prefix_Bytes then
+                              declare
+                                 Raw_D : constant String := domPol.Entries (D_Idx).Prefix (1 .. DLen);
+                                 R     : constant Unsigned_8 :=
+                                   Intersect_Rights (profile.policy, domPol, Raw_D);
+                              begin
+                                 if R /= 0 then
+                                    Emit (R, Raw_D);
+                                 end if;
+                              end;
+                           end if;
+                        end;
+                     end loop;
+                  end if;
+               end;
+            end loop;
             exit;
          end if;
       end loop;
@@ -409,14 +670,28 @@ package body Fs_Server.Access_Control is
    procedure handleSetDomainCeiling (sender : Process_ID; msg : Message) is
       targetDomain  : constant DI.Domain_Identity := DI.From_Word (msg.words (0));
       entryCountRaw : constant Unsigned_64 := msg.words (1);
+      appendMode    : constant Boolean := msg.tag.length >= 3 and then msg.words (2) = 1;
       entryCount    : Natural := 0;
       grantAddr     : System.Address := System.Null_Address;
       grantOk       : Boolean := False;
       returned      : Boolean := False;
-      candidate     : CuBit.File_Access.Policy;
-      decoded       : Boolean := False;
+      existing      : Dynamic_Ceiling := Empty_Dynamic_Ceiling;
+      candidate     : Dynamic_Ceiling := Empty_Dynamic_Ceiling;
+      decoded       : Boolean := True;
       status        : Domain_Ceilings.Update_Result;
       use type Domain_Ceilings.Update_Result;
+
+      function Find_Existing (Domain : DI.Domain_Identity) return Dynamic_Ceiling is
+      begin
+         for I in domainCeilings.Entries'Range loop
+            if domainCeilings.Entries (I).Used
+              and then domainCeilings.Entries (I).Domain = Domain
+            then
+               return domainCeilings.Entries (I).Data;
+            end if;
+         end loop;
+         return Empty_Dynamic_Ceiling;
+      end Find_Existing;
    begin
       if not isAdmin (sender) then
          sendReply (sender, DCA.Reply_Broker_Denied, 0);
@@ -424,40 +699,99 @@ package body Fs_Server.Access_Control is
       end if;
       if msg.tag.length < 2 or else
          not DCA.Is_Restricted_Domain (targetDomain) or else
-         entryCountRaw > Unsigned_64 (MAX_ACL_ENTRIES)
+         entryCountRaw > Unsigned_64 (MAX_CEILING_BATCH)
       then
          sendReply (sender, DCA.Reply_Broker_Invalid, 0);
          return;
       end if;
 
       entryCount := Natural (entryCountRaw);
-      CuBit.File_Access.Clear (candidate);
+      existing := Find_Existing (targetDomain);
 
-      if entryCount > 0 then
-         acquireClientMemory
-           (sender, Unsigned_64 (entryCount * CuBit.File_Access.Wire_Entry_Bytes),
-            False, grantAddr, grantOk);
-         if not grantOk then
-            sendReply (sender, DCA.Reply_Broker_Denied, 0);
-            return;
-         end if;
-         declare
-            buf : CuBit.File_Access.Wire_Bytes
-              (1 .. entryCount * CuBit.File_Access.Wire_Entry_Bytes)
-              with Import, Address => grantAddr;
-            snapshot : constant CuBit.File_Access.Wire_Bytes := buf;
-         begin
-            CuBit.File_Access.Decode (snapshot, candidate, decoded);
-         end;
-         returnClientMemory (returned);
-         if not returned or else not decoded then
-            sendReply (sender, DCA.Reply_Broker_Invalid, 0);
-            return;
-         end if;
+      if appendMode and then entryCount = 0 then
+         sendReply (sender, DCA.Reply_Broker_OK, 0);
+         return;
       end if;
+
+      declare
+         Max_Ceiling_Entries : constant := 128;
+         Base_Count          : constant Natural := (if appendMode then existing.Count else 0);
+         Total_Count         : constant Natural := Base_Count + entryCount;
+      begin
+         if Total_Count > Max_Ceiling_Entries then
+            sendReply (sender, DCA.Reply_Broker_Full, 0);
+            return;
+         end if;
+         if Total_Count > 0 then
+            candidate.Entries := new Ceiling_Entry_Array (1 .. Total_Count);
+            candidate.Count := Total_Count;
+            if appendMode and then existing.Entries /= null and then existing.Count > 0 then
+               candidate.Entries (1 .. existing.Count) := existing.Entries (1 .. existing.Count);
+            end if;
+         end if;
+
+         if entryCount > 0 then
+            acquireClientMemory
+              (sender, Unsigned_64 (entryCount * CuBit.File_Access.Wire_Entry_Bytes),
+               False, grantAddr, grantOk);
+            if not grantOk then
+               Free_Ceiling (candidate);
+               sendReply (sender, DCA.Reply_Broker_Denied, 0);
+               return;
+            end if;
+            declare
+               type Raw_Wire_Bytes is array (Positive range <>) of Unsigned_8;
+               buf : Raw_Wire_Bytes
+                 (1 .. entryCount * CuBit.File_Access.Wire_Entry_Bytes)
+                 with Import, Address => grantAddr;
+               snapshot : constant Raw_Wire_Bytes := buf;
+            begin
+               for Idx in 1 .. entryCount loop
+                  declare
+                     Base : constant Positive :=
+                       (Idx - 1) * CuBit.File_Access.Wire_Entry_Bytes + 1;
+                     Rights_Byte : constant Unsigned_8 := snapshot (Base);
+                     Len : constant Natural :=
+                       Natural (snapshot (Base + 1)) + 256 * Natural (snapshot (Base + 2));
+                     Dst : Ceiling_Entry renames candidate.Entries (Base_Count + Idx);
+                  begin
+                     if not CuBit.File_Access.Valid_Rights (Rights_Byte)
+                       or else Len > CuBit.File_Access.Maximum_Prefix_Bytes
+                     then
+                        decoded := False;
+                        exit;
+                     end if;
+                     for Reserved in 3 .. 7 loop
+                        if snapshot (Base + Reserved) /= 0 then
+                           decoded := False;
+                           exit;
+                        end if;
+                     end loop;
+                     exit when not decoded;
+                     Dst.Length := Len;
+                     Dst.Rights := CuBit.File_Access.Rights_From_Wire (Rights_Byte);
+                     for Offset in 1 .. Len loop
+                        Dst.Prefix (Offset) := Character'Val (snapshot (Base + 7 + Offset));
+                     end loop;
+                     if not CuBit.File_Access.Valid_Path (Dst.Prefix (1 .. Len)) then
+                        decoded := False;
+                        exit;
+                     end if;
+                  end;
+               end loop;
+            end;
+            returnClientMemory (returned);
+            if not returned or else not decoded then
+               Free_Ceiling (candidate);
+               sendReply (sender, DCA.Reply_Broker_Invalid, 0);
+               return;
+            end if;
+         end if;
+      end;
 
       Domain_Ceilings.Set_Ceiling (domainCeilings, targetDomain, candidate, status);
       if status not in Domain_Ceilings.Inserted | Domain_Ceilings.Updated then
+         Free_Ceiling (candidate);
          sendReply
            (sender,
             (if status = Domain_Ceilings.Table_Full
@@ -466,6 +800,8 @@ package body Fs_Server.Access_Control is
             0);
          return;
       end if;
+      --  Free the prior ceiling allocation now that the new ceiling is active.
+      Free_Ceiling (existing);
 
       for profile of aclProfiles loop
          if profile.active and then profile.domain = targetDomain then
@@ -477,88 +813,68 @@ package body Fs_Server.Access_Control is
       sendReply (sender, DCA.Reply_Broker_OK, 0);
    end handleSetDomainCeiling;
 
+   procedure Decode_Admin_Target
+     (sender : Process_ID; msg : Message; target : out DI.Domain_Identity; ok : out Boolean)
+   is
+      valid : Boolean;
+   begin
+      target := DI.No_Domain;
+      ok := False;
+      if not isAdmin (sender) then
+         sendReply (sender, DCA.Reply_Broker_Denied, 0); return;
+      end if;
+      DCA.Decode_Domain_Target (DCI.Words_Of (msg), Natural (msg.tag.length), target, valid);
+      if not valid or else not DCA.Is_Restricted_Domain (target) then
+         sendReply (sender, DCA.Reply_Broker_Invalid, 0); return;
+      end if;
+      ok := True;
+   end Decode_Admin_Target;
+
    procedure handleFreezeDomain (sender : Process_ID; msg : Message) is
       targetDomain : DI.Domain_Identity;
-      valid        : Boolean;
+      ok           : Boolean;
       status       : Domain_Ceilings.Update_Result;
       use type Domain_Ceilings.Update_Result;
    begin
-      if not isAdmin (sender) then
-         sendReply (sender, DCA.Reply_Broker_Denied, 0);
-         return;
-      end if;
-      DCA.Decode_Domain_Target (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
-      if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
-         sendReply (sender, DCA.Reply_Broker_Invalid, 0);
-         return;
-      end if;
-
+      Decode_Admin_Target (sender, msg, targetDomain, ok);
+      if not ok then return; end if;
       Domain_Ceilings.Freeze (domainCeilings, targetDomain, status);
       if status not in Domain_Ceilings.Inserted | Domain_Ceilings.Updated then
-         sendReply (sender, DCA.Reply_Broker_Full, 0);
-         return;
+         sendReply (sender, DCA.Reply_Broker_Full, 0); return;
       end if;
-
       for profile of aclProfiles loop
          if profile.active and then profile.domain = targetDomain then
             bumpNamespace (profile.pid);
             for slot in Handle_Slot loop
-               if files (slot).active and then
-                  files (slot).ownerPID = profile.pid
-               then
+               if files (slot).active and then files (slot).ownerPID = profile.pid then
                   dropDelegation (slot);
                end if;
             end loop;
          end if;
       end loop;
-
       sendReply (sender, DCA.Reply_Broker_OK, 0);
    end handleFreezeDomain;
 
    procedure handleUnfreezeDomain (sender : Process_ID; msg : Message) is
       targetDomain : DI.Domain_Identity;
-      valid        : Boolean;
-      found        : Boolean;
+      ok, found    : Boolean;
    begin
-      if not isAdmin (sender) then
-         sendReply (sender, DCA.Reply_Broker_Denied, 0);
-         return;
-      end if;
-      DCA.Decode_Domain_Target (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
-      if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
-         sendReply (sender, DCA.Reply_Broker_Invalid, 0);
-         return;
-      end if;
-
+      Decode_Admin_Target (sender, msg, targetDomain, ok);
+      if not ok then return; end if;
       Domain_Ceilings.Unfreeze (domainCeilings, targetDomain, found);
-      sendReply
-        (sender,
-         (if found then DCA.Reply_Broker_OK else DCA.Reply_Broker_Invalid),
-         0);
+      sendReply (sender, (if found then DCA.Reply_Broker_OK else DCA.Reply_Broker_Invalid), 0);
    end handleUnfreezeDomain;
 
    procedure handleRevokeDomain (sender : Process_ID; msg : Message) is
       targetDomain : DI.Domain_Identity;
-      valid        : Boolean;
-      removed      : Boolean;
-      oldPolicy    : CuBit.File_Access.Policy;
+      ok, removed  : Boolean;
+      oldPolicy    : Dynamic_Ceiling := Empty_Dynamic_Ceiling;
       pragma Warnings (Off, removed);
-      pragma Warnings (Off, oldPolicy);
    begin
-      if not isAdmin (sender) then
-         sendReply (sender, DCA.Reply_Broker_Denied, 0);
-         return;
-      end if;
-      DCA.Decode_Domain_Target (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);
-      if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
-         sendReply (sender, DCA.Reply_Broker_Invalid, 0);
-         return;
-      end if;
-
+      Decode_Admin_Target (sender, msg, targetDomain, ok);
+      if not ok then return; end if;
       for i in aclProfiles'Range loop
-         if aclProfiles (i).active and then
-            aclProfiles (i).domain = targetDomain
-         then
+         if aclProfiles (i).active and then aclProfiles (i).domain = targetDomain then
             declare
                targetPID : constant Process_ID := aclProfiles (i).pid;
             begin
@@ -566,15 +882,12 @@ package body Fs_Server.Access_Control is
                releaseHandlesForOwner (targetPID);
                forgetWriteErrors (targetPID);
                releaseClientQueue (targetPID);
-               aclProfiles (i).active := False;
-               aclProfiles (i).pid    := No_Process;
-               aclProfiles (i).domain := DI.No_Domain;
-               CuBit.File_Access.Clear (aclProfiles (i).policy);
+               Clear_ACL_Slot (i);
             end;
          end if;
       end loop;
-
       Domain_Ceilings.Revoke (domainCeilings, targetDomain, removed, oldPolicy);
+      Free_Ceiling (oldPolicy);
       sendReply (sender, DCA.Reply_Broker_OK, 0);
    end handleRevokeDomain;
 

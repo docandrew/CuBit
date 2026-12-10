@@ -62,19 +62,33 @@ begin
       Pointer (Choice_ID (1, 4), Controls.Pointer_Move); Paint;
       Pointer (Choice_ID (1, 4), Controls.Pointer_Release);
       pragma Assert (Changed and Selection (S) = 4 and not Is_Open (S));
-      Press (Toggle); Paint;
+      -- Persistent popup: releasing outside after clicking field does NOT dismiss.
+      Paint; Pointer (1, Controls.Pointer_Press); Paint;
+      Handle_Pointer (S, D, Map, 1, 99, Controls.Pointer_Release, Changed, Handled);
+      pragma Assert (Is_Open (S) and not Changed);
+      -- Only clicking outside (Pointer_Press) dismisses it.
       Handle_Pointer (S, D, Map, 1, 99, Controls.Pointer_Press, Changed, Handled);
       pragma Assert (Handled and not Changed and not Is_Open (S));
-      Press (Toggle); Press (Down); Pointer (0, Controls.Pointer_Cancel);
-      pragma Assert (not Is_Open (S) and Selection (S) = 4);
+      -- Sync_Selection keeps an open popup open.
+      Press (Toggle); Paint;
+      Sync_Selection (S, D, 3);
+      pragma Assert (Is_Open (S) and Selection (S) = 3);
+      Press (Down); Pointer (0, Controls.Pointer_Cancel);
+      pragma Assert (not Is_Open (S) and Selection (S) = 3);
    end loop;
    D.Count := Max_Choices;
    for I in 5 .. Max_Choices loop D.Choices (I) := (A'Unchecked_Access, True); end loop;
    Press (Toggle); Press (End_Key); Paint;
-   --  The last of 8 visible rows of a popup below R (2-pixel frame).
+   --  The last of 8 visible rows of a popup below R (2-pixel frame), plus scrollbar.
    pragma Assert (Controls.Hit (Map, 30, R.y + R.h + 2 + 7 * Default_Height + Default_Height / 2) = Choice_ID (1, 64));
-   Handle_Wheel (S, D, Integer'First, Handled); pragma Assert (Handled);
-   Press (Commit); pragma Assert (Selection (S) = 1);
+   pragma Assert (Controls.Hit (Map, R.x + R.w - 6, R.y + R.h + 10) = Scrollbar_ID (1));
+   --  Clicking scrollbar up-arrow scrolls the popup without dismissing it.
+   Pointer (Scrollbar_ID (1), Controls.Pointer_Press); Paint;
+   Pointer (Scrollbar_ID (1), Controls.Pointer_Release); Paint;
+   pragma Assert (Is_Open (S));
+   --  Wheel scrolling stays bounded and keeps the popup open.
+   Handle_Wheel (S, D, Integer'First, Handled); pragma Assert (Handled and Is_Open (S));
+   Press (Home); Press (Commit); pragma Assert (Selection (S) = 1);
    R := (20, 280, 180, 32); Press (Toggle); Press (End_Key); Paint;
    pragma Assert (Controls.Hit (Map, 30, 270) = Choice_ID (1, 64));
    Handle_Key (S, D, Down, Changed, Handled, Enabled => False);

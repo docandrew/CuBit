@@ -138,7 +138,8 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
          if Item.Kind not in Resource_Request then
          Append (Result.Capabilities, Unsigned_64 (Request_Kind'Enum_Rep (Item.Kind)), 1);
          Append (Result.Capabilities, Unsigned_64 (Rights_Kind'Enum_Rep (Item.Rights)), 1);
-         Append (Result.Capabilities, 0, 2);   --  reserved
+         Append (Result.Capabilities, Unsigned_64 (Role_Tier'Enum_Rep (Item.Tier)), 1);
+         Append (Result.Capabilities, 0, 1);   --  reserved
          if Item.Kind = Network_Request then
             --  Its ordinal; the network is in .cubit.network (below).
             Append (Result.Capabilities, Unsigned_64 (Network_Count), 4);

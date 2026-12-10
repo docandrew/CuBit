@@ -39,7 +39,7 @@ procedure Main is
       Settings.Inspection.Write (Config, Key, Item, Result);
    end Write;
    Fixture : constant String := "inspector-native-ok";
-   Oversized : constant String (1 .. 1025) := [others => 'x'];
+   Max_Value_Fixture : constant String (1 .. 4096) := [others => 'x'];
    Msg : Message := NULL_MESSAGE;
    Reply_Msg : Message := NULL_MESSAGE;
    Loan_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
@@ -222,10 +222,11 @@ begin
    Check (Result = Missing, "missing distinct from denial");
    Query (Read_Value, "test.config.value", Value, Result, In_Context => 1);
    Check (Result = Invalid_Request, "no context fallback");
-   Write ("test.config.large", Oversized, Write_Status);
-   Check (Write_Status = Settings.Done, "oversized fixture");
+   Write ("test.config.large", Max_Value_Fixture, Write_Status);
+   Check (Write_Status = Settings.Done, "max-value fixture");
    Query (Read_Value, "test.config.large", Value, Result);
-   Check (Result = Too_Large and Value.Length = 0, "no truncated value");
+   Check (Result = OK and then Value.Length = 4096
+          and then Value.Data (1 .. 4096) = Max_Value_Fixture, "full 4096-byte value");
    -- Invalid lengths, missing handles, and read-only handles must be rejected.
    Msg := NULL_MESSAGE;
    Msg.tag := (label => Operation'Enum_Rep (Read_Value), length => 4,
@@ -252,9 +253,11 @@ begin
    Check (Sent and then Reply_Msg.tag.label = Status'Enum_Rep (Invalid_Request),
           "oversized request length");
    CuBit.Memory_Loans.Close (Loan_Buf);
-   for I in 0 .. 19 loop
+   for I in 0 .. 59 loop
       declare
-         Key : constant String := "test.config.list." & Character'Val (Character'Pos ('a') + I) &
+         A : constant Character := Character'Val (Character'Pos ('a') + (I / 26));
+         B : constant Character := Character'Val (Character'Pos ('a') + (I mod 26));
+         Key : constant String := "test.config.list." & A & B &
            ".padding.padding.padding.padding.padding.padding.padding";
       begin
          Write (Key, Fixture, Write_Status);
@@ -263,6 +266,26 @@ begin
    end loop;
    Query (List_Keys, "test.config.list", Value, Result);
    Check (Result = Too_Large and Value.Length = 0, "no truncated enumeration");
+   declare
+      Cursor : Natural := 0;
+      Pages : Natural := 0;
+      Total_Keys : Natural := 0;
+   begin
+      loop
+         Settings.Inspection.Inspect_Page
+           (Config, "test.config.list", Machine_Context, Cursor, Value, Result);
+         Check (Result = OK and then Value.Length > 0, "paged list ok");
+         Pages := Pages + 1;
+         for J in 1 .. Value.Length loop
+            if Value.Data (J) = ASCII.LF then
+               Total_Keys := Total_Keys + 1;
+            end if;
+         end loop;
+         exit when Cursor = 0 or else Pages > 16;
+      end loop;
+      Check (Cursor = 0 and then Pages >= 2 and then Total_Keys = 60,
+             "paginated enumeration complete");
+   end;
    -- End-to-end source interpreter -> shared adapter -> kernel -> Config.
    CCL.Catalog.Initialize (Catalog); CCL.Catalog.Initialize (Grants);
    CCL_Config_Bindings.Install (Catalog, Grants, Installed);

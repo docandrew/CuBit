@@ -1,6 +1,7 @@
 pragma Ada_2022;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
+with Auth_QR;
 with Auth_TOTP; use Auth_TOTP;
 with Domain_Identities;
 with Domain_Policy;
@@ -304,6 +305,25 @@ begin
       Check (Dec.Status = HP.Denied_Revoked_Key,
              "HWKey_Policy denies revoked key");
 
+      --  SEC-027.5: Verified_Hardware_Assertion strong private witness.
+      declare
+         A_Good, A_Bad : HP.Verified_Hardware_Assertion;
+         Live_Key : constant HP.Enrolled_Key :=
+           (Used => True, Revoked => False, Principal => 1001,
+            Slot => HP.Slot_9A, Require_PIN => True, Fingerprint => FP_Alice);
+      begin
+         HP.Verify_PIV_Assertion (Live_Key, FP_Alice, True, False, A_Bad);
+         Check (not HP.Is_Valid (A_Bad)
+                and then HP.Issue_Hardware_Claims (A_Bad).Status = HP.Denied_Signature_Invalid
+                and then not HP.Issue_Hardware_Claims (A_Bad).Claims.Authenticated,
+                "SEC-027.5: Unverified signature cannot produce Valid Hardware_Assertion");
+         HP.Verify_PIV_Assertion (Live_Key, FP_Alice, True, True, A_Good);
+         Check (HP.Is_Valid (A_Good)
+                and then HP.Issue_Hardware_Claims (A_Good).Status = HP.Granted
+                and then HP.Issue_Hardware_Claims (A_Good).Claims.Auth = DP.Hardware_Key,
+                "SEC-027.5: Verified_Hardware_Assertion issues Hardware_Key claims");
+      end;
+
       --  TOTP 2FA unlocks Personal Zone, NEVER unlocks Vault / BYOD Work!
       Dec := HP.Evaluate_TOTP_Unlock
         (HP.Personal_Zone_Policy, Principal => 1001,
@@ -373,6 +393,58 @@ begin
    end;
 
    ---------------------------------------------------------------------------
+   --  4b. Composite YubiKey 5 (OTP + FIDO2 0xF1D0 + CCID) & FIDO-only key
+   ---------------------------------------------------------------------------
+   declare
+      --  3 interfaces: IF0 Boot Keyboard, IF1 FIDO HID (64B Int IN/OUT), IF2 CCID (Bulk IN/OUT)
+      YK5_Full : constant UC.Bytes :=
+        [9, 2, 71, 0, 3, 1, 0, 16#80#, 50,
+         --  IF0: HID Boot Keyboard
+         9, 4, 0, 0, 1, 3, 1, 1, 0,
+         7, 5, 16#81#, 3, 8, 0, 10,
+         --  IF1: FIDO2 CTAPHID (class 3, sub 0, proto 0, 64B Int IN 0x84 + OUT 0x04)
+         9, 4, 1, 0, 2, 3, 0, 0, 0,
+         7, 5, 16#84#, 3, 64, 0, 5,
+         7, 5, 16#04#, 3, 64, 0, 5,
+         --  IF2: CCID Smart Card (Bulk OUT 0x02, Bulk IN 0x82)
+         9, 4, 2, 0, 2, 16#0B#, 0, 0, 0,
+         7, 5, 16#02#, 2, 64, 0, 0,
+         7, 5, 16#82#, 2, 64, 0, 0];
+      FIDO_Report : constant UC.Bytes :=
+        [16#06#, 16#D0#, 16#F1#, 16#09#, 16#01#, 16#A1#, 16#01#];
+      Vendor_Report : constant UC.Bytes :=
+        [16#06#, 16#00#, 16#FF#, 16#09#, 16#01#, 16#A1#, 16#01#];
+      Cfg     : UC.Configuration;
+      Dec_Res : UC.Decode_Result;
+      Sel     : UR.Selection;
+   begin
+      UC.Decode (YK5_Full, Cfg, Dec_Res);
+      Check (Dec_Res = UC.Decoded
+             and then Cfg.Keyboard.Present
+             and then Cfg.FIDO.Present
+             and then Cfg.FIDO.Number = 1
+             and then Cfg.FIDO.Input.Address = 16#84#
+             and then Cfg.FIDO.Output.Address = 16#04#
+             and then Cfg.CCID.Present
+             and then Cfg.CCID.Number = 2,
+             "USB_Configurations decodes composite YubiKey 5 (OTP + FIDO2 + CCID)");
+      Sel := UR.Select_Roles
+        (Cfg, Mouse_Free => True, Keyboard_Free => True, Storage_Free => True,
+         CCID_Free => True, FIDO_Free => True);
+      Check (Sel.Kind = UR.CCID_Role and then Sel.CCID and then Sel.FIDO,
+             "USB_Device_Roles claims both CCID and FIDO on composite YubiKey 5");
+      Sel := UR.Select_Roles
+        (Cfg, Mouse_Free => True, Keyboard_Free => True, Storage_Free => True,
+         CCID_Free => False, FIDO_Free => True);
+      Check (Sel.Kind = UR.CCID_Role and then not Sel.CCID and then Sel.FIDO,
+             "USB_Device_Roles claims standalone FIDO when only FIDO_Free");
+      Check (UC.Is_FIDO_Report_Descriptor (FIDO_Report),
+             "Is_FIDO_Report_Descriptor accepts Usage Page 0xF1D0");
+      Check (not UC.Is_FIDO_Report_Descriptor (Vendor_Report),
+             "Is_FIDO_Report_Descriptor rejects non-FIDO vendor Usage Page 0xFF00");
+   end;
+
+   ---------------------------------------------------------------------------
    --  5. Agent_Consent_Policy (mTLS Remote Agent Consent Card & Trust Domain)
    ---------------------------------------------------------------------------
    declare
@@ -426,6 +498,48 @@ begin
              and then Sess.Domain = DI.No_Domain
              and then ACP.Effective_Scopes (Sess, FP_Agent, 14_500) = ACP.Scope_None,
              "Wiped Agent session revokes domain and clears mTLS binding");
+   end;
+
+   ---------------------------------------------------------------------------
+   --  6. Reverse-TOTP Base32 Encoding & Pure SPARK Version 5-L QR Generator
+   ---------------------------------------------------------------------------
+   declare
+      Seed_20  : constant Auth_TOTP.Byte_Array (1 .. 20) :=
+        [16#31#, 16#32#, 16#33#, 16#34#, 16#35#, 16#36#, 16#37#, 16#38#,
+         16#39#, 16#30#, 16#31#, 16#32#, 16#33#, 16#34#, 16#35#, 16#36#,
+         16#37#, 16#38#, 16#39#, 16#30#];
+      B32      : Auth_TOTP.Base32_String;
+      B32_Len  : Auth_TOTP.Base32_Length;
+      RT_Buf   : Auth_TOTP.Secret_Buffer;
+      RT_Len   : Auth_TOTP.Secret_Length;
+      RT_OK    : Boolean;
+      QR_Mat   : Auth_QR.Module_Matrix;
+      QR_OK    : Boolean;
+      Too_Long : constant String (1 .. 140) := [others => 'A'];
+   begin
+      Auth_TOTP.Encode_Base32 (Seed_20, B32, B32_Len);
+      Check (B32_Len = 32 and then B32 (1 .. 32) = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+             "Encode_Base32 matches RFC 4648 20-byte vector");
+      Auth_TOTP.Decode_Base32 (B32 (1 .. B32_Len), RT_Buf, RT_Len, RT_OK);
+      Check (RT_OK and then RT_Len = 20 and then RT_Buf (1 .. 20) = Seed_20,
+             "Encode_Base32 round-trips cleanly through Decode_Base32");
+
+      declare
+         URI : constant String :=
+           "otpauth://totp/CuBit:OS?secret=" & B32 (1 .. B32_Len)
+           & "&issuer=CuBit&algorithm=SHA256&digits=6&period=30";
+      begin
+         Auth_QR.Encode (URI, QR_Mat, QR_OK);
+         Check (QR_OK
+                and then QR_Mat (0, 0) and then QR_Mat (0, 6) and then QR_Mat (6, 0)
+                and then not QR_Mat (1, 1) and then QR_Mat (3, 3)
+                and then QR_Mat (33, 8)
+                and then QR_Mat (34, 34) and then not QR_Mat (33, 33) and then QR_Mat (32, 32),
+                "Auth_QR encodes otpauth URI into valid Version 6-L QR matrix");
+      end;
+
+      Auth_QR.Encode (Too_Long, QR_Mat, QR_OK);
+      Check (not QR_OK, "Auth_QR rejects payloads exceeding Version 6-L capacity (134 bytes)");
    end;
 
    Put_Line ("auth-hwkey:" & Checks'Image & " checks," & Failed'Image & " failed");

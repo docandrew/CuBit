@@ -30,6 +30,9 @@ package CCL_Program_Bindings is
    --  Deliver what the running programs wrote and how they ended. Arrived:
    --  at least one stream advanced.
    procedure Pump (Streams : in out CCL_Stream_Table.Table; Arrived : out Boolean);
+   --  True while at least one followed process or background build is still
+   --  running and needs polling.
+   function Running return Boolean;
 
    --  What the runs started since the last call offer, for a front end
    --  that gives each its own card (docs/ccl-launch-parameters.md, "Every

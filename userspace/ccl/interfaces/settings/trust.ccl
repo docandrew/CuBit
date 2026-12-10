@@ -1,0 +1,15 @@
+# Trust Domains Policy, Zones & System RO Places (procmgr and Desktop, CTX-002):
+# - `trust.policy`: machine-wide Principal Claims evidence floor for delegating
+#   Admin_Control roles (Password, Hardware_Key, or Federated_MFA / SSO).
+# - `trust.zone.<key>`: user-facing Trust Domains (`template => false`) and
+#   runtime principal spawn templates (`template => true`).
+# - `trust.system-ro`: space-separated read-only asset places shared with Zones
+#   that set `sys_ro => true` (Desktop vs Server ISOs configure this directly).
+(Setting_Catalog settings => [
+  (Setting "trust.policy" Shape.Key
+    (Value.Typed (CCL_Type "CCL.Interfaces.Trust_Policy.TYPE_SOURCE" "Trust_Policy"))
+    Class.Declaration_Managed "CCL.Trust_Policy_Settings")
+  (Setting "trust.zone." Shape.Family
+    (Value.Typed (CCL_Type "CCL.Interfaces.Trust_Zone.TYPE_SOURCE" "Trust_Zone"))
+    Class.Declaration_Managed "CCL.Trust_Zone_Settings")
+  (Setting "trust.system-ro" Shape.Key Value.Text Class.Declaration_Managed "")])

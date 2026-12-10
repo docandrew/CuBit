@@ -5,7 +5,10 @@ project TCP_Session_Tests is
    for Exec_Dir use "build";
    for Main use ("main.adb");
    package Compiler is
-      --  Assertions are for this hosted test only, never kernel/service builds.
-      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-I-");
+      --  Keep runtime assertions on the test driver while avoiding quadratic
+      --  runtime evaluation of Ghost Loop_Invariants in proved units (which
+      --  gnatprove checks statically in prove-tcp-session).
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatwa", "-I-");
+      for Switches ("main.adb") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-I-");
    end Compiler;
 end TCP_Session_Tests;

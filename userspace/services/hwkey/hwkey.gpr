@@ -1,0 +1,79 @@
+with "../../lib/tls/sparktls_cubit.gpr";
+
+project HWKey is
+   type Test_Mock_Mode is ("off", "on");
+   HWKey_Test_Mock : Test_Mock_Mode := external ("HWKEY_TEST_MOCK", "off");
+
+   Mode_Dir := "prod_mode";
+   Obj_Dir  := "build";
+   case HWKey_Test_Mock is
+      when "on" =>
+         Mode_Dir := "test_mode";
+         Obj_Dir  := "build-test";
+      when "off" =>
+         Mode_Dir := "prod_mode";
+         Obj_Dir  := "build";
+   end case;
+
+   for Languages use ("Ada");
+   for Source_Dirs use
+     (".",
+      Mode_Dir,
+      "../../lib/auth",
+      "../../lib/piv",
+      "../procmgr",
+      "build/generated");
+   for Source_Files use
+     ("hwkey_main.adb",
+      "hwkey_fido2.ads",
+      "hwkey_fido2.adb",
+      "hwkey_test_config.ads",
+      "startup.ads",
+      "startup.adb",
+      "auth_totp.ads",
+      "auth_totp.adb",
+      "hwkey_policy.ads",
+      "hwkey_policy.adb",
+      "hwkey_protocol.ads",
+      "secrets_vault.ads",
+      "secrets_vault.adb",
+      "usb_ccid_protocol.ads",
+      "piv.ads",
+      "piv.adb",
+      "piv-ccid.ads",
+      "piv-ccid.adb",
+      "domain_policy.ads",
+      "domain_policy.adb",
+      "launch_attenuation.ads",
+      "launch_attenuation.adb",
+      "session_launch.ads",
+      "session_launch.adb");
+   for Object_Dir use Obj_Dir;
+   for Main use ("hwkey_main.adb");
+   for Runtime ("Ada") use "../../runtime";
+   for Library_Dir use "";
+
+   package Builder is
+      for Executable ("hwkey_main.adb") use "hwkey.svc";
+      for Default_Switches ("Ada") use
+        ("-g", "-gnatwa", "-gnatw.X", "-s", "-v", "-nostdlib");
+   end Builder;
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer",
+         "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+   end Compiler;
+
+   package Binder is
+      for Default_Switches ("Ada") use ("-d_C");
+   end Binder;
+
+   package Linker is
+      for Default_Switches ("Ada") use
+        ("-nostdlib", "-static", "-no-pie",
+         "-Wl,-z,stack-size=16777216", "-lgnat-user",
+         "-T", "../../c/link.ld", "../../c/build/crt0.o",
+         "build/manifest.o");
+   end Linker;
+end HWKey;

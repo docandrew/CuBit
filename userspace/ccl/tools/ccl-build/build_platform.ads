@@ -129,6 +129,17 @@ package Build_Platform is
      (Program : String; Arguments : Argument_List; Directory : String;
       Standard_Output : String; Places : Place_List; Exit_Status : out Integer);
 
+   --  Asynchronous confined child execution for parallel build steps:
+   --  Start_Confined launches the child and returns immediately; Wait_Any
+   --  blocks until any running child exits and returns its Child_Process
+   --  and Exit_Status (or Signalled).
+   subtype Child_Process is Interfaces.C.int;
+   No_Child : constant Child_Process := 0;
+   procedure Start_Confined
+     (Program : String; Arguments : Argument_List; Directory : String;
+      Standard_Output : String; Places : Place_List; Child : out Child_Process);
+   procedure Wait_Any (Child : out Child_Process; Exit_Status : out Integer);
+
 private
    use type Interfaces.C.int;
    type Lock is record

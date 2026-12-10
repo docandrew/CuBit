@@ -20,3 +20,14 @@
   states) and raised shortcut keycaps rather than flat colored boxes or
   plain-text shortcut hints. Modals must dynamically resize to fit their
   widgets and support keyboard navigation (arrow keys / Tab / Enter).
+- Use FIPS 140-3 approved cryptographic algorithms and **crypto agility** by
+  default across CuBit (including `secrets.svc` at-rest encryption, key
+  derivation, mTLS, SSH, and signing — e.g., AES-256-GCM, SHA-256/384/512,
+  HMAC-SHA256/384, HKDF, PBKDF2-HMAC-SHA256/384, ECDH/ECDSA P-384/P-256,
+  Ed25519 per FIPS 186-5, **ML-KEM-768/1024 per FIPS 203**, and **ML-DSA per
+  FIPS 204**, DRBG). Continue building on SPARKTLS / SPARKTLSCrypto (intended
+  for future FIPS validation), sticking strictly to its FIPS-approved
+  algorithms by default (e.g., AES-GCM rather than ChaCha20-Poly1305),
+  designing protocols with clean algorithm negotiation/pluggability so PQC
+  (ML-KEM hybrid KEX, ML-DSA certs/signatures) and P-384+ can be preferred
+  wherever peers support them, keeping future defense adoption clean.

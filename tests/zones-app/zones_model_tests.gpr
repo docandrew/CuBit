@@ -1,0 +1,27 @@
+--  Hosted tests and SPARK level-2 proofs for Zones_Model (CTX-002.3 Slice 1).
+project Zones_Model_Tests is
+   for Source_Dirs use
+     (".",
+      "../../shared/capabilities",
+      "../../userspace/apps/zones");
+   for Source_Files use
+     ("main.adb",
+      "domain_identities.ads",
+      "domain_identities.adb",
+      "domain_control_abi.ads",
+      "domain_control_abi.adb",
+      "zones_model.ads",
+      "zones_model.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnata", "-gnato", "-O2", "-gnatwa", "-gnatwJ");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use ("--counterexamples=off");
+   end Prove;
+end Zones_Model_Tests;

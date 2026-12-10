@@ -14,6 +14,8 @@ project Auth_HWKey_Tests is
       "piv.adb",
       "piv-ccid.ads",
       "piv-ccid.adb",
+      "auth_qr.ads",
+      "auth_qr.adb",
       "auth_totp.ads",
       "auth_totp.adb",
       "hwkey_policy.ads",

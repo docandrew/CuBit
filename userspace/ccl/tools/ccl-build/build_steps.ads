@@ -136,6 +136,29 @@ package Build_Steps is
    --  The places S's process is given when it runs in Root (see Run).
    function Places (Store : Build_Store.Store; S : Step; Root : String) return Build_Platform.Place_List;
 
+   --  Asynchronous step execution for parallel compile steps: Start answers
+   --  immediately from cache (Cached => True) or claims a step directory,
+   --  places inputs, and launches the confined child (Active). Finish stores
+   --  outputs, records the action, and releases the claim once the child exits.
+   type Running_Step is record
+      The_Step      : Step;
+      Step_Identity : Digest := [others => 0];
+      Place         : Digest := [others => 0];
+      Root          : Unbounded_String;
+      Child         : Build_Platform.Child_Process := Build_Platform.No_Child;
+   end record;
+
+   procedure Start
+     (Store : Build_Store.Store; S : Step;
+      Cached : out Boolean; Result : out Outcome; Active : out Running_Step);
+
+   procedure Finish
+     (Store : Build_Store.Store; Active : in out Running_Step;
+      Exit_Status : Integer; Result : out Outcome);
+
+   procedure Release_Aborted
+     (Store : Build_Store.Store; Active : in out Running_Step; Keep : Boolean := False);
+
    --  The command a run would execute, for explanations and errors.
    function Command_Image (Store : Build_Store.Store; S : Step; Root : String) return String;
 

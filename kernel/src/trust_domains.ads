@@ -182,7 +182,8 @@ is
       Pre    => Valid_Table (T),
       Post   => Valid_Table (T)
                 and then (for all S in Domain_Slot =>
-                            T.Domains (S).Next_Gen >= T'Old.Domains (S).Next_Gen)
+                            T.Domains (S).Next_Gen >= T'Old.Domains (S).Next_Gen
+                            and then T.Domains (S).Epoch = T'Old.Domains (S).Epoch)
                 and then (if Result = Created then
                              T.Domains (Target_Slot).State = Active
                              and then T.Domains (Target_Slot).Identity = Id
@@ -191,6 +192,8 @@ is
                              and then Generation_Of (Id) = T'Old.Domains (Target_Slot).Next_Gen
                              and then T.Domains (Target_Slot).Next_Gen =
                                         T'Old.Domains (Target_Slot).Next_Gen + 1
+                             and then T.Domains (Target_Slot).Epoch =
+                                        T'Old.Domains (Target_Slot).Epoch
                              and then T.Domains (Target_Slot).Parent = Parent
                              and then T.Domains (Target_Slot).Shielded = Shielded
                              and then (for all S in Domain_Slot =>
@@ -214,7 +217,8 @@ is
       Pre    => Valid_Table (T),
       Post   => Valid_Table (T)
                 and then (for all S in Domain_Slot =>
-                            T.Domains (S).Next_Gen = T'Old.Domains (S).Next_Gen)
+                            T.Domains (S).Next_Gen = T'Old.Domains (S).Next_Gen
+                            and then T.Domains (S).Epoch = T'Old.Domains (S).Epoch)
                 and then (Result = Reclaimed) =
                            (T'Old.Domains (Target_Slot).State = Dead
                             and then not Has_Live_Children (T'Old, Target_Slot))
@@ -223,6 +227,8 @@ is
                              and then T.Domains (Target_Slot).Identity = No_Domain
                              and then T.Domains (Target_Slot).Next_Gen =
                                         T'Old.Domains (Target_Slot).Next_Gen
+                             and then T.Domains (Target_Slot).Epoch =
+                                        T'Old.Domains (Target_Slot).Epoch
                              and then (for all S in Domain_Slot =>
                                          (if S /= Target_Slot then
                                              T.Domains (S) = T'Old.Domains (S)))
@@ -297,6 +303,8 @@ is
                                              T.Domains (S).State = Revoking
                                              and then T.Domains (S).Epoch =
                                                         T'Old.Domains (S).Epoch + 1
+                                             and then T.Domains (S).Parent =
+                                                        T'Old.Domains (S).Parent
                                           else
                                              T.Domains (S) = T'Old.Domains (S))
                              else
@@ -321,10 +329,11 @@ is
    type Endpoint_Kind is (Local_Only, Broker_Endpoint, Bridge_Endpoint);
 
    type Endpoint_Descriptor is record
-      Owner_Domain : Domain_Slot := System_Domain_Slot;
-      Owner_Epoch  : Domain_Epoch := 1;
-      Kind         : Endpoint_Kind := Local_Only;
-      Bridge_Peer  : Domain_Slot_Or_None := No_Domain_Slot;
+      Owner_Domain      : Domain_Slot := System_Domain_Slot;
+      Owner_Epoch       : Domain_Epoch := 1;
+      Kind              : Endpoint_Kind := Local_Only;
+      Bridge_Peer       : Domain_Slot_Or_None := No_Domain_Slot;
+      Bridge_Peer_Epoch : Domain_Epoch := 1;
    end record;
 
    type Flow_Direction is (Request_Flow, Reply_Flow);
@@ -333,6 +342,60 @@ is
    function Endpoint_Live (T : Domain_Table; Ep : Endpoint_Descriptor) return Boolean is
      (T.Domains (Ep.Owner_Domain).State = Active
       and then Ep.Owner_Epoch = T.Domains (Ep.Owner_Domain).Epoch);
+
+   --  TD-9: Monotonic / write-once endpoint domain policy transition guard:
+   --    * Shared System_Domain endpoints may NEVER be marked Bridge_Endpoint
+   --      (shared System services must always be Broker_Endpoint so multiple
+   --      non-System domains cannot clobber Bridge_Peer or fail channel wakers);
+   --    * Identical (Kind, Bridge_Peer) is idempotent;
+   --    * Local_Only may transition once to Broker_Endpoint (No_Domain_Slot)
+   --      or Bridge_Endpoint (non-System owner, valid Peer /= No_Domain_Slot);
+   --    * Broker_Endpoint can never downgrade to Bridge_Endpoint or Local_Only,
+   --      and Bridge_Endpoint can never clobber Bridge_Peer or change kind.
+   function Can_Set_Endpoint_Policy
+     (Owner_Domain : Domain_Slot;
+      Current_Kind : Endpoint_Kind;
+      Current_Peer : Domain_Slot_Or_None;
+      New_Kind     : Endpoint_Kind;
+      New_Peer     : Domain_Slot_Or_None) return Boolean is
+     ((case New_Kind is
+          when Broker_Endpoint =>
+            New_Peer = No_Domain_Slot,
+          when Bridge_Endpoint =>
+            New_Peer /= No_Domain_Slot and then Owner_Domain /= System_Domain_Slot,
+          when Local_Only =>
+            False)
+      and then
+      ((Current_Kind = New_Kind and then Current_Peer = New_Peer)
+       or else Current_Kind = Local_Only));
+
+   procedure Apply_Endpoint_Policy
+     (Ep             : in out Endpoint_Descriptor;
+      New_Kind       : Endpoint_Kind;
+      New_Peer       : Domain_Slot_Or_None;
+      Applied        : out Boolean;
+      New_Peer_Epoch : Domain_Epoch := 1)
+   with
+      Global => null,
+      Post   => Applied = Can_Set_Endpoint_Policy
+                            (Ep'Old.Owner_Domain, Ep'Old.Kind, Ep'Old.Bridge_Peer,
+                             New_Kind, New_Peer)
+                and then Ep.Owner_Domain = Ep'Old.Owner_Domain
+                and then Ep.Owner_Epoch = Ep'Old.Owner_Epoch
+                and then (if Applied then
+                             Ep.Kind = New_Kind
+                             and then Ep.Bridge_Peer = New_Peer
+                             and then (if Ep'Old.Kind = Local_Only then
+                                          Ep.Bridge_Peer_Epoch = New_Peer_Epoch)
+                             and then not (Ep.Owner_Domain = System_Domain_Slot
+                                           and then Ep.Kind = Bridge_Endpoint)
+                             and then (if Ep'Old.Kind = Broker_Endpoint then
+                                          Ep.Kind = Broker_Endpoint)
+                             and then (if Ep'Old.Kind = Bridge_Endpoint then
+                                          Ep.Kind = Bridge_Endpoint
+                                          and then Ep.Bridge_Peer = Ep'Old.Bridge_Peer)
+                          else
+                             Ep = Ep'Old);
 
    function Can_Call_Endpoint
      (T      : Domain_Table;
@@ -343,7 +406,8 @@ is
       and then (Caller = Ep.Owner_Domain
                 or else Ep.Kind = Broker_Endpoint
                 or else (Ep.Kind = Bridge_Endpoint
-                         and then Ep.Bridge_Peer = Caller)));
+                         and then Ep.Bridge_Peer = Caller
+                         and then Ep.Bridge_Peer_Epoch = T.Domains (Caller).Epoch)));
 
    --  TD-3: Binds BOTH Sender_Domain and Receiver_Domain to Ep!
    --  * Request_Flow (Call/Send): Sender calls Ep owned by Receiver.
@@ -797,6 +861,44 @@ is
       Post   => Valid_Table (T)
                 and then Rec_Res = Reclaimed
                 and then (if Cre_Res = Created then New_Id /= Prior_Id);
+
+   --  SEC-027.6 (C10): Revoking and recycling Target_Slot preserves monotonic
+   --  Epoch across Dead -> Unused -> Active, so stale endpoints, bridges
+   --  targeting Target_Slot, and CAP_MEMORY from the prior life NEVER revive.
+   procedure Lemma_Recycle_Never_Revives_Stale_Bridge_Or_Cap
+     (T           : in out Domain_Table;
+      Target_Slot : Domain_Slot;
+      Parent      : Domain_Slot_Or_None;
+      Shielded    : Boolean;
+      Prior_Ep    : Endpoint_Descriptor;
+      Prior_Br    : Endpoint_Descriptor;
+      Prior_Cap   : Memory_Cap;
+      Affected    : out Subtree_Mask;
+      Rec_Res     : out Reclaim_Result;
+      Cre_Res     : out Create_Result;
+      New_Id      : out Domain_Identity)
+   with
+      Ghost,
+      Global => null,
+      Pre    => Valid_Table (T)
+                and then Target_Slot /= System_Domain_Slot
+                and then T.Domains (Target_Slot).State in Active | Frozen
+                and then not Has_Live_Children (T, Target_Slot)
+                and then Prior_Ep.Owner_Domain = Target_Slot
+                and then Prior_Ep.Owner_Epoch = T.Domains (Target_Slot).Epoch
+                and then Prior_Br.Kind = Bridge_Endpoint
+                and then Prior_Br.Owner_Domain /= Target_Slot
+                and then Prior_Br.Bridge_Peer = Target_Slot
+                and then Prior_Br.Bridge_Peer_Epoch = T.Domains (Target_Slot).Epoch
+                and then Prior_Cap.Valid
+                and then Prior_Cap.Owner_Domain = Target_Slot
+                and then Prior_Cap.Owner_Epoch = T.Domains (Target_Slot).Epoch,
+      Post   => Valid_Table (T)
+                and then Affected (Target_Slot)
+                and then Rec_Res = Reclaimed
+                and then not Endpoint_Live (T, Prior_Ep)
+                and then not Can_Call_Endpoint (T, Target_Slot, Prior_Br)
+                and then not Memory_Cap_Live (T, Prior_Cap);
 
    --  TD-7: Locally_Respects unwinding — intra-domain memory/endpoint transfer
    --  in domain D /= Observer leaves Observer's complete view identical.

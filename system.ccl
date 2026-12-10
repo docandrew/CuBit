@@ -43,6 +43,12 @@
   (setting "desktop.launch.30-devices"
     (Launch_Entry label => "Devices" action => (Launch_Action.Program "devices.app") icon => (Launch_Icon "Devices") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 95 green => 184 blue => 72))))
+  (setting "desktop.launch.32-zones"
+    (Launch_Entry label => "Zones" action => (Launch_Action.Program "zones.app") icon => (Launch_Icon "Settings") category => App_Category.System
+      color => (App_Color.RGB (RGB_Color red => 46 green => 113 blue => 128))))
+  (setting "desktop.launch.33-secrets"
+    (Launch_Entry label => "Secrets" action => (Launch_Action.Program "secrets.app") icon => (Launch_Icon "Settings") category => App_Category.System
+      color => (App_Color.RGB (RGB_Color red => 180 green => 130 blue => 32))))
   # Ladybird (WEB-006), from its bundle at @system/ladybird when one is
   # installed (cubit-ladybird: scripts/stage-frontend.sh); the window's
   # manifest gives every parameter a default (UI-062 stopgap).
@@ -55,6 +61,9 @@
   (setting "desktop.launch.52-text"
     (Launch_Entry label => "Text" action => (Launch_Action.Program "text.app") icon => (Launch_Icon "Text") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 217 green => 130 blue => 43))))
+  (setting "desktop.launch.53-cussh"
+    (Launch_Entry label => "CuSSH" action => (Launch_Action.Program "cussh.app") icon => (Launch_Icon "Category_Tools") category => App_Category.Tools
+      color => (App_Color.RGB (RGB_Color red => 52 green => 148 blue => 210))))
   (setting "desktop.launch.54-calculator"
     (Launch_Entry label => "Calculator" action => (Launch_Action.Program "calculator.app") icon => (Launch_Icon "Calculator") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 18 green => 165 blue => 143))))
@@ -121,4 +130,65 @@
     (Net_Interface.Static (Static_Interface address => "::ffff:10.0.2.15" prefix => 120
       gateway => (Gateway.Via "::ffff:10.0.2.2"))))
   (setting "net.dns.primary" "::ffff:10.0.2.3")
+  # Trust Zones (CTX-002): user-facing compartments, admin auth policy floor,
+  # and runtime principal templates declared in config rather than hardcoded.
+  # Machine owners without hardware keys can keep Policy_Auth.Password;
+  # hardened workstations / SSO servers raise admin_min_auth to Hardware_Key
+  # or Federated_MFA.
+  (setting "trust.policy" (Trust_Policy admin_min_auth => Policy_Auth.Password))
+  (setting "trust.system-ro" "@system/Assets @system/ladybird @system/sameboy @system/doom1.wad @cd:0 @mem:0")
+  (setting "trust.zone.10-personal"
+    (Trust_Zone label => "Personal" color => (Zone_RGB red => 37 green => 99 blue => 235)
+      storage => (Zone_Storage home => "@system/domains/personal" rw => "@system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3")
+      network => (Zone_Net) unlock => (Zone_Unlock)
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"
+      categories => "Games Media Reference *"))
+  (setting "trust.zone.20-work"
+    (Trust_Zone label => "Work" color => (Zone_RGB red => 22 green => 163 blue => 74)
+      storage => (Zone_Storage home => "@system/domains/work" rw => "@system/work @system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3" ro => "@system/toolchain @system/Debug")
+      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"
+      categories => "Development Tools System"))
+  (setting "trust.zone.30-web"
+    (Trust_Zone label => "Web" color => (Zone_RGB red => 217 green => 119 blue => 6)
+      storage => (Zone_Storage home => "@system/domains/web" rw => "@system/ladybird-profile" ephemeral => true)
+      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64)
+      unlock => (Zone_Unlock) shielded => true
+      roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"
+      categories => "Web"))
+  (setting "trust.zone.40-vault"
+    (Trust_Zone label => "Vault" color => (Zone_RGB red => 220 green => 38 blue => 38)
+      storage => (Zone_Storage home => "@system/domains/vault" sys_ro => false)
+      network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0)
+      unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true)
+      shielded => true subdomains => 0 rank => 2
+      roles => "desktop filesystem secrets hwkey config logstore clock file-picker launcher"))
+  (setting "trust.zone.45-owner"
+    (Trust_Zone label => "Owner" principal => Zone_Principal.Machine_Owner color => (Zone_RGB red => 13 green => 148 blue => 136)
+      storage => (Zone_Storage home => "@system/domains/owner" rw => "@system/ @usb:0 @usb:1 @usb:2 @usb:3")
+      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 2
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer domain-control snapshots-observer snapshots-control"))
+  # Runtime principal spawn templates (`template => true`): cloned when adding
+  # new users/seats, Kids zones, Ephemeral Guests, or Autonomous Agents later.
+  (setting "trust.zone.90-template-user"
+    (Trust_Zone label => "User" template => true color => (Zone_RGB red => 37 green => 99 blue => 235)
+      storage => (Zone_Storage home => "@system/users/principal")
+      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password)
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"))
+  (setting "trust.zone.91-template-admin"
+    (Trust_Zone label => "Admin" principal => Zone_Principal.Admin_User template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
+      storage => (Zone_Storage home => "@system/users/admin" rw => "@system/work" ro => "@system/toolchain @system/Debug")
+      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password confirm => true) debug => true
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control power-sources netmgr wifi printer"))
+  (setting "trust.zone.92-template-agent"
+    (Trust_Zone label => "Agent" principal => Zone_Principal.Autonomous_Agent template => true color => (Zone_RGB red => 124 green => 58 blue => 237)
+      storage => (Zone_Storage home => "@system/users/agent" ro => "@system/storehouse @system/toolchain @system/tools @system/cubit-src")
+      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32) unlock => (Zone_Unlock)
+      roles => "filesystem network-stack tls config secrets logstore clock llm log-observer process-observer"))
+  (setting "trust.zone.93-template-guest"
+    (Trust_Zone label => "Guest" principal => Zone_Principal.Ephemeral_Guest template => true color => (Zone_RGB red => 8 green => 145 blue => 178)
+      storage => (Zone_Storage home => "@system/users/guest" ephemeral => true)
+      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32)
+      unlock => (Zone_Unlock) shielded => true subdomains => 1
+      roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"))
 )

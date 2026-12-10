@@ -59,7 +59,7 @@ package CCL.Manifests with SPARK_Mode => On is
       Unknown_Notification,
       Invalid_Notification_ID, Invalid_Device_Match, Duplicate_Device_Match,
       Missing_Device_Match, Invalid_Device_Resource, Invalid_Scheduling,
-      Invalid_Launch, Invalid_Parameters,
+      Invalid_Launch, Invalid_Parameters, Invalid_Result,
       --  Startup capabilities (CAP-002).
       Invalid_Handle_Limit, Invalid_Channel_Limit, Unknown_Optional_Name,
       Reserved_Binding_Name, Not_Yet_Supported,
@@ -108,6 +108,11 @@ package CCL.Manifests with SPARK_Mode => On is
       Parameter_Root : Binding_Name;
       Parameter_Signature : String (1 .. MAX_SIGNATURE_BYTES) := [others => ' '];
       Parameter_Signature_Length : Natural range 0 .. MAX_SIGNATURE_BYTES := 0;
+      --  Typed process result: the result type's name and its canonical
+      --  signature (CCL.Parameter_Signatures); both empty when Result_Signature.None.
+      Result_Root : Binding_Name;
+      Result_Signature : String (1 .. MAX_SIGNATURE_BYTES) := [others => ' '];
+      Result_Signature_Length : Natural range 0 .. MAX_SIGNATURE_BYTES := 0;
    end record;
    --  Schema_Source: interfaces/executable-manifest.ccl, needed for typed manifests.
    procedure Compile

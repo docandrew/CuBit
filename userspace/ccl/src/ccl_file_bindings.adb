@@ -1,6 +1,7 @@
 with CCL.Interfaces.Files;
 with CCL.Objects;
 with CCL.Objects.Views;
+with CCL_FS_Watches;
 with CCL_Places;
 with CuBit.Failures;
 
@@ -179,6 +180,9 @@ package body CCL_File_Bindings is
                        (if Value > Unsigned_64 (Integer_64'Last) then Integer_64'Last else Integer_64 (Value)));
                begin
                   CCL_Places.List (Joined (Root, Path), Entries, Count, Total, Result);
+                  if Result = CCL_Places.Listed_All then
+                     CCL_FS_Watches.Ensure_Watched (Joined (Root, Path));
+                  end if;
                   if Result /= CCL_Places.Listed_All then
                      Reply.Why := Listing_Failure (Result, Joined (Root, Path));
                   elsif Total > Count then
@@ -308,6 +312,7 @@ package body CCL_File_Bindings is
                      begin
                         CCL_Places.Read_At (Where, Natural (Offset), Text, Last, Result);
                         if Result = CCL_Places.Listed_All then
+                           CCL_FS_Watches.Ensure_Watched (Joined (Root, Path));
                            Image := CCL.Objects.Empty (Contracts.Text);
                            CCL.Objects.Append_Text (Image, Text (1 .. Last), Step);
                            Built := Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Contracts.Text);

@@ -17,10 +17,9 @@ with TCP_Slots;
 --  Maximum_Backlog connections waiting (its count Held always equals the
 --  connections waiting on it).
 package TCP_Listeners with SPARK_Mode is
-   --  STOPGAP until netstack's startup limits: listeners system-wide, and
-   --  connections each may hold before its owner takes them.
-   Maximum_Listeners : constant := 16;
-   Maximum_Backlog : constant := 16;
+   --  System-wide listeners and per-listener pending backlog ceiling.
+   Maximum_Listeners : constant := 128;
+   Maximum_Backlog : constant := 512;
    subtype Listener_Index is Positive range 1 .. Maximum_Listeners;
    subtype Connection_Index is Natural range 0 .. TCP_Slots.MAX_TCP_CONNS - 1;
    subtype Owner_Id is Unsigned_64 range 1 .. Unsigned_64'Last;

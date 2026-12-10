@@ -22,6 +22,7 @@ project SPARKTLS_CuBit is
       Crates & "sparkx509/src",
       Crates & "sparkentropy/src", Crates & "sparkentropy/src/timer/x86_64",
       Crates & "sparkmlkem/src",
+      Crates & "sparkfido2/src",
       Crates & "sparknacl/src",
       Keccak & "/src/common", Keccak & "/src/generic");
    for Excluded_Source_Files use

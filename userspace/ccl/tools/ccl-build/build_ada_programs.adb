@@ -34,6 +34,8 @@ package body Build_Ada_Programs is
    --  for a program that declares no parameters).
    Parameters_Spec : constant String := "parameters.ads";
    Parameters_Body : constant String := "parameters.adb";
+   Process_Result_Spec : constant String := "process_result.ads";
+   Process_Result_Body : constant String := "process_result.adb";
    Manifest_Assembly : constant String := "manifest.S";
    Manifest_Object_Name : constant String := "manifest.o";
    Manifest_File : constant String := "manifest.ccl";
@@ -282,7 +284,7 @@ package body Build_Ada_Programs is
    procedure Build
      (Store : Build_Store.Store; Source_Root : String;
       Profile : Parameters; Program : Ada_Program;
-      Compiler, Binutils : Digest; Result : out Report)
+      Compiler, Binutils : Digest; Result : out Report; Jobs : Positive := 1)
    is
       Directory : constant String := To_String (Program.Directory);
       Objects : constant String := Directory / Object_Directory;
@@ -406,10 +408,8 @@ package body Build_Ada_Programs is
          End_Search (Search);
       end Find_Sources;
 
-      procedure Run (S : Step; Outcome : out Build_Steps.Outcome) is
-         Start : constant Build_Timing.Totals := Build_Timing.Now;
+      procedure Record_Outcome (S : Step; Outcome : Build_Steps.Outcome; Start : Build_Timing.Totals) is
       begin
-         Build_Steps.Run (Store, S, Outcome);
          Build_Timing.Count (if Outcome.Ran then Build_Timing.Steps_Ran else Build_Timing.Steps_Hit);
          Build_Timing.Report_Step
            (To_String (S.Label), Storehouse.Hex.Image (Outcome.Step_Identity) (1 .. Short_Identity),
@@ -431,6 +431,13 @@ package body Build_Ada_Programs is
                 (if S.Outputs (N).Executable then Executable_File else Regular_File),
                 Outcome.Outputs (N)));
          end loop;
+      end Record_Outcome;
+
+      procedure Run (S : Step; Outcome : out Build_Steps.Outcome) is
+         Start : constant Build_Timing.Totals := Build_Timing.Now;
+      begin
+         Build_Steps.Run (Store, S, Outcome);
+         Record_Outcome (S, Outcome, Start);
       end Run;
 
       function New_Step (Label : String; Working : String) return Step is
@@ -800,6 +807,8 @@ package body Build_Ada_Programs is
             Declare_Output (S, Generated / Startup_Body);
             Declare_Output (S, Generated / Parameters_Spec);
             Declare_Output (S, Generated / Parameters_Body);
+            Declare_Output (S, Generated / Process_Result_Spec);
+            Declare_Output (S, Generated / Process_Result_Body);
             Run (S, Outcome);
             Remember (S, Outcome);
          end;
@@ -824,43 +833,182 @@ package body Build_Ada_Programs is
          Generated_Units.Append (Startup_Body);
          Generated_Units.Append (Parameters_Spec);
          Generated_Units.Append (Parameters_Body);
+         Generated_Units.Append (Process_Result_Spec);
+         Generated_Units.Append (Process_Result_Body);
       end if;
 
-      --  3. One compile per unit, from main through the .ali "W" lines.
-      Pending.Append (To_String (Program.Main));
-      Units.Insert (To_String (Program.Main));
-      while not Pending.Is_Empty loop
-         declare
-            File : constant String := Pending.First_Element;
+      --  3. One compile per unit, from main through the .ali "W" lines,
+      --  running up to Jobs independent compilations in parallel.
+      --  Each compile step declares only its own body, all .ads specs, and
+      --  other .adb bodies that GNAT may read across units (generic bodies,
+      --  inlined bodies, or separate subunits), so editing an unrelated .adb
+      --  does not invalidate cached objects for unchanged units.
+      declare
+         function Is_Ident_Char (C : Character) return Boolean is
+           (C in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_');
+
+         --  True when an Ada spec declares a generic unit or marks anything
+         --  Inline / Inline_Always (so GNAT may read its .adb when compiling
+         --  other units). Ignores line comments.
+         function Spec_Exposes_Body (File_Path : String) return Boolean is
+            F : Ada.Text_IO.File_Type;
+            Found : Boolean := False;
+         begin
+            Ada.Text_IO.Open (F, Ada.Text_IO.In_File, File_Path);
+            while not Ada.Text_IO.End_Of_File (F) and then not Found loop
+               declare
+                  Raw : constant String := Ada.Text_IO.Get_Line (F);
+                  Last : Natural := Raw'Last;
+                  In_String : Boolean := False;
+                  I : Positive := Raw'First;
+               begin
+                  --  Trim Ada "--" comment (outside string literals).
+                  for K in Raw'Range loop
+                     if Raw (K) = '"' then
+                        In_String := not In_String;
+                     elsif not In_String and then Raw (K) = '-' and then K < Raw'Last and then Raw (K + 1) = '-' then
+                        Last := K - 1;
+                        exit;
+                     end if;
+                  end loop;
+                  while I <= Last loop
+                     if Is_Ident_Char (Raw (I)) then
+                        declare
+                           Start_Idx : constant Positive := I;
+                        begin
+                           while I <= Last and then Is_Ident_Char (Raw (I)) loop
+                              I := I + 1;
+                           end loop;
+                           declare
+                              Tok : constant String :=
+                                Ada.Characters.Handling.To_Lower (Raw (Start_Idx .. I - 1));
+                           begin
+                              if Tok = "generic" or else Tok = "inline" or else Tok = "inline_always" then
+                                 Found := True;
+                                 exit;
+                              end if;
+                           end;
+                        end;
+                     else
+                        I := I + 1;
+                     end if;
+                  end loop;
+               end;
+            end loop;
+            Ada.Text_IO.Close (F);
+            return Found;
+         exception
+            when others =>
+               if Ada.Text_IO.Is_Open (F) then
+                  Ada.Text_IO.Close (F);
+               end if;
+               return True;   --  fail safe: include the body if the spec cannot be scanned
+         end Spec_Exposes_Body;
+
+         Shared_Bodies : Name_Sets.Set;
+         Main_File : constant String := To_String (Program.Main);
+
+         type Active_Slot is record
+            In_Use  : Boolean := False;
+            File    : Unbounded_String;
+            Running : Build_Steps.Running_Step;
+            Started : Build_Timing.Totals;
+         end record;
+         Max_Jobs : constant Positive := Positive'Min (Jobs, 32);
+         Slots : array (1 .. Max_Jobs) of Active_Slot;
+         Active_Count : Natural := 0;
+
+         procedure Scan_ALI_Withs (File : String) is
+            ALI_File : Ada.Text_IO.File_Type;
+         begin
+            Ada.Text_IO.Open (ALI_File, Ada.Text_IO.In_File,
+              Store.Path_Of (Regular_File, Produced (Objects / (Base (File) & ALI_Suffix))));
+            while not Ada.Text_IO.End_Of_File (ALI_File) loop
+               declare
+                  Line : constant String := Ada.Text_IO.Get_Line (ALI_File);
+                  Fields : String_Vectors.Vector;
+                  First : Natural := 0;
+               begin
+                  if Line'Length > With_Line'Length
+                    and then Line (Line'First .. Line'First + With_Line'Length - 1) = With_Line
+                  then
+                     for I in Line'Range loop
+                        if Line (I) in ' ' | ASCII.HT then
+                           if First /= 0 then Fields.Append (Line (First .. I - 1)); First := 0; end if;
+                        elsif First = 0 then
+                           First := I;
+                        end if;
+                     end loop;
+                     if First /= 0 then Fields.Append (Line (First .. Line'Last)); end if;
+                     if Natural (Fields.Length) >= 3 then
+                        declare
+                           Withed : constant String := Base (Fields (3));
+                           Unit_File : constant String :=
+                             (if Sources.Contains (Withed & Body_Suffix) then Withed & Body_Suffix
+                              elsif Withed & Spec_Suffix = Startup_Spec
+                                and then Program.Manifest_Catalog /= No_Manifest
+                              then Startup_Body
+                              elsif Withed & Spec_Suffix = Parameters_Spec
+                                and then Program.Manifest_Catalog /= No_Manifest
+                              then Parameters_Body
+                              elsif Withed & Spec_Suffix = Process_Result_Spec
+                                and then Program.Manifest_Catalog /= No_Manifest
+                              then Process_Result_Body
+                              else Withed & Spec_Suffix);
+                        begin
+                           if (Sources.Contains (Unit_File) or else Generated_Units.Contains (Unit_File))
+                             and then not Units.Contains (Unit_File)
+                           then
+                              Units.Insert (Unit_File);
+                              Pending.Append (Unit_File);
+                           end if;
+                        end;
+                     end if;
+                  end if;
+               end;
+            end loop;
+            Ada.Text_IO.Close (ALI_File);
+         end Scan_ALI_Withs;
+
+         function Make_Compile_Step (File : String) return Step is
             In_Generated : constant Boolean := not Sources.Contains (File);
             Unit_Directory : constant String := (if In_Generated then Generated else Sources (File));
             S : Step := New_Step ("compile " & File, Objects);
             Unit_Source : Input_Number := 1;
-            Outcome : Build_Steps.Outcome;
          begin
-            Pending.Delete_First;
             for Position in Sources.Iterate loop
                declare
                   Name : constant String := Identity_Names.Key (Position);
                   Path : constant String := Identity_Names.Element (Position) / Name;
                begin
                   if not In_Runtime (Identity_Names.Element (Position)) then
-                     declare
-                        Index : constant Input_Number := Add_Input (S, Path, Regular_File, Snapshot (Path, Regular_File));
-                     begin
-                        if Name = File then Unit_Source := Index; end if;
-                     end;
+                     if Name = File
+                       or else Ends_With (Name, Spec_Suffix)
+                       or else Shared_Bodies.Contains (Name)
+                     then
+                        declare
+                           Index : constant Input_Number :=
+                             Add_Input (S, Path, Regular_File, Snapshot (Path, Regular_File));
+                        begin
+                           if Name = File then Unit_Source := Index; end if;
+                        end;
+                     end if;
                   end if;
                end;
             end loop;
             for G of Generated_Units loop
-               declare
-                  Index : constant Input_Number := Use_Produced (S, Generated / G);
-               begin
-                  if In_Generated and then G = File then
-                     Unit_Source := Index;
-                  end if;
-               end;
+               if (In_Generated and then G = File)
+                 or else Ends_With (G, Spec_Suffix)
+                 or else Shared_Bodies.Contains (G)
+               then
+                  declare
+                     Index : constant Input_Number := Use_Produced (S, Generated / G);
+                  begin
+                     if In_Generated and then G = File then
+                        Unit_Source := Index;
+                     end if;
+                  end;
+               end if;
             end loop;
             Declare_Output (S, Objects / (Base (File) & Object_Suffix));
             Declare_Output (S, Objects / (Base (File) & ALI_Suffix));
@@ -890,61 +1038,167 @@ package body Build_Ada_Programs is
             else
                Piece_Of (S, Input_Path, Unit_Source);
             end if;
-            Run (S, Outcome);
-            Remember (S, Outcome);
-            Objects_In_Order.Append (Objects / (Base (File) & Object_Suffix));
-            ALIs.Append (Objects / (Base (File) & ALI_Suffix));
-            --  Units of this program the new unit withs: compile each once.
+            return S;
+         end Make_Compile_Step;
+
+         procedure Drain_Active is
+            use type Build_Platform.Child_Process;
+            Done_Child : Build_Platform.Child_Process;
+            Ignored_Status : Integer;
+         begin
+            while Active_Count > 0 loop
+               begin
+                  Build_Platform.Wait_Any (Done_Child, Ignored_Status);
+               exception
+                  when others =>
+                     for K in Slots'Range loop
+                        if Slots (K).In_Use then
+                           Build_Steps.Release_Aborted (Store, Slots (K).Running, Keep => False);
+                           Slots (K).In_Use := False;
+                        end if;
+                     end loop;
+                     Active_Count := 0;
+                     return;
+               end;
+               for K in Slots'Range loop
+                  if Slots (K).In_Use and then Slots (K).Running.Child = Done_Child then
+                     Build_Steps.Release_Aborted (Store, Slots (K).Running, Keep => False);
+                     Slots (K).In_Use := False;
+                     Active_Count := Active_Count - 1;
+                     exit;
+                  end if;
+               end loop;
+            end loop;
+         end Drain_Active;
+      begin
+         --  Identify which .adb bodies in Sources/Generated_Units may be read
+         --  when compiling other units (generic bodies, inlined bodies, or
+         --  separate subunits with no companion .ads).
+         for Position in Sources.Iterate loop
             declare
-               ALI_File : Ada.Text_IO.File_Type;
+               Name : constant String := Identity_Names.Key (Position);
             begin
-               Ada.Text_IO.Open (ALI_File, Ada.Text_IO.In_File,
-                 Store.Path_Of (Regular_File, Produced (Objects / (Base (File) & ALI_Suffix))));
-               while not Ada.Text_IO.End_Of_File (ALI_File) loop
+               if not In_Runtime (Identity_Names.Element (Position))
+                 and then Ends_With (Name, Body_Suffix)
+                 and then Name /= Main_File
+               then
                   declare
-                     Line : constant String := Ada.Text_IO.Get_Line (ALI_File);
-                     Fields : String_Vectors.Vector;
-                     First : Natural := 0;
+                     Spec : constant String := Base (Name) & Spec_Suffix;
                   begin
-                     if Line'Length > With_Line'Length
-                       and then Line (Line'First .. Line'First + With_Line'Length - 1) = With_Line
-                     then
-                        for I in Line'Range loop
-                           if Line (I) in ' ' | ASCII.HT then
-                              if First /= 0 then Fields.Append (Line (First .. I - 1)); First := 0; end if;
-                           elsif First = 0 then
-                              First := I;
-                           end if;
-                        end loop;
-                        if First /= 0 then Fields.Append (Line (First .. Line'Last)); end if;
-                        if Natural (Fields.Length) >= 3 then
-                           declare
-                              Withed : constant String := Base (Fields (3));
-                              Unit_File : constant String :=
-                                (if Sources.Contains (Withed & Body_Suffix) then Withed & Body_Suffix
-                                 elsif Withed & Spec_Suffix = Startup_Spec
-                                   and then Program.Manifest_Catalog /= No_Manifest
-                                 then Startup_Body
-                                 elsif Withed & Spec_Suffix = Parameters_Spec
-                                   and then Program.Manifest_Catalog /= No_Manifest
-                                 then Parameters_Body
-                                 else Withed & Spec_Suffix);
-                           begin
-                              if (Sources.Contains (Unit_File) or else Generated_Units.Contains (Unit_File))
-                                and then not Units.Contains (Unit_File)
-                              then
-                                 Units.Insert (Unit_File);
-                                 Pending.Append (Unit_File);
+                     if not Sources.Contains (Spec) then
+                        --  No companion .ads: could be a separate subunit.
+                        Shared_Bodies.Include (Name);
+                     elsif Spec_Exposes_Body (Host_Path (Sources (Spec) / Spec)) then
+                        Shared_Bodies.Include (Name);
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+         for G of Generated_Units loop
+            if Ends_With (G, Body_Suffix) then
+               declare
+                  Spec : constant String := Base (G) & Spec_Suffix;
+               begin
+                  if not Generated_Units.Contains (Spec) then
+                     Shared_Bodies.Include (G);
+                  elsif Spec_Exposes_Body (Store.Path_Of (Regular_File, Produced (Generated / Spec))) then
+                     Shared_Bodies.Include (G);
+                  end if;
+               end;
+            end if;
+         end loop;
+
+         Pending.Append (Main_File);
+         Units.Insert (Main_File);
+         begin
+            while not Pending.Is_Empty or else Active_Count > 0 loop
+               while Active_Count < Max_Jobs and then not Pending.Is_Empty loop
+                  declare
+                     File : constant String := Pending.First_Element;
+                     S : constant Step := Make_Compile_Step (File);
+                     Start_Time : constant Build_Timing.Totals := Build_Timing.Now;
+                     Cached : Boolean;
+                     Outcome : Build_Steps.Outcome;
+                     Running : Build_Steps.Running_Step;
+                  begin
+                     Pending.Delete_First;
+                     if Max_Jobs = 1 then
+                        Build_Steps.Run (Store, S, Outcome);
+                        Record_Outcome (S, Outcome, Start_Time);
+                        Remember (S, Outcome);
+                        Scan_ALI_Withs (File);
+                     else
+                        Build_Steps.Start (Store, S, Cached, Outcome, Running);
+                        if Cached then
+                           Record_Outcome (S, Outcome, Start_Time);
+                           Remember (S, Outcome);
+                           Scan_ALI_Withs (File);
+                        else
+                           for K in Slots'Range loop
+                              if not Slots (K).In_Use then
+                                 Slots (K) :=
+                                   (In_Use => True, File => To_Unbounded_String (File),
+                                    Running => Running, Started => Start_Time);
+                                 Active_Count := Active_Count + 1;
+                                 exit;
                               end if;
-                           end;
+                           end loop;
                         end if;
                      end if;
                   end;
                end loop;
-               Ada.Text_IO.Close (ALI_File);
-            end;
+
+               if Active_Count > 0 then
+                  declare
+                     use type Build_Platform.Child_Process;
+                     Done_Child : Build_Platform.Child_Process;
+                     Exit_Status : Integer;
+                     Matched : Natural := 0;
+                     Outcome : Build_Steps.Outcome;
+                  begin
+                     Build_Platform.Wait_Any (Done_Child, Exit_Status);
+                     for K in Slots'Range loop
+                        if Slots (K).In_Use and then Slots (K).Running.Child = Done_Child then
+                           Matched := K;
+                           exit;
+                        end if;
+                     end loop;
+                     if Matched = 0 then
+                        raise Step_Error with "unexpected child exited during parallel compile";
+                     end if;
+                     declare
+                        File : constant String := To_String (Slots (Matched).File);
+                        Step_Info : constant Step := Slots (Matched).Running.The_Step;
+                        Start_Time : constant Build_Timing.Totals := Slots (Matched).Started;
+                     begin
+                        Slots (Matched).In_Use := False;
+                        Active_Count := Active_Count - 1;
+                        Build_Steps.Finish (Store, Slots (Matched).Running, Exit_Status, Outcome);
+                        Record_Outcome (Step_Info, Outcome, Start_Time);
+                        Remember (Step_Info, Outcome);
+                        Scan_ALI_Withs (File);
+                     end;
+                  end;
+               end if;
+            end loop;
+         exception
+            when others =>
+               Drain_Active;
+               raise;
          end;
-      end loop;
+
+         --  Deterministic object and ALI ordering (main unit first, then
+         --  alphabetical) so bind/link step identities are independent of -j.
+         Objects_In_Order.Append (Objects / (Base (Main_File) & Object_Suffix));
+         ALIs.Append (Objects / (Base (Main_File) & ALI_Suffix));
+         for U of Units loop
+            if U /= Main_File then
+               Objects_In_Order.Append (Objects / (Base (U) & Object_Suffix));
+               ALIs.Append (Objects / (Base (U) & ALI_Suffix));
+            end if;
+         end loop;
+      end;
 
       --  4. gnatbind -x on the main unit's library information.
       declare

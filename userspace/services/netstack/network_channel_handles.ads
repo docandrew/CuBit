@@ -6,10 +6,13 @@ with CuBit.Process_IDs; use CuBit.Process_IDs;
 --  also requires the kernel-supplied caller and authority tag. IDs never wrap
 --  or repeat during this service lifetime. A service restart invalidates its
 --  endpoint capabilities; these IDs are not persistent/distributed identities.
+--
+--  O(1) Allocate (free-stack + high-water mark) and O(1) Resolve (generation
+--  in upper 48 bits, slot index hint in low 16 bits verified against stored
+--  full 64-bit Id + Owner + Authority).
 package Network_Channel_Handles with SPARK_Mode is
-   --  STOPGAP: was 32, then 64; 128 accommodates tls (8) + timesync (2) +
-   --  ccl-remote (8) + Ladybird (48) = 66 on the live USB desktop session.
-   Maximum_Channels : constant := 128;
+   --  System-wide channel handle slots (TCP clients, listeners, and UDP).
+   Maximum_Channels : constant := 4_096;
    subtype Channel_Index is Natural range 0 .. Maximum_Channels - 1;
    subtype Channel_Reference is Integer range -1 .. Channel_Index'Last;
    No_Channel : constant Channel_Reference := -1;
@@ -28,13 +31,21 @@ package Network_Channel_Handles with SPARK_Mode is
    procedure Release (Item : in out Table; Index : Channel_Index);
 private
    type Channel_Identity is record
-      Id : Handle := No_Handle;
-      Owner : Process_ID := No_Process;
+      Id        : Handle := No_Handle;
+      Owner     : Process_ID := No_Process;
       Authority : Unsigned_64 := 0;
    end record;
    type Entries is array (Channel_Index) of Channel_Identity;
+   type Free_Array is array (Channel_Index) of Channel_Index;
+   subtype Slot_Count is Natural range 0 .. Maximum_Channels;
+
+   Max_Generation : constant Unsigned_64 := 2 ** 48 - 1;
+
    type Table is record
-      Slots : Entries := [others => <>];
-      Next_Id : Handle := 1;
+      Slots      : Entries := [others => <>];
+      Free_Stack : Free_Array := [others => 0];
+      Free_Top   : Slot_Count := 0;
+      High_Water : Slot_Count := 0;
+      Next_Gen   : Unsigned_64 := 1;
    end record;
 end Network_Channel_Handles;

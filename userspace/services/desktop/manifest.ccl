@@ -46,6 +46,12 @@
     (service "process-observer" "process-observer")
     # Slice C: Hardware security key (PIV/CCID) & TOTP 2FA broker for Greeter.
     (service "hwkey" "hwkey")
+    # System Snapshots UI (Settings > Snapshots): thin IPC client only,
+    # zero Storehouse/toolchain/vault filesystem scopes.
+    (service "snapshots-observer" "snapshots-observer")
+    (service "snapshots-control" "snapshots-control")
+    # Code Signing status & local builder key init on Settings > Security.
+    (service "secrets" "secrets")
     # Wallpapers and icons (docs/assets.md): read-only, exactly the wallpaper
     # and icon packages on each image's system volume; system.assets.root
     # names the asset root.
@@ -61,11 +67,13 @@
     # CPU-bound peers): its present path spends the same budget (LAT-002).
     # Desktop runs without it where no grant covers it (ordinary wakes).
     (scheduling "urgency" 2500 10000)]
-  optional => ["mixer-control" "wifi" "netmgr" "power" "power-sources" "graphics-poster" "clock" "hwkey" "urgency"]
+  optional => ["mixer-control" "wifi" "netmgr" "power" "power-sources" "graphics-poster" "clock" "hwkey" "snapshots-observer" "snapshots-control" "secrets" "urgency"]
   scopes => [
     (config [File_Right.Read File_Right.Write] "desktop.appearance.")
     # The Apps menu entries (Desktop_Launch).
     (config [File_Right.Read] "desktop.launch.")
+    # Trust Zone declarations (CTX-002): category -> default Zone routing.
+    (config [File_Right.Read] "trust.zone.")
     # Input settings (Settings > Input: mouse/touchpad sensitivity, scroll, key-repeat).
     (config [File_Right.Read File_Right.Write] "desktop.input.")
     # Settings > Date & Time (Desktop_Time_Zone_Setting).
@@ -95,7 +103,7 @@
   # The Apps menu's programs (system.ccl desktop.launch.*): nothing else.
   may_launch => [(Launch "ccl-workbench.app") (Launch "ccl-console.app") (Launch "logs.app")
     (Launch "boot-logs.app") (Launch "metricsview.app") (Launch "agent.app") (Launch "doom.elf")
-    (Launch "devices.app") (Launch "power.app") (Launch "files.app") (Launch "text.app")
+    (Launch "devices.app") (Launch "power.app") (Launch "zones.app") (Launch "secrets.app") (Launch "files.app") (Launch "text.app") (Launch "cussh.app")
     (Launch "calculator.app") (Launch "dictionary.app") (Launch "bible.app")
     (Launch "sameboy.app") (Launch "config-inspector.app") (Launch "teapots.app") (Launch "neon-blast.app")
     (Launch "debugger.app") (Launch "ladybird-browser.app")]

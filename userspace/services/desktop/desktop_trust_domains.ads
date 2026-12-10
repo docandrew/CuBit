@@ -57,6 +57,19 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
    --  Read-only snapshot for Trust Map / Security Posture UI.
    procedure Snapshot (Entries : out Cached_Array; Count : out Cached_Count);
 
+   --  Live non-System, non-Frozen user Zones available as explicit launch
+   --  targets from the Desktop Apps menu ("Open in Zone").
+   function Find_Zone_By_Label (Label : String) return DI.Domain_Identity;
+   function Default_Zone_For_Category (Category_Name : String) return DI.Domain_Identity;
+   function Launchable_Zone_Count return Natural;
+   procedure Launchable_Zone_At
+     (Index    : Positive;
+      Id       : out DI.Domain_Identity;
+      Label    : out DCA.Label_Text;
+      Len      : out DCA.Label_Length;
+      Accent   : out Unsigned_32;
+      Shielded : out Boolean);
+
    --  Ambient 1.8s non-blocking flash shown in Deskbar after zero-prompt
    --  user-initiated cross-domain Ctrl+V.
    procedure Note_Cross_Paste
@@ -85,8 +98,62 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
    procedure Enter_Guest (Now_Ms : Monotonic_Ms; OK : out Boolean);
    procedure Exit_Guest (Now_Ms : Monotonic_Ms);
 
-   --  Slice C: Live hwkey.svc status for the compositor Greeter card
+   --  Slice C: Live hwkey.svc status, PIN unlock, & Reverse-TOTP OS proof
+   type PIN_Unlock_Outcome is
+     (PIN_Unlocked_HWKey,
+      PIN_Unlocked_Local_Fallback,
+      PIN_Denied_Bad_PIN,
+      PIN_Denied_Blocked,
+      PIN_Not_Set,
+      PIN_Denied_Not_Enrolled,
+      PIN_Error);
+
    function HWKey_Detected return Boolean;
+   function HWKey_Has_FIDO2 return Boolean;
+   function HWKey_Has_PIV return Boolean;
+   function HWKey_Enrolled_Count return Natural;
    function HWKey_Status_Text return String;
+   function HWKey_Honest_Note return String;
+
+   procedure Unlock_Owner_With_PIN
+     (Now_Ms       : Monotonic_Ms;
+      PIN          : String;
+      Outcome      : out PIN_Unlock_Outcome;
+      Retries_Left : out Natural);
+
+   --  Mutual OS -> User anti-phishing verification (Reverse-TOTP from hwkey.svc).
+   procedure Refresh_OS_Verify (Now_Ms : Monotonic_Ms; Force : Boolean := False);
+   function OS_Verify_Available return Boolean;
+   function OS_Verify_Paired return Boolean;
+   function OS_Verify_Code_Text return String;
+   function OS_Verify_Seconds_Left return Natural;
+
+   --  One-time OS Verification Seal pairing (System_Domain / Local Owner only).
+   procedure Begin_OS_Seal_Pair
+     (Use_SHA1    : Boolean;
+      Base32_Seed : out String;
+      Seed_Len    : out Natural;
+      OK          : out Boolean);
+   procedure Refresh_Pending_OS_Seal (Now_Ms : Monotonic_Ms; Force : Boolean := False);
+   function Pending_OS_Seal_Available return Boolean;
+   function Pending_OS_Seal_Code_Text return String;
+   function Pending_OS_Seal_Seconds_Left return Natural;
+   procedure Confirm_OS_Seal_Pair (Now_Ms : Monotonic_Ms; OK : out Boolean);
+   procedure Cancel_OS_Seal_Pair;
+
+   --  5-W Effective Authority inspection (CTX-002.6): query procmgr for any
+   --  window's live Who/Where/When/What/Why snapshot.
+   procedure Query_Authority
+     (PID    : Unsigned_64;
+      Domain : DI.Domain_Identity;
+      Snap   : out DCA.Authority_Snapshot;
+      OK     : out Boolean);
+
+   function Principal_Name (Kind : Unsigned_8) return String;
+   function Auth_Level_Name (Level : Unsigned_8) return String;
+   function Presence_Name (Pres : Unsigned_8) return String;
+   function Network_Summary (Snap : DCA.Authority_Snapshot) return String;
+   function Roles_Summary (Mask : Unsigned_32) return String;
+   function Age_Summary (Started_Ms, Now_Ms : Unsigned_64) return String;
 
 end Desktop_Trust_Domains;

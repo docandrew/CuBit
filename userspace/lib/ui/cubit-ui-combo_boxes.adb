@@ -1,9 +1,15 @@
 package body CuBit.UI.Combo_Boxes is
    use type Controls.Pointer_Action;
+   Default_Visible_Rows : constant Positive := 8;
+   Scrollbar_Width : constant Positive := 14;
    function Choice_ID (Base : ID_Base; Index : Positive)
       return Controls.Control_ID is (Base + Index);
+   function Shield_ID (Base : ID_Base)
+      return Controls.Control_ID is (Base + Max_Choices + 1);
+   function Scrollbar_ID (Base : ID_Base)
+      return Controls.Control_ID is (Base + Max_Choices + 2);
    function Is_Combo_Control (Base : ID_Base; Target : Controls.Control_ID)
-      return Boolean is (Target >= Base and then Target <= Base + Max_Choices + 1);
+      return Boolean is (Target >= Base and then Target <= Base + Max_Choices + 2);
    function Selection (State : Combo_State) return Natural is (State.Selected);
    function Is_Open (State : Combo_State) return Boolean is (State.Opened);
    function Value (S : Text) return String is (if S = null then "" else S.all);
@@ -11,6 +17,21 @@ package body CuBit.UI.Combo_Boxes is
      (I in 1 .. D.Count and then D.Choices (I).Enabled);
    function Lower (C : Character) return Character is
      (if C in 'A' .. 'Z' then Character'Val (Character'Pos (C) + 32) else C);
+   procedure Ensure_Visible
+     (State : in out Combo_State; D : Model; Visible : Positive := Default_Visible_Rows) is
+      Max_Top : constant Natural := (if D.Count > Visible then D.Count - Visible else 0);
+   begin
+      if State.Scroll_Top > Max_Top then
+         State.Scroll_Top := Max_Top;
+      end if;
+      if State.Highlighted in 1 .. D.Count then
+         if State.Highlighted <= State.Scroll_Top then
+            State.Scroll_Top := State.Highlighted - 1;
+         elsif State.Highlighted > State.Scroll_Top + Visible then
+            State.Scroll_Top := Natural'Min (Max_Top, State.Highlighted - Visible);
+         end if;
+      end if;
+   end Ensure_Visible;
    function Next_Item (D : Model; From : Natural; Forward : Boolean;
                        Letter : Character := ' ') return Natural is
       I : Natural := (if From <= D.Count then From else 0);
@@ -33,13 +54,38 @@ package body CuBit.UI.Combo_Boxes is
                             Index : Natural) is
    begin
       State.Selected := (if Selectable (Definition, Index) then Index else 0);
-      State.Highlighted := State.Selected; Dismiss (State);
+      State.Highlighted := State.Selected;
+      State.Scroll_Top := 0;
+      Ensure_Visible (State, Definition);
+      Dismiss (State);
    end Set_Selection;
+   procedure Sync_Selection (State : in out Combo_State; Definition : Model;
+                             Index : Natural) is
+   begin
+      State.Selected := (if Selectable (Definition, Index) then Index else 0);
+      if not State.Opened then
+         State.Highlighted := State.Selected;
+         State.Scroll_Top := 0;
+         Ensure_Visible (State, Definition);
+      else
+         if not Selectable (Definition, State.Highlighted) then
+            State.Highlighted :=
+              (if State.Selected /= 0 then State.Selected else Next_Item (Definition, 0, True));
+         end if;
+         if State.Highlighted = 0 then
+            Dismiss (State);
+         else
+            Ensure_Visible (State, Definition);
+         end if;
+      end if;
+   end Sync_Selection;
    procedure Open_List (State : in out Combo_State; D : Model) is
    begin
       State.Highlighted := (if Selectable (D, State.Selected) then State.Selected
                             else Next_Item (D, 0, True));
       State.Opened := State.Highlighted /= 0;
+      State.Scroll_Top := 0;
+      Ensure_Visible (State, D);
    end Open_List;
    procedure Handle_Key
      (State : in out Combo_State; Definition : Model; Event : Key;
@@ -71,20 +117,40 @@ package body CuBit.UI.Combo_Boxes is
               Event not in Up | End_Key,
               (if Event = Type_Character then Letter else ' '));
             if Candidate = 0 then return; end if;
-            if State.Opened then State.Highlighted := Candidate;
-            else State.Selected := Candidate; end if;
+            if State.Opened then
+               State.Highlighted := Candidate;
+               Ensure_Visible (State, Definition);
+            else
+               State.Selected := Candidate;
+            end if;
       end case;
       Handled := True; Changed := State.Selected /= Before;
    end Handle_Key;
    procedure Handle_Wheel
      (State : in out Combo_State; Definition : Model; Wheel_Delta : Integer;
       Handled : out Boolean; Enabled : Boolean := True) is
+      Max_Top : constant Natural :=
+        (if Definition.Count > Default_Visible_Rows then Definition.Count - Default_Visible_Rows else 0);
+      Step : constant Positive := (if Max_Top > 0 then Positive'Min (2, Max_Top) else 1);
       Changed : Boolean;
    begin
       Handled := Enabled and State.Opened and Wheel_Delta /= 0;
       if not Handled then return; end if;
-      -- One bounded move per input event; do not iterate over an untrusted delta.
-      Handle_Key (State, Definition, (if Wheel_Delta > 0 then Up else Down), Changed, Handled);
+      if Max_Top > 0 then
+         if Wheel_Delta > 0 then
+            State.Scroll_Top := (if State.Scroll_Top > Step then State.Scroll_Top - Step else 0);
+         else
+            State.Scroll_Top := Natural'Min (Max_Top, State.Scroll_Top + Step);
+         end if;
+         if State.Highlighted <= State.Scroll_Top then
+            State.Highlighted := State.Scroll_Top + 1;
+         elsif State.Highlighted > State.Scroll_Top + Default_Visible_Rows then
+            State.Highlighted := Natural'Min (Definition.Count, State.Scroll_Top + Default_Visible_Rows);
+         end if;
+      else
+         -- Short list without scrollbar: one bounded move per wheel event.
+         Handle_Key (State, Definition, (if Wheel_Delta > 0 then Up else Down), Changed, Handled);
+      end if;
    end Handle_Wheel;
    procedure Handle_Pointer
      (State : in out Combo_State; Definition : Model;
@@ -94,6 +160,10 @@ package body CuBit.UI.Combo_Boxes is
       Was_Open : constant Boolean := State.Opened;
       Was_Drag : constant Boolean := State.Dragging;
       Before : constant Natural := State.Selected;
+      SB_ID : constant Controls.Control_ID := Scrollbar_ID (Base);
+      SB_Value : Natural := 0;
+      SB_Changed : Boolean := False;
+      SB_Active : Boolean := False;
       I : Natural;
       Ignored : Boolean;
    begin
@@ -103,6 +173,18 @@ package body CuBit.UI.Combo_Boxes is
         Action = Controls.Pointer_Cancel
       then Dismiss (State); return; end if;
       if Action = Controls.Pointer_Move then State.Hot := Target = Base; end if;
+      if Was_Open then
+         SB_Active := Controls.Is_Active (Map, SB_ID);
+         Controls.Take_Value (Map, SB_ID, SB_Value, SB_Changed);
+         if SB_Changed then
+            State.Scroll_Top := Natural'Min (SB_Value, Definition.Count);
+            Handled := True;
+         end if;
+         if Target = SB_ID or else SB_Active or else SB_Changed then
+            Handled := True;
+            return;
+         end if;
+      end if;
       if Target = Base then
          Handled := True; Ignored := Controls.Take_Activated (Map, Target);
          if Action = Controls.Pointer_Press then
@@ -112,17 +194,18 @@ package body CuBit.UI.Combo_Boxes is
       elsif State.Opened and Target > Base and Target <= Base + Definition.Count then
          I := Target - Base;
          if Selectable (Definition, I) then
-            if Action in Controls.Pointer_Move | Controls.Pointer_Press then
+            if Action = Controls.Pointer_Move then
                State.Highlighted := I;
+            elsif Action = Controls.Pointer_Press then
+               State.Highlighted := I;
+               State.Dragging := True;
             elsif Action = Controls.Pointer_Release and then
               (Controls.Take_Activated (Map, Target) or Was_Drag)
             then State.Selected := I; Dismiss (State);
             end if;
          end if;
-      elsif Was_Open and then
-        (Action = Controls.Pointer_Press or else
-         (Action = Controls.Pointer_Release and Was_Drag)) and then
-        Target /= Base + Max_Choices + 1
+      elsif Was_Open and then Action = Controls.Pointer_Press and then
+        Target /= Shield_ID (Base)
       then Dismiss (State);
       end if;
       Changed := State.Selected /= Before;
@@ -136,13 +219,14 @@ package body CuBit.UI.Combo_Boxes is
       H : Natural := Natural'Min (Definition.Count, Natural'Min (Max_Choices, Visible_Rows));
       Above : constant Boolean := Below / Row_Height < H and then R.y > Below;
       Room : constant Natural := (if Above then R.y else Below);
+      Max_Top : Natural;
    begin
       Popup := (others => 0); First := 1;
       Rows := Natural'Min (H, (if Room > 4 then (Room - 4) / Row_Height else 0));
       if Rows = 0 then return; end if;
       H := Rows * Row_Height + 4;
-      First := (if State.Highlighted > Rows then State.Highlighted - Rows + 1 else 1);
-      First := Natural'Min (First, Definition.Count - Rows + 1);
+      Max_Top := (if Definition.Count > Rows then Definition.Count - Rows else 0);
+      First := Natural'Min (State.Scroll_Top, Max_Top) + 1;
       Popup := (R.x, (if Above then R.y - H else R.y + R.h), R.w, H);
    end Layout_Popup;
 
@@ -181,9 +265,13 @@ package body CuBit.UI.Combo_Boxes is
       TY : constant Natural := R.y + (if R.h > UI_Text_Height then (R.h - UI_Text_Height) / 2 else 0)
         + (if R.h >= UI_Text_Height + 8 then 2 else 0);
       Rows, First : Natural;
-      Popup, Row : Rect;
+      Popup, Row, SB_Rect : Rect;
       RC : Canvas;
       BG, FG : Color;
+      Scrolls : Boolean;
+      Item_W : Natural;
+      SB_ID : constant Controls.Control_ID := Scrollbar_ID (Base);
+      Scroll_Pos : Natural;
    begin
       if Is_Empty (R) then return; end if;
       Draw_Text_Field (PC, R, Colors, "", False, Usable and (Focused or State.Hot));
@@ -202,11 +290,15 @@ package body CuBit.UI.Combo_Boxes is
       if Rows = 0 then return; end if;
       RC := With_Clip (C, Popup);
       Draw_Table_Viewport (RC, Popup, Colors);
-      Controls.Add_Button (Map, Base + Max_Choices + 1, Input_Rect (RC, Popup),
+      Controls.Add_Button (Map, Shield_ID (Base), Input_Rect (RC, Popup),
         (0, 0, C.width, C.height));
+      Scrolls := Definition.Count > Rows and then Popup.w > Scrollbar_Width + 12;
+      Item_W :=
+        (if Scrolls then Popup.w - 4 - Scrollbar_Width
+         else Popup.w - Natural'Min (4, Popup.w));
       for I in First .. First + Rows - 1 loop
          Row := (Popup.x + Natural'Min (2, Popup.w), Popup.y + 2 + (I - First) * Row_Height,
-                 Popup.w - Natural'Min (4, Popup.w), Row_Height);
+                 Item_W, Row_Height);
          BG := (if I = State.Highlighted then Colors.selection else Colors.field);
          FG := (if not Definition.Choices (I).Enabled then Colors.muted
                 elsif I = State.Highlighted then Colors.selectionText else Colors.text);
@@ -220,5 +312,17 @@ package body CuBit.UI.Combo_Boxes is
               (0, 0, C.width, C.height));
          end if;
       end loop;
+      if Scrolls then
+         Scroll_Pos := First - 1;
+         SB_Rect := (Popup.x + Popup.w - 2 - Scrollbar_Width, Popup.y + 2,
+                     Scrollbar_Width, Rows * Row_Height);
+         Controls.Add_Vertical_Scrollbar
+           (Map, SB_ID, Input_Rect (RC, SB_Rect), (0, 0, C.width, C.height),
+            Scroll_Pos, 0, Definition.Count - 1, Rows);
+         Draw_Vertical_Scrollbar
+           (RC, SB_Rect, Colors, 0, Definition.Count - 1, Scroll_Pos,
+            hot => False, active => Controls.Is_Active (Map, SB_ID),
+            pageSize => Rows, pressedPart => Controls.Active_Scrollbar_Part (Map, SB_ID));
+      end if;
    end Draw;
 end CuBit.UI.Combo_Boxes;

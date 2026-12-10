@@ -25,7 +25,7 @@ package Files_Keymaps is
       Sort_By_Name, Sort_By_Extension, Sort_By_Modified, Sort_By_Size,
       Toggle_Drawer, Bookmark_Folder, Bookmark_Entry, Open_In_Other_Pane, Context_Menu, Columns_Menu,
       Copy_Entry_Names, Copy_Entry_Paths, Eject_Volume, Eject_Closing_Files,
-      Show_Extension, Show_Size, Show_Modified, Show_Changed, Show_Kind, Show_Mode, Show_Owner,
+      Show_Extension, Show_Size, Show_Modified, Show_Changed, Show_Kind, Show_Access, Show_Mode, Show_Owner,
       Toggle_Overlay, Toggle_Key_Bar,
       --  The quick viewer.
       Close_Viewer, Viewer_Line_Up, Viewer_Line_Down, Viewer_Page_Up, Viewer_Page_Down, Viewer_To_Top,

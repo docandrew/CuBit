@@ -34,14 +34,26 @@ package USB_Configurations with SPARK_Mode => On is
       Input, Output : Endpoint;
       Notify : Endpoint;
    end record;
+   --  FIDO Alliance CTAPHID interface (bInterfaceClass = 0x03, subclass 0,
+   --  protocol 0): 64-byte Interrupt IN + 64-byte Interrupt OUT.
+   --  Confirmed at runtime by HID Report Descriptor Usage Page 0xF1D0.
+   type FIDO_Interface is record
+      Present : Boolean := False;
+      Number : Unsigned_8 := 0;
+      Input, Output : Endpoint;
+   end record;
    type Configuration is record
       Value : Unsigned_8 := 0;
       Mouse, Keyboard : Interrupt_Interface;
       Hub : Hub_Interface;
       Storage : Storage_Interface;
       CCID : CCID_Interface;
+      FIDO : FIDO_Interface;
    end record;
    type Decode_Result is (Decoded, Malformed);
    procedure Decode
      (Data : Bytes; Value : out Configuration; Result : out Decode_Result);
+   --  True when a HID Report Descriptor declares Usage Page 0xF1D0 (FIDO
+   --  Alliance CTAPHID: global item 0x06 0xD0 0xF1).
+   function Is_FIDO_Report_Descriptor (Data : Bytes) return Boolean;
 end USB_Configurations;

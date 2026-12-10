@@ -38,6 +38,6 @@ package Build_Ada_Programs is
    procedure Build
      (Store : Build_Store.Store; Source_Root : String;
       Profile : Build_Declarations.Parameters; Program : Build_Declarations.Ada_Program;
-      Compiler, Binutils : Digest; Result : out Report);
+      Compiler, Binutils : Digest; Result : out Report; Jobs : Positive := 1);
 
 end Build_Ada_Programs;

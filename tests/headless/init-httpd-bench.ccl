@@ -1,0 +1,5 @@
+# Live KVM async HTTP/1.1 web server & netstack/filesystem stress test.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "httpd-bench.app" (network approve-declared))
+)

@@ -15,6 +15,7 @@ procedure Main is
    use type DCA.Config_Ceiling_Spec;
    use type DCA.Spawn_Sub_Spec;
    use type DCA.Update_Claims_Spec;
+   use type DCA.Authority_Query;
 
    Checks : Natural := 0;
    Failed : Natural := 0;
@@ -93,9 +94,28 @@ begin
    ---------------------------------------------------------------------------
    BD.Clear (B);
    Check (BD.Valid (B) and then B.Active_Count = 0, "BD: Clear empty");
-   Check (BD.Is_Permitted (B, System_Domain) and then BD.Is_Permitted (B, No_Domain),
-          "BD: System_Domain and No_Domain always permitted");
+   Check (BD.Is_Permitted (B, System_Domain) and then not BD.Is_Permitted (B, No_Domain),
+          "BD: System_Domain permitted and No_Domain fails closed");
    Check (not BD.Is_Permitted (B, D1), "BD: unconfigured non-System fails closed");
+   declare
+      V_No, V_Sys, V_D1 : BD.Vetted_Caller;
+   begin
+      BD.Admit (B, No_Domain, V_No);
+      BD.Admit (B, System_Domain, V_Sys);
+      BD.Admit (B, D1, V_D1);
+      Check (not BD.Is_Admitted (V_No), "BD: Admit denies No_Domain");
+      Check (BD.Is_Admitted (V_Sys) and then BD.Is_System (V_Sys)
+             and then BD.Domain_Of (V_Sys) = System_Domain,
+             "BD: Admit vets System_Domain");
+      Check (not BD.Is_Admitted (V_D1), "BD: Admit denies unconfigured D1");
+   end;
+
+   BD.Set_Ceiling (B, No_Domain, 7, B_Res);
+   Check (B_Res = BD.Invalid_Domain and then B.Active_Count = 0,
+          "BD: Set_Ceiling rejects No_Domain");
+   BD.Freeze (B, No_Domain, B_Res);
+   Check (B_Res = BD.Invalid_Domain and then not BD.Is_Permitted (B, No_Domain),
+          "BD: Freeze rejects No_Domain");
 
    BD.Set_Ceiling (B, System_Domain, 7, B_Res);
    Check (B_Res = BD.Invalid_Domain and then B.Active_Count = 0,
@@ -252,6 +272,20 @@ begin
       Check (OK and then UC_Out = UC_In, "ABI: Update_Claims round-trip");
       DCA.Decode_Update_Claims (Enc.Words, 2, UC_Out, OK);
       Check (not OK, "ABI: Update_Claims rejects truncated length < 3");
+
+      declare
+         AQ_In  : constant DCA.Authority_Query :=
+           (Target_PID => 42, Target_Domain => D1);
+         AQ_Out : DCA.Authority_Query;
+         Snap   : DCA.Authority_Snapshot;
+      begin
+         Enc := DCA.Encode_Authority_Query (AQ_In);
+         DCA.Decode_Authority_Query (Enc.Words, Enc.Length, AQ_Out, OK);
+         Check (OK and then AQ_Out = AQ_In, "ABI: Authority_Query round-trip");
+         DCA.Decode_Authority_Query (Enc.Words, 1, AQ_Out, OK);
+         Check (not OK, "ABI: Authority_Query rejects truncated length < 2");
+         Check (Snap'Size = 512 * 8, "ABI: Authority_Snapshot wire size is 512 bytes");
+      end;
    end;
 
    Put_Line ("domain-partitions:" & Checks'Image & " checks," & Failed'Image & " failed");

@@ -5,6 +5,8 @@ project CCL_Remote is
    for Languages use ("Ada");
    for Source_Dirs use
      (".", "build/generated", "../../src", "../../native", "../../remote",
+      "../../../lib/system-snapshots",
+      "../../../lib/system-snapshots/client",
       "../../../lib/ui", "../../../lib/input", "../../../lib/theme", "../../../lib/config", "../../../lib/compositor",
       "../../../lib/display", "../../../lib/auth", "../../../lib/time", "../../../lib/tls/cubit", "../../../allocator/src");
    for Object_Dir use "build";

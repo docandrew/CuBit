@@ -9,13 +9,13 @@ with CuBit.Memory_Loans;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with Storehouse;
 with Storehouse.Hashing;
-with System_Generation_Records;
+with System_Snapshots;
 
 package body Install_Sources is
 
    use type Install_Tree.Add_Result, Install_Tree.Entry_Kind, Disk_Layout.Install_Volume;
    use type Storehouse.Digest;
-   package Records renames System_Generation_Records;
+   package Records renames System_Snapshots;
 
    --  The loan: path names, directory pages and file chunks pass through
    --  it. Its size bounds one Read request.
@@ -482,18 +482,23 @@ package body Install_Sources is
       end loop;
    end Add_Components;
 
-   --  Generation 1 and the current pointer, last of the root tree.
+   --  Snapshot 1 (base installed image) and the current pointer, last of the root tree.
    procedure Add_Generation (Result : in out Walk_Result) is
       Store, Profiles, System_Profile : Install_Tree.Parent_Index;
-      First_Generation : constant Records.Generation_Value :=
-        (Number => 1, Previous => Records.Image_Generation, Count => 0, Pins => <>);
-      Record_Text : constant String := Records.Record_Text (First_Generation) & ASCII.LF;
-      Current_Text : constant String := "1" & ASCII.LF;
+      First_Generation : Records.Snapshot_Value :=
+        (Number => 1, Previous => Records.Image_Snapshot, Origin => Records.Image,
+         Starred => True, others => <>);
    begin
-      Generated_Texts (1) := (Length => Record_Text'Length, Data => <>);
-      Generated_Texts (1).Data (1 .. Record_Text'Length) := Record_Text;
-      Generated_Texts (2) := (Length => Current_Text'Length, Data => <>);
-      Generated_Texts (2).Data (1 .. Current_Text'Length) := Current_Text;
+      Records.Set_Label (First_Generation, "Installed CuBit base image");
+      declare
+         Record_Text : constant String := Records.Record_Text (First_Generation) & ASCII.LF;
+         Current_Text : constant String := "1" & ASCII.LF;
+      begin
+         Generated_Texts (1) := (Length => Record_Text'Length, Data => <>);
+         Generated_Texts (1).Data (1 .. Record_Text'Length) := Record_Text;
+         Generated_Texts (2) := (Length => Current_Text'Length, Data => <>);
+         Generated_Texts (2).Data (1 .. Current_Text'Length) := Current_Text;
+      end;
       Directory (Disk_Layout.Root_Volume, Install_Tree.Volume_Root, "storehouse", Store, Result);
       if Result = Walked then
          Directory (Disk_Layout.Root_Volume, Store, "profiles", Profiles, Result);

@@ -163,9 +163,9 @@ procedure Main is
                Name : constant String :=
                  (if Who.Identity_Used > 0 then LS.Texts.Identity_Of (Who) else LS.Texts.Name_Of (Who));
             begin
-               --  Running ones are named from the process list.
+               --  Running ones are named from procmgr's process list.
                if Listed (Position).Kind = LS.Exited then
-                  Log_View.Name_Source (View, Who.Source, Name & " (exited)", Listed (Position).Seen_Ms);
+                  Log_View.Name_Source (View, Who.Source, Name & " (exited)", 0);
                end if;
             end;
          end loop;
@@ -362,13 +362,15 @@ procedure Main is
             Log_View.Set_Connection (View, Log_View.Unavailable);
          end if;
       end if;
+      if Unnamed then
+         Refresh_Logged_Names;
+         Refresh_Names;
+         Unnamed := False;
+      end if;
       if Now >= Names_Due then
-         if Unnamed then
-            Refresh_Names;
-            Unnamed := False;
-         end if;
          --  Every time: a source that exits keeps its name, now marked.
          Refresh_Logged_Names;
+         Refresh_Names;
          --  Another log-control holder may have changed what logstore keeps.
          Refresh_Kept;
          Names_Due := Now + NAMES_MS;

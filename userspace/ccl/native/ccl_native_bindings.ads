@@ -47,4 +47,9 @@ package CCL_Native_Bindings is
    --  procmgr's badge "debug-observe for the user session" (DBG-001,
    --  CuBit.Launch_Handles): debug.attach.
    function Debug_Session    return CuBit.Handles.Endpoint;   --  "debug-session"
+   --  snapshots.svc: thin IPC handles (CuBit.Snapshot_Protocol).
+   function Snapshots_Observer return CuBit.Handles.Endpoint; --  "snapshots-observer"
+   function Snapshots_Control  return CuBit.Handles.Endpoint; --  "snapshots-control"
+   --  procmgr scoped Trust Domain management role (Domain_Control_ABI).
+   function Domain_Control     return CuBit.Handles.Endpoint; --  "domain-control"
 end CCL_Native_Bindings;

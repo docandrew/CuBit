@@ -17,19 +17,23 @@ with Time_Zones;
 --  so Settings can only store a wallpaper the desktop can show. Uses shared
 --  toolkit drawing/hit semantics, separate from compositor state.
 package Desktop_Settings is
-   type Control is (None, Appearance_Tab, Displays_Tab, Input_Tab, Date_Time_Tab, Monitor_Tab, Power_Tab,
+   type Control is (None, Appearance_Tab, Displays_Tab, Input_Tab, Date_Time_Tab, Monitor_Tab, Power_Tab, Security_Tab, Snapshots_Tab,
                     Light, Dark, Slate, Ocean,
                     Wallpaper_List, Wallpaper_Previous, Wallpaper_Next,
                     Fill, Fit, Center, Apply, Revert, Make_Primary, Scale_Down, Scale_Up, Scale_Auto,
                     Zone_List, Zone_Previous, Zone_Next, Mode_List, Mode_Previous, Mode_Next,
-                    Keep_Mode, Revert_Mode,
+                    Keep_Mode, Revert_Mode, Pair_OS_Seal, Init_Builder_Key,
                     Profile_Efficiency, Profile_Balanced, Profile_Performance,
                     Mouse_Sens_Down, Mouse_Sens_Up, Scroll_Standard, Scroll_Inverted,
                     Touchpad_Sens_Down, Touchpad_Sens_Up, Two_Finger_Off, Two_Finger_On,
                     Key_Repeat_Off, Key_Repeat_On, Repeat_Delay_Down, Repeat_Delay_Up,
-                    Repeat_Rate_Down, Repeat_Rate_Up);
-   subtype Tab_Control is Control range Appearance_Tab .. Power_Tab;
-   type Page is (Appearance, Displays, Input, Date_Time, Monitor, Power);
+                    Repeat_Rate_Down, Repeat_Rate_Up,
+                    Snap_List, Snap_Previous, Snap_Next,
+                    Snap_Keep, Snap_Revert_Try,
+                    Snap_Record, Snap_Rollback, Snap_Try, Snap_Switch,
+                    Snap_Star, Snap_Export, Snap_GC);
+   subtype Tab_Control is Control range Appearance_Tab .. Snapshots_Tab;
+   type Page is (Appearance, Displays, Input, Date_Time, Monitor, Power, Security, Snapshots);
    --  The Appearance page's wallpaper list: a row per catalog wallpaper
    --  (Desktop_Wallpaper_Catalog.Count of them), labelled from the catalog.
    subtype Wallpaper_Row is Desktop_Wallpaper_Catalog.Wallpaper_Count;
@@ -151,12 +155,42 @@ package Desktop_Settings is
       Logical_X, Logical_Y : Integer := 0;
       Divisor : Positive := 1;
    end record;
+   --  System Snapshots page state (thin IPC data populated by Desktop from
+   --  snapshots.svc; no IPC or filesystem authority in Desktop_Settings).
+   Max_Snap_Rows : constant := 24;
+   Snap_Row_Length : constant := 72;
+   subtype Snap_Row_Count is Natural range 0 .. Max_Snap_Rows;
+   subtype Snap_Row_Index is Positive range 1 .. Max_Snap_Rows;
+   type Snap_Row is record
+      Number : Natural := 0;
+      Text   : String (1 .. Snap_Row_Length) := [others => ' '];
+      Length : Natural range 0 .. Snap_Row_Length := 0;
+   end record;
+   type Snap_Row_Array is array (Snap_Row_Index) of Snap_Row;
+
+   Max_Snap_Detail_Lines : constant := 8;
+   Snap_Detail_Length : constant := 80;
+   subtype Snap_Detail_Count is Natural range 0 .. Max_Snap_Detail_Lines;
+   type Snap_Detail_Line is record
+      Text   : String (1 .. Snap_Detail_Length) := [others => ' '];
+      Length : Natural range 0 .. Snap_Detail_Length := 0;
+   end record;
+   type Snap_Detail_Array is array (1 .. Max_Snap_Detail_Lines) of Snap_Detail_Line;
+
+   type Snapshot_Action is
+     (Snap_No_Action, Snap_Action_Refresh, Snap_Action_Select,
+      Snap_Action_Record, Snap_Action_Rollback, Snap_Action_Try, Snap_Action_Switch,
+      Snap_Action_Keep, Snap_Action_Revert_Try,
+      Snap_Action_Star, Snap_Action_Export, Snap_Action_GC);
+
+   type Security_Action is (Sec_No_Action, Sec_Pair_OS_Seal, Sec_Init_Builder_Key);
+
    --  Where the lists were laid out last (Place): their heights, and the
    --  width of the mode list's status column (its reasons wrap there), so
    --  keys page by the rows actually visible. Zero: not placed yet; the
    --  lists then show their least row counts.
    type List_Places is record
-      Zone_Height, Mode_Height, Wallpaper_Height, Status_Width : Natural := 0;
+      Zone_Height, Mode_Height, Wallpaper_Height, Snap_Height, Status_Width : Natural := 0;
    end record;
    type State is record
       Current_Page : Page := Appearance;
@@ -197,8 +231,30 @@ package Desktop_Settings is
       Pending_Profile, Applied_Profile : Power_Profile := Balanced;
       Power_View : Power_Info;
       Power_Status : Power_Save_Status := Power_Unchanged;
+      OS_Seal_Paired : Boolean := False;
+      HWKey_Status : Monitor_Line;
+      Builder_Key_Status : Monitor_Line;
+      Pending_Security_Action : Security_Action := Sec_No_Action;
+      --  System Snapshots view state (populated by Desktop via CuBit.Snapshot_Client).
+      Snap_Available : Boolean := False;
+      Snap_Control_Available : Boolean := False;
+      Snap_Rows : Snap_Row_Array;
+      Snap_Count : Snap_Row_Count := 0;
+      Snap_Selected : Snap_Row_Count := 0;
+      Snap_Top : Snap_Row_Index := 1;
+      Snap_Current : Natural := 0;
+      Snap_Try_Active : Boolean := False;
+      Snap_Try_Seconds : Natural := 0;
+      Snap_Detail_Title : Monitor_Line;
+      Snap_Detail : Snap_Detail_Array;
+      Snap_Detail_Used : Snap_Detail_Count := 0;
+      Snap_Feedback : Monitor_Line;
+      Pending_Snap_Action : Snapshot_Action := Snap_No_Action;
       Places : List_Places;
    end record;
+   procedure Set_Snapshots_List (View : in out State; Listing : String; Current : Natural);
+   procedure Set_Snapshot_Detail (View : in out State; Title : String; Text : String);
+   function Selected_Snapshot_Number (View : State) return Natural;
    procedure Open (View : out State; Current : CuBit.Appearance.Preferences;
                    Layout : CuBit.Display_Layouts.Layout;
                    Primary : CuBit.Display_Layouts.Named_Display_ID;
@@ -255,7 +311,7 @@ package Desktop_Settings is
    function Control_Bounds (View : State; Window_Bounds : CuBit.UI.Rect; Item : Control) return CuBit.UI.Rect;
    function Row_Bounds
      (View : State; Window_Bounds : CuBit.UI.Rect; List : Control; Line : Natural) return CuBit.UI.Rect
-     with Pre => List in Zone_List | Mode_List | Wallpaper_List;
+     with Pre => List in Zone_List | Mode_List | Wallpaper_List | Snap_List;
    --  Every part of the current page fits in a window at Window_Bounds.
    function Fits (View : State; Window_Bounds : CuBit.UI.Rect) return Boolean;
    --  Lay the window out at Window_Bounds and remember where its lists are
@@ -264,7 +320,7 @@ package Desktop_Settings is
    --  The rows a list shows from its top row at the last Place: Page Up,
    --  Page Down and the lists' Up and Down buttons move by this many.
    function Page_Rows (View : State; List : Control) return Positive
-     with Pre => List in Zone_List | Mode_List | Wallpaper_List;
+     with Pre => List in Zone_List | Mode_List | Wallpaper_List | Snap_List;
    --  UI-035: the mouse wheel at X, Y scrolls the list under the pointer
    --  (Wheel_Rows a notch, positive up), whether or not it has the focus;
    --  it never changes the choice.

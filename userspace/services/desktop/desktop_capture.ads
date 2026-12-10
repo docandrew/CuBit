@@ -52,10 +52,12 @@ package Desktop_Capture with SPARK_Mode => Off is
    subtype Mask_Index is Mask_Count range 1 .. Maximum_Masks;
    type Mask_Array is array (Mask_Index) of Mask_Rect;
    type Mask_List is record
-      Count : Mask_Count := 0;
-      Items : Mask_Array := [others => (others => 0)];
+      Full_Redact : Boolean    := False;
+      Count       : Mask_Count := 0;
+      Items       : Mask_Array := [others => (others => 0)];
    end record;
-   No_Masks : constant Mask_List := (Count => 0, Items => [others => (others => 0)]);
+   No_Masks : constant Mask_List :=
+     (Full_Redact => False, Count => 0, Items => [others => (others => 0)]);
 
    --  Answer one request. Changed: what the status panel or the Deskbar
    --  shows changed (a session announced, a capture's mark).

@@ -22,6 +22,7 @@ with Interfaces;
 
 package Clipboard_Store with SPARK_Mode is
    use type Interfaces.Unsigned_8;
+   use type Interfaces.Unsigned_64;
 
    --  History depth (Windows keeps 25). Fixed slots keep the proof simple;
    --  24 x 64 KiB is 1.5 MiB of Desktop data.
@@ -91,15 +92,20 @@ package Clipboard_Store with SPARK_Mode is
      ([Text_Form => L.Text_Length > 0, CCL_Form => L.CCL_Length > 0]);
 
    --  Everything the manager may show about an entry: never content.
+   --  SEC-027.4: Owner_Domain and Owner_Rank live directly inside each slot's
+   --  Metadata so Clear preserves domain/rank provenance on pinned entries
+   --  with zero parallel side-table drift.
    type Metadata is record
-      Name        : Entry_Name := No_Entry;
-      Phase       : Entry_Phase := Vacant;
-      Source      : Source_Identity := 0;
-      Copied_At   : Millisecond := 0;
-      Kind        : Sensitivity := Ordinary;
-      Life        : Lifetime;
-      Pinned      : Boolean := False;
-      Shape       : Layout;
+      Name         : Entry_Name := No_Entry;
+      Phase        : Entry_Phase := Vacant;
+      Source       : Source_Identity := 0;
+      Owner_Domain : Interfaces.Unsigned_64 := 0;
+      Owner_Rank   : Interfaces.Unsigned_8 := 0;
+      Copied_At    : Millisecond := 0;
+      Kind         : Sensitivity := Ordinary;
+      Life         : Lifetime;
+      Pinned       : Boolean := False;
+      Shape        : Layout;
    end record;
 
    type Store is private
@@ -166,14 +172,16 @@ package Clipboard_Store with SPARK_Mode is
    --  Store a validated offer as the newest entry. A full history evicts the
    --  oldest unpinned entry (tombstones first); all pinned is History_Full.
    procedure Offer
-     (S       : in out Store;
-      Source  : Source_Identity;
-      Now     : Millisecond;
-      Kind    : Sensitivity;
-      Shape   : Layout;
-      Data    : Payload_Bytes;
-      Name    : out Entry_Name;
-      Outcome : out Offer_Outcome)
+     (S            : in out Store;
+      Source       : Source_Identity;
+      Now          : Millisecond;
+      Kind         : Sensitivity;
+      Shape        : Layout;
+      Data         : Payload_Bytes;
+      Name         : out Entry_Name;
+      Outcome      : out Offer_Outcome;
+      Owner_Domain : Interfaces.Unsigned_64 := 0;
+      Owner_Rank   : Interfaces.Unsigned_8 := 0)
      with Pre => Valid (S) and then Well_Formed (Shape),
        Post => Valid (S) and then
          (if Outcome = Stored then
@@ -181,6 +189,8 @@ package Clipboard_Store with SPARK_Mode is
             Info (S, Current (S)).Name = Name and then
             Info (S, Current (S)).Kind = Kind and then
             Info (S, Current (S)).Source = Source and then
+            Info (S, Current (S)).Owner_Domain = Owner_Domain and then
+            Info (S, Current (S)).Owner_Rank = Owner_Rank and then
             Info (S, Current (S)).Shape = Shape and then
             Info (S, Current (S)).Life = Lifetime_For (Kind, Now) and then
             not Info (S, Current (S)).Pinned
@@ -253,8 +263,10 @@ package Clipboard_Store with SPARK_Mode is
      with Pre => Valid (S),
        Post => Valid (S) and then
          (for all K in Slot_Index =>
-            (if not Info (S, K).Pinned then
-               Info (S, K).Phase = Vacant and then Wiped (S, K)));
+            (if not Info (S'Old, K).Pinned then
+               Info (S, K).Phase = Vacant and then Wiped (S, K)
+             else
+               Info (S, K) = Info (S'Old, K)));
 
    --  Up to Limit bytes of an ordinary entry's text form for the manager.
    --  A sensitive entry or a tombstone has no preview.

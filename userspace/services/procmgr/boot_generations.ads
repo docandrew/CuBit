@@ -39,6 +39,7 @@ package Boot_Generations with SPARK_Mode, Pure is
       First_For_Entry  : Boolean := False;   --  no earlier pin of this record names it
       Program_Readable : Boolean := False;   --  the pinned program read whole
       Content_Matches  : Boolean := False;   --  its bytes' SHA-256 is its storehouse name
+      Signature_Valid  : Boolean := False;   --  SIGN-001 verified & admitted against trust list
       Image_Readable   : Boolean := False;   --  the entry's image program read whole
       Same_Manifest    : Boolean := False;   --  both declare the same manifest, byte for byte
    end record;
@@ -49,6 +50,7 @@ package Boot_Generations with SPARK_Mode, Pure is
       Duplicate_Pin,        --  the record pins that entry twice: neither is trusted
       Program_Unreadable,   --  the storehouse object is missing or unreadable
       Content_Mismatch,     --  the object's bytes are not its name (damaged)
+      Signature_Refused,    --  the pinned program is unsigned, untrusted, revoked, or out of scope
       Image_Unreadable,     --  the image's program could not be read to compare
       Manifest_Changed);    --  the pinned program declares another manifest
 
@@ -56,13 +58,17 @@ package Boot_Generations with SPARK_Mode, Pure is
    with Post =>
      (Judge'Result = Applied) =
        (F.Entry_Known and then F.First_For_Entry and then F.Program_Readable
-        and then F.Content_Matches and then F.Image_Readable and then F.Same_Manifest)
+        and then F.Content_Matches and then F.Signature_Valid
+        and then F.Image_Readable and then F.Same_Manifest)
      and then (if not F.Entry_Known then Judge'Result = Unknown_Service)
      and then (if F.Entry_Known and then not F.First_For_Entry then Judge'Result = Duplicate_Pin)
      and then (if F.Entry_Known and then F.First_For_Entry and then F.Program_Readable
                  and then not F.Content_Matches then Judge'Result = Content_Mismatch)
      and then (if F.Entry_Known and then F.First_For_Entry and then F.Program_Readable
-                 and then F.Content_Matches and then F.Image_Readable
+                 and then F.Content_Matches and then not F.Signature_Valid
+                 then Judge'Result = Signature_Refused)
+     and then (if F.Entry_Known and then F.First_For_Entry and then F.Program_Readable
+                 and then F.Content_Matches and then F.Signature_Valid and then F.Image_Readable
                  and then not F.Same_Manifest then Judge'Result = Manifest_Changed);
 
    --  Stable names for the log (native enumeration images are positions).
@@ -72,7 +78,7 @@ package Boot_Generations with SPARK_Mode, Pure is
         when Read            => "read",
         when Pointer_Invalid => "the current pointer is not a generation number",
         when Record_Missing  => "the generation record could not be read",
-        when Record_Invalid  => "the generation record does not check against System_Generation");
+        when Record_Invalid  => "the snapshot record does not check against System_Snapshot");
 
    function Verdict_Name (Item : Pin_Verdict) return String is
      (case Item is
@@ -81,6 +87,7 @@ package Boot_Generations with SPARK_Mode, Pure is
         when Duplicate_Pin      => "the record pins the service twice",
         when Program_Unreadable => "the pinned program is missing from the storehouse",
         when Content_Mismatch   => "the pinned program's bytes do not match its SHA-256 name",
+        when Signature_Refused  => "the pinned program failed SIGN-001 signature admission",
         when Image_Unreadable   => "the image's program could not be read to compare manifests",
         when Manifest_Changed   => "the pinned program declares another manifest");
 

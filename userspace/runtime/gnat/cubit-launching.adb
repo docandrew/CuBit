@@ -5,6 +5,7 @@ with Notification_ABI;
 with System.Storage_Elements;
 
 with CuBit.Process_Events;
+with CuBit.Process_Result_Buffers;
 with CuBit.Stream_Regions;
 with CuBit.Stream_Rings;
 with CuBit.Kernel_ABI;
@@ -59,6 +60,16 @@ package body CuBit.Launching is
    Answer : Describe_Area with Alignment => Page_Bytes;
    Answer_Lent : Boolean := False;
    Answer_Mem : MO.Memory := MO.No_Memory;
+
+   package PSig renames CuBit.Parameter_Signatures;
+   package RSig renames CuBit.Result_Signatures;
+   Sig_Bytes : constant :=
+     LA.Maximum_Name_Bytes + PSig.Maximum_Descriptor_Bytes + RSig.Maximum_Descriptor_Bytes;
+   Sig_Pages : constant := (Sig_Bytes + Page_Bytes - 1) / Page_Bytes;
+   type Sig_Area is array (1 .. Sig_Pages * Page_Bytes) of Unsigned_8;
+   Sig_Answer : Sig_Area with Alignment => Page_Bytes;
+   Sig_Lent : Boolean := False;
+   Sig_Mem : MO.Memory := MO.No_Memory;
 
    procedure Launch
      (Through   : Launcher;
@@ -215,6 +226,43 @@ package body CuBit.Launching is
          Grant := MO.Word_Of (Reference);
       end if;
    end Lend_Ring;
+
+   procedure Lend_Result_Buffer
+     (Through   : Launcher;
+      Base      : in out Unsigned_64;
+      Grant     : out Unsigned_64;
+      Reference : out MO.Memory;
+      Success   : out Boolean)
+   is
+      pragma Unreferenced (Through);
+      Wrap_Res : MO.ABI.Outcome;
+   begin
+      Grant := 0;
+      Reference := MO.No_Memory;
+      if Base = 0 then
+         Base := CuBit.Owned_Reservations.Allocate (Page_Bytes);
+         Success := Base /= 0;
+         if not Success then
+            return;
+         end if;
+      end if;
+      declare
+         Page : CuBit.Process_Result_Buffers.Page_Array
+         with Import, Address => System.Storage_Elements.To_Address
+                (System.Storage_Elements.Integer_Address (Base));
+      begin
+         CuBit.Process_Result_Buffers.Initialize (Page);
+      end;
+      Wrap_Res := MO.Wrap_Owned
+        (MO.Own_Process,
+         System.Storage_Elements.To_Address
+           (System.Storage_Elements.Integer_Address (Base)),
+         1, True, Reference, Grant => True);
+      Success := Wrap_Res = MO.ABI.Done and then MO.Valid (Reference);
+      if Success then
+         Grant := MO.Word_Of (Reference);
+      end if;
+   end Lend_Result_Buffer;
 
    ---------------------------------------------------------------------------
    --  Through the launch handle
@@ -585,6 +633,74 @@ package body CuBit.Launching is
          end if;
       end loop;
    end Describe;
+
+   procedure Describe_Signatures
+     (Through          : Launcher;
+      Program          : String;
+      Parameters       : out CuBit.Parameter_Signatures.Bytes;
+      Parameter_Length : out CuBit.Parameter_Signatures.Descriptor_Length;
+      Result_Desc      : out CuBit.Result_Signatures.Bytes;
+      Result_Length    : out CuBit.Result_Signatures.Descriptor_Length;
+      Result           : out Launch_Result;
+      Failure          : out CuBit.Launch_Arguments.Launch_Failure)
+   is
+      Service : CuBit.Handles.Endpoint renames Through.Service;
+      Msg : Message := NULL_MESSAGE;
+      Call_Res : HIPC.Call_Result;
+      Reply : MessageTag;
+      Wrap_Res : MO.ABI.Outcome;
+   begin
+      Parameters := [others => 0];
+      Parameter_Length := 0;
+      Result_Desc := [others => 0];
+      Result_Length := 0;
+      Failure := LA.Malformed_Request;
+      if not CuBit.Handles.Valid (Service) then
+         Result := No_Process_Manager;
+         return;
+      end if;
+      if not Sig_Lent then
+         Wrap_Res := MO.Wrap_Owned
+           (MO.Own_Process, Sig_Answer'Address, Sig_Pages, True, Sig_Mem, Grant => True);
+         if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Sig_Mem) then
+            Result := No_Process_Manager;
+            return;
+         end if;
+         Sig_Lent := True;
+      end if;
+      for I in Program'Range loop
+         Sig_Answer (I - Program'First + 1) := Character'Pos (Program (I));
+      end loop;
+      Msg.tag := (label => RSig.Signatures_Operation, length => RSig.Signatures_Request_Words,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := 1;
+      Msg.words (1) := Unsigned_64 (Program'Length);
+      Call_Res := HIPC.Call_With
+        (Service, Msg, CuBit.Messages.Wait_Forever,
+         [1 => HIPC.Copied (MO.Copy (Sig_Mem, CuBit.Handles.Read_Write))], Capacity => 0);
+      Reply := Call_Res.Tag;
+      if Reply.label = CuBit.Kernel_ABI.Reply_OK
+        and then Msg.words (0) <= PSig.Maximum_Descriptor_Bytes
+        and then Msg.words (1) <= RSig.Maximum_Descriptor_Bytes
+      then
+         Parameter_Length := Natural (Msg.words (0));
+         Result_Length := Natural (Msg.words (1));
+         for I in 1 .. Parameter_Length loop
+            Parameters (I) := Sig_Answer (Program'Length + I);
+         end loop;
+         for I in 1 .. Result_Length loop
+            Result_Desc (I) := Sig_Answer (Program'Length + Parameter_Length + I);
+         end loop;
+         Result := Launched;
+         return;
+      end if;
+      Result := Refused;
+      for Reason in LA.Launch_Failure loop
+         if Msg.words (0) = LA.Launch_Failure'Enum_Rep (Reason) then
+            Failure := Reason;
+         end if;
+      end loop;
+   end Describe_Signatures;
 
    --  The service's and the program's names into the lent request page,
    --  then the request: Label with the names' lengths and Last_Word.

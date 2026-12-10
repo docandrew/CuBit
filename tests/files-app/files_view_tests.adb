@@ -687,8 +687,8 @@ package body Files_View_Tests is
             Key (K.Down);
          end loop;
          Key (K.Enter);
-         Check (Column_Titles (View.all, Left_Pane) = "Name|Size|Modified|Permissions|",
-                "Permissions added: " & Column_Titles (View.all, Left_Pane));
+         Check (Column_Titles (View.all, Left_Pane) = "Name|Size|Modified|Access|",
+                "Access added: " & Column_Titles (View.all, Left_Pane));
          declare
             Size_Cell : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, Base + 1);
             Modified_Cell : constant CuBit.UI.Rect := CuBit.UI.Controls.Bounds (Map.all, Base + 2);
@@ -701,7 +701,7 @@ package body Files_View_Tests is
                      7_200);
             Frame;
          end;
-         Check (Column_Titles (View.all, Left_Pane) = "Name|Modified|Size|Permissions|",
+         Check (Column_Titles (View.all, Left_Pane) = "Name|Modified|Size|Access|",
                 "dragging a header moves its column: " & Column_Titles (View.all, Left_Pane));
          Check (Rule (View.all, Left_Pane).Key = Files_Order.By_Name, "a drag does not sort");
          Save_PPM (Screen, "build/files-columns.ppm");

@@ -219,52 +219,57 @@ package body Desktop_Capture with SPARK_Mode => Off is
          return;
       end if;
       declare
-         Row_Bytes : constant Storage_Count := Storage_Count (Where.Chosen.Width) * DC.Bytes_Per_Pixel;
-         Ignore : System.Address;
+         Row_Width : constant Natural := Where.Chosen.Width;
+         Row_Bytes : constant Storage_Count := Storage_Count (Row_Width) * DC.Bytes_Per_Pixel;
+         Mask_Fill : constant Unsigned_32 := 16#FF1E_252B#;
+         --  SEC-027.4: Redact each scanline in a private compositor buffer BEFORE
+         --  copying into the client's shared memory loan so a concurrent reader
+         --  on another CPU can never race-observe raw Shielded/Lock/Prompt pixels.
+         Row_Buf   : array (0 .. Row_Width - 1) of Unsigned_32 := [others => Mask_Fill];
+         Ignore    : System.Address;
       begin
          for Row in 0 .. Where.Chosen.Height - 1 loop
-            Ignore := memcpy
-              (Mapped + Storage_Offset (Row) * Row_Bytes,
-               Frames (Output).Address +
-                 Storage_Offset ((Where.Chosen.Y + Row) * Frames (Output).Pitch) +
-                 Storage_Offset (Where.Chosen.X) * DC.Bytes_Per_Pixel,
-               Row_Bytes);
-         end loop;
-         --  CTX-001 capture masking: redact every visible Shielded window
-         --  rectangle in the captured copy so remote sessions never see
-         --  Shielded (e.g. Vault / Web) contents.
-         if Masks.Count > 0 then
             declare
-               Pixels : array (0 .. Where.Chosen.Width * Where.Chosen.Height - 1) of Unsigned_32
-                 with Import, Address => Mapped;
-               Mask_Fill : constant Unsigned_32 := 16#FF1E_252B#;
+               PY : constant Natural := Where.Chosen.Y + Row;
             begin
-               for M_Idx in 1 .. Masks.Count loop
-                  declare
-                     MR : Mask_Rect renames Masks.Items (M_Idx);
-                     X0 : constant Natural := Natural'Max (MR.X, Where.Chosen.X);
-                     Y0 : constant Natural := Natural'Max (MR.Y, Where.Chosen.Y);
-                     X1 : constant Natural :=
-                       Natural'Min (MR.X + MR.W, Where.Chosen.X + Where.Chosen.Width);
-                     Y1 : constant Natural :=
-                       Natural'Min (MR.Y + MR.H, Where.Chosen.Y + Where.Chosen.Height);
-                  begin
-                     if X0 < X1 and then Y0 < Y1 then
-                        for PY in Y0 .. Y1 - 1 loop
-                           declare
-                              Row_Off : constant Natural :=
-                                (PY - Where.Chosen.Y) * Where.Chosen.Width;
-                           begin
-                              for PX in X0 .. X1 - 1 loop
-                                 Pixels (Row_Off + (PX - Where.Chosen.X)) := Mask_Fill;
-                              end loop;
-                           end;
-                        end loop;
-                     end if;
-                  end;
-               end loop;
+               if Masks.Full_Redact then
+                  Row_Buf := [others => Mask_Fill];
+               else
+                  Ignore := memcpy
+                    (Row_Buf'Address,
+                     Frames (Output).Address +
+                       Storage_Offset (PY * Frames (Output).Pitch) +
+                       Storage_Offset (Where.Chosen.X) * DC.Bytes_Per_Pixel,
+                     Row_Bytes);
+                  if Masks.Count > 0 then
+                     for M_Idx in 1 .. Masks.Count loop
+                        declare
+                           MR : Mask_Rect renames Masks.Items (M_Idx);
+                        begin
+                           if PY >= MR.Y and then PY < MR.Y + MR.H then
+                              declare
+                                 X0 : constant Natural := Natural'Max (MR.X, Where.Chosen.X);
+                                 X1 : constant Natural :=
+                                   Natural'Min (MR.X + MR.W, Where.Chosen.X + Row_Width);
+                              begin
+                                 if X0 < X1 then
+                                    for PX in X0 .. X1 - 1 loop
+                                       Row_Buf (PX - Where.Chosen.X) := Mask_Fill;
+                                    end loop;
+                                 end if;
+                              end;
+                           end if;
+                        end;
+                     end loop;
+                  end if;
+               end if;
+               Ignore := memcpy
+                 (Mapped + Storage_Offset (Row) * Row_Bytes,
+                  Row_Buf'Address,
+                  Row_Bytes);
             end;
-         end if;
+         end loop;
+         Row_Buf := [others => 0];
       end;
       CuBit.Memory_Loans.Close_Mapped (Buf_Mem);
       Serial := Serial + 1;

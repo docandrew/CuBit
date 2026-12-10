@@ -215,7 +215,11 @@ package body CuBit.UI.Widgets is
       fill : CuBit.UI.Color := colors.face;
       edge : CuBit.UI.Color := colors.edge;
       fg   : constant CuBit.UI.Color := colors.text;
-      tc : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (c, bounds);
+      inner : constant CuBit.UI.Rect :=
+        (if bounds.w > 2 and then bounds.h > 2
+         then (bounds.x + 1, bounds.y + 1, bounds.w - 2, bounds.h - 2)
+         else bounds);
+      tc : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (c, inner);
       textY : Natural := bounds.y;
    begin
       if CuBit.UI.Is_Empty (bounds) then
@@ -238,8 +242,8 @@ package body CuBit.UI.Widgets is
       end if;
 
       CuBit.UI.Fill_Rect (c, bounds, fill);
+      CuBit.UI.Draw_UI_Text_Transparent (tc, bounds.x + 6, textY, label, fg);
       CuBit.UI.Stroke_Rect (c, bounds, edge, edge);
-      CuBit.UI.Draw_UI_Text (tc, bounds.x + 6, textY, label, fg, fill);
    end Badge;
 
    --  Room for keys like "Inventory source" before the value column.

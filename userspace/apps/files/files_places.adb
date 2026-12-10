@@ -77,7 +77,34 @@ package body Files_Places with SPARK_Mode is
      (Qualified (Prefix) and then Name_Last (Prefix) >= Prefix'Last - 1);
 
    function Caption (Prefix : String) return String is
+      Dom_Head  : constant String := "@system/domains/";
+      User_Head : constant String := "@system/users/";
    begin
+      if Prefix = "@system" or else Prefix = "@system/" then
+         return "System (@system)";
+      elsif Prefix'Length > Dom_Head'Length
+        and then Prefix (Prefix'First .. Prefix'First + Dom_Head'Length - 1) = Dom_Head
+      then
+         declare
+            Tail_Last : constant Integer :=
+              (if Prefix (Prefix'Last) = ROOT_END then Prefix'Last - 1 else Prefix'Last);
+         begin
+            if Tail_Last >= Prefix'First + Dom_Head'Length then
+               return "@zone (" & Prefix (Prefix'First + Dom_Head'Length .. Tail_Last) & ")";
+            end if;
+         end;
+      elsif Prefix'Length > User_Head'Length
+        and then Prefix (Prefix'First .. Prefix'First + User_Head'Length - 1) = User_Head
+      then
+         declare
+            Tail_Last : constant Integer :=
+              (if Prefix (Prefix'Last) = ROOT_END then Prefix'Last - 1 else Prefix'Last);
+         begin
+            if Tail_Last >= Prefix'First + User_Head'Length then
+               return "@user (" & Prefix (Prefix'First + User_Head'Length .. Tail_Last) & ")";
+            end if;
+         end;
+      end if;
       if not Is_Root (Prefix) then
          return Prefix;
       end if;

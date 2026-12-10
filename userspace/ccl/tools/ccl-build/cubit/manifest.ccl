@@ -26,9 +26,10 @@
   identity => "com.cubit.ccl-build"
   version => "0.1.0"
   # logstore (ABI-002): the libc's debug text and reports (CuBit.Libc_Log).
+  # secrets (SIGN-001 slice 5): optional local ECDSA P-384 signing service.
   requests => [(service "process-manager" "process-manager") (service "launch" "launch") (service "filesystem" "filesystem")
-               (service "logstore" "logstore")]
-  optional => ["logstore"]
+               (service "logstore" "logstore") (service "secrets" "secrets")]
+  optional => ["logstore" "secrets"]
   scopes => [
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/storehouse")
     (filesystem [File_Right.Read] "@system/toolchain")

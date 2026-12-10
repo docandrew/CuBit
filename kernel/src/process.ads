@@ -498,6 +498,10 @@ package Process is
         -- call, and whether it is currently awaiting a meeting or reply.
         callSequence        : Unsigned_64 := 0;
         callWaiting         : Boolean := False;
+        -- Real originating endpoint policy word & bridge peer epoch for
+        -- transferReply cross-domain capability filtering (SEC-027.6 H6).
+        callEpPolicy        : Unsigned_64 := 0;
+        callEpBridgeEpoch   : Unsigned_32 := 1;
         -- The server of the current or last call and when it began
         -- (Time.msTicks), for the on-screen stuck-call report only.
         callTarget          : ProcessID := NO_PROCESS;

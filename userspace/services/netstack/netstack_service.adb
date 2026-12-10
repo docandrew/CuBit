@@ -204,7 +204,8 @@ package body Netstack_Service is
    end record;
    Current_Request : constant Reply_Target := (others => <>);
    --  The sender of the request being handled (set by the message loop).
-   Current_Sender : Process_ID := No_Process;
+   Current_Sender        : Process_ID := No_Process;
+   Current_Sender_Domain : DI.Domain_Identity := DI.No_Domain;
 
    function Send_Answer (Target : Reply_Target; Msg : Message) return Unsigned_64 is
      (if Target.Saved then replyCap (Target.Handle, Msg)
@@ -382,7 +383,9 @@ package body Netstack_Service is
    package Sends renames TCP_Engine.Sends;
    package Receives renames TCP_Engine.Receives;
    tcpFlows : TCP_Engine.Flow_Array renames TCP_Engine.Flow_Table;
-   tcpPool  : TCP_Engine.Pool.Pool renames TCP_Engine.Shared_Pool;
+   tcpPool  : TCP_Engine.Pool_Access renames TCP_Engine.Shared_Pool;
+   rxPool   : TCP_Engine.RX_Pool_Access renames TCP_Engine.Shared_RX_Pool;
+   use type TCP_Engine.Flow_Access;
    connectionAuthority : array (tcpConns'Range) of Unsigned_64 := [others => 0];
    parentListener : array (tcpConns'Range) of TCP_Listeners.Handle := [others => 0];
    --  When an ownerless connection is given up, or TIME-WAIT held in a slot
@@ -437,10 +440,22 @@ package body Netstack_Service is
    --  Connection_Table (userspace/net/src), keyed by the 4-tuple of 16-byte
    --  addresses (IPv4 held mapped). Slot S is tcpConns (S - 1).
    package Conns is new Connection_Table
-     (Max_Connections => TCP_Slots.MAX_TCP_CONNS, Bucket_Count => 64,
+     (Max_Connections => TCP_Slots.MAX_TCP_CONNS, Bucket_Count => 4_096,
       Bucket_Size => 8);
    connTable : Conns.Table;
    connHandle : array (TCP_Slots.Connection_Index) of Conns.Handle;
+
+   --  O(1) dense list of active TCP slots: eliminates O(MAX_TCP_CONNS) scans
+   --  in tcpTimers, tcpNextDeadline, arrivalExpected, tcpResumeBlocked, etc.
+   activeConn      : array (1 .. TCP_Slots.MAX_TCP_CONNS) of TCP_Slots.Connection_Index :=
+     [others => 0];
+   activeConnPos   : array (TCP_Slots.Connection_Index) of Natural range 0 .. TCP_Slots.MAX_TCP_CONNS :=
+     [others => 0];
+   activeConnCount : Natural range 0 .. TCP_Slots.MAX_TCP_CONNS := 0;
+
+   --  O(1) reverse map from TCP connection slot to its owning stream channel.
+   connToChannel : array (tcpConns'Range) of Network_Channel_Handles.Channel_Reference :=
+     [others => Network_Channel_Handles.No_Channel];
 
    function mappedOf (a : Net.IPv4Address) return TCP_Isn.Address is
      [1 .. 10 => 0, 11 => 16#FF#, 12 => 16#FF#,
@@ -467,6 +482,7 @@ package body Netstack_Service is
                         index : out TCP_Slots.Connection_Reference) is
       h : Conns.Handle;
       status : Conns.Insert_Status;
+      flowOK : Boolean;
       use type Conns.Insert_Status;
    begin
       index := -1;
@@ -475,19 +491,40 @@ package body Netstack_Service is
       if status /= Conns.Inserted then
          return;
       end if;
+      TCP_Engine.Allocate_Flow (h.Index - 1, flowOK);
+      if not flowOK then
+         Conns.Remove (connTable, h);
+         return;
+      end if;
       index := h.Index - 1;
       connHandle (index) := h;
       tcpConns (index) := (inUse => True, reserved => True,
                            localPort => localPort, remotePort => remotePort,
                            remoteIP => remoteIP, remoteMAC => remoteMAC,
                            localIP => localIP, routed => True, egress => egress);
+      if activeConnPos (index) = 0 then
+         activeConnCount := activeConnCount + 1;
+         activeConn (activeConnCount) := index;
+         activeConnPos (index) := activeConnCount;
+      end if;
    end claimSlot;
 
    procedure dropSlot (index : TCP_Slots.Connection_Index) is
+      pos  : constant Natural := activeConnPos (index);
+      last : TCP_Slots.Connection_Index;
    begin
+      if pos > 0 then
+         last := activeConn (activeConnCount);
+         activeConn (pos) := last;
+         activeConnPos (last) := pos;
+         activeConnPos (index) := 0;
+         activeConnCount := activeConnCount - 1;
+      end if;
+      connToChannel (index) := Network_Channel_Handles.No_Channel;
       if Conns.Current (connTable, connHandle (index)) then
          Conns.Remove (connTable, connHandle (index));
       end if;
+      TCP_Engine.Free_Flow (index);
       tcpConns (index) := (others => <>);
    end dropSlot;
 
@@ -543,7 +580,7 @@ package body Netstack_Service is
    --  not drop frames while the driver's mailbox is full. TCP here has no
    --  retransmission yet, so a dropped segment stalls its connection. To be
    --  replaced by the netstack redesign (docs/servo-port.md).
-   MAX_DEFERRED_TX  : constant := 256;
+   MAX_DEFERRED_TX  : constant := 1_024;
    MAX_DEFERRED_LEN : constant := 1514;  -- Ethernet header + 1500-byte MTU
 
    type FrameData is array (0 .. MAX_DEFERRED_LEN - 1) of Unsigned_8;
@@ -639,6 +676,68 @@ package body Netstack_Service is
    --  Connected UDP state shares the channel index with channels above.
    udpChannels : UDP_Channels.Table;
 
+   --  O(1) dense lists of active channels and listening channels: eliminates
+   --  O(Maximum_Channels) scans in serviceArmedChannels, deliverAllArrivals,
+   --  kickChannels, acceptReads, readyMask, etc.
+   activeCh        : array (1 .. Network_Channel_Handles.Maximum_Channels) of
+     Network_Channel_Handles.Channel_Index := [others => 0];
+   activeChPos     : array (Network_Channel_Handles.Channel_Index) of
+     Natural range 0 .. Network_Channel_Handles.Maximum_Channels := [others => 0];
+   activeChCount   : Natural range 0 .. Network_Channel_Handles.Maximum_Channels := 0;
+
+   listenerCh      : array (1 .. Network_Channel_Handles.Maximum_Channels) of
+     Network_Channel_Handles.Channel_Index := [others => 0];
+   listenerChPos   : array (Network_Channel_Handles.Channel_Index) of
+     Natural range 0 .. Network_Channel_Handles.Maximum_Channels := [others => 0];
+   listenerChCount : Natural range 0 .. Network_Channel_Handles.Maximum_Channels := 0;
+
+   procedure trackChannel (chIdx : Network_Channel_Handles.Channel_Index) is
+   begin
+      if activeChPos (chIdx) = 0 then
+         activeChCount := activeChCount + 1;
+         activeCh (activeChCount) := chIdx;
+         activeChPos (chIdx) := activeChCount;
+      end if;
+   end trackChannel;
+
+   procedure trackListener (chIdx : Network_Channel_Handles.Channel_Index) is
+   begin
+      if listenerChPos (chIdx) = 0 then
+         listenerChCount := listenerChCount + 1;
+         listenerCh (listenerChCount) := chIdx;
+         listenerChPos (chIdx) := listenerChCount;
+      end if;
+   end trackListener;
+
+   procedure untrackChannel (chIdx : Network_Channel_Handles.Channel_Index) is
+      pos  : constant Natural := activeChPos (chIdx);
+      lpos : constant Natural := listenerChPos (chIdx);
+      last : Network_Channel_Handles.Channel_Index;
+   begin
+      if pos > 0 then
+         last := activeCh (activeChCount);
+         activeCh (pos) := last;
+         activeChPos (last) := pos;
+         activeChPos (chIdx) := 0;
+         activeChCount := activeChCount - 1;
+      end if;
+      if lpos > 0 then
+         last := listenerCh (listenerChCount);
+         listenerCh (lpos) := last;
+         listenerChPos (last) := lpos;
+         listenerChPos (chIdx) := 0;
+         listenerChCount := listenerChCount - 1;
+      end if;
+   end untrackChannel;
+
+   procedure bindConnChannel
+     (chIdx   : Network_Channel_Handles.Channel_Index;
+      connIdx : TCP_Slots.Connection_Index) is
+   begin
+      channels (chIdx).connIdx := connIdx;
+      connToChannel (connIdx) := chIdx;
+   end bindConnChannel;
+
    procedure releaseConnection (Index : TCP_Slots.Connection_Index);
    procedure discardConnection (Index : TCP_Slots.Connection_Index);
 
@@ -659,6 +758,9 @@ package body Netstack_Service is
          end;
       end if;
       if channels (Index).connIdx in tcpConns'Range then
+         if connToChannel (channels (Index).connIdx) = Index then
+            connToChannel (channels (Index).connIdx) := Network_Channel_Handles.No_Channel;
+         end if;
          releaseConnection (channels (Index).connIdx);
       end if;
       if channels (Index).claimed then
@@ -669,6 +771,7 @@ package body Netstack_Service is
          Network_Grants.Refund (networkGrants, channels (Index).authorityTag);
       end if;
       channels (Index) := (others => <>);
+      untrackChannel (Index);
       Network_Channel_Handles.Release (channelHandles, Index);
    end releaseChannel;
 
@@ -691,16 +794,22 @@ package body Netstack_Service is
       Net_Domain_Ceilings.Lookup_Active (netDomainCeilings, domain, permitted, isSystem, ceiling);
       if not permitted then
          return False;
-      elsif isSystem or else ceiling.Max_Conns = 0 then
+      elsif isSystem then
          return True;
+      elsif ceiling.Max_Conns = 0 then
+         return False;
       end if;
-      for I in channels'Range loop
-         if I /= excludeCh and then
-            channels (I).kind /= CHANNEL_NONE and then
-            channels (I).ownerDomain = domain
-         then
-            inUse := inUse + 1;
-         end if;
+      for K in 1 .. activeChCount loop
+         declare
+            I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+         begin
+            if I /= excludeCh and then
+               channels (I).kind /= CHANNEL_NONE and then
+               channels (I).ownerDomain = domain
+            then
+               inUse := inUse + 1;
+            end if;
+         end;
       end loop;
       return inUse < ceiling.Max_Conns;
    end domainUnderConnCap;
@@ -844,9 +953,10 @@ package body Netstack_Service is
    subtype DNS_Attempt is Natural range 0 .. DNS_ATTEMPTS;
 
    type PendingRequest is record
-      kind       : PendingKind := PENDING_NONE;
-      sender     : Process_ID := No_Process;
-      connIdx    : Integer := -1;
+      kind        : PendingKind := PENDING_NONE;
+      sender      : Process_ID := No_Process;
+      ownerDomain : DI.Domain_Identity := DI.No_Domain;
+      connIdx     : Integer := -1;
       channelIdx : Integer := -1;
       bufAddr    : System.Address := System.Null_Address;
       bufOff     : Natural := 0;
@@ -947,11 +1057,12 @@ package body Netstack_Service is
            Natural (Request.tag.length) =
              NL.Request_Words (NL.Operation_Of (Request.tag.label));
       end if;
-      --  netmgr's (CuBit.Net_Management): the manager's badge, except
-      --  the inspection operations any holder of the endpoint may use.
+      --  netmgr's (CuBit.Net_Management): System_Domain only (SEC-027.7 H8
+      --  prevents restricted zones from reading global DNS/route/Wi-Fi state).
       if NM.Is_Operation (Request.tag.label) then
          return Natural (Request.tag.length) =
              NM.Request_Words (NM.Operation_Of (Request.tag.label)) and then
+           Net_Domain_Ceilings.Is_System_Domain (Request.senderDomain) and then
            (not NM.Manager_Only (NM.Operation_Of (Request.tag.label)) or else
             Request.authorityTag = Network_Authority.Manager_Authority_Tag);
       end if;
@@ -2061,8 +2172,9 @@ package body Netstack_Service is
            Unsigned_32 (Unsigned_64'Min (answeredAt - Unsigned_64'Min (answeredAt, pendingReqs (match).lastSent),
                                          Unsigned_64 (Unsigned_32'Last))),
          Asked_At => pendingReqs (match).lastSent);
-      --  Bind each address to the asked name, for as long as the answer
-      --  (and every CNAME on the way) said, with that provenance.
+      --  Bind each address to the asked name ONLY for System_Domain queries
+      --  (SEC-027.7 H8: prevents restricted zones from polluting or probing
+      --  global Name_Bindings across Trust Domains).
       for k in 1 .. count loop
          declare
             evicted : Boolean;
@@ -2070,25 +2182,40 @@ package body Netstack_Service is
             ttls (k) := Unsigned_32'Min (ttls (k), chainTTL);
             provenance.Original_TTL := ttls (k);
             provenance.Remaining_TTL := ttls (k);
-            Name_Bindings.Bind (bindings, asked, chain (links), found (k), ttls (k), provenance,
-                                answeredAt, evicted);
+            if Net_Domain_Ceilings.Is_System_Domain (pendingReqs (match).ownerDomain) then
+               Name_Bindings.Bind (bindings, asked, chain (links), found (k), ttls (k), provenance,
+                                   answeredAt, evicted);
+            end if;
          end;
       end loop;
       if bindings.Evictions > bindingEvictionsLogged then
          bindingEvictionsLogged := bindings.Evictions;
          debugPrint ("netstack: name bindings full: the least recently used was evicted" & LF);
       end if;
-      --  A queued RESOLVE: every address, into the buffer it lent.
-      --  A RESOLVE: every address, into the buffer it brought (an arena
-      --  buffer from the queue, or the pages lent with OP_NET_RESOLVE).
+      --  A queued RESOLVE: every address permitted by the caller's Trust Domain
+      --  ceiling, into the buffer it lent (SEC-027.7 H8 filters non-global A
+      --  records when Allow_LAN_RFC1918 = False).
       if pendingReqs (match).kind = PENDING_RESOLVE then
          declare
-            P : PendingRequest renames pendingReqs (match);
+            P      : PendingRequest renames pendingReqs (match);
+            fCount : Natural := 0;
          begin
             if P.resolveClaimed or else P.resolveLent then
-               writeResolution (P.bufAddr, count, found, ttls, provenance, chain (links), chain);
-               releaseResolveBuffer (P);
-               answerOK (P, Unsigned_64 (count));
+               for k in 1 .. count loop
+                  if domainAllowsAddress (P.ownerDomain, found (k)) then
+                     fCount := fCount + 1;
+                     found (fCount) := found (k);
+                     ttls (fCount) := ttls (k);
+                  end if;
+               end loop;
+               if fCount > 0 then
+                  writeResolution (P.bufAddr, fCount, found, ttls, provenance, chain (links), chain);
+                  releaseResolveBuffer (P);
+                  answerOK (P, Unsigned_64 (fCount));
+               else
+                  releaseResolveBuffer (P);
+                  answerError (P, Layout.Resolve_Not_Granted);
+               end if;
             else
                answerError (P, Layout.Resolve_Not_Granted);
             end if;
@@ -2128,7 +2255,7 @@ package body Netstack_Service is
                      answerError (pendingReqs (i));
                      pendingReqs (i).kind := PENDING_NONE;
                   else
-                     channels (chIdx).connIdx := connIdx;
+                     bindConnChannel (chIdx, connIdx);
                      connectionAuthority (connIdx) := channels (chIdx).authorityTag;
                      --  Transition: PENDING_OPEN -> PENDING_CONNECT
                      --  so completePendingConnect will reply with
@@ -2391,7 +2518,7 @@ package body Netstack_Service is
    ---------------------------------------------------------------------------
 
    function tcpState (Index : TCP_Slots.Connection_Index) return TCP_Connection.State is
-     (tcpFlows (Index).E.C.St);
+     (if tcpFlows (Index) = null then TCP_Connection.Closed else tcpFlows (Index).E.C.St);
 
    --  The window we advertise: the receive queue's free space, scaled
    --  (rounded down) once the SYN exchange agreed scaling.
@@ -2471,11 +2598,13 @@ package body Netstack_Service is
    --  The slot's connection is gone: its chunks go back to the pool.
    procedure freeSlot (Index : TCP_Slots.Connection_Index) is
    begin
-      Sends.Release_All (tcpFlows (Index).E.S, tcpPool);
-      --  CLOSED, nothing queued or timed; Open_Active or Open_Passive
-      --  initializes the rest for the next connection.
-      tcpFlows (Index).E.C := (others => <>);
-      tcpFlows (Index).Armed := False;
+      if tcpFlows (Index) /= null then
+         Sends.Release_All (tcpFlows (Index).E.S, tcpPool.all);
+         Receives.Release_All (tcpFlows (Index).E.R, rxPool.all);
+         --  CLOSED, nothing queued or timed; dropSlot frees the flow block.
+         tcpFlows (Index).E.C := (others => <>);
+         tcpFlows (Index).Armed := False;
+      end if;
       dropSlot (Index);
       lingerDeadline (Index) := Unsigned_64'Last;
       connectionAuthority (Index) := 0;
@@ -2592,9 +2721,12 @@ package body Netstack_Service is
       end if;
       --  TODO: an Abort operation in TCP_Flow. CLOSED with an empty queue
       --  keeps the flow valid (every state invariant holds in CLOSED).
-      Sends.Release_All (tcpFlows (Index).E.S, tcpPool);
-      tcpFlows (Index).E.C.St := TCP_Connection.Closed;
-      tcpFlows (Index).Armed := False;
+      if tcpFlows (Index) /= null then
+         Sends.Release_All (tcpFlows (Index).E.S, tcpPool.all);
+         Receives.Release_All (tcpFlows (Index).E.R, rxPool.all);
+         tcpFlows (Index).E.C.St := TCP_Connection.Closed;
+         tcpFlows (Index).Armed := False;
+      end if;
       lingerDeadline (Index) := Unsigned_64'Last;
       completePendingError (Index);
       failChannels (Index, status);
@@ -2628,13 +2760,17 @@ package body Netstack_Service is
       counts : array (TCP_Connection.State) of Natural := [others => 0];
       owned  : Natural := 0;
    begin
-      for Index in tcpConns'Range loop
-         if tcpConns (Index).inUse then
-            counts (tcpState (Index)) := counts (tcpState (Index)) + 1;
-            if tcpConns (Index).reserved then
-               owned := owned + 1;
+      for K in 1 .. activeConnCount loop
+         declare
+            Index : constant TCP_Slots.Connection_Index := activeConn (K);
+         begin
+            if tcpConns (Index).inUse then
+               counts (tcpState (Index)) := counts (tcpState (Index)) + 1;
+               if tcpConns (Index).reserved then
+                  owned := owned + 1;
+               end if;
             end if;
-         end if;
+         end;
       end loop;
       debugPrint ("netstack: slots owned=");
       printDec (Unsigned_32 (owned));
@@ -2718,7 +2854,8 @@ package body Netstack_Service is
 
       agreements (idx) := (others => <>);
       Flows.Open_Active
-        (tcpFlows (idx), tcpPool, TCP_Engine.Owner (idx), newISS (idx),
+        (tcpFlows (idx).all, tcpPool.all, rxPool.all,
+         TCP_Engine.Owner (idx), TCP_Engine.RX_Owner (idx), newISS (idx),
          TCP_Limits.Default_IPv4_MSS, CuBit.Monotonic.Milliseconds);
       lingerDeadline (idx) := Unsigned_64'Last;
       sendSyn (idx);
@@ -2740,7 +2877,7 @@ package body Netstack_Service is
             --  Not handed to an application yet: abandon the handshake.
             discardConnection (connIdx);
          when others =>
-            EP.Close (tcpFlows (connIdx).E, tcpPool);
+            EP.Close (tcpFlows (connIdx).E, tcpPool.all, rxPool.all);
             tcpPump (connIdx, False);
       end case;
    end tcpClose;
@@ -2868,7 +3005,7 @@ package body Netstack_Service is
          declare
             data : Sends.Byte_Array (1 .. n) with Import, Address => addr;
          begin
-            EP.Write (tcpFlows (connIdx).E, tcpPool, data, accepted);
+            EP.Write (tcpFlows (connIdx).E, tcpPool.all, rxPool.all, data, accepted);
          end;
       end if;
       return accepted;
@@ -2879,7 +3016,7 @@ package body Netstack_Service is
    txData : Sends.Byte_Array (1 .. LINK_MSS);
 
    procedure tcpPump (Index : TCP_Slots.Connection_Index; ackNeeded : Boolean) is
-      F     : Flows.Flow renames tcpFlows (Index);
+      F     : Flows.Flow renames tcpFlows (Index).all;
       Now   : constant Unsigned_64 := clockNow;
       first : Seq;
       taken : Sends.Byte_Count;
@@ -2916,7 +3053,7 @@ package body Netstack_Service is
                   with Import, Address => slot + Storage_Offset (TCP_PAYLOAD_OFFSET);
             begin
                if slot /= System.Null_Address then
-                  Flows.Send (F, tcpPool, Now, inPlace, first, taken, fin);
+                  Flows.Send (F, tcpPool.all, rxPool.all, Now, inPlace, first, taken, fin);
                   exit when taken = 0 and then not fin;
                   buildTCPSegment
                     (slot, egress, tcpConns (Index),
@@ -2929,7 +3066,7 @@ package body Netstack_Service is
                   goto Next_Segment;
                end if;
             end;
-            Flows.Send (F, tcpPool, Now, txData, first, taken, fin);
+            Flows.Send (F, tcpPool.all, rxPool.all, Now, txData, first, taken, fin);
             exit when taken = 0 and then not fin;
             sendTCPSegment
               (tcpConns (Index),
@@ -2954,11 +3091,15 @@ package body Netstack_Service is
    --  The transmit queue drained: connections that stopped send again.
    procedure tcpResumeBlocked is
    begin
-      for Index in tcpConns'Range loop
+      for K in 1 .. activeConnCount loop
          exit when deferredCount >= TX_HIGH_WATER;
-         if txBlocked (Index) and then tcpConns (Index).inUse then
-            tcpPump (Index, False);
-         end if;
+         declare
+            Index : constant TCP_Slots.Connection_Index := activeConn (K);
+         begin
+            if txBlocked (Index) and then tcpConns (Index).inUse then
+               tcpPump (Index, False);
+            end if;
+         end;
       end loop;
    end tcpResumeBlocked;
 
@@ -3101,12 +3242,16 @@ package body Netstack_Service is
    function readyMask (owner : Process_ID; interest : Unsigned_64) return Unsigned_64 is
       mask : Unsigned_64 := 0;
    begin
-      for I in channels'Range loop
-         if channels (I).pid = owner and then (interest and waitBitOf (I)) /= 0 and then
-           channelReady (I)
-         then
-            mask := mask or waitBitOf (I);
-         end if;
+      for K in 1 .. activeChCount loop
+         declare
+            I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+         begin
+            if channels (I).pid = owner and then (interest and waitBitOf (I)) /= 0 and then
+              channelReady (I)
+            then
+               mask := mask or waitBitOf (I);
+            end if;
+         end;
       end loop;
       return mask;
    end readyMask;
@@ -3254,7 +3399,7 @@ package body Netstack_Service is
                  Address => receiveRing (chIdx) +
                             Storage_Offset (if Part = 1 then first else 0);
             begin
-               EP.Read (tcpFlows (conn).E, tcpPool, output, got);
+               EP.Read (tcpFlows (conn).E, tcpPool.all, rxPool.all, output, got);
             end;
             total := total + got;
             exit when got < room;
@@ -3365,7 +3510,9 @@ package body Netstack_Service is
       ok     : Boolean;
       use type Datagrams.Put_Result;
    begin
-      if not C.stream or else failedStatus (C.status) then
+      if not C.stream or else failedStatus (C.status)
+        or else not domainAllowsNetwork (C.ownerDomain)
+      then
          return;
       end if;
       Rings.Accept_Consumed
@@ -3476,26 +3623,32 @@ package body Netstack_Service is
       end if;
    end serviceChannel;
 
-   --  The channels of a connection whose state or queues changed.
+   --  The channel of a connection whose state or queues changed (O(1)).
    procedure tcpNotify (connIdx : TCP_Slots.Connection_Index) is
+      I : constant Network_Channel_Handles.Channel_Reference := connToChannel (connIdx);
    begin
-      for I in channels'Range loop
-         if channels (I).stream and then channels (I).connIdx = connIdx then
-            declare
-               mark : constant Unsigned_64 := Prof.Now;
-            begin
-               serviceChannel (I);
-               Prof.Charge (Prof.Service, mark);
-            end;
-         end if;
-      end loop;
+      if I in channels'Range and then channels (I).stream and then channels (I).connIdx = connIdx
+      then
+         declare
+            mark : constant Unsigned_64 := Prof.Now;
+         begin
+            serviceChannel (I);
+            Prof.Charge (Prof.Service, mark);
+         end;
+      end if;
    end tcpNotify;
 
-   --  The connection failed: its channels report why.
+   --  The connection failed: its channel reports why (O(1)).
    procedure failChannels (connIdx : Natural; status : Unsigned_32) is
    begin
-      for I in channels'Range loop
-         if channels (I).stream and then channels (I).connIdx = connIdx and then
+      if connIdx not in tcpConns'Range then
+         return;
+      end if;
+      declare
+         I : constant Network_Channel_Handles.Channel_Reference := connToChannel (connIdx);
+      begin
+         if I in channels'Range and then channels (I).stream and then
+           channels (I).connIdx = connIdx and then
            not failedStatus (channels (I).status)
          then
             setStatus (I, status);
@@ -3503,7 +3656,7 @@ package body Netstack_Service is
                notifyWaiter (channels (I).pid);
             end if;
          end if;
-      end loop;
+      end;
    end failChannels;
 
    --  Complete owner's waiting WAIT now, whatever is ready.
@@ -3527,9 +3680,12 @@ package body Netstack_Service is
    --  so this never keeps the netstack from sleeping.
    function serviceArmedChannels return Boolean is
       Serviced : Boolean := False;
+      Count    : constant Natural := activeChCount;
    begin
-      for I in channels'Range loop
+      for K in 1 .. Count loop
+         exit when K > activeChCount;
          declare
+            I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
             C : NetChannel renames channels (I);
          begin
             if C.stream and then
@@ -3559,16 +3715,22 @@ package body Netstack_Service is
    --  A client kicked (or waited with a kick mask): service its channels
    --  whose wait bits are in mask.
    procedure kickChannels (owner : Process_ID; mask : Unsigned_64) is
+      Count : constant Natural := activeChCount;
    begin
       if mask = 0 then
          return;
       end if;
-      for I in channels'Range loop
-         if channels (I).stream and then channels (I).pid = owner and then
-           (mask and waitBitOf (I)) /= 0
-         then
-            serviceChannel (I);
-         end if;
+      for K in 1 .. Count loop
+         exit when K > activeChCount;
+         declare
+            I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+         begin
+            if channels (I).stream and then channels (I).pid = owner and then
+              (mask and waitBitOf (I)) /= 0
+            then
+               serviceChannel (I);
+            end if;
+         end;
       end loop;
    end kickChannels;
 
@@ -3582,21 +3744,31 @@ package body Netstack_Service is
    --  second while a remote session was up (2026-11-19).
    procedure acceptReads (owner : Process_ID; interest : Unsigned_64) is
       ok : Boolean;
+      K  : Natural := activeChCount;
    begin
-      for I in channels'Range loop
-         if channels (I).pid = owner and then channels (I).stream and then
-           (interest and waitBitOf (I)) /= 0 and then channels (I).rx.Fill > 0 and then
-           not failedStatus (channels (I).status)
-         then
-            Rings.Accept_Consumed
-              (channels (I).rx, Rings.Index (headerWord (I, Layout.Rx_Consumed_At)), ok);
-            if not ok then
-               setStatus (I, Layout.Status_Protocol_Error);
-               if channels (I).connIdx in tcpConns'Range then
-                  abortConnection (channels (I).connIdx, clockNow);
+      while K >= 1 loop
+         if K > activeChCount then
+            K := activeChCount;
+            exit when K = 0;
+         end if;
+         declare
+            I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+         begin
+            if channels (I).pid = owner and then channels (I).stream and then
+              (interest and waitBitOf (I)) /= 0 and then channels (I).rx.Fill > 0 and then
+              not failedStatus (channels (I).status)
+            then
+               Rings.Accept_Consumed
+                 (channels (I).rx, Rings.Index (headerWord (I, Layout.Rx_Consumed_At)), ok);
+               if not ok then
+                  setStatus (I, Layout.Status_Protocol_Error);
+                  if channels (I).connIdx in tcpConns'Range then
+                     abortConnection (channels (I).connIdx, clockNow);
+                  end if;
                end if;
             end if;
-         end if;
+         end;
+         K := K - 1;
       end loop;
    end acceptReads;
 
@@ -3737,7 +3909,7 @@ package body Netstack_Service is
                         pktBuf : System.Address;
                         Now    : Unsigned_64)
    is
-      F   : Flows.Flow renames tcpFlows (Index);
+      F   : Flows.Flow renames tcpFlows (Index).all;
       was : constant TCP_Connection.State := F.E.C.St;
       S   : constant TCP_Connection.Segment :=
         (Seq_No => Seq (seg.seqNum), Ack_No => Seq (seg.ackNum),
@@ -3749,7 +3921,7 @@ package body Netstack_Service is
       O : TCP_Connection.Outcome;
       mark : Unsigned_64 := Prof.Now;
    begin
-      Flows.Arrive (F, tcpPool, Now, S, payload,
+      Flows.Arrive (F, tcpPool.all, rxPool.all, Now, S, payload,
                     (if was = TCP_Connection.Listen then newISS (Index) else 0), O);
       --  The peer is answering; whether data is still blocked by its
       --  window is settled after this segment (and any sending it allows).
@@ -3776,58 +3948,68 @@ package body Netstack_Service is
 
    --  Retransmission timers, TIME-WAIT, and orphaned connections' linger.
    procedure tcpTimers (Now : Unsigned_64) is
+      K : Natural := activeConnCount;
    begin
-      for Index in tcpConns'Range loop
-         if tcpConns (Index).inUse then
-            declare
-               F : Flows.Flow renames tcpFlows (Index);
-            begin
-               if Now >= lingerDeadline (Index) then
-                  if F.E.C.St = TCP_Connection.Time_Wait then
-                     TCP_Connection.Time_Wait_Expired (F.E.C);
-                     lingerDeadline (Index) := Unsigned_64'Last;
-                     tcpNotify (Index);
-                     tcpSettle (Index, Now);
-                  else
-                     abortConnection (Index, Now);
-                  end if;
-               elsif ackOwed (Index) > 0 and then Now >= ackDeadline (Index) then
-                  sendAck (Index);
-               elsif F.Persisting and then Now >= F.Persist_At then
-                  declare
-                     giveUp : Boolean;
-                  begin
-                     Flows.Persist_Timeout (F, Now, giveUp);
-                     if giveUp then
+      while K >= 1 loop
+         if K > activeConnCount then
+            K := activeConnCount;
+            exit when K = 0;
+         end if;
+         declare
+            Index : constant TCP_Slots.Connection_Index := activeConn (K);
+         begin
+            if tcpConns (Index).inUse then
+               declare
+                  F : Flows.Flow renames tcpFlows (Index).all;
+               begin
+                  if Now >= lingerDeadline (Index) then
+                     if F.E.C.St = TCP_Connection.Time_Wait then
+                        TCP_Connection.Time_Wait_Expired (F.E.C);
+                        lingerDeadline (Index) := Unsigned_64'Last;
+                        tcpNotify (Index);
+                        tcpSettle (Index, Now);
+                     else
+                        abortConnection (Index, Now);
+                     end if;
+                  elsif ackOwed (Index) > 0 and then Now >= ackDeadline (Index) then
+                     sendAck (Index);
+                  elsif F.Persisting and then Now >= F.Persist_At then
+                     declare
+                        giveUp : Boolean;
+                     begin
+                        Flows.Persist_Timeout (F, Now, giveUp);
+                        if giveUp then
+                           abortConnection (Index, Now);
+                        else
+                           sendWindowProbe (Index);
+                        end if;
+                     end;
+                  elsif F.Armed and then Now >= F.Deadline and then
+                    F.E.C.St in TCP_Connection.Syn_Sent | TCP_Connection.Synchronized_State
+                  then
+                     if Flows.Exhausted (F) then
                         abortConnection (Index, Now);
                      else
-                        sendWindowProbe (Index);
+                        --  No answer for an RTO: the next hop may have changed.
+                        declare
+                           via : Interface_Access;
+                           hop : Net.IPv4Address;
+                        begin
+                           nextHopOf (tcpConns (Index).remoteIP, via, hop);
+                           doubtNeighbour (via, hop);
+                        end;
+                        Flows.Retransmit_Timeout (F, tcpPool.all, rxPool.all, Now);
+                        case F.E.C.St is
+                           when TCP_Connection.Syn_Sent     => sendSyn (Index);
+                           when TCP_Connection.Syn_Received => sendSynAck (Index);
+                           when others                      => tcpPump (Index, False);
+                        end case;
                      end if;
-                  end;
-               elsif F.Armed and then Now >= F.Deadline and then
-                 F.E.C.St in TCP_Connection.Syn_Sent | TCP_Connection.Synchronized_State
-               then
-                  if Flows.Exhausted (F) then
-                     abortConnection (Index, Now);
-                  else
-                     --  No answer for an RTO: the next hop may have changed.
-                     declare
-                        via : Interface_Access;
-                        hop : Net.IPv4Address;
-                     begin
-                        nextHopOf (tcpConns (Index).remoteIP, via, hop);
-                        doubtNeighbour (via, hop);
-                     end;
-                     Flows.Retransmit_Timeout (F, tcpPool, Now);
-                     case F.E.C.St is
-                        when TCP_Connection.Syn_Sent     => sendSyn (Index);
-                        when TCP_Connection.Syn_Received => sendSynAck (Index);
-                        when others                      => tcpPump (Index, False);
-                     end case;
                   end if;
-               end if;
-            end;
-         end if;
+               end;
+            end if;
+         end;
+         K := K - 1;
       end loop;
       TCP_Time_Wait.Expire (timeWaits, Now);
    end tcpTimers;
@@ -3835,21 +4017,25 @@ package body Netstack_Service is
    function tcpNextDeadline return Unsigned_64 is
       deadline : Unsigned_64 := Unsigned_64'Last;
    begin
-      for Index in tcpConns'Range loop
-         if tcpConns (Index).inUse then
-            deadline := Unsigned_64'Min (deadline, lingerDeadline (Index));
-            if ackOwed (Index) > 0 then
-               deadline := Unsigned_64'Min (deadline, ackDeadline (Index));
+      for K in 1 .. activeConnCount loop
+         declare
+            Index : constant TCP_Slots.Connection_Index := activeConn (K);
+         begin
+            if tcpConns (Index).inUse then
+               deadline := Unsigned_64'Min (deadline, lingerDeadline (Index));
+               if ackOwed (Index) > 0 then
+                  deadline := Unsigned_64'Min (deadline, ackDeadline (Index));
+               end if;
+               if tcpFlows (Index).Armed and then
+                 tcpState (Index) in TCP_Connection.Syn_Sent | TCP_Connection.Synchronized_State
+               then
+                  deadline := Unsigned_64'Min (deadline, tcpFlows (Index).Deadline);
+               end if;
+               if tcpFlows (Index).Persisting then
+                  deadline := Unsigned_64'Min (deadline, tcpFlows (Index).Persist_At);
+               end if;
             end if;
-            if tcpFlows (Index).Armed and then
-              tcpState (Index) in TCP_Connection.Syn_Sent | TCP_Connection.Synchronized_State
-            then
-               deadline := Unsigned_64'Min (deadline, tcpFlows (Index).Deadline);
-            end if;
-            if tcpFlows (Index).Persisting then
-               deadline := Unsigned_64'Min (deadline, tcpFlows (Index).Persist_At);
-            end if;
-         end if;
+         end;
       end loop;
       return Unsigned_64'Min (deadline, TCP_Time_Wait.Next_Deadline (timeWaits));
    end tcpNextDeadline;
@@ -4033,7 +4219,8 @@ package body Netstack_Service is
                lingerDeadline (connIdx) := Unsigned_64'Last;
                agreements (connIdx) := agree (seg);
                Flows.Open_Passive
-                 (tcpFlows (connIdx), tcpPool, TCP_Engine.Owner (connIdx),
+                 (tcpFlows (connIdx).all, tcpPool.all, rxPool.all,
+                  TCP_Engine.Owner (connIdx), TCP_Engine.RX_Owner (connIdx),
                   TCP_Congestion.Segment_Size (agreements (connIdx).Send_MSS));
          end case;
       end;
@@ -4055,21 +4242,29 @@ package body Netstack_Service is
    begin
       --  Connected UDP datagrams held for a neighbour go now (pullDatagrams
       --  finds out which: a cheap pass over the few that wait).
-      for I in channels'Range loop
-         if channels (I).awaitingNeighbour then
-            serviceChannel (I);
-         end if;
+      for K in 1 .. activeChCount loop
+         declare
+            I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+         begin
+            if channels (I).awaitingNeighbour then
+               serviceChannel (I);
+            end if;
+         end;
       end loop;
       --  Every connection through hop on ifc takes its (possibly new) address.
-      for I in tcpConns'Range loop
-         if tcpConns (I).inUse and then tcpConns (I).remoteMAC /= mac and then
-           tcpConns (I).routed and then tcpConns (I).egress = ifc.handle
-         then
-            nextHopOf (tcpConns (I).remoteIP, via, next);
-            if via = ifc and then next = hop then
-               tcpConns (I).remoteMAC := mac;
+      for K in 1 .. activeConnCount loop
+         declare
+            I : constant TCP_Slots.Connection_Index := activeConn (K);
+         begin
+            if tcpConns (I).inUse and then tcpConns (I).remoteMAC /= mac and then
+              tcpConns (I).routed and then tcpConns (I).egress = ifc.handle
+            then
+               nextHopOf (tcpConns (I).remoteIP, via, next);
+               if via = ifc and then next = hop then
+                  tcpConns (I).remoteMAC := mac;
+               end if;
             end if;
-         end if;
+         end;
       end loop;
       for P of pendingReqs loop
          if P.kind in PENDING_RESOLVE | PENDING_OPEN and then P.attempts in 1 .. DNS_ATTEMPTS - 1
@@ -4157,7 +4352,7 @@ package body Netstack_Service is
             end if;
             index := s - 1;
             declare
-               F : Flows.Flow renames tcpFlows (index);
+               F : Flows.Flow renames tcpFlows (index).all;
                sent : constant Seq := Seq (e.Sequence);
             begin
                --  In flight: SND.UNA <= SEG.SEQ < SND.NXT.
@@ -4178,7 +4373,7 @@ package body Netstack_Service is
                         if F.E.C.St in TCP_Connection.Synchronized_State and then
                           size < F.CC.SMSS
                         then
-                           Flows.Path_MTU_Reduced (F, tcpPool, size);
+                           Flows.Path_MTU_Reduced (F, tcpPool.all, rxPool.all, size);
                            agreements (index).Send_MSS := TCP_Options.MSS_Value (size);
                            tcpPump (index, False);
                         end if;
@@ -4676,14 +4871,18 @@ package body Netstack_Service is
       end store;
    begin
       while not failedStatus (L.status) and then
+        domainAllowsNetwork (L.ownerDomain) and then
+        domainUnderConnCap (L.ownerDomain) and then
         TCP_Listeners.Has_Ready (listeners, L.authorityTag, L.listener) and then
         --  Room for an arrival record wherever the ring wraps.
         Rings.Space (L.rx) >= 2 * Datagrams.Record_Bytes (Layout.Arrival_Bytes)
       loop
          Network_Channel_Handles.Allocate (channelHandles, L.pid, L.authorityTag, chIdx);
          exit when chIdx < 0;
+         trackChannel (chIdx);
          channels (chIdx) :=
            (kind => CHANNEL_SERVER, proto => Net.PROTO_TCP, pid => L.pid,
+            ownerDomain => L.ownerDomain,
             connIdx => -1, authorityTag => L.authorityTag, others => <>);
          if not chargeChannel (chIdx) then
             releaseChannel (chIdx);
@@ -4709,7 +4908,7 @@ package body Netstack_Service is
             ready := False;
          end if;
          if ready then
-            channels (chIdx).connIdx := connIdx;
+            bindConnChannel (chIdx, connIdx);
             channels (chIdx).remoteIP := tcpConns (connIdx).remoteIP;
             channels (chIdx).remotePort := tcpConns (connIdx).remotePort;
             channels (chIdx).localPort := tcpConns (connIdx).localPort;
@@ -4743,15 +4942,19 @@ package body Netstack_Service is
       end if;
    end deliverArrivals;
 
-   --  Every listener with a connection waiting.
+   --  Every listener with a connection waiting (O(listeners), not O(channels)).
    procedure deliverAllArrivals is
    begin
-      for I in channels'Range loop
-         if channels (I).kind = CHANNEL_LISTENER and then
-           TCP_Listeners.Has_Ready (listeners, channels (I).authorityTag, channels (I).listener)
-         then
-            serviceChannel (I);
-         end if;
+      for K in 1 .. listenerChCount loop
+         declare
+            I : constant Network_Channel_Handles.Channel_Index := listenerCh (K);
+         begin
+            if channels (I).kind = CHANNEL_LISTENER and then
+              TCP_Listeners.Has_Ready (listeners, channels (I).authorityTag, channels (I).listener)
+            then
+               serviceChannel (I);
+            end if;
+         end;
       end loop;
    end deliverAllArrivals;
 
@@ -4774,12 +4977,16 @@ package body Netstack_Service is
    begin
       address := scheme.address;
       ipOK := scheme.isIPLiteral;
-      for C of channels loop
-         if C.kind = CHANNEL_CLIENT and then C.connIdx in tcpConns'Range and then
-           tcpConns (C.connIdx).localPort = scheme.port
-         then
-            conflict := True;
-         end if;
+      for K in 1 .. activeChCount loop
+         declare
+            C : NetChannel renames channels (activeCh (K));
+         begin
+            if C.kind = CHANNEL_CLIENT and then C.connIdx in tcpConns'Range and then
+              tcpConns (C.connIdx).localPort = scheme.port
+            then
+               conflict := True;
+            end if;
+         end;
       end loop;
       --  Only on an address one of our interfaces is configured with.
       if not ipOK or else conflict or else not isOurAddress (address) or else
@@ -4800,6 +5007,7 @@ package body Netstack_Service is
          return;
       end if;
       channels (chIdx).kind := CHANNEL_LISTENER;
+      trackListener (chIdx);
       channels (chIdx).listener := handle;
       channels (chIdx).localPort := scheme.port;
       setStatus (chIdx, Layout.Status_Open);
@@ -4816,12 +5024,16 @@ package body Netstack_Service is
          end if;
       end loop;
       tcpTimers (Now);
-      for I in channels'Range loop
-         if channels (I).awaitingNeighbour and then
-           Now >= deadlineAfter (channels (I).awaitingSince, Unresolved_Hold_Ms)
-         then
-            dropUnresolved (I);
-         end if;
+      for K in 1 .. activeChCount loop
+         declare
+            I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+         begin
+            if channels (I).awaitingNeighbour and then
+              Now >= deadlineAfter (channels (I).awaitingSince, Unresolved_Hold_Ms)
+            then
+               dropUnresolved (I);
+            end if;
+         end;
       end loop;
       TCP_Listeners.Expire (listeners, Now, children);
       for I in children'Range loop
@@ -4899,9 +5111,10 @@ package body Netstack_Service is
          return;   --  no server configured: fail now, not after a timeout
       end if;
       ok := addPending (
-         (kind       => kind,
-          sender     => snd,
-          connIdx    => -1,
+         (kind        => kind,
+          sender      => snd,
+          ownerDomain => Current_Sender_Domain,
+          connIdx     => -1,
           channelIdx => chIdx,
           bufAddr    => bufAddr,
           bufOff     => 0,
@@ -5012,16 +5225,19 @@ package body Netstack_Service is
          answerQueue (curRoute, False, Layout.Resolve_Bad_Name);
          return;
       end if;
-      --  The cache: live bindings of this name answer at once, saying so.
-      declare
-         count : constant Natural := cachedResolution (base, name, wireLen);
-      begin
-         if count > 0 then
-            Channel_Arenas.Release (arenas, A, S);
-            answerQueue (curRoute, True, Unsigned_64 (count));
-            return;
-         end if;
-      end;
+      --  The global cache answers immediately ONLY for System_Domain
+      --  (SEC-027.7 H8: avoids cross-domain DNS cache side channels).
+      if Net_Domain_Ceilings.Is_System_Domain (Current_Sender_Domain) then
+         declare
+            count : constant Natural := cachedResolution (base, name, wireLen);
+         begin
+            if count > 0 then
+               Channel_Arenas.Release (arenas, A, S);
+               answerQueue (curRoute, True, Unsigned_64 (count));
+               return;
+            end if;
+         end;
+      end if;
       startQuery (PENDING_RESOLVE, owner, -1, base, 0, name, wireLen, ok);
       if not ok then
          Channel_Arenas.Release (arenas, A, S);
@@ -5080,15 +5296,17 @@ package body Netstack_Service is
          replyError (snd, why => Layout.Resolve_Bad_Name);
          return;
       end if;
-      declare
-         count : constant Natural := cachedResolution (mapped, name, wireLen);
-      begin
-         if count > 0 then
-            CuBit.Memory_Loans.Close_Mapped (loan);
-            replyOKWord (snd, Unsigned_64 (count));
-            return;
-         end if;
-      end;
+      if Net_Domain_Ceilings.Is_System_Domain (Current_Sender_Domain) then
+         declare
+            count : constant Natural := cachedResolution (mapped, name, wireLen);
+         begin
+            if count > 0 then
+               CuBit.Memory_Loans.Close_Mapped (loan);
+               replyOKWord (snd, Unsigned_64 (count));
+               return;
+            end if;
+         end;
+      end if;
       startQuery (PENDING_RESOLVE, snd, -1, mapped, 0, name, wireLen, ok);
       if not ok then
          CuBit.Memory_Loans.Close_Mapped (loan);
@@ -5182,11 +5400,24 @@ package body Netstack_Service is
             P.kind := PENDING_NONE;
          end if;
       end loop;
-      for I in channels'Range loop
-         if channels (I).pid = owner then
-            releaseChannel (I);
-         end if;
-      end loop;
+      declare
+         K : Natural := activeChCount;
+      begin
+         while K >= 1 loop
+            if K > activeChCount then
+               K := activeChCount;
+               exit when K = 0;
+            end if;
+            declare
+               I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+            begin
+               if channels (I).pid = owner then
+                  releaseChannel (I);
+               end if;
+            end;
+            K := K - 1;
+         end loop;
+      end;
       declare
          gone : Channel_Arenas.Arena_List;
       begin
@@ -5328,6 +5559,7 @@ package body Netstack_Service is
          replyError (snd);
          return;
       end if;
+      trackChannel (chIdx);
       channels (chIdx) :=
          (kind         => CHANNEL_CLIENT,
           pid          => snd,
@@ -5418,7 +5650,7 @@ package body Netstack_Service is
                replyError (snd);
                return;
             end if;
-            channels (chIdx).connIdx := connIdx;
+            bindConnChannel (chIdx, connIdx);
             connectionAuthority (connIdx) := m.authorityTag;
 
             curAsyncArena := (curRoute.queue = No_Queue and then m.words (2) = 1);
@@ -5590,6 +5822,7 @@ package body Netstack_Service is
               domainAllowsDNS (queues (q).ownerDomain) and then
               Network_Grants.May_Resolve (networkGrants, owner, tag)
             then
+               Current_Sender_Domain := queues (q).ownerDomain;
                queueResolve (owner, item.Item.Object, Unsigned_64 (item.Item.Buffer),
                              Natural (item.Item.Length));
             elsif item.Item.Operation = Layout.Queue_Shut and then
@@ -5673,18 +5906,32 @@ package body Netstack_Service is
    --  and connected datagram channels whose route leaves by it are told
    --  Unreachable (their peers knew the old address).
    procedure addressWithdrawn (ifc : Interface_Access; old : Net.IPv4Address) is
+      K : Natural := activeConnCount;
    begin
-      for I in tcpConns'Range loop
-         if tcpConns (I).inUse and then tcpConns (I).localIP = old then
-            abortConnection (I, clockNow, Layout.Status_Unreachable);
+      while K >= 1 loop
+         if K > activeConnCount then
+            K := activeConnCount;
+            exit when K = 0;
          end if;
+         declare
+            I : constant TCP_Slots.Connection_Index := activeConn (K);
+         begin
+            if tcpConns (I).inUse and then tcpConns (I).localIP = old then
+               abortConnection (I, clockNow, Layout.Status_Unreachable);
+            end if;
+         end;
+         K := K - 1;
       end loop;
-      for C in channels'Range loop
-         if channels (C).kind /= CHANNEL_NONE and then channels (C).proto = Net.PROTO_UDP and then
-           egressFor (channels (C).remoteIP) = ifc
-         then
-            setStatus (C, Layout.Status_Unreachable);
-         end if;
+      for J in 1 .. activeChCount loop
+         declare
+            C : constant Network_Channel_Handles.Channel_Index := activeCh (J);
+         begin
+            if channels (C).kind /= CHANNEL_NONE and then channels (C).proto = Net.PROTO_UDP and then
+              egressFor (channels (C).remoteIP) = ifc
+            then
+               setStatus (C, Layout.Status_Unreachable);
+            end if;
+         end;
       end loop;
    end addressWithdrawn;
 
@@ -5696,12 +5943,16 @@ package body Netstack_Service is
       ifc.arpCache := [others => (others => <>)];
       ifc.arpAskedAt := [others => 0];
       ifc.gwMAC := Net.ZERO_MAC;
-      for I in tcpConns'Range loop
-         if tcpConns (I).inUse and then tcpConns (I).routed and then
-           tcpConns (I).egress = ifc.handle
-         then
-            tcpConns (I).remoteMAC := Net.ZERO_MAC;
-         end if;
+      for K in 1 .. activeConnCount loop
+         declare
+            I : constant TCP_Slots.Connection_Index := activeConn (K);
+         begin
+            if tcpConns (I).inUse and then tcpConns (I).routed and then
+              tcpConns (I).egress = ifc.handle
+            then
+               tcpConns (I).remoteMAC := Net.ZERO_MAC;
+            end if;
+         end;
       end loop;
    end forgetNeighbours;
 
@@ -5983,11 +6234,26 @@ package body Netstack_Service is
       logMAC (ifc.mac);
       logSend (Warning);
       ifc.usable := False;
-      for I in tcpConns'Range loop
-         if tcpConns (I).inUse and then tcpConns (I).routed and then tcpConns (I).egress = handle then
-            abortConnection (I, clockNow, Layout.Status_Unreachable);
-         end if;
-      end loop;
+      declare
+         K : Natural := activeConnCount;
+      begin
+         while K >= 1 loop
+            if K > activeConnCount then
+               K := activeConnCount;
+               exit when K = 0;
+            end if;
+            declare
+               I : constant TCP_Slots.Connection_Index := activeConn (K);
+            begin
+               if tcpConns (I).inUse and then tcpConns (I).routed and then
+                 tcpConns (I).egress = handle
+               then
+                  abortConnection (I, clockNow, Layout.Status_Unreachable);
+               end if;
+            end;
+            K := K - 1;
+         end loop;
+      end;
       dropDeferredFor (ifc);
       answerParked (ifc.txWait, ok => False);
       closeWaker (ifc.driverWaker);
@@ -6685,21 +6951,27 @@ package body Netstack_Service is
    function arrivalExpected return Boolean is
       use TCP_Connection;
    begin
-      for I in tcpConns'Range loop
-         declare
-            C : TCP_Connection.Connection renames tcpFlows (I).E.C;
-         begin
-            if (C.St in Syn_Sent | Syn_Received or else
-                (C.St in Synchronized_State and then C.Snd_Una /= C.Snd_Nxt))
-              and then tcpFlows (I).RTO.SRTT = 0
-            then
-               return True;
-            end if;
-         end;
-      end loop;
       if peerActive then
          return True;
       end if;
+      for K in 1 .. activeConnCount loop
+         declare
+            I : constant TCP_Slots.Connection_Index := activeConn (K);
+         begin
+            if tcpConns (I).inUse and then tcpFlows (I) /= null then
+               declare
+                  C : TCP_Connection.Connection renames tcpFlows (I).E.C;
+               begin
+                  if (C.St in Syn_Sent | Syn_Received or else
+                      (C.St in Synchronized_State and then C.Snd_Una /= C.Snd_Nxt))
+                    and then tcpFlows (I).RTO.SRTT = 0
+                  then
+                     return True;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
       for R of pendingReqs loop
          if R.kind = PENDING_RESOLVE then
             return True;
@@ -7079,7 +7351,22 @@ package body Netstack_Service is
    debugPrint ("netstack: starting..." & LF);
    CuBit.Handles.IPC.Accept_Handles (4);
    CuBit.Busy_Poll.Calibrate;
-   TCP_Engine.Pool.Initialize (tcpPool);
+   declare
+      poolOK : Boolean;
+   begin
+      TCP_Engine.Init_Pool (poolOK);
+      if not poolOK then
+         debugPrint ("netstack: failed to allocate TCP chunk pool" & LF);
+         return;
+      end if;
+      debugPrint ("netstack: TCP flow size = ");
+      printDec (Unsigned_32 (TCP_Engine.Flow_Size_Bytes));
+      debugPrint (" bytes, slots = ");
+      printDec (Unsigned_32 (TCP_Slots.MAX_TCP_CONNS));
+      debugPrint (", channels = ");
+      printDec (Unsigned_32 (Network_Channel_Handles.Maximum_Channels));
+      debugPrint ("" & LF);
+   end;
    isnKey := (K0 => hardwareRandom, K1 => hardwareRandom);
    portKey := (K0 => hardwareRandom, K1 => hardwareRandom);
    Conns.Initialize (connTable, (K0 => hardwareRandom, K1 => hardwareRandom));
@@ -7237,6 +7524,7 @@ package body Netstack_Service is
       end if;
       if found then
          Current_Sender := sender;
+         Current_Sender_Domain := msg.senderDomain;
          if not admittedRequest (sender, msg) then
             replyError (sender);
          elsif NL.Is_Operation (msg.tag.label) then
@@ -7414,21 +7702,34 @@ package body Netstack_Service is
                   if not valid or else not DCA.Is_Restricted_Domain (targetDomain) then
                      replyLabel := DCA.Reply_Broker_Invalid;
                   else
-                     for I in channels'Range loop
-                        if channels (I).kind /= CHANNEL_NONE and then
-                           channels (I).ownerDomain = targetDomain
-                        then
-                           for P of pendingReqs loop
-                              if P.kind /= PENDING_NONE and then P.channelIdx = I then
-                                 if P.route.queue = No_Queue and then not P.asyncArena then
-                                    replyError (P.sender, P.replySlot);
-                                 end if;
-                                 P.kind := PENDING_NONE;
+                     declare
+                        K : Natural := activeChCount;
+                     begin
+                        while K >= 1 loop
+                           if K > activeChCount then
+                              K := activeChCount;
+                              exit when K = 0;
+                           end if;
+                           declare
+                              I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+                           begin
+                              if channels (I).kind /= CHANNEL_NONE and then
+                                 channels (I).ownerDomain = targetDomain
+                              then
+                                 for P of pendingReqs loop
+                                    if P.kind /= PENDING_NONE and then P.channelIdx = I then
+                                       if P.route.queue = No_Queue and then not P.asyncArena then
+                                          replyError (P.sender, P.replySlot);
+                                       end if;
+                                       P.kind := PENDING_NONE;
+                                    end if;
+                                 end loop;
+                                 releaseChannel (I);
                               end if;
-                           end loop;
-                           releaseChannel (I);
-                        end if;
-                     end loop;
+                           end;
+                           K := K - 1;
+                        end loop;
+                     end;
                      for q in queues'Range loop
                         if queues (q).owner /= No_Process and then
                            queues (q).ownerDomain = targetDomain
@@ -7451,6 +7752,17 @@ package body Netstack_Service is
                            CuBit.Memory_Loans.Close_Mapped (queues (q).mem);
                            closeWaker (queues (q).waker);
                            queues (q) := (others => <>);
+                        end if;
+                     end loop;
+                     for P of pendingReqs loop
+                        if P.kind /= PENDING_NONE and then P.ownerDomain = targetDomain then
+                           if P.kind = PENDING_RESOLVE then
+                              releaseResolveBuffer (P);
+                           end if;
+                           if P.route.queue = No_Queue and then not P.asyncArena then
+                              replyError (P.sender, P.replySlot);
+                           end if;
+                           P.kind := PENDING_NONE;
                         end if;
                      end loop;
                      Net_Domain_Ceilings.Revoke (netDomainCeilings, targetDomain, removed, oldCeiling);

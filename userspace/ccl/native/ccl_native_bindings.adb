@@ -36,6 +36,9 @@ package body CCL_Native_Bindings is
    Power_Profile_Entry    : constant CuBit.Handles.Endpoint := Named ("power-profile");
    Graphics_Observer_Entry : constant CuBit.Handles.Endpoint := Named ("graphics-observer");
    Debug_Session_Entry    : constant CuBit.Handles.Endpoint := Named ("debug-session");
+   Snapshots_Obs_Entry    : constant CuBit.Handles.Endpoint := Named ("snapshots-observer");
+   Snapshots_Ctl_Entry    : constant CuBit.Handles.Endpoint := Named ("snapshots-control");
+   Domain_Control_Entry   : constant CuBit.Handles.Endpoint := Named ("domain-control");
 
    function Clock            return CuBit.Handles.Endpoint is (Clock_Entry);
    function Logstore         return CuBit.Handles.Services.Logstore.Optional_Endpoint is (Logstore_Entry);
@@ -58,5 +61,8 @@ package body CCL_Native_Bindings is
    function Power_Sources    return CuBit.Handles.Endpoint is (Power_Sources_Entry);
    function Power_Profile    return CuBit.Handles.Endpoint is (Power_Profile_Entry);
    function Graphics_Observer return CuBit.Handles.Endpoint is (Graphics_Observer_Entry);
-   function Debug_Session    return CuBit.Handles.Endpoint is (Debug_Session_Entry);
+   function Debug_Session      return CuBit.Handles.Endpoint is (Debug_Session_Entry);
+   function Snapshots_Observer return CuBit.Handles.Endpoint is (Snapshots_Obs_Entry);
+   function Snapshots_Control  return CuBit.Handles.Endpoint is (Snapshots_Ctl_Entry);
+   function Domain_Control     return CuBit.Handles.Endpoint is (Domain_Control_Entry);
 end CCL_Native_Bindings;

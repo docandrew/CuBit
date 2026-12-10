@@ -8,6 +8,7 @@
 --  the shell's next deadline. Nothing here blocks on the filesystem: files
 --  load and save through Text_Host_Native, a request at a time.
 ------------------------------------------------------------------------------
+with Ada.Command_Line;
 with CuBit.Console_Route;
 with CuBit.Keys;
 with CuBit.Waits;
@@ -48,7 +49,7 @@ procedure Main is
    PUMP_BUDGET : constant Text_Limits.Work_Budget := 50_000;
    MICROSECONDS_PER_MILLISECOND : constant := 1_000;
    --  The document Text opens first, under its write grant.
-   DOCUMENTS : constant String := "@nvme:0/Documents/";
+   DOCUMENTS : constant String := "@system/Documents/";
    FIRST_DOCUMENT : constant String := DOCUMENTS & "notes.txt";
 
    Win : CuBit.UI.App.Window;
@@ -422,11 +423,20 @@ begin
    Text_Host_Native.Open (Host, Startup.Text_Filesystem, Queue_Ready);
    debugPrint ((if Queue_Ready then "text: filesystem queue ready" else "text: no filesystem queue")
                & " t_us=" & Since (Now_Us) & ASCII.LF);
-   Text_Host_Native.Offer (Host, FIRST_DOCUMENT);
-   Text_Shell.Initialize (App, Host'Unchecked_Access, Dark => False, Edit_Bytes => EDIT_BYTES);
-   debugPrint ("text: shell ready t_us=" & Since (Now_Us) & ASCII.LF);
-   Text_Shell.Set_Clock (App, Now_Us);
-   Text_Shell.Open (App, FIRST_DOCUMENT);
+   declare
+      Doc_Path : constant String :=
+        (if Ada.Command_Line.Argument_Count >= 1
+           and then Ada.Command_Line.Argument (1)'Length > 0
+         then Ada.Command_Line.Argument (1)
+         else FIRST_DOCUMENT);
+   begin
+      debugPrint ("text: opening " & Doc_Path & ASCII.LF);
+      Text_Host_Native.Offer (Host, Doc_Path);
+      Text_Shell.Initialize (App, Host'Unchecked_Access, Dark => False, Edit_Bytes => EDIT_BYTES);
+      debugPrint ("text: shell ready t_us=" & Since (Now_Us) & ASCII.LF);
+      Text_Shell.Set_Clock (App, Now_Us);
+      Text_Shell.Open (App, Doc_Path);
+   end;
    Was_Loading := Text_Shell.Loading (App);
    declare
       Open_Outcome : CuBit.UI.App.Open_Result;

@@ -1,0 +1,19 @@
+# Live CuBit system information returning a strongly-typed Sysinfo_Result.
+(type Sysinfo_Parameters (record
+  (verbose Boolean false)))
+(type Sysinfo_Result (record
+  (os String)
+  (arch String)
+  (uptime_ms Integer)
+  (uptime_s Integer)
+  (clock_ok Boolean)
+  (detail String)))
+(Executable_Manifest
+  identity => "com.cubit.sysinfo"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "clock" "clock")]
+  optional => ["logstore" "clock"]
+  parameters => (Parameter_Signature.Declared "Sysinfo_Parameters")
+  result => (Result_Signature.Declared "Sysinfo_Result"))

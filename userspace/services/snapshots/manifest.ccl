@@ -1,0 +1,26 @@
+# snapshots.svc: System Snapshots Coordinator (Slice 2B).
+# Owns @system/storehouse/profiles/system/ and @system/storehouse/executables/,
+# enforces split observer/control capability badges, runs the persistent Try-It
+# auto-revert watchdog, and spawns ccl-build.app ephemerally on demand.
+# Every binary switch still goes through procmgr's SIGN-001 signature gate.
+(Executable_Manifest
+  identity => "com.cubit.snapshots"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "clock" "clock")
+    (service "filesystem" "filesystem")
+    (service "process-manager" "process-manager")
+    (service "launch" "launch")
+    (notification "snapshots" Notify_Access.Manage "registration")]
+  optional => ["logstore" "clock" "launch"]
+  scopes => [
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/storehouse")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/work")
+    (filesystem [File_Right.Read] "@system/toolchain")
+    (filesystem [File_Right.Read] "@system/tools")
+    (filesystem [File_Right.Read] "@system/system-config.sqlite")
+    (filesystem [File_Right.Read] "@system/secrets/")]
+  may_launch => [
+    (Launch "ccl-build.app")
+    (Launch "@system/work/generations/")])

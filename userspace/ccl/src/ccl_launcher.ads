@@ -1,5 +1,8 @@
 with Interfaces;
+with CuBit.Parameter_Signatures;
+with CuBit.Process_Result_Buffers;
 with CuBit.Program_Descriptions;
+with CuBit.Result_Signatures;
 
 --  Starting programs with typed parameters for a CCL front end
 --  (docs/ccl-launch-parameters.md), one body per platform: native/ goes
@@ -31,6 +34,19 @@ package CCL_Launcher is
       Why : String (1 .. MAXIMUM_WHY) := [others => ' '];
       Why_Length : Why_Count := 0;
       Description : PD.Signature;
+      --  Native typed parameters (.cubit.parameters), when declared.
+      Has_Native_Parameters : Boolean := False;
+      Parameter_Root : String (1 .. CuBit.Parameter_Signatures.Maximum_Root_Bytes) := [others => ' '];
+      Parameter_Root_Length : Natural range 0 .. CuBit.Parameter_Signatures.Maximum_Root_Bytes := 0;
+      Parameter_Signature : String (1 .. CuBit.Parameter_Signatures.Maximum_Signature_Bytes) := [others => ' '];
+      Parameter_Signature_Length : Natural range 0 .. CuBit.Parameter_Signatures.Maximum_Signature_Bytes := 0;
+      --  Typed process result (.cubit.result), when declared.
+      Has_Result : Boolean := False;
+      Result_Root : String (1 .. CuBit.Result_Signatures.Maximum_Root_Bytes) := [others => ' '];
+      Result_Root_Length : Natural range 0 .. CuBit.Result_Signatures.Maximum_Root_Bytes := 0;
+      Result_Signature : String (1 .. CuBit.Result_Signatures.Maximum_Signature_Bytes) := [others => ' '];
+      Result_Signature_Length : Natural range 0 .. CuBit.Result_Signatures.Maximum_Signature_Bytes := 0;
+      Result_Identity : CuBit.Result_Signatures.Identity := [others => 0];
    end record;
    subtype Program_Count is Natural range 0 .. MAXIMUM_PROGRAMS;
    type Program_Array is array (1 .. MAXIMUM_PROGRAMS) of Program;
@@ -64,15 +80,51 @@ package CCL_Launcher is
    end record;
 
    type Start_Result is (Started, Not_Available, Refused, Too_Many_Runs);
-   --  Start Name with argv and places rendered from V (CCL.Interfaces
-   --  .Programs checked the types; Render checks the values), lending a ring
-   --  for each outlet. Why: a sentence for the console when not
-   --  Started.
+   --  Start Name with argv and places rendered from V (or canonical native
+   --  Parameters when non-empty), lending a ring for each outlet and an
+   --  optional 1-page result buffer when Expect_Result is True.
    procedure Start
      (Name : String; Description : PD.Signature; V : PD.Values;
       Started_As : out Run; Result : out Start_Result;
+      Why : out String; Why_Length : out Natural;
+      Parameters : String := "";
+      Expect_Result : Boolean := False;
+      Result_Identity : CuBit.Result_Signatures.Identity := [others => 0])
+   with Pre => Why'First = 1 and then Why'Length >= 128;
+
+   --  Start Name directly with zero parameters (used by programs.run and
+   --  programs.run-artifact so freshly built SIGN-001 signed .svc/.app
+   --  binaries run immediately without requiring a programs.refresh cycle
+   --  or a parameter schema).
+   procedure Start_Direct
+     (Name : String; Description : out PD.Signature;
+      Started_As : out Run; Result : out Start_Result;
       Why : out String; Why_Length : out Natural)
    with Pre => Why'First = 1 and then Why'Length >= 128;
+
+   --  Non-blocking async build via snapshots.svc + ccl-build.app:
+   --  Start_Build launches the build and returns immediately with Build_ID;
+   --  Poll_Build drains live output lines (calling Deliver per complete line)
+   --  and reports Done + Exit_Code + staged Executable & signed Digest on end.
+   procedure Start_Build
+     (Component_Path : String;
+      Build_ID       : out Interfaces.Unsigned_64;
+      Started        : out Boolean;
+      Why            : out String;
+      Why_Length     : out Natural)
+   with Pre => Why'First = 1 and then Why'Length >= 128;
+
+   generic
+      with procedure Deliver (Line : String);
+   procedure Poll_Build
+     (Build_ID          : Interfaces.Unsigned_64;
+      Done              : out Boolean;
+      Exit_Code         : out Interfaces.Integer_64;
+      Executable        : out String;
+      Executable_Length : out Natural;
+      Digest            : out String;
+      Digest_Length     : out Natural)
+   with Pre => Executable'First = 1 and then Digest'First = 1;
 
    --  How a run ended, as the kernel reports it (CuBit.Child_Exits):
    --  Exited with a code it chose, or Stopped (killed, faulted, or its main
@@ -92,6 +144,16 @@ package CCL_Launcher is
    generic
       with procedure Deliver (Port : PD.Connector_Index; Line : String);
    procedure Poll (Item : Run; Ended : out Boolean; How : out Ending);
+
+   --  Read the launcher-owned typed result buffer for an ended run (before
+   --  Release). State is Published when the child wrote a matching result.
+   procedure Read_Result
+     (Item   : Run;
+      Value  : out String;
+      Length : out Natural;
+      State  : out CuBit.Process_Result_Buffers.Buffer_State)
+   with Pre => Value'First = 1
+               and then Value'Length >= CuBit.Process_Result_Buffers.Maximum_Value_Bytes;
 
    --  Forget a run that ended and whose lines were delivered (its rings).
    procedure Release (Item : Run);

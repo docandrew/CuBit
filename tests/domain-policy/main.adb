@@ -6,6 +6,10 @@ with Launch_Attenuation;
 with Session_Launch;
 with Domain_Policy; use Domain_Policy;
 with Domain_Registry;
+with Zone_Config;
+with CCL.Service_Roles;
+with CCL.Setting_Codecs.Trust_Policy;
+with CCL.Setting_Codecs.Trust_Zone;
 with Clipboard_Gestures; use Clipboard_Gestures;
 with Clipboard_Domain_Policy; use Clipboard_Domain_Policy;
 with Desktop_Seat_Policy;
@@ -14,7 +18,118 @@ with File_Picker_Policy;
 procedure Main is
    package LAtt renames Launch_Attenuation;
    package SL   renames Session_Launch;
+   package SR   renames CCL.Service_Roles;
+   package TP   renames CCL.Setting_Codecs.Trust_Policy;
+   package TZ   renames CCL.Setting_Codecs.Trust_Zone;
    use type LAtt.Rights_Mask;
+
+   function Cat_Tier (Role : Service_Role_Index) return Role_Tier is
+     (Zone_Config.To_DP_Tier (SR.Catalog_Tier_Of (Unsigned_32 (Role))));
+
+   function Load_Fixture
+     (Source     : String;
+      Seg        : Path_Segment_Id;
+      Auth_Floor : Admin_Auth_Policy := Password_Admin_Policy) return Domain_Spec
+   is
+      Cfg    : TZ.Trust_Zone_Value;
+      Dec_OK : Boolean := False;
+      P_Kind : Principal_Kind := Standard_User;
+      Spec   : Domain_Spec;
+      Accent : Unsigned_32 := 0;
+      Val_OK : Boolean := False;
+      pragma Unreferenced (P_Kind, Accent);
+   begin
+      TZ.Decode (Source, Cfg, Dec_OK);
+      if not Dec_OK then
+         raise Program_Error with "Fixture Trust_Zone decode failed";
+      end if;
+      Zone_Config.To_Domain_Spec
+        (Cfg, Seg, P_Kind, Spec, Accent, Val_OK, Auth_Floor => Auth_Floor);
+      if not Val_OK then
+         raise Program_Error with "Fixture Zone_Config validation failed";
+      end if;
+      return Spec;
+   end Load_Fixture;
+
+   Seg_Work_Fixture  : constant Path_Segment_Id := 20;
+   Seg_Web_Fixture   : constant Path_Segment_Id := 30;
+   Seg_Vault_Fixture : constant Path_Segment_Id := 40;
+   Seg_Agent_Fixture : constant Path_Segment_Id := 50;
+   Seg_Admin_Fixture : constant Path_Segment_Id := 55;
+   Accent_Work_Test  : constant Unsigned_32 := 16#0016_A34A#;
+   Accent_Web_Test   : constant Unsigned_32 := 16#00D9_7706#;
+   Accent_Vault_Test : constant Unsigned_32 := 16#00DC_2626#;
+
+   Work_Spec_Cfg : constant Domain_Spec := Load_Fixture
+     ("(Trust_Zone label => ""Work"" principal => Zone_Principal.Standard_User template => false " &
+      "color => (Zone_RGB red => 22 green => 163 blue => 74) " &
+      "storage => (Zone_Storage home => ""@system/domains/work"" rw => ""@system/work"" ro => """" ephemeral => false sys_ro => true) " &
+      "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128) " &
+      "unlock => (Zone_Unlock auth => Zone_Auth.Password presence => false confirm => false) " &
+      "shielded => false debug => true subdomains => 2 rank => 0 " &
+      "roles => ""desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"" " &
+      "categories => ""Development Tools System"")",
+      Seg_Work_Fixture);
+
+   Web_Spec_Cfg : constant Domain_Spec := Load_Fixture
+     ("(Trust_Zone label => ""Web"" principal => Zone_Principal.Standard_User template => false " &
+      "color => (Zone_RGB red => 217 green => 119 blue => 6) " &
+      "storage => (Zone_Storage home => ""@system/domains/web"" rw => ""@system/ladybird-profile"" ro => """" ephemeral => true sys_ro => true) " &
+      "network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64) " &
+      "unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false) " &
+      "shielded => true debug => false subdomains => 2 rank => 0 " &
+      "roles => ""desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"" " &
+      "categories => ""Web"")",
+      Seg_Web_Fixture);
+
+   Vault_Spec_Cfg : constant Domain_Spec := Load_Fixture
+     ("(Trust_Zone label => ""Vault"" principal => Zone_Principal.Standard_User template => false " &
+      "color => (Zone_RGB red => 220 green => 38 blue => 38) " &
+      "storage => (Zone_Storage home => ""@system/domains/vault"" rw => """" ro => """" ephemeral => false sys_ro => false) " &
+      "network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0) " &
+      "unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true) " &
+      "shielded => true debug => false subdomains => 0 rank => 2 " &
+      "roles => ""desktop filesystem secrets hwkey config logstore clock file-picker launcher"" " &
+      "categories => """")",
+      Seg_Vault_Fixture);
+
+   Agent_Spec_Cfg : constant Domain_Spec := Load_Fixture
+     ("(Trust_Zone label => ""Agent"" principal => Zone_Principal.Autonomous_Agent template => true " &
+      "color => (Zone_RGB red => 124 green => 58 blue => 237) " &
+      "storage => (Zone_Storage home => ""@system/users/agent"" rw => """" ro => ""@system/storehouse"" ephemeral => false sys_ro => true) " &
+      "network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32) " &
+      "unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false) " &
+      "shielded => false debug => false subdomains => 2 rank => 0 " &
+      "roles => ""filesystem network-stack tls config secrets logstore clock llm log-observer process-observer"" " &
+      "categories => """")",
+      Seg_Agent_Fixture);
+
+   SSO_Admin_Spec_Cfg : constant Domain_Spec := Load_Fixture
+     ("(Trust_Zone label => ""Ops-SSO"" principal => Zone_Principal.Admin_User template => false " &
+      "color => (Zone_RGB red => 14 green => 116 blue => 144) " &
+      "storage => (Zone_Storage home => ""@system/domains/ops"" rw => """" ro => """" ephemeral => false sys_ro => true) " &
+      "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128) " &
+      "unlock => (Zone_Unlock auth => Zone_Auth.Federated_MFA presence => false confirm => true) " &
+      "shielded => false debug => true subdomains => 1 rank => 0 " &
+      "roles => ""desktop filesystem network-stack process-manager config logstore clock snapshots-observer snapshots-control power-sources netmgr wifi device-manager disk-install acpi role:98 role:99"" " &
+      "categories => """")",
+      Seg_Admin_Fixture,
+      Auth_Floor => SSO_Admin_Policy);
+
+   PW_Admin_Source : constant String :=
+     "(Trust_Zone label => ""Owner-PW"" principal => Zone_Principal.Machine_Owner template => false " &
+     "color => (Zone_RGB red => 37 green => 99 blue => 235) " &
+     "storage => (Zone_Storage home => ""@system/domains/owner"" rw => """" ro => """" ephemeral => false sys_ro => true) " &
+     "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128) " &
+     "unlock => (Zone_Unlock auth => Zone_Auth.Password presence => false confirm => true) " &
+     "shielded => false debug => true subdomains => 2 rank => 0 " &
+     "roles => ""desktop filesystem network-stack config logstore clock snapshots-control power-sources wifi role:98 role:99"" " &
+     "categories => """")";
+
+   PW_Admin_Spec_Under_PW : constant Domain_Spec :=
+     Load_Fixture (PW_Admin_Source, 56, Auth_Floor => Password_Admin_Policy);
+   PW_Admin_Spec_Under_HW : constant Domain_Spec :=
+     Load_Fixture (PW_Admin_Source, 57, Auth_Floor => Hardware_Key_Admin_Policy);
 
    Checks : Natural := 0;
    Failed : Natural := 0;
@@ -224,27 +339,27 @@ begin
    begin
       DR.Register_Root_Domain (Reg, System_Domain, "System", DR.Accent_System, DR.System_Spec, OK);
       Check (OK, "Register System root domain");
-      DR.Register_Root_Domain (Reg, Id_Work, "Work", DR.Accent_Work, DR.Work_Spec, OK);
+      DR.Register_Root_Domain (Reg, Id_Work, "Work", Accent_Work_Test, Work_Spec_Cfg, OK);
       Check (OK, "Register Work root domain");
-      DR.Register_Root_Domain (Reg, Id_Web, "Web", DR.Accent_Web, DR.Web_Spec, OK);
+      DR.Register_Root_Domain (Reg, Id_Web, "Web", Accent_Web_Test, Web_Spec_Cfg, OK);
       Check (OK, "Register Web root domain");
-      DR.Register_Root_Domain (Reg, Id_Vault, "Vault", DR.Accent_Vault, DR.Vault_Spec, OK);
+      DR.Register_Root_Domain (Reg, Id_Vault, "Vault", Accent_Vault_Test, Vault_Spec_Cfg, OK);
       Check (OK, "Register Vault root domain");
 
       --  Valid narrowed sub-domain under Work.
-      Sub_Spec := DR.Work_Spec;
+      Sub_Spec := Work_Spec_Cfg;
       Sub_Spec.Envelope.Subdomain_Budget := 1;
       Sub_Spec.Envelope.Storage.Root_Path :=
-        (Depth => 3, Segments => [1 => DR.Seg_Domains, 2 => DR.Seg_Work, 3 => 99, others => No_Segment]);
+        (Depth => 3, Segments => [1 => DR.Seg_Domains, 2 => Seg_Work_Fixture, 3 => 99, others => No_Segment]);
       Sub_Spec.Envelope.Network.Allow_LAN := False;
-      DR.Register_Subdomain (Reg, Id_Work, Id_Sub, "Work-Sub", DR.Accent_Work, Sub_Spec, OK);
+      DR.Register_Subdomain (Reg, Id_Work, Id_Sub, "Work-Sub", Accent_Work_Test, Sub_Spec, OK);
       Check (OK, "Narrowed sub-domain under Work admitted");
 
       --  Escalation attempt under Web (trying to enable Allow_LAN) refused.
-      Sub_Spec := DR.Web_Spec;
+      Sub_Spec := Web_Spec_Cfg;
       Sub_Spec.Envelope.Subdomain_Budget := 1;
       Sub_Spec.Envelope.Network.Allow_LAN := True;
-      DR.Register_Subdomain (Reg, Id_Web, Id_Bad, "Web-Escalated", DR.Accent_Web, Sub_Spec, OK);
+      DR.Register_Subdomain (Reg, Id_Web, Id_Bad, "Web-Escalated", Accent_Web_Test, Sub_Spec, OK);
       Check (not OK, "Web sub-domain escalating Allow_LAN refused");
 
       --  Vault (Rank 2) -> Web (Rank 0) bridge refused without Guard, allowed with Guard.
@@ -280,19 +395,19 @@ begin
            (Authenticated => True, Principal_Id => 2002, Auth => Federated_MFA,
             Presence => Local_Touch, Confirmed_Recently => True,
             Issuer => Issuer_Federated_IdP);
-         Q_Parent  : Domain_Envelope := DR.Work_Spec.Envelope;
-         Q_Req     : Domain_Envelope := DR.Work_Spec.Envelope;
+         Q_Parent  : Domain_Envelope := Work_Spec_Cfg.Envelope;
+         Q_Req     : Domain_Envelope := Work_Spec_Cfg.Envelope;
          Q_Atten   : Domain_Envelope;
-         Byod_Spec : Domain_Spec := DR.Work_Spec;
-         Work_Child : Domain_Spec := DR.Work_Spec;
+         Byod_Spec : Domain_Spec := Work_Spec_Cfg;
+         Work_Child : Domain_Spec := Work_Spec_Cfg;
       begin
          Check (Can_Manage_Ownership (Machine_Owner)
                 and then not Can_Manage_Ownership (Admin_User)
                 and then not Can_Administer_Principal (Admin_User, Machine_Owner)
                 and then Can_Administer_Principal (Machine_Owner, Admin_User),
                 "Owner vs. Admin separation enforced");
-         Check (not Can_Access_Sealed_Zone (DR.Vault_Spec, Remote_PW)
-                and then Can_Access_Sealed_Zone (DR.Vault_Spec, Alice_HW),
+         Check (not Can_Access_Sealed_Zone (Vault_Spec_Cfg, Remote_PW)
+                and then Can_Access_Sealed_Zone (Vault_Spec_Cfg, Alice_HW),
                 "Sealed Zone requires satisfying Unlock_Claims (Local_Touch)");
 
          Q_Parent.Storage.Quota_Bytes := 10_000_000;
@@ -307,23 +422,23 @@ begin
                 "Oversized child storage quota clamped to parent cap");
 
          DR.Register_Root_Domain
-           (Reg, Id_Alice, "Alice", DR.Accent_Personal, DR.Work_Spec, OK,
+           (Reg, Id_Alice, "Alice", DR.Accent_User, Work_Spec_Cfg, OK,
             Kind => Machine_Owner, Isolate_Claims => True);
          Check (OK, "Register Alice root principal");
          DR.Register_Root_Domain
-           (Reg, Id_Agent, "Agent-Coder", DR.Accent_Agent, DR.Agent_Spec, OK,
+           (Reg, Id_Agent, "Agent-Coder", DR.Accent_Agent, Agent_Spec_Cfg, OK,
             Kind => Autonomous_Agent, Isolate_Claims => True);
          Check (OK, "Register Autonomous Agent root principal");
 
          Work_Child.Envelope.Subdomain_Budget := 1;
          DR.Register_Subdomain
-           (Reg, Id_Alice, Id_A_Work, "Work", DR.Accent_Work, Work_Child, OK);
+           (Reg, Id_Alice, Id_A_Work, "Work", Accent_Work_Test, Work_Child, OK);
          Check (OK, "Register Alice/Work child Zone");
 
          Byod_Spec.Envelope.Subdomain_Budget := 1;
          Byod_Spec.Shielded := True;
          DR.Register_Subdomain
-           (Reg, Id_Alice, Id_Byod, "Work-Acme", DR.Accent_Web, Byod_Spec, OK);
+           (Reg, Id_Alice, Id_Byod, "Work-Acme", Accent_Web_Test, Byod_Spec, OK);
          Check (OK, "Register Alice/Work-Acme BYOD child Zone");
 
          --  Update Alice root claims: inherited by Alice/Work, NEVER leaks to Agent.
@@ -410,14 +525,298 @@ begin
              "Guest seat isolates surfaces and clipboard from Owner/System");
       DSP.Exit_Guest (S, Revoke_Id);
       Check (Revoke_Id = Id_Guest and then not DSP.Is_Guest_Active (S)
-             and then DSP.Surface_Visible (S, Id_Work, Id_Alice),
-             "Exit_Guest returns Guest root for atomic Revoke and restores Owner");
+             and then DSP.Is_Locked (S)
+             and then not DSP.Surface_Visible (S, Id_Work, Id_Alice)
+             and then not DSP.Clipboard_Permitted (S, Id_Alice, Id_Alice),
+             "Exit_Guest returns Guest root for atomic Revoke and locks seat to Greeter");
       DSP.Unlock_Principal (S, Id_Alice);
       Check (DSP.Surface_Visible (S, Id_Work, Id_Alice)
              and then not DSP.Surface_Visible (S, Id_Web, Id_Bob)
              and then DSP.Clipboard_Permitted (S, Id_Alice, Id_Alice)
              and then not DSP.Clipboard_Permitted (S, Id_Alice, Id_Bob),
              "Multi-user Alice seat hides Bob surfaces and isolates clipboard");
+   end;
+
+   --  Monotonic Trust Domain launch checks (Can_Launch_Into / Is_Within_Subtree).
+   declare
+      R           : Domain_Registry.Registry;
+      Id_Sub      : constant Domain_Identity := Encode (30, 1);
+      OK          : Boolean;
+      Sub_Spec    : Domain_Spec := Work_Spec_Cfg;
+   begin
+      Sub_Spec.Envelope.Subdomain_Budget := 1;
+      Domain_Registry.Register_Root_Domain
+        (R, System_Domain, "System", Domain_Registry.Accent_System,
+         Domain_Registry.System_Spec, OK, Kind => System_Principal);
+      Check (OK, "Register System_Domain for launch checks");
+      Domain_Registry.Register_Root_Domain
+        (R, Id_Work, "Work", Accent_Work_Test, Work_Spec_Cfg, OK);
+      Check (OK, "Register Work for launch checks");
+      Domain_Registry.Register_Root_Domain
+        (R, Id_Web, "Web", Accent_Web_Test, Web_Spec_Cfg, OK);
+      Check (OK, "Register Web for launch checks");
+      Domain_Registry.Register_Subdomain
+        (R, Id_Work, Id_Sub, "Work-Child", Accent_Work_Test, Sub_Spec, OK);
+      Check (OK, "Register Work child subdomain for launch checks");
+
+      Check (Domain_Registry.Is_Within_Subtree (R, Id_Work, Id_Work),
+             "Work is within its own subtree");
+      Check (Domain_Registry.Is_Within_Subtree (R, Id_Sub, Id_Work),
+             "Work-Child is within Work subtree");
+      Check (not Domain_Registry.Is_Within_Subtree (R, Id_Work, Id_Sub),
+             "Work is not within Work-Child subtree");
+      Check (not Domain_Registry.Is_Within_Subtree (R, Id_Work, Id_Web),
+             "Work is not within Web subtree");
+
+      Check (Domain_Registry.Can_Launch_Into (R, System_Domain, Id_Work, False),
+             "System_Domain Trusted Path may launch into Work");
+      Check (Domain_Registry.Can_Launch_Into (R, System_Domain, Id_Web, False),
+             "System_Domain Trusted Path may launch into Web");
+      Check (not Domain_Registry.Can_Launch_Into (R, System_Domain, System_Domain, False),
+             "Interactive launch into System_Domain is refused");
+      Check (Domain_Registry.Can_Launch_Into (R, System_Domain, System_Domain, True),
+             "System startup plan may launch into System_Domain");
+      Check (Domain_Registry.Can_Launch_Into (R, Id_Work, Id_Work, False),
+             "Work may launch into itself");
+      Check (Domain_Registry.Can_Launch_Into (R, Id_Work, Id_Sub, False),
+             "Work may launch into child subdomain");
+      Check (not Domain_Registry.Can_Launch_Into (R, Id_Sub, Id_Work, False),
+             "Child subdomain cannot climb into parent Work");
+      Check (not Domain_Registry.Can_Launch_Into (R, Id_Web, Id_Work, False),
+             "Web cannot move laterally into Work");
+      Check (not Domain_Registry.Can_Launch_Into (R, Id_Web, System_Domain, False),
+             "Web cannot escalate into System_Domain");
+
+      Domain_Registry.Set_Frozen (R, Id_Work, True, OK);
+      Check (OK and then not Domain_Registry.Can_Launch_Into (R, System_Domain, Id_Work, False),
+             "Frozen domain refuses launches even from System_Domain");
+      Check (not Domain_Registry.Can_Launch_Into (R, System_Domain, Id_Sub, False),
+             "Child of frozen parent refuses launches (Any_Ancestor_Frozen)");
+      Check (not Domain_Registry.Can_Launch_Into (R, No_Domain, Id_Web, False),
+             "No_Domain caller fails closed outside System_Startup");
+
+      --  SEC-027.2: strong-typed witness gates (Vetted_Launch_Target & Vetted_Control_Decision).
+      declare
+         V_Launch : Domain_Registry.Vetted_Launch_Target;
+         D_Ctrl   : Domain_Registry.Vetted_Control_Decision;
+         Id_Owner : constant Domain_Identity := Encode (31, 1);
+         Id_Admin : constant Domain_Identity := Encode (32, 1);
+         Frz_Cnt  : Domain_Registry.Domain_Count := 0;
+         Weak_Sub : Domain_Spec := Work_Spec_Cfg;
+      begin
+         Domain_Registry.Resolve_Launch (R, No_Domain, Id_Web, No_Domain, False, V_Launch);
+         Check (not Domain_Registry.Is_Allowed (V_Launch),
+                "SEC-027.2: Resolve_Launch fails closed for No_Domain caller");
+         Domain_Registry.Resolve_Launch (R, Id_Web, No_Domain, No_Domain, False, V_Launch);
+         Check (Domain_Registry.Is_Allowed (V_Launch)
+                and then Domain_Registry.Target_Of (V_Launch) = Id_Web,
+                "SEC-027.2: Resolve_Launch inherits active non-System caller domain");
+         Domain_Registry.Resolve_Launch (R, System_Domain, Id_Web, No_Domain, False, V_Launch);
+         Check (Domain_Registry.Is_Allowed (V_Launch)
+                and then Domain_Registry.Target_Of (V_Launch) = Id_Web,
+                "SEC-027.2: Resolve_Launch allows System Trusted Path into Web");
+         Domain_Registry.Resolve_Launch (R, Id_Web, System_Domain, No_Domain, False, V_Launch);
+         Check (not Domain_Registry.Is_Allowed (V_Launch),
+                "SEC-027.2: Resolve_Launch blocks Web escalating to System");
+
+         --  Unlock_Claims monotonicity on sub-domain spawn.
+         Weak_Sub.Envelope.Subdomain_Budget := 1;
+         Weak_Sub.Unlock_Claims.Require_Auth := False;
+         Check (not Can_Spawn_Subdomain (Work_Spec_Cfg, Weak_Sub),
+                "SEC-027.2: Can_Spawn_Subdomain refuses weakening Unlock_Claims");
+
+         --  Ownership separation in Authorize_Mint_Principal & Authorize_Control_Target.
+         Domain_Registry.Register_Root_Domain
+           (R, Id_Owner, "Owner", Accent_Work_Test, PW_Admin_Spec_Under_PW, OK,
+            Kind => Machine_Owner);
+         Check (OK, "Register Machine_Owner for control-witness checks");
+         Domain_Registry.Register_Root_Domain
+           (R, Id_Admin, "Admin", Accent_Work_Test, SSO_Admin_Spec_Cfg, OK,
+            Kind => Admin_User);
+         Check (OK, "Register Admin_User for control-witness checks");
+
+         Domain_Registry.Authorize_Mint_Principal (R, Id_Admin, True, Machine_Owner, D_Ctrl);
+         Check (not Domain_Registry.Is_Authorized (D_Ctrl),
+                "SEC-027.2: Admin_User cannot mint Machine_Owner");
+         Domain_Registry.Authorize_Mint_Principal (R, Id_Owner, True, Machine_Owner, D_Ctrl);
+         Check (Domain_Registry.Is_Authorized (D_Ctrl),
+                "SEC-027.2: Machine_Owner with badge may mint Machine_Owner");
+         Domain_Registry.Authorize_Control_Target (R, Id_Admin, True, Id_Owner, D_Ctrl);
+         Check (not Domain_Registry.Is_Authorized (D_Ctrl),
+                "SEC-027.2: Admin_User cannot freeze/revoke Machine_Owner");
+         Domain_Registry.Authorize_Control_Target (R, Id_Admin, True, Id_Web, D_Ctrl);
+         Check (Domain_Registry.Is_Authorized (D_Ctrl),
+                "SEC-027.2: Admin_User with badge may control Standard_User Web");
+         Domain_Registry.Authorize_Control_Target (R, Id_Web, True, Id_Work, D_Ctrl);
+         Check (not Domain_Registry.Is_Authorized (D_Ctrl),
+                "SEC-027.2: Standard_User cannot control sibling even with badge");
+
+         --  Freeze_Subtree cascades to descendants.
+         Domain_Registry.Set_Frozen (R, Id_Work, False, OK);
+         Domain_Registry.Freeze_Subtree (R, Id_Work, Frz_Cnt);
+         Check (Frz_Cnt = 2 and then Domain_Registry.Any_Ancestor_Frozen (R, Id_Sub),
+                "SEC-027.2: Freeze_Subtree cascades to Work and Work-Child");
+      end;
+   end;
+
+   --  CTX-002.1 & Config-Driven Zones: role admission, dynamic tiers, & trust.policy.
+   declare
+      RW  : constant LAtt.Rights_Mask := LAtt.Read_Right + LAtt.Write_Right;
+      Pol : constant Admin_Auth_Policy := Password_Admin_Policy;
+   begin
+      --  Untrusted Web Zone denied privileged power, network admin, secrets, hwkey, debug, snapshots.
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Service, Role_Power, Cat_Tier (Role_Power), RW, False),
+             "CTX-002.1: Web denied power (role 42)");
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Observation, Role_Power_Sources, Cat_Tier (Role_Power_Sources), RW, False),
+             "CTX-002.1: Web denied power-sources (role 49)");
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Service, Role_Netmgr, Cat_Tier (Role_Netmgr), RW, False),
+             "CTX-002.1: Web denied netmgr (role 12)");
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Service, Role_WiFi, Cat_Tier (Role_WiFi), RW, False),
+             "CTX-002.1: Web denied wifi (role 33)");
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Service, Role_Secrets, Cat_Tier (Role_Secrets), RW, False),
+             "CTX-002.1: Web denied secrets (role 38)");
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Service, Role_HWKey, Cat_Tier (Role_HWKey), RW, False),
+             "CTX-002.1: Web denied hwkey (role 54)");
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Observation, Role_Snapshots_Observer, Cat_Tier (Role_Snapshots_Observer), RW, False),
+             "CTX-002.1: Web denied snapshots-observer (role 55)");
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Observation, Role_Snapshots_Control, Cat_Tier (Role_Snapshots_Control), RW, False),
+             "CTX-002.1: Web denied snapshots-control (role 56)");
+      Check (not Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Observation, Role_Debug_Session, Cat_Tier (Role_Debug_Session), RW, False),
+             "CTX-002.1: Web denied debug-session (role 48)");
+      Check (Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Service, Role_Desktop, Cat_Tier (Role_Desktop), RW, False)
+             and then Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Service, Role_Filesystem, Cat_Tier (Role_Filesystem), RW, False)
+             and then Session_Role_Admitted (Standard_User, Web_Spec_Cfg, Pol, SL.Outbound_Network, 0, Standard_Role, 0, False),
+             "CTX-002.1: Web admitted desktop, filesystem, and outbound web");
+
+      --  Work Zone admitted secrets/debug/snapshots-observer but still denied privileged admin roles.
+      Check (Session_Role_Admitted (Standard_User, Work_Spec_Cfg, Pol, SL.Service, Role_Secrets, Cat_Tier (Role_Secrets), RW, False)
+             and then Session_Role_Admitted (Standard_User, Work_Spec_Cfg, Pol, SL.Observation, Role_Snapshots_Observer, Cat_Tier (Role_Snapshots_Observer), RW, False)
+             and then Session_Role_Admitted (Standard_User, Work_Spec_Cfg, Pol, SL.Observation, Role_Debug_Session, Cat_Tier (Role_Debug_Session), RW, False),
+             "CTX-002.1: Work admitted secrets, snapshots-observer, debug-session");
+      Check (not Session_Role_Admitted (Standard_User, Work_Spec_Cfg, Pol, SL.Observation, Role_Snapshots_Control, Cat_Tier (Role_Snapshots_Control), RW, False)
+             and then not Session_Role_Admitted (Standard_User, Work_Spec_Cfg, Pol, SL.Service, Role_Power, Cat_Tier (Role_Power), RW, False)
+             and then not Session_Role_Admitted (Standard_User, Work_Spec_Cfg, Pol, SL.Service, Role_WiFi, Cat_Tier (Role_WiFi), RW, False)
+             and then not Session_Role_Admitted (Standard_User, Work_Spec_Cfg, Pol, SL.Service, Role_Installer, Cat_Tier (Role_Installer), RW, False),
+             "CTX-002.1: Work denied snapshots-control, power, wifi, installer");
+
+      --  Vault Zone (offline) admitted secrets & hwkey but strictly denied network & privileged roles.
+      Check (Session_Role_Admitted (Standard_User, Vault_Spec_Cfg, Pol, SL.Service, Role_Secrets, Cat_Tier (Role_Secrets), RW, False)
+             and then Session_Role_Admitted (Standard_User, Vault_Spec_Cfg, Pol, SL.Service, Role_HWKey, Cat_Tier (Role_HWKey), RW, False),
+             "CTX-002.1: Vault admitted secrets and hwkey");
+      Check (not Session_Role_Admitted (Standard_User, Vault_Spec_Cfg, Pol, SL.Outbound_Network, 0, Standard_Role, 0, False)
+             and then not Session_Role_Admitted (Standard_User, Vault_Spec_Cfg, Pol, SL.Service, Role_Netstack, Cat_Tier (Role_Netstack), RW, False)
+             and then not Session_Role_Admitted (Standard_User, Vault_Spec_Cfg, Pol, SL.Service, Role_Power, Cat_Tier (Role_Power), RW, False),
+             "CTX-002.1: Vault denied outbound network, netstack, and power");
+
+      --  Ephemeral Guest strictly denied secrets, hwkey, snapshots, and privileged roles even if spec tried.
+      Check (not Session_Role_Admitted (Ephemeral_Guest, Work_Spec_Cfg, Pol, SL.Service, Role_Secrets, Cat_Tier (Role_Secrets), RW, False)
+             and then not Session_Role_Admitted (Ephemeral_Guest, Work_Spec_Cfg, Pol, SL.Service, Role_HWKey, Cat_Tier (Role_HWKey), RW, False)
+             and then not Session_Role_Admitted (Ephemeral_Guest, Work_Spec_Cfg, Pol, SL.Observation, Role_Snapshots_Observer, Cat_Tier (Role_Snapshots_Observer), RW, False),
+             "CTX-002.1: Ephemeral Guest hard-denied secrets, hwkey, snapshots-observer");
+
+      --  System boot plan retains privileged roles for trusted base services.
+      Check (Session_Role_Admitted (System_Principal, Domain_Registry.System_Spec, Pol, SL.Observation, Role_Power_Sources, Cat_Tier (Role_Power_Sources), RW, True)
+             and then Session_Role_Admitted (System_Principal, Domain_Registry.System_Spec, Pol, SL.Observation, Role_Snapshots_Control, Cat_Tier (Role_Snapshots_Control), RW, True)
+             and then Session_Role_Admitted (System_Principal, Domain_Registry.System_Spec, Pol, SL.Service, 99, TCB_Hardware, RW, True),
+             "CTX-002.1: System boot plan retains privileged and dynamic TCB roles");
+
+      --  Policy-configured Principal Claims floor (`trust.policy`) + dynamic Role_Tier checks.
+      declare
+         Pol_Val : TP.Trust_Policy_Value;
+         Pol_OK  : Boolean := False;
+         Pol_HW  : Admin_Auth_Policy;
+         Hostile_Roles : constant Role_Set :=
+           Zone_Config.Parse_Role_Set
+             ("desktop power wifi installer snapshots-control netmgr device-manager disk-install filesystem role:98",
+              Allow_Admin => False);
+         Bad_Cfg       : TZ.Trust_Zone_Value;
+         Dec_OK        : Boolean := False;
+         Bad_Kind      : Principal_Kind := Standard_User;
+         Bad_Spec      : Domain_Spec;
+         Bad_Accent    : Unsigned_32 := 0;
+         Val_OK        : Boolean := False;
+         pragma Unreferenced (Bad_Kind, Bad_Spec, Bad_Accent);
+      begin
+         TP.Decode
+           ("(Trust_Policy admin_min_auth => Policy_Auth.Hardware_Key require_admin_presence => false require_admin_confirm => true)",
+            Pol_Val, Pol_OK);
+         Pol_HW := Zone_Config.To_Admin_Auth_Policy (Pol_Val);
+         Check (Pol_OK and then Pol_HW.Min_Auth = Hardware_Key
+                and then not Pol_HW.Require_Local_Presence
+                and then Pol_HW.Require_Recent_Confirm,
+                "Trust_Policy codec decodes Hardware_Key policy floor");
+
+         --  Password-only Machine_Owner (no hardware key) IS admitted under Password_Admin_Policy!
+         Check (Session_Role_Admitted (Machine_Owner, PW_Admin_Spec_Under_PW, Password_Admin_Policy, SL.Observation, Role_Snapshots_Control, Admin_Control, RW, False)
+                and then Session_Role_Admitted (Machine_Owner, PW_Admin_Spec_Under_PW, Password_Admin_Policy, SL.Observation, Role_Power_Sources, Standard_Role, RW, False)
+                and then Session_Role_Admitted (Machine_Owner, PW_Admin_Spec_Under_PW, Password_Admin_Policy, SL.Service, Role_WiFi, Admin_Control, RW, False)
+                and then Session_Role_Admitted (Machine_Owner, PW_Admin_Spec_Under_PW, Password_Admin_Policy, SL.Service, 98, Admin_Control, RW, False),
+                "Password-only Machine_Owner admitted admin + dynamic role:98 under Password_Admin_Policy");
+
+         --  Same Password-only Machine_Owner is DENIED under Hardware_Key / SSO policy floors!
+         Check (not Session_Role_Admitted (Machine_Owner, PW_Admin_Spec_Under_PW, Pol_HW, SL.Observation, Role_Snapshots_Control, Admin_Control, RW, False)
+                and then not Session_Role_Admitted (Machine_Owner, PW_Admin_Spec_Under_PW, SSO_Admin_Policy, SL.Service, 98, Admin_Control, RW, False)
+                and then not PW_Admin_Spec_Under_HW.Envelope.Allowed_Roles (Role_Snapshots_Control)
+                and then not PW_Admin_Spec_Under_HW.Envelope.Allowed_Roles (Role_WiFi),
+                "Password-only Machine_Owner denied admin roles when trust.policy requires Hardware_Key/SSO");
+
+         --  Dynamic third-party TCB_Hardware role #99 is ALWAYS DENIED to non-System even if allowed in config!
+         Check (not Session_Role_Admitted (Machine_Owner, PW_Admin_Spec_Under_PW, Password_Admin_Policy, SL.Service, 99, TCB_Hardware, RW, False)
+                and then not Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Service, 99, TCB_Hardware, RW, False)
+                and then not Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Startup_Only_Control, 99, TCB_Hardware, RW, False),
+                "Dynamic manifest-declared TCB_Hardware role #99 ALWAYS denied to non-System");
+
+         --  Hostile config role list strips catalog admin & TCB roles when Allow_Admin=False.
+         Check (Hostile_Roles (Role_Desktop) and then Hostile_Roles (Role_Filesystem)
+                and then Hostile_Roles (98)
+                and then not Hostile_Roles (Role_Power)
+                and then not Hostile_Roles (Role_WiFi)
+                and then not Hostile_Roles (Role_Installer)
+                and then not Hostile_Roles (Role_Snapshots_Control)
+                and then not Hostile_Roles (Role_Netmgr)
+                and then not Hostile_Roles (Role_Device_Manager)
+                and then not Hostile_Roles (Role_Disk_Install),
+                "Zone_Config strips catalog admin & TCB roles when Allow_Admin=False");
+
+         --  SSO-delegated Admin_User zone admits configured admin roles + dynamic role:98, NEVER TCB/hardware roles!
+         Check (Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Observation, Role_Snapshots_Control, Admin_Control, RW, False)
+                and then Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Observation, Role_Power_Sources, Standard_Role, RW, False)
+                and then Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Startup_Only_Control, Role_Netmgr, Admin_Control, RW, False)
+                and then Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Service, Role_WiFi, Admin_Control, RW, False)
+                and then Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Service, 98, Admin_Control, RW, False),
+                "SSO Admin_User zone admits explicitly delegated catalog & dynamic admin roles");
+         Check (not Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Service, Role_Device_Manager, Cat_Tier (Role_Device_Manager), RW, False)
+                and then not Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Startup_Only_Control, Role_Disk_Install, Cat_Tier (Role_Disk_Install), RW, False)
+                and then not Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Service, Role_ACPI, Cat_Tier (Role_ACPI), RW, False),
+                "SSO Admin_User zone NEVER admits irreducible TCB/hardware roles");
+         Check (not Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Startup_Only_Control, Role_Installer, Admin_Control, RW, False)
+                and then not Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Startup_Only_Control, Role_Power_Console, Admin_Control, RW, False),
+                "SSO Admin_User zone denies Startup_Only_Control roles not explicitly delegated");
+         Check (not Session_Role_Admitted (Standard_User, SSO_Admin_Spec_Cfg, Password_Admin_Policy, SL.Observation, Role_Snapshots_Control, Admin_Control, RW, False)
+                and then not Session_Role_Admitted (Standard_User, SSO_Admin_Spec_Cfg, Password_Admin_Policy, SL.Service, 98, Admin_Control, RW, False),
+                "Standard_User cannot assume catalog or dynamic admin roles even with same Domain_Spec");
+         Check (not Zone_Config.Safe_Place_Path ("@system")
+                and then not Zone_Config.Safe_Place_Path ("@system/")
+                and then not Zone_Config.Safe_Place_Path ("@system//domains")
+                and then not Zone_Config.Safe_Place_Path ("@system/domains/..")
+                and then not Zone_Config.Safe_Place_Path ("@system/domains/.")
+                and then not Zone_Config.Safe_Place_Path ("@system/domains/./x")
+                and then not Zone_Config.Safe_Place_Path ("@system/domains/work/")
+                and then not Zone_Config.Safe_Place_Path ("relative/path")
+                and then Zone_Config.Safe_Place_Path ("@system/domains/custom"),
+                "Zone_Config rejects bare @system, traversal, double/trailing slashes, and non-@ paths");
+         TZ.Decode
+           ("(Trust_Zone label => ""Bad"" principal => Zone_Principal.Standard_User template => false " &
+            "color => (Zone_RGB red => 1 green => 2 blue => 3) " &
+            "storage => (Zone_Storage home => ""@system"" rw => """" ro => """" ephemeral => false sys_ro => true) " &
+            "network => (Zone_Net profile => Zone_Network.None lan => true max_conn => 99) " &
+            "unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false) " &
+            "shielded => false debug => false subdomains => 0 rank => 0 roles => ""desktop"" categories => """")",
+            Bad_Cfg, Dec_OK);
+         Zone_Config.To_Domain_Spec (Bad_Cfg, 99, Bad_Kind, Bad_Spec, Bad_Accent, Val_OK);
+         Check (Dec_OK and then not Val_OK,
+                "Zone_Config rejects Trust_Zone with home => @system");
+      end;
    end;
 
    Put_Line ("domain-policy:" & Checks'Image & " checks," & Failed'Image & " failed");

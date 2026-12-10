@@ -36,6 +36,15 @@ ELF_MAGIC = b"\x7fELF"
 ELF_PROGRAM_TYPES = (2, 3)   # ET_EXEC, ET_DYN
 # The generated driver index devmgr binds devices by (docs/device-matching.md).
 DEVICE_INDEX_NAME = "devices.index"
+# The generated trust list procmgr verifies signatures against (SIGN-001).
+TRUST_LIST_NAME = "trust-list"
+BUILDER_KIND_CODES = {
+    "RELEASE": 0, "ORGANISATION": 1, "DEVICE_LOCAL": 2,
+    "HOST_DEVELOPMENT": 3, "TEST": 4,
+}
+CEILING_CODES = {
+    "APPLICATIONS_ONLY": 0, "SERVICES": 1, "HARDWARE_AND_SYSTEM": 2,
+}
 DRIVER_SUFFIX = ".drv"
 # One placed file. A named ceiling, not a fit: the device-build live RAM
 # root (live-rw.ext2 carrying the toolchain, a Storehouse and the source
@@ -141,6 +150,31 @@ def load_anchors(builders, imports):
     if unused:
         raise ValueError("unused imports: " + ", ".join(sorted(unused)))
     return anchors
+
+
+def encode_trust_list(builders, anchors):
+    """Encode the image's trust list in CBTRUST1 format for procmgr (SIGN-001)."""
+    out = bytearray()
+    out += b"CBTRUST1"
+    out += struct.pack("<IHH", 1, len(builders), 0)
+    for (kind, _name, ceiling, identities), anchor_path in zip(builders, anchors):
+        kind_code = BUILDER_KIND_CODES.get(kind)
+        ceiling_code = CEILING_CODES.get(ceiling)
+        if kind_code is None or ceiling_code is None:
+            raise ValueError(f"unsupported builder kind/ceiling: {kind}/{ceiling}")
+        der = read_regular(anchor_path, MAX_ANCHOR)
+        if not der:
+            raise ValueError(f"empty builder CA certificate: {anchor_path}")
+        prefixes = [p for p in identities.split(",") if p]
+        out += struct.pack("<BBHI", kind_code, ceiling_code, len(prefixes), len(der))
+        out += der
+        for prefix in prefixes:
+            raw = prefix.encode("ascii")
+            out += struct.pack("<H", len(raw))
+            out += raw
+    # Empty revocations (keys, certs, programs) for the base image trust list.
+    out += struct.pack("<HHH", 0, 0, 0)
+    return bytes(out)
 
 
 def refuse_unsigned(files, anchors, sign_tool):
@@ -279,6 +313,12 @@ def prepare(catalog, profile, inputs, private_roms=None, release=False, root=ROO
         if result.returncode:
             raise ValueError(result.stderr.strip())
         add("BOOTSTRAP", "CONTENT", "device-index", DEVICE_INDEX_NAME, output.read_bytes())
+
+    # The image's trust list (SIGN-001): procmgr verifies every live service
+    # switch and boot generation pin against it.
+    if any(f.region == "BOOTSTRAP" and f.destination == TRUST_LIST_NAME for f in files):
+        raise ValueError(f"{TRUST_LIST_NAME} is generated, not placed")
+    add("BOOTSTRAP", "CONTENT", "trust-list", TRUST_LIST_NAME, encode_trust_list(builders, anchors))
 
     # Validate native CCL inputs with the same frontend used during boot.
     with tempfile.TemporaryDirectory(prefix="ccl-image-config.") as directory:

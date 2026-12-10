@@ -28,6 +28,10 @@ with CCL.Setting_Codecs.Launch_Entry;
 with CCL.Setting_Codecs.Net_Interface;
 with CCL.Setting_Codecs.Log_Retention;
 with CCL.Setting_Codecs.System_Policy;
+with CCL.Setting_Codecs.Trust_Policy;
+with CCL.Setting_Codecs.Trust_Zone;
+with CCL.Setting_Codecs.Shortcut_Hints;
+with CCL.Setting_Codecs.Keymap_Override;
 with CCL.Setting_Codecs.Appearance;
 with CCL.Interfaces.Desktop_Launch.Icons;
 
@@ -133,6 +137,30 @@ procedure Setting_Codecs_Tests is
                Item : CCL.Setting_Codecs.System_Policy.System_Policy_Value;
             begin
                CCL.Setting_Codecs.System_Policy.Decode (Source, Item, OK);
+            end;
+         when Trust_Policy_Setting =>
+            declare
+               Item : CCL.Setting_Codecs.Trust_Policy.Trust_Policy_Value;
+            begin
+               CCL.Setting_Codecs.Trust_Policy.Decode (Source, Item, OK);
+            end;
+         when Trust_Zone_Setting =>
+            declare
+               Item : CCL.Setting_Codecs.Trust_Zone.Trust_Zone_Value;
+            begin
+               CCL.Setting_Codecs.Trust_Zone.Decode (Source, Item, OK);
+            end;
+         when Shortcut_Hints_Setting =>
+            declare
+               Item : CCL.Setting_Codecs.Shortcut_Hints.Shortcut_Hints_Value;
+            begin
+               CCL.Setting_Codecs.Shortcut_Hints.Decode (Source, Item, OK);
+            end;
+         when Keymap_Override_Setting =>
+            declare
+               Item : CCL.Setting_Codecs.Keymap_Override.Keymap_Override_Value;
+            begin
+               CCL.Setting_Codecs.Keymap_Override.Decode (Source, Item, OK);
             end;
          when Untyped =>
             null;
@@ -364,6 +392,16 @@ begin
       Decode ("(System_Policy debugging => Debugging.Off)", Item, OK);
       Check (not OK, "a misspelt gate is refused");
    end;
+   --  CTX-002: config-driven Trust Policy & Trust Zones.
+   Differential (Trust_Policy_Setting, "(Trust_Policy)");
+   Differential (Trust_Policy_Setting, "(Trust_Policy admin_min_auth => Policy_Auth.Hardware_Key require_admin_presence => true require_admin_confirm => true)");
+   Differential (Trust_Policy_Setting, "(Trust_Policy admin_min_auth => Policy_Auth.Federated_MFA require_admin_confirm => true)");
+   Differential
+     (Trust_Zone_Setting,
+      "(Trust_Zone label => ""Work"" color => (Zone_RGB red => 22 green => 163 blue => 74) " &
+      "storage => (Zone_Storage home => ""@system/domains/work"" rw => ""@system/work"") " &
+      "network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) " &
+      "debug => true roles => ""desktop filesystem"" categories => ""Development"")");
    Check (not Referenced (Log_Retention_Setting, "(Log_Retention per_source => 4096)"),
           "a Log_Retention needs all three ceilings");
    Check (not Referenced (Log_Retention_Setting, "(Log_Retention per_source => 10 boot => 64 total => 8192)"),

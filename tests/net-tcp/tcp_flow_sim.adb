@@ -8,13 +8,13 @@ with TCP_Sequence;   use TCP_Sequence;
 with TCP_Connection; use TCP_Connection;
 with Pool_Small;
 with Send_Chunked_Small;
-with Receive_Queue_64;
+with Receive_Chunked_Small;
 with Flow_Small;
 
 procedure TCP_Flow_Sim is
    package FL renames Flow_Small;
    package SQ renames Send_Chunked_Small;
-   package RQ renames Receive_Queue_64;
+   package RQ renames Receive_Chunked_Small;
    use type Pool_Small.Byte_Array;
 
    Failures : Natural := 0;
@@ -59,6 +59,7 @@ procedure TCP_Flow_Sim is
    ISS : constant array (Side) of Seq := [100, 5000];
 
    P     : Pool_Small.Pool;
+   RX_P  : Pool_Small.Pool;
    Flows : array (Side) of FL.Flow;
    Now   : FL.Time := 0;
    None  : constant RQ.Byte_Array (1 .. 0) := [others => 0];
@@ -125,7 +126,7 @@ procedure TCP_Flow_Sim is
          return;
       end if;
       Depth := Depth + 1;
-      FL.Arrive (Flows (To), P, Now, S, Text, ISS (To), O);
+      FL.Arrive (Flows (To), P, RX_P, Now, S, Text, ISS (To), O);
       if S.ACK then
          FL.Probe_Answered (Flows (To));
       end if;
@@ -143,7 +144,7 @@ procedure TCP_Flow_Sim is
       FIN    : Boolean;
    begin
       while F.E.C.St in Established | Close_Wait | Fin_Wait_1 | Closing | Last_Ack loop
-         FL.Send (F, P, Now, Buffer, First, Taken, FIN);
+         FL.Send (F, P, RX_P, Now, Buffer, First, Taken, FIN);
          exit when Taken = 0 and then not FIN;
          declare
             S    : Segment := Header (F);
@@ -168,7 +169,7 @@ procedure TCP_Flow_Sim is
          Gave_Up := True;
          return;
       end if;
-      FL.Retransmit_Timeout (F, P, Now);
+      FL.Retransmit_Timeout (F, P, RX_P, Now);
       Timeouts := Timeouts + 1;
       Check (F.Armed, "the timer restarts when it fires");
       case F.E.C.St is
@@ -189,8 +190,9 @@ procedure TCP_Flow_Sim is
    A_Closed, B_Closed : Boolean := False;
 begin
    Pool_Small.Initialize (P);
-   FL.Open_Passive (Flows (2), P, 2, MSS);
-   FL.Open_Active (Flows (1), P, 1, ISS (1), MSS, Now);
+   Pool_Small.Initialize (RX_P);
+   FL.Open_Passive (Flows (2), P, RX_P, 2, 2, MSS);
+   FL.Open_Active (Flows (1), P, RX_P, 1, 1, ISS (1), MSS, Now);
    Check (Flows (1).Armed, "the SYN starts the timer");
    Drop_Next := 1;   --  the first SYN is lost
    Transmit (1, (Seq_No => ISS (1), SYN => True, Window => Flows (1).E.C.Rcv_Wnd, others => <>), None);
@@ -204,18 +206,18 @@ begin
          B : FL.Flow renames Flows (2);
       begin
          if A.E.C.St = Established and then Written < Message then
-            FL.EP.Write (A.E, P, Sent_Data (Written + 1 .. Natural'Min (Written + 16, Message)),
+            FL.EP.Write (A.E, P, RX_P, Sent_Data (Written + 1 .. Natural'Min (Written + 16, Message)),
                          Accepted);
             Written := Written + Accepted;
          end if;
          --  Close with data still in flight: an ACK for the data must not
          --  stop the timer that covers the (lost) FIN.
          if not A_Closed and then Written = Message then
-            FL.EP.Close (A.E, P);
+            FL.EP.Close (A.E, P, RX_P);
             A_Closed := True;
          end if;
          if B.E.C.St not in Closed | Listen | Syn_Sent then
-            FL.EP.Read (B.E, P, Out_Buf, Read_Got);
+            FL.EP.Read (B.E, P, RX_P, Out_Buf, Read_Got);
             for K in 1 .. Read_Got loop
                if Got < Message then
                   Got := Got + 1;
@@ -226,7 +228,7 @@ begin
                Transmit (2, Header (B), None);   --  the window reopened
             end if;
             if not B_Closed and then B.E.C.St = Close_Wait and then Got = Message then
-               FL.EP.Close (B.E, P);
+               FL.EP.Close (B.E, P, RX_P);
                B_Closed := True;
             end if;
          end if;
@@ -246,6 +248,7 @@ begin
    Check (Flows (2).E.C.St = Closed, "the passive closer is closed");
    Check (not Flows (1).Armed and then not Flows (2).Armed, "no timer left running");
    Check (SQ.Chunks_Held (Flows (2).E.S) = 0, "the closed side holds no chunks");
+   Check (RQ.Chunks_Held (Flows (2).E.R) = 0, "the closed side holds no RX chunks");
    Check (Drops > Timeouts, "most losses are recovered without waiting for the timer");
    Put_Line ("segments:" & Segments'Image & ", lost:" & Drops'Image & ", timeouts:" & Timeouts'Image &
              ", time (ms):" & Now'Image & ", RTO:" & Flows (1).RTO.RTO'Image);
@@ -255,15 +258,16 @@ begin
    --  FINs cross, both sides reach CLOSING, the ACKs that would end it are
    --  lost, and only retransmitting the FIN from CLOSING finishes the close.
    Pool_Small.Initialize (P);
+   Pool_Small.Initialize (RX_P);
    Loss_Percent_Now := 0;
    Drop_Fin := False;
-   FL.Open_Passive (Flows (2), P, 2, MSS);
-   FL.Open_Active (Flows (1), P, 1, ISS (1), MSS, Now);
+   FL.Open_Passive (Flows (2), P, RX_P, 2, 2, MSS);
+   FL.Open_Active (Flows (1), P, RX_P, 1, 1, ISS (1), MSS, Now);
    Transmit (1, (Seq_No => ISS (1), SYN => True, Window => Flows (1).E.C.Rcv_Wnd, others => <>), None);
    Check (Flows (1).E.C.St = Established and then Flows (2).E.C.St = Established,
           "crossing FINs: connected");
-   FL.EP.Close (Flows (1).E, P);
-   FL.EP.Close (Flows (2).E, P);
+   FL.EP.Close (Flows (1).E, P, RX_P);
+   FL.EP.Close (Flows (2).E, P, RX_P);
    Drop_Acks := True;
    Holding := True;
    Pump (1);
@@ -291,11 +295,12 @@ begin
    --  is lost. Nothing is in flight, so no retransmission would bring the
    --  update: only the persist timer's probes do.
    Pool_Small.Initialize (P);
+   Pool_Small.Initialize (RX_P);
    Loss_Percent_Now := 0;
    Drop_Fin := False;
    Gave_Up := False;
-   FL.Open_Passive (Flows (2), P, 2, MSS);
-   FL.Open_Active (Flows (1), P, 1, ISS (1), MSS, Now);
+   FL.Open_Passive (Flows (2), P, RX_P, 2, 2, MSS);
+   FL.Open_Active (Flows (1), P, RX_P, 1, 1, ISS (1), MSS, Now);
    Transmit (1, (Seq_No => ISS (1), SYN => True, Window => Flows (1).E.C.Rcv_Wnd, others => <>), None);
    declare
       A : FL.Flow renames Flows (1);
@@ -304,7 +309,7 @@ begin
       Pushed, Taken_Back, Probes : Natural := 0;
    begin
       while Pushed < Total and then not FL.Window_Blocked (A) loop
-         FL.EP.Write (A.E, P, Sent_Data (Pushed + 1 .. Natural'Min (Pushed + 16, Total)), Accepted);
+         FL.EP.Write (A.E, P, RX_P, Sent_Data (Pushed + 1 .. Natural'Min (Pushed + 16, Total)), Accepted);
          Pushed := Pushed + Accepted;
          Pump (1);
          exit when Accepted = 0;
@@ -313,7 +318,7 @@ begin
              "zero window: the sender is blocked and persisting");
       --  The receiver drains everything; its window update is lost.
       loop
-         FL.EP.Read (B.E, P, Out_Buf, Read_Got);
+         FL.EP.Read (B.E, P, RX_P, Out_Buf, Read_Got);
          Taken_Back := Taken_Back + Read_Got;
          exit when Read_Got = 0;
       end loop;
@@ -323,11 +328,11 @@ begin
          exit when Gave_Up or else (Taken_Back >= Pushed and then Pushed >= Total);
          Now := Now + 10;
          if Pushed < Total then
-            FL.EP.Write (A.E, P, Sent_Data (Pushed + 1 .. Natural'Min (Pushed + 16, Total)),
+            FL.EP.Write (A.E, P, RX_P, Sent_Data (Pushed + 1 .. Natural'Min (Pushed + 16, Total)),
                          Accepted);
             Pushed := Pushed + Accepted;
          end if;
-         FL.EP.Read (B.E, P, Out_Buf, Read_Got);
+         FL.EP.Read (B.E, P, RX_P, Out_Buf, Read_Got);
          Taken_Back := Taken_Back + Read_Got;
          if Read_Got > 0 then
             Transmit (2, Header (B), None);

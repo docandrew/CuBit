@@ -11,7 +11,7 @@
   # checked first; it needs broad outbound TCP with DNS to do so.
   (request-network tcp-connect (ipv4 "0.0.0.0" 0)
     (ports 1 65535) (dns allow)
-    (connections 8) tcp)
+    (connections 64) tcp)
   # The trust store: the system volume (FS-033), then the optical live medium.
   (filesystem-scope (rights read) "@system/tls/")
   (filesystem-scope (rights read) "@cd:0/tls/")

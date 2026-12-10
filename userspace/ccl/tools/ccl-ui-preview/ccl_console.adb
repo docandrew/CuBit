@@ -7,7 +7,11 @@ with CCL.Host_Values;
 with CCL.Language;
 with CCL.Sessions;
 with CCL.Streams;
+with CCL_Console_Shell;
 with CCL_Console_View;
+with CCL_FS_Watches;
+with CCL_Workspace;
+with CuBit.File_Selection;
 with CCL_Desktop_Platform;
 with CCL_Window;
 with CCL_Execution;
@@ -45,7 +49,9 @@ package body CCL_Console is
    Visible_Interfaces : CCL.Catalog.Interface_Catalog;
    Granted_Interfaces : CCL.Catalog.Granted_Bindings;
 
-   Console : CCL_Console_View.View_State;
+   Shell : CCL_Console_Shell.Shell_State;
+   function Console return access CCL_Console_View.View_State is
+     (CCL_Console_Shell.Active_View (Shell));
    Window_Handle : System.Address := System.Null_Address;
 
    --  console.*: this console, programmable from its own cells.
@@ -55,13 +61,13 @@ package body CCL_Console is
          CCL_Window.Set_Title (Window_Handle, Text'Address, Integer_32 (Text'Length));
       end if;
    end Set_Title;
-   function Notation return CCL.Interfaces.Console.Notation is (CCL_Console_View.Notation (Console));
+   function Notation return CCL.Interfaces.Console.Notation is (CCL_Console_View.Notation (Console.all));
    procedure Set_Notation (Value : CCL.Interfaces.Console.Notation) is
    begin
-      CCL_Console_View.Set_Notation (Console, Value);
+      CCL_Console_View.Set_Notation (Console.all, Value);
    end Set_Notation;
    function Stats return CCL.Interfaces.Console.Statistics is
-      Result : CCL.Interfaces.Console.Statistics := CCL_Console_View.Statistics (Console);
+      Result : CCL.Interfaces.Console.Statistics := CCL_Console_View.Statistics (Console.all);
    begin
       Result.Streams := Host.Open_Streams;
       return Result;
@@ -195,7 +201,76 @@ package body CCL_Console is
    end Submit_Granted;
    procedure Submit_Entry is new CCL_REPL_Commands (Submit_Granted);
    function Now_Ms return Unsigned_64 is (CCL_Window.Ticks);
-   procedure Handle is new CCL_Console_View.Handle (Submit_Entry, Now_Ms);
+   procedure List_WS_Files
+     (Files : out CuBit.File_Selection.File_List; Location : out String; Loc_Len : out Natural)
+   is
+      Res : CCL_Workspace.Storage_Result;
+      Loc : constant String := CCL_Workspace.Location;
+   begin
+      CCL_Workspace.List_Files (Files, Res);
+      pragma Unreferenced (Res);
+      Location := [others => ' '];
+      Loc_Len := Natural'Min (Loc'Length, Location'Length);
+      Location (Location'First .. Location'First + Loc_Len - 1) :=
+        Loc (Loc'First .. Loc'First + Loc_Len - 1);
+   end List_WS_Files;
+
+   procedure Load_WS_File
+     (Name : String; Text : out String; Len : out Natural;
+      OK : out Boolean; Err : out String; Err_Len : out Natural)
+   is
+      use type CCL_Workspace.Storage_Result;
+      Buf : CCL_Workspace.Source_Buffer;
+      BL  : CCL_Workspace.Source_Length;
+      Res : CCL_Workspace.Storage_Result;
+   begin
+      Text := [others => ' '];
+      Len := 0;
+      Err := [others => ' '];
+      Err_Len := 0;
+      CCL_Workspace.Load (Name, Buf, BL, Res);
+      OK := Res = CCL_Workspace.Succeeded;
+      if OK then
+         Len := Natural'Min (BL, Text'Length);
+         Text (Text'First .. Text'First + Len - 1) := Buf (1 .. Len);
+      else
+         declare
+            Msg : constant String :=
+              CuBit.Failures.Explain
+                ("Open " & Name, CCL_Workspace.Failure_Of (Res, Name));
+         begin
+            Err_Len := Natural'Min (Msg'Length, Err'Length);
+            Err (Err'First .. Err'First + Err_Len - 1) := Msg (Msg'First .. Msg'First + Err_Len - 1);
+         end;
+      end if;
+   end Load_WS_File;
+
+   procedure Save_WS_File
+     (Name, Text : String; OK : out Boolean; Err : out String; Err_Len : out Natural)
+   is
+      use type CCL_Workspace.Storage_Result;
+      Res : CCL_Workspace.Storage_Result;
+   begin
+      Err := [others => ' '];
+      Err_Len := 0;
+      CCL_Workspace.Save_New (Name, Text, Res);
+      OK := Res = CCL_Workspace.Succeeded;
+      if not OK then
+         declare
+            Msg : constant String :=
+              CuBit.Failures.Explain
+                ("Save " & Name, CCL_Workspace.Failure_Of (Res, Name));
+         begin
+            Err_Len := Natural'Min (Msg'Length, Err'Length);
+            Err (Err'First .. Err'First + Err_Len - 1) := Msg (Msg'First .. Msg'First + Err_Len - 1);
+         end;
+      end if;
+   end Save_WS_File;
+
+   procedure Shell_Handle is new CCL_Console_Shell.Handle_Event
+     (Submit_Entry, Now_Ms, List_WS_Files, Load_WS_File, Save_WS_File);
+   procedure Shell_Command is new CCL_Console_Shell.Run_Command
+     (Submit_Entry, Now_Ms, List_WS_Files, Save_WS_File);
    procedure Follow is new CCL_Console_View.Follow (Submit_Entry, Now_Ms);
 
    --  Every outlet of a program the last entry started gets its own live
@@ -250,7 +325,7 @@ package body CCL_Console is
                declare
                   Accessor : constant String := Program & "." & O.Outlet (1 .. O.Outlet_Length);
                   Reference : constant String :=
-                    (if Name'Length > 0 then "(" & Accessor & " " & Name & ")"
+                    (if Name'Length > 0 and then Program /= "programs" then "(" & Accessor & " " & Name & ")"
                      else "(stream " & (if O.Integers then "Integer" else "String") & " " &
                           Image (O.Stream) & ")");
                begin
@@ -320,7 +395,7 @@ package body CCL_Console is
    procedure Resume_Waits is new CCL_Console_View.Update_Session (Resume_Ready);
 
    function Console_Holds (Handle : CCL.Streams.Handle) return Boolean is
-     (CCL_Console_View.Holds_Stream (Console, Handle) or else
+     ((Console /= null and then CCL_Console_View.Holds_Stream (Console.all, Handle)) or else
       (for some Task_Handle of Waited_On => CCL.Streams."=" (Task_Handle, Handle)));
    --  After every entry and live run: close the streams nothing binds.
    procedure Retain_Streams is new Host.Retain_Streams (Console_Holds);
@@ -341,7 +416,7 @@ package body CCL_Console is
       if Installed then
          Visible_Interfaces := Rebuilt_Interfaces;
          Granted_Interfaces := Rebuilt_Grants;
-         CCL_Console_View.Replace_Catalog (Console, Visible_Interfaces);
+         CCL_Console_Shell.Replace_Catalog (Shell, Visible_Interfaces);
          CCL_Log_IO.Announce ("ccl-console: programs republished");
       else
          CCL_Log_IO.Announce ("ccl-console: programs not republished: the catalog did not build");
@@ -410,18 +485,18 @@ package body CCL_Console is
       if Event = Platform.Paste_Clipboard then
          Platform.Paste (Text, Last, Typed, Pasted);
          if Pasted then
-            Insert_Pasted (Console, Text (1 .. Last), Changed);
+            Insert_Pasted (Console.all, Text (1 .. Last), Changed);
          end if;
       else
-         case Copy_Source (Console) is
+         case Copy_Source (Console.all) is
             when Input_Selection =>
-               Copied := Platform.Copy_Text (Copy_Text (Console));
+               Copied := Platform.Copy_Text (Copy_Text (Console.all));
                if Copied and then Event = Platform.Cut_Selection then
-                  Delete_Selection (Console, Changed);
+                  Delete_Selection (Console.all, Changed);
                end if;
             when Typed_Result =>
                Copied := Platform.Copy_Value
-                 (Copy_Type (Console), Copy_Text (Console), Copy_Literal (Console));
+                 (Copy_Type (Console.all), Copy_Text (Console.all), Copy_Literal (Console.all));
             when Nothing_To_Copy =>
                null;
          end case;
@@ -439,7 +514,7 @@ package body CCL_Console is
       Host.Install (Visible_Interfaces, Granted_Interfaces, Installed);
       if Installed then Endpoints.Install (Visible_Interfaces, Granted_Interfaces, Installed); end if;
       if not Installed then raise Program_Error with "invalid CCL host environment"; end if;
-      CCL_Console_View.Initialize (Console, Visible_Interfaces);
+      CCL_Console_Shell.Initialize (Shell, Visible_Interfaces);
       declare
          Handle_Window : constant System.Address :=
            CCL_Window.Open (Integer_32 (WIDTH), Integer_32 (HEIGHT));
@@ -473,22 +548,51 @@ package body CCL_Console is
             X, Y : Integer_32)
          is
             Submitted, Redraw : Boolean;
+            Bounds : constant CuBit.UI.Rect := (0, 0, Canvas.width, Canvas.height);
+            Shift_Held : constant Boolean := (Event_Modifiers and Platform.SHIFT_MODIFIER) /= 0;
          begin
             if Polled = Platform.Close_Request then
                Running := False;
+            elsif Polled = Platform.Copy_Selection
+              and then CCL_Console_View.Graph_Mode (Console.all)
+              and then CCL_Console_View.Input_Text (Console.all)'Length = 0
+              and then CCL_Console_View.Selected_Count (Console.all) > 0
+            then
+               Shell_Command
+                 (Shell,
+                  (if Shift_Held then CCL_Console_Shell.Cmd_Copy_Pipeline else CCL_Console_Shell.Cmd_Copy_Nodes),
+                  Submitted, Redraw);
+               Needs_Render := Needs_Render or else Redraw;
+            elsif Polled = Platform.Paste_Clipboard
+              and then CCL_Console_View.Graph_Mode (Console.all)
+              and then CCL_Console_View.Input_Text (Console.all)'Length = 0
+              and then CCL_Console_Shell.Clipboard_Node_Count (Shell) > 0
+            then
+               Shell_Command
+                 (Shell,
+                  (if Shift_Held then CCL_Console_Shell.Cmd_Paste_And_Wire else CCL_Console_Shell.Cmd_Paste_Nodes),
+                  Submitted, Redraw);
+               Needs_Render := Needs_Render or else Redraw;
+               if Submitted then
+                  Follow_Started (Console.all);
+                  Apply_Program_Refresh;
+                  Retain_Streams;
+                  Platform.REPL_Completed (CCL_Console_View.Latest_Result (Console.all));
+               end if;
             elsif Polled in Platform.Copy_Selection | Platform.Cut_Selection |
               Platform.Paste_Clipboard
             then
                Clipboard_Event (Polled, Needs_Render);
             else
-               Handle (Console, View_Event_Of (Polled, Event_Code, Event_Modifiers, X, Y),
-                       Submitted, Redraw);
+               Shell_Handle
+                 (Shell, View_Event_Of (Polled, Event_Code, Event_Modifiers, X, Y),
+                  Bounds, Submitted, Redraw);
                Needs_Render := Needs_Render or else Redraw;
                if Submitted then
-                  Follow_Started (Console);
+                  Follow_Started (Console.all);
                   Apply_Program_Refresh;
                   Retain_Streams;
-                  Platform.REPL_Completed (CCL_Console_View.Latest_Result (Console));
+                  Platform.REPL_Completed (CCL_Console_View.Latest_Result (Console.all));
                end if;
             end if;
          end Handle_Input;
@@ -499,8 +603,8 @@ package body CCL_Console is
          begin
             Prepare_Surface;
             if not Running then return; end if;
-            if CCL_Console_View.Pointer_Style (Console) /= Last_Pointer then
-               Last_Pointer := CCL_Console_View.Pointer_Style (Console);
+            if CCL_Console_Shell.Pointer_Style (Shell) /= Last_Pointer then
+               Last_Pointer := CCL_Console_Shell.Pointer_Style (Shell);
                CCL_Window.Set_Cursor
                  (Handle_Window, Integer_32 (CuBit.UI.Pointer_Cursor_Style'Enum_Rep (Last_Pointer)));
             end if;
@@ -509,23 +613,38 @@ package body CCL_Console is
                Arrived : Boolean;
             begin
                Host.Pump_Streams (Arrived);
-               if Arrived then CCL_Console_View.Note_Arrival (Console); end if;
+               if Arrived then CCL_Console_View.Note_Arrival (Console.all); end if;
+            end;
+            --  Filesystem watch events (Queue_Watch): invalidate matching live FS cells.
+            declare
+               FS_Changed : Boolean;
+               FS_Path    : String (1 .. CCL_FS_Watches.Maximum_Path);
+               FS_Len     : Natural;
+            begin
+               CCL_FS_Watches.Poll_Changed (FS_Changed, FS_Path, FS_Len);
+               if FS_Changed then
+                  CCL_Console_View.Note_FS_Change (Console.all, FS_Path (1 .. FS_Len));
+               end if;
             end;
             --  Entries whose task completed.
             declare
                Redraw : Boolean;
             begin
-               Resume_Waits (Console, Redraw);
-               if Redraw then Apply_Program_Refresh; Retain_Streams; end if;
+               Resume_Waits (Console.all, Redraw);
+               if Redraw then
+                  Follow_Started (Console.all);
+                  Apply_Program_Refresh;
+                  Retain_Streams;
+               end if;
                Needs_Render := Needs_Render or else Redraw;
             end;
             --  Live cells whose time has come.
             declare
-               Due : constant Unsigned_64 := CCL_Console_View.Next_Deadline (Console);
+               Due : constant Unsigned_64 := CCL_Console_View.Next_Deadline (Console.all);
                Redraw : Boolean;
             begin
                if Due /= 0 and then CCL_Window.Ticks >= Due then
-                  Refresh (Console, Redraw);
+                  Refresh (Console.all, Redraw);
                   Retain_Streams;
                   Needs_Render := Needs_Render or else Redraw;
                end if;
@@ -533,22 +652,28 @@ package body CCL_Console is
          end Work;
 
          function Take_Damage return CuBit.UI.Rect is
+            Bounds : constant CuBit.UI.Rect := (0, 0, Canvas.width, Canvas.height);
+            Area   : CuBit.UI.Rect;
          begin
             if not Needs_Render then return (others => 0); end if;
             Needs_Render := False;
-            return (0, 0, Canvas.width, Canvas.height);
+            Area := CCL_Console_Shell.Take_Damage (Shell, Bounds);
+            if CuBit.UI.Is_Empty (Area) then
+               return Bounds;
+            end if;
+            return Area;
          end Take_Damage;
 
          procedure Draw (Target : in out CuBit.UI.Canvas; Area : CuBit.UI.Rect) is
-            pragma Unreferenced (Area);
+            Clipped : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (Target, Area);
          begin
             Canvas := Target;
-            CCL_Console_View.Draw (Console, Target, (0, 0, Target.width, Target.height));
+            CCL_Console_Shell.Draw (Shell, Clipped, (0, 0, Target.width, Target.height));
          end Draw;
 
          --  The next live cell, or the next stream element.
          function Wake_At return Unsigned_64 is
-            Due : constant Unsigned_64 := CCL_Console_View.Next_Deadline (Console);
+            Due : constant Unsigned_64 := CCL_Console_View.Next_Deadline (Console.all);
             Stream_Delay : constant Unsigned_64 := Host.Next_Stream_Delay;
             Ticks : constant Unsigned_64 := CCL_Window.Ticks;
             Next : constant Unsigned_64 := Unsigned_64'Min
@@ -570,6 +695,7 @@ package body CCL_Console is
          if Running then
             Event_Loop (Handle_Window);
          end if;
+         CCL_FS_Watches.Clear;
          CCL_Execution.Stop;
          CCL_Window.Close (Handle_Window);
       end;

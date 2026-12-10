@@ -21,23 +21,37 @@ package body TCP_Endpoint with SPARK_Mode is
      Post => Distance (X, A) <= Distance (X, Y);
    procedure Lemma_Between (X, A, Y : Seq) is null;
 
-   procedure Open_Active (E : out Endpoint; P : Chunks.Pool; Me : Chunks.Owner_Id; ISS : Seq) is
+   procedure Open_Active
+     (E : out Endpoint; P : Chunks.Pool; RX_P : RX_Chunks.Pool;
+      Me : Chunks.Owner_Id; RX_Me : RX_Chunks.Owner_Id; ISS : Seq)
+   is
    begin
       E.C := (others => <>);
       TCP_Connection.Open_Active (E.C, ISS, Seq (Receives.Capacity));
       Sends.Initialize (E.S, P, Me, ISS + 1);
-      Receives.Initialize (E.R, 0);
+      Receives.Initialize (E.R, RX_P, RX_Me, 0);
       E.Rtx := ISS + 1;
    end Open_Active;
 
-   procedure Open_Passive (E : out Endpoint; P : Chunks.Pool; Me : Chunks.Owner_Id) is
+   procedure Open_Passive
+     (E : out Endpoint; P : Chunks.Pool; RX_P : RX_Chunks.Pool;
+      Me : Chunks.Owner_Id; RX_Me : RX_Chunks.Owner_Id)
+   is
    begin
       E.C := (others => <>);
       TCP_Connection.Open_Passive (E.C, Seq (Receives.Capacity));
       Sends.Initialize (E.S, P, Me, 0);
-      Receives.Initialize (E.R, 0);
+      Receives.Initialize (E.R, RX_P, RX_Me, 0);
       E.Rtx := 0;
    end Open_Passive;
+
+   procedure Release_All
+     (E : in out Endpoint; P : in out Chunks.Pool; RX_P : in out RX_Chunks.Pool)
+   is
+   begin
+      Sends.Release_All (E.S, P);
+      Receives.Release_All (E.R, RX_P, 0);
+   end Release_All;
 
    --  RCV.NXT and the window follow the receive queue.
    procedure Sync_Receive (C : in out Connection; R : Receives.Queue) with
@@ -55,32 +69,34 @@ package body TCP_Endpoint with SPARK_Mode is
       C.Rcv_Nxt := Receives.Rcv_Nxt (R) + (if C.St in Peer_Closed_State then 1 else 0);
    end Sync_Receive;
 
-   procedure Read (E : in out Endpoint; P : Chunks.Pool; Output : out Receives.Byte_Array;
-                   Got : out Receives.Byte_Count)
+   procedure Read (E : in out Endpoint; P : Chunks.Pool; RX_P : in out RX_Chunks.Pool;
+                   Output : out Receives.Byte_Array; Got : out Receives.Byte_Count)
    is
       pragma Unreferenced (P);
    begin
-      Receives.Read (E.R, Output, Got);
+      Receives.Read (E.R, RX_P, Output, Got);
       Sync_Receive (E.C, E.R);
    end Read;
 
-   procedure Write (E : in out Endpoint; P : in out Chunks.Pool; Data : Sends.Byte_Array;
-                    Accepted : out Sends.Byte_Count)
+   procedure Write (E : in out Endpoint; P : in out Chunks.Pool; RX_P : RX_Chunks.Pool;
+                    Data : Sends.Byte_Array; Accepted : out Sends.Byte_Count)
    is
+      pragma Unreferenced (RX_P);
    begin
       Sends.Push (E.S, P, Data, Accepted);
    end Write;
 
-   procedure Close (E : in out Endpoint; P : Chunks.Pool) is
-      pragma Unreferenced (P);
+   procedure Close (E : in out Endpoint; P : Chunks.Pool; RX_P : RX_Chunks.Pool) is
+      pragma Unreferenced (P, RX_P);
    begin
       TCP_Connection.Close (E.C);
    end Close;
 
-   procedure Next_Segment (E : in out Endpoint; P : Chunks.Pool; Limit : Natural;
-                           Data : out Sends.Byte_Array; First : out Seq;
+   procedure Next_Segment (E : in out Endpoint; P : Chunks.Pool; RX_P : RX_Chunks.Pool;
+                           Limit : Natural; Data : out Sends.Byte_Array; First : out Seq;
                            Taken : out Sends.Byte_Count; FIN : out Boolean)
    is
+      pragma Unreferenced (RX_P);
       Queue_First : Seq;
    begin
       FIN := False;
@@ -166,18 +182,22 @@ package body TCP_Endpoint with SPARK_Mode is
       pragma Assert (Sends.Una (S) = A);
    end Sync_Ack;
 
-   procedure Segment_Arrived (E : in out Endpoint; P : in out Chunks.Pool; S : Segment;
-                              Payload : Receives.Byte_Array; New_ISS : Seq; O : out Outcome)
+   procedure Segment_Arrived
+     (E : in out Endpoint; P : in out Chunks.Pool; RX_P : in out RX_Chunks.Pool;
+      S : Segment; Payload : Receives.Byte_Array; New_ISS : Seq; O : out Outcome)
    is
-      Old_St  : constant State := E.C.St;
-      Old_Wnd : constant Seq := E.C.Rcv_Wnd;
-      Old_Una : constant Seq := E.C.Snd_Una;
-      Old_Nxt : constant Seq := E.C.Snd_Nxt;
-      Me      : constant Chunks.Owner_Id := Sends.Owner_Of (E.S);
-      Q_Una   : constant Seq := Sends.Una (E.S);
-      Old_P   : constant Chunks.Pool := P with Ghost;
+      Old_St   : constant State := E.C.St;
+      Old_Wnd  : constant Seq := E.C.Rcv_Wnd;
+      Old_Una  : constant Seq := E.C.Snd_Una;
+      Old_Nxt  : constant Seq := E.C.Snd_Nxt;
+      Me       : constant Chunks.Owner_Id := Sends.Owner_Of (E.S);
+      RX_Me    : constant RX_Chunks.Owner_Id := Receives.Owner_Of (E.R);
+      Q_Una    : constant Seq := Sends.Una (E.S);
+      Old_P    : constant Chunks.Pool := P with Ghost;
+      Old_RX_P : constant RX_Chunks.Pool := RX_P with Ghost;
    begin
       Chunks.Lemma_Equal (Old_P, P);
+      RX_Chunks.Lemma_Equal (Old_RX_P, RX_P);
       pragma Assert (if Old_St not in Closed | Listen | Syn_Sent then Old_Wnd = Seq (Receives.Window (E.R)));
       --  Where the queue stands relative to the state machine.
       pragma Assert
@@ -188,8 +208,9 @@ package body TCP_Endpoint with SPARK_Mode is
       TCP_Connection.Arrive (E.C, S, New_ISS, O);
       pragma Assert (Sends.Isolated (Me, Old_P, P));
       if E.C.St = Closed and then Old_St /= Closed then
-         --  Reset: the connection's chunks go back to the pool.
+         --  Reset: the connection's TX and RX chunks go back to the pools.
          Sends.Release_All (E.S, P);
+         Receives.Release_All (E.R, RX_P, 0);
          pragma Assert (Sends.Isolated (Me, Old_P, P));
          pragma Assert (Send_Consistent (E.C, E.S));
       elsif Old_St = Listen and then E.C.St = Syn_Received then
@@ -200,6 +221,7 @@ package body TCP_Endpoint with SPARK_Mode is
          pragma Assert (Send_Consistent (E.C, E.S));
       elsif Old_St = Syn_Received and then E.C.St = Listen then
          Sends.Release_All (E.S, P);
+         Receives.Release_All (E.R, RX_P, 0);
          pragma Assert (Sends.Isolated (Me, Old_P, P));
          pragma Assert (Send_Consistent (E.C, E.S));
       elsif Old_St = Syn_Sent and then E.C.St = Established then
@@ -244,7 +266,7 @@ package body TCP_Endpoint with SPARK_Mode is
          null;
       elsif Old_St in Listen | Syn_Sent then
          --  The peer's SYN is in: its data starts at RCV.NXT.
-         Receives.Initialize (E.R, E.C.Rcv_Nxt);
+         Receives.Release_All (E.R, RX_P, E.C.Rcv_Nxt);
          Sync_Receive (E.C, E.R);
       else
          if O.Count > 0 then
@@ -252,13 +274,15 @@ package body TCP_Endpoint with SPARK_Mode is
             pragma Assert (O.Count <= Old_Wnd and then Old_Wnd = Seq (Receives.Window (E.R)));
             pragma Assert (Natural (O.Count) <= Receives.Window (E.R));
             declare
-               N    : constant Natural := Natural (O.Count);
-               From : constant Natural := Natural (O.Skip);
+               N      : constant Natural := Natural (O.Count);
+               From   : constant Natural := Natural (O.Skip);
+               Stored : Receives.Byte_Count;
             begin
                declare
                   Text : constant Receives.Byte_Array (1 .. N) := Payload (From + 1 .. From + N);
                begin
-                  Receives.Insert (E.R, Receives.Ready (E.R), Text);
+                  Receives.Insert (E.R, RX_P, Receives.Ready (E.R), Text, Stored);
+                  pragma Assert (Stored <= N);
                end;
             end;
          elsif S.Length > 0 and then E.C.St in Data_State and then
@@ -272,15 +296,18 @@ package body TCP_Endpoint with SPARK_Mode is
                Trim (S.Seq_No, S.Length, Receives.Rcv_Nxt (E.R), Seq (Receives.Window (E.R)),
                      First, Skip, Count);
                declare
-                  N    : constant Natural := Natural (Count);
-                  From : constant Natural := Natural (Skip);
+                  N      : constant Natural := Natural (Count);
+                  From   : constant Natural := Natural (Skip);
+                  Stored : Receives.Byte_Count;
                begin
                   declare
                      Text : constant Receives.Byte_Array (1 .. N) := Payload (From + 1 .. From + N);
                   begin
                      Receives.Insert
-                       (E.R, Receives.Ready (E.R) + Natural (Distance (Receives.Rcv_Nxt (E.R), First)),
-                        Text);
+                       (E.R, RX_P,
+                        Receives.Ready (E.R) + Natural (Distance (Receives.Rcv_Nxt (E.R), First)),
+                        Text, Stored);
+                     pragma Assert (Stored <= N);
                   end;
                end;
             end;
@@ -294,18 +321,20 @@ package body TCP_Endpoint with SPARK_Mode is
       pragma Assert (Send_Consistent (E.C, E.S));
       end;
       pragma Assert (Consistent (E));
-      pragma Assert (Recv_Consistent (E));
-      pragma Assert (Valid (E, P));
-      --  Only what the postcondition needs, so that relating the ghost copy
-      --  to P'Old is not lost in this long body's context (level 1).
+      pragma Assert (Recv_Consistent (E, RX_P));
+      pragma Assert (Valid (E, P, RX_P));
       pragma Assert_And_Cut
-        (Valid (E, P) and then Sends.Owner_Of (E.S) = Me and then
-         Sends.Isolated (Me, Old_P, P) and then Allowed (Old_St, E.C.St) and then
-         (if E.C.St = Closed and then Old_St /= Closed then Sends.Chunks_Held (E.S) = 0));
+        (Valid (E, P, RX_P) and then Sends.Owner_Of (E.S) = Me and then
+         Receives.Owner_Of (E.R) = RX_Me and then
+         Sends.Isolated (Me, Old_P, P) and then
+         Receives.Isolated (RX_Me, Old_RX_P, RX_P) and then
+         Allowed (Old_St, E.C.St) and then
+         (if E.C.St = Closed and then Old_St /= Closed then
+            Sends.Chunks_Held (E.S) = 0 and then Receives.Chunks_Held (E.R) = 0));
    end Segment_Arrived;
 
-   procedure Timeout (E : in out Endpoint; P : Chunks.Pool) is
-      pragma Unreferenced (P);
+   procedure Timeout (E : in out Endpoint; P : Chunks.Pool; RX_P : RX_Chunks.Pool) is
+      pragma Unreferenced (P, RX_P);
    begin
       if E.C.St in Established .. Time_Wait then
          E.Rtx := E.C.Snd_Una;

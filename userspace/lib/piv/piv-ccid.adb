@@ -83,8 +83,8 @@ is
             D_Len      : constant Index :=
               Index (Rsp (1)) + 256 * Index (Rsp (2)) + 65536 * Index (Rsp (3));
          begin
-            if Rsp (0) /= 16#80# then
-               return;                  --  not an RDR_to_PC_DataBlock
+            if Rsp (0) /= 16#80# or else Rsp (4) /= 0 then
+               return;                  --  not an RDR_to_PC_DataBlock or >= 16 MiB dwLength
             end if;
             if Rsp (6) /= R.Seq then
                null;                    --  stale block from an earlier command: discard

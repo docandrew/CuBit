@@ -18,7 +18,7 @@ package CuBit.Config_Inspection with Pure, SPARK_Mode is
       Unavailable => 16#F063#, Secret => 16#F064#);
    type Context_ID is new Interfaces.Unsigned_32;
    Machine_Context : constant Context_ID := 0;
-   Maximum_Text : constant := 1_024;
+   Maximum_Text : constant := 4_096;
    subtype Text_Length is Natural range 0 .. Maximum_Text;
    type Text is record
       Length : Text_Length := 0;

@@ -10,6 +10,7 @@ with Process_Capabilities;
 with Quiescent_Reclamation;
 with TextIO;
 with Process.Created_Endpoints;
+with Process.Domains;
 with Process.Wait_Timers;
 
 package body Process.Notifications is
@@ -52,11 +53,13 @@ package body Process.Notifications is
     -- who its charge comes back to, (PID, process generation), so a late
     -- refund never lands on a later process at that PID.
     type Kernel_Notification is record
-        Lock  : Spinlocks.Spinlock;
-        Gen   : Unsigned_32 := 0;
-        Life  : Unsigned_32 := 0;
-        State : NO.Notification := NO.Empty;
-        Payer : Charges.Payer := Charges.No_Payer;
+        Lock         : Spinlocks.Spinlock;
+        Gen          : Unsigned_32 := 0;
+        Life         : Unsigned_32 := 0;
+        State        : NO.Notification := NO.Empty;
+        Payer        : Charges.Payer := Charges.No_Payer;
+        Owner_Domain : Trust_Domains.Domain_Slot := Trust_Domains.System_Domain_Slot;
+        Owner_Epoch  : Trust_Domains.Domain_Epoch := 1;
     end record;
 
     Entries_Per_Page : constant := 40;
@@ -81,6 +84,8 @@ package body Process.Notifications is
                     E.Life := 0;
                     E.State := NO.Empty;
                     E.Payer := Charges.No_Payer;
+                    E.Owner_Domain := Trust_Domains.System_Domain_Slot;
+                    E.Owner_Epoch := 1;
                 end loop;
             end;
         end if;
@@ -236,6 +241,10 @@ package body Process.Notifications is
             if not current (E, gen) then
                 Spinlocks.exitCriticalSection (E.Lock);
                 return stale (E);
+            end if;
+            if not Domains.Is_Domain_Live (E.Owner_Domain, E.Owner_Epoch) then
+                Spinlocks.exitCriticalSection (E.Lock);
+                return NA.Revoked;
             end if;
             NO.Signal (E.State, badge, NO.First, r1);
             act (r1, ring1, fromIRQ => fromIRQ, urgent => urgent);
@@ -550,6 +559,8 @@ package body Process.Notifications is
             E.Gen := gen;
             E.Life := gen;
             E.Payer := who;
+            E.Owner_Domain := Domains.Slot_Of (caller);
+            E.Owner_Epoch := Domains.Current_Epoch (E.Owner_Domain);
             Spinlocks.exitCriticalSection (E.Lock);
         end;
         -- The Wait handle: Wait and Revoke, never copied (no Grant), and no
@@ -998,5 +1009,34 @@ package body Process.Notifications is
             end;
         end loop;
     end Report_Orphans;
+
+    procedure Revoke_Domain_Notifications (affected : Trust_Domains.Subtree_Mask) is
+        saturated : Boolean;
+        newGen    : Unsigned_32;
+    begin
+        for id in 1 .. Table.High_Water loop
+            declare
+                R : constant Table.Element_Ref := Table.Lookup (id);
+            begin
+                if not Table.Is_Absent (R) then
+                    declare
+                        E : Kernel_Notification renames R.E.all;
+                    begin
+                        Spinlocks.enterCriticalSection (E.Lock);
+                        if E.Gen /= 0 and then affected (E.Owner_Domain) then
+                            Table.Invalidate (id, saturated);
+                            if not saturated then
+                                newGen := Unsigned_32 (Table.Generation_Of (id)) + 1;
+                                E.Gen := newGen;
+                            else
+                                E.Gen := 0;
+                            end if;
+                        end if;
+                        Spinlocks.exitCriticalSection (E.Lock);
+                    end;
+                end if;
+            end;
+        end loop;
+    end Revoke_Domain_Notifications;
 
 end Process.Notifications;

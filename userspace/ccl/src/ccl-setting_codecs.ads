@@ -18,6 +18,8 @@
 --    CCL.Setting_Codecs.Log_Retention: logs.retention
 --    CCL.Setting_Codecs.GPU_Rendering: desktop.render.gpu
 --    CCL.Setting_Codecs.System_Policy: system.policy
+--    CCL.Setting_Codecs.Trust_Policy: trust.policy
+--    CCL.Setting_Codecs.Trust_Zone: trust.zone.
 package CCL.Setting_Codecs with SPARK_Mode, Pure is
 end CCL.Setting_Codecs;
 

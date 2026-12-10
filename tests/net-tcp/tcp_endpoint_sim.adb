@@ -8,11 +8,11 @@ with TCP_Connection; use TCP_Connection;
 with Pool_Small;
 with Send_Chunked_Small;
 with Endpoint_Small;
-with Receive_Queue_64;
+with Receive_Chunked_Small;
 
 procedure TCP_Endpoint_Sim is
    package EP renames Endpoint_Small;
-   package RQ renames Receive_Queue_64;
+   package RQ renames Receive_Chunked_Small;
    package SQ renames Send_Chunked_Small;
    use type Pool_Small.Byte_Array;
 
@@ -39,6 +39,7 @@ procedure TCP_Endpoint_Sim is
    end Lost;
 
    P    : Pool_Small.Pool;
+   RX_P : Pool_Small.Pool;
    A, B : EP.Endpoint;
    O    : Outcome;
 
@@ -62,9 +63,9 @@ procedure TCP_Endpoint_Sim is
       Text : constant RQ.Byte_Array (1 .. Payload'Length) :=
         [for K in 1 .. Payload'Length => Payload (Payload'First + K - 1)];
    begin
-      EP.Segment_Arrived (B, P, S, Text, 0, O);
+      EP.Segment_Arrived (B, P, RX_P, S, Text, 0, O);
       --  B's application reads whatever is in order.
-      EP.Read (B, P, Out_Buf, Read_Got);
+      EP.Read (B, P, RX_P, Out_Buf, Read_Got);
       for K in 1 .. Read_Got loop
          if Got < Message then
             Got := Got + 1;
@@ -82,41 +83,42 @@ procedure TCP_Endpoint_Sim is
    Before : Seq;
 begin
    Pool_Small.Initialize (P);
-   EP.Open_Passive (B, P, 2);
-   EP.Open_Active (A, P, 1, 100);
+   Pool_Small.Initialize (RX_P);
+   EP.Open_Passive (B, P, RX_P, 2, 2);
+   EP.Open_Active (A, P, RX_P, 1, 1, 100);
 
    --  Handshake.
-   EP.Segment_Arrived (B, P, (Seq_No => 100, SYN => True, Window => Window, others => <>), None, 5000, O);
+   EP.Segment_Arrived (B, P, RX_P, (Seq_No => 100, SYN => True, Window => Window, others => <>), None, 5000, O);
    Check (B.C.St = Syn_Received and then O.Answer = Send_Syn_Ack, "B: SYN -> SYN-RECEIVED");
    EP.Segment_Arrived
-     (A, P, (Seq_No => 5000, Ack_No => 101, SYN => True, ACK => True, Window => Window, others => <>),
+     (A, P, RX_P, (Seq_No => 5000, Ack_No => 101, SYN => True, ACK => True, Window => Window, others => <>),
       None, 0, O);
    Check (A.C.St = Established, "A: SYN-ACK -> ESTABLISHED");
-   EP.Segment_Arrived (B, P, Ack_From (A), None, 0, O);
+   EP.Segment_Arrived (B, P, RX_P, Ack_From (A), None, 0, O);
    Check (B.C.St = Established, "B: ACK -> ESTABLISHED");
 
    --  Data over a lossy link; A retransmits on timeout.
    for Tick in 1 .. 2000 loop
       exit when Got = Message and then SQ.Count (A.S) = 0;
       if Written < Message then
-         EP.Write (A, P, Sent_Data (Written + 1 .. Natural'Min (Written + 16, Message)), Accepted);
+         EP.Write (A, P, RX_P, Sent_Data (Written + 1 .. Natural'Min (Written + 16, Message)), Accepted);
          Written := Written + Accepted;
       end if;
       Before := A.C.Snd_Una;
-      EP.Next_Segment (A, P, Segment_Max, Buffer, First, Taken, FIN);
+      EP.Next_Segment (A, P, RX_P, Segment_Max, Buffer, First, Taken, FIN);
       if Taken > 0 then
          Data_Segments := Data_Segments + 1;
          if not Lost then
             Deliver_To_B ((Seq_No => First, Ack_No => A.C.Rcv_Nxt, ACK => True,
                            Length => Seq (Taken), Window => Window, others => <>),
                           Buffer (1 .. Taken));
-            EP.Segment_Arrived (A, P, Ack_From (B), None, 0, O);
+            EP.Segment_Arrived (A, P, RX_P, Ack_From (B), None, 0, O);
          end if;
       end if;
       if A.C.Snd_Una = Before and then SQ.Sent (A.S) > 0 then
          Idle := Idle + 1;
          if Idle >= 3 then
-            EP.Timeout (A, P);
+            EP.Timeout (A, P, RX_P);
             Timeouts := Timeouts + 1;
             Idle := 0;
          end if;
@@ -127,25 +129,27 @@ begin
    Check (Got = Message and then Received = Sent_Data, "B received every byte, in order");
    Check (Timeouts > 0, "losses were recovered by retransmission");
    Check (SQ.Count (A.S) = 0, "A's queue is empty once everything is acknowledged");
+   Check (Pool_Small.Held (RX_P, 2) = 0, "B's idle receive queue holds zero chunks");
 
    --  Close: A first, then B.
-   EP.Close (A, P);
-   EP.Next_Segment (A, P, Segment_Max, Buffer, First, Taken, FIN);
+   EP.Close (A, P, RX_P);
+   EP.Next_Segment (A, P, RX_P, Segment_Max, Buffer, First, Taken, FIN);
    Check (FIN and then Taken = 0 and then A.C.St = Fin_Wait_1, "A sends its FIN");
-   EP.Segment_Arrived (B, P, (Seq_No => First, Ack_No => A.C.Rcv_Nxt, ACK => True, FIN => True,
+   EP.Segment_Arrived (B, P, RX_P, (Seq_No => First, Ack_No => A.C.Rcv_Nxt, ACK => True, FIN => True,
                               Window => Window, others => <>), None, 0, O);
    Check (B.C.St = Close_Wait, "B: FIN -> CLOSE-WAIT");
-   EP.Segment_Arrived (A, P, Ack_From (B), None, 0, O);
+   EP.Segment_Arrived (A, P, RX_P, Ack_From (B), None, 0, O);
    Check (A.C.St = Fin_Wait_2, "A: FIN acknowledged -> FIN-WAIT-2");
-   EP.Close (B, P);
-   EP.Next_Segment (B, P, Segment_Max, Buffer, First, Taken, FIN);
+   EP.Close (B, P, RX_P);
+   EP.Next_Segment (B, P, RX_P, Segment_Max, Buffer, First, Taken, FIN);
    Check (FIN and then B.C.St = Last_Ack, "B sends its FIN");
-   EP.Segment_Arrived (A, P, (Seq_No => First, Ack_No => B.C.Rcv_Nxt, ACK => True, FIN => True,
+   EP.Segment_Arrived (A, P, RX_P, (Seq_No => First, Ack_No => B.C.Rcv_Nxt, ACK => True, FIN => True,
                               Window => Window, others => <>), None, 0, O);
    Check (A.C.St = Time_Wait, "A: FIN -> TIME-WAIT");
-   EP.Segment_Arrived (B, P, Ack_From (A), None, 0, O);
+   EP.Segment_Arrived (B, P, RX_P, Ack_From (A), None, 0, O);
    Check (B.C.St = Closed, "B: last ACK -> CLOSED");
    Check (Pool_Small.Held (P, 2) = 0, "B's closed connection returned its chunks");
+   Check (Pool_Small.Held (RX_P, 2) = 0, "B's closed connection returned its RX chunks");
 
    Put_Line ("segments:" & Data_Segments'Image & ", timeouts:" & Timeouts'Image);
    Put_Line (if Failures = 0 then "TCP-ENDPOINT-SIM: PASS" else "TCP-ENDPOINT-SIM: FAIL");

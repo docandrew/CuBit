@@ -1,4 +1,5 @@
 with File_Locks;
+with Fs_Server.Access_Control; use Fs_Server.Access_Control;
 with Fs_Server.Handles; use Fs_Server.Handles;
 with Fs_Server.Replies; use Fs_Server.Replies;
 with CuBit.Monotonic;
@@ -53,7 +54,10 @@ package body Fs_Server.Locks is
       result : Table_Locks.Outcome;
       released : Boolean;
    begin
-      if slot < 0 then
+      if ownerDomainFrozen (owner) then
+         sendReply (owner, REPLY_ACCESS_DENIED, 0);
+         return;
+      elsif slot < 0 then
          sendReply (owner, REPLY_WRONG_OBJECT_TYPE, 0);
          return;
       elsif (r.Options and not LOCK_OPTIONS) /= 0
@@ -100,7 +104,10 @@ package body Fs_Server.Locks is
       owner : constant Process_ID := clientQueues (q).owner;
       slot : constant Integer := resolveHandle (handleWord, owner, FILE_OBJECT);
    begin
-      if slot < 0 then
+      if ownerDomainFrozen (owner) then
+         sendReply (owner, REPLY_ACCESS_DENIED, 0);
+         return;
+      elsif slot < 0 then
          sendReply (owner, REPLY_WRONG_OBJECT_TYPE, 0);
          return;
       end if;

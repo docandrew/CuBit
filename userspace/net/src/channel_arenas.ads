@@ -23,7 +23,7 @@ with Channel_Geometry;
 
 package Channel_Arenas with SPARK_Mode is
 
-   Maximum_Arenas  : constant := 32;
+   Maximum_Arenas  : constant := 128;
    Maximum_Buffers : constant := 1_024;
    Page_Bytes      : constant := 4_096;
    --  The most one grant can lend (4096 pages).

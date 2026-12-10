@@ -112,4 +112,79 @@
   # least two must agree before the clock is adjusted. TLS to the agent's
   # API host needs trustworthy time.
   (setting "time.servers" "time.cloudflare.com 0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org")
+  # Trust Zones (CTX-002): user-facing compartments & templates declared in config.
+  (setting "trust.policy" (Trust_Policy admin_min_auth => Policy_Auth.Password))
+  (setting "trust.system-ro" "@system/Assets @system/ladybird @system/sameboy @system/doom1.wad @cd:0 @mem:0")
+  (setting "trust.zone.10-personal"
+    (Trust_Zone
+      label => "Personal"
+      color => (Zone_RGB red => 37 green => 99 blue => 235)
+      storage => (Zone_Storage
+        home => "@system/domains/personal"
+        rw => "@system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"
+        ro => ""
+        ephemeral => false
+        sys_ro => true)
+      network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128)
+      unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false)
+      shielded => false
+      debug => false
+      subdomains => 2
+      rank => 0
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"
+      categories => "Games Media Reference *"))
+  (setting "trust.zone.20-work"
+    (Trust_Zone
+      label => "Work"
+      color => (Zone_RGB red => 22 green => 163 blue => 74)
+      storage => (Zone_Storage
+        home => "@system/domains/work"
+        rw => "@system/work @system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"
+        ro => "@system/toolchain @system/Debug"
+        ephemeral => false
+        sys_ro => true)
+      network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128)
+      unlock => (Zone_Unlock auth => Zone_Auth.Password presence => false confirm => false)
+      shielded => false
+      debug => true
+      subdomains => 2
+      rank => 0
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"
+      categories => "Development Tools System"))
+  (setting "trust.zone.30-web"
+    (Trust_Zone
+      label => "Web"
+      color => (Zone_RGB red => 217 green => 119 blue => 6)
+      storage => (Zone_Storage
+        home => "@system/domains/web"
+        rw => "@system/ladybird-profile"
+        ro => ""
+        ephemeral => true
+        sys_ro => true)
+      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64)
+      unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false)
+      shielded => true
+      debug => false
+      subdomains => 2
+      rank => 0
+      roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"
+      categories => "Web"))
+  (setting "trust.zone.40-vault"
+    (Trust_Zone
+      label => "Vault"
+      color => (Zone_RGB red => 220 green => 38 blue => 38)
+      storage => (Zone_Storage
+        home => "@system/domains/vault"
+        rw => ""
+        ro => ""
+        ephemeral => false
+        sys_ro => false)
+      network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0)
+      unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true)
+      shielded => true
+      debug => false
+      subdomains => 0
+      rank => 2
+      roles => "desktop filesystem secrets hwkey config logstore clock file-picker launcher"
+      categories => ""))
 )

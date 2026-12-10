@@ -12,6 +12,8 @@ with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Interfaces;
 with CCL.Manifests;
+with CCL.Manifests.Keywords;
+with CCL.Manifests.Model;
 with CuBit.Failures;
 with CuBit.Startup_Tables;
 with CCL.Language;
@@ -19,7 +21,9 @@ with Setting_Catalogs;
 with Setting_Codecs;
 with Asset_Catalogs;
 with Parameter_Bindings;
+with Result_Bindings;
 with CuBit.Parameter_Signatures;
+with CuBit.Result_Signatures;
 with SPARKNaCl;
 with SPARKTLSCrypto.Hashing.SHA256;
 
@@ -408,6 +412,49 @@ procedure Main is
       end if;
       return Item;
    end Parameters_Section;
+
+   function Has_Result return Boolean is (Result.Result_Signature_Length > 0);
+   function Result_Root return String is
+     (Result.Result_Root.Data (1 .. Result.Result_Root.Length));
+   function Result_Signature return String is
+     (Result.Result_Signature (1 .. Result.Result_Signature_Length));
+
+   function Result_Signature_Identity return CuBit.Result_Signatures.Identity is
+      use type SPARKNaCl.N32;
+      Signature : constant String := Result_Signature;
+      Message : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Signature'Length) - 1);
+      Digest : SPARKTLSCrypto.Hashing.SHA256.Digest;
+      Identity : CuBit.Result_Signatures.Identity := [others => 0];
+   begin
+      for K in Signature'Range loop
+         Message (SPARKNaCl.N32 (K - Signature'First)) := Character'Pos (Signature (K));
+      end loop;
+      SPARKTLSCrypto.Hashing.SHA256.Hash (Digest, Message);
+      for I in Identity'Range loop
+         Identity (I) := Interfaces.Unsigned_8 (Digest (SPARKNaCl.Index_32 (I - 1)));
+      end loop;
+      return Identity;
+   end Result_Signature_Identity;
+
+   function Result_Section return CCL.Manifests.Section is
+      Item : CCL.Manifests.Section;
+      Descriptor : CuBit.Result_Signatures.Bytes (1 .. CuBit.Result_Signatures.Maximum_Descriptor_Bytes);
+      Length : CuBit.Result_Signatures.Descriptor_Length;
+      Accepted : Boolean;
+   begin
+      if not Has_Result then
+         return Item;
+      end if;
+      CuBit.Result_Signatures.Encode
+        (Result_Root, Result_Signature, Result_Signature_Identity, Descriptor, Length, Accepted);
+      if Accepted then
+         Item.Length := Length;
+         for I in 1 .. Length loop
+            Item.Data (I) := Descriptor (I);
+         end loop;
+      end if;
+      return Item;
+   end Result_Section;
 
    procedure Emit (Name : String; Item : CCL.Manifests.Section) is
    begin
@@ -1217,6 +1264,114 @@ begin
       end;
       return;
    end if;
+   --  ccl-manifest --service-roles CATALOG.ccl OUTPUT.ads
+   if Argument_Count = 3 and then Argument (1) = "--service-roles" then
+      declare
+         package M renames CCL.Manifests.Model;
+         use type M.Request_Kind;
+         Catalog_Source : constant String := File_Text (Argument (2));
+         Cat            : M.Catalog_Model;
+         Res            : CCL.Manifests.Compilation_Result;
+         Output         : File_Type;
+         First_Lookup   : Boolean := True;
+
+         function Tier_Image (T : M.Role_Tier) return String is
+           (case T is
+               when M.Standard_Role => "Standard_Role",
+               when M.Admin_Control => "Admin_Control",
+               when M.TCB_Hardware  => "TCB_Hardware");
+
+         function ID_Image (V : Interfaces.Unsigned_32) return String is
+            S : constant String := Interfaces.Unsigned_32'Image (V);
+         begin
+            return (if S (S'First) = ' ' then S (S'First + 1 .. S'Last) else S);
+         end ID_Image;
+      begin
+         CCL.Manifests.Keywords.Read_Catalog (Catalog_Source, Cat, Res);
+         if not Res.Success then
+            Put_Line (Standard_Error, "ccl-manifest --service-roles: catalog parse failed: " &
+                      CCL.Manifests.Diagnostic_Code'Image (Res.Diagnostic));
+            Set_Exit_Status (Failure);
+            return;
+         end if;
+         Create (Output, Out_File, Argument (3));
+         Put_Line (Output, "--  Generated from userspace/ccl/catalogs/native-runtime-services.ccl by");
+         Put_Line (Output, "--  ccl-manifest --service-roles (CTX-002); do not edit. Regenerate with");
+         Put_Line (Output, "--  make -C kernel setting-kinds after changing the service catalog.");
+         Put_Line (Output, "pragma Ada_2022;");
+         Put_Line (Output, "with Interfaces; use Interfaces;");
+         Put_Line (Output, "");
+         Put_Line (Output, "package CCL.Service_Roles with SPARK_Mode, Pure is");
+         Put_Line (Output, "   type Role_Tier is (Standard_Role, Admin_Control, TCB_Hardware);");
+         Put_Line (Output, "   for Role_Tier use (Standard_Role => 0, Admin_Control => 1, TCB_Hardware => 2);");
+         Put_Line (Output, "");
+         Put_Line (Output, "   function Catalog_Tier_Of (ID : Unsigned_32) return Role_Tier is");
+         Put_Line (Output, "     (case ID is");
+         for I in 1 .. Cat.Service_Count loop
+            declare
+               B : M.Service_Binding renames Cat.Services (I);
+            begin
+               if B.Kind = M.Service_Request and then M."/=" (B.Tier, M.Standard_Role) then
+                  Put_Line (Output, "         when " & ID_Image (B.ID) & " => " & Tier_Image (B.Tier) & ",");
+               end if;
+            end;
+         end loop;
+         Put_Line (Output, "         when others => Standard_Role);");
+         Put_Line (Output, "");
+         Put_Line (Output, "   procedure Lookup_Service");
+         Put_Line (Output, "     (Name  : String;");
+         Put_Line (Output, "      Found : out Boolean;");
+         Put_Line (Output, "      ID    : out Unsigned_32;");
+         Put_Line (Output, "      Tier  : out Role_Tier)");
+         Put_Line (Output, "   with Global => null,");
+         Put_Line (Output, "        Post   => (if Found then Tier = Catalog_Tier_Of (ID));");
+         Put_Line (Output, "end CCL.Service_Roles;");
+         Close (Output);
+
+         declare
+            Body_Path : constant String :=
+              Argument (3) (Argument (3)'First .. Argument (3)'Last - 1) & "b";
+         begin
+            Create (Output, Out_File, Body_Path);
+            Put_Line (Output, "--  Generated from userspace/ccl/catalogs/native-runtime-services.ccl by");
+            Put_Line (Output, "--  ccl-manifest --service-roles (CTX-002); do not edit.");
+            Put_Line (Output, "pragma Ada_2022;");
+            Put_Line (Output, "package body CCL.Service_Roles with SPARK_Mode is");
+            Put_Line (Output, "   procedure Lookup_Service");
+            Put_Line (Output, "     (Name  : String;");
+            Put_Line (Output, "      Found : out Boolean;");
+            Put_Line (Output, "      ID    : out Unsigned_32;");
+            Put_Line (Output, "      Tier  : out Role_Tier)");
+            Put_Line (Output, "   is");
+            Put_Line (Output, "   begin");
+            Put_Line (Output, "      Found := True;");
+            Put_Line (Output, "      ID := 0;");
+            Put_Line (Output, "      Tier := Standard_Role;");
+            for I in 1 .. Cat.Service_Count loop
+               declare
+                  B : M.Service_Binding renames Cat.Services (I);
+                  N : constant String := B.Name.Data (1 .. B.Name.Length);
+               begin
+                  if B.Kind = M.Service_Request then
+                     Put_Line (Output,
+                               "      " & (if First_Lookup then "if" else "elsif") &
+                               " Name = """ & N & """ then");
+                     Put_Line (Output, "         ID := " & ID_Image (B.ID) & ";");
+                     Put_Line (Output, "         Tier := " & Tier_Image (B.Tier) & ";");
+                     First_Lookup := False;
+                  end if;
+               end;
+            end loop;
+            Put_Line (Output, "      else");
+            Put_Line (Output, "         Found := False;");
+            Put_Line (Output, "      end if;");
+            Put_Line (Output, "   end Lookup_Service;");
+            Put_Line (Output, "end CCL.Service_Roles;");
+            Close (Output);
+         end;
+         return;
+      end;
+   end if;
    --  ccl-manifest --setting-kinds OUTPUT [--settings DIR] [--schema FILE]
    if Argument_Count >= 2 and then Argument (1) = "--setting-kinds" then
       declare
@@ -1393,6 +1548,16 @@ begin
             Set_Exit_Status (Failure);
             return;
          end if;
+         Result_Bindings.Emit
+           (Ada.Directories.Containing_Directory (Ada.Directories.Full_Name (Startup_Path)) & "/process_result.ads",
+            Identity_Text, Result_Root, Result_Signature,
+            (if Has_Result then Result_Signature_Identity else [others => 0]), Generated, Detail);
+         if not Generated then
+            Put_Line (Standard_Error, Argument (2) & ": its process result binding: " &
+                      Ada.Strings.Unbounded.To_String (Detail));
+            Set_Exit_Status (Failure);
+            return;
+         end if;
       end;
    end if;
    if Option ("--rust-output")'Length > 0 then
@@ -1425,6 +1590,7 @@ begin
       Emit (".cubit.startup", Result.Startup);
       Emit (".cubit.channels", Result.Channels);
       Emit (".cubit.parameters", Parameters_Section);
+      Emit (".cubit.result", Result_Section);
       Put_Line (".section .note.GNU-stack,"""",@progbits");
       if Assembly_Path'Length > 0 then
          Set_Output (Standard_Output);

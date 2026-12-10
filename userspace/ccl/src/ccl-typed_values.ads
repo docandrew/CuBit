@@ -33,4 +33,9 @@ package CCL.Typed_Values is
    procedure Capture_Value
      (Schema, Root_Name, Source : String; Object : in out CCL.Objects.Views.Snapshot;
       Result : out Check_Result);
+
+   --  Render a captured object snapshot to its canonical CCL source
+   --  (records with named fields in declaration order, sums, quoted strings,
+   --  decimal integers, booleans, lists).
+   function Render (Object : CCL.Objects.Views.Snapshot) return String;
 end CCL.Typed_Values;

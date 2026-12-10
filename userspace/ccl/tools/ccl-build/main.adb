@@ -3,7 +3,6 @@ with Ada.Calendar.Formatting;
 with Ada.Command_Line;
 with Ada.Containers.Indefinite_Vectors;
 with Ada.Directories;
-with Ada.Environment_Variables;
 with Ada.Exceptions;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
@@ -86,14 +85,15 @@ procedure Main is
         when Rollback_Command => "rollback", when Diff_Command => "diff", when Collect_Command => "gc");
 
    type Option is (Store_Option, Source_Root_Option, Import_Option, Out_Option, Profile_Option,
-                   Keep_Generations_Option, Dry_Run_Option, Timings_Option, Signing_Option, Inputs_Option);
+                   Keep_Generations_Option, Dry_Run_Option, Timings_Option, Signing_Option, Inputs_Option,
+                   Jobs_Option);
    function Option_Name (O : Option) return String is
      (case O is
         when Store_Option => "--store", when Source_Root_Option => "--source-root",
         when Import_Option => "--import", when Out_Option => "--out", when Profile_Option => "--profile",
         when Keep_Generations_Option => "--keep-generations", when Dry_Run_Option => "--dry-run",
         when Timings_Option => "--timings", when Signing_Option => "--signing",
-        when Inputs_Option => "--inputs");
+        when Inputs_Option => "--inputs", when Jobs_Option => "--jobs");
    --  Options that take no value.
    function Is_Flag (O : Option) return Boolean is (O in Dry_Run_Option | Timings_Option);
    --  Options that may be given more than once.
@@ -104,7 +104,7 @@ procedure Main is
      (case C is
         when Build_Command =>
           [Store_Option | Source_Root_Option | Import_Option | Out_Option | Profile_Option | Timings_Option
-           | Signing_Option | Inputs_Option => True,
+           | Signing_Option | Inputs_Option | Jobs_Option => True,
            others => False],
         when Check_Command => [Source_Root_Option => True, others => False],
         when Verify_Command | Import_Command => [Store_Option => True, others => False],
@@ -363,14 +363,14 @@ procedure Main is
    --  a cached step: the private key is never an input the store records,
    --  and signing (one SHA-384 and one ECDSA signature) costs little.
    procedure Sign (Store : Build_Store.Store; Directory : String; Products : in out Build_Ada_Programs.Report) is
-      Temporary_Root : constant String :=
-        (if Ada.Environment_Variables.Exists ("TMPDIR") then Ada.Environment_Variables.Value ("TMPDIR") else "/tmp");
    begin
       for D of Products.Deliverables loop
          if D.Kind = Storehouse.Executable_File then
             declare
                Unsigned : constant Storehouse.Digest := D.Identity;
-               Signed_File : constant String := Temporary_Root / ("ccl-build-signed-" & Storehouse.Hex.Image (Unsigned));
+               --  Keep the temporary signed file inside the Storehouse so
+               --  ccl-build.app on CuBit needs no /tmp write scope.
+               Signed_File : constant String := Store.Path_Of (D.Kind, Unsigned) & ".signed";
                Signed : Storehouse.Digest;
             begin
                Build_Signing.Sign (Directory, Store.Path_Of (D.Kind, Unsigned), Signed_File);
@@ -382,7 +382,7 @@ procedure Main is
                      P.Identity := Signed;
                   end if;
                end loop;
-               Put_Line ("sign " & Short (Signed) & "  " & To_String (D.Path));
+               Put_Line ("sign " & Storehouse.Hex.Image (Signed) & "  " & To_String (D.Path));
             end;
          end if;
       end loop;
@@ -440,9 +440,28 @@ procedure Main is
          Store.Put_File (Source_Root / Path, Storehouse.Regular_File, Identity);
          Parameter (Path, Storehouse.Regular_File, Identity);
       end Declaration;
+      Default_Jobs : constant Positive := 4;
+      Jobs : Positive := Default_Jobs;
       Components : Unbounded_String;
       Inputs : Build_Store.Name_Vectors.Vector;
    begin
+      if Given (Jobs_Option) then
+         declare
+            Raw : constant String := Value_Of (Jobs_Option);
+            Parsed : Integer;
+         begin
+            begin
+               Parsed := Integer'Value (Raw);
+            exception
+               when Constraint_Error =>
+                  raise Usage_Error with "--jobs expects a positive integer, not """ & Raw & """";
+            end;
+            if Parsed < 1 or else Parsed > 32 then
+               raise Usage_Error with "--jobs must be between 1 and 32";
+            end if;
+            Jobs := Positive (Parsed);
+         end;
+      end if;
       declare
          Timed : Build_Timing.Scope (Build_Timing.Declarations);
          pragma Unreferenced (Timed);
@@ -488,7 +507,7 @@ procedure Main is
                Import (Store, To_String (T.Name), T.Tree, Toolchain => False);
                Pins.Append (Build_Generations.Item'(T.Name, Storehouse.Tree, T.Tree));
             end loop;
-            Build_Ada_Programs.Build (Store, Source_Root, Profile, Program, Compiler, Binutils, Result);
+            Build_Ada_Programs.Build (Store, Source_Root, Profile, Program, Compiler, Binutils, Result, Jobs => Jobs);
             if Given (Signing_Option) then
                Sign (Store, Value_Of (Signing_Option), Result);
             end if;

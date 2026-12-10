@@ -117,7 +117,10 @@ package body Fs_Server.Watches is
    procedure endVolumeWatches (volume : Volume_Index) is
    begin
       for q in clientQueues'Range loop
-         if clientQueues (q).owner /= No_Process and then clientQueues (q).eventLink.Active then
+         if clientQueues (q).owner /= No_Process
+           and then clientQueues (q).eventLink.Active
+           and then not ownerDomainFrozen (clientQueues (q).owner)
+         then
             for w in FE.Watch_Number loop
                if live (q, w) and then watches (q, w).volume = volume then
                   endWatch (q, w);
@@ -183,7 +186,10 @@ package body Fs_Server.Watches is
          end if;
       end loop;
       for q in clientQueues'Range loop
-         if clientQueues (q).owner /= No_Process and then clientQueues (q).eventLink.Active then
+         if clientQueues (q).owner /= No_Process
+           and then clientQueues (q).eventLink.Active
+           and then not ownerDomainFrozen (clientQueues (q).owner)
+         then
             for w in FE.Watch_Number loop
                declare
                   watch : Watch_Record renames watches (q, w);
@@ -201,7 +207,9 @@ package body Fs_Server.Watches is
                         --  The watched folder itself, or a folder above it:
                         --  the watch named it by its path.
                         endWatch (q, w);
-                     elsif not checkAccess (clientQueues (q).owner, fullName (volume, rel), ACL_READ) then
+                     elsif ownerDomainFrozen (clientQueues (q).owner)
+                       or else not checkAccess (clientQueues (q).owner, fullName (volume, rel), ACL_READ)
+                     then
                         null;
                      elsif not watch.subtree then
                         if (parentEnd = 0 and then root'Length = 0) or else
@@ -229,7 +237,10 @@ package body Fs_Server.Watches is
       put : Boolean;
    begin
       for q in clientQueues'Range loop
-         if clientQueues (q).owner /= No_Process and then clientQueues (q).eventLink.Active then
+         if clientQueues (q).owner /= No_Process
+           and then clientQueues (q).eventLink.Active
+           and then not ownerDomainFrozen (clientQueues (q).owner)
+         then
             for w in FE.Watch_Number loop
                if live (q, w) and then watches (q, w).volume = volume and then
                  WR.Holds (ringFree (q), clientQueues (q).watching)
@@ -252,7 +263,10 @@ package body Fs_Server.Watches is
       put : Boolean;
    begin
       for q in clientQueues'Range loop
-         if clientQueues (q).owner /= No_Process and then clientQueues (q).eventLink.Active then
+         if clientQueues (q).owner /= No_Process
+           and then clientQueues (q).eventLink.Active
+           and then not ownerDomainFrozen (clientQueues (q).owner)
+         then
             for w in FE.Watch_Number loop
                if watches (q, w).state in WR.Rescan_Posted | WR.Rescan_Owed | WR.End_Owed and then
                  WR.Holds (ringFree (q), clientQueues (q).watching)

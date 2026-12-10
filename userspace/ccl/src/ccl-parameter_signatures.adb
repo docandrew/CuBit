@@ -35,7 +35,9 @@ package body CCL.Parameter_Signatures is
 
    procedure Render
      (Types : CCL.Types.Registry; Root_Name : String; First_Own : CCL.Types.Type_Reference;
-      Item : out Result)
+      Item : out Result;
+      Allow_Bare_Integer : Boolean := False;
+      Allow_Any_Declared : Boolean := False)
    is
       Root : T.Type_Reference := T.Invalid_Type;
       --  Each declared type at most once.
@@ -69,7 +71,9 @@ package body CCL.Parameter_Signatures is
          if Item.Why /= Accepted or else Ref in T.Boolean_Type | T.String_Type then
             return;
          elsif Ref = T.Integer_Type then
-            Refuse (Bare_Integer, Ref);
+            if not Allow_Bare_Integer then
+               Refuse (Bare_Integer, Ref);
+            end if;
             return;
          elsif not Declared (Ref) then
             Refuse (Unsupported_Type, Ref);
@@ -95,7 +99,7 @@ package body CCL.Parameter_Signatures is
                   if not Ada_Usable (T.Image (P.Identifier)) then
                      Refuse (Unusable_Name, Ref, T.Image (P.Identifier));
                      return;
-                  elsif P.Payload = T.Integer_Type then
+                  elsif P.Payload = T.Integer_Type and then not Allow_Bare_Integer then
                      Refuse (Bare_Integer, Ref, T.Image (P.Identifier));
                      return;
                   elsif not Unit_Payload (P.Payload) then
@@ -206,7 +210,7 @@ package body CCL.Parameter_Signatures is
          Item.Culprit_Type := (if Root_Name'Length in 1 .. T.Maximum_Name_Length
                                then T.Named (Root_Name) else T.Named (""));
          return;
-      elsif T.Describe (Types, Root).Form /= T.Product then
+      elsif not Allow_Any_Declared and then T.Describe (Types, Root).Form /= T.Product then
          Refuse (Not_A_Record, Root);
          return;
       end if;

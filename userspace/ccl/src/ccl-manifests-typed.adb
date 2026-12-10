@@ -297,6 +297,7 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
             if Entry_Binding.Name.Data (1 .. Entry_Binding.Name.Length) = Name and then Entry_Binding.Kind = Kind then
                Item.Service := Entry_Binding.ID;
                Item.Client := Entry_Binding.Client;
+               Item.Tier := Entry_Binding.Tier;
                Offered := Entry_Binding.Rights;
                Found := True;
             end if;
@@ -343,11 +344,29 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                Item.Kind := Service_Request;
                Catalogued (Text (Named (Body_Cursor, "service")), Service_Request, Item,
                            Rights_Of (Alt (Named (Body_Cursor, "access"))));
+               declare
+                  Decl_Tier : constant String := Alt (Named (Body_Cursor, "tier"));
+                  M_Tier    : constant Role_Tier :=
+                    (if Decl_Tier = "TCB_Hardware" then TCB_Hardware
+                     elsif Decl_Tier = "Admin_Control" then Admin_Control
+                     else Standard_Role);
+               begin
+                  Item.Tier := Role_Tier'Max (Item.Tier, M_Tier);
+               end;
                Binding (Named (Body_Cursor, "binding"), Item);
          elsif Kind = "Notification" then
                Item.Kind := Notification_Request;
                Catalogued (Text (Named (Body_Cursor, "notification")), Notification_Request, Item,
                            Rights_Of (Alt (Named (Body_Cursor, "access"))));
+               declare
+                  Decl_Tier : constant String := Alt (Named (Body_Cursor, "tier"));
+                  M_Tier    : constant Role_Tier :=
+                    (if Decl_Tier = "TCB_Hardware" then TCB_Hardware
+                     elsif Decl_Tier = "Admin_Control" then Admin_Control
+                     else Standard_Role);
+               begin
+                  Item.Tier := Role_Tier'Max (Item.Tier, M_Tier);
+               end;
                Binding (Named (Body_Cursor, "binding"), Item);
          elsif Kind = "Framebuffer" then
                Item.Kind := Framebuffer_Request;
@@ -1309,6 +1328,73 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
          end;
       end Add_Typed_Parameters;
 
+      procedure Add_Typed_Result (Signature : Views.Cursor) is
+         package PS renames CCL.Parameter_Signatures;
+         use type PS.Refusal;
+         Rendered : PS.Result;
+      begin
+         Locate ("result");
+         if Alt (Signature) /= "Declared" then
+            return;
+         end if;
+         declare
+            Root_Name : constant String := Text (Views.Payload (Object, Signature));
+            Quoted : constant Natural := Offset_Of ("""" & Root_Name & """");
+            function Where_Named return String is
+              (if Quoted > 0 then Line_Column (Quoted) & ": " else "");
+            function Where_Declared (Name : String) return String is
+              (if Offset_Of ("(type " & Name & " ") > 0
+               then Line_Column (Offset_Of ("(type " & Name & " ")) & ": " else Where_Named);
+         begin
+            declare
+               Schema_Checked : constant CCL.Language.Sized_Analysis :=
+                 CCL.Language.Analysis_Of (Schema_Source & ASCII.LF & "0", CCL.Catalog.Empty_Catalog);
+            begin
+               PS.Render (CCL.Language.Analysis_Types (Checked), Root_Name,
+                          CCL.Types."+" (CCL.Types.Last (CCL.Language.Analysis_Types (Schema_Checked)), 1),
+                          Rendered, Allow_Bare_Integer => True, Allow_Any_Declared => True);
+            end;
+            declare
+               Culprit : constant String := CCL.Types.Image (Rendered.Culprit_Type);
+               Field : constant String := CCL.Types.Image (Rendered.Culprit_Field);
+            begin
+               case Rendered.Why is
+                  when PS.Accepted =>
+                     Set_Text (Result.Result_Root, Root_Name);
+                     Result.Result_Signature (1 .. Rendered.Length) := Rendered.Text (1 .. Rendered.Length);
+                     Result.Result_Signature_Length := Rendered.Length;
+                  when PS.Unknown_Type =>
+                     Fail (Invalid_Result, Where_Named & "result names """ & Root_Name &
+                           """, a type this manifest does not declare",
+                           "declare (type " & Root_Name & " ...) ahead of the Executable_Manifest");
+                  when PS.Not_A_Record =>
+                     Fail (Invalid_Result, Where_Named & "result names " & Root_Name & ", which is not supported",
+                           "declare the result as a record, variant, enumeration or range type");
+                  when PS.Schema_Type =>
+                     Fail (Invalid_Result, Where_Named & Culprit &
+                           " is a manifest schema type, not one this manifest declares",
+                           "declare the result types in the manifest itself");
+                  when PS.Unsupported_Type =>
+                     Fail (Invalid_Result, Where_Named & "a result type reaches " &
+                           (if Culprit'Length > 0 then Culprit else "a type") &
+                           ", which is not a record, variant, enumeration, range, Integer, Boolean or String",
+                           "results hold records, variants, enums, ranges, Integer, Boolean and String");
+                  when PS.Bare_Integer =>
+                     Fail (Invalid_Result, Where_Declared (Culprit) & "unexpected bare Integer refusal", "");
+                  when PS.Unusable_Name =>
+                     Fail (Invalid_Result, Where_Declared (Culprit) & """" &
+                           (if Field'Length > 0 then Field else Culprit) &
+                           """ cannot be an Ada name in the generated binding",
+                           "rename it: letters, digits and single underscores, not an Ada reserved word");
+                  when PS.Too_Long =>
+                     Fail (Invalid_Result, Where_Named & "the signature of " & Root_Name & " is over" &
+                           Natural'Image (PS.Maximum_Signature_Bytes) & " bytes",
+                           "use fewer or shorter types and names");
+               end case;
+            end;
+         end;
+      end Add_Typed_Result;
+
       --  One `drives` entry (docs/device-matching.md).
       procedure Add_Drive (At_Cursor : Views.Cursor) is
          Kind : constant String := Alt (At_Cursor);
@@ -1567,7 +1653,7 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
          if not Failed then
             Add_Startup (Root);
          end if;
-         Decl.Explicit_No_Requests := Flag (Named (Root, "requests_none"));
+         Decl.Explicit_No_Requests := False;
          declare
             Launches : constant Views.Cursor := Named (Root, "may_launch");
          begin
@@ -1595,18 +1681,26 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
          if not Failed then
             Add_Typed_Parameters (Named (Root, "parameters"));
          end if;
+         if not Failed then
+            Add_Typed_Result (Named (Root, "result"));
+         end if;
       end;
       if Failed then return; end if;
       declare
-         --  Encoding starts the result afresh; the signature is kept apart.
+         --  Encoding starts the result afresh; the signatures are kept apart.
          Root_Name : constant Binding_Name := Result.Parameter_Root;
          Signature : constant String := Result.Parameter_Signature (1 .. Result.Parameter_Signature_Length);
+         Res_Root_Name : constant Binding_Name := Result.Result_Root;
+         Res_Signature : constant String := Result.Result_Signature (1 .. Result.Result_Signature_Length);
       begin
          Encoding.Encode (Decl, 0, Result);
          if Result.Success then
             Result.Parameter_Root := Root_Name;
             Result.Parameter_Signature (1 .. Signature'Length) := Signature;
             Result.Parameter_Signature_Length := Signature'Length;
+            Result.Result_Root := Res_Root_Name;
+            Result.Result_Signature (1 .. Res_Signature'Length) := Res_Signature;
+            Result.Result_Signature_Length := Res_Signature'Length;
          end if;
       end;
    end Compile_Checked;

@@ -362,8 +362,8 @@ def main():
     lines, current = cr.system_generations(host)
     print("service-switch: generations:\n" + "\n".join(lines) + "\ncurrent %s" % current, flush=True)
     check(current == 0 and any(good_hash in line for line in lines)
-          and all(line.startswith("(System_Generation number => ") for line in lines),
-          "system generations: typed records, lexicon-good's among them; current 0")
+          and all(line.startswith("(System_Snapshot number => ") for line in lines),
+          "system generations: typed System_Snapshot records, lexicon-good's among them; current 0")
     for marker in (b"ccl-remote: host app system activate lexicon.svc: generation",
                    b"ccl-remote: host app system rollback"):
         check(wait_for_serial(marker), "the device shows the activity line %r" % marker.decode())

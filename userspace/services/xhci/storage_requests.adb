@@ -9,6 +9,7 @@ with CuBit.Block_Requests;
 with Domain_Identities;
 with USB_CCID_Protocol;
 with CCID_Service;
+with FIDO_Service;
 with Optical_Service;
 with USB_Disk_Service;
 with XHCI;
@@ -24,7 +25,7 @@ package body Storage_Requests is
    end Refuse;
 
    procedure Poll (Progressed : out Boolean) is
-      Optical_Progress, Disk_Progress, CCID_Progress, Found : Boolean;
+      Optical_Progress, Disk_Progress, CCID_Progress, FIDO_Progress, Found : Boolean;
       Sender : Process_ID;
       Request : Message;
       Owner : Process_ID;
@@ -32,9 +33,12 @@ package body Storage_Requests is
       Optical_Service.Complete (Optical_Progress);
       USB_Disk_Service.Complete (Disk_Progress);
       CCID_Service.Complete (CCID_Progress);
-      Progressed := Optical_Progress or else Disk_Progress or else CCID_Progress;
+      FIDO_Service.Complete (FIDO_Progress);
+      Progressed := Optical_Progress or else Disk_Progress
+        or else CCID_Progress or else FIDO_Progress;
       if Optical_Service.Busy or else USB_Disk_Service.Busy
-        or else CCID_Service.Busy or else XHCI.Storage_Busy
+        or else CCID_Service.Busy or else FIDO_Service.Busy
+        or else XHCI.Storage_Busy
       then
          return;
       end if;
@@ -46,7 +50,15 @@ package body Storage_Requests is
       if Request.authorityTag = USB_CCID_Protocol.CCID_Badge
         and then Request.senderDomain = DI.System_Domain
       then
-         CCID_Service.Serve (Sender, Request);
+         if Request.tag.label in
+           USB_CCID_Protocol.Op_FIDO_Status
+           | USB_CCID_Protocol.Op_FIDO_Out
+           | USB_CCID_Protocol.Op_FIDO_In
+         then
+            FIDO_Service.Serve (Sender, Request);
+         else
+            CCID_Service.Serve (Sender, Request);
+         end if;
          return;
       end if;
       Owner := Registered_Driver (DRIVER_FS);

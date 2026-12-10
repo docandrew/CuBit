@@ -34,6 +34,12 @@ package body Type_Codecs is
      "   with Always_Terminates," & LF &
      "     Pre => R.In_Source (Source, Position)," & LF &
      "     Post => R.In_Source (Source, Position) and then Position >= Position'Old";
+   Writer_Arguments : constant String := "Target, Length, OK";
+   Writer_Profile : constant String := "(Target : in out String; Length : in out Natural; OK : in out Boolean; Item : ";
+   Writer_Contract : constant String :=
+     "   with Always_Terminates," & LF &
+     "     Pre => Target'First = 1 and then Length <= Target'Length," & LF &
+     "     Post => Length <= Target'Length and then Length >= Length'Old";
 
    --  Ada's reserved words (RM 2.9), and the names the generated code
    --  itself declares or uses unqualified: neither may be a CCL name.
@@ -140,6 +146,13 @@ package body Type_Codecs is
             when Boolean_Value => "R.Read_Boolean (" & Reader_Arguments & ", " & Target & ");",
             when String_Value => "R.Read_Text (" & Reader_Arguments & ", " & Target & ");",
             when others => "Read_" & Name_Of (Ref) & " (" & Reader_Arguments & ", " & Target & ");");
+
+      function Write_Call (Ref : T.Type_Reference; Source : String) return String is
+        (case Category_Of (Ref) is
+            when Integer_Value => "W.Put_Integer (" & Writer_Arguments & ", " & Source & ");",
+            when Boolean_Value => "W.Put_Boolean (" & Writer_Arguments & ", " & Source & ");",
+            when String_Value => "W.Put_Text (" & Writer_Arguments & ", " & Source & ");",
+            when others => "Write_" & Name_Of (Ref) & " (" & Writer_Arguments & ", " & Source & ");");
 
       --  Every declared type Ref reaches, before Ref (declaration order).
       procedure Visit (Ref : T.Type_Reference) is
@@ -309,6 +322,63 @@ package body Type_Codecs is
          Line (Item.Bodies, "   end " & Reader & ";");
          Line (Item.Bodies, "");
       end Define_Reader;
+
+      procedure Define_Writer (Ref : T.Type_Reference) is
+         Shape : constant T.Description := T.Describe (Registry, Ref);
+         Name : constant String := Name_Of (Ref);
+         Self : constant String := Ada_Type (Ref);
+         Writer : constant String := "Write_" & Name;
+         function Member (P : T.Component) return String is ("""" & Name & "." & T.Image (P.Identifier) & """");
+      begin
+         Line (Item.Writer_Bodies, "   procedure " & Writer & LF & "     " & Writer_Profile & Self & ")");
+         Line (Item.Writer_Bodies, Writer_Contract);
+         Line (Item.Writer_Bodies, "   is");
+         Line (Item.Writer_Bodies, "   begin");
+         case Category_Of (Ref) is
+            when Range_Value =>
+               Line (Item.Writer_Bodies, "      W.Put_Integer (" & Writer_Arguments &
+                     ", Interfaces.Integer_64 (Item));");
+            when Enumeration =>
+               Line (Item.Writer_Bodies, "      case Item is");
+               for P of Shape.Parts (1 .. Shape.Count) loop
+                  Line (Item.Writer_Bodies, "         when " & T.Image (P.Identifier) & " =>");
+                  Line (Item.Writer_Bodies, "            W.Put_Literal (" & Writer_Arguments & ", " &
+                        Member (P) & ");");
+               end loop;
+               Line (Item.Writer_Bodies, "      end case;");
+            when Product =>
+               if Shape.Count = 0 then
+                  Line (Item.Writer_Bodies, "      pragma Unreferenced (Item);");
+               end if;
+               Line (Item.Writer_Bodies, "      W.Put_Literal (" & Writer_Arguments & ", ""(" & Name & """);");
+               for P of Shape.Parts (1 .. Shape.Count) loop
+                  Line (Item.Writer_Bodies, "      W.Put_Literal (" & Writer_Arguments & ", "" " &
+                        T.Image (P.Identifier) & " => "");");
+                  Line (Item.Writer_Bodies, "      " & Write_Call (P.Payload, "Item." & T.Image (P.Identifier)));
+               end loop;
+               Line (Item.Writer_Bodies, "      W.Put_Literal (" & Writer_Arguments & ", "")"");");
+            when Variant =>
+               Line (Item.Writer_Bodies, "      case Item." & Discriminant & " is");
+               for P of Shape.Parts (1 .. Shape.Count) loop
+                  Line (Item.Writer_Bodies, "         when " & T.Image (P.Identifier) & " =>");
+                  if Unit_Payload (P.Payload) then
+                     Line (Item.Writer_Bodies, "            W.Put_Literal (" & Writer_Arguments & ", " &
+                           Member (P) & ");");
+                  else
+                     Line (Item.Writer_Bodies, "            W.Put_Literal (" & Writer_Arguments & ", ""(" &
+                           Name & "." & T.Image (P.Identifier) & " "");");
+                     Line (Item.Writer_Bodies, "            " &
+                           Write_Call (P.Payload, "Item." & T.Image (P.Identifier) & Payload_Suffix));
+                     Line (Item.Writer_Bodies, "            W.Put_Literal (" & Writer_Arguments & ", "")"");");
+                  end if;
+               end loop;
+               Line (Item.Writer_Bodies, "      end case;");
+            when Integer_Value | Boolean_Value | String_Value | Unsupported =>
+               null;
+         end case;
+         Line (Item.Writer_Bodies, "   end " & Writer & ";");
+         Line (Item.Writer_Bodies, "");
+      end Define_Writer;
    begin
       Item := (others => <>);
       Success := True;
@@ -331,10 +401,12 @@ package body Type_Codecs is
       for I in 1 .. Ordered loop
          Declare_Type (Order (I));
          Define_Reader (Order (I));
+         Define_Writer (Order (I));
       end loop;
       Item.Root_Type := To_Unbounded_String (Ada_Type (Root));
       Item.Root_Default := To_Unbounded_String (Default_Of (Root));
       Item.Root_Reader := To_Unbounded_String ("Read_" & Root_Name);
+      Item.Root_Writer := To_Unbounded_String ("Write_" & Root_Name);
    end Generate;
 
    procedure Write_Codec

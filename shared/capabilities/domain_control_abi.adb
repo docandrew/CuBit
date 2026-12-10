@@ -248,6 +248,22 @@ is
       end if;
    end Decode_Update_Claims;
 
+   procedure Decode_Authority_Query
+     (Words  : Wire_Words;
+      Length : Natural;
+      Query  : out Authority_Query;
+      Valid  : out Boolean)
+   is
+   begin
+      if Length >= 2 then
+         Query := (Target_PID => Words (0), Target_Domain => DI.From_Word (Words (1)));
+         Valid := True;
+      else
+         Query := (others => <>);
+         Valid := False;
+      end if;
+   end Decode_Authority_Query;
+
    ---------------------------------------------------------------------------
    --  Ghost round-trip proof lemmas
    ---------------------------------------------------------------------------
@@ -313,5 +329,15 @@ is
       pragma Assert (Valid_Update_Claims (Enc.Words, Enc.Length));
       pragma Assert (Extract_Update_Claims (Enc.Words, Enc.Length) = Spec);
    end Lemma_Update_Claims_Roundtrip;
+
+   procedure Lemma_Authority_Query_Roundtrip (Query : Authority_Query) is
+      Enc : constant Encoded_Control := Encode_Authority_Query (Query);
+      Dec : Authority_Query;
+      OK  : Boolean;
+   begin
+      DI.Lemma_From_To_Word (Query.Target_Domain);
+      Decode_Authority_Query (Enc.Words, Enc.Length, Dec, OK);
+      pragma Assert (OK and then Dec = Query);
+   end Lemma_Authority_Query_Roundtrip;
 
 end Domain_Control_ABI;

@@ -88,7 +88,8 @@ begin
      (Owner_Domain => Work_Slot,
       Owner_Epoch  => T.Domains (Work_Slot).Epoch,
       Kind         => Local_Only,
-      Bridge_Peer  => No_Domain_Slot);
+      Bridge_Peer  => No_Domain_Slot,
+      Bridge_Peer_Epoch => 1);
    Check (not Can_Call_Endpoint (T, Web_Slot, Ep_Local), "Cross-domain Local_Only refused");
 
    --  Endpoint_Connects catches mismatched Receiver_Domain (fixes audit hole 1!).
@@ -96,7 +97,8 @@ begin
      (Owner_Domain => System_Domain_Slot,
       Owner_Epoch  => T.Domains (System_Domain_Slot).Epoch,
       Kind         => Broker_Endpoint,
-      Bridge_Peer  => No_Domain_Slot);
+      Bridge_Peer  => No_Domain_Slot,
+      Bridge_Peer_Epoch => 1);
    Transfer_Memory_Into_Table
      (T, Proc_Dom, Caps, Sender => 2, Receiver => 3, Ep => Ep_Broker,
       Direction => Request_Flow, Mode => Copy_Cap, Src_Slot => 1, Dst_Slot => 1,
@@ -122,7 +124,8 @@ begin
      (Owner_Domain => Web_Slot,
       Owner_Epoch  => T.Domains (Web_Slot).Epoch,
       Kind         => Bridge_Endpoint,
-      Bridge_Peer  => System_Domain_Slot);
+      Bridge_Peer  => System_Domain_Slot,
+      Bridge_Peer_Epoch => T.Domains (System_Domain_Slot).Epoch);
    Transfer_Memory_Into_Table
      (T, Proc_Dom, Caps, Sender => 1, Receiver => 3, Ep => Ep_Bridge,
       Direction => Request_Flow, Mode => Copy_Cap, Src_Slot => 1, Dst_Slot => 1,
@@ -212,11 +215,18 @@ begin
       Old_Tab_Epoch : constant Domain_Epoch := T.Domains (Tab_Slot).Epoch;
       Ep_Web        : constant Endpoint_Descriptor :=
         (Owner_Domain => Web_Slot, Owner_Epoch => Old_Web_Epoch,
-         Kind => Local_Only, Bridge_Peer => No_Domain_Slot);
+         Kind => Local_Only, Bridge_Peer => No_Domain_Slot,
+         Bridge_Peer_Epoch => 1);
+      Br_To_Web     : constant Endpoint_Descriptor :=
+        (Owner_Domain => Work_Slot, Owner_Epoch => T.Domains (Work_Slot).Epoch,
+         Kind => Bridge_Endpoint, Bridge_Peer => Web_Slot,
+         Bridge_Peer_Epoch => Old_Web_Epoch);
       Cap_Tab       : constant Memory_Cap :=
         (Valid => True, Owner_Domain => Tab_Slot, Owner_Epoch => Old_Tab_Epoch,
          Sealed_Export_RO => False, Rights => READ_WRITE);
    begin
+      Check (Can_Call_Endpoint (T, Web_Slot, Br_To_Web),
+             "Live Web slot can call bridge targeting its epoch");
       Begin_Revoke_Subtree (T, Web_Slot, Affected);
       Check (T.Domains (Web_Slot).State = Revoking
              and then T.Domains (Tab_Slot).State = Revoking,
@@ -239,8 +249,64 @@ begin
       Create_Domain (T, Web_Slot, No_Domain_Slot, Shielded => True, Result => Res, Id => Id_Web_2);
       Check (Res = Created and then Id_Web_2 /= Id_Web
              and then Slot_Of (Id_Web_2) = Slot_Of (Id_Web)
-             and then Generation_Of (Id_Web_2) = Generation_Of (Id_Web) + 1,
-             "Recycled slot issues strictly new Domain_Identity (zero ABA)");
+             and then Generation_Of (Id_Web_2) = Generation_Of (Id_Web) + 1
+             and then T.Domains (Web_Slot).Epoch > Old_Web_Epoch,
+             "Recycled slot issues strictly new Domain_Identity and strictly newer Epoch");
+      Check (not Endpoint_Live (T, Ep_Web),
+             "Stale Web endpoint NEVER revives after slot recycling");
+      Check (not Can_Call_Endpoint (T, Web_Slot, Br_To_Web),
+             "Stale bridge targeting prior Web epoch NEVER revives after slot recycling");
+   end;
+
+   --  6. TD-9: Monotonic / write-once endpoint domain policy transitions.
+   declare
+      Ep_Sys : Endpoint_Descriptor :=
+        (Owner_Domain => System_Domain_Slot, Owner_Epoch => 1,
+         Kind => Local_Only, Bridge_Peer => No_Domain_Slot,
+         Bridge_Peer_Epoch => 1);
+      Ep_Non : Endpoint_Descriptor :=
+        (Owner_Domain => Work_Slot, Owner_Epoch => 1,
+         Kind => Local_Only, Bridge_Peer => No_Domain_Slot,
+         Bridge_Peer_Epoch => 1);
+      Applied : Boolean;
+   begin
+      Apply_Endpoint_Policy (Ep_Sys, Bridge_Endpoint, Work_Slot, Applied);
+      Check (not Applied and then Ep_Sys.Kind = Local_Only,
+             "TD-9: System_Domain endpoint refuses Bridge_Endpoint");
+
+      Apply_Endpoint_Policy (Ep_Sys, Broker_Endpoint, No_Domain_Slot, Applied);
+      Check (Applied and then Ep_Sys.Kind = Broker_Endpoint,
+             "TD-9: System_Domain Local_Only -> Broker_Endpoint succeeds");
+
+      Apply_Endpoint_Policy (Ep_Sys, Broker_Endpoint, No_Domain_Slot, Applied);
+      Check (Applied and then Ep_Sys.Kind = Broker_Endpoint,
+             "TD-9: Broker_Endpoint -> Broker_Endpoint is idempotent");
+
+      Apply_Endpoint_Policy (Ep_Sys, Bridge_Endpoint, Work_Slot, Applied);
+      Check (not Applied and then Ep_Sys.Kind = Broker_Endpoint,
+             "TD-9: Broker_Endpoint refuses Bridge_Endpoint downgrade");
+
+      Apply_Endpoint_Policy (Ep_Sys, Local_Only, No_Domain_Slot, Applied);
+      Check (not Applied and then Ep_Sys.Kind = Broker_Endpoint,
+             "TD-9: Broker_Endpoint refuses Local_Only downgrade");
+
+      Apply_Endpoint_Policy (Ep_Non, Bridge_Endpoint, System_Domain_Slot, Applied);
+      Check (Applied and then Ep_Non.Kind = Bridge_Endpoint
+             and then Ep_Non.Bridge_Peer = System_Domain_Slot,
+             "TD-9: non-System Local_Only -> Bridge_Endpoint(System) succeeds");
+
+      Apply_Endpoint_Policy (Ep_Non, Bridge_Endpoint, System_Domain_Slot, Applied);
+      Check (Applied and then Ep_Non.Bridge_Peer = System_Domain_Slot,
+             "TD-9: Bridge_Endpoint with identical peer is idempotent");
+
+      Apply_Endpoint_Policy (Ep_Non, Bridge_Endpoint, Pers_Slot, Applied);
+      Check (not Applied and then Ep_Non.Bridge_Peer = System_Domain_Slot,
+             "TD-9: Bridge_Endpoint refuses clobbering Bridge_Peer");
+
+      Apply_Endpoint_Policy (Ep_Non, Broker_Endpoint, No_Domain_Slot, Applied);
+      Check (not Applied and then Ep_Non.Kind = Bridge_Endpoint
+             and then Ep_Non.Bridge_Peer = System_Domain_Slot,
+             "TD-9: Bridge_Endpoint refuses morphing into Broker_Endpoint");
    end;
 
    Put_Line ("trust-domains:" & Checks'Image & " checks," & Failed'Image & " failed");

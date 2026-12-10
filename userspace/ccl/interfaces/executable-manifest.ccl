@@ -6,8 +6,15 @@
 
 (type Access (enum Read Write Read_Write))
 (type Notify_Access (enum Publish Manage Publish_And_Manage))
-(type Service_Request (record (service String) (binding String) (access Access Access.Read_Write)))
-(type Notification_Request (record (notification String) (access Notify_Access) (binding String)))
+# Role sensitivity declared by a service manifest or catalog (CTX-002):
+# - Standard: ordinary user-session service
+# - Admin_Control: delegatable admin control (policy-gated Owner/Admin zones)
+# - TCB_Hardware: irreducible TCB / hardware driver role (System only)
+(type Role_Tier (enum Standard Admin_Control TCB_Hardware))
+(type Service_Request (record (service String) (binding String) (access Access Access.Read_Write)
+  (tier Role_Tier Role_Tier.Standard)))
+(type Notification_Request (record (notification String) (access Notify_Access) (binding String)
+  (tier Role_Tier Role_Tier.Standard)))
 (type Framebuffer_Request (record (binding String) (access Access Access.Read_Write)))
 (type Network_Action (enum TCP_Connect TCP_Listen UDP_Connect Resolve))
 # The network is one address text (IPv6, or dotted IPv4, held as
@@ -107,6 +114,11 @@
 # supplies one value of it, immutable for the process's lifetime. None: the
 # program accepts no arguments, and supplying any refuses the launch.
 (type Parameter_Signature (variant (None) (Declared String)))
+# Typed process result: the type declared in the manifest's own (type ...)
+# forms ahead of Executable_Manifest that this program returns on clean exit
+# (written to its launcher-owned result page via generated Process_Result).
+# None: the program's outcome is Unix_Exit (its exit code).
+(type Result_Signature (variant (None) (Declared String)))
 # CAP-002: a request's binding is its startup name (Startup.<Name>). Names in
 # `optional` may be left absent at launch; every other request is required.
 # Standard_Limit is CuBit.Startup_Tables.Standard_Handle_Limit (4096).
@@ -135,9 +147,11 @@
   (requests (List Request) []) (scopes (List Scope) [])
   (optional (List String) []) (handles Handle_Limit Handle_Limit.Standard_Limit)
   (channels (List Channel_Offer) []) (app App_Declaration App_Declaration.Undeclared)
-  (drives (List Device_Match) []) (requests_none Boolean false)
+  (drives (List Device_Match) [])
   (may_launch (List Launch) [])
-  (parameters Parameter_Signature Parameter_Signature.None) (argv Argv Argv.None)
+  (parameters Parameter_Signature Parameter_Signature.None)
+  (result Result_Signature Result_Signature.None)
+  (argv Argv Argv.None)
   (outlets (List Outlet) []) (inlets (List Inlet) []) (descriptors (List Descriptor) [])))
 
 (define (service (name String) (binding String)) Request

@@ -14,9 +14,11 @@ with cpuid;
 with Domain_ABI;
 with Process.Created_Endpoints;
 with Process.Memory_Objects;
+with Process.Notifications;
 with Process_Capabilities;
 with Process_Launch;
 with Spinlocks;
+with TLB_Context;
 with x86;
 
 package body Process.Domains is
@@ -37,6 +39,52 @@ package body Process.Domains is
    use type TD.Unfreeze_Result;
    use type TD.Endpoint_Kind;
    use type TD.Transfer_Result;
+   use type TD.Domain_Epoch;
+
+   --  64 KiB static buffer for software L1D cache-line eviction when CPUID
+   --  lacks Intel IA32_FLUSH_CMD (e.g. AMD CPUs / KVM without L1D_FLUSH).
+   type L1D_Evict_Buf is array (0 .. 1023) of Unsigned_64 with Volatile_Components;
+   L1D_Scrub_Scratch : constant L1D_Evict_Buf := [others => 0] with Alignment => 64;
+
+   procedure Do_Hardware_Scrub (Need_L1D : Boolean) is
+      Sink : Unsigned_64 := 0 with Volatile;
+   begin
+      if cpuid.Has_IBPB then
+         x86.wrmsr (x86.MSRs.PRED_CMD, x86.MSRs.PRED_CMD_FLAG_IBPB);
+      end if;
+      if cpuid.leaf7edx.hasMD_CLEAR then
+         x86.verwScrub;
+      end if;
+      if Need_L1D then
+         if cpuid.leaf7edx.hasL1DFLUSH then
+            x86.wrmsr (x86.MSRs.FLUSH_CMD, x86.MSRs.L1D_FLUSH);
+         else
+            --  Touch one 64-byte cache line per step across 64 KiB (2x typical
+            --  32 KiB L1D) to evict Shielded lines when hardware MSR is absent.
+            for Pass in 1 .. 2 loop
+               for Idx in 0 .. 127 loop
+                  Sink := Sink xor L1D_Scrub_Scratch (Idx * 8);
+               end loop;
+            end loop;
+         end if;
+      end if;
+      --  Drop all PCID TLB translations on this CPU across Shielded boundaries.
+      TLB_Context.Flush_All;
+   end Do_Hardware_Scrub;
+
+   --  Check under Process.lock whether any live process still references slot S.
+   function Has_Live_Processes_Locked (S : TD.Domain_Slot) return Boolean is
+   begin
+      for Pid in ProctabRange loop
+         if not Process_Table.Is_Absent (Process_Table.Lookup (Pid))
+           and then proctab (Pid).admitted
+           and then proctab (Pid).domainSlot = S
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Live_Processes_Locked;
 
    domainLockName : aliased String := "domains";
    domainLock     : Spinlocks.Spinlock;
@@ -162,11 +210,23 @@ package body Process.Domains is
       Next_Act := domainTable.Domains (Next_Slot).State = TD.Active;
       Next_Shld := domainTable.Domains (Next_Slot).Shielded;
       if not Next_Act then
-         --  Even if Next_Slot became Frozen/Revoking concurrently, still scrub
-         --  when leaving a Shielded domain before executing any other context.
+         --  Even if Next_Slot became Frozen/Revoking concurrently, scrub BEFORE
+         --  releasing the core or waking an SMT sibling (SEC-027.6 H5).
          if Prev_Shld and then Prev_Slot /= Next_Slot then
             Need_Scrub := True;
             Need_L1D := True;
+         end if;
+         Spinlocks.exitCriticalSection (domainLock);
+         if Need_Scrub then
+            Do_Hardware_Scrub (Need_L1D => Need_L1D);
+         end if;
+         Spinlocks.enterCriticalSection (domainLock);
+         if Need_Scrub then
+            cpuSwitchStates (CPU) := TD.Initial_Switch_State;
+            shieldedScrubCount := shieldedScrubCount + 1;
+            if Need_L1D then
+               shieldedL1DCount := shieldedL1DCount + 1;
+            end if;
          end if;
          cpuRunningDomains (CPU) := TD.No_Domain_Slot;
          Sib := cpuSibling (CPU);
@@ -177,17 +237,6 @@ package body Process.Domains is
             Wake_Sibling := Sib;
          end if;
          Spinlocks.exitCriticalSection (domainLock);
-         if Need_Scrub then
-            if cpuid.Has_IBPB then
-               x86.wrmsr (x86.MSRs.PRED_CMD, x86.MSRs.PRED_CMD_FLAG_IBPB);
-            end if;
-            if cpuid.leaf7edx.hasMD_CLEAR then
-               x86.verwScrub;
-            end if;
-            if Need_L1D and then cpuid.leaf7edx.hasL1DFLUSH then
-               x86.wrmsr (x86.MSRs.FLUSH_CMD, x86.MSRs.L1D_FLUSH);
-            end if;
-         end if;
          return;
       end if;
 
@@ -199,17 +248,9 @@ package body Process.Domains is
       Need_L1D := not TD.L1D_Flush_Satisfied (cpuSwitchStates (CPU));
       Spinlocks.exitCriticalSection (domainLock);
 
-      --  Execute CPU-local microarchitectural scrubs outside domainLock.
+      --  Execute CPU-local microarchitectural + TLB scrubs outside domainLock.
       if Need_Scrub then
-         if cpuid.Has_IBPB then
-            x86.wrmsr (x86.MSRs.PRED_CMD, x86.MSRs.PRED_CMD_FLAG_IBPB);
-         end if;
-         if cpuid.leaf7edx.hasMD_CLEAR then
-            x86.verwScrub;
-         end if;
-         if Need_L1D and then cpuid.leaf7edx.hasL1DFLUSH then
-            x86.wrmsr (x86.MSRs.FLUSH_CMD, x86.MSRs.L1D_FLUSH);
-         end if;
+         Do_Hardware_Scrub (Need_L1D => Need_L1D);
       end if;
 
       Spinlocks.enterCriticalSection (domainLock);
@@ -260,15 +301,29 @@ package body Process.Domains is
    end Prepare_CPU_Switch;
 
    procedure Note_CPU_Idle (CPU : Natural; Wake_Sibling : out Integer) is
-      Sib : Integer;
+      Sib       : Integer;
+      Prev_Slot : TD.Domain_Slot_Or_None;
+      Prev_Shld : Boolean := False;
    begin
       Wake_Sibling := -1;
       if CPU > CPU_Range'Last then
          return;
       end if;
       Spinlocks.enterCriticalSection (domainLock);
-      --  Keep cpuSwitchStates(CPU).Current sticky so Shielded -> Idle ->
-      --  Unshielded still triggers the full microarchitectural scrub!
+      Prev_Slot := TD.Current_Domain (cpuSwitchStates (CPU));
+      Prev_Shld :=
+        Prev_Slot /= TD.No_Domain_Slot
+        and then domainTable.Domains (Prev_Slot).Shielded;
+      if Prev_Shld then
+         --  SEC-027.6 (H5): Scrub microarchitectural + L1D + TLB state BEFORE
+         --  clearing cpuRunningDomains or waking the SMT sibling!
+         Spinlocks.exitCriticalSection (domainLock);
+         Do_Hardware_Scrub (Need_L1D => True);
+         Spinlocks.enterCriticalSection (domainLock);
+         cpuSwitchStates (CPU) := TD.Initial_Switch_State;
+         shieldedScrubCount := shieldedScrubCount + 1;
+         shieldedL1DCount := shieldedL1DCount + 1;
+      end if;
       cpuRunningDomains (CPU) := TD.No_Domain_Slot;
       Sib := cpuSibling (CPU);
       if Sib >= 0 and then Sib <= CPU_Range'Last and then cpuWaitingSibling (Sib) then
@@ -303,6 +358,34 @@ package body Process.Domains is
       return E;
    end Current_Epoch;
 
+   function Is_Shielded (PID : ProcessID) return Boolean is
+      Slot : TD.Domain_Slot;
+      Shld : Boolean;
+   begin
+      if PID = NO_PROCESS then
+         return False;
+      end if;
+      Slot := proctab (PID).domainSlot;
+      Spinlocks.enterCriticalSection (domainLock);
+      Shld := domainTable.Domains (Slot).Shielded;
+      Spinlocks.exitCriticalSection (domainLock);
+      return Shld;
+   end Is_Shielded;
+
+   function Is_Domain_Live
+     (S : TD.Domain_Slot;
+      E : TD.Domain_Epoch) return Boolean
+   is
+      Live : Boolean;
+   begin
+      Spinlocks.enterCriticalSection (domainLock);
+      Live :=
+        domainTable.Domains (S).State in TD.Active | TD.Frozen
+        and then domainTable.Domains (S).Epoch = E;
+      Spinlocks.exitCriticalSection (domainLock);
+      return Live;
+   end Is_Domain_Live;
+
    function Is_Frozen (S : TD.Domain_Slot) return Boolean is
       F : Boolean;
    begin
@@ -313,17 +396,19 @@ package body Process.Domains is
    end Is_Frozen;
 
    function Can_Call_Endpoint
-     (Caller_Slot    : TD.Domain_Slot;
-      Ep_Owner       : TD.Domain_Slot;
-      Ep_Epoch       : TD.Domain_Epoch;
-      Ep_Kind        : TD.Endpoint_Kind;
-      Ep_Bridge_Peer : TD.Domain_Slot_Or_None) return Boolean
+     (Caller_Slot     : TD.Domain_Slot;
+      Ep_Owner        : TD.Domain_Slot;
+      Ep_Epoch        : TD.Domain_Epoch;
+      Ep_Kind         : TD.Endpoint_Kind;
+      Ep_Bridge_Peer  : TD.Domain_Slot_Or_None;
+      Ep_Bridge_Epoch : TD.Domain_Epoch := 1) return Boolean
    is
       Ep : constant TD.Endpoint_Descriptor :=
-        (Owner_Domain => Ep_Owner,
-         Owner_Epoch  => Ep_Epoch,
-         Kind         => Ep_Kind,
-         Bridge_Peer  => Ep_Bridge_Peer);
+        (Owner_Domain      => Ep_Owner,
+         Owner_Epoch       => Ep_Epoch,
+         Kind              => Ep_Kind,
+         Bridge_Peer       => Ep_Bridge_Peer,
+         Bridge_Peer_Epoch => Ep_Bridge_Epoch);
       Allowed : Boolean;
    begin
       Spinlocks.enterCriticalSection (domainLock);
@@ -333,18 +418,20 @@ package body Process.Domains is
    end Can_Call_Endpoint;
 
    function Can_Transfer_Endpoint
-     (Sender_Slot    : TD.Domain_Slot;
-      Receiver_Slot  : TD.Domain_Slot;
-      Ep_Owner       : TD.Domain_Slot;
-      Ep_Epoch       : TD.Domain_Epoch;
-      Ep_Kind        : TD.Endpoint_Kind;
-      Ep_Bridge_Peer : TD.Domain_Slot_Or_None) return Boolean
+     (Sender_Slot     : TD.Domain_Slot;
+      Receiver_Slot   : TD.Domain_Slot;
+      Ep_Owner        : TD.Domain_Slot;
+      Ep_Epoch        : TD.Domain_Epoch;
+      Ep_Kind         : TD.Endpoint_Kind;
+      Ep_Bridge_Peer  : TD.Domain_Slot_Or_None;
+      Ep_Bridge_Epoch : TD.Domain_Epoch := 1) return Boolean
    is
       Ep : constant TD.Endpoint_Descriptor :=
-        (Owner_Domain => Ep_Owner,
-         Owner_Epoch  => Ep_Epoch,
-         Kind         => Ep_Kind,
-         Bridge_Peer  => Ep_Bridge_Peer);
+        (Owner_Domain      => Ep_Owner,
+         Owner_Epoch       => Ep_Epoch,
+         Kind              => Ep_Kind,
+         Bridge_Peer       => Ep_Bridge_Peer,
+         Bridge_Peer_Epoch => Ep_Bridge_Epoch);
       Allowed : Boolean;
    begin
       if Sender_Slot = Receiver_Slot then
@@ -358,7 +445,8 @@ package body Process.Domains is
         and then (Ep_Owner = Receiver_Slot
                   or else Ep_Kind = TD.Broker_Endpoint
                   or else (Ep_Kind = TD.Bridge_Endpoint
-                           and then Ep_Bridge_Peer = Receiver_Slot));
+                           and then Ep_Bridge_Peer = Receiver_Slot
+                           and then Ep_Bridge_Epoch = domainTable.Domains (Receiver_Slot).Epoch));
       Spinlocks.exitCriticalSection (domainLock);
       return Allowed;
    end Can_Transfer_Endpoint;
@@ -378,13 +466,15 @@ package body Process.Domains is
       Src_Rights       : Caps.CapabilityRights;
       Requested_Rights : Caps.CapabilityRights;
       Effective_Rights : out Caps.CapabilityRights;
-      Result           : out TD.Transfer_Result)
+      Result           : out TD.Transfer_Result;
+      Ep_Bridge_Epoch  : TD.Domain_Epoch := 1)
    is
       Ep : constant TD.Endpoint_Descriptor :=
-        (Owner_Domain => Ep_Owner,
-         Owner_Epoch  => Ep_Epoch,
-         Kind         => Ep_Kind,
-         Bridge_Peer  => Ep_Bridge_Peer);
+        (Owner_Domain      => Ep_Owner,
+         Owner_Epoch       => Ep_Epoch,
+         Kind              => Ep_Kind,
+         Bridge_Peer       => Ep_Bridge_Peer,
+         Bridge_Peer_Epoch => Ep_Bridge_Epoch);
       Src : constant TD.Memory_Cap :=
         (Valid            => True,
          Owner_Domain     => Mem_Owner,
@@ -508,26 +598,48 @@ package body Process.Domains is
                         exit;
                      end if;
                   end loop;
-                  --  TD-8: If no Unused slot remains, reclaim Dead leaf slots
-                  --  bottom-up (preserving monotonic Next_Gen).
+                  --  TD-8 + SEC-027.6 (C10): If no Unused slot remains, reclaim
+                  --  Dead leaf slots bottom-up ONLY when zero live processes
+                  --  remain bound to that slot (strict lock order: Process.lock
+                  --  before leaf domainLock).
                   if Free_Slot = TD.No_Domain_Slot then
-                     for Pass in 1 .. TD.Max_Depth + 1 loop
-                        declare
-                           Rec_Res : TD.Reclaim_Result;
-                        begin
-                           for S in TD.Domain_Slot'First + 1 .. TD.Domain_Slot'Last loop
-                              if domainTable.Domains (S).State = TD.Dead then
-                                 TD.Reclaim_Dead_Slot (domainTable, S, Rec_Res);
-                                 if Rec_Res = TD.Reclaimed and then Free_Slot = TD.No_Domain_Slot then
-                                    Free_Slot := S;
+                     Spinlocks.exitCriticalSection (domainLock);
+                     Spinlocks.enterCriticalSection (lock);
+                     Spinlocks.enterCriticalSection (domainLock);
+                     if Parent_Word /= 0 then
+                        Resolve_Locked (Parent_Word, Parent_Slot, Found);
+                     end if;
+                     if Found then
+                        for Pass in 1 .. TD.Max_Depth + 1 loop
+                           declare
+                              Rec_Res : TD.Reclaim_Result;
+                           begin
+                              for S in TD.Domain_Slot'First + 1 .. TD.Domain_Slot'Last loop
+                                 if domainTable.Domains (S).State = TD.Dead
+                                   and then not Has_Live_Processes_Locked (S)
+                                 then
+                                    TD.Reclaim_Dead_Slot (domainTable, S, Rec_Res);
+                                    if Rec_Res = TD.Reclaimed and then Free_Slot = TD.No_Domain_Slot then
+                                       Free_Slot := S;
+                                    end if;
                                  end if;
-                              end if;
-                           end loop;
-                        end;
-                        exit when Free_Slot /= TD.No_Domain_Slot;
-                     end loop;
-                  end if;
-                  if Free_Slot /= TD.No_Domain_Slot then
+                              end loop;
+                           end;
+                           exit when Free_Slot /= TD.No_Domain_Slot;
+                        end loop;
+                        if Free_Slot /= TD.No_Domain_Slot then
+                           TD.Create_Domain
+                             (T           => domainTable,
+                              Target_Slot => Free_Slot,
+                              Parent      => Parent_Slot,
+                              Shielded    => Shielded,
+                              Result      => Res,
+                              Id          => New_Id);
+                        end if;
+                     end if;
+                     Spinlocks.exitCriticalSection (domainLock);
+                     Spinlocks.exitCriticalSection (lock);
+                  else
                      TD.Create_Domain
                        (T           => domainTable,
                         Target_Slot => Free_Slot,
@@ -535,9 +647,11 @@ package body Process.Domains is
                         Shielded    => Shielded,
                         Result      => Res,
                         Id          => New_Id);
+                     Spinlocks.exitCriticalSection (domainLock);
                   end if;
+               else
+                  Spinlocks.exitCriticalSection (domainLock);
                end if;
-               Spinlocks.exitCriticalSection (domainLock);
 
                if not Found then
                   Answer (DA.Parent_Invalid);
@@ -722,8 +836,10 @@ package body Process.Domains is
                end if;
 
                --  1. Invalidate & wake blocked callers on all endpoints owned
-               --     by domains in Affected.
+               --     by domains in Affected (and bridges targeting Affected).
                Created_Endpoints.Revoke_Domain_Endpoints (Affected);
+               --  1b. Revoke notifications owned by domains in Affected.
+               Notifications.Revoke_Domain_Notifications (Affected);
                --  2. Forcibly end every CAP_MEMORY owned by domains in
                --     Affected (overriding broker adoption!) and mark all
                --     attached mappings for swap/clear + TLB shootdown.
@@ -750,9 +866,10 @@ package body Process.Domains is
                Ep_Handle : constant Unsigned_64 := Request.words (0);
                Peer_Word : constant Unsigned_64 := Request.words (1);
                Found_Cap : Process_Capabilities.Found;
-               Peer_Slot : TD.Domain_Slot_Or_None := TD.No_Domain_Slot;
-               Peer_OK   : Boolean := True;
-               Updated   : Boolean := False;
+               Peer_Slot  : TD.Domain_Slot_Or_None := TD.No_Domain_Slot;
+               Peer_OK    : Boolean := True;
+               Pol_Result : Created_Endpoints.Policy_Update_Result :=
+                 Created_Endpoints.Policy_Invalid_Endpoint;
             begin
                Spinlocks.enterCriticalSection (tableLock (Caller));
                Found_Cap := Process_Capabilities.Find_Any (proctab (Caller).caps, Ep_Handle);
@@ -765,36 +882,45 @@ package body Process.Domains is
                end if;
 
                if Request.tag.label = DA.Create_Bridge_Label then
-                  Spinlocks.enterCriticalSection (domainLock);
-                  Resolve_Locked (Peer_Word, Peer_Slot, Peer_OK);
-                  if Peer_OK and then Peer_Slot /= TD.No_Domain_Slot then
-                     Peer_OK := domainTable.Domains (Peer_Slot).State = TD.Active;
-                  end if;
-                  Spinlocks.exitCriticalSection (domainLock);
-                  if not Peer_OK or else Peer_Slot = TD.No_Domain_Slot then
-                     Answer (DA.Invalid_Domain);
-                     return;
-                  end if;
-                  Created_Endpoints.Set_Domain_Policy
-                    (Ep_Id       => Found_Cap.Cap.object.ref,
-                     Ep_Gen      => Found_Cap.Cap.gen,
-                     Kind        => TD.Bridge_Endpoint,
-                     Bridge_Peer => Peer_Slot,
-                     Updated     => Updated);
+                  declare
+                     Peer_Epoch : TD.Domain_Epoch := 1;
+                  begin
+                     Spinlocks.enterCriticalSection (domainLock);
+                     Resolve_Locked (Peer_Word, Peer_Slot, Peer_OK);
+                     if Peer_OK and then Peer_Slot /= TD.No_Domain_Slot then
+                        Peer_OK := domainTable.Domains (Peer_Slot).State = TD.Active;
+                        Peer_Epoch := domainTable.Domains (Peer_Slot).Epoch;
+                     end if;
+                     Spinlocks.exitCriticalSection (domainLock);
+                     if not Peer_OK or else Peer_Slot = TD.No_Domain_Slot then
+                        Answer (DA.Invalid_Domain);
+                        return;
+                     end if;
+                     Created_Endpoints.Set_Domain_Policy
+                       (Ep_Id             => Found_Cap.Cap.object.ref,
+                        Ep_Gen            => Found_Cap.Cap.gen,
+                        Kind              => TD.Bridge_Endpoint,
+                        Bridge_Peer       => Peer_Slot,
+                        Result            => Pol_Result,
+                        Bridge_Peer_Epoch => Peer_Epoch);
+                  end;
                else
                   Created_Endpoints.Set_Domain_Policy
                     (Ep_Id       => Found_Cap.Cap.object.ref,
                      Ep_Gen      => Found_Cap.Cap.gen,
                      Kind        => TD.Broker_Endpoint,
                      Bridge_Peer => TD.No_Domain_Slot,
-                     Updated     => Updated);
+                     Result      => Pol_Result);
                end if;
 
-               if Updated then
-                  Answer (DA.Done);
-               else
-                  Answer (DA.Invalid_Endpoint);
-               end if;
+               case Pol_Result is
+                  when Created_Endpoints.Policy_Updated =>
+                     Answer (DA.Done);
+                  when Created_Endpoints.Policy_Conflict =>
+                     Answer (DA.Policy_Conflict);
+                  when Created_Endpoints.Policy_Invalid_Endpoint =>
+                     Answer (DA.Invalid_Endpoint);
+               end case;
             end;
 
          when DA.Inspect_Label =>

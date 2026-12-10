@@ -1,6 +1,7 @@
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Filesystems; use CuBit.Filesystems;
+with CuBit.Filesystem_Events;
 with CuBit.Filesystem_Queues;
 with CuBit.Directory_Pages;
 with CuBit.Channel_Protocol;
@@ -23,7 +24,7 @@ package body CCL_Places is
    --  first: persistent storage, then the in-memory volume.
    ROOT_COUNT : constant := 2;
    function Root_Text (Index : Positive) return String is
-     (if Index = 1 then "@nvme:0/work" else "@mem:0/work");
+     (if Index = 1 then "@system/work" else "@mem:0/work");
 
    PAGE_BYTES : constant := DIRECTORY_PAGE_BYTES;
    --  Room for sixteen Directory.Page.V2 pages per request.
@@ -32,8 +33,9 @@ package body CCL_Places is
    ARENA_PAGES : constant := ARENA_BYTES / PAGE_BYTES;
    ANSWER_SPINS : constant := 256;
 
-   --  The queue's channels (FQ): a small transfer arena, then the pair.
-   Transfer_Link, Queue_Link : CuBit.Channels.Channel;
+   --  The queue's channels (FQ): a small transfer arena, the pair, and the
+   --  optional event ring (Event_Connector) for Queue_Watch notifications.
+   Transfer_Link, Queue_Link, Event_Link : CuBit.Channels.Channel;
    Queue_Address, Server_Address, Arena_Address : Unsigned_64 := 0;
    Ready, Refused : Boolean := False;
    Client : Q.Client;
@@ -450,5 +452,89 @@ package body CCL_Places is
                     when VE.Flush_Failed => Flush_Failed,
                     when VE.Access_Denied => Access_Denied);
    end Eject;
+
+   procedure Watch_Directory (Path : String; Watch_ID : out Natural; OK : out Boolean) is
+      use type CuBit.Channels.Open_Result;
+      Open_Res : CuBit.Channels.Open_Result;
+      Ignore_Refusal : CuBit.Channel_Protocol.Open_Refusal;
+      Status, W_Status, C_Status : Unsigned_32;
+      Dir_Handle, W_Val, C_Val   : Unsigned_64;
+   begin
+      Watch_ID := 0;
+      OK := False;
+      if Path'Length = 0 or else Path'Length > ARENA_BYTES or else not Initialize then
+         return;
+      end if;
+      if not Event_Link.Active then
+         CuBit.Channels.Open
+           (CCL_Native_Bindings.Filesystem, FQ.EVENT_CONTRACT, CuBit.Channels.Consuming,
+            Event_Link, Open_Res, Ignore_Refusal, Connector => FQ.Event_Connector);
+         if Open_Res /= CuBit.Channels.Opened then
+            return;
+         end if;
+      end if;
+      declare
+         Bytes : String (1 .. Path'Length)
+           with Import, Address => To_Address (Integer_Address (Arena_Address));
+      begin
+         Bytes := Path;
+      end;
+      Call (FQ.Queue_Open_Directory, 0, Unsigned_64 (Path'Length), Status, Dir_Handle);
+      if Status /= REPLY_OK then
+         debugPrint ("ccl-places: watch open failed for " & Path & " status=" & Status'Image & ASCII.LF);
+         return;
+      end if;
+      Call (FQ.Queue_Watch, Dir_Handle, 0, W_Status, W_Val, Options => FQ.Watch_Subtree);
+      Call (FQ.Queue_Close_Directory, Dir_Handle, 0, C_Status, C_Val);
+      if W_Status = REPLY_OK and then W_Val > 0 and then W_Val <= Unsigned_64 (Natural'Last) then
+         Watch_ID := Natural (W_Val);
+         OK := True;
+         debugPrint ("ccl-places: watching " & Path & " id=" & Watch_ID'Image & ASCII.LF);
+      else
+         debugPrint ("ccl-places: Queue_Watch failed for " & Path & " status=" & W_Status'Image & ASCII.LF);
+      end if;
+   end Watch_Directory;
+
+   procedure Poll_Watch (Changed : out Boolean; Watch_ID : out Natural) is
+      package FE renames CuBit.Filesystem_Events;
+      use type CuBit.Channels.Take_Result;
+      Bytes   : FE.Record_Bytes := [others => 0];
+      Used    : Natural;
+      Take_R  : CuBit.Channels.Take_Result;
+      Ev      : FE.Event;
+      Name    : FE.Name_Bytes;
+      N_Len   : FE.Name_Length;
+      Decoded : Boolean;
+   begin
+      Changed := False;
+      Watch_ID := 0;
+      if not Event_Link.Active then
+         return;
+      end if;
+      CuBit.Channels.Take (Event_Link, Bytes'Address, Bytes'Length, Used, Take_R);
+      if Take_R /= CuBit.Channels.Taken then
+         return;
+      end if;
+      FE.Decode (Bytes, Used, Ev, Name, N_Len, Decoded);
+      if Decoded then
+         Changed := True;
+         Watch_ID := Ev.Watch;
+      else
+         Changed := True;
+      end if;
+   end Poll_Watch;
+
+   function Namespace_Generation return Interfaces.Unsigned_32 is
+   begin
+      if not Ready then
+         return 0;
+      end if;
+      declare
+         NS : constant Unsigned_32
+           with Import, Volatile, Address => Server_Word (FQ.Server_Namespace_At);
+      begin
+         return NS;
+      end;
+   end Namespace_Generation;
 
 end CCL_Places;

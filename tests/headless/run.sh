@@ -407,7 +407,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -1656,6 +1656,12 @@ with open(sys.argv[1], "wb") as f:
         ;;
     tls-service)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-tls-service.ccl"
+        ;;
+    ssh-pqc)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-ssh-pqc.ccl"
+        ;;
+    httpd-bench)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-httpd-bench.ccl"
         ;;
     wget-https)
         # Needs internet access from the host: a manual, network-dependent
@@ -3237,11 +3243,12 @@ if [ -n "$INIT_PROFILE" ]; then
         fi
     fi
     if [ "$TEST_NAME" = "domain-ceilings" ]; then
-        if ! make -C "$KERNEL_DIR" domain-ceilings-worker secrets hwkey >/dev/null; then
-            echo "headless: failed to build domain-ceilings-worker, secrets, or hwkey" >&2
+        if ! make -C "$KERNEL_DIR" domain-ceilings-worker secrets hwkey-test >/dev/null \
+          || ! make -C "$KERNEL_DIR" sign-programs >/dev/null; then
+            echo "headless: failed to build/sign domain-ceilings-worker, secrets, or hwkey-test" >&2
             exit 1
         fi
-        for DC_IMAGE in domain-ceilings-worker.app secrets.svc hwkey.svc; do
+        for DC_IMAGE in domain-ceilings-worker.app secrets.svc; do
             debugfs -w -R "rm $DC_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
             if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$DC_IMAGE $DC_IMAGE" \
               "$TEMP_DISK" >/dev/null 2>&1; then
@@ -3249,6 +3256,12 @@ if [ -n "$INIT_PROFILE" ]; then
                 exit 1
             fi
         done
+        debugfs -w -R "rm hwkey.svc" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $KERNEL_DIR/build/hwkey-test.svc hwkey.svc" \
+          "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install hwkey-test.svc as hwkey.svc" >&2
+            exit 1
+        fi
     fi
     if [ "$TEST_NAME" = "domain-slice4" ]; then
         if ! make -C "$KERNEL_DIR" file-picker domain-slice4-worker >/dev/null; then
@@ -4661,6 +4674,54 @@ SERVO_PAGES_EOF
                 exit 1
             fi
         done
+    fi
+    if [ "$TEST_NAME" = "ssh-pqc" ]; then
+        SSH_PQC_CFG="${SERIAL_LOG}.ssh-test.cfg"
+        rm -f "$SSH_PQC_CFG"
+        python3 "$ROOT_DIR/tests/ssh/kvm_sshd_peer.py" "$SSH_PQC_CFG" "$SERIAL_LOG" "$TIMEOUT_SECONDS" &
+        NETWORK_PEER_PID=$!
+        for _w in $(seq 1 50); do
+            [ -f "$SSH_PQC_CFG" ] && break
+            sleep 0.1
+        done
+        if [ ! -f "$SSH_PQC_CFG" ]; then
+            echo "headless: ssh-pqc peer did not produce $SSH_PQC_CFG" >&2
+            exit 1
+        fi
+        for SSH_IMAGE in logstore.svc ssh.app; do
+            debugfs -w -R "rm $SSH_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$SSH_IMAGE $SSH_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $SSH_IMAGE" >&2
+                exit 1
+            fi
+        done
+        debugfs -w -R "mkdir Documents" "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "rm Documents/ssh-test.cfg" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $SSH_PQC_CFG Documents/ssh-test.cfg" \
+          "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install Documents/ssh-test.cfg" >&2
+            exit 1
+        fi
+    fi
+    if [ "$TEST_NAME" = "httpd-bench" ]; then
+        for HTTPD_IMAGE in logstore.svc httpd-bench.app; do
+            debugfs -w -R "rm $HTTPD_IMAGE" "$TEMP_DISK" >/dev/null 2>&1
+            if ! debugfs -w -R "write $KERNEL_DIR/isodir/boot/$HTTPD_IMAGE $HTTPD_IMAGE" \
+              "$TEMP_DISK" >/dev/null 2>&1; then
+                echo "headless: failed to install $HTTPD_IMAGE" >&2
+                exit 1
+            fi
+        done
+        HTTPD_FIXTURE="${SERIAL_LOG}.payload.bin"
+        python3 -c 'import sys; open(sys.argv[1], "wb").write((b"CuBit-HTTP-Static-Payload-4096B!" * 128)[:4096])' "$HTTPD_FIXTURE"
+        debugfs -w -R "mkdir www" "$TEMP_DISK" >/dev/null 2>&1
+        debugfs -w -R "rm www/payload.bin" "$TEMP_DISK" >/dev/null 2>&1
+        if ! debugfs -w -R "write $HTTPD_FIXTURE www/payload.bin" \
+          "$TEMP_DISK" >/dev/null 2>&1; then
+            echo "headless: failed to install www/payload.bin" >&2
+            exit 1
+        fi
     fi
     if [ "$TEST_NAME" = "capability-security" ] || [ "$TEST_NAME" = "network-authority" ]; then
         CAPABILITY_TEST_IMAGE="$KERNEL_DIR/isodir/boot/capability-test.app"
@@ -8396,6 +8457,11 @@ if [ "$TEST_NAME" = "bench-net" ]; then
     python3 "$ROOT_DIR/tests/net-bench/server.py" "$TIMEOUT_SECONDS" &
     NETWORK_PEER_PID=$!
 fi
+if [ "$TEST_NAME" = "httpd-bench" ]; then
+    NETDEV_CONFIG="user,id=net0,hostfwd=tcp:127.0.0.1:18488-10.0.2.15:8080"
+    python3 "$ROOT_DIR/tests/httpd-bench/stress.py" 18488 "$SERIAL_LOG" "$TIMEOUT_SECONDS" &
+    NETWORK_PEER_PID=$!
+fi
 if [ "$TEST_NAME" = "timesync" ]; then
     python3 "$ROOT_DIR/tests/timesync/fixture.py" "$SERIAL_LOG" &
     NETWORK_PEER_PID=$!
@@ -10642,6 +10708,13 @@ domain-membrane: Revoke Work subtree PASS
 domain-membrane: Revoke marks Work and Work_Child Dead and advances epochs PASS
 domain-membrane: Revoke invalidates endpoints and kills Work and Work_Child PASS
 domain-membrane: End_For_Domain_Teardown overrides Broker adoption and zeroes mapped page PASS
+domain-membrane: Create_Bridge on System_Domain endpoint refused (Policy_Conflict) PASS
+domain-membrane: Broker_Endpoint refuses Create_Bridge downgrade (Policy_Conflict) PASS
+domain-membrane: Create_Bridge refuses overwriting Bridge_Peer (Policy_Conflict) PASS
+domain-membrane: Bridge_Endpoint refuses morphing into Broker_Endpoint (Policy_Conflict) PASS
+domain-membrane: cross-domain Lossless CuBit.Channels.Open succeeds against System Broker_Endpoint PASS
+domain-membrane: cross-domain Lossless CuBit.Channels.Open surfaces Cross_Domain_Refused on non-System endpoint PASS
+domain-membrane: System Local_Only endpoint refused across domain boundary (Cross_Domain_Refused) PASS
 domain-membrane: done PASS
 "
         ;;
@@ -10725,6 +10798,30 @@ domain-ceilings: Slice C: RFC 6238 TOTP 287082 @ t=59 unlocks Personal Zone PASS
 domain-ceilings: Slice C: Replayed TOTP code 287082 REFUSED by step guard PASS
 domain-ceilings: Slice C: TOTP REFUSED on Hardware_Key-only BYOD Work Zone PASS
 domain-ceilings: Slice C: PIV unplug fires Evaluate_Key_Removal (BYOD lock/freeze) PASS
+domain-ceilings: CTX-002.2: non-System domain REFUSED Tier_System with Tier_Denied PASS
+domain-ceilings: CTX-002.2: Tier_Vault Safe Deposit Box starts strictly locked PASS
+domain-ceilings: CTX-002.2: Store into locked Tier_Vault refused PASS
+domain-ceilings: CTX-002.2: Unlock Tier_Vault initializes FIPS AES-256-GCM CBVT v2 on NVMe PASS
+domain-ceilings: CTX-002.2: Store hierarchical secret auth/totp/alice in Tier_Vault PASS
+domain-ceilings: CTX-002.2: Read back auth/totp/alice from Tier_Vault PASS
+domain-ceilings: CTX-002.2: Tier_Domain isolated from Tier_Vault secret PASS
+domain-ceilings: CTX-002.2: Anti-lockout refuses revoking final KEK slot PASS
+domain-ceilings: CTX-002.2: Enroll 2nd KEK slot (Recovery Key) alongside Hardware Key PASS
+domain-ceilings: CTX-002.2: Lock_Vault succeeds PASS
+domain-ceilings: CTX-002.2: Locked Tier_Vault refuses Use after zeroization PASS
+domain-ceilings: CTX-002.2: Bad unlock attempt fails with Auth_Failed PASS
+domain-ceilings: CTX-002.2: 4th attempt during 2s backoff refused with Rate_Limited PASS
+domain-ceilings: CTX-002.2: Recovery Key slot unwraps Master Key & decrypts CBVT v2 from NVMe PASS
+domain-ceilings: CTX-002.2: Persisted Tier_Vault secret survives Lock -> Recovery Unlock PASS
+domain-ceilings: CTX-002.2: Freeze + Unfreeze Alice domain on secrets.svc PASS
+domain-ceilings: CTX-002.2: Op_Freeze_Domain automatically zeroized & locked Tier_Vault PASS
+domain-ceilings: CTX-002.2: Corrupt primary .cbvt on NVMe to test backup recovery PASS
+domain-ceilings: CTX-002.2: Rolling .cbvt.bak self-heals corrupted primary CBVT v2 on NVMe PASS
+domain-ceilings: CTX-002.2: Recovered Tier_Vault preserves verified secret after primary corruption PASS
+domain-ceilings: CTX-002.2: Revoke_Slot purges revoked factor from both primary and .cbvt.bak PASS
+domain-ceilings: CTX-002.2: Corrupt primary .cbvt a second time after slot revocation PASS
+domain-ceilings: CTX-002.2: Revoked Hardware Key cannot unlock purged .cbvt.bak PASS
+domain-ceilings: CTX-002.2: Remaining Recovery Key recovers cleanly after second primary corruption PASS
 domain-ceilings: done PASS
 "
         ;;
@@ -12132,6 +12229,38 @@ TEST: PASS tls-service
             exit 1
         fi
         NETWORK_PEER_PID=""
+        ;;
+    ssh-pqc)
+        required_markers="
+ssh.app: CONNECTED kex=mlkem768nistp256-sha256 hk=ecdsa-sha2-nistp384 cipher=aes256-gcm@openssh.com
+ssh.app: EXEC PASS
+ssh.app: SFTP OPENDIR+READDIR+WRITE+CLOSE+STAT PASS
+ssh.app: SELF-TEST PASS
+"
+        if ! grep -qF 'ssh.app: SELF-TEST PASS' "$SERIAL_LOG"; then
+            echo "headless: guest ssh-pqc self-test did not pass" >&2
+            exit 1
+        fi
+        if ! wait "$NETWORK_PEER_PID"; then
+            echo "headless: ssh-pqc OpenSSH peer verification failed" >&2
+            exit 1
+        fi
+        NETWORK_PEER_PID=""
+        ;;
+    httpd-bench)
+        required_markers="
+httpd-bench: READY 10.0.2.15:8080 slots=1020
+httpd-bench: DONE
+"
+        if ! wait "$NETWORK_PEER_PID"; then
+            echo "headless: httpd-bench stress client failed" >&2
+            exit 1
+        fi
+        NETWORK_PEER_PID=""
+        if ! grep -qF 'httpd-bench: DONE' "$SERIAL_LOG"; then
+            echo "headless: guest httpd-bench did not finish cleanly" >&2
+            exit 1
+        fi
         ;;
     grant-forward)
         required_markers="GRANT-FORWARD-CHECK: PASS"
@@ -13805,7 +13934,7 @@ for line in (index.read_text().splitlines() if index.exists() else []):
     os.chmod(target, 0o755 if root_file else 0o644)
 system = store / "profiles" / "system"
 system.mkdir(parents=True, exist_ok=True)
-(system / "1").write_text("(System_Generation number => 1 previous => 0 pins => (list-of Service_Pin))\n")
+(system / "1").write_text("(System_Snapshot number => 1 previous => 0 created_at => 0 label => \"Installed CuBit base image\" origin => Snapshot_Origin.Image starred => true pins => (list-of Service_Pin) settings => (list-of Config_Setting) config_db => \"\" secrets_vault => \"\")\n")
 (system / "current").write_text("1\n")' "$CHECK_PAYLOAD"
     if ! bash "$ROOT_DIR/tests/disk-layout/check-image.sh" "$TEMP_UFS_DISK" 4096 \
          1048576 272629760 273678336 "$CHECK_PAYLOAD/esp" "$CHECK_PAYLOAD/root"; then

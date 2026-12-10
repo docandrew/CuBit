@@ -16,6 +16,7 @@ with CCL_Application;
 with CCL_Native_Execution;
 with CCL_Llm_Link;
 with CCL_Fetch_Engine;
+with CCL_FS_Watches;
 with Git_Clone_Engine;
 with CCL_Native_Bindings;
 with CuBit.Monotonic;
@@ -51,8 +52,8 @@ package body CCL_Desktop_Platform is
       CuBit.Messages.debugPrint (Name & ": REPL completed: " & Result & ASCII.LF);
    end REPL_Completed;
 
-   MINIMUM_WIDTH  : constant Natural := 900;
-   MINIMUM_HEIGHT : constant Natural := 400;
+   MINIMUM_WIDTH  : constant Natural := 320;
+   MINIMUM_HEIGHT : constant Natural := 200;
    REPLY_OK : constant Unsigned_32 := 16#F000#;
 
    --  The letter a key types (lower case), ' ' for none.
@@ -546,7 +547,7 @@ package body CCL_Desktop_Platform is
          CCL_Llm_Link.Poll_All (Llm_Moved);
          CCL_Fetch_Engine.Poll_All (Fetch_Moved);
          Git_Clone_Engine.Poll_All (Git_Moved);
-         if Llm_Moved or else Fetch_Moved or else Git_Moved then
+         if Llm_Moved or else Fetch_Moved or else Git_Moved or else CCL_FS_Watches.Active then
             After (Dirty, Keep_Running);
          end if;
       end On_Activity;

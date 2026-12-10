@@ -27,6 +27,9 @@ is
    --  Maximum single CCID bulk transfer frame (one 4 KiB loaned page).
    Max_Frame_Bytes : constant := 4096;
 
+   --  Fixed CTAPHID (FIDO2 USB HID Usage Page 0xF1D0) interrupt report size.
+   FIDO_Report_Bytes : constant := 64;
+
    --  devmgr discovery opcode: returns a badged xhci.drv endpoint for the
    --  requested xHCI controller ordinal (words(0) = 0, 1, ...).
    Op_Devmgr_Get_CCID : constant Unsigned_32 := 16#5C01#;
@@ -35,6 +38,11 @@ is
    Op_CCID_Status   : constant Unsigned_32 := 16#5C10#;
    Op_CCID_Bulk_Out : constant Unsigned_32 := 16#5C11#;
    Op_CCID_Bulk_In  : constant Unsigned_32 := 16#5C12#;
+
+   --  xhci.drv FIDO2/CTAPHID interrupt report opcodes (same System-only badge).
+   Op_FIDO_Status   : constant Unsigned_32 := 16#5C20#;
+   Op_FIDO_Out      : constant Unsigned_32 := 16#5C21#;
+   Op_FIDO_In       : constant Unsigned_32 := 16#5C22#;
 
    Reply_OK    : constant Unsigned_32 := 16#F000#;
    Reply_Error : constant Unsigned_32 := 16#F001#;

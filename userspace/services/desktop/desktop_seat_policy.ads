@@ -144,8 +144,8 @@ is
       Post   => Valid_Seat (S)
                 and then S.Guest_Root = DI.No_Domain
                 and then Revoke_Target = S'Old.Guest_Root
-                and then S.Mode = Active_Session
-                and then S.Active_Root = DI.System_Domain;
+                and then S.Mode = Locked_Greeter
+                and then S.Active_Root = DI.No_Domain;
 
    procedure Lemma_Seat_Isolation
      (S          : Seat_State;

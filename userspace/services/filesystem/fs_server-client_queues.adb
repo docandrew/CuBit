@@ -17,10 +17,12 @@ with Fs_Server.Access_Control; use Fs_Server.Access_Control;
 
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
+with Domain_Identities;
 with Memory_Object_ABI;
 package body Fs_Server.Client_Queues is
 
    use ASCII;
+   use type Domain_Identities.Domain_Identity;
    use type Memory_Object_ABI.Outcome;
 
    --  Arenas a client lent before its queue pair: taken in when it opens.
@@ -137,6 +139,11 @@ package body Fs_Server.Client_Queues is
          ignore := reply (sender, CuBit.Channels.Refusal_Reply (why));
       end refuse;
    begin
+      if Domain_Identities."=" (msg.senderDomain, Domain_Identities.No_Domain) then
+         refuse (CuBit.Channel_Protocol.Unsupported);
+         return;
+      end if;
+      noteSenderDomain (sender, msg.senderDomain);
       CuBit.Channels.Decode_Open (msg, isOpen, valid, offered, openerSide, connector);
       for q in clientQueues'Range loop
          if clientQueues (q).owner = sender then

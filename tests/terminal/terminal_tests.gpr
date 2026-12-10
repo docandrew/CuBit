@@ -1,0 +1,17 @@
+project Terminal_Tests is
+   for Languages use ("Ada");
+   for Source_Dirs use (".", "../../userspace/lib/terminal");
+   for Source_Files use ("main.adb", "vt_scanner.ads", "vt_scanner.adb",
+                         "vt_parser.ads", "vt_parser.adb",
+                         "vt_screen.ads", "vt_screen.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-O3", "-march=x86-64-v3", "-gnat2022", "-gnatp", "-gnatwa");
+      for Switches ("main.adb") use
+        ("-O3", "-march=x86-64-v3", "-gnat2022", "-gnata", "-gnatwa");
+   end Compiler;
+end Terminal_Tests;

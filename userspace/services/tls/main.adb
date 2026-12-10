@@ -45,8 +45,11 @@ procedure Main is
 
    Handshake_Timeout_MS : constant := 20_000;
 
-   --  netstack supports 16 TCP connections system-wide; TLS gets up to half.
-   Maximum_Channels : constant := 8;
+   --  One 64-bit arena notification word holds up to 64 concurrent TLS
+   --  channels. Only in-flight handshakes hold a heavy Handshake_Pool slot;
+   --  established connections recycle their handshake slot immediately.
+   Maximum_Channels   : constant := 64;
+   Maximum_Handshakes : constant := 16;
    subtype Channel_Index is Natural range 0 .. Maximum_Channels - 1;
 
    --  Per-channel netstack stream: ciphertext out and in go through its
@@ -90,15 +93,21 @@ procedure Main is
    end record;
 
    Channels : array (Channel_Index) of Channel;
-   Sessions : array (Channel_Index) of Client_Session;
+   type Session_Array is array (Channel_Index) of Client_Session;
+   type Session_Array_Access is access Session_Array;
+   Sessions_Ptr : constant Session_Array_Access := new Session_Array;
+   Sessions : Session_Array renames Sessions_Ptr.all;
    --  SPARKTLS keeps each in-flight handshake's working state (about 180 KB:
    --  reassembly, peer chain, stapled OCSP, RecordFlux arena) in a slot of
-   --  this pool, one slot per channel. Allocated once at start-up, so it is
-   --  neither on the stack nor allocated while serving.
+   --  this pool. Once a handshake finishes, SPARKTLS releases the slot for
+   --  the next connecting channel, so Maximum_Handshakes < Maximum_Channels.
    type Handshake_Pool_Access is access SPARKTLS.Handshake_Pool;
    Handshakes : constant Handshake_Pool_Access :=
-     new SPARKTLS.Handshake_Pool (Size => Maximum_Channels);
-   Plain : array (Channel_Index) of Byte_Seq (0 .. 16_383);
+     new SPARKTLS.Handshake_Pool (Size => Maximum_Handshakes);
+   type Plain_Array is array (Channel_Index) of Byte_Seq (0 .. 16_383);
+   type Plain_Array_Access is access Plain_Array;
+   Plain_Ptr : constant Plain_Array_Access := new Plain_Array;
+   Plain : Plain_Array renames Plain_Ptr.all;
    Next_Id : Unsigned_64 := 1;
    Scopes : Client_Scopes.Table;
    Roots : aliased Trust_Store;

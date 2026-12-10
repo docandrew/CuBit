@@ -1,0 +1,19 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Runs read-only (Inspect mode) in standard zones via process-observer, and
+# unlocks live zone creation / freeze / resume / wipe when domain-control
+# (Admin_Control tier) is delegated by policy.
+(Executable_Manifest
+  identity => "com.cubit.zones"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Zones"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "process-observer" "process-observer")
+    (service "domain-control" "domain-control")
+    (service "log-observer" "log-observer")
+    (service "config" "config")]
+  optional => ["domain-control" "log-observer"]
+  scopes => [
+    (config [File_Right.Read] "trust.zone.")
+    (config [File_Right.Read] "trust.policy")])

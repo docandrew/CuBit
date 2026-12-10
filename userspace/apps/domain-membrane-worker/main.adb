@@ -17,6 +17,10 @@ with System; use System;
 with Capability_ABI;
 with Domain_Identities;
 with Memory_Object_ABI;
+with CuBit.Channel_Contracts;
+with CuBit.Channel_Protocol;
+with CuBit.Channels;
+with CuBit.Protocols;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
@@ -46,6 +50,18 @@ procedure Main is
    Cmd_Read_Mapped_Mem    : constant Unsigned_32 := 16#6009#;
    Cmd_Send_Endpoint_Copy : constant Unsigned_32 := 16#600A#;
    Cmd_Echo_Fast          : constant Unsigned_32 := 16#600B#;
+   Cmd_Open_Channel       : constant Unsigned_32 := 16#600C#;
+
+   Test_Duplex_Contract : constant CuBit.Channel_Contracts.Contract :=
+     (Element => (Identity  => 16#444D_4348#,
+                  Version   => 1,
+                  Sizing    => CuBit.Protocols.Fixed_Size,
+                  Wire_Size => 64),
+      Kind    => CuBit.Channel_Contracts.Duplex,
+      Policy  => CuBit.Channel_Contracts.Lossless,
+      Pages   => 1,
+      Buffers => 1,
+      Rule    => CuBit.Channel_Contracts.Copy_Then_Validate);
 
    Pong_Magic : constant Unsigned_64 := 16#504F_4E47#;
 
@@ -322,6 +338,63 @@ begin
                end if;
             end;
             Sent := IPC.Answer_Current (Who, Rep);
+
+         when Cmd_Open_Channel =>
+            declare
+               use type CuBit.Channels.Open_Result;
+               Idx      : constant Unsigned_64 := Req.words (0);
+               Ch       : CuBit.Channels.Channel;
+               Open_Res : CuBit.Channels.Open_Result := CuBit.Channels.Failed;
+               Open_Ref : CuBit.Channel_Protocol.Open_Refusal := CuBit.Channel_Protocol.Unsupported;
+               pragma Unreferenced (Open_Ref);
+            begin
+               if Idx in Unsigned_64 (Ep_Slot'First) .. Unsigned_64 (Ep_Slot'Last)
+                 and then Valid (Saved_Eps (Ep_Slot (Idx)))
+               then
+                  CuBit.Channels.Open
+                    (Endpoint  => Saved_Eps (Ep_Slot (Idx)),
+                     Item      => Test_Duplex_Contract,
+                     This_Side => CuBit.Channels.Producing,
+                     C         => Ch,
+                     Result    => Open_Res,
+                     Refusal   => Open_Ref,
+                     Deadline  => Deadline_Ms (2_000));
+                  if Open_Res = CuBit.Channels.Opened then
+                     Rep.words (0) := 1;
+                     CuBit.Channels.Close (Ch);
+                  else
+                     Rep.words (0) := 0;
+                     Rep.words (1) :=
+                       (if CuBit.Channels.Kernel_Refused (Ch)
+                        then Capability_ABI.Refusal_Word (CuBit.Channels.Kernel_Refusal (Ch))
+                        else 0);
+                  end if;
+               end if;
+            end;
+            Sent := IPC.Answer_Current (Who, Rep);
+
+         when CuBit.Channel_Protocol.OP_OPEN_PRODUCING =>
+            declare
+               Is_Open : Boolean;
+               Valid_C : Boolean;
+               Item    : CuBit.Channel_Contracts.Contract;
+               Op_Side : CuBit.Channels.Side;
+               Conn    : Unsigned_16;
+               Ch      : CuBit.Channels.Channel;
+               Ans     : M.Message;
+               Ignore  : Unsigned_64;
+               pragma Unreferenced (Item, Op_Side, Conn, Ignore);
+            begin
+               CuBit.Channels.Decode_Open (Req, Is_Open, Valid_C, Item, Op_Side, Conn);
+               if Is_Open and then Valid_C then
+                  CuBit.Channels.Accept_Open (Who, Req, 1, Ch, Ans);
+                  Ignore := CuBit.Channels.Reply_Open (Who, Ans);
+                  CuBit.Channels.Close (Ch);
+               else
+                  Sent := IPC.Answer_Current
+                    (Who, CuBit.Channels.Refusal_Reply (CuBit.Channel_Protocol.Unsupported));
+               end if;
+            end;
 
          when others =>
             Sent := IPC.Answer_Current (Who, Rep);

@@ -26,6 +26,10 @@ package CCL.Manifests.Model with SPARK_Mode => On is
    MAX_REQUESTS : constant := MAX_BINDINGS;
    type Rights_Kind is (Read_Only, Write_Only, Read_Write);
    for Rights_Kind use (Read_Only => 1, Write_Only => 2, Read_Write => 3);
+   --  Manifest / catalog declared role sensitivity (encoded into byte +2 of
+   --  each 16-byte .cubit.caps entry; CTX-002).
+   type Role_Tier is (Standard_Role, Admin_Control, TCB_Hardware);
+   for Role_Tier use (Standard_Role => 0, Admin_Control => 1, TCB_Hardware => 2);
    --  Device and scheduling requests travel in .cubit.resources, never in
    --  .cubit.caps: device resources are authorized by a path separate from
    --  endpoint delegation (docs/ccl-driver-manifests.md).
@@ -92,6 +96,8 @@ package CCL.Manifests.Model with SPARK_Mode => On is
       Requirement : CuBit.Startup_Tables.Need := CuBit.Startup_Tables.Required;
       --  The catalog service's typed client (its startup function's type).
       Client : Service_Client := Plain;
+      --  Effective role sensitivity tier (max of catalog and manifest tier).
+      Tier   : Role_Tier := Standard_Role;
    end record;
    type Request_Array is array (Positive range 1 .. MAX_REQUESTS) of Request;
    subtype Metadata_Text is Binding_Name;
@@ -102,6 +108,7 @@ package CCL.Manifests.Model with SPARK_Mode => On is
       ID : Unsigned_32 := 0;
       Rights : Rights_Kind := Read_Only;
       Client : Service_Client := Plain;
+      Tier   : Role_Tier := Standard_Role;
    end record;
    --  A service catalog names each kernel registry role (0 .. MAXIMUM_ROLE,
    --  System_Publications.Maximum_Role) at most once as a service and once

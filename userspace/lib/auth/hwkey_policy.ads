@@ -95,6 +95,50 @@ is
       Claims : DP.Principal_Claims := DP.Unauthenticated_Claims;
    end record;
 
+   --  Strong private witness (SEC-027.5): hardware unlock claims can only be
+   --  minted from a cryptographically verified PIV challenge-response assertion
+   --  bound to a live, non-revoked enrolled key and matching fingerprint.
+   type Verified_Hardware_Assertion is private;
+
+   function Is_Valid (A : Verified_Hardware_Assertion) return Boolean
+   with Global => null;
+
+   function Status_Of (A : Verified_Hardware_Assertion) return Unlock_Status
+   with Global => null;
+
+   procedure Verify_PIV_Assertion
+     (Key                : in  Enrolled_Key;
+      Presented_FP       : in  Fingerprint_32;
+      PIN_Verified       : in  Boolean;
+      Signature_Verified : in  Boolean;
+      Assertion          : out Verified_Hardware_Assertion)
+   with
+      Global => null,
+      Post   => (if Is_Valid (Assertion) then
+                    Status_Of (Assertion) = Granted
+                    and then Key.Used
+                    and then not Key.Revoked
+                    and then Key.Principal /= DP.No_Principal
+                    and then Key.Fingerprint = Presented_FP
+                    and then (not Key.Require_PIN or else PIN_Verified)
+                    and then Signature_Verified
+                 else
+                    Status_Of (Assertion) /= Granted);
+
+   function Issue_Hardware_Claims
+     (Assertion : Verified_Hardware_Assertion) return Unlock_Decision
+   with
+      Global => null,
+      Post   => (if Is_Valid (Assertion) then
+                    Issue_Hardware_Claims'Result.Status = Granted
+                    and then Issue_Hardware_Claims'Result.Claims.Authenticated
+                    and then Issue_Hardware_Claims'Result.Claims.Auth = DP.Hardware_Key
+                    and then Issue_Hardware_Claims'Result.Claims.Presence = DP.Local_Touch
+                    and then Issue_Hardware_Claims'Result.Claims.Confirmed_Recently
+                 else
+                    Issue_Hardware_Claims'Result.Status /= Granted
+                    and then not Issue_Hardware_Claims'Result.Claims.Authenticated);
+
    --  Evaluate a PIV X.509 hardware challenge-response unlock.
    function Evaluate_PIV_Unlock
      (Key                : Enrolled_Key;
@@ -169,5 +213,18 @@ is
                    DP.Can_Manage_Ownership (Caller_Kind)))
    with
       Global => null;
+
+private
+
+   type Verified_Hardware_Assertion is record
+      Valid     : Boolean               := False;
+      Status    : Unlock_Status         := Denied_Unknown_Key;
+      Principal : DP.Principal_Id_Value := DP.No_Principal;
+   end record;
+
+   function Is_Valid (A : Verified_Hardware_Assertion) return Boolean is
+     (A.Valid and then A.Status = Granted and then A.Principal /= DP.No_Principal);
+
+   function Status_Of (A : Verified_Hardware_Assertion) return Unlock_Status is (A.Status);
 
 end HWKey_Policy;

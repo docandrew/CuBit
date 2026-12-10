@@ -24,6 +24,10 @@ package Config_Tree is
    end record;
    --  Failed refresh leaves the previous complete snapshot unchanged.
    procedure Load (Item : in out Model; Names : String; Success : out Boolean);
+   procedure Begin_Load (Previous : Model; Draft : out Model);
+   procedure Append_Names
+     (Previous : Model; Draft : in out Model; Names : String; Success : out Boolean);
+   procedure Commit_Load (Item : in out Model; Draft : Model);
    function Visible (Item : Model) return Rows;
    function Find (Item : Model; Path : String) return Node_ID;
    function Key (Item : Model; ID : Node_ID) return String;

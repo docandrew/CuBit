@@ -8,9 +8,11 @@ with Capability_ABI;
 with Process_Capabilities;
 with Process_Identities;
 with Process_Lifetime;
+with Process.Domains;
 with Process.User_Memory;
 with Stackframe;
 with Spinlocks;
+with Trust_Domains;
 with BuddyAllocator;
 with Image_Shares;
 with TLB_Shootdown;
@@ -23,6 +25,7 @@ package body Debug_Sessions is
    use type Process.ProcessState;
    use type Process.ProcessMode;
    use type Debug_View_Walk.Verdict;
+   use type Trust_Domains.Domain_Slot_Or_None;
 
    ---------------------------------------------------------------------------
    -- The session table (Table_Lock)
@@ -563,6 +566,15 @@ package body Debug_Sessions is
                return;
             elsif Target = Caller or else not Live_User (Target) then
                Answer (Request, Reply, Not_A_Target);
+               return;
+            elsif Process.Domains.Is_Shielded (Target)
+              or else (Process.Domains.Slot_Of (Caller) /= Trust_Domains.System_Domain_Slot
+                       and then Process.Domains.Slot_Of (Caller) /= Process.Domains.Slot_Of (Target))
+            then
+               --  SEC-027.6 (H7): Hardware-shielded domains are never debuggable,
+               --  and non-System callers may never debug processes outside their
+               --  own Trust Domain.
+               Answer (Request, Reply, Not_Permitted);
                return;
             end if;
             Identity := Identity_Word (Target);
