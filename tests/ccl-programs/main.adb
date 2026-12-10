@@ -3,6 +3,7 @@
 --  parameters, file kinds are distinct types, connectors are reached by their
 --  qualified names, and mistakes are type errors before anything runs.
 pragma Ada_2022;
+with Interfaces;
 with CCL.Evaluation;
 with Ada.Text_IO; use Ada.Text_IO;
 with CCL.Catalog;
@@ -12,7 +13,11 @@ with CCL.VM;
 with CCL.Interfaces.Programs;
 with CCL.Sessions;
 with CCL.Types;
+with CuBit.Canonical_Readers;
+with CuBit.Canonical_Writers;
+with CuBit.Process_Result_Buffers;
 with CuBit.Program_Descriptions;
+with CuBit.Result_Signatures;
 
 procedure Main is
    package PD renames CuBit.Program_Descriptions;
@@ -300,6 +305,108 @@ begin
       Check (not Checks_Out ("(programs.check ""x"")"), "a program name is an Input_File, not a String");
       Programs.Publish_Directory (Catalog, Grants, Directory, Error);
       Check (Error /= CCL.Catalog.Catalog_Valid, "the directory publishes once");
+   end;
+
+   --  Typed process result signatures, canonical writers, and result buffers.
+   declare
+      package RS renames CuBit.Result_Signatures;
+      package RB renames CuBit.Process_Result_Buffers;
+      package CW renames CuBit.Canonical_Writers;
+      package CR renames CuBit.Canonical_Readers;
+      use type RS.Validation;
+      use type RS.Identity;
+      use type RB.Buffer_State;
+      Sig_Text : constant String :=
+        "(type Wc_Result (record (lines Integer) (words Integer) (bytes Integer) (label String) (ok Boolean)))";
+      Digest : constant RS.Identity := [for I in RS.Identity_Index => Interfaces.Unsigned_8 (I)];
+      Wrong_Digest : constant RS.Identity := [others => 16#FF#];
+      Desc : RS.Bytes (1 .. RS.Maximum_Descriptor_Bytes);
+      Desc_Len : RS.Descriptor_Length;
+      Accepted : Boolean;
+      Page : RB.Page_Array;
+      Out_Buf : String (1 .. RB.Maximum_Value_Bytes);
+      Out_Len : RB.Value_Length;
+      State : RB.Buffer_State;
+      W_Buf : String (1 .. CW.Maximum_Canonical) := [others => ' '];
+      W_Len : Natural := 0;
+      W_OK : Boolean := True;
+      Pos : Positive := 1;
+      R_OK : Boolean := True;
+      R_Text : CR.Text;
+   begin
+      RS.Encode ("Wc_Result", Sig_Text, Digest, Desc, Desc_Len, Accepted);
+      Check (Accepted and then RS.Validate (Desc (1 .. Desc_Len)) = RS.Valid,
+             "result signature descriptor encodes and validates");
+      Check (RS.Root_Of (Desc (1 .. Desc_Len)) = "Wc_Result"
+             and then RS.Signature_Of (Desc (1 .. Desc_Len)) = Sig_Text
+             and then RS.Identity_Of (Desc (1 .. Desc_Len)) = Digest,
+             "result signature descriptor round-trips root, text, and digest");
+
+      --  Canonical writer -> canonical reader round-trip with escapes.
+      CW.Put_Text (W_Buf, W_Len, W_OK, CW.To_Text ("hi ""cubit""" & ASCII.LF & "path\x"));
+      Check (W_OK and then W_Len > 0, "canonical writer escapes string");
+      CR.Read_Text (W_Buf (1 .. W_Len), Pos, R_OK, R_Text);
+      CR.Finish (W_Buf (1 .. W_Len), Pos, R_OK);
+      Check (R_OK and then CR.Image (R_Text) = "hi ""cubit""" & ASCII.LF & "path\x",
+             "canonical reader recovers escaped string");
+
+      --  Result page buffer round-trip & fail-closed checks.
+      RB.Initialize (Page);
+      RB.Read_Value (Page, Digest, Out_Buf, Out_Len, State);
+      Check (State = RB.Empty and then Out_Len = 0, "initialized result buffer reads Empty");
+      RB.Write_Value
+        (Page, Digest,
+         "(Wc_Result lines => 12 words => 45 bytes => 310 label => ""ok"" ok => true)", Accepted);
+      Check (Accepted, "result buffer accepts valid canonical value");
+      RB.Read_Value (Page, Digest, Out_Buf, Out_Len, State);
+      Check (State = RB.Published
+             and then Out_Buf (1 .. Out_Len) =
+               "(Wc_Result lines => 12 words => 45 bytes => 310 label => ""ok"" ok => true)",
+             "result buffer round-trips published value");
+      RB.Read_Value (Page, Wrong_Digest, Out_Buf, Out_Len, State);
+      Check (State = RB.Wrong_Signature and then Out_Len = 0,
+             "result buffer rejects mismatched signature identity");
+   end;
+
+   --  Program with native typed parameters AND typed process result.
+   declare
+      Wc_Desc : PD.Signature;
+      Wc_Bound : Programs.Contracts;
+      Param_Sig : constant String :=
+        "(type Wc_Params (record (path String) (show_bytes Boolean true)))";
+      Result_Sig : constant String :=
+        "(type Wc_Result (record (lines Integer) (words Integer) (bytes Integer)))";
+      Wc_Call : constant String :=
+        "(wc.run (Wc_Params path => ""@system/work/notes.txt""))";
+      Wc_Match : constant String :=
+        "(match (wait (wc.outcome " & Wc_Call & ")) " &
+        "((Wc_Outcome.Finished r) (field r words)) " &
+        "((Wc_Outcome.Stopped) -1) " &
+        "((Wc_Outcome.Failed f) (match f " &
+        "((Result_Failure.Exception_Raised) -2) " &
+        "((Result_Failure.Non_Zero_Exit c) c) " &
+        "((Result_Failure.Result_Missing) -3) " &
+        "((Result_Failure.Result_Invalid) -4))))";
+   begin
+      Programs.Publish
+        (Catalog, Grants, 5, "@system/work/remote/out/userspace/apps/wc/build/wc.app",
+         Wc_Desc, Wc_Bound, Error,
+         Native_Parameters => Param_Sig,
+         Parameters_Root => "Wc_Params",
+         Result_Signature => Result_Sig,
+         Result_Root => "Wc_Result");
+      Check (Error = CCL.Catalog.Catalog_Valid and then Wc_Bound.Has_Typed_Result,
+             "native typed-param + typed-result program publishes: " & Error'Image);
+      Check (Checks_Out (Wc_Call), "native typed-param call checks");
+      Check (Compiles (Wc_Call), "native typed-param call compiles and verifies");
+      Check (Links (Wc_Call), "native typed-param call links");
+      Check (Checks_Out (Wc_Match), "typed process result outcome match checks");
+      Check (Compiles (Wc_Match), "typed process result outcome match compiles and verifies");
+      Check (Links (Wc_Match), "typed process result outcome match links");
+      Check (not Checks_Out ("(match (wait (wc.outcome " & Wc_Call & ")) " &
+                             "((Wc_Outcome.Finished r) (field r nonexistent)) " &
+                             "((Wc_Outcome.Stopped) 0) ((Wc_Outcome.Failed f) 0))"),
+             "wrong field on typed process result is a static type error");
    end;
 
    Put_Line ("ccl-programs:" & Checks'Image & " checks," & Failures'Image & " failures");

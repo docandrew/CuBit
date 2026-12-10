@@ -188,4 +188,7 @@ package body CCL.Typed_Values is
       end;
    end Check;
 
+   function Render (Object : CCL.Objects.Views.Snapshot) return String is
+     (Render (Object, Views.Root (Object)));
+
 end CCL.Typed_Values;

@@ -1,5 +1,9 @@
+with CCL.Console_Prelude;
 with CCL.Held_Texts;
+with CCL.Interactive;
+with CCL_FS_Watches;
 with CuBit.UI_Metrics;
+with CuBit.UI.Widgets;
 with CCL_Wifi;
 with CCL_Secrets;
 with CCL.Hints;
@@ -10,10 +14,12 @@ with CCL.Presentations;
 with CCL.Types;
 with CCL.Types.Shapes;
 with CCL.Units;
+with CCL.VM;
 
 with CCL_Result_Copy;
 package body CCL_Console_View is
    use type CCL.Interfaces.Console.Notation;
+   use type CCL.Interfaces.Console.Theme;
    use type CCL.Language.Views.Surface;
    use type Interfaces.Unsigned_32;
    use type Interfaces.Unsigned_64;
@@ -22,8 +28,11 @@ package body CCL_Console_View is
    use type CCL.Highlighting.Token_Class;
    use type CCL.Highlighting.Form_State;
    use type CCL.Presentations.Form;
+   use type CCL.Sessions.Watch_Kind;
+   use type CCL.VM.Value_Kind;
    package Edit renames CuBit.UI.Editor;
    package HL renames CCL.Highlighting;
+   package NG renames CuBit.UI.Node_Graphs;
 
    ---------------------------------------------------------------------------
    --  The console's own surfaces, one palette per theme (console.theme):
@@ -251,28 +260,52 @@ package body CCL_Console_View is
       return Text'Length + 1;
    end Position_At;
 
+   SCROLLBAR_WIDTH : constant := 16;
+   SCROLLBAR_CONTROL_ID : constant CuBit.UI.Controls.Control_ID := 1;
+
+   function Scrollbar_Theme return CuBit.UI.Theme is
+   begin
+      if Current_Theme = CCL.Interfaces.Console.Daylight then
+         return
+           (desktop => 16#D6DCE3#, panel => 16#E2E6EC#, face => 16#ECEFF3#,
+            edge => 16#B4BDC8#, shadow => 16#8A94A0#, darkShadow => 16#5C6672#,
+            highlight => 16#FFFFFF#, text => 16#1A212B#, muted => 16#5B6573#,
+            accent => 16#1B68B8#, others => <>);
+      else
+         return
+           (desktop => 16#0C0F14#, panel => 16#1B212D#, face => 16#263042#,
+            edge => 16#3B485E#, shadow => 16#121720#, darkShadow => 16#080B10#,
+            highlight => 16#495A75#, text => 16#E6EDF5#, muted => 16#8B97AA#,
+            accent => 16#58A6FF#, others => <>);
+      end if;
+   end Scrollbar_Theme;
+
    function Layout (Bounds : Rect; Input : String) return Geometry is
       G : Geometry;
       CW : constant Positive := Column_Width;
       Inner : constant Natural := (if Bounds.w > 2 * MARGIN then Bounds.w - 2 * MARGIN else 1);
+      Card_Inner : constant Natural :=
+        (if Inner > SCROLLBAR_WIDTH + 4 then Inner - SCROLLBAR_WIDTH - 4 else 1);
       Rows : Positive;
       Dock_Height : Natural;
+      Status_H : Natural;
    begin
       G.Columns := Positive'Max (8, (if Inner > PROMPT_COLUMNS * CW + 2 * CARD_PADDING
                                      then (Inner - PROMPT_COLUMNS * CW - 2 * CARD_PADDING) / CW else 1));
-      G.Card_Columns := Positive'Max (8, (if Inner > GUTTER + 2 * CARD_PADDING + 4 * CW
-                                          then (Inner - GUTTER - 2 * CARD_PADDING) / CW - 2 else 1));
+      G.Card_Columns := Positive'Max (8, (if Card_Inner > GUTTER + 2 * CARD_PADDING + 4 * CW
+                                          then (Card_Inner - GUTTER - 2 * CARD_PADDING) / CW - 2 else 1));
       Rows := Positive'Min (MAXIMUM_INPUT_ROWS, Row_Count (Input, G.Columns));
       Dock_Height := Rows * Line_Height + 2 * CARD_PADDING + STATUS_HEIGHT + 2;
       G.Header := (Bounds.x, Bounds.y, Bounds.w, Natural'Min (HEADER_HEIGHT, Bounds.h));
-      Dock_Height := Natural'Min (Dock_Height, (if Bounds.h > HEADER_HEIGHT then Bounds.h - HEADER_HEIGHT else 0));
+      Dock_Height := Natural'Min (Dock_Height, (if Bounds.h > G.Header.h then Bounds.h - G.Header.h else 0));
+      Status_H := Natural'Min (STATUS_HEIGHT, Dock_Height);
       G.Dock := (Bounds.x, Bounds.y + Bounds.h - Dock_Height, Bounds.w, Dock_Height);
       G.Transcript := (Bounds.x, Bounds.y + G.Header.h, Bounds.w,
                        (if G.Dock.y > Bounds.y + G.Header.h then G.Dock.y - Bounds.y - G.Header.h else 0));
       G.Input := (Bounds.x + MARGIN + PROMPT_COLUMNS * CW + CARD_PADDING, G.Dock.y + CARD_PADDING + 2,
                   G.Columns * CW, Rows * Line_Height);
-      G.Status := (Bounds.x + MARGIN, G.Dock.y + Dock_Height - STATUS_HEIGHT,
-                   Inner, STATUS_HEIGHT);
+      G.Status := (Bounds.x + MARGIN, G.Dock.y + Dock_Height - Status_H,
+                   Inner, Status_H);
       return G;
    end Layout;
 
@@ -416,6 +449,147 @@ package body CCL_Console_View is
       return 0;
    end Hit_At;
 
+   function Rects_Intersect (A, B : Rect) return Boolean is
+     (not Is_Empty (A) and then not Is_Empty (B)
+      and then A.x < B.x + B.w and then B.x < A.x + A.w
+      and then A.y < B.y + B.h and then B.y < A.y + A.h);
+
+   function Intersect_Rect (A, B : Rect) return Rect is
+      L, T, R, Bt : Natural;
+   begin
+      if not Rects_Intersect (A, B) then
+         return (others => 0);
+      end if;
+      L := Natural'Max (A.x, B.x);
+      T := Natural'Max (A.y, B.y);
+      R := Natural'Min (A.x + A.w, B.x + B.w);
+      Bt := Natural'Min (A.y + A.h, B.y + B.h);
+      return (x => L, y => T, w => R - L, h => Bt - T);
+   end Intersect_Rect;
+
+   procedure Mark_Damage (State : in out View_State; Area : Rect) is
+   begin
+      if not Is_Empty (Area) then
+         State.Pending_Damage :=
+           (if Is_Empty (State.Pending_Damage) then Area
+            else Union_Rect (State.Pending_Damage, Area));
+      end if;
+   end Mark_Damage;
+
+   procedure Invalidate_All (State : in out View_State) is
+   begin
+      State.Damage_Full := True;
+      State.Layout_Dirty := True;
+   end Invalidate_All;
+
+   function Take_Damage
+     (State : in out View_State; Bounds : CuBit.UI.Rect) return CuBit.UI.Rect
+   is
+      Result : Rect;
+   begin
+      if Is_Empty (Bounds) then
+         return (others => 0);
+      end if;
+      if State.Damage_Full or else Bounds /= State.Last_Bounds then
+         State.Damage_Full := False;
+         State.Pending_Damage := (others => 0);
+         return Bounds;
+      end if;
+      Result := Intersect_Rect (State.Pending_Damage, Bounds);
+      State.Pending_Damage := (others => 0);
+      return Result;
+   end Take_Damage;
+
+   --  Screen-space damage box of node Idx (including shadow, port sockets, and
+   --  the convex-hull bounds of every incoming & outgoing Bezier wire).
+   function Node_Damage_Rect (State : View_State; Idx : Positive) return Rect is
+      Bounds : constant Rect := State.Last_Transcript;
+      Count  : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Total  : Rect := (others => 0);
+
+      procedure Include_Box (X0, Y0, X1, Y1 : Integer) is
+         CL : constant Integer := Integer'Max (Integer (Bounds.x), X0);
+         CT : constant Integer := Integer'Max (Integer (Bounds.y), Y0);
+         CR : constant Integer := Integer'Min (Integer (Bounds.x + Bounds.w), X1);
+         CB : constant Integer := Integer'Min (Integer (Bounds.y + Bounds.h), Y1);
+      begin
+         if CL < CR and then CT < CB then
+            Total := Union_Rect (Total, (Natural (CL), Natural (CT), Natural (CR - CL), Natural (CB - CT)));
+         end if;
+      end Include_Box;
+
+      procedure Include_Wire (U_Idx, V_Idx : Positive; Dep_Slot : Positive) is
+         X1 : constant Integer :=
+           NG.World_To_Screen_X (State.Graph_View, Bounds,
+             State.Meta (U_Idx).Graph_X + Integer (State.Meta (U_Idx).Graph_W));
+         Y1 : constant Integer :=
+           NG.World_To_Screen_Y (State.Graph_View, Bounds,
+             State.Meta (U_Idx).Graph_Y + Integer (State.Meta (U_Idx).Graph_H) / 2);
+         X2 : constant Integer :=
+           NG.World_To_Screen_X (State.Graph_View, Bounds, State.Meta (V_Idx).Graph_X);
+         Y2 : constant Integer :=
+           NG.World_To_Screen_Y (State.Graph_View, Bounds,
+             State.Meta (V_Idx).Graph_Y + 42 + (Dep_Slot - 1) * 18);
+         DX : constant Integer :=
+           (if X2 >= X1 then Integer'Max (16, Integer'Min (160, (X2 - X1) * 45 / 100))
+            else Integer'Max (48, Integer'Min (180, (X1 - X2) / 3 + 36)));
+         Min_X : constant Integer := Integer'Min (Integer'Min (X1, X2), Integer'Min (X1 + DX, X2 - DX)) - 10;
+         Max_X : constant Integer := Integer'Max (Integer'Max (X1, X2), Integer'Max (X1 + DX, X2 - DX)) + 10;
+         Min_Y : constant Integer := Integer'Min (Y1, Y2) - 10;
+         Max_Y : constant Integer := Integer'Max (Y1, Y2) + 12;
+      begin
+         Include_Box (Min_X, Min_Y, Max_X, Max_Y);
+      end Include_Wire;
+   begin
+      if Is_Empty (Bounds) or else Idx not in 1 .. Count then
+         return Bounds;
+      end if;
+      declare
+         SX : constant Integer := NG.World_To_Screen_X (State.Graph_View, Bounds, State.Meta (Idx).Graph_X);
+         SY : constant Integer := NG.World_To_Screen_Y (State.Graph_View, Bounds, State.Meta (Idx).Graph_Y);
+         SW : constant Integer := Integer (NG.Scale (State.Graph_View, State.Meta (Idx).Graph_W));
+         SH : constant Integer := Integer (NG.Scale (State.Graph_View, State.Meta (Idx).Graph_H));
+         E  : CCL.Sessions.Submission;
+         Found : Boolean;
+      begin
+         --  Include node frame + drop shadow (+4) + port sockets (+/-8).
+         Include_Box (SX - 8, SY - 8, SX + SW + 12, SY + SH + 12);
+         CCL.Sessions.Recall (State.Session, Idx, E, Found);
+         if Found and then not E.Deleted and then E.Cell_ID /= CCL.Sessions.No_Cell then
+            --  Incoming wires from upstream dependencies
+            for D in 1 .. E.Dep_Count loop
+               declare
+                  U : constant CCL.Sessions.History_Count :=
+                    CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
+               begin
+                  if U in 1 .. Count then
+                     Include_Wire (U, Idx, D);
+                  end if;
+               end;
+            end loop;
+            --  Outgoing wires to downstream dependents
+            for J in 1 .. Count loop
+               if J /= Idx then
+                  declare
+                     DE : CCL.Sessions.Submission;
+                     DF : Boolean;
+                  begin
+                     CCL.Sessions.Recall (State.Session, J, DE, DF);
+                     if DF and then not DE.Deleted then
+                        for D in 1 .. DE.Dep_Count loop
+                           if DE.Deps (D) = E.Cell_ID then
+                              Include_Wire (Idx, J, D);
+                           end if;
+                        end loop;
+                     end if;
+                  end;
+               end if;
+            end loop;
+         end if;
+      end;
+      return Total;
+   end Node_Damage_Rect;
+
    procedure Set_Notice (State : in out View_State; Text : String) is
    begin
       State.Notice_Length := Natural'Min (Text'Length, State.Notice'Length);
@@ -478,25 +652,20 @@ package body CCL_Console_View is
          CCL.Language.Views.Detect (Text) = CCL.Language.Views.Lisp
       then CCL.Language.Views.BASIC_MARKER & ASCII.LF & Text else Text);
 
-   --  What an entry runs. Places (docs/ccl-places.md): :cd and :ls are
-   --  written as the CCL they mean, which the transcript then shows; other
-   --  text runs as typed (For_Session).
+   --  What an entry runs. Paren-light |> pipelines, typed @path literals,
+   --  defaulted fs.* calls, and interactive verbs lower into canonical typed
+   --  CCL (CCL.Interactive) so the transcript always shows the exact typed
+   --  expression and keeps full table drill-down & replay.
    function Program_For (State : View_State; Text : String) return String is
-      Name : constant String :=
-        (if Text'Length > 4 and then Text (Text'First .. Text'First + 3) = ":cd "
-         then Text (Text'First + 4 .. Text'Last) else "");
-      Plain_Name : constant Boolean :=
-        (for all C of Name => C in ' ' .. '~' and then C not in '"' | '\');
+      Is_Basic : constant Boolean := State.Notation = CCL.Interfaces.Console.Basic;
+      Lowered  : constant String :=
+        CCL.Interactive.Lower
+          (Text,
+           Has_Here   => CCL.Sessions.Has_Value (State.Session, "here"),
+           Basic_Mode => Is_Basic);
    begin
-      if Text = ":ls" then
-         return "(fs.list here)";
-      elsif Text = ":ps" then
-         return "(proc.list)";
-      elsif Text = ":cd" then
-         return "(define here (fs.home))";
-      elsif Name'Length > 0 and then Plain_Name then
-         return (if Name = ".." then "(define here (fs.up here))"
-                 else "(define here (fs.enter (Child here """ & Name & """)))");
+      if Lowered /= Text then
+         return Lowered;
       end if;
       return For_Session (State, Text);
    end Program_For;
@@ -782,6 +951,19 @@ package body CCL_Console_View is
       Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
       Row, Column : Natural;
       Edited : Boolean := False;
+      Old_Input_Rows : constant Positive := Row_Count (Text, State.Columns);
+      Old_Popup_Open : constant Boolean := State.Popup_Open;
+      Dock_Only : Boolean := False;
+      Partial_Damage_Set : Boolean := False;
+
+      function Recalled_Text
+        (Idx : CCL.Sessions.History_Index; Entry_Value : CCL.Sessions.Submission) return String is
+      begin
+         if State.Meta (Idx).Raw_Length > 0 then
+            return State.Meta (Idx).Raw_Input (1 .. State.Meta (Idx).Raw_Length);
+         end if;
+         return Displayed (State, Idx, Entry_Value);
+      end Recalled_Text;
 
       procedure Recall is
          Entry_Value : CCL.Sessions.Submission;
@@ -789,7 +971,7 @@ package body CCL_Console_View is
       begin
          CCL.Sessions.Recall (State.Session, State.Recalled, Entry_Value, Found);
          if Found and then not Entry_Value.Source_Truncated then
-            Edit.Initialize (State.Input, Displayed (State, State.Recalled, Entry_Value), Changed);
+            Edit.Initialize (State.Input, Recalled_Text (State.Recalled, Entry_Value), Changed);
          end if;
       end Recall;
 
@@ -859,17 +1041,115 @@ package body CCL_Console_View is
                State.Meta (1 .. CCL.Sessions.Maximum_History - 1) :=
                  State.Meta (2 .. CCL.Sessions.Maximum_History);
             end if;
-            State.Meta (After) :=
-              (Elapsed_Ms => (if Finished >= Started then Finished - Started else 0),
-               Fuel_Used => CCL.Sessions.Default_Fuel -
-                 Natural'Min (Outcome.Fuel_Remaining, CCL.Sessions.Default_Fuel),
-               others => <>);
+            declare
+               Kept_Raw : constant Natural := Natural'Min (Source'Length, Maximum_Raw_Input);
+               Added_Entry : CCL.Sessions.Submission;
+               Found_Added : Boolean := False;
+               Has_Live_Parent : Boolean := False;
+               Auto_Live : Boolean := False;
+               Auto_Interval : Interfaces.Unsigned_64 := 0;
+               Auto_Due : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+               Live_Count : Natural := 0;
+            begin
+               CCL.Sessions.Recall (State.Session, After, Added_Entry, Found_Added);
+               for K in 1 .. After - 1 loop
+                  if State.Meta (K).Live then
+                     Live_Count := Live_Count + 1;
+                  end if;
+               end loop;
+               if Found_Added and then Added_Entry.Cell_ID /= CCL.Sessions.No_Cell
+                 and then not Added_Entry.Effectful
+                 and then Outcome.Status = CCL.Language.Succeeded
+               then
+                  for D in 1 .. Added_Entry.Dep_Count loop
+                     declare
+                        U_Idx : constant CCL.Sessions.History_Count :=
+                          CCL.Sessions.Index_Of_Cell (State.Session, Added_Entry.Deps (D));
+                     begin
+                        if U_Idx > 0 and then State.Meta (U_Idx).Live then
+                           Has_Live_Parent := True;
+                        end if;
+                     end;
+                  end loop;
+                  if Live_Count < MAXIMUM_LIVE_CELLS then
+                     if Added_Entry.Watch = CCL.Sessions.Watch_FS_Path then
+                        Auto_Live := True;
+                        Auto_Interval := 0;
+                        Auto_Due := Interfaces.Unsigned_64'Last;
+                        if Added_Entry.Watch_Length > 0 then
+                           CCL_FS_Watches.Ensure_Watched
+                             (Added_Entry.Watch_Target (1 .. Added_Entry.Watch_Length));
+                        end if;
+                     elsif Added_Entry.Watch = CCL.Sessions.Watch_Stream then
+                        Auto_Live := True;
+                        Auto_Interval := 0;
+                        Auto_Due := Interfaces.Unsigned_64'Last;
+                     elsif Added_Entry.Watch in CCL.Sessions.Watch_Logs | CCL.Sessions.Watch_Processes then
+                        Auto_Live := True;
+                        Auto_Interval := 2_000;
+                        Auto_Due := Finished + 2_000;
+                     elsif Has_Live_Parent then
+                        Auto_Live := True;
+                        Auto_Interval := 0;
+                        Auto_Due := Interfaces.Unsigned_64'Last;
+                     end if;
+                  end if;
+               end if;
+               State.Meta (After) :=
+                 (Elapsed_Ms => (if Finished >= Started then Finished - Started else 0),
+                  Fuel_Used => CCL.Sessions.Default_Fuel -
+                    Natural'Min (Outcome.Fuel_Remaining, CCL.Sessions.Default_Fuel),
+                  Live => Auto_Live,
+                  Interval_Ms => Auto_Interval,
+                  Due_Ms => Auto_Due,
+                  Raw_Length => Kept_Raw,
+                  others => <>);
+               if Kept_Raw > 0 then
+                  State.Meta (After).Raw_Input (1 .. Kept_Raw) :=
+                    Source (Source'First .. Source'First + Kept_Raw - 1);
+               end if;
+            end;
          end if;
          Set_Input (State, "");
          State.Scroll := 0;
          State.Popup_Open := False;
          Submitted := True;
       end Run_Source;
+
+      procedure Clear_Transcript is
+      begin
+         CCL.Sessions.Clear_History (State.Session);
+         State.Meta := [others => <>];
+         for S of State.Shown loop
+            S.Valid := False;
+         end loop;
+         State.Scroll := 0;
+         State.Scroll_Limit := 0;
+         State.Recalled := 0;
+         State.Popup_Open := False;
+         Set_Notice (State, "Transcript cleared (definitions kept)");
+      end Clear_Transcript;
+
+      function Matches_Prefix
+        (Idx : CCL.Sessions.History_Index; Prefix : String) return Boolean
+      is
+         Entry_Value : CCL.Sessions.Submission;
+         Found       : Boolean;
+      begin
+         if Prefix'Length = 0 then
+            return True;
+         end if;
+         CCL.Sessions.Recall (State.Session, Idx, Entry_Value, Found);
+         if not Found or else Entry_Value.Source_Truncated then
+            return False;
+         end if;
+         declare
+            Shown : constant String := Recalled_Text (Idx, Entry_Value);
+         begin
+            return Shown'Length >= Prefix'Length
+              and then Shown (Shown'First .. Shown'First + Prefix'Length - 1) = Prefix;
+         end;
+      end Matches_Prefix;
 
       procedure Submit is
       begin
@@ -878,12 +1158,321 @@ package body CCL_Console_View is
             Set_Input (State, "");
             return;
          end if;
+         if Text = ":clear" then
+            Set_Input (State, "");
+            Clear_Transcript;
+            return;
+         end if;
+         if Text = ":theme" or else Text = ":dark" or else Text = ":light" then
+            declare
+               Next_T : constant CCL.Interfaces.Console.Theme :=
+                 (if Text = ":dark" then CCL.Interfaces.Console.Midnight
+                  elsif Text = ":light" then CCL.Interfaces.Console.Daylight
+                  elsif Current_Theme = CCL.Interfaces.Console.Midnight
+                  then CCL.Interfaces.Console.Daylight
+                  else CCL.Interfaces.Console.Midnight);
+            begin
+               Set_Theme (Next_T);
+               Set_Input (State, "");
+               Set_Notice
+                 (State,
+                  (if Next_T = CCL.Interfaces.Console.Midnight
+                   then "Theme: Midnight" else "Theme: Daylight"));
+               return;
+            end;
+         end if;
+         if Text = ":prelude" or else Text = ":aliases" then
+            declare
+               Outcome : CCL.Language.Interpretation_Result;
+               Before  : constant CCL.Sessions.History_Count := Count;
+               After   : CCL.Sessions.History_Count;
+            begin
+               CCL.Sessions.Note (State.Session, Text, CCL.Console_Prelude.Summary, Outcome);
+               After := CCL.Sessions.Length (State.Session);
+               if After > 0 then
+                  if After = Before then
+                     State.Meta (1 .. CCL.Sessions.Maximum_History - 1) :=
+                       State.Meta (2 .. CCL.Sessions.Maximum_History);
+                  end if;
+                  State.Meta (After) := (others => <>);
+               end if;
+               Set_Input (State, "");
+               State.Scroll := 0;
+               State.Popup_Open := False;
+               Submitted := True;
+               return;
+            end;
+         end if;
+         if Text = ":help" then
+            declare
+               Outcome : CCL.Language.Interpretation_Result;
+               Before  : constant CCL.Sessions.History_Count := Count;
+               After   : CCL.Sessions.History_Count;
+            begin
+               CCL.Sessions.Note
+                 (State.Session, ":help",
+                  "Prelude: ls cd pwd cat ps logs metrics dns wifi power gpu time build run " &
+                  "generations storehouse confirm rollback wc sysinfo (pipe: |> lines grep head tail count run promote)  |  " &
+                  "Graph: :graph :console :input <val> [as name] :freeze %N :delete %N [cascade] :replace %N <expr> :rewire %Old %New :undo :tidy :fit  |  " &
+                  "Session: :watch [s] :files :save :load :env :reset :clear :theme :lisp :basic",
+                  Outcome);
+               After := CCL.Sessions.Length (State.Session);
+               if After > 0 then
+                  if After = Before then
+                     State.Meta (1 .. CCL.Sessions.Maximum_History - 1) :=
+                       State.Meta (2 .. CCL.Sessions.Maximum_History);
+                  end if;
+                  State.Meta (After) := (others => <>);
+               end if;
+               Set_Input (State, "");
+               State.Scroll := 0;
+               State.Popup_Open := False;
+               Submitted := True;
+               return;
+            end;
+         end if;
          --  :lisp and :basic switch the notation, like console.notation.
          if Text = ":lisp" or else Text = ":basic" then
             Set_Input (State, "");
             Set_Notation (State, (if Text = ":basic" then CCL.Interfaces.Console.Basic
                                   else CCL.Interfaces.Console.Lisp));
             return;
+         end if;
+         if Text = ":graph" or else Text = ":console" then
+            Set_Input (State, "");
+            State.Graph_Mode := (if Text = ":graph" then True else False);
+            State.Editing_Node := 0;
+            State.Editing_Filter := False;
+            Set_Notice (State, (if State.Graph_Mode then "2D Node-Graph view (scroll to zoom, drag nodes/canvas, click [%N] to reference)"
+                                else "Console view"));
+            return;
+         end if;
+         if Text = ":tidy" then
+            Set_Input (State, "");
+            Tidy_Graph (State, Fit_View => False);
+            Set_Notice (State, "Graph organized into layered DAG layout (100%)");
+            return;
+         end if;
+         if Text = ":fit" then
+            Set_Input (State, "");
+            Tidy_Graph (State, Fit_View => True);
+            Set_Notice (State, "Graph fitted to viewport (" & Image (State.Graph_View.Zoom) & "%)");
+            return;
+         end if;
+         if Text = ":undo" then
+            Set_Input (State, "");
+            declare
+               Undone : Boolean;
+               Msg    : String (1 .. 120);
+               Len    : Natural;
+               Cur_N  : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+            begin
+               CCL.Sessions.Undo (State.Session, Undone, Msg, Len);
+               if Undone then
+                  for K in 1 .. Cur_N loop
+                     declare
+                        CE : CCL.Sessions.Submission;
+                        CF : Boolean;
+                     begin
+                        CCL.Sessions.Recall (State.Session, K, CE, CF);
+                        if CF and then not CE.Deleted and then not CE.Frozen_Snapshot
+                          and then not CE.Effectful
+                        then
+                           State.Shown (K).Valid := False;
+                           State.Meta (K).Run_Requested := True;
+                           State.Meta (K).Due_Ms := 1;
+                        end if;
+                     end;
+                  end loop;
+                  Set_Notice (State, Msg (1 .. Len) & " — graph restored");
+               else
+                  Set_Notice (State, "Nothing to undo");
+               end if;
+            end;
+            return;
+         end if;
+         if (Text'Length > 8 and then Text (Text'First .. Text'First + 7) = ":delete ")
+           or else (Text'Length > 5 and then Text (Text'First .. Text'First + 4) = ":del ")
+         then
+            declare
+               Start_P : constant Natural :=
+                 (if Text'Length > 8 and then Text (Text'First .. Text'First + 7) = ":delete "
+                  then Text'First + 8 else Text'First + 5);
+               Rest : constant String := Text (Start_P .. Text'Last);
+               P    : Natural := Rest'First;
+               ID   : Natural := 0;
+               Casc : Boolean := False;
+               Del_C, Orph_C : Natural := 0;
+            begin
+               while P <= Rest'Last and then Rest (P) = ' ' loop P := P + 1; end loop;
+               if P <= Rest'Last and then Rest (P) = '%' then P := P + 1; end if;
+               while P <= Rest'Last and then Rest (P) in '0' .. '9' loop
+                  ID := ID * 10 + (Character'Pos (Rest (P)) - Character'Pos ('0'));
+                  P := P + 1;
+               end loop;
+               while P <= Rest'Last and then Rest (P) = ' ' loop P := P + 1; end loop;
+               if P <= Rest'Last and then Rest (P .. Rest'Last) = "cascade" then
+                  Casc := True;
+               end if;
+               Set_Input (State, "");
+               if ID = 0 then
+                  Set_Notice (State, "Usage: :delete %N [cascade]");
+                  return;
+               end if;
+               CCL.Sessions.Delete_Cell (State.Session, ID, Casc, Del_C, Orph_C);
+               if Del_C = 0 then
+                  Set_Notice (State, "Cell %" & Image (ID) & " not found");
+                  return;
+               end if;
+               if State.Selected_Node > 0 then
+                  declare
+                     SE : CCL.Sessions.Submission; SF : Boolean;
+                  begin
+                     CCL.Sessions.Recall (State.Session, State.Selected_Node, SE, SF);
+                     if not SF or else SE.Deleted then State.Selected_Node := 0; end if;
+                  end;
+               end if;
+               for K in 1 .. CCL.Sessions.Length (State.Session) loop
+                  declare
+                     CE : CCL.Sessions.Submission; CF : Boolean;
+                  begin
+                     CCL.Sessions.Recall (State.Session, K, CE, CF);
+                     if CF and then not CE.Deleted
+                       and then CCL.Sessions.Deleted_Dependency (State.Session, CE) /= CCL.Sessions.No_Cell
+                     then
+                        State.Meta (K).Run_Requested := True;
+                        State.Meta (K).Due_Ms := 1;
+                     end if;
+                  end;
+               end loop;
+               if Casc and then Del_C > 1 then
+                  Set_Notice (State, "Deleted %" & Image (ID) & " and" & Natural'Image (Del_C - 1) &
+                                     " dependent(s) — :undo to restore");
+               elsif Orph_C > 0 then
+                  Set_Notice (State, "Deleted %" & Image (ID) & " (" & Image (Orph_C) &
+                                     " dependent orphaned) — :undo to restore");
+               else
+                  Set_Notice (State, "Deleted %" & Image (ID) & " — :undo to restore");
+               end if;
+               return;
+            end;
+         end if;
+         if Text'Length > 9 and then Text (Text'First .. Text'First + 8) = ":replace " then
+            declare
+               Rest : constant String := Text (Text'First + 9 .. Text'Last);
+               P    : Natural := Rest'First;
+               ID   : Natural := 0;
+               Target_Idx : CCL.Sessions.History_Count := 0;
+               Started : Boolean := False;
+               Msg : String (1 .. 120);
+               Msg_Len : Natural := 0;
+            begin
+               while P <= Rest'Last and then Rest (P) = ' ' loop P := P + 1; end loop;
+               if P <= Rest'Last and then Rest (P) = '%' then P := P + 1; end if;
+               while P <= Rest'Last and then Rest (P) in '0' .. '9' loop
+                  ID := ID * 10 + (Character'Pos (Rest (P)) - Character'Pos ('0'));
+                  P := P + 1;
+               end loop;
+               while P <= Rest'Last and then Rest (P) = ' ' loop P := P + 1; end loop;
+               Set_Input (State, "");
+               if ID = 0 or else P > Rest'Last then
+                  Set_Notice (State, "Usage: :replace %N <new-expression>");
+                  return;
+               end if;
+               declare
+                  Expr_Raw : constant String := Rest (P .. Rest'Last);
+                  Lowered  : constant String := CCL.Interactive.Lower
+                    (Expr_Raw,
+                     Has_Here => CCL.Sessions.Has_Value (State.Session, "here"),
+                     Basic_Mode => State.Notation = CCL.Interfaces.Console.Basic);
+               begin
+                  CCL.Sessions.Begin_Replace (State.Session, ID, Lowered, Target_Idx, Started, Msg, Msg_Len);
+                  if Started and then Target_Idx > 0 then
+                     State.Shown (Target_Idx).Valid := False;
+                     declare
+                        Keep : constant Natural := Natural'Min (Expr_Raw'Length, Maximum_Raw_Input);
+                     begin
+                        State.Meta (Target_Idx).Raw_Input := [others => ' '];
+                        State.Meta (Target_Idx).Raw_Input (1 .. Keep) :=
+                          Expr_Raw (Expr_Raw'First .. Expr_Raw'First + Keep - 1);
+                        State.Meta (Target_Idx).Raw_Length := Keep;
+                     end;
+                     State.Meta (Target_Idx).Run_Requested := True;
+                     State.Meta (Target_Idx).Due_Ms := 1;
+                     Set_Notice (State, "Evaluating replacement for %" & Image (ID) & "...");
+                  else
+                     Set_Notice (State, Msg (1 .. Msg_Len));
+                  end if;
+               end;
+               return;
+            end;
+         end if;
+         if Text'Length > 8 and then Text (Text'First .. Text'First + 7) = ":rewire " then
+            declare
+               Rest : constant String := Text (Text'First + 8 .. Text'Last);
+               P    : Natural := Rest'First;
+               Old_ID, New_ID : Natural := 0;
+               Rewired : Natural := 0;
+               OK : Boolean := False;
+               Msg : String (1 .. 120);
+               Msg_Len : Natural := 0;
+            begin
+               while P <= Rest'Last and then Rest (P) = ' ' loop P := P + 1; end loop;
+               if P <= Rest'Last and then Rest (P) = '%' then P := P + 1; end if;
+               while P <= Rest'Last and then Rest (P) in '0' .. '9' loop
+                  Old_ID := Old_ID * 10 + (Character'Pos (Rest (P)) - Character'Pos ('0'));
+                  P := P + 1;
+               end loop;
+               while P <= Rest'Last and then Rest (P) = ' ' loop P := P + 1; end loop;
+               if P <= Rest'Last and then Rest (P) = '%' then P := P + 1; end if;
+               while P <= Rest'Last and then Rest (P) in '0' .. '9' loop
+                  New_ID := New_ID * 10 + (Character'Pos (Rest (P)) - Character'Pos ('0'));
+                  P := P + 1;
+               end loop;
+               Set_Input (State, "");
+               if Old_ID = 0 or else New_ID = 0 then
+                  Set_Notice (State, "Usage: :rewire %Old %New");
+                  return;
+               end if;
+               CCL.Sessions.Rewire_Cell (State.Session, Old_ID, New_ID, Rewired, OK, Msg, Msg_Len);
+               Set_Notice (State, Msg (1 .. Msg_Len));
+               if OK then
+                  for K in 1 .. CCL.Sessions.Length (State.Session) loop
+                     declare
+                        CE : CCL.Sessions.Submission; CF : Boolean;
+                     begin
+                        CCL.Sessions.Recall (State.Session, K, CE, CF);
+                        if CF and then not CE.Deleted and then not CE.Frozen_Snapshot then
+                           State.Shown (K).Valid := False;
+                           if CE.Effectful then
+                              State.Meta (K).Stale := True;
+                           else
+                              State.Meta (K).Run_Requested := True;
+                              State.Meta (K).Due_Ms := 1;
+                           end if;
+                        end if;
+                     end;
+                  end loop;
+               end if;
+               return;
+            end;
+         end if;
+         if Text'Length > 7 and then Text (Text'First .. Text'First + 6) = ":input " then
+            declare
+               Expr : constant String := Text (Text'First + 7 .. Text'Last);
+            begin
+               Run_Source (Expr);
+               declare
+                  Now_Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+               begin
+                  if Now_Count > 0 then
+                     State.Meta (Now_Count).Is_Input := True;
+                     State.Selected_Node := Now_Count;
+                     Set_Notice (State, "Created live Input node %" & Image (Now_Count) & " (click box to edit live)");
+                  end if;
+               end;
+               return;
+            end;
          end if;
          Run_Source (Text);
          if CCL_Wifi.Passphrase_Requested then
@@ -982,11 +1571,168 @@ package body CCL_Console_View is
                null;
          end case;
       end Secret_Key;
+      procedure Commit_Node_Edit (Idx : CCL.Sessions.History_Index; New_Src : String) is
+         Edited_OK : Boolean := False;
+      begin
+         if New_Src'Length = 0 then
+            return;
+         end if;
+         CCL.Sessions.Edit_Source (State.Session, Idx, New_Src, Edited_OK);
+         if Edited_OK then
+            State.Shown (Idx).Valid := False;
+            declare
+               Keep : constant Natural := Natural'Min (New_Src'Length, Maximum_Raw_Input);
+            begin
+               State.Meta (Idx).Raw_Input := [others => ' '];
+               State.Meta (Idx).Raw_Input (1 .. Keep) := New_Src (New_Src'First .. New_Src'First + Keep - 1);
+               State.Meta (Idx).Raw_Length := Keep;
+            end;
+            State.Meta (Idx).Run_Requested := True;
+            State.Meta (Idx).Due_Ms := 1;
+            Set_Notice (State, "Updated %" & Image (Idx) & " — propagating live across graph");
+         else
+            Set_Notice (State, "Could not update %" & Image (Idx));
+         end if;
+      end Commit_Node_Edit;
+
+      procedure Step_Int_Node (Idx : CCL.Sessions.History_Index; Delta_Val : Integer) is
+         E : CCL.Sessions.Submission;
+         Found : Boolean;
+      begin
+         CCL.Sessions.Recall (State.Session, Idx, E, Found);
+         if not Found or else E.Outcome.Status /= CCL.Language.Succeeded
+           or else not E.Outcome.Has_Value
+           or else E.Outcome.Has_Text or else E.Outcome.Has_Character
+           or else E.Outcome.Has_List or else E.Outcome.Has_Literal
+           or else E.Outcome.Result_Value.Kind /= CCL.VM.Integer_Value
+         then
+            return;
+         end if;
+         declare
+            use type Interfaces.Integer_64;
+            Next_Val : constant Interfaces.Integer_64 := E.Outcome.Result_Value.Integer + Interfaces.Integer_64 (Delta_Val);
+            Img : constant String := Interfaces.Integer_64'Image (Next_Val);
+            Clean : constant String := (if Img (Img'First) = ' ' then Img (Img'First + 1 .. Img'Last) else Img);
+         begin
+            Commit_Node_Edit (Idx, Clean);
+         end;
+      end Step_Int_Node;
+
+      procedure Start_Inline_Edit (Idx : CCL.Sessions.History_Index; As_Filter : Boolean) is
+         E : CCL.Sessions.Submission;
+         Found : Boolean;
+      begin
+         State.Editing_Node := Idx;
+         State.Editing_Filter := As_Filter;
+         State.Selected_Node := Idx;
+         if As_Filter then
+            State.Meta (Idx).Filter_Open := True;
+            Set_Notice (State, "Filtering %" & Image (Idx) & " — type to filter, Enter to apply, Esc to clear");
+            return;
+         end if;
+         CCL.Sessions.Recall (State.Session, Idx, E, Found);
+         if Found then
+            declare
+               Raw_Src : constant String := E.Source (1 .. E.Source_Length);
+               Prefix  : constant String :=
+                 (if E.Alias_Length > 0
+                  then "(define " & E.Alias (1 .. E.Alias_Length) & " "
+                  else "");
+               Cur : constant String :=
+                 (if Prefix'Length > 0
+                    and then Raw_Src'Length > Prefix'Length + 1
+                    and then Raw_Src (Raw_Src'First .. Raw_Src'First + Prefix'Length - 1) = Prefix
+                    and then Raw_Src (Raw_Src'Last) = ')'
+                  then Raw_Src (Raw_Src'First + Prefix'Length .. Raw_Src'Last - 1)
+                  else Raw_Src);
+               Keep : constant Natural := Natural'Min (Cur'Length, State.Node_Edit_Buf'Last);
+            begin
+               State.Node_Edit_Buf := [others => ' '];
+               State.Node_Edit_Buf (1 .. Keep) := Cur (Cur'First .. Cur'First + Keep - 1);
+               State.Node_Edit_Len := Keep;
+            end;
+         else
+            State.Node_Edit_Len := 0;
+         end if;
+         Set_Notice (State, "Editing %" & Image (Idx) & " inline — Enter to apply live, Esc to cancel");
+      end Start_Inline_Edit;
+
+      procedure Node_Edit_Key is
+         Idx : constant CCL.Sessions.History_Index := State.Editing_Node;
+      begin
+         case Event.Kind is
+            when Text_Input =>
+               if Event.Character_Value in ' ' .. '~' then
+                  if State.Editing_Filter then
+                     if State.Meta (Idx).Filter_Length < Maximum_Filter_Text then
+                        State.Meta (Idx).Filter_Length := State.Meta (Idx).Filter_Length + 1;
+                        State.Meta (Idx).Filter_Text (State.Meta (Idx).Filter_Length) := Event.Character_Value;
+                     end if;
+                  else
+                     if State.Node_Edit_Len < State.Node_Edit_Buf'Last then
+                        State.Node_Edit_Len := State.Node_Edit_Len + 1;
+                        State.Node_Edit_Buf (State.Node_Edit_Len) := Event.Character_Value;
+                     end if;
+                  end if;
+               end if;
+            when Backspace =>
+               if State.Editing_Filter then
+                  if State.Meta (Idx).Filter_Length > 0 then
+                     State.Meta (Idx).Filter_Length := State.Meta (Idx).Filter_Length - 1;
+                  end if;
+               else
+                  if State.Node_Edit_Len > 0 then
+                     State.Node_Edit_Len := State.Node_Edit_Len - 1;
+                  end if;
+               end if;
+            when Enter | Run =>
+               if State.Editing_Filter then
+                  State.Editing_Node := 0;
+                  State.Editing_Filter := False;
+               else
+                  declare
+                     Src : constant String := State.Node_Edit_Buf (1 .. State.Node_Edit_Len);
+                  begin
+                     State.Editing_Node := 0;
+                     State.Editing_Filter := False;
+                     Commit_Node_Edit (Idx, Src);
+                     Submitted := True;
+                  end;
+               end if;
+            when Escape =>
+               if State.Editing_Filter then
+                  State.Meta (Idx).Filter_Length := 0;
+                  State.Meta (Idx).Filter_Open := False;
+               end if;
+               State.Editing_Node := 0;
+               State.Editing_Filter := False;
+               Set_Notice (State, "Inline edit closed");
+            when others =>
+               null;
+         end case;
+      end Node_Edit_Key;
    begin
       Submitted := False;
       Redraw := True;
       if State.Secret_Entry then
          Secret_Key;
+         Invalidate_All (State);
+         return;
+      end if;
+      if State.Editing_Node > 0
+        and then Event.Kind in Text_Input | Backspace | Delete | Enter | Run | Escape
+      then
+         declare
+            Edit_Idx : constant CCL.Sessions.History_Index := State.Editing_Node;
+         begin
+            Node_Edit_Key;
+            if Event.Kind in Text_Input | Backspace and then State.Graph_Mode then
+               Mark_Damage (State, Node_Damage_Rect (State, Edit_Idx));
+               Mark_Damage (State, State.Last_Tooltip);
+            else
+               Invalidate_All (State);
+            end if;
+         end;
          return;
       end if;
       if Event.Kind in Text_Input | Backspace | Delete | Escape then
@@ -995,12 +1741,87 @@ package body CCL_Console_View is
       case Event.Kind is
          when No_Event => Redraw := False;
          when Text_Input =>
-            if Event.Character_Value in ' ' .. '~' then
+            if Event.Control then
+               if Event.Character_Value in 'l' | 'L' then
+                  Clear_Transcript;
+               elsif Event.Character_Value in 'u' | 'U' then
+                  Set_Input (State, "");
+                  State.Popup_Open := False;
+               elsif Event.Character_Value in 'z' | 'Z' and then Edit.Content (State.Input)'Length = 0 then
+                  declare
+                     Undone : Boolean;
+                     Msg    : String (1 .. 120);
+                     Len    : Natural;
+                  begin
+                     CCL.Sessions.Undo (State.Session, Undone, Msg, Len);
+                     if Undone then
+                        for K in 1 .. Count loop
+                           declare
+                              CE : CCL.Sessions.Submission; CF : Boolean;
+                           begin
+                              CCL.Sessions.Recall (State.Session, K, CE, CF);
+                              if CF and then not CE.Deleted and then not CE.Frozen_Snapshot
+                                and then not CE.Effectful
+                              then
+                                 State.Shown (K).Valid := False;
+                                 State.Meta (K).Run_Requested := True;
+                                 State.Meta (K).Due_Ms := 1;
+                              end if;
+                           end;
+                        end loop;
+                        Set_Notice (State, Msg (1 .. Len) & " — graph restored");
+                     else
+                        Set_Notice (State, "Nothing to undo");
+                     end if;
+                  end;
+               end if;
+            elsif Event.Character_Value in ' ' .. '~' then
                Edit.Insert (State.Input, [1 => Event.Character_Value], Changed);
                Edited := True;
+               Dock_Only := True;
             end if;
-         when Backspace => Edit.Backspace (State.Input, Changed); Edited := True;
-         when Delete => Edit.Delete_Forward (State.Input, Changed); Edited := True;
+         when Backspace =>
+            Edit.Backspace (State.Input, Changed);
+            Edited := True;
+            Dock_Only := True;
+         when Delete =>
+            if State.Graph_Mode and then State.Selected_Node in 1 .. Count
+              and then Edit.Content (State.Input)'Length = 0
+            then
+               declare
+                  SE : CCL.Sessions.Submission; SF : Boolean;
+                  Del_C, Orph_C : Natural := 0;
+               begin
+                  CCL.Sessions.Recall (State.Session, State.Selected_Node, SE, SF);
+                  if SF and then not SE.Deleted and then SE.Cell_ID /= CCL.Sessions.No_Cell then
+                     CCL.Sessions.Delete_Cell (State.Session, SE.Cell_ID, False, Del_C, Orph_C);
+                     State.Selected_Node := 0;
+                     for K in 1 .. Count loop
+                        declare
+                           CE : CCL.Sessions.Submission; CF : Boolean;
+                        begin
+                           CCL.Sessions.Recall (State.Session, K, CE, CF);
+                           if CF and then not CE.Deleted
+                             and then CCL.Sessions.Deleted_Dependency (State.Session, CE) /= CCL.Sessions.No_Cell
+                           then
+                              State.Meta (K).Run_Requested := True;
+                              State.Meta (K).Due_Ms := 1;
+                           end if;
+                        end;
+                     end loop;
+                     if Orph_C > 0 then
+                        Set_Notice (State, "Deleted %" & Image (SE.Cell_ID) & " (" & Image (Orph_C) &
+                                           " dependent orphaned) — Undo or Ctrl+Z to restore");
+                     else
+                        Set_Notice (State, "Deleted %" & Image (SE.Cell_ID) & " — Undo or Ctrl+Z to restore");
+                     end if;
+                  end if;
+               end;
+            else
+               Edit.Delete_Forward (State.Input, Changed);
+               Edited := True;
+               Dock_Only := True;
+            end if;
          when Left | Right =>
             Edit.Move (State.Input,
               (if Event.Kind = Left then
@@ -1008,6 +1829,7 @@ package body CCL_Console_View is
                else (if Event.Control then Edit.Move_Word_Right else Edit.Move_Right)),
               Event.Shift);
             Edited := True;
+            Dock_Only := True;
          when Home | End_Key =>
             if Event.Control then
                Edit.Move (State.Input, (if Event.Kind = Home then Edit.Move_Start else Edit.Move_End), Event.Shift);
@@ -1015,6 +1837,7 @@ package body CCL_Console_View is
                Line_Edge (To_End => Event.Kind = End_Key);
             end if;
             Edited := True;
+            Dock_Only := True;
          when Up | Down =>
             Locate (Text, State.Columns, Cursor, Row, Column);
             if State.Popup_Open then
@@ -1028,26 +1851,75 @@ package body CCL_Console_View is
             elsif Event.Kind = Down and then Row + 1 < Row_Count (Text, State.Columns) then
                Move_Row (1);
             elsif Event.Kind = Up and then Count > 0 then
-               if State.Recalled = 0 then
-                  State.Draft := State.Input;
-                  State.Recalled := Count;
-               elsif State.Recalled > 1 then
-                  State.Recalled := State.Recalled - 1;
-               end if;
-               Recall;
+               declare
+                  Start_Idx : Natural;
+                  Found_Idx : Natural := 0;
+               begin
+                  if State.Recalled = 0 then
+                     State.Draft := State.Input;
+                     Start_Idx := Count;
+                  else
+                     Start_Idx := State.Recalled - 1;
+                  end if;
+                  declare
+                     Prefix : constant String := Edit.Content (State.Draft);
+                  begin
+                     for K in reverse 1 .. Start_Idx loop
+                        if Matches_Prefix (K, Prefix) then
+                           Found_Idx := K;
+                           exit;
+                        end if;
+                     end loop;
+                  end;
+                  if Found_Idx > 0 then
+                     State.Recalled := Found_Idx;
+                     Recall;
+                  end if;
+               end;
             elsif Event.Kind = Down and then State.Recalled > 0 then
-               if State.Recalled < Count then
-                  State.Recalled := State.Recalled + 1;
-                  Recall;
-               else
-                  State.Recalled := 0;
-                  State.Input := State.Draft;
-               end if;
+               declare
+                  Found_Idx : Natural := 0;
+                  Prefix    : constant String := Edit.Content (State.Draft);
+               begin
+                  for K in State.Recalled + 1 .. Count loop
+                     if Matches_Prefix (K, Prefix) then
+                        Found_Idx := K;
+                        exit;
+                     end if;
+                  end loop;
+                  if Found_Idx > 0 then
+                     State.Recalled := Found_Idx;
+                     Recall;
+                  else
+                     State.Recalled := 0;
+                     State.Input := State.Draft;
+                  end if;
+               end;
             end if;
          when Page_Up => Scroll_By (State.Page);
          when Page_Down => Scroll_By (-State.Page);
-         when Wheel_Up => Scroll_By (WHEEL_ROWS * Line_Height);
-         when Wheel_Down => Scroll_By (-WHEEL_ROWS * Line_Height);
+         when Wheel_Up =>
+            if State.Graph_Mode then
+               if Event.Shift then
+                  State.Graph_View.Pan_X := State.Graph_View.Pan_X + 56;
+               else
+                  NG.Zoom_At (State.Graph_View, State.Graph_Bounds, State.Pointer_X, State.Pointer_Y, NG.Zoom_Step);
+                  Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+               end if;
+            else
+               Scroll_By (WHEEL_ROWS * Line_Height);
+            end if;
+         when Wheel_Down =>
+            if State.Graph_Mode then
+               if Event.Shift then
+                  State.Graph_View.Pan_X := State.Graph_View.Pan_X - 56;
+               else
+                  NG.Zoom_At (State.Graph_View, State.Graph_Bounds, State.Pointer_X, State.Pointer_Y, -NG.Zoom_Step);
+                  Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+               end if;
+            else
+               Scroll_By (-WHEEL_ROWS * Line_Height);
+            end if;
          when Toggle_Notation =>
             Set_Notation (State, (if State.Notation = CCL.Interfaces.Console.Lisp
                                   then CCL.Interfaces.Console.Basic else CCL.Interfaces.Console.Lisp));
@@ -1088,22 +1960,76 @@ package body CCL_Console_View is
                Set_Input (State, "");
                State.Signature_Visible := False;
             end if;
-         when Select_All => Edit.Select_All (State.Input);
+            Dock_Only := True;
+         when Select_All =>
+            Edit.Select_All (State.Input);
+            Dock_Only := True;
          when Pointer_Move =>
             State.Pointer_X := Event.X; State.Pointer_Y := Event.Y;
             State.Pointer_Known := True;
-            if State.Selecting then
+            if State.Scroll_Active or else Point_In_Rect (Event.X, Event.Y, State.Scroll_Bounds) then
+               Redraw := True;
+               Mark_Damage (State, State.Scroll_Bounds);
+               Partial_Damage_Set := True;
+            elsif State.Selecting then
                Place_From_Pointer (Extend => True);
+               Dock_Only := True;
             else
                declare
-                  Now_Hovered : constant Hit_Count := Hit_At (State, Event.X, Event.Y);
+                  Prev_Hovered : constant Hit_Count := State.Hovered;
+                  Now_Hovered  : constant Hit_Count := Hit_At (State, Event.X, Event.Y);
                begin
-                  Redraw := Now_Hovered /= State.Hovered;
+                  Redraw := Now_Hovered /= Prev_Hovered;
                   State.Hovered := Now_Hovered;
+                  Partial_Damage_Set := True;
+                  if Redraw then
+                     Mark_Damage (State, State.Last_Tooltip);
+                     if Prev_Hovered in 1 .. State.Hit_Total then
+                        Mark_Damage (State, Inflate_Rect (State.Hits (Prev_Hovered).Area, 4));
+                        if State.Graph_Mode and then State.Hits (Prev_Hovered).Item in 1 .. Count then
+                           Mark_Damage (State, Node_Damage_Rect (State, State.Hits (Prev_Hovered).Item));
+                        elsif not State.Graph_Mode and then State.Hits (Prev_Hovered).Item in 1 .. Count then
+                           Mark_Damage (State, State.Last_Transcript);
+                        end if;
+                     end if;
+                     if Now_Hovered in 1 .. State.Hit_Total then
+                        Mark_Damage (State, Inflate_Rect (State.Hits (Now_Hovered).Area, 4));
+                        if State.Graph_Mode and then State.Hits (Now_Hovered).Item in 1 .. Count then
+                           Mark_Damage (State, Node_Damage_Rect (State, State.Hits (Now_Hovered).Item));
+                        elsif not State.Graph_Mode and then State.Hits (Now_Hovered).Item in 1 .. Count then
+                           Mark_Damage (State, State.Last_Transcript);
+                        end if;
+                        if State.Hits (Now_Hovered).Kind not in Input_Hit | Completion_Hit
+                          and then not Is_Empty (State.Last_Bounds)
+                        then
+                           declare
+                              Band_T : constant Natural :=
+                                Natural (Integer'Max (Integer (State.Last_Bounds.y), Integer (Event.Y) - 44));
+                              Band_B : constant Natural :=
+                                Natural (Integer'Min (Integer (State.Last_Bounds.y + State.Last_Bounds.h),
+                                                      Integer (Event.Y) + 64));
+                           begin
+                              if Band_B > Band_T then
+                                 Mark_Damage (State, (State.Last_Bounds.x, Band_T,
+                                                      State.Last_Bounds.w, Band_B - Band_T));
+                              end if;
+                           end;
+                        end if;
+                     end if;
+                  end if;
                end;
             end if;
          when Pointer_Down =>
             State.Pointer_X := Event.X; State.Pointer_Y := Event.Y;
+            State.Pointer_Known := True;
+            if State.Scroll_Limit > 0 and then Point_In_Rect (Event.X, Event.Y, State.Scroll_Bounds) then
+               State.Scroll_Down := True;
+               State.Scroll_Pressed := True;
+               State.Scroll_Active := True;
+               State.Popup_Open := False;
+               Redraw := True;
+               return;
+            end if;
             declare
                Target : constant Hit_Count := Hit_At (State, Event.X, Event.Y);
                Entry_Value : CCL.Sessions.Submission;
@@ -1111,11 +2037,265 @@ package body CCL_Console_View is
             begin
                if Target = 0 then
                   State.Popup_Open := False;
+                  State.Editing_Node := 0;
+                  State.Editing_Filter := False;
+                  if State.Graph_Mode then
+                     State.Selected_Node := 0;
+                     State.Selected_Set := [others => False];
+                     State.Panning := True;
+                     State.Pan_Start_X := Integer (Event.X) - State.Graph_View.Pan_X;
+                     State.Pan_Start_Y := Integer (Event.Y) - State.Graph_View.Pan_Y;
+                  end if;
                else
                   declare
                      H : constant Hit := State.Hits (Target);
                   begin
+                     if H.Kind not in Node_Edit_Hit | Node_Input_Field_Hit | Node_Filter_Hit then
+                        State.Editing_Node := 0;
+                        State.Editing_Filter := False;
+                     end if;
                      case H.Kind is
+                        when Mode_Toggle_Hit =>
+                           State.Graph_Mode := not State.Graph_Mode;
+                           State.Popup_Open := False;
+                           Set_Notice
+                             (State,
+                              (if State.Graph_Mode
+                               then "Node-Graph view (wheel to zoom, drag cards/canvas, click [%N] to reference)"
+                               else "Console view"));
+                        when Graph_Zoom_In_Hit =>
+                           NG.Zoom_At
+                             (State.Graph_View, State.Graph_Bounds,
+                              State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
+                              State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
+                              NG.Zoom_Step);
+                           Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+                        when Graph_Zoom_Out_Hit =>
+                           NG.Zoom_At
+                             (State.Graph_View, State.Graph_Bounds,
+                              State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
+                              State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
+                              -NG.Zoom_Step);
+                           Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+                        when Graph_Zoom_Reset_Hit =>
+                           State.Graph_View.Zoom := NG.Default_Zoom;
+                           Set_Notice (State, "Zoom 100%");
+                        when Graph_Tidy_Hit =>
+                           Tidy_Graph (State);
+                           Set_Notice (State, "Graph organized into layered DAG layout");
+                        when Graph_Fit_Hit =>
+                           declare
+                              Min_X : Integer := Integer'Last;
+                              Min_Y : Integer := Integer'Last;
+                              Max_X : Integer := Integer'First;
+                              Max_Y : Integer := Integer'First;
+                              Any_Node : Boolean := False;
+                           begin
+                              for K in 1 .. Count loop
+                                 if State.Meta (K).Graph_Pinned then
+                                    Any_Node := True;
+                                    Min_X := Integer'Min (Min_X, State.Meta (K).Graph_X);
+                                    Min_Y := Integer'Min (Min_Y, State.Meta (K).Graph_Y);
+                                    Max_X := Integer'Max (Max_X, State.Meta (K).Graph_X + Integer (State.Meta (K).Graph_W));
+                                    Max_Y := Integer'Max (Max_Y, State.Meta (K).Graph_Y + Integer (State.Meta (K).Graph_H));
+                                 end if;
+                              end loop;
+                              if Any_Node and then State.Graph_Bounds.w > 0 then
+                                 NG.Fit_Bounds (State.Graph_View, State.Graph_Bounds, Min_X, Min_Y, Max_X, Max_Y);
+                                 Set_Notice (State, "Fitted graph (" & Image (State.Graph_View.Zoom) & "%)");
+                              else
+                                 Tidy_Graph (State);
+                              end if;
+                           end;
+                        when Graph_Add_Input_Hit =>
+                           Run_Source ("10");
+                           declare
+                              Now_Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+                           begin
+                              if Now_Count > 0 then
+                                 State.Meta (Now_Count).Is_Input := True;
+                                 State.Selected_Node := Now_Count;
+                                 Start_Inline_Edit (Now_Count, As_Filter => False);
+                              end if;
+                           end;
+                        when Node_Edit_Hit | Node_Input_Field_Hit =>
+                           if H.Item in 1 .. Count then
+                              Start_Inline_Edit (H.Item, As_Filter => False);
+                           end if;
+                        when Node_Step_Dec_Hit =>
+                           if H.Item in 1 .. Count then
+                              State.Selected_Node := H.Item;
+                              Step_Int_Node (H.Item, -1);
+                           end if;
+                        when Node_Step_Inc_Hit =>
+                           if H.Item in 1 .. Count then
+                              State.Selected_Node := H.Item;
+                              Step_Int_Node (H.Item, 1);
+                           end if;
+                        when Node_Filter_Hit =>
+                           if H.Item in 1 .. Count then
+                              if State.Meta (H.Item).Filter_Open and then State.Editing_Node = H.Item and then State.Editing_Filter then
+                                 State.Editing_Node := 0;
+                                 State.Editing_Filter := False;
+                              else
+                                 Start_Inline_Edit (H.Item, As_Filter => True);
+                              end if;
+                           end if;
+                        when Node_Table_Toggle_Hit =>
+                           if H.Item in 1 .. Count then
+                              State.Meta (H.Item).Table_Expanded := not State.Meta (H.Item).Table_Expanded;
+                           end if;
+                        when Node_Table_Header_Hit =>
+                           if H.Item in 1 .. Count and then H.Column in 1 .. Maximum_Table_Columns then
+                              if State.Meta (H.Item).Sort_Column = H.Column then
+                                 State.Meta (H.Item).Sort_Descending := not State.Meta (H.Item).Sort_Descending;
+                              else
+                                 State.Meta (H.Item).Sort_Column := H.Column;
+                                 State.Meta (H.Item).Sort_Descending := False;
+                              end if;
+                              Set_Notice (State, "Sorted %" & Image (H.Item) & " column" & Natural'Image (H.Column) &
+                                (if State.Meta (H.Item).Sort_Descending then " (desc)" else " (asc)"));
+                           end if;
+                        when Col_Resize_Hit =>
+                           if H.Item in 1 .. Count and then H.Column in 1 .. Maximum_Table_Columns then
+                              State.Resize_Item := H.Item;
+                              State.Resize_Col := H.Column;
+                              State.Resize_Start_X := Integer (Event.X);
+                              State.Resize_Start_W := Natural'Max (36, H.First);
+                           end if;
+                        when Node_Resize_Hit =>
+                           if H.Item in 1 .. Count then
+                              State.Selected_Node := H.Item;
+                              State.Resize_Node := H.Item;
+                              State.Meta (H.Item).Graph_Pinned := True;
+                              State.Meta (H.Item).Size_Pinned := True;
+                              State.Node_Resize_Start_X := Integer (Event.X);
+                              State.Node_Resize_Start_Y := Integer (Event.Y);
+                              State.Node_Resize_Orig_W := State.Meta (H.Item).Graph_W;
+                              State.Node_Resize_Orig_H := State.Meta (H.Item).Graph_H;
+                           end if;
+                        when Node_Expand_Hit =>
+                           if H.Item in 1 .. Count then
+                              State.Selected_Node := H.Item;
+                              State.Meta (H.Item).Expanded := not State.Meta (H.Item).Expanded;
+                              State.Meta (H.Item).Size_Pinned := False;
+                              Set_Notice (State, (if State.Meta (H.Item).Expanded
+                                                  then "Expanded %" & Image (H.Item) & " (click again or drag corner to resize)"
+                                                  else "Restored %" & Image (H.Item) & " compact size"));
+                           end if;
+                        when Node_Delete_Hit =>
+                           if H.Item in 1 .. Count and then H.First > 0 then
+                              declare
+                                 Del_C, Orph_C : Natural := 0;
+                              begin
+                                 CCL.Sessions.Delete_Cell (State.Session, H.First, False, Del_C, Orph_C);
+                                 if State.Selected_Node = H.Item then
+                                    State.Selected_Node := 0;
+                                 end if;
+                                 if State.Editing_Node = H.Item then
+                                    State.Editing_Node := 0;
+                                    State.Editing_Filter := False;
+                                 end if;
+                                 for K in 1 .. Count loop
+                                    declare
+                                       CE : CCL.Sessions.Submission; CF : Boolean;
+                                    begin
+                                       CCL.Sessions.Recall (State.Session, K, CE, CF);
+                                       if CF and then not CE.Deleted
+                                         and then CCL.Sessions.Deleted_Dependency (State.Session, CE) /= CCL.Sessions.No_Cell
+                                       then
+                                          State.Meta (K).Run_Requested := True;
+                                          State.Meta (K).Due_Ms := 1;
+                                       end if;
+                                    end;
+                                 end loop;
+                                 if Orph_C > 0 then
+                                    Set_Notice (State, "Deleted %" & Image (H.First) & " (" & Image (Orph_C) &
+                                                       " dependent orphaned) — click Undo or :undo to restore");
+                                 else
+                                    Set_Notice (State, "Deleted %" & Image (H.First) & " — click Undo or :undo to restore");
+                                 end if;
+                              end;
+                           end if;
+                        when Graph_Undo_Hit =>
+                           declare
+                              Undone : Boolean;
+                              Msg    : String (1 .. 120);
+                              Len    : Natural;
+                           begin
+                              CCL.Sessions.Undo (State.Session, Undone, Msg, Len);
+                              if Undone then
+                                 for K in 1 .. Count loop
+                                    declare
+                                       CE : CCL.Sessions.Submission; CF : Boolean;
+                                    begin
+                                       CCL.Sessions.Recall (State.Session, K, CE, CF);
+                                       if CF and then not CE.Deleted and then not CE.Frozen_Snapshot
+                                         and then not CE.Effectful
+                                       then
+                                          State.Shown (K).Valid := False;
+                                          State.Meta (K).Run_Requested := True;
+                                          State.Meta (K).Due_Ms := 1;
+                                       end if;
+                                    end;
+                                 end loop;
+                                 Set_Notice (State, Msg (1 .. Len) & " — graph restored");
+                              else
+                                 Set_Notice (State, "Nothing to undo");
+                              end if;
+                           end;
+                        when Cell_Ref_Hit | Dep_Chip_Hit =>
+                           if H.First > 0 then
+                              declare
+                                 Ref : constant String := "%" & Image (H.First);
+                                 Cur : constant String := Edit.Content (State.Input);
+                                 Need_Space : constant Boolean :=
+                                   Cur'Length > 0 and then Cur (Cur'Last) not in ' ' | '(' | '[' | ASCII.LF;
+                              begin
+                                 Edit.Insert (State.Input, (if Need_Space then " " & Ref else Ref), Changed);
+                                 Set_Notice (State, "Inserted " & Ref & " at cursor");
+                              end;
+                           end if;
+                        when Run_Cell_Hit =>
+                           if H.Item in 1 .. Count then
+                              State.Meta (H.Item).Run_Requested := True;
+                              State.Meta (H.Item).Due_Ms := 1;
+                              Set_Notice (State, "Running %" & Image (H.First) & "...");
+                           end if;
+                        when Freeze_Cell_Hit =>
+                           if H.First > 0 then
+                              Run_Source (":freeze %" & Image (H.First));
+                              Set_Notice (State, "Frozen snapshot of %" & Image (H.First) & " created");
+                           end if;
+                        when Graph_Node_Hit =>
+                           if H.Item in 1 .. Count then
+                              if Event.Shift or else Event.Control then
+                                 State.Selected_Set (H.Item) := not State.Selected_Set (H.Item);
+                                 State.Selected_Node :=
+                                   (if State.Selected_Set (H.Item) then H.Item else State.Selected_Node);
+                              else
+                                 if not State.Selected_Set (H.Item) then
+                                    State.Selected_Set := [others => False];
+                                    State.Selected_Set (H.Item) := True;
+                                 end if;
+                                 State.Selected_Node := H.Item;
+                              end if;
+                              State.Drag_Node := H.Item;
+                              declare
+                                 WX : constant Integer := NG.Screen_To_World_X (State.Graph_View, State.Graph_Bounds, Integer (Event.X));
+                                 WY : constant Integer := NG.Screen_To_World_Y (State.Graph_View, State.Graph_Bounds, Integer (Event.Y));
+                              begin
+                                 if not State.Meta (H.Item).Graph_Pinned then
+                                    State.Meta (H.Item).Graph_X :=
+                                      NG.Screen_To_World_X (State.Graph_View, State.Graph_Bounds, Integer (H.Area.x));
+                                    State.Meta (H.Item).Graph_Y :=
+                                      NG.Screen_To_World_Y (State.Graph_View, State.Graph_Bounds, Integer (H.Area.y));
+                                    State.Meta (H.Item).Graph_Pinned := True;
+                                 end if;
+                                 State.Drag_Offset_X := WX - State.Meta (H.Item).Graph_X;
+                                 State.Drag_Offset_Y := WY - State.Meta (H.Item).Graph_Y;
+                              end;
+                           end if;
                         when Example_Hit => Set_Input (State, Example (H.Item));
                         when Source_Hit | Name_Hit | Badge_Hit =>
                            CCL.Sessions.Recall (State.Session, H.Item, Entry_Value, Found);
@@ -1163,8 +2343,33 @@ package body CCL_Console_View is
                            end if;
                         when Completion_Hit => Accept_Candidate (State, H.Item);
                         when Live_Hit =>
-                           State.Meta (H.Item).Live := False;
-                           Set_Notice (State, "Entry" & Natural'Image (H.Item) & " is no longer live");
+                           if H.Item in 1 .. Count then
+                              if State.Meta (H.Item).Interval_Ms > 0 and then not State.Meta (H.Item).Frozen
+                                and then State.Meta (H.Item).Interval_Ms /= 2_000
+                              then
+                                 --  Explicit :watch cell: click stops live watch.
+                                 State.Meta (H.Item).Live := False;
+                                 Set_Notice (State, "Entry" & Natural'Image (H.Item) & " is no longer live");
+                              else
+                                 State.Meta (H.Item).Frozen := not State.Meta (H.Item).Frozen;
+                                 if not State.Meta (H.Item).Frozen then
+                                    State.Meta (H.Item).Due_Ms := 1;
+                                 end if;
+                                 Set_Notice
+                                   (State,
+                                    (if State.Meta (H.Item).Frozen
+                                     then "Cell frozen (click FROZEN to resume live updates)"
+                                     else "Cell live (event-driven reactive updates resumed)"));
+                              end if;
+                           end if;
+                        when Stream_Toggle_Hit =>
+                           State.Meta (H.Item).Stream_Expanded :=
+                             not State.Meta (H.Item).Stream_Expanded;
+                           Set_Notice
+                             (State,
+                              (if State.Meta (H.Item).Stream_Expanded
+                               then "Expanded stream card #" & Image (H.Item)
+                               else "Collapsed stream card #" & Image (H.Item)));
                         when Input_Hit =>
                            Place_From_Pointer (Extend => Event.Shift);
                            State.Selecting := True;
@@ -1175,12 +2380,124 @@ package body CCL_Console_View is
                Edited := True;
             end;
          when Pointer_Drag =>
-            if State.Selecting then Place_From_Pointer (Extend => True); end if;
-         when Pointer_Up => State.Selecting := False;
+            State.Pointer_X := Event.X; State.Pointer_Y := Event.Y; State.Pointer_Known := True;
+            if State.Scroll_Active then
+               State.Scroll_Down := True;
+               Redraw := True;
+               Mark_Damage (State, State.Last_Transcript);
+               Partial_Damage_Set := True;
+            elsif State.Resize_Item > 0 and then State.Resize_Col in 1 .. Maximum_Table_Columns then
+               declare
+                  DX : constant Integer := Integer (Event.X) - State.Resize_Start_X;
+                  Scaled_DX : constant Integer :=
+                    (if State.Graph_Mode then (DX * 100) / Integer (State.Graph_View.Zoom) else DX);
+                  New_W : constant Integer :=
+                    Integer'Max (36, Integer'Min (360, Integer (State.Resize_Start_W) + Scaled_DX));
+               begin
+                  State.Meta (State.Resize_Item).Col_Widths (State.Resize_Col) := Natural (New_W);
+                  Redraw := True;
+                  if State.Graph_Mode then
+                     Mark_Damage (State, Node_Damage_Rect (State, State.Resize_Item));
+                  else
+                     Mark_Damage (State, State.Last_Transcript);
+                  end if;
+                  Mark_Damage (State, State.Last_Tooltip);
+                  Partial_Damage_Set := True;
+               end;
+            elsif State.Resize_Node > 0 then
+               declare
+                  DX : constant Integer := Integer (Event.X) - State.Node_Resize_Start_X;
+                  DY : constant Integer := Integer (Event.Y) - State.Node_Resize_Start_Y;
+                  Z  : constant Integer := Integer (State.Graph_View.Zoom);
+                  NW : constant Integer :=
+                    Integer'Max (220, Integer'Min (920, Integer (State.Node_Resize_Orig_W) + (DX * 100) / Z));
+                  NH : constant Integer :=
+                    Integer'Max (96, Integer'Min (640, Integer (State.Node_Resize_Orig_H) + (DY * 100) / Z));
+               begin
+                  Mark_Damage (State, Node_Damage_Rect (State, State.Resize_Node));
+                  State.Meta (State.Resize_Node).Graph_W := Positive (NW);
+                  State.Meta (State.Resize_Node).Graph_H := Positive (NH);
+                  Mark_Damage (State, Node_Damage_Rect (State, State.Resize_Node));
+                  Mark_Damage (State, State.Last_Tooltip);
+                  Redraw := True;
+                  Partial_Damage_Set := True;
+               end;
+            elsif State.Drag_Node > 0 then
+               Mark_Damage (State, Node_Damage_Rect (State, State.Drag_Node));
+               State.Meta (State.Drag_Node).Graph_X :=
+                 NG.Screen_To_World_X (State.Graph_View, State.Graph_Bounds, Integer (Event.X)) - State.Drag_Offset_X;
+               State.Meta (State.Drag_Node).Graph_Y :=
+                 NG.Screen_To_World_Y (State.Graph_View, State.Graph_Bounds, Integer (Event.Y)) - State.Drag_Offset_Y;
+               Mark_Damage (State, Node_Damage_Rect (State, State.Drag_Node));
+               Mark_Damage (State, State.Last_Tooltip);
+               Redraw := True;
+               Partial_Damage_Set := True;
+            elsif State.Panning then
+               State.Graph_View.Pan_X := Integer (Event.X) - State.Pan_Start_X;
+               State.Graph_View.Pan_Y := Integer (Event.Y) - State.Pan_Start_Y;
+               Mark_Damage (State, State.Last_Transcript);
+               Mark_Damage (State, State.Last_Tooltip);
+               Redraw := True;
+               Partial_Damage_Set := True;
+            elsif State.Selecting then
+               Place_From_Pointer (Extend => True);
+               Dock_Only := True;
+            else
+               Redraw := False;
+            end if;
+         when Pointer_Up =>
+            State.Pointer_X := Event.X; State.Pointer_Y := Event.Y; State.Pointer_Known := True;
+            if State.Scroll_Active or else State.Scroll_Down then
+               State.Scroll_Down := False;
+               State.Scroll_Released := True;
+               State.Scroll_Active := False;
+               Mark_Damage (State, State.Scroll_Bounds);
+               Redraw := True;
+               Partial_Damage_Set := True;
+            else
+               Redraw := False;
+               Partial_Damage_Set := True;
+            end if;
+            State.Drag_Node := 0;
+            State.Resize_Node := 0;
+            State.Resize_Item := 0;
+            State.Resize_Col := 0;
+            State.Panning := False;
+            State.Selecting := False;
       end case;
       if Edited and then Event.Kind not in Up | Down then
          if Event.Kind in Text_Input | Backspace | Delete then State.Recalled := 0; end if;
          Refresh_Completion (State, Explicit => False);
+      end if;
+      if Redraw then
+         if Dock_Only then
+            declare
+               New_Rows : constant Positive := Row_Count (Edit.Content (State.Input), State.Columns);
+            begin
+               if New_Rows /= Old_Input_Rows or else Is_Empty (State.Last_Bounds) then
+                  Invalidate_All (State);
+               else
+                  Mark_Damage (State, State.Last_Dock);
+                  if Old_Popup_Open and then not Is_Empty (State.Last_Popup) then
+                     Mark_Damage (State, State.Last_Popup);
+                  end if;
+                  if State.Popup_Open then
+                     declare
+                        Pop_Top : constant Natural :=
+                          (if State.Last_Dock.y > 280 then State.Last_Dock.y - 280 else State.Last_Bounds.y);
+                     begin
+                        Mark_Damage (State, (State.Last_Bounds.x, Pop_Top, State.Last_Bounds.w,
+                                             State.Last_Dock.y - Pop_Top));
+                     end;
+                  end if;
+                  if not Is_Empty (State.Last_Tooltip) then
+                     Mark_Damage (State, State.Last_Tooltip);
+                  end if;
+               end if;
+            end;
+         elsif not Partial_Damage_Set then
+            Invalidate_All (State);
+         end if;
       end if;
    end Handle;
 
@@ -1192,8 +2509,39 @@ package body CCL_Console_View is
       if State.Hit_Total < Maximum_Hits and then not Is_Empty (Item.Area) then
          State.Hit_Total := State.Hit_Total + 1;
          State.Hits (State.Hit_Total) := Item;
+         State.Hit_Sections (State.Hit_Total) := State.Active_Section;
       end if;
    end Add_Hit;
+
+   procedure Clear_Section_Hits (State : in out View_State; Sec : Hit_Section) is
+      Write_Idx : Hit_Count := 0;
+   begin
+      for I in 1 .. State.Hit_Total loop
+         if State.Hit_Sections (I) /= Sec then
+            Write_Idx := Write_Idx + 1;
+            if Write_Idx /= I then
+               State.Hits (Write_Idx) := State.Hits (I);
+               State.Hit_Sections (Write_Idx) := State.Hit_Sections (I);
+            end if;
+         end if;
+      end loop;
+      State.Hit_Total := Write_Idx;
+   end Clear_Section_Hits;
+
+   procedure Clear_Canvas_Node_Hits (State : in out View_State; Node_Idx : Positive) is
+      Write_Idx : Hit_Count := 0;
+   begin
+      for I in 1 .. State.Hit_Total loop
+         if not (State.Hit_Sections (I) = Sec_Canvas and then State.Hits (I).Item = Node_Idx) then
+            Write_Idx := Write_Idx + 1;
+            if Write_Idx /= I then
+               State.Hits (Write_Idx) := State.Hits (I);
+               State.Hit_Sections (Write_Idx) := State.Hit_Sections (I);
+            end if;
+         end if;
+      end loop;
+      State.Hit_Total := Write_Idx;
+   end Clear_Canvas_Node_Hits;
 
    --  Draws Text wrapped at Columns from (X, Y), coloured by its marks (or
    --  in Plain when Plain_Only), skipping rows outside [Top, Bottom). Host
@@ -1407,6 +2755,9 @@ package body CCL_Console_View is
    end Picture_Rows;
 
    --  Rows the result area of a card takes.
+   function Is_Vertical_Record (View : Table_View) return Boolean is
+     (View.Shown = 1 and then View.Shape.Count > 5);
+
    function Result_Rows
      (Outcome : CCL.Language.Interpretation_Result; Columns : Positive) return Positive
    is
@@ -1424,6 +2775,9 @@ package body CCL_Console_View is
       end if;
       Tabulate (Outcome, Columns, View, Found);
       if Found then
+         if Is_Vertical_Record (View) then
+            return View.Shape.Count;
+         end if;
          return 1 + View.Shown + (if CCL.Literal_Tables.Total (View.Cells) > View.Shown then 1 else 0);
       end if;
       return Row_Count (CCL.Sessions.Result_Value_Image (Outcome), Columns);
@@ -1440,7 +2794,10 @@ package body CCL_Console_View is
       LH : constant Positive := Line_Height;
       Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
       Card_X : constant Natural := Bounds.x + MARGIN;
-      Card_W : constant Natural := (if Bounds.w > 2 * MARGIN then Bounds.w - 2 * MARGIN else 1);
+      Card_W : constant Natural :=
+        (if Bounds.w > 2 * MARGIN + SCROLLBAR_WIDTH + 4
+         then Bounds.w - 2 * MARGIN - SCROLLBAR_WIDTH - 4
+         elsif Bounds.w > 2 * MARGIN then Bounds.w - 2 * MARGIN else 1);
       Text_X : constant Natural := Card_X + GUTTER + CARD_PADDING;
       Previous_Hover : constant Hit := (if State.Hovered in 1 .. State.Hit_Total
                                         then State.Hits (State.Hovered) else (others => <>));
@@ -1451,12 +2808,55 @@ package body CCL_Console_View is
            (if CCL.Sessions.Result_Type_Image (Outcome)'Length = 0 then 0
             else Pill_Width (CCL.Sessions.Result_Type_Image (Outcome)) / CW + 2)));
 
+      --  A 3D beveled button chip (raised highlight/shadow bevels matching the
+      --  active CuBit theme — never a flat box).
+      procedure Draw_Bevel_Chip
+        (Target : CuBit.UI.Canvas; Area : Rect; Label : String; Ink : Color; Hovered : Boolean)
+      is
+         T : constant CuBit.UI.Theme := Scrollbar_Theme;
+         Face_C : constant Color := (if Hovered then T.edge else T.face);
+      begin
+         if Area.w < 4 or else Area.h < 4 then return; end if;
+         Fill_Rect (Target, Area, Face_C);
+         --  Raised 3D bevel: light top/left, dark bottom/right.
+         Fill_Rect (Target, (Area.x, Area.y, Area.w - 1, 1), T.highlight);
+         Fill_Rect (Target, (Area.x, Area.y, 1, Area.h - 1), T.highlight);
+         Fill_Rect (Target, (Area.x, Area.y + Area.h - 1, Area.w, 1), T.darkShadow);
+         Fill_Rect (Target, (Area.x + Area.w - 1, Area.y, 1, Area.h), T.darkShadow);
+         Fill_Rect (Target, (Area.x + 1, Area.y + Area.h - 2, Area.w - 2, 1), T.shadow);
+         Fill_Rect (Target, (Area.x + Area.w - 2, Area.y + 1, 1, Area.h - 2), T.shadow);
+         Draw_UI_Text_Transparent
+           (Target, Area.x + (Area.w - UI_Text_Width (Label)) / 2,
+            Area.y + (Area.h - UI_Text_Height) / 2, Label, Ink);
+      end Draw_Bevel_Chip;
+
+      --  Whether entry I is an auto-followed background stream window card
+      --  that supports compact collapse / full expansion.
+      function Is_Stream_Card
+        (I : CCL.Sessions.History_Index; Entry_Value : CCL.Sessions.Submission) return Boolean
+      is
+         Src : constant String := Entry_Value.Source (1 .. Entry_Value.Source_Length);
+      begin
+         return State.Meta (I).Live and then State.Meta (I).Interval_Ms = 0
+           and then Src'Length >= 8 and then Src (Src'First .. Src'First + 7) = "(window ";
+      end Is_Stream_Card;
+
+      function Card_Header_Height (Entry_Value : CCL.Sessions.Submission) return Natural is
+        (if Entry_Value.Cell_ID /= CCL.Sessions.No_Cell then LH + 4 else 0);
+
       function Card_Height (I : CCL.Sessions.History_Index; Entry_Value : CCL.Sessions.Submission)
-        return Positive is
-        (2 * CARD_PADDING +
-         LH * (Row_Count (Displayed (State, I, Entry_Value),
-                          Source_Columns (Entry_Value.Outcome)) +
-               Result_Rows (Entry_Value.Outcome, Positive'Max (1, G.Card_Columns - 2))) + 4);
+        return Positive
+      is
+         Full_Rows : constant Positive :=
+           Result_Rows (Entry_Value.Outcome, Positive'Max (1, G.Card_Columns - 2));
+         Shown_Rows : constant Positive :=
+           (if Is_Stream_Card (I, Entry_Value) and then not State.Meta (I).Stream_Expanded
+            then Positive'Min (3, Full_Rows) else Full_Rows);
+      begin
+         return 2 * CARD_PADDING + Card_Header_Height (Entry_Value) +
+           LH * (Row_Count (Displayed (State, I, Entry_Value),
+                            Source_Columns (Entry_Value.Outcome)) + Shown_Rows) + 4;
+      end Card_Height;
 
       procedure Draw_Header is
          Stats : constant String :=
@@ -1468,14 +2868,74 @@ package body CCL_Console_View is
            (if State.Notation = CCL.Interfaces.Console.Basic then "BASIC" else "Lisp");
          Brand_X : constant Natural := Bounds.x + MARGIN;
          Y : constant Natural := G.Header.y + (G.Header.h - UI_Text_Height) / 2;
+         Toggle_Lbl : constant String := (if State.Graph_Mode then "Console" else "Graph");
+         Toggle_W : constant Natural := Pill_Width (Toggle_Lbl) + 8;
+         Toggle_X : constant Natural :=
+           Brand_X + 18 + UI_Text_Width ("CCL console");
+         Btn_Y : constant Natural := G.Header.y + (G.Header.h - (LH + 2)) / 2;
+         Btn_H : constant Natural := LH + 2;
+         Toggle_Area : constant Rect := (Toggle_X, Btn_Y, Toggle_W, Btn_H);
+         Toggle_Hov : constant Boolean := Previous_Hover.Kind = Mode_Toggle_Hit;
+         T : constant CuBit.UI.Theme := Scrollbar_Theme;
+         Bar_X : Natural := Toggle_X + Toggle_W + 8;
+         Max_Bar_X : constant Natural := Bounds.x + Bounds.w - MARGIN;
       begin
          Fill_Vertical_Gradient (C, G.Header, HEADER_TOP, HEADER_BOTTOM);
          Fill_Rect (C, (G.Header.x, G.Header.y + G.Header.h - 1, G.Header.w, 1), EDGE);
          --  The mark: a small accent block, then the name.
          Fill_Rect (C, (Brand_X, G.Header.y + 10, 4, G.Header.h - 20), ACCENT);
-         Draw_UI_Text_Transparent (C, Brand_X + 12, Y, "CCL", ACCENT);
-         Draw_UI_Text_Transparent (C, Brand_X + 12 + UI_Text_Width ("CCL "), Y, "console", INK);
-         if Bounds.w > UI_Text_Width (Stats) + 260 then
+         Draw_Styled_Text_Transparent (C, Brand_X + 12, Y, "CCL", ACCENT, Emphasis_Face, Body_Size);
+         Draw_UI_Text_Transparent (C, Brand_X + 12 + Emphasis_Text_Width ("CCL "), Y, "console", INK);
+         if Toggle_X + Toggle_W + MARGIN < Bounds.x + Bounds.w then
+            Draw_Bevel_Chip
+              (C, Toggle_Area, Toggle_Lbl,
+               (if State.Graph_Mode then ACCENT else INK), Toggle_Hov);
+            Add_Hit (State, (Mode_Toggle_Hit, Toggle_Area, 0, 0, 0, 0));
+         end if;
+         --  Undo toolbar button (always available in Console and Graph views!).
+         if Bar_X + 24 < Max_Bar_X then
+            declare
+               Can_U : constant Boolean := CCL.Sessions.Can_Undo (State.Session);
+               UR    : constant Rect := (Bar_X, Btn_Y, 24, Btn_H);
+            begin
+               NG.Draw_Icon_Button
+                 (C, UR, T, NG.Icon_Undo,
+                  (if Can_U then TYPE_COLOR else MUTED),
+                  Previous_Hover.Kind = Graph_Undo_Hit);
+               Add_Hit (State, (Graph_Undo_Hit, UR, 0, 0, 0, 0));
+               Bar_X := Bar_X + 28;
+            end;
+         end if;
+         --  First-class Node-Graph toolbar: +Input, Tidy, -, Zoom%, +, Fit.
+         if State.Graph_Mode then
+            declare
+               procedure Tool_Icon_Btn (W : Natural; Icon : NG.Node_Icon; Accent_Col : Color; Kind : Hit_Kind) is
+                  R : constant Rect := (Bar_X, Btn_Y, W, Btn_H);
+               begin
+                  if Bar_X + W < Max_Bar_X then
+                     NG.Draw_Icon_Button (C, R, T, Icon, Accent_Col, Previous_Hover.Kind = Kind);
+                     Add_Hit (State, (Kind, R, 0, 0, 0, 0));
+                     Bar_X := Bar_X + W + 4;
+                  end if;
+               end Tool_Icon_Btn;
+               Zoom_Lbl : constant String := Image (State.Graph_View.Zoom) & "%";
+               Zoom_W   : constant Natural := Pill_Width (Zoom_Lbl) + 4;
+            begin
+               Tool_Icon_Btn (24, NG.Icon_Input, 16#5CCFE6#, Graph_Add_Input_Hit);
+               Tool_Icon_Btn (24, NG.Icon_Tidy, GOOD, Graph_Tidy_Hit);
+               Tool_Icon_Btn (22, NG.Icon_Zoom_Out, INK, Graph_Zoom_Out_Hit);
+               if Bar_X + Zoom_W < Max_Bar_X then
+                  Draw_Bevel_Chip
+                    (C, (Bar_X, Btn_Y, Zoom_W, Btn_H), Zoom_Lbl, ACCENT,
+                     Previous_Hover.Kind = Graph_Zoom_Reset_Hit);
+                  Add_Hit (State, (Graph_Zoom_Reset_Hit, (Bar_X, Btn_Y, Zoom_W, Btn_H), 0, 0, 0, 0));
+                  Bar_X := Bar_X + Zoom_W + 4;
+               end if;
+               Tool_Icon_Btn (22, NG.Icon_Zoom_In, INK, Graph_Zoom_In_Hit);
+               Tool_Icon_Btn (24, NG.Icon_Fit, TYPE_COLOR, Graph_Fit_Hit);
+            end;
+         end if;
+         if Bounds.x + Bounds.w > Bar_X + UI_Text_Width (Stats) + MARGIN + 16 then
             Draw_UI_Text_Transparent
               (C, Bounds.x + Bounds.w - MARGIN - UI_Text_Width (Stats), Y, Stats, MUTED);
          end if;
@@ -1528,83 +2988,278 @@ package body CCL_Console_View is
          Entry_Value : CCL.Sessions.Submission;
          Found : Boolean;
 
-         --  Header (field names), then the rows, zebra-striped, each cell a
-         --  clickable value; numbers align right, long cells end in "~".
+         function Lower_Char (Ch : Character) return Character is
+           (if Ch in 'A' .. 'Z' then Character'Val (Character'Pos (Ch) + 32) else Ch);
+
+         function Contains_CI (Haystack, Needle : String) return Boolean is
+         begin
+            if Needle'Length = 0 then
+               return True;
+            elsif Needle'Length > Haystack'Length then
+               return False;
+            end if;
+            for I in Haystack'First .. Haystack'Last - Needle'Length + 1 loop
+               declare
+                  Match : Boolean := True;
+               begin
+                  for K in 0 .. Needle'Length - 1 loop
+                     if Lower_Char (Haystack (I + K)) /= Lower_Char (Needle (Needle'First + K)) then
+                        Match := False;
+                        exit;
+                     end if;
+                  end loop;
+                  if Match then
+                     return True;
+                  end if;
+               end;
+            end loop;
+            return False;
+         end Contains_CI;
+
+         function Parse_Int_Safe (S : String; Valid : out Boolean) return Interfaces.Integer_64 is
+            use type Interfaces.Integer_64;
+            Neg : Boolean := False;
+            Idx : Integer := S'First;
+            Acc : Interfaces.Integer_64 := 0;
+         begin
+            Valid := False;
+            if S'Length = 0 then return 0; end if;
+            if S (Idx) = '-' then
+               Neg := True;
+               Idx := Idx + 1;
+            end if;
+            if Idx > S'Last then return 0; end if;
+            for K in Idx .. S'Last loop
+               if S (K) not in '0' .. '9' then
+                  return 0;
+               end if;
+               if Acc > (Interfaces.Integer_64'Last - 9) / 10 then
+                  return 0;
+               end if;
+               Acc := Acc * 10 + Interfaces.Integer_64 (Character'Pos (S (K)) - Character'Pos ('0'));
+            end loop;
+            Valid := True;
+            return (if Neg then -Acc else Acc);
+         end Parse_Int_Safe;
+
+         --  Header (3D beveled, resizable dividers, sortable), then rows
+         --  (filtered & sorted in place when active), zebra-striped.
          procedure Draw_Table
            (C : CuBit.UI.Canvas; X : Natural; Y : Integer;
             Outcome : CCL.Language.Interpretation_Result; View : Table_View;
             Fill : Color; Item : Positive)
          is
             Total_Width : Natural := 0;
-            function Column_X (Column : CCL.Types.Component_Index) return Natural is
+            Col_Px : array (1 .. Maximum_Table_Columns) of Natural := [others => 48];
+            function Col_Count return Natural is
+              (Natural'Min (View.Shape.Count, Maximum_Table_Columns));
+            function Column_X (Column : Positive) return Natural is
                Offset : Natural := 0;
             begin
                for K in 1 .. Column - 1 loop
-                  Offset := Offset + View.Widths (K) + COLUMN_GAP;
+                  Offset := Offset + Col_Px (K) + COLUMN_GAP * CW / 2;
                end loop;
-               return X + Offset * CW;
+               return X + Offset;
             end Column_X;
             function Visible (Row_Y : Integer) return Boolean is
               (Row_Y >= Top and then Row_Y + LH <= Bottom and then Row_Y >= 0);
+            Order : array (1 .. Positive'Max (1, View.Shown)) of Positive := [others => 1];
+            Shown_Count : Natural := 0;
+            Filter_Str : constant String :=
+              (if Item in State.Meta'Range and then State.Meta (Item).Filter_Length > 0
+               then State.Meta (Item).Filter_Text (1 .. State.Meta (Item).Filter_Length)
+               else "");
+            Sort_Col : constant Natural :=
+              (if Item in State.Meta'Range then State.Meta (Item).Sort_Column else 0);
+            Sort_Desc : constant Boolean :=
+              (if Item in State.Meta'Range then State.Meta (Item).Sort_Descending else False);
          begin
-            for K in 1 .. View.Shape.Count loop
-               Total_Width := Total_Width + View.Widths (K) + COLUMN_GAP;
-            end loop;
-            if Visible (Y) then
-               for K in 1 .. View.Shape.Count loop
-                  declare
-                     Field_Name : constant String := CCL.Types.Image (View.Shape.Fields (K).Identifier);
-                     Shown_Name : constant String :=
-                       Field_Name (Field_Name'First ..
-                         Field_Name'First + Natural'Min (Field_Name'Length, View.Widths (K)) - 1);
-                     Name_X : constant Natural :=
-                       (if View.Shape.Fields (K).Numeric
-                        then Column_X (K) + (View.Widths (K) - Shown_Name'Length) * CW
-                        else Column_X (K));
-                  begin
-                     Draw_UI_Text_Transparent (C, Name_X, Natural (Y) + 1, Shown_Name, MUTED);
-                     Add_Hit (State, (Header_Hit, (Column_X (K), Natural (Y), View.Widths (K) * CW, LH),
-                                      Item, 0, 0, K));
-                  end;
-               end loop;
-               Fill_Rect (C, (X, Natural (Y) + LH - 2, Natural'Max (1, Total_Width * CW), 1), EDGE);
+            --  Wide single records (e.g. 5-W Effective_Authority) render as a
+            --  crisp 2-column vertical key-value card so values never squash.
+            if Is_Vertical_Record (View) then
+               declare
+                  Card_Px  : constant Natural := Positive'Max (1, G.Card_Columns - 2) * CW;
+                  Key_Cols : Natural := 10;
+                  Key_Px   : Natural;
+                  Val_X    : Natural;
+                  Val_Px   : Natural;
+               begin
+                  for K in 1 .. View.Shape.Count loop
+                     if View.Shape.Fields (K).Identifier.Length > Key_Cols then
+                        Key_Cols := View.Shape.Fields (K).Identifier.Length;
+                     end if;
+                  end loop;
+                  Key_Px := Natural'Min (160, (Key_Cols + 2) * CW);
+                  Val_X := X + Key_Px + 8;
+                  Val_Px := (if Card_Px > Key_Px + 12 then Card_Px - Key_Px - 12 else 64);
+                  for K in 1 .. View.Shape.Count loop
+                     declare
+                        Row_Y : constant Integer := Y + (K - 1) * LH;
+                        Shade : constant Color := (if K mod 2 = 0 then CARD_HOVER else Fill);
+                        FName : constant String := CCL.Types.Image (View.Shape.Fields (K).Identifier);
+                        Cell  : constant CCL.Literal_Tables.Span := CCL.Literal_Tables.Cell (View.Cells, 1, K);
+                        Human : constant String := Cell_Text (Outcome, View, 1, K);
+                        Max_C : constant Positive := Positive'Max (1, Val_Px / CW);
+                        Fits  : constant Boolean := Human'Length <= Max_C;
+                        Take  : constant Natural := (if Fits then Human'Length else Max_C - 1);
+                        Text  : constant String :=
+                          Human (Human'First .. Human'First + Take - 1) & (if Fits then "" else "~");
+                     begin
+                        if Visible (Row_Y) then
+                           if K mod 2 = 0 then
+                              Fill_Rect (C, (X, Natural (Row_Y), Card_Px, LH), Shade);
+                           end if;
+                           Draw_Styled_Text_Transparent (C, X + 4, Natural (Row_Y) + 1, FName, ACCENT, Emphasis_Face, Body_Size);
+                           Draw_Text_Block (State, C, Val_X, Row_Y, Text, Positive'Max (1, Text'Length),
+                             Shade, Top, Bottom);
+                           Add_Hit (State, (Cell_Hit, (Val_X, Natural (Row_Y), Val_Px, LH),
+                                            Item, Cell.First, Cell.Last, K));
+                        end if;
+                     end;
+                  end loop;
+               end;
+               return;
             end if;
+
+            for K in 1 .. Col_Count loop
+               if Item in State.Meta'Range and then State.Meta (Item).Col_Widths (K) >= 36 then
+                  Col_Px (K) := State.Meta (Item).Col_Widths (K);
+               else
+                  Col_Px (K) := Natural'Max (40, View.Widths (K) * CW);
+               end if;
+               Total_Width := Total_Width + Col_Px (K) + COLUMN_GAP * CW / 2;
+            end loop;
+
+            --  Filter rows live if Filter_Str is non-empty.
             for R in 1 .. View.Shown loop
                declare
-                  Row_Y : constant Integer := Y + R * LH;
-                  Shade : constant Color := (if R mod 2 = 0 then CARD_HOVER else Fill);
+                  Keep : Boolean := (Filter_Str'Length = 0);
+               begin
+                  if not Keep then
+                     for K in 1 .. Col_Count loop
+                        if Contains_CI (Cell_Text (Outcome, View, R, K), Filter_Str) then
+                           Keep := True;
+                           exit;
+                        end if;
+                     end loop;
+                  end if;
+                  if Keep and then Shown_Count < Order'Last then
+                     Shown_Count := Shown_Count + 1;
+                     Order (Shown_Count) := R;
+                  end if;
+               end;
+            end loop;
+
+            --  Stable insertion sort when Sort_Col is active.
+            if Sort_Col in 1 .. Col_Count and then Shown_Count > 1 then
+               for A in 2 .. Shown_Count loop
+                  declare
+                     Key_Row : constant Positive := Order (A);
+                     Key_Str : constant String := Cell_Text (Outcome, View, Key_Row, Sort_Col);
+                     Key_Num_OK : Boolean;
+                     Key_Num : constant Interfaces.Integer_64 := Parse_Int_Safe (Key_Str, Key_Num_OK);
+                     B : Natural := A - 1;
+                     function Comes_Before (Left_Row : Positive) return Boolean is
+                        use type Interfaces.Integer_64;
+                        L_Str : constant String := Cell_Text (Outcome, View, Left_Row, Sort_Col);
+                        L_OK  : Boolean;
+                        L_Num : constant Interfaces.Integer_64 := Parse_Int_Safe (L_Str, L_OK);
+                        Cmp   : Integer := 0;
+                     begin
+                        if Key_Num_OK and then L_OK then
+                           Cmp := (if L_Num < Key_Num then -1 elsif L_Num > Key_Num then 1 else 0);
+                        else
+                           Cmp := (if L_Str < Key_Str then -1 elsif L_Str > Key_Str then 1 else 0);
+                        end if;
+                        return (if Sort_Desc then Cmp < 0 else Cmp > 0);
+                     end Comes_Before;
+                  begin
+                     while B >= 1 and then Comes_Before (Order (B)) loop
+                        Order (B + 1) := Order (B);
+                        B := B - 1;
+                     end loop;
+                     Order (B + 1) := Key_Row;
+                  end;
+               end loop;
+            end if;
+
+            if Visible (Y) then
+               Fill_Vertical_Gradient (C, (X, Natural (Y), Natural'Max (1, Total_Width), LH),
+                                       HEADER_TOP, HEADER_BOTTOM);
+               for K in 1 .. Col_Count loop
+                  declare
+                     CX : constant Natural := Column_X (K);
+                     W  : constant Natural := Col_Px (K);
+                     Field_Name : constant String := CCL.Types.Image (View.Shape.Fields (K).Identifier);
+                     Max_Ch : constant Positive := Positive'Max (1, W / CW);
+                     Shown_Name : constant String :=
+                       Field_Name (Field_Name'First ..
+                         Field_Name'First + Natural'Min (Field_Name'Length, Max_Ch) - 1);
+                     Name_X : constant Natural :=
+                       (if View.Shape.Fields (K).Numeric and then W > Shown_Name'Length * CW + 4
+                        then CX + W - Shown_Name'Length * CW - 4
+                        else CX + 2);
+                  begin
+                     Draw_Styled_Text_Transparent (C, Name_X, Natural (Y) + 1, Shown_Name, INK, Emphasis_Face, Body_Size);
+                     if Sort_Col = K and then W >= 20 then
+                        NG.Draw_Icon (C, CX + W - 14, Natural (Y) + 2,
+                          (if Sort_Desc then NG.Icon_Sort_Desc else NG.Icon_Sort_Asc), ACCENT);
+                     end if;
+                     Add_Hit (State, (Header_Hit, (CX, Natural (Y), (if W > 6 then W - 6 else W), LH),
+                                      Item, 0, 0, K));
+                     --  Draggable 3D column resize divider handle at right edge of column.
+                     if K < Col_Count then
+                        Fill_Rect (C, (CX + W, Natural (Y) + 2, 1, LH - 4), EDGE);
+                        Add_Hit (State, (Col_Resize_Hit, (CX + W - 3, Natural (Y), 7, LH), Item, W, 0, K));
+                     end if;
+                  end;
+               end loop;
+               Fill_Rect (C, (X, Natural (Y) + LH - 1, Natural'Max (1, Total_Width), 1), EDGE);
+            end if;
+            for Row_Idx in 1 .. Shown_Count loop
+               declare
+                  R : constant Positive := Order (Row_Idx);
+                  Row_Y : constant Integer := Y + Row_Idx * LH;
+                  Shade : constant Color := (if Row_Idx mod 2 = 0 then CARD_HOVER else Fill);
                begin
                   if Visible (Row_Y) then
-                     if R mod 2 = 0 then
-                        Fill_Rect (C, (X, Natural (Row_Y), Natural'Max (1, Total_Width * CW), LH), Shade);
+                     if Row_Idx mod 2 = 0 then
+                        Fill_Rect (C, (X, Natural (Row_Y), Natural'Max (1, Total_Width), LH), Shade);
                      end if;
-                     for K in 1 .. View.Shape.Count loop
+                     for K in 1 .. Col_Count loop
                         declare
+                           CX : constant Natural := Column_X (K);
+                           W  : constant Natural := Col_Px (K);
+                           Max_Ch : constant Positive := Positive'Max (1, W / CW);
                            Cell : constant CCL.Literal_Tables.Span := CCL.Literal_Tables.Cell (View.Cells, R, K);
                            Human : constant String := Cell_Text (Outcome, View, R, K);
                            Length : constant Natural := Human'Length;
-                           Fits : constant Boolean := Length <= View.Widths (K);
-                           Shown : constant Natural := (if Fits then Length else View.Widths (K) - 1);
+                           Fits : constant Boolean := Length <= Max_Ch;
+                           Shown : constant Natural := (if Fits then Length else Max_Ch - 1);
                            Text : constant String :=
                              Human (Human'First .. Human'First + Shown - 1) &
                              (if Fits then "" else "~");
                            Cell_X : constant Natural :=
-                             (if View.Shape.Fields (K).Numeric and then Fits
-                              then Column_X (K) + (View.Widths (K) - Length) * CW
-                              else Column_X (K));
+                             (if View.Shape.Fields (K).Numeric and then Fits and then W > Length * CW + 4
+                              then CX + W - Length * CW - 4
+                              else CX + 2);
                         begin
                            Draw_Text_Block (State, C, Cell_X, Row_Y, Text, Positive'Max (1, Text'Length),
                              Shade, Top, Bottom);
-                           Add_Hit (State, (Cell_Hit, (Column_X (K), Natural (Row_Y), View.Widths (K) * CW, LH),
+                           Add_Hit (State, (Cell_Hit, (CX, Natural (Row_Y), W, LH),
                                             Item, Cell.First, Cell.Last, K));
                         end;
                      end loop;
                   end if;
                end;
             end loop;
-            if CCL.Literal_Tables.Total (View.Cells) > View.Shown and then Visible (Y + (View.Shown + 1) * LH) then
-               Draw_UI_Text_Transparent (C, X, Natural (Y + (View.Shown + 1) * LH) + 1,
-                 "+" & Image (CCL.Literal_Tables.Total (View.Cells) - View.Shown) & " more rows", MUTED);
+            if CCL.Literal_Tables.Total (View.Cells) > Shown_Count and then Visible (Y + (Shown_Count + 1) * LH) then
+               Draw_UI_Text_Transparent (C, X, Natural (Y + (Shown_Count + 1) * LH) + 1,
+                 (if Filter_Str'Length > 0
+                  then Image (Shown_Count) & " / " & Image (CCL.Literal_Tables.Total (View.Cells)) &
+                       " matching """ & Filter_Str & """"
+                  else "+" & Image (CCL.Literal_Tables.Total (View.Cells) - Shown_Count) & " more rows"),
+                 MUTED);
             end if;
          end Draw_Table;
 
@@ -1775,8 +3430,12 @@ package body CCL_Console_View is
          end if;
          for I in 1 .. Count loop
             CCL.Sessions.Recall (State.Session, I, Entry_Value, Found);
-            Heights (I) := (if Found then Card_Height (I, Entry_Value) else 0);
-            Total := Total + Heights (I) + CARD_GAP;
+            if Found and then not Entry_Value.Deleted then
+               Heights (I) := Card_Height (I, Entry_Value);
+               Total := Total + Heights (I) + CARD_GAP;
+            else
+               Heights (I) := 0;
+            end if;
          end loop;
          State.Scroll_Limit := (if Total > G.Transcript.h then Total - G.Transcript.h else 0);
          State.Scroll := Natural'Min (State.Scroll, State.Scroll_Limit);
@@ -1784,9 +3443,9 @@ package body CCL_Console_View is
          --  above the input unless scrolled back.
          Y := Top + CARD_GAP - (State.Scroll_Limit - State.Scroll);
          for I in 1 .. Count loop
-            if Y + Heights (I) > Top and then Y < Bottom then
+            if Heights (I) > 0 and then Y + Heights (I) > Top and then Y < Bottom then
                CCL.Sessions.Recall (State.Session, I, Entry_Value, Found);
-               if Found then
+               if Found and then not Entry_Value.Deleted then
                   declare
                      Outcome : CCL.Language.Interpretation_Result renames Entry_Value.Outcome;
                      Source : constant String := Displayed (State, I, Entry_Value);
@@ -1797,7 +3456,9 @@ package body CCL_Console_View is
                      Fill : constant Color := (if Hovered then CARD_HOVER else CARD);
                      Wrap : constant Positive := Source_Columns (Outcome);
                      Source_Rows : constant Positive := Row_Count (Source, Wrap);
-                     Result_Y : constant Integer := Y + CARD_PADDING + Source_Rows * LH + 4;
+                     Hdr_H : constant Natural := Card_Header_Height (Entry_Value);
+                     Source_Y : constant Integer := Y + CARD_PADDING + Hdr_H;
+                     Result_Y : constant Integer := Source_Y + Source_Rows * LH + 4;
                      Type_Label : constant String := CCL.Sessions.Result_Type_Image (Outcome);
                      Value : constant String := CCL.Sessions.Result_Value_Image (Outcome);
                      Cost : constant String :=
@@ -1808,20 +3469,68 @@ package body CCL_Console_View is
                      Tabular : Boolean;
                      Shown : CCL.Presentations.Presentation;
                      Card_Bottom : constant Natural := Natural (Integer'Min (Bottom, Y + Heights (I)));
+                     Hovered_Cell : CCL.Sessions.Cell_Number := CCL.Sessions.No_Cell;
+                     Is_Upstream_Glow : Boolean := False;
+                     Is_Downstream_Glow : Boolean := False;
                   begin
+                     --  Hover dependency glow: highlight connected upstream/downstream cards.
+                     if Previous_Hover.Kind in Source_Hit | Result_Hit | Name_Hit | Badge_Hit |
+                       Cell_Ref_Hit | Dep_Chip_Hit | Live_Hit | Run_Cell_Hit | Stream_Toggle_Hit
+                     then
+                        if Previous_Hover.Kind = Dep_Chip_Hit and then Previous_Hover.First > 0 then
+                           Hovered_Cell := Previous_Hover.First;
+                        elsif Previous_Hover.Item in 1 .. Count then
+                           declare
+                              HE : CCL.Sessions.Submission;
+                              HF : Boolean;
+                           begin
+                              CCL.Sessions.Recall (State.Session, Previous_Hover.Item, HE, HF);
+                              if HF and then HE.Cell_ID /= CCL.Sessions.No_Cell then
+                                 Hovered_Cell := HE.Cell_ID;
+                                 if Entry_Value.Cell_ID /= CCL.Sessions.No_Cell
+                                   and then CCL.Sessions.Has_Dependency (HE, Entry_Value.Cell_ID)
+                                 then
+                                    Is_Upstream_Glow := True;
+                                 end if;
+                              end if;
+                           end;
+                        end if;
+                        if Hovered_Cell /= CCL.Sessions.No_Cell
+                          and then Entry_Value.Cell_ID /= CCL.Sessions.No_Cell
+                        then
+                           if Previous_Hover.Kind = Dep_Chip_Hit
+                             and then Entry_Value.Cell_ID = Hovered_Cell
+                           then
+                              Is_Upstream_Glow := True;
+                           elsif CCL.Sessions.Has_Dependency (Entry_Value, Hovered_Cell) then
+                              Is_Downstream_Glow := True;
+                           end if;
+                        end if;
+                     end if;
                      if Card_Bottom > Card_Top then
                         Fill_Rect (TC, (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top), Fill);
+                        if Is_Upstream_Glow then
+                           Stroke_Rect (TC, (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top), ACCENT, ACCENT);
+                        elsif Is_Downstream_Glow then
+                           Stroke_Rect (TC, (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top), TYPE_COLOR, TYPE_COLOR);
+                        elsif State.Meta (I).Stale then
+                           Stroke_Rect (TC, (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top), TYPE_COLOR, EDGE);
+                        end if;
                         Fill_Rect (TC, (Card_X, Card_Top, GUTTER, Card_Bottom - Card_Top),
-                          (if Ok then GOOD else DANGER));
+                          (if not Ok then DANGER
+                           elsif Entry_Value.Frozen_Snapshot then FORM_COLOR
+                           elsif State.Meta (I).Stale then TYPE_COLOR
+                           elsif Is_Upstream_Glow then ACCENT
+                           else GOOD));
                      end if;
                      --  Source, highlighted.
-                     Draw_Text_Block (State, TC, Text_X, Y + CARD_PADDING, Source, Wrap,
+                     Draw_Text_Block (State, TC, Text_X, Source_Y, Source, Wrap,
                        Fill, Top, Bottom, Item => I);
                      if Card_Bottom > Card_Top then
                         Add_Hit (State, (Source_Hit,
-                          (Card_X, Natural'Max (Card_Top, Natural (Integer'Max (0, Y))),
+                          (Card_X, Natural'Max (Card_Top, Natural (Integer'Max (0, Source_Y))),
                            Card_W, Natural'Max (0, Integer'Min (Card_Bottom, Result_Y) -
-                                     Integer'Max (Card_Top, Y))), I, 0, 0, 0));
+                                     Integer'Max (Card_Top, Source_Y))), I, 0, 0, 0));
                      end if;
                      --  A diagnostic's position, underlined in the source.
                      if not Ok and then Outcome.Diagnostic_Position in 1 .. Source'Length then
@@ -1830,7 +3539,7 @@ package body CCL_Console_View is
                            Mark_Y : Integer;
                         begin
                            Locate (Source, Wrap, Outcome.Diagnostic_Position, Row, Column);
-                           Mark_Y := Y + CARD_PADDING + (Row + 1) * LH - 2;
+                           Mark_Y := Source_Y + (Row + 1) * LH - 2;
                            if Mark_Y in Top .. Bottom - 2 then
                               Draw_Squiggle (TC, Text_X + Column * CW, Mark_Y, CW);
                            end if;
@@ -1855,12 +3564,20 @@ package body CCL_Console_View is
                      elsif Tabular then
                         Draw_Table (TC, Text_X + 2 * CW, Result_Y, Outcome, Table, Fill, I);
                      else
-                     Draw_Text_Block (State, TC, Text_X + 2 * CW, Result_Y, Value,
-                       Positive'Max (1, G.Card_Columns - 2), Fill, Top, Bottom,
-                       Plain => (if Ok then STRING_COLOR else DANGER),
-                       Plain_Only => not Ok or else
-                         (CCL.Sessions.Result_Type (Outcome) = CCL.Language.String_Type and then
-                          not Outcome.Has_List and then not Outcome.Has_Literal));
+                        declare
+                           Clip_Bottom : constant Integer :=
+                             (if Is_Stream_Card (I, Entry_Value)
+                                and then not State.Meta (I).Stream_Expanded
+                              then Integer'Min (Bottom, Result_Y + 3 * LH)
+                              else Bottom);
+                        begin
+                           Draw_Text_Block (State, TC, Text_X + 2 * CW, Result_Y, Value,
+                             Positive'Max (1, G.Card_Columns - 2), Fill, Top, Clip_Bottom,
+                             Plain => (if Ok then STRING_COLOR else DANGER),
+                             Plain_Only => not Ok or else
+                               (CCL.Sessions.Result_Type (Outcome) = CCL.Language.String_Type and then
+                                not Outcome.Has_List and then not Outcome.Has_Literal));
+                        end;
                      end if;
                      if Ok and then not Tabular and then
                        Shown.Kind not in CCL.Presentations.Picture | CCL.Presentations.Gallery |
@@ -1883,28 +3600,153 @@ package body CCL_Console_View is
                         Meta_W : constant Natural := UI_Text_Width (Meta);
                         Used_Columns : Natural := 0;
                         Right : constant Natural := Card_X + Card_W - CARD_PADDING;
+                        Right_Cursor : Natural := Right;
+                        Left_Cursor : Natural := Text_X;
                         Badge_Y : constant Integer := Y + CARD_PADDING;
                      begin
-                        if State.Meta (I).Live and then Badge_Y >= Top and then Badge_Y + LH <= Bottom then
+                        --  Left of card header strip: clickable 3D [%N alias] badge + <- %D chips.
+                        if Entry_Value.Cell_ID /= CCL.Sessions.No_Cell
+                          and then Badge_Y >= Top and then Badge_Y + LH <= Bottom
+                        then
                            declare
-                              Label : constant String := "LIVE" &
-                                (if State.Meta (I).Interval_Ms = 0 then ""
-                                 else Elapsed_Seconds (State.Meta (I).Interval_Ms)) &
-                                "  x" & Image (State.Meta (I).Runs);
-                              Live_W : constant Natural := Pill_Width (Label);
-                              Live_X : constant Natural :=
-                                (if Right > Badge_W + Live_W + 6 then Right - Badge_W - Live_W - 6 else Card_X);
+                              Ref_Lbl : constant String :=
+                                "%" & Image (Entry_Value.Cell_ID) &
+                                (if Entry_Value.Alias_Length > 0
+                                 then " " & Entry_Value.Alias (1 .. Entry_Value.Alias_Length)
+                                 else "");
+                              Ref_W : constant Natural := Pill_Width (Ref_Lbl) + 4;
+                              Ref_Area : constant Rect := (Left_Cursor, Natural (Badge_Y), Ref_W, LH);
+                              Ref_Hov : constant Boolean :=
+                                Previous_Hover.Kind = Cell_Ref_Hit and then Previous_Hover.Item = I;
                            begin
-                              Draw_Pill (TC, (Live_X, Natural (Badge_Y), Live_W, LH), Label, GOOD, GOOD, Fill);
-                              Add_Hit (State, (Live_Hit, (Live_X, Natural (Badge_Y), Live_W, LH), I, 0, 0, 0));
+                              Draw_Bevel_Chip (TC, Ref_Area, Ref_Lbl, ACCENT, Ref_Hov);
+                              Add_Hit (State, (Cell_Ref_Hit, Ref_Area, I, Entry_Value.Cell_ID, 0, 0));
+                              Left_Cursor := Left_Cursor + Ref_W + 6;
+                           end;
+                           for D in 1 .. Entry_Value.Dep_Count loop
+                              declare
+                                 Dep_Lbl : constant String := "<- %" & Image (Entry_Value.Deps (D));
+                                 Dep_W : constant Natural := Pill_Width (Dep_Lbl) + 2;
+                                 Dep_Area : constant Rect := (Left_Cursor, Natural (Badge_Y), Dep_W, LH);
+                                 Dep_Hov : constant Boolean :=
+                                   Previous_Hover.Kind = Dep_Chip_Hit
+                                   and then Previous_Hover.Item = I
+                                   and then Previous_Hover.First = Entry_Value.Deps (D);
+                              begin
+                                 exit when Left_Cursor + Dep_W + 60 > Right;
+                                 Draw_Bevel_Chip (TC, Dep_Area, Dep_Lbl, MUTED, Dep_Hov);
+                                 Add_Hit (State, (Dep_Chip_Hit, Dep_Area, I, Entry_Value.Deps (D), 0, 0));
+                                 Left_Cursor := Left_Cursor + Dep_W + 4;
+                              end;
+                           end loop;
+                        end if;
+
+                        --  Right of card header strip: Type badge, PINNED / Stale-Run / Freeze / explicit LIVE, +Expand.
+                        if Type_Label'Length > 0 and then Badge_Y >= Top and then
+                          Badge_Y + LH <= Bottom and then Right_Cursor > Badge_W
+                        then
+                           Right_Cursor := Right_Cursor - Badge_W;
+                           Draw_Pill (TC, (Right_Cursor, Natural (Badge_Y), Badge_W, LH),
+                             Type_Label, TYPE_COLOR, FAINT, Fill);
+                           Add_Hit (State, (Badge_Hit, (Right_Cursor, Natural (Badge_Y), Badge_W, LH), I, 0, 0, 0));
+                           if Right_Cursor > 6 then Right_Cursor := Right_Cursor - 6; end if;
+                        end if;
+                        if Entry_Value.Frozen_Snapshot and then Badge_Y >= Top and then Badge_Y + LH <= Bottom then
+                           declare
+                              Pin_W : constant Natural := Pill_Width ("PINNED");
+                           begin
+                              if Right_Cursor > Left_Cursor + Pin_W + 4 then
+                                 Right_Cursor := Right_Cursor - Pin_W;
+                                 Draw_Pill (TC, (Right_Cursor, Natural (Badge_Y), Pin_W, LH),
+                                   "PINNED", FORM_COLOR, FORM_COLOR, Fill);
+                                 if Right_Cursor > 6 then Right_Cursor := Right_Cursor - 6; end if;
+                              end if;
+                           end;
+                        elsif Entry_Value.Effectful and then Entry_Value.Cell_ID /= CCL.Sessions.No_Cell
+                          and then Badge_Y >= Top and then Badge_Y + LH <= Bottom
+                        then
+                           declare
+                              Run_Lbl : constant String :=
+                                (if State.Meta (I).Stale then "Stale - Run" else "Run");
+                              Run_W : constant Natural := Pill_Width (Run_Lbl) + 4;
+                              Run_Hov : constant Boolean :=
+                                Previous_Hover.Kind = Run_Cell_Hit and then Previous_Hover.Item = I;
+                           begin
+                              if Right_Cursor > Left_Cursor + Run_W + 4 then
+                                 Right_Cursor := Right_Cursor - Run_W;
+                                 Draw_Bevel_Chip
+                                   (TC, (Right_Cursor, Natural (Badge_Y), Run_W, LH),
+                                    Run_Lbl, (if State.Meta (I).Stale then TYPE_COLOR else INK), Run_Hov);
+                                 Add_Hit (State, (Run_Cell_Hit,
+                                   (Right_Cursor, Natural (Badge_Y), Run_W, LH),
+                                   I, Entry_Value.Cell_ID, 0, 0));
+                                 if Right_Cursor > 6 then Right_Cursor := Right_Cursor - 6; end if;
+                              end if;
+                           end;
+                        elsif Ok and then Entry_Value.Cell_ID /= CCL.Sessions.No_Cell
+                          and then Badge_Y >= Top and then Badge_Y + LH <= Bottom
+                        then
+                           --  Live by default: show compact [Freeze] chip to snapshot value into an immutable cell.
+                           declare
+                              Frz_W : constant Natural := Pill_Width ("Freeze") + 4;
+                              Frz_Hov : constant Boolean :=
+                                Previous_Hover.Kind = Freeze_Cell_Hit and then Previous_Hover.Item = I;
+                           begin
+                              if Right_Cursor > Left_Cursor + Frz_W + 4 then
+                                 Right_Cursor := Right_Cursor - Frz_W;
+                                 Draw_Bevel_Chip
+                                   (TC, (Right_Cursor, Natural (Badge_Y), Frz_W, LH),
+                                    "Freeze", MUTED, Frz_Hov);
+                                 Add_Hit (State, (Freeze_Cell_Hit,
+                                   (Right_Cursor, Natural (Badge_Y), Frz_W, LH),
+                                   I, Entry_Value.Cell_ID, 0, 0));
+                                 if Right_Cursor > 6 then Right_Cursor := Right_Cursor - 6; end if;
+                              end if;
                            end;
                         end if;
-                        if Type_Label'Length > 0 and then Badge_Y >= Top and then
-                          Badge_Y + LH <= Bottom and then Right > Badge_W
-                        then
-                           Draw_Pill (TC, (Right - Badge_W, Natural (Badge_Y), Badge_W, LH),
-                             Type_Label, TYPE_COLOR, FAINT, Fill);
-                           Add_Hit (State, (Badge_Hit, (Right - Badge_W, Natural (Badge_Y), Badge_W, LH), I, 0, 0, 0));
+                        --  Explicit timer :watch or stream cards still show LIVE / +Expand controls.
+                        if State.Meta (I).Live and then Badge_Y >= Top and then Badge_Y + LH <= Bottom then
+                           if State.Meta (I).Interval_Ms > 0 then
+                              declare
+                                 Label : constant String :=
+                                   (if State.Meta (I).Frozen then "PAUSED"
+                                    else "LIVE" & Elapsed_Seconds (State.Meta (I).Interval_Ms) &
+                                      (if State.Meta (I).Runs > 0 then " x" & Image (State.Meta (I).Runs) else ""));
+                                 Live_W : constant Natural := Pill_Width (Label) + 4;
+                                 Live_Hov : constant Boolean :=
+                                   Previous_Hover.Kind = Live_Hit and then Previous_Hover.Item = I;
+                              begin
+                                 if Right_Cursor > Left_Cursor + Live_W + 4 then
+                                    Right_Cursor := Right_Cursor - Live_W;
+                                    Draw_Bevel_Chip
+                                      (TC, (Right_Cursor, Natural (Badge_Y), Live_W, LH),
+                                       Label, (if State.Meta (I).Frozen then MUTED else GOOD), Live_Hov);
+                                    Add_Hit (State, (Live_Hit, (Right_Cursor, Natural (Badge_Y), Live_W, LH), I, 0, 0, 0));
+                                    if Right_Cursor > 6 then Right_Cursor := Right_Cursor - 6; end if;
+                                 end if;
+                              end;
+                           end if;
+                           if Is_Stream_Card (I, Entry_Value) then
+                              declare
+                                 Toggle_Lbl : constant String :=
+                                   (if State.Meta (I).Stream_Expanded then "- Collapse" else "+ Expand");
+                                 Toggle_W   : constant Natural := Pill_Width (Toggle_Lbl) + 4;
+                                 Toggle_Hov : constant Boolean :=
+                                   Previous_Hover.Kind = Stream_Toggle_Hit
+                                   and then Previous_Hover.Item = I;
+                              begin
+                                 if Right_Cursor > Left_Cursor + Toggle_W + 4 then
+                                    Right_Cursor := Right_Cursor - Toggle_W;
+                                    Draw_Bevel_Chip
+                                      (TC, (Right_Cursor, Natural (Badge_Y), Toggle_W, LH),
+                                       Toggle_Lbl, INK, Toggle_Hov);
+                                    Add_Hit
+                                      (State,
+                                       (Stream_Toggle_Hit,
+                                        (Right_Cursor, Natural (Badge_Y), Toggle_W, LH), I, 0, 0, 0));
+                                 end if;
+                              end;
+                           end if;
                         end if;
                         if Tabular then
                            for K in 1 .. Table.Shape.Count loop
@@ -1934,19 +3776,889 @@ package body CCL_Console_View is
                  G.Transcript.y + G.Transcript.h - LH - 8, W, LH + 2), Label, ACCENT, ACCENT, POPUP);
             end;
          end if;
-         --  A thin scroll indicator on the right edge.
-         if State.Scroll_Limit > 0 and then G.Transcript.h > 20 then
+         --  Standard CuBit.UI themed 3D beveled vertical scrollbar.
+         if G.Transcript.w > SCROLLBAR_WIDTH + 4 and then G.Transcript.h >= 36 then
             declare
-               Track : constant Natural := G.Transcript.h - 8;
-               Thumb : constant Natural := Natural'Max (16, Track * G.Transcript.h / (Total + 1));
-               Offset : constant Natural :=
-                 (Track - Natural'Min (Thumb, Track)) * (State.Scroll_Limit - State.Scroll) / State.Scroll_Limit;
+               Bar_Bounds : constant Rect :=
+                 (x => G.Transcript.x + G.Transcript.w - SCROLLBAR_WIDTH - 2,
+                  y => G.Transcript.y + 2,
+                  w => SCROLLBAR_WIDTH,
+                  h => G.Transcript.h - 4);
+               Pos : Natural :=
+                 (if State.Scroll_Limit > 0 then State.Scroll_Limit - State.Scroll else 0);
+               Bar_Result : CuBit.UI.Widget_Result;
             begin
-               Fill_Rect (TC, (Bounds.x + Bounds.w - 5, G.Transcript.y + 4 + Offset, 3,
-                 Natural'Min (Thumb, Track)), FAINT);
+               State.Scroll_Bounds := Bar_Bounds;
+               CuBit.UI.State.Begin_Frame (State.Scroll_UI);
+               CuBit.UI.State.Set_Pointer
+                 (State.Scroll_UI, State.Pointer_X, State.Pointer_Y,
+                  down => State.Scroll_Down,
+                  pressed => State.Scroll_Pressed,
+                  released => State.Scroll_Released,
+                  enabled => State.Pointer_Known);
+               CuBit.UI.Controls.Clear (State.Scroll_Controls);
+               CuBit.UI.Widgets.Vertical_Scrollbar
+                 (TC, State.Scroll_UI, State.Scroll_Controls,
+                  SCROLLBAR_CONTROL_ID, Bar_Bounds, Bar_Bounds,
+                  Scrollbar_Theme, 0, State.Scroll_Limit, Pos, Bar_Result,
+                  pageSize => Positive'Max (1, G.Transcript.h));
+               CuBit.UI.State.Finish_Frame (State.Scroll_UI);
+               State.Scroll_Pressed := False;
+               State.Scroll_Released := False;
+               if State.Scroll_Limit > 0 then
+                  State.Scroll := State.Scroll_Limit - Natural'Min (Pos, State.Scroll_Limit);
+               else
+                  State.Scroll := 0;
+               end if;
             end;
+         else
+            State.Scroll_Bounds := (others => 0);
+            State.Scroll_Pressed := False;
+            State.Scroll_Released := False;
          end if;
       end Draw_Transcript;
+
+      --  First-class 2D Node-Graph Canvas over CuBit.UI.Node_Graphs.
+      procedure Draw_Graph is
+         Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+         GC : constant CuBit.UI.Canvas := With_Clip (C, G.Transcript);
+         T : constant CuBit.UI.Theme := Scrollbar_Theme;
+         Layout_Nodes : NG.Layout_Array;
+         Has_Node : array (1 .. CCL.Sessions.Maximum_History) of Boolean := [others => False];
+         Is_Tab   : array (1 .. CCL.Sessions.Maximum_History) of Boolean := [others => False];
+         Metrics  : array (1 .. CCL.Sessions.Maximum_History) of NG.Node_Metrics;
+
+         function Lower_Ch (Ch : Character) return Character is
+           (if Ch in 'A' .. 'Z' then Character'Val (Character'Pos (Ch) + 32) else Ch);
+
+         function Match_CI (Haystack, Needle : String) return Boolean is
+         begin
+            if Needle'Length = 0 then return True;
+            elsif Needle'Length > Haystack'Length then return False; end if;
+            for I in Haystack'First .. Haystack'Last - Needle'Length + 1 loop
+               declare
+                  OK : Boolean := True;
+               begin
+                  for K in 0 .. Needle'Length - 1 loop
+                     if Lower_Ch (Haystack (I + K)) /= Lower_Ch (Needle (Needle'First + K)) then
+                        OK := False; exit;
+                     end if;
+                  end loop;
+                  if OK then return True; end if;
+               end;
+            end loop;
+            return False;
+         end Match_CI;
+
+         function Parse_I64 (S : String; OK : out Boolean) return Interfaces.Integer_64 is
+            use type Interfaces.Integer_64;
+            Neg : Boolean := False;
+            Idx : Integer := S'First;
+            Acc : Interfaces.Integer_64 := 0;
+         begin
+            OK := False;
+            if S'Length = 0 then return 0; end if;
+            if S (Idx) = '-' then Neg := True; Idx := Idx + 1; end if;
+            if Idx > S'Last then return 0; end if;
+            for K in Idx .. S'Last loop
+               if S (K) not in '0' .. '9' or else Acc > (Interfaces.Integer_64'Last - 9) / 10 then
+                  return 0;
+               end if;
+               Acc := Acc * 10 + Interfaces.Integer_64 (Character'Pos (S (K)) - Character'Pos ('0'));
+            end loop;
+            OK := True;
+            return (if Neg then -Acc else Acc);
+         end Parse_I64;
+
+         Light_Mode : constant Boolean := Current_Theme = CCL.Interfaces.Console.Daylight;
+
+         --  Theme-aware 3D sunken text field (high-contrast in both Midnight & Daylight).
+         procedure Draw_Node_Edit_Box
+           (Target      : CuBit.UI.Canvas;
+            R           : Rect;
+            Text_Val    : String;
+            Placeholder : String;
+            Focused     : Boolean;
+            Hot         : Boolean)
+         is
+            Bg_Top : constant Color := (if Light_Mode then 16#FFFFFF# else 16#0F151E#);
+            Bg_Bot : constant Color := (if Light_Mode then 16#F5F8FC# else 16#151D29#);
+            B_Top  : constant Color :=
+              (if Focused then ACCENT elsif Hot then 16#5C7591#
+               elsif Light_Mode then 16#9AA9BA# else 16#0B0F16#);
+            B_Bot  : constant Color :=
+              (if Focused then ACCENT elsif Hot then 16#7D96B2#
+               elsif Light_Mode then 16#FFFFFF# else 16#3B4C62#);
+            Txt_C  : constant Color := (if Light_Mode then 16#15202E# else 16#F0F6FC#);
+            Ph_C   : constant Color := (if Light_Mode then 16#6C7D92# else 16#78899E#);
+            Max_W  : constant Natural := (if R.w > 12 then R.w - 12 else 0);
+            TY     : constant Natural := R.y + (if R.h > 14 then (R.h - 14) / 2 else 0);
+         begin
+            Fill_Vertical_Gradient (Target, R, Bg_Top, Bg_Bot);
+            Stroke_Rect (Target, R, B_Top, B_Bot);
+            if Text_Val'Length > 0 then
+               declare
+                  Fit_S : constant String := Fit_Code_Text (Text_Val, Max_W);
+               begin
+                  Draw_Code_Text_Transparent (Target, R.x + 6, TY, Fit_S, Txt_C);
+                  if Focused then
+                     declare
+                        CX : constant Natural := Natural'Min (R.x + R.w - 4, R.x + 6 + Fit_S'Length * CW);
+                     begin
+                        Fill_Rect (Target, (CX, R.y + 3, 2, (if R.h > 6 then R.h - 6 else R.h)), ACCENT);
+                     end;
+                  end if;
+               end;
+            else
+               if Placeholder'Length > 0 then
+                  Draw_Styled_Text_Transparent
+                    (Target, R.x + 6, TY, Fit_UI_Text (Placeholder, Max_W), Ph_C, Interface_Face, Body_Size);
+               end if;
+               if Focused then
+                  Fill_Rect (Target, (R.x + 6, R.y + 3, 2, (if R.h > 6 then R.h - 6 else R.h)), ACCENT);
+               end if;
+            end if;
+         end Draw_Node_Edit_Box;
+
+         --  Clean display formatting for table cells (keeps raw CCL literal for copy/filter).
+         function Pretty_Cell (Raw : String) return String is
+            S : constant String :=
+              (if Raw'Length >= 2 and then Raw (Raw'First) = '"' and then Raw (Raw'Last) = '"'
+               then Raw (Raw'First + 1 .. Raw'Last - 1)
+               else Raw);
+            Dot : Natural := 0;
+         begin
+            --  Strip enum type prefix like File_Kind.File -> File (when no spaces).
+            if Raw'Length > 0 and then Raw (Raw'First) /= '"' then
+               for K in S'Range loop
+                  exit when S (K) = ' ';
+                  if S (K) = '.' then
+                     Dot := K;
+                  end if;
+               end loop;
+               if Dot > S'First and then Dot < S'Last then
+                  declare
+                     Short : constant String := S (Dot + 1 .. S'Last);
+                  begin
+                     if Short = "Directory" then return "Dir"; end if;
+                     return Short;
+                  end;
+               end if;
+            end if;
+            return S;
+         end Pretty_Cell;
+
+         --  Draw code text wrapped cleanly across up to Max_Lines lines inside a node body.
+         procedure Draw_Wrapped_Code
+           (Target    : CuBit.UI.Canvas;
+            X, Y      : Natural;
+            Text      : String;
+            Max_Chars : Positive;
+            Max_Lines : Positive;
+            Col       : Color;
+            Lines_Out : out Natural)
+         is
+            Pos : Integer := Text'First;
+            Cur_Y : Natural := Y;
+         begin
+            Lines_Out := 0;
+            while Pos <= Text'Last and then Lines_Out < Max_Lines loop
+               while Pos <= Text'Last and then Text (Pos) in ASCII.LF | ASCII.CR loop
+                  Pos := Pos + 1;
+               end loop;
+               exit when Pos > Text'Last;
+               declare
+                  Rem_Len : constant Natural := Text'Last - Pos + 1;
+                  Take : Natural := Natural'Min (Rem_Len, Max_Chars);
+               begin
+                  --  Prefer breaking at a space when more lines remain.
+                  if Rem_Len > Max_Chars and then Lines_Out + 1 < Max_Lines then
+                     for Back in reverse Pos + Max_Chars / 2 .. Pos + Take - 1 loop
+                        if Text (Back) = ' ' then
+                           Take := Back - Pos;
+                           exit;
+                        end if;
+                     end loop;
+                  end if;
+                  declare
+                     Chunk : String (1 .. Take);
+                  begin
+                     for K in 0 .. Take - 1 loop
+                        declare
+                           Ch : constant Character := Text (Pos + K);
+                        begin
+                           Chunk (K + 1) := (if Ch in ASCII.LF | ASCII.CR | ASCII.HT then ' ' else Ch);
+                        end;
+                     end loop;
+                     if Lines_Out + 1 = Max_Lines and then Pos + Take <= Text'Last and then Take >= 3 then
+                        Chunk (Take - 2 .. Take) := "...";
+                     end if;
+                     Draw_Code_Text_Transparent (Target, X, Cur_Y, Chunk, Col);
+                  end;
+                  Pos := Pos + Take;
+                  while Pos <= Text'Last and then Text (Pos) = ' ' loop
+                     Pos := Pos + 1;
+                  end loop;
+                  Cur_Y := Cur_Y + 16;
+                  Lines_Out := Lines_Out + 1;
+               end;
+            end loop;
+         end Draw_Wrapped_Code;
+
+         --  Render a rich resizable, sortable, filterable 3D table inside a node body
+         --  (drawn at clean 100% logical scale onto M.Node_Canvas; hits mapped via To_Screen).
+         procedure Draw_Node_Table
+           (M : NG.Node_Metrics; Idx : Positive; Outcome : CCL.Language.Interpretation_Result)
+         is
+            Body_R : constant Rect := M.Body_Area;
+            TV : Table_View;
+            OK : Boolean := False;
+            Row_Y : Natural := Body_R.y;
+            Body_Bot : constant Natural := Body_R.y + Body_R.h;
+            Filter_Str : constant String :=
+              (if State.Meta (Idx).Filter_Length > 0
+               then State.Meta (Idx).Filter_Text (1 .. State.Meta (Idx).Filter_Length)
+               else "");
+            Sort_Col : constant Natural := State.Meta (Idx).Sort_Column;
+            Sort_Desc : constant Boolean := State.Meta (Idx).Sort_Descending;
+            Col_Px : array (1 .. Maximum_Table_Columns) of Natural := [others => 64];
+            Col_Base : array (1 .. Maximum_Table_Columns) of Natural := [others => 64];
+            Shown_Count : Natural := 0;
+            NC : constant CuBit.UI.Canvas := With_Clip (M.Node_Canvas, Body_R);
+         begin
+            Tabulate (Outcome, Positive'Max (16, Body_R.w / CW), TV, OK);
+            if not OK or else TV.Shape.Count = 0 then
+               return;
+            end if;
+            declare
+               Order : array (1 .. Positive'Max (1, TV.Shown)) of Positive := [others => 1];
+               Cols : constant Positive := Positive'Min (TV.Shape.Count, Maximum_Table_Columns);
+            begin
+               --  Inline live filter bar when open.
+               if State.Meta (Idx).Filter_Open and then Row_Y + 22 < Body_Bot then
+                  declare
+                     FR : constant Rect := (Body_R.x, Row_Y, Body_R.w, 20);
+                     Focused_F : constant Boolean :=
+                       State.Editing_Node = Idx and then State.Editing_Filter;
+                  begin
+                     Draw_Node_Edit_Box
+                       (NC, FR, Filter_Str, "filter rows...", Focused_F,
+                        Previous_Hover.Kind = Node_Filter_Hit and then Previous_Hover.Item = Idx);
+                     Add_Hit (State, (Node_Filter_Hit, NG.To_Screen (M, FR, G.Transcript), Idx, 0, 0, 0));
+                     Row_Y := Row_Y + 23;
+                  end;
+               end if;
+
+               --  Smart content-measured default column widths in 100% logical coordinates.
+               for K in 1 .. Cols loop
+                  declare
+                     H_Len : constant Natural := CCL.Types.Image (TV.Shape.Fields (K).Identifier)'Length + 2;
+                     Max_C : Natural := H_Len;
+                  begin
+                     for R in 1 .. Natural'Min (TV.Shown, 8) loop
+                        declare
+                           CL : constant Natural := Pretty_Cell (Cell_Text (Outcome, TV, R, K))'Length;
+                        begin
+                           if CL > Max_C then Max_C := CL; end if;
+                        end;
+                     end loop;
+                     Col_Base (K) := Natural'Max (44, Natural'Min (156, Max_C * CW + 14));
+                  end;
+                  if State.Meta (Idx).Col_Widths (K) >= 36 then
+                     Col_Px (K) := State.Meta (Idx).Col_Widths (K);
+                  else
+                     Col_Px (K) := Col_Base (K);
+                  end if;
+               end loop;
+
+               for R in 1 .. TV.Shown loop
+                  declare
+                     Keep : Boolean := (Filter_Str'Length = 0);
+                  begin
+                     if not Keep then
+                        for K in 1 .. Cols loop
+                           if Match_CI (Cell_Text (Outcome, TV, R, K), Filter_Str) then
+                              Keep := True; exit;
+                           end if;
+                        end loop;
+                     end if;
+                     if Keep and then Shown_Count < Order'Last then
+                        Shown_Count := Shown_Count + 1;
+                        Order (Shown_Count) := R;
+                     end if;
+                  end;
+               end loop;
+
+               if Sort_Col in 1 .. Cols and then Shown_Count > 1 then
+                  for A in 2 .. Shown_Count loop
+                     declare
+                        KR : constant Positive := Order (A);
+                        KS : constant String := Cell_Text (Outcome, TV, KR, Sort_Col);
+                        KN_OK : Boolean;
+                        KN : constant Interfaces.Integer_64 := Parse_I64 (KS, KN_OK);
+                        B : Natural := A - 1;
+                        function Swap_Needed (LR : Positive) return Boolean is
+                           use type Interfaces.Integer_64;
+                           LS : constant String := Cell_Text (Outcome, TV, LR, Sort_Col);
+                           LN_OK : Boolean;
+                           LN : constant Interfaces.Integer_64 := Parse_I64 (LS, LN_OK);
+                           Cmp : Integer := 0;
+                        begin
+                           if KN_OK and then LN_OK then
+                              Cmp := (if LN < KN then -1 elsif LN > KN then 1 else 0);
+                           else
+                              Cmp := (if LS < KS then -1 elsif LS > KS then 1 else 0);
+                           end if;
+                           return (if Sort_Desc then Cmp < 0 else Cmp > 0);
+                        end Swap_Needed;
+                     begin
+                        while B >= 1 and then Swap_Needed (Order (B)) loop
+                           Order (B + 1) := Order (B);
+                           B := B - 1;
+                        end loop;
+                        Order (B + 1) := KR;
+                     end;
+                  end loop;
+               end if;
+
+               --  3D beveled table header with sortable columns and draggable dividers.
+               if Row_Y + 18 <= Body_Bot then
+                  Fill_Vertical_Gradient
+                    (NC, (Body_R.x, Row_Y, Body_R.w, 18),
+                     (if Light_Mode then 16#E0E8F2# else 16#2A3748#),
+                     (if Light_Mode then 16#CEDAE8# else 16#1E2836#));
+                  Stroke_Rect
+                    (NC, (Body_R.x, Row_Y, Body_R.w, 18),
+                     (if Light_Mode then 16#FFFFFF# else 16#495D75#),
+                     (if Light_Mode then 16#A8B7C7# else 16#10161F#));
+                  declare
+                     CX : Natural := Body_R.x;
+                     Div_X : array (1 .. Maximum_Table_Columns) of Natural := [others => 0];
+                  begin
+                     for K in 1 .. Cols loop
+                        exit when CX >= Body_R.x + Body_R.w;
+                        declare
+                           W : constant Natural := Natural'Min (Col_Px (K), Body_R.x + Body_R.w - CX);
+                           Col_Name : constant String := CCL.Types.Image (TV.Shape.Fields (K).Identifier);
+                           Fit_N : constant String := Fit_UI_Text (Col_Name, (if W > 18 then W - 18 else W));
+                        begin
+                           if W >= 14 then
+                              Draw_Styled_Text_Transparent (NC, CX + 4, Row_Y + 2, Fit_N, INK, Emphasis_Face, Body_Size);
+                              if Sort_Col = K and then W >= 22 then
+                                 NG.Draw_Icon (NC, CX + W - 15, Row_Y + 3,
+                                   (if Sort_Desc then NG.Icon_Sort_Desc else NG.Icon_Sort_Asc), ACCENT);
+                              end if;
+                              Add_Hit (State, (Node_Table_Header_Hit,
+                                       NG.To_Screen (M, (CX + 4, Row_Y, (if W > 8 then W - 8 else W), 18), G.Transcript),
+                                       Idx, 0, 0, K));
+                           end if;
+                           if K < Cols and then CX + W < Body_R.x + Body_R.w then
+                              Fill_Rect
+                                (NC, (CX + W - 1, Row_Y + 2, 1, 14),
+                                 (if Light_Mode then 16#9DB0C4# else 16#596D85#));
+                              Div_X (K) := CX + W;
+                           end if;
+                           CX := CX + W;
+                        end;
+                     end loop;
+                     --  Add resize dividers AFTER all headers so resize handles always win hover/drag!
+                     for K in 1 .. Cols - 1 loop
+                        if Div_X (K) >= 4 then
+                           Add_Hit (State, (Col_Resize_Hit,
+                                    NG.To_Screen (M, (Div_X (K) - 4, Row_Y, 8, 18), G.Transcript),
+                                    Idx, (if State.Meta (Idx).Col_Widths (K) >= 36
+                                          then State.Meta (Idx).Col_Widths (K) else Col_Base (K)), 0, K));
+                        end if;
+                     end loop;
+                  end;
+                  Row_Y := Row_Y + 19;
+               end if;
+
+               --  Alternating tinted data rows.
+               declare
+                  Row_H : constant Natural := 17;
+               begin
+                  for Row_Idx in 1 .. Shown_Count loop
+                     exit when Row_Y + Row_H > Body_Bot - 14;
+                     declare
+                        R : constant Positive := Order (Row_Idx);
+                        Shade : constant Color :=
+                          (if Light_Mode then
+                             (if Row_Idx mod 2 = 0 then 16#EEF3F9# else 16#FFFFFF#)
+                           else
+                             (if Row_Idx mod 2 = 0 then 16#212B39# else 16#18202B#));
+                        CX : Natural := Body_R.x;
+                     begin
+                        Fill_Rect (NC, (Body_R.x, Row_Y, Body_R.w, Row_H), Shade);
+                        for K in 1 .. Cols loop
+                           exit when CX >= Body_R.x + Body_R.w;
+                           declare
+                              W : constant Natural := Natural'Min (Col_Px (K), Body_R.x + Body_R.w - CX);
+                              Raw_Val : constant String := Cell_Text (Outcome, TV, R, K);
+                              Val : constant String := Pretty_Cell (Raw_Val);
+                              Fit_V : constant String := Fit_Code_Text (Val, (if W > 8 then W - 8 else W));
+                              Col_Ink : constant Color :=
+                                (if TV.Shape.Fields (K).Numeric then TYPE_COLOR
+                                 elsif Raw_Val = "true" then GOOD
+                                 elsif Raw_Val = "false" then DANGER
+                                 else INK);
+                           begin
+                              if W >= 14 then
+                                 Draw_Code_Text_Transparent (NC, CX + 4, Row_Y + 1, Fit_V, Col_Ink);
+                              end if;
+                              CX := CX + W;
+                           end;
+                        end loop;
+                        Row_Y := Row_Y + Row_H;
+                     end;
+                  end loop;
+                  --  Compact footer row count.
+                  if Body_Bot >= 15 then
+                     declare
+                        Foot : constant String :=
+                          Image (Shown_Count) & " / " & Image (CCL.Literal_Tables.Total (TV.Cells)) &
+                          (if Filter_Str'Length > 0 then " filtered" else " rows");
+                     begin
+                        Draw_Styled_Text_Transparent
+                          (NC, Body_R.x + 2, Body_Bot - 13, Foot, MUTED, Interface_Face, Superscript_Size);
+                     end;
+                  end if;
+               end;
+            end;
+         end Draw_Node_Table;
+      begin
+         State.Graph_Bounds := G.Transcript;
+         State.Scroll_Bounds := (others => 0);
+         State.Scroll_Limit := 0;
+
+         --  Scaled major/minor dot grid background via CuBit.UI.Node_Graphs.
+         if Light_Mode then
+            NG.Draw_Background (GC, G.Transcript, State.Graph_View, 16#EBF0F6#, 16#C8D3E0#, 16#94A5BA#);
+         else
+            NG.Draw_Background (GC, G.Transcript, State.Graph_View, 16#121720#, 16#242E3E#, 16#3A4960#);
+         end if;
+
+         if Count = 0 then
+            Draw_Styled_Text_Transparent
+              (GC, G.Transcript.x + 28, G.Transcript.y + 28,
+               "Empty CCL Node Graph", INK, Emphasis_Face, Body_Size);
+            Draw_UI_Text_Transparent
+              (GC, G.Transcript.x + 28, G.Transcript.y + 52,
+               "Type an expression below (e.g. ls @system/work) or click the cyan Input icon to add a live node.", MUTED);
+            return;
+         end if;
+
+         --  Pass 1: classify nodes (cached Tabulate), compute dynamic sizes & cached Auto_Layout.
+         declare
+            Size_Changed : Boolean := False;
+            Need_Layout  : constant Boolean :=
+              State.Layout_Dirty or else Count /= State.Last_Layout_Count;
+            Active_Clip  : constant Rect := Clamp_Rect (GC, G.Transcript);
+            Full_Graph   : constant Boolean :=
+              Active_Clip.x <= G.Transcript.x and then Active_Clip.y <= G.Transcript.y
+              and then Active_Clip.x + Active_Clip.w >= G.Transcript.x + G.Transcript.w
+              and then Active_Clip.y + Active_Clip.h >= G.Transcript.y + G.Transcript.h;
+         begin
+         for I in 1 .. Count loop
+            declare
+               E : CCL.Sessions.Submission;
+               Found : Boolean;
+            begin
+               CCL.Sessions.Recall (State.Session, I, E, Found);
+               if Found and then not E.Deleted and then E.Cell_ID /= CCL.Sessions.No_Cell then
+                  Has_Node (I) := True;
+                  declare
+                     TV : Table_View;
+                     Tab_OK : Boolean := False;
+                     Tab_Rows : Natural := 0;
+                     Old_W : constant Positive := State.Meta (I).Graph_W;
+                     Old_H : constant Positive := State.Meta (I).Graph_H;
+                  begin
+                     if not State.Meta (I).Tab_Cache_Valid then
+                        if E.Outcome.Status = CCL.Language.Succeeded then
+                           Tabulate (E.Outcome, 48, TV, Tab_OK);
+                        end if;
+                        State.Meta (I).Is_Tab_Cached := Tab_OK and then TV.Shape.Count > 0;
+                        State.Meta (I).Tab_Rows_Cached :=
+                          (if State.Meta (I).Is_Tab_Cached then Natural'Min (TV.Shown, 6) else 0);
+                        State.Meta (I).Tab_Cache_Valid := True;
+                     end if;
+                     Is_Tab (I) := State.Meta (I).Is_Tab_Cached;
+                     Tab_Rows := State.Meta (I).Tab_Rows_Cached;
+                     if not State.Meta (I).Size_Pinned then
+                        if State.Meta (I).Is_Input then
+                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 360 else 304);
+                           State.Meta (I).Graph_H := (if State.Meta (I).Expanded then 128 else 104);
+                        elsif Is_Tab (I) and then State.Meta (I).Table_Expanded then
+                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 560 else 460);
+                           State.Meta (I).Graph_H :=
+                             (if State.Meta (I).Expanded then 260
+                              else Natural'Max (154, 86 + Tab_Rows * 18 + (if State.Meta (I).Filter_Open then 26 else 0)));
+                        elsif State.Editing_Node = I and then not State.Editing_Filter then
+                           State.Meta (I).Graph_W := 348;
+                           State.Meta (I).Graph_H := 124;
+                        else
+                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 432 else 320);
+                           State.Meta (I).Graph_H := (if State.Meta (I).Expanded then 172 else 128);
+                        end if;
+                        if State.Meta (I).Graph_W /= Old_W or else State.Meta (I).Graph_H /= Old_H then
+                           Size_Changed := True;
+                        end if;
+                     end if;
+                  end;
+                  if Need_Layout or else Size_Changed or else not State.Meta (I).Graph_Pinned then
+                     Layout_Nodes (I).Active := True;
+                     Layout_Nodes (I).Width := State.Meta (I).Graph_W;
+                     Layout_Nodes (I).Height := State.Meta (I).Graph_H;
+                     Layout_Nodes (I).Dep_Count := Natural'Min (E.Dep_Count, NG.Maximum_Node_Deps);
+                     for D in 1 .. Layout_Nodes (I).Dep_Count loop
+                        Layout_Nodes (I).Deps (D) :=
+                          CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
+                     end loop;
+                  end if;
+               end if;
+            end;
+         end loop;
+
+         if Need_Layout or else Size_Changed then
+            NG.Auto_Layout (Layout_Nodes, Count, Col_Gap => 58, Row_Gap => 22, Margin => 24);
+            for I in 1 .. Count loop
+               if Has_Node (I) and then not State.Meta (I).Graph_Pinned then
+                  State.Meta (I).Graph_X := Layout_Nodes (I).X;
+                  State.Meta (I).Graph_Y := Layout_Nodes (I).Y;
+               end if;
+            end loop;
+            State.Layout_Dirty := False;
+            State.Last_Layout_Count := Count;
+         end if;
+
+         --  Keep the 2D uniform spatial grid synchronized with live node AABBs.
+         for I in 1 .. Count loop
+            if Has_Node (I) then
+               Node_Grid.Upsert
+                 (State.Spatial_Index, I,
+                  State.Meta (I).Graph_X - 12,
+                  State.Meta (I).Graph_Y - 12,
+                  State.Meta (I).Graph_X + Integer (State.Meta (I).Graph_W) + 16,
+                  State.Meta (I).Graph_Y + Integer (State.Meta (I).Graph_H) + 16);
+            else
+               Node_Grid.Remove (State.Spatial_Index, I);
+            end if;
+         end loop;
+
+         --  Pass 2: draw smooth cubic Bezier curves between upstream outputs and downstream inputs.
+         for I in 1 .. Count loop
+            if Has_Node (I) then
+               declare
+                  E : CCL.Sessions.Submission;
+                  Found : Boolean;
+               begin
+                  CCL.Sessions.Recall (State.Session, I, E, Found);
+                  if Found then
+                     for D in 1 .. E.Dep_Count loop
+                        declare
+                           U : constant CCL.Sessions.History_Count :=
+                             CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
+                        begin
+                           if U in 1 .. Count and then Has_Node (U) then
+                              declare
+                                 X1 : constant Integer :=
+                                   NG.World_To_Screen_X (State.Graph_View, G.Transcript,
+                                     State.Meta (U).Graph_X + Integer (State.Meta (U).Graph_W));
+                                 Y1 : constant Integer :=
+                                   NG.World_To_Screen_Y (State.Graph_View, G.Transcript,
+                                     State.Meta (U).Graph_Y + Integer (State.Meta (U).Graph_H) / 2);
+                                 X2 : constant Integer :=
+                                   NG.World_To_Screen_X (State.Graph_View, G.Transcript,
+                                     State.Meta (I).Graph_X);
+                                 Y2 : constant Integer :=
+                                   NG.World_To_Screen_Y (State.Graph_View, G.Transcript,
+                                     State.Meta (I).Graph_Y + 42 + (D - 1) * 18);
+                                 Hot : constant Boolean :=
+                                   Previous_Hover.Item = I or else Previous_Hover.Item = U
+                                   or else State.Selected_Node = I or else State.Selected_Node = U
+                                   or else State.Selected_Set (I) or else State.Selected_Set (U);
+                                 Wire_Col : constant Color :=
+                                   (if Hot then ACCENT
+                                    elsif State.Meta (I).Stale then 16#FFB454#
+                                    elsif State.Meta (U).Is_Input then 16#5CCFE6#
+                                    elsif E.Frozen_Snapshot then 16#B58EFF#
+                                    elsif State.Meta (I).Live and then not State.Meta (I).Frozen then 16#7CE0B8#
+                                    else 16#69B2FF#);
+                              begin
+                                 NG.Draw_Bezier_Wire (GC, G.Transcript, X1, Y1, X2, Y2, Wire_Col, Hot);
+                              end;
+                           end if;
+                        end;
+                     end loop;
+                  end if;
+               end;
+            end if;
+         end loop;
+
+         --  Pass 3: draw first-class 3D beveled toolkit node containers & rich widgets.
+         --  Selected node draws last so active/resized/dragged node windows always float on top!
+         for Layer_Pass in 1 .. 2 loop
+         for I in 1 .. Count loop
+            if Has_Node (I)
+              and then ((Layer_Pass = 1 and then I /= State.Selected_Node)
+                        or else (Layer_Pass = 2 and then I = State.Selected_Node))
+            then
+               declare
+                  E : CCL.Sessions.Submission;
+                  Found : Boolean;
+               begin
+                  CCL.Sessions.Recall (State.Session, I, E, Found);
+                  if Found then
+                     declare
+                        Ok : constant Boolean := E.Outcome.Status = CCL.Language.Succeeded;
+                        Missing_Dep : constant CCL.Sessions.Cell_Number :=
+                          CCL.Sessions.Deleted_Dependency (State.Session, E);
+                        Is_Orphan : constant Boolean := Missing_Dep /= CCL.Sessions.No_Cell;
+                        Is_Stream : constant Boolean := Is_Stream_Card (I, E);
+                        Tone : constant NG.Node_Tone :=
+                          (if Is_Orphan then NG.Tone_Stale
+                           elsif not Ok then NG.Tone_Error
+                           elsif State.Meta (I).Is_Input then NG.Tone_Input
+                           elsif E.Frozen_Snapshot then NG.Tone_Frozen
+                           elsif State.Meta (I).Stale then NG.Tone_Stale
+                           elsif Is_Stream then NG.Tone_Stream
+                           elsif State.Meta (I).Live and then not State.Meta (I).Frozen then NG.Tone_Live
+                           else NG.Tone_Neutral);
+                        Icon : constant NG.Node_Icon :=
+                          (if Is_Orphan then NG.Icon_Error
+                           elsif not Ok then NG.Icon_Error
+                           elsif State.Meta (I).Is_Input then NG.Icon_Input
+                           elsif E.Frozen_Snapshot then NG.Icon_Frozen
+                           elsif State.Meta (I).Stale then NG.Icon_Stale
+                           elsif Is_Tab (I) then NG.Icon_Table
+                           elsif Is_Stream then NG.Icon_Stream
+                           elsif E.Effectful then NG.Icon_Process
+                           else NG.Icon_Live);
+                        Badge : constant String := "%" & Image (E.Cell_ID);
+                        Title : constant String :=
+                          (if E.Alias_Length > 0 then E.Alias (1 .. E.Alias_Length)
+                           elsif State.Meta (I).Is_Input then "input"
+                           else "");
+                        Type_Lbl : constant String :=
+                          (if Is_Orphan then "orphaned (%" & Image (Missing_Dep) & " deleted)"
+                           else CCL.Sessions.Result_Type_Image (E.Outcome));
+                        Btn_Count : constant Natural :=
+                          2 + --  Delete (x) + Expand/Restore button on every node
+                          (if E.Effectful or else (not E.Frozen_Snapshot and then Ok) then 1 else 0) +
+                          (if not E.Frozen_Snapshot then 1 else 0) +
+                          (if Is_Tab (I) then 2 else 0);
+                        Node_Hov : constant Boolean := Previous_Hover.Item = I;
+                        Selected : constant Boolean :=
+                          State.Selected_Node = I or else State.Selected_Set (I);
+                     begin
+                        NG.Draw_Node_Container
+                          (GC, G.Transcript, State.Graph_View,
+                           State.Meta (I).Graph_X, State.Meta (I).Graph_Y,
+                           State.Meta (I).Graph_W, State.Meta (I).Graph_H,
+                           Tone, Icon, Badge, Title, Type_Lbl, T,
+                           Selected => Selected, Hovered => Node_Hov,
+                           Right_Reserve => Btn_Count * 23 + 6,
+                           Metrics => Metrics (I));
+                        if Metrics (I).Visible then
+                           if not Full_Graph then
+                              Clear_Canvas_Node_Hits (State, I);
+                           end if;
+                           declare
+                              M : NG.Node_Metrics renames Metrics (I);
+                              HR : constant Rect := M.Header;
+                              BR : constant Rect := M.Body_Area;
+                              Act_X : Natural := HR.x + HR.w - 4;
+                              Btn_H : constant Natural := Natural'Min (18, (if HR.h > 2 then HR.h - 2 else HR.h));
+                              Btn_Y : constant Natural := HR.y + (if HR.h > Btn_H then (HR.h - Btn_H) / 2 else 0);
+                              procedure Header_Action (Kind : Hit_Kind; Act_Icon : NG.Node_Icon; Col : Color) is
+                              begin
+                                 if Act_X >= HR.x + 76 then
+                                    Act_X := Act_X - 20;
+                                    declare
+                                       AR : constant Rect := (Act_X, Btn_Y, 18, Btn_H);
+                                    begin
+                                       NG.Draw_Icon_Button
+                                         (M.Node_Canvas, AR, T, Act_Icon, Col,
+                                          Previous_Hover.Kind = Kind and then Previous_Hover.Item = I);
+                                       Add_Hit (State, (Kind, NG.To_Screen (M, AR, G.Transcript), I, E.Cell_ID, 0, 0));
+                                    end;
+                                    Act_X := Act_X - 3;
+                                 end if;
+                              end Header_Action;
+                           begin
+                              --  Drag handle on full header behind action icons.
+                              Add_Hit (State, (Graph_Node_Hit, NG.To_Screen (M, HR, G.Transcript), I, E.Cell_ID, 0, 0));
+                              --  Clickable [%N] badge area on left of header inserts %N.
+                              if HR.w >= 54 then
+                                 Add_Hit (State, (Cell_Ref_Hit,
+                                          NG.To_Screen (M, (HR.x + 20, HR.y, 38, HR.h), G.Transcript),
+                                          I, E.Cell_ID, 0, 0));
+                              end if;
+                              --  Compact colorful header icon actions (no noisy text pills!).
+                              Header_Action (Node_Delete_Hit, NG.Icon_Delete, DANGER);
+                              Header_Action (Node_Expand_Hit, NG.Icon_Expand,
+                                (if State.Meta (I).Expanded then ACCENT else 16#9BB2C9#));
+                              if E.Effectful then
+                                 Header_Action (Run_Cell_Hit, NG.Icon_Run,
+                                   (if State.Meta (I).Stale then 16#FFB454# else GOOD));
+                              elsif not E.Frozen_Snapshot and then Ok then
+                                 Header_Action (Freeze_Cell_Hit, NG.Icon_Pin, 16#B58EFF#);
+                              end if;
+                              if not E.Frozen_Snapshot then
+                                 Header_Action (Node_Edit_Hit, NG.Icon_Edit, ACCENT);
+                              end if;
+                              if Is_Tab (I) then
+                                 Header_Action (Node_Filter_Hit, NG.Icon_Filter, 16#5CCFE6#);
+                                 Header_Action (Node_Table_Toggle_Hit, NG.Icon_Table, 16#69B2FF#);
+                              end if;
+
+                              --  Node body toolkit widgets (all drawn at 100% logical scale onto M.Node_Canvas!).
+                              if BR.w >= 24 and then BR.h >= 20 then
+                                 declare
+                                    BC : constant CuBit.UI.Canvas := With_Clip (M.Node_Canvas, BR);
+                                    Max_Ch : constant Positive := Positive'Max (8, (BR.w - 8) / CW);
+                                    Is_Int : constant Boolean :=
+                                      Ok and then E.Outcome.Has_Value
+                                      and then not E.Outcome.Has_Text and then not E.Outcome.Has_Character
+                                      and then not E.Outcome.Has_List and then not E.Outcome.Has_Literal
+                                      and then E.Outcome.Result_Value.Kind = CCL.VM.Integer_Value;
+                                 begin
+                                    if State.Editing_Node = I and then not State.Editing_Filter then
+                                       --  Inline live expression / value editor (theme-aware 3D sunken field).
+                                       declare
+                                          Cur_S : constant String := State.Node_Edit_Buf (1 .. State.Node_Edit_Len);
+                                          ER : constant Rect := (BR.x, BR.y + 4, BR.w, Natural'Min (24, BR.h - 4));
+                                       begin
+                                          Draw_Node_Edit_Box (BC, ER, Cur_S, "", True, False);
+                                          Add_Hit (State, (Node_Input_Field_Hit,
+                                                   NG.To_Screen (M, ER, G.Transcript), I, E.Cell_ID, 0, 0));
+                                          if BR.h >= 46 then
+                                             Draw_Styled_Text_Transparent
+                                               (BC, BR.x + 2, BR.y + 32,
+                                                "Enter: apply & update graph live   Esc: cancel",
+                                                MUTED, Interface_Face, Superscript_Size);
+                                          end if;
+                                       end;
+                                    elsif State.Meta (I).Is_Input then
+                                       --  Interactive live Input node: sunken field + optional [-] [+] integer steppers!
+                                       declare
+                                          Val_S : constant String := CCL.Sessions.Result_Value_Image (E.Outcome);
+                                          Step_Room : constant Natural := (if Is_Int and then BR.w >= 110 then 52 else 0);
+                                          FR : constant Rect :=
+                                            (BR.x, BR.y + 6, (if BR.w > Step_Room then BR.w - Step_Room else BR.w),
+                                             Natural'Min (24, BR.h - 8));
+                                       begin
+                                          Draw_Node_Edit_Box
+                                            (BC, FR, Val_S, "", False,
+                                             Previous_Hover.Kind = Node_Input_Field_Hit and then Previous_Hover.Item = I);
+                                          Add_Hit (State, (Node_Input_Field_Hit,
+                                                   NG.To_Screen (M, FR, G.Transcript), I, E.Cell_ID, 0, 0));
+                                          if Step_Room > 0 then
+                                             declare
+                                                Dec_R : constant Rect := (FR.x + FR.w + 4, FR.y, 22, FR.h);
+                                                Inc_R : constant Rect := (FR.x + FR.w + 28, FR.y, 22, FR.h);
+                                             begin
+                                                NG.Draw_Icon_Button (BC, Dec_R, T, NG.Icon_Zoom_Out, 16#5CCFE6#,
+                                                  Previous_Hover.Kind = Node_Step_Dec_Hit and then Previous_Hover.Item = I);
+                                                Add_Hit (State, (Node_Step_Dec_Hit,
+                                                         NG.To_Screen (M, Dec_R, G.Transcript), I, E.Cell_ID, 0, 0));
+                                                NG.Draw_Icon_Button (BC, Inc_R, T, NG.Icon_Zoom_In, 16#5CCFE6#,
+                                                  Previous_Hover.Kind = Node_Step_Inc_Hit and then Previous_Hover.Item = I);
+                                                Add_Hit (State, (Node_Step_Inc_Hit,
+                                                         NG.To_Screen (M, Inc_R, G.Transcript), I, E.Cell_ID, 0, 0));
+                                             end;
+                                          end if;
+                                          if BR.h >= 46 then
+                                             Draw_Styled_Text_Transparent
+                                               (BC, BR.x + 2, BR.y + 36,
+                                                "Click box to edit live" & (if Is_Int then "  |  -/+ step" else ""),
+                                                MUTED, Interface_Face, Superscript_Size);
+                                          end if;
+                                       end;
+                                    elsif Is_Tab (I) and then State.Meta (I).Table_Expanded and then BR.h >= 38 then
+                                       --  Rich interactive 3D Data Grid node!
+                                       Draw_Node_Table (M, I, E.Outcome);
+                                    else
+                                       --  Multi-line wrapped expression & styled typed value readout!
+                                       declare
+                                          Full_Src : constant String := Displayed (State, I, E);
+                                          Full_Val : constant String := CCL.Sessions.Result_Value_Image (E.Outcome);
+                                          Src_Max_Lines : constant Positive :=
+                                            (if BR.h >= 120 then 4 elsif BR.h >= 84 then 3 elsif BR.h >= 62 then 2 else 1);
+                                          Src_Used : Natural := 0;
+                                          Rule_Y   : Natural;
+                                          Val_Y    : Natural;
+                                       begin
+                                          Draw_Wrapped_Code
+                                            (BC, BR.x + 2, BR.y + 2, Full_Src, Max_Ch, Src_Max_Lines, MUTED, Src_Used);
+                                          Rule_Y := BR.y + 6 + Positive'Max (1, Src_Used) * 16;
+                                          Val_Y  := Rule_Y + 5;
+                                          if Rule_Y + 4 < BR.y + BR.h then
+                                             Fill_Rect
+                                               (BC, (BR.x, Rule_Y, BR.w, 1),
+                                                (if Light_Mode then 16#CBD6E2# else 16#2D3A4C#));
+                                          end if;
+                                          if Val_Y + 14 <= BR.y + BR.h then
+                                             if Ok and then Full_Val'Length <= 24 then
+                                                Draw_Styled_Text_Transparent
+                                                  (BC, BR.x + 2, Val_Y, Full_Val,
+                                                   (if Is_Int then TYPE_COLOR else GOOD),
+                                                   Emphasis_Face, Body_Size);
+                                             else
+                                                declare
+                                                   Val_Lines : constant Positive :=
+                                                     Positive'Max (1, (BR.y + BR.h - Val_Y) / 15);
+                                                   Val_Used : Natural := 0;
+                                                begin
+                                                   Draw_Wrapped_Code
+                                                     (BC, BR.x + 2, Val_Y, Full_Val, Max_Ch, Val_Lines,
+                                                      (if Ok then STRING_COLOR else DANGER), Val_Used);
+                                                end;
+                                             end if;
+                                          end if;
+                                       end;
+                                    end if;
+                                 end;
+                              end if;
+                              --  Bottom-right 3D window resize grip hit (on top so corner drag always wins!).
+                              if not Is_Empty (M.Resize_Grip) then
+                                 Add_Hit (State, (Node_Resize_Hit,
+                                          NG.To_Screen (M, M.Resize_Grip, G.Transcript), I, E.Cell_ID, 0, 0));
+                              end if;
+
+                              --  Right-edge clickable output port socket.
+                              NG.Draw_Port (GC, G.Transcript, M.Out_Port_X, M.Out_Port_Y,
+                                (if Selected or else Node_Hov then ACCENT else GOOD),
+                                Previous_Hover.Kind = Cell_Ref_Hit and then Previous_Hover.Item = I);
+                              if M.Out_Port_X >= Integer (G.Transcript.x) + 8
+                                and then M.Out_Port_X + 8 <= Integer (G.Transcript.x + G.Transcript.w)
+                                and then M.Out_Port_Y >= Integer (G.Transcript.y) + 8
+                                and then M.Out_Port_Y + 8 <= Integer (G.Transcript.y + G.Transcript.h)
+                              then
+                                 Add_Hit (State, (Cell_Ref_Hit,
+                                          (Natural (M.Out_Port_X - 8), Natural (M.Out_Port_Y - 8), 16, 16),
+                                          I, E.Cell_ID, 0, 0));
+                              end if;
+                           end;
+                        elsif Metrics (I).Out_Port_X + 5 > Integer (Active_Clip.x)
+                          and then Metrics (I).Out_Port_X - 5 < Integer (Active_Clip.x + Active_Clip.w)
+                          and then Metrics (I).Out_Port_Y + 5 > Integer (Active_Clip.y)
+                          and then Metrics (I).Out_Port_Y - 5 < Integer (Active_Clip.y + Active_Clip.h)
+                        then
+                           --  Right-edge port socket still overlaps the repair clip even though body is outside.
+                           NG.Draw_Port (GC, G.Transcript, Metrics (I).Out_Port_X, Metrics (I).Out_Port_Y,
+                             (if Selected or else Node_Hov then ACCENT else GOOD),
+                             Previous_Hover.Kind = Cell_Ref_Hit and then Previous_Hover.Item = I);
+                        end if;
+                     end;
+                  end if;
+               end;
+            end if;
+         end loop;
+         end loop;
+         end;
+      end Draw_Graph;
 
       procedure Draw_Dock is
          Marks : HL.Mark_Map (1 .. Text'Length);
@@ -2114,6 +4826,7 @@ package body CCL_Console_View is
          X := Natural'Min (G.Input.x + Natural'Max (0, Caret_Column - Integer (State.Prefix_Length)) * CW,
                            (if Bounds.x + Bounds.w > W + MARGIN then Bounds.x + Bounds.w - W - MARGIN else Bounds.x));
          Y := (if G.Dock.y > H + Bounds.y + 4 then G.Dock.y - H - 4 else Bounds.y);
+         State.Last_Popup := (X, Y, W + 4, H + 4);
          Fill_Rect (C, (X + 3, Y + 3, W, H), BACKGROUND);   --  shadow
          Fill_Rect (C, (X, Y, W, H), POPUP);
          Stroke_Rect (C, (X, Y, W, H), EDGE, EDGE);
@@ -2213,7 +4926,39 @@ package body CCL_Console_View is
                     (if H.Column = 0 then "Click to insert this image"
                      else Cell_Tip & "  |  Ctrl+click: rows with this value"),
                   when Header_Hit => "Click to sort the rows by this field",
-                  when Live_Hit => "Re-runs on its own; click to stop",
+                  when Cell_Ref_Hit => "Click to insert %" & Image (H.First) & " at cursor",
+                  when Dep_Chip_Hit => "Depends on %" & Image (H.First) & "  |  click to insert %" & Image (H.First),
+                  when Mode_Toggle_Hit =>
+                    (if State.Graph_Mode then "Switch to linear Console view"
+                     else "Switch to 2D Node-Graph view over this live cell DAG"),
+                  when Run_Cell_Hit =>
+                    (if H.Item in 1 .. CCL.Sessions.Length (State.Session) and then State.Meta (H.Item).Stale
+                     then "Upstream input changed; click to re-run effectful cell %" & Image (H.First)
+                     else "Click to re-run effectful cell %" & Image (H.First)),
+                  when Freeze_Cell_Hit =>
+                    "Snapshot %" & Image (H.First) & "'s current value into a new immutable cell (:freeze %" & Image (H.First) & ")",
+                  when Graph_Node_Hit => "Drag header to move node  |  scroll wheel to zoom canvas",
+                  when Graph_Zoom_In_Hit => "Zoom in (+10%)",
+                  when Graph_Zoom_Out_Hit => "Zoom out (-10%)",
+                  when Graph_Zoom_Reset_Hit => "Reset zoom to 100%",
+                  when Graph_Tidy_Hit => "Reorganize nodes into clean left-to-right DAG layout (:tidy)",
+                  when Graph_Fit_Hit => "Fit entire node graph inside viewport (:fit)",
+                  when Graph_Add_Input_Hit => "Add a live editable Input node (:input)",
+                  when Node_Edit_Hit | Node_Input_Field_Hit => "Click to edit value/expression inline and update graph live",
+                  when Node_Step_Dec_Hit => "Decrement integer input (-1) and propagate live",
+                  when Node_Step_Inc_Hit => "Increment integer input (+1) and propagate live",
+                  when Node_Filter_Hit => "Filter rows live inside this node",
+                  when Node_Table_Toggle_Hit => "Expand or collapse rich table grid view",
+                  when Node_Table_Header_Hit => "Click to sort this column ascending/descending",
+                  when Col_Resize_Hit => "Drag to resize column width",
+                  when Node_Resize_Hit => "Drag corner to resize node window",
+                  when Node_Expand_Hit => "Expand or restore node size to inspect full contents",
+                  when Node_Delete_Hit => "Delete %" & Image (H.First) & " (orphans dependents safely — click Undo or :undo to restore)",
+                  when Graph_Undo_Hit =>
+                    (if CCL.Sessions.Can_Undo (State.Session)
+                     then "Undo last delete or inline edit (:undo / Ctrl+Z)"
+                     else "Nothing to undo"),
+                  when Live_Hit => "Live reactive cell; click to freeze/resume",
                   when Name_Hit => Described,
                   when Badge_Hit => "Result type " & CCL.Sessions.Result_Type_Image (Entry_Value.Outcome) &
                                     "  |  click to edit the entry",
@@ -2229,7 +4974,14 @@ package body CCL_Console_View is
               (if State.Pointer_Y + 22 + Height < Bounds.y + Bounds.h then State.Pointer_Y + 22
                elsif State.Pointer_Y > Height + 8 then State.Pointer_Y - Height - 8 else State.Pointer_Y);
          begin
-            if Tip'Length = 0 then return; end if;
+            if Tip'Length = 0 then
+               State.Last_Tooltip := (others => 0);
+               return;
+            end if;
+            State.Last_Tooltip := (X, Y, W + 3, Height + 3);
+            if not Rects_Intersect (Clamp_Rect (C, Bounds), State.Last_Tooltip) then
+               return;
+            end if;
             Fill_Rect (C, (X + 2, Y + 2, W, Height), BACKGROUND);
             Fill_Rect (C, (X, Y, W, Height), TOOLTIP);
             Stroke_Rect (C, (X, Y, W, Height), EDGE, EDGE);
@@ -2237,24 +4989,79 @@ package body CCL_Console_View is
               (if H.Kind = Name_Hit then HOST_COLOR else INK));
          end;
       end Draw_Tooltip;
+      Repair : constant Rect := Clamp_Rect (C, Bounds);
+      Full_Bounds : constant Boolean :=
+        (Repair.x <= Bounds.x and then Repair.y <= Bounds.y
+         and then Repair.x + Repair.w >= Bounds.x + Bounds.w
+         and then Repair.y + Repair.h >= Bounds.y + Bounds.h)
+        or else Bounds /= State.Last_Bounds
+        or else G.Dock /= State.Last_Dock;
    begin
-      State.Hit_Total := 0;
+      if Is_Empty (Repair) then
+         return;
+      end if;
+      State.Last_Bounds := Bounds;
+      State.Last_Header := G.Header;
+      State.Last_Transcript := G.Transcript;
+      State.Last_Dock := G.Dock;
       State.Columns := G.Columns;
       State.Page := Positive'Max (Line_Height, (G.Transcript.h * 3) / 4);
-      Fill_Rect (C, Bounds, BACKGROUND);
-      Draw_Header;
-      Draw_Transcript;
-      Draw_Dock;
+
+      if Full_Bounds then
+         State.Hit_Total := 0;
+         Fill_Rect (C, Bounds, BACKGROUND);
+      end if;
+
+      if Full_Bounds or else Rects_Intersect (Repair, G.Header) then
+         if not Full_Bounds then Clear_Section_Hits (State, Sec_Header); end if;
+         State.Active_Section := Sec_Header;
+         Draw_Header;
+      end if;
+
+      if Full_Bounds or else Rects_Intersect (Repair, G.Transcript) then
+         State.Active_Section := Sec_Canvas;
+         if State.Graph_Mode then
+            if not Full_Bounds
+              and then Repair.x <= G.Transcript.x and then Repair.y <= G.Transcript.y
+              and then Repair.x + Repair.w >= G.Transcript.x + G.Transcript.w
+              and then Repair.y + Repair.h >= G.Transcript.y + G.Transcript.h
+            then
+               Clear_Section_Hits (State, Sec_Canvas);
+            end if;
+            Draw_Graph;
+         else
+            if not Full_Bounds then Clear_Section_Hits (State, Sec_Canvas); end if;
+            Draw_Transcript;
+         end if;
+      end if;
+
+      if Full_Bounds or else Rects_Intersect (Repair, G.Dock) then
+         if not Full_Bounds then Clear_Section_Hits (State, Sec_Dock); end if;
+         State.Active_Section := Sec_Dock;
+         Draw_Dock;
+      end if;
+
+      if not Full_Bounds then Clear_Section_Hits (State, Sec_Overlay); end if;
+      State.Last_Popup := (others => 0);
+      State.Active_Section := Sec_Overlay;
       Draw_Popup;
+
       --  The hover was found in the previous frame's regions; find it again
       --  in this frame's so the tooltip and its target agree.
-      if State.Pointer_Known then
+      if State.Pointer_Known
+        and then State.Drag_Node = 0 and then State.Resize_Node = 0
+        and then State.Resize_Item = 0 and then not State.Panning
+      then
          State.Hovered := Hit_At (State, State.Pointer_X, State.Pointer_Y);
          if State.Hovered > 0 and then State.Hits (State.Hovered).Kind in Input_Hit | Completion_Hit then
-            null;
+            State.Last_Tooltip := (others => 0);
          elsif State.Hovered > 0 then
             Draw_Tooltip;
+         else
+            State.Last_Tooltip := (others => 0);
          end if;
+      else
+         State.Last_Tooltip := (others => 0);
       end if;
    end Draw_Frame;
 
@@ -2271,37 +5078,192 @@ package body CCL_Console_View is
       Outcome : CCL.Language.Interpretation_Result;
       Reevaluated : Boolean;
       Now : Interfaces.Unsigned_64 := Now_Ms;
+      Changed : array (1 .. CCL.Sessions.Maximum_History) of Boolean := [others => False];
+      Propagated : array (1 .. CCL.Sessions.Maximum_History) of Boolean := [others => False];
+      Any_New : Boolean := False;
    begin
       Redraw := False;
+      --  Pass 1: evaluate due live root cells and any explicitly requested [Stale - Run] cells.
       for I in 1 .. Count loop
          declare
             M : Entry_Meta renames State.Meta (I);
+            Run_Explicit : constant Boolean := M.Run_Requested;
+            Run_Live : constant Boolean := M.Live and then not M.Frozen and then Now >= M.Due_Ms;
+            Old_Entry : CCL.Sessions.Submission;
+            Found_Old : Boolean;
          begin
-            if M.Live and then Now >= M.Due_Ms then
-               Reevaluate (State.Session, I, CCL.Sessions.Default_Fuel, Outcome, Reevaluated);
-               declare
-                  Finished : constant Interfaces.Unsigned_64 := Now_Ms;
-               begin
-                  if Reevaluated then
-                     M.Runs := M.Runs + 1;
-                     M.Elapsed_Ms := (if Finished >= Now then Finished - Now else 0);
-                     M.Fuel_Used := CCL.Sessions.Default_Fuel -
-                       Natural'Min (Outcome.Fuel_Remaining, CCL.Sessions.Default_Fuel);
-                     --  From completion: a slow cell never queues up runs. A
-                     --  cell with no period runs only when elements arrive.
-                     M.Due_Ms := (if M.Interval_Ms = 0 then Interfaces.Unsigned_64'Last
-                                  else Finished + M.Interval_Ms);
-                  else
-                     M.Live := False;
-                     Set_Notice (State, "Entry" & Natural'Image (I) &
-                                 " cannot be live: only a plain expression re-runs");
-                  end if;
-                  Now := Finished;
-               end;
-               Redraw := True;
+            if Run_Explicit or else Run_Live then
+               CCL.Sessions.Recall (State.Session, I, Old_Entry, Found_Old);
+               M.Run_Requested := False;
+               if CCL.Sessions.Has_Pending_Replace (State.Session, I) then
+                  Reevaluate (State.Session, I, CCL.Sessions.Default_Fuel, Outcome, Reevaluated);
+                  declare
+                     Accepted : Boolean := False;
+                     R_Msg : String (1 .. 120);
+                     R_Len : Natural := 0;
+                     Finished : constant Interfaces.Unsigned_64 := Now_Ms;
+                  begin
+                     if not Reevaluated then
+                        Outcome := (Status => CCL.Language.Parse_Failed, others => <>);
+                     end if;
+                     CCL.Sessions.Finalize_Replace (State.Session, I, Outcome, Accepted, R_Msg, R_Len);
+                     Set_Notice (State, R_Msg (1 .. R_Len));
+                     State.Shown (I).Valid := False;
+                     if Accepted then
+                        M.Stale := False;
+                        M.Tab_Cache_Valid := False;
+                        M.Runs := M.Runs + 1;
+                        M.Elapsed_Ms := (if Finished >= Now then Finished - Now else 0);
+                        M.Fuel_Used := CCL.Sessions.Default_Fuel -
+                          Natural'Min (Outcome.Fuel_Remaining, CCL.Sessions.Default_Fuel);
+                        Changed (I) := True;
+                        Any_New := True;
+                     end if;
+                     Now := Finished;
+                  end;
+                  Invalidate_All (State);
+                  Redraw := True;
+               else
+                  Reevaluate (State.Session, I, CCL.Sessions.Default_Fuel, Outcome, Reevaluated);
+                  declare
+                     Finished : constant Interfaces.Unsigned_64 := Now_Ms;
+                  begin
+                     if Reevaluated then
+                        M.Stale := False;
+                        M.Tab_Cache_Valid := False;
+                        M.Runs := M.Runs + 1;
+                        M.Elapsed_Ms := (if Finished >= Now then Finished - Now else 0);
+                        M.Fuel_Used := CCL.Sessions.Default_Fuel -
+                          Natural'Min (Outcome.Fuel_Remaining, CCL.Sessions.Default_Fuel);
+                        M.Due_Ms := (if M.Interval_Ms = 0 then Interfaces.Unsigned_64'Last
+                                     else Finished + M.Interval_Ms);
+                        if Run_Explicit or else not Found_Old
+                          or else not CCL.Sessions.Same_Outcome_Value (Old_Entry.Outcome, Outcome)
+                        then
+                           Changed (I) := True;
+                           Any_New := True;
+                           if State.Graph_Mode then
+                              Mark_Damage (State, Node_Damage_Rect (State, I));
+                           else
+                              Mark_Damage (State, State.Last_Transcript);
+                           end if;
+                        end if;
+                     elsif not Run_Explicit then
+                        M.Live := False;
+                        Set_Notice (State, "Entry" & Natural'Image (I) &
+                                    " cannot be live: only expressions re-run");
+                        Invalidate_All (State);
+                     end if;
+                     Now := Finished;
+                  end;
+                  Redraw := True;
+               end if;
             end if;
          end;
       end loop;
+
+      --  Pass 2: O(|V_dirty| + |E_dirty|) diamond-safe Kahn topological
+      --  propagation via CCL.DAG_Scheduler with value-equality early cut-off!
+      if Any_New then
+         declare
+            Roots : DAG.Node_List (1 .. CCL.Sessions.Maximum_History) := [others => 1];
+            Root_Count : DAG.Node_Count := 0;
+            Order : DAG.Node_List (1 .. CCL.Sessions.Maximum_History) := [others => 1];
+            Order_Count : DAG.Node_Count := 0;
+            Added : Boolean;
+         begin
+            DAG.Clear (State.DAG_Index);
+            for J in 1 .. Count loop
+               if Changed (J) then
+                  Root_Count := Root_Count + 1;
+                  Roots (Root_Count) := J;
+               end if;
+               declare
+                  E : CCL.Sessions.Submission;
+                  Found : Boolean;
+               begin
+                  CCL.Sessions.Recall (State.Session, J, E, Found);
+                  if Found and then not E.Deleted then
+                     for D in 1 .. E.Dep_Count loop
+                        declare
+                           U : constant CCL.Sessions.History_Count :=
+                             CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
+                        begin
+                           if U in 1 .. Count then
+                              DAG.Add_Dependency (State.DAG_Index, U, J, Added);
+                           end if;
+                        end;
+                     end loop;
+                  end if;
+               end;
+            end loop;
+
+            DAG.Plan_Downstream (State.DAG_Index, Roots, Root_Count, Order, Order_Count);
+
+            for K in 1 .. Order_Count loop
+               declare
+                  J : constant CCL.Sessions.History_Index := Order (K);
+                  E : CCL.Sessions.Submission;
+                  Found : Boolean;
+                  Upstream_Actually_Changed : Boolean := False;
+               begin
+                  CCL.Sessions.Recall (State.Session, J, E, Found);
+                  if Found and then not E.Deleted then
+                     for D in 1 .. E.Dep_Count loop
+                        declare
+                           U : constant CCL.Sessions.History_Count :=
+                             CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
+                        begin
+                           if U in 1 .. Count and then Changed (U) then
+                              Upstream_Actually_Changed := True;
+                           end if;
+                        end;
+                     end loop;
+                  end if;
+                  if Upstream_Actually_Changed then
+                     Propagated (J) := True;
+                     if E.Effectful then
+                        State.Meta (J).Stale := True;
+                        if State.Graph_Mode then
+                           Mark_Damage (State, Node_Damage_Rect (State, J));
+                        else
+                           Mark_Damage (State, State.Last_Transcript);
+                        end if;
+                        Redraw := True;
+                     elsif not State.Meta (J).Frozen then
+                        declare
+                           Old_Out : constant CCL.Language.Interpretation_Result := E.Outcome;
+                           Started : constant Interfaces.Unsigned_64 := Now_Ms;
+                           Finished : Interfaces.Unsigned_64;
+                        begin
+                           Reevaluate (State.Session, J, CCL.Sessions.Default_Fuel, Outcome, Reevaluated);
+                           Finished := Now_Ms;
+                           if Reevaluated then
+                              State.Meta (J).Stale := False;
+                              State.Meta (J).Tab_Cache_Valid := False;
+                              State.Meta (J).Runs := State.Meta (J).Runs + 1;
+                              State.Meta (J).Elapsed_Ms :=
+                                (if Finished >= Started then Finished - Started else 0);
+                              State.Meta (J).Fuel_Used := CCL.Sessions.Default_Fuel -
+                                Natural'Min (Outcome.Fuel_Remaining, CCL.Sessions.Default_Fuel);
+                              if State.Graph_Mode then
+                                 Mark_Damage (State, Node_Damage_Rect (State, J));
+                              else
+                                 Mark_Damage (State, State.Last_Transcript);
+                              end if;
+                              Redraw := True;
+                              if not CCL.Sessions.Same_Outcome_Value (Old_Out, Outcome) then
+                                 Changed (J) := True;
+                              end if;
+                           end if;
+                        end;
+                     end if;
+                  end if;
+               end;
+            end loop;
+         end;
+      end if;
+      pragma Unreferenced (Propagated);
    end Refresh;
 
    procedure Follow (State : in out View_State; Source : String) is
@@ -2330,6 +5292,7 @@ package body CCL_Console_View is
          Live => Live_Count < MAXIMUM_LIVE_CELLS, Interval_Ms => 0,
          Due_Ms => Interfaces.Unsigned_64'Last, others => <>);
       State.Scroll := 0;
+      Invalidate_All (State);
    end Follow;
 
    procedure Update_Session (State : in out View_State; Redraw : out Boolean) is
@@ -2345,7 +5308,11 @@ package body CCL_Console_View is
       Earliest : Interfaces.Unsigned_64 := 0;
    begin
       for I in 1 .. CCL.Sessions.Length (State.Session) loop
-         if State.Meta (I).Live and then (Earliest = 0 or else State.Meta (I).Due_Ms < Earliest) then
+         if State.Meta (I).Run_Requested then
+            return 1;
+         elsif State.Meta (I).Live and then not State.Meta (I).Frozen
+           and then (Earliest = 0 or else State.Meta (I).Due_Ms < Earliest)
+         then
             Earliest := State.Meta (I).Due_Ms;
          end if;
       end loop;
@@ -2358,12 +5325,937 @@ package body CCL_Console_View is
    procedure Note_Arrival (State : in out View_State) is
    begin
       for I in 1 .. CCL.Sessions.Length (State.Session) loop
-         if State.Meta (I).Live then
-            --  Due at once (0 would mean "not scheduled").
-            State.Meta (I).Due_Ms := 1;
+         if State.Meta (I).Live and then not State.Meta (I).Frozen then
+            declare
+               E : CCL.Sessions.Submission;
+               Found : Boolean;
+            begin
+               CCL.Sessions.Recall (State.Session, I, E, Found);
+               if Found and then (E.Watch = CCL.Sessions.Watch_Stream or else E.Watch = CCL.Sessions.No_Watch) then
+                  State.Meta (I).Due_Ms := 1;
+               end if;
+            end;
          end if;
       end loop;
    end Note_Arrival;
+
+   procedure Note_FS_Change (State : in out View_State; Path : String) is
+   begin
+      for I in 1 .. CCL.Sessions.Length (State.Session) loop
+         if State.Meta (I).Live and then not State.Meta (I).Frozen then
+            declare
+               E : CCL.Sessions.Submission;
+               Found : Boolean;
+            begin
+               CCL.Sessions.Recall (State.Session, I, E, Found);
+               if Found and then E.Watch = CCL.Sessions.Watch_FS_Path then
+                  if Path'Length = 0 or else E.Watch_Length = 0
+                    or else (E.Watch_Length >= Path'Length
+                             and then E.Watch_Target (1 .. Path'Length) = Path)
+                    or else (Path'Length >= E.Watch_Length
+                             and then Path (Path'First .. Path'First + E.Watch_Length - 1) =
+                               E.Watch_Target (1 .. E.Watch_Length))
+                  then
+                     State.Meta (I).Due_Ms := 1;
+                  end if;
+               end if;
+            end;
+         end if;
+      end loop;
+   end Note_FS_Change;
+
+   function Graph_Mode (State : View_State) return Boolean is (State.Graph_Mode);
+
+   procedure Set_Graph_Mode (State : in out View_State; Enabled : Boolean) is
+   begin
+      State.Graph_Mode := Enabled;
+   end Set_Graph_Mode;
+
+   function Graph_Zoom (State : View_State) return CuBit.UI.Node_Graphs.Zoom_Percent is
+     (State.Graph_View.Zoom);
+
+   procedure Tidy_Graph (State : in out View_State; Fit_View : Boolean := True) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Nodes : NG.Layout_Array;
+      Min_X : Integer := Integer'Last;
+      Min_Y : Integer := Integer'Last;
+      Max_X : Integer := Integer'First;
+      Max_Y : Integer := Integer'First;
+      Any_Node : Boolean := False;
+   begin
+      for I in 1 .. Count loop
+         declare
+            E : CCL.Sessions.Submission;
+            Found : Boolean;
+         begin
+            CCL.Sessions.Recall (State.Session, I, E, Found);
+            if Found and then E.Cell_ID /= CCL.Sessions.No_Cell then
+               declare
+                  TV : Table_View;
+                  Tab_OK : Boolean := False;
+                  Is_T : Boolean := False;
+                  Tab_Rows : Natural := 0;
+               begin
+                  if E.Outcome.Status = CCL.Language.Succeeded then
+                     Tabulate (E.Outcome, 48, TV, Tab_OK);
+                  end if;
+                  Is_T := Tab_OK and then TV.Shape.Count > 0;
+                  if Is_T then
+                     Tab_Rows := Natural'Min (TV.Shown, 6);
+                  end if;
+                  if not State.Meta (I).Size_Pinned then
+                     if State.Meta (I).Is_Input then
+                        State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 360 else 304);
+                        State.Meta (I).Graph_H := (if State.Meta (I).Expanded then 128 else 104);
+                     elsif Is_T and then State.Meta (I).Table_Expanded then
+                        State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 560 else 460);
+                        State.Meta (I).Graph_H :=
+                          (if State.Meta (I).Expanded then 260
+                           else Natural'Max (154, 86 + Tab_Rows * 18 + (if State.Meta (I).Filter_Open then 26 else 0)));
+                     elsif State.Editing_Node = I and then not State.Editing_Filter then
+                        State.Meta (I).Graph_W := 348;
+                        State.Meta (I).Graph_H := 124;
+                     else
+                        State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 432 else 320);
+                        State.Meta (I).Graph_H := (if State.Meta (I).Expanded then 172 else 128);
+                     end if;
+                  end if;
+               end;
+               Nodes (I).Active := True;
+               Nodes (I).Width := State.Meta (I).Graph_W;
+               Nodes (I).Height := State.Meta (I).Graph_H;
+               Nodes (I).Dep_Count := Natural'Min (E.Dep_Count, NG.Maximum_Node_Deps);
+               for D in 1 .. Nodes (I).Dep_Count loop
+                  Nodes (I).Deps (D) := CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
+               end loop;
+            end if;
+         end;
+      end loop;
+      NG.Auto_Layout (Nodes, Count, Col_Gap => 58, Row_Gap => 22, Margin => 24);
+      for I in 1 .. Count loop
+         if Nodes (I).Active then
+            State.Meta (I).Graph_X := Nodes (I).X;
+            State.Meta (I).Graph_Y := Nodes (I).Y;
+            State.Meta (I).Graph_Pinned := True;
+            Any_Node := True;
+            Min_X := Integer'Min (Min_X, Nodes (I).X);
+            Min_Y := Integer'Min (Min_Y, Nodes (I).Y);
+            Max_X := Integer'Max (Max_X, Nodes (I).X + Integer (Nodes (I).Width));
+            Max_Y := Integer'Max (Max_Y, Nodes (I).Y + Integer (Nodes (I).Height));
+         end if;
+      end loop;
+      if Fit_View and then Any_Node and then State.Graph_Bounds.w > 0 and then State.Graph_Bounds.h > 0 then
+         NG.Fit_Bounds (State.Graph_View, State.Graph_Bounds, Min_X, Min_Y, Max_X, Max_Y);
+      else
+         State.Graph_View := (Pan_X => 0, Pan_Y => 0, Zoom => NG.Default_Zoom);
+      end if;
+      State.Layout_Dirty := False;
+      State.Last_Layout_Count := Count;
+      Invalidate_All (State);
+   end Tidy_Graph;
+
+   procedure Fit_Graph (State : in out View_State) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Min_X : Integer := Integer'Last;
+      Min_Y : Integer := Integer'Last;
+      Max_X : Integer := Integer'First;
+      Max_Y : Integer := Integer'First;
+      Any_Node : Boolean := False;
+      E : CCL.Sessions.Submission;
+      Found : Boolean;
+   begin
+      for K in 1 .. Count loop
+         CCL.Sessions.Recall (State.Session, K, E, Found);
+         if Found and then not E.Deleted and then E.Cell_ID /= CCL.Sessions.No_Cell then
+            Any_Node := True;
+            Min_X := Integer'Min (Min_X, State.Meta (K).Graph_X);
+            Min_Y := Integer'Min (Min_Y, State.Meta (K).Graph_Y);
+            Max_X := Integer'Max (Max_X, State.Meta (K).Graph_X + Integer (State.Meta (K).Graph_W));
+            Max_Y := Integer'Max (Max_Y, State.Meta (K).Graph_Y + Integer (State.Meta (K).Graph_H));
+         end if;
+      end loop;
+      if Any_Node and then State.Graph_Bounds.w > 0 and then State.Graph_Bounds.h > 0 then
+         NG.Fit_Bounds (State.Graph_View, State.Graph_Bounds, Min_X, Min_Y, Max_X, Max_Y);
+         Set_Notice (State, "Fitted graph (" & Image (State.Graph_View.Zoom) & "%)");
+         Invalidate_All (State);
+      else
+         Tidy_Graph (State, Fit_View => True);
+      end if;
+   end Fit_Graph;
+
+   procedure Zoom_Step (State : in out View_State; Delta_Percent : Integer) is
+   begin
+      if State.Graph_Bounds.w > 0 and then State.Graph_Bounds.h > 0 then
+         NG.Zoom_At
+           (State.Graph_View, State.Graph_Bounds,
+            State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
+            State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
+            Delta_Percent);
+      end if;
+      Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+      Invalidate_All (State);
+   end Zoom_Step;
+
+   procedure Zoom_Reset (State : in out View_State) is
+   begin
+      State.Graph_View.Zoom := NG.Default_Zoom;
+      Set_Notice (State, "Zoom 100%");
+      Invalidate_All (State);
+   end Zoom_Reset;
+
+   function Can_Undo (State : View_State) return Boolean is
+     (CCL.Sessions.Can_Undo (State.Session));
+
+   procedure Undo_Last (State : in out View_State; Changed : out Boolean) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Msg   : String (1 .. 120);
+      Len   : Natural := 0;
+   begin
+      CCL.Sessions.Undo (State.Session, Changed, Msg, Len);
+      if Changed then
+         for K in 1 .. Count loop
+            declare
+               CE : CCL.Sessions.Submission;
+               CF : Boolean;
+            begin
+               CCL.Sessions.Recall (State.Session, K, CE, CF);
+               if CF and then not CE.Deleted and then not CE.Frozen_Snapshot
+                 and then not CE.Effectful
+               then
+                  State.Shown (K).Valid := False;
+                  State.Meta (K).Tab_Cache_Valid := False;
+                  State.Meta (K).Run_Requested := True;
+                  State.Meta (K).Due_Ms := 1;
+               end if;
+            end;
+         end loop;
+         Set_Notice (State, Msg (1 .. Len) & " — restored");
+         Invalidate_All (State);
+      else
+         Set_Notice (State, "Nothing to undo");
+      end if;
+   end Undo_Last;
+
+   procedure Delete_Selected (State : in out View_State; Changed : out Boolean) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Total_Del, Total_Orph : Natural := 0;
+   begin
+      Changed := False;
+      for K in 1 .. Count loop
+         if State.Selected_Set (K) or else State.Selected_Node = K then
+            declare
+               SE : CCL.Sessions.Submission;
+               SF : Boolean;
+               D_C, O_C : Natural := 0;
+            begin
+               CCL.Sessions.Recall (State.Session, K, SE, SF);
+               if SF and then not SE.Deleted and then SE.Cell_ID /= CCL.Sessions.No_Cell then
+                  CCL.Sessions.Delete_Cell (State.Session, SE.Cell_ID, False, D_C, O_C);
+                  Total_Del := Total_Del + D_C;
+                  Total_Orph := Total_Orph + O_C;
+                  Changed := Changed or else D_C > 0;
+               end if;
+            end;
+         end if;
+      end loop;
+      if Changed then
+         State.Selected_Node := 0;
+         State.Selected_Set := [others => False];
+         for K in 1 .. Count loop
+            declare
+               CE : CCL.Sessions.Submission;
+               CF : Boolean;
+            begin
+               CCL.Sessions.Recall (State.Session, K, CE, CF);
+               if CF and then not CE.Deleted
+                 and then CCL.Sessions.Deleted_Dependency (State.Session, CE) /= CCL.Sessions.No_Cell
+               then
+                  State.Meta (K).Run_Requested := True;
+                  State.Meta (K).Due_Ms := 1;
+               end if;
+            end;
+         end loop;
+         Set_Notice (State, "Deleted" & Natural'Image (Total_Del) & " node(s)" &
+                     (if Total_Orph > 0 then " (" & Image (Total_Orph) & " dependent orphaned)" else "") &
+                     " — Ctrl+Z to undo");
+         Invalidate_All (State);
+      end if;
+   end Delete_Selected;
+
+   procedure Run_Selected (State : in out View_State; Changed : out Boolean) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+   begin
+      Changed := False;
+      for K in 1 .. Count loop
+         if State.Selected_Set (K) or else State.Selected_Node = K then
+            State.Meta (K).Run_Requested := True;
+            State.Meta (K).Due_Ms := 1;
+            Changed := True;
+         end if;
+      end loop;
+      if Changed then
+         Set_Notice (State, "Scheduled selected node(s) to re-run");
+         Invalidate_All (State);
+      end if;
+   end Run_Selected;
+
+   procedure Select_Node (State : in out View_State; Index : Positive; Extend : Boolean := False) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+   begin
+      if Index > Count then
+         return;
+      end if;
+      if not Extend then
+         State.Selected_Set := [others => False];
+      end if;
+      State.Selected_Set (Index) := True;
+      State.Selected_Node := Index;
+      Invalidate_All (State);
+   end Select_Node;
+
+   procedure Select_Upstream (State : in out View_State) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Changed : Boolean := True;
+   begin
+      if State.Selected_Node in 1 .. Count then
+         State.Selected_Set (State.Selected_Node) := True;
+      end if;
+      while Changed loop
+         Changed := False;
+         for I in 1 .. Count loop
+            if State.Selected_Set (I) then
+               declare
+                  E : CCL.Sessions.Submission;
+                  Found : Boolean;
+               begin
+                  CCL.Sessions.Recall (State.Session, I, E, Found);
+                  if Found and then not E.Deleted then
+                     for D in 1 .. E.Dep_Count loop
+                        declare
+                           U : constant CCL.Sessions.History_Count :=
+                             CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
+                        begin
+                           if U in 1 .. Count and then not State.Selected_Set (U) then
+                              State.Selected_Set (U) := True;
+                              Changed := True;
+                           end if;
+                        end;
+                     end loop;
+                  end if;
+               end;
+            end if;
+         end loop;
+      end loop;
+      Set_Notice (State, "Selected upstream subgraph (" & Image (Selected_Count (State)) & " nodes)");
+      Invalidate_All (State);
+   end Select_Upstream;
+
+   procedure Select_Downstream (State : in out View_State) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Changed : Boolean := True;
+   begin
+      if State.Selected_Node in 1 .. Count then
+         State.Selected_Set (State.Selected_Node) := True;
+      end if;
+      while Changed loop
+         Changed := False;
+         for I in 1 .. Count loop
+            if not State.Selected_Set (I) then
+               declare
+                  E : CCL.Sessions.Submission;
+                  Found : Boolean;
+               begin
+                  CCL.Sessions.Recall (State.Session, I, E, Found);
+                  if Found and then not E.Deleted then
+                     for D in 1 .. E.Dep_Count loop
+                        declare
+                           U : constant CCL.Sessions.History_Count :=
+                             CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
+                        begin
+                           if U in 1 .. Count and then State.Selected_Set (U) then
+                              State.Selected_Set (I) := True;
+                              Changed := True;
+                              exit;
+                           end if;
+                        end;
+                     end loop;
+                  end if;
+               end;
+            end if;
+         end loop;
+      end loop;
+      Set_Notice (State, "Selected downstream pipeline (" & Image (Selected_Count (State)) & " nodes)");
+      Invalidate_All (State);
+   end Select_Downstream;
+
+   procedure Select_All_Nodes (State : in out View_State) is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+   begin
+      State.Selected_Set := [others => False];
+      for I in 1 .. Count loop
+         declare
+            E : CCL.Sessions.Submission;
+            Found : Boolean;
+         begin
+            CCL.Sessions.Recall (State.Session, I, E, Found);
+            if Found and then not E.Deleted and then E.Cell_ID /= CCL.Sessions.No_Cell then
+               State.Selected_Set (I) := True;
+               State.Selected_Node := I;
+            end if;
+         end;
+      end loop;
+      Set_Notice (State, "Selected all " & Image (Selected_Count (State)) & " nodes");
+      Invalidate_All (State);
+   end Select_All_Nodes;
+
+   function Selected_Count (State : View_State) return Natural is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Total : Natural := 0;
+   begin
+      for I in 1 .. Count loop
+         if State.Selected_Set (I) or else State.Selected_Node = I then
+            Total := Total + 1;
+         end if;
+      end loop;
+      return Total;
+   end Selected_Count;
+
+   function Active_Selected_Node (State : View_State) return CCL.Sessions.History_Count is
+     (State.Selected_Node);
+
+   procedure Copy_Nodes
+     (State              : in out View_State;
+      Clip               : out Node_Clipboard;
+      Include_Downstream : Boolean := False)
+   is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Chosen : Selection_Flags := State.Selected_Set;
+      Min_X : Integer := Integer'Last;
+      Min_Y : Integer := Integer'Last;
+      Has_Any : Boolean := False;
+
+      function In_Chosen_Cell (ID : Positive) return Boolean is
+         Idx : constant CCL.Sessions.History_Count := CCL.Sessions.Index_Of_Cell (State.Session, ID);
+      begin
+         return Idx in 1 .. Count and then Chosen (Idx);
+      end In_Chosen_Cell;
+
+      procedure Add_Boundary (Dep_ID : Positive) is
+         U : constant CCL.Sessions.History_Count := CCL.Sessions.Index_Of_Cell (State.Session, Dep_ID);
+         UE : CCL.Sessions.Submission;
+         UF : Boolean;
+      begin
+         for K in 1 .. Clip.Boundary_Count loop
+            if Clip.Boundaries (K).Old_ID = Dep_ID then
+               return;
+            end if;
+         end loop;
+         if Clip.Boundary_Count = Clip.Boundaries'Last then
+            return;
+         end if;
+         Clip.Boundary_Count := Clip.Boundary_Count + 1;
+         declare
+            B : Boundary_Ref renames Clip.Boundaries (Clip.Boundary_Count);
+         begin
+            B := (Old_ID => Dep_ID, others => <>);
+            if U in 1 .. Count then
+               CCL.Sessions.Recall (State.Session, U, UE, UF);
+               if UF then
+                  B.Alias_Len := UE.Alias_Length;
+                  B.Old_Alias (1 .. B.Alias_Len) := UE.Alias (1 .. B.Alias_Len);
+                  declare
+                     T : constant String := CCL.Sessions.Result_Type_Image (UE.Outcome);
+                     TL : constant Natural := Natural'Min (T'Length, B.Type_Name'Length);
+                  begin
+                     B.Type_Len := TL;
+                     B.Type_Name (1 .. TL) := T (T'First .. T'First + TL - 1);
+                  end;
+               end if;
+            end if;
+         end;
+      end Add_Boundary;
+   begin
+      Clip := (others => <>);
+      if State.Selected_Node in 1 .. Count then
+         Chosen (State.Selected_Node) := True;
+      end if;
+      if Include_Downstream then
+         declare
+            Grew : Boolean := True;
+         begin
+            while Grew loop
+               Grew := False;
+               for I in 1 .. Count loop
+                  if not Chosen (I) then
+                     declare
+                        E : CCL.Sessions.Submission;
+                        Found : Boolean;
+                     begin
+                        CCL.Sessions.Recall (State.Session, I, E, Found);
+                        if Found and then not E.Deleted then
+                           for D in 1 .. E.Dep_Count loop
+                              if In_Chosen_Cell (E.Deps (D)) then
+                                 Chosen (I) := True;
+                                 Grew := True;
+                                 exit;
+                              end if;
+                           end loop;
+                        end if;
+                     end;
+                  end if;
+               end loop;
+            end loop;
+         end;
+      end if;
+
+      --  Find origin top-left of chosen nodes.
+      for I in 1 .. Count loop
+         if Chosen (I) then
+            declare
+               E : CCL.Sessions.Submission;
+               Found : Boolean;
+            begin
+               CCL.Sessions.Recall (State.Session, I, E, Found);
+               if Found and then not E.Deleted and then E.Cell_ID /= CCL.Sessions.No_Cell then
+                  Has_Any := True;
+                  Min_X := Integer'Min (Min_X, State.Meta (I).Graph_X);
+                  Min_Y := Integer'Min (Min_Y, State.Meta (I).Graph_Y);
+               else
+                  Chosen (I) := False;
+               end if;
+            end;
+         end if;
+      end loop;
+      if not Has_Any then
+         Set_Notice (State, "Select one or more nodes first to copy");
+         return;
+      end if;
+
+      Clip.Origin_X := Min_X;
+      Clip.Origin_Y := Min_Y;
+
+      --  Emit copied nodes in history/topological order (deps always precede dependents).
+      for I in 1 .. Count loop
+         if Chosen (I) and then Clip.Node_Count < Clip.Nodes'Last then
+            declare
+               E : CCL.Sessions.Submission;
+               Found : Boolean;
+            begin
+               CCL.Sessions.Recall (State.Session, I, E, Found);
+               if Found and then not E.Deleted and then E.Cell_ID /= CCL.Sessions.No_Cell then
+                  Clip.Node_Count := Clip.Node_Count + 1;
+                  declare
+                     N : Copied_Node renames Clip.Nodes (Clip.Node_Count);
+                     SL : constant Natural := Natural'Min (E.Source_Length, N.Source'Length);
+                  begin
+                     N.Old_ID := E.Cell_ID;
+                     N.Alias_Len := E.Alias_Length;
+                     N.Alias (1 .. N.Alias_Len) := E.Alias (1 .. N.Alias_Len);
+                     N.Src_Len := SL;
+                     N.Source (1 .. SL) := E.Source (1 .. SL);
+                     N.Rel_X := State.Meta (I).Graph_X - Min_X;
+                     N.Rel_Y := State.Meta (I).Graph_Y - Min_Y;
+                     N.Width := State.Meta (I).Graph_W;
+                     N.Height := State.Meta (I).Graph_H;
+                     N.Is_Input := State.Meta (I).Is_Input;
+                     N.Expanded := State.Meta (I).Expanded;
+                  end;
+                  for D in 1 .. E.Dep_Count loop
+                     if not In_Chosen_Cell (E.Deps (D)) then
+                        Add_Boundary (E.Deps (D));
+                     end if;
+                  end loop;
+               end if;
+            end;
+         end if;
+      end loop;
+      Set_Notice (State, "Copied " & Image (Clip.Node_Count) & " node(s)" &
+                  (if Clip.Boundary_Count > 0
+                   then " (" & Image (Clip.Boundary_Count) & " external input(s) — Ctrl+Shift+V to wire to neighbor)"
+                   else ""));
+      Mark_Damage (State, State.Last_Dock);
+   end Copy_Nodes;
+
+   procedure Paste_Nodes
+     (State              : in out View_State;
+      Clip               : Node_Clipboard;
+      Rewire_To_Selected : Boolean := False;
+      Pasted_Count       : out Natural)
+   is
+      Max_Maps : constant := CCL.Sessions.Maximum_History + 16;
+      Maps     : CCL.Sessions.Ref_Map_Array (1 .. Max_Maps) := [others => <>];
+      Map_Len  : Natural := 0;
+      Anchor_X : Integer := Clip.Origin_X + 42;
+      Anchor_Y : Integer := Clip.Origin_Y + 42;
+      Bound_Matched : Natural := 0;
+      Target_ID : CCL.Sessions.Cell_Number := CCL.Sessions.No_Cell;
+      New_Sel   : Selection_Flags := [others => False];
+      Last_New  : CCL.Sessions.History_Count := 0;
+
+      function Unwrap_Conflicting_Define (Raw : String; Alias : String) return String is
+         Prefix : constant String := "(define " & Alias & " ";
+      begin
+         if Alias'Length > 0 and then CCL.Sessions.Has_Value (State.Session, Alias)
+           and then Raw'Length > Prefix'Length + 1
+           and then Raw (Raw'First .. Raw'First + Prefix'Length - 1) = Prefix
+           and then Raw (Raw'Last) = ')'
+         then
+            return Raw (Raw'First + Prefix'Length .. Raw'Last - 1);
+         end if;
+         return Raw;
+      end Unwrap_Conflicting_Define;
+   begin
+      Pasted_Count := 0;
+      if Clip.Node_Count = 0 then
+         Set_Notice (State, "Node clipboard is empty — Copy a node or subgraph first");
+         Mark_Damage (State, State.Last_Dock);
+         return;
+      end if;
+
+      --  Type-checked neighbor rewiring ("Paste & Wire to Selected"):
+      --  bind matching-type external boundary input(s) to the selected neighbor!
+      if Rewire_To_Selected then
+         declare
+            Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+            TE : CCL.Sessions.Submission;
+            TF : Boolean;
+         begin
+            if State.Selected_Node not in 1 .. Count then
+               Set_Notice (State, "Select a target neighbor node first for Paste & Wire");
+               Mark_Damage (State, State.Last_Dock);
+               return;
+            end if;
+            CCL.Sessions.Recall (State.Session, State.Selected_Node, TE, TF);
+            if not TF or else TE.Deleted or else TE.Cell_ID = CCL.Sessions.No_Cell
+              or else TE.Outcome.Status /= CCL.Language.Succeeded
+            then
+               Set_Notice (State, "Selected target node has no valid typed output");
+               Mark_Damage (State, State.Last_Dock);
+               return;
+            end if;
+            Target_ID := TE.Cell_ID;
+            declare
+               Target_Type : constant String := CCL.Sessions.Result_Type_Image (TE.Outcome);
+            begin
+               for B in 1 .. Clip.Boundary_Count loop
+                  declare
+                     BR : Boundary_Ref renames Clip.Boundaries (B);
+                     BT : constant String := BR.Type_Name (1 .. BR.Type_Len);
+                  begin
+                     if BT'Length = 0 or else Target_Type'Length = 0 or else BT = Target_Type then
+                        if Map_Len < Max_Maps then
+                           Map_Len := Map_Len + 1;
+                           Maps (Map_Len) :=
+                             (Old_ID    => BR.Old_ID,
+                              Old_Alias => BR.Old_Alias,
+                              Alias_Len => BR.Alias_Len,
+                              New_ID    => Target_ID);
+                           Bound_Matched := Bound_Matched + 1;
+                        end if;
+                     end if;
+                  end;
+               end loop;
+               if Clip.Boundary_Count > 0 and then Bound_Matched = 0 then
+                  Set_Notice (State, "Refused Paste & Wire to %" & Image (Target_ID) &
+                              " (" & Target_Type & "): copied subgraph expects " &
+                              Clip.Boundaries (1).Type_Name (1 .. Clip.Boundaries (1).Type_Len));
+                  Mark_Damage (State, State.Last_Dock);
+                  return;
+               end if;
+               --  Place the pasted pipeline neatly to the right of the target neighbor!
+               Anchor_X := State.Meta (State.Selected_Node).Graph_X +
+                 Integer (State.Meta (State.Selected_Node).Graph_W) + 58;
+               Anchor_Y := State.Meta (State.Selected_Node).Graph_Y;
+            end;
+         end;
+      end if;
+
+      for K in 1 .. Clip.Node_Count loop
+         declare
+            CN : Copied_Node renames Clip.Nodes (K);
+            Raw : constant String :=
+              Unwrap_Conflicting_Define (CN.Source (1 .. CN.Src_Len), CN.Alias (1 .. CN.Alias_Len));
+            Rewritten : String (1 .. CCL.Language.DEFAULT_SOURCE_ROOM) := [others => ' '];
+            RW_Len : Natural := 0;
+            Did_Rewrite : Boolean := False;
+            Outcome : CCL.Language.Interpretation_Result;
+            Before  : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+            Started : constant Interfaces.Unsigned_64 := Now_Ms;
+            Finished : Interfaces.Unsigned_64;
+            After   : CCL.Sessions.History_Count;
+            NE      : CCL.Sessions.Submission;
+            NF      : Boolean;
+         begin
+            if Map_Len > 0 then
+               CCL.Sessions.Substitute_Cell_Refs (Raw, Maps (1 .. Map_Len), Rewritten, RW_Len, Did_Rewrite);
+            else
+               RW_Len := Natural'Min (Raw'Length, Rewritten'Length);
+               Rewritten (1 .. RW_Len) := Raw (Raw'First .. Raw'First + RW_Len - 1);
+            end if;
+            pragma Unreferenced (Did_Rewrite);
+
+            Execute (State.Session, Rewritten (1 .. RW_Len), CCL.Sessions.Default_Fuel, Outcome);
+            Finished := Now_Ms;
+            After := CCL.Sessions.Length (State.Session);
+            if After > 0 then
+               if After = Before then
+                  State.Meta (1 .. CCL.Sessions.Maximum_History - 1) :=
+                    State.Meta (2 .. CCL.Sessions.Maximum_History);
+               end if;
+               State.Meta (After) :=
+                 (Elapsed_Ms => (if Finished >= Started then Finished - Started else 0),
+                  Fuel_Used  => CCL.Sessions.Default_Fuel -
+                    Natural'Min (Outcome.Fuel_Remaining, CCL.Sessions.Default_Fuel),
+                  Is_Input   => CN.Is_Input,
+                  Expanded   => CN.Expanded,
+                  Graph_Pinned => True,
+                  Size_Pinned  => True,
+                  Graph_X    => Anchor_X + CN.Rel_X,
+                  Graph_Y    => Anchor_Y + CN.Rel_Y,
+                  Graph_W    => CN.Width,
+                  Graph_H    => CN.Height,
+                  others     => <>);
+               New_Sel (After) := True;
+               Last_New := After;
+               Pasted_Count := Pasted_Count + 1;
+               CCL.Sessions.Recall (State.Session, After, NE, NF);
+               if NF and then NE.Cell_ID /= CCL.Sessions.No_Cell and then Map_Len < Max_Maps then
+                  Map_Len := Map_Len + 1;
+                  Maps (Map_Len) :=
+                    (Old_ID    => CN.Old_ID,
+                     Old_Alias => CN.Alias,
+                     Alias_Len => CN.Alias_Len,
+                     New_ID    => NE.Cell_ID);
+               end if;
+            end if;
+         end;
+      end loop;
+
+      State.Selected_Set := New_Sel;
+      State.Selected_Node := Last_New;
+      if Rewire_To_Selected and then Target_ID /= CCL.Sessions.No_Cell then
+         Set_Notice (State, "Pasted " & Image (Pasted_Count) & " node(s) wired to neighbor %" &
+                     Image (Target_ID) & " (" & Image (Bound_Matched) & " input(s) bound)");
+      else
+         Set_Notice (State, "Pasted " & Image (Pasted_Count) & " node(s) with internal edges remapped");
+      end if;
+      Invalidate_All (State);
+   end Paste_Nodes;
+
+   --  Human-readable, valid CCL sheet file preserving node layout & graph view!
+   function Export_Sheet_File (State : View_State) return String is
+      Count : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+      Buf : String (1 .. 4_096) := [others => ' '];
+      Len : Natural := 0;
+      procedure Put (S : String) is
+      begin
+         if Len + S'Length <= Buf'Length then
+            Buf (Len + 1 .. Len + S'Length) := S;
+            Len := Len + S'Length;
+         end if;
+      end Put;
+      function Int_Img (V : Integer) return String is
+         S : constant String := Integer'Image (V);
+      begin
+         return (if S (S'First) = ' ' then S (S'First + 1 .. S'Last) else S);
+      end Int_Img;
+   begin
+      Put ("# cubit-sheet v1 mode=" & (if State.Graph_Mode then "graph" else "console") &
+           " zoom=" & Image (State.Graph_View.Zoom) &
+           " pan=" & Int_Img (State.Graph_View.Pan_X) & "," & Int_Img (State.Graph_View.Pan_Y) & ASCII.LF);
+      for I in 1 .. Count loop
+         declare
+            E : CCL.Sessions.Submission;
+            Found : Boolean;
+         begin
+            CCL.Sessions.Recall (State.Session, I, E, Found);
+            if Found and then not E.Deleted and then E.Cell_ID /= CCL.Sessions.No_Cell then
+               Put ("# @node x=" & Int_Img (State.Meta (I).Graph_X) &
+                    " y=" & Int_Img (State.Meta (I).Graph_Y) &
+                    " w=" & Image (State.Meta (I).Graph_W) &
+                    " h=" & Image (State.Meta (I).Graph_H) &
+                    (if State.Meta (I).Is_Input then " input=1" else "") &
+                    (if State.Meta (I).Expanded then " expanded=1" else "") &
+                    ASCII.LF);
+               --  Collapse embedded newlines inside a cell to spaces for clean 1-line-per-cell reload.
+               declare
+                  Src : constant String := E.Source (1 .. E.Source_Length);
+                  Line : String (1 .. Src'Length);
+               begin
+                  for K in Src'Range loop
+                     Line (K - Src'First + 1) :=
+                       (if Src (K) in ASCII.LF | ASCII.CR then ' ' else Src (K));
+                  end loop;
+                  Put (Line & ASCII.LF);
+               end;
+            end if;
+         end;
+      end loop;
+      return Buf (1 .. Len);
+   end Export_Sheet_File;
+
+   procedure Import_Sheet_File
+     (State        : in out View_State;
+      Text         : String;
+      Loaded_Nodes : out Natural)
+   is
+      Pos : Natural := Text'First;
+      Pending_Meta : Boolean := False;
+      MX, MY : Integer := 0;
+      MW : Positive := 320;
+      MH : Positive := 128;
+      M_Input, M_Exp : Boolean := False;
+      Want_Graph : Boolean := True;
+      Want_Zoom  : NG.Zoom_Percent := NG.Default_Zoom;
+      Want_Pan_X, Want_Pan_Y : Integer := 0;
+
+      function Parse_Key_Int (Line, Key : String; Default : Integer) return Integer is
+         K_Len : constant Natural := Key'Length;
+      begin
+         if Line'Length < K_Len then return Default; end if;
+         for I in Line'First .. Line'Last - K_Len + 1 loop
+            if Line (I .. I + K_Len - 1) = Key then
+               declare
+                  P : Natural := I + K_Len;
+                  Neg : Boolean := False;
+                  Acc : Integer := 0;
+                  Any : Boolean := False;
+               begin
+                  if P <= Line'Last and then Line (P) = '-' then
+                     Neg := True;
+                     P := P + 1;
+                  end if;
+                  while P <= Line'Last and then Line (P) in '0' .. '9' loop
+                     Any := True;
+                     if Acc < 100_000 then
+                        Acc := Acc * 10 + (Character'Pos (Line (P)) - Character'Pos ('0'));
+                     end if;
+                     P := P + 1;
+                  end loop;
+                  if Any then
+                     return (if Neg then -Acc else Acc);
+                  end if;
+               end;
+            end if;
+         end loop;
+         return Default;
+      end Parse_Key_Int;
+
+      function Has_Token (Line, Needle : String) return Boolean is
+      begin
+         if Line'Length < Needle'Length then return False; end if;
+         for I in Line'First .. Line'Last - Needle'Length + 1 loop
+            if Line (I .. I + Needle'Length - 1) = Needle then return True; end if;
+         end loop;
+         return False;
+      end Has_Token;
+   begin
+      Loaded_Nodes := 0;
+      CCL.Sessions.Clear_History (State.Session);
+      CCL.Sessions.Reset_Environment (State.Session);
+      State.Meta := [others => <>];
+      State.Shown := [others => <>];
+      State.Selected_Node := 0;
+      State.Selected_Set := [others => False];
+      State.Editing_Node := 0;
+      State.Scroll := 0;
+      Node_Grid.Clear (State.Spatial_Index);
+
+      while Pos <= Text'Last loop
+         declare
+            Line_Start : constant Natural := Pos;
+            Line_End   : Natural := Pos;
+         begin
+            while Line_End <= Text'Last and then Text (Line_End) not in ASCII.LF | ASCII.CR loop
+               Line_End := Line_End + 1;
+            end loop;
+            Pos := Line_End;
+            while Pos <= Text'Last and then Text (Pos) in ASCII.LF | ASCII.CR loop
+               Pos := Pos + 1;
+            end loop;
+            declare
+               Raw : constant String := Text (Line_Start .. Line_End - 1);
+               F : Natural := Raw'First;
+               L : Natural := Raw'Last;
+            begin
+               while F <= L and then Raw (F) = ' ' loop F := F + 1; end loop;
+               while L >= F and then Raw (L) = ' ' loop L := L - 1; end loop;
+               if F <= L then
+                  declare
+                     Trim : constant String := Raw (F .. L);
+                  begin
+                     if Trim'Length >= 13 and then Trim (Trim'First .. Trim'First + 12) = "# cubit-sheet" then
+                        Want_Graph := not Has_Token (Trim, "mode=console");
+                        declare
+                           Z : constant Integer := Parse_Key_Int (Trim, "zoom=", 100);
+                        begin
+                           if Z in NG.Zoom_Percent then
+                              Want_Zoom := NG.Zoom_Percent (Z);
+                           end if;
+                        end;
+                        Want_Pan_X := Parse_Key_Int (Trim, "pan=", 0);
+                        for C_Idx in Trim'Range loop
+                           if Trim (C_Idx) = ',' and then C_Idx < Trim'Last then
+                              Want_Pan_Y := Parse_Key_Int (Trim (C_Idx .. Trim'Last), ",", 0);
+                              exit;
+                           end if;
+                        end loop;
+                     elsif Trim'Length >= 7 and then Trim (Trim'First .. Trim'First + 6) = "# @node" then
+                        Pending_Meta := True;
+                        MX := Parse_Key_Int (Trim, "x=", 24);
+                        MY := Parse_Key_Int (Trim, "y=", 24);
+                        MW := Positive (Integer'Max (220, Integer'Min (920, Parse_Key_Int (Trim, "w=", 320))));
+                        MH := Positive (Integer'Max (96, Integer'Min (640, Parse_Key_Int (Trim, "h=", 128))));
+                        M_Input := Has_Token (Trim, "input=1");
+                        M_Exp := Has_Token (Trim, "expanded=1");
+                     elsif Trim (Trim'First) /= '#' then
+                        declare
+                           Outcome : CCL.Language.Interpretation_Result;
+                           Before  : constant CCL.Sessions.History_Count := CCL.Sessions.Length (State.Session);
+                           Started : constant Interfaces.Unsigned_64 := Now_Ms;
+                           Finished : Interfaces.Unsigned_64;
+                           After   : CCL.Sessions.History_Count;
+                        begin
+                           Execute (State.Session, Trim, CCL.Sessions.Default_Fuel, Outcome);
+                           Finished := Now_Ms;
+                           After := CCL.Sessions.Length (State.Session);
+                           if After > 0 then
+                              if After = Before then
+                                 State.Meta (1 .. CCL.Sessions.Maximum_History - 1) :=
+                                   State.Meta (2 .. CCL.Sessions.Maximum_History);
+                              end if;
+                              State.Meta (After) :=
+                                (Elapsed_Ms => (if Finished >= Started then Finished - Started else 0),
+                                 Fuel_Used  => CCL.Sessions.Default_Fuel -
+                                   Natural'Min (Outcome.Fuel_Remaining, CCL.Sessions.Default_Fuel),
+                                 Is_Input     => (if Pending_Meta then M_Input else False),
+                                 Expanded     => (if Pending_Meta then M_Exp else False),
+                                 Graph_Pinned => Pending_Meta,
+                                 Size_Pinned  => Pending_Meta,
+                                 Graph_X      => (if Pending_Meta then MX else 0),
+                                 Graph_Y      => (if Pending_Meta then MY else 0),
+                                 Graph_W      => (if Pending_Meta then MW else 320),
+                                 Graph_H      => (if Pending_Meta then MH else 128),
+                                 others       => <>);
+                              Loaded_Nodes := Loaded_Nodes + 1;
+                           end if;
+                           Pending_Meta := False;
+                        end;
+                     end if;
+                  end;
+               end if;
+            end;
+         end;
+      end loop;
+
+      State.Graph_Mode := Want_Graph;
+      State.Graph_View := (Pan_X => Want_Pan_X, Pan_Y => Want_Pan_Y, Zoom => Want_Zoom);
+      Set_Notice (State, "Loaded sheet (" & Image (Loaded_Nodes) & " cell(s))");
+      Invalidate_All (State);
+   end Import_Sheet_File;
+
+   function Is_Stale (State : View_State; Index : Positive) return Boolean is
+     (Index <= CCL.Sessions.Maximum_History and then State.Meta (Index).Stale);
 
    function Live_Runs (State : View_State; Index : Positive) return Natural is
      (if Index <= CCL.Sessions.Maximum_History and then State.Meta (Index).Live
@@ -2438,6 +6330,7 @@ package body CCL_Console_View is
       Changed := False;
       if Edit.Selection_First (State.Input) /= Edit.Selection_Last (State.Input) then
          Edit.Backspace (State.Input, Changed);
+         if Changed then Invalidate_All (State); end if;
       end if;
    end Delete_Selection;
 
@@ -2446,11 +6339,22 @@ package body CCL_Console_View is
    begin
       Edit.Insert (State.Input, Text, Changed);
       State.Recalled := 0;
+      if Changed then Invalidate_All (State); end if;
    end Insert_Pasted;
 
    function Pointer_Style (State : View_State) return CuBit.UI.Pointer_Cursor_Style is
-     (if State.Hovered in 1 .. State.Hit_Total and then State.Hits (State.Hovered).Kind = Input_Hit
-      then Pointer_Text else Pointer_Default);
+     (if State.Resize_Node > 0
+        or else (State.Hovered in 1 .. State.Hit_Total
+                 and then State.Hits (State.Hovered).Kind = Node_Resize_Hit)
+      then Pointer_Resize_Diagonal
+      elsif State.Resize_Item > 0
+        or else (State.Hovered in 1 .. State.Hit_Total
+                 and then State.Hits (State.Hovered).Kind = Col_Resize_Hit)
+      then Pointer_Resize_Horizontal
+      elsif State.Hovered in 1 .. State.Hit_Total
+        and then State.Hits (State.Hovered).Kind in Input_Hit | Node_Input_Field_Hit
+      then Pointer_Text
+      else Pointer_Default);
    function Region
      (State : View_State; Kind : Region_Kind; Index : Positive) return CuBit.UI.Rect
    is
@@ -2461,7 +6365,22 @@ package body CCL_Console_View is
             when Example => Example_Hit, when Input => Input_Hit,
             when Suggestion => Completion_Hit, when Table_Cell => Cell_Hit,
             when Table_Header => Header_Hit, when Live_Mark => Live_Hit,
-            when Article_Link => Link_Hit, when Article_Page => Page_Hit);
+            when Article_Link => Link_Hit, when Article_Page => Page_Hit,
+            when Cell_Ref => Cell_Ref_Hit, when Dep_Chip => Dep_Chip_Hit,
+            when Mode_Toggle => Mode_Toggle_Hit, when Run_Cell => Run_Cell_Hit,
+            when Freeze_Cell => Freeze_Cell_Hit,
+            when Graph_Zoom_In => Graph_Zoom_In_Hit,
+            when Graph_Zoom_Out => Graph_Zoom_Out_Hit,
+            when Graph_Fit => Graph_Fit_Hit,
+            when Graph_Tidy => Graph_Tidy_Hit,
+            when Graph_Add_Input => Graph_Add_Input_Hit,
+            when Node_Edit_Button => Node_Edit_Hit,
+            when Node_Filter_Button => Node_Filter_Hit,
+            when Col_Resize => Col_Resize_Hit,
+            when Node_Resize => Node_Resize_Hit,
+            when Node_Expand => Node_Expand_Hit,
+            when Node_Delete => Node_Delete_Hit,
+            when Graph_Undo => Graph_Undo_Hit);
       Seen : Natural := 0;
    begin
       for I in 1 .. State.Hit_Total loop

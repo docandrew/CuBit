@@ -55,6 +55,11 @@ is
    Reply_Broker_Full    : constant Unsigned_32 := 16#0000_D1F3#;
 
    --  procmgr Trust Domain policy plane & read-only Trust Map labels.
+   --  Scoped admin service role (native-runtime-services.ccl: "domain-control")
+   --  badged with Domain_Control_Tag (no Grant) by procmgr.
+   Domain_Control_Role     : constant Unsigned_64 := 58;
+   Domain_Control_Tag      : constant Unsigned_64 := 16#444F_4D43_0000_0001#;
+
    Op_Domain_List          : constant Unsigned_32 := 16#0000_D201#;
    Op_Domain_Inspect       : constant Unsigned_32 := 16#0000_D202#;
    Op_Domain_Spawn_Sub     : constant Unsigned_32 := 16#0000_D203#;
@@ -63,6 +68,7 @@ is
    Op_Domain_Revoke        : constant Unsigned_32 := 16#0000_D206#;
    Op_Domain_Create_Bridge : constant Unsigned_32 := 16#0000_D207#;
    Op_Domain_Update_Claims : constant Unsigned_32 := 16#0000_D208#;
+   Op_Domain_Authority     : constant Unsigned_32 := 16#0000_D209#;
 
    ---------------------------------------------------------------------------
    --  2. Strong domain policy wire enums & bounded subtypes
@@ -289,6 +295,36 @@ is
       Post   => (if Valid and then not Spec.Has_Target then
                     Spec.Target_Domain = DI.No_Domain);
 
+   --  3g. procmgr Op_Domain_Authority (5-W Effective Authority query)
+   --  Target_PID /= 0 queries a process + its Zone; Target_PID = 0 with
+   --  Target_Domain /= No_Domain queries a Zone directly; both zero queries
+   --  the caller's own effective authority ("self").
+   type Authority_Query is record
+      Target_PID    : Unsigned_64        := 0;
+      Target_Domain : DI.Domain_Identity := DI.No_Domain;
+   end record;
+
+   function Encode_Authority_Query (Query : Authority_Query) return Encoded_Control
+   with
+      Global => null,
+      Post   => Encode_Authority_Query'Result.Label = Op_Domain_Authority
+                and then Encode_Authority_Query'Result.Length = 2;
+
+   procedure Decode_Authority_Query
+     (Words  : Wire_Words;
+      Length : Natural;
+      Query  : out Authority_Query;
+      Valid  : out Boolean)
+   with
+      Global => null,
+      Post   => Valid = (Length >= 2)
+                and then (if Valid then
+                             Query.Target_PID = Words (0)
+                             and then Query.Target_Domain = DI.From_Word (Words (1))
+                          else
+                             Query.Target_PID = 0
+                             and then Query.Target_Domain = DI.No_Domain);
+
    ---------------------------------------------------------------------------
    --  4. Ghost round-trip proof lemmas (proved at gnatprove level 2)
    ---------------------------------------------------------------------------
@@ -335,6 +371,11 @@ is
       Global => null,
       Pre    => (if not Spec.Has_Target then Spec.Target_Domain = DI.No_Domain);
 
+   procedure Lemma_Authority_Query_Roundtrip (Query : Authority_Query)
+   with
+      Ghost,
+      Global => null;
+
    ---------------------------------------------------------------------------
    --  5. Read-only Trust Map summary entry (56 bytes, fixed layout for Desktop)
    ---------------------------------------------------------------------------
@@ -378,16 +419,170 @@ is
      (Trust_Map_Entry'Size /= 56 * 8,
       "Trust_Map_Entry wire size must remain 56 bytes");
 
-   --  Helper: check whether an IPv4 address (host-order u32: a.b.c.d where
-   --  bits 24..31 = a) is loopback, link-local, RFC1918 private, or CGNAT.
+   --  Optional 32-byte loaned metadata on Op_Domain_Spawn_Sub carrying a
+   --  caller-chosen Zone label and 24-bit accent color (CTX-002.3).
+   type Create_Meta_Reserved is array (1 .. 3) of Unsigned_8;
+   type Domain_Create_Meta is record
+      Accent_RGB : Unsigned_32          := 0;
+      Label_Len  : Unsigned_8           := 0;
+      Reserved   : Create_Meta_Reserved := [others => 0];
+      Label      : Label_Text           := [others => ' '];
+   end record;
+   for Domain_Create_Meta use record
+      Accent_RGB at 0 range 0 .. 31;
+      Label_Len  at 4 range 0 .. 7;
+      Reserved   at 5 range 0 .. 23;
+      Label      at 8 range 0 .. 191;
+   end record;
+   pragma Compile_Time_Error
+     (Domain_Create_Meta'Size /= 32 * 8,
+      "Domain_Create_Meta wire size must remain 32 bytes");
+
+   ---------------------------------------------------------------------------
+   --  6. Read-only 5-W Effective Authority Snapshot (512 bytes, fixed layout)
+   --  Answers Who, Where, When, What, and Why for any running process or Zone.
+   ---------------------------------------------------------------------------
+   Max_App_Name_Bytes     : constant := 32;
+   Max_Storage_Root_Bytes : constant := 64;
+   Max_FS_Summary_Bytes   : constant := 128;
+   Max_Basis_Bytes        : constant := 96;
+
+   subtype App_Name_Length     is Natural range 0 .. Max_App_Name_Bytes;
+   subtype Storage_Root_Length is Natural range 0 .. Max_Storage_Root_Bytes;
+   subtype FS_Summary_Length   is Natural range 0 .. Max_FS_Summary_Bytes;
+   subtype Basis_Length        is Natural range 0 .. Max_Basis_Bytes;
+
+   type App_Name_Text     is array (1 .. Max_App_Name_Bytes) of Character;
+   type Storage_Root_Text is array (1 .. Max_Storage_Root_Bytes) of Character;
+   type FS_Summary_Text   is array (1 .. Max_FS_Summary_Bytes) of Character;
+   type Basis_Text        is array (1 .. Max_Basis_Bytes) of Character;
+   type Authority_Padding is array (1 .. 88) of Unsigned_8;
+
+   type Authority_Flags is mod 2 ** 32;
+   Auth_Flag_Active      : constant Authority_Flags := 1;
+   Auth_Flag_Frozen      : constant Authority_Flags := 2;
+   Auth_Flag_Shielded    : constant Authority_Flags := 4;
+   Auth_Flag_Allow_Net   : constant Authority_Flags := 8;
+   Auth_Flag_Allow_LAN   : constant Authority_Flags := 16;
+   Auth_Flag_Allow_DNS   : constant Authority_Flags := 32;
+   Auth_Flag_Allow_Write : constant Authority_Flags := 64;
+   Auth_Flag_System_RO   : constant Authority_Flags := 128;
+   Auth_Flag_Ephemeral   : constant Authority_Flags := 256;
+   Auth_Flag_Require_HW  : constant Authority_Flags := 512;
+   Auth_Flag_Confirmed   : constant Authority_Flags := 1024;
+   Auth_Flag_Allow_Debug : constant Authority_Flags := 2048;
+   Auth_Flag_Is_System   : constant Authority_Flags := 4096;
+
+   Role_Bit_Desktop    : constant Unsigned_32 := 1;
+   Role_Bit_Filesystem : constant Unsigned_32 := 2;
+   Role_Bit_Netstack   : constant Unsigned_32 := 4;
+   Role_Bit_Mixer      : constant Unsigned_32 := 8;
+   Role_Bit_Config     : constant Unsigned_32 := 16;
+   Role_Bit_Secrets    : constant Unsigned_32 := 32;
+   Role_Bit_Printer    : constant Unsigned_32 := 64;
+   Role_Bit_Debug      : constant Unsigned_32 := 128;
+
+   type Authority_Snapshot is record
+      --  WHO & WHERE identity
+      Process_PID        : Unsigned_64 := 0;
+      Launcher_PID       : Unsigned_64 := 0;
+      Domain_Word        : Unsigned_64 := 0;
+      Parent_Word        : Unsigned_64 := 0;
+      --  WHEN timestamps (monotonic ms)
+      Started_Ms         : Unsigned_64 := 0;
+      Now_Ms             : Unsigned_64 := 0;
+      --  WHAT flags, color, roles & caps
+      Flags              : Authority_Flags := 0;
+      Accent_RGB         : Unsigned_32 := 0;
+      Allowed_Roles_Mask : Unsigned_32 := 0;
+      Max_Connections    : Unsigned_16 := 0;
+      Principal_Kind     : Unsigned_8 := 0;
+      Auth_Level         : Unsigned_8 := 0;
+      Presence           : Unsigned_8 := 0;
+      Rank               : Unsigned_8 := 0;
+      Depth              : Unsigned_8 := 0;
+      Subdomain_Budget   : Unsigned_8 := 0;
+      FS_Scope_Count     : Unsigned_8 := 0;
+      Net_Scope_Count    : Unsigned_8 := 0;
+      App_Name_Len       : Unsigned_8 := 0;
+      Zone_Label_Len     : Unsigned_8 := 0;
+      Storage_Root_Len   : Unsigned_8 := 0;
+      FS_Summary_Len     : Unsigned_8 := 0;
+      Basis_Len          : Unsigned_8 := 0;
+      Reserved_0         : Unsigned_8 := 0;
+      Reserved_1         : Unsigned_32 := 0;
+      --  Text fields: Who, Where, What, Why
+      App_Name           : App_Name_Text     := [others => ' '];
+      Zone_Label         : Label_Text        := [others => ' '];
+      Storage_Root       : Storage_Root_Text := [others => ' '];
+      FS_Summary         : FS_Summary_Text   := [others => ' '];
+      Basis              : Basis_Text        := [others => ' '];
+      Reserved_Pad       : Authority_Padding := [others => 0];
+   end record;
+   for Authority_Snapshot use record
+      Process_PID        at 0   range 0 .. 63;
+      Launcher_PID       at 8   range 0 .. 63;
+      Domain_Word        at 16  range 0 .. 63;
+      Parent_Word        at 24  range 0 .. 63;
+      Started_Ms         at 32  range 0 .. 63;
+      Now_Ms             at 40  range 0 .. 63;
+      Flags              at 48  range 0 .. 31;
+      Accent_RGB         at 52  range 0 .. 31;
+      Allowed_Roles_Mask at 56  range 0 .. 31;
+      Max_Connections    at 60  range 0 .. 15;
+      Principal_Kind     at 62  range 0 .. 7;
+      Auth_Level         at 63  range 0 .. 7;
+      Presence           at 64  range 0 .. 7;
+      Rank               at 65  range 0 .. 7;
+      Depth              at 66  range 0 .. 7;
+      Subdomain_Budget   at 67  range 0 .. 7;
+      FS_Scope_Count     at 68  range 0 .. 7;
+      Net_Scope_Count    at 69  range 0 .. 7;
+      App_Name_Len       at 70  range 0 .. 7;
+      Zone_Label_Len     at 71  range 0 .. 7;
+      Storage_Root_Len   at 72  range 0 .. 7;
+      FS_Summary_Len     at 73  range 0 .. 7;
+      Basis_Len          at 74  range 0 .. 7;
+      Reserved_0         at 75  range 0 .. 7;
+      Reserved_1         at 76  range 0 .. 31;
+      App_Name           at 80  range 0 .. 255;
+      Zone_Label         at 112 range 0 .. 191;
+      Storage_Root       at 136 range 0 .. 511;
+      FS_Summary         at 200 range 0 .. 1023;
+      Basis              at 328 range 0 .. 767;
+      Reserved_Pad       at 424 range 0 .. 703;
+   end record;
+   pragma Compile_Time_Error
+     (Authority_Snapshot'Size /= 512 * 8,
+      "Authority_Snapshot wire size must remain 512 bytes");
+
+   --  SEC-027.7 (H8): RFC 6890 global-unicast IPv4 allowlist (host-order u32:
+   --  a.b.c.d where bits 24..31 = a). Rejects 0/8, 10/8, 100.64/10 (CGNAT),
+   --  127/8 (loopback), 169.254/16 (link-local), 172.16/12, 192.0.0/24,
+   --  192.0.2/24 (TEST-NET-1), 192.88.99/24 (6to4), 192.168/16,
+   --  198.18/15 (benchmarking), 198.51.100/24 (TEST-NET-2),
+   --  203.0.113/24 (TEST-NET-3), 224/4 (multicast/mDNS/SSDP), and
+   --  240/4 (reserved & 255.255.255.255 broadcast).
+   function Is_Global_Unicast_IPv4 (Addr : Unsigned_32) return Boolean is
+     (not (Shift_Right (Addr, 24) = 0                           --  0.0.0.0/8
+           or else Shift_Right (Addr, 24) = 10                  --  10.0.0.0/8
+           or else Shift_Right (Addr, 22) = 16#191#             --  100.64.0.0/10
+           or else Shift_Right (Addr, 24) = 127                 --  127.0.0.0/8
+           or else Shift_Right (Addr, 16) = 16#A9FE#            --  169.254.0.0/16
+           or else Shift_Right (Addr, 20) = 16#AC1#             --  172.16.0.0/12
+           or else Shift_Right (Addr, 8)  = 16#C00000#          --  192.0.0.0/24
+           or else Shift_Right (Addr, 8)  = 16#C00002#          --  192.0.2.0/24
+           or else Shift_Right (Addr, 8)  = 16#C05863#          --  192.88.99.0/24
+           or else Shift_Right (Addr, 16) = 16#C0A8#            --  192.168.0.0/16
+           or else Shift_Right (Addr, 17) = 16#6309#            --  198.18.0.0/15
+           or else Shift_Right (Addr, 8)  = 16#C63364#          --  198.51.100.0/24
+           or else Shift_Right (Addr, 8)  = 16#CB0071#          --  203.0.113.0/24
+           or else Shift_Right (Addr, 28) >= 14));              --  224.0.0.0/4 & 240.0.0.0/4
+
+   --  Non-global / local / special-purpose IPv4 predicate (complement of
+   --  Is_Global_Unicast_IPv4 so deny-LAN ceilings default-deny all non-global IPs).
    function Is_Private_Or_Local_IPv4 (Addr : Unsigned_32) return Boolean is
-     (Shift_Right (Addr, 24) = 10                               --  10.0.0.0/8
-      or else Shift_Right (Addr, 24) = 127                      --  127.0.0.0/8
-      or else Shift_Right (Addr, 24) = 0                        --  0.0.0.0/8
-      or else Shift_Right (Addr, 20) = 16#AC1#                  --  172.16.0.0/12
-      or else Shift_Right (Addr, 16) = 16#C0A8#                 --  192.168.0.0/16
-      or else Shift_Right (Addr, 16) = 16#A9FE#                 --  169.254.0.0/16
-      or else Shift_Right (Addr, 22) = 16#191#);                --  100.64.0.0/10
+     (not Is_Global_Unicast_IPv4 (Addr));
 
 private
    --  Private wire bit layout definitions (never exposed to callers).
@@ -534,5 +729,14 @@ private
                or Shift_Left (Encode_Issuer (Spec.Issuer), 4)
                or (if Spec.Seat_Switch then Bit_UC_Seat else 0),
           3 => (if Spec.Has_Target then DI.To_Word (Spec.Target_Domain) else 0)]));
+
+   function Encode_Authority_Query (Query : Authority_Query) return Encoded_Control is
+     ((Label  => Op_Domain_Authority,
+       Length => 2,
+       Words  =>
+         [0 => Query.Target_PID,
+          1 => DI.To_Word (Query.Target_Domain),
+          2 => 0,
+          3 => 0]));
 
 end Domain_Control_ABI;

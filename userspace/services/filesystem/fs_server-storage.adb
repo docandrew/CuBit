@@ -661,11 +661,12 @@ package body Fs_Server.Storage is
       package FP renames CuBit.Filesystem_Places;
       wire : FA.Wire_Bytes (1 .. FA.Maximum_Entries * FA.Wire_Entry_Bytes);
       scopeCount : Natural;
-      --  Every registered volume, the boot archive and the optical disc.
-      FIXED_STORES : constant := 2;
+      --  Every registered volume, the @system logical alias, the boot archive and the optical disc.
+      FIXED_STORES : constant := 3;
       present : FP.Root_Table (1 .. Natural (Count (Volumes)) + FIXED_STORES);
       used : Natural := 0;
       needed : Natural;
+      systemAdmitted : Boolean := False;
 
       procedure add (name : String) is
       begin
@@ -684,10 +685,16 @@ package body Fs_Server.Storage is
                ensureVolume (v, admission);
                if admission = Admitted then
                   add (Volume_List.Name (Volumes, v));
+                  if v = Volume_List.System_Volume (Volumes) then
+                     systemAdmitted := True;
+                  end if;
                end if;
             end;
          end if;
       end loop;
+      if systemAdmitted then
+         add (Volume_List.System_Name);
+      end if;
       if cpioOk then
          add (Volume_List.Boot_Archive_Name);
       end if;

@@ -36,16 +36,9 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
    Tickets : G.State;
    Transfer : CDP.Transfer_Token := CDP.No_Transfer_Token;
    Strict_Mode : Boolean := False;
-   Slot_Domains : array (CS.Slot_Index) of DI.Domain_Identity :=
-     [others => DI.System_Domain];
-   Slot_Ranks : array (CS.Slot_Index) of CDP.Classification_Rank :=
-     [others => CDP.Unranked_Peer];
    --  Content passes through here between the client's window and the
    --  store, and is zeroed after every request: no secret lingers.
    Staging : CS.Payload_Bytes := [others => 0];
-
-   function Effective_Domain (Id : DI.Domain_Identity) return DI.Domain_Identity is
-     (if Id = DI.No_Domain then DI.System_Domain else Id);
 
    subtype Window_Bytes is CS.Payload_Bytes;
 
@@ -167,8 +160,16 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
       if not Decoded.Accepted then
          return Offer_Reply ((Status => DP.Invalid_Request));
       end if;
+      if Request.senderDomain = DI.No_Domain then
+         Desktop_Logs.Write ("desktop: clipboard offer denied reason=no-domain" & LF);
+         return Offer_Refused (DP.Denied);
+      end if;
       if DTD.Is_Locked then
          Desktop_Logs.Write ("desktop: clipboard offer denied reason=seat-locked" & LF);
+         return Offer_Refused (DP.Denied);
+      end if;
+      if DTD.Is_Frozen (Request.senderDomain) then
+         Desktop_Logs.Write ("desktop: clipboard offer denied reason=domain-frozen" & LF);
          return Offer_Refused (DP.Denied);
       end if;
       if not Authorized (From, Decoded.Value.Surface, Focus, Focus_Owner,
@@ -200,19 +201,12 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
       CuBit.Memory_Loans.Close_Mapped (Buf_Mem);
       CS.Offer (History, CS.Source_Identity (CuBit.Messages.To_Word (From)),
                 CS.Millisecond (Now), To_Store (Decoded.Value.Kind), Shape,
-                Staging, Name, Outcome);
+                Staging, Name, Outcome,
+                Owner_Domain => DI.To_Word (Request.senderDomain),
+                Owner_Rank   => Unsigned_8 (DTD.Rank_Of (Request.senderDomain)));
       Staging := [others => 0];
       case Outcome is
          when CS.Stored =>
-            declare
-               Cur : constant CS.Slot_Count := CS.Current (History);
-               Src_Dom : constant DI.Domain_Identity := Effective_Domain (Request.senderDomain);
-            begin
-               if Cur in CS.Slot_Index then
-                  Slot_Domains (Cur) := Src_Dom;
-                  Slot_Ranks (Cur) := DTD.Rank_Of (Src_Dom);
-               end if;
-            end;
             if Decoded.Value.Kind = P.Sensitive then
                --  Never the length: it is part of the secret.
                Desktop_Logs.Write ("desktop: clipboard offer entry=" &
@@ -246,12 +240,20 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
       Count : CS.Payload_Length;
       Cur : CS.Slot_Count;
       Src_Dom : DI.Domain_Identity;
-      Dst_Dom : constant DI.Domain_Identity := Effective_Domain (Request.senderDomain);
+      Dst_Dom : constant DI.Domain_Identity := Request.senderDomain;
       Item : CDP.Entry_Meta;
       Dom_Outcome : CDP.Paste_Outcome;
    begin
       if not Decoded.Accepted then
          return Paste_Reply ((Status => DP.Invalid_Request));
+      end if;
+      if Dst_Dom = DI.No_Domain then
+         Desktop_Logs.Write ("desktop: clipboard paste denied reason=no-domain" & LF);
+         return Paste_Refused (DP.Denied);
+      end if;
+      if DTD.Is_Locked then
+         Desktop_Logs.Write ("desktop: clipboard paste denied reason=seat-locked" & LF);
+         return Paste_Refused (DP.Denied);
       end if;
       if From = CuBit.Messages.No_Process or else Focus = 0 or else
         Unsigned_64 (Decoded.Value.Surface) /= Focus or else From /= Focus_Owner
@@ -282,16 +284,24 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
          Desktop_Logs.Write ("desktop: clipboard paste empty" & LF);
          return Paste_Reply ((Status => DP.Bad_State));
       end if;
-      Src_Dom := Slot_Domains (Cur);
-      if not DTD.Clipboard_Permitted (Src_Dom, Dst_Dom) then
+      Src_Dom := DI.From_Word (CS.Info (History, Cur).Owner_Domain);
+      if Src_Dom = DI.No_Domain or else not DTD.Clipboard_Permitted (Src_Dom, Dst_Dom) then
          Desktop_Logs.Write ("desktop: clipboard paste denied reason=seat-isolated" & LF);
          return Paste_Refused (DP.Denied);
       end if;
-      Item :=
-        (Occupied     => True,
-         Owner_Domain => Src_Dom,
-         Owner_Rank   => Slot_Ranks (Cur),
-         Secret       => CS.Info (History, Cur).Kind = CS.Sensitive);
+      declare
+         Raw_Rank : constant Unsigned_8 := CS.Info (History, Cur).Owner_Rank;
+         Eff_Rank : constant CDP.Classification_Rank :=
+           (if Natural (Raw_Rank) <= Natural (CDP.Classification_Rank'Last)
+            then CDP.Classification_Rank (Raw_Rank)
+            else CDP.Classification_Rank'Last);
+      begin
+         Item :=
+           (Occupied     => True,
+            Owner_Domain => Src_Dom,
+            Owner_Rank   => Eff_Rank,
+            Secret       => CS.Info (History, Cur).Kind = CS.Sensitive);
+      end;
       CDP.Evaluate_Paste
         (Item          => Item,
          Dest_Domain   => Dst_Dom,
@@ -420,13 +430,11 @@ package body Desktop_Clipboard with SPARK_Mode => Off is
    procedure Clear is
    begin
       CS.Clear (History);
-      Slot_Domains := [others => DI.System_Domain];
-      Slot_Ranks := [others => CDP.Unranked_Peer];
    end Clear;
 
    function Slot_Domain
      (Slot : Clipboard_Store.Slot_Index) return Domain_Identities.Domain_Identity is
-     (Slot_Domains (Slot));
+     (DI.From_Word (CS.Info (History, Slot).Owner_Domain));
 
    procedure Authorize_Cross_Domain_Transfer
      (Source         : Domain_Identities.Domain_Identity;

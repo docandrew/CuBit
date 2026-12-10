@@ -111,6 +111,7 @@ package body XHCI is
    EP_CERR_RETRIES   : constant Unsigned_32 := 3;
    EP_TYPE_SHIFT     : constant := 3;
    EP_TYPE_BULK_OUT  : constant Unsigned_32 := 2;
+   EP_TYPE_INTERRUPT_OUT : constant Unsigned_32 := 3;
    EP_TYPE_CONTROL   : constant Unsigned_32 := 4;
    EP_TYPE_BULK_IN   : constant Unsigned_32 := 6;
    EP_TYPE_INTERRUPT_IN : constant Unsigned_32 := 7;
@@ -614,7 +615,7 @@ package body XHCI is
    ---------------------------------------------------------------------------
    type Command_Owner is
      (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner,
-      Storage_Owner, CCID_Owner, Release_Owner, Orphan_Owner);
+      Storage_Owner, CCID_Owner, FIDO_Owner, Release_Owner, Orphan_Owner);
    type Command_State is record
       Busy, Done : Boolean := False;
       Owner : Command_Owner := No_Owner;
@@ -2355,6 +2356,227 @@ package body XHCI is
    end Release_CCID;
 
    ---------------------------------------------------------------------------
+   --  USB FIDO2 / CTAPHID Security Key (HID Class 0x03, Usage Page 0xF1D0)
+   --  Shares HID_RING_OFFSET's 4 KiB page on the security-key slot:
+   --    +0    .. +1023 : Interrupt IN ring  (64 TRBs * 16 B)
+   --    +1024 .. +2047 : Interrupt OUT ring (64 TRBs * 16 B)
+   --    +2048 .. +2111 : 64-byte CTAPHID report DMA buffer
+   ---------------------------------------------------------------------------
+   FIDO_IN_RING_OFFSET  : constant Unsigned_64 := HID_RING_OFFSET;
+   FIDO_OUT_RING_OFFSET : constant Unsigned_64 := HID_RING_OFFSET + 1024;
+   FIDO_DATA_OFFSET     : constant Unsigned_64 := HID_RING_OFFSET + 2048;
+   FIDO_Timeout_Ms      : constant Unsigned_64 := 5_000;
+
+   type FIDO_Phase is
+     (FIDO_Idle, FIDO_Running_Out, FIDO_Running_In,
+      FIDO_Recover_Stop, FIDO_Recover_Dequeue, FIDO_Finished, FIDO_Faulted);
+   fidoSlot            : Slot_Or_None := 0;
+   fidoInDCI           : Natural := 0;
+   fidoOutDCI          : Natural := 0;
+   fidoPacketBytes     : Natural := 0;
+   fidoIntrIn          : R.Producer := R.Fresh_Producer;
+   fidoIntrOut         : R.Producer := R.Fresh_Producer;
+   fidoGeneration      : Unsigned_64 := 0;
+   fidoPhase           : FIDO_Phase := FIDO_Idle;
+   fidoExpectedPointer : Unsigned_64 := 0;
+   fidoExpectedLength  : Unsigned_32 := 0;
+   fidoActual          : Natural := 0;
+   fidoDeadline        : Unsigned_64 := Unsigned_64'Last;
+   fidoRecoverIsIn     : Boolean := False;
+   fidoRecoverDCI      : Natural := 0;
+   fidoRecoverIssued   : Boolean := False;
+
+   function Has_FIDO return Boolean is (fidoSlot /= 0);
+   function FIDO_Generation return Unsigned_64 is (fidoGeneration);
+   function FIDO_Slot return Natural is (Natural (fidoSlot));
+   function FIDO_Packet_Bytes return Natural is (fidoPacketBytes);
+   function FIDO_Busy return Boolean is (fidoPhase /= FIDO_Idle);
+   function FIDO_Buffer return System.Address is
+     (if fidoSlot = 0 then System.Null_Address
+      else To_Address
+        (Integer_Address (DMA_VIRT_BASE + Device_Offset (fidoSlot, FIDO_DATA_OFFSET))));
+
+   function FIDO_Deadline return Unsigned_64 is
+     (if fidoPhase in FIDO_Running_Out | FIDO_Running_In | FIDO_Recover_Stop | FIDO_Recover_Dequeue
+      then fidoDeadline
+      else Unsigned_64'Last);
+
+   procedure Queue_FIDO (Input : Boolean; Length : Unsigned_32) is
+      Ring : constant Unsigned_64 :=
+        Device_Offset
+          (fidoSlot, (if Input then FIDO_IN_RING_OFFSET else FIDO_OUT_RING_OFFSET));
+      Buf_Offset : constant Unsigned_64 := Device_Offset (fidoSlot, FIDO_DATA_OFFSET);
+      Item : constant TRB :=
+        (ParameterLo => Low (Phys (Buf_Offset)),
+         ParameterHi => High (Phys (Buf_Offset)),
+         Status      => Length,
+         Control     => Type_Field (TRB_NORMAL) or TRB_IOC
+                        or (if Input then TRB_ISP else 0));
+   begin
+      fidoExpectedLength := Length;
+      fidoActual := 0;
+      fidoDeadline := PM.Plus (Now_Ms, FIDO_Timeout_Ms);
+      if Input then
+         Enqueue (Ring, fidoIntrIn, Item, fidoExpectedPointer);
+         fidoPhase := FIDO_Running_In;
+         Ring_Doorbell (fidoSlot, Unsigned_32 (fidoInDCI));
+      else
+         Enqueue (Ring, fidoIntrOut, Item, fidoExpectedPointer);
+         fidoPhase := FIDO_Running_Out;
+         Ring_Doorbell (fidoSlot, Unsigned_32 (fidoOutDCI));
+      end if;
+   end Queue_FIDO;
+
+   procedure Start_FIDO_Out (Length : Natural; Accepted : out Boolean) is
+   begin
+      Accepted := False;
+      if fidoSlot = 0 or else fidoPhase /= FIDO_Idle
+        or else Length not in 1 .. FIDO_Buffer_Bytes
+      then
+         return;
+      end if;
+      Queue_FIDO (Input => False, Length => Unsigned_32 (Length));
+      Accepted := True;
+   end Start_FIDO_Out;
+
+   procedure Start_FIDO_In (Max_Length : Natural; Accepted : out Boolean) is
+   begin
+      Accepted := False;
+      if fidoSlot = 0 or else fidoPhase /= FIDO_Idle
+        or else Max_Length not in 1 .. FIDO_Buffer_Bytes
+      then
+         return;
+      end if;
+      Queue_FIDO (Input => True, Length => Unsigned_32 (Max_Length));
+      Accepted := True;
+   end Start_FIDO_In;
+
+   procedure Pump_FIDO (Progressed : out Boolean) is
+      Item : TRB;
+      Found : Boolean;
+      Pointer : Unsigned_64;
+      Residual : Unsigned_32;
+      Code : Completion_Code;
+   begin
+      Progressed := False;
+      if fidoPhase in FIDO_Recover_Stop | FIDO_Recover_Dequeue then
+         if fidoSlot = 0 then
+            if command.Busy and then command.Owner = FIDO_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            fidoRecoverIssued := False;
+            fidoPhase := FIDO_Faulted;
+            Progressed := True;
+            return;
+         end if;
+         if not fidoRecoverIssued then
+            if Command_Free then
+               if fidoPhase = FIDO_Recover_Stop then
+                  Issue_Command
+                    (Command_TRB (TRB_STOP_ENDPOINT, fidoSlot,
+                                  Extra => Endpoint_Field (Unsigned_32 (fidoRecoverDCI))),
+                     FIDO_Owner);
+               else
+                  Issue_Command
+                    (Command_TRB
+                       (TRB_SET_TR_DEQUEUE, fidoSlot,
+                        R.Restart_Pointer
+                          (Phys (Device_Offset
+                             (fidoSlot,
+                              (if fidoRecoverIsIn then FIDO_IN_RING_OFFSET else FIDO_OUT_RING_OFFSET))),
+                           (if fidoRecoverIsIn then fidoIntrIn else fidoIntrOut)),
+                        Endpoint_Field (Unsigned_32 (fidoRecoverDCI))),
+                     FIDO_Owner);
+               end if;
+               fidoRecoverIssued := True;
+               Progressed := True;
+            elsif Now_Ms >= fidoDeadline then
+               fidoPhase := FIDO_Faulted;
+               Progressed := True;
+            end if;
+         elsif Command_Done_For (FIDO_Owner) then
+            Code := command.Code;
+            Release_Command;
+            fidoRecoverIssued := False;
+            Progressed := True;
+            if fidoPhase = FIDO_Recover_Stop
+              and then (Code = CC_SUCCESS or else Code = CC_CONTEXT_STATE_ERROR)
+            then
+               fidoPhase := FIDO_Recover_Dequeue;
+               fidoDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+            else
+               fidoPhase := FIDO_Faulted;
+            end if;
+         elsif Now_Ms >= fidoDeadline then
+            if command.Busy and then command.Owner = FIDO_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            fidoRecoverIssued := False;
+            fidoPhase := FIDO_Faulted;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+
+      if fidoPhase not in FIDO_Running_Out | FIDO_Running_In then
+         return;
+      end if;
+      if fidoSlot = 0 then
+         fidoPhase := FIDO_Faulted;
+         Progressed := True;
+         return;
+      end if;
+      XHCI_Completions.Take
+        (mailboxStore.all, fidoSlot,
+         (if fidoPhase = FIDO_Running_Out then fidoOutDCI else fidoInDCI),
+         Item, Found);
+      if not Found then
+         if Now_Ms >= fidoDeadline then
+            Log ("slot " & D (Natural (fidoSlot)) & " fido transfer timeout (stopping endpoint)", True);
+            fidoRecoverIsIn := (fidoPhase = FIDO_Running_In);
+            fidoRecoverDCI := (if fidoRecoverIsIn then fidoInDCI else fidoOutDCI);
+            fidoRecoverIssued := False;
+            fidoDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+            fidoPhase := FIDO_Recover_Stop;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+      Progressed := True;
+      Pointer := Unsigned_64 (Item.ParameterLo) or Shift_Left (Unsigned_64 (Item.ParameterHi), 32);
+      Residual := Residual_Of (Item.Status);
+      Code := Code_Of (Item.Status);
+      if Pointer /= fidoExpectedPointer or else (Item.Control and TRB_EVENT_DATA) /= 0
+        or else Residual > fidoExpectedLength
+        or else (Code /= CC_SUCCESS and then Code /= CC_SHORT_PACKET)
+      then
+         Log ("slot " & D (Natural (fidoSlot)) & " fido transfer fault cc=" & Code_Name (Code), True);
+         fidoPhase := FIDO_Faulted;
+         return;
+      end if;
+      fidoActual := Natural (fidoExpectedLength - Residual);
+      fidoPhase := FIDO_Finished;
+   end Pump_FIDO;
+
+   procedure Poll_FIDO
+     (Done : out Boolean; OK : out Boolean; Actual : out Natural;
+      Progressed : out Boolean)
+   is
+   begin
+      Pump_FIDO (Progressed);
+      Done := fidoPhase in FIDO_Finished | FIDO_Faulted;
+      OK := fidoPhase = FIDO_Finished;
+      Actual := (if OK then fidoActual else 0);
+   end Poll_FIDO;
+
+   procedure Release_FIDO is
+   begin
+      if fidoPhase in FIDO_Finished | FIDO_Faulted then
+         fidoPhase := FIDO_Idle;
+      end if;
+   end Release_FIDO;
+
+   ---------------------------------------------------------------------------
    --  Slot release (hotplug detach): Disable Slot (4.6.4) then forget it.
    ---------------------------------------------------------------------------
    disablingSlot : Slot_Or_None := 0;
@@ -2415,6 +2637,21 @@ package body XHCI is
             ccidPhase := CCID_Faulted;
          end if;
          Log ("slot " & D (Natural (Slot)) & " ccid detached");
+      end if;
+      if fidoSlot = Slot then
+         if command.Busy and then command.Owner = FIDO_Owner then
+            command.Owner := Orphan_Owner;
+         end if;
+         fidoRecoverIssued := False;
+         fidoSlot := 0;
+         fidoInDCI := 0;
+         fidoOutDCI := 0;
+         fidoPacketBytes := 0;
+         fidoGeneration := fidoGeneration + 1;
+         if fidoPhase in FIDO_Running_Out | FIDO_Running_In | FIDO_Recover_Stop | FIDO_Recover_Dequeue then
+            fidoPhase := FIDO_Faulted;
+         end if;
+         Log ("slot " & D (Natural (Slot)) & " fido detached");
       end if;
    end Retire_Slot;
 
@@ -2645,13 +2882,19 @@ package body XHCI is
       Result := INIT_OK;
    end Configure_Storage;
 
-   function Build_CCID_Configure
+   function Build_Security_Key_Configure
      (Slot : Device_Index; S : XHCI_Topology.Speed;
-      CCID : USB_Configurations.CCID_Interface) return Boolean
+      Configuration : USB_Configurations.Configuration;
+      Use_CCID, Use_FIDO : Boolean) return Boolean
    is
-      In_DCI : constant Natural := Natural (CCID.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
-      Out_DCI : constant Natural := Natural (CCID.Output.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
-      Packet_OK : constant Boolean :=
+      CCID : USB_Configurations.CCID_Interface renames Configuration.CCID;
+      FIDO : USB_Configurations.FIDO_Interface renames Configuration.FIDO;
+      Add_Flags : Unsigned_32 := 0;
+      Max_D     : Natural := 0;
+      CCID_In_DCI, CCID_Out_DCI : Natural := 0;
+      FIDO_In_DCI, FIDO_Out_DCI : Natural := 0;
+      CCID_Packet_OK : constant Boolean :=
+        not Use_CCID or else
         (case S is
            when XHCI_Topology.Full_Speed =>
              CCID.Input.Packet_Bytes in 8 .. 64
@@ -2661,8 +2904,14 @@ package body XHCI is
            when XHCI_Topology.Super_Speed =>
              CCID.Input.Packet_Bytes = 1024 and then CCID.Output.Packet_Bytes = 1024,
            when XHCI_Topology.Low_Speed => False);
-      procedure Add_Endpoint (DCI : Natural; EP : USB_Configurations.Endpoint;
-                              EP_Type : Unsigned_32; Ring_Page : Unsigned_64) is
+      FIDO_Packet_OK : constant Boolean :=
+        not Use_FIDO or else
+        (S /= XHCI_Topology.Low_Speed
+         and then FIDO.Input.Packet_Bytes = 64
+         and then FIDO.Output.Packet_Bytes = 64);
+
+      procedure Add_Bulk_Endpoint (DCI : Natural; EP : USB_Configurations.Endpoint;
+                                   EP_Type : Unsigned_32; Ring_Page : Unsigned_64) is
          Base : constant Natural := (DCI + 1) * contextStride;
          Ring : constant Unsigned_64 := Phys (Device_Offset (Slot, Ring_Page));
       begin
@@ -2673,55 +2922,154 @@ package body XHCI is
          deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
          deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
          deviceDMA (Slot).inputContext (Base + 4) := Unsigned_32 (EP.Packet_Bytes);
-      end Add_Endpoint;
+      end Add_Bulk_Endpoint;
+
+      procedure Add_Intr_Endpoint (DCI : Natural; EP : USB_Configurations.Endpoint;
+                                   EP_Type : Unsigned_32; Ring_Off : Unsigned_64) is
+         Base : constant Natural := (DCI + 1) * contextStride;
+         Ring : constant Unsigned_64 := Phys (Device_Offset (Slot, Ring_Off));
+         Exp  : constant Unsigned_32 := Interrupt_Interval (S, EP.Interval);
+      begin
+         Init_Ring (Device_Offset (Slot, Ring_Off));
+         deviceDMA (Slot).inputContext (Base) := Shift_Left (Exp, EP_INTERVAL_SHIFT);
+         deviceDMA (Slot).inputContext (Base + 1) :=
+           Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT) or Shift_Left (EP_Type, EP_TYPE_SHIFT) or
+           Shift_Left (Unsigned_32 (EP.Packet_Bytes), EP_PACKET_SHIFT);
+         deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+         deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+         deviceDMA (Slot).inputContext (Base + 4) :=
+           Unsigned_32 (EP.Packet_Bytes) or Shift_Left (Unsigned_32 (EP.Packet_Bytes), EP_ESIT_SHIFT);
+      end Add_Intr_Endpoint;
    begin
-      if not Packet_OK or else In_DCI not in 2 .. MAX_DCI
-        or else Out_DCI not in 2 .. MAX_DCI or else In_DCI = Out_DCI
+      if (not Use_CCID and then not Use_FIDO)
+        or else not CCID_Packet_OK or else not FIDO_Packet_OK
       then
          return False;
       end if;
-      Begin_Configure (Slot, Shift_Left (1, In_DCI) or Shift_Left (1, Out_DCI), Natural'Max (In_DCI, Out_DCI));
-      Add_Endpoint (In_DCI, CCID.Input, EP_TYPE_BULK_IN, BULK_IN_RING_OFFSET);
-      Add_Endpoint (Out_DCI, CCID.Output, EP_TYPE_BULK_OUT, BULK_OUT_RING_OFFSET);
+      if Use_CCID then
+         CCID_In_DCI := Natural (CCID.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+         CCID_Out_DCI := Natural (CCID.Output.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+         if CCID_In_DCI not in 2 .. MAX_DCI or else CCID_Out_DCI not in 2 .. MAX_DCI
+           or else CCID_In_DCI = CCID_Out_DCI
+         then
+            return False;
+         end if;
+         Add_Flags := Add_Flags or Shift_Left (1, CCID_In_DCI) or Shift_Left (1, CCID_Out_DCI);
+         Max_D := Natural'Max (Max_D, Natural'Max (CCID_In_DCI, CCID_Out_DCI));
+      end if;
+      if Use_FIDO then
+         FIDO_In_DCI := Natural (FIDO.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+         FIDO_Out_DCI := Natural (FIDO.Output.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+         if FIDO_In_DCI not in 2 .. MAX_DCI or else FIDO_Out_DCI not in 2 .. MAX_DCI
+           or else FIDO_In_DCI = FIDO_Out_DCI
+           or else (Use_CCID and then (FIDO_In_DCI = CCID_In_DCI or else FIDO_Out_DCI = CCID_Out_DCI))
+         then
+            return False;
+         end if;
+         Add_Flags := Add_Flags or Shift_Left (1, FIDO_In_DCI) or Shift_Left (1, FIDO_Out_DCI);
+         Max_D := Natural'Max (Max_D, Natural'Max (FIDO_In_DCI, FIDO_Out_DCI));
+      end if;
+      Begin_Configure (Slot, Add_Flags, Max_D);
+      if Use_CCID then
+         Add_Bulk_Endpoint (CCID_In_DCI, CCID.Input, EP_TYPE_BULK_IN, BULK_IN_RING_OFFSET);
+         Add_Bulk_Endpoint (CCID_Out_DCI, CCID.Output, EP_TYPE_BULK_OUT, BULK_OUT_RING_OFFSET);
+      end if;
+      if Use_FIDO then
+         Add_Intr_Endpoint (FIDO_In_DCI, FIDO.Input, EP_TYPE_INTERRUPT_IN, FIDO_IN_RING_OFFSET);
+         Add_Intr_Endpoint (FIDO_Out_DCI, FIDO.Output, EP_TYPE_INTERRUPT_OUT, FIDO_OUT_RING_OFFSET);
+      end if;
       return True;
-   end Build_CCID_Configure;
+   end Build_Security_Key_Configure;
 
-   procedure Commit_CCID (Slot : Device_Index; CCID : USB_Configurations.CCID_Interface) is
+   procedure Commit_Security_Key
+     (Slot : Device_Index; Configuration : USB_Configurations.Configuration;
+      Use_CCID, Use_FIDO : Boolean)
+   is
    begin
-      ccidSlot := Slot;
-      ccidInDCI := Natural (CCID.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
-      ccidOutDCI := Natural (CCID.Output.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
-      ccidPacketBytes := CCID.Input.Packet_Bytes;
-      ccidBulkIn := R.Fresh_Producer;
-      ccidBulkOut := R.Fresh_Producer;
-      ccidPhase := CCID_Idle;
-      ccidGeneration := ccidGeneration + 1;
-      Log ("slot " & D (Natural (Slot)) & " ccid ok if=" & D (Natural (CCID.Number)) &
-           " in=0x" & H8 (CCID.Input.Address) & " out=0x" & H8 (CCID.Output.Address) &
-           " pkt=" & D (ccidPacketBytes));
-   end Commit_CCID;
+      if Use_CCID then
+         declare
+            CCID : USB_Configurations.CCID_Interface renames Configuration.CCID;
+         begin
+            ccidSlot := Slot;
+            ccidInDCI := Natural (CCID.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+            ccidOutDCI := Natural (CCID.Output.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+            ccidPacketBytes := CCID.Input.Packet_Bytes;
+            ccidBulkIn := R.Fresh_Producer;
+            ccidBulkOut := R.Fresh_Producer;
+            ccidPhase := CCID_Idle;
+            ccidGeneration := ccidGeneration + 1;
+            Log ("slot " & D (Natural (Slot)) & " ccid ok if=" & D (Natural (CCID.Number)) &
+                 " in=0x" & H8 (CCID.Input.Address) & " out=0x" & H8 (CCID.Output.Address) &
+                 " pkt=" & D (ccidPacketBytes));
+         end;
+      end if;
+      if Use_FIDO then
+         declare
+            FIDO : USB_Configurations.FIDO_Interface renames Configuration.FIDO;
+         begin
+            fidoSlot := Slot;
+            fidoInDCI := Natural (FIDO.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+            fidoOutDCI := Natural (FIDO.Output.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+            fidoPacketBytes := FIDO.Input.Packet_Bytes;
+            fidoIntrIn := R.Fresh_Producer;
+            fidoIntrOut := R.Fresh_Producer;
+            fidoPhase := FIDO_Idle;
+            fidoGeneration := fidoGeneration + 1;
+            Log ("slot " & D (Natural (Slot)) & " fido ok if=" & D (Natural (FIDO.Number)) &
+                 " in=0x" & H8 (FIDO.Input.Address) & " out=0x" & H8 (FIDO.Output.Address) &
+                 " pkt=" & D (fidoPacketBytes));
+         end;
+      end if;
+   end Commit_Security_Key;
 
    procedure Configure_CCID
      (Slot : Device_Index; S : XHCI_Topology.Speed;
-      Configuration : USB_Configurations.Configuration; Result : out Init_Result)
+      Configuration : USB_Configurations.Configuration;
+      Roles : USB_Device_Roles.Selection; Result : out Init_Result)
    is
       Actual : Natural;
       OK : Boolean;
       Code : Completion_Code;
       Ignore_Slot : Natural;
       Done : Boolean;
+      Want_CCID : constant Boolean := Roles.CCID;
+      Want_FIDO : Boolean := Roles.FIDO;
    begin
       Control_Request (Slot, TYPE_DEVICE_OUT, REQUEST_SET_CONFIGURATION,
                        Unsigned_16 (Configuration.Value), 0, 0, 0, Actual, OK);
-      if not OK or else not Build_CCID_Configure (Slot, S, Configuration.CCID) then
+      if not OK then
+         Result := INIT_CONFIGURE_FAILED; return;
+      end if;
+      if Want_FIDO then
+         Control_Request
+           (Slot, TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+            Unsigned_16 (Configuration.FIDO.Number), 64, Descriptor_Buffer (Slot), Actual, OK);
+         if OK and then Actual >= 3 then
+            declare
+               Desc : USB_Configurations.Bytes (1 .. Actual);
+            begin
+               for I in Desc'Range loop
+                  Desc (I) := deviceDMA (Slot).descriptorBytes (I - 1);
+               end loop;
+               Want_FIDO := USB_Configurations.Is_FIDO_Report_Descriptor (Desc);
+            end;
+         else
+            Want_FIDO := False;
+         end if;
+         if not Want_FIDO then
+            Log ("slot " & D (Natural (Slot)) & " hid if=" & D (Natural (Configuration.FIDO.Number)) &
+                 " not FIDO Usage Page 0xF1D0; skipping");
+         end if;
+      end if;
+      if not Build_Security_Key_Configure (Slot, S, Configuration, Want_CCID, Want_FIDO) then
          Result := INIT_CONFIGURE_FAILED; return;
       end if;
       Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
       if not Done or else Code /= CC_SUCCESS then
-         Log ("slot " & D (Natural (Slot)) & " ccid configure-ep fail cc=" & Code_Name (Code), True);
+         Log ("slot " & D (Natural (Slot)) & " security-key configure-ep fail cc=" & Code_Name (Code), True);
          Result := INIT_CONFIGURE_FAILED; return;
       end if;
-      Commit_CCID (Slot, Configuration.CCID);
+      Commit_Security_Key (Slot, Configuration, Want_CCID, Want_FIDO);
       Result := INIT_OK;
    end Configure_CCID;
 
@@ -2951,12 +3299,13 @@ package body XHCI is
       Roles := USB_Device_Roles.Select_Roles
         (Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
          Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
-         CCID_Free => ccidSlot = 0);
+         CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0);
       Log ("slot " & D (Natural (Slot)) & " config ok len=" & D (Total) & " mouse-if=" &
            (if Configuration.Mouse.Present then "1" else "0") & " keyboard-if=" &
            (if Configuration.Keyboard.Present then "1" else "0") & " storage-if=" &
            (if Configuration.Storage.Present then "1" else "0") & " ccid-if=" &
-           (if Configuration.CCID.Present then "1" else "0") & " hub=" &
+           (if Configuration.CCID.Present then "1" else "0") & " fido-if=" &
+           (if Configuration.FIDO.Present then "1" else "0") & " hub=" &
            (if Configuration.Hub.Present then "1" else "0") & " role=" &
            USB_Device_Roles.Role_Name (Roles.Kind));
       case Roles.Kind is
@@ -2965,7 +3314,7 @@ package body XHCI is
          when USB_Device_Roles.Storage_Role =>
             Configure_Storage (Slot, S, Configuration, Result);
          when USB_Device_Roles.CCID_Role =>
-            Configure_CCID (Slot, S, Configuration, Result);
+            Configure_CCID (Slot, S, Configuration, Roles, Result);
          when USB_Device_Roles.HID_Role =>
             Configure_HID (Slot, S, Configuration, Roles, Result);
          when USB_Device_Roles.Unsupported =>
@@ -3556,8 +3905,8 @@ package body XHCI is
    type Engine_Step is
      (Engine_Idle, Engine_Enable, Engine_Address, Engine_Address_Recovery,
       Engine_Device8, Engine_Evaluate, Engine_Device18, Engine_Config9,
-      Engine_Config_Full, Engine_Set_Config, Engine_Configure,
-      Engine_Mouse_Report_Desc, Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
+      Engine_Config_Full, Engine_Set_Config, Engine_FIDO_Report,
+      Engine_Configure, Engine_Mouse_Report_Desc, Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
    type Engine_State is record
       Step      : Engine_Step := Engine_Idle;
       Port      : Port_Or_None := 0;
@@ -3921,11 +4270,12 @@ package body XHCI is
                engine.Roles := USB_Device_Roles.Select_Roles
                  (engine.Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
                   Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
-                  CCID_Free => ccidSlot = 0);
+                  CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0);
                Log ("slot " & D (Natural (engine.Slot)) & " config ok len=" & D (engine.Total) &
                     " mouse-if=" & (if engine.Configuration.Mouse.Present then "1" else "0") &
                     " keyboard-if=" & (if engine.Configuration.Keyboard.Present then "1" else "0") &
                     " ccid-if=" & (if engine.Configuration.CCID.Present then "1" else "0") &
+                    " fido-if=" & (if engine.Configuration.FIDO.Present then "1" else "0") &
                     " role=" & USB_Device_Roles.Role_Name (engine.Roles.Kind));
                if engine.Roles.Kind not in
                  USB_Device_Roles.HID_Role | USB_Device_Roles.Storage_Role | USB_Device_Roles.CCID_Role
@@ -3955,8 +4305,13 @@ package body XHCI is
                   return;
                end if;
                if engine.Roles.Kind = USB_Device_Roles.CCID_Role then
-                  if not Build_CCID_Configure
-                    (engine.Slot, XHCI_Topology.Device_Speed (engine.Path), engine.Configuration.CCID)
+                  if engine.Roles.FIDO then
+                     Engine_Next (Engine_FIDO_Report);
+                     return;
+                  end if;
+                  if not Build_Security_Key_Configure
+                    (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
+                     engine.Configuration, engine.Roles.CCID, False)
                   then
                      Engine_Done (False, "ccid fail unsupported speed or packet size");
                      return;
@@ -3972,6 +4327,38 @@ package body XHCI is
                                (if engine.Roles.Mouse then Secondary_Area else Primary_Area));
                end if;
                Build_Pipe_Configure (engine.Slot, XHCI_Topology.Device_Speed (engine.Path));
+               Engine_Next (Engine_Configure);
+            end if;
+
+         when Engine_FIDO_Report =>
+            Engine_Control
+              (TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+               Unsigned_16 (engine.Configuration.FIDO.Number), 64,
+               Descriptor_Buffer (engine.Slot));
+            if Engine_Control_Finished then
+               if Engine_Control_OK and then engine.Control.Actual >= 3 then
+                  declare
+                     Desc : USB_Configurations.Bytes (1 .. engine.Control.Actual);
+                  begin
+                     for I in Desc'Range loop
+                        Desc (I) := deviceDMA (engine.Slot).descriptorBytes (I - 1);
+                     end loop;
+                     engine.Roles.FIDO := USB_Configurations.Is_FIDO_Report_Descriptor (Desc);
+                  end;
+               else
+                  engine.Roles.FIDO := False;
+               end if;
+               if not engine.Roles.CCID and then not engine.Roles.FIDO then
+                  Engine_Done (False, "hid interface not FIDO Usage Page 0xF1D0");
+                  return;
+               end if;
+               if not Build_Security_Key_Configure
+                 (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
+                  engine.Configuration, engine.Roles.CCID, engine.Roles.FIDO)
+               then
+                  Engine_Done (False, "security-key fail unsupported speed or packet size");
+                  return;
+               end if;
                Engine_Next (Engine_Configure);
             end if;
 
@@ -3993,8 +4380,9 @@ package body XHCI is
                   return;
                end if;
                if engine.Roles.Kind = USB_Device_Roles.CCID_Role then
-                  Commit_CCID (engine.Slot, engine.Configuration.CCID);
-                  Engine_Done (True, "role=ccid");
+                  Commit_Security_Key
+                    (engine.Slot, engine.Configuration, engine.Roles.CCID, engine.Roles.FIDO);
+                  Engine_Done (True, "role=security-key");
                   return;
                end if;
                Engine_Next (if engine.Roles.Mouse then Engine_Mouse_Report_Desc else Engine_Protocol_Keyboard);
@@ -4235,6 +4623,7 @@ package body XHCI is
       Now : constant Unsigned_64 := Now_Ms;
       Storage_Progress : Boolean := False;
       CCID_Progress : Boolean := False;
+      FIDO_Progress : Boolean := False;
       Consumed : Natural;
       Interrupted : constant Boolean := ehbPending;
       Before : constant Unsigned_64 := health.Events;
@@ -4284,6 +4673,7 @@ package body XHCI is
       Run_Engine;
       Run_Storage (Storage_Progress);
       Pump_CCID (CCID_Progress);
+      Pump_FIDO (FIDO_Progress);
       for Port in 1 .. maxPorts loop
          if PM.Next_Deadline (ports (Port)) <= Now then
             Port_Step (Port, False);
@@ -4297,7 +4687,7 @@ package body XHCI is
          healthDue := PM.Plus (Now, Health_Interval_Ms);
       end if;
       Progressed := Consumed > 0 or else health.Events /= Before
-        or else Storage_Progress or else CCID_Progress;
+        or else Storage_Progress or else CCID_Progress or else FIDO_Progress;
    end Service;
 
    function Interrupts_Trusted return Boolean is (interruptsTrusted);
@@ -4319,6 +4709,7 @@ package body XHCI is
       Deadline := Unsigned_64'Min (Deadline, portRecoveryDue);
       Deadline := Unsigned_64'Min (Deadline, Storage_Deadline);
       Deadline := Unsigned_64'Min (Deadline, CCID_Deadline);
+      Deadline := Unsigned_64'Min (Deadline, FIDO_Deadline);
       if engine.Step = Engine_Address_Recovery then
          Deadline := Unsigned_64'Min (Deadline, engine.Wait_Until);
       end if;

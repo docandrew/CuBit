@@ -1,3 +1,4 @@
+with System.Storage_Elements;
 with CuBit.Child_Exits;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Handles.Services;
@@ -11,6 +12,9 @@ with CuBit.Messages;
 with CuBit.Outlet_Rings;
 with CuBit.Stream_Regions;
 with CuBit.Streams;
+with CuBit.Snapshot_Client;
+with CuBit.Snapshot_Protocol;
+with CCL_Native_Bindings;
 with CCL_Places;
 
 --  Programs on CuBit: the console's own launch table and each program's
@@ -56,6 +60,11 @@ package body CCL_Launcher is
       Lines : Partial_Array;
       Exited : Boolean := False;
       How : Ending;
+      Expect_Result : Boolean := False;
+      Result_Identity : CuBit.Result_Signatures.Identity := [others => 0];
+      Result_Base : Unsigned_64 := 0;
+      Result_Ref : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
    end record;
    Runs : array (Run_Index) of Run_State;
 
@@ -96,11 +105,21 @@ package body CCL_Launcher is
    procedure Describe_Into (Name : String; Staged : Boolean; Item : out Program)
    with Pre => Name'Length in 1 .. MAXIMUM_NAME
    is
+      package PS renames CuBit.Parameter_Signatures;
+      package RS renames CuBit.Result_Signatures;
+      use type PS.Validation;
+      use type RS.Validation;
       Descriptor : PD.Bytes (1 .. PD.Maximum_Descriptor_Bytes);
       Described : PD.Descriptor_Length;
+      Param_Desc : PS.Bytes (1 .. PS.Maximum_Descriptor_Bytes);
+      Param_Len : PS.Descriptor_Length := 0;
+      Result_Desc : RS.Bytes (1 .. RS.Maximum_Descriptor_Bytes);
+      Result_Len : RS.Descriptor_Length := 0;
       Result : CuBit.Launching.Launch_Result;
+      Sig_Result : CuBit.Launching.Launch_Result;
       Failure : LA.Launch_Failure;
-      Decoded : Boolean;
+      Sig_Failure : LA.Launch_Failure;
+      Decoded : Boolean := False;
    begin
       Item := (others => <>);
       Item.Name (1 .. Name'Length) := Name;
@@ -113,20 +132,52 @@ package body CCL_Launcher is
            (if Result = CuBit.Launching.No_Process_Manager
             then "this process holds no process-manager grant"
             elsif Failure = LA.Not_Granted and then Staged
-            then "procmgr does not admit this staged program: it needs a read scope over it " &
-                 "and the Desktop's Allow app replacement switch on"
+            then "procmgr refused this staged program (SIGN-001 trust check or launch scope — see logs procmgr)"
             elsif Failure = LA.Not_Granted
             then "procmgr does not admit it: the launch table does not name it"
             else CuBit.Launch_Failure_Text.Explanation (Failure)));
-      elsif Described = 0 then
-         Item.State := Not_Described;
-         Set_Why (Item, "it declares no parameters, inlets or outlets (no program description)");
-      else
+         return;
+      end if;
+      if Described > 0 then
          PD.Decode (Descriptor (1 .. Described), Item.Description, Decoded);
          if not Decoded then
             Item.State := Not_Described;
             Set_Why (Item, "its program description is malformed");
+            return;
          end if;
+      end if;
+      CuBit.Launching.Describe_Signatures
+        (Launcher, Name, Param_Desc, Param_Len, Result_Desc, Result_Len, Sig_Result, Sig_Failure);
+      if Sig_Result = CuBit.Launching.Launched then
+         if Param_Len > 0 and then PS.Validate (Param_Desc (1 .. Param_Len)) = PS.Valid then
+            declare
+               Root : constant String := PS.Root_Of (Param_Desc (1 .. Param_Len));
+               Sig  : constant String := PS.Signature_Of (Param_Desc (1 .. Param_Len));
+            begin
+               Item.Has_Native_Parameters := True;
+               Item.Parameter_Root_Length := Root'Length;
+               Item.Parameter_Root (1 .. Root'Length) := Root;
+               Item.Parameter_Signature_Length := Sig'Length;
+               Item.Parameter_Signature (1 .. Sig'Length) := Sig;
+            end;
+         end if;
+         if Result_Len > 0 and then RS.Validate (Result_Desc (1 .. Result_Len)) = RS.Valid then
+            declare
+               Root : constant String := RS.Root_Of (Result_Desc (1 .. Result_Len));
+               Sig  : constant String := RS.Signature_Of (Result_Desc (1 .. Result_Len));
+            begin
+               Item.Has_Result := True;
+               Item.Result_Root_Length := Root'Length;
+               Item.Result_Root (1 .. Root'Length) := Root;
+               Item.Result_Signature_Length := Sig'Length;
+               Item.Result_Signature (1 .. Sig'Length) := Sig;
+               Item.Result_Identity := RS.Identity_Of (Result_Desc (1 .. Result_Len));
+            end;
+         end if;
+      end if;
+      if Described = 0 and then not Item.Has_Native_Parameters and then not Item.Has_Result then
+         Item.State := Not_Described;
+         Set_Why (Item, "it declares no parameters, result, inlets or outlets");
       end if;
    end Describe_Into;
 
@@ -147,6 +198,8 @@ package body CCL_Launcher is
       and then Text (Text'Last - Suffix'Length + 1 .. Text'Last) = Suffix);
 
    PROGRAM_SUFFIX : constant String := ".app";
+   SERVICE_SUFFIX : constant String := ".svc";
+   Build_Output   : String (1 .. 4_096) := [others => ' '];
 
    --  One directory listing at a time: too large for the stack.
    Listing : CCL_Places.Listing;
@@ -257,7 +310,8 @@ package body CCL_Launcher is
                            Push (Full, Directory.Depth + 1);
                         end if;
                      elsif Child.Kind = CCL_Places.Files.File
-                       and then Ends_With (Child_Name, PROGRAM_SUFFIX)
+                       and then (Ends_With (Child_Name, PROGRAM_SUFFIX)
+                                 or else Ends_With (Child_Name, SERVICE_SUFFIX))
                      then
                         if Full'Length <= MAXIMUM_NAME then
                            Describe_Into (Full, True, Item);
@@ -325,18 +379,23 @@ package body CCL_Launcher is
    procedure Start
      (Name : String; Description : PD.Signature; V : PD.Values;
       Started_As : out Run; Result : out Start_Result;
-      Why : out String; Why_Length : out Natural)
+      Why : out String; Why_Length : out Natural;
+      Parameters : String := "";
+      Expect_Result : Boolean := False;
+      Result_Identity : CuBit.Result_Signatures.Identity := [others => 0])
    is
       Block : LA.Builder;
       Grants : LG.Builder;
       Region : LG.Bytes (1 .. LG.Maximum_Bytes);
-      Region_Length : LG.Byte_Count;
+      Region_Length : LG.Byte_Count := 0;
       Checked : PD.Check_Result;
       Rings : CuBit.Outlet_Rings.Table;
       Free : Natural := 0;
       Launched : CuBit.Launching.Launch_Result;
       Failure : LA.Launch_Failure;
       State : Run_State;
+      Block_Built : Boolean := False;
+      Block_Len : LA.Present_Length := LA.Header_Bytes;
    begin
       Started_As := (others => <>);
       Say (Why, Why_Length, "");
@@ -356,13 +415,27 @@ package body CCL_Launcher is
          Say (Why, Why_Length, "no such program");
          return;
       end if;
-      PD.Render (Description, V, Name, Block, Grants, Checked);
-      if Checked /= PD.Matches then
-         Result := Refused;
-         Say (Why, Why_Length, "its parameters do not render: " & Checked'Image);
-         return;
+      if Parameters'Length > 0 then
+         LA.Start (Block);
+         LA.Add_Argument (Block, Name, Block_Built);
+         if Block_Built then
+            LA.Finish (Block, Block_Len, Block_Built);
+         end if;
+         if not Block_Built then
+            Result := Refused;
+            Say (Why, Why_Length, "launch block could not be built");
+            return;
+         end if;
+      else
+         PD.Render (Description, V, Name, Block, Grants, Checked);
+         if Checked /= PD.Matches then
+            Result := Refused;
+            Say (Why, Why_Length, "its parameters do not render: " & Checked'Image);
+            return;
+         end if;
+         Block_Len := Block.Used;
+         LG.Finish (Grants, Region, Region_Length);
       end if;
-      LG.Finish (Grants, Region, Region_Length);
       --  A ring for each outlet, in this console's memory.
       State.Connector_Total := Description.Connector_Total;
       for P in 0 .. Description.Connector_Total - 1 loop
@@ -395,15 +468,35 @@ package body CCL_Launcher is
             end;
          end if;
       end loop;
+      if Expect_Result and then Rings.Count < CuBit.Outlet_Rings.Maximum_Entries then
+         declare
+            Res_Base : Unsigned_64 := Take_Spare (1);
+            Res_Grant : Unsigned_64 := 0;
+            Res_Ref : CuBit.Handles.Memory_Objects.Memory :=
+              CuBit.Handles.Memory_Objects.No_Memory;
+            Lent : Boolean := False;
+         begin
+            CuBit.Launching.Lend_Result_Buffer (Launcher, Res_Base, Res_Grant, Res_Ref, Lent);
+            if Lent then
+               State.Expect_Result := True;
+               State.Result_Identity := Result_Identity;
+               State.Result_Base := Res_Base;
+               State.Result_Ref := Res_Ref;
+               Rings.Count := Rings.Count + 1;
+               Rings.Entries (Rings.Count) :=
+                 (Outlet => CuBit.Process_Result_Buffers.Ring_Index, Grant => Res_Grant);
+            end if;
+         end;
+      end if;
       CuBit.Launching.Launch
-        (Launcher, Name, Block.Data (1 .. Block.Used), Region (1 .. Region_Length),
-         State.Child, Launched, Failure, Rings);
+        (Launcher, Name, Block.Data (1 .. Block_Len), Region (1 .. Region_Length),
+         State.Child, Launched, Failure, Rings, Parameters);
       if Launched /= CuBit.Launching.Launched then
          Result := (if Launched = CuBit.Launching.No_Process_Manager then Not_Available else Refused);
          Say (Why, Why_Length,
               (case Failure is
-                  when LA.Not_Granted => "it needs authority this console does not hold " &
-                    "(a file outside its places, or a request the console lacks)",
+                  when LA.Not_Granted => "procmgr refused launch (SIGN-001 signature/trust check " &
+                    "or console authority — check logs procmgr)",
                   when LA.Arguments_Rejected => "procmgr refused its arguments or rings",
                   when others => CuBit.Launch_Failure_Text.Explanation (Failure)));
          return;
@@ -413,6 +506,212 @@ package body CCL_Launcher is
       Started_As := (Index => Free, Process => CuBit.Process_IDs.To_Word (State.Child.Process));
       Result := Started;
    end Start;
+
+   procedure Start_Direct
+     (Name : String; Description : out PD.Signature;
+      Started_As : out Run; Result : out Start_Result;
+      Why : out String; Why_Length : out Natural)
+   is
+      Descriptor : PD.Bytes (1 .. PD.Maximum_Descriptor_Bytes);
+      Described  : PD.Descriptor_Length := 0;
+      Desc_Res   : CuBit.Launching.Launch_Result;
+      Desc_Fail  : LA.Launch_Failure;
+      Decoded    : Boolean := False;
+      Empty_V    : PD.Values;
+   begin
+      Description := (others => <>);
+      Started_As := (others => <>);
+      Say (Why, Why_Length, "");
+      if Name'Length not in 1 .. LA.Maximum_Name_Bytes then
+         Result := Refused;
+         Say (Why, Why_Length, "program path is empty or too long");
+         return;
+      end if;
+      CuBit.Launching.Describe (Launcher, Name, Descriptor, Described, Desc_Res, Desc_Fail);
+      if Desc_Res /= CuBit.Launching.Launched then
+         Result := (if Desc_Res = CuBit.Launching.No_Process_Manager then Not_Available else Refused);
+         Say (Why, Why_Length,
+              (if Desc_Res = CuBit.Launching.No_Process_Manager
+               then "this console holds no process-manager grant"
+               elsif Desc_Fail = LA.Not_Granted
+               then "procmgr refused " & Name & " (outside launch scope or unsigned)"
+               else CuBit.Launch_Failure_Text.Explanation (Desc_Fail)));
+         return;
+      end if;
+      if Described > 0 then
+         PD.Decode (Descriptor (1 .. Described), Description, Decoded);
+         if not Decoded then
+            Description := (others => <>);
+         end if;
+      end if;
+      PD.Clear (Empty_V);
+      Start (Name, Description, Empty_V, Started_As, Result, Why, Why_Length);
+   end Start_Direct;
+
+   --  Per-build line assembly and parsed "sign <64-hex>  <rel>" state.
+   Build_Line_Buf  : String (1 .. MAXIMUM_LINE) := [others => ' '];
+   Build_Line_Len  : Natural range 0 .. MAXIMUM_LINE := 0;
+   Build_Exec      : String (1 .. MAXIMUM_NAME) := [others => ' '];
+   Build_Exec_Len  : Natural range 0 .. MAXIMUM_NAME := 0;
+   Build_Digest    : String (1 .. 64) := [others => ' '];
+   Build_Digest_Len : Natural range 0 .. 64 := 0;
+
+   procedure Put_Into (Dst : out String; Dst_Len : out Natural; Src : String) is
+      Kept : constant Natural := Natural'Min (Src'Length, Dst'Length);
+   begin
+      Dst := [others => ' '];
+      Dst_Len := Kept;
+      if Kept > 0 then
+         Dst (Dst'First .. Dst'First + Kept - 1) := Src (Src'First .. Src'First + Kept - 1);
+      end if;
+   end Put_Into;
+
+   function Normalize_Build_Rel (Raw : String) return String is
+      P1 : constant String := "@system/work/remote/";
+      P2 : constant String := "@ufs:0/work/remote/";
+      P3 : constant String := "@nvme:0/work/remote/";
+      P4 : constant String := "/work/remote/";
+   begin
+      if Raw'Length > P1'Length and then Raw (Raw'First .. Raw'First + P1'Length - 1) = P1 then
+         return Raw (Raw'First + P1'Length .. Raw'Last);
+      elsif Raw'Length > P2'Length and then Raw (Raw'First .. Raw'First + P2'Length - 1) = P2 then
+         return Raw (Raw'First + P2'Length .. Raw'Last);
+      elsif Raw'Length > P3'Length and then Raw (Raw'First .. Raw'First + P3'Length - 1) = P3 then
+         return Raw (Raw'First + P3'Length .. Raw'Last);
+      elsif Raw'Length > P4'Length and then Raw (Raw'First .. Raw'First + P4'Length - 1) = P4 then
+         return Raw (Raw'First + P4'Length .. Raw'Last);
+      elsif Raw'Length > 0 and then Raw (Raw'First) = '/' then
+         return Raw (Raw'First + 1 .. Raw'Last);
+      end if;
+      return Raw;
+   end Normalize_Build_Rel;
+
+   procedure Inspect_Build_Line (Line : String) is
+   begin
+      if Line'Length > 5 + 64 + 1
+        and then Line (Line'First .. Line'First + 4) = "sign "
+      then
+         Put_Into (Build_Digest, Build_Digest_Len, Line (Line'First + 5 .. Line'First + 5 + 63));
+         declare
+            Path_Start : Integer := Line'First + 5 + 64;
+         begin
+            while Path_Start <= Line'Last and then Line (Path_Start) = ' ' loop
+               Path_Start := Path_Start + 1;
+            end loop;
+            if Path_Start <= Line'Last then
+               Put_Into (Build_Exec, Build_Exec_Len,
+                         "@system/work/remote/out/" & Line (Path_Start .. Line'Last));
+            end if;
+         end;
+      end if;
+   end Inspect_Build_Line;
+
+   procedure Start_Build
+     (Component_Path : String;
+      Build_ID       : out Interfaces.Unsigned_64;
+      Started        : out Boolean;
+      Why            : out String;
+      Why_Length     : out Natural)
+   is
+      package SC renames CuBit.Snapshot_Client;
+      Rel : constant String := Normalize_Build_Rel (Component_Path);
+      OK  : Boolean := False;
+   begin
+      Build_ID := 0;
+      Started := False;
+      Say (Why, Why_Length, "");
+      Build_Line_Len := 0;
+      Build_Exec_Len := 0;
+      Build_Digest_Len := 0;
+
+      if Rel'Length = 0 then
+         Say (Why, Why_Length, "component path is empty");
+         return;
+      end if;
+      SC.Bind
+        (Observer => CCL_Native_Bindings.Snapshots_Observer,
+         Control  => CCL_Native_Bindings.Snapshots_Control);
+      if not SC.Has_Control then
+         Say (Why, Why_Length, "snapshots-control service is unavailable in this session");
+         return;
+      end if;
+      SC.Start_Build (Rel, Build_ID, OK);
+      if not OK or else Build_ID = 0 then
+         Say (Why, Why_Length, "snapshots.svc refused to start build (another build active or invalid path)");
+         return;
+      end if;
+      Started := True;
+   end Start_Build;
+
+   procedure Poll_Build
+     (Build_ID          : Interfaces.Unsigned_64;
+      Done              : out Boolean;
+      Exit_Code         : out Interfaces.Integer_64;
+      Executable        : out String;
+      Executable_Length : out Natural;
+      Digest            : out String;
+      Digest_Length     : out Natural)
+   is
+      package SC renames CuBit.Snapshot_Client;
+      package SP renames CuBit.Snapshot_Protocol;
+      State    : Unsigned_64 := SP.Build_Unknown;
+      Raw_Exit : Unsigned_64 := 255;
+      Got      : Natural := 0;
+      OK       : Boolean := False;
+   begin
+      Done := False;
+      Exit_Code := 0;
+      Put_Into (Executable, Executable_Length, "");
+      Put_Into (Digest, Digest_Length, "");
+
+      SC.Poll_Build (Build_ID, State, Raw_Exit, Build_Output, Got, OK);
+      if not OK or else State = SP.Build_Unknown then
+         Done := True;
+         Exit_Code := -1;
+         return;
+      end if;
+
+      for I in 1 .. Got loop
+         declare
+            Ch : constant Character := Build_Output (I);
+         begin
+            if Ch = ASCII.LF then
+               declare
+                  L : constant String := Build_Line_Buf (1 .. Build_Line_Len);
+               begin
+                  Inspect_Build_Line (L);
+                  Deliver (L);
+               end;
+               Build_Line_Len := 0;
+            elsif Ch /= ASCII.CR then
+               if Build_Line_Len < MAXIMUM_LINE then
+                  Build_Line_Len := Build_Line_Len + 1;
+                  Build_Line_Buf (Build_Line_Len) := Ch;
+               end if;
+            end if;
+         end;
+      end loop;
+
+      if State in SP.Build_Finished | SP.Build_Failed then
+         if Build_Line_Len > 0 then
+            declare
+               L : constant String := Build_Line_Buf (1 .. Build_Line_Len);
+            begin
+               Inspect_Build_Line (L);
+               Deliver (L);
+            end;
+            Build_Line_Len := 0;
+         end if;
+         Done := True;
+         Exit_Code := Integer_64 (Raw_Exit);
+         if Build_Exec_Len > 0 then
+            Put_Into (Executable, Executable_Length, Build_Exec (1 .. Build_Exec_Len));
+         end if;
+         if Build_Digest_Len > 0 then
+            Put_Into (Digest, Digest_Length, Build_Digest (1 .. Build_Digest_Len));
+         end if;
+      end if;
+   end Poll_Build;
 
    procedure Poll (Item : Run; Ended : out Boolean; How : out Ending) is
       State : Run_State renames Runs (Item.Index);
@@ -473,6 +772,37 @@ package body CCL_Launcher is
       end if;
    end Poll;
 
+   procedure Read_Result
+     (Item   : Run;
+      Value  : out String;
+      Length : out Natural;
+      State  : out CuBit.Process_Result_Buffers.Buffer_State)
+   is
+      Run_Rec : Run_State renames Runs (Item.Index);
+      Len : CuBit.Process_Result_Buffers.Value_Length := 0;
+   begin
+      Value := [others => ' '];
+      Length := 0;
+      State := CuBit.Process_Result_Buffers.Empty;
+      if not Run_Rec.Active
+        or else CuBit.Process_IDs.To_Word (Run_Rec.Child.Process) /= Item.Process
+        or else not Run_Rec.Expect_Result
+        or else Run_Rec.Result_Base = 0
+      then
+         return;
+      end if;
+      declare
+         Page : constant CuBit.Process_Result_Buffers.Page_Array
+         with Import, Volatile, Address => System.Storage_Elements.To_Address
+                (System.Storage_Elements.Integer_Address (Run_Rec.Result_Base));
+         Local : constant CuBit.Process_Result_Buffers.Page_Array := Page;
+      begin
+         CuBit.Process_Result_Buffers.Read_Value
+           (Local, Run_Rec.Result_Identity, Value, Len, State);
+         Length := Len;
+      end;
+   end Read_Result;
+
    procedure Release (Item : Run) is
       package MO renames CuBit.Handles.Memory_Objects;
       State : Run_State renames Runs (Item.Index);
@@ -498,6 +828,19 @@ package body CCL_Launcher is
             end loop;
          end if;
       end loop;
+      if State.Result_Base /= 0 then
+         if MO.Valid (State.Result_Ref) then
+            Ignore_Rev := MO.Revoke (State.Result_Ref);
+            Ignore_Close := MO.Close (State.Result_Ref);
+            State.Result_Ref := MO.No_Memory;
+         end if;
+         for S of Spares loop
+            if S.Base = 0 then
+               S := (Base => State.Result_Base, Pages => 1);
+               exit;
+            end if;
+         end loop;
+      end if;
       State := (others => <>);
    end Release;
 end CCL_Launcher;

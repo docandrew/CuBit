@@ -1,0 +1,8 @@
+# Live KVM end-to-end FIPS 140-3 & PQC ML-KEM-768 SSH-2 + SFTP v3 interop test.
+# Launches ssh.app with approved TCP_Connect; ssh.app reads its peer target from
+# @nvme:0/Documents/ssh-test.cfg and connects over virtio-net -> netstack.svc ->
+# 10.0.2.2:<port> to a real host OpenSSH 10.5p1 server.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "ssh.app" (network approve-declared))
+)

@@ -104,4 +104,15 @@ is
       null;
    end Lemma_Ownership_Separation;
 
+   procedure Lemma_Untrusted_Denied_Privileged_Roles
+     (Kind_Of_Principal : Principal_Kind;
+      Spec              : Domain_Spec;
+      Auth_Floor        : Admin_Auth_Policy;
+      Role              : Service_Role_Index;
+      Asked             : LAtt.Rights_Mask)
+   is
+   begin
+      null;
+   end Lemma_Untrusted_Denied_Privileged_Roles;
+
 end Domain_Policy;

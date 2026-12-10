@@ -47,4 +47,10 @@ package CCL_Places is
       Service_Unavailable);
    procedure Eject
      (Locator : String; Close_Open : Boolean; Outcome : out Eject_Outcome; Open : out Natural);
+
+   --  Filesystem change watches over this process's single filesystem queue
+   --  (CuBit.Filesystem_Queues.Queue_Watch + Event_Connector).
+   procedure Watch_Directory (Path : String; Watch_ID : out Natural; OK : out Boolean);
+   procedure Poll_Watch (Changed : out Boolean; Watch_ID : out Natural);
+   function Namespace_Generation return Interfaces.Unsigned_32;
 end CCL_Places;

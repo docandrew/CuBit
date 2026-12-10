@@ -16,6 +16,8 @@ with CCL.Setting_Codecs.Net_Interface;
 with CCL.Setting_Codecs.Log_Retention;
 with CCL.Setting_Codecs.GPU_Rendering;
 with CCL.Setting_Codecs.System_Policy;
+with CCL.Setting_Codecs.Trust_Policy;
+with CCL.Setting_Codecs.Trust_Zone;
 
 package body CCL.Setting_Codecs.Checks with SPARK_Mode is
    package Kinds renames CCL.Setting_Kinds;
@@ -115,6 +117,18 @@ package body CCL.Setting_Codecs.Checks with SPARK_Mode is
                Item : System_Policy.System_Policy_Value;
             begin
                System_Policy.Decode (Source, Item, OK);
+            end;
+         when Kinds.Trust_Policy_Setting =>
+            declare
+               Item : Trust_Policy.Trust_Policy_Value;
+            begin
+               Trust_Policy.Decode (Source, Item, OK);
+            end;
+         when Kinds.Trust_Zone_Setting =>
+            declare
+               Item : Trust_Zone.Trust_Zone_Value;
+            begin
+               Trust_Zone.Decode (Source, Item, OK);
             end;
          when Kinds.Untyped =>
             null;

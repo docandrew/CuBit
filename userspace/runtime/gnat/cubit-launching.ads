@@ -26,6 +26,8 @@ with CuBit.Launch_Arguments;
 with CuBit.Launch_Authority;
 with CuBit.Launch_Grants;
 with CuBit.Program_Descriptions;
+with CuBit.Parameter_Signatures;
+with CuBit.Result_Signatures;
 with CuBit.Service_Replacement;
 with CuBit.Outlet_Rings;
 with CuBit.Streams;
@@ -120,6 +122,18 @@ package CuBit.Launching is
       Entry_Type : CuBit.Streams.TypeTag;
       Base : in out Unsigned_64; Grant : out Unsigned_64;
       Reference : out CuBit.Handles.Memory_Objects.Memory; Success : out Boolean);
+
+   --  A 1-page launcher-owned process result buffer (CuBit.Process_Result_Buffers):
+   --  allocated when Base = 0, initialized to State_Empty, wrapped as a
+   --  forwardable RW CAP_MEMORY object. Pass (Outlet => Ring_Index, Grant => Grant)
+   --  in Launch's Rings table; after the child exits, read the page and close
+   --  Reference before reusing Base.
+   procedure Lend_Result_Buffer
+     (Through   : Launcher;
+      Base      : in out Unsigned_64;
+      Grant     : out Unsigned_64;
+      Reference : out CuBit.Handles.Memory_Objects.Memory;
+      Success   : out Boolean);
 
    --  Block until Started ends; Ended is its exit report (procmgr's exit
    --  notice: CuBit.Child_Exits.Is_Exit). Other events that arrive
@@ -217,6 +231,23 @@ package CuBit.Launching is
    with Pre => Program'Length in 1 .. CuBit.Launch_Arguments.Maximum_Name_Bytes
                and then Descriptor'First = 1
                and then Descriptor'Length = CuBit.Program_Descriptions.Maximum_Descriptor_Bytes;
+
+   --  A program's .cubit.parameters and .cubit.result descriptors, through
+   --  procmgr (OP_PROGRAM_SIGNATURES): each length is 0 when undeclared.
+   procedure Describe_Signatures
+     (Through          : Launcher;
+      Program          : String;
+      Parameters       : out CuBit.Parameter_Signatures.Bytes;
+      Parameter_Length : out CuBit.Parameter_Signatures.Descriptor_Length;
+      Result_Desc      : out CuBit.Result_Signatures.Bytes;
+      Result_Length    : out CuBit.Result_Signatures.Descriptor_Length;
+      Result           : out Launch_Result;
+      Failure          : out CuBit.Launch_Arguments.Launch_Failure)
+   with Pre => Program'Length in 1 .. CuBit.Launch_Arguments.Maximum_Name_Bytes
+               and then Parameters'First = 1
+               and then Parameters'Length = CuBit.Parameter_Signatures.Maximum_Descriptor_Bytes
+               and then Result_Desc'First = 1
+               and then Result_Desc'Length = CuBit.Result_Signatures.Maximum_Descriptor_Bytes;
 
    --  Switch the startup-plan service Service ("acpi.svc") to Program, a
    --  staged program (a system generation's pin:

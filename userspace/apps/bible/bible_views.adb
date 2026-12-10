@@ -1286,7 +1286,7 @@ package body Bible_Views is
          CuBit.UI.Widgets.Vertical_Scrollbar
            (C, UI, Map, TREE_SCROLL_ID,
             (Frame_Content.x + Rows_Box.w, Frame_Content.y, SCROLLBAR_WIDTH, Frame_Content.h), Rows_Box, Colors,
-            0, (if State.Node_Count > Visible then State.Node_Count - Visible else 0), State.Tree_Scroll, Result,
+            0, (if State.Node_Count > 0 then State.Node_Count - 1 else 0), State.Tree_Scroll, Result,
             Positive'Max (1, Visible), retainedInput => True);
          for I in 1 .. State.Node_Count loop
             declare
@@ -1337,11 +1337,19 @@ package body Bible_Views is
         (C, Field, Colors, Text, Ed.Cursor (State.Search) - 1,
          Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False);
       if Text'Length = 0 then
-         Draw_UI_Text_Transparent
-           (With_Clip (C, Field), Field.x + PLACEHOLDER_INSET, Field.y + (CONTROL_HEIGHT - UI_Text_Height) / 2,
-            Fit_UI_Text ("Go to a passage (John 3:16) or search for words",
-                         (if Field.w > 2 * PLACEHOLDER_INSET then Field.w - 2 * PLACEHOLDER_INSET else 0)),
-            Colors.muted);
+         declare
+            --  Draw_Text_Edit_Field places the caret at Field.x + 8; clear it cleanly.
+            Prompt_X : constant Natural := Field.x + 12;
+            Prompt_Y : constant Natural :=
+              Field.y + (CONTROL_HEIGHT - UI_Text_Height) / 2
+              + (if CONTROL_HEIGHT >= UI_Text_Height + 8 then 2 else 0);
+         begin
+            Draw_UI_Text_Transparent
+              (With_Clip (C, Field), Prompt_X, Prompt_Y,
+               Fit_UI_Text ("Go to a passage (John 3:16) or search for words",
+                            (if Field.w > 18 then Field.w - 18 else 0)),
+               Colors.muted);
+         end;
       end if;
       if Buttons_X > 0 then
          CuBit.UI.Widgets.Button

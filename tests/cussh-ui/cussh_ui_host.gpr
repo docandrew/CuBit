@@ -1,0 +1,46 @@
+with "../../userspace/allocator/allocator_runtime_host.gpr";
+with "../../userspace/lib/tls/sparktls_host.gpr";
+with "../../userspace/lib/ui/fonts_host.gpr";
+
+project CuSSH_UI_Host is
+   for Languages use ("Ada");
+   for Source_Dirs use
+     (".",
+      "../../userspace/lib/ui",
+      "../../userspace/lib/input",
+      "../../userspace/lib/theme",
+      "../../userspace/lib/compositor",
+      "../../userspace/lib/display",
+      "../../userspace/lib/terminal",
+      "../../userspace/lib/ssh",
+      "../../userspace/apps/cussh");
+   --  Exclude native CuBit IPC / app / view units that require kernel syscalls
+   for Excluded_Source_Files use
+     ("main.adb",
+      "cussh_view.ads", "cussh_view.adb",
+      "cussh_remote_edit.ads", "cussh_remote_edit.adb",
+      "cubit-ui-app.ads", "cubit-ui-app.adb",
+      "cubit-ui-clipboard.ads", "cubit-ui-clipboard.adb",
+      "cubit-ui-editor_clipboard.ads", "cubit-ui-editor_clipboard.adb",
+      "cubit-ui-recovery.ads",
+      "cubit-ui-theme_ccl.ads", "cubit-ui-theme_ccl.adb",
+      "compositor_surface_ring.ads",
+      "client_surface_ring.ads", "client_surface_ring.adb",
+      "client_frame_pair.ads", "client_frame_pair.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("render_screenshots.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-march=x86-64-v3", "-gnat2022", "-fno-tree-vrp");
+      for Switches ("client_raster.adb") use ("-O3", "-march=x86-64-v3", "-gnat2022", "-fno-tree-vrp");
+      for Switches ("client_glyph_blend.adb") use ("-O3", "-march=x86-64-v3", "-gnat2022", "-fno-tree-vrp");
+      for Switches ("vt_scanner.adb") use ("-O3", "-march=x86-64-v3", "-mavx2", "-gnat2022");
+      for Switches ("vt_parser.adb") use ("-O3", "-march=x86-64-v3", "-gnat2022", "-gnatp");
+   end Compiler;
+
+   package Linker is
+      for Default_Switches ("Ada") use
+        ("-Wl,-T," & Project'Project_Dir & "../ssh/sparktls_fips_host.ld");
+   end Linker;
+end CuSSH_UI_Host;

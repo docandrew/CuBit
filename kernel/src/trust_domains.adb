@@ -41,7 +41,9 @@ is
          return;
       end if;
 
-      if T.Domains (Target_Slot).Next_Gen > Generation_Limit then
+      if T.Domains (Target_Slot).Next_Gen > Generation_Limit
+        or else T.Domains (Target_Slot).Epoch > Epoch_Limit
+      then
          Result := Generation_Exhausted;
          return;
       end if;
@@ -71,7 +73,7 @@ is
          Parent   => Parent,
          Depth    => New_Depth,
          State    => Active,
-         Epoch    => 1,
+         Epoch    => T.Domains (Target_Slot).Epoch,
          Shielded => Shielded,
          Next_Gen => Gen + 1);
       Result := Created;
@@ -82,8 +84,9 @@ is
       Target_Slot : Domain_Slot;
       Result      : out Reclaim_Result)
    is
-      T_Old    : constant Domain_Table := T;
-      Kept_Gen : constant Domain_Identities.Generation := T.Domains (Target_Slot).Next_Gen;
+      T_Old      : constant Domain_Table := T;
+      Kept_Gen   : constant Domain_Identities.Generation := T.Domains (Target_Slot).Next_Gen;
+      Kept_Epoch : constant Domain_Epoch := T.Domains (Target_Slot).Epoch;
    begin
       if T.Domains (Target_Slot).State /= Dead then
          Result := Not_Dead;
@@ -106,7 +109,7 @@ is
          Parent   => No_Domain_Slot,
          Depth    => 0,
          State    => Unused,
-         Epoch    => 1,
+         Epoch    => Kept_Epoch,
          Shielded => False,
          Next_Gen => Kept_Gen);
       Result := Reclaimed;
@@ -716,5 +719,57 @@ is
          Requested => Requested,
          Result    => Result);
    end Lemma_Locally_Respects_Transfer;
+
+   procedure Lemma_Recycle_Never_Revives_Stale_Bridge_Or_Cap
+     (T           : in out Domain_Table;
+      Target_Slot : Domain_Slot;
+      Parent      : Domain_Slot_Or_None;
+      Shielded    : Boolean;
+      Prior_Ep    : Endpoint_Descriptor;
+      Prior_Br    : Endpoint_Descriptor;
+      Prior_Cap   : Memory_Cap;
+      Affected    : out Subtree_Mask;
+      Rec_Res     : out Reclaim_Result;
+      Cre_Res     : out Create_Result;
+      New_Id      : out Domain_Identity)
+   is
+      Prior_Epoch : constant Domain_Epoch := T.Domains (Target_Slot).Epoch;
+   begin
+      Begin_Revoke_Subtree (T, Target_Slot, Affected);
+      pragma Assert (T.Domains (Target_Slot).Epoch = Prior_Epoch + 1);
+      Finish_Revoke (T, Target_Slot);
+      pragma Assert (T.Domains (Target_Slot).Epoch = Prior_Epoch + 1);
+      Reclaim_Dead_Slot (T, Target_Slot, Rec_Res);
+      pragma Assert (Rec_Res = Reclaimed);
+      pragma Assert (T.Domains (Target_Slot).Epoch = Prior_Epoch + 1);
+      Create_Domain (T, Target_Slot, Parent, Shielded, Cre_Res, New_Id);
+      pragma Assert (T.Domains (Target_Slot).Epoch = Prior_Epoch + 1);
+      pragma Assert (T.Domains (Target_Slot).Epoch /= Prior_Epoch);
+      pragma Assert (not Endpoint_Live (T, Prior_Ep));
+      pragma Assert (not Can_Call_Endpoint (T, Target_Slot, Prior_Br));
+      pragma Assert (not Memory_Cap_Live (T, Prior_Cap));
+   end Lemma_Recycle_Never_Revives_Stale_Bridge_Or_Cap;
+
+   procedure Apply_Endpoint_Policy
+     (Ep             : in out Endpoint_Descriptor;
+      New_Kind       : Endpoint_Kind;
+      New_Peer       : Domain_Slot_Or_None;
+      Applied        : out Boolean;
+      New_Peer_Epoch : Domain_Epoch := 1)
+   is
+   begin
+      if Can_Set_Endpoint_Policy
+        (Ep.Owner_Domain, Ep.Kind, Ep.Bridge_Peer, New_Kind, New_Peer)
+      then
+         if Ep.Kind = Local_Only then
+            Ep.Bridge_Peer_Epoch := New_Peer_Epoch;
+         end if;
+         Ep.Kind := New_Kind;
+         Ep.Bridge_Peer := New_Peer;
+         Applied := True;
+      else
+         Applied := False;
+      end if;
+   end Apply_Endpoint_Policy;
 
 end Trust_Domains;

@@ -156,7 +156,7 @@ CCL_STEP_INPUTS = ../userspace/ccl/build/ccl-build/ccl-build build/ccl-build.arg
 define ccl_program
 build/ccl/$(2).stamp: $$(CCL_STEP_INPUTS) | ccl-build user_runtime ccl-manifest $(3)
 	@mkdir -p build/ccl $(1)/build
-	$$(CCL_BUILD) --inputs build/ccl/$(2).inputs $(1)/component.ccl
+	$$(CCL_BUILD) --jobs $$(CCL_BUILD_JOBS) --inputs build/ccl/$(2).inputs $(1)/component.ccl
 	@{ printf '%s: \\\n' $$@; sed 's|.*|  ../& \\|' build/ccl/$(2).inputs; echo; \
 	  sed 's|.*|../&:|' build/ccl/$(2).inputs; } > build/ccl/$(2).d
 	@touch $$@
@@ -1531,6 +1531,8 @@ isodir/boot/rust-probe-mismatch.app: build/gate/rust-probe.stamp
 setting-kinds: ccl-manifest
 	../userspace/ccl/build/manifest/ccl-manifest --setting-kinds ../userspace/ccl/src/ccl-setting_kinds.ads \
 	  --schema ../userspace/ccl/interfaces/executable-manifest.ccl
+	../userspace/ccl/build/manifest/ccl-manifest --service-roles ../userspace/ccl/catalogs/native-runtime-services.ccl \
+	  ../userspace/ccl/src/ccl-service_roles.ads
 	# The decoders are generated from the kinds compiled into the tool.
 	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_manifest.gpr
 	../userspace/ccl/build/manifest/ccl-manifest --setting-codecs ../userspace/ccl/src \
@@ -1656,6 +1658,7 @@ NATIVE_GPRBUILD = $(ALR) gprbuild $(CUBIT_NATIVE_GPRBUILD_CONFIG)
 # build-params.ccl's pins.
 CCL_BUILD_TOOL := ../userspace/ccl/build/ccl-build/ccl-build
 CCL_BUILD_STORE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/cubit/storehouse
+CCL_BUILD_JOBS ?= $(shell nproc 2>/dev/null | awk '{print ($$1 > 32 ? 32 : ($$1 < 1 ? 1 : $$1))}')
 CCL_BUILD = $(CCL_BUILD_TOOL) build --store $(CCL_BUILD_STORE) --source-root $(abspath ..) \
 	--import gnat-15.3.0-x86_64-linux-musl=$(CUBIT_GNAT) --import binutils-2.46=$(CUBIT_BINUTILS) \
 	--signing $(CUBIT_SIGNING) --out $(abspath ..)
@@ -2016,15 +2019,60 @@ build/gate/ccl-remote-test.stamp: $(VARIANT_INPUTS) $(STAGED)/ccl-remote.app ../
 
 # The Messages API client (AGENT-001 slice 1) and the secret store v0
 # (SEC-022) that holds its API key.
-.PHONY : llm secrets hwkey llm-test
+.PHONY : llm secrets snapshots hwkey llm-test
 llm: isodir/boot/llm.svc
 $(eval $(call ccl_program,../userspace/services/llm,llm.svc,))
 
-secrets: isodir/boot/secrets.svc
-$(eval $(call ccl_program,../userspace/services/secrets,secrets.svc,))
+secrets: build/gpr/secrets.stamp
+build/gpr/secrets.stamp: $(FIPS_INJECT) $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/secrets/manifest.ccl) | user_runtime ccl-manifest tls-crates fips-inject
+	mkdir -p ../userspace/services/secrets/build
+	$(call compile_ccl_manifest,../userspace/services/secrets)
+	[ ../userspace/services/secrets/build/secrets.svc -nt ../userspace/services/secrets/build/manifest.o ] || rm -f ../userspace/services/secrets/build/secrets.svc
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/services/secrets/secrets.gpr \
+		-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	$(FIPS_INJECT) ../userspace/services/secrets/build/secrets.svc
+	$(call stage,../userspace/services/secrets/build/secrets.svc,secrets.svc)
+	@python3 ../tools/gpr_inputs.py build/gpr/secrets.d $@ -- $(NATIVE_GPRLS) -P ../userspace/services/secrets/secrets.gpr -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	@touch $@
+-include build/gpr/secrets.d
 
-hwkey: isodir/boot/hwkey.svc
-$(eval $(call ccl_program,../userspace/services/hwkey,hwkey.svc,))
+snapshots: build/gpr/snapshots.stamp
+build/gpr/snapshots.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/snapshots/manifest.ccl) | user_runtime ccl-manifest tls-crates
+	mkdir -p ../userspace/services/snapshots/build
+	$(call compile_ccl_manifest,../userspace/services/snapshots)
+	[ ../userspace/services/snapshots/build/snapshots.svc -nt ../userspace/services/snapshots/build/manifest.o ] || rm -f ../userspace/services/snapshots/build/snapshots.svc
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/services/snapshots/snapshots.gpr \
+		-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	$(call stage,../userspace/services/snapshots/build/snapshots.svc,snapshots.svc)
+	@python3 ../tools/gpr_inputs.py build/gpr/snapshots.d $@ -- $(NATIVE_GPRLS) -P ../userspace/services/snapshots/snapshots.gpr -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	@touch $@
+-include build/gpr/snapshots.d
+
+hwkey: build/gpr/hwkey.stamp
+build/gpr/hwkey.stamp: $(FIPS_INJECT) $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/hwkey/manifest.ccl) | user_runtime ccl-manifest tls-crates fips-inject
+	mkdir -p ../userspace/services/hwkey/build
+	$(call compile_ccl_manifest,../userspace/services/hwkey)
+	[ ../userspace/services/hwkey/build/hwkey.svc -nt ../userspace/services/hwkey/build/manifest.o ] || rm -f ../userspace/services/hwkey/build/hwkey.svc
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/services/hwkey/hwkey.gpr \
+		-XHWKEY_TEST_MOCK=off \
+		-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	$(FIPS_INJECT) ../userspace/services/hwkey/build/hwkey.svc
+	$(call stage,../userspace/services/hwkey/build/hwkey.svc,hwkey.svc)
+	@python3 ../tools/gpr_inputs.py build/gpr/hwkey.d $@ -- $(NATIVE_GPRLS) -P ../userspace/services/hwkey/hwkey.gpr -XHWKEY_TEST_MOCK=off -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	@touch $@
+-include build/gpr/hwkey.d
+
+hwkey-test: $(FIPS_INJECT) $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/hwkey/manifest.ccl) | user_runtime ccl-manifest ccl-sign tls-crates fips-inject
+	mkdir -p ../userspace/services/hwkey/build ../userspace/services/hwkey/build-test build/hwkey-test-stage
+	$(call compile_ccl_manifest,../userspace/services/hwkey)
+	$(NATIVE_GPRBUILD) -j8 -P ../userspace/services/hwkey/hwkey.gpr \
+		-XHWKEY_TEST_MOCK=on \
+		-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	$(FIPS_INJECT) ../userspace/services/hwkey/build-test/hwkey.svc
+	cp ../userspace/services/hwkey/build-test/hwkey.svc build/hwkey-test-stage/hwkey-test.svc
+	$(ALR) python3 ../tools/sign_programs.py build/hwkey-test-stage --signing $(CUBIT_SIGNING) \
+		--sign-tool $(CCL_SIGN_TOOL) --debug-dir debug
+	cp build/hwkey-test-stage/hwkey-test.svc build/hwkey-test.svc
 
 # power.svc, the power manager (PWR-003 slice 1, CuBit.Power_Requests).
 .PHONY : power
@@ -2630,8 +2678,13 @@ $(eval $(call ccl_program,../userspace/apps/config-inspector,config-inspector.ap
 devices: isodir/boot/devices.app
 $(eval $(call ccl_program,../userspace/apps/devices,devices.app,ui-fonts-native))
 
+.PHONY : power-app zones-app secrets-app
 power-app: isodir/boot/power.app
 $(eval $(call ccl_program,../userspace/apps/power,power.app,ui-fonts-native))
+zones-app: isodir/boot/zones.app
+$(eval $(call ccl_program,../userspace/apps/zones,zones.app,ui-fonts-native))
+secrets-app: isodir/boot/secrets.app
+$(eval $(call ccl_program,../userspace/apps/secrets,secrets.app,ui-fonts-native))
 
 install-app: isodir/boot/install.app
 $(eval $(call ccl_program,../userspace/apps/install,install.app,ui-fonts-native))
@@ -2692,6 +2745,47 @@ $(eval $(call ccl_program,../userspace/apps/files,files.app,ui-fonts-native))
 .PHONY : text
 text: isodir/boot/text.app
 $(eval $(call ccl_program,../userspace/apps/text,text.app,ui-fonts-native))
+
+# CuSSH — Native FIPS 140-3 & Post-Quantum ML-KEM-768 SSH Workstation.
+.PHONY : cussh
+cussh: build/gpr/cussh.stamp
+isodir/boot/cussh.app: cussh ;
+build/gpr/cussh.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/apps/cussh/manifest.ccl) | user_runtime ccl-manifest ui-fonts-native fips-inject
+	mkdir -p ../userspace/apps/cussh/build
+	$(call compile_ccl_manifest,../userspace/apps/cussh)
+	$(NATIVE_GPRBUILD) -p -P ../userspace/apps/cussh/cussh.gpr
+	$(FIPS_INJECT) ../userspace/apps/cussh/build/cussh.app
+	$(call stage,../userspace/apps/cussh/build/cussh.app,cussh.app)
+	@python3 ../tools/gpr_inputs.py build/gpr/cussh.d $@ -- $(NATIVE_GPRLS) -P ../userspace/apps/cussh/cussh.gpr
+	@touch $@
+-include build/gpr/cussh.d
+
+# Native FIPS 140-3 & PQC SSH-2 / SFTP v3 CLI (`ssh.app`) for shell, git, and KVM tests.
+.PHONY : ssh-cli
+ssh-cli: build/gpr/ssh-cli.stamp
+isodir/boot/ssh.app: ssh-cli ;
+build/gpr/ssh-cli.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/apps/ssh/manifest.ccl) | user_runtime ccl-manifest fips-inject
+	mkdir -p ../userspace/apps/ssh/build
+	$(call compile_ccl_manifest,../userspace/apps/ssh)
+	$(NATIVE_GPRBUILD) -p -P ../userspace/apps/ssh/ssh.gpr
+	$(FIPS_INJECT) ../userspace/apps/ssh/build/ssh.app
+	$(call stage,../userspace/apps/ssh/build/ssh.app,ssh.app)
+	@python3 ../tools/gpr_inputs.py build/gpr/ssh-cli.d $@ -- $(NATIVE_GPRLS) -P ../userspace/apps/ssh/ssh.gpr
+	@touch $@
+-include build/gpr/ssh-cli.d
+
+# Async HTTP/1.1 web server benchmark & stress test (`httpd-bench.app`).
+.PHONY : httpd-bench
+httpd-bench: build/gpr/httpd-bench.stamp
+isodir/boot/httpd-bench.app: httpd-bench ;
+build/gpr/httpd-bench.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/apps/httpd-bench/manifest.ccl) | user_runtime ccl-manifest
+	mkdir -p ../userspace/apps/httpd-bench/build
+	$(call compile_ccl_manifest,../userspace/apps/httpd-bench)
+	$(NATIVE_GPRBUILD) -p -P ../userspace/apps/httpd-bench/httpd_bench.gpr
+	$(call stage,../userspace/apps/httpd-bench/build/httpd-bench.app,httpd-bench.app)
+	@python3 ../tools/gpr_inputs.py build/gpr/httpd-bench.d $@ -- $(NATIVE_GPRLS) -P ../userspace/apps/httpd-bench/httpd_bench.gpr
+	@touch $@
+-include build/gpr/httpd-bench.d
 
 # A test window animating every refresh (LAT-002; display-latency with
 # CUBIT_DISPLAY_LATENCY_ANIMATION=1 runs it beside the Calculator).
@@ -3177,7 +3271,7 @@ LADYBIRD_STAGE_APPS := $(if $(strip $(LADYBIRD_STAGE)),$(sort $(wildcard $(LADYB
 DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb \
 	isodir/boot/capability-test.app \
-	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/files.app isodir/boot/text.app \
+	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app \
 	isodir/boot/config-inspector.app isodir/boot/ccl-vm.app isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-test-host.svc \
@@ -3205,7 +3299,7 @@ DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 	../userspace/ccl/samples/config-counter-read.ccl
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc isodir/boot/desktop-shell.app \
-	isodir/boot/devices.app isodir/boot/power.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app \
+	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
@@ -3272,6 +3366,7 @@ isodir/boot/netstack.svc: netstack ;
 isodir/boot/nvme.drv: nvme ;
 isodir/boot/ramdisk.drv: ramdisk ;
 isodir/boot/tls.svc: tls ;
+isodir/boot/hwkey.svc: hwkey ;
 isodir/boot/virtio-gpu.drv: virtio-gpu ;
 
 # Every stage-1 binary copied into initrd.img.  Keep this dependency list next
@@ -3285,7 +3380,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
-	desktop-shell devices power-app files text calculator config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
+	desktop-shell devices power-app zones-app secrets-app files text cussh ssh-cli calculator config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
@@ -3368,7 +3463,7 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
 	mixer ps2 xhci virtio-input intel-gpu ufs rtw89 config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
-LAPTOP_LIVE_STAGE2 := logstore clock display desktop ccl-workbench ccl-console logs devices power-app files config-inspector boot-logs \
+LAPTOP_LIVE_STAGE2 := logstore clock display desktop ccl-workbench ccl-console logs devices power-app zones-app secrets-app files config-inspector boot-logs \
 	storage-check doom sameboy tls timesync secrets hwkey llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
@@ -3580,6 +3675,15 @@ QEMU_DESKTOP_DEVICE ?= virtio-vga,xres=1024,yres=768
 # pointer; QEMU_POINTER_DEVICE= (empty) leaves only that one.
 QEMU_POINTER_DEVICE ?= virtio-tablet-pci
 QEMU_POINTER_ARGS := $(if $(strip $(QEMU_POINTER_DEVICE)),-device $(QEMU_POINTER_DEVICE),)
+# Optional USB security key passthrough (QEMU_YUBIKEY=1 passes Yubico 0x1050;
+# or set QEMU_USB_VENDOR=0x... [QEMU_USB_PRODUCT=0x...]). Attaches qemu-xhci
+# and hands the device directly to CuBit's xhci.drv + hwkey.svc.
+QEMU_USB_COMMA := ,
+QEMU_YUBIKEY ?= 0
+QEMU_USB_VENDOR ?= $(if $(filter 1,$(QEMU_YUBIKEY)),0x1050,)
+QEMU_USB_PRODUCT ?=
+QEMU_USB_HOST_OPTS := $(if $(strip $(QEMU_USB_VENDOR)),vendorid=$(QEMU_USB_VENDOR)$(if $(strip $(QEMU_USB_PRODUCT)),$(QEMU_USB_COMMA)productid=$(QEMU_USB_PRODUCT),),)
+QEMU_USB_ARGS := $(if $(strip $(QEMU_USB_HOST_OPTS)),-device qemu-xhci -device usb-host$(QEMU_USB_COMMA)$(QEMU_USB_HOST_OPTS),)
 # GTK window: zoom-to-fit (QEMU's default for virtio-gpu) lets the window be
 # resized freely; every resize is offered to the guest as a new preferred
 # mode, and CuBit follows it (docs/vm-guide.md). zoom-to-fit=off would pin
@@ -3629,6 +3733,7 @@ run-desktop: desktop-stage
 		-device $(QEMU_DESKTOP_DEVICE) \
 		-display $(QEMU_DESKTOP_DISPLAY) \
 		$(QEMU_POINTER_ARGS) \
+		$(QEMU_USB_ARGS) \
 		-drive file=$(DESKTOP_SCRATCH_DISK),if=none,id=nvme0,format=raw \
 		-device nvme,serial=cubitnvme,drive=nvme0 \
 		-device virtio-net-pci,netdev=net0 \
@@ -3664,6 +3769,7 @@ run-desktop-fast:
 		-device virtio-vga,xres=1024,yres=768 \
 		-display $(QEMU_DESKTOP_DISPLAY) \
 		$(QEMU_POINTER_ARGS) \
+		$(QEMU_USB_ARGS) \
 		-drive file=$(DESKTOP_SCRATCH_DISK),if=none,id=nvme0,format=raw \
 		-device nvme,serial=cubitnvme,drive=nvme0 \
 		-device virtio-net-pci,netdev=net0 \

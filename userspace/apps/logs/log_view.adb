@@ -387,7 +387,7 @@ package body Log_View is
             Chosen := State.Service_Model.Count;
          end if;
       end loop;
-      CB.Set_Selection (State.Service, State.Service_Model, Chosen);
+      CB.Sync_Selection (State.Service, State.Service_Model, Chosen);
    end Rebuild_Services;
 
    procedure Choose_Service (State : in out View_State; Name : String) is
@@ -525,10 +525,36 @@ package body Log_View is
                      Time_Ms => (if Time_Ms = 0 then State.Now_Ms else Time_Ms), others => <>));
    end Add_Gap;
 
-   --  The service choices: every distinct name a publisher's records carry.
-   --  A publisher named after its first record also published as "pid N".
+   --  The service choices: every distinct name a publisher's records carry,
+   --  sorted alphabetically with named services before any unnamed "pid N".
    procedure Recompute_Services (State : in out View_State) is
-      Changed : Boolean := False;
+      function Is_Bare_Pid (S : String) return Boolean is
+        (S'Length >= 5 and then S (S'First .. S'First + 3) = "pid "
+         and then S (S'First + 4) in '0' .. '9');
+
+      function Pid_Value (S : String) return Unsigned_64 is
+         V : Unsigned_64 := 0;
+      begin
+         for I in S'First + 4 .. S'Last loop
+            exit when S (I) not in '0' .. '9';
+            V := V * 10 + Unsigned_64 (Character'Pos (S (I)) - Character'Pos ('0'));
+         end loop;
+         return V;
+      end Pid_Value;
+
+      function Choice_Before (Left, Right : String) return Boolean is
+         L_Bare : constant Boolean := Is_Bare_Pid (Left);
+         R_Bare : constant Boolean := Is_Bare_Pid (Right);
+      begin
+         if L_Bare /= R_Bare then
+            return not L_Bare;
+         elsif L_Bare then
+            return Pid_Value (Left) < Pid_Value (Right);
+         else
+            return Compare_Text (Left, Right) < 0;
+         end if;
+      end Choice_Before;
+
       procedure Offer (Text : String) is
       begin
          for I in 1 .. State.Service_Count loop
@@ -541,25 +567,68 @@ package body Log_View is
             State.Captions (State.Service_Count) := [others => ' '];
             State.Captions (State.Service_Count) (1 .. Text'Length) := Text;
             State.Caption_Length (State.Service_Count) := Text'Length;
-            Changed := True;
          end if;
       end Offer;
+
       Before_Count : constant Source_Count := State.Service_Count;
+      Before_Caps  : constant Caption_Table := State.Captions;
+      Before_Lens  : constant Caption_Lengths := State.Caption_Length;
+      Changed      : Boolean := False;
    begin
       State.Service_Count := 0;
+      --  Offer known service names first so they are never crowded out by
+      --  bare "pid N" entries when many processes have logged.
+      for I in 1 .. State.Publisher_Count loop
+         declare
+            Seen : Publisher_Seen renames State.Publishers (I);
+            Now_Name : constant String := Name_Of (State, Seen.Source);
+         begin
+            if not Is_Bare_Pid (Now_Name) then
+               Offer (Now_Name);
+            end if;
+         end;
+      end loop;
       for I in 1 .. State.Publisher_Count loop
          declare
             Seen : Publisher_Seen renames State.Publishers (I);
             Bare : constant String := "pid " & Image64 (Seen.Source);
-            Now_Name : constant String := Name_Of (State, Seen.Source);
          begin
             if Name_Of (State, Seen.Source, Seen.First_Ms) = Bare then
                Offer (Bare);
             end if;
-            Offer (Now_Name);
          end;
       end loop;
-      if Changed or else State.Service_Count /= Before_Count then
+      --  Insertion sort into canonical order (named services A-Z, then pid N).
+      for I in 2 .. State.Service_Count loop
+         declare
+            Cap : constant String (1 .. MAXIMUM_NAME) := State.Captions (I);
+            Len : constant Name_Length := State.Caption_Length (I);
+            J   : Natural := I;
+         begin
+            while J > 1
+              and then Choice_Before (Cap (1 .. Len),
+                                      State.Captions (J - 1) (1 .. State.Caption_Length (J - 1)))
+            loop
+               State.Captions (J) := State.Captions (J - 1);
+               State.Caption_Length (J) := State.Caption_Length (J - 1);
+               J := J - 1;
+            end loop;
+            State.Captions (J) := Cap;
+            State.Caption_Length (J) := Len;
+         end;
+      end loop;
+      Changed := State.Service_Count /= Before_Count;
+      if not Changed then
+         for I in 1 .. State.Service_Count loop
+            if State.Caption_Length (I) /= Before_Lens (I)
+              or else State.Captions (I) (1 .. State.Caption_Length (I)) /= Before_Caps (I) (1 .. Before_Lens (I))
+            then
+               Changed := True;
+               exit;
+            end if;
+         end loop;
+      end if;
+      if Changed then
          Rebuild_Services (State);
       end if;
    end Recompute_Services;

@@ -50,8 +50,30 @@ is
       Active_Count : Natural := 0;
    end record;
 
+   --  Strictly System_Domain (never No_Domain!). No_Domain always fails closed
+   --  so uninitialized or unstamped structs can never escalate to System_Domain.
    function Is_System_Domain (Domain : Domain_Identity) return Boolean is
+     (Domain = System_Domain);
+
+   --  Domains that may never be inserted, configured, or frozen in the table.
+   function Is_Reserved_Domain (Domain : Domain_Identity) return Boolean is
      (Domain = No_Domain or else Domain = System_Domain);
+
+   --  Strong-typed admission witness: callers cannot fabricate an admitted
+   --  Vetted_Caller without passing through Admit (T, Domain, Vetted).
+   type Vetted_Caller is private;
+
+   function Is_Admitted (V : Vetted_Caller) return Boolean;
+   function Domain_Of (V : Vetted_Caller) return Domain_Identity
+   with
+      Pre  => Is_Admitted (V),
+      Post => Domain_Of'Result /= No_Domain;
+   function Is_System (V : Vetted_Caller) return Boolean
+   with
+      Pre => Is_Admitted (V);
+   function Ceiling_Of (V : Vetted_Caller) return Ceiling
+   with
+      Pre => Is_Admitted (V) and then not Is_System (V);
 
    function Count_Used (E : Entry_Array; Upto : Natural) return Natural is
      (if Upto = 0 then 0
@@ -66,7 +88,7 @@ is
       and then T.Active_Count = Count_Used (T.Entries, Max_Partitions)
       and then (for all I in Slot_Index =>
                   (if T.Entries (I).Used then
-                      not Is_System_Domain (T.Entries (I).Domain)
+                      not Is_Reserved_Domain (T.Entries (I).Domain)
                    else
                       T.Entries (I).Domain = No_Domain
                       and then not T.Entries (I).Configured
@@ -77,33 +99,35 @@ is
                          T.Entries (I).Domain /= T.Entries (J).Domain))));
 
    function Contains (T : Table; Domain : Domain_Identity) return Boolean is
-     (not Is_System_Domain (Domain)
+     (not Is_Reserved_Domain (Domain)
       and then (for some I in Slot_Index =>
                   T.Entries (I).Used and then T.Entries (I).Domain = Domain));
 
    function Is_Configured (T : Table; Domain : Domain_Identity) return Boolean is
-     (not Is_System_Domain (Domain)
+     (not Is_Reserved_Domain (Domain)
       and then (for some I in Slot_Index =>
                   T.Entries (I).Used
                   and then T.Entries (I).Domain = Domain
                   and then T.Entries (I).Configured));
 
    function Is_Frozen (T : Table; Domain : Domain_Identity) return Boolean is
-     (not Is_System_Domain (Domain)
+     (not Is_Reserved_Domain (Domain)
       and then (for some I in Slot_Index =>
                   T.Entries (I).Used
                   and then T.Entries (I).Domain = Domain
                   and then T.Entries (I).Frozen));
 
    --  Canonical broker admission predicate: System_Domain always passes;
-   --  any non-System domain passes iff Configured and not Frozen.
+   --  No_Domain ALWAYS fails closed; any non-System domain passes iff
+   --  explicitly Configured and not Frozen.
    function Is_Permitted (T : Table; Domain : Domain_Identity) return Boolean is
-     (Is_System_Domain (Domain)
-      or else (for some I in Slot_Index =>
-                 T.Entries (I).Used
-                 and then T.Entries (I).Domain = Domain
-                 and then T.Entries (I).Configured
-                 and then not T.Entries (I).Frozen));
+     (Domain = System_Domain
+      or else (Domain /= No_Domain
+               and then (for some I in Slot_Index =>
+                           T.Entries (I).Used
+                           and then T.Entries (I).Domain = Domain
+                           and then T.Entries (I).Configured
+                           and then not T.Entries (I).Frozen)));
 
    procedure Clear (T : out Table)
    with
@@ -112,8 +136,22 @@ is
                 and then T.Active_Count = 0
                 and then (for all I in Slot_Index => not T.Entries (I).Used);
 
+   --  Strong-typed admission gate returning a private Vetted_Caller witness.
+   procedure Admit
+     (T      : Table;
+      Domain : Domain_Identity;
+      Vetted : out Vetted_Caller)
+   with
+      Global => null,
+      Pre    => Valid (T),
+      Post   => Is_Admitted (Vetted) = Is_Permitted (T, Domain)
+                and then (if Domain = No_Domain then not Is_Admitted (Vetted))
+                and then (if Is_Admitted (Vetted) then
+                             Domain_Of (Vetted) = Domain
+                             and then Is_System (Vetted) = Is_System_Domain (Domain));
+
    --  Fast-path access check: resolves System_Domain bypass, fail-closed
-   --  unconfigured/frozen checks, and active ceiling payload in one call.
+   --  No_Domain/unconfigured/frozen checks, and active ceiling payload in one call.
    procedure Lookup_Active
      (T         : Table;
       Domain    : Domain_Identity;
@@ -125,6 +163,7 @@ is
       Pre    => Valid (T),
       Post   => Is_System = Is_System_Domain (Domain)
                 and then Permitted = Is_Permitted (T, Domain)
+                and then (if Domain = No_Domain then not Permitted and then not Is_System)
                 and then (if Permitted and then not Is_System then
                              (for some I in Slot_Index =>
                                 T.Entries (I).Used
@@ -171,7 +210,7 @@ is
       Global => null,
       Pre    => Valid (T),
       Post   => Valid (T)
-                and then (if Is_System_Domain (Domain) then
+                and then (if Is_Reserved_Domain (Domain) then
                              Result = Invalid_Domain and then T = T'Old
                           elsif Result in Inserted | Updated then
                              Contains (T, Domain)
@@ -202,7 +241,7 @@ is
       Global => null,
       Pre    => Valid (T),
       Post   => Valid (T)
-                and then (if Is_System_Domain (Domain) then
+                and then (if Is_Reserved_Domain (Domain) then
                              Result = Invalid_Domain and then T = T'Old
                           elsif Result in Inserted | Updated then
                              Contains (T, Domain)
@@ -257,5 +296,26 @@ is
                             (if T'Old.Entries (I).Used
                                 and then T'Old.Entries (I).Domain /= Domain
                              then T.Entries (I) = T'Old.Entries (I)));
+
+private
+
+   type Vetted_Caller is record
+      Admitted  : Boolean := False;
+      Domain    : Domain_Identity := No_Domain;
+      System_Ok : Boolean := False;
+      Data      : Ceiling := Empty_Ceiling;
+   end record;
+
+   function Is_Admitted (V : Vetted_Caller) return Boolean is
+     (V.Admitted and then V.Domain /= No_Domain);
+
+   function Domain_Of (V : Vetted_Caller) return Domain_Identity is
+     (V.Domain);
+
+   function Is_System (V : Vetted_Caller) return Boolean is
+     (V.System_Ok);
+
+   function Ceiling_Of (V : Vetted_Caller) return Ceiling is
+     (V.Data);
 
 end CuBit.Broker_Domains;

@@ -67,6 +67,7 @@ procedure Main is
    Cmd_Send_Mem_Copy      : constant Unsigned_32 := 16#6006#;
    Cmd_Send_Mem_Move      : constant Unsigned_32 := 16#6007#;
    Cmd_Read_Mapped_Mem    : constant Unsigned_32 := 16#6009#;
+   Cmd_Open_Channel       : constant Unsigned_32 := 16#600C#;
 
    Pong_Magic : constant Unsigned_64 := 16#504F_4E47#;
    Mem_Secret : constant Unsigned_64 := 16#CAFE_BABE_1234_5678#;
@@ -209,7 +210,8 @@ procedure Main is
       Target_Dom   : DI.Domain_Identity;
       Start_Worker : Boolean;
       Bridge_Sys   : Boolean;
-      W            : out Worker_Record)
+      W            : out Worker_Record;
+      Broker_Sys   : Boolean := False)
    is
       SR       : HC.Spawn_Result;
       Outc     : DA.Outcome;
@@ -231,12 +233,19 @@ procedure Main is
       end if;
       W.Child := SR.Value;
 
-      Outc := Dom.Bind_Process (Roots.Domain_Authority, W.Child.Control, Target_Dom);
-      if Outc /= DA.Done then
-         return;
+      if Target_Dom /= DI.System_Domain then
+         Outc := Dom.Bind_Process (Roots.Domain_Authority, W.Child.Control, Target_Dom);
+         if Outc /= DA.Done then
+            return;
+         end if;
       end if;
 
-      if Bridge_Sys then
+      if Broker_Sys then
+         Outc := Dom.Mark_Broker (Roots.Domain_Authority, W.Child.Mailbox);
+         if Outc /= DA.Done then
+            return;
+         end if;
+      elsif Bridge_Sys then
          Outc := Dom.Create_Bridge (Roots.Domain_Authority, W.Child.Mailbox, DI.System_Domain);
          if Outc /= DA.Done then
             return;
@@ -416,8 +425,8 @@ begin
 
    Spawn_Worker ("dm-work", D_Work, Start_Worker => True, Bridge_Sys => True, W => W_Work);
    Spawn_Worker ("dm-wchild", D_Work_Child, Start_Worker => True, Bridge_Sys => True, W => W_Work_Child);
-   Spawn_Worker ("dm-web", D_Web, Start_Worker => True, Bridge_Sys => True, W => W_Web);
-   Spawn_Worker ("dm-broker", D_Broker, Start_Worker => True, Bridge_Sys => True, W => W_Broker);
+   Spawn_Worker ("dm-web", D_Web, Start_Worker => True, Bridge_Sys => False, W => W_Web, Broker_Sys => True);
+   Spawn_Worker ("dm-broker", D_Broker, Start_Worker => True, Bridge_Sys => False, W => W_Broker, Broker_Sys => True);
    Check (W_Work.OK and then W_Work_Child.OK and then W_Web.OK and then W_Broker.OK,
           "spawn, bind, and bootstrap workers across 4 domains");
 
@@ -605,6 +614,67 @@ begin
       OK_Post := Send_Cmd (W_Broker.Child.Mailbox, Cmd_Read_Mapped_Mem, Rep => Rep_Post);
       Check (OK_Post and then Rep_Post.words (0) = 0,
              "End_For_Domain_Teardown overrides Broker adoption and zeroes mapped page");
+   end;
+
+   --  9. TD-9 write-once Set_Domain_Policy guardrails & cross-domain
+   --     CuBit.Channels.Open (Lossless duplex channel with thread waker + CAP_MEMORY).
+   declare
+      W_Sys_Broker : Worker_Record;
+      W_Sys_Local  : Worker_Record;
+      W_Web_Bridge : Worker_Record;
+      Why          : Capability_ABI.Refusal;
+      G_OK         : Boolean;
+      Rep          : M.Message;
+      OK           : Boolean;
+   begin
+      Spawn_Worker ("dm-sysbrk", DI.System_Domain, Start_Worker => True, Bridge_Sys => False, W => W_Sys_Broker);
+      Spawn_Worker ("dm-sysloc", DI.System_Domain, Start_Worker => True, Bridge_Sys => False, W => W_Sys_Local);
+      Spawn_Worker ("dm-webbrg", D_Web, Start_Worker => False, Bridge_Sys => False, W => W_Web_Bridge);
+      Check (W_Sys_Broker.OK and then W_Sys_Local.OK and then W_Web_Bridge.OK,
+             "spawn System Broker, System Local_Only, and Web Bridge workers");
+
+      --  9a. System_Domain endpoint refuses Create_Bridge (must always be Broker).
+      Check (Dom.Create_Bridge (Roots.Domain_Authority, W_Sys_Broker.Child.Mailbox, D_Web) = DA.Policy_Conflict,
+             "Create_Bridge on System_Domain endpoint refused (Policy_Conflict)");
+
+      --  9b. Local_Only -> Broker_Endpoint succeeds, repeat is idempotent, downgrade refused.
+      Check (Dom.Mark_Broker (Roots.Domain_Authority, W_Sys_Broker.Child.Mailbox) = DA.Done,
+             "Mark_Broker on System_Domain Local_Only endpoint succeeds");
+      Check (Dom.Mark_Broker (Roots.Domain_Authority, W_Sys_Broker.Child.Mailbox) = DA.Done,
+             "repeat Mark_Broker on Broker_Endpoint is idempotent");
+      Check (Dom.Create_Bridge (Roots.Domain_Authority, W_Sys_Broker.Child.Mailbox, D_Web) = DA.Policy_Conflict,
+             "Broker_Endpoint refuses Create_Bridge downgrade (Policy_Conflict)");
+
+      --  9c. Non-System Bridge_Endpoint: same-peer is idempotent, peer clobber & Broker morph refused.
+      Check (Dom.Create_Bridge (Roots.Domain_Authority, W_Web_Bridge.Child.Mailbox, D_Broker) = DA.Done,
+             "Create_Bridge(Web -> Broker) on Local_Only succeeds");
+      Check (Dom.Create_Bridge (Roots.Domain_Authority, W_Web_Bridge.Child.Mailbox, D_Broker) = DA.Done,
+             "repeat Create_Bridge with identical peer is idempotent");
+      Check (Dom.Create_Bridge (Roots.Domain_Authority, W_Web_Bridge.Child.Mailbox, DI.System_Domain) = DA.Policy_Conflict,
+             "Create_Bridge refuses overwriting Bridge_Peer (Policy_Conflict)");
+      Check (Dom.Mark_Broker (Roots.Domain_Authority, W_Web_Bridge.Child.Mailbox) = DA.Policy_Conflict,
+             "Bridge_Endpoint refuses morphing into Broker_Endpoint (Policy_Conflict)");
+
+      --  9d. Cross-domain CuBit.Channels.Open (Lossless duplex channel sending
+      --      signal-only thread waker + CAP_MEMORY):
+      --        * Succeeds from D_Broker against System_Domain Broker_Endpoint;
+      --        * Refused with Cross_Domain_Refused (surfaced via Kernel_Refusal)
+      --          against non-System endpoint (W_Web in slot 1);
+      --        * System Local_Only endpoint cannot cross the endpoint membrane.
+      G_OK := Give_Endpoint (W_Broker.Child.Mailbox, 2, W_Sys_Broker.Child.Mailbox, Why);
+      Check (G_OK, "give System Broker endpoint to D_Broker worker");
+      OK := Send_Cmd (W_Broker.Child.Mailbox, Cmd_Open_Channel, 2, 0, Rep);
+      Check (OK and then Rep.words (0) = 1,
+             "cross-domain Lossless CuBit.Channels.Open succeeds against System Broker_Endpoint");
+
+      OK := Send_Cmd (W_Broker.Child.Mailbox, Cmd_Open_Channel, 1, 0, Rep);
+      Check (OK and then Rep.words (0) = 0
+             and then Rep.words (1) = Capability_ABI.Refusal_Word (Capability_ABI.Cross_Domain_Refused),
+             "cross-domain Lossless CuBit.Channels.Open surfaces Cross_Domain_Refused on non-System endpoint");
+
+      G_OK := Give_Endpoint (W_Broker.Child.Mailbox, 4, W_Sys_Local.Child.Mailbox, Why);
+      Check (not G_OK and then Why = Capability_ABI.Cross_Domain_Refused,
+             "System Local_Only endpoint refused across domain boundary (Cross_Domain_Refused)");
    end;
 
    Say (if Passed then "done PASS" else "done FAIL");

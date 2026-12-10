@@ -183,6 +183,7 @@ def main():
         for directory in ('userspace/services/desktop', 'userspace/lib/compositor',
                           'userspace/lib/display', 'userspace/lib/image', 'userspace/lib/theme', 'userspace/lib/ui',
                           'userspace/lib/input', 'userspace/lib/time', 'userspace/lib/auth',
+                          'userspace/lib/system-snapshots/client',
                           'userspace/ccl/src', 'userspace/allocator/src',
                           'userspace/services/display/production'):
             for path in sorted((source / directory).rglob('*')):

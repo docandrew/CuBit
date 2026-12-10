@@ -187,88 +187,336 @@ is
       end loop;
    end Set_Frozen;
 
-   procedure Revoke_Subtree
-     (R             : in out Registry;
-      Id            : DI.Domain_Identity;
-      Revoked_Count : out Domain_Count)
-   is
-      type Revoked_Mask is array (Domain_Index) of Boolean;
-      Marked : Revoked_Mask := [others => False];
-      Count  : Domain_Count := 0;
-   begin
-      Revoked_Count := 0;
-      if Id = DI.No_Domain or else Id = DI.System_Domain then
-         return;
-      end if;
+   type Slot_Mask is array (Domain_Index) of Boolean;
 
-      --  Mark the root target first.
+   procedure Mark_Subtree
+     (R      : Registry;
+      Id     : DI.Domain_Identity;
+      Marked : out Slot_Mask;
+      Count  : out Domain_Count)
+   with Pre  => Valid (R) and then Id /= DI.No_Domain and then Id /= DI.System_Domain,
+        Post => (for all K in Domain_Index =>
+                   (if R.Slots (K).Used and then R.Slots (K).Identity = Id then Marked (K)))
+   is
+   begin
+      Marked := [others => False];
+      Count := 0;
       for I in Domain_Index loop
          pragma Loop_Invariant
-           (Valid (R)
-            and then Count <= I - 1
+           (Count <= I - 1
             and then (for all K in 1 .. I - 1 =>
-                        (if R.Slots (K).Used and then R.Slots (K).Identity = Id then
-                            Marked (K))));
+                        (if R.Slots (K).Used and then R.Slots (K).Identity = Id then Marked (K))));
          if R.Slots (I).Used and then R.Slots (I).Identity = Id then
             Marked (I) := True;
-            if Count < Max_Domains then
-               Count := Count + 1;
-            end if;
+            if Count < Max_Domains then Count := Count + 1; end if;
          end if;
       end loop;
-
-      --  Transitive closure over child domains up to Max_Subdomain_Depth hops.
       for Pass in 1 .. DP.Max_Subdomain_Depth loop
          pragma Loop_Invariant
-           (Valid (R)
-            and then (for all K in Domain_Index =>
-                        (if R.Slots (K).Used and then R.Slots (K).Identity = Id then
-                            Marked (K))));
+           (for all K in Domain_Index =>
+              (if R.Slots (K).Used and then R.Slots (K).Identity = Id then Marked (K)));
          for I in Domain_Index loop
             pragma Loop_Invariant
-              (Valid (R)
-               and then (for all K in Domain_Index =>
-                           (if R.Slots (K).Used and then R.Slots (K).Identity = Id then
-                               Marked (K))));
-            if R.Slots (I).Used and then not Marked (I) and then
-               R.Slots (I).Identity /= DI.System_Domain
-            then
+              (for all K in Domain_Index =>
+                 (if R.Slots (K).Used and then R.Slots (K).Identity = Id then Marked (K)));
+            if R.Slots (I).Used and then not Marked (I) and then R.Slots (I).Identity /= DI.System_Domain then
                for P in Domain_Index loop
                   pragma Loop_Invariant
-                    (Valid (R)
-                     and then (for all K in Domain_Index =>
-                                 (if R.Slots (K).Used and then R.Slots (K).Identity = Id then
-                                     Marked (K))));
-                  if Marked (P) and then R.Slots (P).Used and then
-                     R.Slots (I).Parent = R.Slots (P).Identity
-                  then
+                    (for all K in Domain_Index =>
+                       (if R.Slots (K).Used and then R.Slots (K).Identity = Id then Marked (K)));
+                  if Marked (P) and then R.Slots (P).Used and then R.Slots (I).Parent = R.Slots (P).Identity then
                      Marked (I) := True;
-                     if Count < Max_Domains then
-                        Count := Count + 1;
-                     end if;
+                     if Count < Max_Domains then Count := Count + 1; end if;
                      exit;
                   end if;
                end loop;
             end if;
          end loop;
       end loop;
+   end Mark_Subtree;
 
-      --  Clear all marked slots.
+   procedure Freeze_Subtree
+     (R            : in out Registry;
+      Id           : DI.Domain_Identity;
+      Frozen_Count : out Domain_Count)
+   is
+      Marked : Slot_Mask;
+   begin
+      Frozen_Count := 0;
+      if Id = DI.No_Domain or else Id = DI.System_Domain then return; end if;
+      Mark_Subtree (R, Id, Marked, Frozen_Count);
+      for I in Domain_Index loop
+         pragma Loop_Invariant (Valid (R));
+         if Marked (I) and then R.Slots (I).Used then
+            R.Slots (I).Frozen := True;
+         end if;
+      end loop;
+   end Freeze_Subtree;
+
+   procedure Revoke_Subtree
+     (R             : in out Registry;
+      Id            : DI.Domain_Identity;
+      Revoked_Count : out Domain_Count)
+   is
+      Marked : Slot_Mask;
+   begin
+      Revoked_Count := 0;
+      if Id = DI.No_Domain or else Id = DI.System_Domain then return; end if;
+      Mark_Subtree (R, Id, Marked, Revoked_Count);
       for I in Domain_Index loop
          pragma Loop_Invariant
            (Valid (R)
             and then (for all K in 1 .. I - 1 =>
                         not (R.Slots (K).Used and then R.Slots (K).Identity = Id))
             and then (for all K in I .. Max_Domains =>
-                        (if R.Slots (K).Used and then R.Slots (K).Identity = Id then
-                            Marked (K))));
+                        (if R.Slots (K).Used and then R.Slots (K).Identity = Id then Marked (K))));
          if Marked (I) then
             R.Slots (I) := Empty_Record;
          end if;
       end loop;
-
-      Revoked_Count := Count;
    end Revoke_Subtree;
+
+   function Any_Ancestor_Frozen
+     (R      : Registry;
+      Target : DI.Domain_Identity) return Boolean
+   is
+      Current : DI.Domain_Identity := Target;
+      Found   : Boolean;
+      Rec     : Domain_Record;
+   begin
+      if Target = DI.No_Domain then
+         return False;
+      end if;
+      for Step in Domain_Index loop
+         pragma Loop_Invariant (Valid (R));
+         Lookup (R, Current, Found, Rec);
+         if not Found then
+            return False;
+         end if;
+         if Rec.Frozen then
+            return True;
+         end if;
+         if Rec.Parent = DI.No_Domain or else Rec.Parent = Current then
+            return False;
+         end if;
+         Current := Rec.Parent;
+      end loop;
+      return False;
+   end Any_Ancestor_Frozen;
+
+   function Is_Within_Subtree
+     (R        : Registry;
+      Target   : DI.Domain_Identity;
+      Ancestor : DI.Domain_Identity) return Boolean
+   is
+      Current : DI.Domain_Identity := Target;
+      Found   : Boolean;
+      Rec     : Domain_Record;
+   begin
+      if Target = DI.No_Domain or else Ancestor = DI.No_Domain then
+         return False;
+      end if;
+      for Step in Domain_Index loop
+         pragma Loop_Invariant (Valid (R));
+         Lookup (R, Current, Found, Rec);
+         if not Found then
+            return False;
+         end if;
+         if Current = Ancestor then
+            return True;
+         end if;
+         if Rec.Parent = DI.No_Domain or else Rec.Parent = Current then
+            return False;
+         end if;
+         Current := Rec.Parent;
+      end loop;
+      return False;
+   end Is_Within_Subtree;
+
+   function Can_Launch_Into
+     (R              : Registry;
+      Caller_Domain  : DI.Domain_Identity;
+      Target_Domain  : DI.Domain_Identity;
+      System_Startup : Boolean) return Boolean
+   is
+      Found : Boolean;
+      Rec   : Domain_Record;
+   begin
+      if Target_Domain = DI.No_Domain then
+         return False;
+      end if;
+      if Target_Domain = DI.System_Domain then
+         return System_Startup and then Contains (R, DI.System_Domain);
+      end if;
+      if not System_Startup and then Caller_Domain = DI.No_Domain then
+         return False;
+      end if;
+      Lookup (R, Target_Domain, Found, Rec);
+      if not Found or else Rec.Frozen or else Any_Ancestor_Frozen (R, Target_Domain) then
+         return False;
+      end if;
+      if Caller_Domain = DI.System_Domain then
+         return True;
+      end if;
+      if Caller_Domain = DI.No_Domain then
+         return System_Startup;
+      end if;
+      if Any_Ancestor_Frozen (R, Caller_Domain) then
+         return False;
+      end if;
+      return Is_Within_Subtree (R, Target_Domain, Caller_Domain);
+   end Can_Launch_Into;
+
+   procedure Resolve_Launch
+     (R                  : Registry;
+      Caller_Domain      : DI.Domain_Identity;
+      Requested_Domain   : DI.Domain_Identity;
+      Active_Seat_Domain : DI.Domain_Identity;
+      System_Startup     : Boolean;
+      Result             : out Vetted_Launch_Target)
+   is
+   begin
+      Result := (Allowed => False, Target => DI.No_Domain);
+      if System_Startup then
+         Result := (Allowed => True, Target => DI.System_Domain);
+         return;
+      end if;
+
+      if Caller_Domain = DI.No_Domain then
+         return;
+      end if;
+
+      if Requested_Domain /= DI.No_Domain then
+         if Can_Launch_Into (R, Caller_Domain, Requested_Domain, System_Startup => False) then
+            Result := (Allowed => True, Target => Requested_Domain);
+         end if;
+         return;
+      end if;
+
+      if Active_Seat_Domain /= DI.No_Domain
+        and then Active_Seat_Domain /= DI.System_Domain
+        and then Can_Launch_Into (R, Caller_Domain, Active_Seat_Domain, System_Startup => False)
+      then
+         Result := (Allowed => True, Target => Active_Seat_Domain);
+         return;
+      end if;
+
+      if Caller_Domain = DI.System_Domain then
+         Result := (Allowed => True, Target => DI.System_Domain);
+         return;
+      end if;
+
+      if Can_Launch_Into (R, Caller_Domain, Caller_Domain, System_Startup => False) then
+         Result := (Allowed => True, Target => Caller_Domain);
+      end if;
+   end Resolve_Launch;
+
+   procedure Authorize_Mint_Principal
+     (R                 : Registry;
+      Caller_Domain     : DI.Domain_Identity;
+      Has_Control_Badge : Boolean;
+      Target_Kind       : DP.Principal_Kind;
+      Decision          : out Vetted_Control_Decision)
+   is
+      Found : Boolean;
+      Rec   : Domain_Record;
+   begin
+      Decision := (Authorized => False, Caller_Kind => DP.Ephemeral_Guest);
+      if Caller_Domain = DI.No_Domain or else Target_Kind = DP.System_Principal then
+         return;
+      end if;
+      if Caller_Domain = DI.System_Domain then
+         Decision := (Authorized => True, Caller_Kind => DP.System_Principal);
+         return;
+      end if;
+      if not Has_Control_Badge then
+         return;
+      end if;
+      Lookup (R, Caller_Domain, Found, Rec);
+      if not Found or else Rec.Frozen or else Any_Ancestor_Frozen (R, Caller_Domain) then
+         return;
+      end if;
+      if Target_Kind = DP.Machine_Owner then
+         if not DP.Can_Manage_Ownership (Rec.Kind) then
+            return;
+         end if;
+      end if;
+      if not DP.Can_Administer_Principal (Rec.Kind, Target_Kind) then
+         return;
+      end if;
+      Decision := (Authorized => True, Caller_Kind => Rec.Kind);
+   end Authorize_Mint_Principal;
+
+   procedure Authorize_Control_Target
+     (R                 : Registry;
+      Caller_Domain     : DI.Domain_Identity;
+      Has_Control_Badge : Boolean;
+      Target_Domain     : DI.Domain_Identity;
+      Decision          : out Vetted_Control_Decision)
+   is
+      Target_Found, Caller_Found : Boolean;
+      Target_Rec, Caller_Rec     : Domain_Record;
+   begin
+      Decision := (Authorized => False, Caller_Kind => DP.Ephemeral_Guest);
+      if Caller_Domain = DI.No_Domain
+        or else Target_Domain = DI.No_Domain
+        or else Target_Domain = DI.System_Domain
+      then
+         return;
+      end if;
+      Lookup (R, Target_Domain, Target_Found, Target_Rec);
+      if not Target_Found then
+         return;
+      end if;
+      if Caller_Domain = DI.System_Domain then
+         Decision := (Authorized => True, Caller_Kind => DP.System_Principal);
+         return;
+      end if;
+      if not Has_Control_Badge then
+         return;
+      end if;
+      Lookup (R, Caller_Domain, Caller_Found, Caller_Rec);
+      if not Caller_Found or else Caller_Rec.Frozen
+        or else Any_Ancestor_Frozen (R, Caller_Domain)
+      then
+         return;
+      end if;
+      if not DP.Can_Administer_Principal (Caller_Rec.Kind, Target_Rec.Kind) then
+         return;
+      end if;
+      Decision := (Authorized => True, Caller_Kind => Caller_Rec.Kind);
+   end Authorize_Control_Target;
+
+   procedure Authorize_Spawn_Subdomain
+     (R                 : Registry;
+      Caller_Domain     : DI.Domain_Identity;
+      Has_Control_Badge : Boolean;
+      Parent_Domain     : DI.Domain_Identity;
+      Decision          : out Vetted_Control_Decision)
+   is
+      Parent_Found : Boolean;
+      Parent_Rec   : Domain_Record;
+   begin
+      Decision := (Authorized => False, Caller_Kind => DP.Ephemeral_Guest);
+      if Caller_Domain = DI.No_Domain
+        or else Parent_Domain = DI.No_Domain
+        or else Parent_Domain = DI.System_Domain
+      then
+         return;
+      end if;
+      Lookup (R, Parent_Domain, Parent_Found, Parent_Rec);
+      if not Parent_Found or else Parent_Rec.Frozen
+        or else Any_Ancestor_Frozen (R, Parent_Domain)
+      then
+         return;
+      end if;
+      if Caller_Domain = Parent_Domain then
+         Decision := (Authorized => True, Caller_Kind => Parent_Rec.Kind);
+         return;
+      end if;
+      Authorize_Control_Target
+        (R, Caller_Domain, Has_Control_Badge, Parent_Domain, Decision);
+   end Authorize_Spawn_Subdomain;
 
    function Can_Create_Bridge
      (R              : Registry;

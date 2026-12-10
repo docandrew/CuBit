@@ -30,7 +30,7 @@ package CuBit.Settings.Inspection is
    procedure For_Each (Through : Inspector; Prefix : String; Result : out Outcome);
 
    --  The read-only inspection protocol (CuBit.Config_Inspection): one
-   --  stored value (Read_Value), the NUL-separated keys under Key
+   --  stored value (Read_Value), the LF-separated keys under Key
    --  (List_Keys), or whether the program may inspect (Probe), in one
    --  Context. Config checks each against the program's read scopes. A
    --  result over Config_Inspection.Maximum_Text is Too_Large, never
@@ -38,6 +38,15 @@ package CuBit.Settings.Inspection is
    procedure Inspect
      (Through : Inspector; Op : CuBit.Config_Inspection.Operation; Key : String;
       Context : CuBit.Config_Inspection.Context_ID;
+      Value : out CuBit.Config_Inspection.Text; Result : out CuBit.Config_Inspection.Status);
+
+   --  Paginated List_Keys over the read-only inspection protocol. Pass
+   --  Cursor = 0 to begin; on OK, Cursor is updated to the next slot index
+   --  (0 when all matching keys have been returned).
+   procedure Inspect_Page
+     (Through : Inspector; Key : String;
+      Context : CuBit.Config_Inspection.Context_ID;
+      Cursor : in out Natural;
       Value : out CuBit.Config_Inspection.Text; Result : out CuBit.Config_Inspection.Status);
 
 private

@@ -171,17 +171,18 @@ package body Files_View is
    --  What a column shows. Name is always first (it carries the icon);
    --  the others can be added, removed and reordered.
    type Column_Kind is (Name_Column, Extension_Column, Size_Column, Modified_Column, Changed_Column,
-                        Kind_Column, Mode_Column, Owner_Column);
+                        Kind_Column, Access_Column, Mode_Column, Owner_Column);
    type Kind_Table is array (Tables.Column_Index) of Column_Kind;
    COLUMN_CAPTIONS : constant array (Column_Kind) of access constant String :=
      [new String'("Name"), new String'("Ext"), new String'("Size"), new String'("Modified"),
-      new String'("Changed"), new String'("Type"), new String'("Permissions"), new String'("Owner")];
+      new String'("Changed"), new String'("Type"), new String'("Access"), new String'("UNIX Mode"),
+      new String'("Owner")];
    --  The widest text each column shows (Name takes the width the others
    --  leave): columns are sized to fit it and their title.
    COLUMN_SAMPLES : constant array (Column_Kind) of access constant String :=
      [new String'(""), new String'(".jpeg"), new String'("1023 MiB"), new String'("0000-00-00 00:00"),
-      new String'("0000-00-00 00:00"), new String'("Folder"), new String'("drwxr-xr-x"),
-      new String'("65535:65535")];
+      new String'("0000-00-00 00:00"), new String'("Folder"), new String'("Read / Write"),
+      new String'("drwxr-xr-x"), new String'("65535:65535")];
    COLUMN_KEYS : constant array (Column_Kind) of Boolean :=
      [Name_Column | Extension_Column | Size_Column | Modified_Column => True, others => False];
 
@@ -294,11 +295,15 @@ package body Files_View is
    Reader_Seen : Unsigned_64 := 0;
 
    --  The drawer: places the platform declared, bookmarks, recent folders.
+   --  Effective_Rights holds the Queue_List_Places wire rights mask
+   --  (Process_Scope ∩ Domain_Ceiling) so the Access column resolves in O(1).
    type Place_Entry is record
       Caption : String (1 .. CuBit.UI.Drawers.MAXIMUM_CAPTION) := [others => ' '];
       Caption_Length : Natural range 0 .. CuBit.UI.Drawers.MAXIMUM_CAPTION := 0;
       Where : DP.Path;
       Picture : CuBit.UI.Icons.Icon := CuBit.UI.Icons.Drive;
+      Effective_Rights : Unsigned_8 := 0;
+      Rights_Known : Boolean := False;
    end record;
    type Place_Table is array (Positive range <>) of Place_Entry;
    Places : Place_Table (1 .. MAXIMUM_PLACES);
@@ -758,7 +763,9 @@ package body Files_View is
    function Root_Length_Of (Text : String) return Natural;
 
    procedure Insert_Place (State : in out View_State; At_Index : Positive; Caption, Path : String;
-                           Picture : CuBit.UI.Icons.Icon);
+                           Picture : CuBit.UI.Icons.Icon;
+                           Effective_Rights : Unsigned_8 := 0;
+                           Rights_Known : Boolean := False);
    procedure Rebuild_Shortcuts;
 
    function Picture_Of (Kind : Files_Places.Place_Kind) return CuBit.UI.Icons.Icon is
@@ -828,6 +835,7 @@ package body Files_View is
          for N in 1 .. Count loop
             declare
                Base : constant Positive := (N - 1) * FA.Wire_Entry_Bytes + 1;
+               Rights_Mask : constant Unsigned_8 := Wire (Base + CuBit.Filesystem_Places.Rights_At);
                Length : constant Natural :=
                  Natural'Min (Natural (Wire (Base + CuBit.Filesystem_Places.Prefix_Length_At))
                               + CuBit.Filesystem_Places.Byte_Radix
@@ -841,17 +849,59 @@ package body Files_View is
                   Prefix (K) := Character'Val (Wire (Base + CuBit.Filesystem_Places.Prefix_At + K - 1));
                end loop;
                if Length > 0 then
-                  DP.Set_Root (Prefix, Where, Done);
-                  if Done then
-                     Found := Found + 1;
-                     Insert_Place (State, Found, Files_Places.Caption (Prefix), Prefix,
-                                   Picture_Of (Files_Places.Kind_Of (Prefix)));
-                     Listed_Places := Natural'Min (Found, Place_Count);
-                     if not Has_First_Place then
-                        Has_First_Place := True;
-                        First_Place := Where;
+                  declare
+                     --  Skip single-file app asset grants (e.g. @system/doom1.wad)
+                     --  from the Places folder sidebar since they are not directories.
+                     function Is_Single_File_Grant (S : String) return Boolean is
+                        Last_Slash : Natural := 0;
+                        Last_Dot   : Natural := 0;
+                     begin
+                        if S'Length = 0 or else S (S'Last) = '/' then
+                           return False;
+                        end if;
+                        for I in S'Range loop
+                           if S (I) = '/' then
+                              Last_Slash := I;
+                           elsif S (I) = '.' then
+                              Last_Dot := I;
+                           end if;
+                        end loop;
+                        return Last_Slash > 0 and then Last_Dot > Last_Slash + 1 and then Last_Dot < S'Last;
+                     end Is_Single_File_Grant;
+
+                     function Place_Icon (S : String) return CuBit.UI.Icons.Icon is
+                        Dom_Head  : constant String := "@system/domains/";
+                        User_Head : constant String := "@system/users/";
+                     begin
+                        if (S'Length > Dom_Head'Length
+                            and then S (S'First .. S'First + Dom_Head'Length - 1) = Dom_Head)
+                          or else (S'Length > User_Head'Length
+                                   and then S (S'First .. S'First + User_Head'Length - 1) = User_Head)
+                        then
+                           return CuBit.UI.Icons.Home_Folder;
+                        elsif not Files_Places.Is_Root (S) then
+                           return CuBit.UI.Icons.Folder;
+                        else
+                           return Picture_Of (Files_Places.Kind_Of (S));
+                        end if;
+                     end Place_Icon;
+                  begin
+                     if not Is_Single_File_Grant (Prefix) then
+                        DP.Set_Root (Prefix, Where, Done);
+                        if Done then
+                           Found := Found + 1;
+                           Insert_Place (State, Found, Files_Places.Caption (Prefix), Prefix,
+                                         Place_Icon (Prefix),
+                                         Effective_Rights => Rights_Mask,
+                                         Rights_Known => True);
+                           Listed_Places := Natural'Min (Found, Place_Count);
+                           if not Has_First_Place then
+                              Has_First_Place := True;
+                              First_Place := Where;
+                           end if;
+                        end if;
                      end if;
-                  end if;
+                  end;
                end if;
             end;
          end loop;
@@ -1115,8 +1165,13 @@ package body Files_View is
       return Text (Start .. Text'Last);
    end Caption_Of;
 
-   function Make_Place (Caption : String; Where : DP.Path; Picture : CuBit.UI.Icons.Icon) return Place_Entry is
-      Result : Place_Entry := (Where => Where, Picture => Picture, others => <>);
+   function Make_Place
+     (Caption : String; Where : DP.Path; Picture : CuBit.UI.Icons.Icon;
+      Effective_Rights : Unsigned_8 := 0; Rights_Known : Boolean := False) return Place_Entry
+   is
+      Result : Place_Entry :=
+        (Where => Where, Picture => Picture,
+         Effective_Rights => Effective_Rights, Rights_Known => Rights_Known, others => <>);
    begin
       Result.Caption_Length := Natural'Min (Caption'Length, CuBit.UI.Drawers.MAXIMUM_CAPTION);
       Result.Caption (1 .. Result.Caption_Length) := Caption (Caption'First .. Caption'First + Result.Caption_Length - 1);
@@ -1587,7 +1642,9 @@ package body Files_View is
    end Initialize;
 
    procedure Insert_Place (State : in out View_State; At_Index : Positive; Caption, Path : String;
-                           Picture : CuBit.UI.Icons.Icon)
+                           Picture : CuBit.UI.Icons.Icon;
+                           Effective_Rights : Unsigned_8 := 0;
+                           Rights_Known : Boolean := False)
    is
       Where : DP.Path;
       Done : Boolean;
@@ -1596,7 +1653,7 @@ package body Files_View is
       if Done and then Place_Count < MAXIMUM_PLACES and then At_Index <= Place_Count + 1 then
          Places (At_Index + 1 .. Place_Count + 1) := Places (At_Index .. Place_Count);
          Place_Count := Place_Count + 1;
-         Places (At_Index) := Make_Place (Caption, Where, Picture);
+         Places (At_Index) := Make_Place (Caption, Where, Picture, Effective_Rights, Rights_Known);
          Rebuild_Shortcuts;
          Dirty_All (State);
       end if;
@@ -3307,7 +3364,51 @@ package body Files_View is
    function Extension_Text (Name : String; At_Byte : Natural) return String is
      (if At_Byte = 0 or else At_Byte > Name'Length then "" else Name (Name'First + At_Byte - 1 .. Name'Last));
 
-   --  Permission bits as ls shows them ("drwxr-xr-x").
+   --  CuBit effective access for Where (Process_Scope ∩ Domain_Ceiling),
+   --  resolved in O(1) from the granted Places table instead of UNIX rwx bits.
+   function Effective_Access_Text (Where : DP.Path; Read_Only_Volume : Boolean) return String is
+      Path       : constant String := DP.Value (Where);
+      Best_Len   : Natural := 0;
+      Best_Mask  : Unsigned_8 := 0;
+      Have_Match : Boolean := False;
+   begin
+      for K in 1 .. Place_Count loop
+         if Places (K).Rights_Known then
+            declare
+               P_Str : constant String := DP.Value (Places (K).Where);
+               Clean : constant String :=
+                 (if P_Str'Length > 1 and then P_Str (P_Str'Last) = '/'
+                  then P_Str (P_Str'First .. P_Str'Last - 1) else P_Str);
+            begin
+               if Clean'Length > Best_Len and then FA.Scope_Matches (Clean, Path) then
+                  Best_Len := Clean'Length;
+                  Best_Mask := Places (K).Effective_Rights;
+                  Have_Match := True;
+               end if;
+            end;
+         end if;
+      end loop;
+      if not Have_Match then
+         return (if Read_Only_Volume then "Read-Only" else "Read / Write");
+      end if;
+      declare
+         Can_Read  : constant Boolean := (Best_Mask and 1) /= 0;
+         Can_Write : constant Boolean :=
+           not Read_Only_Volume and then ((Best_Mask and 2) /= 0 or else (Best_Mask and 8) /= 0);
+      begin
+         if Can_Read and then Can_Write then
+            return "Read / Write";
+         elsif Can_Read then
+            return "Read-Only";
+         elsif Can_Write then
+            return "Write-Only";
+         else
+            return "No Access";
+         end if;
+      end;
+   end Effective_Access_Text;
+
+   --  Permission bits as ls shows them ("drwxr-xr-x"), kept for optional UNIX Mode column.
    function Mode_Text (Mode : Unsigned_32) return String is
       TYPE_MASK : constant := 8#170000#;
       DIRECTORY_TYPE : constant := 8#040000#;
@@ -3494,6 +3595,11 @@ package body Files_View is
          end;
       end if;
       Controls.Add_Surface (Map, ROWS_ID (Which), Rows_Box);
+      declare
+         --  Resolved once per pane render in O(1) against the Zone's granted places.
+         Pane_Access : constant String :=
+           Effective_Access_Text (P.Where, Volume_Known and then Volume_Read_Only and then Is_Active);
+      begin
       for Line in 0 .. Rows - 1 loop
          declare
             Row : constant Natural := P.View.Top + Line + 1;
@@ -3527,6 +3633,7 @@ package body Files_View is
                              (case Facts.Kind is
                                  when Files_Listing.Directory_Kind => "Folder", when Files_Listing.File_Kind => "File",
                                  when Files_Listing.Link_Kind => "Link", when Files_Listing.Unknown_Kind => "Other")),
+                        when Access_Column => (if Id = 0 then "" else Pane_Access),
                         when Mode_Column => (if Facts.Mode_Known then Mode_Text (Facts.Mode) else ""),
                         when Owner_Column =>
                           (if Facts.Owner_Known then Image (Unsigned_64 (Facts.Owner)) & ":"
@@ -3561,6 +3668,7 @@ package body Files_View is
             end if;
          end;
       end loop;
+      end;
       declare
          Drawn : constant Natural :=
            Natural'Min (Rows, (if Row_Total (P) > P.View.Top then Row_Total (P) - P.View.Top else 0));

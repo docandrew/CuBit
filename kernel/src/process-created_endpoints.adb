@@ -122,12 +122,13 @@ package body Process.Created_Endpoints is
     -- payer of its charge, its atomic Trust Domain policy word, and its
     -- intrusive doubly-linked list of waiting receivers.
     type Kernel_Endpoint is record
-        Lock        : Spinlocks.Spinlock;
-        State       : EO.Endpoint := (others => <>);
-        Payer       : Charges.Payer := Charges.No_Payer;
-        Recv_Head   : ThreadID := NO_THREAD;
-        Recv_Tail   : ThreadID := NO_THREAD;
-        Policy_Word : Unsigned_64 := Default_Policy_Word with Atomic;
+        Lock              : Spinlocks.Spinlock;
+        State             : EO.Endpoint := (others => <>);
+        Payer             : Charges.Payer := Charges.No_Payer;
+        Recv_Head         : ThreadID := NO_THREAD;
+        Recv_Tail         : ThreadID := NO_THREAD;
+        Policy_Word       : Unsigned_64 := Default_Policy_Word with Atomic;
+        Bridge_Peer_Epoch : Unsigned_32 := 1 with Atomic;
     end record;
 
     Entries_Per_Page : constant := 40;
@@ -1042,21 +1043,76 @@ package body Process.Created_Endpoints is
 
     -- Trust Domain capability membrane filter (CTX-001, TD-4):
     -- Called under lockTables (spid, rpid) (order 4) before Transfer_Direct
+    Membrane_Audit_Count : Unsigned_64 := 0 with Atomic;
+
+    function Endpoint_Policy_Name (K : Trust_Domains.Endpoint_Kind) return String is
+      (case K is
+          when Trust_Domains.Local_Only      => "Local_Only",
+          when Trust_Domains.Broker_Endpoint => "Broker",
+          when Trust_Domains.Bridge_Endpoint => "Bridge");
+
+    function Cap_Kind_Name (C : Caps.CapabilityType) return String is
+      (case C is
+          when Caps.CAP_MEMORY              => "CAP_MEMORY",
+          when Caps.CAP_ENDPOINT            => "CAP_ENDPOINT",
+          when Caps.CAP_DOMAIN              => "CAP_DOMAIN",
+          when Caps.CAP_NOTIFICATION_OBJECT => "CAP_NOTIFICATION_OBJECT",
+          when others                       => "CAP_OTHER");
+
+    function Transfer_Result_Name (R : Trust_Domains.Transfer_Result) return String is
+      (case R is
+          when Trust_Domains.Transferred               => "Transferred",
+          when Trust_Domains.Call_Refused              => "Call_Refused",
+          when Trust_Domains.Cap_Stale                 => "Cap_Stale",
+          when Trust_Domains.No_Grant_Right            => "No_Grant_Right",
+          when Trust_Domains.Would_Amplify             => "Would_Amplify",
+          when Trust_Domains.Third_Domain_Smuggle      => "Third_Domain_Smuggle",
+          when Trust_Domains.Write_On_Export_RO        => "Write_On_Export_RO",
+          when Trust_Domains.Endpoint_Membrane_Refused => "Endpoint_Membrane_Refused");
+
+    -- Cross-domain capability transfer membrane (TD-4): validates every carried
+    -- capability and strips RIGHT_GRANT on cross-domain mutable CAP_MEMORY
     -- whenever spid and rpid belong to different Trust Domains. Uses only
     -- atomic Policy_Word reads (lock-free), Memory_Objects.Membrane_Info
     -- (order 5a), and Process.Domains (leaf order 5b): strictly ascending!
+    function safeBridgeEpoch (Raw : Unsigned_32) return Trust_Domains.Domain_Epoch is
+      (if Raw >= 1 then Trust_Domains.Domain_Epoch (Raw) else 1);
+
     procedure filterCrossDomainEntries
-      (spid, rpid : ProcessID;
-       epPolicy   : Unsigned_64;
-       direction  : Trust_Domains.Flow_Direction;
-       entries    : in out Capability_Transfer.Entry_Array;
-       count      : Capability_Transfer.Handle_Count;
-       allowed    : out Boolean;
-       why        : out Capability_ABI.Refusal;
-       at_entry   : out Capability_Transfer.Handle_Count)
+      (spid, rpid     : ProcessID;
+       epPolicy       : Unsigned_64;
+       epBridgeEpoch  : Trust_Domains.Domain_Epoch;
+       direction      : Trust_Domains.Flow_Direction;
+       entries        : in out Capability_Transfer.Entry_Array;
+       count          : Capability_Transfer.Handle_Count;
+       allowed        : out Boolean;
+       why            : out Capability_ABI.Refusal;
+       at_entry       : out Capability_Transfer.Handle_Count)
     is
         sSlot : constant Trust_Domains.Domain_Slot := Domains.Slot_Of (spid);
         rSlot : constant Trust_Domains.Domain_Slot := Domains.Slot_Of (rpid);
+
+        procedure Refuse_Cross_Domain
+          (Entry_Idx : Capability_Transfer.Handle_Count;
+           Cap_Kind  : Caps.CapabilityType;
+           Detail    : String)
+        is
+            Seq : constant Unsigned_64 := Membrane_Audit_Count + 1;
+        begin
+            Membrane_Audit_Count := Seq;
+            if Seq <= 32 or else (Seq mod 64) = 0 then
+                TextIO.println
+                  ("MEMBRANE-REFUSED #" & Seq'Image &
+                   ": caller=" & spid'Image & "(dom" & sSlot'Image &
+                   ") target=" & rpid'Image & "(dom" & rSlot'Image &
+                   ") cap=" & Cap_Kind_Name (Cap_Kind) &
+                   " epPolicy=" & Endpoint_Policy_Name (policyKind (epPolicy)) &
+                   " (" & Detail & ")");
+            end if;
+            allowed := False;
+            why := Capability_ABI.Cross_Domain_Refused;
+            at_entry := Entry_Idx;
+        end Refuse_Cross_Domain;
     begin
         allowed := True;
         why := Capability_ABI.Not_Permitted;
@@ -1105,6 +1161,7 @@ package body Process.Created_Endpoints is
                                    Ep_Epoch         => policyEpoch (epPolicy),
                                    Ep_Kind          => policyKind (epPolicy),
                                    Ep_Bridge_Peer   => policyBridgePeer (epPolicy),
+                                   Ep_Bridge_Epoch  => epBridgeEpoch,
                                    Direction        => direction,
                                    Mode             => mode,
                                    Mem_Owner        => mOwner,
@@ -1115,17 +1172,14 @@ package body Process.Created_Endpoints is
                                    Effective_Rights => effRights,
                                    Result           => tRes);
                                 if tRes /= Trust_Domains.Transferred then
-                                    allowed := False;
-                                    why := Capability_ABI.Cross_Domain_Refused;
-                                    at_entry := k;
+                                    Refuse_Cross_Domain
+                                      (k, Caps.CAP_MEMORY, Transfer_Result_Name (tRes));
                                     return;
                                 end if;
                                 if entries (k).Mode = Capability_Transfer.Copy then
                                     entries (k).As.Rights := effRights;
                                 elsif not exportRO and then found.Cap.rights (Caps.RIGHT_GRANT) then
-                                    allowed := False;
-                                    why := Capability_ABI.Cross_Domain_Refused;
-                                    at_entry := k;
+                                    Refuse_Cross_Domain (k, Caps.CAP_MEMORY, "move-with-grant");
                                     return;
                                 end if;
                             end;
@@ -1154,25 +1208,22 @@ package body Process.Created_Endpoints is
                                 end if;
                                 targetPol := targetRef.E.Policy_Word;
                                 if not Domains.Can_Transfer_Endpoint
-                                  (Sender_Slot    => sSlot,
-                                   Receiver_Slot  => rSlot,
-                                   Ep_Owner       => policyOwner (targetPol),
-                                   Ep_Epoch       => policyEpoch (targetPol),
-                                   Ep_Kind        => policyKind (targetPol),
-                                   Ep_Bridge_Peer => policyBridgePeer (targetPol))
+                                  (Sender_Slot     => sSlot,
+                                   Receiver_Slot   => rSlot,
+                                   Ep_Owner        => policyOwner (targetPol),
+                                   Ep_Epoch        => policyEpoch (targetPol),
+                                   Ep_Kind         => policyKind (targetPol),
+                                   Ep_Bridge_Peer  => policyBridgePeer (targetPol),
+                                   Ep_Bridge_Epoch => safeBridgeEpoch (targetRef.E.Bridge_Peer_Epoch))
                                 then
-                                    allowed := False;
-                                    why := Capability_ABI.Cross_Domain_Refused;
-                                    at_entry := k;
+                                    Refuse_Cross_Domain (k, Caps.CAP_ENDPOINT, "endpoint-not-transferable");
                                     return;
                                 end if;
                             end;
 
                         when Caps.CAP_DOMAIN =>
                             if sSlot /= Trust_Domains.System_Domain_Slot then
-                                allowed := False;
-                                why := Capability_ABI.Cross_Domain_Refused;
-                                at_entry := k;
+                                Refuse_Cross_Domain (k, Caps.CAP_DOMAIN, "non-system-domain-cap");
                                 return;
                             end if;
 
@@ -1190,15 +1241,21 @@ package body Process.Created_Endpoints is
                                   or else found.Cap.rights (Caps.RIGHT_GRANT)
                                   or else found.Cap.rights (Caps.RIGHT_REVOKE)
                                 then
-                                    allowed := False;
-                                    why := Capability_ABI.Cross_Domain_Refused;
-                                    at_entry := k;
+                                    Refuse_Cross_Domain (k, Caps.CAP_NOTIFICATION_OBJECT, "waker-requires-system-broker");
                                     return;
                                 end if;
                             end if;
 
                         when others =>
-                            null;
+                            --  SEC-027.6 (H6): Default-deny all other capability
+                            --  kinds (CAP_PROCESS, CAP_DEBUG_*, CAP_DEVICE_MEM,
+                            --  CAP_IOPORT, CAP_IRQ, CAP_VM_CREATE, etc.) when a
+                            --  non-System domain transfers across a domain boundary.
+                            if sSlot /= Trust_Domains.System_Domain_Slot then
+                                Refuse_Cross_Domain
+                                  (k, found.Cap.capType, "cap-kind-blocked-across-domain");
+                                return;
+                            end if;
                     end case;
                 end if;
             end;
@@ -1209,6 +1266,7 @@ package body Process.Created_Endpoints is
     -- Acquires tableLock(spid, rpid) (4, ascending) when count > 0.
     procedure meet (sender, receiver : ThreadID;
                     epPolicy         : Unsigned_64;
+                    epBridgeEpoch    : Trust_Domains.Domain_Epoch;
                     ok               : out Boolean;
                     why              : out Unsigned_64;
                     at_entry         : out Capability_Transfer.Handle_Count) is
@@ -1245,7 +1303,7 @@ package body Process.Created_Endpoints is
         begin
             lockTables (spid, rpid);
             filterCrossDomainEntries
-              (spid, rpid, epPolicy, Trust_Domains.Request_Flow,
+              (spid, rpid, epPolicy, epBridgeEpoch, Trust_Domains.Request_Flow,
                entries, count, memOK, memWhy, memAt);
             if not memOK then
                 unlockTables (spid, rpid);
@@ -1314,12 +1372,20 @@ package body Process.Created_Endpoints is
         memWhy   : Capability_ABI.Refusal;
         memAt    : Capability_Transfer.Handle_Count;
         mySlot   : constant Trust_Domains.Domain_Slot := Domains.Slot_Of (mypid);
+        --  SEC-027.6 (H6): Use the real originating endpoint's policy captured
+        --  on the calling thread instead of fabricating a synthetic Broker_Endpoint.
         repPol   : constant Unsigned_64 :=
-          packPolicy (mySlot, Domains.Current_Epoch (mySlot),
-                      Trust_Domains.Broker_Endpoint, Trust_Domains.No_Domain_Slot);
+          (if target /= NO_THREAD and then threadtab (target).callEpPolicy /= 0
+           then threadtab (target).callEpPolicy
+           else packPolicy (mySlot, Domains.Current_Epoch (mySlot),
+                            Trust_Domains.Local_Only, Trust_Domains.No_Domain_Slot));
+        repBrEp  : constant Trust_Domains.Domain_Epoch :=
+          (if target /= NO_THREAD
+           then safeBridgeEpoch (threadtab (target).callEpBridgeEpoch)
+           else 1);
     begin
         filterCrossDomainEntries
-          (mypid, replyTo, repPol, Trust_Domains.Reply_Flow,
+          (mypid, replyTo, repPol, repBrEp, Trust_Domains.Reply_Flow,
            entries, count, memOK, memWhy, memAt);
         if not memOK then
             moved :=
@@ -1552,11 +1618,12 @@ package body Process.Created_Endpoints is
                     Spinlocks.exitCriticalSection (E.Lock);
                     earlyDone := True;
                 elsif not Domains.Can_Call_Endpoint
-                            (Caller_Slot    => Domains.Slot_Of (mypid),
-                             Ep_Owner       => policyOwner (E.Policy_Word),
-                             Ep_Epoch       => policyEpoch (E.Policy_Word),
-                             Ep_Kind        => policyKind (E.Policy_Word),
-                             Ep_Bridge_Peer => policyBridgePeer (E.Policy_Word))
+                            (Caller_Slot     => Domains.Slot_Of (mypid),
+                             Ep_Owner        => policyOwner (E.Policy_Word),
+                             Ep_Epoch        => policyEpoch (E.Policy_Word),
+                             Ep_Kind         => policyKind (E.Policy_Word),
+                             Ep_Bridge_Peer  => policyBridgePeer (E.Policy_Word),
+                             Ep_Bridge_Epoch => safeBridgeEpoch (E.Bridge_Peer_Epoch))
                 then
                     declare
                         callerSlot : constant Trust_Domains.Domain_Slot := Domains.Slot_Of (mypid);
@@ -1580,7 +1647,10 @@ package body Process.Created_Endpoints is
                     Spinlocks.exitCriticalSection (ipcLocks (me));
                     earlyDone := True;
                 else
-                    -- Record endpoint creator as callTarget for stuck-call diagnostics.
+                    -- Record endpoint creator as callTarget for stuck-call diagnostics
+                    -- and capture real endpoint policy for Reply_Flow membrane checks.
+                    threadtab (me).callEpPolicy := E.Policy_Word;
+                    threadtab (me).callEpBridgeEpoch := E.Bridge_Peer_Epoch;
                     if E.Payer.PID /= NO_PROCESS then
                         threadtab (me).callTarget := E.Payer.PID;
                     end if;
@@ -1652,7 +1722,9 @@ package body Process.Created_Endpoints is
                     elsif recT /= NO_THREAD then
                         -- Meeting directly with claimed receiver recT (in MEETING state).
                         Spinlocks.enterCriticalSection (ipcLocks (recT));
-                        meet (me, recT, E.Policy_Word, meetOk, meetWhy, meetAt);
+                        meet (me, recT, E.Policy_Word,
+                              safeBridgeEpoch (E.Bridge_Peer_Epoch),
+                              meetOk, meetWhy, meetAt);
                         if meetOk then
                             declare
                                 delivered : Message := stamped;
@@ -1895,11 +1967,12 @@ package body Process.Created_Endpoints is
                 if EO.Check (E.State, epGen) /= EO.Authorised then
                     Spinlocks.exitCriticalSection (E.Lock);
                 elsif not Domains.Can_Call_Endpoint
-                            (Caller_Slot    => Domains.Slot_Of (mypid),
-                             Ep_Owner       => policyOwner (E.Policy_Word),
-                             Ep_Epoch       => policyEpoch (E.Policy_Word),
-                             Ep_Kind        => policyKind (E.Policy_Word),
-                             Ep_Bridge_Peer => policyBridgePeer (E.Policy_Word))
+                            (Caller_Slot     => Domains.Slot_Of (mypid),
+                             Ep_Owner        => policyOwner (E.Policy_Word),
+                             Ep_Epoch        => policyEpoch (E.Policy_Word),
+                             Ep_Kind         => policyKind (E.Policy_Word),
+                             Ep_Bridge_Peer  => policyBridgePeer (E.Policy_Word),
+                             Ep_Bridge_Epoch => safeBridgeEpoch (E.Bridge_Peer_Epoch))
                 then
                     declare
                         callerSlot : constant Trust_Domains.Domain_Slot := Domains.Slot_Of (mypid);
@@ -1914,6 +1987,8 @@ package body Process.Created_Endpoints is
                         threadtab (me).callRefusal := Capability_ABI.Refusal_Word (whyCode);
                     end;
                 else
+                    threadtab (me).callEpPolicy := E.Policy_Word;
+                    threadtab (me).callEpBridgeEpoch := E.Bridge_Peer_Epoch;
                     if E.Payer.PID /= NO_PROCESS then
                         threadtab (me).callTarget := E.Payer.PID;
                     end if;
@@ -2225,11 +2300,12 @@ package body Process.Created_Endpoints is
                                       Domains.Slot_Of (processOf (senderT));
                                 begin
                                     if not Domains.Can_Call_Endpoint
-                                      (Caller_Slot    => sDom,
-                                       Ep_Owner       => policyOwner (E.Policy_Word),
-                                       Ep_Epoch       => policyEpoch (E.Policy_Word),
-                                       Ep_Kind        => policyKind (E.Policy_Word),
-                                       Ep_Bridge_Peer => policyBridgePeer (E.Policy_Word))
+                                      (Caller_Slot     => sDom,
+                                       Ep_Owner        => policyOwner (E.Policy_Word),
+                                       Ep_Epoch        => policyEpoch (E.Policy_Word),
+                                       Ep_Kind         => policyKind (E.Policy_Word),
+                                       Ep_Bridge_Peer  => policyBridgePeer (E.Policy_Word),
+                                       Ep_Bridge_Epoch => safeBridgeEpoch (E.Bridge_Peer_Epoch))
                                     then
                                         meetOk := False;
                                         meetWhy := Capability_ABI.Refusal_Word
@@ -2241,7 +2317,9 @@ package body Process.Created_Endpoints is
                                     else
                                         -- Perform handle transfer under E(3) -> ipcLocks(me)(3b) -> tables(4).
                                         Spinlocks.enterCriticalSection (ipcLocks (me));
-                                        meet (senderT, me, E.Policy_Word, meetOk, meetWhy, meetAt);
+                                        meet (senderT, me, E.Policy_Word,
+                                              safeBridgeEpoch (E.Bridge_Peer_Epoch),
+                                              meetOk, meetWhy, meetAt);
                                         count := threadtab (me).recvCount;
                                         Spinlocks.exitCriticalSection (ipcLocks (me));
                                     end if;
@@ -3485,15 +3563,16 @@ package body Process.Created_Endpoints is
     end Rehome_Own_Endpoint;
 
     procedure Set_Domain_Policy
-      (Ep_Id       : Unsigned_64;
-       Ep_Gen      : Unsigned_32;
-       Kind        : Trust_Domains.Endpoint_Kind;
-       Bridge_Peer : Trust_Domains.Domain_Slot_Or_None;
-       Updated     : out Boolean)
+      (Ep_Id             : Unsigned_64;
+       Ep_Gen            : Unsigned_32;
+       Kind              : Trust_Domains.Endpoint_Kind;
+       Bridge_Peer       : Trust_Domains.Domain_Slot_Or_None;
+       Result            : out Policy_Update_Result;
+       Bridge_Peer_Epoch : Trust_Domains.Domain_Epoch := 1)
     is
         ref : constant Table.Element_Ref := slot (Ep_Id);
     begin
-        Updated := False;
+        Result := Policy_Invalid_Endpoint;
         if Table.Is_Absent (ref) then
             return;
         end if;
@@ -3504,12 +3583,36 @@ package body Process.Created_Endpoints is
             if EO.Check_Receive (E.State, EO.Generation (Ep_Gen)) = EO.Authorised
               or else EO.Check (E.State, EO.Generation (Ep_Gen)) = EO.Authorised
             then
-                E.Policy_Word := packPolicy
-                  (policyOwner (E.Policy_Word), policyEpoch (E.Policy_Word),
-                   Kind, Bridge_Peer);
-                Updated := True;
+                declare
+                    Cur_Owner : constant Trust_Domains.Domain_Slot := policyOwner (E.Policy_Word);
+                    Cur_Epoch : constant Trust_Domains.Domain_Epoch := policyEpoch (E.Policy_Word);
+                    Cur_Kind  : constant Trust_Domains.Endpoint_Kind := policyKind (E.Policy_Word);
+                    Cur_Peer  : constant Trust_Domains.Domain_Slot_Or_None := policyBridgePeer (E.Policy_Word);
+                begin
+                    if Trust_Domains.Can_Set_Endpoint_Policy
+                      (Owner_Domain => Cur_Owner,
+                       Current_Kind => Cur_Kind,
+                       Current_Peer => Cur_Peer,
+                       New_Kind     => Kind,
+                       New_Peer     => Bridge_Peer)
+                    then
+                        if Cur_Kind = Trust_Domains.Local_Only then
+                            E.Bridge_Peer_Epoch := Unsigned_32 (Bridge_Peer_Epoch);
+                        end if;
+                        E.Policy_Word := packPolicy (Cur_Owner, Cur_Epoch, Kind, Bridge_Peer);
+                        Result := Policy_Updated;
+                    else
+                        Result := Policy_Conflict;
+                    end if;
+                end;
             end if;
             Spinlocks.exitCriticalSection (E.Lock);
+            if Result = Policy_Conflict then
+                TextIO.println
+                  ("ENDPOINT-POLICY-CONFLICT: ep=" & Ep_Id'Image &
+                   " requested=" & Endpoint_Policy_Name (Kind) &
+                   " peer=" & Bridge_Peer'Image);
+            end if;
         end;
     end Set_Domain_Policy;
 
@@ -3532,7 +3635,12 @@ package body Process.Created_Endpoints is
                         Spinlocks.enterCriticalSection (E.Lock);
                         if EO.Valid (E.State)
                           and then not E.State.Ended
-                          and then affected (policyOwner (E.Policy_Word))
+                          and then
+                            (affected (policyOwner (E.Policy_Word))
+                             or else
+                               (policyKind (E.Policy_Word) = Trust_Domains.Bridge_Endpoint
+                                and then policyBridgePeer (E.Policy_Word) /= Trust_Domains.No_Domain_Slot
+                                and then affected (policyBridgePeer (E.Policy_Word))))
                         then
                             Table.Invalidate (Table.Id (id), saturated);
                             if not saturated then

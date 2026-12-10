@@ -451,20 +451,19 @@ package body Build_Platform is
 
    function Process_Id return int is (c_getpid);
 
-   --  Starts Program and waits for it: with this program's delegated
-   --  places (not Confined), or exactly Region (1 .. Region_Length).
-   procedure Spawn_And_Wait
+   --  Starts Program and returns its Child_Process: with this program's
+   --  delegated places (not Confined), or exactly Region (1 .. Region_Length).
+   procedure Spawn_Only
      (Program : String; Arguments : Argument_List; Directory : String;
       Standard_Output : String; Confined : Boolean; Region : LG.Bytes;
-      Region_Length : LG.Byte_Count; Exit_Status : out Integer)
+      Region_Length : LG.Byte_Count; Child : out Child_Process)
    is
       C_Program : chars_ptr;
       C_Directory : chars_ptr;
       Vector : aliased Argument_List (1 .. Arguments'Length + 1) := [others => Null_Ptr];
       Environment : aliased constant Argument_List (1 .. 1) := [others => Null_Ptr];
       Actions : aliased File_Actions_Words := [others => 0];
-      Child : aliased int := 0;
-      Status : aliased int := 0;
+      PID : aliased int := 0;
       Spawned : int;
       Ignored : int;
    begin
@@ -486,10 +485,10 @@ package body Build_Platform is
          Build_Timing.Enter (Build_Timing.Spawn);
          if Confined then
             Spawned := c_posix_spawn_places
-              (Child'Access, C_Program, Actions'Address, System.Null_Address,
+              (PID'Access, C_Program, Actions'Address, System.Null_Address,
                Vector'Address, Environment'Address, Region'Address, size_t (Region_Length));
          else
-            Spawned := c_posix_spawn (Child'Access, C_Program, Actions'Address, System.Null_Address,
+            Spawned := c_posix_spawn (PID'Access, C_Program, Actions'Address, System.Null_Address,
                                       Vector'Address, Environment'Address);
          end if;
          Build_Timing.Leave;
@@ -500,6 +499,27 @@ package body Build_Platform is
          raise Platform_Error with "posix_spawn " & Program & " in " & Directory & ": error"
            & Integer'Image (Integer (Spawned));
       end if;
+      Child := PID;
+   end Spawn_Only;
+
+   function Decode_Exit (Status : int) return Integer is
+   begin
+      if Integer (Status) mod (Signal_Mask + 1) = 0 then
+         return Integer (Status) / Exit_Code_Shift mod Exit_Code_Range;
+      else
+         return Signalled;
+      end if;
+   end Decode_Exit;
+
+   procedure Spawn_And_Wait
+     (Program : String; Arguments : Argument_List; Directory : String;
+      Standard_Output : String; Confined : Boolean; Region : LG.Bytes;
+      Region_Length : LG.Byte_Count; Exit_Status : out Integer)
+   is
+      Child : Child_Process;
+      Status : aliased int := 0;
+   begin
+      Spawn_Only (Program, Arguments, Directory, Standard_Output, Confined, Region, Region_Length, Child);
       declare
          Timed : Build_Timing.Scope (Build_Timing.Tool_Wait);
          pragma Unreferenced (Timed);
@@ -508,31 +528,14 @@ package body Build_Platform is
             raise Platform_Error with "waitpid " & Program;
          end if;
       end;
-      if Integer (Status) mod (Signal_Mask + 1) = 0 then
-         Exit_Status := Integer (Status) / Exit_Code_Shift mod Exit_Code_Range;
-      else
-         Exit_Status := Signalled;
-      end if;
+      Exit_Status := Decode_Exit (Status);
    end Spawn_And_Wait;
 
-   procedure Run
-     (Program : String; Arguments : Argument_List; Directory : String;
-      Standard_Output : String; Exit_Status : out Integer)
-   is
-      None : constant LG.Bytes (1 .. LG.Maximum_Bytes) := [others => 0];
-   begin
-      Spawn_And_Wait (Program, Arguments, Directory, Standard_Output, Confined => False,
-                      Region => None, Region_Length => 0, Exit_Status => Exit_Status);
-   end Run;
-
-   procedure Run_Confined
-     (Program : String; Arguments : Argument_List; Directory : String;
-      Standard_Output : String; Places : Place_List; Exit_Status : out Integer)
+   procedure Build_Place_Region
+     (Program : String; Places : Place_List; Region : out LG.Bytes; Length : out LG.Byte_Count)
    is
       use Ada.Strings.Unbounded;
       Builder : LG.Builder;
-      Region : LG.Bytes (1 .. LG.Maximum_Bytes);
-      Length : LG.Byte_Count;
       Added : Boolean;
    begin
       LG.Start (Builder);
@@ -551,8 +554,60 @@ package body Build_Platform is
          end;
       end loop;
       LG.Finish (Builder, Region, Length);
+   end Build_Place_Region;
+
+   procedure Run
+     (Program : String; Arguments : Argument_List; Directory : String;
+      Standard_Output : String; Exit_Status : out Integer)
+   is
+      None : constant LG.Bytes (1 .. LG.Maximum_Bytes) := [others => 0];
+   begin
+      Spawn_And_Wait (Program, Arguments, Directory, Standard_Output, Confined => False,
+                      Region => None, Region_Length => 0, Exit_Status => Exit_Status);
+   end Run;
+
+   procedure Run_Confined
+     (Program : String; Arguments : Argument_List; Directory : String;
+      Standard_Output : String; Places : Place_List; Exit_Status : out Integer)
+   is
+      Region : LG.Bytes (1 .. LG.Maximum_Bytes);
+      Length : LG.Byte_Count;
+   begin
+      Build_Place_Region (Program, Places, Region, Length);
       Spawn_And_Wait (Program, Arguments, Directory, Standard_Output, Confined => True,
                       Region => Region, Region_Length => Length, Exit_Status => Exit_Status);
    end Run_Confined;
+
+   procedure Start_Confined
+     (Program : String; Arguments : Argument_List; Directory : String;
+      Standard_Output : String; Places : Place_List; Child : out Child_Process)
+   is
+      Region : LG.Bytes (1 .. LG.Maximum_Bytes);
+      Length : LG.Byte_Count;
+   begin
+      Build_Place_Region (Program, Places, Region, Length);
+      Spawn_Only (Program, Arguments, Directory, Standard_Output, Confined => True,
+                  Region => Region, Region_Length => Length, Child => Child);
+   end Start_Confined;
+
+   procedure Wait_Any (Child : out Child_Process; Exit_Status : out Integer) is
+      Status : aliased int := 0;
+      PID : int;
+   begin
+      declare
+         Timed : Build_Timing.Scope (Build_Timing.Tool_Wait);
+         pragma Unreferenced (Timed);
+      begin
+         loop
+            PID := c_waitpid (-1, Status'Access, 0);
+            exit when PID > 0 or else GNAT.OS_Lib.Errno /= EINTR;
+         end loop;
+      end;
+      if PID <= 0 then
+         raise Platform_Error with "waitpid(-1): errno" & Integer'Image (GNAT.OS_Lib.Errno);
+      end if;
+      Child := PID;
+      Exit_Status := Decode_Exit (Status);
+   end Wait_Any;
 
 end Build_Platform;

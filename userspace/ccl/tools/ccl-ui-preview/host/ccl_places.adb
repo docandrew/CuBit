@@ -143,4 +143,19 @@ package body CCL_Places is
       Open := 0;
    end Eject;
 
+   procedure Watch_Directory (Path : String; Watch_ID : out Natural; OK : out Boolean) is
+      pragma Unreferenced (Path);
+   begin
+      Watch_ID := 0;
+      OK := False;
+   end Watch_Directory;
+
+   procedure Poll_Watch (Changed : out Boolean; Watch_ID : out Natural) is
+   begin
+      Changed := False;
+      Watch_ID := 0;
+   end Poll_Watch;
+
+   function Namespace_Generation return Interfaces.Unsigned_32 is (0);
+
 end CCL_Places;

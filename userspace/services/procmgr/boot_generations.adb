@@ -12,6 +12,8 @@ package body Boot_Generations with SPARK_Mode is
          return Program_Unreadable;
       elsif not F.Content_Matches then
          return Content_Mismatch;
+      elsif not F.Signature_Valid then
+         return Signature_Refused;
       elsif not F.Image_Readable then
          return Image_Unreadable;
       elsif not F.Same_Manifest then

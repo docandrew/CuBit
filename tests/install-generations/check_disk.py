@@ -120,8 +120,14 @@ def check(disk, block, payload):
                 f"every component ({len(components)}) is in the storehouse under its SHA-256")
         record = debugfs(root_image, "cat /storehouse/profiles/system/1").stdout.decode(errors="replace")
         current = debugfs(root_image, "cat /storehouse/profiles/system/current").stdout.decode(errors="replace")
-        verdict(record.strip() == "(System_Generation number => 1 previous => 0 pins => (list-of Service_Pin))",
-                "generation 1: a System_Generation record with no pins (%r)" % record.strip())
+        expected_snap1 = (
+            '(System_Snapshot number => 1 previous => 0 created_at => 0 '
+            'label => "Installed CuBit base image" origin => Snapshot_Origin.Image '
+            'starred => true pins => (list-of Service_Pin) '
+            'settings => (list-of Config_Setting) config_db => "" secrets_vault => "")'
+        )
+        verdict(record.strip() == expected_snap1,
+                "snapshot 1: a System_Snapshot record with no pins (%r)" % record.strip())
         verdict(current == "1\n", "current names generation 1")
         init = debugfs(root_image, "cat /init.ccl").stdout
         verdict(init == (payload / "root" / "init.ccl").read_bytes(), "the startup plan is the payload's")

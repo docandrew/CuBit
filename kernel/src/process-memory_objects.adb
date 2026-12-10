@@ -1486,20 +1486,24 @@ package body Process.Memory_Objects is
                 if builtOK then
                     Spinlocks.enterCriticalSection (tableLock (caller));
                     Spinlocks.enterCriticalSection (E.Lock);
-                    Process_Capabilities.Insert
-                      (proctab (caller).caps,
-                       (capType      => Caps.CAP_MEMORY,
-                        rights       => rights,
-                        authorityTag => Caps.NO_AUTHORITY_TAG,
-                        object       => (ref => Unsigned_64 (id), param => 0),
-                        gen          => gen), word);
-                    published := Capability_ABI.Is_Handle_Word (word);
-                    if published then
-                        Spinlocks.enterCriticalSection (ownersLock);
-                        unlinkLocked (E);
-                        E.Phase := Active;
-                        linkLocked (id, E, List_Owner_PID (caller), Created);
-                        Spinlocks.exitCriticalSection (ownersLock);
+                    if Domains.Is_Domain_Live (E.Owner_Domain, E.Owner_Epoch) then
+                        Process_Capabilities.Insert
+                          (proctab (caller).caps,
+                           (capType      => Caps.CAP_MEMORY,
+                            rights       => rights,
+                            authorityTag => Caps.NO_AUTHORITY_TAG,
+                            object       => (ref => Unsigned_64 (id), param => 0),
+                            gen          => gen), word);
+                        published := Capability_ABI.Is_Handle_Word (word);
+                        if published then
+                            Spinlocks.enterCriticalSection (ownersLock);
+                            unlinkLocked (E);
+                            E.Phase := Active;
+                            linkLocked (id, E, List_Owner_PID (caller), Created);
+                            Spinlocks.exitCriticalSection (ownersLock);
+                        end if;
+                    else
+                        published := False;
                     end if;
                     Spinlocks.exitCriticalSection (E.Lock);
                     Spinlocks.exitCriticalSection (tableLock (caller));

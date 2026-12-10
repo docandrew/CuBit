@@ -305,7 +305,7 @@ begin
    --  One service: from the combo box, or s for the selected record's.
    Click (SERVICE_BASE);
    Save ("logs-service-popup");
-   --  The choices are the publishers, in the order they first published.
+   --  The choices are sorted alphabetically (named services A-Z, then pid N).
    Click (CB.Choice_ID (SERVICE_BASE, 4));
    Check (Service_Filter (State.all) = "netstack.svc", "service: " & Service_Filter (State.all));
    Check (Shown (State.all) = 22, "netstack's records and the gap: " & Natural'Image (Shown (State.all)));
@@ -363,7 +363,7 @@ begin
    Check (Service_Filter (State.all) = "pid 52" and then Row_Text (State.all, 2) = "crashed before procmgr knew its name",
           "an unnamed publisher is a choice: " & Service_Filter (State.all));
    Click (SERVICE_BASE);
-   Click (CB.Choice_ID (SERVICE_BASE, 5));
+   Click (CB.Choice_ID (SERVICE_BASE, 6));
    Check (Service_Filter (State.all) = "pid 41", "the reused number's old holder is a choice: " &
           Service_Filter (State.all));
    Key (Escape);

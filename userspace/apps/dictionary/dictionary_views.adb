@@ -21,7 +21,6 @@ package body Dictionary_Views is
    GAP            : constant := 6;
    TAB_WIDTH      : constant := 6 * M.Base_Em + M.Space_M;
    SCROLLBAR_WIDTH : constant := 14;
-   PLACEHOLDER_INSET : constant := 6;
    MARGIN         : constant := 32;     --  the page's left and right margins
    TOP_PAD        : constant := 22;
    BOTTOM_PAD     : constant := 28;
@@ -623,11 +622,19 @@ package body Dictionary_Views is
         (C, Field, Colors, Text, Ed.Cursor (State.Search) - 1,
          Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False);
       if Text'Length = 0 then
-         Draw_UI_Text_Transparent
-           (With_Clip (C, Field), Field.x + PLACEHOLDER_INSET, Field.y + (CONTROL_HEIGHT - UI_Text_Height) / 2,
-            Fit_UI_Text ((if State.Current = Thesaurus_Mode then "Find synonyms" else "Look up a word"),
-                         (if Field.w > 2 * PLACEHOLDER_INSET then Field.w - 2 * PLACEHOLDER_INSET else 0)),
-            Colors.muted);
+         declare
+            --  Draw_Text_Edit_Field places the caret at Field.x + 8; clear it cleanly.
+            Prompt_X : constant Natural := Field.x + 12;
+            Prompt_Y : constant Natural :=
+              Field.y + (CONTROL_HEIGHT - UI_Text_Height) / 2
+              + (if CONTROL_HEIGHT >= UI_Text_Height + 8 then 2 else 0);
+         begin
+            Draw_UI_Text_Transparent
+              (With_Clip (C, Field), Prompt_X, Prompt_Y,
+               Fit_UI_Text ((if State.Current = Thesaurus_Mode then "Find synonyms" else "Look up a word"),
+                            (if Field.w > 18 then Field.w - 18 else 0)),
+               Colors.muted);
+         end;
       end if;
       for M in Mode loop
          declare

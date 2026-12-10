@@ -64,9 +64,16 @@ package body CuBit.Settings.Inspection is
       end loop;
    end For_Each;
 
-   procedure Inspect
+   procedure Do_Inspect
      (Through : Inspector; Op : CuBit.Config_Inspection.Operation; Key : String;
       Context : CuBit.Config_Inspection.Context_ID;
+      Paged : Boolean; Cursor : in out Natural;
+      Value : out CuBit.Config_Inspection.Text; Result : out CuBit.Config_Inspection.Status);
+
+   procedure Do_Inspect
+     (Through : Inspector; Op : CuBit.Config_Inspection.Operation; Key : String;
+      Context : CuBit.Config_Inspection.Context_ID;
+      Paged : Boolean; Cursor : in out Natural;
       Value : out CuBit.Config_Inspection.Text; Result : out CuBit.Config_Inspection.Status)
    is
       use CuBit.Config_Inspection;
@@ -80,6 +87,7 @@ package body CuBit.Settings.Inspection is
       Value := (others => <>);
       Result := Invalid_Request;
       if Key'Length > CuBit.Config_Protocol.Maximum_Key or else (Op = Read_Value and Key'Length = 0) then
+         Cursor := 0;
          return;
       end if;
       Msg.tag := (label => Operation'Enum_Rep (Op), length => 4,
@@ -89,6 +97,7 @@ package body CuBit.Settings.Inspection is
          Loans.Create_Mapped (1, Buf, Created);
          if not Created then
             Result := Unavailable;
+            Cursor := 0;
             return;
          end if;
          declare
@@ -96,8 +105,8 @@ package body CuBit.Settings.Inspection is
          begin
             Buffer (1 .. Key'Length) := Key;
          end;
-         Msg.words (0) := 0;
-         Msg.words (1) := 0;
+         Msg.words (0) := (if Paged then 1 else 0);
+         Msg.words (1) := (if Paged then Unsigned_64 (Cursor) else 0);
          Msg.words (2) := Unsigned_64 (Key'Length);
          Msg.tag := Loans.Call_Lending (Service, Msg, Buf, Writable => True);
       else
@@ -110,20 +119,49 @@ package body CuBit.Settings.Inspection is
          end if;
       end loop;
       if Result = OK and Op /= Probe then
-         if Msg.tag.length /= 1 or else Msg.words (0) > Maximum_Text then
+         if (if Paged then Msg.tag.length /= 2 else Msg.tag.length /= 1)
+           or else Msg.words (0) > Maximum_Text
+           or else (Paged and then Msg.words (1) > Unsigned_64 (Natural'Last))
+         then
             Result := Invalid_Request;
+            Cursor := 0;
          else
             declare
                Buffer : String (1 .. Page_Bytes) with Import, Address => Buf.Base;
             begin
                Value.Length := Natural (Msg.words (0));
                Value.Data (1 .. Value.Length) := Buffer (1 .. Value.Length);
+               Cursor := (if Paged then Natural (Msg.words (1)) else 0);
             end;
          end if;
+      else
+         Cursor := 0;
       end if;
       if Op /= Probe then
          Loans.Close (Buf);
       end if;
+   end Do_Inspect;
+
+   procedure Inspect
+     (Through : Inspector; Op : CuBit.Config_Inspection.Operation; Key : String;
+      Context : CuBit.Config_Inspection.Context_ID;
+      Value : out CuBit.Config_Inspection.Text; Result : out CuBit.Config_Inspection.Status)
+   is
+      Ignore_Cursor : Natural := 0;
+   begin
+      Do_Inspect (Through, Op, Key, Context, Paged => False, Cursor => Ignore_Cursor,
+                  Value => Value, Result => Result);
    end Inspect;
+
+   procedure Inspect_Page
+     (Through : Inspector; Key : String;
+      Context : CuBit.Config_Inspection.Context_ID;
+      Cursor : in out Natural;
+      Value : out CuBit.Config_Inspection.Text; Result : out CuBit.Config_Inspection.Status)
+   is
+   begin
+      Do_Inspect (Through, CuBit.Config_Inspection.List_Keys, Key, Context,
+                  Paged => True, Cursor => Cursor, Value => Value, Result => Result);
+   end Inspect_Page;
 
 end CuBit.Settings.Inspection;

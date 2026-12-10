@@ -1,6 +1,7 @@
 with Copy_Slices;
 with ISO9660;
 with Fs_Reply_Labels;
+with Fs_Server.Access_Control; use Fs_Server.Access_Control;
 with Fs_Server.Delegations; use Fs_Server.Delegations;
 with Fs_Server.Handles; use Fs_Server.Handles;
 with Fs_Server.Replies; use Fs_Server.Replies;
@@ -246,11 +247,15 @@ package body Fs_Server.Copies is
    procedure runCopies is
    begin
       for q in clientQueues'Range loop
-         for c in Copy_Index loop
-            if copies (q, c).active then
-               copySlice (q, c);
-            end if;
-         end loop;
+         if clientQueues (q).owner /= No_Process
+           and then not ownerDomainFrozen (clientQueues (q).owner)
+         then
+            for c in Copy_Index loop
+               if copies (q, c).active then
+                  copySlice (q, c);
+               end if;
+            end loop;
+         end if;
       end loop;
    end runCopies;
 

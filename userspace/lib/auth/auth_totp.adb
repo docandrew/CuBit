@@ -462,6 +462,41 @@ is
       end case;
    end Compute_Code;
 
+   procedure Encode_Base32
+     (Input  : Byte_Array;
+      Output : out Base32_String;
+      Length : out Base32_Length)
+   is
+      Alphabet : constant String (1 .. 32) := "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+      Bit_Buf  : Unsigned_32 := 0;
+      Bits     : Natural range 0 .. 12 := 0;
+      Out_Pos  : Base32_Length := 0;
+   begin
+      Output := [others => ' '];
+      for I in 0 .. Input'Length - 1 loop
+         pragma Loop_Invariant (Bits <= 4);
+         pragma Loop_Invariant (Out_Pos * 5 + Bits = I * 8);
+         Bit_Buf := Shift_Left (Bit_Buf and 16#0F#, 8)
+                    or Unsigned_32 (Input (Input'First + I));
+         Bits := Bits + 8;
+         while Bits >= 5 loop
+            pragma Loop_Variant (Decreases => Bits);
+            pragma Loop_Invariant (Bits in 5 .. 12);
+            pragma Loop_Invariant (Out_Pos * 5 + Bits = (I + 1) * 8);
+            Bits := Bits - 5;
+            Out_Pos := Out_Pos + 1;
+            Output (Out_Pos) :=
+              Alphabet (1 + Natural (Shift_Right (Bit_Buf, Bits) and 16#1F#));
+         end loop;
+      end loop;
+      if Bits > 0 and then Out_Pos < Max_Base32_Chars then
+         Out_Pos := Out_Pos + 1;
+         Output (Out_Pos) :=
+           Alphabet (1 + Natural (Shift_Left (Bit_Buf, 5 - Bits) and 16#1F#));
+      end if;
+      Length := Out_Pos;
+   end Encode_Base32;
+
    procedure Verify_TOTP
      (Secret             : Byte_Array;
       Unix_Seconds       : Unix_Timestamp;

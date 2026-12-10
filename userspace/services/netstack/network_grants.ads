@@ -27,7 +27,7 @@ with CuBit.Net_Address;
 --  own, than it declared. Tested: the counts return to zero when channels
 --  close and holders exit, at every depth.
 package Network_Grants with SPARK_Mode is
-   Maximum_Grants : constant := 64;
+   Maximum_Grants : constant := 256;
    --  How many launches deep a scope may be passed on (a root is depth 0).
    Maximum_Depth : constant := 8;
    subtype Reservation is Natural

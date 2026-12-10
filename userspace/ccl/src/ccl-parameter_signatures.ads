@@ -48,10 +48,15 @@ package CCL.Parameter_Signatures is
    end record;
 
    --  Check Root (by name) in Types and render its signature. Types before
-   --  First_Own are the manifest schema's.
+   --  First_Own are the manifest schema's. Allow_Bare_Integer permits bare
+   --  Integer fields/payloads (used for typed process results);
+   --  Allow_Any_Declared permits non-record declared roots (enums, variants,
+   --  ranges as well as records).
    procedure Render
      (Types : CCL.Types.Registry; Root_Name : String; First_Own : CCL.Types.Type_Reference;
-      Item : out Result);
+      Item : out Result;
+      Allow_Bare_Integer : Boolean := False;
+      Allow_Any_Declared : Boolean := False);
 
    --  Whether Name can be an Ada identifier in a generated decoder or
    --  binding: not a reserved word, nor a name the generated code itself

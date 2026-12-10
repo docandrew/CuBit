@@ -32,6 +32,7 @@ package body CuBit.Handles.Domains is
          when 11 => ABI.Invalid_Target,
          when 12 => ABI.Already_Started,
          when 13 => ABI.Invalid_Endpoint,
+         when 14 => ABI.Policy_Conflict,
          when others => ABI.Invalid_Domain);
 
    function From_Wire_State (S : ABI.Wire_Domain_State) return Domain_State_Kind is

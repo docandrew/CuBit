@@ -32,7 +32,7 @@
   # What spawn and bg may start: the image's apps (the Desktop's Apps menu).
   may_launch => [(Launch "ccl-workbench.app") (Launch "ccl-console.app") (Launch "logs.app")
     (Launch "boot-logs.app") (Launch "metricsview.app") (Launch "agent.app") (Launch "doom.elf")
-    (Launch "devices.app") (Launch "ladybird-browser.app") (Launch "files.app") (Launch "text.app")
+    (Launch "devices.app") (Launch "ladybird-browser.app") (Launch "files.app") (Launch "text.app") (Launch "cussh.app") (Launch "ssh.app")
     (Launch "calculator.app") (Launch "dictionary.app") (Launch "bible.app")
     (Launch "sameboy.app") (Launch "config-inspector.app") (Launch "teapots.app")
     (Launch "debugger.app")])

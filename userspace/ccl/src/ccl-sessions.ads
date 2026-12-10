@@ -6,21 +6,42 @@ with CCL.Language;
 with CCL.Language.Views;
 with CCL.VM;
 with CCL.Host_Values;
+with CCL.Held_Texts;
 with CCL.Streams;
 with Interfaces;
 
 --  Transport/UI-independent REPL foundation. No IPC, filesystem, or window
 --  dependency. A catalog is discovery data, not permission to invoke a service.
 package CCL.Sessions with SPARK_Mode is
-   Maximum_History : constant := 16;
+   Maximum_History : constant := 24;
    subtype History_Count is Natural range 0 .. Maximum_History;
    subtype History_Index is Positive range 1 .. Maximum_History;
+   --  Permanent monotonic cell addresses (%1, %2, ...) and explicit DAG edges.
+   subtype Cell_Number is Natural;
+   No_Cell : constant Cell_Number := 0;
+   Maximum_Cell_Dependencies : constant := 8;
+   subtype Cell_Dep_Count is Natural range 0 .. Maximum_Cell_Dependencies;
+   type Cell_Dep_Array is array (1 .. Maximum_Cell_Dependencies) of Positive;
+   type Watch_Kind is (No_Watch, Watch_FS_Path, Watch_Logs, Watch_Processes, Watch_Stream);
+   Maximum_Watch_Target : constant := 256;
    --  Fuel bounds work, not wall time: a REPL entry may do real work (sort a
    --  thousand items, map over a range) and still always ends.
    Maximum_Fuel : constant := 16_777_216;
    subtype Fuel_Budget is Natural range 0 .. Maximum_Fuel;
    Default_Fuel : constant Fuel_Budget := 1_000_000;
    type Submission is record
+      Cell_ID : Cell_Number := No_Cell;
+      Alias : String (1 .. CCL.Language.MAX_NAME_LENGTH) := [others => ' '];
+      Alias_Length : Natural range 0 .. CCL.Language.MAX_NAME_LENGTH := 0;
+      Deps : Cell_Dep_Array := [others => 1];
+      Dep_Count : Cell_Dep_Count := 0;
+      Effectful : Boolean := False;
+      Frozen_Snapshot : Boolean := False;
+      Deleted : Boolean := False;
+      Delete_Batch : Natural := 0;
+      Watch : Watch_Kind := No_Watch;
+      Watch_Target : String (1 .. Maximum_Watch_Target) := [others => ' '];
+      Watch_Length : Natural range 0 .. Maximum_Watch_Target := 0;
       Source : String (1 .. CCL.Language.DEFAULT_SOURCE_ROOM) := [others => ' '];
       Source_Length : Natural range 0 .. CCL.Language.DEFAULT_SOURCE_ROOM := 0;
       Source_Truncated : Boolean := False;
@@ -49,7 +70,7 @@ package CCL.Sessions with SPARK_Mode is
    --    their value as a literal, so replay never repeats a host call.
    --  An entry changes the environment only if it succeeds. The commands
    --  :env (what is kept) and :reset (forget it all) are typed like entries.
-   Maximum_Kept_Values : constant := 16;
+   Maximum_Kept_Values : constant := 24;
    Maximum_Definitions_Length : constant := CCL.Language.DEFAULT_SOURCE_ROOM / 2;
    procedure Reset_Environment (Item : in out Session);
    --  The kept definitions as canonical Lisp source ("" if none), to save.
@@ -61,6 +82,90 @@ package CCL.Sessions with SPARK_Mode is
       Outcome : out CCL.Language.Interpretation_Result);
    function Kept_Definitions (Item : Session) return Natural;
    function Kept_Values (Item : Session) return Natural;
+   function Has_Value (Item : Session; Name : String) return Boolean;
+   --  Addressable cell graph queries (%1..%N, aliases, dependencies, sheet export).
+   function Latest_Cell_ID (Item : Session) return Cell_Number;
+   function Index_Of_Cell (Item : Session; ID : Positive) return History_Count;
+   function Has_Dependency (Entry_Value : Submission; Upstream_ID : Positive) return Boolean;
+   procedure Alias_Cell
+     (Item : in out Session; ID : Positive; Alias : String; OK : out Boolean);
+   --  Clone ONLY the current typed output of cell Source_ID into a new
+   --  immutable snapshot cell (%new, Dep_Count = 0) that never changes when
+   --  Source_ID updates.
+   procedure Freeze_Cell
+     (Item      : in out Session;
+      Source_ID : Positive;
+      Alias     : String := "";
+      Outcome   : out CCL.Language.Interpretation_Result;
+      Created   : out Boolean);
+   procedure Edit_Source
+     (Item : in out Session; Index : History_Index; New_Source : String; OK : out Boolean);
+   --  Delete a cell by address (%N). Default is Orphan mode (Cascade => False):
+   --  downstream cells stay intact in an explicit missing-dependency state so
+   --  expressions are never lost and can be rewired or restored via Undo.
+   --  Cascade => True tombstones transitive dependents in one atomic undo batch.
+   --  Cell addresses (%N) never renumber.
+   procedure Delete_Cell
+     (Item          : in out Session;
+      Cell_ID       : Positive;
+      Cascade       : Boolean := False;
+      Deleted_Count : out Natural;
+      Orphan_Count  : out Natural);
+   --  First deleted upstream Cell_ID referenced by Entry_Value, or No_Cell.
+   function Deleted_Dependency (Item : Session; Entry_Value : Submission) return Cell_Number;
+   function Can_Undo (Item : Session) return Boolean;
+   procedure Undo
+     (Item         : in out Session;
+      Undone       : out Boolean;
+      Summary      : out String;
+      Summary_Len  : out Natural);
+   --  Type-checked in-place replacement of a tombstoned (or live) cell %N:
+   --  Begin_Replace stages New_Source; the host evaluates Index via Reevaluate,
+   --  then Finalize_Replace commits if types match (pushing Undo) or rolls back.
+   procedure Begin_Replace
+     (Item         : in out Session;
+      Cell_ID      : Positive;
+      New_Source   : String;
+      Target_Index : out History_Count;
+      Started      : out Boolean;
+      Message      : out String;
+      Message_Len  : out Natural);
+   function Has_Pending_Replace (Item : Session; Index : History_Index) return Boolean;
+   procedure Finalize_Replace
+     (Item        : in out Session;
+      Index       : History_Index;
+      Outcome     : CCL.Language.Interpretation_Result;
+      Accepted    : out Boolean;
+      Message     : out String;
+      Message_Len : out Natural);
+   --  Type-checked, cycle-checked, token-safe global rewire of all live cells
+   --  referencing %Old_ID (or its alias) to %New_ID, recorded as one atomic Undo batch.
+   procedure Rewire_Cell
+     (Item          : in out Session;
+      Old_ID        : Positive;
+      New_ID        : Positive;
+      Rewired_Count : out Natural;
+      OK            : out Boolean;
+      Message       : out String;
+      Message_Len   : out Natural);
+   --  Single-pass token-safe simultaneous cell reference remapper (used for
+   --  subgraph copy/paste internal edge remapping and neighbor rewiring).
+   type Ref_Mapping is record
+      Old_ID    : Positive := 1;
+      Old_Alias : String (1 .. CCL.Language.MAX_NAME_LENGTH) := [others => ' '];
+      Alias_Len : Natural range 0 .. CCL.Language.MAX_NAME_LENGTH := 0;
+      New_ID    : Positive := 1;
+   end record;
+   type Ref_Map_Array is array (Positive range <>) of Ref_Mapping;
+   procedure Substitute_Cell_Refs
+     (Source   : String;
+      Mappings : Ref_Map_Array;
+      Result   : out String;
+      Length   : out Natural;
+      Changed  : out Boolean);
+   function Sheet_Source (Item : Session) return String;
+   function Same_Outcome_Value
+     (Left, Right : CCL.Language.Interpretation_Result) return Boolean;
    --  Whether a kept value is the stream Handle. A host closes the streams
    --  its session no longer holds (docs/ccl-streams.md).
    function Holds_Stream (Item : Session; Handle : CCL.Streams.Handle) return Boolean;
@@ -197,12 +302,55 @@ private
       --  A stream binding: the handle its literal names.
       Stream : CCL.Streams.Handle := CCL.Streams.No_Handle;
    end record;
+   type Cell_Value is record
+      ID : Cell_Number := No_Cell;
+      Literal : CCL.Held_Texts.Text := CCL.Held_Texts.Empty;
+      Has_Literal : Boolean := False;
+      Stream : CCL.Streams.Handle := CCL.Streams.No_Handle;
+   end record;
+   type Cell_Value_Array is array (History_Index) of Cell_Value;
    type Kept_Value_Array is array (1 .. Maximum_Kept_Values) of Kept_Value;
+   Maximum_Undo : constant := 24;
+   subtype Undo_Count is Natural range 0 .. Maximum_Undo;
+   subtype Undo_Index is Positive range 1 .. Maximum_Undo;
+   type Undo_Kind is (Undo_Delete, Undo_Edit, Undo_Replace);
+   type Undo_Record is record
+      Kind        : Undo_Kind := Undo_Delete;
+      Batch_ID    : Natural := 0;
+      Cell_ID     : Cell_Number := No_Cell;
+      Count       : Natural := 0;
+      Was_Deleted : Boolean := False;
+      Edit_Index  : History_Index := 1;
+      Old_Source  : String (1 .. 512) := [others => ' '];
+      Old_Length  : Natural range 0 .. 512 := 0;
+   end record;
+   type Undo_Array is array (Undo_Index) of Undo_Record;
+
+   type Pending_Replace_State is record
+      Active      : Boolean := False;
+      Index       : History_Index := 1;
+      Cell_ID     : Cell_Number := No_Cell;
+      Was_Deleted : Boolean := False;
+      Old_Batch   : Natural := 0;
+      Old_Source  : String (1 .. 512) := [others => ' '];
+      Old_Length  : Natural range 0 .. 512 := 0;
+      Old_Type    : String (1 .. 96) := [others => ' '];
+      Old_Type_Len : Natural range 0 .. 96 := 0;
+      Old_Outcome : CCL.Language.Interpretation_Result;
+   end record;
+
    type Session is record
       Catalog : CCL.Catalog.Interface_Catalog;
       Entries : History_Array := [others => <>];
+      Cell_Values : Cell_Value_Array := [others => <>];
       Count : History_Count := 0;
       Oldest : History_Index := 1;
+      Next_Cell_ID : Positive := 1;
+      Last_Good_Cell : Cell_Number := No_Cell;
+      Next_Delete_Batch : Positive := 1;
+      Undo_Stack : Undo_Array := [others => <>];
+      Undo_Depth : Undo_Count := 0;
+      Pending_Replace : Pending_Replace_State;
       --  Kept definitions: canonical Lisp top-level forms, space-separated.
       Definitions : String (1 .. Maximum_Definitions_Length) := [others => ' '];
       Definitions_Length : Natural range 0 .. Maximum_Definitions_Length := 0;

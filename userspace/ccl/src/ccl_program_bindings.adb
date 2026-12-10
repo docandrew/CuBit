@@ -1,10 +1,14 @@
 with Ada.Unchecked_Conversion;
+with CCL.Evaluation;
 with CCL.Interfaces.Programs;
+with CCL.Language;
 with CCL.Objects;
 with CCL.Objects.Views;
 with CCL.Streams;
+with CCL.Typed_Values;
 with CCL_Launcher;
 with CuBit.Failures;
+with CuBit.Process_Result_Buffers;
 with CuBit.Program_Descriptions;
 with CuBit.Program_Endings;
 
@@ -59,6 +63,7 @@ package body CCL_Program_Bindings is
    type Followed is record
       Active : Boolean := False;
       Ended : Boolean := False;
+      Direct : Boolean := False;
       --  Start order, to find the oldest.
       Sequence : Interfaces.Unsigned_64 := 0;
       Program : Programs.Program_Index := 0;
@@ -73,6 +78,31 @@ package body CCL_Program_Bindings is
    subtype Followed_Index is Positive range 1 .. MAXIMUM_FOLLOWED;
    Runs : array (Followed_Index) of Followed;
    Next_Sequence : Interfaces.Unsigned_64 := 1;
+
+   --  Background async build tracked by this session (returns Task<Build_Artifact>
+   --  immediately and streams live stdout/stderr lines into Output_Stream).
+   type Followed_Build is record
+      Active        : Boolean := False;
+      Build_ID      : Interfaces.Unsigned_64 := 0;
+      Component     : String (1 .. CCL_Launcher.MAXIMUM_NAME) := [others => ' '];
+      Component_Len : Natural range 0 .. CCL_Launcher.MAXIMUM_NAME := 0;
+      Output_Stream : CCL.Streams.Handle := CCL.Streams.No_Handle;
+      Task_Handle   : CCL.Streams.Handle := CCL.Streams.No_Handle;
+   end record;
+   Active_Build : Followed_Build;
+
+   function Running return Boolean is
+   begin
+      if Active_Build.Active then
+         return True;
+      end if;
+      for F of Runs loop
+         if F.Active and then not F.Ended then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Running;
 
    --  A slot for a new run: a free one, else the oldest that ended. Every
    --  one still running: the oldest, which the caller must not take.
@@ -96,9 +126,10 @@ package body CCL_Program_Bindings is
 
    procedure Note_Started
      (Kind : Started_Kind; Launched : String; Run : CCL_Launcher.Run; Outlet : String;
-      Integers : Boolean; Stream : CCL.Streams.Handle)
+      Integers : Boolean; Stream : CCL.Streams.Handle; Direct : Boolean := False)
    is
-      Program : constant String := Programs.Interface_Name (Launched);
+      Program : constant String :=
+        (if Direct then Programs.DIRECTORY_INTERFACE else Programs.Interface_Name (Launched));
    begin
       if Started_Count < MAXIMUM_STARTED and then Launched'Length <= MAXIMUM_NAME
         and then Outlet'Length <= MAXIMUM_NAME
@@ -123,7 +154,9 @@ package body CCL_Program_Bindings is
    end Take_Started;
 
    function Handles (Binding : Unsigned_32) return Boolean is
-     (Binding in Programs.REFRESH_BINDING | Programs.CHECK_BINDING
+     (Binding in Programs.BUILD_BINDING | Programs.RUN_PATH_BINDING |
+                 Programs.RUN_ARTIFACT_BINDING | Programs.OUTCOME_PATH_BINDING |
+                 Programs.REFRESH_BINDING | Programs.CHECK_BINDING
       or else (Programs.Handles (Binding) and then Slots (Programs.Program_Of (Binding)).Published));
 
    function Refresh_Requested return Boolean is (Pending_Refresh);
@@ -183,18 +216,31 @@ package body CCL_Program_Bindings is
 
       --  A run this session follows refers to the program at Index.
       function Referenced (Index : Programs.Program_Index) return Boolean is
-        (for some F of Runs => F.Active and then F.Program = Index);
+        (for some F of Runs => F.Active and then not F.Direct and then F.Program = Index);
 
       --  Publish Found (I) at Index. One whose interface does not publish
       --  (a name that is not a CCL name, a clash) is left out; the others
       --  still appear.
       procedure Place (Index : Programs.Program_Index; I : Positive) is
          Kept : constant Programs.Contracts := Bound (Index);
+         F_Item : CCL_Launcher.Program renames Found (I);
       begin
          Taken (Index) := True;
          Placed (I) := True;
          Programs.Publish
-           (Catalog, Grants, Index, Name_Of (Found (I)), Found (I).Description, Bound (Index), Error);
+           (Catalog, Grants, Index, Name_Of (F_Item), F_Item.Description, Bound (Index), Error,
+            Native_Parameters =>
+              (if F_Item.Has_Native_Parameters
+               then F_Item.Parameter_Signature (1 .. F_Item.Parameter_Signature_Length) else ""),
+            Parameters_Root =>
+              (if F_Item.Has_Native_Parameters
+               then F_Item.Parameter_Root (1 .. F_Item.Parameter_Root_Length) else ""),
+            Result_Signature =>
+              (if F_Item.Has_Result
+               then F_Item.Result_Signature (1 .. F_Item.Result_Signature_Length) else ""),
+            Result_Root =>
+              (if F_Item.Has_Result
+               then F_Item.Result_Root (1 .. F_Item.Result_Root_Length) else ""));
          if Error = CCL.Catalog.Catalog_Valid then
             Slots (Index) := (Item => Found (I), Published => True);
          else
@@ -302,7 +348,7 @@ package body CCL_Program_Bindings is
      (Index : Programs.Program_Index; Argument : CCL.Host_Values.Value;
       Streams : in out CCL_Stream_Table.Table; Reply : in out CCL.Host_Values.Call_Result)
    is
-      Item : constant CCL_Launcher.Program := Program_At (Index);
+      Item : CCL_Launcher.Program renames Slots (Index).Item;
       Name : constant String := Item.Name (1 .. Item.Length);
       Object : Views.Snapshot;
       Captured, Complete : Boolean := False;
@@ -321,12 +367,10 @@ package body CCL_Program_Bindings is
       end if;
       if not Captured then
          Reply.Why := Failures.Failed (Failures.Invalid_Argument,
-           "the parameters are not " & Programs.Parameters_Type (Name));
-         return;
-      end if;
-      Read_Values (Object, Item.Description, V, Complete);
-      if not Complete then
-         Reply.Why := Failures.Failed (Failures.Exhausted, "the parameters do not fit one launch");
+           "the parameters are not " &
+           (if Item.Has_Native_Parameters
+            then Item.Parameter_Root (1 .. Item.Parameter_Root_Length)
+            else Programs.Parameters_Type (Name)));
          return;
       end if;
       --  A run this session cannot follow is not started.
@@ -336,7 +380,32 @@ package body CCL_Program_Bindings is
             " running programs", "wait for one to end");
          return;
       end if;
-      CCL_Launcher.Start (Name, Item.Description, V, Started, Result, Why, Why_Length);
+      if Item.Has_Native_Parameters then
+         declare
+            Canonical : constant String := CCL.Typed_Values.Render (Object);
+         begin
+            if Canonical'Length = 0 then
+               Reply.Why := Failures.Failed (Failures.Invalid_Argument, "the parameters do not render");
+               return;
+            end if;
+            PD.Clear (V);
+            CCL_Launcher.Start
+              (Name, Item.Description, V, Started, Result, Why, Why_Length,
+               Parameters => Canonical,
+               Expect_Result => Item.Has_Result,
+               Result_Identity => Item.Result_Identity);
+         end;
+      else
+         Read_Values (Object, Item.Description, V, Complete);
+         if not Complete then
+            Reply.Why := Failures.Failed (Failures.Exhausted, "the parameters do not fit one launch");
+            return;
+         end if;
+         CCL_Launcher.Start
+           (Name, Item.Description, V, Started, Result, Why, Why_Length,
+            Expect_Result => Item.Has_Result,
+            Result_Identity => Item.Result_Identity);
+      end if;
       if Result /= CCL_Launcher.Started then
          Reply.Why := Failures.Failed
            ((if Result = CCL_Launcher.Refused then Failures.Not_Granted else Failures.Unavailable),
@@ -603,6 +672,228 @@ package body CCL_Program_Bindings is
       end if;
    end Check;
 
+   --  programs.build: start ccl-build.app asynchronously in the background,
+   --  open a live Stream<String> card for its output, and return
+   --  Task<Build_Artifact> immediately (zero UI freeze).
+   procedure Build_Artifact
+     (Argument : CCL.Host_Values.Value;
+      Streams  : in out CCL_Stream_Table.Table;
+      Reply    : in out CCL.Host_Values.Call_Result)
+   is
+      Object   : Views.Snapshot;
+      Captured : Boolean := False;
+      Build_ID : Unsigned_64 := 0;
+      Started  : Boolean := False;
+      Why      : String (1 .. 200);
+      Why_Len  : Natural := 0;
+   begin
+      if Argument.Kind = CCL.Host_Values.Object_Value then
+         Views.Capture (Object, Directory.Input_File, Argument.Object, Captured);
+      end if;
+      if not Captured then
+         Reply.Why := Failures.Failed (Failures.Invalid_Argument, "that is not an Input_File");
+         return;
+      end if;
+      if Active_Build.Active then
+         Reply.Why := Failures.Failed
+           (Failures.Exhausted, "a background build is already running",
+            "wait for it to finish before starting another build");
+         return;
+      end if;
+      declare
+         Component : constant String :=
+           Views.Text (Object, Views.Field (Object, Views.Root (Object), Programs.FILE_FIELDS));
+         Out_Stream : CCL.Streams.Handle := CCL.Streams.No_Handle;
+         Task_H     : CCL.Streams.Handle := CCL.Streams.No_Handle;
+      begin
+         CCL_Launcher.Start_Build (Component, Build_ID, Started, Why, Why_Len);
+         if not Started then
+            Reply.Why := Failures.Failed
+              (Failures.Unavailable, "starting build for " & Component & ": " & Why (1 .. Why_Len));
+            return;
+         end if;
+         CCL_Stream_Table.Open_Outlet
+           (Streams, CCL_Stream_Table.Text_Elements, Out_Stream, Pinned => True);
+         CCL_Stream_Table.Open_Task (Streams, Task_H, Pinned => True);
+         if Task_H = CCL.Streams.No_Handle then
+            if Out_Stream /= CCL.Streams.No_Handle then
+               CCL_Stream_Table.Unpin (Streams, Out_Stream);
+            end if;
+            Reply.Why := Failures.Failed (Failures.Exhausted, "no free task handle for build");
+            return;
+         end if;
+         if Active_Build.Output_Stream /= CCL.Streams.No_Handle then
+            CCL_Stream_Table.Unpin (Streams, Active_Build.Output_Stream);
+         end if;
+         if Active_Build.Task_Handle /= CCL.Streams.No_Handle then
+            CCL_Stream_Table.Unpin (Streams, Active_Build.Task_Handle);
+         end if;
+         Active_Build :=
+           (Active => True, Build_ID => Build_ID,
+            Component_Len => Natural'Min (Component'Length, CCL_Launcher.MAXIMUM_NAME),
+            Output_Stream => Out_Stream, Task_Handle => Task_H, others => <>);
+         if Active_Build.Component_Len > 0 then
+            Active_Build.Component (1 .. Active_Build.Component_Len) :=
+              Component (Component'First .. Component'First + Active_Build.Component_Len - 1);
+         end if;
+         if Out_Stream /= CCL.Streams.No_Handle then
+            Note_Started
+              (Outlet_Started, "ccl-build", (Index => 1, Process => Build_ID),
+               "stdout", False, Out_Stream, Direct => True);
+         end if;
+         Reply := (Value => CCL.Host_Values.Integer_Constant (Integer_64 (Task_H)),
+                   Success => True, Why => <>);
+      end;
+   end Build_Artifact;
+
+   --  programs.run / programs.run-artifact: start a SIGN-001 signed executable
+   --  directly by path (or from a Build_Artifact) and track its live outcome.
+   procedure Run_Direct_Path
+     (Name : String; Streams : in out CCL_Stream_Table.Table;
+      Reply : in out CCL.Host_Values.Call_Result)
+   is
+      Desc : PD.Signature;
+      Started : CCL_Launcher.Run;
+      Result : CCL_Launcher.Start_Result;
+      Why : String (1 .. 200);
+      Why_Len : Natural := 0;
+      Slot : constant Followed_Index := Free_Slot;
+      F : Followed;
+      Image : CCL.Objects.Image := CCL.Objects.Empty (Directory.Run);
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      if Runs (Slot).Active and then not Runs (Slot).Ended then
+         Reply.Why := Failures.Failed
+           (Failures.Exhausted, "this session already follows" & Natural'Image (MAXIMUM_FOLLOWED) &
+            " running programs", "wait for one to end");
+         return;
+      end if;
+      CCL_Launcher.Start_Direct (Name, Desc, Started, Result, Why, Why_Len);
+      if Result /= CCL_Launcher.Started then
+         Reply.Why := Failures.Failed
+           ((if Result = CCL_Launcher.Refused then Failures.Not_Granted else Failures.Unavailable),
+            "starting " & Name & ": " & Why (1 .. Why_Len));
+         return;
+      end if;
+      F := (Active => True, Direct => True, Started => Started, others => <>);
+      for P in 0 .. Desc.Connector_Total - 1 loop
+         if Desc.Connectors (P).Direction = PD.Outlet then
+            CCL_Stream_Table.Open_Outlet
+              (Streams,
+               (if Desc.Connectors (P).Element = PD.Integers
+                then CCL_Stream_Table.Integer_Elements else CCL_Stream_Table.Text_Elements),
+               F.Outlet_Streams (P), Pinned => True);
+         end if;
+      end loop;
+      CCL_Stream_Table.Open_Task (Streams, F.Outcome, Pinned => True);
+      if F.Outcome /= CCL.Streams.No_Handle then
+         Note_Started (Outcome_Started, Name, Started, "", False, F.Outcome, Direct => True);
+      end if;
+      if Runs (Slot).Active then
+         for H of Runs (Slot).Outlet_Streams loop
+            if H /= CCL.Streams.No_Handle then
+               CCL_Stream_Table.Unpin (Streams, H);
+            end if;
+         end loop;
+         CCL_Stream_Table.Unpin (Streams, Runs (Slot).Outcome);
+      end if;
+      F.Sequence := Next_Sequence;
+      Next_Sequence := Next_Sequence + 1;
+      Runs (Slot) := F;
+      CCL.Objects.Append (Image, CCL.Objects.Product_Cell (Programs.RUN_FIELDS), Step);
+      if Step = CCL.Objects.Added then CCL.Objects.Append_Text (Image, Name, Step); end if;
+      if Step = CCL.Objects.Added then
+         CCL.Objects.Append (Image, CCL.Objects.Integer_Cell (Pid_Value (Started.Process)), Step);
+      end if;
+      if Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Directory.Run) then
+         Reply := (Value => CCL.Host_Values.Object_Constant (Image), Success => True, Why => <>);
+      else
+         Reply.Why := Failures.Failed (Failures.Exhausted, "the run does not fit one result");
+      end if;
+   end Run_Direct_Path;
+
+   procedure Run_By_Input
+     (Argument : CCL.Host_Values.Value; Streams : in out CCL_Stream_Table.Table;
+      Reply : in out CCL.Host_Values.Call_Result)
+   is
+      Object : Views.Snapshot;
+      Captured : Boolean := False;
+   begin
+      if Argument.Kind = CCL.Host_Values.Object_Value then
+         Views.Capture (Object, Directory.Input_File, Argument.Object, Captured);
+      end if;
+      if not Captured then
+         Reply.Why := Failures.Failed (Failures.Invalid_Argument, "that is not an Input_File");
+         return;
+      end if;
+      Run_Direct_Path
+        (Views.Text (Object, Views.Field (Object, Views.Root (Object), Programs.FILE_FIELDS)),
+         Streams, Reply);
+   end Run_By_Input;
+
+   procedure Run_By_Artifact
+     (Argument : CCL.Host_Values.Value; Streams : in out CCL_Stream_Table.Table;
+      Reply : in out CCL.Host_Values.Call_Result)
+   is
+      Object : Views.Snapshot;
+      Captured : Boolean := False;
+   begin
+      if Argument.Kind = CCL.Host_Values.Object_Value then
+         Views.Capture (Object, Directory.Build_Artifact, Argument.Object, Captured);
+      end if;
+      if not Captured then
+         Reply.Why := Failures.Failed (Failures.Invalid_Argument, "that is not a Build_Artifact");
+         return;
+      end if;
+      --  Field 2 of Build_Artifact is executable; Field 5 is exit_code.
+      declare
+         Exec_Path : constant String :=
+           Views.Text (Object, Views.Field (Object, Views.Root (Object), 2));
+         Code      : constant Integer_64 :=
+           CCL.Objects.Integer_Of (Views.Scalar (Object, Views.Field (Object, Views.Root (Object), 5)));
+      begin
+         if Code /= 0 or else Exec_Path'Length = 0 then
+            Reply.Why := Failures.Failed
+              (Failures.Unavailable,
+               "build failed (exit_code=" & Integer_64'Image (Code) &
+               "); see @system/work/last-build.log");
+            return;
+         end if;
+         Run_Direct_Path (Exec_Path, Streams, Reply);
+      end;
+   end Run_By_Artifact;
+
+   procedure Run_Direct_Outcome
+     (Argument : CCL.Host_Values.Value; Reply : in out CCL.Host_Values.Call_Result)
+   is
+      Object : Views.Snapshot;
+      Captured : Boolean := False;
+   begin
+      if Argument.Kind = CCL.Host_Values.Object_Value then
+         Views.Capture (Object, Directory.Run, Argument.Object, Captured);
+      end if;
+      if not Captured then
+         Reply.Why := Failures.Failed (Failures.Invalid_Argument, "that is not a Run");
+         return;
+      end if;
+      declare
+         Pid : constant Integer_64 :=
+           CCL.Objects.Integer_Of (Views.Scalar (Object, Views.Field (Object, Views.Root (Object), 2)));
+      begin
+         for F of Runs loop
+            if F.Active and then Pid_Value (F.Started.Process) = Pid
+              and then F.Outcome /= CCL.Streams.No_Handle
+            then
+               Reply := (Value => CCL.Host_Values.Integer_Constant (Integer_64 (F.Outcome)),
+                         Success => True, Why => <>);
+               return;
+            end if;
+         end loop;
+      end;
+      Reply.Why := Failures.Failed
+        (Failures.Not_Found, "this session does not follow that run");
+   end Run_Direct_Outcome;
+
    procedure Invoke
      (Binding : Unsigned_32; Argument : CCL.Host_Values.Value;
       Streams : in out CCL_Stream_Table.Table;
@@ -614,6 +905,14 @@ package body CCL_Program_Bindings is
          Refresh (Reply);
       elsif Binding = Programs.CHECK_BINDING then
          Check (Argument, Reply);
+      elsif Binding = Programs.BUILD_BINDING then
+         Build_Artifact (Argument, Streams, Reply);
+      elsif Binding = Programs.RUN_PATH_BINDING then
+         Run_By_Input (Argument, Streams, Reply);
+      elsif Binding = Programs.RUN_ARTIFACT_BINDING then
+         Run_By_Artifact (Argument, Streams, Reply);
+      elsif Binding = Programs.OUTCOME_PATH_BINDING then
+         Run_Direct_Outcome (Argument, Reply);
       elsif Programs.Number_Of (Binding) = 0 then
          Run_Program (Programs.Program_Of (Binding), Argument, Streams, Reply);
       elsif Programs.Number_Of (Binding) = Programs.OUTLETS_NUMBER then
@@ -623,15 +922,25 @@ package body CCL_Program_Bindings is
       end if;
    end Invoke;
 
-   --  The run's outcome task completes with its Run_Outcome:
-   --  Finished (Unix_Exit code), Stopped, or Failed
-   --  (Run_Failure.Unhandled_Exception) when it exited with the user
-   --  runtime's last-chance status (CuBit.Program_Endings, EXC-001).
+   --  Scratch buffer for reading a typed process result page (static to keep
+   --  the Pump frame small on CuBit).
+   Result_Scratch : String (1 .. CuBit.Process_Result_Buffers.Maximum_Value_Bytes) := [others => ' '];
+
+   --  The run's outcome task completes with its Run_Outcome (or per-program
+   --  <Prog>_Outcome when the manifest declared result => ...):
+   --  Finished with Unix_Exit or the program's declared result value,
+   --  Stopped, or Failed.
    procedure Complete_Outcome
      (Streams : in out CCL_Stream_Table.Table; F : Followed; How : CCL_Launcher.Ending)
    is
       use type CCL_Launcher.Ending_Kind;
-      Image : CCL.Objects.Image := CCL.Objects.Empty (Bound (F.Program).Run_Outcome);
+      use type CCL.Language.Interpretation_Status;
+      use type CuBit.Process_Result_Buffers.Buffer_State;
+      Outcome_Schema : constant CCL.Objects.Binding :=
+        (if F.Direct then Directory.Run_Outcome else Bound (F.Program).Run_Outcome);
+      Typed_Result : constant Boolean :=
+        not F.Direct and then Bound (F.Program).Has_Typed_Result;
+      Image : CCL.Objects.Image := CCL.Objects.Empty (Outcome_Schema);
       Step : CCL.Objects.Build_Result := CCL.Objects.Added;
       Completed : Boolean;
       procedure Put (C : CCL.Objects.Cell) is
@@ -642,8 +951,77 @@ package body CCL_Program_Bindings is
         (CCL.Objects.Variant_Cell (Programs.Outcome_Alternative'Pos (A) + 1));
       function Failure (A : Programs.Failure_Alternative) return CCL.Objects.Cell is
         (CCL.Objects.Variant_Cell (Programs.Failure_Alternative'Pos (A) + 1));
+      function Res_Failure (A : Programs.Result_Failure_Alternative) return CCL.Objects.Cell is
+        (CCL.Objects.Variant_Cell (Programs.Result_Failure_Alternative'Pos (A) + 1));
    begin
       if F.Outcome = CCL.Streams.No_Handle then return; end if;
+      if Typed_Result then
+         if How.Kind = CCL_Launcher.Stopped then
+            Put (Alternative (Programs.Stopped));
+            Put (CCL.Objects.Unit_Cell);
+         elsif How.Code = CuBit.Program_Endings.Unhandled_Exception_Status then
+            Put (Alternative (Programs.Failed));
+            Put (Res_Failure (Programs.Exception_Raised));
+            Put (CCL.Objects.Unit_Cell);
+         elsif How.Code /= 0 then
+            Put (Alternative (Programs.Failed));
+            Put (Res_Failure (Programs.Non_Zero_Exit));
+            Put (CCL.Objects.Integer_Cell (How.Code));
+         else
+            declare
+               Item : CCL_Launcher.Program renames Slots (F.Program).Item;
+               Name : constant String := Item.Name (1 .. Item.Length);
+               Len  : Natural := 0;
+               Buf_State : CuBit.Process_Result_Buffers.Buffer_State :=
+                 CuBit.Process_Result_Buffers.Empty;
+            begin
+               CCL_Launcher.Read_Result (F.Started, Result_Scratch, Len, Buf_State);
+               if Buf_State = CuBit.Process_Result_Buffers.Empty then
+                  Put (Alternative (Programs.Failed));
+                  Put (Res_Failure (Programs.Result_Missing));
+                  Put (CCL.Objects.Unit_Cell);
+               elsif Buf_State /= CuBit.Process_Result_Buffers.Published or else Len = 0 then
+                  Put (Alternative (Programs.Failed));
+                  Put (Res_Failure (Programs.Result_Invalid));
+                  Put (CCL.Objects.Unit_Cell);
+               else
+                  declare
+                     Type_Src : constant String := Programs.Type_Source
+                       (Name, Item.Description,
+                        Native_Parameters =>
+                          (if Item.Has_Native_Parameters
+                           then Item.Parameter_Signature (1 .. Item.Parameter_Signature_Length) else ""),
+                        Parameters_Root =>
+                          (if Item.Has_Native_Parameters
+                           then Item.Parameter_Root (1 .. Item.Parameter_Root_Length) else ""),
+                        Result_Signature =>
+                          Item.Result_Signature (1 .. Item.Result_Signature_Length),
+                        Result_Root =>
+                          Item.Result_Root (1 .. Item.Result_Root_Length));
+                     Expr : constant String :=
+                       Type_Src & ASCII.LF & "(" & Programs.Outcome_Type (Name) & ".Finished " &
+                       Result_Scratch (1 .. Len) & ")";
+                     Evaluated : CCL.Language.Object_Interpretation_Result;
+                  begin
+                     CCL.Evaluation.Evaluate_Object (Expr, 100_000, Outcome_Schema, Evaluated);
+                     if Evaluated.Status = CCL.Language.Succeeded and then Evaluated.Has_Value
+                       and then CCL.Objects.Validate (Evaluated.Value, Outcome_Schema)
+                     then
+                        CCL_Stream_Table.Complete_Task (Streams, F.Outcome, Evaluated.Value, Completed);
+                        return;
+                     end if;
+                  end;
+                  Put (Alternative (Programs.Failed));
+                  Put (Res_Failure (Programs.Result_Invalid));
+                  Put (CCL.Objects.Unit_Cell);
+               end if;
+            end;
+         end if;
+         if Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Outcome_Schema) then
+            CCL_Stream_Table.Complete_Task (Streams, F.Outcome, Image, Completed);
+         end if;
+         return;
+      end if;
       if How.Kind = CCL_Launcher.Exited
         and then How.Code = CuBit.Program_Endings.Unhandled_Exception_Status
       then
@@ -658,7 +1036,7 @@ package body CCL_Program_Bindings is
          Put (Alternative (Programs.Stopped));
          Put (CCL.Objects.Unit_Cell);
       end if;
-      if Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Bound (F.Program).Run_Outcome) then
+      if Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Outcome_Schema) then
          CCL_Stream_Table.Complete_Task (Streams, F.Outcome, Image, Completed);
       end if;
    end Complete_Outcome;
@@ -666,6 +1044,69 @@ package body CCL_Program_Bindings is
    procedure Pump (Streams : in out CCL_Stream_Table.Table; Arrived : out Boolean) is
    begin
       Arrived := False;
+      if Active_Build.Active then
+         declare
+            procedure Deliver_Build (Line : String) is
+               Pushed : Boolean;
+            begin
+               if Active_Build.Output_Stream /= CCL.Streams.No_Handle then
+                  CCL_Stream_Table.Push_Text (Streams, Active_Build.Output_Stream, Line, Pushed);
+                  Arrived := Arrived or else Pushed;
+               end if;
+            end Deliver_Build;
+            procedure Poll_B is new CCL_Launcher.Poll_Build (Deliver_Build);
+            Done       : Boolean := False;
+            Exit_Code  : Integer_64 := -1;
+            Exec       : String (1 .. CCL_Launcher.MAXIMUM_NAME);
+            Exec_Len   : Natural := 0;
+            Dig        : String (1 .. 64);
+            Dig_Len    : Natural := 0;
+         begin
+            Poll_B (Active_Build.Build_ID, Done, Exit_Code, Exec, Exec_Len, Dig, Dig_Len);
+            if Done then
+               declare
+                  Image     : CCL.Objects.Image := CCL.Objects.Empty (Directory.Build_Artifact);
+                  Step      : CCL.Objects.Build_Result := CCL.Objects.Added;
+                  Completed : Boolean;
+               begin
+                  CCL.Objects.Append (Image, CCL.Objects.Product_Cell (Programs.BUILD_ARTIFACT_FIELDS), Step);
+                  if Step = CCL.Objects.Added then
+                     CCL.Objects.Append_Text
+                       (Image, Active_Build.Component (1 .. Active_Build.Component_Len), Step);
+                  end if;
+                  if Step = CCL.Objects.Added then
+                     CCL.Objects.Append_Text (Image, Exec (1 .. Exec_Len), Step);
+                  end if;
+                  if Step = CCL.Objects.Added then
+                     CCL.Objects.Append_Text (Image, Dig (1 .. Dig_Len), Step);
+                  end if;
+                  if Step = CCL.Objects.Added then
+                     CCL.Objects.Append_Text (Image, "@system/work/last-build.log", Step);
+                  end if;
+                  if Step = CCL.Objects.Added then
+                     CCL.Objects.Append (Image, CCL.Objects.Integer_Cell (Exit_Code), Step);
+                  end if;
+                  if Step = CCL.Objects.Added
+                    and then CCL.Objects.Validate (Image, Directory.Build_Artifact)
+                    and then Active_Build.Task_Handle /= CCL.Streams.No_Handle
+                  then
+                     CCL_Stream_Table.Complete_Task (Streams, Active_Build.Task_Handle, Image, Completed);
+                  end if;
+               end;
+               if Active_Build.Output_Stream /= CCL.Streams.No_Handle then
+                  CCL_Stream_Table.End_Stream (Streams, Active_Build.Output_Stream);
+               end if;
+               Active_Build.Active := False;
+               if Exit_Code = 0 then
+                  --  Auto-discover freshly built & signed programs so their
+                  --  typed interfaces become immediately callable in console.
+                  Scan;
+                  Pending_Refresh := True;
+               end if;
+               Arrived := True;
+            end if;
+         end;
+      end if;
       for F of Runs loop
          if F.Active and then not F.Ended then
             declare

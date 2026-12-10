@@ -1,0 +1,1 @@
+../../runtime/gnat/cubit-secrets_protocol.ads

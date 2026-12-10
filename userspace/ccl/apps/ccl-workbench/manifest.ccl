@@ -29,8 +29,8 @@
     (config-all [File_Right.Read])
     # Typed Config playground: never write outside Workbench's own demo namespace.
     (config [File_Right.Read File_Right.Write] "com.cubit.ccl-workbench.demo")
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@nvme:0/work")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/work")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@mem:0/work")
     # bible.*: the Bible's translations (APP-005), read only.
-    (filesystem [File_Right.Read] "@nvme:0/Assets/cubit-bible/")
+    (filesystem [File_Right.Read] "@system/Assets/cubit-bible/")
     (filesystem [File_Right.Read] "@cd:0/Assets/cubit-bible/")])

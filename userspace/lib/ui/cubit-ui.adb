@@ -264,6 +264,69 @@ package body CuBit.UI is
       Fill_Rect (c, (x => r.x + r.w - 1, y => r.y, w => 1, h => r.h), dark);
    end Stroke_Rect;
 
+   function Scale_Color (c : Color; num, den : Positive) return Color is
+      R : constant Natural := Natural'Min (255, (Natural ((Unsigned_32 (c) / 65_536) mod 256) * num) / den);
+      G : constant Natural := Natural'Min (255, (Natural ((Unsigned_32 (c) / 256) mod 256) * num) / den);
+      B : constant Natural := Natural'Min (255, (Natural (Unsigned_32 (c) mod 256) * num) / den);
+   begin
+      return Color (Unsigned_32 (R) * 65_536 + Unsigned_32 (G) * 256 + Unsigned_32 (B));
+   end Scale_Color;
+
+   procedure Draw_Raised_Box (c : Canvas; r : Rect; colors : Theme) is
+   begin
+      Fill_Rect (c, r, colors.face);
+      Stroke_Rect (c, r, colors.highlight, colors.darkShadow);
+      if r.w > 2 and then r.h > 2 then
+         Stroke_Rect (c, (r.x + 1, r.y + 1, r.w - 2, r.h - 2), colors.edge, colors.shadow);
+      end if;
+   end Draw_Raised_Box;
+
+   procedure Draw_Sunken_Box (c : Canvas; r : Rect; fill : Color; colors : Theme) is
+   begin
+      Fill_Rect (c, r, fill);
+      Stroke_Rect (c, r, colors.shadow, colors.highlight);
+      if r.w > 2 and then r.h > 2 then
+         Stroke_Rect (c, (r.x + 1, r.y + 1, r.w - 2, r.h - 2), colors.darkShadow, colors.edge);
+      end if;
+   end Draw_Sunken_Box;
+
+   procedure Draw_Sunken_Bar
+      (c : Canvas; r : Rect; colors : Theme; pct : Natural; accent : Color;
+       stroked : Boolean := False)
+   is
+      Inner_W : constant Natural := (if r.w > 4 then r.w - 4 else 0);
+      Inner_H : constant Natural := (if r.h > 4 then r.h - 4 else 0);
+      Fill_W  : constant Natural := (Inner_W * Natural'Min (100, pct)) / 100;
+      Top_Col : constant Color := Scale_Color (accent, 118, 100);
+      Bot_Col : constant Color := Scale_Color (accent, 78, 100);
+   begin
+      Draw_Sunken_Box (c, r, colors.field, colors);
+      if Fill_W > 0 and then Inner_H > 0 then
+         Fill_Vertical_Gradient (c, (r.x + 2, r.y + 2, Fill_W, Inner_H), Top_Col, Bot_Col);
+         if stroked then
+            Stroke_Rect (c, (r.x + 2, r.y + 2, Fill_W, Inner_H), Top_Col, colors.darkShadow);
+         end if;
+      end if;
+   end Draw_Sunken_Bar;
+
+   procedure Draw_Modal_Frame
+      (c : Canvas; bounds : Rect; colors : Theme; width, height : Natural;
+       title : String; frame : out Rect; danger : Boolean := False)
+   is
+      MX  : constant Natural := bounds.x + (if bounds.w > width then (bounds.w - width) / 2 else 0);
+      MY  : constant Natural := bounds.y + (if bounds.h > height then (bounds.h - height) / 2 else 0);
+      Top : constant Color := (if danger then colors.danger else colors.activeTitleTop);
+      Bot : constant Color := (if danger then Scale_Color (colors.danger, 72, 100) else colors.activeTitleBottom);
+      FG  : constant Color := (if danger then 16#FFFFFF# else colors.selectionText);
+   begin
+      frame := (MX, MY, width, height);
+      Draw_Raised_Box (c, frame, colors);
+      if width > 4 and then height > 30 then
+         Fill_Vertical_Gradient (c, (MX + 2, MY + 2, width - 4, 28), Top, Bot);
+         Draw_UI_Text (c, MX + 12, MY + 7, title, FG, Top);
+      end if;
+   end Draw_Modal_Frame;
+
 
 
    function Center_Text_Y (r : Rect) return Natural is
@@ -361,6 +424,37 @@ package body CuBit.UI is
    begin
       return Shift_Left (r, 16) or Shift_Left (g, 8) or b;
    end Blend;
+
+   procedure Blend_Pixel (c : Canvas; x, y : Natural; fill : Color; alpha : Unsigned_8) is
+      clipped : Rect;
+      pitch_px : Natural;
+      offset : Storage_Offset;
+   begin
+      if alpha = 0 or else x >= c.width or else y >= c.height then
+         return;
+      elsif alpha = 255 then
+         Set_Pixel (c, x, y, fill);
+         return;
+      end if;
+      clipped := Raster_Rect (c, (x, y, 1, 1));
+      if c.addr = System.Null_Address or else Is_Empty (clipped) or else c.pitch mod 4 /= 0 then
+         return;
+      end if;
+      pitch_px := c.pitch / 4;
+      if clipped.x + clipped.w > pitch_px then
+         return;
+      end if;
+      for yy in clipped.y .. clipped.y + clipped.h - 1 loop
+         for xx in clipped.x .. clipped.x + clipped.w - 1 loop
+            offset := Storage_Offset (yy * c.pitch + xx * 4);
+            declare
+               px : Color with Import, Address => c.addr + offset;
+            begin
+               px := Blend (fill, px, alpha);
+            end;
+         end loop;
+      end loop;
+   end Blend_Pixel;
 
    --  Disabled artwork: desaturated (Rec. 601 luma), pulled halfway to the
    --  theme's muted text colour so it stays visible on dark faces as well
@@ -543,6 +637,211 @@ package body CuBit.UI is
    function Size_Denominator (Size : CuBit.Fonts.Raster_Size) return Positive is
      (case Size is when CuBit.Fonts.Small => 4, when others => 1);
 
+   procedure Reduce_Fraction
+     (Num, Den : Positive;
+      Out_N, Out_D : out Client_Canvas_Geometry.Component)
+   is
+      A : Natural := Num;
+      B : Natural := Den;
+      T : Natural;
+      R_N, R_D : Positive;
+   begin
+      while B /= 0 loop
+         T := A mod B;
+         A := B;
+         B := T;
+      end loop;
+      R_N := Num / Positive'Max (1, A);
+      R_D := Den / Positive'Max (1, A);
+      if R_N <= 16 and then R_D <= 16 then
+         Out_N := Client_Canvas_Geometry.Component (R_N);
+         Out_D := Client_Canvas_Geometry.Component (R_D);
+         return;
+      end if;
+      --  Nearest rational N/D in 1..16 x 1..16 minimizing |N/D - R_N/R_D|.
+      declare
+         Best_N : Client_Canvas_Geometry.Component := 1;
+         Best_D : Client_Canvas_Geometry.Component := 1;
+         Best_Err : Unsigned_64 := Unsigned_64'Last;
+      begin
+         for D in Client_Canvas_Geometry.Component loop
+            for N in Client_Canvas_Geometry.Component loop
+               declare
+                  LHS : constant Unsigned_64 := Unsigned_64 (N) * Unsigned_64 (R_D);
+                  RHS : constant Unsigned_64 := Unsigned_64 (R_N) * Unsigned_64 (D);
+                  Diff : constant Unsigned_64 := (if LHS >= RHS then LHS - RHS else RHS - LHS);
+                  --  Scale error by 1 / (D * R_D) -> compare Diff * 65536 / D.
+                  Err : constant Unsigned_64 := (Diff * 65_536) / Unsigned_64 (D);
+               begin
+                  if Err < Best_Err then
+                     Best_Err := Err;
+                     Best_N := N;
+                     Best_D := D;
+                  end if;
+               end;
+            end loop;
+         end loop;
+         Out_N := Best_N;
+         Out_D := Best_D;
+      end;
+   end Reduce_Fraction;
+
+   procedure Zoom_To_Fraction
+     (Zoom_Percent : Positive;
+      Num, Den     : out Client_Canvas_Geometry.Component) is
+   begin
+      Reduce_Fraction (Zoom_Percent, 100, Num, Den);
+   end Zoom_To_Fraction;
+
+   function Scaled_Sub_Canvas
+     (Parent          : Canvas;
+      Viewport_Bounds : Rect;
+      Screen_X        : Integer;
+      Screen_Y        : Integer;
+      Logical_W       : Positive;
+      Logical_H       : Positive;
+      Num, Den        : Client_Canvas_Geometry.Component) return Canvas
+   is
+      package G renames Client_Canvas_Geometry;
+      Empty : Canvas;
+      Eff_N, Eff_D : G.Component;
+      P_Clip : constant Rect := Clamp_Rect (Parent, Viewport_Bounds);
+      VP_L, VP_T, VP_R, VP_B : Integer;
+      Phys_SX, Phys_SY : Integer;
+      Phys_W, Phys_H : Integer;
+      Vis_L, Vis_T, Vis_R, Vis_B : Integer;
+      Origin_Pad : constant G.Logical_Edge := 4;
+      Log_CL, Log_CT, Log_CR, Log_CB : Integer;
+      Pitch_Px : Natural;
+      Addr_Off : Integer_Address;
+   begin
+      if Parent.addr = System.Null_Address or else Is_Empty (P_Clip)
+        or else Parent.pitch = 0 or else Parent.pitch mod 4 /= 0
+      then
+         return Empty;
+      end if;
+
+      Reduce_Fraction (Positive (Parent.densityNumerator) * Positive (Num),
+                       Positive (Parent.densityDenominator) * Positive (Den),
+                       Eff_N, Eff_D);
+
+      --  Viewport clip in Parent's physical pixels.
+      if Parent.densityNumerator = Parent.densityDenominator then
+         VP_L := Integer (P_Clip.x);
+         VP_T := Integer (P_Clip.y);
+         VP_R := Integer (P_Clip.x + P_Clip.w);
+         VP_B := Integer (P_Clip.y + P_Clip.h);
+         Phys_SX := Screen_X;
+         Phys_SY := Screen_Y;
+      else
+         VP_L := Integer (G.Relative (Parent.originX, P_Clip.x, Parent.densityNumerator, Parent.densityDenominator));
+         VP_T := Integer (G.Relative (Parent.originY, P_Clip.y, Parent.densityNumerator, Parent.densityDenominator));
+         VP_R := Integer (G.Relative (Parent.originX, P_Clip.x + P_Clip.w, Parent.densityNumerator, Parent.densityDenominator));
+         VP_B := Integer (G.Relative (Parent.originY, P_Clip.y + P_Clip.h, Parent.densityNumerator, Parent.densityDenominator));
+         Phys_SX := (Screen_X * Integer (Parent.densityNumerator)) / Integer (Parent.densityDenominator);
+         Phys_SY := (Screen_Y * Integer (Parent.densityNumerator)) / Integer (Parent.densityDenominator);
+      end if;
+
+      Phys_W := Integer (G.Relative (Origin_Pad, Logical_W, Eff_N, Eff_D));
+      Phys_H := Integer (G.Relative (Origin_Pad, Logical_H, Eff_N, Eff_D));
+      Vis_L := Integer'Max (VP_L, Phys_SX);
+      Vis_T := Integer'Max (VP_T, Phys_SY);
+      Vis_R := Integer'Min (VP_R, Phys_SX + Phys_W);
+      Vis_B := Integer'Min (VP_B, Phys_SY + Phys_H);
+      if Vis_L >= Vis_R or else Vis_T >= Vis_B then
+         return Empty;
+      end if;
+
+      --  Ensure pixel coordinates relative to child addr stay within pitch bounds.
+      Pitch_Px := Parent.pitch / 4;
+      if Vis_R - Phys_SX > Integer (Pitch_Px) then
+         Vis_R := Phys_SX + Integer (Pitch_Px);
+      end if;
+      if Vis_L >= Vis_R then
+         return Empty;
+      end if;
+
+      --  Convert visible physical clip back into exact logical bounds so that
+      --  G.Relative(Origin_Pad, Log_CL/CT) >= Vis_L/T - Phys_SX/SY and
+      --  G.Relative(Origin_Pad, Log_CR/CB) <= Vis_R/B - Phys_SX/SY with zero 1px gaps.
+      if Vis_L <= Phys_SX then
+         Log_CL := 0;
+      else
+         Log_CL := Integer'Max (0, ((Vis_L - Phys_SX) * Integer (Eff_D)) / Integer (Eff_N));
+         while Log_CL < Integer (Logical_W)
+           and then Integer (G.Relative (Origin_Pad, Natural (Log_CL), Eff_N, Eff_D)) < Vis_L - Phys_SX
+         loop
+            Log_CL := Log_CL + 1;
+         end loop;
+      end if;
+      if Vis_T <= Phys_SY then
+         Log_CT := 0;
+      else
+         Log_CT := Integer'Max (0, ((Vis_T - Phys_SY) * Integer (Eff_D)) / Integer (Eff_N));
+         while Log_CT < Integer (Logical_H)
+           and then Integer (G.Relative (Origin_Pad, Natural (Log_CT), Eff_N, Eff_D)) < Vis_T - Phys_SY
+         loop
+            Log_CT := Log_CT + 1;
+         end loop;
+      end if;
+      if Vis_R >= Phys_SX + Phys_W then
+         Log_CR := Integer (Logical_W);
+      else
+         Log_CR := Integer'Min (Integer (Logical_W),
+                     ((Vis_R - Phys_SX) * Integer (Eff_D) + Integer (Eff_N) - 1) / Integer (Eff_N));
+         while Log_CR > 0
+           and then Integer (G.Relative (Origin_Pad, Natural (Log_CR), Eff_N, Eff_D)) > Vis_R - Phys_SX
+         loop
+            Log_CR := Log_CR - 1;
+         end loop;
+      end if;
+      if Vis_B >= Phys_SY + Phys_H then
+         Log_CB := Integer (Logical_H);
+      else
+         Log_CB := Integer'Min (Integer (Logical_H),
+                     ((Vis_B - Phys_SY) * Integer (Eff_D) + Integer (Eff_N) - 1) / Integer (Eff_N));
+         while Log_CB > 0
+           and then Integer (G.Relative (Origin_Pad, Natural (Log_CB), Eff_N, Eff_D)) > Vis_B - Phys_SY
+         loop
+            Log_CB := Log_CB - 1;
+         end loop;
+      end if;
+      if Log_CL >= Log_CR or else Log_CT >= Log_CB then
+         return Empty;
+      end if;
+
+      declare
+         Base_Int : constant Integer_Address := To_Integer (Parent.addr);
+         Row_Off  : constant Integer_64 := Integer_64 (Phys_SY) * Integer_64 (Parent.pitch);
+         Col_Off  : constant Integer_64 := Integer_64 (Phys_SX) * 4;
+         Delta_B  : constant Integer_64 := Row_Off + Col_Off;
+      begin
+         if Delta_B < 0 and then Integer_Address (-Delta_B) > Base_Int then
+            return Empty;
+         end if;
+         if Delta_B >= 0 then
+            Addr_Off := Base_Int + Integer_Address (Delta_B);
+         else
+            Addr_Off := Base_Int - Integer_Address (-Delta_B);
+         end if;
+      end;
+
+      return
+        (addr               => To_Address (Addr_Off),
+         width              => Logical_W,
+         height             => Logical_H,
+         pitch              => Parent.pitch,
+         clipEnabled        => True,
+         clip               => (x => Natural (Log_CL), y => Natural (Log_CT),
+                                w => Natural (Log_CR - Log_CL), h => Natural (Log_CB - Log_CT)),
+         inputClipEnabled   => False,
+         inputClip          => (others => 0),
+         densityNumerator   => Eff_N,
+         densityDenominator => Eff_D,
+         originX            => Origin_Pad,
+         originY            => Origin_Pad);
+   end Scaled_Sub_Canvas;
+
    procedure Draw_Density_Glyph
      (c : Canvas; Pen : Glyph_Pen.Position; y : Natural; ch : Character; face : CuBit.Fonts.Face; fg : Color;
       Size : CuBit.Fonts.Raster_Size := CuBit.Fonts.Normal)
@@ -555,8 +854,8 @@ package body CuBit.UI is
       Layout : F.L.Layout;
       --  The raster's em: the canvas density times the size's, in lowest
       --  terms; a size the masks cannot express at this density is not drawn.
-      Em_N : Positive := c.densityNumerator * Size_Numerator (Size);
-      Em_D : Positive := c.densityDenominator * Size_Denominator (Size);
+      Em_N : constant Positive := c.densityNumerator * Size_Numerator (Size);
+      Em_D : constant Positive := c.densityDenominator * Size_Denominator (Size);
       --  The raster's left edge, Origin pixels of its own em left of the pen.
       Margin : constant Natural :=
         CuBit.Fonts.Origin * Glyph_Pen.Unit * Size_Numerator (Size) / Size_Denominator (Size);
@@ -573,21 +872,17 @@ package body CuBit.UI is
         (c, (Box_X, y, CuBit.Fonts.Max_Width * Size_Numerator (Size) / Size_Denominator (Size) + 1,
              CuBit.Fonts.Line_Height * Size_Numerator (Size) / Size_Denominator (Size) + 1));
       Left, Top, Right, Bottom, X0, Y0 : Integer;
+      Em_C_N, Em_C_D : G.Component;
    begin
-      for Divisor in reverse 2 .. 4 loop
-         while Em_N mod Divisor = 0 and then Em_D mod Divisor = 0 loop
-            Em_N := Em_N / Divisor;
-            Em_D := Em_D / Divisor;
-         end loop;
-      end loop;
-      if c.addr = System.Null_Address or else Is_Empty (Clipped) or else Em_N > 16 or else Em_D > 16 or else
+      Reduce_Fraction (Em_N, Em_D, Em_C_N, Em_C_D);
+      if c.addr = System.Null_Address or else Is_Empty (Clipped) or else
         Pen_X > G.Logical_Edge'Last - c.originX or else y > G.Logical_Edge'Last - c.originY
       then return; end if;
       Key := (CuBit.Fonts.Face'Pos (face),
         --  Every face's repertoire: printable ASCII and Windows-1252 above
         --  it (an unassigned code draws as '?' there); a control is '?'.
         (if Character'Pos (ch) in 32 .. 126 | 16#80# .. 16#FF# then Character'Pos (ch) else Character'Pos ('?')),
-        (F.L.G.Scale_Component (Em_N), F.L.G.Scale_Component (Em_D)));
+        (F.L.G.Scale_Component (Em_C_N), F.L.G.Scale_Component (Em_C_D)));
       F.Read (Density_Fonts, Key, View);
       if not F.Ready (View) then return; end if;
       Layout := F.Raster (View);

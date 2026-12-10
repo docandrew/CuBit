@@ -1,4 +1,5 @@
 with CuBit.File_Selection;
+with CCL_Snapshot_Commands;
 with CCL_Workspace;
 
 procedure CCL_REPL_Commands
@@ -93,6 +94,18 @@ begin
          else
             Submit (Item, Text (1 .. Length), Fuel, Outcome, Shown => Source);
          end if;
+      end;
+   elsif Command (":snapshots") or else Command (":snapshot") then
+      declare
+         Prefix_Len : constant Natural := (if Command (":snapshots") then 10 else 9);
+         From : Natural := First + Prefix_Len;
+         Reply : String (1 .. 1_024) := [others => ' '];
+         Len : Natural := 0;
+      begin
+         while From <= Last and then Source (From) = ' ' loop From := From + 1; end loop;
+         CCL_Snapshot_Commands.Execute
+           ((if From <= Last then Source (From .. Last) else ""), Reply, Len);
+         CCL.Sessions.Note (Item, Source, Reply (1 .. Len), Outcome);
       end;
    else
       Submit (Item, Source, Fuel, Outcome);

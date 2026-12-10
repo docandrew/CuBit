@@ -6,7 +6,7 @@ with CuBit.TLS_Protocol;
 --  Per-client TLS scopes installed by procmgr. A client with no entry has no
 --  authority; installing replaces the whole list, never merges.
 package Client_Scopes with SPARK_Mode is
-   Maximum_Clients : constant := 32;
+   Maximum_Clients : constant := 128;
    subtype Scope_Count is
      Natural range 0 .. CuBit.TLS_Protocol.Maximum_Scopes_Per_Client;
    type Scope_List is array

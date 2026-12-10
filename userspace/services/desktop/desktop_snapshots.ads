@@ -1,0 +1,38 @@
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--  SPDX-License-Identifier: GPL-3.0-or-later
+--
+--  @summary
+--  Desktop Settings IPC adapter for snapshots.svc (CuBit.Snapshot_Client)
+--  and secrets.svc local builder key status/init (CuBit.Secrets_Protocol).
+--  Keeps Desktop_Settings pure UI with zero IPC/filesystem coupling.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Interfaces;
+with CuBit.Handles.Startup;
+with Desktop_Settings;
+
+package Desktop_Snapshots is
+
+   procedure Initialize
+     (Observer : CuBit.Handles.Startup.Optional_Endpoint;
+      Control  : CuBit.Handles.Startup.Optional_Endpoint;
+      Secrets  : CuBit.Handles.Startup.Optional_Endpoint);
+
+   procedure Refresh (View : in out Desktop_Settings.State);
+
+   procedure Refresh_Builder_Key (View : in out Desktop_Settings.State);
+
+   procedure Init_Builder_Key (View : in out Desktop_Settings.State);
+
+   procedure Handle_Action
+     (View    : in out Desktop_Settings.State;
+      Changed : out Boolean);
+
+   procedure Tick_Try_Countdown
+     (View    : in out Desktop_Settings.State;
+      Now_Ms  : Interfaces.Unsigned_64;
+      Changed : out Boolean);
+
+end Desktop_Snapshots;

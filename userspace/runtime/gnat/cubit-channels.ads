@@ -90,9 +90,19 @@ package CuBit.Channels is
       --  SYSCALL_WAKE.
       Peer_Waker    : CuBit.Handles.Notifications.Waker :=
         CuBit.Handles.Notifications.No_Waker;
+      --  When Open fails at the kernel IPC boundary (e.g. Cross_Domain_Refused,
+      --  Domain_Frozen, Stale_Handle), preserve the exact kernel refusal code
+      --  and offending handle index instead of collapsing into opaque Failed.
+      Open_Kernel_Refused : Boolean := False;
+      Open_Kernel_Why     : CuBit.Handles.Refusal := CuBit.Handles.ABI.Not_Accepted;
+      Open_Refused_Entry  : Natural := 0;
    end record;
 
    type Open_Result is (Opened, Refused, Failed);
+
+   function Kernel_Refused (C : Channel) return Boolean is (C.Open_Kernel_Refused);
+   function Kernel_Refusal (C : Channel) return CuBit.Handles.Refusal is (C.Open_Kernel_Why);
+   function Kernel_Refused_Entry (C : Channel) return Natural is (C.Open_Refused_Entry);
 
    --  Open a channel to the service behind Endpoint, this side being
    --  This_Side, on the peer's Connector (an outlet or inlet number; 0 when

@@ -57,6 +57,21 @@ is
       Pre    => Input'Length <= 256,
       Post   => (if not Valid then Length = 0);
 
+   --  RFC 4648 Base32 encoder (uppercase A-Z, 2-7, no '=' padding) for
+   --  standard otpauth://totp/... provisioning URIs.
+   Max_Base32_Chars : constant := 104;
+   subtype Base32_Length is Natural range 0 .. Max_Base32_Chars;
+   subtype Base32_String is String (1 .. Max_Base32_Chars);
+
+   procedure Encode_Base32
+     (Input  : Byte_Array;
+      Output : out Base32_String;
+      Length : out Base32_Length)
+   with
+      Global => null,
+      Pre    => Input'Length in 1 .. Max_Secret_Bytes,
+      Post   => Length > 0 and then Length <= Max_Base32_Chars;
+
    --  Compute an RFC 4226 HOTP code for a 64-bit Counter (or TOTP time step).
    function Compute_Code
      (Secret     : Byte_Array;

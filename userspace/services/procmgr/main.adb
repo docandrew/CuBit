@@ -38,8 +38,11 @@ with Plan_Restarts;
 with Service_Switches;
 with Manifest_Fingerprints;
 with Boot_Generations;
-with System_Generation_Records.Reading;
+with System_Snapshots.Reading;
 with Storehouse.Hashing;
+with CuBit.Signed_Admission;
+with CuBit.Signed_Admission.Decisions;
+with CuBit.Signed_Admission.Trust_Lists;
 with CuBit.Service_Replacement;
 with CuBit.Owned_Reservations;
 with CCL.Declarations;
@@ -67,6 +70,7 @@ with CuBit.Installer_Protocol;
 with CuBit.TLS_Protocol;
 with CuBit.Llm_Protocol;
 with CuBit.Secrets_Protocol;
+with CuBit.Snapshot_Protocol;
 with CuBit.File_Picker_Protocol;
 with CuBit.TLS_Scopes;
 with CuBit.Authority_Policy;
@@ -85,6 +89,8 @@ with CuBit.Program_Descriptions;
 with CuBit.Outlet_Rings;
 with CuBit.Parameter_Sections;
 with CuBit.Parameter_Signatures;
+with CuBit.Result_Signatures;
+with CuBit.Process_Result_Buffers;
 with CCL.Typed_Values;
 with CuBit.Stream_Regions;
 with CuBit.Stream_Rings;
@@ -141,7 +147,12 @@ with Class_Launch_Checks;
 with Launch_Attenuation;
 with Session_Launch;
 with Handle_Admission;
+with CCL.Service_Roles;
 with CCL.Setting_Codecs.System_Policy;
+with CCL.Setting_Codecs.Trust_Policy;
+with CCL.Setting_Codecs.Trust_Zone;
+with CuBit.Canonical_Readers;
+with Zone_Config;
 with CuBit.Launch_Handles;
 with CuBit.Handles.Debug;
 with Debug_ABI;
@@ -448,6 +459,10 @@ procedure main is
       --  It holds an offerable self endpoint (CuBit.Self_Offers): a child
       --  it launches may declare one too.
       Offerable_Self : Boolean := False;
+      --  SNAP-001.6: local interactive tools (ccl-console, snapshots.svc) are
+      --  admitted for SIGN-001-verified staged launches/switches without the
+      --  legacy remote "Allow app replacement" switch.
+      Signed_Staged_Without_Switch : Boolean := False;
    end record;
    --  Keyed by process identity (KERN-003): one entry per process seen.
    Empty_Launch_State : constant Launch_State := (others => <>);
@@ -512,6 +527,7 @@ procedure main is
          Launches.Values (I).Render_Approved := False;
          Launches.Values (I).Network_Count := 0;
          Launches.Values (I).Scope_Count := 0;
+         Launches.Values (I).Signed_Staged_Without_Switch := False;
       end if;
    end resetLaunchState;
 
@@ -714,6 +730,9 @@ procedure main is
       Session_Child : Boolean := False;
       --  Declared stream bitmask (returned in OP_LAUNCH reply word 3).
       Stream_Mask : Unsigned_64 := 0;
+      --  Effective Trust Domain bound for this process (CTX-002.6).
+      Domain         : Domain_Identities.Domain_Identity := Domain_Identities.System_Domain;
+      Domain_Counted : Boolean := False;
    end record;
    Empty_Process_Record : constant Process_Record := (others => <>);
    package Records is new CuBit.Identity_Tables
@@ -858,7 +877,9 @@ procedure main is
                              Control => Control, Mailbox => Mailbox, Resumed => False, Held => False,
                              Stop_Grace => 0, Sequence => Next_Launch_Sequence,
                              Stage => CuBit.Child_Specs.Apps, Metric_Outlet => False,
-                             Session_Child => False, Stream_Mask => 0);
+                             Session_Child => False, Stream_Mask => 0,
+                             Domain => Domain_Identities.System_Domain,
+                             Domain_Counted => False);
       if Next_Launch_Sequence < Unsigned_64'Last then
          Next_Launch_Sequence := Next_Launch_Sequence + 1;
       end if;
@@ -1015,7 +1036,10 @@ procedure main is
                               for J in 1 .. Known.Identity_Length loop
                                  Page (R + PO.Identity_Offset + J - 1) := Character'Pos (Known.Identity (J));
                               end loop;
+                              Put (R + PO.Domain_Offset, Domain_Identities.To_Word (Known.Domain), 8);
                            end;
+                        else
+                           Put (R + PO.Domain_Offset, Domain_Identities.To_Word (Domain_Identities.System_Domain), 8);
                         end if;
                         Written := Written + 1;
                      end;
@@ -1285,8 +1309,9 @@ procedure main is
    REQ_SERVICE      : constant Unsigned_8 := 2;
    REQ_NOTIFICATION : constant Unsigned_8 := 7;
 
-   --  Config store IPC label
-   OP_CONFIG_GET : constant Unsigned_32 := 16#0600#;
+   --  Config store IPC labels
+   OP_CONFIG_GET  : constant Unsigned_32 := 16#0600#;
+   OP_CONFIG_LIST : constant Unsigned_32 := 16#0603#;
 
    --  ELF section header type for PROGBITS
    SHT_PROGBITS     : constant Unsigned_32 := 1;
@@ -1898,6 +1923,7 @@ procedure main is
    type Caps_Request is record
       Kind   : Unsigned_8 := 0;
       Rights : Unsigned_8 := 0;
+      Tier   : Domain_Policy.Role_Tier := Domain_Policy.Standard_Role;
       Param0 : Unsigned_32 := 0;
       Param1 : Unsigned_64 := 0;
       --  A network request's scope, decoded once by readManifest from its
@@ -1926,6 +1952,11 @@ procedure main is
       --  The manifest's first (request-scheduling NAME realtime ...): Budget
       --  microseconds every Period, from .cubit.resources; Period 0: none.
       Scheduling_Budget, Scheduling_Period : Unsigned_64 := 0;
+      --  True when the signed manifest requests any raw hardware/kernel
+      --  capability (MMIO, I/O ports, IRQ, DMA, Framebuffer, ACPI, firmware,
+      --  platform power, VM creation). Any service role registered by such a
+      --  process is automatically promoted to TCB_Hardware in Live_Role_Tiers.
+      Has_Hardware : Boolean := False;
    end record;
 
    --  The startup kinds whose requests are in .cubit.caps.
@@ -1997,14 +2028,22 @@ procedure main is
                      View.Caps_Count := Natural (count);
                      for j in 1 .. View.Caps_Count loop
                         declare
-                           At_Byte : constant Unsigned_64 :=
+                           At_Byte   : constant Unsigned_64 :=
                              sh_offset + CAPS_HEADER_BYTES + Unsigned_64 (j - 1) * CAPS_ENTRY_BYTES;
+                           Tier_Byte : constant Unsigned_8 := readU8 (At_Byte + 2);
+                           Tier_Val  : constant Domain_Policy.Role_Tier :=
+                             (case Tier_Byte is
+                                 when 0      => Domain_Policy.Standard_Role,
+                                 when 1      => Domain_Policy.Admin_Control,
+                                 when 2      => Domain_Policy.TCB_Hardware,
+                                 when others => Domain_Policy.TCB_Hardware);
                         begin
                            View.Caps (j) :=
-                             (Kind   => readU8 (At_Byte),
-                              Rights => readU8 (At_Byte + 1),
-                              Param0 => readU32 (At_Byte + 4),
-                              Param1 => readU64 (At_Byte + 8),
+                             (Kind    => readU8 (At_Byte),
+                              Rights  => readU8 (At_Byte + 1),
+                              Tier    => Tier_Val,
+                              Param0  => readU32 (At_Byte + 4),
+                              Param1  => readU64 (At_Byte + 8),
                               Network => CuBit.Network_Authority.Denied_Scope);
                         end;
                      end loop;
@@ -2184,6 +2223,17 @@ procedure main is
             end;
          end;
       end if;
+      if reading = Manifest_Read then
+         for I in 1 .. View.Declared.Count loop
+            if View.Declared.Entries (I).Kind in
+              ST.Framebuffer | ST.Device_Memory | ST.IO_Ports | ST.Interrupt | ST.DMA
+              | ST.Firmware_Snapshot | ST.ACPI_Hardware | ST.Platform_Power | ST.VM_Create
+            then
+               View.Has_Hardware := True;
+               exit;
+            end if;
+         end loop;
+      end if;
    end readManifest;
 
    ---------------------------------------------------------------------------
@@ -2226,7 +2276,8 @@ procedure main is
       Role = CuBit.Startup_Wait_Test.Service_Role or else
       Role = CuBit.Llm_Protocol.Service_Role or else Role = CuBit.Secrets_Protocol.Service_Role or else
       Role = CuBit.Power_Requests.Service_Role or else
-      Role = CuBit.File_Picker_Protocol.Service_Role);
+      Role = CuBit.File_Picker_Protocol.Service_Role or else
+      Role = CuBit.Snapshot_Protocol.Service_Role);
 
    --  For each launched-service role: the live process procmgr started with
    --  its registration, until that process exits.
@@ -2340,6 +2391,7 @@ procedure main is
       elsif Role = CuBit.Metric_Protocol.Observer_Service_Role
       then CuBit.Metric_Protocol.Publisher_Service_Role
       elsif Role = CuBit.Process_Observer.Observer_Service_Role
+        or else Role = Domain_Control_ABI.Domain_Control_Role
         or else Role = Session_Launch.Launch_Role
         or else Role = Session_Launch.Remote_Launch_Role
         or else Role = CuBit.Launch_Handles.Session_Debug_Role then DRIVER_PROCMGR
@@ -2358,6 +2410,7 @@ procedure main is
         or else Role = CuBit.Power_Sources.Observer_Role
         or else Role = CuBit.CPU_Power.Profile_Role then CuBit.Power_Requests.Service_Role
       elsif Role = CuBit.Power_Event_Exchange.Service_Role then DRIVER_ACPI
+      elsif Role = CuBit.Snapshot_Protocol.Control_Role then CuBit.Snapshot_Protocol.Service_Role
       else Role);
 
    ---------------------------------------------------------------------------
@@ -2429,6 +2482,10 @@ procedure main is
            or else Role = CuBit.Launch_Handles.Session_Debug_Role
            --  PWR-004: power-sources is read-only observation (no shutdown authority).
            or else Role = CuBit.Power_Sources.Observer_Role
+           --  Snapshots observer & control (control is still strictly gated by
+           --  Startup_Only_Denied to System startup or delegated Admin/Owner zones).
+           or else Role = CuBit.Snapshot_Protocol.Observer_Role
+           or else Role = CuBit.Snapshot_Protocol.Control_Role
          then
             return SLK.Observation;
          elsif Role = CuBit.Audio_Control.Service_Role
@@ -2443,6 +2500,7 @@ procedure main is
            or else Role = CuBit.Graphics_Report.Poster_Role
            or else Role = CuBit.Power_Event_Exchange.Service_Role
            or else Role = ACPI_PCI_Window_Exchange.Service_Role
+           or else Role = Domain_Control_ABI.Domain_Control_Role
          then
             return SLK.Startup_Only_Control;
          end if;
@@ -2903,6 +2961,9 @@ procedure main is
       elsif Role = 54 then
          --  Slice C: Hardware security key (PIV/CCID) & TOTP 2FA broker, System-domain only.
          return systemStartup and then Identity = "com.cubit.hwkey";
+      elsif Role = CuBit.Snapshot_Protocol.Service_Role then
+         --  System Snapshots coordinator (snapshots.svc), System-domain startup only.
+         return systemStartup and then Identity = "com.cubit.snapshots";
       end if;
       return False;
    end registrationAllowed;
@@ -3078,6 +3139,224 @@ procedure main is
    end placeDelegated;
 
    ---------------------------------------------------------------------------
+   --  Trust Domain state, @zone home registry & monotonic launch context
+   ---------------------------------------------------------------------------
+   package Dom renames CuBit.Handles.Domains;
+   package DI  renames Domain_Identities;
+   package DCA renames Domain_Control_ABI;
+   package DCI renames CuBit.Domain_Control_IPC;
+   package DP  renames Domain_Policy;
+   package DR  renames Domain_Registry;
+
+   Domains_State       : DR.Registry;
+   Secrets_Synced      : Boolean := False;
+   pendingTargetDomain : DI.Domain_Identity := DI.No_Domain;
+   pendingCallerDomain : DI.Domain_Identity := DI.No_Domain;
+
+   --  Policy-configured Principal Claims floor for Admin_Control delegation
+   --  (`trust.policy` in config.svc; defaults to Password_Admin_Policy so a
+   --  machine owner without a hardware key can administer their machine).
+   System_Auth_Floor   : DP.Admin_Auth_Policy := DP.Password_Admin_Policy;
+
+   --  Dynamic runtime Role_Tier table seeded from CCL.Service_Roles at boot
+   --  and monotonically raised whenever a registered provider declares a
+   --  higher Role_Tier or raw hardware capabilities in its signed manifest.
+   type Role_Tier_Map is array (DP.Service_Role_Index) of DP.Role_Tier;
+   Live_Role_Tiers     : Role_Tier_Map := [others => DP.Standard_Role];
+
+   --  Config-driven shared read-only asset places (`trust.system-ro`) and
+   --  per-principal spawn templates (`trust.zone.*` with `template => true`).
+   Max_System_RO_Bytes : constant := 512;
+   System_RO_Places    : String (1 .. Max_System_RO_Bytes) := [others => ' '];
+   System_RO_Len       : Natural range 0 .. Max_System_RO_Bytes := 0;
+
+   Max_Template_Places : constant := 256;
+   type Principal_Template_Record is record
+      Loaded     : Boolean := False;
+      Spec       : DP.Domain_Spec;
+      Accent_RGB : Unsigned_32 := DR.Accent_User;
+      Label      : String (1 .. 32) := [others => ' '];
+      Label_Len  : Natural range 0 .. 32 := 0;
+      Home       : String (1 .. 128) := [others => ' '];
+      Home_Len   : Natural range 0 .. 128 := 0;
+      Extra_RW   : String (1 .. Max_Template_Places) := [others => ' '];
+      RW_Len     : Natural range 0 .. Max_Template_Places := 0;
+      Extra_RO   : String (1 .. Max_Template_Places) := [others => ' '];
+      RO_Len     : Natural range 0 .. Max_Template_Places := 0;
+   end record;
+   Principal_Templates : array (DP.Principal_Kind) of Principal_Template_Record;
+
+   Max_Zone_Home_Bytes : constant := 128;
+   type Zone_Home_Entry is record
+      Used   : Boolean := False;
+      Domain : DI.Domain_Identity := DI.No_Domain;
+      Prefix : String (1 .. Max_Zone_Home_Bytes) := [others => ' '];
+      Length : Natural range 0 .. Max_Zone_Home_Bytes := 0;
+   end record;
+   Domain_Homes : array (DR.Domain_Index) of Zone_Home_Entry;
+
+   procedure Set_Domain_Home (Id : DI.Domain_Identity; Prefix : String) is
+      Free_Slot : Natural := 0;
+      Len       : constant Natural := Natural'Min (Prefix'Length, Max_Zone_Home_Bytes);
+   begin
+      if Id = DI.No_Domain or else Id = DI.System_Domain or else Len = 0 then
+         return;
+      end if;
+      for I in Domain_Homes'Range loop
+         if Domain_Homes (I).Used and then Domain_Homes (I).Domain = Id then
+            Domain_Homes (I).Prefix := [others => ' '];
+            Domain_Homes (I).Prefix (1 .. Len) := Prefix (Prefix'First .. Prefix'First + Len - 1);
+            Domain_Homes (I).Length := Len;
+            return;
+         elsif not Domain_Homes (I).Used and then Free_Slot = 0 then
+            Free_Slot := I;
+         end if;
+      end loop;
+      if Free_Slot /= 0 then
+         Domain_Homes (Free_Slot).Used := True;
+         Domain_Homes (Free_Slot).Domain := Id;
+         Domain_Homes (Free_Slot).Prefix := [others => ' '];
+         Domain_Homes (Free_Slot).Prefix (1 .. Len) := Prefix (Prefix'First .. Prefix'First + Len - 1);
+         Domain_Homes (Free_Slot).Length := Len;
+      end if;
+   end Set_Domain_Home;
+
+   procedure Clear_Domain_Home (Id : DI.Domain_Identity) is
+   begin
+      for I in Domain_Homes'Range loop
+         if Domain_Homes (I).Used and then Domain_Homes (I).Domain = Id then
+            Domain_Homes (I) := (others => <>);
+         end if;
+      end loop;
+   end Clear_Domain_Home;
+
+   function Domain_Home_Of (Id : DI.Domain_Identity) return String is
+   begin
+      for I in Domain_Homes'Range loop
+         if Domain_Homes (I).Used and then Domain_Homes (I).Domain = Id then
+            return Domain_Homes (I).Prefix (1 .. Domain_Homes (I).Length);
+         end if;
+      end loop;
+      return "";
+   end Domain_Home_Of;
+
+   function Domain_Home_In_Use (Prefix : String) return Boolean is
+   begin
+      if Prefix'Length = 0 then
+         return False;
+      end if;
+      for I in Domain_Homes'Range loop
+         if Domain_Homes (I).Used
+           and then Domain_Homes (I).Length = Prefix'Length
+           and then Domain_Homes (I).Prefix (1 .. Domain_Homes (I).Length) = Prefix
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Domain_Home_In_Use;
+
+   --  Ensure a Trust Zone's canonical directory tree (e.g. @system/domains/work)
+   --  exists on the writable @system volume so Files, Text, and CCL Console open
+   --  directly into a working Zone home folder.
+   procedure FS_Ensure_Dir (Path : String) is
+      Msg    : Message := NULL_MESSAGE;
+      Ignore : MessageTag;
+      pragma Unreferenced (Ignore);
+   begin
+      if Path'Length = 0 or else Path'Length > 256
+        or else not Valid (PH.Filesystem)
+        or else System."=" (FS_Buf.Base, System.Null_Address)
+      then
+         return;
+      end if;
+      declare
+         Dst : String (1 .. Path'Length) with Import, Address => FS_Buf.Base;
+      begin
+         Dst := Path;
+      end;
+      Msg.tag := (label => CuBit.Filesystems.OP_MKDIR, length => 4,
+                  protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => 0, 1 => Unsigned_64 (Path'Length), 2 => 0, 3 => 0];
+      Ignore := CuBit.Memory_Loans.Call_Lending
+        (PH.Filesystem, Msg, FS_Buf, Writable => False,
+         Deadline => Deadline_After (1_000));
+   end FS_Ensure_Dir;
+
+   procedure Ensure_Zone_Home_Dir (Id : DI.Domain_Identity) is
+      Home : constant String := Domain_Home_Of (Id);
+   begin
+      if Home'Length = 0 then
+         return;
+      end if;
+      FS_Ensure_Dir ("@system/domains");
+      FS_Ensure_Dir (Home);
+   end Ensure_Zone_Home_Dir;
+
+   --  Single System-service broker grant funnel: every shared System_Domain
+   --  service endpoint handed to a non-System Trust Domain MUST be marked
+   --  Broker_Endpoint (never Create_Bridge) and its Domain_ABI.Outcome MUST be
+   --  checked loudly (never silently ignored via pragma Unreferenced).
+   procedure Ensure_System_Broker_Endpoint
+     (Ep      : H.Endpoint;
+      Context : String;
+      OK      : out Boolean)
+   is
+      use type Domain_ABI.Outcome;
+      Res : Domain_ABI.Outcome;
+   begin
+      if not H.Valid (PH.Domain_Authority) then
+         OK := True;
+         return;
+      end if;
+      if not Valid (Ep) then
+         Warnings.Warn ("procmgr: Mark_Broker skipped (" & Context & "): invalid endpoint handle");
+         OK := False;
+         return;
+      end if;
+      Res := Dom.Mark_Broker (PH.Domain_Authority, Ep);
+      if Res /= Domain_ABI.Done then
+         Warnings.Warn
+           ("procmgr: Mark_Broker failed (" & Context & "): " &
+            Domain_ABI.Outcome'Image (Res));
+         OK := False;
+      else
+         OK := True;
+      end if;
+   end Ensure_System_Broker_Endpoint;
+
+   --  Resolve logical "@zone" / "@zone/<subpath>" manifest scopes against the
+   --  target Trust Domain's canonical home root. Only System_Domain maps @zone
+   --  to @system; any non-System domain with an empty home fails closed (""),
+   --  which Valid_Path rejects (SEC-027.2).
+   function Resolve_Zone_Prefix
+     (Raw    : String;
+      Target : DI.Domain_Identity) return String
+   is
+      Home : constant String := Domain_Home_Of (Target);
+   begin
+      if Raw = "@zone" then
+         if Home'Length > 0 then
+            return Home;
+         elsif Target = DI.System_Domain then
+            return "@system";
+         else
+            return "";
+         end if;
+      elsif Raw'Length >= 6 and then Raw (Raw'First .. Raw'First + 5) = "@zone/" then
+         if Home'Length > 0 then
+            return Home & Raw (Raw'First + 5 .. Raw'Last);
+         elsif Target = DI.System_Domain then
+            return "@system" & Raw (Raw'First + 5 .. Raw'Last);
+         else
+            return "";
+         end if;
+      else
+         return Raw;
+      end if;
+   end Resolve_Zone_Prefix;
+
+   ---------------------------------------------------------------------------
    --  parseAndSendACL
    --  Parse .cubit.access section from the ELF in elfBuf and send
    --  OP_SET_ACL to the FS server. Missing/malformed sections grant nothing.
@@ -3094,7 +3373,8 @@ procedure main is
       --  TLS scopes reach the network through tls.svc, so they need the
       --  same launch approval as network scopes; a manifest alone never
       --  grants them.
-      networkApproved : Boolean := False)
+      networkApproved : Boolean := False;
+      targetDomain    : DI.Domain_Identity := DI.System_Domain)
    is
       e_shoff     : Unsigned_64;
       e_shentsize : Unsigned_16;
@@ -3231,7 +3511,7 @@ procedure main is
                            rights    : Unsigned_8;
                            prefixLen : Unsigned_8;
                            service   : Unsigned_8;
-                           prefix    : String (1 .. 64);
+                           prefix    : String (1 .. 128);
                         end record;
                         locals : array (0 .. Natural (count) - 1)
                            of LocalEntry;
@@ -3266,12 +3546,25 @@ procedure main is
                                     Natural (readU8 (entBase + 8 +
                                        Unsigned_64 (c))));
                            end loop;
-                           if locals (j).service = SERVICE_FS and then
-                             (not CuBit.File_Access.Valid_Rights (locals (j).rights)
-                              or else not CuBit.File_Access.Valid_Path
-                                (locals (j).prefix (1 .. pLen)))
-                           then
-                              goto No_Access_Policy;
+                           if locals (j).service = SERVICE_FS then
+                              declare
+                                 Resolved : constant String :=
+                                   Resolve_Zone_Prefix
+                                     (locals (j).prefix (1 .. pLen), targetDomain);
+                              begin
+                                 if Resolved'Length <= locals (j).prefix'Length then
+                                    locals (j).prefix := [others => ' '];
+                                    locals (j).prefix (1 .. Resolved'Length) := Resolved;
+                                    locals (j).prefixLen := Unsigned_8 (Resolved'Length);
+                                    pLen := Resolved'Length;
+                                 end if;
+                              end;
+                              if not CuBit.File_Access.Valid_Rights (locals (j).rights)
+                                or else not CuBit.File_Access.Valid_Path
+                                  (locals (j).prefix (1 .. pLen))
+                              then
+                                 goto No_Access_Policy;
+                              end if;
                            end if;
                            if locals (j).service = SERVICE_METRICS and then
                              (locals (j).rights /= CuBit.Metric_Protocol.Read_Right or else
@@ -3361,8 +3654,8 @@ procedure main is
                                       (Service => locals (j).service,
                                        Rights => locals (j).rights,
                                        Length => Natural (locals (j).prefixLen),
-                                       --  A manifest prefix (64 bytes at
-                                       --  most), padded to a held scope.
+                                       --  A manifest prefix (up to 128 bytes
+                                       --  after @zone expansion), padded.
                                        Prefix => locals (j).prefix &
                                          [1 .. LAuth.Maximum_Prefix_Bytes -
                                                locals (j).prefix'Length => ' '],
@@ -3435,7 +3728,7 @@ procedure main is
                                              reserved  => 0);
                               aclMsg.words := [0 => To_Word (childPID),
                                                1 => Unsigned_64 (fsCount + delegatedCount),
-                                               2 => 0,
+                                               2 => DI.To_Word (targetDomain),
                                                3 => 0];
                               aclTag := CuBit.Memory_Loans.Call_Lending
                                 (PH.Filesystem, aclMsg, FS_Buf, Writable => False,
@@ -3500,7 +3793,7 @@ procedure main is
                               aclMsg.words := [
                                  0 => To_Word (childPID),
                                  1 => Unsigned_64 (configCount),
-                                 2 => 0,
+                                 2 => DI.To_Word (targetDomain),
                                  3 => 0];
                               CuBit.Memory_Loans.Call_Lending
                                 (PH.Config, Config_Buf, Writable => False,
@@ -3646,7 +3939,7 @@ procedure main is
                return;
             end if;
             aclMsg.tag := (label => OP_SET_ACL, length => 4, protocol => 0, ipc => <>, reserved => 0);
-            aclMsg.words := [0 => To_Word (childPID), 1 => Unsigned_64 (delegatedCount), 2 => 0, 3 => 0];
+            aclMsg.words := [0 => To_Word (childPID), 1 => Unsigned_64 (delegatedCount), 2 => DI.To_Word (targetDomain), 3 => 0];
             aclTag := CuBit.Memory_Loans.Call_Lending
               (PH.Filesystem, aclMsg, FS_Buf, Writable => False,
                Deadline => CuBit.Messages.Wait_Forever);
@@ -3882,68 +4175,109 @@ procedure main is
       end loop;
    end loadLaunchTable;
 
-   --  CTX-001: Default compartment identities populated by
-   --  Initialize_Trust_Domains so interactive app launches bind to their
-   --  everyday compartment automatically.
-   Personal_Domain_Id : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
-   Work_Domain_Id     : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
-   Web_Domain_Id      : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
-   Vault_Domain_Id    : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+   --  CTX-002: Active isolated seat root (e.g., Ephemeral Guest). procmgr
+   --  hardcodes zero user-facing Trust Zones and zero app -> Zone mappings:
+   --  every Zone is loaded from `trust.zone.*` configuration at boot, and
+   --  launchers supply an explicit Target_Domain or children inherit caller's.
    Active_Seat_Domain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
 
-   function Default_Domain_For_Launch
-     (Identity       : String;
-      System_Startup : Boolean) return Domain_Identities.Domain_Identity
+   --  Trust-domain-aware boot manifest & session role admission (CTX-002.1):
+   --  gates TCB_Hardware and Admin_Control roles dynamically from each
+   --  service's signed manifest/catalog tier under System_Auth_Floor using
+   --  SPARK-proved Domain_Policy.Session_Role_Admitted.
+   function Domain_Role_Admitted
+     (Target_Domain : DI.Domain_Identity;
+      Kind          : Session_Launch.Request_Kind;
+      Param0        : Unsigned_32;
+      Rights        : Unsigned_8;
+      Is_Boot_Plan  : Boolean;
+      Manifest_Tier : DP.Role_Tier := DP.Standard_Role) return Boolean
    is
-      function Starts_With (S : String; Prefix : String) return Boolean is
-        (S'Length >= Prefix'Length
-         and then S (S'First .. S'First + Prefix'Length - 1) = Prefix);
+      use type Session_Launch.Request_Kind;
+      Found    : Boolean := False;
+      Rec      : DR.Domain_Record;
+      Role     : DP.Service_Role_Index := 0;
+      Eff_Tier : DP.Role_Tier := Manifest_Tier;
    begin
-      if System_Startup or else Identity'Length = 0 then
-         return Domain_Identities.System_Domain;
+      if Target_Domain = DI.No_Domain then
+         return False;
+      elsif Target_Domain = DI.System_Domain then
+         return True;
       end if;
-      --  Slice B: When the Desktop seat is switched to an isolated principal
-      --  root (such as Ephemeral Guest Zone), interactive launches bind into
-      --  that seat's Trust Domain rather than the Owner's default Zones.
-      if Active_Seat_Domain /= Domain_Identities.No_Domain
-        and then Active_Seat_Domain /= Domain_Identities.System_Domain
+      DR.Lookup (Domains_State, Target_Domain, Found, Rec);
+      if not Found or else Rec.Frozen
+        or else DR.Any_Ancestor_Frozen (Domains_State, Target_Domain)
       then
-         return Active_Seat_Domain;
+         return False;
       end if;
-      --  Web (Shielded): browser and direct web fetchers.
-      if Starts_With (Identity, "org.ladybird.")
-        or else Identity = "com.cubit.wget"
-      then
-         if Web_Domain_Id /= Domain_Identities.No_Domain then
-            return Web_Domain_Id;
-         end if;
-      --  Work: editor, files, CCL workbench/console, agent, debugger.
-      elsif Identity = "com.cubit.ccl-workbench"
-        or else Identity = "com.cubit.ccl-console"
-        or else Identity = "com.cubit.text"
-        or else Identity = "com.cubit.files"
-        or else Identity = "com.cubit.agent"
-        or else Identity = "com.cubit.debugger"
-        or else Identity = "com.cubit.desktop-shell"
-      then
-         if Work_Domain_Id /= Domain_Identities.No_Domain then
-            return Work_Domain_Id;
-         end if;
-      --  Personal: everyday reference, calculator, games, media.
-      elsif Identity = "com.cubit.calculator"
-        or else Identity = "com.cubit.dictionary"
-        or else Identity = "com.cubit.bible"
-        or else Identity = "com.cubit.doom"
-        or else Identity = "com.cubit.neon-blast"
-        or else Identity = "com.cubit.sameboy"
-        or else Identity = "com.cubit.teapots"
-      then
-         if Personal_Domain_Id /= Domain_Identities.No_Domain then
-            return Personal_Domain_Id;
-         end if;
+      --  Shielded/untrusted compartments (e.g. Web, Vault, Guest) never gain
+      --  an ambient Launch_Badge to invoke procmgr OP_LAUNCH.
+      if Kind = Session_Launch.Launch_Badge then
+         return not Rec.Spec.Shielded;
       end if;
-      return Domain_Identities.System_Domain;
-   end Default_Domain_For_Launch;
+      if Kind in Session_Launch.Service | Session_Launch.Observation | Session_Launch.Startup_Only_Control then
+         if Unsigned_64 (Param0) > Unsigned_64 (DP.Service_Role_Index'Last) then
+            return False;
+         end if;
+         Role := DP.Service_Role_Index (Param0);
+         Eff_Tier := DP.Role_Tier'Max (Manifest_Tier, Live_Role_Tiers (Role));
+      end if;
+      if Rights > Launch_Attenuation.Rights_Mask'Last then
+         return False;
+      end if;
+      return DP.Session_Role_Admitted
+        (Target_Kind  => Rec.Kind,
+         Target_Spec  => Rec.Spec,
+         Auth_Floor   => System_Auth_Floor,
+         Kind         => Kind,
+         Role         => Role,
+         Tier         => Eff_Tier,
+         Asked_Rights => Launch_Attenuation.Rights_Mask (Rights),
+         Is_Boot_Plan => Is_Boot_Plan);
+   end Domain_Role_Admitted;
+
+   --  Whether Target_Domain is a Machine_Owner or Admin_User zone satisfying
+   --  System_Auth_Floor whose config explicitly delegates an Admin_Control
+   --  role (determined dynamically from Manifest_Tier & Live_Role_Tiers).
+   function Domain_Delegates_Admin_Role
+     (Target_Domain : DI.Domain_Identity;
+      Role          : Unsigned_64;
+      Manifest_Tier : DP.Role_Tier := DP.Standard_Role) return Boolean
+   is
+      use type DP.Role_Tier;
+      Found    : Boolean := False;
+      Rec      : DR.Domain_Record;
+      Idx      : DP.Service_Role_Index;
+      Eff_Tier : DP.Role_Tier;
+   begin
+      if Target_Domain = DI.No_Domain or else Target_Domain = DI.System_Domain then
+         return False;
+      end if;
+      if Role > Unsigned_64 (DP.Service_Role_Index'Last) then
+         return False;
+      end if;
+      Idx := DP.Service_Role_Index (Role);
+      Eff_Tier := DP.Role_Tier'Max (Manifest_Tier, Live_Role_Tiers (Idx));
+      if Eff_Tier /= DP.Admin_Control then
+         return False;
+      end if;
+      DR.Lookup (Domains_State, Target_Domain, Found, Rec);
+      return Found
+        and then not Rec.Frozen
+        and then DP.Can_Delegate_Admin_Roles (Rec.Kind, Rec.Spec, System_Auth_Floor)
+        and then Rec.Spec.Envelope.Allowed_Roles (Idx);
+   end Domain_Delegates_Admin_Role;
+
+   function Domain_Label_Of (Id : DI.Domain_Identity) return String is
+      Found : Boolean := False;
+      Rec   : DR.Domain_Record;
+   begin
+      DR.Lookup (Domains_State, Id, Found, Rec);
+      if Found and then Rec.Label_Len > 0 then
+         return String (Rec.Label (1 .. Rec.Label_Len));
+      end if;
+      return "Unknown";
+   end Domain_Label_Of;
 
    function Spawn_Attempt
      (Force_Software : Boolean;
@@ -4186,11 +4520,11 @@ procedure main is
          return CuBit.Outlet_Rings.Table
       is
          package PD renames CuBit.Program_Descriptions;
+         package RB renames CuBit.Process_Result_Buffers;
          use type PD.Connector_Direction;
          Result : CuBit.Outlet_Rings.Table;
          S : PD.Signature;
-         Decoded : Boolean;
-         Copy : PD.Bytes (1 .. Description'Length);
+         Decoded : Boolean := False;
       begin
          if pendingRings.Count = 0 or else attenuateFor = No_Process
            or else pendingRingMemCount = 0
@@ -4201,45 +4535,55 @@ procedure main is
             end if;
             return Result;
          end if;
-         for K in Copy'Range loop
-            Copy (K) := Description (Description'First + K - 1);
-         end loop;
-         PD.Decode (Copy, S, Decoded);
-         if not Decoded then
-            return Result;
+         if Description'Length > 0 then
+            declare
+               Copy : PD.Bytes (1 .. Description'Length);
+            begin
+               for K in Copy'Range loop
+                  Copy (K) := Description (Description'First + K - 1);
+               end loop;
+               PD.Decode (Copy, S, Decoded);
+            end;
          end if;
          Result.Owner := Own_Process_Word;
          for E of pendingRings.Entries (1 .. pendingRings.Count) loop
-            if E.Outlet < S.Connector_Total
-              and then S.Connectors (E.Outlet).Direction in PD.Inlet | PD.Outlet
-              and then E.Grant in 1 .. Unsigned_64 (pendingRingMemCount)
-              and then Ring_Startup_Count < Ring_Startup_Words'Last
-            then
-               declare
-                  Ring_Index : constant Positive := Positive (E.Grant);
-                  Ring_Mem : MO.Memory renames pendingRingMems (Ring_Index);
-                  Pages : constant Positive :=
-                    CuBit.Stream_Rings.Region_Pages
-                      (CuBit.Stream_Regions.Declared (S.Connectors (E.Outlet).Pages));
-                  Pending_Word : Unsigned_64;
-                  Outcome : SB.Mint_Outcome;
-               begin
-                  if MO.Valid (Ring_Mem) and then MO.Page_Count_Of (Ring_Mem) >= Unsigned_64 (Pages) then
-                     Install (MO.Copy (Ring_Mem, H.Read_Write), Pending_Word, Outcome);
-                     if Outcome = SB.Granted then
-                        Ring_Startup_Count := Ring_Startup_Count + 1;
-                        Ring_Startup_Words (Ring_Startup_Count) := Pending_Word;
-                        Result.Count := Result.Count + 1;
-                        Result.Entries (Result.Count) :=
-                          (Outlet => E.Outlet, Grant => Pending_Word);
+            declare
+               Is_Result_Page : constant Boolean := E.Outlet = RB.Ring_Index;
+               Is_Connector   : constant Boolean :=
+                 Decoded and then E.Outlet < S.Connector_Total
+                 and then S.Connectors (E.Outlet).Direction in PD.Inlet | PD.Outlet;
+            begin
+               if (Is_Result_Page or else Is_Connector)
+                 and then E.Grant in 1 .. Unsigned_64 (pendingRingMemCount)
+                 and then Ring_Startup_Count < Ring_Startup_Words'Last
+               then
+                  declare
+                     Ring_Index : constant Positive := Positive (E.Grant);
+                     Ring_Mem : MO.Memory renames pendingRingMems (Ring_Index);
+                     Pages : constant Positive :=
+                       (if Is_Result_Page then 1
+                        else CuBit.Stream_Rings.Region_Pages
+                               (CuBit.Stream_Regions.Declared (S.Connectors (E.Outlet).Pages)));
+                     Pending_Word : Unsigned_64;
+                     Outcome : SB.Mint_Outcome;
+                  begin
+                     if MO.Valid (Ring_Mem) and then MO.Page_Count_Of (Ring_Mem) >= Unsigned_64 (Pages) then
+                        Install (MO.Copy (Ring_Mem, H.Read_Write), Pending_Word, Outcome);
+                        if Outcome = SB.Granted then
+                           Ring_Startup_Count := Ring_Startup_Count + 1;
+                           Ring_Startup_Words (Ring_Startup_Count) := Pending_Word;
+                           Result.Count := Result.Count + 1;
+                           Result.Entries (Result.Count) :=
+                             (Outlet => E.Outlet, Grant => Pending_Word);
+                        else
+                           debugPrint ("procmgr: port ring not derived for the child" & LF);
+                        end if;
                      else
-                        debugPrint ("procmgr: port ring not derived for the child" & LF);
+                        debugPrint ("procmgr: port ring handle invalid or too small" & LF);
                      end if;
-                  else
-                     debugPrint ("procmgr: port ring handle invalid or too small" & LF);
-                  end if;
-               end;
-            end if;
+                  end;
+               end if;
+            end;
          end loop;
          debugPrint ("procmgr: port rings lent" & Natural'Image (pendingRings.Count) &
                      ", derived" & Natural'Image (Result.Count) & LF);
@@ -4321,14 +4665,18 @@ procedure main is
             return not systemStartup;
          end if;
          --  PWR-003: shutdown requesters (Desktop's, the console's badge
-         --  on power.svc) only from the trusted startup plan; acpi.svc's
-         --  power badge (button watch, S5) only for its power manager.
-         if Role = CuBit.Power_Requests.Desktop_Role or else Role = CuBit.Power_Requests.Console_Role
-           --  GPU-014: the renderer report's readers and posters likewise.
-           or else Role = CuBit.Graphics_Report.Observer_Role
+         --  on power.svc) from the trusted startup plan or a config-delegated
+         --  Owner/Admin zone satisfying trust.policy;
+         --  GPU-014: graphics-observer likewise, graphics-poster System only.
+         if Role = CuBit.Power_Requests.Desktop_Role
            or else Role = CuBit.Graphics_Report.Poster_Role
          then
             return not systemStartup;
+         elsif Role = CuBit.Power_Requests.Console_Role
+           or else Role = CuBit.Graphics_Report.Observer_Role
+         then
+            return not (systemStartup
+                        or else Domain_Delegates_Admin_Role (Target_Domain, Role));
          elsif Role = CuBit.Power_Event_Exchange.Service_Role then
             return not (systemStartup and then pkgId (1 .. pkgIdLen) = "com.cubit.power");
          end if;
@@ -4336,6 +4684,29 @@ procedure main is
             return not ACPI_PCI_Window_Approval.May_Issue
               (systemStartup, approveACPIHardware, approvePCIConfig,
                pkgId (1 .. pkgIdLen));
+         end if;
+         if Role = CuBit.Snapshot_Protocol.Control_Role
+           or else Role = Domain_Control_ABI.Domain_Control_Role
+         then
+            --  Only System startup or an explicitly delegated Owner/Admin Zone
+            --  satisfying trust.policy may obtain snapshots-control / domain-control.
+            return not (systemStartup
+                        or else Domain_Delegates_Admin_Role (Target_Domain, Role));
+         elsif Role = CuBit.Snapshot_Protocol.Observer_Role then
+            --  Read-only snapshot observation requires System startup, explicit
+            --  launcher approval, or a non-System Zone whose policy admits it.
+            return not (systemStartup
+                        or else Approval = Approved
+                        or else (Target_Domain /= DI.No_Domain
+                                 and then Target_Domain /= DI.System_Domain
+                                 and then Domain_Role_Admitted
+                                   (Target_Domain, Session_Launch.Observation,
+                                    Unsigned_32 (Role), Rights, False)));
+         end if;
+         if (isAudioControl or isClockControl or isInstaller or isNetManager)
+           and then Domain_Delegates_Admin_Role (Target_Domain, Role)
+         then
+            return False;
          end if;
          return (isAudioControl or isLogObserver or isClockControl
                  or isMetricObserver or isProcessObserver or isLogControl
@@ -4474,6 +4845,12 @@ procedure main is
             Issued_Tag := CuBit.Graphics_Report.Observer_Tag;
          elsif Role = CuBit.Graphics_Report.Poster_Role then
             Issued_Tag := CuBit.Graphics_Report.Poster_Tag;
+         elsif Role = CuBit.Snapshot_Protocol.Observer_Role then
+            Issued_Tag := CuBit.Snapshot_Protocol.Observer_Tag;
+         elsif Role = CuBit.Snapshot_Protocol.Control_Role then
+            Issued_Tag := CuBit.Snapshot_Protocol.Control_Tag;
+         elsif Role = Domain_Control_ABI.Domain_Control_Role then
+            Issued_Tag := Domain_Control_ABI.Domain_Control_Tag;
          elsif Role = CuBit.Power_Event_Exchange.Service_Role then
             Issued_Tag := CuBit.Power_Event_Exchange.Authority_Tag;
          elsif isACPI then
@@ -4567,18 +4944,25 @@ procedure main is
             return;
          end if;
          --  CTX-001: Ensure any System-domain service endpoint handed to a
-         --  non-System child is marked as a kernel Broker_Endpoint so
-         --  Deliver_Bootstrap and runtime calls cross the domain membrane.
-         if Domain_Identities."/=" (Target_Domain, Domain_Identities.System_Domain)
+         --  non-System child is marked as a kernel Broker_Endpoint through the
+         --  single broker grant funnel; fail loudly if policy marking fails.
+         if Target_Domain /= DI.System_Domain
            and then H.Valid (PH.Domain_Authority)
            and then Valid (Service)
          then
             declare
-               Broker_Res : constant Domain_ABI.Outcome :=
-                 CuBit.Handles.Domains.Mark_Broker (PH.Domain_Authority, Service);
-               pragma Unreferenced (Broker_Res);
+               Broker_OK : Boolean := False;
             begin
-               null;
+               Ensure_System_Broker_Endpoint
+                 (Service,
+                  "service " & String (Item.Label.Text (1 .. Item.Label.Length)) &
+                  " for " & name,
+                  Broker_OK);
+               if not Broker_OK then
+                  Close_Fetched;
+                  Outcome := SB.Refused_By_Policy;
+                  return;
+               end if;
             end;
          end if;
          Install ((if Issued_Tag /= 0 then Badged (Service, Kept, Issued_Tag)
@@ -4629,6 +5013,17 @@ procedure main is
             CAP_TYPE_NOTIFICATION, True, Outcome = SB.Granted, Mask (Kept), Role, 0);
          if Outcome = SB.Granted then
             --  Write is registration: this process may provide the role.
+            if Kept.Write and then Role <= Unsigned_64 (DP.Service_Role_Index'Last) then
+               declare
+                  Idx      : constant DP.Service_Role_Index := DP.Service_Role_Index (Role);
+                  Reg_Tier : constant DP.Role_Tier :=
+                    DP.Role_Tier'Max
+                      (R.Tier,
+                       (if View.Has_Hardware then DP.TCB_Hardware else DP.Standard_Role));
+               begin
+                  Live_Role_Tiers (Idx) := DP.Role_Tier'Max (Live_Role_Tiers (Idx), Reg_Tier);
+               end;
+            end if;
             if Kept.Write and then Launched_Service_Role (Role) then
                Provides (Role) := True;
                Registrants (Role) := newPID;
@@ -4651,14 +5046,20 @@ procedure main is
                            or else Role = CuBit.Metric_Protocol.Publisher_Service_Role
                            or else Role = CuBit.Installer_Protocol.Service_Role
                            or else Role = CuBit.Llm_Protocol.Service_Role
+                           or else Role = CuBit.Snapshot_Protocol.Service_Role
                            or else Role = DRIVER_ACPI)
                then
                   declare
-                     Broker_Res : constant Domain_ABI.Outcome :=
-                       CuBit.Handles.Domains.Mark_Broker (PH.Domain_Authority, mailboxOf (newPID));
-                     pragma Unreferenced (Broker_Res);
+                     Broker_OK : Boolean := False;
                   begin
-                     null;
+                     Ensure_System_Broker_Endpoint
+                       (mailboxOf (newPID),
+                        "registered broker role" & Unsigned_64'Image (Role) &
+                        " (" & name & ")",
+                        Broker_OK);
+                     if not Broker_OK then
+                        Outcome := SB.Refused_By_Policy;
+                     end if;
                   end;
                end if;
             end if;
@@ -5734,7 +6135,23 @@ procedure main is
       --  acpi-power, Startup_Only_Denied), so it is known before the wait
       --  is decided, not only at minting.
       parseIdSection (elfSize, pkgId, pkgIdLen, appName, appNameLen);
-      Target_Domain := Default_Domain_For_Launch (pkgId (1 .. pkgIdLen), systemStartup);
+      declare
+         Vetted_Launch : DR.Vetted_Launch_Target;
+      begin
+         DR.Resolve_Launch
+           (R                  => Domains_State,
+            Caller_Domain      => pendingCallerDomain,
+            Requested_Domain   => pendingTargetDomain,
+            Active_Seat_Domain => (if launchSession then Active_Seat_Domain else DI.No_Domain),
+            System_Startup     => systemStartup,
+            Result             => Vetted_Launch);
+         if not DR.Is_Allowed (Vetted_Launch) then
+            debugPrint ("procmgr: launch refused: target Trust Domain not permitted for caller" & LF);
+            Failure := LA.Not_Granted;
+            return No_Process;
+         end if;
+         Target_Domain := DR.Target_Of (Vetted_Launch);
+      end;
 
       --  A starting provider is waited for, parked, before anything runs.
       declare
@@ -6050,7 +6467,9 @@ procedure main is
                end;
             end if;
          end loop;
-         if Description_Length > 0 or else Parameter_Length > 0 or else Derived_Publication_Count > 0 then
+         if Description_Length > 0 or else Parameter_Length > 0
+           or else Derived_Publication_Count > 0 or else pendingRings.Count > 0
+         then
             if Block_Length = 0 then
                declare
                   Builder : LA.Builder;
@@ -6071,9 +6490,7 @@ procedure main is
                declare
                   Source : constant LA.Block (1 .. Description_Length)
                     with Import, Address => imageBuf + Storage_Offset (Description_At);
-                  Rings : CuBit.Outlet_Rings.Table :=
-                    (if Description_Length > 0 then deriveRings (Source)
-                     else (others => <>));
+                  Rings : CuBit.Outlet_Rings.Table := deriveRings (Source);
                   Ring_Table : CuBit.Outlet_Rings.Bytes (1 .. CuBit.Outlet_Rings.Maximum_Bytes);
                   Ring_Length : CuBit.Outlet_Rings.Table_Length;
                   Length : LA.Present_Length := Block_Length;
@@ -6114,6 +6531,11 @@ procedure main is
       end;
       resetLaunchState (newPID);
       loadLaunchTable (elfSize, newPID);
+      if launchIndex (newPID) /= 0 and then pkgIdLen > 0 then
+         Launches.Values (launchIndex (newPID)).Signed_Staged_Without_Switch :=
+           (pkgId (1 .. pkgIdLen) = "com.cubit.ccl-console"
+            or else pkgId (1 .. pkgIdLen) = "com.cubit.snapshots");
+      end if;
 
       --  PIDs are reusable.  Never attribute records retained from an earlier
       --  process generation to the new child.
@@ -6146,10 +6568,9 @@ procedure main is
          Metric_Sources.Started (newPID, pkgId (1 .. pkgIdLen), name);
       end if;
 
-      --  A launched child gets only what its launcher holds, with at most
-      --  the launcher's rights (Launch_Attenuation): an optional request it
-      --  does not hold is withheld, a required one refuses the launch. Note
-      --  a render request (granted only after admission, below).
+      --  A launched child gets only what BOTH its target Trust Domain policy
+      --  (CTX-002.1) AND its launcher/session envelope allow: an optional
+      --  request denied by either is withheld, a required one refuses launch.
       for I in 1 .. View.Declared.Count loop
          if View.Request_Of (I) /= 0 then
             declare
@@ -6157,10 +6578,28 @@ procedure main is
                Label : constant String := String (View.Declared.Entries (I).Label.Text
                                                     (1 .. View.Declared.Entries (I).Label.Length));
                use type ST.Need, LAtt.Verdict;
-               Verdict : constant LAtt.Verdict :=
-                 (if attenuateFor = No_Process then LAtt.Given
+               Req_Kind  : constant Session_Launch.Request_Kind :=
+                 sessionKind (R.Kind, R.Param0, R.Network);
+               Domain_OK : constant Boolean :=
+                 Domain_Role_Admitted
+                   (Target_Domain => Target_Domain,
+                    Kind          => Req_Kind,
+                    Param0        => R.Param0,
+                    Rights        => R.Rights,
+                    Is_Boot_Plan  => attenuateFor = No_Process,
+                    Manifest_Tier => R.Tier);
+               Launch_OK : constant Boolean :=
+                 (if attenuateFor = No_Process then True
+                  elsif Session_Launch."=" (Req_Kind, Session_Launch.Startup_Only_Control)
+                    and then Domain_OK
+                    and then Domain_Delegates_Admin_Role
+                      (Target_Domain, Unsigned_64 (R.Param0), Manifest_Tier => R.Tier)
+                  then True
+                  else launchGives (R.Kind, R.Param0, R.Rights, R.Param1, R.Network));
+               Verdict   : constant LAtt.Verdict :=
+                 (if Domain_OK and then Launch_OK then LAtt.Given
                   else LAtt.Decide
-                    (launchGives (R.Kind, R.Param0, R.Rights, R.Param1, R.Network),
+                    (False,
                      Optional => View.Declared.Entries (I).Requirement /= ST.Required));
             begin
                if Verdict = LAtt.Refused then
@@ -6172,13 +6611,15 @@ procedure main is
                   end if;
                   Warnings.Warn ("procmgr: launch of " & name & " refused: it requires """ &
                                  Label & """, which " &
-                                 (if launchSession then "its session withholds"
+                                 (if not Domain_OK then Domain_Label_Of (Target_Domain) & " Trust Domain policy denies"
+                                  elsif launchSession then "its session withholds"
                                   else "its launcher does not hold"));
                elsif Verdict = LAtt.Withheld then
                   Withheld (I) := True;
                   Warnings.Inform ("procmgr: " & name & ": optional """ & Label &
                                    """ withheld: " &
-                                   (if launchSession then "outside its session's envelope"
+                                   (if not Domain_OK then "denied by " & Domain_Label_Of (Target_Domain) & " Trust Domain policy"
+                                    elsif launchSession then "outside its session's envelope"
                                     else "its launcher does not hold it"));
                elsif R.Kind = CuBit.Render_Authority.Manifest_Request then
                   -- A render endpoint is admitted by devmgr, never copied by
@@ -6289,13 +6730,15 @@ procedure main is
       end;
 
       --  Parse .cubit.access and install only its validated scopes.
+      Ensure_Zone_Home_Dir (Target_Domain);
       Span_Reset := CuBit.Monotonic.Milliseconds;
       declare
          Policy_Ready : Boolean;
       begin
          parseAndSendACL (newPID, elfSize, Policy_Ready,
                           binaryName => name,
-                          networkApproved => approveNetwork /= No_Network or else launchSession);
+                          networkApproved => approveNetwork /= No_Network or else launchSession,
+                          targetDomain => Target_Domain);
          if Policy_Ready and then not attenuationRefused and then
            not launchDirectoryVisible (newPID)
          then
@@ -6430,7 +6873,7 @@ procedure main is
                                 approveRender, Mode = CuBit.Render_Startup.Software_Only,
                                 Render_Launch.State (Render_Launcher, Render_Ticket));
             if Next = CuBit.Render_Startup.Resume_Render then
-               if Domain_Identities."/=" (Target_Domain, Domain_Identities.System_Domain)
+               if Target_Domain /= DI.System_Domain
                  and then H.Valid (PH.Domain_Authority)
                  and then Valid (Render_Endpoint)
                then
@@ -6442,15 +6885,14 @@ procedure main is
                   --  (which transfers a signal-only thread waker) and multiple
                   --  domains do not clobber one another's Bridge_Peer.
                   declare
-                     use type Domain_ABI.Outcome;
-                     Broker_Res : constant Domain_ABI.Outcome :=
-                       CuBit.Handles.Domains.Mark_Broker
-                         (PH.Domain_Authority, Render_Endpoint);
+                     Broker_OK : Boolean := False;
                   begin
-                     if Broker_Res /= Domain_ABI.Done then
-                        Warnings.Warn
-                          ("procmgr: " & name & " failed to mark render endpoint broker (" &
-                           Domain_ABI.Outcome'Image (Broker_Res) & ")");
+                     Ensure_System_Broker_Endpoint
+                       (Render_Endpoint, "render-endpoint for " & name, Broker_OK);
+                     if not Broker_OK then
+                        Discard_Authorized_Child;
+                        Failure := LA.Capability_Denied;
+                        return No_Process;
                      end if;
                   end;
                end if;
@@ -6781,10 +7223,19 @@ procedure main is
          Close_Launch_Handles;
       end;
       declare
-         Known : constant Records.Index := Records.Find (newPID);
+         Known      : constant Records.Index := Records.Find (newPID);
+         Eff_Domain : constant DI.Domain_Identity :=
+           (if Target_Domain = DI.No_Domain then DI.System_Domain else Target_Domain);
       begin
-         if Known /= 0 and then not pendingHold then
-            Records.Values (Known).Resumed := True;
+         if Known /= 0 then
+            Records.Values (Known).Domain := Eff_Domain;
+            if not pendingHold then
+               Records.Values (Known).Resumed := True;
+            end if;
+            if not Records.Values (Known).Domain_Counted then
+               DR.Note_Process_Delta (Domains_State, Eff_Domain, Increment => True);
+               Records.Values (Known).Domain_Counted := True;
+            end if;
          end if;
       end;
 
@@ -7024,7 +7475,8 @@ procedure main is
       if not Readable then
          return Not_Admitted;
       end if;
-      return (if Staged_Launches_Allowed then Staged else Staged_Switch_Off);
+      return (if Staged_Launches_Allowed or else Launcher.Signed_Staged_Without_Switch
+              then Staged else Staged_Switch_Off);
    end admitLaunch;
 
    --  Staged_Switch_Operation: words (0) = 1 allows staged launches, 0
@@ -7373,6 +7825,43 @@ procedure main is
          answerHandle (sender, LH.Malformed);
          return;
       end if;
+      --  SEC-027.6 (H7): Enforce Trust Domain subtree + Shielded isolation
+      --  before consulting the session debug envelope.
+      declare
+         Sender_Known : constant Records.Index :=
+           (if sender = No_Process then 0 else Records.Find (sender));
+         Caller_Dom   : constant DI.Domain_Identity :=
+           (if Sender_Known /= 0 and then Records.Values (Sender_Known).Valid
+            then Records.Values (Sender_Known).Domain
+            else DI.No_Domain);
+         Target_Dom   : constant DI.Domain_Identity :=
+           (if Known /= 0 and then Records.Values (Known).Valid
+            then Records.Values (Known).Domain
+            else DI.No_Domain);
+         T_Found      : Boolean := False;
+         T_Rec        : DR.Domain_Record;
+      begin
+         if Target_Dom /= DI.No_Domain then
+            DR.Lookup (Domains_State, Target_Dom, T_Found, T_Rec);
+            if T_Found and then T_Rec.Spec.Shielded then
+               Warnings.Warn ("procmgr: debug: refused on hardware-shielded domain target pid" &
+                              Image (Target));
+               answerHandle (sender, LH.Never_Debuggable);
+               return;
+            end if;
+         end if;
+         if Caller_Dom /= DI.System_Domain then
+            if Caller_Dom = DI.No_Domain
+              or else Target_Dom = DI.No_Domain
+              or else not DR.Is_Within_Subtree (Domains_State, Caller_Dom, Target_Dom)
+            then
+               Warnings.Warn ("procmgr: debug: cross-domain debug refused for pid" &
+                              Image (sender) & " targeting pid" & Image (Target));
+               answerHandle (sender, LH.Right_Missing);
+               return;
+            end if;
+         end if;
+      end;
       Facts := (Path => Path, Class => targetClass (Target, Known),
                 Held_Control => Known /= 0 and then Records.Values (Known).Valid
                                 and then Records.Values (Known).Resumed
@@ -7903,6 +8392,15 @@ procedure main is
    --  first, and the block is validated in procmgr's copy; arguments are
    --  data and never change what authority the child receives.
    ---------------------------------------------------------------------------
+   --  Forward declarations for SIGN-001 verification on staged launches.
+   procedure loadTrustList;
+   procedure verifyProgramInBuffer
+     (Bytes_Len   : Unsigned_64;
+      Is_Service  : Boolean;
+      Verdict     : out CuBit.Service_Replacement.Signature_Verdict;
+      Detail_Text : out String;
+      Detail_Len  : out Natural);
+
    procedure handleLaunch (sender : Process_ID; msg : Message) is
       package LA renames CuBit.Launch_Arguments;
       use type LA.Validation;
@@ -8118,9 +8616,34 @@ procedure main is
                Fail (LA.Not_Granted);
                return;
             elsif Admission = Staged then
-               Warnings.Inform ("procmgr: staged program " & Name &
-                                " started by its launcher's staging directory;" &
-                                " not signature-checked (signed admission is not built)");
+               --  SIGN-001: enforce cryptographic signature verification on
+               --  staged launches too, refreshing @system/trust/local-builders
+               --  so newly enrolled local builder keys work with zero reboot.
+               declare
+                  use type CuBit.Service_Replacement.Signature_Verdict;
+                  Staged_Size : Unsigned_64;
+                  Verdict : CuBit.Service_Replacement.Signature_Verdict := CuBit.Service_Replacement.Unsigned;
+                  Sig_Detail : String (1 .. 128) := [others => ' '];
+                  Sig_Len : Natural := 0;
+               begin
+                  loadTrustList;
+                  Staged_Size := readFileFromFS (Name, File_Request_Deadline_Ms);
+                  if Staged_Size < 64 or else Staged_Size > Unsigned_64 (Natural'Last / 4) then
+                     Warnings.Warn ("procmgr: staged program " & Name & " unreadable for SIGN-001 check");
+                     Fail (LA.Not_Granted);
+                     return;
+                  end if;
+                  verifyProgramInBuffer (Staged_Size, Is_Service => False, Verdict => Verdict,
+                                         Detail_Text => Sig_Detail, Detail_Len => Sig_Len);
+                  if Verdict /= CuBit.Service_Replacement.Signed_Valid then
+                     Warnings.Warn ("procmgr: staged program " & Name & " refused by SIGN-001: " &
+                                    Sig_Detail (1 .. Sig_Len));
+                     Fail (LA.Not_Granted);
+                     return;
+                  end if;
+                  Warnings.Inform ("procmgr: staged program " & Name & " admitted by SIGN-001 (signer: " &
+                                   Sig_Detail (1 .. Sig_Len) & ")");
+               end;
             elsif Admission = Not_Admitted then
                debugPrint ("procmgr: " & CuBit.Failures.Explain
                  ("Starting " & Name,
@@ -8132,6 +8655,30 @@ procedure main is
                Fail (LA.Not_Granted);
                return;
             end if;
+         end;
+
+         --  Optional explicit Target_Domain in words (0): legacy callers pass
+         --  0 or 1; valid Domain_Identity words always carry Generation >= 1.
+         declare
+            Requested_Domain : constant DI.Domain_Identity :=
+              (if msg.words (0) > 1 then DI.From_Word (msg.words (0)) else DI.No_Domain);
+         begin
+            if Requested_Domain /= DI.No_Domain
+              and then not DR.Can_Launch_Into
+                (Domains_State, msg.senderDomain, Requested_Domain, System_Startup => False)
+            then
+               Warnings.Warn ("procmgr: " & CuBit.Failures.Explain
+                 ("Starting " & Name & " in requested Trust Domain",
+                  CuBit.Failures.Failed
+                    (CuBit.Failures.Not_Granted,
+                     "a launcher may only target its own Trust Domain or a child sub-domain, " &
+                     "and target must be active and unfrozen",
+                     "launch from the Desktop Apps menu (Trusted Path) to cross Zones")));
+               Fail (LA.Not_Granted);
+               return;
+            end if;
+            pendingTargetDomain := Requested_Domain;
+            pendingCallerDomain := msg.senderDomain;
          end;
 
          --  The child holds a subset of its launcher's authority: each
@@ -8152,6 +8699,8 @@ procedure main is
               (Session_Launch.User_Session, Session_Launch.Render, 0),
             readyDeadlineMs => Unplanned_Ready_Deadline,
             mayWait => not servingDeferred, Waits => Waits, Failure => Failure);
+         pendingTargetDomain := DI.No_Domain;
+         pendingCallerDomain := DI.No_Domain;
          pendingArgumentBytes := 0;
          pendingGrantBytes := 0;
          pendingRings := (others => <>);
@@ -8389,6 +8938,149 @@ procedure main is
          end if;
       end;
    end handleProgramDescription;
+
+   ---------------------------------------------------------------------------
+   --  handleProgramSignatures
+   --  OP_PROGRAM_SIGNATURES (CuBit.Result_Signatures): returns a program's
+   --  .cubit.parameters and .cubit.result descriptors in one call, for a
+   --  requester admitted to launch the program.
+   ---------------------------------------------------------------------------
+   procedure handleProgramSignatures (sender : Process_ID; msg : Message) is
+      package LA renames CuBit.Launch_Arguments;
+      package PS renames CuBit.Parameter_Signatures;
+      package RS renames CuBit.Result_Signatures;
+      use type PS.Validation;
+      use type RS.Validation;
+      Result_Magic : constant Unsigned_32 :=
+        Unsigned_32 (RS.Magic_0) or Shift_Left (Unsigned_32 (RS.Magic_1), 8)
+        or Shift_Left (Unsigned_32 (RS.Magic_2), 16)
+        or Shift_Left (Unsigned_32 (RS.Magic_3), 24);
+      Name_Bytes : constant Unsigned_64 := msg.words (1);
+      Loan : MO.Memory := MO.No_Memory;
+      Mapped : System.Address;
+      Mapped_Bytes : Unsigned_64;
+      Ok : Boolean;
+      elfSize : Unsigned_64;
+      Param_At : Unsigned_64 := 0;
+      Param_Len : Natural := 0;
+      Result_At : Unsigned_64 := 0;
+      Result_Len : Natural := 0;
+
+      procedure Fail (Reason : LA.Launch_Failure) is
+      begin
+         sendReply (sender, REPLY_ERR, LA.Launch_Failure'Enum_Rep (Reason));
+      end Fail;
+   begin
+      if msg.tag.length /= RS.Signatures_Request_Words
+        or else Name_Bytes not in 1 .. LA.Maximum_Name_Bytes
+        or else launchIndex (sender) = 0
+      then
+         Fail (LA.Malformed_Request);
+         return;
+      end if;
+      CuBit.Memory_Loans.Map_Offered
+        (sender,
+         Name_Bytes + PS.Maximum_Descriptor_Bytes + RS.Maximum_Descriptor_Bytes,
+         True, Loan, Mapped, Mapped_Bytes, Ok);
+      if not Ok then
+         Fail (LA.Grant_Unavailable);
+         return;
+      end if;
+
+      declare
+         Name_Length : constant LA.Name_Length := LA.Name_Length (Name_Bytes);
+         Source_Name : constant String (1 .. Name_Length)
+           with Import, Address => Mapped;
+         Name : constant String (1 .. Name_Length) := Source_Name;
+         Launcher : Launch_State renames Launches.Values (launchIndex (sender));
+         Reason : LA.Launch_Failure := LA.Malformed_Request;
+         Answered : Boolean := False;
+      begin
+         if admitLaunch (Launcher, Name) not in Named | Staged then
+            Reason := LA.Not_Granted;
+         else
+            elfSize := readFileFromFS (Name, File_Request_Deadline_Ms);
+            if elfSize < 64 then
+               Reason := LA.Spawn_Failed;
+            else
+               findParameters (elfSize, Param_At, Param_Len);
+               findSection (elfSize, Result_Magic, RS.Maximum_Descriptor_Bytes, Result_At, Result_Len);
+               Answered := True;
+               if Param_Len > 0 then
+                  if Param_Len > PS.Maximum_Descriptor_Bytes then
+                     Answered := False;
+                     Reason := LA.Parameter_Signature_Invalid;
+                  else
+                     declare
+                        Src : constant PS.Bytes (1 .. Param_Len)
+                          with Import, Address => imageBuf + Storage_Offset (Param_At);
+                        Copy : constant PS.Bytes (1 .. Param_Len) := Src;
+                     begin
+                        if PS.Validate (Copy) /= PS.Valid then
+                           Answered := False;
+                           Reason := LA.Parameter_Signature_Invalid;
+                        end if;
+                     end;
+                  end if;
+               end if;
+               if Answered and then Result_Len > 0 then
+                  if Result_Len > RS.Maximum_Descriptor_Bytes then
+                     Answered := False;
+                     Reason := LA.Arguments_Rejected;
+                  else
+                     declare
+                        Src : constant RS.Bytes (1 .. Result_Len)
+                          with Import, Address => imageBuf + Storage_Offset (Result_At);
+                        Copy : constant RS.Bytes (1 .. Result_Len) := Src;
+                     begin
+                        if RS.Validate (Copy) /= RS.Valid then
+                           Answered := False;
+                           Reason := LA.Arguments_Rejected;
+                        end if;
+                     end;
+                  end if;
+               end if;
+            end if;
+         end if;
+
+         if Answered then
+            if Param_Len > 0 then
+               declare
+                  Src : constant PS.Bytes (1 .. Param_Len)
+                    with Import, Address => imageBuf + Storage_Offset (Param_At);
+                  Dst : PS.Bytes (1 .. Param_Len)
+                    with Import, Address => Mapped + Storage_Offset (Name_Length);
+               begin
+                  Dst := Src;
+               end;
+            end if;
+            if Result_Len > 0 then
+               declare
+                  Src : constant RS.Bytes (1 .. Result_Len)
+                    with Import, Address => imageBuf + Storage_Offset (Result_At);
+                  Dst : RS.Bytes (1 .. Result_Len)
+                    with Import, Address => Mapped + Storage_Offset (Name_Length + Param_Len);
+               begin
+                  Dst := Src;
+               end;
+            end if;
+         end if;
+         CuBit.Memory_Loans.Close_Mapped (Loan);
+         if Answered then
+            declare
+               replyMsg : Message := NULL_MESSAGE;
+               ignore   : Unsigned_64;
+            begin
+               replyMsg.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
+               replyMsg.words := [0 => Unsigned_64 (Param_Len), 1 => Unsigned_64 (Result_Len), others => 0];
+               ignore := reply (sender, replyMsg);
+               pragma Unreferenced (ignore);
+            end;
+         else
+            Fail (Reason);
+         end if;
+      end;
+   end handleProgramSignatures;
 
    ---------------------------------------------------------------------------
    --  Whether a startup entry may render on the GPU (HW-002): as its plan
@@ -9116,6 +9808,239 @@ procedure main is
    --  for ccl-remote).
    Staging_Probe : constant String := "@system/work/generations/probe";
 
+   ---------------------------------------------------------------------------
+   --  SIGN-001 runtime trust list and signature admission
+   ---------------------------------------------------------------------------
+   Trust_List_Name : constant String := "trust-list";
+   Enrolled_Trust_Path : constant String := "@system/trust/local-builders";
+   package SA renames CuBit.Signed_Admission;
+   package SATL renames CuBit.Signed_Admission.Trust_Lists;
+   type Trust_Store_Access is access SATL.Trust_Store;
+   Trust_List : Trust_Store_Access := null;
+
+   procedure loadTrustList is
+      use type SATL.Decode_Status;
+      Size : Unsigned_64;
+      Status : SATL.Decode_Status;
+   begin
+      if Trust_List = null then
+         Trust_List := new SATL.Trust_Store;
+      else
+         Trust_List.all := (others => <>);
+      end if;
+
+      Size := readFileFromFS (Trust_List_Name, Boot_Read_Deadline_Ms);
+      if Size = 0 or else Size > Unsigned_64 (SATL.Max_Trust_List_Bytes) then
+         Warnings.Warn ("procmgr: SIGN-001 trust-list missing or oversized; failing closed (0 anchors)");
+         debugPrint ("procmgr: SIGN-001 trust-list missing; 0 anchors" & LF);
+         return;
+      end if;
+
+      declare
+         Blob : constant SA.Bytes (0 .. SA.File_Index (Size) - 1)
+           with Import, Address => imageBuf;
+      begin
+         SATL.Decode (Blob, Trust_List.all, Status);
+      end;
+      if Status /= SATL.Decoded then
+         Trust_List.all := (others => <>);
+         Warnings.Warn ("procmgr: SIGN-001 trust-list invalid (" &
+                        SATL.Decode_Status'Image (Status) & "); failing closed");
+         return;
+      end if;
+
+      Warnings.Inform ("procmgr: SIGN-001 trust-list loaded:" &
+                       Natural'Image (Trust_List.Anchor_Count) & " anchor(s)," &
+                       Natural'Image (Trust_List.Prefix_Count) & " prefix(es)");
+
+      --  Optionally merge device-local enrolled builder CAs if present on @system.
+      Size := readFileFromFS (Enrolled_Trust_Path, Boot_Read_Deadline_Ms);
+      if Size > 0 and then Size <= Unsigned_64 (SATL.Max_Trust_List_Bytes) then
+         declare
+            Extra : Trust_Store_Access := new SATL.Trust_Store;
+            procedure Release_Extra is new Ada.Unchecked_Deallocation
+              (SATL.Trust_Store, Trust_Store_Access);
+            Extra_Blob : constant SA.Bytes (0 .. SA.File_Index (Size) - 1)
+              with Import, Address => imageBuf;
+            Extra_Status : SATL.Decode_Status;
+            Added_Count : Natural := 0;
+         begin
+            SATL.Decode (Extra_Blob, Extra.all, Extra_Status);
+            if Extra_Status = SATL.Decoded then
+               for A in 1 .. Extra.Anchor_Count loop
+                  declare
+                     Item : SA.Anchor renames Extra.Anchors (A);
+                     Added : Boolean := False;
+                     Pfx : constant SA.Identity_Text :=
+                       (if Item.Last_Prefix >= Item.First_Prefix
+                          and then Item.First_Prefix <= Extra.Prefix_Count
+                        then Extra.Prefixes (Item.First_Prefix)
+                        else (Length => 0, Data => [others => ' ']));
+                  begin
+                     SATL.Add_Anchor
+                       (Trust_List.all, Item.Kind, Item.Ceiling,
+                        Item.DER (0 .. Item.Length - 1), Pfx, Added);
+                     if Added then
+                        Added_Count := Added_Count + 1;
+                     end if;
+                  end;
+               end loop;
+               Warnings.Inform ("procmgr: SIGN-001 enrolled builders merged:" &
+                                Natural'Image (Added_Count) & " anchor(s)");
+            else
+               Warnings.Warn ("procmgr: ignoring invalid enrolled trust-list at " &
+                              Enrolled_Trust_Path & " (" &
+                              SATL.Decode_Status'Image (Extra_Status) & ")");
+            end if;
+            Release_Extra (Extra);
+         end;
+      end if;
+   end loadTrustList;
+
+   function requestedAuthorityOf
+     (View : Manifest_View; Is_Service : Boolean) return SA.Requested_Authority
+   is
+      use type ST.Capability_Kind;
+   begin
+      for I in 1 .. View.Declared.Count loop
+         if View.Declared.Entries (I).Kind in
+           ST.ACPI_Hardware | ST.Firmware_Snapshot | ST.Platform_Power
+           | ST.VM_Create | ST.Trace | ST.Test_Console
+         then
+            return SA.Hardware_Or_System_Authority;
+         end if;
+      end loop;
+      if Is_Service then
+         return SA.Service_Authority;
+      end if;
+      for I in 1 .. View.Declared.Count loop
+         if View.Declared.Entries (I).Kind = ST.Publication then
+            return SA.Service_Authority;
+         end if;
+      end loop;
+      return SA.Application_Authority;
+   end requestedAuthorityOf;
+
+   --  Verify the program bytes currently loaded in imageBuf (0 .. Bytes_Len - 1)
+   --  against the image's SIGN-001 trust list, then check manifest identity
+   --  scope and authority ceiling. Verifies cryptography BEFORE parsing ELF.
+   procedure verifyProgramInBuffer
+     (Bytes_Len   : Unsigned_64;
+      Is_Service  : Boolean;
+      Verdict     : out SR.Signature_Verdict;
+      Detail_Text : out String;
+      Detail_Len  : out Natural)
+   is
+      use type SA.Refusal_Reason;
+
+      procedure Set_Detail (S : String) is
+         N : constant Natural := Natural'Min (S'Length, Detail_Text'Length);
+      begin
+         Detail_Text := [others => ' '];
+         Detail_Text (Detail_Text'First .. Detail_Text'First + N - 1) :=
+           S (S'First .. S'First + N - 1);
+         Detail_Len := N;
+      end Set_Detail;
+   begin
+      Verdict := SR.Signature_Invalid;
+      Detail_Text := [others => ' '];
+      Detail_Len := 0;
+
+      if Trust_List = null or else Trust_List.Anchor_Count = 0 then
+         Set_Detail ("trust-list empty (no trusted anchors)");
+         return;
+      end if;
+      if Bytes_Len = 0 or else Bytes_Len > Unsigned_64 (SA.Max_File_Length) then
+         Set_Detail ("program size outside SIGN-001 bounds");
+         return;
+      end if;
+
+      declare
+         File_Bytes : constant SA.Bytes (0 .. SA.File_Index (Bytes_Len) - 1)
+           with Import, Address => imageBuf;
+         Rev_Set : SA.Revocation_Set
+           (Keys         => Trust_List.Revoked_Key_Count,
+            Certificates => Trust_List.Revoked_Cert_Count,
+            Programs     => Trust_List.Revoked_Prog_Count);
+      begin
+         if Trust_List.Revoked_Key_Count > 0 then
+            Rev_Set.Revoked_Keys := Trust_List.Revoked_Keys (1 .. Trust_List.Revoked_Key_Count);
+         end if;
+         if Trust_List.Revoked_Cert_Count > 0 then
+            Rev_Set.Revoked_Certificates := Trust_List.Revoked_Certs (1 .. Trust_List.Revoked_Cert_Count);
+         end if;
+         if Trust_List.Revoked_Prog_Count > 0 then
+            Rev_Set.Revoked_Programs := Trust_List.Revoked_Progs (1 .. Trust_List.Revoked_Prog_Count);
+         end if;
+
+         declare
+            V : constant SA.Verification :=
+              SA.Decisions.Verify
+                (File        => File_Bytes,
+                 Expected    => SA.Program,
+                 Anchors     => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
+                 Revoked_Set => Rev_Set);
+         begin
+            if not V.Verified then
+               if V.Reason = SA.Not_Signed then
+                  Verdict := SR.Unsigned;
+               else
+                  Verdict := SR.Signature_Invalid;
+               end if;
+               Set_Detail (SA.Refusal_Reason'Image (V.Reason) & " / " &
+                           SA.Refusal_Detail'Image (V.Detail));
+               return;
+            end if;
+
+            --  Cryptographic signature verified; now parse manifest identity &
+            --  requested authority and enforce builder scope/ceiling.
+            declare
+               Pkg_Id    : String (1 .. 128) := [others => ' '];
+               Pkg_Len   : Natural := 0;
+               App_Name  : String (1 .. 64) := [others => ' '];
+               App_Len   : Natural := 0;
+               View      : Manifest_View;
+               Reading   : Manifest_Reading;
+               Id_Text   : SA.Identity_Text;
+               Requested : SA.Requested_Authority;
+            begin
+               parseIdSection (Bytes_Len, Pkg_Id, Pkg_Len, App_Name, App_Len);
+               readManifest (Bytes_Len, View, Reading);
+               if Reading in Manifest_Malformed
+                 or else Pkg_Len = 0
+                 or else Pkg_Len > SA.Max_Identity_Length
+               then
+                  Verdict := SR.Signature_Invalid;
+                  Set_Detail ("manifest identity/caps invalid after signature verify");
+                  return;
+               end if;
+               Id_Text.Length := Pkg_Len;
+               Id_Text.Data (1 .. Pkg_Len) := Pkg_Id (1 .. Pkg_Len);
+               Requested := requestedAuthorityOf (View, Is_Service);
+
+               declare
+                  A : constant SA.Admission :=
+                    SA.Decisions.Admit
+                      (V         => V,
+                       Anchors   => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
+                       Prefixes  => Trust_List.Prefixes (1 .. Trust_List.Prefix_Count),
+                       Identity  => Id_Text,
+                       Requested => Requested);
+               begin
+                  if not A.Admitted then
+                     Verdict := SR.Signature_Invalid;
+                     Set_Detail (SA.Refusal_Reason'Image (A.Reason) & " / " &
+                                 SA.Refusal_Detail'Image (A.Detail));
+                     return;
+                  end if;
+                  Verdict := SR.Signed_Valid;
+                  Set_Detail (A.Signer.Name.Data (1 .. A.Signer.Name.Length));
+               end;
+            end;
+         end;
+      end;
+   end verifyProgramInBuffer;
+
    function launcherReads (Launcher : Launch_State; Name : String) return Boolean is
    begin
       for h in 1 .. Launcher.Scope_Count loop
@@ -9197,92 +10122,139 @@ procedure main is
          Facts.Requester_Stages :=
            admitLaunch (Launcher, Staging_Probe) in Staged | Staged_Switch_Off
            and then (Program'Length = 0 or else launcherReads (Launcher, Program));
-         Facts.Switch_On := Staged_Launches_Allowed;
-         --  Nothing is signed yet (AUTH-001): every program is Unsigned.
-         Facts.Signature := SR.Unsigned;
+         Facts.Switch_On :=
+           Staged_Launches_Allowed or else Launcher.Signed_Staged_Without_Switch;
          Facts.In_Progress := SS.Active (Switch) or else Plan_Running;
-         Verdict := (if Stage then SR.Authorize_For_Boot (Facts) else SR.Authorize (Facts));
-         if not Stage and then Verdict.Admitted and then Grace = 0 and then CCL.Configurations."="
-           (Startup_Plan.Plan.Launches (Number).Replacement, CCL.Configurations.Graceful)
-         then
-            --  A graceful stop needs time to quiesce: the caller must give it.
-            Refuse (SR.Malformed, Service & " is (replace graceful): give a stop grace");
-            return;
-         end if;
-         if not Verdict.Admitted then
-            Refuse (Verdict.Why, Service & " -> " & (if Program'Length = 0 then "its image" else Program) &
-                    (if Verdict.Why = SR.Switch_Off
-                     then " (turn on Allow app replacement in the Desktop's status panel)" else ""));
-            return;
-         end if;
-         --  The content: the program's manifest must be the image's.
-         if Program'Length > 0 then
-            declare
-               type Fingerprint_Access is access Manifest_Fingerprints.Bytes;
-               procedure Release is new Ada.Unchecked_Deallocation
-                 (Manifest_Fingerprints.Bytes, Fingerprint_Access);
-               Image_Print : Fingerprint_Access :=
-                 new Manifest_Fingerprints.Bytes (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
-               Program_Print : Fingerprint_Access :=
-                 new Manifest_Fingerprints.Bytes (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
-               Image_Length, Program_Length : Manifest_Fingerprints.Fingerprint_Length := 0;
-               Image_Readable : Boolean;
-               Program_Readable : Boolean := False;
-            begin
-               fingerprintOf (Service, Image_Print.all, Image_Length, Image_Readable);
-               if Image_Readable then
-                  fingerprintOf (Program, Program_Print.all, Program_Length, Program_Readable);
+
+         --  SIGN-001: verify the target program's cryptographic signature,
+         --  builder CA chain, revocation status, and manifest scope BEFORE
+         --  admitting the switch (and only after entry/requester/switch pass
+         --  so an unauthorized caller cannot drive filesystem reads).
+         declare
+            use type SR.Signature_Verdict;
+            type Fingerprint_Access is access Manifest_Fingerprints.Bytes;
+            procedure Release is new Ada.Unchecked_Deallocation
+              (Manifest_Fingerprints.Bytes, Fingerprint_Access);
+            Image_Print : Fingerprint_Access := null;
+            Program_Print : Fingerprint_Access := null;
+            Image_Length, Program_Length : Manifest_Fingerprints.Fingerprint_Length := 0;
+            Image_Readable : Boolean := False;
+            Program_Readable : Boolean := False;
+            Sig_Detail : String (1 .. 128) := [others => ' '];
+            Sig_Detail_Len : Natural := 0;
+            Pre_OK : constant Boolean :=
+              Facts.Entry_Known
+              and then (Stage or else Facts.Entry_Replaceable)
+              and then Facts.Requester_Stages
+              and then Facts.Switch_On
+              and then (Stage or else not Facts.In_Progress);
+            Target_Size : Unsigned_64 := 0;
+         begin
+            Facts.Signature := SR.Unsigned;
+            if Pre_OK then
+               --  Refresh trust-list (including any newly enrolled
+               --  @system/trust/local-builders) before reading the program
+               --  into imageBuf so zero-reboot local builder keys work live.
+               loadTrustList;
+               Target_Size := readFileFromFS
+                 ((if Program'Length > 0 then Program else Service), File_Request_Deadline_Ms);
+               if Target_Size < 64 or else Target_Size > Unsigned_64 (Natural'Last / 4) then
+                  Refuse ((if Program'Length > 0 then SR.Program_Unreadable else SR.Image_Unreadable),
+                          Service & " -> " & (if Program'Length = 0 then "its image" else Program));
+                  return;
                end if;
+               verifyProgramInBuffer
+                 (Target_Size, Is_Service => True, Verdict => Facts.Signature,
+                  Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+               if Program'Length > 0 and then Facts.Signature = SR.Signed_Valid then
+                  Program_Print := new Manifest_Fingerprints.Bytes
+                    (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
+                  declare
+                     use type Manifest_Fingerprints.Reading;
+                     Elf : Manifest_Fingerprints.Bytes (1 .. Natural (Target_Size))
+                       with Import, Address => imageBuf;
+                     MF_Res : Manifest_Fingerprints.Reading;
+                  begin
+                     Manifest_Fingerprints.Fingerprint (Elf, Program_Print.all, Program_Length, MF_Res);
+                     Program_Readable := MF_Res = Manifest_Fingerprints.Read;
+                  end;
+               end if;
+            end if;
+
+            Verdict := (if Stage then SR.Authorize_For_Boot (Facts) else SR.Authorize (Facts));
+            if not Stage and then Verdict.Admitted and then Grace = 0 and then CCL.Configurations."="
+              (Startup_Plan.Plan.Launches (Number).Replacement, CCL.Configurations.Graceful)
+            then
+               if Program_Print /= null then Release (Program_Print); end if;
+               --  A graceful stop needs time to quiesce: the caller must give it.
+               Refuse (SR.Malformed, Service & " is (replace graceful): give a stop grace");
+               return;
+            end if;
+            if not Verdict.Admitted then
+               if Program_Print /= null then Release (Program_Print); end if;
+               Refuse (Verdict.Why, Service & " -> " & (if Program'Length = 0 then "its image" else Program) &
+                       (if Verdict.Why = SR.Switch_Off
+                        then " (turn on Allow app replacement in the Desktop's status panel)"
+                        elsif Verdict.Why = SR.Unsigned_Refused and then Sig_Detail_Len > 0
+                        then " (SIGN-001: " & Sig_Detail (1 .. Sig_Detail_Len) & ")"
+                        else ""));
+               return;
+            end if;
+            --  The content: the program's manifest must be the image's.
+            if Program'Length > 0 then
+               Image_Print := new Manifest_Fingerprints.Bytes
+                 (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
+               fingerprintOf (Service, Image_Print.all, Image_Length, Image_Readable);
                Verdict := SR.Content_Admits
                  (Image_Readable, Program_Readable,
                   Image_Readable and then Program_Readable and then Manifest_Fingerprints.Same
                     (Image_Print (1 .. Image_Length), Program_Print (1 .. Program_Length)));
                Release (Image_Print);
                Release (Program_Print);
+               if not Verdict.Admitted then
+                  Refuse (Verdict.Why, Service & " -> " & Program);
+                  return;
+               end if;
+            end if;
+            if Stage then
+               --  Admitted for the next boot: Boot_Generations takes the pin
+               --  when the plan next starts (and checks it again then).
+               Warnings.Inform ("procmgr: " & Service & " -> " & Program &
+                                " admitted for the next boot (pid" & Image (sender) &
+                                "; SIGN-001 verified: '" & Sig_Detail (1 .. Sig_Detail_Len) & "')");
+               sendReply (sender, REPLY_OK, 0);
+               return;
+            end if;
+            --  Admitted: keep the reply, and go.
+            declare
+               Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+               Next : SS.Action;
+            begin
+               if not Saved.Saved then
+                  Refuse (SR.Busy, "its reply could not be kept");
+                  return;
+               end if;
+               Switch_Reply := Saved.Handle;
+               Switch_Entry := Number;
+               --  This switch watches the running instance itself now.
+               Late_Stop (Number) := No_Process;
+               Switch_Program := (others => <>);
+               Switch_Program.Length := Program'Length;
+               Switch_Program.Data (1 .. Program'Length) := Program;
+               Switch_Previous := Plan_Programs (Number);
+               Warnings.Inform ("procmgr: switch " & Service & " to " &
+                                (if Program'Length = 0 then "its image's program" else Program) &
+                                " for pid" & Image (sender) & " (stop grace" & Unsigned_64'Image (Grace) &
+                                " ms, health window" & Unsigned_64'Image (Health) &
+                                " ms; SIGN-001 verified: '" & Sig_Detail (1 .. Sig_Detail_Len) & "')");
+               SS.Begin_Switch
+                 (Switch, To_Word (Plan_PIDs (Number)),
+                  CCL.Configurations."=" (Startup_Plan.Plan.Launches (Number).Replacement,
+                                          CCL.Configurations.Graceful),
+                  Grace, Health,
+                  Unsigned_64'Min (CuBit.Monotonic.Milliseconds, SS.Latest_Time), Next);
+               driveSwitch (Next);
             end;
-            if not Verdict.Admitted then
-               Refuse (Verdict.Why, Service & " -> " & Program);
-               return;
-            end if;
-         end if;
-         if Stage then
-            --  Admitted for the next boot: Boot_Generations takes the pin
-            --  when the plan next starts (and checks it again then).
-            Warnings.Inform ("procmgr: " & Service & " -> " & Program &
-                             " admitted for the next boot (pid" & Image (sender) &
-                             "); not signature-checked (AUTH-001)");
-            sendReply (sender, REPLY_OK, 0);
-            return;
-         end if;
-         --  Admitted: keep the reply, and go.
-         declare
-            Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
-            Next : SS.Action;
-         begin
-            if not Saved.Saved then
-               Refuse (SR.Busy, "its reply could not be kept");
-               return;
-            end if;
-            Switch_Reply := Saved.Handle;
-            Switch_Entry := Number;
-            --  This switch watches the running instance itself now.
-            Late_Stop (Number) := No_Process;
-            Switch_Program := (others => <>);
-            Switch_Program.Length := Program'Length;
-            Switch_Program.Data (1 .. Program'Length) := Program;
-            Switch_Previous := Plan_Programs (Number);
-            Warnings.Inform ("procmgr: switch " & Service & " to " &
-                             (if Program'Length = 0 then "its image's program" else Program) &
-                             " for pid" & Image (sender) & " (stop grace" & Unsigned_64'Image (Grace) &
-                             " ms, health window" & Unsigned_64'Image (Health) &
-                             " ms); not signature-checked (AUTH-001)");
-            SS.Begin_Switch
-              (Switch, To_Word (Plan_PIDs (Number)),
-               CCL.Configurations."=" (Startup_Plan.Plan.Launches (Number).Replacement,
-                                       CCL.Configurations.Graceful),
-               Grace, Health,
-               Unsigned_64'Min (CuBit.Monotonic.Milliseconds, SS.Latest_Time), Next);
-            driveSwitch (Next);
          end;
       end;
    end handleServiceSwitch;
@@ -9302,19 +10274,19 @@ procedure main is
    Executables_Directory : constant String := Storehouse_Root & "/executables/";
    --  Named ceilings on what is read: the pointer and one record.
    Maximum_Pointer_Bytes : constant := 16;
-   Maximum_Record_Bytes : constant := 4_096;
+   Maximum_Record_Bytes : constant := System_Snapshots.Maximum_Record_Bytes;
    --  Pins not taken at this boot (drift), for the log's summary line.
    Generation_Drift : Natural := 0;
 
    procedure applyCurrentGeneration is
       package BG renames Boot_Generations;
-      package Records renames System_Generation_Records;
-      package Reading renames System_Generation_Records.Reading;
+      package Records renames System_Snapshots;
+      package Reading renames System_Snapshots.Reading;
       use type BG.Pin_Verdict;
       Size : Unsigned_64;
       Reading_State : BG.Generation_Reading := BG.No_Generation;
-      Number : Reading.Kept_Generation := Records.Image_Generation;
-      G : Records.Generation_Value;
+      Number : Reading.Kept_Snapshot := Records.Image_Snapshot;
+      G : Records.Snapshot_Value;
       Valid : Boolean;
 
       function Decimal (Value : Unsigned_64) return String is
@@ -9343,7 +10315,7 @@ procedure main is
          Reading.Parse_Current (Read_Text, Number, Valid);
          if not Valid then
             Reading_State := BG.Pointer_Invalid;
-         elsif Number = Records.Image_Generation then
+         elsif Number = Records.Image_Snapshot then
             Warnings.Inform ("procmgr: generation 0 (the image's) is current");
             return;
          else
@@ -9371,6 +10343,7 @@ procedure main is
             Facts : BG.Pin_Facts;
             Verdict : BG.Pin_Verdict;
             Number_Of_Entry : CCL.Configurations.Launch_Number := 0;
+            use type SR.Signature_Verdict;
             type Fingerprint_Access is access Manifest_Fingerprints.Bytes;
             procedure Release is new Ada.Unchecked_Deallocation
               (Manifest_Fingerprints.Bytes, Fingerprint_Access);
@@ -9393,7 +10366,7 @@ procedure main is
             if Facts.First_For_Entry then
                Program_Print := new Manifest_Fingerprints.Bytes (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
                Image_Print := new Manifest_Fingerprints.Bytes (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
-               --  The pinned program: whole, its SHA-256, then its manifest.
+               --  The pinned program: whole, its SHA-256, SIGN-001, then its manifest.
                Size := readFileFromFS (Program, Boot_Read_Deadline_Ms);
                Facts.Program_Readable := Size >= 64 and then Size <= Unsigned_64 (Natural'Last / 4);
                if Facts.Program_Readable then
@@ -9401,16 +10374,31 @@ procedure main is
                      Bytes : constant Storehouse.Byte_Array (1 .. Natural (Size)) with Import, Address => imageBuf;
                      Elf : constant Manifest_Fingerprints.Bytes (1 .. Natural (Size)) with Import, Address => imageBuf;
                      Result : Manifest_Fingerprints.Reading;
+                     Sig_Verdict : SR.Signature_Verdict := SR.Signature_Invalid;
+                     Sig_Detail : String (1 .. 128) := [others => ' '];
+                     Sig_Detail_Len : Natural := 0;
                      use type Storehouse.Digest;
                      use type Manifest_Fingerprints.Reading;
                   begin
                      Facts.Content_Matches :=
                        Storehouse.Hashing.Of_Bytes (Bytes) = Storehouse.Digest (G.Pins (P).Program);
-                     Manifest_Fingerprints.Fingerprint (Elf, Program_Print.all, Program_Length, Result);
-                     Facts.Program_Readable := Result = Manifest_Fingerprints.Read;
+                     if Facts.Content_Matches then
+                        verifyProgramInBuffer
+                          (Size, Is_Service => True, Verdict => Sig_Verdict,
+                           Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+                        Facts.Signature_Valid := Sig_Verdict = SR.Signed_Valid;
+                        if not Facts.Signature_Valid then
+                           Warnings.Warn ("procmgr: boot pin SIGN-001 refused for " & Service &
+                                          ": " & Sig_Detail (1 .. Sig_Detail_Len));
+                        end if;
+                     end if;
+                     if Facts.Content_Matches and then Facts.Signature_Valid then
+                        Manifest_Fingerprints.Fingerprint (Elf, Program_Print.all, Program_Length, Result);
+                        Facts.Program_Readable := Result = Manifest_Fingerprints.Read;
+                     end if;
                   end;
                end if;
-               if Facts.Program_Readable and then Facts.Content_Matches then
+               if Facts.Program_Readable and then Facts.Content_Matches and then Facts.Signature_Valid then
                   fingerprintOf (Service, Image_Print.all, Image_Length, Facts.Image_Readable);
                   Facts.Same_Manifest := Facts.Image_Readable and then Manifest_Fingerprints.Same
                     (Image_Print (1 .. Image_Length), Program_Print (1 .. Program_Length));
@@ -9424,7 +10412,7 @@ procedure main is
                Plan_Programs (Number_Of_Entry).Length := Program'Length;
                Plan_Programs (Number_Of_Entry).Data (1 .. Program'Length) := Program;
                Warnings.Inform ("procmgr: " & Generation_Text & ": " & Service & " runs " & Program &
-                                " (pinned; manifest checked; not signature-checked, AUTH-001)");
+                                " (pinned; manifest and SIGN-001 verified)");
                debugPrint ("procmgr: generation pin applied: " & Service & LF);
             else
                Generation_Drift := Generation_Drift + 1;
@@ -9699,6 +10687,9 @@ procedure main is
          --  (as OP_LAUNCH); the device manager's drivers get what their
          --  manifests ask, as from its own launches.
          attenuateFor := (if From_Device_Manager then No_Process else sender);
+         pendingTargetDomain := DI.No_Domain;
+         pendingCallerDomain :=
+           (if From_Device_Manager then DI.System_Domain else msg.senderDomain);
          --  Never parked: the receipt is bounded. A provider still starting
          --  refuses it (the supervisor may ask again).
          newPID := spawnByName
@@ -9707,6 +10698,8 @@ procedure main is
                              and then Launches.Values (launchIndex (sender)).Render_Approved,
             readyDeadlineMs => Unplanned_Ready_Deadline,
             mayWait => False, Waits => Waits, Failure => Failure);
+         pendingTargetDomain := DI.No_Domain;
+         pendingCallerDomain := DI.No_Domain;
          attenuateFor := No_Process;
          pendingParameters := (others => <>);
          pendingBindingCount := 0;
@@ -10745,15 +11738,6 @@ procedure main is
    ---------------------------------------------------------------------------
    --  Trust Domain policy plane, broker ceiling push & Trust Map (CTX-001)
    ---------------------------------------------------------------------------
-   package Dom renames CuBit.Handles.Domains;
-   package DI  renames Domain_Identities;
-   package DCA renames Domain_Control_ABI;
-   package DCI renames CuBit.Domain_Control_IPC;
-   package DP  renames Domain_Policy;
-   package DR  renames Domain_Registry;
-
-   Domains_State   : DR.Registry;
-   Secrets_Synced  : Boolean := False;
 
    function Secrets_Endpoint return H.Endpoint is
       Pid : constant Process_ID := Registrants (CuBit.Secrets_Protocol.Service_Role);
@@ -10856,14 +11840,16 @@ procedure main is
    end Push_Secrets_Domain_Ceiling;
 
    procedure Sync_Secrets_Broker_If_Ready is
-      Ep : constant H.Endpoint := Secrets_Endpoint;
-      Res : Domain_ABI.Outcome;
-      pragma Unreferenced (Res);
+      Ep        : constant H.Endpoint := Secrets_Endpoint;
+      Broker_OK : Boolean := False;
    begin
       if Secrets_Synced or else not Valid (Ep) or else not H.Valid (PH.Domain_Authority) then
          return;
       end if;
-      Res := Dom.Mark_Broker (PH.Domain_Authority, Ep);
+      Ensure_System_Broker_Endpoint (Ep, "secrets.svc", Broker_OK);
+      if not Broker_OK then
+         return;
+      end if;
       for I in DR.Domain_Index loop
          if Domains_State.Slots (I).Used and then
             Domains_State.Slots (I).Identity /= DI.System_Domain
@@ -10879,6 +11865,8 @@ procedure main is
      (Id                  : DI.Domain_Identity;
       Spec                : DP.Domain_Spec;
       Storage_Prefix      : String;
+      Extra_RW            : String := "";
+      Extra_RO            : String := "";
       Include_Personal_RO : Boolean := False)
    is
       Req    : Message := NULL_MESSAGE;
@@ -10888,103 +11876,118 @@ procedure main is
          return;
       end if;
 
-      --  1. Filesystem two-tier ceiling (never emit blanket "@system" RO;
-      --     only explicit safe read-only system asset/runtime prefixes).
+      Set_Domain_Home (Id, Storage_Prefix);
+
+      --  1. Filesystem two-tier ceiling: unbounded chunked streaming over
+      --     FS_Buf (248 entries/chunk; words (2) = 1 appends additional chunks).
+      --     App-blind and Zone-blind: every Zone gets its configured @zone home
+      --     plus its config-declared RW/RO union places (Extra_RW / Extra_RO),
+      --     plus uniform read-only system assets when Allow_System_RO is True.
       if Valid (PH.Filesystem) then
          declare
-            Count : Natural := 0;
-            Buf   : Storage_Array (1 .. 8 * FS_ENTRY_BYTES)
+            Max_Chunk : constant Natural := EXCHANGE_BYTES / FS_ENTRY_BYTES;
+            Buf       : Storage_Array (1 .. Storage_Offset (Max_Chunk * FS_ENTRY_BYTES))
               with Import, Address => FS_Buf.Base;
+            Count     : Natural := 0;
+            Sent_Any  : Boolean := False;
             Root_Rights : constant Unsigned_8 :=
               (if Spec.Envelope.Storage.Allow_Write then 11 else 1);
+
+            procedure Flush_Chunk is
+            begin
+               if Count = 0 and then Sent_Any then
+                  return;
+               end if;
+               Req := NULL_MESSAGE;
+               Req.tag := (label    => DCA.Op_Set_Domain_Ceiling,
+                           length   => (if Sent_Any then 3 else 2),
+                           protocol => 0, ipc => <>, reserved => 0);
+               Req.words := [0 => DI.To_Word (Id),
+                             1 => Unsigned_64 (Count),
+                             2 => (if Sent_Any then 1 else 0),
+                             3 => 0];
+               if Count > 0 then
+                  Ignore := CuBit.Memory_Loans.Call_Lending
+                    (PH.Filesystem, Req, FS_Buf, Writable => False,
+                     Deadline => Deadline_After (500));
+               else
+                  Ignore := capCall (PH.Filesystem, Req, Deadline_After (500));
+               end if;
+               Count := 0;
+               Sent_Any := True;
+            end Flush_Chunk;
+
+            procedure Emit_Place (Rights : Unsigned_8; Prefix : String) is
+            begin
+               if Prefix'Length = 0 then
+                  return;
+               end if;
+               if Count >= Max_Chunk then
+                  Flush_Chunk;
+               end if;
+               Write_FS_Ceiling_Entry (Buf, Count, Rights, Prefix);
+               Count := Count + 1;
+            end Emit_Place;
+
+            procedure Emit_Place_List (Rights : Unsigned_8; List : String) is
+               Pos   : Integer := List'First;
+               Start : Integer;
+               Stop  : Integer;
+            begin
+               if List'Length = 0 then
+                  return;
+               end if;
+               while Pos <= List'Last loop
+                  while Pos <= List'Last
+                    and then (List (Pos) = ' ' or else List (Pos) = ',' or else List (Pos) = ASCII.HT)
+                  loop
+                     exit when Pos = List'Last;
+                     Pos := Pos + 1;
+                  end loop;
+                  exit when Pos > List'Last
+                    or else List (Pos) = ' ' or else List (Pos) = ',' or else List (Pos) = ASCII.HT;
+                  Start := Pos;
+                  Stop := Pos;
+                  while Stop < List'Last
+                    and then List (Stop + 1) /= ' '
+                    and then List (Stop + 1) /= ','
+                    and then List (Stop + 1) /= ASCII.HT
+                  loop
+                     Stop := Stop + 1;
+                  end loop;
+                  if Zone_Config.Safe_Place_Path (List (Start .. Stop)) then
+                     Emit_Place (Rights, List (Start .. Stop));
+                  else
+                     Warnings.Warn ("procmgr: ignoring unsafe Zone place """ &
+                                    List (Start .. Stop) & """");
+                  end if;
+                  exit when Stop = List'Last;
+                  Pos := Stop + 1;
+               end loop;
+            end Emit_Place_List;
+
+            procedure Emit_Uniform_System_RO is
+            begin
+               if not Spec.Envelope.Storage.Allow_System_RO or else System_RO_Len = 0 then
+                  return;
+               end if;
+               Emit_Place_List (1, System_RO_Places (1 .. System_RO_Len));
+            end Emit_Uniform_System_RO;
          begin
+            --  Canonical @zone home root first.
             if Spec.Envelope.Storage.Has_Root and then Storage_Prefix'Length > 0 then
-               Write_FS_Ceiling_Entry (Buf, Count, Root_Rights, Storage_Prefix);
-               Count := Count + 1;
+               Emit_Place (Root_Rights, Storage_Prefix);
             end if;
-            if Storage_Prefix = "@system/domains/work" then
-               Write_FS_Ceiling_Entry (Buf, Count, 11, "@system/Documents");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 11, "@system/Recovery");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 11, "@system/work");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 1, "@mem:0");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 11, "@usb:0");
-               Count := Count + 1;
-               if Spec.Envelope.Storage.Allow_System_RO and then Count < 8 then
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/Assets");
-                  Count := Count + 1;
-               end if;
-            elsif Storage_Prefix = "@system/domains/personal" then
-               Write_FS_Ceiling_Entry (Buf, Count, 11, "@system/Recovery");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 1, "@mem:0");
-               Count := Count + 1;
-               if Spec.Envelope.Storage.Allow_System_RO then
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/Assets");
-                  Count := Count + 1;
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@cd:0");
-                  Count := Count + 1;
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/sameboy");
-                  Count := Count + 1;
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/doom1.wad");
-                  Count := Count + 1;
-               end if;
-            elsif Storage_Prefix = "@system/work" then
-               --  Autonomous_Agent Zone: isolated workspace + build toolchain.
-               --  @system/Documents is ONLY added (Read-Only) when explicitly
-               --  checked on the Desktop Consent Card (Include_Personal_RO).
-               if Spec.Envelope.Storage.Has_Root then
-                  Write_FS_Ceiling_Entry (Buf, Count, Root_Rights, "@system/storehouse");
-                  Count := Count + 1;
-               end if;
-               Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/toolchain");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/tools");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/cubit-src");
-               Count := Count + 1;
-               if Spec.Envelope.Storage.Allow_System_RO and then Count < 8 then
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/Assets");
-                  Count := Count + 1;
-               end if;
-               if Include_Personal_RO and then Count < 8 then
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/Documents");
-                  Count := Count + 1;
-               end if;
-            elsif Storage_Prefix = "@system/domains/web" then
-               Write_FS_Ceiling_Entry (Buf, Count, 11, "@system/ladybird-profile");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/ladybird");
-               Count := Count + 1;
-               Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/Assets");
-               Count := Count + 1;
-            else
-               --  Guest, user principal roots, and subdomains: safe RO assets only
-               --  (never bare "@system", keeping @system/Documents, @system/tls,
-               --  and @system/domains/* strictly inaccessible).
-               if Spec.Envelope.Storage.Allow_System_RO and then Count < 8 then
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/Assets");
-                  Count := Count + 1;
-               end if;
-               if Include_Personal_RO and then Count < 8 then
-                  Write_FS_Ceiling_Entry (Buf, Count, 1, "@system/Documents");
-                  Count := Count + 1;
-               end if;
+
+            --  Config-declared RW and RO union places for this Zone.
+            Emit_Place_List (11, Extra_RW);
+            Emit_Place_List (1, Extra_RO);
+            Emit_Uniform_System_RO;
+            if Include_Personal_RO then
+               Emit_Place (1, "@system/Documents");
             end if;
-            Req := NULL_MESSAGE;
-            Req.tag := (label => DCA.Op_Set_Domain_Ceiling, length => 2,
-                        protocol => 0, ipc => <>, reserved => 0);
-            Req.words := [0 => DI.To_Word (Id), 1 => Unsigned_64 (Count), 2 => 0, 3 => 0];
-            if Count > 0 then
-               Ignore := CuBit.Memory_Loans.Call_Lending
-                 (PH.Filesystem, Req, FS_Buf, Writable => False,
-                  Deadline => Deadline_After (500));
-            else
-               Ignore := capCall (PH.Filesystem, Req, Deadline_After (500));
-            end if;
+
+            Flush_Chunk;
          end;
       end if;
 
@@ -11048,72 +12051,255 @@ procedure main is
 
    procedure Initialize_Trust_Domains is
       use type Domain_ABI.Outcome;
-      procedure Mint_Default
-        (Label          : String;
-         Accent_RGB     : Unsigned_32;
-         Spec           : DP.Domain_Spec;
-         Storage_Prefix : String;
-         Out_Id         : out DI.Domain_Identity)
+      package TP renames CCL.Setting_Codecs.Trust_Policy;
+      package TZ renames CCL.Setting_Codecs.Trust_Zone;
+      package CR renames CuBit.Canonical_Readers;
+
+      Prefix : constant String := "trust.zone.";
+      Max_Cfg_Zones : constant := 32;
+      type Zone_Key_Entry is record
+         Text   : String (1 .. 64) := [others => ' '];
+         Length : Natural range 0 .. 64 := 0;
+      end record;
+      Keys      : array (1 .. Max_Cfg_Zones) of Zone_Key_Entry;
+      Key_Count : Natural := 0;
+      Loaded    : Natural := 0;
+
+      procedure Config_Call
+        (Op    : Unsigned_32;
+         Key   : String;
+         Count : out Unsigned_64;
+         OK    : out Boolean)
       is
-         Created : Dom.Create_Result;
-         Reg_OK  : Boolean;
+         Msg : Message := NULL_MESSAGE;
+         Tag : MessageTag;
+         Buf : String (1 .. 4096) with Import, Address => Config_Buf.Base;
       begin
-         Out_Id := DI.No_Domain;
-         Created := Dom.Create (PH.Domain_Authority, DI.No_Domain, Spec.Shielded);
-         if Created.Outcome = Domain_ABI.Done then
-            Out_Id := Created.Domain;
-            DR.Register_Root_Domain
-              (Domains_State, Created.Domain, Label, Accent_RGB, Spec, Reg_OK);
-            if Reg_OK then
-               Push_Broker_Ceilings (Created.Domain, Spec, Storage_Prefix);
-            end if;
+         Count := 0;
+         OK := False;
+         Buf := [others => ASCII.NUL];
+         Buf (1 .. Key'Length) := Key;
+         Msg.tag := (label => Op, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words := [0 => 0, 1 => 0, 2 => Unsigned_64 (Key'Length), 3 => 0];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (PH.Config, Msg, Config_Buf, Writable => True, Deadline => Deadline_After (2_000));
+         if Tag /= NULL_TAG and then Tag.label = 16#F000# then
+            Count := Msg.words (0);
+            OK := True;
          end if;
-      end Mint_Default;
-      Res    : Domain_ABI.Outcome;
-      Reg_OK : Boolean;
-      pragma Warnings (Off, Res);
+      end Config_Call;
+
+      procedure Copy_Fixed (Dst : out String; Dst_Len : out Natural; Src : String) is
+         N : constant Natural := Natural'Min (Src'Length, Dst'Length);
+      begin
+         Dst := [others => ' '];
+         if N > 0 then
+            Dst (Dst'First .. Dst'First + N - 1) := Src (Src'First .. Src'First + N - 1);
+         end if;
+         Dst_Len := N;
+      end Copy_Fixed;
+
+      Broker_OK : Boolean := False;
+      Reg_OK    : Boolean;
+      Cfg_N     : Unsigned_64 := 0;
+      Cfg_OK    : Boolean := False;
+      Cfg_Buf   : String (1 .. 4096) with Import, Address => Config_Buf.Base;
       pragma Warnings (Off, Reg_OK);
    begin
+      --  Seed dynamic role tiers from the generated built-in service catalog.
+      for R in DP.Service_Role_Index loop
+         Live_Role_Tiers (R) :=
+           Zone_Config.To_DP_Tier (CCL.Service_Roles.Catalog_Tier_Of (Unsigned_32 (R)));
+      end loop;
+
       if not H.Valid (PH.Domain_Authority) then
          return;
       end if;
-      if Valid (PH.Self_Grantable) then
-         Res := Dom.Mark_Broker (PH.Domain_Authority, PH.Self_Grantable);
-      end if;
-      if Valid (PH.Device_Inspection) then
-         Res := Dom.Mark_Broker (PH.Domain_Authority, PH.Device_Inspection);
-      end if;
-      if Valid (PH.Device_Manager) then
-         Res := Dom.Mark_Broker (PH.Domain_Authority, PH.Device_Manager);
-      end if;
-      if Valid (PH.Filesystem) then
-         Res := Dom.Mark_Broker (PH.Domain_Authority, PH.Filesystem);
-      end if;
-      if Valid (PH.Netstack) then
-         Res := Dom.Mark_Broker (PH.Domain_Authority, PH.Netstack);
-      end if;
-      if Valid (PH.Config) then
-         Res := Dom.Mark_Broker (PH.Domain_Authority, PH.Config);
-      end if;
-      if Valid (PH.Mixer) then
-         Res := Dom.Mark_Broker (PH.Domain_Authority, PH.Mixer);
-      end if;
+      declare
+         type Broker_Entry is record
+            Ep   : H.Endpoint;
+            Name : access constant String;
+         end record;
+         Self_Name : aliased constant String := "procmgr self";
+         Insp_Name : aliased constant String := "devmgr inspection";
+         Dev_Name  : aliased constant String := "devmgr";
+         FS_Name   : aliased constant String := "filesystem.svc";
+         Net_Name  : aliased constant String := "netstack.svc";
+         Cfg_Name  : aliased constant String := "config.svc";
+         Mix_Name  : aliased constant String := "mixer.svc";
+         Brokers   : constant array (1 .. 7) of Broker_Entry :=
+           [(PH.Self_Grantable, Self_Name'Access),
+            (PH.Device_Inspection, Insp_Name'Access),
+            (PH.Device_Manager, Dev_Name'Access),
+            (PH.Filesystem, FS_Name'Access),
+            (PH.Netstack, Net_Name'Access),
+            (PH.Config, Cfg_Name'Access),
+            (PH.Mixer, Mix_Name'Access)];
+      begin
+         for B of Brokers loop
+            if Valid (B.Ep) then
+               Ensure_System_Broker_Endpoint (B.Ep, B.Name.all, Broker_OK);
+            end if;
+         end loop;
+      end;
+      pragma Unreferenced (Broker_OK);
+
+      --  Only the irreducible TCB root (System) is built in. Every user-facing
+      --  Trust Zone is spelled out in system configuration (`trust.zone.*`).
       DR.Register_Root_Domain
         (Domains_State, DI.System_Domain, "System", DR.Accent_System, DR.System_Spec, Reg_OK,
          Kind => DP.System_Principal);
-      Mint_Default
-        ("Personal", DR.Accent_Personal, DR.Personal_Spec, "@system/domains/personal",
-         Personal_Domain_Id);
-      Mint_Default
-        ("Work", DR.Accent_Work, DR.Work_Spec, "@system/domains/work",
-         Work_Domain_Id);
-      Mint_Default
-        ("Web", DR.Accent_Web, DR.Web_Spec, "@system/domains/web",
-         Web_Domain_Id);
-      Mint_Default
-        ("Vault", DR.Accent_Vault, DR.Vault_Spec, "@system/domains/vault",
-         Vault_Domain_Id);
-      debugPrint ("procmgr: Trust Domains initialized (System, Personal, Work, Web, Vault)" & LF);
+      FS_Ensure_Dir ("@system/domains");
+
+      if not Valid (PH.Config) or else not Config_Buf_Ready then
+         debugPrint ("procmgr: Trust Domains initialized (System only; config unavailable)" & LF);
+         return;
+      end if;
+
+      --  0a. Optional `trust.policy` (Principal Claims floor for Admin_Control).
+      Config_Call (OP_CONFIG_GET, "trust.policy", Cfg_N, Cfg_OK);
+      if Cfg_OK and then Cfg_N in 1 .. 4096 then
+         declare
+            Pol_Cfg : TP.Trust_Policy_Value;
+            Pol_OK  : Boolean := False;
+         begin
+            TP.Decode (Cfg_Buf (1 .. Positive (Cfg_N)), Pol_Cfg, Pol_OK);
+            if Pol_OK then
+               System_Auth_Floor := Zone_Config.To_Admin_Auth_Policy (Pol_Cfg);
+               debugPrint ("procmgr: trust.policy admin_min_auth=" &
+                           DP.Auth_Strength'Image (System_Auth_Floor.Min_Auth) & LF);
+            else
+               Warnings.Warn ("procmgr: invalid trust.policy config; keeping default");
+            end if;
+         end;
+      end if;
+
+      --  0b. Optional `trust.system-ro` (shared RO asset places for `sys_ro => true`).
+      Config_Call (OP_CONFIG_GET, "trust.system-ro", Cfg_N, Cfg_OK);
+      if Cfg_OK and then Cfg_N in 1 .. Unsigned_64 (Max_System_RO_Bytes) then
+         Copy_Fixed (System_RO_Places, System_RO_Len, Cfg_Buf (1 .. Natural (Cfg_N)));
+      end if;
+
+      --  1. List all `trust.zone.*` keys from config.svc.
+      Config_Call (OP_CONFIG_LIST, Prefix, Cfg_N, Cfg_OK);
+      if Cfg_OK and then Cfg_N <= 256 then
+         declare
+            Pos   : Positive := 1;
+            First : Positive;
+         begin
+            for I in 1 .. Natural (Cfg_N) loop
+               First := Pos;
+               while Pos <= Cfg_Buf'Last and then Cfg_Buf (Pos) /= ASCII.NUL loop
+                  Pos := Pos + 1;
+               end loop;
+               exit when Pos > Cfg_Buf'Last or else Pos = First;
+               if Key_Count < Max_Cfg_Zones and then Pos - First in 1 .. 64 then
+                  Key_Count := Key_Count + 1;
+                  Copy_Fixed
+                    (Keys (Key_Count).Text, Keys (Key_Count).Length,
+                     Cfg_Buf (First .. Pos - 1));
+               end if;
+               exit when Pos = Cfg_Buf'Last;
+               Pos := Pos + 1;
+            end loop;
+         end;
+      end if;
+
+      --  2. Sort keys lexicographically so Zone ordering matches system.ccl.
+      for I in 2 .. Key_Count loop
+         declare
+            Cur : constant Zone_Key_Entry := Keys (I);
+            J   : Natural := I;
+         begin
+            while J > 1
+              and then Keys (J - 1).Text (1 .. Keys (J - 1).Length) >
+                       Cur.Text (1 .. Cur.Length)
+            loop
+               Keys (J) := Keys (J - 1);
+               J := J - 1;
+            end loop;
+            Keys (J) := Cur;
+         end;
+      end loop;
+
+      --  3. Read, decode, validate, and mint each configured Trust Zone.
+      for I in 1 .. Key_Count loop
+         declare
+            Key_Str : constant String := Keys (I).Text (1 .. Keys (I).Length);
+         begin
+            Config_Call (OP_CONFIG_GET, Key_Str, Cfg_N, Cfg_OK);
+            if Cfg_OK and then Cfg_N in 1 .. 4096 then
+               declare
+                  Cfg       : TZ.Trust_Zone_Value;
+                  Dec_OK    : Boolean := False;
+                  Principal : DP.Principal_Kind := DP.Standard_User;
+                  Spec      : DP.Domain_Spec;
+                  Accent    : Unsigned_32 := 0;
+                  Spec_OK   : Boolean := False;
+               begin
+                  TZ.Decode (Cfg_Buf (1 .. Positive (Cfg_N)), Cfg, Dec_OK);
+                  if not Dec_OK then
+                     Warnings.Warn ("procmgr: invalid Trust_Zone config at " & Key_Str);
+                  else
+                     Zone_Config.To_Domain_Spec
+                       (Cfg => Cfg, Segment_Slot => DP.Path_Segment_Id (100 + I),
+                        Principal => Principal, Spec => Spec, Accent_RGB => Accent,
+                        Valid => Spec_OK, Auth_Floor => System_Auth_Floor);
+                     if not Spec_OK then
+                        Warnings.Warn ("procmgr: rejected unsafe Trust_Zone config at " & Key_Str);
+                     else
+                        declare
+                           Lbl     : constant String := CR.Image (Cfg.label);
+                           Home    : constant String := CR.Image (Cfg.storage.home);
+                           RW_List : constant String := CR.Image (Cfg.storage.rw);
+                           RO_List : constant String := CR.Image (Cfg.storage.ro);
+                        begin
+                           if Cfg.template then
+                              declare
+                                 T : Principal_Template_Record renames Principal_Templates (Principal);
+                              begin
+                                 T.Loaded := True;
+                                 T.Spec := Spec;
+                                 T.Accent_RGB := Accent;
+                                 Copy_Fixed (T.Label, T.Label_Len, Lbl);
+                                 Copy_Fixed (T.Home, T.Home_Len, Home);
+                                 Copy_Fixed (T.Extra_RW, T.RW_Len, RW_List);
+                                 Copy_Fixed (T.Extra_RO, T.RO_Len, RO_List);
+                                 debugPrint ("procmgr: loaded Principal template """ & Lbl &
+                                             """ for " & DP.Principal_Kind'Image (Principal) & LF);
+                              end;
+                           else
+                              declare
+                                 Created : constant Dom.Create_Result :=
+                                   Dom.Create (PH.Domain_Authority, DI.No_Domain, Spec.Shielded);
+                                 M_OK    : Boolean := False;
+                              begin
+                                 if Created.Outcome = Domain_ABI.Done then
+                                    DR.Register_Root_Domain
+                                      (Domains_State, Created.Domain, Lbl, Accent, Spec, M_OK,
+                                       Kind => Principal);
+                                    if M_OK then
+                                       Push_Broker_Ceilings
+                                         (Created.Domain, Spec, Home,
+                                          Extra_RW => RW_List, Extra_RO => RO_List);
+                                       FS_Ensure_Dir (Home);
+                                       Loaded := Loaded + 1;
+                                       debugPrint ("procmgr: configured Trust Zone """ & Lbl &
+                                                   """ (" & Home & ")" & LF);
+                                    end if;
+                                 end if;
+                              end;
+                           end if;
+                        end;
+                     end if;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+
+      debugPrint ("procmgr: Trust Domains initialized from config (System +" &
+                  Natural'Image (Loaded) & " zones)" & LF);
    end Initialize_Trust_Domains;
 
    procedure Reply_Domain_Control
@@ -11130,16 +12316,245 @@ procedure main is
       Ignore := reply (Dest, Ans);
    end Reply_Domain_Control;
 
+   --  Build a 5-W Effective Authority snapshot (Who, Where, When, What, Why)
+   --  for a live process (Target_PID /= 0) or a Trust Zone directly.
+   procedure Build_Authority_Snapshot
+     (Target_PID    : Process_ID;
+      Target_Domain : DI.Domain_Identity;
+      Snap          : out DCA.Authority_Snapshot;
+      OK            : out Boolean)
+   is
+      use type DCA.Authority_Flags;
+      use type DP.Network_Profile;
+      use type DP.Auth_Strength;
+      use type DP.Presence_Kind;
+      use type DP.Principal_Kind;
+
+      Known      : constant Records.Index :=
+        (if Target_PID /= No_Process then Records.Find (Target_PID) else 0);
+      Eff_Domain : DI.Domain_Identity := Target_Domain;
+      Found_Dom  : Boolean := False;
+      Rec        : DR.Domain_Record;
+      Claims     : DP.Principal_Claims;
+      Flags      : DCA.Authority_Flags := 0;
+      Roles      : Unsigned_32 := 0;
+      FS_Sum     : String (1 .. DCA.Max_FS_Summary_Bytes) := [others => ' '];
+      FS_Sum_Len : Natural := 0;
+      FS_Cnt     : Natural := 0;
+      Net_Cnt    : Natural := 0;
+
+      procedure Append_FS (Text : String) is
+         Room : constant Natural := DCA.Max_FS_Summary_Bytes - FS_Sum_Len;
+         Take : constant Natural := Natural'Min (Text'Length, Room);
+      begin
+         if Take > 0 then
+            FS_Sum (FS_Sum_Len + 1 .. FS_Sum_Len + Take) :=
+              Text (Text'First .. Text'First + Take - 1);
+            FS_Sum_Len := FS_Sum_Len + Take;
+         end if;
+      end Append_FS;
+
+      procedure Set_Field
+        (Dst_Addr : System.Address;
+         Dst_Cap  : Positive;
+         Dst_Len  : out Unsigned_8;
+         Src      : String)
+      is
+         Dst : String (1 .. Dst_Cap) with Import, Address => Dst_Addr;
+         N   : constant Natural := Natural'Min (Src'Length, Dst_Cap);
+      begin
+         Dst := [others => ' '];
+         if N > 0 then
+            Dst (1 .. N) := Src (Src'First .. Src'First + N - 1);
+         end if;
+         Dst_Len := Unsigned_8 (N);
+      end Set_Field;
+   begin
+      Snap := (others => <>);
+      OK := False;
+
+      if Target_PID /= No_Process then
+         Snap.Process_PID := To_Word (Target_PID);
+         if Known /= 0 and then Records.Values (Known).Valid then
+            declare
+               P : Process_Record renames Records.Values (Known);
+               Label_S : constant String :=
+                 (if P.App_Name_Length > 0 then P.App_Name (1 .. P.App_Name_Length)
+                  elsif P.Identity_Length > 0 then P.Identity (1 .. P.Identity_Length)
+                  else "pid" & Image (Target_PID));
+            begin
+               Snap.Launcher_PID := To_Word (P.Launcher);
+               Snap.Started_Ms := P.Started;
+               Set_Field (Snap.App_Name'Address, DCA.Max_App_Name_Bytes, Snap.App_Name_Len, Label_S);
+               Eff_Domain := (if P.Domain /= DI.No_Domain then P.Domain else DI.System_Domain);
+            end;
+         else
+            if not processListed (Target_PID) then
+               return;
+            end if;
+            Set_Field (Snap.App_Name'Address, DCA.Max_App_Name_Bytes, Snap.App_Name_Len, "system-pid" & Image (Target_PID));
+            Eff_Domain := DI.System_Domain;
+         end if;
+
+         --  Extract effective FS/Net scopes installed for this process.
+         if launchIndex (Target_PID) /= 0 then
+            declare
+               Held : Launch_State renames Launches.Values (launchIndex (Target_PID));
+            begin
+               Net_Cnt := Held.Network_Count;
+               for I in 1 .. Held.Scope_Count loop
+                  if Held.Scopes (I).Service = SERVICE_FS then
+                     FS_Cnt := FS_Cnt + 1;
+                     if FS_Sum_Len > 0 then
+                        Append_FS (", ");
+                     end if;
+                     if (Held.Scopes (I).Rights and 2) /= 0 then
+                        Append_FS ("RW ");
+                     else
+                        Append_FS ("RO ");
+                     end if;
+                     if Held.Scopes (I).Length > 0 then
+                        Append_FS (Held.Scopes (I).Prefix (1 .. Held.Scopes (I).Length));
+                     else
+                        Append_FS ("@system/");
+                     end if;
+                  end if;
+               end loop;
+            end;
+         end if;
+      end if;
+
+      if Eff_Domain = DI.No_Domain then
+         Eff_Domain := DI.System_Domain;
+      end if;
+      DR.Lookup (Domains_State, Eff_Domain, Found_Dom, Rec);
+      if not Found_Dom then
+         return;
+      end if;
+
+      Claims := DR.Effective_Claims (Domains_State, Eff_Domain);
+      Snap.Domain_Word := DI.To_Word (Rec.Identity);
+      Snap.Parent_Word := DI.To_Word (Rec.Parent);
+      Snap.Now_Ms := CuBit.Monotonic.Milliseconds;
+      Snap.Accent_RGB := Rec.Accent_RGB;
+      Snap.Rank := Unsigned_8 (Rec.Spec.Rank);
+      Snap.Depth := Unsigned_8 (Rec.Depth);
+      Snap.Subdomain_Budget := Unsigned_8 (Rec.Spec.Envelope.Subdomain_Budget);
+      Snap.Max_Connections := Unsigned_16 (Rec.Spec.Envelope.Network.Max_Connections);
+      Snap.FS_Scope_Count := Unsigned_8 (Natural'Min (FS_Cnt, 255));
+      Snap.Net_Scope_Count := Unsigned_8 (Natural'Min (Net_Cnt, 255));
+      Snap.Zone_Label := Rec.Label;
+      Snap.Zone_Label_Len := Unsigned_8 (Rec.Label_Len);
+
+      Snap.Principal_Kind :=
+        (case Rec.Kind is
+            when DP.System_Principal => 0,
+            when DP.Machine_Owner    => 1,
+            when DP.Admin_User       => 2,
+            when DP.Standard_User    => 3,
+            when DP.Autonomous_Agent => 4,
+            when DP.Ephemeral_Guest  => 5);
+      Snap.Auth_Level :=
+        (case Claims.Auth is
+            when DP.Unauthenticated => 0,
+            when DP.Password_Or_PIN => 1,
+            when DP.Hardware_Key    => 2,
+            when DP.Federated_MFA   => 3);
+      Snap.Presence :=
+        (case Claims.Presence is
+            when DP.Unattended     => 0,
+            when DP.Remote         => 1,
+            when DP.Local_Keyboard => 2,
+            when DP.Local_Touch    => 3);
+
+      Flags := DCA.Auth_Flag_Active
+        or (if Rec.Identity = DI.System_Domain then DCA.Auth_Flag_Is_System else 0)
+        or (if Rec.Frozen then DCA.Auth_Flag_Frozen else 0)
+        or (if Rec.Spec.Shielded then DCA.Auth_Flag_Shielded else 0)
+        or (if Rec.Spec.Envelope.Network.Profile /= DP.No_Network
+            then DCA.Auth_Flag_Allow_Net or DCA.Auth_Flag_Allow_DNS else 0)
+        or (if Rec.Spec.Envelope.Network.Allow_LAN then DCA.Auth_Flag_Allow_LAN else 0)
+        or (if Rec.Spec.Envelope.Storage.Allow_Write then DCA.Auth_Flag_Allow_Write else 0)
+        or (if Rec.Spec.Envelope.Storage.Allow_System_RO then DCA.Auth_Flag_System_RO else 0)
+        or (if Rec.Spec.Envelope.Storage.Ephemeral then DCA.Auth_Flag_Ephemeral else 0)
+        or (if Rec.Spec.Unlock_Claims.Min_Auth >= DP.Hardware_Key then DCA.Auth_Flag_Require_HW else 0)
+        or (if Claims.Confirmed_Recently then DCA.Auth_Flag_Confirmed else 0)
+        or (if Rec.Spec.Envelope.Allow_Debug_Observe then DCA.Auth_Flag_Allow_Debug else 0);
+      Snap.Flags := Flags;
+
+      Roles :=
+        (if Rec.Spec.Envelope.Allowed_Roles (DP.Role_Desktop) then DCA.Role_Bit_Desktop else 0)
+        or (if Rec.Spec.Envelope.Allowed_Roles (DP.Role_Filesystem) then DCA.Role_Bit_Filesystem else 0)
+        or (if Rec.Spec.Envelope.Allowed_Roles (DP.Role_Netstack) then DCA.Role_Bit_Netstack else 0)
+        or (if Rec.Spec.Envelope.Allowed_Roles (DP.Role_Mixer) then DCA.Role_Bit_Mixer else 0)
+        or (if Rec.Spec.Envelope.Allowed_Roles (DP.Role_Config) then DCA.Role_Bit_Config else 0)
+        or (if Rec.Spec.Envelope.Allowed_Roles (DP.Role_Secrets) then DCA.Role_Bit_Secrets else 0)
+        or (if Rec.Spec.Envelope.Allowed_Roles (DP.Role_Printer) then DCA.Role_Bit_Printer else 0)
+        or (if Rec.Spec.Envelope.Allow_Debug_Observe then DCA.Role_Bit_Debug else 0);
+      Snap.Allowed_Roles_Mask := Roles;
+
+      declare
+         Home : constant String := Domain_Home_Of (Eff_Domain);
+         Root : constant String :=
+           (if Rec.Identity = DI.System_Domain then "@system/ (full system root)"
+            elsif Home'Length > 0 then Home
+            elsif not Rec.Spec.Envelope.Storage.Has_Root then "(no storage root)"
+            else "@system/domains/");
+      begin
+         Set_Field (Snap.Storage_Root'Address, DCA.Max_Storage_Root_Bytes, Snap.Storage_Root_Len, Root);
+      end;
+
+      if FS_Sum_Len = 0 then
+         if Rec.Identity = DI.System_Domain then
+            Append_FS ("System service (unrestricted FS ceiling)");
+         elsif Target_PID = No_Process then
+            Append_FS (if Rec.Spec.Envelope.Storage.Has_Root
+                       then (if Rec.Spec.Envelope.Storage.Allow_Write
+                             then "Zone ceiling: RW home + RO @system/Assets"
+                             else "Zone ceiling: RO home only")
+                       else "Zone ceiling: deny-all filesystem");
+         else
+            Append_FS ("(no manifest FS scopes)");
+         end if;
+      end if;
+      Set_Field (Snap.FS_Summary'Address, DCA.Max_FS_Summary_Bytes, Snap.FS_Summary_Len, FS_Sum (1 .. FS_Sum_Len));
+
+      declare
+         Z_Name : constant String := String (Rec.Label (1 .. Rec.Label_Len));
+         Why    : constant String :=
+           (if Rec.Frozen then
+               "FROZEN: " & Z_Name & " Zone locked (broker operations denied)"
+            elsif Rec.Identity = DI.System_Domain then
+               "Trusted Base: System service (full broker ceiling)"
+            elsif Rec.Spec.Shielded and then Rec.Spec.Envelope.Network.Profile = DP.No_Network then
+               "Manifest & " & Z_Name & " Zone (Shielded, Offline, HW-key gated)"
+            elsif Rec.Spec.Shielded then
+               "Manifest & " & Z_Name & " Zone (Shielded, public net only, no LAN)"
+            else
+               "Manifest & " & Z_Name & " Zone (isolated home, RO @system assets)");
+      begin
+         Set_Field (Snap.Basis'Address, DCA.Max_Basis_Bytes, Snap.Basis_Len, Why);
+      end;
+
+      OK := True;
+   end Build_Authority_Snapshot;
+
    procedure Handle_Domain_Control (Sender : Process_ID; Msg : Message) is
       use type Domain_ABI.Outcome;
-      Is_System_Caller : constant Boolean :=
-        Msg.senderDomain = DI.No_Domain or else Msg.senderDomain = DI.System_Domain;
+      Is_System_Caller     : constant Boolean :=
+        Msg.senderDomain = DI.System_Domain;
+      Has_Control_Badge    : constant Boolean :=
+        Msg.authorityTag = DCA.Domain_Control_Tag;
+      Is_Domain_Controller : constant Boolean :=
+        Is_System_Caller or else Has_Control_Badge;
+      Is_Observer          : constant Boolean :=
+        Is_Domain_Controller or else PO.Is_Observer (Msg.authorityTag);
    begin
       Sync_Secrets_Broker_If_Ready;
 
       case Msg.tag.label is
          when DCA.Op_Domain_List =>
-            if not Is_System_Caller then
+            if not Is_Observer then
                Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
                return;
             end if;
@@ -11186,7 +12601,7 @@ procedure main is
                Mapped  : Unsigned_64;
                OK      : Boolean := False;
             begin
-               if not Is_System_Caller and then Target /= Msg.senderDomain then
+               if not Is_Observer and then Target /= Msg.senderDomain then
                   Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
                   return;
                end if;
@@ -11225,6 +12640,78 @@ procedure main is
                Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
             end;
 
+         when DCA.Op_Domain_Authority =>
+            declare
+               Q        : DCA.Authority_Query;
+               Q_Valid  : Boolean := False;
+               Req_PID  : Process_ID := No_Process;
+               Req_Dom  : DI.Domain_Identity := DI.No_Domain;
+               Snap     : DCA.Authority_Snapshot;
+               Built_OK : Boolean := False;
+               Loan     : MO.Memory := MO.No_Memory;
+               Addr     : System.Address;
+               Mapped   : Unsigned_64;
+               Map_OK   : Boolean := False;
+            begin
+               DCA.Decode_Authority_Query
+                 (DCI.Words_Of (Msg), Natural (Msg.tag.length), Q, Q_Valid);
+               if not Q_Valid then
+                  --  Allow 0-word shorthand for "self".
+                  Q := (Target_PID => 0, Target_Domain => DI.No_Domain);
+               end if;
+               if Q.Target_PID = 0 and then Q.Target_Domain = DI.No_Domain then
+                  if Msg.senderDomain = DI.No_Domain then
+                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                     return;
+                  end if;
+                  Req_PID := Sender;
+                  Req_Dom := Msg.senderDomain;
+               elsif Q.Target_PID /= 0 then
+                  Req_PID := From_Word (Q.Target_PID);
+                  Req_Dom := Q.Target_Domain;
+                  if not Is_System_Caller and then not Is_Observer
+                    and then Req_PID /= Sender
+                  then
+                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                     return;
+                  end if;
+               else
+                  Req_PID := No_Process;
+                  Req_Dom := Q.Target_Domain;
+                  if not Is_System_Caller and then not Is_Observer
+                    and then Req_Dom /= Msg.senderDomain
+                  then
+                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                     return;
+                  end if;
+               end if;
+
+               Build_Authority_Snapshot (Req_PID, Req_Dom, Snap, Built_OK);
+               if not Built_OK then
+                  Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
+                  return;
+               end if;
+               if HIPC.Offers (Msg) then
+                  CuBit.Memory_Loans.Map_Offered
+                    (Sender, DCA.Authority_Snapshot'Size / 8,
+                     Writable => True, Mem => Loan, Base => Addr,
+                     Mapped_Bytes => Mapped, OK => Map_OK);
+                  if not Map_OK then
+                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
+                     return;
+                  end if;
+                  declare
+                     Out_Snap : DCA.Authority_Snapshot with Import, Address => Addr;
+                  begin
+                     Out_Snap := Snap;
+                  end;
+                  CuBit.Memory_Loans.Close_Mapped (Loan);
+               end if;
+               Reply_Domain_Control
+                 (Sender, DCA.Reply_Broker_OK,
+                  Snap.Domain_Word, Unsigned_64 (Snap.Flags));
+            end;
+
          when DCA.Op_Domain_Spawn_Sub =>
             declare
                Sp        : DCA.Spawn_Sub_Spec;
@@ -11237,6 +12724,7 @@ procedure main is
                Reg_OK    : Boolean;
                Seg_Id    : DP.Path_Segment_Id;
                New_Kind  : DP.Principal_Kind;
+               use type DP.Auth_Strength;
                use type DP.Path_Segment_Id;
                use type DP.Principal_Kind;
             begin
@@ -11247,229 +12735,353 @@ procedure main is
                end if;
                Parent_Id := Sp.Parent_Domain;
                Seg_Id := DP.Path_Segment_Id (Sp.Storage.Segment_Id);
-               if Parent_Id = DI.No_Domain then
-                  --  Slice A: Mint a new isolated Principal Root Domain
-                  --  (Human, Admin, Machine_Owner, Autonomous_Agent, Guest).
-                  if not Is_System_Caller then
-                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
-                     return;
-                  end if;
-                  New_Kind := From_Wire_Principal (Sp.Principal);
-                  if New_Kind = DP.System_Principal then
-                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
-                     return;
-                  end if;
-                  Req_Spec :=
-                    (case New_Kind is
-                        when DP.Autonomous_Agent => DR.Agent_Spec,
-                        when DP.Ephemeral_Guest  => DR.Guest_Spec,
-                        when others              => DR.Work_Spec);
-                  Req_Spec.Shielded := Req_Spec.Shielded or else Sp.Shielded;
-                  Req_Spec.Rank := DP.Classification_Rank (Sp.Rank);
-                  Req_Spec.Envelope.Subdomain_Budget := DP.Subdomain_Depth (Sp.Subdomain_Budget);
-                  Req_Spec.Envelope.Allow_Subdomains := Req_Spec.Envelope.Subdomain_Budget > 0;
-                  if Sp.Require_Hardware_Key then
-                     Req_Spec.Unlock_Claims :=
-                       (Require_Auth           => True,
-                        Min_Auth               => DP.Hardware_Key,
-                        Require_Local_Presence => True,
-                        Require_Recent_Confirm => True);
-                  end if;
-                  if not Sp.Network.Allow_Network then
-                     Req_Spec.Envelope.Network := DP.No_Network_Ceiling;
-                  elsif Sp.Network.Allow_LAN_RFC1918 then
-                     Req_Spec.Envelope.Network.Profile := DP.Standard_Outbound;
-                     Req_Spec.Envelope.Network.Allow_LAN := True;
-                  else
-                     Req_Spec.Envelope.Network.Profile := DP.Public_Web_Only;
-                     Req_Spec.Envelope.Network.Allow_LAN := False;
-                  end if;
-                  Req_Spec.Envelope.Storage.Has_Root := Sp.Storage.Has_Root;
-                  Req_Spec.Envelope.Storage.Allow_Write := Sp.Storage.Allow_Write;
-                  Req_Spec.Envelope.Storage.Allow_System_RO := Sp.Storage.Allow_System_RO;
-                  Req_Spec.Envelope.Storage.Ephemeral := Sp.Storage.Ephemeral;
-                  if not Req_Spec.Envelope.Storage.Has_Root then
-                     Req_Spec.Envelope.Storage.Root_Path := DP.Empty_Path;
-                  elsif Seg_Id /= DP.No_Segment then
-                     Req_Spec.Envelope.Storage.Root_Path :=
-                       (Depth    => 2,
-                        Segments => [1 => DR.Seg_Domains, 2 => Seg_Id, others => DP.No_Segment]);
+               --  Optional 32-byte loaned Domain_Create_Meta carrying custom
+               --  caller-chosen Zone label & accent RGB (CTX-002.3).
+               declare
+                  Has_Custom_Meta : Boolean := False;
+                  Custom_Label    : String (1 .. DCA.Max_Label_Bytes) := [others => ' '];
+                  Custom_Len      : Natural range 0 .. DCA.Max_Label_Bytes := 0;
+                  Custom_Accent   : Unsigned_32 := 0;
+
+                  function Slug_Of (S : String) return String is
+                     Out_Buf : String (1 .. S'Length) := [others => '-'];
+                     Out_Len : Natural := 0;
+                  begin
+                     for C of S loop
+                        if C in 'a' .. 'z' | '0' .. '9' then
+                           Out_Len := Out_Len + 1;
+                           Out_Buf (Out_Len) := C;
+                        elsif C in 'A' .. 'Z' then
+                           Out_Len := Out_Len + 1;
+                           Out_Buf (Out_Len) := Character'Val (Character'Pos (C) + 32);
+                        elsif C in ' ' | '-' | '_' and then Out_Len > 0
+                          and then Out_Buf (Out_Len) /= '-'
+                        then
+                           Out_Len := Out_Len + 1;
+                           Out_Buf (Out_Len) := '-';
+                        end if;
+                     end loop;
+                     if Out_Len = 0 then
+                        return "zone";
+                     end if;
+                     return Out_Buf (1 .. Out_Len);
+                  end Slug_Of;
+                  function Dom_Tag_Image (Id : DI.Domain_Identity) return String is
+                     Img : constant String := Unsigned_64'Image (DI.To_Word (Id));
+                  begin
+                     return (if Img'Length > 0 and then Img (Img'First) = ' '
+                             then Img (Img'First + 1 .. Img'Last) else Img);
+                  end Dom_Tag_Image;
+
+                  procedure Revoke_Quietly (Id : DI.Domain_Identity) is
+                     Ignore_Rev : constant Domain_ABI.Outcome :=
+                       Dom.Revoke (PH.Domain_Authority, Id);
+                     pragma Unreferenced (Ignore_Rev);
+                  begin
+                     null;
+                  end Revoke_Quietly;
+
+                  --  Build a requested Domain_Spec from Base and wire Spawn_Sub_Spec.
+                  --  When Clamp_To_Base is True (principal roots), monotonically
+                  --  attenuates against the template ceiling (SEC-027.2); otherwise
+                  --  populates exact requested bounds for DP.Can_Spawn_Subdomain.
+                  function Build_Spawn_Spec
+                    (Base          : DP.Domain_Spec;
+                     Clamp_To_Base : Boolean) return DP.Domain_Spec
+                  is
+                     S       : DP.Domain_Spec := Base;
+                     Req_Net : constant DP.Network_Ceiling :=
+                       (if not Sp.Network.Allow_Network then DP.No_Network_Ceiling
+                        elsif Sp.Network.Allow_LAN_RFC1918 then
+                          (Profile         => DP.Standard_Outbound,
+                           Allow_LAN       => True,
+                           Max_Connections => Base.Envelope.Network.Max_Connections)
+                        else
+                          (Profile         => DP.Public_Web_Only,
+                           Allow_LAN       => False,
+                           Max_Connections => Base.Envelope.Network.Max_Connections));
+                  begin
+                     if Sp.Require_Hardware_Key then
+                        S.Unlock_Claims.Require_Auth := True;
+                        if S.Unlock_Claims.Min_Auth < DP.Hardware_Key then
+                           S.Unlock_Claims.Min_Auth := DP.Hardware_Key;
+                        end if;
+                        S.Unlock_Claims.Require_Local_Presence := True;
+                        S.Unlock_Claims.Require_Recent_Confirm := True;
+                     end if;
+                     if Clamp_To_Base then
+                        S.Shielded := Base.Shielded or else Sp.Shielded;
+                        S.Rank := DP.Classification_Rank'Max (Base.Rank, DP.Classification_Rank (Sp.Rank));
+                        S.Envelope.Subdomain_Budget :=
+                          DP.Subdomain_Depth'Min
+                            (Base.Envelope.Subdomain_Budget, DP.Subdomain_Depth (Sp.Subdomain_Budget));
+                        S.Envelope.Allow_Subdomains :=
+                          Base.Envelope.Allow_Subdomains and then S.Envelope.Subdomain_Budget > 0;
+                        S.Envelope.Network := DP.Attenuate_Network (Base.Envelope.Network, Req_Net);
+                        S.Envelope.Storage.Has_Root :=
+                          Base.Envelope.Storage.Has_Root and then Sp.Storage.Has_Root;
+                        S.Envelope.Storage.Allow_Write :=
+                          Base.Envelope.Storage.Allow_Write
+                          and then Sp.Storage.Allow_Write
+                          and then S.Envelope.Storage.Has_Root;
+                        S.Envelope.Storage.Allow_System_RO :=
+                          Base.Envelope.Storage.Allow_System_RO and then Sp.Storage.Allow_System_RO;
+                        S.Envelope.Storage.Ephemeral :=
+                          Base.Envelope.Storage.Ephemeral or else Sp.Storage.Ephemeral;
+                        if not S.Envelope.Storage.Has_Root then
+                           S.Envelope.Storage.Root_Path := DP.Empty_Path;
+                        elsif Seg_Id /= DP.No_Segment then
+                           S.Envelope.Storage.Root_Path :=
+                             (Depth    => 2,
+                              Segments => [1 => DR.Seg_Domains, 2 => Seg_Id, others => DP.No_Segment]);
+                        end if;
+                     else
+                        S.Shielded := Sp.Shielded;
+                        S.Rank := DP.Classification_Rank (Sp.Rank);
+                        S.Envelope.Subdomain_Budget := DP.Subdomain_Depth (Sp.Subdomain_Budget);
+                        S.Envelope.Allow_Subdomains := S.Envelope.Subdomain_Budget > 0;
+                        S.Envelope.Network := Req_Net;
+                        S.Envelope.Storage.Has_Root := Sp.Storage.Has_Root;
+                        S.Envelope.Storage.Allow_Write := Sp.Storage.Allow_Write;
+                        S.Envelope.Storage.Allow_System_RO := Sp.Storage.Allow_System_RO;
+                        S.Envelope.Storage.Ephemeral := Sp.Storage.Ephemeral;
+                        if not S.Envelope.Storage.Has_Root then
+                           S.Envelope.Storage.Root_Path := DP.Empty_Path;
+                        elsif Seg_Id /= DP.No_Segment
+                          and then S.Envelope.Storage.Root_Path.Depth < DP.Max_Path_Segments
+                        then
+                           S.Envelope.Storage.Root_Path.Depth := S.Envelope.Storage.Root_Path.Depth + 1;
+                           S.Envelope.Storage.Root_Path.Segments
+                             (S.Envelope.Storage.Root_Path.Depth) := Seg_Id;
+                        end if;
+                     end if;
+                     return S;
+                  end Build_Spawn_Spec;
+               begin
+                  if HIPC.Offers (Msg) then
+                     declare
+                        Meta_Loan   : MO.Memory := MO.No_Memory;
+                        Meta_Addr   : System.Address;
+                        Meta_Mapped : Unsigned_64;
+                        Meta_OK     : Boolean := False;
+                     begin
+                        CuBit.Memory_Loans.Map_Offered
+                          (Sender, DCA.Domain_Create_Meta'Size / 8,
+                           Writable => False, Mem => Meta_Loan, Base => Meta_Addr,
+                           Mapped_Bytes => Meta_Mapped, OK => Meta_OK);
+                        if Meta_OK then
+                           declare
+                              M     : DCA.Domain_Create_Meta with Import, Address => Meta_Addr;
+                              L     : constant Natural := Natural (M.Label_Len);
+                              Clean : Boolean := L in 1 .. DCA.Max_Label_Bytes;
+                           begin
+                              if Clean then
+                                 for J in 1 .. L loop
+                                    if M.Label (J) not in ' ' .. '~' then
+                                       Clean := False;
+                                       exit;
+                                    end if;
+                                    Custom_Label (J) := M.Label (J);
+                                 end loop;
+                              end if;
+                              if Clean then
+                                 Has_Custom_Meta := True;
+                                 Custom_Len := L;
+                                 Custom_Accent := M.Accent_RGB and 16#00FF_FFFF#;
+                              end if;
+                           end;
+                           CuBit.Memory_Loans.Close_Mapped (Meta_Loan);
+                        end if;
+                     end;
                   end if;
 
-                  Created := Dom.Create (PH.Domain_Authority, DI.No_Domain, Req_Spec.Shielded);
+                  if Parent_Id = DI.No_Domain then
+                     --  Slice A: Mint a new isolated Principal Root Domain.
+                     New_Kind := From_Wire_Principal (Sp.Principal);
+                     declare
+                        Mint_Auth : DR.Vetted_Control_Decision;
+                        Tmpl      : Principal_Template_Record renames Principal_Templates (New_Kind);
+                     begin
+                        DR.Authorize_Mint_Principal
+                          (Domains_State, Msg.senderDomain, Has_Control_Badge, New_Kind, Mint_Auth);
+                        if not DR.Is_Authorized (Mint_Auth) then
+                           Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                           return;
+                        end if;
+                        Req_Spec := Build_Spawn_Spec
+                          ((if Tmpl.Loaded then Tmpl.Spec else DR.Minimal_Fallback_Spec),
+                           Clamp_To_Base => True);
+
+                        declare
+                           Root_Label : constant String :=
+                             (if Has_Custom_Meta and then Custom_Len > 0
+                              then Custom_Label (1 .. Custom_Len)
+                              elsif Tmpl.Loaded and then Tmpl.Label_Len > 0
+                              then Tmpl.Label (1 .. Tmpl.Label_Len)
+                              else (case New_Kind is
+                                       when DP.Machine_Owner    => "Owner",
+                                       when DP.Admin_User       => "Admin",
+                                       when DP.Autonomous_Agent => "Agent",
+                                       when DP.Ephemeral_Guest  => "Guest",
+                                       when others              => "User"));
+                           Root_Accent : constant Unsigned_32 :=
+                             (if Has_Custom_Meta and then Custom_Accent /= 0
+                              then Custom_Accent
+                              elsif Tmpl.Loaded then Tmpl.Accent_RGB
+                              else (case New_Kind is
+                                       when DP.Autonomous_Agent => DR.Accent_Agent,
+                                       when DP.Ephemeral_Guest  => DR.Accent_Guest,
+                                       when DP.Admin_User       => DR.Accent_Admin,
+                                       when others              => DR.Accent_User));
+                           Is_Work_Agent : constant Boolean :=
+                             New_Kind = DP.Autonomous_Agent and then Sp.Storage.Agent_Work_Scope;
+                           Raw_Prefix : constant String :=
+                             (if Is_Work_Agent then "@system/work"
+                              elsif Has_Custom_Meta and then Custom_Len > 0
+                              then "@system/domains/" & Slug_Of (Custom_Label (1 .. Custom_Len))
+                              elsif Tmpl.Loaded and then Tmpl.Home_Len > 0
+                              then Tmpl.Home (1 .. Tmpl.Home_Len)
+                              else "@system/domains/user");
+                           Tmpl_RW : constant String :=
+                             (if Tmpl.Loaded and then Tmpl.RW_Len > 0
+                              then Tmpl.Extra_RW (1 .. Tmpl.RW_Len) else "");
+                           Tmpl_RO : constant String :=
+                             (if Tmpl.Loaded and then Tmpl.RO_Len > 0
+                              then Tmpl.Extra_RO (1 .. Tmpl.RO_Len) else "");
+                        begin
+                           if not Is_Work_Agent and then Has_Custom_Meta
+                             and then Domain_Home_In_Use (Raw_Prefix)
+                           then
+                              Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                              return;
+                           end if;
+
+                           Created := Dom.Create (PH.Domain_Authority, DI.No_Domain, Req_Spec.Shielded);
+                           if Created.Outcome /= Domain_ABI.Done then
+                              Reply_Domain_Control (Sender, DCA.Reply_Broker_Full);
+                              return;
+                           end if;
+
+                           declare
+                              Root_Prefix : constant String :=
+                                (if not Is_Work_Agent and then Domain_Home_In_Use (Raw_Prefix)
+                                 then Raw_Prefix & "-" & Dom_Tag_Image (Created.Domain)
+                                 else Raw_Prefix);
+                           begin
+                              DR.Register_Root_Domain
+                                (Domains_State, Created.Domain, Root_Label, Root_Accent,
+                                 Req_Spec, Reg_OK, Kind => New_Kind, Isolate_Claims => True);
+                              if not Reg_OK then
+                                 Revoke_Quietly (Created.Domain);
+                                 Reply_Domain_Control (Sender, DCA.Reply_Broker_Full);
+                                 return;
+                              end if;
+                              Push_Broker_Ceilings
+                                (Created.Domain, Req_Spec, Root_Prefix,
+                                 Extra_RW            => Tmpl_RW,
+                                 Extra_RO            => Tmpl_RO,
+                                 Include_Personal_RO =>
+                                   New_Kind = DP.Autonomous_Agent and then Sp.Storage.Agent_Personal_RO);
+                              FS_Ensure_Dir (Root_Prefix);
+                           end;
+                        end;
+                     end;
+                     Reply_Domain_Control
+                       (Sender, DCA.Reply_Broker_OK, DI.To_Word (Created.Domain), 0);
+                     return;
+                  end if;
+
+                  declare
+                     Sub_Auth : DR.Vetted_Control_Decision;
+                  begin
+                     DR.Authorize_Spawn_Subdomain
+                       (Domains_State, Msg.senderDomain, Has_Control_Badge, Parent_Id, Sub_Auth);
+                     if not DR.Is_Authorized (Sub_Auth) then
+                        Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                        return;
+                     end if;
+                  end;
+                  DR.Lookup (Domains_State, Parent_Id, Found, Parent);
+                  if not Found then
+                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
+                     return;
+                  end if;
+                  Req_Spec := Build_Spawn_Spec (Parent.Spec, Clamp_To_Base => False);
+                  if not DP.Can_Spawn_Subdomain (Parent.Spec, Req_Spec) then
+                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                     return;
+                  end if;
+
+                  Created := Dom.Create (PH.Domain_Authority, Parent_Id, Req_Spec.Shielded);
                   if Created.Outcome /= Domain_ABI.Done then
                      Reply_Domain_Control (Sender, DCA.Reply_Broker_Full);
                      return;
                   end if;
+                  DR.Register_Subdomain
+                    (Domains_State, Parent_Id, Created.Domain,
+                     (if Has_Custom_Meta and then Custom_Len > 0
+                      then Custom_Label (1 .. Custom_Len) else "Subdomain"),
+                     (if Has_Custom_Meta and then Custom_Accent /= 0
+                      then Custom_Accent else Parent.Accent_RGB),
+                     Req_Spec, Reg_OK);
+                  if not Reg_OK then
+                     Revoke_Quietly (Created.Domain);
+                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                     return;
+                  end if;
                   declare
-                     Root_Label : constant String :=
-                       (case New_Kind is
-                           when DP.Machine_Owner    => "Owner",
-                           when DP.Admin_User       => "Admin",
-                           when DP.Autonomous_Agent => "Agent",
-                           when DP.Ephemeral_Guest  => "Guest",
-                           when others              => "User");
-                     Root_Accent : constant Unsigned_32 :=
-                       (case New_Kind is
-                           when DP.Autonomous_Agent => DR.Accent_Agent,
-                           when DP.Ephemeral_Guest  => DR.Accent_Guest,
-                           when DP.Admin_User       => DR.Accent_Work,
-                           when others              => DR.Accent_Personal);
-                     Root_Prefix : constant String :=
-                       (case New_Kind is
-                           when DP.Autonomous_Agent =>
-                             (if Sp.Storage.Agent_Work_Scope then "@system/work"
-                              else "@system/users/agent"),
-                           when DP.Ephemeral_Guest  => "@system/users/guest",
-                           when others              => "@system/users/principal");
-                     Include_Personal : constant Boolean :=
-                       New_Kind = DP.Autonomous_Agent and then Sp.Storage.Agent_Personal_RO;
+                     Parent_Home : constant String := Domain_Home_Of (Parent_Id);
+                     Sub_Slug    : constant String :=
+                       (if Has_Custom_Meta and then Custom_Len > 0
+                        then Slug_Of (Custom_Label (1 .. Custom_Len)) else "sub");
+                     Sub_Prefix  : constant String :=
+                       (if Req_Spec.Envelope.Storage.Has_Root and then Parent_Home'Length > 0
+                        then Parent_Home & "/" & Sub_Slug & "-" & Dom_Tag_Image (Created.Domain)
+                        else "");
                   begin
-                     DR.Register_Root_Domain
-                       (Domains_State, Created.Domain, Root_Label, Root_Accent,
-                        Req_Spec, Reg_OK, Kind => New_Kind, Isolate_Claims => True);
-                     if not Reg_OK then
-                        declare
-                           Ignore_Rev : Domain_ABI.Outcome;
-                           pragma Unreferenced (Ignore_Rev);
-                        begin
-                           Ignore_Rev := Dom.Revoke (PH.Domain_Authority, Created.Domain);
-                        end;
-                        Reply_Domain_Control (Sender, DCA.Reply_Broker_Full);
-                        return;
+                     Push_Broker_Ceilings (Created.Domain, Req_Spec, Sub_Prefix);
+                     if Sub_Prefix'Length > 0 then
+                        FS_Ensure_Dir (Sub_Prefix);
                      end if;
-                     Push_Broker_Ceilings
-                       (Created.Domain, Req_Spec, Root_Prefix,
-                        Include_Personal_RO => Include_Personal);
                   end;
                   Reply_Domain_Control
                     (Sender, DCA.Reply_Broker_OK, DI.To_Word (Created.Domain), 0);
-                  return;
-               end if;
-
-               if not Is_System_Caller and then Msg.senderDomain /= Parent_Id then
-                  Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
-                  return;
-               end if;
-               DR.Lookup (Domains_State, Parent_Id, Found, Parent);
-               if not Found then
-                  Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
-                  return;
-               end if;
-               Req_Spec := Parent.Spec;
-               Req_Spec.Shielded := Sp.Shielded;
-               if Sp.Require_Hardware_Key then
-                  Req_Spec.Unlock_Claims :=
-                    (Require_Auth           => True,
-                     Min_Auth               => DP.Hardware_Key,
-                     Require_Local_Presence => True,
-                     Require_Recent_Confirm => True);
-               end if;
-               Req_Spec.Rank := DP.Classification_Rank (Sp.Rank);
-               Req_Spec.Envelope.Subdomain_Budget := DP.Subdomain_Depth (Sp.Subdomain_Budget);
-               Req_Spec.Envelope.Allow_Subdomains := Req_Spec.Envelope.Subdomain_Budget > 0;
-               if not Sp.Network.Allow_Network then
-                  Req_Spec.Envelope.Network := DP.No_Network_Ceiling;
-               elsif Sp.Network.Allow_LAN_RFC1918 then
-                  Req_Spec.Envelope.Network.Profile := DP.Standard_Outbound;
-                  Req_Spec.Envelope.Network.Allow_LAN := True;
-               else
-                  Req_Spec.Envelope.Network.Profile := DP.Public_Web_Only;
-                  Req_Spec.Envelope.Network.Allow_LAN := False;
-               end if;
-               Req_Spec.Envelope.Storage.Has_Root := Sp.Storage.Has_Root;
-               Req_Spec.Envelope.Storage.Allow_Write := Sp.Storage.Allow_Write;
-               Req_Spec.Envelope.Storage.Allow_System_RO := Sp.Storage.Allow_System_RO;
-               Req_Spec.Envelope.Storage.Ephemeral := Sp.Storage.Ephemeral;
-               if not Req_Spec.Envelope.Storage.Has_Root then
-                  Req_Spec.Envelope.Storage.Root_Path := DP.Empty_Path;
-               elsif Seg_Id /= DP.No_Segment and then
-                     Req_Spec.Envelope.Storage.Root_Path.Depth < DP.Max_Path_Segments
-               then
-                  Req_Spec.Envelope.Storage.Root_Path.Depth :=
-                    Req_Spec.Envelope.Storage.Root_Path.Depth + 1;
-                  Req_Spec.Envelope.Storage.Root_Path.Segments
-                    (Req_Spec.Envelope.Storage.Root_Path.Depth) := Seg_Id;
-               end if;
-
-               if not DP.Can_Spawn_Subdomain (Parent.Spec, Req_Spec) then
-                  Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
-                  return;
-               end if;
-
-               Created := Dom.Create (PH.Domain_Authority, Parent_Id, Req_Spec.Shielded);
-               if Created.Outcome /= Domain_ABI.Done then
-                  Reply_Domain_Control (Sender, DCA.Reply_Broker_Full);
-                  return;
-               end if;
-               DR.Register_Subdomain
-                 (Domains_State, Parent_Id, Created.Domain, "Subdomain",
-                  Parent.Accent_RGB, Req_Spec, Reg_OK);
-               if not Reg_OK then
-                  declare
-                     Ignore_Rev : Domain_ABI.Outcome;
-                     pragma Unreferenced (Ignore_Rev);
-                  begin
-                     Ignore_Rev := Dom.Revoke (PH.Domain_Authority, Created.Domain);
-                  end;
-                  Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
-                  return;
-               end if;
-               Push_Broker_Ceilings (Created.Domain, Req_Spec, "");
-               Reply_Domain_Control
-                 (Sender, DCA.Reply_Broker_OK, DI.To_Word (Created.Domain), 0);
+               end;
             end;
 
          when DCA.Op_Domain_Freeze | DCA.Op_Domain_Unfreeze | DCA.Op_Domain_Revoke =>
             declare
                Target     : constant DI.Domain_Identity := DI.From_Word (Msg.words (0));
+               Ctrl_Auth  : DR.Vetted_Control_Decision;
                K_Res      : Domain_ABI.Outcome;
                Reg_OK     : Boolean;
+               Frz_Cnt    : DR.Domain_Count;
                Rev_Cnt    : DR.Domain_Count;
-               Sub_Ids    : array (DR.Domain_Index) of DI.Domain_Identity := [others => DI.No_Domain];
-               Sub_Marked : array (DR.Domain_Index) of Boolean := [others => False];
-               Sub_Count  : DR.Domain_Count := 0;
+               Sub_Ids   : array (DR.Domain_Index) of DI.Domain_Identity := [others => DI.No_Domain];
+               Sub_Count : DR.Domain_Count := 0;
                pragma Warnings (Off, Reg_OK);
+               pragma Warnings (Off, Frz_Cnt);
             begin
-               if not Is_System_Caller then
-                  Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
-                  return;
-               end if;
                if not H.Valid (PH.Domain_Authority) or else Msg.tag.length < 1 or else
                   Target = DI.No_Domain or else Target = DI.System_Domain
                then
                   Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
                   return;
                end if;
-               --  Snapshot the full descendant subtree before mutating Domains_State
-               --  so Freeze/Revoke propagates cleanly to every child domain in brokers.
+               DR.Authorize_Control_Target
+                 (Domains_State, Msg.senderDomain, Has_Control_Badge, Target, Ctrl_Auth);
+               if not DR.Is_Authorized (Ctrl_Auth) then
+                  Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                  return;
+               end if;
+               --  Snapshot Target and every descendant before mutating Domains_State.
                for I in DR.Domain_Index loop
                   if Domains_State.Slots (I).Used
-                    and then Domains_State.Slots (I).Identity = Target
+                    and then Domains_State.Slots (I).Identity /= DI.System_Domain
+                    and then DR.Is_Within_Subtree
+                               (Domains_State, Domains_State.Slots (I).Identity, Target)
+                    and then Sub_Count < DR.Max_Domains
                   then
-                     Sub_Marked (I) := True;
-                  end if;
-               end loop;
-               for Pass in 1 .. DP.Max_Subdomain_Depth loop
-                  for I in DR.Domain_Index loop
-                     if Domains_State.Slots (I).Used
-                       and then not Sub_Marked (I)
-                       and then Domains_State.Slots (I).Identity /= DI.System_Domain
-                     then
-                        for P in DR.Domain_Index loop
-                           if Sub_Marked (P) and then Domains_State.Slots (P).Used
-                             and then Domains_State.Slots (I).Parent =
-                                        Domains_State.Slots (P).Identity
-                           then
-                              Sub_Marked (I) := True;
-                              exit;
-                           end if;
-                        end loop;
-                     end if;
-                  end loop;
-               end loop;
-               for I in DR.Domain_Index loop
-                  if Sub_Marked (I) and then Sub_Count < DR.Max_Domains then
                      Sub_Count := Sub_Count + 1;
                      Sub_Ids (Sub_Count) := Domains_State.Slots (I).Identity;
                   end if;
@@ -11481,16 +13093,28 @@ procedure main is
                      Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
                      return;
                   end if;
+                  DR.Freeze_Subtree (Domains_State, Target, Frz_Cnt);
                   if Sub_Count = 0 then
-                     DR.Set_Frozen (Domains_State, Target, True, Reg_OK);
                      Broadcast_Domain_Lifecycle (DCA.Op_Freeze_Domain, Target);
                   else
                      for K in 1 .. Sub_Count loop
-                        DR.Set_Frozen (Domains_State, Sub_Ids (K), True, Reg_OK);
                         Broadcast_Domain_Lifecycle (DCA.Op_Freeze_Domain, Sub_Ids (K));
                      end loop;
                   end if;
                elsif Msg.tag.label = DCA.Op_Domain_Unfreeze then
+                  declare
+                     T_Found : Boolean;
+                     T_Rec   : DR.Domain_Record;
+                  begin
+                     DR.Lookup (Domains_State, Target, T_Found, T_Rec);
+                     if T_Found and then T_Rec.Parent /= DI.No_Domain
+                       and then T_Rec.Parent /= DI.System_Domain
+                       and then DR.Any_Ancestor_Frozen (Domains_State, T_Rec.Parent)
+                     then
+                        Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
+                        return;
+                     end if;
+                  end;
                   K_Res := Dom.Unfreeze (PH.Domain_Authority, Target);
                   if K_Res /= Domain_ABI.Done then
                      Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
@@ -11505,6 +13129,7 @@ procedure main is
                      return;
                   end if;
                   DR.Revoke_Subtree (Domains_State, Target, Rev_Cnt);
+                  Clear_Domain_Home (Target);
                   if Active_Seat_Domain = Target
                     or else (Active_Seat_Domain /= DI.No_Domain
                              and then not DR.Contains (Domains_State, Active_Seat_Domain))
@@ -11515,6 +13140,7 @@ procedure main is
                      Broadcast_Domain_Lifecycle (DCA.Op_Revoke_Domain, Target);
                   else
                      for K in 1 .. Sub_Count loop
+                        Clear_Domain_Home (Sub_Ids (K));
                         Broadcast_Domain_Lifecycle (DCA.Op_Revoke_Domain, Sub_Ids (K));
                      end loop;
                   end if;
@@ -11602,37 +13228,35 @@ procedure main is
                   Presence           => From_Wire_Presence (UC.Presence),
                   Confirmed_Recently => UC.Confirmed_Recently,
                   Issuer             => From_Wire_Issuer (UC.Issuer));
-               if UC.Has_Target and then UC.Target_Domain /= DI.No_Domain then
-                  if UC.Principal_Id = DCA.No_Principal then
-                     DR.Lock_Principal_Claims (Domains_State, UC.Target_Domain, Claims_OK);
+               declare
+                  Targeted : constant Boolean :=
+                    UC.Has_Target and then UC.Target_Domain /= DI.No_Domain;
+               begin
+                  if Targeted then
+                     if UC.Principal_Id = DCA.No_Principal then
+                        DR.Lock_Principal_Claims (Domains_State, UC.Target_Domain, Claims_OK);
+                     else
+                        DR.Update_Domain_Claims (Domains_State, UC.Target_Domain, New_Claims, Claims_OK);
+                     end if;
+                     if not Claims_OK then
+                        Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
+                        return;
+                     end if;
                   else
-                     DR.Update_Domain_Claims (Domains_State, UC.Target_Domain, New_Claims, Claims_OK);
-                  end if;
-                  if not Claims_OK then
-                     Reply_Domain_Control (Sender, DCA.Reply_Broker_Invalid);
-                     return;
+                     DR.Update_Claims (Domains_State, New_Claims);
                   end if;
                   for I in DR.Domain_Index loop
                      if Domains_State.Slots (I).Used
                        and then Domains_State.Slots (I).Identity /= DI.System_Domain
-                       and then (Domains_State.Slots (I).Identity = UC.Target_Domain
+                       and then (not Targeted
+                                 or else Domains_State.Slots (I).Identity = UC.Target_Domain
                                  or else Domains_State.Slots (I).Root_Domain = UC.Target_Domain)
                      then
                         Push_Secrets_Domain_Ceiling
                           (Domains_State.Slots (I).Identity, Domains_State.Slots (I).Spec);
                      end if;
                   end loop;
-               else
-                  DR.Update_Claims (Domains_State, New_Claims);
-                  for I in DR.Domain_Index loop
-                     if Domains_State.Slots (I).Used and then
-                        Domains_State.Slots (I).Identity /= DI.System_Domain
-                     then
-                        Push_Secrets_Domain_Ceiling
-                          (Domains_State.Slots (I).Identity, Domains_State.Slots (I).Spec);
-                     end if;
-                  end loop;
-               end if;
+               end;
                Reply_Domain_Control (Sender, DCA.Reply_Broker_OK);
             end;
 
@@ -11816,6 +13440,8 @@ begin
    begin
       processInitCCL (Compiled);
       if Compiled then
+         --  Load the image's SIGN-001 trust list before admitting boot pins or live switches.
+         loadTrustList;
          --  The current system generation's pins, before anything starts.
          applyCurrentGeneration;
          startPlan;
@@ -11990,6 +13616,8 @@ begin
                handleDelegatedPlaces (sender, msg);
             when CuBit.Program_Descriptions.Description_Operation =>
                handleProgramDescription (sender, msg);
+            when CuBit.Result_Signatures.Signatures_Operation =>
+               handleProgramSignatures (sender, msg);
             when CuBit.Process_Observer.List_Label =>
                handleProcessList (sender, msg);
             when CuBit.Service_Publication_Catalog.Offer_Operation =>
@@ -12005,7 +13633,8 @@ begin
             when DCA.Op_Domain_List | DCA.Op_Domain_Inspect |
                  DCA.Op_Domain_Spawn_Sub | DCA.Op_Domain_Freeze |
                  DCA.Op_Domain_Unfreeze | DCA.Op_Domain_Revoke |
-                 DCA.Op_Domain_Create_Bridge | DCA.Op_Domain_Update_Claims =>
+                 DCA.Op_Domain_Create_Bridge | DCA.Op_Domain_Update_Claims |
+                 DCA.Op_Domain_Authority =>
                Handle_Domain_Control (sender, msg);
             when EVENT_CHILD_EXIT =>
                --  A process retired (the kernel tells procmgr of each; only the
@@ -12094,6 +13723,11 @@ begin
                      forgetLaunchState (Exited);
                      Discard_Held_Bootstrap (Exited);
                      if Known /= 0 and then Records.Values (Known).Valid then
+                        if Records.Values (Known).Domain_Counted then
+                           DR.Note_Process_Delta
+                             (Domains_State, Records.Values (Known).Domain, Increment => False);
+                           Records.Values (Known).Domain_Counted := False;
+                        end if;
                         closeChildHandles
                           (Records.Values (Known).Control, Records.Values (Known).Mailbox);
                      end if;

@@ -14,22 +14,23 @@ package body CuBit.Program_Signing with SPARK_Mode => On is
    package Certificates renames CuBit.Signed_Admission.Certificates;
    package Keys renames CuBit.Signing_Keys;
 
-   procedure Sign
-     (Payload      : Bytes;
-      Kind         : Purpose;
-      Leaf         : X509.Byte_Seq;
-      Count        : Certificate_Count;
-      Intermediate : X509.Byte_Seq;
-      Key          : Keys.Scalar;
-      Now          : X509.Date_Time;
-      Mask         : Keys.Blind;
-      Output       : out Envelopes.Trailer;
-      Length       : out File_Index;
-      Result       : out Signing_Result)
+   procedure Sign_Digest
+     (Payload_Length : File_Length;
+      Payload_Digest : Digest;
+      Kind           : Purpose;
+      Leaf           : X509.Byte_Seq;
+      Count          : Certificate_Count;
+      Intermediate   : X509.Byte_Seq;
+      Key            : Keys.Scalar;
+      Now            : X509.Date_Time;
+      Mask           : Keys.Blind;
+      Output         : out Envelopes.Trailer;
+      Length         : out File_Index;
+      Result         : out Signing_Result)
    is
       Leaf_Point, Key_Point : Keys.Point;
       OK : Boolean;
-      Payload_Digest, Hash, K : Digest;
+      Hash, K : Digest;
       R, S : SPARKNaCl.Byte_Seq (0 .. Coordinate_Length - 1) := [others => 0];
       Signature : Signature_Bytes := [others => 0];
    begin
@@ -84,9 +85,8 @@ package body CuBit.Program_Signing with SPARK_Mode => On is
       end;
 
       --  The statement, its hash, and the signature.
-      Payload_Digest := SPARKTLSCrypto.Hashing.SHA384.Hash (Payload);
       Hash := SPARKTLSCrypto.Hashing.SHA384.Hash
-        (Envelopes.Statement_Of (Kind, Payload'Length, Payload_Digest, Certificates.Certificate_Digest (Leaf)));
+        (Envelopes.Statement_Of (Kind, Payload_Length, Payload_Digest, Certificates.Certificate_Digest (Leaf)));
       SPARKTLSCrypto.RFC6979.Derive_K_P384 (Key, Hash, K, OK);
       if OK then
          SPARKTLSCrypto.P384.ECDSA.Sign (Hash, Key, K, Mask, R, S, OK);
@@ -103,8 +103,38 @@ package body CuBit.Program_Signing with SPARK_Mode => On is
       end if;
 
       Envelopes.Encode
-        (Kind, Payload'Length, Payload_Digest, Count, Leaf, Intermediate, Signature, Output, Length);
+        (Kind, Payload_Length, Payload_Digest, Count, Leaf, Intermediate, Signature, Output, Length);
       Result := Signed;
+   end Sign_Digest;
+
+   procedure Sign
+     (Payload      : Bytes;
+      Kind         : Purpose;
+      Leaf         : X509.Byte_Seq;
+      Count        : Certificate_Count;
+      Intermediate : X509.Byte_Seq;
+      Key          : Keys.Scalar;
+      Now          : X509.Date_Time;
+      Mask         : Keys.Blind;
+      Output       : out Envelopes.Trailer;
+      Length       : out File_Index;
+      Result       : out Signing_Result)
+   is
+      Digest_Bytes : constant Digest := SPARKTLSCrypto.Hashing.SHA384.Hash (Payload);
+   begin
+      Sign_Digest
+        (Payload_Length => Payload'Length,
+         Payload_Digest => Digest_Bytes,
+         Kind           => Kind,
+         Leaf           => Leaf,
+         Count          => Count,
+         Intermediate   => Intermediate,
+         Key            => Key,
+         Now            => Now,
+         Mask           => Mask,
+         Output         => Output,
+         Length         => Length,
+         Result         => Result);
    end Sign;
 
 end CuBit.Program_Signing;

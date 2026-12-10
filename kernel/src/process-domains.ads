@@ -56,27 +56,37 @@ package Process.Domains is
    --  Current epoch of a domain slot (under leaf domainLock).
    function Current_Epoch (S : Trust_Domains.Domain_Slot) return Trust_Domains.Domain_Epoch;
 
+   --  True when PID belongs to a hardware-shielded domain.
+   function Is_Shielded (PID : ProcessID) return Boolean;
+
+   --  True when domain slot S is Active/Frozen and still at epoch E.
+   function Is_Domain_Live
+     (S : Trust_Domains.Domain_Slot;
+      E : Trust_Domains.Domain_Epoch) return Boolean;
+
    --  Endpoint call admission (TD-3, TD-5): delegates to SPARK-proved
    --  Trust_Domains.Can_Call_Endpoint under leaf domainLock.
    function Can_Call_Endpoint
-     (Caller_Slot    : Trust_Domains.Domain_Slot;
-      Ep_Owner       : Trust_Domains.Domain_Slot;
-      Ep_Epoch       : Trust_Domains.Domain_Epoch;
-      Ep_Kind        : Trust_Domains.Endpoint_Kind;
-      Ep_Bridge_Peer : Trust_Domains.Domain_Slot_Or_None) return Boolean;
+     (Caller_Slot     : Trust_Domains.Domain_Slot;
+      Ep_Owner        : Trust_Domains.Domain_Slot;
+      Ep_Epoch        : Trust_Domains.Domain_Epoch;
+      Ep_Kind         : Trust_Domains.Endpoint_Kind;
+      Ep_Bridge_Peer  : Trust_Domains.Domain_Slot_Or_None;
+      Ep_Bridge_Epoch : Trust_Domains.Domain_Epoch := 1) return Boolean;
 
    --  True when Caller_Slot's domain is Frozen (used to report Domain_Frozen).
    function Is_Frozen (S : Trust_Domains.Domain_Slot) return Boolean;
 
-   --  Whether an endpoint with (Ep_Owner, Ep_Epoch, Ep_Kind, Ep_Bridge_Peer)
-   --  may be transferred into Target_Slot across a domain boundary.
+   --  Whether an endpoint with (Ep_Owner, Ep_Epoch, Ep_Kind, Ep_Bridge_Peer,
+   --  Ep_Bridge_Epoch) may be transferred into Target_Slot across a domain boundary.
    function Can_Transfer_Endpoint
-     (Sender_Slot    : Trust_Domains.Domain_Slot;
-      Receiver_Slot  : Trust_Domains.Domain_Slot;
-      Ep_Owner       : Trust_Domains.Domain_Slot;
-      Ep_Epoch       : Trust_Domains.Domain_Epoch;
-      Ep_Kind        : Trust_Domains.Endpoint_Kind;
-      Ep_Bridge_Peer : Trust_Domains.Domain_Slot_Or_None) return Boolean;
+     (Sender_Slot     : Trust_Domains.Domain_Slot;
+      Receiver_Slot   : Trust_Domains.Domain_Slot;
+      Ep_Owner        : Trust_Domains.Domain_Slot;
+      Ep_Epoch        : Trust_Domains.Domain_Epoch;
+      Ep_Kind         : Trust_Domains.Endpoint_Kind;
+      Ep_Bridge_Peer  : Trust_Domains.Domain_Slot_Or_None;
+      Ep_Bridge_Epoch : Trust_Domains.Domain_Epoch := 1) return Boolean;
 
    --  CAP_MEMORY cross-domain membrane check (TD-4): delegates to SPARK-proved
    --  Trust_Domains.Transfer_Memory_Cap under leaf domainLock.
@@ -95,7 +105,8 @@ package Process.Domains is
       Src_Rights       : Capabilities.CapabilityRights;
       Requested_Rights : Capabilities.CapabilityRights;
       Effective_Rights : out Capabilities.CapabilityRights;
-      Result           : out Trust_Domains.Transfer_Result);
+      Result           : out Trust_Domains.Transfer_Result;
+      Ep_Bridge_Epoch  : Trust_Domains.Domain_Epoch := 1);
 
    --  Kernel_Object_Calls: SYSCALL_CALL on a CAP_DOMAIN handle (Domain_ABI).
    procedure Call

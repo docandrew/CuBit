@@ -1,0 +1,21 @@
+# Typed word, line, and byte counter returning a strongly-typed Wc_Result.
+(type Wc_Parameters (record
+  (path String "")
+  (content String "")))
+(type Wc_Result (record
+  (lines Integer)
+  (words Integer)
+  (bytes Integer)
+  (source String)
+  (ok Boolean)))
+(Executable_Manifest
+  identity => "com.cubit.wc"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "filesystem" "filesystem")]
+  optional => ["logstore" "filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read] "@system/work")]
+  parameters => (Parameter_Signature.Declared "Wc_Parameters")
+  result => (Result_Signature.Declared "Wc_Result"))

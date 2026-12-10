@@ -93,6 +93,7 @@ procedure Main is
    Cmd_Sec_Use        : constant Unsigned_32 := 16#610A#;
    Cmd_Sec_Forget     : constant Unsigned_32 := 16#610B#;
    Cmd_Try_Set_Ceil   : constant Unsigned_32 := 16#610C#;
+   Cmd_Sec_Vault_Op   : constant Unsigned_32 := 16#610D#;
 
    OP_CONFIG_SET_ACL  : constant Unsigned_32 := 16#0080#;
    REPLY_OK           : constant Unsigned_32 := 16#F000#;
@@ -132,7 +133,8 @@ procedure Main is
    IO_Buf_OK : Boolean := False;
 
    --  Private BSS storage for ELF images (SEC-025: SPAWN refuses shared memory objects).
-   Max_Image_Bytes : constant := 1024 * 1024;
+   --  4 MiB accommodates FIPS-hardened SPARKTLS services (secrets.svc ~1.2 MiB stripped).
+   Max_Image_Bytes : constant := 4 * 1024 * 1024;
    Worker_Storage  : Storage_Array (1 .. Max_Image_Bytes) := [others => 0]
      with Alignment => 4096;
    Worker_Size     : Unsigned_64 := 0;
@@ -281,6 +283,51 @@ procedure Main is
       end;
       return True;
    end FS_Seed_File;
+
+   function Hex_64 (V : Unsigned_64) return String is
+      Hex : constant String (1 .. 16) := "0123456789abcdef";
+      Out_Str : String (1 .. 16) := [others => '0'];
+      Cur : Unsigned_64 := V;
+   begin
+      for I in reverse 1 .. 16 loop
+         Out_Str (I) := Hex (Natural (Cur and 16#F#) + 1);
+         Cur := Shift_Right (Cur, 4);
+      end loop;
+      return Out_Str;
+   end Hex_64;
+
+   --  Overwrite an existing file on NVMe (used to simulate on-disk bit-rot / corruption).
+   function FS_Overwrite_File (Path : String; Payload : String) return Boolean is
+      Msg : M.Message := FS.Open_Request
+        (FS.Nonempty_Path_Byte_Count (Path'Length),
+         options => FS.OPEN_WRITE_ONLY or FS.OPEN_CREATE or FS.OPEN_TRUNCATE);
+      Tag : M.MessageTag;
+      FD  : FS.File_Handle;
+      OK  : Boolean;
+   begin
+      Write_Buf_String (Path);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+      if M.Ending_Of (Tag) /= M.Call_Answered or else Tag.label /= FS.REPLY_OK then
+         return False;
+      end if;
+      FD := FS.File_Handle (Msg.words (0));
+      Write_Buf_String (Payload);
+      Msg := FS.Write_Request (FD, Unsigned_64 (Payload'Length));
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
+      OK := M.Ending_Of (Tag) = M.Call_Answered and then Tag.label = FS.REPLY_OK
+            and then Msg.words (0) = Unsigned_64 (Payload'Length);
+      declare
+         Fl : M.Message := FS.Flush_Request (FD);
+         Cl : M.Message := FS.Close_Request (FD);
+         Ignore_T : M.MessageTag;
+      begin
+         Ignore_T := IPC.Call (Roots.Filesystem, Fl, Deadline_Ms (2_000));
+         Ignore_T := IPC.Call (Roots.Filesystem, Cl, Deadline_Ms (2_000));
+      end;
+      return OK;
+   end FS_Overwrite_File;
 
    --  Grant a process wildcard FS ACL (0 entries = Allow_All_For_Bootstrap).
    function FS_Grant_Wildcard_ACL (Pid : M.Process_ID) return Boolean is
@@ -596,7 +643,8 @@ procedure Main is
       Child      : HC.Spawned_Child;
       Log_Der    : HC.Derive_Result;
       Reg_Der    : HC.Derive_Result;
-      Words      : HC.Bootstrap_Words (1 .. 2) := [others => Capability_ABI.No_Handle];
+      FS_Der     : HC.Derive_Result;
+      Words      : HC.Bootstrap_Words (1 .. 3) := [others => Capability_ABI.No_Handle];
       T          : ST.Table := ST.Empty_Table;
       Table_Buf  : ST.Bytes (1 .. ST.Maximum_Table_Bytes) := [others => 0];
       Table_Len  : ST.Table_Length := 0;
@@ -629,10 +677,21 @@ procedure Main is
       if not Reg_Der.Derived then
          return False;
       end if;
+      FS_Der := HC.Derive_Handle (Copy (Roots.Filesystem, Read_Write_No_Grant));
+      if not FS_Der.Derived then
+         return False;
+      end if;
       Words (1) := Log_Der.Word;
       Words (2) := Reg_Der.Word;
+      Words (3) := FS_Der.Word;
 
-      T.Count := 5;
+      --  Grant secrets.svc filesystem ACL so CTX-002.2 CBVT v2 vaults persist
+      --  on live NVMe under @system/secrets/!
+      if not FS_Grant_Wildcard_ACL (Child.Child) then
+         return False;
+      end if;
+
+      T.Count := 6;
       T.Entries (1) :=
         (Label => ST.To_Name (ST.Self_Text), Kind => ST.Endpoint,
          Requirement => ST.Required, State => ST.Granted,
@@ -653,6 +712,10 @@ procedure Main is
         (Label => ST.To_Name ("registration"), Kind => ST.Notification,
          Requirement => ST.Required, State => ST.Granted,
          Handle => Bootstrap_ABI.Pending_Word (2));
+      T.Entries (6) :=
+        (Label => ST.To_Name ("filesystem"), Kind => ST.Endpoint,
+         Requirement => ST.Optional, State => ST.Granted,
+         Handle => Bootstrap_ABI.Pending_Word (3));
 
       ST.Encode (T, Table_Buf, Table_Len);
 
@@ -666,26 +729,26 @@ procedure Main is
 
       LE.Append (Block, Block_Len, Table_Buf (1 .. Table_Len), Fits);
       if not Fits then
-         HC.Close_Bootstrap (Words, 2);
+         HC.Close_Bootstrap (Words, 3);
          return False;
       end if;
 
       HC.Make_Envelope_Memory (Block'Address, Unsigned_64 (Block_Len), Env_Mem, Mem_OK);
       if not Mem_OK then
-         HC.Close_Bootstrap (Words, 2);
+         HC.Close_Bootstrap (Words, 3);
          return False;
       end if;
 
       if not HC.Resume (Child.Child, Child.Control, 0, 0, Expect_Envelope => True) then
          HC.Close_Envelope_Memory (Env_Mem);
-         HC.Close_Bootstrap (Words, 2);
+         HC.Close_Bootstrap (Words, 3);
          return False;
       end if;
 
       Deliv_OK := HC.Deliver_Bootstrap
         (Target          => Child.Mailbox,
          Words           => Words,
-         Count           => 2,
+         Count           => 3,
          Deadline_Ms     => Deadline_Ms (5_000),
          Envelope_Mem    => Env_Mem,
          Envelope_Bytes  => Unsigned_64 (Block_Len),
@@ -941,14 +1004,16 @@ procedure Main is
       end if;
    end W_Cfg_Get;
 
-   function W_Sec_Store (W : Worker_Info; Name, Val : String) return Boolean is
+   function W_Sec_Store
+     (W : Worker_Info; Name, Val : String; Tier : Unsigned_64 := 0) return Boolean
+   is
       Msg : M.Message := M.NULL_MESSAGE;
       Tag : M.MessageTag;
    begin
       Write_Buf_String (Name, 0);
       Write_Buf_String (Val, Storage_Offset (Name'Length));
-      Msg.tag := (label => Cmd_Sec_Store, length => 2, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => Unsigned_64 (Name'Length), 1 => Unsigned_64 (Val'Length), 2 => 0, 3 => 0];
+      Msg.tag := (label => Cmd_Sec_Store, length => 3, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Name'Length), 1 => Unsigned_64 (Val'Length), 2 => Tier, 3 => 0];
       Tag := CuBit.Memory_Loans.Call_Lending
         (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (4_000));
       return M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1;
@@ -980,7 +1045,7 @@ procedure Main is
 
    procedure W_Sec_Use
      (W : Worker_Info; Name : String; OK : out Boolean;
-      Val_Out : out String; Val_Len : out Natural)
+      Val_Out : out String; Val_Len : out Natural; Tier : Unsigned_64 := 0)
    is
       Msg : M.Message := M.NULL_MESSAGE;
       Tag : M.MessageTag;
@@ -989,8 +1054,8 @@ procedure Main is
       Val_Out := [others => ' '];
       Val_Len := 0;
       Write_Buf_String (Name, 0);
-      Msg.tag := (label => Cmd_Sec_Use, length => 1, protocol => 0, ipc => <>, reserved => 0);
-      Msg.words := [0 => Unsigned_64 (Name'Length), others => 0];
+      Msg.tag := (label => Cmd_Sec_Use, length => 3, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words := [0 => Unsigned_64 (Name'Length), 1 => 0, 2 => Tier, 3 => 0];
       Tag := CuBit.Memory_Loans.Call_Lending
         (W.Mailbox, Msg, IO_Buf, Writable => True, Deadline => Deadline_Ms (4_000));
       if M.Ending_Of (Tag) = M.Call_Answered and then Msg.words (0) = 1
@@ -1018,6 +1083,46 @@ procedure Main is
       end if;
       return 0;
    end W_Try_Set_Ceil;
+
+   procedure W_Sec_Vault_Op
+     (W       : Worker_Info;
+      Op      : Unsigned_32;
+      Tier    : Unsigned_64;
+      Slot    : Unsigned_64;
+      Key_Str : String;
+      KDF     : Unsigned_64;
+      Rep_Lbl : out Unsigned_64;
+      W0      : out Unsigned_64;
+      W1      : out Unsigned_64;
+      W3      : out Unsigned_64)
+   is
+      Msg : M.Message := M.NULL_MESSAGE;
+      Tag : M.MessageTag;
+   begin
+      Rep_Lbl := 0;
+      W0 := 0;
+      W1 := 0;
+      W3 := 0;
+      Msg.tag := (label => Cmd_Sec_Vault_Op, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words :=
+        [0 => Unsigned_64 (Op) or Shift_Left (Tier, 32),
+         1 => Slot,
+         2 => Unsigned_64 (Key_Str'Length),
+         3 => KDF];
+      if Key_Str'Length > 0 then
+         Write_Buf_String (Key_Str, 0);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (W.Mailbox, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (5_000));
+      else
+         Tag := IPC.Call (W.Mailbox, Msg, Deadline_Ms (5_000));
+      end if;
+      if M.Ending_Of (Tag) = M.Call_Answered then
+         Rep_Lbl := Msg.words (0);
+         W0 := Msg.words (1);
+         W1 := Msg.words (2);
+         W3 := Msg.words (3);
+      end if;
+   end W_Sec_Vault_Op;
 
    ---------------------------------------------------------------------------
    --  Main test sequence
@@ -1257,7 +1362,20 @@ begin
           "Secrets: unlocked Work Use(api-key) succeeds again");
 
    --  Principal Claims step-up & local-presence gating on Vault.
-   Check (W_Sec_Store (Vault_W, "vault-key", "top-secret"),
+   --  SEC-027.3 (H3): Store ALSO requires satisfied claims (Current_Auth >= Min_Auth).
+   Check (not W_Sec_Store (Vault_W, "vault-key", "top-secret"),
+          "Secrets: Vault Store REFUSED when Current_Auth(1) < Min_Auth(2)");
+   Check (Sec_Set_Domain_Ceiling
+            (Secrets_Ep, Vault_Dom.Domain,
+             Require_Local => True, Require_Step_Up => True,
+             Min_Auth => DCA.Auth_Hardware_Key, Current_Auth => DCA.Auth_Hardware_Key,
+             Local_Present => True, Confirmed_Recently => True)
+          and then W_Sec_Store (Vault_W, "vault-key", "top-secret")
+          and then Sec_Set_Domain_Ceiling
+            (Secrets_Ep, Vault_Dom.Domain,
+             Require_Local => True, Require_Step_Up => True,
+             Min_Auth => DCA.Auth_Hardware_Key, Current_Auth => DCA.Auth_Password_Or_PIN,
+             Local_Present => True, Confirmed_Recently => True),
           "Secrets: Vault stores vault-key");
    W_Sec_Use (Vault_W, "vault-key", Got_OK, Got_Buf, Got_Len);
    Check (not Got_OK,
@@ -1385,9 +1503,11 @@ begin
                 and then not W_FS_Open (Agent_W, "@system/users/alice/note.txt", Create_Write => False),
                 "Multi-root FS: Agent reads @system/users/agent and is REFUSED alice");
 
+         --  SEC-027.3 (H3): Alice (Hardware_Key claims) stores owner-key;
+         --  unattended Agent (Current_Auth < Min_Auth) is refused Store as well as Use.
          Check (W_Sec_Store (Alice_W, "owner-key", "alice-hw-secret")
-                and then W_Sec_Store (Agent_W, "agent-tok", "agent-secret"),
-                "Multi-root Secrets: Alice and Agent each store partition secret");
+                and then not W_Sec_Store (Agent_W, "agent-tok", "agent-secret"),
+                "Multi-root Secrets: Alice stores partition secret; unattended Agent refused Store");
          W_Sec_Use (Alice_W, "owner-key", Got_OK, Got_Buf, Got_Len);
          Check (Got_OK and then Got_Len = 15 and then Got_Buf (1 .. 15) = "alice-hw-secret",
                 "Multi-root Secrets: Alice unlocks owner-key with Hardware_Key claim");
@@ -1459,6 +1579,154 @@ begin
          W_Sec_Use (Alice_W, "owner-key", Got_OK, Got_Buf, Got_Len);
          Check (Got_OK and then Got_Len = 15 and then Got_Buf (1 .. 15) = "alice-hw-secret",
                 "Multi-root: Alice Secrets unaffected after Agent Revoke");
+
+         --  ==================================================================
+         --  CTX-002.2: Live 3-Tier Safe Deposit Box (CBVT v2 AES-256-GCM +
+         --  HKDF-SHA384 multi-keyslot, anti-lockout, rate-limit & zeroization)
+         --  ==================================================================
+         declare
+            IKM_HW  : constant String := "hwkey-piv-ecdh-p384-secret-00001";
+            IKM_REC : constant String := "recovery-256bit-backup-key-00002";
+            IKM_BAD : constant String := "wrong-key-material-attempt-99999";
+            RL, R0, R1, R3 : Unsigned_64;
+         begin
+            --  1. Cross-tier isolation: Alice REFUSED Tier_System (0) with Tier_Denied (13).
+            W_Sec_Vault_Op (Alice_W, SP.Vault_Info_Operation, SP.Tier_System, 0, "", 0, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_Error)
+                   and then R0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Tier_Denied)),
+                   "CTX-002.2: non-System domain REFUSED Tier_System with Tier_Denied");
+
+            --  2. Tier_Vault starts LOCKED and refuses Store before unlock.
+            W_Sec_Vault_Op (Alice_W, SP.Vault_Info_Operation, SP.Tier_Vault, 0, "", 0, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_OK) and then (R0 and SP.Info_Flag_Locked) /= 0,
+                   "CTX-002.2: Tier_Vault Safe Deposit Box starts strictly locked");
+            Check (not W_Sec_Store (Alice_W, "auth/totp/alice", "JBSWY3DPEHPK3PXP", Tier => SP.Tier_Vault),
+                   "CTX-002.2: Store into locked Tier_Vault refused");
+
+            --  3. Unlock Tier_Vault with HKDF-SHA384 (initializes CBVT v2 on NVMe).
+            W_Sec_Vault_Op
+              (Alice_W, SP.Unlock_Vault_Operation, SP.Tier_Vault,
+               SP.Slot_Kind_Hardware_Key, IKM_HW, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_OK) and then R0 = 1 and then R1 = 4,
+                   "CTX-002.2: Unlock Tier_Vault initializes FIPS AES-256-GCM CBVT v2 on NVMe");
+
+            --  4. Store hierarchical path inside Tier_Vault; prove Tier_Domain cannot see it!
+            Check (W_Sec_Store (Alice_W, "auth/totp/alice", "JBSWY3DPEHPK3PXP", Tier => SP.Tier_Vault),
+                   "CTX-002.2: Store hierarchical secret auth/totp/alice in Tier_Vault");
+            W_Sec_Use (Alice_W, "auth/totp/alice", Got_OK, Got_Buf, Got_Len, Tier => SP.Tier_Vault);
+            Check (Got_OK and then Got_Len = 16 and then Got_Buf (1 .. 16) = "JBSWY3DPEHPK3PXP",
+                   "CTX-002.2: Read back auth/totp/alice from Tier_Vault");
+            W_Sec_Use (Alice_W, "auth/totp/alice", Got_OK, Got_Buf, Got_Len, Tier => SP.Tier_Domain);
+            Check (not Got_OK,
+                   "CTX-002.2: Tier_Domain isolated from Tier_Vault secret");
+
+            --  5. Anti-lockout: refusing to revoke the last active KEK slot!
+            W_Sec_Vault_Op
+              (Alice_W, SP.Revoke_Slot_Operation, SP.Tier_Vault,
+               SP.Slot_Kind_Hardware_Key, "", 0, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_Error)
+                   and then R0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Anti_Lockout_Denied)),
+                   "CTX-002.2: Anti-lockout refuses revoking final KEK slot");
+
+            --  6. Enroll 2nd KEK slot (256-bit Recovery Key, HKDF-SHA384).
+            W_Sec_Vault_Op
+              (Alice_W, SP.Enroll_Slot_Operation, SP.Tier_Vault,
+               SP.Slot_Kind_Recovery_Key, IKM_REC, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_OK) and then R1 = (4 + 8),
+                   "CTX-002.2: Enroll 2nd KEK slot (Recovery Key) alongside Hardware Key");
+
+            --  7. Lock Tier_Vault -> zeroizes RAM secrets & Master Key!
+            W_Sec_Vault_Op (Alice_W, SP.Lock_Vault_Operation, SP.Tier_Vault, 0, "", 0, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_OK), "CTX-002.2: Lock_Vault succeeds");
+            W_Sec_Use (Alice_W, "auth/totp/alice", Got_OK, Got_Buf, Got_Len, Tier => SP.Tier_Vault);
+            Check (not Got_OK, "CTX-002.2: Locked Tier_Vault refuses Use after zeroization");
+
+            --  8. Rate-limiting: 3 bad unlock attempts trigger exponential backoff -> Rate_Limited!
+            for Try in 1 .. 3 loop
+               W_Sec_Vault_Op
+                 (Alice_W, SP.Unlock_Vault_Operation, SP.Tier_Vault,
+                  SP.Slot_Kind_Auto, IKM_BAD, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+               Check (RL = Unsigned_64 (SP.Reply_Error)
+                      and then R0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Auth_Failed)),
+                      "CTX-002.2: Bad unlock attempt fails with Auth_Failed");
+            end loop;
+            W_Sec_Vault_Op
+              (Alice_W, SP.Unlock_Vault_Operation, SP.Tier_Vault,
+               SP.Slot_Kind_Auto, IKM_REC, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_Error)
+                   and then R0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Rate_Limited)),
+                   "CTX-002.2: 4th attempt during 2s backoff refused with Rate_Limited");
+
+            --  9. Wait past 2s backoff, unlock with 2nd slot (Recovery Key) & decrypt from disk!
+            declare
+               Ignore : constant Unsigned_64 := CuBit.Waits.Sleep_For (2_150);
+               pragma Unreferenced (Ignore);
+            begin
+               null;
+            end;
+            W_Sec_Vault_Op
+              (Alice_W, SP.Unlock_Vault_Operation, SP.Tier_Vault,
+               SP.Slot_Kind_Recovery_Key, IKM_REC, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_OK) and then R1 = (4 + 8),
+                   "CTX-002.2: Recovery Key slot unwraps Master Key & decrypts CBVT v2 from NVMe");
+            W_Sec_Use (Alice_W, "auth/totp/alice", Got_OK, Got_Buf, Got_Len, Tier => SP.Tier_Vault);
+            Check (Got_OK and then Got_Len = 16 and then Got_Buf (1 .. 16) = "JBSWY3DPEHPK3PXP",
+                   "CTX-002.2: Persisted Tier_Vault secret survives Lock -> Recovery Unlock");
+
+            --  10. Automatic zeroization on Op_Freeze_Domain!
+            Check (Broker_Lifecycle (Secrets_Ep, DCA.Op_Freeze_Domain, Alice_Dom.Domain)
+                   and then Broker_Lifecycle (Secrets_Ep, DCA.Op_Unfreeze_Domain, Alice_Dom.Domain),
+                   "CTX-002.2: Freeze + Unfreeze Alice domain on secrets.svc");
+            W_Sec_Vault_Op (Alice_W, SP.Vault_Info_Operation, SP.Tier_Vault, 0, "", 0, RL, R0, R1, R3);
+            Check (RL = Unsigned_64 (SP.Reply_OK) and then (R0 and SP.Info_Flag_Locked) /= 0,
+                   "CTX-002.2: Op_Freeze_Domain automatically zeroized & locked Tier_Vault");
+
+            --  11. Rolling .cbvt.bak corruption self-healing + revoked-slot purge on NVMe!
+            declare
+               Vault_File : constant String :=
+                 "@system/secrets/tier-vlt-" & Hex_64 (DI.To_Word (Alice_Dom.Domain)) & ".cbvt";
+            begin
+               --  Corrupt the primary .cbvt file on NVMe while Tier_Vault is locked.
+               Check (FS_Overwrite_File (Vault_File, "CORRUPTED-CBVT-PRIMARY-PAYLOAD!!"),
+                      "CTX-002.2: Corrupt primary .cbvt on NVMe to test backup recovery");
+
+               --  Unlocking must detect corruption, authenticate .cbvt.bak, and self-heal primary!
+               W_Sec_Vault_Op
+                 (Alice_W, SP.Unlock_Vault_Operation, SP.Tier_Vault,
+                  SP.Slot_Kind_Recovery_Key, IKM_REC, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+               Check (RL = Unsigned_64 (SP.Reply_OK),
+                      "CTX-002.2: Rolling .cbvt.bak self-heals corrupted primary CBVT v2 on NVMe");
+               W_Sec_Use (Alice_W, "auth/totp/alice", Got_OK, Got_Buf, Got_Len, Tier => SP.Tier_Vault);
+               Check (Got_OK and then Got_Len = 16 and then Got_Buf (1 .. 16) = "JBSWY3DPEHPK3PXP",
+                      "CTX-002.2: Recovered Tier_Vault preserves verified secret after primary corruption");
+
+               --  Revoke Hardware Key slot (must purge from BOTH primary AND .cbvt.bak!).
+               W_Sec_Vault_Op
+                 (Alice_W, SP.Revoke_Slot_Operation, SP.Tier_Vault,
+                  SP.Slot_Kind_Hardware_Key, "", 0, RL, R0, R1, R3);
+               Check (RL = Unsigned_64 (SP.Reply_OK) and then R1 = 8,
+                      "CTX-002.2: Revoke_Slot purges revoked factor from both primary and .cbvt.bak");
+
+               W_Sec_Vault_Op (Alice_W, SP.Lock_Vault_Operation, SP.Tier_Vault, 0, "", 0, RL, R0, R1, R3);
+               Check (FS_Overwrite_File (Vault_File, "CORRUPTED-AGAIN-AFTER-REVOKE!!!!"),
+                      "CTX-002.2: Corrupt primary .cbvt a second time after slot revocation");
+
+               --  Revoked Hardware Key MUST FAIL even during .cbvt.bak fallback!
+               W_Sec_Vault_Op
+                 (Alice_W, SP.Unlock_Vault_Operation, SP.Tier_Vault,
+                  SP.Slot_Kind_Auto, IKM_HW, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+               Check (RL = Unsigned_64 (SP.Reply_Error)
+                      and then R0 = Unsigned_64 (SP.Refusal'Enum_Rep (SP.Auth_Failed)),
+                      "CTX-002.2: Revoked Hardware Key cannot unlock purged .cbvt.bak");
+
+               --  Remaining valid Recovery Key recovers cleanly from .cbvt.bak!
+               W_Sec_Vault_Op
+                 (Alice_W, SP.Unlock_Vault_Operation, SP.Tier_Vault,
+                  SP.Slot_Kind_Recovery_Key, IKM_REC, SP.KDF_Mode_HKDF_SHA384, RL, R0, R1, R3);
+               Check (RL = Unsigned_64 (SP.Reply_OK),
+                      "CTX-002.2: Remaining Recovery Key recovers cleanly after second primary corruption");
+            end;
+         end;
       end if;
    end;
 

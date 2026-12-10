@@ -190,19 +190,15 @@ package CuBit.Service_Replacement with SPARK_Mode, Pure is
       and then Health in Minimum_Health_Window_Ms .. Maximum_Health_Window_Ms);
 
    ---------------------------------------------------------------------------
-   --  Signature policy: the seam for owner-signed generations (AUTH-001).
-   --  Nothing is signed or checked today: every program is Unsigned, and
-   --  an unsigned program is admitted only while the device owner's switch
-   --  is on (development). With AUTH-001 a generation signed by the
-   --  owner's token becomes Owner_Signed, and the policy may then require
-   --  it (for example, for any switch requested remotely).
+   --  Signature policy (SIGN-001): every replacement program must carry a
+   --  valid ECDSA P-384 + SHA-384 signature chaining to a trusted builder CA
+   --  in the machine's trust list, within the builder's identity prefix and
+   --  authority ceiling, and not revoked. Unsigned and invalid binaries are
+   --  always refused.
    ---------------------------------------------------------------------------
-   type Signature_Verdict is (Unsigned, Owner_Signed, Signature_Invalid);
+   type Signature_Verdict is (Unsigned, Signed_Valid, Signature_Invalid);
    function Signature_Admits (Verdict : Signature_Verdict; Switch_On : Boolean) return Boolean is
-     (case Verdict is
-        when Unsigned          => Switch_On,
-        when Owner_Signed      => Switch_On,
-        when Signature_Invalid => False);
+     (Verdict = Signed_Valid and then Switch_On);
 
    ---------------------------------------------------------------------------
    --  Admission

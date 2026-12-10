@@ -1,6 +1,8 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with CuBit.Broker_Domains;
 with CuBit.Messages; use CuBit.Messages;
+with Domain_Identities;
 with CuBit.Process_IDs.Text;
 with CuBit.Log_Protocol; use CuBit.Log_Protocol;
 with CuBit.Log_Records;
@@ -39,6 +41,12 @@ procedure Main is
    function Image (Process : Process_ID) return String
      renames CuBit.Process_IDs.Text.Image;
    package Logs renames CuBit.Log_Records;
+   package DI renames Domain_Identities;
+   package Log_Domains is new CuBit.Broker_Domains
+     (Ceiling        => Boolean,
+      Empty_Ceiling  => True,
+      Max_Partitions => 64);
+   Domain_Policies : Log_Domains.Table;
    --  A request refused for want of the badge its operation needs, logged
    --  once per process and operation (CAP-003).
    procedure Report_Refusal (From : Process_ID; What : String) is
@@ -577,11 +585,17 @@ begin
       end loop;
       if Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_PRODUCING then
          --  A launcher opening its registrar channel (LOG-003), or a
-         --  publisher opening its channel.
-         if From /= No_Process and then CuBit.Log_Sources.Is_Registrar (Request.authorityTag) then
+         --  publisher opening its channel (SEC-027.7 H10: refuse No_Domain
+         --  and frozen domains).
+         if From /= No_Process and then CuBit.Log_Sources.Is_Registrar (Request.authorityTag)
+           and then Log_Domains.Is_System_Domain (Request.senderDomain)
+         then
             Source_Registrars.Open
               (Registrars, Identities, From, Request.authorityTag, Request, Now_Ms, Response);
-         elsif From /= No_Process and then May_Publish (Request.authorityTag) then
+         elsif From /= No_Process and then May_Publish (Request.authorityTag)
+           and then DI."/=" (Request.senderDomain, DI.No_Domain)
+           and then not Log_Domains.Is_Frozen (Domain_Policies, Request.senderDomain)
+         then
             Publisher_Rings.Open (Publishers, Store, Budgets, From, Request.authorityTag, Request,
                                   Minimum, Now_Ms, Response);
          else
@@ -591,7 +605,11 @@ begin
          Ignore := CuBit.Channels.Reply_Open (From, Response);
       elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
          --  A reader opening its stream (Subscribe binds it).
-         if From /= No_Process and then May_Invoke (Request.authorityTag, Subscribe) then
+         --  SEC-027.7 (H10): Global log streams are System_Domain-only so
+         --  restricted zones cannot observe other zones' logs.
+         if From /= No_Process and then May_Invoke (Request.authorityTag, Subscribe)
+           and then Log_Domains.Is_System_Domain (Request.senderDomain)
+         then
             Stream_Writers.Open (Writers, From, Request.authorityTag, Request, Response);
          else
             Report_Refusal (From, "opening a reader stream");
@@ -652,7 +670,8 @@ begin
             Report_Refusal (From, Operation'Image (Op));
          end if;
          if From /= No_Process and then Known and then
-           May_Invoke (Request.authorityTag, Op)
+           May_Invoke (Request.authorityTag, Op) and then
+           (Op = Get_Minimum or else Log_Domains.Is_System_Domain (Request.senderDomain))
          then
             Result := Invalid_Request;
             if Request.tag.length = 4 and then Request.tag.protocol = 0

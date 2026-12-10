@@ -80,14 +80,41 @@ fi
 # A compiler for the target is needed for the driver's -dumpspecs step.
 cross=$(cat "$root/userspace/libc/build/cross-gcc")
 # The Ada compiler that builds GNAT (decision D1): nixpkgs' musl cross GNAT
-# of the same version. It has no Ada run-time library of its own, which
-# GCC's build does not need: gnat1 and gnatbind are built from the run-time
-# sources in the tree (STAGE1=False below), and the target libgnat is
-# built from them with it.
-gnat=$(nix build --inputs-from "$root" "nixpkgs#pkgsCross.musl64.buildPackages.gnat15" \
-       --no-link --print-out-paths | grep -v -- "-man$" | head -1)
-gnat_prefix=$gnat/bin/x86_64-unknown-linux-musl-
-export CUBIT_CC_DRIVER=${gnat_prefix}gcc
+# of the same version. Reuse the dev shell's already-materialized CUBIT_GNAT
+# (flake.nix: pkgsCross.musl64.buildPackages.gnat15.cc) when set, avoiding a
+# redundant nix build; wrap it with -B$CUBIT_BINUTILS/bin so collect2 finds ld.
+if [ -n "${CUBIT_GNAT:-}" ] && [ -n "${CUBIT_BINUTILS:-}" ]; then
+    gnat=$CUBIT_GNAT
+    gnat_prefix=$gnat/bin/x86_64-unknown-linux-musl-
+    musl_libc=$(cat "$cross/nix-support/orig-libc")
+    musl_dev=$(cat "$cross/nix-support/orig-libc-dev")
+    cat > "$wrappers/cubit-gnat-driver" <<EOF
+#!/usr/bin/env bash
+exec "${gnat_prefix}gcc" -B"${CUBIT_BINUTILS}/bin" "\$@"
+EOF
+    cat > "$wrappers/cubit-gnat-target" <<EOF
+#!/usr/bin/env bash
+link=1
+for a in "\$@"; do case \$a in -c|-S|-E) link=0 ;; esac; done
+if [ \$link = 1 ]; then
+    exec "${gnat_prefix}gcc" -B"${CUBIT_BINUTILS}/bin" -B"${musl_libc}/lib" -L"${musl_libc}/lib" -isystem "${musl_dev}/include" -static "\$@"
+else
+    exec "${gnat_prefix}gcc" -B"${CUBIT_BINUTILS}/bin" -isystem "${musl_dev}/include" "\$@"
+fi
+EOF
+    chmod +x "$wrappers/cubit-gnat-driver" "$wrappers/cubit-gnat-target"
+    gnat_driver=$wrappers/cubit-gnat-driver
+    gnat_target=$wrappers/cubit-gnat-target
+    gnat_make=gnatmake
+else
+    gnat=$(nix build --inputs-from "$root" "nixpkgs#pkgsCross.musl64.buildPackages.gnat15" \
+           --no-link --print-out-paths | grep -v -- "-man$" | head -1)
+    gnat_prefix=$gnat/bin/x86_64-unknown-linux-musl-
+    gnat_driver=${gnat_prefix}gcc
+    gnat_target=${gnat_prefix}gcc
+    gnat_make=${gnat_prefix}gnatmake
+fi
+export CUBIT_CC_DRIVER=$gnat_driver
 # Everything the compilers read lives under the toolchain place
 # (@nvme:0/toolchain, decision D6): the default include directories too, so
 # cc1 never looks outside it (a directory outside a process's places is
@@ -110,7 +137,7 @@ if [ ! -f Makefile ] || [ "$(cat configure.args 2>/dev/null)" != "$configure_key
     find . -mindepth 1 -delete
     CC=cubit-cc CFLAGS="-O2" CXX=cubit-c++ CXXFLAGS="-O2" LDFLAGS="-static" \
     CC_FOR_BUILD=gcc CXX_FOR_BUILD=g++ \
-    GNATBIND="${gnat_prefix}gnatbind" GNATMAKE="${gnat_prefix}gnatmake" \
+    GNATBIND="${gnat_prefix}gnatbind" GNATMAKE="$gnat_make" \
     acx_cv_cc_gcc_supports_ada=yes \
     AS_FOR_TARGET=as LD_FOR_TARGET=ld AR_FOR_TARGET=ar NM_FOR_TARGET=nm \
     RANLIB_FOR_TARGET=ranlib OBJDUMP_FOR_TARGET=objdump READELF_FOR_TARGET=readelf \
@@ -126,7 +153,7 @@ rm -f gcc/cc1 gcc/gnat1 gcc/gnatbind gcc/xgcc
 # top-level Makefile passes no command-line variables down, so it goes in
 # the gcc directory's make goal.
 make -j"$(nproc)" MAKEINFO=true TARGET-gcc="all STAGE1=False" \
-    GCC_FOR_TARGET="${gnat_prefix}gcc" all-gcc > make.log 2>&1
+    GCC_FOR_TARGET="$gnat_driver" all-gcc > make.log 2>&1
 # The Ada run-time library for programs: libgnat and libgnarl, built by the
 # musl cross GNAT from the same sources, in gcc/ada/rts. Its C parts use
 # GNU extensions musl declares only for _GNU_SOURCE (cpu_set_t), which
@@ -135,9 +162,10 @@ make -j"$(nproc)" MAKEINFO=true TARGET-gcc="all STAGE1=False" \
 # not CFLAGS_FOR_TARGET. Built once per configured tree (a source or patch
 # change starts the tree afresh, above).
 if [ ! -f gcc/ada/rts/libgnat.a ] || [ ! -f gcc/ada/rts/libgnarl.a ]; then
-    rm -rf gcc/ada/rts gcc/stamp-gnatlib* "x86_64-linux-musl/libada/stamp-libada"
+    rm -rf gcc/ada/rts gcc/stamp-gnatlib* "x86_64-linux-musl/libada"
     make -j"$(nproc)" MAKEINFO=true \
-        GCC_FOR_TARGET="${gnat_prefix}gcc $prefix_map" CC_FOR_TARGET="${gnat_prefix}gcc $prefix_map" \
+        GCC_FOR_TARGET="$gnat_target $prefix_map" \
+        CC_FOR_TARGET="$gnat_target $prefix_map" \
         CFLAGS_FOR_TARGET="-g -O2 -D_GNU_SOURCE" \
         all-target-libada > make-libada.log 2>&1
 fi

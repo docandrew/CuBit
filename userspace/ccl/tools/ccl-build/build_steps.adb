@@ -394,6 +394,95 @@ package body Build_Steps is
       return Result (1 .. Count);
    end Places;
 
+   --  Places S's inputs in Root and builds its argv, then spawns the confined
+   --  child without waiting.
+   procedure Prepare_And_Spawn
+     (Store : Build_Store.Store; S : Step; Root : String; Child : out Build_Platform.Child_Process)
+   is
+      use Interfaces.C.Strings;
+      Arguments : Build_Platform.Argument_List (1 .. Natural (S.Arguments.Length) + 1) := [others => Null_Ptr];
+   begin
+      declare
+         Timed : Build_Timing.Scope (Build_Timing.Place_Inputs);
+         pragma Unreferenced (Timed);
+      begin
+         for I of S.Inputs loop
+            declare
+               Target : constant String := Root / To_String (I.Path);
+            begin
+               case I.Kind is
+                  when Tree => Place_Tree (Store.Path_Of (Tree, I.Identity), Target);
+                  when others =>
+                     Make_Parent (Target);
+                     Build_Platform.Link (Store.Path_Of (I.Kind, I.Identity), Target);
+               end case;
+            end;
+         end loop;
+         Ada.Directories.Create_Path (Root / To_String (S.Directory));
+         for O of S.Outputs loop
+            Make_Parent (Root / To_String (O.Path));
+         end loop;
+         --  The trees it reads in place: present and intact before it runs.
+         for A of S.Arguments loop
+            if A.Kind = Tree_Path then
+               Store.Ensure_Tree (A.Tree);
+            end if;
+         end loop;
+      end;
+      Arguments (1) := New_String (Program_Path (Store, S, Root));
+      for N in S.Arguments.First_Index .. S.Arguments.Last_Index loop
+         Arguments (N + 1) := New_String (Render (Store, S, Root, S.Arguments (N)));
+      end loop;
+      begin
+         Build_Platform.Start_Confined
+           (Program => Program_Path (Store, S, Root), Arguments => Arguments,
+            Directory => Root / To_String (S.Directory),
+            Standard_Output => (if S.Capture = 0 then "" else Root / To_String (S.Outputs (S.Capture).Path)),
+            Places => Places (Store, S, Root),
+            Child => Child);
+      exception
+         when others =>
+            for A of Arguments loop
+               Free (A);
+            end loop;
+            raise;
+      end;
+      for A of Arguments loop
+         Free (A);
+      end loop;
+   end Prepare_And_Spawn;
+
+   --  Checks Exit_Status and stores S's declared outputs from Root.
+   procedure Collect_Outputs
+     (Store : Build_Store.Store; S : Step; Root : String; Status : Integer;
+      Outputs : out Digest_Vectors.Vector)
+   is
+   begin
+      Outputs.Clear;
+      if Status /= 0 then
+         Ada.Text_IO.Put_Line (Ada.Text_IO.Standard_Error, "failed: " & Command_Image (Store, S, Root));
+         raise Step_Error with To_String (S.Label) & ": exit status" & Status'Image &
+           " (step directory kept until the next build: " & Root & ")";
+      end if;
+      for O of S.Outputs loop
+         declare
+            Produced : constant String := Root / To_String (O.Path);
+            Stored : Digest;
+         begin
+            if Build_Platform.Is_Symbolic_Link (Produced) or else not GNAT.OS_Lib.Is_Regular_File (Produced) then
+               raise Step_Error with To_String (S.Label) & ": did not produce " & To_String (O.Path);
+            end if;
+            declare
+               Timed : Build_Timing.Scope (Build_Timing.Output_Hash);
+               pragma Unreferenced (Timed);
+            begin
+               Store.Put_File (Produced, Output_Kind (O), Stored);
+            end;
+            Outputs.Append (Stored);
+         end;
+      end loop;
+   end Collect_Outputs;
+
    --  Runs S in its claimed directory Root and stores its outputs. On a
    --  failure the directory is kept for inspection (the claim is released
    --  by the caller).
@@ -446,30 +535,85 @@ package body Build_Steps is
       for A of Arguments loop
          Free (A);
       end loop;
-      if Status /= 0 then
-         Ada.Text_IO.Put_Line (Ada.Text_IO.Standard_Error, "failed: " & Command_Image (Store, S, Root));
-         raise Step_Error with To_String (S.Label) & ": exit status" & Status'Image &
-           " (step directory kept until the next build: " & Root & ")";
-      end if;
-      for O of S.Outputs loop
-         declare
-            Produced : constant String := Root / To_String (O.Path);
-            Stored : Digest;
-         begin
-            if Build_Platform.Is_Symbolic_Link (Produced) or else not GNAT.OS_Lib.Is_Regular_File (Produced) then
-               raise Step_Error with To_String (S.Label) & ": did not produce " & To_String (O.Path);
-            end if;
-            declare
-               Timed : Build_Timing.Scope (Build_Timing.Output_Hash);
-               pragma Unreferenced (Timed);
-            begin
-               Store.Put_File (Produced, Output_Kind (O), Stored);
-            end;
-            Outputs.Append (Stored);
-         end;
-      end loop;
+      Collect_Outputs (Store, S, Root, Status, Outputs);
       Failed := False;
    end Execute;
+
+   procedure Start
+     (Store : Build_Store.Store; S : Step;
+      Cached : out Boolean; Result : out Outcome; Active : out Running_Step)
+   is
+      Found : Boolean;
+      Place : constant Digest := Shape (S);
+      Released : Boolean := False;
+   begin
+      Cached := False;
+      Active := (others => <>);
+      Result := (Step_Identity => Identity (S), others => <>);
+      Recall (Store, Result.Step_Identity, S, Result.Outputs, Found);
+      if Found then
+         Cached := True;
+         return;
+      end if;
+      declare
+         Root : constant String := Store.Claim_Step (Place, To_String (S.Label));
+         Child : Build_Platform.Child_Process;
+      begin
+         Recall (Store, Result.Step_Identity, S, Result.Outputs, Found);
+         if Found then
+            Released := True;
+            Store.Release_Step (Place);
+            Cached := True;
+            return;
+         end if;
+         Prepare_And_Spawn (Store, S, Root, Child);
+         Active := (The_Step => S, Step_Identity => Result.Step_Identity, Place => Place,
+                    Root => To_Unbounded_String (Root), Child => Child);
+      exception
+         when others =>
+            if not Released then
+               Store.Release_Step (Place, Keep => True);
+            end if;
+            raise;
+      end;
+   end Start;
+
+   procedure Finish
+     (Store : Build_Store.Store; Active : in out Running_Step;
+      Exit_Status : Integer; Result : out Outcome)
+   is
+      Failed : Boolean := True;
+      Released : Boolean := False;
+   begin
+      Result := (Step_Identity => Active.Step_Identity, others => <>);
+      Collect_Outputs (Store, Active.The_Step, To_String (Active.Root), Exit_Status, Result.Outputs);
+      Failed := False;
+      Result.Ran := True;
+      Store.Put_Action
+        (Result.Step_Identity, Action_Record (Result.Step_Identity, Active.The_Step, Result.Outputs),
+         Result.Not_Reproducible);
+      Released := True;
+      Store.Release_Step (Active.Place);
+      Active.Child := Build_Platform.No_Child;
+   exception
+      when others =>
+         if not Released then
+            Store.Release_Step (Active.Place, Keep => Failed);
+            Active.Child := Build_Platform.No_Child;
+         end if;
+         raise;
+   end Finish;
+
+   procedure Release_Aborted
+     (Store : Build_Store.Store; Active : in out Running_Step; Keep : Boolean := False)
+   is
+      use type Build_Platform.Child_Process;
+   begin
+      if Active.Child /= Build_Platform.No_Child then
+         Store.Release_Step (Active.Place, Keep => Keep);
+         Active.Child := Build_Platform.No_Child;
+      end if;
+   end Release_Aborted;
 
    procedure Run (Store : Build_Store.Store; S : Step; Result : out Outcome) is
       Found : Boolean;

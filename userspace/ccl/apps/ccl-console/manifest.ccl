@@ -59,21 +59,28 @@
     (service "graphics-observer" "graphics-observer")
     # debug.*: the debugger engine (DBG-001), Observe only: procmgr mints
     # Debug_Observe within the user session's debug envelope.
-    (service "debug-session" "debug-session")]
+    (service "debug-session" "debug-session")
+    # :snapshots / :snapshot ...: thin IPC client to snapshots.svc (zero
+    # Storehouse, toolchain, or secrets-vault filesystem scopes in the REPL).
+    (service "snapshots-observer" "snapshots-observer")
+    (service "snapshots-control" "snapshots-control")
+    # Enterprise Trust Zone CLI (`zone-create`, `zone-pause`, `zone-resume`, `zone-wipe`).
+    (service "domain-control" "domain-control")]
   # Without these the console runs; lexicon.*, system.*, wifi.*, llm.*,
   # secrets.*, net.* and machine.* say why not (machine.*, power.* and
   # graphics.* are then absent).
   optional => ["series" "lexicon" "installer" "network-stack" "wifi" "llm" "secrets" "tls" "resolver" "power" "power-sources"
-               "power-profile" "graphics-observer" "debug-session"]
+               "power-profile" "graphics-observer" "debug-session" "snapshots-observer" "snapshots-control" "domain-control"]
   scopes => [
     (config-all [File_Right.Read])
     # Every series, read only.
     (Scope.Metrics Scope_Place.Everything)
-    # :files, :save and :load; and the files handed to programs it starts.
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@nvme:0/work")
+    # :files, :save and :load; active Zone workspace plus system dev work tree.
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/work")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@mem:0/work")
     # The toolchain, read-only: handed to gcc (its toolchain parameter).
-    (filesystem [File_Right.Read] "@nvme:0/toolchain")
+    (filesystem [File_Right.Read] "@system/toolchain")
     # USB sticks (FS-034): files, and fs.eject (it needs write access to
     # the whole volume); by position until removable places have labels.
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@usb:0")
@@ -81,7 +88,7 @@
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@usb:2")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@usb:3")
     # bible.*: the Bible's translations (APP-005), read only.
-    (filesystem [File_Right.Read] "@nvme:0/Assets/cubit-bible/")
+    (filesystem [File_Right.Read] "@system/Assets/cubit-bible/")
     (filesystem [File_Right.Read] "@cd:0/Assets/cubit-bible/")
     # Apps built on this machine (ccl-build's products, cubit-remote put):
     # read only, the staging area alone, not the rest of @system/work.
@@ -99,4 +106,4 @@
   # found again by (programs.refresh); procmgr starts one only with the
   # read scope above and the Desktop's Allow app replacement switch on.
   may_launch => [(Launch "as.app") (Launch "ld.app") (Launch "toolchain/bin/gcc")
-    (Launch "@system/work/remote/out/")])
+    (Launch "wc.app") (Launch "sysinfo.app") (Launch "@system/work/remote/out/")])

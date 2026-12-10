@@ -30,5 +30,5 @@
   scopes => [
     # The session record (agent-agent-app.session) and the files a
     # Diagnose mission may read.
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@nvme:0/work")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/work")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@mem:0/work")])

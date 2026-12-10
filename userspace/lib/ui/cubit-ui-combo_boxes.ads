@@ -16,16 +16,21 @@ package CuBit.UI.Combo_Boxes is
       Count : Natural range 0 .. Max_Choices := 0;
    end record;
    type Combo_State is private;
-   subtype ID_Base is Positive range 1 .. Natural'Last - Max_Choices - 1;
-   -- Reserve Base .. Base+65: field, choices, popup shield.
+   subtype ID_Base is Positive range 1 .. Natural'Last - Max_Choices - 2;
+   -- Reserve Base .. Base+66: field, choices, popup shield, popup scrollbar.
    function Choice_ID (Base : ID_Base; Index : Positive)
       return Controls.Control_ID with Pre => Index <= Max_Choices;
+   function Scrollbar_ID (Base : ID_Base) return Controls.Control_ID;
    function Is_Combo_Control (Base : ID_Base; Target : Controls.Control_ID)
       return Boolean;
    function Selection (State : Combo_State) return Natural;
    function Is_Open (State : Combo_State) return Boolean;
    procedure Set_Selection (State : in out Combo_State; Definition : Model;
                             Index : Natural);
+   -- Update selection after a background model rebuild without closing an
+   -- open dropdown popup.
+   procedure Sync_Selection (State : in out Combo_State; Definition : Model;
+                             Index : Natural);
    procedure Dismiss (State : in out Combo_State);
    procedure Draw
      (C : Canvas; Map : in out Controls.Control_Map; State : Combo_State;
@@ -62,6 +67,7 @@ package CuBit.UI.Combo_Boxes is
 private
    type Combo_State is record
       Selected, Highlighted : Natural range 0 .. Max_Choices := 0;
+      Scroll_Top : Natural range 0 .. Max_Choices := 0;
       Opened, Hot, Dragging : Boolean := False;
    end record;
 end CuBit.UI.Combo_Boxes;

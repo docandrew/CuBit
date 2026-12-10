@@ -29,28 +29,42 @@ package USB_Device_Roles with SPARK_Mode => On is
       Kind     : Role := Unsupported;
       Mouse    : Boolean := False;
       Keyboard : Boolean := False;
+      CCID     : Boolean := False;
+      FIDO     : Boolean := False;
    end record;
 
    function Select_Roles
      (C : Configuration; Mouse_Free, Keyboard_Free, Storage_Free : Boolean;
-      CCID_Free : Boolean := False)
+      CCID_Free : Boolean := False; FIDO_Free : Boolean := False)
       return Selection
    is
      (if C.Hub.Present then (Kind => Hub_Role, others => False)
       elsif C.Storage.Present and then Storage_Free then (Kind => Storage_Role, others => False)
-      elsif C.CCID.Present and then CCID_Free then (Kind => CCID_Role, others => False)
+      elsif (C.CCID.Present and then CCID_Free) or else (C.FIDO.Present and then FIDO_Free)
+      then (Kind => CCID_Role,
+            Mouse => False,
+            Keyboard => False,
+            CCID => C.CCID.Present and then CCID_Free,
+            FIDO => C.FIDO.Present and then FIDO_Free)
       elsif (C.Mouse.Present and then Mouse_Free) or else (C.Keyboard.Present and then Keyboard_Free)
       then (Kind => HID_Role,
             Mouse => C.Mouse.Present and then Mouse_Free,
-            Keyboard => C.Keyboard.Present and then Keyboard_Free)
+            Keyboard => C.Keyboard.Present and then Keyboard_Free,
+            CCID => False,
+            FIDO => False)
       else (Kind => Unsupported, others => False))
    with Post =>
      (if Select_Roles'Result.Kind = HID_Role then
         Select_Roles'Result.Mouse = (C.Mouse.Present and then Mouse_Free)
         and then Select_Roles'Result.Keyboard = (C.Keyboard.Present and then Keyboard_Free)
         and then (Select_Roles'Result.Mouse or else Select_Roles'Result.Keyboard))
+     and then (if Select_Roles'Result.Kind = CCID_Role then
+                 Select_Roles'Result.CCID = (C.CCID.Present and then CCID_Free)
+                 and then Select_Roles'Result.FIDO = (C.FIDO.Present and then FIDO_Free)
+                 and then (Select_Roles'Result.CCID or else Select_Roles'Result.FIDO))
      and then (if not C.Hub.Present and then not (C.Storage.Present and then Storage_Free)
-                 and then not (C.CCID.Present and then CCID_Free)
+                 and then not ((C.CCID.Present and then CCID_Free)
+                               or else (C.FIDO.Present and then FIDO_Free))
                  and then C.Mouse.Present and then Mouse_Free
                then Select_Roles'Result.Kind = HID_Role and then Select_Roles'Result.Mouse);
 

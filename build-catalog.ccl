@@ -65,6 +65,19 @@
                 (Unit_Code ["sparktlscrypto-aes_gcm_avx512.adb" "sparktlscrypto-chacha20_avx512.adb"
                             "sparktlscrypto-poly1305_avx512.adb" "sparktlscrypto-poly1305_avx512_ifma.adb"]
                            "crate-avx512")])
+    # SPARKX509, fetched at the commit flake.nix pins (for SIGN-001 X.509
+    # builder certificate chain verification inside procmgr and tools).
+    (Library name => "sparkx509"
+      origin => (fetch_tar_gz
+        "https://codeload.github.com/docandrew/sparkx509/tar.gz/24013bc33c88f9028e806216c7a397a7e60f1e6b"
+        (SHA256_Digest 0x948aaed5 0xb21fb273 0x0a9027de 0x9f468ce7
+                       0x16a2b31f 0xf119fb39 0x94bb2e0f 0x7c87bb90))
+      code => (Library_Code.Profile "crate")
+      sources => ["src"])
+    # SIGN-001 signed binary verification and trust-list codec (SPARK-proved).
+    (Library name => "signing"
+      code => (Library_Code.Profile "crate")
+      sources => ["userspace/lib/signing"])
     # wifi.svc's 802.11 crypto (docs/wifi.md, W2): compositions of
     # the two crates, every unit proved (tests/wifi-crypto/run.sh --prove).
     # A component using it names the crates too.

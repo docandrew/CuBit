@@ -8,19 +8,19 @@
   (service network-stack 3 read-write)
   (service process-manager 4 read-write (client Process_Manager))
   (service filesystem 6 read-write)
-  (service device-manager 7 read-write)
+  (service device-manager 7 read-write (tier tcb))
   (service mixer 9 read-write)
   (service config 11 read-write (client Config))
   (service logstore 13 read-write (client Logstore))
   (service ipc-test 14 read-write)
   (service desktop 15 read-write)
-  (service display 16 read-write)
-  (service gpu 17 read-write)
+  (service display 16 read-write (tier tcb))
+  (service gpu 17 read-write (tier tcb))
   (service ccl-test-host 18 read-write)
   (service clock 19 read-write)
-  (service mixer-control 20 read-write)
+  (service mixer-control 20 read-write (tier admin))
   (service log-observer 21 read-write (client Log_Observer))
-  (service clock-control 22 read-write)
+  (service clock-control 22 read-write (tier admin))
   (service tls 23 read-write)
   (service metrics 24 read-write)
   (service metrics-observer 25 read-write)
@@ -30,17 +30,17 @@
   (service lexicon 28 read-write)
   # The ACPI namespace service (acpi.svc); clients get the observer badge
   # (ACPI_Protocol.Observer_Tag).
-  (service acpi 29 read-write)
+  (service acpi 29 read-write (tier tcb))
   # Startup only: CuBit.Disk_Install, CuBit.Installer_Protocol.
-  (service disk-install 30 read-write)
-  (service installer 31 read-write)
-  (service i2c 32 read-write)
+  (service disk-install 30 read-write (tier tcb))
+  (service installer 31 read-write (tier admin))
+  (service i2c 32 read-write (tier tcb))
   # wifi.svc (docs/wifi.md): (wifi.join), (wifi.passphrase) ...
-  (service wifi 33 read-write)
+  (service wifi 33 read-write (tier admin))
   # netmgr.svc (CuBit.Net_Manager_Control): the Deskbar watches every
   # interface and applies per-interface settings through it.
-  (service netmgr 12 read-write)
-  (service gpio 34 read-write)
+  (service netmgr 12 read-write (tier admin))
+  (service gpio 34 read-write (tier tcb))
   # 35 was acpi-backend.svc's named-register role; retired with the ACPI
   # pair (ACPI-ONE-001): acpi.svc holds the hardware itself.
   # Test only: the startup-wait headless test's late provider
@@ -53,14 +53,14 @@
   # Desktop's read-only copy of a composed frame (CuBit.Display_Capture):
   # only a startup entry approving (display-capture approve-declared) gets
   # this endpoint, badged with CuBit.Display_Capture.Authority_Tag.
-  (service display-capture 39 read-write)
+  (service display-capture 39 read-write (tier tcb))
   # System_Publications.ACPI_PCI_Windows_Role; only acpi.svc's startup entry
   # approving (acpi-hardware ...) and (acpi-pci-config ...) gets it.
-  (service acpi-pci-windows 40 read-write)
-  (service acpi-power 41 read-write)
-  (service power 42 read-write)
-  (service power-desktop 43 read-write)
-  (service power-console 44 read-write)
+  (service acpi-pci-windows 40 read-write (tier tcb))
+  (service acpi-power 41 read-write (tier tcb))
+  (service power 42 read-write (tier admin))
+  (service power-desktop 43 read-write (tier tcb))
+  (service power-console 44 read-write (tier admin))
   # Launch badges (CAP-012, docs/authority-model.md 7.5): procmgr's endpoint
   # badged for launching into the user session. A launched program gets its
   # install approval within the session's envelope, never its requester's
@@ -82,8 +82,8 @@
   # GPU-014: devmgr's renderer report (CuBit.Graphics_Report), startup plan
   # only: graphics-observer reads it (Observer_Tag), graphics-poster posts
   # an entry (Poster_Tag; Desktop for its outputs).
-  (service graphics-observer 50 read-write)
-  (service graphics-poster 51 read-write)
+  (service graphics-observer 50 read-write (tier admin))
+  (service graphics-poster 51 read-write (tier tcb))
   # WEB-006: the program's launcher (CuBit.Launcher_Endpoints), the process
   # whose launch started it: procmgr's endpoint to it, badged Tag, never
   # with Grant. The launcher's libc answers channel meetings through it
@@ -96,6 +96,13 @@
   # PWR-002: CPU HWP profile, live telemetry, and policy reload (CuBit.CPU_Power):
   # badged Profile_Tag without shutdown authority or Grant.
   (service power-profile 55 read-write)
+  # System Snapshots coordinator (snapshots.svc): split read-only observer and
+  # System/Admin control roles, badged by procmgr (CuBit.Snapshot_Protocol).
+  (service snapshots-observer 56 read-write)
+  (service snapshots-control 57 read-write (tier admin))
+  # CTX-002.3: Scoped Trust Domain management role (procmgr Domain_Control_Tag,
+  # Admin_Control tier: create/freeze/unfreeze/revoke non-System zones).
+  (service domain-control 58 read-write (client Process_Manager) (tier admin))
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)
@@ -117,4 +124,5 @@
   (notification power 42 publish-and-manage)
   (notification debug-target 47 publish-and-manage)
   (notification file-picker 53 publish-and-manage)
-  (notification hwkey 54 publish-and-manage))
+  (notification hwkey 54 publish-and-manage)
+  (notification snapshots 56 publish-and-manage))

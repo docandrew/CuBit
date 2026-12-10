@@ -31,7 +31,7 @@ procedure Switch_Tests is
 
    Good : constant SR.Authority_Facts :=
      (Entry_Known => True, Entry_Replaceable => True, Requester_Stages => True,
-      Switch_On => True, Signature => SR.Unsigned, In_Progress => False);
+      Switch_On => True, Signature => SR.Signed_Valid, In_Progress => False);
 
    function Refused (F : SR.Authority_Facts; Why : SR.Refusal) return Boolean is
       D : constant SR.Decision := SR.Authorize (F);
@@ -59,8 +59,10 @@ begin
           "authorize: a requester that does not stage the program");
    Check (Refused ((Good with delta Switch_On => False), SR.Switch_Off),
           "authorize: Allow app replacement off");
+   Check (Refused ((Good with delta Signature => SR.Unsigned), SR.Unsigned_Refused),
+          "authorize: an unsigned program is refused (SIGN-001)");
    Check (Refused ((Good with delta Signature => SR.Signature_Invalid), SR.Unsigned_Refused),
-          "authorize: an invalid signature (AUTH-001 seam)");
+          "authorize: an invalid signature is refused (SIGN-001)");
    Check (Refused ((Good with delta In_Progress => True), SR.Busy), "authorize: another switch in progress");
    Check (Refused ((Good with delta Switch_On => False, Entry_Replaceable => False), SR.Not_Replaceable),
           "authorize: policy is reported before the switch");
@@ -300,8 +302,10 @@ begin
              "boot staging: Allow app replacement off refuses it (Switch_Off)");
       Check (not Staged ((Good with delta Requester_Stages => False)),
              "boot staging: a requester that does not stage the program is refused");
+      Check (not Staged ((Good with delta Signature => SR.Unsigned)),
+             "boot staging: an unsigned program is refused (SIGN-001)");
       Check (not Staged ((Good with delta Signature => SR.Signature_Invalid)),
-             "boot staging: an invalid signature is refused");
+             "boot staging: an invalid signature is refused (SIGN-001)");
       Check (SR.Stage_Request_Valid (8, 80, 0) and then not SR.Stage_Request_Valid (8, 0, 0)
              and then not SR.Stage_Request_Valid (8, 80, 1),
              "boot staging: names a program, no deadlines");
@@ -319,6 +323,8 @@ begin
              = BG.Program_Unreadable, "boot pins: a missing storehouse object: Program_Unreadable");
       Check (BG.Judge ((All_Hold with delta Content_Matches => False)) = BG.Content_Mismatch,
              "boot pins: damaged bytes (not their SHA-256 name): Content_Mismatch");
+      Check (BG.Judge ((All_Hold with delta Signature_Valid => False)) = BG.Signature_Refused,
+             "boot pins: unsigned or invalid SIGN-001 signature: Signature_Refused");
       Check (BG.Judge ((All_Hold with delta Same_Manifest => False)) = BG.Manifest_Changed,
              "boot pins: another manifest: Manifest_Changed");
       Check (BG.Judge ((All_Hold with delta Image_Readable => False)) = BG.Image_Unreadable,

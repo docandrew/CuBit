@@ -48,8 +48,10 @@ is
    begin
       Revoke_Target := S.Guest_Root;
       S.Guest_Root := DI.No_Domain;
-      S.Mode := Active_Session;
-      S.Active_Root := DI.System_Domain;
+      --  SEC-027.4: Leaving Guest MUST lock the seat to the Greeter rather than
+      --  unauthentically dropping into the Owner's active session.
+      S.Mode := Locked_Greeter;
+      S.Active_Root := DI.No_Domain;
    end Exit_Guest;
 
    procedure Lemma_Seat_Isolation

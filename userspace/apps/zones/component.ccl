@@ -1,0 +1,9 @@
+# Zones (CTX-002.3 Slice 1): deployment-agnostic Trust Domain Floorplan,
+# Hierarchy & Live Inspector. Zero hardcoded zone names; reads live Trust
+# Domains, 5-W Effective Authority, per-zone process telemetry, config-driven
+# principal templates (`trust.zone.*`), and `logstore.svc` audit events.
+(Component name => "zones" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["shared/capabilities" "userspace/ccl/src"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

@@ -68,8 +68,9 @@ package TCP_Flow with SPARK_Mode is
       Probes     : Probe_Count := 0;
    end record;
 
-   function Valid (F : Flow; P : EP.Chunks.Pool) return Boolean is
-     (EP.Valid (F.E, P) and then TCP_Congestion.Valid (F.CC))
+   function Valid (F : Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool) return Boolean is
+     (EP.Chunks.Valid (P) and then EP.RX_Chunks.Valid (RX_P) and then
+      EP.Valid (F.E, P, RX_P) and then TCP_Congestion.Valid (F.CC))
    with Ghost;
 
    --  Bytes sent and not yet acknowledged.
@@ -94,42 +95,46 @@ package TCP_Flow with SPARK_Mode is
       then Natural (Distance (F.E.C.Snd_Una, F.E.Rtx)) else TCP_Congestion.Maximum_Cwnd);
 
    --  Our SYN is sent now; its retransmission timer starts.
-   procedure Open_Active (F : out Flow; P : EP.Chunks.Pool; Me : EP.Chunks.Owner_Id;
+   procedure Open_Active (F : out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
+                          Me : EP.Chunks.Owner_Id; RX_Me : EP.RX_Chunks.Owner_Id;
                           ISS : Seq; MSS : TCP_Congestion.Segment_Size; Now : Time)
    with
-     Pre  => EP.Chunks.Valid (P),
-     Post => Valid (F, P) and then F.E.C.St = Syn_Sent and then F.Armed and then
+     Pre  => EP.Chunks.Valid (P) and then EP.RX_Chunks.Valid (RX_P),
+     Post => Valid (F, P, RX_P) and then F.E.C.St = Syn_Sent and then F.Armed and then
              F.Retries = 0;
 
-   procedure Open_Passive (F : out Flow; P : EP.Chunks.Pool; Me : EP.Chunks.Owner_Id;
+   procedure Open_Passive (F : out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
+                           Me : EP.Chunks.Owner_Id; RX_Me : EP.RX_Chunks.Owner_Id;
                            MSS : TCP_Congestion.Segment_Size)
    with
-     Pre  => EP.Chunks.Valid (P),
-     Post => Valid (F, P) and then F.E.C.St = Listen and then not F.Armed;
+     Pre  => EP.Chunks.Valid (P) and then EP.RX_Chunks.Valid (RX_P),
+     Post => Valid (F, P, RX_P) and then F.E.C.St = Listen and then not F.Armed;
 
    --  The next segment to send now, if any: bounded by the MSS, the
    --  congestion allowance and the peer's window.
-   procedure Send (F : in out Flow; P : EP.Chunks.Pool; Now : Time;
-                   Data : out EP.Sends.Byte_Array; First : out Seq;
+   procedure Send (F : in out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
+                   Now : Time; Data : out EP.Sends.Byte_Array; First : out Seq;
                    Taken : out EP.Sends.Byte_Count; FIN : out Boolean)
    with
-     Pre  => Valid (F, P) and then
+     Pre  => Valid (F, P, RX_P) and then
              F.E.C.St in Established | Close_Wait | Fin_Wait_1 | Closing | Last_Ack and then
              Data'First = 1 and then Data'Length >= F.CC.SMSS,
-     Post => Valid (F, P) and then
+     Post => Valid (F, P, RX_P) and then
              Taken <= F.CC.SMSS and then
              Taken <= TCP_Congestion.Allowance
                         (F'Old.CC, Pipe (F'Old), Natural (F'Old.E.C.Snd_Wnd)) and then
              (if In_Flight (F) then F.Armed);
 
    --  A segment arrived. A passive open's SYN-ACK starts the timer.
-   procedure Arrive (F : in out Flow; P : in out EP.Chunks.Pool; Now : Time; S : Segment;
-                     Payload : EP.Receives.Byte_Array; New_ISS : Seq; O : out Outcome)
+   procedure Arrive (F : in out Flow; P : in out EP.Chunks.Pool; RX_P : in out EP.RX_Chunks.Pool;
+                     Now : Time; S : Segment; Payload : EP.Receives.Byte_Array;
+                     New_ISS : Seq; O : out Outcome)
    with
-     Pre  => Valid (F, P) and then Payload'First = 1 and then
+     Pre  => Valid (F, P, RX_P) and then Payload'First = 1 and then
              Payload'Length = Natural (S.Length),
-     Post => Valid (F, P) and then
+     Post => Valid (F, P, RX_P) and then
              EP.Sends.Isolated (EP.Sends.Owner_Of (F.E.S), P'Old, P) and then
+             EP.Receives.Isolated (EP.Receives.Owner_Of (F.E.R), RX_P'Old, RX_P) and then
              (if F.E.C.St = Syn_Received then F.Armed) and then
              (if F.E.C.St in Closed | Listen then not F.Armed) and then
              (if Distance (F'Old.E.C.Snd_Una, F.E.C.Snd_Una) in 1 .. TCP_Congestion.Maximum_Cwnd and then
@@ -139,10 +144,11 @@ package TCP_Flow with SPARK_Mode is
    --  The retransmission deadline passed (RFC 6298 5.4 - 5.7): back off
    --  and restart the timer; the caller resends (the SYN or SYN-ACK, or
    --  through Send).
-   procedure Retransmit_Timeout (F : in out Flow; P : EP.Chunks.Pool; Now : Time)
+   procedure Retransmit_Timeout (F : in out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
+                                 Now : Time)
    with
-     Pre  => Valid (F, P) and then F.E.C.St in Syn_Sent | Synchronized_State,
-     Post => Valid (F, P) and then not F.Timing and then F.Armed and then
+     Pre  => Valid (F, P, RX_P) and then F.E.C.St in Syn_Sent | Synchronized_State,
+     Post => Valid (F, P, RX_P) and then not F.Timing and then F.Armed and then
              F.Retries = Natural'Min (F'Old.Retries + 1, Maximum_Retries);
 
    --  An ICMP "packet too big" for this connection, already validated by
@@ -150,12 +156,12 @@ package TCP_Flow with SPARK_Mode is
    --  sent again at the new size, at once. No backoff, and the window is
    --  kept (RFC 8201 5.4: not a congestion signal); the resent segments
    --  are not timed (Karn).
-   procedure Path_MTU_Reduced (F : in out Flow; P : EP.Chunks.Pool;
+   procedure Path_MTU_Reduced (F : in out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
                                SMSS : TCP_Congestion.Segment_Size)
    with
-     Pre  => Valid (F, P) and then F.E.C.St in Synchronized_State and then
+     Pre  => Valid (F, P, RX_P) and then F.E.C.St in Synchronized_State and then
              SMSS < F.CC.SMSS,
-     Post => Valid (F, P) and then F.CC.SMSS = SMSS and then F.E.C = F.E.C'Old and then
+     Post => Valid (F, P, RX_P) and then F.CC.SMSS = SMSS and then F.E.C = F.E.C'Old and then
              F.Retries = F.Retries'Old and then F.Armed = F.Armed'Old and then
              not F.Timing;
 

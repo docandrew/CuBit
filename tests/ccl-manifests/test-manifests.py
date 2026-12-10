@@ -460,6 +460,55 @@ class Manifests(unittest.TestCase):
                 self.assertIn(old, source)
                 self.reject(source.replace(old, new, 1), CATALOG, message)
 
+    def test_typed_process_result_descriptor_and_binding(self):
+        """The result form: a manifest-declared result type becomes a
+        .cubit.result descriptor (magic RSLT, canonical signature, SHA-256)
+        and generated Process_Result package (Encode, Publish, Return_Value)."""
+        import hashlib
+        source = (
+            '(type Wc_Parameters (record (path String "") (content String "")))\n'
+            '(type Wc_Result (record (lines Integer) (words Integer) (bytes Integer) (ok Boolean)))\n'
+            '(Executable_Manifest\n'
+            '  identity => "com.cubit.wc"\n'
+            '  version => "0.1.0"\n'
+            '  requests => [(service "clock" "clock")]\n'
+            '  parameters => (Parameter_Signature.Declared "Wc_Parameters")\n'
+            '  result => (Result_Signature.Declared "Wc_Result"))\n')
+        result = self.compile(source, CATALOG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sections = self.sections(result.stdout)
+        self.assertIn('.cubit.parameters', sections)
+        self.assertIn('.cubit.result', sections)
+        section = sections['.cubit.result']
+        self.assertEqual(section[:4], b'RSLT')
+        version, sig_len = struct.unpack_from('<HH', section, 4)
+        self.assertEqual(version, 1)
+        root_len = section[40]
+        root = section[41:41 + root_len]
+        signature = section[41 + root_len:]
+        self.assertEqual(root, b'Wc_Result')
+        self.assertEqual(len(signature), sig_len)
+        self.assertEqual(signature,
+                         b'(type Wc_Result (record (lines Integer) (words Integer) (bytes Integer) (ok Boolean)))')
+        self.assertEqual(section[8:40], hashlib.sha256(signature).digest())
+        spec = (self.directory / 'process_result.ads').read_text()
+        body = (self.directory / 'process_result.adb').read_text()
+        self.assertIn('type Wc_Result_Value is record', spec)
+        self.assertIn('procedure Encode', spec)
+        self.assertIn('procedure Return_Value (Item : Wc_Result_Value)', spec)
+        self.assertIn('CuBit.Process_Results.Publish', body)
+        # Missing result type is refused cleanly.
+        self.reject(source.replace('"Wc_Result")', '"No_Such_Result")', 1), CATALOG,
+                    'result names "No_Such_Result", a type this manifest does not declare')
+        # Omitted result emits no .cubit.result section and an empty Process_Result.
+        no_res = self.compile(
+            '(Executable_Manifest identity => "com.cubit.plain" version => "0.1.0" '
+            'requests => [(service "clock" "clock")])\n', CATALOG)
+        self.assertEqual(no_res.returncode, 0, no_res.stderr)
+        self.assertNotIn('.cubit.result', self.sections(no_res.stdout))
+        self.assertIn('declares no typed process result',
+                      (self.directory / 'process_result.ads').read_text())
+
     def test_manifest_comments_do_not_count_against_the_source_limit(self):
         """Regression: comments counted against the CCL source limit, so a
         well-commented manifest (ccl-console's, gcc's driver) failed with

@@ -1,0 +1,56 @@
+with "../../lib/tls/sparktls_cubit.gpr";
+with "../../lib/ui/fonts_native.gpr";
+
+project CuSSH is
+   for Languages use ("Ada");
+   for Source_Dirs use
+     (".",
+      "build/generated",
+      "../../lib/ui",
+      "../../lib/input",
+      "../../lib/theme",
+      "../../lib/compositor",
+      "../../lib/display",
+      "../../lib/terminal",
+      "../../lib/ssh",
+      "../../lib/auth",
+      "../../allocator/src");
+   for Object_Dir use "build";
+   for Main use ("main.adb");
+   for Runtime ("Ada") use "../../runtime";
+   for Library_Dir use "";
+
+   Base_Switches :=
+     ("-O2", "-march=x86-64-v3", "-gnat2022", "-fstack-usage",
+      "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+   Fast_Switches :=
+     ("-O3", "-march=x86-64-v3", "-gnat2022", "-fstack-usage",
+      "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+
+   package Builder is
+      for Executable ("main.adb") use "cussh.app";
+      for Default_Switches ("Ada") use
+        ("-g", "-gnatw.X", "-s", "-v", "-nostdlib");
+   end Builder;
+
+   package Compiler is
+      for Default_Switches ("Ada") use Base_Switches;
+      for Switches ("client_raster.adb") use Fast_Switches;
+      for Switches ("client_glyph_blend.adb") use Fast_Switches;
+      for Switches ("vt_scanner.adb") use Fast_Switches & ("-mavx2");
+      for Switches ("vt_parser.adb") use Fast_Switches & ("-gnatp");
+      for Switches ("vt_screen.adb") use Fast_Switches;
+   end Compiler;
+
+   package Binder is
+      for Default_Switches ("Ada") use ("-d_C");
+   end Binder;
+
+   package Linker is
+      for Default_Switches ("Ada") use
+        ("-nostdlib", "-static", "-no-pie",
+         "-Wl,-z,stack-size=16777216", "-lgnat-user",
+         "-T", "../../c/link.ld", "../../c/build/crt0.o",
+         "build/manifest.o");
+   end Linker;
+end CuSSH;

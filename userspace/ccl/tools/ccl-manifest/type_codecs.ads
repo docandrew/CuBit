@@ -23,17 +23,18 @@ package Type_Codecs is
    use Ada.Strings.Unbounded;
 
    Readers : constant String := "CuBit.Canonical_Readers";
+   Writers : constant String := "CuBit.Canonical_Writers";
 
    type Generated is record
       --  The Ada type declarations, one per line, indented for a package
-      --  spec; and the readers (Read_<Type>), for its body, which renames
-      --  Readers as R.
-      Spec, Bodies : Unbounded_String;
+      --  spec; the readers (Read_<Type>), for a body renaming Readers as R;
+      --  and the writers (Write_<Type>), for a body renaming Writers as W.
+      Spec, Bodies, Writer_Bodies : Unbounded_String;
       --  Whether a declaration uses Interfaces (an Integer field), and
-      --  whether a reader does (an Integer or range read).
+      --  whether a reader/writer does (an Integer or range).
       Integer_Field, Integer_Read : Boolean := False;
-      --  The root's Ada type, its default value, and its reader.
-      Root_Type, Root_Default, Root_Reader : Unbounded_String;
+      --  The root's Ada type, its default value, its reader, and its writer.
+      Root_Type, Root_Default, Root_Reader, Root_Writer : Unbounded_String;
    end record;
 
    --  Declarations: CCL (type ...) forms declaring Root_Name. Detail says

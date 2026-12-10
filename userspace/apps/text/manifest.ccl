@@ -12,7 +12,9 @@
     (service "desktop" "desktop")
     (service "filesystem" "text-filesystem")]
   scopes => [
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@nvme:0/Documents/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/Documents/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/work/")
     # Recovery copies of unsaved work at shutdown (CuBit.UI.Recovery).
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/Recovery/com.cubit.text/")
-    (filesystem [File_Right.Read] "@nvme:0/")])
+    (filesystem [File_Right.Read] "@system/")])

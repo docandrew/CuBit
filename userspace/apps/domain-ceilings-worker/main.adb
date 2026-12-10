@@ -54,6 +54,7 @@ procedure Main is
    Cmd_Sec_Use        : constant Unsigned_32 := 16#610A#;
    Cmd_Sec_Forget     : constant Unsigned_32 := 16#610B#;
    Cmd_Try_Set_Ceil   : constant Unsigned_32 := 16#610C#;
+   Cmd_Sec_Vault_Op   : constant Unsigned_32 := 16#610D#;
 
    OP_NET_OPEN : constant Unsigned_32 := 16#0420#;
    REPLY_OK    : constant Unsigned_32 := 16#F000#;
@@ -444,7 +445,7 @@ begin
                                      when Cmd_Sec_Use    => SP.Use_Operation,
                                      when others         => SP.Forget_Operation),
                         length => 4, protocol => 0, ipc => <>, reserved => 0);
-                     Sub.words := [0 => 0, 1 => 0, 2 => N_Len, 3 => V_Len];
+                     Sub.words := [0 => Req.words (2), 1 => 0, 2 => N_Len, 3 => V_Len];
                      Tag := CuBit.Memory_Loans.Call_Lending
                        (Saved_Eps (4), Sub, Work_Buf, Writable => True,
                         Deadline => Deadline_Ms (3_000));
@@ -485,6 +486,56 @@ begin
                   Sub.words := [0 => Dom, 1 => 0, 2 => 0, 3 => 0];
                   Tag := IPC.Call (Saved_Eps (Ep_Slot (Idx)), Sub, Deadline_Ms (2_000));
                   Rep.words (0) := Unsigned_64 (Tag.label);
+               end if;
+            end;
+            Sent := IPC.Answer_Current (Who, Rep);
+
+         --  Generic CTX-002.2 Safe Deposit Box op forwarding to Saved_Eps (4):
+         --  Req.words(0) = op_label (low 32) | (tier << 32)
+         --  Req.words(1) = slot_kind, Req.words(2) = key_len, Req.words(3) = kdf_mode
+         --  If key_len > 0, offered page carries key material (lent to secrets.svc).
+         --  Replies: words(0)=reply_label, words(1)=sub.words(0), words(2)=sub.words(1), words(3)=sub.words(3).
+         when Cmd_Sec_Vault_Op =>
+            declare
+               Op_Lbl   : constant Unsigned_32 := Unsigned_32 (Req.words (0) and 16#FFFF_FFFF#);
+               Tier_W   : constant Unsigned_64 := Shift_Right (Req.words (0), 32);
+               Slot_W   : constant Unsigned_64 := Req.words (1);
+               K_Len    : constant Unsigned_64 := Req.words (2);
+               KDF_W    : constant Unsigned_64 := Req.words (3);
+               Sub      : M.Message := M.NULL_MESSAGE;
+               Tag      : M.MessageTag;
+            begin
+               if Work_Buf_OK and then Valid (Saved_Eps (4)) then
+                  Sub.tag := (label => Op_Lbl, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Sub.words := [0 => Tier_W, 1 => Slot_W, 2 => K_Len, 3 => KDF_W];
+                  if K_Len > 0 and then K_Len <= 256 then
+                     declare
+                        Loan    : MO.Memory := MO.No_Memory;
+                        Src_A   : System.Address;
+                        Mapped  : Unsigned_64;
+                        Got_Mem : Boolean := False;
+                     begin
+                        CuBit.Memory_Loans.Map_Offered
+                          (Who, 4_096, Writable => False, Mem => Loan, Base => Src_A,
+                           Mapped_Bytes => Mapped, OK => Got_Mem);
+                        if Got_Mem then
+                           declare
+                              Src : Storage_Array (1 .. Storage_Offset (K_Len)) with Import, Address => Src_A;
+                              Dst : Storage_Array (1 .. Storage_Offset (K_Len)) with Import, Address => Work_Buf.Base;
+                           begin
+                              Dst := Src;
+                           end;
+                           CuBit.Memory_Loans.Close_Mapped (Loan);
+                           Tag := CuBit.Memory_Loans.Call_Lending
+                             (Saved_Eps (4), Sub, Work_Buf, Writable => True,
+                              Deadline => Deadline_Ms (4_000));
+                           Rep.words := [Unsigned_64 (Tag.label), Sub.words (0), Sub.words (1), Sub.words (3)];
+                        end if;
+                     end;
+                  else
+                     Tag := IPC.Call (Saved_Eps (4), Sub, Deadline_Ms (4_000));
+                     Rep.words := [Unsigned_64 (Tag.label), Sub.words (0), Sub.words (1), Sub.words (3)];
+                  end if;
                end if;
             end;
             Sent := IPC.Answer_Current (Who, Rep);

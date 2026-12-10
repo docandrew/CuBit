@@ -33,26 +33,75 @@ is
    use type DCA.Principal_ID;
 
    ---------------------------------------------------------------------------
-   --  1. Service role allowlist
+   --  1. Service role allowlist & manifest-declared Role_Tier (pure mechanism)
    ---------------------------------------------------------------------------
-   Max_Service_Roles : constant := 64;
+   Max_Service_Roles : constant := 128;
    type Service_Role_Index is range 0 .. Max_Service_Roles - 1;
    type Role_Set is array (Service_Role_Index) of Boolean;
 
    No_Roles : constant Role_Set := [others => False];
 
-   --  Canonical role slots used in default domain presets (matched to
-   --  native-runtime-services.ccl during Slice 3 integration).
-   Role_Desktop    : constant Service_Role_Index := 1;
-   Role_Filesystem : constant Service_Role_Index := 2;
-   Role_Netstack   : constant Service_Role_Index := 3;
-   Role_Mixer      : constant Service_Role_Index := 4;
-   Role_Secrets    : constant Service_Role_Index := 5;
-   Role_Config     : constant Service_Role_Index := 6;
-   Role_Printer    : constant Service_Role_Index := 7;
-   Role_Netmgr     : constant Service_Role_Index := 8;
-   Role_Installer  : constant Service_Role_Index := 9;
-   Role_Logstore   : constant Service_Role_Index := 10;
+   --  Sensitivity tier declared by each service's signed manifest or service
+   --  catalog (and enforced dynamically at runtime for installed hardware
+   --  drivers/services without hardcoding role-number tables in Domain_Policy):
+   --    * Standard_Role: ordinary user-session service
+   --    * Admin_Control: delegatable admin control (policy-gated Owner/Admin)
+   --    * TCB_Hardware:  irreducible TCB / raw-hardware service (System only)
+   type Role_Tier is (Standard_Role, Admin_Control, TCB_Hardware);
+
+   --  Core architectural role numbers used only by structural tests/presets
+   --  and Ephemeral Guest / Debug_Observe hooks (never used as a hardcoded
+   --  TCB/Admin tier map — tiers come from service manifests and the catalog).
+   Role_Netstack           : constant Service_Role_Index := 3;
+   Role_Process_Manager    : constant Service_Role_Index := 4;
+   Role_Filesystem         : constant Service_Role_Index := 6;
+   Role_Device_Manager     : constant Service_Role_Index := 7;
+   Role_Mixer              : constant Service_Role_Index := 9;
+   Role_Config             : constant Service_Role_Index := 11;
+   Role_Netmgr             : constant Service_Role_Index := 12;
+   Role_Logstore           : constant Service_Role_Index := 13;
+   Role_Desktop            : constant Service_Role_Index := 15;
+   Role_Display            : constant Service_Role_Index := 16;
+   Role_GPU                : constant Service_Role_Index := 17;
+   Role_Clock              : constant Service_Role_Index := 19;
+   Role_Mixer_Control      : constant Service_Role_Index := 20;
+   Role_Log_Observer       : constant Service_Role_Index := 21;
+   Role_Clock_Control      : constant Service_Role_Index := 22;
+   Role_TLS                : constant Service_Role_Index := 23;
+   Role_Metrics            : constant Service_Role_Index := 24;
+   Role_Metrics_Observer   : constant Service_Role_Index := 25;
+   Role_Process_Observer   : constant Service_Role_Index := 26;
+   Role_Log_Control        : constant Service_Role_Index := 27;
+   Role_Lexicon            : constant Service_Role_Index := 28;
+   Role_ACPI               : constant Service_Role_Index := 29;
+   Role_Disk_Install       : constant Service_Role_Index := 30;
+   Role_Installer          : constant Service_Role_Index := 31;
+   Role_I2C                : constant Service_Role_Index := 32;
+   Role_WiFi               : constant Service_Role_Index := 33;
+   Role_GPIO               : constant Service_Role_Index := 34;
+   Role_LLM                : constant Service_Role_Index := 37;
+   Role_Secrets            : constant Service_Role_Index := 38;
+   Role_Display_Capture    : constant Service_Role_Index := 39;
+   Role_ACPI_PCI_Windows   : constant Service_Role_Index := 40;
+   Role_ACPI_Power         : constant Service_Role_Index := 41;
+   Role_Power              : constant Service_Role_Index := 42;
+   Role_Power_Desktop      : constant Service_Role_Index := 43;
+   Role_Power_Console      : constant Service_Role_Index := 44;
+   Role_Launch             : constant Service_Role_Index := 45;
+   Role_Launch_Remote      : constant Service_Role_Index := 46;
+   Role_Debug_Target       : constant Service_Role_Index := 47;
+   Role_Debug_Session      : constant Service_Role_Index := 48;
+   Role_Power_Sources      : constant Service_Role_Index := 49;
+   Role_Graphics_Observer  : constant Service_Role_Index := 50;
+   Role_Graphics_Poster    : constant Service_Role_Index := 51;
+   Role_Launcher           : constant Service_Role_Index := 52;
+   Role_File_Picker        : constant Service_Role_Index := 53;
+   Role_HWKey              : constant Service_Role_Index := 54;
+   Role_Power_Profile      : constant Service_Role_Index := 55;
+   Role_Snapshots_Observer : constant Service_Role_Index := 56;
+   Role_Snapshots_Control  : constant Service_Role_Index := 57;
+   Role_Domain_Control     : constant Service_Role_Index := 58;
+   Role_Printer            : constant Service_Role_Index := 59;
 
    function Roles_Covered (Child, Parent : Role_Set) return Boolean is
      (for all R in Service_Role_Index => (if Child (R) then Parent (R)));
@@ -215,7 +264,7 @@ is
       Role         : Service_Role_Index;
       Asked_Rights : LAtt.Rights_Mask) return Boolean is
      (Env.Kinds (Kind)
-      and then (if Kind in SL.Service | SL.Observation then
+      and then (if Kind in SL.Service | SL.Observation | SL.Startup_Only_Control then
                    Env.Allowed_Roles (Role)
                    and then LAtt.Covers (Env.Service_Rights, Asked_Rights)));
 
@@ -307,16 +356,154 @@ is
    is
      (Satisfies_Claims (Held, Target_Spec.Unlock_Claims));
 
+   --  Monotonic claim-requirement strengthening: a child sub-domain may never
+   --  weaken its parent's Unlock_Claims (auth, presence, or recent-confirm).
+   function Claims_At_Least_As_Strong
+     (Child, Parent : Claim_Requirement) return Boolean is
+     ((if Parent.Require_Auth then
+          Child.Require_Auth and then Child.Min_Auth >= Parent.Min_Auth)
+      and then (if Parent.Require_Local_Presence then
+                   Child.Require_Local_Presence)
+      and then (if Parent.Require_Recent_Confirm then
+                   Child.Require_Recent_Confirm));
+
    --  Sub-domain spawn rule: Parent must permit sub-domains with remaining
    --  depth budget; Child's envelope must be covered by Parent's; Shielded
-   --  can only tighten; Classification_Rank cannot silently lower.
+   --  can only tighten; Classification_Rank cannot silently lower; Unlock_Claims
+   --  cannot weaken below Parent's requirement.
    function Can_Spawn_Subdomain (Parent, Child : Domain_Spec) return Boolean is
      (Parent.Envelope.Allow_Subdomains
       and then Parent.Envelope.Subdomain_Budget > 0
       and then Child.Envelope.Subdomain_Budget < Parent.Envelope.Subdomain_Budget
       and then Envelope_Covered (Child.Envelope, Parent.Envelope)
       and then (if Parent.Shielded then Child.Shielded)
-      and then Child.Rank >= Parent.Rank);
+      and then Child.Rank >= Parent.Rank
+      and then Claims_At_Least_As_Strong (Child.Unlock_Claims, Parent.Unlock_Claims));
+
+   --  Policy-configured Principal Claims evidence floor (`trust.policy`) for
+   --  delegating Admin_Control roles to Machine_Owner / Admin_User zones.
+   --  Allows a machine owner without a hardware key to set Password_Or_PIN,
+   --  while hardened workstations or SSO servers can require Hardware_Key or
+   --  Federated_MFA (plus optional local presence / recent confirmation).
+   type Admin_Auth_Policy is record
+      Min_Auth               : Auth_Strength := Password_Or_PIN;
+      Require_Local_Presence : Boolean := False;
+      Require_Recent_Confirm : Boolean := False;
+   end record;
+
+   Password_Admin_Policy : constant Admin_Auth_Policy :=
+     (Min_Auth               => Password_Or_PIN,
+      Require_Local_Presence => False,
+      Require_Recent_Confirm => False);
+
+   Hardware_Key_Admin_Policy : constant Admin_Auth_Policy :=
+     (Min_Auth               => Hardware_Key,
+      Require_Local_Presence => True,
+      Require_Recent_Confirm => True);
+
+   SSO_Admin_Policy : constant Admin_Auth_Policy :=
+     (Min_Auth               => Federated_MFA,
+      Require_Local_Presence => False,
+      Require_Recent_Confirm => True);
+
+   --  Whether a Trust Domain is eligible to hold config-delegated Admin_Control
+   --  roles under the machine's configured Auth_Floor: must be Machine_Owner or
+   --  Admin_User, authenticated (at least Password_Or_PIN), and satisfy
+   --  Auth_Floor's minimum auth strength and presence/confirmation flags.
+   function Can_Delegate_Admin_Roles
+     (Target_Kind : Principal_Kind;
+      Target_Spec : Domain_Spec;
+      Auth_Floor  : Admin_Auth_Policy) return Boolean
+   is
+     (Target_Kind in Machine_Owner | Admin_User
+      and then Target_Spec.Unlock_Claims.Require_Auth
+      and then Target_Spec.Unlock_Claims.Min_Auth >= Password_Or_PIN
+      and then Target_Spec.Unlock_Claims.Min_Auth >= Auth_Floor.Min_Auth
+      and then (if Auth_Floor.Require_Local_Presence then
+                   Target_Spec.Unlock_Claims.Require_Local_Presence)
+      and then (if Auth_Floor.Require_Recent_Confirm then
+                   Target_Spec.Unlock_Claims.Require_Recent_Confirm));
+
+   --  Role-number-blind Trust-Domain session & boot admission (CTX-002):
+   --  * Tier comes dynamically from the service's signed manifest / catalog
+   --    (supporting dynamically installed hardware drivers & services);
+   --  * TCB_Hardware roles are NEVER granted to non-System zones;
+   --  * Admin_Control roles require Can_Delegate_Admin_Roles under the
+   --    machine's configured Auth_Floor AND explicit inclusion in Allowed_Roles;
+   --  * Ephemeral Guests are hard-denied non-Standard tiers, secrets, hwkey,
+   --    debug-session, and snapshots-observer;
+   --  * Offline zones are denied network requests; debug-session requires
+   --    Allow_Debug_Observe.
+   function Session_Role_Admitted
+     (Target_Kind  : Principal_Kind;
+      Target_Spec  : Domain_Spec;
+      Auth_Floor   : Admin_Auth_Policy;
+      Kind         : SL.Request_Kind;
+      Role         : Service_Role_Index;
+      Tier         : Role_Tier;
+      Asked_Rights : LAtt.Rights_Mask;
+      Is_Boot_Plan : Boolean) return Boolean
+   is
+     (if Target_Kind = System_Principal and then Is_Boot_Plan then
+         True
+      elsif Target_Kind /= System_Principal
+        and then Kind in SL.Service | SL.Observation | SL.Startup_Only_Control
+        and then Tier = TCB_Hardware
+      then
+         False
+      elsif Target_Kind /= System_Principal
+        and then Kind in SL.Service | SL.Observation | SL.Startup_Only_Control
+        and then Tier = Admin_Control
+        and then not Can_Delegate_Admin_Roles (Target_Kind, Target_Spec, Auth_Floor)
+      then
+         False
+      elsif Target_Kind = Ephemeral_Guest
+        and then Kind in SL.Service | SL.Observation | SL.Startup_Only_Control
+        and then (Tier /= Standard_Role
+                  or else Role in Role_Secrets | Role_HWKey | Role_Debug_Session | Role_Snapshots_Observer)
+      then
+         False
+      elsif Kind in SL.Service | SL.Observation
+        and then Role = Role_Debug_Session
+        and then not Target_Spec.Envelope.Allow_Debug_Observe
+      then
+         False
+      elsif Kind in SL.Outbound_Network | SL.Other_Network
+        and then Target_Spec.Envelope.Network.Profile = No_Network
+      then
+         False
+      else
+         Service_Request_Admitted (Target_Spec.Envelope, Kind, Role, Asked_Rights))
+   with
+      Global => null,
+      Post   =>
+        (if Target_Kind /= System_Principal
+            and then Kind in SL.Service | SL.Observation | SL.Startup_Only_Control
+            and then Tier = TCB_Hardware
+         then not Session_Role_Admitted'Result)
+        and then
+        (if Target_Kind /= System_Principal
+            and then Kind in SL.Service | SL.Observation | SL.Startup_Only_Control
+            and then Tier = Admin_Control
+            and then not Can_Delegate_Admin_Roles (Target_Kind, Target_Spec, Auth_Floor)
+         then not Session_Role_Admitted'Result)
+        and then
+        (if Target_Kind = Ephemeral_Guest
+            and then Kind in SL.Service | SL.Observation | SL.Startup_Only_Control
+            and then (Tier /= Standard_Role
+                      or else Role in Role_Secrets | Role_HWKey | Role_Debug_Session | Role_Snapshots_Observer)
+         then not Session_Role_Admitted'Result)
+        and then
+        (if Kind in SL.Outbound_Network | SL.Other_Network
+            and then Target_Spec.Envelope.Network.Profile = No_Network
+            and then not (Target_Kind = System_Principal and then Is_Boot_Plan)
+         then not Session_Role_Admitted'Result)
+        and then
+        (if Kind in SL.Service | SL.Observation
+            and then Role = Role_Debug_Session
+            and then not Target_Spec.Envelope.Allow_Debug_Observe
+            and then not (Target_Kind = System_Principal and then Is_Boot_Plan)
+         then not Session_Role_Admitted'Result);
 
    --  Cross-domain transfer / declassification gate (DP-2):
    --  * Always requires satisfying Transfer_Req under Held Claims;
@@ -426,5 +613,52 @@ is
                 and then Can_Administer_Principal (Machine_Owner, Admin_User)
                 and then (if not Satisfies_Claims (Held, Target_Spec.Unlock_Claims) then
                              not Can_Access_Sealed_Zone (Target_Spec, Held));
+
+   --  Universal tier-based privilege boundary lemma (CTX-002):
+   --  For ANY role index (including dynamically installed future drivers and
+   --  services), ANY Domain_Spec, and ANY machine Auth_Floor:
+   --    * Non-System principals are NEVER admitted any TCB_Hardware role;
+   --    * Standard_User, Autonomous_Agent, and Ephemeral_Guest are NEVER
+   --      admitted any Admin_Control role;
+   --    * Machine_Owner / Admin_User failing Auth_Floor are NEVER admitted any
+   --      Admin_Control role;
+   --    * Ephemeral_Guest is NEVER admitted secrets, hwkey, debug-session, or
+   --      snapshots-observer regardless of tier.
+   procedure Lemma_Untrusted_Denied_Privileged_Roles
+     (Kind_Of_Principal : Principal_Kind;
+      Spec              : Domain_Spec;
+      Auth_Floor        : Admin_Auth_Policy;
+      Role              : Service_Role_Index;
+      Asked             : LAtt.Rights_Mask)
+   with
+      Ghost,
+      Global => null,
+      Pre    => Kind_Of_Principal /= System_Principal,
+      Post   =>
+        not Session_Role_Admitted
+          (Kind_Of_Principal, Spec, Auth_Floor, SL.Service, Role, TCB_Hardware, Asked, False)
+        and then not Session_Role_Admitted
+          (Kind_Of_Principal, Spec, Auth_Floor, SL.Observation, Role, TCB_Hardware, Asked, False)
+        and then not Session_Role_Admitted
+          (Kind_Of_Principal, Spec, Auth_Floor, SL.Startup_Only_Control, Role, TCB_Hardware, Asked, False)
+        and then (if not Can_Delegate_Admin_Roles (Kind_Of_Principal, Spec, Auth_Floor) then
+                     not Session_Role_Admitted
+                       (Kind_Of_Principal, Spec, Auth_Floor, SL.Service, Role, Admin_Control, Asked, False)
+                     and then not Session_Role_Admitted
+                       (Kind_Of_Principal, Spec, Auth_Floor, SL.Startup_Only_Control, Role, Admin_Control, Asked, False))
+        and then not Session_Role_Admitted
+          (Standard_User, Spec, Auth_Floor, SL.Service, Role, Admin_Control, Asked, False)
+        and then not Session_Role_Admitted
+          (Autonomous_Agent, Spec, Auth_Floor, SL.Service, Role, Admin_Control, Asked, False)
+        and then not Session_Role_Admitted
+          (Ephemeral_Guest, Spec, Auth_Floor, SL.Service, Role, Admin_Control, Asked, False)
+        and then not Session_Role_Admitted
+          (Ephemeral_Guest, Spec, Auth_Floor, SL.Service, Role_Secrets, Standard_Role, Asked, False)
+        and then not Session_Role_Admitted
+          (Ephemeral_Guest, Spec, Auth_Floor, SL.Service, Role_HWKey, Standard_Role, Asked, False)
+        and then not Session_Role_Admitted
+          (Ephemeral_Guest, Spec, Auth_Floor, SL.Observation, Role_Snapshots_Observer, Standard_Role, Asked, False)
+        and then not Session_Role_Admitted
+          (Ephemeral_Guest, Spec, Auth_Floor, SL.Observation, Role_Debug_Session, Standard_Role, Asked, False);
 
 end Domain_Policy;

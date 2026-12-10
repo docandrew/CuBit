@@ -222,6 +222,7 @@ package CuBit.UI is
    function With_Repair_Clip (c : Canvas; repair : Rect) return Canvas;
 
    procedure Set_Pixel (c : Canvas; x, y : Natural; fill : Color);
+   procedure Blend_Pixel (c : Canvas; x, y : Natural; fill : Color; alpha : Unsigned_8);
 
    --  Row, column order; straight-alpha ARGB pixels. Clipped to the canvas.
    --  Disabled artwork is desaturated and faded over the existing background.
@@ -247,6 +248,15 @@ package CuBit.UI is
       (c : Canvas; r : Rect; topColor, bottomColor : Color);
    procedure Stroke_Rect
       (c : Canvas; r : Rect; light : Color; dark : Color);
+   function Scale_Color (c : Color; num, den : Positive) return Color;
+   procedure Draw_Raised_Box (c : Canvas; r : Rect; colors : Theme);
+   procedure Draw_Sunken_Box (c : Canvas; r : Rect; fill : Color; colors : Theme);
+   procedure Draw_Sunken_Bar
+      (c : Canvas; r : Rect; colors : Theme; pct : Natural; accent : Color;
+       stroked : Boolean := False);
+   procedure Draw_Modal_Frame
+      (c : Canvas; bounds : Rect; colors : Theme; width, height : Natural;
+       title : String; frame : out Rect; danger : Boolean := False);
    --  The keyboard focus ring (CuBit.UI.Focus): a one-pixel line in the
    --  theme's selection colour, Focus_Ring_Inset inside r.
    Focus_Ring_Inset : constant := 2;
@@ -604,6 +614,26 @@ package CuBit.UI is
 
    function Button
       (bounds : Rect; pointer : Pointer_State) return Widget_Result;
+
+   --  Convert a zoom percentage (e.g., 50..200) to the nearest reduced rational
+   --  scale Num / Den within Client_Canvas_Geometry.Component (1..16).
+   procedure Zoom_To_Fraction
+     (Zoom_Percent : Positive;
+      Num, Den     : out Client_Canvas_Geometry.Component);
+
+   --  Create a DPI/zoom-scaled logical sub-canvas anchored at (Screen_X, Screen_Y)
+   --  inside Parent, clipped cleanly to Viewport_Bounds (in Parent's logical coords).
+   --  Any CuBit.UI widget drawn onto the returned Canvas uses clean 100% logical
+   --  coordinates (0 .. Logical_W, 0 .. Logical_H) and gets TrueType-hinted scaled
+   --  fonts, bevels, gradients, icons, and clipping automatically.
+   function Scaled_Sub_Canvas
+     (Parent          : Canvas;
+      Viewport_Bounds : Rect;
+      Screen_X        : Integer;
+      Screen_Y        : Integer;
+      Logical_W       : Positive;
+      Logical_H       : Positive;
+      Num, Den        : Client_Canvas_Geometry.Component) return Canvas;
 private
    --  Shared with the child control packages (CuBit.UI.Tables).
    function Content_Rect (R : Rect; X_Pad, Y_Pad : Natural) return Rect;

@@ -52,7 +52,8 @@ is
       Parent_Not_Active,
       Invalid_Target,
       Already_Started,
-      Invalid_Endpoint);
+      Invalid_Endpoint,
+      Policy_Conflict);
    for Outcome use
      (Done                 => 0,
       Not_Authorized       => 1,
@@ -67,7 +68,8 @@ is
       Parent_Not_Active    => 10,
       Invalid_Target       => 11,
       Already_Started      => 12,
-      Invalid_Endpoint     => 13);
+      Invalid_Endpoint     => 13,
+      Policy_Conflict      => 14);
 
    function Outcome_Word (O : Outcome) return Unsigned_64 is
      (Unsigned_64 (Outcome'Enum_Rep (O)));

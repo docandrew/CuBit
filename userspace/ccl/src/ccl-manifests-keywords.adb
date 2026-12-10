@@ -732,33 +732,48 @@ package body CCL.Manifests.Keywords with SPARK_Mode => On is
                Fail (Invalid_Notification_ID, Cursor);
             end if;
             Read_Rights (Item.Rights, Item.Kind);
-            --  A service's typed client, if it has one: (client Logstore).
+            --  Optional catalog modifiers: (client Logstore) and/or (tier admin|tcb|standard).
             Item.Client := Plain;
+            Item.Tier := Standard_Role;
             Skip;
-            if not Failed and then Cursor <= Last and then Text (Cursor) = '(' then
+            while not Failed and then Cursor <= Last and then Text (Cursor) = '(' loop
                Expect ('(');
                Atom (Name);
-               if Failed or else not Is_Text (Name, "client") or else Item.Kind /= Service_Request then
+               if not Failed and then Is_Text (Name, "client") and then Item.Kind = Service_Request then
+                  Atom (Name);
+                  declare
+                     Found : Boolean := False;
+                  begin
+                     for Client in Logstore .. Service_Client'Last loop
+                        if Is_Text (Name, Client_Name (Client)) then
+                           Item.Client := Client;
+                           Found := True;
+                        end if;
+                     end loop;
+                     if not Found then
+                        Fail (Unknown_Client, Cursor);
+                        return;
+                     end if;
+                  end;
+               elsif not Failed and then Is_Text (Name, "tier") then
+                  Atom (Name);
+                  if Is_Text (Name, "standard") then
+                     Item.Tier := Standard_Role;
+                  elsif Is_Text (Name, "admin") then
+                     Item.Tier := Admin_Control;
+                  elsif Is_Text (Name, "tcb") then
+                     Item.Tier := TCB_Hardware;
+                  else
+                     Fail (Unknown_Declaration, Cursor);
+                     return;
+                  end if;
+               else
                   Fail (Unknown_Declaration, Cursor);
                   return;
                end if;
-               Atom (Name);
-               declare
-                  Found : Boolean := False;
-               begin
-                  for Client in Logstore .. Service_Client'Last loop
-                     if Is_Text (Name, Client_Name (Client)) then
-                        Item.Client := Client;
-                        Found := True;
-                     end if;
-                  end loop;
-                  if not Found then
-                     Fail (Unknown_Client, Cursor);
-                     return;
-                  end if;
-               end;
                Expect (')');
-            end if;
+               Skip;
+            end loop;
             Expect (')');
             for Binding of Services (1 .. Service_Count) loop
                --  A service and a notification may share a name.

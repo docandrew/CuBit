@@ -138,6 +138,7 @@ with Icon_Edge_Choice;
 with Desktop_Wallpaper_Layers;
 with Desktop_Window_Placement;
 with Desktop_Settings;
+with Desktop_Snapshots;
 with Desktop_Time_Zone_Setting;
 with Time_Zones;
 with Desktop_Launch;
@@ -165,6 +166,7 @@ with Desktop_Battery_Glyph;
 with CuBit.Power_Sources;
 with Desktop_Network_Model;
 with Desktop_Network_Rows;
+with Auth_QR;
 with Desktop_Address_Editor;
 with Desktop_Net_Address;
 with Desktop_Status_Panel;
@@ -1026,7 +1028,12 @@ procedure main is
    inputSources : InputSourceTable := [others => (others => <>)];
 
    pointerSurfaceId : Unsigned_64 := 0;
-   launchMenuOpen : Boolean := False;
+   launchMenuOpen   : Boolean := False;
+   --  Right-click "Open in Zone" popup attached to an Apps submenu entry.
+   launchZoneOpen    : Boolean := False;
+   launchZoneEntry   : Natural := 0;
+   launchZoneSubItem : Natural := 0;
+   launchZoneHover   : Natural := 0;
    masterAudio : CuBit.Audio_Control.State;
    --  The Battery item (PWR-004): power.svc's summary while it answers.
    powerSummary : CuBit.Power_Sources.Summary;
@@ -1323,11 +1330,11 @@ procedure main is
 
    type Pointer_Action is
      (DRAG_NONE, DRAG_MOVE, DRAG_RESIZE_E, DRAG_RESIZE_S, DRAG_RESIZE_SE,
-      HIT_MINIMIZE, HIT_CLOSE, HIT_MAXIMIZE);
+      HIT_MINIMIZE, HIT_CLOSE, HIT_MAXIMIZE, HIT_DOMAIN_PILL);
    for Pointer_Action use
      (DRAG_NONE => 0, DRAG_MOVE => 1, DRAG_RESIZE_E => 2,
       DRAG_RESIZE_S => 3, DRAG_RESIZE_SE => 4, HIT_MINIMIZE => 5,
-      HIT_CLOSE => 6, HIT_MAXIMIZE => 7);
+      HIT_CLOSE => 6, HIT_MAXIMIZE => 7, HIT_DOMAIN_PILL => 8);
    for Pointer_Action'Size use 8;
    dragMode         : Pointer_Action := DRAG_NONE;
    titleClicks : CuBit.Click_Sequences.State;
@@ -2908,22 +2915,79 @@ procedure main is
                          w => sub.w - 16, h => 30));
    end launchSubItemRect;
 
+   LAUNCH_ZONE_W      : constant Natural := 176;
+   LAUNCH_ZONE_HDR_H  : constant Natural := 24;
+   LAUNCH_ZONE_ROW_H  : constant Natural := 28;
+
+   function launchZoneMenuRect return Rect is
+      sub   : constant Rect := launchSubmenuRect;
+      anchor : constant Rect := launchSubItemRect (launchZoneSubItem);
+      cnt   : constant Natural := Desktop_Trust_Domains.Launchable_Zone_Count;
+      h     : Natural;
+      x, y  : Natural;
+      pb    : constant Rect := primaryBounds;
+   begin
+      if not launchMenuOpen or else not launchZoneOpen or else cnt = 0
+        or else isEmpty (sub) or else isEmpty (anchor)
+      then
+         return (others => 0);
+      end if;
+      h := LAUNCH_ZONE_HDR_H + cnt * LAUNCH_ZONE_ROW_H + 8;
+      x := sub.x + sub.w + 2;
+      if x + LAUNCH_ZONE_W > pb.x + pb.w then
+         if sub.x > pb.x + LAUNCH_ZONE_W + 2 then
+            x := sub.x - LAUNCH_ZONE_W - 2;
+         elsif pb.w > LAUNCH_ZONE_W then
+            x := pb.x + pb.w - LAUNCH_ZONE_W;
+         else
+            x := pb.x;
+         end if;
+      end if;
+      y := anchor.y;
+      if y + h > pb.y + pb.h then
+         if pb.y + pb.h > h + TASKBAR_H then
+            y := pb.y + pb.h - TASKBAR_H - h;
+         else
+            y := pb.y;
+         end if;
+      end if;
+      return clampRect ((x => x, y => y, w => LAUNCH_ZONE_W, h => h));
+   end launchZoneMenuRect;
+
+   function launchZoneItemRect (index : Natural) return Rect is
+      zm : constant Rect := launchZoneMenuRect;
+   begin
+      if isEmpty (zm) or else index = 0 or else zm.w <= 12 then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => zm.x + 6,
+          y => zm.y + LAUNCH_ZONE_HDR_H + (index - 1) * LAUNCH_ZONE_ROW_H,
+          w => zm.w - 12,
+          h => LAUNCH_ZONE_ROW_H - 2));
+   end launchZoneItemRect;
+
    --  Everything the open menu covers (for damage).
    function launchMenuArea return Rect is
       menu : constant Rect := launchMenuRect;
-      sub : constant Rect := launchSubmenuRect;
-      left, top, right, bottom : Natural;
+      sub  : constant Rect := launchSubmenuRect;
+      zm   : constant Rect := launchZoneMenuRect;
+      function join (a, b : Rect) return Rect is
+         left, top, right, bottom : Natural;
+      begin
+         if isEmpty (b) then
+            return a;
+         elsif isEmpty (a) then
+            return b;
+         end if;
+         left := Natural'Min (a.x, b.x);
+         top := Natural'Min (a.y, b.y);
+         right := Natural'Max (a.x + a.w, b.x + b.w);
+         bottom := Natural'Max (a.y + a.h, b.y + b.h);
+         return (x => left, y => top, w => right - left, h => bottom - top);
+      end join;
    begin
-      if isEmpty (sub) then
-         return menu;
-      elsif isEmpty (menu) then
-         return sub;
-      end if;
-      left := Natural'Min (menu.x, sub.x);
-      top := Natural'Min (menu.y, sub.y);
-      right := Natural'Max (menu.x + menu.w, sub.x + sub.w);
-      bottom := Natural'Max (menu.y + menu.h, sub.y + sub.h);
-      return (x => left, y => top, w => right - left, h => bottom - top);
+      return join (join (menu, sub), zm);
    end launchMenuArea;
 
    function launchSeparatorRect return Rect is
@@ -3134,21 +3198,28 @@ procedure main is
 
    function seatChipRect return Rect;
    function agentPillRect return Rect;
+   function ambientZoneChipRect return Rect;
+   function rightTrayRect return Rect;
 
    --  Task buttons share the bar between Apps (and its separator) and the
-   --  leftmost right-side Deskbar chip (Agent pill, Seat chip, or status button).
+   --  leftmost right-side Deskbar chip (ambient zone/flash, Agent pill, Seat
+   --  chip, or status button).
    function taskAreaLeft return Natural is
      (primaryBounds.x + DBS.Bar_Inset + DBS.Apps_Width + 2 * DBS.Separator_Margin + 1);
    function taskAreaRight return Natural is
       rightEdge : Natural := statusRect.x;
       sR : constant Rect := seatChipRect;
       aR : constant Rect := agentPillRect;
+      zR : constant Rect := ambientZoneChipRect;
    begin
       if not isEmpty (sR) and then sR.x < rightEdge then
          rightEdge := sR.x;
       end if;
       if not isEmpty (aR) and then aR.x < rightEdge then
          rightEdge := aR.x;
+      end if;
+      if not isEmpty (zR) and then zR.x < rightEdge then
+         rightEdge := zR.x;
       end if;
       if rightEdge > taskAreaLeft + DBS.Button_Gap then
          return rightEdge - DBS.Button_Gap;
@@ -3417,6 +3488,20 @@ procedure main is
       end loop;
       return 0;
    end hitLaunchSubItem;
+
+   function hitLaunchZoneItem (x, y : Natural) return Natural is
+      cnt : constant Natural := Desktop_Trust_Domains.Launchable_Zone_Count;
+   begin
+      if not launchZoneOpen then
+         return 0;
+      end if;
+      for I in 1 .. cnt loop
+         if pointInRect (x, y, launchZoneItemRect (I)) then
+            return I;
+         end if;
+      end loop;
+      return 0;
+   end hitLaunchZoneItem;
 
    --  The task button under (x, y): its app's first window, -1 for none.
    function hitTaskButton (x, y : Natural) return Integer is
@@ -3785,6 +3870,34 @@ procedure main is
      (if hasWindowFlag (s, WINDOW_FLAG_CLOSEABLE)
       then chromeButtonRect (s, Close_Button) else (others => 0));
 
+   --  Clickable title-bar Trust Zone pill (CTX-002.6): shared geometry used by
+   --  both drawSurfaceFrame and hitMode so drawing and hit-testing never drift.
+   function domainPillRect (s : Surface) return Rect is
+      nonSys : constant Boolean :=
+        Desktop_Trust_Domains.Is_Non_System (s.ownerDomain);
+      lbl    : constant String := Desktop_Trust_Domains.Pill_Text (s.ownerDomain);
+      minBtn : constant Rect := minimizeButtonRect (s);
+      titleX : constant Natural := s.x + Window_Chrome.Title_Left;
+   begin
+      if not nonSys or else lbl'Length = 0 or else isEmpty (minBtn) then
+         return (others => 0);
+      end if;
+      declare
+         shieldW  : constant Natural :=
+           (if Desktop_Trust_Domains.Is_Shielded (s.ownerDomain) then 13 else 0);
+         textW    : constant Natural := uiTextWidth (lbl, CuBit.Fonts.Sans_Semibold);
+         pillW    : constant Natural := shieldW + textW + 16;
+         pillH    : constant Natural := 21;
+         pillY    : constant Natural :=
+           s.y + Window_Chrome.Bar_Top + (Window_Chrome.Bar_Height - pillH) / 2;
+      begin
+         if minBtn.x > titleX + pillW + 24 then
+            return (x => minBtn.x - pillW - 8, y => pillY, w => pillW, h => pillH);
+         end if;
+      end;
+      return (others => 0);
+   end domainPillRect;
+
    function signed12 (x : Unsigned_64) return Integer is
       v : constant Unsigned_64 := x and 16#FFF#;
    begin
@@ -3860,6 +3973,8 @@ procedure main is
          return HIT_MAXIMIZE;
       elsif pointInRect (x, y, minimizeButtonRect (s)) then
          return HIT_MINIMIZE;
+      elsif pointInRect (x, y, domainPillRect (s)) then
+         return HIT_DOMAIN_PILL;
       elsif s.maximized then
          return DRAG_NONE;
       elsif not hasWindowFlag (s, WINDOW_FLAG_RESIZABLE) or else
@@ -6448,6 +6563,7 @@ procedure main is
    settingsPublished : Rect := (others => 0);
    settingsPublishedPage : Desktop_Settings.Page := Desktop_Settings.Appearance;
    settingsPublishedTrial : Boolean := False;
+   settingsPublishedSnapTry : Boolean := False;
    procedure settingsLogLine (Line : String) is
    begin
       debugPrint ("desktop: " & Line & LF);
@@ -6457,11 +6573,13 @@ procedure main is
    begin
       if Bounds /= settingsPublished or else settingsView.Current_Page /= settingsPublishedPage
         or else settingsView.Trial_Open /= settingsPublishedTrial
+        or else settingsView.Snap_Try_Active /= settingsPublishedSnapTry
       then
          publishSettingsLayout (settingsView, (Bounds.x, Bounds.y, Bounds.w, Bounds.h));
          settingsPublished := Bounds;
          settingsPublishedPage := settingsView.Current_Page;
          settingsPublishedTrial := settingsView.Trial_Open;
+         settingsPublishedSnapTry := settingsView.Snap_Try_Active;
       end if;
    end noteSettingsLayout;
 
@@ -6543,6 +6661,57 @@ procedure main is
       fillRect (x + 2, y + 8, 6, 1, color);
       fillRect (x + 3, y + 9, 4, 1, color);
    end drawPowerGlyph;
+
+   --  18x12 USB Hardware Security Key icon (metallic USB connector, beveled
+   --  matte token body, gold touch-contact ring, glowing emerald LED when
+   --  active, and lanyard eyelet).
+   procedure drawHardwareKeyGlyph
+     (x, y : Natural; active : Boolean; bg : Unsigned_32)
+   is
+      Plug_Body  : constant Unsigned_32 :=
+        (if active then 16#FFCB_D5E1# else 16#FF94_A3B8#);
+      Plug_Hi    : constant Unsigned_32 :=
+        (if active then 16#FFF1_F5F9# else 16#FFCB_D5E1#);
+      Plug_Slot  : constant Unsigned_32 :=
+        (if active then 16#FF47_5569# else 16#FF64_748B#);
+      Body_Fill  : constant Unsigned_32 :=
+        (if active then 16#FF1E_293B# else 16#FF64_748B#);
+      Body_Hi    : constant Unsigned_32 :=
+        (if active then 16#FF47_5569# else 16#FF94_A3B8#);
+      Body_Edge  : constant Unsigned_32 :=
+        (if active then 16#FF0F_172A# else 16#FF47_5569#);
+      Ring_Color : constant Unsigned_32 :=
+        (if active then 16#FFF5_9E0B# else 16#FFCB_D5E1#);
+      Ring_Hi    : constant Unsigned_32 :=
+        (if active then 16#FFFDE047# else 16#FFE2_E8F0#);
+      Core_Color : constant Unsigned_32 :=
+        (if active then 16#FF10_B981# else 16#FF94_A3B8#);
+   begin
+      --  USB connector tip (x+0 .. x+4, y+2 .. y+9)
+      fillRect (x,     y + 2, 5, 8, Plug_Body);
+      fillRect (x,     y + 2, 5, 1, Plug_Hi);
+      fillRect (x,     y + 9, 5, 1, Plug_Slot);
+      fillRect (x + 1, y + 4, 2, 1, Plug_Slot);
+      fillRect (x + 1, y + 7, 2, 1, Plug_Slot);
+
+      --  Chamfered dark security-key body (x+5 .. x+17, y+0 .. y+11)
+      fillRect (x + 6, y,      11, 1, Body_Hi);
+      fillRect (x + 5, y + 1,  13, 10, Body_Fill);
+      fillRect (x + 6, y + 11, 11, 1, Body_Edge);
+      fillRect (x + 5, y + 1,  1,  10, Body_Edge);
+      fillRect (x + 17, y + 1, 1,  10, Body_Edge);
+
+      --  Gold metallic touch-contact ring (centered at x+8..13, y+3..8)
+      fillRect (x + 9,  y + 3, 4, 1, Ring_Hi);
+      fillRect (x + 8,  y + 4, 1, 4, Ring_Color);
+      fillRect (x + 13, y + 4, 1, 4, Ring_Color);
+      fillRect (x + 9,  y + 8, 4, 1, Ring_Color);
+      --  Active emerald LED / muted center
+      fillRect (x + 10, y + 5, 2, 2, Core_Color);
+
+      --  Lanyard cutout on right edge
+      fillRect (x + 15, y + 5, 1, 2, bg);
+   end drawHardwareKeyGlyph;
 
    function blendColor (a, b : Unsigned_32; weightA : Natural) return Unsigned_32 is
       wa : constant Natural := Natural'Min (weightA, 100);
@@ -6670,32 +6839,31 @@ procedure main is
       begin
          if nonSysDomain and then pillLabel'Length > 0 then
             declare
+               pr       : constant Rect := domainPillRect (frame);
                shieldW  : constant Natural := (if domShielded then 13 else 0);
                textW    : constant Natural := uiTextWidth (pillLabel, CuBit.Fonts.Sans_Semibold);
                contentW : constant Natural := shieldW + textW;
-               pillW    : constant Natural := contentW + 16;
-               pillH    : constant Natural := 21;
-               pillY    : constant Natural :=
-                 y + Window_Chrome.Bar_Top + (Window_Chrome.Bar_Height - pillH) / 2;
-               pillBg   : constant Unsigned_32 := blendColor (domColor, bar, 16);
+               hot      : constant Boolean :=
+                 chromeHoverId = s.id and then chromeHoverButton = HIT_DOMAIN_PILL;
+               pillBg   : constant Unsigned_32 :=
+                 blendColor (domColor, bar, (if hot then 30 else 16));
                pillFg   : constant Unsigned_32 := blendColor (domColor, titleText, 40);
             begin
-               if minBtn.x > titleX + pillW + 24 then
+               if not isEmpty (pr) then
                   declare
-                     pillX : constant Natural := minBtn.x - pillW - 8;
-                     tx    : Natural := pillX + (pillW - contentW) / 2;
-                     ty    : constant Natural :=
-                       pillY + (if pillH > CuBit.Fonts.Line_Height
-                                then (pillH - CuBit.Fonts.Line_Height) / 2 else 0);
+                     tx : Natural := pr.x + (if pr.w > contentW then (pr.w - contentW) / 2 else 6);
+                     ty : constant Natural :=
+                       pr.y + (if pr.h > CuBit.Fonts.Line_Height
+                               then (pr.h - CuBit.Fonts.Line_Height) / 2 else 0);
                   begin
-                     drawDomainPillBox (pillX, pillY, pillW, pillH, pillBg, stripe);
+                     drawDomainPillBox (pr.x, pr.y, pr.w, pr.h, pillBg, stripe);
                      if domShielded then
-                        drawDomainShield (tx, pillY + (pillH - 11) / 2, stripe);
+                        drawDomainShield (tx, pr.y + (pr.h - 11) / 2, stripe);
                         tx := tx + 13;
                      end if;
                      drawUIText (tx, ty, pillLabel, pillFg, pillBg, True,
                                  CuBit.Fonts.Sans_Semibold);
-                     pillReserved := pillW + 12;
+                     pillReserved := pr.w + 12;
                   end;
                end if;
             end;
@@ -7170,12 +7338,54 @@ procedure main is
    end drawShutdownDialog;
 
    ---------------------------------------------------------------------------
-   --  Slice B: Deskbar Seat button & unspoofable compositor-owned Greeter/Lock
+   --  Slice B/C: Deskbar Seat button & unspoofable compositor-owned Greeter/Lock
    ---------------------------------------------------------------------------
    type Greeter_Button_Kind is (Greeter_Owner, Greeter_Guest);
-   greeterFocused  : Greeter_Button_Kind := Greeter_Owner;
-   greeterHover    : Natural range 0 .. 2 := 0; --  0=none, 1=Owner, 2=Guest
-   greeterPressing : Natural range 0 .. 2 := 0; --  0=none, 1=Owner, 2=Guest
+   type Greeter_Focus_Kind is (Greeter_PIN, Greeter_Owner, Greeter_Guest);
+   greeterFocused     : Greeter_Focus_Kind := Greeter_Owner;
+   greeterHover       : Natural range 0 .. 3 := 0; --  0=none, 1=Owner, 2=Guest, 3=PIN
+   greeterPressing    : Natural range 0 .. 2 := 0; --  0=none, 1=Owner, 2=Guest
+   greeterPIN         : CuBit.UI.Editor.Edit_State;
+   greeterPINInited   : Boolean := False;
+   greeterPINNote     : String (1 .. 96) := [others => ' '];
+   greeterPINNoteLen  : Natural := 0;
+   greeterPINNoteWarn : Boolean := False;
+
+   procedure setGreeterNote (Text : String; Warn : Boolean) is
+      N : constant Natural := Natural'Min (Text'Length, greeterPINNote'Length);
+   begin
+      greeterPINNote := [others => ' '];
+      if N > 0 then
+         greeterPINNote (1 .. N) := Text (Text'First .. Text'First + N - 1);
+      end if;
+      greeterPINNoteLen := N;
+      greeterPINNoteWarn := Warn;
+   end setGreeterNote;
+
+   procedure ensureGreeterPIN is
+      Accepted : Boolean;
+   begin
+      if not greeterPINInited then
+         CuBit.UI.Editor.Initialize (greeterPIN, "", Accepted, Kind => CuBit.UI.Editor.Sensitive);
+         greeterPINInited := True;
+      end if;
+   end ensureGreeterPIN;
+
+   procedure wipeGreeterPIN is
+   begin
+      ensureGreeterPIN;
+      CuBit.UI.Editor.Wipe (greeterPIN);
+   end wipeGreeterPIN;
+
+   procedure resetGreeterState is
+   begin
+      wipeGreeterPIN;
+      setGreeterNote ("", False);
+      greeterHover := 0;
+      greeterPressing := 0;
+      greeterFocused :=
+        (if Desktop_Trust_Domains.HWKey_Detected then Greeter_PIN else Greeter_Owner);
+   end resetGreeterState;
 
    seatButtonHover  : Boolean := False;
    agentPauseHover  : Boolean := False;
@@ -7202,67 +7412,177 @@ procedure main is
           h => ch));
    end seatChipRect;
 
-   Greeter_Title_Text       : constant String := "Unlock CuBit";
-   Greeter_Subtitle_Text    : constant String := "Choose a session";
-   Greeter_Owner_Title_Text : constant String := "Owner";
-   Greeter_Owner_Sub_Text   : constant String := "Resume your session";
-   Greeter_Guest_Title_Text : constant String := "Guest";
-   Greeter_Guest_Sub_Text   : constant String := "Temporary, wiped on exit";
+   Greeter_Title_Text            : constant String := "Unlock CuBit";
+   Greeter_Subtitle_Text         : constant String := "Choose a session";
+   Greeter_Key_Subtitle_Text     : constant String := "Prove your identity or choose a session";
+   Greeter_Owner_Title_Text      : constant String := "Owner";
+   Greeter_Owner_Sub_Text        : constant String := "Resume your session";
+   Greeter_Owner_Key_Title_Text  : constant String := "Unlock with Security Key";
+   Greeter_Owner_Key_Sub_Text    : constant String := "Verify PIN on key & resume Owner";
+   Greeter_Owner_Fall_Sub_Text   : constant String := "Resume local Owner session";
+   Greeter_Guest_Title_Text      : constant String := "Guest";
+   Greeter_Guest_Sub_Text        : constant String := "Temporary, wiped on exit";
+   Greeter_PIN_Label_Text        : constant String := "Security Key PIN";
+   Greeter_PIN_Hint_Text         : constant String := "Enter PIN (or leave blank for local Owner)";
 
    GREETER_PAD_X    : constant Natural := 20;
    GREETER_TITLE_H  : constant Natural := Natural'Max (30, CuBit.Fonts.Line_Height + 12);
    GREETER_SUB_Y    : constant Natural := GREETER_TITLE_H + 14;
    GREETER_BTN_H    : constant Natural := 2 * CuBit.Fonts.Line_Height + 18;
    GREETER_BTN_GAP  : constant Natural := 10;
-   GREETER_BTN1_Y   : constant Natural := GREETER_SUB_Y + CuBit.Fonts.Line_Height + 14;
-   GREETER_BTN2_Y   : constant Natural := GREETER_BTN1_Y + GREETER_BTN_H + GREETER_BTN_GAP;
-   GREETER_FOOT_Y   : constant Natural := GREETER_BTN2_Y + GREETER_BTN_H + 14;
+   GREETER_PIN_H    : constant Natural := Natural'Max (28, CuBit.Fonts.Line_Height + 12);
    GREETER_FOOT_H   : constant Natural := CuBit.Fonts.Line_Height + 12;
-   GREETER_H        : constant Natural := GREETER_FOOT_Y + GREETER_FOOT_H + 18;
+   GREETER_SEAL_H   : constant Natural := CuBit.Fonts.Line_Height + 14;
+   GREETER_SEAL_GAP : constant Natural := 8;
+
+   function greeterShowPIN return Boolean is
+     (Desktop_Trust_Domains.HWKey_Detected);
+
+   function greeterPINBoxY return Natural is
+     (GREETER_SUB_Y + CuBit.Fonts.Line_Height + 12);
+
+   function greeterPINBoxH return Natural is
+      Line_H : constant Natural := CuBit.Fonts.Line_Height;
+      Base_H : constant Natural :=
+        10 + Line_H + 4 + Line_H + 10 + Line_H + 6 + GREETER_PIN_H + 10;
+   begin
+      if greeterPINNoteLen > 0 then
+         return Base_H + Line_H + 6;
+      else
+         return Base_H;
+      end if;
+   end greeterPINBoxH;
+
+   function greeterBtn1Y return Natural is
+   begin
+      if greeterShowPIN then
+         return greeterPINBoxY + greeterPINBoxH + 12;
+      else
+         return GREETER_SUB_Y + CuBit.Fonts.Line_Height + 14;
+      end if;
+   end greeterBtn1Y;
+
+   function greeterBtn2Y return Natural is
+     (greeterBtn1Y + GREETER_BTN_H + GREETER_BTN_GAP);
+
+   function greeterFootY return Natural is
+     (greeterBtn2Y + GREETER_BTN_H + 12);
+
+   function greeterSealY return Natural is
+   begin
+      if greeterShowPIN then
+         return greeterFootY;
+      else
+         return greeterFootY + GREETER_FOOT_H + GREETER_SEAL_GAP;
+      end if;
+   end greeterSealY;
+
+   function greeterCardHeight return Natural is
+     (greeterSealY + GREETER_SEAL_H + 16);
+
+   function greeterOSVerifyText return String is
+   begin
+      if Desktop_Trust_Domains.OS_Verify_Available then
+         declare
+            Secs : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
+            S_Img : constant String := Decimal (Unsigned_64 (Secs));
+         begin
+            if Desktop_Trust_Domains.OS_Verify_Paired then
+               return "OS Check " & Desktop_Trust_Domains.OS_Verify_Code_Text
+                      & " · Match phone (" & S_Img & "s)";
+            else
+               return "OS Seal " & Desktop_Trust_Domains.OS_Verify_Code_Text
+                      & " · Unpaired (" & S_Img & "s)";
+            end if;
+         end;
+      else
+         return "CuBit OS Seal active · Syncing clock";
+      end if;
+   end greeterOSVerifyText;
 
    function greeterCardRect return Rect is
-      B           : constant Rect := primaryBounds;
-      Footer_Txt  : constant String := Desktop_Trust_Domains.HWKey_Status_Text;
-      Footer_Face : constant CuBit.Fonts.Face :=
-        (if Desktop_Trust_Domains.HWKey_Detected then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans);
-      Enter_Cap_W : constant Natural := Hints.Key_Width (UIK.Enter);
-      Guest_Cap_W : constant Natural := Hints.Key_Width (UIK.G);
-      Title_W     : constant Natural :=
+      B             : constant Rect := primaryBounds;
+      H             : constant Natural := greeterCardHeight;
+      Show_PIN      : constant Boolean := greeterShowPIN;
+      Sub_Txt       : constant String :=
+        (if Show_PIN then Greeter_Key_Subtitle_Text else Greeter_Subtitle_Text);
+      Footer_Txt    : constant String := Desktop_Trust_Domains.HWKey_Status_Text;
+      Honest_Txt    : constant String := Desktop_Trust_Domains.HWKey_Honest_Note;
+      Seal_Txt      : constant String := greeterOSVerifyText;
+      PIN_Len       : constant Natural :=
+        (if greeterPINInited then CuBit.UI.Editor.Length (greeterPIN) else 0);
+      Owner_T       : constant String :=
+        (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Title_Text
+         else Greeter_Owner_Title_Text);
+      Owner_S       : constant String :=
+        (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Sub_Text
+         elsif Show_PIN then Greeter_Owner_Fall_Sub_Text
+         else Greeter_Owner_Sub_Text);
+      Enter_Cap_W   : constant Natural := Hints.Key_Width (UIK.Enter);
+      Guest_Cap_W   : constant Natural := Hints.Key_Width (UIK.G);
+      Title_W       : constant Natural :=
         38 + uiTextWidth (Greeter_Title_Text, CuBit.Fonts.Sans_Semibold) + GREETER_PAD_X;
-      Sub_W       : constant Natural :=
-        GREETER_PAD_X + uiTextWidth (Greeter_Subtitle_Text) + GREETER_PAD_X;
-      Owner_Text_W : constant Natural :=
-        Natural'Max
-          (uiTextWidth (Greeter_Owner_Title_Text, CuBit.Fonts.Sans_Semibold),
-           uiTextWidth (Greeter_Owner_Sub_Text));
-      Guest_Text_W : constant Natural :=
+      Sub_W         : constant Natural :=
+        GREETER_PAD_X + uiTextWidth (Sub_Txt) + GREETER_PAD_X;
+      Owner_Text_W  : constant Natural :=
+        Natural'Max (uiTextWidth (Owner_T, CuBit.Fonts.Sans_Semibold), uiTextWidth (Owner_S));
+      Guest_Text_W  : constant Natural :=
         Natural'Max
           (uiTextWidth (Greeter_Guest_Title_Text, CuBit.Fonts.Sans_Semibold),
            uiTextWidth (Greeter_Guest_Sub_Text));
-      Owner_Inner_W : constant Natural := 30 + Owner_Text_W + 18 + Enter_Cap_W + 14;
-      Guest_Inner_W : constant Natural := 30 + Guest_Text_W + 18 + Guest_Cap_W + 14;
+      Owner_Inner_W : constant Natural := 36 + Owner_Text_W + 18 + Enter_Cap_W + 14;
+      Guest_Inner_W : constant Natural := 36 + Guest_Text_W + 18 + Guest_Cap_W + 14;
       Btn_W         : constant Natural :=
         2 * GREETER_PAD_X + Natural'Max (Owner_Inner_W, Guest_Inner_W);
-      Footer_W      : constant Natural :=
-        2 * GREETER_PAD_X + 20 + (if Desktop_Trust_Domains.HWKey_Detected then 14 else 0)
-        + uiTextWidth (Footer_Txt, Footer_Face);
+      Key_W         : constant Natural :=
+        2 * GREETER_PAD_X + 24
+        + Natural'Max
+            (26 + uiTextWidth (Footer_Txt, CuBit.Fonts.Sans_Semibold),
+             Natural'Max
+               (uiTextWidth (Honest_Txt),
+                (if greeterPINNoteLen > 0
+                 then uiTextWidth (greeterPINNote (1 .. greeterPINNoteLen))
+                 else uiTextWidth (Greeter_PIN_Hint_Text))));
+      Seal_W        : constant Natural :=
+        2 * GREETER_PAD_X + 26 + uiTextWidth (Seal_Txt, CuBit.Fonts.Sans_Semibold) + 54;
       Need_W        : constant Natural :=
-        Natural'Max (340, Natural'Max (Natural'Max (Title_W, Sub_W), Natural'Max (Btn_W, Footer_W)));
+        Natural'Max
+          (380,
+           Natural'Max
+             (Natural'Max (Title_W, Sub_W),
+              Natural'Max (Btn_W, Natural'Max (Key_W, Seal_W))));
       W             : Natural;
    begin
       if not Desktop_Trust_Domains.Is_Locked
         or else B.w <= 64
-        or else B.h < GREETER_H + 32
+        or else B.h < H + 24
       then
          return (others => 0);
       end if;
       W := Natural'Min (B.w - 32, Need_W);
       return clampRect
         ((x => B.x + (B.w - W) / 2,
-          y => B.y + (B.h - GREETER_H) / 2,
+          y => B.y + (B.h - H) / 2,
           w => W,
-          h => GREETER_H));
+          h => H));
    end greeterCardRect;
+
+   function greeterPINFieldRect return Rect is
+      C      : constant Rect := greeterCardRect;
+      Line_H : constant Natural := CuBit.Fonts.Line_Height;
+      Box_Y  : constant Natural := greeterPINBoxY;
+      Fld_Y  : constant Natural :=
+        Box_Y + 10 + Line_H + 4 + Line_H + 10 + Line_H + 6;
+   begin
+      if not greeterShowPIN or else isEmpty (C) or else C.w <= 2 * GREETER_PAD_X + 24 then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + GREETER_PAD_X + 12,
+          y => C.y + Fld_Y,
+          w => C.w - 2 * GREETER_PAD_X - 24,
+          h => GREETER_PIN_H));
+   end greeterPINFieldRect;
 
    function greeterOwnerButtonRect return Rect is
       C : constant Rect := greeterCardRect;
@@ -7272,7 +7592,7 @@ procedure main is
       end if;
       return clampRect
         ((x => C.x + GREETER_PAD_X,
-          y => C.y + GREETER_BTN1_Y,
+          y => C.y + greeterBtn1Y,
           w => C.w - 2 * GREETER_PAD_X,
           h => GREETER_BTN_H));
    end greeterOwnerButtonRect;
@@ -7285,23 +7605,71 @@ procedure main is
       end if;
       return clampRect
         ((x => C.x + GREETER_PAD_X,
-          y => C.y + GREETER_BTN2_Y,
+          y => C.y + greeterBtn2Y,
           w => C.w - 2 * GREETER_PAD_X,
           h => GREETER_BTN_H));
    end greeterGuestButtonRect;
 
-   procedure drawSeatGreeter is
-      B      : constant Rect := primaryBounds;
-      C      : constant Rect := greeterCardRect;
-      Owner  : constant Rect := greeterOwnerButtonRect;
-      Guest  : constant Rect := greeterGuestButtonRect;
+   procedure drawOSSealStrip
+     (R      : Rect;
+      Has_T  : Boolean;
+      Paired : Boolean;
+      Label  : String;
+      Secs   : Natural)
+   is
       Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       UC     : constant CuBit.UI.Canvas := desktopUICanvas;
-      Bg     : constant Unsigned_32 := blendColor (Th.darkShadow, Th.desktop, 55);
-      Blue   : constant Unsigned_32 := 16#FF25_63EB#;
-      Cyan   : constant Unsigned_32 := 16#FF08_91B2#;
       Line_H : constant Natural := CuBit.Fonts.Line_Height;
-      Cap_H  : constant Natural := Hints.Cap_Height;
+      TY     : constant Natural := R.y + (if R.h > Line_H then (R.h - Line_H) / 2 else 0);
+      Blue   : constant Unsigned_32 := 16#FF25_63EB#;
+      Green  : constant Unsigned_32 := 16#FF05_9669#;
+      Accent : constant Unsigned_32 :=
+        (if Paired then Green elsif Has_T then Blue else Th.muted);
+      Bar_W  : constant Natural := 36;
+      Bar_H  : constant Natural := 6;
+      Fill_W : constant Natural := (if Has_T then (Natural'Min (Secs, 30) * Bar_W) / 30 else 0);
+   begin
+      if isEmpty (R) then
+         return;
+      end if;
+      fillRect (R.x, R.y, R.w, R.h, Th.face);
+      Settings_Controls.Stroke_Sunken (UC, (R.x, R.y, R.w, R.h), Th);
+      drawDomainShield (R.x + 8, R.y + (if R.h > 11 then (R.h - 11) / 2 else 0), Accent);
+      drawUIText
+        (R.x + 24, TY, Label,
+         (if Has_T then Th.text else Th.muted), Th.face, True,
+         (if Has_T then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans));
+      if Has_T and then R.w > Bar_W + 24 then
+         declare
+            BX : constant Natural := R.x + R.w - Bar_W - 10;
+            BY : constant Natural := R.y + (if R.h > Bar_H then (R.h - Bar_H) / 2 else 0);
+         begin
+            fillRect (BX, BY, Bar_W, Bar_H, Th.panel);
+            Settings_Controls.Stroke_Sunken (UC, (BX, BY, Bar_W, Bar_H), Th);
+            if Fill_W > 2 then
+               fillRect (BX + 1, BY + 1, Fill_W - 2, Bar_H - 2, Accent);
+            end if;
+         end;
+      end if;
+   end drawOSSealStrip;
+
+   procedure drawSeatGreeter is
+      B        : constant Rect := primaryBounds;
+      C        : constant Rect := greeterCardRect;
+      Owner    : constant Rect := greeterOwnerButtonRect;
+      Guest    : constant Rect := greeterGuestButtonRect;
+      PIN_R    : constant Rect := greeterPINFieldRect;
+      Show_PIN : constant Boolean := greeterShowPIN;
+      Th       : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      UC       : constant CuBit.UI.Canvas := desktopUICanvas;
+      Bg       : constant Unsigned_32 := blendColor (Th.darkShadow, Th.desktop, 55);
+      Blue     : constant Unsigned_32 := 16#FF25_63EB#;
+      Cyan     : constant Unsigned_32 := 16#FF08_91B2#;
+      Green    : constant Unsigned_32 := 16#FF05_9669#;
+      Amber    : constant Unsigned_32 := 16#FFD9_7706#;
+      Line_H   : constant Natural := CuBit.Fonts.Line_Height;
+      Cap_H    : constant Natural := Hints.Cap_Height;
+      PIN_Len  : Natural := 0;
 
       procedure Draw_Greeter_Button
         (R        : Rect;
@@ -7312,32 +7680,36 @@ procedure main is
          Subtitle : String;
          Key_Hint : UIK.Key)
       is
-         Is_Focused : constant Boolean := greeterFocused = Kind;
-         Is_Pressed : constant Boolean := greeterPressing = Index;
-         Is_Hot     : constant Boolean := greeterHover = Index or else Is_Focused;
-         Style      : constant CuBit.UI.Button_Style :=
+         Match_Focus : constant Greeter_Focus_Kind :=
+           (if Kind = Greeter_Owner then Greeter_Owner else Greeter_Guest);
+         Is_Focused  : constant Boolean := greeterFocused = Match_Focus;
+         Is_Pressed  : constant Boolean := greeterPressing = Index;
+         Is_Hot      : constant Boolean := greeterHover = Index or else Is_Focused;
+         Style       : constant CuBit.UI.Button_Style :=
            (if Is_Pressed then CuBit.UI.Button_Pressed
             elsif Is_Hot then CuBit.UI.Button_Hot
             else CuBit.UI.Button_Normal);
-         Shift      : constant Natural := (if Is_Pressed then 1 else 0);
-         Cap_W      : constant Natural := Hints.Key_Width (Key_Hint);
-         Cap_X      : constant Natural :=
+         Shift       : constant Natural := (if Is_Pressed then 1 else 0);
+         Cap_W       : constant Natural := Hints.Key_Width (Key_Hint);
+         Cap_X       : constant Natural :=
            (if R.w > Cap_W + 14 then R.x + R.w - Cap_W - 14 + Shift else R.x + 8);
-         Cap_Y      : constant Natural :=
+         Cap_Y       : constant Natural :=
            R.y + (if R.h > Cap_H then (R.h - Cap_H) / 2 else 0) + Shift;
       begin
          if isEmpty (R) then
             return;
          end if;
          Settings_Controls.Draw_Button_Frame (UC, (R.x, R.y, R.w, R.h), Th, Style);
-         if Kind = Greeter_Owner then
-            drawUserGlyph (R.x + 12 + Shift, R.y + 11 + Shift, Accent);
+         if Kind = Greeter_Owner and then Show_PIN and then PIN_Len > 0 then
+            drawHardwareKeyGlyph (R.x + 10 + Shift, R.y + 11 + Shift, True, Th.face);
+         elsif Kind = Greeter_Owner then
+            drawUserGlyph (R.x + 14 + Shift, R.y + 11 + Shift, Accent);
          else
-            drawDomainShield (R.x + 12 + Shift, R.y + 11 + Shift, Accent);
+            drawDomainShield (R.x + 14 + Shift, R.y + 11 + Shift, Accent);
          end if;
-         drawUIText (R.x + 27 + Shift, R.y + 8 + Shift, Title,
+         drawUIText (R.x + 34 + Shift, R.y + 8 + Shift, Title,
                      Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-         drawUIText (R.x + 27 + Shift, R.y + 8 + Line_H + 2 + Shift, Subtitle,
+         drawUIText (R.x + 34 + Shift, R.y + 8 + Line_H + 2 + Shift, Subtitle,
                      Th.muted, Th.face, True);
          Hints.Draw_Key
            (False, Cap_X, Cap_Y, Key_Hint, Th,
@@ -7350,6 +7722,8 @@ procedure main is
       if not Desktop_Trust_Domains.Is_Locked or else isEmpty (B) then
          return;
       end if;
+      ensureGreeterPIN;
+      PIN_Len := CuBit.UI.Editor.Length (greeterPIN);
       fillRect (B.x, B.y, B.w, B.h, Bg);
       if isEmpty (C) then
          return;
@@ -7364,34 +7738,853 @@ procedure main is
       drawDomainShield (C.x + 14, C.y + (GREETER_TITLE_H - 11) / 2, Th.selectionText);
       drawUIText (C.x + 32, C.y + (GREETER_TITLE_H - Line_H) / 2, Greeter_Title_Text,
                   Th.selectionText, Th.activeTitleTop, True, CuBit.Fonts.Sans_Semibold);
-      drawUIText (C.x + GREETER_PAD_X, C.y + GREETER_SUB_Y, Greeter_Subtitle_Text,
-                  Th.muted, Th.panel, True);
+      drawUIText
+        (C.x + GREETER_PAD_X, C.y + GREETER_SUB_Y,
+         (if Show_PIN then Greeter_Key_Subtitle_Text else Greeter_Subtitle_Text),
+         Th.muted, Th.panel, True);
+
+      --  When a USB Security Key is present, show an honest 3D sunken hardware
+      --  key panel with native masked CuBit.UI.Editor PIN input.
+      if Show_PIN then
+         declare
+            Box : constant CuBit.UI.Rect :=
+              (C.x + GREETER_PAD_X, C.y + greeterPINBoxY,
+               C.w - 2 * GREETER_PAD_X, greeterPINBoxH);
+            Y1  : constant Natural := Box.y + 10;
+            Y2  : constant Natural := Y1 + Line_H + 4;
+            Y3  : constant Natural := Y2 + Line_H + 10;
+         begin
+            fillRect (Box.x, Box.y, Box.w, Box.h, Th.face);
+            Settings_Controls.Stroke_Sunken (UC, Box, Th);
+            drawHardwareKeyGlyph (Box.x + 12, Y1 + (Line_H - 12) / 2, True, Th.face);
+            drawUIText
+              (Box.x + 36, Y1, Desktop_Trust_Domains.HWKey_Status_Text,
+               Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+            drawUIText
+              (Box.x + 12, Y2, Desktop_Trust_Domains.HWKey_Honest_Note,
+               Th.muted, Th.face, True);
+            drawUIText
+              (Box.x + 12, Y3, Greeter_PIN_Label_Text,
+               Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+            if not isEmpty (PIN_R) then
+               declare
+                  Is_PIN_Focused : constant Boolean := greeterFocused = Greeter_PIN;
+                  Is_PIN_Hot     : constant Boolean := greeterHover = 3;
+                  Text_X         : constant Natural := PIN_R.x + 8;
+                  Text_Y         : constant Natural := PIN_R.y + (PIN_R.h - Line_H) / 2;
+                  Mask_Str       : constant String (1 .. PIN_Len) := [others => '*'];
+                  Cur_Pos        : constant Natural :=
+                    Natural'Min (CuBit.UI.Editor.Cursor (greeterPIN) - 1, PIN_Len);
+                  Sel_A          : constant Natural :=
+                    Natural'Min (CuBit.UI.Editor.Selection_First (greeterPIN) - 1, PIN_Len);
+                  Sel_B          : constant Natural :=
+                    Natural'Min (CuBit.UI.Editor.Selection_Last (greeterPIN) - 1, PIN_Len);
+                  Caret_X        : constant Natural :=
+                    Text_X + (if Cur_Pos > 0 then uiTextWidth (Mask_Str (1 .. Cur_Pos)) else 0);
+               begin
+                  --  Retained-scene 3D sunken text field (works on both CPU & GPU scenes).
+                  fillRect (PIN_R.x, PIN_R.y, PIN_R.w, PIN_R.h, Th.field);
+                  Settings_Controls.Stroke_Sunken
+                    (UC, (PIN_R.x, PIN_R.y, PIN_R.w, PIN_R.h), Th);
+                  if Is_PIN_Focused or else Is_PIN_Hot then
+                     settingsStroke
+                       (UC, (PIN_R.x, PIN_R.y, PIN_R.w, PIN_R.h), Th.accent, Th.highlight);
+                     if PIN_R.w > 2 and then PIN_R.h > 2 then
+                        settingsStroke
+                          (UC, (PIN_R.x + 1, PIN_R.y + 1, PIN_R.w - 2, PIN_R.h - 2),
+                           blendColor (Th.accent, Th.field, 100), Th.field);
+                     end if;
+                  end if;
+                  if PIN_Len = 0 then
+                     drawUIText
+                       (Text_X + 3, Text_Y, Greeter_PIN_Hint_Text, Th.muted, Th.field, True);
+                  else
+                     if Is_PIN_Focused and then Sel_A < Sel_B then
+                        declare
+                           From_X : constant Natural :=
+                             Text_X + (if Sel_A > 0 then uiTextWidth (Mask_Str (1 .. Sel_A)) else 0);
+                           To_X   : constant Natural :=
+                             Text_X + uiTextWidth (Mask_Str (1 .. Sel_B));
+                        begin
+                           if To_X > From_X then
+                              fillRect (From_X, Text_Y, To_X - From_X, Line_H, Th.selection);
+                           end if;
+                        end;
+                     end if;
+                     drawUIText (Text_X, Text_Y, Mask_Str, Th.text, Th.field, True);
+                  end if;
+                  if Is_PIN_Focused and then Caret_X + 2 < PIN_R.x + PIN_R.w - 4 then
+                     fillRect (Caret_X, PIN_R.y + 5, 2, PIN_R.h - 10, Th.text);
+                  end if;
+               end;
+            end if;
+            if greeterPINNoteLen > 0 then
+               drawUIText
+                 (Box.x + 12, PIN_R.y + PIN_R.h + 6,
+                  greeterPINNote (1 .. greeterPINNoteLen),
+                  (if greeterPINNoteWarn then Amber else Th.muted),
+                  Th.face, True);
+            end if;
+         end;
+      end if;
 
       Draw_Greeter_Button
         (Owner, Greeter_Owner, 1, Blue,
-         Greeter_Owner_Title_Text, Greeter_Owner_Sub_Text, UIK.Enter);
+         (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Title_Text
+          else Greeter_Owner_Title_Text),
+         (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Sub_Text
+          elsif Show_PIN then Greeter_Owner_Fall_Sub_Text
+          else Greeter_Owner_Sub_Text),
+         UIK.Enter);
       Draw_Greeter_Button
         (Guest, Greeter_Guest, 2, Cyan,
          Greeter_Guest_Title_Text, Greeter_Guest_Sub_Text, UIK.G);
 
-      --  Sunken 3D status well for live Hardware Security Key & TOTP 2FA status.
-      declare
-         Foot : constant CuBit.UI.Rect :=
-           (C.x + GREETER_PAD_X, C.y + GREETER_FOOT_Y, C.w - 2 * GREETER_PAD_X, GREETER_FOOT_H);
-         TY   : constant Natural := Foot.y + (Foot.h - Line_H) / 2;
-      begin
-         fillRect (Foot.x, Foot.y, Foot.w, Foot.h, Th.face);
-         Settings_Controls.Stroke_Sunken (UC, Foot, Th);
-         if Desktop_Trust_Domains.HWKey_Detected then
-            fillRect (Foot.x + 10, Foot.y + (Foot.h - 8) / 2, 8, 8, 16#FF05_9669#);
-            drawUIText (Foot.x + 24, TY, Desktop_Trust_Domains.HWKey_Status_Text,
-                        Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-         else
-            drawUIText (Foot.x + 10, TY, Desktop_Trust_Domains.HWKey_Status_Text,
+      --  Sunken 3D hardware key status well (when no key is inserted).
+      if not Show_PIN then
+         declare
+            Foot : constant CuBit.UI.Rect :=
+              (C.x + GREETER_PAD_X, C.y + greeterFootY,
+               C.w - 2 * GREETER_PAD_X, GREETER_FOOT_H);
+            TY   : constant Natural := Foot.y + (Foot.h - Line_H) / 2;
+         begin
+            fillRect (Foot.x, Foot.y, Foot.w, Foot.h, Th.face);
+            Settings_Controls.Stroke_Sunken (UC, Foot, Th);
+            drawHardwareKeyGlyph (Foot.x + 10, Foot.y + (Foot.h - 12) / 2, False, Th.face);
+            drawUIText (Foot.x + 34, TY, Desktop_Trust_Domains.HWKey_Status_Text,
                         Th.muted, Th.face, True);
+         end;
+      end if;
+
+      --  Mutual OS -> User Anti-Phishing Verification Strip (Reverse-TOTP).
+      --  Always drawn by desktop.svc in System_Domain and capture-redacted.
+      drawOSSealStrip
+        ((x => C.x + GREETER_PAD_X,
+          y => C.y + greeterSealY,
+          w => C.w - 2 * GREETER_PAD_X,
+          h => GREETER_SEAL_H),
+         Desktop_Trust_Domains.OS_Verify_Available,
+         Desktop_Trust_Domains.OS_Verify_Paired,
+         greeterOSVerifyText,
+         Desktop_Trust_Domains.OS_Verify_Seconds_Left);
+   end drawSeatGreeter;
+
+   ---------------------------------------------------------------------------
+   --  Compositor-Owned "Pair OS Verification Seal" Modal (System_Domain only)
+   ---------------------------------------------------------------------------
+   osSealPairOpen     : Boolean := False;
+   osSealPairUseSHA1  : Boolean := False; --  Default False = FIPS 140-3 HMAC-SHA256
+   osSealPairSeed     : String (1 .. 64) := [others => ' '];
+   osSealPairSeedLen  : Natural := 0;
+   osSealPairQR       : Auth_QR.Module_Matrix := Auth_QR.Empty_Matrix;
+   osSealPairQROK     : Boolean := False;
+   osSealPairFocused  : Natural range 0 .. 1 := 1; --  0=Cancel, 1=Confirm Match
+   osSealPairHover    : Natural range 0 .. 3 := 0; --  0=none, 1=Algo, 2=Cancel, 3=Confirm
+   osSealPairPressing : Natural range 0 .. 3 := 0;
+
+   procedure wipeOSSealPairSecrets is
+   begin
+      osSealPairSeed := [others => ' '];
+      osSealPairSeedLen := 0;
+      osSealPairQR := Auth_QR.Empty_Matrix;
+      osSealPairQROK := False;
+      pragma Inspection_Point (osSealPairSeed);
+      pragma Inspection_Point (osSealPairQR);
+   end wipeOSSealPairSecrets;
+
+   procedure regenerateOSSealPair (Use_SHA1 : Boolean) is
+      OK : Boolean := False;
+   begin
+      osSealPairUseSHA1 := Use_SHA1;
+      wipeOSSealPairSecrets;
+      Desktop_Trust_Domains.Begin_OS_Seal_Pair
+        (Use_SHA1    => Use_SHA1,
+         Base32_Seed => osSealPairSeed,
+         Seed_Len    => osSealPairSeedLen,
+         OK          => OK);
+      if OK and then osSealPairSeedLen > 0 then
+         declare
+            Algo_Str : constant String := (if Use_SHA1 then "SHA1" else "SHA256");
+            URI      : constant String :=
+              "otpauth://totp/CuBit:OS?secret="
+              & osSealPairSeed (1 .. osSealPairSeedLen)
+              & "&issuer=CuBit&algorithm=" & Algo_Str
+              & "&digits=6&period=30";
+         begin
+            Auth_QR.Encode (URI, osSealPairQR, osSealPairQROK);
+         end;
+      end if;
+   end regenerateOSSealPair;
+
+   procedure openOSSealPair is
+   begin
+      if Desktop_Trust_Domains.Is_Locked
+        or else Desktop_Trust_Domains.Is_Guest_Active
+      then
+         return;
+      end if;
+      osSealPairOpen := True;
+      osSealPairFocused := 1;
+      osSealPairHover := 0;
+      osSealPairPressing := 0;
+      regenerateOSSealPair (Use_SHA1 => False);
+      debugPrint ("desktop: opened OS Verification Seal pairing modal" & LF);
+   end openOSSealPair;
+
+   procedure closeOSSealPair (Confirmed : Boolean) is
+      OK : Boolean := False;
+   begin
+      if not osSealPairOpen then
+         return;
+      end if;
+      if Confirmed then
+         Desktop_Trust_Domains.Confirm_OS_Seal_Pair (nowMonotonic, OK);
+         if OK then
+            debugPrint ("desktop: OS Verification Seal paired" & LF);
+         end if;
+      else
+         Desktop_Trust_Domains.Cancel_OS_Seal_Pair;
+         debugPrint ("desktop: OS Verification Seal pairing cancelled" & LF);
+      end if;
+      wipeOSSealPairSecrets;
+      osSealPairOpen := False;
+      osSealPairHover := 0;
+      osSealPairPressing := 0;
+      settingsView.OS_Seal_Paired := Desktop_Trust_Domains.OS_Verify_Paired;
+      settingsView.HWKey_Status :=
+        Desktop_Settings.Line_Of
+          (Desktop_Trust_Domains.HWKey_Status_Text, Desktop_Trust_Domains.HWKey_Detected);
+   end closeOSSealPair;
+
+   OS_Seal_Title_Text   : constant String := "Pair OS Verification Seal";
+   OS_Seal_Sub1_Text    : constant String := "Scan with any authenticator app (1Password, Aegis, Yubico, Google/Apple).";
+   OS_Seal_Sub2_Text    : constant String := "Only CuBit's System compositor knows this key — apps cannot fake your code.";
+   OS_Seal_Cancel_Text  : constant String := "Cancel";
+   OS_Seal_Confirm_Text : constant String := "Confirm Match";
+
+   SEAL_PAD_X      : constant Natural := 20;
+   SEAL_TITLE_H    : constant Natural := Natural'Max (30, CuBit.Fonts.Line_Height + 12);
+   SEAL_QR_SCALE   : constant Natural := 4;
+   SEAL_QR_QUIET   : constant Natural := 12;
+   SEAL_QR_BOX     : constant Natural :=
+     Auth_QR.Matrix_Size * SEAL_QR_SCALE + 2 * SEAL_QR_QUIET; --  188 px
+   SEAL_SUB1_Y     : constant Natural := SEAL_TITLE_H + 12;
+   SEAL_SUB2_Y     : constant Natural := SEAL_SUB1_Y + CuBit.Fonts.Line_Height + 3;
+   SEAL_QR_Y       : constant Natural := SEAL_SUB2_Y + CuBit.Fonts.Line_Height + 12;
+   SEAL_SEED_Y     : constant Natural := SEAL_QR_Y + SEAL_QR_BOX + 8;
+   SEAL_ALGO_Y     : constant Natural := SEAL_SEED_Y + CuBit.Fonts.Line_Height + 10;
+   SEAL_ALGO_H     : constant Natural := Natural'Max (28, CuBit.Fonts.Line_Height + 10);
+   SEAL_PREV_Y     : constant Natural := SEAL_ALGO_Y + SEAL_ALGO_H + 10;
+   SEAL_PREV_H     : constant Natural := CuBit.Fonts.Line_Height + 14;
+   SEAL_BTNS_Y     : constant Natural := SEAL_PREV_Y + SEAL_PREV_H + 14;
+   SEAL_BTN_H      : constant Natural := Natural'Max (34, CuBit.Fonts.Line_Height + 14);
+   SEAL_CARD_H     : constant Natural := SEAL_BTNS_Y + SEAL_BTN_H + 16;
+
+   function osSealAlgoLabel return String is
+     (if osSealPairUseSHA1
+      then "Algorithm: SHA-1 (Google / Apple Authenticator)"
+      else "Algorithm: SHA-256 (FIPS 140-3 default)");
+
+   function osSealPreviewLabel return String is
+   begin
+      if Desktop_Trust_Domains.Pending_OS_Seal_Available then
+         return "Your phone should show:  "
+                & Desktop_Trust_Domains.Pending_OS_Seal_Code_Text
+                & "  ("
+                & Decimal (Unsigned_64 (Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left))
+                & "s)";
+      else
+         return "Syncing wall clock for live preview code...";
+      end if;
+   end osSealPreviewLabel;
+
+   function osSealFormattedSeed return String is
+      Out_Buf : String (1 .. 48) := [others => ' '];
+      Pos     : Natural := 0;
+   begin
+      if osSealPairSeedLen = 0 then
+         return "(unavailable)";
+      end if;
+      for I in 1 .. Natural'Min (osSealPairSeedLen, 32) loop
+         if I > 1 and then ((I - 1) mod 4) = 0 then
+            Pos := Pos + 1;
+            Out_Buf (Pos) := ' ';
+         end if;
+         Pos := Pos + 1;
+         Out_Buf (Pos) := osSealPairSeed (I);
+      end loop;
+      return Out_Buf (1 .. Pos);
+   end osSealFormattedSeed;
+
+   function osSealPairCardRect return Rect is
+      B       : constant Rect := primaryBounds;
+      Sub1_W  : constant Natural := 2 * SEAL_PAD_X + uiTextWidth (OS_Seal_Sub1_Text);
+      Sub2_W  : constant Natural := 2 * SEAL_PAD_X + uiTextWidth (OS_Seal_Sub2_Text);
+      Seed_W  : constant Natural :=
+        2 * SEAL_PAD_X + uiTextWidth ("Manual key: " & osSealFormattedSeed);
+      Algo_W  : constant Natural :=
+        2 * SEAL_PAD_X + 24 + uiTextWidth (osSealAlgoLabel, CuBit.Fonts.Sans_Semibold)
+        + Hints.Key_Width (UIK.A) + 16;
+      Prev_W  : constant Natural :=
+        2 * SEAL_PAD_X + 26 + uiTextWidth (osSealPreviewLabel, CuBit.Fonts.Sans_Semibold) + 56;
+      Need_W  : constant Natural :=
+        Natural'Max
+          (420,
+           Natural'Max
+             (Natural'Max (Sub1_W, Sub2_W),
+              Natural'Max (Seed_W, Natural'Max (Algo_W, Prev_W))));
+      W       : Natural;
+   begin
+      if not osSealPairOpen or else Desktop_Trust_Domains.Is_Locked
+        or else B.w <= 64 or else B.h < SEAL_CARD_H + 24
+      then
+         return (others => 0);
+      end if;
+      W := Natural'Min (B.w - 32, Need_W);
+      return clampRect
+        ((x => B.x + (B.w - W) / 2,
+          y => B.y + (B.h - SEAL_CARD_H) / 2,
+          w => W,
+          h => SEAL_CARD_H));
+   end osSealPairCardRect;
+
+   function osSealAlgoButtonRect return Rect is
+      C : constant Rect := osSealPairCardRect;
+   begin
+      if isEmpty (C) or else C.w <= 2 * SEAL_PAD_X then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + SEAL_PAD_X, y => C.y + SEAL_ALGO_Y,
+          w => C.w - 2 * SEAL_PAD_X, h => SEAL_ALGO_H));
+   end osSealAlgoButtonRect;
+
+   function osSealCancelButtonRect return Rect is
+      C  : constant Rect := osSealPairCardRect;
+      CW : constant Natural :=
+        Natural'Max
+          (126,
+           uiTextWidth (OS_Seal_Cancel_Text, CuBit.Fonts.Sans_Semibold)
+           + Hints.Key_Width (UIK.Escape) + 34);
+   begin
+      if isEmpty (C) or else C.w <= 2 * SEAL_PAD_X + CW then
+         return (others => 0);
+      end if;
+      return clampRect ((x => C.x + SEAL_PAD_X, y => C.y + SEAL_BTNS_Y, w => CW, h => SEAL_BTN_H));
+   end osSealCancelButtonRect;
+
+   function osSealConfirmButtonRect return Rect is
+      C    : constant Rect := osSealPairCardRect;
+      CR   : constant Rect := osSealCancelButtonRect;
+      Left : constant Natural := (if isEmpty (CR) then SEAL_PAD_X else (CR.x - C.x) + CR.w + 12);
+   begin
+      if isEmpty (C) or else C.w <= Left + SEAL_PAD_X then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + Left, y => C.y + SEAL_BTNS_Y,
+          w => C.w - Left - SEAL_PAD_X, h => SEAL_BTN_H));
+   end osSealConfirmButtonRect;
+
+   procedure drawOSSealPairModal is
+      B      : constant Rect := primaryBounds;
+      C      : constant Rect := osSealPairCardRect;
+      Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
+      Line_H : constant Natural := CuBit.Fonts.Line_Height;
+      Cap_H  : constant Natural := Hints.Cap_Height;
+      Green  : constant Unsigned_32 := 16#FF05_9669#;
+   begin
+      if not osSealPairOpen or else isEmpty (C) or else Desktop_Trust_Domains.Is_Locked then
+         return;
+      end if;
+      --  Compositor-exclusive backdrop dim over viewport & Deskbar.
+      if not isEmpty (B) then
+         fillRect (B.x, B.y, B.w, B.h, blendColor (Th.darkShadow, Th.desktop, 55));
+      end if;
+      drawDappledShadow (C.x, C.y, C.w, C.h);
+      fillRect (C.x, C.y, C.w, C.h, Th.panel);
+      Settings_Controls.Stroke_Raised (UC, (C.x, C.y, C.w, C.h), Th);
+      settingsGradient
+        (UC, (C.x + 2, C.y + 2, C.w - 4, SEAL_TITLE_H - 2),
+         Th.activeTitleTop, Th.activeTitleBottom);
+      drawDomainShield (C.x + 14, C.y + (SEAL_TITLE_H - 11) / 2, Th.selectionText);
+      drawUIText (C.x + 32, C.y + (SEAL_TITLE_H - Line_H) / 2, OS_Seal_Title_Text,
+                  Th.selectionText, Th.activeTitleTop, True, CuBit.Fonts.Sans_Semibold);
+      drawUIText (C.x + SEAL_PAD_X, C.y + SEAL_SUB1_Y, OS_Seal_Sub1_Text,
+                  Th.text, Th.panel, True);
+      drawUIText (C.x + SEAL_PAD_X, C.y + SEAL_SUB2_Y, OS_Seal_Sub2_Text,
+                  Th.muted, Th.panel, True);
+
+      --  Crisp Version 6-L QR Code centered inside a white sunken frame.
+      declare
+         QR_X : constant Natural := C.x + (C.w - SEAL_QR_BOX) / 2;
+         QR_Y : constant Natural := C.y + SEAL_QR_Y;
+         M_X0 : constant Natural := QR_X + SEAL_QR_QUIET;
+         M_Y0 : constant Natural := QR_Y + SEAL_QR_QUIET;
+      begin
+         fillRect (QR_X, QR_Y, SEAL_QR_BOX, SEAL_QR_BOX, C_WHITE);
+         Settings_Controls.Stroke_Sunken (UC, (QR_X, QR_Y, SEAL_QR_BOX, SEAL_QR_BOX), Th);
+         if osSealPairQROK then
+            for Row in Auth_QR.Coord loop
+               for Col in Auth_QR.Coord loop
+                  if osSealPairQR (Row, Col) then
+                     fillRect
+                       (M_X0 + Col * SEAL_QR_SCALE,
+                        M_Y0 + Row * SEAL_QR_SCALE,
+                        SEAL_QR_SCALE, SEAL_QR_SCALE, 16#FF0F_172A#);
+                  end if;
+               end loop;
+            end loop;
+         else
+            drawUIText (QR_X + 24, QR_Y + SEAL_QR_BOX / 2 - Line_H / 2,
+                        "QR unavailable", Th.muted, C_WHITE, True);
          end if;
       end;
-   end drawSeatGreeter;
+
+      --  Manual Base32 key centered below QR.
+      declare
+         Seed_Line : constant String := "Manual key: " & osSealFormattedSeed;
+         SW        : constant Natural := uiTextWidth (Seed_Line);
+         SX        : constant Natural :=
+           (if C.w > SW + 2 * SEAL_PAD_X then C.x + (C.w - SW) / 2 else C.x + SEAL_PAD_X);
+      begin
+         drawUIText (SX, C.y + SEAL_SEED_Y, Seed_Line, Th.muted, Th.panel, True);
+      end;
+
+      --  Algorithm selector button (FIPS 140-3 SHA-256 default vs SHA-1 legacy).
+      declare
+         AR    : constant Rect := osSealAlgoButtonRect;
+         Style : constant CuBit.UI.Button_Style :=
+           (if osSealPairPressing = 1 then CuBit.UI.Button_Pressed
+            elsif osSealPairHover = 1 then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         Cap_W : constant Natural := Hints.Key_Width (UIK.A);
+      begin
+         if not isEmpty (AR) then
+            Settings_Controls.Draw_Button_Frame (UC, (AR.x, AR.y, AR.w, AR.h), Th, Style);
+            drawUIText (AR.x + 12, AR.y + (AR.h - Line_H) / 2, osSealAlgoLabel,
+                        Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+            if AR.w > Cap_W + 12 then
+               Hints.Draw_Key
+                 (False, AR.x + AR.w - Cap_W - 10,
+                  AR.y + (if AR.h > Cap_H then (AR.h - Cap_H) / 2 else 0),
+                  UIK.A, Th, Shade => CuBit.UI.Keycaps.Neutral);
+            end if;
+         end if;
+      end;
+
+      --  Live Reverse-TOTP preview strip for the pending key.
+      drawOSSealStrip
+        ((x => C.x + SEAL_PAD_X,
+          y => C.y + SEAL_PREV_Y,
+          w => C.w - 2 * SEAL_PAD_X,
+          h => SEAL_PREV_H),
+         Desktop_Trust_Domains.Pending_OS_Seal_Available,
+         Paired => True,
+         Label  => osSealPreviewLabel,
+         Secs   => Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left);
+
+      --  Cancel [Esc] and Confirm Match [Enter] buttons.
+      declare
+         CR      : constant Rect := osSealCancelButtonRect;
+         MR      : constant Rect := osSealConfirmButtonRect;
+         CW      : constant Natural := uiTextWidth (OS_Seal_Cancel_Text, CuBit.Fonts.Sans_Semibold);
+         MW      : constant Natural := uiTextWidth (OS_Seal_Confirm_Text, CuBit.Fonts.Sans_Semibold);
+         Esc_W   : constant Natural := Hints.Key_Width (UIK.Escape);
+         Ent_W   : constant Natural := Hints.Key_Width (UIK.Enter);
+         C_Style : constant CuBit.UI.Button_Style :=
+           (if osSealPairPressing = 2 then CuBit.UI.Button_Pressed
+            elsif osSealPairHover = 2 or else osSealPairFocused = 0 then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         M_Style : constant CuBit.UI.Button_Style :=
+           (if osSealPairPressing = 3 then CuBit.UI.Button_Pressed
+            elsif osSealPairHover = 3 or else osSealPairFocused = 1 then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+      begin
+         if not isEmpty (CR) then
+            Settings_Controls.Draw_Button_Frame (UC, (CR.x, CR.y, CR.w, CR.h), Th, C_Style);
+            declare
+               Tot : constant Natural := CW + 8 + Esc_W;
+               SX  : constant Natural := CR.x + (if CR.w > Tot then (CR.w - Tot) / 2 else 8);
+            begin
+               drawUIText (SX, CR.y + (CR.h - Line_H) / 2, OS_Seal_Cancel_Text,
+                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+               Hints.Draw_Key
+                 (False, SX + CW + 8,
+                  CR.y + (if CR.h > Cap_H then (CR.h - Cap_H) / 2 else 0),
+                  UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Neutral);
+            end;
+            if osSealPairFocused = 0 then
+               drawFocusRing (CR);
+            end if;
+         end if;
+         if not isEmpty (MR) then
+            Settings_Controls.Draw_Button_Frame (UC, (MR.x, MR.y, MR.w, MR.h), Th, M_Style);
+            if MR.h > 8 then
+               fillRect (MR.x + 4, MR.y + 4, 3, MR.h - 8, Green);
+            end if;
+            declare
+               Tot : constant Natural := MW + 8 + Ent_W;
+               SX  : constant Natural := MR.x + (if MR.w > Tot then (MR.w - Tot) / 2 else 10);
+            begin
+               drawUIText (SX, MR.y + (MR.h - Line_H) / 2, OS_Seal_Confirm_Text,
+                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+               Hints.Draw_Key
+                 (False, SX + MW + 8,
+                  MR.y + (if MR.h > Cap_H then (MR.h - Cap_H) / 2 else 0),
+                  UIK.Enter, Th, Shade => CuBit.UI.Keycaps.Accent);
+            end;
+            if osSealPairFocused = 1 then
+               drawFocusRing (MR);
+            end if;
+         end if;
+      end;
+   end drawOSSealPairModal;
+
+   ---------------------------------------------------------------------------
+   --  5-W Effective Authority Inspector Modal (CTX-002.6)
+   --  Opened by clicking any window's titlebar Zone pill. Dynamically sized
+   --  with themed 3D beveled CuBit.UI controls and full keyboard navigation.
+   ---------------------------------------------------------------------------
+   authorityModalOpen     : Boolean := False;
+   authorityModalOK       : Boolean := False;
+   authorityModalPID      : Process_ID := No_Process;
+   authorityModalDomain   : Domain_Identities.Domain_Identity := Domain_Identities.System_Domain;
+   authorityModalSnap     : Desktop_Trust_Domains.DCA.Authority_Snapshot;
+   authorityModalHover    : Natural range 0 .. 2 := 0; --  1=Refresh, 2=Close
+   authorityModalPressing : Natural range 0 .. 2 := 0;
+   authorityModalFocused  : Natural range 0 .. 1 := 0; --  0=Close, 1=Refresh
+
+   AUTH_PAD_X    : constant Natural := 18;
+   AUTH_TITLE_H  : constant Natural := 30;
+   AUTH_ROW_H    : constant Natural := 24;
+   AUTH_BTN_H    : constant Natural := 32;
+   AUTH_Refresh_Label : constant String := "Refresh";
+   AUTH_Close_Label   : constant String := "Close";
+
+   procedure refreshAuthorityModal is
+   begin
+      Desktop_Trust_Domains.Query_Authority
+        (To_Word (authorityModalPID), authorityModalDomain,
+         authorityModalSnap, authorityModalOK);
+   end refreshAuthorityModal;
+
+   procedure openAuthorityModal
+     (PID    : Process_ID;
+      Domain : Domain_Identities.Domain_Identity)
+   is
+   begin
+      authorityModalPID := PID;
+      authorityModalDomain := Domain;
+      refreshAuthorityModal;
+      authorityModalOpen := True;
+      authorityModalHover := 0;
+      authorityModalPressing := 0;
+      authorityModalFocused := 0;
+   end openAuthorityModal;
+
+   procedure closeAuthorityModal is
+   begin
+      authorityModalOpen := False;
+      authorityModalHover := 0;
+      authorityModalPressing := 0;
+   end closeAuthorityModal;
+
+   function authTrimmedU64 (V : Unsigned_64) return String is
+      S : constant String := Unsigned_64'Image (V);
+   begin
+      if S'Length > 0 and then S (S'First) = ' ' then
+         return S (S'First + 1 .. S'Last);
+      end if;
+      return S;
+   end authTrimmedU64;
+
+   function authAppName return String is
+      N : constant Natural :=
+        Natural'Min (Natural (authorityModalSnap.App_Name_Len),
+                     Desktop_Trust_Domains.DCA.Max_App_Name_Bytes);
+   begin
+      if N = 0 then
+         return "PID " & authTrimmedU64 (To_Word (authorityModalPID));
+      end if;
+      return String (authorityModalSnap.App_Name (1 .. N));
+   end authAppName;
+
+   function authZoneName return String is
+      N : constant Natural :=
+        Natural'Min (Natural (authorityModalSnap.Zone_Label_Len),
+                     Desktop_Trust_Domains.DCA.Max_Label_Bytes);
+   begin
+      if N = 0 then
+         return Desktop_Trust_Domains.Label_Text (authorityModalDomain);
+      end if;
+      return String (authorityModalSnap.Zone_Label (1 .. N));
+   end authZoneName;
+
+   function authStorageRoot return String is
+      N : constant Natural :=
+        Natural'Min (Natural (authorityModalSnap.Storage_Root_Len),
+                     Desktop_Trust_Domains.DCA.Max_Storage_Root_Bytes);
+   begin
+      if N = 0 then
+         return "(none)";
+      end if;
+      return String (authorityModalSnap.Storage_Root (1 .. N));
+   end authStorageRoot;
+
+   function authFSSummary return String is
+      N : constant Natural :=
+        Natural'Min (Natural (authorityModalSnap.FS_Summary_Len),
+                     Desktop_Trust_Domains.DCA.Max_FS_Summary_Bytes);
+   begin
+      if N = 0 then
+         return "(none)";
+      end if;
+      return String (authorityModalSnap.FS_Summary (1 .. N));
+   end authFSSummary;
+
+   function authBasis return String is
+      N : constant Natural :=
+        Natural'Min (Natural (authorityModalSnap.Basis_Len),
+                     Desktop_Trust_Domains.DCA.Max_Basis_Bytes);
+   begin
+      if N = 0 then
+         return "procmgr effective authority snapshot unavailable";
+      end if;
+      return String (authorityModalSnap.Basis (1 .. N));
+   end authBasis;
+
+   function authWhoLine return String is
+     (authAppName & "  (PID " & authTrimmedU64 (authorityModalSnap.Process_PID) &
+      ", Principal: " & Desktop_Trust_Domains.Principal_Name (authorityModalSnap.Principal_Kind) & ")");
+
+   function authWhereLine return String is
+      use type Desktop_Trust_Domains.DCA.Authority_Flags;
+      Sh : constant Boolean :=
+        (authorityModalSnap.Flags and Desktop_Trust_Domains.DCA.Auth_Flag_Shielded) /= 0;
+      Fr : constant Boolean :=
+        (authorityModalSnap.Flags and Desktop_Trust_Domains.DCA.Auth_Flag_Frozen) /= 0;
+   begin
+      return authZoneName & " Zone" &
+             (if Sh then " [Shielded]" else "") &
+             (if Fr then " [FROZEN]" else "") &
+             "  |  Root: " & authStorageRoot;
+   end authWhereLine;
+
+   function authWhenLine return String is
+      use type Desktop_Trust_Domains.DCA.Authority_Flags;
+      Conf : constant Boolean :=
+        (authorityModalSnap.Flags and Desktop_Trust_Domains.DCA.Auth_Flag_Confirmed) /= 0;
+   begin
+      return "Age: " & Desktop_Trust_Domains.Age_Summary
+                         (authorityModalSnap.Started_Ms, authorityModalSnap.Now_Ms) &
+             "  |  Auth: " & Desktop_Trust_Domains.Auth_Level_Name (authorityModalSnap.Auth_Level) &
+             "  |  " & Desktop_Trust_Domains.Presence_Name (authorityModalSnap.Presence) &
+             (if Conf then " (confirmed)" else "");
+   end authWhenLine;
+
+   function authWhatNetLine return String is
+     ("Network: " & Desktop_Trust_Domains.Network_Summary (authorityModalSnap));
+
+   function authWhatBrokersLine return String is
+     ("Brokers: " & Desktop_Trust_Domains.Roles_Summary (authorityModalSnap.Allowed_Roles_Mask));
+
+   function authWhatFSLine return String is
+     ("FS: " & authFSSummary);
+
+   function authWhyLine return String is (authBasis);
+
+   function authorityModalCardRect return Rect is
+      B      : constant Rect := primaryBounds;
+      Lbl_W  : constant Natural := 68;
+      Max_VW : Natural := 360;
+      Card_H : constant Natural := AUTH_TITLE_H + 14 + 7 * AUTH_ROW_H + 22 + AUTH_BTN_H + 18;
+      Need_W : Natural;
+      W      : Natural;
+
+      procedure Measure (S : String) is
+         TW : constant Natural := uiTextWidth (S);
+      begin
+         if TW > Max_VW then
+            Max_VW := TW;
+         end if;
+      end Measure;
+   begin
+      if not authorityModalOpen or else Desktop_Trust_Domains.Is_Locked
+        or else B.w <= 96 or else B.h < Card_H + 24
+      then
+         return (others => 0);
+      end if;
+      Measure (authWhoLine);
+      Measure (authWhereLine);
+      Measure (authWhenLine);
+      Measure (authWhatNetLine);
+      Measure (authWhatBrokersLine);
+      Measure (authWhatFSLine);
+      Measure (authWhyLine);
+      Need_W := 2 * AUTH_PAD_X + 24 + Lbl_W + Max_VW;
+      W := Natural'Min (B.w - 32, Natural'Max (480, Natural'Min (Need_W, 860)));
+      return clampRect
+        ((x => B.x + (B.w - W) / 2,
+          y => B.y + (B.h - Card_H) / 2,
+          w => W,
+          h => Card_H));
+   end authorityModalCardRect;
+
+   function authorityRefreshButtonRect return Rect is
+      C  : constant Rect := authorityModalCardRect;
+      RW : constant Natural :=
+        Natural'Max (118, uiTextWidth (AUTH_Refresh_Label, CuBit.Fonts.Sans_Semibold)
+                          + Hints.Key_Width (UIK.R) + 34);
+   begin
+      if isEmpty (C) or else C.w <= 2 * AUTH_PAD_X + RW then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + AUTH_PAD_X,
+          y => C.y + C.h - AUTH_BTN_H - 14,
+          w => RW, h => AUTH_BTN_H));
+   end authorityRefreshButtonRect;
+
+   function authorityCloseButtonRect return Rect is
+      C  : constant Rect := authorityModalCardRect;
+      CW : constant Natural :=
+        Natural'Max (118, uiTextWidth (AUTH_Close_Label, CuBit.Fonts.Sans_Semibold)
+                          + Hints.Key_Width (UIK.Escape) + 34);
+   begin
+      if isEmpty (C) or else C.w <= 2 * AUTH_PAD_X + CW then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => C.x + C.w - AUTH_PAD_X - CW,
+          y => C.y + C.h - AUTH_BTN_H - 14,
+          w => CW, h => AUTH_BTN_H));
+   end authorityCloseButtonRect;
+
+   procedure drawAuthorityModal is
+      B      : constant Rect := primaryBounds;
+      C      : constant Rect := authorityModalCardRect;
+      Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
+      Line_H : constant Natural := CuBit.Fonts.Line_Height;
+      Cap_H  : constant Natural := Hints.Cap_Height;
+      DomCol : constant Unsigned_32 :=
+        (if authorityModalSnap.Accent_RGB /= 0
+         then 16#FF00_0000# or authorityModalSnap.Accent_RGB
+         else Desktop_Trust_Domains.Accent_Color (authorityModalDomain));
+      Box_X  : Natural;
+      Box_Y  : Natural;
+      Box_W  : Natural;
+      Box_H  : Natural;
+      Lbl_W  : constant Natural := 62;
+
+      procedure Draw_W_Row (Idx : Natural; Tag_Label : String; Value : String) is
+         RY   : constant Natural := Box_Y + 8 + Idx * AUTH_ROW_H;
+         ValX : constant Natural := Box_X + 12 + Lbl_W;
+         Room : constant Natural :=
+           (if Box_X + Box_W > ValX + 10 then Box_X + Box_W - ValX - 10 else 0);
+      begin
+         if Tag_Label'Length > 0 then
+            drawUIText (Box_X + 10, RY + (AUTH_ROW_H - Line_H) / 2, Tag_Label,
+                        DomCol, Th.face, True, CuBit.Fonts.Sans_Semibold);
+         end if;
+         drawUIText (ValX, RY + (AUTH_ROW_H - Line_H) / 2,
+                     fitText (Value, Room, CuBit.Fonts.Sans),
+                     Th.text, Th.face, True);
+      end Draw_W_Row;
+   begin
+      if not authorityModalOpen or else isEmpty (C) or else Desktop_Trust_Domains.Is_Locked then
+         return;
+      end if;
+      --  Keep the live desktop and inspected window visible behind the
+      --  shadowed 3D-beveled Authority Inspector modal.
+      drawDappledShadow (C.x, C.y, C.w, C.h);
+      fillRect (C.x, C.y, C.w, C.h, Th.panel);
+      Settings_Controls.Stroke_Raised (UC, (C.x, C.y, C.w, C.h), Th);
+      --  Zone-accented gradient title bar with shield icon.
+      settingsGradient
+        (UC, (C.x + 2, C.y + 2, C.w - 4, AUTH_TITLE_H - 2),
+         blendColor (DomCol, Th.activeTitleTop, 45),
+         blendColor (DomCol, Th.activeTitleBottom, 35));
+      fillRect (C.x + 2, C.y + 2, C.w - 4, 3, DomCol);
+      drawDomainShield (C.x + 12, C.y + (AUTH_TITLE_H - 11) / 2, Th.selectionText);
+      drawUIText
+        (C.x + 30, C.y + (AUTH_TITLE_H - Line_H) / 2,
+         fitText ("Effective Authority - " & authZoneName & " Zone",
+                  (if C.w > 44 then C.w - 44 else 0), CuBit.Fonts.Sans_Semibold),
+         Th.selectionText, DomCol, True, CuBit.Fonts.Sans_Semibold);
+
+      --  Sunken 5-W panel (WHO / WHERE / WHEN / WHAT / WHY).
+      Box_X := C.x + AUTH_PAD_X;
+      Box_Y := C.y + AUTH_TITLE_H + 10;
+      Box_W := (if C.w > 2 * AUTH_PAD_X then C.w - 2 * AUTH_PAD_X else 0);
+      Box_H := 7 * AUTH_ROW_H + 16;
+      if Box_W > 8 then
+         fillRect (Box_X, Box_Y, Box_W, Box_H, Th.face);
+         Settings_Controls.Stroke_Sunken (UC, (Box_X, Box_Y, Box_W, Box_H), Th);
+         Draw_W_Row (0, "WHO",   authWhoLine);
+         Draw_W_Row (1, "WHERE", authWhereLine);
+         Draw_W_Row (2, "WHEN",  authWhenLine);
+         Draw_W_Row (3, "WHAT",  authWhatNetLine);
+         Draw_W_Row (4, "",      authWhatBrokersLine);
+         Draw_W_Row (5, "",      authWhatFSLine);
+         Draw_W_Row (6, "WHY",   authWhyLine);
+      end if;
+
+      --  Raised 3D Refresh [R] and Close [Esc] buttons.
+      declare
+         RR      : constant Rect := authorityRefreshButtonRect;
+         CR      : constant Rect := authorityCloseButtonRect;
+         RW      : constant Natural := uiTextWidth (AUTH_Refresh_Label, CuBit.Fonts.Sans_Semibold);
+         CW      : constant Natural := uiTextWidth (AUTH_Close_Label, CuBit.Fonts.Sans_Semibold);
+         R_Key_W : constant Natural := Hints.Key_Width (UIK.R);
+         E_Key_W : constant Natural := Hints.Key_Width (UIK.Escape);
+         R_Style : constant CuBit.UI.Button_Style :=
+           (if authorityModalPressing = 1 then CuBit.UI.Button_Pressed
+            elsif authorityModalHover = 1 or else authorityModalFocused = 1 then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         C_Style : constant CuBit.UI.Button_Style :=
+           (if authorityModalPressing = 2 then CuBit.UI.Button_Pressed
+            elsif authorityModalHover = 2 or else authorityModalFocused = 0 then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+      begin
+         if not isEmpty (RR) then
+            Settings_Controls.Draw_Button_Frame (UC, (RR.x, RR.y, RR.w, RR.h), Th, R_Style);
+            declare
+               Tot : constant Natural := RW + 8 + R_Key_W;
+               SX  : constant Natural := RR.x + (if RR.w > Tot then (RR.w - Tot) / 2 else 8);
+            begin
+               drawUIText (SX, RR.y + (RR.h - Line_H) / 2, AUTH_Refresh_Label,
+                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+               Hints.Draw_Key
+                 (False, SX + RW + 8,
+                  RR.y + (if RR.h > Cap_H then (RR.h - Cap_H) / 2 else 0),
+                  UIK.R, Th, Shade => CuBit.UI.Keycaps.Neutral);
+            end;
+            if authorityModalFocused = 1 then
+               drawFocusRing (RR);
+            end if;
+         end if;
+         if not isEmpty (CR) then
+            Settings_Controls.Draw_Button_Frame (UC, (CR.x, CR.y, CR.w, CR.h), Th, C_Style);
+            declare
+               Tot : constant Natural := CW + 8 + E_Key_W;
+               SX  : constant Natural := CR.x + (if CR.w > Tot then (CR.w - Tot) / 2 else 8);
+            begin
+               drawUIText (SX, CR.y + (CR.h - Line_H) / 2, AUTH_Close_Label,
+                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
+               Hints.Draw_Key
+                 (False, SX + CW + 8,
+                  CR.y + (if CR.h > Cap_H then (CR.h - Cap_H) / 2 else 0),
+                  UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Accent);
+            end;
+            if authorityModalFocused = 0 then
+               drawFocusRing (CR);
+            end if;
+         end if;
+      end;
+   end drawAuthorityModal;
 
    ---------------------------------------------------------------------------
    --  mTLS Remote Agent Consent Card & Deskbar Violet Agent Button
@@ -7415,7 +8608,8 @@ procedure main is
    AGENT_LIFE_H     : constant Natural := Natural'Max (30, CuBit.Fonts.Line_Height + 12);
    AGENT_BTNS_Y     : constant Natural := AGENT_LIFE_Y + AGENT_LIFE_H + 16;
    AGENT_BTN_H      : constant Natural := Natural'Max (36, CuBit.Fonts.Line_Height + 16);
-   AGENT_CARD_H     : constant Natural := AGENT_BTNS_Y + AGENT_BTN_H + 20;
+   AGENT_SEAL_Y     : constant Natural := AGENT_BTNS_Y + AGENT_BTN_H + 12;
+   AGENT_CARD_H     : constant Natural := AGENT_SEAL_Y + GREETER_SEAL_H + 16;
 
    function agentPeerSubtitle return String is
      (Desktop_Agent_Consent.Agent_Name & "  ·  mTLS " & Desktop_Agent_Consent.Cert_FP_Short_Hex);
@@ -7452,12 +8646,14 @@ procedure main is
         + 14 + Hints.Key_Width (UIK.T) + 12;
       Btns_W  : constant Natural :=
         2 * AGENT_PAD_X + agentDenyButtonWidth + 12 + agentApproveMinWidth;
+      Seal_W  : constant Natural :=
+        2 * AGENT_PAD_X + 26 + uiTextWidth (greeterOSVerifyText, CuBit.Fonts.Sans_Semibold) + 54;
       Need_W  : constant Natural :=
         Natural'Max
-          (360,
+          (380,
            Natural'Max
              (Natural'Max (Title_W, Sub_W),
-              Natural'Max (Rows_W, Natural'Max (Life_W, Btns_W))));
+              Natural'Max (Rows_W, Natural'Max (Life_W, Natural'Max (Btns_W, Seal_W)))));
       W : Natural;
    begin
       if not Desktop_Agent_Consent.Prompt_Visible
@@ -7575,6 +8771,94 @@ procedure main is
           w => Natural'Min (P.w - startW + 4, endW - startW),
           h => P.h));
    end agentPauseRect;
+
+   function ambientZoneChipRect return Rect is
+      r          : constant Rect := statusRect;
+      seatR      : constant Rect := seatChipRect;
+      agR        : constant Rect := agentPillRect;
+      chipRightX : Natural := r.x;
+      flashTxt   : constant String := Desktop_Trust_Domains.Flash_Text (nowMonotonic);
+      focusDom   : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+      chipShield : Boolean := False;
+      textW      : Natural := 0;
+   begin
+      if isEmpty (r) then
+         return (others => 0);
+      end if;
+      if not isEmpty (seatR) then
+         chipRightX := seatR.x;
+      end if;
+      if not isEmpty (agR) then
+         chipRightX := agR.x;
+      end if;
+      if flashTxt'Length > 0 then
+         textW := uiTextWidth (flashTxt (flashTxt'First .. flashTxt'First + Natural'Min (flashTxt'Length, 64) - 1),
+                               CuBit.Fonts.Sans_Semibold);
+         chipShield := True;
+      else
+         if focusSurface /= 0 then
+            for i in SurfaceIndex loop
+               if store.Surfaces (i).used and then store.Surfaces (i).id = focusSurface then
+                  focusDom := store.Surfaces (i).ownerDomain;
+                  exit;
+               end if;
+            end loop;
+         end if;
+         if Desktop_Trust_Domains.Is_Non_System (focusDom) then
+            declare
+               lbl : constant String := Desktop_Trust_Domains.Pill_Text (focusDom);
+            begin
+               if lbl'Length > 0 then
+                  textW := uiTextWidth (lbl (lbl'First .. lbl'First + Natural'Min (lbl'Length, 64) - 1),
+                                        CuBit.Fonts.Sans_Semibold);
+                  chipShield := Desktop_Trust_Domains.Is_Shielded (focusDom);
+               end if;
+            end;
+         end if;
+      end if;
+      if textW = 0 then
+         return (others => 0);
+      end if;
+      declare
+         cw : constant Natural := (if chipShield then 13 else 0) + textW + 16;
+         ch : constant Natural := 24;
+      begin
+         if chipRightX <= primaryBounds.x + cw + 120 then
+            return (others => 0);
+         end if;
+         return clampRect
+           ((x => chipRightX - cw - 8,
+             y => r.y + (r.h - ch) / 2,
+             w => cw,
+             h => ch));
+      end;
+   end ambientZoneChipRect;
+
+   --  Full bounding span of the right-side Deskbar tray (status button plus
+   --  the Owner/Guest seat chip, Agent pill, and ambient zone chip anchored
+   --  to its left). Whenever the status tray grows or shrinks (network,
+   --  CPU/memory bars, battery, audio, notifications), damaging old+new
+   --  rightTrayRect repaints shifted chips cleanly instead of clobbering them.
+   function rightTrayRect return Rect is
+      res : Rect := statusRect;
+      sR  : constant Rect := seatChipRect;
+      aR  : constant Rect := agentPillRect;
+      zR  : constant Rect := ambientZoneChipRect;
+   begin
+      if not isEmpty (sR) then
+         res := unionRect (res, sR);
+      end if;
+      if not isEmpty (aR) then
+         res := unionRect (res, aR);
+      end if;
+      if not isEmpty (zR) then
+         res := unionRect (res, zR);
+      end if;
+      if not isEmpty (res) then
+         res := clampRect ((x => res.x, y => taskbarY, w => res.w, h => TASKBAR_H));
+      end if;
+      return res;
+   end rightTrayRect;
 
    procedure drawAgentConsentCard is
       C      : constant Rect := agentConsentCardRect;
@@ -7725,6 +9009,16 @@ procedure main is
             end if;
          end if;
       end;
+      --  Live OS -> User Reverse-TOTP verification strip on Agent Consent Card.
+      drawOSSealStrip
+        ((x => C.x + AGENT_PAD_X,
+          y => C.y + AGENT_SEAL_Y,
+          w => C.w - 2 * AGENT_PAD_X,
+          h => GREETER_SEAL_H),
+         Desktop_Trust_Domains.OS_Verify_Available,
+         Desktop_Trust_Domains.OS_Verify_Paired,
+         greeterOSVerifyText,
+         Desktop_Trust_Domains.OS_Verify_Seconds_Left);
    end drawAgentConsentCard;
 
    --  The Apps menu's rows (or, with a category open, its entries) as
@@ -7846,9 +9140,64 @@ procedure main is
                   if entryIndex in 1 .. launchMenu.Count then
                      drawRow
                        (launchSubItemRect (index),
-                        launchMenuState.In_Submenu and then launchMenuState.Item = index,
+                        (launchMenuState.In_Submenu and then launchMenuState.Item = index)
+                          or else (launchZoneOpen and then launchZoneSubItem = index),
                         launchMenu.Entries (entryIndex).Icon,
-                        Desktop_Launch.Label_Of (launchMenu.Entries (entryIndex)), C_TEXT, False);
+                        Desktop_Launch.Label_Of (launchMenu.Entries (entryIndex)),
+                        C_TEXT,
+                        launchZoneOpen and then launchZoneSubItem = index);
+                  end if;
+               end;
+            end loop;
+         end if;
+      end;
+
+      --  Right-click "Open in Zone" popup: lets the user launch any app into
+      --  any active non-System Trust Domain (Personal, Work, Web, Vault, ...).
+      declare
+         zm  : constant Rect := launchZoneMenuRect;
+         cnt : constant Natural := Desktop_Trust_Domains.Launchable_Zone_Count;
+      begin
+         if not isEmpty (zm) and then cnt > 0 then
+            drawDappledShadow (zm.x, zm.y, zm.w, zm.h);
+            fillRect (zm.x, zm.y, zm.w, zm.h, C_PANEL);
+            strokeRect (zm.x, zm.y, zm.w, zm.h, C_EDGE, C_SHADOW);
+            drawUIText
+              (zm.x + 10, zm.y + (LAUNCH_ZONE_HDR_H - CuBit.Fonts.Line_Height) / 2,
+               "Open in Zone", C_MUTED, C_PANEL);
+            fillRect (zm.x + 8, zm.y + LAUNCH_ZONE_HDR_H - 2, zm.w - 16, 1, C_EDGE);
+            for I in 1 .. cnt loop
+               declare
+                  zId    : Domain_Identities.Domain_Identity;
+                  zLbl   : Desktop_Trust_Domains.DCA.Label_Text;
+                  zLen   : Desktop_Trust_Domains.DCA.Label_Length;
+                  zColor : Unsigned_32;
+                  zShld  : Boolean;
+                  ir     : constant Rect := launchZoneItemRect (I);
+                  hot    : constant Boolean := launchZoneHover = I;
+                  bg     : constant Unsigned_32 := (if hot then C_ACCENT else C_PANEL);
+                  fg     : constant Unsigned_32 := (if hot then C_WHITE else C_TEXT);
+               begin
+                  Desktop_Trust_Domains.Launchable_Zone_At (I, zId, zLbl, zLen, zColor, zShld);
+                  if not isEmpty (ir) and then zLen > 0 then
+                     if hot then
+                        fillRect (ir.x, ir.y, ir.w, ir.h, bg);
+                     end if;
+                     --  3D beveled Zone color badge swatch
+                     fillRect (ir.x + 6, ir.y + (ir.h - 10) / 2, 10, 10, zColor);
+                     strokeRect (ir.x + 6, ir.y + (ir.h - 10) / 2, 10, 10,
+                                 blendColor (zColor, C_WHITE, 180),
+                                 blendColor (zColor, C_SHADOW, 140));
+                     declare
+                        Base : constant String := Desktop_Trust_Domains.Label_Text (zId);
+                        Text : constant String :=
+                          (if zShld then Base & " · Shielded" else Base);
+                     begin
+                        drawUIText
+                          (ir.x + 22, ir.y + (ir.h - CuBit.Fonts.Line_Height) / 2,
+                           fitText (Text, (if ir.w > 26 then ir.w - 26 else 0)),
+                           fg, bg);
+                     end;
                   end if;
                end;
             end loop;
@@ -8632,7 +9981,7 @@ procedure main is
    procedure setFocusSurface (newFocus : Unsigned_64; emitToOld : Boolean := True);
 
    procedure openDeskbarPanel (damage : in out Rect) is
-      oldStatus : constant Rect := statusRect;
+      oldTray : constant Rect := rightTrayRect;
    begin
       releaseHeldSurfaceKeys;
       closeGroupList (damage);
@@ -8653,7 +10002,7 @@ procedure main is
       Desktop_Power_Refresh.Read_Now (requestSequence);
       --  Opening the panel shows every notification: none is unread now.
       DN.Mark_Read (notifications);
-      damage := unionRect (damage, unionRect (oldStatus, statusRect));
+      damage := unionRect (damage, unionRect (oldTray, rightTrayRect));
       damagePanel (damage);
    end openDeskbarPanel;
 
@@ -8745,6 +10094,8 @@ procedure main is
       drawClipboardMenu;
       drawShutdownDialog;
       drawAgentConsentCard;
+      drawOSSealPairModal;
+      drawAuthorityModal;
       drawToast;
       drawTooltip;
       drawSuperHints;
@@ -9439,7 +10790,7 @@ procedure main is
    --  Post N to the notification centre: the status button's count, the
    --  toast, and the open panel change.
    procedure postNotification (N : DN.Notification) is
-      oldStatus : constant Rect := statusRect;
+      oldTray : constant Rect := rightTrayRect;
       id : DN.Serial;
    begin
       DN.Post (notifications, N, nowMs, id);
@@ -9455,7 +10806,7 @@ procedure main is
                   " source=" & DN.Name_Of (N) & " urgency=" &
                   (case N.Level is
                      when DN.Low => "low", when DN.Normal => "normal", when DN.Critical => "critical") & LF);
-      scheduleRedrawRect (unionRect (oldStatus, statusRect));
+      scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
       scheduleRedrawRect (toastRect);
    end postNotification;
 
@@ -9583,11 +10934,14 @@ procedure main is
    function clientHoldsRing (Owner : Process_ID) return Boolean;
 
 
+   lastRightTray : Rect := (others => 0);
+
    function taskbarChanges return Rect is
       W : constant TG.Windows := taskWindows;
       M : constant TG.Model := taskModel (W);
       spans : constant DBL.Span_List := spansOf (W, M);
       now : Task_Looks (store.Tasks'Range);
+      trayNow : constant Rect := rightTrayRect;
       changed : Rect := (others => 0);
    begin
       for G in 1 .. M.Count loop
@@ -9606,6 +10960,10 @@ procedure main is
          end if;
       end loop;
       store.Tasks := now;
+      if trayNow /= lastRightTray then
+         changed := unionRect (changed, unionRect (lastRightTray, trayNow));
+         lastRightTray := trayNow;
+      end if;
       return changed;
    end taskbarChanges;
 
@@ -9724,9 +11082,14 @@ procedure main is
       Eligible : Focus_Policy.Candidates (store.Surfaces'Range);
       Chosen : Focus_Policy.Selection;
    begin
+      if Desktop_Trust_Domains.Is_Locked then
+         setFocusSurface (0);
+         return;
+      end if;
       for I in store.Surfaces'Range loop
-         Eligible (I) := store.Surfaces (I).used and then not store.Surfaces (I).minimized and then
-           (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0;
+         Eligible (I) := store.Surfaces (I).used and then not store.Surfaces (I).minimized
+           and then (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0
+           and then Desktop_Trust_Domains.Surface_Visible (store.Surfaces (I).ownerDomain);
       end loop;
       Chosen := Focus_Policy.Topmost (Eligible);
       if Chosen.Found then
@@ -10403,6 +11766,13 @@ procedure main is
                Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
                Desktop_Settings.Set_Input (settingsView, inputPrefs);
                refreshCPUPower (Sync_Pending => True);
+               Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+               settingsView.OS_Seal_Paired := Desktop_Trust_Domains.OS_Verify_Paired;
+               settingsView.HWKey_Status :=
+                 Desktop_Settings.Line_Of
+                   (Desktop_Trust_Domains.HWKey_Status_Text, Desktop_Trust_Domains.HWKey_Detected);
+               Desktop_Snapshots.Refresh (settingsView);
+               Desktop_Snapshots.Refresh_Builder_Key (settingsView);
                --  UI-033: the window opens at the size its pages prefer
                --  and keeps at least the size they need (frame included).
                Desktop_Settings.Measure (settingsView, settingsMinimum, settingsNatural);
@@ -11909,6 +13279,7 @@ procedure main is
             ignore := reply (from, replyMsg);
             if agentRedraw then
                if Desktop_Agent_Consent.Prompt_Visible then
+                  Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
                   consentFocused := 1;
                   consentHover := 0;
                   consentPressing := 0;
@@ -11927,15 +13298,17 @@ procedure main is
             Frames : Desktop_Capture.Frame_Array;
             Masks  : Desktop_Capture.Mask_List := Desktop_Capture.No_Masks;
             Changed : Boolean;
-            oldStatus : constant Rect := statusRect;
+            oldTray : constant Rect := rightTrayRect;
          begin
             statsRequests := statsRequests + 1;
             Desktop_Trust_Domains.Refresh (nowMonotonic);
-            if Desktop_Trust_Domains.Is_Locked then
-               Masks.Count := 1;
-               Masks.Items (1) :=
-                 (X => primaryBounds.x, Y => primaryBounds.y,
-                  W => primaryBounds.w, H => primaryBounds.h);
+            if Desktop_Trust_Domains.Is_Locked
+              or else osSealPairOpen
+              or else Desktop_Agent_Consent.Prompt_Visible
+            then
+               --  SEC-027.4: Full-frame redact across ALL outputs when locked
+               --  or showing security prompts (never limited to primaryBounds).
+               Masks.Full_Redact := True;
             else
                for S_Idx in store.Surfaces'Range loop
                   declare
@@ -11945,10 +13318,16 @@ procedure main is
                        and then ((Desktop_Trust_Domains.Is_Non_System (S.ownerDomain)
                                   and then Desktop_Trust_Domains.Is_Shielded (S.ownerDomain))
                                  or else not Desktop_Trust_Domains.Surface_Visible (S.ownerDomain))
-                       and then Masks.Count < Desktop_Capture.Maximum_Masks
                      then
-                        Masks.Count := Masks.Count + 1;
-                        Masks.Items (Masks.Count) := (X => S.x, Y => S.y, W => S.w, H => S.h);
+                        if Masks.Count < Desktop_Capture.Maximum_Masks then
+                           Masks.Count := Masks.Count + 1;
+                           Masks.Items (Masks.Count) := (X => S.x, Y => S.y, W => S.w, H => S.h);
+                        else
+                           --  Fail closed: if >32 shielded/invisible surfaces
+                           --  exist, redact the entire captured frame.
+                           Masks.Full_Redact := True;
+                           exit;
+                        end if;
                      end if;
                   end;
                end loop;
@@ -11977,7 +13356,7 @@ procedure main is
             Desktop_Capture.Handle (from, request, Frames, nowMs, replyMsg, Changed, Masks);
             ignore := reply (from, replyMsg);
             if Changed then
-               scheduleRedrawRect (unionRect (oldStatus, statusRect));
+               scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
                if deskbarPanelOpen then panelDirty := True; scheduleRedrawRect (panelRect); end if;
             end if;
          end;
@@ -12349,6 +13728,14 @@ procedure main is
                   replyMsg := CuBit.Desktop_Messages.From_Wire
                     (DP.Encode_Creation_Result ((Status => DP.Bad_State)));
                   noteWindowRefused (from, APP_CLIENT, Display_Not_Ready);
+               elsif request.senderDomain = Domain_Identities.No_Domain
+                 or else ((request.words (2) and SURFACE_FLAG_WINDOW) = 0
+                          and then request.senderDomain /= Domain_Identities.System_Domain)
+               then
+                  --  SEC-027.4: Reject No_Domain (fail-closed) and refuse
+                  --  shell/non-window surfaces from non-System callers.
+                  replyMsg := CuBit.Desktop_Messages.From_Wire
+                    (DP.Encode_Creation_Result ((Status => DP.Denied)));
                elsif slot < 0 or else nextSurfaceId = Unsigned_64'Last then
                   -- Never wrap the name allocator and alias a live object.
                   replyMsg := CuBit.Desktop_Messages.From_Wire
@@ -12376,10 +13763,7 @@ procedure main is
                   store.Surfaces (SurfaceIndex (slot)) :=
                     (used   => True,
                      owner  => from,
-                     ownerDomain =>
-                       (if request.senderDomain = Domain_Identities.No_Domain
-                        then Domain_Identities.System_Domain
-                        else request.senderDomain),
+                     ownerDomain => request.senderDomain,
                      id     => nextSurfaceId,
                      x      => surfX,
                      y      => surfY,
@@ -12426,10 +13810,16 @@ procedure main is
                   then
                      Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
                   end if;
-                  --  A reused slot can be below other windows: the new
-                  --  window opens on top, focused.
-                  raiseSurface (SurfaceIndex (slot));
-                  setFocusSurface (nextSurfaceId);
+                  --  A reused slot can be below other windows: open on top
+                  --  and focus ONLY when the seat is unlocked and the owning
+                  --  Trust Domain is visible on the active seat (SEC-027.4).
+                  if not Desktop_Trust_Domains.Is_Locked
+                    and then Desktop_Trust_Domains.Surface_Visible
+                      (store.Surfaces (SurfaceIndex (slot)).ownerDomain)
+                  then
+                     raiseSurface (SurfaceIndex (slot));
+                     setFocusSurface (nextSurfaceId);
+                  end if;
                   if windowRefusedOwner = from then
                      windowRefusedOwner := No_Process;
                   end if;
@@ -13057,7 +14447,11 @@ procedure main is
       end if;
    end ensureSpawnGrant;
 
-   procedure trySpawnApplication (name : String; label : String) is
+   procedure trySpawnApplication
+     (name         : String;
+      label        : String;
+      targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain)
+   is
       msg : Message := NULL_MESSAGE;
       New_Token : Unsigned_64;
       Accepted, Released : Boolean;
@@ -13105,7 +14499,10 @@ procedure main is
                   length => CuBit.Launch_Arguments.Launch_Request_Words,
                   protocol  => 0, ipc => <>,
                   reserved  => 0);
-      msg.words (0) := 1;
+      msg.words (0) :=
+        (if targetDomain /= Domain_Identities.No_Domain
+         then Domain_Identities.To_Word (targetDomain)
+         else 1);
       msg.words (1) := Unsigned_64 (len);
       msg.words (2) := 0;
       msg.words (3) := CuBit.Launch_Grants.Request_Word (0);
@@ -13458,6 +14855,29 @@ procedure main is
          when Desktop_Settings.Power =>
             Apply_Power_Profile;
             damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+         when Desktop_Settings.Security =>
+            declare
+               Act : constant Desktop_Settings.Security_Action := settingsView.Pending_Security_Action;
+            begin
+               settingsView.Pending_Security_Action := Desktop_Settings.Sec_No_Action;
+               case Act is
+                  when Desktop_Settings.Sec_Init_Builder_Key =>
+                     Desktop_Snapshots.Init_Builder_Key (settingsView);
+                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+                  when Desktop_Settings.Sec_Pair_OS_Seal | Desktop_Settings.Sec_No_Action =>
+                     openOSSealPair;
+                     damage := unionRect (damage, primaryBounds);
+               end case;
+            end;
+         when Desktop_Settings.Snapshots =>
+            declare
+               Snap_Changed : Boolean := False;
+            begin
+               Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
+               if Snap_Changed then
+                  damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+               end if;
+            end;
       end case;
    end Apply_Settings_Page;
 
@@ -13537,9 +14957,55 @@ procedure main is
       end case;
    end handleInternalKey;
 
+   function categoryConfigName
+     (Group : Desktop_Launch.Category) return String
+   is
+      package DL_Cat renames CCL.Interfaces.Desktop_Launch;
+   begin
+      case Group is
+         when DL_Cat.System      => return "System";
+         when DL_Cat.Development => return "Development";
+         when DL_Cat.Web         => return "Web";
+         when DL_Cat.Games       => return "Games";
+         when DL_Cat.Media       => return "Media";
+         when DL_Cat.Tools       => return "Tools";
+         when DL_Cat.Reference   => return "Reference";
+      end case;
+   end categoryConfigName;
+
+   function resolvePreferredLaunchDomain
+     (Item : Desktop_Launch.Entry_Info) return Domain_Identities.Domain_Identity
+   is
+      D : Domain_Identities.Domain_Identity;
+   begin
+      Desktop_Trust_Domains.Refresh (nowMonotonic, Force => False);
+      if Desktop_Trust_Domains.Is_Guest_Active then
+         return Desktop_Trust_Domains.Active_Seat_Root;
+      end if;
+      --  Config-driven category -> Zone routing (`trust.zone.*` categories).
+      D := Desktop_Trust_Domains.Default_Zone_For_Category (categoryConfigName (Item.Group));
+      if D /= Domain_Identities.No_Domain then
+         return D;
+      end if;
+      if Desktop_Trust_Domains.Launchable_Zone_Count > 0 then
+         declare
+            Lbl  : Desktop_Trust_Domains.DCA.Label_Text;
+            Len  : Desktop_Trust_Domains.DCA.Label_Length;
+            Acc  : Unsigned_32;
+            Shld : Boolean;
+            pragma Unreferenced (Lbl, Len, Acc, Shld);
+         begin
+            Desktop_Trust_Domains.Launchable_Zone_At (1, D, Lbl, Len, Acc, Shld);
+            return D;
+         end;
+      end if;
+      return Domain_Identities.No_Domain;
+   end resolvePreferredLaunchDomain;
+
    procedure performLaunchAction
-      (action : Launch_Action;
-       damage : in out Rect)
+      (action         : Launch_Action;
+       damage         : in out Rect;
+       overrideDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain)
    is
    begin
       if action not in 1 .. launchMenu.Count then
@@ -13548,6 +15014,10 @@ procedure main is
       declare
          item : Desktop_Launch.Entry_Info renames launchMenu.Entries (action);
          name : constant String := Desktop_Launch.Program_Of (item);
+         dest : constant Domain_Identities.Domain_Identity :=
+           (if overrideDomain /= Domain_Identities.No_Domain
+            then overrideDomain
+            else resolvePreferredLaunchDomain (item));
       begin
          case item.Kind is
             when Desktop_Launch.Internal_Settings =>
@@ -13560,13 +15030,17 @@ procedure main is
                   postLaunchProblem (Desktop_Launch.Label_Of (item), Desktop_Launch_Notice.Not_Sent);
                end if;
             when Desktop_Launch.Launch_Program =>
-               if item.Single_Instance and then launchPids (action) /= No_Process
+               --  Single_Instance only blocks duplicate default launches; an
+               --  explicit "Open in Zone" override starts a fresh instance in
+               --  the requested Trust Domain.
+               if overrideDomain = Domain_Identities.No_Domain
+                 and then item.Single_Instance and then launchPids (action) /= No_Process
                  and then processAlive (launchPids (action))
                then
                   debugPrint ("desktop: " & Desktop_Launch.Label_Of (item) &
                               " is already running" & LF);
                else
-                  trySpawnApplication (name, Desktop_Launch.Label_Of (item));
+                  trySpawnApplication (name, Desktop_Launch.Label_Of (item), dest);
                end if;
          end case;
       end;
@@ -13702,7 +15176,7 @@ procedure main is
       newCount : Natural range 0 .. CL.CTP.Maximum_Processors;
       used : DLB.Percent;
       usedKnown : Boolean;
-      oldStatus : constant Rect := statusRect;
+      oldTray : constant Rect := rightTrayRect;
       oldPanel : constant Rect := (if deskbarPanelOpen then panelRect else (others => 0));
 
       use type CL.Load, SP.CPU_Loads;
@@ -13764,7 +15238,7 @@ procedure main is
          memoryKnown := usedKnown;
          memoryUsed := used;
          if statusChanged then
-            scheduleRedrawRect (unionRect (oldStatus, statusRect));
+            scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
          end if;
          if panelChanged and then deskbarPanelOpen then
             panelDirty := True;
@@ -13799,7 +15273,7 @@ procedure main is
    --  panel's scan refresh. Nothing here waits.
    procedure refreshNetwork (now : Unsigned_64) is
       wifiFresh, netFresh, have : Boolean;
-      oldStatus : constant Rect := statusRect;
+      oldTray : constant Rect := rightTrayRect;
       oldPanel : constant Rect := (if deskbarPanelOpen then panelRect else (others => 0));
       changed : Boolean := False;
       next : DNM.Request;
@@ -13883,7 +15357,7 @@ procedure main is
          trayDueMs := wifiJoin.Since + DNM.Address_Wait_Ms;
       end if;
       if changed then
-         scheduleRedrawRect (unionRect (oldStatus, statusRect));
+         scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
          if deskbarPanelOpen then
             panelDirty := True;
             scheduleRedrawRect (unionRect (oldPanel, panelRect));
@@ -13918,7 +15392,7 @@ procedure main is
    procedure refreshPower (now : Unsigned_64) is
       summary : CuBit.Power_Sources.Summary;
       have, fresh : Boolean;
-      oldStatus : constant Rect := statusRect;
+      oldTray : constant Rect := rightTrayRect;
       oldPanel : constant Rect := (if deskbarPanelOpen then panelRect else (others => 0));
       due : Unsigned_64;
    begin
@@ -13933,7 +15407,7 @@ procedure main is
                       else "shown: " & Desktop_Power_Text.Tooltip (summary) &
                            (if Desktop_Power_Text.Mains_Mark (summary) then " [bolt]" else "") &
                            (if Desktop_Power_Text.Low_Mark (summary) then " [low mark]" else "")) & LF);
-         scheduleRedrawRect (unionRect (oldStatus, statusRect));
+         scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
          if deskbarPanelOpen then
             panelDirty := True;
             scheduleRedrawRect (unionRect (oldPanel, panelRect));
@@ -14004,11 +15478,11 @@ procedure main is
       Desktop_Status_Refresh.Take_Audio (audio, fresh);
       if fresh and then audio /= masterAudio then
          declare
-            oldStatus : constant Rect := statusRect;
+            oldTray : constant Rect := rightTrayRect;
          begin
             masterAudio := audio;
             --  The volume item appears or goes with the mixer.
-            scheduleRedrawRect (unionRect (oldStatus, statusRect));
+            scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
          end;
          if deskbarPanelOpen then panelDirty := True; scheduleRedrawRect (panelRect); end if;
       end if;
@@ -14019,11 +15493,11 @@ procedure main is
          if ended then scheduleRedrawRect (toastRect); end if;
       end;
       declare
-         oldStatus : constant Rect := statusRect;
+         oldTray : constant Rect := rightTrayRect;
          ended : Boolean;
       begin
          Desktop_Capture.Tick (now, ended);
-         if ended then scheduleRedrawRect (unionRect (oldStatus, statusRect)); end if;
+         if ended then scheduleRedrawRect (unionRect (oldTray, rightTrayRect)); end if;
       end;
       refreshLoad (now);
       refreshNetwork (now);
@@ -15223,6 +16697,7 @@ procedure main is
             when HIT_CLOSE => damage := unionRect (damage, closeButtonRect (S));
             when HIT_MAXIMIZE => damage := unionRect (damage, maximizeButtonRect (S));
             when HIT_MINIMIZE => damage := unionRect (damage, minimizeButtonRect (S));
+            when HIT_DOMAIN_PILL => damage := unionRect (damage, domainPillRect (S));
             when others => null;
          end case;
       end;
@@ -15238,7 +16713,7 @@ procedure main is
    begin
       if idx >= 0 then
          nextButton := hitMode (store.Surfaces (SurfaceIndex (idx)), cursorX, cursorY);
-         if nextButton in HIT_MINIMIZE | HIT_CLOSE | HIT_MAXIMIZE then
+         if nextButton in HIT_MINIMIZE | HIT_CLOSE | HIT_MAXIMIZE | HIT_DOMAIN_PILL then
             nextId := store.Surfaces (SurfaceIndex (idx)).id;
          else
             nextButton := DRAG_NONE;
@@ -15335,9 +16810,10 @@ procedure main is
       if Desktop_Trust_Domains.Is_Locked then
          dismissTip;
          declare
-            newHover : constant Natural range 0 .. 2 :=
+            newHover : constant Natural range 0 .. 3 :=
               (if pointInRect (cursorX, cursorY, greeterOwnerButtonRect) then 1
                elsif pointInRect (cursorX, cursorY, greeterGuestButtonRect) then 2
+               elsif pointInRect (cursorX, cursorY, greeterPINFieldRect) then 3
                else 0);
             procedure Focus_Top_Visible is
                topId : Unsigned_64 := 0;
@@ -15353,20 +16829,90 @@ procedure main is
                end loop;
                setFocusSurface (topId);
             end Focus_Top_Visible;
+
+            procedure Submit_Owner_Unlock is
+               Outcome : Desktop_Trust_Domains.PIN_Unlock_Outcome;
+               Retries : Natural := 0;
+            begin
+               ensureGreeterPIN;
+               if greeterShowPIN or else Desktop_Trust_Domains.HWKey_Enrolled_Count > 0 then
+                  if not Desktop_Trust_Domains.HWKey_Detected then
+                     wipeGreeterPIN;
+                     setGreeterNote ("Insert your enrolled USB security key to unlock", True);
+                     greeterFocused := Greeter_PIN;
+                     damage := unionRect (damage, primaryBounds);
+                     return;
+                  end if;
+                  Desktop_Trust_Domains.Unlock_Owner_With_PIN
+                    (nowMonotonic, CuBit.UI.Editor.Content (greeterPIN), Outcome, Retries);
+                  wipeGreeterPIN;
+                  case Outcome is
+                     when Desktop_Trust_Domains.PIN_Unlocked_HWKey =>
+                        setGreeterNote ("", False);
+                        Focus_Top_Visible;
+                        debugPrint ("desktop: seat unlocked via Hardware Security Key" & LF);
+                        damage := unionRect (damage, primaryBounds);
+                     when Desktop_Trust_Domains.PIN_Unlocked_Local_Fallback =>
+                        setGreeterNote ("", False);
+                        Focus_Top_Visible;
+                        debugPrint ("desktop: seat unlocked (Local Owner)" & LF);
+                        damage := unionRect (damage, primaryBounds);
+                     when Desktop_Trust_Domains.PIN_Denied_Bad_PIN =>
+                        if Retries > 0 then
+                           declare
+                              R_Img : constant String := Natural'Image (Retries);
+                           begin
+                              setGreeterNote
+                                ("Incorrect PIN (" & R_Img (R_Img'First + 1 .. R_Img'Last)
+                                 & " tries left) — try again", True);
+                           end;
+                        else
+                           setGreeterNote ("Incorrect PIN — try again", True);
+                        end if;
+                        greeterFocused := Greeter_PIN;
+                        damage := unionRect (damage, primaryBounds);
+                     when Desktop_Trust_Domains.PIN_Denied_Blocked =>
+                        setGreeterNote ("Security key PIN blocked — replug key", True);
+                        greeterFocused := Greeter_PIN;
+                        damage := unionRect (damage, primaryBounds);
+                     when Desktop_Trust_Domains.PIN_Not_Set =>
+                        setGreeterNote ("No FIDO2 PIN set on key — leave PIN blank for local Owner", True);
+                        greeterFocused := Greeter_PIN;
+                        damage := unionRect (damage, primaryBounds);
+                     when Desktop_Trust_Domains.PIN_Denied_Not_Enrolled =>
+                        setGreeterNote ("Key not enrolled yet — leave PIN blank for local Owner", True);
+                        greeterFocused := Greeter_PIN;
+                        damage := unionRect (damage, primaryBounds);
+                     when Desktop_Trust_Domains.PIN_Error =>
+                        setGreeterNote ("Security key error — try again or unlock locally", True);
+                        greeterFocused := Greeter_PIN;
+                        damage := unionRect (damage, primaryBounds);
+                  end case;
+               else
+                  wipeGreeterPIN;
+                  setGreeterNote ("", False);
+                  Desktop_Trust_Domains.Unlock_Owner (nowMonotonic);
+                  Focus_Top_Visible;
+                  debugPrint ("desktop: seat unlocked (Local Owner)" & LF);
+                  damage := unionRect (damage, primaryBounds);
+               end if;
+            end Submit_Owner_Unlock;
          begin
             if newHover /= greeterHover then
                greeterHover := newHover;
-               if newHover = 1 then
-                  greeterFocused := Greeter_Owner;
-               elsif newHover = 2 then
-                  greeterFocused := Greeter_Guest;
-               end if;
                damage := unionRect (damage, inflateRect (greeterCardRect, 4));
             end if;
             if leftDown and then not leftWasDown then
-               greeterPressing := newHover;
-               if newHover /= 0 then
+               if newHover = 3 then
+                  greeterFocused := Greeter_PIN;
+                  greeterPressing := 0;
                   damage := unionRect (damage, inflateRect (greeterCardRect, 4));
+               elsif newHover in 1 | 2 then
+                  greeterFocused := (if newHover = 1 then Greeter_Owner else Greeter_Guest);
+                  greeterPressing := newHover;
+                  damage := unionRect (damage, inflateRect (greeterCardRect, 4));
+               else
+                  greeterPressing := 0;
                end if;
             elsif not leftDown and then leftWasDown then
                declare
@@ -15376,14 +16922,12 @@ procedure main is
                begin
                   greeterPressing := 0;
                   if Hit = 1 then
-                     Desktop_Trust_Domains.Unlock_Owner (nowMonotonic);
-                     Focus_Top_Visible;
-                     debugPrint ("desktop: seat unlocked (Local Owner)" & LF);
-                     damage := unionRect (damage, primaryBounds);
+                     Submit_Owner_Unlock;
                   elsif Hit = 2 then
                      declare
                         guestOK : Boolean := False;
                      begin
+                        wipeGreeterPIN;
                         Desktop_Trust_Domains.Enter_Guest (nowMonotonic, guestOK);
                         if guestOK then
                            Focus_Top_Visible;
@@ -15395,6 +16939,107 @@ procedure main is
                      end;
                   else
                      damage := unionRect (damage, inflateRect (greeterCardRect, 4));
+                  end if;
+               end;
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := (if greeterHover = 3 then POINTER_TEXT else POINTER_DEFAULT);
+         scheduleCursorPresent;
+         return;
+      end if;
+
+      if osSealPairOpen then
+         dismissTip;
+         declare
+            newHover : constant Natural range 0 .. 3 :=
+              (if pointInRect (cursorX, cursorY, osSealAlgoButtonRect) then 1
+               elsif pointInRect (cursorX, cursorY, osSealCancelButtonRect) then 2
+               elsif pointInRect (cursorX, cursorY, osSealConfirmButtonRect) then 3
+               else 0);
+         begin
+            if newHover /= osSealPairHover then
+               osSealPairHover := newHover;
+               damage := unionRect (damage, inflateRect (osSealPairCardRect, 4));
+            end if;
+            if leftDown and then not leftWasDown then
+               osSealPairPressing := newHover;
+               if newHover = 2 then
+                  osSealPairFocused := 0;
+               elsif newHover = 3 then
+                  osSealPairFocused := 1;
+               end if;
+               damage := unionRect (damage, inflateRect (osSealPairCardRect, 4));
+            elsif not leftDown and then leftWasDown then
+               declare
+                  Hit : constant Natural range 0 .. 3 :=
+                    (if osSealPairPressing /= 0 and then osSealPairPressing = newHover
+                     then osSealPairPressing else 0);
+               begin
+                  osSealPairPressing := 0;
+                  if Hit = 1 then
+                     regenerateOSSealPair (Use_SHA1 => not osSealPairUseSHA1);
+                     damage := unionRect (damage, primaryBounds);
+                  elsif Hit = 2 then
+                     closeOSSealPair (Confirmed => False);
+                     damage := unionRect (damage, primaryBounds);
+                  elsif Hit = 3 then
+                     closeOSSealPair (Confirmed => True);
+                     damage := unionRect (damage, primaryBounds);
+                  else
+                     damage := unionRect (damage, inflateRect (osSealPairCardRect, 4));
+                  end if;
+               end;
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
+      if authorityModalOpen then
+         dismissTip;
+         declare
+            newHover : constant Natural range 0 .. 2 :=
+              (if pointInRect (cursorX, cursorY, authorityRefreshButtonRect) then 1
+               elsif pointInRect (cursorX, cursorY, authorityCloseButtonRect) then 2
+               else 0);
+         begin
+            if newHover /= authorityModalHover then
+               authorityModalHover := newHover;
+               damage := unionRect (damage, inflateRect (authorityModalCardRect, 4));
+            end if;
+            if leftDown and then not leftWasDown then
+               if not pointInRect (cursorX, cursorY, authorityModalCardRect) then
+                  closeAuthorityModal;
+                  damage := unionRect (damage, primaryBounds);
+               else
+                  authorityModalPressing := newHover;
+                  if newHover = 1 then
+                     authorityModalFocused := 1;
+                  elsif newHover = 2 then
+                     authorityModalFocused := 0;
+                  end if;
+                  damage := unionRect (damage, inflateRect (authorityModalCardRect, 4));
+               end if;
+            elsif not leftDown and then leftWasDown then
+               declare
+                  Hit : constant Natural range 0 .. 2 :=
+                    (if authorityModalPressing /= 0 and then authorityModalPressing = newHover
+                     then authorityModalPressing else 0);
+               begin
+                  authorityModalPressing := 0;
+                  if Hit = 1 then
+                     refreshAuthorityModal;
+                     damage := unionRect (damage, primaryBounds);
+                  elsif Hit = 2 then
+                     closeAuthorityModal;
+                     damage := unionRect (damage, primaryBounds);
+                  else
+                     damage := unionRect (damage, inflateRect (authorityModalCardRect, 4));
                   end if;
                end;
             end if;
@@ -15670,20 +17315,66 @@ procedure main is
       end if;
 
       --  The Apps menu follows the pointer: a resting category opens
-      --  (Desktop_Launch_Menus.Tick), a submenu entry is selected.
+      --  (Desktop_Launch_Menus.Tick), a submenu entry is selected, and
+      --  right-clicking a submenu entry opens the "Open in Zone" popup.
       if launchMenuOpen and then not leftDown then
          declare
-            before : constant LM.Menu_State := launchMenuState;
-            area : constant Rect := launchMenuArea;
-            subItem : constant Natural := hitLaunchSubItem (cursorX, cursorY);
+            before     : constant LM.Menu_State := launchMenuState;
+            beforeZone : constant Natural := launchZoneHover;
+            area       : constant Rect := launchMenuArea;
+            subItem    : constant Natural := hitLaunchSubItem (cursorX, cursorY);
+            zoneItem   : constant Natural := hitLaunchZoneItem (cursorX, cursorY);
          begin
-            if subItem > 0 then
+            if launchZoneOpen and then pointInRect (cursorX, cursorY, launchZoneMenuRect) then
+               launchZoneHover := zoneItem;
+            elsif subItem > 0 then
+               if launchZoneOpen and then subItem /= launchZoneSubItem then
+                  launchZoneOpen := False;
+                  launchZoneHover := 0;
+               end if;
                LM.Hover_Item (launchMenuState, subItem);
             elsif pointInRect (cursorX, cursorY, launchMenuRect) then
+               if launchZoneOpen then
+                  launchZoneOpen := False;
+                  launchZoneHover := 0;
+               end if;
                LM.Hover_Row (launchMenuState, launchMenu, hitLaunchItem (cursorX, cursorY));
             end if;
-            if not Desktop_Launch_Menus."=" (launchMenuState, before) then
+            if not Desktop_Launch_Menus."=" (launchMenuState, before)
+              or else launchZoneHover /= beforeZone
+            then
                damage := unionRect (damage, inflateRect (unionRect (area, launchMenuArea), 4));
+            end if;
+         end;
+      end if;
+
+      --  Right-click on an Apps submenu item opens the "Open in Zone" picker.
+      if launchMenuOpen and then (buttons and 2) /= 0 and then (lastButtons and 2) = 0 then
+         declare
+            use type Desktop_Launch.Entry_Kind;
+            area : constant Rect := launchMenuArea;
+            subItem : constant Natural := hitLaunchSubItem (cursorX, cursorY);
+            entryIdx : constant Natural :=
+              (if subItem > 0 then LM.Entry_Of (launchMenu, launchMenuState.Open, subItem) else 0);
+         begin
+            if entryIdx in 1 .. launchMenu.Count
+              and then launchMenu.Entries (entryIdx).Kind = Desktop_Launch.Launch_Program
+              and then not Desktop_Trust_Domains.Is_Guest_Active
+            then
+               Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+               if Desktop_Trust_Domains.Launchable_Zone_Count > 0 then
+                  launchZoneOpen := True;
+                  launchZoneEntry := entryIdx;
+                  launchZoneSubItem := subItem;
+                  launchZoneHover := 0;
+                  damage := unionRect (damage, inflateRect (unionRect (area, launchMenuArea), 4));
+                  handledChromeClick := True;
+               end if;
+            elsif launchZoneOpen then
+               launchZoneOpen := False;
+               launchZoneHover := 0;
+               damage := unionRect (damage, inflateRect (area, 4));
+               handledChromeClick := True;
             end if;
          end;
       end if;
@@ -15713,27 +17404,13 @@ procedure main is
             launchMenuOpen := False;
             if Desktop_Trust_Domains.Is_Guest_Active then
                Desktop_Trust_Domains.Exit_Guest (nowMonotonic);
-               declare
-                  topId : Unsigned_64 := 0;
-               begin
-                  for i in reverse store.Surfaces'Range loop
-                     if store.Surfaces (i).used and then not store.Surfaces (i).minimized
-                       and then (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0
-                       and then Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
-                     then
-                        topId := store.Surfaces (i).id;
-                        exit;
-                     end if;
-                  end loop;
-                  setFocusSurface (topId);
-               end;
-               debugPrint ("desktop: Ephemeral Guest Zone revoked; returned to Local Owner" & LF);
+               setFocusSurface (0);
+               debugPrint ("desktop: Ephemeral Guest Zone revoked; seat locked to Greeter" & LF);
             else
-               greeterFocused := Greeter_Owner;
-               greeterHover := 0;
-               greeterPressing := 0;
+               closeOSSealPair (Confirmed => False);
                Desktop_Trust_Domains.Lock_Seat;
                Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+               resetGreeterState;
                pointerSurfaceId := 0;
                dragMode := DRAG_NONE;
                deskbarPointerCapture := False;
@@ -15747,14 +17424,39 @@ procedure main is
          then
             damage := unionRect (damage, inflateRect (launchMenuArea, 4));
             launchMenuOpen := not launchMenuOpen;
+            launchZoneOpen := False;
+            launchZoneHover := 0;
             if launchMenuOpen then
                releaseHeldSurfaceKeys;
                Desktop_Launch_Refresh.Request;
+               Desktop_Trust_Domains.Refresh (nowMonotonic, Force => False);
                LM.Reset (launchMenuState);
             end if;
             damage := unionRect
               (damage,
                inflateRect (unionRect (launchButtonRect, launchMenuArea), 4));
+            handledChromeClick := True;
+         elsif launchMenuOpen and then launchZoneOpen and then
+            pointInRect (cursorX, cursorY, launchZoneMenuRect)
+         then
+            declare
+               zIdx : constant Natural := hitLaunchZoneItem (cursorX, cursorY);
+               zId  : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+               zLbl : Desktop_Trust_Domains.DCA.Label_Text;
+               zLen : Desktop_Trust_Domains.DCA.Label_Length;
+               zAcc : Unsigned_32;
+               zSh  : Boolean;
+               pragma Unreferenced (zLbl, zLen, zAcc, zSh);
+            begin
+               damage := unionRect (damage, inflateRect (launchMenuArea, 4));
+               if zIdx > 0 and then launchZoneEntry in 1 .. launchMenu.Count then
+                  Desktop_Trust_Domains.Launchable_Zone_At (zIdx, zId, zLbl, zLen, zAcc, zSh);
+                  launchZoneOpen := False;
+                  launchZoneHover := 0;
+                  launchMenuOpen := False;
+                  performLaunchAction (launchZoneEntry, damage, overrideDomain => zId);
+               end if;
+            end;
             handledChromeClick := True;
          elsif launchMenuOpen and then
             pointInRect (cursorX, cursorY, launchSubmenuRect)
@@ -15766,6 +17468,8 @@ procedure main is
             begin
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
                if entryIndex > 0 then
+                  launchZoneOpen := False;
+                  launchZoneHover := 0;
                   launchMenuOpen := False;
                   performLaunchAction (entryIndex, damage);
                end if;
@@ -15779,6 +17483,8 @@ procedure main is
                use type LM.Choice;
             begin
                damage := unionRect (damage, inflateRect (launchMenuArea, 4));
+               launchZoneOpen := False;
+               launchZoneHover := 0;
                LM.Click_Row (launchMenuState, launchMenu, hitLaunchItem (cursorX, cursorY), result);
                if result in LM.Shut_Down | LM.Restart then
                   launchMenuOpen := False;
@@ -15798,6 +17504,8 @@ procedure main is
             handledChromeClick := True;
          elsif launchMenuOpen then
             damage := unionRect (damage, inflateRect (launchMenuArea, 4));
+            launchZoneOpen := False;
+            launchZoneHover := 0;
             launchMenuOpen := False;
          end if;
 
@@ -15844,6 +17552,16 @@ procedure main is
                idx := findSurface (clickedId);
                if idx >= 0 then
                   minimizeSurface (SurfaceIndex (idx), damage);
+               end if;
+               dragMode := DRAG_NONE;
+            elsif dragMode = HIT_DOMAIN_PILL then
+               focusAndRaiseSurface (SurfaceIndex (idx), damage);
+               idx := findSurface (clickedId);
+               if idx >= 0 then
+                  openAuthorityModal
+                    (store.Surfaces (SurfaceIndex (idx)).owner,
+                     store.Surfaces (SurfaceIndex (idx)).ownerDomain);
+                  damage := unionRect (damage, primaryBounds);
                end if;
                dragMode := DRAG_NONE;
             else
@@ -16137,6 +17855,8 @@ procedure main is
       elsif key in UIK.Mute | UIK.Volume_Down | UIK.Volume_Up then
          return KR.Volume_Control;
       elsif Desktop_Trust_Domains.Is_Locked
+        or else osSealPairOpen
+        or else authorityModalOpen
         or else Desktop_Agent_Consent.Prompt_Visible
       then
          return KR.Apps_Menu;
@@ -16293,11 +18013,10 @@ procedure main is
                      closeGroupList (damage);
                      leaveTaskbarFocus (damage);
                      launchMenuOpen := False;
-                     greeterFocused := Greeter_Owner;
-                     greeterHover := 0;
-                     greeterPressing := 0;
+                     closeOSSealPair (Confirmed => False);
                      Desktop_Trust_Domains.Lock_Seat;
                      Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+                     resetGreeterState;
                      pointerSurfaceId := 0;
                      dragMode := DRAG_NONE;
                      deskbarPointerCapture := False;
@@ -16362,6 +18081,7 @@ procedure main is
                   procedure Activate_Guest is
                      guestOK : Boolean := False;
                   begin
+                     wipeGreeterPIN;
                      Desktop_Trust_Domains.Enter_Guest (nowMonotonic, guestOK);
                      if guestOK then
                         Focus_Top_Visible;
@@ -16369,19 +18089,146 @@ procedure main is
                         scheduleRedrawRect (primaryBounds);
                      end if;
                   end Activate_Guest;
-               begin
-                  if key in UIK.Up | UIK.Down | UIK.Left | UIK.Right | UIK.Tab then
-                     greeterFocused :=
-                       (if greeterFocused = Greeter_Owner then Greeter_Guest else Greeter_Owner);
-                     scheduleRedrawRect (inflateRect (greeterCardRect, 4));
-                  elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
-                     if greeterFocused = Greeter_Owner then
+
+                  procedure Activate_Owner_Key is
+                     Outcome : Desktop_Trust_Domains.PIN_Unlock_Outcome;
+                     Retries : Natural := 0;
+                  begin
+                     ensureGreeterPIN;
+                     if greeterShowPIN or else Desktop_Trust_Domains.HWKey_Enrolled_Count > 0 then
+                        if not Desktop_Trust_Domains.HWKey_Detected then
+                           wipeGreeterPIN;
+                           setGreeterNote ("Insert your enrolled USB security key to unlock", True);
+                           greeterFocused := Greeter_PIN;
+                           scheduleRedrawRect (primaryBounds);
+                           return;
+                        end if;
+                        Desktop_Trust_Domains.Unlock_Owner_With_PIN
+                          (nowMonotonic, CuBit.UI.Editor.Content (greeterPIN), Outcome, Retries);
+                        wipeGreeterPIN;
+                        case Outcome is
+                           when Desktop_Trust_Domains.PIN_Unlocked_HWKey =>
+                              setGreeterNote ("", False);
+                              Focus_Top_Visible;
+                              debugPrint ("desktop: seat unlocked via Hardware Security Key" & LF);
+                              scheduleRedrawRect (primaryBounds);
+                           when Desktop_Trust_Domains.PIN_Unlocked_Local_Fallback =>
+                              setGreeterNote ("", False);
+                              Focus_Top_Visible;
+                              debugPrint ("desktop: seat unlocked via keyboard (Local Owner)" & LF);
+                              scheduleRedrawRect (primaryBounds);
+                           when Desktop_Trust_Domains.PIN_Denied_Bad_PIN =>
+                              if Retries > 0 then
+                                 declare
+                                    R_Img : constant String := Natural'Image (Retries);
+                                 begin
+                                    setGreeterNote
+                                      ("Incorrect PIN (" & R_Img (R_Img'First + 1 .. R_Img'Last)
+                                       & " tries left) — try again", True);
+                                 end;
+                              else
+                                 setGreeterNote ("Incorrect PIN — try again", True);
+                              end if;
+                              greeterFocused := Greeter_PIN;
+                              scheduleRedrawRect (primaryBounds);
+                           when Desktop_Trust_Domains.PIN_Denied_Blocked =>
+                              setGreeterNote ("Security key PIN blocked — replug key", True);
+                              greeterFocused := Greeter_PIN;
+                              scheduleRedrawRect (primaryBounds);
+                           when Desktop_Trust_Domains.PIN_Not_Set =>
+                              setGreeterNote ("No FIDO2 PIN set on key — leave PIN blank for local Owner", True);
+                              greeterFocused := Greeter_PIN;
+                              scheduleRedrawRect (primaryBounds);
+                           when Desktop_Trust_Domains.PIN_Denied_Not_Enrolled =>
+                              setGreeterNote ("Key not enrolled yet — leave PIN blank for local Owner", True);
+                              greeterFocused := Greeter_PIN;
+                              scheduleRedrawRect (primaryBounds);
+                           when Desktop_Trust_Domains.PIN_Error =>
+                              setGreeterNote ("Security key error — try again or unlock locally", True);
+                              greeterFocused := Greeter_PIN;
+                              scheduleRedrawRect (primaryBounds);
+                        end case;
+                     else
+                        wipeGreeterPIN;
+                        setGreeterNote ("", False);
                         Desktop_Trust_Domains.Unlock_Owner (nowMonotonic);
                         Focus_Top_Visible;
                         debugPrint ("desktop: seat unlocked via keyboard (Local Owner)" & LF);
                         scheduleRedrawRect (primaryBounds);
+                     end if;
+                  end Activate_Owner_Key;
+
+                  Show_PIN : constant Boolean := greeterShowPIN;
+                  Changed  : Boolean := False;
+               begin
+                  ensureGreeterPIN;
+                  if Show_PIN and then greeterFocused = Greeter_PIN then
+                     if key = UIK.Tab or else key = UIK.Down then
+                        greeterFocused := Greeter_Owner;
+                        scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                     elsif key = UIK.Up then
+                        greeterFocused := Greeter_Guest;
+                        scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                     elsif key in UIK.Enter | UIK.Keypad_Enter then
+                        Activate_Owner_Key;
+                     elsif key = UIK.Escape then
+                        wipeGreeterPIN;
+                        setGreeterNote ("", False);
+                        scheduleRedrawRect (primaryBounds);
+                     elsif key = UIK.Backspace then
+                        CuBit.UI.Editor.Backspace (greeterPIN, Changed);
+                        if Changed then
+                           scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                        end if;
+                     elsif key = UIK.Delete then
+                        CuBit.UI.Editor.Delete_Forward (greeterPIN, Changed);
+                        if Changed then
+                           scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                        end if;
+                     elsif key = UIK.Left then
+                        CuBit.UI.Editor.Move (greeterPIN, CuBit.UI.Editor.Move_Left, desktopShiftDown);
+                        scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                     elsif key = UIK.Right then
+                        CuBit.UI.Editor.Move (greeterPIN, CuBit.UI.Editor.Move_Right, desktopShiftDown);
+                        scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                     elsif key = UIK.Home then
+                        CuBit.UI.Editor.Move (greeterPIN, CuBit.UI.Editor.Move_Start, desktopShiftDown);
+                        scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                     elsif key = UIK.End_Key then
+                        CuBit.UI.Editor.Move (greeterPIN, CuBit.UI.Editor.Move_End, desktopShiftDown);
+                        scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                     elsif ch in Character'Val (32) .. Character'Val (126)
+                       and then not desktopCtrlDown and then not desktopAltDown
+                       and then CuBit.UI.Editor.Length (greeterPIN) < 63
+                     then
+                        CuBit.UI.Editor.Insert (greeterPIN, [1 => ch], Changed);
+                        if Changed then
+                           setGreeterNote ("", False);
+                           scheduleRedrawRect (primaryBounds);
+                        end if;
+                     end if;
+                  elsif key in UIK.Up | UIK.Down | UIK.Left | UIK.Right | UIK.Tab then
+                     if Show_PIN then
+                        case greeterFocused is
+                           when Greeter_PIN =>
+                              greeterFocused := Greeter_Owner;
+                           when Greeter_Owner =>
+                              greeterFocused :=
+                                (if key = UIK.Up then Greeter_PIN else Greeter_Guest);
+                           when Greeter_Guest =>
+                              greeterFocused :=
+                                (if key = UIK.Up then Greeter_Owner else Greeter_PIN);
+                        end case;
                      else
+                        greeterFocused :=
+                          (if greeterFocused = Greeter_Owner then Greeter_Guest else Greeter_Owner);
+                     end if;
+                     scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                  elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
+                     if greeterFocused = Greeter_Guest then
                         Activate_Guest;
+                     else
+                        Activate_Owner_Key;
                      end if;
                   elsif key = UIK.G then
                      Activate_Guest;
@@ -16417,6 +18264,38 @@ procedure main is
                end if;
                damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
                scheduleRedrawRect (inflateRect (damage, 2));
+            elsif not release and then osSealPairOpen then
+               if key = UIK.A then
+                  regenerateOSSealPair (Use_SHA1 => not osSealPairUseSHA1);
+                  scheduleRedrawRect (primaryBounds);
+               elsif key in UIK.Left | UIK.Right | UIK.Tab then
+                  osSealPairFocused := 1 - osSealPairFocused;
+                  scheduleRedrawRect (inflateRect (osSealPairCardRect, 4));
+               elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
+                  closeOSSealPair (Confirmed => (osSealPairFocused = 1));
+                  scheduleRedrawRect (primaryBounds);
+               elsif key = UIK.Escape then
+                  closeOSSealPair (Confirmed => False);
+                  scheduleRedrawRect (primaryBounds);
+               end if;
+            elsif not release and then authorityModalOpen then
+               if key = UIK.R then
+                  refreshAuthorityModal;
+                  scheduleRedrawRect (primaryBounds);
+               elsif key in UIK.Left | UIK.Right | UIK.Tab then
+                  authorityModalFocused := 1 - authorityModalFocused;
+                  scheduleRedrawRect (inflateRect (authorityModalCardRect, 4));
+               elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
+                  if authorityModalFocused = 1 then
+                     refreshAuthorityModal;
+                  else
+                     closeAuthorityModal;
+                  end if;
+                  scheduleRedrawRect (primaryBounds);
+               elsif key = UIK.Escape then
+                  closeAuthorityModal;
+                  scheduleRedrawRect (primaryBounds);
+               end if;
             elsif not release and then Desktop_Agent_Consent.Prompt_Visible then
                if key = UIK.Digit_1 then
                   Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Build_Test);
@@ -18619,6 +20498,8 @@ begin
    Load_Display_Scale;
    Load_Display_Modeset;
    Desktop_Launch_Refresh.Initialize;
+   Desktop_Snapshots.Initialize
+     (Startup.Snapshots_Observer, Startup.Snapshots_Control, Startup.Secrets);
 
    --  Real-time compositor & input-path urgency (SCHED-001): admitting Desktop
    --  in LATENCY_REALTIME keeps input drains, hardware-cursor moves, and CPU
@@ -18968,6 +20849,16 @@ begin
          refreshStatus;
          phaseMark (Phase_Status);
          pumpModeTrial;
+         if settingsOpen and then settingsView.Snap_Try_Active then
+            declare
+               Snap_Ticked : Boolean := False;
+            begin
+               Desktop_Snapshots.Tick_Try_Countdown (settingsView, nowMs, Snap_Ticked);
+               if Snap_Ticked then
+                  damageSettings;
+               end if;
+            end;
+         end if;
          if framePending then refreshPublicationConfigurations; end if;
          if not outputDrainRequested and then directOutput and then RP.Preparation_Required
            (presentations (primaryOutput).Repaint,
@@ -19023,10 +20914,45 @@ begin
                scheduleRedrawRect (taskbarRect);
             end if;
             if Desktop_Trust_Domains.Is_Locked then
-               Desktop_Trust_Domains.Refresh (curMonotonic);
-               if Desktop_Trust_Domains.HWKey_Detected /= wasHWKey then
-                  scheduleRedrawRect (greeterCardRect);
-               end if;
+               declare
+                  wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
+                  wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
+               begin
+                  Desktop_Trust_Domains.Refresh (curMonotonic);
+                  Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
+                  if Desktop_Trust_Domains.HWKey_Detected /= wasHWKey then
+                     resetGreeterState;
+                     scheduleRedrawRect (primaryBounds);
+                  elsif Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
+                    or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
+                  then
+                     scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+                  end if;
+               end;
+            elsif osSealPairOpen then
+               declare
+                  wasSec  : constant Natural := Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left;
+                  wasCode : constant String := Desktop_Trust_Domains.Pending_OS_Seal_Code_Text;
+               begin
+                  Desktop_Trust_Domains.Refresh_Pending_OS_Seal (curMonotonic);
+                  if Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left /= wasSec
+                    or else Desktop_Trust_Domains.Pending_OS_Seal_Code_Text /= wasCode
+                  then
+                     scheduleRedrawRect (inflateRect (osSealPairCardRect, 4));
+                  end if;
+               end;
+            elsif Desktop_Agent_Consent.Prompt_Visible then
+               declare
+                  wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
+                  wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
+               begin
+                  Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
+                  if Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
+                    or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
+                  then
+                     scheduleRedrawRect (inflateRect (agentConsentCardRect, 4));
+                  end if;
+               end;
             end if;
          end;
          --  Input, requests and presentation are done for this turn;
@@ -19071,6 +20997,8 @@ begin
               Unsigned_64 (Desktop_Agent_Consent.Next_Expiry_Ms) = Unsigned_64'Last and then
               Unsigned_64 (Desktop_Trust_Domains.Flash_Deadline) = 0 and then
               not Desktop_Trust_Domains.Is_Locked and then
+              not osSealPairOpen and then
+              not Desktop_Agent_Consent.Prompt_Visible and then
               DN.Toast_Due (notifications) = DN.Never and then
               not Desktop_Capture.Marked and then
               TTP.Next_Deadline (tipState) = TTP.NEVER and then
@@ -19138,9 +21066,13 @@ begin
                      if flashDue /= 0 and then
                        (nextDueMs = 0 or else flashDue < nextDueMs)
                      then nextDueMs := flashDue; end if;
-                     if Desktop_Trust_Domains.Is_Locked and then now < Unsigned_64'Last - 2_000 then
-                        if nextDueMs = 0 or else now + 2_000 < nextDueMs then
-                           nextDueMs := now + 2_000;
+                     if (Desktop_Trust_Domains.Is_Locked
+                         or else osSealPairOpen
+                         or else Desktop_Agent_Consent.Prompt_Visible)
+                       and then now < Unsigned_64'Last - 1_000
+                     then
+                        if nextDueMs = 0 or else now + 1_000 < nextDueMs then
+                           nextDueMs := now + 1_000;
                         end if;
                      end if;
                   end;

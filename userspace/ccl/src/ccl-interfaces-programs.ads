@@ -47,6 +47,7 @@ package CCL.Interfaces.Programs is
      "(type Outlet_Signal (enum Stream Level Edge)) " &
      "(type Unix_Exit (record (code Integer))) " &
      "(type Run_Failure (variant (Unhandled_Exception))) " &
+     "(type Result_Failure (variant (Exception_Raised) (Non_Zero_Exit Integer) (Result_Missing) (Result_Invalid))) " &
      "(type Run_Outcome (variant (Finished Unix_Exit) (Stopped) (Failed Run_Failure))) " &
      "(type Outlet_State (record (name String) (stream String) (signal Outlet_Signal) (arrived Integer) " &
      "(lost Integer) (ended Boolean)))";
@@ -66,6 +67,8 @@ package CCL.Interfaces.Programs is
    type Outcome_Alternative is (Finished, Stopped, Failed);
    --  Run_Failure's alternatives, likewise.
    type Failure_Alternative is (Unhandled_Exception);
+   --  Result_Failure's alternatives for programs declaring a typed result.
+   type Result_Failure_Alternative is (Exception_Raised, Non_Zero_Exit, Result_Missing, Result_Invalid);
 
    MAXIMUM_PROGRAMS : constant := 16;
    --  What Publish adds per program: its interface and its parameters'
@@ -73,12 +76,12 @@ package CCL.Interfaces.Programs is
    --  Output_File, Input_Directory, Output_Directory, Run, Outlet_State,
    --  Run_Outcome, List<Outlet_State>).
    PER_PROGRAM_INTERFACES : constant := 1;
-   PER_PROGRAM_SCHEMAS : constant := 1;
+   PER_PROGRAM_SCHEMAS : constant := 2;
    SHARED_SCHEMAS : constant := 8;
-   --  Declared types: each program's parameters; once for all programs,
-   --  the shared types (SHARED_SOURCE) and List<Outlet_State>.
-   PER_PROGRAM_TYPES : constant := 1;
-   SHARED_TYPES : constant := 11;
+   --  Declared types: each program's parameters, result types and outcome;
+   --  once for all programs, the shared types (SHARED_SOURCE) and List<Outlet_State>.
+   PER_PROGRAM_TYPES : constant := 8;
+   SHARED_TYPES : constant := 12;
    --  Operations per program: run, its outlets, outlets and outcome.
    MAXIMUM_OPERATIONS : constant := 3 + PD.Maximum_Connectors;
    subtype Program_Index is Natural range 0 .. MAXIMUM_PROGRAMS - 1;
@@ -106,24 +109,40 @@ package CCL.Interfaces.Programs is
    --  The record type of its parameters: "ld.app" -> "Ld_Parameters",
    --  "toolchain/bin/gcc" -> "Gcc_Parameters".
    function Parameters_Type (Program : String) return String;
+   --  The variant type of its typed outcome when it declares a result type:
+   --  "hello.app" -> "Hello_Outcome".
+   function Outcome_Type (Program : String) return String;
 
    type Contracts is record
       Parameters, Run, Input_File, Output_File, Input_Directory, Output_Directory,
       Outlet_State, Outlet_States, Run_Outcome : CCL.Objects.Binding;
+      Has_Typed_Result : Boolean := False;
    end record;
 
    --  Generate, check and publish the interface of Program (its launch-table
-   --  name) from its decoded description, and grant its operations at the
-   --  bindings of Index. Accepted False: the source did not check, or the
-   --  catalog refused it (Error).
+   --  name) from its decoded description and optional native parameter/result
+   --  signatures, and grant its operations at the bindings of Index.
    procedure Publish
-     (Item : in out CCL.Catalog.Interface_Catalog;
-      Grants : in out CCL.Catalog.Granted_Bindings;
-      Index : Program_Index; Program : String; Description : PD.Signature;
-      Bound : out Contracts; Error : out CCL.Catalog.Catalog_Error);
+     (Item              : in out CCL.Catalog.Interface_Catalog;
+      Grants            : in out CCL.Catalog.Granted_Bindings;
+      Index             : Program_Index;
+      Program           : String;
+      Description       : PD.Signature;
+      Bound             : out Contracts;
+      Error             : out CCL.Catalog.Catalog_Error;
+      Native_Parameters : String := "";
+      Parameters_Root   : String := "";
+      Result_Signature  : String := "";
+      Result_Root       : String := "");
 
    --  The generated source for Program (for tests and the console's help).
-   function Type_Source (Program : String; Description : PD.Signature) return String;
+   function Type_Source
+     (Program           : String;
+      Description       : PD.Signature;
+      Native_Parameters : String := "";
+      Parameters_Root   : String := "";
+      Result_Signature  : String := "";
+      Result_Root       : String := "") return String;
 
    ---------------------------------------------------------------------------
    --  programs: what this front end may launch, looked at again while it
@@ -148,25 +167,38 @@ package CCL.Interfaces.Programs is
      SHARED_SOURCE &
      " (type Program_State (enum Ready Refused Not_Described Not_Published))" &
      " (type Program_Entry (record (name String) (program String) (staged Boolean)" &
-     " (state Program_State) (why String)))";
+     " (state Program_State) (why String)))" &
+     " (type Build_Artifact (record (component String) (executable String)" &
+     " (digest String) (log String) (exit_code Integer)))";
    type Program_State is (Ready, Refused, Not_Described, Not_Published);
    PROGRAM_ENTRY_FIELDS : constant := 5;
+   BUILD_ARTIFACT_FIELDS : constant := 5;
    REFRESH_OPERATION : constant String := "refresh";
    CHECK_OPERATION : constant String := "check";
+   BUILD_OPERATION : constant String := "build";
+   RUN_PATH_OPERATION : constant String := "run";
+   RUN_ARTIFACT_OPERATION : constant String := "run-artifact";
+   OUTCOME_PATH_OPERATION : constant String := "outcome";
    --  At the top of the programs block, clear of every program's bindings.
-   REFRESH_BINDING : constant Unsigned_32 :=
-     CCL.Binding_Blocks.Base (CCL.Binding_Blocks.Programs) + CCL.Binding_Blocks.BLOCK_WIDTH - 2;
-   CHECK_BINDING : constant Unsigned_32 := REFRESH_BINDING + 1;
+   BUILD_BINDING : constant Unsigned_32 :=
+     CCL.Binding_Blocks.Base (CCL.Binding_Blocks.Programs) + CCL.Binding_Blocks.BLOCK_WIDTH - 6;
+   RUN_PATH_BINDING : constant Unsigned_32 := BUILD_BINDING + 1;
+   RUN_ARTIFACT_BINDING : constant Unsigned_32 := BUILD_BINDING + 2;
+   OUTCOME_PATH_BINDING : constant Unsigned_32 := BUILD_BINDING + 3;
+   REFRESH_BINDING : constant Unsigned_32 := BUILD_BINDING + 4;
+   CHECK_BINDING : constant Unsigned_32 := BUILD_BINDING + 5;
    --  (tests/ccl-programs checks that no program's binding is one of these.)
    --  What Publish_Directory adds: its interface; the schemas of
-   --  Program_Entry and List<Program_Entry> (Input_File's is shared); the
-   --  types Program_State, Program_Entry and List<Program_Entry>.
+   --  Program_Entry, List<Program_Entry>, and Build_Artifact (Input_File,
+   --  Run, and Run_Outcome are shared); the types Program_State,
+   --  Program_Entry, List<Program_Entry>, and Build_Artifact.
    DIRECTORY_INTERFACES : constant := 1;
-   DIRECTORY_SCHEMAS : constant := 2;
-   DIRECTORY_TYPES : constant := 3;
+   DIRECTORY_SCHEMAS : constant := 3;
+   DIRECTORY_TYPES : constant := 4;
 
    type Directory_Contracts is record
-      Input_File, Program_Entry, Program_Entries : CCL.Objects.Binding;
+      Input_File, Run, Run_Outcome,
+      Program_Entry, Program_Entries, Build_Artifact : CCL.Objects.Binding;
    end record;
    procedure Publish_Directory
      (Item : in out CCL.Catalog.Interface_Catalog;

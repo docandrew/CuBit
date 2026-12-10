@@ -1,0 +1,12 @@
+# CuBit Native SSH-2 + SFTP v3 CLI (`ssh.app`) — FIPS 140-3 & PQC ML-KEM-768.
+# Usable from ccl-console, shell.app, GIT_SSH_COMMAND, and live KVM interop tests.
+(Executable_Manifest
+  identity => "com.cubit.ssh"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (network Network_Action.TCP_Connect "0.0.0.0" 96 1 65535 true 8 "network")
+    (service "filesystem" "filesystem")]
+  optional => ["logstore" "filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/Documents/")])

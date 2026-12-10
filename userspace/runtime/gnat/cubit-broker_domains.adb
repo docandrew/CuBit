@@ -94,6 +94,31 @@ is
       Lemma_Count_Zero (T.Entries, Max_Partitions);
    end Clear;
 
+   procedure Admit
+     (T      : Table;
+      Domain : Domain_Identity;
+      Vetted : out Vetted_Caller)
+   is
+      Perm   : Boolean;
+      Is_Sys : Boolean;
+      Data   : Ceiling;
+   begin
+      Lookup_Active (T, Domain, Perm, Is_Sys, Data);
+      if Perm then
+         Vetted :=
+           (Admitted  => True,
+            Domain    => Domain,
+            System_Ok => Is_Sys,
+            Data      => Data);
+      else
+         Vetted :=
+           (Admitted  => False,
+            Domain    => No_Domain,
+            System_Ok => False,
+            Data      => Empty_Ceiling);
+      end if;
+   end Admit;
+
    procedure Lookup_Active
      (T         : Table;
       Domain    : Domain_Identity;
@@ -104,7 +129,10 @@ is
    begin
       Is_System := Is_System_Domain (Domain);
       Data := Empty_Ceiling;
-      if Is_System then
+      if Domain = No_Domain then
+         Permitted := False;
+         return;
+      elsif Is_System then
          Permitted := True;
          return;
       end if;
@@ -139,7 +167,7 @@ is
       Frozen := False;
       Data := Empty_Ceiling;
 
-      if Is_System_Domain (Domain) then
+      if Is_Reserved_Domain (Domain) then
          return;
       end if;
 
@@ -168,7 +196,7 @@ is
       Free_Found : Boolean := False;
       Free_Slot  : Slot_Index := Slot_Index'First;
    begin
-      if Is_System_Domain (Domain) then
+      if Is_Reserved_Domain (Domain) then
          Result := Invalid_Domain;
          return;
       end if;
@@ -220,7 +248,7 @@ is
       Free_Found : Boolean := False;
       Free_Slot  : Slot_Index := Slot_Index'First;
    begin
-      if Is_System_Domain (Domain) then
+      if Is_Reserved_Domain (Domain) then
          Result := Invalid_Domain;
          return;
       end if;
@@ -270,7 +298,7 @@ is
       Before : constant Entry_Array := T.Entries;
    begin
       Found := False;
-      if Is_System_Domain (Domain) then
+      if Is_Reserved_Domain (Domain) then
          return;
       end if;
 
@@ -299,7 +327,7 @@ is
       Removed := False;
       Old_Data := Empty_Ceiling;
 
-      if Is_System_Domain (Domain) then
+      if Is_Reserved_Domain (Domain) then
          return;
       end if;
 

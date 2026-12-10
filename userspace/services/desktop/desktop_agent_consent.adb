@@ -108,8 +108,7 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
 
    function Handles (Label : Unsigned_32) return Boolean is
      (Label in ACP.Op_Agent_Request_Consent
-             | ACP.Op_Agent_Poll_Consent
-             | ACP.Op_Agent_Headless_Decision);
+             | ACP.Op_Agent_Poll_Consent);
 
    procedure Approve (Now_Ms : Monotonic_Ms) is
       Final_Scopes : constant Scope_Mask := (Chk_Scopes and Req_Scopes) and Valid_Scopes_Mask;
@@ -194,15 +193,14 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
       Reply   : out Message;
       Redraw  : out Boolean)
    is
+      function Err_Reply return Message is
+        ((tag => (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0),
+          authorityTag => 0, words => [others => 0], senderDomain => <>));
       Exp_Redraw : Boolean;
    begin
-      Reply := NULL_MESSAGE;
-      Redraw := False;
-      --  Only System_Domain services (e.g. ccl-remote, headless test harness)
-      --  may submit or poll consent requests on the compositor trusted path.
+      Reply := NULL_MESSAGE; Redraw := False;
       if Request.senderDomain /= DI.System_Domain then
-         Reply.tag := (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-         return;
+         Reply := Err_Reply; return;
       end if;
       Check_Expiry (Now_Ms, Exp_Redraw);
       Redraw := Exp_Redraw;
@@ -214,8 +212,7 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
                Req_Mask   : constant Scope_Mask :=
                  Scope_Mask (Request.words (1) and 16#FFFF_FFFF#) and Valid_Scopes_Mask;
                Req_TTL    : constant ACP.Lifetime_Kind := ACP.Decode_Lifetime (Request.words (2));
-               Loan_Mem   : CuBit.Handles.Memory_Objects.Memory :=
-                 CuBit.Handles.Memory_Objects.No_Memory;
+               Loan_Mem   : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
                Loan_Base  : System.Address := System.Null_Address;
                Loan_Bytes : Unsigned_64 := 0;
                Acquired   : Boolean := False;
@@ -223,21 +220,18 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
                In_Name    : String (1 .. 64) := [others => ' '];
                In_Len     : Natural := 0;
             begin
-               if Len_U64 = 0 or else Len_U64 > 64 then
-                  Reply.tag := (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-                  return;
+               if Len_U64 not in 1 .. 64 then
+                  Reply := Err_Reply; return;
                end if;
                ML.Map_Offered (Sender, ACP.Payload_Min_Bytes, Writable => False,
-                               Mem => Loan_Mem, Base => Loan_Base,
-                               Mapped_Bytes => Loan_Bytes, OK => Acquired);
+                               Mem => Loan_Mem, Base => Loan_Base, Mapped_Bytes => Loan_Bytes, OK => Acquired);
                if not Acquired then
-                  Reply.tag := (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-                  return;
+                  Reply := Err_Reply; return;
                end if;
                declare
-                  Raw_FP : FP_Bytes with Import, Address => Loan_Base;
+                  Raw_FP     : FP_Bytes with Import, Address => Loan_Base;
                   type Byte_Arr is array (0 .. 95) of Unsigned_8;
-                  Raw_All : Byte_Arr with Import, Address => Loan_Base;
+                  Raw_All    : Byte_Arr with Import, Address => Loan_Base;
                   Name_Valid : Boolean := True;
                begin
                   In_FP := Raw_FP;
@@ -246,58 +240,28 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
                      declare
                         B : constant Unsigned_8 := Raw_All (ACP.Payload_Name_Offset + I - 1);
                      begin
-                        if B < 32 or else B > 126 then
-                           Name_Valid := False;
-                           exit;
-                        end if;
+                        if B not in 32 .. 126 then Name_Valid := False; exit; end if;
                         In_Name (I) := Character'Val (B);
                      end;
                   end loop;
-                  if not Name_Valid then
-                     ML.Close_Mapped (Loan_Mem);
-                     Reply.tag := (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-                     return;
+                  ML.Close_Mapped (Loan_Mem);
+                  if not Name_Valid or else In_FP = Zero_FP then
+                     Reply := Err_Reply; return;
                   end if;
                end;
-               ML.Close_Mapped (Loan_Mem);
 
-               if In_FP = Zero_FP then
-                  Reply.tag := (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-                  return;
-               end if;
-
-               --  Reuse existing Active or Paused_Frozen session if exact same mTLS cert fingerprint!
-               --  When Paused_Frozen, ccl-remote receives Paused_Frozen and denies requests
-               --  without wiping the frozen Agent Zone or re-opening a consent card.
-               if State in ACP.Active | ACP.Paused_Frozen and then Cert_FP = In_FP
-                 and then not Is_Expired (Now_Ms)
+               if not (State in ACP.Active | ACP.Paused_Frozen and then Cert_FP = In_FP
+                       and then not Is_Expired (Now_Ms))
                then
-                  Reply.tag := (label => ACP.Reply_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
-                  Reply.words (0) := Unsigned_64 (Current_Session);
-                  Reply.words (1) := State_Code;
-                  return;
+                  if Minted_Domain /= DI.No_Domain then Wipe; end if;
+                  Session_Counter := Session_Counter + 1;
+                  Current_Session := Session_Counter;
+                  Cert_FP := In_FP; Name_Buf := In_Name; Name_Len := In_Len;
+                  Req_Scopes := Req_Mask; Chk_Scopes := Req_Mask and Default_Checkboxes;
+                  Appr_Scopes := Scope_None; TTL_Choice := Req_TTL;
+                  Expires_At_Ms := DCA.No_Deadline; State := ACP.Pending_Consent; Redraw := True;
+                  Desktop_Logs.Write ("desktop: agent consent card opened for " & Agent_Name & ASCII.LF);
                end if;
-
-               --  If an old Agent Zone was active for another peer, wipe it first.
-               if Minted_Domain /= DI.No_Domain then
-                  Wipe;
-               end if;
-
-               Session_Counter := Session_Counter + 1;
-               Current_Session := Session_Counter;
-               Cert_FP := In_FP;
-               Name_Buf := In_Name;
-               Name_Len := In_Len;
-               Req_Scopes := Req_Mask;
-               --  Personal Documents ALWAYS starts unchecked by default!
-               Chk_Scopes := Req_Mask and Default_Checkboxes;
-               Appr_Scopes := Scope_None;
-               TTL_Choice := Req_TTL;
-               Expires_At_Ms := DCA.No_Deadline;
-               State := ACP.Pending_Consent;
-               Redraw := True;
-               Desktop_Logs.Write ("desktop: agent consent card opened for " & Agent_Name & ASCII.LF);
-
                Reply.tag := (label => ACP.Reply_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
                Reply.words (0) := Unsigned_64 (Current_Session);
                Reply.words (1) := State_Code;
@@ -306,62 +270,21 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
          when ACP.Op_Agent_Poll_Consent =>
             declare
                Asked_Id : constant ACP.Agent_Session_Id := ACP.Agent_Session_Id (Request.words (0));
+               Same     : constant Boolean := Asked_Id = Current_Session;
                Eff_Mask : constant Scope_Mask :=
-                 (if State = ACP.Active and then Asked_Id = Current_Session
-                    and then not Is_Expired (Now_Ms)
+                 (if State = ACP.Active and then Same and then not Is_Expired (Now_Ms)
                   then Appr_Scopes else Scope_None);
             begin
                Reply.tag := (label => ACP.Reply_OK, length => 4, protocol => 0, ipc => <>, reserved => 0);
-               Reply.words (0) :=
-                 (if Asked_Id = Current_Session then State_Code
-                  else Unsigned_64 (ACP.Consent_State'Enum_Rep (ACP.Revoked_Wiped)));
-               Reply.words (1) := Unsigned_64 (Eff_Mask);
-               Reply.words (2) :=
-                 (if Asked_Id = Current_Session then DI.To_Word (Minted_Domain) else 0);
-               Reply.words (3) := Unsigned_64 (Expires_At_Ms);
+               Reply.words :=
+                 [0 => (if Same then State_Code else Unsigned_64 (ACP.Consent_State'Enum_Rep (ACP.Revoked_Wiped))),
+                  1 => Unsigned_64 (Eff_Mask),
+                  2 => (if Same then DI.To_Word (Minted_Domain) else 0),
+                  3 => Unsigned_64 (Expires_At_Ms)];
             end;
 
-         when ACP.Op_Agent_Headless_Decision =>
-            if Request.senderDomain /= DI.System_Domain then
-               Reply.tag := (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-               return;
-            end if;
-            case Request.words (0) is
-               when ACP.Headless_Action'Enum_Rep (ACP.Action_Approve) =>
-                  Chk_Scopes :=
-                    Scope_Mask (Request.words (1) and 16#FFFF_FFFF#) and Valid_Scopes_Mask;
-                  if Request.words (2) <= 2 then
-                     TTL_Choice := ACP.Decode_Lifetime (Request.words (2));
-                  end if;
-                  Approve (Now_Ms);
-                  Redraw := True;
-               when ACP.Headless_Action'Enum_Rep (ACP.Action_Deny) =>
-                  Deny;
-                  Redraw := True;
-               when ACP.Headless_Action'Enum_Rep (ACP.Action_Pause) =>
-                  if State = ACP.Active then
-                     Toggle_Pause (Now_Ms);
-                     Redraw := True;
-                  end if;
-               when ACP.Headless_Action'Enum_Rep (ACP.Action_Resume) =>
-                  if State = ACP.Paused_Frozen then
-                     Toggle_Pause (Now_Ms);
-                     Redraw := True;
-                  end if;
-               when ACP.Headless_Action'Enum_Rep (ACP.Action_Wipe) =>
-                  Wipe;
-                  Redraw := True;
-               when others =>
-                  Reply.tag := (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
-                  return;
-            end case;
-            Reply.tag := (label => ACP.Reply_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
-            Reply.words (0) := State_Code;
-            Reply.words (1) := Unsigned_64 (Appr_Scopes);
-            Reply.words (2) := DI.To_Word (Minted_Domain);
-
          when others =>
-            Reply.tag := (label => ACP.Reply_Error, length => 0, protocol => 0, ipc => <>, reserved => 0);
+            Reply := Err_Reply;
       end case;
    end Handle_Request;
 

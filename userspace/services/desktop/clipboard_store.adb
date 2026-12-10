@@ -145,14 +145,16 @@ package body Clipboard_Store with SPARK_Mode is
    end Victim;
 
    procedure Offer
-     (S       : in out Store;
-      Source  : Source_Identity;
-      Now     : Millisecond;
-      Kind    : Sensitivity;
-      Shape   : Layout;
-      Data    : Payload_Bytes;
-      Name    : out Entry_Name;
-      Outcome : out Offer_Outcome)
+     (S            : in out Store;
+      Source       : Source_Identity;
+      Now          : Millisecond;
+      Kind         : Sensitivity;
+      Shape        : Layout;
+      Data         : Payload_Bytes;
+      Name         : out Entry_Name;
+      Outcome      : out Offer_Outcome;
+      Owner_Domain : Interfaces.Unsigned_64 := 0;
+      Owner_Rank   : Interfaces.Unsigned_8 := 0)
    is
       Slot : Slot_Count;
       E    : Slot_Entry;
@@ -175,14 +177,16 @@ package body Clipboard_Store with SPARK_Mode is
            (if S.Slots (K).Meta.Phase /= Vacant then
               S.Slots (K).Meta.Name < Name));
       E.Meta :=
-        (Name      => Name,
-         Phase     => Available,
-         Source    => Source,
-         Copied_At => Now,
-         Kind      => Kind,
-         Life      => Lifetime_For (Kind, Now),
-         Pinned    => False,
-         Shape     => Shape);
+        (Name         => Name,
+         Phase        => Available,
+         Source       => Source,
+         Owner_Domain => Owner_Domain,
+         Owner_Rank   => Owner_Rank,
+         Copied_At    => Now,
+         Kind         => Kind,
+         Life         => Lifetime_For (Kind, Now),
+         Pinned       => False,
+         Shape        => Shape);
       --  Only the declared regions are kept; the rest of the slot stays zero
       --  so no byte from a previous entry or the staging copy survives.
       E.Data := Zero_Bytes;
@@ -345,9 +349,14 @@ package body Clipboard_Store with SPARK_Mode is
          pragma Loop_Invariant (Valid (S));
          pragma Loop_Invariant
            (for all J in Slot_Index =>
-              (if J < K and then not S.Slots (J).Meta.Pinned then
-                 S.Slots (J).Meta.Phase = Vacant and then
-                 All_Zero (S.Slots (J).Data)));
+              (if J < K then
+                 (if not S'Loop_Entry.Slots (J).Meta.Pinned then
+                    S.Slots (J).Meta.Phase = Vacant and then
+                    All_Zero (S.Slots (J).Data)
+                  else
+                    S.Slots (J).Meta = S'Loop_Entry.Slots (J).Meta)
+               else
+                 S.Slots (J).Meta = S'Loop_Entry.Slots (J).Meta));
          if not S.Slots (K).Meta.Pinned then
             Wipe (S, K, Vacant);
          end if;

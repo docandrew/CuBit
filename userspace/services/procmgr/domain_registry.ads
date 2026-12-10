@@ -60,25 +60,22 @@ is
       Claims : DP.Principal_Claims;
    end record;
 
-   --  Distinct storage root path segments for default compartments & principals.
+   --  Canonical storage root path segments for generic principal classes.
+   --  User-facing Trust Zones are declared in system configuration
+   --  (`trust.zone.*`), never hardcoded inside procmgr.
    Seg_Domains  : constant DP.Path_Segment_Id := 1;
-   Seg_Personal : constant DP.Path_Segment_Id := 10;
-   Seg_Work     : constant DP.Path_Segment_Id := 20;
-   Seg_Web      : constant DP.Path_Segment_Id := 30;
-   Seg_Vault    : constant DP.Path_Segment_Id := 40;
+   Seg_Users    : constant DP.Path_Segment_Id := 10;
    Seg_Agents   : constant DP.Path_Segment_Id := 50;
    Seg_Guests   : constant DP.Path_Segment_Id := 60;
 
-   --  Accent colors for Desktop Zone chrome & Trust Map.
-   Accent_System   : constant Unsigned_32 := 16#0064_748B#;
-   Accent_Personal : constant Unsigned_32 := 16#0025_63EB#;
-   Accent_Work     : constant Unsigned_32 := 16#0016_A34A#;
-   Accent_Web      : constant Unsigned_32 := 16#00D9_7706#;
-   Accent_Vault    : constant Unsigned_32 := 16#00DC_2626#;
-   Accent_Agent    : constant Unsigned_32 := 16#007C_3AED#;
-   Accent_Guest    : constant Unsigned_32 := 16#0008_91B2#;
+   --  Generic accent colors for System and dynamically spawned principal roots.
+   Accent_System : constant Unsigned_32 := 16#0064_748B#;
+   Accent_User   : constant Unsigned_32 := 16#0025_63EB#;
+   Accent_Admin  : constant Unsigned_32 := 16#0016_A34A#;
+   Accent_Agent  : constant Unsigned_32 := 16#007C_3AED#;
+   Accent_Guest  : constant Unsigned_32 := 16#0008_91B2#;
 
-   --  Default compartment Domain_Specs.
+   --  Irreducible TCB root: OS services themselves.
    System_Spec : constant DP.Domain_Spec :=
      (Envelope =>
         (Kinds               => [others => True],
@@ -101,169 +98,32 @@ is
                         Require_Local_Presence => False,
                         Require_Recent_Confirm => False));
 
-   Personal_Spec : constant DP.Domain_Spec :=
-     (Envelope =>
-        (Kinds               => [SL.Service | SL.Offerable_Self | SL.Render
-                                 | SL.Outbound_Network | SL.Display_Timing => True,
-                                 others => False],
-         Service_Rights      => LAtt.Read_Right + LAtt.Write_Right,
-         Allowed_Roles       => [DP.Role_Desktop | DP.Role_Filesystem | DP.Role_Netstack
-                                 | DP.Role_Mixer | DP.Role_Config | DP.Role_Secrets
-                                 | DP.Role_Printer => True,
-                                 others => False],
-         Storage             => (Has_Root => True,
-                                 Root_Path => (Depth => 2,
-                                               Segments => [1 => Seg_Domains,
-                                                            2 => Seg_Personal,
-                                                            others => DP.No_Segment]),
-                                 Allow_Write => True, Allow_System_RO => True,
-                                 Ephemeral => False, Quota_Bytes => 0),
-         Network             => (Profile => DP.Standard_Outbound, Allow_LAN => True,
-                                 Max_Connections => 128),
-         Allow_Debug_Observe => False,
-         Allow_Subdomains    => True,
-         Subdomain_Budget    => 2),
-      Shielded      => False,
-      Rank          => DP.Unranked_Peer,
-      Unlock_Claims => (Require_Auth => False, Min_Auth => DP.Unauthenticated,
-                        Require_Local_Presence => False,
-                        Require_Recent_Confirm => False));
-
-   Work_Spec : constant DP.Domain_Spec :=
-     (Envelope =>
-        (Kinds               => [SL.Service | SL.Offerable_Self | SL.Render
-                                 | SL.Outbound_Network | SL.Display_Timing => True,
-                                 others => False],
-         Service_Rights      => LAtt.Read_Right + LAtt.Write_Right,
-         Allowed_Roles       => [DP.Role_Desktop | DP.Role_Filesystem | DP.Role_Netstack
-                                 | DP.Role_Mixer | DP.Role_Config | DP.Role_Secrets
-                                 | DP.Role_Printer => True,
-                                 others => False],
-         Storage             => (Has_Root => True,
-                                 Root_Path => (Depth => 2,
-                                               Segments => [1 => Seg_Domains,
-                                                            2 => Seg_Work,
-                                                            others => DP.No_Segment]),
-                                 Allow_Write => True, Allow_System_RO => True,
-                                 Ephemeral => False, Quota_Bytes => 0),
-         Network             => (Profile => DP.Standard_Outbound, Allow_LAN => True,
-                                 Max_Connections => 128),
-         Allow_Debug_Observe => False,
-         Allow_Subdomains    => True,
-         Subdomain_Budget    => 2),
-      Shielded      => False,
-      Rank          => DP.Unranked_Peer,
-      Unlock_Claims => (Require_Auth => True, Min_Auth => DP.Password_Or_PIN,
-                        Require_Local_Presence => False,
-                        Require_Recent_Confirm => False));
-
-   Web_Spec : constant DP.Domain_Spec :=
-     (Envelope =>
-        (Kinds               => [SL.Service | SL.Offerable_Self | SL.Render
-                                 | SL.Outbound_Network | SL.Display_Timing => True,
-                                 others => False],
-         Service_Rights      => LAtt.Read_Right + LAtt.Write_Right,
-         Allowed_Roles       => [DP.Role_Desktop | DP.Role_Filesystem | DP.Role_Netstack
-                                 | DP.Role_Mixer | DP.Role_Config => True,
-                                 others => False],
-         Storage             => (Has_Root => True,
-                                 Root_Path => (Depth => 2,
-                                               Segments => [1 => Seg_Domains,
-                                                            2 => Seg_Web,
-                                                            others => DP.No_Segment]),
-                                 Allow_Write => True, Allow_System_RO => True,
-                                 Ephemeral => True, Quota_Bytes => 0),
-         Network             => (Profile => DP.Public_Web_Only, Allow_LAN => False,
-                                 Max_Connections => 64),
-         Allow_Debug_Observe => False,
-         Allow_Subdomains    => True,
-         Subdomain_Budget    => 2),
-      Shielded      => True,
-      Rank          => DP.Unranked_Peer,
-      Unlock_Claims => (Require_Auth => False, Min_Auth => DP.Unauthenticated,
-                        Require_Local_Presence => False,
-                        Require_Recent_Confirm => False));
-
-   Vault_Spec : constant DP.Domain_Spec :=
+   --  Fail-closed minimal fallback used ONLY if a runtime principal spawn
+   --  runs on a system with no matching `template => true` config entry:
+   --  offline, shielded, no secrets/debug/admin roles.
+   Minimal_Fallback_Spec : constant DP.Domain_Spec :=
      (Envelope =>
         (Kinds               => [SL.Service | SL.Offerable_Self | SL.Render
                                  | SL.Display_Timing => True,
                                  others => False],
          Service_Rights      => LAtt.Read_Right + LAtt.Write_Right,
          Allowed_Roles       => [DP.Role_Desktop | DP.Role_Filesystem
-                                 | DP.Role_Secrets | DP.Role_Config => True,
+                                 | DP.Role_Config | DP.Role_Logstore
+                                 | DP.Role_Clock | DP.Role_File_Picker
+                                 | DP.Role_Launcher => True,
                                  others => False],
          Storage             => (Has_Root => True,
                                  Root_Path => (Depth => 2,
                                                Segments => [1 => Seg_Domains,
-                                                            2 => Seg_Vault,
+                                                            2 => Seg_Users,
                                                             others => DP.No_Segment]),
                                  Allow_Write => True, Allow_System_RO => False,
-                                 Ephemeral => False, Quota_Bytes => 0),
+                                 Ephemeral => True, Quota_Bytes => 0),
          Network             => (Profile => DP.No_Network, Allow_LAN => False,
                                  Max_Connections => 0),
          Allow_Debug_Observe => False,
          Allow_Subdomains    => False,
          Subdomain_Budget    => 0),
-      Shielded      => True,
-      Rank          => 2,
-      Unlock_Claims => (Require_Auth => True, Min_Auth => DP.Hardware_Key,
-                        Require_Local_Presence => True,
-                        Require_Recent_Confirm => True));
-
-   --  Autonomous AI Agent root preset: unattended, no LAN, bounded outbound
-   --  connections, isolated storage root, zero access to human Zones/Vault.
-   Agent_Spec : constant DP.Domain_Spec :=
-     (Envelope =>
-        (Kinds               => [SL.Service | SL.Offerable_Self
-                                 | SL.Outbound_Network => True,
-                                 others => False],
-         Service_Rights      => LAtt.Read_Right + LAtt.Write_Right,
-         Allowed_Roles       => [DP.Role_Filesystem | DP.Role_Netstack
-                                 | DP.Role_Config | DP.Role_Secrets
-                                 | DP.Role_Logstore => True,
-                                 others => False],
-         Storage             => (Has_Root => True,
-                                 Root_Path => (Depth => 2,
-                                               Segments => [1 => Seg_Domains,
-                                                            2 => Seg_Agents,
-                                                            others => DP.No_Segment]),
-                                 Allow_Write => True, Allow_System_RO => True,
-                                 Ephemeral => False, Quota_Bytes => 0),
-         Network             => (Profile => DP.Public_Web_Only, Allow_LAN => False,
-                                 Max_Connections => 32),
-         Allow_Debug_Observe => False,
-         Allow_Subdomains    => True,
-         Subdomain_Budget    => 2),
-      Shielded      => False,
-      Rank          => DP.Unranked_Peer,
-      Unlock_Claims => (Require_Auth => False, Min_Auth => DP.Unauthenticated,
-                        Require_Local_Presence => False,
-                        Require_Recent_Confirm => False));
-
-   --  Ephemeral Guest root preset: ephemeral storage, public web only, wiped
-   --  atomically by Dom.Revoke on exit.
-   Guest_Spec : constant DP.Domain_Spec :=
-     (Envelope =>
-        (Kinds               => [SL.Service | SL.Offerable_Self | SL.Render
-                                 | SL.Outbound_Network | SL.Display_Timing => True,
-                                 others => False],
-         Service_Rights      => LAtt.Read_Right + LAtt.Write_Right,
-         Allowed_Roles       => [DP.Role_Desktop | DP.Role_Filesystem | DP.Role_Netstack
-                                 | DP.Role_Mixer | DP.Role_Config => True,
-                                 others => False],
-         Storage             => (Has_Root => True,
-                                 Root_Path => (Depth => 2,
-                                               Segments => [1 => Seg_Domains,
-                                                            2 => Seg_Guests,
-                                                            others => DP.No_Segment]),
-                                 Allow_Write => True, Allow_System_RO => True,
-                                 Ephemeral => True, Quota_Bytes => 0),
-         Network             => (Profile => DP.Public_Web_Only, Allow_LAN => False,
-                                 Max_Connections => 32),
-         Allow_Debug_Observe => False,
-         Allow_Subdomains    => True,
-         Subdomain_Budget    => 1),
       Shielded      => True,
       Rank          => DP.Unranked_Peer,
       Unlock_Claims => (Require_Auth => False, Min_Auth => DP.Unauthenticated,
@@ -360,6 +220,18 @@ is
       Post   => Valid (R)
                 and then (if Id = DI.System_Domain then not OK);
 
+   --  Cascade freeze to Id and every transitive descendant (SEC-027.2).
+   procedure Freeze_Subtree
+     (R            : in out Registry;
+      Id           : DI.Domain_Identity;
+      Frozen_Count : out Domain_Count)
+   with
+      Global => null,
+      Pre    => Valid (R),
+      Post   => Valid (R)
+                and then (if Id = DI.No_Domain or else Id = DI.System_Domain then
+                             Frozen_Count = 0);
+
    procedure Revoke_Subtree
      (R             : in out Registry;
       Id            : DI.Domain_Identity;
@@ -369,6 +241,140 @@ is
       Pre    => Valid (R),
       Post   => Valid (R)
                 and then (if Id /= DI.System_Domain then not Contains (R, Id));
+
+   --  True iff Target is registered and either Target itself or any ancestor
+   --  along its Parent chain is Frozen (bounded by Max_Domains hops; cycle-safe).
+   function Any_Ancestor_Frozen
+     (R      : Registry;
+      Target : DI.Domain_Identity) return Boolean
+   with
+      Global => null,
+      Pre    => Valid (R);
+
+   --  True iff Target is registered and equals Ancestor or descends from it
+   --  via Parent links (bounded by Max_Domains hops; cycle-safe).
+   function Is_Within_Subtree
+     (R        : Registry;
+      Target   : DI.Domain_Identity;
+      Ancestor : DI.Domain_Identity) return Boolean
+   with
+      Global => null,
+      Pre    => Valid (R);
+
+   --  Monotonic Trust Domain launch admission (SEC-027.2 fail-closed):
+   --    * Target must be registered and neither Target nor any ancestor Frozen;
+   --    * System_Domain is ONLY permitted when System_Startup is True;
+   --    * Caller_Domain = No_Domain is NEVER permitted outside System_Startup;
+   --    * A System_Domain Trusted Path launcher (e.g. desktop.svc) may launch
+   --      into any active non-System domain;
+   --    * Any non-System launcher must not be frozen (nor have a frozen
+   --      ancestor) and may ONLY launch into Caller_Domain itself or a strictly
+   --      narrower descendant of Caller_Domain (zero lateral climb).
+   function Can_Launch_Into
+     (R              : Registry;
+      Caller_Domain  : DI.Domain_Identity;
+      Target_Domain  : DI.Domain_Identity;
+      System_Startup : Boolean) return Boolean
+   with
+      Global => null,
+      Pre    => Valid (R),
+      Post   => (if Can_Launch_Into'Result then
+                    Contains (R, Target_Domain)
+                    and then (if Target_Domain = DI.System_Domain then System_Startup)
+                    and then (if not System_Startup then Caller_Domain /= DI.No_Domain));
+
+   ---------------------------------------------------------------------------
+   --  Strong private witness types (SEC-027.2): callers cannot forge a vetted
+   --  launch target or domain-control authorization without passing the SPARK
+   --  policy gate.
+   ---------------------------------------------------------------------------
+   type Vetted_Launch_Target is private;
+
+   function Is_Allowed (V : Vetted_Launch_Target) return Boolean
+   with Global => null;
+
+   function Target_Of (V : Vetted_Launch_Target) return DI.Domain_Identity
+   with
+      Global => null,
+      Pre    => Is_Allowed (V),
+      Post   => Target_Of'Result /= DI.No_Domain;
+
+   procedure Resolve_Launch
+     (R                  : Registry;
+      Caller_Domain      : DI.Domain_Identity;
+      Requested_Domain   : DI.Domain_Identity;
+      Active_Seat_Domain : DI.Domain_Identity;
+      System_Startup     : Boolean;
+      Result             : out Vetted_Launch_Target)
+   with
+      Global => null,
+      Pre    => Valid (R),
+      Post   =>
+        (if Is_Allowed (Result) then
+            Target_Of (Result) /= DI.No_Domain
+            and then (if Target_Of (Result) = DI.System_Domain then
+                         System_Startup or else Caller_Domain = DI.System_Domain)
+            and then (if not System_Startup then Caller_Domain /= DI.No_Domain));
+
+   type Vetted_Control_Decision is private;
+
+   function Is_Authorized (D : Vetted_Control_Decision) return Boolean
+   with Global => null;
+
+   function Caller_Kind_Of (D : Vetted_Control_Decision) return DP.Principal_Kind
+   with
+      Global => null,
+      Pre    => Is_Authorized (D);
+
+   procedure Authorize_Mint_Principal
+     (R                 : Registry;
+      Caller_Domain     : DI.Domain_Identity;
+      Has_Control_Badge : Boolean;
+      Target_Kind       : DP.Principal_Kind;
+      Decision          : out Vetted_Control_Decision)
+   with
+      Global => null,
+      Pre    => Valid (R),
+      Post   =>
+        (if Is_Authorized (Decision) then
+            Caller_Domain /= DI.No_Domain
+            and then Target_Kind /= DP.System_Principal
+            and then DP.Can_Administer_Principal (Caller_Kind_Of (Decision), Target_Kind)
+            and then (if Target_Kind = DP.Machine_Owner then
+                         DP.Can_Manage_Ownership (Caller_Kind_Of (Decision))));
+
+   procedure Authorize_Control_Target
+     (R                 : Registry;
+      Caller_Domain     : DI.Domain_Identity;
+      Has_Control_Badge : Boolean;
+      Target_Domain     : DI.Domain_Identity;
+      Decision          : out Vetted_Control_Decision)
+   with
+      Global => null,
+      Pre    => Valid (R),
+      Post   =>
+        (if Is_Authorized (Decision) then
+            Caller_Domain /= DI.No_Domain
+            and then Target_Domain /= DI.No_Domain
+            and then Target_Domain /= DI.System_Domain
+            and then Contains (R, Target_Domain));
+
+   procedure Authorize_Spawn_Subdomain
+     (R                 : Registry;
+      Caller_Domain     : DI.Domain_Identity;
+      Has_Control_Badge : Boolean;
+      Parent_Domain     : DI.Domain_Identity;
+      Decision          : out Vetted_Control_Decision)
+   with
+      Global => null,
+      Pre    => Valid (R),
+      Post   =>
+        (if Is_Authorized (Decision) then
+            Caller_Domain /= DI.No_Domain
+            and then Parent_Domain /= DI.No_Domain
+            and then Parent_Domain /= DI.System_Domain
+            and then Contains (R, Parent_Domain)
+            and then not Any_Ancestor_Frozen (R, Parent_Domain));
 
    function Can_Create_Bridge
      (R              : Registry;
@@ -453,5 +459,27 @@ is
    with
       Global => null,
       Pre    => Valid (R);
+
+private
+
+   type Vetted_Launch_Target is record
+      Allowed : Boolean := False;
+      Target  : DI.Domain_Identity := DI.No_Domain;
+   end record;
+
+   function Is_Allowed (V : Vetted_Launch_Target) return Boolean is
+     (V.Allowed and then V.Target /= DI.No_Domain);
+
+   function Target_Of (V : Vetted_Launch_Target) return DI.Domain_Identity is (V.Target);
+
+   type Vetted_Control_Decision is record
+      Authorized  : Boolean := False;
+      Caller_Kind : DP.Principal_Kind := DP.Ephemeral_Guest;
+   end record;
+
+   function Is_Authorized (D : Vetted_Control_Decision) return Boolean is (D.Authorized);
+
+   function Caller_Kind_Of (D : Vetted_Control_Decision) return DP.Principal_Kind is
+     (D.Caller_Kind);
 
 end Domain_Registry;

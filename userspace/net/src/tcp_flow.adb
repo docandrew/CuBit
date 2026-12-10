@@ -10,28 +10,30 @@ package body TCP_Flow with SPARK_Mode is
    function Deadline_After (Now : Time; RTO : TCP_RTO.Estimator) return Time is
      (if Now <= Time'Last - Time (RTO.RTO) then Now + Time (RTO.RTO) else Time'Last);
 
-   procedure Open_Active (F : out Flow; P : EP.Chunks.Pool; Me : EP.Chunks.Owner_Id;
+   procedure Open_Active (F : out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
+                          Me : EP.Chunks.Owner_Id; RX_Me : EP.RX_Chunks.Owner_Id;
                           ISS : Seq; MSS : TCP_Congestion.Segment_Size; Now : Time)
    is
    begin
       F := (E => <>, RTO => <>, CC => <>, others => <>);
-      EP.Open_Active (F.E, P, Me, ISS);
+      EP.Open_Active (F.E, P, RX_P, Me, RX_Me, ISS);
       TCP_Congestion.Initialize (F.CC, MSS, ISS);
       F.Armed := True;
       F.Deadline := Deadline_After (Now, F.RTO);
    end Open_Active;
 
-   procedure Open_Passive (F : out Flow; P : EP.Chunks.Pool; Me : EP.Chunks.Owner_Id;
+   procedure Open_Passive (F : out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
+                           Me : EP.Chunks.Owner_Id; RX_Me : EP.RX_Chunks.Owner_Id;
                            MSS : TCP_Congestion.Segment_Size)
    is
    begin
       F := (E => <>, RTO => <>, CC => <>, others => <>);
-      EP.Open_Passive (F.E, P, Me);
+      EP.Open_Passive (F.E, P, RX_P, Me, RX_Me);
       TCP_Congestion.Initialize (F.CC, MSS, 0);
    end Open_Passive;
 
-   procedure Send (F : in out Flow; P : EP.Chunks.Pool; Now : Time;
-                   Data : out EP.Sends.Byte_Array; First : out Seq;
+   procedure Send (F : in out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
+                   Now : Time; Data : out EP.Sends.Byte_Array; First : out Seq;
                    Taken : out EP.Sends.Byte_Count; FIN : out Boolean)
    is
       Allow : constant Natural :=
@@ -39,7 +41,7 @@ package body TCP_Flow with SPARK_Mode is
       Limit : constant Natural :=
         Natural'Min (Natural'Min (Allow, Data'Length), F.CC.SMSS);
    begin
-      EP.Next_Segment (F.E, P, Limit, Data, First, Taken, FIN);
+      EP.Next_Segment (F.E, P, RX_P, Limit, Data, First, Taken, FIN);
       if Taken > 0 and then not F.Timing then
          --  Time this segment (it is new: a rewind stops timing).
          F.Timing := True;
@@ -52,19 +54,16 @@ package body TCP_Flow with SPARK_Mode is
       end if;
    end Send;
 
-   procedure Arrive (F : in out Flow; P : in out EP.Chunks.Pool; Now : Time; S : Segment;
-                     Payload : EP.Receives.Byte_Array; New_ISS : Seq; O : out Outcome)
+   procedure Arrive (F : in out Flow; P : in out EP.Chunks.Pool; RX_P : in out EP.RX_Chunks.Pool;
+                     Now : Time; S : Segment; Payload : EP.Receives.Byte_Array;
+                     New_ISS : Seq; O : out Outcome)
    is
-      Old_Una : constant Seq := F.E.C.Snd_Una;
-      Acked   : Seq;
-      A       : TCP_Congestion.Ack_Action;
-      D       : TCP_Congestion.Duplicate_Action;
-      Old_P   : constant EP.Chunks.Pool := P with Ghost;
+      Old_Una  : constant Seq := F.E.C.Snd_Una;
+      Acked    : Seq;
+      A        : TCP_Congestion.Ack_Action;
+      D        : TCP_Congestion.Duplicate_Action;
    begin
-      EP.Chunks.Lemma_Equal (Old_P, P);
-      pragma Assert (EP.Chunks.Valid (Old_P));
-      EP.Segment_Arrived (F.E, P, S, Payload, New_ISS, O);
-      pragma Assert (EP.Sends.Isolated (EP.Sends.Owner_Of (F.E.S), Old_P, P));
+      EP.Segment_Arrived (F.E, P, RX_P, S, Payload, New_ISS, O);
       if F.E.C.St not in Established .. Time_Wait then
          if F.E.C.St = Syn_Received and then not F.Armed then
             --  A passive open: our SYN-ACK goes out now.
@@ -91,7 +90,7 @@ package body TCP_Flow with SPARK_Mode is
            (F.CC, Natural (Acked), F.E.C.Snd_Una, Pipe (F), A);
          if A = TCP_Congestion.Retransmit_First then
             --  NewReno partial ACK: resend from the new SND.UNA.
-            EP.Timeout (F.E, P);
+            EP.Timeout (F.E, P, RX_P);
             F.Timing := False;
          end if;
          if In_Flight (F) then
@@ -108,18 +107,19 @@ package body TCP_Flow with SPARK_Mode is
          TCP_Congestion.On_Duplicate_Ack
            (F.CC, F.E.C.Snd_Una, F.E.C.Snd_Nxt, Pipe (F), D);
          if D = TCP_Congestion.Fast_Retransmit then
-            EP.Timeout (F.E, P);
+            EP.Timeout (F.E, P, RX_P);
             F.Timing := False;
          end if;
       end if;
    end Arrive;
 
-   procedure Retransmit_Timeout (F : in out Flow; P : EP.Chunks.Pool; Now : Time) is
+   procedure Retransmit_Timeout (F : in out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
+                                 Now : Time) is
    begin
       TCP_Congestion.On_Timeout
         (F.CC, Pipe (F), F.E.C.Snd_Nxt, First => not F.Retrying);
       TCP_RTO.Back_Off (F.RTO);
-      EP.Timeout (F.E, P);
+      EP.Timeout (F.E, P, RX_P);
       F.Retrying := True;
       F.Timing := False;
       F.Retries := Natural'Min (F.Retries + 1, Maximum_Retries);
@@ -127,11 +127,11 @@ package body TCP_Flow with SPARK_Mode is
       F.Deadline := Deadline_After (Now, F.RTO);
    end Retransmit_Timeout;
 
-   procedure Path_MTU_Reduced (F : in out Flow; P : EP.Chunks.Pool;
+   procedure Path_MTU_Reduced (F : in out Flow; P : EP.Chunks.Pool; RX_P : EP.RX_Chunks.Pool;
                                SMSS : TCP_Congestion.Segment_Size) is
    begin
       TCP_Congestion.Reduce_Segment_Size (F.CC, SMSS);
-      EP.Timeout (F.E, P);
+      EP.Timeout (F.E, P, RX_P);
       F.Timing := False;
    end Path_MTU_Reduced;
 

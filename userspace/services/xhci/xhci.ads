@@ -80,6 +80,7 @@ package XHCI is
    function Has_Mouse return Boolean;
    function Has_Storage return Boolean;
    function Has_CCID return Boolean;
+   function Has_FIDO return Boolean;
 
    ---------------------------------------------------------------------------
    --  USB CCID Smart Card / Hardware Security Key (Slice C, Class 0x0B)
@@ -98,6 +99,24 @@ package XHCI is
      (Done : out Boolean; OK : out Boolean; Actual : out Natural;
       Progressed : out Boolean);
    procedure Release_CCID;
+
+   ---------------------------------------------------------------------------
+   --  USB FIDO2 / CTAPHID Security Key (HID Class 0x03, Usage Page 0xF1D0)
+   --  Dedicated 64-byte Interrupt IN/OUT transport sharing a composite
+   --  YubiKey slot alongside CCID (or standalone on FIDO-only keys).
+   ---------------------------------------------------------------------------
+   FIDO_Buffer_Bytes : constant := 64;
+   function FIDO_Generation return Unsigned_64;
+   function FIDO_Slot return Natural;
+   function FIDO_Packet_Bytes return Natural;
+   function FIDO_Busy return Boolean;
+   function FIDO_Buffer return System.Address;
+   procedure Start_FIDO_Out (Length : Natural; Accepted : out Boolean);
+   procedure Start_FIDO_In (Max_Length : Natural; Accepted : out Boolean);
+   procedure Poll_FIDO
+     (Done : out Boolean; OK : out Boolean; Actual : out Natural;
+      Progressed : out Boolean);
+   procedure Release_FIDO;
 
    --  Boot: every mass-storage unit, the boot medium first (Probe_Optical:
    --  the first unit whose medium holds ISO 9660 at sector 16 is the

@@ -38,7 +38,7 @@ package body CCL.Interfaces.Programs is
 
    function Interface_Name (Program : String) return String is (Base_Name (Program));
 
-   function Parameters_Type (Program : String) return String is
+   function Pascal_Base (Program : String) return String is
       Name : constant String := Base_Name (Program);
       Result : String (1 .. Name'Length);
       Upper : Boolean := True;
@@ -60,8 +60,14 @@ package body CCL.Interfaces.Programs is
             end if;
          end;
       end loop;
-      return Result & "_Parameters";
-   end Parameters_Type;
+      return Result;
+   end Pascal_Base;
+
+   function Parameters_Type (Program : String) return String is
+     (Pascal_Base (Program) & "_Parameters");
+
+   function Outcome_Type (Program : String) return String is
+     (Pascal_Base (Program) & "_Outcome");
 
    function Key_Of (Text : String; Suffix : String := "") return CCL.Objects.Schema_Key is
       Message : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Text'Length + Suffix'Length) - 1);
@@ -110,18 +116,151 @@ package body CCL.Interfaces.Programs is
      (if From >= Description.Parameter_Total then ""
       else Field (Description.Parameters (From)) & Fields (Description, From + 1));
 
-   function Type_Source (Program : String; Description : PD.Signature) return String is
-     (SHARED_SOURCE & " (type " & Parameters_Type (Program) & " (record" &
-      Fields (Description, 0) & "))");
+   --  Remove any top-level (type Name ...) forms in Extra whose Name is
+   --  already declared in Existing (so shared helper types between a program's
+   --  parameters and result signatures do not collide).
+   function Dedup_Declarations (Existing, Extra : String) return String is
+      Out_Buf : String (1 .. Extra'Length);
+      Out_Len : Natural := 0;
+      I       : Integer := Extra'First;
+      function Contains_Type (Haystack, Type_Name : String) return Boolean is
+         Needle : constant String := "(type " & Type_Name & " ";
+      begin
+         if Needle'Length > Haystack'Length then
+            return False;
+         end if;
+         for K in Haystack'First .. Haystack'Last - Needle'Length + 1 loop
+            if Haystack (K .. K + Needle'Length - 1) = Needle then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end Contains_Type;
+   begin
+      while I <= Extra'Last loop
+         while I <= Extra'Last and then Extra (I) = ' ' loop
+            I := I + 1;
+         end loop;
+         exit when I > Extra'Last;
+         declare
+            Start_Pos : constant Integer := I;
+            Depth     : Natural := 0;
+            In_Str    : Boolean := False;
+            Esc       : Boolean := False;
+            End_Pos   : Integer := Extra'Last;
+         begin
+            while I <= Extra'Last loop
+               declare
+                  C : constant Character := Extra (I);
+               begin
+                  if In_Str then
+                     if Esc then
+                        Esc := False;
+                     elsif C = '\' then
+                        Esc := True;
+                     elsif C = '"' then
+                        In_Str := False;
+                     end if;
+                  elsif C = '"' then
+                     In_Str := True;
+                  elsif C = '(' then
+                     Depth := Depth + 1;
+                  elsif C = ')' then
+                     if Depth > 0 then
+                        Depth := Depth - 1;
+                     end if;
+                     if Depth = 0 then
+                        End_Pos := I;
+                        I := I + 1;
+                        exit;
+                     end if;
+                  end if;
+               end;
+               I := I + 1;
+            end loop;
+            declare
+               Form : constant String := Extra (Start_Pos .. End_Pos);
+               Skip : Boolean := False;
+            begin
+               if Form'Length > 7 and then Form (Form'First .. Form'First + 5) = "(type " then
+                  declare
+                     N_First : constant Integer := Form'First + 6;
+                     N_Last  : Integer := N_First;
+                  begin
+                     while N_Last <= Form'Last and then Form (N_Last) /= ' ' loop
+                        N_Last := N_Last + 1;
+                     end loop;
+                     if N_Last > N_First then
+                        Skip := Contains_Type (Existing, Form (N_First .. N_Last - 1));
+                     end if;
+                  end;
+               end if;
+               if not Skip then
+                  if Out_Len > 0 and then Out_Len < Out_Buf'Last then
+                     Out_Len := Out_Len + 1;
+                     Out_Buf (Out_Len) := ' ';
+                  end if;
+                  if Out_Len + Form'Length <= Out_Buf'Last then
+                     Out_Buf (Out_Len + 1 .. Out_Len + Form'Length) := Form;
+                     Out_Len := Out_Len + Form'Length;
+                  end if;
+               end if;
+            end;
+         end;
+      end loop;
+      return Out_Buf (1 .. Out_Len);
+   end Dedup_Declarations;
+
+   function Type_Source
+     (Program           : String;
+      Description       : PD.Signature;
+      Native_Parameters : String := "";
+      Parameters_Root   : String := "";
+      Result_Signature  : String := "";
+      Result_Root       : String := "") return String
+   is
+      Param_Part : constant String :=
+        (if Parameters_Root'Length > 0 and then Native_Parameters'Length > 0
+         then " " & Native_Parameters
+         else " (type " & Parameters_Type (Program) & " (record" & Fields (Description, 0) & "))");
+      Base : constant String := SHARED_SOURCE & Param_Part;
+   begin
+      if Result_Root'Length > 0 and then Result_Signature'Length > 0 then
+         declare
+            Clean_Result : constant String := Dedup_Declarations (Base, Result_Signature);
+            Res_Part     : constant String :=
+              (if Clean_Result'Length > 0 then " " & Clean_Result else "");
+         begin
+            return Base & Res_Part & " (type " & Outcome_Type (Program) &
+              " (variant (Finished " & Result_Root & ") (Stopped) (Failed Result_Failure)))";
+         end;
+      end if;
+      return Base;
+   end Type_Source;
 
    procedure Publish
-     (Item : in out CCL.Catalog.Interface_Catalog;
-      Grants : in out CCL.Catalog.Granted_Bindings;
-      Index : Program_Index; Program : String; Description : PD.Signature;
-      Bound : out Contracts; Error : out CCL.Catalog.Catalog_Error)
+     (Item              : in out CCL.Catalog.Interface_Catalog;
+      Grants            : in out CCL.Catalog.Granted_Bindings;
+      Index             : Program_Index;
+      Program           : String;
+      Description       : PD.Signature;
+      Bound             : out Contracts;
+      Error             : out CCL.Catalog.Catalog_Error;
+      Native_Parameters : String := "";
+      Parameters_Root   : String := "";
+      Result_Signature  : String := "";
+      Result_Root       : String := "")
    is
-      Source : constant String := Type_Source (Program, Description);
-      Record_Name : constant String := Parameters_Type (Program);
+      Source : constant String :=
+        Type_Source (Program, Description, Native_Parameters, Parameters_Root,
+                     Result_Signature, Result_Root);
+      Record_Name : constant String :=
+        (if Parameters_Root'Length > 0 and then Native_Parameters'Length > 0
+         then Parameters_Root
+         else Parameters_Type (Program));
+      Has_Result : constant Boolean :=
+        Result_Root'Length > 0 and then Result_Signature'Length > 0;
+      Outcome_Name : constant String := Outcome_Type (Program);
       Name : constant String := Interface_Name (Program);
       Checked : CCL.Language.Analysis_Result;
       Types : CCL.Types.Registry;
@@ -180,7 +319,12 @@ package body CCL.Interfaces.Programs is
       Bind ("Run", Key_Of (SHARED_SOURCE, "#Run"), Bound.Run);
       Bind (Record_Name, Key_Of (Source, "#" & Record_Name), Bound.Parameters);
       Bind ("Outlet_State", Key_Of (SHARED_SOURCE, "#Outlet_State"), Bound.Outlet_State);
-      Bind ("Run_Outcome", Key_Of (SHARED_SOURCE, "#Run_Outcome"), Bound.Run_Outcome);
+      Bound.Has_Typed_Result := Has_Result;
+      if Has_Result then
+         Bind (Outcome_Name, Key_Of (Source, "#" & Outcome_Name), Bound.Run_Outcome);
+      else
+         Bind ("Run_Outcome", Key_Of (SHARED_SOURCE, "#Run_Outcome"), Bound.Run_Outcome);
+      end if;
       if Accepted then
          declare
             Listed : CCL.Types.List_Result;
@@ -328,8 +472,14 @@ package body CCL.Interfaces.Programs is
       Types := CCL.Language.Analysis_Types (Checked);
       Bind (CCL.Types.Find (Types, CCL.Types.Named ("Input_File")),
             Key_Of (SHARED_SOURCE, "#Input_File"), Bound.Input_File);
+      Bind (CCL.Types.Find (Types, CCL.Types.Named ("Run")),
+            Key_Of (SHARED_SOURCE, "#Run"), Bound.Run);
+      Bind (CCL.Types.Find (Types, CCL.Types.Named ("Run_Outcome")),
+            Key_Of (SHARED_SOURCE, "#Run_Outcome"), Bound.Run_Outcome);
       Bind (CCL.Types.Find (Types, CCL.Types.Named ("Program_Entry")),
             Key_Of (DIRECTORY_SOURCE, "#Program_Entry"), Bound.Program_Entry);
+      Bind (CCL.Types.Find (Types, CCL.Types.Named ("Build_Artifact")),
+            Key_Of (DIRECTORY_SOURCE, "#Build_Artifact"), Bound.Build_Artifact);
       if Accepted then
          declare
             Listed : CCL.Types.List_Result;
@@ -347,8 +497,8 @@ package body CCL.Interfaces.Programs is
       CCL.Catalog.Define_Interface
         (DIRECTORY_INTERFACE, 1, 0, [for W in CCL.Catalog.Descriptor_Digest'Range => Digest (W)],
          Descriptor, Error);
-      --  Both look; neither starts anything. refresh takes the Integer zero
-      --  of a parameterless call.
+      --  refresh and check observe; build, run, and run-artifact execute
+      --  signed local builds/programs; outcome observes a Run's completion.
       Add (REFRESH_OPERATION, 0,
            (Argument => CCL.Host_Values.Integer_Value,
             Result => CCL.Host_Values.Object_Value,
@@ -360,10 +510,38 @@ package body CCL.Interfaces.Programs is
             Result => CCL.Host_Values.Object_Value,
             Result_Schema => CCL.Objects.Identity (Bound.Program_Entry),
             Authority => CCL.VM.Observe_Authority, others => <>));
+      Add (BUILD_OPERATION, 1,
+           (Argument => CCL.Host_Values.Object_Value,
+            Argument_Schema => CCL.Objects.Identity (Bound.Input_File),
+            Result => CCL.Host_Values.Object_Value,
+            Result_Schema => CCL.Objects.Identity (Bound.Build_Artifact), Result_Task => True,
+            Authority => CCL.VM.Control_Authority, others => <>));
+      Add (RUN_PATH_OPERATION, 1,
+           (Argument => CCL.Host_Values.Object_Value,
+            Argument_Schema => CCL.Objects.Identity (Bound.Input_File),
+            Result => CCL.Host_Values.Object_Value,
+            Result_Schema => CCL.Objects.Identity (Bound.Run),
+            Authority => CCL.VM.Control_Authority, others => <>));
+      Add (RUN_ARTIFACT_OPERATION, 1,
+           (Argument => CCL.Host_Values.Object_Value,
+            Argument_Schema => CCL.Objects.Identity (Bound.Build_Artifact),
+            Result => CCL.Host_Values.Object_Value,
+            Result_Schema => CCL.Objects.Identity (Bound.Run),
+            Authority => CCL.VM.Control_Authority, others => <>));
+      Add (OUTCOME_PATH_OPERATION, 1,
+           (Argument => CCL.Host_Values.Object_Value,
+            Argument_Schema => CCL.Objects.Identity (Bound.Run),
+            Result => CCL.Host_Values.Object_Value,
+            Result_Schema => CCL.Objects.Identity (Bound.Run_Outcome), Result_Task => True,
+            Authority => CCL.VM.Observe_Authority, others => <>));
       if Error = CCL.Catalog.Catalog_Valid then
          CCL.Catalog.Publish (Item, Descriptor, Error);
       end if;
       Grant_Named (REFRESH_OPERATION, REFRESH_BINDING);
       Grant_Named (CHECK_OPERATION, CHECK_BINDING);
+      Grant_Named (BUILD_OPERATION, BUILD_BINDING);
+      Grant_Named (RUN_PATH_OPERATION, RUN_PATH_BINDING);
+      Grant_Named (RUN_ARTIFACT_OPERATION, RUN_ARTIFACT_BINDING);
+      Grant_Named (OUTCOME_PATH_OPERATION, OUTCOME_PATH_BINDING);
    end Publish_Directory;
 end CCL.Interfaces.Programs;

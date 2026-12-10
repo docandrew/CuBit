@@ -85,6 +85,7 @@ package body Dash_View is
    Tooltip_Padding : constant := M.Tooltip_Padding;
    Tooltip_Row : constant := M.Line_Height;
    Tooltip_Swatch : constant := M.Space_M + M.Space_XS;
+   Tooltip_Shadow : constant := 2;
    Click_Slop : constant := 3;
    --  The editor: the selection's outline, its resize grip (bottom right),
    --  and the CCL overlay's inset from the grid.
@@ -2880,6 +2881,10 @@ package body Dash_View is
             (if Detail_Valid or else Notice_Length > 0 then K.Text else K.Muted));
    end Draw_Status;
 
+   function Tooltip_Damage (Box : Rect) return Rect is
+     (if Is_Empty (Box) then (others => 0)
+      else (Box.x, Box.y, Box.w + Tooltip_Shadow, Box.h + Tooltip_Shadow));
+
    procedure Draw_Tooltip (C : Canvas; K : Colors);
 
    --  The page between the cards, and only there: band by band (split at
@@ -3265,10 +3270,17 @@ package body Dash_View is
       Ghost.inputClipEnabled := True;
       Ghost.inputClip := Whole;
       Controls.Clear (Map);
-      if Picker_On then
-         Draw_Fields (Ghost, Map);
+      if Menus.Is_Open (Menu_State) then
+         if Picker_On then
+            Draw_Fields (Ghost, Map);
+         end if;
+         Draw_Menus (Ghost, Map);
+      else
+         Draw_Menus (Ghost, Map);
+         if Picker_On then
+            Draw_Fields (Ghost, Map);
+         end if;
       end if;
-      Draw_Menus (Ghost, Map);
    end Register;
 
    procedure Paint (C : Canvas; Damage : Rect) is
@@ -3307,16 +3319,28 @@ package body Dash_View is
          end if;
          if Board /= null and then Source_Shown and then Intersects (Damage, Overlay_Box) then
             Draw_Source (With_Clip (C, Overlay_Box), K);
-         elsif Hover_Valid and then not Is_Empty (Tooltip) and then Intersects (Damage, Tooltip) then
+         elsif Hover_Valid and then not Is_Empty (Tooltip)
+           and then Intersects (Damage, Tooltip_Damage (Tooltip))
+         then
             Draw_Tooltip (C, K);
          end if;
       end if;
-      if Picker_On and then Intersects (Damage, Picker_Cover) then
-         Draw_Picker (C, K);
-      end if;
-      if Intersects (Damage, Menu_Area) or else Intersects (Damage, Menu_Popup) then
-         Controls.Clear (Paint_Map);
-         Draw_Menus (C, Paint_Map);
+      if Menus.Is_Open (Menu_State) then
+         if Picker_On and then Intersects (Damage, Picker_Cover) then
+            Draw_Picker (C, K);
+         end if;
+         if Intersects (Damage, Menu_Area) or else Intersects (Damage, Menu_Popup) then
+            Controls.Clear (Paint_Map);
+            Draw_Menus (C, Paint_Map);
+         end if;
+      else
+         if Intersects (Damage, Menu_Area) or else Intersects (Damage, Menu_Popup) then
+            Controls.Clear (Paint_Map);
+            Draw_Menus (C, Paint_Map);
+         end if;
+         if Picker_On and then Intersects (Damage, Picker_Cover) then
+            Draw_Picker (C, K);
+         end if;
       end if;
       if Dialogs.Is_Open (Dialog) and then Intersects (Damage, Dialog_Box) then
          Dialogs.Draw (C, Dialog, Current_Theme);
@@ -3487,7 +3511,7 @@ package body Dash_View is
       Item : constant Dash_Model.Panel := Panel_Of (P);
       Line_Index : Natural := 0;
    begin
-      Fill_Rect (C, (Box.x + 2, Box.y + 2, Box.w, Box.h), Palette.Mix (0, K.Page, 30));
+      Fill_Rect (C, (Box.x + Tooltip_Shadow, Box.y + Tooltip_Shadow, Box.w, Box.h), Palette.Mix (0, K.Page, 30));
       Fill_Rect (C, Box, K.Card);
       Stroke_Rect (C, Box, K.Edge, K.Edge);
       Strong (C, Box.x + Tooltip_Padding, Y,
@@ -3773,12 +3797,12 @@ package body Dash_View is
       end if;
       Tooltip := Tooltip_Box;
       if Was_Valid then
-         Mark (Damage, Old_Box);
-      Mark (Damage, Crosshair_Damage (Old_Panel, Old_Time));
+         Mark (Damage, Tooltip_Damage (Old_Box));
+         Mark (Damage, Crosshair_Damage (Old_Panel, Old_Time));
       end if;
       if Hover_Valid then
-         Mark (Damage, Tooltip);
-      Mark (Damage, Crosshair_Damage (Hover_Panel, Hover_Time));
+         Mark (Damage, Tooltip_Damage (Tooltip));
+         Mark (Damage, Crosshair_Damage (Hover_Panel, Hover_Time));
       end if;
    end Set_Hover;
 
@@ -3809,7 +3833,7 @@ package body Dash_View is
       Edit_Mode := On;
       if Hover_Valid then
          --  No tooltip or crosshair while editing.
-         Mark (Damage, Tooltip);
+         Mark (Damage, Tooltip_Damage (Tooltip));
          Mark (Damage, Crosshair_Damage (Hover_Panel, Hover_Time));
          Hover_Valid := False;
       end if;
@@ -4084,28 +4108,8 @@ package body Dash_View is
             Selected_View := View_Model.Count;
          end if;
       end loop;
-      declare
-         Series_Was_Open : constant Boolean := CB.Is_Open (Series_Combo);
-         View_Was_Open : constant Boolean := CB.Is_Open (View_Combo);
-      begin
-         CB.Set_Selection (Series_Combo, Series_Model, Selected_Series);
-         CB.Set_Selection (View_Combo, View_Model, Selected_View);
-         --  A list stays open across a change it made.
-         if Series_Was_Open then
-            declare
-               Changed, Handled : Boolean;
-            begin
-               CB.Handle_Key (Series_Combo, Series_Model, CB.Toggle, Changed, Handled);
-            end;
-         end if;
-         if View_Was_Open then
-            declare
-               Changed, Handled : Boolean;
-            begin
-               CB.Handle_Key (View_Combo, View_Model, CB.Toggle, Changed, Handled);
-            end;
-         end if;
-      end;
+      CB.Sync_Selection (Series_Combo, Series_Model, Selected_Series);
+      CB.Sync_Selection (View_Combo, View_Model, Selected_View);
       Built_Generation := Catalog_Generation;
    end Build_Picker;
 
@@ -4122,7 +4126,7 @@ package body Dash_View is
          Close_Picker (Damage);
       end if;
       if Hover_Valid then
-         Mark (Damage, Tooltip);
+         Mark (Damage, Tooltip_Damage (Tooltip));
          Mark (Damage, Crosshair_Damage (Hover_Panel, Hover_Time));
          Hover_Valid := False;
       end if;
@@ -4193,10 +4197,12 @@ package body Dash_View is
          end loop;
          Register;
       else
-         --  The fields and the open list; the card's text stays.
+         --  The fields and the open list; keep hit-map rows and scrollbar
+         --  value synchronized after scrolling without rebuilding the card.
          Mark_Exactly (Damage, Field_Box (Series_Field));
          Mark_Exactly (Damage, Field_Box (View_Field));
          Mark_Exactly (Damage, Picker_List);
+         Register;
       end if;
    end Picker_Moved;
 
@@ -4487,7 +4493,7 @@ package body Dash_View is
          Empty => "No saved dashboards yet");
       Dialog_Down := False;
       if Hover_Valid then
-         Mark (Damage, Tooltip);
+         Mark (Damage, Tooltip_Damage (Tooltip));
          Hover_Valid := False;
       end if;
       Mark_Exactly (Damage, Dialog_Box);
@@ -4578,7 +4584,11 @@ package body Dash_View is
       end if;
       Shown_Overlay := Wanted;
       if Source_Shown then
-         Hover_Valid := False;
+         if Hover_Valid then
+            Mark (Damage, Tooltip_Damage (Tooltip));
+            Mark (Damage, Crosshair_Damage (Hover_Panel, Hover_Time));
+            Hover_Valid := False;
+         end if;
          Mark_Exactly (Damage, Overlay_Box);
       else
          Mark (Damage, Whole);
@@ -4857,6 +4867,8 @@ package body Dash_View is
    --  toolkit's retained routing: Controls first, then the widget). A
    --  press outside an open menu or the picker closes it and is taken,
    --  its release too (no click-through).
+   Captured_Control : Controls.Control_ID := Controls.NO_CONTROL;
+
    procedure Control_Pointer (E : Event; Damage : in out Rect; Taken : out Boolean);
    procedure Control_Pointer (E : Event; Damage : in out Rect; Taken : out Boolean) is
       Target : constant Controls.Control_ID := Controls.Hit (Map, E.X, E.Y);
@@ -4865,6 +4877,7 @@ package body Dash_View is
            when Pointer_Press => Controls.Pointer_Press,
            when Pointer_Release => Controls.Pointer_Release,
            when others => Controls.Pointer_Move);
+      Dispatch_Target : Controls.Control_ID := Target;
       Menu_Open : constant Boolean := Menus.Is_Open (Menu_State);
       Ours : constant Boolean := Menus.Is_Menu_Control (Menu_Base, Target);
       In_Series : constant Boolean := Picker_On and then CB.Is_Combo_Control (Series_Base, Target);
@@ -4879,8 +4892,17 @@ package body Dash_View is
    begin
       Taken := False;
       Note_Lists;
+      if Action = Controls.Pointer_Press then
+         Captured_Control := Target;
+      elsif Captured_Control /= Controls.NO_CONTROL then
+         Dispatch_Target := Captured_Control;
+         if Action = Controls.Pointer_Release then
+            Captured_Control := Controls.NO_CONTROL;
+         end if;
+      end if;
       if Action = Controls.Pointer_Release and then Block_Release then
          Block_Release := False;
+         Captured_Control := Controls.NO_CONTROL;
          Taken := True;
          return;
       end if;
@@ -4899,11 +4921,12 @@ package body Dash_View is
          if Picker_On then
             Close_Picker (Damage);
          end if;
+         Captured_Control := Controls.NO_CONTROL;
          Block_Release := True;
          Taken := True;
          return;
       end if;
-      Controls.Dispatch_Pointer (Map, Target, Action, E.X, E.Y, Changed, Dispatched);
+      Controls.Dispatch_Pointer (Map, Dispatch_Target, Action, E.X, E.Y, Changed, Dispatched);
       if Menu_Open or else Ours or else Menus.Hot_Title (Menu_State) /= 0 then
          Rebuild_Menus;
          Menus.Handle_Pointer (Menu_State, Menu_Model, Map, Menu_Base, Target, Action, Chosen, Handled);
@@ -4944,7 +4967,7 @@ package body Dash_View is
          then
             Picker_Moved (Before_Picker, Damage);
          end if;
-         Taken := Inside_Picker;
+         Taken := Inside_Picker or else Captured_Control /= Controls.NO_CONTROL;
       end if;
    end Control_Pointer;
 

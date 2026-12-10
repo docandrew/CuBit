@@ -48,6 +48,10 @@
     url = "github:docandrew/sparkmlkem/d9a8f03f16ac24921fbb22d975d7ba891c39aac0";
     flake = false;
   };
+  inputs.sparkfido2 = {
+    url = "github:docandrew/sparkfido2/1a06fcd6f73d0b57222555f34ec3693f52569a11";
+    flake = false;
+  };
   inputs.sparknacl = {
     url = "github:rod-chapman/SPARKNaCl/49e3bddf092561ce2b74c134a35acff91a2da9a4";
     flake = false;
@@ -59,7 +63,7 @@
 
   outputs = { self, nixpkgs, rust-overlay, doomgeneric, stb, cbor_ada, sameboy,
               sparktls, sparktlscrypto, sparkx509, sparkentropy, sparkmlkem,
-              sparknacl, libkeccak }:
+              sparkfido2, sparknacl, libkeccak }:
     let
       supportedSystems = [ "x86_64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
@@ -86,6 +90,7 @@
             { name = "sparkx509"; path = sparkx509; }
             { name = "sparkentropy"; path = sparkentropy; }
             { name = "sparkmlkem"; path = sparkmlkem; }
+            { name = "sparkfido2"; path = sparkfido2; }
             { name = "sparknacl"; path = sparknacl; }
             { name = "libkeccak"; path = libkeccak; }
           ];

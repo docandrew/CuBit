@@ -10,36 +10,66 @@ pragma Ada_2022;
 package body HWKey_Policy with
    SPARK_Mode => On
 is
+   procedure Verify_PIV_Assertion
+     (Key                : in  Enrolled_Key;
+      Presented_FP       : in  Fingerprint_32;
+      PIN_Verified       : in  Boolean;
+      Signature_Verified : in  Boolean;
+      Assertion          : out Verified_Hardware_Assertion)
+   is
+   begin
+      Assertion := (Valid => False, Status => Denied_Unknown_Key, Principal => DP.No_Principal);
+      if not Key.Used or else Key.Principal = DP.No_Principal
+        or else Key.Fingerprint /= Presented_FP
+      then
+         Assertion.Status := Denied_Unknown_Key;
+         return;
+      end if;
+      if Key.Revoked then
+         Assertion.Status := Denied_Revoked_Key;
+         return;
+      end if;
+      if Key.Require_PIN and then not PIN_Verified then
+         Assertion.Status := Denied_PIN_Required;
+         return;
+      end if;
+      if not Signature_Verified then
+         Assertion.Status := Denied_Signature_Invalid;
+         return;
+      end if;
+      Assertion := (Valid => True, Status => Granted, Principal => Key.Principal);
+   end Verify_PIV_Assertion;
+
+   function Issue_Hardware_Claims
+     (Assertion : Verified_Hardware_Assertion) return Unlock_Decision
+   is
+   begin
+      if not Is_Valid (Assertion) then
+         return (Status => (if Assertion.Status = Granted then Denied_Signature_Invalid
+                            else Assertion.Status),
+                 Claims => DP.Unauthenticated_Claims);
+      end if;
+      return
+        (Status => Granted,
+         Claims =>
+           (Authenticated      => True,
+            Principal_Id       => Assertion.Principal,
+            Auth               => DP.Hardware_Key,
+            Presence           => DP.Local_Touch,
+            Confirmed_Recently => True,
+            Issuer             => DP.Issuer_Hardware_Key));
+   end Issue_Hardware_Claims;
+
    function Evaluate_PIV_Unlock
      (Key                : Enrolled_Key;
       Presented_FP       : Fingerprint_32;
       PIN_Verified       : Boolean;
       Signature_Verified : Boolean) return Unlock_Decision
    is
+      Assertion : Verified_Hardware_Assertion;
    begin
-      if not Key.Used or else Key.Principal = DP.No_Principal
-        or else Key.Fingerprint /= Presented_FP
-      then
-         return (Status => Denied_Unknown_Key, Claims => DP.Unauthenticated_Claims);
-      end if;
-      if Key.Revoked then
-         return (Status => Denied_Revoked_Key, Claims => DP.Unauthenticated_Claims);
-      end if;
-      if Key.Require_PIN and then not PIN_Verified then
-         return (Status => Denied_PIN_Required, Claims => DP.Unauthenticated_Claims);
-      end if;
-      if not Signature_Verified then
-         return (Status => Denied_Signature_Invalid, Claims => DP.Unauthenticated_Claims);
-      end if;
-      return
-        (Status => Granted,
-         Claims =>
-           (Authenticated      => True,
-            Principal_Id       => Key.Principal,
-            Auth               => DP.Hardware_Key,
-            Presence           => DP.Local_Touch,
-            Confirmed_Recently => True,
-            Issuer             => DP.Issuer_Hardware_Key));
+      Verify_PIV_Assertion (Key, Presented_FP, PIN_Verified, Signature_Verified, Assertion);
+      return Issue_Hardware_Claims (Assertion);
    end Evaluate_PIV_Unlock;
 
    function Evaluate_TOTP_Unlock

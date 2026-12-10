@@ -43,7 +43,8 @@ package CuBit.Process_Observer with Pure, SPARK_Mode is
    --    24  u64 started (monotonic ms; 0: unknown)
    --    32  u8  name length      33..48  name (16 bytes)
    --    49  u8  manifest identity length  50..113 manifest identity (64 bytes)
-   --   114..127 reserved (zero)
+   --   114  u64 trust domain identity word (0: System_Domain / unknown)
+   --   122..127 reserved (zero)
    Record_Bytes : constant := 128;
    Page_Bytes : constant := 4_096;
    Page_Records : constant := Page_Bytes / Record_Bytes;
@@ -61,4 +62,5 @@ package CuBit.Process_Observer with Pure, SPARK_Mode is
    Name_Offset : constant := 33;
    Identity_Length_Offset : constant := 49;
    Identity_Offset : constant := 50;
+   Domain_Offset : constant := 114;
 end CuBit.Process_Observer;

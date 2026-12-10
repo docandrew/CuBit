@@ -54,7 +54,7 @@ procedure Main is
         when P.Denied => "Config read authority denied",
         when P.Missing => "Entry no longer exists; refresh the tree",
         when P.Secret => "Secret: present (its value is never shown)",
-        when P.Too_Large => "Result exceeds the 1024-byte inspector limit; not truncated",
+        when P.Too_Large => "Result exceeds the 4096-byte inspector limit; not truncated",
         when P.Invalid_Request => "Invalid Config response or unsupported namespace",
         when P.Unavailable => "Config service unavailable");
 
@@ -69,15 +69,32 @@ procedure Main is
    end Read_Selected;
 
    procedure Refresh is
+      Draft : T.Model;
       Names : P.Text;
+      Cursor : Natural := 0;
+      Prev_Cursor : Natural;
       Accepted : Boolean;
       Old_Key : constant String := T.Key (Model, Selected);
    begin
-      CuBit.Settings.Inspection.Inspect
-        (Startup.Settings.Inspector, P.List_Keys, "", P.Machine_Context, Names, Load_Status);
-      if Load_Status /= P.OK then return; end if;
-      T.Load (Model, Names.Data (1 .. Names.Length), Accepted);
-      if not Accepted then Load_Status := P.Invalid_Request; return; end if;
+      T.Begin_Load (Model, Draft);
+      for Page in 1 .. T.Maximum_Nodes loop
+         Prev_Cursor := Cursor;
+         CuBit.Settings.Inspection.Inspect_Page
+           (Startup.Settings.Inspector, "", P.Machine_Context, Cursor, Names, Load_Status);
+         if Load_Status /= P.OK then return; end if;
+         T.Append_Names (Model, Draft, Names.Data (1 .. Names.Length), Accepted);
+         if not Accepted then Load_Status := P.Invalid_Request; return; end if;
+         exit when Cursor = 0;
+         if Cursor <= Prev_Cursor then
+            Load_Status := P.Invalid_Request;
+            return;
+         end if;
+      end loop;
+      if Cursor /= 0 then
+         Load_Status := P.Too_Large;
+         return;
+      end if;
+      T.Commit_Load (Model, Draft);
       Loaded := True;
       Selected := T.Find (Model, Old_Key);
       if Selected = 0 then Selected := 1; end if;
@@ -139,12 +156,21 @@ procedure Main is
       Rows := T.Visible (Model);
       Maximum := (if Rows.Count > Visible_Rows then Rows.Count - Visible_Rows else 0);
       Tree_Scroll := Natural'Min (Tree_Scroll, Maximum);
+      --  Consume retained scrollbar input before mapping rows so a hover
+      --  repaint never mixes two scroll positions in the same tree.
+      if Maximum > 0 then
+         CuBit.UI.Widgets.Vertical_Scrollbar (C, UI, Controls, Tree_Scroll_ID, Scrollbar,
+           Tree_Bounds, Colors, 0, Rows.Count - 1, Tree_Scroll, Result, Visible_Rows,
+           retainedInput => True, wheelArea => Tree_Bounds);
+      end if;
+      Tree_Scroll := Natural'Min (Tree_Scroll, Maximum);
       for Position in 1 .. Natural'Min (Visible_Rows, Rows.Count - Tree_Scroll) loop
          declare
             ID : constant T.Node_ID := Rows.IDs (Tree_Scroll + Position);
             N : T.Node renames Model.Nodes (ID);
-            R : constant Rect := (Tree_Viewport.x, Tree_Viewport.y + (Position - 1) * 24,
-                                  Tree_Viewport.w, 24);
+            R : constant Rect := (Tree_Viewport.x,
+                                  Tree_Viewport.y + (Position - 1) * CuBit.UI.Trees.TREE_ROW_HEIGHT,
+                                  Tree_Viewport.w, CuBit.UI.Trees.TREE_ROW_HEIGHT);
          begin
             CuBit.UI.Trees.Tree_Item
               (C, UI, Controls, First_Row_ID + ID, R, Tree_Bounds,
@@ -156,8 +182,6 @@ procedure Main is
                result => Result, retainedInput => True);
          end;
       end loop;
-      CuBit.UI.Widgets.Vertical_Scrollbar (C, UI, Controls, Tree_Scroll_ID, Scrollbar,
-        Tree_Bounds, Colors, 0, Maximum, Tree_Scroll, Result, Visible_Rows, retainedInput => True);
 
       CuBit.UI.Widgets.Group_Box (C, Right, Colors, "Selected entry", Content, 8);
       Text ((Content.x, Content.y, Content.w, 24),
@@ -195,6 +219,13 @@ procedure Main is
          end loop;
          Value_Max_Scroll := (if Count > Lines then Count - Lines else 0);
          Value_Scroll := Natural'Min (Value_Scroll, Value_Max_Scroll);
+         if Value_Max_Scroll > 0 then
+            CuBit.UI.Widgets.Vertical_Scrollbar (C, UI, Controls, Value_Scroll_ID,
+              (Interior.x + Interior.w - 14, Interior.y, 14, Interior.h), Value_Bounds,
+              Colors, 0, Count - 1, Value_Scroll, Result, Lines,
+              retainedInput => True, wheelArea => Value_Bounds);
+         end if;
+         Value_Scroll := Natural'Min (Value_Scroll, Value_Max_Scroll);
          for Row in 1 .. Natural'Min (Lines, Count - Value_Scroll) loop
             declare N : constant Positive := Row + Value_Scroll; begin
                Draw_Code_Text (With_Clip (C, Text_Area), Text_Area.x,
@@ -202,9 +233,6 @@ procedure Main is
                  Display (Line_Start (N) .. Line_End (N)), Colors.text, Colors.field);
             end;
          end loop;
-         CuBit.UI.Widgets.Vertical_Scrollbar (C, UI, Controls, Value_Scroll_ID,
-           (Interior.x + Interior.w - 14, Interior.y, 14, Interior.h), Value_Bounds,
-           Colors, 0, Value_Max_Scroll, Value_Scroll, Result, Lines, retainedInput => True);
       end;
       Draw_Status_Bar (C, (8, Full.h - 30, Full.w - 16, 22), Colors,
         (if Load_Status /= P.OK then Explain (Load_Status)
@@ -297,7 +325,8 @@ procedure Main is
                if Position in 1 .. Model.Count then
                   Selected := Position;
                   declare
-                     Disclosure : constant Natural := Tree_Viewport.x + Model.Nodes (Selected).Depth * 18 + 4;
+                     Disclosure : constant Natural :=
+                       Tree_Viewport.x + Model.Nodes (Selected).Depth * CuBit.UI.Trees.TREE_INDENT + 4;
                   begin
                      if X >= Disclosure and X < Disclosure + 9 and Model.Nodes (Selected).Child /= 0 then
                         Model.Nodes (Selected).Expanded := not Model.Nodes (Selected).Expanded;

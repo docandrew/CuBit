@@ -143,6 +143,174 @@ package body Desktop_Settings is
         (Integer'Max (1, Integer'Min (Wallpaper_Rows,
            Integer (Natural'Max (1, Chosen_Wallpaper (View))) + Rows))));
 
+   --  The Snapshots page's timeline list: Snap_List_Rows rows shown,
+   --  scrolled by its Up/Down buttons, wheel, and keys.
+   Snap_List_Rows : constant := 5;
+   No_Snapshots : constant String := "No system snapshots recorded yet";
+   Snap_Min_Width : constant := 22 * M.Base_Em;
+   Snap_Pref_Width : constant := 34 * M.Base_Em;
+   Snap_Detail_Min_Height : constant := 6 * M.Line_Height + 2 * M.Space_S;
+   Snap_Detail_Pref_Height : constant := 8 * M.Line_Height + 2 * M.Space_S;
+
+   function Snap_List_Width return BD.Size_Hint is
+     ((Minimum => Snap_Min_Width, Preferred => Snap_Pref_Width, Kind => BD.Expanding, Stretch => 1));
+
+   function Snap_Page (View : State) return Positive is
+     (if View.Places.Snap_Height = 0 then Snap_List_Rows
+      else Positive'Max (1, View.Places.Snap_Height / Row_Height));
+
+   function Snap_Scrolled_To
+     (Top, Row : Snap_Row_Index; Page : Positive) return Snap_Row_Index is
+     (if Row < Top then Row
+      elsif Row >= Top + Page then Row - (Page - 1)
+      else Top);
+
+   function Moved_Snap (View : State; Rows : Integer) return Snap_Row_Index is
+     (if View.Snap_Count = 0 then 1
+      else Snap_Row_Index
+        (Integer'Max (1, Integer'Min (View.Snap_Count,
+           Integer (Natural'Max (1, View.Snap_Selected)) + Rows))));
+
+   procedure Choose_Snap (View : in out State; Row : Snap_Row_Index) is
+   begin
+      if Row <= View.Snap_Count then
+         View.Snap_Selected := Row;
+         View.Snap_Top := Snap_Scrolled_To (View.Snap_Top, Row, Snap_Page (View));
+      end if;
+   end Choose_Snap;
+
+   function Selected_Snapshot_Number (View : State) return Natural is
+     (if View.Snap_Selected in 1 .. View.Snap_Count
+      then View.Snap_Rows (View.Snap_Selected).Number
+      else View.Snap_Current);
+
+   procedure Set_Snapshots_List (View : in out State; Listing : String; Current : Natural) is
+      Pos : Positive := Listing'First;
+      Count : Snap_Row_Count := 0;
+      Prev_Num : constant Natural := Selected_Snapshot_Number (View);
+      Found_Prev : Snap_Row_Count := 0;
+      LF : constant Character := Character'Val (10);
+   begin
+      View.Snap_Current := Current;
+      while Pos <= Listing'Last and then Count < Max_Snap_Rows loop
+         declare
+            Line_End : Natural := Pos;
+         begin
+            while Line_End <= Listing'Last and then Listing (Line_End) /= LF loop
+               Line_End := Line_End + 1;
+            end loop;
+            declare
+               Last_Char : constant Natural :=
+                 (if Line_End <= Listing'Last and then Listing (Line_End) = LF
+                  then Line_End - 1 else Listing'Last);
+               Raw : constant String :=
+                 (if Last_Char >= Pos then Listing (Pos .. Last_Char) else "");
+            begin
+               if Raw'Length > 0 then
+                  Count := Count + 1;
+                  declare
+                     Len : constant Natural := Natural'Min (Raw'Length, Snap_Row_Length);
+                     Num : Natural := 0;
+                     I : Positive := Raw'First;
+                  begin
+                     View.Snap_Rows (Count).Text := [others => ' '];
+                     View.Snap_Rows (Count).Text (1 .. Len) := Raw (Raw'First .. Raw'First + Len - 1);
+                     View.Snap_Rows (Count).Length := Len;
+                     if Raw (I) = '#' then
+                        I := I + 1;
+                        while I <= Raw'Last and then Raw (I) in '0' .. '9' loop
+                           if Num <= (Natural'Last - 9) / 10 then
+                              Num := Num * 10 + (Character'Pos (Raw (I)) - Character'Pos ('0'));
+                           end if;
+                           I := I + 1;
+                        end loop;
+                     end if;
+                     View.Snap_Rows (Count).Number := Num;
+                     if Num = Prev_Num and then Found_Prev = 0 then
+                        Found_Prev := Count;
+                     end if;
+                  end;
+               end if;
+            end;
+            Pos := Line_End + 1;
+         end;
+      end loop;
+      View.Snap_Count := Count;
+      if Count = 0 then
+         View.Snap_Selected := 0;
+         View.Snap_Top := 1;
+      elsif Found_Prev in 1 .. Count then
+         View.Snap_Selected := Found_Prev;
+         View.Snap_Top := Snap_Scrolled_To (Snap_Row_Index'Min (View.Snap_Top, Count),
+                                            View.Snap_Selected, Snap_Page (View));
+      else
+         View.Snap_Selected := 1;
+         View.Snap_Top := 1;
+      end if;
+   end Set_Snapshots_List;
+
+   procedure Set_Snapshot_Detail (View : in out State; Title : String; Text : String) is
+      Pos : Positive := Text'First;
+      Used : Snap_Detail_Count := 0;
+      LF : constant Character := Character'Val (10);
+      Wrap_Col : constant := 64;
+
+      procedure Push_Line (S : String) is
+         Len : constant Natural := Natural'Min (S'Length, Snap_Detail_Length);
+      begin
+         if Used < Max_Snap_Detail_Lines and then Len > 0 then
+            Used := Used + 1;
+            View.Snap_Detail (Used).Text := [others => ' '];
+            View.Snap_Detail (Used).Text (1 .. Len) := S (S'First .. S'First + Len - 1);
+            View.Snap_Detail (Used).Length := Len;
+         end if;
+      end Push_Line;
+   begin
+      View.Snap_Detail_Title := Line_Of (Title, Available => True);
+      while Pos <= Text'Last and then Used < Max_Snap_Detail_Lines loop
+         declare
+            Line_End : Natural := Pos;
+         begin
+            while Line_End <= Text'Last and then Text (Line_End) /= LF loop
+               Line_End := Line_End + 1;
+            end loop;
+            declare
+               Last_Char : constant Natural :=
+                 (if Line_End <= Text'Last and then Text (Line_End) = LF
+                  then Line_End - 1 else Text'Last);
+               Sub_Start : Natural := Pos;
+            begin
+               while Sub_Start <= Last_Char and then Used < Max_Snap_Detail_Lines loop
+                  declare
+                     Rem_Len : constant Natural := Last_Char - Sub_Start + 1;
+                     Chunk_End : Natural;
+                  begin
+                     if Rem_Len <= Wrap_Col then
+                        Chunk_End := Last_Char;
+                     else
+                        Chunk_End := Sub_Start + Wrap_Col - 1;
+                        --  Break cleanly at the last space within Wrap_Col if present.
+                        for K in reverse Sub_Start + 1 .. Chunk_End loop
+                           if Text (K) = ' ' then
+                              Chunk_End := K - 1;
+                              exit;
+                           end if;
+                        end loop;
+                     end if;
+                     Push_Line (Text (Sub_Start .. Chunk_End));
+                     Sub_Start := Chunk_End + 1;
+                     while Sub_Start <= Last_Char and then Text (Sub_Start) = ' ' loop
+                        Sub_Start := Sub_Start + 1;
+                     end loop;
+                  end;
+               end loop;
+            end;
+            Pos := Line_End + 1;
+         end;
+      end loop;
+      View.Snap_Detail_Used := Used;
+   end Set_Snapshot_Detail;
+
    --  The Monitor page's mode list: a header row, an Auto row, then each
    --  listed mode, in measured columns (size, refresh rate, pixel clock,
    --  status), Mode_Rows rows shown.
@@ -394,7 +562,7 @@ package body Desktop_Settings is
    ---------------------------------------------------------------------------
    --  Widget ids: a control's 'Pos (None is B.No_Id), then the parts that
    --  are not controls.
-   type Part is (Sidebar_Part, Sidebar_Title_Part, Page_Part, Preview_Part, Diagram_Part);
+   type Part is (Sidebar_Part, Sidebar_Title_Part, Page_Part, Preview_Part, Diagram_Part, Snap_Detail_Part);
    function Id (Item : Control) return B.Widget_Id is (Control'Pos (Item));
    function Id (Item : Part) return B.Widget_Id is (Control'Pos (Control'Last) + 1 + Part'Pos (Item));
    function Control_Of (Item : B.Widget_Id) return Control is
@@ -425,6 +593,7 @@ package body Desktop_Settings is
      (case Item is when Appearance_Tab => "Appearance", when Displays_Tab => "Displays",
       when Input_Tab => "Input",
       when Date_Time_Tab => "Date & Time", when Monitor_Tab => "Monitor", when Power_Tab => "Power",
+      when Security_Tab => "Security", when Snapshots_Tab => "Snapshots",
       when Zone_Previous => "Up",
       when Zone_Next => "Down", when Light => "Alloy Light", when Dark => "Alloy Dark",
       when Slate => "Slate", when Ocean => "Ocean",
@@ -444,14 +613,25 @@ package body Desktop_Settings is
       when Scroll_Inverted => "Inverted",
       when Two_Finger_Off | Key_Repeat_Off => "Off",
       when Two_Finger_On | Key_Repeat_On => "On",
-      when None | Zone_List | Mode_List | Wallpaper_List => "");
+      when Pair_OS_Seal => "Pair OS Seal...",
+      when Init_Builder_Key => "Init Local Builder Key",
+      when Snap_Previous => "Up", when Snap_Next => "Down",
+      when Snap_Keep => "Keep Permanent", when Snap_Revert_Try => "Revert Now",
+      when Snap_Record => "Record Now", when Snap_Rollback => "Undo",
+      when Snap_Try => "Try 60s", when Snap_Switch => "Switch Now",
+      when Snap_Star => "Star", when Snap_Export => "Export CCL",
+      when Snap_GC => "Prune Old",
+      when None | Zone_List | Mode_List | Wallpaper_List | Snap_List => "");
 
    function Page_Title (View : State) return String is
      (case View.Current_Page is
         when Appearance => "Appearance", when Displays => "Displays",
         when Input => "Input",
         when Date_Time => "Date & Time", when Monitor => "Monitor",
-        when Power => "Power & Performance");
+        when Power => "Power & Performance",
+        when Security => "Security", when Snapshots => "System Snapshots");
+
+   function Text_Of (Line : Monitor_Line) return String is (Line.Text (1 .. Line.Length));
 
    function Profile_Description (P : Power_Profile) return String is
      (case P is
@@ -551,10 +731,23 @@ package body Desktop_Settings is
                       when Power_Unavailable => "CPU frequency scaling unavailable",
                       when Power_Rejected    => "power.svc refused the change",
                       when Power_Unchanged   => "Tab to navigate; Enter to choose");
+         when Security =>
+            return (if View.OS_Seal_Paired then "OS Verification Seal paired for this session"
+                    else "Pair an OS Verification Seal to prevent spoofed prompts");
+         when Snapshots =>
+            if View.Snap_Feedback.Length > 0 then
+               return Text_Of (View.Snap_Feedback);
+            elsif View.Snap_Try_Active then
+               return "Try-It active: reverts automatically in " & Img (View.Snap_Try_Seconds) &
+                 (if View.Snap_Try_Seconds = 1 then " second." else " seconds.");
+            elsif not View.Snap_Available then
+               return "snapshots.svc not started on this profile";
+            else
+               return "Active snapshot #" & Img (View.Snap_Current) &
+                 " | Signed binaries enforced (SIGN-001)";
+            end if;
       end case;
    end Status_Text;
-
-   function Text_Of (Line : Monitor_Line) return String is (Line.Text (1 .. Line.Length));
 
    --  A list beside its Up and Down buttons, which span the list's height.
    --  At least Rows rows show; Grow: more when the window is taller.
@@ -785,6 +978,68 @@ package body Desktop_Settings is
             B.End_Box (T);
             B.Add_Glue (T);
             Add_Actions (T, View, Apply, Revert);
+         when Security =>
+            B.Add_Label (T, "OS Verification Seal (Reverse-TOTP)");
+            B.Add_Wrapping_Label
+              (T, (if View.OS_Seal_Paired
+                   then "Paired: Greeter and consent cards show a live 6-digit code matching your phone authenticator."
+                   else "Unpaired: pair once with any authenticator app (1Password, Aegis, Yubico, Google/Apple) so CuBit can prove prompts are genuine."),
+               B.Muted_Text);
+            B.Begin_Row (T);
+            B.Add_Button
+              (T, (if View.OS_Seal_Paired then "Re-pair OS Seal..." else "Pair OS Seal..."),
+               Id (Pair_OS_Seal));
+            B.End_Box (T);
+            B.Add_Label (T, "Hardware Security Key");
+            B.Add_Wrapping_Label
+              (T, (if View.HWKey_Status.Length > 0 then Text_Of (View.HWKey_Status)
+                   else "No security key detected"),
+               (if View.HWKey_Status.Available then B.Body_Text else B.Muted_Text));
+            B.Add_Label (T, "Code Signing (SIGN-001)");
+            B.Add_Wrapping_Label
+              (T, (if View.Builder_Key_Status.Length > 0 then Text_Of (View.Builder_Key_Status)
+                   else "Local builder signing key not initialized"),
+               (if View.Builder_Key_Status.Available then B.Body_Text else B.Muted_Text));
+            B.Begin_Row (T);
+            B.Add_Button (T, Label (Init_Builder_Key), Id (Init_Builder_Key));
+            B.End_Box (T);
+            B.Add_Wrapping_Label
+              (T, "Only CuBit's System compositor can access your OS Seal secret or USB security key.",
+               B.Muted_Text);
+            B.Add_Glue (T);
+         when Snapshots =>
+            if View.Snap_Try_Active then
+               B.Begin_Row (T);
+               B.Add_Wrapping_Label
+                 (T, "Try-It active: " & Img (View.Snap_Try_Seconds) &
+                     "s left before automatic rollback");
+               B.Add_Button (T, Label (Snap_Keep), Id (Snap_Keep));
+               B.Add_Button (T, Label (Snap_Revert_Try), Id (Snap_Revert_Try));
+               B.End_Box (T);
+            end if;
+            B.Add_Label (T, "Snapshot timeline (newest first)");
+            Add_List (T, Snap_List, Snap_Previous, Snap_Next,
+                      Snap_List_Width, Snap_List_Rows, Grow => True);
+            B.Add_Label
+              (T, (if View.Snap_Detail_Title.Length > 0 then Text_Of (View.Snap_Detail_Title)
+                   else "Diff against active snapshot"),
+               B.Muted_Text);
+            B.Add_Block
+              (T, Id (Snap_Detail_Part), Snap_List_Width,
+               (Snap_Detail_Min_Height, Snap_Detail_Pref_Height, BD.Expanding, 1));
+            B.Begin_Row (T);
+            B.Add_Button (T, Label (Snap_Record), Id (Snap_Record));
+            B.Add_Button (T, Label (Snap_Rollback), Id (Snap_Rollback));
+            B.Add_Button (T, Label (Snap_Try), Id (Snap_Try));
+            B.Add_Button (T, Label (Snap_Switch), Id (Snap_Switch));
+            B.End_Box (T);
+            B.Begin_Row (T);
+            B.Add_Button (T, Label (Snap_Star), Id (Snap_Star));
+            B.Add_Button (T, Label (Snap_Export), Id (Snap_Export));
+            B.Add_Button (T, Label (Snap_GC), Id (Snap_GC));
+            B.Add_Glue (T);
+            B.End_Box (T);
+            B.Add_Wrapping_Label (T, Status_Text (View), B.Muted_Text);
       end case;
       B.End_Box (T);
       B.End_Box (T);
@@ -864,7 +1119,9 @@ package body Desktop_Settings is
          when Monitor =>
             View.Places.Mode_Height := B.Bounds (T, Id (Mode_List)).h;
             View.Places.Status_Width := Status_Width_Of (View, Mode_List, B.Bounds (T, Id (Mode_List)));
-         when Displays | Input | Power => null;
+         when Snapshots =>
+            View.Places.Snap_Height := B.Bounds (T, Id (Snap_List)).h;
+         when Displays | Input | Power | Security => null;
       end case;
    end Place;
 
@@ -872,6 +1129,7 @@ package body Desktop_Settings is
      (case List is
         when Zone_List => Zone_Page (View),
         when Mode_List => Mode_Page (View),
+        when Snap_List => Snap_Page (View),
         when others => Wallpaper_Page (View));
 
    procedure Wheel (View : in out State; Window_Bounds : Rect; X, Y : Natural; Notches : Integer) is
@@ -894,6 +1152,12 @@ package body Desktop_Settings is
                View.Wallpaper_Top := Clamped
                  (View.Wallpaper_Top + By, 1, Wallpaper_Scrolled_To (1, Wallpaper_Rows, Wallpaper_Page (View)));
             end if;
+         when Snap_List =>
+            if View.Snap_Count > 0 then
+               View.Snap_Top := Snap_Row_Index
+                 (Clamped (View.Snap_Top + By, 1,
+                           Snap_Scrolled_To (1, View.Snap_Count, Snap_Page (View))));
+            end if;
          when others =>
             null;
       end case;
@@ -905,7 +1169,7 @@ package body Desktop_Settings is
         when None => "NONE", when Appearance_Tab => "APPEARANCE_TAB", when Displays_Tab => "DISPLAYS_TAB",
         when Input_Tab => "INPUT_TAB",
         when Date_Time_Tab => "DATE_TIME_TAB", when Monitor_Tab => "MONITOR_TAB", when Power_Tab => "POWER_TAB",
-        when Light => "LIGHT",
+        when Security_Tab => "SECURITY_TAB", when Snapshots_Tab => "SNAPSHOTS_TAB", when Light => "LIGHT",
         when Dark => "DARK", when Slate => "SLATE", when Ocean => "OCEAN", when Wallpaper_List => "WALLPAPER_LIST",
         when Wallpaper_Previous => "WALLPAPER_PREVIOUS", when Wallpaper_Next => "WALLPAPER_NEXT",
         when Fill => "FILL", when Fit => "FIT", when Center => "CENTER", when Apply => "APPLY",
@@ -913,7 +1177,8 @@ package body Desktop_Settings is
         when Scale_Up => "SCALE_UP", when Scale_Auto => "SCALE_AUTO", when Zone_List => "ZONE_LIST",
         when Zone_Previous => "ZONE_PREVIOUS", when Zone_Next => "ZONE_NEXT", when Mode_List => "MODE_LIST",
         when Mode_Previous => "MODE_PREVIOUS", when Mode_Next => "MODE_NEXT", when Keep_Mode => "KEEP_MODE",
-        when Revert_Mode => "REVERT_MODE",
+        when Revert_Mode => "REVERT_MODE", when Pair_OS_Seal => "PAIR_OS_SEAL",
+        when Init_Builder_Key => "INIT_BUILDER_KEY",
         when Profile_Efficiency => "PROFILE_EFFICIENCY",
         when Profile_Balanced => "PROFILE_BALANCED",
         when Profile_Performance => "PROFILE_PERFORMANCE",
@@ -930,11 +1195,17 @@ package body Desktop_Settings is
         when Repeat_Delay_Down => "REPEAT_DELAY_DOWN",
         when Repeat_Delay_Up => "REPEAT_DELAY_UP",
         when Repeat_Rate_Down => "REPEAT_RATE_DOWN",
-        when Repeat_Rate_Up => "REPEAT_RATE_UP");
+        when Repeat_Rate_Up => "REPEAT_RATE_UP",
+        when Snap_List => "SNAP_LIST", when Snap_Previous => "SNAP_PREVIOUS", when Snap_Next => "SNAP_NEXT",
+        when Snap_Keep => "SNAP_KEEP", when Snap_Revert_Try => "SNAP_REVERT_TRY",
+        when Snap_Record => "SNAP_RECORD", when Snap_Rollback => "SNAP_ROLLBACK",
+        when Snap_Try => "SNAP_TRY", when Snap_Switch => "SNAP_SWITCH",
+        when Snap_Star => "SNAP_STAR", when Snap_Export => "SNAP_EXPORT", when Snap_GC => "SNAP_GC");
    function Part_Name (Item : Part) return String is
      (case Item is
         when Sidebar_Part => "SIDEBAR", when Sidebar_Title_Part => "SIDEBAR_TITLE", when Page_Part => "PAGE",
-        when Preview_Part => "PREVIEW", when Diagram_Part => "DIAGRAM");
+        when Preview_Part => "PREVIEW", when Diagram_Part => "DIAGRAM",
+        when Snap_Detail_Part => "SNAP_DETAIL");
 
    procedure Publish_Layout (View : State; Window_Bounds : Rect) is
       T : Layout_Tree;
@@ -1059,14 +1330,23 @@ package body Desktop_Settings is
            when Input      => Input_Tab,
            when Date_Time  => Date_Time_Tab,
            when Monitor    => Monitor_Tab,
-           when Power      => Power_Tab);
+           when Power      => Power_Tab,
+           when Security   => Security_Tab,
+           when Snapshots  => Snapshots_Tab);
       View.Hovered := None;
       View.Pressed := None;
    end Select_Page;
 
    function Visible (View : State; Item : Control) return Boolean is
      (Item in Tab_Control or else
-       (Item in Apply .. Revert and then not (View.Current_Page = Monitor and then View.Trial_Open)) or else
+       (Item in Apply .. Revert
+        and then View.Current_Page not in Security | Snapshots
+        and then not (View.Current_Page = Monitor and then View.Trial_Open)) or else
+       (View.Current_Page = Security and then Item in Pair_OS_Seal | Init_Builder_Key) or else
+       (View.Current_Page = Snapshots and then
+          (Item in Snap_List .. Snap_Next
+           or else Item in Snap_Record .. Snap_GC
+           or else (View.Snap_Try_Active and then Item in Snap_Keep .. Snap_Revert_Try))) or else
        (View.Current_Page = Monitor and then
           (if View.Trial_Open then Item in Keep_Mode .. Revert_Mode else Item in Mode_List .. Mode_Next)) or else
        (View.Current_Page = Date_Time and then Item in Zone_List .. Zone_Next) or else
@@ -1088,6 +1368,8 @@ package body Desktop_Settings is
          when Date_Time_Tab => View.Current_Page = Date_Time,
          when Monitor_Tab => View.Current_Page = Monitor,
          when Power_Tab => View.Current_Page = Power,
+         when Security_Tab => View.Current_Page = Security,
+         when Snapshots_Tab => View.Current_Page = Snapshots,
          when Profile_Efficiency => View.Pending_Profile = Efficiency,
          when Profile_Balanced => View.Pending_Profile = Balanced,
          when Profile_Performance => View.Pending_Profile = Performance,
@@ -1333,8 +1615,55 @@ package body Desktop_Settings is
                                 Window.w - Natural'Min (Window.w, 2 * M.Space_XL), M.Control_Height),
                  Preview_Colors, Button_Normal, "Preview");
             end;
-         when Input | Power =>
+         when Input | Power | Security =>
             null;
+         when Snapshots =>
+            declare
+               List : constant Rect := B.Bounds (T, Id (Snap_List));
+               Clip : constant Canvas := With_Clip (C, List);
+               Detail : constant Rect := B.Bounds (T, Id (Snap_Detail_Part));
+               Detail_Clip : constant Canvas := With_Clip (C, Detail);
+               function Row_Of (Line : Natural) return Natural is (View.Snap_Top + Line);
+               function Chosen (Line : Natural) return Boolean is (Row_Of (Line) = View.Snap_Selected);
+               procedure Paint_Snap (Line : Natural; Row : Rect; Ink, Back : Color) is
+                  R : Snap_Row renames View.Snap_Rows (Row_Of (Line));
+               begin
+                  Draw_UI_Text (Clip, Row.x + List_Inset, Text_Top (Row.y),
+                                R.Text (1 .. R.Length), Ink, Back);
+               end Paint_Snap;
+               procedure Snap_Field is new List_Field
+                 (Snap_List,
+                  (if View.Snap_Count = 0 then 0 else View.Snap_Count - View.Snap_Top + 1),
+                  Chosen, Never_Muted, One_Line, Paint_Snap);
+               Y : Natural := Detail.y + M.Space_S;
+            begin
+               Snap_Field;
+               if View.Snap_Count = 0 then
+                  Draw_UI_Text (Clip, List.x + List_Inset, Text_Top (List.y),
+                                (if View.Snap_Available then No_Snapshots
+                                 else "snapshots.svc unavailable"),
+                                Colors.muted, Colors.field);
+               end if;
+               --  Sunken 3D beveled Diff / Declarative CCL detail field.
+               Fill_Rect (C, Detail, Colors.field);
+               if View.Snap_Detail_Used = 0 then
+                  Draw_UI_Text (Detail_Clip, Detail.x + List_Inset, Y,
+                                "Select a snapshot to inspect its diff, or click Export CCL.",
+                                Colors.muted, Colors.field);
+               else
+                  for I in 1 .. View.Snap_Detail_Used loop
+                     exit when Y + M.Line_Height > Detail.y + Detail.h;
+                     declare
+                        Line : Snap_Detail_Line renames View.Snap_Detail (I);
+                     begin
+                        Draw_UI_Text (Detail_Clip, Detail.x + List_Inset, Y,
+                                      Line.Text (1 .. Line.Length), Colors.text, Colors.field);
+                     end;
+                     Y := Y + M.Line_Height;
+                  end loop;
+               end if;
+               Stroke_Rect (C, Detail, Colors.shadow, Colors.highlight);
+            end;
       end case;
    end Render;
 
@@ -1378,6 +1707,17 @@ package body Desktop_Settings is
          when Date_Time_Tab => View.Current_Page := Date_Time;
          when Monitor_Tab => View.Current_Page := Monitor;
          when Power_Tab => View.Current_Page := Power;
+         when Security_Tab => View.Current_Page := Security;
+         when Snapshots_Tab =>
+            View.Current_Page := Snapshots;
+            View.Pending_Snap_Action := Snap_Action_Refresh;
+            Apply_Requested := True;
+         when Pair_OS_Seal =>
+            View.Pending_Security_Action := Sec_Pair_OS_Seal;
+            Apply_Requested := True;
+         when Init_Builder_Key =>
+            View.Pending_Security_Action := Sec_Init_Builder_Key;
+            Apply_Requested := True;
          when Mouse_Sens_Down =>
             if View.Pending_Input.Mouse_Sensitivity >= Sensitivity_Min + Sensitivity_Step then
                View.Pending_Input.Mouse_Sensitivity := View.Pending_Input.Mouse_Sensitivity - Sensitivity_Step;
@@ -1461,6 +1801,51 @@ package body Desktop_Settings is
          when Profile_Performance =>
             View.Pending_Profile := Performance;
             View.Power_Status := Power_Unchanged;
+         when Snap_List =>
+            if View.Snap_Count > 0 then
+               Choose_Snap (View, Moved_Snap (View, 0));
+               View.Pending_Snap_Action := Snap_Action_Select;
+               Apply_Requested := True;
+            end if;
+         when Snap_Previous =>
+            if View.Snap_Count > 0 then
+               View.Snap_Top :=
+                 (if View.Snap_Top > Snap_Page (View)
+                  then View.Snap_Top - Snap_Page (View) else 1);
+            end if;
+         when Snap_Next =>
+            if View.Snap_Count > 0 then
+               View.Snap_Top := Snap_Row_Index'Min
+                 (View.Snap_Top + Snap_Page (View),
+                  Snap_Scrolled_To (1, View.Snap_Count, Snap_Page (View)));
+            end if;
+         when Snap_Keep =>
+            View.Pending_Snap_Action := Snap_Action_Keep;
+            Apply_Requested := True;
+         when Snap_Revert_Try =>
+            View.Pending_Snap_Action := Snap_Action_Revert_Try;
+            Apply_Requested := True;
+         when Snap_Record =>
+            View.Pending_Snap_Action := Snap_Action_Record;
+            Apply_Requested := True;
+         when Snap_Rollback =>
+            View.Pending_Snap_Action := Snap_Action_Rollback;
+            Apply_Requested := True;
+         when Snap_Try =>
+            View.Pending_Snap_Action := Snap_Action_Try;
+            Apply_Requested := True;
+         when Snap_Switch =>
+            View.Pending_Snap_Action := Snap_Action_Switch;
+            Apply_Requested := True;
+         when Snap_Star =>
+            View.Pending_Snap_Action := Snap_Action_Star;
+            Apply_Requested := True;
+         when Snap_Export =>
+            View.Pending_Snap_Action := Snap_Action_Export;
+            Apply_Requested := True;
+         when Snap_GC =>
+            View.Pending_Snap_Action := Snap_Action_GC;
+            Apply_Requested := True;
          when Zone_Previous => Choose_Zone (View, Moved (View.Pending_Zone, -1));
          when Zone_Next => Choose_Zone (View, Moved (View.Pending_Zone, 1));
          when Zone_List | Mode_List => null;
@@ -1637,6 +2022,20 @@ package body Desktop_Settings is
          View.Pressed := None;
          return;
       end if;
+      if View.Current_Page = Snapshots and then Pointer.pressed and then Over (Snap_List) then
+         declare
+            Row : constant Natural := View.Snap_Top + Row_At (Snap_List);
+         begin
+            if Row in 1 .. View.Snap_Count then
+               Choose_Snap (View, Row);
+               View.Pending_Snap_Action := Snap_Action_Select;
+               Apply_Requested := True;
+            end if;
+            View.Focused := Snap_List;
+            View.Pressed := None;
+            return;
+         end;
+      end if;
       if View.Current_Page = Displays then
          declare
             Area : constant Rect := B.Bounds (T, Id (Diagram_Part));
@@ -1676,7 +2075,7 @@ package body Desktop_Settings is
       end if;
       if Point_In_Rect (Pointer.x, Pointer.y, Bounds) then
          Hit := Control_Of (B.Hit (T, Pointer.x, Pointer.y));
-         if Hit in Zone_List | Mode_List | Wallpaper_List or else not Visible (View, Hit) then
+         if Hit in Zone_List | Mode_List | Wallpaper_List | Snap_List or else not Visible (View, Hit) then
             Hit := None;
          end if;
       end if;
@@ -1754,6 +2153,19 @@ package body Desktop_Settings is
               when Keys.Page_Down => Moved_Mode (View, Mode_Page (View)),
               when Keys.Home => Auto_Row,
               when others => Moved_Mode (View, Integer (Last_Row (View)))));
+      elsif View.Focused = Snap_List and then View.Snap_Count > 0 and then
+        Pressed in Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key
+      then
+         Choose_Snap (View,
+           (case Pressed is
+              when Keys.Up => Moved_Snap (View, -1),
+              when Keys.Down => Moved_Snap (View, 1),
+              when Keys.Page_Up => Moved_Snap (View, -Snap_Page (View)),
+              when Keys.Page_Down => Moved_Snap (View, Snap_Page (View)),
+              when Keys.Home => 1,
+              when others => View.Snap_Count));
+         View.Pending_Snap_Action := Snap_Action_Select;
+         Apply_Requested := True;
       elsif View.Current_Page = Date_Time and then Pressed in Keys.Letter_Key then
          Choose_Zone (View, Next_Starting (View.Pending_Zone, Keys.Letter_Of (Pressed)));
          View.Focused := Zone_List;

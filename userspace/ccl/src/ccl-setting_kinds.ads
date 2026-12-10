@@ -10,6 +10,8 @@ with CCL.Interfaces.GPU_Power;
 with CCL.Interfaces.Net_Interface;
 with CCL.Interfaces.Log_Retention;
 with CCL.Interfaces.System_Policy;
+with CCL.Interfaces.Trust_Policy;
+with CCL.Interfaces.Trust_Zone;
 
 --  The settings whose values are CCL values of a declared type, by key
 --  (a family's members included), with each type's declarations and root.
@@ -30,7 +32,9 @@ package CCL.Setting_Kinds with SPARK_Mode, Pure is
       Net_Interface_Setting,
       Log_Retention_Setting,
       GPU_Rendering_Setting,
-      System_Policy_Setting);
+      System_Policy_Setting,
+      Trust_Policy_Setting,
+      Trust_Zone_Setting);
 
    function Starts (Key, Prefix : String) return Boolean is
      (Key'Length > Prefix'Length
@@ -52,6 +56,8 @@ package CCL.Setting_Kinds with SPARK_Mode, Pure is
       elsif Key = "logs.retention" then Log_Retention_Setting
       elsif Key = "desktop.render.gpu" then GPU_Rendering_Setting
       elsif Key = "system.policy" then System_Policy_Setting
+      elsif Key = "trust.policy" then Trust_Policy_Setting
+      elsif Starts (Key, "trust.zone.") then Trust_Zone_Setting
       else Untyped);
 
    --  The type's declarations, and its root type's name.
@@ -72,6 +78,8 @@ package CCL.Setting_Kinds with SPARK_Mode, Pure is
          when Log_Retention_Setting => CCL.Interfaces.Log_Retention.TYPE_SOURCE,
          when GPU_Rendering_Setting => CCL.Interfaces.GPU_Power.RENDERING_TYPE_SOURCE,
          when System_Policy_Setting => CCL.Interfaces.System_Policy.TYPE_SOURCE,
+         when Trust_Policy_Setting => CCL.Interfaces.Trust_Policy.TYPE_SOURCE,
+         when Trust_Zone_Setting => CCL.Interfaces.Trust_Zone.TYPE_SOURCE,
          when Untyped => "");
    function Root_Name (Kind : Setting_Kind) return String is
      (case Kind is
@@ -90,5 +98,7 @@ package CCL.Setting_Kinds with SPARK_Mode, Pure is
          when Log_Retention_Setting => "Log_Retention",
          when GPU_Rendering_Setting => "GPU_Rendering",
          when System_Policy_Setting => "System_Policy",
+         when Trust_Policy_Setting => "Trust_Policy",
+         when Trust_Zone_Setting => "Trust_Zone",
          when Untyped => "");
 end CCL.Setting_Kinds;

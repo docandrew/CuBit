@@ -1,0 +1,11 @@
+# CuBit Async HTTP/1.1 Web Server & Netstack/Filesystem Stress Benchmark.
+(Executable_Manifest
+  identity => "com.cubit.httpd-bench"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (network Network_Action.TCP_Listen "0.0.0.0" 96 8080 8080 false 1050 "network")
+    (service "filesystem" "filesystem")]
+  optional => ["logstore" "filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read] "@nvme:0/www/")])

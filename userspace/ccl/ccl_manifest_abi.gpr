@@ -25,10 +25,13 @@ project CCL_Manifest_ABI is
       "cubit-network_sections.ads", "cubit-network_sections.adb",
       "cubit-tls_scopes.ads", "cubit-tls_scopes.adb",
       "cubit-failures.ads", "cubit-failures.adb",
-      --  The canonical-source readers the generated decoders use.
+      --  The canonical-source readers & writers the generated codecs use.
       "cubit-canonical_readers.ads", "cubit-canonical_readers.adb",
-      --  The typed-parameter descriptor (.cubit.parameters).
+      "cubit-canonical_writers.ads", "cubit-canonical_writers.adb",
+      --  The typed-parameter (.cubit.parameters) and typed-result (.cubit.result) descriptors.
       "cubit-parameter_signatures.ads", "cubit-parameter_signatures.adb",
+      "cubit-result_signatures.ads", "cubit-result_signatures.adb",
+      "cubit-process_result_buffers.ads", "cubit-process_result_buffers.adb",
       "cubit-launch_authority.ads", "cubit-launch_authority.adb",
       "cubit-file_access.ads", "cubit-file_access.adb",
       "cubit-launch_arguments.ads", "cubit-launch_arguments.adb",

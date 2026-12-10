@@ -32,7 +32,7 @@ package body Files_Commands is
          when Copy_Entry_Names => "Copy names", when Copy_Entry_Paths => "Copy paths",
          when Eject_Volume => "Eject", when Eject_Closing_Files => "Eject, closing files", when Show_Extension => "Ext",
          when Show_Size => "Size", when Show_Modified => "Modified", when Show_Changed => "Changed",
-         when Show_Kind => "Kind", when Show_Mode => "Mode", when Show_Owner => "Owner",
+         when Show_Kind => "Kind", when Show_Access => "Access", when Show_Mode => "UNIX Mode", when Show_Owner => "Owner",
          when Toggle_Overlay => "Timing", when Toggle_Key_Bar => "Key bar", when Close_Viewer => "Close",
          when Viewer_Line_Up => "Up", when Viewer_Line_Down => "Down", when Viewer_Page_Up => "Page up",
          when Viewer_Page_Down => "Page down", when Viewer_To_Top => "Top", when Viewer_To_Bottom => "Bottom",

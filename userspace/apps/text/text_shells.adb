@@ -1600,6 +1600,10 @@ package body Text_Shells is
          when others => null;
       end case;
       if S.Selected = 0 then
+         if S.Mode = Open_Mode and then Query'Length > 0 then
+            Close_Palette (S);
+            Open_State (S, Query);
+         end if;
          return;
       end if;
       declare

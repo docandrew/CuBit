@@ -1,6 +1,7 @@
 package body USB_Configurations with SPARK_Mode => On is
    type Interface_Kind is
-     (Other_Interface, Boot_Mouse, Boot_Keyboard, USB2_Hub, Bulk_Storage, Smart_Card_CCID);
+     (Other_Interface, Boot_Mouse, Boot_Keyboard, USB2_Hub, Bulk_Storage,
+      Smart_Card_CCID, FIDO_HID);
    type Candidate is record
       Kind : Interface_Kind := Other_Interface;
       Number : Unsigned_8 := 0;
@@ -46,6 +47,13 @@ package body USB_Configurations with SPARK_Mode => On is
                Item.Input.Address /= 0 and then Item.Output.Address /= 0
             then
                Value.CCID := (True, Item.Number, Item.Input, Item.Output, Item.Notify);
+            end if;
+         when FIDO_HID =>
+            if not Value.FIDO.Present and then
+               Item.Expected_Endpoints = 2 and then
+               Item.Input.Address /= 0 and then Item.Output.Address /= 0
+            then
+               Value.FIDO := (True, Item.Number, Item.Input, Item.Output);
             end if;
          when Other_Interface => null;
       end case;
@@ -133,6 +141,11 @@ package body USB_Configurations with SPARK_Mode => On is
                         Frame (Position + 7) = 0
                      then
                         Item.Kind := Smart_Card_CCID;
+                     elsif Frame (Position + 5) = 3 and then
+                        Frame (Position + 6) = 0 and then
+                        Frame (Position + 7) = 0
+                     then
+                        Item.Kind := FIDO_HID;
                      end if;
                   end if;
                when 5 =>
@@ -222,6 +235,24 @@ package body USB_Configurations with SPARK_Mode => On is
                               else
                                  Item.Invalid := True;
                               end if;
+                           when FIDO_HID =>
+                              if (Attributes and 3) = 3 and then Packet = 64 and then EP.Interval /= 0 then
+                                 if (Address and 128) /= 0 then
+                                    if Item.Input.Address /= 0 then
+                                       Item.Invalid := True;
+                                    else
+                                       Item.Input := EP;
+                                    end if;
+                                 else
+                                    if Item.Output.Address /= 0 then
+                                       Item.Invalid := True;
+                                    else
+                                       Item.Output := EP;
+                                    end if;
+                                 end if;
+                              else
+                                 Item.Invalid := True;
+                              end if;
                            when Other_Interface => null;
                         end case;
                      end if;
@@ -239,4 +270,25 @@ package body USB_Configurations with SPARK_Mode => On is
       Value := Parsed;
       Result := Decoded;
    end Decode;
+
+   function Is_FIDO_Report_Descriptor (Data : Bytes) return Boolean is
+   begin
+      if Data'Length < 3 then
+         return False;
+      end if;
+      declare
+         Limit : constant Positive :=
+           (if Data'Length > 32 then Data'First + 31 else Data'Last);
+      begin
+         for I in Data'First .. Limit - 2 loop
+            if Data (I) = 16#06#
+              and then Data (I + 1) = 16#D0#
+              and then Data (I + 2) = 16#F1#
+            then
+               return True;
+            end if;
+         end loop;
+      end;
+      return False;
+   end Is_FIDO_Report_Descriptor;
 end USB_Configurations;

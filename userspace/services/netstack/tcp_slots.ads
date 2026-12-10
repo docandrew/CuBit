@@ -33,15 +33,11 @@ package TCP_Slots with SPARK_Mode is
       egress     : CuBit.Net_Link.Interface_Handle;
    end record;
 
-   --  Connections, including ones their owner released that are still
-   --  closing (FIN-WAIT, LAST-ACK): short connections at thousands per
-   --  second keep dozens closing at once. STOPGAP until the rings become
-   --  the receive buffers and a connection's own state is small
-   --  (docs/netstack-redesign.md, "Copies"). Each costs a 64 KiB receive
-   --  queue that the loader backs at start, so 64 (8.5 MB) is what fits
-   --  the 128 MB desktop profile beside ccl-workbench; the count becomes a
-   --  startup parameter (docs/ccl-launch-parameters.md).
-   MAX_TCP_CONNS : constant := 64;
+   --  TCP connection slots (including closing/lingering connections). Each
+   --  active slot's TCP_Flow (~700 B with chunk-pooled TX and RX queues) is
+   --  allocated on demand from CuAlloc in TCP_Engine, so idle slots cost only
+   --  a pointer and established idle connections hold zero packet-buffer chunks.
+   MAX_TCP_CONNS : constant := 4_096;
    subtype Connection_Index is Natural range 0 .. MAX_TCP_CONNS - 1;
    subtype Connection_Reference is Integer range -1 .. Connection_Index'Last;
    type Table is array (Connection_Index) of Slot;
