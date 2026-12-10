@@ -25,7 +25,6 @@ with CuBit.Kernel_Calls;
 with CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Handles.Notifications;
-with Notification_ABI;
 
 procedure Main is
    use ASCII;

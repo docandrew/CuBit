@@ -14,8 +14,7 @@ with x86;
 
 package body CPU_Power with SPARK_Mode => Off is
    package Pol renames CPU_Power_Policy;
-   use type ABI.CPU_Profile, ABI.CPU_Power_Status, ABI.Megahertz,
-            ABI.Performance_Level, ABI.EPP_Level;
+   use type ABI.CPU_Profile, ABI.CPU_Power_Status;
 
    Hz_Per_MHz       : constant Unsigned_64 := 1_000_000;
    Sample_Period_Ms : constant Unsigned_64 := 250;

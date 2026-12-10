@@ -201,7 +201,7 @@ package body CCL.Images with SPARK_Mode => On is
             when Startup => Destination ("init.ccl");
             when Settings => Destination ("system.ccl");
             when Kernel => Destination ("boot/cubit_kernel");
-            when Boot_Menu => Destination ("boot/grub/grub.cfg");
+            when Boot_Menu => Destination ("boot/boot.ccl");
          end case;
          if Role /= Content and then Roles (Role) then Fail (Duplicate_Field); end if;
          Roles (Role) := True;

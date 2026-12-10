@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Interfaces;
 package Input_Pending with SPARK_Mode, Pure is
    use type Interfaces.Unsigned_64;
@@ -92,7 +93,7 @@ package Input_Pending with SPARK_Mode, Pure is
 private
    type Storage is array (Offset_Type) of Item;
    type Queue is record
-      Data : Storage := (others => <>);
+      Data : Storage := [others => <>];
       Head : Offset_Type := 0;
       Used : Count_Type := 0;
       Last_Sequence : Word := 0;

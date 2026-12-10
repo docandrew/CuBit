@@ -134,20 +134,21 @@ try:
     run("python3", str(builder), str(output / "desktop.img"), "--boot",
         *[str(stage / n) for n in ("logstore.svc", "clock.svc", "display.svc", "desktop.svc", observer.name, *metric_names)],
         "--file", "init.ccl=" + str(profile))
-    iso = output / "iso"
-    (iso / "boot/grub").mkdir(parents=True)
-    for name in ("cubit_kernel", "initrd.img"):
-        shutil.copyfile(stage / name, iso / "boot" / name)
-    (iso / "boot/grub/grub.cfg").write_text(
-        'serial --speed=115200 --unit=0\nterminal_output serial\nset timeout=0\n'
-        'set default=0\nmenuentry "Desktop Vulkan compositor fallback" {\n'
-        ' multiboot /boot/cubit_kernel\n set gfxpayload=1024x768x32\n'
-        ' module /boot/initrd.img init.img\n}\n')
-    run("grub-mkrescue", "-o", str(output / "boot.iso"), str(iso))
+    ovmf = subprocess.check_output(
+        ["python3", str(root / "tools/make_cubit_esp.py"), "--print-ovmf"], text=True).strip()
+    run("python3", str(root / "tools/make_cubit_esp.py"),
+        "--efi", str(root / "boot/build/BOOTX64.EFI"),
+        "--kernel", str(stage / "cubit_kernel"),
+        "--initrd", str(stage / "initrd.img"),
+        "--video-mode", "1024x768",
+        "--output", str(output / "boot.img"))
     with (output / "qemu.log").open("w") as log:
         vm = subprocess.Popen([
             "qemu-system-x86_64", "-accel", "tcg,thread=multi", "-machine", "q35",
-            "-cpu", "Broadwell", "-smp", "4", "-m", "1G", "-cdrom", str(output / "boot.iso"),
+            "-cpu", "Broadwell", "-smp", "4", "-m", "1G",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+            "-drive", f"file={output / 'boot.img'},if=none,id=esp,format=raw,readonly=on",
+            "-device", "virtio-blk-pci,drive=esp,bootindex=0",
             "-display", "none", "-serial", "file:" + str(serial),
             "-monitor", "unix:" + str(monitor) + ",server,nowait",
             "-vga", "none", "-device", "virtio-vga,xres=1024,yres=768",

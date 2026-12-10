@@ -15,7 +15,6 @@ with CuBit.Display_Protocol;
 with CuBit.Display_Plane_Protocol;
 with CuBit.Startup_Tables;
 with CuBit.Threads;
-with Compositor_Requests;
 with CuBit.Newest_Wins;
 
 package body Desktop_Pointer_Plane is

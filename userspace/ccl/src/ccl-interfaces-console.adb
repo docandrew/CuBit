@@ -9,14 +9,9 @@ package body CCL.Interfaces.Console with SPARK_Mode is
    use type CCL.Objects.Build_Result;
    use type CCL.Objects.Catalog.Publication_Result;
 
-   NOTATION_MEMBERS : constant := Notation'Pos (Notation'Last) + 1;
-   THEME_MEMBERS : constant := Theme'Pos (Theme'Last) + 1;
-
    procedure Define_Types
      (Types : in out CCL.Types.Registry; Bound : out Contracts; Accepted : out Boolean)
    is
-      Specialized : CCL.Types.List_Result;
-
       function Named (Name : String) return CCL.Types.Type_Reference is
         (CCL.Interface_Sources.Named_Type (Types, Name));
    begin

@@ -416,9 +416,7 @@ is
                 W_First : AML.Word;
                 W_Span  : AML.Word;
             begin
-                if Item.Kind = CuBit.ACPI_Memory_Classes.PCI_Config
-                  and then Item.Pages > 0
-                then
+                if Item.Kind = CuBit.ACPI_Memory_Classes.PCI_Config then
                     W_First := Item.First_Page * Page_Bytes;
                     W_Span := Item.Pages * Page_Bytes;
 
@@ -565,9 +563,7 @@ is
                     First : AML.Word;
                     Span  : AML.Word;
                 begin
-                    if Item.Kind = CuBit.ACPI_Memory_Classes.PCI_Config
-                      and then Item.Pages > 0
-                    then
+                    if Item.Kind = CuBit.ACPI_Memory_Classes.PCI_Config then
                         First := Item.First_Page * Page_Bytes;
                         Span := Item.Pages * Page_Bytes;
 

@@ -6,7 +6,6 @@ with CuBit.UI.Editor;
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
 with CuBit.Keys;
-with CuBit.UI.Menus;
 with CuBit.UI.Tooltips;
 with CuBit.UI.Widgets;
 with Text_Cursors;
@@ -18,7 +17,6 @@ with Text_Syntax;
 package body Text_Shells is
    use Text_Commands;
    use Text_Documents;
-   use type Text_Editors.Editor_Access;
    use type Text_Hosts.File_Status;
    use type CuBit.UI.Editor.Movement;
    use type Text_Syntax.Language;
@@ -170,6 +168,7 @@ package body Text_Shells is
    type Editor_Pair is array (1 .. 2) of Text_Editors.Editor_Access;
    type Area_Pair is array (1 .. 2) of Rect;
    type Save_Phase is (Idle, Writing, Committing);
+   type String_Access is access String;
 
    type Shell_State is limited record
       --  How the last Open_If_Present ended (PWR-003 recovery copies), and
@@ -250,8 +249,8 @@ package body Text_Shells is
       Save_Offset : Byte_Count := 0;
       Paste_Pending : Boolean := False;
       Occurrence_Due : Unsigned_64 := Unsigned_64'Last;
-      Paste_Buffer : access String;
-      Chunk : access String;
+      Paste_Buffer : String_Access;
+      Chunk : String_Access;
       --  Statistics.
       Last_Render_Us, Last_Pump_Us, Worst_Render_Us : Unsigned_64 := 0;
       Overlay : Boolean := False;
@@ -610,7 +609,8 @@ package body Text_Shells is
       return (if Q > Query'Last then Result - Text'Length / 16 else Integer'First);
    end Score;
 
-   type Word_List is array (Positive range <>) of access constant String;
+   type Constant_String_Access is access constant String;
+   type Word_List is array (Positive range <>) of Constant_String_Access;
    Ada_Words : constant Word_List :=
      [new String'("procedure "), new String'("function "), new String'("package body "), new String'("package "),
       new String'("type "), new String'("subtype "), new String'("task "), new String'("protected ")];
@@ -2569,8 +2569,8 @@ package body Text_Shells is
                                CuBit.UI.Editor.Selection_First (F) - 1, CuBit.UI.Editor.Selection_Last (F) - 1,
                                Focused, False);
       end Field;
-      Labels : constant array (1 .. 3) of access constant String :=
-        [new String'("Aa"), new String'("W"), new String'(".*")];
+      function Option_Label (K : Positive) return String is
+        (case K is when 1 => "Aa", when 2 => "W", when others => ".*");
       States : constant array (1 .. 3) of Boolean :=
         [S.Options.Case_Sensitive, S.Options.Whole_Word, S.Options.Regular];
    begin
@@ -2579,7 +2579,7 @@ package body Text_Shells is
       Draw_UI_Text_Transparent (C, S.Find_Area.x + MARGIN + 6, Text_Y, "Find", Colors.text);
       Field (S.Find_Field, S.Find_Box, S.Focus = Find_Focus);
       for K in 1 .. 3 loop
-         Draw_Button (C, Option_Box (S, K), Colors, (if States (K) then Button_Active else Button_Normal), Labels (K).all);
+         Draw_Button (C, Option_Box (S, K), Colors, (if States (K) then Button_Active else Button_Normal), Option_Label (K));
       end loop;
       declare
          X : Natural := Option_Box (S, 3).x + OPTION_WIDTH + 3 * MARGIN;

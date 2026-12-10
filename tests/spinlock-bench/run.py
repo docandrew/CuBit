@@ -87,22 +87,12 @@ def build(workspace, variant):
              *[str(item.relative_to(stage)) for item in sorted(objects.glob("*.o"))],
              "-b", "binary", "build/init.bin", "-Map", "cubit_kernel.map"], stage, stage / "link.log")
     checked(["objdump", "-dr", str(objects / "spinlocks.o")], KERNEL, stage / "spinlocks.disassembly")
-    iso = stage / "iso/boot"
-    (iso / "grub").mkdir(parents=True)
-    shutil.copy2(stage / "cubit_kernel", iso / "cubit_kernel")
-    shutil.copy2(KERNEL / "isodir/boot/initrd.img", iso / "initrd.img")
-    (iso / "grub/grub.cfg").write_text('''serial --speed=115200 --unit=0
-terminal_input serial
-terminal_output serial
-set default=0
-set timeout=0
-menuentry "CuBit native spinlock experiment" {
-    multiboot /boot/cubit_kernel
-    set gfxpayload=1024x768x32
-    module /boot/initrd.img init.img
-}
-''')
-    checked(["grub-mkrescue", "-o", str(stage / "benchmark.iso"), str(stage / "iso")],
+    checked(["python3", str(ROOT / "tools/make_cubit_esp.py"),
+             "--efi", str(ROOT / "boot/build/BOOTX64.EFI"),
+             "--kernel", str(stage / "cubit_kernel"),
+             "--initrd", str(KERNEL / "isodir/boot/initrd.img"),
+             "--video-mode", "1024x768",
+             "--output", str(stage / "benchmark.img")],
             KERNEL, stage / "iso.log")
     # Compile the existing host ownership/visibility/nested-lock/queue suite
     # against the staged spinlock body, leaving its other fixtures unchanged.
@@ -149,11 +139,15 @@ def parse(serial):
 def run_one(workspace, variant, number, host_cpus):
     serial = workspace / f"{number}-{variant}.serial.log"
     run_log = workspace / f"{number}-{variant}.run.log"
+    ovmf = subprocess.check_output(
+        ["python3", str(ROOT / "tools/make_cubit_esp.py"), "--print-ovmf"], text=True).strip()
     command = ["timeout", "45", "python3", str(ROOT / "tests/headless/qemu_affinity.py"),
                "--vcpu-cpus", host_cpus, "--count", "4", "--", "qemu-system-x86_64",
                "-accel", "kvm", "-machine", "q35", "-cpu", "Broadwell", "-smp", "4",
                "-m", "256M", "-display", "none", "-serial", f"file:{serial}",
-               "-cdrom", str(workspace / variant / "benchmark.iso"),
+               "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+               "-drive", f"file={workspace / variant / 'benchmark.img'},if=none,id=esp,format=raw,readonly=on",
+               "-device", "virtio-blk-pci,drive=esp,bootindex=0",
                "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-no-reboot"]
     print(f"running {number}: {variant}", flush=True)
     with run_log.open("w") as output:

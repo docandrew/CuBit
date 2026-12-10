@@ -1,5 +1,6 @@
 --  P-256 hashing to the curve (body). See the spec.
 
+pragma Ada_2022;
 with SPARKTLSCrypto.Hashing.SHA256;
 with WiFi_Crypto.P256_Field; use WiFi_Crypto.P256_Field;
 
@@ -14,24 +15,24 @@ is
 
    --  A = -3 = p - 3
    FE_A : constant P256_FE :=
-     (16#FFFF_FFFF_FFFF_FFFC#, 16#0000_0003_FFFF_FFFF#,
-      16#0000_0000_0000_0000#, 16#FFFF_FFFC_0000_0004#);
+     [16#FFFF_FFFF_FFFF_FFFC#, 16#0000_0003_FFFF_FFFF#,
+      16#0000_0000_0000_0000#, 16#FFFF_FFFC_0000_0004#];
 
    --  Z = -10 = p - 10 (RFC 9380 8.2)
    FE_Z : constant P256_FE :=
-     (16#FFFF_FFFF_FFFF_FFF5#, 16#0000_000A_FFFF_FFFF#,
-      16#0000_0000_0000_0000#, 16#FFFF_FFF5_0000_000B#);
+     [16#FFFF_FFFF_FFFF_FFF5#, 16#0000_000A_FFFF_FFFF#,
+      16#0000_0000_0000_0000#, 16#FFFF_FFF5_0000_000B#];
 
    --  c2 = sqrt (-Z) = sqrt (10) for sqrt_ratio_3mod4 (F.2.1.2):
    --  0x25AC71C31E27646736870398AE7F554D8472E008B3AA2A49D332CBD81BCC3B80
    FE_Sqrt_Minus_Z : constant P256_FE :=
-     (16#5E02_C711_675E_6A02#, 16#87BF_F529_BDC2_308F#,
-      16#96EC_3770_6157_2011#, 16#6FAE_2D90_ED57_0CFC#);
+     [16#5E02_C711_675E_6A02#, 16#87BF_F529_BDC2_308F#,
+      16#96EC_3770_6157_2011#, 16#6FAE_2D90_ED57_0CFC#];
 
    --  2^192, the weight of the high 24 octets in Reduce_Wide.
    FE_Two_192 : constant P256_FE :=
-     (16#FFFF_FFFE_FFFF_FFFF#, 16#FFFF_FFFF_FFFF_FFFE#,
-      16#0000_0002_0000_0000#, 16#0000_0000_0000_0003#);
+     [16#FFFF_FFFE_FFFF_FFFF#, 16#FFFF_FFFF_FFFF_FFFE#,
+      16#0000_0002_0000_0000#, 16#0000_0000_0000_0003#];
 
    --  R := (if Ctl = 1 then B else A), without a branch.
    function CMov (A, B : P256_FE; Ctl : U32) return P256_FE is
@@ -129,7 +130,7 @@ is
       Half_Bytes : constant := Wide_Bytes / 2;  --  24 octets = 192 bits
       Field_Bytes : constant := 32;
       Pad_Bytes  : constant := Field_Bytes - Half_Bytes;
-      High, Low  : Bytes_32 := (others => 0);
+      High, Low  : Bytes_32 := [others => 0];
       FE_High, FE_Low : P256_FE;
    begin
       --  OS2IP (Src) = High * 2^192 + Low, both below 2^192 < p, so each
@@ -151,23 +152,23 @@ is
       SHA256_Block_Bytes : constant := 64;
       Byte_Modulus       : constant := 256;
 
-      Z_Pad      : constant Byte_Seq (0 .. SHA256_Block_Bytes - 1) := (others => 0);
+      Z_Pad      : constant Byte_Seq (0 .. SHA256_Block_Bytes - 1) := [others => 0];
       Length_BE  : constant Byte_Seq (0 .. 1) :=
-        (Byte (N32 (Output'Length) / Byte_Modulus),
-         Byte (N32 (Output'Length) mod Byte_Modulus));
-      Zero_Octet : constant Byte_Seq (0 .. 0) := (0 => 0);
-      DST_Length : constant Byte_Seq (0 .. 0) := (0 => Byte (DST'Length));
+        [Byte (N32 (Output'Length) / Byte_Modulus),
+         Byte (N32 (Output'Length) mod Byte_Modulus)];
+      Zero_Octet : constant Byte_Seq (0 .. 0) := [0 => 0];
+      DST_Length : constant Byte_Seq (0 .. 0) := [0 => Byte (DST'Length)];
       Ell : constant N32 := (N32 (Output'Length) + SHA256_Bytes - 1) / SHA256_Bytes;
 
       Ctx     : Context;
       B_0     : Digest;
       B_I     : Digest;
       Chain   : Digest;
-      Index   : Byte_Seq (0 .. 0) := (0 => 0);
+      Index   : Byte_Seq (0 .. 0) := [0 => 0];
       Offset  : N32;
       Count   : N32;
    begin
-      Output := (others => 0);
+      Output := [others => 0];
 
       --  b_0 = H (Z_pad || msg || l_i_b_str || I2OSP (0, 1) || DST_prime)
       Init (Ctx);
@@ -179,7 +180,7 @@ is
       Update (Ctx, DST_Length);
       Final (Ctx, B_0);
 
-      B_I := (others => 0);
+      B_I := [others => 0];
       for I in 1 .. Ell loop
          pragma Warnings (Off, "condition is always True",
                           Reason => "kept as the proof's loop cut point");

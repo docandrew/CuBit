@@ -10,7 +10,7 @@ package Vulkan_Scene_Recording with SPARK_Mode is
    package V renames O.V;
    package P renames O.P;
    package D renames Vulkan_Frame.D;
-   use type V.Phase, P.Slot, P.Ticket, D.State;
+   use type V.Phase, P.Ticket, D.State;
    type Outcome is (Recorded, Cancelled, Quarantined);
    procedure Record_Scene
      (Scene : Vulkan_Scene.State; Targets : O.State;

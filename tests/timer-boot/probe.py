@@ -9,8 +9,12 @@ import pathlib
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+import make_cubit_esp
 
 p = argparse.ArgumentParser()
 p.add_argument('command', type=pathlib.Path, nargs='?', help='optional saved live-test command')
@@ -33,9 +37,11 @@ root = pathlib.Path(__file__).resolve().parents[2]
 if a.command:
     command = json.loads(a.command.read_text())
 else:
-    image = root / 'kernel' / ('cubit_laptop_usb.img' if a.bios else 'cubit_live_uefi.img')
+    image = root / 'kernel' / 'cubit_live_uefi.img'
+    ovmf = make_cubit_esp.find_ovmf_code()
     command = ['qemu-system-x86_64', '-enable-kvm', '-machine', 'q35',
                '-cpu', 'host', '-smp', '1', '-m', '4G', '-nodefaults',
+               '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={ovmf}',
                '-device', 'VGA', '-device', 'qemu-xhci,id=xhci',
                '-drive', f'file={image},if=none,id=cd,media=cdrom,format=raw,readonly=on',
                '-device', 'usb-bot,id=usbcd,bus=xhci.0,port=1',
@@ -44,8 +50,6 @@ else:
                '-serial', 'none', '-qmp', 'placeholder', '-display', 'none', '-no-reboot',
                '-audiodev', 'none,id=sound', '-device', 'ich9-intel-hda',
                '-device', 'hda-output,audiodev=sound']
-    if not a.bios:
-        command += ['-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd']
 command[command.index('-serial') + 1] = f'file:{run}/serial.log'
 command[command.index('-qmp') + 1] = f'unix:{run}/qmp.sock,server,nowait'
 if a.without_pit:

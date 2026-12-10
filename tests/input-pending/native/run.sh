@@ -22,10 +22,13 @@ cp "$out/obj/devmgr.svc" "$out/cpio/devmgr.svc"
 )
 # Reuse the built kernel, explicitly recording its binary identity.
 cp kernel/cubit_kernel "$out/iso/boot/cubit_kernel"
-cp tests/input-pending/native/grub.cfg "$out/iso/boot/grub/grub.cfg"
 sha256sum "$out/iso/boot/cubit_kernel" "$out/obj/devmgr.svc" \
     userspace/lib/input/input_pending.ads userspace/lib/input/input_pending.adb \
     userspace/runtime/gnat/cubit-input.adb \
     tests/input-pending/native/input_native_check.adb > "$out/input.sha256"
-grub-mkrescue -o "$out/input.iso" "$out/iso"
+python3 tools/make_cubit_esp.py \
+    --efi boot/build/BOOTX64.EFI \
+    --kernel "$out/iso/boot/cubit_kernel" \
+    --initrd "$out/iso/boot/initrd.img" \
+    --output "$out/input.img"
 python3 tests/input-pending/native/run.py "$out"

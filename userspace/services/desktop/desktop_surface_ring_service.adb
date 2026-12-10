@@ -16,7 +16,6 @@ package body Desktop_Surface_Ring_Service is
    use type DP.Input_Event_Kind;
    use type DP.Pixel_Extent;
    use type Wire.Request_Kind;
-   use type SR.RC.Token;
    package Pub renames CuBit.Desktop_Protocol.Publication;
 
    ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 with Vulkan_Owned_Target_FFI;
 package body Vulkan_Owned_Targets with SPARK_Mode is
-   use type System.Address, I.U32, P.Ticket, P.ID;
+   use type I.U32, P.Ticket, P.ID;
    procedure Record_Readback (S : State; Submission : in out V.State;
       Pool : P.State; Staging : System.Address; Accepted : out Boolean) is
       Result : I.U32;
@@ -80,7 +80,6 @@ package body Vulkan_Owned_Targets with SPARK_Mode is
    procedure Prepare_Frame (S : State; Submission : V.State; Pool : P.State;
       Damage : Compositor_Target_Damage.State; Accepted : out Boolean) is
       package D renames Compositor_Target_Damage;
-      use type V.Phase, P.Slot, P.ID;
       Result : I.U32;
       Slot : constant P.Slot := D.Active (Damage);
    begin

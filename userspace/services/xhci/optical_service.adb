@@ -52,6 +52,7 @@ package body Optical_Service is
       Done : Boolean;
       Result : USB_Optical.Status_Result;
       Copied : System.Address;
+      pragma Unreferenced (Copied);
    begin
       Progressed := False;
       if not Pending then

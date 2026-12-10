@@ -1,7 +1,6 @@
 with Config_Worker_Protocol;
 
 package body Config_Collections with SPARK_Mode is
-   use type Number;
    use type CCL.Objects.Schema_Key;
    use type Config_Authority.Rights;
    use type Config_Authority.Operation;

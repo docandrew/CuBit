@@ -102,7 +102,6 @@ procedure Main is
    procedure Check_No_Offerable_Self is
       package H renames CuBit.Handles;
       package IPC renames CuBit.Handles.IPC;
-      use type H.Rights;
       Self : constant H.Endpoint := H.Startup.Endpoint_Named (CuBit.Startup_Tables.Self_Text);
       Desktop : constant H.Endpoint := H.Startup.Endpoint_Named ("desktop");
       Self_D : constant IPC.Description := IPC.Describe (Self);

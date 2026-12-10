@@ -1,6 +1,7 @@
 --  AES-CMAC (RFC 4493), generic over the AES block cipher (body).
 
 
+pragma Ada_2022;
 package body WiFi_Crypto.AES_CMAC_G with
    SPARK_Mode => On
 is
@@ -42,7 +43,7 @@ is
    end Encipher_Into_X;
 
    procedure Start (S : out State; RK : Round_Keys) is
-      Zero : constant Bytes_16 := (others => 0);
+      Zero : constant Bytes_16 := [others => 0];
       L    : Bytes_16;
    begin
       Cipher (L, Zero, RK);

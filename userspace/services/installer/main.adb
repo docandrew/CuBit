@@ -145,13 +145,14 @@ procedure Main is
 
    procedure Handle_Status (From : Process_ID) is
       Now : constant Install_Progress := Installs.Progress;
+      Encoded : constant Status_Words := Encode_Status (Now);
    begin
       if Installs.Running and then not Answered_While_Installing then
          Answered_While_Installing := True;
          Log ("status answered during the install:" & Now.Files_Done'Image & " of" &
               Now.Files'Image & " files");
       end if;
-      Answer (From, Reply_OK, MessageWords (Encode_Status (Now)), Status_Words'Length);
+      Answer (From, Reply_OK, [Encoded (0), Encoded (1), Encoded (2), Encoded (3)], Status_Words'Length);
    end Handle_Status;
 
    procedure Dispatch (From : Process_ID; Request : Message) is

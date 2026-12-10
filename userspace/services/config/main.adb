@@ -15,7 +15,7 @@ pragma Ada_2022;
 ------------------------------------------------------------------------------
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
-with System; use System;
+with System;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Events;
@@ -409,7 +409,8 @@ procedure main is
                frozen     : Boolean;
                meta       : Config_Domain_Meta;
                status     : Config_Domain_Partitions.Update_Result;
-               pragma Unreferenced (configured, frozen);
+               pragma Warnings (Off, configured);
+               pragma Warnings (Off, frozen);
             begin
                DCA.Decode_Config_Ceiling
                  (DCI.Words_Of (msg), Natural (msg.tag.length), spec, valid);
@@ -483,7 +484,8 @@ procedure main is
                valid        : Boolean;
                removed      : Boolean;
                oldMeta      : Config_Domain_Meta;
-               pragma Unreferenced (removed, oldMeta);
+               pragma Warnings (Off, removed);
+               pragma Warnings (Off, oldMeta);
             begin
                DCA.Decode_Domain_Target
                  (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);

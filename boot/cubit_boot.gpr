@@ -4,6 +4,7 @@ project Cubit_Boot is
    for Languages use ("Ada");
    for Source_Dirs use
      ("src",
+      "../shared/boot",
       "../userspace/ccl/src",
       "../userspace/lib/compress",
       "../userspace/lib/compositor",
@@ -26,7 +27,7 @@ project Cubit_Boot is
       "glyph_gamma.ads",
       "client_glyph_blend.ads", "client_glyph_blend.adb",
       "elf_loader.ads", "elf_loader.adb",
-      "multiboot2_builder.ads", "multiboot2_builder.adb",
+      "cubit_boot_info.ads", "cubit_boot_info.adb",
       "uefi.ads", "uefi.adb",
       "inflate_streams.ads", "inflate_streams.adb",
       "storehouse.ads",

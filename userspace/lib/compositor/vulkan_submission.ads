@@ -203,7 +203,6 @@ package Vulkan_Submission with SPARK_Mode is
          (if Accepted then not Pass_Started (S));
 private
    subtype Serial is Interfaces.Unsigned_64;
-   use type Serial;
    type Source_Ticket is record
       Index : Source_Slot := Source_Slot'First;
       Generation : Serial := 0;

@@ -1,5 +1,3 @@
-with Intel_GPU_Diagnostics;
-with Intel_GPU_Wait_Report;
 with Interfaces; use Interfaces;
 with Intel_GPU_Map_Report;
 with CuBit.Messages; use CuBit.Messages;
@@ -7,7 +5,6 @@ with CuBit.Handles;
 with CuBit.Handles.Devices;
 with Intel_GPU_Supervisor;
 with Intel_GPU_Display_Pages;
-with CuBit.Monotonic;
 package body Intel_GPU_Display_Mapping is
    Attempted, Mapped : Boolean := False;
    function Ready return Boolean is (Mapped);

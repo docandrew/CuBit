@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Interfaces;
 with Input_Pending;
 package Keyboard_Pending with SPARK_Mode, Pure is
@@ -39,7 +40,7 @@ private
    type Bytes is array (Positive range 1 .. 6) of Byte;
    type State is record
       Pending : Input_Pending.Queue;
-      Partial : Bytes := (others => 0);
+      Partial : Bytes := [others => 0];
       Used : Frame_Length := 0;
       Expected : Positive range 1 .. 6 := 1;
       Discard_Partial : Boolean := False;

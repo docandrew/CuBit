@@ -1,17 +1,8 @@
-with Desktop_Startup_Layout;
 with Vulkan_Device_Pipeline_FFI;
-with Desktop_Vulkan_Startup;
 with Vulkan_Device_Owner;
 with CuBit.Handles;
 with Desktop_Endpoints;
-with Mesa_Service;
-pragma Elaborate_All (Mesa_Service);
-with Vulkan_Context_Owner;
-pragma Elaborate_All (Vulkan_Context_Owner);
 with Desktop_Breadcrumbs;
-with Desktop_Startup_Progress;
-with Desktop_Logs;
-with Desktop_GPU_Calls;
 package body Desktop_Renderer_Startup with SPARK_Mode,
   Refined_State => (Observed => (Admission, Device_Created, Mode_Width, Mode_Height, Composing)) is
    use Interfaces;
@@ -34,7 +25,6 @@ package body Desktop_Renderer_Startup with SPARK_Mode,
    -- The composition policy Run was asked for.
    Composing : Compositor_Backend_Selection.Composition :=
      Compositor_Backend_Selection.CPU_Composition;
-   use type Compositor_Backend_Selection.Composition;
    procedure Run
      (Configuration : Boolean; Policy : Compositor_Backend_Selection.Composition;
       Width, Height : Unsigned_64;

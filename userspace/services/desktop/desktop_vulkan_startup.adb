@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Compositor_Capture_Reservation;
 with Vulkan_Upload_Recording;
 with Vulkan_Device_Upload_FFI;
@@ -7,9 +8,7 @@ with Vulkan_Device_Pipeline_FFI;
 with Compositor_Target_Damage;
 with Vulkan_Scene_Recording;
 with Vulkan_Device_Targets_FFI;
-with System;
 with Vulkan_Context_Owner;
-with Vulkan_Submission;
 package body Desktop_Vulkan_Startup with SPARK_Mode,
   Refined_State => (Engine => (Device, Context, Submission, Targets, Budget, Pool, Damage, Configured, Stopping, Pipeline, Pipeline_Ticket, Backings, Upload, Readback_Storage, Readback_Operation, Coverage, Extents, Writer, Active_Write, Write_Plan, Write_Discard, Batch, Batch_Used, Glyph_Sources, Source_Readers, Reader_Sequence, Transfers, Allocations, Allocated_By, Released_By)) is
    package CP renames Upload_Progress;
@@ -49,7 +48,7 @@ package body Desktop_Vulkan_Startup with SPARK_Mode,
    -- No GPU work owned by the writer: the submission may take other work
    -- that does not touch staged slots (their descriptors are released).
    function Writer_Idle return Boolean is (Writer in Available | Staged);
-   use type CP.Phase, CP.Ticket, G.Pixel_Format;
+   use type CP.Phase, G.Pixel_Format;
    package U renames Vulkan_Upload_Owner;
    Upload : U.State;
    Readback_Storage : U.State;
@@ -74,12 +73,12 @@ package body Desktop_Vulkan_Startup with SPARK_Mode,
    Reader_Sequence : Interfaces.Unsigned_64 := 0;
    Transfers, Allocations : Interfaces.Unsigned_64 := 0;
    type Class_Counts is array (V.Source_Class) of Interfaces.Unsigned_64;
-   Allocated_By, Released_By : Class_Counts := (others => 0);
+   Allocated_By, Released_By : Class_Counts := [others => 0];
    use type Interfaces.Unsigned_64;
    Damage : TD.State := TD.Open (1, 1);
    Configured, Stopping : Boolean := False;
-   use type V.Phase, V.Source_Slot, V.Source_Ticket, P.Ticket, P.Slot, F.Admission, F.Completion,
-     Vulkan_Scene_Recording.Outcome, Vulkan_Scene.Phase, Interfaces.Unsigned_32;
+   use type V.Phase, V.Source_Slot, F.Admission, F.Completion,
+     Vulkan_Scene_Recording.Outcome, Interfaces.Unsigned_32;
    Targets : O.State;
    Budget : O.A.State := O.A.Open (0);
    Pool : O.P.State := O.P.Open (1);
@@ -89,7 +88,7 @@ package body Desktop_Vulkan_Startup with SPARK_Mode,
    Device : D.State;
    Context : Vulkan_Context_Owner.State;
    Submission : Vulkan_Submission.State := Vulkan_Submission.Open (System.Null_Address);
-   use type Vulkan_Context_Owner.Phase, Vulkan_Context_Owner.Child, System.Address;
+   use type Vulkan_Context_Owner.Phase, Vulkan_Context_Owner.Child;
    function Transfers_Submitted return Interfaces.Unsigned_64 is (Transfers);
    function Allocated_In (Class : V.Source_Class) return Interfaces.Unsigned_64 is (Allocated_By (Class));
    function Released_In (Class : V.Source_Class) return Interfaces.Unsigned_64 is (Released_By (Class));
@@ -701,7 +700,6 @@ package body Desktop_Vulkan_Startup with SPARK_Mode,
       if Accepted then TD.Change (Damage, Region); end if;
    end Damage_Output;
    function Admit_Capture (Screen : Vulkan_Scene.A.G.Output) return Capture_Admission is
-      use type O.Phase;
    begin
       if D.Current (Device) = D.Quarantined or else Pipeline = Quarantined or else
          Writer = Unsafe or else V.Current (Submission) = V.Quarantined or else

@@ -86,6 +86,7 @@ package body Intel_GPU_Segment_Window with SPARK_Mode is
    end Retire;
 
    procedure Lemma_No_Overwrite (W : Window; Bytes : Unsigned_32; X, Y : Position) is
+      pragma Unreferenced (Bytes);
    begin
       Lemma_Distance (W);
       pragma Assert (Y - X < Ring_Bytes);

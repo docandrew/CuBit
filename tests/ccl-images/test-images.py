@@ -36,14 +36,14 @@ SAMPLES = {path.name for path in (ROOT / "userspace/ccl/samples").glob("*.ccl")}
 
 class Images(unittest.TestCase):
     def test_efi_generated_loader_allowlist(self):
-        for name in ('efi.img', 'efi/boot/bootx64.efi', 'mach_kernel',
-                     'System/Library/CoreServices/boot.efi',
-                     '.disk/2026-09-26-17-42-25-00.uuid'):
-            self.assertFalse(realizer.generated_loader(name))
-            self.assertTrue(realizer.generated_loader(name, efi=True))
-        for name in ('efi/evil.app', 'System/Library/CoreServices/evil.app',
-                     '.disk/evil.uuid', '.disk/2026-09-26-17-42-25-00.uuid.app',
-                     'apps/evil.app'):
+        # Pure UEFI hybrid ISO via xorriso + appended GPT ESP: only boot.catalog
+        # is generated inside the ISO9660 tree; no GRUB/Apple loader files or
+        # undeclared payloads are allowed.
+        self.assertTrue(realizer.generated_loader('boot.catalog', efi=True))
+        for name in ('boot/grub/grub.cfg', 'efi.img', 'efi/boot/bootx64.efi',
+                     'mach_kernel', 'System/Library/CoreServices/boot.efi',
+                     'efi/evil.app', 'System/Library/CoreServices/evil.app',
+                     '.disk/evil.uuid', 'apps/evil.app'):
             self.assertFalse(realizer.generated_loader(name, efi=True))
 
     def setUp(self):

@@ -4,12 +4,6 @@
 --
 -- Intel 8259A Programmable Interrupt Controller setup and handler routines
 -------------------------------------------------------------------------------
-with Ada.Unchecked_Conversion;
-
---with Config;
---with TextIO;
---with Util; use Util;
-
 package body pic with
     Refined_State => (IRQMaskState => irqMask),
     SPARK_Mode => On

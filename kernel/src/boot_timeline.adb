@@ -16,7 +16,6 @@ package body Boot_Timeline with
 is
    package R renames Boot_Timeline_Records;
    package SP renames System_Publications;
-   use type Virtmem.PhysAddress;
 
    Lock  : Spinlocks.Spinlock;
    State : R.State;

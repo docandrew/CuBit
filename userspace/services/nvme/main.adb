@@ -196,7 +196,6 @@ begin
              words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
          CuBit.Process_Calls.Exit_Process;
       end;
-      return;
    end if;
 
    debugPrint ("NVMe Driver: Initializing controller..." & LF);

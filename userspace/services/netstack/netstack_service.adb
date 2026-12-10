@@ -65,7 +65,6 @@ with IPv6_Frame;
 with IPv6_Header;
 with IPv6_Link;
 with Connection_Table;
-with TCP_Isn;
 with CuBit.Locators;
 with CuBit.Net_Locator;
 with CuBit.Net_Address;
@@ -86,8 +85,6 @@ with CuBit.Net_Management;
 with CuBit.Wifi_Scan;
 with Link_Tracker;
 with Interface_Table;
-with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
 with CuBit.Broker_Domains;
 with CuBit.Domain_Control_IPC;
 with Domain_Control_ABI;
@@ -226,7 +223,6 @@ package body Netstack_Service is
    use type NL.Operation, NM.Operation, NL.Address_Outcome;
    use type Link_Tracker.Transition, Link_Tracker.Outcome;
    PACKET_BUF_PAGES : constant := Frames.Grant_Pages;
-   PACKET_BUF_SIZE  : constant := Frames.Grant_Bytes;
 
    function arpIP (A : Net.IPv4Address) return ARP_Packet.IPv4 is ([A (0), A (1), A (2), A (3)]);
    function netMAC (M : ARP_Packet.MAC) return Net.MACAddress is
@@ -5628,7 +5624,6 @@ package body Netstack_Service is
    --  look once more (it may have submitted before it could see the
    --  word). True if requests wait: do not sleep.
    function armQueues return Boolean is
-      use type Control.Submissions.Count;
       found : Boolean := False;
    begin
       queueEpoch := (if queueEpoch = Unsigned_32'Last then 1 else queueEpoch + 1);
@@ -7411,7 +7406,8 @@ package body Netstack_Service is
                   oldCeiling   : Net_Domain_Ceiling;
                   replyLabel   : Unsigned_32;
                   ignore       : Unsigned_64;
-                  pragma Unreferenced (removed, oldCeiling);
+                  pragma Warnings (Off, removed);
+                  pragma Warnings (Off, oldCeiling);
                begin
                   DCA.Decode_Domain_Target
                     (DCI.Words_Of (msg), Natural (msg.tag.length), targetDomain, valid);

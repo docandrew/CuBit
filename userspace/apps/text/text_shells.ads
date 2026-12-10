@@ -140,7 +140,8 @@ package Text_Shells is
    function Rows_Painted (S : Shell) return Natural;
 private
    type Shell_State;
+   type Shell_State_Access is access Shell_State;
    type Shell is limited record
-      State : access Shell_State;
+      State : Shell_State_Access;
    end record;
 end Text_Shells;

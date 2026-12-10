@@ -87,7 +87,11 @@ package body CuBit.Channel_Servers is
          declare
             Where : constant System.Address := S.Blocks (B);
             --  Declared without Import: every connection starts inactive.
+            pragma Warnings (Off, "default initialization of*");
+            pragma Warnings (Off, "use pragma Import for*");
             Fresh : Block with Address => Where;
+            pragma Warnings (On, "default initialization of*");
+            pragma Warnings (On, "use pragma Import for*");
             pragma Unreferenced (Fresh);
          begin
             null;
@@ -103,8 +107,12 @@ package body CuBit.Channel_Servers is
          return;
       end if;
       declare
+         pragma Warnings (Off, "default initialization of*");
+         pragma Warnings (Off, "use pragma Import for*");
          Into_Limits : New_Limits with Address => Limits_At;
          Into_Order  : New_Order with Address => Order_At;
+         pragma Warnings (On, "default initialization of*");
+         pragma Warnings (On, "use pragma Import for*");
       begin
          if S.Size = 0 then
             declare

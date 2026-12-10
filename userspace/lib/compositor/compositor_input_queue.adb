@@ -1,3 +1,4 @@
+pragma Ada_2022;
 package body Compositor_Input_Queue with SPARK_Mode is
    function Newest (Q : Queue) return Selection is
       Best : Selection := -1;
@@ -72,7 +73,7 @@ package body Compositor_Input_Queue with SPARK_Mode is
       Reserve (Next_Serial, Serial);
       Accepted := Serial /= 0;
       if Accepted then
-         Q := (others => (others => <>));
+         Q := [others => (others => <>)];
          Q (Index'First) := Numbered (Recovery, Serial);
       end if;
    end Recover;
@@ -100,7 +101,7 @@ package body Compositor_Input_Queue with SPARK_Mode is
          Q (Free) := Numbered (Incoming, Next_Serial);
          Result := Appended;
       else
-         Q := (others => (others => <>));
+         Q := [others => (others => <>)];
          Q (Index'First) := Numbered (Recovery, Next_Serial);
          Result := Resynchronized;
       end if;

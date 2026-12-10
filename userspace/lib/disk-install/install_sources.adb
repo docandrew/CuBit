@@ -319,7 +319,11 @@ package body Install_Sources is
       Item := Storehouse.Digest (Converted);
    end From_Hex;
 
-   function Hex (Item : Storehouse.Digest) return String is (Records.Hex (Records.Digest (Item)));
+   function Hex (Item : Storehouse.Digest) return String is
+      Converted : constant Records.Digest := Records.Digest (Item);
+   begin
+      return Records.Hex (Converted);
+   end Hex;
 
    --  The live system's generations stay behind (an installed system
    --  starts at generation 1).

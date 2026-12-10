@@ -1,3 +1,4 @@
+pragma Ada_2022;
 package body Vulkan_Owned_Target_FFI with SPARK_Mode => Off is
    function Native_Bind (Description, A, B, C, Submission : System.Address) return Interfaces.Unsigned_32
      with Import, Convention => C, External_Name => "cubit_vulkan_owned_targets_bind";
@@ -32,7 +33,7 @@ package body Vulkan_Owned_Target_FFI with SPARK_Mode => Off is
       Slot : Interfaces.Unsigned_32; Repair : Compositor_Damage.State;
       Result : out Interfaces.Unsigned_32)
    is
-      Values : Native_Regions := (others => (others => 0));
+      Values : Native_Regions := [others => (others => 0)];
       B : Compositor_Damage.Box;
    begin
       pragma Assert (Native_Region'Size = 16 * 8);

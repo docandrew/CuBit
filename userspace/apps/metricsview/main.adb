@@ -23,7 +23,6 @@ with CuBit.UI.Input;
 with CuBit.UI.State;
 with Clipboard_Chords;
 with Charts_Format;
-with Dash_Feeds;
 with Dash_Files;
 with Dash_Model;
 with Dash_Query_Feeds;
@@ -35,7 +34,6 @@ with Startup;
 procedure Main is
    package Keys renames CuBit.Keys;
    use type Clipboard_Chords.Command;
-   use type Dash_Feeds.Status;
    use type Dash_View.Key;
 
    WINDOW_WIDTH : constant := 1180;

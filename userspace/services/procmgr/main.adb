@@ -29,7 +29,6 @@ with Driver_Log_Issuances;
 with CuBit.Console_Route;
 with Source_Notices;
 with CuBit.Log_Sources;
-with Ada.Unchecked_Conversion;
 with Ada.Unchecked_Deallocation;
 with Config_Worker_Startup;
 with Interfaces; use Interfaces;
@@ -42,9 +41,7 @@ with Boot_Generations;
 with System_Generation_Records.Reading;
 with Storehouse.Hashing;
 with CuBit.Service_Replacement;
-with CuBit.Kernel_ABI;
 with CuBit.Owned_Reservations;
-with CuBit.Kernel_Calls;
 with CCL.Declarations;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -53,7 +50,6 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Control;
-with CuBit.Handles.Devices;
 with CuBit.Handles.Notifications;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Lines;
@@ -63,8 +59,6 @@ with CuBit.Startup_Tables;
 with CuBit.Startup_Builder;
 with CuBit.Launch_Envelopes;
 with CuBit.Service_Exchange;
-with CuBit.Launch_Configurations;
-with Launch_Configuration;
 with CuBit.Process_IDs.Text;
 with CuBit.Audio_Control;
 with CuBit.Clock_Control;
@@ -132,7 +126,6 @@ with CuBit.Launch_Policy; use CuBit.Launch_Policy;
 with CuBit.Capability_Grants;
 with CuBit.Identity_Tables;
 with CuBit.Process_List;
-with Intel_GPU_Broker_Request;
 with Intel_Render_Launch_Client;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
@@ -267,7 +260,6 @@ procedure main is
    --  Read_Only, Write_Only, Read_Write).
    Read_Write_Grant : constant H.Rights :=
      (Read => True, Write => True, Grant => True, others => False);
-   Write_Grant      : constant H.Rights := (Write => True, Grant => True, others => False);
 
    --  A manifest's rights byte (CCL.Manifests Rights_Kind: 1 read, 2 write,
    --  3 both) as the rights of the copy.
@@ -349,7 +341,6 @@ procedure main is
    FS_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    FS_Window_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    FS_Window_Ready : Boolean := False;
-   fileBufferUsable : Boolean := True;
 
    --  Shared memory buffer for config service policy and setting queries.
    Config_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
@@ -1113,7 +1104,6 @@ procedure main is
    function ensureBuffer (needed : Unsigned_64) return Boolean is
       newPages      : Natural;
       extra         : Natural;
-      ret           : Unsigned_64;
    begin
       if needed <= Unsigned_64 (bufCapacity) then
          return True;
@@ -1187,7 +1177,6 @@ procedure main is
         (Offset : Natural; Count : Positive;
          Transferred : out Natural; Success : out Boolean)
       is
-         Ok : Boolean;
       begin
          Transferred := 0;
          Success := False;
@@ -1215,16 +1204,12 @@ procedure main is
          begin
             Dst := Src;
          end;
-         Ok := True;
          Transferred := Count;
-         Success := Ok;
+         Success := True;
       end Transfer;
       package Reader is new Windowed_Reads (1024 * 1024, Transfer);
    begin
       Last_Read_Timed_Out := False;
-      if not fileBufferUsable then
-         return 0;
-      end if;
       if name'Length = 0 or else
          name'Length > CuBit.Filesystems.MAXIMUM_PATH_BYTES
       then
@@ -1299,9 +1284,6 @@ procedure main is
    REQ_FRAMEBUFFER  : constant Unsigned_8 := 1;
    REQ_SERVICE      : constant Unsigned_8 := 2;
    REQ_NOTIFICATION : constant Unsigned_8 := 7;
-
-   --  Stream notification label
-   OP_STREAM_AVAILABLE : constant Unsigned_32 := 16#0706#;
 
    --  Config store IPC label
    OP_CONFIG_GET : constant Unsigned_32 := 16#0600#;
@@ -2392,6 +2374,7 @@ procedure main is
       Requested : CuBit.Network_Authority.Scope := CuBit.Network_Authority.Denied_Scope)
      return Boolean
    is
+      pragma Unreferenced (Param1);
       Index : constant Launches.Index := launchIndex (attenuateFor);
    begin
       if Index = 0 then
@@ -2571,6 +2554,7 @@ procedure main is
       if Valid (P.Service) then
          declare
             Closed : HIPC.Close_Result;
+            pragma Unreferenced (Closed);
          begin
             Closed := HIPC.Close (P.Service);
          end;
@@ -2657,8 +2641,8 @@ procedure main is
       Request.words (SX.Role_Word) := Role;
       Tag := HIPC.Call_With
         (PH.Device_Manager, Request, CuBit.Messages.Wait_Forever,
-         (1 => HIPC.Copied (if Badge = 0 then Copy (Service, Read_Write_Grant)
-                            else Badged (Service, Read_Write_Grant, Badge))), 0).Tag;
+         [1 => HIPC.Copied (if Badge = 0 then Copy (Service, Read_Write_Grant)
+                            else Badged (Service, Read_Write_Grant, Badge))], 0).Tag;
       if Tag.label /= SX.Reply_OK then
          debugPrint ("procmgr: devmgr did not take a service endpoint" & LF);
       end if;
@@ -2933,7 +2917,6 @@ procedure main is
    WITHHELD_SCOPE : constant Unsigned_8 := Unsigned_8'Last;
 
    SANDBOX_NONE       : constant Unsigned_8 := 0;
-   SANDBOX_RUN_FOLDER : constant Unsigned_8 := 1;
    SANDBOX_APP_FOLDER : constant Unsigned_8 := 2;
 
    ---------------------------------------------------------------------------
@@ -4166,7 +4149,7 @@ procedure main is
          use type H.ABI.Refusal;
       begin
          Handle := ST.No_Handle;
-         if Bootstrap_Count >= ST.Maximum_Entries then
+         if Bootstrap_Count = ST.Maximum_Entries then
             Outcome := SB.Out_Of_Memory;
             return;
          end if;
@@ -4204,7 +4187,6 @@ procedure main is
       is
          package PD renames CuBit.Program_Descriptions;
          use type PD.Connector_Direction;
-         use type SB.Mint_Outcome;
          Result : CuBit.Outlet_Rings.Table;
          S : PD.Signature;
          Decoded : Boolean;
@@ -5163,9 +5145,7 @@ procedure main is
                            " is not approved by the startup plan");
          else
             Windows := acpiWindows;
-            if Windows.Count > AHA.Maximum_IO_Windows
-              or else View.Declared.Count + SB.Self_Entries + Windows.Count > ST.Maximum_Entries
-            then
+            if View.Declared.Count + SB.Self_Entries + Windows.Count > ST.Maximum_Entries then
                Outcome := SB.Limit_Reached;
                Warnings.Warn ("procmgr: ACPI hardware refused: " & name &
                               "'s startup table has no room for its windows");
@@ -5182,7 +5162,7 @@ procedure main is
                         Word : Unsigned_64 := ST.No_Handle;
                      begin
                         Placed := SB.Not_Available;
-                        if ACPI_Window_Total >= AHA.Maximum_IO_Windows then
+                        if ACPI_Window_Total = AHA.Maximum_IO_Windows then
                            Placed := SB.Limit_Reached;
                            return;
                         end if;
@@ -6050,7 +6030,6 @@ procedure main is
             then
                declare
                   package SPC renames CuBit.Service_Publication_Catalog;
-                  use type SB.Mint_Outcome;
                   P : constant SPC.Service_Publication :=
                     SPC.Publication_Of (View.Caps (View.Request_Of (I)).Param0);
                   Pub_Mem : constant MO.Memory := Publication_Offers.Memory_Of (P);
@@ -6354,7 +6333,7 @@ procedure main is
             --  from the registered Config (Config_Worker_Startup).
             Attachment.tag := HIPC.Call_With
               (PH.Config, Attachment, CuBit.Messages.Wait_Forever,
-               (1 => HIPC.Copied (Badged (Child.Mailbox, H.Read_Write, Config_Worker_Startup.Worker_Request_Tag))), 0).Tag;
+               [1 => HIPC.Copied (Badged (Child.Mailbox, H.Read_Write, Config_Worker_Startup.Worker_Request_Tag))], 0).Tag;
             if Attachment.tag.label /= REPLY_OK or Attachment.tag.length /= 1
               or Attachment.tag.protocol /= 0 or Attachment.tag.reserved /= 0
               or Attachment.words /= [0, 0, 0, 0]
@@ -9846,10 +9825,10 @@ procedure main is
             if Known /= 0 and then Valid (Records.Values (Known).Mailbox) then
                Given := HIPC.Reply_With
                  (sender, Reply_Message,
-                  (1 => HIPC.Copied
+                  [1 => HIPC.Copied
                           (Badged (Records.Values (Known).Mailbox,
                                    H.Rights'(Write | Grant => True, others => False),
-                                   Spec.Sink_Badge))));
+                                   Spec.Sink_Badge))]);
             end if;
             if Known = 0 or else not Valid (Records.Values (Known).Mailbox)
               or else Given.Outcome = HIPC.Refused
@@ -9876,7 +9855,13 @@ procedure main is
       CSink : Boolean;
       SMail : H.Endpoint;
       SPID : Process_ID;
-      pragma Unreferenced (RLabel, RW0, RW1, SBadge, CSink, SMail, SPID);
+      pragma Warnings (Off, RLabel);
+      pragma Warnings (Off, RW0);
+      pragma Warnings (Off, RW1);
+      pragma Warnings (Off, SBadge);
+      pragma Warnings (Off, CSink);
+      pragma Warnings (Off, SMail);
+      pragma Warnings (Off, SPID);
    begin
       executeStartChild (sender, msg, Spec_Carried, True, RLabel, RW0, RW1, CSink, SMail, SBadge, SPID);
    end handleStartChild;
@@ -9983,7 +9968,8 @@ procedure main is
    procedure releaseChild (sender : Process_ID; msg : Message) is
       RLabel : Unsigned_32;
       RW0 : Unsigned_64;
-      pragma Unreferenced (RLabel, RW0);
+      pragma Warnings (Off, RLabel);
+      pragma Warnings (Off, RW0);
    begin
       executeReleaseChild (sender, msg, True, RLabel, RW0);
    end releaseChild;
@@ -10050,10 +10036,10 @@ procedure main is
                if Carry_Sink and then Valid (Sink_Mailbox) then
                   Res := HIPC.Call_With
                     (PH.Device_Manager, Receipt_Msg, Deadline_After (5_000),
-                     (1 => HIPC.Copied
+                     [1 => HIPC.Copied
                              (Badged (Sink_Mailbox,
                                       H.Rights'(Write | Grant => True, others => False),
-                                      Sink_Badge))), 0);
+                                      Sink_Badge))], 0);
                   if not Res.Answered or else not Res.Sent_Taken then
                      declare
                         Known : constant Records.Index := Records.Find (Started_PID);
@@ -11085,7 +11071,8 @@ procedure main is
       end Mint_Default;
       Res    : Domain_ABI.Outcome;
       Reg_OK : Boolean;
-      pragma Unreferenced (Res, Reg_OK);
+      pragma Warnings (Off, Res);
+      pragma Warnings (Off, Reg_OK);
    begin
       if not H.Valid (PH.Domain_Authority) then
          return;
@@ -11442,7 +11429,7 @@ procedure main is
                Sub_Ids    : array (DR.Domain_Index) of DI.Domain_Identity := [others => DI.No_Domain];
                Sub_Marked : array (DR.Domain_Index) of Boolean := [others => False];
                Sub_Count  : DR.Domain_Count := 0;
-               pragma Unreferenced (Reg_OK);
+               pragma Warnings (Off, Reg_OK);
             begin
                if not Is_System_Caller then
                   Reply_Domain_Control (Sender, DCA.Reply_Broker_Denied);
@@ -11856,7 +11843,7 @@ begin
                               protocol => 0, ipc => <>, reserved => 0);
             Watch_Res := HIPC.Call_With
               (PH.Device_Manager, Watch_Msg, Deadline_After (1_000),
-               (1 => HIPC.Moved (Devmgr_Waker)), 0);
+               [1 => HIPC.Moved (Devmgr_Waker)], 0);
             if not Watch_Res.Sent_Taken then
                Ignore_Close := N.Close (Devmgr_Waker);
             end if;

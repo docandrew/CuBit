@@ -2,6 +2,8 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
+with TCP_Acceptance; use TCP_Acceptance;
+
 package body TCP_Endpoint with SPARK_Mode is
 
    --  Counts below 2**30 add the same way as sequence numbers.
@@ -56,6 +58,7 @@ package body TCP_Endpoint with SPARK_Mode is
    procedure Read (E : in out Endpoint; P : Chunks.Pool; Output : out Receives.Byte_Array;
                    Got : out Receives.Byte_Count)
    is
+      pragma Unreferenced (P);
    begin
       Receives.Read (E.R, Output, Got);
       Sync_Receive (E.C, E.R);
@@ -69,6 +72,7 @@ package body TCP_Endpoint with SPARK_Mode is
    end Write;
 
    procedure Close (E : in out Endpoint; P : Chunks.Pool) is
+      pragma Unreferenced (P);
    begin
       TCP_Connection.Close (E.C);
    end Close;
@@ -301,6 +305,7 @@ package body TCP_Endpoint with SPARK_Mode is
    end Segment_Arrived;
 
    procedure Timeout (E : in out Endpoint; P : Chunks.Pool) is
+      pragma Unreferenced (P);
    begin
       if E.C.St in Established .. Time_Wait then
          E.Rtx := E.C.Snd_Una;

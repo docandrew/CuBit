@@ -3,7 +3,6 @@
 --  "render", optional) through the Mesa_Service bridge.
 ------------------------------------------------------------------------------
 with Interfaces.C;
-with CuBit.Handles;
 with Mesa_Service;
 with Startup;
 

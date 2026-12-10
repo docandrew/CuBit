@@ -17,7 +17,6 @@ with System;
 with CuBit.Display_Planes;
 
 package Desktop_Pointer_Plane is
-   use type Interfaces.Unsigned_64;
    package DPL renames CuBit.Display_Planes;
 
    --  After output zero's display lease: query planes, create the pointer.

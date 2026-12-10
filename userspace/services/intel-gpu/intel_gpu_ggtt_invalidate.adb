@@ -1,4 +1,3 @@
-with Interfaces; use Interfaces;
 with Intel_GPU_Native_Reset;
 with Intel_GPU_GGTT_Mapping;
 with Intel_GPU_TLB_Registers;

@@ -283,7 +283,7 @@ package body Intel_GPU_Buffer_Handles with SPARK_Mode is
         not Backing.Ready or else not Replies.Valid (Backing)
       then return; end if;
       for I in 1 .. Object.Used loop
-         declare Previous : Replies.Backing := Read_Item (Object, I).Backing; begin
+         declare Previous : constant Replies.Backing := Read_Item (Object, I).Backing; begin
             -- Closed objects continue reserving their backing range.
             if not Read_Item (Object, I).Released and then Previous.Ready and then
               (not Replies.Same_Arena (Previous, Backing) or else
@@ -360,7 +360,7 @@ package body Intel_GPU_Buffer_Handles with SPARK_Mode is
         not Replies.Same_Arena (Read_Item (Object, Index).Backing, Backing)
       then return; end if;
       for I in 1 .. Object.Used loop
-         declare Other : Replies.Backing := Read_Item (Object, I).Backing; begin
+         declare Other : constant Replies.Backing := Read_Item (Object, I).Backing; begin
             if I /= Index and then not Read_Item (Object, I).Released and then Other.Ready and then
               (not Replies.Same_Arena (Other, Backing) or else
                (Other.CPU_Address < Backing.CPU_Address + Backing.Bytes and then

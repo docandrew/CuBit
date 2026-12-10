@@ -24,6 +24,7 @@ package body Device_Memory_Authority with SPARK_Mode is
    procedure Lemma_PCI_Config_Read_Only_Uncached
      (Cap : Capability; M : Physical_Ranges.Map;
       Base, Bytes : Unsigned_64; Mode : Access_Mode) is
+      pragma Unreferenced (Mode);
    begin
       pragma Assert (Kind_Of (Cap.authorityTag) = Physical_Ranges.PCI_Config_Memory);
       for P in Physical_Ranges.Page_Of (Base) .. Physical_Ranges.Page_Of (Base + (Bytes - 1)) loop
@@ -39,6 +40,7 @@ package body Device_Memory_Authority with SPARK_Mode is
    procedure Lemma_Data_Uncached_Alone
      (Cap : Capability; M : Physical_Ranges.Map;
       Base, Bytes : Unsigned_64; Mode : Access_Mode) is
+      pragma Unreferenced (Mode);
    begin
       pragma Assert (Kind_Of (Cap.authorityTag) = Physical_Ranges.Data_Memory);
       for P in Physical_Ranges.Page_Of (Base) .. Physical_Ranges.Page_Of (Base + (Bytes - 1)) loop
@@ -59,6 +61,7 @@ package body Device_Memory_Authority with SPARK_Mode is
      (Cap : Capability; M : Physical_Ranges.Map;
       Base, Bytes : Unsigned_64; Mode : Access_Mode)
    is
+      pragma Unreferenced (Cap, Mode);
    begin
       if Physical_Ranges.Device_Bytes (M, Base, Bytes)
         and then Physical_Ranges.NVS_Page (M, Physical_Ranges.Page_Of (Base))
@@ -76,6 +79,7 @@ package body Device_Memory_Authority with SPARK_Mode is
    procedure Lemma_Firmware_Mapping_Excludes_RAM
      (Cap : Capability; M : Physical_Ranges.Map;
       Base, Bytes : Unsigned_64; Mode : Access_Mode) is
+      pragma Unreferenced (Mode);
    begin
       Physical_Ranges.Lemma_Firmware_Range_Excludes_RAM
         (M, Base, Base + (Bytes - 1), Kind_Of (Cap.authorityTag));
@@ -107,6 +111,7 @@ package body Device_Memory_Authority with SPARK_Mode is
    function Explain
      (Cap : Capability; M : Physical_Ranges.Map;
       Base, Bytes : Unsigned_64; Mode : Access_Mode) return Explanation is
+      pragma Unreferenced (Cap, Mode);
    begin
       if not Physical_Ranges.Device_Bytes (M, Base, Bytes) then
          return Explain_Mint (M, Base, Bytes);
@@ -118,6 +123,7 @@ package body Device_Memory_Authority with SPARK_Mode is
    procedure Lemma_Authorized_Mapping_Excludes_RAM
      (Cap : Capability; M : Physical_Ranges.Map;
       Base, Bytes : Unsigned_64; Mode : Access_Mode) is
+      pragma Unreferenced (Cap, Mode);
    begin
       Physical_Ranges.Lemma_Device_Range_Excludes_RAM
         (M, Base, Base + (Bytes - 1));
@@ -133,6 +139,7 @@ package body Device_Memory_Authority with SPARK_Mode is
    procedure Lemma_Attenuation_Does_Not_Amplify
      (Child, Parent : Capability; Base, Bytes : Unsigned_64; Mode : Access_Mode)
    is
+      pragma Unreferenced (Base, Bytes, Mode);
    begin
       pragma Assert (Child.rights (RIGHT_READ) <= Parent.rights (RIGHT_READ));
       pragma Assert (Child.rights (RIGHT_WRITE) <= Parent.rights (RIGHT_WRITE));

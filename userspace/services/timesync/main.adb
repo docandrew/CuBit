@@ -26,7 +26,6 @@ with CuBit.Monotonic;
 --  clock.svc through the separately authorized clock-control endpoint.
 --  clock.svc applies its own floor, step bound and authentication policy.
 procedure Main is
-   use ASCII;
 
    Network : constant CuBit.Handles.Endpoint := Startup.Ntp;
    OK_Label : constant Unsigned_32 := 16#F000#;
@@ -52,7 +51,6 @@ procedure Main is
    Stream_Allocation : constant Unsigned_64 := CuBit.Process_Calls.Grow_Heap (Stream_Bytes);
    Arena : Channels.Arena;
    Stream : Channels.Stream;
-   Wait_Token : Unsigned_64 := 16#7153_0000_0000_0000#;
    Granted, Hardware_Nonces : Boolean;
 
    --  Servers that answered Kiss-o'-Death are not asked again until the

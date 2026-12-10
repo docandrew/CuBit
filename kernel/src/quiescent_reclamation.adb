@@ -9,12 +9,14 @@ package body Quiescent_Reclamation with SPARK_Mode => On is
 
     procedure Prove_Idle_CPU_Blocks (Current : Counters; CPU : CPU_Index;
                                      Online : CPU_Set) is
+        pragma Unreferenced (Online);
     begin
         -- The snapshot equals the current counter, so it is not exceeded.
         pragma Assert (not (Current (CPU) > Current (CPU)));
     end Prove_Idle_CPU_Blocks;
 
     procedure Prove_Monotonic (Current, Retired_At : Counters; CPU : CPU_Index) is
+        pragma Unreferenced (Retired_At);
     begin
         pragma Assert (Next_Count (Current (CPU)) >= Current (CPU));
     end Prove_Monotonic;

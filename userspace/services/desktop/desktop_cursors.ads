@@ -5,6 +5,7 @@
 --  Nominal Xcursor size: 24
 --  Pixel format: premultiplied ARGB
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with Interfaces;
 
 package Desktop_Cursors is
@@ -28,16 +29,16 @@ package Desktop_Cursors is
    end record;
 
    type Cursor_Metadata_Table is array (Cursor_ID) of Cursor_Metadata;
-   Metadata : constant Cursor_Metadata_Table := (
+   Metadata : constant Cursor_Metadata_Table := [
       Arrow => (Width => 19, Height => 28, Hotspot_X => 2, Hotspot_Y => 2, Offset => 0),
       Text => (Width => 12, Height => 24, Hotspot_X => 5, Hotspot_Y => 10, Offset => 532),
       Horizontal_Resize => (Width => 25, Height => 18, Hotspot_X => 11, Hotspot_Y => 7, Offset => 820),
       Vertical_Resize => (Width => 18, Height => 25, Hotspot_X => 7, Hotspot_Y => 11, Offset => 1270),
       Diagonal_Resize => (Width => 21, Height => 21, Hotspot_X => 9, Hotspot_Y => 9, Offset => 1720)
-   );
+   ];
 
    type Pixel_Array is array (Natural range <>) of Interfaces.Unsigned_32;
-   Pixels : constant Pixel_Array (0 .. 2160) := (
+   Pixels : constant Pixel_Array (0 .. 2160) := [
       16#0000_0000#, 16#0100_0000#, 16#1F1D_1D1D#, 16#0300_0000#, 16#0200_0000#, 16#0100_0000#,
       16#0000_0000#, 16#0000_0000#, 16#0000_0000#, 16#0000_0000#, 16#0000_0000#, 16#0000_0000#,
       16#0000_0000#, 16#0000_0000#, 16#0000_0000#, 16#0000_0000#, 16#0000_0000#, 16#0000_0000#,
@@ -399,5 +400,5 @@ package Desktop_Cursors is
       16#0000_0000#, 16#0100_0000#, 16#0100_0000#, 16#0100_0000#, 16#0100_0000#, 16#0100_0000#,
       16#0100_0000#, 16#0100_0000#, 16#0100_0000#, 16#0100_0000#, 16#0000_0000#, 16#0000_0000#,
       16#0000_0000#
-   );
+   ];
 end Desktop_Cursors;

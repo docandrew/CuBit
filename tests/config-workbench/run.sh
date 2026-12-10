@@ -12,7 +12,7 @@ case "$mode" in interactive|--test|--apps-test|--reuse) ;; *) echo 'Unknown mode
 if [[ $mode != --reuse ]]; then mkdir "$results"; fi
 python3 tests/config-workbench/check-schema-keys.py
 make -C kernel ccl-workbench desktop display clock logstore config config-storage procmgr devmgr ccl-manifest
-make -C kernel iso
+make -C kernel boot-img
 if [[ $mode == --apps-test ]]; then
     # Uses the ordinary desktop startup and exact same staging recipe as the
     # launchers, but writes only our new disposable result disk. The base is
@@ -36,8 +36,12 @@ else
     # Reuse retains the exact boot snapshot and database; never restage files
     # over a running or previously edited disk behind the user's back.
     test -f "$results/disk.img"
+    ovmf=$(python3 tools/make_cubit_esp.py --print-ovmf)
     GDK_BACKEND=x11 qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 512M \
-      -cdrom kernel/cubit_kernel.iso -drive "file=$results/disk.img,if=none,id=nvme0,format=raw" \
+      -drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf" \
+      -drive "file=kernel/cubit_boot.img,if=none,id=esp,format=raw,readonly=on" \
+      -device virtio-blk-pci,drive=esp,bootindex=0 \
+      -drive "file=$results/disk.img,if=none,id=nvme0,format=raw" \
       -device nvme,serial=cubit-config-demo,drive=nvme0 -device virtio-vga \
       -display gtk,zoom-to-fit=on -serial "file:$results/serial.log" -no-reboot
 fi

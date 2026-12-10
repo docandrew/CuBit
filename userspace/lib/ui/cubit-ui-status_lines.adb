@@ -81,7 +81,7 @@ package body CuBit.UI.Status_Lines is
       Shown_Right, Room, Right_W : Natural;
       Text_Box : Rect;
       Clipped : Canvas;
-      Lead_Text : String := Lead;
+      Lead_Text : constant String := Lead;
       Pen : Natural;
       Last : Hint_Count;
       Text_Y : constant Natural := R.y + (if R.h > UI_Text_Height then (R.h - UI_Text_Height) / 2 else 0);

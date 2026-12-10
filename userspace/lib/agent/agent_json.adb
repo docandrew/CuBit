@@ -147,14 +147,13 @@ package body Agent_Json with SPARK_Mode is
 
       --  Doc's nodes so far keep the post's shape (Next within the nodes).
       function Shaped return Boolean is
-        (Doc.Count <= Maximum_Nodes and then
-         (for all J in 1 .. Doc.Count =>
-            Doc.Nodes (J).Next in J + 1 .. Doc.Count + 1 and then
-            Doc.Nodes (J).First in Text'Range and then
-            Doc.Nodes (J).Last in Doc.Nodes (J).First .. Text'Last and then
-            (if Doc.Nodes (J).Kind = String_Node then
-               Doc.Nodes (J).Last > Doc.Nodes (J).First and then
-               Text (Doc.Nodes (J).First) = '"' and then Text (Doc.Nodes (J).Last) = '"')));
+        (for all J in 1 .. Doc.Count =>
+           Doc.Nodes (J).Next in J + 1 .. Doc.Count + 1 and then
+           Doc.Nodes (J).First in Text'Range and then
+           Doc.Nodes (J).Last in Doc.Nodes (J).First .. Text'Last and then
+           (if Doc.Nodes (J).Kind = String_Node then
+              Doc.Nodes (J).Last > Doc.Nodes (J).First and then
+              Text (Doc.Nodes (J).First) = '"' and then Text (Doc.Nodes (J).Last) = '"'));
 
       function Stacked return Boolean is
         (for all K in 1 .. Depth => Stack (K) <= Doc.Count and then

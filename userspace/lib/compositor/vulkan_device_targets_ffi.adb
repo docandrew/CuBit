@@ -1,3 +1,4 @@
+pragma Ada_2022;
 package body Vulkan_Device_Targets_FFI with SPARK_Mode => Off is
    -- Mirrors cubit_vulkan_device_targets: four native pointers, then uint32.
    -- No ownership or handles escape this process-private metadata boundary.
@@ -18,11 +19,11 @@ package body Vulkan_Device_Targets_FFI with SPARK_Mode => Off is
       use type Interfaces.Unsigned_32;
    begin
       Description := System.Null_Address;
-      Requests := (others => System.Null_Address);
+      Requests := [others => System.Null_Address];
       Allowed_Types := 0;
       if Native_Prepare (Width, Height, Native'Access) = 0 then
          Description := Native.Description;
-         Requests := (Native.A, Native.B, Native.C);
+         Requests := [Native.A, Native.B, Native.C];
          Allowed_Types := Native.Allowed;
       end if;
    end Prepare;

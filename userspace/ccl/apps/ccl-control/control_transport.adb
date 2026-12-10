@@ -4,12 +4,10 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Net_Channels;
 with CCL_Native_Bindings;
 with CuBit.Monotonic;
-with CuBit.Process_Calls;
 
 package body Control_Transport is
    package Channels renames CuBit.Net_Channels;
    Ring_Size : constant := 8192;
-   Buffer_Bytes : constant := Channels.Layout.Header_Bytes + 2 * Ring_Size;
    Stream : Channels.Stream;       --  the connection: arena buffer 1, wait bit 1
    Listener : Channels.Stream;     --  the listener: arena buffer 0, wait bit 0
    Arena : Channels.Arena;

@@ -63,7 +63,6 @@ package body Files_Operations is
    Scan_Index : Natural := 0;
    Scan_Handle, Source_Handle, Target_Handle : Unsigned_64 := 0;
    Scan_Pages : Files_Pages.Cursor_State;
-   Position : Unsigned_64 := 0;
    --  The copy in flight: bytes counted so far, and when a busy one is
    --  asked again.
    Copied : Unsigned_64 := 0;
@@ -318,7 +317,6 @@ package body Files_Operations is
    begin
       Attempt := 1;
       Item_Policy := Policy_For_All;
-      Position := 0;
       if Current_Kind = Delete_Operation or else Deleting_After_Copy then
          if Files_Plan.Kind (The_Plan.all, Index) = Files_Plan.Folder_Item then
             Send_Path (Remove_Dir, FQ.Queue_Rmdir, Source_Path);

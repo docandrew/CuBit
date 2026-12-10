@@ -2,7 +2,6 @@ with System.Machine_Code;
 with CuBit.Busy_Poll;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
-with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Protocols;
 with Fs_Server.Copies; use Fs_Server.Copies;
 with Fs_Server.Directory_Requests; use Fs_Server.Directory_Requests;
@@ -22,7 +21,6 @@ with Memory_Object_ABI;
 package body Fs_Server.Client_Queues is
 
    use ASCII;
-   use type FQueues.Submissions.Index;
    use type Memory_Object_ABI.Outcome;
 
    --  Arenas a client lent before its queue pair: taken in when it opens.
@@ -607,7 +605,6 @@ package body Fs_Server.Client_Queues is
 
 
    function queuesPending return Boolean is
-      use type FQueues.Submissions.Count;
    begin
       for q in clientQueues'Range loop
          if clientQueues (q).owner /= No_Process then
@@ -657,7 +654,6 @@ package body Fs_Server.Client_Queues is
    --  About to block: arm each queue's wake word so its client kicks, then
    --  look once more. True if requests wait: do not block.
    function armClientQueues return Boolean is
-      use type FQueues.Submissions.Count;
       found : Boolean := False;
    begin
       clientQueueEpoch :=

@@ -840,6 +840,7 @@ procedure Main is
                E.Key := Key_Value;
                E.Key_Length := Key_Length;
                Key_Value := [others => ' '];
+               pragma Inspection_Point (Key_Value);
             end;
             declare
                Body_Length : constant Natural := Llm_Requests.Body_Length

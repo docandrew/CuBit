@@ -1,4 +1,3 @@
-with System;
 with Intel_GPU_Render_Sessions;
 -- The controller's storage prefix (Intel_GPU_Render_Sessions.Layout).
 package Intel_GPU_Render_Control.Layout with SPARK_Mode => Off is

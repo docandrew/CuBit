@@ -66,10 +66,7 @@ procedure Main is
    Answer_Ms : constant := 30_000;
    Fault_Ms : constant := 3_000;
    Reap_Ms : constant := 300;
-   Retire_Ms : constant := 3_000;
 
-   Process_Manager : constant CuBit.Handles.Endpoint :=
-     CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager);
    --  Its Launch badge into the user session (CAP-012).
    Launch : constant CuBit.Handles.Endpoint :=
      CuBit.Handles.Services.Process_Manager.Handle (Startup.Launch);

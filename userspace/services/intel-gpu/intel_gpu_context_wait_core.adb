@@ -1,4 +1,3 @@
-with Intel_GPU_GuC_Context_Event;
 package body Intel_GPU_Context_Wait_Core is
    use Interfaces;
    package Life renames Intel_GPU_GuC_Context_Lifecycle;

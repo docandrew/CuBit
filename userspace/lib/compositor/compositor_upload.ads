@@ -23,7 +23,7 @@ package Compositor_Upload with SPARK_Mode, Pure is
    procedure Make (Width, Height : Edge; Buffer_Size : Byte_Count;
       Region : Rectangle; Offset : Byte_Count; Row_Pixels : Edge;
       Kind : Pixel_Format; P : out Plan; Accepted : out Boolean)
-     with Post => Accepted = Valid (P) and (if Accepted then
+     with Post => (Accepted = Valid (P)) and (if Accepted then
        Area (P) = Region and Image_Width (P) = Width and Image_Height (P) = Height and
        Capacity (P) = Buffer_Size and Buffer_Offset (P) = Offset and
        Row_Length (P) = Row_Pixels and Format (P) = Kind);
@@ -38,7 +38,7 @@ package Compositor_Upload with SPARK_Mode, Pure is
    procedure Row_Chunk (Width, Height, First_Row, Last_Row : Edge; Buffer_Size : Byte_Count;
       Kind : Pixel_Format; P : out Plan; Accepted : out Boolean;
       Row_Pixels : Edge := 0)
-     with Post => Accepted = Valid (P) and (if Accepted then
+     with Post => (Accepted = Valid (P)) and (if Accepted then
        Area (P).X = 0 and Area (P).Y = First_Row and Area (P).Width = Width and
        Area (P).Height > 0 and Area (P).Y + Area (P).Height <= Last_Row and
        Last_Row <= Height and

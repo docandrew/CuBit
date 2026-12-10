@@ -700,6 +700,7 @@ is
       Requested : CapabilityRights;
       Result    : out Transfer_Result)
    is
+      pragma Unreferenced (Observer);
    begin
       Transfer_Memory_Into_Table
         (T         => T,

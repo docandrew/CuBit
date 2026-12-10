@@ -15,7 +15,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with System; use System;
+with System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with Capability_ABI;

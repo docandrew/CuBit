@@ -7,7 +7,6 @@
 with CuBit.Process_Calls;
 with CuBit.Console_Route;
 with CuBit.Waits;
-with CuBit.Readiness;
 with Interfaces; use Interfaces;
 
 with CuBit.Messages; use CuBit.Messages;
@@ -31,7 +30,6 @@ procedure main is
    Bench : constant CuBit.Handles.Endpoint := Startup.Ipc_Test;
    OP_BENCH_ECHO  : constant Unsigned_32 := 16#0910#;
    OP_BENCH_DIE   : constant Unsigned_32 := 16#0911#;
-   OP_BENCH_HOLD  : constant Unsigned_32 := 16#0912#;
    --  IPC-013 H1: a call that moves one handle to the server, which moves it
    --  back in the reply (CALL_WITH_HANDLES, WAIT Offered, REPLY_WITH_HANDLES).
    OP_BENCH_HANDLE_ECHO : constant Unsigned_32 := 16#0913#;
@@ -45,9 +43,7 @@ procedure main is
 
    WARMUP_COUNT : constant Natural := 64;
    SYNC_COUNT   : constant Natural := 20_000;
-   ASYNC_COUNT  : constant Natural := 8_192;
    KERNEL_COUNT : constant Natural := 20_000;
-   TOKEN_BASE   : constant Unsigned_64 := 16#B100_0000#;
 
    ok : Boolean := True;
 

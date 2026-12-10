@@ -7,8 +7,6 @@
 -- user-mode OS features before the filesystem is available.
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
-with System; use System;
-with System.Storage_Elements; use System.Storage_Elements;
 with Process;
 
 

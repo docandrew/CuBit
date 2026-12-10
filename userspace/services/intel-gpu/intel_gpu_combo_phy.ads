@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Interfaces;
 package Intel_GPU_Combo_PHY with SPARK_Mode is
    use Interfaces;
@@ -22,7 +23,7 @@ package Intel_GPU_Combo_PHY with SPARK_Mode is
    type Plan is record
       Status : Outcome := Invalid_Read;
       Count : Natural range 0 .. 9 := 0;
-      Writes : Write_List := (others => (others => <>));
+      Writes : Write_List := [others => (others => <>)];
    end record;
    -- ADL-N combo PHYs only (not Type-C PHYs). Caller must retain power,
    -- serialize access, capture a valid stable snapshot, and restore A before B.

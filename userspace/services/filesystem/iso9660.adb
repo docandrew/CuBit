@@ -184,6 +184,7 @@ package body ISO9660 is
       Position : Unsigned_64 := Offset;
       Remaining, Skip, Blocks, Amount : Unsigned_64;
       Copied : System.Address;
+      pragma Unreferenced (Copied);
    begin
       Bytes := 0; Success := False;
       if Failed or else not Mounted or else Item.Directory then return; end if;

@@ -13,7 +13,6 @@
 --  its caller's, by the rules the compiler emitted for that PC.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Debug.Bytes;
 
 package CuBit.Debug.Cfi is

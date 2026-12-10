@@ -15,7 +15,6 @@ with Process;
 with Process.Stuck_Calls;
 with Process.Wait_Timers;
 with VM_Objects;
-with Process.Queues;
 with Scheduler_Timing;
 with Scheduler_Alarm;
 with Virtual_Deadlines;

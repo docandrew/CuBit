@@ -33,14 +33,12 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 with Interfaces; use Interfaces;
 
-with BuddyAllocator;
 with Capabilities;
 with Capability_ABI;
 with Domain_Identities;
 with Trust_Domains;
 with Process_Capabilities;
 with Config;
-with Descriptors;
 with Execution_Accounting;
 with Process_Launch;
 with Process_Layout;
@@ -68,7 +66,6 @@ with Scheduling_Turns;
 with Scheduling_Budgets;
 with Realtime_Admission;
 with Virtual_Deadlines;
-limited with Process.Queues;
 with Spinlocks;
 with Stackframe;
 with StoragePools;
@@ -78,7 +75,6 @@ with Util;
 with Virtmem;
 
 Pragma Elaborate_All (Virtmem);
-Pragma Elaborate_All (Descriptors);
 
 package Process is
     pool : StoragePools.StoragePool;
@@ -295,6 +291,7 @@ package Process is
     end record with Size => virtmem.FRAME_SIZE * 8 * KERNEL_STACK_PAGES;
 
     type ProcessKernelStackPtr is access ProcessKernelStack;
+    pragma No_Strict_Aliasing (ProcessKernelStackPtr);
     for ProcessKernelStackPtr'Simple_Storage_Pool use pool;
 
     -- Keep a list of the frames used by this process.
@@ -348,8 +345,8 @@ package Process is
     -- Per-CPU ready lists. Each CPU dequeues from its own list; an idle CPU
     -- may take unpinned work from another's (Build.Work_Stealing).
     cpuReadyLists : array (0..Config.MAX_SMP_CPUS - 1) of ProcQueue :=
-        (others => (lock => <>,
-                    head => NO_THREAD, tail => NO_THREAD));
+        [others => (lock => <>,
+                    head => NO_THREAD, tail => NO_THREAD)];
 
 
     ---------------------------------------------------------------------------
@@ -397,7 +394,7 @@ package Process is
     NULL_MESSAGE : constant Message := (
         tag          => NULL_TAG,
         authorityTag => 0,
-        words        => (others => 0),
+        words        => [others => 0],
         senderDomain => Domain_Identities.No_Domain);
 
     ---------------------------------------------------------------------------

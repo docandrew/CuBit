@@ -1,5 +1,4 @@
 with CuBit.Process_Calls;
-with CuBit.Waits;
 with System; use System;
 with System.Machine_Code; use System.Machine_Code;
 

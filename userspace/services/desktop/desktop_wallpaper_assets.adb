@@ -18,7 +18,6 @@ package body Desktop_Wallpaper_Assets is
    use type Files.Read_Status;
    use type Catalog.Load_Status;
    use type Choice.Outcome;
-   use type A.Backdrop_Kind;
    use type A.Image_Name;
 
    LF : constant Character := Character'Val (10);

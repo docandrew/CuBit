@@ -43,16 +43,11 @@ with CuBit.Log_Protocol;
 with CuBit.Log_Records;
 with CuBit.Log_Records.Texts;
 with CuBit.Streams;
-with CuBit.Protocols;
 with Font8x16;
-with CuBit.Handles.Control;
 with CuBit.Handles.Devices;
-with CuBit.Handles.Startup;
 with CuBit.Handles.Services;
-with CuBit.Startup_Tables;
 with Startup;
 with CuBit.Process_Observer_Lists;
-with CuBit.Monotonic;
 
 procedure main is
    --  The shell holds no process authority over what procmgr starts for it
@@ -65,10 +60,6 @@ procedure main is
    spawnLoan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    use ASCII;
 
-   --  The approved network scope, or the null handle (calls through it fail).
-   --  procmgr, for the shell's own raw launch and process requests.
-   Process_Manager_Endpoint : constant CuBit.Handles.Endpoint :=
-     CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager);
    --  The Launch badge into the user session: spawn and bg (CAP-012).
    Launch_Endpoint : constant CuBit.Handles.Endpoint :=
      CuBit.Handles.Services.Process_Manager.Handle (Startup.Launch);
@@ -87,7 +78,6 @@ procedure main is
    O_CREAT    : constant Unsigned_64 := 64;
    O_TRUNC    : constant Unsigned_64 := 512;
    REPLY_OK   : constant Unsigned_32 := 16#F000#;
-   REPLY_ERR  : constant Unsigned_32 := 16#F001#;
 
    --  Network IPC labels
 
@@ -151,7 +141,6 @@ procedure main is
 
    --  The foreground child's first output port (ring 1), subscribed
    --  when it starts. CuBit has no stdout; a program declares its ports.
-   FIRST_PORT_RING : constant := 1;
    childStream : CuBit.Streams.SubInfo;
 
    --  The idle check (headless startup-health): the system calls this
@@ -366,11 +355,11 @@ procedure main is
    procedure releaseDisplayPresent is
       msg : Message := NULL_MESSAGE;
       tag : MessageTag;
+      pragma Warnings (Off, tag);
    begin
       msg := CuBit.Desktop_Messages.From_Wire
         (DSP.Encode_Lease_Request (DSP.Release_Display));
       tag := capCall (Startup.Display, msg, CuBit.Messages.Wait_Forever);
-      msg.tag := tag;
       displayAttached := False;
       CuBit.Memory_Loans.Revoke_Peers (displayLoan);
    end releaseDisplayPresent;
@@ -432,7 +421,6 @@ procedure main is
       pid    : Process_ID;
       acquire : Message := NULL_MESSAGE;
       layout : DSP.Buffer_Layout;
-      rawBuffer : Unsigned_64;
    begin
       if fbWidth not in 1 .. Natural (DSP.DP.Positive_Extent'Last) or else
         fbHeight not in 1 .. Natural (DSP.DP.Positive_Extent'Last)
@@ -1298,7 +1286,13 @@ procedure main is
                      protocol  => 0, ipc => <>,
                      reserved  => 0);
          msg.words (0) := handle;
-         tag := capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+         declare
+            Close_Tag : constant MessageTag :=
+              capCall (Startup.Filesystem, msg, CuBit.Messages.Wait_Forever);
+            pragma Unreferenced (Close_Tag);
+         begin
+            null;
+         end;
       end;
    end cmdWrite;
 
@@ -1635,9 +1629,6 @@ procedure main is
       --  Parse entries, skip unnamed SUSPENDED processes
       for i in 0 .. count - 1 loop
          declare
-            offset : constant Storage_Offset := Storage_Offset (i * 32);
-            entryAddr : constant System.Address := psBuf + offset;
-
             Item : constant CuBit.Process_List.Process_Entry :=
               CuBit.Process_List.Get (psBuf, Natural (i));
             pidVal : constant Process_ID := Item.Identity;
@@ -2122,6 +2113,7 @@ procedure main is
    procedure seekTo (handle : Unsigned_64; offset : Unsigned_64) is
       msg : Message := NULL_MESSAGE;
       tag : MessageTag;
+      pragma Warnings (Off, tag);
    begin
       msg.tag := (label  => OP_SEEK,
                   length => 3, protocol => 0, ipc => <>, reserved => 0);

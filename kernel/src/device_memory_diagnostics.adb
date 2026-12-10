@@ -141,7 +141,7 @@ package body Device_Memory_Diagnostics with SPARK_Mode => Off is
       Identity : constant Unsigned_64 :=
         Process_Identities.To_Word (Process.identityOf (Victim));
       Name : constant Pub.Process_Name := Process.proctab (Victim).name;
-      Now  : constant Unsigned_64 := Unsigned_64 (Time.msTicks);
+      Now  : constant Unsigned_64 := Time.msTicks;
    begin
       -- Console only: the address and instruction are the typed report's
       -- restricted detail in the kernel log ring (Process_Stops, LOG-004).
@@ -296,8 +296,7 @@ package body Device_Memory_Diagnostics with SPARK_Mode => Off is
          return;
       end if;
       Process.lockAddressSpace (Reader);
-      if Virtmem.tableWalk (Pub.Page_Address, Process.addrtab (Reader)) =
-        Virtmem.PhysAddress (Frame)
+      if Virtmem.tableWalk (Pub.Page_Address, Process.addrtab (Reader)) = Frame
       then
          Mapped := True;   -- registered again: already readable
       else

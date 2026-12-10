@@ -4,7 +4,6 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System; use System;
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Memory_Loans;

@@ -34,7 +34,6 @@ procedure Main is
    package P renames CuBit.Log_Protocol;
    package PO renames CuBit.Process_Observer;
    use type P.Status;
-   use type CuBit.Messages.MessageTag;
    use type Log_View.Key_Name;
    use type Clipboard_Chords.Command;
 
@@ -390,7 +389,12 @@ procedure Main is
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
-   CuBit.Logging.Announce ("logs: started", Opened, Startup.Logstore);
+   declare
+      Announced : Boolean;
+      pragma Warnings (Off, Announced);
+   begin
+      CuBit.Logging.Announce ("logs: started", Announced, Startup.Logstore);
+   end;
    Log_View.Initialize (View);
    declare
       Open_Outcome : CuBit.UI.App.Open_Result;

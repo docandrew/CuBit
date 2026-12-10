@@ -48,7 +48,6 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Control;
-with CuBit.Handles.Startup;
 with CuBit.Handles.Devices;
 with CuBit.ACPI_Windows; use CuBit.ACPI_Windows;
 with CuBit.ACPI_Windows.Launch;
@@ -96,9 +95,6 @@ procedure Main is
    PM_Timer_Mask   : constant Unsigned_64 := 16#FF_FFFF#;   --  24-bit counter
    Timer_Gap_Ms    : constant := 2;
    Table_Bytes     : constant := 512;
-   Probe_Label     : constant Unsigned_32 := 16#AC35#;     --  the stand-in's probe
-   REPLY_OK        : constant Unsigned_32 := 16#F000#;
-   Probe_Deadline_Ms : constant := 2_000;
    --  The FADT's FACS addresses (ACPI 6.5, 5.2.9): FIRMWARE_CTRL (32-bit)
    --  and X_FIRMWARE_CTRL (64-bit, when the FADT reaches it).
    Firmware_Ctrl_Offset   : constant := 36;
@@ -108,8 +104,6 @@ procedure Main is
    Window_Virtual         : constant := 16#6000_0000_0000#;
    --  "FACS" as the little-endian signature word.
    FACS_Signature         : constant Unsigned_32 := 16#5343_4146#;
-   --  Any other tag a holder might try to stamp on its copy.
-   Forged_Tag      : constant Unsigned_64 := 16#5245_4241_4447_4521#;
 
    Tables : constant FS.Authority := Startup.Tables;
    Grant_Value : constant CuBit.ACPI_Windows.Grant := Startup.Hardware;
@@ -410,7 +404,7 @@ begin
       end Whole;
 
       SCI : constant CuBit.ACPI_Windows.SCI_Line := G.SCI;
-      SCI_IRQ : CuBit.Device_Interrupts.Receiver :=
+      SCI_IRQ : constant CuBit.Device_Interrupts.Receiver :=
         (if SCI.Present then CuBit.Device_Interrupts.Open (SCI.Line, Bind_To_Thread => False)
          else CuBit.Device_Interrupts.No_Receiver);
 

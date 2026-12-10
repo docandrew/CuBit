@@ -32,7 +32,6 @@ with Transfer_Bundles;
 
 package body Syscall.Calls is
     use type System.Address;
-    use type Process.ProcessID;
     use type Process.MessageTag;
     use type Capabilities.CapabilityType;
     use type Process.Recv_Outcome;

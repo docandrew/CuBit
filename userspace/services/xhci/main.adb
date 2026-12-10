@@ -13,7 +13,6 @@ with Interfaces; use Interfaces;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles.IPC;
-with CuBit.Input; use CuBit.Input;
 with CuBit.Devices;
 with CuBit.Device_Interrupts;
 with CuBit.Monotonic;

@@ -1,6 +1,7 @@
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
+with Intel_GPU_Physical_Extents;
 with Intel_GPU_Supervisor;
 with Intel_GPU_Diagnostics;
 with Intel_GPU_DMA_Cache;
@@ -8,7 +9,6 @@ with CuBit.Monotonic;
 package body Intel_GPU_Buffer_Memory is
    package Layout renames Intel_GPU_Buffer_Backing;
    package Replies renames Intel_GPU_Buffer_Reply;
-   use type Replies.Outcome;
    procedure Configure_Heap
      (Object : in out Pool; Byte_Quota, DMA_Limit, Metadata_Bytes : Unsigned_64;
       Accepted : out Boolean) is
@@ -153,7 +153,7 @@ package body Intel_GPU_Buffer_Memory is
          return;
       end if;
       Intel_GPU_Extent_Replies.Accept_Reply
-        (Object.Assembly, Intel_GPU_Extent_Replies.Words (Request.words), Accepted);
+        (Object.Assembly, [Request.words (0), Request.words (1), Request.words (2), Request.words (3)], Accepted);
       if not Accepted then Cancel (Object); return; end if;
       if not Intel_GPU_Extent_Directory.Valid
         (Intel_GPU_Extent_Replies.Result (Object.Assembly))

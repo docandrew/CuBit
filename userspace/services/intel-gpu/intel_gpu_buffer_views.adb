@@ -1,6 +1,5 @@
 with System.Storage_Elements;
 with Memory_Object_ABI;
-with Intel_GPU_Buffer_Reply;
 
 package body Intel_GPU_Buffer_Views is
    package MO renames CuBit.Handles.Memory_Objects;

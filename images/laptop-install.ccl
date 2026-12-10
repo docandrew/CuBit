@@ -12,7 +12,7 @@
   # (make: $(CUBIT_SIGNING)/builder-ca.der), never from a path in the tree.
   (builder host-development (import "cubit-signing-ca") (identities "*") (ceiling hardware-and-system))
   (kernel "kernel")
-  (boot-menu "grub-usb-live")
+  (boot-menu "boot-usb-live")
   (settings "system-live")
   (startup "init-laptop-install")
   (file bootstrap "devmgr" "devmgr.svc")

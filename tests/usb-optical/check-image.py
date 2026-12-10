@@ -144,12 +144,9 @@ assert names == {'devmgr.svc', 'filesystem.svc', 'ramdisk.drv', 'ps2.drv', 'xhci
                  'ata.drv', 'nvme.drv', 'virtio-input.drv', 'devices.index',
                  'live-rw.ext2', 'init.ccl', 'system.ccl'}, names
 assert not names & expected_apps
-grub = entries(*boot['grub'])
-config = contents(grub['grub.cfg']).decode()
-modules = [line.split()[1:] for line in config.splitlines()
-           if line.strip().startswith(('module ', 'module2 ', '$cubit_module '))]
-assert modules and all(line == ['/boot/initrd.img', 'init.img'] for line in modules)
-assert 'set cubit_loader=multiboot2' in config and 'set cubit_module=module2' in config
+assert 'grub' not in boot, 'Legacy GRUB directory must not be present in pure UEFI images'
+assert b'EFI PART' in data[:4096], 'Pure UEFI live image must have a GPT header'
+assert b'CUBITESP' in data, 'Pure UEFI live image must contain an appended cubit-boot FAT32 ESP'
 assert contents(apps['doom1.wad'])[:4] in (b'IWAD', b'PWAD')
 print(f'IMAGE AUDIT PASS: {len(names)} bootstrap files; {len(expected_apps)} CD payload files.')
 print(f'CARTRIDGE AUDIT PASS: {len(cartridges) - 2} ROMs on CD, none in initrd.')

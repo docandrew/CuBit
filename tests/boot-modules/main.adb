@@ -2,10 +2,10 @@ pragma Ada_2022;
 with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with Boot_Modules; use Boot_Modules;
-with Multiboot_Memory_Map;
+with CuBit_Boot_Info;
 procedure Main is
-   Map : Multiboot_Memory_Map.Entries (1 .. 3) :=
-     [1 => (4096, Window_End - 1, Multiboot_Memory_Map.Usable, False), others => <>];
+   Map : CuBit_Boot_Info.Entries (1 .. 3) :=
+     [1 => (4096, Window_End - 1, CuBit_Boot_Info.Usable, False), others => <>];
    State : Catalog;
    Name : Module_Name;
    Result : Status;
@@ -35,7 +35,7 @@ begin
    for Length in Natural range 0 .. 128 loop
       for Payload in Natural range 0 .. Length loop
          declare
-            Data : Multiboot_Memory_Map.Bytes (7 .. 6 + Length) := [others => 16#A5#];
+            Data : CuBit_Boot_Info.Bytes (7 .. 6 + Length) := [others => 16#A5#];
          begin
             Clear_Padding (Data, Payload);
             for I in Data'Range loop
@@ -57,7 +57,7 @@ begin
    Reject (8192, 4096, Invalid_Range);
    Reject (8192, Unsigned_64'Last, Invalid_Range);
    Reject (8192, 9000, Invalid_Name, Named (""));
-   Map (2) := (8192, 8192, Multiboot_Memory_Map.Reserved, False);
+   Map (2) := (8192, 8192, CuBit_Boot_Info.Reserved, False);
    Reject (8192, 9000, Not_RAM);
    Map (2) := (others => <>);
    Seal (State);
@@ -115,15 +115,15 @@ begin
             High : constant Natural := Low + Random (33 - Low);
          begin
             R := (Unsigned_64 (Low), Unsigned_64 (High),
-              (if Random (3) = 0 then Multiboot_Memory_Map.Reserved
-               else Multiboot_Memory_Map.Usable), Random (5) = 0);
+              (if Random (3) = 0 then CuBit_Boot_Info.Reserved
+               else CuBit_Boot_Info.Usable), Random (5) = 0);
          end;
       end loop;
       for Low in Address range 1 .. 31 loop
          for High in Address range Low + 1 .. 32 loop
             declare
                Expected : Boolean := True;
-               use type Multiboot_Memory_Map.Region_Kind;
+               use type CuBit_Boot_Info.Region_Kind;
             begin
                for Byte in Low .. High - 1 loop
                   declare
@@ -133,7 +133,7 @@ begin
                         if not R.Empty and then R.First <= Unsigned_64 (Byte) and then
                           Unsigned_64 (Byte) <= R.Last
                         then
-                           if R.Kind = Multiboot_Memory_Map.Usable then Usable := True;
+                           if R.Kind = CuBit_Boot_Info.Usable then Usable := True;
                            else Blocked := True; end if;
                         end if;
                      end loop;

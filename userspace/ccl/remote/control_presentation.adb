@@ -18,7 +18,6 @@ package body Control_Presentation is
    use type Interfaces.Unsigned_64;
    use type CCL.Control.Operation;
    use type CCL.Language.Interpretation_Status;
-   use type CCL.Completions.Origin;
    Max_Response : constant := Control_Wire.Max_Response;
    pragma Compile_Time_Error
      (Control_Wire.Max_Image_Side /= CCL.Image_Store.Maximum_Side,

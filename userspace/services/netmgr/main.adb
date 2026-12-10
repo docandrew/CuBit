@@ -46,7 +46,6 @@ with System.Machine_Code;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Events;
 with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
 with Memory_Object_ABI;
@@ -71,7 +70,6 @@ with CuBit.Monotonic;
 procedure main is
    use ASCII;
    package KA renames CuBit.Kernel_ABI;
-   package KC renames CuBit.Kernel_Calls;
    package MO renames CuBit.Handles.Memory_Objects;
    package MA renames Memory_Object_ABI;
    package NL renames CuBit.Net_Link;
@@ -80,7 +78,7 @@ procedure main is
    package D renames DHCP_Client;
    package NMC renames CuBit.Net_Manager_Control;
    package NMR renames CuBit.Net_Manager_Report;
-   use type NL.Link_Condition, NL.Interface_Handle, NL.Link_Kind, NL.Generation, NS.Policy;
+   use type NL.Link_Condition, NL.Interface_Handle, NL.Link_Kind, NS.Policy;
    use all type CuBit.Settings.Outcome;
 
    --  devmgr's ready signal (no words); HW-002's CuBit.Driver_Readiness
@@ -118,7 +116,7 @@ procedure main is
      with Import, Convention => C, External_Name => "cualloc_reallocate";
    Heap_Alignment : constant := 16;
 
-   type Slot_State is (Free, Live, Retiring);
+   type Slot_State is (Free, Live);
 
    type Interface_Record is record
       State     : Slot_State := Free;
@@ -248,7 +246,7 @@ procedure main is
    function Request (Op : NM.Operation; Words : NM.Words4 := [others => 0]) return Message is
      ((tag => (label => NM.Label (Op), length => Unsigned_8 (NM.Request_Words (Op)),
                protocol => 0, ipc => <>, reserved => 0),
-       authorityTag => 0, words => (Words (0), Words (1), Words (2), Words (3)), senderDomain => <>));
+       authorityTag => 0, words => [Words (0), Words (1), Words (2), Words (3)], senderDomain => <>));
 
    function Call (M : in out Message) return Boolean is
      (capCall (Netstack, M, Deadline_After (Call_Deadline_MS)).label = KA.Reply_OK);
@@ -458,7 +456,11 @@ procedure main is
          case R.Setting.Kind is
             when NS.Static =>
                Say ("netmgr: " & Name_Of (R) & " static settings applied");
-               Configure (R, R.Setting.Settings);
+               declare
+                  Config : constant NM.Configuration := R.Setting.Settings;
+               begin
+                  Configure (R, Config);
+               end;
                Apply_DNS;
             when NS.Automatic =>
                if R.Opened then
@@ -493,7 +495,7 @@ procedure main is
       end if;
       declare
          S : constant NM.Decoded_Summary :=
-           NM.Decode_Summary ((M.words (0), M.words (1), M.words (2), M.words (3)));
+           NM.Decode_Summary ([M.words (0), M.words (1), M.words (2), M.words (3)]);
       begin
          if not S.Valid then
             return;
@@ -541,7 +543,11 @@ procedure main is
                   Say ("netmgr: " & Name_Of (R) & " static settings applied");
                   --  Applied now: netstack keeps the routes unusable while
                   --  the link is not Up.
-                  Configure (R, R.Setting.Settings);
+                  declare
+                     Config : constant NM.Configuration := R.Setting.Settings;
+                  begin
+                     Configure (R, Config);
+                  end;
                   Apply_DNS;
                when NS.Automatic =>
                   R.Client := D.Create (S.Item.Address);
@@ -744,7 +750,7 @@ procedure main is
       Ignore := reply (To, (tag => (label => (if OK then KA.Reply_OK else KA.Reply_Error), length => 1,
                                     protocol => 0, ipc => <>, reserved => 0),
                             authorityTag => 0,
-                            words => ((if OK then 0 else Unsigned_64 (NMC.Refusal'Enum_Rep (Why))), 0, 0, 0), senderDomain => <>));
+                            words => [(if OK then 0 else Unsigned_64 (NMC.Refusal'Enum_Rep (Why))), 0, 0, 0], senderDomain => <>));
    end Answer_Client;
 
    procedure Park_Watch (From : Process_ID; Msg : Message) is
@@ -1065,7 +1071,7 @@ procedure main is
             end if;
             exit when Tag.length = 0;
             declare
-               W : constant NM.Words4 := (M.words (0), M.words (1), M.words (2), M.words (3));
+               W : constant NM.Words4 := [M.words (0), M.words (1), M.words (2), M.words (3)];
                E : constant NM.Decoded_Event := NM.Decode_Event (W);
             begin
                if not E.Valid then
@@ -1167,7 +1173,7 @@ procedure main is
                if Call (D_M) then
                   declare
                      S : constant NM.Decoded_Summary :=
-                       NM.Decode_Summary ((D_M.words (0), D_M.words (1), D_M.words (2), D_M.words (3)));
+                       NM.Decode_Summary ([D_M.words (0), D_M.words (1), D_M.words (2), D_M.words (3)]);
                   begin
                      if S.Valid then
                         Reported (NL.Handle_Of (Previous), S.Item.Condition);
@@ -1220,7 +1226,7 @@ begin
 
    declare
       Ready : Message := (tag => (label => Ready_Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                          authorityTag => 0, words => (others => 0), senderDomain => <>);
+                          authorityTag => 0, words => [others => 0], senderDomain => <>);
    begin
       Ignore := Unsigned_64 (capCall (Startup.Ready, Ready, Wait_Forever).label);
       Say ("netmgr: signaled ready");

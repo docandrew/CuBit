@@ -3,7 +3,6 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;

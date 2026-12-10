@@ -7,7 +7,6 @@ with CuBit.Launch_Arguments;
 with CuBit.Launch_Failure_Text;
 with CuBit.Launch_Grants;
 with CuBit.Launching;
-with CuBit.Messages;
 with CuBit.Program_Descriptions;
 with Remote_Files;
 with Startup;

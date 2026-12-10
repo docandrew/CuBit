@@ -3,7 +3,6 @@
 -- Copyright (C) 2019 Jon Andrew
 -- Boot Physical Memory Allocator
 -------------------------------------------------------------------------------
-with Firmware_Frames;
 package body BootAllocator with
     Refined_State => (BitmapState => (reservations, currentPhase)),
     SPARK_Mode => On

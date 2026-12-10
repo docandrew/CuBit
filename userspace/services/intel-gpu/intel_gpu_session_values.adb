@@ -1,5 +1,5 @@
 with Interfaces; use Interfaces;
-with System.Storage_Elements; use System.Storage_Elements;
+with System;
 package body Intel_GPU_Session_Values is
    Element_Bytes : constant Unsigned_64 :=
      Unsigned_64 ((Element_Array'Component_Size + System.Storage_Unit - 1) /

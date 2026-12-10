@@ -20,7 +20,7 @@ package body Compositor_Trace_Metrics with SPARK_Mode is
    end Fragment;
 
    function Assemble (Rows : Group) return W.Decoded is
-      Data : W.Packet := (others => 0);
+      Data : W.Packet := [others => 0];
       Result : W.Decoded;
    begin
       if not Coherent (Rows) then return (Success => False); end if;

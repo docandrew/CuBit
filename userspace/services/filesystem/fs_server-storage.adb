@@ -3,7 +3,6 @@ with CuBit.Block_Ring_Client;
 with CuBit.Handles.IPC;
 with Fs_Attachments;
 with Startup;
-with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Volume_Descriptions;
 with Ext2_Support;
 with Fs_Partitions;
@@ -72,7 +71,7 @@ package body Fs_Server.Storage is
          declare
             Ring_Slot : Unsigned_32 := 0;
             Read_Base : System.Address := System.Null_Address;
-            pragma Unreferenced (Read_Base);
+            pragma Warnings (Off, Read_Base);
          begin
             CuBit.Block_Ring_Client.Open_For_Endpoint
               (Endpoint   => Device.Endpoint,

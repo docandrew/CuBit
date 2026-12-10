@@ -40,7 +40,6 @@ with CuBit.Memory_Loans;
 with CuBit.Messages;
 with CuBit.Monotonic;
 with CuBit.Net_Address;
-with CuBit.Net_Channel_Layout;
 with CuBit.Network_Authority;
 with CuBit.Parameter_Sections;
 with CuBit.Parameter_Signatures;
@@ -66,7 +65,6 @@ procedure Main is
    package M    renames CuBit.Messages;
    package NA   renames CuBit.Network_Authority;
    package Addr renames CuBit.Net_Address;
-   package NL   renames CuBit.Net_Channel_Layout;
    package PS   renames CuBit.Parameter_Sections;
    package SP   renames CuBit.Secrets_Protocol;
    package ST   renames CuBit.Startup_Tables;
@@ -84,7 +82,6 @@ procedure Main is
    Passed : Boolean := True;
 
    --  Worker command labels (must match domain-ceilings-worker/main.adb).
-   Cmd_Ping           : constant Unsigned_32 := 16#6101#;
    Cmd_Store_Endpoint : constant Unsigned_32 := 16#6102#;
    Cmd_FS_Open        : constant Unsigned_32 := 16#6103#;
    Cmd_Net_Open_UDP   : constant Unsigned_32 := 16#6104#;
@@ -102,8 +99,6 @@ procedure Main is
    REPLY_ERR          : constant Unsigned_32 := 16#F001#;
    REPLY_ACCESS_DENIED : constant Unsigned_32 := 16#F007#;
 
-   Read_Write_Grant : constant Rights :=
-     (Read | Write | Grant => True, others => False);
    Read_Write_No_Grant : constant Rights :=
      (Read | Write => True, others => False);
 
@@ -705,6 +700,7 @@ procedure Main is
       for Attempt in 1 .. 100 loop
          declare
             In_Msg : M.Message;
+            pragma Warnings (Off, In_Msg);
             From_W : Unsigned_64;
          begin
             From_W := IPC.Receive_Request (In_Msg, 0);

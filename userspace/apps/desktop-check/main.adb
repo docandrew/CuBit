@@ -12,7 +12,6 @@ with Startup;
 --  is used here.
 pragma Unreferenced (Startup);
 with System;
-with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Desktop_Protocol.Publication;
 with CuBit.Memory_Loans;
 with CuBit.Handles.Memory_Objects;

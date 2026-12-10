@@ -37,9 +37,9 @@ package body Compositor_Stream_Copy with SPARK_Mode => Off is
            "add $64, %1" & ASCII.LF &
            "dec %2" & ASCII.LF &
            "jnz 1b",
-           Outputs => (System.Address'Asm_Output ("+r", D),
+           Outputs => [System.Address'Asm_Output ("+r", D),
                        System.Address'Asm_Output ("+r", S),
-                       Unsigned_64'Asm_Output ("+r", N)),
+                       Unsigned_64'Asm_Output ("+r", N)],
            Clobber => "memory,cc,xmm0,xmm1,xmm2,xmm3",
            Volatile => True);
    end Stream_Chunks;

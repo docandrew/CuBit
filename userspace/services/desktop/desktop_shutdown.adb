@@ -1,6 +1,7 @@
 with Interfaces; use Interfaces;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
+with CuBit.Power_Requests;
 with Desktop_Endpoints;
 
 package body Desktop_Shutdown is

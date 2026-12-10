@@ -4,9 +4,9 @@ with System.Storage_Elements; use System.Storage_Elements;
 with Interfaces; use Interfaces;
 
 with acpi;
+with Firmware_Snapshot_ABI;
 with Firmware_Tables;
 with Firmware_Tables.Snapshots;
-with Firmware_Tables.Snapshots.Transfers;
 with Firmware_Snapshot_Service;
 with Process.User_Memory;
 

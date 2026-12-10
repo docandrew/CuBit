@@ -118,6 +118,7 @@ begin
          Found : Boolean := False;
          Seen : Boolean := False;
          Waited : Activity_Result;
+         pragma Warnings (Off, Waited);
       begin
          while not Seen and then CuBit.Monotonic.Milliseconds < Deadline loop
             loop

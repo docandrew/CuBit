@@ -14,7 +14,6 @@
 --  part is skipped or reported, never trusted.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Debug.Bytes;
 with CuBit.Debug.Elf;
 

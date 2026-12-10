@@ -93,7 +93,6 @@ procedure Main is
    State : PD.Phase := PD.Idle;
    Registered : Boolean := False;
    Asked : PR.Action := PR.Power_Off;
-   Asked_By : PR.Requester := PR.Unknown;
    Preferred_Profile      : CP.CPU_Profile := CP.ABI.Balanced;
    Applied_Profile        : CP.CPU_Profile := CP.ABI.Balanced;
    Protection             : PPP.Protection_Policy := (others => <>);
@@ -154,7 +153,6 @@ procedure Main is
    procedure Begin_Stop (Action : PR.Action; By : PR.Requester) is
    begin
       Asked := Action;
-      Asked_By := By;
       State := PD.Stopping;
       CuBit.Log.Info ("power: " & PR.Name (Action) & " requested by " & PR.Name (By) &
                       "; asking procmgr to stop the system (undeclared grace" &

@@ -1,5 +1,4 @@
 with Interfaces;
-with Desktop_Logs;
 package body Desktop_Breadcrumbs with SPARK_Mode,
   Refined_State => (State => Seen) is
  Seen : array (Stage) of Boolean := [others => False];

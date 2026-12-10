@@ -1,5 +1,5 @@
 package body Compositor_Preview_Geometry with SPARK_Mode is
-   use type S.Wide, G.Pixel_Edge;
+   use type G.Pixel_Edge;
    -- First output pixel whose centre reaches a logical edge. Signed division
    -- in Ada truncates toward zero; explicitly implement mathematical ceiling.
    function Centre_Edge

@@ -120,7 +120,9 @@ package body CCL_Installer is
       Reply := Call (IP.Install_Status, [0, 0, 0, 0]);
       Valid := Reply.tag.label = IP.Reply_OK and then Reply.tag.length = IP.Status_Words'Length;
       if Valid then
-         IP.Decode_Status (IP.Status_Words (Reply.words), Progress, Valid);
+         IP.Decode_Status
+           ([Reply.words (0), Reply.words (1), Reply.words (2), Reply.words (3)],
+            Progress, Valid);
       end if;
       Result := (if Valid then Answered else Unavailable);
    end Status;

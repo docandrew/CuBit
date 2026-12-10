@@ -4,7 +4,6 @@ with CuBit.Launch_Arguments;
 with CuBit.Launch_Grants;
 with CuBit.Launching;
 with CuBit.Handles.Memory_Objects;
-with CuBit.Messages;
 with CuBit.Outlet_Rings;
 with CuBit.Program_Descriptions;
 with CuBit.Stream_Regions;

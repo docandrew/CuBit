@@ -7,7 +7,6 @@
 with System.Storage_Elements; use System.Storage_Elements;
 
 with BuddyAllocator;
-with TextIO; use TextIO;
 
 package body StoragePools is
 
@@ -83,6 +82,7 @@ package body StoragePools is
                         addr   : out System.Address;
                         size   : in System.Storage_Elements.Storage_Count;
                         ignore : in System.Storage_Elements.Storage_Count) is
+        pragma Unreferenced (pool);
     begin
         if size < slabSizes(slabSizes'Last) then
             allocSmall (addr, size);
@@ -98,6 +98,7 @@ package body StoragePools is
                           addr   : in System.Address;
                           size   : in System.Storage_Elements.Storage_Count;
                           ignore : in System.Storage_Elements.Storage_Count) is
+        pragma Unreferenced (pool);
     begin
         if size < slabSizes(slabSizes'Last) then
             freeSmall (addr, size);
@@ -112,7 +113,7 @@ package body StoragePools is
     function Storage_Size (pool : in StoragePool)
         return System.Storage_Elements.Storage_Count
     is
-        -- package SSE renames System.Storage_Elements;
+        pragma Unreferenced (pool);
     begin
         -- if not pool.initialized then
         --     raise NotInitializedException with "Slab not initialized with call to setup";

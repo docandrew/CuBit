@@ -9,12 +9,8 @@ package body CCL.Interfaces.Images with SPARK_Mode is
    use type CCL.Types.List_Result;
    use type CCL.Objects.Build_Result;
    use type CCL.Objects.Catalog.Publication_Result;
-   use type Argument_Shape;
 
    IMAGE_FIELDS : constant := 3;
-   SIZE_FIELDS : constant := 2;
-   GRID_FIELDS : constant := 3;
-   SCALED_FIELDS : constant := 2;
 
    procedure Define_Types
      (Types : in out CCL.Types.Registry; Bound : out Contracts; Accepted : out Boolean)

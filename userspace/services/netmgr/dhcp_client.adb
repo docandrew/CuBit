@@ -392,7 +392,7 @@ package body DHCP_Client with SPARK_Mode is
             end if;
          when Requesting | Rebooting =>
             if Now >= C.Next_Send then
-               if C.Attempts >= Maximum_Attempts then
+               if C.Attempts = Maximum_Attempts then
                   --  No answer: start over (4.3.2: INIT-REBOOT without an
                   --  answer, and REQUESTING without one, go back to INIT).
                   Discover_Now (C, Now, XID, Out_Bytes, Result);

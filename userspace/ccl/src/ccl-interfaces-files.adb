@@ -9,8 +9,6 @@ package body CCL.Interfaces.Files with SPARK_Mode is
    use type CCL.Types.List_Result;
    use type CCL.Objects.Catalog.Publication_Result;
 
-   KIND_MEMBERS : constant := File_Kind'Pos (File_Kind'Last) + 1;
-
    procedure Define_Types
      (Types : in out CCL.Types.Registry; Bound : out Contracts; Accepted : out Boolean)
    is

@@ -40,14 +40,12 @@ is
     procedure setupIOAPIC (expectedID : in Unsigned_32) with
         SPARK_Mode => On
     is
-        version         : Unsigned_32;
         maxRedirect     : Unsigned_32;
         id              : Unsigned_32;
     begin
         -- assign the expected ID we got from the ACPI tables.
         --write(IOAPICID, expectedID);
 
-        version := read(IOAPICVER) and 16#0000_00FF#;
         maxRedirect := Shift_Right(read(IOAPICVER) and 16#00FF_0000#, 16);
         id          := Shift_Right(read(IOAPICID) and 16#0F00_0000#, 24);
 

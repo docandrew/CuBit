@@ -38,7 +38,7 @@ package body Wifi_Handshake with SPARK_Mode is
    procedure Derive_PTK (S : in out Session) is
       K : Byte_Seq (0 .. PMK_Bytes - 1);
       A : Byte_Seq (0 .. Label'Length - 1);
-      B : Byte_Seq (0 .. Data_Bytes - 1) := (others => 0);
+      B : Byte_Seq (0 .. Data_Bytes - 1) := [others => 0];
       PTK : Byte_Seq (0 .. PTK_Bytes - 1);
       Low_A  : constant Address := (if Less (S.AA, S.SPA) then S.AA else S.SPA);
       High_A : constant Address := (if Less (S.AA, S.SPA) then S.SPA else S.AA);

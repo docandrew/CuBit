@@ -31,7 +31,6 @@ with Interfaces; use Interfaces;
 with CCL.Resource_Sections;
 with CCL.Device_Sections;
 with CuBit.Startup_Tables;
-with CuBit.Parameter_Signatures;
 
 package Driver_Manifests with SPARK_Mode => On is
    use CCL.Resource_Sections;

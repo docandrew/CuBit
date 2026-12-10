@@ -1,3 +1,4 @@
+pragma Ada_2022;
 generic
    Maximum_Generation : Positive := Positive'Last;
 package Compositor_Surface_State with SPARK_Mode, Pure is
@@ -14,7 +15,7 @@ package Compositor_Surface_State with SPARK_Mode, Pure is
       Closing : Boolean := False;
       Requested : Generation := 0;
       Issued : Natural := 0;
-      Buffers : Entries := (others => (others => <>));
+      Buffers : Entries := [others => (others => <>)];
    end record;
    function Valid (S : State) return Boolean is
      ((if S.Closing then

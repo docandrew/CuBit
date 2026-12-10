@@ -1,4 +1,3 @@
-with Notification_ABI;
 with Clock_Publication;
 with CuBit.Console_Route;
 with CuBit.Waits;
@@ -163,7 +162,6 @@ with Intel_GPU_Native_RCS_Start;
 with Intel_GPU_Native_Cursor;
 with Intel_GPU_Scanout_Inventory;
 with Intel_GPU_Display_Executor;
-with Intel_GPU_Firmware_Output;
 with Intel_GPU_DC_State;
 with Intel_GPU_Native_DC_State;
 with Intel_GPU_Native_DC;
@@ -230,7 +228,6 @@ procedure Main is
    PCI_Device : Unsigned_16 := 0;
    PCI_Revision : Unsigned_8 := 0;
    Startup_Parameters : Intel_GPU_GuC_Parameters.Parameter_Block;
-   Result : Unsigned_64;
    Register_Virtual_Base : constant Unsigned_64 := 16#6000_0000#;
    Observation : Intel_GPU_Observation.Snapshot;
    GGC : Unsigned_16;
@@ -1032,7 +1029,7 @@ procedure Main is
       Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
       Consumed : Boolean := False;
       OK : Boolean;
-      pragma Unreferenced (Consumed);
+      pragma Warnings (Off, Consumed);
    begin
       Intel_GPU_Budget_Query.Start
         (Budget_Query, Now,
@@ -1048,7 +1045,7 @@ procedure Main is
                Publication_Owner_Ready and then not Runtime_Fault,
                True, Outgoing.tag.label, Outgoing.tag.length,
                CuBit.Messages.Flag_Byte (Outgoing.tag), Outgoing.tag.reserved,
-               Intel_GPU_Buffer_Backing.Budget_Words (Outgoing.words), Consumed);
+               [Outgoing.words (0), Outgoing.words (1), Outgoing.words (2), Outgoing.words (3)], Consumed);
          else
             Intel_GPU_Budget_Query.Cancel (Budget_Query);
          end if;
@@ -1062,7 +1059,7 @@ procedure Main is
       pragma Unreferenced (Delivered);
    begin
       if P.Valid_Request (Msg.tag.label, Msg.tag.length, CuBit.Messages.Flag_Byte (Msg.tag),
-                          Msg.tag.reserved, Intel_GPU_Buffer_Backing.Budget_Words (Msg.words)) then
+                          Msg.tag.reserved, [Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3)]) then
          Code := P.Unavailable;
          if Budget_Reply_Pending or else Intel_GPU_Budget_Query.Pending (Budget_Query) then
             Code := P.Busy;
@@ -1260,6 +1257,7 @@ procedure Main is
       Response : Control.Words;
       Reply_Message : Message := NULL_MESSAGE;
       Delivery : Unsigned_64;
+      pragma Unreferenced (Delivery);
    begin
       Control.Close_Own (Render_Admission, To_Word (From), Msg.authorityTag,
         Msg.tag.label, Msg.tag.length, CuBit.Messages.Flag_Byte (Msg.tag), Msg.tag.reserved,
@@ -1689,7 +1687,7 @@ procedure Main is
    begin
       Probe_Export.Handle (Probe_State, To_Word (From), Msg.authorityTag,
         Msg.tag.label, Msg.tag.length, Flags, Msg.tag.reserved,
-        Native_GPU_Probe_Protocol.Words (Msg.words), Response);
+        [Msg.words (0), Msg.words (1), Msg.words (2), Msg.words (3)], Response);
       Reply_Message.tag := (label => Native_GPU_Probe_Protocol.Label, length => 4,
                             protocol => 0, ipc => <>, reserved => 0);
       Reply_Message.words := MessageWords (Response);
@@ -2883,7 +2881,8 @@ procedure Main is
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
       Sig : CuBit.Channels.Signal_Result;
-      pragma Unreferenced (Delivered, Sig);
+      pragma Unreferenced (Delivered);
+      pragma Warnings (Off, Sig);
    begin
       if Wake_Notify_Mode then
          Wake_Notify_Mode := False;
@@ -4471,6 +4470,7 @@ procedure Main is
    Publication_Step_Limit : constant := 1_048_576;
    type Stall_Cause is (No_Cause, Publication_Unfinished, In_Place_Deadline);
    Stall_Reason : Stall_Cause := No_Cause;
+   pragma Unreferenced (Stall_Reason);
    procedure Drain_Update (OK : out Boolean) is
    begin
       -- The hold was acquired before asynchronous allocation. The service
@@ -5445,6 +5445,7 @@ procedure Main is
       use type Application_Binding.Preparation_Result;
       Started, Consumed : Boolean;
       Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
       type Admission_Stage is (Session_Check, Busy_Check, Owner_Check,
         Request_Check, Reserve_Tables, Hold_Context, Save_Reply);
       At_Stage : Admission_Stage := Session_Check;
@@ -5780,6 +5781,7 @@ procedure Main is
    procedure Advance_Live_Metadata is
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
    begin
       if not Live_Metadata_Pending then return; end if;
       if Live_Metadata_Owner then
@@ -5807,6 +5809,7 @@ procedure Main is
    procedure Advance_Directory_Metadata is
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
    begin
       if not Directory_Metadata_Pending then return; end if;
       if Update_Owner and then not Update_Held and then
@@ -5842,6 +5845,7 @@ procedure Main is
    procedure Advance_Insertion_Range is
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
    begin
       if not Insertion_Range_Pending then return; end if;
       if Update_Owner and then not Update_Held then
@@ -5871,6 +5875,7 @@ procedure Main is
    procedure Advance_Growth_Inspection is
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
    begin
       if not Growth_Inspection_Pending then return; end if;
       if Update_Owner and then not Update_Held then
@@ -5904,6 +5909,7 @@ procedure Main is
    procedure Advance_Insertion_Metadata is
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
    begin
       if not Insertion_Metadata_Pending then return; end if;
       if Update_Owner and then not Update_Held and then
@@ -6904,6 +6910,7 @@ procedure Main is
       Code : Unsigned_64 := Control.Denied;
       Response : Message := NULL_MESSAGE;
       Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
    begin
       if Session /= 0 and then Stored /= 0 then
          Code := Control.Bad_Request;
@@ -6990,6 +6997,7 @@ procedure Main is
       Response : Message := NULL_MESSAGE;
       Data : Control.Words;
       Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
    begin
       -- Do not touch device registers on behalf of an unauthenticated caller.
       if Session /= 0 and then
@@ -7079,7 +7087,6 @@ procedure Main is
       Status : Context_Driver.Result;
       Wait_Status : Context_Wait.Result;
       use type Context_Driver.Result;
-      use type Context_Wait.Result;
       Completed : Initial_Completion.Result;
       Published : Boolean;
       Repeat_Attempt : Initial_Completion.Attempt;
@@ -7823,10 +7830,7 @@ procedure Main is
    procedure Capture is new Intel_GPU_Observation.Capture (Read_Register);
    function Probe_Forcewake return String is
       Write_Base : constant Unsigned_64 := 16#6020_0000#;
-      Token : constant Unsigned_64 := 16#4947_0003#;
       Msg : Message := NULL_MESSAGE;
-      Started : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Now : Unsigned_64;
       Activity : Activity_Result;
       Granted : Boolean := False;
       Region : CuBit.Handles.Device_Memory := CuBit.Handles.No_Device_Memory;

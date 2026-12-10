@@ -1,5 +1,4 @@
 with System.Machine_Code; use System.Machine_Code;
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 
 package body Nonces is

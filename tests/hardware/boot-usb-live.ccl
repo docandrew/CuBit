@@ -1,0 +1,11 @@
+# Declarative cubit-boot UEFI manifest for the live USB/optical image.
+(cubit-boot v1
+  (default 1)
+  (timeout 0)
+  (mode normal)
+  (fast-boot true)
+  (video-mode 1920 1080)
+  (generation 1
+    (kernel "\\BOOT\\KERNEL")
+    (initrd "\\BOOT\\INITRD.IMG")
+    (label "CuBitOS Live (UEFI 64-bit)")))

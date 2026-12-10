@@ -4,8 +4,11 @@
 --
 -- Global configuration constants
 -------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
+pragma Warnings (Off, "*internal GNAT unit*");
+pragma Warnings (Off, "*non-portable*");
 with System.Parameters;
+pragma Warnings (On, "*internal GNAT unit*");
+pragma Warnings (On, "*non-portable*");
 
 with Serial; use Serial;
 

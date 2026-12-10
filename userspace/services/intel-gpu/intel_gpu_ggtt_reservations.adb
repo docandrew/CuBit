@@ -1,6 +1,5 @@
 with Intel_GPU_GGTT;
 package body Intel_GPU_GGTT_Reservations with SPARK_Mode is
-   use type Intel_GPU_VA_Placement.Extent;
    function Valid (Object : Ledger) return Boolean is
      ((Object.Ready or else Object.Used = 0) and then
       (for all I in 1 .. Object.Used =>

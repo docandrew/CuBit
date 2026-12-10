@@ -1,5 +1,4 @@
 package body Text_History with SPARK_Mode is
-   use type Text_Pieces.Piece;
 
    procedure Initialize (H : in out History) is
    begin
@@ -150,7 +149,7 @@ package body Text_History with SPARK_Mode is
             end if;
          end;
       end if;
-      if H.Piece_Used >= H.Pieces or else R.Pieces_Count >= MAXIMUM_ENTRIES then
+      if H.Piece_Used >= H.Pieces or else R.Pieces_Count = MAXIMUM_ENTRIES then
          Ok := False;
          return;
       end if;

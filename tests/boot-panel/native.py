@@ -14,24 +14,28 @@ import tempfile
 import time
 
 root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / "tools"))
+import make_cubit_esp
+
 panic = "--panic" in sys.argv[1:]
 run = Path(tempfile.mkdtemp(prefix="cubit-panel.", dir="/tmp"))
-stage = run / "iso"
-(stage / "boot/grub").mkdir(parents=True)
-shutil.copyfile(root / "kernel/cubit_kernel", stage / "boot/cubit_kernel")
-(stage / "boot/grub/grub.cfg").write_text(
-    'set timeout=0\nset gfxmode=1024x768x32\nset gfxpayload=keep\n'
-    'insmod all_video\ninsmod gfxterm\nterminal_output gfxterm\n'
-    'menuentry "Boot panel test" { multiboot /boot/cubit_kernel; boot; }\n')
+ovmf = make_cubit_esp.find_ovmf_code()
+boot_img = run / "panel-esp.img"
 print(f"Native boot panel evidence: {run}", flush=True)
-with (run / "iso.log").open("w") as log:
-    subprocess.run(["grub-mkrescue", "-o", str(run / "panel.iso"), str(stage)],
-                   stdout=log, stderr=subprocess.STDOUT, check=True)
+make_cubit_esp.build_esp(
+    efi=root / "boot/build/BOOTX64.EFI",
+    kernel=root / "kernel/cubit_kernel",
+    initrd=None,
+    video_mode=(1024, 768),
+    output=boot_img,
+)
 with (run / "qemu.log").open("w") as log:
     vm = subprocess.Popen([
         "qemu-system-x86_64", "-accel", "kvm", "-machine", "q35", "-cpu", "host", "-smp", "4",
         "-m", "512", "-display", "none", "-nic", "none", "-no-reboot",
-        "-cdrom", str(run / "panel.iso"), "-boot", "d",
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+        "-drive", f"file={boot_img},if=none,id=esp,format=raw,readonly=on",
+        "-device", "virtio-blk-pci,drive=esp,bootindex=0",
         "-serial", f"file:{run / 'serial.log'}",
         "-qmp", f"unix:{run / 'qmp.sock'},server=on,wait=off"] +
         (["-S", "-gdb", f"unix:{run / 'gdb.sock'},server=on,wait=off"] if panic else []),

@@ -12,7 +12,6 @@ with CuBit.Console_Lines;
 with CuBit.Datagram_Rings;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
-with CuBit.Libc_ABI; use CuBit.Libc_ABI;
 with CuBit.Libc_Imports;
 with CuBit.Libc_Reports;
 with CuBit.Libc_Startup;
@@ -33,8 +32,6 @@ package body CuBit.Libc_Log is
    package Publish renames CuBit.Log_Publish_Rings;
    use type Logs.Severity;
    use type Interfaces.C.size_t;
-   use type Interfaces.C.int;
-   use type Interfaces.C.long;
    use type System.Address;
 
    Contract : CC.Contract renames Publish.CONTRACT;
@@ -42,7 +39,6 @@ package body CuBit.Libc_Log is
    --  The control page and the ring (CP.Region_Pages of a queue).
    Region_Pages : constant := 1 + Publish.RING_PAGES;
    Ring_Bytes : constant := Publish.RING_PAGES * Page_Bytes;
-   Region_Bytes : constant := Region_Pages * Page_Bytes;
    --  The consumer's index page: its consumed index, its waiting word and
    --  the words it publishes to producers (CuBit.Channels' layout).
    Consumer_Words_Offset : constant := 128;

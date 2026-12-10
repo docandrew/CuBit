@@ -28,7 +28,6 @@ with x86;
 with Config;
 
 package body VM_Objects with SPARK_Mode => Off is
-    use type Process.ProcessID;
     use type Process.ThreadID;
     use type Process.ProcessState;
     use type Capabilities.CapabilityType;
@@ -139,7 +138,6 @@ package body VM_Objects with SPARK_Mode => Off is
     ---------------------------------------------------------------------------
     subtype CPU_Number is Natural range 0 .. Config.MAX_CPUS - 1;
     type CPU_Phys is array (CPU_Number) of Unsigned_64;
-    Host_Save   : CPU_Phys := [others => 0];   -- VM_HSAVE_PA
     Host_VMSAVE : CPU_Phys := [others => 0];   -- the host's VMSAVE area
     SVM_On_BSP  : Boolean := False;
     -- Which back end this kernel runs guests with (the boot CPU decides).
@@ -329,7 +327,6 @@ package body VM_Objects with SPARK_Mode => Off is
         EFER := x86.rdmsr (MSR_EFER);
         x86.wrmsr (MSR_EFER, EFER or Shift_Left (1, EFER_SVME_Bit));
         x86.wrmsr (MSR_VM_HSAVE_PA, Unsigned_64 (Save));
-        Host_Save (CPU) := Unsigned_64 (Save);
         Host_VMSAVE (CPU) := Unsigned_64 (Area);
         CPU_Ready (CPU) := True;
         if CPU = 0 then

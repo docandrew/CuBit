@@ -1,4 +1,3 @@
-with CCL.Interfaces.Calc_Types;
 with CCL_Calc_Options;
 
 --  The Calculator's remembered mode and options (docs/calculator.md,

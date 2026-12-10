@@ -14,6 +14,7 @@
 --  fixed addition chains), results combined arithmetically or selected
 --  with masks, never with branches or memory indices on field values.
 
+pragma Ada_2022;
 with SPARKTLSCrypto.P256; use SPARKTLSCrypto.P256;
 
 package WiFi_Crypto.P256_Field with
@@ -24,10 +25,10 @@ is
    --  b = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
    --  b_mont = b * R mod p where R = 2^256
    FE_B : constant P256_FE :=
-     (16#D89CDF6229C4BDDF#,
+     [16#D89CDF6229C4BDDF#,
       16#ACF005CD78843090#,
       16#E5A220ABF7212ED6#,
-      16#DC30061D04874834#);
+      16#DC30061D04874834#];
 
    --  -A mod p
    function Neg_F256 (A : P256_FE) return P256_FE with Inline;

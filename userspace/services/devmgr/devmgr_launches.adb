@@ -523,7 +523,7 @@ package body Devmgr_Launches is
    function Enqueue_Word (Item : Child; Word : Unsigned_64) return Unsigned_64 is
       L : Launch renames Launches (Item);
    begin
-      if L.Bootstrap_Count >= ST.Maximum_Entries then
+      if L.Bootstrap_Count = ST.Maximum_Entries then
          return 0;
       end if;
       L.Bootstrap_Count := L.Bootstrap_Count + 1;

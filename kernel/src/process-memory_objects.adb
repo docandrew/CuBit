@@ -2,6 +2,7 @@ pragma Ada_2022;
 pragma Unevaluated_Use_Of_Old (Allow);
 with System;
 with System.Machine_Code;
+with BuddyAllocator;
 with Capability_ABI;
 with Grant_Windows;
 with Interrupt_Windows;
@@ -42,7 +43,6 @@ package body Process.Memory_Objects is
     use type MO.Revoke_Result;
     use type MA.Outcome;
     use type Capability_ABI.Refusal;
-    use type Virtmem.PhysAddress;
 
     Max_Objects : constant := 32768;
     subtype Object_Id is Natural range 0 .. Max_Objects;

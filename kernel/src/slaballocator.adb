@@ -6,9 +6,6 @@
 -------------------------------------------------------------------------------
 with System; use System;
 
-with Interfaces; use Interfaces;
-with TextIO; use TextIO;
-
 package body SlabAllocator
     with SPARK_Mode => On
 is
@@ -257,7 +254,6 @@ is
         return System.Storage_Elements.Storage_Count with
         SPARK_Mode => On
     is
-        package SSE renames System.Storage_Elements;
     begin
         if not pool.initialized then
             raise NotInitializedException with "Storage_Size: Slab not initialized with call to setup";

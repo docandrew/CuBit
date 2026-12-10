@@ -7,7 +7,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
-with Multiboot2_Builder;
+with CuBit_Boot_Info;
 
 package UEFI is
 
@@ -66,10 +66,17 @@ package UEFI is
    --  Ensure an active BGRX_8888 (format 1) linear framebuffer mode if available.
    procedure Select_GOP_Mode (Info : out GOP_Info);
 
+   --  Switch GOP to an exact BGRX_8888 resolution (Target_Width x Target_Height)
+   --  when advertised by firmware; keeps the current mode if absent.
+   procedure Set_GOP_Mode
+     (Target_Width  : Unsigned_32;
+      Target_Height : Unsigned_32;
+      Info          : in out GOP_Info);
+
    procedure Query_Memory_Map (Summary : out Memory_Summary);
 
    --  Scan EFI_SYSTEM_TABLE.ConfigurationTable for ACPI 2.0 (preferred) or 1.0 RSDP.
-   procedure Find_ACPI_RSDP (RSDP : out Multiboot2_Builder.RSDP_Info);
+   procedure Find_ACPI_RSDP (RSDP : out CuBit_Boot_Info.RSDP_Info);
 
    --  ACPI Boot Graphics Resource Table (BGRT) describing the OEM POST logo
    --  already displayed on the GOP framebuffer for flicker-free seamless boot.
@@ -82,7 +89,7 @@ package UEFI is
    end record;
 
    procedure Query_BGRT
-     (RSDP : Multiboot2_Builder.RSDP_Info;
+     (RSDP : CuBit_Boot_Info.RSDP_Info;
       Info : out BGRT_Info);
 
    --  Allocate page-aligned EfiLoaderData RAM strictly below Max_Addr.
@@ -180,12 +187,11 @@ package UEFI is
       On_Chunk : Progress_Callback := null);
 
    --  Execute the UEFI GetMemoryMap + ExitBootServices retry loop, then
-   --  populate the coalesced Multiboot2 memory region list. After this
+   --  populate the coalesced CuBit_Boot_Info memory region table. After this
    --  succeeds, NO UEFI Boot Services may be called.
    procedure Exit_Boot_Services_And_Capture
-     (Regions : out Multiboot2_Builder.Region_Array;
-      Count   : out Multiboot2_Builder.Region_Count;
-      OK      : out Boolean);
+     (Block : in out CuBit_Boot_Info.Raw_Block;
+      OK    : out Boolean);
 
    procedure Warm_Reboot;
    procedure Shutdown;

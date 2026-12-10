@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Config_Collections;
 with Config_Objects;
 
@@ -7,7 +8,6 @@ package body Config_Object_Dispatch with SPARK_Mode is
    package Values renames Config_Objects;
    package Typed renames Config_Typed_Store;
    use type Interfaces.Unsigned_64;
-   use type Interfaces.Unsigned_32;
    use type Catalog.Result;
    use type Values.Outcome;
    function Waiting (Object : State) return Boolean is (Object.Awaiting);
@@ -34,9 +34,9 @@ package body Config_Object_Dispatch with SPARK_Mode is
             if not Wire.Valid_Descriptor (Input.Control) then return; end if;
             Typed.Open (Store, Authority, Sender,
               Input.Control.Name (1 .. Natural (Input.Control.Name_Length)), Input.Control.Context,
-              (Config_Authority.Read_Config => Input.Control.Access_Rights mod 2 = 1,
+              [Config_Authority.Read_Config => Input.Control.Access_Rights mod 2 = 1,
                Config_Authority.Write_Config => Input.Control.Access_Rights >= 2,
-               Config_Authority.Activate_Config => False),
+               Config_Authority.Activate_Config => False],
               Input.Control.Schema, Handle, Access_Result);
             case Access_Result is
                when Catalog.Opened => Reply := Wire.Reply (Wire.Success, Handle);

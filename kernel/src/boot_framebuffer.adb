@@ -51,12 +51,12 @@ package body Boot_Framebuffer with SPARK_Mode is
                     Budget : Byte_Count) return Result
    is
    begin
-      if Raw.Kind = 2 then
-         -- The existing EGA adapter only implements this fixed text layout.
-         if Raw.Base = 16#B8000# and then Raw.Width = 80 and then
-           Raw.Height = 25 and then Raw.Pitch = 160 and then Raw.Depth = 16
+      if Raw.Kind = 0 then
+         --  Pure UEFI headless boot (no GOP framebuffer): all fields must be zero.
+         if Raw.Base = 0 and then Raw.Width = 0 and then Raw.Height = 0
+           and then Raw.Pitch = 0 and then Raw.Depth = 0
          then
-            return (State => Text_Mode);
+            return (State => Headless);
          end if;
          return (State => Unsupported_Format);
       end if;

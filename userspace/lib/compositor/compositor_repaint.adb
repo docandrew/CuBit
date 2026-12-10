@@ -1,3 +1,4 @@
+pragma Ada_2022;
 package body Compositor_Repaint with SPARK_Mode is
    procedure Coverage_Lemma
      (Area, Upcoming, Cursor : D.Box; Drawing_Pending : Boolean; X, Y : Natural) is
@@ -15,7 +16,7 @@ package body Compositor_Repaint with SPARK_Mode is
       return Q;
    end Full;
    function Open (Extent : D.Box) return State is
-     ((Extent, (others => Full (Extent))));
+     ((Extent, [others => Full (Extent)]));
    procedure Invalidate (S : in out State; Area : D.Box) is
       Before : constant Queue_Array := S.Queues;
    begin

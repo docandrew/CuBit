@@ -73,7 +73,7 @@ procedure main is
                   protocol  => 0, ipc => <>,
                   reserved  => 0),
           authorityTag => 0,
-          words => (0 => w0, 1 => w1, 2 => w2, 3 => w3), senderDomain => <>));
+          words => [0 => w0, 1 => w1, 2 => w2, 3 => w3], senderDomain => <>));
    end sendReply;
 
 begin
@@ -120,7 +120,7 @@ begin
             (tag      => (label => OP_NOT_PRESENT, length => 0,
                           protocol => 0, ipc => <>, reserved => 0),
              authorityTag => 0,
-             words    => (others => 0), senderDomain => <>), CuBit.Messages.Wait_Forever);
+             words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
       end;
       CuBit.Process_Calls.Exit_Process;
    end if;
@@ -143,7 +143,7 @@ begin
          (tag      => (label => OP_READY, length => 0,
                        protocol => 0, ipc => <>, reserved => 0),
           authorityTag => 0,
-          words    => (others => 0), senderDomain => <>), CuBit.Messages.Wait_Forever);
+          words    => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
 
       debugPrint ("hda: registered, entering service loop" & ASCII.LF);
 
@@ -178,10 +178,10 @@ begin
                              reserved  => 0),
                      authorityTag => 0,
                      words =>
-                       (0 => Unsigned_64 (completedSlot),
+                       [0 => Unsigned_64 (completedSlot),
                         1 => periodSequence,
                         2 => Unsigned_64 (position),
-                        3 => CuBit.Benchmark_Clock.Read_Counter), senderDomain => <>);
+                        3 => CuBit.Benchmark_Clock.Read_Counter], senderDomain => <>);
                   submitted := CuBit.Handles.IPC."="
                     (CuBit.Handles.IPC.Send_One_Way
                        (Startup.Mixer, periodMsg, Deadline => 0),

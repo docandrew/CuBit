@@ -11,7 +11,6 @@ package body CCL_Image_Bindings is
    use type CCL.Host_Values.Value_Kind;
    use type CCL.Interfaces.Images.Operation;
    use type CCL.Interfaces.Images.Argument_Shape;
-   use type CCL.Image_Store.Image_Id;
    package Images renames CCL.Interfaces.Images;
    package Store renames CCL.Image_Store;
    package Views renames CCL.Objects.Views;

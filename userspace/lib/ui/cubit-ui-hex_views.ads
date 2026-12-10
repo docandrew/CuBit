@@ -13,7 +13,6 @@
 --
 --  Editable mode is planned, not built: a cursor on a byte, nibble entry,
 --  and the edit handed to the caller to write. Read_Only draws no cursor.
-with Interfaces;
 with CuBit.UI.Instrument;
 
 package CuBit.UI.Hex_Views is

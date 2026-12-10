@@ -1,7 +1,6 @@
 with Vulkan_Device_FFI;
 package body Vulkan_Device_Owner with SPARK_Mode is
    package F renames Vulkan_Device_FFI;
-   use type Interfaces.Unsigned_64;
    procedure Start
      (S : in out State; Context : in out C.State;
       Submission : in out V.State; Render : CuBit.Handles.Endpoint)

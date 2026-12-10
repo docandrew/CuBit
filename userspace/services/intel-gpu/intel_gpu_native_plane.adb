@@ -2,7 +2,6 @@ with System.Storage_Elements; use System.Storage_Elements;
 with Intel_GPU_Plane_Collect;
 package body Intel_GPU_Native_Plane is
    use Interfaces;
-   use Intel_GPU_Display_Topology;
    Active, Authorized : Boolean := False;
    Selected_Plane : Intel_GPU_Plane_Registers.Plane_Number := 1;
    procedure Begin_Access (Success : out Boolean) is

@@ -44,7 +44,7 @@ package body Heap_Extents with SPARK_Mode is
          Prove_Room (A, B, Count, Alignment);
       end if;
       if Can_Allocate (B, Count, Alignment) then
-         Prove_Room (B, A, Count, Alignment);
+         Prove_Room (A => B, B => A, Count => Count, Alignment => Alignment);
       end if;
    end Prove_Same_Owners;
 

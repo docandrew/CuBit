@@ -10,6 +10,8 @@
 -- per-driver capability granting, cross-service endpoints, CPU affinity,
 -- startup ordering) is handled by the userspace device manager.
 -------------------------------------------------------------------------------
+with System; use System;
+with System.Storage_Elements; use System.Storage_Elements;
 with BuddyAllocator;
 with Capabilities;
 with Capability_ABI;
@@ -24,7 +26,7 @@ with ELF;
 with Process.Loader;
 with Process_Frames;
 with Kernel_Window;
-with Multiboot;
+with Boot_Info;
 with Boot_Modules;
 with Boot_Timeline;
 with Boot_Diagnostics;
@@ -40,7 +42,6 @@ with Cpu_Times_Page;
 with acpi;
 with Config;
 with Time;
-with Util;
 with Physical_Range_Map;
 with Device_Memory_Diagnostics;
 with DMA_Remapping;
@@ -471,9 +472,9 @@ package body Modules with SPARK_Mode => Off is
     -- before anything is published or mapped.
     procedure releaseUnconsumed is
     begin
-        for I in 1 .. Multiboot.Boot_Module_Count loop
+        for I in 1 .. Boot_Info.Boot_Module_Count loop
             declare
-                Item : constant Boot_Modules.Image := Multiboot.Boot_Module (I);
+                Item : constant Boot_Modules.Image := Boot_Info.Boot_Module (I);
                 Name : constant String := Item.Name.Text (1 .. Item.Name.Length);
                 Frames : constant Natural :=
                   Natural ((Item.Page_Limit - Item.First) / Boot_Modules.Page_Bytes);
@@ -499,7 +500,7 @@ package body Modules with SPARK_Mode => Off is
     -- Find a named file in the CPIO archive, validate it as ELF, and load
     -- it as a new process (suspended). Returns the new PID.
     ---------------------------------------------------------------------------
-    function loadFromCpio (ar       : in out Cpio.Archive;
+    function loadFromCpio (ar       : in Cpio.Archive;
                            name     : String)
         return Process.ProcessID
 
@@ -755,7 +756,7 @@ package body Modules with SPARK_Mode => Off is
         initrdSize  := 0;
         devmgrPID   := Process.NO_PROCESS;
 
-        if Multiboot.Boot_Module_Count = 0 then
+        if Boot_Info.Boot_Module_Count = 0 then
             println ("Modules: No boot modules found.");
             return;
         end if;
@@ -763,9 +764,9 @@ package body Modules with SPARK_Mode => Off is
         -- ---------------------------------------------------------------
         -- Phase 1: Find the init.img CPIO archive among multiboot modules
         -- ---------------------------------------------------------------
-        for I in 1 .. Multiboot.Boot_Module_Count loop
+        for I in 1 .. Boot_Info.Boot_Module_Count loop
             declare
-                Item : constant Boot_Modules.Image := Multiboot.Boot_Module (I);
+                Item : constant Boot_Modules.Image := Boot_Info.Boot_Module (I);
                 Size : constant Storage_Count := Storage_Count (Item.Limit - Item.First);
                 Name : constant String := Item.Name.Text (1 .. Item.Name.Length);
             begin
@@ -881,11 +882,11 @@ package body Modules with SPARK_Mode => Off is
                 object       => (ref => ref, param => param),
                 gen          => Capabilities.INITIAL_GENERATION));
         begin
-            if Multiboot.Has_Graphics then
+            if Boot_Info.Has_Graphics then
                 Framebuffer_Span :=
-                  (First => Unsigned_64 (Multiboot.Framebuffer.Map_First),
-                   Bytes => Unsigned_64 (Multiboot.Framebuffer.Map_Limit) -
-                            Unsigned_64 (Multiboot.Framebuffer.Map_First));
+                  (First => Unsigned_64 (Boot_Info.Framebuffer.Map_First),
+                   Bytes => Unsigned_64 (Boot_Info.Framebuffer.Map_Limit) -
+                            Unsigned_64 (Boot_Info.Framebuffer.Map_First));
             end if;
             handles.Self := Process.proctab(devmgrPID).selfHandle;
             handles.Self_Recv := Process.proctab(devmgrPID).selfRecvHandle;

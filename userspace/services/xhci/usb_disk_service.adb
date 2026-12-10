@@ -82,7 +82,12 @@ package body USB_Disk_Service is
    end Post;
 
    function Finished (Item : Slot) return Boolean is
-     (Item = Only_Slot and then XHCI.Disk_Command_Done);
+   begin
+      case Item is
+         when Only_Slot =>
+            return XHCI.Disk_Command_Done;
+      end case;
+   end Finished;
 
    procedure Collect (Item : Slot; Work : Work_Order; Outcome : out Work_Outcome) is
       Result : constant XHCI.Disk_Result := XHCI.Disk_Command_Result;

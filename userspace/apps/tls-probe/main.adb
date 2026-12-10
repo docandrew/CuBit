@@ -15,7 +15,6 @@ with SPARKEntropy;
 with SPARKTLSCrypto.HMAC_DRBG;
 with SPARKTLSCrypto.Hashing.SHA256;
 with SPARKTLSCrypto.MAC;
-with X509;
 with TLS_Probe_Roots;
 with CuBit.Handles;
 with Startup;
@@ -38,8 +37,6 @@ procedure Main is
    --  The channel's grant (header and rings), then a scratch buffer.
    Allocation : constant Unsigned_64 :=
      CuBit.Process_Calls.Grow_Heap (Channel_Bytes + Transfer_Size);
-   Channel_Address : constant System.Address :=
-     To_Address (Integer_Address (Allocation));
    Transfer_Address : constant System.Address :=
      To_Address (Integer_Address (Allocation) + Channel_Bytes);
    Transfer : Byte_Seq (0 .. Transfer_Size - 1)
@@ -50,13 +47,6 @@ procedure Main is
    type Handshake_Pool_Access is access SPARKTLS.Handshake_Pool;
    Handshakes : constant Handshake_Pool_Access :=
      new SPARKTLS.Handshake_Pool (Size => 1);
-   Token : Unsigned_64 := 0;
-
-   function Next_Token return Unsigned_64 is
-   begin
-      Token := Token + 1;
-      return Token;
-   end Next_Token;
 
    Roots : aliased Trust_Store;
    Session : Client_Session;

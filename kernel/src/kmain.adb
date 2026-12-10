@@ -9,7 +9,6 @@ with CPU_Performance_Report;
 with System.Secondary_Stack;
 pragma Warnings (On);
 
-with Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with ACPI;
@@ -38,7 +37,7 @@ with Process;
 with Process.Domains;
 with Scheduler;
 with Serial;
-with Multiboot; use Multiboot;
+with Boot_Info;
 with CPU_Topology.Boot;
 with System.Machine_Code;
 with Services.Idle;
@@ -47,9 +46,8 @@ with TextIO; use TextIO;
 with Time;
 with Timer_pit;
 with Timer_Expiry_Probe;
-with Video;
-with Video.EGA;
 with Boot_Diagnostics;
+with Boot_Framebuffer;
 with Boot_Timer_Setup;
 with Boot_Timeline;
 with TLB_Context;
@@ -58,7 +56,6 @@ with User_Wait;
 with Boot_Timeline_Layout;
 with Virtmem; use Virtmem;
 with x86;
-with CPUID;
 with CPU_Baseline;
 with CPU_Power;
 with Virtualization_Report;
@@ -93,31 +90,19 @@ NoAPICException      : exception;
 
 -- Bootloader lengths must not size the entry stack. Keep the bounded decoded
 -- map in kernel-owned storage and pass only its published prefix downstream.
-bootMemoryAreas : Multiboot.Boot_Memory_Map;
+bootMemoryAreas : Boot_Info.Boot_Memory_Map;
 bootAllocationMap : Firmware_Frames.Region_Array (bootMemoryAreas'Range);
 
 -------------------------------------------------------------------------------
 -- kmain
 --
--- Entry point for the kernel.
+-- Entry point for the kernel (direct 64-bit UEFI long-mode handoff).
 -------------------------------------------------------------------------------
-procedure kmain (magic       : Unsigned_32;
-                 mbInfoPhysical : Unsigned_32)
+procedure kmain (magic            : Unsigned_64;
+                 bootInfoPhysical : Unsigned_64)
 is
-    mbInfo   : MultibootInfo;
-    ssPtr    : System.Secondary_Stack.SS_Stack_Ptr;
+    ssPtr        : System.Secondary_Stack.SS_Stack_Ptr;
     memAreaCount : Natural := 0;
-    earlyText : Boolean := False;
-
-    --  Diagnostic-only VGA text output needs neither allocation nor a
-    --  framebuffer mapping: boot tables already map physical B8000.
-    procedure earlyCheckpoint (message : String) is
-    begin
-        if earlyText then
-            print ("EARLY: ");
-            println (message);
-        end if;
-    end earlyCheckpoint;
 
     --  Serial keeps the milestone record; graphics updates a fixed slot.
     --  CuBit's userspace is built for x86-64-v3 (the font engine's target):
@@ -184,21 +169,13 @@ begin
     --  First, before anything relies on what such a CPU may lack.
     requireBaseline;
 
-    Multiboot.Read_Information (magic, mbInfoPhysical, mbInfo);
-    earlyText := mbInfo.framebuffer_type = 2;
-    if earlyText then
-        TextIO.setVideo (Video.EGA.getTextInterface);
-        TextIO.clear (BLACK);
-        earlyCheckpoint ("Ada entered; boot information admitted");
-    end if;
+    Boot_Info.Read_Information (magic, bootInfoPhysical);
 
-    earlyCheckpoint ("CPU features");
     cpuid.setupCPUID;
     CPU_Topology.Initialize (CPU_Topology.Boot.CPUs, cpuid.leaf1ebx.localAPICID);
 
     -- Enable SMEP/SMAP if supported
     enableSMEPSMAP : declare
-        use Interfaces;
         cr4 : Unsigned_64 := x86.getCR4;
     begin
         if cpuid.leaf7ebx.hasSMEP then
@@ -218,7 +195,6 @@ begin
         end if;
     end enableSMEPSMAP;
 
-    earlyCheckpoint ("CPU-local state");
     PerCPUData.setup (0,
                       cpu0Data,
                       cpu0Data'Address,
@@ -228,10 +204,8 @@ begin
 
     ssPtr := PerCPUData.getSecondaryStack;
 
-    earlyCheckpoint ("secondary stack");
     System.Secondary_Stack.SS_Init (ssPtr);
 
-    earlyCheckpoint ("interrupt tables");
     Interrupts.setup;
     -- The futex pause's MSR (IPC-010), through the recovering MSR path,
     -- which needs the #GP handler.
@@ -240,61 +214,46 @@ begin
     -- before the TSC is calibrated or any clock is anchored on it.
     TSC_Sync.Start_Boot_CPU;
 
-    earlyCheckpoint ("normalize boot memory map");
-    Multiboot.getMemoryAreas (mbInfo, bootMemoryAreas, memAreaCount);
+    Boot_Info.getMemoryAreas (bootMemoryAreas, memAreaCount);
     MemoryAreas.Allocation_Map (bootMemoryAreas (1 .. memAreaCount),
                                 bootAllocationMap (1 .. memAreaCount));
 
-    earlyCheckpoint ("bootstrap allocator");
     BootAllocator.setup (bootMemoryAreas (1 .. memAreaCount),
                          bootAllocationMap (1 .. memAreaCount));
 
-    earlyCheckpoint ("kernel page tables");
     Mem_mgr.setup (bootMemoryAreas (1 .. memAreaCount));
     -- On the kernel's tables now (untagged): CPUs may tag address spaces.
     TLB_Context.Setup_This_CPU (Boot_CPU => True);
     -- Clear CR0.TS once on this CPU (eager FPU switching never sets TS).
     x86.clearTaskSwitched;
-    earlyCheckpoint ("buddy allocator");
     BuddyAllocator.setup (bootAllocationMap (1 .. memAreaCount));
     -- The buddy allocator owns every frame now: nothing may use the boot
     -- allocator again, and boot-only memory goes back (Boot_Reclaim).
-    earlyCheckpoint ("boot memory reclaim");
     Boot_Reclaim.Retire_Boot_Allocator;
     Boot_Reclaim.Release_Loader_Metadata;
-    earlyCheckpoint ("storage pools");
     StoragePools.setup;
-    earlyCheckpoint ("kernel window");
     Kernel_Window.Setup;
     Process_Pool.Setup;
-    earlyCheckpoint ("process tables");
     Process.setup;
     if Build.Kernel_Map_Probe then
         println ("KERN014 probe: armed");
         Process.Map_Probe.Check_Free_Links;
     end if;
-    earlyCheckpoint ("memory initialization complete");
     Boot_Timeline.Mark_Stage (BT.Memory_Ready);
 
-    -- Use video driver chosen by GRUB
-    if earlyText then
-        println ("Using EGA driver");
-        TextIO.setVideo (Video.EGA.getTextInterface);
-        TextIO.clear (BLUE);
+    if Boot_Info.Has_Graphics then
+        Boot_Diagnostics.Setup (Boot_Info.Framebuffer);
     else
-        Boot_Diagnostics.Setup (Multiboot.Framebuffer);
+        println ("Headless UEFI boot (no GOP framebuffer)");
     end if;
 
-    if earlyText then TextIO.clear (BLACK); end if;
     Boot_Timeline.Mark_Stage (BT.Framebuffer_Ready);
 
     --  Graphical diagnostics use fixed rows, never terminal scrolling. The
     --  complete byte stream still reaches the existing serial mirror.
     println ("CuBitOS v0.0.1", LT_BLUE, BLACK);
     println ("Booting...");
-    if not earlyText then
-        TextIO.disableVideo;
-    end if;
+    TextIO.disableVideo;
 
     println ("Build Date:    " & Build.DATE);
     println ("Git Commit:    " & Build.COMMIT);
@@ -378,19 +337,19 @@ begin
     println ("-----------------------------------------------------");
     println ("                     Framebuffer                     ", LT_BLUE, BLACK);
     println ("-----------------------------------------------------");
-    print ("Location: "); print (mbInfo.framebuffer_addr);
-    print (", size: ");   printd (mbInfo.framebuffer_width);
-    print ("x");          printd (mbInfo.framebuffer_height);
-    print (", ");         print (Integer(mbInfo.framebuffer_bpp));
-    println (" bpp");
-    print ("Type:        "); println (Integer(mbInfo.framebuffer_type));
-    print ("Pitch:       "); println (Integer(mbInfo.framebuffer_pitch));
-    print ("Red field:   "); println (Integer(mbInfo.framebuffer_red_field_position));
-    print ("Red size:    "); println (Integer(mbInfo.framebuffer_red_mask_size));
-    print ("Blue field:  "); println (Integer(mbInfo.framebuffer_blue_field_position));
-    print ("Blue size:   "); println (Integer(mbInfo.framebuffer_blue_mask_size));
-    print ("Green field: "); println (Integer(mbInfo.framebuffer_green_field_position));
-    print ("Green size:  "); println (Integer(mbInfo.framebuffer_green_mask_size));
+    if Boot_Info.Has_Graphics then
+        declare
+            FB : constant Boot_Framebuffer.Description := Boot_Info.Framebuffer;
+        begin
+            print ("Location: "); print (Integer_Address (FB.Base));
+            print (", size: ");   printd (Unsigned_32 (FB.Width));
+            print ("x");          printd (Unsigned_32 (FB.Height));
+            println (", 32 bpp (BGRX_8888)");
+            print ("Pitch:       "); println (Integer (FB.Pitch));
+        end;
+    else
+        println ("None (headless UEFI)");
+    end if;
     println;
 
     BuddyAllocator.print;
@@ -683,7 +642,6 @@ end kmain;
 procedure apEnter (cpuNum : in Unsigned_32) is
     cpuData         : aliased PerCpuData.PerCPUData;
     ssPtr           : System.Secondary_Stack.SS_Stack_Ptr;
-    DummyException  : exception;
     idlePID         : constant Process.ProcessID :=
         Process.ProcessID(Config.IDLE_PID_BASE + Natural(cpuNum));
 begin
@@ -719,7 +677,6 @@ begin
 
     -- Enable SMEP/SMAP on this AP
     enableAPSMEPSMAP : declare
-        use Interfaces;
         cr4 : Unsigned_64 := x86.getCR4;
     begin
         if cpuid.leaf7ebx.hasSMEP then
@@ -767,10 +724,6 @@ begin
     x86.sti;
 
     Scheduler.schedule (cpuData);
-    x86.halt;
-
-    -- will never get here
-    raise DummyException;
 end apEnter;
 
     --package Tests is

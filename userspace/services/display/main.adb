@@ -25,7 +25,6 @@ with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
 with Memory_Object_ABI;
 with CuBit.Process_IDs.Text;
-with CuBit.Channel_Contracts;
 with CuBit.Channels;
 with CuBit.Capability_Grants;
 with CuBit.Handles;
@@ -1519,7 +1518,11 @@ procedure main is
         and then State.legacyTarget = BT.Target (State.Targets);
       BT.Complete (State.Targets, token, ok);
       if BT.Current (State.Targets) = BT.Idle then
-         noteFlipped (State, State.legacyTarget, State.legacyDamage);
+         declare
+            Damage : constant Rect := State.legacyDamage;
+         begin
+            noteFlipped (State, State.legacyTarget, Damage);
+         end;
          return True;
       end if;
       State.presentationFault := True;
@@ -2425,7 +2428,11 @@ procedure main is
                    Published and then State.backendTarget = BT.Target (State.Targets));
       Published := Published and then BT.Current (State.Targets) = BT.Idle;
       if Published then
-         noteFlipped (State, State.backendTarget, State.backendDamage);
+         declare
+            Damage : constant Rect := State.backendDamage;
+         begin
+            noteFlipped (State, State.backendTarget, Damage);
+         end;
          Result.Timing := CuBit.Present_Timing.To_Compact (presentTiming (Backend_Reply));
       end if;
       finishFrame (Output, ID, Result, Published, Published, Response);

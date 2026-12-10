@@ -27,7 +27,7 @@ package body Desktop_Log_IO with SPARK_Mode => Off is
    end Emit;
    procedure Flush is
       Drained : Boolean;
-      pragma Unreferenced (Drained);
+      pragma Warnings (Off, Drained);
    begin
       if CuBit.Console_Route.Routed then
          CuBit.Console_Route.Flush;

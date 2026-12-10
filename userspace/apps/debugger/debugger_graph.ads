@@ -33,13 +33,13 @@ package Debugger_Graph is
    function Port (S : DM.Snapshot; N : Node_Index; R : Row_Index) return Port_State;
    function Row_Marked (S : DM.Snapshot; N : Node_Index; R : Row_Index) return Boolean;
    function Node_Marked (S : DM.Snapshot; N : Node_Index) return Boolean;
-   function Is_Pinned (S : DM.Snapshot; N : Node_Index) return Boolean is (False);
+   function Is_Pinned (S : DM.Snapshot; N : Node_Index) return Boolean;
    function Edge_Total (S : DM.Snapshot) return Edge_Count is (S.Edge_Total);
    function Edge_At (S : DM.Snapshot; E : Edge_Index) return Edge is
      ((From => S.Edges (E).From, From_Row => S.Edges (E).From_Field, To => S.Edges (E).To, To_Row => 0,
        Back => S.Edges (E).Back));
    --  Read-only: no connection is ever made.
-   function Check (S : DM.Snapshot; Proposal : Connection) return Boolean is (False);
+   function Check (S : DM.Snapshot; Proposal : Connection) return Boolean;
 
    package Views is new CuBit.UI.Graphs.Views
      (Model => DM.Snapshot, Node_Total => Node_Total, Key_Of => Key_Of, Title => Title, Detail => Detail,

@@ -2,7 +2,6 @@ with Intel_GPU_Buffer_Backing;
 with Intel_GPU_Buffer_Reply;
 with Interfaces;
 with Intel_GPU_Extent_Replies;
-with Intel_GPU_Physical_Extents;
 with Intel_GPU_Extent_Directory;
 with Intel_GPU_Record_Store;
 with Intel_GPU_Metadata_Arena;
@@ -10,7 +9,6 @@ generic
    with function Owner_Ready return Boolean;
    with package Extent_Storage is new Intel_GPU_Metadata_Arena (<>);
 package Intel_GPU_Buffer_Memory is
-   use type Interfaces.Unsigned_64;
    type Pool is limited private;
    -- Trusted policy matching the supervisor, before the first request. This
    -- does not reserve CPU VA, grant DMA authority or request physical backing.

@@ -39,7 +39,7 @@ package Intel_GPU_Session_Queue with SPARK_Mode is
    subtype Microseconds is Intel_GPU_Timeline.Microseconds;
    subtype Context_Index is Q.Context_Index;
    use type Value, Microseconds, Ledgers.Health, Ledgers.Origin, Ledgers.Ledger,
-            Ledgers.Observation, Ledgers.Pop_Status, Admission.Verdict,
+            Ledgers.Observation, Ledgers.Pop_Status,
             Q.Completion_Status, QQ.Submission, QQ.Token, QQ.Server, Wakes.Phase, Wakes.State,
             Windows.Value, Windows.Window;
 

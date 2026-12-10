@@ -25,7 +25,7 @@ procedure Main is
    Ignore   : Unsigned_64;
    Now_Ms   : Unsigned_64;
    Logger : CuBit.Logging.Publisher := CuBit.Logging.Bound_To (Startup.Logstore);
-   Found, Handled, Submitted : Boolean;
+   Found, Submitted : Boolean;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");

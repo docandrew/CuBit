@@ -115,8 +115,6 @@ package body Files_View is
    TAB_CLOSE_INSET : constant := 4;
    PANE_MINIMUM : constant := 220;
    MAXIMUM_CLOSED_TABS : constant := 8;
-   TOOL_GAP : constant := 2;
-   TOOL_GROUP_GAP : constant := 12;
    SEARCH_WIDTH : constant := 260;
    SEARCH_HEIGHT : constant := M.Compact_Row_Height;
    MAXIMUM_PLACES : constant := 12;
@@ -311,7 +309,7 @@ package body Files_View is
    Recent_Count : Natural range 0 .. MAXIMUM_RECENT := 0;
    Drawer : CuBit.UI.Drawers.Drawer_State;
    Shortcuts : CuBit.UI.Drawers.Shortcut_List;
-   Drawer_Area, Drawer_Edge, Toolbar_Area : Rect := (others => 0);
+   Drawer_Area, Toolbar_Area : Rect := (others => 0);
    --  Hover tooltips (CuBit.UI.Tooltips): the frame's tips and the one shown.
    package Tooltips renames CuBit.UI.Tooltips;
    Tips : Tooltips.Tip_Table;
@@ -325,7 +323,7 @@ package body Files_View is
    package Maps renames Files_Keymaps.Map;
    subtype Command is Files_Keymaps.Command;
    use all type Files_Keymaps.Command;
-   use type Keys.Key, Keys.Chord, Keys.Modifier_Set;
+   use type Keys.Key, Keys.Modifier_Set;
    Panes_Map, Viewer_Map, Prompt_Map : Maps.Keymap;
    --  Whether each command can run now and whether it is on, refreshed
    --  from the view before each frame and each key (Note_State).
@@ -346,7 +344,7 @@ package body Files_View is
    package MR renames CuBit.UI.Modifier_Reveal;
    Reveal : MR.State;
    Shown_Reveal : Keys.Modifier_Set := Keys.No_Modifiers;
-   Key_Bar_Area, Reveal_Damage : Rect := (others => 0);
+   Reveal_Damage : Rect := (others => 0);
    --  The keymap of the context keys go to now.
    function Context_Map return Maps.Keymap;
    function Now_Ms return Unsigned_64;
@@ -2121,11 +2119,6 @@ package body Files_View is
       Dirty_All (State);
    end Accept_Prompt;
 
-   function Policy_Text (Policy : Files_Operations.Conflict_Policy) return String is
-     (case Policy is
-         when Files_Operations.Ask => "ask", when Files_Operations.Skip_Existing => "skip",
-         when Files_Operations.Overwrite_Existing => "overwrite", when Files_Operations.Keep_Both => "keep both");
-
    function Reason (Status : Unsigned_32) return String is (Files_Status.Reason (Files_Status.Kind_Of (Status)));
 
    --  An operation changed: report its end; it repaints the status line.
@@ -3790,8 +3783,6 @@ package body Files_View is
    is
       Colors : constant Theme := Current_Theme;
       P : Pane_State renames State.Panes (State.Current).all;
-      X : Natural := Bar.x + MARGIN;
-      Top : constant Natural := Bar.y + (TOOLBAR_HEIGHT - TOOL_SIZE) / 2;
       Search : constant Rect :=
         (Bar.x + (if Bar.w > SEARCH_WIDTH + MARGIN then Bar.w - SEARCH_WIDTH - MARGIN else 0),
          Bar.y + (TOOLBAR_HEIGHT - SEARCH_HEIGHT) / 2, Natural'Min (SEARCH_WIDTH, Bar.w), SEARCH_HEIGHT);
@@ -3857,7 +3848,6 @@ package body Files_View is
       CuBit.UI.Drawers.Track_Edge (Drawer, Map, Middle, DRAWER_EDGE_ID);
       CuBit.UI.Drawers.Layout (Drawer, Middle, Drawer_Box, Content, Edge);
       Drawer_Area := Drawer_Box;
-      Drawer_Edge := Edge;
       declare
          Panes_Top : constant Natural := Middle.y;
          Panes_Height : constant Natural := Middle.h;
@@ -3865,7 +3855,6 @@ package body Files_View is
            (Content.x + MARGIN, Panes_Top, (if Content.w > 2 * MARGIN then Content.w - 2 * MARGIN else 0), Panes_Height);
          Shown_Count : constant Natural := Natural (Shown_Panes (State));
          Parts, Dividers : CuBit.UI.Splits.Rect_Table;
-         Widget : Widget_Result;
       begin
       CuBit.UI.Splits.Track (Map, Panes_Box, Shown_Count, State.Shares, PANE_MINIMUM, DIVIDER_FIRST, Parts, Dividers);
       Draw_Toolbar (State, C, Bar, Damage, UI, Map);
@@ -3993,7 +3982,6 @@ package body Files_View is
 
       --  The function-key bar (UI-051): toolkit buttons sized to their
       --  captions, wrapping when narrow, showing the held layer's keys.
-      Key_Bar_Area := Key_Area;
       if Key_Bar_Shown then
          Bars.Draw (C, Map, Tips, Key_Bar, Bar_Map, Key_Area, Colors, UI.pointer, Revealed_Now, Now_Ms);
       end if;

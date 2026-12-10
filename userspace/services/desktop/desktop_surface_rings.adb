@@ -19,13 +19,15 @@ with Desktop_Surface_Ring_Service;
 package body Desktop_Surface_Rings is
 
    use type CuBit.Messages.Process_ID;
-   use type CuBit.Process_IDs.Process_ID;
    package SR renames Compositor_Surface_Ring;
 
    --  Every process holding Desktop's endpoint may open its windows'
    --  rings; the offer's limits bound them (Channels_Per_Client each).
    function Admit (Offer : Positive; From : CuBit.Messages.Process_ID; Badge : Unsigned_64) return Boolean is
-     (Offer = 1 and then From /= CuBit.Messages.No_Process);
+      pragma Unreferenced (Badge);
+   begin
+      return Offer = 1 and then From /= CuBit.Messages.No_Process;
+   end Admit;
    function Can_Serve_Another (Offer : Positive) return Boolean is (Offer = 1);
 
    package Servers is new CuBit.Channel_Servers

@@ -1,6 +1,5 @@
 with CuBit.Handles.IPC;
 with Intel_GPU_Broker_Request;
-with Intel_Render_Admission;
 package body Intel_Render_Broker is
    package M renames CuBit.Messages;
    package H renames CuBit.Handles;

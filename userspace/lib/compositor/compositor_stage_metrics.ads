@@ -3,7 +3,7 @@ with Compositor_Elapsed;
 package Compositor_Stage_Metrics with SPARK_Mode, Pure is
    package Records renames CuBit.Metric_Records;
    subtype Tick is Compositor_Elapsed.Tick;
-   use type Tick, Records.Record_Kind, Records.Unit, Records.Metric_Key;
+   use type Tick, Records.Record_Kind, Records.Unit;
    -- Inclusive execution durations. Stages may nest (drawing inside
    -- dispatch); do not sum them as disjoint work. Loop_Turn is one event
    -- loop pass that did work, housekeeping included. Two are latencies, not

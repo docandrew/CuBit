@@ -5,7 +5,7 @@ with Compositor_Target_Damage;
 package Vulkan_Submission.Previews with SPARK_Mode is
    package B renames Vulkan_Preview_Binding;
    package D renames Compositor_Target_Damage;
-   use type B.Outcome, D.P.Slot;
+   use type B.Outcome;
    procedure Draw_Output
      (S : in out State; Source : Source_Ticket;
       Screen : B.P.G.Output; Bounds : B.P.G.Logical_Rectangle;

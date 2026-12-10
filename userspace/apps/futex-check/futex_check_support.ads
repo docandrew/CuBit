@@ -2,7 +2,6 @@ with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Kernel_ABI;
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 
 --  Atomics, the futex mutex, shared state and thread bodies for futex-check.

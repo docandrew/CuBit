@@ -222,7 +222,11 @@ package body CCL.Image_Formats with SPARK_Mode is
                if Item.Channel = 2 then
                   Item.Channel := 0;
                   Item.Pending.A := OPAQUE;
-                  Put (Item, Item.Pending);
+                  declare
+                     P : constant RGBA := Item.Pending;
+                  begin
+                     Put (Item, P);
+                  end;
                   After_Pixels (Item);
                else
                   Item.Channel := Item.Channel + 1;

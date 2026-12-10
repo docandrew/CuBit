@@ -23,7 +23,11 @@ package body Text_Host_Native is
    function Half (H : Host) return Unsigned_64 is
      (if FS.Is_Open (H.Session) and then FS.Arena_Bytes (H.Session) > DATA_AT + 2 * PAGE_BYTES
       then (FS.Arena_Bytes (H.Session) - DATA_AT) / 2 / PAGE_BYTES * PAGE_BYTES else PAGE_BYTES);
-   function Load_Data_At (H : Host) return Unsigned_64 is (DATA_AT);
+   function Load_Data_At (H : Host) return Unsigned_64 is
+      pragma Unreferenced (H);
+   begin
+      return DATA_AT;
+   end Load_Data_At;
    function Save_Data_At (H : Host) return Unsigned_64 is (DATA_AT + Half (H));
 
    function Chunk_Limit (H : Host) return Positive is (Positive (Half (H)));
@@ -60,7 +64,7 @@ package body Text_Host_Native is
 
    procedure Arm_Wake (H : in out Host) is
       Accepted : Boolean;
-      pragma Unreferenced (Accepted);
+      pragma Warnings (Off, Accepted);
    begin
       if Waiting (H) then
          FS.Arm_Wake (H.Session, Accepted);

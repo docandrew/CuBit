@@ -2,17 +2,19 @@
 ; CuBit UEFI Bootloader (cubit-boot)
 ; Copyright (C) 2026 Jon Andrew
 ;
-; Strict W^X, self-contained 64-bit -> 32-bit Multiboot2 handoff trampoline.
+; Strict W^X, pure 64-bit long-mode handoff trampoline (ZERO 32-bit drop).
 ;   RDI = Tramp_Code (EfiLoaderCode, < 1 GiB, >= 16 MiB, pure RX at runtime)
 ;   RSI = Tramp_Data (EfiLoaderData, < 1 GiB, >= 16 MiB, pure RW at runtime)
 ;
 ; Tramp_Data layout (base = RSI):
-;   +0x000 : Entry_Phys    (u64)
-;   +0x008 : MB2_Info_Phys (u64)
-;   +0x010 : Segment_Count (u64, 1..8)
-;   +0x018 : Segments[8], each 32 bytes (Src_Phys, Dst_Phys, File_Size, Mem_Size)
-;   +0x180 : 32-bit flat GDT (3 entries = 24 bytes: null, code 0x08, data 0x10)
-;   +0x1A0 : GDTR (dw 23; dq Tramp_Data + 0x180)
+;   +0x000 : Entry_Virt     (u64) higher-half kernel ELF entry (0xFFFF_FFFF_80...)
+;   +0x008 : Boot_Magic     (u64) CuBit_Boot_Info.Boot_Magic ("CUBITB01")
+;   +0x010 : Boot_Info_Phys (u64) physical address of CuBit_Boot_Info.Raw_Block
+;   +0x018 : PML4_Phys      (u64) 3-page bootstrap PML4 (identity + linear + kernel)
+;   +0x020 : Segment_Count  (u64, 1..8)
+;   +0x028 : Segments[8], each 32 bytes (Src_Phys, Dst_Phys, File_Size, Mem_Size)
+;   +0x180 : 64-bit flat GDT (3 entries = 24 bytes: null, code64 0x08, data64 0x10)
+;   +0x1A0 : 64-bit GDTR (dw 23; dq Tramp_Data + 0x180)
 ;   +0xFF0 : temporary trampoline stack top
 ;------------------------------------------------------------------------------
 BITS 64
@@ -36,8 +38,10 @@ trampoline_start:
     lea rsp, [r15 + 0xFF0]          ; private writable stack in Tramp_Data
 
     ; 1. Relocate all staged ELF PT_LOAD segments into their physical targets
-    mov r12, [r15 + 0x010]          ; r12 = Segment_Count
-    lea r13, [r15 + 0x018]          ; r13 = &Segments[0]
+    ;    (still under UEFI's identity-mapped page tables, where conventional
+    ;    memory is writable).
+    mov r12, [r15 + 0x020]          ; r12 = Segment_Count
+    lea r13, [r15 + 0x028]          ; r13 = &Segments[0]
 .seg_loop:
     test r12, r12
     jz .seg_done
@@ -59,45 +63,41 @@ trampoline_start:
     jmp .seg_loop
 
 .seg_done:
-    ; 2. Load 32-bit flat GDT from Tramp_Data + 0x1A0 (zero writes to RX code!)
-    lgdt [r15 + 0x1A0]
-
-    ; 3. Far return into 32-bit compatibility mode (CS = 0x08)
-    mov edi, r15d                   ; edi = Tramp_Data (< 1 GiB)
-    lea rax, [rel tramp_compat32]
-    push 0x08
-    push rax
-    db 0x48, 0xCB                   ; retfq (REX.W + RETF -> 32-bit compat CS=0x08)
-
-BITS 32
-tramp_compat32:
-    mov ax, 0x10
-    mov ds, ax
-    mov es, ax
-    mov fs, ax
-    mov gs, ax
-    mov ss, ax
-
-    ; Disable paging (CR0.PG = 0) -> leaves IA-32e mode
-    mov eax, cr0
-    and eax, 0x7FFFFFFF
-    mov cr0, eax
-
-    ; Disable Long Mode Enable (EFER.LME = 0)
+    ; 2. Ensure EFER.SCE (SYSCALL) and EFER.NXE (No-Execute) are set while
+    ;    keeping EFER.LME/LMA active (never leave 64-bit long mode).
     mov ecx, 0xC0000080
     rdmsr
-    and eax, ~(1 << 8)
+    or eax, (1 << 0) | (1 << 11)
     wrmsr
 
-    ; Disable PAE (CR4.PAE = 0)
-    mov eax, cr4
-    and eax, ~(1 << 5)
-    mov cr4, eax
+    ; 3. Load clean 64-bit GDT from Tramp_Data + 0x1A0 and reload CS = 0x08
+    ;    in 64-bit mode via retfq (never touches Boot Services memory again).
+    lgdt [r15 + 0x1A0]
+    lea rax, [rel .reload_cs]
+    push 0x08
+    push rax
+    db 0x48, 0xCB                   ; retfq (REX.W + RETF -> 64-bit CS=0x08)
 
-    ; Load Multiboot2 entry registers from Tramp_Data and jump to cubit_kernel
-    mov edx, [edi + 0x000]          ; Entry_Phys
-    mov ebx, [edi + 0x008]          ; MB2_Info_Phys
-    mov eax, 0x36D76289             ; MULTIBOOT2_BOOTLOADER_MAGIC
-    jmp edx
+.reload_cs:
+    mov ax, 0x10
+    mov ss, ax
+    mov ds, ax
+    mov es, ax
+    xor ax, ax
+    mov fs, ax
+    mov gs, ax
+
+    ; 4. Switch CR3 to our bootstrap PML4 (0..1 GiB identity + linear + higher-half,
+    ;    NX=0). Tramp_Code and Tramp_Data (< 1 GiB) stay identity-mapped across
+    ;    this write, and the kernel's higher-half entry becomes immediately
+    ;    executable even on UEFI firmware with strict DXE NX protection.
+    mov rax, [r15 + 0x018]          ; PML4_Phys
+    mov cr3, rax
+
+    ; 5. Jump directly into the kernel's 64-bit higher-half entry point (SysV ABI).
+    mov rdi, [r15 + 0x008]          ; arg1 = CuBit_Boot_Info.Boot_Magic
+    mov rsi, [r15 + 0x010]          ; arg2 = Boot_Info_Phys
+    mov rax, [r15 + 0x000]          ; Entry_Virt (0xFFFF_FFFF_8010_xxxx)
+    jmp rax
 
 trampoline_end:

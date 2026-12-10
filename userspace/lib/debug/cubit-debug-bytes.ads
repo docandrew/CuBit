@@ -9,7 +9,6 @@
 --  failure instead of reading past the end.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Debug_Target;
 
 package CuBit.Debug.Bytes with SPARK_Mode is

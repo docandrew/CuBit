@@ -40,6 +40,8 @@ package Boot_Config with SPARK_Mode, Pure is
       Number            : Unsigned_32           := 0;
       Kernel            : Path_Text             := (others => <>);
       Initrd            : Path_Text             := (others => <>);
+      Extra_Module_Path : Path_Text             := (others => <>);
+      Extra_Module_Name : Label_Text            := (others => <>);
       Label             : Label_Text            := (others => <>);
       Has_Kernel_SHA256     : Boolean    := False;
       Kernel_SHA256         : SHA256_Hex := [others => '0'];
@@ -60,6 +62,9 @@ package Boot_Config with SPARK_Mode, Pure is
       Timeout_Seconds    : Unsigned_32      := 3;
       Mode               : Boot_Mode        := Normal;
       Require_Digests    : Boolean          := False;
+      Fast_Boot          : Boolean          := False;
+      Video_Width        : Unsigned_32      := 0;
+      Video_Height       : Unsigned_32      := 0;
       Count              : Generation_Count := 0;
       Generations        : Generation_Array := [others => <>];
    end record;

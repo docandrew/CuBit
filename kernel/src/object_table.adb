@@ -1,13 +1,11 @@
 with System.Address_To_Access_Conversions;
 with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
-with Interfaces; use Interfaces;
 
 -- Adapter over the proved Id_Ledger and Quiescent_Reclamation rules: memory
 -- mapping, publication and locking are not proved (see tests/object-table).
 package body Object_Table with SPARK_Mode => Off is
     use type System.Address;
-    use type Quiescent_Reclamation.Count;
 
     type Element_Array is array (0 .. Entries_Per_Page - 1) of aliased Element;
     package Conv is new System.Address_To_Access_Conversions (Element_Array);

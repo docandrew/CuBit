@@ -4,6 +4,7 @@ with CuBit.UI_Metrics;
 with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
 with CuBit.Reading_Faces;
+with Bible_Images;
 with Bible_Parser;
 with Bible_Text;
 with Bible_Versification;
@@ -12,7 +13,6 @@ package body Bible_Views is
    use CuBit.UI;
    use type Controls.Pointer_Action;
    use type Bible_Translations.Load_Status;
-   use type Bible_Translations.Image_Access;
    use type Bible_Images.Segment_Kind;
    use type Bible_Parser.Status;
    use type Bible_Search.Normalize_Status;
@@ -128,18 +128,6 @@ package body Bible_Views is
       end loop;
       return Result;
    end Text_Of;
-
-   function About (State : View_State; Kind : Images.About_Kind) return String is
-      E : Bible_Translations.Edition renames State.Editions (State.Which);
-      Slice : Images.Text_Slice;
-      Valid : Boolean;
-   begin
-      if E.Status /= Bible_Translations.Loaded then
-         return "";
-      end if;
-      Images.Read_About (E.Data.all, E.Layout, Kind, Slice, Valid);
-      return (if Valid then Text_Of (State, Slice) else "");
-   end About;
 
    --  The verse's text in the face (its verse-text segments, spaced).
    function Verse_Face_Text (State : View_State; Row : Images.Image_Size) return String is
@@ -1576,7 +1564,7 @@ package body Bible_Views is
             elsif Point_In_Rect (State.Hover_X, State.Hover_Y, State.Tree_Box) then
                State.Tree_Scroll := Natural (Integer'Max (0, Integer (State.Tree_Scroll) - Item.Steps * WHEEL_LINES));
             else
-               Scroll_By (-Item.Steps * WHEEL_LINES * READING_LINE);
+               Scroll_By (-(Item.Steps * WHEEL_LINES * READING_LINE));
             end if;
          when Pointer_Event =>
             declare

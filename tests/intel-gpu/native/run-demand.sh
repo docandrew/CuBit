@@ -35,7 +35,10 @@ cp "$task_dir/obj/devmgr.svc" "$task_dir/cpio/devmgr.svc"
 )
 # Use the existing built kernel; record its identity, do not claim source rebuild.
 cp kernel/cubit_kernel "$task_dir/iso/boot/cubit_kernel"
-cp tests/intel-gpu/native/demand-grub.cfg "$task_dir/iso/boot/grub/grub.cfg"
 sha256sum "$task_dir/iso/boot/cubit_kernel" "$task_dir/obj/devmgr.svc" > "$task_dir/input.sha256"
-grub-mkrescue -o "$task_dir/demand.iso" "$task_dir/iso"
+python3 tools/make_cubit_esp.py \
+    --efi boot/build/BOOTX64.EFI \
+    --kernel "$task_dir/iso/boot/cubit_kernel" \
+    --initrd "$task_dir/iso/boot/initrd.img" \
+    --output "$task_dir/demand.img"
 python3 tests/intel-gpu/native/run-demand.py "$task_dir" "$mode"

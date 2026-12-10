@@ -562,8 +562,14 @@ if ! command -v "$TIMEOUT_BIN" >/dev/null 2>&1; then
     exit 127
 fi
 
-if ! command -v grub-mkrescue >/dev/null 2>&1; then
-    echo "headless: missing grub-mkrescue" >&2
+if ! command -v mformat >/dev/null 2>&1 || ! command -v mcopy >/dev/null 2>&1; then
+    echo "headless: missing mtools (mformat/mcopy)" >&2
+    exit 127
+fi
+
+OVMF_CODE="$(QEMU_BIN="$QEMU_BIN" python3 "$ROOT_DIR/tools/make_cubit_esp.py" --print-ovmf)"
+if [ ! -f "$OVMF_CODE" ]; then
+    echo "headless: missing OVMF firmware ($OVMF_CODE)" >&2
     exit 127
 fi
 
@@ -580,14 +586,12 @@ if [ -z "$NET_PCAP" ]; then
     NET_PCAP="${TMPDIR:-/tmp}/cubit-headless-${TEST_NAME}-net.pcap"
 fi
 
-GRUB_CFG="$KERNEL_DIR/isodir/boot/grub/grub.cfg"
 NETWORK_PEER_PID=""
 SERVO_HTTPS_PID=""
 CLOCK_OBSERVER_PID=""
 TEMP_CONFIG_REJECTED=""
 MTLS_CERT_DIR=""
-GRUB_BAK="$(mktemp "${TMPDIR:-/tmp}/cubit-grub.XXXXXX")"
-cp "$GRUB_CFG" "$GRUB_BAK"
+TEMP_BOOT_ESP="$(mktemp "${TMPDIR:-/tmp}/cubit-esp.XXXXXX.img")"
 
 cleanup() {
     if [ -n "$TEMP_CONFIG_REJECTED" ]; then
@@ -621,8 +625,9 @@ cleanup() {
     if [ -n "$QMP_SOCKET" ]; then
         rm -f "$QMP_SOCKET"
     fi
-    cp "$GRUB_BAK" "$GRUB_CFG"
-    rm -f "$GRUB_BAK"
+    if [ -n "${TEMP_BOOT_ESP:-}" ]; then
+        rm -f "$TEMP_BOOT_ESP"
+    fi
     if [ -n "${LARGE_MODULE:-}" ]; then
         rm -f "$LARGE_MODULE"
     fi
@@ -4923,16 +4928,18 @@ fi
 
 rm -f "$SERIAL_LOG" "$NET_PCAP"
 
-sed -i 's/^set default=.*/set default=4/' "$GRUB_CFG"
+BOOT_VIDEO_MODE="1024x768"
 if { [ "$TEST_NAME" = desktop-display ] || [ "$TEST_NAME" = calculator ] || [ "$TEST_NAME" = remote-screenshot ] || [ "$TEST_NAME" = neon-blast ]; } && [ -n "${CUBIT_TEST_VIDEO_SIZE:-}" ]; then
-    # The firmware mode Desktop starts at (VIDEO_ARGS below sizes the VGA).
-    sed -i "s/set gfxpayload=1024x768x32/set gfxpayload=${VIDEO_WIDTH}x${VIDEO_HEIGHT}x32/" "$GRUB_CFG"
+    # The firmware GOP mode Desktop starts at (VIDEO_ARGS below sizes the VGA).
+    BOOT_VIDEO_MODE="${VIDEO_WIDTH}x${VIDEO_HEIGHT}"
 fi
 # Focused runs must not silently exercise a kernel predating source edits.
-# Compile/check the kernel, stage it, and regenerate the stage-1 archive
-# from the currently staged services before rebuilding the test ISO. Without
-# this, a focused driver build can appear to pass while QEMU boots an older
-# copy from initrd.img.
+# Compile/check the kernel + cubit-boot, stage the kernel, and regenerate
+# the stage-1 archive before building the UEFI ESP image.
+if ! make -C "$ROOT_DIR/boot" all >/dev/null; then
+    echo "headless: cubit-boot build failed" >&2
+    exit 1
+fi
 if ! make -C "$KERNEL_DIR" cubit_kernel >/dev/null; then
     echo "headless: kernel build failed" >&2
     exit 1
@@ -5079,28 +5086,23 @@ if [ "$TEST_NAME" = "domain-slice4" ]; then
         exit 1
     fi
 fi
+ESP_EXTRA_ARGS=()
 if [ "$TEST_NAME" = "boot-large-module" ]; then
-    # Listed before init.img in the default (NVMe shell) entry, so GRUB loads
-    # it first, right above the kernel, and init.img lands above it.
+    # Listed before init.img in BOOT.CCL so cubit-boot loads it first.
     truncate -s "${LARGE_MODULE_MIB}M" "$LARGE_MODULE"
-    awk '/^menuentry / { entry++ }
-         entry == 5 && /module \/boot\/initrd.img init.img/ {
-             print "    module /boot/large-module.img large-module.img"
-         }
-         { print }' "$GRUB_BAK" > "$GRUB_CFG.large"
-    sed 's/^set default=.*/set default=4/' "$GRUB_CFG.large" > "$GRUB_CFG"
-    rm -f "$GRUB_CFG.large"
-    if ! grep -q 'large-module.img' "$GRUB_CFG"; then
-        echo "headless: could not add the large boot module" >&2
-        exit 1
-    fi
+    ESP_EXTRA_ARGS=(--extra-module "$LARGE_MODULE" "large-module.img")
 fi
-if ! grub-mkrescue -o "$KERNEL_DIR/cubit_kernel.iso" "$KERNEL_DIR/isodir" >/dev/null 2>&1; then
-    echo "headless: grub-mkrescue failed" >&2
+if ! python3 "$ROOT_DIR/tools/make_cubit_esp.py" \
+    --efi "$ROOT_DIR/boot/build/BOOTX64.EFI" \
+    --kernel "$KERNEL_DIR/cubit_kernel" \
+    --initrd "$KERNEL_DIR/isodir/boot/initrd.img" \
+    --video-mode "$BOOT_VIDEO_MODE" \
+    "${ESP_EXTRA_ARGS[@]}" \
+    --output "$TEMP_BOOT_ESP"; then
+    echo "headless: make_cubit_esp.py failed" >&2
     exit 1
 fi
 rm -f "$LARGE_MODULE"
-cp "$GRUB_BAK" "$GRUB_CFG"
 
 VIDEO_ARGS=(-device virtio-gpu-pci)
 # CUBIT_TEST_VIDEO_SIZE=WxH: desktop-display at another firmware mode, the
@@ -8497,7 +8499,9 @@ if [ "$TEST_NAME" = "bench-net" ] && [ -z "${BENCH_NET_PCAP:-}" ]; then PCAP_ARG
         -cpu "$QEMU_CPU_MODEL" \
         -smp "$QEMU_CPUS" \
         -m "${QEMU_MEMORY:-256M}" \
-        -cdrom cubit_kernel.iso \
+        -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF_CODE" \
+        -drive "file=$TEMP_BOOT_ESP,if=none,id=esp,format=raw,readonly=on" \
+        -device virtio-blk-pci,drive=esp,bootindex=0 \
         "${SERIAL_ARGS[@]}" \
         -display "$QEMU_DISPLAY" \
         "${MONITOR_ARGS[@]}" \

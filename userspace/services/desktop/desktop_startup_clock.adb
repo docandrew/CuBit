@@ -1,4 +1,3 @@
-with CuBit.Messages;
 with CuBit.Monotonic;
 package body Desktop_Startup_Clock with SPARK_Mode => Off, Refined_State => (Clock => (First, Started)) is
    use type Interfaces.Unsigned_64;

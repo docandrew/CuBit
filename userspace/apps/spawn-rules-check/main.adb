@@ -17,7 +17,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with System;
 
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.Boot_Roots;
@@ -31,7 +30,6 @@ procedure Main is
    package HC renames CuBit.Handles.Control;
    package ST renames CuBit.Startup_Tables;
    use type ABI.Refusal;
-   use type CuBit.Process_IDs.Process_ID;
 
    Roots : constant CuBit.Handles.Boot_Roots.Launcher_Handles :=
      CuBit.Handles.Boot_Roots.Process_Manager;

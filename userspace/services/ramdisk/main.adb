@@ -21,6 +21,7 @@ procedure Main is
    Image : System.Address;
    Image_Size, Heap : Unsigned_64;
    Tag : MessageTag;
+   pragma Unreferenced (Tag);
    Boot_Image_Bytes : Unsigned_64 := 0;
 
    --  Release (CuBit.Owned_Reservations.Release) this process's read-only

@@ -1,7 +1,7 @@
 pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
 package body CuBit.Display_Box_Copy is
-   use type Interfaces.Unsigned_64, FD.DP.Pixel_Extent;
+   use type FD.DP.Pixel_Extent;
    function memcpy (Dest, Src : System.Address; N : Storage_Count) return System.Address
      with Import, Convention => C, External_Name => "memcpy";
 

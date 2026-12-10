@@ -253,6 +253,7 @@ package body Agent_App_View is
          Editor.Insert (State.Prompt_Field, Clean (Clean'First .. Last), Changed);
       end if;
       Clean := [others => ' '];
+      pragma Inspection_Point (Clean);
    end Insert_Pasted;
 
    procedure Handle (State : in out View_State; Event : View_Event; Bounds : Rect; Result : out Action) is

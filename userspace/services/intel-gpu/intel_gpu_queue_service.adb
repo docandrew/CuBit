@@ -721,7 +721,6 @@ package body Intel_GPU_Queue_Service is
    end Wake_Hold_Failed;
 
    function Arm_Wake_Words (T : in out Table) return Boolean is
-      use type QQ.Submissions.Count;
       Found : Boolean := False;
    begin
       T.Wake_Epoch := (if T.Wake_Epoch = Unsigned_32'Last then 1 else T.Wake_Epoch + 1);

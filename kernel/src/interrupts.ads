@@ -19,7 +19,6 @@
 with Interfaces; use Interfaces;
 with System;
 
-with InterruptNumbers;
 with Process;
 -- with Scheduler;
 with Segment;

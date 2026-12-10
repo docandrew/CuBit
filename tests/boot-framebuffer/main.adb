@@ -34,9 +34,9 @@ begin
    Raw := Canonical; Raw.Base := Unsigned_64'Last; Check (Raw, Invalid_Address);
    Raw.Base := 0; Check (Raw, Invalid_Address);
    Raw := Canonical; Raw.Base := Unsigned_64 (Limit) - 4096; Check (Raw, Invalid_Address);
-   Raw := (Base => 16#B8000#, Width => 80, Height => 25, Pitch => 160,
-           Kind => 2, Depth => 16, others => 0);
-   Check (Raw, Text_Mode);
+   Raw := (Base => 0, Width => 0, Height => 0, Pitch => 0,
+           Kind => 0, Depth => 0, others => 0);
+   Check (Raw, Headless);
    Raw.Base := 16#100000#; Check (Raw, Unsupported_Format);
    Raw := Canonical; Raw.Width := 1; Raw.Height := 1; Raw.Pitch := 4;
    Raw.Base := 4092;

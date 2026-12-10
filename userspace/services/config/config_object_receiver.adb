@@ -1,16 +1,12 @@
 with System.Storage_Elements;
-with CCL.Objects;
-with Config_Object_Messages;
 with CCL.Objects.Schemas;
 with Config_Collections;
 
 package body Config_Object_Receiver is
    package Wire renames Config_Object_Messages;
    package D renames Config_Object_Dispatch;
-   use type System.Storage_Elements.Storage_Offset;
    use type Interfaces.Unsigned_32;
    use type Interfaces.Unsigned_64;
-   use type Wire.Operation;
    use type D.Disposition;
    use type Config_Collections.Result;
    use type Wire.Status;

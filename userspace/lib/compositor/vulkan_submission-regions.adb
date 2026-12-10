@@ -30,7 +30,7 @@ package body Vulkan_Submission.Regions with SPARK_Mode is
       Region : Compositor_Source_Region.Rectangle; Over, Straight_Alpha : Boolean;
       Accepted : out Boolean) is
       package R renames D.D;
-      use type R.Box, G.Pixel_Edge;
+      use type R.Box;
       Result : Vulkan_Affine_Binding.Outcome;
       Plan : constant R.State := D.Painting (Damage);
       Initial : constant Draw_Count := Draws (S);

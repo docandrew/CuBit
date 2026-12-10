@@ -1,5 +1,6 @@
 --  HMAC, generic over a streaming hash (body). See the spec.
 
+pragma Ada_2022;
 package body WiFi_Crypto.HMAC_G with
    SPARK_Mode => On
 is
@@ -14,9 +15,9 @@ is
    subtype Block is Byte_Seq (Block_Index);
 
    procedure Set_Key (KS : out Keyed_State; K : Byte_Seq) is
-      IPad : Block := (others => Inner_Pad_Byte);
-      OPad : Block := (others => Outer_Pad_Byte);
-      Key  : Block := (others => 0);
+      IPad : Block := [others => Inner_Pad_Byte];
+      OPad : Block := [others => Outer_Pad_Byte];
+      Key  : Block := [others => 0];
       Key_Digest : Digest;
       Ctx  : Context;
    begin

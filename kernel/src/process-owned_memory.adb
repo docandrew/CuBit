@@ -5,7 +5,6 @@ with BuddyAllocator;
 with Heap_Admission;
 with Region_Release;
 with TLB_Shootdown;
-with System.Storage_Elements; use System.Storage_Elements;
 with Spinlocks;
 with Process_Pool;
 with Interrupt_Windows;
@@ -15,7 +14,6 @@ with Virtmem.Regions;
 package body Process.Owned_Memory is
    package Policy renames Owned_Reservation_Policy;
    use type FrameLists.NodePtr;
-   use type Capabilities.Generation;
    use type Policy.Page_Access;
 
    -- Building: a run being backed by a commit, or a record reserved for

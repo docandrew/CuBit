@@ -67,7 +67,7 @@ package body Intel_GPU_Metadata_Ranges is
       -- With at most2**31-1 nodes, an AVL tree's height is below64. Retain
       -- this explicit bound even on targets with a wider Natural type.
       if Item = null or else Item.Linked or else not Valid (Base, Bytes) or else
-        Unsigned_64 (Object.Size) >= 2 ** 31 - 1 then return; end if;
+        Unsigned_64 (Object.Size) = 2 ** 31 - 1 then return; end if;
       for Step in 1 .. 64 loop
          exit when Current = null;
          Visits := Visits + 1; Parent := Current;

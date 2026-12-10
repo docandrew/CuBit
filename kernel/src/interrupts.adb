@@ -6,7 +6,6 @@
 -------------------------------------------------------------------------------
 with CPU_Parking;
 with CPU_Power;
-with Interfaces; use Interfaces;
 with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 
@@ -27,7 +26,6 @@ with Mem_mgr;
 with Debug_Exceptions;
 with Pic;
 with PerCpuData;
-with Process;
 with Process.Reports;
 with Serial;
 with Scheduler_Alarm;
@@ -36,7 +34,6 @@ with Time;
 with Timer_Expiry_Probe;
 with Clock_Stall_Probe;
 with TLB_Shootdown;
-with Virtmem;
 
 package body Interrupts with
     SPARK_Mode => On
@@ -432,7 +429,7 @@ is
                         faultLabel => IPC_Labels.EVENT_PROCESS_FAULT,
                         detail0    => Interfaces.Unsigned_64 (interruptNumber),
                         detail1    => Util.addrToNum (frame.rip),
-                        detail2    => Interfaces.Unsigned_64 (frame.errorCode));
+                        detail2    => frame.errorCode);
                     Device_Memory_Diagnostics.Record_Kill
                       (PerCPUData.getCurrentPID, Device_Memory_Publication.CPU_Exception,
                        Interfaces.Unsigned_64 (interruptNumber), 0,
@@ -441,7 +438,7 @@ is
                     Process_Stops.Report_Exception
                       (Victim     => PerCPUData.getCurrentPID,
                        Vector     => Interfaces.Unsigned_64 (interruptNumber),
-                       Error_Code => Interfaces.Unsigned_64 (frame.errorCode),
+                       Error_Code => frame.errorCode,
                        Address    => 0,
                        RIP        => Util.addrToNum (frame.rip),
                        RSP        => Util.addrToNum (frame.rsp));
@@ -453,8 +450,8 @@ is
                     Boot_Diagnostics.Emergency
                       (System.Null_Address,
                        "kernel exception " & decimal (Natural (interruptNumber)) &
-                       " RIP " & hex64 (Unsigned_64 (Util.addrToNum (frame.rip))) &
-                       " error " & hex64 (Unsigned_64 (frame.errorCode)));
+                       " RIP " & hex64 (Util.addrToNum (frame.rip)) &
+                       " error " & hex64 (frame.errorCode));
                     printRegs (frame);
                     x86.halt;
                 end if;

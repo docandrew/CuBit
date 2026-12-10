@@ -50,9 +50,10 @@ package body Desktop_Memory_Bench is
       T0, T1 : Unsigned_64;
       Sum : Unsigned_64 := 0;
    begin
-      if Done or else not Desktop_Timing_Policy.Enabled or else Lent = System.Null_Address
-        or else Bytes < 4096
-      then
+      if not Desktop_Timing_Policy.Enabled then
+         return;
+      end if;
+      if Done or else Lent = System.Null_Address or else Bytes < 4096 then
          return;
       end if;
       Done := True;

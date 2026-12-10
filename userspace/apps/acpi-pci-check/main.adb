@@ -137,7 +137,7 @@ procedure Main is
                FS.Copy_Part (Tables, T, 0, Chunk, Copied, Status);
                if Status = FS.Ok and then Copied = FS.Byte_Count (Wanted) then
                   for I in 1 .. Wanted loop
-                     Into (Into'First + I - 1) := Unsigned_8 (Chunk (I));
+                     Into (Into'First + I - 1) := Chunk (I);
                   end loop;
                   Length := Wanted;
                end if;

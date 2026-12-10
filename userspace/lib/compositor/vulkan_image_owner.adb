@@ -2,7 +2,7 @@ with Vulkan_Image_FFI;
 package body Vulkan_Image_Owner with SPARK_Mode is
    package F renames Vulkan_Image_FFI;
    package A renames Accounting;
-   use type F.U32, F.U64, A.Ticket;
+   use type F.U32, F.U64;
    procedure Rearm (S : in out State; Budget : A.State;
                     Accepted : out Boolean) is
    begin

@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with System;
 with Interfaces.C;
 package body Desktop_Renderer_Worker with SPARK_Mode => Off is
@@ -59,7 +60,7 @@ package body Desktop_Renderer_Worker with SPARK_Mode => Off is
       Width, Height : Unsigned_64;
       Epoch : Compositor_Pool.ID; Started : out Boolean)
    is
-      Attributes : aliased Attribute_Storage := (others => 0);
+      Attributes : aliased Attribute_Storage := [others => 0];
       Thread : aliased Thread_Handle := 0;
       Ignore : C.int;
    begin

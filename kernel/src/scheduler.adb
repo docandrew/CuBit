@@ -6,7 +6,6 @@
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with System;
-with System.Storage_Elements; use System.Storage_Elements;
 
 with Build;
 with Debug_Register_Probe;
@@ -19,7 +18,6 @@ with Process.Created_Endpoints;
 with Process.Memory_Objects;
 with Virtual_Deadlines;
 with Process_Lifetime;
-with TextIO; use TextIO;
 with Trace;
 with x86;
 
@@ -165,7 +163,7 @@ package body Scheduler is
                             then
                                 declare
                                     Ignore_T : ThreadID;
-                                    pragma Unreferenced (Ignore_T);
+                                    pragma Warnings (Off, Ignore_T);
                                 begin
                                     Process.Queues.insertByKey
                                       (Process.cpuReadyLists (Chosen),
@@ -188,7 +186,7 @@ package body Scheduler is
                     Deferred_Count : Natural := 0;
                     Extra          : ThreadID := NO_THREAD;
                     Ignore_T       : ThreadID;
-                    pragma Unreferenced (Ignore_T);
+                    pragma Warnings (Off, Ignore_T);
                 begin
                     loop
                         Process.Queues.dequeue (Process.cpuReadyLists (cpuData.cpuNum), tid);

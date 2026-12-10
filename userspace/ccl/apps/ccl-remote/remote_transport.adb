@@ -7,7 +7,6 @@ with CuBit.Net_Channel_Layout;
 with CuBit.Net_Link;
 with CuBit.Net_Management;
 with CuBit.Net_Address;
-with CuBit.Process_Calls;
 with CuBit.Published_Clock;
 with CCL_Native_Bindings;
 
@@ -21,11 +20,9 @@ package body Remote_Transport is
    REPLY_OK  : constant Unsigned_32 := 16#F000#;
 
    Ring_Size : constant := 16_384;
-   Buffer_Bytes : constant := Layout.Header_Bytes + 2 * Ring_Size;
    --  Listener I: arena buffer (and wait bit) 2 (I - 1); its connection
    --  buffer the next one.
    Arena_Buffers : constant := 2 * Maximum_Listeners;
-   Page_Bytes : constant := 4_096;
 
    type Listener_Slot is record
       Open : Boolean := False;

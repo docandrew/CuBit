@@ -7,6 +7,7 @@ package body Intel_GPU_Context_Ledger with SPARK_Mode is
           Pre => A < B and then B - A < Max_In_Flight,
           Post => Slot_Of (A) /= Slot_Of (B);
    procedure Lemma_Distinct_Slots (A, B : Value) is null;
+   pragma Unreferenced (Lemma_Distinct_Slots);
 
    function Started (Done : Value; Now : Microseconds) return Ledger is
      ((Jobs => [others => (others => <>)], Owed => 0, Last => Done, Done => Done, Seen => Done,

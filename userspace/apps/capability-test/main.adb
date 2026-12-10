@@ -40,7 +40,6 @@ with CuBit.Metric_Outlet;
 with CuBit.Startup_State;
 with CuBit.Startup_Tables;
 with System_Publications;
-with Startup;
 with Capability_Test_Helper;
 
 procedure Main is
@@ -103,8 +102,6 @@ procedure Main is
    --  ACPI hardware grant's opt-in PCI configuration window (ACPI-PCI-001).
    PCI_Config_Probe : constant Unsigned_64 := 16#B000_0000#;
    Slot_Mask       : constant Unsigned_64 := Generation_Step - 1;
-   --  Tokens of this test's requests to itself.
-   Self_Token_First : constant Unsigned_64 := 16#CA9_0000#;
    Probe_Label      : constant Unsigned_32 := 16#7E59#;
 
    Inspection : aliased ABI.Inspection := [others => 0];

@@ -14,7 +14,6 @@ with acpi;
 with Platform_Power_Port_Guard;
 with Boot_Timeline;
 with Capabilities;
-with Config;
 with Cpu_Times_Page;
 with Device_Interrupts;
 with Device_Memory_Diagnostics;
@@ -32,7 +31,6 @@ with Capabilities.Operations;
 with Capability_ABI;
 with Capability_Derivation;
 with Process_Capabilities;
-with IPC_Labels;
 with Interrupt_Lines;
 with Interrupt_Line_ABI;
 with Process;
@@ -51,7 +49,6 @@ with Publication_Pages;
 with System_Publications;
 with TextIO; use TextIO;
 with Time;
-with Util;
 with x86;
 
 use type Process.MessageTag;
@@ -59,17 +56,11 @@ use type Process.ProcessMode;
 use type Capabilities.Operations.OperationStatus;
 
 package body Syscall.Admin is
-    use type Platform_Pool.Claim_Outcome;
     use type Process_Capabilities.Tables.Slot_Base;
 
     function toErr is
         new Ada.Unchecked_Conversion (Long_Integer, Unsigned_64);
     reterr : constant Unsigned_64 := toErr (-1);
-    -- Not accepted now, but may be later (the caller keeps its request).
-    retbusy : constant Unsigned_64 := toErr (-2);
-
-    function u64ToTag is new Ada.Unchecked_Conversion
-        (Unsigned_64, Process.MessageTag);
 
     ---------------------------------------------------------------------------
     -- findOwn
@@ -537,7 +528,6 @@ package body Syscall.Admin is
        derivation : Capability_ABI.Derivation) return Unsigned_64
     is
         use type Capabilities.CapabilityType;
-        use type Capabilities.Authority_Tag;
         use type Physical_Ranges.Range_Class;
         package PR renames Physical_Ranges;
         package PA renames Platform_Pool_ABI;
@@ -683,7 +673,6 @@ package body Syscall.Admin is
                             retval    : out Unsigned_64) with
         SPARK_Mode => Off
     is
-        use type Capabilities.CapabilityType;
         use type Process.ProcessState;
 
         targetPID : Process.ProcessID;

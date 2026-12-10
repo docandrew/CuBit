@@ -542,7 +542,8 @@ package body Fs_Server.Access_Control is
       valid        : Boolean;
       removed      : Boolean;
       oldPolicy    : CuBit.File_Access.Policy;
-      pragma Unreferenced (removed, oldPolicy);
+      pragma Warnings (Off, removed);
+      pragma Warnings (Off, oldPolicy);
    begin
       if not isAdmin (sender) then
          sendReply (sender, DCA.Reply_Broker_Denied, 0);

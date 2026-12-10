@@ -5,7 +5,7 @@
 --  BOOT-001.1..3: Pure Ada/SPARK UEFI bootloader with declarative BOOT.CCL
 --  parsing, atomic generation rollback (STATE.CCL), SHA-256 artifact
 --  verification, Secure Boot / Setup Mode inspection, TPM2 PCR 11 measurement,
---  ELF64 kernel + initrd loading, and strict W^X 64->32 handoff.
+--  ELF64 kernel + initrd loading, and strict W^X direct 64-bit long-mode handoff.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 pragma Warnings (Off);
@@ -19,9 +19,9 @@ with Boot_Decompress;
 with Boot_Picker;
 with Boot_Signature;
 with Boot_State;
+with CuBit_Boot_Info;
 with ELF_Loader;
 with Inflate_Streams;
-with Multiboot2_Builder;
 with Storehouse;
 with Storehouse.Hashing;
 with Storehouse.Hex;
@@ -58,15 +58,13 @@ package body Boot_Main is
    G_Config_Raw : String (1 .. Boot_Config.Max_Source_Bytes) := [others => ' '];
    G_State_Raw  : String (1 .. Boot_State.Max_State_Bytes) := [others => ' '];
    G_State_Out  : String (1 .. Boot_State.Max_State_Bytes) := [others => ' '];
-   G_Regions    : Multiboot2_Builder.Region_Array := [others => <>];
-   G_RSDP       : Multiboot2_Builder.RSDP_Info := (others => <>);
+   G_RSDP       : CuBit_Boot_Info.RSDP_Info := (others => <>);
    G_Inflate    : Inflate_Streams.Inflater;
 
    --  Physical window above kernel (16 MiB) and below 1 GiB bootstrap limit
    Min_Staging_Addr : constant Unsigned_64 := 16#0100_0000#;
    Max_Staging_Addr : constant Unsigned_64 := 16#3FFF_F000#;
-   Max_Initrd_Bytes : constant Unsigned_64 := 256 * 1024 * 1024;
-   MB2_Buffer_Pages : constant Unsigned_64 := 16; --  64 KiB
+   Max_Initrd_Bytes : constant Unsigned_64 := 512 * 1024 * 1024;
    CuBit_TPM_PCR    : constant Unsigned_32 := 11;
 
    procedure Write_U16_Raw (Addr : System.Address; Value : Unsigned_16) is
@@ -294,6 +292,29 @@ package body Boot_Main is
       end if;
    end Measure_Artifact;
 
+   --  Build a 3-page 64-bit bootstrap page table hierarchy at PML4_Addr:
+   --    Page 0 (PML4): maps [0] identity, [256] linear, [511] kernel higher-half
+   --    Page 1 (PDPT): maps [0] and [510] -> Page 2
+   --    Page 2 (PD):   512 x 2 MiB huge pages (0..1 GiB, Present|Writable|PS, NX=0)
+   procedure Build_Bootstrap_Page_Tables (PML4_Addr : Unsigned_64) is
+      P4_Base : constant System.Address := To_Address (Integer_Address (PML4_Addr));
+      P3_Phys : constant Unsigned_64 := PML4_Addr + 4096;
+      P2_Phys : constant Unsigned_64 := PML4_Addr + 8192;
+      P3_Base : constant System.Address := To_Address (Integer_Address (P3_Phys));
+      P2_Base : constant System.Address := To_Address (Integer_Address (P2_Phys));
+   begin
+      for I in 0 .. 511 loop
+         Write_U64_Raw (P4_Base + Storage_Offset (I * 8), 0);
+         Write_U64_Raw (P3_Base + Storage_Offset (I * 8), 0);
+         Write_U64_Raw (P2_Base + Storage_Offset (I * 8), Unsigned_64 (I) * 16#20_0000# + 16#83#);
+      end loop;
+      Write_U64_Raw (P4_Base + Storage_Offset (0 * 8), P3_Phys + 3);
+      Write_U64_Raw (P4_Base + Storage_Offset (256 * 8), P3_Phys + 3);
+      Write_U64_Raw (P4_Base + Storage_Offset (511 * 8), P3_Phys + 3);
+      Write_U64_Raw (P3_Base + Storage_Offset (0 * 8), P2_Phys + 3);
+      Write_U64_Raw (P3_Base + Storage_Offset (510 * 8), P2_Phys + 3);
+   end Build_Bootstrap_Page_Tables;
+
    procedure Launch_Kernel
      (Kernel_Path          : String;
       Initrd_Path          : String;
@@ -307,22 +328,25 @@ package body Boot_Main is
       Has_Initrd_Raw_Hash  : Boolean;
       Initrd_Raw_Hash_Hex  : Boot_Config.SHA256_Hex;
       GOP                  : UEFI.GOP_Info;
+      Extra_Mod_Path       : String := "";
+      Extra_Mod_Name       : String := "";
+      Boot_Generation      : Unsigned_32 := 0;
+      Secure_Boot_On       : Boolean := False;
       Self_Test_Verify     : Boolean := False)
    is
-      Kernel_Addr : Unsigned_64 := 0;
-      Kernel_Size : Unsigned_64 := 0;
-      Initrd_Addr : Unsigned_64 := 0;
-      Initrd_Size : Unsigned_64 := 0;
-      MB2_Addr    : Unsigned_64 := 0;
-      Tramp_Code  : Unsigned_64 := 0;
-      Tramp_Data  : Unsigned_64 := 0;
-      OK          : Boolean := False;
-      Plan        : ELF_Loader.Load_Plan;
-      ELF_St      : ELF_Loader.Status;
-      Reg_Count   : Multiboot2_Builder.Region_Count := 0;
-      FB          : Multiboot2_Builder.Framebuffer_Info;
-      Mod_Info    : Multiboot2_Builder.Module_Info;
-      MB2_Len     : Natural := 0;
+      Kernel_Addr    : Unsigned_64 := 0;
+      Kernel_Size    : Unsigned_64 := 0;
+      Extra_Addr     : Unsigned_64 := 0;
+      Extra_Size     : Unsigned_64 := 0;
+      Initrd_Addr    : Unsigned_64 := 0;
+      Initrd_Size    : Unsigned_64 := 0;
+      Boot_Info_Addr : Unsigned_64 := 0;
+      PML4_Addr      : Unsigned_64 := 0;
+      Tramp_Code     : Unsigned_64 := 0;
+      Tramp_Data     : Unsigned_64 := 0;
+      OK             : Boolean := False;
+      Plan           : ELF_Loader.Load_Plan;
+      ELF_St         : ELF_Loader.Status;
       use type ELF_Loader.Status;
    begin
       if Require_Digests and then (not Has_Kernel_Hash or else (Initrd_Path'Length > 0 and then not Has_Initrd_Hash)) then
@@ -356,6 +380,26 @@ package body Boot_Main is
       Boot_Picker.Tick_Progress;
       Measure_Artifact (Kernel_Addr, Kernel_Size, "cubit-kernel");
 
+      if Extra_Mod_Path'Length > 0 and then Extra_Mod_Name'Length > 0 then
+         UEFI.Put ("cubit-boot: loading extra module ");
+         UEFI.Put_Line (Extra_Mod_Path);
+         UEFI.Read_ESP_File_Allocated
+           (Extra_Mod_Path, Min_Staging_Addr, Max_Staging_Addr,
+            Max_Initrd_Bytes, Extra_Addr, Extra_Size, OK,
+            On_Chunk => Boot_Picker.Tick_Progress'Access);
+         if not OK then
+            UEFI.Put_Line ("cubit-boot: ERROR failed to load extra module from ESP");
+            return;
+         end if;
+         UEFI.Put ("cubit-boot: extra module ");
+         UEFI.Put (Extra_Mod_Name);
+         UEFI.Put (" ");
+         UEFI.Put_U64 (Extra_Size);
+         UEFI.Put (" bytes at ");
+         UEFI.Put_Hex64 (Extra_Addr);
+         UEFI.Put_Line ("");
+      end if;
+
       if Initrd_Path'Length > 0 then
          Boot_Picker.Show_Status (GOP, "Verifying integrity & inflating initrd...");
          UEFI.Put ("cubit-boot: loading initrd ");
@@ -384,12 +428,6 @@ package body Boot_Main is
          UEFI.Put (" bytes at ");
          UEFI.Put_Hex64 (Initrd_Addr);
          UEFI.Put_Line ("");
-
-         Mod_Info.Present  := True;
-         Mod_Info.First    := Unsigned_32 (Initrd_Addr);
-         Mod_Info.Limit    := Unsigned_32 (Initrd_Addr + Initrd_Size);
-         Mod_Info.Name_Len := 8;
-         Mod_Info.Name (1 .. 8) := "init.img";
       end if;
 
       if Self_Test_Verify then
@@ -429,13 +467,21 @@ package body Boot_Main is
       UEFI.Put (" (");
       UEFI.Put_U64 (Unsigned_64 (Plan.Count));
       UEFI.Put (" PT_LOAD, entry=");
-      UEFI.Put_Hex64 (Plan.Entry_Phys);
+      UEFI.Put_Hex64 (Plan.Entry_Virt);
       UEFI.Put_Line (")");
 
-      --  Allocate low-memory Multiboot2 buffer, RX trampoline code, and RW trampoline data
-      UEFI.Allocate_Low_Pages (MB2_Buffer_Pages, Max_Staging_Addr, MB2_Addr, OK);
-      if not OK or else MB2_Addr < Min_Staging_Addr then
-         UEFI.Put_Line ("cubit-boot: ERROR allocating Multiboot2 info buffer");
+      --  Allocate low-memory CuBit_Boot_Info block, 3-page bootstrap PML4,
+      --  RX trampoline code, and RW trampoline data (all < 1 GiB, >= 16 MiB).
+      UEFI.Allocate_Low_Pages
+        (Unsigned_64 (CuBit_Boot_Info.Raw_Block_Pages), Max_Staging_Addr, Boot_Info_Addr, OK);
+      if not OK or else Boot_Info_Addr < Min_Staging_Addr then
+         UEFI.Put_Line ("cubit-boot: ERROR allocating CuBit_Boot_Info buffer");
+         return;
+      end if;
+
+      UEFI.Allocate_Low_Pages (3, Max_Staging_Addr, PML4_Addr, OK);
+      if not OK or else PML4_Addr < Min_Staging_Addr then
+         UEFI.Put_Line ("cubit-boot: ERROR allocating bootstrap page tables");
          return;
       end if;
 
@@ -451,7 +497,9 @@ package body Boot_Main is
          return;
       end if;
 
-      --  Copy trampoline machine code into the EfiLoaderCode page
+      Build_Bootstrap_Page_Tables (PML4_Addr);
+
+      --  Copy pure 64-bit trampoline machine code into the EfiLoaderCode page
       declare
          Code_Len : constant Storage_Count :=
            Storage_Count (To_Integer (Trampoline_End'Address) - To_Integer (Trampoline_Start'Address));
@@ -469,16 +517,18 @@ package body Boot_Main is
          end loop;
       end;
 
-      --  Populate trampoline parameters + 32-bit flat GDT + GDTR in Tramp_Data
+      --  Populate trampoline parameters + 64-bit flat GDT + GDTR in Tramp_Data
       declare
          PBase : constant System.Address := To_Address (Integer_Address (Tramp_Data));
       begin
-         Write_U64_Raw (PBase + 0, Plan.Entry_Phys);
-         Write_U64_Raw (PBase + 8, MB2_Addr);
-         Write_U64_Raw (PBase + 16, Unsigned_64 (Plan.Count));
+         Write_U64_Raw (PBase + 0, Plan.Entry_Virt);
+         Write_U64_Raw (PBase + 8, CuBit_Boot_Info.Boot_Magic);
+         Write_U64_Raw (PBase + 16, Boot_Info_Addr);
+         Write_U64_Raw (PBase + 24, PML4_Addr);
+         Write_U64_Raw (PBase + 32, Unsigned_64 (Plan.Count));
          for S in 1 .. Plan.Count loop
             declare
-               Slot : constant System.Address := PBase + Storage_Offset (24 + (S - 1) * 32);
+               Slot : constant System.Address := PBase + Storage_Offset (40 + (S - 1) * 32);
                Seg  : ELF_Loader.Segment_Plan renames Plan.Segments (S);
             begin
                Write_U64_Raw (Slot + 0, Kernel_Addr + Seg.File_Offset);
@@ -487,68 +537,91 @@ package body Boot_Main is
                Write_U64_Raw (Slot + 24, Seg.Mem_Size);
             end;
          end loop;
+         --  64-bit flat GDT: null (0x00), code64 (0x08), data64 (0x10)
          Write_U64_Raw (PBase + 16#180#, 16#0000_0000_0000_0000#);
-         Write_U64_Raw (PBase + 16#188#, 16#00CF_9A00_0000_FFFF#);
-         Write_U64_Raw (PBase + 16#190#, 16#00CF_9200_0000_FFFF#);
+         Write_U64_Raw (PBase + 16#188#, 16#0020_9A00_0000_0000#);
+         Write_U64_Raw (PBase + 16#190#, 16#0000_9200_0000_0000#);
          Write_U16_Raw (PBase + 16#1A0#, 23);
          Write_U64_Raw (PBase + 16#1A2#, Tramp_Data + 16#180#);
       end;
 
-      if GOP.Present and then GOP.Framebuffer_Base /= 0
-        and then GOP.Width > 0 and then GOP.Height > 0
-      then
-         FB :=
-           (Kind           => 1,
-            Base           => GOP.Framebuffer_Base,
-            Pitch          => GOP.Pixels_Per_Scan * 4,
-            Width          => GOP.Width,
-            Height         => GOP.Height,
-            Depth          => 32,
-            Red_Position   => 16,
-            Red_Size       => 8,
-            Green_Position => 8,
-            Green_Size     => 8,
-            Blue_Position  => 0,
-            Blue_Size      => 8);
-      else
-         UEFI.Put_Line ("cubit-boot: headless mode (no GOP); emitting Multiboot2 text_mode fallback");
-         FB :=
-           (Kind           => 2,
-            Base           => 16#000B_8000#,
-            Pitch          => 160,
-            Width          => 80,
-            Height         => 25,
-            Depth          => 16,
-            others         => 0);
-      end if;
-
-      Boot_Picker.Show_Status (GOP, "Handing off to CuBitOS kernel...");
-      UEFI.Put ("cubit-boot: exiting UEFI Boot Services and handing off to CuBit (mb2=");
-      UEFI.Put_Hex64 (MB2_Addr);
-      UEFI.Put (", tramp=");
-      UEFI.Put_Hex64 (Tramp_Code);
-      UEFI.Put_Line (")...");
-
-      UEFI.Exit_Boot_Services_And_Capture (G_Regions, Reg_Count, OK);
-      if not OK then
-         loop
-            null;
-         end loop;
-      end if;
-
       declare
-         MB2_Out : Multiboot2_Builder.Byte_Array (0 .. Multiboot2_Builder.Max_Output_Bytes - 1)
-           with Import, Address => To_Address (Integer_Address (MB2_Addr));
+         Boot_Info : CuBit_Boot_Info.Raw_Block
+           with Import, Address => To_Address (Integer_Address (Boot_Info_Addr));
       begin
-         Multiboot2_Builder.Build
-           (G_Regions, Reg_Count, FB, G_RSDP, Mod_Info, MB2_Out, MB2_Len, OK);
-      end;
+         CuBit_Boot_Info.Initialize (Boot_Info);
 
-      if not OK or else MB2_Len = 0 then
-         loop
-            null;
-         end loop;
-      end if;
+         if Extra_Addr /= 0 and then Extra_Size > 0 then
+            CuBit_Boot_Info.Add_Module
+              (Boot_Info, Extra_Addr, Extra_Addr + Extra_Size, Extra_Mod_Name, OK);
+            if not OK then
+               UEFI.Put_Line ("cubit-boot: ERROR recording extra module");
+               return;
+            end if;
+         end if;
+
+         if Initrd_Addr /= 0 and then Initrd_Size > 0 then
+            CuBit_Boot_Info.Add_Module
+              (Boot_Info, Initrd_Addr, Initrd_Addr + Initrd_Size, "init.img", OK);
+            if not OK then
+               UEFI.Put_Line ("cubit-boot: ERROR recording initrd module");
+               return;
+            end if;
+         end if;
+
+         if GOP.Present and then GOP.Framebuffer_Base /= 0
+           and then GOP.Width > 0 and then GOP.Height > 0
+         then
+            CuBit_Boot_Info.Set_Framebuffer
+              (Block          => Boot_Info,
+               Base           => GOP.Framebuffer_Base,
+               Pitch          => GOP.Pixels_Per_Scan * 4,
+               Width          => GOP.Width,
+               Height         => GOP.Height,
+               Depth          => 32,
+               Red_Position   => 16,
+               Red_Size       => 8,
+               Green_Position => 8,
+               Green_Size     => 8,
+               Blue_Position  => 0,
+               Blue_Size      => 8);
+         else
+            UEFI.Put_Line ("cubit-boot: headless mode (no GOP); no framebuffer passed");
+         end if;
+
+         CuBit_Boot_Info.Set_ACPI_RSDP (Boot_Info, G_RSDP, OK);
+         if not OK then
+            UEFI.Put_Line ("cubit-boot: ERROR recording ACPI RSDP");
+            return;
+         end if;
+
+         Boot_Picker.Show_Status (GOP, "Handing off to CuBitOS kernel (64-bit)...");
+         UEFI.Put ("cubit-boot: exiting UEFI Boot Services and handing off to CuBit (boot_info=");
+         UEFI.Put_Hex64 (Boot_Info_Addr);
+         UEFI.Put (", pml4=");
+         UEFI.Put_Hex64 (PML4_Addr);
+         UEFI.Put (", tramp=");
+         UEFI.Put_Hex64 (Tramp_Code);
+         UEFI.Put_Line (")...");
+
+         UEFI.Exit_Boot_Services_And_Capture (Boot_Info, OK);
+         if not OK then
+            loop
+               null;
+            end loop;
+         end if;
+
+         CuBit_Boot_Info.Finalize
+           (Boot_Info,
+            Boot_Generation => Boot_Generation,
+            Secure_Boot_On  => Secure_Boot_On,
+            OK              => OK);
+         if not OK then
+            loop
+               null;
+            end loop;
+         end if;
+      end;
 
       Jump_To_Trampoline (Tramp_Code, Tramp_Data);
    end Launch_Kernel;
@@ -858,6 +931,10 @@ package body Boot_Main is
          return 16#8000_0000_0000_0002#;
       end if;
 
+      if Config.Video_Width > 0 and then Config.Video_Height > 0 then
+         UEFI.Set_GOP_Mode (Config.Video_Width, Config.Video_Height, GOP);
+      end if;
+
       --  Consult atomic generation/rollback state (/EFI/CUBIT/STATE.CCL) if present
       Selected_Gen := Config.Default_Generation;
       UEFI.Read_ESP_File ("\EFI\CUBIT\STATE.CCL", G_State_Raw, State_Len, State_OK);
@@ -950,7 +1027,7 @@ package body Boot_Main is
                      Caption => (if Chosen_Mode = Boot_Config.Normal
                                  then "Press Esc for Snapshot Menu"
                                  else "Verifying & loading CuBitOS..."));
-                  if Chosen_Mode = Boot_Config.Normal then
+                  if Chosen_Mode = Boot_Config.Normal and then not Config.Fast_Boot then
                      Boot_Picker.Poll_Splash_Interrupt (1500, Interrupted);
                      if Interrupted then
                         Config.Timeout_Seconds := 10;
@@ -1012,7 +1089,11 @@ package body Boot_Main is
                   G.Has_Kernel_Raw_SHA256, G.Kernel_Raw_SHA256,
                   G.Has_Initrd_SHA256, G.Initrd_SHA256,
                   G.Has_Initrd_Raw_SHA256, G.Initrd_Raw_SHA256,
-                  GOP);
+                  GOP,
+                  Extra_Mod_Path  => G.Extra_Module_Path.Data (1 .. G.Extra_Module_Path.Length),
+                  Extra_Mod_Name  => G.Extra_Module_Name.Data (1 .. G.Extra_Module_Name.Length),
+                  Boot_Generation => G.Number,
+                  Secure_Boot_On  => SB.Secure_Boot_Known and then SB.Secure_Boot_On);
             end;
          end;
       end if;

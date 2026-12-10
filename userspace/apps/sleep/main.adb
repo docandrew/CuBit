@@ -20,6 +20,7 @@ procedure main is
    count : Unsigned_32 := 0;
    ignore : Unsigned_64;
    handled : Boolean;
+   pragma Warnings (Off, handled);
    --  The connector this program reports on (its manifest declares it).
    Status : CuBit.Streams.StreamId;
 begin

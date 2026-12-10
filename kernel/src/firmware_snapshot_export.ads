@@ -10,7 +10,6 @@
 -- Process.User_Memory.Copy_To_User.
 -------------------------------------------------------------------------------
 with Process;
-with Firmware_Snapshot_ABI;
 
 package Firmware_Snapshot_Export with
     SPARK_Mode => Off -- capability table, user memory and acpi's snapshot

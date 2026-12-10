@@ -1,6 +1,5 @@
 with Interfaces; use Interfaces;
 with Intel_GPU_Buffer_Backing;
-with Intel_GPU_Physical_Extents;
 with Intel_GPU_Extent_Directory;
 package Intel_GPU_Buffer_Reply with SPARK_Mode is
    package Layout renames Intel_GPU_Buffer_Backing;

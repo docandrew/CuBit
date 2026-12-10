@@ -130,7 +130,9 @@ package body Intel_GPU_Retained_Store is
                Location : constant System.Address := To_Address (Integer_Address (Base));
                -- Placement elaboration applies typed defaults, including those
                -- of limited arenas. Clearing bytes alone is not initialization.
+               pragma Warnings (Off, "default initialization of*");
                Fresh : Element with Address => Location;
+               pragma Warnings (On, "default initialization of*");
                pragma Unreferenced (Fresh);
             begin
                Pointers.Put (Object.Items, Object.Target, Pointer (Location));

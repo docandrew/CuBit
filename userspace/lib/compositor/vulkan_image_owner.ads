@@ -27,8 +27,8 @@ package Vulkan_Image_Owner with SPARK_Mode is
    procedure Rearm (S : in out State; Budget : Accounting.State;
                     Accepted : out Boolean)
      with Pre => Accounting.Valid (Budget),
-       Post => Accepted = (Status (S'Old) = Closed and then
-                          not Accounting.Current (Budget, Lease (S'Old))) and
+       Post => (Accepted = (Status (S'Old) = Closed and then
+                           not Accounting.Current (Budget, Lease (S'Old)))) and
          (if Accepted then Status (S) = Fresh and Required_Bytes (S) = 0 and
               Lease (S) = Accounting.No_Ticket
           else S = S'Old);

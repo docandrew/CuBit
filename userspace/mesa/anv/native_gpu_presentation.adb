@@ -1,4 +1,3 @@
-with Native_GPU_Calls;
 with Memory_Object_ABI;
 with CuBit.Messages;
 with CuBit.Handles;

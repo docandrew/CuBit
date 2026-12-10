@@ -13,7 +13,6 @@ with TextIO; use TextIO;
 
 -- Ada implementation: custom storage, address overlays or live context state.
 -- Only separately annotated SPARK policy/state routines carry proof obligations.
-with Interfaces;
 with Process.Wait_Timers;
 package body Process.Queues is
 
@@ -301,7 +300,6 @@ package body Process.Queues is
                                  key    : Interfaces.Unsigned_64;
                                  result : out ThreadID)
     is
-        use type Interfaces.Unsigned_64;
         curr : ThreadID;
     begin
         threadtab (pid).runKey := key;

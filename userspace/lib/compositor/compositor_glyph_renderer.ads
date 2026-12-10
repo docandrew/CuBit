@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Compositor_Glyph_Cache;
 with Compositor_Glyph_Storage;
 with Compositor_Glyph_Placement;
@@ -44,7 +45,7 @@ package Compositor_Glyph_Renderer with SPARK_Mode is
       Damage : P.G.Physical_Rectangle; Tint : B.A.Word; Success : out Boolean)
      with Pre => Valid (S), Post => Valid (S);
    procedure Flush (S : in out State; Views : in out Mesa_Cache.State; Success : out Boolean)
-     with Pre => Valid (S), Post => Valid (S) and Software_Active (S) = Software_Active (S)'Old;
+     with Pre => Valid (S), Post => Valid (S) and (Software_Active (S) = Software_Active (S)'Old);
    procedure Shutdown (S : in out State; Views : in out Mesa_Cache.State; Safe : out Boolean)
      with Pre => Valid (S), Post => Valid (S) and then
        (if Safe then Charged (S) = 0 and Queued (S) = 0 and Mesa_Cache.Can_Retire (Views));
@@ -54,7 +55,7 @@ private
       Registry : C.State := C.Open (Budget);
       Backing : Storage.State;
       Packet : B.Packet;
-      Reading : Leases := (others => C.No_Lease);
+      Reading : Leases := [others => C.No_Lease];
       Target : Mesa_Cache.Target_Slot := 0;
       Running : Boolean := True;
       CPU : Boolean := False;

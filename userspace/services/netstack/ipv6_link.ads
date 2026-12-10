@@ -34,7 +34,6 @@
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with IPv6_Header;
-with IPv6_Frame;
 with Net;
 with SipHash;
 with SLAAC_Table;

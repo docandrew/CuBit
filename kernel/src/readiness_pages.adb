@@ -1,5 +1,4 @@
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with System;
 with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
@@ -7,7 +6,6 @@ with BuddyAllocator;
 with Util;
 
 package body Readiness_Pages is
-    use type Virtmem.PhysAddress;
 
     procedure Create (Root     : in out Virtmem.P4;
                       Identity : Unsigned_64;
@@ -109,8 +107,8 @@ package body Readiness_Pages is
         begin
             System.Machine_Code.Asm
               ("lock xaddq %0, %1",
-               Outputs => (RP.Count'Asm_Output ("+r", One),
-                           RP.Count'Asm_Output ("+m", Page.Event_Drops)),
+               Outputs => [RP.Count'Asm_Output ("+r", One),
+                           RP.Count'Asm_Output ("+m", Page.Event_Drops)],
                Clobber => "memory, cc", Volatile => True);
         end;
     end Note_Drop;
@@ -129,8 +127,8 @@ package body Readiness_Pages is
         begin
             System.Machine_Code.Asm
               ("lock xaddq %0, %1",
-               Outputs => (RP.Count'Asm_Output ("+r", One),
-                           RP.Count'Asm_Output ("+m", Page.Produced (Class))),
+               Outputs => [RP.Count'Asm_Output ("+r", One),
+                           RP.Count'Asm_Output ("+m", Page.Produced (Class))],
                Clobber => "memory, cc", Volatile => True);
         end;
     end Note;

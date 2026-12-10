@@ -71,7 +71,6 @@ package body Intel_GPU_Submission_Buffer is
       if not Intel_GPU_Buffer_Reply.Valid (Allocation) or else
         Capacity < Writer.Byte_Count or else
         not Backing.Valid_Layout or else
-        Backing.After_Last - Backing.First /= Writer.Byte_Count or else
         Bytes /= Images.GGTT_Bytes or else
         (External_VM and then Intel_GPU_Buffer_Reply.Overlaps_DMA (Allocation, Root_DMA, 4096)) or else
         not Owns_Backing

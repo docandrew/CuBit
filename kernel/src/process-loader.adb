@@ -5,10 +5,7 @@
 -- ELF Loading & Process Creation
 -------------------------------------------------------------------------------
 
-with Interfaces; use Interfaces;
-with System.Storage_Elements; use System.Storage_Elements;
-
-with Process;
+with BuddyAllocator;
 with ELF_Admission;
 with Process.User_Memory;
 with Kernel_Window;
@@ -90,57 +87,7 @@ package body Process.Loader is
         return True;
     end isValidELF;
 
-        ---------------------------------------------------------------------------
-    -- printSegmentFlags
     ---------------------------------------------------------------------------
-    procedure printSegmentFlags (f : in ELF.SegmentFlags) with
-        SPARK_Mode => On
-    is
-        use ELF;
-    begin
-
-        if (f and PF_R) /= 0 then
-            print ("R");
-        else
-            print ("-");
-        end if;
-
-        if (f and PF_W) /= 0 then
-            print ("W");
-        else
-            print ("-");
-        end if;
-
-        if (f and PF_X) /= 0 then
-            print ("X");
-        else
-            print ("-");
-        end if;
-
-    end printSegmentFlags;
-
-    ---------------------------------------------------------------------------
-    -- printSegmentType
-    ---------------------------------------------------------------------------
-    procedure printSegmentType (t : in ELF.SegmentType) with
-        SPARK_Mode => On
-    is
-        use ELF;
-    begin
-        case t is
-            when PT_NULL    => print ("NULL");
-            when PT_LOAD    => print ("LOAD");
-            when PT_DYNAMIC => print ("DYNAMIC");
-            when PT_INTERP  => print ("INTERP");
-            when PT_NOTE    => print ("NOTE");
-            when PT_SHLIB   => print ("SHLIB");
-            when PT_PHDR    => print ("PHDR");
-            when PT_GNU_STACK => print ("GNU_STACK");
-            when others     => print ("Other");
-        end case;
-    end printSegmentType;
-
-        ---------------------------------------------------------------------------
     -- toPageFlags
     -- Don't support executable data sections.
     ---------------------------------------------------------------------------

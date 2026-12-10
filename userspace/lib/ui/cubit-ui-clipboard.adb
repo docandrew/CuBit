@@ -1,4 +1,3 @@
-with System;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Memory_Loans;
 with CuBit.Desktop_Messages;
@@ -8,7 +7,6 @@ with UI_Desktop_Service;
 package body CuBit.UI.Clipboard is
    package DP renames CuBit.Desktop_Protocol;
    use type DP.Status_Code;
-   use type P.Payload_Length;
 
    type Window_State is (Unset, Ready, Disabled);
    State  : Window_State := Unset;

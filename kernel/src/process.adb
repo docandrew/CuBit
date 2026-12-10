@@ -45,10 +45,8 @@ with Platform_Pool;
 with Device_Memory_Diagnostics;
 with Device_Memory_Publication;
 with InterruptNumbers;
-with Capability_ABI;
 with IPC_Labels;
 with IPI;
-with Config;
 with ELF_Admission;
 with Interrupt_State;
 with Locks;
@@ -72,14 +70,10 @@ with Process.User_Memory;
 with Kernel_Window;
 with Process_Pool;
 with Process.Queues;
-with Process_Identities;
 with Scheduler;
 with Scheduler_Timing;
 with Scheduler_Alarm;
-with Scheduling_Budgets;
-with Realtime_Admission;
 with Segment;
-with Spinlocks;
 with TextIO; use TextIO;
 with x86;
 with CPUID;
@@ -731,7 +725,7 @@ package body Process is
     procedure initializeFPUState (state : out FPUState) with SPARK_Mode => On
     is
     begin
-        state := (others => 0);
+        state := [others => 0];
 
         -- x87 control word 16#037F# at byte offset 0.
         state(1) := 16#7F#;
@@ -849,7 +843,7 @@ package body Process is
             end allocGuardedStack;
             thr.kernelStackTop := thr.kernelStack.all'Address + ProcessKernelStack'Size / 8;
 
-            thr.kernelStack.filler := (others => 0);
+            thr.kernelStack.filler := [others => 0];
 
             thr.kernelStack.interruptFrame := (
                     interruptNumber => 0,
@@ -1064,7 +1058,7 @@ package body Process is
             initializeFPUState (area);
             threadtab (tid).fpu := area'Address;
         end initializeState;
-        threadtab (tid).kernelStack.filler := (others => 0);
+        threadtab (tid).kernelStack.filler := [others => 0];
 
         -- Tagged as a first frame, so a debugger can tell it from an
         -- interrupt or a system call frame (Debug_Sessions, DBG-001).
@@ -3127,15 +3121,6 @@ package body Process is
             x86.clearUserGSBase;
         end if;
     end restoreUserCPUState;
-
-    ---------------------------------------------------------------------------
-    -- print
-    ---------------------------------------------------------------------------
-    procedure print (p : ProcPtr) is
-    begin
-        -- @TODO
-        null;
-    end print;
 
     ---------------------------------------------------------------------------
     -- Track which PIDs are in use, allocate new ones.

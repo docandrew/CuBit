@@ -1,6 +1,5 @@
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
-with CuBit.Messages;
 with CuBit.Owned_Reservations;
 with Desktop_Logs;
 with Desktop_Path_Timing;

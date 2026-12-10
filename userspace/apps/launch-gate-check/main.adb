@@ -46,13 +46,11 @@ with Debug_ABI;
 with CuBit.Handles; use CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Services;
-with CuBit.Handles.Startup;
 with CuBit.Kernel_ABI;
 with CuBit.Launch_Arguments;
 with CuBit.Launch_Grants;
 with CuBit.Console_Route;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Startup_Tables;
 with Startup;
 
 procedure Main is
@@ -60,8 +58,7 @@ procedure Main is
    package LA renames CuBit.Launch_Arguments;
    package LH renames CuBit.Launch_Handles;
    package HD renames CuBit.Handles.Debug;
-   use type ABI.Refusal;
-   use type LH.Outcome, LH.Rights, IPC.Carried_Kind;
+   use type LH.Outcome, IPC.Carried_Kind;
 
    Process_Manager : constant Endpoint :=
      CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager);
@@ -69,8 +66,6 @@ procedure Main is
      (if Startup.Launch.Present
       then CuBit.Handles.Services.Process_Manager.Handle (Startup.Launch.Value)
       else No_Endpoint);
-   Self : constant Endpoint :=
-     CuBit.Handles.Startup.Endpoint_Named (CuBit.Startup_Tables.Self_Text);
 
    --  procmgr's retired OP_SPAWN label, and the code and label words of the
    --  Request_Withheld refusal (CuBit.Launch_Arguments, CAP-012), named
@@ -104,8 +99,9 @@ procedure Main is
       Loan_Mem : MO.Memory := MO.No_Memory;
       Wrap_Res : MO.ABI.Outcome;
       Call_Res : IPC.Call_Result;
+      Ignore_R : MO.ABI.Outcome;
       Ignore_B : Boolean;
-      pragma Unreferenced (Ignore_B);
+      pragma Unreferenced (Ignore_R, Ignore_B);
    begin
       Name_Page := [others => 0];
       for I in Name'Range loop
@@ -136,7 +132,7 @@ procedure Main is
       if Accepting and then Call_Res.Received.Count > 0 then
          Received := IPC.Carried_At (Call_Res.Received, 1);
       end if;
-      Wrap_Res := MO.Revoke (Loan_Mem);
+      Ignore_R := MO.Revoke (Loan_Mem);
       Ignore_B := MO.Close (Loan_Mem);
    end Request;
 

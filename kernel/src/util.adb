@@ -298,7 +298,7 @@ is
         SPARK_Mode => Off
     is
         leadingZeroes : Unsigned_64;
-        m : Unsigned_64 := n - 1;
+        m : constant Unsigned_64 := n - 1;
     begin
         Asm("lzcntq %1, %0",
             Outputs => Unsigned_64'Asm_Output("=r", leadingZeroes),

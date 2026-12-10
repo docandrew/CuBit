@@ -2,7 +2,6 @@ with Compositor_Target_Damage;
 package Vulkan_Submission.Checkers with SPARK_Mode is
    package G renames Compositor_Affine.G;
    package D renames Compositor_Target_Damage;
-   use type D.P.Slot;
    -- One admitted command attempt, no source ticket or new resource owner.
    -- Empty intersections cost an attempt but make no foreign call. All failed
    -- attempts invalidate the complete frame; the normal cancellation path owns

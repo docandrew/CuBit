@@ -12,8 +12,6 @@ with Util;
 package body Cpu_Times_Page with
     SPARK_Mode => Off
 is
-    use type Virtmem.PhysAddress;
-
     Frame : Virtmem.PhysAddress := 0;
     Published_Processors : Natural := 0;
 

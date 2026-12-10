@@ -1,4 +1,3 @@
-with Interfaces;
 package body Config_Worker_Startup with SPARK_Mode is
    use type CuBit.Messages.Protocol_Flags;
    use type Interfaces.Unsigned_64;

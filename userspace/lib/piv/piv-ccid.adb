@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Interfaces;
 
 package body PIV.CCID with
@@ -23,9 +24,9 @@ is
              and then Data'First = 0 and then Data'Length in 1 .. Max_Payload,
      Post => Data_Len <= Data'Length and then (if not OK then Data_Len = 0)
    is
-      Msg     : Bytes (0 .. Max_Message - 1) := (others => 0);
+      Msg     : Bytes (0 .. Max_Message - 1) := [others => 0];
       Msg_Len : constant Index := Header_Len + Payload'Length;
-      Rsp     : Bytes (0 .. Max_Message - 1) := (others => 0);
+      Rsp     : Bytes (0 .. Max_Message - 1) := [others => 0];
       Rsp_Len : Index;
       L       : constant Interfaces.Unsigned_32 := Interfaces.Unsigned_32 (Payload'Length);
       X_OK    : Boolean;
@@ -40,12 +41,12 @@ is
       begin
          pragma Warnings (GNATprove, Off, "unused assignment",
                           Reason => "scrub of the APDU copy; the store is kept by Inspection_Point");
-         Msg := (others => 0);
+         Msg := [others => 0];
          pragma Warnings (GNATprove, On, "unused assignment");
          pragma Inspection_Point (Msg);
       end Scrub_Msg;
    begin
-      Data := (others => 0);
+      Data := [others => 0];
       Data_Len := 0;
       OK := False;
       R.Seq := R.Seq + 1;   --  wraps mod 256, as bSeq does
@@ -111,8 +112,8 @@ is
       ATR_Len :    out Index;
       OK      :    out Boolean)
    is
-      None  : constant Bytes (0 .. -1) := (others => 0);
-      Extra : constant Bytes (0 .. 2) := (0, 0, 0);   --  bPowerSelect auto, RFU
+      None  : constant Bytes (0 .. -1) := [others => 0];
+      Extra : constant Bytes (0 .. 2) := [0, 0, 0];   --  bPowerSelect auto, RFU
    begin
       Exchange (R, 16#62#, Extra, None, ATR, ATR_Len, OK);
    end Power_On;
@@ -124,7 +125,7 @@ is
       Resp_Len :    out Index;
       OK       :    out Boolean)
    is
-      Extra : constant Bytes (0 .. 2) := (0, 0, 0);   --  bBWI 0, wLevelParameter 0
+      Extra : constant Bytes (0 .. 2) := [0, 0, 0];   --  bBWI 0, wLevelParameter 0
    begin
       Exchange (R, 16#6F#, Extra, APDU, Resp, Resp_Len, OK);
    end Transfer;

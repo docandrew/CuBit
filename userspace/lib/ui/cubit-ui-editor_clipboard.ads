@@ -13,7 +13,6 @@
 --  dropped (Clipboard_Text.Single_Line). The chords are Clipboard_Chords',
 --  the table Desktop issues the matching tickets from.
 ------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
 with CuBit.UI.Editor;
 with CuBit.UI.Clipboard;
 

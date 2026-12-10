@@ -1,6 +1,7 @@
 --  AES key wrap (RFC 3394), generic over the AES block cipher (body).
 --  The index-based form of RFC 3394 sections 2.2.1 and 2.2.2.
 
+pragma Ada_2022;
 package body WiFi_Crypto.AES_Key_Wrap_G with
    SPARK_Mode => On
 is
@@ -17,7 +18,7 @@ is
    subtype Upper_Half is N32 range 0 .. Semiblock_Bytes - 1;
    subtype Lower_Half is N32 range Semiblock_Bytes .. 2 * Semiblock_Bytes - 1;
 
-   Default_IV : constant Semiblock := (others => Default_IV_Byte);
+   Default_IV : constant Semiblock := [others => Default_IV_Byte];
 
    Byte_Bits     : constant := 8;
 
@@ -40,13 +41,13 @@ is
       N : constant Semiblock_Count := N32 (Plain'Length) / Semiblock_Bytes;
       A : Semiblock := Default_IV;
       B : Bytes_16;
-      Input : Bytes_16 := (others => 0);
+      Input : Bytes_16 := [others => 0];
       Offset : N32;
       Last   : N32;
    begin
       pragma Assert (N * Semiblock_Bytes = N32 (Plain'Length));
       --  R[i] lives in Wrapped's semiblock i; A in semiblock 0.
-      Wrapped := (others => 0);
+      Wrapped := [others => 0];
       Wrapped (Wrapped'First + Semiblock_Bytes .. Wrapped'Last) := Plain;
 
       for J in 0 .. Rounds - 1 loop
@@ -74,7 +75,7 @@ is
       N : constant Semiblock_Count := N32 (Plain'Length) / Semiblock_Bytes;
       A : Semiblock := Wrapped (Wrapped'First .. Wrapped'First + Semiblock_Bytes - 1);
       B : Bytes_16;
-      Input : Bytes_16 := (others => 0);
+      Input : Bytes_16 := [others => 0];
       Offset : N32;
       Last   : N32;
    begin
@@ -97,7 +98,7 @@ is
 
       Valid := Equal (A, Default_IV);
       if not Valid then
-         Plain := (others => 0);
+         Plain := [others => 0];
       end if;
    end Unwrap;
 

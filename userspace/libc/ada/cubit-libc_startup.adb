@@ -154,7 +154,6 @@ package body CuBit.Libc_Startup is
      (Object : CuBit.Handles.C_ABI.C_Trace; Operation : Interfaces.C.unsigned)
       return Interfaces.C.unsigned
    is
-      use type Interfaces.C.unsigned;
       M : aliased CuBit.Kernel_ABI.Message :=
         (Label => Unsigned_32 (Operation), Length => Trace_ABI.Request_Words, others => <>);
       Result : Unsigned_64;

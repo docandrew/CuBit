@@ -11,7 +11,6 @@ with CCL_Native_Bindings;
 --  and closes the page.
 package body CCL_Secrets is
    use Interfaces;
-   use type CuBit.Messages.MessageTag;
    package S_P renames CuBit.Secrets_Protocol;
 
    Page_Bytes : constant := 4_096;

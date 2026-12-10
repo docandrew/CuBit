@@ -1,5 +1,4 @@
 pragma Ada_2022;
-with Interfaces; use Interfaces;
 with CuBit.Handles.Devices;
 
 package body CuBit.Boot_Milestones is

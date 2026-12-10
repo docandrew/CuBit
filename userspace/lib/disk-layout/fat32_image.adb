@@ -316,7 +316,7 @@ package body FAT32_Image with SPARK_Mode is
                            Size : Unsigned_32) is
          At_Byte : constant Natural := Slot * Directory_Entry_Bytes;
       begin
-         if Slot >= Entries_Per_Cluster then
+         if Slot = Entries_Per_Cluster then
             return;
          end if;
          Put_Text (Result, At_Byte, Name);

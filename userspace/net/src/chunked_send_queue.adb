@@ -28,6 +28,7 @@ package body Chunked_Send_Queue with SPARK_Mode is
    procedure Lemma_In_Held (A : Position; Held : Held_Count) is null;
 
    procedure Initialize (Q : out Queue; P : Chunks.Pool; Me : Chunks.Owner_Id; Start : Seq) is
+      pragma Unreferenced (P);
    begin
       Q := (Me => Me, Ids => [others => 1], Held => 0, Head_Off => 0,
             Length => 0, In_Flight => 0, Start => Start);

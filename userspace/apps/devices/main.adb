@@ -5,6 +5,7 @@
 --  @summary
 --  Unified, authority-scoped hardware inventory and diagnostics
 ------------------------------------------------------------------------------
+pragma Ada_2022;
 with CuBit.Console_Route;
 with CuBit.Keys;
 with CuBit.Logging;
@@ -112,7 +113,7 @@ procedure main is
    pciExpanded : Boolean := True;
    inputExpanded : Boolean := True;
    xhciExpanded : Boolean := True;
-   visibleKeys : Key_Array := (others => 0);
+   visibleKeys : Key_Array := [others => 0];
    visibleKeyCount : Natural range 0 .. Key_Array'Length := 0;
    lastTreeBounds : CuBit.UI.Rect := (others => 0);
 
@@ -211,7 +212,7 @@ procedure main is
    begin
       deviceCount := 0;
       inventoryAvailable := False;
-      devices := (others => (others => <>));
+      devices := [others => (others => <>)];
 
       msg := NULL_MESSAGE;
       msg.tag := (label => CuBit.Devices.OP_INVENTORY_COUNT,
@@ -343,7 +344,7 @@ procedure main is
       usbIndex : Natural;
    begin
       visibleKeyCount := 0;
-      visibleKeys := (others => 0);
+      visibleKeys := [others => 0];
       Add (NODE_COMPUTER);
       if computerExpanded then
          Add (NODE_PLATFORM);

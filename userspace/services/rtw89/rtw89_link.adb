@@ -32,6 +32,7 @@ package body RTW89_Link is
    Netstack   : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
    Netstack_Waker : N.Waker := N.No_Waker;
    Handle     : NL.Interface_Handle;
+   pragma Unreferenced (Handle);
    Grant_Base : System.Address := System.Null_Address;
    Link_Generation : NL.Generation := NL.Never_Reported;
    Scan_Generation : NL.Generation := NL.Never_Reported;

@@ -8,7 +8,6 @@ with Startup;
 package body Remote_Generations is
    use Interfaces;
    use type W.Status;
-   use type W.Digest;
    use type CuBit.Launching.Switch_Answer;
    use type CuBit.Service_Replacement.Refusal;
    use type CuBit.Service_Replacement.Outcome;

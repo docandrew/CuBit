@@ -4,6 +4,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import make_cubit_esp
+
 out = Path(sys.argv[1]).resolve()
 serial = out / "serial.log"
 required = (
@@ -12,12 +15,15 @@ required = (
     "native input retention: overflow mailbox=",
     "TEST: PASS native input retention mailbox/refusal/deadline/authority",
 )
+ovmf = make_cubit_esp.find_ovmf_code()
 with (out / "qemu.log").open("w") as log:
     vm = subprocess.Popen([
         "qemu-system-x86_64", "-machine", "q35", "-accel", "tcg,thread=multi",
         "-cpu", "Broadwell", "-smp", "4", "-m", "512", "-display", "none",
         "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot",
-        "-cdrom", str(out / "input.iso"),
+        "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf}",
+        "-drive", f"file={out / 'input.img'},if=none,id=esp,format=raw,readonly=on",
+        "-device", "virtio-blk-pci,drive=esp,bootindex=0",
     ], stdout=log, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + 90

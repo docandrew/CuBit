@@ -14,7 +14,7 @@ package Compositor_Layout_Resize with SPARK_Mode, Pure is
    package L renames CuBit.Display_Layouts;
    package G renames L.G;
    use type L.Admission_Status, L.Named_Display_ID, L.Layout;
-   use type G.Pixel_Edge, G.Logical_Coordinate, G.Scale_Component, G.Orientation,
+   use type G.Pixel_Edge, G.Scale_Component, G.Orientation,
      G.UI_Scale;
 
    --  Logical extent of one axis: native pixels over the scale, rounded up

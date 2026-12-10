@@ -3,6 +3,7 @@
 --  nearest box (LAT-003: never the envelope of everything, which turned a
 --  clock and a log line into half the screen). Separate regions never
 --  overlap and never lose dirty pixels.
+pragma Ada_2022;
 package Compositor_Damage with SPARK_Mode, Pure is
    Capacity : constant := 8;
    subtype Length is Natural range 0 .. Capacity;
@@ -61,7 +62,7 @@ private
    type Boxes is array (Index) of Box;
    type State is record
       Used : Length := 0;
-      Region : Boxes := (others => (others => 0));
+      Region : Boxes := [others => (others => 0)];
       Extent : Box;
    end record;
    function Count (S : State) return Length is (S.Used);

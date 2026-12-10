@@ -1,3 +1,4 @@
+with Intel_GPU_Physical_Extents;
 package body Intel_GPU_Buffer_Reply with SPARK_Mode is
    function Valid (Object : Extent_View) return Boolean is
      (Object.Accepted and then (Object.Linear_Base /= 0 or else

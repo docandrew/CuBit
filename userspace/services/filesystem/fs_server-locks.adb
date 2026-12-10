@@ -1,4 +1,3 @@
-with CuBit.Filesystems; use CuBit.Filesystems;
 with File_Locks;
 with Fs_Server.Handles; use Fs_Server.Handles;
 with Fs_Server.Replies; use Fs_Server.Replies;

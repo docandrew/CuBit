@@ -218,7 +218,6 @@ package body CuBit.UI is
    end Fill_Rect;
 
    procedure Copy_Moved (c, Source : Canvas; Area : Rect; From_Y : Natural; Copied : out Boolean) is
-      use type Client_Canvas_Geometry.Component;
       function Memmove (Target, From : System.Address; Bytes : Storage_Count) return System.Address
         with Import, Convention => C, External_Name => "memmove";
       Target : constant Rect := Raster_Rect (c, Area);
@@ -767,7 +766,7 @@ package body CuBit.UI is
       package G renames Client_Canvas_Geometry;
       Cell : constant Rect := Raster_Rect (c, (x, y, Advance, CuBit.Fonts.Line_Height));
       Scale : constant Natural :=
-        (if c.densityDenominator /= 0 and then c.densityNumerator mod c.densityDenominator = 0
+        (if c.densityNumerator mod c.densityDenominator = 0
          then Natural (c.densityNumerator / c.densityDenominator) else 0);
       Key : constant Composite_Key := (face, ch, Positive'Max (1, Scale), fg, bg);
       Slot : constant Composite_Index := Composite_Slot (Key);
@@ -895,10 +894,11 @@ package body CuBit.UI is
       Width : Natural; fg, bg : Color)
    is
       package R renames Client_Raster;
+      pragma Compile_Time_Error
+        (CuBit.Fonts.Line_Height > R.MASK_ROWS, "glyph cell taller than raster mask");
       clipped : constant Rect := Clamp_Rect (c, (x => x, y => y, w => Width, h => CuBit.Fonts.Line_Height));
    begin
       if Width = 0 or else Width > DIRECT_WIDTH or else Width > R.MASK_COLUMNS - CuBit.Fonts.Origin
-        or else CuBit.Fonts.Line_Height > R.MASK_ROWS
       then
          Blit_Glyph (c, clipped, glyph, x, y, fg, True, bg);
          return;

@@ -22,6 +22,7 @@ package body Buddy_Geometry with SPARK_Mode is
    end Split;
 
    function Merge (Left, Right : Block) return Block is
+      pragma Unreferenced (Right);
    begin
       return (Start => Left.Start, Span => Left.Span * 2);
    end Merge;

@@ -1,5 +1,4 @@
 with CuBit.Channels;
-with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Channel_Rings;
 with Fs_Path_Checks;
 with Fs_Server.Access_Control; use Fs_Server.Access_Control;
@@ -88,7 +87,7 @@ package body Fs_Server.Watches is
    procedure eventsPosted (q : Client_Queue_Index) is
       wakeHeld : Boolean;
       Sig : CuBit.Channels.Signal_Result;
-      pragma Unreferenced (Sig);
+      pragma Warnings (Off, Sig);
    begin
       CuBit.Channels.Signal (clientQueues (q).queueLink, Sync => False, Result => Sig);
       Queue_Wakes.Posted (clientQueues (q).wake, wakeHeld);

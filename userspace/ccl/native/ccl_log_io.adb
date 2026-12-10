@@ -1,6 +1,5 @@
 with CuBit.Waits;
 with Interfaces; use Interfaces;
-with CuBit.Failures;
 with CuBit.Messages;
 with CuBit.Process_IDs;
 with CuBit.Log_Protocol;
@@ -9,7 +8,6 @@ with CuBit.Log_Records.Texts;
 with CuBit.Logging;
 with CuBit.Service_Names;
 with CCL_Processes;
-with CCL.Interfaces.Logs;
 with CCL_Log_Selection;
 with CCL_Native_Bindings;
 with CuBit.Handles;

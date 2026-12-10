@@ -76,7 +76,7 @@ package body Fs_Server.Replies is
          produced := Unsigned_32 (clientQueues (q).server.Answers.Produced);
          declare
             Sig : CuBit.Channels.Signal_Result;
-            pragma Unreferenced (Sig);
+            pragma Warnings (Off, Sig);
          begin
             CuBit.Channels.Signal (clientQueues (q).queueLink, Sync => False, Result => Sig);
          end;

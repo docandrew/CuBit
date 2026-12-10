@@ -26,7 +26,6 @@ with CuBit.Program_Descriptions;
 with CuBit.Bootstrap_Client;
 with CuBit.Outlet_Rings;
 with Memory_Object_ABI;
-with CuBit.Stream_Regions;
 with CuBit.Stream_Rings;
 with CuBit.Inlet_Rings;
 with CuBit.Filesystem_Queues;

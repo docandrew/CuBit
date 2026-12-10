@@ -6,7 +6,6 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Startup;
 with CuBit.Startup_Tables;
-with Startup;
 with CuBit.Monotonic;
 
 --  Kernel stuck-call panel check (headless test scanout-repair): one call

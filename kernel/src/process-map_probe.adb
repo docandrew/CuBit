@@ -1,4 +1,5 @@
 pragma Ada_2022;
+with BuddyAllocator;
 with TextIO; use TextIO;
 with User_Page_Walk;
 with PerCPUData;

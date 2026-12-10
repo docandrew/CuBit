@@ -1,5 +1,3 @@
-with Intel_GPU_Diagnostics;
-with Intel_GPU_Wait_Report;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
@@ -10,7 +8,6 @@ with Intel_GPU_ADS_Materialize;
 with Intel_GPU_Native_Reset;
 with Intel_GPU_DMA_Cache;
 with Intel_GPU_GuC_Parameters;
-with CuBit.Monotonic;
 package body Intel_GPU_ADS_Buffer is
    Attempted : Boolean := False;
    View : Prepared_Backing;

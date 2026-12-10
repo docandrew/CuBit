@@ -1,7 +1,6 @@
 with Intel_GPU_Wait_Report;
 with System.Storage_Elements; use System.Storage_Elements;
 with System.Machine_Code;
-with CuBit.Messages; use CuBit.Messages;
 with CuBit.Monotonic;
 with Intel_GPU_ADLN_Inventory; use Intel_GPU_ADLN_Inventory;
 with Intel_GPU_ADLN_Forcewake;

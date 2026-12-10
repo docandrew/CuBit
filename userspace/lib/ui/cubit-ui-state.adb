@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with CuBit.Keys;
 ------------------------------------------------------------------------------
 --  CuBit
@@ -156,7 +157,7 @@ package body CuBit.UI.State is
       st.hotItem := NO_ITEM;
       st.hotScope := NO_SCOPE;
       st.rootLastID := NO_ITEM;
-      st.lastIDs := (others => NO_ITEM);
+      st.lastIDs := [others => NO_ITEM];
       st.currentScope := NO_SCOPE;
       st.scopeXOffset := 0;
       st.scopeYOffset := 0;

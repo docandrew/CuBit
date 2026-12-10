@@ -1,6 +1,5 @@
 package body Intel_GPU_Initial_Completion is
    package Timeline renames Intel_GPU_Timeline;
-   use type Timeline.Value;
    use type Timeline.Observation;
    use type Timeline.Outcome;
    function State (Object : Attempt) return Phase is (Object.Value);

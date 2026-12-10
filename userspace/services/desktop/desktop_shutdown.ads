@@ -10,8 +10,6 @@
 --  power.svc answers at once; Desktop then says "Shutting down..." or
 --  "Restarting..." until procmgr stops it with the rest. Cancel sends nothing.
 ------------------------------------------------------------------------------
-with CuBit.Power_Requests;
-
 package Desktop_Shutdown is
    type Phase is
      (Closed,         --  no dialog

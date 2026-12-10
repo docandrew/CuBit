@@ -92,7 +92,6 @@ is
     function strlen (cstr : System.Address) return Natural with
         SPARK_Mode => Off
     is
-        use System.Storage_Elements;
         use ASCII;
 
         nextAddr : System.Address := cstr;
@@ -117,7 +116,6 @@ is
     procedure toAda (cstr : System.Address; s : in out String) with
         SPARK_Mode => Off -- raw memory reads through an address overlay
     is
-        use System.Storage_Elements;
         use ASCII;
 
         nextAddr : System.Address := cstr;

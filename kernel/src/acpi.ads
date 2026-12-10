@@ -8,7 +8,6 @@
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with Interfaces.C;
-with System;
 
 with virtmem;
 with Firmware_Tables.Catalog;
@@ -869,16 +868,4 @@ package acpi is
     -- Backing classification only, independent of content-exposure eligibility.
     function Table_Backing_Is_Reclaim_RAM (Index : Positive) return Boolean
       with Pre => Index <= Table_Count;
-
-    ---------------------------------------------------------------------------
-    -- findRSDP - search through BIOS memory area for a pointer to the ACPI
-    --  System Description Table. Note that the ACPI specification says that it
-    --  may be in the lower 1k of memory, pointed to by the value at address
-    --  0x40E. Currently this function _does not_ search there.
-    ---------------------------------------------------------------------------
-    function findRSDP return System.Address;
-
-    --procedure getRSDP(ret : out RSDPRecord; addr : out System.Address);
-
-    --procedure findSDT(ret : out XSDTRecord);
 end acpi;

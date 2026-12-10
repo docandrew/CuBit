@@ -16,7 +16,6 @@
 --  views together; a connection reset returns its chunks to the pool.
 ------------------------------------------------------------------------------
 with TCP_Sequence;   use TCP_Sequence;
-with TCP_Acceptance; use TCP_Acceptance;
 with TCP_Connection; use TCP_Connection;
 with Chunk_Pool;
 with Chunked_Send_Queue;
@@ -28,7 +27,6 @@ generic
    with package Receives is new TCP_Receive_Queue (<>);
 package TCP_Endpoint with SPARK_Mode is
    use type Sends.Queue;
-   use type Receives.Queue;
 
    type Endpoint is record
       C   : Connection;

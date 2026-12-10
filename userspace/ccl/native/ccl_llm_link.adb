@@ -4,7 +4,6 @@ with CCL_Native_Bindings;
 
 package body CCL_Llm_Link is
    use Interfaces;
-   use type System.Address;
    use type CCL_Llm.Text_Access;
    package P renames CuBit.Llm_Protocol;
 

@@ -5,12 +5,9 @@
 -- @summary Virtual Memory Manager
 -------------------------------------------------------------------------------
 
-with Interfaces; use Interfaces;
 with BootAllocator;
 with Config;
 with BuddyAllocator;
-with MemoryAreas; use MemoryAreas;
-with TextIO; use TextIO;
 with TLB_Context;
 with TLB_Shootdown;
 
@@ -172,17 +169,12 @@ package body Mem_mgr is
     procedure mapArea (area : in MemoryAreas.MemoryArea) is
 
         use type Virtmem.PFN;
-        use type Virtmem.BigPFN;
 
         procedure mapBigFrame is new 
             Mem_mgr.mapBigFrame(allocate);
 
         procedure determineFlagsAndMapFrame is new 
             Mem_mgr.determineFlagsAndMapFrame(allocate);
-
-        -- big PFN containing the top of the stack.
-        kernelEndBigPFN : constant Virtmem.BigPFN :=
-            Virtmem.addrToBigPFN (Virtmem.V2P (Virtmem.STACK_TOP - 1));
 
         -- frame we are considering mapping
         curFrame        : Virtmem.PFN;
@@ -230,8 +222,8 @@ package body Mem_mgr is
     procedure mapIOArea (area  : in MemoryAreas.MemoryArea;
                          flags : in Unsigned_64 := Virtmem.PG_IO) is
         ok : Boolean;
-        startPFN : Virtmem.PFN := Virtmem.addrToPFN (area.startAddr);
-        endPFN   : Virtmem.PFN := Virtmem.addrToPFN (area.endAddr);
+        startPFN : constant Virtmem.PFN := Virtmem.addrToPFN (area.startAddr);
+        endPFN   : constant Virtmem.PFN := Virtmem.addrToPFN (area.endAddr);
         
         function mapIOFrame is new Mem_mgr.mapIOFrame(allocate);
     begin

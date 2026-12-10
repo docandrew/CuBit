@@ -46,7 +46,10 @@ package body Desktop_Path_Timing is
 
    procedure Enter (P : Path) is
    begin
-      if not Desktop_Timing_Policy.Enabled or else not In_Frame then
+      if not Desktop_Timing_Policy.Enabled then
+         return;
+      end if;
+      if not In_Frame then
          return;
       end if;
       Charge_Running (Now);
@@ -58,7 +61,10 @@ package body Desktop_Path_Timing is
 
    procedure Leave (Pixels : Unsigned_64 := 0) is
    begin
-      if not Desktop_Timing_Policy.Enabled or else not In_Frame or else Depth = 0 then
+      if not Desktop_Timing_Policy.Enabled then
+         return;
+      end if;
+      if not In_Frame or else Depth = 0 then
          return;
       end if;
       Charge_Running (Now);
@@ -100,7 +106,10 @@ package body Desktop_Path_Timing is
       Claimed, Written : Unsigned_64 := 0;
       F : Frame_Paths;
    begin
-      if not Desktop_Timing_Policy.Enabled or else not In_Frame then
+      if not Desktop_Timing_Policy.Enabled then
+         return;
+      end if;
+      if not In_Frame then
          return;
       end if;
       End_Tick := Now;

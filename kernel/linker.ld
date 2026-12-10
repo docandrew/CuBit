@@ -126,21 +126,3 @@ SECTIONS
     }
 }
 
-/* 
- * Define physical addresses for these sections that we will put in our
- * Multiboot Header (see boot.asm). The linker will take our symbols
- * from boot.asm, link it in the higher-half, but then we do the math here
- * to get a physical address back out, this physical address is what the
- * asm instructions will work with.
- */
-stext_phys                  = stext - KERNEL_BASE;
-edata_phys                  = edata - KERNEL_BASE;
-ebss_phys                   = ebss - KERNEL_BASE;
-start_phys                  = start - KERNEL_BASE;
-/*
-bootstrap_stack_top_phys    = bootstrap_stack_top - KERNEL_BASE;
-trampoline_phys             = trampoline - KERNEL_BASE;
-gdt64_phys                  = gdt64 - KERNEL_BASE;
-p4_table_phys               = p4_table - KERNEL_BASE;
-gdt64_pointer_phys          = gdt64_pointer - KERNEL_BASE;
-*/

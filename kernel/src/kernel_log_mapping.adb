@@ -14,7 +14,6 @@ package body Kernel_Log_Mapping with
     SPARK_Mode => Off
 is
     package KLP renames Kernel_Log_Publication;
-    use type Virtmem.PhysAddress;
 
     procedure Map_Into (Reader : Process.ProcessID; Mapped : out Boolean) is
         procedure mapPage is new Virtmem.mapPage (BuddyAllocator.allocFrame);

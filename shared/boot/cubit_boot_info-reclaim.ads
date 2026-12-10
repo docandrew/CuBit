@@ -1,8 +1,8 @@
 pragma Ada_2022;
 
--- A byte-range classification, not permission to map or reclaim these pages.
--- Any overlapping non-reclaim entry wins, regardless of map order.
-package Multiboot_Memory_Map.Reclaim with SPARK_Mode, Pure is
+--  A byte-range classification, not permission to map or reclaim these pages.
+--  Any overlapping non-reclaim entry wins, regardless of map order.
+package CuBit_Boot_Info.Reclaim with SPARK_Mode, Pure is
    function Unambiguous (Map : Entries; First, Last : Unsigned_64) return Boolean is
      (for all R of Map => R.Empty or else
        (R.First <= R.Last and then
@@ -14,4 +14,4 @@ package Multiboot_Memory_Map.Reclaim with SPARK_Mode, Pure is
      with Post => (if Covers'Result then First <= Last
        and then Unambiguous (Map, First, Last)
        and then Known_Range (Map, First, Last));
-end Multiboot_Memory_Map.Reclaim;
+end CuBit_Boot_Info.Reclaim;

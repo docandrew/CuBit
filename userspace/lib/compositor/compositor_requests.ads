@@ -14,7 +14,7 @@ package Compositor_Requests with SPARK_Mode, Pure is
    function Faulted (S : State) return Boolean;
    function Token (S : State) return ID;
    procedure Begin_Request (S : in out State; New_Token : ID; Accepted : out Boolean)
-     with Post => Accepted = (Available (S'Old) and New_Token > Token (S'Old) and New_Token < ID'Last) and
+     with Post => (Accepted = (Available (S'Old) and New_Token > Token (S'Old) and New_Token < ID'Last)) and
        (if Accepted then Busy (S) and Token (S) = New_Token
         else S = S'Old);
    procedure Quarantine (S : in out State)

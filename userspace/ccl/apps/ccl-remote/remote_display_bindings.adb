@@ -18,7 +18,6 @@ package body Remote_Display_Bindings is
    use type CCL.Catalog.Catalog_Error;
    use type CCL.Catalog.Grant_Result;
    use type CCL.Host_Values.Value_Kind;
-   use type CCL.Image_Store.Image_Id;
    use type Remote_Wire.Capture_Result;
    use type CCL.Interfaces.Display.Operation;
    package D renames CCL.Interfaces.Display;

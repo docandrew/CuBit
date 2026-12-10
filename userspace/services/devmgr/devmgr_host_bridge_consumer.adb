@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Host_Bridge_Windows;
-with ACPI_Host_Bridge_Snapshot;
 with ACPI_Host_Bridge_Wire;
 with PCI_BAR_Placement;
 with Host_Bridge_Rows;

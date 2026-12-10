@@ -13,7 +13,6 @@
 --  transfer. Secrets (Sensitive) are pasted once and never shown in the
 --  manager, logged or shared with a host.
 ------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
 with Compositor_Clipboard_Protocol;
 with Clipboard_Chords;
 with CuBit.UI.Input;

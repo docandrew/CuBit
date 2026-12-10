@@ -1,8 +1,9 @@
+pragma Ada_2022;
 package body Intel_GPU_DC_Transition is
    use Intel_GPU_DC_State;
    use type Exit_DC.Outcome;
    Attempted, Baseline_Valid : Boolean := False;
-   Baseline : Snapshot := (others => 0);
+   Baseline : Snapshot := [others => 0];
    type Stage is (Admission, Baseline_Read, Baseline_Check, Control_Exit,
                   Preserve_Before_PHY, PHY_Restore, Preserve_After_PHY, Finished);
    Last_Stage : Stage := Admission;

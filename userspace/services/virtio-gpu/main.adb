@@ -620,7 +620,6 @@ procedure main is
    procedure initTransport is
       status : Unsigned_8;
       qsz : Unsigned_16;
-      ret : Unsigned_64;
       Registers : constant CuBit.Handles.IPC.Description :=
         CuBit.Handles.IPC.Describe (Startup.Registers);
       Notify : constant CuBit.Handles.IPC.Description :=
@@ -1495,6 +1494,7 @@ procedure main is
       then
          return [0, 0, 0];
       end if;
+      pragma Warnings (Off, "condition is always *");
       if GPU_Test_Policy.Vblank_Period_Us /= 0 and then Item.Latch_Us /= 0 and then
         Item.Latch_Us >= Item.Armed_Us and then Item.Latch_Us <= Seen and then
         Seen - Item.Latch_Us <= CuBit.Present_Timing.Maximum_Lag_Us
@@ -1503,14 +1503,17 @@ procedure main is
            ((CuBit.Present_Timing.Hardware_Latch, Item.Armed_Us, Item.Latch_Us, Seen,
              GPU_Test_Policy.Vblank_Period_Us));
       end if;
+      pragma Warnings (On, "condition is always *");
       return CuBit.Present_Timing.Encode_Reply
         ((CuBit.Present_Timing.Host_Fence, Item.Armed_Us, Seen, Seen, 0));
    end presentTiming;
 
    --  Test mode "vblank": the first grid point after Now.
+   pragma Warnings (Off, "condition is always *");
    function Next_Vblank (Now : Unsigned_64) return Unsigned_64 is
      (if GPU_Test_Policy.Vblank_Period_Us = 0 then Now
       else (Now / GPU_Test_Policy.Vblank_Period_Us + 1) * GPU_Test_Policy.Vblank_Period_Us);
+   pragma Warnings (On, "condition is always *");
 
    procedure finishPresentation (Head : Head_Index; Success : Boolean) is
       Item : Pending_Presentation renames Pending (Head);
@@ -1722,6 +1725,7 @@ procedure main is
             else
                case Pending (Head).Phase is
                   when Transfer =>
+                     pragma Warnings (Off, "condition is always *");
                      if Head = 0 and then not Pending (Head).Clearing and then
                        GPU_Test_Policy.Delay_First_Output_Ms /= 0
                      then
@@ -1734,10 +1738,12 @@ procedure main is
                            then Flush else Set_Scanout);
                         issueCommand (Head);
                      end if;
+                     pragma Warnings (On, "condition is always *");
                   when Set_Scanout =>
                      Pending (Head).Phase := Flush;
                      issueCommand (Head);
                   when Flush =>
+                     pragma Warnings (Off, "condition is always *");
                      if Pending (Head).Clearing and Pending (Head).Buffer > 0 then
                         Pending (Head).Buffer := Pending (Head).Buffer - 1;
                         Pending (Head).Phase := Transfer;
@@ -1749,6 +1755,7 @@ procedure main is
                      else
                         finishPresentation (Head, True);
                      end if;
+                     pragma Warnings (On, "condition is always *");
                   when Idle | Awaiting_Scanout | Awaiting_Vblank | Quarantined => null;
                end case;
             end if;

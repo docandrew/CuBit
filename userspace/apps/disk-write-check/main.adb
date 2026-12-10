@@ -20,7 +20,6 @@ with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
-with CuBit.Handles;
 with CuBit.Block_Devices; use CuBit.Block_Devices;
 with CuBit.Block_Client; use CuBit.Block_Client;
 with CuBit.Disk_Install; use CuBit.Disk_Install;

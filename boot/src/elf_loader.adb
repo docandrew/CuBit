@@ -97,7 +97,8 @@ package body ELF_Loader with SPARK_Mode is
 
          for I in 0 .. Ph_Cnt - 1 loop
             pragma Loop_Invariant (Plan.Count <= Max_Segments);
-            pragma Loop_Invariant (if Found_Entry then Plan.Entry_Phys < Max_Phys_Limit);
+            pragma Loop_Invariant
+              (if Found_Entry then Plan.Entry_Virt /= 0 and then Plan.Entry_Phys < Max_Phys_Limit);
             pragma Loop_Invariant
               (for all S in 1 .. Plan.Count =>
                  Plan.Segments (S).Mem_Size > 0
@@ -158,7 +159,8 @@ package body ELF_Loader with SPARK_Mode is
                      File_Size   => FileSz,
                      Mem_Size    => MemSz);
 
-                  if E_Entry >= VAddr and then E_Entry - VAddr < MemSz then
+                  if E_Entry /= 0 and then E_Entry >= VAddr and then E_Entry - VAddr < MemSz then
+                     Plan.Entry_Virt := E_Entry;
                      Plan.Entry_Phys := PAddr + (E_Entry - VAddr);
                      Found_Entry := True;
                   end if;

@@ -33,7 +33,7 @@ procedure Main is
    package Keys renames CuBit.Keys;
    package Editor renames CuBit.UI.Editor;
    package Clip renames CuBit.UI.Clipboard;
-   use type Keys.Key, Clip.Outcome, Clip.Sensitivity, Editor.Sensitivity;
+   use type Keys.Key, Clip.Outcome, Editor.Sensitivity;
 
    CODE_POINT_MASK : constant Unsigned_64 := 16#FF#;
 
@@ -45,7 +45,8 @@ procedure Main is
 
    type Field is (Name_Field, Secret_Field);
    Field_Y : constant array (Field) of Natural := [40, 96];
-   Field_Label : constant array (Field) of access constant String :=
+   type Constant_String_Access is access constant String;
+   Field_Label : constant array (Field) of Constant_String_Access :=
      [new String'("Name"), new String'("Password")];
 
    Win : App.Window;

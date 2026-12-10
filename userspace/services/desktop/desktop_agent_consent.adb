@@ -205,7 +205,7 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
          return;
       end if;
       Check_Expiry (Now_Ms, Exp_Redraw);
-      Redraw := Redraw or else Exp_Redraw;
+      Redraw := Exp_Redraw;
 
       case Request.tag.label is
          when ACP.Op_Agent_Request_Consent =>

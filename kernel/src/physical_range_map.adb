@@ -9,7 +9,7 @@ with Boot_Modules;
 with Firmware_Tables.Catalog;
 with Firmware_Tables.Remapping;
 with Config;
-with Multiboot;
+with Boot_Info;
 with TextIO; use TextIO;
 with Virtmem;
 
@@ -117,7 +117,7 @@ package body Physical_Range_Map with SPARK_Mode => Off is
       end if;
       PR.Add (Kernel_Map, 0, PR.Low_Memory_Limit - 1, PR.Low_Memory);
       PR.Add (Kernel_Map, Config.MIN_PHYS_ALLOC, Kernel_Last, PR.Kernel_Image);
-      Multiboot.Describe_Physical_Ranges (Kernel_Map);
+      Boot_Info.Describe_Physical_Ranges (Kernel_Map);
       PR.Add (Kernel_Map, Interrupt_Window_First, Interrupt_Window_Last,
               PR.Kernel_MMIO);
       Add_Register_Page (acpi.lapicAddr);
@@ -190,9 +190,9 @@ package body Physical_Range_Map with SPARK_Mode => Off is
       then
          return False;
       end if;
-      for Index in 1 .. Multiboot.Boot_Module_Count loop
+      for Index in 1 .. Boot_Info.Boot_Module_Count loop
          declare
-            Item : constant Boot_Modules.Image := Multiboot.Boot_Module (Index);
+            Item : constant Boot_Modules.Image := Boot_Info.Boot_Module (Index);
          begin
             if Base >= Unsigned_64 (Item.First)
               and then Base + (Bytes - 1) < Unsigned_64 (Item.Page_Limit)

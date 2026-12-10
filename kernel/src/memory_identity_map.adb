@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with System.Address_To_Access_Conversions;
+with System.Storage_Elements;
 package body Memory_Identity_Map is
    use Interfaces;
    use System.Storage_Elements;

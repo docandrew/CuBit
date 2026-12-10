@@ -1,6 +1,5 @@
 pragma Ada_2022;
 with Boot_Font;
-with Boot_Panel;
 with Boot_QR;
 with Boot_QR_Capsule;
 with Boot_Output;

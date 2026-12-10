@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with System.Machine_Code; use System.Machine_Code;
@@ -20,7 +21,7 @@ package body Client_Input_Channel with SPARK_Mode => Off is
       Previous : Unsigned_32 := Value;
    begin
       Asm ("xchgl %0, %1",
-        Outputs => (Unsigned_32'Asm_Output ("+r", Previous), Unsigned_32'Asm_Output ("+m", Guard)),
+        Outputs => [Unsigned_32'Asm_Output ("+r", Previous), Unsigned_32'Asm_Output ("+m", Guard)],
         Clobber => "memory", Volatile => True);
       return Previous;
    end Exchange;

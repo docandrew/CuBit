@@ -70,7 +70,6 @@ with Capability_ABI;
 with CuBit.Firmware_Snapshot;
 with CuBit.Firmware_Snapshot.Whole_Tables;
 with CuBit.ACPI_SCI_Route;
-with CuBit.ACPI_Fixed_Windows;
 with CuBit.Handles.Lines;
 with Interrupt_Line_ABI;
 with Ada.Unchecked_Deallocation;
@@ -179,16 +178,11 @@ procedure main is
    REPLY_ERR : constant Unsigned_32 := 16#F001#;
 
    --  Sysinfo / driver ID constants
-   DRIVER_KEYBOARD : constant Unsigned_64 := 1;
-   DRIVER_ATA      : constant Unsigned_64 := 2;
    DRIVER_NETSTACK : constant Unsigned_64 := 3;
    DRIVER_PROCMGR  : constant Unsigned_64 := 4;
-   DRIVER_NVME     : constant Unsigned_64 := 5;
    DRIVER_FS       : constant Unsigned_64 := 6;
    DRIVER_DEVMGR   : constant Unsigned_64 := 7;
-   DRIVER_HDA      : constant Unsigned_64 := 8;
    DRIVER_MIXER    : constant Unsigned_64 := 9;
-   DRIVER_MOUSE    : constant Unsigned_64 := 10;
    DRIVER_CONFIG   : constant Unsigned_64 := 11;
    DRIVER_NETMGR   : constant Unsigned_64 := 12;
    DRIVER_DESKTOP  : constant Unsigned_64 := 15;
@@ -559,7 +553,6 @@ procedure main is
    netModernBytes : Unsigned_64 := 0;
    netTransportReady : Boolean := False;
    procmgrPID    : Process_ID := No_Process;
-   shellPID      : Process_ID := No_Process;
    mixerPID      : Process_ID := No_Process;
    ps2PID        : Process_ID := No_Process;
    configPID     : Process_ID := No_Process;
@@ -1607,8 +1600,8 @@ procedure main is
          debugPrint ("devmgr: loaded from filesystem: " & name & LF);
       else
          addr := INITRD_BASE +
-                 Unsigned_64 (cpioArchive.files (idx).dataOff);
-         size := Unsigned_64 (cpioArchive.files (idx).dataSize);
+                 cpioArchive.files (idx).dataOff;
+         size := cpioArchive.files (idx).dataSize;
       end if;
       Spawned := DL.Spawn (name, To_Address (Integer_Address (addr)), size);
       --  A driver's own .cubit.devices must say what the image's driver
@@ -1899,7 +1892,7 @@ procedure main is
          declare
             Data : constant DI.Byte_Array (1 .. Natural (cpioArchive.files (Index_File).dataSize))
               with Import, Address => To_Address (Integer_Address
-                (INITRD_BASE + Unsigned_64 (cpioArchive.files (Index_File).dataOff)));
+                (INITRD_BASE + cpioArchive.files (Index_File).dataOff));
          begin
             Devmgr_Bindings.Load (Data, Status);
          end;
@@ -2290,7 +2283,6 @@ procedure main is
    type ACL_Page is array (1 .. ACL_PAGE_BYTES) of Unsigned_8;
    pragma Compile_Time_Error
      (Driver_Manifests.MAX_SCOPES * ACL_ENTRY_BYTES > ACL_PAGE_BYTES, "ACL records exceed one page");
-   ACL_Buffer : ACL_Page with Alignment => ACL_PAGE_BYTES;
 
    procedure sendDeclaredConfigScopes (Item : DL.Child; Name : String) is
       Count : constant Natural := DL.Config_Total (Item);
@@ -3400,8 +3392,7 @@ procedure main is
                [AX.Vector_Word     => Unsigned_64 (V),
                 AX.Route_Word      => LA.Route_Word (0, R.Trigger, R.Polarity),
                 AX.GSI_Word        => Unsigned_64 (R.GSI),
-                AX.Overridden_Word => (if R.Overridden then 1 else 0),
-                others => 0],
+                AX.Overridden_Word => (if R.Overridden then 1 else 0)],
                AX.SCI_Reply_Words,
                H.Narrowed (Root.Legacy_Interrupts, Read_Grant, Unsigned_64 (V), 1))
             then
@@ -3765,7 +3756,6 @@ procedure main is
       irqVector : Unsigned_64;
       pciCmd : Unsigned_16;
       dmaPhys : Unsigned_64;
-      ret : Unsigned_64;
 
       -- Two independently owned banks, one per head, at most the
       -- allocator's largest block (Contiguous_Memory.Maximum_Order). A
@@ -5323,7 +5313,6 @@ procedure main is
    --  with the block write grant. Every grant is logged.
    procedure Open_Install_Disk (From : Process_ID; Msg : Message) is
       package DI renames CuBit.Disk_Install;
-      use type CuBit.Devices.Device_Kind;
       Request : DI.Open_Request;
       Valid : Boolean;
       Seen : Natural := 0;
@@ -6785,6 +6774,7 @@ procedure main is
    ---------------------------------------------------------------------------
 
    procedure Launch_Generic_ACPI (Device : in out ACPI_Device; Ordinal : Positive) is
+      pragma Unreferenced (Ordinal);
       package AW renames Devmgr_ACPI_Windows;
       use type AW.Outcome;
       R : GPIO_Bootstrap_Payload.Request renames Device.Observed;
@@ -7356,7 +7346,6 @@ procedure main is
    --  report before procmgr's receipt reaches devmgr. Acknowledged at once
    --  (it grants nothing) and matched by identity when the receipt comes.
    HID_Early_Reporter : Process_ID := No_Process;
-   HID_Early_Ready    : Boolean := False;
 
    --  The class an offer names: its compatible ID without the NUL padding.
    function HID_Class return String is
@@ -7675,7 +7664,6 @@ procedure main is
             end if;
          end;
          HID_Early_Reporter := No_Process;
-         HID_Early_Ready := False;
          HID_Offer_Store.Set_At (HID_Offers, K, Item);
       end;
    end HID_Start_Receipt;
@@ -7707,7 +7695,6 @@ procedure main is
         and then From /= No_Process and then Msg.tag.label in OP_READY | OP_NOT_PRESENT
       then
          HID_Early_Reporter := From;
-         HID_Early_Ready := Msg.tag.label = OP_READY;
          Ignore := reply (From, NULL_MESSAGE);
          return True;
       end if;
@@ -8250,7 +8237,12 @@ begin
    debugPrint ("devmgr: CPIO initrd parsed" & LF);
 
    --  Bootstrap endpoint authority is established before any child runs.
-   ret := registerDriver (DRIVER_DEVMGR, Root.Registration);
+   declare
+      Ignore : constant Unsigned_64 := registerDriver (DRIVER_DEVMGR, Root.Registration);
+      pragma Unreferenced (Ignore);
+   begin
+      null;
+   end;
    -- A second role on the same devmgr process, not another program.
    ret := registerDriver (ACPI_PCI_Window_Exchange.Service_Role, Root.Registration);
    myPID := Registered_Driver (DRIVER_DEVMGR);
@@ -8689,18 +8681,14 @@ begin
             confIdx    : Natural;
             confAddr   : Unsigned_64;
             confSize   : Unsigned_64;
-            --  Grant buffer for sending key=value to config.svc
-            cfgRawAddr : Unsigned_64;
-            cfgAligned : Unsigned_64;
-            cfgBufAddr : System.Address;
             cfgOk      : Boolean;
             cfgMsg     : Message;
          begin
             confIdx := Cpio.findFile (cpioArchive, "system.ccl");
             if confIdx < cpioArchive.count then
                confAddr := INITRD_BASE +
-                 Unsigned_64 (cpioArchive.files (confIdx).dataOff);
-               confSize := Unsigned_64 (cpioArchive.files (confIdx).dataSize);
+                 cpioArchive.files (confIdx).dataOff;
+               confSize := cpioArchive.files (confIdx).dataSize;
 
                if confSize not in 1 .. CCL.Declarations.MAX_SOURCE then
                   debugPrint ("devmgr: invalid system.ccl size; boot denied" & LF);
@@ -10102,10 +10090,10 @@ begin
             -- the sole power-request manager; it grants NO writable MMIO and
             -- establishes NO hardware reference by itself. Any future power
             -- page grant must require this same retained owner.
-            ret := Unsigned_64 (reply (from,
+            ret := reply (from,
               (tag => (label => (if Allowed then 16#F000# else 16#F001#),
                 length => 0, protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                words => [others => 0], senderDomain => <>)));
+                words => [others => 0], senderDomain => <>));
          end;
       elsif msg.tag = (label => Intel_GPU_PCI_Interrupts.Disable_Request_Label, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
         Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID and then
@@ -10145,10 +10133,10 @@ begin
             end;
             -- Success is PCI control readback, NOT pending-vector drain.
             -- Repeated requests cannot replay a consumed executor after loss.
-            ret := Unsigned_64 (reply (from,
+            ret := reply (from,
               (tag => (label => (if Status = Intel_IRQ_Disable.Complete then 16#F000# else 16#F001#),
                 length => 0, protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                words => [others => 0], senderDomain => <>)));
+                words => [others => 0], senderDomain => <>));
          end;
       elsif msg.tag = (label => Intel_GPU_MSI_Enable.Request_Label, length => 1, protocol => 0, ipc => <>, reserved => 0) and then
         Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID and then
@@ -10198,10 +10186,10 @@ begin
               (if Verdict = Intel_GPU_MSI_Enable.Enable
                then (if Written then " (MSI control written and read back)" else " (write failed)")
                else "") & LF);
-            ret := Unsigned_64 (reply (from,
+            ret := reply (from,
               (tag => (label => (if Written then 16#F000# else 16#F001#),
                 length => 0, protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                words => [others => 0], senderDomain => <>)));
+                words => [others => 0], senderDomain => <>));
          end;
       elsif msg.tag = (label => 16#022E#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
         Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID and then
@@ -10236,10 +10224,10 @@ begin
                if Allowed then Intel_Reset_Authorized := True; end if;
             end if;
             -- Consume permission before replying; no repeat after reply loss.
-            ret := Unsigned_64 (reply (from,
+            ret := reply (from,
               (tag => (label => (if Allowed then 16#F000# else 16#F001#),
                 length => 0, protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-                words => [others => 0], senderDomain => <>)));
+                words => [others => 0], senderDomain => <>));
          end;
       elsif ((msg.tag = (label => 16#022D#, length => 1, protocol => 0, ipc => Accepting, reserved => 0) and then
               msg.words (0) <= Unsigned_64 (Intel_GPU_Reset_Pages.Page_Index'Last)) or else
@@ -10461,14 +10449,14 @@ begin
             end if;
          end if;
          if Intel_Buffer_Physical /= 0 then
-            ret := Unsigned_64 (reply (from,
+            ret := reply (from,
               (tag => (label => 16#F000#, length => 3,
                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
-               words => [Intel_Buffer_Physical, Intel_Retained_Virtual, Intel_Retained_Bytes, 0], senderDomain => <>)));
+               words => [Intel_Buffer_Physical, Intel_Retained_Virtual, Intel_Retained_Bytes, 0], senderDomain => <>));
          else
-            ret := Unsigned_64 (reply (from,
+            ret := reply (from,
               (tag => (label => 16#F001#, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
+                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>));
          end if;
       elsif Intel_GPU_Buffer_Backing.Valid_Allocation_Request
         (msg.tag.label, msg.tag.length, CuBit.Messages.Flag_Byte (msg.tag), msg.tag.reserved,
@@ -10489,9 +10477,9 @@ begin
                Intel_Requested_Bytes := msg.words (1) * 4096;
                Buffer_Allocations.Reset_Allocation_Diagnostic (Intel_Buffer_Pool);
             else
-               ret := Unsigned_64 (reply (from,
+               ret := reply (from,
                  (tag => (label => 16#F001#, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
+                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
       elsif msg.tag.label = Intel_GPU_Buffer_Backing.Retire_Request_Label then
@@ -10500,7 +10488,7 @@ begin
          begin
             if Intel_GPU_Buffer_Backing.Retirement_Authorized
               (msg.tag.label, msg.tag.length, CuBit.Messages.Flag_Byte (msg.tag), msg.tag.reserved,
-               Intel_GPU_Buffer_Backing.Budget_Words (msg.words), To_Word (from),
+               [msg.words (0), msg.words (1), msg.words (2), msg.words (3)], To_Word (from),
                msg.authorityTag, To_Word (Intel_Inspection_PID), Intel_Buffer_Arena_Granted)
             then
                -- Only the trusted driver can certify hardware/CPU retirement.
@@ -10511,17 +10499,17 @@ begin
                   Unsigned_32 (msg.words (1)), True, Granted);
             end if;
             if Granted then
-               ret := Unsigned_64 (reply (from,
+               ret := reply (from,
                  (tag => (label => Intel_GPU_Buffer_Backing.Retire_Request_Label, length => 4,
                           protocol => 0, ipc => <>, reserved => 0),
                   authorityTag => 0, words => [0,
                     Intel_GPU_Buffer_Backing.Allocation_Key
                       (Intel_GPU_Buffer_Backing.Slot (msg.words (0)), Unsigned_32 (msg.words (1))),
-                    To_Word (Intel_Inspection_PID), 0], senderDomain => <>)));
+                    To_Word (Intel_Inspection_PID), 0], senderDomain => <>));
             else
-               ret := Unsigned_64 (reply (from,
+               ret := reply (from,
                  (tag => (label => 16#F001#, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
+                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
       elsif msg.tag = (label => Intel_GPU_Buffer_Backing.Budget_Request_Label, length => 4, protocol => 0, ipc => <>, reserved => 0) and then
@@ -10539,19 +10527,19 @@ begin
                     Usage.Unassigned_Slots));
          begin
             if Data (0) = Intel_GPU_Buffer_Backing.Budget_Version then
-               ret := Unsigned_64 (reply (from,
+               ret := reply (from,
                  (tag => (label => Intel_GPU_Buffer_Backing.Budget_Request_Label, length => 4,
                           protocol => 0, ipc => <>, reserved => 0),
-                  authorityTag => 0, words => [Data (0), Data (1), Data (2), Data (3)], senderDomain => <>)));
+                  authorityTag => 0, words => [Data (0), Data (1), Data (2), Data (3)], senderDomain => <>));
             else
-               ret := Unsigned_64 (reply (from,
+               ret := reply (from,
                  (tag => (label => 16#F001#, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
+                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
       elsif Intel_GPU_Buffer_Backing.Extent_Request_Authorized
         (msg.tag.label, msg.tag.length, CuBit.Messages.Flag_Byte (msg.tag), msg.tag.reserved,
-         Intel_GPU_Buffer_Backing.Budget_Words (msg.words), To_Word (from),
+         [msg.words (0), msg.words (1), msg.words (2), msg.words (3)], To_Word (from),
          msg.authorityTag, To_Word (Intel_Inspection_PID),
          Intel_GPU_Extent_Directory.Byte_Count (Buffer_Allocations.Snapshot (Intel_Buffer_Pool)),
          Intel_Buffer_Arena_Granted)
@@ -10567,15 +10555,15 @@ begin
             Part := Intel_GPU_Extent_Directory.Resolve
               (Map, Offset, Intel_GPU_Physical_Extents.Block_Bytes);
             if Granted and then Part.Valid then
-               ret := Unsigned_64 (reply (from,
+               ret := reply (from,
                  (tag => (label => 16#F003#, length => 4,
                           protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
                   words => [msg.words (0), Part.Address,
-                    Intel_GPU_Buffer_Backing.CPU_Base + Offset, To_Word (Intel_Inspection_PID)], senderDomain => <>)));
+                    Intel_GPU_Buffer_Backing.CPU_Base + Offset, To_Word (Intel_Inspection_PID)], senderDomain => <>));
             else
-               ret := Unsigned_64 (reply (from,
+               ret := reply (from,
                  (tag => (label => 16#F001#, length => 0,
-                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
+                          protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>));
             end if;
          end;
       elsif msg.tag = (label => Intel_GPU_ADS_Backing.Request_Label, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
@@ -10596,15 +10584,15 @@ begin
             end if;
          end if;
          if Intel_ADS_Physical /= 0 then
-            ret := Unsigned_64 (reply (from,
+            ret := reply (from,
               (tag => (label => 16#F000#, length => 3,
                        protocol => 0, ipc => <>, reserved => 0), authorityTag => 0,
                words => [Intel_ADS_Physical, Intel_GPU_ADS_Backing.CPU_Address,
-                         Intel_GPU_ADS_Backing.Capacity, 0], senderDomain => <>)));
+                         Intel_GPU_ADS_Backing.Capacity, 0], senderDomain => <>));
          else
-            ret := Unsigned_64 (reply (from,
+            ret := reply (from,
               (tag => (label => 16#F001#, length => 0,
-                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>)));
+                       protocol => 0, ipc => <>, reserved => 0), authorityTag => 0, words => [others => 0], senderDomain => <>));
          end if;
       elsif CuBit.Graphics_Report.Is_Report_Label (msg.tag.label) then
          --  GPU-014: posts (sends: no reply), observers' reads, and
@@ -10615,20 +10603,18 @@ begin
          begin
             Devmgr_Graphics_Report.Handle
               (graphicsReport, graphicsHalves, msg.tag.label, Natural (msg.tag.length),
-               Devmgr_Graphics_Report.Words (msg.words), msg.authorityTag,
+               [msg.words (0), msg.words (1), msg.words (2), msg.words (3)], msg.authorityTag,
                Devmgr_Graphics_Report.Poster_Id (CuBit.Process_IDs.To_Word (from)),
                procmgrPID /= No_Process and then from = procmgrPID, Result, Handled);
             if Handled and then Result.Reply then
-               ret := Unsigned_64
-                 (reply (from,
+               ret := reply (from,
                    (tag => (label => Result.Label, length => Unsigned_8 (Result.Length),
                             protocol => 0, ipc => <>, reserved => 0),
-                    authorityTag => 0, words => MessageWords (Result.Values), senderDomain => <>)));
+                    authorityTag => 0, words => MessageWords (Result.Values), senderDomain => <>));
             end if;
          end;
       elsif msg.tag.label = CuBit.Devices.OP_INVENTORY_COUNT then
-         ret := Unsigned_64
-           (reply
+         ret := reply
               (from,
                (tag => (label  => CuBit.Devices.REPLY_OK,
                         length => 2, protocol => 0, ipc => <>, reserved => 0),
@@ -10636,7 +10622,7 @@ begin
                 words =>
                   [0 => Unsigned_64 (inventoryCount),
                    1 => (if inventoryOverflow then 1 else 0),
-                   others => 0], senderDomain => <>)));
+                   others => 0], senderDomain => <>));
       elsif msg.tag.label = CuBit.Devices.OP_INVENTORY_ITEM and then
             msg.tag.length >= 1 and then msg.words (0) >= 1 and then
             msg.words (0) <= Unsigned_64 (inventoryCount)
@@ -10685,15 +10671,14 @@ begin
               Shift_Left (Unsigned_64 (item.deviceID), 16) or
               Shift_Left (Unsigned_64 (item.classCode), 32) or
               Shift_Left (Unsigned_64 (item.progIf), 48);
-            ret := Unsigned_64
-              (reply
+            ret := reply
                  (from,
                   (tag => (label => CuBit.Devices.REPLY_OK,
                            length => 4, protocol => 0, ipc => <>, reserved => 0),
                    authorityTag => 0,
                    words =>
                      [0 => locationWord, 1 => identityWord,
-                      2 => To_Word (driverPID), 3 => 1], senderDomain => <>)));
+                      2 => To_Word (driverPID), 3 => 1], senderDomain => <>));
          end;
       elsif msg.tag.label = CuBit.Devices.OP_INTERRUPT_VECTORS and then
             msg.tag.length >= 1 and then msg.words (0) >= 1 and then
@@ -10726,8 +10711,7 @@ begin
                   end if;
                end loop;
             end if;
-            ret := Unsigned_64
-              (reply
+            ret := reply
                  (from,
                   (tag => (label => CuBit.Devices.REPLY_OK,
                            length => 4, protocol => 0, ipc => <>, reserved => 0),
@@ -10736,7 +10720,7 @@ begin
                      [0 => Unsigned_64 (CuBit.Devices.Interrupt_Mode'Enum_Rep (mode)),
                       1 => (if F.Mode = Polled then 0 else Unsigned_64 (F.Vectors.Head)),
                       2 => (if F.Mode = Polled then 0 else Unsigned_64 (F.Vectors.Count)),
-                      3 => delivered], senderDomain => <>)));
+                      3 => delivered], senderDomain => <>));
          end;
       elsif msg.tag.label = CuBit.Disk_Presence.Report_Label then
          Take_Disk_Report (from, msg);
@@ -10781,14 +10765,13 @@ begin
             Sent_OK    : Boolean;
          begin
             if msg.senderDomain /= Domain_Identities.System_Domain then
-               ret := Unsigned_64
-                 (reply
+               ret := reply
                     (from,
                      (tag => (label => CuBit.Devices.REPLY_ERROR,
                               length => 1, protocol => 0, ipc => <>, reserved => 0),
                       authorityTag => 0,
                       words => [0 => USB_CCID_Protocol.Err_Unauthorized, others => 0],
-                      senderDomain => <>)));
+                      senderDomain => <>));
             else
                for I in 1 .. inventoryCount loop
                   if instances (I).Child /= DL.No_Child
@@ -10811,14 +10794,13 @@ begin
                         USB_CCID_Protocol.CCID_Badge));
                   pragma Unreferenced (Sent_OK);
                else
-                  ret := Unsigned_64
-                    (reply
+                  ret := reply
                        (from,
                         (tag => (label => REPLY_OK,
                                  length => 2, protocol => 0, ipc => <>, reserved => 0),
                          authorityTag => 0,
                          words => [0 => Unsigned_64 (Total_XHCI), 1 => 0, others => 0],
-                         senderDomain => <>)));
+                         senderDomain => <>));
                end if;
             end if;
          end;
@@ -10826,8 +10808,7 @@ begin
          declare
             xhciDiagnostics : constant XHCI_Diagnostic_Snapshot := Pointer_Diagnostics;
          begin
-            ret := Unsigned_64
-              (reply
+            ret := reply
                  (from,
                   (tag =>
                      (label => CuBit.Devices.REPLY_OK,
@@ -10848,16 +10829,15 @@ begin
                           (Unsigned_64
                              (CuBit.Devices.Interrupt_Mode'Enum_Rep
                                 (xhciDiagnostics.interruptMode)), 48) or
-                        (if xhciDiagnostics.valid then 2**56 else 0)], senderDomain => <>)));
+                        (if xhciDiagnostics.valid then 2**56 else 0)], senderDomain => <>));
          end;
       else
          debugPrint ("devmgr: rejected unknown message" & LF);
-         ret := Unsigned_64
-           (reply
+         ret := reply
               (from,
                (tag => (label => CuBit.Devices.REPLY_ERROR,
                         length => 0, protocol => 0, ipc => <>, reserved => 0),
-                authorityTag => 0, words => [others => 0], senderDomain => <>)));
+                authorityTag => 0, words => [others => 0], senderDomain => <>));
       end if;
    end loop;
 

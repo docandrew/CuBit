@@ -17,7 +17,6 @@
 --  reset operation and no kernel reboot path). Pure policy (hosted tests:
 --  tests/desktop-launch).
 ------------------------------------------------------------------------------
-with Interfaces; use Interfaces;
 with Desktop_Launch;
 
 package Desktop_Launch_Menus is

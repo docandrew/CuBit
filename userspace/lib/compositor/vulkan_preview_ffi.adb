@@ -1,7 +1,7 @@
 with Interfaces;
 with Compositor_Transform;
 package body Vulkan_Preview_FFI with SPARK_Mode => Off is
-   use type P.A.Word, P.S.Wide;
+   use type P.A.Word;
    type Placement_ABI is record
       Left, Top : Interfaces.Integer_32;
       Width, Height : Interfaces.Unsigned_32;

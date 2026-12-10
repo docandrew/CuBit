@@ -25,8 +25,8 @@ package TCP_Sequence with SPARK_Mode, Pure is
    --  A precedes B (RFC 9293: A < B).
    function Lt (A, B : Seq) return Boolean is (B - A in 1 .. Half - 1);
    function Le (A, B : Seq) return Boolean is (A = B or else Lt (A, B));
-   function Gt (A, B : Seq) return Boolean is (Lt (B, A));
-   function Ge (A, B : Seq) return Boolean is (Le (B, A));
+   function Gt (A, B : Seq) return Boolean is (Lt (A => B, B => A));
+   function Ge (A, B : Seq) return Boolean is (Le (A => B, B => A));
 
    --  X lies in [Low, Low + Size): the window test used throughout TCP.
    function In_Window (X, Low : Seq; Size : Seq) return Boolean is
@@ -40,12 +40,12 @@ package TCP_Sequence with SPARK_Mode, Pure is
 
    procedure Lemma_Antisymmetric (A, B : Seq) with
      Ghost, Global => null,
-     Post => not (Lt (A, B) and then Lt (B, A));
+     Post => not (Lt (A, B) and then Lt (A => B, B => A));
 
    procedure Lemma_Total (A, B : Seq) with
      Ghost, Global => null,
      Pre  => Distance (A, B) /= Half,
-     Post => Lt (A, B) or else A = B or else Lt (B, A);
+     Post => Lt (A, B) or else A = B or else Lt (A => B, B => A);
 
    --  Transitivity holds when the outer pair is within half the space.
    procedure Lemma_Transitive (A, B, C : Seq) with

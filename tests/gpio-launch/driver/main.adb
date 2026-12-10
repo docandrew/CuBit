@@ -40,7 +40,6 @@ procedure Main is
    package LC renames Launch_Configuration;
    package GA renames GPIO_Admin_Wire;
    package GW renames GPIO_Control_Wire;
-   use type LC.ACPI_UID_Kind;
 
    --  The gpio-launch profile's controller (devmgr's
    --  Intel_GPIO_Communities.Test_GPIO_Controller_HID).
@@ -328,6 +327,7 @@ begin
          Found : Boolean;
          Ignore : Unsigned_64;
          Waited : Activity_Result;
+         pragma Warnings (Off, Waited);
       begin
          Poll_Service_Request (From, Request, Found);
          if Found and then Request.tag.label = GA.OP_GPIO_ADMIT_SINK then

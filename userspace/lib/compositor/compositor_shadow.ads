@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with CuBit.Display_Geometry;
 -- Two checker rectangles replace the desktop shadow's per-pixel command list.
 -- No storage, allocation, timing, foreign calls or animation policy.
@@ -8,9 +9,9 @@ package Compositor_Shadow with SPARK_Mode, Pure is
    type Strips is array (1 .. 2) of G.Logical_Rectangle;
    type Plan is record
       Valid : Boolean := False;
-      Areas : Strips := (others => (0, 0, 0, 0));
+      Areas : Strips := [others => (0, 0, 0, 0)];
    end record;
-   Empty : constant Strips := (others => (0, 0, 0, 0));
+   Empty : constant Strips := [others => (0, 0, 0, 0)];
    function Build (Window : G.Logical_Rectangle; Offset : Depth) return Plan
      with Post =>
        (if Offset = 0 or Window.Left >= Window.Right or Window.Top >= Window.Bottom then

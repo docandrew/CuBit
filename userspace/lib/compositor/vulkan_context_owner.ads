@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with System;
 with Interfaces;
 with Vulkan_Submission;
@@ -63,7 +64,7 @@ private
       Mode : Phase := Fresh;
       Request, Borrowed : System.Address := System.Null_Address;
       Last : Serial := 0;
-      Children : Registry := (others => 0);
+      Children : Registry := [others => 0];
    end record;
    function Current (S : State) return Phase is (S.Mode);
    function Context (S : State) return System.Address is (S.Borrowed);

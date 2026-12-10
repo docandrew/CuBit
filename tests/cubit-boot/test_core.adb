@@ -4,7 +4,7 @@
 --
 --  Hosted unit tests for Boot_Config, Boot_SHA256 (NIST FIPS 180-4 vectors),
 --  Boot_State (atomic rollback state machine), ELF2PE.Converter, ELF_Loader,
---  and Multiboot2_Builder.
+--  and CuBit_Boot_Info.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Command_Line;
@@ -20,7 +20,8 @@ with ELF2PE;
 with ELF2PE.Converter;
 with ELF_Loader;
 with Inflate_Streams;
-with Multiboot2_Builder;
+with CuBit_Boot_Info;
+with CuBit_Boot_Info.Reclaim;
 with SPARKNaCl;
 with SPARKTLSCrypto.Ed25519;
 with Storehouse;
@@ -172,43 +173,60 @@ procedure Test_Core is
       pragma Assert (St = ELF_Loader.Too_Small and then Plan.Count = 0);
    end Test_ELF_Loader;
 
-   procedure Test_Multiboot2_Builder is
-      Regs : Multiboot2_Builder.Region_Array := [others => <>];
-      Cnt  : Multiboot2_Builder.Region_Count := 0;
-      OK   : Boolean;
-      FB   : constant Multiboot2_Builder.Framebuffer_Info :=
-        (Base => 16#8000_0000#, Pitch => 5120, Width => 1280, Height => 800, others => <>);
-      RSDP : constant Multiboot2_Builder.RSDP_Info := (others => <>);
-      ModI : Multiboot2_Builder.Module_Info := (others => <>);
-      OutB : Multiboot2_Builder.Byte_Array (0 .. 4095);
-      Len  : Natural;
+   procedure Test_CuBit_Boot_Info is
+      use type CuBit_Boot_Info.Admission_Status;
+      use type CuBit_Boot_Info.Region_Kind;
+      Block  : CuBit_Boot_Info.Raw_Block;
+      Map    : CuBit_Boot_Info.Entries (1 .. 16);
+      Cnt    : Natural;
+      OK     : Boolean;
+      Ad_St  : CuBit_Boot_Info.Admission_Status;
+      RSDP   : constant CuBit_Boot_Info.RSDP_Info := (others => <>);
    begin
-      Multiboot2_Builder.Add_Region (Regs, Cnt, 16#0010_0000#, 16#0010_0000#, Multiboot2_Builder.Kind_Usable, OK);
-      pragma Assert (OK and then Cnt = 1);
-      Multiboot2_Builder.Add_Region (Regs, Cnt, 16#0020_0000#, 16#0020_0000#, Multiboot2_Builder.Kind_Usable, OK);
-      pragma Assert (OK and then Cnt = 1 and then Regs (1).Length = 16#0030_0000#);
+      CuBit_Boot_Info.Initialize (Block);
+      CuBit_Boot_Info.Add_Region (Block, 16#0010_0000#, 16#0010_0000#, CuBit_Boot_Info.Wire_Kind_Usable, OK);
+      pragma Assert (OK and then Block.Head.Region_Count = 1);
+      CuBit_Boot_Info.Add_Region (Block, 16#0020_0000#, 16#0020_0000#, CuBit_Boot_Info.Wire_Kind_Usable, OK);
+      pragma Assert (OK and then Block.Head.Region_Count = 1 and then Block.Regions (1).Length = 16#0030_0000#);
+      CuBit_Boot_Info.Add_Region (Block, 16#0050_0000#, 16#0001_0000#, CuBit_Boot_Info.Wire_Kind_ACPI_Reclaim, OK);
+      pragma Assert (OK and then Block.Head.Region_Count = 2);
 
-      ModI.Present := True;
-      ModI.First := 16#0200_0000#;
-      ModI.Limit := 16#0210_0000#;
-      ModI.Name_Len := 8;
-      ModI.Name (1 .. 8) := "init.img";
+      CuBit_Boot_Info.Add_Module (Block, 16#0200_0000#, 16#0210_0000#, "init.img", OK);
+      pragma Assert (OK and then Block.Head.Module_Count = 1);
 
-      Multiboot2_Builder.Build (Regs, Cnt, FB, RSDP, ModI, OutB, Len, OK);
-      pragma Assert (OK and then Len >= 16 and then Len mod 8 = 0);
-      pragma Assert (Unsigned_32 (OutB (0)) + Shift_Left (Unsigned_32 (OutB (1)), 8) = Unsigned_32 (Len));
-      pragma Assert (OutB (4) = 0 and then OutB (5) = 0 and then OutB (6) = 0 and then OutB (7) = 0);
+      CuBit_Boot_Info.Set_Framebuffer (Block, 16#8000_0000#, 5120, 1280, 800);
+      pragma Assert ((Block.Head.Flags and CuBit_Boot_Info.Flag_Has_Framebuffer) /= 0);
 
-      --  Headless (no GOP) emits Multiboot2 Tag 8 with EGA Text_Mode (Kind=2)
-      declare
-         Headless_FB : constant Multiboot2_Builder.Framebuffer_Info := (Kind => 2, others => <>);
-         Len_Headless : Natural;
-      begin
-         Multiboot2_Builder.Build (Regs, Cnt, Headless_FB, RSDP, ModI, OutB, Len_Headless, OK);
-         pragma Assert (OK and then Len_Headless >= 16 and then Len_Headless mod 8 = 0);
-         pragma Assert (Len_Headless = Len - 8);
-      end;
-   end Test_Multiboot2_Builder;
+      CuBit_Boot_Info.Set_ACPI_RSDP (Block, RSDP, OK);
+      pragma Assert (OK);
+
+      CuBit_Boot_Info.Finalize (Block, Boot_Generation => 2, Secure_Boot_On => True, OK => OK);
+      pragma Assert (OK and then Block.Head.Magic = CuBit_Boot_Info.Boot_Magic);
+
+      CuBit_Boot_Info.Admit_Address (CuBit_Boot_Info.Boot_Magic, 16#0200_0000#, CuBit_Boot_Info.Bootstrap_Limit, Ad_St);
+      pragma Assert (Ad_St = CuBit_Boot_Info.Success);
+      CuBit_Boot_Info.Admit_Address (16#1234#, 16#0200_0000#, CuBit_Boot_Info.Bootstrap_Limit, Ad_St);
+      pragma Assert (Ad_St = CuBit_Boot_Info.Wrong_Magic);
+      CuBit_Boot_Info.Admit_Address (CuBit_Boot_Info.Boot_Magic, 16#0200_0004#, CuBit_Boot_Info.Bootstrap_Limit, Ad_St);
+      pragma Assert (Ad_St = CuBit_Boot_Info.Invalid_Address);
+
+      CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+      pragma Assert (Ad_St = CuBit_Boot_Info.Success and then Cnt = 2);
+      pragma Assert (Map (1).Kind = CuBit_Boot_Info.Usable and then Map (2).Kind = CuBit_Boot_Info.ACPI_Reclaim);
+      pragma Assert (CuBit_Boot_Info.Reclaim.Covers (Map (1 .. Cnt), 16#0050_0000#, 16#0050_FFFF#));
+      pragma Assert (not CuBit_Boot_Info.Reclaim.Covers (Map (1 .. Cnt), 16#0010_0000#, 16#0010_0FFF#));
+
+      --  Headless (no GOP) clears Flag_Has_Framebuffer cleanly
+      CuBit_Boot_Info.Set_Framebuffer (Block, 0, 0, 0, 0);
+      pragma Assert ((Block.Head.Flags and CuBit_Boot_Info.Flag_Has_Framebuffer) = 0);
+      CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+      pragma Assert (Ad_St = CuBit_Boot_Info.Success and then Cnt = 2);
+
+      --  Bad magic fails closed with zero published regions
+      Block.Head.Magic := 0;
+      CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+      pragma Assert (Ad_St = CuBit_Boot_Info.Wrong_Magic and then Cnt = 0);
+   end Test_CuBit_Boot_Info;
 
    procedure Test_Boot_Picker_Logic is
       S : Boot_Picker_Logic.Picker_State :=
@@ -387,6 +405,6 @@ begin
    Test_Zlib_Decompress;
    Test_ELF2PE_Rejections;
    Test_ELF_Loader;
-   Test_Multiboot2_Builder;
+   Test_CuBit_Boot_Info;
    Ada.Text_IO.Put_Line ("cubit-boot core unit tests: PASS");
 end Test_Core;

@@ -1,6 +1,6 @@
 pragma Ada_2022;
 package body Boot_Modules with SPARK_Mode is
-   procedure Clear_Padding (Data : in out Multiboot_Memory_Map.Bytes;
+   procedure Clear_Padding (Data : in out CuBit_Boot_Info.Bytes;
                             Payload_Bytes : Natural) is
    begin
       Data (Data'First + Payload_Bytes .. Data'Last) := [others => 0];
@@ -8,10 +8,10 @@ package body Boot_Modules with SPARK_Mode is
 
    function Clip (Value : Unsigned_64) return Address is
      (if Value >= Window_End then Window_End else Address (Value));
-   function In_RAM (Map : Multiboot_Memory_Map.Entries;
+   function In_RAM (Map : CuBit_Boot_Info.Entries;
                     First, Limit : Address) return Boolean
    is
-      use Multiboot_Memory_Map;
+      use CuBit_Boot_Info;
       Cursor : Address := First;
       Following : Address;
    begin
@@ -46,7 +46,7 @@ package body Boot_Modules with SPARK_Mode is
       return True;
    end In_RAM;
 
-   procedure Append (State : in out Catalog; Map : Multiboot_Memory_Map.Entries;
+   procedure Append (State : in out Catalog; Map : CuBit_Boot_Info.Entries;
                      First, Limit : Unsigned_64; Protected_End : Address;
                      Name : Module_Name; Result : out Status)
    is

@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Mesa_Binding.Masks;
 with Compositor_Policy;
 package body Mesa_Masks with SPARK_Mode is
@@ -8,7 +9,7 @@ package body Mesa_Masks with SPARK_Mode is
    procedure Render_Batch
      (S : in out Mesa_Cache.State; Target : Mesa_Cache.Target_Slot;
       Packet : Compositor_Mask_Batch.Packet; Success : out Boolean) is
-      Sources : Mesa_Cache.Mask_Indices := (others => Mesa_Cache.Mask_Slot'First);
+      Sources : Mesa_Cache.Mask_Indices := [others => Mesa_Cache.Mask_Slot'First];
       function Fits_Source (I : Mesa_Cache.Batch_Index; Source, Target : Image) return Boolean is
         (I <= Packet.Length and then Source.Writable = 0 and then Target.Writable = 1 and then
          Source.Pixels /= Target.Pixels and then Target.Width = Word (Packet.Width) and then

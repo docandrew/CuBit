@@ -1,3 +1,4 @@
+pragma Ada_2022;
 with Mesa_FFI;
 with Compositor_Transform;
 package body Mesa_Mask_FFI with SPARK_Mode => Off is
@@ -22,9 +23,9 @@ package body Mesa_Mask_FFI with SPARK_Mode => Off is
    function Render_Batch
      (Context, Target : System.Address; Sources : Source_Array;
       Packet : Compositor_Mask_Batch.Packet) return Interfaces.Unsigned_32 is
-      Values : aliased Native_Array := (others =>
+      Values : aliased Native_Array := [others =>
         (Source => System.Null_Address, Description => (others => <>), Tint => 0,
-         Geometry => (Corners => (others => (0, 0)), UD => 1, VD => 1, Width => 1, Height => 1)));
+         Geometry => (Corners => [others => (0, 0)], UD => 1, VD => 1, Width => 1, Height => 1))];
    begin
       if not Compositor_Mask_Batch.Valid (Packet) then return 1; end if;
       if Packet.Length = 0 then return 0; end if;

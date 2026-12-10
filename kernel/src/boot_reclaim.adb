@@ -4,7 +4,7 @@ with BuddyAllocator;
 with Boot_Modules;
 with Config;
 with Mem_mgr;
-with Multiboot;
+with Boot_Info;
 with TextIO; use TextIO;
 with Virtmem;
 
@@ -73,9 +73,9 @@ package body Boot_Reclaim with SPARK_Mode => Off is
             raise ReclaimException with "Loader metadata release out of order";
         end if;
         metadataStep := Done;
-        for I in 1 .. Multiboot.Loader_Metadata_Count loop
+        for I in 1 .. Boot_Info.Loader_Metadata_Count loop
             declare
-                Span : constant Multiboot.Page_Span := Multiboot.Loader_Metadata (I);
+                Span : constant Boot_Info.Page_Span := Boot_Info.Loader_Metadata (I);
                 First : constant Boot_Modules.Address := Boot_Modules.Address'Max
                   (Span.First, Boot_Modules.Address (Config.MIN_PHYS_ALLOC));
             begin

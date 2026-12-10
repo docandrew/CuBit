@@ -63,7 +63,8 @@ procedure Main is
       Ignore_Sleep : Unsigned_64;
       Warn_Rec : constant L.Decoded := L.Make ("TEST: FAIL log-authority: " & Name, L.Warning);
       Warn_Sent : Boolean;
-      pragma Unreferenced (Ignore_Sleep, Warn_Sent);
+      pragma Unreferenced (Ignore_Sleep);
+      pragma Warnings (Off, Warn_Sent);
    begin
       if not Condition then
          if Warn_Rec.Success then

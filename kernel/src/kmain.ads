@@ -9,9 +9,9 @@ with Interfaces; use Interfaces;
 package kmain is
 
     ---------------------------------------------------------------------------
-    -- Our kernel's Ada entry point. Jumped to from boot.asm
+    -- Our kernel's Ada entry point. Jumped to from boot.asm (64-bit long mode)
     ---------------------------------------------------------------------------
-    procedure kmain(magic : Unsigned_32; mbInfoPhysical : Unsigned_32)
+    procedure kmain(magic : Unsigned_64; bootInfoPhysical : Unsigned_64)
         with Export => True, Convention => C, External_Name => "kmain";
 
     ---------------------------------------------------------------------------

@@ -1,5 +1,4 @@
 with Interfaces;
-with Desktop_Log_IO;
 with CuBit.Log_Records;
 with CuBit.Text_To_Log;
 package body Desktop_Logs with SPARK_Mode,

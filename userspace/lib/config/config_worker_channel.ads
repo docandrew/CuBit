@@ -2,7 +2,6 @@ with Interfaces;
 with CCL.Objects;
 with CuBit.Memory_Loans;
 with Config_Worker_Protocol;
-with CCL.Objects.Schemas;
 with Config_Schema_Protocol;
 with CuBit.Handles;
 

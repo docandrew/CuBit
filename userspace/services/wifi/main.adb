@@ -32,7 +32,6 @@ with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Notifications;
 with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Memory_Loans;
 with Memory_Object_ABI;
@@ -72,7 +71,6 @@ procedure Main is
    use type NL.Hardware_Address;
    use type D.Frame_Kind;
    use type C.State;
-   use type WS.Signal_dBm;
    use type ST.Security;
    use type ST.Mgmt_Note;
    use type M.Failure;
@@ -437,6 +435,7 @@ procedure Main is
          end;
       end;
       Stored := (Kind => Absent);
+      pragma Inspection_Point (Stored);
    end Make_PMK;
 
    procedure Join_Candidate (S : C.SSID; Why : out C.Refusal; Started : out Boolean) is
@@ -710,6 +709,7 @@ procedure Main is
          Known : constant Boolean := Stored.Kind = Present;
       begin
          Stored := (Kind => Absent);
+      pragma Inspection_Point (Stored);
          Note_Remembered (S, Known);
          return Known;
       end;
@@ -770,7 +770,7 @@ procedure Main is
             declare
                package MO renames CuBit.Handles.Memory_Objects;
                package MA renames Memory_Object_ABI;
-               use type MA.Outcome, System.Address;
+               use type MA.Outcome;
                Address : System.Address := System.Null_Address;
                Acquired : Boolean := False;
                Ignore : Unsigned_64;
@@ -1284,7 +1284,7 @@ begin
    ST.Reset (Station, NL.No_Address, Join_Limits, Beacon_Timeout);
    declare
       Ready : Message := (tag => (label => Ready_Label, length => 0, protocol => 0, ipc => <>, reserved => 0),
-                          authorityTag => 0, words => (others => 0), senderDomain => <>);
+                          authorityTag => 0, words => [others => 0], senderDomain => <>);
    begin
       Ignore := Unsigned_64 (capCall (Startup.Ready, Ready, Wait_Forever).label);
    end;

@@ -62,7 +62,9 @@ package Session_Launch with SPARK_Mode, Pure is
 
    --  The typed hook for launches a remote requester asks for (7.5 item 3):
    --  whether one must be confirmed on the device first. None must yet.
+   pragma Warnings (Off, "formal parameter * is not referenced");
    function Needs_Device_Confirmation (B : Badge) return Boolean is (False);
+   pragma Warnings (On, "formal parameter * is not referenced");
 
    ---------------------------------------------------------------------------
    --  Envelopes

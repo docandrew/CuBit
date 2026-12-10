@@ -21,8 +21,11 @@ qemu=0
 boot() {
   cp --reflink=auto "$demo/cubit-bible-demo.img" "$work/disk.img"   # the demo disk stays clean
   rm -f "$serial" "$monitor"
+  ovmf="$(dirname "$(readlink -f "$(command -v qemu-system-x86_64)")")/../share/qemu/edk2-x86_64-code.fd"
   qemu-system-x86_64 -accel kvm -machine q35 -cpu Broadwell,vendor=GenuineIntel -smp 4 -m "${SHOWCASE_MEMORY:-4G}" \
-    -cdrom "$demo/cubit-bible-demo.iso" \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf" \
+    -drive "file=$demo/cubit-bible-demo-boot.img,if=none,id=esp,format=raw,readonly=on" \
+    -device virtio-blk-pci,drive=esp,bootindex=0 \
     -drive file="$work/disk.img",if=none,id=nvme0,format=raw -device nvme,serial=cubitnvme,drive=nvme0 \
     -vga none -device "virtio-vga,xres=${size%x*},yres=${size#*x}" -device virtio-tablet-pci \
     -display none -serial file:"$serial" -monitor unix:"$monitor",server,nowait \
