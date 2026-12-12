@@ -32,13 +32,14 @@ with CuBit.UI.Controls;
 with CuBit.UI.File_Dialogs;
 with CuBit.UI.Menus;
 with CuBit.UI.Tab_Strips;
+with CuBit.UI_Metrics;
 
 package CCL_Console_Shell is
    Maximum_Sheets : constant := 8;
    subtype Sheet_Count is Natural range 0 .. Maximum_Sheets;
    subtype Sheet_Index is Positive range 1 .. Maximum_Sheets;
 
-   Menu_Bar_Height : constant := 26;
+   Menu_Bar_Height : constant := CuBit.UI_Metrics.Menu_Bar_Height;
    Tab_Bar_Height  : constant := CuBit.UI.Tab_Strips.ROW_HEIGHT;
    Chrome_Height   : constant := Menu_Bar_Height + Tab_Bar_Height;
 

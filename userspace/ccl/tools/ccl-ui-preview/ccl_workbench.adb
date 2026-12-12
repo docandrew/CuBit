@@ -3173,8 +3173,7 @@ package body CCL_Workbench is
       CuBit.UI.Draw_Status_Bar
         (Canvas,
          (x => 0, y => Canvas.height - STATUS_HEIGHT, w => Canvas.width, h => STATUS_HEIGHT), Colors,
-         Toolbar_Hint,
-         "bounded document, proved viewport");
+         Toolbar_Hint, "");
       Render_Output;
       CuBit.UI.State.Finish_Frame (Workbench_UI);
       CuBit.UI.File_Dialogs.Draw (Canvas, File_Dialog, Colors);
@@ -3400,7 +3399,7 @@ begin
                -- Keep the old document until a replacement loads successfully.
                Show_Source_Dialog (Open_File);
             when Cancelled => Open_After_Save := False;
-            when No_Action => null;
+            when others => null;
          end case;
          if not Is_Open (File_Dialog) then
             CuBit.UI.State.Resynchronize_Pointer (Workbench_UI, Pointer_X, Pointer_Y, False);

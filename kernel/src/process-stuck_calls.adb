@@ -150,6 +150,9 @@ package body Process.Stuck_Calls is
         why : Stuck_Watch_Text.Reasons;
         silenceMs : constant Unsigned_64 := Time.Boot_CPU_Silence_Ms;
     begin
+        if not Boot_Diagnostics.Stuck_Calls_Enabled then
+            return;
+        end if;
         --  The latest kernel verdicts (noteEvidence), while recent.
         Spinlocks.enterCriticalSection (evidenceLock);
         if evidenceCount > 0 and then nowMs >= evidenceAtMs

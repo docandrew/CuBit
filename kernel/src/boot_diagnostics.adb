@@ -67,7 +67,8 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       end if;
    end Pixel;
 
-   procedure Text (Value : String; Line : Natural; Color : Unsigned_32) is
+   procedure Text (Value : String; Line : Natural; Color : Unsigned_32;
+                   Bg : Unsigned_32 := Background) is
       Cell : Natural := 0;
       Left : Natural;
       Top : constant Natural := 16 + Line * (Boot_Font.Height + 3) * Scale;
@@ -82,7 +83,7 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
                   for DX in 0 .. Scale - 1 loop
                      Pixel (Left + X * Scale + DX, Top + Y * Scale + DY,
                        (if X < Boot_Font.Width and then Boot_Font.Pixel (C, X, Y)
-                        then Color else Background));
+                        then Color else Bg));
                   end loop;
                end loop;
             end loop;
@@ -118,12 +119,12 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
         Begins ("display: boot output initialization failed");
    end Is_Startup_Milestone;
 
-   procedure QR is
+   procedure QR_With_Error (Error_Line : Boot_Panel.Line) is
       Capsule : constant String := Boot_QR_Capsule.Build
         (Boot_Panel.Content (Model, Boot_Panel.Current_Step),
          Boot_Panel.Content (Model, Boot_Panel.Last_Completed),
          Boot_Panel.Content (Model, Boot_Panel.Latest_Detail),
-         Boot_Panel.Content (Model, Boot_Panel.First_Error));
+         Error_Line);
       Code : Boot_QR.Matrix;
       Modules : constant Natural := Boot_QR.Dimension + 2 * Boot_QR.Quiet_Zone;
       Total : constant Natural := Modules * QR_Scale;
@@ -150,6 +151,11 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
             end loop;
          end loop;
       end loop;
+   end QR_With_Error;
+
+   procedure QR is
+   begin
+      QR_With_Error (Boot_Panel.Content (Model, Boot_Panel.First_Error));
    end QR;
 
    procedure Paint (R : Boot_Panel.Row) is
@@ -163,6 +169,57 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       --  mappings; a retiring CPU cannot drain another CPU's WC buffer.
       System.Machine_Code.Asm ("sfence", Clobber => "memory", Volatile => True);
    end Paint;
+
+   procedure Paint_Full_Panel (Error_Mode : Boolean) is
+      Row_Limit : constant Natural :=
+        (if Error_Mode and then not Verbose_Boot_Screen
+         then Boot_Panel.Row'Pos (Boot_Panel.First_Error)
+         else Boot_Panel.Row'Pos (Boot_Panel.Row'Last));
+      Panel_Height : constant Natural :=
+        16 + (Row_Limit * 2 + 3) * (Boot_Font.Height + 3) * Scale;
+      QR_Total : constant Natural :=
+        (Boot_QR.Dimension + 2 * Boot_QR.Quiet_Zone) * QR_Scale;
+      Clear_Height : constant Natural :=
+        Natural'Min (Layout.Height,
+          Natural'Max (Panel_Height,
+            (if QR_Enabled then 16 + QR_Total + 8 else 0)));
+      Clear_Width : constant Natural :=
+        (if Error_Mode and then not Verbose_Boot_Screen
+         then Layout.Width
+         else Natural'Min (Layout.Width,
+                32 + Boot_Panel.Columns * 9 * Scale + 160));
+   begin
+      for Y in 0 .. Clear_Height - 1 loop
+         for X in 0 .. Clear_Width - 1 loop
+            Pixel (X, Y, Background);
+         end loop;
+      end loop;
+      Text ((if Error_Mode then "CUBIT BOOT ERROR" else "BOOT"), 0,
+            (if Error_Mode then Error_Color else Accent));
+      Text ("CURRENT STEP", 2, Accent);
+      Text ("LAST COMPLETED", 4, Accent);
+      Text ("LATEST DIAGNOSTIC (best effort)", 6, Accent);
+      Text ("FIRST FAILURE", 8, Error_Color);
+      if Verbose_Boot_Screen then
+         Text ("TIMING EVIDENCE (hex TSC offsets)", 10, Accent);
+         Text ("TIMER EVIDENCE (hex registers)", 12, Accent);
+         Text ("APIC EVIDENCE (FFFFFFFF = no vector)", 14, Accent);
+         Text ("FIRMWARE TIMER TAKEOVER (before > after)", 16, Accent);
+         Text ("IRQ TIMING (hex TSC cycles, Ada handler incl. probe)", 18, Accent);
+         Text ("IRQ SOURCE (pre-EOI PIC ISR, hex counts)", 20, Accent);
+         for R in Boot_Panel.Row loop
+            Text (Boot_Panel.Content (Model, R), Boot_Panel.Row'Pos (R) * 2 + 1,
+                  (if R = Boot_Panel.First_Error then Error_Color else Foreground));
+         end loop;
+      else
+         for R in Boot_Panel.Heading .. Boot_Panel.First_Error loop
+            Text (Boot_Panel.Content (Model, R), Boot_Panel.Row'Pos (R) * 2 + 1,
+                  (if R = Boot_Panel.First_Error then Error_Color else Foreground));
+         end loop;
+      end if;
+      QR;
+      System.Machine_Code.Asm ("sfence", Clobber => "memory", Volatile => True);
+   end Paint_Full_Panel;
 
    procedure Setup (Item : Boot_Framebuffer.Description) is
    begin
@@ -188,28 +245,11 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
            and then Item.Height >= 16 +
            (Boot_QR.Dimension + 2 * Boot_QR.Quiet_Zone) * QR_Scale;
          Boot_Panel.Initialize (Model);
-         --  Clear only the fixed panel once. Subsequent writes touch one text
-         --  row, never move old pixels or repaint a full-screen backbuffer.
-         for Y in 0 .. Natural'Min (Item.Height,
-           16 + (Boot_Panel.Row'Pos (Boot_Panel.Row'Last) * 2 + 3) *
-             (Boot_Font.Height + 3) * Scale) - 1 loop
-            for X in 0 .. Natural'Min (Item.Width,
-              32 + Boot_Panel.Columns * 9 * Scale + 160) - 1 loop
-               Pixel (X, Y, Background);
-            end loop;
-         end loop;
-         Text ("BOOT", 0, Accent);
-         Text ("CURRENT STEP", 2, Accent);
-         Text ("LAST COMPLETED", 4, Accent);
-         Text ("LATEST DIAGNOSTIC (best effort)", 6, Accent);
-         Text ("FIRST FAILURE", 8, Accent);
-         Text ("TIMING EVIDENCE (hex TSC offsets)", 10, Accent);
-         Text ("TIMER EVIDENCE (hex registers)", 12, Accent);
-         Text ("APIC EVIDENCE (FFFFFFFF = no vector)", 14, Accent);
-         Text ("FIRMWARE TIMER TAKEOVER (before > after)", 16, Accent);
-         Text ("IRQ TIMING (hex TSC cycles, Ada handler incl. probe)", 18, Accent);
-         Text ("IRQ SOURCE (pre-EOI PIC ISR, hex counts)", 20, Accent);
-         for R in Boot_Panel.Row loop Paint (R); end loop;
+         --  Stay quiet by default so the UEFI cubit-boot page remains clean
+         --  throughout healthy boot; only paint if verbose mode is requested.
+         if Verbose_Boot_Screen then
+            Paint_Full_Panel (Error_Mode => False);
+         end if;
          Enabled := True;
          Boot_Output.Install (Append'Access, Panic'Access, Retire'Access);
       end if;
@@ -221,7 +261,9 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       if not Enabled or else not Try_Enter then return; end if;
       if not Closed then
          Boot_Panel.Begin_Step (Model, Text);
-         Paint (Boot_Panel.Current_Step);
+         if Verbose_Boot_Screen then
+            Paint (Boot_Panel.Current_Step);
+         end if;
       end if;
       Spinlocks.exitCriticalSection (Lock);
    end Begin_Step;
@@ -230,7 +272,9 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       if not Enabled or else not Try_Enter then return; end if;
       if not Closed then
          Boot_Panel.Complete_Step (Model, Text);
-         Paint (Boot_Panel.Last_Completed);
+         if Verbose_Boot_Screen then
+            Paint (Boot_Panel.Last_Completed);
+         end if;
       end if;
       Spinlocks.exitCriticalSection (Lock);
    end Complete_Step;
@@ -239,7 +283,9 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       if not Enabled or else not Try_Enter then return; end if;
       if not Closed then
          Boot_Panel.Set_Evidence (Model, R, Text);
-         Paint (R);
+         if Verbose_Boot_Screen then
+            Paint (R);
+         end if;
       end if;
       Spinlocks.exitCriticalSection (Lock);
    end Set_Evidence;
@@ -256,32 +302,44 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
             begin
                if Is_Startup_Milestone (Latest) then
                   Boot_Panel.Begin_Step (Model, Latest);
-                  Paint (Boot_Panel.Current_Step);
+                  if Verbose_Boot_Screen then
+                     Paint (Boot_Panel.Current_Step);
+                  end if;
                end if;
             end;
-            Paint (Boot_Panel.Latest_Detail);
+            if Verbose_Boot_Screen then
+               Paint (Boot_Panel.Latest_Detail);
+            end if;
          end if;
       end if;
       Spinlocks.exitCriticalSection (Lock);
    end Append;
    procedure Panic (Message : System.Address) is
       Value : Boot_Panel.Line := [others => ' '];
+      Already_Failed : Boolean;
    begin
       --  Never wait for another CPU or re-enter a renderer which faulted. A
       --  failed try leaves serial reporting available to the last-chance path.
       if not Enabled or else not Try_Enter then return; end if;
       if not Closed then
-         for I in Value'Range loop
-            declare
-               C : Character with Import, Address => Message + Storage_Offset (I - 1);
-            begin
-               exit when C = ASCII.NUL;
-               Value (I) := C;
-            end;
-         end loop;
-         Boot_Panel.Fail (Model, Value);
-         Paint (Boot_Panel.Current_Step);
-         Paint (Boot_Panel.First_Error);
+         Already_Failed := Boot_Panel.Failed (Model);
+         if not Already_Failed then
+            for I in Value'Range loop
+               declare
+                  C : Character with Import, Address => Message + Storage_Offset (I - 1);
+               begin
+                  exit when C = ASCII.NUL;
+                  Value (I) := C;
+               end;
+            end loop;
+            Boot_Panel.Fail (Model, Value);
+            if Verbose_Boot_Screen then
+               Paint (Boot_Panel.Current_Step);
+               Paint (Boot_Panel.First_Error);
+            else
+               Paint_Full_Panel (Error_Mode => True);
+            end if;
+         end if;
       end if;
       Spinlocks.exitCriticalSection (Lock);
    end Panic;
@@ -305,7 +363,7 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       Target : constant System.Address := Retained_Base;
       Color : Unsigned_32;
    begin
-      if Target = System.Null_Address or else
+      if not Verbose_Boot_Screen or else Target = System.Null_Address or else
         Retained_Layout.Width < Heartbeat_Size + Heartbeat_Margin or else
         Retained_Layout.Height < Heartbeat_Size + Heartbeat_Margin
       then
@@ -389,7 +447,7 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
          end loop;
       end Line;
    begin
-      if Target = System.Null_Address or else
+      if not Stuck_Calls_Enabled or else Target = System.Null_Address or else
         Retained_Layout.Height < Rows * Row_Height + 32
       then
          return;
@@ -422,20 +480,24 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
    procedure Emergency (Message : System.Address; Detail : String) is
       Line : String (1 .. Boot_Panel.Columns) := [others => ' '];
       Last : Natural := 0;
+      QR_Total : constant Natural :=
+        (Boot_QR.Dimension + 2 * Boot_QR.Quiet_Zone) * QR_Scale;
+      Banner_Height : Natural;
    begin
       if Retained_Base = System.Null_Address then return; end if;
       --  Paint through the retained mapping; the stop is final, so the
       --  painter lock and the Closed admission no longer protect anything.
       Base := Retained_Base;
       Layout := Retained_Layout;
-      for Y in 0 .. Natural'Min (Layout.Height,
-        16 + Emergency_Rows * (Boot_Font.Height + 3) * Scale) - 1
-      loop
+      Banner_Height := Natural'Min (Layout.Height,
+        Natural'Max (16 + Emergency_Rows * (Boot_Font.Height + 3) * Scale,
+          (if QR_Enabled then 16 + QR_Total + 8 else 0)));
+      for Y in 0 .. Banner_Height - 1 loop
          for X in 0 .. Layout.Width - 1 loop
             Pixel (X, Y, Emergency_Background);
          end loop;
       end loop;
-      Text ("CUBIT KERNEL PANIC", 0, Error_Color);
+      Text ("CUBIT KERNEL PANIC", 0, Error_Color, Emergency_Background);
       if Message /= System.Null_Address then
          for I in Line'Range loop
             declare
@@ -452,7 +514,8 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
          Last := Last + 1;
          Line (Last) := C;
       end loop;
-      Text (Line (1 .. Last), 1, Foreground);
+      Text (Line (1 .. Last), 1, Foreground, Emergency_Background);
+      QR_With_Error (Boot_Panel.Fit (Line (1 .. Last)));
       System.Machine_Code.Asm ("sfence", Clobber => "memory", Volatile => True);
    end Emergency;
 end Boot_Diagnostics;

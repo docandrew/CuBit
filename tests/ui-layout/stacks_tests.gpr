@@ -1,0 +1,25 @@
+--  Hosted tests and SPARK level-2 proofs for CuBit.UI.Layout.Stacks (UI-064.2).
+with "../../userspace/allocator/allocator_runtime_host.gpr";
+with "../../userspace/lib/ui/fonts_host.gpr";
+
+project Stacks_Tests is
+   for Source_Dirs use
+     (".",
+      "../../userspace/lib/ui",
+      "../../userspace/lib/theme",
+      "../../userspace/lib/display",
+      "../../userspace/lib/compositor",
+      "../../userspace/ccl/tools/ccl-ui-preview/host");
+   for Object_Dir use "build/stacks";
+   for Exec_Dir use "build";
+   for Main use ("stacks_tests.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnata", "-gnato", "-O2", "-gnatwa");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use ("--counterexamples=off");
+   end Prove;
+end Stacks_Tests;

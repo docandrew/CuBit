@@ -309,10 +309,10 @@ package body Dash_View is
      (if not Picker_On then (others => 0)
       elsif CB.Is_Open (Series_Combo)
       then CB.Popup_Bounds (Series_Combo, Series_Model, Field_Box (Series_Field), Whole.y + Whole.h,
-                            Visible_Rows => Picker_Rows)
+                            Visible_Rows => Picker_Rows, Canvas_Width => Whole.x + Whole.w)
       elsif CB.Is_Open (View_Combo)
       then CB.Popup_Bounds (View_Combo, View_Model, Field_Box (View_Field), Whole.y + Whole.h,
-                            Visible_Rows => Picker_Rows)
+                            Visible_Rows => Picker_Rows, Canvas_Width => Whole.x + Whole.w)
       else (others => 0));
    function Picker_Cover return Rect is (if Picker_On then Add_Rect (Picker_Box, Picker_List) else (others => 0));
 

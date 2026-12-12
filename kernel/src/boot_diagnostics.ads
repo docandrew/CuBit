@@ -4,6 +4,16 @@ with System;
 --  Kernel bootstrap graphics only. No terminal, allocator, IPC or mode setting.
 --  Setup runs after per-CPU interrupt state and the direct mapping are ready.
 package Boot_Diagnostics with SPARK_Mode => Off is
+   --  Quiet-by-default boot screen: normal boots leave the UEFI boot splash
+   --  untouched and paint only on Panic/Emergency (with error text + QR code).
+   --  Set Verbose_Boot_Screen to True to restore live step/evidence rows and
+   --  the timer heartbeat pixel on the framebuffer.
+   Verbose_Boot_Screen : Boolean := False with Atomic;
+   --  Stuck-call diagnostics (serial STUCK-CALL/STUCK-WATCH prints and the
+   --  framebuffer Stuck_Calls panel) are disabled by default; set True when
+   --  debugging hangs.
+   Stuck_Calls_Enabled : Boolean := False with Atomic;
+
    procedure Setup (Item : Boot_Framebuffer.Description);
    procedure Begin_Step (Text : String);
    procedure Complete_Step (Text : String);

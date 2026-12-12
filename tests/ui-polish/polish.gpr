@@ -7,7 +7,7 @@ project Polish is
    for Object_Dir use "build/obj";
    for Exec_Dir use "build";
    for Main use ("polish_preview.adb", "polish_tests.adb", "menu_options_preview.adb", "combo_tests.adb", "tree_preview.adb",
-                 "checkbox_tests.adb");
+                 "checkbox_tests.adb", "popup_and_overflow_tests.adb");
    package Compiler is
       for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnato");
    end Compiler;

@@ -7,6 +7,7 @@
 ------------------------------------------------------------------------------
 with CuBit.UI.Controls;
 with CuBit.UI.State;
+with CuBit.UI.Tooltips;
 with CuBit.UI_Metrics;
 
 package CuBit.UI.Tables is
@@ -136,5 +137,6 @@ package CuBit.UI.Tables is
        selected, hot : Boolean;
        textStyle : CuBit.UI.Table_Text_Style := CuBit.UI.Table_Interface_Text;
        Right_Aligned : Column_Flags := NO_COLUMNS;
-       First_Indent : Natural := 0);
+       First_Indent : Natural := 0;
+       Tips : access CuBit.UI.Tooltips.Tip_Table := null);
 end CuBit.UI.Tables;

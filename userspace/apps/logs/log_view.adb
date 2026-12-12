@@ -27,7 +27,6 @@ package body Log_View is
    KEEP_WIDTH : constant := 170;
    SCROLLBAR_WIDTH : constant := 14;
    SEARCH_MINIMUM : constant := 140;
-   PLACEHOLDER_INSET : constant := 6;
    SERVICE_WIDTH : constant := 170;
    TIME_WIDTH : constant := 140;
    LEVEL_WIDTH : constant := 150;
@@ -1159,14 +1158,18 @@ package body Log_View is
       Follow_Box : constant Rect := (Right_Edge - FOLLOW_WIDTH, Control_Y, FOLLOW_WIDTH, CONTROL_HEIGHT);
       Clear_Box : constant Rect := (Follow_Box.x - GAP - CLEAR_WIDTH, Control_Y, CLEAR_WIDTH, CONTROL_HEIGHT);
       Only_Box : constant Rect := (Clear_Box.x - GAP - ONLY_WIDTH, Control_Y, ONLY_WIDTH, CONTROL_HEIGHT);
-      Combos_Width : constant Natural := SERVICE_WIDTH + TIME_WIDTH + LEVEL_WIDTH + 3 * GAP;
+      Level_W : constant Natural :=
+        Natural'Min (220, CB.Preferred_Width (State.Level_Model, LEVEL_WIDTH));
+      Time_W : constant Natural :=
+        Natural'Min (180, CB.Preferred_Width (State.Time_Model, TIME_WIDTH));
+      Combos_Width : constant Natural := SERVICE_WIDTH + Time_W + Level_W + 3 * GAP;
       Search_Width : constant Natural :=
         (if Only_Box.x > Toolbar.x + 7 + Combos_Width + GAP + SEARCH_MINIMUM
          then Only_Box.x - Toolbar.x - 7 - Combos_Width - GAP else SEARCH_MINIMUM);
       Search_Box : constant Rect := (Toolbar.x + 7, Control_Y, Search_Width, CONTROL_HEIGHT);
       Service_Box : constant Rect := (Search_Box.x + Search_Width + GAP, Control_Y, SERVICE_WIDTH, CONTROL_HEIGHT);
-      Time_Box : constant Rect := (Service_Box.x + SERVICE_WIDTH + GAP, Control_Y, TIME_WIDTH, CONTROL_HEIGHT);
-      Level_Box : constant Rect := (Time_Box.x + TIME_WIDTH + GAP, Control_Y, LEVEL_WIDTH, CONTROL_HEIGHT);
+      Time_Box : constant Rect := (Service_Box.x + SERVICE_WIDTH + GAP, Control_Y, Time_W, CONTROL_HEIGHT);
+      Level_Box : constant Rect := (Time_Box.x + Time_W + GAP, Control_Y, Level_W, CONTROL_HEIGHT);
       Rows : constant VP.Page_Rows := Natural'Min (VP.MAXIMUM_ROWS, Positive'Max (1, Regions.Rows.h / ROW_HEIGHT));
       Scrolls : constant Boolean := State.Position.Count > Rows;
       Row_Width : constant Natural :=
@@ -1210,15 +1213,8 @@ package body Log_View is
       Draw_Text_Edit_Field
         (C, Search_Box, Colors, Query (State), Ed.Cursor (State.Search) - 1,
          Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1,
-         State.Focus = Search_Focus, Pointer_In (Search_Box));
-      if Query (State)'Length = 0 and then State.Focus /= Search_Focus then
-         Draw_UI_Text_Transparent
-           (With_Clip (C, Search_Box), Search_Box.x + PLACEHOLDER_INSET,
-            Search_Box.y + (if CONTROL_HEIGHT > UI_Text_Height then (CONTROL_HEIGHT - UI_Text_Height) / 2 else 0),
-            Fit_UI_Text ("Search messages and sources",
-              (if Search_Box.w > 2 * PLACEHOLDER_INSET then Search_Box.w - 2 * PLACEHOLDER_INSET else 0)),
-            Colors.muted);
-      end if;
+         State.Focus = Search_Focus, Pointer_In (Search_Box),
+         placeholder => "Search messages and sources");
       if Filtered (State) then
          CuBit.UI.Widgets.Button (C, UI, Map, CLEAR_ID, Clear_Box, Toolbar, Colors, "Clear", Widget,
                                   retainedInput => True);

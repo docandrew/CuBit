@@ -162,7 +162,8 @@ package body CuBit.UI.Combo_Boxes is
       Before : constant Natural := State.Selected;
       SB_ID : constant Controls.Control_ID := Scrollbar_ID (Base);
       SB_Value : Natural := 0;
-      SB_Changed : Boolean := False;
+      SB_Available : Boolean := False;
+      SB_Moved : Boolean := False;
       SB_Active : Boolean := False;
       I : Natural;
       Ignored : Boolean;
@@ -175,12 +176,19 @@ package body CuBit.UI.Combo_Boxes is
       if Action = Controls.Pointer_Move then State.Hot := Target = Base; end if;
       if Was_Open then
          SB_Active := Controls.Is_Active (Map, SB_ID);
-         Controls.Take_Value (Map, SB_ID, SB_Value, SB_Changed);
-         if SB_Changed then
-            State.Scroll_Top := Natural'Min (SB_Value, Definition.Count);
-            Handled := True;
+         Controls.Take_Value (Map, SB_ID, SB_Value, SB_Available);
+         if SB_Available then
+            declare
+               Next_Top : constant Natural := Natural'Min (SB_Value, Definition.Count);
+            begin
+               if Next_Top /= State.Scroll_Top then
+                  State.Scroll_Top := Next_Top;
+                  SB_Moved := True;
+                  Handled := True;
+               end if;
+            end;
          end if;
-         if Target = SB_ID or else SB_Active or else SB_Changed then
+         if Target = SB_ID or else SB_Active or else SB_Moved then
             Handled := True;
             return;
          end if;
@@ -210,16 +218,43 @@ package body CuBit.UI.Combo_Boxes is
       end if;
       Changed := State.Selected /= Before;
    end Handle_Pointer;
+   function Widest_Caption (D : Model) return Natural is
+      Best : Natural := 0;
+   begin
+      for I in 1 .. D.Count loop
+         if D.Choices (I).Caption /= null then
+            Best := Natural'Max (Best, UI_Text_Width (D.Choices (I).Caption.all));
+         end if;
+      end loop;
+      return Best;
+   end Widest_Caption;
+
+   function Preferred_Width
+     (Definition : Model; Min_Width : Natural := 0) return Natural
+   is
+      --  8px left text inset + caption + 8px right gap + 16px arrow + 4px inset.
+      Needed : constant Natural := Widest_Caption (Definition) + 36;
+   begin
+      return Natural'Max (Min_Width, Needed);
+   end Preferred_Width;
+
    -- The open list under (or, without room below, over) the field R:
-   -- Rows of the choices from First, inside Popup.
+   -- Rows of the choices from First, inside Popup. Auto-widens to fit the
+   -- widest choice beyond R.w, clamping to Canvas_Width and right-aligning /
+   -- flipping left when near the right window edge (UI-065.5).
    procedure Layout_Popup
-     (State : Combo_State; Definition : Model; R : Rect; Canvas_Height : Natural;
+     (State : Combo_State; Definition : Model; R : Rect;
+      Canvas_Height : Natural; Canvas_Width : Natural;
       Row_Height, Visible_Rows : Positive; Popup : out Rect; First, Rows : out Natural) is
       Below : constant Natural := (if Canvas_Height > R.y + R.h then Canvas_Height - (R.y + R.h) else 0);
       H : Natural := Natural'Min (Definition.Count, Natural'Min (Max_Choices, Visible_Rows));
       Above : constant Boolean := Below / Row_Height < H and then R.y > Below;
       Room : constant Natural := (if Above then R.y else Below);
       Max_Top : Natural;
+      Scrolls : Boolean;
+      Desired_W : Natural;
+      Popup_W : Natural;
+      Popup_X : Natural := R.x;
    begin
       Popup := (others => 0); First := 1;
       Rows := Natural'Min (H, (if Room > 4 then (Room - 4) / Row_Height else 0));
@@ -227,19 +262,38 @@ package body CuBit.UI.Combo_Boxes is
       H := Rows * Row_Height + 4;
       Max_Top := (if Definition.Count > Rows then Definition.Count - Rows else 0);
       First := Natural'Min (State.Scroll_Top, Max_Top) + 1;
-      Popup := (R.x, (if Above then R.y - H else R.y + R.h), R.w, H);
+      Scrolls := Definition.Count > Rows;
+      --  2px frame each side + 8px text padding each side + optional scrollbar.
+      Desired_W := Widest_Caption (Definition) + 20 + (if Scrolls then Scrollbar_Width else 0);
+      Popup_W := Natural'Max (R.w, Desired_W);
+      if Canvas_Width > 0 then
+         Popup_W := Natural'Min (Popup_W, Canvas_Width);
+         if Popup_X + Popup_W > Canvas_Width then
+            if R.x + R.w >= Popup_W and then R.x + R.w <= Canvas_Width then
+               Popup_X := R.x + R.w - Popup_W;
+            elsif Canvas_Width >= Popup_W then
+               Popup_X := Canvas_Width - Popup_W;
+            else
+               Popup_X := 0;
+            end if;
+         end if;
+      end if;
+      Popup := (Popup_X, (if Above then R.y - H else R.y + R.h), Popup_W, H);
    end Layout_Popup;
 
    function Popup_Bounds
      (State : Combo_State; Definition : Model; Bounds : Rect; Canvas_Height : Natural;
-      Row_Height : Positive := Default_Height; Visible_Rows : Positive := 8) return Rect is
+      Row_Height : Positive := Default_Height; Visible_Rows : Positive := 8;
+      Canvas_Width : Natural := 0) return Rect is
       Popup : Rect;
       First, Rows : Natural;
    begin
       if not State.Opened or else Is_Empty (Bounds) or else Next_Item (Definition, 0, True) = 0 then
          return (others => 0);
       end if;
-      Layout_Popup (State, Definition, Bounds, Canvas_Height, Row_Height, Visible_Rows, Popup, First, Rows);
+      Layout_Popup
+        (State, Definition, Bounds, Canvas_Height, Canvas_Width,
+         Row_Height, Visible_Rows, Popup, First, Rows);
       return Popup;
    end Popup_Bounds;
 
@@ -247,7 +301,8 @@ package body CuBit.UI.Combo_Boxes is
      (C : Canvas; Map : in out Controls.Control_Map; State : Combo_State;
       Definition : Model; Base : ID_Base; Bounds : Rect; Colors : Theme;
       Focused : Boolean := False; Enabled : Boolean := True;
-      Row_Height : Positive := Default_Height; Visible_Rows : Positive := 8) is
+      Row_Height : Positive := Default_Height; Visible_Rows : Positive := 8;
+      Tips : access Tooltips.Tip_Table := null) is
       -- Damage clipping must not move the field or change popup placement.
       Layout_Canvas : constant Canvas := (C with delta clipEnabled => False);
       R : constant Rect := Clamp_Rect (Layout_Canvas, Bounds);
@@ -276,9 +331,16 @@ package body CuBit.UI.Combo_Boxes is
       if Is_Empty (R) then return; end if;
       Draw_Text_Field (PC, R, Colors, "", False, Usable and (Focused or State.Hot));
       if Selectable (Definition, State.Selected) then
-         Draw_UI_Text_Fitted (PC, (R.x + Natural'Min (8, R.w), R.y + Natural'Min (2, R.h),
-           Caption_W, R.h - Natural'Min (4, R.h)), R.x + 8, TY,
-           Value (Definition.Choices (State.Selected).Caption), Ink, Colors.field);
+         declare
+            Selected_Text : constant String := Value (Definition.Choices (State.Selected).Caption);
+         begin
+            Draw_UI_Text_Fitted (PC, (R.x + Natural'Min (8, R.w), R.y + Natural'Min (2, R.h),
+              Caption_W, R.h - Natural'Min (4, R.h)), R.x + 8, TY,
+              Selected_Text, Ink, Colors.field);
+            if Tips /= null and then UI_Text_Width (Selected_Text) > Caption_W then
+               Tooltips.Set_Region (Tips.all, R, Selected_Text);
+            end if;
+         end;
       end if;
       Draw_Arrow_Button (PC, Arrow, Colors,
         (if not Usable then Button_Disabled elsif State.Opened then Button_Pressed
@@ -286,7 +348,7 @@ package body CuBit.UI.Combo_Boxes is
       if not Usable then return; end if;
       Controls.Add_Button (Map, Base, Input_Rect (PC, R), (0, 0, C.width, C.height));
       if not State.Opened then return; end if;
-      Layout_Popup (State, Definition, R, C.height, Row_Height, Visible_Rows, Popup, First, Rows);
+      Layout_Popup (State, Definition, R, C.height, C.width, Row_Height, Visible_Rows, Popup, First, Rows);
       if Rows = 0 then return; end if;
       RC := With_Clip (C, Popup);
       Draw_Table_Viewport (RC, Popup, Colors);
@@ -303,10 +365,18 @@ package body CuBit.UI.Combo_Boxes is
          FG := (if not Definition.Choices (I).Enabled then Colors.muted
                 elsif I = State.Highlighted then Colors.selectionText else Colors.text);
          Fill_Rect (With_Clip (RC, Row), Row, BG);
-         Draw_UI_Text_Fitted (RC, (Row.x + Natural'Min (8, Row.w), Row.y + 2,
-           Row.w - Natural'Min (16, Row.w), Row.h - Natural'Min (4, Row.h)),
-           Row.x + 8, Row.y + (if Row.h > UI_Text_Height then (Row.h - UI_Text_Height) / 2 else 0),
-           Value (Definition.Choices (I).Caption), FG, BG);
+         declare
+            Item_Text : constant String := Value (Definition.Choices (I).Caption);
+            Text_Room : constant Natural := Row.w - Natural'Min (16, Row.w);
+         begin
+            Draw_UI_Text_Fitted (RC, (Row.x + Natural'Min (8, Row.w), Row.y + 2,
+              Text_Room, Row.h - Natural'Min (4, Row.h)),
+              Row.x + 8, Row.y + (if Row.h > UI_Text_Height then (Row.h - UI_Text_Height) / 2 else 0),
+              Item_Text, FG, BG);
+            if Tips /= null and then UI_Text_Width (Item_Text) > Text_Room then
+               Tooltips.Set_Region (Tips.all, Row, Item_Text);
+            end if;
+         end;
          if Definition.Choices (I).Enabled then
             Controls.Add_Button (Map, Choice_ID (Base, I), Input_Rect (RC, Row),
               (0, 0, C.width, C.height));

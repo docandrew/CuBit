@@ -6,6 +6,9 @@
 --  Pure SPARK RFC 6238 TOTP / RFC 4226 HOTP implementation (Slice C).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA256;
+with SPARKTLSCrypto.MAC;
 
 package body Auth_TOTP with
    SPARK_Mode => On
@@ -135,176 +138,36 @@ is
    end SHA1_Hash;
 
    ---------------------------------------------------------------------------
-   --  SHA-256 (FIPS 180-4) over bounded messages (up to 128 bytes for HMAC)
+   --  SHA-256 (FIPS 180-4) via SPARKTLSCrypto.Hashing.SHA256
    ---------------------------------------------------------------------------
-   type K256_Table is array (0 .. 63) of Unsigned_32;
-   K256 : constant K256_Table :=
-     [16#428a2f98#, 16#71374491#, 16#b5c0fbcf#, 16#e9b5dba5#,
-      16#3956c25b#, 16#59f111f1#, 16#923f82a4#, 16#ab1c5ed5#,
-      16#d807aa98#, 16#12835b01#, 16#243185be#, 16#550c7dc3#,
-      16#72be5d74#, 16#80deb1fe#, 16#9bdc06a7#, 16#c19bf174#,
-      16#e49b69c1#, 16#efbe4786#, 16#0fc19dc6#, 16#240ca1cc#,
-      16#2de92c6f#, 16#4a7484aa#, 16#5cb0a9dc#, 16#76f988da#,
-      16#983e5152#, 16#a831c66d#, 16#b00327c8#, 16#bf597fc7#,
-      16#c6e00bf3#, 16#d5a79147#, 16#06ca6351#, 16#14292967#,
-      16#27b70a85#, 16#2e1b2138#, 16#4d2c6dfc#, 16#53380d13#,
-      16#650a7354#, 16#766a0abb#, 16#81c2c92e#, 16#92722c85#,
-      16#a2bfe8a1#, 16#a81a664b#, 16#c24b8b70#, 16#c76c51a3#,
-      16#d192e819#, 16#d6990624#, 16#f40e3585#, 16#106aa070#,
-      16#19a4c116#, 16#1e376c08#, 16#2748774c#, 16#34b0bcb5#,
-      16#391c0cb3#, 16#4ed8aa4a#, 16#5b9cca4f#, 16#682e6ff3#,
-      16#748f82ee#, 16#78a5636f#, 16#84c87814#, 16#8cc70208#,
-      16#90befffa#, 16#a4506ceb#, 16#bef9a3f7#, 16#c67178f2#];
-
-   type SHA256_State is array (0 .. 7) of Unsigned_32;
-
-   procedure SHA256_Compress (S : in out SHA256_State; Block : Block_64) is
-      W : array (0 .. 63) of Unsigned_32 := [others => 0];
-      A, B, C, D, E, F, G, H : Unsigned_32;
-      S0, S1, Ch, Maj, T1, T2 : Unsigned_32;
-   begin
-      for T in 0 .. 15 loop
-         W (T) := Load_BE32 (Block, 1 + T * 4);
-      end loop;
-      for T in 16 .. 63 loop
-         S0 := Rotate_Right (W (T - 15), 7)
-               xor Rotate_Right (W (T - 15), 18)
-               xor Shift_Right (W (T - 15), 3);
-         S1 := Rotate_Right (W (T - 2), 17)
-               xor Rotate_Right (W (T - 2), 19)
-               xor Shift_Right (W (T - 2), 10);
-         W (T) := W (T - 16) + S0 + W (T - 7) + S1;
-      end loop;
-
-      A := S (0); B := S (1); C := S (2); D := S (3);
-      E := S (4); F := S (5); G := S (6); H := S (7);
-
-      for T in 0 .. 63 loop
-         S1 := Rotate_Right (E, 6) xor Rotate_Right (E, 11) xor Rotate_Right (E, 25);
-         Ch := (E and F) xor ((not E) and G);
-         T1 := H + S1 + Ch + K256 (T) + W (T);
-         S0 := Rotate_Right (A, 2) xor Rotate_Right (A, 13) xor Rotate_Right (A, 22);
-         Maj := (A and B) xor (A and C) xor (B and C);
-         T2 := S0 + Maj;
-
-         H := G;
-         G := F;
-         F := E;
-         E := D + T1;
-         D := C;
-         C := B;
-         B := A;
-         A := T1 + T2;
-      end loop;
-
-      S (0) := S (0) + A; S (1) := S (1) + B;
-      S (2) := S (2) + C; S (3) := S (3) + D;
-      S (4) := S (4) + E; S (5) := S (5) + F;
-      S (6) := S (6) + G; S (7) := S (7) + H;
-   end SHA256_Compress;
-
-   procedure SHA256_Hash (Msg : Byte_Array; Digest : out Digest_32)
-   with
-      Pre => Msg'Length <= 128
-   is
-      S : SHA256_State :=
-        [16#6a09e667#, 16#bb67ae85#, 16#3c6ef372#, 16#a54ff53a#,
-         16#510e527f#, 16#9b05688c#, 16#1f83d9ab#, 16#5be0cd19#];
-      Padded   : Byte_Array (1 .. 192) := [others => 0];
-      Len      : constant Natural := Msg'Length;
-      Bit_Len  : constant Unsigned_64 := Unsigned_64 (Len) * 8;
-      Blocks   : constant Positive :=
-        (if Len + 9 <= 64 then 1 elsif Len + 9 <= 128 then 2 else 3);
-      End_Byte : constant Positive := Blocks * 64;
-   begin
-      for I in 0 .. Len - 1 loop
-         Padded (1 + I) := Msg (Msg'First + I);
-      end loop;
-      Padded (Len + 1) := 16#80#;
-      for I in 0 .. 7 loop
-         Padded (End_Byte - 7 + I) :=
-           Unsigned_8 (Shift_Right (Bit_Len, (7 - I) * 8) and 16#FF#);
-      end loop;
-
-      for Blk in 0 .. Blocks - 1 loop
-         declare
-            B : Block_64;
-         begin
-            for J in 1 .. 64 loop
-               B (J) := Padded (Blk * 64 + J);
-            end loop;
-            SHA256_Compress (S, B);
-         end;
-      end loop;
-
-      Digest := [others => 0];
-      for I in 0 .. 7 loop
-         Store_BE32 (S (I), Digest, 1 + I * 4);
-      end loop;
-   end SHA256_Hash;
-
    procedure SHA256_Digest
      (Msg    : Byte_Array;
       Digest : out SHA256_Digest_Bytes)
    is
-      S : SHA256_State :=
-        [16#6a09e667#, 16#bb67ae85#, 16#3c6ef372#, 16#a54ff53a#,
-         16#510e527f#, 16#9b05688c#, 16#1f83d9ab#, 16#5be0cd19#];
-      Len       : constant Natural := Msg'Length;
-      Pos       : Natural := 0;
-      Tail      : Byte_Array (1 .. 128) := [others => 0];
-      Rem_Bytes : Natural;
-      Bit_Len   : constant Unsigned_64 := Unsigned_64 (Len) * 8;
-      End_Byte  : Positive;
+      Out_Digest : SPARKTLSCrypto.Hashing.SHA256.Digest;
    begin
-      while Pos + 64 <= Len loop
-         pragma Loop_Invariant (Pos <= Len);
-         pragma Loop_Variant (Increases => Pos);
+      if Msg'Length = 0 then
          declare
-            B : Block_64;
+            Empty : constant SPARKNaCl.Byte_Seq (1 .. 0) := [others => 0];
          begin
-            for J in 1 .. 64 loop
-               B (J) := Msg (Msg'First + (Pos + (J - 1)));
-            end loop;
-            SHA256_Compress (S, B);
+            SPARKTLSCrypto.Hashing.SHA256.Hash (Out_Digest, Empty);
          end;
-         Pos := Pos + 64;
-      end loop;
-
-      Rem_Bytes := Len - Pos;
-      for I in 0 .. Rem_Bytes - 1 loop
-         Tail (1 + I) := Msg (Msg'First + Pos + I);
-      end loop;
-      Tail (Rem_Bytes + 1) := 16#80#;
-      End_Byte := (if Rem_Bytes + 9 <= 64 then 64 else 128);
-      for I in 0 .. 7 loop
-         Tail (End_Byte - 7 + I) :=
-           Unsigned_8 (Shift_Right (Bit_Len, (7 - I) * 8) and 16#FF#);
-      end loop;
-
-      declare
-         B1 : Block_64;
-      begin
-         for J in 1 .. 64 loop
-            B1 (J) := Tail (J);
-         end loop;
-         SHA256_Compress (S, B1);
-      end;
-
-      if End_Byte = 128 then
+      else
          declare
-            B2 : Block_64;
+            Buf : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Msg'Length) - 1) :=
+              [others => 0];
          begin
-            for J in 1 .. 64 loop
-               B2 (J) := Tail (64 + J);
+            for I in 0 .. Msg'Length - 1 loop
+               Buf (SPARKNaCl.N32 (I)) :=
+                 SPARKNaCl.Byte (Msg (Msg'First + I));
             end loop;
-            SHA256_Compress (S, B2);
+            SPARKTLSCrypto.Hashing.SHA256.Hash (Out_Digest, Buf);
          end;
       end if;
 
       Digest := [others => 0];
-      for I in 0 .. 7 loop
-         Store_BE32 (S (I), Digest, 1 + I * 4);
+      for I in 0 .. 31 loop
+         Digest (1 + I) := Unsigned_8 (Out_Digest (SPARKNaCl.N32 (I)));
       end loop;
    end SHA256_Digest;
 
@@ -409,29 +272,27 @@ is
       Algorithm  : Hash_Algorithm := TOTP_SHA1;
       Digits_Out : Digit_Count := Six_Digits) return TOTP_Code
    is
-      K_Block   : Block_64 := [others => 0];
-      Inner_Msg : Byte_Array (1 .. 72) := [others => 0];
-      Ctr_Raw   : constant Unsigned_64 := Unsigned_64 (Counter);
+      Ctr_Raw : constant Unsigned_64 := Unsigned_64 (Counter);
    begin
-      for I in 0 .. Secret'Length - 1 loop
-         K_Block (1 + I) := Secret (Secret'First + I);
-      end loop;
-
-      for I in 1 .. 64 loop
-         Inner_Msg (I) := K_Block (I) xor 16#36#;
-      end loop;
-      for I in 0 .. 7 loop
-         Inner_Msg (65 + I) :=
-           Unsigned_8 (Shift_Right (Ctr_Raw, (7 - I) * 8) and 16#FF#);
-      end loop;
-
       case Algorithm is
          when TOTP_SHA1 =>
             declare
+               K_Block      : Block_64 := [others => 0];
+               Inner_Msg    : Byte_Array (1 .. 72) := [others => 0];
                Inner_Digest : Digest_20;
                Outer_Msg    : Byte_Array (1 .. 84) := [others => 0];
                Final_MAC    : Digest_20;
             begin
+               for I in 0 .. Secret'Length - 1 loop
+                  K_Block (1 + I) := Secret (Secret'First + I);
+               end loop;
+               for I in 1 .. 64 loop
+                  Inner_Msg (I) := K_Block (I) xor 16#36#;
+               end loop;
+               for I in 0 .. 7 loop
+                  Inner_Msg (65 + I) :=
+                    Unsigned_8 (Shift_Right (Ctr_Raw, (7 - I) * 8) and 16#FF#);
+               end loop;
                SHA1_Hash (Inner_Msg, Inner_Digest);
                for I in 1 .. 64 loop
                   Outer_Msg (I) := K_Block (I) xor 16#5C#;
@@ -445,18 +306,26 @@ is
 
          when TOTP_SHA256 =>
             declare
-               Inner_Digest : Digest_32;
-               Outer_Msg    : Byte_Array (1 .. 96) := [others => 0];
-               Final_MAC    : Digest_32;
+               Ctr_Bytes : SPARKNaCl.Byte_Seq (0 .. 7) := [others => 0];
+               Key_Bytes : SPARKNaCl.Byte_Seq
+                 (0 .. SPARKNaCl.N32 (Secret'Length) - 1) := [others => 0];
+               Out_MAC   : SPARKTLSCrypto.Hashing.SHA256.Digest;
+               Final_MAC : Digest_32 := [others => 0];
             begin
-               SHA256_Hash (Inner_Msg, Inner_Digest);
-               for I in 1 .. 64 loop
-                  Outer_Msg (I) := K_Block (I) xor 16#5C#;
+               for I in 0 .. 7 loop
+                  Ctr_Bytes (SPARKNaCl.N32 (I)) :=
+                    SPARKNaCl.Byte
+                      (Shift_Right (Ctr_Raw, (7 - I) * 8) and 16#FF#);
                end loop;
-               for I in 1 .. 32 loop
-                  Outer_Msg (64 + I) := Inner_Digest (I);
+               for I in 0 .. Secret'Length - 1 loop
+                  Key_Bytes (SPARKNaCl.N32 (I)) :=
+                    SPARKNaCl.Byte (Secret (Secret'First + I));
                end loop;
-               SHA256_Hash (Outer_Msg, Final_MAC);
+               SPARKTLSCrypto.MAC.HMAC_SHA_256 (Out_MAC, Ctr_Bytes, Key_Bytes);
+               for I in 0 .. 31 loop
+                  Final_MAC (1 + I) :=
+                    Unsigned_8 (Out_MAC (SPARKNaCl.N32 (I)));
+               end loop;
                return Truncate_Code (Final_MAC, Digits_Out);
             end;
       end case;

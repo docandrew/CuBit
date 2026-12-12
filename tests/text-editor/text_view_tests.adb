@@ -818,5 +818,48 @@ begin
              "a present copy: the restore note");
    end;
 
+   Section ("UX-wide file picker (Open / Save As / blank New Document)");
+   declare
+      Before_Tabs : constant Tab_Count := Tabs (App);
+      Saved_Path : constant String := SCRATCH & "/picker-saved.txt";
+      Frame_X : constant Natural := (WIDTH - 680) / 2;
+      Frame_Y : constant Natural := (HEIGHT - 440) / 2;
+   begin
+      New_Document (App);
+      Check (Tabs (App) = Before_Tabs + 1 and then Name (D.all) = "New Document"
+             and then Length (D.all) = 0,
+             "New_Document creates blank 'New Document'");
+      Handle (App, Typed ("hello from picker"));
+      --  Ctrl+S on an unnamed document opens the Save file picker.
+      Hit (Key_S, Control => True);
+      Check (File_Dialog_Open (App), "Ctrl+S on New Document opens Save picker");
+      Frame (App, Target);
+      --  Click Place 2 (scratch, writable) in the Places sidebar.
+      Click (Frame_X + 30, Frame_Y + 78, 90_000);
+      Frame (App, Target);
+      --  Select all in the filename box, type a new name, and press Enter.
+      Hit (Key_A, Control => True);
+      Handle (App, Typed ("picker-saved.txt"));
+      Hit (Enter);
+      Check (not File_Dialog_Open (App), "Enter in Save picker closes it and starts save");
+      Check (Settle (App, Target), "picker save settles");
+      Check (Read_File (Saved_Path) = "hello from picker",
+             "Save picker writes the file to disk: " & Read_File (Saved_Path));
+      --  Ctrl+O opens the Open file picker, and Esc closes it cleanly.
+      Hit (Key_O, Control => True);
+      Check (File_Dialog_Open (App), "Ctrl+O opens Open picker");
+      Frame (App, Target);
+      Hit (Escape);
+      Check (not File_Dialog_Open (App), "Esc closes Open picker");
+      Frame (App, Target);
+      declare
+         Damage_Only : constant Unsigned_64 := Picture;
+      begin
+         Text_Editors.Invalidate (Active_Editor (App).all);
+         Frame (App, Target);
+         Check (Picture = Damage_Only, "after file picker closes, damage-only frame matches full repaint");
+      end;
+   end;
+
    Summary;
 end Text_View_Tests;

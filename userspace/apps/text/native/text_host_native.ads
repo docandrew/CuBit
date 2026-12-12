@@ -1,4 +1,5 @@
 with Interfaces; use Interfaces;
+with CuBit.File_Selection;
 with CuBit.Filesystem_Sessions;
 with CuBit.Handles;
 with Text_Hosts;
@@ -55,6 +56,12 @@ package Text_Host_Native is
    function Granted_Count (H : Host) return Natural;
    function Granted_Name (H : Host; Index : Positive) return String;
    function Display_Name (H : Host; Name : String) return String;
+   procedure List_Directory
+     (H : in out Host; Folder : String;
+      Folders, Files : out CuBit.File_Selection.File_List; Ok : out Boolean);
+   function Place_Count (H : Host) return Natural;
+   function Place_Label (H : Host; Index : Positive) return String;
+   function Place_Path (H : Host; Index : Positive) return String;
 private
    package FS renames CuBit.Filesystem_Sessions;
    MAXIMUM_NAME : constant := 4_096;
@@ -98,6 +105,9 @@ private
       Target, Temporary : Name_Text;
       Save_Answer : Held_Answer;
       Finish_Requested : Boolean := False;
+      --  Directory browsing (file picker).
+      Dir_Tag : FS.Token := 0;
+      Dir_Answer : Held_Answer;
       --  The clipboard.
       Paste : Paste_Buffer;
       Paste_Length : Natural := 0;

@@ -2445,7 +2445,8 @@ package body CuBit.UI is
       (c : Canvas; r : Rect; colors : Theme; text : String;
        cursor, selectionStart, selectionEnd : Natural;
        focused : Boolean; hot : Boolean; suggestion : String := "";
-       masked : Boolean := False; mask : Mask_Style := Fixed_Length)
+       masked : Boolean := False; mask : Mask_Style := Fixed_Length;
+       placeholder : String := "")
    is
       face : constant Color := colors.field;
       textX : Natural := r.x + 8;
@@ -2471,7 +2472,8 @@ package body CuBit.UI is
               (c, r, colors, Stand_In, M.Shown_Position (cursor, text'Length, mask),
                (if mask = Fixed_Length and Selected then 0
                 else M.Shown_Position (selectionStart, text'Length, mask)),
-               M.Shown_Position (selectionEnd, text'Length, mask), focused, hot);
+               M.Shown_Position (selectionEnd, text'Length, mask), focused, hot,
+               placeholder => (if text'Length = 0 then placeholder else ""));
             return;
          end;
       end if;
@@ -2515,7 +2517,18 @@ package body CuBit.UI is
          textX := textX + UI_Text_Width (text);
       end;
 
-      if focused and then cursor = text'Length and then
+      if text'Length = 0 and then placeholder'Length > 0 then
+         --  Render placeholder cleanly on exact textY baseline, clearing the
+         --  caret when focused and clipping within textCanvas (UI-065.2).
+         declare
+            Place_X : constant Natural := (if focused then textX + 4 else textX);
+            Avail_W : constant Natural :=
+              (if r.x + r.w > Place_X + 8 then (r.x + r.w) - Place_X - 8 else 0);
+         begin
+            Draw_UI_Text_Transparent
+              (textCanvas, Place_X, textY, Fit_UI_Text (placeholder, Avail_W), colors.muted);
+         end;
+      elsif focused and then cursor = text'Length and then
         selectionStart = selectionEnd
       then
          Draw_UI_Text_Transparent (textCanvas, textX, textY, suggestion, colors.muted);
@@ -2718,7 +2731,8 @@ package body CuBit.UI is
    procedure Draw_Checkbox
       (c : Canvas; r : Rect; colors : Theme;
        checked : Boolean; hot : Boolean; active : Boolean;
-       enabled : Boolean := True)
+       enabled : Boolean := True;
+       label : String := "")
    is
       pc : constant Canvas := With_Clip (c, r);
       --  Disabled: no hover or press, the disabled button's edge and face,
@@ -2729,17 +2743,28 @@ package body CuBit.UI is
       fill : constant Color :=
         (if not enabled then colors.face elsif checked then colors.selection else colors.field);
       mark : constant Color := (if enabled then colors.selectionText else colors.muted);
-      cx : constant Natural := r.x + r.w / 2;
-      cy : constant Natural := r.y + r.h / 2;
+      boxSide : constant Natural :=
+        (if label'Length = 0 then Natural'Min (r.w, r.h)
+         else Natural'Min (CuBit.UI_Metrics.Default_Checkbox_Size, Natural'Min (r.w, r.h)));
+      box : constant Rect :=
+        (if label'Length = 0 then r
+         else (r.x, r.y + (r.h - boxSide) / 2, boxSide, boxSide));
+      cx : constant Natural := box.x + box.w / 2;
+      cy : constant Natural := box.y + box.h / 2;
+      textGap : constant := 6;
+      textLeft : constant Natural := box.x + box.w + textGap;
+      textRoom : constant Natural :=
+        (if r.x + r.w > textLeft then (r.x + r.w) - textLeft else 0);
+      textColor : constant Color := (if enabled then colors.text else colors.muted);
    begin
       if Is_Empty (r) then return; end if;
-      Fill_Rect (pc, r, fill);
-      Stroke_Rect (pc, r, edge, (if enabled then colors.highlight else edge));
-      if r.w > 2 and then r.h > 2 then
-         Stroke_Rect (pc, Content_Rect (r, 1, 1),
+      Fill_Rect (pc, box, fill);
+      Stroke_Rect (pc, box, edge, (if enabled then colors.highlight else edge));
+      if box.w > 2 and then box.h > 2 then
+         Stroke_Rect (pc, Content_Rect (box, 1, 1),
            (if enabled then Blend (colors.darkShadow, edge, 100) else fill), fill);
       end if;
-      if checked and then r.w >= 12 and then r.h >= 12 then
+      if checked and then box.w >= 12 and then box.h >= 12 then
          for I in 0 .. 2 loop
             Fill_Rect (pc, (cx - 4 + I, cy + I, 2, 2), mark);
          end loop;
@@ -2747,7 +2772,70 @@ package body CuBit.UI is
             Fill_Rect (pc, (cx - 1 + I, cy + 2 - I, 2, 2), mark);
          end loop;
       end if;
+      if label'Length > 0 and then textRoom > 0 then
+         Draw_UI_Text_Transparent
+           (With_Clip (pc, (textLeft, r.y, textRoom, r.h)),
+            textLeft, Center_Text_Y (r), Fit_UI_Text (label, textRoom), textColor);
+      end if;
    end Draw_Checkbox;
+
+   procedure Draw_Segment
+      (c : Canvas; r : Rect; colors : Theme;
+       label : String; selected : Boolean; hot : Boolean; active : Boolean;
+       isFirst : Boolean := False; isLast : Boolean := False;
+       enabled : Boolean := True)
+   is
+      pc : constant Canvas := With_Clip (c, r);
+      topCol, botCol, fg : Color;
+      inner : constant Rect := Content_Rect (r, 2, 2);
+      textW : Natural;
+      tx : Natural;
+   begin
+      if Is_Empty (r) then return; end if;
+      if not enabled then
+         Fill_Rect (pc, r, colors.face);
+         fg := colors.muted;
+      elsif selected or else active then
+         topCol := Blend (colors.accent, colors.darkShadow, 210);
+         botCol := Blend (colors.accent, colors.highlight, 225);
+         Fill_Vertical_Gradient (pc, r, topCol, botCol);
+         fg := colors.selectionText;
+      elsif hot then
+         topCol := Blend (colors.highlight, colors.face, 140);
+         botCol := Blend (colors.face, colors.accent, 220);
+         Fill_Vertical_Gradient (pc, r, topCol, botCol);
+         fg := colors.text;
+      else
+         topCol := Blend (colors.highlight, colors.face, 90);
+         botCol := Blend (colors.shadow, colors.face, 30);
+         Fill_Vertical_Gradient (pc, r, topCol, botCol);
+         fg := colors.text;
+      end if;
+
+      --  3D beveled frame: sunken when selected/pressed, raised otherwise.
+      if selected or else active then
+         Stroke_Rect (pc, r, Blend (colors.darkShadow, colors.accent, 140),
+                      Blend (colors.highlight, colors.accent, 120));
+      else
+         Stroke_Rect (pc, r, colors.highlight, Control_Edge (colors));
+         if not isFirst and then r.w > 1 then
+            Fill_Rect (pc, (r.x, r.y + 1, 1, Natural'Max (0, r.h - 2)), colors.shadow);
+         end if;
+         if not isLast and then r.w > 1 then
+            Fill_Rect (pc, (r.x + r.w - 1, r.y + 1, 1, Natural'Max (0, r.h - 2)), colors.shadow);
+         end if;
+      end if;
+
+      if not Is_Empty (inner) and then label'Length > 0 then
+         declare
+            Fitted : constant String := Fit_UI_Text (label, inner.w);
+         begin
+            textW := UI_Text_Width (Fitted);
+            tx := inner.x + (if inner.w > textW then (inner.w - textW) / 2 else 0);
+            Draw_UI_Text_Transparent (With_Clip (pc, inner), tx, Center_Text_Y (r), Fitted, fg);
+         end;
+      end if;
+   end Draw_Segment;
 
    -- Small circular coverage masks are prepared once, never during painting.
    -- Four-by-four coverage keeps the 14px radio round without floating point.
@@ -2825,9 +2913,11 @@ package body CuBit.UI is
       if selected then
          Disc (Content_Rect (box, 4, 4), dotColor, innerFill);
       end if;
-      Draw_UI_Text (With_Clip (pc, (r.x + Natural'Min (22, r.w), r.y,
-        r.w - Natural'Min (22, r.w), r.h)), r.x + 22, Center_Text_Y (r),
-        label, textColor, colors.panel);
+      Draw_UI_Text_Transparent
+        (With_Clip (pc, (r.x + Natural'Min (22, r.w), r.y,
+           r.w - Natural'Min (22, r.w), r.h)),
+         r.x + 22, Center_Text_Y (r),
+         Fit_UI_Text (label, (if r.w > 22 then r.w - 22 else 0)), textColor);
    end Draw_Radio_Button;
 
    procedure Draw_List_Item

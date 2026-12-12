@@ -199,5 +199,64 @@ begin
       end loop;
       Ada.Text_IO.Close (Output);
    end if;
+   --  UX-wide browser-mode Open/Save picker checks (Places, Folders, Up, Save_File).
+   declare
+      Places : Place_List;
+      Folders, Dir_Files : CuBit.File_Selection.File_List;
+      Frame_Box : Rect;
+   begin
+      Append_Place (Places, "Documents");
+      Append_Place (Places, "Work");
+      Append (Folders, "notes", Accepted);
+      pragma Assert (Accepted);
+      Append (Dir_Files, "readme.md", Accepted);
+      pragma Assert (Accepted);
+      Append (Dir_Files, "todo.txt", Accepted);
+      pragma Assert (Accepted);
+
+      Show (Dialog, Open_File, Dir_Files, "@system/Documents/", Title => "Open File");
+      Set_Places (Dialog, Places, Active_Place => 1);
+      Set_Directory (Dialog, "@system/Documents/", Folders, Dir_Files,
+                     Can_Go_Up => True, Active_Place => 1);
+      pragma Assert (Is_Open (Dialog) and Mode (Dialog) = Open_File);
+
+      --  Row 1 is folder "notes": Enter yields Enter_Folder (does not close).
+      Key (Enter);
+      pragma Assert (Action = Enter_Folder and Selected_Folder (Dialog) = "notes" and Is_Open (Dialog));
+
+      --  Moving down to file "readme.md" populates Filename and Enter submits.
+      Key (Down);
+      pragma Assert (Filename (Dialog) = "readme.md");
+      Key (Enter);
+      pragma Assert (Action = Submit and Filename (Dialog) = "readme.md");
+
+      --  Clicking the Up button triggers Go_Up; clicking second Place triggers Select_Place.
+      Frame_Box := Bounds (Dialog, 900, 400);
+      Click (Frame_Box.x + 180, Frame_Box.y + 46);
+      pragma Assert (Action = Go_Up);
+      Click (Frame_Box.x + 30, Frame_Box.y + 78);
+      pragma Assert (Action = Select_Place and Selected_Place (Dialog) = 2);
+
+      --  Browser Save_File keeps suggested filename across Set_Directory and draws inside Bounds.
+      Show (Dialog, Save_File, Dir_Files, "@system/Documents/",
+            Suggested_Name => "draft.txt", Title => "Save File As");
+      Set_Places (Dialog, Places, Active_Place => 1);
+      Set_Directory (Dialog, "@system/work/", Folders, Dir_Files,
+                     Can_Go_Up => True, Active_Place => 2);
+      pragma Assert (Mode (Dialog) = Save_File and Filename (Dialog) = "draft.txt");
+
+      Buffer := [others => [others => 16#526272#]];
+      Draw (C, Dialog, CuBit_Alloy);
+      Frame_Box := Bounds (Dialog, 900, 400);
+      for Y in Buffer'Range (1) loop
+         for X in Buffer'Range (2) loop
+            if not Point_In_Rect (X, Y, Frame_Box) then
+               pragma Assert (Buffer (Y, X) = 16#526272#);
+            end if;
+         end loop;
+      end loop;
+      Key (Escape);
+      pragma Assert (Action = Cancelled and not Is_Open (Dialog));
+   end;
    Ada.Text_IO.Put_Line ("File dialog and Linux mock workspace tests PASS");
 end Main;

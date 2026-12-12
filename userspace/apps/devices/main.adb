@@ -690,21 +690,27 @@ procedure main is
       CuBit.UI.Controls.Clear (controls);
       CuBit.UI.Fill_Rect (c, full, colors.face);
 
-      toolbar := (x => 8, y => 8, w => full.w - 16, h => 38);
+      toolbar := (x => 8, y => 8, w => full.w - 16, h => 40);
       status := (x => 8, y => full.h - 30, w => full.w - 16, h => 22);
-      workspace := (x => 8, y => 52, w => full.w - 16, h => full.h - 88);
+      workspace := (x => 8, y => 54, w => full.w - 16, h => full.h - 90);
       CuBit.UI.Widgets.Toolbar (c, toolbar, colors);
-      CuBit.UI.Widgets.Button
-         (c, ui, controls, CONTROL_REFRESH,
-         (x => toolbar.x + 7, y => toolbar.y + 6, w => 82, h => 26),
-         toolbar, colors, "Refresh", refreshResult, retainedInput => True);
-      CuBit.UI.Labels.Label
-        (c, (x => toolbar.x + 105, y => toolbar.y + 9,
-             w => toolbar.w - 220, h => 20), colors,
-         "Unified hardware inventory and diagnostics", muted => True);
+      declare
+         Ref_Hint : constant CuBit.Keys.Chord := CuBit.Keys."+" (CuBit.Keys.F5);
+         Ref_W : constant Natural := CuBit.UI.Widgets.Button_Width ("Refresh", Ref_Hint);
+      begin
+         CuBit.UI.Widgets.Button
+            (c, ui, controls, CONTROL_REFRESH,
+            (x => toolbar.x + 7, y => toolbar.y + 6, w => Ref_W, h => 28),
+            toolbar, colors, "Refresh", refreshResult, retainedInput => True,
+            hint => Ref_Hint);
+         CuBit.UI.Labels.Label
+           (c, (x => toolbar.x + 7 + Ref_W + 12, y => toolbar.y + 9,
+                w => (if toolbar.w > Ref_W + 140 then toolbar.w - Ref_W - 140 else 40), h => 22), colors,
+            "Hardware inventory", muted => True);
+      end;
       CuBit.UI.Widgets.Badge
-        (c, (x => toolbar.x + toolbar.w - 105, y => toolbar.y + 8,
-             w => 96, h => 21), colors, "Inspect only",
+        (c, (x => toolbar.x + toolbar.w - 105, y => toolbar.y + 9,
+             w => 96, h => 22), colors, "Inspect only",
          CuBit.UI.Widgets.Badge_Good);
 
       CuBit.UI.Widgets.Split_Pane
@@ -792,12 +798,8 @@ procedure main is
 
       CuBit.UI.Draw_Status_Bar
         (c, status, colors,
-         (if inventoryAvailable
-          then "Ready. Arrow keys navigate; Left/Right collapse or expand."
-          else "Device inventory authority unavailable."),
-         (if inventoryOverflow then "inventory truncated"
-          elsif diagnostic.valid then "live USB diagnostics"
-          else "snapshot"));
+         (if inventoryAvailable then "Ready" else "Hardware inventory unavailable"),
+         (if inventoryOverflow then "Truncated" else ""));
       CuBit.UI.State.Finish_Frame (ui);
    end Render;
 

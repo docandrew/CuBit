@@ -776,9 +776,9 @@ procedure Main is
          if Info_W > 0 then
             declare
                Hint_Text : constant String :=
-                 (if not Perf_Available then "power-profile endpoint unavailable"
-                  elsif Perf_Info.HWP_Active then "Intel HWP active · default & restore target"
-                  else "HWP not supported on this CPU · preference still saved");
+                 (if not Perf_Available then "Power profile unavailable"
+                  elsif Perf_Info.HWP_Active then "Hardware power control active"
+                  else "Preference saved");
             begin
                CuBit.UI.Widgets.Label
                  (C, (x => Info_X, y => RY, w => Info_W, h => 24),
@@ -816,7 +816,6 @@ procedure Main is
          Y4       : constant Natural := Y3 + 30;
          Y5       : constant Natural := Y4 + 26;
          Label_X  : constant Natural := Prot_In.x + Chk_Size + 8;
-         Label_W  : constant Natural := (if Prot_In.w > Chk_Size + 12 then Prot_In.w - Chk_Size - 12 else 120);
          Apply_W  : constant Natural := CuBit.UI.Widgets.Button_Width ("Apply Policy*");
          Rev_W    : constant Natural := CuBit.UI.Widgets.Button_Width ("Revert");
          Btn_Y    : constant Natural := Prot_In.y + (if Prot_In.h > Row_H + 2 then Prot_In.h - Row_H else 0);
@@ -826,11 +825,9 @@ procedure Main is
       begin
          CuBit.UI.Widgets.Checkbox
            (C, UI, Controls, CONTROL_CHK_AUTO_EFF,
-            (x => Prot_In.x, y => Y1, w => Chk_Size, h => Chk_Size),
-            Prot_Box_R, Colors, Auto_Eff_On_Battery, Res);
-         CuBit.UI.Widgets.Label
-           (C, (x => Label_X, y => Y1, w => Label_W, h => Chk_Size),
-            Colors, "Automatically switch to Efficiency on battery and restore when charged");
+            (x => Prot_In.x, y => Y1, w => Prot_In.w, h => 22),
+            Prot_Box_R, Colors, Auto_Eff_On_Battery, Res,
+            label => "Automatically switch to Efficiency on battery and restore when charged");
 
          CuBit.UI.Widgets.Label
            (C, (x => Label_X, y => Y2, w => 186, h => 22),
@@ -872,11 +869,9 @@ procedure Main is
 
          CuBit.UI.Widgets.Checkbox
            (C, UI, Controls, CONTROL_CHK_SHUTDOWN,
-            (x => Prot_In.x, y => Y4, w => Chk_Size, h => Chk_Size),
-            Prot_Box_R, Colors, Protection_Enabled, Res);
-         CuBit.UI.Widgets.Label
-           (C, (x => Label_X, y => Y4, w => Label_W, h => Chk_Size),
-            Colors, "Gracefully shut down when battery / UPS drops to critical threshold");
+            (x => Prot_In.x, y => Y4, w => Prot_In.w, h => 22),
+            Prot_Box_R, Colors, Protection_Enabled, Res,
+            label => "Gracefully shut down when battery / UPS drops to critical threshold");
 
          CuBit.UI.Widgets.Label
            (C, (x => Label_X, y => Y5, w => 122, h => 22),
@@ -924,9 +919,7 @@ procedure Main is
       CuBit.UI.Draw_Status_Parts
         (C, Status_R, Colors,
          left  => Status_Text,
-         right => "Arrows: select node" & CuBit.UI.PART_SEPARATOR &
-                  "1-3: profile" & CuBit.UI.PART_SEPARATOR &
-                  "Esc: close");
+         right => "");
 
       CuBit.UI.State.Finish_Frame (UI);
    end Render;

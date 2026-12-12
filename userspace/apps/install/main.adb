@@ -82,8 +82,6 @@ procedure Main is
    CTRL_SB_LOCAL_CA  : constant CuBit.UI.Controls.Control_ID := 17;
    CTRL_SB_STANDARD  : constant CuBit.UI.Controls.Control_ID := 18;
    CTRL_SB_FW_UI     : constant CuBit.UI.Controls.Control_ID := 19;
-   CTRL_SB_FW_UI_LBL : constant CuBit.UI.Controls.Control_ID := 20;
-   CTRL_CONFIRM_LBL  : constant CuBit.UI.Controls.Control_ID := 21;
    CTRL_LANG_BASE    : constant CuBit.UI.Controls.Control_ID := 40;
    CTRL_KBD_BASE     : constant CuBit.UI.Controls.Control_ID := 60;
    CTRL_TZ_BASE      : constant CuBit.UI.Controls.Control_ID := 80;
@@ -140,12 +138,12 @@ procedure Main is
 
    function Step_Subtitle (Step : M.Wizard_Step) return String is
      (case Step is
-         when M.Step_Region     => "Choose your system language, keyboard layout, and time zone.",
-         when M.Step_Disk       => "Select an internal drive and configure the GPT + EFI partition layout.",
-         when M.Step_Boot       => "Configure cubit-boot startup polish and personal UEFI Secure Boot CA policy.",
-         when M.Step_Review     => "Verify every setting below before writing CuBitOS to your target disk.",
-         when M.Step_Installing => "Writing GPT, ext2 Storehouse, System Snapshot 1, and cubit-boot ESP...",
-         when M.Step_Complete   => "Review installation results and next steps before rebooting.");
+         when M.Step_Region     => "Choose your language, keyboard layout, and time zone.",
+         when M.Step_Disk       => "Select a drive and disk layout.",
+         when M.Step_Boot       => "Choose startup display and Secure Boot options.",
+         when M.Step_Review     => "Review your settings before installing CuBitOS.",
+         when M.Step_Installing => "Installing CuBitOS to the selected drive...",
+         when M.Step_Complete   => "Installation complete.");
 
    function Short_Language (Idx : M.Language_Index) return String is
      (case Idx is
@@ -685,7 +683,7 @@ procedure Main is
             hint => Keys.Chord'(Pressed => Keys.F5, others => <>));
       end;
 
-      CuBit.UI.Widgets.Group_Box (C, Opts_R, Colors, "Partitioning & GPT Layout Preview", In_O, 8);
+      CuBit.UI.Widgets.Group_Box (C, Opts_R, Colors, "Disk Layout", In_O, 8);
       CuBit.UI.Widgets.Radio_Button
         (C, UI, Controls, CTRL_MODE_FRESH,
          (x => In_O.x, y => In_O.y, w => In_O.w, h => 22),
@@ -744,10 +742,10 @@ procedure Main is
       Spl_V   : Natural := M.Boot_Splash_Mode'Pos (State.Splash);
       SB_V    : Natural := M.Secure_Boot_Policy'Pos (State.Secure_Boot);
    begin
-      CuBit.UI.Widgets.Group_Box (C, Boot_R, Colors, "Bootloader (cubit-boot Pure Ada/SPARK UEFI)", In_B, 8);
+      CuBit.UI.Widgets.Group_Box (C, Boot_R, Colors, "Bootloader", In_B, 8);
       CuBit.UI.Widgets.Key_Value
         (C, (x => In_B.x, y => In_B.y, w => In_B.w, h => 22),
-         Colors, "Loader", "cubit-boot (BOOTX64.EFI - compressed .Z snapshots & rollback)");
+         Colors, "Loader", "CuBit Boot (UEFI)");
       CuBit.UI.Widgets.Label
         (C, (x => In_B.x, y => In_B.y + 28, w => In_B.w, h => 20),
          Colors, "Startup display behavior:", muted => True);
@@ -763,7 +761,7 @@ procedure Main is
          State.Splash := M.Boot_Splash_Mode'Val (Spl_V);
       end if;
 
-      CuBit.UI.Widgets.Group_Box (C, SB_R, Colors, "UEFI Secure Boot CA Policy", In_S, 8);
+      CuBit.UI.Widgets.Group_Box (C, SB_R, Colors, "Secure Boot", In_S, 8);
       CuBit.UI.Widgets.Radio_Button
         (C, UI, Controls, CTRL_SB_LOCAL_CA,
          (x => In_S.x, y => In_S.y, w => In_S.w, h => 22),
@@ -778,52 +776,30 @@ procedure Main is
 
       CuBit.UI.Widgets.Checkbox
         (C, UI, Controls, CTRL_SB_FW_UI,
-         (x => In_S.x + 2, y => In_S.y + 52, w => 18, h => 18),
+         (x => In_S.x, y => In_S.y + 50, w => In_S.w, h => 24),
          Damage, Colors, State.Boot_To_Firmware, Res,
-         enabled => State.Secure_Boot = M.Local_Personal_CA);
-      if Res.activated then
-         CuBit.UI.State.Request_Followup_Render (UI);
-      end if;
-      declare
-         Lbl_R : constant CuBit.UI.Rect :=
-           (x => In_S.x + 26, y => In_S.y + 50, w => In_S.w - 28, h => 20);
-         Lbl_Res : CuBit.UI.Widget_Result;
-      begin
-         if State.Secure_Boot = M.Local_Personal_CA then
-            CuBit.UI.Controls.Add (Controls, CTRL_SB_FW_UI_LBL, Lbl_R, Damage);
-            Lbl_Res := CuBit.UI.State.Button
-              (UI, CuBit.UI.Controls.Bounds (Controls, CTRL_SB_FW_UI_LBL),
-               CuBit.UI.State.Widget_ID (CTRL_SB_FW_UI_LBL));
-            if Lbl_Res.activated then
-               State.Boot_To_Firmware := not State.Boot_To_Firmware;
-               CuBit.UI.State.Request_Followup_Render (UI);
-            end if;
-         end if;
-         CuBit.UI.Widgets.Label
-           (C, Lbl_R, Colors,
-            "Restart into UEFI Setup (BIOS) on first boot to clear Secure Boot keys",
-            muted => State.Secure_Boot /= M.Local_Personal_CA);
-      end;
+         enabled => State.Secure_Boot = M.Local_Personal_CA,
+         label => "Restart into UEFI Setup (BIOS) on first boot to clear Secure Boot keys");
 
       --  Sunken walkthrough & safety-guarantee callout
       declare
-         Box_Y : constant Natural := In_S.y + 76;
-         Box_H : constant Natural := (if In_S.h > 78 then In_S.h - 78 else 84);
+         Box_Y : constant Natural := In_S.y + 78;
+         Box_H : constant Natural := (if In_S.h > 80 then In_S.h - 80 else 92);
          Box_R : constant CuBit.UI.Rect := (x => In_S.x, y => Box_Y, w => In_S.w, h => Box_H);
       begin
          Draw_Sunken_Box (C, Box_R, Colors, Colors.panel);
          CuBit.UI.Widgets.Label
-           (C, (x => Box_R.x + 10, y => Box_R.y + 6, w => Box_R.w - 20, h => 18),
-            Colors, "Personal Secure Boot Enrollment & Recovery Guarantee:", muted => False);
+           (C, (x => Box_R.x + 10, y => Box_R.y + 6, w => Box_R.w - 20, h => 20),
+            Colors, "How Personal Secure Boot works:", muted => False);
          CuBit.UI.Widgets.Label
-           (C, (x => Box_R.x + 10, y => Box_R.y + 26, w => Box_R.w - 20, h => 18),
-            Colors, "1. cubit-boot sets one-shot OsIndications -> reboots straight into UEFI Setup.", muted => True);
+           (C, (x => Box_R.x + 10, y => Box_R.y + 26, w => Box_R.w - 20, h => 20),
+            Colors, "1. Reboots once into UEFI Setup so you can clear existing Secure Boot keys.", muted => True);
          CuBit.UI.Widgets.Label
-           (C, (x => Box_R.x + 10, y => Box_R.y + 44, w => Box_R.w - 20, h => 18),
-            Colors, "2. Clear Secure Boot keys -> Save & Exit -> cubit-boot enrolls db/KEK/PK.", muted => True);
+           (C, (x => Box_R.x + 10, y => Box_R.y + 46, w => Box_R.w - 20, h => 20),
+            Colors, "2. On the next start, CuBit Boot enrolls your local keys automatically.", muted => True);
          CuBit.UI.Widgets.Label
-           (C, (x => Box_R.x + 10, y => Box_R.y + 62, w => Box_R.w - 20, h => 18),
-            Colors, "3. Reversible: UEFI Setup 'Restore Factory Keys' restores Microsoft defaults anytime.", muted => True);
+           (C, (x => Box_R.x + 10, y => Box_R.y + 66, w => Box_R.w - 20, h => 20),
+            Colors, "3. You can restore factory keys from UEFI Setup at any time.", muted => True);
       end;
    end Render_Step_Boot;
 
@@ -850,7 +826,7 @@ procedure Main is
          end if;
       end Row;
    begin
-      CuBit.UI.Widgets.Group_Box (C, Sum_R, Colors, "Declarative Installation Plan", In_S, 10);
+      CuBit.UI.Widgets.Group_Box (C, Sum_R, Colors, "Installation Summary", In_S, 10);
       Y := In_S.y;
       Row ("Region & Input", Short_Language (State.Language) & "  |  " & Short_Keyboard (State.Keyboard) & "  |  " & Short_Timezone (State.Timezone));
       if State.Num_Disks > 0 then
@@ -880,34 +856,13 @@ procedure Main is
          Render_Partition_Bar (C, (x => In_S.x, y => Y + 4, w => In_S.w, h => 28), Colors);
       end if;
 
-      CuBit.UI.Widgets.Group_Box (C, Conf_R, Colors, "Confirm Destructive Disk Write", In_C, 8);
+      CuBit.UI.Widgets.Group_Box (C, Conf_R, Colors, "Confirm", In_C, 8);
       CuBit.UI.Widgets.Checkbox
         (C, UI, Controls, CTRL_CONFIRM,
-         (x => In_C.x, y => In_C.y + 8, w => 18, h => 18),
+         (x => In_C.x, y => In_C.y + 6, w => In_C.w, h => 24),
          Damage, Colors, State.Confirm_Erase, Res,
-         enabled => State.Installer_Online and then State.Num_Disks > 0);
-      if Res.activated then
-         CuBit.UI.State.Request_Followup_Render (UI);
-      end if;
-      declare
-         Lbl_R : constant CuBit.UI.Rect :=
-           (x => In_C.x + 26, y => In_C.y + 6, w => In_C.w - 28, h => 22);
-         Lbl_Res : CuBit.UI.Widget_Result;
-      begin
-         if State.Installer_Online and then State.Num_Disks > 0 then
-            CuBit.UI.Controls.Add (Controls, CTRL_CONFIRM_LBL, Lbl_R, Damage);
-            Lbl_Res := CuBit.UI.State.Button
-              (UI, CuBit.UI.Controls.Bounds (Controls, CTRL_CONFIRM_LBL),
-               CuBit.UI.State.Widget_ID (CTRL_CONFIRM_LBL));
-            if Lbl_Res.activated then
-               State.Confirm_Erase := not State.Confirm_Erase;
-               CuBit.UI.State.Request_Followup_Render (UI);
-            end if;
-         end if;
-         CuBit.UI.Widgets.Label
-           (C, Lbl_R, Colors,
-            "I understand all existing data on the selected target disk will be permanently erased.");
-      end;
+         enabled => State.Installer_Online and then State.Num_Disks > 0,
+         label => "I understand all existing data on the selected target disk will be permanently erased.");
       CuBit.UI.Widgets.Label
         (C, (x => In_C.x + 26, y => In_C.y + 30, w => In_C.w - 28, h => 20),
          Colors,
@@ -1174,10 +1129,7 @@ procedure Main is
       CuBit.UI.Draw_Status_Parts
         (C, Status_R, Colors,
          left  => Status_Text,
-         right => "Enter: next" & CuBit.UI.PART_SEPARATOR &
-                  "Backspace: back" & CuBit.UI.PART_SEPARATOR &
-                  "F5: rescan" & CuBit.UI.PART_SEPARATOR &
-                  "Esc: close");
+         right => "");
 
       CuBit.UI.State.Finish_Frame (UI);
    end Render;

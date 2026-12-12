@@ -1,4 +1,5 @@
 with Interfaces;
+with CuBit.File_Selection;
 with CuBit.UI;
 with CuBit.UI.Menus;
 with Text_Limits; use Text_Limits;
@@ -36,6 +37,12 @@ generic
    with function Granted_Count (H : Host_Type) return Natural is <>;
    with function Granted_Name (H : Host_Type; Index : Positive) return String is <>;
    with function Display_Name (H : Host_Type; Name : String) return String is <>;
+   with procedure List_Directory
+     (H : in out Host_Type; Folder : String;
+      Folders, Files : out CuBit.File_Selection.File_List; Ok : out Boolean) is <>;
+   with function Place_Count (H : Host_Type) return Natural is <>;
+   with function Place_Label (H : Host_Type; Index : Positive) return String is <>;
+   with function Place_Path (H : Host_Type; Index : Positive) return String is <>;
 package Text_Shells is
    use Interfaces;
 
@@ -89,7 +96,7 @@ package Text_Shells is
    type Probe_Result is (No_Probe, Probing, Found, Missing);
    procedure Open_If_Present (S : in out Shell; Name : String);
    function Probe (S : Shell) return Probe_Result;
-   procedure New_Document (S : in out Shell; Name : String := "untitled.txt");
+   procedure New_Document (S : in out Shell; Name : String := "New Document");
 
    procedure Set_Clock (S : in out Shell; Now_Us : Unsigned_64);
    procedure Handle (S : in out Shell; Item : Event);
@@ -127,6 +134,7 @@ package Text_Shells is
    function Palette_Rows (S : Shell) return Natural;
    function Palette_Row (S : Shell; Row : Positive) return String;
    function Find_Open (S : Shell) return Boolean;
+   function File_Dialog_Open (S : Shell) return Boolean;
    --  The open menu (its place on the bar, 1 for File), 0 for none; the
    --  menu bar's current model; the tooltip showing ("" for none).
    function Open_Menu (S : Shell) return Natural;

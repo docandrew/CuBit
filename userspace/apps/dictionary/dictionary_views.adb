@@ -547,8 +547,6 @@ package body Dictionary_Views is
          (if Bounds.h > TOOLBAR_HEIGHT + STATUS_HEIGHT then Bounds.h - TOOLBAR_HEIGHT - STATUS_HEIGHT else 1));
       Result : Widget_Result;
       Hovered : constant Natural := Over_Link (State, State.Hover_X, State.Hover_Y);
-      Tab_Content : Canvas;
-      Tab_Colors : Theme;
       Text : constant String := Ed.Content (State.Search);
    begin
       CuBit.UI.State.Begin_Frame (UI);
@@ -558,6 +556,12 @@ package body Dictionary_Views is
          Lay_Out (State, Page.w);
       end if;
       State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
+
+      --  The scrollbar before the page so drag/wheel updates State.Scroll this frame.
+      Fill_Rect (C, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Colors.field);
+      CuBit.UI.Widgets.Vertical_Scrollbar
+        (C, UI, Map, SCROLL_ID, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Page, Colors,
+         0, Max_Scroll (State), State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True);
 
       --  The page.
       Fill_Rect (C, Page, Colors.field);
@@ -604,10 +608,6 @@ package body Dictionary_Views is
             end;
          end loop;
       end;
-      Fill_Rect (C, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Colors.field);
-      CuBit.UI.Widgets.Vertical_Scrollbar
-        (C, UI, Map, SCROLL_ID, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Page, Colors,
-         0, Max_Scroll (State), State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True);
 
       --  The toolbar: back, forward, the search field, the two modes.
       CuBit.UI.Widgets.Toolbar (C, Toolbar, Colors);
@@ -620,33 +620,25 @@ package body Dictionary_Views is
       Controls.Add (Map, SEARCH_ID, Field, Toolbar, Pointer_Text);
       Draw_Text_Edit_Field
         (C, Field, Colors, Text, Ed.Cursor (State.Search) - 1,
-         Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False);
-      if Text'Length = 0 then
-         declare
-            --  Draw_Text_Edit_Field places the caret at Field.x + 8; clear it cleanly.
-            Prompt_X : constant Natural := Field.x + 12;
-            Prompt_Y : constant Natural :=
-              Field.y + (CONTROL_HEIGHT - UI_Text_Height) / 2
-              + (if CONTROL_HEIGHT >= UI_Text_Height + 8 then 2 else 0);
-         begin
-            Draw_UI_Text_Transparent
-              (With_Clip (C, Field), Prompt_X, Prompt_Y,
-               Fit_UI_Text ((if State.Current = Thesaurus_Mode then "Find synonyms" else "Look up a word"),
-                            (if Field.w > 18 then Field.w - 18 else 0)),
-               Colors.muted);
-         end;
-      end if;
+         Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False,
+         placeholder => (if State.Current = Thesaurus_Mode then "Find synonyms" else "Look up a word"));
       for M in Mode loop
          declare
-            Tab_Box : constant Rect :=
-              (Tabs_X + Mode'Pos (M) * (TAB_WIDTH + GAP), Control_Y, TAB_WIDTH, CONTROL_HEIGHT);
+            CID : constant Controls.Control_ID :=
+              (if M = Dictionary_Mode then DICTIONARY_ID else THESAURUS_ID);
+            Seg_Box : constant Rect :=
+              (Tabs_X + Mode'Pos (M) * TAB_WIDTH, Control_Y, TAB_WIDTH, CONTROL_HEIGHT);
+            Hot : constant Boolean :=
+              UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Seg_Box);
          begin
-            CuBit.UI.Widgets.Tab
-              (C, UI, Map, (if M = Dictionary_Mode then DICTIONARY_ID else THESAURUS_ID), Tab_Box, Toolbar, Colors,
-               State.Current = M, Tab_Content, Tab_Colors, Result);
-            Draw_UI_Text_Transparent
-              (Tab_Content, Tab_Box.x + (TAB_WIDTH - UI_Text_Width (Title (M))) / 2,
-               Tab_Box.y + (CONTROL_HEIGHT - UI_Text_Height) / 2, Title (M), Tab_Colors.text);
+            Controls.Add_Button (Map, CID, Seg_Box, Toolbar);
+            Draw_Segment
+              (C, Seg_Box, Colors, Title (M),
+               selected => State.Current = M,
+               hot => Hot,
+               active => Controls.Is_Active (Map, CID),
+               isFirst => M = Dictionary_Mode,
+               isLast => M = Thesaurus_Mode);
          end;
       end loop;
 
