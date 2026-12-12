@@ -13,7 +13,8 @@ prefix='''with Ada.Text_IO;
 procedure Final_Pointer is
  type Rect is record x,y,w,h: Natural; end record;
  type Surface is record x,y,w,h,minW,minH,maxW,maxH: Natural; end record;
- type Pointer_Action is (DRAG_NONE,DRAG_MOVE,DRAG_RESIZE_E,DRAG_RESIZE_S,DRAG_RESIZE_SE,HIT_CLOSE);
+ type Pointer_Action is (DRAG_NONE,DRAG_MOVE,DRAG_RESIZE_E,DRAG_RESIZE_S,DRAG_RESIZE_SE,HIT_CLOSE,
+  DRAG_RESIZE_N,DRAG_RESIZE_W,DRAG_RESIZE_NW,DRAG_RESIZE_NE,DRAG_RESIZE_SW);
  subtype SurfaceIndex is Natural range 0..0;
  type Surface_Table is array(SurfaceIndex) of Surface;
  type Surface_Store is record Surfaces: Surface_Table := (0 => (98,82,808,636,120,80,0,0)); end record;
@@ -46,7 +47,23 @@ begin
  pragma Assert(newBounds=(98,82,120,80));
  store.Surfaces(0).maxW:=900;store.Surfaces(0).maxH:=700;
  cursorX:=2000;cursorY:=2000;Release;pragma Assert(newBounds=(98,68,900,700));
- Ada.Text_IO.Put_Line("FINAL-POINTER: PASS six release geometry cases");
+ -- 8-way resize: top, left, and top-left/top-right/bottom-left corners keep opposite edges anchored.
+ store.Surfaces(0):=(98,82,808,636,120,80,0,0);
+ dragOffsetX:=2;dragOffsetY:=2;
+ cursorX:=52;cursorY:=32;dragMode:=DRAG_RESIZE_NW;Release;
+ pragma Assert(newBounds=(50,30,856,688) and then newBounds.x+newBounds.w=906 and then newBounds.y+newBounds.h=718);
+ dragMode:=DRAG_RESIZE_N;Release;
+ pragma Assert(newBounds=(98,30,808,688) and then newBounds.y+newBounds.h=718);
+ dragMode:=DRAG_RESIZE_W;Release;
+ pragma Assert(newBounds=(50,82,856,636) and then newBounds.x+newBounds.w=906);
+ cursorX:=850;cursorY:=32;dragMode:=DRAG_RESIZE_NE;Release;
+ pragma Assert(newBounds=(98,30,752,688) and then newBounds.y+newBounds.h=718);
+ cursorX:=52;cursorY:=670;dragMode:=DRAG_RESIZE_SW;Release;
+ pragma Assert(newBounds=(50,82,856,588) and then newBounds.x+newBounds.w=906);
+ -- Clamping at minW/minH while resizing NW keeps right/bottom edge anchored.
+ cursorX:=900;cursorY:=710;dragMode:=DRAG_RESIZE_NW;Release;
+ pragma Assert(newBounds=(786,638,120,80) and then newBounds.x+newBounds.w=906 and then newBounds.y+newBounds.h=718);
+ Ada.Text_IO.Put_Line("FINAL-POINTER: PASS 12 release geometry cases (8-way resize)");
 end Final_Pointer;
 '''
 with tempfile.TemporaryDirectory(prefix='final-pointer-') as td:

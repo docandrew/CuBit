@@ -1,5 +1,6 @@
 with Ada.Streams.Stream_IO;
 with Ada.Strings.Unbounded;
+with CuBit.File_Selection;
 with Text_Hosts;
 with Text_Limits; use Text_Limits;
 
@@ -41,6 +42,12 @@ package Text_Host_Files is
    function Granted_Name (H : Host_Files; Index : Positive) return String;
    --  "@label:0/path-within-the-root", as CuBit names a scoped place.
    function Display_Name (H : Host_Files; Name : String) return String;
+   procedure List_Directory
+     (H : in out Host_Files; Folder : String;
+      Folders, Files : out CuBit.File_Selection.File_List; Ok : out Boolean);
+   function Place_Count (H : Host_Files) return Natural;
+   function Place_Label (H : Host_Files; Index : Positive) return String;
+   function Place_Path (H : Host_Files; Index : Positive) return String;
    function Chunk_Limit (H : Host_Files) return Positive is (1_048_576);
 private
    use Ada.Strings.Unbounded;

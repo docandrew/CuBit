@@ -3,6 +3,7 @@ with Ada.Text_IO; use Ada.Text_IO;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Combo_Boxes; use CuBit.UI.Combo_Boxes;
 with CuBit.UI.Controls;
+with CuBit.UI.Tooltips;
 procedure Combo_Tests is
    package Controls renames CuBit.UI.Controls;
    use type Controls.Pointer_Action;
@@ -86,6 +87,20 @@ begin
    Pointer (Scrollbar_ID (1), Controls.Pointer_Press); Paint;
    Pointer (Scrollbar_ID (1), Controls.Pointer_Release); Paint;
    pragma Assert (Is_Open (S));
+   --  Hovering and clicking a row in a scrollable popup must update highlight and select it.
+   declare
+      Before_Hover : constant Combo_State := S;
+      Row_Hit : constant Controls.Control_ID :=
+        Controls.Hit (Map, 30, R.y + R.h + 2 + 2 * Default_Height + Default_Height / 2);
+   begin
+      pragma Assert (Row_Hit > 1 and then Row_Hit <= 1 + Max_Choices);
+      Pointer (Row_Hit, Controls.Pointer_Move);
+      pragma Assert (S /= Before_Hover and then Is_Open (S));
+      Pointer (Row_Hit, Controls.Pointer_Press); Paint;
+      Pointer (Row_Hit, Controls.Pointer_Release);
+      pragma Assert (Changed and then not Is_Open (S) and then Selection (S) = Row_Hit - 1);
+      Press (Toggle); Paint;
+   end;
    --  Wheel scrolling stays bounded and keeps the popup open.
    Handle_Wheel (S, D, Integer'First, Handled); pragma Assert (Handled and Is_Open (S));
    Press (Home); Press (Commit); pragma Assert (Selection (S) = 1);
@@ -143,5 +158,41 @@ begin
       pragma Assert (V.thumb.x = 10 and V.thumb.w = 16);
       pragma Assert (H.thumb.y = 10 and H.thumb.h = 16);
    end;
-   Put_Line ("PASS combo: keyboard commit/cancel, disabled/empty, 100 retained pointer cycles, overflow/wheel/flip, 609 tiny fields, 10 popup palette/density clips; full-width scrollbar thumbs");
+   --  UI-065.5: Preferred_Width, auto-widening popups, right-edge flipping,
+   --  and automatic overflow tooltip registration.
+   declare
+      Wide_Label : aliased constant String := "Warnings and above (critical and error records)";
+      Wide_Model : Model;
+      Wide_State : Combo_State;
+      Tips : aliased CuBit.UI.Tooltips.Tip_Table;
+      Tip_State : CuBit.UI.Tooltips.Tooltip;
+      Tip_Dmg : Rect;
+      Narrow_Field : constant Rect := (20, 20, 70, Default_Height);
+      Right_Field : constant Rect := (330, 20, 60, Default_Height);
+      Popup_Wide, Popup_Right : Rect;
+   begin
+      C.width := 400; C.height := 320;
+      C.densityNumerator := 1; C.densityDenominator := 1;
+      Wide_Model.Count := 2;
+      Wide_Model.Choices (1) := (A'Unchecked_Access, True);
+      Wide_Model.Choices (2) := (Wide_Label'Unchecked_Access, True);
+      Set_Selection (Wide_State, Wide_Model, 2);
+      pragma Assert (Preferred_Width (Wide_Model, 70) > Narrow_Field.w);
+      Handle_Key (Wide_State, Wide_Model, Toggle, Changed, Handled);
+      pragma Assert (Is_Open (Wide_State));
+      Popup_Wide := Popup_Bounds (Wide_State, Wide_Model, Narrow_Field, C.height, Canvas_Width => C.width);
+      pragma Assert (Popup_Wide.w > Narrow_Field.w and then Popup_Wide.x + Popup_Wide.w <= C.width);
+      Popup_Right := Popup_Bounds (Wide_State, Wide_Model, Right_Field, C.height, Canvas_Width => C.width);
+      pragma Assert (Popup_Right.w > Right_Field.w);
+      pragma Assert (Popup_Right.x < Right_Field.x and then Popup_Right.x + Popup_Right.w <= C.width);
+      CuBit.UI.Tooltips.Clear (Tips);
+      Controls.Clear (Map);
+      Draw (C, Map, Wide_State, Wide_Model, 1, Narrow_Field, CuBit_Alloy, Tips => Tips'Unchecked_Access);
+      --  Closed narrow field truncated Wide_Label, so hovering registers a tooltip.
+      CuBit.UI.Tooltips.Pointer_At (Tip_State, Tips, Map, Narrow_Field.x + 10, Narrow_Field.y + 10, 1_000, Tip_Dmg);
+      CuBit.UI.Tooltips.Tick (Tip_State, Tips, 3_000, Tip_Dmg);
+      pragma Assert (CuBit.UI.Tooltips.Visible (Tip_State));
+      pragma Assert (CuBit.UI.Tooltips.Text (Tip_State, Tips) = Wide_Label);
+   end;
+   Put_Line ("PASS combo: keyboard commit/cancel, disabled/empty, 100 retained pointer cycles, overflow/wheel/flip, 609 tiny fields, 10 popup palette/density clips, auto-widen/right-flip/overflow-tips; full-width scrollbar thumbs");
 end Combo_Tests;

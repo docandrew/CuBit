@@ -5,8 +5,6 @@ with Desktop_Log_IO;
 with GNAT.Source_Info;
 with CuBit.Boot_Milestone_Codes;
 with Desktop_Bootstrap_Logs;
-with Desktop_Bootstrap_Notes;
-with Desktop_Startup_Clock;
 with CuBit.Boot_Milestones;
 with Compositor_Transfer_Delta;
 with Desktop_Renderer_Startup;
@@ -431,26 +429,12 @@ procedure main is
       exitProcess (Status);
    end exitCompositor;
    Bootstrap_CPU : Boolean := False;
-   --  The bootstrap screen's stage line (drawBootstrapDiagnostics).
-   Stage_Presenting : aliased constant String := "bootstrap frame (Display)";
-   Waiting_Display  : aliased constant String := "Display to show this frame";
-   Stage_Renderer   : aliased constant String := "renderer startup next";
-   Waiting_GPU      : aliased constant String :=
-     "the render service (intel-gpu) to create the Vulkan device; " &
-     "if this stays, Desktop is blocked there";
-   bootstrapStage   : access constant String := Stage_Presenting'Access;
-   bootstrapWaiting : access constant String := Waiting_Display'Access;
-   --  While the renderer worker runs (Wait_For_Renderer), the bootstrap
-   --  screen is redrawn every Bootstrap_Tick_Ms with the step in progress,
-   --  so a photo shows whether Desktop is alive and where startup stands.
-   --  Renderer_Startup_Budget_Ms bounds the whole startup, whatever the GPU
+   --  Renderer_Startup_Budget_Ms bounds renderer startup, whatever the GPU
    --  stack does (it may block outside IPC too). Each GPU-service call is
    --  bounded separately (5 s, Desktop_Renderer_Startup) and a stalled
    --  service fails the rest at once (Native_GPU_Calls), so a service that
    --  never answers ends startup by the bound; the budget is that plus 1 s.
-   Bootstrap_Tick_Ms          : constant := 500;
    Renderer_Startup_Budget_Ms : constant := 6_000;
-   rendererWorkerActive : Boolean := False;
    rendererStartedMs    : Unsigned_64 := 0;
    bootstrapFrames      : Unsigned_64 := 0;
    bootstrapReleased    : Boolean := False;
@@ -1330,11 +1314,15 @@ procedure main is
 
    type Pointer_Action is
      (DRAG_NONE, DRAG_MOVE, DRAG_RESIZE_E, DRAG_RESIZE_S, DRAG_RESIZE_SE,
-      HIT_MINIMIZE, HIT_CLOSE, HIT_MAXIMIZE, HIT_DOMAIN_PILL);
+      HIT_MINIMIZE, HIT_CLOSE, HIT_MAXIMIZE, HIT_DOMAIN_PILL,
+      DRAG_RESIZE_N, DRAG_RESIZE_W, DRAG_RESIZE_NW, DRAG_RESIZE_NE,
+      DRAG_RESIZE_SW);
    for Pointer_Action use
      (DRAG_NONE => 0, DRAG_MOVE => 1, DRAG_RESIZE_E => 2,
       DRAG_RESIZE_S => 3, DRAG_RESIZE_SE => 4, HIT_MINIMIZE => 5,
-      HIT_CLOSE => 6, HIT_MAXIMIZE => 7, HIT_DOMAIN_PILL => 8);
+      HIT_CLOSE => 6, HIT_MAXIMIZE => 7, HIT_DOMAIN_PILL => 8,
+      DRAG_RESIZE_N => 9, DRAG_RESIZE_W => 10, DRAG_RESIZE_NW => 11,
+      DRAG_RESIZE_NE => 12, DRAG_RESIZE_SW => 13);
    for Pointer_Action'Size use 8;
    dragMode         : Pointer_Action := DRAG_NONE;
    titleClicks : CuBit.Click_Sequences.State;
@@ -1355,6 +1343,7 @@ procedure main is
    --  starts below the title/menu rule (CuBit.UI.Window_Chrome).
    TITLE_HEIGHT : constant Natural := Window_Chrome.Client_Top - Window_Chrome.Rule_Height;
    BORDER_SIZE  : constant Natural := 6;
+   CORNER_SIZE  : constant Natural := 12;
    CLIENT_INSET_X : constant Natural := Window_Chrome.Border_Width;
    CLIENT_INSET_TOP : constant Natural := Window_Chrome.Client_Top;
    CLIENT_INSET_BOTTOM : constant Natural := Window_Chrome.Border_Width;
@@ -3960,11 +3949,15 @@ procedure main is
    end hitSurface;
 
    function hitMode (s : Surface; x, y : Natural) return Pointer_Action is
-      onRight  : constant Boolean :=
-         x + BORDER_SIZE >= s.x + s.w;
-      onBottom : constant Boolean :=
-         y + BORDER_SIZE >= s.y + s.h;
-      inTitle  : constant Boolean :=
+      onLeft     : constant Boolean := x < s.x + BORDER_SIZE;
+      onRight    : constant Boolean := x + BORDER_SIZE >= s.x + s.w;
+      onTop      : constant Boolean := y < s.y + BORDER_SIZE;
+      onBottom   : constant Boolean := y + BORDER_SIZE >= s.y + s.h;
+      nearLeft   : constant Boolean := x < s.x + CORNER_SIZE;
+      nearRight  : constant Boolean := x + CORNER_SIZE >= s.x + s.w;
+      nearTop    : constant Boolean := y < s.y + CORNER_SIZE;
+      nearBottom : constant Boolean := y + CORNER_SIZE >= s.y + s.h;
+      inTitle    : constant Boolean :=
          y >= s.y and then y < s.y + TITLE_HEIGHT;
    begin
       if pointInRect (x, y, closeButtonRect (s)) then
@@ -3985,12 +3978,22 @@ procedure main is
          else
             return DRAG_NONE;
          end if;
-      elsif onRight and then onBottom then
+      elsif (onLeft and then nearTop) or else (onTop and then nearLeft) then
+         return DRAG_RESIZE_NW;
+      elsif (onRight and then nearTop) or else (onTop and then nearRight) then
+         return DRAG_RESIZE_NE;
+      elsif (onLeft and then nearBottom) or else (onBottom and then nearLeft) then
+         return DRAG_RESIZE_SW;
+      elsif (onRight and then nearBottom) or else (onBottom and then nearRight) then
          return DRAG_RESIZE_SE;
-      elsif onRight then
-         return DRAG_RESIZE_E;
+      elsif onTop then
+         return DRAG_RESIZE_N;
       elsif onBottom then
          return DRAG_RESIZE_S;
+      elsif onLeft then
+         return DRAG_RESIZE_W;
+      elsif onRight then
+         return DRAG_RESIZE_E;
       elsif inTitle then
          return DRAG_MOVE;
       else
@@ -4010,10 +4013,14 @@ procedure main is
       end if;
 
       case action is
-         when DRAG_RESIZE_E => return POINTER_RESIZE_HORIZONTAL;
-         when DRAG_RESIZE_S => return POINTER_RESIZE_VERTICAL;
-         when DRAG_RESIZE_SE => return POINTER_RESIZE_DIAGONAL;
-         when others => null;
+         when DRAG_RESIZE_E | DRAG_RESIZE_W =>
+            return POINTER_RESIZE_HORIZONTAL;
+         when DRAG_RESIZE_N | DRAG_RESIZE_S =>
+            return POINTER_RESIZE_VERTICAL;
+         when DRAG_RESIZE_NW | DRAG_RESIZE_NE | DRAG_RESIZE_SW | DRAG_RESIZE_SE =>
+            return POINTER_RESIZE_DIAGONAL;
+         when others =>
+            null;
       end case;
 
       if idx >= 0 and then
@@ -10136,88 +10143,6 @@ procedure main is
       end loop;
    end drawCurrentScene;
 
-   --  Below the bootstrap text (CAP-001 NUC diagnostics): what Desktop does
-   --  next and since when, the latest Warning-or-worse log records
-   --  (device-memory denials, intel-gpu startup failures) and the kernel's
-   --  physical map, as gathered just before this frame (Desktop_Bootstrap_Logs).
-   procedure drawBootstrapDiagnostics is
-      package Notes renames Desktop_Bootstrap_Notes;
-      Fg     : constant Unsigned_32 := 16#00FFFFFF#;
-      Dim    : constant Unsigned_32 := 16#00B0C4D8#;
-      Warn   : constant Unsigned_32 := 16#00FFD060#;
-      Bg     : constant Unsigned_32 := 16#00203648#;
-      Left   : constant := 24;
-      First_Row : constant := 140;
-      Row_Height : constant := CuBit.UI_Metrics.Row_Height;
-      Section_Gap : constant := 10;
-      Kept   : constant Notes.Notes := Desktop_Bootstrap_Logs.Current;
-      Y      : Natural := First_Row;
-      procedure Row (Text : String; Color : Unsigned_32) is
-      begin
-         if Y + Row_Height <= fbHeight then
-            drawUIText (Left, Y, Text, Color, Bg);
-         end if;
-         Y := Y + Row_Height;
-      end Row;
-   begin
-      Row ("Stage: " & bootstrapStage.all & "  (t=" &
-           Unsigned_64'Image (Desktop_Startup_Clock.Elapsed_Ms) & " ms since Desktop started)", Fg);
-      Row ("Waiting on: " & bootstrapWaiting.all, Fg);
-      if rendererWorkerActive then
-         declare
-            Now : constant Unsigned_64 := CuBit.Published_Clock.Milliseconds;
-            Running : constant Unsigned_64 :=
-              (if Now >= rendererStartedMs then Now - rendererStartedMs else 0);
-         begin
-            Row ("Renderer startup step " &
-                 Desktop_Breadcrumbs.Name (Desktop_Startup_Progress.Current) & " for" &
-                 Unsigned_64'Image (Running) & " ms; software at" &
-                 Unsigned_64'Image (Unsigned_64'(Renderer_Startup_Budget_Ms)) &
-                 " ms if not done", Fg);
-         end;
-      end if;
-      Row ("Frame" & Unsigned_64'Image (bootstrapFrames) & "; redrawn every" &
-           Unsigned_64'Image (Unsigned_64'(Bootstrap_Tick_Ms)) &
-           " ms while startup runs (t= frozen: Desktop or Display stopped)", Dim);
-      if Kept.Driver.Length > 0 then
-         Row ("intel-gpu latest: " & Notes.Text_Of (Kept.Driver), Fg);
-      else
-         Row ("intel-gpu latest: no line in the log yet", Dim);
-      end if;
-      Row ("Logs as of t=" & Unsigned_64'Image (Desktop_Bootstrap_Logs.Gathered_At_Ms) &
-           " ms; kernel device-memory denials:" &
-           Unsigned_64'Image (Desktop_Bootstrap_Logs.Kernel_Denials) &
-           (if Unsigned_64 (Kept.Highest_Denial) >= Desktop_Bootstrap_Logs.Kernel_Denials
-            then " (all in the log)"
-            else " (" & Natural'Image (Kept.Highest_Denial) & " reached the log)"), Fg);
-      --  Processes the kernel killed for a fault (count read directly; the
-      --  lines come through logstore), shown apart from other warnings.
-      Row ("Kernel process kills:" & Unsigned_64'Image (Desktop_Bootstrap_Logs.Kernel_Kills) &
-           (if Unsigned_64 (Kept.Highest_Kill) >= Desktop_Bootstrap_Logs.Kernel_Kills
-            then " (all in the log)"
-            else " (" & Natural'Image (Kept.Highest_Kill) & " reached the log)"),
-           (if Desktop_Bootstrap_Logs.Kernel_Kills = 0 then Fg else Warn));
-      for I in 1 .. Kept.Kills_Used loop
-         Row (Notes.Text_Of (Kept.Kills (I)), Warn);
-      end loop;
-      Y := Y + Section_Gap;
-      if Kept.Recent_Used = 0 then
-         Row ("Recent warnings: none (or logstore unavailable)", Dim);
-      else
-         Row ("Recent warnings (latest" & Natural'Image (Kept.Recent_Used) & " of" &
-              Natural'Image (Kept.Shown_Total) & "):", Fg);
-         for I in 1 .. Kept.Recent_Used loop
-            Row (Notes.Text_Of (Kept.Recent (I)), Warn);
-         end loop;
-      end if;
-      if Kept.Map_Used > 0 then
-         Y := Y + Section_Gap;
-         for I in 1 .. Kept.Map_Used loop
-            Row (Notes.Text_Of (Kept.Map (I)), Dim);
-         end loop;
-      end if;
-   end drawBootstrapDiagnostics;
-
    procedure renderOutputBanded (Output : Output_Index; Area : Rect) is
       Band_Height : constant := 256;
       Y           : Natural := Area.y;
@@ -10261,11 +10186,7 @@ procedure main is
       clipEnabled := False;
       compositionExcludedSurface := 0;
       if Bootstrap_CPU then
-         fillRect (0, 0, fbWidth, fbHeight, 16#00203648#, False);
-         drawUIText (24, 32, "CuBit Desktop reached", 16#00FFFFFF#, 16#00203648#);
-         drawUIText (24, 68, "Preparing renderer startup", 16#00FFFFFF#, 16#00203648#);
-         drawUIText (24, 104, "If this remains visible, photograph this screen.", 16#00FFFFFF#, 16#00203648#);
-         drawBootstrapDiagnostics;
+         drawCurrentScene;
       else
          --  The full-repaint oracle's private redraw is not a frame: it is
          --  left out of the per-path attribution.
@@ -15125,37 +15046,74 @@ procedure main is
    end clampWindowRect;
 
    function previewRectFromPointer (s : Surface) return Rect is
-      r : Rect := dragPreviewRect;
+      r          : Rect := (x => s.x, y => s.y, w => s.w, h => s.h);
+      rightEdge  : constant Natural := s.x + s.w;
+      bottomEdge : constant Natural := s.y + s.h;
    begin
-      case dragMode is
-         when DRAG_MOVE =>
-            if cursorX > dragOffsetX then
-               r.x := cursorX - dragOffsetX;
-            else
-               r.x := 0;
-            end if;
-            if cursorY > dragOffsetY then
-               r.y := cursorY - dragOffsetY;
-            else
-               r.y := 0;
-            end if;
-
-         when DRAG_RESIZE_E | DRAG_RESIZE_SE =>
+      if dragMode = DRAG_MOVE then
+         if cursorX > dragOffsetX then
+            r.x := cursorX - dragOffsetX;
+         else
+            r.x := 0;
+         end if;
+         if cursorY > dragOffsetY then
+            r.y := cursorY - dragOffsetY;
+         else
+            r.y := 0;
+         end if;
+      else
+         if dragMode in DRAG_RESIZE_E | DRAG_RESIZE_NE | DRAG_RESIZE_SE then
             if cursorX > s.x + s.minW then
                r.w := cursorX - s.x;
             else
                r.w := s.minW;
             end if;
+         elsif dragMode in DRAG_RESIZE_W | DRAG_RESIZE_NW | DRAG_RESIZE_SW then
+            declare
+               rawX : constant Natural :=
+                  (if cursorX > dragOffsetX then cursorX - dragOffsetX else 0);
+               newW : Natural := (if rightEdge > rawX then rightEdge - rawX else 0);
+               tmpH : Natural := r.h;
+            begin
+               clampSurfaceSize (s, newW, tmpH);
+               if newW > fbWidth then
+                  newW := fbWidth;
+               end if;
+               if newW <= rightEdge then
+                  r.x := rightEdge - newW;
+                  r.w := newW;
+               else
+                  r.x := 0;
+                  r.w := newW;
+               end if;
+            end;
+         end if;
 
-         when others =>
-            null;
-      end case;
-
-      if dragMode = DRAG_RESIZE_S or else dragMode = DRAG_RESIZE_SE then
-         if cursorY > s.y + s.minH then
-            r.h := cursorY - s.y;
-         else
-            r.h := s.minH;
+         if dragMode in DRAG_RESIZE_S | DRAG_RESIZE_SW | DRAG_RESIZE_SE then
+            if cursorY > s.y + s.minH then
+               r.h := cursorY - s.y;
+            else
+               r.h := s.minH;
+            end if;
+         elsif dragMode in DRAG_RESIZE_N | DRAG_RESIZE_NW | DRAG_RESIZE_NE then
+            declare
+               rawY : constant Natural :=
+                  (if cursorY > dragOffsetY then cursorY - dragOffsetY else 0);
+               newH : Natural := (if bottomEdge > rawY then bottomEdge - rawY else 0);
+               tmpW : Natural := r.w;
+            begin
+               clampSurfaceSize (s, tmpW, newH);
+               if newH > fbHeight then
+                  newH := fbHeight;
+               end if;
+               if newH <= bottomEdge then
+                  r.y := bottomEdge - newH;
+                  r.h := newH;
+               else
+                  r.y := 0;
+                  r.h := newH;
+               end if;
+            end;
          end if;
       end if;
 
@@ -20279,22 +20237,17 @@ procedure main is
       end if;
    end Present_Bootstrap;
 
-   --  The renderer worker runs; keep the bootstrap screen alive and log the
-   --  steps it passes, until it finishes or Renderer_Startup_Budget_Ms has
-   --  passed. Finished: it did. Storage_Ready: the bootstrap pool is
-   --  released (no frame of ours in flight), as a renderer requires.
+   --  Wait for the renderer worker until it finishes or Renderer_Startup_Budget_Ms
+   --  has passed, keeping breadcrumbs updated in logstore/serial without flashing
+   --  any diagnostic overlay onto the framebuffer.
    procedure Wait_For_Renderer (Finished, Storage_Ready : out Boolean) is
       Poll_Ms : constant := 10;
       Started : constant Unsigned_64 := nowMs;
-      Next_Tick : Unsigned_64 := Started + Bootstrap_Tick_Ms;
-      In_Flight : Boolean := False;
-      Held_Reported : Boolean := False;
-      Released, Submitted : Boolean;
       Now : Unsigned_64;
       Ignore : Unsigned_64;
    begin
       Finished := False;
-      Storage_Ready := False;
+      Storage_Ready := True;
       loop
          Desktop_Breadcrumbs.Mark (Desktop_Startup_Progress.Current);
          Finished := Desktop_Renderer_Worker.Finished;
@@ -20302,36 +20255,9 @@ procedure main is
          Now := nowMs;
          exit when Now = Unsigned_64'Last or else Now < Started or else
            Now - Started >= Renderer_Startup_Budget_Ms;
-         if In_Flight then
-            Poll_Bootstrap (Released);
-            In_Flight := not Released;
-         end if;
-         if Now >= Next_Tick then
-            Next_Tick := Now + Bootstrap_Tick_Ms;
-            if In_Flight then
-               -- A whole tick without a release: Display still holds the
-               -- frame, so nothing new is drawn into its storage. It is
-               -- polled every turn; drawing resumes once it is released.
-               if not Held_Reported then
-                  Held_Reported := True;
-                  debugPrint ("DESKTOP-BOOTSTRAP: frame" & Unsigned_64'Image (bootstrapFrames) &
-                    " not released in" & Unsigned_64'Image (Unsigned_64'(Bootstrap_Tick_Ms)) &
-                    " ms; waiting for Display" & LF);
-               end if;
-            else
-               Desktop_Bootstrap_Logs.Gather (Desktop_Bootstrap_Logs.Call_Limit_Ms);
-               Submit_Bootstrap (Submitted);
-               In_Flight := Submitted;
-            end if;
-         end if;
          Ignore := CuBit.Waits.Sleep_For (Poll_Ms);
       end loop;
       Desktop_Breadcrumbs.Mark (Desktop_Startup_Progress.Current);
-      if In_Flight then
-         Await_Bootstrap (Bootstrap_Release_Limit_Ms, Released);
-         In_Flight := not Released;
-      end if;
-      Storage_Ready := not In_Flight;
    end Wait_For_Renderer;
 
    procedure Start_Renderer (Allow_GPU : Boolean) is
@@ -20360,9 +20286,7 @@ procedure main is
             debugPrint ("desktop: renderer worker thread unavailable" & LF);
          else
             rendererStartedMs := nowMs;
-            rendererWorkerActive := True;
             Wait_For_Renderer (Finished, Storage_Ready);
-            rendererWorkerActive := False;
             debugPrint ("DESKTOP-BOOTSTRAP: renderer startup " &
               (if Finished then "finished" else "unfinished") & " after" &
               Unsigned_64'Image (nowMs - rendererStartedMs) & " ms; bootstrap frames" &
@@ -20543,14 +20467,9 @@ begin
 
    Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Entered);
    declare Bootstrap_Ready : Boolean; begin
-      --  The one frame shown before renderer startup carries the log
-      --  records gathered so far and names the step that follows, so a
-      --  stall there is photographed with its likely cause.
+      --  Gather startup warnings into logstore/serial telemetry before
+      --  presenting the initial Desktop scene and starting the GPU renderer.
       Desktop_Bootstrap_Logs.Gather_Before_Bootstrap;
-      if Desktop_Renderer_Startup.GPU_Capable then
-         bootstrapStage := Stage_Renderer'Access;
-         bootstrapWaiting := Waiting_GPU'Access;
-      end if;
       Present_Bootstrap (Bootstrap_Ready);
       if not Bootstrap_Ready then
          debugPrint ("DESKTOP-BOOTSTRAP: unconfirmed; software event loop selected" & LF);

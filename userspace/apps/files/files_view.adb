@@ -317,7 +317,7 @@ package body Files_View is
    Drawer_Area, Toolbar_Area : Rect := (others => 0);
    --  Hover tooltips (CuBit.UI.Tooltips): the frame's tips and the one shown.
    package Tooltips renames CuBit.UI.Tooltips;
-   Tips : Tooltips.Tip_Table;
+   Tips : aliased Tooltips.Tip_Table;
    Tip : Tooltips.Tooltip;
    MICROSECONDS_PER_MILLISECOND : constant := 1_000;
 
@@ -3646,7 +3646,8 @@ package body Files_View is
                   procedure Draw_Row is new Tables.Draw_Columns_Row (Cell, Ink);
                begin
                   Draw_Row (C, Box, Colors, P.Columns, Cursor_Here and then Is_Active, False,
-                            Right_Aligned => Right_Columns (P), First_Indent => ICON_INDENT);
+                            Right_Aligned => Right_Columns (P), First_Indent => ICON_INDENT,
+                            Tips => Tips'Access);
                   CuBit.UI.Icons.Draw
                     (With_Clip (C, Box), Box.x + P.Columns.Cell_Padding, Box.y + (ROW_HEIGHT - CuBit.UI.Icons.ICON_SIZE) / 2,
                      (if Id = 0 then CuBit.UI.Icons.Go_Up

@@ -443,7 +443,8 @@ package body CuBit.UI.Tables is
        selected, hot : Boolean;
        textStyle : CuBit.UI.Table_Text_Style := CuBit.UI.Table_Interface_Text;
        Right_Aligned : Column_Flags := NO_COLUMNS;
-       First_Indent : Natural := 0)
+       First_Indent : Natural := 0;
+       Tips : access CuBit.UI.Tooltips.Tip_Table := null)
    is
       Background : constant CuBit.UI.Color :=
         (if selected then colors.selection elsif hot then colors.panel else colors.field);
@@ -486,6 +487,17 @@ package body CuBit.UI.Tables is
             else
                CuBit.UI.Draw_UI_Text_Fitted
                  (c, Text_Box, Text_X, CuBit.UI.Center_Text_Y (Cell_Area), Text, Text_Ink, Background);
+            end if;
+            if Tips /= null and then Text'Length > 0 then
+               declare
+                  Avail_W : constant Natural :=
+                    (if Text_Box.x + Text_Box.w > Text_X
+                     then Text_Box.x + Text_Box.w - Text_X else 0);
+               begin
+                  if Text_Width > Avail_W then
+                     CuBit.UI.Tooltips.Set_Region (Tips.all, Cell_Area, Text);
+                  end if;
+               end;
             end if;
          end;
       end loop;

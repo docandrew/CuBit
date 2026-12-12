@@ -4419,31 +4419,33 @@ package body CuSSH_View is
                Host_G.Card_Close_Rect := (others => 0);
             end if;
 
-            --  Per-Card [Term] [Term | Files] [Files] 3D Segmented Toggle
+            --  Per-Card [ Term | Term + Files | Files ] 3D Segmented Control
             if Right_X > Hdr.x + Seg_Tot + 72 then
                declare
                   SX : constant Natural := Right_X - Seg_Tot;
                begin
                   Host_G.Card_Mode_Rects (Card_Term)  := (SX, Seg_Y, W_Term, Seg_H);
-                  Host_G.Card_Mode_Rects (Card_Split) := (SX + W_Term + 1, Seg_Y, W_Split, Seg_H);
-                  Host_G.Card_Mode_Rects (Card_Files) := (SX + W_Term + W_Split + 2, Seg_Y, W_Files, Seg_H);
+                  Host_G.Card_Mode_Rects (Card_Split) := (SX + W_Term, Seg_Y, W_Split, Seg_H);
+                  Host_G.Card_Mode_Rects (Card_Files) := (SX + W_Term + W_Split, Seg_Y, W_Files, Seg_H);
                   for M_Mode in Card_View_Mode loop
                      declare
                         MR    : constant Rect := Host_G.Card_Mode_Rects (M_Mode);
                         M_Hot : constant Boolean :=
                           not Modal_Active and then not Menu_Open
                           and then App.Hover_Valid and then Contains (MR, App.Hover_X, App.Hover_Y);
-                        Style : constant Button_Style :=
-                          (if M_Mode = Host_G.View_Mode then Button_Active
-                           elsif M_Hot then Button_Hot
-                           else Button_Normal);
                         Lbl   : constant String :=
                           (case M_Mode is
                               when Card_Term  => "Term",
                               when Card_Split => Split_Lbl,
                               when Card_Files => "Files");
                      begin
-                        Draw_Button (C, MR, Colors, Style, Lbl);
+                        Draw_Segment
+                          (C, MR, Colors, Lbl,
+                           selected => M_Mode = Host_G.View_Mode,
+                           hot => M_Hot,
+                           active => False,
+                           isFirst => M_Mode = Card_Term,
+                           isLast => M_Mode = Card_Files);
                      end;
                   end loop;
                   Right_X := (if SX > 8 then SX - 8 else Hdr.x);

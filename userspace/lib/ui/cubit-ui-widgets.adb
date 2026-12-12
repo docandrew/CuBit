@@ -113,11 +113,11 @@ package body CuBit.UI.Widgets is
        bounds : CuBit.UI.Rect;
        colors : CuBit.UI.Theme;
        text : String;
-       muted : Boolean := False)
+       muted : Boolean := False;
+       tips : access CuBit.UI.Tooltips.Tip_Table := null)
    is
       fg : constant CuBit.UI.Color :=
          (if muted then colors.muted else colors.text);
-      bg : constant CuBit.UI.Color := colors.face;
       y : Natural := bounds.y;
    begin
       if CuBit.UI.Is_Empty (bounds) then
@@ -127,7 +127,14 @@ package body CuBit.UI.Widgets is
       if bounds.h > CuBit.UI.UI_Text_Height then
          y := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
       end if;
-      CuBit.UI.Draw_UI_Text_Fitted (c, bounds, bounds.x, y, text, fg, bg);
+      CuBit.UI.Draw_UI_Text_Transparent
+        (CuBit.UI.With_Clip (c, bounds), bounds.x, y,
+         CuBit.UI.Fit_UI_Text (text, bounds.w), fg);
+      if tips /= null and then text'Length > 0
+        and then CuBit.UI.UI_Text_Width (text) > bounds.w
+      then
+         CuBit.UI.Tooltips.Set_Region (tips.all, bounds, text);
+      end if;
    end Label;
 
    function Inner_Rect
@@ -743,22 +750,88 @@ package body CuBit.UI.Widgets is
        colors : CuBit.UI.Theme;
        checked : in out Boolean;
        result : out CuBit.UI.Widget_Result;
-       enabled : Boolean := True)
+       enabled : Boolean := True;
+       label : String := "")
    is
       pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
    begin
       if not enabled then
          result := (others => False);
-         CuBit.UI.Draw_Checkbox (pc, bounds, colors, checked, False, False, enabled => False);
+         CuBit.UI.Draw_Checkbox
+           (pc, bounds, colors, checked, False, False, enabled => False, label => label);
          return;
       end if;
       CuBit.UI.Controls.Add (controls, id, bounds, damage);
       result := CuBit.UI.State.Checkbox
         (st, CuBit.UI.Controls.Bounds (controls, id), checked,
          CuBit.UI.State.Widget_ID (id));
+      if result.activated then
+         CuBit.UI.State.Request_Followup_Render (st);
+      end if;
       CuBit.UI.Draw_Checkbox
-        (pc, bounds, colors, checked, result.hot, result.active);
+        (pc, bounds, colors, checked, result.hot, result.active, enabled => True, label => label);
    end Checkbox;
+
+   procedure Segmented_Control
+      (c : CuBit.UI.Canvas;
+       st : in out CuBit.UI.State.UI_State;
+       controls : in out CuBit.UI.Controls.Control_Map;
+       firstID : CuBit.UI.Controls.Control_ID;
+       bounds : CuBit.UI.Rect;
+       damage : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       labels : Tab_Title_List;
+       selectedIndex : in out Natural;
+       changed : out Boolean;
+       enabled : Boolean := True)
+   is
+      pc : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
+      count : constant Natural := labels'Length;
+      segW : Natural;
+      remW : Natural;
+      x : Natural := bounds.x;
+      res : CuBit.UI.Widget_Result;
+   begin
+      changed := False;
+      if count = 0 or else CuBit.UI.Is_Empty (bounds) then
+         return;
+      end if;
+      if selectedIndex >= count then
+         selectedIndex := 0;
+      end if;
+      segW := bounds.w / count;
+      remW := bounds.w mod count;
+      for i in labels'Range loop
+         declare
+            idx : constant Natural := i - labels'First;
+            w : constant Natural := segW + (if idx < remW then 1 else 0);
+            segRect : constant CuBit.UI.Rect := (x, bounds.y, w, bounds.h);
+            segID : constant CuBit.UI.Controls.Control_ID := firstID + idx;
+            caption : constant String := (if labels (i) = null then "" else labels (i).all);
+         begin
+            if enabled then
+               CuBit.UI.Controls.Add (controls, segID, segRect, damage);
+               res := CuBit.UI.State.Button
+                 (st, CuBit.UI.Controls.Bounds (controls, segID),
+                  CuBit.UI.State.Widget_ID (segID));
+               if res.activated and then selectedIndex /= idx then
+                  selectedIndex := idx;
+                  changed := True;
+                  CuBit.UI.State.Request_Followup_Render (st);
+               end if;
+            else
+               res := (others => False);
+            end if;
+            CuBit.UI.Draw_Segment
+              (pc, segRect, colors, caption,
+               selected => selectedIndex = idx,
+               hot => res.hot, active => res.active,
+               isFirst => idx = 0, isLast => idx = count - 1,
+               enabled => enabled);
+            x := x + w;
+         end;
+      end loop;
+   end Segmented_Control;
 
    procedure Radio_Button
       (c : CuBit.UI.Canvas;

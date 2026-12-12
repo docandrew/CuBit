@@ -9,6 +9,7 @@ with CuBit.UI.Controls;
 with CuBit.Keys;
 with CuBit.UI.Keycaps;
 with CuBit.UI.State;
+with CuBit.UI.Tooltips;
 with CuBit.UI_Metrics;
 
 package CuBit.UI.Widgets is
@@ -37,7 +38,8 @@ package CuBit.UI.Widgets is
        bounds : CuBit.UI.Rect;
        colors : CuBit.UI.Theme;
        text : String;
-       muted : Boolean := False);
+       muted : Boolean := False;
+       tips : access CuBit.UI.Tooltips.Tip_Table := null);
 
    procedure Panel
       (c : CuBit.UI.Canvas;
@@ -203,9 +205,27 @@ package CuBit.UI.Widgets is
        colors : CuBit.UI.Theme;
        checked : in out Boolean;
        result : out CuBit.UI.Widget_Result;
-       enabled : Boolean := True);
+       enabled : Boolean := True;
+       label : String := "");
    --  A disabled checkbox is drawn greyed with its state, and is not a
    --  control: it takes no pointer, focus or toggle (checked is unchanged).
+   --  When label is non-empty, both the box and label are clickable within
+   --  bounds, and toggling requests a follow-up render automatically (UI-064.4).
+
+   --  3D-beveled horizontal mutually-exclusive mode selector (UI-065.1).
+   --  Registers IDs firstID .. firstID + labels'Length - 1 (0-based selectedIndex).
+   procedure Segmented_Control
+      (c : CuBit.UI.Canvas;
+       st : in out CuBit.UI.State.UI_State;
+       controls : in out CuBit.UI.Controls.Control_Map;
+       firstID : CuBit.UI.Controls.Control_ID;
+       bounds : CuBit.UI.Rect;
+       damage : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       labels : Tab_Title_List;
+       selectedIndex : in out Natural;
+       changed : out Boolean;
+       enabled : Boolean := True);
 
    procedure Radio_Button
       (c : CuBit.UI.Canvas;

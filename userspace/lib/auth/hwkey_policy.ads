@@ -25,8 +25,7 @@ with Auth_TOTP;
 with Domain_Policy;
 
 package HWKey_Policy with
-   SPARK_Mode => On,
-   Pure
+   SPARK_Mode => On
 is
    package ATOTP renames Auth_TOTP;
    package DP    renames Domain_Policy;

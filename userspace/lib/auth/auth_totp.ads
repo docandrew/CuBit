@@ -8,7 +8,9 @@
 --  monotonic replay protection (Slice C).
 --
 --  @description
---  Zero heap, zero C, zero runtime dependencies beyond Interfaces.
+--  Zero heap, zero C; delegates SHA-256 and HMAC-SHA-256 to FIPS 140-3
+--  approved SPARKTLSCrypto primitives while isolating RFC 6238 SHA-1 only for
+--  legacy external authenticator apps.
 --  Proved at SPARK level 2 with 0 pragma Assume (tests/auth-hwkey), and
 --  verified against official RFC 6238 Appendix B test vectors.
 ------------------------------------------------------------------------------
@@ -16,8 +18,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 
 package Auth_TOTP with
-   SPARK_Mode => On,
-   Pure
+   SPARK_Mode => On
 is
    Max_Secret_Bytes : constant := 64;
    subtype Secret_Length is Natural range 0 .. Max_Secret_Bytes;

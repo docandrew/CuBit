@@ -39,7 +39,6 @@ package body Bible_Views is
    CHAPTER_BUTTON_WIDTH : constant := 5 * M.Base_Em;
    FACE_BUTTON_WIDTH : constant := 9 * M.Base_Em;
    RED_WIDTH : constant := 7 * M.Base_Em;          --  its checkbox and label
-   CHECKBOX_EDGE : constant := 16;
    SCROLLBAR_WIDTH : constant := 14;
    PLACEHOLDER_INSET : constant := 6;
    --  The sidebar: its default width and the narrowest each part may get.
@@ -912,6 +911,31 @@ package body Bible_Views is
       Save (Bible_Translations.Translation_Preference, Bible_Translations.Abbreviation (Which));
    end Set_Translation;
 
+   Face_Captions : array (CuBit.Reading_Faces.Face_Index) of CB.Text := [others => null];
+
+   procedure Sync_Face_Picker (State : in out View_State; Close : Boolean := False) is
+      use type CB.Text;
+      Count : constant CuBit.Reading_Faces.Face_Count := CuBit.Reading_Faces.Count;
+      Chosen : constant CuBit.Reading_Faces.Face_Count := CuBit.Reading_Faces.Chosen;
+   begin
+      State.Face_Model.Count := Count;
+      for I in 1 .. Count loop
+         declare
+            Face_Text : constant String := CuBit.Reading_Faces.Name (I);
+         begin
+            if Face_Captions (I) = null or else Face_Captions (I).all /= Face_Text then
+               Face_Captions (I) := new String'(Face_Text);
+            end if;
+            State.Face_Model.Choices (I) := (Caption => Face_Captions (I), Enabled => True);
+         end;
+      end loop;
+      if Close then
+         CB.Set_Selection (State.Face_Picker, State.Face_Model, Chosen);
+      else
+         CB.Sync_Selection (State.Face_Picker, State.Face_Model, Chosen);
+      end if;
+   end Sync_Face_Picker;
+
    function Face_Name return String is
      (if CuBit.Reading_Faces.Chosen = 0 then "" else CuBit.Reading_Faces.Name (CuBit.Reading_Faces.Chosen));
 
@@ -920,6 +944,7 @@ package body Bible_Views is
    begin
       if Found > 0 then
          CuBit.Reading_Faces.Choose (Found);
+         Sync_Face_Picker (State, Close => True);
          State.Laid_Out_Width := 0;   --  every width changes
          Save (Bible_Translations.Reading_Face_Preference, Name);
       end if;
@@ -942,6 +967,7 @@ package body Bible_Views is
    end Set_Red_Letters;
    function Red_Letters (State : View_State) return Boolean is (State.Red);
    function Translations_Open (State : View_State) return Boolean is (CB.Is_Open (State.Picker));
+   function Faces_Open (State : View_State) return Boolean is (CB.Is_Open (State.Face_Picker));
    function Red_Runs (State : View_State) return Natural is (State.Red_Count);
 
    --  How light a background is: its luma (ITU-R BT.601), 0 .. 255.
@@ -1067,6 +1093,7 @@ package body Bible_Views is
       if CuBit.Reading_Faces.Find (Saved_Face) > 0 then
          CuBit.Reading_Faces.Choose (CuBit.Reading_Faces.Find (Saved_Face));
       end if;
+      Sync_Face_Picker (State, Close => True);
       --  The translation: the system's language would decide first, once
       --  there is a system-wide setting (none yet); the remembered one, else
       --  the King James Version.
@@ -1137,8 +1164,14 @@ package body Bible_Views is
       Tabs_Width : constant Natural :=
         Natural'Min (PICKER_MAXIMUM, Widest_Caption + 2 * PLACEHOLDER_INSET + PICKER_ARROW);
       Tabs_X : constant Natural := (if Bounds.w > Tabs_Width + GAP then Bounds.x + Bounds.w - Tabs_Width - GAP else 0);
-      Face_X : constant Natural := (if Tabs_X > FACE_BUTTON_WIDTH + GAP then Tabs_X - FACE_BUTTON_WIDTH - GAP else 0);
-      Red_X : constant Natural := (if Face_X > RED_WIDTH + GAP then Face_X - RED_WIDTH - GAP else 0);
+      Face_Width : constant Natural :=
+        (if CuBit.Reading_Faces.Count > 1
+         then Natural'Min (14 * M.Base_Em, CB.Preferred_Width (State.Face_Model, FACE_BUTTON_WIDTH))
+         else 0);
+      Face_X : constant Natural :=
+        (if Face_Width > 0 and then Tabs_X > Face_Width + GAP then Tabs_X - Face_Width - GAP else 0);
+      Red_Anchor : constant Natural := (if Face_X > 0 then Face_X else Tabs_X);
+      Red_X : constant Natural := (if Red_Anchor > RED_WIDTH + GAP then Red_Anchor - RED_WIDTH - GAP else 0);
       Field_X : constant Natural := Bounds.x + GAP + 2 * (NAV_WIDTH + GAP) + GAP;
       --  Previous and Next where the field keeps FIELD_MINIMUM beside them
       --  (else Ctrl+Page Up and Down alone step chapters).
@@ -1183,6 +1216,10 @@ package body Bible_Views is
             Lay_Out (State, Page.w);
          end if;
          State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
+         Fill_Rect (C, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Colors.field);
+         CuBit.UI.Widgets.Vertical_Scrollbar
+           (C, UI, Map, PAGE_SCROLL_ID, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Page, Colors,
+            0, Max_Scroll (State), State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True);
          Fill_Rect (C, Page, Colors.field);
          declare
             PC : constant Canvas := With_Clip (C, Page);
@@ -1237,10 +1274,6 @@ package body Bible_Views is
                end loop;
             end loop;
          end;
-         Fill_Rect (C, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Colors.field);
-         CuBit.UI.Widgets.Vertical_Scrollbar
-           (C, UI, Map, PAGE_SCROLL_ID, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Page, Colors,
-            0, Max_Scroll (State), State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True);
       end;
 
       --  The sidebar.
@@ -1335,22 +1368,8 @@ package body Bible_Views is
       Controls.Add (Map, SEARCH_ID, Field, Toolbar, Pointer_Text);
       Draw_Text_Edit_Field
         (C, Field, Colors, Text, Ed.Cursor (State.Search) - 1,
-         Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False);
-      if Text'Length = 0 then
-         declare
-            --  Draw_Text_Edit_Field places the caret at Field.x + 8; clear it cleanly.
-            Prompt_X : constant Natural := Field.x + 12;
-            Prompt_Y : constant Natural :=
-              Field.y + (CONTROL_HEIGHT - UI_Text_Height) / 2
-              + (if CONTROL_HEIGHT >= UI_Text_Height + 8 then 2 else 0);
-         begin
-            Draw_UI_Text_Transparent
-              (With_Clip (C, Field), Prompt_X, Prompt_Y,
-               Fit_UI_Text ("Go to a passage (John 3:16) or search for words",
-                            (if Field.w > 18 then Field.w - 18 else 0)),
-               Colors.muted);
-         end;
-      end if;
+         Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False,
+         placeholder => "Go to a passage (John 3:16) or search for words");
       if Buttons_X > 0 then
          CuBit.UI.Widgets.Button
            (C, UI, Map, PREVIOUS_ID, (Buttons_X, Control_Y, CHAPTER_BUTTON_WIDTH, CONTROL_HEIGHT), Toolbar, Colors,
@@ -1360,43 +1379,53 @@ package body Bible_Views is
                                    CONTROL_HEIGHT), Toolbar, Colors,
             "Next", Result, retainedInput => True, quiet => True);
       end if;
-      --  The words of Christ in red: a checkbox and its label.
+      --  The words of Christ in red: a single labeled checkbox (entire row clickable).
       if Red_X > 0 then
          declare
             Checked : Boolean := State.Red;
             Available : constant Boolean := Red_Letters_Available (State);
-            Box : constant Rect := (Red_X, Control_Y + (CONTROL_HEIGHT - CHECKBOX_EDGE) / 2, CHECKBOX_EDGE,
-                                    CHECKBOX_EDGE);
+            Box : constant Rect := (Red_X, Control_Y, RED_WIDTH, CONTROL_HEIGHT);
          begin
             --  Greyed where the translation marks no words of Christ.
             CuBit.UI.Widgets.Checkbox (C, UI, Map, RED_ID, Box, Toolbar, Colors, Checked, Result,
-                                       enabled => Available);
-            Draw_UI_Text_Transparent
-              (C, Red_X + CHECKBOX_EDGE + M.Space_S, Control_Y + (CONTROL_HEIGHT - UI_Text_Height) / 2,
-               Fit_UI_Text ("Red letters", RED_WIDTH - CHECKBOX_EDGE - M.Space_S),
-               (if Available then Colors.text else Colors.muted));
+                                       enabled => Available, label => "Red letters");
             if Checked /= State.Red then
                Set_Red_Letters (State, Checked);
                CuBit.UI.State.Request_Followup_Render (UI);
             end if;
          end;
       end if;
-      --  The reading face: its name; a click is the next face offered.
-      if Face_X > 0 and then CuBit.Reading_Faces.Count > 1 then
-         CuBit.UI.Widgets.Button
-           (C, UI, Map, FACE_ID, (Face_X, Control_Y, FACE_BUTTON_WIDTH, CONTROL_HEIGHT), Toolbar, Colors,
-            Fit_UI_Text (Face_Name, FACE_BUTTON_WIDTH - 2 * PLACEHOLDER_INSET), Result,
-            retainedInput => True, quiet => True);
-      end if;
       Draw_Status_Bar (C, Status_Bar, Colors, Status_Text (State),
                        (if Ready (State) then Bible_Translations.Title (State.Which) & "  |  Public Domain"
                         else ""));
-      --  The translation list last: its open list lies over the page.
-      if Tabs_X > 0 then
-         CB.Draw (C, Map, State.Picker, State.Picker_Model, TRANSLATION_BASE,
-                  (Tabs_X, Control_Y, Tabs_Width, CONTROL_HEIGHT), Colors,
-                  Visible_Rows => State.Picker_Model.Count);
-      end if;
+      --  Toolbar dropdowns last: whichever list is open paints over the page and
+      --  above the other closed combo box.
+      declare
+         procedure Draw_Face_Picker is
+         begin
+            if Face_X > 0 and then State.Face_Model.Count > 1 then
+               CB.Draw (C, Map, State.Face_Picker, State.Face_Model, FACE_BASE,
+                        (Face_X, Control_Y, Face_Width, CONTROL_HEIGHT), Colors,
+                        Visible_Rows => State.Face_Model.Count);
+            end if;
+         end Draw_Face_Picker;
+         procedure Draw_Translation_Picker is
+         begin
+            if Tabs_X > 0 then
+               CB.Draw (C, Map, State.Picker, State.Picker_Model, TRANSLATION_BASE,
+                        (Tabs_X, Control_Y, Tabs_Width, CONTROL_HEIGHT), Colors,
+                        Visible_Rows => State.Picker_Model.Count);
+            end if;
+         end Draw_Translation_Picker;
+      begin
+         if CB.Is_Open (State.Face_Picker) then
+            Draw_Translation_Picker;
+            Draw_Face_Picker;
+         else
+            Draw_Face_Picker;
+            Draw_Translation_Picker;
+         end if;
+      end;
       CuBit.UI.State.Finish_Frame (UI);
    end Render;
 
@@ -1480,9 +1509,17 @@ package body Bible_Views is
             Set_Translation (State, Translation'Val (CB.Selection (State.Picker) - 1));
          end if;
       end Picker_Key;
+      procedure Face_Picker_Key (Key : CB.Key; Letter : Character := ' ') is
+         Picked, Handled : Boolean;
+      begin
+         CB.Handle_Key (State.Face_Picker, State.Face_Model, Key, Picked, Handled, Letter);
+         if Picked and then CB.Selection (State.Face_Picker) in 1 .. CuBit.Reading_Faces.Count then
+            Set_Face (State, CuBit.Reading_Faces.Name (CB.Selection (State.Face_Picker)));
+         end if;
+      end Face_Picker_Key;
    begin
       Redraw := True;
-      --  The open translation list takes the keyboard.
+      --  An open toolbar dropdown takes the keyboard.
       if CB.Is_Open (State.Picker) and then Item.Kind in Key_Event | Text_Event then
          if Item.Kind = Text_Event then
             Picker_Key (CB.Type_Character, Item.Character_Value);
@@ -1495,6 +1532,22 @@ package body Bible_Views is
                when Enter => Picker_Key (CB.Commit);
                when Escape | Translations_Key => Picker_Key (CB.Cancel);
                when Tab => Picker_Key (CB.Tab_Key);
+               when others => Redraw := False;
+            end case;
+         end if;
+         return;
+      elsif CB.Is_Open (State.Face_Picker) and then Item.Kind in Key_Event | Text_Event then
+         if Item.Kind = Text_Event then
+            Face_Picker_Key (CB.Type_Character, Item.Character_Value);
+         else
+            case Item.Key is
+               when Up => Face_Picker_Key (CB.Up);
+               when Down => Face_Picker_Key (CB.Down);
+               when Home => Face_Picker_Key (CB.Home);
+               when End_Key => Face_Picker_Key (CB.End_Key);
+               when Enter => Face_Picker_Key (CB.Commit);
+               when Escape => Face_Picker_Key (CB.Cancel);
+               when Tab => Face_Picker_Key (CB.Tab_Key);
                when others => Redraw := False;
             end case;
          end if;
@@ -1569,6 +1622,12 @@ package body Bible_Views is
                begin
                   CB.Handle_Wheel (State.Picker, State.Picker_Model, Item.Steps, Handled);
                end;
+            elsif CB.Is_Open (State.Face_Picker) then
+               declare
+                  Handled : Boolean;
+               begin
+                  CB.Handle_Wheel (State.Face_Picker, State.Face_Model, Item.Steps, Handled);
+               end;
             elsif Point_In_Rect (State.Hover_X, State.Hover_Y, State.Tree_Box) then
                State.Tree_Scroll := Natural (Integer'Max (0, Integer (State.Tree_Scroll) - Item.Steps * WHEEL_LINES));
             else
@@ -1583,15 +1642,30 @@ package body Bible_Views is
             begin
                State.Hover_X := Item.X;
                State.Hover_Y := Item.Y;
-               --  The translation list: its own controls, and while open
-               --  every press (one outside closes it).
+               --  The toolbar dropdowns: their own controls, and while open
+               --  every press (one outside closes the open list).
                if CB.Is_Combo_Control (TRANSLATION_BASE, Target)
                  or else (CB.Is_Open (State.Picker) and then Item.Action = Controls.Pointer_Press)
                then
+                  if Item.Action = Controls.Pointer_Press and then CB.Is_Open (State.Face_Picker) then
+                     CB.Dismiss (State.Face_Picker);
+                  end if;
                   CB.Handle_Pointer (State.Picker, State.Picker_Model, Map, TRANSLATION_BASE, Target, Item.Action,
                                      Picked, Handled);
                   if Picked then
                      Set_Translation (State, Translation'Val (CB.Selection (State.Picker) - 1));
+                  end if;
+                  return;
+               elsif CB.Is_Combo_Control (FACE_BASE, Target)
+                 or else (CB.Is_Open (State.Face_Picker) and then Item.Action = Controls.Pointer_Press)
+               then
+                  if Item.Action = Controls.Pointer_Press and then CB.Is_Open (State.Picker) then
+                     CB.Dismiss (State.Picker);
+                  end if;
+                  CB.Handle_Pointer (State.Face_Picker, State.Face_Model, Map, FACE_BASE, Target, Item.Action,
+                                     Picked, Handled);
+                  if Picked and then CB.Selection (State.Face_Picker) in 1 .. CuBit.Reading_Faces.Count then
+                     Set_Face (State, CuBit.Reading_Faces.Name (CB.Selection (State.Face_Picker)));
                   end if;
                   return;
                end if;
@@ -1605,8 +1679,6 @@ package body Bible_Views is
                         Forward;
                      elsif Target = PREVIOUS_ID and then Controls.Take_Activated (Map, Target) then
                         Step_Chapter (State, Forward => False);
-                     elsif Target = FACE_ID and then Controls.Take_Activated (Map, Target) then
-                        Next_Face (State);
                      elsif Target = NEXT_ID and then Controls.Take_Activated (Map, Target) then
                         Step_Chapter (State, Forward => True);
                      elsif Target >= FIRST_ROW_ID and then Controls.Take_Activated (Map, Target) then

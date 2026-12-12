@@ -118,7 +118,8 @@ package body CuBit.UI.Trees is
        lastSibling : Boolean := False;
        ancestorBranches : Unsigned_64 := 0;
        result : out CuBit.UI.Widget_Result;
-       retainedInput : Boolean := False)
+       retainedInput : Boolean := False;
+       tips : access CuBit.UI.Tooltips.Tip_Table := null)
    is
       bg : CuBit.UI.Color := colors.field;
       fg : CuBit.UI.Color := colors.text;
@@ -206,11 +207,24 @@ package body CuBit.UI.Trees is
       else
          textX := iconX;
       end if;
-      CuBit.UI.Draw_UI_Text
-        (clipped, textX,
-         bounds.y +
-           (if bounds.h > CuBit.UI.UI_Text_Height
-            then (bounds.h - CuBit.UI.UI_Text_Height) / 2 else 0),
-         label, fg, bg);
+      declare
+         textAvailW : constant Natural :=
+           (if bounds.x + bounds.w > textX + 4
+            then bounds.x + bounds.w - textX - 4 else 0);
+         textBox : constant CuBit.UI.Rect :=
+           (x => textX, y => bounds.y, w => textAvailW, h => bounds.h);
+         textY : constant Natural :=
+           bounds.y +
+             (if bounds.h > CuBit.UI.UI_Text_Height
+              then (bounds.h - CuBit.UI.UI_Text_Height) / 2 else 0);
+      begin
+         CuBit.UI.Draw_UI_Text_Fitted
+           (clipped, textBox, textX, textY, label, fg, bg);
+         if tips /= null and then label'Length > 0
+           and then CuBit.UI.UI_Text_Width (label) > textAvailW
+         then
+            CuBit.UI.Tooltips.Set_Region (tips.all, bounds, label);
+         end if;
+      end;
    end Tree_Item;
 end CuBit.UI.Trees;

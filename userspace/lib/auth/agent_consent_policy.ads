@@ -29,8 +29,7 @@ with Domain_Policy;
 with HWKey_Policy;
 
 package Agent_Consent_Policy with
-   SPARK_Mode => On,
-   Pure
+   SPARK_Mode => On
 is
    package Proto renames Agent_Consent_Protocol;
    package DI    renames Domain_Identities;

@@ -1089,6 +1089,27 @@ begin
       Check_Coherent ("picker-list");
       Repaint_All;
       Save_PPM ("15-picker-list");
+      --  Moving the pointer over the open dropdown must move the highlight row.
+      declare
+         Cover : constant CuBit.UI.Rect := Dash_View.Picker_Bounds (View);
+         Row_H : constant Natural := 26;
+         Row1_Y : constant Natural := Cover.y + Cover.h - 4 * Row_H;
+         Row2_Y : constant Natural := Cover.y + Cover.h - 2 * Row_H;
+         D1, D2 : CuBit.UI.Rect := (others => 0);
+      begin
+         Dash_View.Handle (View, (Kind => Dash_View.Pointer_Move, X => Cover.x + Cover.w / 2, Y => Row1_Y, others => <>), D1);
+         if not CuBit.UI.Is_Empty (D1) then
+            Dash_View.Render (View, CuBit.UI.With_Clip (Whole, D1), D1);
+         end if;
+         Dash_View.Handle (View, (Kind => Dash_View.Pointer_Move, X => Cover.x + Cover.w / 2, Y => Row2_Y, others => <>), D2);
+         if not CuBit.UI.Is_Empty (D2) then
+            Dash_View.Render (View, CuBit.UI.With_Clip (Whole, D2), D2);
+         end if;
+         Put_Line ("picker hover: Cover=" & Cover.x'Image & "," & Cover.y'Image & " " & Cover.w'Image & "x" & Cover.h'Image
+                   & " D1=" & D1.w'Image & "x" & D1.h'Image & " D2=" & D2.w'Image & "x" & D2.h'Image);
+         Check (not CuBit.UI.Is_Empty (D2), "moving pointer across open picker dropdown repaints highlight");
+         Check_Coherent ("picker-hover");
+      end;
       Interact (Key (Dash_View.Escape), "picker list cancel");
       Check (Dash_View.Picker_Panel (View) = 1, "Esc closes the list first");
       Choose (Dash_View.Series_Field, "desktop.latency.submit_to_ready");

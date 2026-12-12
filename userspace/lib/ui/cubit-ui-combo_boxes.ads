@@ -1,6 +1,7 @@
 -- Bounded, non-editable native combo box. Draw after surrounding content so
 -- the popup is on top. Rebuild registrations after state or layout changes.
 with CuBit.UI.Controls;
+with CuBit.UI.Tooltips;
 with CuBit.UI_Metrics;
 package CuBit.UI.Combo_Boxes is
    Max_Choices : constant := 64;
@@ -32,17 +33,24 @@ package CuBit.UI.Combo_Boxes is
    procedure Sync_Selection (State : in out Combo_State; Definition : Model;
                              Index : Natural);
    procedure Dismiss (State : in out Combo_State);
+   --  Width needed for a closed combo field to display its widest choice
+   --  without truncation (UI-065.5), at least Min_Width.
+   function Preferred_Width
+     (Definition : Model; Min_Width : Natural := 0) return Natural;
    procedure Draw
      (C : Canvas; Map : in out Controls.Control_Map; State : Combo_State;
       Definition : Model; Base : ID_Base; Bounds : Rect; Colors : Theme;
       Focused : Boolean := False; Enabled : Boolean := True;
-      Row_Height : Positive := Default_Height; Visible_Rows : Positive := 8);
+      Row_Height : Positive := Default_Height; Visible_Rows : Positive := 8;
+      Tips : access Tooltips.Tip_Table := null);
    -- Where Draw puts the open list (empty while closed) for a field at
-   -- Bounds on a canvas Canvas_Height high: damage before drawing, as
+   -- Bounds on a canvas Canvas_Height high (and optionally Canvas_Width wide
+   -- for auto-widening and right-edge flipping): damage before drawing, as
    -- Menus.Popup_Bounds.
    function Popup_Bounds
      (State : Combo_State; Definition : Model; Bounds : Rect; Canvas_Height : Natural;
-      Row_Height : Positive := Default_Height; Visible_Rows : Positive := 8) return Rect;
+      Row_Height : Positive := Default_Height; Visible_Rows : Positive := 8;
+      Canvas_Width : Natural := 0) return Rect;
    type Key is (Toggle, Up, Down, Home, End_Key, Commit, Cancel, Tab_Key,
                 Type_Character);
    -- Route focused input: Alt+Down/F4 -> Toggle, Enter/Space -> Commit,

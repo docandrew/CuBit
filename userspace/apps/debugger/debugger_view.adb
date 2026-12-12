@@ -453,11 +453,10 @@ package body Debugger_View is
    procedure Draw_Status (C : Canvas; Colors : Theme; S : Snapshot; V : View_State) is
       R : constant Rect := V.Regions (Status_Region);
       Left : constant String :=
-        "Cooperative attach (preview)  |  Observe only  |  memory through a read-only grant"
+        "Observe only"
         & (if S.Engine_Note.Length > 0 then "  |  " & Image (S.Engine_Note) else "");
       Right : constant String :=
-        (if S.Generation > 0 then "read " & Ms (S.Read_Cost_Us) & " ms  |  " else "")
-        & "frame " & Ms (V.Stats.Last_Us) & " ms, worst " & Ms (V.Stats.Worst_Us) & " ms";
+        (if S.Generation > 0 then "read " & Ms (S.Read_Cost_Us) & " ms" else "");
    begin
       Draw_Status_Bar (C, R, Colors, Left, Right);
    end Draw_Status;

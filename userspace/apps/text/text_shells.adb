@@ -3,6 +3,7 @@ with CuBit.Appearance;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.Editor;
+with CuBit.UI.File_Dialogs;
 with CuBit.UI.Icons;
 with CuBit.UI.Keycaps;
 with CuBit.Keys;
@@ -19,10 +20,13 @@ package body Text_Shells is
    use Text_Documents;
    use type Text_Hosts.File_Status;
    use type CuBit.UI.Editor.Movement;
+   use type CuBit.UI.File_Dialogs.Dialog_Action;
+   use type CuBit.UI.File_Dialogs.Dialog_Mode;
    use type Text_Syntax.Language;
    use type Text_Search.Options;
 
    package Controls renames CuBit.UI.Controls;
+   package Dialogs renames CuBit.UI.File_Dialogs;
    package Menus renames CuBit.UI.Menus;
    package Tooltips renames CuBit.UI.Tooltips;
    package UI_Keys renames CuBit.Keys;
@@ -231,6 +235,13 @@ package body Text_Shells is
       Selected : Natural := 0;
       Symbols : Symbol_Array;
       Symbol_Count : Natural := 0;
+      --  File picker dialog (Open / Save As).
+      File_Dialog : Dialogs.Dialog_State;
+      Dialog_Dir : String (1 .. 512) := [others => ' '];
+      Dialog_Dir_Len : Natural := 0;
+      Dialog_Pointer_Down : Boolean := False;
+      Dialog_Last_Click_Ms : Unsigned_64 := 0;
+      Dialog_Last_X, Dialog_Last_Y : Natural := 0;
       --  Modal keys.
       Modal : Boolean := False;
       Modal_State : Text_Modal.State;
@@ -429,7 +440,7 @@ package body Text_Shells is
       end if;
    end New_State_Document;
 
-   procedure New_Document (S : in out Shell; Name : String := "untitled.txt") is
+   procedure New_Document (S : in out Shell; Name : String := "New Document") is
    begin
       New_State_Document (S.State.all, Name);
    end New_Document;
@@ -1030,7 +1041,24 @@ package body Text_Shells is
          if Truncated then
             Say (S, "Paste too large: only the first" & Natural'Image (PASTE_CAPACITY / 1_048_576) & " MiB");
          end if;
-         if D /= null and then Length > 0 then
+         if Dialogs.Is_Open (S.File_Dialog) and then Length > 0 then
+            declare
+               Line : String := S.Paste_Buffer (1 .. Natural'Min (Length, CuBit.UI.Editor.MAX_TEXT_LENGTH));
+               procedure Paste_Name (Field : in out CuBit.UI.Editor.Edit_State; Changed : out Boolean) is
+               begin
+                  CuBit.UI.Editor.Insert (Field, Line, Changed);
+               end Paste_Name;
+               procedure Do_Paste is new Dialogs.Edit_Name (Paste_Name);
+            begin
+               for C of Line loop
+                  if C in ASCII.LF | ASCII.CR then
+                     C := ' ';
+                  end if;
+               end loop;
+               Do_Paste (S.File_Dialog);
+               S.Dirty := Union_Rect (S.Dirty, Dialogs.Bounds (S.File_Dialog, S.Bounds.w, S.Bounds.h));
+            end;
+         elsif D /= null and then Length > 0 then
             if S.Focus = Find_Focus or else S.Focus = Replace_Focus or else S.Palette_On then
                declare
                   Changed : Boolean;
@@ -1147,6 +1175,367 @@ package body Text_Shells is
             end if;
       end case;
    end Pump_Save;
+
+   ---------------------------------------------------------------------------
+   --  File picker dialog (CuBit.UI.File_Dialogs).
+
+   function Has_Slash (Path : String) return Boolean is
+   begin
+      for C of Path loop
+         if C = '/' then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Slash;
+
+   function Ensure_Trailing_Slash (Path : String) return String is
+     (if Path'Length = 0 then ""
+      elsif Path (Path'Last) = '/' then Path
+      else Path & "/");
+
+   function Parent_Dir (Path : String) return String is
+      Last : Natural := Path'Last;
+   begin
+      if Path'Length = 0 then
+         return "";
+      end if;
+      if Last > Path'First and then Path (Last) = '/' then
+         Last := Last - 1;
+      end if;
+      for I in reverse Path'First .. Last loop
+         if Path (I) = '/' then
+            return Path (Path'First .. I);
+         end if;
+      end loop;
+      return "";
+   end Parent_Dir;
+
+   function Leaf_Name (Path : String) return String is
+   begin
+      for I in reverse Path'Range loop
+         if Path (I) = '/' then
+            return Path (I + 1 .. Path'Last);
+         end if;
+      end loop;
+      return Path;
+   end Leaf_Name;
+
+   function Suggested_Save_Name (Current : String) return String is
+      Leaf : constant String := Leaf_Name (Current);
+   begin
+      if Leaf'Length = 0 or else Leaf = "New Document" then
+         return "document.txt";
+      else
+         return Leaf;
+      end if;
+   end Suggested_Save_Name;
+
+   function Dialog_Location (S : Shell_State) return String is
+     (S.Dialog_Dir (1 .. S.Dialog_Dir_Len));
+
+   procedure Set_Dialog_Location (S : in out Shell_State; Dir : String) is
+      Clean : constant String := Ensure_Trailing_Slash (Dir);
+      Len : constant Natural := Natural'Min (Clean'Length, S.Dialog_Dir'Length);
+   begin
+      S.Dialog_Dir_Len := Len;
+      if Len > 0 then
+         S.Dialog_Dir (1 .. Len) := Clean (Clean'First .. Clean'First + Len - 1);
+      end if;
+   end Set_Dialog_Location;
+
+   function Matching_Place (S : Shell_State; Dir : String) return Dialogs.Place_Count is
+      Target : constant String := Ensure_Trailing_Slash (Dir);
+      Best : Dialogs.Place_Count := 0;
+      Best_Len : Natural := 0;
+      Count : constant Natural := Natural'Min (Place_Count (S.Host.all), Dialogs.Maximum_Places);
+   begin
+      for K in 1 .. Count loop
+         declare
+            P : constant String := Ensure_Trailing_Slash (Place_Path (S.Host.all, K));
+         begin
+            if P'Length > 0 and then Target'Length >= P'Length
+              and then Target (Target'First .. Target'First + P'Length - 1) = P
+              and then P'Length > Best_Len
+            then
+               Best := K;
+               Best_Len := P'Length;
+            end if;
+         end;
+      end loop;
+      return Best;
+   end Matching_Place;
+
+   function Can_Navigate_Up (S : Shell_State; Dir : String) return Boolean is
+      Current : constant String := Ensure_Trailing_Slash (Dir);
+      Parent : constant String := Parent_Dir (Current);
+   begin
+      return Parent'Length > 0 and then Parent /= Current
+        and then Matching_Place (S, Parent) > 0;
+   end Can_Navigate_Up;
+
+   procedure Refresh_Dialog_Directory (S : in out Shell_State; Dir : String) is
+      Clean : constant String := Ensure_Trailing_Slash (Dir);
+      Folders, Files : CuBit.File_Selection.File_List;
+      Ok : Boolean;
+   begin
+      Set_Dialog_Location (S, Clean);
+      List_Directory (S.Host.all, Clean, Folders, Files, Ok);
+      Dialogs.Set_Directory
+        (S.File_Dialog, Clean, Folders, Files,
+         Can_Go_Up => Can_Navigate_Up (S, Clean),
+         Active_Place => Matching_Place (S, Clean));
+      if not Ok then
+         Dialogs.Set_Error (S.File_Dialog, "Unable to open folder");
+      end if;
+      S.Dirty := Union_Rect (S.Dirty, Dialogs.Bounds (S.File_Dialog, S.Bounds.w, S.Bounds.h));
+   end Refresh_Dialog_Directory;
+
+   procedure Open_File_Dialog (S : in out Shell_State; Mode : Dialogs.Dialog_Mode; Suggested : String) is
+      Places : Dialogs.Place_List;
+      Count : constant Natural := Natural'Min (Place_Count (S.Host.all), Dialogs.Maximum_Places);
+      Folders, Files : CuBit.File_Selection.File_List;
+      Ok : Boolean;
+      D : constant Document_Access := Doc (S);
+      function Initial_Directory return String is
+      begin
+         if D /= null and then Has_Slash (Name (D.all)) then
+            declare
+               P : constant String := Parent_Dir (Name (D.all));
+            begin
+               if P'Length > 0 and then Matching_Place (S, P) > 0 then
+                  return P;
+               end if;
+            end;
+         end if;
+         if Count > 0 then
+            return Ensure_Trailing_Slash (Place_Path (S.Host.all, 1));
+         end if;
+         return "";
+      end Initial_Directory;
+      Dir : constant String := Initial_Directory;
+   begin
+      Close_Menu (S);
+      if S.Palette_On then
+         Close_Palette (S);
+      end if;
+      S.Dialog_Pointer_Down := False;
+      for K in 1 .. Count loop
+         Dialogs.Append_Place (Places, Place_Label (S.Host.all, K));
+      end loop;
+      Set_Dialog_Location (S, Dir);
+      List_Directory (S.Host.all, Dir, Folders, Files, Ok);
+      Dialogs.Show
+        (S.File_Dialog, Mode => Mode, Files => Files, Location => Dir,
+         Suggested_Name => Suggested,
+         Title => (if Mode = Dialogs.Open_File then "Open File" else "Save File As"),
+         Kind => "", Empty => "This folder is empty.");
+      Dialogs.Set_Places (S.File_Dialog, Places, Active_Place => Matching_Place (S, Dir));
+      Dialogs.Set_Directory
+        (S.File_Dialog, Dir, Folders, Files,
+         Can_Go_Up => Can_Navigate_Up (S, Dir),
+         Active_Place => Matching_Place (S, Dir));
+      if not Ok then
+         Dialogs.Set_Error (S.File_Dialog, "Unable to open folder");
+      end if;
+      S.Everything := True;
+   end Open_File_Dialog;
+
+   procedure Apply_Dialog_Action (S : in out Shell_State; Action : Dialogs.Dialog_Action) is
+   begin
+      case Action is
+         when Dialogs.No_Action =>
+            null;
+         when Dialogs.Cancelled =>
+            S.Dialog_Pointer_Down := False;
+            S.Everything := True;
+         when Dialogs.Enter_Folder =>
+            declare
+               Sub : constant String := Dialogs.Selected_Folder (S.File_Dialog);
+            begin
+               if Sub'Length > 0 then
+                  Refresh_Dialog_Directory (S, Dialog_Location (S) & Sub & "/");
+               end if;
+            end;
+         when Dialogs.Go_Up =>
+            declare
+               Parent : constant String := Parent_Dir (Dialog_Location (S));
+            begin
+               if Parent'Length > 0 and then Can_Navigate_Up (S, Dialog_Location (S)) then
+                  Refresh_Dialog_Directory (S, Parent);
+               end if;
+            end;
+         when Dialogs.Select_Place =>
+            declare
+               Idx : constant Natural := Dialogs.Selected_Place (S.File_Dialog);
+            begin
+               if Idx in 1 .. Place_Count (S.Host.all) then
+                  Refresh_Dialog_Directory (S, Place_Path (S.Host.all, Idx));
+               end if;
+            end;
+         when Dialogs.Submit =>
+            declare
+               Picked : constant String := Dialogs.Filename (S.File_Dialog);
+               Op : constant Dialogs.Dialog_Mode := Dialogs.Mode (S.File_Dialog);
+            begin
+               if Picked'Length = 0 then
+                  Dialogs.Set_Error (S.File_Dialog, "Enter a file name");
+                  S.Dirty := Union_Rect (S.Dirty, Dialogs.Bounds (S.File_Dialog, S.Bounds.w, S.Bounds.h));
+                  return;
+               end if;
+               declare
+                  Full : constant String :=
+                    (if Has_Slash (Picked) then Picked else Dialog_Location (S) & Picked);
+                  Replace_Blank : constant Boolean :=
+                    Op = Dialogs.Open_File and then S.Count = 1 and then S.Current = 1
+                    and then S.Load_Tab = 0 and then S.Save_Tab = 0
+                    and then Doc (S) /= null
+                    and then Name (Doc (S).all) = "New Document"
+                    and then Length (Doc (S).all) = 0
+                    and then not Modified (Doc (S).all);
+               begin
+                  Dialogs.Close (S.File_Dialog);
+                  S.Dialog_Pointer_Down := False;
+                  S.Everything := True;
+                  if Op = Dialogs.Open_File then
+                     Open_State (S, Full);
+                     if Replace_Blank and then S.Count = 2 then
+                        Close_Tab (S, 1);
+                     end if;
+                  else
+                     declare
+                        D : constant Document_Access := Doc (S);
+                     begin
+                        if D /= null then
+                           Set_Name (D.all, Full);
+                           Set_Language (D.all, Text_Syntax.Language_Of (Full));
+                           Start_Save (S);
+                        end if;
+                     end;
+                  end if;
+               end;
+            end;
+         when others =>
+            S.Everything := True;
+      end case;
+   end Apply_Dialog_Action;
+
+   procedure Dialog_Key (S : in out Shell_State; Pressed : Chord) is
+      Ev : Dialogs.Dialog_Event := (Shift => Pressed.Shift, Control => Pressed.Control, others => <>);
+      Action : Dialogs.Dialog_Action;
+   begin
+      if Pressed.Control and then not Pressed.Alt and then Pressed.Item = Key_V then
+         Request_Paste (S.Host.all);
+         S.Paste_Pending := True;
+         Poll_Paste (S);
+         return;
+      elsif Pressed.Control and then not Pressed.Alt and then Pressed.Item = Key_C then
+         declare
+            Text : constant String := Dialogs.Filename (S.File_Dialog);
+         begin
+            if Text'Length > 0 then
+               Copy (S.Host.all, Text);
+            end if;
+         end;
+         return;
+      end if;
+      case Pressed.Item is
+         when Escape => Ev.Kind := Dialogs.Escape;
+         when Enter => Ev.Kind := Dialogs.Enter;
+         when Text_Commands.Tab => Ev.Kind := Dialogs.Tab;
+         when Text_Commands.Backspace => Ev.Kind := Dialogs.Backspace;
+         when Text_Commands.Delete => Ev.Kind := Dialogs.Delete;
+         when Text_Commands.Left => Ev.Kind := Dialogs.Left;
+         when Text_Commands.Right => Ev.Kind := Dialogs.Right;
+         when Home => Ev.Kind := Dialogs.Home;
+         when End_Key => Ev.Kind := Dialogs.End_Key;
+         when Text_Commands.Up => Ev.Kind := Dialogs.Up;
+         when Text_Commands.Down => Ev.Kind := Dialogs.Down;
+         when Text_Commands.Page_Up => Ev.Kind := Dialogs.Page_Up;
+         when Text_Commands.Page_Down => Ev.Kind := Dialogs.Page_Down;
+         when Key_A =>
+            if Pressed.Control then
+               Ev.Kind := Dialogs.Select_All;
+            else
+               return;
+            end if;
+         when others =>
+            return;
+      end case;
+      Dialogs.Handle (S.File_Dialog, Ev, S.Bounds.w, S.Bounds.h, Action);
+      S.Dirty := Union_Rect (S.Dirty, Dialogs.Bounds (S.File_Dialog, S.Bounds.w, S.Bounds.h));
+      Apply_Dialog_Action (S, Action);
+   end Dialog_Key;
+
+   procedure Dialog_Text (S : in out Shell_State; Text : String) is
+      Action : Dialogs.Dialog_Action;
+   begin
+      for C of Text loop
+         if Character'Pos (C) in 16#20# .. 16#7E# then
+            Dialogs.Handle
+              (S.File_Dialog, (Kind => Dialogs.Text_Input, Character_Value => C, others => <>),
+               S.Bounds.w, S.Bounds.h, Action);
+            Apply_Dialog_Action (S, Action);
+            exit when not Dialogs.Is_Open (S.File_Dialog);
+         end if;
+      end loop;
+      if Dialogs.Is_Open (S.File_Dialog) then
+         S.Dirty := Union_Rect (S.Dirty, Dialogs.Bounds (S.File_Dialog, S.Bounds.w, S.Bounds.h));
+      end if;
+   end Dialog_Text;
+
+   procedure Dialog_Pointer (S : in out Shell_State; Item : Event) is
+      Ev : Dialogs.Dialog_Event :=
+        (X => Item.X, Y => Item.Y, Shift => Item.Shift, Control => Item.Control, others => <>);
+      Action : Dialogs.Dialog_Action;
+   begin
+      case Item.Action is
+         when Press =>
+            if Item.Time_Ms >= S.Dialog_Last_Click_Ms
+              and then Item.Time_Ms - S.Dialog_Last_Click_Ms <= DOUBLE_CLICK_MS
+              and then abs (Item.X - S.Dialog_Last_X) <= DOUBLE_CLICK_SLOP
+              and then abs (Item.Y - S.Dialog_Last_Y) <= DOUBLE_CLICK_SLOP
+            then
+               Ev.Kind := Dialogs.Double_Click;
+               S.Dialog_Last_Click_Ms := 0;
+               S.Dialog_Pointer_Down := False;
+            else
+               Ev.Kind := Dialogs.Pointer_Down;
+               S.Dialog_Last_Click_Ms := Item.Time_Ms;
+               S.Dialog_Last_X := Item.X;
+               S.Dialog_Last_Y := Item.Y;
+               S.Dialog_Pointer_Down := True;
+            end if;
+         when Move =>
+            Ev.Kind := (if S.Dialog_Pointer_Down then Dialogs.Pointer_Drag else Dialogs.Pointer_Move);
+         when Release =>
+            S.Dialog_Pointer_Down := False;
+            Ev.Kind := Dialogs.Pointer_Up;
+      end case;
+      Dialogs.Handle (S.File_Dialog, Ev, S.Bounds.w, S.Bounds.h, Action);
+      if Dialogs.Is_Open (S.File_Dialog) then
+         S.Dirty := Union_Rect (S.Dirty, Dialogs.Bounds (S.File_Dialog, S.Bounds.w, S.Bounds.h));
+      end if;
+      Apply_Dialog_Action (S, Action);
+   end Dialog_Pointer;
+
+   procedure Dialog_Wheel (S : in out Shell_State; Item : Event) is
+      Action : Dialogs.Dialog_Action;
+      Steps : constant Natural := Natural'Min (abs Item.Steps, 12);
+      Kind : constant Dialogs.Event_Kind :=
+        (if Item.Steps > 0 then Dialogs.Wheel_Up else Dialogs.Wheel_Down);
+   begin
+      for K in 1 .. Steps loop
+         Dialogs.Handle
+           (S.File_Dialog, (Kind => Kind, X => Item.X, Y => Item.Y, others => <>),
+            S.Bounds.w, S.Bounds.h, Action);
+         Apply_Dialog_Action (S, Action);
+         exit when not Dialogs.Is_Open (S.File_Dialog);
+      end loop;
+      if Dialogs.Is_Open (S.File_Dialog) then
+         S.Dirty := Union_Rect (S.Dirty, Dialogs.Bounds (S.File_Dialog, S.Bounds.w, S.Bounds.h));
+      end if;
+   end Dialog_Wheel;
 
    ---------------------------------------------------------------------------
    --  Commands.
@@ -1347,16 +1736,20 @@ package body Text_Shells is
             Open_Palette (S, Anything_Mode, Text);
             Reveal := False;
          when Text_Commands.New_Document =>
-            New_State_Document (S, (if Text'Length > 0 then Text else "untitled.txt"));
+            New_State_Document (S, (if Text'Length > 0 then Text else "New Document"));
          when Text_Commands.Open =>
             if Text'Length > 0 then
                Open_State (S, Text);
             else
-               Open_Palette (S, Open_Mode);
+               Open_File_Dialog (S, Dialogs.Open_File, "");
             end if;
             Reveal := False;
          when Save =>
-            Start_Save (S);
+            if not Has_Slash (Name (D.all)) then
+               Open_File_Dialog (S, Dialogs.Save_File, Suggested_Save_Name (Name (D.all)));
+            else
+               Start_Save (S);
+            end if;
             Reveal := False;
          when Save_As =>
             if Text'Length > 0 then
@@ -1364,8 +1757,7 @@ package body Text_Shells is
                Set_Language (D.all, Text_Syntax.Language_Of (Text));
                Start_Save (S);
             else
-               S.Pending := Save_As;
-               Open_Palette (S, Argument_Mode, Name (D.all));
+               Open_File_Dialog (S, Dialogs.Save_File, Suggested_Save_Name (Name (D.all)));
             end if;
             Reveal := False;
          when Close_Document =>
@@ -1743,6 +2135,10 @@ package body Text_Shells is
       Ok : Boolean;
       Menu_Handled : Boolean;
    begin
+      if Dialogs.Is_Open (S.File_Dialog) then
+         Dialog_Key (S, Pressed);
+         return;
+      end if;
       if not S.Describe and then not S.Palette_On then
          Menu_Key (S, Pressed, Menu_Handled);
          if Menu_Handled then
@@ -1828,6 +2224,10 @@ package body Text_Shells is
    procedure Handle_Text (S : in out Shell_State; Text : String) is
       Changed : Boolean;
    begin
+      if Dialogs.Is_Open (S.File_Dialog) then
+         Dialog_Text (S, Text);
+         return;
+      end if;
       if Menus.Is_Open (S.Menu) then
          --  An open menu takes typed letters as its mnemonics, a space as
          --  Space; anything else closes it and types.
@@ -1968,6 +2368,10 @@ package body Text_Shells is
       Ok : Boolean;
       Menu_Handled : Boolean;
    begin
+      if Dialogs.Is_Open (S.File_Dialog) then
+         Dialog_Pointer (S, Item);
+         return;
+      end if;
       if not S.Palette_On then
          Menu_Pointer (S, Item, Menu_Handled);
          if Menu_Handled then
@@ -2113,7 +2517,7 @@ package body Text_Shells is
          Tip_Damage : Rect;
       begin
          if Item.Kind = Pointer_Event and then Item.Action = Move and then not Menus.Is_Open (St.Menu)
-           and then not St.Palette_On
+           and then not St.Palette_On and then not Dialogs.Is_Open (St.File_Dialog)
          then
             Tooltips.Pointer_At (St.Tip, St.Tips, St.Map, Item.X, Item.Y, St.Now / MICROSECONDS_PER_MILLISECOND,
                                  Tip_Damage);
@@ -2130,7 +2534,9 @@ package body Text_Shells is
          when Text_Event => Handle_Text (St, Item.Text (1 .. Item.Text_Length));
          when Pointer_Event => Handle_Pointer (St, Item);
          when Wheel_Event =>
-            if St.Palette_On then
+            if Dialogs.Is_Open (St.File_Dialog) then
+               Dialog_Wheel (St, Item);
+            elsif St.Palette_On then
                null;
             else
                for K in 1 .. (if St.Split_On then 2 else 1) loop
@@ -2445,7 +2851,9 @@ package body Text_Shells is
             begin
                Text_Editors.Set_Show_Matches (St.Editors (K).all, St.Find_Visible);
                Text_Editors.Prepare (St.Editors (K).all, St.Colors, St.Focus = Editor_Focus and then K = St.Active
-                                                                    and then not St.Palette_On, Damage);
+                                                                    and then not St.Palette_On
+                                                                    and then not Dialogs.Is_Open (St.File_Dialog),
+                                     Damage);
                Result := Union_Rect (Result, Damage);
             end;
          end loop;
@@ -2509,6 +2917,15 @@ package body Text_Shells is
          end if;
          if St.Palette_On and then Intersects (Result, St.Palette_Area) then
             Result := Union_Rect (Result, St.Palette_Area);
+         end if;
+         if Dialogs.Is_Open (St.File_Dialog) then
+            declare
+               Dialog_Box : constant Rect := Dialogs.Bounds (St.File_Dialog, St.Bounds.w, St.Bounds.h);
+            begin
+               if Intersects (Result, Dialog_Box) then
+                  Result := Union_Rect (Result, Dialog_Box);
+               end if;
+            end;
          end if;
       end if;
       St.Dirty := (others => 0);
@@ -2817,8 +3234,17 @@ package body Text_Shells is
          Menus.Draw (Whole, St.Map, St.Menu, St.Menu_Model, MENU_BASE, St.Menu_Area, Colors, Menu_Popup_Width,
                      MENU_ROW_HEIGHT);
       end;
-      if not Menus.Is_Open (St.Menu) and then not St.Palette_On then
+      if not Menus.Is_Open (St.Menu) and then not St.Palette_On and then not Dialogs.Is_Open (St.File_Dialog) then
          Tooltips.Draw (C, St.Tip, St.Tips, Bounds, Colors);
+      end if;
+      if Dialogs.Is_Open (St.File_Dialog) then
+         declare
+            Dialog_Box : constant Rect := Dialogs.Bounds (St.File_Dialog, Bounds.w, Bounds.h);
+         begin
+            if Intersects (Clip, Dialog_Box) then
+               Dialogs.Draw (C, St.File_Dialog, Colors);
+            end if;
+         end;
       end if;
       St.Drawn_Menu := St.Menu_Hash;
       St.Drawn_Toolbar := St.Toolbar_Hash;
@@ -2860,6 +3286,7 @@ package body Text_Shells is
    function Palette_Rows (S : Shell) return Natural is (S.State.Row_Count);
    function Palette_Row (S : Shell; Row : Positive) return String is (Row_Text (S.State.all, Row));
    function Find_Open (S : Shell) return Boolean is (S.State.Find_Visible);
+   function File_Dialog_Open (S : Shell) return Boolean is (Dialogs.Is_Open (S.State.File_Dialog));
    function Open_Menu (S : Shell) return Natural is (Menus.Open_Menu (S.State.Menu));
    function Menu_Bar (S : Shell) return CuBit.UI.Menus.Model is (Build_Menus (S.State.all));
    function Tooltip_Text (S : Shell) return String is (Tooltips.Text (S.State.Tip, S.State.Tips));

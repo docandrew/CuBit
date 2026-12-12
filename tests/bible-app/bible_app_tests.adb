@@ -320,17 +320,22 @@ begin
    end;
    Save ("john-3-red");
 
-   --  The reader's face, live: each face the toolbar's button offers, the
+   --  The reader's face, live: pick each face from the Font dropdown, the
    --  choice saved for the next start.
-   Click (FACE_ID);
-   Check (Face_Name = "Source Serif 4" and then Saved (Reading_Face_Preference) = "Source Serif 4",
-          "the face button: Source Serif 4, remembered");
+   Click (FACE_BASE);
+   Check (Faces_Open (State.all), "clicking the face dropdown opens it");
+   Click (CuBit.UI.Combo_Boxes.Choice_ID (FACE_BASE, 2));
+   Check (not Faces_Open (State.all) and then Face_Name = "Source Serif 4"
+          and then Saved (Reading_Face_Preference) = "Source Serif 4",
+          "the face dropdown: Source Serif 4, remembered");
    Save ("john-3-source-serif-4");
-   Click (FACE_ID);
-   Check (Face_Name = "EB Garamond", "the face button: EB Garamond");
+   Click (FACE_BASE);
+   Click (CuBit.UI.Combo_Boxes.Choice_ID (FACE_BASE, 3));
+   Check (Face_Name = "EB Garamond", "the face dropdown: EB Garamond");
    Save ("john-3-eb-garamond");
-   Click (FACE_ID);
-   Check (Face_Name = "Literata", "the face button wraps to Literata");
+   Click (FACE_BASE);
+   Click (CuBit.UI.Combo_Boxes.Choice_ID (FACE_BASE, 1));
+   Check (Face_Name = "Literata", "the face dropdown: Literata");
    Save ("john-3-literata");
    Clear_Field;
    Type_Text ("Psalm 23");

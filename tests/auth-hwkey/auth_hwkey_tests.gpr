@@ -1,5 +1,7 @@
 --  Hosted tests and SPARK level-2 proofs for PIV, PIV.CCID, Auth_TOTP,
 --  HWKey_Policy, and xHCI USB CCID configuration/role decoding (Slice C).
+with "../../userspace/lib/tls/sparktls_host.gpr";
+
 project Auth_HWKey_Tests is
    for Source_Dirs use
      (".",

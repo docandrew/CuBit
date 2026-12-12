@@ -2056,13 +2056,22 @@ package body CCL_Console_View is
                      end if;
                      case H.Kind is
                         when Mode_Toggle_Hit =>
-                           State.Graph_Mode := not State.Graph_Mode;
-                           State.Popup_Open := False;
-                           Set_Notice
-                             (State,
-                              (if State.Graph_Mode
-                               then "Node-Graph view (wheel to zoom, drag cards/canvas, click [%N] to reference)"
-                               else "Console view"));
+                           declare
+                              Target_Graph : constant Boolean :=
+                                (if H.Item = 1 then True
+                                 elsif H.Item = 0 then False
+                                 else not State.Graph_Mode);
+                           begin
+                              if State.Graph_Mode /= Target_Graph then
+                                 State.Graph_Mode := Target_Graph;
+                                 State.Popup_Open := False;
+                                 Set_Notice
+                                   (State,
+                                    (if State.Graph_Mode
+                                     then "Node-Graph view (wheel to zoom, drag cards/canvas, click [%N] to reference)"
+                                     else "Console view"));
+                              end if;
+                           end;
                         when Graph_Zoom_In_Hit =>
                            NG.Zoom_At
                              (State.Graph_View, State.Graph_Bounds,
@@ -2868,14 +2877,19 @@ package body CCL_Console_View is
            (if State.Notation = CCL.Interfaces.Console.Basic then "BASIC" else "Lisp");
          Brand_X : constant Natural := Bounds.x + MARGIN;
          Y : constant Natural := G.Header.y + (G.Header.h - UI_Text_Height) / 2;
-         Toggle_Lbl : constant String := (if State.Graph_Mode then "Console" else "Graph");
-         Toggle_W : constant Natural := Pill_Width (Toggle_Lbl) + 8;
+         Seg_Console_W : constant Natural := UI_Text_Width ("Console") + 16;
+         Seg_Graph_W : constant Natural := UI_Text_Width ("Graph") + 16;
+         Toggle_W : constant Natural := Seg_Console_W + Seg_Graph_W;
          Toggle_X : constant Natural :=
            Brand_X + 18 + UI_Text_Width ("CCL console");
          Btn_Y : constant Natural := G.Header.y + (G.Header.h - (LH + 2)) / 2;
          Btn_H : constant Natural := LH + 2;
-         Toggle_Area : constant Rect := (Toggle_X, Btn_Y, Toggle_W, Btn_H);
-         Toggle_Hov : constant Boolean := Previous_Hover.Kind = Mode_Toggle_Hit;
+         Console_Area : constant Rect := (Toggle_X, Btn_Y, Seg_Console_W, Btn_H);
+         Graph_Area : constant Rect := (Toggle_X + Seg_Console_W, Btn_Y, Seg_Graph_W, Btn_H);
+         Console_Hov : constant Boolean :=
+           Previous_Hover.Kind = Mode_Toggle_Hit and then Previous_Hover.Item = 0;
+         Graph_Hov : constant Boolean :=
+           Previous_Hover.Kind = Mode_Toggle_Hit and then Previous_Hover.Item = 1;
          T : constant CuBit.UI.Theme := Scrollbar_Theme;
          Bar_X : Natural := Toggle_X + Toggle_W + 8;
          Max_Bar_X : constant Natural := Bounds.x + Bounds.w - MARGIN;
@@ -2887,10 +2901,24 @@ package body CCL_Console_View is
          Draw_Styled_Text_Transparent (C, Brand_X + 12, Y, "CCL", ACCENT, Emphasis_Face, Body_Size);
          Draw_UI_Text_Transparent (C, Brand_X + 12 + Emphasis_Text_Width ("CCL "), Y, "console", INK);
          if Toggle_X + Toggle_W + MARGIN < Bounds.x + Bounds.w then
-            Draw_Bevel_Chip
-              (C, Toggle_Area, Toggle_Lbl,
-               (if State.Graph_Mode then ACCENT else INK), Toggle_Hov);
-            Add_Hit (State, (Mode_Toggle_Hit, Toggle_Area, 0, 0, 0, 0));
+            --  3D-beveled 2-segment mode selector [ Console | Graph ] (UI-065.1).
+            Draw_Segment
+              (C, Console_Area, T, "Console",
+               selected => not State.Graph_Mode, hot => Console_Hov, active => False,
+               isFirst => True, isLast => False);
+            Draw_Segment
+              (C, Graph_Area, T, "Graph",
+               selected => State.Graph_Mode, hot => Graph_Hov, active => False,
+               isFirst => False, isLast => True);
+            --  Register the inactive segment first so test lookup for Mode_Toggle
+            --  occurrence 1 lands on the switch-mode segment.
+            if State.Graph_Mode then
+               Add_Hit (State, (Mode_Toggle_Hit, Console_Area, 0, 0, 0, 0));
+               Add_Hit (State, (Mode_Toggle_Hit, Graph_Area, 1, 0, 0, 0));
+            else
+               Add_Hit (State, (Mode_Toggle_Hit, Graph_Area, 1, 0, 0, 0));
+               Add_Hit (State, (Mode_Toggle_Hit, Console_Area, 0, 0, 0, 0));
+            end if;
          end if;
          --  Undo toolbar button (always available in Console and Graph views!).
          if Bar_X + 24 < Max_Bar_X then
@@ -4929,8 +4957,8 @@ package body CCL_Console_View is
                   when Cell_Ref_Hit => "Click to insert %" & Image (H.First) & " at cursor",
                   when Dep_Chip_Hit => "Depends on %" & Image (H.First) & "  |  click to insert %" & Image (H.First),
                   when Mode_Toggle_Hit =>
-                    (if State.Graph_Mode then "Switch to linear Console view"
-                     else "Switch to 2D Node-Graph view over this live cell DAG"),
+                    (if H.Item = 0 then "Linear Console view"
+                     else "2D Node-Graph view over this live cell DAG"),
                   when Run_Cell_Hit =>
                     (if H.Item in 1 .. CCL.Sessions.Length (State.Session) and then State.Meta (H.Item).Stale
                      then "Upstream input changed; click to re-run effectful cell %" & Image (H.First)

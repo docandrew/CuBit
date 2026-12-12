@@ -86,6 +86,16 @@ package CuBit.UI_Metrics with SPARK_Mode, Pure is
    Control_Padding    : constant := Space_S;
    Control_Height     : constant := Line_Height + 2 * Control_Padding;
    Row_Height         : constant := Control_Height;
+   --  Canonical default control metrics derived from Line_Height / Control_Height
+   --  so dialogs, forms, and toolbars never clip descenders or bevels (UI-064.1).
+   Default_Button_Height         : constant := Control_Height;
+   Default_Input_Height          : constant := Control_Height;
+   Default_Row_Height            : constant := Line_Height + Space_S + 1;
+   Default_Badge_Height          : constant := Line_Height + Space_XS + 1;
+   Default_Checkbox_Size         : constant := Line_Height - Space_XS;
+   Default_Label_Height          : constant := Line_Height + Space_XS;
+   Default_Toolbar_Button_Height : constant := Line_Height + Space_S;
+   Default_Toolbar_Button_Width  : constant := Line_Height + Space_S + Space_XS;
    --  Compact rows: tables, trees, list views, status and path bars.
    Compact_Row_Height : constant := Line_Height + Space_S;
    --  Dense rows: long scanned lists (file panes, log records): a line

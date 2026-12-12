@@ -136,14 +136,21 @@ procedure Main is
          Text (Full, "Enlarge this window to inspect configuration.");
          CuBit.UI.State.Finish_Frame (UI); return;
       end if;
-      Toolbar := (8, 8, Full.w - 16, 38);
+      Toolbar := (8, 8, Full.w - 16, 40);
       CuBit.UI.Widgets.Toolbar (C, Toolbar, Colors);
-      CuBit.UI.Widgets.Button (C, UI, Controls, Refresh_ID, (15, 14, 82, 26),
-                              Toolbar, Colors, "Refresh", Result, retainedInput => True);
-      Text ((110, 15, Toolbar.w - 240, 22), "Machine configuration", True);
-      CuBit.UI.Widgets.Badge (C, (Full.w - 115, 16, 96, 21), Colors,
+      declare
+         Ref_Hint : constant CuBit.Keys.Chord := CuBit.Keys."+" (CuBit.Keys.F5);
+         Ref_W : constant Natural := CuBit.UI.Widgets.Button_Width ("Refresh", Ref_Hint);
+      begin
+         CuBit.UI.Widgets.Button (C, UI, Controls, Refresh_ID, (15, 14, Ref_W, 28),
+                                  Toolbar, Colors, "Refresh", Result, retainedInput => True,
+                                  hint => Ref_Hint);
+         Text ((15 + Ref_W + 12, 16, (if Toolbar.w > Ref_W + 145 then Toolbar.w - Ref_W - 145 else 40), 22),
+               "Machine configuration", True);
+      end;
+      CuBit.UI.Widgets.Badge (C, (Full.w - 115, 17, 96, 22), Colors,
                               "Read only", CuBit.UI.Widgets.Badge_Neutral);
-      Workspace := (8, 52, Full.w - 16, Full.h - 88);
+      Workspace := (8, 54, Full.w - 16, Full.h - 90);
       CuBit.UI.Widgets.Split_Pane (C, UI, Controls, Split_ID, Workspace, Workspace,
         Colors, True, Split, Left, Right, 7, 220, 300, retainedInput => True);
       CuBit.UI.Widgets.Group_Box (C, Left, Colors, "Configuration", Content, 8);
@@ -187,8 +194,8 @@ procedure Main is
       Text ((Content.x, Content.y, Content.w, 24),
             (if Selected = 1 then "Machine context" else T.Key (Model, Selected)));
       Text ((Content.x, Content.y + 26, Content.w, 22),
-        (if Model.Nodes (Selected).Has_Value then "Stored bytes (no declared schema)"
-         else "Namespace / select a setting to read its value"), True);
+        (if Model.Nodes (Selected).Has_Value then "Value"
+         else "Select a setting to view its value"), True);
       Value_Bounds := (Content.x, Content.y + 56, Content.w, Content.h - 56);
       CuBit.UI.Draw_Table_Viewport (C, Value_Bounds, Colors);
       declare
@@ -235,9 +242,8 @@ procedure Main is
          end loop;
       end;
       Draw_Status_Bar (C, (8, Full.h - 30, Full.w - 16, 22), Colors,
-        (if Load_Status /= P.OK then Explain (Load_Status)
-         else "Arrows navigate / Left-Right collapse-expand / F5 refresh"),
-        (if Load_Status /= P.OK and Loaded then "stale snapshot" else "read-only IPC"));
+        (if Load_Status /= P.OK then Explain (Load_Status) else "Ready"),
+        (if Load_Status /= P.OK and Loaded then "Stale" else ""));
       CuBit.UI.State.Finish_Frame (UI);
    end Render;
 

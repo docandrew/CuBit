@@ -63,13 +63,13 @@ package Bible_Views is
    PAGE_SCROLL_ID : constant Controls.Control_ID := 6;
    TREE_SCROLL_ID : constant Controls.Control_ID := 7;
    SPLIT_ID      : constant Controls.Control_ID := 8;
-   FACE_ID       : constant Controls.Control_ID := 9;
    RED_ID        : constant Controls.Control_ID := 13;
-   --  The translation list: its field, choices and shield from here
-   --  (CuBit.UI.Combo_Boxes reserves Max_Choices + 2 identifiers).
+   --  The translation and reading-face dropdowns: each reserves
+   --  Max_Choices + 2 identifiers (CuBit.UI.Combo_Boxes).
    TRANSLATION_BASE : constant CuBit.UI.Combo_Boxes.ID_Base := 20;
+   FACE_BASE        : constant CuBit.UI.Combo_Boxes.ID_Base := 90;
    --  The tree's visible rows, from here.
-   FIRST_ROW_ID  : constant Controls.Control_ID := 100;
+   FIRST_ROW_ID  : constant Controls.Control_ID := 160;
 
    type Page_Mode is
      (Reading,        --  a chapter
@@ -86,8 +86,9 @@ package Bible_Views is
    function Translations_Open (State : View_State) return Boolean;
    --  What the list shows for a translation: "King James Version (English)".
    function Translation_Caption (Which : Translation) return String;
-   --  The reading face: the next one offered (the toolbar's face button),
-   --  or one by name. Saved for the next start.
+   --  The reading face dropdown is open.
+   function Faces_Open (State : View_State) return Boolean;
+   --  The reading face: the next one offered (F8), or one by name. Saved for the next start.
    procedure Next_Face (State : in out View_State);
    procedure Set_Face (State : in out View_State; Name : String);
    function Face_Name return String;
@@ -197,9 +198,11 @@ private
    type View_State is limited record
       Which : Translation := Bible_Translations.DEFAULT;
       Editions : Edition_Array;
-      --  The translation list, one choice per translation in order.
+      --  The translation and reading-face dropdowns.
       Picker : CuBit.UI.Combo_Boxes.Combo_State;
       Picker_Model : CuBit.UI.Combo_Boxes.Model;
+      Face_Picker : CuBit.UI.Combo_Boxes.Combo_State;
+      Face_Model : CuBit.UI.Combo_Boxes.Model;
       Current : Page_Mode := Reading;
       Item : Passage;                          --  the passage shown
       Highlight : Boolean := False;            --  tint Item's verses

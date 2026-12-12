@@ -41,9 +41,12 @@ with CuBit.UI.App;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
 with CuBit.UI.Keycaps;
+with CuBit.UI.Layout.Stacks;
 with CuBit.UI.Line_Edits;
+with CuBit.UI.Menus;
 with CuBit.UI.State;
 with CuBit.UI.Widgets;
+with CuBit.UI_Metrics;
 with HWKey_Protocol;
 with Secrets_Model;
 with Startup;
@@ -56,6 +59,9 @@ procedure Main is
    package HWP  renames HWKey_Protocol;
    package Keys renames CuBit.Keys;
    package KC   renames CuBit.UI.Keycaps;
+   package Menus renames CuBit.UI.Menus;
+   package Metrics renames CuBit.UI_Metrics;
+   package Stacks renames CuBit.UI.Layout.Stacks;
    package CR   renames CuBit.Canonical_Readers;
    package TZ   renames CCL.Setting_Codecs.Trust_Zone;
    package TP   renames CCL.Setting_Codecs.Trust_Policy;
@@ -87,12 +93,42 @@ procedure Main is
    CTL_REFRESH       : constant CuBit.UI.Controls.Control_ID := 10;
 
    --  Modal controls.
-   CTL_MODAL_FIELD1    : constant CuBit.UI.Controls.Control_ID := 20;
-   CTL_MODAL_FIELD2    : constant CuBit.UI.Controls.Control_ID := 21;
-   CTL_MODAL_TOGGLE_KDF : constant CuBit.UI.Controls.Control_ID := 22;
-   CTL_MODAL_SUBMIT    : constant CuBit.UI.Controls.Control_ID := 24;
-   CTL_MODAL_CANCEL    : constant CuBit.UI.Controls.Control_ID := 25;
-   CTL_QR_TOGGLE_SEED  : constant CuBit.UI.Controls.Control_ID := 26;
+   CTL_MODAL_FIELD1      : constant CuBit.UI.Controls.Control_ID := 20;
+   CTL_MODAL_FIELD2      : constant CuBit.UI.Controls.Control_ID := 21;
+   CTL_MODAL_FACTOR_PASS : constant CuBit.UI.Controls.Control_ID := 22;
+   CTL_MODAL_FACTOR_REC  : constant CuBit.UI.Controls.Control_ID := 23;
+   CTL_MODAL_SUBMIT      : constant CuBit.UI.Controls.Control_ID := 24;
+   CTL_MODAL_CANCEL      : constant CuBit.UI.Controls.Control_ID := 25;
+   CTL_QR_TOGGLE_SEED    : constant CuBit.UI.Controls.Control_ID := 26;
+   MENU_ID_BASE          : constant Menus.ID_Base := 500; -- reserves 500..572
+
+   --  Menu command IDs (0 = no action).
+   CMD_UNLOCK_LOCK    : constant Natural := 1;
+   CMD_SAVE_SECRET    : constant Natural := 2;
+   CMD_SECURITY_KEY   : constant Natural := 3;
+   CMD_AUTHENTICATOR  : constant Natural := 4;
+   CMD_BACKUP_KEY     : constant Natural := 5;
+   CMD_REFRESH        : constant Natural := 6;
+   CMD_CLOSE_APP      : constant Natural := 7;
+   CMD_TIER_VAULT     : constant Natural := 10;
+   CMD_TIER_DOMAIN    : constant Natural := 11;
+   CMD_TIER_SYSTEM    : constant Natural := 12;
+   CMD_VIEW_DETAILS   : constant Natural := 13;
+
+   M_VAULT_LBL        : aliased constant String := "Vault";
+   M_VIEW_LBL         : aliased constant String := "View";
+   MI_UNLOCK_LBL      : aliased constant String := "Unlock Vault...";
+   MI_LOCK_LBL        : aliased constant String := "Lock Vault";
+   MI_SAVE_LBL        : aliased constant String := "Save Secret...";
+   MI_HWKEY_LBL       : aliased constant String := "Set Up Security Key";
+   MI_TOTP_LBL        : aliased constant String := "Pair Authenticator App...";
+   MI_BACKUP_LBL      : aliased constant String := "Create Backup Key...";
+   MI_REFRESH_LBL     : aliased constant String := "Refresh";
+   MI_CLOSE_LBL       : aliased constant String := "Close";
+   MI_PERSONAL_LBL    : aliased constant String := "Personal Vault";
+   MI_ROOM_LBL        : aliased constant String := "Current Room";
+   MI_SYSTEM_LBL      : aliased constant String := "System Vault";
+   MI_DETAILS_LBL     : aliased constant String := "Technical Details...";
 
    --  Per-secret row action controls (up to 64 rows).
    CTL_REVOKE_FIRST  : constant CuBit.UI.Controls.Control_ID := 100; -- 100..163
@@ -109,6 +145,7 @@ procedure Main is
    Win      : CuBit.UI.App.Window;
    UI       : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
+   Menu_St  : Menus.Menu_State;
 
    --  Capabilities obtained from Startup.
    Has_Secrets      : Boolean := False;
@@ -829,86 +866,311 @@ procedure Main is
    end Put_Code;
 
    ---------------------------------------------------------------------------
-   --  5. Calm 3D Modals + Power-User Technical Details Modal [D]
+   --  5. Menubar Model & Calm 3D Modals + Power-User Technical Details [D]
    ---------------------------------------------------------------------------
-   procedure Render_Unlock_Modal (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme) is
-      Mod_R  : CuBit.UI.Rect;
-      Res    : CuBit.UI.Widget_Result;
-      Masked : constant String := M.Mask_Bullets (Secret_Edits.Length (Secret_Input)) & "_";
+   function Build_Menu_Model return Menus.Model is
+      Def      : Menus.Model;
+      N        : Natural := 0;
+      Cur_Info : M.Tier_Summary renames Tiers (Active_Tier);
+      Can_Act  : constant Boolean := Has_Secrets and then not Cur_Info.Denied;
+      Unlocked : constant Boolean := Can_Act and then not Cur_Info.Locked;
+      Sys_OK   : constant Boolean := Has_Secrets and then not Tiers (M.Tier_System).Denied;
+
+      procedure Add
+        (Parent : Positive; Cap : Menus.Text; Cmd : Natural; Mn : Character;
+         Hint : Keys.Chord := Keys.No_Chord; Shade : KC.Tone := KC.Neutral;
+         En : Boolean := True; Chk : Boolean := False)
+      is
+      begin
+         if N < Menus.Max_Items then
+            N := N + 1;
+            Def.Items (N) :=
+              (Parent => Parent, Caption => Cap, Hint => Hint, Shade => Shade,
+               Mnemonic => Mn, Command => Cmd, Enabled => En, Checked => Chk, Separator => False);
+         end if;
+      end Add;
+
+      procedure Sep (Parent : Positive) is
+      begin
+         if N < Menus.Max_Items then
+            N := N + 1;
+            Def.Items (N) := (Parent => Parent, Separator => True, others => <>);
+         end if;
+      end Sep;
    begin
-      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (460, Full_R.w - 40), 198,
+      Def.Menu_Count := 2;
+      Def.Menus (1) := (Caption => M_VAULT_LBL'Unrestricted_Access, Mnemonic => 'V');
+      Def.Menus (2) := (Caption => M_VIEW_LBL'Unrestricted_Access,  Mnemonic => 'I');
+
+      Add (1, (if Unlocked then MI_LOCK_LBL'Unrestricted_Access else MI_UNLOCK_LBL'Unrestricted_Access),
+           CMD_UNLOCK_LOCK, (if Unlocked then 'L' else 'U'),
+           (if Unlocked then +Keys.L else +Keys.U),
+           (if Unlocked then KC.Danger else KC.Accent), En => Can_Act);
+      Add (1, MI_SAVE_LBL'Unrestricted_Access, CMD_SAVE_SECRET, 'S', +Keys.S, KC.Accent, En => Unlocked);
+      Sep (1);
+      Add (1, MI_HWKEY_LBL'Unrestricted_Access, CMD_SECURITY_KEY, 'K', +Keys.H);
+      Add (1, MI_TOTP_LBL'Unrestricted_Access, CMD_AUTHENTICATOR, 'A', +Keys.T);
+      Add (1, MI_BACKUP_LBL'Unrestricted_Access, CMD_BACKUP_KEY, 'B', +Keys.R, En => Unlocked);
+      Sep (1);
+      Add (1, MI_REFRESH_LBL'Unrestricted_Access, CMD_REFRESH, 'F', +Keys.F5);
+      Sep (1);
+      Add (1, MI_CLOSE_LBL'Unrestricted_Access, CMD_CLOSE_APP, 'X', +Keys.Escape);
+
+      Add (2, MI_PERSONAL_LBL'Unrestricted_Access, CMD_TIER_VAULT, 'P', Chk => Active_Tier = M.Tier_Vault);
+      Add (2, MI_ROOM_LBL'Unrestricted_Access, CMD_TIER_DOMAIN, 'R', Chk => Active_Tier = M.Tier_Domain);
+      Add (2, MI_SYSTEM_LBL'Unrestricted_Access, CMD_TIER_SYSTEM, 'S', En => Sys_OK, Chk => Active_Tier = M.Tier_System);
+      Sep (2);
+      Add (2, MI_DETAILS_LBL'Unrestricted_Access, CMD_VIEW_DETAILS, 'D', +Keys.D);
+
+      Def.Item_Count := N;
+      return Def;
+   end Build_Menu_Model;
+
+   procedure Execute_Menu_Command (Cmd : Natural; Running : in out Boolean) is
+   begin
+      case Cmd is
+         when CMD_UNLOCK_LOCK =>
+            if Has_Secrets and then not Tiers (Active_Tier).Denied then
+               if Tiers (Active_Tier).Locked then
+                  Open_Unlock_Modal;
+               else
+                  Execute_Lock_Vault;
+               end if;
+            end if;
+         when CMD_SAVE_SECRET   => Open_Store_Modal;
+         when CMD_SECURITY_KEY  => Execute_Enroll_HWKey_Slot;
+         when CMD_AUTHENTICATOR => Execute_Enroll_TOTP;
+         when CMD_BACKUP_KEY    => Execute_Generate_Recovery_Kit;
+         when CMD_REFRESH       => Load_Room_Lock_Rules; Refresh_All; Set_Status ("Refreshed.");
+         when CMD_CLOSE_APP     => Running := False;
+         when CMD_TIER_VAULT    => Active_Tier := M.Tier_Vault;  Refresh_Metadata_List;
+         when CMD_TIER_DOMAIN   => Active_Tier := M.Tier_Domain; Refresh_Metadata_List;
+         when CMD_TIER_SYSTEM   => Active_Tier := M.Tier_System; Refresh_Metadata_List;
+         when CMD_VIEW_DETAILS  => Refresh_All; Active_Modal := Details_Modal;
+         when others            => null;
+      end case;
+   end Execute_Menu_Command;
+
+   procedure Dispatch_Menu_Pointer
+     (Hit_Id  : CuBit.UI.Controls.Control_ID;
+      Kind    : CuBit.UI.Controls.Pointer_Action;
+      Running : in out Boolean;
+      Handled : out Boolean)
+   is
+      Cmd : Natural := 0;
+   begin
+      Menus.Handle_Pointer (Menu_St, Build_Menu_Model, Controls, MENU_ID_BASE, Hit_Id, Kind, Cmd, Handled);
+      if Handled and then Cmd /= 0 then
+         Execute_Menu_Command (Cmd, Running);
+      end if;
+   end Dispatch_Menu_Pointer;
+
+   procedure Render_Unlock_Modal (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme) is
+      Mod_R       : CuBit.UI.Rect;
+      Res         : CuBit.UI.Widget_Result;
+      pragma Warnings (Off, Res);
+      Btn_H       : constant Natural := Metrics.Default_Button_Height;
+      Inp_H       : constant Natural := Metrics.Default_Input_Height;
+      Lbl_H       : constant Natural := Metrics.Default_Label_Height;
+      Factor_Idx  : Natural := Unlock_Factor_Mode'Pos (Unlock_Mode);
+      Body_S      : Stacks.VStack;
+      Row_B, F_B  : Stacks.Box;
+   begin
+      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (470, Full_R.w - 40), 212,
                         "Unlock " & Tier_Title (Active_Tier), Mod_R);
+      Body_S := Stacks.Make_VStack
+        (Stacks.To_Box ((Mod_R.x + 16, Mod_R.y + 40,
+                         (if Mod_R.w > 32 then Mod_R.w - 32 else 0),
+                         (if Mod_R.h > 88 then Mod_R.h - 88 else 0))),
+         Gap => 6);
+
+      Stacks.Take_Top (Body_S, Metrics.Default_Row_Height, Row_B);
+      declare
+         Rad_S : Stacks.HStack := Stacks.Make_HStack (Row_B, Gap => 12);
+      begin
+         Stacks.Take_Left (Rad_S, 140, F_B);
+         CuBit.UI.Widgets.Radio_Button
+           (C, UI, Controls, CTL_MODAL_FACTOR_PASS, Stacks.To_Rect (F_B), Mod_R, Colors,
+            "Passphrase", 0, Factor_Idx, Res);
+         Stacks.Take_Left (Rad_S, 210, F_B);
+         CuBit.UI.Widgets.Radio_Button
+           (C, UI, Controls, CTL_MODAL_FACTOR_REC, Stacks.To_Rect (F_B), Mod_R, Colors,
+            "256-bit Backup Key", 1, Factor_Idx, Res);
+      end;
+      if Factor_Idx <= Unlock_Factor_Mode'Pos (Unlock_Factor_Mode'Last) then
+         Unlock_Mode := Unlock_Factor_Mode'Val (Factor_Idx);
+      end if;
+
+      Stacks.Take_Top (Body_S, Lbl_H, Row_B);
       CuBit.UI.Widgets.Label
-        (C, (Mod_R.x + 16, Mod_R.y + 42, Mod_R.w - 32, CuBit.UI.UI_Text_Height), Colors,
+        (C, Stacks.To_Rect (Row_B), Colors,
          (if Unlock_Mode = Factor_Passphrase then "Enter your vault passphrase:"
           else "Enter your 256-bit backup key:"));
-      CuBit.UI.Widgets.Text_Field
-        (C, UI, Controls, CTL_MODAL_FIELD1, (Mod_R.x + 16, Mod_R.y + 66, Mod_R.w - 32, 28), Mod_R, Colors, Masked, Res);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_TOGGLE_KDF, (Mod_R.x + 16, Mod_R.y + 102, 232, 24), Mod_R, Colors,
-         (if Unlock_Mode = Factor_Passphrase then "Use backup key instead" else "Use passphrase instead"),
-         Res, retainedInput => True, hint => +Keys.Tab);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_SUBMIT, (Mod_R.x + Mod_R.w - 236, Mod_R.y + Mod_R.h - 38, 114, 28), Mod_R, Colors,
-         "Unlock", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Accent);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_CANCEL, (Mod_R.x + Mod_R.w - 114, Mod_R.y + Mod_R.h - 38, 98, 28), Mod_R, Colors,
-         "Cancel", Res, retainedInput => True, hint => +Keys.Escape);
+
+      Stacks.Take_Top (Body_S, Inp_H, Row_B);
+      declare
+         Field_R : constant CuBit.UI.Rect := Stacks.To_Rect (Row_B);
+      begin
+         CuBit.UI.Controls.Add (Controls, CTL_MODAL_FIELD1, Field_R, Mod_R, CuBit.UI.Pointer_Text);
+         CuBit.UI.Draw_Text_Edit_Field
+           (C, Field_R, Colors, Secret_Edits.Content (Secret_Input),
+            Secret_Edits.Cursor (Secret_Input) - 1,
+            Secret_Edits.Selection_First (Secret_Input) - 1,
+            Secret_Edits.Selection_Last (Secret_Input) - 1,
+            focused => True, hot => False, masked => True, mask => CuBit.UI.Per_Character,
+            placeholder => (if Unlock_Mode = Factor_Passphrase then "Vault passphrase" else "Backup key"));
+      end;
+
+      declare
+         Btn_S : Stacks.HStack := Stacks.Make_HStack
+           (Stacks.To_Box ((Mod_R.x + 16, Mod_R.y + Mod_R.h - Btn_H - 12,
+                            (if Mod_R.w > 32 then Mod_R.w - 32 else 0), Btn_H)),
+            Gap => 8);
+         Sub_B, Can_B : Stacks.Box;
+      begin
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Cancel", +Keys.Escape), Can_B);
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Unlock", +Keys.Enter), Sub_B);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_SUBMIT, Stacks.To_Rect (Sub_B), Mod_R, Colors,
+            "Unlock", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Accent);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_CANCEL, Stacks.To_Rect (Can_B), Mod_R, Colors,
+            "Cancel", Res, retainedInput => True, hint => +Keys.Escape);
+      end;
    end Render_Unlock_Modal;
 
    procedure Render_Store_Modal (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme) is
-      Mod_R    : CuBit.UI.Rect;
-      Res      : CuBit.UI.Widget_Result;
-      Name_Txt : constant String := Name_Edits.Content (Name_Input) & (if Focus_Field = 1 then "_" else "");
-      Val_Txt  : constant String := M.Mask_Bullets (Secret_Edits.Length (Secret_Input)) & (if Focus_Field = 2 then "_" else "");
+      Mod_R  : CuBit.UI.Rect;
+      Res    : CuBit.UI.Widget_Result;
+      pragma Warnings (Off, Res);
+      Btn_H  : constant Natural := Metrics.Default_Button_Height;
+      Inp_H  : constant Natural := Metrics.Default_Input_Height;
+      Lbl_H  : constant Natural := Metrics.Default_Label_Height;
+      Body_S : Stacks.VStack;
+      Row_B  : Stacks.Box;
    begin
-      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (460, Full_R.w - 40), 238, "Save a Secret", Mod_R);
-      CuBit.UI.Widgets.Label (C, (Mod_R.x + 16, Mod_R.y + 42, Mod_R.w - 32, CuBit.UI.UI_Text_Height), Colors,
-                              "Name (e.g. wifi/home or api/openai):");
-      CuBit.UI.Widgets.Text_Field (C, UI, Controls, CTL_MODAL_FIELD1, (Mod_R.x + 16, Mod_R.y + 64, Mod_R.w - 32, 26), Mod_R, Colors, Name_Txt, Res);
-      CuBit.UI.Widgets.Label (C, (Mod_R.x + 16, Mod_R.y + 98, Mod_R.w - 32, CuBit.UI.UI_Text_Height), Colors, "Secret value:");
-      CuBit.UI.Widgets.Text_Field (C, UI, Controls, CTL_MODAL_FIELD2, (Mod_R.x + 16, Mod_R.y + 120, Mod_R.w - 32, 26), Mod_R, Colors, Val_Txt, Res);
-      CuBit.UI.Widgets.Label (C, (Mod_R.x + 16, Mod_R.y + 154, Mod_R.w - 32, CuBit.UI.UI_Text_Height), Colors,
-                              "Stored encrypted. Once saved, it cannot be viewed again.", muted => True);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_SUBMIT, (Mod_R.x + Mod_R.w - 230, Mod_R.y + Mod_R.h - 38, 108, 28), Mod_R, Colors,
-         "Save", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Accent);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_CANCEL, (Mod_R.x + Mod_R.w - 114, Mod_R.y + Mod_R.h - 38, 98, 28), Mod_R, Colors,
-         "Cancel", Res, retainedInput => True, hint => +Keys.Escape);
+      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (470, Full_R.w - 40), 252, "Save a Secret", Mod_R);
+      Body_S := Stacks.Make_VStack
+        (Stacks.To_Box ((Mod_R.x + 16, Mod_R.y + 40,
+                         (if Mod_R.w > 32 then Mod_R.w - 32 else 0),
+                         (if Mod_R.h > 88 then Mod_R.h - 88 else 0))),
+         Gap => 5);
+
+      Stacks.Take_Top (Body_S, Lbl_H, Row_B);
+      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Row_B), Colors, "Secret name:");
+      Stacks.Take_Top (Body_S, Inp_H, Row_B);
+      declare
+         Field1 : constant CuBit.UI.Rect := Stacks.To_Rect (Row_B);
+      begin
+         CuBit.UI.Controls.Add (Controls, CTL_MODAL_FIELD1, Field1, Mod_R, CuBit.UI.Pointer_Text);
+         CuBit.UI.Draw_Text_Edit_Field
+           (C, Field1, Colors, Name_Edits.Content (Name_Input),
+            Name_Edits.Cursor (Name_Input) - 1,
+            Name_Edits.Selection_First (Name_Input) - 1,
+            Name_Edits.Selection_Last (Name_Input) - 1,
+            focused => Focus_Field = 1, hot => False, placeholder => "e.g. wifi/home or api/openai");
+      end;
+
+      Stacks.Skip_V (Body_S, 4);
+      Stacks.Take_Top (Body_S, Lbl_H, Row_B);
+      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Row_B), Colors, "Secret value:");
+      Stacks.Take_Top (Body_S, Inp_H, Row_B);
+      declare
+         Field2 : constant CuBit.UI.Rect := Stacks.To_Rect (Row_B);
+      begin
+         CuBit.UI.Controls.Add (Controls, CTL_MODAL_FIELD2, Field2, Mod_R, CuBit.UI.Pointer_Text);
+         CuBit.UI.Draw_Text_Edit_Field
+           (C, Field2, Colors, Secret_Edits.Content (Secret_Input),
+            Secret_Edits.Cursor (Secret_Input) - 1,
+            Secret_Edits.Selection_First (Secret_Input) - 1,
+            Secret_Edits.Selection_Last (Secret_Input) - 1,
+            focused => Focus_Field = 2, hot => False, masked => True, mask => CuBit.UI.Per_Character,
+            placeholder => "Enter secret value");
+      end;
+
+      Stacks.Skip_V (Body_S, 4);
+      Stacks.Take_Top (Body_S, Lbl_H, Row_B);
+      CuBit.UI.Widgets.Label
+        (C, Stacks.To_Rect (Row_B), Colors,
+         "Stored encrypted. Once saved, it cannot be viewed again.", muted => True);
+
+      declare
+         Btn_S : Stacks.HStack := Stacks.Make_HStack
+           (Stacks.To_Box ((Mod_R.x + 16, Mod_R.y + Mod_R.h - Btn_H - 12,
+                            (if Mod_R.w > 32 then Mod_R.w - 32 else 0), Btn_H)),
+            Gap => 8);
+         Sub_B, Can_B : Stacks.Box;
+      begin
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Cancel", +Keys.Escape), Can_B);
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Save", +Keys.Enter), Sub_B);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_SUBMIT, Stacks.To_Rect (Sub_B), Mod_R, Colors,
+            "Save", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Accent);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_CANCEL, Stacks.To_Rect (Can_B), Mod_R, Colors,
+            "Cancel", Res, retainedInput => True, hint => +Keys.Escape);
+      end;
    end Render_Store_Modal;
 
    procedure Render_Recovery_Modal (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme) is
       Mod_R   : CuBit.UI.Rect;
       Sheet_R : CuBit.UI.Rect;
       Res     : CuBit.UI.Widget_Result;
+      pragma Warnings (Off, Res);
+      Btn_H   : constant Natural := Metrics.Default_Button_Height;
+      Body_S  : Stacks.VStack;
+      Row_B   : Stacks.Box;
    begin
-      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (500, Full_R.w - 40), 248, "Your Backup Key", Mod_R);
+      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (500, Full_R.w - 40), 252, "Your Backup Key", Mod_R);
+      Body_S := Stacks.Make_VStack
+        (Stacks.To_Box ((Mod_R.x + 16, Mod_R.y + 40,
+                         (if Mod_R.w > 32 then Mod_R.w - 32 else 0),
+                         (if Mod_R.h > 88 then Mod_R.h - 88 else 0))),
+         Gap => 8);
+
+      Stacks.Take_Top (Body_S, Metrics.Default_Badge_Height, Row_B);
       CuBit.UI.Widgets.Badge
-        (C, (Mod_R.x + 16, Mod_R.y + 40, Mod_R.w - 32, 22), Colors,
+        (C, Stacks.To_Rect (Row_B), Colors,
          (if Recovery_Slot_Enrolled then "Saved to your vault" else "Backup key ready"),
          style => CuBit.UI.Widgets.Badge_Good);
-      Sheet_R := (Mod_R.x + 16, Mod_R.y + 70, Mod_R.w - 32, 72);
+
+      Stacks.Take_Top (Body_S, 72, Row_B);
+      Sheet_R := Stacks.To_Rect (Row_B);
       Draw_Sunken_Box (C, Sheet_R, Colors.field, Colors);
       CuBit.UI.Draw_UI_Text (C, Sheet_R.x + 12, Sheet_R.y + 6, "Write this down and store it somewhere safe:", Colors.muted, Colors.field);
       Put_Code (C, Sheet_R.x + 12, Sheet_R.y + 28, Sheet_R.w - 24, Recovery_Line1, Colors.text, Colors.field);
       Put_Code (C, Sheet_R.x + 12, Sheet_R.y + 46, Sheet_R.w - 24, Recovery_Line2, Colors.text, Colors.field);
-      CuBit.UI.Widgets.Label (C, (Mod_R.x + 16, Mod_R.y + 152, Mod_R.w - 32, CuBit.UI.UI_Text_Height), Colors,
-                              "Cleared from memory as soon as you close this window.", muted => True);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_CANCEL, (Mod_R.x + Mod_R.w - 134, Mod_R.y + Mod_R.h - 38, 118, 28), Mod_R, Colors,
-         "Done", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Accent);
+
+      Stacks.Take_Top (Body_S, Metrics.Default_Label_Height, Row_B);
+      CuBit.UI.Widgets.Label
+        (C, Stacks.To_Rect (Row_B), Colors,
+         "Cleared from memory as soon as you close this window.", muted => True);
+
+      declare
+         Btn_S : Stacks.HStack := Stacks.Make_HStack
+           (Stacks.To_Box ((Mod_R.x + 16, Mod_R.y + Mod_R.h - Btn_H - 12,
+                            (if Mod_R.w > 32 then Mod_R.w - 32 else 0), Btn_H)),
+            Gap => 8);
+         Done_B : Stacks.Box;
+      begin
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Done", +Keys.Enter), Done_B);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_CANCEL, Stacks.To_Rect (Done_B), Mod_R, Colors,
+            "Done", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Accent);
+      end;
    end Render_Recovery_Modal;
 
    procedure Render_QR_Modal (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme) is
       Mod_R  : CuBit.UI.Rect;
       Res    : CuBit.UI.Widget_Result;
+      pragma Warnings (Off, Res);
+      Btn_H  : constant Natural := Metrics.Default_Button_Height;
       Mod_Px : constant Natural := 4;
       Quiet  : constant Natural := 12;
       QR_Box : constant Natural := Auth_QR.Matrix_Size * Mod_Px + Quiet * 2;
       QR_X, QR_Y, Info_X, Info_W, IY : Natural;
    begin
-      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (500, Full_R.w - 40), 284, "Pair Authenticator App", Mod_R);
+      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (500, Full_R.w - 40), 286, "Pair Authenticator App", Mod_R);
       QR_X := Mod_R.x + 18;
       QR_Y := Mod_R.y + 44;
       Info_X := QR_X + QR_Box + 18;
@@ -926,21 +1188,21 @@ procedure Main is
          end loop;
       end if;
 
-      CuBit.UI.Widgets.Label (C, (Info_X, IY, Info_W, CuBit.UI.UI_Text_Height), Colors, "Current Code:", muted => True);
+      CuBit.UI.Widgets.Label (C, (Info_X, IY, Info_W, Metrics.Default_Label_Height), Colors, "Current Code:", muted => True);
       Draw_Sunken_Box (C, (Info_X, IY + 22, Info_W, 36), Colors.field, Colors);
       Put_Code (C, Info_X + 12, IY + 31, Info_W - 24,
                 M.Format_TOTP_6 (TOTP_Code_Now) & "   (" & M.Format_Natural (TOTP_Secs_Left) & "s)",
                 Colors.accent, Colors.field);
       Draw_Sunken_Bar (C, (Info_X, IY + 66, Info_W, 10), Colors, (TOTP_Secs_Left * 100) / 30,
                        (if TOTP_Secs_Left <= 5 then Colors.danger else Colors.good));
-      CuBit.UI.Widgets.Label (C, (Info_X, IY + 84, Info_W, CuBit.UI.UI_Text_Height), Colors, "Scan with your phone app.", muted => True);
+      CuBit.UI.Widgets.Label (C, (Info_X, IY + 84, Info_W, Metrics.Default_Label_Height), Colors, "Scan with your phone app.", muted => True);
       IY := IY + 108;
 
       if QR_Show_Manual and then TOTP_Base32_Len > 0 then
          declare
             First_End : constant Natural := Natural'Min (TOTP_Base32_Len, 16);
          begin
-            CuBit.UI.Widgets.Label (C, (Info_X, IY, Info_W, CuBit.UI.UI_Text_Height), Colors, "Manual Key:", muted => True);
+            CuBit.UI.Widgets.Label (C, (Info_X, IY, Info_W, Metrics.Default_Label_Height), Colors, "Manual Key:", muted => True);
             Put_Code (C, Info_X, IY + 18, Info_W, TOTP_Base32_Buf (1 .. First_End), Colors.text, Colors.face);
             if TOTP_Base32_Len > First_End then
                Put_Code (C, Info_X, IY + 34, Info_W, TOTP_Base32_Buf (First_End + 1 .. TOTP_Base32_Len), Colors.text, Colors.face);
@@ -948,13 +1210,22 @@ procedure Main is
          end;
       else
          CuBit.UI.Widgets.Button
-           (C, UI, Controls, CTL_QR_TOGGLE_SEED, (Info_X, IY, 156, 24), Mod_R, Colors,
+           (C, UI, Controls, CTL_QR_TOGGLE_SEED, (Info_X, IY, CuBit.UI.Widgets.Button_Width ("Show manual key"), Btn_H), Mod_R, Colors,
             "Show manual key", Res, retainedInput => True);
       end if;
 
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_CANCEL, (Mod_R.x + Mod_R.w - 114, Mod_R.y + Mod_R.h - 38, 98, 28), Mod_R, Colors,
-         "Done", Res, retainedInput => True, hint => +Keys.Escape, shade => KC.Accent);
+      declare
+         Btn_S : Stacks.HStack := Stacks.Make_HStack
+           (Stacks.To_Box ((Mod_R.x + 16, Mod_R.y + Mod_R.h - Btn_H - 12,
+                            (if Mod_R.w > 32 then Mod_R.w - 32 else 0), Btn_H)),
+            Gap => 8);
+         Done_B : Stacks.Box;
+      begin
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Done", +Keys.Escape), Done_B);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_CANCEL, Stacks.To_Rect (Done_B), Mod_R, Colors,
+            "Done", Res, retainedInput => True, hint => +Keys.Escape, shade => KC.Accent);
+      end;
    end Render_QR_Modal;
 
    procedure Render_Forget_Confirm_Modal
@@ -962,45 +1233,73 @@ procedure Main is
    is
       Mod_R      : CuBit.UI.Rect;
       Res        : CuBit.UI.Widget_Result;
+      pragma Warnings (Off, Res);
+      Btn_H      : constant Natural := Metrics.Default_Button_Height;
       Target_Str : constant String :=
         (if Pending_Forget_Len > 0 then Pending_Forget_Name (1 .. Pending_Forget_Len) else "secret");
+      Body_S     : Stacks.VStack;
+      Row_B      : Stacks.Box;
    begin
-      Draw_Modal_Frame (C, Full_R, Colors, 420, 156, "Remove Secret?", Mod_R, Danger => True);
-      CuBit.UI.Widgets.Label (C, (Mod_R.x + 14, Mod_R.y + 44, Mod_R.w - 28, 22), Colors,
-                              "Permanently delete """ & Target_Str & """?");
-      CuBit.UI.Widgets.Label (C, (Mod_R.x + 14, Mod_R.y + 68, Mod_R.w - 28, 22), Colors,
-                              "This cannot be undone after sealing the vault.", muted => True);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_CANCEL, (Mod_R.x + Mod_R.w - 236, Mod_R.y + Mod_R.h - 38, 100, 28), Mod_R, Colors,
-         "Cancel", Res, retainedInput => True, hint => +Keys.Escape);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_SUBMIT, (Mod_R.x + Mod_R.w - 126, Mod_R.y + Mod_R.h - 38, 112, 28), Mod_R, Colors,
-         "Remove", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Danger);
+      Draw_Modal_Frame (C, Full_R, Colors, 430, 166, "Remove Secret?", Mod_R, Danger => True);
+      Body_S := Stacks.Make_VStack
+        (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + 42,
+                         (if Mod_R.w > 28 then Mod_R.w - 28 else 0),
+                         (if Mod_R.h > 88 then Mod_R.h - 88 else 0))),
+         Gap => 4);
+      Stacks.Take_Top (Body_S, Metrics.Default_Label_Height, Row_B);
+      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Row_B), Colors, "Permanently delete """ & Target_Str & """?");
+      Stacks.Take_Top (Body_S, Metrics.Default_Label_Height, Row_B);
+      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Row_B), Colors, "This cannot be undone after sealing the vault.", muted => True);
+
+      declare
+         Btn_S : Stacks.HStack := Stacks.Make_HStack
+           (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + Mod_R.h - Btn_H - 12,
+                            (if Mod_R.w > 28 then Mod_R.w - 28 else 0), Btn_H)),
+            Gap => 8);
+         Rem_B, Can_B : Stacks.Box;
+      begin
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Remove", +Keys.Enter), Rem_B);
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Cancel", +Keys.Escape), Can_B);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_CANCEL, Stacks.To_Rect (Can_B), Mod_R, Colors,
+            "Cancel", Res, retainedInput => True, hint => +Keys.Escape);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_SUBMIT, Stacks.To_Rect (Rem_B), Mod_R, Colors,
+            "Remove", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Danger);
+      end;
    end Render_Forget_Confirm_Modal;
 
    procedure Render_Details_Modal (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme) is
       Code_H   : constant Natural := CuBit.UI.Code_Text_Height;
       Box_H    : constant Natural := 28 + Code_H * 3 + 6;
+      Btn_H    : constant Natural := Metrics.Default_Button_Height;
       Mod_R    : CuBit.UI.Rect;
-      Y        : Natural;
       Res      : CuBit.UI.Widget_Result;
+      pragma Warnings (Off, Res);
       Cur_Info : M.Tier_Summary renames Tiers (Active_Tier);
       Sys_Info : M.Tier_Summary renames Tiers (M.Tier_System);
+      Body_S   : Stacks.VStack;
 
       procedure Draw_KV_Box (Title, L1, L2, L3 : String) is
-         Box_R : constant CuBit.UI.Rect := (Mod_R.x + 14, Y, Mod_R.w - 28, Box_H);
+         Row_B : Stacks.Box;
+         Box_R : CuBit.UI.Rect;
       begin
+         Stacks.Take_Top (Body_S, Box_H, Row_B);
+         Box_R := Stacks.To_Rect (Row_B);
          Draw_Sunken_Box (C, Box_R, Colors.field, Colors);
          CuBit.UI.Draw_UI_Text (C, Box_R.x + 10, Box_R.y + 5, Title, Colors.accent, Colors.field);
          Put_Code (C, Box_R.x + 10, Box_R.y + 25, Box_R.w - 20, L1, Colors.text, Colors.field);
          Put_Code (C, Box_R.x + 10, Box_R.y + 25 + Code_H, Box_R.w - 20, L2, Colors.text, Colors.field);
          Put_Code (C, Box_R.x + 10, Box_R.y + 25 + 2 * Code_H, Box_R.w - 20, L3, Colors.muted, Colors.field);
-         Y := Y + Box_H + 10;
       end Draw_KV_Box;
    begin
-      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (650, Full_R.w - 40), 44 + (Box_H + 10) * 3 + 46,
+      Draw_Modal_Frame (C, Full_R, Colors, Natural'Min (650, Full_R.w - 40), 44 + (Box_H + 10) * 3 + 48,
                         "Technical Details (FIPS 140-3 & Vault Internals)", Mod_R);
-      Y := Mod_R.y + 38;
+      Body_S := Stacks.Make_VStack
+        (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + 38,
+                         (if Mod_R.w > 28 then Mod_R.w - 28 else 0),
+                         (if Mod_R.h > 86 then Mod_R.h - 86 else 0))),
+         Gap => 10);
 
       Draw_KV_Box
         ("Cryptographic Envelope",
@@ -1025,14 +1324,24 @@ procedure Main is
          "System Tier (Tier_System): "
          & (if Sys_Info.Denied then "TCB Only (Denied)"
             elsif not Sys_Info.Locked then "Unlocked (TCB)" else "Sealed (TCB)"),
-         "Write-only metadata: 0x0D2E | " & M.Format_Natural (Room_Count) & " trust.zone.* rules");
+         "Write-only metadata | " & M.Format_Natural (Room_Count) & " trust.zone.* rules");
 
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_REFRESH, (Mod_R.x + 14, Mod_R.y + Mod_R.h - 38, 110, 28), Mod_R, Colors,
-         "Refresh", Res, retainedInput => True, hint => +Keys.F5);
-      CuBit.UI.Widgets.Button
-        (C, UI, Controls, CTL_MODAL_CANCEL, (Mod_R.x + Mod_R.w - 114, Mod_R.y + Mod_R.h - 38, 100, 28), Mod_R, Colors,
-         "Close", Res, retainedInput => True, hint => +Keys.Escape, shade => KC.Accent);
+      declare
+         Btn_S : Stacks.HStack := Stacks.Make_HStack
+           (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + Mod_R.h - Btn_H - 12,
+                            (if Mod_R.w > 28 then Mod_R.w - 28 else 0), Btn_H)),
+            Gap => 8);
+         Ref_B, Cls_B : Stacks.Box;
+      begin
+         Stacks.Take_Left (Btn_S, CuBit.UI.Widgets.Button_Width ("Refresh", +Keys.F5), Ref_B);
+         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Close", +Keys.Escape), Cls_B);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_REFRESH, Stacks.To_Rect (Ref_B), Mod_R, Colors,
+            "Refresh", Res, retainedInput => True, hint => +Keys.F5);
+         CuBit.UI.Widgets.Button
+           (C, UI, Controls, CTL_MODAL_CANCEL, Stacks.To_Rect (Cls_B), Mod_R, Colors,
+            "Close", Res, retainedInput => True, hint => +Keys.Escape, shade => KC.Accent);
+      end;
    end Render_Details_Modal;
 
    ---------------------------------------------------------------------------
@@ -1043,13 +1352,16 @@ procedure Main is
       C        : constant CuBit.UI.Canvas := CuBit.UI.App.Canvas (Win_Arg);
       Colors   : constant CuBit.UI.Theme  := CuBit.UI.Current_Theme;
       Full_R   : constant CuBit.UI.Rect   := CuBit.UI.App.Full_Rect (Win_Arg);
+      Menu_H   : constant Natural := Metrics.Menu_Bar_Height;
       Status_H : constant Natural := 24;
-      Body_H   : constant Natural := (if Full_R.h > Status_H + 16 then Full_R.h - Status_H - 16 else 300);
+      Body_Y   : constant Natural := Full_R.y + Menu_H + 8;
+      Body_H   : constant Natural := (if Full_R.h > Menu_H + Status_H + 16 then Full_R.h - Menu_H - Status_H - 16 else 300);
       Side_W   : constant Natural := 204;
-      Side_R   : constant CuBit.UI.Rect := (8, 8, Side_W, Body_H);
+      Menu_R   : constant CuBit.UI.Rect := (Full_R.x, Full_R.y, Full_R.w, Menu_H);
+      Side_R   : constant CuBit.UI.Rect := (8, Body_Y, Side_W, Body_H);
       Main_X   : constant Natural := Side_R.x + Side_R.w + 8;
       Main_W   : constant Natural := (if Full_R.w > Main_X + 8 then Full_R.w - Main_X - 8 else 400);
-      Main_R   : constant CuBit.UI.Rect := (Main_X, 8, Main_W, Body_H);
+      Main_R   : constant CuBit.UI.Rect := (Main_X, Body_Y, Main_W, Body_H);
       Status_R : constant CuBit.UI.Rect := (0, Full_R.h - Status_H, Full_R.w, Status_H);
       Text_H   : constant Natural := CuBit.UI.UI_Text_Height;
       Res      : CuBit.UI.Widget_Result;
@@ -1342,8 +1654,6 @@ procedure Main is
             else
                CuBit.UI.Widgets.Disabled_Button (C, (MX, Bar_Y, 162, 28), Colors, "+ Save Secret");
             end if;
-            Put_UI (C, MX + 176, Bar_Y + 5, (if MW > 180 then MW - 180 else 40),
-                    "Saved secrets stay hidden and can never be read back.", Colors.muted, Colors.face);
          end;
       end;
 
@@ -1353,13 +1663,20 @@ procedure Main is
       CuBit.UI.Draw_Status_Parts
         (C, Status_R, Colors,
          left  => Status_Text,
-         right => "U/L: Lock"
-                  & CuBit.UI.PART_SEPARATOR & "S: Save"
-                  & CuBit.UI.PART_SEPARATOR & "R: Backup"
-                  & CuBit.UI.PART_SEPARATOR & "D: Details");
+         right => Tier_Title (Active_Tier));
 
       -----------------------------------------------------------------------
-      --  D. Active 3D Modal Overlay
+      --  D. Standard Menubar (drawn after content so dropdowns win hit-tests)
+      -----------------------------------------------------------------------
+      declare
+         M_Def : constant Menus.Model := Build_Menu_Model;
+      begin
+         Menus.Draw (C, Controls, Menu_St, M_Def, MENU_ID_BASE, Menu_R, Colors,
+                     Popup_Width => Menus.Required_Width (M_Def));
+      end;
+
+      -----------------------------------------------------------------------
+      --  E. Active 3D Modal Overlay
       -----------------------------------------------------------------------
       case Active_Modal is
          when No_Modal             => null;
@@ -1416,8 +1733,8 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
-      pragma Unreferenced (Running);
-      Changed : Boolean := False;
+      Changed  : Boolean := False;
+      Menu_Hit : Boolean := False;
    begin
       if Event.kind = CuBit.UI.App.INPUT_TEXT and then Active_Modal in Unlock_Modal | Store_Modal then
          if Swallow_Next_Text then
@@ -1480,7 +1797,25 @@ procedure Main is
       end if;
 
       if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         declare
+            Chord   : constant Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
+            Cmd     : Natural := 0;
+            Handled : Boolean := False;
+         begin
+            Menus.Handle_Chord (Menu_St, Build_Menu_Model, Chord, Cmd, Handled);
+            if Handled then
+               if Cmd /= 0 then
+                  Execute_Menu_Command (Cmd, Running);
+                  if Active_Modal in Unlock_Modal | Store_Modal then
+                     Swallow_Next_Text := True;
+                  end if;
+               end if;
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               return;
+            end if;
+         end;
          case CuBit.UI.Input.Key_Of (Event) is
+            when Keys.Escape => Running := False;
             when Keys.U =>
                if Has_Secrets and then not Tiers (Active_Tier).Denied and then Tiers (Active_Tier).Locked then
                   Open_Unlock_Modal;
@@ -1506,15 +1841,49 @@ procedure Main is
          return;
       end if;
 
-      if Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
+      if Event.kind = CuBit.UI.App.INPUT_POINTER_DOWN and then Active_Modal = No_Modal then
          declare
             Hit : constant CuBit.UI.Controls.Control_ID :=
               CuBit.UI.Controls.Hit (Controls, CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event));
          begin
+            Dispatch_Menu_Pointer (Hit, CuBit.UI.Controls.Pointer_Press, Running, Menu_Hit);
+            if Menu_Hit then
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+               return;
+            end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE and then Active_Modal = No_Modal then
+         declare
+            Hit      : constant CuBit.UI.Controls.Control_ID :=
+              CuBit.UI.Controls.Hit (Controls, CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event));
+            Old_Hot  : constant Natural := Menus.Hot_Title (Menu_St);
+            Old_Sel  : constant Natural := Menus.Selected_Item (Menu_St);
+            Old_Open : constant Natural := Menus.Open_Menu (Menu_St);
+         begin
+            Dispatch_Menu_Pointer (Hit, CuBit.UI.Controls.Pointer_Move, Running, Menu_Hit);
+            if Menu_Hit or else Menus.Hot_Title (Menu_St) /= Old_Hot
+              or else Menus.Selected_Item (Menu_St) /= Old_Sel
+              or else Menus.Open_Menu (Menu_St) /= Old_Open
+            then
+               Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+            end if;
+         end;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_UP then
+         declare
+            Hit : constant CuBit.UI.Controls.Control_ID :=
+              CuBit.UI.Controls.Hit (Controls, CuBit.UI.Input.Pointer_X (Event), CuBit.UI.Input.Pointer_Y (Event));
+         begin
+            if Active_Modal = No_Modal then
+               Dispatch_Menu_Pointer (Hit, CuBit.UI.Controls.Pointer_Release, Running, Menu_Hit);
+               if Menu_Hit then
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  return;
+               end if;
+            end if;
             if Hit = CTL_MODAL_CANCEL then
                Close_Active_Modal;
-            elsif Hit = CTL_MODAL_TOGGLE_KDF then
-               Unlock_Mode := (if Unlock_Mode = Factor_Passphrase then Factor_Recovery_HKDF else Factor_Passphrase);
+            elsif Hit = CTL_MODAL_FACTOR_PASS then Unlock_Mode := Factor_Passphrase;
+            elsif Hit = CTL_MODAL_FACTOR_REC  then Unlock_Mode := Factor_Recovery_HKDF;
             elsif Hit = CTL_QR_TOGGLE_SEED then QR_Show_Manual := not QR_Show_Manual;
             elsif Hit = CTL_MODAL_FIELD1   then Focus_Field := 1;
             elsif Hit = CTL_MODAL_FIELD2   then Focus_Field := 2;

@@ -24,6 +24,11 @@ package CuBit.UI is
       h : Natural := 0;
    end record;
 
+   --  Distinct type for incoming partial-repaint repair regions so callers
+   --  cannot accidentally pass a repair clip as a control's hit/invalidation
+   --  area (UI-064.4).
+   type Repair_Region is new Rect;
+
    type Canvas is record
       addr : System.Address := System.Null_Address;
       width : Natural := 0;
@@ -494,7 +499,8 @@ package CuBit.UI is
       (c : Canvas; r : Rect; colors : Theme; text : String;
        cursor, selectionStart, selectionEnd : Natural;
        focused : Boolean; hot : Boolean; suggestion : String := "";
-       masked : Boolean := False; mask : Mask_Style := Fixed_Length);
+       masked : Boolean := False; mask : Mask_Style := Fixed_Length;
+       placeholder : String := "");
    --  A masked (secret) field never shows its content. Fixed_Length shows
    --  Secret_Mask whatever the text's length, so the length is hidden too;
    --  the caret sits after the mask and any selection covers it.
@@ -539,10 +545,19 @@ package CuBit.UI is
        styles : Text_Style_Spans;
        focused : Boolean; hot : Boolean; firstColumn : Positive := 1);
    --  Disabled (enabled False): greyed, the face colour with a muted edge
-   --  and mark; it still shows whether it is checked.
+   --  and mark; it still shows whether it is checked. When label is non-empty,
+   --  draws the checkbox square on the left and the clipped transparent label
+   --  to its right within r (UI-064.4).
    procedure Draw_Checkbox
       (c : Canvas; r : Rect; colors : Theme;
        checked : Boolean; hot : Boolean; active : Boolean;
+       enabled : Boolean := True;
+       label : String := "");
+   --  One segment of a 3D-beveled horizontal segmented control (UI-065.1).
+   procedure Draw_Segment
+      (c : Canvas; r : Rect; colors : Theme;
+       label : String; selected : Boolean; hot : Boolean; active : Boolean;
+       isFirst : Boolean := False; isLast : Boolean := False;
        enabled : Boolean := True);
    procedure Draw_Radio_Button
       (c : Canvas; r : Rect; colors : Theme;

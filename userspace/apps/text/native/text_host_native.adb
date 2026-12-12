@@ -1,8 +1,10 @@
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Directory_Pages;
 with CuBit.Filesystem_Queues;
 with CuBit.Filesystems;
 with CuBit.Monotonic;
 with CuBit.UI.Clipboard;
+with CuBit.Waits;
 
 package body Text_Host_Native is
    package FQ renames CuBit.Filesystem_Queues;
@@ -15,9 +17,11 @@ package body Text_Host_Native is
    --  names both, back to back), then a data area for each.
    LOAD_PATH_AT : constant := 0;
    SAVE_PATH_AT : constant := MAXIMUM_NAME;
-   DATA_AT : constant := 3 * MAXIMUM_NAME;
-   PAGE_BYTES : constant := 4_096;
-   SAVE_SUFFIX : constant String := ".text-save";
+   DIR_PATH_AT  : constant := 3 * MAXIMUM_NAME;
+   DIR_DATA_AT  : constant := 4 * MAXIMUM_NAME;
+   PAGE_BYTES   : constant := 4_096;
+   DATA_AT      : constant := DIR_DATA_AT + PAGE_BYTES;
+   SAVE_SUFFIX  : constant String := ".text-save";
 
 
    function Half (H : Host) return Unsigned_64 is
@@ -96,7 +100,7 @@ package body Text_Host_Native is
    function Last_Load (H : Host) return Load_Times is (H.Times);
 
    --  Where a submitted request's token is kept.
-   type Tag_Slot is (Load_Slot, Save_Slot, No_Slot);
+   type Tag_Slot is (Load_Slot, Save_Slot, Dir_Slot, No_Slot);
 
    function Submit (H : in out Host; Request : FQ.Request; Slot : Tag_Slot) return Boolean is
       Tag : FS.Token := 0;
@@ -108,7 +112,8 @@ package body Text_Host_Native is
       case Slot is
          when Load_Slot => H.Load_Tag := Tag;
          when Save_Slot => H.Save_Tag := Tag;
-         when No_Slot => null;
+         when Dir_Slot  => H.Dir_Tag  := Tag;
+         when No_Slot   => null;
       end case;
       return True;
    end Submit;
@@ -141,6 +146,9 @@ package body Text_Host_Native is
          elsif H.Save_Tag /= 0 and then Item.Tag = H.Save_Tag then
             H.Save_Answer := (True, Item.Answer.Status, Item.Answer.Value);
             H.Save_Tag := 0;
+         elsif H.Dir_Tag /= 0 and then Item.Tag = H.Dir_Tag then
+            H.Dir_Answer := (True, Item.Answer.Status, Item.Answer.Value);
+            H.Dir_Tag := 0;
          end if;
       end loop;
    end Drain;
@@ -434,4 +442,200 @@ package body Text_Host_Native is
      (H.Offered (Index).Text (1 .. H.Offered (Index).Length));
    --  Names are already scoped ("@nvme:0/Documents/notes.txt").
    function Display_Name (H : Host; Name : String) return String is (Name);
+
+   procedure Sort_Names (List : in out CuBit.File_Selection.File_List) is
+      use CuBit.File_Selection;
+      function Lower (C : Character) return Character is
+        (if C in 'A' .. 'Z' then Character'Val (Character'Pos (C) + 32) else C);
+      function Less (A, B : File_Name) return Boolean is
+         N : constant Natural := Natural'Min (A.Length, B.Length);
+      begin
+         for K in 1 .. N loop
+            if Lower (A.Text (K)) /= Lower (B.Text (K)) then
+               return Lower (A.Text (K)) < Lower (B.Text (K));
+            end if;
+         end loop;
+         return A.Length < B.Length;
+      end Less;
+      Tmp : File_Name;
+   begin
+      if List.Count < 2 then
+         return;
+      end if;
+      for I in 2 .. List.Count loop
+         Tmp := List.Names (I);
+         declare
+            J : Natural := I - 1;
+         begin
+            while J >= 1 and then Less (Tmp, List.Names (J)) loop
+               List.Names (J + 1) := List.Names (J);
+               J := J - 1;
+            end loop;
+            List.Names (J + 1) := Tmp;
+         end;
+      end loop;
+   end Sort_Names;
+
+   procedure Call_Dir
+     (H : in out Host; Request : FQ.Request;
+      Status : out Unsigned_32; Value : out Unsigned_64; Replied : out Boolean)
+   is
+      Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 2_000;
+      Ignore : Unsigned_64;
+   begin
+      Status := 0;
+      Value := 0;
+      Replied := False;
+      H.Dir_Answer := (others => <>);
+      if not Submit (H, Request, Dir_Slot) then
+         return;
+      end if;
+      loop
+         Drain (H);
+         if H.Dir_Answer.Held then
+            Status := H.Dir_Answer.Status;
+            Value := H.Dir_Answer.Value;
+            H.Dir_Answer := (others => <>);
+            Replied := True;
+            return;
+         end if;
+         exit when CuBit.Monotonic.Milliseconds >= Deadline;
+         Ignore := CuBit.Waits.Sleep_For (1);
+      end loop;
+   end Call_Dir;
+
+   procedure List_Directory
+     (H : in out Host; Folder : String;
+      Folders, Files : out CuBit.File_Selection.File_List; Ok : out Boolean)
+   is
+      package V2 renames CuBit.Directory_Pages;
+      Status : Unsigned_32;
+      Handle, Pages, Dummy : Unsigned_64;
+      Replied, Valid, Ended, Accepted : Boolean;
+      Copy : V2.Page;
+      Entries : V2.Entry_Count;
+      Used : V2.Used_Bytes;
+      Resume, Stamp : Unsigned_64;
+      Maximum_Pages : constant := 64;
+      function Query_Path return String is
+         Last : Natural := Folder'Last;
+      begin
+         --  Keep "@alias/" root slash intact; trim trailing slash on subpaths.
+         if Folder'Length > 1 and then Folder (Last) = '/' then
+            declare
+               First_Slash : Natural := Folder'First;
+            begin
+               while First_Slash <= Last and then Folder (First_Slash) /= '/' loop
+                  First_Slash := First_Slash + 1;
+               end loop;
+               if First_Slash < Last then
+                  Last := Last - 1;
+               end if;
+            end;
+         end if;
+         return Folder (Folder'First .. Last);
+      end Query_Path;
+      Target : constant String := Query_Path;
+   begin
+      Folders := (others => <>);
+      Files := (others => <>);
+      Ok := False;
+      if not FS.Is_Open (H.Session) or else Target'Length = 0 or else Target'Length > MAXIMUM_NAME then
+         return;
+      end if;
+      Put (H, DIR_PATH_AT, Target);
+      Call_Dir (H, (Operation => FQ.Queue_Open_Directory, Length => Unsigned_64 (Target'Length),
+                    Arena_Offset => DIR_PATH_AT, others => <>), Status, Handle, Replied);
+      if not Replied then
+         return;
+      elsif Status = Text_Host_Native.Files.REPLY_NOT_FOUND then
+         Ok := True;
+         return;
+      elsif Status /= Text_Host_Native.Files.REPLY_OK then
+         return;
+      end if;
+      Ok := True;
+      for Page_Count in 1 .. Maximum_Pages loop
+         Call_Dir (H, (Operation => FQ.Queue_Read_Directory, Options => FQ.Directory_Metadata,
+                       Handle => Handle, Length => V2.Page_Bytes, Arena_Offset => DIR_DATA_AT,
+                       others => <>), Status, Pages, Replied);
+         exit when not Replied or else Status /= Text_Host_Native.Files.REPLY_OK or else Pages = 0;
+         declare
+            Shared : constant V2.Page with Import, Address => FS.Arena (H.Session) + Storage_Offset (DIR_DATA_AT);
+         begin
+            Copy := Shared;
+         end;
+         V2.Check (Copy, Valid, Entries, Used, Ended, Resume, Stamp);
+         exit when not Valid;
+         declare
+            Offset : Natural := V2.Header_Bytes;
+            Item : V2.Facts;
+            Name : V2.Name_Bytes;
+            Length : V2.Name_Length;
+            Next : Natural;
+            Got_Entry : Boolean;
+         begin
+            for E in 1 .. Entries loop
+               V2.Get (Copy, Offset, Used, Item, Name, Length, Next, Got_Entry);
+               exit when not Got_Entry;
+               declare
+                  Text : String (1 .. Length);
+                  Is_Save_Tmp : Boolean := False;
+               begin
+                  for K in 1 .. Length loop
+                     Text (K) := Character'Val (Name (K));
+                  end loop;
+                  if Length > SAVE_SUFFIX'Length
+                    and then Text (Length - SAVE_SUFFIX'Length + 1 .. Length) = SAVE_SUFFIX
+                  then
+                     Is_Save_Tmp := True;
+                  end if;
+                  if Text /= "." and then Text /= ".." and then not Is_Save_Tmp then
+                     if Item.Kind = V2.Kind_Directory then
+                        CuBit.File_Selection.Append (Folders, Text, Accepted);
+                     elsif Item.Kind = V2.Kind_File then
+                        CuBit.File_Selection.Append (Files, Text, Accepted);
+                     end if;
+                  end if;
+               end;
+               Offset := Next;
+            end loop;
+         end;
+         exit when Ended;
+      end loop;
+      Call_Dir (H, (Operation => FQ.Queue_Close_Directory, Handle => Handle, others => <>),
+                Status, Dummy, Replied);
+      Sort_Names (Folders);
+      Sort_Names (Files);
+   end List_Directory;
+
+   function Place_Count (H : Host) return Natural is
+      pragma Unreferenced (H);
+   begin
+      return 4;
+   end Place_Count;
+
+   function Place_Label (H : Host; Index : Positive) return String is
+      pragma Unreferenced (H);
+   begin
+      case Index is
+         when 1 => return "Documents";
+         when 2 => return "Work";
+         when 3 => return "Room";
+         when 4 => return "System";
+         when others => return "";
+      end case;
+   end Place_Label;
+
+   function Place_Path (H : Host; Index : Positive) return String is
+      pragma Unreferenced (H);
+   begin
+      case Index is
+         when 1 => return "@system/Documents/";
+         when 2 => return "@system/work/";
+         when 3 => return "@zone/";
+         when 4 => return "@system/";
+         when others => return "";
+      end case;
+   end Place_Path;
 end Text_Host_Native;

@@ -7,6 +7,7 @@
 ------------------------------------------------------------------------------
 with CuBit.UI.Controls;
 with CuBit.UI.State;
+with CuBit.UI.Tooltips;
 with CuBit.UI_Metrics;
 
 package CuBit.UI.Trees is
@@ -44,5 +45,6 @@ package CuBit.UI.Trees is
        lastSibling : Boolean := False;
        ancestorBranches : Unsigned_64 := 0;
        result : out CuBit.UI.Widget_Result;
-       retainedInput : Boolean := False);
+       retainedInput : Boolean := False;
+       tips : access CuBit.UI.Tooltips.Tip_Table := null);
 end CuBit.UI.Trees;
