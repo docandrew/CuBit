@@ -103,6 +103,8 @@
   # CTX-002.3: Scoped Trust Domain management role (procmgr Domain_Control_Tag,
   # Admin_Control tier: create/freeze/unfreeze/revoke non-System zones).
   (service domain-control 58 read-write (client Process_Manager) (tier admin))
+  # USB Audio (UAC1/UAC2 Isoch) & USB MIDI 1.0 stream gateway (usb-audio.svc).
+  (service usb-audio 60 read-write)
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)
@@ -125,4 +127,5 @@
   (notification debug-target 47 publish-and-manage)
   (notification file-picker 53 publish-and-manage)
   (notification hwkey 54 publish-and-manage)
-  (notification snapshots 56 publish-and-manage))
+  (notification snapshots 56 publish-and-manage)
+  (notification usb-audio 60 publish-and-manage))

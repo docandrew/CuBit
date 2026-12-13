@@ -12,13 +12,17 @@ is
    use Interfaces;
    use type CCL.Types.Type_Reference;
 
-   MAX_NAME_LENGTH : constant := 48;
+   --  DNS-grade FQDN ceiling for reverse-DNS & clustered service interfaces
+   --  (e.g. com.contoso.people-ops.tools.cluster1.node.logstore.observer).
+   MAX_NAME_LENGTH           : constant := 255;
+   MAX_OPERATION_NAME_LENGTH : constant := 64;
+   MAX_QUALIFIED_NAME_LENGTH : constant := MAX_NAME_LENGTH + 1 + MAX_OPERATION_NAME_LENGTH;
    --  CCL_Host_Environment checks at compile time that the most it can
    --  publish (MOST_INTERFACES: its interfaces, every program a front end
    --  may launch, the front end's own) fits. 41 with power.* (PWR-004) and
    --  net.*, archive.*, git.* (SELF-003) together; 48 leaves a little room.
-   MAX_INTERFACES  : constant := 48;
-   MAX_OPERATIONS  : constant := 16;
+   MAX_INTERFACES  : constant := 64;
+   MAX_OPERATIONS  : constant := 24;
 
    subtype Parameter_Count is Natural range 0 .. 1;
    -- Ordinary data arguments, excluding an optional owned receiver. A source
@@ -219,7 +223,7 @@ is
    --  operations (the Workbench's eight ui.*) passed the old 64 on the
    --  laptop, where lexicon and Wi-Fi are granted too, and the Workbench
    --  stopped at startup (Grant_Full); tests/llm/ccl checks the headroom.
-   MAX_GRANTS : constant := 128;
+   MAX_GRANTS : constant := 256;
    subtype Grant_Count is Natural range 0 .. MAX_GRANTS;
    type Grant_Result is
      (Grant_Added,
@@ -271,14 +275,21 @@ is
 private
    subtype Name_Length is Natural range 0 .. MAX_NAME_LENGTH;
    subtype Name_Buffer is String (1 .. MAX_NAME_LENGTH);
+   subtype Operation_Name_Length is Natural range 0 .. MAX_OPERATION_NAME_LENGTH;
+   subtype Operation_Name_Buffer is String (1 .. MAX_OPERATION_NAME_LENGTH);
 
    type Bounded_Name is record
       Length : Name_Length := 0;
       Data   : Name_Buffer := [others => ' '];
    end record;
 
+   type Bounded_Operation_Name is record
+      Length : Operation_Name_Length := 0;
+      Data   : Operation_Name_Buffer := [others => ' '];
+   end record;
+
    type Operation_Descriptor is record
-      Name       : Bounded_Name;
+      Name       : Bounded_Operation_Name;
       Parameters : Parameter_Count := 0;
       Import     : CCL.Host_Values.Import_Declaration := (others => <>);
       Defined    : Boolean := False;

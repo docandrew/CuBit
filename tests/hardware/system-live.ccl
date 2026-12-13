@@ -127,7 +127,7 @@
       debug => false
       subdomains => 2
       rank => 0
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"
       categories => "Games Media Reference *"))
   (setting "trust.zone.20-work"
     (Trust_Zone
@@ -145,7 +145,7 @@
       debug => true
       subdomains => 2
       rank => 0
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"
       categories => "Development Tools System"))
   (setting "trust.zone.30-web"
     (Trust_Zone

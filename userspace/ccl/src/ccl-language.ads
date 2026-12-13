@@ -27,13 +27,15 @@ is
    NODE_CEILING        : constant := 2 ** 20;
    DEFAULT_SOURCE_ROOM : constant := 8_192;
    DEFAULT_NODE_ROOM   : constant := 512;
-   MAX_NAME_LENGTH   : constant := CCL.Types.Maximum_Name_Length;
+   MAX_NAME_LENGTH           : constant := CCL.Types.Maximum_Name_Length;
+   MAX_QUALIFIED_NAME_LENGTH : constant := CCL.Catalog.MAX_QUALIFIED_NAME_LENGTH;
+   MAX_ALIASES               : constant := 32;
    MAX_BINDINGS      : constant := 32;
    MAX_NESTING       : constant := 32;
    MAX_TEXT_BYTES    : constant := CCL.Host_Values.Maximum_Text_Length;
    --  All string literals of one program together: bounded by its source.
    MAX_PROGRAM_TEXT  : constant := SOURCE_CEILING;
-   MAX_FUNCTIONS     : constant := 16;
+   MAX_FUNCTIONS     : constant := 64;
    MAX_PARAMETERS    : constant := 8;
    --  Enclosing values one anonymous function may capture.
    MAX_CAPTURES      : constant := 4;
@@ -95,6 +97,7 @@ is
       Variant_Literal,
       Variant_Construct,
       Record_Construct,
+      Record_Update,
       Field_Form,
       Match_Form,
       Match_Arm,
@@ -118,10 +121,17 @@ is
       --  Lists, round 2.
       Last_Builtin, Skip_Builtin, Reverse_Builtin, Sort_Builtin, Sort_By_Builtin,
       Count_Builtin, Min_Builtin, Max_Builtin, Contains_Builtin,
+      --  Lists, shell ergonomics.
+      Words_Builtin, Lines_Builtin, Distinct_Builtin, Append_Builtin, Push_Builtin,
+      Flat_Map_Builtin, Zip_With_Builtin, Take_While_Builtin, Drop_While_Builtin,
       --  Strings: the subject string is the last operand.
-      Upper_Builtin, Lower_Builtin, Trim_Builtin, Starts_With_Builtin,
-      Ends_With_Builtin, Index_Of_Builtin, Replace_Builtin, Split_Builtin,
+      Upper_Builtin, Lower_Builtin, Trim_Builtin, Trim_Start_Builtin, Trim_End_Builtin,
+      Starts_With_Builtin, Ends_With_Builtin, Index_Of_Builtin, Replace_Builtin,
+      Substr_Builtin, Pad_Left_Builtin, Pad_Right_Builtin, Split_Builtin,
       Join_Builtin, Parse_Int_Builtin,
+      --  Scalar math & bitwise operations.
+      Abs_Builtin, Bit_And_Builtin, Bit_Or_Builtin, Bit_Xor_Builtin,
+      Shift_Left_Builtin, Shift_Right_Builtin,
       --  Views of a stream the session holds (docs/ccl-streams.md).
       Latest_Builtin, Window_Builtin, Arrived_Builtin, Lost_Builtin,
       --  A task's result (docs/control-language.md, Task<T>).
@@ -137,14 +147,28 @@ is
         when Sort_Builtin => "sort", when Sort_By_Builtin => "sort-by",
         when Count_Builtin => "count", when Min_Builtin => "min",
         when Max_Builtin => "max", when Contains_Builtin => "contains",
+        when Words_Builtin => "words", when Lines_Builtin => "lines",
+        when Distinct_Builtin => "distinct", when Append_Builtin => "append",
+        when Push_Builtin => "push", when Flat_Map_Builtin => "flat-map",
+        when Zip_With_Builtin => "zip-with", when Take_While_Builtin => "take-while",
+        when Drop_While_Builtin => "drop-while",
         when Upper_Builtin => "upper", when Lower_Builtin => "lower",
-        when Trim_Builtin => "trim", when Starts_With_Builtin => "starts-with",
+        when Trim_Builtin => "trim", when Trim_Start_Builtin => "trim-start",
+        when Trim_End_Builtin => "trim-end", when Starts_With_Builtin => "starts-with",
         when Ends_With_Builtin => "ends-with", when Index_Of_Builtin => "index-of",
-        when Replace_Builtin => "replace", when Split_Builtin => "split",
+        when Replace_Builtin => "replace", when Substr_Builtin => "substr",
+        when Pad_Left_Builtin => "pad-left", when Pad_Right_Builtin => "pad-right",
+        when Split_Builtin => "split",
         when Join_Builtin => "join", when Parse_Int_Builtin => "parse-int",
+        when Abs_Builtin => "abs", when Bit_And_Builtin => "bit-and",
+        when Bit_Or_Builtin => "bit-or", when Bit_Xor_Builtin => "bit-xor",
+        when Shift_Left_Builtin => "shift-left", when Shift_Right_Builtin => "shift-right",
         when Latest_Builtin => "latest", when Window_Builtin => "window",
         when Arrived_Builtin => "arrived", when Lost_Builtin => "lost",
         when Wait_Builtin => "wait");
+   --  Scalar math & bitwise built-ins (compile directly to integer opcodes).
+   function Is_Scalar_Builtin (Operation : Builtin_Operation) return Boolean is
+     (Operation in Abs_Builtin .. Shift_Right_Builtin);
    --  The stream views: the stream (or, for wait, the task) is the last
    --  operand.
    function Is_Stream_View (Operation : Builtin_Operation) return Boolean is
@@ -162,16 +186,19 @@ is
    --  first, last, skip, reverse and contains are these; on a list they are
    --  list built-ins. Split and join produce or take lists.
    function Is_Text_Operation (Operation : Builtin_Operation) return Boolean is
-     (Operation in Upper_Builtin | Lower_Builtin | Trim_Builtin | Reverse_Builtin |
-        First_Builtin | Last_Builtin | Skip_Builtin | Contains_Builtin |
-        Index_Of_Builtin | Starts_With_Builtin | Ends_With_Builtin |
-        Replace_Builtin | Parse_Int_Builtin);
+     (Operation in Upper_Builtin | Lower_Builtin | Trim_Builtin | Trim_Start_Builtin |
+        Trim_End_Builtin | Reverse_Builtin | First_Builtin | Last_Builtin | Skip_Builtin |
+        Contains_Builtin | Index_Of_Builtin | Starts_With_Builtin | Ends_With_Builtin |
+        Replace_Builtin | Substr_Builtin | Pad_Left_Builtin | Pad_Right_Builtin |
+        Parse_Int_Builtin);
    function Text_Operation_Of (Operation : Builtin_Operation)
      return CCL.Text_Operations.Operation is
      (case Operation is
          when Upper_Builtin => CCL.Text_Operations.Upper,
          when Lower_Builtin => CCL.Text_Operations.Lower,
          when Trim_Builtin => CCL.Text_Operations.Trim,
+         when Trim_Start_Builtin => CCL.Text_Operations.Trim_Start,
+         when Trim_End_Builtin => CCL.Text_Operations.Trim_End,
          when Reverse_Builtin => CCL.Text_Operations.Reverse_Text,
          when First_Builtin => CCL.Text_Operations.First_Chars,
          when Last_Builtin => CCL.Text_Operations.Last_Chars,
@@ -181,16 +208,20 @@ is
          when Starts_With_Builtin => CCL.Text_Operations.Starts_With,
          when Ends_With_Builtin => CCL.Text_Operations.Ends_With,
          when Replace_Builtin => CCL.Text_Operations.Replace,
+         when Substr_Builtin => CCL.Text_Operations.Substr,
+         when Pad_Left_Builtin => CCL.Text_Operations.Pad_Left,
+         when Pad_Right_Builtin => CCL.Text_Operations.Pad_Right,
          when others => CCL.Text_Operations.Parse_Int)
      with Pre => Is_Text_Operation (Operation);
    --  The list built-ins that take no function, with shared algorithms
    --  (CCL.List_Operations), which compiled code runs too. On a String
-   --  subject first, last, skip, reverse and contains are text operations;
-   --  split takes a String subject and makes a list.
+   --  subject first, last, skip, reverse, contains and index-of are text
+   --  operations; split, words and lines take a String subject and make a list.
    function Is_List_Operation (Operation : Builtin_Operation) return Boolean is
      (Operation in First_Builtin | Last_Builtin | Skip_Builtin | Reverse_Builtin |
         Sort_Builtin | Sum_Builtin | Min_Builtin | Max_Builtin | Contains_Builtin |
-        Join_Builtin | Range_Builtin | Split_Builtin);
+        Index_Of_Builtin | Join_Builtin | Range_Builtin | Split_Builtin |
+        Words_Builtin | Lines_Builtin | Distinct_Builtin | Append_Builtin | Push_Builtin);
    function List_Operation_Of (Operation : Builtin_Operation)
      return CCL.List_Operations.Operation is
      (case Operation is
@@ -203,14 +234,21 @@ is
          when Min_Builtin => CCL.List_Operations.Min_Items,
          when Max_Builtin => CCL.List_Operations.Max_Items,
          when Contains_Builtin => CCL.List_Operations.Contains_Item,
+         when Index_Of_Builtin => CCL.List_Operations.Index_Of_Item,
          when Join_Builtin => CCL.List_Operations.Join_Items,
          when Range_Builtin => CCL.List_Operations.Range_Items,
+         when Words_Builtin => CCL.List_Operations.Words_Text,
+         when Lines_Builtin => CCL.List_Operations.Lines_Text,
+         when Distinct_Builtin => CCL.List_Operations.Distinct_Items,
+         when Append_Builtin => CCL.List_Operations.Append_Items,
+         when Push_Builtin => CCL.List_Operations.Push_Item,
          when others => CCL.List_Operations.Split_Text)
      with Pre => Is_List_Operation (Operation);
    --  The built-ins that apply a function to each element.
    function Is_Apply_Operation (Operation : Builtin_Operation) return Boolean is
      (Operation in Each_Builtin | Where_Builtin | Fold_Builtin | Any_Builtin | All_Builtin |
-        Count_Builtin | Sort_By_Builtin);
+        Count_Builtin | Sort_By_Builtin | Flat_Map_Builtin | Zip_With_Builtin |
+        Take_While_Builtin | Drop_While_Builtin);
    function Apply_Operation_Of (Operation : Builtin_Operation)
      return CCL.List_Operations.Apply_Operation is
      (case Operation is
@@ -220,20 +258,28 @@ is
          when Any_Builtin => CCL.List_Operations.Any_Items,
          when All_Builtin => CCL.List_Operations.All_Items,
          when Count_Builtin => CCL.List_Operations.Count_Items,
-         when others => CCL.List_Operations.Sort_By_Items)
+         when Sort_By_Builtin => CCL.List_Operations.Sort_By_Items,
+         when Flat_Map_Builtin => CCL.List_Operations.Flat_Map_Items,
+         when Zip_With_Builtin => CCL.List_Operations.Zip_With_Items,
+         when Take_While_Builtin => CCL.List_Operations.Take_While_Items,
+         when others => CCL.List_Operations.Drop_While_Items)
      with Pre => Is_Apply_Operation (Operation);
    function Builtin_Arity (Operation : Builtin_Operation) return Natural is
      (case Operation is
         when No_Builtin => 0,
         when Sum_Builtin | Reverse_Builtin | Sort_Builtin | Min_Builtin | Max_Builtin |
-             Upper_Builtin | Lower_Builtin | Trim_Builtin | Parse_Int_Builtin |
+             Words_Builtin | Lines_Builtin | Distinct_Builtin |
+             Upper_Builtin | Lower_Builtin | Trim_Builtin | Trim_Start_Builtin |
+             Trim_End_Builtin | Parse_Int_Builtin | Abs_Builtin |
              Latest_Builtin | Arrived_Builtin | Lost_Builtin | Wait_Builtin => 1,
-        when Fold_Builtin | Replace_Builtin => 3,
+        when Fold_Builtin | Zip_With_Builtin | Replace_Builtin | Substr_Builtin |
+             Pad_Left_Builtin | Pad_Right_Builtin => 3,
         when others => 2);
    --  Builtins whose subject (last operand) may be a String as well as a list.
    function Takes_Text (Operation : Builtin_Operation) return Boolean is
      (Operation in First_Builtin | Last_Builtin | Skip_Builtin | Reverse_Builtin |
-        Contains_Builtin | Upper_Builtin .. Parse_Int_Builtin);
+        Contains_Builtin | Words_Builtin | Lines_Builtin |
+        Upper_Builtin .. Parse_Int_Builtin);
    Invalid_Type : constant Static_Type := CCL.Types.Invalid_Type;
    Integer_Type : constant Static_Type := CCL.Types.Integer_Type;
    Boolean_Type : constant Static_Type := CCL.Types.Boolean_Type;

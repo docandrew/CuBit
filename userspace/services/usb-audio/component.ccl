@@ -1,0 +1,7 @@
+# usb-audio.svc: System-domain USB Audio (UAC1/UAC2 Isochronous) and
+# USB MIDI 1.0 stream gateway (bridges xhci.drv DMA rings into typed
+# CCL.IPC Stream<AudioBlock_48k> and Stream<MIDI_Event> ports).
+(Component name => "usb-audio" kind => (Kind.Service Launcher.Process_Manager)
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/ccl/src" "userspace/lib/audio-vst"]
+    language => Ada_Language.Ada_2022)))

@@ -11,7 +11,9 @@ private package CCL.VM.Scalar_Ops with SPARK_Mode => On is
      with Global => null,
           Pre => Ready (Item, Regs) and then
                  Item.Content.Code (Regs.PC).Op in
-                   Add_Integer | Subtract_Integer | Multiply_Integer | Divide_Integer | Modulo_Integer,
+                   Add_Integer | Subtract_Integer | Multiply_Integer | Divide_Integer | Modulo_Integer |
+                   Abs_Integer | Bit_And_Integer | Bit_Or_Integer | Bit_Xor_Integer |
+                   Shift_Left_Integer | Shift_Right_Integer,
           Post => (Fuel_Limit (State) = Fuel_Limit (State)'Old and
               CCL.Imports.Phase (State.Import_Lifecycle) = CCL.Imports.Phase (State.Import_Lifecycle)'Old);
 

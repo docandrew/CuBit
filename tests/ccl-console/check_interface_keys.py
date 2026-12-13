@@ -11,7 +11,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 SRC = ROOT / 'userspace/ccl/src'
 CHECKS = [
     (SRC / 'ccl-interfaces-processes.ads',
-     {'DIGEST': None, 'PROCESS_KEY': 'Process', 'PROCESSES_KEY': 'List-Process'}),
+     {'DIGEST': None, 'PROCESS_KEY': 'Process', 'PROCESSES_KEY': 'List-Process',
+      'SPAWN_KEY': 'Spawn_Process', 'SPAWNED_KEY': 'Spawned_Process',
+      'SPAWNED_LIST_KEY': 'List-Spawned_Process'}),
     (SRC / 'ccl-interfaces-wifi.ads',
      {'DIGEST': None, 'NETWORK_KEY': 'Wifi_Network', 'NETWORKS_KEY': 'List-Wifi_Network',
       'STATUS_KEY': 'Wifi_Status'}),

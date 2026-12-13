@@ -14,14 +14,24 @@
 pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
+with System;
 with System.Storage_Elements; use System.Storage_Elements;
 
+with CCL.IPC;
+with CCL.IPC.Audio_Contract;
+with CCL.IPC.Server;
+with CCL.IPC.Wire;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Notifications;
 with CuBit.Memory_Loans;
+with CuBit.Protocols;
+with Domain_Identities;
 with Memory_Object_ABI;
+with Notification_ABI;
+with VST_Audio_Ring;
 with Mixer;
 with Mixer_Control;
 with CuBit.Audio_Control;
@@ -42,6 +52,81 @@ procedure main is
    --  mixed periods written (the mixer's CPU time per period).
    Period_Timing : Timing.Histogram;
    Received_At : Unsigned_64;
+   TSC_Rate    : Unsigned_64 := 0;
+   hdaReady    : Boolean := False;
+   hdaRunning  : Boolean := False;
+
+   --  Self-describing CCL.IPC.Server + peer-to-peer Stream<AudioBlock_48k> inlet
+   package Notif renames CuBit.Handles.Notifications;
+   CCL_Srv        : CCL.IPC.Server.Instance;
+   VST_Wake_Notif : Notif.Waitable := Notif.No_Waitable;
+   type Mixer_CCL_State is null record;
+   Empty_CCL_State : Mixer_CCL_State;
+
+   function U64_Img (V : Unsigned_64) return String is
+      Buf : String (1 .. 20);
+      Pos : Natural := Buf'Last;
+      N   : Unsigned_64 := V;
+   begin
+      if N = 0 then
+         return "0";
+      end if;
+      while N > 0 loop
+         Buf (Pos) := Character'Val (Character'Pos ('0') + Natural (N mod 10));
+         N := N / 10;
+         Pos := Pos - 1;
+      end loop;
+      return Buf (Pos + 1 .. Buf'Last);
+   end U64_Img;
+
+   function Ticks_To_Us (Ticks : Unsigned_64) return Unsigned_64 is
+     (if TSC_Rate = 0 then 0 else (Ticks * 1_000) / TSC_Rate);
+
+   procedure Execute_Mixer_CCL_Op
+     (State   : in out Mixer_CCL_State;
+      Role    : CCL.IPC.Role_Index;
+      Ordinal : CCL.IPC.Op_Ordinal;
+      Request : CCL.IPC.Wire.Request_Envelope;
+      Reply   : out CCL.IPC.Wire.Reply_Envelope)
+   is
+      pragma Unreferenced (State, Role, Request);
+   begin
+      if Ordinal = 1 then
+         --  latency: end-to-end multi-process pipeline latency + underruns
+         declare
+            Cnt : constant Natural := Timing.Count (Mixer.VST_Pipeline_Timing);
+            P50 : constant Unsigned_64 :=
+              (if Cnt > 0 then Ticks_To_Us (Timing.Quantile_Upper (Mixer.VST_Pipeline_Timing, 50)) else 0);
+            P99 : constant Unsigned_64 :=
+              (if Cnt > 0 then Ticks_To_Us (Timing.Quantile_Upper (Mixer.VST_Pipeline_Timing, 99)) else 0);
+            Max : constant Unsigned_64 :=
+              (if Cnt > 0 then Ticks_To_Us (Timing.Maximum (Mixer.VST_Pipeline_Timing)) else 0);
+            Line : constant String :=
+              "inlets=" & U64_Img (Unsigned_64 (Mixer.VST_Active_Count)) &
+              " blocks=" & U64_Img (Mixer.VST_Total_Blocks) &
+              " underruns=" & U64_Img (Mixer.VST_Total_Underruns) &
+              " e2e_p50_us=" & U64_Img (P50) &
+              " e2e_p99_us=" & U64_Img (P99) &
+              " e2e_max_us=" & U64_Img (Max);
+         begin
+            Reply := CCL.IPC.Wire.Ok_Text_Reply (Line);
+         end;
+      elsif Ordinal = 2 then
+         Mixer.Reset_VST_Stats;
+         Reply := CCL.IPC.Wire.Ok_Text_Reply ("stats reset");
+      elsif Ordinal = 3 then
+         Reply := CCL.IPC.Wire.Ok_Text_Reply
+           ("mixer inlets=" & U64_Img (Unsigned_64 (Mixer.VST_Active_Count)) &
+            " level=" & U64_Img (Unsigned_64 (Mixer.Master.Level)) &
+            " hda=" & (if hdaRunning then "running" else "idle"));
+      else
+         Reply := CCL.IPC.Wire.Unsupported_Op_Reply;
+      end if;
+   end Execute_Mixer_CCL_Op;
+
+   procedure Handle_Mixer_CCL_IPC is new CCL.IPC.Server.Handle_Request
+     (Service_State => Mixer_CCL_State,
+      Execute_Op    => Execute_Mixer_CCL_Op);
 
    --  IPC labels
    OP_AUDIO_OPEN     : constant Unsigned_32 := 16#0500#;
@@ -74,8 +159,6 @@ procedure main is
    dmaRingAddr : Unsigned_64 := 0;
    periodBytes : Unsigned_32 := 0;
    periodCount : Natural := 0;
-   hdaReady    : Boolean := False;
-   hdaRunning  : Boolean := False;
    lastPeriodSequence : Unsigned_64 := 0;
    statsStartMs : Unsigned_64 := 0;
    statsPeriods : Unsigned_64 := 0;
@@ -145,6 +228,7 @@ procedure main is
          end if;
       end loop;
 
+      total := total + Mixer.VST_Total_Underruns;
       return total;
    end totalUnderruns;
 
@@ -285,6 +369,9 @@ procedure main is
          Clock.Report ("audio-mix-and-copy", Mix_Timing);
          Clock.Report ("audio-driver-publication-to-mixer", Publication_Timing);
          Clock.Report ("audio-mixer-period-handling", Period_Timing);
+         if Timing.Count (Mixer.VST_Pipeline_Timing) > 0 then
+            Clock.Report ("ccl-audio-e2e-pipeline", Mixer.VST_Pipeline_Timing);
+         end if;
       end if;
    end stopHardware;
 
@@ -397,6 +484,46 @@ begin
 
    debugPrint ("mixer: registered, entering service loop" & ASCII.LF);
 
+   --  Calibrate benchmark clock & initialize self-describing CCL.IPC endpoint
+   --  for com.cubit-os.mixer (Inlet "in" : AudioBlock_48k, Multiple_Producers).
+   Clock.Calibrate (TSC_Rate);
+   CuBit.Handles.IPC.Accept_Handles (1);
+   declare
+      use type Notification_ABI.Outcome;
+      Role_Id : CCL.IPC.Role_Index;
+      Op_Ord  : CCL.IPC.Op_Ordinal;
+      Added   : Boolean;
+      Ignore_N : Notification_ABI.Outcome;
+   begin
+      Ignore_N := Notif.Create (Notif.Own_Process, VST_Wake_Notif);
+      pragma Unreferenced (Ignore_N);
+      CCL.IPC.Server.Initialize (CCL_Srv);
+      CCL.IPC.Server.Add_Role
+        (CCL_Srv, CCL.IPC.Audio_Contract.MIXER_ROLE_BADGE, CCL.IPC.Standard,
+         CCL.IPC.Audio_Contract.MIXER_DESCRIPTOR, Role_Id, Added);
+      if Added then
+         CCL.IPC.Server.Add_Operation
+           (CCL_Srv, Role_Id,
+            (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+             Arg_Text_Limit => 0, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
+             Result_Binding => <>), Op_Ord, Added);
+         CCL.IPC.Server.Add_Operation
+           (CCL_Srv, Role_Id,
+            (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+             Arg_Text_Limit => 0, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 128,
+             Result_Binding => <>), Op_Ord, Added);
+         CCL.IPC.Server.Add_Operation
+           (CCL_Srv, Role_Id,
+            (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+             Arg_Text_Limit => 0, Arg_Binding => <>,
+             Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
+             Result_Binding => <>), Op_Ord, Added);
+      end if;
+      pragma Unreferenced (Op_Ord, Added);
+   end;
+
    --  Main loop: block for client control/wakeup messages or HDA completion
    --  messages.  There is no timer polling and no synchronous per-period IPC.
    loop
@@ -452,6 +579,160 @@ begin
          else
             stopHardware;
          end if;
+
+      elsif msg.tag.label = CuBit.Protocols.CCL_IPC_LABEL then
+         declare
+            package MO renames CuBit.Handles.Memory_Objects;
+            Loan_Mem   : MO.Memory := MO.No_Memory;
+            Loan_Base  : System.Address := System.Null_Address;
+            Mapped     : Unsigned_64 := 0;
+            Loan_Ok    : Boolean := False;
+            Req_Copy   : CCL.IPC.Wire.Request_Envelope;
+            Rep_Env    : CCL.IPC.Wire.Reply_Envelope;
+         begin
+            if msg.words (0) = CuBit.Protocols.CCL_IPC_VERSION then
+               CuBit.Memory_Loans.Map_Offered
+                 (From         => from,
+                  Min_Bytes    => CCL.IPC.Wire.Loan_Bytes,
+                  Writable     => True,
+                  Mem          => Loan_Mem,
+                  Base         => Loan_Base,
+                  Mapped_Bytes => Mapped,
+                  OK           => Loan_Ok);
+               pragma Unreferenced (Mapped);
+            end if;
+            if Loan_Ok then
+               declare
+                  Req_View : CCL.IPC.Wire.Request_Envelope
+                    with Import, Address => Loan_Base;
+               begin
+                  Req_Copy := Req_View;
+               end;
+               Handle_Mixer_CCL_IPC
+                 (S             => CCL_Srv,
+                  State         => Empty_CCL_State,
+                  Caller_Domain => msg.senderDomain,
+                  Caller_Badge  => msg.authorityTag,
+                  Request       => Req_Copy,
+                  Reply         => Rep_Env);
+               declare
+                  Rep_View : CCL.IPC.Wire.Reply_Envelope
+                    with Import, Address => Loan_Base;
+               begin
+                  Rep_View := Rep_Env;
+               end;
+               CuBit.Memory_Loans.Close_Mapped (Loan_Mem);
+               sendReply (REPLY_OK);
+            else
+               sendReply (REPLY_ERR);
+            end if;
+         end;
+
+      elsif msg.tag.label = CuBit.Protocols.CCL_IPC_CONNECT_INLET then
+         declare
+            package HIPC renames CuBit.Handles.IPC;
+            package MO   renames CuBit.Handles.Memory_Objects;
+            use type Memory_Object_ABI.Outcome;
+            use type Notification_ABI.Outcome;
+            use type System.Address;
+            Gen        : constant Unsigned_64 := msg.words (1);
+            Chan_Key   : constant Unsigned_64 := msg.words (2);
+            Offered    : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 1);
+            Acc_EP     : constant HIPC.Accepted_Endpoint :=
+              (if Offered.Count = 1 then HIPC.Accept_Endpoint (HIPC.Carried_At (Offered, 1))
+               else (OK => False, Why => <>));
+            New_Mem    : MO.Memory := MO.No_Memory;
+            New_Addr   : System.Address := System.Null_Address;
+            Waker_Out  : Notif.Waker := Notif.No_Waker;
+            Attach_Msg : Message := NULL_MESSAGE;
+            Attach_Res : HIPC.Call_Result;
+            Now_Ms     : Unsigned_64;
+            Slot_Out   : Natural := 0;
+            Attached   : Boolean := False;
+            Allowed    : Boolean := False;
+            Ignore_MO  : Memory_Object_ABI.Outcome;
+            Ignore_B   : Boolean;
+            Ignore_C   : HIPC.Close_Result;
+         begin
+            CCL.IPC.Server.Validate_Splice_Control
+              (CCL_Srv, msg.senderDomain, msg.authorityTag, Allowed);
+            if Allowed and then hdaReady and then Acc_EP.OK then
+               if MO.Create (MO.Own_Process, VST_Audio_Ring.Ring_Pages,
+                             Writable => True, Item => New_Mem, Grant => True)
+                    = Memory_Object_ABI.Done
+                 and then MO.Map (New_Mem, Writable => True, Address => New_Addr)
+                    = Memory_Object_ABI.Done
+                 and then New_Addr /= System.Null_Address
+                 and then Notif.Valid (VST_Wake_Notif)
+                 and then Notif.Mint_Waker (VST_Wake_Notif, Badge => 1, Grant => True,
+                                            Result => Waker_Out) = Notification_ABI.Ok
+               then
+                  declare
+                     Ring_View : VST_Audio_Ring.Shared_Ring
+                       with Import, Address => New_Addr;
+                  begin
+                     VST_Audio_Ring.Initialize_Header
+                       (Ring_View.Header, Gen,
+                        Target_Depth => VST_Audio_Ring.Mixer_Sink_Depth);
+                  end;
+                  Attach_Msg.tag :=
+                    (label => CuBit.Protocols.CCL_IPC_ATTACH_RING, length => 1,
+                     protocol => 0, ipc => <>, reserved => 0);
+                  Attach_Msg.words (0) := Gen;
+                  Now_Ms := CuBit.Monotonic.Milliseconds;
+                  Attach_Res := HIPC.Call_With
+                    (Target   => Acc_EP.Value,
+                     Msg      => Attach_Msg,
+                     Deadline => (if Now_Ms <= Unsigned_64'Last - 2_000
+                                  then Now_Ms + 2_000 else Unsigned_64'Last),
+                     Handles  =>
+                       [1 => HIPC.Copied (MO.Copy (New_Mem, CuBit.Handles.Read_Write)),
+                        2 => HIPC.Moved (Waker_Out)],
+                     Capacity => 0);
+                  if not Attach_Res.Sent_Taken and then Notif.Valid (Waker_Out) then
+                     Ignore_B := Notif.Close (Waker_Out);
+                  end if;
+                  if Attach_Res.Answered and then Attach_Msg.tag.label = REPLY_OK then
+                     Mixer.Attach_VST_Inlet
+                       (To_Word (from), Chan_Key, Gen, New_Mem, New_Addr, Slot_Out, Attached);
+                  end if;
+               end if;
+               Ignore_C := HIPC.Close (Acc_EP.Value);
+            end if;
+
+            if not Allowed and then Acc_EP.OK then
+               Ignore_C := HIPC.Close (Acc_EP.Value);
+            end if;
+
+            if Attached then
+               startHardware;
+               sendReply (REPLY_OK, Unsigned_64 (Slot_Out), Gen);
+            else
+               if MO.Valid (New_Mem) then
+                  Ignore_MO := MO.Unmap (New_Mem);
+                  Ignore_B := MO.Close (New_Mem);
+               end if;
+               sendReply (REPLY_ERR);
+            end if;
+            pragma Unreferenced (Ignore_MO, Ignore_B, Ignore_C);
+         end;
+
+      elsif msg.tag.label = CuBit.Protocols.CCL_IPC_UNSPLICE then
+         declare
+            Allowed : Boolean := False;
+         begin
+            CCL.IPC.Server.Validate_Splice_Control
+              (CCL_Srv, msg.senderDomain, msg.authorityTag, Allowed);
+            if Allowed then
+               Mixer.Detach_VST_Inlet (To_Word (from), msg.words (2));
+               if not Mixer.hasRunningOutput then
+                  stopHardware;
+               end if;
+               sendReply (REPLY_OK);
+            else
+               sendReply (REPLY_ERR);
+            end if;
+         end;
 
       elsif msg.tag.label in CuBit.Audio_Control.Get_State | CuBit.Audio_Control.Set_State then
          if not Mixer_Control.Master_Allowed

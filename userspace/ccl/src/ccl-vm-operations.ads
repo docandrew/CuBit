@@ -34,37 +34,47 @@ private package CCL.VM.Operations with SPARK_Mode => On is
      (Types : CCL.Types.Registry; Operation : L.Apply_Operation;
       List_Type, Fn : CCL.Types.Type_Reference) return Boolean is
      (Supported_List (Types, List_Type) and then CCL.Types.Is_Function (Types, Fn) and then
-      CCL.Types.Describe (Types, Fn).Count = (if Operation = L.Fold_Items then 3 else 2) and then
+      CCL.Types.Describe (Types, Fn).Count =
+        (if Operation in L.Fold_Items | L.Zip_With_Items then 3 else 2) and then
       (CCL.Types.Describe (Types, Fn).Parts
-         ((if Operation = L.Fold_Items then 2 else 1)).Payload = CCL.Types.Element_Of (Types, List_Type) or else
+         ((if Operation in L.Fold_Items | L.Zip_With_Items then 2 else 1)).Payload =
+           CCL.Types.Element_Of (Types, List_Type) or else
        (CCL.Types.Element_Of (Types, List_Type) = CCL.Types.Integer_Type and then
         CCL.Types.Is_Range (Types, CCL.Types.Describe (Types, Fn).Parts
-          ((if Operation = L.Fold_Items then 2 else 1)).Payload))) and then
+          ((if Operation in L.Fold_Items | L.Zip_With_Items then 2 else 1)).Payload))) and then
       (case Operation is
           when L.Each_Items =>
              Supported_List (Types, List_Of (Types, CCL.Types.Describe (Types, Fn).Parts (2).Payload)),
-          when L.Where_Items | L.Any_Items | L.All_Items | L.Count_Items =>
+          when L.Where_Items | L.Any_Items | L.All_Items | L.Count_Items |
+               L.Take_While_Items | L.Drop_While_Items =>
              CCL.Types.Describe (Types, Fn).Parts (2).Payload = CCL.Types.Boolean_Type,
           when L.Fold_Items =>
              CCL.Types.Describe (Types, Fn).Parts (3).Payload = CCL.Types.Describe (Types, Fn).Parts (1).Payload,
           when L.Sort_By_Items =>
-             CCL.Types.Describe (Types, Fn).Parts (2).Payload in CCL.Types.Integer_Type | CCL.Types.String_Type));
+             CCL.Types.Describe (Types, Fn).Parts (2).Payload in CCL.Types.Integer_Type | CCL.Types.String_Type,
+          when L.Flat_Map_Items =>
+             Supported_List (Types, CCL.Types.Describe (Types, Fn).Parts (2).Payload),
+          when L.Zip_With_Items =>
+             Supported_List (Types, List_Of (Types, CCL.Types.Describe (Types, Fn).Parts (1).Payload)) and then
+             Supported_List (Types, List_Of (Types, CCL.Types.Describe (Types, Fn).Parts (3).Payload))));
 
    --  Whether a list built-in applies to List_Type (the subject's list type,
-   --  or the result's for range and split), as the type checker decides.
+   --  or the result's for range, split, words and lines), as the type checker decides.
    function List_Builtin_Applies
      (Types : CCL.Types.Registry; Item : L.Operation; List_Type : CCL.Types.Type_Reference)
       return Boolean is
      (Supported_List (Types, List_Type) and then
       (case Item is
-          when L.Sort_Items | L.Contains_Item =>
+          when L.Sort_Items | L.Contains_Item | L.Distinct_Items | L.Index_Of_Item =>
              CCL.Types.Element_Of (Types, List_Type) in CCL.Types.Integer_Type | CCL.Types.String_Type |
                CCL.Types.Character_Type or else
-             (Item = L.Contains_Item and then CCL.Types.Element_Of (Types, List_Type) = CCL.Types.Boolean_Type) or else
+             (Item in L.Contains_Item | L.Distinct_Items | L.Index_Of_Item and then
+              CCL.Types.Element_Of (Types, List_Type) = CCL.Types.Boolean_Type) or else
              CCL.Types.Is_Enumeration (Types, CCL.Types.Element_Of (Types, List_Type)),
           when L.Sum_Items | L.Min_Items | L.Max_Items | L.Range_Items =>
              Element_Kind (Types, List_Type) = Integer_Value,
-          when L.Join_Items | L.Split_Text => Element_Kind (Types, List_Type) = Text_Value,
+          when L.Join_Items | L.Split_Text | L.Words_Text | L.Lines_Text =>
+             Element_Kind (Types, List_Type) = Text_Value,
           when others => True));
 
    --  The operand kind of a comparison opcode.

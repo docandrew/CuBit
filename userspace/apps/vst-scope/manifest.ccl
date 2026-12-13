@@ -1,0 +1,11 @@
+# 3D beveled live Oscilloscope & Stereo VU meter plugin (fan-out OR inline pass-through).
+(Executable_Manifest
+  identity => "com.cubit.vst.scope"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "VST Scope"))
+  requests => [
+    (scheduling "scheduling" 400 5000)
+    (service "launcher" "launcher")
+    (service "desktop" "desktop")
+    (service "logstore" "logstore")]
+  optional => ["scheduling" "logstore"])

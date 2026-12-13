@@ -65,12 +65,16 @@
     (service "snapshots-observer" "snapshots-observer")
     (service "snapshots-control" "snapshots-control")
     # Enterprise Trust Zone CLI (`zone-create`, `zone-pause`, `zone-resume`, `zone-wipe`).
-    (service "domain-control" "domain-control")]
+    (service "domain-control" "domain-control")
+    # Live self-describing audio mixer endpoint (`mixer.in`, `mixer.latency`).
+    (service "mixer" "mixer")
+    # Live USB Audio (UAC1/UAC2) & USB MIDI 1.0 stream gateway (`usb-audio.audio`, `usb-audio.midi`).
+    (service "usb-audio" "usb-audio")]
   # Without these the console runs; lexicon.*, system.*, wifi.*, llm.*,
   # secrets.*, net.* and machine.* say why not (machine.*, power.* and
   # graphics.* are then absent).
   optional => ["series" "lexicon" "installer" "network-stack" "wifi" "llm" "secrets" "tls" "resolver" "power" "power-sources"
-               "power-profile" "graphics-observer" "debug-session" "snapshots-observer" "snapshots-control" "domain-control"]
+               "power-profile" "graphics-observer" "debug-session" "snapshots-observer" "snapshots-control" "domain-control" "mixer" "usb-audio"]
   scopes => [
     (config-all [File_Right.Read])
     # Every series, read only.
@@ -106,4 +110,6 @@
   # found again by (programs.refresh); procmgr starts one only with the
   # read scope above and the Desktop's Allow app replacement switch on.
   may_launch => [(Launch "as.app") (Launch "ld.app") (Launch "toolchain/bin/gcc")
-    (Launch "wc.app") (Launch "sysinfo.app") (Launch "@system/work/remote/out/")])
+    (Launch "wc.app") (Launch "sysinfo.app")
+    (Launch "vst-osc.app") (Launch "vst-filter.app") (Launch "vst-fx.app") (Launch "vst-scope.app")
+    (Launch "@system/work/remote/out/")])

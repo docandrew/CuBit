@@ -39,6 +39,8 @@ package body CCL_Native_Bindings is
    Snapshots_Obs_Entry    : constant CuBit.Handles.Endpoint := Named ("snapshots-observer");
    Snapshots_Ctl_Entry    : constant CuBit.Handles.Endpoint := Named ("snapshots-control");
    Domain_Control_Entry   : constant CuBit.Handles.Endpoint := Named ("domain-control");
+   Mixer_Entry            : constant CuBit.Handles.Endpoint := Named ("mixer");
+   USB_Audio_Entry        : constant CuBit.Handles.Endpoint := Named ("usb-audio");
 
    function Clock            return CuBit.Handles.Endpoint is (Clock_Entry);
    function Logstore         return CuBit.Handles.Services.Logstore.Optional_Endpoint is (Logstore_Entry);
@@ -65,4 +67,6 @@ package body CCL_Native_Bindings is
    function Snapshots_Observer return CuBit.Handles.Endpoint is (Snapshots_Obs_Entry);
    function Snapshots_Control  return CuBit.Handles.Endpoint is (Snapshots_Ctl_Entry);
    function Domain_Control     return CuBit.Handles.Endpoint is (Domain_Control_Entry);
+   function Mixer              return CuBit.Handles.Endpoint is (Mixer_Entry);
+   function USB_Audio          return CuBit.Handles.Endpoint is (USB_Audio_Entry);
 end CCL_Native_Bindings;

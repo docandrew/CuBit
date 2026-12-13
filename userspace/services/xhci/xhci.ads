@@ -81,6 +81,9 @@ package XHCI is
    function Has_Storage return Boolean;
    function Has_CCID return Boolean;
    function Has_FIDO return Boolean;
+   function Has_MIDI return Boolean;
+   function Has_Audio_In return Boolean;
+   function Has_Audio_Out return Boolean;
 
    ---------------------------------------------------------------------------
    --  USB CCID Smart Card / Hardware Security Key (Slice C, Class 0x0B)
@@ -117,6 +120,24 @@ package XHCI is
      (Done : out Boolean; OK : out Boolean; Actual : out Natural;
       Progressed : out Boolean);
    procedure Release_FIDO;
+
+   ---------------------------------------------------------------------------
+   --  USB MIDI 1.0 (Class 0x01/0x03 Bulk IN) & USB Audio Class 1.0/2.0
+   --  (Class 0x01/0x02 Isochronous IN/OUT, e.g. Focusrite Scarlett)
+   --  Pushes decoded MIDI_Events and 48 kHz AudioBlocks directly into shared
+   --  CAP_MEMORY rings provided by System-only usb-audio.svc.
+   ---------------------------------------------------------------------------
+   function MIDI_Generation return Unsigned_64;
+   function Audio_Generation return Unsigned_64;
+   function Audio_Capture_Format_Word return Unsigned_64;
+   procedure Set_MIDI_Target (Ring_Addr : System.Address);
+   procedure Set_Audio_In_Target (Ring_Addr : System.Address);
+   procedure Set_Audio_Out_Target (Ring_Addr : System.Address);
+   procedure Set_Audio_Capture_Params (Gain_Pct : Unsigned_64; Channel_Mode : Unsigned_64);
+   procedure Poll_USB_Music
+     (MIDI_Pushed     : out Boolean;
+      Audio_In_Pushed : out Boolean;
+      Progressed      : out Boolean);
 
    --  Boot: every mass-storage unit, the boot medium first (Probe_Optical:
    --  the first unit whose medium holds ISO 9660 at sector 16 is the

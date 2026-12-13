@@ -148,6 +148,127 @@ is
          end loop;
       end Skip_Trivia;
 
+      subtype Qualified_Length is Natural range 0 .. MAX_QUALIFIED_NAME_LENGTH;
+      type Qualified_Name is record
+         Length : Qualified_Length := 0;
+         Data   : String (1 .. MAX_QUALIFIED_NAME_LENGTH) := [others => ' '];
+      end record;
+
+      type Alias_Entry is record
+         Short  : Name;
+         Target : Qualified_Name;
+      end record;
+      type Alias_Array is array (1 .. MAX_ALIASES) of Alias_Entry;
+      Aliases     : Alias_Array := [others => <>];
+      Alias_Count : Natural range 0 .. MAX_ALIASES := 0;
+
+      function Qualified_Is (Item : Qualified_Name; Text : String) return Boolean is
+        (Item.Length = Text'Length and then
+         (Item.Length = 0 or else Item.Data (1 .. Item.Length) = Text));
+
+      function Display_Name (Item : Qualified_Name) return Name is
+         Result : Name;
+         Take   : constant Natural := Natural'Min (Item.Length, MAX_NAME_LENGTH);
+      begin
+         if Take > 0 then
+            Result.Length := Take;
+            Result.Data (1 .. Take) :=
+              Item.Data (Item.Length - Take + 1 .. Item.Length);
+         end if;
+         return Result;
+      end Display_Name;
+
+      procedure Read_Qualified_Name (Item : out Qualified_Name; Ok : out Boolean) is
+      begin
+         Item := (others => <>);
+         Ok := False;
+         Skip_Trivia;
+         while Cursor < Source'Length and then
+           Is_Name_Character (Source (Source'First + Cursor))
+         loop
+            if Item.Length = MAX_QUALIFIED_NAME_LENGTH then
+               Diagnostic := Expected_Name;
+               return;
+            end if;
+            Item.Length := Item.Length + 1;
+            Item.Data (Item.Length) := Source (Source'First + Cursor);
+            Cursor := Cursor + 1;
+         end loop;
+         Ok := Item.Length > 0;
+         if not Ok then
+            Diagnostic := Expected_Name;
+         end if;
+      end Read_Qualified_Name;
+
+      function Valid_Alias_Target (Item : Qualified_Name) return Boolean is
+      begin
+         if Item.Length = 0 or else Item.Length > CCL.Catalog.MAX_NAME_LENGTH then
+            return False;
+         end if;
+         if Item.Data (1) = '.' or else Item.Data (Item.Length) = '.' then
+            return False;
+         end if;
+         for K in 1 .. Item.Length loop
+            declare
+               C : constant Character := Item.Data (K);
+            begin
+               if not ((C >= 'a' and then C <= 'z') or else
+                       (C >= '0' and then C <= '9') or else
+                       C = '-' or else C = '.')
+               then
+                  return False;
+               end if;
+               if K > 1 and then C = '.' and then Item.Data (K - 1) = '.' then
+                  return False;
+               end if;
+            end;
+         end loop;
+         return True;
+      end Valid_Alias_Target;
+
+      procedure Expand_Alias
+        (Candidate : Qualified_Name;
+         Expanded  : out Qualified_Name;
+         Ok        : out Boolean)
+      is
+         Dot : Natural := 0;
+      begin
+         Expanded := Candidate;
+         Ok := True;
+         for K in 1 .. Candidate.Length loop
+            if Candidate.Data (K) = '.' then
+               Dot := K;
+               exit;
+            end if;
+         end loop;
+         if Dot <= 1 or else Dot >= Candidate.Length then
+            return;
+         end if;
+         declare
+            Prefix_Len : constant Natural := Dot - 1;
+            Tail_Len   : constant Natural := Candidate.Length - Dot;
+         begin
+            for A in 1 .. Alias_Count loop
+               if Aliases (A).Short.Length = Prefix_Len and then
+                 Aliases (A).Short.Data (1 .. Prefix_Len) = Candidate.Data (1 .. Prefix_Len)
+               then
+                  if Aliases (A).Target.Length + 1 + Tail_Len > MAX_QUALIFIED_NAME_LENGTH then
+                     Ok := False;
+                     return;
+                  end if;
+                  Expanded := (others => <>);
+                  Expanded.Length := Aliases (A).Target.Length + 1 + Tail_Len;
+                  Expanded.Data (1 .. Aliases (A).Target.Length) :=
+                    Aliases (A).Target.Data (1 .. Aliases (A).Target.Length);
+                  Expanded.Data (Aliases (A).Target.Length + 1) := '.';
+                  Expanded.Data (Aliases (A).Target.Length + 2 .. Expanded.Length) :=
+                    Candidate.Data (Dot + 1 .. Candidate.Length);
+                  return;
+               end if;
+            end loop;
+         end;
+      end Expand_Alias;
+
       procedure Read_Name (Item : out Name; Ok : out Boolean) is
       begin
          Item := (others => <>);
@@ -617,6 +738,9 @@ is
         (Depth : Natural;
          Index : out Node_Reference)
       is
+         Qualified_Op  : Qualified_Name;
+         Expanded_Op   : Qualified_Name;
+         Expand_Ok     : Boolean;
          Operator_Name : Name;
          Binding_Name  : Name;
          Ok            : Boolean;
@@ -638,9 +762,14 @@ is
             Diagnostic := Nesting_Too_Deep;
             return;
          end if;
-         Read_Name (Operator_Name, Ok);
+         Read_Qualified_Name (Qualified_Op, Ok);
          if not Ok then
             return;
+         end if;
+         if Qualified_Op.Length <= MAX_NAME_LENGTH then
+            Operator_Name.Length := Qualified_Op.Length;
+            Operator_Name.Data (1 .. Qualified_Op.Length) :=
+              Qualified_Op.Data (1 .. Qualified_Op.Length);
          end if;
 
          Index := NO_NODE;
@@ -809,35 +938,112 @@ is
             if Diagnostic = No_Diagnostic and then Ok then
                Add_Node ((Kind => Handler_Form, Identifier => Binding_Name, others => <>), Index);
             else Index := NO_NODE; end if;
+         elsif Name_Is (Operator_Name, "with") then
+            --  (with record field => value ...): copy record replacing named fields.
+            Parse_Expression (Depth + 1, A);
+            declare
+               Head, Previous, Pair : Node_Reference := NO_NODE;
+               Field_Name : Name;
+               Field_Start : Natural := 0;
+               Updates : CCL.Types.Component_Count := 0;
+            begin
+               Skip_Trivia;
+               while Diagnostic = No_Diagnostic and then Cursor < Source'Length and then
+                 Source (Source'First + Cursor) /= ')'
+               loop
+                  if Updates = CCL.Types.Maximum_Components then
+                     Diagnostic := Too_Many_Parameters; return;
+                  end if;
+                  Updates := Updates + 1;
+                  Field_Start := Cursor;
+                  if not Named_Association_Ahead then
+                     Diagnostic := Unexpected_Token;
+                     Diagnostic_Position := To_Diagnostic_Position (Field_Start);
+                     return;
+                  end if;
+                  Read_Name (Field_Name, Ok);
+                  if not Ok then return; end if;
+                  Skip_Trivia;
+                  Expect ('=', Ok); if not Ok then return; end if;
+                  Expect ('>', Ok); if not Ok then return; end if;
+                  Parse_Expression (Depth + 1, C);
+                  if Diagnostic /= No_Diagnostic then return; end if;
+                  Add_Node ((Kind => Field_Form, Identifier => Field_Name, First => C,
+                             Source_Position => To_Diagnostic_Position (Field_Start), others => <>), Pair);
+                  if Diagnostic /= No_Diagnostic then return; end if;
+                  if Previous = NO_NODE then
+                     Head := Pair;
+                  elsif Previous <= Tree.Last_Node then
+                     Tree.Nodes (Previous).Second := Pair;
+                  end if;
+                  Previous := Pair;
+                  Skip_Trivia;
+               end loop;
+               if Diagnostic = No_Diagnostic and then Updates = 0 then
+                  Diagnostic := Missing_Field_Argument; return;
+               end if;
+               Expect (')', Ok);
+               if Diagnostic = No_Diagnostic and then Ok then
+                  Add_Node ((Kind => Record_Update, First => A, Second => Head, others => <>), Index);
+               end if;
+            end;
          elsif Name_Is (Operator_Name, "let") then
-            Expect ('(', Ok);
-            if Diagnostic = No_Diagnostic then
+            --  (let ((x e) ...) body): sequential bindings lowered to nested Let_Form nodes.
+            declare
+               type Let_Names is array (1 .. MAX_BINDINGS) of Name;
+               type Let_Nodes is array (1 .. MAX_BINDINGS) of Node_Reference;
+               Names : Let_Names;
+               Exprs : Let_Nodes := [others => NO_NODE];
+               Bind_Count : Natural range 0 .. MAX_BINDINGS := 0;
+               Body_Node, Wrapped : Node_Reference := NO_NODE;
+            begin
                Expect ('(', Ok);
-            end if;
-            if Diagnostic = No_Diagnostic then
-               Read_Name (Binding_Name, Ok);
-            end if;
-            if Diagnostic = No_Diagnostic then
-               Parse_Expression (Depth + 1, A);
-            end if;
-            if Diagnostic = No_Diagnostic then
-               Expect (')', Ok);
-            end if;
-            if Diagnostic = No_Diagnostic then
-               Expect (')', Ok);
-            end if;
-            if Diagnostic = No_Diagnostic then
-               Parse_Expression (Depth + 1, B);
-            end if;
-            if Diagnostic = No_Diagnostic then
-               Expect (')', Ok);
-            end if;
-            if Diagnostic = No_Diagnostic then
-               Add_Node ((Kind => Let_Form, Identifier => Binding_Name,
-                          First => A, Second => B, others => <>), Index);
-            else
-               Index := NO_NODE;
-            end if;
+               if Diagnostic = No_Diagnostic then
+                  loop
+                     Skip_Trivia;
+                     exit when Cursor >= Source'Length or else Source (Source'First + Cursor) = ')';
+                     if Bind_Count = MAX_BINDINGS then
+                        Diagnostic := Too_Many_Bindings; exit;
+                     end if;
+                     Expect ('(', Ok);
+                     exit when Diagnostic /= No_Diagnostic;
+                     Bind_Count := Bind_Count + 1;
+                     Read_Name (Names (Bind_Count), Ok);
+                     exit when Diagnostic /= No_Diagnostic;
+                     Parse_Expression (Depth + 1, Exprs (Bind_Count));
+                     exit when Diagnostic /= No_Diagnostic;
+                     Expect (')', Ok);
+                     exit when Diagnostic /= No_Diagnostic;
+                  end loop;
+               end if;
+               if Diagnostic = No_Diagnostic and then Bind_Count = 0 then
+                  Diagnostic := Unexpected_Token;
+               end if;
+               if Diagnostic = No_Diagnostic then
+                  Expect (')', Ok);
+               end if;
+               if Diagnostic = No_Diagnostic then
+                  Parse_Expression (Depth + 1, Body_Node);
+               end if;
+               if Diagnostic = No_Diagnostic then
+                  Expect (')', Ok);
+               end if;
+               if Diagnostic = No_Diagnostic then
+                  Wrapped := Body_Node;
+                  for K in reverse 1 .. Bind_Count loop
+                     Add_Node ((Kind => Let_Form, Identifier => Names (K),
+                                First => Exprs (K), Second => Wrapped, others => <>), Wrapped);
+                     exit when Diagnostic /= No_Diagnostic;
+                  end loop;
+                  if Diagnostic = No_Diagnostic then
+                     Index := Wrapped;
+                  else
+                     Index := NO_NODE;
+                  end if;
+               else
+                  Index := NO_NODE;
+               end if;
+            end;
          elsif Name_Is (Operator_Name, "length") then
             Parse_Expression (Depth + 1, A);
             Expect (')', Ok);
@@ -931,32 +1137,73 @@ is
                      end if;
                   else
                      Name_Start := Cursor;
-                     Read_Name (Stage_Name, Good);
-                     if not Good then return; end if;
-                     Operation := No_Builtin;
-                     for Candidate in Builtin_Operation range Each_Builtin .. Builtin_Operation'Last loop
-                        if Name_Is (Stage_Name, Builtin_Name (Candidate)) then
-                           Operation := Candidate;
+                     declare
+                        Stage_Qualified : Qualified_Name;
+                        Stage_Expanded  : Qualified_Name;
+                        Stage_Expand_Ok : Boolean;
+                        Stage_Host      : CCL.Catalog.Resolved_Operation;
+                        Stage_Host_Ok   : Boolean := False;
+                     begin
+                        Read_Qualified_Name (Stage_Qualified, Good);
+                        if not Good then return; end if;
+                        Stage_Name := (others => <>);
+                        if Stage_Qualified.Length <= MAX_NAME_LENGTH then
+                           Stage_Name.Length := Stage_Qualified.Length;
+                           Stage_Name.Data (1 .. Stage_Qualified.Length) :=
+                             Stage_Qualified.Data (1 .. Stage_Qualified.Length);
                         end if;
-                     end loop;
-                     if Operation /= No_Builtin and then
-                       not (for some F in 0 .. Tree.Function_Count - 1 =>
-                              Names_Equal (Tree.Functions (F).Identifier, Stage_Name))
-                     then
-                        Add_Node ((Kind => Builtin_Form, Builtin => Operation,
-                                   Arguments => [1 => Piped_Value, others => NO_NODE],
-                                   Argument_Count => 1, Piped => True, others => <>), Stage);
-                     elsif Name_Is (Stage_Name, "length") then
-                        Add_Node ((Kind => String_Length_Form, First => Piped_Value, Piped => True,
-                                   others => <>), Stage);
-                     elsif Name_Is (Stage_Name, "to-string") then
-                        Add_Node ((Kind => To_String_Form, First => Piped_Value, Piped => True,
-                                   others => <>), Stage);
-                     else
-                        Add_Node ((Kind => Function_Call, Identifier => Stage_Name,
-                                   Arguments => [1 => Piped_Value, others => NO_NODE],
-                                   Argument_Count => 1, Piped => True, others => <>), Stage);
-                     end if;
+                        Operation := No_Builtin;
+                        if Stage_Name.Length > 0 then
+                           for Candidate in Builtin_Operation range Each_Builtin .. Builtin_Operation'Last loop
+                              if Name_Is (Stage_Name, Builtin_Name (Candidate)) then
+                                 Operation := Candidate;
+                              end if;
+                           end loop;
+                        end if;
+                        if Operation /= No_Builtin and then
+                          not (for some F in 0 .. Tree.Function_Count - 1 =>
+                                 Names_Equal (Tree.Functions (F).Identifier, Stage_Name))
+                        then
+                           Add_Node ((Kind => Builtin_Form, Builtin => Operation,
+                                      Arguments => [1 => Piped_Value, others => NO_NODE],
+                                      Argument_Count => 1, Piped => True, others => <>), Stage);
+                        elsif Stage_Name.Length > 0 and then Name_Is (Stage_Name, "length") then
+                           Add_Node ((Kind => String_Length_Form, First => Piped_Value, Piped => True,
+                                      others => <>), Stage);
+                        elsif Stage_Name.Length > 0 and then Name_Is (Stage_Name, "to-string") then
+                           Add_Node ((Kind => To_String_Form, First => Piped_Value, Piped => True,
+                                      others => <>), Stage);
+                        else
+                           Expand_Alias (Stage_Qualified, Stage_Expanded, Stage_Expand_Ok);
+                           if Stage_Expand_Ok then
+                              CCL.Catalog.Resolve
+                                (Visible_Interfaces,
+                                 Stage_Expanded.Data (1 .. Stage_Expanded.Length),
+                                 Stage_Host,
+                                 Stage_Host_Ok);
+                           end if;
+                           if Stage_Host_Ok and then Stage_Host.Parameters = 1 and then
+                             not CCL.Host_Values.Has_Receiver (Stage_Host.Import)
+                           then
+                              Add_Node
+                                ((Kind => Host_Import_Form,
+                                  Identifier => Display_Name (Stage_Qualified),
+                                  First => Piped_Value,
+                                  Host_Call => Stage_Host,
+                                  Piped => True,
+                                  others => <>),
+                                 Stage);
+                           elsif Stage_Qualified.Length > MAX_NAME_LENGTH or else
+                             (for some Ch of Stage_Qualified.Data (1 .. Stage_Qualified.Length) => Ch = '.')
+                           then
+                              Diagnostic := Unknown_Form; return;
+                           else
+                              Add_Node ((Kind => Function_Call, Identifier => Stage_Name,
+                                         Arguments => [1 => Piped_Value, others => NO_NODE],
+                                         Argument_Count => 1, Piped => True, others => <>), Stage);
+                           end if;
+                        end if;
+                     end;
                      if Diagnostic /= No_Diagnostic then return; end if;
                      --  A bare stage spans its name.
                      if Stage < Tree.Length then
@@ -1108,13 +1355,24 @@ is
                Index := NO_NODE;
             end if;
          else
-            CCL.Catalog.Resolve
-              (Visible_Interfaces,
-               Operator_Name.Data (1 .. Operator_Name.Length),
-               Host_Call,
-               Host_Found);
-            CCL.Types.Resolve_Alternative (Tree.Types, Operator_Name, Variant_Type, Choice);
-            Record_Type := CCL.Types.Find (Tree.Types, Operator_Name);
+            Expand_Alias (Qualified_Op, Expanded_Op, Expand_Ok);
+            Host_Found := False;
+            Host_Call := (others => <>);
+            if Expand_Ok then
+               CCL.Catalog.Resolve
+                 (Visible_Interfaces,
+                  Expanded_Op.Data (1 .. Expanded_Op.Length),
+                  Host_Call,
+                  Host_Found);
+            end if;
+            if Operator_Name.Length > 0 then
+               CCL.Types.Resolve_Alternative (Tree.Types, Operator_Name, Variant_Type, Choice);
+               Record_Type := CCL.Types.Find (Tree.Types, Operator_Name);
+            else
+               Variant_Type := Invalid_Type;
+               Choice := 0;
+               Record_Type := Invalid_Type;
+            end if;
             if CCL.Types.Describe (Tree.Types, Record_Type).Form = CCL.Types.Product then
                if Host_Found then Diagnostic := Duplicate_Declaration; return; end if;
                --  Positional fields first, then :name value pairs in any
@@ -1237,7 +1495,8 @@ is
                     Declared_Kind => Variant_Type, Alternative => Choice, First => A, others => <>), Index);
                end if;
             elsif not Host_Found and then
-              (for some C of Operator_Name.Data (1 .. Operator_Name.Length) => C = '.')
+              (Qualified_Op.Length > MAX_NAME_LENGTH or else
+               (for some C of Qualified_Op.Data (1 .. Qualified_Op.Length) => C = '.'))
             then
                --  Qualified names belong to advertised services, never local
                --  functions. Preserve fail-closed catalog resolution here.
@@ -1281,7 +1540,7 @@ is
                if Diagnostic = No_Diagnostic and then Ok then
                   Add_Node
                     ((Kind => Host_Import_Form,
-                      Identifier => Operator_Name,
+                      Identifier => Display_Name (Qualified_Op),
                       First => A,
                       Second => B,
                       Host_Call => Host_Call,
@@ -1297,11 +1556,9 @@ is
       procedure Parse_Elements
         (Depth : Natural; Close : Character; Index : out Node_Reference)
       is
+         Head, Previous, Chunk : Node_Reference := NO_NODE;
          Elements : Component_Node_Array := [others => NO_NODE];
          Count : CCL.Types.Component_Count := 0;
-         --  A literal longer than one node's components continues in a
-         --  chained chunk (Second); the chain is one list.
-         Rest : Node_Reference := NO_NODE;
       begin
          Index := NO_NODE;
          if Depth >= MAX_NESTING then
@@ -1316,12 +1573,21 @@ is
             elsif Source (Source'First + Cursor) = Close then
                Cursor := Cursor + 1;
                exit;
-            elsif Count = CCL.Types.Maximum_Components then
-               Parse_Elements (Depth + 1, Close, Rest);
+            end if;
+            if Count = CCL.Types.Maximum_Components then
+               Add_Node ((Kind => List_Construct, Components => Elements,
+                          Element_Count => Count, Second => NO_NODE, others => <>), Chunk);
                if Diagnostic /= No_Diagnostic then
                   return;
                end if;
-               exit;
+               if Head = NO_NODE then
+                  Head := Chunk;
+               elsif Previous <= Tree.Last_Node then
+                  Tree.Nodes (Previous).Second := Chunk;
+               end if;
+               Previous := Chunk;
+               Elements := [others => NO_NODE];
+               Count := 0;
             end if;
             Count := Count + 1;
             Parse_Expression (Depth + 1, Elements (Count));
@@ -1330,7 +1596,18 @@ is
             end if;
          end loop;
          Add_Node ((Kind => List_Construct, Components => Elements,
-                    Element_Count => Count, Second => Rest, others => <>), Index);
+                    Element_Count => Count, Second => NO_NODE, others => <>), Chunk);
+         if Diagnostic /= No_Diagnostic then
+            return;
+         end if;
+         if Head = NO_NODE then
+            Index := Chunk;
+         else
+            if Previous <= Tree.Last_Node then
+               Tree.Nodes (Previous).Second := Chunk;
+            end if;
+            Index := Head;
+         end if;
       end Parse_Elements;
 
       procedure Parse_Expression
@@ -1412,6 +1689,7 @@ is
       --  Definitions are not expressions and cannot capture a surrounding let.
       procedure Parse_Program (Depth : Natural; Index : out Node_Reference) is
          Start : Natural;
+         Head_Token : Qualified_Name;
          Token : Name;
          Ok : Boolean;
          Decl : Function_Declaration;
@@ -1441,10 +1719,49 @@ is
          if Depth >= MAX_NESTING then Diagnostic := Nesting_Too_Deep; return; end if;
          if Cursor < Source'Length and then Source (Source'First + Cursor) = '(' then
             Cursor := Cursor + 1;
-            Read_Name (Token, Ok);
+            Read_Qualified_Name (Head_Token, Ok);
             if not Ok then return; end if;
+            if Head_Token.Length <= MAX_NAME_LENGTH then
+               Token.Length := Head_Token.Length;
+               Token.Data (1 .. Head_Token.Length) := Head_Token.Data (1 .. Head_Token.Length);
+            end if;
          end if;
-         if Name_Is (Token, "type") then
+         if Qualified_Is (Head_Token, "alias") then
+            declare
+               Short_Name  : Name;
+               Target_Name : Qualified_Name;
+            begin
+               Read_Name (Short_Name, Ok);
+               if not Ok then return; end if;
+               if (for some C of Short_Name.Data (1 .. Short_Name.Length) => C = '.') or else
+                 Name_Is (Short_Name, "alias") or else Name_Is (Short_Name, "type") or else
+                 Name_Is (Short_Name, "define") or else Name_Is (Short_Name, "let") or else
+                 Name_Is (Short_Name, "if") or else Name_Is (Short_Name, "match") or else
+                 Name_Is (Short_Name, "fn") or else Name_Is (Short_Name, "with")
+               then
+                  Diagnostic := Expected_Name; return;
+               end if;
+               Read_Qualified_Name (Target_Name, Ok);
+               if not Ok then return; end if;
+               if not Valid_Alias_Target (Target_Name) then
+                  Diagnostic := Expected_Name; return;
+               end if;
+               Expect (')', Ok);
+               if not Ok then return; end if;
+               for A in 1 .. Alias_Count loop
+                  if Names_Equal (Aliases (A).Short, Short_Name) then
+                     Diagnostic := Duplicate_Declaration; return;
+                  end if;
+               end loop;
+               if Alias_Count = MAX_ALIASES then
+                  Diagnostic := Too_Many_Functions; return;
+               end if;
+               Alias_Count := Alias_Count + 1;
+               Aliases (Alias_Count) := (Short => Short_Name, Target => Target_Name);
+               Parse_Program (Depth, Index);
+               return;
+            end;
+         elsif Name_Is (Token, "type") then
             Skip_Trivia;
             Name_Start := Cursor;
             Read_Name (Definition.Identifier, Ok);
@@ -1684,7 +2001,7 @@ is
         (not Referenceable (Item) or else
          Name_Is (Item, "type") or else Name_Is (Item, "define") or else Name_Is (Item, "handler") or else Name_Is (Item, "let") or else
          Name_Is (Item, "match") or else
-         Name_Is (Item, "field") or else
+         Name_Is (Item, "field") or else Name_Is (Item, "with") or else
          Name_Is (Item, "fn") or else Name_Is (Item, "list") or else Name_Is (Item, "stream") or else Name_Is (Item, "task") or else
          Name_Is (Item, "if") or else Name_Is (Item, "not") or else
          Name_Is (Item, "true") or else Name_Is (Item, "false") or else
@@ -1738,9 +2055,7 @@ is
       --  CCL.Types.Specialize_List): scalars, String, Character, enumerations.
       function Capturable (Kind : Static_Type) return Boolean is
         (CCL.Types.Known (Tree.Types, Kind) and then Kind /= Handler_Type and then
-         Kind /= Unit_Type and then
-         (CCL.Types.Describe (Tree.Types, Kind).Form = CCL.Types.Primitive or else
-          CCL.Types.Is_Enumeration (Tree.Types, Kind)));
+         Kind /= Unit_Type and then CCL.Objects.Storable (Tree.Types, Kind));
 
       procedure Note_Capture (Position : Natural) is
       begin
@@ -1986,12 +2301,17 @@ is
                   if Count = 0 then
                      Diagnostic := Function_Arity_Mismatch; return;
                   end if;
-                  if Operation /= Range_Builtin and then not Is_Stream_View (Operation) then
+                  if Operation /= Range_Builtin and then not Is_Stream_View (Operation) and then
+                    not Is_Scalar_Builtin (Operation)
+                  then
                      List_Type := Operand_Types (Count);
                      if List_Type = String_Type and then Takes_Text (Operation) then
                         Element_Type := Character_Type;
-                     elsif Operation in Upper_Builtin .. Index_Of_Builtin | Replace_Builtin |
-                       Split_Builtin | Parse_Int_Builtin
+                     elsif Operation in Upper_Builtin | Lower_Builtin | Trim_Builtin |
+                       Trim_Start_Builtin | Trim_End_Builtin | Starts_With_Builtin |
+                       Ends_With_Builtin | Replace_Builtin | Substr_Builtin |
+                       Pad_Left_Builtin | Pad_Right_Builtin | Split_Builtin |
+                       Words_Builtin | Lines_Builtin | Parse_Int_Builtin
                      then
                         Diagnostic := Expected_String; return;
                      elsif not CCL.Types.Is_List (Tree.Types, List_Type) then
@@ -2002,11 +2322,22 @@ is
                   end if;
                   if Untyped_Lambda (Node_At (Index).Arguments (1)) then
                      --  (fold f init xs): f takes (init's type, element);
+                     --  (zip-with f xs ys): f takes (xs's element, ys's element);
                      --  the others take one element.
-                     Infer_Parameters
-                       (Node_At (Index).Arguments (1),
-                        (if Operation = Fold_Builtin then Operand_Types (2) else Element_Type),
-                        (if Operation = Fold_Builtin then Element_Type else Invalid_Type));
+                     if Operation = Zip_With_Builtin then
+                        if not CCL.Types.Is_List (Tree.Types, Operand_Types (2)) then
+                           Diagnostic := Function_Argument_Mismatch; return;
+                        end if;
+                        Infer_Parameters
+                          (Node_At (Index).Arguments (1),
+                           CCL.Types.Element_Of (Tree.Types, Operand_Types (2)),
+                           Element_Type);
+                     else
+                        Infer_Parameters
+                          (Node_At (Index).Arguments (1),
+                           (if Operation = Fold_Builtin then Operand_Types (2) else Element_Type),
+                           (if Operation = Fold_Builtin then Element_Type else Invalid_Type));
+                     end if;
                      Check_Node (Node_At (Index).Arguments (1), Depth + 1, Operand_Types (1));
                      if Diagnostic /= No_Diagnostic then return; end if;
                   end if;
@@ -2020,13 +2351,37 @@ is
                         if Specialized not in CCL.Types.List_Specialized |
                           CCL.Types.List_Already_Specialized
                         then Diagnostic := Unsupported_List_Element; end if;
-                     when Where_Builtin | Any_Builtin | All_Builtin | Count_Builtin =>
+                     when Where_Builtin | Any_Builtin | All_Builtin | Count_Builtin |
+                          Take_While_Builtin | Drop_While_Builtin =>
                         if not Profile_Is (Function_Type, Element_Type, Invalid_Type, 1, Boolean_Type) then
                            Diagnostic := Function_Argument_Mismatch; return;
                         end if;
-                        Kind := (if Operation = Where_Builtin then List_Type
+                        Kind := (if Operation in Where_Builtin | Take_While_Builtin | Drop_While_Builtin
+                                 then List_Type
                                  elsif Operation = Count_Builtin then Integer_Type
                                  else Boolean_Type);
+                     when Flat_Map_Builtin =>
+                        if not Profile_Is (Function_Type, Element_Type, Invalid_Type, 1, Invalid_Type) then
+                           Diagnostic := Function_Argument_Mismatch; return;
+                        end if;
+                        Kind := Result_Of (Function_Type);
+                        if not CCL.VM.Supported_List (Tree.Types, Kind) then
+                           Diagnostic := Function_Argument_Mismatch; return;
+                        end if;
+                     when Zip_With_Builtin =>
+                        if not CCL.Types.Is_List (Tree.Types, Operand_Types (2)) then
+                           Diagnostic := Function_Argument_Mismatch; return;
+                        end if;
+                        if not Profile_Is
+                          (Function_Type, CCL.Types.Element_Of (Tree.Types, Operand_Types (2)),
+                           Element_Type, 2, Invalid_Type)
+                        then
+                           Diagnostic := Function_Argument_Mismatch; return;
+                        end if;
+                        CCL.Types.Specialize_List (Tree.Types, Result_Of (Function_Type), Kind, Specialized);
+                        if Specialized not in CCL.Types.List_Specialized |
+                          CCL.Types.List_Already_Specialized
+                        then Diagnostic := Unsupported_List_Element; end if;
                      when Fold_Builtin =>
                         --  (fold f init xs), f : (Accumulator, Element) -> Accumulator.
                         if not Profile_Is (Function_Type, Operand_Types (2), Element_Type, 2, Operand_Types (2)) then
@@ -2039,6 +2394,23 @@ is
                         end if;
                         Kind := List_Type;
                      when Reverse_Builtin =>
+                        Kind := List_Type;
+                     when Distinct_Builtin =>
+                        if Element_Type not in Integer_Type | Boolean_Type | String_Type | Character_Type and then
+                          not CCL.Types.Is_Enumeration (Tree.Types, Element_Type)
+                        then
+                           Diagnostic := Expected_Comparable; return;
+                        end if;
+                        Kind := List_Type;
+                     when Append_Builtin =>
+                        if Operand_Types (1) /= List_Type then
+                           Diagnostic := Function_Argument_Mismatch; return;
+                        end if;
+                        Kind := List_Type;
+                     when Push_Builtin =>
+                        Conform (Operand_Types (1), Element_Type, Node_At (Index).Arguments (1),
+                                 Function_Argument_Mismatch);
+                        if Diagnostic /= No_Diagnostic then return; end if;
                         Kind := List_Type;
                      when Sum_Builtin | Min_Builtin | Max_Builtin =>
                         if Element_Type /= Integer_Type then
@@ -2062,8 +2434,9 @@ is
                            Diagnostic := Function_Argument_Mismatch; return;
                         end if;
                         Kind := List_Type;
-                     when Contains_Builtin =>
-                        --  (contains x xs) membership; (contains needle s) substring.
+                     when Contains_Builtin | Index_Of_Builtin =>
+                        --  (contains x xs) / (index-of x xs) on lists;
+                        --  (contains needle s) / (index-of needle s) on strings.
                         if List_Type = String_Type then
                            if Operand_Types (1) /= String_Type then
                               Diagnostic := Expected_String; return;
@@ -2075,22 +2448,34 @@ is
                         then
                            Diagnostic := Expected_Comparable; return;
                         end if;
-                        Kind := Boolean_Type;
-                     when Upper_Builtin | Lower_Builtin | Trim_Builtin =>
+                        Kind := (if Operation = Contains_Builtin then Boolean_Type else Integer_Type);
+                     when Upper_Builtin | Lower_Builtin | Trim_Builtin | Trim_Start_Builtin | Trim_End_Builtin =>
                         Kind := String_Type;
-                     when Starts_With_Builtin | Ends_With_Builtin | Index_Of_Builtin | Split_Builtin =>
+                     when Starts_With_Builtin | Ends_With_Builtin | Split_Builtin =>
                         if Operand_Types (1) /= String_Type then
                            Diagnostic := Expected_String; return;
                         end if;
-                        if Operation = Index_Of_Builtin then
-                           Kind := Integer_Type;
-                        elsif Operation = Split_Builtin then
+                        if Operation = Split_Builtin then
                            CCL.Types.Specialize_List (Tree.Types, String_Type, Kind, Specialized);
                         else
                            Kind := Boolean_Type;
                         end if;
+                     when Words_Builtin | Lines_Builtin =>
+                        CCL.Types.Specialize_List (Tree.Types, String_Type, Kind, Specialized);
                      when Replace_Builtin =>
                         if Operand_Types (1) /= String_Type or else Operand_Types (2) /= String_Type then
+                           Diagnostic := Expected_String; return;
+                        end if;
+                        Kind := String_Type;
+                     when Substr_Builtin =>
+                        if Operand_Types (1) /= Integer_Type or else Operand_Types (2) /= Integer_Type then
+                           Diagnostic := Expected_Integer; return;
+                        end if;
+                        Kind := String_Type;
+                     when Pad_Left_Builtin | Pad_Right_Builtin =>
+                        if Operand_Types (1) /= Integer_Type then
+                           Diagnostic := Expected_Integer; return;
+                        elsif Operand_Types (2) /= String_Type then
                            Diagnostic := Expected_String; return;
                         end if;
                         Kind := String_Type;
@@ -2107,6 +2492,17 @@ is
                            Diagnostic := Expected_Integer; return;
                         end if;
                         CCL.Types.Specialize_List (Tree.Types, Integer_Type, Kind, Specialized);
+                     when Abs_Builtin =>
+                        if Operand_Types (1) /= Integer_Type then
+                           Diagnostic := Expected_Integer; return;
+                        end if;
+                        Kind := Integer_Type;
+                     when Bit_And_Builtin | Bit_Or_Builtin | Bit_Xor_Builtin |
+                          Shift_Left_Builtin | Shift_Right_Builtin =>
+                        if Operand_Types (1) /= Integer_Type or else Operand_Types (2) /= Integer_Type then
+                           Diagnostic := Expected_Integer; return;
+                        end if;
+                        Kind := Integer_Type;
                      when Wait_Builtin =>
                         --  (wait t) : T, for a task t of T.
                         if not CCL.Types.Is_Task (Tree.Types, Operand_Types (Count)) then
@@ -2156,7 +2552,7 @@ is
                   Chunk : Node_Reference := Index;
                   First_Element : Boolean := True;
                begin
-                  for Step in 0 .. MAX_NESTING loop
+                  for Step in 0 .. Tree.Length loop
                      exit when Chunk >= Tree.Length;
                      for P in 1 .. Node_At (Chunk).Element_Count loop
                         Check_Node (Node_At (Chunk).Components (P), Depth + 1, Next_Type);
@@ -2201,6 +2597,70 @@ is
                   end if;
                   if Diagnostic /= No_Diagnostic then return; end if;
                end loop;
+            when Record_Update =>
+               Check_Node (Node_At (Index).First, Depth + 1, Left_Type);
+               if Diagnostic /= No_Diagnostic then return; end if;
+               if Left_Type > Visible_Types or else
+                 CCL.Types.Describe (Tree.Types, Left_Type).Form /= CCL.Types.Product or else
+                 not CCL.Objects.Storable (Tree.Types, Left_Type)
+               then
+                  Diagnostic := Invalid_Type_Declaration; return;
+               end if;
+               Kind := Left_Type;
+               if Index <= Tree.Last_Node then
+                  Tree.Nodes (Index).Declared_Kind := Left_Type;
+               end if;
+               declare
+                  D : constant CCL.Types.Description := CCL.Types.Describe (Tree.Types, Left_Type);
+                  Updated : Field_Flags := [others => False];
+                  Pair : Node_Reference := Node_At (Index).Second;
+                  Pair_Node : Node;
+                  Matched : CCL.Types.Component_Count;
+                  Val_Type : Static_Type;
+               begin
+                  for Step in 1 .. CCL.Types.Maximum_Components loop
+                     exit when Pair >= Tree.Length or else Diagnostic /= No_Diagnostic;
+                     Pair_Node := Node_At (Pair);
+                     Matched := 0;
+                     for P in 1 .. D.Count loop
+                        if Names_Equal (Pair_Node.Identifier, D.Parts (P).Identifier) then
+                           Matched := P;
+                           exit;
+                        end if;
+                     end loop;
+                     if Matched = 0 then
+                        Diagnostic := Unknown_Field_Argument;
+                        Diagnostic_Subject := Pair_Node.Identifier;
+                        Diagnostic_Position := Pair_Node.Source_Position;
+                        return;
+                     elsif Updated (Matched) then
+                        Diagnostic := Repeated_Field_Argument;
+                        Diagnostic_Subject := Pair_Node.Identifier;
+                        Diagnostic_Position := Pair_Node.Source_Position;
+                        return;
+                     end if;
+                     Check_Node (Pair_Node.First, Depth + 1, Val_Type);
+                     if Diagnostic /= No_Diagnostic then return; end if;
+                     Conform (Val_Type, D.Parts (Matched).Payload, Pair_Node.First, Field_Type_Mismatch);
+                     if Diagnostic = Field_Type_Mismatch then
+                        Diagnostic_Subject := D.Parts (Matched).Identifier;
+                        Diagnostic_Expected := Type_Name (D.Parts (Matched).Payload);
+                        Diagnostic_Found := Type_Name (Val_Type);
+                        if Pair_Node.First < Tree.Length then
+                           Diagnostic_Position := Node_At (Pair_Node.First).Source_Position;
+                        end if;
+                        return;
+                     elsif Diagnostic /= No_Diagnostic then
+                        return;
+                     end if;
+                     Updated (Matched) := True;
+                     if Index <= Tree.Last_Node then
+                        Tree.Nodes (Index).Components (Matched) := Pair_Node.First;
+                        Tree.Nodes (Index).Named_Fields (Matched) := True;
+                     end if;
+                     Pair := Pair_Node.Second;
+                  end loop;
+               end;
             when Field_Form =>
                Check_Node (Node_At (Index).First, Depth + 1, Left_Type);
                if Diagnostic /= No_Diagnostic then return; end if;
@@ -2623,23 +3083,42 @@ is
                         end if;
                      end if;
                      if Diagnostic = No_Diagnostic and then Op.Parameters = 1 then
-                        Check_Node ((if Has_Receiver then Node_At (Index).Second else Node_At (Index).First),
-                          Depth + 1, Left_Type);
-                        if Diagnostic = No_Diagnostic and then Left_Type /= Argument_Type then
-                           Diagnostic := (case Op.Import.Argument is
-                             when CCL.Host_Values.Integer_Value => Expected_Integer,
-                             when CCL.Host_Values.Boolean_Value => Expected_Boolean,
-                             when CCL.Host_Values.Text_Value => Expected_String,
-                             when CCL.Host_Values.Handler_Value => Expected_Handler,
-                             when CCL.Host_Values.Object_Value | CCL.Host_Values.Resource_Value =>
-                               Argument_Type_Mismatch);
-                           if Diagnostic = Argument_Type_Mismatch then
-                              --  Which operation, and the type it takes and was given.
-                              Diagnostic_Subject := Node_At (Index).Identifier;
-                              Diagnostic_Expected := Type_Name (Argument_Type);
-                              Diagnostic_Found := Type_Name (Left_Type);
+                        declare
+                           Expected_Arg : Static_Type := Argument_Type;
+                        begin
+                           if Op.Import.Argument_Stream then
+                              declare
+                                 Specialized : CCL.Types.Stream_Result;
+                              begin
+                                 CCL.Types.Specialize_Stream (Tree.Types, Argument_Type, Expected_Arg, Specialized);
+                                 if Specialized not in CCL.Types.Stream_Specialized |
+                                   CCL.Types.Stream_Already_Specialized
+                                 then
+                                    Diagnostic := Unsupported_Stream_Element;
+                                 end if;
+                              end;
                            end if;
-                        end if;
+                           if Diagnostic = No_Diagnostic then
+                              Check_Node ((if Has_Receiver then Node_At (Index).Second else Node_At (Index).First),
+                                Depth + 1, Left_Type);
+                              if Diagnostic = No_Diagnostic and then Left_Type /= Expected_Arg then
+                                 Diagnostic := (if Op.Import.Argument_Stream then Argument_Type_Mismatch
+                                   else (case Op.Import.Argument is
+                                     when CCL.Host_Values.Integer_Value => Expected_Integer,
+                                     when CCL.Host_Values.Boolean_Value => Expected_Boolean,
+                                     when CCL.Host_Values.Text_Value => Expected_String,
+                                     when CCL.Host_Values.Handler_Value => Expected_Handler,
+                                     when CCL.Host_Values.Object_Value | CCL.Host_Values.Resource_Value =>
+                                       Argument_Type_Mismatch));
+                                 if Diagnostic = Argument_Type_Mismatch then
+                                    --  Which operation, and the type it takes and was given.
+                                    Diagnostic_Subject := Node_At (Index).Identifier;
+                                    Diagnostic_Expected := Type_Name (Expected_Arg);
+                                    Diagnostic_Found := Type_Name (Left_Type);
+                                 end if;
+                              end if;
+                           end if;
+                        end;
                      end if;
                      if Diagnostic = No_Diagnostic and then Op.Import.Result_Task then
                         --  The result arrives later: a task of Result_Type.

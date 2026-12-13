@@ -315,6 +315,7 @@ package body CCL.VM.Native_Objects with SPARK_Mode is
       CCL.VM.Initialize (Item, Fuel, State.Core);
       State.Initialized := True;
       State.Growable := Growable;
+      State.Core.Growable := Growable;
    end Initialize;
 
    function Snapshot (State : Sized_Machine) return Machine_Snapshot is

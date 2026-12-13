@@ -14,7 +14,11 @@ package body CCL.VM.Verifier_Values with SPARK_Mode => On is
             Push_Kind (State, Integer_Value, Error);
          when Push_Boolean =>
             Push_Kind (State, Boolean_Value, Error);
-         when Add_Integer | Subtract_Integer | Multiply_Integer | Divide_Integer | Modulo_Integer =>
+         when Abs_Integer =>
+            Pop_Kind (State, Integer_Value, Error);
+            Push_Kind (State, Integer_Value, Error);
+         when Add_Integer | Subtract_Integer | Multiply_Integer | Divide_Integer | Modulo_Integer |
+              Bit_And_Integer | Bit_Or_Integer | Bit_Xor_Integer | Shift_Left_Integer | Shift_Right_Integer =>
             Pop_Kind (State, Integer_Value, Error);
             Pop_Kind (State, Integer_Value, Error);
             Push_Kind (State, Integer_Value, Error);

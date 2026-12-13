@@ -5,6 +5,10 @@ with CuBit.Handles;
 package CuBit.Audio_Control is
    Service_Role : constant Unsigned_64 := 20;
    Authority_Tag : constant Unsigned_64 := 16#8000_0000_0000_0001#;
+   --  Kernel-stamped playback/inlet role badge minted by procmgr on the
+   --  standard `mixer` (role 9) capability so mixer.svc never accepts
+   --  unbadged (authorityTag = 0) CCL.IPC or splice control calls.
+   Playback_Authority_Tag : constant Unsigned_64 := 16#4D49_5845_5200_0001#;
    Get_State : constant Unsigned_32 := 16#0507#;
    Set_State : constant Unsigned_32 := 16#0508#;
    subtype Percent is Natural range 0 .. 100;

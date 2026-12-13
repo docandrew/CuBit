@@ -1,0 +1,5 @@
+# Real-time multi-process CCL VST audio patchbay benchmark; mixer and HDA are stage-1 services.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "bench-audio-ccl.app")
+)

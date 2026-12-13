@@ -1212,6 +1212,21 @@ bench-load: user_runtime ccl-manifest
 bench-audio: isodir/boot/bench-audio.app
 $(eval $(call ccl_program,../userspace/apps/bench-audio,bench-audio.app,))
 
+.PHONY : vst-osc vst-filter vst-fx vst-scope bench-audio-ccl usb-audio vst-audio
+vst-osc: isodir/boot/vst-osc.app
+$(eval $(call ccl_program,../userspace/apps/vst-osc,vst-osc.app,))
+vst-filter: isodir/boot/vst-filter.app
+$(eval $(call ccl_program,../userspace/apps/vst-filter,vst-filter.app,))
+vst-fx: isodir/boot/vst-fx.app
+$(eval $(call ccl_program,../userspace/apps/vst-fx,vst-fx.app,))
+vst-scope: isodir/boot/vst-scope.app
+$(eval $(call ccl_program,../userspace/apps/vst-scope,vst-scope.app,))
+bench-audio-ccl: isodir/boot/bench-audio-ccl.app
+$(eval $(call ccl_program,../userspace/apps/bench-audio-ccl,bench-audio-ccl.app,))
+usb-audio: isodir/boot/usb-audio.svc
+$(eval $(call ccl_program,../userspace/services/usb-audio,usb-audio.svc,))
+vst-audio: mixer usb-audio vst-osc vst-filter vst-fx vst-scope bench-audio-ccl
+
 .PHONY : bench-input
 bench-input: isodir/boot/bench-input.app
 $(eval $(call ccl_program,../userspace/apps/bench-input,bench-input.app,))
@@ -3282,6 +3297,8 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/bench-ipc-server.app isodir/boot/bench-ipc-client.app \
 	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
 	isodir/boot/hwkey.svc \
+	isodir/boot/usb-audio.svc \
+	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app \
 	build/tls-roots.der \
 	../init.ccl ../userspace/motd.txt $(DOOM_WAD) \
 	$(DESKTOP_ASSETS)
@@ -3296,7 +3313,8 @@ DESKTOP_MEMORY ?= $(if $(strip $(LADYBIRD_STAGE)),6G,2G)
 DESKTOP_BASE_DISK ?= nvme_disk.img
 DESKTOP_SCRATCH_DISK ?= desktop_disk.img
 DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
-	../userspace/ccl/samples/config-counter-read.ccl
+	../userspace/ccl/samples/config-counter-read.ccl \
+	../userspace/ccl/samples/synth-demo.ccl
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc isodir/boot/desktop-shell.app \
 	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
@@ -3305,8 +3323,11 @@ DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/m
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
 	isodir/boot/neon-blast.app isodir/boot/debugger.app isodir/boot/teapots.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app \
-	isodir/boot/hwkey.svc
-DESKTOP_SAMPLE_ARGS = $(foreach sample,$(DESKTOP_CONFIG_SAMPLES),--file "work/$(notdir $(sample))=$(sample)")
+	isodir/boot/hwkey.svc \
+	isodir/boot/usb-audio.svc \
+	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app
+DESKTOP_SAMPLE_ARGS = $(foreach sample,$(DESKTOP_CONFIG_SAMPLES),--file "work/$(notdir $(sample))=$(sample)") \
+	--file "Documents/synth-demo.ccl=../userspace/ccl/samples/synth-demo.ccl"
 
 # The session's startup profile (the Bible demo starts the Bible too).
 DESKTOP_INIT ?= ../tests/headless/init-desktop-session.ccl
@@ -3381,7 +3402,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
 	desktop-shell devices power-app zones-app secrets-app files text cussh ssh-cli calculator config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
-	lexicon dictionary bible neon-blast debugger teapots agent hwkey
+	lexicon dictionary bible neon-blast debugger teapots agent hwkey usb-audio vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
 # Requires: mke2fs, debugfs (from e2fsprogs)
@@ -3464,7 +3485,7 @@ LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu
 	mixer ps2 xhci virtio-input intel-gpu ufs rtw89 config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
 LAPTOP_LIVE_STAGE2 := logstore clock display desktop ccl-workbench ccl-console logs devices power-app zones-app secrets-app files config-inspector boot-logs \
-	storage-check doom sameboy tls timesync secrets hwkey llm agent tls-roots
+	storage-check doom sameboy tls timesync secrets hwkey usb-audio vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
 # also requires matching explicit optical placements in the CCL profile.
@@ -3775,7 +3796,7 @@ run-desktop-fast:
 		-device virtio-net-pci,netdev=net0 \
 		-netdev user,id=net0 \
 		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
-		-audiodev sdl,id=snd0 \
+		-audiodev pipewire,id=snd0,out.frequency=48000 \
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-no-reboot

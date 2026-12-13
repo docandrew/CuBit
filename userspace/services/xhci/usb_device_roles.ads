@@ -17,13 +17,16 @@ with USB_Configurations; use USB_Configurations;
 
 package USB_Device_Roles with SPARK_Mode => On is
 
-   type Role is (Unsupported, Hub_Role, Storage_Role, CCID_Role, HID_Role);
+   type Role is (Unsupported, Hub_Role, Storage_Role, CCID_Role, Audio_MIDI_Role, HID_Role);
 
    function Role_Name (R : Role) return String is
      (case R is
-         when Unsupported => "unsupported", when Hub_Role => "hub",
-         when Storage_Role => "storage", when CCID_Role => "ccid",
-         when HID_Role => "hid");
+         when Unsupported     => "unsupported",
+         when Hub_Role        => "hub",
+         when Storage_Role    => "storage",
+         when CCID_Role       => "ccid",
+         when Audio_MIDI_Role => "audio-midi",
+         when HID_Role        => "hid");
 
    type Selection is record
       Kind     : Role := Unsupported;
@@ -31,11 +34,14 @@ package USB_Device_Roles with SPARK_Mode => On is
       Keyboard : Boolean := False;
       CCID     : Boolean := False;
       FIDO     : Boolean := False;
+      Audio    : Boolean := False;
+      MIDI     : Boolean := False;
    end record;
 
    function Select_Roles
      (C : Configuration; Mouse_Free, Keyboard_Free, Storage_Free : Boolean;
-      CCID_Free : Boolean := False; FIDO_Free : Boolean := False)
+      CCID_Free : Boolean := False; FIDO_Free : Boolean := False;
+      Audio_Free : Boolean := False; MIDI_Free : Boolean := False)
       return Selection
    is
      (if C.Hub.Present then (Kind => Hub_Role, others => False)
@@ -45,13 +51,25 @@ package USB_Device_Roles with SPARK_Mode => On is
             Mouse => False,
             Keyboard => False,
             CCID => C.CCID.Present and then CCID_Free,
-            FIDO => C.FIDO.Present and then FIDO_Free)
+            FIDO => C.FIDO.Present and then FIDO_Free,
+            Audio => False,
+            MIDI => False)
+      elsif (C.Audio.Present and then Audio_Free) or else (C.MIDI.Present and then MIDI_Free)
+      then (Kind => Audio_MIDI_Role,
+            Mouse => False,
+            Keyboard => False,
+            CCID => False,
+            FIDO => False,
+            Audio => C.Audio.Present and then Audio_Free,
+            MIDI => C.MIDI.Present and then MIDI_Free)
       elsif (C.Mouse.Present and then Mouse_Free) or else (C.Keyboard.Present and then Keyboard_Free)
       then (Kind => HID_Role,
             Mouse => C.Mouse.Present and then Mouse_Free,
             Keyboard => C.Keyboard.Present and then Keyboard_Free,
             CCID => False,
-            FIDO => False)
+            FIDO => False,
+            Audio => False,
+            MIDI => False)
       else (Kind => Unsupported, others => False))
    with Post =>
      (if Select_Roles'Result.Kind = HID_Role then
@@ -62,9 +80,15 @@ package USB_Device_Roles with SPARK_Mode => On is
                  Select_Roles'Result.CCID = (C.CCID.Present and then CCID_Free)
                  and then Select_Roles'Result.FIDO = (C.FIDO.Present and then FIDO_Free)
                  and then (Select_Roles'Result.CCID or else Select_Roles'Result.FIDO))
+     and then (if Select_Roles'Result.Kind = Audio_MIDI_Role then
+                 Select_Roles'Result.Audio = (C.Audio.Present and then Audio_Free)
+                 and then Select_Roles'Result.MIDI = (C.MIDI.Present and then MIDI_Free)
+                 and then (Select_Roles'Result.Audio or else Select_Roles'Result.MIDI))
      and then (if not C.Hub.Present and then not (C.Storage.Present and then Storage_Free)
                  and then not ((C.CCID.Present and then CCID_Free)
                                or else (C.FIDO.Present and then FIDO_Free))
+                 and then not ((C.Audio.Present and then Audio_Free)
+                               or else (C.MIDI.Present and then MIDI_Free))
                  and then C.Mouse.Present and then Mouse_Free
                then Select_Roles'Result.Kind = HID_Role and then Select_Roles'Result.Mouse);
 

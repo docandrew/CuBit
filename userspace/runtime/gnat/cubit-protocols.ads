@@ -98,6 +98,29 @@ is
       Producer.Sizing = Consumer.Sizing and then
       Producer.Wire_Size = Consumer.Wire_Size);
 
+   --  Self-describing CCL-over-IPC control-plane call (Op 0 = DESCRIBE,
+   --  Op 1..16 = INVOKE) carrying a lent CAP_MEMORY Wire envelope buffer.
+   CCL_IPC_LABEL   : constant Unsigned_32 := 16#0CC1#;
+   CCL_IPC_VERSION : constant Unsigned_64 := 16#4343_4C49_5043_0001#;
+
+   --  Universal zero-snooping peer-to-peer CCL.IPC stream splice labels
+   --  (pure userspace IPC over existing Call_With/Reply_With; zero new syscalls):
+   --    REGISTER_NODE  : launched child offers its badged callable CAP_ENDPOINT
+   --                     to its launcher over Startup.Launcher.
+   --    PREPARE_OUTLET : introducer asks Producer to mint a port-scoped badged
+   --                     CAP_ENDPOINT for Outlet(w0=port, w1=gen).
+   --    CONNECT_INLET  : introducer moves Producer's Outlet_EP into Consumer for
+   --                     Inlet(w0=port, w1=gen, w2=schema_id); Consumer then
+   --                     negotiates a private CAP_MEMORY ring directly with Producer.
+   --    ATTACH_RING    : Consumer calls Producer's badged Outlet_EP carrying
+   --                     [Copy(Ring_Mem, RW), Moved(Data_Waker)] (w0=gen).
+   --    UNSPLICE       : retire an Inlet or Outlet splice (w0=dir, w1=port, w2=gen).
+   CCL_IPC_REGISTER_NODE  : constant Unsigned_32 := 16#0CC2#;
+   CCL_IPC_PREPARE_OUTLET : constant Unsigned_32 := 16#0CC3#;
+   CCL_IPC_CONNECT_INLET  : constant Unsigned_32 := 16#0CC4#;
+   CCL_IPC_ATTACH_RING    : constant Unsigned_32 := 16#0CC5#;
+   CCL_IPC_UNSPLICE       : constant Unsigned_32 := 16#0CC6#;
+
    --  First migrated protocol.  These declarations will move into generated
    --  interface packages once the interface compiler exists.
    CCL_TEST_INTERFACE : constant Interface_Id := 16#4343_4C54_4553_5401#;

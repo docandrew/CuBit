@@ -89,12 +89,13 @@ begin
          Op : Operation_Descriptor;
          Name : String (1 .. MAX_NAME_LENGTH) := [others => 'a'];
       begin
-         Name (1) := Character'Val (Character'Pos ('a') + I - 1);
+         Name (1) := Character'Val (Character'Pos ('a') + ((I - 1) mod 26));
+         Name (2) := Character'Val (Character'Pos ('0') + ((I - 1) / 26));
          Define_Interface (Name, 1, 0, [1, 2, 3, Unsigned_64 (I)], D, Error);
          pragma Assert (Error = Catalog_Valid);
          for O in 1 .. MAX_OPERATIONS loop
             declare
-               Op_Name : String (1 .. MAX_NAME_LENGTH) := [others => 'z'];
+               Op_Name : String (1 .. MAX_OPERATION_NAME_LENGTH) := [others => 'z'];
             begin
                Op_Name (1) := Character'Val (Character'Pos ('a') + O - 1);
                Define_Operation (Op_Name, 1,
@@ -110,11 +111,11 @@ begin
       end;
    end loop;
    Find (Catalog, "", Matches);
-   pragma Assert (Matches.Total = 256 and Matches.Count = Maximum_Suggestions);
+   pragma Assert (Matches.Total = MAX_INTERFACES * MAX_OPERATIONS and Matches.Count = Maximum_Suggestions);
    Check_Resolved;
    for C in Character range 'a' .. 'p' loop
-      Find (Catalog, String'(1 => C), Matches);
-      pragma Assert (Matches.Total = 16 and Matches.Count = 16);
+      Find (Catalog, String'(1 => C) & "0", Matches);
+      pragma Assert (Matches.Total = MAX_OPERATIONS and Matches.Count = Maximum_Suggestions);
       Check_Resolved;
       for I in 1 .. Matches.Count loop
          pragma Assert (Matches.Items (I).Length = Maximum_Qualified_Name);

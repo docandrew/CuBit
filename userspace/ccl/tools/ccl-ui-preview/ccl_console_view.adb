@@ -15,14 +15,20 @@ with CCL.Types;
 with CCL.Types.Shapes;
 with CCL.Units;
 with CCL.VM;
+with CuBit.Protocols.Stream_Connections;
 
 with CCL_Result_Copy;
 package body CCL_Console_View is
    use type CCL.Interfaces.Console.Notation;
    use type CCL.Interfaces.Console.Theme;
+   use type CCL.IPC.Ring_Mode;
+   use type CCL.IPC.Producers_Mode;
+   use type CCL.IPC.Consumers_Mode;
+   use type CuBit.Protocols.Stream_Connections.Connector_Direction;
    use type CCL.Language.Views.Surface;
    use type Interfaces.Unsigned_32;
    use type Interfaces.Unsigned_64;
+   use type Interfaces.Integer_64;
    use type CCL.Language.Interpretation_Status;
    use type CCL.Language.Static_Type;
    use type CCL.Highlighting.Token_Class;
@@ -941,6 +947,200 @@ package body CCL_Console_View is
       return "(" & Command_Name (Page.Command) & " """ & CP.Span_Text (Outcome, Span) & """)";
    end Link_Source;
 
+   function Find_Stream_Node_Pos (State : View_State; Name : String) return Natural is
+   begin
+      for I in State.Stream_Nodes'Range loop
+         if State.Stream_Nodes (I).Used
+           and then State.Stream_Nodes (I).Len = Name'Length
+           and then State.Stream_Nodes (I).Name (1 .. State.Stream_Nodes (I).Len) = Name
+         then
+            return I;
+         end if;
+      end loop;
+      return 0;
+   end Find_Stream_Node_Pos;
+
+   procedure Fit_Streams (State : in out View_State) is
+      Min_X : Integer := Integer'Last;
+      Min_Y : Integer := Integer'Last;
+      Max_X : Integer := Integer'First;
+      Max_Y : Integer := Integer'First;
+      Any_N : Boolean := False;
+   begin
+      for I in 1 .. State.Stream_Topology.Endpoint_Count loop
+         declare
+            EP   : CCL_IPC_Bindings.Endpoint_Snapshot renames State.Stream_Topology.Endpoints (I);
+            PIdx : constant Natural := Find_Stream_Node_Pos (State, EP.Name (1 .. EP.Name_Len));
+         begin
+            if PIdx > 0 and then State.Stream_Nodes (PIdx).Pinned then
+               Any_N := True;
+               Min_X := Integer'Min (Min_X, State.Stream_Nodes (PIdx).X);
+               Min_Y := Integer'Min (Min_Y, State.Stream_Nodes (PIdx).Y);
+               Max_X := Integer'Max (Max_X, State.Stream_Nodes (PIdx).X + Integer (State.Stream_Nodes (PIdx).W));
+               Max_Y := Integer'Max (Max_Y, State.Stream_Nodes (PIdx).Y + Integer (State.Stream_Nodes (PIdx).H));
+            end if;
+         end;
+      end loop;
+      if Any_N and then State.Graph_Bounds.w > 0 then
+         --  Reserve clean bottom breathing room for any under-card bus rails.
+         NG.Fit_Bounds (State.Streams_View, State.Graph_Bounds,
+                        Min_X, Min_Y, Max_X, Max_Y + 42, Padding => 26);
+      end if;
+   end Fit_Streams;
+
+   procedure Tidy_Streams (State : in out View_State; Fit_View : Boolean := True) is
+      N : constant Natural := State.Stream_Topology.Endpoint_Count;
+      Layout : NG.Layout_Array;
+      Pos_Idx : array (1 .. CCL.IPC.Client.MAX_ATTACHED_ENDPOINTS) of Natural := [others => 0];
+   begin
+      if N = 0 then
+         return;
+      end if;
+      for I in 1 .. N loop
+         declare
+            EP   : CCL_IPC_Bindings.Endpoint_Snapshot renames State.Stream_Topology.Endpoints (I);
+            Name : constant String := EP.Name (1 .. EP.Name_Len);
+            PIdx : Natural := Find_Stream_Node_Pos (State, Name);
+            In_Cnt, Out_Cnt, Rows : Natural := 0;
+         begin
+            if PIdx = 0 then
+               for K in State.Stream_Nodes'Range loop
+                  if not State.Stream_Nodes (K).Used then
+                     PIdx := K;
+                     exit;
+                  end if;
+               end loop;
+               if PIdx > 0 then
+                  State.Stream_Nodes (PIdx) := (others => <>);
+                  State.Stream_Nodes (PIdx).Used := True;
+                  State.Stream_Nodes (PIdx).Len := Natural'Min (State.Stream_Nodes (PIdx).Name'Length, Name'Length);
+                  if State.Stream_Nodes (PIdx).Len > 0 then
+                     State.Stream_Nodes (PIdx).Name (1 .. State.Stream_Nodes (PIdx).Len) :=
+                       Name (Name'First .. Name'First + State.Stream_Nodes (PIdx).Len - 1);
+                  end if;
+               end if;
+            end if;
+            Pos_Idx (I) := PIdx;
+
+            for P in 1 .. EP.Port_Count loop
+               if EP.Ports (P).Direction = CuBit.Protocols.Stream_Connections.Inlet then
+                  In_Cnt := In_Cnt + 1;
+               else
+                  Out_Cnt := Out_Cnt + 1;
+               end if;
+            end loop;
+            Rows := Natural'Max (1, In_Cnt + Out_Cnt);
+
+            Layout (I).Active := True;
+            Layout (I).Width := 216;
+            Layout (I).Height :=
+              36 + Rows * 30 + (if In_Cnt > 0 and then Out_Cnt > 0 then 6 else 0) + 26;
+            Layout (I).Dep_Count := 0;
+         end;
+      end loop;
+
+      for E in 1 .. State.Stream_Topology.Edge_Count loop
+         declare
+            Edge : CCL_IPC_Bindings.Stream_Edge renames State.Stream_Topology.Edges (E);
+            Src_I, Dst_I : Natural := 0;
+         begin
+            for I in 1 .. N loop
+               if State.Stream_Topology.Endpoints (I).Slot = Edge.From_Slot then
+                  Src_I := I;
+               end if;
+               if State.Stream_Topology.Endpoints (I).Slot = Edge.To_Slot then
+                  Dst_I := I;
+               end if;
+            end loop;
+            if Src_I > 0 and then Dst_I > 0 and then Src_I /= Dst_I
+              and then Layout (Dst_I).Dep_Count < NG.Maximum_Node_Deps
+            then
+               declare
+                  Dup : Boolean := False;
+               begin
+                  for D in 1 .. Layout (Dst_I).Dep_Count loop
+                     if Layout (Dst_I).Deps (D) = Src_I then
+                        Dup := True;
+                        exit;
+                     end if;
+                  end loop;
+                  if not Dup then
+                     Layout (Dst_I).Dep_Count := Layout (Dst_I).Dep_Count + 1;
+                     Layout (Dst_I).Deps (Layout (Dst_I).Dep_Count) := Src_I;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+
+      NG.Auto_Layout (Layout, N, Col_Gap => 68, Row_Gap => 34, Margin => 28);
+
+      for I in 1 .. N loop
+         if Pos_Idx (I) > 0 then
+            State.Stream_Nodes (Pos_Idx (I)).X := Layout (I).X;
+            State.Stream_Nodes (Pos_Idx (I)).Y := Layout (I).Y;
+            State.Stream_Nodes (Pos_Idx (I)).W := Layout (I).Width;
+            State.Stream_Nodes (Pos_Idx (I)).H := Layout (I).Height;
+            State.Stream_Nodes (Pos_Idx (I)).Pinned := True;
+         end if;
+      end loop;
+
+      if Fit_View then
+         Fit_Streams (State);
+      else
+         State.Streams_View.Zoom := NG.Default_Zoom;
+      end if;
+   end Tidy_Streams;
+
+   procedure Sync_Stream_Topology (State : in out View_State; Force_Layout : Boolean := False) is
+      Cur_Ver : constant Interfaces.Unsigned_64 := CCL_IPC_Bindings.Topology_Version;
+      Need_Layout : Boolean := Force_Layout;
+   begin
+      if Cur_Ver = State.Stream_Topology_Ver and then not Force_Layout then
+         return;
+      end if;
+      CCL_IPC_Bindings.Snapshot_Topology (State.Stream_Topology);
+      State.Stream_Topology_Ver := State.Stream_Topology.Version;
+
+      --  Prune positions for stopped endpoints.
+      for K in State.Stream_Nodes'Range loop
+         if State.Stream_Nodes (K).Used then
+            declare
+               Still_Live : Boolean := False;
+               Nm : constant String := State.Stream_Nodes (K).Name (1 .. State.Stream_Nodes (K).Len);
+            begin
+               for I in 1 .. State.Stream_Topology.Endpoint_Count loop
+                  if State.Stream_Topology.Endpoints (I).Name
+                       (1 .. State.Stream_Topology.Endpoints (I).Name_Len) = Nm
+                  then
+                     Still_Live := True;
+                     exit;
+                  end if;
+               end loop;
+               if not Still_Live then
+                  State.Stream_Nodes (K) := (others => <>);
+               end if;
+            end;
+         end if;
+      end loop;
+
+      for I in 1 .. State.Stream_Topology.Endpoint_Count loop
+         declare
+            EP : CCL_IPC_Bindings.Endpoint_Snapshot renames State.Stream_Topology.Endpoints (I);
+            PIdx : constant Natural := Find_Stream_Node_Pos (State, EP.Name (1 .. EP.Name_Len));
+         begin
+            if PIdx = 0 or else not State.Stream_Nodes (PIdx).Pinned then
+               Need_Layout := True;
+               exit;
+            end if;
+         end;
+      end loop;
+
+      if Need_Layout and then State.Stream_Topology.Endpoint_Count > 0 then
+         Tidy_Streams (State, Fit_View => True);
+      end if;
+   end Sync_Stream_Topology;
+
    procedure Handle
      (State : in out View_State; Event : View_Event;
       Submitted, Redraw : out Boolean)
@@ -1238,25 +1438,54 @@ package body CCL_Console_View is
                                   else CCL.Interfaces.Console.Lisp));
             return;
          end if;
-         if Text = ":graph" or else Text = ":console" then
+         if Text = ":graph" or else Text = ":console"
+           or else Text = ":streams" or else Text = ":patchbay"
+         then
             Set_Input (State, "");
-            State.Graph_Mode := (if Text = ":graph" then True else False);
-            State.Editing_Node := 0;
-            State.Editing_Filter := False;
-            Set_Notice (State, (if State.Graph_Mode then "2D Node-Graph view (scroll to zoom, drag nodes/canvas, click [%N] to reference)"
-                                else "Console view"));
+            if Text = ":streams" or else Text = ":patchbay" then
+               State.Streams_Mode := True;
+               State.Graph_Mode := False;
+               State.Editing_Node := 0;
+               State.Editing_Filter := False;
+               Set_Notice
+                 (State,
+                  "Live Streams Patchbay (drag Outlet -> Inlet to splice, hover wire for datatype, click wire to disconnect)");
+            elsif Text = ":graph" then
+               State.Graph_Mode := True;
+               State.Streams_Mode := False;
+               State.Editing_Node := 0;
+               State.Editing_Filter := False;
+               Set_Notice (State, "2D Node-Graph view (scroll to zoom, drag nodes/canvas, click [%N] to reference)");
+            else
+               State.Graph_Mode := False;
+               State.Streams_Mode := False;
+               State.Editing_Node := 0;
+               State.Editing_Filter := False;
+               Set_Notice (State, "Console view");
+            end if;
             return;
          end if;
          if Text = ":tidy" then
             Set_Input (State, "");
-            Tidy_Graph (State, Fit_View => False);
-            Set_Notice (State, "Graph organized into layered DAG layout (100%)");
+            if State.Streams_Mode then
+               Sync_Stream_Topology (State, Force_Layout => True);
+               Set_Notice (State, "Streams organized into left-to-right patchbay layout");
+            else
+               Tidy_Graph (State, Fit_View => False);
+               Set_Notice (State, "Graph organized into layered DAG layout (100%)");
+            end if;
             return;
          end if;
          if Text = ":fit" then
             Set_Input (State, "");
-            Tidy_Graph (State, Fit_View => True);
-            Set_Notice (State, "Graph fitted to viewport (" & Image (State.Graph_View.Zoom) & "%)");
+            if State.Streams_Mode then
+               Sync_Stream_Topology (State);
+               Fit_Streams (State);
+               Set_Notice (State, "Streams fitted to viewport (" & Image (State.Streams_View.Zoom) & "%)");
+            else
+               Tidy_Graph (State, Fit_View => True);
+               Set_Notice (State, "Graph fitted to viewport (" & Image (State.Graph_View.Zoom) & "%)");
+            end if;
             return;
          end if;
          if Text = ":undo" then
@@ -1899,7 +2128,14 @@ package body CCL_Console_View is
          when Page_Up => Scroll_By (State.Page);
          when Page_Down => Scroll_By (-State.Page);
          when Wheel_Up =>
-            if State.Graph_Mode then
+            if State.Streams_Mode then
+               if Event.Shift then
+                  State.Streams_View.Pan_X := State.Streams_View.Pan_X + 56;
+               else
+                  NG.Zoom_At (State.Streams_View, State.Graph_Bounds, State.Pointer_X, State.Pointer_Y, NG.Zoom_Step);
+                  Set_Notice (State, "Zoom " & Image (State.Streams_View.Zoom) & "%");
+               end if;
+            elsif State.Graph_Mode then
                if Event.Shift then
                   State.Graph_View.Pan_X := State.Graph_View.Pan_X + 56;
                else
@@ -1910,7 +2146,14 @@ package body CCL_Console_View is
                Scroll_By (WHEEL_ROWS * Line_Height);
             end if;
          when Wheel_Down =>
-            if State.Graph_Mode then
+            if State.Streams_Mode then
+               if Event.Shift then
+                  State.Streams_View.Pan_X := State.Streams_View.Pan_X - 56;
+               else
+                  NG.Zoom_At (State.Streams_View, State.Graph_Bounds, State.Pointer_X, State.Pointer_Y, -NG.Zoom_Step);
+                  Set_Notice (State, "Zoom " & Image (State.Streams_View.Zoom) & "%");
+               end if;
+            elsif State.Graph_Mode then
                if Event.Shift then
                   State.Graph_View.Pan_X := State.Graph_View.Pan_X - 56;
                else
@@ -1984,6 +2227,9 @@ package body CCL_Console_View is
                   Partial_Damage_Set := True;
                   if Redraw then
                      Mark_Damage (State, State.Last_Tooltip);
+                     if State.Streams_Mode then
+                        Mark_Damage (State, State.Last_Transcript);
+                     end if;
                      if Prev_Hovered in 1 .. State.Hit_Total then
                         Mark_Damage (State, Inflate_Rect (State.Hits (Prev_Hovered).Area, 4));
                         if State.Graph_Mode and then State.Hits (Prev_Hovered).Item in 1 .. Count then
@@ -2039,7 +2285,11 @@ package body CCL_Console_View is
                   State.Popup_Open := False;
                   State.Editing_Node := 0;
                   State.Editing_Filter := False;
-                  if State.Graph_Mode then
+                  if State.Streams_Mode then
+                     State.Panning := True;
+                     State.Pan_Start_X := Integer (Event.X) - State.Streams_View.Pan_X;
+                     State.Pan_Start_Y := Integer (Event.Y) - State.Streams_View.Pan_Y;
+                  elsif State.Graph_Mode then
                      State.Selected_Node := 0;
                      State.Selected_Set := [others => False];
                      State.Panning := True;
@@ -2062,7 +2312,8 @@ package body CCL_Console_View is
                                  elsif H.Item = 0 then False
                                  else not State.Graph_Mode);
                            begin
-                              if State.Graph_Mode /= Target_Graph then
+                              if State.Streams_Mode or else State.Graph_Mode /= Target_Graph then
+                                 State.Streams_Mode := False;
                                  State.Graph_Mode := Target_Graph;
                                  State.Popup_Open := False;
                                  Set_Notice
@@ -2072,50 +2323,93 @@ package body CCL_Console_View is
                                      else "Console view"));
                               end if;
                            end;
+                        when Streams_Toggle_Hit =>
+                           if not State.Streams_Mode then
+                              State.Streams_Mode := True;
+                              State.Graph_Mode := False;
+                              Sync_Stream_Topology (State, Force_Layout => True);
+                              State.Popup_Open := False;
+                              Set_Notice
+                                (State,
+                                 "Live Streams Patchbay (drag Outlet -> Inlet to splice, hover wire for datatype, click wire to disconnect)");
+                           end if;
                         when Graph_Zoom_In_Hit =>
-                           NG.Zoom_At
-                             (State.Graph_View, State.Graph_Bounds,
-                              State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
-                              State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
-                              NG.Zoom_Step);
-                           Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+                           if State.Streams_Mode then
+                              NG.Zoom_At
+                                (State.Streams_View, State.Graph_Bounds,
+                                 State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
+                                 State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
+                                 NG.Zoom_Step);
+                              Set_Notice (State, "Zoom " & Image (State.Streams_View.Zoom) & "%");
+                           else
+                              NG.Zoom_At
+                                (State.Graph_View, State.Graph_Bounds,
+                                 State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
+                                 State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
+                                 NG.Zoom_Step);
+                              Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+                           end if;
                         when Graph_Zoom_Out_Hit =>
-                           NG.Zoom_At
-                             (State.Graph_View, State.Graph_Bounds,
-                              State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
-                              State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
-                              -NG.Zoom_Step);
-                           Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+                           if State.Streams_Mode then
+                              NG.Zoom_At
+                                (State.Streams_View, State.Graph_Bounds,
+                                 State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
+                                 State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
+                                 -NG.Zoom_Step);
+                              Set_Notice (State, "Zoom " & Image (State.Streams_View.Zoom) & "%");
+                           else
+                              NG.Zoom_At
+                                (State.Graph_View, State.Graph_Bounds,
+                                 State.Graph_Bounds.x + State.Graph_Bounds.w / 2,
+                                 State.Graph_Bounds.y + State.Graph_Bounds.h / 2,
+                                 -NG.Zoom_Step);
+                              Set_Notice (State, "Zoom " & Image (State.Graph_View.Zoom) & "%");
+                           end if;
                         when Graph_Zoom_Reset_Hit =>
-                           State.Graph_View.Zoom := NG.Default_Zoom;
+                           if State.Streams_Mode then
+                              State.Streams_View.Zoom := NG.Default_Zoom;
+                           else
+                              State.Graph_View.Zoom := NG.Default_Zoom;
+                           end if;
                            Set_Notice (State, "Zoom 100%");
                         when Graph_Tidy_Hit =>
-                           Tidy_Graph (State);
-                           Set_Notice (State, "Graph organized into layered DAG layout");
+                           if State.Streams_Mode then
+                              Sync_Stream_Topology (State, Force_Layout => True);
+                              Set_Notice (State, "Streams organized into left-to-right patchbay layout");
+                           else
+                              Tidy_Graph (State);
+                              Set_Notice (State, "Graph organized into layered DAG layout");
+                           end if;
                         when Graph_Fit_Hit =>
-                           declare
-                              Min_X : Integer := Integer'Last;
-                              Min_Y : Integer := Integer'Last;
-                              Max_X : Integer := Integer'First;
-                              Max_Y : Integer := Integer'First;
-                              Any_Node : Boolean := False;
-                           begin
-                              for K in 1 .. Count loop
-                                 if State.Meta (K).Graph_Pinned then
-                                    Any_Node := True;
-                                    Min_X := Integer'Min (Min_X, State.Meta (K).Graph_X);
-                                    Min_Y := Integer'Min (Min_Y, State.Meta (K).Graph_Y);
-                                    Max_X := Integer'Max (Max_X, State.Meta (K).Graph_X + Integer (State.Meta (K).Graph_W));
-                                    Max_Y := Integer'Max (Max_Y, State.Meta (K).Graph_Y + Integer (State.Meta (K).Graph_H));
+                           if State.Streams_Mode then
+                              Sync_Stream_Topology (State);
+                              Fit_Streams (State);
+                              Set_Notice (State, "Fitted streams (" & Image (State.Streams_View.Zoom) & "%)");
+                           else
+                              declare
+                                 Min_X : Integer := Integer'Last;
+                                 Min_Y : Integer := Integer'Last;
+                                 Max_X : Integer := Integer'First;
+                                 Max_Y : Integer := Integer'First;
+                                 Any_Node : Boolean := False;
+                              begin
+                                 for K in 1 .. Count loop
+                                    if State.Meta (K).Graph_Pinned then
+                                       Any_Node := True;
+                                       Min_X := Integer'Min (Min_X, State.Meta (K).Graph_X);
+                                       Min_Y := Integer'Min (Min_Y, State.Meta (K).Graph_Y);
+                                       Max_X := Integer'Max (Max_X, State.Meta (K).Graph_X + Integer (State.Meta (K).Graph_W));
+                                       Max_Y := Integer'Max (Max_Y, State.Meta (K).Graph_Y + Integer (State.Meta (K).Graph_H));
+                                    end if;
+                                 end loop;
+                                 if Any_Node and then State.Graph_Bounds.w > 0 then
+                                    NG.Fit_Bounds (State.Graph_View, State.Graph_Bounds, Min_X, Min_Y, Max_X, Max_Y);
+                                    Set_Notice (State, "Fitted graph (" & Image (State.Graph_View.Zoom) & "%)");
+                                 else
+                                    Tidy_Graph (State);
                                  end if;
-                              end loop;
-                              if Any_Node and then State.Graph_Bounds.w > 0 then
-                                 NG.Fit_Bounds (State.Graph_View, State.Graph_Bounds, Min_X, Min_Y, Max_X, Max_Y);
-                                 Set_Notice (State, "Fitted graph (" & Image (State.Graph_View.Zoom) & "%)");
-                              else
-                                 Tidy_Graph (State);
-                              end if;
-                           end;
+                              end;
+                           end if;
                         when Graph_Add_Input_Hit =>
                            Run_Source ("10");
                            declare
@@ -2305,6 +2599,44 @@ package body CCL_Console_View is
                                  State.Drag_Offset_Y := WY - State.Meta (H.Item).Graph_Y;
                               end;
                            end if;
+                        when Stream_Node_Hit =>
+                           if H.Item in State.Stream_Nodes'Range and then State.Stream_Nodes (H.Item).Used then
+                              State.Drag_Stream_Node := H.Item;
+                              declare
+                                 WX : constant Integer :=
+                                   NG.Screen_To_World_X (State.Streams_View, State.Graph_Bounds, Integer (Event.X));
+                                 WY : constant Integer :=
+                                   NG.Screen_To_World_Y (State.Streams_View, State.Graph_Bounds, Integer (Event.Y));
+                              begin
+                                 State.Drag_Offset_X := WX - State.Stream_Nodes (H.Item).X;
+                                 State.Drag_Offset_Y := WY - State.Stream_Nodes (H.Item).Y;
+                              end;
+                           end if;
+                        when Stream_Outlet_Hit =>
+                           State.Wire_Dragging := True;
+                           State.Wire_From_Slot := CCL.IPC.Client.Endpoint_Slot (H.Item);
+                           State.Wire_From_Port := CCL.IPC.Port_Index (H.Column);
+                           State.Wire_From_X := Integer (H.Area.x) + Integer (H.Area.w) / 2;
+                           State.Wire_From_Y := Integer (H.Area.y) + Integer (H.Area.h) / 2;
+                           Set_Notice (State, "Drag to a matching green Inlet socket to splice live");
+                        when Stream_Inlet_Hit =>
+                           Set_Notice (State, "Drag from an Outlet socket to splice into this Inlet");
+                        when Stream_Wire_Hit =>
+                           if H.Item in 1 .. State.Stream_Topology.Edge_Count then
+                              declare
+                                 OK  : Boolean;
+                                 Msg : String (1 .. 120);
+                                 Len : Natural;
+                              begin
+                                 CCL_IPC_Bindings.Unsplice_Edge (H.Item, OK, Msg, Len);
+                                 if Len > 0 then
+                                    Set_Notice (State, Msg (1 .. Len));
+                                 end if;
+                                 if OK then
+                                    Sync_Stream_Topology (State);
+                                 end if;
+                              end;
+                           end if;
                         when Example_Hit => Set_Input (State, Example (H.Item));
                         when Source_Hit | Name_Hit | Badge_Hit =>
                            CCL.Sessions.Recall (State.Session, H.Item, Entry_Value, Found);
@@ -2431,6 +2763,22 @@ package body CCL_Console_View is
                   Redraw := True;
                   Partial_Damage_Set := True;
                end;
+            elsif State.Wire_Dragging then
+               Mark_Damage (State, State.Last_Transcript);
+               Mark_Damage (State, State.Last_Tooltip);
+               Redraw := True;
+               Partial_Damage_Set := True;
+            elsif State.Drag_Stream_Node in State.Stream_Nodes'Range
+              and then State.Stream_Nodes (State.Drag_Stream_Node).Used
+            then
+               State.Stream_Nodes (State.Drag_Stream_Node).X :=
+                 NG.Screen_To_World_X (State.Streams_View, State.Graph_Bounds, Integer (Event.X)) - State.Drag_Offset_X;
+               State.Stream_Nodes (State.Drag_Stream_Node).Y :=
+                 NG.Screen_To_World_Y (State.Streams_View, State.Graph_Bounds, Integer (Event.Y)) - State.Drag_Offset_Y;
+               Mark_Damage (State, State.Last_Transcript);
+               Mark_Damage (State, State.Last_Tooltip);
+               Redraw := True;
+               Partial_Damage_Set := True;
             elsif State.Drag_Node > 0 then
                Mark_Damage (State, Node_Damage_Rect (State, State.Drag_Node));
                State.Meta (State.Drag_Node).Graph_X :=
@@ -2442,8 +2790,13 @@ package body CCL_Console_View is
                Redraw := True;
                Partial_Damage_Set := True;
             elsif State.Panning then
-               State.Graph_View.Pan_X := Integer (Event.X) - State.Pan_Start_X;
-               State.Graph_View.Pan_Y := Integer (Event.Y) - State.Pan_Start_Y;
+               if State.Streams_Mode then
+                  State.Streams_View.Pan_X := Integer (Event.X) - State.Pan_Start_X;
+                  State.Streams_View.Pan_Y := Integer (Event.Y) - State.Pan_Start_Y;
+               else
+                  State.Graph_View.Pan_X := Integer (Event.X) - State.Pan_Start_X;
+                  State.Graph_View.Pan_Y := Integer (Event.Y) - State.Pan_Start_Y;
+               end if;
                Mark_Damage (State, State.Last_Transcript);
                Mark_Damage (State, State.Last_Tooltip);
                Redraw := True;
@@ -2456,7 +2809,37 @@ package body CCL_Console_View is
             end if;
          when Pointer_Up =>
             State.Pointer_X := Event.X; State.Pointer_Y := Event.Y; State.Pointer_Known := True;
-            if State.Scroll_Active or else State.Scroll_Down then
+            if State.Wire_Dragging then
+               declare
+                  Drop : constant Hit_Count := Hit_At (State, Event.X, Event.Y);
+                  OK   : Boolean;
+                  Msg  : String (1 .. 120);
+                  Len  : Natural;
+               begin
+                  if Drop > 0 and then State.Hits (Drop).Kind = Stream_Inlet_Hit then
+                     CCL_IPC_Bindings.Splice_Ports
+                       (From_Slot => State.Wire_From_Slot,
+                        From_Port => State.Wire_From_Port,
+                        To_Slot   => CCL.IPC.Client.Endpoint_Slot (State.Hits (Drop).Item),
+                        To_Port   => CCL.IPC.Port_Index (State.Hits (Drop).Column),
+                        OK        => OK,
+                        Message   => Msg,
+                        Msg_Len   => Len);
+                     if OK and then Len > 0 then
+                        Sync_Stream_Topology (State);
+                        Set_Notice (State, "Spliced: " & Msg (1 .. Len));
+                     elsif Len > 0 then
+                        Set_Notice (State, Msg (1 .. Len));
+                     end if;
+                  else
+                     Set_Notice (State, "Splice cancelled");
+                  end if;
+               end;
+               State.Wire_Dragging := False;
+               Invalidate_All (State);
+               Redraw := True;
+               Partial_Damage_Set := True;
+            elsif State.Scroll_Active or else State.Scroll_Down then
                State.Scroll_Down := False;
                State.Scroll_Released := True;
                State.Scroll_Active := False;
@@ -2468,6 +2851,7 @@ package body CCL_Console_View is
                Partial_Damage_Set := True;
             end if;
             State.Drag_Node := 0;
+            State.Drag_Stream_Node := 0;
             State.Resize_Node := 0;
             State.Resize_Item := 0;
             State.Resize_Col := 0;
@@ -2879,17 +3263,21 @@ package body CCL_Console_View is
          Y : constant Natural := G.Header.y + (G.Header.h - UI_Text_Height) / 2;
          Seg_Console_W : constant Natural := UI_Text_Width ("Console") + 16;
          Seg_Graph_W : constant Natural := UI_Text_Width ("Graph") + 16;
-         Toggle_W : constant Natural := Seg_Console_W + Seg_Graph_W;
+         Seg_Streams_W : constant Natural := UI_Text_Width ("Streams") + 16;
+         Toggle_W : constant Natural := Seg_Console_W + Seg_Graph_W + Seg_Streams_W;
          Toggle_X : constant Natural :=
            Brand_X + 18 + UI_Text_Width ("CCL console");
          Btn_Y : constant Natural := G.Header.y + (G.Header.h - (LH + 2)) / 2;
          Btn_H : constant Natural := LH + 2;
          Console_Area : constant Rect := (Toggle_X, Btn_Y, Seg_Console_W, Btn_H);
          Graph_Area : constant Rect := (Toggle_X + Seg_Console_W, Btn_Y, Seg_Graph_W, Btn_H);
+         Streams_Area : constant Rect :=
+           (Toggle_X + Seg_Console_W + Seg_Graph_W, Btn_Y, Seg_Streams_W, Btn_H);
          Console_Hov : constant Boolean :=
            Previous_Hover.Kind = Mode_Toggle_Hit and then Previous_Hover.Item = 0;
          Graph_Hov : constant Boolean :=
            Previous_Hover.Kind = Mode_Toggle_Hit and then Previous_Hover.Item = 1;
+         Streams_Hov : constant Boolean := Previous_Hover.Kind = Streams_Toggle_Hit;
          T : constant CuBit.UI.Theme := Scrollbar_Theme;
          Bar_X : Natural := Toggle_X + Toggle_W + 8;
          Max_Bar_X : constant Natural := Bounds.x + Bounds.w - MARGIN;
@@ -2901,14 +3289,19 @@ package body CCL_Console_View is
          Draw_Styled_Text_Transparent (C, Brand_X + 12, Y, "CCL", ACCENT, Emphasis_Face, Body_Size);
          Draw_UI_Text_Transparent (C, Brand_X + 12 + Emphasis_Text_Width ("CCL "), Y, "console", INK);
          if Toggle_X + Toggle_W + MARGIN < Bounds.x + Bounds.w then
-            --  3D-beveled 2-segment mode selector [ Console | Graph ] (UI-065.1).
+            --  3D-beveled 3-segment mode selector [ Console | Graph | Streams ] (UI-065.1).
             Draw_Segment
               (C, Console_Area, T, "Console",
-               selected => not State.Graph_Mode, hot => Console_Hov, active => False,
+               selected => not State.Graph_Mode and then not State.Streams_Mode,
+               hot => Console_Hov, active => False,
                isFirst => True, isLast => False);
             Draw_Segment
               (C, Graph_Area, T, "Graph",
                selected => State.Graph_Mode, hot => Graph_Hov, active => False,
+               isFirst => False, isLast => False);
+            Draw_Segment
+              (C, Streams_Area, T, "Streams",
+               selected => State.Streams_Mode, hot => Streams_Hov, active => False,
                isFirst => False, isLast => True);
             --  Register the inactive segment first so test lookup for Mode_Toggle
             --  occurrence 1 lands on the switch-mode segment.
@@ -2919,6 +3312,7 @@ package body CCL_Console_View is
                Add_Hit (State, (Mode_Toggle_Hit, Graph_Area, 1, 0, 0, 0));
                Add_Hit (State, (Mode_Toggle_Hit, Console_Area, 0, 0, 0, 0));
             end if;
+            Add_Hit (State, (Streams_Toggle_Hit, Streams_Area, 0, 0, 0, 0));
          end if;
          --  Undo toolbar button (always available in Console and Graph views!).
          if Bar_X + 24 < Max_Bar_X then
@@ -2934,8 +3328,8 @@ package body CCL_Console_View is
                Bar_X := Bar_X + 28;
             end;
          end if;
-         --  First-class Node-Graph toolbar: +Input, Tidy, -, Zoom%, +, Fit.
-         if State.Graph_Mode then
+         --  First-class Node-Graph / Streams Patchbay toolbar.
+         if State.Graph_Mode or else State.Streams_Mode then
             declare
                procedure Tool_Icon_Btn (W : Natural; Icon : NG.Node_Icon; Accent_Col : Color; Kind : Hit_Kind) is
                   R : constant Rect := (Bar_X, Btn_Y, W, Btn_H);
@@ -2946,10 +3340,14 @@ package body CCL_Console_View is
                      Bar_X := Bar_X + W + 4;
                   end if;
                end Tool_Icon_Btn;
-               Zoom_Lbl : constant String := Image (State.Graph_View.Zoom) & "%";
+               Active_Zoom : constant NG.Zoom_Percent :=
+                 (if State.Streams_Mode then State.Streams_View.Zoom else State.Graph_View.Zoom);
+               Zoom_Lbl : constant String := Image (Active_Zoom) & "%";
                Zoom_W   : constant Natural := Pill_Width (Zoom_Lbl) + 4;
             begin
-               Tool_Icon_Btn (24, NG.Icon_Input, 16#5CCFE6#, Graph_Add_Input_Hit);
+               if State.Graph_Mode then
+                  Tool_Icon_Btn (24, NG.Icon_Input, 16#5CCFE6#, Graph_Add_Input_Hit);
+               end if;
                Tool_Icon_Btn (24, NG.Icon_Tidy, GOOD, Graph_Tidy_Hit);
                Tool_Icon_Btn (22, NG.Icon_Zoom_Out, INK, Graph_Zoom_Out_Hit);
                if Bar_X + Zoom_W < Max_Bar_X then
@@ -4688,6 +5086,566 @@ package body CCL_Console_View is
          end;
       end Draw_Graph;
 
+      --  Live CCL.IPC Streams Patchbay: renders attached services & spawned
+      --  processes with typed Inlet/Outlet sockets, glowing Bezier splice wires,
+      --  wire-hover datatype inspection, and interactive drag-to-splice wiring.
+      procedure Draw_Streams_Graph is
+         GC : constant CuBit.UI.Canvas := With_Clip (C, G.Transcript);
+         T  : constant CuBit.UI.Theme := Scrollbar_Theme;
+         Light_Mode : constant Boolean := Current_Theme = CCL.Interfaces.Console.Daylight;
+         Bg_Col     : constant Color := (if Light_Mode then 16#EBF0F6# else 16#0B1018#);
+         Grid_Col   : constant Color := (if Light_Mode then 16#D4DEE9# else 16#182232#);
+         Major_Col  : constant Color := (if Light_Mode then 16#BCCAD9# else 16#24334A#);
+
+         function Mode_Color (M : CCL.IPC.Ring_Mode; Hot : Boolean := False) return Color is
+         begin
+            case M is
+               when CCL.IPC.Realtime  => return (if Hot then 16#9EEAFF# else 16#48D6FF#);
+               when CCL.IPC.Lossless  => return (if Hot then 16#86EFAC# else 16#3EE08A#);
+               when CCL.IPC.Broadcast => return (if Hot then 16#D8B4FE# else 16#A78BFA#);
+            end case;
+         end Mode_Color;
+
+         function Endpoint_Index_For_Slot
+           (Slot : CCL.IPC.Client.Endpoint_Slot) return Natural
+         is
+         begin
+            for I in 1 .. State.Stream_Topology.Endpoint_Count loop
+               if State.Stream_Topology.Endpoints (I).Slot = Slot then
+                  return I;
+               end if;
+            end loop;
+            return 0;
+         end Endpoint_Index_For_Slot;
+
+         function Port_Index_For_Num
+           (Ep_Idx : Positive; Port_Num : CCL.IPC.Port_Index) return Natural
+         is
+         begin
+            for P in 1 .. State.Stream_Topology.Endpoints (Ep_Idx).Port_Count loop
+               if State.Stream_Topology.Endpoints (Ep_Idx).Ports (P).Port_Num = Port_Num then
+                  return P;
+               end if;
+            end loop;
+            return 0;
+         end Port_Index_For_Num;
+
+         type Port_Coord_Grid is
+           array (1 .. CCL.IPC.Client.MAX_ATTACHED_ENDPOINTS,
+                  1 .. CCL_IPC_Bindings.MAX_TOPOLOGY_PORTS) of Integer;
+         Port_SX : Port_Coord_Grid := [others => [others => 0]];
+         Port_SY : Port_Coord_Grid := [others => [others => 0]];
+         Node_Pos_Map : array (1 .. CCL.IPC.Client.MAX_ATTACHED_ENDPOINTS) of Natural := [others => 0];
+      begin
+         State.Graph_Bounds := G.Transcript;
+         Sync_Stream_Topology (State);
+
+         NG.Draw_Background (GC, G.Transcript, State.Streams_View, Bg_Col, Grid_Col, Major_Col);
+
+         if State.Stream_Topology.Endpoint_Count = 0 then
+            declare
+               Empty_Txt : constant String :=
+                 "No live stream endpoints attached yet. Type 'spawn osc vst-osc.app' below.";
+               EX : constant Natural :=
+                 G.Transcript.x + (if G.Transcript.w > UI_Text_Width (Empty_Txt)
+                                   then (G.Transcript.w - UI_Text_Width (Empty_Txt)) / 2 else 16);
+               EY : constant Natural := G.Transcript.y + G.Transcript.h / 2;
+            begin
+               Draw_UI_Text_Transparent (GC, EX, EY, Empty_Txt, MUTED);
+            end;
+            return;
+         end if;
+
+         --  Pass 1: Resolve world positions and screen-space socket centers for every port.
+         --  Each port has its own full-width recessed lane (Inlets bay, 6px divider, Outlets bay)
+         --  so port names and datatypes align on one clean line with zero overlap.
+         declare
+            Max_Bottom_World : Integer := Integer'First;
+            Bus_Lane_Count   : Natural := 0;
+         begin
+            for I in 1 .. State.Stream_Topology.Endpoint_Count loop
+               declare
+                  EP      : CCL_IPC_Bindings.Endpoint_Snapshot renames State.Stream_Topology.Endpoints (I);
+                  PIdx    : constant Natural := Find_Stream_Node_Pos (State, EP.Name (1 .. EP.Name_Len));
+                  In_Cnt  : Natural := 0;
+                  In_Row  : Natural := 0;
+                  Out_Row : Natural := 0;
+               begin
+                  Node_Pos_Map (I) := PIdx;
+                  if PIdx > 0 then
+                     declare
+                        N  : Stream_Node_Pos renames State.Stream_Nodes (PIdx);
+                        SX : constant Integer := NG.World_To_Screen_X (State.Streams_View, G.Transcript, N.X);
+                        EX : constant Integer := NG.World_To_Screen_X (State.Streams_View, G.Transcript, N.X + Integer (N.W));
+                     begin
+                        Max_Bottom_World := Integer'Max (Max_Bottom_World, N.Y + Integer (N.H));
+                        for P in 1 .. EP.Port_Count loop
+                           if EP.Ports (P).Direction = CuBit.Protocols.Stream_Connections.Inlet then
+                              In_Cnt := In_Cnt + 1;
+                           end if;
+                        end loop;
+                        for P in 1 .. EP.Port_Count loop
+                           if EP.Ports (P).Direction = CuBit.Protocols.Stream_Connections.Inlet then
+                              In_Row := In_Row + 1;
+                              Port_SX (I, P) := SX;
+                              Port_SY (I, P) :=
+                                NG.World_To_Screen_Y
+                                  (State.Streams_View, G.Transcript,
+                                   N.Y + 36 + (In_Row - 1) * 30 + 13);
+                           else
+                              Out_Row := Out_Row + 1;
+                              Port_SX (I, P) := EX;
+                              Port_SY (I, P) :=
+                                NG.World_To_Screen_Y
+                                  (State.Streams_View, G.Transcript,
+                                   N.Y + 36 + (if In_Cnt > 0 then In_Cnt * 30 + 6 else 0)
+                                   + (Out_Row - 1) * 30 + 13);
+                           end if;
+                        end loop;
+                     end;
+                  end if;
+               end;
+            end loop;
+
+            --  Pass 2: Draw glowing cubic Bezier patch cords (with graceful draped
+            --  under-card arcs for skip-column cables so no cable hides behind a card).
+            for E in 1 .. State.Stream_Topology.Edge_Count loop
+               declare
+                  Conn  : CCL_IPC_Bindings.Stream_Edge renames State.Stream_Topology.Edges (E);
+                  Src_I : constant Natural := Endpoint_Index_For_Slot (Conn.From_Slot);
+                  Dst_I : constant Natural := Endpoint_Index_For_Slot (Conn.To_Slot);
+                  Src_P : constant Natural := (if Src_I > 0 then Port_Index_For_Num (Src_I, Conn.From_Port) else 0);
+                  Dst_P : constant Natural := (if Dst_I > 0 then Port_Index_For_Num (Dst_I, Conn.To_Port) else 0);
+               begin
+                  if Src_I > 0 and then Dst_I > 0 and then Src_P > 0 and then Dst_P > 0
+                    and then Node_Pos_Map (Src_I) > 0 and then Node_Pos_Map (Dst_I) > 0
+                  then
+                     declare
+                        use Interfaces;
+                        N_Src : Stream_Node_Pos renames State.Stream_Nodes (Node_Pos_Map (Src_I));
+                        N_Dst : Stream_Node_Pos renames State.Stream_Nodes (Node_Pos_Map (Dst_I));
+                        X1    : constant Integer := Port_SX (Src_I, Src_P);
+                        Y1    : constant Integer := Port_SY (Src_I, Src_P);
+                        X2    : constant Integer := Port_SX (Dst_I, Dst_P);
+                        Y2    : constant Integer := Port_SY (Dst_I, Dst_P);
+                        Hot   : constant Boolean :=
+                          Previous_Hover.Kind = Stream_Wire_Hit and then Previous_Hover.Item = E;
+                        WCol  : constant Color := Mode_Color (Conn.Mode, Hot);
+                        Use_Dip : Boolean := N_Dst.X < N_Src.X + Integer (N_Src.W) + 8;
+                        Dip_SY  : Integer := 0;
+                        Mid_X   : Integer := (X1 + X2) / 2;
+                        Mid_Y   : Integer := (Y1 + Y2) / 2;
+
+                        procedure Sample_Arc_Hits
+                          (AX, AY, BX, BY, C1X, C1Y, C2X, C2Y : Integer)
+                        is
+                           P0X : constant Integer_64 := Integer_64 (AX);
+                           P0Y : constant Integer_64 := Integer_64 (AY);
+                           P1X : constant Integer_64 := Integer_64 (C1X);
+                           P1Y : constant Integer_64 := Integer_64 (C1Y);
+                           P2X : constant Integer_64 := Integer_64 (C2X);
+                           P2Y : constant Integer_64 := Integer_64 (C2Y);
+                           P3X : constant Integer_64 := Integer_64 (BX);
+                           P3Y : constant Integer_64 := Integer_64 (BY);
+                        begin
+                           for Step in 1 .. 9 loop
+                              declare
+                                 T1 : constant Integer_64 := Integer_64 (Step);
+                                 U1 : constant Integer_64 := 10 - T1;
+                                 PX : constant Integer :=
+                                   Integer ((U1 * U1 * U1 * P0X + 3 * U1 * U1 * T1 * P1X +
+                                             3 * U1 * T1 * T1 * P2X + T1 * T1 * T1 * P3X) / 1_000);
+                                 PY : constant Integer :=
+                                   Integer ((U1 * U1 * U1 * P0Y + 3 * U1 * U1 * T1 * P1Y +
+                                             3 * U1 * T1 * T1 * P2Y + T1 * T1 * T1 * P3Y) / 1_000);
+                                 HX : constant Integer := Integer'Max (Integer (G.Transcript.x), PX - 9);
+                                 HY : constant Integer := Integer'Max (Integer (G.Transcript.y), PY - 9);
+                              begin
+                                 if HX < Integer (G.Transcript.x + G.Transcript.w)
+                                   and then HY < Integer (G.Transcript.y + G.Transcript.h)
+                                   and then PX + 9 > Integer (G.Transcript.x)
+                                   and then PY + 9 > Integer (G.Transcript.y)
+                                 then
+                                    Add_Hit (State, (Stream_Wire_Hit, (Natural (HX), Natural (HY), 18, 18), E, 0, 0, 0));
+                                 end if;
+                              end;
+                           end loop;
+                        end Sample_Arc_Hits;
+                     begin
+                        if not Use_Dip then
+                           for K in 1 .. State.Stream_Topology.Endpoint_Count loop
+                              if K /= Src_I and then K /= Dst_I and then Node_Pos_Map (K) > 0 then
+                                 declare
+                                    NK : Stream_Node_Pos renames State.Stream_Nodes (Node_Pos_Map (K));
+                                 begin
+                                    if NK.X + Integer (NK.W) > N_Src.X + Integer (N_Src.W) + 4
+                                      and then NK.X < N_Dst.X - 4
+                                    then
+                                       Use_Dip := True;
+                                       exit;
+                                    end if;
+                                 end;
+                              end if;
+                           end loop;
+                        end if;
+
+                        if Use_Dip then
+                           Bus_Lane_Count := Bus_Lane_Count + 1;
+                           Dip_SY := NG.World_To_Screen_Y
+                             (State.Streams_View, G.Transcript,
+                              Max_Bottom_World + 24 + (Bus_Lane_Count - 1) * 18);
+                           Mid_Y := Dip_SY;
+                        end if;
+
+                        NG.Draw_Bezier_Wire
+                          (C          => GC,
+                           Bounds     => G.Transcript,
+                           X1         => X1,
+                           Y1         => Y1,
+                           X2         => X2,
+                           Y2         => Y2,
+                           Wire_Color => WCol,
+                           Hot        => Hot,
+                           Show_Ports => False,
+                           Dip_Y      => Dip_SY);
+
+                        if Dip_SY /= 0 then
+                           declare
+                              Apex_X : constant Integer := (X1 + X2) / 2;
+                              Span_1 : constant Integer := Integer'Max (24, abs (Apex_X - X1) * 45 / 100);
+                              Span_2 : constant Integer := Integer'Max (24, abs (X2 - Apex_X) * 45 / 100);
+                              Dir    : constant Integer := (if X2 >= X1 then 1 else -1);
+                           begin
+                              Sample_Arc_Hits (X1, Y1, Apex_X, Dip_SY, X1 + 22, Y1, Apex_X - Dir * Span_1, Dip_SY);
+                              Sample_Arc_Hits (Apex_X, Dip_SY, X2, Y2, Apex_X + Dir * Span_2, Dip_SY, X2 - 22, Y2);
+                           end;
+                        else
+                           declare
+                              DX : constant Integer :=
+                                (if X2 >= X1 then Integer'Max (22, Integer'Min (160, (X2 - X1) * 48 / 100))
+                                 else Integer'Max (48, Integer'Min (180, (X1 - X2) / 3 + 36)));
+                           begin
+                              Sample_Arc_Hits (X1, Y1, X2, Y2, X1 + DX, Y1, X2 - DX, Y2);
+                           end;
+                        end if;
+
+                        --  Compact datatype pill along long unobstructed cables at high zoom.
+                        if not Hot and then State.Streams_View.Zoom >= 85 and then Conn.Type_Len > 0 then
+                           declare
+                              Tag : constant String := Conn.Type_Name (1 .. Conn.Type_Len);
+                              PW  : constant Natural := UI_Text_Width (Tag) + 12;
+                              PH  : constant Natural := UI_Text_Height + 4;
+                              PX  : constant Integer := Mid_X - Integer (PW) / 2;
+                              PY  : constant Integer := Mid_Y - Integer (PH) - 6;
+                           begin
+                              if (Use_Dip or else X2 - X1 > Integer (PW) + 24)
+                                and then PX >= Integer (G.Transcript.x)
+                                and then PY >= Integer (G.Transcript.y)
+                                and then PX + Integer (PW) <= Integer (G.Transcript.x + G.Transcript.w)
+                                and then PY + Integer (PH) <= Integer (G.Transcript.y + G.Transcript.h)
+                              then
+                                 declare
+                                    PR : constant Rect := (Natural (PX), Natural (PY), PW, PH);
+                                 begin
+                                    Fill_Rect (GC, PR, (if Light_Mode then 16#FFFFFF# else 16#0E1724#));
+                                    Stroke_Rect (GC, PR, WCol, EDGE);
+                                    Draw_UI_Text_Transparent (GC, PR.x + 6, PR.y + 2, Tag, WCol);
+                                    Add_Hit (State, (Stream_Wire_Hit, PR, E, 0, 0, 0));
+                                 end;
+                              end if;
+                           end;
+                        end if;
+                     end;
+                  end if;
+               end;
+            end loop;
+         end;
+
+         --  Pass 3: Draw 3D beveled Studio Rack Endpoint Cards + full-width recessed
+         --  port strips + metallic jack sockets + sunken footer bar.
+         for I in 1 .. State.Stream_Topology.Endpoint_Count loop
+            declare
+               EP   : CCL_IPC_Bindings.Endpoint_Snapshot renames State.Stream_Topology.Endpoints (I);
+               PIdx : constant Natural := Node_Pos_Map (I);
+            begin
+               if PIdx > 0 then
+                  declare
+                     N      : Stream_Node_Pos renames State.Stream_Nodes (PIdx);
+                     Name_S : constant String := EP.Name (1 .. EP.Name_Len);
+                     Prog_S : constant String := EP.Program (1 .. EP.Program_Len);
+                     Badge  : constant String :=
+                       (if EP.Pid > 0
+                        then "PID " & Image (Natural (EP.Pid mod 16_777_216))
+                        else "SVC");
+                     Tone   : constant NG.Node_Tone :=
+                       (if Name_S = "mixer" then NG.Tone_Live
+                        elsif Name_S = "usb-audio" then NG.Tone_Input
+                        elsif EP.Pid > 0 then NG.Tone_Stream
+                        else NG.Tone_Neutral);
+                     Icon   : constant NG.Node_Icon :=
+                       (if EP.Pid > 0 then NG.Icon_Process else NG.Icon_Stream);
+                     Hov    : constant Boolean :=
+                       Previous_Hover.Kind = Stream_Node_Hit and then Previous_Hover.Item = PIdx;
+                     M      : NG.Node_Metrics;
+                  begin
+                     NG.Draw_Node_Container
+                       (C        => GC,
+                        Bounds   => G.Transcript,
+                        V        => State.Streams_View,
+                        World_X  => N.X,
+                        World_Y  => N.Y,
+                        World_W  => N.W,
+                        World_H  => N.H,
+                        Tone     => Tone,
+                        Icon     => Icon,
+                        Badge    => Badge,
+                        Title    => Name_S,
+                        Type_Tag => Prog_S,
+                        Colors   => T,
+                        Selected => State.Drag_Stream_Node = PIdx,
+                        Hovered  => Hov,
+                        Metrics  => M);
+
+                     if M.Visible then
+                        declare
+                           Hdr_Scr : constant Rect := NG.To_Screen (M, M.Header, G.Transcript);
+                           In_Cnt  : Natural := 0;
+                           Out_Cnt : Natural := 0;
+                           In_Row  : Natural := 0;
+                           Out_Row : Natural := 0;
+                        begin
+                           for P in 1 .. EP.Port_Count loop
+                              if EP.Ports (P).Direction = CuBit.Protocols.Stream_Connections.Inlet then
+                                 In_Cnt := In_Cnt + 1;
+                              else
+                                 Out_Cnt := Out_Cnt + 1;
+                              end if;
+                           end loop;
+                           if not Is_Empty (Hdr_Scr) then
+                              Add_Hit (State, (Stream_Node_Hit, Hdr_Scr, PIdx, I, 0, 0));
+                           end if;
+
+                           --  Subtle horizontal divider between Inlet bay and Outlet bay
+                           if In_Cnt > 0 and then Out_Cnt > 0 and then M.Body_Area.w > 12 then
+                              declare
+                                 Div_Y : constant Natural := M.Body_Area.y + 5 + In_Cnt * 30 + 1;
+                              begin
+                                 Fill_Rect
+                                   (M.Node_Canvas,
+                                    (M.Body_Area.x + 6, Div_Y, M.Body_Area.w - 12, 1),
+                                    (if Light_Mode then 16#CBD6E2# else 16#263447#));
+                              end;
+                           end if;
+
+                           --  Draw full-width recessed channel strips for each port + metallic jacks.
+                           for P in 1 .. EP.Port_Count loop
+                              declare
+                                 Pt      : CCL_IPC_Bindings.Port_Snapshot renames EP.Ports (P);
+                                 Pt_Name : constant String := Pt.Name (1 .. Pt.Name_Len);
+                                 Ty_Name : constant String := Pt.Type_Name (1 .. Pt.Type_Len);
+                                 PX      : constant Integer := Port_SX (I, P);
+                                 PY      : constant Integer := Port_SY (I, P);
+                                 Is_In   : constant Boolean :=
+                                   Pt.Direction = CuBit.Protocols.Stream_Connections.Inlet;
+                                 Compat  : constant Boolean :=
+                                   State.Wire_Dragging and then Is_In
+                                   and then CCL_IPC_Bindings.Ports_Compatible
+                                              (State.Wire_From_Slot, State.Wire_From_Port,
+                                               EP.Slot, Pt.Port_Num);
+                                 Sock_Hot : constant Boolean :=
+                                   Compat
+                                   or else (Is_In and then Previous_Hover.Kind = Stream_Inlet_Hit
+                                            and then Previous_Hover.Item = Natural (EP.Slot)
+                                            and then Previous_Hover.Column = Natural (Pt.Port_Num))
+                                   or else ((not Is_In) and then Previous_Hover.Kind = Stream_Outlet_Hit
+                                            and then Previous_Hover.Item = Natural (EP.Slot)
+                                            and then Previous_Hover.Column = Natural (Pt.Port_Num))
+                                   or else (State.Wire_Dragging and then not Is_In
+                                            and then State.Wire_From_Slot = EP.Slot
+                                            and then State.Wire_From_Port = Pt.Port_Num);
+                                 Sock_Col : constant Color :=
+                                   (if State.Wire_Dragging and then Is_In then
+                                      (if Compat then 16#3EE08A# else 16#7A3B44#)
+                                    else Mode_Color (Pt.Mode, Sock_Hot));
+                                 Row_Y   : Natural;
+                                 Strip_R : Rect;
+                                 Strip_Top : constant Color :=
+                                   (if Compat then 16#122E24#
+                                    elsif Sock_Hot then (if Light_Mode then 16#E3EEF9# else 16#1A2738#)
+                                    elsif Light_Mode then 16#ECF2F8# else 16#101722#);
+                                 Strip_Bot : constant Color :=
+                                   (if Compat then 16#183D2F#
+                                    elsif Sock_Hot then (if Light_Mode then 16#EEF5FC# else 16#1F2F44#)
+                                    elsif Light_Mode then 16#F6F9FC# else 16#141D2A#);
+                                 Bev_Dark  : constant Color := (if Light_Mode then 16#B8C6D6# else 16#090D14#);
+                                 Bev_Hi    : constant Color := (if Light_Mode then 16#FFFFFF# else 16#263448#);
+                                 Ty_Col    : constant Color :=
+                                   (if Compat then 16#86EFAC#
+                                    elsif Light_Mode then 16#4B5F74#
+                                    else Mode_Color (Pt.Mode, False));
+                                 Text_Y    : Natural;
+                                 Ty_Y      : Natural;
+                              begin
+                                 if Is_In then
+                                    In_Row := In_Row + 1;
+                                    Row_Y := M.Body_Area.y + 5 + (In_Row - 1) * 30;
+                                 else
+                                    Out_Row := Out_Row + 1;
+                                    Row_Y := M.Body_Area.y + 5
+                                      + (if In_Cnt > 0 then In_Cnt * 30 + 6 else 0)
+                                      + (Out_Row - 1) * 30;
+                                 end if;
+
+                                 Strip_R := (M.Body_Area.x + 4, Row_Y,
+                                             (if M.Body_Area.w > 8 then M.Body_Area.w - 8 else M.Body_Area.w),
+                                             26);
+                                 Fill_Vertical_Gradient (M.Node_Canvas, Strip_R, Strip_Top, Strip_Bot);
+                                 Stroke_Rect (M.Node_Canvas, Strip_R, Bev_Dark, Bev_Hi);
+
+                                 --  3px glowing LED accent bar on socket side of the recessed strip
+                                 if Is_In then
+                                    Fill_Rect (M.Node_Canvas, (Strip_R.x + 1, Strip_R.y + 2, 3, Strip_R.h - 4), Sock_Col);
+                                 elsif Strip_R.w > 4 then
+                                    Fill_Rect (M.Node_Canvas, (Strip_R.x + Strip_R.w - 4, Strip_R.y + 2, 3, Strip_R.h - 4), Sock_Col);
+                                 end if;
+
+                                 Text_Y := Strip_R.y + 6;
+                                 Ty_Y   := Strip_R.y + 7;
+
+                                 if Is_In then
+                                    Draw_Styled_Text_Transparent
+                                      (M.Node_Canvas, Strip_R.x + 9, Text_Y,
+                                       Pt_Name, (if Compat then 16#86EFAC# else INK),
+                                       Emphasis_Face, Body_Size);
+                                    if Ty_Name'Length > 0 then
+                                       declare
+                                          NW    : constant Natural := Emphasis_Text_Width (Pt_Name);
+                                          Max_W : constant Natural :=
+                                            (if Strip_R.w > NW + 24 then Strip_R.w - NW - 24 else 24);
+                                          Fit_T : constant String := Fit_UI_Text (Ty_Name, Max_W);
+                                          TW    : constant Natural :=
+                                            Styled_Text_Width (Fit_T, Interface_Face, Superscript_Size);
+                                          TX    : constant Natural :=
+                                            (if Strip_R.x + Strip_R.w > TW + 8
+                                             then Strip_R.x + Strip_R.w - TW - 8
+                                             else Strip_R.x + NW + 14);
+                                       begin
+                                          Draw_Styled_Text_Transparent
+                                            (M.Node_Canvas, TX, Ty_Y, Fit_T, Ty_Col,
+                                             Interface_Face, Superscript_Size);
+                                       end;
+                                    end if;
+                                 else
+                                    declare
+                                       NW : constant Natural := Emphasis_Text_Width (Pt_Name);
+                                       RX : constant Natural :=
+                                         (if Strip_R.x + Strip_R.w > NW + 10
+                                          then Strip_R.x + Strip_R.w - NW - 10
+                                          else Strip_R.x + 8);
+                                    begin
+                                       Draw_Styled_Text_Transparent
+                                         (M.Node_Canvas, RX, Text_Y, Pt_Name, INK,
+                                          Emphasis_Face, Body_Size);
+                                       if Ty_Name'Length > 0 then
+                                          declare
+                                             Max_W : constant Natural :=
+                                               (if Strip_R.w > NW + 24 then Strip_R.w - NW - 24 else 24);
+                                             Fit_T : constant String := Fit_UI_Text (Ty_Name, Max_W);
+                                          begin
+                                             Draw_Styled_Text_Transparent
+                                               (M.Node_Canvas, Strip_R.x + 8, Ty_Y, Fit_T, Ty_Col,
+                                                Interface_Face, Superscript_Size);
+                                          end;
+                                       end if;
+                                    end;
+                                 end if;
+
+                                 NG.Draw_Port (GC, G.Transcript, PX, PY, Sock_Col, Hot => Sock_Hot);
+                                 if PX + 12 > Integer (G.Transcript.x)
+                                   and then PY + 12 > Integer (G.Transcript.y)
+                                   and then PX - 12 < Integer (G.Transcript.x + G.Transcript.w)
+                                   and then PY - 12 < Integer (G.Transcript.y + G.Transcript.h)
+                                 then
+                                    declare
+                                       SX0 : constant Natural :=
+                                         Natural (Integer'Max (Integer (G.Transcript.x), PX - 12));
+                                       SY0 : constant Natural :=
+                                         Natural (Integer'Max (Integer (G.Transcript.y), PY - 12));
+                                    begin
+                                       Add_Hit
+                                         (State,
+                                          ((if Is_In then Stream_Inlet_Hit else Stream_Outlet_Hit),
+                                           (SX0, SY0, 24, 24),
+                                           Natural (EP.Slot), I, P, Natural (Pt.Port_Num)));
+                                    end;
+                                 end if;
+                              end;
+                           end loop;
+
+                           --  Clean recessed footer bar inside card body (ops + port summary),
+                           --  flush-aligned with the port channel strips above it.
+                           if M.Body_Area.h > 24 and then M.Body_Area.w > 24 then
+                              declare
+                                 FY : constant Natural := M.Body_Area.y + M.Body_Area.h - 20;
+                                 FR : constant Rect := (4, FY, N.W - 6, 22);
+                                 Foot_Ink : constant Color :=
+                                   (if Light_Mode then 16#526478# else 16#869EB8#);
+                                 Port_Sum : constant String :=
+                                   (if In_Cnt > 0 and then Out_Cnt > 0 then
+                                      Image (In_Cnt) & " in / " & Image (Out_Cnt) & " out"
+                                    elsif In_Cnt > 0 then Image (In_Cnt) & " in"
+                                    else Image (Out_Cnt) & " out");
+                                 SW : constant Natural :=
+                                   Styled_Text_Width (Port_Sum, Interface_Face, Superscript_Size);
+                                 SX_Right : constant Natural :=
+                                   (if FR.x + FR.w > SW + 10 then FR.x + FR.w - SW - 10 else FR.x + 60);
+                              begin
+                                 Fill_Rect (M.Node_Canvas, FR, (if Light_Mode then 16#E4ECF5# else 16#0F1620#));
+                                 Fill_Rect (M.Node_Canvas, (FR.x, FR.y, FR.w, 1),
+                                            (if Light_Mode then 16#C4D0DE# else 16#27364A#));
+                                 Draw_Styled_Text_Transparent
+                                   (M.Node_Canvas, FR.x + 8, FR.y + 5,
+                                    Image (EP.Op_Count) & " ops", Foot_Ink,
+                                    Interface_Face, Superscript_Size);
+                                 Draw_Styled_Text_Transparent
+                                   (M.Node_Canvas, SX_Right, FR.y + 5,
+                                    Port_Sum, Foot_Ink,
+                                    Interface_Face, Superscript_Size);
+                              end;
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
+
+         --  Pass 4: Live dragging Bezier wire from active Outlet socket to cursor.
+         if State.Wire_Dragging then
+            declare
+               Drop_H   : constant Hit_Count := Hit_At (State, State.Pointer_X, State.Pointer_Y);
+               Cable_Col : Color := 16#48D6FF#;
+            begin
+               if Drop_H > 0 and then State.Hits (Drop_H).Kind = Stream_Inlet_Hit then
+                  if CCL_IPC_Bindings.Ports_Compatible
+                       (State.Wire_From_Slot, State.Wire_From_Port,
+                        CCL.IPC.Client.Endpoint_Slot (State.Hits (Drop_H).Item),
+                        CCL.IPC.Port_Index (State.Hits (Drop_H).Column))
+                  then
+                     Cable_Col := 16#3EE08A#;
+                  else
+                     Cable_Col := 16#F06464#;
+                  end if;
+               end if;
+               NG.Draw_Bezier_Wire
+                 (GC, G.Transcript,
+                  State.Wire_From_X, State.Wire_From_Y,
+                  Integer (State.Pointer_X), Integer (State.Pointer_Y),
+                  Cable_Col, Hot => True, Show_Ports => True);
+            end;
+         end if;
+      end Draw_Streams_Graph;
+
       procedure Draw_Dock is
          Marks : HL.Mark_Map (1 .. Text'Length);
          Cursor : constant Positive := Edit.Cursor (State.Input);
@@ -4948,6 +5906,71 @@ package body CCL_Console_View is
                     "  |  click to insert";
                end;
             end Cell_Tip;
+            function Stream_Mode_Name (M : CCL.IPC.Ring_Mode) return String is
+              (case M is
+                  when CCL.IPC.Realtime  => "Realtime",
+                  when CCL.IPC.Lossless  => "Lossless",
+                  when CCL.IPC.Broadcast => "Broadcast");
+            function Stream_Wire_Tip return String is
+            begin
+               if H.Item not in 1 .. State.Stream_Topology.Edge_Count then
+                  return "";
+               end if;
+               declare
+                  E : CCL_IPC_Bindings.Stream_Edge renames State.Stream_Topology.Edges (H.Item);
+               begin
+                  return E.From_Name (1 .. E.From_Name_Len) & "." &
+                    E.From_Port_Name (1 .. E.From_Port_Len) & " -> " &
+                    E.To_Name (1 .. E.To_Name_Len) & "." &
+                    E.To_Port_Name (1 .. E.To_Port_Len) &
+                    "  |  Stream<" & E.Type_Name (1 .. E.Type_Len) & "> (" &
+                    Stream_Mode_Name (E.Mode) & ", " & Image (Natural (E.Pages)) &
+                    "p)  |  click to disconnect";
+               end;
+            end Stream_Wire_Tip;
+            function Stream_Port_Tip (Is_Inlet : Boolean) return String is
+            begin
+               if H.First not in 1 .. State.Stream_Topology.Endpoint_Count then
+                  return "";
+               end if;
+               declare
+                  EP : CCL_IPC_Bindings.Endpoint_Snapshot renames State.Stream_Topology.Endpoints (H.First);
+               begin
+                  if H.Last not in 1 .. EP.Port_Count then
+                     return "";
+                  end if;
+                  declare
+                     Pt : CCL_IPC_Bindings.Port_Snapshot renames EP.Ports (H.Last);
+                     Mult : constant String :=
+                       (if Is_Inlet then
+                          (if Pt.Producers = CCL.IPC.Multiple_Producers then "Multiple_Producers"
+                           else "Single_Producer")
+                        else
+                          (if Pt.Consumers = CCL.IPC.Multiple_Consumers then "Multiple_Consumers"
+                           else "Single_Consumer"));
+                  begin
+                     return EP.Name (1 .. EP.Name_Len) & "." & Pt.Name (1 .. Pt.Name_Len) &
+                       "  |  " & (if Is_Inlet then "Inlet " else "Outlet ") &
+                       "Stream<" & Pt.Type_Name (1 .. Pt.Type_Len) & "> (" &
+                       Stream_Mode_Name (Pt.Mode) & ", " & Mult & ")" &
+                       (if Is_Inlet then "  |  drop outlet wire here"
+                        else "  |  drag to an inlet to splice");
+                  end;
+               end;
+            end Stream_Port_Tip;
+            function Stream_Node_Tip return String is
+            begin
+               if H.First not in 1 .. State.Stream_Topology.Endpoint_Count then
+                  return "Drag header to reposition node";
+               end if;
+               declare
+                  EP : CCL_IPC_Bindings.Endpoint_Snapshot renames State.Stream_Topology.Endpoints (H.First);
+               begin
+                  return EP.Name (1 .. EP.Name_Len) & " (" & EP.Program (1 .. EP.Program_Len) & ")" &
+                    "  |  " & Image (EP.Op_Count) & " ops, " & Image (EP.Port_Count) &
+                    " ports  |  drag header to reposition";
+               end;
+            end Stream_Node_Tip;
             Tip : constant String :=
               (case H.Kind is
                   when Cell_Hit =>
@@ -4959,6 +5982,12 @@ package body CCL_Console_View is
                   when Mode_Toggle_Hit =>
                     (if H.Item = 0 then "Linear Console view"
                      else "2D Node-Graph view over this live cell DAG"),
+                  when Streams_Toggle_Hit =>
+                    "Live Streams Patchbay (inspect & wire typed Inlet/Outlet streams)",
+                  when Stream_Wire_Hit => Stream_Wire_Tip,
+                  when Stream_Inlet_Hit => Stream_Port_Tip (Is_Inlet => True),
+                  when Stream_Outlet_Hit => Stream_Port_Tip (Is_Inlet => False),
+                  when Stream_Node_Hit => Stream_Node_Tip,
                   when Run_Cell_Hit =>
                     (if H.Item in 1 .. CCL.Sessions.Length (State.Session) and then State.Meta (H.Item).Stale
                      then "Upstream input changed; click to re-run effectful cell %" & Image (H.First)
@@ -4994,26 +6023,48 @@ package body CCL_Console_View is
                   when Result_Hit => "Click to insert this value at the caret",
                   when Example_Hit => "Click to put this in the input",
                   when others => "");
-            W : constant Natural := UI_Text_Width (Tip) + 2 * TOOLTIP_PADDING;
-            Height : constant Natural := UI_Text_Height + 2 * TOOLTIP_PADDING - 2;
-            X : constant Natural := Natural'Min (State.Pointer_X + 14,
-              (if Bounds.x + Bounds.w > W + 4 then Bounds.x + Bounds.w - W - 4 else Bounds.x));
-            Y : constant Natural :=
+            Tip_W  : constant Natural := UI_Text_Width (Tip) + 2 * TOOLTIP_PADDING + 8;
+            Height : constant Natural := UI_Text_Height + 2 * TOOLTIP_PADDING;
+            X      : constant Natural := Natural'Min (State.Pointer_X + 14,
+              (if Bounds.x + Bounds.w > Tip_W + 6 then Bounds.x + Bounds.w - Tip_W - 6 else Bounds.x));
+            Y      : constant Natural :=
               (if State.Pointer_Y + 22 + Height < Bounds.y + Bounds.h then State.Pointer_Y + 22
-               elsif State.Pointer_Y > Height + 8 then State.Pointer_Y - Height - 8 else State.Pointer_Y);
+               elsif State.Pointer_Y > Height + 10 then State.Pointer_Y - Height - 10 else State.Pointer_Y);
+            T_Theme : constant CuBit.UI.Theme := Scrollbar_Theme;
+            Tip_Accent : Color := 16#69B2FF#;
          begin
             if Tip'Length = 0 then
                State.Last_Tooltip := (others => 0);
                return;
             end if;
-            State.Last_Tooltip := (X, Y, W + 3, Height + 3);
+            if H.Kind = Stream_Wire_Hit and then H.Item in 1 .. State.Stream_Topology.Edge_Count then
+               case State.Stream_Topology.Edges (H.Item).Mode is
+                  when CCL.IPC.Realtime  => Tip_Accent := 16#48D6FF#;
+                  when CCL.IPC.Lossless  => Tip_Accent := 16#3EE08A#;
+                  when CCL.IPC.Broadcast => Tip_Accent := 16#A78BFA#;
+               end case;
+            elsif (H.Kind = Stream_Inlet_Hit or else H.Kind = Stream_Outlet_Hit)
+              and then H.First in 1 .. State.Stream_Topology.Endpoint_Count
+              and then H.Last in 1 .. State.Stream_Topology.Endpoints (H.First).Port_Count
+            then
+               case State.Stream_Topology.Endpoints (H.First).Ports (H.Last).Mode is
+                  when CCL.IPC.Realtime  => Tip_Accent := 16#48D6FF#;
+                  when CCL.IPC.Lossless  => Tip_Accent := 16#3EE08A#;
+                  when CCL.IPC.Broadcast => Tip_Accent := 16#A78BFA#;
+               end case;
+            end if;
+            State.Last_Tooltip := (X, Y, Tip_W + 4, Height + 4);
             if not Rects_Intersect (Clamp_Rect (C, Bounds), State.Last_Tooltip) then
                return;
             end if;
-            Fill_Rect (C, (X + 2, Y + 2, W, Height), BACKGROUND);
-            Fill_Rect (C, (X, Y, W, Height), TOOLTIP);
-            Stroke_Rect (C, (X, Y, W, Height), EDGE, EDGE);
-            Draw_UI_Text_Transparent (C, X + TOOLTIP_PADDING, Y + TOOLTIP_PADDING - 1, Tip,
+            Fill_Rect (C, (X + 3, Y + 3, Tip_W, Height), 16#070B11#);
+            Fill_Vertical_Gradient
+              (C, (X, Y, Tip_W, Height),
+               (if Current_Theme = CCL.Interfaces.Console.Daylight then 16#FFFFFF# else 16#1D2838#),
+               (if Current_Theme = CCL.Interfaces.Console.Daylight then 16#EBF1F8# else 16#131B27#));
+            Stroke_Rect (C, (X, Y, Tip_W, Height), T_Theme.highlight, T_Theme.darkShadow);
+            Fill_Rect (C, (X + 1, Y + 1, 3, Height - 2), Tip_Accent);
+            Draw_UI_Text_Transparent (C, X + TOOLTIP_PADDING + 5, Y + TOOLTIP_PADDING, Tip,
               (if H.Kind = Name_Hit then HOST_COLOR else INK));
          end;
       end Draw_Tooltip;
@@ -5040,6 +6091,11 @@ package body CCL_Console_View is
          Fill_Rect (C, Bounds, BACKGROUND);
       end if;
 
+      if State.Streams_Mode then
+         State.Graph_Bounds := G.Transcript;
+         Sync_Stream_Topology (State);
+      end if;
+
       if Full_Bounds or else Rects_Intersect (Repair, G.Header) then
          if not Full_Bounds then Clear_Section_Hits (State, Sec_Header); end if;
          State.Active_Section := Sec_Header;
@@ -5048,7 +6104,10 @@ package body CCL_Console_View is
 
       if Full_Bounds or else Rects_Intersect (Repair, G.Transcript) then
          State.Active_Section := Sec_Canvas;
-         if State.Graph_Mode then
+         if State.Streams_Mode then
+            if not Full_Bounds then Clear_Section_Hits (State, Sec_Canvas); end if;
+            Draw_Streams_Graph;
+         elsif State.Graph_Mode then
             if not Full_Bounds
               and then Repair.x <= G.Transcript.x and then Repair.y <= G.Transcript.y
               and then Repair.x + Repair.w >= G.Transcript.x + G.Transcript.w
@@ -5077,7 +6136,9 @@ package body CCL_Console_View is
       --  The hover was found in the previous frame's regions; find it again
       --  in this frame's so the tooltip and its target agree.
       if State.Pointer_Known
-        and then State.Drag_Node = 0 and then State.Resize_Node = 0
+        and then State.Drag_Node = 0 and then State.Drag_Stream_Node = 0
+        and then not State.Wire_Dragging
+        and then State.Resize_Node = 0
         and then State.Resize_Item = 0 and then not State.Panning
       then
          State.Hovered := Hit_At (State, State.Pointer_X, State.Pointer_Y);
@@ -5397,7 +6458,20 @@ package body CCL_Console_View is
    procedure Set_Graph_Mode (State : in out View_State; Enabled : Boolean) is
    begin
       State.Graph_Mode := Enabled;
+      if Enabled then
+         State.Streams_Mode := False;
+      end if;
    end Set_Graph_Mode;
+
+   function Streams_Mode (State : View_State) return Boolean is (State.Streams_Mode);
+
+   procedure Set_Streams_Mode (State : in out View_State; Enabled : Boolean) is
+   begin
+      State.Streams_Mode := Enabled;
+      if Enabled then
+         State.Graph_Mode := False;
+      end if;
+   end Set_Streams_Mode;
 
    function Graph_Zoom (State : View_State) return CuBit.UI.Node_Graphs.Zoom_Percent is
      (State.Graph_View.Zoom);

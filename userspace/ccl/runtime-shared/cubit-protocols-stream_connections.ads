@@ -1,0 +1,1 @@
+../../runtime/gnat/cubit-protocols-stream_connections.ads

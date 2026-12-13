@@ -36,6 +36,16 @@ with CuBit.Handles.Startup;
 with CuBit.Handles.Test_Consoles;
 with CuBit.Test_Console_Authority;
 with Test_Console_ABI;
+with CuBit.Protocols;
+with CCL.Interface_Sources;
+with CCL.Interfaces.Logs;
+with CCL.IPC;
+with CCL.IPC.Logstore_Contract;
+with CCL.IPC.Server;
+with CCL.IPC.Wire;
+with CCL.Objects;
+with CCL.Objects.Holders;
+with CCL.Types;
 
 procedure Main is
    function Image (Process : Process_ID) return String
@@ -496,6 +506,350 @@ procedure Main is
          Own_Lost := 0;
       end if;
    end Publish_Own_Lines;
+
+   --  Self-describing CCL-over-IPC control plane (CuBit.Protocols.CCL_IPC_LABEL):
+   --  exposes com.cubit-os.logstore.{observer,control,publisher} with Trust Domain
+   --  & badge enforcement via CCL.IPC.Server (zero runtime descriptor parsing).
+   IPC_Server    : CCL.IPC.Server.Instance;
+   IPC_Sev_Bind  : CCL.Objects.Binding;
+   IPC_List_Bind : CCL.Objects.Binding;
+   IPC_Wire_Req  : CCL.IPC.Wire.Request_Envelope;
+   IPC_Wire_Rep  : CCL.IPC.Wire.Reply_Envelope;
+   IPC_Ready     : Boolean := False;
+
+   function Severity_To_CCL (Level : Logs.Severity) return CCL.Interfaces.Logs.Severity is
+     (CCL.Interfaces.Logs.Severity'Val (Logs.Severity'Pos (Level)));
+
+   function CCL_To_Severity (Level : CCL.Interfaces.Logs.Severity) return Logs.Severity is
+     (Logs.Severity'Val (CCL.Interfaces.Logs.Severity'Pos (Level)));
+
+   procedure Init_CCL_IPC is
+      use type CCL.Types.List_Result;
+      use type CCL.Types.Type_Reference;
+      Types_Reg : CCL.Types.Registry;
+      Ok        : Boolean := False;
+      Sev_Ref   : CCL.Types.Type_Reference;
+      Item_Ref  : CCL.Types.Type_Reference;
+      List_Ref  : CCL.Types.Type_Reference;
+      List_Stat : CCL.Types.List_Result;
+      Bind_Ok   : Boolean;
+      Role_Obs, Role_Ctl, Role_Pub : CCL.IPC.Role_Index;
+      Added     : Boolean;
+      Ord       : CCL.IPC.Op_Ordinal;
+   begin
+      --  Multi-tenant partitioned system broker: explicitly enforce Broker_Ceilings.
+      CCL.IPC.Server.Initialize (IPC_Server, Policy => CCL.IPC.Server.Broker_Ceilings);
+      CCL.Interface_Sources.Declare_Types (CCL.Interfaces.Logs.TYPE_SOURCE, Types_Reg, Ok);
+      if not Ok then
+         return;
+      end if;
+      Sev_Ref := CCL.Interface_Sources.Named_Type (Types_Reg, "Severity");
+      Item_Ref := CCL.Interface_Sources.Named_Type (Types_Reg, "LogItem");
+      if Sev_Ref = CCL.Types.Invalid_Type or else Item_Ref = CCL.Types.Invalid_Type then
+         return;
+      end if;
+      CCL.Types.Specialize_List (Types_Reg, Item_Ref, List_Ref, List_Stat);
+      if List_Stat not in CCL.Types.List_Specialized | CCL.Types.List_Already_Specialized then
+         return;
+      end if;
+      CCL.Objects.Bind
+        (Types_Reg, Sev_Ref, CCL.IPC.Logstore_Contract.SEVERITY_SCHEMA_KEY, IPC_Sev_Bind, Bind_Ok);
+      if not Bind_Ok then
+         return;
+      end if;
+      CCL.Objects.Bind
+        (Types_Reg, List_Ref, CCL.IPC.Logstore_Contract.LIST_LOGITEM_SCHEMA_KEY, IPC_List_Bind, Bind_Ok);
+      if not Bind_Ok then
+         return;
+      end if;
+
+      CCL.IPC.Server.Add_Role
+        (IPC_Server, CCL.IPC.Logstore_Contract.OBSERVER_ROLE_BADGE,
+         CCL.IPC.Standard, CCL.IPC.Logstore_Contract.OBSERVER_DESCRIPTOR, Role_Obs, Added);
+      if not Added then
+         return;
+      end if;
+      CCL.IPC.Server.Add_Operation
+        (IPC_Server, Role_Obs,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
+          Arg_Text_Limit => CCL.Interfaces.Logs.MAX_SERVICE_NAME, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => IPC_List_Bind),
+         Ord, Added);
+      if not Added then
+         return;
+      end if;
+      CCL.IPC.Server.Add_Operation
+        (IPC_Server, Role_Obs,
+         (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => IPC_Sev_Bind),
+         Ord, Added);
+      if not Added then
+         return;
+      end if;
+
+      CCL.IPC.Server.Add_Role
+        (IPC_Server, CCL.IPC.Logstore_Contract.CONTROL_ROLE_BADGE,
+         CCL.IPC.Admin_Control, CCL.IPC.Logstore_Contract.CONTROL_DESCRIPTOR, Role_Ctl, Added);
+      if not Added then
+         return;
+      end if;
+      CCL.IPC.Server.Add_Operation
+        (IPC_Server, Role_Ctl,
+         (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => IPC_Sev_Bind),
+         Ord, Added);
+      if not Added then
+         return;
+      end if;
+      CCL.IPC.Server.Add_Operation
+        (IPC_Server, Role_Ctl,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => IPC_Sev_Bind,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => IPC_Sev_Bind),
+         Ord, Added);
+      if not Added then
+         return;
+      end if;
+
+      CCL.IPC.Server.Add_Role
+        (IPC_Server, CCL.IPC.Logstore_Contract.PUBLISHER_ROLE_BADGE,
+         CCL.IPC.Standard, CCL.IPC.Logstore_Contract.PUBLISHER_DESCRIPTOR, Role_Pub, Added);
+      if not Added then
+         return;
+      end if;
+
+      IPC_Ready := True;
+   end Init_CCL_IPC;
+
+   procedure Find_IPC_Source
+     (Name : String; Source : out Unsigned_64; Found : out Boolean)
+   is
+      Known : constant Natural := Source_Identities.Count (Identities);
+      Suffix : constant String := "." & Name;
+      function First_Dot (Text : String) return Natural is
+      begin
+         for K in Text'Range loop
+            if Text (K) = '.' then
+               return K;
+            end if;
+         end loop;
+         return 0;
+      end First_Dot;
+   begin
+      Source := 0;
+      Found := False;
+      if Name'Length = 0 then
+         return;
+      end if;
+      if Name = "logstore" or else Name = "com.cubit.logstore" then
+         Source := Own_Process_Word;
+         Found := True;
+         return;
+      elsif Name = "kernel" or else Name = "com.cubit.kernel" then
+         Source := Kernel_Log_Publication.Kernel_Source;
+         Found := True;
+         return;
+      end if;
+      for Pos in 1 .. Known loop
+         declare
+            Entry_Val : constant CuBit.Log_Sources.Source_Entry :=
+              Source_Identities.Newest (Identities, Pos);
+            N : constant String :=
+              Entry_Val.Who.Name (1 .. Entry_Val.Who.Name_Used);
+            Id : constant String :=
+              Entry_Val.Who.Identity (1 .. Entry_Val.Who.Identity_Used);
+            Dot : constant Natural := First_Dot (N);
+            Stem : constant String := (if Dot = 0 then N else N (N'First .. Dot - 1));
+         begin
+            if N = Name or else Stem = Name or else Id = Name
+              or else (Id'Length > Suffix'Length
+                       and then Id (Id'Last - Suffix'Length + 1 .. Id'Last) = Suffix)
+            then
+               Source := Entry_Val.Who.Source;
+               Found := True;
+               return;
+            end if;
+         end;
+      end loop;
+   end Find_IPC_Source;
+
+   type Live_IPC_State is record
+      Caller : Process_ID := No_Process;
+   end record;
+
+   procedure Execute_CCL_IPC_Op
+     (State   : in out Live_IPC_State;
+      Role    : CCL.IPC.Role_Index;
+      Ordinal : CCL.IPC.Op_Ordinal;
+      Req     : CCL.IPC.Wire.Request_Envelope;
+      Rep     : out CCL.IPC.Wire.Reply_Envelope)
+   is
+      Img   : CCL.Objects.Image;
+      Built : Boolean;
+   begin
+      if Role = 0 and then Ordinal = 1 then
+         --  com.cubit-os.logstore.observer.recent (service: String) -> List<LogItem>
+         declare
+            Service : constant String := Req.Text_Arg (1 .. Req.Text_Length);
+            Src     : Unsigned_64;
+            Found   : Boolean;
+            Held    : CCL.Objects.Holders.Holder;
+            Max_Items : constant := 24;
+            Count   : Natural := 0;
+            Ev      : CuBit.Log_Protocol.Event;
+            Gap     : Unsigned_64;
+            Has_Rec : Boolean;
+            Added_Item : Boolean;
+         begin
+            Publisher_Rings.Drain (Publishers, Store, Budgets, Minimum, Now_Ms, Waiting_Records);
+            CCL.Interfaces.Logs.Start (IPC_List_Bind, Held);
+            Find_IPC_Source (Service, Src, Found);
+            if Found then
+               while Count < Max_Items loop
+                  Log_Fanout.Recent_Record (Store, Src, Count, Ev, Gap, Has_Rec);
+                  exit when not Has_Rec;
+                  Count := Count + 1;
+               end loop;
+               for Back in reverse 0 .. Count - 1 loop
+                  Log_Fanout.Recent_Record (Store, Src, Back, Ev, Gap, Has_Rec);
+                  if Has_Rec then
+                     declare
+                        Txt : Logs.Text_Buffer;
+                        Len : Logs.Text_Count;
+                        Next_Held : CCL.Objects.Holders.Holder := Held;
+                     begin
+                        Logs.Text_Into (Ev.Data, Txt, Len);
+                        CCL.Interfaces.Logs.Add
+                          (Next_Held, Ev.Monotonic_Ms,
+                           Severity_To_CCL (Logs.Level (Ev.Data)),
+                           Ev.Source, Txt (1 .. Len), Added_Item);
+                        if Added_Item and then CCL.Objects.Holders.Fits_Page (Next_Held) then
+                           Held := Next_Held;
+                        else
+                           exit;
+                        end if;
+                     end;
+                  end if;
+               end loop;
+            end if;
+            if CCL.Objects.Holders.Fits_Page (Held) then
+               Rep := CCL.IPC.Wire.Ok_Object_Reply
+                 (CCL.Objects.Holders.Page (Held),
+                  CCL.IPC.Logstore_Contract.LIST_LOGITEM_SCHEMA_KEY);
+            else
+               Rep := CCL.IPC.Wire.Invalid_Request_Reply ("log result exceeded page");
+            end if;
+         end;
+      elsif (Role = 0 and then Ordinal = 2) or else (Role = 1 and then Ordinal = 1) then
+         --  observer.minimum / control.minimum -> Severity
+         CCL.Interfaces.Logs.Severity_Value
+           (IPC_Sev_Bind, Severity_To_CCL (Minimum), Img, Built);
+         if Built then
+            Rep := CCL.IPC.Wire.Ok_Object_Reply
+              (Img, CCL.IPC.Logstore_Contract.SEVERITY_SCHEMA_KEY);
+         else
+            Rep := CCL.IPC.Wire.Invalid_Request_Reply ("could not encode severity");
+         end if;
+      elsif Role = 1 and then Ordinal = 2 then
+         --  com.cubit-os.logstore.control.set-minimum (Severity) -> previous Severity
+         declare
+            Next_Level : CCL.Interfaces.Logs.Severity;
+            Valid_Lvl  : Boolean;
+            Prev_Level : constant Logs.Severity := Minimum;
+         begin
+            CCL.Interfaces.Logs.Severity_Of
+              (IPC_Sev_Bind, Req.Object_Arg, Next_Level, Valid_Lvl);
+            if not Valid_Lvl then
+               Rep := CCL.IPC.Wire.Invalid_Request_Reply ("invalid severity value");
+               return;
+            end if;
+            Minimum := CCL_To_Severity (Next_Level);
+            Minimum_Settled := True;
+            Note ("logstore: keeping " & Logs.Texts.Severity_Literal (Minimum) &
+                  " and above (set via CCL.IPC by pid" & Image (State.Caller) & ")",
+                  Logs.Warning);
+            CCL.Interfaces.Logs.Severity_Value
+              (IPC_Sev_Bind, Severity_To_CCL (Prev_Level), Img, Built);
+            if Built then
+               Rep := CCL.IPC.Wire.Ok_Object_Reply
+                 (Img, CCL.IPC.Logstore_Contract.SEVERITY_SCHEMA_KEY);
+            else
+               Rep := CCL.IPC.Wire.Invalid_Request_Reply ("could not encode previous severity");
+            end if;
+         end;
+      else
+         Rep := CCL.IPC.Wire.Unsupported_Op_Reply;
+      end if;
+   end Execute_CCL_IPC_Op;
+
+   procedure Dispatch_CCL_IPC is new CCL.IPC.Server.Handle_Request
+     (Service_State => Live_IPC_State,
+      Execute_Op    => Execute_CCL_IPC_Op);
+
+   procedure Handle_CCL_IPC
+     (Caller : Process_ID; Req_Msg : Message; Rep_Msg : out Message)
+   is
+      Mem          : CuBit.Handles.Memory_Objects.Memory;
+      Mapped       : System.Address;
+      Mapped_Bytes : Unsigned_64;
+      Acquired     : Boolean;
+      Role_Badge   : Unsigned_64 := 0;
+      Call_State   : Live_IPC_State := (Caller => Caller);
+   begin
+      Rep_Msg := NULL_MESSAGE;
+      Rep_Msg.tag := (label => Status'Enum_Rep (Denied), length => 1,
+                      protocol => 0, ipc => <>, reserved => 0);
+
+      if not IPC_Ready or else Caller = No_Process
+        or else Req_Msg.tag.length /= 1
+        or else Req_Msg.words (0) /= CuBit.Protocols.CCL_IPC_VERSION
+      then
+         Rep_Msg.tag.label := Status'Enum_Rep (Invalid_Request);
+         return;
+      end if;
+
+      CuBit.Memory_Loans.Map_Offered
+        (Caller, CCL.IPC.Wire.Loan_Bytes, Writable => True,
+         Mem => Mem, Base => Mapped, Mapped_Bytes => Mapped_Bytes, OK => Acquired);
+      if not Acquired then
+         Rep_Msg.tag.label := Status'Enum_Rep (Invalid_Request);
+         return;
+      end if;
+
+      declare
+         Req_Overlay : CCL.IPC.Wire.Request_Envelope with Import, Address => Mapped;
+      begin
+         IPC_Wire_Req := Req_Overlay;
+      end;
+
+      --  Normalize kernel-stamped issuance badges onto canonical role badges.
+      if Is_Observer (Req_Msg.authorityTag) then
+         Role_Badge := CCL.IPC.Logstore_Contract.OBSERVER_ROLE_BADGE;
+      elsif Is_Control (Req_Msg.authorityTag) then
+         Role_Badge := CCL.IPC.Logstore_Contract.CONTROL_ROLE_BADGE;
+      elsif Is_Publisher (Req_Msg.authorityTag) then
+         Role_Badge := CCL.IPC.Logstore_Contract.PUBLISHER_ROLE_BADGE;
+      end if;
+
+      Dispatch_CCL_IPC
+        (IPC_Server, Call_State, Req_Msg.senderDomain, Role_Badge,
+         IPC_Wire_Req, IPC_Wire_Rep);
+
+      declare
+         Rep_Overlay : CCL.IPC.Wire.Reply_Envelope with Import, Address => Mapped;
+      begin
+         Rep_Overlay := IPC_Wire_Rep;
+      end;
+
+      CuBit.Memory_Loans.Close_Mapped (Mem);
+      Rep_Msg.tag.label := Status'Enum_Rep (OK);
+   end Handle_CCL_IPC;
 begin
    CuBit.Handles.IPC.Accept_Handles (4);
    CuBit.Messages.Set_Console_Sink (Own_Text'Unrestricted_Access);
@@ -528,6 +882,7 @@ begin
    Kernel_Log.Set_Started (Started_Ms);
    Read_Minimum_Setting;
    Read_Retention_Setting;
+   Init_CCL_IPC;
    loop
       --  Deadline is for idle subscription reclamation, not input polling.
       --  Ask publishers for a Kick while asleep; records that arrived
@@ -605,10 +960,12 @@ begin
          Ignore := CuBit.Channels.Reply_Open (From, Response);
       elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_OPEN_CONSUMING then
          --  A reader opening its stream (Subscribe binds it).
-         --  SEC-027.7 (H10): Global log streams are System_Domain-only so
-         --  restricted zones cannot observe other zones' logs.
+         --  Authorized by the kernel-minted log-observer capability badge
+         --  (granted only to Trust Zones whose policy includes log-observer),
+         --  rejecting unidentified or frozen domains.
          if From /= No_Process and then May_Invoke (Request.authorityTag, Subscribe)
-           and then Log_Domains.Is_System_Domain (Request.senderDomain)
+           and then DI."/=" (Request.senderDomain, DI.No_Domain)
+           and then not Log_Domains.Is_Frozen (Domain_Policies, Request.senderDomain)
          then
             Stream_Writers.Open (Writers, From, Request.authorityTag, Request, Response);
          else
@@ -653,6 +1010,9 @@ begin
       elsif Received and then Request.tag.label = CuBit.Channel_Protocol.OP_KICK then
          --  Records are waiting: drained below, every pass.
          null;
+      elsif Received and then Request.tag.label = CuBit.Protocols.CCL_IPC_LABEL then
+         Handle_CCL_IPC (From, Request, Response);
+         Ignore := reply (From, Response);
       elsif Received then
          Response := NULL_MESSAGE;
          Response.tag := (label => Status'Enum_Rep (Denied), length => 4,
@@ -671,7 +1031,9 @@ begin
          end if;
          if From /= No_Process and then Known and then
            May_Invoke (Request.authorityTag, Op) and then
-           (Op = Get_Minimum or else Log_Domains.Is_System_Domain (Request.senderDomain))
+           (Op = Get_Minimum
+            or else (DI."/=" (Request.senderDomain, DI.No_Domain)
+                     and then not Log_Domains.Is_Frozen (Domain_Policies, Request.senderDomain)))
          then
             Result := Invalid_Request;
             if Request.tag.length = 4 and then Request.tag.protocol = 0

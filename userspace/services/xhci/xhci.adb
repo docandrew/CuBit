@@ -13,13 +13,19 @@ with System.Address_To_Access_Conversions;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Monotonic;
+with CuBit.Benchmark_Clock;
 with CuBit.Handles.Devices;
 with Boot_Log;
 with Startup;
 with USB_Configurations;
 with USB_Device_Roles;
+with USB_MIDI_Ring;
+with USB_Music_Protocol;
+with USB_PCM_Decode;
+with VST_Audio_Ring;
 with XHCI_Completions;
 with XHCI_DMA_Layout; use XHCI_DMA_Layout;
+with XHCI_Isoch;
 with XHCI_Ports;
 with XHCI_Registers; use XHCI_Registers;
 with XHCI_Rings;
@@ -130,8 +136,10 @@ package body XHCI is
    TYPE_DEVICE_IN      : constant Unsigned_8 := 16#80#;
    TYPE_INTERFACE_IN   : constant Unsigned_8 := 16#81#;
    TYPE_DEVICE_OUT     : constant Unsigned_8 := 16#00#;
+   TYPE_INTERFACE_OUT  : constant Unsigned_8 := 16#01#;
    TYPE_ENDPOINT_OUT   : constant Unsigned_8 := 16#02#;
    TYPE_CLASS_INTERFACE_OUT : constant Unsigned_8 := 16#21#;
+   TYPE_CLASS_ENDPOINT_OUT  : constant Unsigned_8 := 16#22#;
    TYPE_CLASS_INTERFACE_IN  : constant Unsigned_8 := 16#A1#;
    TYPE_CLASS_DEVICE_IN : constant Unsigned_8 := 16#A0#;
    TYPE_CLASS_OTHER_IN  : constant Unsigned_8 := 16#A3#;
@@ -142,6 +150,9 @@ package body XHCI is
    REQUEST_SET_FEATURE    : constant Unsigned_8 := 3;
    REQUEST_GET_DESCRIPTOR : constant Unsigned_8 := 6;
    REQUEST_SET_CONFIGURATION : constant Unsigned_8 := 9;
+   REQUEST_SET_INTERFACE  : constant Unsigned_8 := 11;
+   UAC_SET_CUR            : constant Unsigned_8 := 16#01#;
+   UAC_SAM_FREQ_VALUE     : constant Unsigned_16 := 16#0100#;
    HID_SET_REPORT         : constant Unsigned_8 := 16#09#;
    HID_SET_PROTOCOL       : constant Unsigned_8 := 16#0B#;
    BOT_GET_MAX_LUN        : constant Unsigned_8 := 16#FE#;
@@ -2582,6 +2593,57 @@ package body XHCI is
    disablingSlot : Slot_Or_None := 0;
 
    --  Stop using Slot now; Run_Releases disables it in the controller.
+   --  USB MIDI 1.0 & USB Audio Class 1.0/2.0 runtime state
+   AUDIO_IN_RING_OFFSET  : constant Unsigned_64 := HID_RING_OFFSET;
+   AUDIO_IN_BUF_OFFSET   : constant Unsigned_64 := DESCRIPTOR_OFFSET;
+   MIDI_IN_RING_OFFSET   : constant Unsigned_64 := HID_REPORT_OFFSET;
+   MIDI_IN_BUF_OFFSET    : constant Unsigned_64 := HID_REPORT_OFFSET + 1024;
+   AUDIO_OUT_RING_OFFSET : constant Unsigned_64 := BULK_OUT_RING_OFFSET;
+   AUDIO_OUT_BUF_OFFSET  : constant Unsigned_64 := BULK_IN_RING_OFFSET;
+
+   AUDIO_ISOCH_DEPTH  : constant := 8;
+   AUDIO_ISOCH_STRIDE : constant := 512;
+
+   midiSlot        : Slot_Or_None := 0;
+   midiInDCI       : Natural range 0 .. MAX_DCI := 0;
+   midiPacketBytes : Natural range 0 .. 512 := 0;
+   midiBulkIn      : R.Producer := R.Fresh_Producer;
+   midiArmed       : Boolean := False;
+   midiGeneration  : Unsigned_64 := 0;
+   midiRingAddr    : System.Address := System.Null_Address;
+
+   audioSlot           : Slot_Or_None := 0;
+   audioInDCI          : Natural range 0 .. MAX_DCI := 0;
+   audioOutDCI         : Natural range 0 .. MAX_DCI := 0;
+   audioInReqBytes     : Natural range 0 .. AUDIO_ISOCH_STRIDE := 0;
+   audioOutReqBytes    : Natural range 0 .. AUDIO_ISOCH_STRIDE := 0;
+   audioInChannels     : USB_PCM_Decode.Channel_Count := 2;
+   audioInSubslot      : USB_PCM_Decode.Subslot_Size := 2;
+   audioOutChannels    : USB_PCM_Decode.Channel_Count := 2;
+   audioOutSubslot     : USB_PCM_Decode.Subslot_Size := 2;
+   audioProtocol       : Unsigned_8 := 0;
+   audioGeneration     : Unsigned_64 := 0;
+   audioInRing         : R.Producer := R.Fresh_Producer;
+   audioOutRing        : R.Producer := R.Fresh_Producer;
+   audioInArmed        : Natural := 0;
+   audioOutArmed       : Natural := 0;
+   audioInNextBuf      : Natural range 0 .. AUDIO_ISOCH_DEPTH - 1 := 0;
+   audioOutNextBuf     : Natural range 0 .. AUDIO_ISOCH_DEPTH - 1 := 0;
+   audioInBufForTRB    : array (R.Enqueue_Index) of Natural range 0 .. AUDIO_ISOCH_DEPTH - 1 := [others => 0];
+   audioInTargetAddr   : System.Address := System.Null_Address;
+   audioOutTargetAddr  : System.Address := System.Null_Address;
+   audioInProdState    : VST_Audio_Ring.Block_Rings.Producer :=
+     VST_Audio_Ring.Block_Rings.New_Producer;
+   audioOutConsState   : VST_Audio_Ring.Block_Rings.Consumer :=
+     VST_Audio_Ring.Block_Rings.New_Consumer;
+   audioCaptureGain    : USB_PCM_Decode.Gain_Percent := 150;
+   audioCaptureRouting : USB_PCM_Decode.Channel_Routing := USB_PCM_Decode.Route_Mono_Mix;
+   audioAccum          : VST_Audio_Ring.Audio_Block;
+   audioAccumPos       : Natural range 0 .. VST_Audio_Ring.Block_Frames := 0;
+   audioOutBlock       : VST_Audio_Ring.Audio_Block;
+   audioOutBlockPos    : Natural range 0 .. VST_Audio_Ring.Block_Frames := VST_Audio_Ring.Block_Frames;
+   audioBlockSeq       : Unsigned_64 := 0;
+
    procedure Retire_Slot (Slot : Device_Index) is
    begin
       slotRetired (Slot) := True;
@@ -2652,6 +2714,24 @@ package body XHCI is
             fidoPhase := FIDO_Faulted;
          end if;
          Log ("slot " & D (Natural (Slot)) & " fido detached");
+      end if;
+      if midiSlot = Slot then
+         midiSlot := 0;
+         midiInDCI := 0;
+         midiPacketBytes := 0;
+         midiArmed := False;
+         midiGeneration := midiGeneration + 1;
+         Log ("slot " & D (Natural (Slot)) & " usb-midi detached");
+      end if;
+      if audioSlot = Slot then
+         audioSlot := 0;
+         audioInDCI := 0;
+         audioOutDCI := 0;
+         audioInArmed := 0;
+         audioOutArmed := 0;
+         audioAccumPos := 0;
+         audioGeneration := audioGeneration + 1;
+         Log ("slot " & D (Natural (Slot)) & " usb-audio detached");
       end if;
    end Retire_Slot;
 
@@ -3073,6 +3153,590 @@ package body XHCI is
       Result := INIT_OK;
    end Configure_CCID;
 
+   ---------------------------------------------------------------------------
+   --  USB MIDI 1.0 (Bulk IN) & USB Audio Class 1.0/2.0 (Isochronous IN/OUT)
+   ---------------------------------------------------------------------------
+   function Has_MIDI return Boolean is (midiSlot /= 0);
+   function Has_Audio_In return Boolean is (audioSlot /= 0 and then audioInDCI /= 0);
+   function Has_Audio_Out return Boolean is (audioSlot /= 0 and then audioOutDCI /= 0);
+   function MIDI_Generation return Unsigned_64 is (midiGeneration);
+   function Audio_Generation return Unsigned_64 is (audioGeneration);
+
+   function Audio_Capture_Format_Word return Unsigned_64 is
+     (Unsigned_64 (audioInChannels)
+      or Shift_Left (Unsigned_64 (audioInSubslot), 8)
+      or Shift_Left (Unsigned_64 (audioProtocol), 16));
+
+   procedure Set_MIDI_Target (Ring_Addr : System.Address) is
+   begin
+      midiRingAddr := Ring_Addr;
+   end Set_MIDI_Target;
+
+   procedure Set_Audio_In_Target (Ring_Addr : System.Address) is
+   begin
+      audioInTargetAddr := Ring_Addr;
+      audioInProdState := VST_Audio_Ring.Block_Rings.New_Producer;
+   end Set_Audio_In_Target;
+
+   procedure Set_Audio_Out_Target (Ring_Addr : System.Address) is
+   begin
+      audioOutTargetAddr := Ring_Addr;
+      audioOutConsState := VST_Audio_Ring.Block_Rings.New_Consumer;
+   end Set_Audio_Out_Target;
+
+   procedure Set_Audio_Capture_Params (Gain_Pct : Unsigned_64; Channel_Mode : Unsigned_64) is
+      G : constant Natural := Natural (Unsigned_64'Min (400, Gain_Pct));
+   begin
+      audioCaptureGain := G;
+      if Channel_Mode = USB_Music_Protocol.Channel_Mono_Ch1 then
+         audioCaptureRouting := USB_PCM_Decode.Route_Mono_Ch1;
+      elsif Channel_Mode = USB_Music_Protocol.Channel_Mono_Ch2 then
+         audioCaptureRouting := USB_PCM_Decode.Route_Mono_Ch2;
+      elsif Channel_Mode = USB_Music_Protocol.Channel_Stereo then
+         audioCaptureRouting := USB_PCM_Decode.Route_Stereo;
+      else
+         audioCaptureRouting := USB_PCM_Decode.Route_Mono_Mix;
+      end if;
+   end Set_Audio_Capture_Params;
+
+   procedure Arm_MIDI_In is
+      Len : constant Unsigned_32 :=
+        Unsigned_32 (Natural'Max (4, Natural'Min (64, midiPacketBytes)));
+      Buf : constant Unsigned_64 :=
+        Phys (Device_Offset (midiSlot, MIDI_IN_BUF_OFFSET));
+      Ignore_Ptr : Unsigned_64;
+   begin
+      if midiSlot = 0 or else midiInDCI = 0 or else midiArmed then
+         return;
+      end if;
+      Enqueue
+        (Device_Offset (midiSlot, MIDI_IN_RING_OFFSET),
+         midiBulkIn,
+         (ParameterLo => Low (Buf),
+          ParameterHi => High (Buf),
+          Status      => Len,
+          Control     => Type_Field (TRB_NORMAL) or TRB_IOC or TRB_ISP),
+         Ignore_Ptr);
+      midiArmed := True;
+      Ring_Doorbell (midiSlot, Unsigned_32 (midiInDCI));
+   end Arm_MIDI_In;
+
+   procedure Arm_Audio_In_One is
+      Buf_Idx : constant Natural range 0 .. AUDIO_ISOCH_DEPTH - 1 := audioInNextBuf;
+      Buf     : constant Unsigned_64 :=
+        Phys (Device_Offset (audioSlot, AUDIO_IN_BUF_OFFSET) +
+              Unsigned_64 (Buf_Idx) * AUDIO_ISOCH_STRIDE);
+      TRB_Idx : constant R.Enqueue_Index := audioInRing.Tail;
+      Ignore_Ptr : Unsigned_64;
+   begin
+      if audioSlot = 0 or else audioInDCI = 0 or else audioInReqBytes = 0 then
+         return;
+      end if;
+      audioInBufForTRB (TRB_Idx) := Buf_Idx;
+      audioInNextBuf := (Buf_Idx + 1) mod AUDIO_ISOCH_DEPTH;
+      Enqueue
+        (Device_Offset (audioSlot, AUDIO_IN_RING_OFFSET),
+         audioInRing,
+         (ParameterLo => Low (Buf),
+          ParameterHi => High (Buf),
+          Status      => Unsigned_32 (audioInReqBytes),
+          Control     => XHCI_Isoch.Isoch_TRB_Control (Is_Input => True)),
+         Ignore_Ptr);
+      audioInArmed := audioInArmed + 1;
+   end Arm_Audio_In_One;
+
+   procedure Top_Up_Audio_In is
+      Queued : Boolean := False;
+   begin
+      if audioSlot = 0 or else audioInDCI = 0 or else audioInReqBytes = 0 then
+         return;
+      end if;
+      while audioInArmed < AUDIO_ISOCH_DEPTH loop
+         Arm_Audio_In_One;
+         Queued := True;
+      end loop;
+      if Queued then
+         Ring_Doorbell (audioSlot, Unsigned_32 (audioInDCI));
+      end if;
+   end Top_Up_Audio_In;
+
+   procedure Top_Up_Audio_Out is
+      Queued      : Boolean := False;
+      Frame_Bytes : constant Natural := audioOutChannels * audioOutSubslot;
+      Frames_Per  : Natural;
+   begin
+      if audioSlot = 0 or else audioOutDCI = 0
+        or else audioOutReqBytes = 0 or else Frame_Bytes = 0
+        or else audioOutTargetAddr = System.Null_Address
+      then
+         return;
+      end if;
+      declare
+         Ring : VST_Audio_Ring.Shared_Ring
+           with Import, Address => audioOutTargetAddr;
+      begin
+         if not VST_Audio_Ring.Is_Active (Ring) then
+            return;
+         end if;
+         Frames_Per := Natural'Max (1, Natural'Min (48, audioOutReqBytes / Frame_Bytes));
+         while audioOutArmed < 4 loop
+            declare
+               Buf_Idx  : constant Natural range 0 .. AUDIO_ISOCH_DEPTH - 1 := audioOutNextBuf;
+               Buf_Off  : constant Unsigned_64 :=
+                 Device_Offset (audioSlot, AUDIO_OUT_BUF_OFFSET) +
+                 Unsigned_64 (Buf_Idx) * AUDIO_ISOCH_STRIDE;
+               Buf_Phys : constant Unsigned_64 := Phys (Buf_Off);
+               Pkt_Len  : constant Natural := Frames_Per * Frame_Bytes;
+               Scratch  : USB_PCM_Decode.Byte_Array (0 .. Pkt_Len - 1) := [others => 0];
+               Taken    : Boolean;
+               Ignore_P : Unsigned_64;
+            begin
+               for F in 0 .. Frames_Per - 1 loop
+                  if audioOutBlockPos = VST_Audio_Ring.Block_Frames then
+                     VST_Audio_Ring.Try_Take (audioOutConsState, Ring, audioOutBlock, Taken);
+                     if Taken then
+                        audioOutBlockPos := 0;
+                     else
+                        audioOutBlockPos := VST_Audio_Ring.Block_Frames;
+                     end if;
+                  end if;
+                  if audioOutBlockPos < VST_Audio_Ring.Block_Frames then
+                     USB_PCM_Decode.Encode_Frame
+                       (Scratch, F * Frame_Bytes, audioOutChannels, audioOutSubslot,
+                        (Left  => audioOutBlock.Samples (audioOutBlockPos * 2),
+                         Right => audioOutBlock.Samples (audioOutBlockPos * 2 + 1)));
+                     audioOutBlockPos := audioOutBlockPos + 1;
+                  end if;
+               end loop;
+               for K in Scratch'Range loop
+                  Write8 (DMA (Buf_Off), Storage_Offset (K), Scratch (K));
+               end loop;
+               audioOutNextBuf := (Buf_Idx + 1) mod AUDIO_ISOCH_DEPTH;
+               Enqueue
+                 (Device_Offset (audioSlot, AUDIO_OUT_RING_OFFSET),
+                  audioOutRing,
+                  (ParameterLo => Low (Buf_Phys),
+                   ParameterHi => High (Buf_Phys),
+                   Status      => Unsigned_32 (Pkt_Len),
+                   Control     => XHCI_Isoch.Isoch_TRB_Control (Is_Input => False)),
+                  Ignore_P);
+               audioOutArmed := audioOutArmed + 1;
+               Queued := True;
+            end;
+         end loop;
+      end;
+      if Queued then
+         Ring_Doorbell (audioSlot, Unsigned_32 (audioOutDCI));
+      end if;
+   end Top_Up_Audio_Out;
+
+   function Build_Audio_MIDI_Configure
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Configuration : USB_Configurations.Configuration;
+      Use_Audio     : Boolean;
+      Use_MIDI      : Boolean) return Boolean
+   is
+      Add_Flags  : Unsigned_32 := 0;
+      Max_D      : Natural := 0;
+      MIDI_DCI   : Natural := 0;
+      Cap_DCI    : Natural := 0;
+      Play_DCI   : Natural := 0;
+      Want_MIDI  : constant Boolean :=
+        Use_MIDI and then Configuration.MIDI.Present
+        and then Configuration.MIDI.Input.Address /= 0;
+      Want_Cap   : constant Boolean :=
+        Use_Audio and then Configuration.Audio.Capture.Present
+        and then Configuration.Audio.Capture.Data.Address /= 0;
+      Want_Play  : constant Boolean :=
+        Use_Audio and then Configuration.Audio.Playback.Present
+        and then Configuration.Audio.Playback.Data.Address /= 0;
+
+      procedure Add_Bulk_In (DCI : Natural; EP : USB_Configurations.Endpoint; Ring_Off : Unsigned_64) is
+         Base : constant Natural := (DCI + 1) * contextStride;
+         Ring : constant Unsigned_64 := Phys (Device_Offset (Slot, Ring_Off));
+      begin
+         Init_Ring (Device_Offset (Slot, Ring_Off));
+         deviceDMA (Slot).inputContext (Base + 1) :=
+           Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT) or Shift_Left (EP_TYPE_BULK_IN, EP_TYPE_SHIFT) or
+           Shift_Left (Unsigned_32 (EP.Packet_Bytes), EP_PACKET_SHIFT);
+         deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+         deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+         deviceDMA (Slot).inputContext (Base + 4) := Unsigned_32 (EP.Packet_Bytes);
+      end Add_Bulk_In;
+
+      procedure Add_Intr_In (DCI : Natural; EP : USB_Configurations.Endpoint; Ring_Off : Unsigned_64) is
+         Base : constant Natural := (DCI + 1) * contextStride;
+         Ring : constant Unsigned_64 := Phys (Device_Offset (Slot, Ring_Off));
+         Exp  : constant Unsigned_32 :=
+           Interrupt_Interval (S, (if EP.Interval = 0 then 1 else EP.Interval));
+      begin
+         Init_Ring (Device_Offset (Slot, Ring_Off));
+         deviceDMA (Slot).inputContext (Base) := Shift_Left (Exp, EP_INTERVAL_SHIFT);
+         deviceDMA (Slot).inputContext (Base + 1) :=
+           Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT) or Shift_Left (EP_TYPE_INTERRUPT_IN, EP_TYPE_SHIFT) or
+           Shift_Left (Unsigned_32 (EP.Packet_Bytes), EP_PACKET_SHIFT);
+         deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+         deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+         deviceDMA (Slot).inputContext (Base + 4) :=
+           Unsigned_32 (EP.Packet_Bytes) or Shift_Left (Unsigned_32 (EP.Packet_Bytes), EP_ESIT_SHIFT);
+      end Add_Intr_In;
+
+      procedure Add_Isoch_EP
+        (DCI      : Natural;
+         EP       : USB_Configurations.Endpoint;
+         Is_Input : Boolean;
+         Ring_Off : Unsigned_64)
+      is
+         Base : constant Natural := (DCI + 1) * contextStride;
+         Ring : constant Unsigned_64 := Phys (Device_Offset (Slot, Ring_Off));
+         CW   : constant XHCI_Isoch.Endpoint_Context_Words :=
+           XHCI_Isoch.Build_Context_Words
+             (S, Is_Input, EP.Packet_Bytes, EP.Max_Burst, EP.Interval);
+      begin
+         Init_Ring (Device_Offset (Slot, Ring_Off));
+         deviceDMA (Slot).inputContext (Base)     := CW.DW0;
+         deviceDMA (Slot).inputContext (Base + 1) := CW.DW1;
+         deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+         deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+         deviceDMA (Slot).inputContext (Base + 4) := CW.DW4;
+      end Add_Isoch_EP;
+   begin
+      if S = XHCI_Topology.Low_Speed or else (not Want_MIDI and then not Want_Cap and then not Want_Play) then
+         return False;
+      end if;
+      if Want_MIDI then
+         MIDI_DCI := Natural (Configuration.MIDI.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+         if MIDI_DCI not in 2 .. MAX_DCI then return False; end if;
+         Add_Flags := Add_Flags or Shift_Left (1, MIDI_DCI);
+         Max_D := Natural'Max (Max_D, MIDI_DCI);
+      end if;
+      if Want_Cap then
+         Cap_DCI := Natural (Configuration.Audio.Capture.Data.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+         if Cap_DCI not in 2 .. MAX_DCI or else Cap_DCI = MIDI_DCI then return False; end if;
+         Add_Flags := Add_Flags or Shift_Left (1, Cap_DCI);
+         Max_D := Natural'Max (Max_D, Cap_DCI);
+      end if;
+      if Want_Play then
+         Play_DCI := Natural (Configuration.Audio.Playback.Data.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+         if Play_DCI not in 2 .. MAX_DCI or else Play_DCI = MIDI_DCI or else Play_DCI = Cap_DCI then
+            return False;
+         end if;
+         Add_Flags := Add_Flags or Shift_Left (1, Play_DCI);
+         Max_D := Natural'Max (Max_D, Play_DCI);
+      end if;
+
+      Begin_Configure (Slot, Add_Flags, Max_D);
+      if Want_MIDI then
+         if Configuration.MIDI.Input_Interrupt then
+            Add_Intr_In (MIDI_DCI, Configuration.MIDI.Input, MIDI_IN_RING_OFFSET);
+         else
+            Add_Bulk_In (MIDI_DCI, Configuration.MIDI.Input, MIDI_IN_RING_OFFSET);
+         end if;
+      end if;
+      if Want_Cap then
+         Add_Isoch_EP (Cap_DCI, Configuration.Audio.Capture.Data, True, AUDIO_IN_RING_OFFSET);
+      end if;
+      if Want_Play then
+         Add_Isoch_EP (Play_DCI, Configuration.Audio.Playback.Data, False, AUDIO_OUT_RING_OFFSET);
+      end if;
+      return True;
+   end Build_Audio_MIDI_Configure;
+
+   procedure Commit_Audio_MIDI
+     (Slot          : Device_Index;
+      Configuration : USB_Configurations.Configuration;
+      Use_Audio     : Boolean;
+      Use_MIDI      : Boolean)
+   is
+   begin
+      if Use_MIDI and then Configuration.MIDI.Present
+        and then Configuration.MIDI.Input.Address /= 0
+      then
+         midiSlot := Slot;
+         midiInDCI := Natural (Configuration.MIDI.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+         midiPacketBytes := Natural'Min (512, Configuration.MIDI.Input.Packet_Bytes);
+         midiBulkIn := R.Fresh_Producer;
+         midiArmed := False;
+         midiGeneration := midiGeneration + 1;
+         Log ("slot " & D (Natural (Slot)) & " usb-midi ok if=" & D (Natural (Configuration.MIDI.Number)) &
+              " in=0x" & H8 (Configuration.MIDI.Input.Address) &
+              (if Configuration.MIDI.Input_Interrupt then " intr" else " bulk") &
+              " pkt=" & D (midiPacketBytes));
+         Arm_MIDI_In;
+      end if;
+      if Use_Audio and then Configuration.Audio.Present then
+         audioSlot := Slot;
+         audioProtocol := Configuration.Audio.Protocol;
+         audioInDCI := 0;
+         audioOutDCI := 0;
+         audioInReqBytes := 0;
+         audioOutReqBytes := 0;
+         audioInRing := R.Fresh_Producer;
+         audioOutRing := R.Fresh_Producer;
+         audioInArmed := 0;
+         audioOutArmed := 0;
+         audioInNextBuf := 0;
+         audioOutNextBuf := 0;
+         audioAccumPos := 0;
+         audioOutBlockPos := VST_Audio_Ring.Block_Frames;
+         if Configuration.Audio.Capture.Present then
+            declare
+               Cap : USB_Configurations.Audio_Stream_Interface renames Configuration.Audio.Capture;
+               ESIT : constant Natural := Natural (XHCI_Isoch.Max_ESIT_Payload (Cap.Data.Packet_Bytes, Cap.Data.Max_Burst));
+            begin
+               audioInDCI := Natural (Cap.Data.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+               audioInReqBytes := Natural'Min (AUDIO_ISOCH_STRIDE, ESIT);
+               audioInChannels := Natural (Cap.Channels);
+               audioInSubslot := Natural (Cap.Subslot_Bytes);
+            end;
+         end if;
+         if Configuration.Audio.Playback.Present then
+            declare
+               Play : USB_Configurations.Audio_Stream_Interface renames Configuration.Audio.Playback;
+               ESIT : constant Natural := Natural (XHCI_Isoch.Max_ESIT_Payload (Play.Data.Packet_Bytes, Play.Data.Max_Burst));
+            begin
+               audioOutDCI := Natural (Play.Data.Address and USB_ENDPOINT_NUMBER_MASK) * 2;
+               audioOutReqBytes := Natural'Min (AUDIO_ISOCH_STRIDE, ESIT);
+               audioOutChannels := Natural (Play.Channels);
+               audioOutSubslot := Natural (Play.Subslot_Bytes);
+            end;
+         end if;
+         audioGeneration := audioGeneration + 1;
+         Log ("slot " & D (Natural (Slot)) & " usb-audio ok proto=" &
+              (if audioProtocol = 16#20# then "UAC2" else "UAC1") &
+              " clk=" & D (Natural (Configuration.Audio.Clock_ID)) &
+              " cap-ch=" & D (audioInChannels) & " cap-sub=" & D (audioInSubslot) &
+              " cap-dci=" & D (audioInDCI) & " play-dci=" & D (audioOutDCI));
+         Top_Up_Audio_In;
+      end if;
+   end Commit_Audio_MIDI;
+
+   procedure Configure_Audio_MIDI
+     (Slot : Device_Index; S : XHCI_Topology.Speed;
+      Configuration : USB_Configurations.Configuration;
+      Roles : USB_Device_Roles.Selection; Result : out Init_Result)
+   is
+      Actual : Natural;
+      OK : Boolean;
+      Code : Completion_Code;
+      Ignore_Slot : Natural;
+      Done : Boolean;
+   begin
+      Control_Request (Slot, TYPE_DEVICE_OUT, REQUEST_SET_CONFIGURATION,
+                       Unsigned_16 (Configuration.Value), 0, 0, 0, Actual, OK);
+      if not OK then
+         Result := INIT_CONFIGURE_FAILED; return;
+      end if;
+      if not Build_Audio_MIDI_Configure (Slot, S, Configuration, Roles.Audio, Roles.MIDI) then
+         Result := INIT_CONFIGURE_FAILED; return;
+      end if;
+      Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
+      if not Done or else Code /= CC_SUCCESS then
+         Log ("slot " & D (Natural (Slot)) & " audio-midi configure-ep fail cc=" & Code_Name (Code), True);
+         Result := INIT_CONFIGURE_FAILED; return;
+      end if;
+      if Roles.Audio and then Configuration.Audio.Present then
+         if Configuration.Audio.Capture.Present then
+            Control_Request
+              (Slot, TYPE_INTERFACE_OUT, REQUEST_SET_INTERFACE,
+               Unsigned_16 (Configuration.Audio.Capture.Alt_Setting),
+               Unsigned_16 (Configuration.Audio.Capture.Number), 0, 0, Actual, OK);
+         end if;
+         if Configuration.Audio.Playback.Present then
+            Control_Request
+              (Slot, TYPE_INTERFACE_OUT, REQUEST_SET_INTERFACE,
+               Unsigned_16 (Configuration.Audio.Playback.Alt_Setting),
+               Unsigned_16 (Configuration.Audio.Playback.Number), 0, 0, Actual, OK);
+         end if;
+         --  Select 48,000 Hz sample rate (UAC2 Clock Source CUR or UAC1 EP SET_CUR).
+         if Configuration.Audio.Protocol = 16#20# and then Configuration.Audio.Clock_ID /= 0 then
+            Write8 (DMA (Descriptor_Buffer (Slot)), 0, 16#80#);
+            Write8 (DMA (Descriptor_Buffer (Slot)), 1, 16#BB#);
+            Write8 (DMA (Descriptor_Buffer (Slot)), 2, 16#00#);
+            Write8 (DMA (Descriptor_Buffer (Slot)), 3, 16#00#);
+            Control_Request
+              (Slot, TYPE_CLASS_INTERFACE_OUT, UAC_SET_CUR, UAC_SAM_FREQ_VALUE,
+               Shift_Left (Unsigned_16 (Configuration.Audio.Clock_ID), 8)
+                 or Unsigned_16 (Configuration.Audio.Control_Number),
+               4, Descriptor_Buffer (Slot), Actual, OK);
+         elsif Configuration.Audio.Capture.Present then
+            Write8 (DMA (Descriptor_Buffer (Slot)), 0, 16#80#);
+            Write8 (DMA (Descriptor_Buffer (Slot)), 1, 16#BB#);
+            Write8 (DMA (Descriptor_Buffer (Slot)), 2, 16#00#);
+            Control_Request
+              (Slot, TYPE_CLASS_ENDPOINT_OUT, UAC_SET_CUR, UAC_SAM_FREQ_VALUE,
+               Unsigned_16 (Configuration.Audio.Capture.Data.Address),
+               3, Descriptor_Buffer (Slot), Actual, OK);
+         end if;
+      end if;
+      Commit_Audio_MIDI (Slot, Configuration, Roles.Audio, Roles.MIDI);
+      Result := INIT_OK;
+   end Configure_Audio_MIDI;
+
+   procedure Poll_USB_Music
+     (MIDI_Pushed     : out Boolean;
+      Audio_In_Pushed : out Boolean;
+      Progressed      : out Boolean)
+   is
+      Item     : TRB;
+      Found    : Boolean;
+      Code     : Completion_Code;
+      Residual : Unsigned_32;
+      Actual   : Natural;
+   begin
+      MIDI_Pushed := False;
+      Audio_In_Pushed := False;
+      Progressed := False;
+
+      --  1. USB MIDI 1.0 Bulk IN completions (4-byte USB-MIDI Event Packets).
+      if midiSlot /= 0 and then midiInDCI /= 0 then
+         loop
+            XHCI_Completions.Take (mailboxStore.all, midiSlot, midiInDCI, Item, Found);
+            exit when not Found;
+            Progressed := True;
+            midiArmed := False;
+            Code := Code_Of (Item.Status);
+            Residual := Item.Status and LOW_24_BITS;
+            declare
+               Req_Len : constant Natural := Natural'Max (4, Natural'Min (64, midiPacketBytes));
+               Buf_Off : constant Unsigned_64 := Device_Offset (midiSlot, MIDI_IN_BUF_OFFSET);
+            begin
+               if (Code = CC_SUCCESS or else Code = CC_SHORT_PACKET)
+                 and then Natural (Residual) <= Req_Len
+               then
+                  Actual := Req_Len - Natural (Residual);
+                  if Actual >= 4 and then midiRingAddr /= System.Null_Address then
+                     declare
+                        Ring  : USB_MIDI_Ring.Ring_Buffer with Import, Address => midiRingAddr;
+                        Off   : Natural := 0;
+                        Ev    : USB_MIDI_Ring.MIDI_Event;
+                        Valid : Boolean;
+                        Push  : Boolean;
+                        Now_T : constant Unsigned_64 := CuBit.Benchmark_Clock.Read_Counter;
+                     begin
+                        if USB_MIDI_Ring.Is_Active (Ring) then
+                           while Off + 4 <= Actual loop
+                              USB_MIDI_Ring.Decode_USB_Packet
+                                (Read8 (DMA (Buf_Off), Storage_Offset (Off)),
+                                 Read8 (DMA (Buf_Off), Storage_Offset (Off + 1)),
+                                 Read8 (DMA (Buf_Off), Storage_Offset (Off + 2)),
+                                 Read8 (DMA (Buf_Off), Storage_Offset (Off + 3)),
+                                 Now_T, Ev, Valid);
+                              if Valid then
+                                 USB_MIDI_Ring.Push (Ring, Ev, Push);
+                                 if Push then
+                                    MIDI_Pushed := True;
+                                 end if;
+                              end if;
+                              Off := Off + 4;
+                           end loop;
+                        end if;
+                     end;
+                  end if;
+               end if;
+            end;
+            Arm_MIDI_In;
+         end loop;
+         if not midiArmed then
+            Arm_MIDI_In;
+         end if;
+      end if;
+
+      --  2. USB Audio Class Isochronous IN completions (live guitar/mic capture).
+      if audioSlot /= 0 and then audioInDCI /= 0 then
+         loop
+            XHCI_Completions.Take (mailboxStore.all, audioSlot, audioInDCI, Item, Found);
+            exit when not Found;
+            Progressed := True;
+            if audioInArmed > 0 then
+               audioInArmed := audioInArmed - 1;
+            end if;
+            Code := Code_Of (Item.Status);
+            Residual := Item.Status and LOW_24_BITS;
+            if (Code = CC_SUCCESS or else Code = CC_SHORT_PACKET)
+              and then Natural (Residual) <= audioInReqBytes
+            then
+               Actual := audioInReqBytes - Natural (Residual);
+               declare
+                  Ring_Base : constant Unsigned_64 :=
+                    Phys (Device_Offset (audioSlot, AUDIO_IN_RING_OFFSET));
+                  TRB_Ptr   : constant Unsigned_64 :=
+                    Unsigned_64 (Item.ParameterLo) or Shift_Left (Unsigned_64 (Item.ParameterHi), 32);
+                  Frame_B   : constant Natural := audioInChannels * audioInSubslot;
+               begin
+                  if Actual >= Frame_B and then Frame_B > 0
+                    and then R.Names_TRB (Ring_Base, TRB_Ptr)
+                  then
+                     declare
+                        Idx     : constant R.Enqueue_Index := R.Index_Of (Ring_Base, TRB_Ptr);
+                        Buf_Idx : constant Natural := audioInBufForTRB (Idx);
+                        Buf_Off : constant Unsigned_64 :=
+                          Device_Offset (audioSlot, AUDIO_IN_BUF_OFFSET) +
+                          Unsigned_64 (Buf_Idx) * AUDIO_ISOCH_STRIDE;
+                        Scratch : USB_PCM_Decode.Byte_Array (0 .. Actual - 1);
+                        Off     : Natural := 0;
+                        Pair    : USB_PCM_Decode.Sample_Pair;
+                        Pushed  : Boolean;
+                     begin
+                        for K in Scratch'Range loop
+                           Scratch (K) := Read8 (DMA (Buf_Off), Storage_Offset (K));
+                        end loop;
+                        while Off + Frame_B <= Actual loop
+                           Pair := USB_PCM_Decode.Decode_Frame
+                             (Scratch, Off, audioInChannels, audioInSubslot,
+                              audioCaptureRouting, audioCaptureGain);
+                           audioAccum.Samples (audioAccumPos * 2)     := Pair.Left;
+                           audioAccum.Samples (audioAccumPos * 2 + 1) := Pair.Right;
+                           audioAccumPos := audioAccumPos + 1;
+                           if audioAccumPos = VST_Audio_Ring.Block_Frames then
+                              audioBlockSeq := audioBlockSeq + 1;
+                              audioAccum.Sequence := audioBlockSeq;
+                              audioAccum.Produced_TSC := CuBit.Benchmark_Clock.Read_Counter;
+                              audioAccum.Generation := audioGeneration;
+                              audioAccum.Flags := 0;
+                              if audioInTargetAddr /= System.Null_Address then
+                                 declare
+                                    Ring : VST_Audio_Ring.Shared_Ring
+                                      with Import, Address => audioInTargetAddr;
+                                 begin
+                                    if VST_Audio_Ring.Is_Active (Ring) then
+                                       VST_Audio_Ring.Try_Push (audioInProdState, Ring, audioAccum, Pushed);
+                                       if Pushed then
+                                          Audio_In_Pushed := True;
+                                       end if;
+                                    end if;
+                                 end;
+                              end if;
+                              audioAccumPos := 0;
+                           end if;
+                           Off := Off + Frame_B;
+                        end loop;
+                     end;
+                  end if;
+               end;
+            elsif XHCI_Isoch.Is_Ring_Slip (Unsigned_32 (Code)) then
+               --  Non-fatal Isoch service interval slip; simply keep ring topped up.
+               null;
+            end if;
+         end loop;
+         Top_Up_Audio_In;
+      end if;
+
+      --  3. USB Audio Class Isochronous OUT completions (monitor playback).
+      if audioSlot /= 0 and then audioOutDCI /= 0 then
+         loop
+            XHCI_Completions.Take (mailboxStore.all, audioSlot, audioOutDCI, Item, Found);
+            exit when not Found;
+            Progressed := True;
+            if audioOutArmed > 0 then
+               audioOutArmed := audioOutArmed - 1;
+            end if;
+         end loop;
+         Top_Up_Audio_Out;
+      end if;
+   end Poll_USB_Music;
+
    procedure Configure_HID
      (Slot : Device_Index; S : XHCI_Topology.Speed;
       Configuration : USB_Configurations.Configuration;
@@ -3179,6 +3843,7 @@ package body XHCI is
       Slot : Device_Index;
       S : constant XHCI_Topology.Speed := XHCI_Topology.Device_Speed (Path);
       Actual, Total : Natural;
+      Vendor_ID, Product_ID : Unsigned_16 := 0;
       OK : Boolean;
       Ignore : Unsigned_64;
       Configuration : USB_Configurations.Configuration;
@@ -3254,6 +3919,10 @@ package body XHCI is
          Disable_Slot_Now (Slot);
          return;
       end if;
+      Vendor_ID := Unsigned_16 (deviceDMA (Slot).descriptorBytes (8)) or
+        Shift_Left (Unsigned_16 (deviceDMA (Slot).descriptorBytes (9)), 8);
+      Product_ID := Unsigned_16 (deviceDMA (Slot).descriptorBytes (10)) or
+        Shift_Left (Unsigned_16 (deviceDMA (Slot).descriptorBytes (11)), 8);
       Log ("slot " & D (Natural (Slot)) & " device ok id=" &
            H8 (deviceDMA (Slot).descriptorBytes (9)) & H8 (deviceDMA (Slot).descriptorBytes (8)) & ":" &
            H8 (deviceDMA (Slot).descriptorBytes (11)) & H8 (deviceDMA (Slot).descriptorBytes (10)) &
@@ -3289,7 +3958,9 @@ package body XHCI is
          for I in Data'Range loop
             Data (I) := deviceDMA (Slot).descriptorBytes (I - 1);
          end loop;
-         USB_Configurations.Decode (Data, Configuration, Decoded);
+         USB_Configurations.Decode
+           (Data, Configuration, Decoded,
+            Vendor_ID => Vendor_ID, Product_ID => Product_ID);
       end;
       if Decoded /= USB_Configurations.Decoded then
          Fail (INIT_DESCRIPTOR_FAILED, "config fail malformed len=" & D (Total));
@@ -3299,13 +3970,16 @@ package body XHCI is
       Roles := USB_Device_Roles.Select_Roles
         (Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
          Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
-         CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0);
+         CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0,
+         Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0);
       Log ("slot " & D (Natural (Slot)) & " config ok len=" & D (Total) & " mouse-if=" &
            (if Configuration.Mouse.Present then "1" else "0") & " keyboard-if=" &
            (if Configuration.Keyboard.Present then "1" else "0") & " storage-if=" &
            (if Configuration.Storage.Present then "1" else "0") & " ccid-if=" &
            (if Configuration.CCID.Present then "1" else "0") & " fido-if=" &
-           (if Configuration.FIDO.Present then "1" else "0") & " hub=" &
+           (if Configuration.FIDO.Present then "1" else "0") & " audio-if=" &
+           (if Configuration.Audio.Present then "1" else "0") & " midi-if=" &
+           (if Configuration.MIDI.Present then "1" else "0") & " hub=" &
            (if Configuration.Hub.Present then "1" else "0") & " role=" &
            USB_Device_Roles.Role_Name (Roles.Kind));
       case Roles.Kind is
@@ -3315,6 +3989,8 @@ package body XHCI is
             Configure_Storage (Slot, S, Configuration, Result);
          when USB_Device_Roles.CCID_Role =>
             Configure_CCID (Slot, S, Configuration, Roles, Result);
+         when USB_Device_Roles.Audio_MIDI_Role =>
+            Configure_Audio_MIDI (Slot, S, Configuration, Roles, Result);
          when USB_Device_Roles.HID_Role =>
             Configure_HID (Slot, S, Configuration, Roles, Result);
          when USB_Device_Roles.Unsupported =>
@@ -3906,7 +4582,8 @@ package body XHCI is
      (Engine_Idle, Engine_Enable, Engine_Address, Engine_Address_Recovery,
       Engine_Device8, Engine_Evaluate, Engine_Device18, Engine_Config9,
       Engine_Config_Full, Engine_Set_Config, Engine_FIDO_Report,
-      Engine_Configure, Engine_Mouse_Report_Desc, Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
+      Engine_Configure, Engine_Audio_Alt_In, Engine_Audio_Alt_Out, Engine_Audio_Rate,
+      Engine_Mouse_Report_Desc, Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
    type Engine_State is record
       Step      : Engine_Step := Engine_Idle;
       Port      : Port_Or_None := 0;
@@ -3916,6 +4593,7 @@ package body XHCI is
       Cancelled : Boolean := False;
       Wait_Until, Started_At : Unsigned_64 := 0;
       Total     : Natural := 0;
+      Vendor_ID, Product_ID : Unsigned_16 := 0;
       Packet0   : Unsigned_32 := 0;
       Configuration : USB_Configurations.Configuration;
       Roles     : USB_Device_Roles.Selection;
@@ -4113,7 +4791,9 @@ package body XHCI is
            ((engine.Step in Engine_Enable | Engine_Address | Engine_Evaluate | Engine_Configure
              and then not Engine_Command_Finished)
             or else (engine.Step in Engine_Device8 | Engine_Device18 | Engine_Config9 |
-                       Engine_Config_Full | Engine_Set_Config | Engine_Protocol_Mouse |
+                       Engine_Config_Full | Engine_Set_Config | Engine_FIDO_Report |
+                       Engine_Audio_Alt_In | Engine_Audio_Alt_Out | Engine_Audio_Rate |
+                       Engine_Mouse_Report_Desc | Engine_Protocol_Mouse |
                        Engine_Protocol_Keyboard and then engine.Control.Active))
          then
             if engine.Control.Active then
@@ -4220,6 +4900,10 @@ package body XHCI is
                   Engine_Done (False, "device fail cc=" & Code_Name (engine.Control.Code));
                   return;
                end if;
+               engine.Vendor_ID := Unsigned_16 (deviceDMA (engine.Slot).descriptorBytes (8)) or
+                 Shift_Left (Unsigned_16 (deviceDMA (engine.Slot).descriptorBytes (9)), 8);
+               engine.Product_ID := Unsigned_16 (deviceDMA (engine.Slot).descriptorBytes (10)) or
+                 Shift_Left (Unsigned_16 (deviceDMA (engine.Slot).descriptorBytes (11)), 8);
                Log ("slot " & D (Natural (engine.Slot)) & " device ok id=" &
                     H8 (deviceDMA (engine.Slot).descriptorBytes (9)) &
                     H8 (deviceDMA (engine.Slot).descriptorBytes (8)) & ":" &
@@ -4260,7 +4944,9 @@ package body XHCI is
                   for I in Data'Range loop
                      Data (I) := deviceDMA (engine.Slot).descriptorBytes (I - 1);
                   end loop;
-                  USB_Configurations.Decode (Data, engine.Configuration, Decoded);
+                  USB_Configurations.Decode
+                    (Data, engine.Configuration, Decoded,
+                     Vendor_ID => engine.Vendor_ID, Product_ID => engine.Product_ID);
                end;
                if Decoded /= USB_Configurations.Decoded then
                   Engine_Done (False, "config fail malformed");
@@ -4270,15 +4956,19 @@ package body XHCI is
                engine.Roles := USB_Device_Roles.Select_Roles
                  (engine.Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
                   Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
-                  CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0);
+                  CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0,
+                  Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0);
                Log ("slot " & D (Natural (engine.Slot)) & " config ok len=" & D (engine.Total) &
                     " mouse-if=" & (if engine.Configuration.Mouse.Present then "1" else "0") &
                     " keyboard-if=" & (if engine.Configuration.Keyboard.Present then "1" else "0") &
                     " ccid-if=" & (if engine.Configuration.CCID.Present then "1" else "0") &
                     " fido-if=" & (if engine.Configuration.FIDO.Present then "1" else "0") &
+                    " audio-if=" & (if engine.Configuration.Audio.Present then "1" else "0") &
+                    " midi-if=" & (if engine.Configuration.MIDI.Present then "1" else "0") &
                     " role=" & USB_Device_Roles.Role_Name (engine.Roles.Kind));
                if engine.Roles.Kind not in
-                 USB_Device_Roles.HID_Role | USB_Device_Roles.Storage_Role | USB_Device_Roles.CCID_Role
+                 USB_Device_Roles.HID_Role | USB_Device_Roles.Storage_Role
+                 | USB_Device_Roles.CCID_Role | USB_Device_Roles.Audio_MIDI_Role
                then
                   Engine_Done (False, "config fail unsupported on hotplug (hub or no free role)");
                   return;
@@ -4314,6 +5004,17 @@ package body XHCI is
                      engine.Configuration, engine.Roles.CCID, False)
                   then
                      Engine_Done (False, "ccid fail unsupported speed or packet size");
+                     return;
+                  end if;
+                  Engine_Next (Engine_Configure);
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.Audio_MIDI_Role then
+                  if not Build_Audio_MIDI_Configure
+                    (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
+                     engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI)
+                  then
+                     Engine_Done (False, "audio-midi fail unsupported speed or endpoint");
                      return;
                   end if;
                   Engine_Next (Engine_Configure);
@@ -4385,7 +5086,83 @@ package body XHCI is
                   Engine_Done (True, "role=security-key");
                   return;
                end if;
+               if engine.Roles.Kind = USB_Device_Roles.Audio_MIDI_Role then
+                  if engine.Roles.Audio and then engine.Configuration.Audio.Present then
+                     if engine.Configuration.Audio.Capture.Present then
+                        Engine_Next (Engine_Audio_Alt_In);
+                     elsif engine.Configuration.Audio.Playback.Present then
+                        Engine_Next (Engine_Audio_Alt_Out);
+                     else
+                        Commit_Audio_MIDI (engine.Slot, engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI);
+                        Engine_Done (True, "role=audio-midi");
+                     end if;
+                  else
+                     Commit_Audio_MIDI (engine.Slot, engine.Configuration, False, engine.Roles.MIDI);
+                     Engine_Done (True, "role=audio-midi");
+                  end if;
+                  return;
+               end if;
                Engine_Next (if engine.Roles.Mouse then Engine_Mouse_Report_Desc else Engine_Protocol_Keyboard);
+            end if;
+
+         when Engine_Audio_Alt_In =>
+            Engine_Control
+              (TYPE_INTERFACE_OUT, REQUEST_SET_INTERFACE,
+               Unsigned_16 (engine.Configuration.Audio.Capture.Alt_Setting),
+               Unsigned_16 (engine.Configuration.Audio.Capture.Number), 0, 0);
+            if Engine_Control_Finished then
+               if engine.Configuration.Audio.Playback.Present then
+                  Engine_Next (Engine_Audio_Alt_Out);
+               else
+                  Engine_Next (Engine_Audio_Rate);
+               end if;
+            end if;
+
+         when Engine_Audio_Alt_Out =>
+            Engine_Control
+              (TYPE_INTERFACE_OUT, REQUEST_SET_INTERFACE,
+               Unsigned_16 (engine.Configuration.Audio.Playback.Alt_Setting),
+               Unsigned_16 (engine.Configuration.Audio.Playback.Number), 0, 0);
+            if Engine_Control_Finished then
+               Engine_Next (Engine_Audio_Rate);
+            end if;
+
+         when Engine_Audio_Rate =>
+            if engine.Configuration.Audio.Protocol = 16#20#
+              and then engine.Configuration.Audio.Clock_ID /= 0
+            then
+               if not engine.Issued then
+                  Write8 (DMA (Descriptor_Buffer (engine.Slot)), 0, 16#80#);
+                  Write8 (DMA (Descriptor_Buffer (engine.Slot)), 1, 16#BB#);
+                  Write8 (DMA (Descriptor_Buffer (engine.Slot)), 2, 16#00#);
+                  Write8 (DMA (Descriptor_Buffer (engine.Slot)), 3, 16#00#);
+               end if;
+               Engine_Control
+                 (TYPE_CLASS_INTERFACE_OUT, UAC_SET_CUR, UAC_SAM_FREQ_VALUE,
+                  Shift_Left (Unsigned_16 (engine.Configuration.Audio.Clock_ID), 8)
+                    or Unsigned_16 (engine.Configuration.Audio.Control_Number),
+                  4, Descriptor_Buffer (engine.Slot));
+               if Engine_Control_Finished then
+                  Commit_Audio_MIDI (engine.Slot, engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI);
+                  Engine_Done (True, "role=audio-midi");
+               end if;
+            elsif engine.Configuration.Audio.Capture.Present then
+               if not engine.Issued then
+                  Write8 (DMA (Descriptor_Buffer (engine.Slot)), 0, 16#80#);
+                  Write8 (DMA (Descriptor_Buffer (engine.Slot)), 1, 16#BB#);
+                  Write8 (DMA (Descriptor_Buffer (engine.Slot)), 2, 16#00#);
+               end if;
+               Engine_Control
+                 (TYPE_CLASS_ENDPOINT_OUT, UAC_SET_CUR, UAC_SAM_FREQ_VALUE,
+                  Unsigned_16 (engine.Configuration.Audio.Capture.Data.Address),
+                  3, Descriptor_Buffer (engine.Slot));
+               if Engine_Control_Finished then
+                  Commit_Audio_MIDI (engine.Slot, engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI);
+                  Engine_Done (True, "role=audio-midi");
+               end if;
+            else
+               Commit_Audio_MIDI (engine.Slot, engine.Configuration, engine.Roles.Audio, engine.Roles.MIDI);
+               Engine_Done (True, "role=audio-midi");
             end if;
 
          when Engine_Mouse_Report_Desc =>

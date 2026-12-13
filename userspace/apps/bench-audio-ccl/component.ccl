@@ -1,0 +1,5 @@
+(Component name => "bench-audio-ccl" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/ccl/src" "userspace/lib/audio-vst" "userspace/lib/audio-vst/native"]
+    libraries => ["sparknacl" "sparktlscrypto"]
+    language => Ada_Language.Ada_2022)))

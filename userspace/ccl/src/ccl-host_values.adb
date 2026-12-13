@@ -106,7 +106,9 @@ package body CCL.Host_Values with SPARK_Mode => On is
          elsif Ref = CCL.Types.String_Type then CCL.Objects.Maximum_Text_Bytes else 0);
    begin
       Import := (others => <>);
-      Success := Well_Formed (Item) and then Supported (Item.Argument, Argument_Type) and then
+      Success := Well_Formed (Item) and then
+        (if Item.Argument_Stream then Supported_Stream (Item.Argument, Argument_Type)
+         else Supported (Item.Argument, Argument_Type)) and then
         (if Item.Result_Stream then Supported_Stream (Item.Result, Result_Type)
          elsif Item.Result_Task then Supported_Task (Item.Result, Result_Type)
          else Supported (Item.Result, Result_Type)) and then
@@ -156,7 +158,9 @@ package body CCL.Host_Values with SPARK_Mode => On is
            when CCL.VM.Character_Value => CCL.Types.Character_Type,
            when CCL.VM.List_Value | CCL.VM.Function_Value => Local);
    begin
-      if not Has_Resources (Declared) and not Declared.Result_Stream and not Declared.Result_Task then
+      if not Has_Resources (Declared) and not Declared.Argument_Stream and
+        not Declared.Result_Stream and not Declared.Result_Task
+      then
          return Matches_Bytecode (Compiled, Declared);
       end if;
       To_Bytecode (Declared, Types,

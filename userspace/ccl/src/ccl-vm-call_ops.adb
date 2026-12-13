@@ -123,12 +123,12 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
             if Good then
                It.In_Call := False;
                case It.Operation is
-                  when L.Each_Items =>
+                  when L.Each_Items | L.Zip_With_Items =>
                      List_Regions.Write (State.Lists, It.Built.Items, List_Regions.Array_Index (It.Position),
                                          To_Element (Answer), Written);
                      Good := Written = List_Regions.Operation_Ok;
                      It.Kept := It.Position;
-                  when L.Where_Items =>
+                  when L.Where_Items | L.Take_While_Items =>
                      if Answer.Boolean then
                         List_Regions.Read (State.Lists, It.Subject.Items, List_Regions.Array_Index (It.Position),
                                            Element, Read);
@@ -139,6 +139,124 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
                                                Element, Written);
                            Good := Written = List_Regions.Operation_Ok;
                         end if;
+                     elsif It.Operation = L.Take_While_Items then
+                        Decided := True;
+                     end if;
+                  when L.Drop_While_Items =>
+                     if not Answer.Boolean then
+                        declare
+                           Total : constant List_Element_Count := Element_Count (It.Subject.Items);
+                           Spent : CCL.Execution_Budgets.Consume_Result;
+                        begin
+                           for P in It.Position .. Total loop
+                              pragma Loop_Invariant (Fuel_Limit (State) = Fuel_Limit (State)'Loop_Entry);
+                              pragma Loop_Invariant
+                                (CCL.Imports.Phase (State.Import_Lifecycle) =
+                                   CCL.Imports.Phase (State.Import_Lifecycle'Loop_Entry));
+                              pragma Loop_Invariant (It.Kept >= It.Kept'Loop_Entry);
+                              exit when not Good;
+                              if P > It.Position then
+                                 if not CCL.Execution_Budgets.Has_Fuel (State.Execution_Budget) then
+                                    Trap (Regs, State, Fuel_Exhausted);
+                                    return;
+                                 end if;
+                                 CCL.Execution_Budgets.Consume (State.Execution_Budget, Spent);
+                                 if Spent /= CCL.Execution_Budgets.Consumed then
+                                    Trap (Regs, State, Fuel_Exhausted);
+                                    return;
+                                 end if;
+                              end if;
+                              List_Regions.Read (State.Lists, It.Subject.Items, List_Regions.Array_Index (P),
+                                                 Element, Read);
+                              Good := Read = List_Regions.Operation_Ok and then It.Kept < List_Element_Count'Last;
+                              if Good then
+                                 It.Kept := It.Kept + 1;
+                                 List_Regions.Write (State.Lists, It.Built.Items, List_Regions.Array_Index (It.Kept),
+                                                     Element, Written);
+                                 Good := Written = List_Regions.Operation_Ok;
+                              end if;
+                           end loop;
+                           Decided := True;
+                        end;
+                     end if;
+                  when L.Flat_Map_Items =>
+                     if Answer.Kind /= List_Value or else Answer.Data_Type /= It.Built.Data_Type then
+                        Good := False;
+                     else
+                        declare
+                           Add : constant Natural := List_Regions.Length (Answer.Items);
+                           Cur_Kept : constant Natural := Count_Of (It.Kept);
+                           Cur_Cap : constant Natural := List_Regions.Length (It.Built.Items);
+                           Spent : CCL.Execution_Budgets.Consume_Result;
+                        begin
+                           if Add > 0 then
+                              if Add > Natural (State.Lists.Room) or else Cur_Kept > Natural (State.Lists.Room) - Add then
+                                 Trap (Regs, State, List_Storage_Exhausted);
+                                 return;
+                              end if;
+                              declare
+                                 Need : constant Natural := Cur_Kept + Add;
+                              begin
+                                 if Need > Cur_Cap then
+                                    declare
+                                       Doubled : constant Natural :=
+                                         (if Cur_Cap <= Natural (State.Lists.Room) / 2
+                                          then Cur_Cap * 2 else Natural (State.Lists.Room));
+                                       New_Cap : constant Natural := Natural'Max (Need, Doubled);
+                                       Grown : List_Regions.Array_Value;
+                                    begin
+                                       List_Regions.Reserve (State.Lists, New_Cap, Grown, Written);
+                                       if Written /= List_Regions.Operation_Ok then
+                                          Trap (Regs, State, List_Storage_Exhausted);
+                                          return;
+                                       end if;
+                                       for K in 1 .. Cur_Kept loop
+                                          pragma Loop_Invariant (Fuel_Limit (State) = Fuel_Limit (State)'Loop_Entry);
+                                          pragma Loop_Invariant
+                                            (CCL.Imports.Phase (State.Import_Lifecycle) =
+                                               CCL.Imports.Phase (State.Import_Lifecycle'Loop_Entry));
+                                          exit when not Good;
+                                          List_Regions.Read (State.Lists, It.Built.Items,
+                                                             List_Regions.Array_Index (K), Element, Read);
+                                          Good := Read = List_Regions.Operation_Ok;
+                                          if Good then
+                                             List_Regions.Write (State.Lists, Grown,
+                                                                 List_Regions.Array_Index (K), Element, Written);
+                                             Good := Written = List_Regions.Operation_Ok;
+                                          end if;
+                                       end loop;
+                                       It.Built.Items := Grown;
+                                    end;
+                                 end if;
+                              end;
+                              for K in 1 .. Add loop
+                                 pragma Loop_Invariant (Fuel_Limit (State) = Fuel_Limit (State)'Loop_Entry);
+                                 pragma Loop_Invariant
+                                   (CCL.Imports.Phase (State.Import_Lifecycle) =
+                                      CCL.Imports.Phase (State.Import_Lifecycle'Loop_Entry));
+                                 pragma Loop_Invariant (It.Kept >= It.Kept'Loop_Entry);
+                                 exit when not Good;
+                                 if not CCL.Execution_Budgets.Has_Fuel (State.Execution_Budget) then
+                                    Trap (Regs, State, Fuel_Exhausted);
+                                    return;
+                                 end if;
+                                 CCL.Execution_Budgets.Consume (State.Execution_Budget, Spent);
+                                 if Spent /= CCL.Execution_Budgets.Consumed then
+                                    Trap (Regs, State, Fuel_Exhausted);
+                                    return;
+                                 end if;
+                                 List_Regions.Read (State.Lists, Answer.Items, List_Regions.Array_Index (K),
+                                                    Element, Read);
+                                 Good := Read = List_Regions.Operation_Ok and then It.Kept < List_Element_Count'Last;
+                                 if Good then
+                                    It.Kept := It.Kept + 1;
+                                    List_Regions.Write (State.Lists, It.Built.Items,
+                                                        List_Regions.Array_Index (It.Kept), Element, Written);
+                                    Good := Written = List_Regions.Operation_Ok;
+                                 end if;
+                              end loop;
+                           end if;
+                        end;
                      end if;
                   when L.Fold_Items => It.Accumulator := Answer;
                   when L.Any_Items | L.All_Items =>
@@ -170,7 +288,7 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
                Good := Stack_Result = Runtime_Stacks.Stack_Ok and then Subject.Kind = List_Value and then
                  Subject.Data_Type = Ins.Data_Type;
             end if;
-            if Good and then Operation = L.Fold_Items then
+            if Good and then Operation in L.Fold_Items | L.Zip_With_Items then
                Runtime_Stacks.Pop (Regs.Stack, Initial, Stack_Result);
                Good := Stack_Result = Runtime_Stacks.Stack_Ok;
             end if;
@@ -179,6 +297,10 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
                Good := Stack_Result = Runtime_Stacks.Stack_Ok and then Callee.Kind = Function_Value and then
                  Operations.Apply_Fits (Types, Operation, Ins.Data_Type, Callee.Data_Type);
             end if;
+            if Good and then Operation = L.Zip_With_Items then
+               Good := Initial.Kind = List_Value and then
+                 Initial.Data_Type = Operations.List_Of (Types, CCL.Types.Describe (Types, Callee.Data_Type).Parts (1).Payload);
+            end if;
             if Good then
                State.Iteration_Depth := State.Iteration_Depth + 1;
                State.Iterations (State.Iteration_Depth) :=
@@ -186,9 +308,9 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
                   Operation => Operation, List_Type => Ins.Data_Type, Subject => Subject, Callee => Callee,
                   Accumulator =>
                     (case Operation is
-                        when L.Fold_Items => Initial,
+                        when L.Fold_Items | L.Zip_With_Items => Initial,
                         when L.Count_Items => Integer_Constant (0),
-                        when L.All_Items => Boolean_Constant (True),
+                        when L.All_Items | L.Drop_While_Items => Boolean_Constant (True),
                         when others => Boolean_Constant (False)),
                   Position => 0, Built => (others => <>), Kept => 0, Keys => <>);
                declare
@@ -196,11 +318,25 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
                   Length : constant Natural := List_Regions.Length (Subject.Items);
                   D : constant CCL.Types.Description := CCL.Types.Describe (Types, Callee.Data_Type);
                begin
-                  if Operation in L.Each_Items | L.Where_Items | L.Sort_By_Items then
+                  if Operation in L.Each_Items | L.Where_Items | L.Sort_By_Items |
+                    L.Take_While_Items | L.Drop_While_Items
+                  then
                      It.Built := (Kind => List_Value, Data_Type =>
                                     (if Operation = L.Each_Items then Operations.List_Of (Types, D.Parts (D.Count).Payload)
                                      else Ins.Data_Type), others => <>);
                      List_Regions.Reserve (State.Lists, Length, It.Built.Items, Written);
+                     Good := Written = List_Regions.Operation_Ok;
+                  elsif Operation = L.Zip_With_Items then
+                     It.Built := (Kind => List_Value,
+                                  Data_Type => Operations.List_Of (Types, D.Parts (D.Count).Payload),
+                                  others => <>);
+                     List_Regions.Reserve
+                       (State.Lists, Natural'Min (Length, List_Regions.Length (Initial.Items)),
+                        It.Built.Items, Written);
+                     Good := Written = List_Regions.Operation_Ok;
+                  elsif Operation = L.Flat_Map_Items then
+                     It.Built := (Kind => List_Value, Data_Type => D.Parts (D.Count).Payload, others => <>);
+                     List_Regions.Reserve (State.Lists, 0, It.Built.Items, Written);
                      Good := Written = List_Regions.Operation_Ok;
                   end if;
                   if Good and then Operation = L.Sort_By_Items then
@@ -241,27 +377,45 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
          It : Iteration := State.Iterations (Depth);
          D : constant CCL.Types.Description := CCL.Types.Describe (Types, It.Callee.Data_Type);
          Parameter : constant CCL.Types.Type_Reference :=
-           D.Parts (if It.Operation = L.Fold_Items then 2 else 1).Payload;
+           D.Parts (if It.Operation in L.Fold_Items | L.Zip_With_Items then 2 else 1).Payload;
+         Left_Parameter : constant CCL.Types.Type_Reference := D.Parts (1).Payload;
+         Limit : constant List_Element_Count :=
+           (if It.Operation = L.Zip_With_Items
+            then List_Element_Count'Min (Element_Count (It.Subject.Items), Element_Count (It.Accumulator.Items))
+            else Element_Count (It.Subject.Items));
          Arguments : Component_Values := [others => (others => <>)];
-         Argument : Value;
+         Argument, Left_Argument : Value;
          Result : Value;
       begin
-         if not Decided and then It.Position < Element_Count (It.Subject.Items) then
+         if not Decided and then It.Position < Limit then
             --  The next element, as the function's argument.
             It.Position := It.Position + 1;
             List_Regions.Read (State.Lists, It.Subject.Items, List_Regions.Array_Index (It.Position), Element, Read);
             From_Element (State.Arena, Types, It.List_Type, Element, Argument, Good);
             Good := Good and then Read = List_Regions.Operation_Ok;
+            if Good and then It.Operation = L.Zip_With_Items then
+               List_Regions.Read
+                 (State.Lists, It.Accumulator.Items, List_Regions.Array_Index (It.Position), Element, Read);
+               From_Element (State.Arena, Types, It.Accumulator.Data_Type, Element, Left_Argument, Good);
+               Good := Good and then Read = List_Regions.Operation_Ok;
+            end if;
             if not Good then
                Trap (Regs, State, Invalid_Bytecode);
-            elsif CCL.Types.Is_Range (Types, Parameter) and then
-              (Argument.Integer < CCL.Types.Low_Of (Types, Parameter) or else
-               Argument.Integer > CCL.Types.High_Of (Types, Parameter))
+            elsif (CCL.Types.Is_Range (Types, Parameter) and then
+                   (Argument.Integer < CCL.Types.Low_Of (Types, Parameter) or else
+                    Argument.Integer > CCL.Types.High_Of (Types, Parameter))) or else
+              (It.Operation = L.Zip_With_Items and then
+               CCL.Types.Is_Range (Types, Left_Parameter) and then
+               (Left_Argument.Integer < CCL.Types.Low_Of (Types, Left_Parameter) or else
+                Left_Argument.Integer > CCL.Types.High_Of (Types, Left_Parameter)))
             then
                Trap (Regs, State, Range_Error);
             else
                if It.Operation = L.Fold_Items then
                   Arguments (1) := It.Accumulator;
+                  Arguments (2) := Argument;
+               elsif It.Operation = L.Zip_With_Items then
+                  Arguments (1) := Left_Argument;
                   Arguments (2) := Argument;
                else
                   Arguments (1) := Argument;
@@ -271,7 +425,9 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
                if State.Frame_Count = MAX_FUNCTIONS then
                   Trap (Regs, State, Call_Depth_Exhausted);
                else
-                  Enter_Call (Item, Regs, State, It.Callee, Arguments, (if It.Operation = L.Fold_Items then 2 else 1), Regs.PC, Good);
+                  Enter_Call
+                    (Item, Regs, State, It.Callee, Arguments,
+                     (if It.Operation in L.Fold_Items | L.Zip_With_Items then 2 else 1), Regs.PC, Good);
                   if not Good then
                      Trap (Regs, State, Invalid_Bytecode);
                   end if;
@@ -280,7 +436,8 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
          else
             --  Finished: the result, then past the instruction.
             case It.Operation is
-               when L.Each_Items | L.Where_Items =>
+               when L.Each_Items | L.Where_Items | L.Take_While_Items |
+                    L.Drop_While_Items | L.Flat_Map_Items | L.Zip_With_Items =>
                   List_Regions.Shrink (State.Lists, It.Built.Items, Count_Of (It.Kept), Written);
                   Good := Written = List_Regions.Operation_Ok;
                   Result := It.Built;
@@ -311,13 +468,14 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
    procedure Run_Call (Item : Sized_Validated_Program; State : in out Sized_Machine_State; Regs : in out Registers) is
       Ins : constant Instruction := Item.Content.Code (Regs.PC);
       Stack_Result : Runtime_Stacks.Operation_Result;
-      List_Status : List_Regions.Operation_Result;
    begin
       case Ins.Op is
          when Make_Closure =>
-            --  The captures, in order, into the list region.
+            --  The captures, in order, into Value_Arena slots (so records,
+            --  variants, and lists can be captured alongside scalars/strings).
             declare
-               Captured : List_Element_Array (1 .. MAX_PARAMETERS) := [others => Null_List_Element];
+               type Captured_Slots is array (Parameter_Index) of Slot;
+               Captured : Captured_Slots := [others => (others => <>)];
                Closure, Right_Value : Value;
                Good : Boolean := True;
             begin
@@ -330,6 +488,7 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
                else
                   declare
                      Decl : constant Function_Declaration := Item.Content.Functions (Operations.Function_Operand (Ins.Immediate));
+                     Cap_Slots : constant Slot_Count := Slot_Count (Decl.Captures);
                   begin
                      for P in reverse 1 .. Decl.Captures loop
                         Runtime_Stacks.Pop (Regs.Stack, Right_Value, Stack_Result);
@@ -339,19 +498,33 @@ package body CCL.VM.Call_Ops with SPARK_Mode => On is
                            Good := False;
                            exit;
                         end if;
-                        Captured (Positive (P)) := To_Element (Right_Value);
+                        Captured (P) := To_Slot (Right_Value);
                      end loop;
                      Closure := (Kind => Function_Value, Data_Type => Ins.Data_Type,
                                  Integer => Ins.Immediate, others => <>);
                      if not Good then
                         Trap (Regs, State, Invalid_Bytecode);
                      elsif Decl.Captures > 0 then
-                        List_Regions.Allocate
-                          (State.Lists, Captured (1 .. Positive (Decl.Captures)), Closure.Items, List_Status);
-                        if List_Status /= List_Regions.Operation_Ok then
-                           Trap (Regs, State, List_Storage_Exhausted);
+                        if State.Arena.Nodes_Used >= State.Arena.Node_Room or else
+                          State.Arena.Slots_Used > State.Arena.Slot_Room or else
+                          State.Arena.Slot_Room - State.Arena.Slots_Used < Cap_Slots
+                        then
+                           Trap (Regs, State, Object_Storage_Exhausted);
                         else
-                           Push_Next (Item, Regs, State, Closure);
+                           declare
+                              First_Slot : constant Slot_Position := State.Arena.Slots_Used + 1;
+                           begin
+                              for P in 1 .. Decl.Captures loop
+                                 State.Arena.Slots (First_Slot + Slot_Position (P) - 1) := Captured (P);
+                              end loop;
+                              State.Arena.Slots_Used := State.Arena.Slots_Used + Cap_Slots;
+                              State.Arena.Nodes_Used := State.Arena.Nodes_Used + 1;
+                              State.Arena.Nodes (State.Arena.Nodes_Used) :=
+                                (Data_Type => Ins.Data_Type, Alternative => 0,
+                                 First => First_Slot, Count => Component_Of (Decl.Captures));
+                              Closure.Node := State.Arena.Nodes_Used;
+                              Push_Next (Item, Regs, State, Closure);
+                           end;
                         end if;
                      else
                         Push_Next (Item, Regs, State, Closure);
