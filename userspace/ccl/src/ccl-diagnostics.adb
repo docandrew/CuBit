@@ -36,7 +36,7 @@ package body CCL.Diagnostics with SPARK_Mode is
          when Invalid_String_Escape => "Unsupported escape sequence in string",
          when Text_Storage_Full => "Expression text storage limit exceeded",
          when Expected_Type_Name => "Expected a built-in value type or a previously declared variant type",
-         when Too_Many_Functions => "Program exceeds the 16-function limit",
+         when Too_Many_Functions => "Program exceeds the 64-function limit",
          when Too_Many_Parameters => "Function exceeds the 8-parameter limit",
          when Duplicate_Declaration => "Duplicate or reserved function/parameter name",
          when Function_Arity_Mismatch => "Function argument count does not match its declaration",
@@ -58,7 +58,7 @@ package body CCL.Diagnostics with SPARK_Mode is
             "A stream is a live source a session holds, not data: it cannot be a field or payload",
          when Empty_List_Needs_Type => "An empty list needs a declared element type",
          when Lambda_Parameter_Needs_Type => "Give each fn parameter a type: (fn ((x Integer)) ...)",
-         when Lambda_Capture_Unsupported => "A fn body can capture only scalar, String, Character or enumeration values; pass lists and functions as parameters",
+         when Lambda_Capture_Unsupported => "A fn body can capture only plain data (scalars, strings, records, variants, lists); pass functions and handles as parameters",
          when Too_Many_Captures => "A fn body can capture at most 4 enclosing values; pass the rest as parameters",
          when Invalid_Field_Default =>
            "A field's default must be a constant of its type: an Integer within its range, true or false, " &
@@ -131,6 +131,7 @@ package body CCL.Diagnostics with SPARK_Mode is
          when Host_Argument_Out_Of_Bounds => "A text argument is longer than the operation accepts",
          when Invalid_Bytecode => "Invalid bytecode",
          when Waiting_For_Host => "Waiting for service",
+         when Needs_Growth => "Expanding execution storage",
          when Host_Call_Failed => "Service call failed",
          when No_Result => "No result");
    end Message;

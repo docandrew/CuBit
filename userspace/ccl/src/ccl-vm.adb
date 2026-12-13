@@ -379,7 +379,224 @@ is
       Into.Waiting_Stream := From.Waiting_Stream;
       Into.Stream_Request := From.Stream_Request;
       Into.Stream_Result_Type := From.Stream_Result_Type;
+      Into.Growable := From.Growable;
    end Copy_State;
+
+   --  Before executing an allocating instruction on a Growable machine, check
+   --  whether any region lacks headroom for that instruction's worst-case
+   --  allocation. If so (and the room can still grow within its ceiling),
+   --  return Grew = True and the doubled target Rooms without touching state.
+   procedure Check_Headroom
+     (Item   : Sized_Validated_Program;
+      State  : Sized_Machine_State;
+      Regs   : Machine.Registers;
+      Wanted : out Rooms;
+      Grew   : out Boolean)
+     with Global => null,
+          Pre => Program_Length (Regs.PC) < Item.Content.Length and then
+                 Regs.PC <= Item.Content.Last_Instruction
+   is
+      package L renames CCL.List_Operations;
+      use type L.Operation;
+      use type L.Apply_Operation;
+
+      Ins : constant Instruction := Item.Content.Code (Regs.PC);
+      Top, Next : Value;
+      Peek_A, Peek_B : Runtime_Stacks.Operation_Result;
+
+      procedure Ensure
+        (Current, Used, Extra, Ceiling : Natural; Target : out Natural; Changed : in out Boolean)
+      is
+         Needed, Doubled : Natural;
+      begin
+         Target := Current;
+         if Extra = 0 or else Used > Ceiling or else Extra > Ceiling - Used then
+            return;
+         end if;
+         Needed := Used + Extra;
+         if Needed <= Current or else Current >= Ceiling then
+            return;
+         end if;
+         Doubled := (if Current <= Ceiling / 2 then Current * 2 else Ceiling);
+         Target := Natural'Min (Ceiling, Natural'Max (Doubled, Needed));
+         if Target > Current then
+            Changed := True;
+         end if;
+      end Ensure;
+
+      procedure Need_Arena (Nodes, Slots : Natural) is
+         N_Target, S_Target : Natural;
+      begin
+         Ensure (Natural (State.Node_Room), Natural (State.Arena.Nodes_Used), Nodes,
+                 NODE_CEILING, N_Target, Grew);
+         Ensure (Natural (State.Slot_Room), Natural (State.Arena.Slots_Used), Slots,
+                 SLOT_CEILING, S_Target, Grew);
+         Wanted.Nodes := Node_Room_Count (N_Target);
+         Wanted.Slots := Slot_Room_Count (S_Target);
+      end Need_Arena;
+
+      procedure Need_Text (Bytes, Strings : Natural) is
+         B_Target, V_Target : Natural;
+      begin
+         Ensure (Natural (State.Text_Room), Text_Regions.Used_Bytes (State.Text), Bytes,
+                 TEXT_BYTE_CEILING, B_Target, Grew);
+         Ensure (Natural (State.String_Room), Text_Regions.Live_Values (State.Text), Strings,
+                 TEXT_VALUE_CEILING, V_Target, Grew);
+         Wanted.Text := Text_Regions.Byte_Room (B_Target);
+         Wanted.Strings := Text_Regions.Value_Room_Count (V_Target);
+      end Need_Text;
+
+      procedure Need_Lists (Elements, Lists : Natural) is
+         E_Target, L_Target : Natural;
+      begin
+         Ensure (Natural (State.Element_Room), List_Regions.Used_Bytes (State.Lists), Elements,
+                 LIST_ELEMENT_CEILING, E_Target, Grew);
+         Ensure (Natural (State.List_Room), List_Regions.Live_Values (State.Lists), Lists,
+                 LIST_VALUE_CEILING, L_Target, Grew);
+         Wanted.Elements := List_Regions.Element_Room (E_Target);
+         Wanted.Lists := List_Regions.Value_Room_Count (L_Target);
+      end Need_Lists;
+   begin
+      Wanted := Rooms_Of (State);
+      Grew := False;
+      case Ins.Op is
+         when Make_Node =>
+            Need_Arena (1, CCL.Types.Maximum_Components);
+
+         when Push_Text | Concat_Text | Text_Builtin | Integer_To_Text | Variant_To_Text =>
+            Need_Text (MAX_STRING_BYTES, 1);
+
+         when New_List =>
+            if Ins.Immediate in 0 .. Integer_64 (LIST_ELEMENT_CEILING) then
+               Need_Lists (Natural (Ins.Immediate), 1);
+            end if;
+
+         when Make_Closure =>
+            Need_Arena (1, MAX_PARAMETERS);
+
+         when List_Builtin =>
+            declare
+               Op : L.Operation;
+               Known : Boolean;
+            begin
+               Operations.Find_List_Operation (Ins.Immediate, Op, Known);
+               if Known then
+                  case Op is
+                     when L.Range_Items =>
+                        Runtime_Stacks.Peek_At (Regs.Stack, 0, Top, Peek_A);
+                        Runtime_Stacks.Peek_At (Regs.Stack, 1, Next, Peek_B);
+                        if Peek_A = Runtime_Stacks.Stack_Ok and then Peek_B = Runtime_Stacks.Stack_Ok and then
+                          Top.Kind = Integer_Value and then Next.Kind = Integer_Value
+                        then
+                           declare
+                              Size : Natural;
+                              Fits : Boolean;
+                           begin
+                              L.Range_Length (Next.Integer, Top.Integer, LIST_ELEMENT_CEILING, Size, Fits);
+                              if Fits then
+                                 Need_Lists (Size, 1);
+                              end if;
+                           end;
+                        end if;
+                     when L.Split_Text | L.Words_Text | L.Lines_Text =>
+                        Runtime_Stacks.Peek_Top (Regs.Stack, Top, Peek_A);
+                        if Peek_A = Runtime_Stacks.Stack_Ok and then Top.Kind = Text_Value then
+                           declare
+                              Len : constant Natural :=
+                                Natural'Min (Text_Regions.Length (Top.Text), MAX_STRING_BYTES);
+                           begin
+                              Need_Lists (Len + 1, 1);
+                              Need_Text (Len, Len + 1);
+                           end;
+                        end if;
+                     when L.Join_Items =>
+                        Need_Text (MAX_STRING_BYTES, 1);
+                     when L.Append_Items =>
+                        Runtime_Stacks.Peek_At (Regs.Stack, 0, Top, Peek_A);
+                        Runtime_Stacks.Peek_At (Regs.Stack, 1, Next, Peek_B);
+                        if Peek_A = Runtime_Stacks.Stack_Ok and then Peek_B = Runtime_Stacks.Stack_Ok and then
+                          Top.Kind = List_Value and then Next.Kind = List_Value
+                        then
+                           declare
+                              L1 : constant Natural := List_Regions.Length (Top.Items);
+                              L2 : constant Natural := List_Regions.Length (Next.Items);
+                           begin
+                              if L2 <= LIST_ELEMENT_CEILING - L1 then
+                                 Need_Lists (L1 + L2, 1);
+                              end if;
+                           end;
+                        end if;
+                     when L.First_Items | L.Last_Items | L.Skip_Items | L.Reverse_Items |
+                          L.Sort_Items | L.Distinct_Items | L.Push_Item =>
+                        Runtime_Stacks.Peek_Top (Regs.Stack, Top, Peek_A);
+                        if Peek_A = Runtime_Stacks.Stack_Ok and then Top.Kind = List_Value then
+                           declare
+                              Len : constant Natural := List_Regions.Length (Top.Items);
+                           begin
+                              if Len < LIST_ELEMENT_CEILING then
+                                 Need_Lists (Len + 1, 1);
+                              end if;
+                           end;
+                        end if;
+                     when L.Sum_Items | L.Min_Items | L.Max_Items | L.Contains_Item | L.Index_Of_Item =>
+                        null;
+                  end case;
+               end if;
+            end;
+
+         when List_Apply =>
+            if State.Iteration_Depth > 0 and then
+              State.Iterations (State.Iteration_Depth).Active and then
+              State.Iterations (State.Iteration_Depth).In_Call and then
+              State.Iterations (State.Iteration_Depth).At_PC = Regs.PC and then
+              State.Iterations (State.Iteration_Depth).Frame_Level = State.Frame_Count
+            then
+               --  Resuming Flat_Map_Items may grow Built.Items to hold Answer.
+               declare
+                  It : Iteration renames State.Iterations (State.Iteration_Depth);
+               begin
+                  if It.Operation = L.Flat_Map_Items then
+                     Runtime_Stacks.Peek_Top (Regs.Stack, Top, Peek_A);
+                     if Peek_A = Runtime_Stacks.Stack_Ok and then Top.Kind = List_Value then
+                        declare
+                           Add : constant Natural := List_Regions.Length (Top.Items);
+                           Cur_Kept : constant Natural := Count_Of (It.Kept);
+                           Cur_Cap : constant Natural := List_Regions.Length (It.Built.Items);
+                        begin
+                           if Add > 0 and then Add <= LIST_ELEMENT_CEILING - Cur_Kept and then
+                             Cur_Kept + Add > Cur_Cap
+                           then
+                              declare
+                                 Need : constant Natural := Cur_Kept + Add;
+                                 Doubled : constant Natural :=
+                                   (if Cur_Cap <= LIST_ELEMENT_CEILING / 2
+                                    then Cur_Cap * 2 else LIST_ELEMENT_CEILING);
+                              begin
+                                 Need_Lists (Natural'Max (Need, Doubled), 1);
+                              end;
+                           end if;
+                        end;
+                     end if;
+                  end if;
+               end;
+            else
+               --  Starting a List_Apply: reserve room for Built (and Keys for Sort_By).
+               Runtime_Stacks.Peek_Top (Regs.Stack, Top, Peek_A);
+               if Peek_A = Runtime_Stacks.Stack_Ok and then Top.Kind = List_Value then
+                  declare
+                     Len : constant Natural := List_Regions.Length (Top.Items);
+                     Extra : constant Natural :=
+                       (if Len <= LIST_ELEMENT_CEILING / 2 then 2 * Len + 1 else Len);
+                  begin
+                     Need_Lists (Extra, 2);
+                  end;
+               end if;
+            end if;
+
+         when others =>
+            null;
+      end case;
+   end Check_Headroom;
 
    --  A list element and the value it stands for.
    function To_Element (Item : Value) return List_Element is (To_Slot (Item).Element);
@@ -408,6 +625,8 @@ is
       use CCL.VM.Machine;
       Waiting : Boolean := State.Waiting;
       Waiting_Owned : Boolean := State.Waiting_Owned;
+      Wanted_Rooms : Rooms := Rooms_Of (State);
+      Need_Grow : Boolean := False;
       Regs : Registers :=
         (Stack => State.Stack, PC => State.PC,
          Done => State.Terminal or else State.Waiting or else State.Waiting_Stream,
@@ -453,6 +672,17 @@ is
            (not Waiting and then not Waiting_Owned and then
             CCL.Imports.Phase (State.Import_Lifecycle) not in
               CCL.Imports.Import_Offered | CCL.Imports.Import_Accepted);
+         if State.Growable and then
+           Program_Length (Regs.PC) < Item.Content.Length and then
+           Regs.PC <= Item.Content.Last_Instruction
+         then
+            Check_Headroom (Item, State, Regs, Wanted_Rooms, Need_Grow);
+            if Need_Grow then
+               Regs.Status := Needs_Growth;
+               Regs.Done := True;
+               exit;
+            end if;
+         end if;
          CCL.Execution_Budgets.Consume (State.Execution_Budget, Budget_Result);
          pragma Assert (Fuel_Limit (State) = Entry_Fuel);
          Slice_Remaining := Slice_Remaining - 1;
@@ -488,7 +718,9 @@ is
                        (Waiting_Owned or else CCL.Imports.Phase (State.Import_Lifecycle) not in
                           CCL.Imports.Import_Offered | CCL.Imports.Import_Accepted);
                      pragma Assert (Fuel_Limit (State) = Entry_Fuel);
-                  when Add_Integer | Subtract_Integer | Multiply_Integer | Divide_Integer | Modulo_Integer =>
+                  when Add_Integer | Subtract_Integer | Multiply_Integer | Divide_Integer | Modulo_Integer |
+                       Abs_Integer | Bit_And_Integer | Bit_Or_Integer | Bit_Xor_Integer |
+                       Shift_Left_Integer | Shift_Right_Integer =>
                      Scalar_Ops.Run_Arithmetic (Item, State, Regs);
                      pragma Assert
                        (Waiting_Owned or else CCL.Imports.Phase (State.Import_Lifecycle) not in
@@ -794,6 +1026,9 @@ is
       State.Waiting := Waiting;
       State.Waiting_Owned := Waiting_Owned;
       Results.Report (Item, State, Regs.Status, Waiting, Waiting_Owned, Result);
+      if Regs.Status = Needs_Growth then
+         Result.Wanted_Rooms := Wanted_Rooms;
+      end if;
    end Run;
 
    procedure Continue_Execution_For

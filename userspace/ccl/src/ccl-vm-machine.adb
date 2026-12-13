@@ -1,7 +1,6 @@
 with CCL.VM.Operations;
 
 package body CCL.VM.Machine with SPARK_Mode => On is
-   use type List_Regions.Operation_Result;
 
    procedure Trap (Regs : in out Registers; State : in out Sized_Machine_State; Code : Execution_Status) is
    begin
@@ -42,8 +41,7 @@ package body CCL.VM.Machine with SPARK_Mode => On is
       Callee : Value; Arguments : Component_Values; Arity : CCL.Types.Component_Count;
       Return_PC : Instruction_Index; Good : out Boolean)
    is
-      Captured : List_Element;
-      Read : List_Regions.Operation_Result;
+      Captured : Slot;
       Pushed : Runtime_Stacks.Operation_Result;
    begin
       Good := Callee.Kind = Function_Value and then
@@ -55,23 +53,34 @@ package body CCL.VM.Machine with SPARK_Mode => On is
          Decl : constant Function_Declaration := Item.Content.Functions (F);
       begin
          Good := Decl.Captures <= Decl.Count and then
-           Component_Of (Decl.Count - Decl.Captures) = Arity and then
-           List_Regions.Length (Callee.Items) = Natural (Decl.Captures);
-         for C in 1 .. Decl.Captures loop
-            exit when not Good;
-            List_Regions.Read (State.Lists, Callee.Items, List_Regions.Array_Index (C), Captured, Read);
-            Good := Read = List_Regions.Operation_Ok;
+           Component_Of (Decl.Count - Decl.Captures) = Arity;
+         if Good and then Decl.Captures > 0 then
+            Good := Holds (State.Arena, Callee.Node) and then
+              State.Arena.Nodes (Callee.Node).Count = Component_Of (Decl.Captures) and then
+              State.Arena.Nodes (Callee.Node).First - 1 <= State.Arena.Slots_Used and then
+              Slot_Count (Decl.Captures) <= State.Arena.Slots_Used - (State.Arena.Nodes (Callee.Node).First - 1);
             if Good then
-               Runtime_Stacks.Push
-                 (Regs.Stack, (Kind => Decl.Kinds (C), Data_Type => Decl.Data_Types (C),
-                               Integer => Captured.Integer, Boolean => Captured.Boolean,
-                               Alternative => (if Captured.Alternative in CCL.Types.Component_Index
-                                               then Captured.Alternative else 1),
-                               Text => Captured.Text, Node => Captured.Node, others => <>),
-                  Pushed);
-               Good := Pushed = Runtime_Stacks.Stack_Ok;
+               declare
+                  First_Slot : constant Slot_Position := State.Arena.Nodes (Callee.Node).First;
+               begin
+                  for C in 1 .. Decl.Captures loop
+                     exit when not Good;
+                     Captured := State.Arena.Slots (First_Slot + Slot_Position (C) - 1);
+                     Runtime_Stacks.Push
+                       (Regs.Stack, (Kind => Decl.Kinds (C), Data_Type => Decl.Data_Types (C),
+                                     Integer => Captured.Element.Integer,
+                                     Boolean => Captured.Element.Boolean,
+                                     Alternative => (if Captured.Element.Alternative in CCL.Types.Component_Index
+                                                     then Captured.Element.Alternative else 1),
+                                     Text => Captured.Element.Text,
+                                     Node => Captured.Element.Node,
+                                     Items => Captured.Items, others => <>),
+                        Pushed);
+                     Good := Pushed = Runtime_Stacks.Stack_Ok;
+                  end loop;
+               end;
             end if;
-         end loop;
+         end if;
          for P in 1 .. Arity loop
             exit when not Good;
             Runtime_Stacks.Push (Regs.Stack, Arguments (P), Pushed);

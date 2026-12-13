@@ -94,21 +94,25 @@ package body CCL.VM.Verifier_Texts with SPARK_Mode => On is
                   when L.Split_Text =>
                      Pop_Kind (State, Text_Value, Error);
                      Pop_Kind (State, Text_Value, Error);
+                  when L.Words_Text | L.Lines_Text =>
+                     Pop_Kind (State, Text_Value, Error);
                   when others =>
                      Pop_Kind (State, List_Value, Error, List_Type);
                      case Operation is
                         when L.First_Items | L.Last_Items | L.Skip_Items =>
                            Pop_Kind (State, Integer_Value, Error);
-                        when L.Contains_Item =>
+                        when L.Contains_Item | L.Push_Item | L.Index_Of_Item =>
                            Pop_Kind (State, Element_Kind (Types, List_Type), Error,
                                      Element_Data_Type (Types, List_Type));
+                        when L.Append_Items =>
+                           Pop_Kind (State, List_Value, Error, List_Type);
                         when L.Join_Items =>
                            Pop_Kind (State, Text_Value, Error);
                         when others => null;
                      end case;
                end case;
                case Operation is
-                  when L.Sum_Items | L.Min_Items | L.Max_Items =>
+                  when L.Sum_Items | L.Min_Items | L.Max_Items | L.Index_Of_Item =>
                      Push_Kind (State, Integer_Value, Error);
                   when L.Contains_Item =>
                      Push_Kind (State, Boolean_Value, Error);

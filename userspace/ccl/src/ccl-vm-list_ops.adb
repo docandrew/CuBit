@@ -237,8 +237,8 @@ package body CCL.VM.List_Ops with SPARK_Mode => On is
                end loop;
             end if;
 
-         when L.Contains_Item =>
-            Result := Boolean_Constant (False);
+         when L.Contains_Item | L.Index_Of_Item =>
+            Result := (if Item = L.Contains_Item then Boolean_Constant (False) else Integer_Constant (0));
             for I in 1 .. Length loop
                pragma Loop_Invariant (CCL.Execution_Budgets.Limit (Budget) = CCL.Execution_Budgets.Limit (Budget'Loop_Entry));
                exit when not Good;
@@ -264,12 +264,105 @@ package body CCL.VM.List_Ops with SPARK_Mode => On is
                         when others => Same := Member.Integer = A.Integer;
                      end case;
                      if Good and then Same then
-                        Result := Boolean_Constant (True);
+                        Result := (if Item = L.Contains_Item then Boolean_Constant (True)
+                                   else Integer_Constant (Integer_64 (I)));
                         exit;
                      end if;
                   end if;
                end;
             end loop;
+
+         when L.Distinct_Items =>
+            declare
+               Kept : Natural range 0 .. LIST_ELEMENT_CEILING := 0;
+               Existing : List_Element;
+               Seen, Same : Boolean;
+               Compared : Text_Regions.Operation_Result;
+            begin
+               Reserve (Length);
+               for I in 1 .. Length loop
+                  pragma Loop_Invariant (CCL.Execution_Budgets.Limit (Budget) = CCL.Execution_Budgets.Limit (Budget'Loop_Entry));
+                  pragma Loop_Invariant (Kept < I);
+                  exit when not Good;
+                  Read (I, E);
+                  exit when not Good;
+                  Seen := False;
+                  for J in 1 .. Kept loop
+                     pragma Loop_Invariant (CCL.Execution_Budgets.Limit (Budget) = CCL.Execution_Budgets.Limit (Budget'Loop_Entry));
+                     exit when not Good;
+                     Spend;
+                     Get (Result.Items, J, Existing);
+                     exit when not Good;
+                     case Kind is
+                        when Text_Value =>
+                           Text_Ops.Equal_Texts
+                             (Texts, (Kind => Text_Value, Text => E.Text, others => <>),
+                              (Kind => Text_Value, Text => Existing.Text, others => <>), Same, Compared);
+                           if Compared /= Text_Regions.Operation_Ok then
+                              Fail (Operations.Text_Failure (Compared));
+                           end if;
+                        when Boolean_Value => Same := E.Boolean = Existing.Boolean;
+                        when Variant_Value => Same := E.Alternative = Existing.Alternative;
+                        when others => Same := E.Integer = Existing.Integer;
+                     end case;
+                     if Good and then Same then
+                        Seen := True;
+                        exit;
+                     end if;
+                  end loop;
+                  if Good and then not Seen then
+                     Kept := Kept + 1;
+                     Put (Result.Items, Kept, E);
+                  end if;
+               end loop;
+               if Good then
+                  List_Regions.Shrink (Lists, Result.Items, Kept, Region_Status);
+                  if Region_Status /= List_Regions.Operation_Ok then
+                     Fail (List_Storage_Exhausted);
+                  end if;
+               end if;
+            end;
+
+         when L.Append_Items =>
+            declare
+               Extra_Length : constant Natural := List_Regions.Length (A.Items);
+            begin
+               if Length > Natural (Lists.Room) or else Extra_Length > Natural (Lists.Room) - Length then
+                  Fail (List_Storage_Exhausted);
+               else
+                  Reserve (Length + Extra_Length);
+                  for I in 1 .. Length loop
+                     pragma Loop_Invariant (CCL.Execution_Budgets.Limit (Budget) = CCL.Execution_Budgets.Limit (Budget'Loop_Entry));
+                     exit when not Good;
+                     Read (I, E);
+                     Put (Result.Items, I, E);
+                  end loop;
+                  for I in 1 .. Extra_Length loop
+                     pragma Loop_Invariant (CCL.Execution_Budgets.Limit (Budget) = CCL.Execution_Budgets.Limit (Budget'Loop_Entry));
+                     exit when not Good;
+                     Spend;
+                     Get (A.Items, I, E);
+                     Put (Result.Items, Length + I, E);
+                  end loop;
+               end if;
+            end;
+
+         when L.Push_Item =>
+            if Length >= Natural (Lists.Room) then
+               Fail (List_Storage_Exhausted);
+            else
+               Reserve (Length + 1);
+               for I in 1 .. Length loop
+                  pragma Loop_Invariant (CCL.Execution_Budgets.Limit (Budget) = CCL.Execution_Budgets.Limit (Budget'Loop_Entry));
+                  exit when not Good;
+                  Read (I, E);
+                  Put (Result.Items, I, E);
+               end loop;
+               if Good then
+                  Spend;
+                  Put (Result.Items, Length + 1, To_Element (A));
+               end if;
+            end if;
 
          when L.Join_Items =>
             declare
@@ -345,14 +438,16 @@ package body CCL.VM.List_Ops with SPARK_Mode => On is
                end loop;
             end;
 
-         when L.Split_Text =>
+         when L.Split_Text | L.Words_Text | L.Lines_Text =>
             declare
                Text : String (1 .. MAX_STRING_BYTES) := [others => ' '];
                Separator : String (1 .. Text_Ops.MAX_PATTERN_BYTES) := [others => ' '];
                Text_Length : constant Natural range 0 .. MAX_STRING_BYTES :=
                  Natural'Min (Text_Regions.Length (Subject.Text), MAX_STRING_BYTES);
                Separator_Length : constant Natural range 0 .. Text_Ops.MAX_PATTERN_BYTES :=
-                 Natural'Min (Text_Regions.Length (A.Text), Text_Ops.MAX_PATTERN_BYTES);
+                 (if Item = L.Split_Text
+                  then Natural'Min (Text_Regions.Length (A.Text), Text_Ops.MAX_PATTERN_BYTES)
+                  else 0);
                Copied : Text_Regions.Operation_Result;
                Capacity : Natural range 0 .. LIST_ELEMENT_CEILING := 0;
                Count : Natural range 0 .. LIST_ELEMENT_CEILING := 0;
@@ -364,12 +459,12 @@ package body CCL.VM.List_Ops with SPARK_Mode => On is
                Piece : Text_Regions.String_Value;
             begin
                if Text_Regions.Length (Subject.Text) > MAX_STRING_BYTES or else
-                 Text_Regions.Length (A.Text) > Text_Ops.MAX_PATTERN_BYTES
+                 (Item = L.Split_Text and then Text_Regions.Length (A.Text) > Text_Ops.MAX_PATTERN_BYTES)
                then
                   Fail (Text_Storage_Exhausted);
                else
                   Text_Regions.Copy_To (Texts, Subject.Text, Text (1 .. Text_Length), Copied);
-                  if Copied = Text_Regions.Operation_Ok then
+                  if Copied = Text_Regions.Operation_Ok and then Item = L.Split_Text then
                      Text_Regions.Copy_To (Texts, A.Text, Separator (1 .. Separator_Length), Copied);
                   end if;
                   if Copied /= Text_Regions.Operation_Ok then
@@ -386,10 +481,17 @@ package body CCL.VM.List_Ops with SPARK_Mode => On is
                   pragma Loop_Invariant (CCL.Execution_Budgets.Limit (Budget) = CCL.Execution_Budgets.Limit (Budget'Loop_Entry));
                   pragma Loop_Invariant (Position <= Text_Length + 1);
                   exit when not Good;
-                  CCL.Text_Operations.Next_Piece
-                    (Text (1 .. Text_Length), Separator (1 .. Separator_Length),
-                     Position, Finished, Low, High, Found);
+                  if Item = L.Lines_Text then
+                     CCL.Text_Operations.Next_Line
+                       (Text (1 .. Text_Length), Position, Finished, Low, High, Found);
+                  else
+                     CCL.Text_Operations.Next_Piece
+                       (Text (1 .. Text_Length), Separator (1 .. Separator_Length),
+                        Position, Finished, Low, High, Found);
+                  end if;
                   exit when not Found;
+                  Spend;
+                  exit when not Good;
                   if Count >= Capacity or else (High >= Low and then High - Low + 1 > MAX_SPLIT_PIECE) then
                      Fail (List_Storage_Exhausted);
                   else
@@ -542,13 +644,24 @@ package body CCL.VM.List_Ops with SPARK_Mode => On is
                      when L.Split_Text =>
                         Take (Text_Value, Subject);
                         Take (Text_Value, A);
+                     when L.Words_Text | L.Lines_Text =>
+                        Take (Text_Value, Subject);
                      when others =>
                         Take (List_Value, Subject);
                         case Operation is
                            when L.First_Items | L.Last_Items | L.Skip_Items =>
                               Take (Integer_Value, A);
-                           when L.Contains_Item =>
+                           when L.Contains_Item | L.Index_Of_Item =>
                               Take (Element_Kind (Item.Content.Data_Types, Ins.Data_Type), A);
+                           when L.Push_Item =>
+                              Take (Element_Kind (Item.Content.Data_Types, Ins.Data_Type), A);
+                              if not Regs.Done and then
+                                A.Data_Type /= Element_Data_Type (Item.Content.Data_Types, Ins.Data_Type)
+                              then
+                                 Trap (Regs, State, Invalid_Bytecode);
+                              end if;
+                           when L.Append_Items =>
+                              Take (List_Value, A);
                            when L.Join_Items =>
                               Take (Text_Value, A);
                            when others => null;

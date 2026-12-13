@@ -1,0 +1,9 @@
+# Zero-authority isolated Resonant TPT State-Variable Filter plugin.
+(Executable_Manifest
+  identity => "com.cubit.vst.filter"
+  version => "0.1.0"
+  requests => [
+    (scheduling "scheduling" 600 5000)
+    (service "launcher" "launcher")
+    (service "logstore" "logstore")]
+  optional => ["scheduling" "logstore"])

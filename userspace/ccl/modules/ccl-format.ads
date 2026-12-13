@@ -37,7 +37,7 @@ package CCL.Format with
 is
    use Interfaces;
 
-   FORMAT_VERSION : constant := 9;
+   FORMAT_VERSION : constant := 10;
    FORMAT_MAGIC   : constant String := "CCLB";
 
    --  Shape codes of data type definitions.

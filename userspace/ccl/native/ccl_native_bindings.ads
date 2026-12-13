@@ -52,4 +52,8 @@ package CCL_Native_Bindings is
    function Snapshots_Control  return CuBit.Handles.Endpoint; --  "snapshots-control"
    --  procmgr scoped Trust Domain management role (Domain_Control_ABI).
    function Domain_Control     return CuBit.Handles.Endpoint; --  "domain-control"
+   --  mixer.svc: self-describing CCL.IPC audio sink (mixer.in, mixer.latency).
+   function Mixer              return CuBit.Handles.Endpoint; --  "mixer"
+   --  usb-audio.svc: live USB Audio (UAC1/UAC2) & USB MIDI 1.0 stream gateway.
+   function USB_Audio          return CuBit.Handles.Endpoint; --  "usb-audio"
 end CCL_Native_Bindings;

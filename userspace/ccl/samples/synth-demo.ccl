@@ -1,0 +1,41 @@
+; CuBit Modular Audio Sizzle Demo (copy/paste lines into CCL Console)
+
+; --- 1. Spawn isolated VST processes (each in its own address space) ---
+spawn osc vst-osc.app
+spawn flt vst-filter.app
+spawn fx vst-fx.app
+spawn s1 vst-scope.app
+spawn s2 vst-scope.app
+(s1.set-label "RAW OSC")
+(s2.set-label "FILTER + FX")
+
+; --- 2. Wire clean 440 Hz sine to raw scope + hardware mixer ---
+(osc.out) |> s1.in
+(osc.out) |> mixer.in
+
+; --- 3. Flip to sawtooth + kick in the Synthwave Arpeggiator ---
+(osc.set-wave "saw")
+(osc.set-note "A2")
+(osc.set-arp "synthwave")
+
+; --- 4. Live-rewire through Filter -> FX -> Scope 2 -> Mixer ---
+; (s1 stays fanned-out on raw osc.out so you see BEFORE vs AFTER live!)
+(osc.out) |> flt.in |> fx.in |> s2.in |> mixer.in
+
+; --- 5. Sculpt the sound live while watching s1 vs s2 diverge ---
+(flt.set-cutoff 700)
+(flt.set-resonance 70)
+(flt.set-lfo 65)
+(fx.set-delay 220)
+(fx.set-drive 45)
+
+; --- 6. Bonus arpeggio & waveform jams ---
+(osc.set-arp "up")
+(osc.set-wave "chord")
+(osc.set-arp "synthwave")
+
+; --- 7. Show live multi-process real-time latency (0 underruns!) ---
+(mixer.latency)
+
+; --- 8. Mic-drop: hot-bypass the whole rack back to raw dry signal ---
+(osc.out) |> mixer.in

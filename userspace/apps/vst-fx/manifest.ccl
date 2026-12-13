@@ -1,0 +1,9 @@
+# Zero-authority isolated Stereo Multi-FX plugin (Ping-Pong Delay + Overdrive + Bitcrusher).
+(Executable_Manifest
+  identity => "com.cubit.vst.fx"
+  version => "0.1.0"
+  requests => [
+    (scheduling "scheduling" 600 5000)
+    (service "launcher" "launcher")
+    (service "logstore" "logstore")]
+  optional => ["scheduling" "logstore"])

@@ -19,5 +19,7 @@
   (start "metrics.svc")
   # Slice C: Hardware security key (PIV/CCID) & RFC 6238 TOTP 2FA broker.
   (start "hwkey.svc")
+  # USB Audio (UAC1/UAC2 Isoch) & USB MIDI 1.0 stream gateway.
+  (start "usb-audio.svc")
   (start "desktop.svc")
 )

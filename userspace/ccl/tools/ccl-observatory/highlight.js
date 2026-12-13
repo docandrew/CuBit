@@ -9,14 +9,17 @@ export const MAXIMUM_DEPTH = 255;
 
 // CCL.Highlighting.Special_Form_Name and Core_Operator_Name, and the
 // built-ins of CCL.Language.Builtin_Name.
-const SPECIAL_FORMS = new Set(['define', 'type', 'let', 'if', 'match', 'fn', 'handler', 'field',
-  'list', 'list-of', 'stream', 'task', '->>', 'and', 'or', 'not']);
+const SPECIAL_FORMS = new Set(['define', 'type', 'alias', 'let', 'if', 'match', 'fn', 'handler', 'field',
+  'with', 'list', 'list-of', 'stream', 'task', '->>', 'and', 'or', 'not']);
 const OPERATORS = new Set(['+', '-', '*', '/', '%', '=', '/=', '<', '<=', '>', '>=', 'add',
   'subtract', 'multiply', 'divide', 'mod', 'modulo', 'equal', 'not-equal', 'less', 'less-equal',
   'greater', 'greater-equal', 'at', 'concat', 'length', 'to-string',
   'each', 'where', 'fold', 'any', 'all', 'first', 'sum', 'range', 'last', 'skip', 'reverse',
-  'sort', 'sort-by', 'count', 'min', 'max', 'contains', 'upper', 'lower', 'trim', 'starts-with',
-  'ends-with', 'index-of', 'replace', 'split', 'join', 'parse-int',
+  'sort', 'sort-by', 'count', 'min', 'max', 'contains',
+  'words', 'lines', 'distinct', 'append', 'push', 'flat-map', 'zip-with', 'take-while', 'drop-while',
+  'upper', 'lower', 'trim', 'trim-start', 'trim-end', 'starts-with',
+  'ends-with', 'index-of', 'replace', 'substr', 'pad-left', 'pad-right', 'split', 'join', 'parse-int',
+  'abs', 'bit-and', 'bit-or', 'bit-xor', 'shift-left', 'shift-right',
   'latest', 'window', 'arrived', 'lost', 'wait']);
 export const COMPLETION_WORDS = [...SPECIAL_FORMS, ...OPERATORS];
 

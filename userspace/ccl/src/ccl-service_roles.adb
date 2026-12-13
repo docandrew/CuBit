@@ -168,6 +168,9 @@ package body CCL.Service_Roles with SPARK_Mode is
       elsif Name = "domain-control" then
          ID := 58;
          Tier := Admin_Control;
+      elsif Name = "usb-audio" then
+         ID := 60;
+         Tier := Standard_Role;
       else
          Found := False;
       end if;

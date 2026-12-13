@@ -1052,6 +1052,23 @@ package body CCL.Language.Views with SPARK_Mode => On is
                   end loop;
                   Emit (")");
                end;
+            when Record_Update =>
+               declare
+                  Shape : constant CCL.Types.Description :=
+                    CCL.Types.Describe (Analysis.Tree.Types, N.Declared_Kind);
+               begin
+                  Emit ((if Style = Lisp then "(with " else "with("));
+                  Child (N.First);
+                  for P in 1 .. Shape.Count loop
+                     if N.Named_Fields (P) then
+                        Emit ((if Style = Lisp then " " else ", "));
+                        Identifier (Shape.Parts (P).Identifier);
+                        Emit (" => ");
+                        Child (N.Components (P));
+                     end if;
+                  end loop;
+                  Emit (")");
+               end;
             when Builtin_Form =>
                if Style = Lisp then Emit ("("); end if;
                Emit (Builtin_Name (N.Builtin));
@@ -1095,7 +1112,7 @@ package body CCL.Language.Views with SPARK_Mode => On is
                      First_Element : Boolean := True;
                   begin
                      --  Long literals continue in chunks chained through Second.
-                     for Step in 0 .. MAX_NESTING loop
+                     for Step in 0 .. Analysis.Tree.Length loop
                         exit when Chunk = NO_NODE or else Chunk >= Analysis.Tree.Length;
                         for P in 1 .. Analysis.Tree.Nodes (Chunk).Element_Count loop
                            if not First_Element then

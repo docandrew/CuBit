@@ -1,2 +1,4 @@
 (Component name => "mixer" kind => (Kind.Service Launcher.Device_Manager)
-  source => (Source.Ada (Ada_Source)))
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/ccl/src" "userspace/lib/audio-vst"]
+    language => Ada_Language.Ada_2022)))

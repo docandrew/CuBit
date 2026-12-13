@@ -345,6 +345,62 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
       elsif Verb = "sysinfo" and then R'Length = 0 then
          Emit ("(wait (sysinfo.outcome (sysinfo.run (Sysinfo_Parameters verbose => false))))",
                Result, Length, Matched);
+      elsif (Verb = "spawn" or else Verb = "start") and then R'Length > 0 then
+         declare
+            Split : Natural := 0;
+         begin
+            for I in R'Range loop
+               if Is_Space (R (I)) then
+                  Split := I;
+                  exit;
+               end if;
+            end loop;
+            if Split > R'First and then Split < R'Last then
+               declare
+                  Alias : constant String := Trim (Strip_Quotes (R (R'First .. Split - 1)));
+                  Prog  : constant String := Trim (Strip_Quotes (R (Split + 1 .. R'Last)));
+               begin
+                  if Alias'Length > 0 and then Prog'Length > 0 then
+                     Emit ("(proc.spawn (Spawn_Process name => " & Quote (Alias) &
+                           " program => " & Quote (Prog) & "))",
+                           Result, Length, Matched);
+                  end if;
+               end;
+            else
+               declare
+                  Prog      : constant String := Trim (Strip_Quotes (R));
+                  Base_From : Integer := Prog'First;
+                  Base_To   : Integer := Prog'Last;
+               begin
+                  if Prog'Length > 0 then
+                     for I in Prog'Range loop
+                        if Prog (I) = '/' and then I < Prog'Last then
+                           Base_From := I + 1;
+                        end if;
+                     end loop;
+                     if Base_To - Base_From + 1 > 4
+                       and then (Prog (Base_To - 3 .. Base_To) = ".app"
+                                 or else Prog (Base_To - 3 .. Base_To) = ".svc")
+                     then
+                        Base_To := Base_To - 4;
+                     end if;
+                     declare
+                        Derived : constant String := Prog (Base_From .. Base_To);
+                     begin
+                        Emit ("(proc.spawn (Spawn_Process name => " & Quote (Derived) &
+                              " program => " & Quote (Prog) & "))",
+                              Result, Length, Matched);
+                     end;
+                  end if;
+               end;
+            end if;
+         end;
+      elsif Verb = "stop" and then R'Length > 0 then
+         Emit ("(proc.stop " & Quote (Trim (Strip_Quotes (R))) & ")",
+               Result, Length, Matched);
+      elsif (Verb = "disconnect" or else Verb = "unsplice") and then R'Length > 0 then
+         Emit ("(proc.disconnect " & Quote (Trim (Strip_Quotes (R))) & ")",
+               Result, Length, Matched);
       end if;
    end Expand_Leading;
 
@@ -363,7 +419,7 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
       Matched := False;
 
       if Cmd = "lines" and then R'Length = 0 then
-         Emit ("(split ""\n"" " & Prev & ")", Result, Length, Matched);
+         Emit ("(lines " & Prev & ")", Result, Length, Matched);
       elsif Cmd = "head" then
          Emit ("(first " & (if R'Length > 0 then R else "10") & " " & Prev & ")",
                Result, Length, Matched);
@@ -401,6 +457,7 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
       "  generations      -> (snapshots.list)        snapshot-show N -> (snapshots.show N)" & ASCII.LF &
       "  storehouse       -> staged artifacts        confirm / rollback [s] -> snapshots" & ASCII.LF &
       "  wc <path>        -> (wc.run ...)            sysinfo      -> (sysinfo.run ...)" & ASCII.LF &
-      "  |> lines / grep / head [n] / tail [n] / count / run / promote <service.svc>");
+      "  spawn [name] <p> -> (proc.spawn ...)        stop / disconnect <name> -> proc.*" & ASCII.LF &
+      "  |> lines / words / distinct / grep / head [n] / tail [n] / count / run / promote <service.svc>");
 
 end CCL.Console_Prelude;

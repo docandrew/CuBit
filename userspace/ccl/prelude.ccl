@@ -1,0 +1,12 @@
+# CuBit Declarative CCL Prelude
+#
+# Short interactive names are ordinary CCL aliases and functions targeting
+# canonical fully-qualified reverse-DNS service endpoints -- never hardcoded
+# Ada string rewriters. Every definition is type-checked against the session's
+# discovered Interface_Catalog and inspectable via :env.
+
+(alias logs com.cubit-os.logstore.observer)
+(alias logs-admin com.cubit-os.logstore.control)
+
+(define (logs (source String)) (List LogItem)
+  (logs.recent source))

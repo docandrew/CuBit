@@ -47,12 +47,77 @@ package body CCL.Text_Operations with SPARK_Mode => On is
                pragma Loop_Invariant (Low <= High and then High <= Subject'Last);
                High := High - 1;
             end loop;
+         when Trim_Start =>
+            while Low <= High and then Is_Blank (Subject (Low)) loop
+               pragma Loop_Invariant (Low <= High and then High <= Subject'Last);
+               Low := Low + 1;
+            end loop;
+         when Trim_End =>
+            while High >= Low and then Is_Blank (Subject (High)) loop
+               pragma Loop_Invariant (Low <= High and then High <= Subject'Last);
+               High := High - 1;
+            end loop;
          when First_Chars => High := Count;
          when Last_Chars => Low := Subject'Length - Count + 1;
          when Skip_Chars => Low := Count + 1;
          when others => High := 0;
       end case;
    end Slice;
+
+   procedure Substring_Bounds
+     (Subject : String; Start, Count : Integer_64;
+      Low : out Positive; High : out Natural)
+   is
+      Available, Take : Natural;
+   begin
+      Low := 1;
+      High := 0;
+      if Count <= 0 or else Start > Integer_64 (Subject'Length) then
+         return;
+      end if;
+      Low := (if Start <= 1 then 1 else Positive (Start));
+      Available := Subject'Length - Low + 1;
+      Take := (if Count >= Integer_64 (Available) then Available else Natural (Count));
+      if Take > 0 then
+         High := Low + Take - 1;
+      end if;
+   end Substring_Bounds;
+
+   procedure Pad
+     (Item : Operation; Subject : String; Width : Integer_64; Fill : String;
+      Result : out String; Length : out String_Length; Status : out Outcome)
+   is
+      Target, Needed : Natural;
+   begin
+      Result := [others => ' '];
+      Length := 0;
+      Status := Done;
+      if Width <= Integer_64 (Subject'Length) then
+         Result (1 .. Subject'Length) := Subject;
+         Length := Subject'Length;
+         return;
+      end if;
+      if Width > Integer_64 (MAX_STRING) then
+         Status := Text_Exhausted;
+         return;
+      end if;
+      Target := Natural (Width);
+      Needed := Target - Subject'Length;
+      if Item = Pad_Left then
+         for I in 0 .. Needed - 1 loop
+            Result (1 + I) :=
+              (if Fill'Length = 0 then ' ' else Fill (1 + (I mod Fill'Length)));
+         end loop;
+         Result (Needed + 1 .. Target) := Subject;
+      else
+         Result (1 .. Subject'Length) := Subject;
+         for I in 0 .. Needed - 1 loop
+            Result (Subject'Length + 1 + I) :=
+              (if Fill'Length = 0 then ' ' else Fill (1 + (I mod Fill'Length)));
+         end loop;
+      end if;
+      Length := Target;
+   end Pad;
 
    function Find (Subject, Pattern : String; From : Positive) return Natural is
    begin
@@ -232,5 +297,43 @@ package body CCL.Text_Operations with SPARK_Mode => On is
          end if;
       end if;
    end Next_Piece;
+
+   procedure Next_Line
+     (Subject : String; Position : in out Positive;
+      Finished : in out Boolean; Low : out Positive; High : out Natural;
+      Found : out Boolean)
+   is
+      End_Pos : Natural := 0;
+   begin
+      Low := 1;
+      High := 0;
+      Found := False;
+      if Finished or else Position > Subject'Length then
+         Finished := True;
+         return;
+      end if;
+      Low := Position;
+      for I in Position .. Subject'Length loop
+         if Subject (I) = ASCII.LF then
+            End_Pos := I;
+            exit;
+         end if;
+      end loop;
+      if End_Pos > 0 then
+         High := End_Pos - 1;
+         Position := End_Pos + 1;
+         if Position > Subject'Length then
+            Finished := True;
+         end if;
+      else
+         High := Subject'Length;
+         Position := Subject'Length + 1;
+         Finished := True;
+      end if;
+      if High >= Low and then Subject (High) = ASCII.CR then
+         High := High - 1;
+      end if;
+      Found := True;
+   end Next_Line;
 
 end CCL.Text_Operations;

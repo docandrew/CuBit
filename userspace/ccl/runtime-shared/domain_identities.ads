@@ -1,0 +1,1 @@
+../../../shared/capabilities/domain_identities.ads

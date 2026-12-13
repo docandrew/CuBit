@@ -1,13 +1,19 @@
 package body USB_Configurations with SPARK_Mode => On is
    type Interface_Kind is
      (Other_Interface, Boot_Mouse, Boot_Keyboard, USB2_Hub, Bulk_Storage,
-      Smart_Card_CCID, FIDO_HID);
+      Smart_Card_CCID, FIDO_HID, MIDI_Streaming, Audio_Control, Audio_Streaming);
    type Candidate is record
       Kind : Interface_Kind := Other_Interface;
       Number : Unsigned_8 := 0;
+      Alt_Setting : Unsigned_8 := 0;
       Protocol : Unsigned_8 := 0;
+      Format_Type : Unsigned_8 := 0;
+      Channels : Unsigned_8 := 0;
+      Subslot_Bytes : Unsigned_8 := 0;
+      Bit_Resolution : Unsigned_8 := 0;
       Expected_Endpoints : Unsigned_8 := 0;
       Seen_Endpoints : Natural range 0 .. Maximum_Descriptor_Bytes := 0;
+      Input_Interrupt : Boolean := False;
       Input, Output, Notify : Endpoint;
       Invalid : Boolean := False;
    end record;
@@ -55,12 +61,59 @@ package body USB_Configurations with SPARK_Mode => On is
             then
                Value.FIDO := (True, Item.Number, Item.Input, Item.Output);
             end if;
-         when Other_Interface => null;
+         when MIDI_Streaming =>
+            if not Value.MIDI.Present and then
+               (Item.Input.Address /= 0 or else Item.Output.Address /= 0)
+            then
+               Value.MIDI :=
+                 (Present         => True,
+                  Number          => Item.Number,
+                  Input_Interrupt => Item.Input_Interrupt,
+                  Input           => Item.Input,
+                  Output          => Item.Output);
+            end if;
+         when Audio_Streaming =>
+            if Item.Alt_Setting /= 0 and then
+               Item.Format_Type = 1 and then
+               Item.Channels in 1 .. 8 and then
+               Item.Subslot_Bytes in 2 .. 4
+            then
+               if Item.Input.Address /= 0 and then not Value.Audio.Capture.Present then
+                  Value.Audio.Capture :=
+                    (Present        => True,
+                     Number         => Item.Number,
+                     Alt_Setting    => Item.Alt_Setting,
+                     Protocol       => Item.Protocol,
+                     Channels       => Item.Channels,
+                     Subslot_Bytes  => Item.Subslot_Bytes,
+                     Bit_Resolution => Item.Bit_Resolution,
+                     Data           => Item.Input,
+                     Feedback       => (others => <>));
+                  Value.Audio.Present := True;
+               elsif Item.Output.Address /= 0 and then not Value.Audio.Playback.Present then
+                  Value.Audio.Playback :=
+                    (Present        => True,
+                     Number         => Item.Number,
+                     Alt_Setting    => Item.Alt_Setting,
+                     Protocol       => Item.Protocol,
+                     Channels       => Item.Channels,
+                     Subslot_Bytes  => Item.Subslot_Bytes,
+                     Bit_Resolution => Item.Bit_Resolution,
+                     Data           => Item.Output,
+                     Feedback       => Item.Notify);
+                  Value.Audio.Present := True;
+               end if;
+            end if;
+         when Audio_Control | Other_Interface => null;
       end case;
    end Retain;
 
    procedure Decode
-     (Data : Bytes; Value : out Configuration; Result : out Decode_Result)
+     (Data       : Bytes;
+      Value      : out Configuration;
+      Result     : out Decode_Result;
+      Vendor_ID  : Unsigned_16 := 0;
+      Product_ID : Unsigned_16 := 0)
    is
       Item : Candidate;
       Parsed : Configuration;
@@ -77,7 +130,6 @@ package body USB_Configurations with SPARK_Mode => On is
       declare
          Frame : constant Bytes (1 .. Data'Length) := Data;
          Position : Positive range 1 .. Maximum_Descriptor_Bytes + 1 := 10;
-         Length : Natural;
       begin
          if Frame (1) /= 9 or else Frame (2) /= 2 or else
             Natural (Frame (3)) + 256 * Natural (Frame (4)) /= Frame'Length
@@ -93,10 +145,12 @@ package body USB_Configurations with SPARK_Mode => On is
             if Frame'Last - Position < 1 then
                return;
             end if;
-            Length := Natural (Frame (Position));
-            if Length < 2 or else Length > Frame'Last - Position + 1 then
-               return;
-            end if;
+            declare
+               Length : constant Natural := Natural (Frame (Position));
+            begin
+               if Length < 2 or else Length > Frame'Last - Position + 1 then
+                  return;
+               end if;
             case Frame (Position + 1) is
                when 4 =>
                   if Length < 9 then
@@ -105,8 +159,9 @@ package body USB_Configurations with SPARK_Mode => On is
                   Retain (Item, Parsed);
                   Item := (others => <>);
                   Item.Number := Frame (Position + 2);
+                  Item.Alt_Setting := Frame (Position + 3);
                   Item.Expected_Endpoints := Frame (Position + 4);
-                  Default_Alternate := Frame (Position + 3) = 0;
+                  Default_Alternate := Item.Alt_Setting = 0;
                   if Default_Alternate then
                      if Seen_Interfaces (Item.Number) or else
                         Interface_Count = Natural (Frame (5))
@@ -146,6 +201,73 @@ package body USB_Configurations with SPARK_Mode => On is
                         Frame (Position + 7) = 0
                      then
                         Item.Kind := FIDO_HID;
+                     elsif Frame (Position + 5) = 1 and then
+                        Frame (Position + 6) = 3
+                     then
+                        Item.Kind := MIDI_Streaming;
+                     elsif Vendor_ID = 16#0582# and then
+                        Frame (Position + 5) = 16#FF# and then
+                        ((Product_ID = 16#00A6# and then Item.Number = 0)
+                         or else Frame (Position + 6) = 3)
+                     then
+                        --  Roland/Edirol vendor-specific USB-MIDI 1.0 quirk:
+                        --  Juno-G (0582:00A6) uses class 0xFF on interface 0
+                        --  with standard 4-byte USB-MIDI packets (Linux ALSA
+                        --  QUIRK_MIDI_FIXED_ENDPOINT); other Roland synths
+                        --  use class 0xFF, subclass 0x03.
+                        Item.Kind := MIDI_Streaming;
+                     elsif Frame (Position + 5) = 1 and then
+                        Frame (Position + 6) = 1
+                     then
+                        Item.Kind := Audio_Control;
+                        Item.Protocol := Frame (Position + 7);
+                        if Parsed.Audio.Control_Number = 0 and then Parsed.Audio.Protocol = 0 then
+                           Parsed.Audio.Control_Number := Item.Number;
+                           Parsed.Audio.Protocol := Frame (Position + 7);
+                        end if;
+                     end if;
+                  elsif Frame (Position + 5) = 1 and then
+                        Frame (Position + 6) = 2
+                  then
+                     --  USB Audio Class 1.0/2.0 AudioStreaming non-zero alt setting
+                     --  carrying active Isochronous IN/OUT PCM endpoints.
+                     Item.Kind := Audio_Streaming;
+                     Item.Protocol := Frame (Position + 7);
+                  end if;
+               when 16#24# =>
+                  --  Class-specific CS_INTERFACE descriptors for UAC1/UAC2.
+                  if Item.Kind = Audio_Control then
+                     --  UAC2 Clock Source descriptor (bDescriptorSubtype = 0x0A,
+                     --  bClockID at offset 3).
+                     if Item.Protocol = 16#20# and then Length >= 8
+                       and then Frame (Position + 2) = 16#0A#
+                       and then Frame (Position + 3) /= 0
+                       and then Parsed.Audio.Clock_ID = 0
+                     then
+                        Parsed.Audio.Clock_ID := Frame (Position + 3);
+                     end if;
+                  elsif Item.Kind = Audio_Streaming then
+                     if Item.Protocol = 16#20# then
+                        if Length >= 16 and then Frame (Position + 2) = 16#01# then
+                           --  UAC2 AS_GENERAL: bFormatType at +5, bNrChannels at +10.
+                           Item.Format_Type := Frame (Position + 5);
+                           Item.Channels := Frame (Position + 10);
+                        elsif Length >= 6 and then Frame (Position + 2) = 16#02# then
+                           --  UAC2 FORMAT_TYPE: bFormatType at +3, bSubslotSize at +4,
+                           --  bBitResolution at +5.
+                           Item.Format_Type := Frame (Position + 3);
+                           Item.Subslot_Bytes := Frame (Position + 4);
+                           Item.Bit_Resolution := Frame (Position + 5);
+                        end if;
+                     else
+                        if Length >= 8 and then Frame (Position + 2) = 16#02# then
+                           --  UAC1 FORMAT_TYPE: bFormatType at +3, bNrChannels at +4,
+                           --  bSubframeSize at +5, bBitResolution at +6.
+                           Item.Format_Type := Frame (Position + 3);
+                           Item.Channels := Frame (Position + 4);
+                           Item.Subslot_Bytes := Frame (Position + 5);
+                           Item.Bit_Resolution := Frame (Position + 6);
+                        end if;
                      end if;
                   end if;
                when 5 =>
@@ -156,8 +278,10 @@ package body USB_Configurations with SPARK_Mode => On is
                   declare
                      Address : constant Unsigned_8 := Frame (Position + 2);
                      Attributes : constant Unsigned_8 := Frame (Position + 3);
-                     Packet : constant Natural := Natural (Frame (Position + 4)) +
+                     Raw_Packet : constant Natural := Natural (Frame (Position + 4)) +
                        256 * Natural (Frame (Position + 5));
+                     Packet : constant Natural := Raw_Packet mod 2048;
+                     Burst  : constant Natural := (Raw_Packet / 2048) mod 4;
                      EP : Endpoint;
                   begin
                      if Default_Alternate then
@@ -167,11 +291,13 @@ package body USB_Configurations with SPARK_Mode => On is
                         Seen_Endpoints (Address) := True;
                      end if;
                      if (Address and 16#70#) /= 0 or else
-                        (Address and 15) = 0 or else Packet not in 1 .. 1024
+                        (Address and 15) = 0 or else Packet not in 1 .. 1024 or else
+                        Burst > 2 or else
+                        (Item.Kind /= Audio_Streaming and then Burst /= 0)
                      then
                         Item.Invalid := True;
                      else
-                        EP := (Address, Packet, Frame (Position + 6));
+                        EP := (Address, Packet, Frame (Position + 6), Burst);
                         case Item.Kind is
                            when Boot_Mouse =>
                               if (Attributes and 3) = 3 and then
@@ -253,14 +379,45 @@ package body USB_Configurations with SPARK_Mode => On is
                               else
                                  Item.Invalid := True;
                               end if;
-                           when Other_Interface => null;
+                           when MIDI_Streaming =>
+                              if (Attributes and 3) = 2 or else (Attributes and 3) = 3 then
+                                 if (Address and 128) /= 0 then
+                                    if Item.Input.Address = 0 then
+                                       Item.Input := EP;
+                                       Item.Input_Interrupt := (Attributes and 3) = 3;
+                                    end if;
+                                 else
+                                    if Item.Output.Address = 0 then
+                                       Item.Output := EP;
+                                    end if;
+                                 end if;
+                              end if;
+                           when Audio_Streaming =>
+                              if (Attributes and 3) = 1 and then EP.Interval /= 0 then
+                                 if (Attributes and 16#30#) = 16#10# and then (Address and 128) /= 0 then
+                                    --  Explicit Isoch IN async feedback endpoint.
+                                    if Item.Notify.Address = 0 then
+                                       Item.Notify := EP;
+                                    end if;
+                                 elsif (Address and 128) /= 0 then
+                                    if Item.Input.Address = 0 then
+                                       Item.Input := EP;
+                                    end if;
+                                 else
+                                    if Item.Output.Address = 0 then
+                                       Item.Output := EP;
+                                    end if;
+                                 end if;
+                              end if;
+                           when Audio_Control | Other_Interface => null;
                         end case;
                      end if;
                   end;
                when 2 => return; -- A second configuration is not a child.
                when others => null; -- Class/companion descriptors are skipped.
             end case;
-            Position := Position + Length;
+               Position := Position + Length;
+            end;
          end loop;
          if Interface_Count /= Natural (Frame (5)) then
             return;

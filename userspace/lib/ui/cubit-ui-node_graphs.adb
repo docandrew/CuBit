@@ -573,7 +573,7 @@ package body CuBit.UI.Node_Graphs is
    end Draw_Icon_Button;
 
    ---------------------------------------------------------------------------
-   --  Antialiased circular 3D beveled port socket (smooth 7px diameter)
+   --  Antialiased circular 3D beveled metallic port socket (9px diameter)
    ---------------------------------------------------------------------------
    procedure Draw_Port
      (C      : Canvas;
@@ -582,28 +582,35 @@ package body CuBit.UI.Node_Graphs is
       Fill   : Color;
       Hot    : Boolean := False)
    is
-      Ring_Dark : constant Color := 16#0E141C#;
-      Ring_Hi   : constant Color := (if Hot then 16#FFFFFF# else 16#D4E4F4#);
-      --  Squared radii in 16x16 quarter-pixel units (1.0 px = 16, R^2 = 256).
-      R_Outer : constant Integer := (if Hot then 62 else 54);  --  ~3.8px / ~3.4px
-      R_Inner : constant Integer := (if Hot then 44 else 38);  --  ~2.75px / ~2.35px
+      Ring_Dark  : constant Color := 16#0A0F16#;
+      Ring_Metal : constant Color := (if Hot then 16#DCE8F5# else 16#4F637A#);
+      Ring_Hi    : constant Color := 16#FFFFFF#;
+      --  Radii in 1/16 px units (1.0 px = 16).
+      R_Outer : constant Integer := (if Hot then 82 else 72);  --  5.1 px / 4.5 px
+      R_Metal : constant Integer := (if Hot then 68 else 58);  --  4.25 px / 3.6 px
+      R_Inner : constant Integer := (if Hot then 52 else 42);  --  3.25 px / 2.6 px
    begin
-      if CX < Integer (Bounds.x) + 4 or else CX + 4 > Integer (Bounds.x + Bounds.w)
-        or else CY < Integer (Bounds.y) + 4 or else CY + 4 > Integer (Bounds.y + Bounds.h)
+      if CX < Integer (Bounds.x) + 6 or else CX + 6 > Integer (Bounds.x + Bounds.w)
+        or else CY < Integer (Bounds.y) + 6 or else CY + 6 > Integer (Bounds.y + Bounds.h)
       then
          return;
       end if;
-      for DY in -4 .. 4 loop
-         for DX in -4 .. 4 loop
+      for DY in -5 .. 5 loop
+         for DX in -5 .. 5 loop
             declare
-               Dist : constant Integer := Integer (ISqrt (Integer_64 ((DX * 16) * (DX * 16) + (DY * 16) * (DY * 16))));
+               Dist    : constant Integer := Integer (ISqrt (Integer_64 ((DX * 16) * (DX * 16) + (DY * 16) * (DY * 16))));
                Out_Cov : constant Integer :=
                  Integer'Max (0, Integer'Min (255, ((R_Outer + 8 - Dist) * 255) / 16));
+               Met_Cov : constant Integer :=
+                 Integer'Max (0, Integer'Min (255, ((R_Metal + 8 - Dist) * 255) / 16));
                In_Cov  : constant Integer :=
                  Integer'Max (0, Integer'Min (255, ((R_Inner + 8 - Dist) * 255) / 16));
             begin
                if Out_Cov > 0 then
                   Blend_Clipped (C, Bounds, CX + DX, CY + DY, Ring_Dark, Unsigned_8 (Out_Cov));
+               end if;
+               if Met_Cov > 0 then
+                  Blend_Clipped (C, Bounds, CX + DX, CY + DY, Ring_Metal, Unsigned_8 (Met_Cov));
                end if;
                if In_Cov > 0 then
                   Blend_Clipped (C, Bounds, CX + DX, CY + DY, Fill, Unsigned_8 (In_Cov));
@@ -611,12 +618,12 @@ package body CuBit.UI.Node_Graphs is
             end;
          end loop;
       end loop;
-      --  Soft specular glint top-left of socket core
-      Blend_Clipped (C, Bounds, CX - 1, CY - 1, Ring_Hi, 180);
+      --  Soft specular glint top-left of jack LED core
+      Blend_Clipped (C, Bounds, CX - 1, CY - 1, Ring_Hi, (if Hot then 235 else 185));
    end Draw_Port;
 
    ---------------------------------------------------------------------------
-   --  Sleek 40-segment antialiased cubic Bezier curve + tangent flow chevron
+   --  Sleek 40-segment antialiased cubic Bezier patch cord + tangent chevron
    ---------------------------------------------------------------------------
    procedure Draw_Bezier_Wire
      (C          : Canvas;
@@ -625,83 +632,142 @@ package body CuBit.UI.Node_Graphs is
       X2, Y2     : Integer;
       Wire_Color : Color;
       Hot        : Boolean := False;
-      Show_Ports : Boolean := True)
+      Show_Ports : Boolean := True;
+      Dip_Y      : Integer := 0)
    is
-      Active : constant Rect := Clamp_Rect (C, Bounds);
-      Steps : constant Integer_64 := 40;
-      Denom : constant Integer_64 := Steps * Steps * Steps;
-      DX    : constant Integer :=
-        (if X2 >= X1 then Integer'Max (16, Integer'Min (160, (X2 - X1) * 45 / 100))
-         else Integer'Max (48, Integer'Min (180, (X1 - X2) / 3 + 36)));
-      Hull_Min_X : constant Integer := Integer'Min (Integer'Min (X1, X2), Integer'Min (X1 + DX, X2 - DX)) - 6;
-      Hull_Max_X : constant Integer := Integer'Max (Integer'Max (X1, X2), Integer'Max (X1 + DX, X2 - DX)) + 6;
-      Hull_Min_Y : constant Integer := Integer'Min (Y1, Y2) - 6;
-      Hull_Max_Y : constant Integer := Integer'Max (Y1, Y2) + 8;
-      P0X : constant Integer_64 := Integer_64 (X1) * Integer_64 (FP_One);
-      P0Y : constant Integer_64 := Integer_64 (Y1) * Integer_64 (FP_One);
-      P1X : constant Integer_64 := Integer_64 (X1 + DX) * Integer_64 (FP_One);
-      P1Y : constant Integer_64 := Integer_64 (Y1) * Integer_64 (FP_One);
-      P2X : constant Integer_64 := Integer_64 (X2 - DX) * Integer_64 (FP_One);
-      P2Y : constant Integer_64 := Integer_64 (Y2) * Integer_64 (FP_One);
-      P3X : constant Integer_64 := Integer_64 (X2) * Integer_64 (FP_One);
-      P3Y : constant Integer_64 := Integer_64 (Y2) * Integer_64 (FP_One);
-      Shadow_Col : constant Color := 16#080C12#;
-      Prev_X : Integer := Integer (P0X);
-      Prev_Y : Integer := Integer (P0Y);
-      Mid_X  : Integer := Integer ((P0X + P3X) / 2);
-      Mid_Y  : Integer := Integer ((P0Y + P3Y) / 2);
-      Tan_X  : Integer := FP_One;
-      Tan_Y  : Integer := 0;
+      Active     : constant Rect := Clamp_Rect (C, Bounds);
+      Shadow_Col : constant Color := 16#060A10#;
+      Core_Col   : constant Color := (if Hot then 16#FFFFFF# else Wire_Color);
+
+      procedure Draw_Arc
+        (AX, AY, BX, BY : Integer;
+         C1X, C1Y, C2X, C2Y : Integer;
+         Mid_Out_X, Mid_Out_Y : out Integer;
+         Tan_Out_X, Tan_Out_Y : out Integer)
+      is
+         Steps  : constant Integer_64 := 36;
+         Denom  : constant Integer_64 := Steps * Steps * Steps;
+         P0X    : constant Integer_64 := Integer_64 (AX) * Integer_64 (FP_One);
+         P0Y    : constant Integer_64 := Integer_64 (AY) * Integer_64 (FP_One);
+         P1X    : constant Integer_64 := Integer_64 (C1X) * Integer_64 (FP_One);
+         P1Y    : constant Integer_64 := Integer_64 (C1Y) * Integer_64 (FP_One);
+         P2X    : constant Integer_64 := Integer_64 (C2X) * Integer_64 (FP_One);
+         P2Y    : constant Integer_64 := Integer_64 (C2Y) * Integer_64 (FP_One);
+         P3X    : constant Integer_64 := Integer_64 (BX) * Integer_64 (FP_One);
+         P3Y    : constant Integer_64 := Integer_64 (BY) * Integer_64 (FP_One);
+         Hull_Min_X : constant Integer := Integer'Min (Integer'Min (AX, BX), Integer'Min (C1X, C2X)) - 6;
+         Hull_Max_X : constant Integer := Integer'Max (Integer'Max (AX, BX), Integer'Max (C1X, C2X)) + 6;
+         Hull_Min_Y : constant Integer := Integer'Min (Integer'Min (AY, BY), Integer'Min (C1Y, C2Y)) - 6;
+         Hull_Max_Y : constant Integer := Integer'Max (Integer'Max (AY, BY), Integer'Max (C1Y, C2Y)) + 8;
+         Prev_X : Integer := Integer (P0X);
+         Prev_Y : Integer := Integer (P0Y);
+      begin
+         Mid_Out_X := Integer ((P0X + P3X) / 2);
+         Mid_Out_Y := Integer ((P0Y + P3Y) / 2);
+         Tan_Out_X := FP_One;
+         Tan_Out_Y := 0;
+         if Hull_Max_X < Integer (Active.x)
+           or else Hull_Min_X > Integer (Active.x + Active.w)
+           or else Hull_Max_Y < Integer (Active.y)
+           or else Hull_Min_Y > Integer (Active.y + Active.h)
+         then
+            return;
+         end if;
+         for S in 1 .. Steps loop
+            declare
+               T  : constant Integer_64 := S;
+               U  : constant Integer_64 := Steps - T;
+               B0 : constant Integer_64 := U * U * U;
+               B1 : constant Integer_64 := 3 * U * U * T;
+               B2 : constant Integer_64 := 3 * U * T * T;
+               B3 : constant Integer_64 := T * T * T;
+               NX : constant Integer := Integer ((B0 * P0X + B1 * P1X + B2 * P2X + B3 * P3X) / Denom);
+               NY : constant Integer := Integer ((B0 * P0Y + B1 * P1Y + B2 * P2Y + B3 * P3Y) / Denom);
+               Last_Seg : constant Boolean := S = Steps;
+            begin
+               --  Soft drop shadow (+1.5 px)
+               Draw_AA_Segment
+                 (C, Active, Prev_X, Prev_Y + 384, NX, NY + 384,
+                  Shadow_Col, Opacity => 80, Wide => False, Include_End => Last_Seg);
+               --  Luminous outer patch-cord halo
+               Draw_AA_Segment
+                 (C, Active, Prev_X, Prev_Y, NX, NY,
+                  Wire_Color, Opacity => (if Hot then 120 else 50), Wide => True, Include_End => Last_Seg);
+               --  Crisp primary wire core
+               Draw_AA_Segment
+                 (C, Active, Prev_X, Prev_Y, NX, NY,
+                  Core_Col, Opacity => 245, Wide => False, Include_End => Last_Seg);
+               if S = Steps / 2 then
+                  Mid_Out_X := NX;
+                  Mid_Out_Y := NY;
+                  Tan_Out_X := NX - Prev_X;
+                  Tan_Out_Y := NY - Prev_Y;
+               end if;
+               Prev_X := NX;
+               Prev_Y := NY;
+            end;
+         end loop;
+      end Draw_Arc;
+
+      Mid_X : Integer := ((X1 + X2) / 2) * FP_One;
+      Mid_Y : Integer := ((Y1 + Y2) / 2) * FP_One;
+      Tan_X : Integer := FP_One;
+      Tan_Y : Integer := 0;
    begin
-      --  Fast convex-hull rejection against the active repair clip!
-      if Is_Empty (Active)
-        or else Hull_Max_X < Integer (Active.x)
-        or else Hull_Min_X > Integer (Active.x + Active.w)
-        or else Hull_Max_Y < Integer (Active.y)
-        or else Hull_Min_Y > Integer (Active.y + Active.h)
-      then
+      if Is_Empty (Active) then
          return;
       end if;
-      --  Evaluate & render 40 subpixel-antialiased segments in pure 64-bit integer math.
-      for S in 1 .. Steps loop
-         declare
-            T  : constant Integer_64 := S;
-            U  : constant Integer_64 := Steps - T;
-            B0 : constant Integer_64 := U * U * U;
-            B1 : constant Integer_64 := 3 * U * U * T;
-            B2 : constant Integer_64 := 3 * U * T * T;
-            B3 : constant Integer_64 := T * T * T;
-            NX : constant Integer := Integer ((B0 * P0X + B1 * P1X + B2 * P2X + B3 * P3X) / Denom);
-            NY : constant Integer := Integer ((B0 * P0Y + B1 * P1Y + B2 * P2Y + B3 * P3Y) / Denom);
-            Last_Seg : constant Boolean := S = Steps;
-         begin
-            --  Subtle soft drop shadow (+1.25 px below)
-            Draw_AA_Segment
-              (C, Active, Prev_X, Prev_Y + 320, NX, NY + 320,
-               Shadow_Col, Opacity => 64, Wide => False, Include_End => Last_Seg);
-            --  Sleek antialiased wire (~1.15 px normal; ~1.7 px luminous when hot)
-            Draw_AA_Segment
-              (C, Active, Prev_X, Prev_Y, NX, NY,
-               Wire_Color, Opacity => (if Hot then 255 else 235), Wide => Hot, Include_End => Last_Seg);
-            if S = Steps / 2 then
-               Mid_X := NX;
-               Mid_Y := NY;
-               Tan_X := NX - Prev_X;
-               Tan_Y := NY - Prev_Y;
-            end if;
-            Prev_X := NX;
-            Prev_Y := NY;
-         end;
-      end loop;
 
-      --  Tangent-aligned sleek antialiased directional flow chevron at t = 0.5
+      if Dip_Y /= 0 then
+         --  Graceful Eurorack-style draped C1-smooth double Bezier passing cleanly
+         --  through bottom apex (Apex_X, Dip_Y) with horizontal tangent!
+         declare
+            Apex_X : constant Integer := (X1 + X2) / 2;
+            Span_1 : constant Integer := Integer'Max (24, abs (Apex_X - X1) * 45 / 100);
+            Span_2 : constant Integer := Integer'Max (24, abs (X2 - Apex_X) * 45 / 100);
+            Stub   : constant Integer := 22;
+            Dir    : constant Integer := (if X2 >= X1 then 1 else -1);
+            Dummy_X, Dummy_Y, Dummy_TX, Dummy_TY : Integer;
+         begin
+            Draw_Arc
+              (AX => X1, AY => Y1, BX => Apex_X, BY => Dip_Y,
+               C1X => X1 + Stub, C1Y => Y1,
+               C2X => Apex_X - Dir * Span_1, C2Y => Dip_Y,
+               Mid_Out_X => Dummy_X, Mid_Out_Y => Dummy_Y,
+               Tan_Out_X => Dummy_TX, Tan_Out_Y => Dummy_TY);
+            Draw_Arc
+              (AX => Apex_X, AY => Dip_Y, BX => X2, BY => Y2,
+               C1X => Apex_X + Dir * Span_2, C1Y => Dip_Y,
+               C2X => X2 - Stub, C2Y => Y2,
+               Mid_Out_X => Dummy_X, Mid_Out_Y => Dummy_Y,
+               Tan_Out_X => Dummy_TX, Tan_Out_Y => Dummy_TY);
+            Mid_X := Apex_X * FP_One;
+            Mid_Y := Dip_Y * FP_One;
+            Tan_X := Dir * FP_One;
+            Tan_Y := 0;
+         end;
+      else
+         declare
+            DX : constant Integer :=
+              (if X2 >= X1 then Integer'Max (22, Integer'Min (160, (X2 - X1) * 48 / 100))
+               else Integer'Max (48, Integer'Min (180, (X1 - X2) / 3 + 36)));
+         begin
+            Draw_Arc
+              (AX => X1, AY => Y1, BX => X2, BY => Y2,
+               C1X => X1 + DX, C1Y => Y1,
+               C2X => X2 - DX, C2Y => Y2,
+               Mid_Out_X => Mid_X, Mid_Out_Y => Mid_Y,
+               Tan_Out_X => Tan_X, Tan_Out_Y => Tan_Y);
+         end;
+      end if;
+
+      --  Tangent-aligned sleek antialiased directional flow chevron
       declare
          Len : constant Integer_64 :=
            ISqrt (Integer_64 (Tan_X) * Integer_64 (Tan_X) + Integer_64 (Tan_Y) * Integer_64 (Tan_Y));
       begin
          if Len > 8 then
             declare
-               --  Unit tangent (UX, UY) and perpendicular (PX, PY) scaled to 256.
                UX : constant Integer := Integer ((Integer_64 (Tan_X) * 256) / Len);
                UY : constant Integer := Integer ((Integer_64 (Tan_Y) * 256) / Len);
                PX : constant Integer := -UY;
@@ -713,8 +779,8 @@ package body CuBit.UI.Node_Graphs is
                W2_X  : constant Integer := Mid_X - (UX * 5) / 2 - (PX * 11) / 4;
                W2_Y  : constant Integer := Mid_Y - (UY * 5) / 2 - (PY * 11) / 4;
             begin
-               Draw_AA_Segment (C, Active, W1_X, W1_Y, Tip_X, Tip_Y, Wire_Color, Opacity => 240, Wide => False, Include_End => True);
-               Draw_AA_Segment (C, Active, W2_X, W2_Y, Tip_X, Tip_Y, Wire_Color, Opacity => 240, Wide => False, Include_End => True);
+               Draw_AA_Segment (C, Active, W1_X, W1_Y, Tip_X, Tip_Y, Core_Col, Opacity => 250, Wide => Hot, Include_End => True);
+               Draw_AA_Segment (C, Active, W2_X, W2_Y, Tip_X, Tip_Y, Core_Col, Opacity => 250, Wide => Hot, Include_End => True);
             end;
          end if;
       end;

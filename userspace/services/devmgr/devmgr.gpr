@@ -11,8 +11,9 @@ project Devmgr is
        "../../lib/acpi",
        --  gpio.drv's admin wire (OP_GPIO_ADMIT_SINK), used read-only.
        "../gpio/lib",
-       --  USB CCID System-only IPC protocol (Slice C).
-       "../../lib/auth");
+       --  USB CCID & USB Audio/MIDI System-only IPC protocols.
+       "../../lib/auth",
+       "../../lib/audio-vst");
 
     for Main use ("main.adb");
 
@@ -27,6 +28,7 @@ project Devmgr is
        --  The renderer report (GPU-014): devmgr's copy (the wire is the runtime's).
        "devmgr_graphics_report.ads", "devmgr_graphics_report.adb",
        "usb_ccid_protocol.ads",
+       "usb_music_protocol.ads",
        --  The root stop's driver stage (PWR-003).
        "devmgr_driver_stops.ads", "devmgr_driver_stops.adb",
        --  Message-signaled interrupts (docs/msi-interrupts.md).

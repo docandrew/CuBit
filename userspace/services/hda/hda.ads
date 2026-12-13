@@ -189,11 +189,12 @@ package HDA is
    DMA_ORDER         : constant Unsigned_64 := 5;   --  32 pages = 128KB
    DMA_PAGES         : constant Unsigned_64 := 32;
 
-   --  PCM buffer size per BDL entry (1024 bytes = 256 frames stereo 16-bit)
+   --  PCM buffer size per BDL entry (1024 bytes = 256 frames stereo 16-bit = 5.33 ms)
    PCM_PERIOD_BYTES  : constant Unsigned_32 := 1024;
-   --  Number of cyclic playback periods.
-   NUM_BDL_ENTRIES   : constant := 32;
-   PCM_BUFFER_PAGES  : constant := 8;
+   --  Number of cyclic playback periods (3 periods = 16.0 ms ring, 10.7 ms DAC lead;
+   --  kept tight for live real-time MIDI/audio monitoring on SCHED-001).
+   NUM_BDL_ENTRIES   : constant := 3;
+   PCM_BUFFER_PAGES  : constant := 1;
 
    ---------------------------------------------------------------------------
    --  CORB/RIRB entry types

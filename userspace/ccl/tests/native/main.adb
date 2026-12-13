@@ -3,9 +3,11 @@ with CCL.Evaluation;
 with CCL.List_Operations;
 with Ada.Text_IO; use Ada.Text_IO;
 with CCL.Sessions;
+with IPC_Tests;
 with Interfaces; use Interfaces;
 with CCL.VM; use CCL.VM;
 with CCL.Language;
+with CCL.Language.Views;
 with CCL.Types;
 with CCL.Catalog;
 with CCL.Interfaces.Clock;
@@ -927,11 +929,23 @@ procedure Main is
          Outcome.List_Text.Data (1 .. Natural (Outcome.List_Text_Ends (1))) = "abx",
          "a String is captured");
       CCL.Evaluation.Evaluate
-        ("(let ((xs [1 2])) (let ((f (fn ((n Integer)) (length xs)))) (f 1)))", 512, Outcome);
+        ("(let ((xs [1 2])) (let ((f (fn ((n Integer)) (+ n (length xs))))) (f 10)))", 512, Outcome);
+      Check
+        (Outcome.Status = CCL.Language.Succeeded and then Outcome.Result_Value.Integer = 12,
+         "capturing a list succeeds");
+      CCL.Evaluation.Evaluate
+        ("(type Pair (record (a Integer) (b Integer))) " &
+         "(let ((p (Pair 10 32))) (let ((f (fn ((n Integer)) (+ n (+ (field p a) (field p b)))))) (f 0)))",
+         512, Outcome);
+      Check
+        (Outcome.Status = CCL.Language.Succeeded and then Outcome.Result_Value.Integer = 42,
+         "capturing a record succeeds");
+      CCL.Evaluation.Evaluate
+        ("(let ((g (fn ((n Integer)) (+ n 1)))) (let ((f (fn ((n Integer)) (g n)))) (f 1)))", 512, Outcome);
       Check
         (Outcome.Status = CCL.Language.Type_Check_Failed and then
          Outcome.Diagnostic = CCL.Language.Lambda_Capture_Unsupported,
-         "capturing a list is reported clearly");
+         "capturing a function is reported clearly");
       CCL.Evaluation.Evaluate
         ("(let ((a 1)) (let ((b 2)) (let ((c 3)) (let ((d 4)) (let ((e 5)) " &
          "(let ((f (fn ((n Integer)) (+ a (+ b (+ c (+ d (+ e n)))))))) (f 0)))))))", 512, Outcome);
@@ -984,7 +998,7 @@ procedure Main is
       Check
         (Outcome.Status = CCL.Language.Succeeded and then Outcome.Result_Value.Integer = 0,
          "an empty range");
-      CCL.Evaluation.Evaluate ("(range 1 100000)", 256, Outcome);
+      CCL.Evaluation.Evaluate ("(range 1 5000000)", 256, Outcome);
       Check
         (Outcome.Status = CCL.Language.Evaluation_List_Storage_Exhausted,
          "a range beyond the list region is a typed failure");
@@ -1632,7 +1646,7 @@ procedure Main is
          Same ("(range 1 5)", "CCLB range");
          Same ("(range 5 1)", "CCLB an empty range");
          Same ("(range -2 2)", "CCLB a range across zero");
-         Same ("(range 1 5000)", "CCLB a range past the region fails");
+         Same ("(range 1 5000000)", "CCLB a range past the region fails");
          Same ("(range -9223372036854775807 9223372036854775807)", "CCLB a range past any span fails");
          Same ("(split "","" ""a,b,,c"")", "CCLB split on a separator");
          Same ("(split """" ""  hello   world "")", "CCLB split into words");
@@ -2142,7 +2156,7 @@ procedure Main is
          if Format_Status = CCL.Format.Format_Valid then
             Execute (Decoded, 64, Outcome);
             Check (Outcome.Status = Completed and then Outcome.Has_Literal and then
-                   Natural (Outcome.Literal_Length) = String\'("(K.Boxed (L ""m"" 5))")\'Length,
+                   Natural (Outcome.Literal_Length) = String'("(K.Boxed (L ""m"" 5))")'Length,
                    "run records decoded from a module");
          end if;
       end;
@@ -2635,7 +2649,7 @@ procedure Main is
               Unsigned_8 (CCL.Imports.Transfer_Mode'Enum_Rep (Candidate.Imports (0).Transfer));
             --  [argument, result, authority, ownership, local, transfer, ...
             Import_Head : constant Module_Patches.Bytes :=
-              [16#93#, 0, 0, Authority, 0, 0, Transfer];
+              [16#95#, 0, 0, Authority, 0, 0, Transfer];
             Found : Boolean;
             Zero_Digest : constant Module_Patches.Bytes (1 .. 34) :=
               [1 => 16#58#, 2 => 16#20#, others => 0];
@@ -2644,7 +2658,7 @@ procedure Main is
             Length_2 := Length;
             Module_Patches.Replace
               (Data_2, Length_2, Import_Head,
-               [16#93#, 0, 0, Authority, 0, 0, 16#18#, 16#63#], Found);
+               [16#95#, 0, 0, Authority, 0, 0, 16#18#, 16#63#], Found);
             Decode
               (Data_2, Length_2, Decoded_Candidate, Decoded_Linkage,
                Decoded_Limits, Error, Validation);
@@ -3276,6 +3290,264 @@ procedure Main is
         (Error = CI.Import_Valid and then State (Env, 0) = Available,
          "borrow returns only on terminal completion");
    end Test_Import_Lifecycle;
+   procedure Test_Shell_Builtins is
+      Outcome : CCL.Language.Interpretation_Result;
+      Basic_Out : CCL.Language.Views.Conversion;
+      Empty_Catalog : CCL.Catalog.Interface_Catalog;
+
+      procedure Expect_Int (Source : String; Expected : Integer_64; Label : String) is
+      begin
+         CCL.Evaluation.Evaluate (Source, 50_000, Outcome);
+         Check (Outcome.Status = CCL.Language.Succeeded and then
+                CCL.Language.Has_Scalar (Outcome) and then
+                Outcome.Result_Value.Kind = Integer_Value and then
+                Outcome.Result_Value.Integer = Expected,
+                Label & " (got " & CCL.Language.Interpretation_Status'Image (Outcome.Status) &
+                " / " & Integer_64'Image (Outcome.Result_Value.Integer) & ")");
+      end Expect_Int;
+
+      procedure Expect_Text (Source : String; Expected : String; Label : String) is
+      begin
+         CCL.Evaluation.Evaluate (Source, 50_000, Outcome);
+         Check (Outcome.Status = CCL.Language.Succeeded and then
+                Outcome.Has_Text and then
+                Outcome.Result_Text.Data (1 .. Outcome.Result_Text.Length) = Expected,
+                Label & " (got " & CCL.Language.Interpretation_Status'Image (Outcome.Status) &
+                " / '" & Outcome.Result_Text.Data (1 .. Outcome.Result_Text.Length) & "')");
+      end Expect_Text;
+
+      procedure Expect_Status
+        (Source : String; Expected : CCL.Language.Interpretation_Status; Label : String) is
+      begin
+         CCL.Evaluation.Evaluate (Source, 50_000, Outcome);
+         Check (Outcome.Status = Expected,
+                Label & " (got " & CCL.Language.Interpretation_Status'Image (Outcome.Status) & ")");
+      end Expect_Status;
+   begin
+      --  Text built-ins: trim-start, trim-end, substr, pad-left, pad-right.
+      Expect_Text ("(trim-start ""  hi  "")", "hi  ", "trim-start strips leading blanks");
+      Expect_Text ("(trim-end ""  hi  "")", "  hi", "trim-end strips trailing blanks");
+      Expect_Text ("(trim-start ""   "")", "", "trim-start all blanks");
+      Expect_Text ("(trim-end ""   "")", "", "trim-end all blanks");
+      Expect_Text ("(substr 2 3 ""abcdef"")", "bcd", "substr middle slice");
+      Expect_Text ("(substr 1 10 ""abc"")", "abc", "substr clamps length");
+      Expect_Text ("(substr -2 2 ""abcdef"")", "ab", "substr clamps start < 1");
+      Expect_Text ("(substr 10 3 ""abc"")", "", "substr past end returns empty");
+      Expect_Text ("(substr 2 0 ""abc"")", "", "substr zero length returns empty");
+      Expect_Text ("(pad-left 5 ""0"" ""42"")", "00042", "pad-left zeros");
+      Expect_Text ("(pad-right 6 ""."" ""hi"")", "hi....", "pad-right dots");
+      Expect_Text ("(pad-left 4 """" ""hi"")", "  hi", "pad-left empty fill defaults to space");
+      Expect_Text ("(pad-left 6 ""ab"" ""X"")", "ababaX", "pad-left multi-char fill cycles");
+      Expect_Text ("(pad-right 2 ""0"" ""hello"")", "hello", "pad-right no-op when already wide");
+      Expect_Status ("(pad-left 10000 ""0"" ""x"")", CCL.Language.Evaluation_Text_Storage_Exhausted,
+                     "pad-left past MAX_STRING traps");
+
+      --  List built-ins: words, lines, distinct, append, push, list index-of.
+      Expect_Text ("(->> ""  alpha   beta\tgamma  "" words (join "",""))", "alpha,beta,gamma",
+                   "words splits whitespace");
+      Expect_Int ("(length (words ""   ""))", 0, "words on blanks is empty");
+      Expect_Text ("(->> ""one\ntwo\nthree\n"" lines (join ""|""))", "one|two|three",
+                   "lines strips trailing LF");
+      Expect_Text ("(->> ""a\r\nb\r\n"" lines (join ""|""))", "a|b",
+                   "lines strips CRLF");
+      Expect_Text ("(->> ""a\n\nb"" lines (join ""|""))", "a||b",
+                   "lines preserves interior empty lines");
+      Expect_Int ("(length (lines """"))", 0, "lines on empty string is empty");
+      Expect_Int ("(->> [3 1 2 1 3 4 2] distinct sum)", 10, "distinct integers");
+      Expect_Text ("(->> [""b"" ""a"" ""b"" ""c"" ""a""] distinct (join """"))", "bac",
+                   "distinct strings preserve first-seen order");
+      Expect_Int ("(->> [1 2] (append [3 4 5]) length)", 5, "append length");
+      Expect_Int ("(at (->> [10 20] (append [30 40])) 3)", 30, "append preserves xs then extra order");
+      Expect_Int ("(->> [1 2] (push 3) (push 4) sum)", 10, "push appends elements");
+      Expect_Int ("(at (->> [1 2] (push 9)) 3)", 9, "push places element at end");
+      Expect_Int ("(sum (fold (fn (acc x) (push (* x 2) acc)) (list-of Integer) [1 2 3]))", 12,
+                  "push builds list inside fold");
+      Expect_Int ("(index-of 30 [10 20 30 40])", 3, "index-of found in int list");
+      Expect_Int ("(index-of 99 [10 20 30])", 0, "index-of absent in int list");
+      Expect_Int ("(index-of ""b"" [""a"" ""b"" ""c""])", 2, "index-of found in string list");
+      Expect_Int ("(index-of ""bc"" ""abcd"")", 2, "index-of still works on strings");
+
+      --  Higher-order list built-ins: flat-map, zip-with, take-while, drop-while.
+      Expect_Int ("(->> [1 2 3] (flat-map (fn (n) (range 1 n))) sum)", 10,
+                  "flat-map flattens generated lists");
+      Expect_Int ("(length (flat-map (fn (n) (list-of Integer)) [1 2 3]))", 0,
+                  "flat-map returning empty lists");
+      Expect_Int ("(sum (zip-with (fn (a b) (* a b)) [2 3 4] [10 20]))", 80,
+                  "zip-with stops at shorter list");
+      Expect_Text ("(join "","" (zip-with (fn (a b) (concat a (to-string b))) [""x"" ""y""] [1 2]))",
+                   "x1,y2", "zip-with across heterogeneous list types");
+      Expect_Int ("(->> [2 4 6 3 8] (take-while (fn (n) (= (% n 2) 0))) sum)", 12,
+                  "take-while stops at first false");
+      Expect_Int ("(->> [2 4 6 3 8] (drop-while (fn (n) (= (% n 2) 0))) sum)", 11,
+                  "drop-while keeps suffix from first false");
+      Expect_Int ("(length (drop-while (fn (n) (> n 0)) [1 2 3]))", 0,
+                  "drop-while dropping all elements");
+
+      --  Scalar math & bitwise built-ins.
+      Expect_Int ("(abs -42)", 42, "abs negative");
+      Expect_Int ("(abs 42)", 42, "abs positive");
+      Expect_Int ("(abs 0)", 0, "abs zero");
+      Expect_Status ("(abs (- -9223372036854775807 1))", CCL.Language.Evaluation_Overflow,
+                     "abs Integer_64'First overflows");
+      Expect_Int ("(bit-and 15 6)", 6, "bit-and");
+      Expect_Int ("(bit-or 8 5)", 13, "bit-or");
+      Expect_Int ("(bit-xor 15 6)", 9, "bit-xor");
+      Expect_Int ("(shift-left 1 10)", 1024, "shift-left");
+      Expect_Int ("(shift-right 1024 3)", 128, "shift-right");
+      Expect_Int ("(shift-right -1 60)", 15, "shift-right is logical on unsigned bits");
+      Expect_Status ("(shift-left 1 64)", CCL.Language.Evaluation_Overflow, "shift-left >= 64 traps");
+      Expect_Status ("(shift-right 1 -1)", CCL.Language.Evaluation_Overflow, "shift-right < 0 traps");
+
+      --  Multi-binding let (sequential let*).
+      Expect_Int ("(let ((a 10) (b (+ a 5)) (c (* b 2))) (+ a (+ b c)))", 55,
+                  "multi-binding sequential let");
+
+      --  Record update (with record field => value ...).
+      Expect_Int
+        ("(type Pt (record (x Integer) (y Integer) (z Integer))) " &
+         "(let ((p (Pt 1 2 3)) (q (with p y => 20 z => (+ (field p z) 100)))) " &
+         "  (+ (field q x) (+ (field q y) (field q z))))",
+         124, "with updates named fields and preserves untouched fields");
+      Expect_Status
+        ("(type Pt (record (x Integer) (y Integer))) (with (Pt 1 2) nope => 3)",
+         CCL.Language.Type_Check_Failed, "with rejects unknown field");
+      Expect_Status
+        ("(type Pt (record (x Integer) (y Integer))) (with (Pt 1 2) x => 3 x => 4)",
+         CCL.Language.Type_Check_Failed, "with rejects repeated field");
+      Expect_Status
+        ("(type Pt (record (x Integer) (y Integer))) (with (Pt 1 2) x => ""bad"")",
+         CCL.Language.Type_Check_Failed, "with rejects field type mismatch");
+      Expect_Status
+        ("(type Small (range 1 10)) (type Box (record (v Small))) (with (Box 5) v => (+ 9 5))",
+         CCL.Language.Evaluation_Range_Error, "with checks range fields at runtime");
+
+      --  BASIC view round-trip for new builtins and record update.
+      CCL.Catalog.Initialize (Empty_Catalog);
+      CCL.Language.Views.Convert
+        ("(->> ""a\nb\n"" lines (append [""c""]) distinct)",
+         CCL.Language.Views.Lisp, CCL.Language.Views.Basic, Empty_Catalog, Basic_Out);
+      Check (CCL.Language.Views."=" (Basic_Out.Status, CCL.Language.Views.Converted),
+             "new builtins render cleanly to BASIC view");
+      CCL.Language.Views.Convert
+        ("(type Pt (record (x Integer) (y Integer))) (with (Pt 1 2) x => 9)",
+         CCL.Language.Views.Lisp, CCL.Language.Views.Basic, Empty_Catalog, Basic_Out);
+      Check (CCL.Language.Views."=" (Basic_Out.Status, CCL.Language.Views.Converted),
+             "with record update renders cleanly to BASIC view");
+
+      --  Growable pure-eval VM arenas (exceeding default 512 nodes / 2048 slots /
+      --  4096 list elements / 512 strings).
+      declare
+         Big_Outcome : CCL.Language.Interpretation_Result;
+      begin
+         CCL.Evaluation.Evaluate ("(sum (range 1 6000))", 200_000, Big_Outcome);
+         Check (Big_Outcome.Status = CCL.Language.Succeeded and then
+                Big_Outcome.Result_Value.Integer = 18_003_000,
+                "growable list region handles >4096 elements (" &
+                CCL.Language.Interpretation_Status'Image (Big_Outcome.Status) & ")");
+
+         CCL.Evaluation.Evaluate
+           ("(type Acc (record (a Integer) (b Integer) (c Integer) (d Integer) " &
+            "  (e Integer) (f Integer) (g Integer) (h Integer) (i Integer))) " &
+            "(field (fold (fn (s x) (with s a => (+ (field s a) x) i => x)) " &
+            "  (Acc 0 0 0 0 0 0 0 0 0) (range 1 1000)) a)",
+            500_000, Big_Outcome);
+         Check (Big_Outcome.Status = CCL.Language.Succeeded and then
+                Big_Outcome.Result_Value.Integer = 500_500,
+                "growable value arena handles 1000 9-field records (>512 nodes / >2048 slots)");
+
+         --  >512 strings via lines on a 700-line input.
+         declare
+            Lines_Src : String (1 .. 3_000) := [others => ' '];
+            Pos : Natural := 0;
+            procedure Put_S (S : String) is
+            begin
+               Lines_Src (Pos + 1 .. Pos + S'Length) := S;
+               Pos := Pos + S'Length;
+            end Put_S;
+         begin
+            Put_S ("(length (lines """);
+            for I in 1 .. 700 loop
+               Put_S ("x\n");
+            end loop;
+            Put_S ("""))");
+            CCL.Evaluation.Evaluate (Lines_Src (1 .. Pos), 200_000, Big_Outcome);
+            Check (Big_Outcome.Status = CCL.Language.Succeeded and then
+                   Big_Outcome.Result_Value.Integer = 700,
+                   "growable text region handles 700 lines (>512 default strings)");
+         end;
+
+         --  >512-element list literal (past old MAX_NESTING * 16 cap).
+         declare
+            Lit_Src : String (1 .. 2_000) := [others => ' '];
+            Pos : Natural := 0;
+            procedure Put_S (S : String) is
+            begin
+               Lit_Src (Pos + 1 .. Pos + S'Length) := S;
+               Pos := Pos + S'Length;
+            end Put_S;
+         begin
+            Put_S ("(sum [");
+            for I in 1 .. 600 loop
+               Put_S ("1 ");
+            end loop;
+            Put_S ("])");
+            CCL.Evaluation.Evaluate (Lit_Src (1 .. Pos), 200_000, Big_Outcome);
+            Check (Big_Outcome.Status = CCL.Language.Succeeded and then
+                   Big_Outcome.Result_Value.Integer = 600,
+                   "list literal parses and runs past old 512-element cap");
+         end;
+
+         --  >16 functions/lambdas in one program (MAX_FUNCTIONS raised to 64).
+         declare
+            Fn_Src : String (1 .. 2_000) := [others => ' '];
+            Pos : Natural := 0;
+            procedure Put_S (S : String) is
+            begin
+               Fn_Src (Pos + 1 .. Pos + S'Length) := S;
+               Pos := Pos + S'Length;
+            end Put_S;
+         begin
+            for I in 1 .. 24 loop
+               declare
+                  Img : constant String := Natural'Image (I);
+                  Num : constant String := Img (Img'First + 1 .. Img'Last);
+               begin
+                  Put_S ("(define (fn" & Num & " (x Integer)) Integer (+ x 1)) ");
+               end;
+            end loop;
+            Put_S ("(fn24 41)");
+            CCL.Evaluation.Evaluate (Fn_Src (1 .. Pos), 50_000, Big_Outcome);
+            Check (Big_Outcome.Status = CCL.Language.Succeeded and then
+                   Big_Outcome.Result_Value.Integer = 42,
+                   "program with 24 functions succeeds (MAX_FUNCTIONS = 64)");
+         end;
+      end;
+
+      --  Advent of Code Day 1 example using lines + with + multi-let + sort + fold!
+      Expect_Int
+        ("(type State (record (cur Integer) (cnt Integer) (has_cur Boolean) " &
+         "(id1 Integer) (c1 Integer) (id2 Integer) (c2 Integer) (id3 Integer) (c3 Integer))) " &
+         "(define (commit (s State)) State " &
+         "  (if (not (field s has_cur)) s " &
+         "    (let ((id (field s cur)) (n (field s cnt))) " &
+         "      (if (> n (field s c1)) " &
+         "        (with s cnt => 0 has_cur => false id1 => id c1 => n id2 => (field s id1) c2 => (field s c1) id3 => (field s id2) c3 => (field s c2)) " &
+         "        (if (> n (field s c2)) " &
+         "          (with s cnt => 0 has_cur => false id2 => id c2 => n id3 => (field s id2) c3 => (field s c2)) " &
+         "          (if (> n (field s c3)) " &
+         "            (with s cnt => 0 has_cur => false id3 => id c3 => n) " &
+         "            (with s cnt => 0 has_cur => false))))))) " &
+         "(define (step (s State) (x Integer)) State " &
+         "  (if (and (field s has_cur) (= x (field s cur))) " &
+         "    (with s cnt => (+ (field s cnt) 1)) " &
+         "    (with (commit s) cur => x cnt => 1 has_cur => true))) " &
+         "(let ((ids (->> ""57\n57\n55\n57\n76\n78\n57\n45\n43\n78\n43\n76\n43\n78\n57\n45\n57\n76\n43\n43\n76\n"" " &
+         "                lines (each (fn (s) (parse-int s))) sort)) " &
+         "      (done (commit (fold step (State 0 0 false 0 0 0 0 0 0) ids)))) " &
+         "  (* (field done id1) (* (field done id2) (field done id3))))",
+         186276, "AoC Day 1 example via lines + with + multi-let + sort + fold");
+   end Test_Shell_Builtins;
+
 begin
    Test_Interface_Catalog;
    Test_Clock_Interface;
@@ -3287,6 +3559,7 @@ begin
    Test_Runtime_Limits;
    Test_Source_Language;
    Test_Source_Compiler;
+   Test_Shell_Builtins;
    Test_Typed_Host_Import;
    Test_Isolate_Scheduler;
    Test_Module_Format;
@@ -3294,6 +3567,7 @@ begin
    Test_Ownership_Bytecode;
    Test_Import_Lifecycle;
    Test_VM_Ownership_Admission;
+   IPC_Tests.Run;
 
    if Failures = 0 then
       Put_Line ("All CCL VM tests passed");

@@ -732,6 +732,33 @@ is
                   Emit (CCL.VM.Make_Node, Data_Type => Item.Declared_Kind);
                end;
 
+            when CCL.Language.Record_Update =>
+               --  Evaluate the base record once on the stack, then push each
+               --  field (copied from base via Copy_Stack + Project_Field or
+               --  evaluated from the override expression), build the new node,
+               --  and drop the base record underneath it.
+               declare
+                  D : constant CCL.Types.Description := CCL.Types.Describe (Program.Data_Types, Item.Declared_Kind);
+               begin
+                  if not CCL.VM.Node_Type (Program.Data_Types, Item.Declared_Kind) or else
+                    D.Form /= CCL.Types.Product
+                  then
+                     Fail (Unsupported_Form, Index, Item.Source_Position); return;
+                  end if;
+                  Emit_Node (Item.First, Depth + 1, In_Conditional_Branch, Stack_Base);
+                  for P in 1 .. D.Count loop
+                     if Item.Named_Fields (P) then
+                        Emit_Node (Item.Components (P), Depth + 1, In_Conditional_Branch, Stack_Base + P);
+                        Enter (D.Parts (P).Payload);
+                     else
+                        Emit (CCL.VM.Copy_Stack, Interfaces.Integer_64 (P - 1));
+                        Emit (CCL.VM.Project_Field, Interfaces.Integer_64 (P), Data_Type => Item.Declared_Kind);
+                     end if;
+                  end loop;
+                  Emit (CCL.VM.Make_Node, Data_Type => Item.Declared_Kind);
+                  Emit (CCL.VM.Drop_Under_Top);
+               end;
+
             when CCL.Language.Not_Equal_Form | CCL.Language.Less_Form |
                  CCL.Language.Less_Equal_Form | CCL.Language.Greater_Form |
                  CCL.Language.Greater_Equal_Form =>
@@ -806,6 +833,21 @@ is
                      Fail (Unsupported_Form, Index, Item.Source_Position); return;
                   end if;
                   Read_Node (Item.Arguments (Item.Argument_Count), Subject);
+                  if CCL.Language.Is_Scalar_Builtin (Item.Builtin) then
+                     for P in 1 .. Item.Argument_Count loop
+                        Emit_Node (Item.Arguments (P), Depth + 1, In_Conditional_Branch, Stack_Base + P - 1);
+                     end loop;
+                     case Item.Builtin is
+                        when CCL.Language.Abs_Builtin => Emit (CCL.VM.Abs_Integer);
+                        when CCL.Language.Bit_And_Builtin => Emit (CCL.VM.Bit_And_Integer);
+                        when CCL.Language.Bit_Or_Builtin => Emit (CCL.VM.Bit_Or_Integer);
+                        when CCL.Language.Bit_Xor_Builtin => Emit (CCL.VM.Bit_Xor_Integer);
+                        when CCL.Language.Shift_Left_Builtin => Emit (CCL.VM.Shift_Left_Integer);
+                        when CCL.Language.Shift_Right_Builtin => Emit (CCL.VM.Shift_Right_Integer);
+                        when others => Fail (Unsupported_Form, Index, Item.Source_Position);
+                     end case;
+                     return;
+                  end if;
                   if CCL.Language.Is_Stream_View (Item.Builtin) then
                      --  (window n s): n, then the stream; others: the stream.
                      --  (wait t) takes a task; the other views a stream.
@@ -824,7 +866,8 @@ is
                        Data_Type => Subject.Static_Kind);
                      return;
                   end if;
-                  List_Type := (if Item.Builtin in CCL.Language.Range_Builtin | CCL.Language.Split_Builtin
+                  List_Type := (if Item.Builtin in CCL.Language.Range_Builtin | CCL.Language.Split_Builtin |
+                                  CCL.Language.Words_Builtin | CCL.Language.Lines_Builtin
                                 then Item.Static_Kind else Subject.Static_Kind);
                   if not (CCL.Language.Is_Text_Operation (Item.Builtin) and then
                           Subject.Static_Kind = CCL.Language.String_Type) and then
@@ -836,6 +879,9 @@ is
                   end if;
                   for P in 1 .. Item.Argument_Count loop
                      Emit_Node (Item.Arguments (P), Depth + 1, In_Conditional_Branch, Stack_Base + P - 1);
+                     if P = 1 and then CCL.Language."=" (Item.Builtin, CCL.Language.Push_Builtin) then
+                        Enter (CCL.Types.Element_Of (Program.Data_Types, List_Type));
+                     end if;
                   end loop;
                   if CCL.Language.Is_Apply_Operation (Item.Builtin) then
                      --  Applies a function to each element (resumable in the VM).

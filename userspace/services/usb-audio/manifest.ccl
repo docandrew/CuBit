@@ -1,0 +1,13 @@
+# usb-audio.svc: USB Audio (UAC1/UAC2 Isochronous) and USB MIDI 1.0 stream
+# gateway. Runs in System_Domain to talk to xhci.drv via devmgr's Music_Badge
+# capability, and exposes typed CCL.IPC Stream<AudioBlock_48k> and
+# Stream<MIDI_Event> ports to Standard desktop audio zones.
+(Executable_Manifest
+  identity => "com.cubit.usb-audio"
+  version => "0.1.0"
+  requests => [
+    (scheduling "scheduling" 600 5000)
+    (service "logstore" "logstore")
+    (service "device-manager" "devmgr")
+    (notification "usb-audio" Notify_Access.Manage "registration")]
+  optional => ["scheduling" "logstore" "devmgr"])

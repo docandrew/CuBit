@@ -2277,7 +2277,8 @@ procedure main is
       Role = CuBit.Llm_Protocol.Service_Role or else Role = CuBit.Secrets_Protocol.Service_Role or else
       Role = CuBit.Power_Requests.Service_Role or else
       Role = CuBit.File_Picker_Protocol.Service_Role or else
-      Role = CuBit.Snapshot_Protocol.Service_Role);
+      Role = CuBit.Snapshot_Protocol.Service_Role or else
+      Role = 60);
 
    --  For each launched-service role: the live process procmgr started with
    --  its registration, until that process exits.
@@ -2964,6 +2965,9 @@ procedure main is
       elsif Role = CuBit.Snapshot_Protocol.Service_Role then
          --  System Snapshots coordinator (snapshots.svc), System-domain startup only.
          return systemStartup and then Identity = "com.cubit.snapshots";
+      elsif Role = 60 then
+         --  USB Audio (UAC1/UAC2) & USB MIDI 1.0 stream gateway, System-domain startup only.
+         return systemStartup and then Identity = "com.cubit.usb-audio";
       end if;
       return False;
    end registrationAllowed;
@@ -4861,6 +4865,10 @@ procedure main is
             Issued_Tag := CuBit.Display_Capture.Authority_Tag;
          elsif isAudioControl then
             Issued_Tag := CuBit.Audio_Control.Authority_Tag;
+         elsif Role = DRIVER_MIXER then
+            Issued_Tag := CuBit.Audio_Control.Playback_Authority_Tag;
+         elsif Role = 60 then
+            Issued_Tag := 16#5553_4241_5544_0001#;
          elsif isClockControl then
             Issued_Tag := CuBit.Clock_Control.Authority_Tag;
          elsif isDiskInstall then

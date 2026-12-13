@@ -9,6 +9,9 @@ package USB_Configurations with SPARK_Mode => On is
       Address : Unsigned_8 := 0;
       Packet_Bytes : Natural range 0 .. 1024 := 0;
       Interval : Unsigned_8 := 0;
+      --  High-Speed Isochronous/Interrupt additional transactions per
+      --  microframe (USB 2.0 wMaxPacketSize bits 12:11, 0..2).
+      Max_Burst : Natural range 0 .. 2 := 0;
    end record;
    type Interrupt_Interface is record
       Present : Boolean := False;
@@ -42,6 +45,36 @@ package USB_Configurations with SPARK_Mode => On is
       Number : Unsigned_8 := 0;
       Input, Output : Endpoint;
    end record;
+   --  USB Audio Class MIDIStreaming interface (bInterfaceClass = 0x01,
+   --  subclass = 0x03), or a known vendor-specific USB-MIDI 1.0 quirk
+   --  (e.g. Roland Juno-G 0582:00A6): Bulk/Interrupt IN and/or OUT.
+   type MIDI_Interface is record
+      Present         : Boolean := False;
+      Number          : Unsigned_8 := 0;
+      Input_Interrupt : Boolean := False;
+      Input, Output   : Endpoint;
+   end record;
+   --  USB Audio Class 1.0 / 2.0 Isochronous streaming alternate setting
+   --  (bInterfaceClass = 0x01, subclass = 0x02, bAlternateSetting >= 1).
+   type Audio_Stream_Interface is record
+      Present        : Boolean := False;
+      Number         : Unsigned_8 := 0;
+      Alt_Setting    : Unsigned_8 := 0;
+      Protocol       : Unsigned_8 := 0;  --  0x20 = UAC2, 0x00 = UAC1
+      Channels       : Unsigned_8 := 0;
+      Subslot_Bytes  : Unsigned_8 := 0;  --  2 (S16), 3 (S24_3LE), 4 (S32LE)
+      Bit_Resolution : Unsigned_8 := 0;  --  16 or 24
+      Data           : Endpoint;
+      Feedback       : Endpoint;         --  Optional Isoch IN async feedback
+   end record;
+   type Audio_Interface is record
+      Present        : Boolean := False;
+      Control_Number : Unsigned_8 := 0;
+      Protocol       : Unsigned_8 := 0;  --  0x20 = UAC2, 0x00 = UAC1
+      Clock_ID       : Unsigned_8 := 0;  --  UAC2 Clock Source entity ID
+      Capture        : Audio_Stream_Interface;
+      Playback       : Audio_Stream_Interface;
+   end record;
    type Configuration is record
       Value : Unsigned_8 := 0;
       Mouse, Keyboard : Interrupt_Interface;
@@ -49,10 +82,16 @@ package USB_Configurations with SPARK_Mode => On is
       Storage : Storage_Interface;
       CCID : CCID_Interface;
       FIDO : FIDO_Interface;
+      MIDI : MIDI_Interface;
+      Audio : Audio_Interface;
    end record;
    type Decode_Result is (Decoded, Malformed);
    procedure Decode
-     (Data : Bytes; Value : out Configuration; Result : out Decode_Result);
+     (Data       : Bytes;
+      Value      : out Configuration;
+      Result     : out Decode_Result;
+      Vendor_ID  : Unsigned_16 := 0;
+      Product_ID : Unsigned_16 := 0);
    --  True when a HID Report Descriptor declares Usage Page 0xF1D0 (FIDO
    --  Alliance CTAPHID: global item 0x06 0xD0 0xF1).
    function Is_FIDO_Report_Descriptor (Data : Bytes) return Boolean;

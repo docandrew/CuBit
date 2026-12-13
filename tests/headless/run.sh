@@ -407,7 +407,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -1738,6 +1738,9 @@ with open(sys.argv[1], "wb") as f:
     bench-audio)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-bench-audio.ccl"
         ;;
+    bench-audio-ccl)
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-bench-audio-ccl.ccl"
+        ;;
     desktop-dual-output)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-desktop-dual.ccl"
         ;;
@@ -2183,13 +2186,14 @@ if [ -n "$INIT_PROFILE" ]; then
             debugfs -w -R "write $KERNEL_DIR/isodir/boot/$ipc_image $ipc_image" "$TEMP_DISK" >/dev/null 2>&1 || exit 1
         done
     fi
-    if [ "$TEST_NAME" = "bench-ipc" ] || [ "$TEST_NAME" = "bench-audio" ] || [ "$TEST_NAME" = "bench-storage" ] || [ "$TEST_NAME" = "bench-input" ] || [ "$TEST_NAME" = "bench-scheduler" ]; then
+    if [ "$TEST_NAME" = "bench-ipc" ] || [ "$TEST_NAME" = "bench-audio" ] || [ "$TEST_NAME" = "bench-audio-ccl" ] || [ "$TEST_NAME" = "bench-storage" ] || [ "$TEST_NAME" = "bench-input" ] || [ "$TEST_NAME" = "bench-scheduler" ]; then
         # Stage the current diagnostic, not an executable left by an earlier
         # manual build. The kernel/initrd refresh alone does not rebuild apps.
         benchmark_target="$TEST_NAME"
         if [ "$TEST_NAME" = "bench-scheduler" ]; then benchmark_target=bench-load; fi
         # bench-ipc has no make target of its own: build its two programs.
         if [ "$TEST_NAME" = "bench-ipc" ]; then benchmark_target="bench-ipc-client bench-ipc-server"; fi
+        if [ "$TEST_NAME" = "bench-audio-ccl" ]; then benchmark_target="vst-audio"; fi
         # shellcheck disable=SC2086
         if ! make -s -C "$KERNEL_DIR" $benchmark_target; then
             echo "headless: failed to build $benchmark_target" >&2
@@ -2201,6 +2205,7 @@ if [ -n "$INIT_PROFILE" ]; then
         fi
         BENCHMARK_IMAGES="bench-ipc-client.app bench-ipc-server.app"
         if [ "$TEST_NAME" = "bench-audio" ]; then BENCHMARK_IMAGES="bench-audio.app"; fi
+        if [ "$TEST_NAME" = "bench-audio-ccl" ]; then BENCHMARK_IMAGES="bench-audio-ccl.app vst-osc.app vst-filter.app vst-fx.app"; fi
         if [ "$TEST_NAME" = "bench-storage" ]; then BENCHMARK_IMAGES="bench-storage.app"; fi
         if [ "$TEST_NAME" = "bench-input" ]; then BENCHMARK_IMAGES="bench-input.app"; fi
         if [ "$TEST_NAME" = "bench-scheduler" ]; then BENCHMARK_IMAGES="bench-cpu.app"; fi
@@ -2505,6 +2510,9 @@ if [ -n "$INIT_PROFILE" ]; then
             CCL_IMAGES="ccl-vm.app ccl-test-host.svc clock.svc"
         elif [ "$TEST_NAME" = "ccl-console" ]; then
             CCL_IMAGES="ccl-console.app clock.svc desktop.svc display.svc logstore.svc"
+            if [ "${CCL_CONSOLE_DEMO:-}" = audio ]; then
+                CCL_IMAGES="$CCL_IMAGES vst-osc.app vst-filter.app vst-fx.app vst-scope.app"
+            fi
             if [ "${CCL_CONSOLE_DEMO:-}" = log-exited ]; then
                 CCL_IMAGES="$CCL_IMAGES boot-logs.app log-exit-probe.app"
             fi
@@ -5485,7 +5493,7 @@ if [ "$TEST_NAME" = "usb-hotplug" ]; then
         -device qemu-xhci,id=xhcib
         -device usb-mouse,bus=xhcib.0,port=1,id=bootmouse)
 fi
-if [ "$TEST_NAME" = "desktop-doom" ] || [ "$TEST_NAME" = "bench-audio" ] || [ "$TEST_NAME" = "neon-blast" ]; then
+if [ "$TEST_NAME" = "desktop-doom" ] || [ "$TEST_NAME" = "bench-audio" ] || [ "$TEST_NAME" = "bench-audio-ccl" ] || [ "$TEST_NAME" = "neon-blast" ] || { [ "$TEST_NAME" = "ccl-console" ] && [ "${CCL_CONSOLE_DEMO:-}" = audio ]; }; then
     # The WAV is captured in RAM and moved beside the serial log at the end.
     # QEMU writes it from its main loop, the thread that also runs the HDA
     # model's DMA timer: a write that waits on the host file system (ext4
@@ -6680,6 +6688,63 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             send_text '(logs.recent "wifi")'
             sleep 2
             printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-demo-wifi.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            sleep 0.5
+            elif [ "${CCL_CONSOLE_DEMO:-}" = ipc ]; then
+            # Live self-describing CCL-over-IPC (logstore.svc <-> ccl-console.app):
+            # DESCRIBE at startup -> FQN invoke -> (alias) -> control.set-minimum.
+            send_text() {
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" "$1"
+            }
+            sleep 0.5
+            send_text '(com.cubit-os.logstore.observer.minimum)'
+            sleep 2
+            send_text '(com.cubit-os.logstore.observer.recent "logstore")'
+            sleep 2.5
+            send_text '(alias obs com.cubit-os.logstore.observer)'
+            sleep 1.5
+            send_text '(com.cubit-os.logstore.control.set-minimum Severity.Warning)'
+            sleep 2
+            send_text '(obs.minimum)'
+            sleep 2
+            send_text '(->> "logstore" obs.recent length)'
+            sleep 2
+            elif [ "${CCL_CONSOLE_DEMO:-}" = audio ]; then
+            # Live interactive CCL modular VST audio rack (zero-snooping peer-to-peer
+            # CAP_MEMORY Slot_Rings wired via pure CCL |> directly into mixer.svc):
+            send_text() {
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" "$1"
+            }
+            sleep 0.5
+            send_text 'spawn osc vst-osc.app'
+            sleep 3
+            send_text 'spawn filter vst-filter.app'
+            sleep 3
+            send_text 'spawn fx vst-fx.app'
+            sleep 3
+            send_text 'spawn scope vst-scope.app'
+            sleep 4
+            # vst-scope opens its native GUI window and takes keyboard focus;
+            # Alt+Tab returns keyboard focus to CCL Console.
+            printf 'sendkey alt-tab\n' | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            sleep 1
+            send_text '(proc.attached)'
+            sleep 1.5
+            send_text '(osc.out) |> filter.in |> fx.in |> scope.in |> mixer.in'
+            sleep 3
+            send_text '(osc.set-wave "saw")'
+            sleep 1.5
+            send_text '(osc.set-note "A4")'
+            sleep 1.5
+            send_text '(filter.set-cutoff 800)'
+            sleep 2.5
+            send_text '(mixer.latency)'
+            sleep 2
+            printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-demo-audio.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            sleep 0.5
+            # Bring VST Scope to the front so we capture its live 3D beveled waveform!
+            printf 'sendkey alt-tab\n' | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
+            sleep 1.5
+            printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-demo-audio-scope.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null
             sleep 0.5
             elif [ "${CCL_CONSOLE_DEMO:-}" = ps ]; then
             # What runs on the guest (CCL_CONSOLE_DEMO=ps): :ps, then the
@@ -12672,6 +12737,28 @@ ccl-console: REPL completed: List<Debug_Binding>:
 ccl-console: REPL completed: debug.attach was refused by its service: procmgr.svc is never debuggable
 ccl-console: REPL completed: Boolean: true
 "
+        elif [ "${CCL_CONSOLE_DEMO:-}" = ipc ]; then
+            required_markers="$required_markers
+ccl-console: REPL completed: Severity.Information
+ccl-console: REPL completed: List<LogItem>: [(LogItem.Logged (LogEntry
+ccl-console: REPL completed: String: defined obs
+ccl-console: REPL completed: Severity.Warning
+ccl-console: REPL completed: Integer: 
+"
+        elif [ "${CCL_CONSOLE_DEMO:-}" = audio ]; then
+            required_markers="$required_markers
+ccl-console: REPL completed: Spawned_Process: (Spawned_Process 
+ \"osc\" \"vst-osc.app\"
+ \"filter\" \"vst-filter.app\"
+ \"fx\" \"vst-fx.app\"
+ \"scope\" \"vst-scope.app\"
+ccl-console: REPL completed: List<Spawned_Process>: [(Spawned_Process 
+ccl-console: REPL completed: String: spliced
+ccl-console: REPL completed: String: wave=saw
+ccl-console: REPL completed: String: note=A4
+ccl-console: REPL completed: String: cutoff=800
+ccl-console: REPL completed: String: inlets=1 blocks=
+"
         elif [ "${CCL_CONSOLE_DEMO:-}" = wifi ]; then
             required_markers="$required_markers
 ccl-console: REPL completed: List<Wifi_Network>: (list-of Wifi_Network)
@@ -12980,6 +13067,14 @@ mixer: acquired HDA period grant
 AUDIO-BENCH: COMPLETE
 TIMING: audio-mix-and-copy
 TIMING: audio-driver-publication-to-mixer
+mixer: HDA period IRQ active
+"
+        ;;
+    bench-audio-ccl)
+        required_markers="
+AUDIO-BENCH-CCL: COMPLETE
+TIMING: ccl-audio-e2e-pipeline
+TIMING: ccl-audio-rewire-swap
 mixer: HDA period IRQ active
 "
         ;;
@@ -14119,7 +14214,7 @@ if [ "$LOAD_KIND" = heap ] || [ "$LOAD_KIND" = windows ]; then
         exit 1
     fi
 fi
-if [ "$TEST_NAME" = "neon-blast" ] || [ "$TEST_NAME" = "bench-audio" ]; then
+if [ "$TEST_NAME" = "neon-blast" ] || [ "$TEST_NAME" = "bench-audio" ] || [ "$TEST_NAME" = "bench-audio-ccl" ]; then
     # Every audio period met its deadline (tests/headless/check-audio-periods.py).
     if ! python3 -I "$ROOT_DIR/tests/headless/check-audio-periods.py" "$SERIAL_LOG"; then
         exit 1

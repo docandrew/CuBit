@@ -16,6 +16,7 @@ with CCL_Desktop_Platform;
 with CCL_Window;
 with CCL_Execution;
 with CCL_Host_Environment;
+with CCL_IPC_Bindings;
 with CCL_Program_Bindings;
 with CCL_Llm_Bindings;
 with CCL_Agent_Bindings;
@@ -408,7 +409,11 @@ package body CCL_Console is
    procedure Apply_Program_Refresh is
       Installed : Boolean;
    begin
-      if not CCL_Program_Bindings.Refresh_Requested then return; end if;
+      if not CCL_Program_Bindings.Refresh_Requested
+        and then not CCL_IPC_Bindings.Refresh_Requested
+      then
+         return;
+      end if;
       CCL.Catalog.Initialize (Rebuilt_Interfaces);
       CCL.Catalog.Initialize (Rebuilt_Grants);
       Host.Install (Rebuilt_Interfaces, Rebuilt_Grants, Installed);

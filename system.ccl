@@ -7,9 +7,7 @@
   # Where read-only asset packages live (docs/assets.md): Desktop reads its
   # wallpapers from <root>cubit-wallpapers/2/.
   (setting "system.assets.root" "@system/Assets/")
-  # The desktop's Apps menu, in key order (userspace/services/desktop/
-  # desktop_launch.ads). Entries name programs; what they may do is decided
-  # by their manifests and procmgr's launch policy.
+  # Apps menu in key order (desktop_launch.ads); manifests/procmgr gate rights.
   (setting "desktop.launch.10-workbench"
     (Launch_Entry label => "CCL Workbench" action => (Launch_Action.Program "ccl-workbench.app") icon => (Launch_Icon "Workbench") category => App_Category.Development
       color => (App_Color.RGB (RGB_Color red => 47 green => 79 blue => 158))))
@@ -35,8 +33,7 @@
   (setting "desktop.launch.20-doom"
     (Launch_Entry label => "DOOM" action => (Launch_Action.Program "doom.elf") icon => (Launch_Icon "Doom") category => App_Category.Games single_instance => true
       color => (App_Color.RGB (RGB_Color red => 179 green => 38 blue => 26))))
-  # Neon Blast (APP-008): the musical vaporwave arena shooter. It shows
-  # the Games category icon until its own icon is approved.
+  # Neon Blast (APP-008): musical vaporwave arena shooter.
   (setting "desktop.launch.22-neon-blast"
     (Launch_Entry label => "Neon Blast" action => (Launch_Action.Program "neon-blast.app") icon => (Launch_Icon "Category_Games") category => App_Category.Games single_instance => true
       color => (App_Color.RGB (RGB_Color red => 255 green => 43 blue => 214))))
@@ -141,13 +138,13 @@
     (Trust_Zone label => "Personal" color => (Zone_RGB red => 37 green => 99 blue => 235)
       storage => (Zone_Storage home => "@system/domains/personal" rw => "@system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3")
       network => (Zone_Net) unlock => (Zone_Unlock)
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"
       categories => "Games Media Reference *"))
   (setting "trust.zone.20-work"
     (Trust_Zone label => "Work" color => (Zone_RGB red => 22 green => 163 blue => 74)
       storage => (Zone_Storage home => "@system/domains/work" rw => "@system/work @system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3" ro => "@system/toolchain @system/Debug")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"
       categories => "Development Tools System"))
   (setting "trust.zone.30-web"
     (Trust_Zone label => "Web" color => (Zone_RGB red => 217 green => 119 blue => 6)
@@ -167,19 +164,19 @@
     (Trust_Zone label => "Owner" principal => Zone_Principal.Machine_Owner color => (Zone_RGB red => 13 green => 148 blue => 136)
       storage => (Zone_Storage home => "@system/domains/owner" rw => "@system/ @usb:0 @usb:1 @usb:2 @usb:3")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 2
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer domain-control snapshots-observer snapshots-control"))
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer domain-control snapshots-observer snapshots-control"))
   # Runtime principal spawn templates (`template => true`): cloned when adding
   # new users/seats, Kids zones, Ephemeral Guests, or Autonomous Agents later.
   (setting "trust.zone.90-template-user"
     (Trust_Zone label => "User" template => true color => (Zone_RGB red => 37 green => 99 blue => 235)
       storage => (Zone_Storage home => "@system/users/principal")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password)
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"))
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"))
   (setting "trust.zone.91-template-admin"
     (Trust_Zone label => "Admin" principal => Zone_Principal.Admin_User template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
       storage => (Zone_Storage home => "@system/users/admin" rw => "@system/work" ro => "@system/toolchain @system/Debug")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password confirm => true) debug => true
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control power-sources netmgr wifi printer"))
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control power-sources netmgr wifi printer"))
   (setting "trust.zone.92-template-agent"
     (Trust_Zone label => "Agent" principal => Zone_Principal.Autonomous_Agent template => true color => (Zone_RGB red => 124 green => 58 blue => 237)
       storage => (Zone_Storage home => "@system/users/agent" ro => "@system/storehouse @system/toolchain @system/tools @system/cubit-src")

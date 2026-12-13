@@ -128,9 +128,13 @@ begin
       begin Source (Length + 1 .. Length + S'Length) := S; Length := Length + S'Length; end Add;
    begin
       for I in 1 .. MAX_FUNCTIONS loop
-         Add ("(define (g" & Character'Val (Character'Pos ('a') + I - 1) & ") Integer 42) ");
+         declare
+            Img : constant String := Natural'Image (I);
+         begin
+            Add ("(define (g" & Img (Img'First + 1 .. Img'Last) & ") Integer 42) ");
+         end;
       end loop;
-      Check (Source (1 .. Length) & "(gp)", 42);
+      Check (Source (1 .. Length) & "(g16)", 42);
       Reject (Source (1 .. Length) & "(define (extra) Integer 1) 42", Too_Many_Functions);
    end;
    Evaluate ("(define (twice (x Integer)) Integer (+ x x)) (twice 21)", 0, Outcome);
@@ -145,7 +149,7 @@ begin
    begin
       --  Names ga .. gp: an f prefix would produce the reserved word fn.
       Add ("(define (ga) Integer 1) ");
-      for I in 2 .. MAX_FUNCTIONS loop
+      for I in 2 .. 16 loop
          Add ("(define (g" & Character'Val (Character'Pos ('a') + I - 1) &
               ") Integer (+ 0 (g" & Character'Val (Character'Pos ('a') + I - 2) & "))) ");
       end loop;
