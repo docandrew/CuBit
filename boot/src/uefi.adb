@@ -87,10 +87,14 @@ package body UEFI is
    RT_GetVariable_Off      : constant Storage_Offset := 72;
    RT_SetVariable_Off      : constant Storage_Offset := 88;
    RT_ResetSystem_Off      : constant Storage_Offset := 104;
+   --  NV (0x1) | BS (0x2) — Boot-Services-Only Non-Volatile (inaccessible after ExitBootServices)
+   EFI_Attr_NV_BS          : constant Unsigned_64 := 16#0000_0003#;
    --  NV (0x1) | BS (0x2) | RT (0x4)
    EFI_Attr_NV_BS_RT       : constant Unsigned_64 := 16#0000_0007#;
    --  NV (0x1) | BS (0x2) | RT (0x4) | TIME_BASED_AUTHENTICATED_WRITE_ACCESS (0x20)
    EFI_Attr_Auth_Write     : constant Unsigned_64 := 16#0000_0027#;
+   --  EFI_Attr_Auth_Write | EFI_VARIABLE_APPEND_WRITE (0x40)
+   EFI_Attr_Auth_Append    : constant Unsigned_64 := 16#0000_0067#;
    EFI_OsInd_Boot_To_FW_UI : constant Unsigned_64 := 16#0000_0000_0000_0001#;
    Efi_Reset_Warm          : constant Unsigned_64 := 1;
    Efi_Reset_Shutdown      : constant Unsigned_64 := 2;
@@ -138,6 +142,11 @@ package body UEFI is
    File_Info_GUID : aliased constant EFI_GUID :=
      (Data1 => 16#09576E92#, Data2 => 16#6D3F#, Data3 => 16#11D2#,
       Data4 => [16#8E#, 16#39#, 16#00#, 16#A0#, 16#C9#, 16#69#, 16#72#, 16#3B#]);
+
+   --  CuBit Owner GUID: c0b17001-5ec0-4b00-9a1e-c0b1705ec001
+   CuBit_Owner_GUID : aliased constant EFI_GUID :=
+     (Data1 => 16#C0B17001#, Data2 => 16#5EC0#, Data3 => 16#4B00#,
+      Data4 => [16#9A#, 16#1E#, 16#C0#, 16#B1#, 16#70#, 16#5E#, 16#C0#, 16#01#]);
 
    GOP_GUID : aliased constant EFI_GUID :=
      (Data1 => 16#9042A9DE#, Data2 => 16#23DC#, Data3 => 16#4A38#,
@@ -840,12 +849,15 @@ package body UEFI is
       Is_Image_DB : Boolean;
       Data_Addr   : Unsigned_64;
       Data_Len    : Unsigned_64;
-      OK          : out Boolean)
+      OK          : out Boolean;
+      Append      : Boolean := False)
    is
       type Name_UTF16 is array (0 .. 31) of Unsigned_16 with Convention => C;
       WName     : aliased Name_UTF16 := [others => 0];
       GUID_Addr : constant System.Address :=
         (if Is_Image_DB then Image_Security_DB_GUID'Address else Global_Variable_GUID'Address);
+      Attrs     : constant Unsigned_64 :=
+        (if Append then EFI_Attr_Auth_Append else EFI_Attr_Auth_Write);
       St        : EFI_Status;
    begin
       OK := False;
@@ -862,7 +874,7 @@ package body UEFI is
         (Read_Ptr (G_RT, RT_SetVariable_Off),
          Addr_To_U64 (WName'Address),
          Addr_To_U64 (GUID_Addr),
-         EFI_Attr_Auth_Write,
+         Attrs,
          Data_Len,
          Data_Addr);
       if St /= EFI_Success then
@@ -874,6 +886,72 @@ package body UEFI is
       end if;
       OK := St = EFI_Success;
    end Enroll_Secure_Boot_Variable;
+
+   procedure Read_Min_SVN
+     (Min_SVN : out Unsigned_32;
+      Found   : out Boolean)
+   is
+      type Name_UTF16 is array (0 .. 15) of Unsigned_16 with Convention => C;
+      Var_Name  : constant String := "CuBitMinSVN";
+      WName     : aliased Name_UTF16 := [others => 0];
+      Data_Size : aliased Unsigned_64 := 4;
+      Val       : aliased Unsigned_32 := 0;
+      St        : EFI_Status;
+   begin
+      Min_SVN := 0;
+      Found   := False;
+      if G_RT = System.Null_Address then
+         return;
+      end if;
+      for I in 0 .. Var_Name'Length - 1 loop
+         WName (I) := Unsigned_16 (Character'Pos (Var_Name (Var_Name'First + I)));
+      end loop;
+      WName (Var_Name'Length) := 0;
+      St := EFI_Call5
+        (Read_Ptr (G_RT, RT_GetVariable_Off),
+         Addr_To_U64 (WName'Address),
+         Addr_To_U64 (CuBit_Owner_GUID'Address),
+         0,
+         Addr_To_U64 (Data_Size'Address),
+         Addr_To_U64 (Val'Address));
+      if St = EFI_Success and then Data_Size = 4 then
+         Min_SVN := Val;
+         Found   := True;
+      end if;
+   end Read_Min_SVN;
+
+   procedure Write_Min_SVN
+     (Min_SVN : Unsigned_32;
+      OK      : out Boolean)
+   is
+      type Name_UTF16 is array (0 .. 15) of Unsigned_16 with Convention => C;
+      Var_Name : constant String := "CuBitMinSVN";
+      WName    : aliased Name_UTF16 := [others => 0];
+      Val      : aliased Unsigned_32 := Min_SVN;
+      St       : EFI_Status;
+   begin
+      OK := False;
+      if G_RT = System.Null_Address then
+         return;
+      end if;
+      for I in 0 .. Var_Name'Length - 1 loop
+         WName (I) := Unsigned_16 (Character'Pos (Var_Name (Var_Name'First + I)));
+      end loop;
+      WName (Var_Name'Length) := 0;
+      St := EFI_Call5
+        (Read_Ptr (G_RT, RT_SetVariable_Off),
+         Addr_To_U64 (WName'Address),
+         Addr_To_U64 (CuBit_Owner_GUID'Address),
+         EFI_Attr_NV_BS,
+         4,
+         Addr_To_U64 (Val'Address));
+      if St /= EFI_Success then
+         Put ("cubit-boot: SetVariable(CuBitMinSVN) failed status=");
+         Put_Hex64 (St);
+         Put_Line ("");
+      end if;
+      OK := St = EFI_Success;
+   end Write_Min_SVN;
 
    procedure Read_Key (Key : out Input_Key; Got_Key : out Boolean) is
       K  : aliased Input_Key := (others => 0);

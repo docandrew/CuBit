@@ -461,10 +461,19 @@ procedure Main is
       Expect (KIA.Unpack_Version (Packed_Ver) = Id_B.Version,
               "Pack_Version / Unpack_Version round-trip");
 
-      KIA.Encode_Payload (Id_B, Pay);
-      KIA.Decode_Payload (Pay, Dec, OK);
-      Expect (OK and then Dec = Id_B,
-              "Kernel_Identity_ABI payload round-trip");
+      declare
+         Id_SVN : KIA.Kernel_Identity := Id_B;
+      begin
+         Id_SVN.Security_Version := 2;
+         KIA.Encode_Payload (Id_SVN, Pay);
+         KIA.Decode_Payload (Pay, Dec, OK);
+         Expect (OK and then Dec = Id_SVN and then Dec.Security_Version = 2,
+                 "Kernel_Identity_ABI payload round-trip (with SVN)");
+         Expect (KIA.Compatible_For_Upgrade (Running => Id_A, Candidate => Id_SVN, Min_SVN => 2),
+                 "SVN=2 meets floor Min_SVN=2");
+         Expect (not KIA.Compatible_For_Upgrade (Running => Id_SVN, Candidate => Id_A, Min_SVN => 2),
+                 "SVN=0 rejected below floor Min_SVN=2");
+      end;
 
       --  Corrupt magic -> rejected
       Pay (0) := Pay (0) xor 16#FF#;

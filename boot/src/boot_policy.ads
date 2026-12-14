@@ -70,7 +70,8 @@ package Boot_Policy with SPARK_Mode => On, Pure is
       Refuse_Missing_Pub_Or_Sig,
       Refuse_Malformed_Pub_Or_Sig,
       Refuse_Key_Substitution,
-      Refuse_Invalid_Signature);
+      Refuse_Invalid_Signature,
+      Refuse_Rollback_Violation);
 
    type Policy_Decision is record
       Verdict               : Policy_Verdict := Refuse_Invalid_Signature;
@@ -102,7 +103,9 @@ package Boot_Policy with SPARK_Mode => On, Pure is
         when Refuse_Key_Substitution =>
           "ESP BOOT.PUB does not match embedded Authenticode-bound trust anchor",
         when Refuse_Invalid_Signature =>
-          "BOOT.CCL Ed25519 signature invalid");
+          "BOOT.CCL Ed25519 signature invalid",
+        when Refuse_Rollback_Violation =>
+          "security-version downgrade below hardware anti-rollback floor");
 
    --  Pure SPARK policy evaluation proving fail-closed Secure Boot guarantees.
    function Evaluate
@@ -141,5 +144,35 @@ package Boot_Policy with SPARK_Mode => On, Pure is
                  and then Signature_Valid
                  and then Evaluate'Result.Manifest_Signed
                  and then Evaluate'Result.Source /= No_Anchor);
+
+   --  BOOT-001.9: Hardware anti-rollback Security Version Number (SVN) policy.
+   --  When boot signing / Secure Boot is enforced, Candidate_SVN must meet or
+   --  exceed the monotonic hardware floor Min_SVN.
+   function SVN_Allowed
+     (Enforced      : Boolean;
+      Candidate_SVN : Unsigned_32;
+      Min_SVN       : Unsigned_32) return Boolean
+   is (not Enforced or else Candidate_SVN >= Min_SVN)
+   with Post =>
+     (if Enforced and then Candidate_SVN < Min_SVN then not SVN_Allowed'Result);
+
+   --  Monotonic anti-rollback floor update rule:
+   --    * Never decreases (Next >= Current_Min_SVN).
+   --    * Never advances during an unconfirmed trial boot (Is_Pending_Trial) so
+   --      a failed trial can still roll back via STATE.CCL.
+   --    * Advances to Booted_SVN on confirmed/normal boots when Enforced.
+   function Next_Min_SVN
+     (Enforced         : Boolean;
+      Is_Pending_Trial : Boolean;
+      Current_Min_SVN  : Unsigned_32;
+      Booted_SVN       : Unsigned_32) return Unsigned_32
+   is (if Enforced and then not Is_Pending_Trial and then Booted_SVN > Current_Min_SVN
+       then Booted_SVN
+       else Current_Min_SVN)
+   with Post =>
+     Next_Min_SVN'Result >= Current_Min_SVN
+     and then (if Is_Pending_Trial then Next_Min_SVN'Result = Current_Min_SVN)
+     and then (if Enforced and then not Is_Pending_Trial and then Booted_SVN >= Current_Min_SVN
+               then Next_Min_SVN'Result = Booted_SVN);
 
 end Boot_Policy;

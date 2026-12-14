@@ -234,6 +234,8 @@ package body Boot_Config with SPARK_Mode is
                   Field_OK := False;
                end if;
             end;
+         elsif Span_Equals (S, First, Last, "security-version") then
+            Read_U32 (S, Pos, Entry_Out.Security_Version, Field_OK);
          else
             OK := False;
             return;

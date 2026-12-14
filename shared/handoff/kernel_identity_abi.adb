@@ -82,7 +82,8 @@ package body Kernel_Identity_ABI with SPARK_Mode is
       Commit_Str           : String;
       Source_Hash_Str      : String;
       Package_ID           : String := Canonical_Package_ID;
-      Flags                : Unsigned_16 := 0) return Kernel_Identity
+      Flags                : Unsigned_16 := 0;
+      Security_Version     : Unsigned_32 := 0) return Kernel_Identity
    is
       Id : Kernel_Identity := Empty_Identity;
       Copy_Pkg : constant Natural := Natural'Min (Package_ID'Length, Max_Package_ID_Len);
@@ -95,6 +96,7 @@ package body Kernel_Identity_ABI with SPARK_Mode is
       Id.Handoff_ABI_Minor  := ABI_Minor;
       Id.Min_From_ABI_Major := Min_From_ABI_Major;
       Id.Flags              := Flags;
+      Id.Security_Version   := Security_Version;
       Id.Package_ID_Len     := Copy_Pkg;
       for I in 1 .. Copy_Pkg loop
          Id.Package_ID_Text (I) := Package_ID (Package_ID'First + (I - 1));
@@ -133,6 +135,7 @@ package body Kernel_Identity_ABI with SPARK_Mode is
       for I in 1 .. Source_Hash_Len loop
          Buf (71 + I) := Unsigned_8 (Character'Pos (Id.Source_Hash_Hex (I)));
       end loop;
+      Put_U32 (Buf, 104, Id.Security_Version);
    end Encode_Payload;
 
    procedure Decode_Payload
@@ -177,6 +180,7 @@ package body Kernel_Identity_ABI with SPARK_Mode is
       for I in 1 .. Source_Hash_Len loop
          Id.Source_Hash_Hex (I) := Character'Val (Buf (71 + I));
       end loop;
+      Id.Security_Version := Get_U32 (Buf, 104);
 
       OK := True;
    end Decode_Payload;

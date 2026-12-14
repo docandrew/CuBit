@@ -196,12 +196,20 @@ begin
            Has_Anchor      => Boot_Info.Has_Trust_Anchor,
            Embedded        => Boot_Info.Trust_Anchor_Embedded,
            Manifest_Signed => Boot_Info.Boot_Manifest_Signed,
-           Anchor          => Boot_Info.Boot_Trust_Anchor);
+           Anchor          => Boot_Info.Boot_Trust_Anchor,
+           Min_SVN         => Boot_Info.Min_Security_Version);
+        if Kernel_Crypto.Signing_Required then
+            Kernel_Crypto.Advance_Min_SVN (Build.SECURITY_VERSION);
+        end if;
         if Kernel_Crypto.Has_Trust_Anchor then
             print ("Boot trust anchor enrolled: Ed25519 key_id=");
             print (Kernel_Crypto.Current_Anchor.Key_ID);
             print (if Boot_Info.Trust_Anchor_Embedded then " embedded=true" else " embedded=false");
             print (if Boot_Info.Secure_Boot_Enabled then " SecureBoot=on" else " SecureBoot=off");
+            if Kernel_Crypto.Min_Security_Version > 0 then
+                print (" min_svn=");
+                printd (Kernel_Crypto.Min_Security_Version);
+            end if;
             println (if Kernel_Crypto.Is_Boot_Locked then " (LOCKED)" else "");
         elsif Boot_Info.Secure_Boot_Enabled then
             println ("Boot trust anchor: SecureBoot=on with no anchor -> hot-swap LOCKED fail-closed");

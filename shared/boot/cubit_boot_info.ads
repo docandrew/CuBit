@@ -92,10 +92,10 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
       Flags           : Unsigned_32 := 0;
       Region_Count    : Unsigned_32 := 0;
       Module_Count    : Unsigned_32 := 0;
-      RSDP_Length     : Unsigned_32 := 0;
-      Boot_Generation : Unsigned_32 := 0;
-      Reserved_0      : Unsigned_32 := 0;
-      Reserved_1      : Unsigned_64 := 0;
+      RSDP_Length          : Unsigned_32 := 0;
+      Boot_Generation      : Unsigned_32 := 0;
+      Min_Security_Version : Unsigned_32 := 0;
+      Reserved_1           : Unsigned_64 := 0;
       Reserved_2      : Unsigned_64 := 0;
       Reserved_3      : Unsigned_64 := 0;
    end record with Alignment => 8;
@@ -107,9 +107,9 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
       Region_Count    at 20 range 0 .. 31;
       Module_Count    at 24 range 0 .. 31;
       RSDP_Length     at 28 range 0 .. 31;
-      Boot_Generation at 32 range 0 .. 31;
-      Reserved_0      at 36 range 0 .. 31;
-      Reserved_1      at 40 range 0 .. 63;
+      Boot_Generation      at 32 range 0 .. 31;
+      Min_Security_Version at 36 range 0 .. 31;
+      Reserved_1           at 40 range 0 .. 63;
       Reserved_2      at 48 range 0 .. 63;
       Reserved_3      at 56 range 0 .. 63;
    end record;
@@ -299,10 +299,11 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
       OK              : out Boolean);
 
    procedure Finalize
-     (Block           : in out Raw_Block;
-      Boot_Generation : Unsigned_32 := 0;
-      Secure_Boot_On  : Boolean := False;
-      OK              : out Boolean)
+     (Block                : in out Raw_Block;
+      Boot_Generation      : Unsigned_32 := 0;
+      Secure_Boot_On       : Boolean := False;
+      Min_Security_Version : Unsigned_32 := 0;
+      OK                   : out Boolean)
    with Post => (if OK then
                    Block.Head.Magic = Boot_Magic
                    and then Block.Head.Version = ABI_Version

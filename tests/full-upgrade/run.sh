@@ -68,10 +68,12 @@ mkdir -p "$TEST_DIR/build/generated"
 "$CCL_SIGN" sign --signing "$SIGNING_DIR" \
     "$TEST_DIR/build/upgrade-driver.app" "$WORK/upgrade-driver.app"
 
-# Build Kernel B (0.2.0) and Kernel A (0.1.0)
-make -C "$ROOT_DIR/kernel" KERNEL_VERSION=0.2.0 KERNEL_LOG_RECORDS=2048 cubit_kernel >/dev/null
+# Build Kernel C (0.2.1, SVN=2), Kernel B (0.2.0, SVN=1), and Kernel A (0.1.0, SVN=1)
+make -C "$ROOT_DIR/kernel" KERNEL_VERSION=0.2.1 KERNEL_SECURITY_VERSION=2 KERNEL_LOG_RECORDS=2048 cubit_kernel >/dev/null
+cp "$ROOT_DIR/kernel/cubit_kernel" "$WORK/kernel_c.elf"
+make -C "$ROOT_DIR/kernel" KERNEL_VERSION=0.2.0 KERNEL_SECURITY_VERSION=1 KERNEL_LOG_RECORDS=2048 cubit_kernel >/dev/null
 cp "$ROOT_DIR/kernel/cubit_kernel" "$WORK/kernel_b.elf"
-make -C "$ROOT_DIR/kernel" KERNEL_VERSION=0.1.0 KERNEL_LOG_RECORDS=4096 cubit_kernel >/dev/null
+make -C "$ROOT_DIR/kernel" KERNEL_VERSION=0.1.0 KERNEL_SECURITY_VERSION=1 KERNEL_LOG_RECORDS=4096 cubit_kernel >/dev/null
 cp "$ROOT_DIR/kernel/cubit_kernel" "$WORK/kernel_a.elf"
 
 # Build distinct validly SIGN-001-signed clock-v2 binary (same manifest, distinct SHA-256)
@@ -95,9 +97,10 @@ python3 -c 'import pathlib; p=pathlib.Path("'"$WORK"'/boot-anchor.pub").read_byt
 python3 "$SB_TOOL" sign-efi "$WORK/cubit-pki" "$ROOT_DIR/boot/build/BOOTX64.EFI" \
     "$WORK/BOOTX64.SIGNED.EFI" --ed25519-pub "$WORK/boot-anchor.pub"
 
-# Sign Kernel A & Kernel B with the EXACT Authenticode-bound Ed25519 trust anchor!
+# Sign Kernel A, B, and C with the EXACT Authenticode-bound Ed25519 trust anchor!
 python3 "$SIGN_TOOL" sign --alg ed25519 --key "$WORK/boot-anchor.key" --kernel "$WORK/kernel_a.elf" --output "$WORK/kernel_a.cbsig"
 python3 "$SIGN_TOOL" sign --alg ed25519 --key "$WORK/boot-anchor.key" --kernel "$WORK/kernel_b.elf" --output "$WORK/kernel_b.cbsig"
+python3 "$SIGN_TOOL" sign --alg ed25519 --key "$WORK/boot-anchor.key" --kernel "$WORK/kernel_c.elf" --output "$WORK/kernel_c.cbsig"
 
 # Also prepare an UNSIGNED copy of Kernel B (16 bytes appended -> different hash, no .cbsig)
 cp "$WORK/kernel_b.elf" "$WORK/kernel_bad.elf"
@@ -105,18 +108,20 @@ printf 'unsigned-tamper!' >> "$WORK/kernel_bad.elf"
 
 KA_HASH="$(sha256sum "$WORK/kernel_a.elf" | awk '{print $1}')"
 KB_HASH="$(sha256sum "$WORK/kernel_b.elf" | awk '{print $1}')"
+KC_HASH="$(sha256sum "$WORK/kernel_c.elf" | awk '{print $1}')"
 KBAD_HASH="$(sha256sum "$WORK/kernel_bad.elf" | awk '{print $1}')"
 CLK_HASH="$(sha256sum "$WORK/clock_v2.svc" | awk '{print $1}')"
 INITRD_HASH="$(sha256sum "$ROOT_DIR/kernel/isodir/boot/initrd.img" | awk '{print $1}')"
 
-echo "  Kernel A (0.1.0):   $KA_HASH"
-echo "  Kernel B (0.2.0):   $KB_HASH"
-echo "  Kernel Bad (nosig): $KBAD_HASH"
-echo "  Clock v2:           $CLK_HASH"
+echo "  Kernel A (0.1.0, SVN=1): $KA_HASH"
+echo "  Kernel B (0.2.0, SVN=1): $KB_HASH"
+echo "  Kernel C (0.2.1, SVN=2): $KC_HASH"
+echo "  Kernel Bad (nosig):      $KBAD_HASH"
+echo "  Clock v2:                $CLK_HASH"
 
 echo "=== 3. Preparing Writable NVMe Disk with Storehouse Payloads & upgrade-driver.app ==="
 cp "$ROOT_DIR/kernel/nvme_disk.img" "$WORK/nvme_upgrade.img"
-printf '%s\n%s\n%s\n' "$KBAD_HASH" "$KB_HASH" "$CLK_HASH" > "$WORK/upgrade-plan.txt"
+printf '%s\n%s\n%s\n%s\n' "$KBAD_HASH" "$KB_HASH" "$CLK_HASH" "$KC_HASH" > "$WORK/upgrade-plan.txt"
 
 debugfs -w "$WORK/nvme_upgrade.img" <<EOF >/dev/null 2>&1
 rm init.ccl
@@ -135,6 +140,8 @@ write $WORK/kernel_a.elf storehouse/executables/base-kernel
 write $WORK/kernel_a.cbsig storehouse/executables/base-kernel.cbsig
 write $WORK/kernel_b.elf storehouse/executables/$KB_HASH
 write $WORK/kernel_b.cbsig storehouse/executables/$KB_HASH.cbsig
+write $WORK/kernel_c.elf storehouse/executables/$KC_HASH
+write $WORK/kernel_c.cbsig storehouse/executables/$KC_HASH.cbsig
 write $WORK/kernel_bad.elf storehouse/executables/$KBAD_HASH
 write $WORK/clock_v2.svc storehouse/executables/$CLK_HASH
 EOF
@@ -167,6 +174,7 @@ cat > "$WORK/BOOT.CCL" <<EOF
     (initrd "\\\\BOOT\\\\INITRD.IMG")
     (kernel-sha256 "$KA_HASH")
     (initrd-sha256 "$INITRD_HASH")
+    (security-version 1)
     (label "CuBitOS SecureBoot Live Upgrade")))
 EOF
 python3 "$SB_TOOL" sign-manifest "$WORK/boot-anchor.key" "$WORK/BOOT.CCL" "$WORK/BOOT.SIG"
@@ -261,12 +269,14 @@ for marker in \
     "cubit-boot: SecureBoot=on SetupMode=off" \
     "cubit-boot: TrustAnchor=embedded (Ed25519 key_id=" \
     "Boot trust anchor enrolled: Ed25519 key_id=" \
-    "embedded=true SecureBoot=on (LOCKED)" \
+    "embedded=true SecureBoot=on min_svn=1 (LOCKED)" \
     "Check 1 PASS: unsigned kernel REFUSED fail-closed" \
     "HOT-SWAP: inherited boot trust anchor (Ed25519 key_id=" \
     "Check 2 PASS: live userspace-driven kernel hot-swap 0.1.0 -> 0.2.0" \
     "Check 3 PASS: clock.svc live-replaced" \
     "Check 4 PASS: atomic multi-component rollback" \
+    "hot-swap: candidate kernel security-version downgrade REFUSED (svn=1 < floor=2)" \
+    "Check 5 PASS: live SVN=2 floor enforced (validly signed SVN=1 downgrade REFUSED:" \
     "FULL-SYSTEM REBOOTLESS UPGRADE + ROLLBACK (USERSPACE-DRIVEN): PASS"; do
     if ! grep -qaF "$marker" "$SERIAL_LOG"; then
         echo "FAIL: missing required marker: $marker" >&2

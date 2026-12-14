@@ -346,6 +346,8 @@ package body Boot_Main is
       Trust_Anchor         : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
       Trust_Anchor_Emb     : Boolean := False;
       Manifest_Signed      : Boolean := False;
+      Min_Security_Version : Unsigned_32 := 0;
+      Advance_Min_SVN      : Boolean := False;
       Self_Test_Verify     : Boolean := False)
    is
       Kernel_Addr    : Unsigned_64 := 0;
@@ -457,6 +459,23 @@ package body Boot_Main is
          UEFI.Put (" bytes at ");
          UEFI.Put_Hex64 (Initrd_Addr);
          UEFI.Put_Line ("");
+      end if;
+
+      --  BOOT-001.9: Advance BS|NV hardware anti-rollback floor ONLY after all
+      --  boot artifacts (kernel, extra module, initrd) have passed SHA-256 checks.
+      if Advance_Min_SVN and then Min_Security_Version > 0 then
+         declare
+            SVN_OK : Boolean := False;
+         begin
+            UEFI.Write_Min_SVN (Min_Security_Version, SVN_OK);
+            if SVN_OK then
+               UEFI.Put ("cubit-boot: advanced hardware anti-rollback floor CuBitMinSVN=");
+               UEFI.Put_U64 (Unsigned_64 (Min_Security_Version));
+               UEFI.Put_Line (" (BS|NV)");
+            else
+               UEFI.Put_Line ("cubit-boot: WARNING failed to persist CuBitMinSVN");
+            end if;
+         end;
       end if;
 
       if Self_Test_Verify then
@@ -655,9 +674,10 @@ package body Boot_Main is
 
          CuBit_Boot_Info.Finalize
            (Boot_Info,
-            Boot_Generation => Boot_Generation,
-            Secure_Boot_On  => Secure_Boot_On,
-            OK              => OK);
+            Boot_Generation      => Boot_Generation,
+            Secure_Boot_On       => Secure_Boot_On,
+            Min_Security_Version => Min_Security_Version,
+            OK                   => OK);
          if not OK then
             loop
                null;
@@ -811,6 +831,44 @@ package body Boot_Main is
       UEFI.Warm_Reboot;
    end Try_Enroll_Secure_Boot_Keys;
 
+   --  BOOT-001.9: Apply staged KEK-signed UEFI dbx revocation update
+   --  (\EFI\CUBIT\KEYS\DBX.AUT) using APPEND_WRITE (works in User Mode under
+   --  SecureBoot=on; firmware SMM verifies the KEK signature before applying).
+   procedure Try_Apply_DBX_Update (SB : UEFI.Secure_Boot_Info) is
+      DBX_Path : constant String := "\EFI\CUBIT\KEYS\DBX.AUT";
+      DBX_Addr : Unsigned_64 := 0;
+      DBX_Size : Unsigned_64 := 0;
+      OK       : Boolean := False;
+      Del_OK   : Boolean := False;
+   begin
+      if not (SB.Secure_Boot_Known and then SB.Secure_Boot_On) then
+         return;
+      end if;
+      if not UEFI.ESP_File_Exists (DBX_Path) then
+         return;
+      end if;
+      UEFI.Read_ESP_File_Allocated
+        (DBX_Path, Min_Staging_Addr, Max_Staging_Addr, 65536, DBX_Addr, DBX_Size, OK);
+      if not OK or else DBX_Size = 0 then
+         UEFI.Put_Line ("cubit-boot: WARNING failed to read \EFI\CUBIT\KEYS\DBX.AUT");
+         return;
+      end if;
+      UEFI.Enroll_Secure_Boot_Variable
+        (Name        => "dbx",
+         Is_Image_DB => True,
+         Data_Addr   => DBX_Addr,
+         Data_Len    => DBX_Size,
+         OK          => OK,
+         Append      => True);
+      UEFI.Free_Pages (DBX_Addr, (DBX_Size + 4095) / 4096);
+      if OK then
+         UEFI.Put_Line ("cubit-boot: applied KEK-signed UEFI dbx revocation update");
+         UEFI.Delete_ESP_File (DBX_Path, Del_OK);
+      else
+         UEFI.Put_Line ("cubit-boot: WARNING UEFI firmware rejected DBX.AUT update");
+      end if;
+   end Try_Apply_DBX_Update;
+
    function Entry_Point
      (Image_Handle : UEFI.EFI_Handle;
       System_Table : System.Address) return UEFI.EFI_Status
@@ -876,6 +934,7 @@ package body Boot_Main is
       Try_One_Shot_Firmware_Setup (GOP);
       UEFI.Query_Secure_Boot (SB);
       Try_Enroll_Secure_Boot_Keys (SB, GOP);
+      Try_Apply_DBX_Update (SB);
       UEFI.Put ("cubit-boot: SecureBoot=");
       if SB.Secure_Boot_Known then
          UEFI.Put (if SB.Secure_Boot_On then "on" else "off");
@@ -1183,11 +1242,46 @@ package body Boot_Main is
                G                 : Boot_Config.Generation_Entry renames Config.Generations (Chosen_Idx);
                Effective_Digests : constant Boolean :=
                  Config.Require_Digests or else Policy.Force_Require_Digests;
+               Enforce_SVN       : constant Boolean :=
+                 SB_On or else Policy.Embedded_Origin;
+               Cur_Min_SVN       : Unsigned_32 := 0;
+               SVN_Found         : Boolean := False;
+               Eff_Min_SVN       : Unsigned_32 := 0;
             begin
+               UEFI.Read_Min_SVN (Cur_Min_SVN, SVN_Found);
+               if SVN_Found then
+                  UEFI.Put ("cubit-boot: hardware anti-rollback floor CuBitMinSVN=");
+                  UEFI.Put_U64 (Unsigned_64 (Cur_Min_SVN));
+                  UEFI.Put_Line (" (BS|NV)");
+               end if;
+               if not Boot_Policy.SVN_Allowed (Enforce_SVN, G.Security_Version, Cur_Min_SVN) then
+                  UEFI.Put ("cubit-boot: SECURITY REFUSAL: ");
+                  UEFI.Put (Boot_Policy.Verdict_Message (Boot_Policy.Refuse_Rollback_Violation));
+                  UEFI.Put (" (candidate=");
+                  UEFI.Put_U64 (Unsigned_64 (G.Security_Version));
+                  UEFI.Put (" < floor=");
+                  UEFI.Put_U64 (Unsigned_64 (Cur_Min_SVN));
+                  UEFI.Put_Line (")");
+                  Boot_Picker.Show_Error
+                    (GOP, "Security Refusal",
+                     Boot_Policy.Verdict_Message (Boot_Policy.Refuse_Rollback_Violation));
+                  UEFI.Shutdown;
+                  return 16#8000_0000_0000_001A#;
+               end if;
+               Eff_Min_SVN := Boot_Policy.Next_Min_SVN
+                 (Enforced         => Enforce_SVN,
+                  Is_Pending_Trial => (Decision = Boot_State.Trying_Pending),
+                  Current_Min_SVN  => Cur_Min_SVN,
+                  Booted_SVN       => G.Security_Version);
+
                UEFI.Put ("cubit-boot: selected kernel=");
                UEFI.Put (G.Kernel.Data (1 .. G.Kernel.Length));
                UEFI.Put (" initrd=");
                UEFI.Put (G.Initrd.Data (1 .. G.Initrd.Length));
+               if G.Security_Version > 0 then
+                  UEFI.Put (" svn=");
+                  UEFI.Put_U64 (Unsigned_64 (G.Security_Version));
+               end if;
                if G.Label.Length > 0 then
                   UEFI.Put (" label=""");
                   UEFI.Put (G.Label.Data (1 .. G.Label.Length));
@@ -1206,17 +1300,19 @@ package body Boot_Main is
                         G.Has_Initrd_SHA256, G.Initrd_SHA256,
                         G.Has_Initrd_Raw_SHA256, G.Initrd_Raw_SHA256,
                         GOP,
-                        Extra_Mod_Path   => G.Extra_Module_Path.Data (1 .. G.Extra_Module_Path.Length),
-                        Extra_Mod_Name   => G.Extra_Module_Name.Data (1 .. G.Extra_Module_Name.Length),
-                        Has_Extra_Hash   => G.Has_Extra_SHA256,
-                        Extra_Hash_Hex   => G.Extra_SHA256,
-                        Boot_Generation  => G.Number,
-                        Secure_Boot_On   => SB_On,
-                        Has_Trust_Anchor => Has_TA,
-                        Trust_Anchor     => Handoff_TA,
-                        Trust_Anchor_Emb => Policy.Embedded_Origin,
-                        Manifest_Signed  => Policy.Manifest_Signed,
-                        Self_Test_Verify => True);
+                        Extra_Mod_Path       => G.Extra_Module_Path.Data (1 .. G.Extra_Module_Path.Length),
+                        Extra_Mod_Name       => G.Extra_Module_Name.Data (1 .. G.Extra_Module_Name.Length),
+                        Has_Extra_Hash       => G.Has_Extra_SHA256,
+                        Extra_Hash_Hex       => G.Extra_SHA256,
+                        Boot_Generation      => G.Number,
+                        Secure_Boot_On       => SB_On,
+                        Has_Trust_Anchor     => Has_TA,
+                        Trust_Anchor         => Handoff_TA,
+                        Trust_Anchor_Emb     => Policy.Embedded_Origin,
+                        Manifest_Signed      => Policy.Manifest_Signed,
+                        Min_Security_Version => Eff_Min_SVN,
+                        Advance_Min_SVN      => (Eff_Min_SVN > Cur_Min_SVN),
+                        Self_Test_Verify     => True);
                      return UEFI.EFI_Success;
                   end if;
                   UEFI.Put_Line ("CUBIT-BOOT: PASS");
@@ -1234,16 +1330,18 @@ package body Boot_Main is
                   G.Has_Initrd_SHA256, G.Initrd_SHA256,
                   G.Has_Initrd_Raw_SHA256, G.Initrd_Raw_SHA256,
                   GOP,
-                  Extra_Mod_Path   => G.Extra_Module_Path.Data (1 .. G.Extra_Module_Path.Length),
-                  Extra_Mod_Name   => G.Extra_Module_Name.Data (1 .. G.Extra_Module_Name.Length),
-                  Has_Extra_Hash   => G.Has_Extra_SHA256,
-                  Extra_Hash_Hex   => G.Extra_SHA256,
-                  Boot_Generation  => G.Number,
-                  Secure_Boot_On   => SB_On,
-                  Has_Trust_Anchor => Has_TA,
-                  Trust_Anchor     => Handoff_TA,
-                  Trust_Anchor_Emb => Policy.Embedded_Origin,
-                  Manifest_Signed  => Policy.Manifest_Signed);
+                  Extra_Mod_Path       => G.Extra_Module_Path.Data (1 .. G.Extra_Module_Path.Length),
+                  Extra_Mod_Name       => G.Extra_Module_Name.Data (1 .. G.Extra_Module_Name.Length),
+                  Has_Extra_Hash       => G.Has_Extra_SHA256,
+                  Extra_Hash_Hex       => G.Extra_SHA256,
+                  Boot_Generation      => G.Number,
+                  Secure_Boot_On       => SB_On,
+                  Has_Trust_Anchor     => Has_TA,
+                  Trust_Anchor         => Handoff_TA,
+                  Trust_Anchor_Emb     => Policy.Embedded_Origin,
+                  Manifest_Signed      => Policy.Manifest_Signed,
+                  Min_Security_Version => Eff_Min_SVN,
+                  Advance_Min_SVN      => (Eff_Min_SVN > Cur_Min_SVN));
             end;
          end;
       end if;

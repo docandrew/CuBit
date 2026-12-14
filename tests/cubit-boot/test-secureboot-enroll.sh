@@ -297,7 +297,7 @@ EOF
         -drive "if=pflash,format=raw,unit=1,file=$WORK/vars-user.fd" \
         -drive "file=$WORK/esp-live-kernel.img,if=none,id=esp,format=raw" \
         -device virtio-blk-pci,drive=esp,bootindex=0 || true
-    tr -d '\r' < "$WORK/stage5d.log" | head -n 60
+    tr -d '\r' < "$WORK/stage5d.log" | head -n 60 || true
     grep -qaF "cubit-boot: SecureBoot=on SetupMode=off" "$WORK/stage5d.log"
     grep -qaF "cubit-boot: BOOT.CCL Ed25519 signature verified OK against embedded Secure Boot anchor" "$WORK/stage5d.log"
     grep -qaF "cubit-boot: kernel SHA-256 verified OK" "$WORK/stage5d.log"
@@ -308,6 +308,129 @@ else
     echo "Stage 5d SKIP: kernel/cubit_kernel not built yet"
 fi
 
+echo "=== Stage 6 (BOOT-001.9): BS|NV Hardware Anti-Rollback Floor (SVN=2 -> SVN=1 REFUSED!) ==="
+cp "$WORK/vars-user.fd" "$WORK/vars-svn.fd"
+make_esp "$WORK/esp-svn2.img" "$WORK/BOOTX64.SIGNED.EFI" ""
+cat > "$WORK/BOOT-SVN2.CCL" <<EOF
+(cubit-boot v1
+  (default 1)
+  (timeout 0)
+  (mode self-test)
+  (require-digests true)
+  (generation 1
+    (kernel "\\\\BOOT\\\\KERNEL")
+    (initrd "\\\\BOOT\\\\INITRD.IMG")
+    (kernel-sha256 "$K_HASH")
+    (initrd-sha256 "$I_HASH")
+    (security-version 2)
+    (label "CuBitOS SVN=2 Security Release")))
+EOF
+python3 "$SB_TOOL" sign-manifest "$WORK/boot-anchor.key" "$WORK/BOOT-SVN2.CCL" "$WORK/BOOT-SVN2.SIG"
+mdel -i "$WORK/esp-svn2.img" ::/EFI/CUBIT/BOOT.CCL ::/EFI/CUBIT/BOOT.SIG
+mcopy -i "$WORK/esp-svn2.img" "$WORK/BOOT-SVN2.CCL" ::/EFI/CUBIT/BOOT.CCL
+mcopy -i "$WORK/esp-svn2.img" "$WORK/BOOT-SVN2.SIG" ::/EFI/CUBIT/BOOT.SIG
+
+timeout 20 qemu-system-x86_64 \
+    -machine q35,smm=on "${ACCEL_ARGS[@]}" -m 512M \
+    -global driver=cfi.pflash01,property=secure,value=on \
+    -display none -no-reboot -serial "file:$WORK/stage6a.log" \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
+    -drive "if=pflash,format=raw,unit=1,file=$WORK/vars-svn.fd" \
+    -drive "file=$WORK/esp-svn2.img,if=none,id=esp,format=raw" \
+    -device virtio-blk-pci,drive=esp,bootindex=0 || true
+grep -qaF "cubit-boot: advanced hardware anti-rollback floor CuBitMinSVN=2 (BS|NV)" "$WORK/stage6a.log"
+grep -qaF "CUBIT-BOOT: VERIFY PASS" "$WORK/stage6a.log"
+
+# Now try to downgrade to a VALIDLY SIGNED SVN=1 manifest against persisted CuBitMinSVN=2!
+make_esp "$WORK/esp-svn1.img" "$WORK/BOOTX64.SIGNED.EFI" ""
+cat > "$WORK/BOOT-SVN1.CCL" <<EOF
+(cubit-boot v1
+  (default 1)
+  (timeout 0)
+  (mode self-test)
+  (require-digests true)
+  (generation 1
+    (kernel "\\\\BOOT\\\\KERNEL")
+    (initrd "\\\\BOOT\\\\INITRD.IMG")
+    (kernel-sha256 "$K_HASH")
+    (initrd-sha256 "$I_HASH")
+    (security-version 1)
+    (label "CuBitOS SVN=1 Older Signed Release")))
+EOF
+python3 "$SB_TOOL" sign-manifest "$WORK/boot-anchor.key" "$WORK/BOOT-SVN1.CCL" "$WORK/BOOT-SVN1.SIG"
+mdel -i "$WORK/esp-svn1.img" ::/EFI/CUBIT/BOOT.CCL ::/EFI/CUBIT/BOOT.SIG
+mcopy -i "$WORK/esp-svn1.img" "$WORK/BOOT-SVN1.CCL" ::/EFI/CUBIT/BOOT.CCL
+mcopy -i "$WORK/esp-svn1.img" "$WORK/BOOT-SVN1.SIG" ::/EFI/CUBIT/BOOT.SIG
+
+timeout 20 qemu-system-x86_64 \
+    -machine q35,smm=on "${ACCEL_ARGS[@]}" -m 512M \
+    -global driver=cfi.pflash01,property=secure,value=on \
+    -display none -no-reboot -serial "file:$WORK/stage6b.log" \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
+    -drive "if=pflash,format=raw,unit=1,file=$WORK/vars-svn.fd" \
+    -drive "file=$WORK/esp-svn1.img,if=none,id=esp,format=raw" \
+    -device virtio-blk-pci,drive=esp,bootindex=0 || true
+grep -qaF "cubit-boot: hardware anti-rollback floor CuBitMinSVN=2 (BS|NV)" "$WORK/stage6b.log"
+grep -qaF "cubit-boot: SECURITY REFUSAL: security-version downgrade below hardware anti-rollback floor" "$WORK/stage6b.log"
+if grep -qaF "CUBIT-BOOT: VERIFY PASS" "$WORK/stage6b.log"; then
+    echo "FAIL: cubit-boot accepted signed SVN=1 downgrade below CuBitMinSVN=2!" >&2
+    exit 1
+fi
+echo "Stage 6 PASS: BS|NV CuBitMinSVN=2 persisted and blocked validly signed SVN=1 downgrade!"
+
+echo "=== Stage 7 (BOOT-001.9): KEK-Signed UEFI dbx Revocation in User Mode ==="
+cp "$WORK/vars-user.fd" "$WORK/vars-dbx.fd"
+python3 "$SB_TOOL" build-dbx "$WORK/cubit-pki" "$WORK/DBX.AUT" --revoke-efi "$WORK/BOOTX64.SIGNED.EFI"
+
+make_esp "$WORK/esp-dbx-apply.img" "$WORK/BOOTX64.SIGNED.EFI" ""
+mcopy -i "$WORK/esp-dbx-apply.img" "$WORK/DBX.AUT" ::/EFI/CUBIT/KEYS/DBX.AUT
+timeout 20 qemu-system-x86_64 \
+    -machine q35,smm=on "${ACCEL_ARGS[@]}" -m 512M \
+    -global driver=cfi.pflash01,property=secure,value=on \
+    -display none -no-reboot -serial "file:$WORK/stage7a.log" \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
+    -drive "if=pflash,format=raw,unit=1,file=$WORK/vars-dbx.fd" \
+    -drive "file=$WORK/esp-dbx-apply.img,if=none,id=esp,format=raw" \
+    -device virtio-blk-pci,drive=esp,bootindex=0 || true
+grep -qaF "cubit-boot: applied KEK-signed UEFI dbx revocation update" "$WORK/stage7a.log"
+
+# Next boot with the SAME revoked BOOTX64.SIGNED.EFI -> OVMF SMM MUST refuse (Access Denied)!
+timeout 12 qemu-system-x86_64 \
+    -machine q35,smm=on "${ACCEL_ARGS[@]}" -m 512M \
+    -global driver=cfi.pflash01,property=secure,value=on \
+    -display none -no-reboot -serial "file:$WORK/stage7b.log" \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
+    -drive "if=pflash,format=raw,unit=1,file=$WORK/vars-dbx.fd" \
+    -drive "file=$WORK/esp-dbx-apply.img,if=none,id=esp,format=raw" \
+    -device virtio-blk-pci,drive=esp,bootindex=0 || true
+if grep -qaF "cubit-boot v0.4" "$WORK/stage7b.log"; then
+    echo "FAIL: OVMF booted a dbx-revoked BOOTX64.SIGNED.EFI!" >&2
+    exit 1
+fi
+grep -qaE "Access Denied|failed to load" "$WORK/stage7b.log"
+
+# Now swap in a fresh validly signed BOOTX64.EFI with a rotated anchor (distinct Authenticode hash) -> MUST boot!
+python3 "$SIGN_TOOL" keygen --alg ed25519 --out-priv "$WORK/rot-anchor.key" --out-pub "$WORK/rot-anchor.pub"
+python3 "$SB_TOOL" sign-efi "$WORK/cubit-pki" "$ROOT_DIR/boot/build/BOOTX64.EFI" \
+    "$WORK/BOOTX64.ROTATED.EFI" --ed25519-pub "$WORK/rot-anchor.pub"
+make_esp "$WORK/esp-dbx-rot.img" "$WORK/BOOTX64.ROTATED.EFI" "" no
+python3 "$SB_TOOL" sign-manifest "$WORK/rot-anchor.key" "$WORK/BOOT.CCL" "$WORK/BOOT-ROT.SIG"
+python3 -c 'import pathlib; p=pathlib.Path("'"$WORK"'/rot-anchor.pub").read_bytes(); pathlib.Path("'"$WORK"'/BOOT-ROT.PUB").write_text(p.hex()+"\n")'
+mcopy -i "$WORK/esp-dbx-rot.img" "$WORK/BOOT-ROT.PUB" ::/EFI/CUBIT/BOOT.PUB
+mcopy -i "$WORK/esp-dbx-rot.img" "$WORK/BOOT-ROT.SIG" ::/EFI/CUBIT/BOOT.SIG
+
+timeout 20 qemu-system-x86_64 \
+    -machine q35,smm=on "${ACCEL_ARGS[@]}" -m 512M \
+    -global driver=cfi.pflash01,property=secure,value=on \
+    -display none -no-reboot -serial "file:$WORK/stage7c.log" \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
+    -drive "if=pflash,format=raw,unit=1,file=$WORK/vars-dbx.fd" \
+    -drive "file=$WORK/esp-dbx-rot.img,if=none,id=esp,format=raw" \
+    -device virtio-blk-pci,drive=esp,bootindex=0 || true
+grep -qaF "cubit-boot: SecureBoot=on SetupMode=off" "$WORK/stage7c.log"
+grep -qaF "CUBIT-BOOT: VERIFY PASS" "$WORK/stage7c.log"
+echo "Stage 7 PASS: KEK-signed dbx revoked old BOOTX64.EFI (Access Denied) while rotated signed BOOTX64.EFI booted cleanly!"
+
 echo "========================================================================"
-echo "UEFI SECURE BOOT FULL CHAIN (REFUSE -> ENROLL -> ANCHORED BOOT -> ATTACK REFUSALS -> LIVE KERNEL LOCK): PASS"
+echo "UEFI SECURE BOOT FULL CHAIN (REFUSE -> ENROLL -> ANCHORED BOOT -> ATTACK REFUSALS -> LIVE KERNEL LOCK -> SVN ANTI-ROLLBACK -> DBX REVOCATION): PASS"
 echo "========================================================================"

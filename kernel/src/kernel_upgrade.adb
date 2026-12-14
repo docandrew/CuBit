@@ -158,6 +158,7 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         Rollback_Buf_Phys  : Virtmem.PhysAddress := 0;
         Rollback_Buf_Order : BuddyAllocator.Order := 0;
         Rollback_Buf_Bytes : Unsigned_64 := 0;
+        Active_Min_SVN     : Unsigned_32 := 0;
     end record;
 
     Adopted_Cutover_Meta : Cutover_Meta_Record;
@@ -325,6 +326,17 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Result := ABI.ABI_Incompatible;
                 return;
             end if;
+            if Kernel_Crypto.Signing_Required
+              and then not KIA.SVN_Satisfied (Cand_Id, Kernel_Crypto.Min_Security_Version)
+            then
+                print ("hot-swap: candidate kernel security-version downgrade REFUSED (svn=");
+                printd (Cand_Id.Security_Version);
+                print (" < floor=");
+                printd (Kernel_Crypto.Min_Security_Version);
+                println (")");
+                Result := ABI.Rollback_Refused;
+                return;
+            end if;
             print ("hot-swap: verified ");
             print (Cand_Id.Package_ID_Text (1 .. Cand_Id.Package_ID_Len));
             print (" ");
@@ -337,6 +349,10 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             printd (Unsigned_32 (Cand_Id.Handoff_ABI_Major));
             print (".");
             printd (Unsigned_32 (Cand_Id.Handoff_ABI_Minor));
+            if Cand_Id.Security_Version > 0 then
+                print (", svn ");
+                printd (Cand_Id.Security_Version);
+            end if;
             print (", commit ");
             print (Cand_Id.Commit_Hex);
             println (")");
@@ -1127,6 +1143,7 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                         Meta_Out.Rollback_Buf_Phys  := Saved_Rollback_Phys;
                         Meta_Out.Rollback_Buf_Order := Saved_Rollback_Order;
                         Meta_Out.Rollback_Buf_Bytes := Saved_Rollback_Bytes;
+                        Meta_Out.Active_Min_SVN     := Kernel_Crypto.Min_Security_Version;
                         Add_Section (KSA.Sec_Cutover_Meta, Cursor, Meta_Len);
                         Cursor := Cursor + Meta_Len;
                     end;
@@ -1855,7 +1872,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
            Has_Anchor      => Boot_Info.Has_Trust_Anchor,
            Embedded        => Boot_Info.Trust_Anchor_Embedded,
            Manifest_Signed => Boot_Info.Boot_Manifest_Signed,
-           Anchor          => Boot_Info.Boot_Trust_Anchor);
+           Anchor          => Boot_Info.Boot_Trust_Anchor,
+           Min_SVN         => Boot_Info.Min_Security_Version);
+        Kernel_Crypto.Advance_Min_SVN (Adopted_Cutover_Meta.Active_Min_SVN);
         if Kernel_Crypto.Has_Trust_Anchor then
             print ("HOT-SWAP: inherited boot trust anchor (Ed25519 key_id=");
             print (Kernel_Crypto.Current_Anchor.Key_ID);
@@ -2180,6 +2199,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         Spinlocks.exitCriticalSection (Upgrade_Lock);
 
         if Trans_Res = KUS.OK then
+            if Kernel_Crypto.Signing_Required then
+                Kernel_Crypto.Advance_Min_SVN (Build.SECURITY_VERSION);
+            end if;
             if Hotswap_Watchdog.Disarm then
                 println ("hot-swap: disarmed Layer-3 i6300esb hardware watchdog");
             end if;

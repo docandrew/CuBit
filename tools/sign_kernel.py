@@ -62,12 +62,14 @@ def parse_kernel_note(elf_bytes: bytes) -> dict | None:
     pkg_id = pay[25 : 25 + pkg_len].decode("ascii", errors="replace")
     commit = pay[56:72].decode("ascii", errors="replace")
     src_hash = pay[72:104].decode("ascii", errors="replace")
+    (svn,) = struct.unpack("<I", pay[104:108])
     return {
         "package_id": pkg_id,
         "version": f"{ver_maj}.{ver_min}.{ver_pat}",
         "handoff_abi": f"{abi_maj}.{abi_min}",
         "min_from_abi": min_from,
         "flags": flags,
+        "security_version": svn,
         "commit": commit,
         "source_hash": src_hash,
     }

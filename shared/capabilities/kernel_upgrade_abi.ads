@@ -51,7 +51,8 @@ package Kernel_Upgrade_ABI with Pure, SPARK_Mode is
       Capsule_Overflow,
       Rehydration_Aborted,
       Generation_Mismatch,
-      Not_Yet);
+      Not_Yet,
+      Rollback_Refused);
    for Outcome use
      (OK                  => 0,
       Malformed           => 1,
@@ -67,7 +68,8 @@ package Kernel_Upgrade_ABI with Pure, SPARK_Mode is
       Capsule_Overflow    => 11,
       Rehydration_Aborted => 12,
       Generation_Mismatch => 13,
-      Not_Yet             => 14);
+      Not_Yet             => 14,
+      Rollback_Refused    => 15);
 
    function Label_Of (Op : Operation) return Unsigned_32 is
      (Unsigned_32 (Operation'Enum_Rep (Op)));

@@ -109,6 +109,10 @@ package body Boot_Info with SPARK_Mode => On is
        else (others => <>))
       with SPARK_Mode => Off;
 
+    function Min_Security_Version return Unsigned_32 is
+      (if savedRawValid then savedRawBlock.Head.Min_Security_Version else 0)
+      with SPARK_Mode => Off;
+
     function Firmware_Readable (Base, Length : Unsigned_64) return Boolean
       with SPARK_Mode => Off
     is

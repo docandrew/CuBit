@@ -57,11 +57,12 @@ is
     -- exercise overflow (KERNEL_LOG_RECORDS=64 make -C kernel world).
     Kernel_Log_Records : constant := SED_KERNEL_LOG_RECORDS;
     -- First-class package identity & semantic version (com.cubit-os.kernel)
-    PACKAGE_ID    : constant String := "com.cubit-os.kernel";
-    VERSION       : constant String := "SED_KERNEL_VERSION";
-    VERSION_MAJOR : constant := SED_KERNEL_VER_MAJOR;
-    VERSION_MINOR : constant := SED_KERNEL_VER_MINOR;
-    VERSION_PATCH : constant := SED_KERNEL_VER_PATCH;
+    PACKAGE_ID       : constant String := "com.cubit-os.kernel";
+    VERSION          : constant String := "SED_KERNEL_VERSION";
+    VERSION_MAJOR    : constant := SED_KERNEL_VER_MAJOR;
+    VERSION_MINOR    : constant := SED_KERNEL_VER_MINOR;
+    VERSION_PATCH    : constant := SED_KERNEL_VER_PATCH;
+    SECURITY_VERSION : constant := SED_KERNEL_SECURITY_VERSION;
 
     -- Git Commit
     COMMIT    : constant String := "SED_GIT_HASH";

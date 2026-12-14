@@ -82,6 +82,7 @@ is
     function Loader_Metadata (Index : Positive) return Page_Span;
 
     function Boot_Generation return Unsigned_32;
+    function Min_Security_Version return Unsigned_32;
     function Secure_Boot_Enabled return Boolean;
     function Has_Trust_Anchor return Boolean;
     function Trust_Anchor_Embedded return Boolean;

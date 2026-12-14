@@ -10254,7 +10254,8 @@ procedure main is
                   declare
                      Why : constant SR.Refusal :=
                        (if not Stg_Res.Answered then SR.Busy
-                        elsif Stg_Res.Outcome = KU_ABI.Bad_Signature then SR.Unsigned_Refused
+                        elsif Stg_Res.Outcome in KU_ABI.Bad_Signature | KU_ABI.Rollback_Refused then
+                          SR.Unsigned_Refused
                         elsif Stg_Res.Outcome = KU_ABI.Bad_ELF then SR.Program_Unreadable
                         elsif Stg_Res.Outcome = KU_ABI.ABI_Incompatible then SR.Manifest_Changed
                         elsif Stg_Res.Outcome = KU_ABI.Not_Permitted then SR.Not_Granted

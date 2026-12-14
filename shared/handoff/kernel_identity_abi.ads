@@ -58,6 +58,7 @@ package Kernel_Identity_ABI with SPARK_Mode, Pure is
       Handoff_ABI_Minor  : Unsigned_16 := 0;
       Min_From_ABI_Major : Unsigned_16 := 1;
       Flags              : Unsigned_16 := 0;
+      Security_Version   : Unsigned_32 := 0;
       Package_ID_Len     : Natural range 0 .. Max_Package_ID_Len := 0;
       Package_ID_Text    : String (1 .. Max_Package_ID_Len) := [others => ' '];
       Commit_Hex         : String (1 .. Commit_Hex_Len) := [others => '0'];
@@ -92,22 +93,32 @@ package Kernel_Identity_ABI with SPARK_Mode, Pure is
       Commit_Str           : String;
       Source_Hash_Str      : String;
       Package_ID           : String := Canonical_Package_ID;
-      Flags                : Unsigned_16 := 0) return Kernel_Identity;
+      Flags                : Unsigned_16 := 0;
+      Security_Version     : Unsigned_32 := 0) return Kernel_Identity;
 
    function Is_Canonical_Kernel (Id : Kernel_Identity) return Boolean is
      (Id.Format_Version = Format_Version_V1
       and then Id.Package_ID_Len = Canonical_Package_ID'Length
       and then Id.Package_ID_Text (1 .. Canonical_Package_ID'Length) = Canonical_Package_ID);
 
+   --  BOOT-001.9: Hardware anti-rollback Security Version Number check.
+   function SVN_Satisfied
+     (Candidate : Kernel_Identity;
+      Min_SVN   : Unsigned_32) return Boolean
+   is (Candidate.Security_Version >= Min_SVN);
+
    --  Upgrade compatibility rule: candidate must identify as
-   --  "com.cubit-os.kernel" and accept the running kernel's handoff ABI major.
+   --  "com.cubit-os.kernel", accept the running kernel's handoff ABI major,
+   --  and satisfy the active monotonic Security Version Number floor Min_SVN.
    function Compatible_For_Upgrade
      (Running   : Kernel_Identity;
-      Candidate : Kernel_Identity) return Boolean
+      Candidate : Kernel_Identity;
+      Min_SVN   : Unsigned_32 := 0) return Boolean
    is
      (Is_Canonical_Kernel (Candidate)
       and then Candidate.Handoff_ABI_Major = Running.Handoff_ABI_Major
-      and then Candidate.Min_From_ABI_Major <= Running.Handoff_ABI_Major);
+      and then Candidate.Min_From_ABI_Major <= Running.Handoff_ABI_Major
+      and then SVN_Satisfied (Candidate, Min_SVN));
 
    --  Pure fixed-layout 128-byte payload codec.
    procedure Encode_Payload

@@ -175,8 +175,8 @@ procedure Upgrade_Driver is
 
    Plan_Text : String (1 .. 512) := [others => ' '];
    Plan_Len  : Natural := 0;
-   Bad_K_Hex, Good_K_Hex, Clock_Hex : String (1 .. 64) := [others => '0'];
-   L1_OK, L2_OK, L3_OK : Boolean := False;
+   Bad_K_Hex, Good_K_Hex, Clock_Hex, Sec_K_Hex : String (1 .. 64) := [others => '0'];
+   L1_OK, L2_OK, L3_OK, L4_OK : Boolean := False;
 
    Cur, Lat, Rem_S : Unsigned_64 := 0;
    Try_On, OK      : Boolean := False;
@@ -225,7 +225,8 @@ begin
    Extract_Line (Plan_Text, Plan_Len, 1, Bad_K_Hex, L1_OK);
    Extract_Line (Plan_Text, Plan_Len, 2, Good_K_Hex, L2_OK);
    Extract_Line (Plan_Text, Plan_Len, 3, Clock_Hex, L3_OK);
-   if not (L1_OK and then L2_OK and then L3_OK) then
+   Extract_Line (Plan_Text, Plan_Len, 4, Sec_K_Hex, L4_OK);
+   if not (L1_OK and then L2_OK and then L3_OK and then L4_OK) then
       Fail ("malformed @system/upgrade-plan.txt");
       return;
    end if;
@@ -376,5 +377,43 @@ begin
    end if;
 
    Say ("Check 4 PASS: atomic multi-component rollback (clock.svc + Kernel 0.2.0 -> 0.1.0, gen=2)!");
+
+   --  Check 5 (BOOT-001.9): Security-bump live hot-swap 0.1.0 (SVN=1) ->
+   --  0.2.1 (SVN=2), Confirm_Healthy raises active kernel SVN floor to 2, then
+   --  verify Switch_To(0) downgrade to validly signed SVN=1 is REFUSED!
+   if SB_Enforced then
+      Say ("Check 5: activating security-bump com.cubit-os.kernel 0.2.1 (SVN=2)...");
+      SC.Activate_Digest
+        (Service => "com.cubit-os.kernel", Hex_Digest => Sec_K_Hex,
+         Try_Seconds => 0, Label => "Kernel 0.2.1 SVN=2 Security Release",
+         Outcome => Outcome, Detail => Detail, Current => New_Cur,
+         Message => Msg_Buf, Msg_Length => Msg_Len, OK => OK);
+      if not OK or else Outcome /= Outcome_Activated
+        or else Ver_Text (SF.Kernel_Version_Packed) /= "0.2.1"
+        or else SF.Kernel_Swap_Generation /= 3
+      then
+         Fail ("SVN=2 security-bump upgrade failed: ver=" & Ver_Text (SF.Kernel_Version_Packed) &
+               " gen=" & Unsigned_64'Image (SF.Kernel_Swap_Generation) &
+               " msg=" & Msg_Buf (1 .. Msg_Len));
+         return;
+      end if;
+
+      Say ("Check 5b: attempting Switch_To(0) downgrade to validly signed SVN=1 (MUST REFUSE)...");
+      SC.Switch_To
+        (Target => 0, Try_Seconds => 0,
+         Outcome => Outcome, Detail => Detail, Current => New_Cur,
+         Message => Msg_Buf, Msg_Length => Msg_Len, OK => OK);
+      if OK and then Outcome = Outcome_Activated then
+         Fail ("validly signed SVN=1 downgrade was ACCEPTED after SVN=2 Confirm_Healthy!");
+         return;
+      end if;
+      if Ver_Text (SF.Kernel_Version_Packed) /= "0.2.1" or else SF.Kernel_Swap_Generation /= 3 then
+         Fail ("kernel state changed after refused SVN=1 downgrade!");
+         return;
+      end if;
+      Say ("Check 5 PASS: live SVN=2 floor enforced (validly signed SVN=1 downgrade REFUSED: " &
+           Msg_Buf (1 .. Msg_Len) & ")!");
+   end if;
+
    Say ("FULL-SYSTEM REBOOTLESS UPGRADE + ROLLBACK (USERSPACE-DRIVEN): PASS");
 end Upgrade_Driver;

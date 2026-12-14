@@ -38,6 +38,7 @@ package Boot_Config with SPARK_Mode, Pure is
 
    type Generation_Entry is record
       Number            : Unsigned_32           := 0;
+      Security_Version  : Unsigned_32           := 0;
       Kernel            : Path_Text             := (others => <>);
       Initrd            : Path_Text             := (others => <>);
       Extra_Module_Path : Path_Text             := (others => <>);

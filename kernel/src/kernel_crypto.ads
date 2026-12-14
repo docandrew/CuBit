@@ -73,13 +73,19 @@ package Kernel_Crypto with SPARK_Mode => Off is
    function Is_Boot_Locked return Boolean;
    function Current_Anchor return Trust_Anchor;
    function Boot_Security_Flags_Word return Unsigned_64;
+   function Min_Security_Version return Unsigned_32;
+
+   --  Monotonically raise the active anti-rollback Security Version Number
+   --  floor (never lowers once set).
+   procedure Advance_Min_SVN (New_SVN : Unsigned_32);
 
    procedure Enroll_From_Boot_Info
      (Secure_Boot_On  : Boolean;
       Has_Anchor      : Boolean;
       Embedded        : Boolean;
       Manifest_Signed : Boolean;
-      Anchor          : CuBit_Boot_Info.Trust_Anchor_Record);
+      Anchor          : CuBit_Boot_Info.Trust_Anchor_Record;
+      Min_SVN         : Unsigned_32 := 0);
 
    procedure Enroll_Ed25519_Anchor (PK : SPARKNaCl.Bytes_32);
    procedure Clear_Trust_Anchor;

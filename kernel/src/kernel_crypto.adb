@@ -19,6 +19,7 @@ package body Kernel_Crypto with SPARK_Mode => Off is
    Boot_SB_On       : Boolean      := False;
    Boot_Embedded    : Boolean      := False;
    Boot_Signed      : Boolean      := False;
+   Active_Min_SVN   : Unsigned_32  := 0;
 
    function Has_Trust_Anchor return Boolean is (Active_Anchor.Enrolled);
 
@@ -28,6 +29,15 @@ package body Kernel_Crypto with SPARK_Mode => Off is
    function Is_Boot_Locked return Boolean is (Boot_Locked);
 
    function Current_Anchor return Trust_Anchor is (Active_Anchor);
+
+   function Min_Security_Version return Unsigned_32 is (Active_Min_SVN);
+
+   procedure Advance_Min_SVN (New_SVN : Unsigned_32) is
+   begin
+      if New_SVN > Active_Min_SVN then
+         Active_Min_SVN := New_SVN;
+      end if;
+   end Advance_Min_SVN;
 
    function Boot_Security_Flags_Word return Unsigned_64 is
       W : Unsigned_64 := 0;
@@ -87,12 +97,14 @@ package body Kernel_Crypto with SPARK_Mode => Off is
       Has_Anchor      : Boolean;
       Embedded        : Boolean;
       Manifest_Signed : Boolean;
-      Anchor          : CuBit_Boot_Info.Trust_Anchor_Record)
+      Anchor          : CuBit_Boot_Info.Trust_Anchor_Record;
+      Min_SVN         : Unsigned_32 := 0)
    is
    begin
       Boot_SB_On    := Secure_Boot_On;
       Boot_Embedded := Embedded;
       Boot_Signed   := Manifest_Signed;
+      Advance_Min_SVN (Min_SVN);
 
       if Has_Anchor
         and then Anchor.Algorithm = CuBit_Boot_Info.Trust_Alg_Ed25519

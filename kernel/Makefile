@@ -208,6 +208,7 @@ build/libcubit.a:
 	$(eval SRC_HASH = $(shell find src/ -type f ! -path src/build.ads -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum))
 
 	$(eval KERNEL_VERSION ?= 0.1.0)
+	$(eval KERNEL_SECURITY_VERSION ?= 0)
 	$(eval KERNEL_VER_MAJOR = $(word 1,$(subst ., ,$(KERNEL_VERSION))))
 	$(eval KERNEL_VER_MINOR = $(word 2,$(subst ., ,$(KERNEL_VERSION))))
 	$(eval KERNEL_VER_PATCH = $(word 3,$(subst ., ,$(KERNEL_VERSION))))
@@ -220,6 +221,7 @@ build/libcubit.a:
 		-e 's/SED_KERNEL_VER_MAJOR/$(if $(KERNEL_VER_MAJOR),$(KERNEL_VER_MAJOR),0)/' \
 		-e 's/SED_KERNEL_VER_MINOR/$(if $(KERNEL_VER_MINOR),$(KERNEL_VER_MINOR),1)/' \
 		-e 's/SED_KERNEL_VER_PATCH/$(if $(KERNEL_VER_PATCH),$(KERNEL_VER_PATCH),0)/' \
+		-e 's/SED_KERNEL_SECURITY_VERSION/$(if $(KERNEL_SECURITY_VERSION),$(KERNEL_SECURITY_VERSION),0)/' \
 		-e 's/SED_BUILD_DATE/$(BUILD_DATE)/' \
 		-e 's/SED_SHADOW_SCHEDULING/$(if $(filter 1,$(SHADOW_SCHEDULING)),True,False)/' \
 		-e 's/SED_DEADLINE_TIMER_TEST/$(if $(filter 1,$(DEADLINE_TIMER_TEST)),True,False)/' \

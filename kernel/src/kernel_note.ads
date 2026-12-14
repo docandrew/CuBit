@@ -18,7 +18,7 @@ package Kernel_Note with SPARK_Mode => Off is
    package KIA renames Kernel_Identity_ABI;
    package KSA renames CuBit_Kernel_State_ABI;
 
-   type Reserved_Tail is array (1 .. 24) of Unsigned_8;
+   type Reserved_Tail is array (1 .. 20) of Unsigned_8;
 
    -- Static 148-byte ELF64 note matching Kernel_Identity_ABI.Encode_ELF_Note
    -- byte-for-byte, emitted at link time into .note.cubit.hotswap inside .rodata.
@@ -40,6 +40,7 @@ package Kernel_Note with SPARK_Mode => Off is
       Package_ID_Text    : String (1 .. 31);
       Commit_Hex         : String (1 .. 16);
       Source_Hash_Hex    : String (1 .. 32);
+      Security_Version   : Unsigned_32;
       Reserved           : Reserved_Tail;
    end record with Size => KIA.Note_Total_Bytes * 8, Alignment => 4;
 
@@ -61,7 +62,8 @@ package Kernel_Note with SPARK_Mode => Off is
       Package_ID_Text    at  45 range 0 .. 31 * 8 - 1;
       Commit_Hex         at  76 range 0 .. 16 * 8 - 1;
       Source_Hash_Hex    at  92 range 0 .. 32 * 8 - 1;
-      Reserved           at 124 range 0 .. 24 * 8 - 1;
+      Security_Version   at 124 range 0 .. 31;
+      Reserved           at 128 range 0 .. 20 * 8 - 1;
    end record;
 
    Package_ID_31 : constant String (1 .. 31) :=
@@ -88,6 +90,7 @@ package Kernel_Note with SPARK_Mode => Off is
       Package_ID_Text    => Package_ID_31,
       Commit_Hex         => Build.COMMIT_16,
       Source_Hash_Hex    => Build.HASH_32,
+      Security_Version   => Build.SECURITY_VERSION,
       Reserved           => [others => 0])
      with Export => True,
           Convention => C,

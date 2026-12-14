@@ -124,14 +124,27 @@ package UEFI is
 
    procedure Query_Secure_Boot (Info : out Secure_Boot_Info);
 
-   --  Enroll a signed EFI_VARIABLE_AUTHENTICATION_2 bundle (DB.AUTH, KEK.AUTH,
-   --  or PK.AUTH) via RuntimeServices->SetVariable while in UEFI Setup Mode.
+   --  Enroll a signed EFI_VARIABLE_AUTHENTICATION_2 bundle (DB.AUT, KEK.AUT,
+   --  PK.AUT, or DBX.AUT) via RuntimeServices->SetVariable. Set Append => True
+   --  for incremental User-Mode dbx updates (EFI_VARIABLE_APPEND_WRITE).
    procedure Enroll_Secure_Boot_Variable
      (Name        : String;
       Is_Image_DB : Boolean;
       Data_Addr   : Unsigned_64;
       Data_Len    : Unsigned_64;
-      OK          : out Boolean);
+      OK          : out Boolean;
+      Append      : Boolean := False);
+
+   --  BOOT-001.9: Read/write monotonic minimum Security Version Number (SVN)
+   --  stored in a Boot-Services-Only Non-Volatile UEFI variable (NV|BS, NO RT)
+   --  so post-ExitBootServices OS/kernel code cannot lower or delete it.
+   procedure Read_Min_SVN
+     (Min_SVN : out Unsigned_32;
+      Found   : out Boolean);
+
+   procedure Write_Min_SVN
+     (Min_SVN : Unsigned_32;
+      OK      : out Boolean);
 
    --  Non-blocking UEFI ConIn->ReadKeyStroke and BootServices->Stall.
    procedure Read_Key (Key : out Input_Key; Got_Key : out Boolean);

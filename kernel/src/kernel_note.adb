@@ -17,7 +17,8 @@ package body Kernel_Note with SPARK_Mode => Off is
          Min_From_ABI_Major => 1,
          Commit_Str         => Build.COMMIT,
          Source_Hash_Str    => Build.HASH,
-         Package_ID         => Build.PACKAGE_ID);
+         Package_ID         => Build.PACKAGE_ID,
+         Security_Version   => Build.SECURITY_VERSION);
    end Running_Identity;
 
 end Kernel_Note;

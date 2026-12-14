@@ -357,6 +357,24 @@ procedure Test_Core is
       pragma Assert (PD.Source = Boot_Policy.Embedded_Anchor);
       pragma Assert (PD.Force_Require_Digests and then PD.Embedded_Origin and then PD.Manifest_Signed);
 
+      --  BOOT-001.9: Hardware anti-rollback SVN policy & monotonicity checks
+      pragma Assert (Boot_Policy.SVN_Allowed (Enforced => True, Candidate_SVN => 2, Min_SVN => 2));
+      pragma Assert (Boot_Policy.SVN_Allowed (Enforced => True, Candidate_SVN => 3, Min_SVN => 2));
+      pragma Assert (not Boot_Policy.SVN_Allowed (Enforced => True, Candidate_SVN => 1, Min_SVN => 2));
+      pragma Assert (Boot_Policy.SVN_Allowed (Enforced => False, Candidate_SVN => 0, Min_SVN => 5));
+      pragma Assert (Boot_Policy.Next_Min_SVN (True, False, 1, 2) = 2);
+      pragma Assert (Boot_Policy.Next_Min_SVN (True, True, 1, 2) = 1);   --  pending trial keeps floor
+      pragma Assert (Boot_Policy.Next_Min_SVN (True, False, 3, 2) = 3);  --  monotonic (never lowers)
+      declare
+         SVN_Cfg : constant String :=
+           "(cubit-boot v1 (default 1) (generation 1 (kernel ""\\BOOT\\KERNEL"") (initrd ""\\BOOT\\INITRD.IMG"") (security-version 7)))";
+         M  : Boot_Config.Manifest;
+         St : Boot_Config.Parse_Status;
+      begin
+         Boot_Config.Parse (SVN_Cfg, M, St);
+         pragma Assert (St = Boot_Config.Valid and then M.Count = 1 and then M.Generations (1).Security_Version = 7);
+      end;
+
       --  Corrupt trailing sentinel -> Anchor_Malformed -> REFUSE even with SB=off
       Slot (63) := Unsigned_8 (Character'Pos ('X'));
       Boot_Policy.Decode_Embedded_Anchor (Slot, Dec);

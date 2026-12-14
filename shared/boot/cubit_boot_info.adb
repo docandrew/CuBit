@@ -228,10 +228,11 @@ package body CuBit_Boot_Info with SPARK_Mode is
    end Set_Trust_Anchor;
 
    procedure Finalize
-     (Block           : in out Raw_Block;
-      Boot_Generation : Unsigned_32 := 0;
-      Secure_Boot_On  : Boolean := False;
-      OK              : out Boolean)
+     (Block                : in out Raw_Block;
+      Boot_Generation      : Unsigned_32 := 0;
+      Secure_Boot_On       : Boolean := False;
+      Min_Security_Version : Unsigned_32 := 0;
+      OK                   : out Boolean)
    is
    begin
       if Block.Head.Region_Count = 0
@@ -246,6 +247,7 @@ package body CuBit_Boot_Info with SPARK_Mode is
       Block.Head.Version := ABI_Version;
       Block.Head.Total_Size := Unsigned_32 (Raw_Block_Bytes);
       Block.Head.Boot_Generation := Boot_Generation;
+      Block.Head.Min_Security_Version := Min_Security_Version;
       if Secure_Boot_On then
          Block.Head.Flags := Block.Head.Flags or Flag_Secure_Boot_On;
       else
