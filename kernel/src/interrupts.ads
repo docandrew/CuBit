@@ -174,6 +174,19 @@ is
     function getLAPICTimerInterval return Unsigned_32;
     procedure setLAPICTimerInterval (interval : in Unsigned_32);
 
+    -- Hot-swap APIC software state (re-binds LAPIC pointer & calibrated
+    -- interval without re-initializing live APIC/IOAPIC hardware).
+    type APIC_Hot_Swap_State is record
+        Controller     : InterruptController := NONE;
+        LAPIC_Phys     : Virtmem.PhysAddress := 0;
+        Timer_Interval : Unsigned_32         := 0;
+    end record;
+
+    procedure Export_APIC_State (Snap : out APIC_Hot_Swap_State)
+      with SPARK_Mode => Off;
+    procedure Adopt_APIC_State (Snap : in APIC_Hot_Swap_State)
+      with SPARK_Mode => Off;
+
     -- Interrupt Controller
     intController : InterruptController := NONE;
     lapicAddr     : System.Address := System.Null_Address;

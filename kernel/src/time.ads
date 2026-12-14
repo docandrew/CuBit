@@ -109,4 +109,19 @@ is
     -- and before starting APs. Public time/sleep units remain milliseconds.
     procedure enableSchedulingClock;
 
+    -- Hot-swap state snapshot (SEC_TIME_AND_TIMERS).
+    type Hot_Swap_Snapshot is record
+        Tsc_Per_Duration : Unsigned_64 := 0;
+        Tsc_Frequency_Hz : Unsigned_64 := 0;
+        Ms_Ticks         : Unsigned_64 := 0;
+        Reference_Epoch  : Unsigned_64 := 0;
+        Tsc_Calibrated   : Boolean := False;
+        Scheduling_Clock : Boolean := False;
+    end record;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot)
+      with SPARK_Mode => Off;
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot)
+      with SPARK_Mode => Off;
+
 end Time;

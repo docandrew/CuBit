@@ -46,6 +46,7 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with System;
 
 package DMA_Remapping with
     SPARK_Mode => Off   -- MMIO registers, page overlays, cache flushes
@@ -90,4 +91,16 @@ is
     -- The fault-event vector (InterruptNumbers.IOMMU_FAULT): drain every
     -- unit's fault records into typed records.
     procedure Service_Faults;
+
+    -- Hot-swap state snapshot (SEC_IOMMU): re-attaches live VT-d units and
+    -- maps register windows PG_IO WITHOUT resetting or disabling hardware.
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
 end DMA_Remapping;

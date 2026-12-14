@@ -383,10 +383,24 @@ is
                     cpuData2.needReschedule := True;
                     TLB_Shootdown.Service (myCPU);
                     CPU_Power.Sync_Local (myCPU);
-                    -- A platform power transition (KERN-004): stop here,
-                    -- interrupts off and no spinlock held, until released.
+                    -- A platform power transition (KERN-004) or live hot-swap:
+                    -- stop here, interrupts off and no spinlock held, until released.
                     if CPU_Parking.Requested and then myCPU <= CPU_Parking.CPU_Index'Last then
-                        CPU_Parking.Hold (myCPU);
+                        declare
+                            use type Process.ThreadID;
+                            use type Process.ProcessMode;
+                            use type Process.ProcessState;
+                            curTID : constant Process.ThreadID := cpuData2.currentThread;
+                        begin
+                            if CPU_Parking.Is_Hotswap_Rendezvous
+                              and then curTID /= Process.NO_THREAD
+                              and then Process.threadtab (curTID).state /= Process.INVALID
+                              and then Process.threadtab (curTID).mode = Process.USER
+                            then
+                                Process.saveUserCPUState (curTID);
+                            end if;
+                            CPU_Parking.Hold (myCPU, Unsigned_64 (curTID));
+                        end;
                     end if;
                 end reschedIPI;
 
@@ -849,5 +863,32 @@ is
     begin
         lapicTimerInterval := interval;
     end setLAPICTimerInterval;
+
+    procedure Export_APIC_State (Snap : out APIC_Hot_Swap_State)
+      with SPARK_Mode => Off
+    is
+        use type System.Address;
+    begin
+        Snap.Controller := intController;
+        if lapicAddr /= System.Null_Address then
+            Snap.LAPIC_Phys := Virtmem.V2P (lapicAddr);
+        else
+            Snap.LAPIC_Phys := 0;
+        end if;
+        Snap.Timer_Interval := lapicTimerInterval;
+    end Export_APIC_State;
+
+    procedure Adopt_APIC_State (Snap : in APIC_Hot_Swap_State)
+      with SPARK_Mode => Off
+    is
+    begin
+        intController := Snap.Controller;
+        if Snap.LAPIC_Phys /= 0 then
+            lapicAddr := Virtmem.P2Va (Snap.LAPIC_Phys);
+        else
+            lapicAddr := System.Null_Address;
+        end if;
+        lapicTimerInterval := Snap.Timer_Interval;
+    end Adopt_APIC_State;
 
 end Interrupts;

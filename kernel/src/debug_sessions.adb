@@ -781,4 +781,57 @@ package body Debug_Sessions is
       end loop;
       Spinlocks.exitCriticalSection (Table_Lock);
    end Process_Ended;
+
+   type Session_Array is array (Session_Index) of Session_State;
+
+   function Hot_Swap_State_Bytes return Unsigned_64 is
+   begin
+      return Unsigned_64 (Session_Array'Size / 8);
+   end Hot_Swap_State_Bytes;
+
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64)
+   is
+      use type System.Address;
+      Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+   begin
+      Written := 0;
+      if Dest = System.Null_Address or else Max_Bytes < Need then
+         return;
+      end if;
+      declare
+         Out_Sessions : Session_Array with Import, Address => Dest;
+      begin
+         for S in Session_Index loop
+            Out_Sessions (S) := Sessions (S);
+         end loop;
+      end;
+      Written := Need;
+   end Export_Hot_Swap_State;
+
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean)
+   is
+      use type System.Address;
+      Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+   begin
+      OK := False;
+      if Src = System.Null_Address or else Bytes /= Need then
+         return;
+      end if;
+      Spinlocks.Initialize (Table_Lock);
+      declare
+         In_Sessions : Session_Array with Import, Address => Src;
+      begin
+         for S in Session_Index loop
+            Sessions (S) := In_Sessions (S);
+         end loop;
+      end;
+      Retiring := [others => 0];
+      OK := True;
+   end Adopt_Hot_Swap_State;
 end Debug_Sessions;

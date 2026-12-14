@@ -112,4 +112,19 @@ is
     procedure Release_Process (Owner : Owner_Word)
     with Pre => Owner /= Interrupt_Line_Policy.No_Owner;
 
+    -- Hot-swap state snapshot (SEC_INTERRUPT_LINES): restores routing state
+    -- and notification bindings WITHOUT reprogramming live I/O APIC RTEs.
+    function Hot_Swap_State_Bytes return Unsigned_64
+      with SPARK_Mode => Off;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+      with SPARK_Mode => Off;
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+      with SPARK_Mode => Off;
+
 end Interrupt_Lines;

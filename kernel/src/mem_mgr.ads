@@ -98,6 +98,11 @@ package Mem_mgr is
     ---------------------------------------------------------------------------
     procedure setup (areas : in MemoryAreas.MemoryAreaArray);
 
+    -- Live hot-swap resume: build Kernel B's strict W^X kernelP4 using the
+    -- already-adopted BuddyAllocator (never touching BootAllocator), replay
+    -- Process_Pool 2 MiB linear-map detaches, and switch CR3 onto kernelP4.
+    procedure setupWithBuddy (areas : in MemoryAreas.MemoryAreaArray);
+
     ---------------------------------------------------------------------------
     -- mapIOFrame
     -- Maps a physical frame of memory-mapped I/O to the Kernel's

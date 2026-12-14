@@ -88,11 +88,14 @@ package CuBit_Kernel_State_ABI with SPARK_Mode, Pure is
    Sec_Time_And_Timers  : constant Section_Kind_Code := 16#0017#;
    Sec_Debug_Sessions   : constant Section_Kind_Code := 16#0018#;
    Sec_VM_Objects       : constant Section_Kind_Code := 16#0019#;
+   Sec_Owned_Memory     : constant Section_Kind_Code := 16#001A#;
+   Sec_Storage_Pools    : constant Section_Kind_Code := 16#001B#;
+   Sec_Cutover_Meta     : constant Section_Kind_Code := 16#001C#;
 
    Section_Version_V1 : constant Unsigned_16 := 1;
 
    function Is_Known_Section (Kind : Section_Kind_Code) return Boolean is
-     (Kind in Sec_Platform_Boot .. Sec_VM_Objects);
+     (Kind in Sec_Platform_Boot .. Sec_Cutover_Meta);
 
    function Supported_Section_Version
      (Kind    : Section_Kind_Code;

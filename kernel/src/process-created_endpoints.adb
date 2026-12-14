@@ -3678,4 +3678,125 @@ package body Process.Created_Endpoints is
         end loop;
     end Revoke_Domain_Endpoints;
 
+    procedure Unlink_Receiver_If_Linked (me : ThreadID) is
+        epId : constant Unsigned_64 := threadtab (me).waitEndpoint;
+    begin
+        if epId = 0 then
+            return;
+        end if;
+        declare
+            ref : constant Table.Element_Ref := slot (epId);
+        begin
+            if Table.Is_Absent (ref) then
+                threadtab (me).waitEndpoint := 0;
+                return;
+            end if;
+            Spinlocks.enterCriticalSection (ref.E.Lock);
+            if threadtab (me).waitEndpoint = epId then
+                unlinkReceiver (ref.E.all, me);
+            end if;
+            Spinlocks.exitCriticalSection (ref.E.Lock);
+        end;
+    end Unlink_Receiver_If_Linked;
+
+    type Endpoints_Extra_Wire is record
+        W_Next           : Endpoint_Lists.Link_Array;
+        W_Prev           : Endpoint_Lists.Link_Array;
+        W_Owner          : Endpoint_Lists.Owner_Array;
+        W_Head           : Endpoint_Lists.Head_Array;
+        W_Ended          : Endpoints.Ended_Array;
+        W_List_Endpoint  : Endpoints.List_Map;
+        W_Gen            : Endpoints.Generation_Array;
+        W_Stamp          : Endpoints.Stamp_Array;
+        W_First_Live     : Endpoints.Live_Array;
+        W_Callers        : Endpoints.Caller_Array;
+        W_Ring_Processes : Endpoints.Ring_Count_Array;
+    end record;
+
+    function Round_Up_8 (N : Unsigned_64) return Unsigned_64 is
+      (((N + 7) / 8) * 8);
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Round_Up_8 (Table.Hot_Swap_State_Bytes) +
+       Round_Up_8 (Unsigned_64 (Endpoints_Extra_Wire'Size / System.Storage_Unit)));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need     : constant Unsigned_64 := Hot_Swap_State_Bytes;
+        Tab_Off  : constant Unsigned_64 := Round_Up_8 (Table.Hot_Swap_State_Bytes);
+        Tab_Wrot : Unsigned_64 := 0;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        Table.Export_Hot_Swap_State (Dest, Tab_Off, Tab_Wrot);
+        if Tab_Wrot = 0 then
+            return;
+        end if;
+        declare
+            Wire : Endpoints_Extra_Wire
+              with Import, Address => Dest + Storage_Offset (Tab_Off);
+        begin
+            Wire.W_Next           := Endpoint_Lists.Next;
+            Wire.W_Prev           := Endpoint_Lists.Prev;
+            Wire.W_Owner          := Endpoint_Lists.Owner;
+            Wire.W_Head           := Endpoint_Lists.Head;
+            Wire.W_Ended          := Endpoints.Ended;
+            Wire.W_List_Endpoint  := Endpoints.List_Endpoint;
+            Wire.W_Gen            := Endpoints.Gen;
+            Wire.W_Stamp          := Endpoints.Stamp;
+            Wire.W_First_Live     := Endpoints.First_Live;
+            Wire.W_Callers        := Endpoints.Callers;
+            Wire.W_Ring_Processes := Endpoints.Ring_Processes;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+        Tab_Bytes : constant Unsigned_64 := Table.Hot_Swap_State_Bytes;
+        Tab_Off   : constant Unsigned_64 := Round_Up_8 (Tab_Bytes);
+        Tab_OK    : Boolean := False;
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Spinlocks.Initialize (endpointsLock, endpointsLockName'Access);
+        Table.Adopt_Hot_Swap_State (Src, Tab_Bytes, Tab_OK);
+        if not Tab_OK then
+            return;
+        end if;
+        -- Re-bind per-endpoint spinlock name pointers into Kernel B's .rodata.
+        for id in 1 .. Table.High_Water loop
+            if Table.Present (id) then
+                Spinlocks.Initialize (Table.Lookup (id).E.Lock, Spinlocks.Endpoint_Lock_Name);
+            end if;
+        end loop;
+        declare
+            Wire : Endpoints_Extra_Wire
+              with Import, Address => Src + Storage_Offset (Tab_Off);
+        begin
+            Endpoint_Lists.Next      := Wire.W_Next;
+            Endpoint_Lists.Prev      := Wire.W_Prev;
+            Endpoint_Lists.Owner     := Wire.W_Owner;
+            Endpoint_Lists.Head      := Wire.W_Head;
+            Endpoints.Ended          := Wire.W_Ended;
+            Endpoints.List_Endpoint  := Wire.W_List_Endpoint;
+            Endpoints.Gen            := Wire.W_Gen;
+            Endpoints.Stamp          := Wire.W_Stamp;
+            Endpoints.First_Live     := Wire.W_First_Live;
+            Endpoints.Callers        := Wire.W_Callers;
+            Endpoints.Ring_Processes := Wire.W_Ring_Processes;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
+
 end Process.Created_Endpoints;

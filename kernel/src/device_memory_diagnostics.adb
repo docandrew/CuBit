@@ -306,4 +306,24 @@ package body Device_Memory_Diagnostics with SPARK_Mode => Off is
       Process.unlockAddressSpace (Reader);
    end Map_Into;
 
+   procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot) is
+   begin
+      Snap :=
+        (Frame_Phys => Unsigned_64 (Frame),
+         Kills      => Kills,
+         Faults     => Faults,
+         IOMMU_Word => IOMMU_Word);
+   end Export_Snapshot;
+
+   procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot) is
+   begin
+      Spinlocks.Initialize (Lock);
+      Spinlocks.Initialize (Kill_Lock);
+      Spinlocks.Initialize (Fault_Lock);
+      Frame      := Virtmem.PhysAddress (Snap.Frame_Phys);
+      Kills      := Snap.Kills;
+      Faults     := Snap.Faults;
+      IOMMU_Word := Snap.IOMMU_Word;
+   end Adopt_Snapshot;
+
 end Device_Memory_Diagnostics;

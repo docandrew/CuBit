@@ -16,10 +16,13 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with Kernel_Upgrade_ABI;
+with MemoryAreas;
 with Process;
 with Virtmem;
 
 package Kernel_Upgrade with SPARK_Mode => Off is
+
+    type Resume_Mode is (Resume_None, Resume_Early_Boot, Resume_Live_System);
 
     -- Kernel_Object_Calls dispatch on a CAP_KERNEL_UPGRADE handle.
     procedure Call
@@ -39,26 +42,61 @@ package Kernel_Upgrade with SPARK_Mode => Off is
     -- Abort a staged candidate image and free its buddy block.
     procedure Abort_Staged (Result : out Kernel_Upgrade_ABI.Outcome);
 
-    -- Commit the staged candidate image: serialize capsule, build transition
-    -- PML4, map W^X trampoline at P4[508], and jump to the new kernel.
-    -- When Dry_Run_Abort is True, sets Header_Flags := 1 so the new kernel
-    -- executes full Phase-A admission & relocation self-checks and triggers
-    -- Layer-1 abort-back cleanly into this caller.
+    -- Commit the staged candidate image for early-boot probes (Dry_Run_Abort
+    -- or Early_Boot_Takeover).
     procedure Commit_Staged
-      (Dry_Run_Abort : Boolean;
+      (Dry_Run_Abort       : Boolean;
+       Early_Boot_Takeover : Boolean := False;
+       Result              : out Kernel_Upgrade_ABI.Outcome);
+
+    -- Live userspace-preserving hot-swap cutover: raises syscall-entry barrier,
+    -- drains active syscalls/Interrupt_Windows/Reaper, snapshots all 22 live
+    -- kernel subsystems into a dynamic buddy capsule, switches through the W^X
+    -- P4[508] trampoline into relocated Kernel B, and resumes live userspace.
+    -- Returns only on pre-resume error or Layer-1 abort-back.
+    procedure Commit_Live_Staged
+      (Commit_Caller : Process.ThreadID;
        Result        : out Kernel_Upgrade_ABI.Outcome);
 
     -- Entry point called from kmain when boot.asm receives CUBITH01.
     -- Runs Phase-A pure validation (no secondary stack, no shared-state
     -- mutation); on failure or Dry_Run_Abort jumps straight back into the
     -- intact old kernel via Layer-1 abort-back.
-    procedure Resume_From_Capsule (Capsule_Phys : Virtmem.PhysAddress);
+    procedure Resume_From_Capsule
+      (Capsule_Phys : Virtmem.PhysAddress;
+       Mode         : out Resume_Mode);
 
-    -- Optional Slice-2A boot probe: if cubit-boot supplied an extra boot
-    -- module named "hotswap-next-kernel", stage it, execute live cutover
-    -- through the W^X trampoline into the relocated new kernel, verify
-    -- CUBITH01 + Kernel_Phys_Delta + Phase-A capsule admission, and return
-    -- cleanly via Layer-1 abort-back so normal boot continues uninterrupted.
+    -- Phase-B live system rehydration (called by kmain after CPUID, SMEP/SMAP,
+    -- PerCPUData.setup, SS_Init, Interrupts.setup, User_Wait, and
+    -- Boot_Info.getMemoryAreas when Resume_From_Capsule returned
+    -- Resume_Live_System). Adopts all 22 subsystems, builds Kernel B's strict
+    -- W^X kernelP4 via adopted BuddyAllocator, refreshes user P4s/guard pages/
+    -- continuations, and frees cutover scratch resources.
+    procedure Complete_Live_Takeover
+      (Areas      : in MemoryAreas.MemoryAreaArray;
+       Idle_Entry : System.Address);
+
+    -- SMP AP scheduler release barrier in Kernel B (Slice 4): APs wait after
+    -- leaving the trampoline until CPU 0 finishes unmapping P4[508] and freeing
+    -- cutover scratch frames, then all CPUs enter Scheduler.schedule together.
+    procedure Release_AP_Schedulers;
+    procedure Wait_For_AP_Scheduler_Gate;
+
+    -- Returns True after Resume_From_Capsule adopted Kernel A's persistent
+    -- Kernel_Log ring frames; kmain calls Adopt_Kernel_Log after
+    -- BuddyAllocator.setup instead of allocating a fresh ring.
+    function Has_Adopted_Log return Boolean;
+    procedure Adopt_Kernel_Log;
+
+    -- Optional Slice-2A/2B-1 early-boot probes:
+    --   "hotswap-next-kernel"     -> Dry-run cutover + Layer-1 abort-back
+    --   "hotswap-takeover-kernel" -> Forward Phase-B early-boot takeover
     procedure Run_Boot_Probe_If_Present;
+
+    -- Optional Slice-2B-2 live userspace-preserving hot-swap probe:
+    --   "hotswap-live-kernel"     -> Spawns a kernel worker that waits for
+    --                                userspace services to come up, then runs
+    --                                Commit_Live_Staged into relocated Kernel B.
+    procedure Start_Live_Swap_Probe_If_Present;
 
 end Kernel_Upgrade;

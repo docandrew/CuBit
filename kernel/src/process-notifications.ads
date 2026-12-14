@@ -117,4 +117,15 @@ package Process.Notifications is
     -- No-op when T is unbound or its notification has been revoked or ended.
     procedure Signal_Kernel (T : Target; From_IRQ : Boolean := False);
 
+    -- Hot-swap state snapshot (SEC_NOTIFICATIONS).
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
+
 end Process.Notifications;

@@ -15,7 +15,7 @@
 
 global start
 global p4_table
-global boot_ap_entry
+global setup_ap
 global cubit_kernel_phys_delta
 
 ; Ada initialization routines (elaboration)
@@ -224,80 +224,12 @@ invalid_boot_entry:
     jmp .halt
 
 ;==============================================================================
-; AP Entry Point — 32-bit Protected Mode -> 64-bit Long Mode
-; Called from boot_ap.asm after each AP wakes in 16-bit real mode via SIPI.
+; AP Entry Point — 64-bit Long Mode (jumped to from 0x7000 boot_ap.asm)
+; Uses RIP-relative higher-half addressing so relocated hot-swapped kernels
+; work at any 64-bit physical base address.
 ;==============================================================================
-BITS 32
-align 16
-boot_ap_entry:
-    mov eax, (p4_table - KERNEL_BASE)
-    mov cr3, eax
-
-    ; FSGSBASE when present (CPUID 7.0 EBX bit 0)
-    xor eax, eax
-    cpuid
-    cmp eax, 7
-    jb .ap_no_fsgsbase
-    mov eax, 7
-    xor ecx, ecx
-    cpuid
-    and ebx, 1
-    shl ebx, 16
-    jmp .ap_set_cr4
-.ap_no_fsgsbase:
-    xor ebx, ebx
-.ap_set_cr4:
-    mov eax, cr4
-    or eax, 1 << 5              ; PAE
-    or eax, 1 << 9              ; OSFXSR
-    or eax, 1 << 10             ; OSXMMEXCPT
-    or eax, ebx                 ; FSGSBASE when present
-    mov cr4, eax
-
-    ; XSAVE and AVX when present
-    mov eax, 1
-    cpuid
-    test ecx, 1 << 26
-    jz .ap_no_xsave
-    mov ebx, ecx
-    mov eax, cr4
-    or eax, 1 << 18             ; OSXSAVE
-    mov cr4, eax
-    mov eax, 3                  ; XCR0: x87 | SSE
-    test ebx, 1 << 28           ; AVX
-    jz .ap_set_xcr0
-    or eax, 4                   ; XCR0: AVX
-.ap_set_xcr0:
-    xor edx, edx
-    xor ecx, ecx
-    xsetbv
-.ap_no_xsave:
-
-    ; Enable SYSCALL, Long Mode, and NXE in EFER
-    mov ecx, 0xC0000080
-    rdmsr
-    or eax, 1 << 0
-    or eax, 1 << 8
-    or eax, 1 << 11
-    wrmsr
-
-    ; Enable paging, WP, MP; clear EM
-    mov eax, cr0
-    or eax, 1 << 31
-    or eax, 1 << 16
-    or eax, 1 << 1
-    and eax, ~(1 << 2)
-    mov cr0, eax
-
-    lgdt [dword (gdt64_pointer - KERNEL_BASE)]
-    jmp gdt64_code:(ap_trampoline - KERNEL_BASE)
-
 BITS 64
 align 16
-ap_trampoline:
-    mov rax, qword setup_ap
-    jmp rax
-
 setup_ap:
     xor ax, ax
     mov ss, ax
@@ -306,8 +238,8 @@ setup_ap:
     mov fs, ax
     mov gs, ax
 
-    mov dword [ap_startup_stage - KERNEL_BASE], 1 ; reached 64-bit trampoline
-    mov ebx, dword [(startingCPU - KERNEL_BASE)]  ; Ada Unsigned_32, zero extend
+    mov dword [rel ap_startup_stage], 1           ; reached 64-bit setup_ap
+    mov ebx, dword [rel startingCPU]              ; Ada Unsigned_32, zero extend
 
     mov rax, PER_CPU_STACK_SIZE
     mul rbx
@@ -335,11 +267,6 @@ gdt64_code: equ $ - gdt64
 gdt64_data: equ $ - gdt64
     dq (1<<44) | (1<<47)
 gdt64_end:
-
-; Physical-address GDTR for 32-bit AP entry
-gdt64_pointer:
-    dw gdt64_end - gdt64 - 1
-    dq (gdt64 - KERNEL_BASE)
 
 ; Virtual-address GDTR for 64-bit higher-half BSP entry
 gdt64_pointer_virt:

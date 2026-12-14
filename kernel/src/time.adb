@@ -10,6 +10,7 @@ with Config;
 with CPU_Power;
 with CPUID;
 with Boot_Timer_Diagnostics;
+with Kernel_Log;
 with PerCPUData;
 with Process;
 with Process.Stuck_Calls;
@@ -566,5 +567,44 @@ is
             Process.serviceTimerPreemption;
         end if;
     end clockTick;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot)
+      with SPARK_Mode => Off
+    is
+    begin
+        Snap :=
+          (Tsc_Per_Duration => Unsigned_64 (tscPerDuration),
+           Tsc_Frequency_Hz => Unsigned_64 (tscFrequencyHz),
+           Ms_Ticks         => msTicks,
+           Reference_Epoch  => referenceEpoch,
+           Tsc_Calibrated   => tscPerDuration /= 0,
+           Scheduling_Clock => schedulingClock);
+    end Export_Snapshot;
+
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot)
+      with SPARK_Mode => Off
+    is
+        Stamp : constant Unsigned_64 := x86.readOrderedTSC;
+        Rel   : constant Unsigned_64 :=
+          (if Stamp >= Snap.Reference_Epoch then Stamp - Snap.Reference_Epoch else 0);
+    begin
+        Spinlocks.Initialize (timekeeper);
+        tscPerDuration  := TSCTicks (Snap.Tsc_Per_Duration);
+        tscFrequencyHz  := Boot_Timer_Rates.Frequency (Snap.Tsc_Frequency_Hz);
+        msTicks         := Snap.Ms_Ticks;
+        referenceEpoch  := Snap.Reference_Epoch;
+        tscCalibrated   := Snap.Tsc_Calibrated;
+        schedulingClock := Snap.Scheduling_Clock;
+        if Snap.Scheduling_Clock and then Snap.Tsc_Frequency_Hz >= 1000 then
+            for CPU in cpuClock'Range loop
+                cpuClock (CPU) := Scheduler_Timing.Start
+                  (Scheduler_Timing.Tick_Count
+                     (Unsigned_64'Min (Rel, Unsigned_64 (Scheduler_Timing.Tick_Count'Last))),
+                   Scheduler_Timing.Tick_Rate (Snap.Tsc_Frequency_Hz / 1000));
+            end loop;
+        end if;
+        bootCPULastRun := msTicks;
+        Kernel_Log.Use_Clock (msTicks'Address);
+    end Adopt_Snapshot;
 
 end Time;

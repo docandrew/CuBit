@@ -28,6 +28,9 @@ package body DMA_Record_Blocks is
       Page : Pointers.Object_Pointer;
    begin
       Item := null;
+      if Object.Owner_Tag = System.Null_Address then
+         Object.Owner_Tag := Object'Address;
+      end if;
       if Object.Free = null then
          if Object.Bytes > Byte_Limit or else
            Block_Bytes > Byte_Limit - Object.Bytes
@@ -42,7 +45,7 @@ package body DMA_Record_Blocks is
             Page (I).Data := Initial;
             Page (I).Leased := False;
             Page (I).Linked := False;
-            Page (I).Owner := Object'Address;
+            Page (I).Owner := Object.Owner_Tag;
             Page (I).Next := Object.Free;
             Object.Free := Page (I)'Unchecked_Access;
          end loop;
@@ -58,7 +61,7 @@ package body DMA_Record_Blocks is
    procedure Release (Object : in out Pool; Item : in out Reference) is
    begin
       if Item = null or else not Item.Leased or else Item.Linked or else
-        Item.Owner /= Object'Address
+        Item.Owner /= Object.Owner_Tag
       then raise Metadata_Error; end if;
       Item.Leased := False;
       Item.Next := Object.Free;

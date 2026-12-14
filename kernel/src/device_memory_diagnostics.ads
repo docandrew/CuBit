@@ -72,4 +72,17 @@ is
    procedure Map_Into (Reader : Process.ProcessID; Mapped : out Boolean)
      with Global => (In_Out => Records);
 
+   -- Hot-swap state snapshot (SEC_PUBLICATIONS).
+   type Hot_Swap_Snapshot is record
+      Frame_Phys : Unsigned_64 := 0;
+      Kills      : Unsigned_64 := 0;
+      Faults     : Unsigned_64 := 0;
+      IOMMU_Word : Unsigned_64 := 0;
+   end record;
+
+   procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot)
+     with Global => (Input => Records);
+   procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot)
+     with Global => (In_Out => Records);
+
 end Device_Memory_Diagnostics;

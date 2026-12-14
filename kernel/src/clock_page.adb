@@ -103,4 +103,21 @@ is
         end if;
         mapPage (Frame, CP.Page_Address, Virtmem.PG_USERDATARO, Root, Success);
     end Map;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot) is
+    begin
+        Snap :=
+          (Frame_Phys  => Unsigned_64 (Frame),
+           Kernel_Copy => Kernel_Copy,
+           Converting  => Converting_State,
+           Shared      => Shared_State);
+    end Export_Snapshot;
+
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot) is
+    begin
+        Frame            := Virtmem.PhysAddress (Snap.Frame_Phys);
+        Kernel_Copy      := Snap.Kernel_Copy;
+        Converting_State := Snap.Converting;
+        Shared_State     := Snap.Shared;
+    end Adopt_Snapshot;
 end Clock_Page;

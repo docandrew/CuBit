@@ -36,6 +36,7 @@ with Pic;
 with Process;
 with Process.Domains;
 with Scheduler;
+with Scheduler_Alarm;
 with Serial;
 with Boot_Info;
 with CuBit_Boot_Info;
@@ -55,6 +56,7 @@ with TLB_Context;
 with Syscall_Census;
 with User_Wait;
 with Boot_Timeline_Layout;
+with Util;
 with Virtmem; use Virtmem;
 with x86;
 with CPU_Baseline;
@@ -101,8 +103,10 @@ bootAllocationMap : Firmware_Frames.Region_Array (bootMemoryAreas'Range);
 procedure kmain (magic            : Unsigned_64;
                  bootInfoPhysical : Unsigned_64)
 is
-    ssPtr        : System.Secondary_Stack.SS_Stack_Ptr;
-    memAreaCount : Natural := 0;
+    ssPtr            : System.Secondary_Stack.SS_Stack_Ptr;
+    memAreaCount     : Natural := 0;
+    resumeMode       : Kernel_Upgrade.Resume_Mode := Kernel_Upgrade.Resume_None;
+    use type Kernel_Upgrade.Resume_Mode;
 
     --  Serial keeps the milestone record; graphics updates a fixed slot.
     --  CuBit's userspace is built for x86-64-v3 (the font engine's target):
@@ -170,14 +174,18 @@ begin
     requireBaseline;
 
     if magic = CuBit_Boot_Info.Hot_Swap_Magic then
-        Kernel_Upgrade.Resume_From_Capsule (Virtmem.PhysAddress (bootInfoPhysical));
-        loop
-            x86.cli;
-            x86.halt;
-        end loop;
+        Kernel_Upgrade.Resume_From_Capsule
+          (Capsule_Phys => Virtmem.PhysAddress (bootInfoPhysical),
+           Mode         => resumeMode);
+        if resumeMode = Kernel_Upgrade.Resume_None then
+            loop
+                x86.cli;
+                x86.halt;
+            end loop;
+        end if;
+    else
+        Boot_Info.Read_Information (magic, bootInfoPhysical);
     end if;
-
-    Boot_Info.Read_Information (magic, bootInfoPhysical);
 
     cpuid.setupCPUID;
     CPU_Topology.Initialize (CPU_Topology.Boot.CPUs, cpuid.leaf1ebx.localAPICID);
@@ -218,6 +226,27 @@ begin
     -- The futex pause's MSR (IPC-010), through the recovering MSR path,
     -- which needs the #GP handler.
     User_Wait.Setup_This_CPU (Boot_CPU => True);
+
+    if resumeMode = Kernel_Upgrade.Resume_Live_System then
+        -- Live userspace-preserving hot-swap resume: do NOT touch IA32_TSC_ADJUST
+        -- or re-initialize live hardware; adopt all 23 subsystems and re-enter
+        -- Scheduler.schedule directly into live userspace!
+        Boot_Info.getMemoryAreas (bootMemoryAreas, memAreaCount, Preserve_Live_Memory => True);
+        TextIO.disableVideo;
+        Kernel_Upgrade.Complete_Live_Takeover
+          (Areas      => bootMemoryAreas (1 .. memAreaCount),
+           Idle_Entry => Services.Idle.start'Address);
+        CPU_Power.Init_BSP (Interfaces.Unsigned_64 (Time.tscFrequencyHz));
+        VM_Objects.Setup_This_CPU;
+        TLB_Shootdown.Register_CPU (0);
+        if Build.OneShot_Scheduling then
+            Scheduler_Alarm.Request_Earlier (1_000);
+        end if;
+        Kernel_Upgrade.Release_AP_Schedulers;
+        println ("HOT-SWAP: entering Scheduler on CPU 0 -> resuming live userspace!");
+        Scheduler.schedule (PerCPUData.allCPUData (0));
+    end if;
+
     -- CPU 0's IA32_TSC_ADJUST (TSC_Sync), through the recovering MSR path,
     -- before the TSC is calibrated or any clock is anchored on it.
     TSC_Sync.Start_Boot_CPU;
@@ -237,7 +266,11 @@ begin
     BuddyAllocator.setup (bootAllocationMap (1 .. memAreaCount));
     -- Move userspace-mapped publications out of kernel .bss into persistent
     -- buddy frames before .bss.boot_reclaim is retired.
-    Kernel_Log_Mapping.Setup;
+    if resumeMode = Kernel_Upgrade.Resume_Early_Boot and then Kernel_Upgrade.Has_Adopted_Log then
+        Kernel_Upgrade.Adopt_Kernel_Log;
+    else
+        Kernel_Log_Mapping.Setup;
+    end if;
     Boot_Timeline.Setup_Publication;
     -- The buddy allocator owns every frame now: nothing may use the boot
     -- allocator again, and boot-only memory goes back (Boot_Reclaim).
@@ -576,7 +609,53 @@ begin
             package myLapic is new lapic(To_Address(virtmem.P2V(apicBase)));
             maxAPs : constant Natural :=
                 Natural'Min(acpi.numCPUs - 1, Config.MAX_SMP_CPUS - 1);
+            type Asm_Symbol is null record;
+            Setup_AP_Sym : Asm_Symbol
+              with Import, Convention => C, External_Name => "setup_ap";
+            AP_P4_Phys : Virtmem.PhysAddress := 0;
+            AP_P3_Phys : Virtmem.PhysAddress := 0;
+            AP_P2_Phys : Virtmem.PhysAddress := 0;
+            Ignore     : System.Address;
+            pragma Unreferenced (Ignore);
         begin
+            -- If running at a relocated physical base (hot-swapped kernel),
+            -- build a temporary 3-frame AP boot PML4 (< 4 GiB) that identity-maps
+            -- 0..2 MiB (covering 0x7000) and shares our higher-half kernelP4,
+            -- and patch the fixed-offset mailbox at 0x7008/0x7010 before SIPI.
+            if Virtmem.Kernel_Phys_Delta /= 0 then
+                BuddyAllocator.allocFrame (AP_P4_Phys);
+                BuddyAllocator.allocFrame (AP_P3_Phys);
+                BuddyAllocator.allocFrame (AP_P2_Phys);
+                if AP_P4_Phys = 0 or else AP_P3_Phys = 0 or else AP_P2_Phys = 0
+                  or else Unsigned_64 (AP_P4_Phys) >= 16#1_0000_0000#
+                then
+                    raise Program_Error with "Unable to allocate relocated AP boot page tables";
+                end if;
+                Ignore := Util.memset (Virtmem.P2Va (AP_P4_Phys), 0, Virtmem.PAGE_SIZE);
+                Ignore := Util.memset (Virtmem.P2Va (AP_P3_Phys), 0, Virtmem.PAGE_SIZE);
+                Ignore := Util.memset (Virtmem.P2Va (AP_P2_Phys), 0, Virtmem.PAGE_SIZE);
+                declare
+                    AP_P4   : Virtmem.P4 with Import, Address => Virtmem.P2Va (AP_P4_Phys);
+                    Kern_P4 : Virtmem.P4 with Import, Address => Virtmem.P2Va (Mem_mgr.kernelRoot);
+                    AP_P3   : Virtmem.P3 with Import, Address => Virtmem.P2Va (AP_P3_Phys);
+                    AP_P2   : Virtmem.P2 with Import, Address => Virtmem.P2Va (AP_P2_Phys);
+                    MB_CR3  : Unsigned_32 with Import, Volatile, Address => Virtmem.P2Va (16#7008#);
+                    MB_Virt : Unsigned_64 with Import, Volatile, Address => Virtmem.P2Va (16#7010#);
+                begin
+                    for I in Virtmem.PageTableIndex range 256 .. 511 loop
+                        AP_P4 (I) := Kern_P4 (I);
+                    end loop;
+                    AP_P4 (0) := Virtmem.makePTE
+                      (Virtmem.addrToPFN (AP_P3_Phys), Virtmem.PG_PRESENT + Virtmem.PG_WRITABLE);
+                    AP_P3 (0) := Virtmem.makePTE
+                      (Virtmem.addrToPFN (AP_P2_Phys), Virtmem.PG_PRESENT + Virtmem.PG_WRITABLE);
+                    AP_P2 (0) := Virtmem.makeBigPTE
+                      (0, Virtmem.PG_PRESENT + Virtmem.PG_WRITABLE);
+                    MB_CR3  := Unsigned_32 (AP_P4_Phys);
+                    MB_Virt := Unsigned_64 (To_Integer (Setup_AP_Sym'Address));
+                end;
+            end if;
+
             println("Starting SMP CPUs", LT_BLUE, BLACK);
 
             for cpu in 1 .. maxAPs loop
@@ -607,6 +686,13 @@ begin
                       " apic=" & Unsigned_8'Image (Destination));
                 end;
             end loop;
+
+            -- All APs have switched onto Mem_mgr.kernelRoot; free temp AP boot tables.
+            if AP_P4_Phys /= 0 then
+                BuddyAllocator.freeFrame (AP_P2_Phys);
+                BuddyAllocator.freeFrame (AP_P3_Phys);
+                BuddyAllocator.freeFrame (AP_P4_Phys);
+            end if;
         end initSMP;
     end if;
     TSC_Sync.Report (if acpi.numCPUs > 1
@@ -634,6 +720,7 @@ begin
     initScheduler: declare
     begin
         Process.startReaper;
+        Kernel_Upgrade.Start_Live_Swap_Probe_If_Present;
         if Build.Syscall_Census then
             Syscall_Census.Start;
         end if;
@@ -738,6 +825,69 @@ begin
 
     Scheduler.schedule (PerCPUData.allCPUData (cpuIdx));
 end apEnter;
+
+-------------------------------------------------------------------------------
+-- apHotSwapResume
+-- Pure 64-bit long-mode AP resume after live kernel hot-swap (Slice 4).
+-- Re-installs per-CPU GDT/TSS/IDT/MSR/CR4/TLB state in Kernel B without
+-- resetting IA32_TSC_ADJUST or re-initializing live LAPIC hardware.
+-------------------------------------------------------------------------------
+procedure apHotSwapResume
+  (cpuNum        : in Unsigned_32;
+   trampDataVirt : in System.Address)
+is
+    cpuIdx : constant Natural := Natural (cpuNum);
+    ssPtr  : System.Secondary_Stack.SS_Stack_Ptr;
+
+    procedure Mark_AP_Resumed
+      (Tramp_Data : System.Address;
+       CPU        : Unsigned_64)
+      with Import, Convention => C, External_Name => "hotswap_mark_ap_resumed";
+begin
+    PerCPUData.setup (cpuIdx,
+                      PerCPUData.allCPUData (cpuIdx),
+                      PerCPUData.allCPUData (cpuIdx)'Address,
+                      PerCPUData.allCPUData (cpuIdx).gdt'Address,
+                      PerCPUData.allCPUData (cpuIdx).gdtPointer'Address,
+                      PerCPUData.allCPUData (cpuIdx).tss'Address);
+
+    ssPtr := PerCPUData.getSecondaryStack;
+    System.Secondary_Stack.SS_Init (ssPtr);
+
+    Interrupts.loadIDT;
+    User_Wait.Setup_This_CPU (Boot_CPU => False);
+    TLB_Context.Setup_This_CPU (Boot_CPU => False);
+    x86.clearTaskSwitched;
+
+    enableAPSMEPSMAP : declare
+        cr4 : Unsigned_64 := x86.getCR4;
+    begin
+        if cpuid.leaf7ebx.hasSMEP then
+            cr4 := cr4 or x86.CR4_SMEP;
+        end if;
+        if cpuid.leaf7ebx.hasSMAP then
+            cr4 := cr4 or x86.CR4_SMAP;
+        end if;
+        x86.setCR4 (cr4);
+    end enableAPSMEPSMAP;
+
+    VM_Objects.Setup_This_CPU;
+    CPU_Power.Init_AP (cpuIdx);
+    TLB_Shootdown.Register_CPU (cpuIdx);
+
+    if Build.OneShot_Scheduling then
+        Scheduler_Alarm.Request_Earlier (1_000);
+    end if;
+
+    -- Signal BSP that this AP is completely off the trampoline and on Kernel B.
+    Mark_AP_Resumed (trampDataVirt, Unsigned_64 (cpuIdx));
+
+    -- Wait for BSP to unmap P4[508] and free cutover frames, then schedule!
+    Kernel_Upgrade.Wait_For_AP_Scheduler_Gate;
+
+    x86.sti;
+    Scheduler.schedule (PerCPUData.allCPUData (cpuIdx));
+end apHotSwapResume;
 
     --package Tests is
     --

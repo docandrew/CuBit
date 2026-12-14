@@ -191,4 +191,91 @@ package body Process.DMA is
       Complete := Current (PID) = null and then Records.Empty (Owned (PID));
       Spinlocks.exitCriticalSection (Registry_Lock);
    end Retire_Step;
+
+   Arena_Bytes    : constant Storage_Count :=
+     Storage_Count ((Arenas'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+   Owned_Bytes    : constant Storage_Count :=
+     Storage_Count ((Owned'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+   List_Bytes     : constant Storage_Count :=
+     Storage_Count ((Orphans'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+   Poisoned_Bytes : constant Storage_Count :=
+     Storage_Count ((Poisoned'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+   Current_Bytes  : constant Storage_Count :=
+     Storage_Count ((Current'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+   Pos_Bytes      : constant Storage_Count :=
+     Storage_Count ((Positions'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+   Flag_Bytes     : constant Storage_Count :=
+     Storage_Count ((Pending'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+
+   type DMA_Wire is record
+      W_Arenas   : Storage_Array (1 .. Arena_Bytes);
+      W_Owned    : Storage_Array (1 .. Owned_Bytes);
+      W_Orphans  : Storage_Array (1 .. List_Bytes);
+      W_Poison   : Storage_Array (1 .. List_Bytes);
+      W_Poisoned : Storage_Array (1 .. Poisoned_Bytes);
+      W_Current  : Storage_Array (1 .. Current_Bytes);
+      W_Pos      : Storage_Array (1 .. Pos_Bytes);
+      W_Pending  : Storage_Array (1 .. Flag_Bytes);
+      W_Active   : Storage_Array (1 .. Flag_Bytes);
+      W_Next_PID : ProcessID;
+   end record;
+
+   function Hot_Swap_State_Bytes return Unsigned_64 is
+     (Unsigned_64 (DMA_Wire'Size / System.Storage_Unit));
+
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64)
+   is
+      Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+   begin
+      Written := 0;
+      if Dest = System.Null_Address or else Max_Bytes < Need then
+         return;
+      end if;
+      declare
+         Wire : DMA_Wire with Import, Address => Dest;
+      begin
+         Util.memCopy (Wire.W_Arenas'Address,   Arenas'Address,    Arena_Bytes);
+         Util.memCopy (Wire.W_Owned'Address,    Owned'Address,     Owned_Bytes);
+         Util.memCopy (Wire.W_Orphans'Address,  Orphans'Address,   List_Bytes);
+         Util.memCopy (Wire.W_Poison'Address,   Poison'Address,    List_Bytes);
+         Util.memCopy (Wire.W_Poisoned'Address, Poisoned'Address,  Poisoned_Bytes);
+         Util.memCopy (Wire.W_Current'Address,  Current'Address,   Current_Bytes);
+         Util.memCopy (Wire.W_Pos'Address,      Positions'Address, Pos_Bytes);
+         Util.memCopy (Wire.W_Pending'Address,  Pending'Address,   Flag_Bytes);
+         Util.memCopy (Wire.W_Active'Address,   Active'Address,    Flag_Bytes);
+         Wire.W_Next_PID := Next_PID;
+      end;
+      Written := Need;
+   end Export_Hot_Swap_State;
+
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean)
+   is
+   begin
+      OK := False;
+      if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+         return;
+      end if;
+      Spinlocks.Initialize (Registry_Lock);
+      declare
+         Wire : DMA_Wire with Import, Address => Src;
+      begin
+         Util.memCopy (Arenas'Address,    Wire.W_Arenas'Address,   Arena_Bytes);
+         Util.memCopy (Owned'Address,     Wire.W_Owned'Address,    Owned_Bytes);
+         Util.memCopy (Orphans'Address,   Wire.W_Orphans'Address,  List_Bytes);
+         Util.memCopy (Poison'Address,    Wire.W_Poison'Address,   List_Bytes);
+         Util.memCopy (Poisoned'Address,  Wire.W_Poisoned'Address, Poisoned_Bytes);
+         Util.memCopy (Current'Address,   Wire.W_Current'Address,  Current_Bytes);
+         Util.memCopy (Positions'Address, Wire.W_Pos'Address,      Pos_Bytes);
+         Util.memCopy (Pending'Address,   Wire.W_Pending'Address,  Flag_Bytes);
+         Util.memCopy (Active'Address,    Wire.W_Active'Address,   Flag_Bytes);
+         Next_PID := Wire.W_Next_PID;
+      end;
+      OK := True;
+   end Adopt_Hot_Swap_State;
 end Process.DMA;

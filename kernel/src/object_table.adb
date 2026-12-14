@@ -224,4 +224,109 @@ package body Object_Table with SPARK_Mode => Off is
         Reset (Pristine);
     end Initialize;
 
+    type Dir_Wire is array (Ledger.Page_Index) of System.Address;
+    type Pub_Wire is array (Valid_Id) of Boolean;
+    type Retired_Wire_Entry is record
+        Page_Addr  : System.Address := System.Null_Address;
+        Retired_At : Quiescent_Reclamation.Counters := (others => 0);
+    end record;
+    type Retired_Wire is array (1 .. Retired_Capacity) of Retired_Wire_Entry;
+
+    type Table_Wire_State is record
+        Dir           : Dir_Wire;
+        Saved_Ledger  : Ledger.Ledger;
+        Pub           : Pub_Wire;
+        Ret           : Retired_Wire;
+        Ret_Count     : Natural;
+        Saved_High    : Id;
+        Saved_Live    : Natural;
+    end record;
+
+    function Hot_Swap_State_Bytes return Interfaces.Unsigned_64 is
+      (Interfaces.Unsigned_64 (Table_Wire_State'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Interfaces.Unsigned_64;
+       Written   : out Interfaces.Unsigned_64)
+    is
+        use type Interfaces.Unsigned_64;
+        Need : constant Interfaces.Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : Table_Wire_State with Import, Address => Dest;
+        begin
+            for P in Ledger.Page_Index loop
+                Wire.Dir (P) :=
+                  (if Directory (P) = null then System.Null_Address
+                   else Conv.To_Address (Directory (P)));
+            end loop;
+            Wire.Saved_Ledger := L;
+            for I in Valid_Id loop
+                Wire.Pub (I) := Published (I);
+            end loop;
+            for K in 1 .. Retired_Capacity loop
+                if K <= Retired_Count and then Retired (K).Page /= null then
+                    Wire.Ret (K) :=
+                      (Page_Addr  => Conv.To_Address (Retired (K).Page),
+                       Retired_At => Retired (K).Retired_At);
+                else
+                    Wire.Ret (K) := (Page_Addr => System.Null_Address, Retired_At => (others => 0));
+                end if;
+            end loop;
+            Wire.Ret_Count  := Retired_Count;
+            Wire.Saved_High := High;
+            Wire.Saved_Live := Live;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Interfaces.Unsigned_64;
+       OK    : out Boolean)
+    is
+        use type Interfaces.Unsigned_64;
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Reset (Absent);
+        Reset (Pristine);
+        for C in Quiescent_Reclamation.CPU_Index loop
+            Counts (C) := 0;
+        end loop;
+        declare
+            Wire : Table_Wire_State with Import, Address => Src;
+        begin
+            for P in Ledger.Page_Index loop
+                Directory (P) :=
+                  (if Wire.Dir (P) = System.Null_Address then null
+                   else Conv.To_Pointer (Wire.Dir (P)));
+            end loop;
+            L := Wire.Saved_Ledger;
+            for I in Valid_Id loop
+                Published (I) := Wire.Pub (I);
+            end loop;
+            Retired_Count := Wire.Ret_Count;
+            for K in 1 .. Retired_Capacity loop
+                if K <= Retired_Count and then Wire.Ret (K).Page_Addr /= System.Null_Address then
+                    Retired (K) :=
+                      (Page       => Conv.To_Pointer (Wire.Ret (K).Page_Addr),
+                       Retired_At => (others => 0));
+                else
+                    Retired (K) := (Page => null, Retired_At => (others => 0));
+                end if;
+            end loop;
+            High := Wire.Saved_High;
+            Live := Wire.Saved_Live;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
+
 end Object_Table;

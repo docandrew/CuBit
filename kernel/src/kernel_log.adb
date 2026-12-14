@@ -225,10 +225,45 @@ is
                     end loop;
                 end if;
             end;
+            Active_Header   := Header_Address_In;
+            Active_Records  := Records_Address_In;
+            Active_Capacity := Ring_Capacity;
+        else
+            -- Hot-swap adoption: preserve the existing ring's capacity (even if
+            -- Kernel A and Kernel B were built with different KERNEL_LOG_RECORDS)
+            -- and append any early-boot records emitted by Kernel B before Adopt
+            -- so zero lines are dropped across cutover.
+            declare
+                Adopted_Head : KLP.Header
+                  with Import, Volatile, Address => Header_Address_In;
+                Adopted_Cap  : constant KLP.Record_Capacity :=
+                  (if Adopted_Head.Capacity in 1 .. KLP.Maximum_Records
+                   then Adopted_Head.Capacity
+                   else Ring_Capacity);
+                Early_Total  : constant Unsigned_64 := Early_Header.Total;
+                Early_Cap    : constant KLP.Record_Capacity := Early_Capacity;
+                First        : Unsigned_64;
+            begin
+                Active_Header   := Header_Address_In;
+                Active_Records  := Records_Address_In;
+                Active_Capacity := Adopted_Cap;
+                if Early_Total > 0 then
+                    if Early_Total > Early_Cap then
+                        First := Early_Total - Early_Cap + 1;
+                    else
+                        First := 1;
+                    end if;
+                    for N in First .. Early_Total loop
+                        declare
+                            Early_Slot : constant Unsigned_64 := KLP.Slot_Of (N, Early_Cap);
+                            Item       : constant KLP.Log_Record := Early_Records (Early_Slot);
+                        begin
+                            store (Item);
+                        end;
+                    end loop;
+                end if;
+            end;
         end if;
-        Active_Header   := Header_Address_In;
-        Active_Records  := Records_Address_In;
-        Active_Capacity := Ring_Capacity;
         unlock (Flags);
     end Install_Storage;
 

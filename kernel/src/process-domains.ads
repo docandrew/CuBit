@@ -115,4 +115,15 @@ package Process.Domains is
       Request : Message;
       Reply   : out Message);
 
+   --  Hot-swap state snapshot (SEC_TRUST_DOMAINS).
+   function Hot_Swap_State_Bytes return Unsigned_64;
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64);
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean);
+
 end Process.Domains;

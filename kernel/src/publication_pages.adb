@@ -210,4 +210,19 @@ is
             Native_Word := (if Native then 1 else 0);
         end if;
     end Set_Boot_Display_Native;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot) is
+    begin
+        Snap :=
+          (Facts_Phys      => Unsigned_64 (Facts_Frame),
+           Registry_Phys   => Unsigned_64 (Registry_Frame),
+           Wall_Clock_Phys => Unsigned_64 (Wall_Clock_Frame));
+    end Export_Snapshot;
+
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot) is
+    begin
+        Facts_Frame      := Virtmem.PhysAddress (Snap.Facts_Phys);
+        Registry_Frame   := Virtmem.PhysAddress (Snap.Registry_Phys);
+        Wall_Clock_Frame := Virtmem.PhysAddress (Snap.Wall_Clock_Phys);
+    end Adopt_Snapshot;
 end Publication_Pages;

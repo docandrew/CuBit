@@ -69,4 +69,17 @@ package Process.Owned_Memory is
    -- address space is quiescent and closed to new mapping admission.
    -- Retired counts the regions the process left behind.
    procedure Forget_Exited (PID : ProcessID; Retired : out Natural);
+
+   -- Hot-swap state snapshot (SEC_OWNED_MEMORY): preserves per-process
+   -- Owned_Record_Tables roots (whose blocks & FrameLists.NodePtrs live in
+   -- the linear map).
+   function Hot_Swap_State_Bytes return Unsigned_64;
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64);
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean);
 end Process.Owned_Memory;

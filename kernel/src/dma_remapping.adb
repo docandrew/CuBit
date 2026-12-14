@@ -1482,4 +1482,110 @@ package body DMA_Remapping with SPARK_Mode => Off is
         end loop;
         Spinlocks.exitCriticalSection (Fault_Lock);
     end Service_Faults;
+
+    type Unit_Array is array (Unit_Index) of Unit_Record;
+    type Scope_Array is array (R.Scope_Index) of Scope_Entry;
+    type Domain_Root_Array is array (ID.Domain_Index) of Unsigned_64;
+    type Domain_Flag_Array is array (ID.Domain_Index) of Boolean;
+
+    type IOMMU_Wire_State is record
+        W_Units             : Unit_Array;
+        W_Unit_Total        : Natural;
+        W_Scopes            : Scope_Array;
+        W_Ledger            : ID.Ledger;
+        W_Domain_Roots      : Domain_Root_Array;
+        W_Domain_Programmed : Domain_Flag_Array;
+        W_Setup_Done        : Boolean;
+    end record;
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (IOMMU_Wire_State'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        use type System.Address;
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : IOMMU_Wire_State with Import, Address => Dest;
+        begin
+            for U in Unit_Index loop
+                Wire.W_Units (U) := Units (U);
+            end loop;
+            Wire.W_Unit_Total := Unit_Total;
+            for S in R.Scope_Index loop
+                Wire.W_Scopes (S) := Scopes (S);
+            end loop;
+            Wire.W_Ledger := Ledger;
+            for D in ID.Domain_Index loop
+                Wire.W_Domain_Roots (D)      := Domain_Roots (D);
+                Wire.W_Domain_Programmed (D) := Domain_Programmed (D);
+            end loop;
+            Wire.W_Setup_Done := Setup_Done;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+        use type System.Address;
+        function mapIOFrame is new Mem_mgr.mapIOFrame (BuddyAllocator.allocFrame);
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Spinlocks.Initialize (Lock, Lock_Name'Access);
+        Spinlocks.Initialize (Fault_Lock, Fault_Lock_Name'Access);
+        declare
+            Wire : IOMMU_Wire_State with Import, Address => Src;
+        begin
+            for U in Unit_Index loop
+                Units (U) := Wire.W_Units (U);
+            end loop;
+            Unit_Total := Wire.W_Unit_Total;
+            for S in R.Scope_Index loop
+                Scopes (S) := Wire.W_Scopes (S);
+            end loop;
+            Ledger := Wire.W_Ledger;
+            for D in ID.Domain_Index loop
+                Domain_Roots (D)      := Wire.W_Domain_Roots (D);
+                Domain_Programmed (D) := Wire.W_Domain_Programmed (D);
+            end loop;
+            Setup_Done := Wire.W_Setup_Done;
+        end;
+
+        -- Map active VT-d unit MMIO register windows as PG_IO in Kernel B's
+        -- kernelP4 WITHOUT writing GCMD/RTADDR/CCMD (live hardware stays active).
+        for U in 1 .. Unit_Total loop
+            if Units (U).Physical /= 0 and then Units (U).Register_Bytes > 0 then
+                declare
+                    Pages : constant Unsigned_64 :=
+                      (Units (U).Register_Bytes + Unsigned_64 (Virtmem.PAGE_SIZE) - 1) /
+                      Unsigned_64 (Virtmem.PAGE_SIZE);
+                begin
+                    for P in Unsigned_64 range 0 .. Pages - 1 loop
+                        if not mapIOFrame
+                          (Virtmem.PhysAddress (Units (U).Physical + P * Unsigned_64 (Virtmem.PAGE_SIZE)))
+                        then
+                            return;
+                        end if;
+                    end loop;
+                    Units (U).Registers := Virtmem.P2V (Virtmem.PhysAddress (Units (U).Physical));
+                end;
+            end if;
+        end loop;
+
+        OK := True;
+    end Adopt_Hot_Swap_State;
 end DMA_Remapping;

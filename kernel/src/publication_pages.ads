@@ -65,4 +65,14 @@ is
     -- Free physical memory, in bytes (a snapshot; Process refreshes it with
     -- the CPU-times page's copy).
     procedure Set_Free_Memory (Bytes : Unsigned_64);
+
+    -- Hot-swap state snapshot (SEC_PUBLICATIONS).
+    type Hot_Swap_Snapshot is record
+        Facts_Phys      : Unsigned_64 := 0;
+        Registry_Phys   : Unsigned_64 := 0;
+        Wall_Clock_Phys : Unsigned_64 := 0;
+    end record;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot);
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot);
 end Publication_Pages;

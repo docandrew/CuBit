@@ -1039,4 +1039,33 @@ package body Process.Notifications is
         end loop;
     end Revoke_Domain_Notifications;
 
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Table.Hot_Swap_State_Bytes);
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+    begin
+        Table.Export_Hot_Swap_State (Dest, Max_Bytes, Written);
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+    begin
+        Spinlocks.Initialize (objectsLock, objectsLockName'Access);
+        Table.Adopt_Hot_Swap_State (Src, Bytes, OK);
+        if OK then
+            for id in 1 .. Table.High_Water loop
+                if Table.Present (id) then
+                    Spinlocks.Initialize (Table.Lookup (id).E.Lock, objectLockName'Access);
+                end if;
+            end loop;
+        end if;
+    end Adopt_Hot_Swap_State;
+
 end Process.Notifications;

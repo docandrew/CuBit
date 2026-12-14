@@ -1,4 +1,5 @@
 with Interfaces;
+with System;
 with Process_Memory_Budget;
 
 -- Kernel-only adapter. Process/capability authorization is the caller's duty.
@@ -22,4 +23,16 @@ package Memory_Accounting is
       OK : out Boolean);
    procedure Metadata_Status
      (Stored, Growing, Retiring, Limit : out Identity; Faulted : out Boolean);
+
+   -- Hot-swap state snapshot (SEC_MEMORY_ACCOUNTS): preserves the account
+   -- store in place and re-binds BuddyAllocator's physical refund callback.
+   function Hot_Swap_State_Bytes return Interfaces.Unsigned_64;
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Interfaces.Unsigned_64;
+      Written   : out Interfaces.Unsigned_64);
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Interfaces.Unsigned_64;
+      OK    : out Boolean);
 end Memory_Accounting;

@@ -23,6 +23,7 @@
 -- masked or its owner is gone).
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
+with System;
 
 with Device_Vector_ABI;
 with Process;
@@ -86,4 +87,15 @@ is
     -- Interrupts on vectors with no bound owner (released, retired, or a
     -- device programmed wrongly): counted, never delivered.
     function strayCount return Unsigned_64;
+
+    -- Hot-swap state snapshot (SEC_DEVICE_VECTORS).
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
 end Device_Interrupts;

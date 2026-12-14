@@ -803,4 +803,95 @@ is
         Spinlocks.exitCriticalSection (Lock);
     end Release_Process;
 
+    type Holder_Wire is record
+        Id         : Unsigned_64 := Sets.No_Identity;
+        Block_Phys : Unsigned_64 := 0;
+        Block_Ord  : Unsigned_8  := 0;
+    end record;
+    type Holder_Wire_Array is array (Process.ProcessID) of Holder_Wire;
+
+    type Platform_Pool_Wire is record
+        Owner      : Unsigned_64 := Sets.No_Identity;
+        Pool_Phys  : Unsigned_64 := 0;
+        Pool_Ord   : Unsigned_8  := 0;
+        Is_Sealed  : Boolean     := False;
+        Holders_W  : Holder_Wire_Array;
+    end record;
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (Platform_Pool_Wire'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : Platform_Pool_Wire with Import, Address => Dest;
+        begin
+            Wire.Owner := Owner_Id;
+            Wire.Pool_Phys :=
+              (if Pool_Storage.Base = Null_Address then 0
+               else Unsigned_64 (Virtmem.V2P (Pool_Storage.Base)));
+            Wire.Pool_Ord  := Unsigned_8 (Pool_Storage.Order);
+            Wire.Is_Sealed := Sealed;
+            for Pid in Process.ProcessID loop
+                Wire.Holders_W (Pid) :=
+                  (Id         => Holders (Pid).Id,
+                   Block_Phys =>
+                     (if Holders (Pid).Storage.Base = Null_Address then 0
+                      else Unsigned_64 (Virtmem.V2P (Holders (Pid).Storage.Base))),
+                   Block_Ord  => Unsigned_8 (Holders (Pid).Storage.Order));
+            end loop;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+    begin
+        OK := False;
+        if Src = Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Spinlocks.Initialize (Lock);
+        declare
+            Wire : Platform_Pool_Wire with Import, Address => Src;
+        begin
+            Owner_Id := Wire.Owner;
+            Sealed   := Wire.Is_Sealed;
+            if Wire.Pool_Phys /= 0 then
+                Pool_Storage :=
+                  (Base  => Virtmem.P2Va (Virtmem.PhysAddress (Wire.Pool_Phys)),
+                   Order => BuddyAllocator.Order (Wire.Pool_Ord));
+                Pool := State_Pointers.To_Pointer (Pool_Storage.Base);
+            else
+                Pool_Storage := (Base => Null_Address, Order => 0);
+                Pool := null;
+            end if;
+            for Pid in Process.ProcessID loop
+                Holders (Pid).Id := Wire.Holders_W (Pid).Id;
+                if Wire.Holders_W (Pid).Block_Phys /= 0 then
+                    Holders (Pid).Storage :=
+                      (Base  => Virtmem.P2Va (Virtmem.PhysAddress (Wire.Holders_W (Pid).Block_Phys)),
+                       Order => BuddyAllocator.Order (Wire.Holders_W (Pid).Block_Ord));
+                    Holders (Pid).Table := Table_Pointers.To_Pointer (Holders (Pid).Storage.Base);
+                else
+                    Holders (Pid).Storage := (Base => Null_Address, Order => 0);
+                    Holders (Pid).Table   := null;
+                end if;
+            end loop;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
+
 end Platform_Pool;

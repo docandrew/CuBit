@@ -464,4 +464,65 @@ package body Process.Reports is
         end case;
     end Call;
 
+    type Controls_Array is array (ProcessID) of Control_Record;
+    type Targets_Array is array (ProcessID) of Notif.Target;
+
+    type Reports_Wire is record
+        W_Reports     : Kernel_Reports.Table;
+        W_Controls    : Controls_Array;
+        W_Targets     : Targets_Array;
+        W_Manager_PID : ProcessID;
+    end record;
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (Reports_Wire'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : Reports_Wire with Import, Address => Dest;
+        begin
+            Wire.W_Reports := reports;
+            for P in ProcessID loop
+                Wire.W_Controls (P) := controls (P);
+                Wire.W_Targets (P)  := reportTargets (P);
+            end loop;
+            Wire.W_Manager_PID := managerPID;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Spinlocks.Initialize (reportLock);
+        declare
+            Wire : Reports_Wire with Import, Address => Src;
+        begin
+            reports := Wire.W_Reports;
+            for P in ProcessID loop
+                controls (P)      := Wire.W_Controls (P);
+                reportTargets (P) := Wire.W_Targets (P);
+            end loop;
+            managerPID := Wire.W_Manager_PID;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
+
 end Process.Reports;

@@ -1120,4 +1120,97 @@ package body Modules with SPARK_Mode => Off is
 
     end setup;
 
+    type Phase_Array is array (Boot_Modules.Module_Index) of BML.Phase;
+    type Held_Array is array (Process.ProcessID) of Unsigned_64;
+
+    type Modules_Wire is record
+        W_Initrd_Addr    : Unsigned_64;
+        W_Initrd_Size    : Unsigned_64;
+        W_Devmgr_PID     : Process.ProcessID;
+        W_Setup_Started  : Boolean;
+        W_Phases         : Phase_Array;
+        W_Initrd_Index   : Boot_Modules.Module_Count;
+        W_Initrd_Pages   : BML.Page_Count;
+        W_Live_Pages     : BML.Page_Count;
+        W_Table_Phys     : Unsigned_64;
+        W_Table_Order    : BuddyAllocator.Order;
+        W_Held           : Held_Array;
+        W_Released_Bytes : Unsigned_64;
+    end record;
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (Modules_Wire'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : Modules_Wire with Import, Address => Dest;
+        begin
+            Wire.W_Initrd_Addr    := Unsigned_64 (initrdAddr);
+            Wire.W_Initrd_Size    := Unsigned_64 (initrdSize);
+            Wire.W_Devmgr_PID     := devmgrPID;
+            Wire.W_Setup_Started  := setupStarted;
+            for I in Boot_Modules.Module_Index loop
+                Wire.W_Phases (I) := phases (I);
+            end loop;
+            Wire.W_Initrd_Index   := initrdIndex;
+            Wire.W_Initrd_Pages   := initrdPages;
+            Wire.W_Live_Pages     := livePages;
+            Wire.W_Table_Phys     :=
+              (if tableAddr = System.Null_Address then 0
+               else Unsigned_64 (Virtmem.V2P (tableAddr)));
+            Wire.W_Table_Order    := tableOrder;
+            for P in Process.ProcessID loop
+                Wire.W_Held (P) := held (P);
+            end loop;
+            Wire.W_Released_Bytes := releasedBytes;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Spinlocks.Initialize (imageLock, imageLockName'Access);
+        declare
+            Wire : Modules_Wire with Import, Address => Src;
+        begin
+            initrdAddr    := Virtmem.PhysAddress (Wire.W_Initrd_Addr);
+            initrdSize    := Storage_Count (Wire.W_Initrd_Size);
+            devmgrPID     := Wire.W_Devmgr_PID;
+            setupStarted  := Wire.W_Setup_Started;
+            for I in Boot_Modules.Module_Index loop
+                phases (I) := Wire.W_Phases (I);
+            end loop;
+            initrdIndex   := Wire.W_Initrd_Index;
+            initrdPages   := Wire.W_Initrd_Pages;
+            livePages     := Wire.W_Live_Pages;
+            tableAddr     :=
+              (if Wire.W_Table_Phys = 0 then System.Null_Address
+               else Virtmem.P2Va (Virtmem.PhysAddress (Wire.W_Table_Phys)));
+            tableOrder    := Wire.W_Table_Order;
+            for P in Process.ProcessID loop
+                held (P) := Wire.W_Held (P);
+            end loop;
+            releasedBytes := Wire.W_Released_Bytes;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
+
 end Modules;

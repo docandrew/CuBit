@@ -26,9 +26,9 @@ package body Physical_Range_Map with SPARK_Mode => Off is
    -- One page of registers for an I/O APIC or HPET block.
    Register_Page_Last_Offset : constant := PR.Page_Bytes - 1;
 
-   -- Low memory, kernel image, framebuffer, interrupt window, local APIC,
-   -- HPET.
-   Fixed_Spans : constant := 6;
+   -- Low memory, kernel image (+ optional relocated kernel image), framebuffer,
+   -- interrupt window, local APIC, HPET.
+   Fixed_Spans : constant := 7;
 
    pragma Compile_Time_Error
      (Config.MAX_BOOT_MEMORY_REGIONS + Boot_Modules.Maximum_Modules
@@ -117,6 +117,12 @@ package body Physical_Range_Map with SPARK_Mode => Off is
       end if;
       PR.Add (Kernel_Map, 0, PR.Low_Memory_Limit - 1, PR.Low_Memory);
       PR.Add (Kernel_Map, Config.MIN_PHYS_ALLOC, Kernel_Last, PR.Kernel_Image);
+      if Virtmem.Kernel_Phys_Delta /= 0 then
+         PR.Add (Kernel_Map,
+                 Unsigned_64 (Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address))),
+                 Unsigned_64 (Virtmem.K2P (To_Integer (Virtmem.KERNEL_END_VIRT'Address))) - 1,
+                 PR.Kernel_Image);
+      end if;
       Boot_Info.Describe_Physical_Ranges (Kernel_Map);
       PR.Add (Kernel_Map, Interrupt_Window_First, Interrupt_Window_Last,
               PR.Kernel_MMIO);

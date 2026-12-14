@@ -8,6 +8,7 @@
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with Interfaces.C;
+with System;
 
 with virtmem;
 with Firmware_Tables.Catalog;
@@ -868,4 +869,17 @@ package acpi is
     -- Backing classification only, independent of content-exposure eligibility.
     function Table_Backing_Is_Reclaim_RAM (Index : Positive) return Boolean
       with Pre => Index <= Table_Count;
+
+    -- Hot-swap state snapshot (SEC_ACPI_SNAPSHOT): preserves all parsed MADT/
+    -- FADT/HPET/MCFG/DMAR facts, CPU topology, Source_Inventory, and the
+    -- buddy-backed Boot_Snapshot physical span without re-reading firmware.
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
 end acpi;

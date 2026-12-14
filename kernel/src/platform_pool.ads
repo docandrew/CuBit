@@ -62,6 +62,7 @@
 --   * Release_Process: an exiting process's claims and mapping table go.
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
+with System;
 with Capabilities;
 with Platform_Pool_ABI;
 with Platform_Pool_Sets;
@@ -138,5 +139,17 @@ is
     -- Pid is being reclaimed (its address space still exists): its claims
     -- and its mapping table go.
     procedure Release_Process (Pid : Process.ProcessID);
+
+    -- Hot-swap state snapshot (SEC_PLATFORM_POOL): preserves the declared pool
+    -- and per-process mapping table physical blocks in place.
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
 
 end Platform_Pool;

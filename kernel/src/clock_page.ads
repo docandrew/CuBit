@@ -73,4 +73,15 @@ is
     -- not tracked, charged or freed with the process, and a grant of it
     -- fails (its owner is no process).
     procedure Map (Root : in out Virtmem.P4; Success : out Boolean);
+
+    -- Hot-swap state snapshot (SEC_PUBLICATIONS / SEC_TIME_AND_TIMERS).
+    type Hot_Swap_Snapshot is record
+        Frame_Phys  : Unsigned_64 := 0;
+        Kernel_Copy : Clock_Publication.Parameters := Clock_Publication.Not_Published;
+        Converting  : Boolean := False;
+        Shared      : Boolean := False;
+    end record;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot);
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot);
 end Clock_Page;

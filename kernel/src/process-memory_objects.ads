@@ -139,4 +139,16 @@ package Process.Memory_Objects is
       (caller   : ProcessID;
        affected : Trust_Domains.Subtree_Mask);
 
+    -- Hot-swap state snapshot (SEC_MEMORY_OBJECTS): preserves Object_Table,
+    -- Map_Table, Adopt_Table, zeroFrame, owner/holder lists, and window sets.
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
+
 end Process.Memory_Objects;

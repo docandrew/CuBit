@@ -248,13 +248,17 @@ package body Mem_mgr is
     end mapIOArea;
 
     ---------------------------------------------------------------------------
-    -- setup
-    -- map all physical memory into our p4 table.
+    -- setupKernelP4 - map all physical memory into kernelP4 using the supplied
+    -- frame allocator (BootAllocator on cold boot, BuddyAllocator on hot-swap).
     ---------------------------------------------------------------------------
-    procedure setup (areas : in MemoryAreas.MemoryAreaArray)
+    generic
+        with procedure allocate (newFrame : out Virtmem.PhysAddress);
+    procedure setupKernelP4 (areas : in MemoryAreas.MemoryAreaArray);
+
+    procedure setupKernelP4 (areas : in MemoryAreas.MemoryAreaArray)
     is
-        procedure mapIOArea is new Mem_mgr.mapIOArea(BootAllocator.allocFrame);
-        procedure mapArea is new Mem_mgr.mapArea(BootAllocator.allocFrame);
+        procedure mapIOArea is new Mem_mgr.mapIOArea (allocate);
+        procedure mapArea is new Mem_mgr.mapArea (allocate);
         videoArea : MemoryAreas.MemoryArea := MemoryAreas.Empty_Area;
 
         procedure mapOutsideVideo (area : MemoryAreas.MemoryArea) is
@@ -309,11 +313,52 @@ package body Mem_mgr is
                 mapOutsideVideo (area);
             end if;
         end loop;
+    end setupKernelP4;
 
+    ---------------------------------------------------------------------------
+    -- setup
+    -- map all physical memory into our p4 table (cold boot: BootAllocator).
+    ---------------------------------------------------------------------------
+    procedure setup (areas : in MemoryAreas.MemoryAreaArray)
+    is
+        procedure build is new setupKernelP4 (BootAllocator.allocFrame);
+    begin
+        build (areas);
         -- Make these new page tables the active ones.
         switchAddressSpace;
-
     end setup;
+
+    ---------------------------------------------------------------------------
+    -- setupWithBuddy
+    -- Live hot-swap resume: build strict W^X kernelP4 via adopted
+    -- BuddyAllocator, replay Process_Pool linear detaches before switching CR3,
+    -- then switch CR3 onto kernelP4.
+    ---------------------------------------------------------------------------
+    procedure setupWithBuddy (areas : in MemoryAreas.MemoryAreaArray)
+    is
+        procedure build is new setupKernelP4 (BuddyAllocator.allocFrame);
+        procedure replayDetaches is new BuddyAllocator.Replay_Pool_Detaches
+          (Detach => detachLinearRegion);
+    begin
+        Virtmem.MAX_PHYS_ADDRESSABLE := 0;
+        Virtmem.MAX_PHYS_USABLE := 0;
+        for area of areas loop
+            if area.endAddr > Virtmem.MAX_PHYS_ADDRESSABLE then
+                Virtmem.MAX_PHYS_ADDRESSABLE := area.endAddr;
+            end if;
+            if area.kind = MemoryAreas.USABLE and then
+               area.endAddr > Virtmem.MAX_PHYS_USABLE
+            then
+                Virtmem.MAX_PHYS_USABLE := area.endAddr;
+            end if;
+        end loop;
+
+        build (areas);
+        -- Detach joined Process_Pool 2 MiB regions BEFORE loading kernelP4
+        -- into CR3 so process frames are never exposed in Kernel B's linear map.
+        replayDetaches;
+        switchAddressSpace;
+    end setupWithBuddy;
 
 
     ---------------------------------------------------------------------------

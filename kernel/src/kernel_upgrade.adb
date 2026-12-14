@@ -5,18 +5,58 @@
 -- Kernel_Upgrade body (docs/hot-swap-kernel.md).
 -------------------------------------------------------------------------------
 pragma Ada_2022;
+with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with acpi;
 with Boot_Info;
 with Boot_Modules;
+with Boot_Timeline;
 with BuddyAllocator;
 with Build;
+with Clock_Page;
+with CPU_Parking;
+with Cpu_Times_Page;
 with CuBit_Boot_Info;
 with CuBit_Kernel_State_ABI;
+with Debug_Sessions;
+with Device_Interrupts;
+with Device_Memory_Diagnostics;
+with DMA_Remapping;
 with ELF_Loader;
+with Hotswap_Continuations;
+with Hotswap_Quiesce;
+with Image_Shares;
+with Interrupt_Lines;
+with Interrupts;
+with IPI;
+with Kernel_Log_Mapping;
+with Kernel_Log_Publication;
 with Kernel_Upgrade_State;
+with Kernel_Window;
 with Mem_mgr;
+with Memory_Accounting;
+with Modules;
+with PerCPUData;
+with Physical_Range_Map;
+with Platform_Pool;
+with Process.Created_Endpoints;
+with Process.DMA;
+with Process.Domains;
+with Process.Memory_Objects;
+with Process.Notifications;
+with Process.Owned_Memory;
+with Process.Queues;
+with Process.Reports;
+with Process.Wait_Timers;
+with Process_Pool;
+with Publication_Pages;
 with Spinlocks;
+with StoragePools;
+with System_Publications;
 with TextIO; use TextIO;
+with Time;
+with TLB_Context;
+with TLB_Shootdown;
 with Util;
 with VM_Objects;
 with x86;
@@ -34,16 +74,25 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
     use type Virtmem.PFN;
 
     Link_Phys_Base : constant Unsigned_64 := KUS.Link_Phys_Base; -- 16#0010_0000#
-    Header_Flag_Dry_Run_Abort : constant Unsigned_32 := 16#0000_0001#;
+    Header_Flag_Dry_Run_Abort       : constant Unsigned_32 := 16#0000_0001#;
+    Header_Flag_Early_Boot_Takeover : constant Unsigned_32 := 16#0000_0002#;
+    Header_Flag_Live_Takeover       : constant Unsigned_32 := 16#0000_0004#;
+
+    -- Early-boot SEC_PUBLICATIONS wire payload (64 bytes, 8 x U64)
+    Early_Publications_Bytes : constant Unsigned_64 := 64;
 
     -- Trampoline symbols from hotswap_trampoline.asm
     type Asm_Symbol is null record;
-    Tramp_Start : Asm_Symbol
+    Tramp_Start   : Asm_Symbol
       with Import, Convention => C, External_Name => "hotswap_trampoline_start";
-    Tramp_Abort : Asm_Symbol
+    Tramp_Abort   : Asm_Symbol
       with Import, Convention => C, External_Name => "hotswap_trampoline_abort";
-    Tramp_End   : Asm_Symbol
+    Tramp_AP_Park : Asm_Symbol
+      with Import, Convention => C, External_Name => "hotswap_trampoline_ap_park";
+    Tramp_End     : Asm_Symbol
       with Import, Convention => C, External_Name => "hotswap_trampoline_end";
+    AP_Resume_Stub : Asm_Symbol
+      with Import, Convention => C, External_Name => "hotswap_ap_resume_stub";
 
     procedure Invoke_And_Catch
       (Tramp_Code_Virt : System.Address;
@@ -55,26 +104,85 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
        Tramp_Data_Virt  : System.Address)
       with Import, Convention => C, External_Name => "hotswap_call_abort";
 
-    Upgrade_Lock   : Spinlocks.Spinlock;
-    Upgrade_State  : KUS.Machine := KUS.Initial_Machine;
-    Staged_Order   : BuddyAllocator.Order := 0;
+    Upgrade_Lock          : Spinlocks.Spinlock;
+    Upgrade_State         : KUS.Machine := KUS.Initial_Machine;
+    Staged_Order          : BuddyAllocator.Order := 0;
+    Live_Probe_Armed      : Boolean := False;
+    AP_Schedule_Gate_Open : Boolean := False with Atomic;
 
-    -- Scratch buffer for ELF_Loader header parsing (bounded <= 64 KiB, static
-    -- so we never overflow a kernel stack).
+    -- Scratch buffer for ELF_Loader header parsing (static; avoids large stack).
     ELF_Header_Window : constant := 8192;
     ELF_Header_Scratch : ELF_Loader.Byte_Array (0 .. ELF_Header_Window - 1) := [others => 0];
     Resume_Header : KSA.Capsule_Header;
     Resume_Dir    : KSA.Section_Directory (1 .. KSA.Max_Sections);
+    Resume_Sec_Total    : Natural := 0;
+    Resume_Capsule_Phys : Virtmem.PhysAddress := 0;
 
-    -- Capsule scratch size for Slice 2A (32 KiB = Order 3 buddy block).
-    Capsule_Order : constant BuddyAllocator.Order := 3;
-    Capsule_Bytes : constant := 32768;
+    -- Early-boot probe capsule size (64 KiB = Order 4).
+    Early_Capsule_Order : constant BuddyAllocator.Order := 4;
+    Early_Capsule_Bytes : constant := 65536;
 
-    -- Track page-table frames allocated exclusively for Transition PML4 P4[511]
-    -- so Layer-1 abort-back frees 100% of them with zero leaks.
+    -- Adopted persistent publication frames captured during early-boot resume.
+    Adopted_Log_Header_Phys  : Virtmem.PhysAddress := 0;
+    Adopted_Log_Records_Phys : Virtmem.PhysAddress := 0;
+
+    -- Track page-table frames allocated exclusively for Transition PML4 P4[511].
     Max_Trans_PT_Frames : constant := 64;
-    Trans_PT_Frames : array (1 .. Max_Trans_PT_Frames) of Virtmem.PhysAddress := [others => 0];
+    type Trans_PT_Array is array (1 .. Max_Trans_PT_Frames) of Virtmem.PhysAddress;
+    Trans_PT_Frames : Trans_PT_Array := [others => 0];
     Trans_PT_Count  : Natural := 0;
+
+    -- Live cutover metadata carried in Sec_Cutover_Meta so Kernel B frees 100%
+    -- of cutover scratch frames and restores APIC software state.
+    type Cutover_Meta_Record is record
+        Capsule_Phys    : Virtmem.PhysAddress := 0;
+        Capsule_Order   : BuddyAllocator.Order := 0;
+        Trans_P4_Phys   : Virtmem.PhysAddress := 0;
+        Tramp_Code_Phys : Virtmem.PhysAddress := 0;
+        Tramp_Data_Phys : Virtmem.PhysAddress := 0;
+        Trans_PT_Count  : Natural := 0;
+        Trans_PT_Frames : Trans_PT_Array := [others => 0];
+        Online_AP_Mask  : Unsigned_64 := 0;
+        APIC_State      : Interrupts.APIC_Hot_Swap_State;
+    end record;
+
+    Adopted_Cutover_Meta : Cutover_Meta_Record;
+
+    -- Live publications wire payload (Sec_Publications when Live_Takeover).
+    type Publications_Live_Payload is record
+        Log_Header_Phys  : Unsigned_64 := 0;
+        Log_Records_Phys : Unsigned_64 := 0;
+        Log_Record_Pages : Unsigned_64 := 0;
+        Timeline_Phys    : Unsigned_64 := 0;
+        Timeline_Pages   : Unsigned_64 := 0;
+        Clock_Snap       : Clock_Page.Hot_Swap_Snapshot;
+        Pub_Pages_Snap   : Publication_Pages.Hot_Swap_Snapshot;
+        Cpu_Times_Snap   : Cpu_Times_Page.Hot_Swap_Snapshot;
+        Dev_Diag_Snap    : Device_Memory_Diagnostics.Hot_Swap_Snapshot;
+    end record;
+
+    -- Static working header/directory for Commit_Live_Staged (never on stack).
+    Live_Export_Header : KSA.Capsule_Header;
+    Live_Export_Dir    : KSA.Section_Directory (1 .. KSA.Max_Sections);
+    Live_Buddy_Snap    : BuddyAllocator.Hot_Swap_Snapshot;
+    Live_Time_Snap     : Time.Hot_Swap_Snapshot;
+    Live_Pub_Snap      : Publications_Live_Payload;
+
+    function Align8 (N : Unsigned_64) return Unsigned_64 is
+      (((N + 7) / 8) * 8);
+
+    function Cutover_Meta_Bytes return Unsigned_64 is
+      (Align8 (Unsigned_64 (Cutover_Meta_Record'Size / 8)));
+
+    function Publications_Live_Bytes return Unsigned_64 is
+      (Align8 (Unsigned_64 (Publications_Live_Payload'Size / 8)));
+
+    function Time_And_Timers_Bytes return Unsigned_64 is
+      (Align8 (Unsigned_64 (Time.Hot_Swap_Snapshot'Size / 8))
+       + Align8 (Process.Wait_Timers.Hot_Swap_State_Bytes));
+
+    function Buddy_Snap_Bytes return Unsigned_64 is
+      (Align8 (Unsigned_64 (BuddyAllocator.Hot_Swap_Snapshot'Size / 8)));
 
     procedure Alloc_Trans_PT_Frame (New_Frame : out Virtmem.PhysAddress) is
     begin
@@ -105,6 +213,17 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
     begin
         Slot := Val;
     end Put_U64_At;
+
+    function Get_U64_At (Base : System.Address; Offset : Storage_Offset) return Unsigned_64 is
+        Slot : Unsigned_64 with Import, Volatile, Address => Base + Offset;
+    begin
+        return Slot;
+    end Get_U64_At;
+
+    procedure Memory_Fence is
+    begin
+        System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+    end Memory_Fence;
 
     procedure Put_U16_At (Base : System.Address; Offset : Storage_Offset; Val : Unsigned_16) is
         Slot : Unsigned_16 with Import, Volatile, Address => Base + Offset;
@@ -166,8 +285,6 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             return;
         end if;
 
-        -- Compute physical span of higher-half kernel segments (>= 1 MiB,
-        -- ignoring .text_ap at 0x7000 since APs stay in 64-bit long mode).
         for S in 1 .. Plan.Count loop
             declare
                 Seg : constant ELF_Loader.Segment_Plan := Plan.Segments (S);
@@ -201,10 +318,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         end if;
         New_Phys := Virtmem.V2P (New_Virt);
 
-        -- Zero entire staged image (covers .bss and page-alignment padding).
         Ignore := Util.memset (New_Virt, 0, Storage_Count (Image_Bytes));
 
-        -- Copy each higher-half PT_LOAD segment into its relocated physical offset.
         for S in 1 .. Plan.Count loop
             declare
                 Seg : constant ELF_Loader.Segment_Plan := Plan.Segments (S);
@@ -264,23 +379,102 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         Result := ABI.OK;
     end Abort_Staged;
 
-    procedure Commit_Staged
-      (Dry_Run_Abort : Boolean;
-       Result        : out ABI.Outcome)
+    ---------------------------------------------------------------------------
+    -- Shared helper: build Transition PML4 + populate Tramp_Data page
+    ---------------------------------------------------------------------------
+    procedure Build_Transition_And_Trampoline
+      (Tramp_Code_Phys : Virtmem.PhysAddress;
+       Tramp_Data_Phys : Virtmem.PhysAddress;
+       Trans_P4_Phys   : Virtmem.PhysAddress;
+       Capsule_Phys    : Virtmem.PhysAddress;
+       Success         : out Boolean)
     is
         procedure mapPageTrans is new Virtmem.mapPage (Alloc_Trans_PT_Frame);
+        Tramp_Bytes : constant Natural :=
+          Natural (To_Integer (Tramp_End'Address) - To_Integer (Tramp_Start'Address));
+        Map_OK  : Boolean := False;
+        Page_OK : Boolean := True;
+    begin
+        Success := False;
+        if Tramp_Bytes = 0 or else Tramp_Bytes > Virtmem.PAGE_SIZE then
+            return;
+        end if;
 
+        Util.memCopy
+          (dest => Virtmem.P2Va (Tramp_Code_Phys),
+           src  => Tramp_Start'Address,
+           len  => Storage_Count (Tramp_Bytes));
+
+        Mem_mgr.mapHotswapTrampoline (Tramp_Code_Phys, Tramp_Data_Phys, Map_OK);
+        if not Map_OK then
+            return;
+        end if;
+
+        Trans_PT_Count := 0;
+        declare
+            Trans_P4 : Virtmem.P4 with Import, Address => Virtmem.P2Va (Trans_P4_Phys);
+            Old_P4   : Virtmem.P4 with Import, Address => Virtmem.P2Va (Mem_mgr.kernelRoot);
+            Pages    : constant Unsigned_64 := Upgrade_State.Staged_Bytes / Virtmem.PAGE_SIZE;
+            Trans_Kernel_Flags : constant Unsigned_64 := Virtmem.PG_PRESENT + Virtmem.PG_WRITABLE;
+        begin
+            Mem_mgr.copyLinearEntriesInto (Trans_P4);
+            Trans_P4 (Mem_mgr.HOTSWAP_TRAMP_P4_INDEX) := Old_P4 (Mem_mgr.HOTSWAP_TRAMP_P4_INDEX);
+
+            for P in Unsigned_64 range 0 .. Pages - 1 loop
+                declare
+                    Phys : constant Virtmem.PhysAddress :=
+                      Virtmem.PhysAddress (Upgrade_State.Staged_Phys_Base + P * Virtmem.PAGE_SIZE);
+                    Virt : constant Virtmem.VirtAddress :=
+                      Virtmem.KERNEL_BASE + Virtmem.VirtAddress (Link_Phys_Base + P * Virtmem.PAGE_SIZE);
+                begin
+                    mapPageTrans (Phys, Virt, Trans_Kernel_Flags, Trans_P4, Page_OK);
+                    exit when not Page_OK;
+                end;
+            end loop;
+
+            if not Page_OK then
+                return;
+            end if;
+        end;
+
+        declare
+            TD : constant System.Address := Virtmem.P2Va (Tramp_Data_Phys);
+            Tramp_GDT_Virt : constant Unsigned_64 :=
+              Unsigned_64 (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT) + 16#080#;
+        begin
+            Put_U64_At (TD, 16#000#, Unsigned_64 (Trans_P4_Phys));
+            Put_U64_At (TD, 16#008#, Upgrade_State.Staged_Entry_Virt);
+            Put_U64_At (TD, 16#010#, CuBit_Boot_Info.Hot_Swap_Magic);
+            Put_U64_At (TD, 16#018#, Unsigned_64 (Capsule_Phys));
+            Put_U64_At (TD, 16#020#, Upgrade_State.Staged_Phys_Delta);
+            Put_U64_At (TD, 16#028#, Unsigned_64 (Mem_mgr.kernelRoot));
+            Put_U64_At (TD, 16#080#, 0);
+            Put_U64_At (TD, 16#088#, 16#0020_9A00_0000_0000#);
+            Put_U64_At (TD, 16#090#, 16#0000_9200_0000_0000#);
+            Put_U16_At (TD, 16#0A0#, 23);
+            Put_U64_At (TD, 16#0A2#, Tramp_GDT_Virt);
+        end;
+
+        Success := True;
+    end Build_Transition_And_Trampoline;
+
+    ---------------------------------------------------------------------------
+    -- Early-boot Commit_Staged (Probes 1 & 2)
+    ---------------------------------------------------------------------------
+    procedure Commit_Staged
+      (Dry_Run_Abort       : Boolean;
+       Early_Boot_Takeover : Boolean := False;
+       Result              : out ABI.Outcome)
+    is
         Trans_Res       : KUS.Transition_Outcome;
         Tramp_Code_Phys : Virtmem.PhysAddress := 0;
         Tramp_Data_Phys : Virtmem.PhysAddress := 0;
         Trans_P4_Phys   : Virtmem.PhysAddress := 0;
         Capsule_Virt    : System.Address := System.Null_Address;
         Capsule_Phys    : Virtmem.PhysAddress := 0;
-        Tramp_Bytes     : constant Natural :=
-          Natural (To_Integer (Tramp_End'Address) - To_Integer (Tramp_Start'Address));
         Abort_Offset    : constant Unsigned_64 :=
           Unsigned_64 (To_Integer (Tramp_Abort'Address) - To_Integer (Tramp_Start'Address));
-        Map_OK          : Boolean := False;
+        Build_OK        : Boolean := False;
         Ignore          : System.Address;
         pragma Unreferenced (Ignore);
 
@@ -293,7 +487,7 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Trans_P4_Phys := 0;
             end if;
             if Capsule_Virt /= System.Null_Address then
-                BuddyAllocator.free (Capsule_Order, Capsule_Virt);
+                BuddyAllocator.free (Early_Capsule_Order, Capsule_Virt);
                 Capsule_Virt := System.Null_Address;
             end if;
             if Tramp_Code_Phys /= 0 then
@@ -317,17 +511,10 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             return;
         end if;
 
-        if Tramp_Bytes = 0 or else Tramp_Bytes > Virtmem.PAGE_SIZE then
-            KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
-            Result := ABI.Malformed;
-            return;
-        end if;
-
-        -- Allocate W^X trampoline pages, Transition PML4, and Capsule buffer.
         BuddyAllocator.allocFrame (Tramp_Code_Phys);
         BuddyAllocator.allocFrame (Tramp_Data_Phys);
         BuddyAllocator.allocFrame (Trans_P4_Phys);
-        BuddyAllocator.alloc (Capsule_Order, Capsule_Virt);
+        BuddyAllocator.alloc (Early_Capsule_Order, Capsule_Virt);
         if Tramp_Code_Phys = 0 or else Tramp_Data_Phys = 0
           or else Trans_P4_Phys = 0 or else Capsule_Virt = BuddyAllocator.NO_BLOCK_AVAILABLE
         then
@@ -341,126 +528,103 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         Ignore := Util.memset (Virtmem.P2Va (Tramp_Code_Phys), 0, Virtmem.PAGE_SIZE);
         Ignore := Util.memset (Virtmem.P2Va (Tramp_Data_Phys), 0, Virtmem.PAGE_SIZE);
         Ignore := Util.memset (Virtmem.P2Va (Trans_P4_Phys), 0, Virtmem.PAGE_SIZE);
-        Ignore := Util.memset (Capsule_Virt, 0, Capsule_Bytes);
+        Ignore := Util.memset (Capsule_Virt, 0, Early_Capsule_Bytes);
 
-        -- Copy position-independent W^X trampoline code into Tramp_Code_Phys.
-        Util.memCopy
-          (dest => Virtmem.P2Va (Tramp_Code_Phys),
-           src  => Tramp_Start'Address,
-           len  => Storage_Count (Tramp_Bytes));
-
-        -- Map W^X trampoline at P4[508] in active kernelP4 first.
-        Mem_mgr.mapHotswapTrampoline (Tramp_Code_Phys, Tramp_Data_Phys, Map_OK);
-        if not Map_OK then
+        Build_Transition_And_Trampoline
+          (Tramp_Code_Phys => Tramp_Code_Phys,
+           Tramp_Data_Phys => Tramp_Data_Phys,
+           Trans_P4_Phys   => Trans_P4_Phys,
+           Capsule_Phys    => Capsule_Phys,
+           Success         => Build_OK);
+        if not Build_OK then
             Cleanup_Cutover_Resources;
             KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
             Result := ABI.Out_Of_Memory;
             return;
         end if;
 
-        -- Build Transition PML4:
-        --   1. Copy full linear map P4[256..507] from active kernelP4.
-        --   2. Share P4[508] (W^X trampoline at 0xFFFF_FE00_0000_0000..1FFF).
-        --   3. Map new kernel image at KERNEL_START_VIRT -> Staged_Phys_Base
-        --      (RWX during short transition before new Mem_mgr builds W^X).
-        Trans_PT_Count := 0;
         declare
-            Trans_P4 : Virtmem.P4 with Import, Address => Virtmem.P2Va (Trans_P4_Phys);
-            Old_P4   : Virtmem.P4 with Import, Address => Virtmem.P2Va (Mem_mgr.kernelRoot);
-            Pages    : constant Unsigned_64 := Upgrade_State.Staged_Bytes / Virtmem.PAGE_SIZE;
-            -- Present | Writable (NX=0) for early boot.asm + adainit before new Mem_mgr.
-            Trans_Kernel_Flags : constant Unsigned_64 := Virtmem.PG_PRESENT + Virtmem.PG_WRITABLE;
-            Page_OK  : Boolean := True;
+            Buf       : KSA.Byte_Buffer (0 .. Early_Capsule_Bytes - 1)
+              with Import, Address => Capsule_Virt;
+            Sec_Boot  : KSA.Section_Entry;
+            Sec_Pub   : KSA.Section_Entry;
+            Boot_Off  : constant Unsigned_64 :=
+              KSA.Header_Bytes + 2 * KSA.Section_Entry_Bytes;
+            Boot_Len  : constant Unsigned_64 :=
+              Unsigned_64 (CuBit_Boot_Info.Raw_Block_Bytes);
+            Pub_Off   : constant Unsigned_64 := Boot_Off + Boot_Len;
+            Pub_Len   : constant Unsigned_64 := Early_Publications_Bytes;
+            Boot_Dest : CuBit_Boot_Info.Raw_Block
+              with Import, Address => Capsule_Virt + Storage_Offset (Boot_Off);
+            Boot_OK   : Boolean := False;
+            Flags     : Unsigned_32 := 0;
         begin
-            Mem_mgr.copyLinearEntriesInto (Trans_P4);
-            Trans_P4 (Mem_mgr.HOTSWAP_TRAMP_P4_INDEX) := Old_P4 (Mem_mgr.HOTSWAP_TRAMP_P4_INDEX);
-
-            for P in Unsigned_64 range 0 .. Pages - 1 loop
-                declare
-                    Phys : constant Virtmem.PhysAddress :=
-                      Virtmem.PhysAddress (Upgrade_State.Staged_Phys_Base + P * Virtmem.PAGE_SIZE);
-                    Virt : constant Virtmem.VirtAddress :=
-                      Virtmem.KERNEL_BASE + Virtmem.VirtAddress (Link_Phys_Base + P * Virtmem.PAGE_SIZE);
-                begin
-                    mapPageTrans (Phys, Virt, Trans_Kernel_Flags, Trans_P4, Page_OK);
-                    exit when not Page_OK;
-                end;
-            end loop;
-
-            if not Page_OK then
+            Boot_Info.Copy_Raw_Block (Boot_Dest, Boot_OK);
+            if not Boot_OK then
                 Cleanup_Cutover_Resources;
                 KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
-                Result := ABI.Out_Of_Memory;
+                Result := ABI.Malformed;
                 return;
             end if;
-        end;
 
-        -- Serialize CuBit_Kernel_State_ABI capsule header + Slice 2A section directory.
-        declare
-            Buf    : KSA.Byte_Buffer (0 .. Capsule_Bytes - 1)
-              with Import, Address => Capsule_Virt;
-            Header : KSA.Capsule_Header;
-            Sec_Boot : KSA.Section_Entry;
-            Dir_End  : constant Unsigned_64 := KSA.Header_Bytes + KSA.Section_Entry_Bytes;
-        begin
-            Header.Magic                 := KSA.Capsule_Magic;
-            Header.ABI_Major_Ver         := KSA.ABI_Major;
-            Header.ABI_Minor_Ver         := KSA.ABI_Minor;
-            Header.Header_Flags          := (if Dry_Run_Abort then Header_Flag_Dry_Run_Abort else 0);
-            Header.Mode                  := KSA.Mode_Hot_Swap;
-            Header.Digest_Alg            := KSA.Digest_Alg_SHA384;
-            Header.Section_Count         := 1;
-            Header.Dir_Offset            := KSA.Header_Bytes;
-            Header.Total_Bytes           := Dir_End + 64;
-            Header.Swap_Generation       := Upgrade_State.Swap_Generation;
-            Header.Old_Kernel_Phys_Base  :=
+            if Dry_Run_Abort then
+                Flags := Flags or Header_Flag_Dry_Run_Abort;
+            end if;
+            if Early_Boot_Takeover then
+                Flags := Flags or Header_Flag_Early_Boot_Takeover;
+            end if;
+
+            Live_Export_Header := (others => <>);
+            Live_Export_Header.Magic                 := KSA.Capsule_Magic;
+            Live_Export_Header.ABI_Major_Ver         := KSA.ABI_Major;
+            Live_Export_Header.ABI_Minor_Ver         := KSA.ABI_Minor;
+            Live_Export_Header.Header_Flags          := Flags;
+            Live_Export_Header.Mode                  := KSA.Mode_Hot_Swap;
+            Live_Export_Header.Digest_Alg            := KSA.Digest_Alg_SHA384;
+            Live_Export_Header.Section_Count         := 2;
+            Live_Export_Header.Dir_Offset            := KSA.Header_Bytes;
+            Live_Export_Header.Total_Bytes           := Pub_Off + Pub_Len;
+            Live_Export_Header.Swap_Generation       := Upgrade_State.Swap_Generation;
+            Live_Export_Header.Old_Kernel_Phys_Base  :=
               Unsigned_64 (Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address)));
-            Header.Old_Kernel_Bytes      :=
+            Live_Export_Header.Old_Kernel_Bytes      :=
               Unsigned_64 (To_Integer (Virtmem.KERNEL_END_VIRT'Address)
                            - To_Integer (Virtmem.KERNEL_START_VIRT'Address));
-            Header.New_Kernel_Phys_Base  := Upgrade_State.Staged_Phys_Base;
-            Header.New_Kernel_Bytes      := Upgrade_State.Staged_Bytes;
-            Header.New_Kernel_Phys_Delta := Upgrade_State.Staged_Phys_Delta;
-            Header.Trampoline_Code_Phys  := Unsigned_64 (Tramp_Code_Phys);
-            Header.Trampoline_Data_Phys  := Unsigned_64 (Tramp_Data_Phys);
-            Header.Abort_Back_Entry_Virt :=
+            Live_Export_Header.New_Kernel_Phys_Base  := Upgrade_State.Staged_Phys_Base;
+            Live_Export_Header.New_Kernel_Bytes      := Upgrade_State.Staged_Bytes;
+            Live_Export_Header.New_Kernel_Phys_Delta := Upgrade_State.Staged_Phys_Delta;
+            Live_Export_Header.Trampoline_Code_Phys  := Unsigned_64 (Tramp_Code_Phys);
+            Live_Export_Header.Trampoline_Data_Phys  := Unsigned_64 (Tramp_Data_Phys);
+            Live_Export_Header.Abort_Back_Entry_Virt :=
               Unsigned_64 (Mem_mgr.HOTSWAP_TRAMP_CODE_VIRT) + Abort_Offset;
-            Header.Abort_Back_CR3        := Unsigned_64 (Mem_mgr.kernelRoot);
+            Live_Export_Header.Abort_Back_CR3        := Unsigned_64 (Mem_mgr.kernelRoot);
 
             Sec_Boot :=
               (Kind         => KSA.Sec_Platform_Boot,
                Version      => KSA.Section_Version_V1,
                Flags        => KSA.Section_Flag_Mandatory,
-               Byte_Offset  => Dir_End,
-               Byte_Length  => 64,
+               Byte_Offset  => Boot_Off,
+               Byte_Length  => Boot_Len,
                Record_Count => 1);
 
-            KSA.Encode_Header (Header, Buf);
-            KSA.Encode_Section_Entry (Sec_Boot, Buf, KSA.Header_Bytes);
-            -- Payload: old kernel swap generation + old phys base marker
-            KSA.Put_U64 (Buf, Natural (Dir_End),     Upgrade_State.Swap_Generation);
-            KSA.Put_U64 (Buf, Natural (Dir_End) + 8, Header.Old_Kernel_Phys_Base);
-        end;
+            Sec_Pub :=
+              (Kind         => KSA.Sec_Publications,
+               Version      => KSA.Section_Version_V1,
+               Flags        => KSA.Section_Flag_Mandatory,
+               Byte_Offset  => Pub_Off,
+               Byte_Length  => Pub_Len,
+               Record_Count => 1);
 
-        -- Populate Tramp_Data page (matches hotswap_trampoline.asm offsets).
-        declare
-            TD : constant System.Address := Virtmem.P2Va (Tramp_Data_Phys);
-            Tramp_GDT_Virt : constant Unsigned_64 :=
-              Unsigned_64 (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT) + 16#080#;
-        begin
-            Put_U64_At (TD, 16#000#, Unsigned_64 (Trans_P4_Phys));
-            Put_U64_At (TD, 16#008#, Upgrade_State.Staged_Entry_Virt);
-            Put_U64_At (TD, 16#010#, CuBit_Boot_Info.Hot_Swap_Magic);
-            Put_U64_At (TD, 16#018#, Unsigned_64 (Capsule_Phys));
-            Put_U64_At (TD, 16#020#, Upgrade_State.Staged_Phys_Delta);
-            Put_U64_At (TD, 16#028#, Unsigned_64 (Mem_mgr.kernelRoot));
-            -- Clean 64-bit GDT at +0x080: null(0x00), code64(0x08), data64(0x10)
-            Put_U64_At (TD, 16#080#, 0);
-            Put_U64_At (TD, 16#088#, 16#0020_9A00_0000_0000#);
-            Put_U64_At (TD, 16#090#, 16#0000_9200_0000_0000#);
-            -- GDTR at +0x0A0: dw 23; dq Tramp_GDT_Virt
-            Put_U16_At (TD, 16#0A0#, 23);
-            Put_U64_At (TD, 16#0A2#, Tramp_GDT_Virt);
+            KSA.Encode_Header (Live_Export_Header, Buf);
+            KSA.Encode_Section_Entry (Sec_Boot, Buf, KSA.Header_Bytes);
+            KSA.Encode_Section_Entry
+              (Sec_Pub, Buf, KSA.Header_Bytes + KSA.Section_Entry_Bytes);
+
+            KSA.Put_U64 (Buf, Natural (Pub_Off),      Unsigned_64 (Kernel_Log_Mapping.Header_Physical));
+            KSA.Put_U64 (Buf, Natural (Pub_Off) + 8,  Unsigned_64 (Kernel_Log_Mapping.Records_Physical));
+            KSA.Put_U64 (Buf, Natural (Pub_Off) + 16, Unsigned_64 (Kernel_Log_Publication.Record_Pages));
+            KSA.Put_U64 (Buf, Natural (Pub_Off) + 24, Unsigned_64 (Boot_Timeline.Publication_Physical));
+            KSA.Put_U64 (Buf, Natural (Pub_Off) + 32, Unsigned_64 (System_Publications.Boot_Timeline_Pages));
         end;
 
         KUS.Begin_Cutover (Upgrade_State, Trans_Res);
@@ -476,8 +640,6 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
           (Tramp_Code_Virt => To_Address (Mem_mgr.HOTSWAP_TRAMP_CODE_VIRT),
            Tramp_Data_Virt => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
 
-        -- If execution returns here, the new kernel executed Layer-1 Phase-A
-        -- abort-back and restored Old_CR3 / GDTR / IDTR / GS_BASE cleanly!
         Cleanup_Cutover_Resources;
         KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
         println ("hot-swap: Layer-1 abort-back landed cleanly in old kernel!");
@@ -485,20 +647,601 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
     end Commit_Staged;
 
     ---------------------------------------------------------------------------
+    -- Live userspace-preserving Commit_Live_Staged (23-section full capsule!)
+    ---------------------------------------------------------------------------
+    Live_Section_Count : constant := 23;
+
+    function Compute_Live_Capsule_Bytes return Unsigned_64 is
+        Dir_End : constant Unsigned_64 :=
+          Align8 (Unsigned_64 (KSA.Header_Bytes + Live_Section_Count * KSA.Section_Entry_Bytes));
+    begin
+        return Dir_End
+          + Align8 (Unsigned_64 (CuBit_Boot_Info.Raw_Block_Bytes))
+          + Cutover_Meta_Bytes
+          + Publications_Live_Bytes
+          + Time_And_Timers_Bytes
+          + Align8 (acpi.Hot_Swap_State_Bytes)
+          + Align8 (Interrupt_Lines.Hot_Swap_State_Bytes)
+          + Align8 (Device_Interrupts.Hot_Swap_State_Bytes)
+          + Align8 (Platform_Pool.Hot_Swap_State_Bytes)
+          + Align8 (DMA_Remapping.Hot_Swap_State_Bytes)
+          + Align8 (StoragePools.Hot_Swap_State_Bytes)
+          + Align8 (Memory_Accounting.Hot_Swap_State_Bytes)
+          + Align8 (Modules.Hot_Swap_State_Bytes)
+          + Align8 (Image_Shares.Hot_Swap_State_Bytes)
+          + Align8 (Process.Domains.Hot_Swap_State_Bytes)
+          + Align8 (Process.Owned_Memory.Hot_Swap_State_Bytes)
+          + Align8 (Process.DMA.Hot_Swap_State_Bytes)
+          + Align8 (Process.Memory_Objects.Hot_Swap_State_Bytes)
+          + Align8 (Process.Created_Endpoints.Hot_Swap_State_Bytes)
+          + Align8 (Process.Notifications.Hot_Swap_State_Bytes)
+          + Align8 (Process.Reports.Hot_Swap_State_Bytes)
+          + Align8 (Process.Hot_Swap_State_Bytes)
+          + Align8 (Debug_Sessions.Hot_Swap_State_Bytes)
+          + Buddy_Snap_Bytes
+          + 4096;
+    end Compute_Live_Capsule_Bytes;
+
+    procedure Commit_Live_Staged
+      (Commit_Caller : Process.ThreadID;
+       Result        : out ABI.Outcome)
+    is
+        use type Process.ThreadID;
+        use type Process.ProcessMode;
+        Trans_Res       : KUS.Transition_Outcome;
+        Tramp_Code_Phys : Virtmem.PhysAddress := 0;
+        Tramp_Data_Phys : Virtmem.PhysAddress := 0;
+        Trans_P4_Phys   : Virtmem.PhysAddress := 0;
+        Capsule_Virt    : System.Address := System.Null_Address;
+        Capsule_Phys    : Virtmem.PhysAddress := 0;
+        Capsule_Need    : constant Unsigned_64 := Compute_Live_Capsule_Bytes;
+        Capsule_Ord     : BuddyAllocator.Order := 0;
+        Capsule_Cap     : Unsigned_64 := 0;
+        Abort_Offset    : constant Unsigned_64 :=
+          Unsigned_64 (To_Integer (Tramp_Abort'Address) - To_Integer (Tramp_Start'Address));
+        AP_Park_Offset  : constant Unsigned_64 :=
+          Unsigned_64 (To_Integer (Tramp_AP_Park'Address) - To_Integer (Tramp_Start'Address));
+        Build_OK        : Boolean := False;
+        Drained         : Boolean := False;
+        Quiesce_Locked  : Boolean := False;
+        Online_AP_Mask  : Unsigned_64 := 0;
+        APs_Parked      : Boolean := False;
+        Saved_State     : Process.ProcessState := Process.RUNNING;
+        Saved_AP_TIDs   : array (CPU_Parking.CPU_Index) of Process.ThreadID :=
+          [others => Process.NO_THREAD];
+        Ignore          : System.Address;
+        pragma Unreferenced (Ignore);
+        use type CPU_Parking.Outcome;
+        use type Process.ProcessState;
+
+        procedure Cleanup_Live_Cutover is
+        begin
+            Mem_mgr.unmapHotswapTrampoline;
+            Free_All_Trans_PT_Frames;
+            if Trans_P4_Phys /= 0 then
+                BuddyAllocator.freeFrame (Trans_P4_Phys);
+                Trans_P4_Phys := 0;
+            end if;
+            if Capsule_Virt /= System.Null_Address then
+                BuddyAllocator.free (Capsule_Ord, Capsule_Virt);
+                Capsule_Virt := System.Null_Address;
+            end if;
+            if Tramp_Code_Phys /= 0 then
+                BuddyAllocator.freeFrame (Tramp_Code_Phys);
+                Tramp_Code_Phys := 0;
+            end if;
+            if Tramp_Data_Phys /= 0 then
+                BuddyAllocator.freeFrame (Tramp_Data_Phys);
+                Tramp_Data_Phys := 0;
+            end if;
+        end Cleanup_Live_Cutover;
+    begin
+        if VM_Objects.Has_Live_VMs then
+            Result := ABI.VM_Active;
+            return;
+        end if;
+
+        if Capsule_Need > Unsigned_64 (KSA.Max_Capsule_Bytes)
+          or else Capsule_Need > Unsigned_64 (BuddyAllocator.blockSize (BuddyAllocator.Order'Last))
+        then
+            Result := ABI.Out_Of_Memory;
+            return;
+        end if;
+
+        KUS.Begin_Quiesce (Upgrade_State, Trans_Res);
+        if Trans_Res /= KUS.OK then
+            Result := ABI.Invalid_Phase;
+            return;
+        end if;
+
+        -- Allocate cutover resources BEFORE raising the quiesce barrier / CLI
+        -- so BuddyAllocator runs with normal locking and blackout is minimal.
+        Capsule_Ord := BuddyAllocator.getOrder (Storage_Count (Capsule_Need));
+        Capsule_Cap := Unsigned_64 (BuddyAllocator.blockSize (Capsule_Ord));
+
+        BuddyAllocator.allocFrame (Tramp_Code_Phys);
+        BuddyAllocator.allocFrame (Tramp_Data_Phys);
+        BuddyAllocator.allocFrame (Trans_P4_Phys);
+        BuddyAllocator.alloc (Capsule_Ord, Capsule_Virt);
+        if Tramp_Code_Phys = 0 or else Tramp_Data_Phys = 0
+          or else Trans_P4_Phys = 0 or else Capsule_Virt = BuddyAllocator.NO_BLOCK_AVAILABLE
+        then
+            Cleanup_Live_Cutover;
+            KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
+            Result := ABI.Out_Of_Memory;
+            return;
+        end if;
+
+        Capsule_Phys := Virtmem.V2P (Capsule_Virt);
+        Ignore := Util.memset (Virtmem.P2Va (Tramp_Code_Phys), 0, Virtmem.PAGE_SIZE);
+        Ignore := Util.memset (Virtmem.P2Va (Tramp_Data_Phys), 0, Virtmem.PAGE_SIZE);
+        Ignore := Util.memset (Virtmem.P2Va (Trans_P4_Phys), 0, Virtmem.PAGE_SIZE);
+        Ignore := Util.memset (Capsule_Virt, 0, Storage_Count (Capsule_Cap));
+
+        Build_Transition_And_Trampoline
+          (Tramp_Code_Phys => Tramp_Code_Phys,
+           Tramp_Data_Phys => Tramp_Data_Phys,
+           Trans_P4_Phys   => Trans_P4_Phys,
+           Capsule_Phys    => Capsule_Phys,
+           Success         => Build_OK);
+        if not Build_OK then
+            Cleanup_Live_Cutover;
+            KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
+            Result := ABI.Out_Of_Memory;
+            return;
+        end if;
+
+        -- Ensure every online AP's TLB sees P4[508] before parking in it.
+        TLB_Shootdown.Invalidate_All;
+
+        declare
+            TD           : constant System.Address := Virtmem.P2Va (Tramp_Data_Phys);
+            AP_Park_Virt : constant System.Address :=
+              To_Address (Mem_mgr.HOTSWAP_TRAMP_CODE_VIRT + Integer_Address (AP_Park_Offset));
+            Park_Res     : CPU_Parking.Outcome;
+
+            procedure Release_Parked_APs_To_Kernel_A is
+            begin
+                if not APs_Parked then
+                    return;
+                end if;
+                for C in CPU_Parking.CPU_Index loop
+                    if Saved_AP_TIDs (C) /= Process.NO_THREAD then
+                        Process.Queues.detach (Process.cpuReadyLists (C), Saved_AP_TIDs (C));
+                        Process.threadtab (Saved_AP_TIDs (C)).state := Process.RUNNING;
+                        Process.noteContextStarted (Saved_AP_TIDs (C));
+                        Saved_AP_TIDs (C) := Process.NO_THREAD;
+                    end if;
+                end loop;
+                Put_U64_At (TD, 16#078#, 2); -- AP_Release_Epoch = 2 (abort back to Kernel A)
+                Memory_Fence;
+                while Get_U64_At (TD, 16#0B0#) /= 0 loop
+                    System.Machine_Code.Asm ("pause", Volatile => True);
+                end loop;
+                CPU_Parking.Release;
+                CPU_Parking.Clear_Hotswap_Rendezvous;
+                APs_Parked := False;
+            end Release_Parked_APs_To_Kernel_A;
+        begin
+            -- Quiesce syscalls + park all online APs in 64-bit long-mode W^X
+            -- trampoline, re-verifying zero active syscalls once all APs stop.
+            for Attempt in 1 .. 4 loop
+                Hotswap_Quiesce.Begin_Quiesce
+                  (Commit_Caller => Commit_Caller,
+                   Timeout_Ms    => 500,
+                   Drained       => Drained);
+                if not Drained then
+                    println ("hot-swap: live quiesce timed out waiting for syscalls to drain");
+                    Cleanup_Live_Cutover;
+                    KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
+                    Result := ABI.Quiesce_Timeout;
+                    return;
+                end if;
+
+                x86.cli;
+
+                Online_AP_Mask := 0;
+                for C in CPU_Parking.CPU_Index range 1 .. CPU_Parking.CPU_Index'Last loop
+                    if Process.cpuOnline (C) then
+                        Online_AP_Mask := Online_AP_Mask or Shift_Left (Unsigned_64 (1), C);
+                    end if;
+                end loop;
+
+                if Online_AP_Mask /= 0 then
+                    Put_U64_At (TD, 16#068#, 0);
+                    Put_U64_At (TD, 16#070#, 0);
+                    Put_U64_At (TD, 16#078#, 0);
+                    Put_U64_At (TD, 16#0B0#, 0);
+                    Put_U64_At (TD, 16#0B8#, 0);
+                    Memory_Fence;
+
+                    CPU_Parking.Set_Hotswap_Rendezvous
+                      (AP_Park_Virt    => AP_Park_Virt,
+                       Tramp_Data_Virt => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
+                    CPU_Parking.Park_Others (0, Process.cpuOnline, Park_Res);
+                    if Park_Res /= CPU_Parking.All_Parked then
+                        Put_U64_At (TD, 16#078#, 2);
+                        Memory_Fence;
+                        while Get_U64_At (TD, 16#0B0#) /= 0 loop
+                            System.Machine_Code.Asm ("pause", Volatile => True);
+                        end loop;
+                        CPU_Parking.Release;
+                        CPU_Parking.Clear_Hotswap_Rendezvous;
+                        x86.sti;
+                        Hotswap_Quiesce.End_Quiesce;
+                        Cleanup_Live_Cutover;
+                        KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
+                        println ("hot-swap: SMP AP park failed");
+                        Result := ABI.Quiesce_Timeout;
+                        return;
+                    end if;
+                    APs_Parked := True;
+                    while Get_U64_At (TD, 16#0B0#) /= Online_AP_Mask loop
+                        System.Machine_Code.Asm ("pause", Volatile => True);
+                    end loop;
+                end if;
+
+                if not Hotswap_Quiesce.Any_Other_Active_Syscall (Commit_Caller) then
+                    Quiesce_Locked := True;
+                    exit;
+                end if;
+
+                -- A timer woke a syscall thread between Begin_Quiesce and Park_Others;
+                -- release APs and retry drain.
+                Release_Parked_APs_To_Kernel_A;
+                x86.sti;
+            end loop;
+
+            if not Quiesce_Locked then
+                Release_Parked_APs_To_Kernel_A;
+                x86.sti;
+                Hotswap_Quiesce.End_Quiesce;
+                Cleanup_Live_Cutover;
+                KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
+                println ("hot-swap: quiesce verification did not converge");
+                Result := ABI.Quiesce_Timeout;
+                return;
+            end if;
+
+            -- === ALL CPUs QUIESCED (IF = 0 on BSP, APs parked in W^X trampoline) ===
+            -- Requeue every parked AP's interrupted RUNNING thread onto its ready
+            -- list so Process snapshot has zero RUNNING threads on any CPU.
+            for C in CPU_Parking.CPU_Index range 1 .. CPU_Parking.CPU_Index'Last loop
+                if (Online_AP_Mask and Shift_Left (Unsigned_64 (1), C)) /= 0 then
+                    declare
+                        Raw_T    : constant Unsigned_64 := CPU_Parking.Parked_Thread (C);
+                        T        : Process.ThreadID;
+                        Ignore_T : Process.ThreadID;
+                    begin
+                        if Raw_T > 0 and then Raw_T <= Unsigned_64 (Process.ThreadID'Last) then
+                            T := Process.ThreadID (Raw_T);
+                            if Process.Thread_Table.Present (Natural (T))
+                              and then Process.threadtab (T).state = Process.RUNNING
+                            then
+                                Saved_AP_TIDs (C) := T;
+                                Process.noteContextStopped (T);
+                                Process.threadtab (T).state := Process.READY;
+                                Process.Queues.insertByKey
+                                  (Process.cpuReadyLists (C),
+                                   T,
+                                   Process.runKeyOf (T),
+                                   Ignore_T);
+                                pragma Unreferenced (Ignore_T);
+                            end if;
+                        end if;
+                    end;
+                end if;
+            end loop;
+
+            -- Park Commit_Caller cleanly so Process snapshot contains no RUNNING thread.
+            if Commit_Caller /= Process.NO_THREAD then
+                Saved_State := Process.threadtab (Commit_Caller).state;
+                if Process.threadtab (Commit_Caller).mode = Process.KERNEL then
+                    Process.threadtab (Commit_Caller).state := Process.SUSPENDED;
+                else
+                    Process.threadtab (Commit_Caller).state := Process.READY;
+                end if;
+            end if;
+
+            declare
+                Buf       : KSA.Byte_Buffer (0 .. Natural (Capsule_Cap) - 1)
+                  with Import, Address => Capsule_Virt;
+                Sec_Idx   : Natural := 0;
+                Cursor    : Unsigned_64 :=
+                  Align8 (Unsigned_64 (KSA.Header_Bytes + Live_Section_Count * KSA.Section_Entry_Bytes));
+                Export_OK : Boolean := True;
+
+                procedure Add_Section
+                  (Kind : KSA.Section_Kind_Code;
+                   Off  : Unsigned_64;
+                   Len  : Unsigned_64)
+                is
+                begin
+                    Sec_Idx := Sec_Idx + 1;
+                    Live_Export_Dir (Sec_Idx) :=
+                      (Kind         => Kind,
+                       Version      => KSA.Section_Version_V1,
+                       Flags        => KSA.Section_Flag_Mandatory,
+                       Byte_Offset  => Off,
+                       Byte_Length  => Len,
+                       Record_Count => 1);
+                end Add_Section;
+
+                procedure Emit_Dynamic
+                  (Kind   : KSA.Section_Kind_Code;
+                   Need   : Unsigned_64;
+                   Export : not null access procedure
+                     (Dest : System.Address; Max_Bytes : Unsigned_64; Written : out Unsigned_64))
+                is
+                    W : Unsigned_64 := 0;
+                begin
+                    if not Export_OK or else Cursor + Align8 (Need) > Capsule_Cap then
+                        Export_OK := False;
+                        return;
+                    end if;
+                    Export (Capsule_Virt + Storage_Offset (Cursor), Need, W);
+                    if W /= Need then
+                        Export_OK := False;
+                        return;
+                    end if;
+                    Add_Section (Kind, Cursor, Need);
+                    Cursor := Cursor + Align8 (Need);
+                end Emit_Dynamic;
+            begin
+                -- 1. Sec_Platform_Boot
+                declare
+                    Boot_Len  : constant Unsigned_64 := Unsigned_64 (CuBit_Boot_Info.Raw_Block_Bytes);
+                    Boot_Dest : CuBit_Boot_Info.Raw_Block
+                      with Import, Address => Capsule_Virt + Storage_Offset (Cursor);
+                    Boot_OK   : Boolean := False;
+                begin
+                    Boot_Info.Copy_Raw_Block (Boot_Dest, Boot_OK);
+                    if not Boot_OK then
+                        Export_OK := False;
+                    else
+                        Add_Section (KSA.Sec_Platform_Boot, Cursor, Boot_Len);
+                        Cursor := Cursor + Align8 (Boot_Len);
+                    end if;
+                end;
+
+                -- 2. Sec_Cutover_Meta
+                if Export_OK then
+                    declare
+                        Meta_Len : constant Unsigned_64 := Cutover_Meta_Bytes;
+                        Meta_Out : Cutover_Meta_Record
+                          with Import, Address => Capsule_Virt + Storage_Offset (Cursor);
+                    begin
+                        Meta_Out.Capsule_Phys    := Capsule_Phys;
+                        Meta_Out.Capsule_Order   := Capsule_Ord;
+                        Meta_Out.Trans_P4_Phys   := Trans_P4_Phys;
+                        Meta_Out.Tramp_Code_Phys := Tramp_Code_Phys;
+                        Meta_Out.Tramp_Data_Phys := Tramp_Data_Phys;
+                        Meta_Out.Trans_PT_Count  := Trans_PT_Count;
+                        Meta_Out.Trans_PT_Frames := Trans_PT_Frames;
+                        Meta_Out.Online_AP_Mask  := Online_AP_Mask;
+                        Interrupts.Export_APIC_State (Meta_Out.APIC_State);
+                        Add_Section (KSA.Sec_Cutover_Meta, Cursor, Meta_Len);
+                        Cursor := Cursor + Meta_Len;
+                    end;
+                end if;
+
+                -- 3. Sec_Publications (all 6 persistent publication surfaces)
+                if Export_OK then
+                    declare
+                        Pub_Len : constant Unsigned_64 := Publications_Live_Bytes;
+                        Pub_Out : Publications_Live_Payload
+                          with Import, Address => Capsule_Virt + Storage_Offset (Cursor);
+                    begin
+                        Live_Pub_Snap.Log_Header_Phys  := Unsigned_64 (Kernel_Log_Mapping.Header_Physical);
+                        Live_Pub_Snap.Log_Records_Phys := Unsigned_64 (Kernel_Log_Mapping.Records_Physical);
+                        Live_Pub_Snap.Log_Record_Pages := Unsigned_64 (Kernel_Log_Publication.Record_Pages);
+                        Live_Pub_Snap.Timeline_Phys    := Unsigned_64 (Boot_Timeline.Publication_Physical);
+                        Live_Pub_Snap.Timeline_Pages   := Unsigned_64 (System_Publications.Boot_Timeline_Pages);
+                        Clock_Page.Export_Snapshot (Live_Pub_Snap.Clock_Snap);
+                        Publication_Pages.Export_Snapshot (Live_Pub_Snap.Pub_Pages_Snap);
+                        Cpu_Times_Page.Export_Snapshot (Live_Pub_Snap.Cpu_Times_Snap);
+                        Device_Memory_Diagnostics.Export_Snapshot (Live_Pub_Snap.Dev_Diag_Snap);
+                        Pub_Out := Live_Pub_Snap;
+                        Add_Section (KSA.Sec_Publications, Cursor, Pub_Len);
+                        Cursor := Cursor + Pub_Len;
+                    end;
+                end if;
+
+                -- 4. Sec_Time_And_Timers (Time snapshot + Process.Wait_Timers)
+                if Export_OK then
+                    declare
+                        Time_Sz : constant Unsigned_64 := Align8 (Unsigned_64 (Time.Hot_Swap_Snapshot'Size / 8));
+                        WT_Sz   : constant Unsigned_64 := Process.Wait_Timers.Hot_Swap_State_Bytes;
+                        Tot_Sz  : constant Unsigned_64 := Time_Sz + Align8 (WT_Sz);
+                        T_Out   : Time.Hot_Swap_Snapshot
+                          with Import, Address => Capsule_Virt + Storage_Offset (Cursor);
+                        W       : Unsigned_64 := 0;
+                    begin
+                        Time.Export_Snapshot (Live_Time_Snap);
+                        T_Out := Live_Time_Snap;
+                        Process.Wait_Timers.Export_Hot_Swap_State
+                          (Capsule_Virt + Storage_Offset (Cursor + Time_Sz), WT_Sz, W);
+                        if W /= WT_Sz then
+                            Export_OK := False;
+                        else
+                            Add_Section (KSA.Sec_Time_And_Timers, Cursor, Tot_Sz);
+                            Cursor := Cursor + Tot_Sz;
+                        end if;
+                    end;
+                end if;
+
+                -- 5..22. All dynamic kernel subsystems
+                Emit_Dynamic (KSA.Sec_ACPI_Snapshot,   acpi.Hot_Swap_State_Bytes,                      acpi.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Interrupt_Lines, Interrupt_Lines.Hot_Swap_State_Bytes,           Interrupt_Lines.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Device_Vectors,  Device_Interrupts.Hot_Swap_State_Bytes,         Device_Interrupts.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Platform_Pool,   Platform_Pool.Hot_Swap_State_Bytes,             Platform_Pool.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_IOMMU,           DMA_Remapping.Hot_Swap_State_Bytes,             DMA_Remapping.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Storage_Pools,   StoragePools.Hot_Swap_State_Bytes,              StoragePools.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Memory_Accounts, Memory_Accounting.Hot_Swap_State_Bytes,         Memory_Accounting.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Boot_Modules,    Modules.Hot_Swap_State_Bytes,                   Modules.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Image_Shares,    Image_Shares.Hot_Swap_State_Bytes,              Image_Shares.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Trust_Domains,   Process.Domains.Hot_Swap_State_Bytes,           Process.Domains.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Owned_Memory,    Process.Owned_Memory.Hot_Swap_State_Bytes,      Process.Owned_Memory.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_DMA_Records,     Process.DMA.Hot_Swap_State_Bytes,               Process.DMA.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Memory_Objects,  Process.Memory_Objects.Hot_Swap_State_Bytes,    Process.Memory_Objects.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Endpoints,       Process.Created_Endpoints.Hot_Swap_State_Bytes, Process.Created_Endpoints.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Notifications,   Process.Notifications.Hot_Swap_State_Bytes,     Process.Notifications.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Process_Reports, Process.Reports.Hot_Swap_State_Bytes,           Process.Reports.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Processes,       Process.Hot_Swap_State_Bytes,                   Process.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_Debug_Sessions,  Debug_Sessions.Hot_Swap_State_Bytes,            Debug_Sessions.Export_Hot_Swap_State'Access);
+
+                -- 23. Sec_Phys_Buddy (LAST: captures all cutover allocations as Allocated!)
+                if Export_OK then
+                    declare
+                        B_Len : constant Unsigned_64 := Buddy_Snap_Bytes;
+                        B_Out : BuddyAllocator.Hot_Swap_Snapshot
+                          with Import, Address => Capsule_Virt + Storage_Offset (Cursor);
+                    begin
+                        BuddyAllocator.Export_Snapshot (Live_Buddy_Snap);
+                        B_Out := Live_Buddy_Snap;
+                        Add_Section (KSA.Sec_Phys_Buddy, Cursor, B_Len);
+                        Cursor := Cursor + B_Len;
+                    end;
+                end if;
+
+                if not Export_OK or else Sec_Idx /= Live_Section_Count then
+                    if Commit_Caller /= Process.NO_THREAD then
+                        Process.threadtab (Commit_Caller).state := Saved_State;
+                    end if;
+                    Release_Parked_APs_To_Kernel_A;
+                    x86.sti;
+                    Hotswap_Quiesce.End_Quiesce;
+                    Cleanup_Live_Cutover;
+                    KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
+                    Result := ABI.Malformed;
+                    return;
+                end if;
+
+                Live_Export_Header := (others => <>);
+                Live_Export_Header.Magic                 := KSA.Capsule_Magic;
+                Live_Export_Header.ABI_Major_Ver         := KSA.ABI_Major;
+                Live_Export_Header.ABI_Minor_Ver         := KSA.ABI_Minor;
+                Live_Export_Header.Header_Flags          := Header_Flag_Live_Takeover;
+                Live_Export_Header.Mode                  := KSA.Mode_Hot_Swap;
+                Live_Export_Header.Digest_Alg            := KSA.Digest_Alg_SHA384;
+                Live_Export_Header.Section_Count         := Unsigned_32 (Sec_Idx);
+                Live_Export_Header.Dir_Offset            := KSA.Header_Bytes;
+                Live_Export_Header.Total_Bytes           := Cursor;
+                Live_Export_Header.Swap_Generation       := Upgrade_State.Swap_Generation;
+                Live_Export_Header.Old_Kernel_Phys_Base  :=
+                  Unsigned_64 (Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address)));
+                Live_Export_Header.Old_Kernel_Bytes      :=
+                  Unsigned_64 (To_Integer (Virtmem.KERNEL_END_VIRT'Address)
+                               - To_Integer (Virtmem.KERNEL_START_VIRT'Address));
+                Live_Export_Header.New_Kernel_Phys_Base  := Upgrade_State.Staged_Phys_Base;
+                Live_Export_Header.New_Kernel_Bytes      := Upgrade_State.Staged_Bytes;
+                Live_Export_Header.New_Kernel_Phys_Delta := Upgrade_State.Staged_Phys_Delta;
+                Live_Export_Header.Trampoline_Code_Phys  := Unsigned_64 (Tramp_Code_Phys);
+                Live_Export_Header.Trampoline_Data_Phys  := Unsigned_64 (Tramp_Data_Phys);
+                Live_Export_Header.Abort_Back_Entry_Virt :=
+                  Unsigned_64 (Mem_mgr.HOTSWAP_TRAMP_CODE_VIRT) + Abort_Offset;
+                Live_Export_Header.Abort_Back_CR3        := Unsigned_64 (Mem_mgr.kernelRoot);
+                Live_Export_Header.Capsule_Page_Count    := Unsigned_32 (Capsule_Cap / 4096);
+
+                KSA.Encode_Header (Live_Export_Header, Buf);
+                for I in 1 .. Sec_Idx loop
+                    KSA.Encode_Section_Entry
+                      (Live_Export_Dir (I), Buf,
+                       KSA.Header_Bytes + (I - 1) * KSA.Section_Entry_Bytes);
+                end loop;
+            end;
+
+            KUS.Begin_Cutover (Upgrade_State, Trans_Res);
+            if Trans_Res /= KUS.OK then
+                if Commit_Caller /= Process.NO_THREAD then
+                    Process.threadtab (Commit_Caller).state := Saved_State;
+                end if;
+                Release_Parked_APs_To_Kernel_A;
+                x86.sti;
+                Hotswap_Quiesce.End_Quiesce;
+                Cleanup_Live_Cutover;
+                KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
+                Result := ABI.Invalid_Phase;
+                return;
+            end if;
+
+            TextIO.stopAsynchronous;
+            println ("hot-swap: live capsule sealed (23 sections) -> jumping to relocated Kernel B...");
+            Invoke_And_Catch
+              (Tramp_Code_Virt => To_Address (Mem_mgr.HOTSWAP_TRAMP_CODE_VIRT),
+               Tramp_Data_Virt => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
+
+            -- Only reached if Kernel B triggered Layer-1 Phase-A abort-back!
+            if Commit_Caller /= Process.NO_THREAD then
+                Process.threadtab (Commit_Caller).state := Saved_State;
+            end if;
+            Release_Parked_APs_To_Kernel_A;
+            x86.sti;
+            Hotswap_Quiesce.End_Quiesce;
+            Cleanup_Live_Cutover;
+            KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
+            println ("hot-swap: Layer-1 abort-back landed cleanly in live Kernel A!");
+            Result := ABI.Rehydration_Aborted;
+        end;
+    end Commit_Live_Staged;
+
+    ---------------------------------------------------------------------------
+    -- Helper: find section index in Resume_Dir
+    ---------------------------------------------------------------------------
+    function Find_Section (Kind : KSA.Section_Kind_Code) return Natural is
+    begin
+        for I in 1 .. Resume_Sec_Total loop
+            if Resume_Dir (I).Kind = Kind then
+                return I;
+            end if;
+        end loop;
+        return 0;
+    end Find_Section;
+
+    ---------------------------------------------------------------------------
     -- Resume_From_Capsule (executed inside NEW kernel on CUBITH01 entry!)
     -- NOTE: Runs BEFORE PerCPUData.setup / SS_Init, so NEVER use '&' string
     -- concatenation (secondary stack) or spinlocks during Phase A!
     ---------------------------------------------------------------------------
-    procedure Resume_From_Capsule (Capsule_Phys : Virtmem.PhysAddress) is
-        Buf       : KSA.Byte_Buffer (0 .. Capsule_Bytes - 1)
+    procedure Resume_From_Capsule
+      (Capsule_Phys : Virtmem.PhysAddress;
+       Mode         : out Resume_Mode)
+    is
+        Hdr_Buf : KSA.Byte_Buffer (0 .. KSA.Header_Bytes - 1)
           with Import, Address => Virtmem.P2Va (Capsule_Phys);
-        Sec_Total : Natural := 0;
-        Verdict   : KSA.Admission_Verdict;
+        Total_Bytes : Unsigned_64;
+        Verdict     : KSA.Admission_Verdict;
         Expected_Text_Start : constant Virtmem.PhysAddress :=
           Virtmem.K2P (To_Integer (Virtmem.stext'Address));
         Round_Trip_Virt     : constant Virtmem.VirtAddress :=
           Virtmem.P2K (Expected_Text_Start);
+
+        procedure Abort_Back is
+        begin
+            if Resume_Header.Abort_Back_Entry_Virt /= 0 then
+                Call_Abort
+                  (Tramp_Abort_Virt => To_Address (Integer_Address (Resume_Header.Abort_Back_Entry_Virt)),
+                   Tramp_Data_Virt  => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
+            end if;
+            loop
+                x86.cli;
+                x86.halt;
+            end loop;
+        end Abort_Back;
+
+        function Check_Exact
+          (Kind : KSA.Section_Kind_Code;
+           Need : Unsigned_64) return Boolean
+        is
+            Idx : constant Natural := Find_Section (Kind);
+        begin
+            return Idx /= 0 and then Resume_Dir (Idx).Byte_Length = Need;
+        end Check_Exact;
     begin
+        Mode := Resume_None;
+        Resume_Capsule_Phys := Capsule_Phys;
+        Resume_Sec_Total := 0;
+
         println;
         println ("HOT-SWAP: entered relocated kernel (CUBITH01)!");
         print ("HOT-SWAP: Build Source Hash: ");
@@ -512,78 +1255,485 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         print ("HOT-SWAP: P2K round-trip:    ");
         println (Round_Trip_Virt);
 
-        -- Phase A: pure structural capsule admission via SPARK-proved codec
-        -- (zero mutation of shared physical structures; abort-back safe).
-        KSA.Admit_Capsule_Structure (Buf, Resume_Header, Resume_Dir, Sec_Total, Verdict);
-
-        if Verdict /= KSA.Admitted then
-            println ("HOT-SWAP: Phase-A capsule admission FAILED; aborting back");
-            if Resume_Header.Abort_Back_Entry_Virt /= 0 then
-                Call_Abort
-                  (Tramp_Abort_Virt => To_Address (Integer_Address (Resume_Header.Abort_Back_Entry_Virt)),
-                   Tramp_Data_Virt  => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
+        -- Peek Magic, Total_Bytes, and Abort_Back_Entry_Virt from the 256-byte
+        -- header before sizing Buf to Total_Bytes for full SPARK admission.
+        declare
+            Peek_Magic : constant Unsigned_64 := KSA.Get_U64 (Hdr_Buf, 0);
+        begin
+            Total_Bytes := KSA.Get_U64 (Hdr_Buf, 24);
+            Resume_Header.Abort_Back_Entry_Virt := KSA.Get_U64 (Hdr_Buf, 104);
+            if Peek_Magic /= KSA.Capsule_Magic
+              or else Total_Bytes < KSA.Header_Bytes
+              or else Total_Bytes > Unsigned_64 (KSA.Max_Capsule_Bytes)
+            then
+                println ("HOT-SWAP: Phase-A header magic/size invalid; aborting back");
+                Abort_Back;
             end if;
-            loop
-                x86.cli;
-                x86.halt;
-            end loop;
-        end if;
+        end;
 
-        print ("HOT-SWAP: Phase-A capsule ADMITTED! sections=");
-        printd (Unsigned_32 (Sec_Total));
-        print (" new_phys=");
-        print (Resume_Header.New_Kernel_Phys_Base);
-        print (" old_phys=");
-        println (Resume_Header.Old_Kernel_Phys_Base);
+        declare
+            Buf : KSA.Byte_Buffer (0 .. Natural (Total_Bytes) - 1)
+              with Import, Address => Virtmem.P2Va (Capsule_Phys);
+        begin
+            KSA.Admit_Capsule_Structure (Buf, Resume_Header, Resume_Dir, Resume_Sec_Total, Verdict);
+            if Verdict /= KSA.Admitted then
+                println ("HOT-SWAP: Phase-A capsule admission FAILED; aborting back");
+                Abort_Back;
+            end if;
 
-        -- Verify K2P/P2K relocation math matches Resume_Header.New_Kernel_Phys_Base!
-        if Unsigned_64 (Expected_Text_Start) /= Resume_Header.New_Kernel_Phys_Base
-          or else Round_Trip_Virt /= To_Integer (Virtmem.stext'Address)
-          or else Mem_mgr.kernelTextPages'First /= Virtmem.addrToPFN (Expected_Text_Start)
-        then
-            println ("HOT-SWAP: relocation self-check MISMATCH; aborting back");
-            Call_Abort
-              (Tramp_Abort_Virt => To_Address (Integer_Address (Resume_Header.Abort_Back_Entry_Virt)),
-               Tramp_Data_Virt  => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
-        end if;
+            print ("HOT-SWAP: Phase-A capsule ADMITTED! sections=");
+            printd (Unsigned_32 (Resume_Sec_Total));
+            print (" total_bytes=");
+            printd (Unsigned_32 (Total_Bytes));
+            print (" new_phys=");
+            print (Resume_Header.New_Kernel_Phys_Base);
+            print (" old_phys=");
+            println (Resume_Header.Old_Kernel_Phys_Base);
 
-        println ("HOT-SWAP: relocation & Mem_mgr elaboration K2P self-check PASS!");
+            if Unsigned_64 (Expected_Text_Start) /= Resume_Header.New_Kernel_Phys_Base
+              or else Round_Trip_Virt /= To_Integer (Virtmem.stext'Address)
+              or else Mem_mgr.kernelTextPages'First /= Virtmem.addrToPFN (Expected_Text_Start)
+            then
+                println ("HOT-SWAP: relocation self-check MISMATCH; aborting back");
+                Abort_Back;
+            end if;
 
-        if (Resume_Header.Header_Flags and Header_Flag_Dry_Run_Abort) /= 0 then
-            println ("HOT-SWAP: dry-run flag set -> triggering Layer-1 abort-back to old kernel");
-            Call_Abort
-              (Tramp_Abort_Virt => To_Address (Integer_Address (Resume_Header.Abort_Back_Entry_Virt)),
-               Tramp_Data_Virt  => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
-        end if;
+            println ("HOT-SWAP: relocation & Mem_mgr elaboration K2P self-check PASS!");
 
-        -- Slice 2B forward rehydration continues here; for now abort back safely.
-        println ("HOT-SWAP: Phase-B rehydration not yet wired -> aborting back safely");
-        Call_Abort
-          (Tramp_Abort_Virt => To_Address (Integer_Address (Resume_Header.Abort_Back_Entry_Virt)),
-           Tramp_Data_Virt  => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
+            if (Resume_Header.Header_Flags and Header_Flag_Dry_Run_Abort) /= 0 then
+                println ("HOT-SWAP: dry-run flag set -> triggering Layer-1 abort-back to old kernel");
+                Abort_Back;
+            end if;
+
+            -- Validate & adopt SEC_PLATFORM_BOOT (only writes Kernel B .bss; abort-safe).
+            declare
+                Boot_Idx : constant Natural := Find_Section (KSA.Sec_Platform_Boot);
+            begin
+                if Boot_Idx = 0
+                  or else Resume_Dir (Boot_Idx).Byte_Length /= Unsigned_64 (CuBit_Boot_Info.Raw_Block_Bytes)
+                then
+                    println ("HOT-SWAP: SEC_PLATFORM_BOOT missing/bad size -> aborting back");
+                    Abort_Back;
+                end if;
+                declare
+                    Raw_Addr : constant System.Address :=
+                      Virtmem.P2Va (Capsule_Phys) + Storage_Offset (Resume_Dir (Boot_Idx).Byte_Offset);
+                    Raw_Boot : CuBit_Boot_Info.Raw_Block with Import, Address => Raw_Addr;
+                    Boot_OK  : Boolean := False;
+                begin
+                    Boot_Info.Adopt_Raw_Block (Raw_Boot, Boot_OK);
+                    if not Boot_OK then
+                        println ("HOT-SWAP: SEC_PLATFORM_BOOT validation FAILED -> aborting back");
+                        Abort_Back;
+                    end if;
+                end;
+            end;
+
+            -- Path A: Early-Boot Forward Takeover (Probe 2)
+            if (Resume_Header.Header_Flags and Header_Flag_Early_Boot_Takeover) /= 0 then
+                declare
+                    Pub_Idx : constant Natural := Find_Section (KSA.Sec_Publications);
+                begin
+                    if Pub_Idx = 0 or else Resume_Dir (Pub_Idx).Byte_Length < Early_Publications_Bytes then
+                        println ("HOT-SWAP: early-boot SEC_PUBLICATIONS missing -> aborting back");
+                        Abort_Back;
+                    end if;
+                    declare
+                        Pub_Off   : constant Natural := Natural (Resume_Dir (Pub_Idx).Byte_Offset);
+                        Log_Hdr   : constant Unsigned_64 := KSA.Get_U64 (Buf, Pub_Off);
+                        Log_Rec   : constant Unsigned_64 := KSA.Get_U64 (Buf, Pub_Off + 8);
+                        Log_Pages : constant Unsigned_64 := KSA.Get_U64 (Buf, Pub_Off + 16);
+                        Trans_Res : KUS.Transition_Outcome;
+                    begin
+                        Boot_Info.Reserve_Hot_Swap_Range
+                          (First => Resume_Header.New_Kernel_Phys_Base,
+                           Limit => Resume_Header.New_Kernel_Phys_Base + Resume_Header.New_Kernel_Bytes);
+
+                        if Resume_Header.Old_Kernel_Phys_Base >= 16#0100_0000#
+                          and then Resume_Header.Old_Kernel_Bytes > 0
+                        then
+                            Boot_Info.Reserve_Hot_Swap_Range
+                              (First => Resume_Header.Old_Kernel_Phys_Base,
+                               Limit => Resume_Header.Old_Kernel_Phys_Base +
+                                        Round_Up_Page (Resume_Header.Old_Kernel_Bytes));
+                        end if;
+
+                        if Log_Hdr /= 0 and then Log_Rec /= 0 and then Log_Pages > 0 then
+                            Adopted_Log_Header_Phys  := Virtmem.PhysAddress (Log_Hdr);
+                            Adopted_Log_Records_Phys := Virtmem.PhysAddress (Log_Rec);
+                            Boot_Info.Reserve_Hot_Swap_Range
+                              (First => Log_Hdr,
+                               Limit => Log_Hdr + Unsigned_64 (Virtmem.PAGE_SIZE));
+                            Boot_Info.Reserve_Hot_Swap_Range
+                              (First => Log_Rec,
+                               Limit => Log_Rec + Log_Pages * Unsigned_64 (Virtmem.PAGE_SIZE));
+                        end if;
+
+                        KUS.Enter_New_Kernel
+                          (M             => Upgrade_State,
+                           Prev_Gen      => Resume_Header.Swap_Generation,
+                           Old_Phys_Base => Resume_Header.Old_Kernel_Phys_Base,
+                           Old_Bytes     => Resume_Header.Old_Kernel_Bytes,
+                           Outcome       => Trans_Res);
+
+                        print ("HOT-SWAP: Phase-B early-boot takeover COMMITTED! swap_gen=");
+                        printd (Unsigned_32 (Upgrade_State.Swap_Generation));
+                        print (" log_hdr=");
+                        print (Log_Hdr);
+                        print (" log_rec=");
+                        println (Log_Rec);
+                    end;
+                end;
+                Mode := Resume_Early_Boot;
+                return;
+            end if;
+
+            -- Path B: Live Userspace-Preserving Takeover
+            if (Resume_Header.Header_Flags and Header_Flag_Live_Takeover) = 0 then
+                println ("HOT-SWAP: unknown takeover mode flags -> aborting back");
+                Abort_Back;
+            end if;
+
+            -- Phase-A strict size check on ALL 22 remaining mandatory sections!
+            if not Check_Exact (KSA.Sec_Cutover_Meta,    Cutover_Meta_Bytes)
+              or else not Check_Exact (KSA.Sec_Publications,    Publications_Live_Bytes)
+              or else not Check_Exact (KSA.Sec_Time_And_Timers, Time_And_Timers_Bytes)
+              or else not Check_Exact (KSA.Sec_ACPI_Snapshot,   acpi.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Interrupt_Lines, Interrupt_Lines.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Device_Vectors,  Device_Interrupts.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Platform_Pool,   Platform_Pool.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_IOMMU,           DMA_Remapping.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Storage_Pools,   StoragePools.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Memory_Accounts, Memory_Accounting.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Boot_Modules,    Modules.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Image_Shares,    Image_Shares.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Trust_Domains,   Process.Domains.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Owned_Memory,    Process.Owned_Memory.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_DMA_Records,     Process.DMA.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Memory_Objects,  Process.Memory_Objects.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Endpoints,       Process.Created_Endpoints.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Notifications,   Process.Notifications.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Process_Reports, Process.Reports.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Processes,       Process.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Debug_Sessions,  Debug_Sessions.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_Phys_Buddy,      Buddy_Snap_Bytes)
+            then
+                println ("HOT-SWAP: Phase-A live section ABI size mismatch -> aborting back cleanly!");
+                Abort_Back;
+            end if;
+
+            println ("HOT-SWAP: Phase-A ALL 23 live sections validated! Entering Phase-B live takeover...");
+            Mode := Resume_Live_System;
+        end;
     end Resume_From_Capsule;
 
     ---------------------------------------------------------------------------
-    -- Boot-module self-test probe ("hotswap-next-kernel")
+    -- Phase-B Live System Rehydration (point of no return, called from kmain)
+    ---------------------------------------------------------------------------
+    procedure Complete_Live_Takeover
+      (Areas      : in MemoryAreas.MemoryAreaArray;
+       Idle_Entry : System.Address)
+    is
+        function mapIOFrame is new Mem_mgr.mapIOFrame (BuddyAllocator.allocFrame);
+        Base : constant System.Address := Virtmem.P2Va (Resume_Capsule_Phys);
+        OK   : Boolean := False;
+        Trans_Res : KUS.Transition_Outcome;
+
+        function Sec_Addr (Kind : KSA.Section_Kind_Code) return System.Address is
+            Idx : constant Natural := Find_Section (Kind);
+        begin
+            return Base + Storage_Offset (Resume_Dir (Idx).Byte_Offset);
+        end Sec_Addr;
+
+        function Sec_Len (Kind : KSA.Section_Kind_Code) return Unsigned_64 is
+            Idx : constant Natural := Find_Section (Kind);
+        begin
+            return Resume_Dir (Idx).Byte_Length;
+        end Sec_Len;
+
+        procedure Must_Adopt
+          (Name  : String;
+           Kind  : KSA.Section_Kind_Code;
+           Adopt : not null access procedure
+             (Src : System.Address; Bytes : Unsigned_64; OK : out Boolean))
+        is
+            Sub_OK : Boolean := False;
+        begin
+            Adopt (Sec_Addr (Kind), Sec_Len (Kind), Sub_OK);
+            if not Sub_OK then
+                println ("HOT-SWAP FATAL: live adopt failed for " & Name);
+                x86.cli;
+                x86.halt;
+            end if;
+        end Must_Adopt;
+    begin
+        -- Copy Cutover_Meta out of the capsule before we later free Capsule_Phys.
+        declare
+            Meta_In : Cutover_Meta_Record
+              with Import, Address => Sec_Addr (KSA.Sec_Cutover_Meta);
+        begin
+            Adopted_Cutover_Meta := Meta_In;
+        end;
+
+        -- 1. Adopt BuddyAllocator (unlocks allocFrame / free for Kernel B).
+        declare
+            Buddy_In : BuddyAllocator.Hot_Swap_Snapshot
+              with Import, Address => Sec_Addr (KSA.Sec_Phys_Buddy);
+        begin
+            Live_Buddy_Snap := Buddy_In;
+            BuddyAllocator.Adopt_Snapshot (Live_Buddy_Snap);
+        end;
+
+        -- 2. Build Kernel B's strict W^X kernelP4 via adopted BuddyAllocator,
+        --    replay all Process_Pool 2 MiB linear detaches, and switch CR3!
+        Mem_mgr.setupWithBuddy (Areas);
+        TLB_Context.Setup_This_CPU (Boot_CPU => True);
+        x86.clearTaskSwitched;
+
+        -- 3. Kernel_Window (P4[510]) + Process_Pool reclaim callback.
+        Kernel_Window.Setup;
+        Process_Pool.Setup;
+
+        -- 4. StoragePools + Memory_Accounting (re-binds Buddy refund handler).
+        Must_Adopt ("StoragePools",      KSA.Sec_Storage_Pools,   StoragePools.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Memory_Accounting", KSA.Sec_Memory_Accounts, Memory_Accounting.Adopt_Hot_Swap_State'Access);
+
+        -- 5. Persistent publications (zero user PTE remapping needed!).
+        declare
+            Pub_In : Publications_Live_Payload
+              with Import, Address => Sec_Addr (KSA.Sec_Publications);
+        begin
+            Live_Pub_Snap := Pub_In;
+            if Live_Pub_Snap.Log_Header_Phys /= 0 and then Live_Pub_Snap.Log_Records_Phys /= 0 then
+                Kernel_Log_Mapping.Adopt
+                  (Header_Phys  => Virtmem.PhysAddress (Live_Pub_Snap.Log_Header_Phys),
+                   Records_Phys => Virtmem.PhysAddress (Live_Pub_Snap.Log_Records_Phys));
+            end if;
+            if Live_Pub_Snap.Timeline_Phys /= 0 then
+                Boot_Timeline.Adopt_Publication (Virtmem.PhysAddress (Live_Pub_Snap.Timeline_Phys));
+            end if;
+            Clock_Page.Adopt_Snapshot (Live_Pub_Snap.Clock_Snap);
+            Publication_Pages.Adopt_Snapshot (Live_Pub_Snap.Pub_Pages_Snap);
+            Cpu_Times_Page.Adopt_Snapshot (Live_Pub_Snap.Cpu_Times_Snap);
+            Device_Memory_Diagnostics.Adopt_Snapshot (Live_Pub_Snap.Dev_Diag_Snap);
+        end;
+
+        -- 6. Time + Process.Wait_Timers
+        declare
+            T_Addr  : constant System.Address := Sec_Addr (KSA.Sec_Time_And_Timers);
+            Time_Sz : constant Unsigned_64 := Align8 (Unsigned_64 (Time.Hot_Swap_Snapshot'Size / 8));
+            T_In    : Time.Hot_Swap_Snapshot with Import, Address => T_Addr;
+            WT_OK   : Boolean := False;
+        begin
+            Live_Time_Snap := T_In;
+            Time.Adopt_Snapshot (Live_Time_Snap);
+            Process.Wait_Timers.Adopt_Hot_Swap_State
+              (T_Addr + Storage_Offset (Time_Sz),
+               Process.Wait_Timers.Hot_Swap_State_Bytes,
+               WT_OK);
+            if not WT_OK then
+                println ("HOT-SWAP FATAL: live adopt failed for Process.Wait_Timers");
+                x86.cli;
+                x86.halt;
+            end if;
+        end;
+
+        -- 7. ACPI + Physical_Range_Map
+        Must_Adopt ("ACPI", KSA.Sec_ACPI_Snapshot, acpi.Adopt_Hot_Swap_State'Access);
+        Physical_Range_Map.Seal_From_Boot;
+
+        -- 8. Live hardware MMIO mappings + controller software state (BEFORE
+        --    Process.Adopt copies kernelP4[256..511] into every user P4!).
+        if Adopted_Cutover_Meta.APIC_State.LAPIC_Phys /= 0 then
+            if not mapIOFrame (Adopted_Cutover_Meta.APIC_State.LAPIC_Phys) then
+                println ("HOT-SWAP FATAL: failed to map LAPIC MMIO");
+                x86.cli;
+                x86.halt;
+            end if;
+        end if;
+        if acpi.ioapicAddr /= 0 then
+            if not mapIOFrame (acpi.ioapicAddr) then
+                println ("HOT-SWAP FATAL: failed to map IOAPIC MMIO");
+                x86.cli;
+                x86.halt;
+            end if;
+        end if;
+        Interrupts.Adopt_APIC_State (Adopted_Cutover_Meta.APIC_State);
+        if Interrupts.lapicAddr /= System.Null_Address then
+            IPI.init (Interrupts.lapicAddr);
+        end if;
+
+        Must_Adopt ("Interrupt_Lines",   KSA.Sec_Interrupt_Lines, Interrupt_Lines.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Device_Interrupts", KSA.Sec_Device_Vectors,  Device_Interrupts.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Platform_Pool",     KSA.Sec_Platform_Pool,   Platform_Pool.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("DMA_Remapping",     KSA.Sec_IOMMU,           DMA_Remapping.Adopt_Hot_Swap_State'Access);
+
+        -- 9. Modules, Image_Shares, Process children, Process, Debug_Sessions
+        Must_Adopt ("Modules",           KSA.Sec_Boot_Modules,    Modules.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Image_Shares",      KSA.Sec_Image_Shares,    Image_Shares.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Process.Domains",   KSA.Sec_Trust_Domains,   Process.Domains.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Process.Owned_Mem", KSA.Sec_Owned_Memory,    Process.Owned_Memory.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Process.DMA",       KSA.Sec_DMA_Records,     Process.DMA.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Process.Mem_Obj",   KSA.Sec_Memory_Objects,  Process.Memory_Objects.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Process.Endpoints", KSA.Sec_Endpoints,       Process.Created_Endpoints.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Process.Notif",     KSA.Sec_Notifications,   Process.Notifications.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("Process.Reports",   KSA.Sec_Process_Reports, Process.Reports.Adopt_Hot_Swap_State'Access);
+
+        Process.Adopt_Hot_Swap_State
+          (Src        => Sec_Addr (KSA.Sec_Processes),
+           Bytes      => Sec_Len (KSA.Sec_Processes),
+           Idle_Entry => Idle_Entry,
+           Wire_User  => Hotswap_Continuations.Wire_User_Thread'Access,
+           OK         => OK);
+        if not OK then
+            println ("HOT-SWAP FATAL: live adopt failed for Process");
+            x86.cli;
+            x86.halt;
+        end if;
+
+        Must_Adopt ("Debug_Sessions", KSA.Sec_Debug_Sessions, Debug_Sessions.Adopt_Hot_Swap_State'Access);
+
+        -- 9.5. Transition parked SMP APs directly into Kernel B in 64-bit long mode!
+        if Adopted_Cutover_Meta.Online_AP_Mask /= 0 then
+            declare
+                Map_OK : Boolean := False;
+                TD     : constant System.Address :=
+                  Virtmem.P2Va (Adopted_Cutover_Meta.Tramp_Data_Phys);
+            begin
+                AP_Schedule_Gate_Open := False;
+                Mem_mgr.mapHotswapTrampoline
+                  (Adopted_Cutover_Meta.Tramp_Code_Phys,
+                   Adopted_Cutover_Meta.Tramp_Data_Phys,
+                   Map_OK);
+                if not Map_OK then
+                    println ("HOT-SWAP FATAL: failed to map P4[508] for AP resume");
+                    x86.cli;
+                    x86.halt;
+                end if;
+                Put_U64_At (TD, 16#068#, Unsigned_64 (Mem_mgr.kernelRoot));
+                Put_U64_At (TD, 16#070#, Unsigned_64 (To_Integer (AP_Resume_Stub'Address)));
+                Memory_Fence;
+                Put_U64_At (TD, 16#078#, 1); -- AP_Release_Epoch = 1 -> enter Kernel B!
+                Memory_Fence;
+                while Get_U64_At (TD, 16#0B8#) /= Adopted_Cutover_Meta.Online_AP_Mask loop
+                    System.Machine_Code.Asm ("pause", Volatile => True);
+                end loop;
+                Mem_mgr.unmapHotswapTrampoline;
+                print ("HOT-SWAP: all SMP APs transitioned in 64-bit long mode! mask=");
+                println (Adopted_Cutover_Meta.Online_AP_Mask);
+            end;
+        end if;
+
+        -- 10. Free 100% of cutover scratch frames back to BuddyAllocator!
+        for I in 1 .. Adopted_Cutover_Meta.Trans_PT_Count loop
+            if Adopted_Cutover_Meta.Trans_PT_Frames (I) /= 0 then
+                BuddyAllocator.freeFrame (Adopted_Cutover_Meta.Trans_PT_Frames (I));
+            end if;
+        end loop;
+        if Adopted_Cutover_Meta.Trans_P4_Phys /= 0 then
+            BuddyAllocator.freeFrame (Adopted_Cutover_Meta.Trans_P4_Phys);
+        end if;
+        if Adopted_Cutover_Meta.Tramp_Code_Phys /= 0 then
+            BuddyAllocator.freeFrame (Adopted_Cutover_Meta.Tramp_Code_Phys);
+        end if;
+        if Adopted_Cutover_Meta.Tramp_Data_Phys /= 0 then
+            BuddyAllocator.freeFrame (Adopted_Cutover_Meta.Tramp_Data_Phys);
+        end if;
+        if Adopted_Cutover_Meta.Capsule_Phys /= 0 then
+            BuddyAllocator.free
+              (Adopted_Cutover_Meta.Capsule_Order,
+               Virtmem.P2Va (Adopted_Cutover_Meta.Capsule_Phys));
+        end if;
+        Resume_Capsule_Phys := 0;
+
+        -- 11. Advance SPARK upgrade state machine & initialize Upgrade_Lock.
+        Spinlocks.Initialize (Upgrade_Lock);
+        KUS.Enter_New_Kernel
+          (M             => Upgrade_State,
+           Prev_Gen      => Resume_Header.Swap_Generation,
+           Old_Phys_Base => Resume_Header.Old_Kernel_Phys_Base,
+           Old_Bytes     => Resume_Header.Old_Kernel_Bytes,
+           Outcome       => Trans_Res);
+
+        print ("HOT-SWAP: Phase-B LIVE TAKEOVER COMPLETE! swap_gen=");
+        printd (Unsigned_32 (Upgrade_State.Swap_Generation));
+        print (" Kernel_Log_Records=");
+        printd (Unsigned_32 (Build.Kernel_Log_Records));
+        print (" phys_delta=");
+        println (Virtmem.Kernel_Phys_Delta);
+    end Complete_Live_Takeover;
+
+    procedure Release_AP_Schedulers is
+    begin
+        Memory_Fence;
+        AP_Schedule_Gate_Open := True;
+    end Release_AP_Schedulers;
+
+    procedure Wait_For_AP_Scheduler_Gate is
+    begin
+        while not AP_Schedule_Gate_Open loop
+            System.Machine_Code.Asm ("pause", Volatile => True);
+        end loop;
+    end Wait_For_AP_Scheduler_Gate;
+
+    function Has_Adopted_Log return Boolean is
+      (Adopted_Log_Header_Phys /= 0 and then Adopted_Log_Records_Phys /= 0);
+
+    procedure Adopt_Kernel_Log is
+    begin
+        if Has_Adopted_Log then
+            Kernel_Log_Mapping.Adopt
+              (Header_Phys  => Adopted_Log_Header_Phys,
+               Records_Phys => Adopted_Log_Records_Phys);
+            println ("HOT-SWAP: adopted persistent Kernel_Log ring (Kernel A + B lines unified)");
+        end if;
+    end Adopt_Kernel_Log;
+
+    ---------------------------------------------------------------------------
+    -- Boot-module self-test probes:
+    --   "hotswap-next-kernel"     -> Slice 2A dry-run + Layer-1 abort-back
+    --   "hotswap-takeover-kernel" -> Slice 2B-1 forward early-boot takeover
+    --   "hotswap-live-kernel"     -> Slice 2B-2 live userspace-preserving swap
     ---------------------------------------------------------------------------
     procedure Run_Boot_Probe_If_Present is
-        Target_Name : constant String := "hotswap-next-kernel";
-        Found_Idx   : Natural := 0;
+        Dry_Name      : constant String := "hotswap-next-kernel";
+        Takeover_Name : constant String := "hotswap-takeover-kernel";
+        Live_Name     : constant String := "hotswap-live-kernel";
+        type Probe_Kind is (Probe_None, Probe_Dry, Probe_Early_Takeover, Probe_Live);
+        Found_Idx : Natural := 0;
+        Kind      : Probe_Kind := Probe_None;
     begin
+        if Upgrade_State.Swap_Generation > 0 or else Virtmem.Kernel_Phys_Delta /= 0 then
+            return;
+        end if;
+
         for I in 1 .. Boot_Info.Boot_Module_Count loop
             declare
                 Item : constant Boot_Modules.Image := Boot_Info.Boot_Module (I);
             begin
-                if Item.Name.Length = Target_Name'Length
-                  and then Item.Name.Text (1 .. Item.Name.Length) = Target_Name
+                if Item.Name.Length = Live_Name'Length
+                  and then Item.Name.Text (1 .. Item.Name.Length) = Live_Name
                 then
                     Found_Idx := I;
+                    Kind := Probe_Live;
+                    exit;
+                elsif Item.Name.Length = Takeover_Name'Length
+                  and then Item.Name.Text (1 .. Item.Name.Length) = Takeover_Name
+                then
+                    Found_Idx := I;
+                    Kind := Probe_Early_Takeover;
+                    exit;
+                elsif Item.Name.Length = Dry_Name'Length
+                  and then Item.Name.Text (1 .. Item.Name.Length) = Dry_Name
+                then
+                    Found_Idx := I;
+                    Kind := Probe_Dry;
                     exit;
                 end if;
             end;
         end loop;
 
-        if Found_Idx = 0 then
+        if Found_Idx = 0 or else Kind = Probe_None then
             return;
         end if;
 
@@ -592,21 +1742,84 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             Len  : constant Unsigned_64 := Unsigned_64 (Item.Limit - Item.First);
             Res  : ABI.Outcome;
         begin
-            println ("HOT-SWAP PROBE: found boot module 'hotswap-next-kernel'");
-            Stage_Raw_ELF (Virtmem.P2Va (Virtmem.PhysAddress (Item.First)), Len, Res);
-            if Res /= ABI.OK then
-                println ("HOT-SWAP PROBE: Stage FAILED");
-                return;
-            end if;
-            Commit_Staged (Dry_Run_Abort => True, Result => Res);
-            if Res /= ABI.OK then
-                println ("HOT-SWAP PROBE: Commit dry-run FAILED");
-            else
-                println ("HOT-SWAP PROBE: Stage -> W^X Cutover -> Relocated Kernel B -> Layer-1 Abort-Back PASS!");
-            end if;
-            Abort_Staged (Res);
+            case Kind is
+                when Probe_Live =>
+                    println ("HOT-SWAP PROBE: found 'hotswap-live-kernel' -> pre-staging for post-boot live swap");
+                    Stage_Raw_ELF (Virtmem.P2Va (Virtmem.PhysAddress (Item.First)), Len, Res);
+                    if Res = ABI.OK then
+                        Live_Probe_Armed := True;
+                    else
+                        println ("HOT-SWAP PROBE: live pre-stage FAILED");
+                    end if;
+
+                when Probe_Early_Takeover =>
+                    println ("HOT-SWAP PROBE: found boot module 'hotswap-takeover-kernel' (forward Phase-B takeover)");
+                    Stage_Raw_ELF (Virtmem.P2Va (Virtmem.PhysAddress (Item.First)), Len, Res);
+                    if Res /= ABI.OK then
+                        println ("HOT-SWAP PROBE: Stage FAILED");
+                        return;
+                    end if;
+                    Commit_Staged
+                      (Dry_Run_Abort       => False,
+                       Early_Boot_Takeover => True,
+                       Result              => Res);
+                    println ("HOT-SWAP PROBE: forward takeover aborted back to Kernel A!");
+                    Abort_Staged (Res);
+
+                when Probe_Dry =>
+                    println ("HOT-SWAP PROBE: found boot module 'hotswap-next-kernel'");
+                    Stage_Raw_ELF (Virtmem.P2Va (Virtmem.PhysAddress (Item.First)), Len, Res);
+                    if Res /= ABI.OK then
+                        println ("HOT-SWAP PROBE: Stage FAILED");
+                        return;
+                    end if;
+                    Commit_Staged
+                      (Dry_Run_Abort       => True,
+                       Early_Boot_Takeover => False,
+                       Result              => Res);
+                    if Res /= ABI.OK then
+                        println ("HOT-SWAP PROBE: Commit dry-run FAILED");
+                    else
+                        println ("HOT-SWAP PROBE: Stage -> W^X Cutover -> Relocated Kernel B -> Layer-1 Abort-Back PASS!");
+                    end if;
+                    Abort_Staged (Res);
+
+                when Probe_None =>
+                    null;
+            end case;
         end;
     end Run_Boot_Probe_If_Present;
+
+    procedure Live_Swap_Probe_Worker with No_Return is
+        Res : ABI.Outcome;
+        Waited_Ms : Unsigned_64 := 0;
+    begin
+        -- Wait until userspace boot timeline closes (or 8s max), then give
+        -- shell/drivers an extra 2.5s to settle before triggering live hot-swap.
+        while Boot_Timeline.Recording and then Waited_Ms < 8_000 loop
+            Process.sleep (250_000);
+            Waited_Ms := Waited_Ms + 250;
+        end loop;
+        Process.sleep (2_500_000);
+
+        println ("HOT-SWAP LIVE PROBE: userspace is up! Triggering live userspace-preserving hot-swap...");
+        Commit_Live_Staged
+          (Commit_Caller => PerCPUData.getCurrentThread,
+           Result        => Res);
+
+        print ("HOT-SWAP LIVE PROBE: Commit_Live_Staged returned (abort/error): ");
+        printdln (Unsigned_32 (ABI.Outcome_Word (Res)));
+        loop
+            Process.suspend;
+        end loop;
+    end Live_Swap_Probe_Worker;
+
+    procedure Start_Live_Swap_Probe_If_Present is
+    begin
+        if Live_Probe_Armed then
+            Process.startWorker (Live_Swap_Probe_Worker'Address, "HotSwapProbe    ");
+        end if;
+    end Start_Live_Swap_Probe_If_Present;
 
     ---------------------------------------------------------------------------
     -- CAP_KERNEL_UPGRADE Kernel_Object_Calls handler
@@ -696,7 +1909,7 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Answer (ABI.Not_Permitted);
                 return;
             end if;
-            -- CAP_MEMORY userspace Stage/Commit wired in Slice 2B/5.
+            -- CAP_MEMORY userspace Stage/Commit wired in Slice 5.
             Answer (ABI.Not_Yet);
 
         else
