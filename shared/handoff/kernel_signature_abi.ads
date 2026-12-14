@@ -70,6 +70,7 @@ package Kernel_Signature_ABI with SPARK_Mode, Pure is
       Signed_ELF_Bytes : Unsigned_64 := 0;
       Key_ID           : Unsigned_64 := 0;
       ELF_SHA384       : SHA384_Digest := [others => 0];
+      Signed_At_Unix   : Unsigned_64 := 0;  --  UTC Unix seconds (0 = unset)
    end record;
 
    function Is_Implemented_Algorithm (Alg : Unsigned_16) return Boolean is

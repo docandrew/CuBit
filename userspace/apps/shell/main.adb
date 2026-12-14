@@ -48,6 +48,7 @@ with CuBit.Handles.Devices;
 with CuBit.Handles.Services;
 with Startup;
 with CuBit.Process_Observer_Lists;
+with CuBit_Trust_Chains;
 
 procedure main is
    --  The shell holds no process authority over what procmgr starts for it
@@ -753,6 +754,7 @@ procedure main is
       putStr ("  spawn <file>     - spawn a new process" & LF);
       putStr ("  streams <pid>    - list process streams" & LF);
       putStr ("  sysinfo          - system information" & LF);
+      putStr ("  trust            - show live kernel & boot trust chain diagram" & LF);
       putStr ("  uptime           - time since boot" & LF);
       putStr ("  wc <path>        - line/word/byte counts" & LF);
       putStr ("  write <p> <text> - write text to file" & LF);
@@ -1577,6 +1579,162 @@ procedure main is
       putKernelSummary;
       putChar (LF);
    end cmdKernel;
+
+   ---------------------------------------------------------------------------
+   --  cmdTrust - render live Kernel -> Anchor -> UEFI Trust Chain (TRUST-001)
+   ---------------------------------------------------------------------------
+   procedure cmdTrust is
+      package TC renames CuBit_Trust_Chains;
+      Ver   : constant Unsigned_64 := CuBit.System_Facts.Kernel_Version_Packed;
+      Abi   : constant Unsigned_64 := CuBit.System_Facts.Kernel_ABI_Packed;
+      Gen   : constant Unsigned_64 := CuBit.System_Facts.Kernel_Swap_Generation;
+      Sec   : constant Unsigned_64 := CuBit.System_Facts.Kernel_Boot_Security_Flags;
+      KID   : constant Unsigned_64 := CuBit.System_Facts.Kernel_Trust_Anchor_Key_ID;
+      Maj   : constant Unsigned_32 := Unsigned_32 (Shift_Right (Ver, 32) and 16#FFFF#);
+      Min   : constant Unsigned_32 := Unsigned_32 (Shift_Right (Ver, 16) and 16#FFFF#);
+      Pat   : constant Unsigned_32 := Unsigned_32 (Ver and 16#FFFF#);
+      AMaj  : constant Unsigned_32 := Unsigned_32 (Shift_Right (Abi, 16) and 16#FFFF#);
+      AMin  : constant Unsigned_32 := Unsigned_32 (Abi and 16#FFFF#);
+
+      SB_On      : constant Boolean := (Sec and 16#01#) /= 0;
+      Has_Anchor : constant Boolean := (Sec and 16#02#) /= 0;
+      Embedded   : constant Boolean := (Sec and 16#04#) /= 0;
+      Man_Signed : constant Boolean := (Sec and 16#08#) /= 0;
+      Locked     : constant Boolean := (Sec and 16#10#) /= 0;
+
+      function U64_Img (V : Unsigned_64) return String is
+         Tmp : String (1 .. 20);
+         Pos : Natural := Tmp'Last;
+         N   : Unsigned_64 := V;
+      begin
+         if N = 0 then
+            return "0";
+         end if;
+         while N > 0 loop
+            Tmp (Pos) := Character'Val (Character'Pos ('0') + Natural (N mod 10));
+            N := N / 10;
+            Pos := Pos - 1;
+         end loop;
+         return Tmp (Pos + 1 .. Tmp'Last);
+      end U64_Img;
+
+      function Pack_Ascii_Str (W0, W1 : Unsigned_64) return String is
+         Buf : String (1 .. 16);
+         Len : Natural := 0;
+         procedure Push_Word (Word : Unsigned_64) is
+            W : Unsigned_64 := Word;
+            B : Unsigned_8;
+         begin
+            for I in 0 .. 7 loop
+               B := Unsigned_8 (W and 16#FF#);
+               exit when B = 0;
+               if Len < Buf'Last then
+                  Len := Len + 1;
+                  Buf (Len) := Character'Val (B);
+               end if;
+               W := Shift_Right (W, 8);
+            end loop;
+         end Push_Word;
+      begin
+         Push_Word (W0);
+         Push_Word (W1);
+         return Buf (1 .. Len);
+      end Pack_Ascii_Str;
+
+      Chain  : TC.Trust_Chain := TC.Empty_Chain;
+      OK     : Boolean := False;
+      Out_S  : String (1 .. 2048);
+      Out_N  : Natural := 0;
+      Commit : constant String := Pack_Ascii_Str
+        (CuBit.System_Facts.Kernel_Commit_Word (0),
+         CuBit.System_Facts.Kernel_Commit_Word (1));
+   begin
+      Chain.Title := TC.Make_Text ("CuBitOS Running System Trust Chain");
+
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Artifact,
+          Relation        => TC.Rel_None,
+          Relation_Detail => TC.Empty_Text,
+          Subject         => TC.Make_Text
+            ("CuBitOS Kernel "
+             & U64_Img (Unsigned_64 (Maj)) & "."
+             & U64_Img (Unsigned_64 (Min)) & "."
+             & U64_Img (Unsigned_64 (Pat))
+             & "  (live swap #" & U64_Img (Gen) & ")"),
+          Detail_Line     => TC.Make_Text ("Currently running in memory"),
+          Origin_Line     => TC.Empty_Text,
+          Technical_Line  => TC.Make_Text
+            ("com.cubit-os.kernel  |  ABI " & U64_Img (Unsigned_64 (AMaj)) & "."
+             & U64_Img (Unsigned_64 (AMin)) & "  |  Commit " & Commit),
+          Verdict         => (if SB_On and then Has_Anchor and then Man_Signed
+                              then TC.Verdict_Trusted
+                              else TC.Verdict_Dev_Build)),
+         OK);
+
+      if Has_Anchor then
+         TC.Append_Link
+           (Chain,
+            (Role            => TC.Role_Signing_Key,
+             Relation        => TC.Rel_Signed_By,
+             Relation_Detail => TC.Make_Text ("Ed25519 / ECDSA P-384"),
+             Subject         => TC.Make_Text ("CuBitOS Official Release Key"),
+             Detail_Line     => TC.Make_Text
+               (if Embedded
+                then "Built into your CuBitOS startup software (cannot be changed by apps)"
+                else "Loaded from development startup disk (not protected by Secure Boot)"),
+             Origin_Line     => TC.Make_Text
+               ("Key ID: " & TC.Text_Slice (TC.Format_Key_ID (KID))),
+             Technical_Line  => TC.Make_Text
+               (if Locked then "Pinned in kernel memory (read-only after boot)"
+                else "Unlocked development key anchor"),
+             Verdict         => (if Embedded and then Locked
+                                 then TC.Verdict_Trusted
+                                 else TC.Verdict_Dev_Build)),
+            OK);
+      else
+         TC.Append_Link
+           (Chain,
+            (Role            => TC.Role_Signing_Key,
+             Relation        => TC.Rel_Signed_By,
+             Relation_Detail => TC.Make_Text ("Unanchored"),
+             Subject         => TC.Make_Text ("No Signing Key Found"),
+             Detail_Line     => TC.Make_Text
+               (if Locked
+                then "Live kernel upgrades are blocked without a verified signing key"
+                else "Running in local developer mode without signature protection"),
+             Origin_Line     => TC.Empty_Text,
+             Technical_Line  => TC.Make_Text ("Key ID: none"),
+             Verdict         => (if Locked then TC.Verdict_Blocked else TC.Verdict_Dev_Build)),
+            OK);
+      end if;
+
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Trust_Root,
+          Relation        => TC.Rel_Trusted_By,
+          Relation_Detail => TC.Make_Text ("UEFI Firmware"),
+          Subject         => TC.Make_Text
+            (if SB_On then "Your Computer's Secure Boot"
+             else "Secure Boot is Turned Off"),
+          Detail_Line     => TC.Make_Text
+            (if SB_On and then Man_Signed
+             then "Active on this computer - untrusted startup software is blocked"
+             else "Development mode - startup files are not checked by Secure Boot"),
+          Origin_Line     => TC.Empty_Text,
+          Technical_Line  => TC.Make_Text
+            (if SB_On then "UEFI SecureBoot=on (User Mode) + signed BOOT.CCL"
+             else "UEFI SecureBoot=off"),
+          Verdict         => (if SB_On and then Man_Signed then TC.Verdict_Trusted
+                              else TC.Verdict_Dev_Build)),
+         OK);
+
+      pragma Unreferenced (OK);
+      TC.Format_Text (Chain, Out_S, Out_N, Show_Details => True);
+      if Out_N > 0 then
+         putStr (Out_S (1 .. Out_N));
+      end if;
+   end cmdTrust;
 
    ---------------------------------------------------------------------------
    --  cmdSysinfo
@@ -3296,6 +3454,8 @@ procedure main is
          cmdUptime;
       elsif strEqual (line, "kernel") or else strEqual (line, "uname") then
          cmdKernel;
+      elsif strEqual (line, "trust") then
+         cmdTrust;
       elsif strEqual (line, "sysinfo") then
          cmdSysinfo;
       elsif strEqual (line, "mem") then

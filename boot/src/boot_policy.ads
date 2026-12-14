@@ -175,4 +175,31 @@ package Boot_Policy with SPARK_Mode => On, Pure is
      and then (if Enforced and then not Is_Pending_Trial and then Booted_SVN >= Current_Min_SVN
                then Next_Min_SVN'Result = Booted_SVN);
 
+   --  BOOT-001.12 / TRUST-001.1: Extract the raw X.509 DER certificate span
+   --  directly from a UEFI 2.10 EFI_VARIABLE_AUTHENTICATION_2 bundle (DB.AUT /
+   --  PK.AUT) without trusting any plain-text CA.FPR file on the ESP.
+   type Byte_Array is array (Natural range <>) of Unsigned_8;
+
+   procedure Extract_Auth_X509
+     (Auth       : Byte_Array;
+      Cert_First : out Natural;
+      Cert_Len   : out Natural;
+      OK         : out Boolean)
+   with Pre  => Auth'First = 0 and then Auth'Length <= 65536,
+        Post => (if OK then
+                   Cert_Len >= 32
+                   and then Cert_First <= Auth'Length
+                   and then Cert_Len <= Auth'Length - Cert_First
+                 else Cert_First = 0 and then Cert_Len = 0);
+
+   --  Extract the X.509 Subject Common Name (OID 2.5.4.3) from a DER cert as
+   --  sanitized printable ASCII (returns CN_Len = 0 if absent).
+   procedure Extract_X509_CN
+     (Cert   : Byte_Array;
+      CN     : out String;
+      CN_Len : out Natural)
+   with Pre  => Cert'First = 0 and then Cert'Length <= 65536
+                and then CN'First = 1 and then CN'Length >= 64,
+        Post => CN_Len <= 64 and then CN_Len <= CN'Length;
+
 end Boot_Policy;

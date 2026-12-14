@@ -4,6 +4,7 @@ with CCL.Interactive;
 with CCL_FS_Watches;
 with CuBit.UI_Metrics;
 with CuBit.UI.Machined_LUTs;
+with CuBit.UI.Trust_Chain_View;
 with CuBit.UI.Widgets;
 with CCL_Wifi;
 with CCL_Secrets;
@@ -3325,6 +3326,49 @@ package body CCL_Console_View is
    function Is_Vertical_Record (View : Table_View) return Boolean is
      (View.Shown = 1 and then View.Shape.Count > 5);
 
+   function To_Chain_Model
+     (Outcome : CCL.Language.Interpretation_Result;
+      Chain   : CCL.Presentations.Trust_Chain_View)
+      return CuBit.UI.Trust_Chain_View.Chain_Model
+   is
+      package TCV renames CuBit.UI.Trust_Chain_View;
+      Model : TCV.Chain_Model;
+      function Map_Status (S : CCL.Presentations.Chain_Status) return TCV.Card_Status is
+        (case S is
+           when CCL.Presentations.Status_Trusted        => TCV.Trusted,
+           when CCL.Presentations.Status_Needs_Approval => TCV.Needs_Approval,
+           when CCL.Presentations.Status_Dev_Build      => TCV.Dev_Build,
+           when CCL.Presentations.Status_Blocked        => TCV.Blocked);
+   begin
+      for I in 1 .. Chain.Link_Count loop
+         declare
+            L : CCL.Presentations.Chain_Link_View renames Chain.Links (I);
+         begin
+            TCV.Set_Card
+              (Model       => Model,
+               Index       => I,
+               Subject     => CCL.Presentations.Span_Text (Outcome, L.Subject),
+               Relation    => CCL.Presentations.Span_Text (Outcome, L.Relation),
+               Summary     => CCL.Presentations.Span_Text (Outcome, L.Summary),
+               Fingerprint => CCL.Presentations.Span_Text (Outcome, L.Fingerprint),
+               Technical   => CCL.Presentations.Span_Text (Outcome, L.Technical),
+               Status      => Map_Status (L.Status));
+         end;
+      end loop;
+      return Model;
+   end To_Chain_Model;
+
+   function Trust_Chain_Rows
+     (Outcome : CCL.Language.Interpretation_Result;
+      Chain   : CCL.Presentations.Trust_Chain_View) return Positive
+   is
+      LH : constant Positive := Line_Height;
+      Px : constant Natural :=
+        CuBit.UI.Trust_Chain_View.Measure_Height (To_Chain_Model (Outcome, Chain), Show_Details => True);
+   begin
+      return Positive'Max (1, (Px + LH + 4) / LH);
+   end Trust_Chain_Rows;
+
    function Result_Rows
      (Outcome : CCL.Language.Interpretation_Result; Columns : Positive) return Positive
    is
@@ -3335,6 +3379,8 @@ package body CCL_Console_View is
       CCL.Presentations.Describe (Outcome, Shown);
       if Shown.Kind = CCL.Presentations.Article then
          return Article_Rows (Outcome, Shown.Page, Columns);
+      elsif Shown.Kind = CCL.Presentations.Trust_Chain then
+         return Trust_Chain_Rows (Outcome, Shown.Chain);
       elsif Shown.Kind = CCL.Presentations.Picture then
          return Picture_Rows (Shown, Columns);
       elsif Shown.Kind = CCL.Presentations.Gallery then
@@ -4119,6 +4165,37 @@ package body CCL_Console_View is
                end;
             end loop;
          end Draw_Gallery;
+
+         procedure Draw_Trust_Chain
+           (C           : CuBit.UI.Canvas;
+            X           : Natural;
+            Y           : Integer;
+            Outcome     : CCL.Language.Interpretation_Result;
+            Chain       : CCL.Presentations.Trust_Chain_View;
+            Available_W : Positive)
+         is
+            Model : constant CuBit.UI.Trust_Chain_View.Chain_Model :=
+              To_Chain_Model (Outcome, Chain);
+            H     : constant Natural :=
+              CuBit.UI.Trust_Chain_View.Measure_Height (Model, Show_Details => True);
+            Th    : CuBit.UI.Theme := CuBit.UI.Current_Theme;
+         begin
+            Th.panel     := CARD_HOVER;
+            Th.highlight := Scale_Color (EDGE, 155, 100);
+            Th.shadow    := BACKGROUND;
+            Th.text      := INK;
+            Th.muted     := MUTED;
+            if Y + H > Top and then Y < Bottom then
+               CuBit.UI.Trust_Chain_View.Draw_Chain
+                 (C            => C,
+                  X            => X,
+                  Origin_Y     => Y,
+                  Width        => Available_W,
+                  Colors       => Th,
+                  Model        => Model,
+                  Show_Details => True);
+            end if;
+         end Draw_Trust_Chain;
       begin
          Fill_Rect (C, G.Transcript, BACKGROUND);
          if Count = 0 then
@@ -4282,6 +4359,9 @@ package body CCL_Console_View is
                      if Shown.Kind = CCL.Presentations.Article then
                         Draw_Article (TC, Text_X + 2 * CW, Result_Y, Outcome, Shown.Page,
                           Positive'Max (1, G.Card_Columns - 2), Fill, I);
+                     elsif Shown.Kind = CCL.Presentations.Trust_Chain then
+                        Draw_Trust_Chain (TC, Text_X + 2 * CW, Result_Y, Outcome, Shown.Chain,
+                          Positive'Max (1, G.Card_Columns - 2) * CW);
                      elsif Shown.Kind = CCL.Presentations.Picture then
                         Draw_Picture (TC, Text_X + 2 * CW, Result_Y, Shown,
                           Positive'Max (1, G.Card_Columns - 2) * CW, I);
@@ -4308,7 +4388,7 @@ package body CCL_Console_View is
                      end if;
                      if Ok and then not Tabular and then
                        Shown.Kind not in CCL.Presentations.Picture | CCL.Presentations.Gallery |
-                                         CCL.Presentations.Article and then
+                                         CCL.Presentations.Article | CCL.Presentations.Trust_Chain and then
                        Result_Y + LH > Top and then Result_Y < Bottom
                      then
                         Add_Hit (State, (Result_Hit,

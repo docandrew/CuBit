@@ -11,9 +11,9 @@ echo "=== Running hosted unit tests ==="
 alr exec -- gprbuild -p -q -P "$TEST_GPR"
 "$ROOT_DIR/tests/cubit-boot/build/test_core"
 
-echo "=== Running GNATprove level 2 (CCL.Scanner + all 10 SPARK boot units) ==="
+echo "=== Running GNATprove level 2 (CCL.Scanner + all 11 SPARK boot/trust units) ==="
 alr exec -- gnatprove -P "$TEST_GPR" \
-    -u ccl-scanner.adb elf2pe-converter.adb boot_config.adb boot_decompress.adb boot_picker_logic.adb boot_policy.adb elf_loader.adb cubit_boot_info.adb cubit_boot_info-reclaim.adb boot_signature.adb boot_state.adb \
+    -u ccl-scanner.adb elf2pe-converter.adb boot_config.adb boot_decompress.adb boot_picker_logic.adb boot_policy.adb elf_loader.adb cubit_boot_info.adb cubit_boot_info-reclaim.adb cubit_trust_chains.adb boot_signature.adb boot_state.adb \
     --mode=all --level=2 --timeout=15 --report=all --checks-as-errors=on -j4
 cat "$ROOT_DIR/tests/cubit-boot/build/gnatprove/gnatprove.out"
 echo "BOOT-001 SPARK PROOFS: PASS"

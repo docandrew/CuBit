@@ -10,6 +10,7 @@ Supports:
   - verify  --pub ... --sig ...    : verify .cbsig envelope against kernel ELF
 """
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 NOTE_MAGIC = 0x4342_4B52_4E4C_3031  # "CBKRNL01"
 NOTE_TYPE = 0x4342_4B31             # "CBK1"
@@ -195,22 +197,33 @@ def cmd_sign(args: argparse.Namespace) -> int:
         else:
             raise ValueError(f"Unsupported alg: {args.alg}")
 
-    header = struct.pack(
-        "<QHHHHQQ",
-        SIG_MAGIC,
-        1,
-        alg_id,
-        len(raw_pub),
-        len(sig_raw),
-        len(elf),
-        key_id,
-    ) + elf_hash + (b"\x00" * 48)
+    signed_at = args.timestamp if args.timestamp is not None else int(time.time())
+    header = (
+        struct.pack(
+            "<QHHHHQQ",
+            SIG_MAGIC,
+            1,
+            alg_id,
+            len(raw_pub),
+            len(sig_raw),
+            len(elf),
+            key_id,
+        )
+        + elf_hash
+        + (b"\x00" * 40)
+        + struct.pack("<Q", signed_at)
+    )
     assert len(header) == 128
     out_path = Path(args.output)
     out_path.write_bytes(header + sig_raw)
+    ts_iso = (
+        datetime.fromtimestamp(signed_at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if signed_at > 0
+        else "unset"
+    )
     print(
         f"signed {info['package_id']} {info['version']} ({args.alg}, "
-        f"key_id=0x{key_id:016x}) -> {out_path} ({len(header) + len(sig_raw)} B)"
+        f"key_id=0x{key_id:016x}, signed_at={ts_iso}) -> {out_path} ({len(header) + len(sig_raw)} B)"
     )
     return 0
 
@@ -234,6 +247,8 @@ def main() -> int:
     p_sig.add_argument("--key", required=True)
     p_sig.add_argument("--kernel", required=True)
     p_sig.add_argument("--output", required=True)
+    p_sig.add_argument("--timestamp", type=int, default=None,
+                       help="UTC Unix timestamp in seconds (defaults to current UTC time)")
     p_sig.set_defaults(func=cmd_sign)
 
     args = ap.parse_args()

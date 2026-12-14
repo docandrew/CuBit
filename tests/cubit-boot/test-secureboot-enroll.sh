@@ -120,7 +120,7 @@ run_enroll_boot() {
     local QPID=$!
 
     for _ in $(seq 1 120); do
-        if grep -qaF "Install CuBit Secure Boot CA" "$LOG" 2>/dev/null; then
+        if grep -qaF "Allow your computer to trust CuBitOS" "$LOG" 2>/dev/null; then
             break
         fi
         sleep 0.1
@@ -302,7 +302,7 @@ EOF
     grep -qaF "cubit-boot: BOOT.CCL Ed25519 signature verified OK against embedded Secure Boot anchor" "$WORK/stage5d.log"
     grep -qaF "cubit-boot: kernel SHA-256 verified OK" "$WORK/stage5d.log"
     grep -qaF "Boot trust anchor enrolled: Ed25519 key_id=" "$WORK/stage5d.log"
-    grep -qaF "embedded=true SecureBoot=on (LOCKED)" "$WORK/stage5d.log"
+    grep -qaE "embedded=true SecureBoot=on.*\(LOCKED\)" "$WORK/stage5d.log"
     echo "Stage 5d PASS: Full unbroken UEFI SecureBoot=on -> cubit-boot -> cubit_kernel locked trust anchor verified live!"
 else
     echo "Stage 5d SKIP: kernel/cubit_kernel not built yet"

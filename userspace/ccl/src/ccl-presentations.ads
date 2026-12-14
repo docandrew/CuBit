@@ -17,7 +17,7 @@ with CCL.Types.Shapes;
 --    senses numbered under their parts of speech, examples, and word lists
 --    whose words link to their own entries (docs/lexicon.md).
 package CCL.Presentations is
-   type Form is (Failure, Text, Table, Picture, Gallery, Article);
+   type Form is (Failure, Text, Table, Picture, Gallery, Article, Trust_Chain);
    --  The pictures a gallery shows; Cells' Total counts them all.
    Maximum_Gallery : constant := 64;
    subtype Gallery_Count is Natural range 0 .. Maximum_Gallery;
@@ -70,6 +70,27 @@ package CCL.Presentations is
       First_Shown, Shown, Total : Natural := 0;
    end record;
 
+   --  A Trust_Chain record (CCL.Interfaces.Trust): plain-English cards with
+   --  directional relations and optional technical details.
+   Maximum_Chain_Links : constant := 6;
+   subtype Chain_Link_Count is Natural range 0 .. Maximum_Chain_Links;
+   type Chain_Status is (Status_Trusted, Status_Needs_Approval, Status_Dev_Build, Status_Blocked);
+   type Chain_Link_View is record
+      Subject     : Literal_Span;
+      Relation    : Literal_Span;
+      Summary     : Literal_Span;
+      Fingerprint : Literal_Span;
+      Technical   : Literal_Span;
+      Status      : Chain_Status := Status_Blocked;
+   end record;
+   type Chain_Link_Array is array (1 .. Maximum_Chain_Links) of Chain_Link_View;
+   type Trust_Chain_View is record
+      Title      : Literal_Span;
+      Status     : Chain_Status := Status_Blocked;
+      Links      : Chain_Link_Array;
+      Link_Count : Chain_Link_Count := 0;
+   end record;
+
    type Presentation is record
       Kind : Form := Failure;
       Shape : CCL.Types.Shapes.Row_Shape;
@@ -81,6 +102,8 @@ package CCL.Presentations is
       Picture_Count : Gallery_Count := 0;
       --  Article: the entry's lines.
       Page : Article_View;
+      --  Trust_Chain: provenance cards (CCL.Interfaces.Trust).
+      Chain : Trust_Chain_View;
    end record;
    function Span_Text (Outcome : CCL.Language.Interpretation_Result; Span : Literal_Span) return String;
    procedure Describe

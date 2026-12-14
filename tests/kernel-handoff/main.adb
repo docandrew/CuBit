@@ -521,7 +521,8 @@ procedure Main is
          Sig_Len          => KSG.Ed25519_Sig_Bytes,
          Signed_ELF_Bytes => 2_500_000,
          Key_ID           => 16#CAFE_BABE_DEAD_BEEF#,
-         ELF_SHA384       => [for I in 0 .. 47 => Unsigned_8 ((I * 7 + 3) mod 256)]);
+         ELF_SHA384       => [for I in 0 .. 47 => Unsigned_8 ((I * 7 + 3) mod 256)],
+         Signed_At_Unix   => 1_776_200_000);
       Hdr_P384 : constant KSG.Envelope_Header :=
         (Format_Version   => KSG.Format_Version_V1,
          Algorithm        => KSG.Alg_ECDSA_P384_SHA384,
@@ -529,7 +530,8 @@ procedure Main is
          Sig_Len          => KSG.P384_Sig_Bytes,
          Signed_ELF_Bytes => 3_100_000,
          Key_ID           => 16#1234_5678_9ABC_DEF0#,
-         ELF_SHA384       => [for I in 0 .. 47 => Unsigned_8 ((I * 11 + 5) mod 256)]);
+         ELF_SHA384       => [for I in 0 .. 47 => Unsigned_8 ((I * 11 + 5) mod 256)],
+         Signed_At_Unix   => 1_776_201_234);
       Sig_Ed   : constant KSG.Byte_Array (0 .. 63) := [for I in 0 .. 63 => Unsigned_8 (I + 1)];
       Sig_P384 : constant KSG.Byte_Array (0 .. 95) := [for I in 0 .. 95 => Unsigned_8 (I + 2)];
       Buf      : KSG.Byte_Array (0 .. 511) := [others => 0];

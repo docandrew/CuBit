@@ -43,6 +43,10 @@ package body Boot_Picker is
    Col_Keycap_Bot   : constant Unsigned_32 := RGB (38, 52, 70);
    Col_Progress_Bg  : constant Unsigned_32 := RGB (14, 20, 30);
    Col_Progress_Fg  : constant Unsigned_32 := RGB (78, 166, 250);
+   Col_Card_Top     : constant Unsigned_32 := RGB (32, 46, 66);
+   Col_Card_Bot     : constant Unsigned_32 := RGB (22, 33, 49);
+   Col_Conn_Teal    : constant Unsigned_32 := RGB (63, 240, 214);
+   Col_Conn_Lav     : constant Unsigned_32 := RGB (185, 162, 255);
    Col_Divider      : constant Unsigned_32 := RGB (48, 66, 90);
 
    --  Active splash / spinner state (static, zero heap)
@@ -1129,26 +1133,161 @@ package body Boot_Picker is
       end if;
    end Draw_Bevel_Button;
 
+   function Verdict_Color (V : CuBit_Trust_Chains.Link_Verdict) return Unsigned_32 is
+     (case V is
+        when CuBit_Trust_Chains.Verdict_Trusted        => Col_Accent_Green,
+        when CuBit_Trust_Chains.Verdict_Needs_Approval => Col_Accent_Amber,
+        when CuBit_Trust_Chains.Verdict_Dev_Build      => Col_Conn_Lav,
+        when CuBit_Trust_Chains.Verdict_Blocked        => Col_Accent_Red);
+
+   procedure Draw_Pill
+     (GOP     : UEFI.GOP_Info;
+      X, Y    : Natural;
+      Label   : String;
+      Fg_Col  : Unsigned_32;
+      Out_End : out Natural)
+   is
+      TW : constant Natural := Text_Width (Boot_Plex_Font.Small_13, Label);
+      PW : constant Natural := TW + 14;
+      PH : constant Natural := 20;
+   begin
+      Fill_Rect (GOP, X, Y, PW, PH, Col_Badge_Bg);
+      Draw_Bevel (GOP, X, Y, PW, PH, Raised => True, Thick => 1);
+      Draw_Text (GOP, Boot_Plex_Font.Small_13, X + 7, Y + 2, Label, Fg_Col);
+      Out_End := X + PW;
+   end Draw_Pill;
+
+   function Card_Height_For
+     (L            : CuBit_Trust_Chains.Trust_Link;
+      Show_Details : Boolean) return Natural
+   is
+      H : Natural := 54;
+   begin
+      if L.Origin_Line.Length > 0 then
+         H := H + 17;
+      end if;
+      if Show_Details and then L.Technical_Line.Length > 0 then
+         H := H + 17;
+      end if;
+      return H;
+   end Card_Height_For;
+
+   function Chain_Total_Height
+     (Chain        : CuBit_Trust_Chains.Trust_Chain;
+      Show_Details : Boolean) return Natural
+   is
+      Total : Natural := 0;
+   begin
+      if Chain.Count = 0 then
+         return 48;
+      end if;
+      for I in 1 .. Chain.Count loop
+         if I > 1 then
+            Total := Total + 28;
+         end if;
+         Total := Total + Card_Height_For (Chain.Links (I), Show_Details);
+      end loop;
+      return Total;
+   end Chain_Total_Height;
+
+   procedure Draw_Trust_Chain_Cards
+     (GOP          : UEFI.GOP_Info;
+      Chain        : CuBit_Trust_Chains.Trust_Chain;
+      X, Y, W      : Natural;
+      Show_Details : Boolean)
+   is
+      package TC renames CuBit_Trust_Chains;
+      Cur_Y    : Natural := Y;
+      Conn_H   : constant Natural := 28;
+      Stem_X   : constant Natural := X + 30;
+   begin
+      for I in 1 .. Chain.Count loop
+         declare
+            L        : TC.Trust_Link renames Chain.Links (I);
+            Card_H   : constant Natural := Card_Height_For (L, Show_Details);
+            V_Col    : constant Unsigned_32 := Verdict_Color (L.Verdict);
+            Verd_Str : constant String := TC.Verdict_Tag (L.Verdict);
+            Subj_Str : constant String := TC.Text_Slice (L.Subject);
+            Det_Str  : constant String := TC.Text_Slice (L.Detail_Line);
+            Orig_Str : constant String := TC.Text_Slice (L.Origin_Line);
+            Tech_Str : constant String := TC.Text_Slice (L.Technical_Line);
+            End_X    : Natural;
+            V_W      : constant Natural := Text_Width (Boot_Plex_Font.Small_13, Verd_Str) + 14;
+            Line_Y   : Natural;
+         begin
+            if I > 1 and then TC."/=" (L.Relation, TC.Rel_None) then
+               declare
+                  Rel_Col : constant Unsigned_32 :=
+                    (if TC."=" (L.Relation, TC.Rel_Enroll_Into) then Col_Accent_Amber else Col_Conn_Teal);
+                  Rel_Lbl : constant String :=
+                    TC.Relation_Tag (L.Relation)
+                    & (if Show_Details and then L.Relation_Detail.Length > 0
+                       then "  (" & TC.Text_Slice (L.Relation_Detail) & ")"
+                       else "");
+               begin
+                  Fill_Rect (GOP, Stem_X - 1, Cur_Y + 2, 3, Conn_H - 10, Rel_Col);
+                  Fill_Rect (GOP, Stem_X - 5, Cur_Y + Conn_H - 8, 11, 2, Rel_Col);
+                  Fill_Rect (GOP, Stem_X - 3, Cur_Y + Conn_H - 6, 7, 2, Rel_Col);
+                  Fill_Rect (GOP, Stem_X - 1, Cur_Y + Conn_H - 4, 3, 2, Rel_Col);
+                  Draw_Pill (GOP, Stem_X + 14, Cur_Y + 4, Rel_Lbl, Rel_Col, End_X);
+               end;
+               Cur_Y := Cur_Y + Conn_H;
+            end if;
+
+            --  3D beveled provenance card with color-coded left accent bar
+            Fill_VGrad (GOP, X, Cur_Y, W, Card_H, Col_Card_Top, Col_Card_Bot);
+            Draw_Bevel (GOP, X, Cur_Y, W, Card_H, Raised => True, Thick => 1);
+            Draw_Outline (GOP, X - 1, Cur_Y - 1, W + 2, Card_H + 2, Col_Border_Dark);
+            Fill_Rect (GOP, X + 1, Cur_Y + 1, 4, Card_H - 2, V_Col);
+
+            --  Row 1: Plain-English Subject  ...  [VERDICT]
+            Draw_Text (GOP, Boot_Plex_Font.SemiBold_17, X + 16, Cur_Y + 7, Subj_Str, Col_Text_Primary);
+            if W > V_W + 24 then
+               Draw_Pill (GOP, X + W - V_W - 12, Cur_Y + 7, Verd_Str, V_Col, End_X);
+            end if;
+
+            --  Row 2+: Plain-English description + optional fingerprint + toggleable technical details
+            Line_Y := Cur_Y + 31;
+            if Det_Str'Length > 0 then
+               Draw_Text (GOP, Boot_Plex_Font.Small_13, X + 16, Line_Y, Det_Str, Col_Text_Muted);
+               Line_Y := Line_Y + 17;
+            end if;
+            if Orig_Str'Length > 0 then
+               Draw_Text (GOP, Boot_Plex_Font.Small_13, X + 16, Line_Y, Orig_Str, Col_Accent_Green);
+               Line_Y := Line_Y + 17;
+            end if;
+            if Show_Details and then Tech_Str'Length > 0 then
+               Draw_Text (GOP, Boot_Plex_Font.Small_13, X + 16, Line_Y, Tech_Str, Col_Conn_Lav);
+            end if;
+
+            Cur_Y := Cur_Y + Card_H;
+         end;
+      end loop;
+   end Draw_Trust_Chain_Cards;
+
    procedure Render_Enroll_Modal
      (GOP            : UEFI.GOP_Info;
+      Chain          : CuBit_Trust_Chains.Trust_Chain;
       CA_Fingerprint : String;
       Choose_Yes     : Boolean;
+      Show_Details   : Boolean;
       Full_Redraw    : Boolean)
    is
       Title_H    : constant Natural := 42;
       Pad        : constant Natural := 22;
-      MW         : constant Natural := Natural'Min (740, (if Natural (GOP.Width) > 80 then Natural (GOP.Width) - 80 else 320));
-      MH         : constant Natural := 340;
-      Hero_Block : constant Natural := Boot_Logo.Hero_Size + 44;
-      Show_Hero  : constant Boolean := Natural (GOP.Height) >= MH + Hero_Block + 72;
+      MW         : constant Natural := Natural'Min (840, (if Natural (GOP.Width) > 64 then Natural (GOP.Width) - 64 else 320));
+      Cards_H    : constant Natural := Chain_Total_Height (Chain, Show_Details);
+      MH         : constant Natural := Title_H + 64 + Cards_H + 108;
+      Hero_Block : constant Natural := Boot_Logo.Hero_Size + 38;
+      Show_Hero  : constant Boolean := Natural (GOP.Height) >= MH + Hero_Block + 32;
       Total_H    : constant Natural := (if Show_Hero then MH + Hero_Block else MH);
       Top_Y      : constant Natural := (if Natural (GOP.Height) > Total_H then (Natural (GOP.Height) - Total_H) / 2 else 0);
       MX         : constant Natural := (if Natural (GOP.Width) > MW then (Natural (GOP.Width) - MW) / 2 else 0);
       MY         : constant Natural := (if Show_Hero then Top_Y + Hero_Block else Top_Y);
-      Y          : Natural := MY + Title_H + 18;
+      Y          : Natural := MY + Title_H + 14;
       Btn_W      : constant Natural := (MW - Pad * 2 - 16) / 2;
       Btn_H      : constant Natural := 42;
-      Btn_Y      : constant Natural := MY + MH - 98;
+      Btn_Y      : constant Natural := MY + MH - 92;
       KX         : Natural;
    begin
       if Full_Redraw then
@@ -1158,106 +1297,111 @@ package body Boot_Picker is
          end if;
          Draw_Modal_Frame
            (GOP, MX, MY, MW, MH, Title_H,
-            Title   => "cubit-boot  |  UEFI Secure Boot Key Setup",
-            Badge   => "SetupMode",
+            Title   => "CuBitOS Startup  |  Set Up Secure Boot",
+            Badge   => "First-Time Setup",
             Badge_C => Col_Accent_Amber);
 
          Draw_Text (GOP, Boot_Plex_Font.SemiBold_17, MX + Pad, Y,
-                    "Install the CuBit Secure Boot CA into UEFI firmware?", Col_Text_Primary);
-         Y := Y + 28;
+                    "Allow your computer to trust CuBitOS at startup?", Col_Text_Primary);
+         Y := Y + 24;
          Draw_Text (GOP, Boot_Plex_Font.Regular_15, MX + Pad, Y,
-                    "UEFI Setup Mode is active (firmware Secure Boot keys are cleared).",
+                    "Secure Boot is ready for a new signing authority. Review who vouches for this system:",
                     Col_Text_Muted);
-         Y := Y + 22;
-         Draw_Text (GOP, Boot_Plex_Font.Regular_15, MX + Pad, Y,
-                    "Enrolling installs db, KEK, and PK into firmware NVRAM, then reboots",
-                    Col_Text_Muted);
-         Y := Y + 22;
-         Draw_Text (GOP, Boot_Plex_Font.Regular_15, MX + Pad, Y,
-                    "directly into Secure Boot User Mode (bundled Microsoft CAs are kept).",
-                    Col_Text_Muted);
-         Y := Y + 28;
+         Y := Y + 26;
 
-         --  Sunken fingerprint box
-         Fill_Rect (GOP, MX + Pad, Y, MW - Pad * 2, 48, Col_Progress_Bg);
-         Draw_Bevel (GOP, MX + Pad, Y, MW - Pad * 2, 48, Raised => False, Thick => 1);
-         Draw_Text (GOP, Boot_Plex_Font.Small_13, MX + Pad + 12, Y + 6,
-                    "CuBit Boot CA Fingerprint (SHA-256):", Col_Accent_Amber);
-         if CA_Fingerprint'Length > 0 then
-            declare
-               Show_Len : constant Natural := Natural'Min (CA_Fingerprint'Length, 64);
-            begin
-               Draw_Text (GOP, Boot_Plex_Font.Small_13, MX + Pad + 12, Y + 25,
-                          CA_Fingerprint (CA_Fingerprint'First .. CA_Fingerprint'First + Show_Len - 1),
-                          Col_Accent_Green);
-            end;
+         if Chain.Count > 0 then
+            Draw_Trust_Chain_Cards (GOP, Chain, MX + Pad, Y, MW - Pad * 2, Show_Details);
          else
-            Draw_Text (GOP, Boot_Plex_Font.Small_13, MX + Pad + 12, Y + 25,
-                       "(Staged EFI/CUBIT/KEYS/DB.AUTH + KEK.AUTH + PK.AUTH)", Col_Text_Muted);
+            Fill_Rect (GOP, MX + Pad, Y, MW - Pad * 2, 48, Col_Progress_Bg);
+            Draw_Bevel (GOP, MX + Pad, Y, MW - Pad * 2, 48, Raised => False, Thick => 1);
+            Draw_Text (GOP, Boot_Plex_Font.Small_13, MX + Pad + 12, Y + 6,
+                       "CuBitOS Boot Signing Authority Fingerprint (SHA-256):", Col_Accent_Amber);
+            if CA_Fingerprint'Length > 0 then
+               declare
+                  Show_Len : constant Natural := Natural'Min (CA_Fingerprint'Length, 64);
+               begin
+                  Draw_Text (GOP, Boot_Plex_Font.Small_13, MX + Pad + 12, Y + 25,
+                             CA_Fingerprint (CA_Fingerprint'First .. CA_Fingerprint'First + Show_Len - 1),
+                             Col_Accent_Green);
+               end;
+            end if;
          end if;
 
          KX := MX + Pad;
-         Draw_Keycap (GOP, KX, MY + MH - 40, "Lt/Rt", "Choose", KX);
-         Draw_Keycap (GOP, KX, MY + MH - 40, "Enter", "Confirm", KX);
-         Draw_Keycap (GOP, KX, MY + MH - 40, "Y", "Enroll", KX);
-         Draw_Keycap (GOP, KX, MY + MH - 40, "N", "Skip", KX);
+         Draw_Keycap (GOP, KX, MY + MH - 36, "Lt/Rt", "Choose", KX);
+         Draw_Keycap (GOP, KX, MY + MH - 36, "Enter", "Confirm", KX);
+         Draw_Keycap (GOP, KX, MY + MH - 36, "D",
+                      (if Show_Details then "Hide Details" else "Technical Details"), KX);
+         Draw_Keycap (GOP, KX, MY + MH - 36, "Esc", "Skip", KX);
       end if;
 
       Draw_Bevel_Button
         (GOP, MX + Pad, Btn_Y, Btn_W, Btn_H,
-         Label    => "Yes - Install CuBit CA & Reboot",
+         Label    => "Yes - Trust CuBitOS & Restart",
          Selected => Choose_Yes,
          Primary  => True);
       Draw_Bevel_Button
         (GOP, MX + Pad + Btn_W + 16, Btn_Y, Btn_W, Btn_H,
-         Label    => "No - Boot Without Enrolling",
+         Label    => "No - Skip for Now",
          Selected => not Choose_Yes,
          Primary  => False);
    end Render_Enroll_Modal;
 
    procedure Render_Enroll_Text
-     (CA_Fingerprint : String;
-      Choose_Yes     : Boolean)
+     (Chain          : CuBit_Trust_Chains.Trust_Chain;
+      CA_Fingerprint : String;
+      Choose_Yes     : Boolean;
+      Show_Details   : Boolean)
    is
+      Diagram_Buf : String (1 .. 2048);
+      Diagram_Len : Natural := 0;
    begin
       UEFI.Put_Line ("");
-      UEFI.Put_Line ("+------------------------------------------------------------------+");
-      UEFI.Put_Line ("| cubit-boot  |  UEFI Secure Boot Key Setup            [SetupMode] |");
-      UEFI.Put_Line ("+------------------------------------------------------------------+");
-      UEFI.Put_Line ("  UEFI Setup Mode is active (firmware Secure Boot keys are cleared).");
-      UEFI.Put_Line ("  Install CuBit Secure Boot CA (db, KEK, PK) into firmware & reboot?");
+      UEFI.Put_Line ("+--------------------------------------------------------------------+");
+      UEFI.Put_Line ("| CuBitOS Startup  |  Set Up Secure Boot          [First-Time Setup] |");
+      UEFI.Put_Line ("+--------------------------------------------------------------------+");
+      UEFI.Put_Line ("  Allow your computer to trust CuBitOS at startup?");
+      UEFI.Put_Line ("  Secure Boot is ready for a new signing authority.");
+      if Chain.Count > 0 then
+         CuBit_Trust_Chains.Format_Text (Chain, Diagram_Buf, Diagram_Len, Show_Details);
+         if Diagram_Len > 0 then
+            UEFI.Put (Diagram_Buf (1 .. Diagram_Len));
+         end if;
+      end if;
       if CA_Fingerprint'Length > 0 then
          UEFI.Put ("  CA SHA-256: ");
          UEFI.Put_Line (CA_Fingerprint);
       end if;
       if Choose_Yes then
-         UEFI.Put_Line ("  > [Yes - Install CuBit CA & Reboot]    [No - Boot Without Enrolling]");
+         UEFI.Put_Line ("  > [Yes - Trust CuBitOS & Restart]    [No - Skip for Now]");
       else
-         UEFI.Put_Line ("    [Yes - Install CuBit CA & Reboot]  > [No - Boot Without Enrolling]");
+         UEFI.Put_Line ("    [Yes - Trust CuBitOS & Restart]  > [No - Skip for Now]");
       end if;
-      UEFI.Put_Line ("--------------------------------------------------------------------");
-      UEFI.Put_Line ("Keys: [Left/Right or Tab] Choose  [Enter] Confirm  [Y] Yes  [N] No");
+      UEFI.Put_Line ("----------------------------------------------------------------------");
+      UEFI.Put_Line ("Keys: [Left/Right or Tab] Choose  [Enter] Confirm  [D] Details  [Y] Yes  [N] No");
    end Render_Enroll_Text;
 
    procedure Prompt_Secure_Boot_Enroll
      (GOP            : UEFI.GOP_Info;
+      Chain          : CuBit_Trust_Chains.Trust_Chain;
       CA_Fingerprint : String;
       Accepted       : out Boolean)
    is
-      Has_GOP    : constant Boolean := Has_Valid_GOP (GOP);
-      Choose_Yes : Boolean := True;
-      Key        : UEFI.Input_Key;
-      Got_Key    : Boolean;
+      Has_GOP      : constant Boolean := Has_Valid_GOP (GOP);
+      Choose_Yes   : Boolean := True;
+      Show_Details : Boolean := False;
+      Key          : UEFI.Input_Key;
+      Got_Key      : Boolean;
    begin
       Accepted := False;
       G_Splash_Active := False;
       G_Status_Active := False;
       if Has_GOP then
          G_Active_GOP := GOP;
-         Render_Enroll_Modal (GOP, CA_Fingerprint, True, Full_Redraw => True);
+         Render_Enroll_Modal (GOP, Chain, CA_Fingerprint, True, Show_Details, Full_Redraw => True);
       end if;
       --  Always emit serial prompt too so headless/automated testers can observe it
-      Render_Enroll_Text (CA_Fingerprint, True);
+      Render_Enroll_Text (Chain, CA_Fingerprint, True, Show_Details);
 
       loop
          UEFI.Read_Key (Key, Got_Key);
@@ -1273,15 +1417,22 @@ package body Boot_Picker is
             elsif Key.Unicode_Char = 13 or else Key.Unicode_Char = 10 then
                Accepted := Choose_Yes;
                return;
+            elsif Key.Unicode_Char = Character'Pos ('d') or else Key.Unicode_Char = Character'Pos ('D') then
+               Show_Details := not Show_Details;
+               if Has_GOP then
+                  Render_Enroll_Modal (GOP, Chain, CA_Fingerprint, Choose_Yes, Show_Details, Full_Redraw => True);
+               else
+                  Render_Enroll_Text (Chain, CA_Fingerprint, Choose_Yes, Show_Details);
+               end if;
             elsif Key.Scan_Code in 3 | 4 --  Right / Left arrows
               or else Key.Unicode_Char = 9 --  Tab
               or else Key.Unicode_Char in Character'Pos ('h') | Character'Pos ('l')
             then
                Choose_Yes := not Choose_Yes;
                if Has_GOP then
-                  Render_Enroll_Modal (GOP, CA_Fingerprint, Choose_Yes, Full_Redraw => False);
+                  Render_Enroll_Modal (GOP, Chain, CA_Fingerprint, Choose_Yes, Show_Details, Full_Redraw => False);
                else
-                  Render_Enroll_Text (CA_Fingerprint, Choose_Yes);
+                  Render_Enroll_Text (Chain, CA_Fingerprint, Choose_Yes, Show_Details);
                end if;
             end if;
          else

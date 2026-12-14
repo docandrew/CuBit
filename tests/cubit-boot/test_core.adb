@@ -23,6 +23,7 @@ with ELF_Loader;
 with Inflate_Streams;
 with CuBit_Boot_Info;
 with CuBit_Boot_Info.Reclaim;
+with CuBit_Trust_Chains;
 with SPARKNaCl;
 with SPARKTLSCrypto.Ed25519;
 with Storehouse;
@@ -551,6 +552,105 @@ procedure Test_Core is
       end;
    end Sign_File_CLI;
 
+   procedure Test_Trust_Chains_And_X509_Auth is
+      package TC renames CuBit_Trust_Chains;
+      use type TC.Link_Role;
+      use type TC.Link_Verdict;
+      Chain : TC.Trust_Chain := TC.Empty_Chain;
+      OK    : Boolean;
+      Out_S : String (1 .. 2048);
+      Out_N : Natural := 0;
+
+      CN_Text : constant String := "CuBitOS Boot CA";
+      Cert    : Boot_Policy.Byte_Array (0 .. 31) := [others => 0];
+      Auth    : Boot_Policy.Byte_Array (0 .. 159) := [others => 0];
+      Off, Len : Natural;
+      CN_Buf  : String (1 .. 64);
+      CN_Len  : Natural;
+      X509_GUID : constant Boot_Policy.Byte_Array (0 .. 15) :=
+        [16#A1#, 16#59#, 16#C0#, 16#A5#, 16#E4#, 16#94#, 16#A7#, 16#4A#,
+         16#87#, 16#B5#, 16#AB#, 16#15#, 16#5C#, 16#2B#, 16#F0#, 16#72#];
+   begin
+      Chain.Title := TC.Make_Text ("Test Provenance Chain");
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Artifact,
+          Relation        => TC.Rel_None,
+          Relation_Detail => TC.Empty_Text,
+          Subject         => TC.Make_Text ("CuBitOS Kernel 0.2.0"),
+          Detail_Line     => TC.Make_Text ("Key ID: " & TC.Text_Slice (TC.Format_Key_ID (16#ABCD_1234_5678_90EF#))),
+          Origin_Line     => TC.Make_Text ("Verified from boot manifest"),
+          Technical_Line  => TC.Make_Text ("com.cubit-os.kernel 0.2.0"),
+          Verdict         => TC.Verdict_Trusted),
+         OK);
+      pragma Assert (OK and then Chain.Count = 1);
+      pragma Assert (TC.Text_Slice (TC.Format_Key_ID (16#ABCD_1234_5678_90EF#)) = "0xabcd-1234-5678-90ef");
+      pragma Assert (TC.Text_Slice (TC.Format_Grouped_Hex ("a8bb3755227c5e21", 4)) = "a8bb-3755-227c-5e21");
+
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Authority,
+          Relation        => TC.Rel_Signed_By,
+          Relation_Detail => TC.Make_Text ("Ed25519"),
+          Subject         => TC.Make_Text ("CuBitOS Boot Signing Authority"),
+          Detail_Line     => TC.Make_Text ("Fingerprint: " & TC.Text_Slice (TC.Format_Grouped_Hex ("e3b0c44298fc1c14", 4))),
+          Origin_Line     => TC.Make_Text ("Built into CuBitOS startup software"),
+          Technical_Line  => TC.Make_Text ("X.509 CN: CuBitOS Boot CA"),
+          Verdict         => TC.Verdict_Needs_Approval),
+         OK);
+      pragma Assert (OK and then Chain.Count = 2);
+
+      TC.Format_Text (Chain, Out_S, Out_N, Show_Details => True);
+      pragma Assert (Out_N > 60 and then Out_N <= Out_S'Length);
+
+      --  Build synthetic DER certificate snippet: SEQUENCE { ... OID 2.5.4.3, UTF8String CN_Text }
+      Cert (0) := 16#30#;
+      Cert (1) := 30;
+      Cert (2) := 16#06#;
+      Cert (3) := 16#03#;
+      Cert (4) := 16#55#;
+      Cert (5) := 16#04#;
+      Cert (6) := 16#03#;
+      Cert (7) := 16#0C#;
+      Cert (8) := Unsigned_8 (CN_Text'Length);
+      for I in 0 .. CN_Text'Length - 1 loop
+         Cert (9 + I) := Unsigned_8 (Character'Pos (CN_Text (1 + I)));
+      end loop;
+
+      --  Build EFI_VARIABLE_AUTHENTICATION_2 + ESL + X.509 DER
+      Auth (16) := 32;      --  dwLength = 32
+      Auth (20) := 16#00#;  --  wRevision = 0x0200
+      Auth (21) := 16#02#;
+      Auth (22) := 16#F1#;  --  wCertificateType = 0x0EF1 (WIN_CERT_TYPE_EFI_GUID)
+      Auth (23) := 16#0E#;
+      for I in 0 .. 15 loop
+         Auth (48 + I) := X509_GUID (I);
+      end loop;
+      Auth (64) := 76;
+      Auth (72) := 48;
+      for I in 0 .. 31 loop
+         Auth (92 + I) := Cert (I);
+      end loop;
+
+      Boot_Policy.Extract_Auth_X509 (Auth (0 .. 123), Off, Len, OK);
+      pragma Assert (OK and then Off = 92 and then Len = 32);
+
+      declare
+         Extracted : Boot_Policy.Byte_Array (0 .. Len - 1);
+      begin
+         for I in 0 .. Len - 1 loop
+            Extracted (I) := Auth (Off + I);
+         end loop;
+         Boot_Policy.Extract_X509_CN (Extracted, CN_Buf, CN_Len);
+      end;
+      pragma Assert (CN_Len = CN_Text'Length and then CN_Buf (1 .. CN_Len) = CN_Text);
+
+      --  Wrong signature type GUID must be rejected
+      Auth (48) := 16#00#;
+      Boot_Policy.Extract_Auth_X509 (Auth (0 .. 123), Off, Len, OK);
+      pragma Assert (not OK and then Len = 0);
+   end Test_Trust_Chains_And_X509_Auth;
+
 begin
    if Ada.Command_Line.Argument_Count = 4
      and then Ada.Command_Line.Argument (1) = "--sign-ed25519"
@@ -572,5 +672,6 @@ begin
    Test_ELF_Loader;
    Test_CuBit_Boot_Info;
    Test_Boot_Policy;
+   Test_Trust_Chains_And_X509_Auth;
    Ada.Text_IO.Put_Line ("cubit-boot core unit tests: PASS");
 end Test_Core;

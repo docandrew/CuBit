@@ -21,6 +21,7 @@ with Boot_Policy;
 with Boot_Signature;
 with Boot_State;
 with CuBit_Boot_Info;
+with CuBit_Trust_Chains;
 with ELF_Loader;
 with Inflate_Streams;
 with SPARKNaCl;
@@ -719,6 +720,8 @@ package body Boot_Main is
      (SB  : in out UEFI.Secure_Boot_Info;
       GOP : UEFI.GOP_Info)
    is
+      package TC renames CuBit_Trust_Chains;
+      use type Boot_Policy.Embedded_Decode_Status;
       DB_Addr, DB_Size   : Unsigned_64 := 0;
       KEK_Addr, KEK_Size : Unsigned_64 := 0;
       PK_Addr, PK_Size   : Unsigned_64 := 0;
@@ -728,7 +731,28 @@ package body Boot_Main is
       Fpr_Len            : Natural := 0;
       Fpr_OK             : Boolean := False;
       Trim_Len           : Natural := 0;
+      Computed_Hex       : Storehouse.Hex.Text := [others => '0'];
+      Cert_CN            : String (1 .. 64) := [others => ' '];
+      Cert_CN_Len        : Natural := 0;
+      Cert_OK            : Boolean := False;
+      Slot_Copy          : Boot_Policy.Embedded_Slot_Bytes_Array;
+      Emb                : Boot_Policy.Decoded_Embedded_Anchor;
+      Chain              : TC.Trust_Chain := TC.Empty_Chain;
+      Add_OK             : Boolean := False;
       Max_Auth_Bytes     : constant Unsigned_64 := 65536;
+
+      procedure Cleanup_Auth_Buffers is
+      begin
+         if DB_Addr /= 0 then
+            UEFI.Free_Pages (DB_Addr, (DB_Size + 4095) / 4096);
+         end if;
+         if KEK_Addr /= 0 then
+            UEFI.Free_Pages (KEK_Addr, (KEK_Size + 4095) / 4096);
+         end if;
+         if PK_Addr /= 0 then
+            UEFI.Free_Pages (PK_Addr, (PK_Size + 4095) / 4096);
+         end if;
+      end Cleanup_Auth_Buffers;
    begin
       if not (SB.Setup_Mode_Known and then SB.Setup_Mode_On) then
          return;
@@ -740,7 +764,71 @@ package body Boot_Main is
          return;
       end if;
 
-      --  Optional human-readable CuBit Boot CA SHA-256 fingerprint for user verification
+      --  Load staged authenticated variable bundles BEFORE prompting so we
+      --  compute the X.509 CA SHA-256 and Subject CN directly from DB.AUT
+      --  (never trusting plain-text CA.FPR on the writable ESP).
+      UEFI.Read_ESP_File_Allocated
+        ("\EFI\CUBIT\KEYS\DB.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, DB_Addr, DB_Size, OK);
+      if not OK or else DB_Size = 0 then
+         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\DB.AUT; aborting enrollment");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/DB.AUT.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+      UEFI.Read_ESP_File_Allocated
+        ("\EFI\CUBIT\KEYS\KEK.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, KEK_Addr, KEK_Size, OK);
+      if not OK or else KEK_Size = 0 then
+         Cleanup_Auth_Buffers;
+         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\KEK.AUT; aborting enrollment");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/KEK.AUT.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+      UEFI.Read_ESP_File_Allocated
+        ("\EFI\CUBIT\KEYS\PK.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, PK_Addr, PK_Size, OK);
+      if not OK or else PK_Size = 0 then
+         Cleanup_Auth_Buffers;
+         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\PK.AUT; aborting enrollment");
+         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/PK.AUT.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+
+      --  Extract X.509 DER cert directly from DB.AUT and hash it with SHA-256
+      declare
+         DB_Bytes   : constant Boot_Policy.Byte_Array (0 .. Natural (DB_Size) - 1)
+           with Import, Address => To_Address (Integer_Address (DB_Addr));
+         Cert_First : Natural := 0;
+         Cert_Len   : Natural := 0;
+      begin
+         Boot_Policy.Extract_Auth_X509 (DB_Bytes, Cert_First, Cert_Len, Cert_OK);
+         if Cert_OK then
+            declare
+               Cert_Slice : constant Boot_Policy.Byte_Array (0 .. Cert_Len - 1) :=
+                 DB_Bytes (Cert_First .. Cert_First + Cert_Len - 1);
+               Hash_Bytes : constant Storehouse.Byte_Array (1 .. Cert_Len)
+                 with Import, Address => To_Address (Integer_Address (DB_Addr + Unsigned_64 (Cert_First)));
+               Ctx : Storehouse.Hashing.Context;
+               Dig : Storehouse.Digest;
+            begin
+               Storehouse.Hashing.Start (Ctx);
+               Storehouse.Hashing.Add (Ctx, Hash_Bytes);
+               Storehouse.Hashing.Finish (Ctx, Dig);
+               Computed_Hex := Storehouse.Hex.Image (Dig);
+               Boot_Policy.Extract_X509_CN (Cert_Slice, Cert_CN, Cert_CN_Len);
+            end;
+         end if;
+      end;
+
+      if not Cert_OK then
+         Cleanup_Auth_Buffers;
+         UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: malformed DB.AUT X.509 certificate bundle");
+         Boot_Picker.Show_Error (GOP, "Security Refusal", "DB.AUT does not contain a valid X.509 CA certificate.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+
+      --  Cross-check optional CA.FPR against the computed DB.AUT X.509 SHA-256
       if UEFI.ESP_File_Exists ("\EFI\CUBIT\KEYS\CA.FPR") then
          UEFI.Read_ESP_File ("\EFI\CUBIT\KEYS\CA.FPR", Fpr_Buf, Fpr_Len, Fpr_OK);
          if Fpr_OK then
@@ -753,16 +841,80 @@ package body Boot_Main is
             loop
                Trim_Len := Trim_Len - 1;
             end loop;
+            if Trim_Len = 64 and then Fpr_Buf (1 .. 64) /= Computed_Hex then
+               Cleanup_Auth_Buffers;
+               UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: CA.FPR does not match DB.AUT X.509 SHA-256!");
+               Boot_Picker.Show_Error
+                 (GOP, "Security Refusal",
+                  "CA.FPR disagrees with the actual X.509 certificate inside DB.AUT.");
+               UEFI.Stall_Ms (3000);
+               return;
+            end if;
          end if;
       end if;
+
+      --  Inspect embedded Ed25519 anchor inside BOOTX64.EFI to display full chain
+      for I in Boot_Policy.Slot_Index loop
+         Slot_Copy (I) := Embedded_Anchor_Raw (I);
+      end loop;
+      Boot_Policy.Decode_Embedded_Anchor (Slot_Copy, Emb);
+
+      --  Build plain-English 3-card Provenance & Trust Chain (TRUST-001.1)
+      --  Technical crypto metadata lives in Technical_Line (revealed via 'D').
+      Chain.Title := TC.Make_Text ("CuBitOS Startup Trust Chain");
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Loader,
+          Relation        => TC.Rel_None,
+          Relation_Detail => TC.Empty_Text,
+          Subject         => TC.Make_Text ("CuBitOS Startup Software"),
+          Detail_Line     => TC.Make_Text ("Checks your operating system and kernel before starting your computer"),
+          Origin_Line     => TC.Empty_Text,
+          Technical_Line  =>
+            (if Emb.Status = Boot_Policy.Anchor_Present
+             then TC.Make_Text ("BOOTX64.EFI v0.4  |  Embedded Ed25519 Kernel Anchor: "
+                                & TC.Text_Slice (TC.Format_Key_ID (Emb.Key_ID)))
+             else TC.Make_Text ("BOOTX64.EFI v0.4  |  No embedded kernel trust anchor")),
+          Verdict         => (if Emb.Status = Boot_Policy.Anchor_Present
+                              then TC.Verdict_Trusted
+                              else TC.Verdict_Dev_Build)),
+         Add_OK);
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Authority,
+          Relation        => TC.Rel_Signed_By,
+          Relation_Detail => TC.Make_Text ("RSA-2048 Authenticode"),
+          Subject         => TC.Make_Text ("CuBitOS Boot Signing Authority"),
+          Detail_Line     => TC.Make_Text ("Certificate fingerprint verified directly from installer (cannot be faked)"),
+          Origin_Line     => TC.Make_Text ("Fingerprint: " & TC.Text_Slice (TC.Format_Grouped_Hex (Computed_Hex, 16))),
+          Technical_Line  => TC.Make_Text
+            ("X.509 CN: "
+             & (if Cert_CN_Len > 0 then Cert_CN (1 .. Cert_CN_Len) else "CuBitOS Boot Signing CA (db)")
+             & "  |  Parsed directly from staged DB.AUT"),
+          Verdict         => TC.Verdict_Trusted),
+         Add_OK);
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Trust_Root,
+          Relation        => TC.Rel_Enroll_Into,
+          Relation_Detail => TC.Make_Text ("UEFI NVRAM db -> KEK -> PK"),
+          Subject         => TC.Make_Text ("Your Computer's Secure Boot"),
+          Detail_Line     => TC.Make_Text ("Once you approve and restart, your computer will block untrusted startup software"),
+          Origin_Line     => TC.Empty_Text,
+          Technical_Line  => TC.Make_Text ("Transitions UEFI SetupMode=on -> User Mode (SecureBoot=on) & reboots"),
+          Verdict         => TC.Verdict_Needs_Approval),
+         Add_OK);
+      pragma Unreferenced (Add_OK);
 
       UEFI.Put_Line ("cubit-boot: UEFI SetupMode=on with staged key bundle; prompting user for CA enrollment");
       Boot_Picker.Prompt_Secure_Boot_Enroll
         (GOP            => GOP,
-         CA_Fingerprint => (if Trim_Len > 0 then Fpr_Buf (1 .. Trim_Len) else ""),
+         Chain          => Chain,
+         CA_Fingerprint => Computed_Hex,
          Accepted       => Accepted);
 
       if not Accepted then
+         Cleanup_Auth_Buffers;
          UEFI.Put_Line ("cubit-boot: user declined Secure Boot CA enrollment; continuing boot");
          return;
       end if;
@@ -770,33 +922,9 @@ package body Boot_Main is
       Boot_Picker.Show_Status (GOP, "Enrolling CuBit Secure Boot keys (db, KEK, PK) into firmware...");
       UEFI.Put_Line ("cubit-boot: user approved CA enrollment; writing db -> KEK -> PK");
 
-      UEFI.Read_ESP_File_Allocated
-        ("\EFI\CUBIT\KEYS\DB.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, DB_Addr, DB_Size, OK);
-      if not OK then
-         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\DB.AUT; aborting enrollment");
-         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/DB.AUT.");
-         UEFI.Stall_Ms (3000);
-         return;
-      end if;
-      UEFI.Read_ESP_File_Allocated
-        ("\EFI\CUBIT\KEYS\KEK.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, KEK_Addr, KEK_Size, OK);
-      if not OK then
-         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\KEK.AUT; aborting enrollment");
-         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/KEK.AUT.");
-         UEFI.Stall_Ms (3000);
-         return;
-      end if;
-      UEFI.Read_ESP_File_Allocated
-        ("\EFI\CUBIT\KEYS\PK.AUT", Min_Staging_Addr, Max_Staging_Addr, Max_Auth_Bytes, PK_Addr, PK_Size, OK);
-      if not OK then
-         UEFI.Put_Line ("cubit-boot: ERROR reading \EFI\CUBIT\KEYS\PK.AUT; aborting enrollment");
-         Boot_Picker.Show_Error (GOP, "Enrollment Failed", "Could not read EFI/CUBIT/KEYS/PK.AUT.");
-         UEFI.Stall_Ms (3000);
-         return;
-      end if;
-
       UEFI.Enroll_Secure_Boot_Variable ("db", Is_Image_DB => True, Data_Addr => DB_Addr, Data_Len => DB_Size, OK => OK);
       if not OK then
+         Cleanup_Auth_Buffers;
          UEFI.Put_Line ("cubit-boot: ERROR enrolling db; refusing to write PK");
          Boot_Picker.Show_Error (GOP, "Enrollment Failed", "UEFI firmware rejected db key database update.");
          UEFI.Stall_Ms (3000);
@@ -806,6 +934,7 @@ package body Boot_Main is
 
       UEFI.Enroll_Secure_Boot_Variable ("KEK", Is_Image_DB => False, Data_Addr => KEK_Addr, Data_Len => KEK_Size, OK => OK);
       if not OK then
+         Cleanup_Auth_Buffers;
          UEFI.Put_Line ("cubit-boot: ERROR enrolling KEK; refusing to write PK");
          Boot_Picker.Show_Error (GOP, "Enrollment Failed", "UEFI firmware rejected KEK update.");
          UEFI.Stall_Ms (3000);
@@ -815,11 +944,13 @@ package body Boot_Main is
 
       UEFI.Enroll_Secure_Boot_Variable ("PK", Is_Image_DB => False, Data_Addr => PK_Addr, Data_Len => PK_Size, OK => OK);
       if not OK then
+         Cleanup_Auth_Buffers;
          UEFI.Put_Line ("cubit-boot: ERROR enrolling PK");
          Boot_Picker.Show_Error (GOP, "Enrollment Failed", "UEFI firmware rejected Platform Key (PK) update.");
          UEFI.Stall_Ms (3000);
          return;
       end if;
+      Cleanup_Auth_Buffers;
       UEFI.Put_Line ("cubit-boot: enrolled Secure Boot PK (transitioned to User Mode)");
       UEFI.Query_Secure_Boot (SB);
       UEFI.Put_Line ("CUBIT-BOOT: SECUREBOOT ENROLLED; REBOOTING");

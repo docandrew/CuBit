@@ -90,6 +90,9 @@ package body Kernel_Signature_ABI with SPARK_Mode is
          Out_Buf (32 + I) := Hdr.ELF_SHA384 (I);
       end loop;
 
+      --  Header bytes 80..119 remain zero-reserved; 120..127 hold Signed_At_Unix.
+      Put_U64 (Out_Buf, 120, Hdr.Signed_At_Unix);
+
       for I in 0 .. Natural (Exp_Sig) - 1 loop
          Out_Buf (Header_Bytes + I) := Sig (I);
       end loop;
@@ -157,7 +160,7 @@ package body Kernel_Signature_ABI with SPARK_Mode is
          return;
       end if;
 
-      for I in 80 .. 127 loop
+      for I in 80 .. 119 loop
          if Buf (I) /= 0 then
             Verdict := Env_Reserved_Nonzero;
             return;
@@ -167,6 +170,7 @@ package body Kernel_Signature_ABI with SPARK_Mode is
       for I in 0 .. Digest_Bytes - 1 loop
          Hdr.ELF_SHA384 (I) := Buf (32 + I);
       end loop;
+      Hdr.Signed_At_Unix := Get_U64 (Buf, 120);
 
       Sig_Start := Header_Bytes;
       Sig_Len   := Natural (Exp_Sig);
