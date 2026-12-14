@@ -192,12 +192,22 @@ begin
     else
         Boot_Info.Read_Information (magic, bootInfoPhysical);
         Kernel_Crypto.Enroll_From_Boot_Info
-          (Secure_Boot_On  => Boot_Info.Secure_Boot_Enabled,
-           Has_Anchor      => Boot_Info.Has_Trust_Anchor,
-           Embedded        => Boot_Info.Trust_Anchor_Embedded,
-           Manifest_Signed => Boot_Info.Boot_Manifest_Signed,
-           Anchor          => Boot_Info.Boot_Trust_Anchor,
-           Min_SVN         => Boot_Info.Min_Security_Version);
+          (Secure_Boot_On   => Boot_Info.Secure_Boot_Enabled,
+           Has_Anchor       => Boot_Info.Has_Trust_Anchor,
+           Embedded         => Boot_Info.Trust_Anchor_Embedded,
+           Manifest_Signed  => Boot_Info.Boot_Manifest_Signed,
+           Anchor           => Boot_Info.Boot_Trust_Anchor,
+           Min_SVN          => Boot_Info.Min_Security_Version,
+           PreBoot_DMA_Prot => Boot_Info.PreBoot_DMA_Protected,
+           Has_Next_Anchor  => Boot_Info.Has_Next_Trust_Anchor,
+           Next_Anchor_Rec  => Boot_Info.Next_Trust_Anchor);
+        if Kernel_Crypto.Has_Next_Anchor then
+            print ("Boot rotation trust anchor enrolled: Ed25519 key_id=");
+            println (Kernel_Crypto.Next_Rotation_Anchor.Key_ID);
+        end if;
+        if Boot_Info.PreBoot_DMA_Protected then
+            println ("Boot pre-boot VT-d DMA protection: ACTIVE (zero pre-kernel DMA window)");
+        end if;
         if Kernel_Crypto.Signing_Required then
             Kernel_Crypto.Advance_Min_SVN (Build.SECURITY_VERSION);
         end if;

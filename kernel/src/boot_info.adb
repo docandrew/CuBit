@@ -56,7 +56,10 @@ package body Boot_Info with SPARK_Mode => On is
     bootHasTrustAnchor      : Boolean := False;
     bootTrustAnchorEmbedded : Boolean := False;
     bootManifestSigned      : Boolean := False;
+    bootPreBootDMAProtected : Boolean := False;
     bootTrustAnchor         : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
+    bootHasNextAnchor       : Boolean := False;
+    bootNextTrustAnchor     : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
 
     extraReservations      : array (1 .. Max_Extra_Reservations) of Page_Span;
     extraReservationCount  : Natural := 0;
@@ -104,8 +107,21 @@ package body Boot_Info with SPARK_Mode => On is
       (savedRawValid and then bootManifestSigned)
       with SPARK_Mode => Off;
 
+    function PreBoot_DMA_Protected return Boolean is
+      (savedRawValid and then bootPreBootDMAProtected)
+      with SPARK_Mode => Off;
+
     function Boot_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record is
       (if savedRawValid and then bootHasTrustAnchor then bootTrustAnchor
+       else (others => <>))
+      with SPARK_Mode => Off;
+
+    function Has_Next_Trust_Anchor return Boolean is
+      (savedRawValid and then bootHasNextAnchor)
+      with SPARK_Mode => Off;
+
+    function Next_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record is
+      (if savedRawValid and then bootHasNextAnchor then bootNextTrustAnchor
        else (others => <>))
       with SPARK_Mode => Off;
 
@@ -308,10 +324,19 @@ package body Boot_Info with SPARK_Mode => On is
           (Raw.Head.Flags and CuBit_Boot_Info.Flag_Trust_Anchor_Embedded) /= 0;
         bootManifestSigned :=
           (Raw.Head.Flags and CuBit_Boot_Info.Flag_Boot_Manifest_Signed) /= 0;
+        bootPreBootDMAProtected :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_PreBoot_DMA_Protected) /= 0;
         if bootHasTrustAnchor then
             bootTrustAnchor := Raw.Trust_Anchor;
         else
             bootTrustAnchor := (others => <>);
+        end if;
+        bootHasNextAnchor :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Has_Next_Anchor) /= 0;
+        if bootHasNextAnchor then
+            bootNextTrustAnchor := Raw.Next_Trust_Anchor;
+        else
+            bootNextTrustAnchor := (others => <>);
         end if;
 
         --  Snapshot boot module descriptors into kernel-owned storage

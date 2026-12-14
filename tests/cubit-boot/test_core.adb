@@ -23,6 +23,9 @@ with ELF_Loader;
 with Inflate_Streams;
 with CuBit_Boot_Info;
 with CuBit_Boot_Info.Reclaim;
+with Firmware_Tables;
+with Firmware_Tables.TPM2;
+with TPM2_Protocol;
 with CuBit_Trust_Chains;
 with CuBit_Gatekeeper_Policy;
 with SPARKNaCl;
@@ -710,6 +713,158 @@ procedure Test_Core is
       begin
          Boot_Config.Parse (Min_CCL, Cfg, St);
          pragma Assert (St = Boot_Config.Valid and then Cfg.Min_Generation = 3);
+      end;
+
+      --  BOOT-001.12 Part 2: Pure SPARK DMAR DRHD pre-boot extraction
+      declare
+         --  48-byte DMAR header + 24-byte display-only DRHD (00:02.0) + 16-byte INCLUDE_PCI_ALL DRHD = 88 bytes
+         Buf  : Firmware_Tables.Bytes (1 .. 88) := [others => 0];
+         Plan : Boot_Policy.PreBoot_DRHD_Plan;
+         Sum  : Unsigned_8 := 0;
+
+         procedure Put_LE64 (Pos : Positive; V : Unsigned_64) is
+         begin
+            for K in 0 .. 7 loop
+               Buf (Pos + K) := Unsigned_8 (Shift_Right (V, K * 8) and 16#FF#);
+            end loop;
+         end Put_LE64;
+      begin
+         Buf (1) := Character'Pos ('D');
+         Buf (2) := Character'Pos ('M');
+         Buf (3) := Character'Pos ('A');
+         Buf (4) := Character'Pos ('R');
+         Buf (5) := 88; --  Length LE32
+         Buf (9) := 1;  --  Revision
+         Buf (37) := 38; --  Host address width (39-bit)
+         Buf (38) := 16#05#; --  INTR_REMAP | DMA_CTRL_PLATFORM_OPT_IN_FLAG (bit 2)
+
+         --  Record 1 (offset 48, len 24): DRHD for display-only 00:02.0 (MUST be skipped)
+         Buf (49) := 0; Buf (50) := 0; --  Type 0 (DRHD)
+         Buf (51) := 24; Buf (52) := 0; --  Length 24
+         Buf (53) := 0; --  Flags: NOT INCLUDE_PCI_ALL
+         Put_LE64 (57, 16#FED9_0000#);
+         --  Device scope (offset 64, len 8): Endpoint (1), len 8, bus 0, dev 2, fn 0
+         Buf (65) := 1; Buf (66) := 8; Buf (69) := 0; Buf (70) := 0; Buf (71) := 2; Buf (72) := 0;
+
+         --  Record 2 (offset 72, len 16): DRHD INCLUDE_PCI_ALL at 0xFED91000 (MUST be admitted)
+         Buf (73) := 0; Buf (74) := 0; --  Type 0 (DRHD)
+         Buf (75) := 16; Buf (76) := 0; --  Length 16
+         Buf (77) := 1; --  Flags: INCLUDE_PCI_ALL
+         Put_LE64 (81, 16#FED9_1000#);
+
+         for I in Buf'Range loop
+            Sum := Sum + Buf (I);
+         end loop;
+         Buf (10) := 0 - Sum; --  ACPI checksum byte
+
+         Boot_Policy.Extract_PreBoot_DRHDs (Buf, Plan);
+         pragma Assert (Plan.Valid);
+         pragma Assert (Plan.Opt_In);
+         pragma Assert (Plan.Count = 1);
+         pragma Assert (Plan.Units (1).Register_Base = 16#FED9_1000#);
+         pragma Assert (Plan.Units (1).Include_All);
+
+         --  Corrupt checksum -> MUST reject
+         Buf (10) := Buf (10) xor 16#01#;
+         Boot_Policy.Extract_PreBoot_DRHDs (Buf, Plan);
+         pragma Assert (not Plan.Valid and then Plan.Count = 0);
+      end;
+
+      --  BOOT-001.10: Pure SPARK ACPI TPM2 decoder & TPM2_Protocol command/response marshaler
+      declare
+         package FT renames Firmware_Tables.TPM2;
+         package TP renames TPM2_Protocol;
+         use type FT.Interface_Kind;
+         Tab : Firmware_Tables.Bytes (1 .. 52) := [others => 0];
+         Sum : Unsigned_8 := 0;
+         D   : FT.Descriptor;
+         Cmd : TP.Byte_Array (0 .. 191);
+         Len : Natural;
+         D256 : constant TP.Bytes_32 := [for I in 0 .. 31 => Unsigned_8 (I + 1)];
+         D384 : constant TP.Bytes_48 := [for I in 0 .. 47 => Unsigned_8 (I + 16#40#)];
+         Key_Name : constant TP.Byte_Array (0 .. 33) := [0 => 16#00#, 1 => 16#0B#, others => 16#5A#];
+      begin
+         Tab (1) := Character'Pos ('T');
+         Tab (2) := Character'Pos ('P');
+         Tab (3) := Character'Pos ('M');
+         Tab (4) := Character'Pos ('2');
+         Tab (5) := 52; --  Length LE32
+         Tab (9) := 4;  --  Revision
+         --  Control_Area_Address = 0xFED40040 (CRB offset 0x40 in page 0xFED40000)
+         Tab (41) := 16#40#; Tab (42) := 16#00#; Tab (43) := 16#D4#; Tab (44) := 16#FE#;
+         Tab (49) := 7; --  Start_Method = 7 (CRB)
+         for I in Tab'Range loop
+            Sum := Sum + Tab (I);
+         end loop;
+         Tab (10) := 0 - Sum;
+         D := FT.Decode (Tab, 16#0000_FFFF_FFFF_FFFF#);
+         pragma Assert (D.Valid and then D.Kind = FT.CRB
+                        and then D.MMIO_Base = 16#FED4_0000#
+                        and then D.Control_Area_Address = 16#FED4_0040#);
+
+         --  PCR_Read(11, SHA256) wire format check
+         TP.Build_PCR_Read (11, TP.TPM_ALG_SHA256, Cmd, Len);
+         pragma Assert (Len = 20 and then Cmd (17) = 0 and then Cmd (18) = 16#08# and then Cmd (19) = 0);
+
+         --  PCR_Extend dual bank (SHA-256 + SHA-384) wire format check
+         TP.Build_PCR_Extend_Dual (11, D256, D384, Cmd, Len);
+         pragma Assert (Len = 115 and then Cmd (0) = 16#80# and then Cmd (1) = 16#02#
+                        and then Cmd (13) = 11 and then Cmd (30) = 2);
+
+         --  PolicyPCR, PolicyAuthorize & Quote builders
+         TP.Build_Policy_PCR_SHA256 (16#0300_0001#, 11, D256, Cmd, Len);
+         pragma Assert (Len = 58);
+         TP.Build_Policy_Authorize_SHA256 (16#0300_0001#, D256, Key_Name, D256, 16#4000_0007#, Cmd, Len);
+         pragma Assert (Len = 126);
+         TP.Build_Quote_SHA256 (16#8101_0001#, 11, D256, Cmd, Len);
+         pragma Assert (Len = 73);
+
+         --  Parse a valid TPM2_PCR_Read SHA-256 response
+         declare
+            Resp : TP.Byte_Array (0 .. 65) := [others => 0];
+            Upd  : Unsigned_32;
+            OutD : TP.Bytes_32;
+            OK   : Boolean;
+         begin
+            Resp (0) := 16#80#; Resp (1) := 16#01#;
+            Resp (5) := 66; --  responseSize = 66
+            Resp (13) := 5; --  pcrUpdateCounter = 5
+            Resp (17) := 1; --  pcrSelectionOut.count = 1
+            Resp (19) := 16#0B#; Resp (20) := 3; Resp (22) := 16#08#;
+            Resp (27) := 1; --  pcrValues.count = 1
+            Resp (29) := 32; --  digest size = 32
+            for I in 0 .. 31 loop
+               Resp (30 + I) := Unsigned_8 (16#A0# + I);
+            end loop;
+            TP.Parse_PCR_Read_SHA256 (Resp, Upd, OutD, OK);
+            pragma Assert (OK and then Upd = 5 and then OutD (0) = 16#A0# and then OutD (31) = 16#BF#);
+         end;
+      end;
+
+      --  BOOT-001.13: Dual-slot CBANCH02 rotation anchor decoding
+      declare
+         use type Boot_Policy.Embedded_Decode_Status;
+         Slot : Boot_Policy.Embedded_Slot_Bytes_Array := [others => 0];
+         Dec  : Boot_Policy.Decoded_Embedded_Anchor;
+         Lead : constant String := "CBANCH02";
+         Trl  : constant String := "ENDANCH2";
+      begin
+         for I in 0 .. 7 loop
+            Slot (I)      := Unsigned_8 (Character'Pos (Lead (1 + I)));
+            Slot (56 + I) := Unsigned_8 (Character'Pos (Trl (1 + I)));
+         end loop;
+         Slot (8) := 1; --  Version 1
+         Boot_Policy.Decode_Next_Embedded_Anchor (Slot, Dec);
+         pragma Assert (Dec.Status = Boot_Policy.Anchor_Absent);
+
+         --  Enrolled rotation key
+         Slot (10) := 1;  --  Ed25519
+         Slot (12) := 32; --  Key_Bytes
+         Slot (14) := 1;  --  Enrolled
+         Slot (16) := 16#77#; --  Key_ID /= 0
+         Slot (24) := 16#42#; --  non-zero pubkey byte
+         Boot_Policy.Decode_Next_Embedded_Anchor (Slot, Dec);
+         pragma Assert (Dec.Status = Boot_Policy.Anchor_Present and then Dec.Key_ID = 16#77#);
       end;
    end Test_Trust_Chains_And_X509_Auth;
 

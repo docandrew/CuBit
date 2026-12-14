@@ -9,7 +9,7 @@ project CuBit is
     for Source_Dirs use ("src", "src/services", "../shared/firmware", "../shared/hardware",
                          "../shared/time", "../shared/interrupts", "../shared/boot",
                          "../shared/handoff", "../shared/launch", "../shared/publications",
-                         "../shared/capabilities",
+                         "../shared/capabilities", "../shared/tpm2",
                          Crates & "sparknacl/src",
                          Crates & "sparktlscrypto/src",
                          Crates & "sparktlscrypto/src/tiers/disabled");
@@ -77,6 +77,7 @@ project CuBit is
         for Switches ("sparktlscrypto-ed25519_base_scan.adb") use Upstream_Switches;
         for Switches ("sparktlscrypto-ed25519_base_table.adb") use Upstream_Switches;
         for Switches ("sparktlscrypto-ed25519.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-hashing-sha256.adb") use Upstream_Switches;
     end Compiler;
 
     -- For binder

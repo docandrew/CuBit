@@ -23,6 +23,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit_Boot_Info;
+with Firmware_Tables;
 with SPARKNaCl;
 
 package Boot_Policy with SPARK_Mode => On, Pure is
@@ -48,6 +49,17 @@ package Boot_Policy with SPARK_Mode => On, Pure is
    end record;
 
    procedure Decode_Embedded_Anchor
+     (Raw    : Embedded_Slot_Bytes_Array;
+      Anchor : out Decoded_Embedded_Anchor)
+   with Post =>
+     (if Anchor.Status = Anchor_Present then
+        Anchor.Algorithm = CuBit_Boot_Info.Trust_Alg_Ed25519
+        and then Anchor.Key_Bytes = 32
+        and then Anchor.Key_ID /= 0);
+
+   --  BOOT-001.13: Decode the optional secondary/next rotation trust-anchor
+   --  slot (CBANCH02..ENDANCH2) in BOOTX64.EFI .rodata.
+   procedure Decode_Next_Embedded_Anchor
      (Raw    : Embedded_Slot_Bytes_Array;
       Anchor : out Decoded_Embedded_Anchor)
    with Post =>
@@ -218,5 +230,40 @@ package Boot_Policy with SPARK_Mode => On, Pure is
    with Pre  => Cert'First = 0 and then Cert'Length <= 65536
                 and then CN'First = 1 and then CN'Length >= 64,
         Post => CN_Len <= 64 and then CN_Len <= CN'Length;
+
+   --  BOOT-001.12 Part 2: Pure SPARK ACPI DMAR extractor for pre-boot Intel
+   --  VT-d DMA protection right after ExitBootServices. Validates table extent
+   --  and checksum via Firmware_Tables.DMAR, skips display-only (00:02.0) DRHD
+   --  units so GOP scanout stays alive, and guarantees every returned MMIO base
+   --  is non-zero, 4 KiB page-aligned, and within 48-bit physical address space.
+   Max_PreBoot_DRHDs : constant := 8;
+   Max_DRHD_Base     : constant Unsigned_64 := 16#0001_0000_0000_0000#;
+
+   type PreBoot_DRHD_Unit is record
+      Register_Base : Unsigned_64 := 0;
+      Include_All   : Boolean     := False;
+   end record;
+
+   subtype PreBoot_DRHD_Index is Positive range 1 .. Max_PreBoot_DRHDs;
+   subtype PreBoot_DRHD_Count is Natural range 0 .. Max_PreBoot_DRHDs;
+   type PreBoot_DRHD_Array is array (PreBoot_DRHD_Index) of PreBoot_DRHD_Unit;
+
+   type PreBoot_DRHD_Plan is record
+      Valid  : Boolean            := False;
+      Opt_In : Boolean            := False;
+      Count  : PreBoot_DRHD_Count := 0;
+      Units  : PreBoot_DRHD_Array := [others => <>];
+   end record;
+
+   procedure Extract_PreBoot_DRHDs
+     (DMAR_Data : Firmware_Tables.Bytes;
+      Plan      : out PreBoot_DRHD_Plan)
+   with Pre  => DMAR_Data'Length <= 65_536,
+        Post =>
+          (if not Plan.Valid then Plan.Count = 0
+           else (for all I in 1 .. Plan.Count =>
+                   Plan.Units (I).Register_Base /= 0
+                   and then (Plan.Units (I).Register_Base mod 4096) = 0
+                   and then Plan.Units (I).Register_Base < Max_DRHD_Base));
 
 end Boot_Policy;

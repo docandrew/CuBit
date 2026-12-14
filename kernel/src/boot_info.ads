@@ -87,7 +87,10 @@ is
     function Has_Trust_Anchor return Boolean;
     function Trust_Anchor_Embedded return Boolean;
     function Boot_Manifest_Signed return Boolean;
+    function PreBoot_DMA_Protected return Boolean;
     function Boot_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record;
+    function Has_Next_Trust_Anchor return Boolean;
+    function Next_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record;
 
     Boot_Records : constant := 2;
     subtype Boot_Memory_Map is MemoryAreas.MemoryAreaArray

@@ -17,6 +17,7 @@ with Firmware_Tables.Snapshots.Transfers;
 with Firmware_Tables.Exposure;
 with Firmware_Tables.Remapping;
 with Firmware_Tables.Power_Registers;
+with Firmware_Tables.TPM2;
 
 -- Firmware-table overlays are Ada; no blanket SPARK claim for this package.
 package acpi is
@@ -32,6 +33,8 @@ package acpi is
     ioapicGSIBase : Unsigned_32 := 0;
     -- Checked HPET register window, zero when firmware advertises none.
     hpetAddr    : Virtmem.PhysAddress := 0;
+    -- Checked ACPI TPM2 descriptor (BOOT-001.10), Valid=False when absent.
+    tpm2Desc    : Firmware_Tables.TPM2.Descriptor := (Valid => False);
     -- The FACS (ACPI Global Lock) the FADT names: X_FIRMWARE_CTRL when the
     -- FADT is long enough and it is nonzero, else FIRMWARE_CTRL; zero when
     -- there is none. Physical_Ranges' control page (firmware memory).

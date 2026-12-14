@@ -22,6 +22,7 @@ with Debug_Sessions;
 with Device_Interrupts;
 with Device_Memory_Diagnostics;
 with DMA_Remapping;
+with TPM2_Driver;
 with ELF_Loader;
 with Hotswap_Continuations;
 with Hotswap_Quiesce;
@@ -158,8 +159,11 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         Rollback_Buf_Phys  : Virtmem.PhysAddress := 0;
         Rollback_Buf_Order : BuddyAllocator.Order := 0;
         Rollback_Buf_Bytes : Unsigned_64 := 0;
-        Active_Min_SVN     : Unsigned_32 := 0;
+        Active_Min_SVN       : Unsigned_32 := 0;
+        Candidate_ELF_SHA384 : Kernel_Signature_ABI.SHA384_Digest := [others => 0];
     end record;
+
+    Staged_ELF_SHA384 : Kernel_Signature_ABI.SHA384_Digest := [others => 0];
 
     Adopted_Cutover_Meta : Cutover_Meta_Record;
 
@@ -365,25 +369,42 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             declare
                 Verified_Alg : Unsigned_16 := Kernel_Signature_ABI.Alg_None;
             begin
-                if Sig_Virt = System.Null_Address
-                  or else Sig_Bytes = 0
-                  or else not Kernel_Crypto.Verify_ELF_Signature
-                    (ELF_Addr     => ELF_Virt,
-                     ELF_Bytes    => ELF_Bytes,
-                     Env_Addr     => Sig_Virt,
-                     Env_Bytes    => Sig_Bytes,
-                     Anchor       => Kernel_Crypto.Current_Anchor,
-                     Verified_Alg => Verified_Alg)
-                then
-                    println ("hot-swap: candidate kernel FIPS signature verification FAILED");
-                    Result := ABI.Bad_Signature;
-                    return;
-                end if;
+                declare
+                    Verified_OK : Boolean := False;
+                begin
+                    if Sig_Virt /= System.Null_Address and then Sig_Bytes > 0 then
+                        Verified_OK := Kernel_Crypto.Verify_ELF_Signature
+                          (ELF_Addr     => ELF_Virt,
+                           ELF_Bytes    => ELF_Bytes,
+                           Env_Addr     => Sig_Virt,
+                           Env_Bytes    => Sig_Bytes,
+                           Anchor       => Kernel_Crypto.Current_Anchor,
+                           Verified_Alg => Verified_Alg);
+                        if not Verified_OK and then Kernel_Crypto.Has_Next_Anchor then
+                            Verified_OK := Kernel_Crypto.Verify_ELF_Signature
+                              (ELF_Addr     => ELF_Virt,
+                               ELF_Bytes    => ELF_Bytes,
+                               Env_Addr     => Sig_Virt,
+                               Env_Bytes    => Sig_Bytes,
+                               Anchor       => Kernel_Crypto.Next_Rotation_Anchor,
+                               Verified_Alg => Verified_Alg);
+                            if Verified_OK then
+                                println ("hot-swap: verified candidate via CBANCH02 rotation anchor!");
+                            end if;
+                        end if;
+                    end if;
+                    if not Verified_OK then
+                        println ("hot-swap: candidate kernel FIPS signature verification FAILED");
+                        Result := ABI.Bad_Signature;
+                        return;
+                    end if;
+                end;
                 print ("hot-swap: candidate kernel signature VERIFIED (alg=");
                 printd (Unsigned_32 (Verified_Alg));
                 println (")");
             end;
         end if;
+        Staged_ELF_SHA384 := Kernel_Crypto.Compute_ELF_SHA384 (ELF_Virt, ELF_Bytes);
 
         for S in 1 .. Plan.Count loop
             declare
@@ -1143,7 +1164,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                         Meta_Out.Rollback_Buf_Phys  := Saved_Rollback_Phys;
                         Meta_Out.Rollback_Buf_Order := Saved_Rollback_Order;
                         Meta_Out.Rollback_Buf_Bytes := Saved_Rollback_Bytes;
-                        Meta_Out.Active_Min_SVN     := Kernel_Crypto.Min_Security_Version;
+                        Meta_Out.Active_Min_SVN       := Kernel_Crypto.Min_Security_Version;
+                        Meta_Out.Candidate_ELF_SHA384 := Staged_ELF_SHA384;
                         Add_Section (KSA.Sec_Cutover_Meta, Cursor, Meta_Len);
                         Cursor := Cursor + Meta_Len;
                     end;
@@ -1868,18 +1890,38 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         --     N consecutive swaps!), advance SPARK upgrade state machine,
         --     refresh live Facts_Page kernel identity, and initialize lock.
         Kernel_Crypto.Enroll_From_Boot_Info
-          (Secure_Boot_On  => Boot_Info.Secure_Boot_Enabled,
-           Has_Anchor      => Boot_Info.Has_Trust_Anchor,
-           Embedded        => Boot_Info.Trust_Anchor_Embedded,
-           Manifest_Signed => Boot_Info.Boot_Manifest_Signed,
-           Anchor          => Boot_Info.Boot_Trust_Anchor,
-           Min_SVN         => Boot_Info.Min_Security_Version);
+          (Secure_Boot_On   => Boot_Info.Secure_Boot_Enabled,
+           Has_Anchor       => Boot_Info.Has_Trust_Anchor,
+           Embedded         => Boot_Info.Trust_Anchor_Embedded,
+           Manifest_Signed  => Boot_Info.Boot_Manifest_Signed,
+           Anchor           => Boot_Info.Boot_Trust_Anchor,
+           Min_SVN          => Boot_Info.Min_Security_Version,
+           PreBoot_DMA_Prot => Boot_Info.PreBoot_DMA_Protected,
+           Has_Next_Anchor  => Boot_Info.Has_Next_Trust_Anchor,
+           Next_Anchor_Rec  => Boot_Info.Next_Trust_Anchor);
         Kernel_Crypto.Advance_Min_SVN (Adopted_Cutover_Meta.Active_Min_SVN);
         if Kernel_Crypto.Has_Trust_Anchor then
             print ("HOT-SWAP: inherited boot trust anchor (Ed25519 key_id=");
             print (Kernel_Crypto.Current_Anchor.Key_ID);
             print (if Kernel_Crypto.Is_Boot_Locked then ", locked)" else ")");
             println ("");
+        end if;
+
+        -- 11b. BOOT-001.10: Re-attach native TPM2 CRB/TIS driver (without
+        --      resetting TPM) and extend PCR 11 with the successor kernel's
+        --      identity and verified SHA-384 digest so attestation never drifts.
+        TPM2_Driver.Setup (Is_Hot_Swap => True);
+        if TPM2_Driver.Is_Present then
+            declare
+                TPM_Ext_OK : Boolean;
+            begin
+                TPM2_Driver.Extend_Hot_Swap_Kernel
+                  (Package_ID => Build.PACKAGE_ID,
+                   Version    => Build.VERSION,
+                   SVN        => Build.SECURITY_VERSION,
+                   ELF_SHA384 => Adopted_Cutover_Meta.Candidate_ELF_SHA384,
+                   OK         => TPM_Ext_OK);
+            end;
         end if;
 
         Running_Kernel_Bytes := Resume_Header.New_Kernel_Bytes;

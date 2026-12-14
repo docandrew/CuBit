@@ -8,18 +8,21 @@
 pragma Ada_2022;
 with SPARKNaCl.Hashing.SHA384;
 with SPARKTLSCrypto.Ed25519;
+with TPM2_Driver;
 
 package body Kernel_Crypto with SPARK_Mode => Off is
 
    package SHA384 renames SPARKNaCl.Hashing.SHA384;
 
-   Active_Anchor    : Trust_Anchor := Empty_Anchor;
-   Boot_Locked      : Boolean      := False;
+   Active_Anchor     : Trust_Anchor := Empty_Anchor;
+   Rotation_Anchor   : Trust_Anchor := Empty_Anchor;
+   Boot_Locked       : Boolean      := False;
    Signing_Enforced : Boolean      := False;
-   Boot_SB_On       : Boolean      := False;
-   Boot_Embedded    : Boolean      := False;
-   Boot_Signed      : Boolean      := False;
-   Active_Min_SVN   : Unsigned_32  := 0;
+   Boot_SB_On        : Boolean      := False;
+   Boot_Embedded     : Boolean      := False;
+   Boot_Signed       : Boolean      := False;
+   Boot_DMA_Prot     : Boolean      := False;
+   Active_Min_SVN    : Unsigned_32  := 0;
 
    function Has_Trust_Anchor return Boolean is (Active_Anchor.Enrolled);
 
@@ -29,6 +32,8 @@ package body Kernel_Crypto with SPARK_Mode => Off is
    function Is_Boot_Locked return Boolean is (Boot_Locked);
 
    function Current_Anchor return Trust_Anchor is (Active_Anchor);
+   function Next_Rotation_Anchor return Trust_Anchor is (Rotation_Anchor);
+   function Has_Next_Anchor return Boolean is (Rotation_Anchor.Enrolled);
 
    function Min_Security_Version return Unsigned_32 is (Active_Min_SVN);
 
@@ -57,6 +62,12 @@ package body Kernel_Crypto with SPARK_Mode => Off is
       if Boot_Locked then
          W := W or 16#10#;
       end if;
+      if Boot_DMA_Prot then
+         W := W or 16#20#;
+      end if;
+      if TPM2_Driver.Is_Present then
+         W := W or 16#40#;
+      end if;
       return W;
    end Boot_Security_Flags_Word;
 
@@ -64,6 +75,7 @@ package body Kernel_Crypto with SPARK_Mode => Off is
    begin
       if not Boot_Locked then
          Active_Anchor := Empty_Anchor;
+         Rotation_Anchor := Empty_Anchor;
          Signing_Enforced := False;
       end if;
    end Clear_Trust_Anchor;
@@ -93,48 +105,75 @@ package body Kernel_Crypto with SPARK_Mode => Off is
    end Enroll_Ed25519_Anchor;
 
    procedure Enroll_From_Boot_Info
-     (Secure_Boot_On  : Boolean;
-      Has_Anchor      : Boolean;
-      Embedded        : Boolean;
-      Manifest_Signed : Boolean;
-      Anchor          : CuBit_Boot_Info.Trust_Anchor_Record;
-      Min_SVN         : Unsigned_32 := 0)
+     (Secure_Boot_On    : Boolean;
+      Has_Anchor        : Boolean;
+      Embedded          : Boolean;
+      Manifest_Signed   : Boolean;
+      Anchor            : CuBit_Boot_Info.Trust_Anchor_Record;
+      Min_SVN           : Unsigned_32 := 0;
+      PreBoot_DMA_Prot  : Boolean := False;
+      Has_Next_Anchor   : Boolean := False;
+      Next_Anchor_Rec   : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>))
    is
+      procedure Decode_Ed25519
+        (Rec : CuBit_Boot_Info.Trust_Anchor_Record;
+         Out_A : out Trust_Anchor)
+      is
+      begin
+         Out_A := Empty_Anchor;
+         if Rec.Algorithm = CuBit_Boot_Info.Trust_Alg_Ed25519
+           and then Rec.Key_Bytes = 32
+         then
+            declare
+               PK  : SPARKNaCl.Bytes_32 := [others => 0];
+               KID : Unsigned_64;
+            begin
+               for I in 0 .. 31 loop
+                  PK (SPARKNaCl.Index_32 (I)) := Rec.Key_Data (I);
+               end loop;
+               KID := Compute_Key_ID (PK);
+               if KID /= 0 and then KID = Rec.Key_ID then
+                  Out_A :=
+                    (Enrolled   => True,
+                     Algorithm  => KSG.Alg_Ed25519,
+                     Key_ID     => KID,
+                     Ed25519_PK => PK);
+               end if;
+            end;
+         end if;
+      end Decode_Ed25519;
+
+      Primary_Decoded : Trust_Anchor;
+      Next_Decoded    : Trust_Anchor;
    begin
-      Boot_SB_On    := Secure_Boot_On;
-      Boot_Embedded := Embedded;
-      Boot_Signed   := Manifest_Signed;
+      Boot_SB_On      := Secure_Boot_On;
+      Boot_Embedded   := Embedded;
+      Boot_Signed     := Manifest_Signed;
+      Boot_DMA_Prot   := PreBoot_DMA_Prot;
+      Rotation_Anchor := Empty_Anchor;
       Advance_Min_SVN (Min_SVN);
 
-      if Has_Anchor
-        and then Anchor.Algorithm = CuBit_Boot_Info.Trust_Alg_Ed25519
-        and then Anchor.Key_Bytes = 32
-      then
-         declare
-            PK  : SPARKNaCl.Bytes_32 := [others => 0];
-            KID : Unsigned_64;
-         begin
-            for I in 0 .. 31 loop
-               PK (SPARKNaCl.Index_32 (I)) := Anchor.Key_Data (I);
-            end loop;
-            KID := Compute_Key_ID (PK);
-            if KID /= 0 and then KID = Anchor.Key_ID then
-               Active_Anchor :=
-                 (Enrolled   => True,
-                  Algorithm  => KSG.Alg_Ed25519,
-                  Key_ID     => KID,
-                  Ed25519_PK => PK);
-               Signing_Enforced := True;
-               Boot_Locked      := Secure_Boot_On or else Embedded;
-               return;
+      if Has_Anchor then
+         Decode_Ed25519 (Anchor, Primary_Decoded);
+         if Primary_Decoded.Enrolled then
+            Active_Anchor    := Primary_Decoded;
+            Signing_Enforced := True;
+            Boot_Locked      := Secure_Boot_On or else Embedded;
+            if Has_Next_Anchor then
+               Decode_Ed25519 (Next_Anchor_Rec, Next_Decoded);
+               if Next_Decoded.Enrolled then
+                  Rotation_Anchor := Next_Decoded;
+               end if;
             end if;
-         end;
+            return;
+         end if;
       end if;
 
       --  Fail-closed: under Secure Boot ON with no valid anchor, lock signing
       --  enforcement so unsigned hot-swaps are unconditionally refused.
       if Secure_Boot_On then
          Active_Anchor    := Empty_Anchor;
+         Rotation_Anchor  := Empty_Anchor;
          Signing_Enforced := True;
          Boot_Locked      := True;
       end if;

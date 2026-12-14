@@ -861,6 +861,27 @@ package body acpi is
                     end;
                 elsif descHdr.signature = "DMAR" then
                     parseDMAR (descHdr'Address, Natural (descHdr.length));
+                elsif descHdr.signature = "TPM2" then
+                    declare
+                        Data : Firmware_Tables.Bytes (1 .. Natural (descHdr.length))
+                          with Import, Address => descHdr'Address;
+                        Item : constant Firmware_Tables.TPM2.Descriptor :=
+                          Firmware_Tables.TPM2.Decode
+                            (Data, Unsigned_64 (Integer_Address'Min
+                              (Virtmem.PhysAddress'Last,
+                               Integer_Address'Last - Virtmem.LINEAR_BASE)));
+                    begin
+                        if Item.Valid and then not tpm2Desc.Valid then
+                            tpm2Desc := Item;
+                            print ("ACPI: TPM2 table accepted (method=");
+                            printd (Item.Start_Method);
+                            print (", mmio=");
+                            print (Item.MMIO_Base);
+                            println (")");
+                        else
+                            println ("ACPI: unsupported or duplicate TPM2 descriptor ignored");
+                        end if;
+                    end;
                 elsif descHdr.signature = "SSDT" then
                     println(" SSDT present, not supported.");
                 else
@@ -895,6 +916,7 @@ package body acpi is
         DMAR_Rej          : Firmware_Tables.Remapping.Rejection;
         DMAR_Off          : Natural;
         DMAR_Data         : Firmware_Tables.Remapping.Facts;
+        TPM2_Data         : Firmware_Tables.TPM2.Descriptor;
         Num_CPUs          : Natural;
         Num_IOAPICs       : Natural;
         Ioapic_Addrs      : IOAPICAddressArray;
@@ -941,6 +963,7 @@ package body acpi is
             Wire.DMAR_Rej          := dmarRejection;
             Wire.DMAR_Off          := dmarOffset;
             Wire.DMAR_Data         := dmarFacts;
+            Wire.TPM2_Data         := tpm2Desc;
             Wire.Num_CPUs          := numCPUs;
             Wire.Num_IOAPICs       := numIOAPICs;
             Wire.Ioapic_Addrs      := ioapicAddrs;
@@ -986,6 +1009,7 @@ package body acpi is
             dmarRejection        := Wire.DMAR_Rej;
             dmarOffset           := Wire.DMAR_Off;
             dmarFacts            := Wire.DMAR_Data;
+            tpm2Desc             := Wire.TPM2_Data;
             numCPUs              := Wire.Num_CPUs;
             numIOAPICs           := Wire.Num_IOAPICs;
             ioapicAddrs          := Wire.Ioapic_Addrs;

@@ -48,11 +48,14 @@ package body Boot_Main is
       return Sec_Stack_Ptr;
    end Get_Sec_Stack;
 
-   --  Authenticode-covered 64-byte embedded trust anchor slot in efi_crt0.asm (.rodata).
-   --  Imported as Volatile so GCC cannot constant-fold its patched bytes.
+   --  Authenticode-covered 64-byte embedded trust anchor slots in efi_crt0.asm (.rodata).
+   --  Imported as Volatile so GCC cannot constant-fold their patched bytes.
    Embedded_Anchor_Raw : Boot_Policy.Embedded_Slot_Bytes_Array
      with Import, Volatile, Convention => C,
           External_Name => "cubit_boot_embedded_anchor";
+   Next_Anchor_Raw : Boot_Policy.Embedded_Slot_Bytes_Array
+     with Import, Volatile, Convention => C,
+          External_Name => "cubit_boot_next_anchor";
 
    --  Trampoline symbols from handoff.asm
    Trampoline_Start : Unsigned_8
@@ -345,6 +348,8 @@ package body Boot_Main is
       Secure_Boot_On       : Boolean := False;
       Has_Trust_Anchor     : Boolean := False;
       Trust_Anchor         : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
+      Has_Next_Anchor      : Boolean := False;
+      Next_Trust_Anchor    : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
       Trust_Anchor_Emb     : Boolean := False;
       Manifest_Signed      : Boolean := False;
       Min_Security_Version : Unsigned_32 := 0;
@@ -361,6 +366,10 @@ package body Boot_Main is
       PML4_Addr      : Unsigned_64 := 0;
       Tramp_Code     : Unsigned_64 := 0;
       Tramp_Data     : Unsigned_64 := 0;
+      VTD_Pages      : Unsigned_64 := 0;
+      DMAR_Plan      : Boot_Policy.PreBoot_DRHD_Plan;
+      FW_IOMMU_Up    : Boolean := False;
+      VTD_Protected  : Natural := 0;
       OK             : Boolean := False;
       Plan           : ELF_Loader.Load_Plan;
       ELF_St         : ELF_Loader.Status;
@@ -655,6 +664,43 @@ package body Boot_Main is
                UEFI.Put_Line ("cubit-boot: ERROR recording boot trust anchor");
                return;
             end if;
+            if Has_Next_Anchor then
+               CuBit_Boot_Info.Set_Next_Trust_Anchor
+                 (Block  => Boot_Info,
+                  Anchor => Next_Trust_Anchor,
+                  OK     => OK);
+               if not OK then
+                  UEFI.Put_Line ("cubit-boot: ERROR recording next rotation trust anchor");
+                  return;
+               end if;
+            end if;
+         end if;
+
+         --  BOOT-001.12 Part 2: Discover Intel VT-d DMAR DRHD units before
+         --  ExitBootServices and allocate 3 zeroed reserved pages for pre-boot
+         --  DMA protection tables (engaged immediately after ExitBootServices).
+         UEFI.Discover_DMAR (G_RSDP, DMAR_Plan, FW_IOMMU_Up);
+         if DMAR_Plan.Valid and then DMAR_Plan.Count > 0 then
+            UEFI.Put ("cubit-boot: ACPI DMAR found (");
+            UEFI.Put_U64 (Unsigned_64 (DMAR_Plan.Count));
+            UEFI.Put (" DRHD unit(s), opt_in=");
+            UEFI.Put (if DMAR_Plan.Opt_In then "true" else "false");
+            UEFI.Put (", fw_iommu=");
+            UEFI.Put (if FW_IOMMU_Up then "true" else "false");
+            UEFI.Put_Line (")");
+            UEFI.Allocate_Low_Reserved_Pages (3, Max_Staging_Addr, VTD_Pages, OK);
+            if OK and then VTD_Pages >= Min_Staging_Addr then
+               declare
+                  ZBase : constant System.Address := To_Address (Integer_Address (VTD_Pages));
+               begin
+                  for I in 0 .. (3 * 512) - 1 loop
+                     Write_U64_Raw (ZBase + Storage_Offset (I * 8), 0);
+                  end loop;
+               end;
+            else
+               VTD_Pages := 0;
+               UEFI.Put_Line ("cubit-boot: WARNING could not allocate pre-boot VT-d pages");
+            end if;
          end if;
 
          Boot_Picker.Show_Status (GOP, "Handing off to CuBitOS kernel (64-bit)...");
@@ -673,12 +719,24 @@ package body Boot_Main is
             end loop;
          end if;
 
+         --  Engage hardware VT-d DMA protection immediately after ExitBootServices
+         --  so zero DMA window exists before kernel DMA_Remapping.Setup takes over.
+         if DMAR_Plan.Valid and then DMAR_Plan.Count > 0 and then VTD_Pages /= 0 then
+            UEFI.Engage_PreBoot_VTD
+              (Plan            => DMAR_Plan,
+               Deny_Root_Page  => VTD_Pages,
+               IGD_Root_Page   => VTD_Pages + 4096,
+               IGD_Bus0_Page   => VTD_Pages + 8192,
+               Protected_Units => VTD_Protected);
+         end if;
+
          CuBit_Boot_Info.Finalize
            (Boot_Info,
-            Boot_Generation      => Boot_Generation,
-            Secure_Boot_On       => Secure_Boot_On,
-            Min_Security_Version => Min_Security_Version,
-            OK                   => OK);
+            Boot_Generation       => Boot_Generation,
+            Secure_Boot_On        => Secure_Boot_On,
+            Min_Security_Version  => Min_Security_Version,
+            PreBoot_DMA_Protected => VTD_Protected > 0,
+            OK                    => OK);
          if not OK then
             loop
                null;
@@ -1066,13 +1124,18 @@ package body Boot_Main is
       Needs_Write : Boolean := False;
       Sel_Idx     : Natural := 0;
       Zero_Hex    : constant Boot_Config.SHA256_Hex := [others => '0'];
-      Slot_Copy   : Boot_Policy.Embedded_Slot_Bytes_Array := [others => 0];
-      Embedded    : Boot_Policy.Decoded_Embedded_Anchor;
-      Emb_KID_OK  : Boolean := False;
-      SB_On       : Boolean := False;
-      Policy      : Boot_Policy.Policy_Decision;
-      Handoff_TA  : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
-      Has_TA      : Boolean := False;
+      Slot_Copy      : Boot_Policy.Embedded_Slot_Bytes_Array := [others => 0];
+      Next_Slot_Copy : Boot_Policy.Embedded_Slot_Bytes_Array := [others => 0];
+      Embedded       : Boot_Policy.Decoded_Embedded_Anchor;
+      Next_Embedded  : Boot_Policy.Decoded_Embedded_Anchor;
+      Emb_KID_OK     : Boolean := False;
+      Next_KID_OK    : Boolean := False;
+      SB_On          : Boolean := False;
+      Policy         : Boot_Policy.Policy_Decision;
+      Handoff_TA     : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
+      Next_Handoff   : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
+      Has_TA         : Boolean := False;
+      Has_Next_TA    : Boolean := False;
       use type Boot_Config.Parse_Status;
       use type Boot_Config.Boot_Mode;
       use type Boot_Policy.Anchor_Source;
@@ -1126,11 +1189,14 @@ package body Boot_Main is
 
       SB_On := SB.Secure_Boot_Known and then SB.Secure_Boot_On;
 
-      --  Read and validate the Authenticode-covered embedded Trust Anchor slot
+      --  Read and validate primary (CBANCH01) and optional next rotation (CBANCH02)
+      --  Authenticode-covered embedded Trust Anchor slots.
       for I in Boot_Policy.Slot_Index loop
-         Slot_Copy (I) := Embedded_Anchor_Raw (I);
+         Slot_Copy (I)      := Embedded_Anchor_Raw (I);
+         Next_Slot_Copy (I) := Next_Anchor_Raw (I);
       end loop;
       Boot_Policy.Decode_Embedded_Anchor (Slot_Copy, Embedded);
+      Boot_Policy.Decode_Next_Embedded_Anchor (Next_Slot_Copy, Next_Embedded);
       if Embedded.Status = Boot_Policy.Anchor_Present then
          Emb_KID_OK := Boot_Signature.Compute_Key_ID (Embedded.Ed25519) = Embedded.Key_ID;
          UEFI.Put ("cubit-boot: TrustAnchor=embedded (Ed25519 key_id=");
@@ -1141,6 +1207,20 @@ package body Boot_Main is
          UEFI.Put_Line ("cubit-boot: TrustAnchor=MALFORMED");
       else
          UEFI.Put_Line ("cubit-boot: TrustAnchor=none (unanchored dev build)");
+      end if;
+
+      if Next_Embedded.Status = Boot_Policy.Anchor_Present then
+         Next_KID_OK := Boot_Signature.Compute_Key_ID (Next_Embedded.Ed25519) = Next_Embedded.Key_ID;
+         UEFI.Put ("cubit-boot: NextTrustAnchor=embedded (Ed25519 key_id=");
+         UEFI.Put_Hex64 (Next_Embedded.Key_ID);
+         UEFI.Put (if Next_KID_OK then ")" else ", KEY_ID MISMATCH!)");
+         UEFI.Put_Line ("");
+         if not Next_KID_OK then
+            Embedded.Status := Boot_Policy.Anchor_Malformed;
+         end if;
+      elsif Next_Embedded.Status = Boot_Policy.Anchor_Malformed then
+         UEFI.Put_Line ("cubit-boot: NextTrustAnchor=MALFORMED");
+         Embedded.Status := Boot_Policy.Anchor_Malformed;
       end if;
 
       if GOP.Present then
@@ -1221,11 +1301,21 @@ package body Boot_Main is
 
          if Embedded.Status = Boot_Policy.Anchor_Present and then Emb_KID_OK then
             if Pub_Parsed_OK then
-               Pub_Matches_Emb := Boot_Policy.Keys_Equal (Pub_Key, Embedded.Ed25519);
+               Pub_Matches_Emb := Boot_Policy.Keys_Equal (Pub_Key, Embedded.Ed25519)
+                 or else (Next_Embedded.Status = Boot_Policy.Anchor_Present
+                          and then Next_KID_OK
+                          and then Boot_Policy.Keys_Equal (Pub_Key, Next_Embedded.Ed25519));
             end if;
             if Manifest_Present and then Sig_Parsed_OK then
                Sig_Valid := Boot_Signature.Verify_Manifest
                  (G_Config_Raw (1 .. Raw_Len), Sig_Val, Embedded.Ed25519);
+               if not Sig_Valid
+                 and then Next_Embedded.Status = Boot_Policy.Anchor_Present
+                 and then Next_KID_OK
+               then
+                  Sig_Valid := Boot_Signature.Verify_Manifest
+                    (G_Config_Raw (1 .. Raw_Len), Sig_Val, Next_Embedded.Ed25519);
+               end if;
             end if;
          elsif Manifest_Present and then Pub_Parsed_OK and then Sig_Parsed_OK then
             Sig_Valid := Boot_Signature.Verify_Manifest
@@ -1276,6 +1366,22 @@ package body Boot_Main is
             for I in 0 .. 31 loop
                Handoff_TA.Key_Data (I) := Active_Key (SPARKNaCl.Index_32 (I));
             end loop;
+
+            if Policy.Source = Boot_Policy.Embedded_Anchor
+              and then Next_Embedded.Status = Boot_Policy.Anchor_Present
+              and then Next_KID_OK
+            then
+               Has_Next_TA := True;
+               Next_Handoff :=
+                 (Algorithm => CuBit_Boot_Info.Trust_Alg_Ed25519,
+                  Key_Bytes => 32,
+                  Reserved  => 0,
+                  Key_ID    => Next_Embedded.Key_ID,
+                  Key_Data  => [others => 0]);
+               for I in 0 .. 31 loop
+                  Next_Handoff.Key_Data (I) := Next_Embedded.Ed25519 (SPARKNaCl.Index_32 (I));
+               end loop;
+            end if;
          end if;
 
          if not Manifest_Present then
@@ -1503,6 +1609,8 @@ package body Boot_Main is
                         Secure_Boot_On       => SB_On,
                         Has_Trust_Anchor     => Has_TA,
                         Trust_Anchor         => Handoff_TA,
+                        Has_Next_Anchor      => Has_Next_TA,
+                        Next_Trust_Anchor    => Next_Handoff,
                         Trust_Anchor_Emb     => Policy.Embedded_Origin,
                         Manifest_Signed      => Policy.Manifest_Signed,
                         Min_Security_Version => Eff_Min_SVN,
@@ -1533,6 +1641,8 @@ package body Boot_Main is
                   Secure_Boot_On       => SB_On,
                   Has_Trust_Anchor     => Has_TA,
                   Trust_Anchor         => Handoff_TA,
+                  Has_Next_Anchor      => Has_Next_TA,
+                  Next_Trust_Anchor    => Next_Handoff,
                   Trust_Anchor_Emb     => Policy.Embedded_Origin,
                   Manifest_Signed      => Policy.Manifest_Signed,
                   Min_Security_Version => Eff_Min_SVN,

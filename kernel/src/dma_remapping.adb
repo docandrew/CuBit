@@ -1124,8 +1124,9 @@ package body DMA_Remapping with SPARK_Mode => Off is
             Unit_Note (U, "firmware left interrupt remapping on; unit not driven");
             return;
         end if;
-        -- Firmware's translation and queued invalidation off first.
+        -- Firmware's or cubit-boot's pre-boot translation and queued invalidation off first.
         if (Status and Translation_Enable) /= 0 then
+            Unit_Note (U, "handing over active pre-boot VT-d translation");
             Command (U, Translation_Enable, False, OK);
             if not OK then Fail ("disabling firmware translation"); return; end if;
         end if;

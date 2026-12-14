@@ -28,7 +28,15 @@ SMP_CPUS="${SMP_CPUS:-4}"
 TIMEOUT_S="${TIMEOUT_S:-75}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cubit-full-upgrade.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+SWTPM_PID=""
+cleanup() {
+    if [ -n "$SWTPM_PID" ]; then
+        kill "$SWTPM_PID" 2>/dev/null || true
+        wait "$SWTPM_PID" 2>/dev/null || true
+    fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 SB_TOOL="$ROOT_DIR/tools/cubit_secureboot.py"
 SIGN_TOOL="$ROOT_DIR/tools/sign_kernel.py"
@@ -92,15 +100,19 @@ PY
 echo "=== 2. Initializing UEFI Secure Boot PKI & Authenticode-bound Ed25519 Trust Anchor ==="
 python3 "$SB_TOOL" init-pki "$WORK/cubit-pki" --prefix "CuBitOS"
 python3 "$SIGN_TOOL" keygen --alg ed25519 --out-priv "$WORK/boot-anchor.key" --out-pub "$WORK/boot-anchor.pub"
+python3 "$SIGN_TOOL" keygen --alg ed25519 --out-priv "$WORK/next-anchor.key" --out-pub "$WORK/next-anchor.pub"
 python3 -c 'import pathlib; p=pathlib.Path("'"$WORK"'/boot-anchor.pub").read_bytes(); pathlib.Path("'"$WORK"'/BOOT.PUB").write_text(p.hex()+"\n")'
 
 python3 "$SB_TOOL" sign-efi "$WORK/cubit-pki" "$ROOT_DIR/boot/build/BOOTX64.EFI" \
-    "$WORK/BOOTX64.SIGNED.EFI" --ed25519-pub "$WORK/boot-anchor.pub"
+    "$WORK/BOOTX64.SIGNED.EFI" \
+    --ed25519-pub "$WORK/boot-anchor.pub" \
+    --next-ed25519-pub "$WORK/next-anchor.pub"
 
-# Sign Kernel A, B, and C with the EXACT Authenticode-bound Ed25519 trust anchor!
+# Sign Kernel A & B with primary CBANCH01 anchor, and Kernel C (SVN=2) with
+# secondary CBANCH02 rotation anchor (BOOT-001.13 zero-downtime key rotation)!
 python3 "$SIGN_TOOL" sign --alg ed25519 --key "$WORK/boot-anchor.key" --kernel "$WORK/kernel_a.elf" --output "$WORK/kernel_a.cbsig"
 python3 "$SIGN_TOOL" sign --alg ed25519 --key "$WORK/boot-anchor.key" --kernel "$WORK/kernel_b.elf" --output "$WORK/kernel_b.cbsig"
-python3 "$SIGN_TOOL" sign --alg ed25519 --key "$WORK/boot-anchor.key" --kernel "$WORK/kernel_c.elf" --output "$WORK/kernel_c.cbsig"
+python3 "$SIGN_TOOL" sign --alg ed25519 --key "$WORK/next-anchor.key" --kernel "$WORK/kernel_c.elf" --output "$WORK/kernel_c.cbsig"
 
 # Also prepare an UNSIGNED copy of Kernel B (16 bytes appended -> different hash, no .cbsig)
 cp "$WORK/kernel_b.elf" "$WORK/kernel_bad.elf"
@@ -222,12 +234,23 @@ wait "$QPID" 2>/dev/null || true
 grep -qaF "CUBIT-BOOT: SECUREBOOT ENROLLED; REBOOTING" "$ENROLL_LOG"
 echo "  OVMF SMM Secure Boot CA enrolled OK."
 
-echo "=== 5. Booting 4-CPU CuBit under SecureBoot=on + i6300esb Watchdog (Userspace Full Upgrade E2E) ==="
+echo "=== 5. Booting 4-CPU CuBit under SecureBoot=on + TPM2 CRB + i6300esb Watchdog (Userspace Full Upgrade E2E) ==="
+TPM_SOCK="$WORK/tpm.sock"
+TPM_LOG="$WORK/tpm.log"
+python3 "$ROOT_DIR/tools/mock_swtpm.py" --socket "$TPM_SOCK" --log "$TPM_LOG" &
+SWTPM_PID=$!
+for _ in $(seq 1 50); do
+    [ -S "$TPM_SOCK" ] && break
+    sleep 0.1
+done
 SERIAL_LOG="$WORK/serial.log"
 qemu-system-x86_64 \
     -machine q35,smm=on "${ACCEL_ARGS[@]}" -cpu Broadwell,vendor=GenuineIntel \
     -smp "$SMP_CPUS" -m 1024M \
     -global driver=cfi.pflash01,property=secure,value=on \
+    -chardev "socket,id=chrtpm,path=$TPM_SOCK" \
+    -tpmdev emulator,id=tpm0,chardev=chrtpm \
+    -device tpm-crb,tpmdev=tpm0 \
     -device i6300esb -watchdog-action reset \
     -display none -no-reboot -serial "file:$SERIAL_LOG" \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
@@ -257,7 +280,7 @@ kill "$QPID" 2>/dev/null || true
 wait "$QPID" 2>/dev/null || true
 
 echo "=== Serial Output (Key Markers) ==="
-tr -d '\r' < "$SERIAL_LOG" | grep -aE "cubit-boot: SecureBoot|TrustAnchor|BOOT\.CCL Ed25519|Boot trust anchor|HOT-SWAP:|hot-swap:|procmgr:.*(init\.ccl|CAP_KERNEL_UPGRADE|hot-swap|switch)|snapshots:|full-upgrade:|PANIC|EXCEPTION|double fault" || true
+tr -d '\r' < "$SERIAL_LOG" | grep -aE "cubit-boot: SecureBoot|TrustAnchor|BOOT\.CCL Ed25519|TPM2|Boot trust anchor|HOT-SWAP:|hot-swap:|procmgr:.*(init\.ccl|CAP_KERNEL_UPGRADE|hot-swap|switch)|snapshots:|full-upgrade:|PANIC|EXCEPTION|double fault" || true
 
 if [ "$FOUND" -ne 1 ]; then
     echo "=== FULL SERIAL LOG TAIL (last 120 lines) ==="
@@ -269,14 +292,20 @@ fi
 for marker in \
     "cubit-boot: SecureBoot=on SetupMode=off" \
     "cubit-boot: TrustAnchor=embedded (Ed25519 key_id=" \
+    "cubit-boot: NextTrustAnchor=embedded (Ed25519 key_id=" \
     "Boot trust anchor enrolled: Ed25519 key_id=" \
+    "Boot rotation trust anchor enrolled: Ed25519 key_id=" \
     "embedded=true SecureBoot=on min_svn=1 (LOCKED)" \
+    "ACPI: TPM2 table accepted (method=7" \
+    "TPM2: online (CRB" \
     "procmgr: init.ccl SIGN-001 verified OK" \
     "Check 1 PASS: unsigned kernel REFUSED fail-closed" \
     "HOT-SWAP: inherited boot trust anchor (Ed25519 key_id=" \
+    "HOT-SWAP: TPM2 PCR 11 extended (updates=" \
     "Check 2 PASS: live userspace-driven kernel hot-swap 0.1.0 -> 0.2.0" \
     "Check 3 PASS: clock.svc live-replaced" \
     "Check 4 PASS: atomic multi-component rollback" \
+    "hot-swap: verified candidate via CBANCH02 rotation anchor!" \
     "hot-swap: candidate kernel security-version downgrade REFUSED (svn=1 < floor=2)" \
     "Check 5 PASS: live SVN=2 floor enforced (validly signed SVN=1 downgrade REFUSED:" \
     "FULL-SYSTEM REBOOTLESS UPGRADE + ROLLBACK (USERSPACE-DRIVEN): PASS"; do

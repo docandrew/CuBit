@@ -3,11 +3,14 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Firmware_Tables.DMAR;
 
 package body Boot_Policy with SPARK_Mode => On is
 
-   Lead_Magic  : constant String (1 .. 8) := "CBANCH01";
-   Trail_Magic : constant String (1 .. 8) := "ENDANCH1";
+   Lead_Magic       : constant String (1 .. 8) := "CBANCH01";
+   Trail_Magic      : constant String (1 .. 8) := "ENDANCH1";
+   Next_Lead_Magic  : constant String (1 .. 8) := "CBANCH02";
+   Next_Trail_Magic : constant String (1 .. 8) := "ENDANCH2";
 
    function Read_U16 (Raw : Embedded_Slot_Bytes_Array; Off : Natural) return Unsigned_16
    with Pre => Off <= Embedded_Slot_Bytes - 2
@@ -43,9 +46,17 @@ package body Boot_Policy with SPARK_Mode => On is
       return True;
    end Matches_Tag;
 
-   procedure Decode_Embedded_Anchor
-     (Raw    : Embedded_Slot_Bytes_Array;
-      Anchor : out Decoded_Embedded_Anchor)
+   procedure Decode_Slot
+     (Raw       : Embedded_Slot_Bytes_Array;
+      Lead_Tag  : String;
+      Trail_Tag : String;
+      Anchor    : out Decoded_Embedded_Anchor)
+   with Pre  => Lead_Tag'First = 1 and then Lead_Tag'Length = 8
+                and then Trail_Tag'First = 1 and then Trail_Tag'Length = 8,
+        Post => (if Anchor.Status = Anchor_Present then
+                   Anchor.Algorithm = CuBit_Boot_Info.Trust_Alg_Ed25519
+                   and then Anchor.Key_Bytes = 32
+                   and then Anchor.Key_ID /= 0)
    is
       Version   : Unsigned_16;
       Algorithm : Unsigned_16;
@@ -56,8 +67,8 @@ package body Boot_Policy with SPARK_Mode => On is
    begin
       Anchor := (others => <>);
 
-      if not Matches_Tag (Raw, 0, Lead_Magic)
-        or else not Matches_Tag (Raw, 56, Trail_Magic)
+      if not Matches_Tag (Raw, 0, Lead_Tag)
+        or else not Matches_Tag (Raw, 56, Trail_Tag)
       then
          Anchor.Status := Anchor_Malformed;
          return;
@@ -113,7 +124,23 @@ package body Boot_Policy with SPARK_Mode => On is
       Anchor.Algorithm := Algorithm;
       Anchor.Key_Bytes := Key_Bytes;
       Anchor.Key_ID    := Key_ID;
+   end Decode_Slot;
+
+   procedure Decode_Embedded_Anchor
+     (Raw    : Embedded_Slot_Bytes_Array;
+      Anchor : out Decoded_Embedded_Anchor)
+   is
+   begin
+      Decode_Slot (Raw, Lead_Magic, Trail_Magic, Anchor);
    end Decode_Embedded_Anchor;
+
+   procedure Decode_Next_Embedded_Anchor
+     (Raw    : Embedded_Slot_Bytes_Array;
+      Anchor : out Decoded_Embedded_Anchor)
+   is
+   begin
+      Decode_Slot (Raw, Next_Lead_Magic, Next_Trail_Magic, Anchor);
+   end Decode_Next_Embedded_Anchor;
 
    function Keys_Equal (A, B : SPARKNaCl.Bytes_32) return Boolean is
       Diff : Unsigned_8 := 0;
@@ -363,5 +390,89 @@ package body Boot_Policy with SPARK_Mode => On is
          end if;
       end loop;
    end Extract_X509_CN;
+
+   procedure Extract_PreBoot_DRHDs
+     (DMAR_Data : Firmware_Tables.Bytes;
+      Plan      : out PreBoot_DRHD_Plan)
+   is
+      package DMAR renames Firmware_Tables.DMAR;
+      use type DMAR.Record_Kind;
+
+      Meta : constant DMAR.Table_Metadata := DMAR.Decode (DMAR_Data);
+
+      function Is_Display_Only_Unit (Rec_Idx : Positive; Scopes : DMAR.Scope_Count) return Boolean is
+      begin
+         if Scopes /= 1 then
+            return False;
+         end if;
+         declare
+            Sc : constant DMAR.Scope_Result := DMAR.Read_Scope (DMAR_Data, Rec_Idx, 1);
+         begin
+            if not Sc.Valid or else Sc.Wire_Type /= 1
+              or else Sc.Start_Bus /= 0 or else Sc.Paths /= 1
+            then
+               return False;
+            end if;
+            declare
+               P : constant DMAR.Path_Result := DMAR.Read_Path (DMAR_Data, Rec_Idx, 1, 1);
+            begin
+               return P.Valid and then P.Device = 2 and then P.Func = 0;
+            end;
+         end;
+      end Is_Display_Only_Unit;
+
+      function Already_Recorded (Base : Unsigned_64; N : PreBoot_DRHD_Count) return Boolean is
+      begin
+         for J in 1 .. N loop
+            if Plan.Units (J).Register_Base = Base then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end Already_Recorded;
+   begin
+      Plan := (others => <>);
+      if not Meta.Valid then
+         return;
+      end if;
+
+      Plan.Valid  := True;
+      Plan.Opt_In := (Meta.Flags and 16#04#) /= 0;
+
+      for R in 1 .. Meta.Count loop
+         pragma Loop_Invariant
+           (Plan.Valid
+            and then Plan.Count <= Max_PreBoot_DRHDs
+            and then (for all I in 1 .. Plan.Count =>
+                        Plan.Units (I).Register_Base /= 0
+                        and then (Plan.Units (I).Register_Base mod 4096) = 0
+                        and then Plan.Units (I).Register_Base < Max_DRHD_Base));
+         exit when Plan.Count = Max_PreBoot_DRHDs;
+
+         declare
+            Rec : constant DMAR.Record_Result := DMAR.Read_Record (DMAR_Data, R);
+         begin
+            if Rec.Valid and then Rec.Value.Kind = DMAR.Hardware_Unit then
+               declare
+                  Inc_All : constant Boolean := (Rec.Value.Unit_Flags and 16#01#) /= 0;
+                  Base    : constant Unsigned_64 := Rec.Value.Register_Base;
+               begin
+                  if Rec.Value.Unit_Segment = 0
+                    and then Base /= 0
+                    and then (Base mod 4096) = 0
+                    and then Base < Max_DRHD_Base
+                    and then (Inc_All or else not Is_Display_Only_Unit (R, Rec.Value.Scopes))
+                    and then not Already_Recorded (Base, Plan.Count)
+                  then
+                     Plan.Count := Plan.Count + 1;
+                     Plan.Units (Plan.Count) :=
+                       (Register_Base => Base,
+                        Include_All   => Inc_All);
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+   end Extract_PreBoot_DRHDs;
 
 end Boot_Policy;

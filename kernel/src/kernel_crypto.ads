@@ -72,6 +72,8 @@ package Kernel_Crypto with SPARK_Mode => Off is
    function Signing_Required return Boolean;
    function Is_Boot_Locked return Boolean;
    function Current_Anchor return Trust_Anchor;
+   function Next_Rotation_Anchor return Trust_Anchor;
+   function Has_Next_Anchor return Boolean;
    function Boot_Security_Flags_Word return Unsigned_64;
    function Min_Security_Version return Unsigned_32;
 
@@ -80,12 +82,15 @@ package Kernel_Crypto with SPARK_Mode => Off is
    procedure Advance_Min_SVN (New_SVN : Unsigned_32);
 
    procedure Enroll_From_Boot_Info
-     (Secure_Boot_On  : Boolean;
-      Has_Anchor      : Boolean;
-      Embedded        : Boolean;
-      Manifest_Signed : Boolean;
-      Anchor          : CuBit_Boot_Info.Trust_Anchor_Record;
-      Min_SVN         : Unsigned_32 := 0);
+     (Secure_Boot_On    : Boolean;
+      Has_Anchor        : Boolean;
+      Embedded          : Boolean;
+      Manifest_Signed   : Boolean;
+      Anchor            : CuBit_Boot_Info.Trust_Anchor_Record;
+      Min_SVN           : Unsigned_32 := 0;
+      PreBoot_DMA_Prot  : Boolean := False;
+      Has_Next_Anchor   : Boolean := False;
+      Next_Anchor_Rec   : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>));
 
    procedure Enroll_Ed25519_Anchor (PK : SPARKNaCl.Bytes_32);
    procedure Clear_Trust_Anchor;

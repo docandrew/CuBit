@@ -291,6 +291,8 @@ def cmd_init_pki(args: argparse.Namespace) -> None:
 
 ANCHOR_LEAD_MAGIC = b"CBANCH01"
 ANCHOR_TRAIL_MAGIC = b"ENDANCH1"
+NEXT_ANCHOR_LEAD_MAGIC = b"CBANCH02"
+NEXT_ANCHOR_TRAIL_MAGIC = b"ENDANCH2"
 ANCHOR_SLOT_BYTES = 64
 ANCHOR_VERSION = 1
 ANCHOR_ALG_ED25519 = 1
@@ -321,7 +323,12 @@ def compute_key_id(pk_raw: bytes) -> int:
     return struct.unpack("<Q", hashlib.sha384(pk_raw).digest()[:8])[0]
 
 
-def stamp_embedded_anchor_bytes(efi_bytes: bytes, pk_raw: bytes) -> tuple[bytes, int]:
+def stamp_embedded_anchor_bytes(
+    efi_bytes: bytes,
+    pk_raw: bytes,
+    lead_magic: bytes = ANCHOR_LEAD_MAGIC,
+    trail_magic: bytes = ANCHOR_TRAIL_MAGIC,
+) -> tuple[bytes, int]:
     if len(pk_raw) != 32:
         sys.exit(f"ERROR: Ed25519 public key must be 32 bytes (got {len(pk_raw)})")
     key_id = compute_key_id(pk_raw)
@@ -331,12 +338,12 @@ def stamp_embedded_anchor_bytes(efi_bytes: bytes, pk_raw: bytes) -> tuple[bytes,
     matches: list[int] = []
     start = 0
     while True:
-        idx = efi_bytes.find(ANCHOR_LEAD_MAGIC, start)
+        idx = efi_bytes.find(lead_magic, start)
         if idx < 0:
             break
         if (
             idx + ANCHOR_SLOT_BYTES <= len(efi_bytes)
-            and efi_bytes[idx + 56 : idx + 64] == ANCHOR_TRAIL_MAGIC
+            and efi_bytes[idx + 56 : idx + 64] == trail_magic
         ):
             ver = struct.unpack_from("<H", efi_bytes, idx + 8)[0]
             if ver == ANCHOR_VERSION:
@@ -345,20 +352,20 @@ def stamp_embedded_anchor_bytes(efi_bytes: bytes, pk_raw: bytes) -> tuple[bytes,
 
     if len(matches) != 1:
         sys.exit(
-            f"ERROR: expected exactly 1 CBANCH01..ENDANCH1 slot in BOOTX64.EFI, found {len(matches)}"
+            f"ERROR: expected exactly 1 {lead_magic.decode()}..{trail_magic.decode()} slot in BOOTX64.EFI, found {len(matches)}"
         )
 
     slot_off = matches[0]
     packed = struct.pack(
         "<8sHHHHQ32s8s",
-        ANCHOR_LEAD_MAGIC,
+        lead_magic,
         ANCHOR_VERSION,
         ANCHOR_ALG_ED25519,
         32,
         ANCHOR_FLAG_ENROLLED,
         key_id,
         pk_raw,
-        ANCHOR_TRAIL_MAGIC,
+        trail_magic,
     )
     assert len(packed) == ANCHOR_SLOT_BYTES
     patched = bytearray(efi_bytes)
@@ -370,6 +377,12 @@ def cmd_stamp_anchor(args: argparse.Namespace) -> None:
     pk_raw = load_ed25519_pubkey_raw(Path(args.ed25519_pub))
     efi_in = Path(args.in_efi).read_bytes()
     patched, key_id = stamp_embedded_anchor_bytes(efi_in, pk_raw)
+    if args.next_ed25519_pub:
+        next_pk = load_ed25519_pubkey_raw(Path(args.next_ed25519_pub))
+        patched, next_id = stamp_embedded_anchor_bytes(
+            patched, next_pk, NEXT_ANCHOR_LEAD_MAGIC, NEXT_ANCHOR_TRAIL_MAGIC
+        )
+        print(f"cubit_secureboot: stamped CBANCH02 rotation anchor (key_id=0x{next_id:016x})")
     out_path = Path(args.out_efi)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(patched)
@@ -432,6 +445,14 @@ def cmd_sign_efi(args: argparse.Namespace) -> None:
         if args.ed25519_pub:
             pk_raw = load_ed25519_pubkey_raw(Path(args.ed25519_pub))
             patched, key_id = stamp_embedded_anchor_bytes(in_efi.read_bytes(), pk_raw)
+            if args.next_ed25519_pub:
+                next_pk = load_ed25519_pubkey_raw(Path(args.next_ed25519_pub))
+                patched, next_id = stamp_embedded_anchor_bytes(
+                    patched, next_pk, NEXT_ANCHOR_LEAD_MAGIC, NEXT_ANCHOR_TRAIL_MAGIC
+                )
+                print(
+                    f"cubit_secureboot: stamped CBANCH02 rotation anchor (key_id=0x{next_id:016x}) before sbsign"
+                )
             src_efi = Path(td) / "BOOTX64.STAMPED.EFI"
             src_efi.write_bytes(patched)
             print(f"cubit_secureboot: stamped embedded Ed25519 trust anchor (key_id=0x{key_id:016x}) before sbsign")
@@ -505,6 +526,7 @@ def main() -> None:
     p_stamp.add_argument("in_efi")
     p_stamp.add_argument("out_efi")
     p_stamp.add_argument("--ed25519-pub", required=True, help="32-byte raw, 64-hex BOOT.PUB, or PEM Ed25519 public key.")
+    p_stamp.add_argument("--next-ed25519-pub", default=None, help="Optional secondary rotation Ed25519 pubkey (CBANCH02).")
     p_stamp.set_defaults(func=cmd_stamp_anchor)
 
     p_sign = sub.add_parser("sign-efi", help="Authenticode-sign BOOTX64.EFI with DB key.")
@@ -512,6 +534,7 @@ def main() -> None:
     p_sign.add_argument("in_efi")
     p_sign.add_argument("out_efi")
     p_sign.add_argument("--ed25519-pub", default=None, help="Optional Ed25519 pubkey to stamp before sbsign.")
+    p_sign.add_argument("--next-ed25519-pub", default=None, help="Optional CBANCH02 rotation Ed25519 pubkey to stamp before sbsign.")
     p_sign.set_defaults(func=cmd_sign_efi)
 
     p_man = sub.add_parser("sign-manifest", help="Sign /EFI/CUBIT/BOOT.CCL with an Ed25519 private key.")

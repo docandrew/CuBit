@@ -45,6 +45,7 @@ with Time;
 with Physical_Range_Map;
 with Device_Memory_Diagnostics;
 with DMA_Remapping;
+with TPM2_Driver;
 with Device_Memory_Authority;
 with Device_Memory_Admission;
 with Physical_Ranges;
@@ -744,6 +745,8 @@ package body Modules with SPARK_Mode => Off is
         -- DMA remapping on before any process can bind a device (IOMMU-001);
         -- without an IOMMU this records the degraded state.
         DMA_Remapping.Setup;
+        -- Native runtime TPM 2.0 CRB/TIS bring-up (BOOT-001.10).
+        TPM2_Driver.Setup (Is_Hot_Swap => False);
         -- System facts are final now; every process maps them from its start.
         Publication_Pages.Publish_Facts;
         -- Per-CPU times: the CPUs kmain starts (acpi.numCPUs, at most

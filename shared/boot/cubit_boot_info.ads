@@ -36,7 +36,9 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
    Flag_Has_Trust_Anchor      : constant Unsigned_32 := 16#0000_0010#;
    Flag_Trust_Anchor_Embedded : constant Unsigned_32 := 16#0000_0020#;
    Flag_Boot_Manifest_Signed  : constant Unsigned_32 := 16#0000_0040#;
-   Valid_Flags_Mask           : constant Unsigned_32 := 16#0000_007F#;
+   Flag_PreBoot_DMA_Protected : constant Unsigned_32 := 16#0000_0080#;
+   Flag_Has_Next_Anchor       : constant Unsigned_32 := 16#0000_0100#;
+   Valid_Flags_Mask           : constant Unsigned_32 := 16#0000_01FF#;
 
    --  Crypto-agile trust anchor algorithm codes (aligned with Kernel_Signature_ABI)
    Trust_Alg_None       : constant Unsigned_16 := 0;
@@ -215,29 +217,32 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
    Trust_Anchor_Bytes : constant := 64;
    for Trust_Anchor_Record'Size use Trust_Anchor_Bytes * 8;
 
-   Framebuffer_Offset  : constant := Header_Bytes;
-   RSDP_Offset         : constant := Framebuffer_Offset + Framebuffer_Bytes;
-   Trust_Anchor_Offset : constant := RSDP_Offset + Max_RSDP_Bytes;
-   Regions_Offset      : constant := Trust_Anchor_Offset + Trust_Anchor_Bytes;
-   Modules_Offset      : constant := Regions_Offset + Region_Table_Bytes;
-   Raw_Block_Bytes     : constant := Modules_Offset + Module_Table_Bytes;
-   Raw_Block_Pages     : constant := (Raw_Block_Bytes + 4095) / 4096;
+   Framebuffer_Offset       : constant := Header_Bytes;
+   RSDP_Offset              : constant := Framebuffer_Offset + Framebuffer_Bytes;
+   Trust_Anchor_Offset      : constant := RSDP_Offset + Max_RSDP_Bytes;
+   Next_Trust_Anchor_Offset : constant := Trust_Anchor_Offset + Trust_Anchor_Bytes;
+   Regions_Offset           : constant := Next_Trust_Anchor_Offset + Trust_Anchor_Bytes;
+   Modules_Offset           : constant := Regions_Offset + Region_Table_Bytes;
+   Raw_Block_Bytes          : constant := Modules_Offset + Module_Table_Bytes;
+   Raw_Block_Pages          : constant := (Raw_Block_Bytes + 4095) / 4096;
 
    type Raw_Block is record
-      Head         : Header_Record;
-      Framebuffer  : Framebuffer_Record;
-      RSDP         : RSDP_Bytes;
-      Trust_Anchor : Trust_Anchor_Record;
-      Regions      : Region_Table;
-      Modules      : Module_Table;
+      Head              : Header_Record;
+      Framebuffer       : Framebuffer_Record;
+      RSDP              : RSDP_Bytes;
+      Trust_Anchor      : Trust_Anchor_Record;
+      Next_Trust_Anchor : Trust_Anchor_Record;
+      Regions           : Region_Table;
+      Modules           : Module_Table;
    end record with Alignment => 8;
    for Raw_Block use record
-      Head         at 0                   range 0 .. Header_Bytes * 8 - 1;
-      Framebuffer  at Framebuffer_Offset  range 0 .. Framebuffer_Bytes * 8 - 1;
-      RSDP         at RSDP_Offset         range 0 .. Max_RSDP_Bytes * 8 - 1;
-      Trust_Anchor at Trust_Anchor_Offset range 0 .. Trust_Anchor_Bytes * 8 - 1;
-      Regions      at Regions_Offset      range 0 .. Region_Table_Bytes * 8 - 1;
-      Modules      at Modules_Offset      range 0 .. Module_Table_Bytes * 8 - 1;
+      Head              at 0                        range 0 .. Header_Bytes * 8 - 1;
+      Framebuffer       at Framebuffer_Offset       range 0 .. Framebuffer_Bytes * 8 - 1;
+      RSDP              at RSDP_Offset              range 0 .. Max_RSDP_Bytes * 8 - 1;
+      Trust_Anchor      at Trust_Anchor_Offset      range 0 .. Trust_Anchor_Bytes * 8 - 1;
+      Next_Trust_Anchor at Next_Trust_Anchor_Offset range 0 .. Trust_Anchor_Bytes * 8 - 1;
+      Regions           at Regions_Offset           range 0 .. Region_Table_Bytes * 8 - 1;
+      Modules           at Modules_Offset           range 0 .. Module_Table_Bytes * 8 - 1;
    end record;
    for Raw_Block'Size use Raw_Block_Bytes * 8;
 
@@ -298,12 +303,18 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
       Manifest_Signed : Boolean;
       OK              : out Boolean);
 
+   procedure Set_Next_Trust_Anchor
+     (Block  : in out Raw_Block;
+      Anchor : Trust_Anchor_Record;
+      OK     : out Boolean);
+
    procedure Finalize
-     (Block                : in out Raw_Block;
-      Boot_Generation      : Unsigned_32 := 0;
-      Secure_Boot_On       : Boolean := False;
-      Min_Security_Version : Unsigned_32 := 0;
-      OK                   : out Boolean)
+     (Block                 : in out Raw_Block;
+      Boot_Generation       : Unsigned_32 := 0;
+      Secure_Boot_On        : Boolean := False;
+      Min_Security_Version  : Unsigned_32 := 0;
+      PreBoot_DMA_Protected : Boolean := False;
+      OK                    : out Boolean)
    with Post => (if OK then
                    Block.Head.Magic = Boot_Magic
                    and then Block.Head.Version = ABI_Version

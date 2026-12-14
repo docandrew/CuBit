@@ -8,6 +8,7 @@ with Firmware_PCI_Admission;
 with Boot_Modules;
 with Firmware_Tables.Catalog;
 with Firmware_Tables.Remapping;
+with Firmware_Tables.TPM2;
 with Config;
 with Boot_Info;
 with TextIO; use TextIO;
@@ -143,6 +144,12 @@ package body Physical_Range_Map with SPARK_Mode => Off is
                       + Unsigned_64 (acpi.dmarFacts.Units (U).Register_Pages) * PR.Page_Bytes - 1,
                     PR.Kernel_MMIO);
          end loop;
+      end if;
+      -- TPM 2.0 CRB/TIS locality window (BOOT-001.10): kernel-owned MMIO.
+      if acpi.tpm2Desc.Valid then
+         PR.Add (Kernel_Map, acpi.tpm2Desc.MMIO_Base,
+                 acpi.tpm2Desc.MMIO_Base + Firmware_Tables.TPM2.MMIO_Window_Bytes - 1,
+                 PR.Kernel_MMIO);
       end if;
       -- The FACS page: firmware memory (write-back) when it is a whole
       -- NVS or firmware-reserved page; nothing when the FADT names none.

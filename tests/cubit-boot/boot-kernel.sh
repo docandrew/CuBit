@@ -7,6 +7,11 @@
 #      ACPI RSDP, initrd module), brings up memory/SMP/APs, and starts userspace.
 set -euo pipefail
 
+USE_IOMMU=0
+if [ "${1:-}" = "--iommu" ]; then
+    USE_IOMMU=1
+fi
+
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cubit-boot-kernel.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -67,9 +72,17 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     CPU_ARGS=(-cpu host)
 fi
 
-echo "=== Booting cubit_kernel via cubit-boot under QEMU + OVMF (ZERO GRUB) ==="
+MACHINE_ARGS=(-machine q35)
+IOMMU_ARGS=()
+if [ "$USE_IOMMU" -eq 1 ]; then
+    MACHINE_ARGS=(-machine q35,kernel-irqchip=split)
+    IOMMU_ARGS=(-device intel-iommu,intremap=on,aw-bits=39)
+fi
+
+echo "=== Booting cubit_kernel via cubit-boot under QEMU + OVMF (ZERO GRUB, iommu=$USE_IOMMU) ==="
 qemu-system-x86_64 \
-    -machine q35 "${ACCEL_ARGS[@]}" "${CPU_ARGS[@]}" -smp 2 -m 1G \
+    "${MACHINE_ARGS[@]}" "${ACCEL_ARGS[@]}" "${CPU_ARGS[@]}" -smp 2 -m 1G \
+    "${IOMMU_ARGS[@]}" \
     -display none -no-reboot -serial "file:$LOG" \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$FIRMWARE" \
     -drive "file=$ESP_IMG,if=none,id=esp,format=raw" \
@@ -105,6 +118,19 @@ for MARKER in \
         PASS=0
     fi
 done
+
+if [ "$USE_IOMMU" -eq 1 ]; then
+    for MARKER in \
+        "cubit-boot: ACPI DMAR found (" \
+        "Boot pre-boot VT-d DMA protection: ACTIVE" \
+        "handing over active pre-boot VT-d translation" \
+        "translating"; do
+        if ! grep -qaF "$MARKER" "$LOG"; then
+            echo "FAIL: missing expected IOMMU/VT-d marker: $MARKER" >&2
+            PASS=0
+        fi
+    done
+fi
 
 if [ "$PASS" -ne 1 ]; then
     echo "Full log tail:" >&2

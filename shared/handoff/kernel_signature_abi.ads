@@ -36,8 +36,16 @@ package Kernel_Signature_ABI with SPARK_Mode, Pure is
    Max_Envelope_Bytes    : constant := Header_Bytes + Max_Signature_Bytes;
    Ed25519_Pubkey_Bytes  : constant := 32;
    Ed25519_Sig_Bytes     : constant := 64;
-   P384_Pubkey_Bytes     : constant := 96;    --  Uncompressed Qx (48) || Qy (48)
-   P384_Sig_Bytes        : constant := 96;    --  Raw R (48) || S (48)
+   P384_Pubkey_Bytes        : constant := 96;    --  Uncompressed Qx (48) || Qy (48)
+   P384_Sig_Bytes           : constant := 96;    --  Raw R (48) || S (48)
+   ML_DSA_65_Pubkey_Bytes   : constant := 1952;  --  FIPS 204 ML-DSA-65
+   ML_DSA_65_Sig_Bytes      : constant := 3309;  --  FIPS 204 ML-DSA-65
+   ML_DSA_87_Pubkey_Bytes   : constant := 2592;  --  FIPS 204 ML-DSA-87
+   ML_DSA_87_Sig_Bytes      : constant := 4627;  --  FIPS 204 ML-DSA-87
+   Hybrid_P384_ML65_PK      : constant := P384_Pubkey_Bytes + ML_DSA_65_Pubkey_Bytes;
+   Hybrid_P384_ML65_Sig     : constant := P384_Sig_Bytes + ML_DSA_65_Sig_Bytes;
+   Hybrid_Ed25519_ML65_PK   : constant := Ed25519_Pubkey_Bytes + ML_DSA_65_Pubkey_Bytes;
+   Hybrid_Ed25519_ML65_Sig  : constant := Ed25519_Sig_Bytes + ML_DSA_65_Sig_Bytes;
 
    --  Crypto-agile algorithm registry
    Alg_None                     : constant Unsigned_16 := 0;
@@ -76,15 +84,29 @@ package Kernel_Signature_ABI with SPARK_Mode, Pure is
    function Is_Implemented_Algorithm (Alg : Unsigned_16) return Boolean is
      (Alg = Alg_Ed25519 or else Alg = Alg_ECDSA_P384_SHA384);
 
+   function Is_PQC_Or_Hybrid (Alg : Unsigned_16) return Boolean is
+     (Alg in Alg_ML_DSA_65 | Alg_ML_DSA_87 | Alg_Hybrid_P384_ML_DSA_65 | Alg_Hybrid_Ed25519_ML_DSA_65);
+
    function Expected_Pubkey_Len (Alg : Unsigned_16) return Unsigned_16 is
-     (if Alg = Alg_Ed25519 then Ed25519_Pubkey_Bytes
-      elsif Alg = Alg_ECDSA_P384_SHA384 then P384_Pubkey_Bytes
-      else 0);
+     (case Alg is
+        when Alg_Ed25519                  => Ed25519_Pubkey_Bytes,
+        when Alg_ECDSA_P384_SHA384        => P384_Pubkey_Bytes,
+        when Alg_ML_DSA_65                => ML_DSA_65_Pubkey_Bytes,
+        when Alg_ML_DSA_87                => ML_DSA_87_Pubkey_Bytes,
+        when Alg_Hybrid_P384_ML_DSA_65    => Hybrid_P384_ML65_PK,
+        when Alg_Hybrid_Ed25519_ML_DSA_65 => Hybrid_Ed25519_ML65_PK,
+        when others                       => 0);
 
    function Expected_Sig_Len (Alg : Unsigned_16) return Unsigned_16 is
-     (if Alg = Alg_Ed25519 then Ed25519_Sig_Bytes
-      elsif Alg = Alg_ECDSA_P384_SHA384 then P384_Sig_Bytes
-      else 0);
+     (case Alg is
+        when Alg_Ed25519                  => Ed25519_Sig_Bytes,
+        when Alg_ECDSA_P384_SHA384        => P384_Sig_Bytes,
+        when Alg_ML_DSA_65                => ML_DSA_65_Sig_Bytes,
+        when Alg_ML_DSA_87                => ML_DSA_87_Sig_Bytes,
+        when Alg_Hybrid_P384_ML_DSA_65    => Hybrid_P384_ML65_Sig,
+        when Alg_Hybrid_Ed25519_ML_DSA_65 => Hybrid_Ed25519_ML65_Sig,
+        when others                       => 0)
+   with Post => Expected_Sig_Len'Result <= Max_Signature_Bytes;
 
    --  Constant-time 48-byte SHA-384 digest equality
    function Digests_Equal (A, B : SHA384_Digest) return Boolean;
