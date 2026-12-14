@@ -569,6 +569,23 @@ procedure Main is
          Check (Decisions.Admit (V, Trusted, Everything, Identity ("com.cubit.sleep"),
                                  Hardware_Or_System_Authority).Admitted,
                 "accept: admitted under every identity and the hardware ceiling");
+         --  BOOT-001.11: Production vs. Test Builder CA split.
+         declare
+            Test_A : Anchor_Array := Trusted;
+            Prod_A : Anchor_Array := Trusted;
+            R_Test, R_Prod : Admission;
+         begin
+            Test_A (1).Kind := Test;
+            Prod_A (1).Kind := Release;
+            R_Test := Decisions.Admit (V, Test_A, Everything, Identity ("com.cubit.sleep"),
+                                       Hardware_Or_System_Authority, Allow_Test_Builders => False);
+            R_Prod := Decisions.Admit (V, Prod_A, Everything, Identity ("com.cubit.sleep"),
+                                       Hardware_Or_System_Authority, Allow_Test_Builders => False);
+            Check (not R_Test.Admitted and then R_Test.Reason = Untrusted_Builder,
+                   "BOOT-001.11: production refuses Test Builder CA");
+            Check (R_Prod.Admitted,
+                   "BOOT-001.11: production admits Release Builder CA");
+         end;
          Free (Signed_Direct);
          Free (Signed_Inter);
       end Accept_Row;

@@ -173,5 +173,33 @@ grep -q 'ceiling => "Application_Authority"' pubkeys/cubit-ca.ccl && pass || fai
 grep -q 'https://acme-notes.com/.well-known/cubit-ca.ccl' out.txt && pass || fail "publish-init prints .well-known URL"
 expect 2 "publish-init refuses reserved com.cubit-os namespace" "$sign" publish-init --signing badns --namespace com.cubit-os --name "Spoof"
 
+# TRUST-001.4/5 end-to-end: publish-init -> cubit-ca.ccl -> trust-add -> CBTRUST1 scoped verify
+expect 0 "sign app with publisher key" "$sign" sign --signing pubkeys program pub.signed
+expect 0 "trust-add enrolls cubit-ca.ccl into CBTRUST1 trust-list" "$sign" trust-add --trust-list pub.trust pubkeys/cubit-ca.ccl
+[ -f pub.trust ] && pass || fail "trust-add wrote CBTRUST1 trust-list"
+expect 0 "CBTRUST1 admits matching app identity under Application_Authority" "$sign" verify --trust-list pub.trust --identity com.acme-notes.app --authority application pub.signed
+expect 1 "CBTRUST1 refuses out-of-scope app identity" "$sign" verify --trust-list pub.trust --identity com.other.app --authority application pub.signed
+grep -q "IDENTITY_OUTSIDE_SCOPE" out.txt && pass || fail "out-of-scope identity names IDENTITY_OUTSIDE_SCOPE"
+expect 1 "CBTRUST1 refuses Service_Authority for third-party publisher" "$sign" verify --trust-list pub.trust --identity com.acme-notes.svc --authority service pub.signed
+grep -q "AUTHORITY_ABOVE_CEILING" out.txt && pass || fail "elevated authority names AUTHORITY_ABOVE_CEILING"
+sed 's/com.acme-notes/com.cubit-os/g' pubkeys/cubit-ca.ccl > spoof-ca.ccl
+expect 2 "trust-add refuses spoofed com.cubit-os cubit-ca.ccl" "$sign" trust-add --trust-list pub.trust spoof-ca.ccl
+
+# BOOT-001.11: Generation_Record (init.ccl / system policy) signing & 1-byte tamper refusal
+printf '(startup-profile (launch "clock.svc"))\n' > init.ccl
+expect 0 "sign init.ccl with --purpose generation-record" "$sign" sign --signing good --purpose generation-record init.ccl init.ccl.signed
+expect 0 "verify init.ccl.signed under generation-record" "$sign" verify --anchor good/builder-ca.der --purpose generation-record init.ccl.signed
+expect 1 "refuse init.ccl.signed when verified as program (purpose mismatch)" "$sign" verify --anchor good/builder-ca.der --purpose program init.ccl.signed
+cp init.ccl.signed init.ccl.tampered
+python3 - init.ccl.tampered <<'PY'
+import sys
+p = sys.argv[1]
+d = bytearray(open(p, "rb").read())
+d[5] ^= 0x01
+open(p, "wb").write(d)
+PY
+expect 1 "refuse 1-byte tampered init.ccl.signed" "$sign" verify --anchor good/builder-ca.der --purpose generation-record init.ccl.tampered
+grep -q "DIGEST_MISMATCH" out.txt && pass || fail "tampered init.ccl names DIGEST_MISMATCH"
+
 echo "ccl-sign cli: $((checks - failures)) / $checks passed"
 [ "$failures" = 0 ]

@@ -45,8 +45,10 @@ with Secrets_Vault;
 with X509;
 with Ada.Unchecked_Deallocation;
 with CuBit.Signed_Admission;
+with CuBit.Signed_Admission.Certificates;
 with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signed_Admission.Trust_Lists;
+with CuBit_Gatekeeper_Policy;
 with CuBit.Signing_Keys;
 with CuBit.Certificate_Encoder;
 with CuBit.Program_Signing;
@@ -838,6 +840,7 @@ procedure Main is
 
    procedure Enroll_Local_Builder_CA (CA_DER : X509.Byte_Seq) is
       package SATL renames CuBit.Signed_Admission.Trust_Lists;
+      use type SATL.Decode_Status;
       type Store_Access is access SATL.Trust_Store;
       subtype Trust_Blob is SA.Bytes (0 .. 8_191);
       type Blob_Access is access Trust_Blob;
@@ -846,7 +849,9 @@ procedure Main is
       Store : Store_Access := null;
       Blob  : Blob_Access := null;
       Prefix : constant SA.Identity_Text := (Length => 1, Data => ['*', others => ' ']);
-      Added, Enc_OK, Wrote : Boolean := False;
+      Added, Enc_OK, Wrote, Prev_Found, Prev_OK : Boolean := False;
+      Prev_Len : N32 := 0;
+      Dec_Status : SATL.Decode_Status := SATL.Bad_Magic;
       Enc_Len : SA.File_Index := 0;
    begin
       if not FS_Available or else CA_DER'Length not in SA.Certificate_Length then
@@ -855,6 +860,25 @@ procedure Main is
       end if;
       Store := new SATL.Trust_Store;
       Blob := new Trust_Blob;
+      --  Preserve any previously enrolled scoped publisher anchors.
+      declare
+         Prev_Buf : Byte_Seq (0 .. 8_191) := [others => 0];
+      begin
+         Read_Vault_File ("@system/trust/local-builders", Prev_Buf, Prev_Len, Prev_Found, Prev_OK);
+         if Prev_Found and then Prev_OK and then Prev_Len > 0 and then Prev_Len <= 8_192 then
+            declare
+               Prev_SA : SA.Bytes (0 .. SA.File_Index (Prev_Len) - 1);
+            begin
+               for I in 0 .. Prev_Len - 1 loop
+                  Prev_SA (SA.File_Index (I)) := Prev_Buf (I);
+               end loop;
+               SATL.Decode (Prev_SA, Store.all, Dec_Status);
+               if Dec_Status /= SATL.Decoded then
+                  Store.all := (others => <>);
+               end if;
+            end;
+         end if;
+      end;
       SATL.Add_Anchor
         (Store   => Store.all,
          Kind    => SA.Device_Local,
@@ -892,6 +916,150 @@ procedure Main is
       Free_Store (Store);
       Free_Blob (Blob);
    end Enroll_Local_Builder_CA;
+
+   --  TRUST-001.4: System-domain-only scoped third-party signer enrollment.
+   --  Strictly enforces SPARK-proved reverse-DNS namespace check (never
+   --  com.cubit-os or *), RFC 5280 CA profile, and Applications_Only ceiling.
+   procedure Handle_Enroll_Scoped_Signer
+     (From    : Process_ID;
+      Request : Message;
+      Permit  : Secrets_Vault.Builder_Permit)
+   is
+      pragma Unreferenced (Permit);
+      package SATL renames CuBit.Signed_Admission.Trust_Lists;
+      package GK renames CuBit_Gatekeeper_Policy;
+      use type SATL.Decode_Status;
+      Prefix_Len : constant Unsigned_64 := Request.words (0);
+      DER_Len    : constant Unsigned_64 := Request.words (1);
+      Loan       : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      Mapped     : System.Address := System.Null_Address;
+      Mapped_Len : Unsigned_64 := 0;
+      Mapped_OK  : Boolean := False;
+   begin
+      if not FS_Available then
+         Refuse (S_P.Storage_Failed);
+         return;
+      end if;
+      if Prefix_Len = 0 or else Prefix_Len > Unsigned_64 (SA.Max_Identity_Length)
+        or else DER_Len < Unsigned_64 (SA.Min_Certificate_Length)
+        or else DER_Len > Unsigned_64 (SA.Max_Certificate_Length)
+        or else Prefix_Len + DER_Len > Unsigned_64 (S_P.Builder_Page_Bytes)
+      then
+         Refuse (S_P.Malformed_Request);
+         return;
+      end if;
+
+      CuBit.Memory_Loans.Map_Offered
+        (From, Prefix_Len + DER_Len, Writable => False,
+         Mem => Loan, Base => Mapped, Mapped_Bytes => Mapped_Len, OK => Mapped_OK);
+      if not Mapped_OK or else Mapped_Len < Prefix_Len + DER_Len then
+         Refuse (S_P.Malformed_Request);
+         return;
+      end if;
+
+      declare
+         Page     : constant Byte_Seq (0 .. N32 (Prefix_Len + DER_Len) - 1)
+           with Import, Address => Mapped;
+         Pfx_Str  : String (1 .. Natural (Prefix_Len));
+         CA_DER   : X509.Byte_Seq (0 .. X509.N32 (DER_Len) - 1);
+         URL_Buf  : String (1 .. GK.Max_URL_Length);
+         URL_Len  : GK.URL_Length := 0;
+         URL_OK   : Boolean := False;
+      begin
+         for I in Pfx_Str'Range loop
+            Pfx_Str (I) := Character'Val (Natural (Page (N32 (I - 1))));
+         end loop;
+         for I in CA_DER'Range loop
+            CA_DER (I) := X509.Byte (Page (N32 (Prefix_Len) + N32 (I)));
+         end loop;
+         CuBit.Memory_Loans.Close_Mapped (Loan);
+
+         --  Enforce SPARK-proved namespace guard (blocks com.cubit-os, *, bad chars).
+         GK.Derive_Publisher_URL (Pfx_Str, URL_Buf, URL_Len, URL_OK);
+         if not URL_OK or else GK.Is_Reserved_OS_Namespace (Pfx_Str) then
+            CuBit.Log.Warning ("secrets: AUDIT refused scoped signer for invalid/reserved namespace: " & Pfx_Str);
+            Refuse (S_P.Bad_Name);
+            return;
+         end if;
+
+         --  Validate X.509 CA anchor profile before accepting into trust list.
+         if not SA.Certificates.Profile_Holds (CA_DER, SA.Certificates.Anchor_Role) then
+            CuBit.Log.Warning ("secrets: AUDIT refused scoped signer with invalid CA certificate profile");
+            Refuse (S_P.Bad_Value);
+            return;
+         end if;
+
+         declare
+            type Store_Access is access SATL.Trust_Store;
+            subtype Trust_Blob is SA.Bytes (0 .. 16_383);
+            type Blob_Access is access Trust_Blob;
+            procedure Free_Store is new Ada.Unchecked_Deallocation (SATL.Trust_Store, Store_Access);
+            procedure Free_Blob is new Ada.Unchecked_Deallocation (Trust_Blob, Blob_Access);
+            Store      : Store_Access := new SATL.Trust_Store;
+            Blob       : Blob_Access := new Trust_Blob;
+            Prev_Buf   : Byte_Seq (0 .. 16_383) := [others => 0];
+            Prev_Len   : N32 := 0;
+            Prev_Found, Prev_OK, Added, Enc_OK, Wrote : Boolean := False;
+            Dec_Status : SATL.Decode_Status := SATL.Bad_Magic;
+            Enc_Len    : SA.File_Index := 0;
+            Pfx_Id     : SA.Identity_Text := (Length => Pfx_Str'Length, Data => [others => ' ']);
+            Anchors    : Unsigned_64 := 0;
+         begin
+            Pfx_Id.Data (1 .. Pfx_Str'Length) := Pfx_Str;
+            Read_Vault_File ("@system/trust/local-builders", Prev_Buf, Prev_Len, Prev_Found, Prev_OK);
+            if Prev_Found and then Prev_OK and then Prev_Len > 0 and then Prev_Len <= 16_384 then
+               declare
+                  Prev_SA : SA.Bytes (0 .. SA.File_Index (Prev_Len) - 1);
+               begin
+                  for I in 0 .. Prev_Len - 1 loop
+                     Prev_SA (SA.File_Index (I)) := Prev_Buf (I);
+                  end loop;
+                  SATL.Decode (Prev_SA, Store.all, Dec_Status);
+                  if Dec_Status /= SATL.Decoded then
+                     Store.all := (others => <>);
+                  end if;
+               end;
+            end if;
+
+            SATL.Add_Anchor
+              (Store   => Store.all,
+               Kind    => SA.Organisation,
+               Ceiling => SA.Applications_Only,
+               DER     => CA_DER,
+               Prefix  => Pfx_Id,
+               Added   => Added);
+            if Added then
+               SATL.Encode (Store.all, Blob.all, Enc_Len, Enc_OK);
+               if Enc_OK and then Enc_Len > 0 and then Enc_Len <= 16_384 then
+                  declare
+                     Out_Bytes : Byte_Seq (0 .. N32 (Enc_Len) - 1);
+                  begin
+                     for I in 0 .. N32 (Enc_Len) - 1 loop
+                        Out_Bytes (I) := Blob (SA.File_Index (I));
+                     end loop;
+                     Ensure_Dir ("@system/trust");
+                     Wrote := Write_Atomic_File
+                       ("@system/trust/local-builders.tmp",
+                        "@system/trust/local-builders",
+                        Out_Bytes);
+                  end;
+               end if;
+            end if;
+            Anchors := Unsigned_64 (Store.Anchor_Count);
+            Free_Store (Store);
+            Free_Blob (Blob);
+
+            if not Added then
+               Refuse (S_P.Full);
+            elsif not Wrote then
+               Refuse (S_P.Storage_Failed);
+            else
+               CuBit.Log.Info ("secrets: AUDIT enrolled scoped Application_Only signer for " & Pfx_Str);
+               Send_Current (S_P.Reply_OK, 1, Anchors);
+            end if;
+         end;
+      end;
+   end Handle_Enroll_Scoped_Signer;
 
    function Persist_Builder (State : Seal_State) return Boolean is
       Pos : N32 := 12;
@@ -1773,6 +1941,7 @@ procedure Main is
       if Request.tag.label = S_P.Init_Builder_Key_Operation
         or else Request.tag.label = S_P.Get_Builder_Certs_Operation
         or else Request.tag.label = S_P.Sign_Program_Operation
+        or else Request.tag.label = S_P.Enroll_Scoped_Signer_Operation
       then
          declare
             Caller   : constant Secrets_Vault.Caller_Claims :=
@@ -1791,6 +1960,8 @@ procedure Main is
                Handle_Init_Builder_Key (From, Request, State, B_Permit);
             elsif Request.tag.label = S_P.Get_Builder_Certs_Operation then
                Handle_Get_Builder_Certs (From, State, B_Permit);
+            elsif Request.tag.label = S_P.Enroll_Scoped_Signer_Operation then
+               Handle_Enroll_Scoped_Signer (From, Request, B_Permit);
             else
                Handle_Sign_Program (From, Request, State, B_Permit);
             end if;
@@ -2192,7 +2363,7 @@ begin
                  S_P.Vault_Info_Operation | S_P.Enroll_Slot_Operation |
                  S_P.Revoke_Slot_Operation | S_P.List_Metadata_Operation |
                  S_P.Init_Builder_Key_Operation | S_P.Get_Builder_Certs_Operation |
-                 S_P.Sign_Program_Operation =>
+                 S_P.Sign_Program_Operation | S_P.Enroll_Scoped_Signer_Operation =>
                Serve (From, Request);
             when DCA.Op_Set_Domain_Ceiling | DCA.Op_Freeze_Domain |
                  DCA.Op_Unfreeze_Domain | DCA.Op_Revoke_Domain =>

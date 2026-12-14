@@ -692,6 +692,25 @@ procedure Test_Core is
          Opt := GK.Evaluate (GK.Fail_Unknown_Signer, "com.cubit-os.clock", True, False);
          pragma Assert (Opt.Hard_Block and then not Opt.Allow_Trust_This_App);
       end;
+
+      --  BOOT-001.11: STATE.CCL min-generation floor & unsigned PROVISION.CCL override policy
+      pragma Assert (not Boot_Policy.State_Selection_Allowed (Enforced => True, Selected_Gen => 1, Min_Gen => 3));
+      pragma Assert (Boot_Policy.State_Selection_Allowed (Enforced => True, Selected_Gen => 3, Min_Gen => 3));
+      pragma Assert (Boot_Policy.State_Selection_Allowed (Enforced => False, Selected_Gen => 1, Min_Gen => 3));
+      pragma Assert (not Boot_Policy.Provision_Override_Allowed (Enforced => True));
+      pragma Assert (Boot_Policy.Provision_Override_Allowed (Enforced => False));
+
+      declare
+         Min_CCL : constant String :=
+           "(cubit-boot v1 (default 4) (min-generation 3) " &
+           "(generation 3 (kernel ""\\K3"") (initrd ""\\I3"")) " &
+           "(generation 4 (kernel ""\\K4"") (initrd ""\\I4"")))";
+         Cfg : Boot_Config.Manifest;
+         St  : Boot_Config.Parse_Status;
+      begin
+         Boot_Config.Parse (Min_CCL, Cfg, St);
+         pragma Assert (St = Boot_Config.Valid and then Cfg.Min_Generation = 3);
+      end;
    end Test_Trust_Chains_And_X509_Auth;
 
 begin

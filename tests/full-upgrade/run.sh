@@ -123,9 +123,10 @@ echo "=== 3. Preparing Writable NVMe Disk with Storehouse Payloads & upgrade-dri
 cp "$ROOT_DIR/kernel/nvme_disk.img" "$WORK/nvme_upgrade.img"
 printf '%s\n%s\n%s\n%s\n' "$KBAD_HASH" "$KB_HASH" "$CLK_HASH" "$KC_HASH" > "$WORK/upgrade-plan.txt"
 
+"$CCL_SIGN" sign --signing "$SIGNING_DIR" --purpose generation-record "$TEST_DIR/init.ccl" "$WORK/init.ccl.signed"
 debugfs -w "$WORK/nvme_upgrade.img" <<EOF >/dev/null 2>&1
 rm init.ccl
-write $TEST_DIR/init.ccl init.ccl
+write $WORK/init.ccl.signed init.ccl
 rm upgrade-driver.app
 write $WORK/upgrade-driver.app upgrade-driver.app
 rm snapshots.svc
@@ -256,7 +257,7 @@ kill "$QPID" 2>/dev/null || true
 wait "$QPID" 2>/dev/null || true
 
 echo "=== Serial Output (Key Markers) ==="
-tr -d '\r' < "$SERIAL_LOG" | grep -aE "cubit-boot: SecureBoot|TrustAnchor|BOOT\.CCL Ed25519|Boot trust anchor|HOT-SWAP:|hot-swap:|procmgr:.*(CAP_KERNEL_UPGRADE|hot-swap|switch)|snapshots:|full-upgrade:|PANIC|EXCEPTION|double fault" || true
+tr -d '\r' < "$SERIAL_LOG" | grep -aE "cubit-boot: SecureBoot|TrustAnchor|BOOT\.CCL Ed25519|Boot trust anchor|HOT-SWAP:|hot-swap:|procmgr:.*(init\.ccl|CAP_KERNEL_UPGRADE|hot-swap|switch)|snapshots:|full-upgrade:|PANIC|EXCEPTION|double fault" || true
 
 if [ "$FOUND" -ne 1 ]; then
     echo "=== FULL SERIAL LOG TAIL (last 120 lines) ==="
@@ -270,6 +271,7 @@ for marker in \
     "cubit-boot: TrustAnchor=embedded (Ed25519 key_id=" \
     "Boot trust anchor enrolled: Ed25519 key_id=" \
     "embedded=true SecureBoot=on min_svn=1 (LOCKED)" \
+    "procmgr: init.ccl SIGN-001 verified OK" \
     "Check 1 PASS: unsigned kernel REFUSED fail-closed" \
     "HOT-SWAP: inherited boot trust anchor (Ed25519 key_id=" \
     "Check 2 PASS: live userspace-driven kernel hot-swap 0.1.0 -> 0.2.0" \
@@ -283,6 +285,49 @@ for marker in \
         exit 1
     fi
 done
+
+echo "=== 6. Negative Check: Unsigned init.ccl REFUSED Fail-Closed under SecureBoot=on ==="
+cp "$WORK/nvme_upgrade.img" "$WORK/nvme_unsigned_init.img"
+debugfs -w "$WORK/nvme_unsigned_init.img" <<EOF >/dev/null 2>&1
+rm init.ccl
+write $TEST_DIR/init.ccl init.ccl
+EOF
+NEG_LOG="$WORK/serial_neg_init.log"
+qemu-system-x86_64 \
+    -machine q35,smm=on "${ACCEL_ARGS[@]}" -cpu Broadwell,vendor=GenuineIntel \
+    -smp 2 -m 1024M \
+    -global driver=cfi.pflash01,property=secure,value=on \
+    -display none -no-reboot -serial "file:$NEG_LOG" \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$SB_CODE" \
+    -drive "if=pflash,format=raw,unit=1,file=$WORK/vars.fd" \
+    -drive "file=$WORK/esp.img,if=none,id=esp,format=raw" \
+    -device ide-hd,drive=esp,bootindex=0 \
+    -drive "file=$WORK/nvme_unsigned_init.img,if=none,id=nvme0,format=raw" \
+    -device nvme,drive=nvme0,serial=cubit-upgrade &
+QPID=$!
+NEG_OK=0
+for _ in $(seq 1 100); do
+    if grep -qaF "SECURITY REFUSAL: unsigned init.ccl refused under Secure Boot" "$NEG_LOG" 2>/dev/null; then
+        NEG_OK=1
+        break
+    fi
+    if ! kill -0 "$QPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.2
+done
+kill "$QPID" 2>/dev/null || true
+wait "$QPID" 2>/dev/null || true
+if [ "$NEG_OK" -ne 1 ]; then
+    echo "FAIL: unsigned init.ccl was NOT refused fail-closed under SecureBoot=on!" >&2
+    tr -d '\r' < "$NEG_LOG" | tail -n 60
+    exit 1
+fi
+if grep -qaF "full-upgrade:" "$NEG_LOG" 2>/dev/null; then
+    echo "FAIL: upgrade-driver.app ran despite unsigned init.ccl!" >&2
+    exit 1
+fi
+echo "  Unsigned init.ccl REFUSED fail-closed under SecureBoot=on OK."
 
 echo "========================================================================"
 echo "FULL-SYSTEM REBOOTLESS UPGRADE + ATOMIC ROLLBACK UNDER LIVE SECUREBOOT=ON (-smp $SMP_CPUS): PASS"

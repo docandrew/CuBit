@@ -175,6 +175,23 @@ package Boot_Policy with SPARK_Mode => On, Pure is
      and then (if Enforced and then not Is_Pending_Trial and then Booted_SVN >= Current_Min_SVN
                then Next_Min_SVN'Result = Booted_SVN);
 
+   --  BOOT-001.11: Under Secure Boot / embedded anchor enforcement, unsigned
+   --  STATE.CCL on the ESP can never downgrade generation selection below the
+   --  signed BOOT.CCL min-generation floor, and unsigned PROVISION.CCL can
+   --  never hijack boot mode into Converge.
+   function State_Selection_Allowed
+     (Enforced     : Boolean;
+      Selected_Gen : Unsigned_32;
+      Min_Gen      : Unsigned_32) return Boolean
+   is (not Enforced or else Min_Gen = 0 or else Selected_Gen >= Min_Gen)
+   with Post =>
+     (if Enforced and then Min_Gen > 0 and then Selected_Gen < Min_Gen
+      then not State_Selection_Allowed'Result);
+
+   function Provision_Override_Allowed (Enforced : Boolean) return Boolean is
+     (not Enforced)
+   with Post => (if Enforced then not Provision_Override_Allowed'Result);
+
    --  BOOT-001.12 / TRUST-001.1: Extract the raw X.509 DER certificate span
    --  directly from a UEFI 2.10 EFI_VARIABLE_AUTHENTICATION_2 bundle (DB.AUT /
    --  PK.AUT) without trusting any plain-text CA.FPR file on the ESP.

@@ -324,7 +324,9 @@ package CuBit.Launch_Arguments with Pure, SPARK_Mode is
       Startup_Table_Invalid, Manifest_Refused, Capability_Denied,
       Service_Unavailable, Render_Denied, Out_Of_Memory,
       Parameters_Missing, Parameters_Rejected, Parameters_Unexpected,
-      Parameter_Signature_Invalid, Request_Withheld);
+      Parameter_Signature_Invalid, Request_Withheld,
+      Signature_Tampered, Signature_Revoked,
+      Signature_Untrusted_Signer, Signature_Unsigned);
    for Launch_Failure use
      (Malformed_Request => 1, Grant_Unavailable => 2,
       Arguments_Rejected => 3, Spawn_Failed => 4, Not_Granted => 5,
@@ -334,7 +336,9 @@ package CuBit.Launch_Arguments with Pure, SPARK_Mode is
       Render_Denied => 12, Out_Of_Memory => 13,
       Parameters_Missing => 14, Parameters_Rejected => 15,
       Parameters_Unexpected => 16, Parameter_Signature_Invalid => 17,
-      Request_Withheld => 18);
+      Request_Withheld => 18, Signature_Tampered => 19,
+      Signature_Revoked => 20, Signature_Untrusted_Signer => 21,
+      Signature_Unsigned => 22);
 
    --  A reply word that names a Launch_Failure (the codes are contiguous),
    --  and which one.
@@ -361,6 +365,10 @@ package CuBit.Launch_Arguments with Pure, SPARK_Mode is
         when Launch_Failure'Enum_Rep (Parameters_Unexpected) => Parameters_Unexpected,
         when Launch_Failure'Enum_Rep (Parameter_Signature_Invalid) => Parameter_Signature_Invalid,
         when Launch_Failure'Enum_Rep (Request_Withheld)      => Request_Withheld,
+        when Launch_Failure'Enum_Rep (Signature_Tampered)    => Signature_Tampered,
+        when Launch_Failure'Enum_Rep (Signature_Revoked)     => Signature_Revoked,
+        when Launch_Failure'Enum_Rep (Signature_Untrusted_Signer) => Signature_Untrusted_Signer,
+        when Launch_Failure'Enum_Rep (Signature_Unsigned)    => Signature_Unsigned,
         when others                                          => Spawn_Failed)
      with Pre  => Is_Failure (Word),
           Post => Launch_Failure'Enum_Rep (Failure_Of'Result) = Word;

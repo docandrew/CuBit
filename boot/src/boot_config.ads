@@ -62,6 +62,7 @@ package Boot_Config with SPARK_Mode, Pure is
 
    type Manifest is record
       Default_Generation : Unsigned_32      := 0;
+      Min_Generation     : Unsigned_32      := 0;
       Timeout_Seconds    : Unsigned_32      := 3;
       Mode               : Boot_Mode        := Normal;
       Require_Digests    : Boolean          := False;

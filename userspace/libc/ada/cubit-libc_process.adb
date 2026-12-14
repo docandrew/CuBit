@@ -353,7 +353,11 @@ package body CuBit.Libc_Process is
                      LA.Parameters_Rejected |
                      LA.Parameters_Unexpected  => EINVAL,
                 when LA.Parameter_Signature_Invalid => ENOEXEC,
-                when LA.Request_Withheld      => EACCES);
+                when LA.Request_Withheld      |
+                     LA.Signature_Tampered    |
+                     LA.Signature_Revoked     |
+                     LA.Signature_Untrusted_Signer |
+                     LA.Signature_Unsigned    => EACCES);
    end Launch_Error;
 
    --  Start the program named at Path with the vectors; 0 or an errno

@@ -4512,21 +4512,43 @@ procedure main is
               (Refusal, launchLabel (1 .. launchLabelLength), Fail);
             postLaunchNotice (Refusal, No_Process);
             --  TRUST-001.4: surface the compositor-owned Gatekeeper modal on
-            --  signing/admission refusal so the user sees why the app was
-            --  held back and their safe options (Run Sandboxed / Look Up).
-            if Fail = CuBit.Launch_Arguments.Not_Granted then
+            --  structured SIGN-001 signature refusals from procmgr so the user
+            --  gets a genuine hard-block (Tampered/Revoked) or graduated
+            --  approval options (Unknown Publisher / Unsigned Dev Build).
+            if Fail in CuBit.Launch_Arguments.Signature_Tampered
+                     | CuBit.Launch_Arguments.Signature_Revoked
+                     | CuBit.Launch_Arguments.Signature_Untrusted_Signer
+                     | CuBit.Launch_Arguments.Signature_Unsigned
+            then
                declare
                   App_T : constant String := launchLabel (1 .. launchLabelLength);
                   App_N : constant String := launchName (1 .. launchNameLength);
+                  GK_F  : constant CuBit_Gatekeeper_Policy.Verification_Failure :=
+                    (case Fail is
+                       when CuBit.Launch_Arguments.Signature_Tampered =>
+                         CuBit_Gatekeeper_Policy.Fail_Tampered,
+                       when CuBit.Launch_Arguments.Signature_Revoked =>
+                         CuBit_Gatekeeper_Policy.Fail_Revoked,
+                       when CuBit.Launch_Arguments.Signature_Unsigned =>
+                         CuBit_Gatekeeper_Policy.Fail_Unsigned,
+                       when others =>
+                         CuBit_Gatekeeper_Policy.Fail_Unknown_Signer);
+                  Pub_Lbl : constant String :=
+                    (case Fail is
+                       when CuBit.Launch_Arguments.Signature_Unsigned => "",
+                       when CuBit.Launch_Arguments.Signature_Revoked => "Revoked Signer",
+                       when CuBit.Launch_Arguments.Signature_Tampered => "Unverified / Tampered Signer",
+                       when others => "Unknown Publisher");
                begin
                   Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
                   Desktop_Gatekeeper.Open_App_Gatekeeper
                     (S              => gatekeeperModal,
-                     Failure        => CuBit_Gatekeeper_Policy.Fail_Unknown_Signer,
+                     Failure        => GK_F,
                      App_Title      => App_T,
                      App_ID         => App_N,
-                     Publisher_Name => "Unverified / Staged Publisher",
-                     Technical      => "procmgr SIGN-001 refused launch (Not_Granted)");
+                     Publisher_Name => Pub_Lbl,
+                     Technical      => "procmgr SIGN-001: " &
+                                       CuBit.Launch_Arguments.Launch_Failure'Image (Fail));
                   scheduleRedrawRect (primaryBounds);
                end;
             end if;
@@ -9439,6 +9461,11 @@ procedure main is
          OS_Seconds_Rem => Desktop_Trust_Domains.OS_Verify_Seconds_Left);
    end drawGatekeeperModal;
 
+   procedure trySpawnApplication
+     (name         : String;
+      label        : String;
+      targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain);
+
    procedure resolveGatekeeperAction (Act : Desktop_Gatekeeper.Action) is
       use type Desktop_Gatekeeper.Action;
       use type Desktop_Settings.Snapshot_Action;
@@ -9461,14 +9488,27 @@ procedure main is
                end if;
             end if;
          when Desktop_Gatekeeper.Act_Run_Sandboxed =>
-            debugPrint ("desktop: gatekeeper chose Run Sandboxed for "
-                        & gatekeeperModal.App_Name (1 .. gatekeeperModal.App_Name_Len) & LF);
+            declare
+               App_N  : constant String := gatekeeperModal.App_ID (1 .. gatekeeperModal.App_ID_Len);
+               App_T  : constant String := gatekeeperModal.App_Name (1 .. gatekeeperModal.App_Name_Len);
+               Zone   : Domain_Identities.Domain_Identity := Desktop_Trust_Domains.Find_Zone_By_Label ("Untrusted");
+            begin
+               if Zone = Domain_Identities.No_Domain then
+                  Zone := Desktop_Trust_Domains.Find_Zone_By_Label ("Guest");
+               end if;
+               debugPrint ("desktop: gatekeeper chose Run Sandboxed for " & App_T & LF);
+               if Zone /= Domain_Identities.No_Domain and then App_N'Length > 0 then
+                  trySpawnApplication (App_N, App_T, Zone);
+               end if;
+            end;
          when Desktop_Gatekeeper.Act_Trust_This_App =>
             debugPrint ("desktop: gatekeeper chose Trust This App for "
-                        & gatekeeperModal.App_Name (1 .. gatekeeperModal.App_Name_Len) & LF);
+                        & gatekeeperModal.App_Name (1 .. gatekeeperModal.App_Name_Len)
+                        & " (use ccl-sign trust-add or secrets.svc Enroll_Scoped_Signer)" & LF);
          when Desktop_Gatekeeper.Act_Lookup_Publisher =>
             debugPrint ("desktop: gatekeeper chose Look Up Publisher: "
-                        & gatekeeperModal.Lookup_URL (1 .. gatekeeperModal.Lookup_URL_Len) & LF);
+                        & gatekeeperModal.Lookup_URL (1 .. gatekeeperModal.Lookup_URL_Len)
+                        & " (strictly Application_Authority ceiling)" & LF);
       end case;
       scheduleRedrawRect (primaryBounds);
    end resolveGatekeeperAction;

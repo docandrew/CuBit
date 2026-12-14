@@ -42,6 +42,7 @@ with System_Snapshots.Reading;
 with Storehouse.Hashing;
 with CuBit.Signed_Admission;
 with CuBit.Signed_Admission.Decisions;
+with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signed_Admission.Trust_Lists;
 with CuBit.Service_Replacement;
 with CuBit.Owned_Reservations;
@@ -81,6 +82,7 @@ with CuBit.Log_Protocol;
 with CuBit.Metric_Protocol;
 with CuBit.Authority; use CuBit.Authority;
 with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Test_Consoles;
 with CuBit.Process_Observer;
 with CuBit.App_Names;
 with CuBit.Boot_Milestone_Codes;
@@ -8433,6 +8435,7 @@ procedure main is
      (Bytes_Len   : Unsigned_64;
       Is_Service  : Boolean;
       Verdict     : out CuBit.Service_Replacement.Signature_Verdict;
+      Sig_Failure : out CuBit.Launch_Arguments.Launch_Failure;
       Detail_Text : out String;
       Detail_Len  : out Natural);
 
@@ -8658,6 +8661,7 @@ procedure main is
                   use type CuBit.Service_Replacement.Signature_Verdict;
                   Staged_Size : Unsigned_64;
                   Verdict : CuBit.Service_Replacement.Signature_Verdict := CuBit.Service_Replacement.Unsigned;
+                  Sig_Fail : LA.Launch_Failure := LA.Signature_Tampered;
                   Sig_Detail : String (1 .. 128) := [others => ' '];
                   Sig_Len : Natural := 0;
                begin
@@ -8665,15 +8669,16 @@ procedure main is
                   Staged_Size := readFileFromFS (Name, File_Request_Deadline_Ms);
                   if Staged_Size < 64 or else Staged_Size > Unsigned_64 (Natural'Last / 4) then
                      Warnings.Warn ("procmgr: staged program " & Name & " unreadable for SIGN-001 check");
-                     Fail (LA.Not_Granted);
+                     Fail (LA.Executable_Not_Found);
                      return;
                   end if;
                   verifyProgramInBuffer (Staged_Size, Is_Service => False, Verdict => Verdict,
+                                         Sig_Failure => Sig_Fail,
                                          Detail_Text => Sig_Detail, Detail_Len => Sig_Len);
                   if Verdict /= CuBit.Service_Replacement.Signed_Valid then
                      Warnings.Warn ("procmgr: staged program " & Name & " refused by SIGN-001: " &
                                     Sig_Detail (1 .. Sig_Len));
-                     Fail (LA.Not_Granted);
+                     Fail (Sig_Fail);
                      return;
                   end if;
                   Warnings.Inform ("procmgr: staged program " & Name & " admitted by SIGN-001 (signer: " &
@@ -9368,6 +9373,24 @@ procedure main is
    Startup_Profile_Deadline_Ms : constant := 10_000;
    Profile_Retry_Ms : constant := 100;
 
+   --  SIGN-001 runtime trust store (loaded before processInitCCL so init.ccl
+   --  and all subsequent services/staged launches are verified against it).
+   Trust_List_Name : constant String := "trust-list";
+   Enrolled_Trust_Path : constant String := "@system/trust/local-builders";
+   package SA renames CuBit.Signed_Admission;
+   package SATL renames CuBit.Signed_Admission.Trust_Lists;
+   type Trust_Store_Access is access SATL.Trust_Store;
+   Trust_List : Trust_Store_Access := null;
+
+   --  BOOT-001.11: True when booted under UEFI Secure Boot with a locked
+   --  Authenticode-bound trust anchor (Sec_Secure_Boot_On | Sec_Anchor_Locked).
+   function isEnforcingSecureBoot return Boolean is
+      Flags : constant Unsigned_64 := CuBit.System_Facts.Kernel_Boot_Security_Flags;
+      Mask  : constant Unsigned_64 := 16#11#;
+   begin
+      return (Flags and Mask) = Mask;
+   end isEnforcingSecureBoot;
+
    procedure processInitCCL (Compiled : out Boolean) is
       use CCL.Configurations;
       Source_Size : Unsigned_64 := 0;
@@ -9383,6 +9406,15 @@ procedure main is
       begin
          debugPrint (Line & LF);
          Warnings.Warn (Line);
+         if Valid (PH.Test_Console_Object) then
+            declare
+               Ign : constant CuBit.Handles.Test_Consoles.Outcome :=
+                 CuBit.Handles.Test_Consoles.Write (PH.Test_Console_Object, Line & LF);
+               pragma Unreferenced (Ign);
+            begin
+               null;
+            end;
+         end if;
       end Stop;
    begin
       Compiled := False;
@@ -9410,15 +9442,113 @@ procedure main is
             Stop ("is missing: the install looks incomplete, or this is not a CuBit system disk");
          end if;
          return;
-      elsif Source_Size > CCL.Declarations.MAX_SOURCE then
-         Stop ("is larger than" & Natural'Image (CCL.Declarations.MAX_SOURCE) & " bytes");
+      elsif Source_Size > Unsigned_64 (SA.Max_File_Length) then
+         Stop ("is larger than SIGN-001 maximum size");
          return;
       end if;
+
+      --  BOOT-001.11: Authenticate init.ccl when signed with SIGN-001
+      --  (Purpose => Generation_Record), and require a valid signature
+      --  fail-closed whenever Secure Boot + locked anchor is enforced.
       declare
-         Source : String (1 .. Natural (Source_Size))
+         use type SA.Refusal_Reason;
+         use type SA.Envelopes.Parse_Status;
+         File_Bytes : constant SA.Bytes (0 .. SA.File_Index (Source_Size) - 1)
            with Import, Address => imageBuf;
+         Env         : constant SA.Envelopes.Envelope := SA.Envelopes.Parse (File_Bytes);
+         Enforcing   : constant Boolean := isEnforcingSecureBoot;
+         Compile_Len : Unsigned_64 := Source_Size;
       begin
-         Compile (Source, Startup_Plan);
+         if Env.Status /= SA.Envelopes.Unsigned then
+            if Trust_List = null or else Trust_List.Anchor_Count = 0 then
+               Stop ("SECURITY REFUSAL: init.ccl is signed but SIGN-001 trust-list is empty");
+               return;
+            end if;
+            declare
+               Rev_Set : SA.Revocation_Set
+                 (Keys         => Trust_List.Revoked_Key_Count,
+                  Certificates => Trust_List.Revoked_Cert_Count,
+                  Programs     => Trust_List.Revoked_Prog_Count);
+            begin
+               if Trust_List.Revoked_Key_Count > 0 then
+                  Rev_Set.Revoked_Keys := Trust_List.Revoked_Keys (1 .. Trust_List.Revoked_Key_Count);
+               end if;
+               if Trust_List.Revoked_Cert_Count > 0 then
+                  Rev_Set.Revoked_Certificates := Trust_List.Revoked_Certs (1 .. Trust_List.Revoked_Cert_Count);
+               end if;
+               if Trust_List.Revoked_Prog_Count > 0 then
+                  Rev_Set.Revoked_Programs := Trust_List.Revoked_Progs (1 .. Trust_List.Revoked_Prog_Count);
+               end if;
+               declare
+                  V : constant SA.Verification :=
+                    SA.Decisions.Verify
+                      (File        => File_Bytes,
+                       Expected    => SA.Generation_Record,
+                       Anchors     => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
+                       Revoked_Set => Rev_Set);
+                  Init_Id : SA.Identity_Text := (Length => 17, Data => [others => ' ']);
+               begin
+                  if not V.Verified then
+                     Stop ("SECURITY REFUSAL: init.ccl signature failed (" &
+                           SA.Refusal_Reason'Image (V.Reason) & " / " &
+                           SA.Refusal_Detail'Image (V.Detail) & ")");
+                     return;
+                  end if;
+                  Init_Id.Data (1 .. 17) := "com.cubit-os.init";
+                  declare
+                     A : constant SA.Admission :=
+                       SA.Decisions.Admit
+                         (V                   => V,
+                          Anchors             => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
+                          Prefixes            => Trust_List.Prefixes (1 .. Trust_List.Prefix_Count),
+                          Identity            => Init_Id,
+                          Requested           => SA.Hardware_Or_System_Authority,
+                          Allow_Test_Builders => not Enforcing);
+                  begin
+                     if not A.Admitted then
+                        Stop ("SECURITY REFUSAL: init.ccl signer refused (" &
+                              SA.Refusal_Reason'Image (A.Reason) & " / " &
+                              SA.Refusal_Detail'Image (A.Detail) & ")");
+                        return;
+                     end if;
+                     Compile_Len := Unsigned_64 (V.Signer.Payload_Length);
+                     declare
+                        OK_Msg : constant String :=
+                          "procmgr: init.ccl SIGN-001 verified OK (signer: " &
+                          A.Signer.Name.Data (1 .. A.Signer.Name.Length) & ")";
+                     begin
+                        debugPrint (OK_Msg & LF);
+                        Warnings.Inform (OK_Msg);
+                        if Valid (PH.Test_Console_Object) then
+                           declare
+                              Ign : constant CuBit.Handles.Test_Consoles.Outcome :=
+                                CuBit.Handles.Test_Consoles.Write (PH.Test_Console_Object, OK_Msg & LF);
+                              pragma Unreferenced (Ign);
+                           begin
+                              null;
+                           end;
+                        end if;
+                     end;
+                  end;
+               end;
+            end;
+         elsif Enforcing then
+            Stop ("SECURITY REFUSAL: unsigned init.ccl refused under Secure Boot");
+            return;
+         else
+            debugPrint ("procmgr: init.ccl unsigned (allowed: Secure Boot not enforced)" & LF);
+         end if;
+
+         if Compile_Len = 0 or else Compile_Len > CCL.Declarations.MAX_SOURCE then
+            Stop ("is larger than" & Natural'Image (CCL.Declarations.MAX_SOURCE) & " bytes");
+            return;
+         end if;
+         declare
+            Source : String (1 .. Natural (Compile_Len))
+              with Import, Address => imageBuf;
+         begin
+            Compile (Source, Startup_Plan);
+         end;
       end;
       if not Startup_Plan.Success or else Startup_Plan.Plan.Kind /= Startup_Profile then
          debugPrint ("procmgr: init.ccl rejected at" & Startup_Plan.Position'Image &
@@ -9846,13 +9976,8 @@ procedure main is
    ---------------------------------------------------------------------------
    --  SIGN-001 runtime trust list and signature admission
    ---------------------------------------------------------------------------
-   Trust_List_Name : constant String := "trust-list";
-   Enrolled_Trust_Path : constant String := "@system/trust/local-builders";
-   package SA renames CuBit.Signed_Admission;
-   package SATL renames CuBit.Signed_Admission.Trust_Lists;
-   type Trust_Store_Access is access SATL.Trust_Store;
-   Trust_List : Trust_Store_Access := null;
-
+   --  SIGN-001 runtime trust-list loader and verifier (SNAP-001.2 / BOOT-001.11)
+   ---------------------------------------------------------------------------
    procedure loadTrustList is
       use type SATL.Decode_Status;
       Size : Unsigned_64;
@@ -9959,10 +10084,20 @@ procedure main is
    --  Verify the program bytes currently loaded in imageBuf (0 .. Bytes_Len - 1)
    --  against the image's SIGN-001 trust list, then check manifest identity
    --  scope and authority ceiling. Verifies cryptography BEFORE parsing ELF.
+   function classifySignFailure (Reason : SA.Refusal_Reason) return CuBit.Launch_Arguments.Launch_Failure is
+     (case Reason is
+        when SA.Not_Signed            => CuBit.Launch_Arguments.Signature_Unsigned,
+        when SA.Revoked               => CuBit.Launch_Arguments.Signature_Revoked,
+        when SA.Untrusted_Builder     => CuBit.Launch_Arguments.Signature_Untrusted_Signer,
+        when SA.Envelope_Malformed | SA.Digest_Mismatch | SA.Signature_Invalid
+           | SA.Outside_Builder_Scope | SA.Below_Security_Floor
+                                      => CuBit.Launch_Arguments.Signature_Tampered);
+
    procedure verifyProgramInBuffer
      (Bytes_Len   : Unsigned_64;
       Is_Service  : Boolean;
       Verdict     : out SR.Signature_Verdict;
+      Sig_Failure : out CuBit.Launch_Arguments.Launch_Failure;
       Detail_Text : out String;
       Detail_Len  : out Natural)
    is
@@ -9978,10 +10113,12 @@ procedure main is
       end Set_Detail;
    begin
       Verdict := SR.Signature_Invalid;
+      Sig_Failure := CuBit.Launch_Arguments.Signature_Tampered;
       Detail_Text := [others => ' '];
       Detail_Len := 0;
 
       if Trust_List = null or else Trust_List.Anchor_Count = 0 then
+         Sig_Failure := CuBit.Launch_Arguments.Signature_Untrusted_Signer;
          Set_Detail ("trust-list empty (no trusted anchors)");
          return;
       end if;
@@ -10022,6 +10159,7 @@ procedure main is
                else
                   Verdict := SR.Signature_Invalid;
                end if;
+               Sig_Failure := classifySignFailure (V.Reason);
                Set_Detail (SA.Refusal_Reason'Image (V.Reason) & " / " &
                            SA.Refusal_Detail'Image (V.Detail));
                return;
@@ -10056,14 +10194,18 @@ procedure main is
                declare
                   A : constant SA.Admission :=
                     SA.Decisions.Admit
-                      (V         => V,
-                       Anchors   => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
-                       Prefixes  => Trust_List.Prefixes (1 .. Trust_List.Prefix_Count),
-                       Identity  => Id_Text,
-                       Requested => Requested);
+                      (V                   => V,
+                       Anchors             => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
+                       Prefixes            => Trust_List.Prefixes (1 .. Trust_List.Prefix_Count),
+                       Identity            => Id_Text,
+                       Requested           => Requested,
+                       Allow_Test_Builders =>
+                         (not isEnforcingSecureBoot)
+                         and then Handle_Admission."=" (Debugging_Gate, Handle_Admission.Development));
                begin
                   if not A.Admitted then
                      Verdict := SR.Signature_Invalid;
+                     Sig_Failure := classifySignFailure (A.Reason);
                      Set_Detail (SA.Refusal_Reason'Image (A.Reason) & " / " &
                                  SA.Refusal_Detail'Image (A.Detail));
                      return;
@@ -10407,9 +10549,15 @@ procedure main is
                           Service & " -> " & (if Program'Length = 0 then "its image" else Program));
                   return;
                end if;
-               verifyProgramInBuffer
-                 (Target_Size, Is_Service => True, Verdict => Facts.Signature,
-                  Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+               declare
+                  Switch_Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
+                  pragma Unreferenced (Switch_Sig_Fail);
+               begin
+                  verifyProgramInBuffer
+                    (Target_Size, Is_Service => True, Verdict => Facts.Signature,
+                     Sig_Failure => Switch_Sig_Fail,
+                     Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+               end;
                if Program'Length > 0 and then Facts.Signature = SR.Signed_Valid then
                   Program_Print := new Manifest_Fingerprints.Bytes
                     (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
@@ -10633,9 +10781,15 @@ procedure main is
                      Facts.Content_Matches :=
                        Storehouse.Hashing.Of_Bytes (Bytes) = Storehouse.Digest (G.Pins (P).Program);
                      if Facts.Content_Matches then
-                        verifyProgramInBuffer
-                          (Size, Is_Service => True, Verdict => Sig_Verdict,
-                           Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+                        declare
+                           Pin_Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
+                           pragma Unreferenced (Pin_Sig_Fail);
+                        begin
+                           verifyProgramInBuffer
+                             (Size, Is_Service => True, Verdict => Sig_Verdict,
+                              Sig_Failure => Pin_Sig_Fail,
+                              Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+                        end;
                         Facts.Signature_Valid := Sig_Verdict = SR.Signed_Valid;
                         if not Facts.Signature_Valid then
                            Warnings.Warn ("procmgr: boot pin SIGN-001 refused for " & Service &
@@ -13689,10 +13843,11 @@ begin
    declare
       Compiled : Boolean;
    begin
+      --  Load the image's SIGN-001 trust list first so init.ccl itself can be
+      --  cryptographically verified before applying startup approvals (BOOT-001.11).
+      loadTrustList;
       processInitCCL (Compiled);
       if Compiled then
-         --  Load the image's SIGN-001 trust list before admitting boot pins or live switches.
-         loadTrustList;
          --  The current system generation's pins, before anything starts.
          applyCurrentGeneration;
          startPlan;

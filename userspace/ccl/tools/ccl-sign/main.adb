@@ -37,6 +37,7 @@ with CuBit.Signed_Admission;
 with CuBit.Signed_Admission.Certificates;
 with CuBit.Signed_Admission.Decisions;
 with CuBit.Signed_Admission.Envelopes;
+with CuBit.Signed_Admission.Trust_Lists;
 with CuBit.Signing_Keys;
 with CuBit_Gatekeeper_Policy;
 with CuBit_Trust_Chains;
@@ -51,7 +52,9 @@ procedure Main is
    use type CuBit.Certificate_Encoder.Issue_Result;
    use type CuBit.Signed_Admission.Envelopes.Parse_Status;
    use type CuBit.Signed_Admission.Refusal_Reason;
+   use type CuBit.Signed_Admission.Trust_Lists.Decode_Status;
    package Admission renames CuBit.Signed_Admission;
+   package Trust_Lists renames CuBit.Signed_Admission.Trust_Lists;
    package Encoder renames CuBit.Certificate_Encoder;
    package Keys renames CuBit.Signing_Keys;
    package Text_Vectors is new Ada.Containers.Indefinite_Vectors (Positive, String);
@@ -73,7 +76,7 @@ procedure Main is
    Command : constant String := (if Argument_Count >= 1 then Argument (1) else "");
    type Text_Access is access String;
    Signing_Directory, Name_Option, Purpose_Option, Identity_Option, Authority_Option : Text_Access := null;
-   Namespace_Option, Output_Option : Text_Access := null;
+   Namespace_Option, Output_Option, Trust_List_Option : Text_Access := null;
    Anchor_Paths : Text_Vectors.Vector;
    Operands : Text_Vectors.Vector;
 
@@ -101,6 +104,7 @@ procedure Main is
             elsif A = "--authority" then Value (Authority_Option);
             elsif A = "--namespace" then Value (Namespace_Option);
             elsif A = "--output" then Value (Output_Option);
+            elsif A = "--trust-list" then Value (Trust_List_Option);
             elsif A = "--anchor" then
                if I = Argument_Count then
                   raise Usage_Error with "--anchor needs a value";
@@ -190,8 +194,14 @@ procedure Main is
          return Admission.Program;
       elsif Purpose_Option.all = "shared-image" then
          return Admission.Shared_Image;
+      elsif Purpose_Option.all = "generation-record" then
+         return Admission.Generation_Record;
+      elsif Purpose_Option.all = "boot-image" then
+         return Admission.Boot_Image;
+      elsif Purpose_Option.all = "trust-list" then
+         return Admission.Trust_List;
       end if;
-      raise Usage_Error with "--purpose is program or shared-image";
+      raise Usage_Error with "--purpose is program, shared-image, generation-record, boot-image, or trust-list";
    end Purpose_Of;
 
    ---------------------------------------------------------------------------
@@ -377,8 +387,77 @@ procedure Main is
    procedure Verify is
    begin
       Operand_Count (1);
+      if Trust_List_Option /= null then
+         if not Anchor_Paths.Is_Empty then
+            raise Usage_Error with "use either --trust-list or --anchor, not both";
+         end if;
+         declare
+            Blob   : Host_Signing.Bytes_Access :=
+              Host_Signing.Read_File (Trust_List_Option.all, Trust_Lists.Max_Trust_List_Bytes);
+            Data   : Host_Signing.Bytes_Access := Host_Signing.Read_File (Operands (1));
+            Store  : Trust_Lists.Trust_Store;
+            Status : Trust_Lists.Decode_Status;
+         begin
+            Trust_Lists.Decode (Blob.all, Store, Status);
+            Host_Signing.Free (Blob);
+            if Status /= Trust_Lists.Decoded then
+               Host_Signing.Free (Data);
+               raise Host_Signing.Signing_Error with "invalid trust-list (" & Status'Image & ")";
+            end if;
+            if Store.Anchor_Count = 0 then
+               Host_Signing.Free (Data);
+               Put_Line ("refused: UNTRUSTED_BUILDER (NO_ANCHOR)");
+               Set_Exit_Status (Exit_Refused);
+               return;
+            end if;
+            declare
+               Rev : constant Admission.Revocation_Set (0, 0, 0) :=
+                 (Keys => 0, Certificates => 0, Programs => 0, others => <>);
+               V : constant Admission.Verification :=
+                 Admission.Decisions.Verify
+                   (File        => Data.all,
+                    Expected    => Purpose_Of,
+                    Anchors     => Store.Anchors (1 .. Store.Anchor_Count),
+                    Revoked_Set => Rev);
+               Identity : Admission.Identity_Text;
+            begin
+               Host_Signing.Free (Data);
+               if not V.Verified then
+                  Put_Line ("refused: " & V.Reason'Image & " (" & V.Detail'Image & ")");
+                  Set_Exit_Status (Exit_Refused);
+                  return;
+               end if;
+               if Identity_Option /= null then
+                  if Identity_Option'Length > Admission.Max_Identity_Length then
+                     raise Usage_Error with "--identity is longer than" & Admission.Max_Identity_Length'Image;
+                  end if;
+                  Identity.Length := Identity_Option'Length;
+                  Identity.Data (1 .. Identity.Length) := Identity_Option.all;
+                  declare
+                     A : constant Admission.Admission :=
+                       Admission.Decisions.Admit
+                         (V         => V,
+                          Anchors   => Store.Anchors (1 .. Store.Anchor_Count),
+                          Prefixes  => Store.Prefixes (1 .. Store.Prefix_Count),
+                          Identity  => Identity,
+                          Requested => (if Authority_Option = null then Admission.Application_Authority
+                                        else Authority_Of (Authority_Option.all)));
+                  begin
+                     if not A.Admitted then
+                        Put_Line ("refused: " & A.Reason'Image & " (" & A.Detail'Image & ")");
+                        Set_Exit_Status (Exit_Refused);
+                        return;
+                     end if;
+                  end;
+               end if;
+               Put_Line ("admitted: signed by """ & V.Signer.Name.Data (1 .. V.Signer.Name.Length)
+                         & """, SHA-384 " & Host_Signing.Hex (V.Signer.Payload_Digest));
+            end;
+            return;
+         end;
+      end if;
       if Anchor_Paths.Is_Empty then
-         raise Usage_Error with "verify needs at least one --anchor CA.der";
+         raise Usage_Error with "verify needs at least one --anchor CA.der or --trust-list FILE";
       end if;
       declare
          Anchors : Host_Signing.Anchor_List (1 .. Natural (Anchor_Paths.Length));
@@ -758,6 +837,183 @@ procedure Main is
       end if;
    end Inspect;
 
+   ---------------------------------------------------------------------------
+   --  trust-add (TRUST-001.4 / TRUST-001.5): parse a typed cubit-ca.ccl
+   --  Trusted_Signer declaration, validate namespace via SPARK-proved
+   --  CuBit_Gatekeeper_Policy and CA profile via SIGN-001, and enroll into
+   --  a CBTRUST1 trust-list strictly with Applications_Only ceiling.
+   ---------------------------------------------------------------------------
+
+   function Base64_Value (C : Character) return Integer is
+   begin
+      if C in 'A' .. 'Z' then return Character'Pos (C) - Character'Pos ('A');
+      elsif C in 'a' .. 'z' then return Character'Pos (C) - Character'Pos ('a') + 26;
+      elsif C in '0' .. '9' then return Character'Pos (C) - Character'Pos ('0') + 52;
+      elsif C = '+' then return 62;
+      elsif C = '/' then return 63;
+      else return -1;
+      end if;
+   end Base64_Value;
+
+   function Base64_Decode (Text : String) return X509.Byte_Seq is
+      use Interfaces;
+      Buf : X509.Byte_Seq (0 .. X509.N32 ((Text'Length * 3) / 4 + 4)) := [others => 0];
+      Out_N : X509.N32 := 0;
+      Q : array (0 .. 3) of Integer := [others => 0];
+      Q_Len : Natural := 0;
+      Pad : Natural := 0;
+   begin
+      for C of Text loop
+         if C in ' ' | ASCII.HT | ASCII.LF | ASCII.CR then
+            null;
+         elsif C = '=' then
+            Q (Q_Len) := 0;
+            Q_Len := Q_Len + 1;
+            Pad := Pad + 1;
+         else
+            declare
+               V : constant Integer := Base64_Value (C);
+            begin
+               if V < 0 then
+                  raise Host_Signing.Signing_Error with "invalid base64 character in ca_der_base64";
+               end if;
+               Q (Q_Len) := V;
+               Q_Len := Q_Len + 1;
+            end;
+         end if;
+         if Q_Len = 4 then
+            declare
+               T : constant Unsigned_32 :=
+                 Shift_Left (Unsigned_32 (Q (0)), 18) or
+                 Shift_Left (Unsigned_32 (Q (1)), 12) or
+                 Shift_Left (Unsigned_32 (Q (2)), 6) or
+                 Unsigned_32 (Q (3));
+            begin
+               Buf (Out_N) := X509.Byte (Shift_Right (T, 16) and 16#FF#);
+               Out_N := Out_N + 1;
+               if Pad < 2 then
+                  Buf (Out_N) := X509.Byte (Shift_Right (T, 8) and 16#FF#);
+                  Out_N := Out_N + 1;
+               end if;
+               if Pad = 0 then
+                  Buf (Out_N) := X509.Byte (T and 16#FF#);
+                  Out_N := Out_N + 1;
+               end if;
+            end;
+            Q_Len := 0;
+            Pad := 0;
+         end if;
+      end loop;
+      if Q_Len /= 0 or else Out_N = 0 then
+         raise Host_Signing.Signing_Error with "truncated base64 in ca_der_base64";
+      end if;
+      return Buf (0 .. Out_N - 1);
+   end Base64_Decode;
+
+   function Extract_CCL_String (Source, Key : String) return String is
+      Needle : constant String := Key & " => """;
+   begin
+      if Source'Length < Needle'Length + 1 then
+         return "";
+      end if;
+      for I in Source'First .. Source'Last - Needle'Length loop
+         if Source (I .. I + Needle'Length - 1) = Needle then
+            declare
+               Start : constant Positive := I + Needle'Length;
+            begin
+               for J in Start .. Source'Last loop
+                  if Source (J) = '"' then
+                     return Source (Start .. J - 1);
+                  end if;
+               end loop;
+            end;
+         end if;
+      end loop;
+      return "";
+   end Extract_CCL_String;
+
+   procedure Trust_Add is
+      package GK renames CuBit_Gatekeeper_Policy;
+      TL_Path : constant String := Required (Trust_List_Option, "--trust-list FILE");
+      CCL_Raw : Host_Signing.Bytes_Access;
+   begin
+      Operand_Count (1);
+      CCL_Raw := Host_Signing.Read_File (Operands (1), 32_768);
+      declare
+         Src : String (1 .. Natural (CCL_Raw'Length));
+      begin
+         for I in Src'Range loop
+            Src (I) := Character'Val (Natural (CCL_Raw (SPARKNaCl.N32 (I - 1))));
+         end loop;
+         Host_Signing.Free (CCL_Raw);
+         declare
+            NS      : constant String := Extract_CCL_String (Src, "namespace");
+            B64     : constant String := Extract_CCL_String (Src, "ca_der_base64");
+            URL_Buf : String (1 .. GK.Max_URL_Length);
+            URL_Len : GK.URL_Length := 0;
+            URL_OK  : Boolean := False;
+         begin
+            if NS'Length = 0 or else NS'Length > Admission.Max_Identity_Length then
+               raise Host_Signing.Signing_Error with "missing or invalid namespace in cubit-ca.ccl";
+            end if;
+            GK.Derive_Publisher_URL (NS, URL_Buf, URL_Len, URL_OK);
+            if not URL_OK or else GK.Is_Reserved_OS_Namespace (NS) then
+               raise Host_Signing.Signing_Error with
+                 "refused reserved or invalid namespace """ & NS & """ (cannot enroll OS or wildcard scope)";
+            end if;
+            if B64'Length = 0 then
+               raise Host_Signing.Signing_Error with "missing ca_der_base64 in cubit-ca.ccl";
+            end if;
+            declare
+               CA_DER : constant X509.Byte_Seq := Base64_Decode (B64);
+               Store  : Trust_Lists.Trust_Store;
+               Status : Trust_Lists.Decode_Status;
+               Pfx    : Admission.Identity_Text := (Length => NS'Length, Data => [others => ' ']);
+               Added, Enc_OK : Boolean := False;
+               Out_Buf : Admission.Bytes (0 .. Trust_Lists.Max_Trust_List_Bytes - 1) := [others => 0];
+               Out_Len : Admission.File_Index := 0;
+            begin
+               if CA_DER'Length not in Admission.Certificate_Length
+                 or else not Admission.Certificates.Profile_Holds (CA_DER, Admission.Certificates.Anchor_Role)
+               then
+                  raise Host_Signing.Signing_Error with "ca_der_base64 is not a valid SIGN-001 CA certificate";
+               end if;
+               if Ada.Directories.Exists (TL_Path) then
+                  declare
+                     Prev : Host_Signing.Bytes_Access :=
+                       Host_Signing.Read_File (TL_Path, Trust_Lists.Max_Trust_List_Bytes);
+                  begin
+                     Trust_Lists.Decode (Prev.all, Store, Status);
+                     Host_Signing.Free (Prev);
+                     if Status /= Trust_Lists.Decoded then
+                        raise Host_Signing.Signing_Error with "existing trust-list invalid (" & Status'Image & ")";
+                     end if;
+                  end;
+               end if;
+               Pfx.Data (1 .. NS'Length) := NS;
+               Trust_Lists.Add_Anchor
+                 (Store   => Store,
+                  Kind    => Admission.Organisation,
+                  Ceiling => Admission.Applications_Only,
+                  DER     => CA_DER,
+                  Prefix  => Pfx,
+                  Added   => Added);
+               if not Added then
+                  raise Host_Signing.Signing_Error with "trust-list is full";
+               end if;
+               Trust_Lists.Encode (Store, Out_Buf, Out_Len, Enc_OK);
+               if not Enc_OK or else Out_Len = 0 then
+                  raise Host_Signing.Signing_Error with "could not encode trust-list";
+               end if;
+               Host_Signing.Write_File (TL_Path, Out_Buf (0 .. Out_Len - 1), Host_Signing.Public_File);
+               Put_Line ("ccl-sign: enrolled scoped publisher signer into " & TL_Path);
+               Put_Line ("  namespace  " & NS & ".* (Applications_Only ceiling)");
+               Put_Line ("  anchors   " & Store.Anchor_Count'Image);
+            end;
+         end;
+      end;
+   end Trust_Add;
+
 begin
    Parse;
    if Command = "init" then
@@ -766,6 +1022,8 @@ begin
       Dev_Init;
    elsif Command = "publish-init" then
       Publish_Init;
+   elsif Command = "trust-add" then
+      Trust_Add;
    elsif Command = "inspect" then
       Inspect;
    elsif Command = "sign" then
@@ -780,7 +1038,7 @@ begin
 exception
    when E : Usage_Error =>
       Put_Line (Standard_Error, "ccl-sign: " & Ada.Exceptions.Exception_Message (E));
-      Put_Line (Standard_Error, "usage: ccl-sign init|dev-init|publish-init|sign|verify|inspect|digest ...");
+      Put_Line (Standard_Error, "usage: ccl-sign init|dev-init|publish-init|trust-add|sign|verify|inspect|digest ...");
       Set_Exit_Status (Exit_Usage);
    when E : Host_Signing.Signing_Error =>
       Put_Line (Standard_Error, "ccl-sign: " & Ada.Exceptions.Exception_Message (E));

@@ -356,6 +356,19 @@ package body Boot_Config with SPARK_Mode is
                Status := Bad_Syntax;
                return;
             end if;
+         elsif Span_Equals (Source, First, Last, "min-generation") then
+            Read_U32 (Source, Pos, Config.Min_Generation, OK);
+            if not OK then
+               Config := (others => <>);
+               Status := Bad_Value;
+               return;
+            end if;
+            Expect_Char (Source, Pos, ')', OK);
+            if not OK then
+               Config := (others => <>);
+               Status := Bad_Syntax;
+               return;
+            end if;
          elsif Span_Equals (Source, First, Last, "timeout") then
             Read_U32 (Source, Pos, Config.Timeout_Seconds, OK);
             if not OK or else Config.Timeout_Seconds > 300 then

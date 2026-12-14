@@ -732,9 +732,12 @@ package body Boot_Main is
       Fpr_OK             : Boolean := False;
       Trim_Len           : Natural := 0;
       Computed_Hex       : Storehouse.Hex.Text := [others => '0'];
+      PK_Hex             : Storehouse.Hex.Text := [others => '0'];
       Cert_CN            : String (1 .. 64) := [others => ' '];
       Cert_CN_Len        : Natural := 0;
       Cert_OK            : Boolean := False;
+      PK_Cert_OK         : Boolean := False;
+      KEK_Cert_OK        : Boolean := False;
       Slot_Copy          : Boot_Policy.Embedded_Slot_Bytes_Array;
       Emb                : Boot_Policy.Decoded_Embedded_Anchor;
       Chain              : TC.Trust_Chain := TC.Empty_Chain;
@@ -828,6 +831,48 @@ package body Boot_Main is
          return;
       end if;
 
+      --  BOOT-001.12: Validate KEK.AUT and PK.AUT directly in memory and hash
+      --  PK.AUT's actual X.509 DER certificate (never trusting ESP metadata).
+      declare
+         KEK_Bytes  : constant Boot_Policy.Byte_Array (0 .. Natural (KEK_Size) - 1)
+           with Import, Address => To_Address (Integer_Address (KEK_Addr));
+         PK_Bytes   : constant Boot_Policy.Byte_Array (0 .. Natural (PK_Size) - 1)
+           with Import, Address => To_Address (Integer_Address (PK_Addr));
+         KEK_First, KEK_Len : Natural := 0;
+         PK_First, PK_Len   : Natural := 0;
+      begin
+         Boot_Policy.Extract_Auth_X509 (KEK_Bytes, KEK_First, KEK_Len, KEK_Cert_OK);
+         Boot_Policy.Extract_Auth_X509 (PK_Bytes, PK_First, PK_Len, PK_Cert_OK);
+         if PK_Cert_OK then
+            declare
+               Hash_Bytes : constant Storehouse.Byte_Array (1 .. PK_Len)
+                 with Import, Address => To_Address (Integer_Address (PK_Addr + Unsigned_64 (PK_First)));
+               Ctx : Storehouse.Hashing.Context;
+               Dig : Storehouse.Digest;
+            begin
+               Storehouse.Hashing.Start (Ctx);
+               Storehouse.Hashing.Add (Ctx, Hash_Bytes);
+               Storehouse.Hashing.Finish (Ctx, Dig);
+               PK_Hex := Storehouse.Hex.Image (Dig);
+            end;
+         end if;
+      end;
+
+      if not KEK_Cert_OK or else not PK_Cert_OK then
+         Cleanup_Auth_Buffers;
+         UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: malformed KEK.AUT or PK.AUT X.509 certificate bundle");
+         Boot_Picker.Show_Error
+           (GOP, "Security Refusal",
+            "KEK.AUT or PK.AUT does not contain a valid X.509 certificate.");
+         UEFI.Stall_Ms (3000);
+         return;
+      end if;
+
+      UEFI.Put ("cubit-boot: verified DB.AUT X.509 SHA-256=");
+      UEFI.Put_Line (Computed_Hex);
+      UEFI.Put ("cubit-boot: verified PK.AUT X.509 SHA-256=");
+      UEFI.Put_Line (PK_Hex);
+
       --  Cross-check optional CA.FPR against the computed DB.AUT X.509 SHA-256
       if UEFI.ESP_File_Exists ("\EFI\CUBIT\KEYS\CA.FPR") then
          UEFI.Read_ESP_File ("\EFI\CUBIT\KEYS\CA.FPR", Fpr_Buf, Fpr_Len, Fpr_OK);
@@ -889,8 +934,8 @@ package body Boot_Main is
           Origin_Line     => TC.Make_Text ("Fingerprint: " & TC.Text_Slice (TC.Format_Grouped_Hex (Computed_Hex, 16))),
           Technical_Line  => TC.Make_Text
             ("X.509 CN: "
-             & (if Cert_CN_Len > 0 then Cert_CN (1 .. Cert_CN_Len) else "CuBitOS Boot Signing CA (db)")
-             & "  |  Parsed directly from staged DB.AUT"),
+             & (if Cert_CN_Len > 0 then Cert_CN (1 .. Cert_CN_Len) else "CuBitOS Boot Signing CA")
+             & "  |  PK: " & TC.Text_Slice (TC.Format_Grouped_Hex (PK_Hex, 8))),
           Verdict         => TC.Verdict_Trusted),
          Add_OK);
       TC.Append_Link
@@ -1296,6 +1341,20 @@ package body Boot_Main is
          end if;
       end if;
 
+      if not Boot_Policy.State_Selection_Allowed
+          (Enforced     => SB_On or else Policy.Embedded_Origin,
+           Selected_Gen => Selected_Gen,
+           Min_Gen      => Config.Min_Generation)
+      then
+         UEFI.Put ("cubit-boot: SECURITY REFUSAL: unsigned STATE.CCL generation gen-");
+         UEFI.Put_U64 (Unsigned_64 (Selected_Gen));
+         UEFI.Put (" is below signed min-generation gen-");
+         UEFI.Put_U64 (Unsigned_64 (Config.Min_Generation));
+         UEFI.Put_Line ("; using signed default");
+         Selected_Gen := Config.Default_Generation;
+         Decision := Boot_State.Normal_Current;
+      end if;
+
       Sel_Idx := Boot_Config.Find_Generation (Config, Selected_Gen);
       if Sel_Idx = 0 then
          UEFI.Put_Line ("cubit-boot: WARNING state generation absent in boot.ccl; falling back to default");
@@ -1319,9 +1378,14 @@ package body Boot_Main is
             Chosen_Mode : Boot_Config.Boot_Mode := Config.Mode;
          begin
             if UEFI.ESP_File_Exists ("\EFI\CUBIT\PROVISION.CCL") then
-               UEFI.Put_Line ("cubit-boot: provisioning seed detected (\EFI\CUBIT\PROVISION.CCL)");
-               if Chosen_Mode = Boot_Config.Normal then
-                  Chosen_Mode := Boot_Config.Converge;
+               if Boot_Policy.Provision_Override_Allowed (SB_On or else Policy.Embedded_Origin) then
+                  UEFI.Put_Line ("cubit-boot: provisioning seed detected (\EFI\CUBIT\PROVISION.CCL)");
+                  if Chosen_Mode = Boot_Config.Normal then
+                     Chosen_Mode := Boot_Config.Converge;
+                  end if;
+               else
+                  UEFI.Put_Line
+                    ("cubit-boot: SECURITY WARNING ignoring unsigned \EFI\CUBIT\PROVISION.CCL under enforced boot");
                end if;
             end if;
 

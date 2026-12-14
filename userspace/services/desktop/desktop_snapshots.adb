@@ -311,6 +311,56 @@ package body Desktop_Snapshots is
       end if;
    end Init_Builder_Key;
 
+   procedure Enroll_Scoped_Signer
+     (Prefix   : String;
+      CA_DER   : String;
+      Enrolled : out Boolean;
+      Status   : out Desktop_Settings.Monitor_Line)
+   is
+      Buf  : CuBit.Memory_Loans.Buffer;
+      Lent : Boolean := False;
+      M    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Tag  : CuBit.Messages.MessageTag;
+   begin
+      Enrolled := False;
+      if not CuBit.Handles.Valid (Secrets_Endpoint) then
+         Status := DS.Line_Of ("secrets.svc unavailable on this profile");
+         return;
+      end if;
+      if Prefix'Length = 0 or else CA_DER'Length = 0
+        or else Prefix'Length + CA_DER'Length > SP.Builder_Page_Bytes
+      then
+         Status := DS.Line_Of ("Invalid signer prefix or certificate length");
+         return;
+      end if;
+      CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
+      if not Lent then
+         Status := DS.Line_Of ("Could not allocate IPC buffer for secrets.svc");
+         return;
+      end if;
+      declare
+         Loan_Page : String (1 .. SP.Builder_Page_Bytes) with Import, Address => Buf.Base;
+      begin
+         Loan_Page (1 .. Prefix'Length) := Prefix;
+         Loan_Page (Prefix'Length + 1 .. Prefix'Length + CA_DER'Length) := CA_DER;
+         M.tag := (label => SP.Enroll_Scoped_Signer_Operation, length => 4, protocol => 0,
+                   ipc => <>, reserved => 0);
+         M.words := [Unsigned_64 (Prefix'Length), Unsigned_64 (CA_DER'Length), 0, 0];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Secrets_Endpoint, M, Buf, Writable => False,
+            Deadline => CuBit.Messages.Deadline_After (5_000));
+      end;
+      CuBit.Memory_Loans.Close (Buf);
+      if Tag.label = SP.Reply_OK then
+         Enrolled := True;
+         Status := DS.Line_Of ("Enrolled scoped app signer for " & Prefix &
+                               " (" & Img64 (M.words (0)) & " trusted anchor(s))",
+                               Available => True);
+      else
+         Status := DS.Line_Of ("Scoped signer enrollment refused (code" & Img64 (M.words (0)) & ")");
+      end if;
+   end Enroll_Scoped_Signer;
+
    procedure Handle_Action
      (View    : in out DS.State;
       Changed : out Boolean)
