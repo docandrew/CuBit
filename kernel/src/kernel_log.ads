@@ -9,10 +9,14 @@
 -- holds a program's text.
 --
 -- @description
--- The ring is a page-aligned static area in the kernel image (zeroed bss),
--- so it records from the first boot line on, before any allocator exists,
--- and is never charged to or freed with a process. Kernel_Log_Mapping maps
--- it read-only into the registered log service only.
+-- Early boot lines land in a small ring inside .bss.boot_reclaim before any
+-- allocator exists; once BuddyAllocator is up (before Boot_Reclaim retires
+-- .bss.boot_reclaim), Kernel_Log_Mapping.Setup allocates persistent buddy
+-- frames (one header page + Record_Pages contiguous record pages) and calls
+-- Install_Storage to migrate the ring out of the kernel image. On hot-swap,
+-- Install_Storage adopts the existing buddy frames directly without copying.
+-- Kernel_Log_Mapping maps those buddy frames read-only into the registered
+-- log service only, so no user PTE ever points into the kernel ELF image.
 --
 -- Locking. One writer at a time, by Writer_Owner: a word set by
 -- compare-and-swap to the writing CPU's kernel GS base (its per-CPU data
@@ -65,6 +69,18 @@ is
        Name   : KLP.Name_Text;
        Fault  : Fault_Reports.Report);
 
-    -- The area's first byte (page-aligned), for Kernel_Log_Mapping.
-    function Area_Address return System.Address;
+    -- Switch the ring's backing storage to persistent buddy frames (linear-map
+    -- addresses for the 1-page header and the contiguous Record_Pages record
+    -- table). Copy_Early True (cold boot) copies early-boot records out of
+    -- .bss.boot_reclaim before Boot_Reclaim returns those pages; Copy_Early
+    -- False (hot-swap) adopts an already-populated ring in place.
+    procedure Install_Storage
+      (Header_Address_In  : System.Address;
+       Records_Address_In : System.Address;
+       Copy_Early         : Boolean);
+
+    -- The active header and records storage addresses (linear-map once
+    -- promoted via Install_Storage).
+    function Header_Address return System.Address;
+    function Records_Address return System.Address;
 end Kernel_Log;

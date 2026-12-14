@@ -37,7 +37,7 @@ package body Mem_mgr is
             Virtmem.P2V(fromPhys);
 
         toVirtKernel    : constant Virtmem.VirtAddress :=
-            fromPhys + Virtmem.KERNEL_BASE;
+            Virtmem.P2K (fromPhys);
 
     begin
         -- We'll map the kernel sections twice - once to the linear-mapped
@@ -182,6 +182,11 @@ package body Mem_mgr is
         -- address we are considering mapping
         curAddr         : Virtmem.PhysAddress;
 
+        kernelStartPhys : constant Virtmem.PhysAddress :=
+            Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address));
+        kernelEndPhys   : constant Virtmem.PhysAddress :=
+            Virtmem.K2P (To_Integer (Virtmem.KERNEL_END_VIRT'Address));
+
         smallPagesMapped : Natural := 0;
         bigPagesMapped : Natural := 0;
     begin
@@ -192,12 +197,15 @@ package body Mem_mgr is
 
             curAddr := Virtmem.pfnToAddr (curFrame);
 
-            -- If this frame is big-frame aligned, past the kernel, and
-            -- there's enough room left in the area to map it as a big
-            -- page, do so.
+            -- If this frame is big-frame aligned, past the bootstrap stack
+            -- reservation, does not overlap the kernel image (even when
+            -- physically relocated via Kernel_Phys_Delta), and there's enough
+            -- room left in the area to map it as a big page, do so.
             if isBigFrameAligned (curAddr) and
                area.endAddr - curAddr >= (Virtmem.BIG_FRAME_SIZE - 1) and
-               curAddr >= Virtmem.V2P (Virtmem.STACK_TOP)
+               curAddr >= Virtmem.V2P (Virtmem.STACK_TOP) and
+               (curAddr + Virtmem.BIG_FRAME_SIZE - 1 < kernelStartPhys or else
+                curAddr >= kernelEndPhys)
             then
                 mapBigFrame (Virtmem.pfnToBigPFN (curFrame));
                 curFrame := curFrame + 512;
@@ -522,18 +530,22 @@ package body Mem_mgr is
     procedure retireKernelImagePage (physAddr : in Virtmem.PhysAddress)
     is
         use Virtmem;
+        kernelStartPhys : constant PhysAddress :=
+            K2P (To_Integer (KERNEL_START_VIRT'Address));
+        kernelEndPhys   : constant PhysAddress :=
+            K2P (To_Integer (KERNEL_END_VIRT'Address));
         aliasMapped : Boolean;
     begin
         if physAddr mod FRAME_SIZE /= 0 or else
-          physAddr < Config.MIN_PHYS_ALLOC or else
-          physAddr >= V2P (STACK_TOP)
+          physAddr < kernelStartPhys or else
+          physAddr >= kernelEndPhys
         then
             raise RemapException with "retireKernelImagePage: not a kernel image page";
         end if;
         -- The linear entry exists (setup maps the image with small pages)
         -- and becomes ordinary writable, non-executable data.
         removeGuardPage (physAddr);
-        unmapPage (physAddr + KERNEL_BASE, kernelP4, aliasMapped);
+        unmapPage (P2K (physAddr), kernelP4, aliasMapped);
         if not aliasMapped then
             raise RemapException with "retireKernelImagePage: no kernel-image alias";
         end if;
@@ -665,6 +677,71 @@ package body Mem_mgr is
         end if;
 
     end mapIOFrame;
+
+    procedure copyLinearEntriesInto (targetP4 : in out Virtmem.P4) is
+    begin
+        for I in Virtmem.PageTableIndex range 256 .. 507 loop
+            targetP4 (I) := kernelP4 (I);
+        end loop;
+    end copyLinearEntriesInto;
+
+    procedure mapHotswapTrampoline
+      (Code_Phys : Virtmem.PhysAddress;
+       Data_Phys : Virtmem.PhysAddress;
+       Success   : out Boolean)
+    is
+        procedure mapPage is new Virtmem.mapPage (BuddyAllocator.allocFrame);
+        OK_Code, OK_Data : Boolean := False;
+    begin
+        Success := False;
+        mapPage (Code_Phys, HOTSWAP_TRAMP_CODE_VIRT, Virtmem.PG_KERNELCODE,
+                 kernelP4, OK_Code);
+        if not OK_Code then
+            return;
+        end if;
+        mapPage (Data_Phys, HOTSWAP_TRAMP_DATA_VIRT, Virtmem.PG_KERNELDATA,
+                 kernelP4, OK_Data);
+        if not OK_Data then
+            unmapHotswapTrampoline;
+            return;
+        end if;
+        forgetKernelTranslations;
+        Success := True;
+    end mapHotswapTrampoline;
+
+    procedure unmapHotswapTrampoline is
+        use Virtmem;
+        function getP3 is new getNextTable (P4);
+        function getP2 is new getNextTable (P3);
+        function getP1 is new getNextTable (P2);
+        P3_Phys, P2_Phys, P1_Phys : PhysAddress := 0;
+    begin
+        if not kernelP4 (HOTSWAP_TRAMP_P4_INDEX).present then
+            return;
+        end if;
+        P3_Phys := getP3 (kernelP4, HOTSWAP_TRAMP_P4_INDEX);
+        kernelP4 (HOTSWAP_TRAMP_P4_INDEX) := EMPTY_PTE;
+        forgetKernelTranslations;
+        if P3_Phys /= 0 then
+            declare
+                T3 : P3 with Import, Address => P2Va (P3_Phys);
+            begin
+                P2_Phys := getP2 (T3, getP3Index (HOTSWAP_TRAMP_CODE_VIRT));
+            end;
+            if P2_Phys /= 0 then
+                declare
+                    T2 : P2 with Import, Address => P2Va (P2_Phys);
+                begin
+                    P1_Phys := getP1 (T2, getP2Index (HOTSWAP_TRAMP_CODE_VIRT));
+                end;
+                if P1_Phys /= 0 then
+                    BuddyAllocator.freeFrame (P1_Phys);
+                end if;
+                BuddyAllocator.freeFrame (P2_Phys);
+            end if;
+            BuddyAllocator.freeFrame (P3_Phys);
+        end if;
+    end unmapHotswapTrampoline;
 
 end Mem_mgr;
 

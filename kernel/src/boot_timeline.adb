@@ -5,10 +5,12 @@
 -- Boot_Timeline body: see the specification.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
+with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 with BuddyAllocator;
 with Spinlocks;
 with System_Publications;
+with Util;
 with x86;
 
 package body Boot_Timeline with
@@ -27,16 +29,17 @@ is
    Ready_Recorded  : Slot_Flags := [others => False];
 
    --  The published copy of State.Wire (System_Publications.Boot_Timeline):
-   --  whole pages of kernel .bss, mapped read-only into declared readers.
-   --  Zero (Version 0: not yet published) until Initialize.
+   --  persistent buddy pages mapped read-only into declared readers (never
+   --  kernel .bss, so hot-swap keeps reader PTEs valid without remapping).
    Page_Bytes : constant := 4096;
    Published_Bytes : constant := SP.Boot_Timeline_Pages * Page_Bytes;
    pragma Compile_Time_Error (Layout.Image_Bytes > Published_Bytes,
                               "the boot timeline outgrew its publication pages");
-   Published : Storage_Array (1 .. Published_Bytes)
-     with Alignment => Page_Bytes, Volatile;
-   Published_Image : Layout.Image
-     with Import, Address => Published'Address;
+   Published_Order : constant BuddyAllocator.Order :=
+     BuddyAllocator.getOrder (Storage_Count (Published_Bytes));
+
+   Published_Phys : Virtmem.PhysAddress := 0;
+   Published_Addr : System.Address := System.Null_Address;
 
    function Slot_Of (Slot : Natural) return R.Process_Slot is
      (R.Process_Slot (Slot mod R.Slot_Capacity));
@@ -54,7 +57,14 @@ is
       Source : Storage_Array (1 .. Layout.Image_Bytes)
         with Import, Address => State.Wire'Address;
    begin
-      Published (1 .. Layout.Image_Bytes) := Source;
+      if Published_Addr /= System.Null_Address then
+         declare
+            Published : Storage_Array (1 .. Published_Bytes)
+              with Import, Volatile, Address => Published_Addr;
+         begin
+            Published (1 .. Layout.Image_Bytes) := Source;
+         end;
+      end if;
       if not R.Recording (State) then
          Open := False;
       end if;
@@ -62,12 +72,46 @@ is
 
    procedure Publish_Process_Counts (N : Layout.Process_Number) is
    begin
-      Published_Image.Processes (N).Calls       := State.Wire.Processes (N).Calls;
-      Published_Image.Processes (N).Waits       := State.Wire.Processes (N).Waits;
-      Published_Image.Processes (N).Call_Ticks  := State.Wire.Processes (N).Call_Ticks;
-      Published_Image.Processes (N).Sleep_Ticks := State.Wire.Processes (N).Sleep_Ticks;
-      Published_Image.Processes (N).Wait_Ticks  := State.Wire.Processes (N).Wait_Ticks;
+      if Published_Addr = System.Null_Address then
+         return;
+      end if;
+      declare
+         Published_Image : Layout.Image
+           with Import, Address => Published_Addr;
+      begin
+         Published_Image.Processes (N).Calls       := State.Wire.Processes (N).Calls;
+         Published_Image.Processes (N).Waits       := State.Wire.Processes (N).Waits;
+         Published_Image.Processes (N).Call_Ticks  := State.Wire.Processes (N).Call_Ticks;
+         Published_Image.Processes (N).Sleep_Ticks := State.Wire.Processes (N).Sleep_Ticks;
+         Published_Image.Processes (N).Wait_Ticks  := State.Wire.Processes (N).Wait_Ticks;
+      end;
    end Publish_Process_Counts;
+
+   procedure Publish_Head is
+   begin
+      if Published_Addr = System.Null_Address then
+         return;
+      end if;
+      declare
+         Published_Image : Layout.Image
+           with Import, Address => Published_Addr;
+      begin
+         Published_Image.Head := State.Wire.Head;
+      end;
+   end Publish_Head;
+
+   procedure Publish_Process (N : Layout.Process_Number) is
+   begin
+      if Published_Addr = System.Null_Address then
+         return;
+      end if;
+      declare
+         Published_Image : Layout.Image
+           with Import, Address => Published_Addr;
+      begin
+         Published_Image.Processes (N) := State.Wire.Processes (N);
+      end;
+   end Publish_Process;
 
    procedure Initialize (Entry_Ticks : Unsigned_64) is
    begin
@@ -79,6 +123,33 @@ is
       Open := True;
       Publish_State;
    end Initialize;
+
+   procedure Setup_Publication is
+      Block  : System.Address := System.Null_Address;
+      Ignore : System.Address;
+      pragma Unreferenced (Ignore);
+   begin
+      BuddyAllocator.alloc (Published_Order, Block);
+      if Block = BuddyAllocator.NO_BLOCK_AVAILABLE then
+         raise Program_Error with "Boot_Timeline: failed to allocate publication pages";
+      end if;
+      Ignore := Util.memset (Block, 0, Published_Bytes);
+      Spinlocks.enterCriticalSection (Lock);
+      Published_Addr := Block;
+      Published_Phys := Virtmem.V2P (Block);
+      Publish_State;
+      Spinlocks.exitCriticalSection (Lock);
+   end Setup_Publication;
+
+   procedure Adopt_Publication (Phys : Virtmem.PhysAddress) is
+   begin
+      Spinlocks.Initialize (Lock);
+      Published_Phys := Phys;
+      Published_Addr := Virtmem.P2Va (Phys);
+      Open := False;
+   end Adopt_Publication;
+
+   function Publication_Physical return Virtmem.PhysAddress is (Published_Phys);
 
    procedure Mark_Stage (Stage : Layout.Kernel_Stage) is
    begin
@@ -140,10 +211,10 @@ is
       R.Note_Event (State, S, Event, Now);
       N := R.Entry_Of (State, S);
       if not R.Recording (State) then
-         Published_Image.Head := State.Wire.Head;
+         Publish_Head;
          Open := False;
       elsif N /= 0 then
-         Published_Image.Processes (N) := State.Wire.Processes (N);
+         Publish_Process (N);
          if Event = Registered then
             if State.Wire.Processes (N).Ready = Layout.Not_Recorded then
                Receive_Pending (S) := True;
@@ -183,7 +254,7 @@ is
       Spinlocks.enterCriticalSection (Lock);
       R.Note_Wait (State, S, Waiter, Kind, Label, Target, Started, Finished);
       if not R.Recording (State) then
-         Published_Image.Head := State.Wire.Head;
+         Publish_Head;
          Open := False;
       elsif State.Wire.Head.Minimum_Wait /= 0
         and then R.Elapsed (Started, Finished) >= State.Wire.Head.Minimum_Wait
@@ -209,8 +280,12 @@ is
 
    procedure Map_Into (Root : in out Virtmem.P4; Success : out Boolean) is
       procedure mapPage is new Virtmem.mapPage (BuddyAllocator.allocFrame);
-      First : constant Virtmem.PhysAddress := Virtmem.K2P (Published'Address);
+      First : constant Virtmem.PhysAddress := Published_Phys;
    begin
+      if First = 0 then
+         Success := False;
+         return;
+      end if;
       Success := True;
       for Page in Integer_Address range 0 .. SP.Boot_Timeline_Pages - 1 loop
          declare

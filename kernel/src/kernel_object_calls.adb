@@ -7,6 +7,7 @@ with Process.User_Memory;
 with Process.Map_Probe;
 with Debug_Register_Probe;
 with Clock_Stall_Probe;
+with Kernel_Upgrade;
 with Platform_Power;
 with Firmware_Snapshot_Export;
 with Trace_Object;
@@ -531,6 +532,14 @@ package body Kernel_Object_Calls is
                 Result := Answered;
             when Capabilities.CAP_DOMAIN =>
                 Process.Domains.Call (Caller, Found.Cap, Request, Reply);
+                Result := Answered;
+            when Capabilities.CAP_KERNEL_UPGRADE =>
+                Kernel_Upgrade.Call
+                  (Caller   => Caller,
+                   Readable => Found.Cap.rights (Capabilities.RIGHT_READ),
+                   Writable => Found.Cap.rights (Capabilities.RIGHT_WRITE),
+                   Request  => Request,
+                   Reply    => Reply);
                 Result := Answered;
             when Capabilities.CAP_TEST_CONSOLE =>
                 Test_Console_Object.Call

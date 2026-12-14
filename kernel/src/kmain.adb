@@ -38,6 +38,7 @@ with Process.Domains;
 with Scheduler;
 with Serial;
 with Boot_Info;
+with CuBit_Boot_Info;
 with CPU_Topology.Boot;
 with System.Machine_Code;
 with Services.Idle;
@@ -66,6 +67,8 @@ with Last_Chance_Handler;
 pragma Unreferenced(Last_Chance_Handler);
 
 with Syscall;
+with Kernel_Log_Mapping;
+with Kernel_Upgrade;
 with Process.Map_Probe;
 with Kernel_Window;
 with Process_Pool;
@@ -77,9 +80,6 @@ package body kmain is
 
 -- For testing only. Can remove later.
 -- package U64List is new LinkedList(Unsigned_64, Textmode.printd);
-
--- CPU-local data for our BSP
-cpu0Data        : PerCPUData.PerCPUData;
 
 apicBase        : virtmem.PhysAddress := 0;
 ioapicBase      : virtmem.PhysAddress := 0;
@@ -169,6 +169,14 @@ begin
     --  First, before anything relies on what such a CPU may lack.
     requireBaseline;
 
+    if magic = CuBit_Boot_Info.Hot_Swap_Magic then
+        Kernel_Upgrade.Resume_From_Capsule (Virtmem.PhysAddress (bootInfoPhysical));
+        loop
+            x86.cli;
+            x86.halt;
+        end loop;
+    end if;
+
     Boot_Info.Read_Information (magic, bootInfoPhysical);
 
     cpuid.setupCPUID;
@@ -196,11 +204,11 @@ begin
     end enableSMEPSMAP;
 
     PerCPUData.setup (0,
-                      cpu0Data,
-                      cpu0Data'Address,
-                      cpu0Data.gdt'Address,
-                      cpu0Data.gdtPointer'Address,
-                      cpu0Data.tss'Address);
+                      PerCPUData.allCPUData (0),
+                      PerCPUData.allCPUData (0)'Address,
+                      PerCPUData.allCPUData (0).gdt'Address,
+                      PerCPUData.allCPUData (0).gdtPointer'Address,
+                      PerCPUData.allCPUData (0).tss'Address);
 
     ssPtr := PerCPUData.getSecondaryStack;
 
@@ -227,6 +235,10 @@ begin
     -- Clear CR0.TS once on this CPU (eager FPU switching never sets TS).
     x86.clearTaskSwitched;
     BuddyAllocator.setup (bootAllocationMap (1 .. memAreaCount));
+    -- Move userspace-mapped publications out of kernel .bss into persistent
+    -- buddy frames before .bss.boot_reclaim is retired.
+    Kernel_Log_Mapping.Setup;
+    Boot_Timeline.Setup_Publication;
     -- The buddy allocator owns every frame now: nothing may use the boot
     -- allocator again, and boot-only memory goes back (Boot_Reclaim).
     Boot_Reclaim.Retire_Boot_Allocator;
@@ -239,6 +251,12 @@ begin
         println ("KERN014 probe: armed");
         Process.Map_Probe.Check_Free_Links;
     end if;
+    -- Optional Slice-2A hot-swap probe: if boot module "hotswap-next-kernel"
+    -- is present, stage it, cut over through the W^X trampoline into the
+    -- relocated kernel, verify CUBITH01 + Kernel_Phys_Delta + Phase-A capsule
+    -- admission, and return via Layer-1 abort-back before starting userspace.
+    Kernel_Upgrade.Run_Boot_Probe_If_Present;
+
     Boot_Timeline.Mark_Stage (BT.Memory_Ready);
 
     if Boot_Info.Has_Graphics then
@@ -623,7 +641,7 @@ begin
         Boot_Diagnostics.Begin_Step ("Starting services / NUC trace 12");
         println("Starting scheduler on CPU 0");
         Boot_Timeline.Mark_Stage (BT.Scheduler_Started);
-        Scheduler.schedule(cpu0Data);
+        Scheduler.schedule(PerCPUData.allCPUData (0));
     end initScheduler;
 
 end kmain;
@@ -631,26 +649,21 @@ end kmain;
 
 -------------------------------------------------------------------------------
 -- apEnter
--- This function is called once per AP CPU startup. It creates the per-CPU data
--- and starts the scheduler.
---
--- Note that we place the per-CPU data on the CPU's stack and then give its
--- address to the KERNELGS_BASE MSR for later Per-CPU access (in
--- setupPerCPUData). Since this procedure never exits, the stack is a safe
--- place to keep it.
+-- This function is called once per AP CPU startup. It sets up this CPU's
+-- entry in PerCPUData.allCPUData and starts the scheduler.
 -------------------------------------------------------------------------------
 procedure apEnter (cpuNum : in Unsigned_32) is
-    cpuData         : aliased PerCpuData.PerCPUData;
+    cpuIdx          : constant Natural := Natural (cpuNum);
     ssPtr           : System.Secondary_Stack.SS_Stack_Ptr;
     idlePID         : constant Process.ProcessID :=
-        Process.ProcessID(Config.IDLE_PID_BASE + Natural(cpuNum));
+        Process.ProcessID(Config.IDLE_PID_BASE + cpuIdx);
 begin
-    PerCPUData.setup (Integer(cpuNum),
-                      cpuData,
-                      cpuData'Address,
-                      cpuData.gdt'Address,
-                      cpuData.gdtPointer'Address,
-                      cpuData.tss'Address);
+    PerCPUData.setup (cpuIdx,
+                      PerCPUData.allCPUData (cpuIdx),
+                      PerCPUData.allCPUData (cpuIdx)'Address,
+                      PerCPUData.allCPUData (cpuIdx).gdt'Address,
+                      PerCPUData.allCPUData (cpuIdx).gdtPointer'Address,
+                      PerCPUData.allCPUData (cpuIdx).tss'Address);
     AP_Startup_Stage := 2;
 
     -- set up secondary stack for this CPU
@@ -723,7 +736,7 @@ begin
     -- Enable interrupts before entering scheduler (needed for timer)
     x86.sti;
 
-    Scheduler.schedule (cpuData);
+    Scheduler.schedule (PerCPUData.allCPUData (cpuIdx));
 end apEnter;
 
     --package Tests is

@@ -74,7 +74,11 @@ is
         -- Trust Domain root controller (CTX-001, Domain_ABI): kernel-owned
         -- domain forest, membrane broker/bridge marking, freeze and bulk
         -- revocation (Capability_ABI.Domain, 27).
-        CAP_DOMAIN
+        CAP_DOMAIN,
+        -- Hot-swappable kernel upgrade authority (Kernel_Upgrade_ABI,
+        -- docs/hot-swap-kernel.md): separate from CAP_PLATFORM_POWER
+        -- (Capability_ABI.Kernel_Upgrade, 28).
+        CAP_KERNEL_UPGRADE
     );
 
     ---------------------------------------------------------------------------

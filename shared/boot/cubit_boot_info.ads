@@ -17,6 +17,8 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
 
    --  Passed in RDI at 64-bit kernel entry and echoed in Head.Magic ("CUBITB01").
    Boot_Magic      : constant Unsigned_64 := 16#4355_4249_5442_3031#;
+   --  Passed in RDI at 64-bit hot-swap kernel entry ("CUBITH01").
+   Hot_Swap_Magic  : constant Unsigned_64 := 16#4355_4249_5448_3031#;
    ABI_Version     : constant Unsigned_32 := 1;
    Bootstrap_Limit : constant Unsigned_64 := 2 ** 30; --  1 GiB bootstrap window
 

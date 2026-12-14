@@ -19,12 +19,21 @@
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
 with System;
+with Virtmem;
 
 package VMX_Run with SPARK_Mode => Off is
 
     -- This CPU: IA32_FEATURE_CONTROL, CR0/CR4 fixed bits, CR4.VMXE and
     -- VMXON on a region of its own. OK False leaves VMX off here.
     procedure Enable_This_CPU (CPU : Natural; OK : out Boolean);
+
+    -- Leave VMX root operation on this CPU (VMXOFF + clear CR4.VMXE),
+    -- returning the physical address of its VMXON region (or 0 if inactive).
+    -- Safe with interrupts disabled and no locks held (hot-swap / S3 / S4).
+    procedure Disable_This_CPU (CPU : Natural; Region_Phys : out Virtmem.PhysAddress);
+
+    -- Tracked physical address of CPU's active VMXON region (0 if none).
+    function VMXON_Region (CPU : Natural) return Virtmem.PhysAddress;
 
     -- The shared I/O and MSR bitmaps (every port and MSR exits but the
     -- MSRs the VMCS or its MSR lists switch, SPEC_CTRL reads and PRED_CMD

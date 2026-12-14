@@ -1,0 +1,22 @@
+--  Hosted tests and SPARK proofs for CuBit kernel hot-swap handoff ABI and
+--  upgrade lifecycle state machine (shared/handoff): run.sh.
+project Kernel_Handoff_Tests is
+   for Source_Dirs use (".", "../../shared/handoff");
+   for Source_Files use
+     ("cubit_kernel_state_abi.ads", "cubit_kernel_state_abi.adb",
+      "kernel_upgrade_state.ads", "kernel_upgrade_state.adb",
+      "main.adb");
+   for Object_Dir use external ("KERNEL_HANDOFF_OBJ", "build/obj");
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-O2", "-gnata", "-gnato", "-gnatwa", "-gnatwe");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use
+        ("--level=2", "--checks-as-errors=on", "--report=fail");
+   end Prove;
+end Kernel_Handoff_Tests;

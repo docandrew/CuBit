@@ -239,7 +239,7 @@ build/init.bin: src/init.asm
 # always records its absolute working directory as DW_AT_comp_dir and has no
 # prefix map. The include files are prerequisites (boot.asm's entry gate macro
 # is shared with the hosted tests/multiboot-entry).
-KERNEL_ASM_OBJECTS := build/boot.o build/boot_ap.o build/context_switch.o build/svm_run.o build/vmx_entry.o \
+KERNEL_ASM_OBJECTS := build/boot.o build/boot_ap.o build/context_switch.o build/hotswap_trampoline.o build/svm_run.o build/vmx_entry.o \
 	build/interrupt_handlers.o build/syscall_entry.o
 $(KERNEL_ASM_OBJECTS): build/%.o: src/%.asm src/cubit.inc
 	mkdir -p build

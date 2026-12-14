@@ -16,6 +16,7 @@
 global start
 global p4_table
 global boot_ap_entry
+global cubit_kernel_phys_delta
 
 ; Ada initialization routines (elaboration)
 extern adainit
@@ -30,17 +31,24 @@ extern apEnter
 extern startingCPU
 extern ap_startup_stage
 
-; Must match CuBit_Boot_Info.Boot_Magic and Raw_Block_Bytes
+; Must match CuBit_Boot_Info.Boot_Magic, Hot_Swap_Magic, and Raw_Block_Bytes
 CUBIT_BOOT_MAGIC       equ 0x4355424954423031
+CUBIT_HOTSWAP_MAGIC    equ 0x4355424954483031
 CUBIT_BOOT_INFO_BYTES  equ 18080
 BOOTSTRAP_PHYS_LIMIT   equ 0x40000000
+HOTSWAP_STACK_BYTES    equ 32768
 
 section .text
 
 ;==============================================================================
 ; BSP Entry Point — Direct 64-bit Long Mode (higher-half virtual address)
-;   RDI = CuBit_Boot_Info.Boot_Magic ("CUBITB01")
-;   RSI = physical address of CuBit_Boot_Info.Raw_Block (< 1 GiB, 8-byte aligned)
+;   Cold boot:
+;     RDI = CuBit_Boot_Info.Boot_Magic ("CUBITB01")
+;     RSI = physical address of CuBit_Boot_Info.Raw_Block (< 1 GiB, 8B aligned)
+;   Hot-swap resume:
+;     RDI = CuBit_Boot_Info.Hot_Swap_Magic ("CUBITH01")
+;     RSI = physical address of CuBit_Kernel_State capsule (8B aligned)
+;     RDX = Kernel_Phys_Delta (New_Phys_Base - 0x10_0000, 4 KiB aligned)
 ;==============================================================================
 BITS 64
 align 16
@@ -48,10 +56,51 @@ start:
     cli
     cld
 
-    ; Admit magic and physical pointer extent BEFORE any loader-memory read.
+    ; Admit magic and pointer alignment BEFORE any loader/capsule memory read.
     mov rax, CUBIT_BOOT_MAGIC
     cmp rdi, rax
+    je .cold_boot_admit
+
+    mov rax, CUBIT_HOTSWAP_MAGIC
+    cmp rdi, rax
     jne invalid_boot_entry
+
+    ; Hot-swap entry: require non-null 8-byte aligned capsule and 4K-aligned delta.
+    test rsi, rsi
+    jz invalid_boot_entry
+    test rsi, 7
+    jnz invalid_boot_entry
+    test rdx, 0xFFF
+    jnz invalid_boot_entry
+
+    ; Preserve SysV arguments across CPU setup and Ada elaboration, and publish
+    ; Kernel_Phys_Delta BEFORE adainit so Virtmem.K2P/P2K and Mem_mgr's
+    ; elaboration-time kernel section ranges see the relocated physical base.
+    mov r12, rdi
+    mov r13, rsi
+    mov [rel cubit_kernel_phys_delta], rdx
+
+    ; Stay on the trampoline's transition CR3 (which already maps KERNEL_BASE
+    ; onto New_Phys_Base + linear map) and switch to our own 64-bit GDT and
+    ; private hot-swap bootstrap stack inside .bss (never touching 8..16 MiB).
+    lgdt [rel gdt64_pointer_virt]
+    lea rax, [rel .hotswap_cs_reloaded]
+    push gdt64_code
+    push rax
+    db 0x48, 0xCB               ; retfq -> 64-bit CS = gdt64_code
+
+.hotswap_cs_reloaded:
+    xor ax, ax
+    mov ss, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+
+    lea rsp, [rel hotswap_boot_stack_top]
+    jmp .bsp_enable_cpu
+
+.cold_boot_admit:
     test rsi, rsi
     jz invalid_boot_entry
     test rsi, 7
@@ -61,9 +110,10 @@ start:
     ja invalid_boot_entry
 
     ; Preserve SysV boot arguments in callee-saved registers across CPU setup
-    ; and Ada elaboration.
+    ; and Ada elaboration. Cold boot always runs at link-time physical base.
     mov r12, rdi
     mov r13, rsi
+    mov qword [rel cubit_kernel_phys_delta], 0
 
     ; Switch CR3 immediately onto the kernel's own static bootstrap page tables
     ; (identical 0..1 GiB identity + linear + higher-half mapping) so the
@@ -93,6 +143,8 @@ start:
     mov rax, qword (STACK_TOP - PER_CPU_STACK_SIZE + SEC_STACK_SIZE)
     mov rbx, 0xBAD_CA11_D37EC7ED
     mov [rax], rbx
+
+.bsp_enable_cpu:
 
     ; Enable PAE, SSE, OSXMMEXCPT, and FSGSBASE (when supported by CPUID 7.0).
     xor eax, eax
@@ -322,3 +374,16 @@ boot_p2_table:
     dq (i + 0x83)
     %assign i (i + 0x200000)
     %endrep
+
+section .data
+align 8
+; Physical relocation delta from link-time KERNEL_PHYS (0x10_0000).
+; Imported by Virtmem.Kernel_Phys_Delta so Ada elaboration never overwrites it.
+cubit_kernel_phys_delta:
+    dq 0
+
+section .bss
+align 16
+hotswap_boot_stack:
+    resb HOTSWAP_STACK_BYTES
+hotswap_boot_stack_top:

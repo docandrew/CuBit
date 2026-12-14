@@ -36,6 +36,16 @@ is
    --  BSP, before anything else records: Entry_Ticks is the TSC at kmain.
    procedure Initialize (Entry_Ticks : Unsigned_64);
 
+   --  Allocate persistent buddy pages for the published Image and flush the
+   --  recorded early-boot timeline into them (called after BuddyAllocator.setup
+   --  so user PTEs never point into kernel .bss).
+   procedure Setup_Publication;
+
+   --  Hot-swap resume: adopt existing published buddy pages in place.
+   procedure Adopt_Publication (Phys : Virtmem.PhysAddress);
+
+   function Publication_Physical return Virtmem.PhysAddress;
+
    --  False once the window has closed; then no hook records anything.
    function Recording return Boolean with Inline;
 

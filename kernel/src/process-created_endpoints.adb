@@ -1056,6 +1056,7 @@ package body Process.Created_Endpoints is
           when Caps.CAP_MEMORY              => "CAP_MEMORY",
           when Caps.CAP_ENDPOINT            => "CAP_ENDPOINT",
           when Caps.CAP_DOMAIN              => "CAP_DOMAIN",
+          when Caps.CAP_KERNEL_UPGRADE      => "CAP_KERNEL_UPGRADE",
           when Caps.CAP_NOTIFICATION_OBJECT => "CAP_NOTIFICATION_OBJECT",
           when others                       => "CAP_OTHER");
 
@@ -1221,9 +1222,9 @@ package body Process.Created_Endpoints is
                                 end if;
                             end;
 
-                        when Caps.CAP_DOMAIN =>
+                        when Caps.CAP_DOMAIN | Caps.CAP_KERNEL_UPGRADE =>
                             if sSlot /= Trust_Domains.System_Domain_Slot then
-                                Refuse_Cross_Domain (k, Caps.CAP_DOMAIN, "non-system-domain-cap");
+                                Refuse_Cross_Domain (k, found.Cap.capType, "non-system-privileged-cap");
                                 return;
                             end if;
 
