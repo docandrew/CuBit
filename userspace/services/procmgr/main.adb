@@ -55,6 +55,8 @@ with CuBit.Handles.IPC;
 with CuBit.Handles.Control;
 with CuBit.Handles.Notifications;
 with CuBit.Handles.Boot_Roots;
+with CuBit.Handles.Kernel_Upgrades;
+with Kernel_Upgrade_ABI;
 with CuBit.Handles.Lines;
 with CuBit.ACPI_SCI_Route;
 with Interrupt_Line_ABI;
@@ -208,7 +210,7 @@ procedure main is
    package GPU_Grants renames CuBit.Capability_Grants;
    package H renames CuBit.Handles;
    use all type H.Endpoint, H.Process, H.Device_Memory, H.Notification, H.Firmware_Snapshot,
-                H.Platform_Power, H.Trace, H.Test_Console, H.VM_Create,
+                H.Platform_Power, H.Trace, H.Test_Console, H.VM_Create, H.Kernel_Upgrade,
                 H.Rights, H.Derivation;
    package HIPC renames CuBit.Handles.IPC;
    package HC renames CuBit.Handles.Control;
@@ -13455,6 +13457,37 @@ begin
          startPlan;
       end if;
    end;
+
+   if Valid (PH.Kernel_Upgrade_Authority) then
+      declare
+         package KU renames CuBit.Handles.Kernel_Upgrades;
+         use type Kernel_Upgrade_ABI.Outcome;
+         St : constant KU.Status_Info := KU.Query_Status (PH.Kernel_Upgrade_Authority);
+         Id : constant KU.Identity_Info := KU.Query_Identity (PH.Kernel_Upgrade_Authority);
+      begin
+         if St.Answered and then St.Outcome = Kernel_Upgrade_ABI.OK
+           and then Id.Answered and then Id.Outcome = Kernel_Upgrade_ABI.OK
+         then
+            declare
+               Maj  : constant Unsigned_64 := Shift_Right (Id.Version_Packed, 32) and 16#FFFF#;
+               Min  : constant Unsigned_64 := Shift_Right (Id.Version_Packed, 16) and 16#FFFF#;
+               Pat  : constant Unsigned_64 := Id.Version_Packed and 16#FFFF#;
+               AMaj : constant Unsigned_64 := Shift_Right (St.ABI_Packed, 16) and 16#FFFF#;
+               AMin : constant Unsigned_64 := St.ABI_Packed and 16#FFFF#;
+            begin
+               debugPrint ("procmgr: CAP_KERNEL_UPGRADE ready: com.cubit-os.kernel"
+                           & Unsigned_64'Image (Maj) & "."
+                           & Unsigned_64'Image (Min) & "."
+                           & Unsigned_64'Image (Pat)
+                           & " gen=" & Unsigned_64'Image (St.Swap_Generation)
+                           & " abi=" & Unsigned_64'Image (AMaj) & "."
+                           & Unsigned_64'Image (AMin) & LF);
+            end;
+         else
+            debugPrint ("procmgr: CAP_KERNEL_UPGRADE query refused" & LF);
+         end if;
+      end;
+   end if;
 
    debugPrint ("procmgr: ready, entering receive loop" & LF);
 

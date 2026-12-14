@@ -83,7 +83,8 @@ KERNEL_LD = $(CUBIT_BINUTILS)/bin/ld
 KERNEL_GPRBUILD = $(ALR) gprbuild --config=$(abspath ../userspace/toolchain/gnat-15.cgpr) \
 	-XCUBIT_GNAT=$(CUBIT_GNAT) -XCUBIT_BINUTILS=$(CUBIT_BINUTILS) \
 	-XCUBIT_GPRBIND=$(GPRBUILD_LIBEXEC)/gprbind -XCUBIT_GPRLIB=$(GPRBUILD_LIBEXEC)/gprlib \
-	-XCUBIT_RUNTIME=$(abspath runtime) -XCUBIT_SOURCE_ROOT=$(abspath ..)
+	-XCUBIT_RUNTIME=$(abspath runtime) -XCUBIT_SOURCE_ROOT=$(abspath ..) \
+	-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
 
 # Stop before compiling anything unless the kernel compiler is that GNAT.
 define check_kernel_gnat
@@ -206,7 +207,19 @@ build/libcubit.a:
 # the generated build.ads, which make expands this before the rm above runs)
 	$(eval SRC_HASH = $(shell find src/ -type f ! -path src/build.ads -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum))
 
-	sed -e 's/SED_GIT_HASH/$(GIT_HASH)/' \
+	$(eval KERNEL_VERSION ?= 0.1.0)
+	$(eval KERNEL_VER_MAJOR = $(word 1,$(subst ., ,$(KERNEL_VERSION))))
+	$(eval KERNEL_VER_MINOR = $(word 2,$(subst ., ,$(KERNEL_VERSION))))
+	$(eval KERNEL_VER_PATCH = $(word 3,$(subst ., ,$(KERNEL_VERSION))))
+	$(eval GIT_HASH_16 = $(shell printf '%-16.16s' "$(GIT_HASH)" | tr ' ' '0'))
+	$(eval SRC_HASH_32 = $(shell printf '%-32.32s' "$(SRC_HASH)" | tr ' ' '0'))
+
+	sed -e 's/SED_GIT_HASH_16/$(GIT_HASH_16)/' \
+		-e 's/SED_GIT_HASH/$(GIT_HASH)/' \
+		-e 's/SED_KERNEL_VERSION/$(KERNEL_VERSION)/' \
+		-e 's/SED_KERNEL_VER_MAJOR/$(if $(KERNEL_VER_MAJOR),$(KERNEL_VER_MAJOR),0)/' \
+		-e 's/SED_KERNEL_VER_MINOR/$(if $(KERNEL_VER_MINOR),$(KERNEL_VER_MINOR),1)/' \
+		-e 's/SED_KERNEL_VER_PATCH/$(if $(KERNEL_VER_PATCH),$(KERNEL_VER_PATCH),0)/' \
 		-e 's/SED_BUILD_DATE/$(BUILD_DATE)/' \
 		-e 's/SED_SHADOW_SCHEDULING/$(if $(filter 1,$(SHADOW_SCHEDULING)),True,False)/' \
 		-e 's/SED_DEADLINE_TIMER_TEST/$(if $(filter 1,$(DEADLINE_TIMER_TEST)),True,False)/' \
@@ -223,6 +236,7 @@ build/libcubit.a:
 		-e 's/SED_CLOCK_STALL_PROBE/$(if $(filter 1,$(CLOCK_STALL_PROBE)),True,False)/' \
 		-e 's/SED_TSC_SKEW_PROBE/$(if $(filter 1,$(TSC_SKEW_PROBE)),True,False)/' \
 		-e 's/SED_KERNEL_LOG_RECORDS/$(KERNEL_LOG_RECORDS)/' \
+		-e 's/SED_SRC_HASH_32/$(SRC_HASH_32)/' \
 		-e 's/SED_SRC_HASH/$(SRC_HASH)/' src/build.pre > src/build.ads
 
 	$(KERNEL_GPRBUILD) -Pkernel_runtime.gpr

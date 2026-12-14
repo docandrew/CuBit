@@ -979,6 +979,10 @@ package body Modules with SPARK_Mode => Off is
             -- revokes domain subtrees.
             place (root (Capabilities.CAP_DOMAIN, RW_GRANT, 0, 0),
                    handles.Domain_Root);
+            -- Hot-swappable kernel upgrade authority (Kernel_Upgrade_ABI):
+            -- devmgr passes it to procmgr, which delegates it to snapshots.svc.
+            place (root (Capabilities.CAP_KERNEL_UPGRADE, RW_GRANT, 0, 0),
+                   handles.Kernel_Upgrade);
 
             -- Device-memory roots (CAP-001): one CAP_DEVICE_MEM per maximal
             -- run of device-mappable pages in the boot classification (PCI

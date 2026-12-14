@@ -26,13 +26,15 @@ package Kernel_Upgrade_ABI with Pure, SPARK_Mode is
       Stage,
       Abort_Stage,
       Commit,
-      Confirm_Healthy);
+      Confirm_Healthy,
+      Query_Identity);
    for Operation use
      (Query_Status    => 1,
       Stage           => 2,
       Abort_Stage     => 3,
       Commit          => 4,
-      Confirm_Healthy => 5);
+      Confirm_Healthy => 5,
+      Query_Identity  => 6);
 
    type Outcome is
      (OK,
@@ -79,11 +81,12 @@ package Kernel_Upgrade_ABI with Pure, SPARK_Mode is
    Phase_Word_Idx      : constant := 2;
    ABI_Word_Idx        : constant := 3;
 
-   --  Stage request words (Caller passes ELF CAP_MEMORY handle + byte length)
+   --  Stage request words (Caller passes ELF CAP_MEMORY handle + byte length,
+   --  plus optional signature envelope CAP_MEMORY handle + byte length)
    Stage_ELF_Handle_Word : constant := 0;
    Stage_ELF_Bytes_Word  : constant := 1;
    Stage_Sig_Handle_Word : constant := 2;
-   Stage_Flags_Word      : constant := 3;
+   Stage_Sig_Bytes_Word  : constant := 3;
 
    --  Commit request words
    Commit_Watchdog_Ms_Word : constant := 0;

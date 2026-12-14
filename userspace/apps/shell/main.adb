@@ -740,6 +740,7 @@ procedure main is
       putStr ("  hexdump <path>   - hex+ASCII file dump" & LF);
       putStr ("  help             - show this help" & LF);
       putStr ("  ifconfig         - show network interface" & LF);
+      putStr ("  kernel / uname   - show running com.cubit-os.kernel version" & LF);
       putStr ("  kill <pid>       - terminate a process" & LF);
       putStr ("  logs             - show recent log entries" & LF);
       putStr ("  ls [path]        - list directory contents" & LF);
@@ -1491,11 +1492,82 @@ procedure main is
    end cmdMem;
 
    ---------------------------------------------------------------------------
+   --  cmdKernel / uname - show first-class com.cubit-os.kernel identity
+   ---------------------------------------------------------------------------
+   procedure putPackedAscii (Word : Unsigned_64) is
+      W : Unsigned_64 := Word;
+      B : Unsigned_8;
+   begin
+      for I in 0 .. 7 loop
+         B := Unsigned_8 (W and 16#FF#);
+         if B = 0 then
+            exit;
+         end if;
+         putChar (Character'Val (B));
+         W := Shift_Right (W, 8);
+      end loop;
+   end putPackedAscii;
+
+   procedure putKernelSummary is
+      Ver   : constant Unsigned_64 := CuBit.System_Facts.Kernel_Version_Packed;
+      Abi   : constant Unsigned_64 := CuBit.System_Facts.Kernel_ABI_Packed;
+      Gen   : constant Unsigned_64 := CuBit.System_Facts.Kernel_Swap_Generation;
+      Phys  : constant Unsigned_64 := CuBit.System_Facts.Kernel_Phys_Base;
+      Maj   : constant Unsigned_32 := Unsigned_32 (Shift_Right (Ver, 32) and 16#FFFF#);
+      Min   : constant Unsigned_32 := Unsigned_32 (Shift_Right (Ver, 16) and 16#FFFF#);
+      Pat   : constant Unsigned_32 := Unsigned_32 (Ver and 16#FFFF#);
+      AMaj  : constant Unsigned_32 := Unsigned_32 (Shift_Right (Abi, 16) and 16#FFFF#);
+      AMin  : constant Unsigned_32 := Unsigned_32 (Abi and 16#FFFF#);
+      P0    : constant Unsigned_64 := CuBit.System_Facts.Kernel_Package_ID_Word (0);
+      P1    : constant Unsigned_64 := CuBit.System_Facts.Kernel_Package_ID_Word (1);
+      P2    : constant Unsigned_64 := CuBit.System_Facts.Kernel_Package_ID_Word (2);
+      C0    : constant Unsigned_64 := CuBit.System_Facts.Kernel_Commit_Word (0);
+      C1    : constant Unsigned_64 := CuBit.System_Facts.Kernel_Commit_Word (1);
+   begin
+      if P0 = 0 then
+         putStr ("com.cubit-os.kernel (unknown)");
+         return;
+      end if;
+      putPackedAscii (P0);
+      putPackedAscii (P1);
+      putPackedAscii (P2);
+      putChar (' ');
+      putDec (Maj);
+      putChar ('.');
+      putDec (Min);
+      putChar ('.');
+      putDec (Pat);
+      putStr (" (abi ");
+      putDec (AMaj);
+      putChar ('.');
+      putDec (AMin);
+      putStr (", gen ");
+      putDec (Gen);
+      putStr (", commit ");
+      putPackedAscii (C0);
+      putPackedAscii (C1);
+      putStr (", phys 0x");
+      putHex32 (Unsigned_32 (Shift_Right (Phys, 32)));
+      putHex32 (Unsigned_32 (Phys and 16#FFFF_FFFF#));
+      putChar (')');
+   end putKernelSummary;
+
+   procedure cmdKernel is
+   begin
+      putKernelSummary;
+      putChar (LF);
+   end cmdKernel;
+
+   ---------------------------------------------------------------------------
    --  cmdSysinfo
    ---------------------------------------------------------------------------
    procedure cmdSysinfo is
       val : Unsigned_64;
    begin
+      putStr ("Kernel:       ");
+      putKernelSummary;
+      putChar (LF);
+
       --  CPU count
       val := CuBit.System_Facts.Processor_Count;
       putStr ("CPUs:         ");
@@ -3202,6 +3274,8 @@ procedure main is
          cmdLogs;
       elsif strEqual (line, "uptime") then
          cmdUptime;
+      elsif strEqual (line, "kernel") or else strEqual (line, "uname") then
+         cmdKernel;
       elsif strEqual (line, "sysinfo") then
          cmdSysinfo;
       elsif strEqual (line, "mem") then

@@ -8,6 +8,7 @@ alr exec -- gprbuild -p -q -P "$here/kernel_handoff_tests.gpr"
 "$here/build/main"
 if [[ ${1:-} == --prove ]]; then
     alr exec -- gnatprove -P "$here/kernel_handoff_tests.gpr" \
-      -u cubit_kernel_state_abi.adb -u kernel_upgrade_state.adb \
+      -u cubit_kernel_state_abi.adb -u kernel_identity_abi.adb \
+      -u kernel_signature_abi.adb -u kernel_upgrade_state.adb \
       --level=2 -j2 --checks-as-errors=on --report=fail
 fi

@@ -25,13 +25,19 @@ with DMA_Remapping;
 with ELF_Loader;
 with Hotswap_Continuations;
 with Hotswap_Quiesce;
+with Hotswap_Watchdog;
 with Image_Shares;
 with Interrupt_Lines;
 with Interrupts;
 with IPI;
+with Kernel_Crypto;
+with Kernel_Identity_ABI;
 with Kernel_Log_Mapping;
 with Kernel_Log_Publication;
+with Kernel_Note;
+with Kernel_Signature_ABI;
 with Kernel_Upgrade_State;
+with SPARKNaCl;
 with Kernel_Window;
 with Mem_mgr;
 with Memory_Accounting;
@@ -64,12 +70,14 @@ with x86;
 package body Kernel_Upgrade with SPARK_Mode => Off is
 
     package ABI renames Kernel_Upgrade_ABI;
+    package KIA renames Kernel_Identity_ABI;
     package KSA renames CuBit_Kernel_State_ABI;
     package KUS renames Kernel_Upgrade_State;
     use type ABI.Outcome;
     use type ELF_Loader.Status;
     use type KSA.Admission_Verdict;
     use type KUS.Transition_Outcome;
+    use type KUS.Upgrade_Phase;
     use type System.Address;
     use type Virtmem.PFN;
 
@@ -107,7 +115,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
     Upgrade_Lock          : Spinlocks.Spinlock;
     Upgrade_State         : KUS.Machine := KUS.Initial_Machine;
     Staged_Order          : BuddyAllocator.Order := 0;
+    Running_Kernel_Bytes  : Unsigned_64 := 0;
     Live_Probe_Armed      : Boolean := False;
+    Live_Commit_Armed     : Boolean := False;
     AP_Schedule_Gate_Open : Boolean := False with Atomic;
 
     -- Scratch buffer for ELF_Loader header parsing (static; avoids large stack).
@@ -142,11 +152,19 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         Tramp_Data_Phys : Virtmem.PhysAddress := 0;
         Trans_PT_Count  : Natural := 0;
         Trans_PT_Frames : Trans_PT_Array := [others => 0];
-        Online_AP_Mask  : Unsigned_64 := 0;
-        APIC_State      : Interrupts.APIC_Hot_Swap_State;
+        Online_AP_Mask     : Unsigned_64 := 0;
+        APIC_State         : Interrupts.APIC_Hot_Swap_State;
+        Rollback_Buf_Phys  : Virtmem.PhysAddress := 0;
+        Rollback_Buf_Order : BuddyAllocator.Order := 0;
+        Rollback_Buf_Bytes : Unsigned_64 := 0;
     end record;
 
     Adopted_Cutover_Meta : Cutover_Meta_Record;
+
+    -- Buddy-retained copy of rollback probe payload (immune to Process_Pool detach).
+    Saved_Rollback_Phys  : Virtmem.PhysAddress := 0;
+    Saved_Rollback_Order : BuddyAllocator.Order := 0;
+    Saved_Rollback_Bytes : Unsigned_64 := 0;
 
     -- Live publications wire payload (Sec_Publications when Live_Takeover).
     type Publications_Live_Payload is record
@@ -242,7 +260,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
     procedure Stage_Raw_ELF
       (ELF_Virt  : System.Address;
        ELF_Bytes : Unsigned_64;
-       Result    : out ABI.Outcome)
+       Result    : out ABI.Outcome;
+       Sig_Virt  : System.Address := System.Null_Address;
+       Sig_Bytes : Unsigned_64    := 0)
     is
         Plan        : ELF_Loader.Load_Plan;
         ELF_Status  : ELF_Loader.Status;
@@ -283,6 +303,68 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             println ("hot-swap: ELF_Loader rejected image: " &
                      ELF_Loader.Status_Image (ELF_Status));
             return;
+        end if;
+
+        -- Validate first-class com.cubit-os.kernel identity & ABI compatibility
+        -- from the candidate ELF's .note.cubit.hotswap note before allocating RAM.
+        declare
+            ELF_Overlay : KIA.Byte_Array (0 .. Natural (ELF_Bytes) - 1)
+              with Import, Address => ELF_Virt;
+            Cand_Id     : KIA.Kernel_Identity;
+            Found_Note  : Boolean := False;
+        begin
+            KIA.Find_In_ELF (ELF_Overlay, Cand_Id, Found_Note);
+            if not Found_Note then
+                println ("hot-swap: candidate ELF missing .note.cubit.hotswap identity note");
+                Result := ABI.ABI_Incompatible;
+                return;
+            end if;
+            if not KIA.Compatible_For_Upgrade (Kernel_Note.Running_Identity, Cand_Id) then
+                println ("hot-swap: candidate kernel package/ABI incompatible");
+                Result := ABI.ABI_Incompatible;
+                return;
+            end if;
+            print ("hot-swap: verified ");
+            print (Cand_Id.Package_ID_Text (1 .. Cand_Id.Package_ID_Len));
+            print (" ");
+            printd (Unsigned_32 (Cand_Id.Version.Major));
+            print (".");
+            printd (Unsigned_32 (Cand_Id.Version.Minor));
+            print (".");
+            printd (Unsigned_32 (Cand_Id.Version.Patch));
+            print (" (abi ");
+            printd (Unsigned_32 (Cand_Id.Handoff_ABI_Major));
+            print (".");
+            printd (Unsigned_32 (Cand_Id.Handoff_ABI_Minor));
+            print (", commit ");
+            print (Cand_Id.Commit_Hex);
+            println (")");
+        end;
+
+        -- Enforce fail-closed FIPS 140-3 crypto-agile signature verification
+        -- whenever a trust anchor is enrolled or a signature envelope is supplied.
+        if Kernel_Crypto.Has_Trust_Anchor or else Sig_Bytes > 0 then
+            declare
+                Verified_Alg : Unsigned_16 := Kernel_Signature_ABI.Alg_None;
+            begin
+                if Sig_Virt = System.Null_Address
+                  or else Sig_Bytes = 0
+                  or else not Kernel_Crypto.Verify_ELF_Signature
+                    (ELF_Addr     => ELF_Virt,
+                     ELF_Bytes    => ELF_Bytes,
+                     Env_Addr     => Sig_Virt,
+                     Env_Bytes    => Sig_Bytes,
+                     Anchor       => Kernel_Crypto.Current_Anchor,
+                     Verified_Alg => Verified_Alg)
+                then
+                    println ("hot-swap: candidate kernel FIPS signature verification FAILED");
+                    Result := ABI.Bad_Signature;
+                    return;
+                end if;
+                print ("hot-swap: candidate kernel signature VERIFIED (alg=");
+                printd (Unsigned_32 (Verified_Alg));
+                println (")");
+            end;
         end if;
 
         for S in 1 .. Plan.Count loop
@@ -500,9 +582,10 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             end if;
         end Cleanup_Cutover_Resources;
     begin
+        -- Slice 7: kick any running/halted guest vCPUs cleanly back to their
+        -- VMM monitors (VM_ABI.Kicked) before raising the quiesce barrier.
         if VM_Objects.Has_Live_VMs then
-            Result := ABI.VM_Active;
-            return;
+            VM_Objects.Kick_All_VCPUs;
         end if;
 
         KUS.Begin_Quiesce (Upgrade_State, Trans_Res);
@@ -625,6 +708,11 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             KSA.Put_U64 (Buf, Natural (Pub_Off) + 16, Unsigned_64 (Kernel_Log_Publication.Record_Pages));
             KSA.Put_U64 (Buf, Natural (Pub_Off) + 24, Unsigned_64 (Boot_Timeline.Publication_Physical));
             KSA.Put_U64 (Buf, Natural (Pub_Off) + 32, Unsigned_64 (System_Publications.Boot_Timeline_Pages));
+
+            Live_Export_Header.Digest :=
+              Kernel_Crypto.Compute_Capsule_SHA384
+                (Capsule_Virt, Live_Export_Header.Total_Bytes);
+            KSA.Encode_Header (Live_Export_Header, Buf);
         end;
 
         KUS.Begin_Cutover (Upgrade_State, Trans_Res);
@@ -647,9 +735,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
     end Commit_Staged;
 
     ---------------------------------------------------------------------------
-    -- Live userspace-preserving Commit_Live_Staged (23-section full capsule!)
+    -- Live userspace-preserving Commit_Live_Staged (24-section full capsule!)
     ---------------------------------------------------------------------------
-    Live_Section_Count : constant := 23;
+    Live_Section_Count : constant := 24;
 
     function Compute_Live_Capsule_Bytes return Unsigned_64 is
         Dir_End : constant Unsigned_64 :=
@@ -678,6 +766,7 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
           + Align8 (Process.Reports.Hot_Swap_State_Bytes)
           + Align8 (Process.Hot_Swap_State_Bytes)
           + Align8 (Debug_Sessions.Hot_Swap_State_Bytes)
+          + Align8 (VM_Objects.Hot_Swap_State_Bytes)
           + Buddy_Snap_Bytes
           + 4096;
     end Compute_Live_Capsule_Bytes;
@@ -736,9 +825,10 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             end if;
         end Cleanup_Live_Cutover;
     begin
+        -- Slice 7: kick any running/halted guest vCPUs cleanly back to their
+        -- VMM monitors (VM_ABI.Kicked) before raising the quiesce barrier.
         if VM_Objects.Has_Live_VMs then
-            Result := ABI.VM_Active;
-            return;
+            VM_Objects.Kick_All_VCPUs;
         end if;
 
         if Capsule_Need > Unsigned_64 (KSA.Max_Capsule_Bytes)
@@ -823,6 +913,12 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 APs_Parked := False;
             end Release_Parked_APs_To_Kernel_A;
         begin
+            -- Arm Layer-3 hardware watchdog (Intel 6300ESB) if present, before
+            -- BuddyAllocator snapshot so any MMIO page-table frame is captured.
+            if Hotswap_Watchdog.Arm (15_000) then
+                println ("hot-swap: armed Layer-3 i6300esb hardware watchdog (15000 ms)");
+            end if;
+
             -- Quiesce syscalls + park all online APs in 64-bit long-mode W^X
             -- trampoline, re-verifying zero active syscalls once all APs stop.
             for Attempt in 1 .. 4 loop
@@ -833,6 +929,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 if not Drained then
                     println ("hot-swap: live quiesce timed out waiting for syscalls to drain");
                     Cleanup_Live_Cutover;
+                    if Hotswap_Watchdog.Disarm then
+                        null;
+                    end if;
                     KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
                     Result := ABI.Quiesce_Timeout;
                     return;
@@ -1018,8 +1117,11 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                         Meta_Out.Tramp_Data_Phys := Tramp_Data_Phys;
                         Meta_Out.Trans_PT_Count  := Trans_PT_Count;
                         Meta_Out.Trans_PT_Frames := Trans_PT_Frames;
-                        Meta_Out.Online_AP_Mask  := Online_AP_Mask;
+                        Meta_Out.Online_AP_Mask     := Online_AP_Mask;
                         Interrupts.Export_APIC_State (Meta_Out.APIC_State);
+                        Meta_Out.Rollback_Buf_Phys  := Saved_Rollback_Phys;
+                        Meta_Out.Rollback_Buf_Order := Saved_Rollback_Order;
+                        Meta_Out.Rollback_Buf_Bytes := Saved_Rollback_Bytes;
                         Add_Section (KSA.Sec_Cutover_Meta, Cursor, Meta_Len);
                         Cursor := Cursor + Meta_Len;
                     end;
@@ -1089,8 +1191,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Emit_Dynamic (KSA.Sec_Process_Reports, Process.Reports.Hot_Swap_State_Bytes,           Process.Reports.Export_Hot_Swap_State'Access);
                 Emit_Dynamic (KSA.Sec_Processes,       Process.Hot_Swap_State_Bytes,                   Process.Export_Hot_Swap_State'Access);
                 Emit_Dynamic (KSA.Sec_Debug_Sessions,  Debug_Sessions.Hot_Swap_State_Bytes,            Debug_Sessions.Export_Hot_Swap_State'Access);
+                Emit_Dynamic (KSA.Sec_VM_Objects,      VM_Objects.Hot_Swap_State_Bytes,                VM_Objects.Export_Hot_Swap_State'Access);
 
-                -- 23. Sec_Phys_Buddy (LAST: captures all cutover allocations as Allocated!)
+                -- 24. Sec_Phys_Buddy (LAST: captures all cutover allocations as Allocated!)
                 if Export_OK then
                     declare
                         B_Len : constant Unsigned_64 := Buddy_Snap_Bytes;
@@ -1131,8 +1234,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Live_Export_Header.Old_Kernel_Phys_Base  :=
                   Unsigned_64 (Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address)));
                 Live_Export_Header.Old_Kernel_Bytes      :=
-                  Unsigned_64 (To_Integer (Virtmem.KERNEL_END_VIRT'Address)
-                               - To_Integer (Virtmem.KERNEL_START_VIRT'Address));
+                  (if Running_Kernel_Bytes > 0 then Running_Kernel_Bytes
+                   else Unsigned_64 (To_Integer (Virtmem.KERNEL_END_VIRT'Address)
+                                     - To_Integer (Virtmem.KERNEL_START_VIRT'Address)));
                 Live_Export_Header.New_Kernel_Phys_Base  := Upgrade_State.Staged_Phys_Base;
                 Live_Export_Header.New_Kernel_Bytes      := Upgrade_State.Staged_Bytes;
                 Live_Export_Header.New_Kernel_Phys_Delta := Upgrade_State.Staged_Phys_Delta;
@@ -1149,6 +1253,10 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                       (Live_Export_Dir (I), Buf,
                        KSA.Header_Bytes + (I - 1) * KSA.Section_Entry_Bytes);
                 end loop;
+                Live_Export_Header.Digest :=
+                  Kernel_Crypto.Compute_Capsule_SHA384
+                    (Capsule_Virt, Live_Export_Header.Total_Bytes);
+                KSA.Encode_Header (Live_Export_Header, Buf);
             end;
 
             KUS.Begin_Cutover (Upgrade_State, Trans_Res);
@@ -1166,12 +1274,14 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             end if;
 
             TextIO.stopAsynchronous;
-            println ("hot-swap: live capsule sealed (23 sections) -> jumping to relocated Kernel B...");
+            VM_Objects.Teardown_This_CPU;
+            println ("hot-swap: live capsule sealed (24 sections) -> jumping to relocated Kernel B...");
             Invoke_And_Catch
               (Tramp_Code_Virt => To_Address (Mem_mgr.HOTSWAP_TRAMP_CODE_VIRT),
                Tramp_Data_Virt => To_Address (Mem_mgr.HOTSWAP_TRAMP_DATA_VIRT));
 
             -- Only reached if Kernel B triggered Layer-1 Phase-A abort-back!
+            VM_Objects.Setup_This_CPU;
             if Commit_Caller /= Process.NO_THREAD then
                 Process.threadtab (Commit_Caller).state := Saved_State;
             end if;
@@ -1179,6 +1289,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             x86.sti;
             Hotswap_Quiesce.End_Quiesce;
             Cleanup_Live_Cutover;
+            if Hotswap_Watchdog.Disarm then
+                println ("hot-swap: disarmed Layer-3 i6300esb hardware watchdog (abort-back)");
+            end if;
             KUS.Abort_Pre_Resume (Upgrade_State, Trans_Res);
             println ("hot-swap: Layer-1 abort-back landed cleanly in live Kernel A!");
             Result := ABI.Rehydration_Aborted;
@@ -1244,6 +1357,10 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
 
         println;
         println ("HOT-SWAP: entered relocated kernel (CUBITH01)!");
+        print ("HOT-SWAP: Package: ");
+        print (Build.PACKAGE_ID);
+        print (" ");
+        println (Build.VERSION);
         print ("HOT-SWAP: Build Source Hash: ");
         println (Build.HASH);
         print ("HOT-SWAP: Kernel_Log_Records=");
@@ -1280,6 +1397,23 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 println ("HOT-SWAP: Phase-A capsule admission FAILED; aborting back");
                 Abort_Back;
             end if;
+
+            if Resume_Header.Digest_Alg /= KSA.Digest_Alg_SHA384 then
+                println ("HOT-SWAP: Phase-A unsupported capsule digest alg; aborting back");
+                Abort_Back;
+            end if;
+
+            declare
+                Computed_Digest : constant KSA.Digest_Bytes :=
+                  Kernel_Crypto.Compute_Capsule_SHA384
+                    (Virtmem.P2Va (Capsule_Phys), Total_Bytes);
+            begin
+                if not KSA.Digests_Equal (Computed_Digest, Resume_Header.Digest) then
+                    println ("HOT-SWAP: Phase-A SHA-384 capsule digest MISMATCH; aborting back");
+                    Abort_Back;
+                end if;
+            end;
+            println ("HOT-SWAP: Phase-A SHA-384 capsule integrity VERIFIED!");
 
             print ("HOT-SWAP: Phase-A capsule ADMITTED! sections=");
             printd (Unsigned_32 (Resume_Sec_Total));
@@ -1416,13 +1550,14 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
               or else not Check_Exact (KSA.Sec_Process_Reports, Process.Reports.Hot_Swap_State_Bytes)
               or else not Check_Exact (KSA.Sec_Processes,       Process.Hot_Swap_State_Bytes)
               or else not Check_Exact (KSA.Sec_Debug_Sessions,  Debug_Sessions.Hot_Swap_State_Bytes)
+              or else not Check_Exact (KSA.Sec_VM_Objects,      VM_Objects.Hot_Swap_State_Bytes)
               or else not Check_Exact (KSA.Sec_Phys_Buddy,      Buddy_Snap_Bytes)
             then
                 println ("HOT-SWAP: Phase-A live section ABI size mismatch -> aborting back cleanly!");
                 Abort_Back;
             end if;
 
-            println ("HOT-SWAP: Phase-A ALL 23 live sections validated! Entering Phase-B live takeover...");
+            println ("HOT-SWAP: Phase-A ALL 24 live sections validated! Entering Phase-B live takeover...");
             Mode := Resume_Live_System;
         end;
     end Resume_From_Capsule;
@@ -1430,6 +1565,64 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
     ---------------------------------------------------------------------------
     -- Phase-B Live System Rehydration (point of no return, called from kmain)
     ---------------------------------------------------------------------------
+    procedure Find_Bundle_Item
+      (Want_Kind : Unsigned_64;
+       Addr      : out System.Address;
+       Len       : out Unsigned_64;
+       Found     : out Boolean)
+    is
+        Bundle_Name  : constant String := "hotswap-bundle";
+        Bundle_Magic : constant Unsigned_64 := 16#4342_424E_444C_3031#; -- "CBBNDL01"
+    begin
+        Addr  := System.Null_Address;
+        Len   := 0;
+        Found := False;
+        for I in 1 .. Boot_Info.Boot_Module_Count loop
+            declare
+                M    : constant Boot_Modules.Image := Boot_Info.Boot_Module (I);
+                MLen : constant Unsigned_64 := Unsigned_64 (M.Limit - M.First);
+            begin
+                if M.Name.Length = Bundle_Name'Length
+                  and then M.Name.Text (1 .. M.Name.Length) = Bundle_Name
+                  and then MLen >= 16
+                then
+                    declare
+                        Base  : constant System.Address := Virtmem.P2Va (Virtmem.PhysAddress (M.First));
+                        Magic : constant Unsigned_64 := Get_U64_At (Base, 0);
+                        Count : constant Unsigned_64 := Get_U64_At (Base, 8);
+                    begin
+                        if Magic = Bundle_Magic and then Count <= 16
+                          and then 16 + Count * 24 <= MLen
+                        then
+                            for E in Unsigned_64 range 0 .. Count - 1 loop
+                                declare
+                                    Ent_Off  : constant Storage_Offset := Storage_Offset (16 + E * 24);
+                                    E_Kind   : constant Unsigned_64 := Get_U64_At (Base, Ent_Off);
+                                    E_Offset : constant Unsigned_64 := Get_U64_At (Base, Ent_Off + 8);
+                                    E_Len    : constant Unsigned_64 := Get_U64_At (Base, Ent_Off + 16);
+                                begin
+                                    if E_Kind = Want_Kind
+                                      and then E_Offset <= MLen
+                                      and then E_Len <= MLen - E_Offset
+                                    then
+                                        Addr  := Base + Storage_Offset (E_Offset);
+                                        Len   := E_Len;
+                                        Found := True;
+                                        return;
+                                    end if;
+                                end;
+                            end loop;
+                        end if;
+                    end;
+                    return;
+                end if;
+            end;
+        end loop;
+    end Find_Bundle_Item;
+
+    procedure Chained_Rollback_Probe_Worker with No_Return;
+    procedure Confirm_Probe_Worker with No_Return;
+
     procedure Complete_Live_Takeover
       (Areas      : in MemoryAreas.MemoryAreaArray;
        Idle_Entry : System.Address)
@@ -1592,6 +1785,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         end if;
 
         Must_Adopt ("Debug_Sessions", KSA.Sec_Debug_Sessions, Debug_Sessions.Adopt_Hot_Swap_State'Access);
+        Must_Adopt ("VM_Objects",     KSA.Sec_VM_Objects,     VM_Objects.Adopt_Hot_Swap_State'Access);
+        VM_Objects.Setup_This_CPU;
 
         -- 9.5. Transition parked SMP APs directly into Kernel B in 64-bit long mode!
         if Adopted_Cutover_Meta.Online_AP_Mask /= 0 then
@@ -1646,7 +1841,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         end if;
         Resume_Capsule_Phys := 0;
 
-        -- 11. Advance SPARK upgrade state machine & initialize Upgrade_Lock.
+        -- 11. Advance SPARK upgrade state machine, refresh live Facts_Page
+        --     kernel identity in place, and initialize Upgrade_Lock.
+        Running_Kernel_Bytes := Resume_Header.New_Kernel_Bytes;
         Spinlocks.Initialize (Upgrade_Lock);
         KUS.Enter_New_Kernel
           (M             => Upgrade_State,
@@ -1655,12 +1852,35 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
            Old_Bytes     => Resume_Header.Old_Kernel_Bytes,
            Outcome       => Trans_Res);
 
-        print ("HOT-SWAP: Phase-B LIVE TAKEOVER COMPLETE! swap_gen=");
+        Publication_Pages.Publish_Kernel_Identity
+          (Swap_Generation => Upgrade_State.Swap_Generation,
+           Phys_Base       => Unsigned_64
+             (Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address))));
+
+        print ("HOT-SWAP: Phase-B LIVE TAKEOVER COMPLETE! ");
+        print (Build.PACKAGE_ID);
+        print (" ");
+        print (Build.VERSION);
+        print (" swap_gen=");
         printd (Unsigned_32 (Upgrade_State.Swap_Generation));
         print (" Kernel_Log_Records=");
         printd (Unsigned_32 (Build.Kernel_Log_Records));
         print (" phys_delta=");
         println (Virtmem.Kernel_Phys_Delta);
+
+        -- Optional chained A -> B -> A Layer-2 rollback & reclaim probe:
+        -- preserve buddy-backed rollback payload from Cutover_Meta (never detached
+        -- by Process_Pool). gen=1 triggers Layer-2 rollback; gen=2 confirms & frees.
+        Saved_Rollback_Phys  := Adopted_Cutover_Meta.Rollback_Buf_Phys;
+        Saved_Rollback_Order := Adopted_Cutover_Meta.Rollback_Buf_Order;
+        Saved_Rollback_Bytes := Adopted_Cutover_Meta.Rollback_Buf_Bytes;
+        if Saved_Rollback_Phys /= 0 and then Saved_Rollback_Bytes > 48 then
+            if Upgrade_State.Swap_Generation = 1 then
+                Process.startWorker (Chained_Rollback_Probe_Worker'Address, "HotSwapRollb    ");
+            elsif Upgrade_State.Swap_Generation = 2 then
+                Process.startWorker (Confirm_Probe_Worker'Address, "HotSwapConf     ");
+            end if;
+        end if;
     end Complete_Live_Takeover;
 
     procedure Release_AP_Schedulers is
@@ -1699,7 +1919,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         Dry_Name      : constant String := "hotswap-next-kernel";
         Takeover_Name : constant String := "hotswap-takeover-kernel";
         Live_Name     : constant String := "hotswap-live-kernel";
-        type Probe_Kind is (Probe_None, Probe_Dry, Probe_Early_Takeover, Probe_Live);
+        Bundle_Name   : constant String := "hotswap-bundle";
+        type Probe_Kind is (Probe_None, Probe_Dry, Probe_Early_Takeover, Probe_Live, Probe_Bundle);
         Found_Idx : Natural := 0;
         Kind      : Probe_Kind := Probe_None;
     begin
@@ -1711,7 +1932,13 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             declare
                 Item : constant Boot_Modules.Image := Boot_Info.Boot_Module (I);
             begin
-                if Item.Name.Length = Live_Name'Length
+                if Item.Name.Length = Bundle_Name'Length
+                  and then Item.Name.Text (1 .. Item.Name.Length) = Bundle_Name
+                then
+                    Found_Idx := I;
+                    Kind := Probe_Bundle;
+                    exit;
+                elsif Item.Name.Length = Live_Name'Length
                   and then Item.Name.Text (1 .. Item.Name.Length) = Live_Name
                 then
                     Found_Idx := I;
@@ -1737,10 +1964,94 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             return;
         end if;
 
+        if Kind = Probe_Bundle then
+            declare
+                PK_Addr, ELF_Addr, Sig_Addr : System.Address;
+                PK_Len, ELF_Len, Sig_Len    : Unsigned_64;
+                Has_PK, Has_ELF, Has_Sig    : Boolean;
+                Res                         : ABI.Outcome;
+            begin
+                Find_Bundle_Item (1, PK_Addr, PK_Len, Has_PK);
+                Find_Bundle_Item (2, ELF_Addr, ELF_Len, Has_ELF);
+                Find_Bundle_Item (3, Sig_Addr, Sig_Len, Has_Sig);
+                if Has_PK and then PK_Len = 32 then
+                    declare
+                        PK : SPARKNaCl.Bytes_32 with Import, Address => PK_Addr;
+                    begin
+                        Kernel_Crypto.Enroll_Ed25519_Anchor (PK);
+                        println ("HOT-SWAP PROBE: enrolled FIPS 186-5 Ed25519 trust anchor (fail-closed)");
+                    end;
+                end if;
+                if not Has_ELF or else ELF_Len = 0 then
+                    println ("HOT-SWAP PROBE: bundle missing Kernel B ELF");
+                    return;
+                end if;
+                println ("HOT-SWAP PROBE: found 'hotswap-live-kernel' -> pre-staging for post-boot live swap");
+                Stage_Raw_ELF
+                  (ELF_Virt  => ELF_Addr,
+                   ELF_Bytes => ELF_Len,
+                   Result    => Res,
+                   Sig_Virt  => (if Has_Sig then Sig_Addr else System.Null_Address),
+                   Sig_Bytes => (if Has_Sig then Sig_Len else 0));
+                if Res = ABI.OK then
+                    Live_Probe_Armed := True;
+                    -- If bundle also carries a rollback kernel (kind=4), copy
+                    -- (PK[32] || Sig_Len[8] || ELF_Len[8] || Sig || ELF) into a
+                    -- buddy-owned block so Process_Pool never detaches it!
+                    declare
+                        R_ELF_Addr, R_Sig_Addr : System.Address;
+                        R_ELF_Len, R_Sig_Len   : Unsigned_64;
+                        Has_R_ELF, Has_R_Sig   : Boolean;
+                    begin
+                        Find_Bundle_Item (4, R_ELF_Addr, R_ELF_Len, Has_R_ELF);
+                        Find_Bundle_Item (5, R_Sig_Addr, R_Sig_Len, Has_R_Sig);
+                        if Has_R_ELF and then R_ELF_Len > 0 then
+                            declare
+                                S_Len  : constant Unsigned_64 := (if Has_R_Sig then R_Sig_Len else 0);
+                                Total  : constant Unsigned_64 := 48 + S_Len + R_ELF_Len;
+                                Ord    : constant BuddyAllocator.Order :=
+                                  BuddyAllocator.getOrder (Storage_Count (Total));
+                                Dst    : System.Address := System.Null_Address;
+                            begin
+                                BuddyAllocator.alloc (Ord, Dst);
+                                if Dst /= System.Null_Address then
+                                    if Has_PK and then PK_Len = 32 then
+                                        Util.memCopy (Dst, PK_Addr, 32);
+                                    else
+                                        declare
+                                            Ignore_Z : constant System.Address := Util.memSet (Dst, 0, 32);
+                                            pragma Unreferenced (Ignore_Z);
+                                        begin
+                                            null;
+                                        end;
+                                    end if;
+                                    Put_U64_At (Dst, 32, S_Len);
+                                    Put_U64_At (Dst, 40, R_ELF_Len);
+                                    if S_Len > 0 then
+                                        Util.memCopy (Dst + Storage_Offset (48), R_Sig_Addr, Storage_Count (S_Len));
+                                    end if;
+                                    Util.memCopy
+                                      (Dst + Storage_Offset (48 + S_Len),
+                                       R_ELF_Addr,
+                                       Storage_Count (R_ELF_Len));
+                                    Saved_Rollback_Phys  := Virtmem.V2P (To_Integer (Dst));
+                                    Saved_Rollback_Order := Ord;
+                                    Saved_Rollback_Bytes := Total;
+                                end if;
+                            end;
+                        end if;
+                    end;
+                else
+                    println ("HOT-SWAP PROBE: live pre-stage FAILED");
+                end if;
+            end;
+            return;
+        end if;
+
         declare
-            Item : constant Boot_Modules.Image := Boot_Info.Boot_Module (Found_Idx);
-            Len  : constant Unsigned_64 := Unsigned_64 (Item.Limit - Item.First);
-            Res  : ABI.Outcome;
+            Item     : constant Boot_Modules.Image := Boot_Info.Boot_Module (Found_Idx);
+            Len      : constant Unsigned_64 := Unsigned_64 (Item.Limit - Item.First);
+            Res      : ABI.Outcome;
         begin
             case Kind is
                 when Probe_Live =>
@@ -1784,7 +2095,7 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                     end if;
                     Abort_Staged (Res);
 
-                when Probe_None =>
+                when Probe_None | Probe_Bundle =>
                     null;
             end case;
         end;
@@ -1821,6 +2132,140 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         end if;
     end Start_Live_Swap_Probe_If_Present;
 
+    procedure Confirm_Healthy_Internal
+      (Generation    : Unsigned_64;
+       Reclaim_Old   : out Boolean;
+       Reclaim_Base  : out Unsigned_64;
+       Reclaim_Bytes : out Unsigned_64;
+       Result        : out ABI.Outcome)
+    is
+        Trans_Res : KUS.Transition_Outcome;
+    begin
+        Reclaim_Old   := False;
+        Reclaim_Base  := 0;
+        Reclaim_Bytes := 0;
+
+        Spinlocks.enterCriticalSection (Upgrade_Lock);
+        KUS.Confirm_Healthy
+          (M             => Upgrade_State,
+           Generation    => Generation,
+           Reclaim_Old   => Reclaim_Old,
+           Reclaim_Base  => Reclaim_Base,
+           Reclaim_Bytes => Reclaim_Bytes,
+           Outcome       => Trans_Res);
+        Spinlocks.exitCriticalSection (Upgrade_Lock);
+
+        if Trans_Res = KUS.OK then
+            if Hotswap_Watchdog.Disarm then
+                println ("hot-swap: disarmed Layer-3 i6300esb hardware watchdog");
+            end if;
+            if Reclaim_Old
+              and then Reclaim_Base >= 16#0100_0000#
+              and then Reclaim_Bytes > 0
+            then
+                BuddyAllocator.free
+                  (BuddyAllocator.getOrder (Storage_Count (Reclaim_Bytes)),
+                   Virtmem.P2Va (Virtmem.PhysAddress (Reclaim_Base)));
+                print ("hot-swap: Confirm_Healthy reclaimed old kernel at phys ");
+                print (Reclaim_Base);
+                print (" bytes ");
+                println (Reclaim_Bytes);
+            end if;
+            Result := ABI.OK;
+        elsif Trans_Res = KUS.Generation_Mismatch then
+            Result := ABI.Generation_Mismatch;
+        else
+            Result := ABI.Invalid_Phase;
+        end if;
+    end Confirm_Healthy_Internal;
+
+    procedure Chained_Rollback_Probe_Worker is
+        Res : ABI.Outcome;
+    begin
+        -- Let resumed userspace run cleanly under Kernel B (0.2.0) first.
+        Process.sleep (2_500_000);
+        if Saved_Rollback_Phys = 0 or else Saved_Rollback_Bytes <= 48 then
+            println ("HOT-SWAP ROLLBACK PROBE: rollback buffer not present");
+        else
+            declare
+                Base    : constant System.Address := Virtmem.P2Va (Saved_Rollback_Phys);
+                PK      : SPARKNaCl.Bytes_32 with Import, Address => Base;
+                Sig_Len : constant Unsigned_64 := Get_U64_At (Base, 32);
+                ELF_Len : constant Unsigned_64 := Get_U64_At (Base, 40);
+                Sig_Ptr : constant System.Address :=
+                  (if Sig_Len > 0 then Base + Storage_Offset (48) else System.Null_Address);
+                ELF_Ptr : constant System.Address := Base + Storage_Offset (48 + Sig_Len);
+            begin
+                if Sig_Len > 0 then
+                    Kernel_Crypto.Enroll_Ed25519_Anchor (PK);
+                end if;
+                println ("HOT-SWAP ROLLBACK PROBE: staging 'hotswap-rollback-kernel' from Awaiting_Confirm (Layer-2 rollback)...");
+                Stage_Raw_ELF
+                  (ELF_Virt  => ELF_Ptr,
+                   ELF_Bytes => ELF_Len,
+                   Result    => Res,
+                   Sig_Virt  => Sig_Ptr,
+                   Sig_Bytes => Sig_Len);
+                if Res = ABI.OK then
+                    println ("HOT-SWAP ROLLBACK PROBE: committing Layer-2 forward rollback swap...");
+                    Commit_Live_Staged
+                      (Commit_Caller => PerCPUData.getCurrentThread,
+                       Result        => Res);
+                end if;
+                print ("HOT-SWAP ROLLBACK PROBE: finished with outcome ");
+                printdln (Unsigned_32 (ABI.Outcome_Word (Res)));
+            end;
+        end if;
+        loop
+            Process.suspend;
+        end loop;
+    end Chained_Rollback_Probe_Worker;
+
+    procedure Confirm_Probe_Worker is
+        Reclaimed     : Boolean;
+        Reclaim_Base  : Unsigned_64;
+        Reclaim_Bytes : Unsigned_64;
+        Res           : ABI.Outcome;
+    begin
+        Process.sleep (1_000_000);
+        Confirm_Healthy_Internal (2, Reclaimed, Reclaim_Base, Reclaim_Bytes, Res);
+        if Saved_Rollback_Phys /= 0 then
+            BuddyAllocator.free (Saved_Rollback_Order, Virtmem.P2Va (Saved_Rollback_Phys));
+            Saved_Rollback_Phys  := 0;
+            Saved_Rollback_Order := 0;
+            Saved_Rollback_Bytes := 0;
+        end if;
+        if Res = ABI.OK then
+            println ("HOT-SWAP CONFIRM PROBE: Confirm_Healthy(gen=2) PASS!");
+        else
+            print ("HOT-SWAP CONFIRM PROBE: Confirm_Healthy(gen=2) FAILED outcome=");
+            printdln (Unsigned_32 (ABI.Outcome_Word (Res)));
+        end if;
+        loop
+            Process.suspend;
+        end loop;
+    end Confirm_Probe_Worker;
+
+    procedure Live_Commit_Worker with No_Return is
+        Res : ABI.Outcome;
+    begin
+        -- Allow the CAP_KERNEL_UPGRADE Commit caller to finish receiving its
+        -- SYSCALL_CALL reply before CPU 0 raises the syscall-entry barrier.
+        Process.sleep (15_000);
+        println ("hot-swap: userspace Commit worker executing live cutover on CPU 0...");
+        Commit_Live_Staged
+          (Commit_Caller => PerCPUData.getCurrentThread,
+           Result        => Res);
+        Spinlocks.enterCriticalSection (Upgrade_Lock);
+        Live_Commit_Armed := False;
+        Spinlocks.exitCriticalSection (Upgrade_Lock);
+        print ("hot-swap: userspace Commit returned (abort/error): ");
+        printdln (Unsigned_32 (ABI.Outcome_Word (Res)));
+        loop
+            Process.suspend;
+        end loop;
+    end Live_Commit_Worker;
+
     ---------------------------------------------------------------------------
     -- CAP_KERNEL_UPGRADE Kernel_Object_Calls handler
     ---------------------------------------------------------------------------
@@ -1831,8 +2276,6 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
        Request  : Process.Message;
        Reply    : out Process.Message)
     is
-        pragma Unreferenced (Caller);
-
         procedure Answer (O : ABI.Outcome; W1, W2, W3 : Unsigned_64 := 0) is
         begin
             Reply := Process.NULL_MESSAGE;
@@ -1873,6 +2316,23 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Answer (Res);
             end;
 
+        elsif Request.tag.label = ABI.Label_Of (ABI.Query_Identity) then
+            if not Readable then
+                Answer (ABI.Not_Permitted);
+                return;
+            end if;
+            declare
+                Id : constant KIA.Kernel_Identity := Kernel_Note.Running_Identity;
+                Phys_Base : constant Unsigned_64 :=
+                  Unsigned_64 (Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address)));
+            begin
+                Answer
+                  (ABI.OK,
+                   KIA.Pack_Version (Id.Version),
+                   Phys_Base,
+                   KIA.Pack_ASCII_8 (Id.Commit_Hex, 1));
+            end;
+
         elsif Request.tag.label = ABI.Label_Of (ABI.Confirm_Healthy) then
             if not Writable then
                 Answer (ABI.Not_Permitted);
@@ -1882,35 +2342,146 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Reclaim_Old   : Boolean;
                 Reclaim_Base  : Unsigned_64;
                 Reclaim_Bytes : Unsigned_64;
-                Trans_Res     : KUS.Transition_Outcome;
+                Res           : ABI.Outcome;
             begin
-                Spinlocks.enterCriticalSection (Upgrade_Lock);
-                KUS.Confirm_Healthy
-                  (M             => Upgrade_State,
-                   Generation    => Request.words (ABI.Confirm_Gen_Word),
+                Confirm_Healthy_Internal
+                  (Generation    => Request.words (ABI.Confirm_Gen_Word),
                    Reclaim_Old   => Reclaim_Old,
                    Reclaim_Base  => Reclaim_Base,
                    Reclaim_Bytes => Reclaim_Bytes,
-                   Outcome       => Trans_Res);
-                Spinlocks.exitCriticalSection (Upgrade_Lock);
-                if Trans_Res = KUS.OK then
+                   Result        => Res);
+                if Res = ABI.OK then
                     Answer (ABI.OK, (if Reclaim_Old then 1 else 0), Reclaim_Base, Reclaim_Bytes);
-                elsif Trans_Res = KUS.Generation_Mismatch then
-                    Answer (ABI.Generation_Mismatch);
                 else
-                    Answer (ABI.Invalid_Phase);
+                    Answer (Res);
                 end if;
             end;
 
-        elsif Request.tag.label = ABI.Label_Of (ABI.Stage)
-          or else Request.tag.label = ABI.Label_Of (ABI.Commit)
-        then
+        elsif Request.tag.label = ABI.Label_Of (ABI.Stage) then
             if not Writable then
                 Answer (ABI.Not_Permitted);
                 return;
             end if;
-            -- CAP_MEMORY userspace Stage/Commit wired in Slice 5.
-            Answer (ABI.Not_Yet);
+            declare
+                ELF_Handle : constant Unsigned_64 := Request.words (ABI.Stage_ELF_Handle_Word);
+                ELF_Bytes  : constant Unsigned_64 := Request.words (ABI.Stage_ELF_Bytes_Word);
+                Sig_Handle : constant Unsigned_64 := Request.words (ABI.Stage_Sig_Handle_Word);
+                Sig_Bytes  : constant Unsigned_64 := Request.words (ABI.Stage_Sig_Bytes_Word);
+                ELF_Ord    : BuddyAllocator.Order;
+                ELF_Virt   : System.Address := System.Null_Address;
+                Sig_Ord    : BuddyAllocator.Order := 0;
+                Sig_Virt   : System.Address := System.Null_Address;
+                Copy_OK    : Boolean := False;
+                Res        : ABI.Outcome := ABI.Bad_ELF;
+                St_Phys    : Unsigned_64 := 0;
+                St_Bytes   : Unsigned_64 := 0;
+                Next_Gen   : Unsigned_64 := 0;
+            begin
+                if ELF_Handle = 0
+                  or else ELF_Bytes < 64
+                  or else ELF_Bytes > Unsigned_64 (ELF_Loader.Max_Kernel_Bytes)
+                  or else Sig_Bytes > Unsigned_64 (Kernel_Signature_ABI.Max_Envelope_Bytes)
+                  or else (Sig_Handle = 0 and then Sig_Bytes > 0)
+                  or else (Sig_Handle /= 0 and then Sig_Bytes = 0)
+                then
+                    Answer (ABI.Malformed);
+                    return;
+                end if;
+
+                ELF_Ord := BuddyAllocator.getOrder (Storage_Count (ELF_Bytes));
+                BuddyAllocator.alloc (ELF_Ord, ELF_Virt);
+                if ELF_Virt = System.Null_Address then
+                    Answer (ABI.Out_Of_Memory);
+                    return;
+                end if;
+
+                Process.Memory_Objects.Copy_Out
+                  (Caller => Caller,
+                   Handle => ELF_Handle,
+                   Dest   => ELF_Virt,
+                   Bytes  => ELF_Bytes,
+                   OK     => Copy_OK);
+                if not Copy_OK then
+                    BuddyAllocator.free (ELF_Ord, ELF_Virt);
+                    Answer (ABI.Malformed);
+                    return;
+                end if;
+
+                if Sig_Handle /= 0 then
+                    Sig_Ord := BuddyAllocator.getOrder (Storage_Count (Sig_Bytes));
+                    BuddyAllocator.alloc (Sig_Ord, Sig_Virt);
+                    if Sig_Virt = System.Null_Address then
+                        BuddyAllocator.free (ELF_Ord, ELF_Virt);
+                        Answer (ABI.Out_Of_Memory);
+                        return;
+                    end if;
+                    Process.Memory_Objects.Copy_Out
+                      (Caller => Caller,
+                       Handle => Sig_Handle,
+                       Dest   => Sig_Virt,
+                       Bytes  => Sig_Bytes,
+                       OK     => Copy_OK);
+                    if not Copy_OK then
+                        BuddyAllocator.free (Sig_Ord, Sig_Virt);
+                        BuddyAllocator.free (ELF_Ord, ELF_Virt);
+                        Answer (ABI.Malformed);
+                        return;
+                    end if;
+                end if;
+
+                Spinlocks.enterCriticalSection (Upgrade_Lock);
+                Stage_Raw_ELF (ELF_Virt, ELF_Bytes, Res, Sig_Virt, Sig_Bytes);
+                if Res = ABI.OK then
+                    St_Phys  := Upgrade_State.Staged_Phys_Base;
+                    St_Bytes := Upgrade_State.Staged_Bytes;
+                    Next_Gen := Upgrade_State.Swap_Generation + 1;
+                end if;
+                Spinlocks.exitCriticalSection (Upgrade_Lock);
+
+                if Sig_Virt /= System.Null_Address then
+                    BuddyAllocator.free (Sig_Ord, Sig_Virt);
+                end if;
+                BuddyAllocator.free (ELF_Ord, ELF_Virt);
+                Answer (Res, St_Phys, St_Bytes, Next_Gen);
+            end;
+
+        elsif Request.tag.label = ABI.Label_Of (ABI.Commit) then
+            if not Writable then
+                Answer (ABI.Not_Permitted);
+                return;
+            end if;
+            declare
+                Watchdog_Ms : constant Unsigned_64 := Request.words (ABI.Commit_Watchdog_Ms_Word);
+                Flags       : constant Unsigned_64 := Request.words (ABI.Commit_Flags_Word);
+                Res         : ABI.Outcome;
+                Target_Gen  : Unsigned_64 := 0;
+                Can_Start   : Boolean := False;
+            begin
+                if (Flags and ABI.Commit_Flag_Dry_Run_Abort) /= 0 then
+                    Commit_Staged
+                      (Dry_Run_Abort       => True,
+                       Early_Boot_Takeover => False,
+                       Result              => Res);
+                    Answer (Res);
+                    return;
+                end if;
+
+                Spinlocks.enterCriticalSection (Upgrade_Lock);
+                if Upgrade_State.Phase = KUS.Staged and then not Live_Commit_Armed then
+                    Live_Commit_Armed := True;
+                    Target_Gen        := Upgrade_State.Swap_Generation + 1;
+                    Can_Start         := True;
+                end if;
+                Spinlocks.exitCriticalSection (Upgrade_Lock);
+
+                if not Can_Start then
+                    Answer (ABI.Invalid_Phase);
+                    return;
+                end if;
+
+                Process.startWorker (Live_Commit_Worker'Address, "HotSwapCommit   ");
+                Answer (ABI.OK, Target_Gen, Watchdog_Ms, 0);
+            end;
 
         else
             Answer (ABI.Unknown_Operation);

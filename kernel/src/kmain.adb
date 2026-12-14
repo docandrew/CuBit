@@ -70,11 +70,13 @@ pragma Unreferenced(Last_Chance_Handler);
 
 with Syscall;
 with Kernel_Log_Mapping;
+with Kernel_Note;
 with Kernel_Upgrade;
 with Process.Map_Probe;
 with Kernel_Window;
 with Process_Pool;
 pragma Unreferenced(Syscall);
+pragma Unreferenced(Kernel_Note);
 
 -- Ada implementation: custom storage, address overlays or live context state.
 -- Only separately annotated SPARK policy/state routines carry proof obligations.
@@ -168,7 +170,10 @@ begin
     if (config.serialMirror) then
         Serial.init (serial.COM1);
         TextIO.enableSerial;
-        print ("CuBit v0.0.1");
+        print ("CuBit ");
+        print (Build.PACKAGE_ID);
+        print (" ");
+        println (Build.VERSION);
     end if;
     --  First, before anything relies on what such a CPU may lack.
     requireBaseline;

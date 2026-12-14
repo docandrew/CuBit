@@ -9355,7 +9355,11 @@ begin
             --  Trust Domain root control (CTX-001, Domain_ABI): procmgr is its
             --  sole policy-plane holder. devmgr never calls it.
             Domain_Root =>
-              DL.Place (C, H.Copy (Root.Domain_Root, Read_Write_Grant)));
+              DL.Place (C, H.Copy (Root.Domain_Root, Read_Write_Grant)),
+            --  Hot-swappable kernel upgrade authority (Kernel_Upgrade_ABI):
+            --  procmgr holds it and delegates it to com.cubit.snapshots.
+            Kernel_Upgrade =>
+              DL.Place (C, H.Copy (Root.Kernel_Upgrade_Root, Read_Write_Grant)));
       begin
          if not LC.Process_Handles_Well_Formed (Handles) then
             debugPrint ("devmgr: procmgr handles incomplete; boot denied" & LF);

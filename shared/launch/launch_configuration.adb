@@ -171,7 +171,8 @@ package body Launch_Configuration with SPARK_Mode is
                       Process_List      => Words (First_Handle_Word + 15),
                       Test_Console      => Words (First_Handle_Word + 16),
                       VM_Create         => Words (First_Handle_Word + 17),
-                      Domain_Root       => Words (First_Handle_Word + 18)));
+                      Domain_Root       => Words (First_Handle_Word + 18),
+                      Kernel_Upgrade    => Words (First_Handle_Word + 19)));
       end if;
    end Decode;
 
@@ -197,7 +198,7 @@ package body Launch_Configuration with SPARK_Mode is
          Platform_Power => Words (23), Trace => Words (24),
          Process_List => Words (25), Test_Console => Words (26),
          VM_Create => Words (27), Scheduling => Words (28),
-         Domain_Root => Words (29));
+         Domain_Root => Words (29), Kernel_Upgrade => Words (30));
       Valid := Process_Handles_Well_Formed (Value.Handles);
       if Valid then
          Value.Framebuffer := (First => Words (4), Bytes => Words (5));

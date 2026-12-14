@@ -113,4 +113,37 @@ package body CuBit.System_Facts is
       Own_Slot := Slot;
    end Enter_Thread;
 
+   function Kernel_Version_Packed return Unsigned_64 is
+     (if Facts_Published then Facts.Kernel.Version_Packed else 0);
+
+   function Kernel_ABI_Packed return Unsigned_64 is
+     (if Facts_Published then Facts.Kernel.ABI_Packed else 0);
+
+   function Kernel_Swap_Generation return Unsigned_64 is
+     (if Facts_Published then Facts.Kernel.Swap_Generation else 0);
+
+   function Kernel_Phys_Base return Unsigned_64 is
+     (if Facts_Published then Facts.Kernel.Phys_Base else 0);
+
+   function Kernel_Package_ID_Word (Index : Natural) return Unsigned_64 is
+     (if not Facts_Published then 0
+      elsif Index = 0 then Facts.Kernel.Package_ID_0
+      elsif Index = 1 then Facts.Kernel.Package_ID_1
+      elsif Index = 2 then Facts.Kernel.Package_ID_2
+      else 0);
+
+   function Kernel_Commit_Word (Index : Natural) return Unsigned_64 is
+     (if not Facts_Published then 0
+      elsif Index = 0 then Facts.Kernel.Commit_0
+      elsif Index = 1 then Facts.Kernel.Commit_1
+      else 0);
+
+   function Kernel_Source_Hash_Word (Index : Natural) return Unsigned_64 is
+     (if not Facts_Published then 0
+      elsif Index = 0 then Facts.Kernel.Source_Hash_0
+      elsif Index = 1 then Facts.Kernel.Source_Hash_1
+      elsif Index = 2 then Facts.Kernel.Source_Hash_2
+      elsif Index = 3 then Facts.Kernel.Source_Hash_3
+      else 0);
+
 end CuBit.System_Facts;

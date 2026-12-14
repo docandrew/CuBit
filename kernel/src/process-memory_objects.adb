@@ -3050,6 +3050,69 @@ package body Process.Memory_Objects is
         W_Adopted_Charged   : Adopted_Charged_Array;
     end record;
 
+    ---------------------------------------------------------------------------
+    -- Copy_Out: copy bytes from a caller's readable Live CAP_MEMORY handle
+    -- into a contiguous kernel buffer (used by Kernel_Upgrade.Call Stage).
+    ---------------------------------------------------------------------------
+    procedure Copy_Out
+      (Caller : ProcessID;
+       Handle : Unsigned_64;
+       Dest   : System.Address;
+       Bytes  : Unsigned_64;
+       OK     : out Boolean)
+    is
+        Found  : Process_Capabilities.Found;
+        Copied : Unsigned_64 := 0;
+        Page   : Natural := 0;
+    begin
+        OK := False;
+        if Dest = System.Null_Address or else Bytes = 0 then
+            return;
+        end if;
+
+        Spinlocks.enterCriticalSection (tableLock (Caller));
+        Found := Process_Capabilities.Find_Any (proctab (Caller).caps, Handle);
+        Spinlocks.exitCriticalSection (tableLock (Caller));
+
+        if not Found.OK
+          or else Found.Cap.capType /= Caps.CAP_MEMORY
+          or else not Found.Cap.rights (Caps.RIGHT_READ)
+          or else Found.Cap.object.ref not in 1 .. Max_Objects
+        then
+            return;
+        end if;
+
+        declare
+            R : constant Table.Element_Ref := slot (Found.Cap.object.ref);
+        begin
+            if Table.Is_Absent (R) then
+                return;
+            end if;
+            Spinlocks.enterCriticalSection (R.E.Lock);
+            if names (R.E.all, Found.Cap.gen)
+              and then R.E.Obj.State = MO.Live
+              and then Bytes <= Unsigned_64 (R.E.Built) * Unsigned_64 (Virtmem.PAGE_SIZE)
+            then
+                while Copied < Bytes loop
+                    declare
+                        Take     : constant Unsigned_64 :=
+                          Unsigned_64'Min (Unsigned_64 (Virtmem.PAGE_SIZE), Bytes - Copied);
+                        Src_Phys : constant Virtmem.PhysAddress := frameAt (R.E.all, Page);
+                    begin
+                        Util.memCopy
+                          (dest => Dest + Storage_Offset (Copied),
+                           src  => Virtmem.P2Va (Src_Phys),
+                           len  => Storage_Count (Take));
+                        Copied := Copied + Take;
+                        Page   := Page + 1;
+                    end;
+                end loop;
+                OK := True;
+            end if;
+            Spinlocks.exitCriticalSection (R.E.Lock);
+        end;
+    end Copy_Out;
+
     function Round_Up_8 (N : Unsigned_64) return Unsigned_64 is
       (((N + 7) / 8) * 8);
 

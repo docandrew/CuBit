@@ -44,6 +44,7 @@ package CuBit.Handles.Boot_Roots is
       Test_Console_Root      : Test_Console;       --  WRITE and GRANT
       VM_Create_Root         : VM_Create;          --  WRITE and GRANT
       Domain_Root            : Domain;             --  READ, WRITE and GRANT
+      Kernel_Upgrade_Root    : Kernel_Upgrade;     --  READ, WRITE and GRANT
       Count             : Root_Count := 0;
       Firmware_Count    : Root_Count := 0;
    end record;
@@ -85,6 +86,7 @@ package CuBit.Handles.Boot_Roots is
       VM_Create_Authority      : VM_Create;          --  WRITE and GRANT
       Program_Scheduling       : Scheduling;         --  GRANT: one program's share
       Domain_Authority         : Domain;             --  READ, WRITE and GRANT
+      Kernel_Upgrade_Authority : Kernel_Upgrade;     --  READ, WRITE and GRANT
    end record;
 
    function Process_Manager return Launcher_Handles;

@@ -164,8 +164,11 @@ package Launch_Configuration with Pure, SPARK_Mode is
       --  Trust Domain root control (CTX-001, Domain_ABI): devmgr passes it to
       --  procmgr, its sole policy-plane holder.
       Domain_Root       : Unsigned_64 := 0;
+      --  Hot-swappable kernel upgrade authority (Kernel_Upgrade_ABI): devmgr
+      --  passes it to procmgr, which delegates it to com.cubit.snapshots.
+      Kernel_Upgrade    : Unsigned_64 := 0;
    end record;
-   Device_Manager_Handle_Fields : constant := 19;
+   Device_Manager_Handle_Fields : constant := 20;
 
    --  A handle word: its generation (high half) is never zero.
    function Is_Handle (Word : Unsigned_64) return Boolean is
@@ -182,7 +185,8 @@ package Launch_Configuration with Pure, SPARK_Mode is
       and then Is_Handle (H.Scheduling) and then Is_Handle (H.Firmware_Snapshot)
       and then Is_Handle (H.Platform_Power) and then Is_Handle (H.Trace)
       and then Is_Handle (H.Process_List) and then Is_Handle (H.Test_Console)
-      and then Is_Handle (H.VM_Create) and then Is_Handle (H.Domain_Root));
+      and then Is_Handle (H.VM_Create) and then Is_Handle (H.Domain_Root)
+      and then Is_Handle (H.Kernel_Upgrade));
 
    --  devmgr's words: the header, the two root counts, the boot image,
    --  the framebuffer (first, bytes), the named handles, then one word per
@@ -296,8 +300,10 @@ package Launch_Configuration with Pure, SPARK_Mode is
       --  Trust Domain root control (CTX-001, Domain_ABI): procmgr is its sole
       --  policy-plane holder.
       Domain_Root       : Unsigned_64 := 0;
+      --  Hot-swappable kernel upgrade authority (Kernel_Upgrade_ABI).
+      Kernel_Upgrade    : Unsigned_64 := 0;
    end record;
-   Process_Manager_Handle_Fields : constant := 24;
+   Process_Manager_Handle_Fields : constant := 25;
 
    --  The handles every procmgr needs are handles; the others (mixer, the
    --  framebuffer) are a handle or zero.
@@ -319,7 +325,8 @@ package Launch_Configuration with Pure, SPARK_Mode is
       and then Is_Handle (H.Test_Console)
       and then Is_Handle (H.VM_Create)
       and then Is_Handle (H.Scheduling)
-      and then Is_Handle (H.Domain_Root));
+      and then Is_Handle (H.Domain_Root)
+      and then Is_Handle (H.Kernel_Upgrade));
 
    --  devmgr to procmgr.
    type Process_Manager_Configuration is record
@@ -559,7 +566,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
      [H.Self, H.Self_Process, H.Self_Recv, H.Self_Grantable, H.Process_Root, H.PCI_Ports,
       H.Registration, H.Vector_Authority, H.IO_Ports, H.Legacy_Interrupts,
       H.Notifications, H.Scheduling, H.Firmware_Snapshot, H.Platform_Power, H.Trace,
-      H.Process_List, H.Test_Console, H.VM_Create, H.Domain_Root]
+      H.Process_List, H.Test_Console, H.VM_Create, H.Domain_Root, H.Kernel_Upgrade]
    with Post => Handle_Words'Result'First = 1
                 and then Handle_Words'Result'Length = Device_Manager_Handle_Fields;
 
@@ -610,7 +617,7 @@ package Launch_Configuration with Pure, SPARK_Mode is
       H.Notifications, H.Filesystem, H.Config, H.Netstack, H.Network_Policy,
       H.Mixer, H.Device_Manager, H.Ready, H.Framebuffer, H.Device_Inspection,
       H.Firmware_Snapshot, H.Platform_Power, H.Trace, H.Process_List,
-      H.Test_Console, H.VM_Create, H.Scheduling, H.Domain_Root]
+      H.Test_Console, H.VM_Create, H.Scheduling, H.Domain_Root, H.Kernel_Upgrade]
    with Post => Process_Handle_Words'Result'First = 1
                 and then Process_Handle_Words'Result'Length = Process_Manager_Handle_Fields;
 
@@ -712,7 +719,8 @@ package Launch_Configuration with Pure, SPARK_Mode is
                              Test_Console => Words (26),
                              VM_Create => Words (27),
                              Scheduling => Words (28),
-                             Domain_Root => Words (29))))
+                             Domain_Root => Words (29),
+                             Kernel_Upgrade => Words (30))))
                 and then (if Valid then
                             Value.Framebuffer.First = Words (4)
                             and then Value.Framebuffer.Bytes = Words (5)

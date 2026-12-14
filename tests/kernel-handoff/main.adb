@@ -5,15 +5,23 @@ pragma Ada_2022;
 with Ada.Text_IO; use Ada.Text_IO;
 with Interfaces; use Interfaces;
 with CuBit_Kernel_State_ABI;
+with Kernel_Identity_ABI;
+with Kernel_Signature_ABI;
 with Kernel_Upgrade_State;
 
 procedure Main is
    package ABI renames CuBit_Kernel_State_ABI;
+   package KIA renames Kernel_Identity_ABI;
+   package KSG renames Kernel_Signature_ABI;
    package KUS renames Kernel_Upgrade_State;
    use type ABI.Admission_Verdict;
    use type ABI.Continuation_Kind;
    use type ABI.Buddy_Run_V1;
    use type ABI.Cap_Slot_Wire;
+   use type KIA.Kernel_Identity;
+   use type KIA.Kernel_Version;
+   use type KSG.Envelope_Verdict;
+   use type KSG.Envelope_Header;
    use type KUS.Upgrade_Phase;
    use type KUS.Transition_Outcome;
 
@@ -398,11 +406,172 @@ procedure Main is
               "double Confirm_Healthy refused (at-most-once reclaim)");
    end Test_Upgrade_Lifecycle_Machine;
 
+   procedure Test_Kernel_Identity_ABI is
+      Id_A : constant KIA.Kernel_Identity :=
+        KIA.Make_Identity
+          (Major              => 0,
+           Minor              => 1,
+           Patch              => 0,
+           ABI_Major          => 1,
+           ABI_Minor          => 0,
+           Min_From_ABI_Major => 1,
+           Commit_Str         => "e2edb1cc5eedc49b",
+           Source_Hash_Str    => "0123456789abcdef0123456789abcdef");
+      Id_B : constant KIA.Kernel_Identity :=
+        KIA.Make_Identity
+          (Major              => 0,
+           Minor              => 2,
+           Patch              => 3,
+           ABI_Major          => 1,
+           ABI_Minor          => 2,
+           Min_From_ABI_Major => 1,
+           Commit_Str         => "cafebabedeadbeef",
+           Source_Hash_Str    => "fedcba9876543210fedcba9876543210");
+      Id_Bad_ABI : constant KIA.Kernel_Identity :=
+        KIA.Make_Identity
+          (Major              => 2,
+           Minor              => 0,
+           Patch              => 0,
+           ABI_Major          => 2,
+           ABI_Minor          => 0,
+           Min_From_ABI_Major => 2,
+           Commit_Str         => "1111222233334444",
+           Source_Hash_Str    => "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+      Id_Bad_Pkg : KIA.Kernel_Identity := Id_B;
+      Pay : KIA.Payload_Bytes;
+      Note : KIA.Note_Bytes;
+      Blob : KIA.Byte_Array (0 .. 1023) := [others => 0];
+      Dec  : KIA.Kernel_Identity;
+      OK   : Boolean;
+      Packed_Ver : Unsigned_64;
+   begin
+      Expect (KIA.Is_Canonical_Kernel (Id_A), "canonical com.cubit-os.kernel identity");
+      Expect (KIA.Compatible_For_Upgrade (Running => Id_A, Candidate => Id_B),
+              "0.1.0 (ABI 1.0) -> 0.2.3 (ABI 1.2) compatible");
+      Expect (not KIA.Compatible_For_Upgrade (Running => Id_A, Candidate => Id_Bad_ABI),
+              "reject incompatible major ABI 2.0");
+
+      Id_Bad_Pkg.Package_ID_Text (1 .. 18) := "com.evil-os.kernel";
+      Expect (not KIA.Is_Canonical_Kernel (Id_Bad_Pkg),
+              "reject non-canonical package id");
+      Expect (not KIA.Compatible_For_Upgrade (Running => Id_A, Candidate => Id_Bad_Pkg),
+              "reject non-canonical candidate for upgrade");
+
+      Packed_Ver := KIA.Pack_Version (Id_B.Version);
+      Expect (KIA.Unpack_Version (Packed_Ver) = Id_B.Version,
+              "Pack_Version / Unpack_Version round-trip");
+
+      KIA.Encode_Payload (Id_B, Pay);
+      KIA.Decode_Payload (Pay, Dec, OK);
+      Expect (OK and then Dec = Id_B,
+              "Kernel_Identity_ABI payload round-trip");
+
+      --  Corrupt magic -> rejected
+      Pay (0) := Pay (0) xor 16#FF#;
+      KIA.Decode_Payload (Pay, Dec, OK);
+      Expect (not OK, "corrupt note magic rejected");
+
+      --  Build minimal valid ELF64 header with 1 PT_LOAD covering bytes 0..1023
+      Blob (0) := 16#7F#;
+      Blob (1) := Character'Pos ('E');
+      Blob (2) := Character'Pos ('L');
+      Blob (3) := Character'Pos ('F');
+      Blob (4) := 2;  --  ELFCLASS64
+      Blob (5) := 1;  --  ELFDATA2LSB
+      --  e_phoff = 64
+      Blob (32) := 64;
+      --  e_phentsize = 56
+      Blob (54) := 56;
+      --  e_phnum = 1
+      Blob (56) := 1;
+      --  Phdr[0]: p_type = PT_LOAD (1), p_offset = 0, p_filesz = 1024
+      Blob (64) := 1;
+      Blob (64 + 32) := 0;
+      Blob (64 + 33) := 4;  --  1024 = 0x0400
+
+      --  Embed ELF note at 4-byte-aligned offset 316 inside the ELF blob
+      KIA.Encode_ELF_Note (Id_B, Note);
+      for I in Note'Range loop
+         Blob (316 + I) := Note (I);
+      end loop;
+      KIA.Find_In_ELF (Blob, Dec, OK);
+      Expect (OK and then Dec = Id_B,
+              "Find_In_ELF locates embedded .note.cubit.hotswap");
+
+      --  Corrupt note name -> not found
+      Blob (316 + 12) := Character'Pos ('X');
+      KIA.Find_In_ELF (Blob, Dec, OK);
+      Expect (not OK, "corrupt ELF note name ignored");
+   end Test_Kernel_Identity_ABI;
+
+   procedure Test_Kernel_Signature_ABI is
+      Hdr_Ed : constant KSG.Envelope_Header :=
+        (Format_Version   => KSG.Format_Version_V1,
+         Algorithm        => KSG.Alg_Ed25519,
+         Pubkey_Len       => KSG.Ed25519_Pubkey_Bytes,
+         Sig_Len          => KSG.Ed25519_Sig_Bytes,
+         Signed_ELF_Bytes => 2_500_000,
+         Key_ID           => 16#CAFE_BABE_DEAD_BEEF#,
+         ELF_SHA384       => [for I in 0 .. 47 => Unsigned_8 ((I * 7 + 3) mod 256)]);
+      Hdr_P384 : constant KSG.Envelope_Header :=
+        (Format_Version   => KSG.Format_Version_V1,
+         Algorithm        => KSG.Alg_ECDSA_P384_SHA384,
+         Pubkey_Len       => KSG.P384_Pubkey_Bytes,
+         Sig_Len          => KSG.P384_Sig_Bytes,
+         Signed_ELF_Bytes => 3_100_000,
+         Key_ID           => 16#1234_5678_9ABC_DEF0#,
+         ELF_SHA384       => [for I in 0 .. 47 => Unsigned_8 ((I * 11 + 5) mod 256)]);
+      Sig_Ed   : constant KSG.Byte_Array (0 .. 63) := [for I in 0 .. 63 => Unsigned_8 (I + 1)];
+      Sig_P384 : constant KSG.Byte_Array (0 .. 95) := [for I in 0 .. 95 => Unsigned_8 (I + 2)];
+      Buf      : KSG.Byte_Array (0 .. 511) := [others => 0];
+      Dec      : KSG.Envelope_Header;
+      Total    : Natural;
+      Sig_Off  : Natural;
+      Sig_Len  : Natural;
+      OK       : Boolean;
+      V        : KSG.Envelope_Verdict;
+      Alt_Hash : KSG.SHA384_Digest := Hdr_Ed.ELF_SHA384;
+   begin
+      --  Ed25519 envelope round-trip
+      KSG.Encode_Envelope (Hdr_Ed, Sig_Ed, Buf, Total, OK);
+      Expect (OK and then Total = KSG.Header_Bytes + 64, "Ed25519 envelope encode");
+      KSG.Decode_Envelope (Buf (0 .. Total - 1), Dec, Sig_Off, Sig_Len, V);
+      Expect (V = KSG.Env_Valid and then Dec = Hdr_Ed and then Sig_Off = 128 and then Sig_Len = 64,
+              "Ed25519 envelope decode round-trip");
+
+      --  ECDSA P-384 envelope round-trip
+      KSG.Encode_Envelope (Hdr_P384, Sig_P384, Buf, Total, OK);
+      Expect (OK and then Total = KSG.Header_Bytes + 96, "ECDSA P-384 envelope encode");
+      KSG.Decode_Envelope (Buf (0 .. Total - 1), Dec, Sig_Off, Sig_Len, V);
+      Expect (V = KSG.Env_Valid and then Dec = Hdr_P384 and then Sig_Len = 96,
+              "ECDSA P-384 envelope decode round-trip");
+
+      --  Reserved non-zero rejected
+      Buf (90) := 1;
+      KSG.Decode_Envelope (Buf (0 .. Total - 1), Dec, Sig_Off, Sig_Len, V);
+      Expect (V = KSG.Env_Reserved_Nonzero, "non-zero reserved bytes rejected");
+      Buf (90) := 0;
+
+      --  Unsupported future PQC alg cleanly classified (not crashing)
+      Buf (10) := Unsigned_8 (KSG.Alg_ML_DSA_65);
+      Buf (11) := 0;
+      KSG.Decode_Envelope (Buf (0 .. Total - 1), Dec, Sig_Off, Sig_Len, V);
+      Expect (V = KSG.Env_Unsupported_Alg, "reserved ML-DSA-65 classified Env_Unsupported_Alg");
+
+      --  Constant-time SHA-384 comparison
+      Expect (KSG.Digests_Equal (Hdr_Ed.ELF_SHA384, Alt_Hash), "SHA-384 digest match");
+      Alt_Hash (47) := Alt_Hash (47) xor 1;
+      Expect (not KSG.Digests_Equal (Hdr_Ed.ELF_SHA384, Alt_Hash),
+              "SHA-384 digest detects 1-bit flip");
+   end Test_Kernel_Signature_ABI;
+
 begin
    Test_Header_And_Directory_Round_Trip;
    Test_Adversarial_Capsule_Admissions;
    Test_RLE_Buddy_And_Cap_Codecs;
    Test_Continuation_Classifier;
    Test_Upgrade_Lifecycle_Machine;
+   Test_Kernel_Identity_ABI;
+   Test_Kernel_Signature_ABI;
    Put_Line ("kernel-handoff: PASS");
 end Main;

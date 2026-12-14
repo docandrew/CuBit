@@ -1,0 +1,205 @@
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--
+--  FIPS 140-3 bare-metal crypto wrapper over SPARKNaCl / SPARKTLSCrypto
+--  (SHA-384, Ed25519, ECDSA P-384) for hot-swap capsule integrity & signing.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with SPARKNaCl.Hashing.SHA384;
+with SPARKTLSCrypto.Ed25519;
+
+package body Kernel_Crypto with SPARK_Mode => Off is
+
+   package SHA384 renames SPARKNaCl.Hashing.SHA384;
+
+   Active_Anchor : Trust_Anchor := Empty_Anchor;
+
+   function Has_Trust_Anchor return Boolean is (Active_Anchor.Enrolled);
+
+   function Current_Anchor return Trust_Anchor is (Active_Anchor);
+
+   procedure Clear_Trust_Anchor is
+   begin
+      Active_Anchor := Empty_Anchor;
+   end Clear_Trust_Anchor;
+
+   function Compute_Key_ID (Pubkey : SPARKNaCl.Byte_Seq) return Unsigned_64 is
+      Dig : SHA384.Digest;
+      ID  : Unsigned_64 := 0;
+   begin
+      SHA384.Hash (Dig, Pubkey);
+      for I in 0 .. 7 loop
+         ID := ID or Shift_Left (Unsigned_64 (Dig (SPARKNaCl.N32 (I))), I * 8);
+      end loop;
+      return ID;
+   end Compute_Key_ID;
+
+   procedure Enroll_Ed25519_Anchor (PK : SPARKNaCl.Bytes_32) is
+   begin
+      Active_Anchor :=
+        (Enrolled   => True,
+         Algorithm  => KSG.Alg_Ed25519,
+         Key_ID     => Compute_Key_ID (PK),
+         Ed25519_PK => PK);
+   end Enroll_Ed25519_Anchor;
+
+   function Compute_Capsule_SHA384
+     (Capsule_Addr : System.Address;
+      Total_Bytes  : Unsigned_64) return KSA.Digest_Bytes
+   is
+      Result : KSA.Digest_Bytes := KSA.Zero_Digest;
+   begin
+      if Total_Bytes < Unsigned_64 (KSA.Header_Bytes)
+        or else Total_Bytes > Unsigned_64 (KSA.Max_Capsule_Bytes)
+      then
+         return Result;
+      end if;
+
+      declare
+         Len   : constant SPARKNaCl.N32 := SPARKNaCl.N32 (Total_Bytes);
+         Buf   : SPARKNaCl.Byte_Seq (0 .. Len - 1)
+           with Import, Address => Capsule_Addr;
+         Saved : KSA.Digest_Bytes;
+         Dig   : SHA384.Digest;
+         Dig0  : constant SPARKNaCl.N32 := SPARKNaCl.N32 (KSA.Header_Digest_Offset);
+      begin
+         for I in KSA.Digest_Index loop
+            Saved (I) := Buf (Dig0 + SPARKNaCl.N32 (I));
+            Buf (Dig0 + SPARKNaCl.N32 (I)) := 0;
+         end loop;
+
+         SHA384.Hash (Dig, Buf);
+
+         for I in KSA.Digest_Index loop
+            Buf (Dig0 + SPARKNaCl.N32 (I)) := Saved (I);
+            Result (I) := Dig (SPARKNaCl.N32 (I));
+         end loop;
+      end;
+
+      return Result;
+   end Compute_Capsule_SHA384;
+
+   function Compute_ELF_SHA384
+     (ELF_Addr  : System.Address;
+      ELF_Bytes : Unsigned_64) return KSG.SHA384_Digest
+   is
+      Result : KSG.SHA384_Digest := [others => 0];
+   begin
+      if ELF_Bytes = 0 or else ELF_Bytes > Unsigned_64 (SPARKNaCl.N32'Last - 256) then
+         return Result;
+      end if;
+
+      declare
+         Len    : constant SPARKNaCl.N32 := SPARKNaCl.N32 (ELF_Bytes);
+         ELF    : SPARKNaCl.Byte_Seq (0 .. Len - 1)
+           with Import, Address => ELF_Addr;
+         Inner  : SHA384.Digest;
+         Pref   : SPARKNaCl.Byte_Seq (0 .. KSG.Domain_Separator'Length + 47);
+         Final  : SHA384.Digest;
+      begin
+         SHA384.Hash (Inner, ELF);
+         for I in KSG.Domain_Separator'Range loop
+            Pref (SPARKNaCl.N32 (I - KSG.Domain_Separator'First)) :=
+              Unsigned_8 (Character'Pos (KSG.Domain_Separator (I)));
+         end loop;
+         for I in 0 .. 47 loop
+            Pref (SPARKNaCl.N32 (KSG.Domain_Separator'Length + I)) :=
+              Inner (SPARKNaCl.N32 (I));
+         end loop;
+         SHA384.Hash (Final, Pref);
+         for I in KSG.SHA384_Digest'Range loop
+            Result (I) := Final (SPARKNaCl.N32 (I));
+         end loop;
+      end;
+
+      return Result;
+   end Compute_ELF_SHA384;
+
+   function Verify_ELF_Signature
+     (ELF_Addr     : System.Address;
+      ELF_Bytes    : Unsigned_64;
+      Env_Addr     : System.Address;
+      Env_Bytes    : Unsigned_64;
+      Anchor       : Trust_Anchor;
+      Verified_Alg : out Unsigned_16) return Boolean
+   is
+      use type KSG.Envelope_Verdict;
+   begin
+      Verified_Alg := KSG.Alg_None;
+
+      if not Anchor.Enrolled
+        or else ELF_Bytes = 0
+        or else Env_Bytes < Unsigned_64 (KSG.Header_Bytes)
+        or else Env_Bytes > Unsigned_64 (KSG.Max_Envelope_Bytes)
+      then
+         return False;
+      end if;
+
+      declare
+         Env_Buf : KSG.Byte_Array (0 .. Natural (Env_Bytes) - 1)
+           with Import, Address => Env_Addr;
+         Hdr     : KSG.Envelope_Header;
+         Sig_Off : Natural;
+         Sig_Len : Natural;
+         Verdict : KSG.Envelope_Verdict;
+         Computed_Hash : KSG.SHA384_Digest;
+      begin
+         KSG.Decode_Envelope (Env_Buf, Hdr, Sig_Off, Sig_Len, Verdict);
+         if Verdict /= KSG.Env_Valid then
+            return False;
+         end if;
+
+         if Hdr.Signed_ELF_Bytes /= ELF_Bytes
+           or else Hdr.Algorithm /= Anchor.Algorithm
+           or else Hdr.Key_ID /= Anchor.Key_ID
+         then
+            return False;
+         end if;
+
+         Computed_Hash := Compute_ELF_SHA384 (ELF_Addr, ELF_Bytes);
+         if not KSG.Digests_Equal (Computed_Hash, Hdr.ELF_SHA384) then
+            return False;
+         end if;
+
+         if Hdr.Algorithm = KSG.Alg_Ed25519 then
+            --  Ed25519 over 72-byte prehashed message: Domain_Separator (24) || SHA384 (48)
+            declare
+               Msg_Bytes : constant := KSG.Domain_Separator'Length + KSG.Digest_Bytes;
+               SM        : SPARKNaCl.Byte_Seq (0 .. KSG.Ed25519_Sig_Bytes + Msg_Bytes - 1);
+               Plain     : SPARKNaCl.Byte_Seq (0 .. KSG.Ed25519_Sig_Bytes + Msg_Bytes - 1);
+               Valid     : Boolean;
+               Msg_Len   : SPARKNaCl.I32;
+            begin
+               for I in 0 .. KSG.Ed25519_Sig_Bytes - 1 loop
+                  SM (SPARKNaCl.N32 (I)) := Env_Buf (Sig_Off + I);
+               end loop;
+               for I in KSG.Domain_Separator'Range loop
+                  SM (SPARKNaCl.N32 (KSG.Ed25519_Sig_Bytes + I - KSG.Domain_Separator'First)) :=
+                    Unsigned_8 (Character'Pos (KSG.Domain_Separator (I)));
+               end loop;
+               for I in 0 .. KSG.Digest_Bytes - 1 loop
+                  SM (SPARKNaCl.N32 (KSG.Ed25519_Sig_Bytes + KSG.Domain_Separator'Length + I)) :=
+                    Computed_Hash (I);
+               end loop;
+
+               SPARKTLSCrypto.Ed25519.Open
+                 (M       => Plain,
+                  Valid   => Valid,
+                  Msg_Len => Msg_Len,
+                  SM      => SM,
+                  PK      => Anchor.Ed25519_PK);
+
+               if Valid and then Msg_Len = SPARKNaCl.I32 (Msg_Bytes) then
+                  Verified_Alg := KSG.Alg_Ed25519;
+                  return True;
+               end if;
+               return False;
+            end;
+         end if;
+
+         return False;
+      end;
+   end Verify_ELF_Signature;
+
+end Kernel_Crypto;

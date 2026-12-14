@@ -33,11 +33,15 @@ package Kernel_Upgrade with SPARK_Mode => Off is
        Reply    : out Process.Message);
 
     -- Stage an in-memory kernel ELF64 image into a fresh contiguous buddy
-    -- block above 16 MiB (paging-decoupled physical base).
+    -- block above 16 MiB (paging-decoupled physical base). When a trust anchor
+    -- is enrolled (Kernel_Crypto.Has_Trust_Anchor) or Sig_Bytes > 0, enforces
+    -- fail-closed FIPS 140-3 signature verification (Ed25519 / ECDSA P-384).
     procedure Stage_Raw_ELF
       (ELF_Virt  : System.Address;
        ELF_Bytes : Unsigned_64;
-       Result    : out Kernel_Upgrade_ABI.Outcome);
+       Result    : out Kernel_Upgrade_ABI.Outcome;
+       Sig_Virt  : System.Address := System.Null_Address;
+       Sig_Bytes : Unsigned_64    := 0);
 
     -- Abort a staged candidate image and free its buddy block.
     procedure Abort_Staged (Result : out Kernel_Upgrade_ABI.Outcome);

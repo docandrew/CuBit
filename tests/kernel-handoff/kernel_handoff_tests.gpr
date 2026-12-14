@@ -4,6 +4,8 @@ project Kernel_Handoff_Tests is
    for Source_Dirs use (".", "../../shared/handoff");
    for Source_Files use
      ("cubit_kernel_state_abi.ads", "cubit_kernel_state_abi.adb",
+      "kernel_identity_abi.ads", "kernel_identity_abi.adb",
+      "kernel_signature_abi.ads", "kernel_signature_abi.adb",
       "kernel_upgrade_state.ads", "kernel_upgrade_state.adb",
       "main.adb");
    for Object_Dir use external ("KERNEL_HANDOFF_OBJ", "build/obj");

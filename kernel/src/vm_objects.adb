@@ -457,8 +457,10 @@ package body VM_Objects with SPARK_Mode => Off is
     Long_Entry_Ms    : constant := 20;
     Report_Window_Ms : constant := 5_000;
 
-    VMs   : array (VM_Index) of VM_Record;
-    VCPUs : array (VCPU_Index) of VCPU_Record;
+    type VM_Table_Array is array (VM_Index) of VM_Record;
+    type VCPU_Table_Array is array (VCPU_Index) of VCPU_Record;
+    VMs   : VM_Table_Array;
+    VCPUs : VCPU_Table_Array;
     Table_Lock : Spinlocks.Spinlock;
 
     function Has_Live_VMs return Boolean is
@@ -477,7 +479,8 @@ package body VM_Objects with SPARK_Mode => Off is
 
     -- ASIDs: 1 .. the CPU's count - 1 (0 is the host's).
     Max_ASIDs : constant := 4096;
-    ASID_Used : array (1 .. Max_ASIDs - 1) of Boolean := [others => False];
+    type ASID_Used_Array is array (1 .. Max_ASIDs - 1) of Boolean;
+    ASID_Used : ASID_Used_Array := [others => False];
 
     procedure Answer (Reply : out Process.Message; Outcome : VM_ABI.Outcome;
                       W1, W2, W3 : Unsigned_64 := 0) is
@@ -1880,6 +1883,121 @@ package body VM_Objects with SPARK_Mode => Off is
             Reply.tag.label := Request.tag.label;
         end if;
     end Call;
+
+    procedure Kick_All_VCPUs is
+    begin
+        if not SVM_On_BSP then
+            return;
+        end if;
+        for X in VCPU_Index loop
+            if VCPUs (X).Used then
+                VCPUs (X).Kicked := True;
+                Wake_Halted (X);
+                Kick_Running (X);
+            end if;
+        end loop;
+    end Kick_All_VCPUs;
+
+    type VM_Objects_Wire is record
+        W_VMs       : VM_Table_Array;
+        W_VCPUs     : VCPU_Table_Array;
+        W_ASID_Used : ASID_Used_Array;
+    end record;
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (VM_Objects_Wire'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : VM_Objects_Wire with Import, Address => Dest;
+        begin
+            Wire.W_VMs       := VMs;
+            Wire.W_VCPUs     := VCPUs;
+            Wire.W_ASID_Used := ASID_Used;
+            for X in VCPU_Index loop
+                if Wire.W_VCPUs (X).Used then
+                    if Wire.W_VCPUs (X).VMCB /= System.Null_Address then
+                        Wire.W_VCPUs (X).VMCB :=
+                          To_Address (Integer_Address (Virtmem.V2P (To_Integer (Wire.W_VCPUs (X).VMCB))));
+                    end if;
+                    if Wire.W_VCPUs (X).FPU /= System.Null_Address then
+                        Wire.W_VCPUs (X).FPU :=
+                          To_Address (Integer_Address (Virtmem.V2P (To_Integer (Wire.W_VCPUs (X).FPU))));
+                    end if;
+                    if Wire.W_VCPUs (X).VMCS /= System.Null_Address then
+                        Wire.W_VCPUs (X).VMCS :=
+                          To_Address (Integer_Address (Virtmem.V2P (To_Integer (Wire.W_VCPUs (X).VMCS))));
+                    end if;
+                    if Wire.W_VCPUs (X).Lists /= System.Null_Address then
+                        Wire.W_VCPUs (X).Lists :=
+                          To_Address (Integer_Address (Virtmem.V2P (To_Integer (Wire.W_VCPUs (X).Lists))));
+                    end if;
+                    Wire.W_VCPUs (X).Last_CPU    := -1;
+                    Wire.W_VCPUs (X).Running_CPU := -1;
+                    Wire.W_VCPUs (X).Tag_Stale   := True;
+                    Wire.W_VCPUs (X).Runner      := Process.NO_THREAD;
+                    Wire.W_VCPUs (X).Halted      := Process.NO_THREAD;
+                end if;
+            end loop;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Need then
+            return;
+        end if;
+        Spinlocks.Initialize (Maps_Lock);
+        Spinlocks.Initialize (Table_Lock);
+        declare
+            Wire : VM_Objects_Wire with Import, Address => Src;
+        begin
+            VMs       := Wire.W_VMs;
+            VCPUs     := Wire.W_VCPUs;
+            ASID_Used := Wire.W_ASID_Used;
+            for X in VCPU_Index loop
+                if VCPUs (X).Used then
+                    if VCPUs (X).VMCB /= System.Null_Address then
+                        VCPUs (X).VMCB :=
+                          Virtmem.P2Va (Virtmem.PhysAddress (To_Integer (VCPUs (X).VMCB)));
+                    end if;
+                    if VCPUs (X).FPU /= System.Null_Address then
+                        VCPUs (X).FPU :=
+                          Virtmem.P2Va (Virtmem.PhysAddress (To_Integer (VCPUs (X).FPU)));
+                    end if;
+                    if VCPUs (X).VMCS /= System.Null_Address then
+                        VCPUs (X).VMCS :=
+                          Virtmem.P2Va (Virtmem.PhysAddress (To_Integer (VCPUs (X).VMCS)));
+                    end if;
+                    if VCPUs (X).Lists /= System.Null_Address then
+                        VCPUs (X).Lists :=
+                          Virtmem.P2Va (Virtmem.PhysAddress (To_Integer (VCPUs (X).Lists)));
+                    end if;
+                    VCPUs (X).Last_CPU    := -1;
+                    VCPUs (X).Running_CPU := -1;
+                    VCPUs (X).Tag_Stale   := True;
+                end if;
+            end loop;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
 
     procedure Process_Ended (Pid : Process.ProcessID) is
     begin

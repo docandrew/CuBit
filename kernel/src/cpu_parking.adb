@@ -3,6 +3,7 @@ with System;
 with System.Machine_Code; use System.Machine_Code;
 with Interfaces; use Interfaces;
 with IPI;
+with VM_Objects;
 
 package body CPU_Parking is
     use type System.Address;
@@ -72,9 +73,11 @@ package body CPU_Parking is
         parkedThreads (Self) := Current_Thread;
         parked (Self) := True;
         if Entry_Virt /= System.Null_Address then
-            -- Enters W^X trampoline in pure 64-bit long mode; returns only if
-            -- BSP signals Layer-1 abort-back (AP_Release_Epoch = 2).
+            -- Quiesce VMX/SVM on this AP before jumping to the W^X trampoline;
+            -- re-enable if BSP signals Layer-1 abort-back (AP_Release_Epoch = 2).
+            VM_Objects.Teardown_This_CPU;
             Call_AP_Park (Entry_Virt, Data_Virt, Unsigned_64 (Self));
+            VM_Objects.Setup_This_CPU;
         end if;
         while requestedFlag loop
             pause;

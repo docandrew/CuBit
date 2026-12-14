@@ -30,6 +30,7 @@
 -- A destroyed vCPU's ASID is reused only by a vCPU that flushes it first.
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
+with System;
 with Capabilities;
 with Process;
 
@@ -46,6 +47,22 @@ package VM_Objects with SPARK_Mode => Off is
 
     -- Whether any VM object is currently live or closing (hot-swap v1 gate).
     function Has_Live_VMs return Boolean;
+
+    -- Kick all live/halted vCPUs out of guest mode cleanly (VM_ABI.Kicked)
+    -- ahead of hot-swap quiesce.
+    procedure Kick_All_VCPUs;
+
+    -- Hot-swap state snapshot (SEC_VM_OBJECTS): preserves VMs, VCPUs, ASIDs,
+    -- and physical frame references (VMCB/VMCS/FPU/Lists/NPT/EPT).
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
 
     -- Whether this kernel runs guests (SVM enabled on the boot CPU).
     function Available return Boolean;

@@ -66,6 +66,13 @@ is
     -- the CPU-times page's copy).
     procedure Set_Free_Memory (Bytes : Unsigned_64);
 
+    -- Publish live running com.cubit-os.kernel version, ABI, swap generation,
+    -- physical load base, commit, and source hash into Facts_Page (called at
+    -- cold boot and again in place on every live hot-swap takeover).
+    procedure Publish_Kernel_Identity
+      (Swap_Generation : Unsigned_64;
+       Phys_Base       : Unsigned_64);
+
     -- Hot-swap state snapshot (SEC_PUBLICATIONS).
     type Hot_Swap_Snapshot is record
         Facts_Phys      : Unsigned_64 := 0;

@@ -5,9 +5,13 @@
 -- The kernel's side of the system publications (publication_pages.ads).
 -------------------------------------------------------------------------------
 with System;
+with System.Storage_Elements;
 with acpi;
 with BuddyAllocator;
 with Boot_Info;
+with Build;
+with CuBit_Kernel_State_ABI;
+with Kernel_Identity_ABI;
 with Platform_Monotonic;
 with User_Wait;
 with Util;
@@ -68,6 +72,11 @@ is
             Registry.Version := SP.Layout_Version;
             Wall.Version := SP.Layout_Version;
         end;
+        Publish_Kernel_Identity
+          (Swap_Generation => 0,
+           Phys_Base       => Unsigned_64
+             (Virtmem.K2P (System.Storage_Elements.To_Integer
+                (Virtmem.KERNEL_START_VIRT'Address))));
     end Publish_Facts;
 
     procedure Map (Root : in out Virtmem.P4; Success : out Boolean) is
@@ -155,6 +164,41 @@ is
             Free_Word := Bytes;
         end if;
     end Set_Free_Memory;
+
+    procedure Publish_Kernel_Identity
+      (Swap_Generation : Unsigned_64;
+       Phys_Base       : Unsigned_64)
+    is
+        package KIA renames Kernel_Identity_ABI;
+        package KSA renames CuBit_Kernel_State_ABI;
+    begin
+        if Facts_Frame = 0 then
+            return;
+        end if;
+        declare
+            Facts : SP.Facts_Page with
+                Import, Volatile, Address => Virtmem.P2Va (Facts_Frame);
+            Ver : constant KIA.Kernel_Version :=
+              (Major => Build.VERSION_MAJOR,
+               Minor => Build.VERSION_MINOR,
+               Patch => Build.VERSION_PATCH);
+        begin
+            Facts.Kernel.Version_Packed  := KIA.Pack_Version (Ver);
+            Facts.Kernel.ABI_Packed      := KIA.Pack_ABI (KSA.ABI_Major, KSA.ABI_Minor);
+            Facts.Kernel.Phys_Base       := Phys_Base;
+            Facts.Kernel.Package_ID_0    := KIA.Pack_ASCII_8 (Build.PACKAGE_ID, 1);
+            Facts.Kernel.Package_ID_1    := KIA.Pack_ASCII_8 (Build.PACKAGE_ID, 9);
+            Facts.Kernel.Package_ID_2    := KIA.Pack_ASCII_8 (Build.PACKAGE_ID, 17);
+            Facts.Kernel.Commit_0        := KIA.Pack_ASCII_8 (Build.COMMIT, 1);
+            Facts.Kernel.Commit_1        := KIA.Pack_ASCII_8 (Build.COMMIT, 9);
+            Facts.Kernel.Source_Hash_0   := KIA.Pack_ASCII_8 (Build.HASH, 1);
+            Facts.Kernel.Source_Hash_1   := KIA.Pack_ASCII_8 (Build.HASH, 9);
+            Facts.Kernel.Source_Hash_2   := KIA.Pack_ASCII_8 (Build.HASH, 17);
+            Facts.Kernel.Source_Hash_3   := KIA.Pack_ASCII_8 (Build.HASH, 25);
+            --  Write Swap_Generation last as the publication commit marker.
+            Facts.Kernel.Swap_Generation := Swap_Generation;
+        end;
+    end Publish_Kernel_Identity;
 
     procedure Set_User_Wait_Cycles (Cycles : Unsigned_64) is
         Facts : SP.Facts_Page with

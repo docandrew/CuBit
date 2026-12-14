@@ -50,7 +50,8 @@ begin
          Vector_Authority => H (6), IO_Ports => H (7), Legacy_Interrupts => H (8),
          Notifications => H (9), Scheduling => H (10), Firmware_Snapshot => H (14),
          Platform_Power => H (15), Trace => H (16), Process_List => H (17),
-         Test_Console => H (18), VM_Create => H (19), Domain_Root => H (22));
+         Test_Console => H (18), VM_Create => H (19), Domain_Root => H (22),
+         Kernel_Upgrade => H (23));
       Old_Fixed_Roots : constant := 8;
       Many_Device : constant := 5 * Old_Fixed_Roots;
       Many_Firmware : constant := 7 * Old_Fixed_Roots;
@@ -146,16 +147,16 @@ begin
          Check (not OK, "a long devmgr block refused");
          Decode (W (1 .. Device_Manager_Prefix_Words - 1), D, OK);
          Check (not OK, "a block shorter than the prefix refused");
-         --  The Trust Domain root (CTX-001) is the last named handle,
+         --  The Kernel_Upgrade root is the last named handle,
          --  just before the roots.
          W := Block_Of (V);
-         Check (W (First_Handle_Word + Device_Manager_Handle_Fields - 1) = H (22)
+         Check (W (First_Handle_Word + Device_Manager_Handle_Fields - 1) = H (23)
                 and then First_Handle_Word + Device_Manager_Handle_Fields =
                            Device_Manager_Prefix_Words + 1,
-                "the Trust Domain root is the last named handle");
+                "the Kernel_Upgrade root is the last named handle");
          W (First_Handle_Word + Device_Manager_Handle_Fields - 1) := 0;
          Decode (W, D, OK);
-         Check (not OK, "a devmgr block without the Trust Domain root refused");
+         Check (not OK, "a devmgr block without the Kernel_Upgrade root refused");
       end;
    end;
    declare
@@ -172,7 +173,7 @@ begin
                      Platform_Power => H (15), Trace => H (16),
                      Process_List => H (17), Test_Console => H (18),
                      VM_Create => H (19), Scheduling => H (20),
-                     Domain_Root => H (22)));
+                     Domain_Root => H (22), Kernel_Upgrade => H (23)));
       D : Process_Manager_Configuration; OK : Boolean;
       E : Encoded;
    begin
@@ -204,11 +205,15 @@ begin
          Decode (W, D, OK);
          Check (not OK, "process manager refuses a missing scheduling authority");
          W := E.Words (1 .. E.Length);
-         Check (W'Last = 29 and then W (29) = H (22),
-                "process manager's Trust Domain root is word 29, the last");
+         Check (W'Last = 30 and then W (29) = H (22) and then W (30) = H (23),
+                "process manager's Trust Domain is word 29 and Kernel_Upgrade is word 30, the last");
          W (29) := 0;  --  no Trust Domain root (CTX-001)
          Decode (W, D, OK);
          Check (not OK, "process manager refuses a missing Trust Domain root");
+         W := E.Words (1 .. E.Length);
+         W (30) := 0;  --  no Kernel_Upgrade authority
+         Decode (W, D, OK);
+         Check (not OK, "process manager refuses a missing Kernel_Upgrade authority");
       end;
    end;
    declare
@@ -467,7 +472,7 @@ begin
    Check ((Magic and 16#FFFF#) > 16, "magic is not an argument block version");
 
    --  Layout facts the kernel and runtimes rely on.
-   Check (System_Publications.Facts_Page'Size = 152 * 8, "facts page size");
+   Check (System_Publications.Facts_Page'Size = 256 * 8, "facts page size");
    Check (System_Publications.Registry_Page'Size = (1 + 128) * 64, "registry size");
    --  The readiness page's statistics and the thread-count lines (layout 4).
    Check (Readiness_Publication.Readiness_Page'Size = 72 * 8, "readiness page size");

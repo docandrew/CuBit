@@ -20,14 +20,15 @@ TMP_DIR="$(mktemp -d /tmp/cubit-hotswap-live.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 SMP_CPUS="${SMP_CPUS:-1}"
+CHAINED_SWAP="${CHAINED_SWAP:-0}"
 
-echo "=== Building Kernel B (KERNEL_LOG_RECORDS=2048) ==="
-make -C "$ROOT_DIR/kernel" KERNEL_LOG_RECORDS=2048 cubit_kernel >/dev/null
+echo "=== Building Kernel B (com.cubit-os.kernel 0.2.0, KERNEL_LOG_RECORDS=2048) ==="
+make -C "$ROOT_DIR/kernel" KERNEL_VERSION=0.2.0 KERNEL_LOG_RECORDS=2048 cubit_kernel >/dev/null
 cp "$ROOT_DIR/kernel/cubit_kernel" "$TMP_DIR/cubit_kernel_b"
 SHA_B="$(sha256sum "$TMP_DIR/cubit_kernel_b" | awk '{print $1}')"
 
-echo "=== Building Kernel A (default KERNEL_LOG_RECORDS=4096) ==="
-make -C "$ROOT_DIR/kernel" KERNEL_LOG_RECORDS=4096 cubit_kernel >/dev/null
+echo "=== Building Kernel A (com.cubit-os.kernel 0.1.0, KERNEL_LOG_RECORDS=4096) ==="
+make -C "$ROOT_DIR/kernel" KERNEL_VERSION=0.1.0 KERNEL_LOG_RECORDS=4096 cubit_kernel >/dev/null
 cp "$ROOT_DIR/kernel/cubit_kernel" "$TMP_DIR/cubit_kernel_a"
 SHA_A="$(sha256sum "$TMP_DIR/cubit_kernel_a" | awk '{print $1}')"
 
@@ -40,13 +41,52 @@ fi
 
 OVMF="$(python3 "$ROOT_DIR/tools/make_cubit_esp.py" --print-ovmf)"
 
-echo "=== Building UEFI ESP with extra module 'hotswap-live-kernel' ==="
+echo "=== Signing Kernel A & Kernel B with FIPS 186-5 Ed25519 + SHA-384 ==="
+python3 "$ROOT_DIR/tools/sign_kernel.py" keygen --alg ed25519 \
+    --out-priv "$TMP_DIR/ed.pem" --out-pub "$TMP_DIR/ed.pub"
+python3 "$ROOT_DIR/tools/sign_kernel.py" sign --alg ed25519 \
+    --key "$TMP_DIR/ed.pem" --kernel "$TMP_DIR/cubit_kernel_b" --output "$TMP_DIR/kernel_b.cbsig"
+python3 "$ROOT_DIR/tools/sign_kernel.py" sign --alg ed25519 \
+    --key "$TMP_DIR/ed.pem" --kernel "$TMP_DIR/cubit_kernel_a" --output "$TMP_DIR/kernel_a.cbsig"
+
+echo "=== Packing signed hotswap-bundle (CHAINED_SWAP=$CHAINED_SWAP) ==="
+python3 - "$TMP_DIR/hotswap.bundle" "$CHAINED_SWAP" \
+    "$TMP_DIR/ed.pub" \
+    "$TMP_DIR/cubit_kernel_b" "$TMP_DIR/kernel_b.cbsig" \
+    "$TMP_DIR/cubit_kernel_a" "$TMP_DIR/kernel_a.cbsig" <<'PYEOF'
+import struct, sys
+from pathlib import Path
+
+out_path, chained, pk_p, kb_p, sb_p, ka_p, sa_p = sys.argv[1:8]
+items = [
+    (1, Path(pk_p).read_bytes()),
+    (2, Path(kb_p).read_bytes()),
+    (3, Path(sb_p).read_bytes()),
+]
+if chained == "1":
+    items.append((4, Path(ka_p).read_bytes()))
+    items.append((5, Path(sa_p).read_bytes()))
+
+hdr_size = 16 + len(items) * 24
+offset = (hdr_size + 7) & ~7
+table = bytearray(struct.pack("<QQ", 0x4342424E444C3031, len(items)))
+payload = bytearray()
+for kind, data in items:
+    table.extend(struct.pack("<QQQ", kind, offset, len(data)))
+    pad = ((len(data) + 7) & ~7) - len(data)
+    payload.extend(data)
+    payload.extend(b"\x00" * pad)
+    offset += len(data) + pad
+pad_hdr = ((len(table) + 7) & ~7) - len(table)
+Path(out_path).write_bytes(bytes(table) + (b"\x00" * pad_hdr) + bytes(payload))
+PYEOF
+
 python3 "$ROOT_DIR/tools/make_cubit_esp.py" \
     --efi "$ROOT_DIR/boot/build/BOOTX64.EFI" \
     --kernel "$TMP_DIR/cubit_kernel_a" \
     --initrd "$ROOT_DIR/kernel/isodir/boot/initrd.img" \
     --video-mode 1024x768 \
-    --extra-module "$TMP_DIR/cubit_kernel_b" hotswap-live-kernel \
+    --extra-module "$TMP_DIR/hotswap.bundle" hotswap-bundle \
     --output "$TMP_DIR/esp-live.img"
 
 cp "$ROOT_DIR/kernel/nvme_disk.img" "$TMP_DIR/nvme_disk.img"
@@ -57,6 +97,10 @@ debugfs -w -R "write $ROOT_DIR/tests/headless/init-default.ccl init.ccl" "$TMP_D
 if [ -f "$ROOT_DIR/kernel/isodir/boot/logstore-test.svc" ]; then
     debugfs -w -R "rm logstore.svc" "$TMP_DIR/nvme_disk.img" >/dev/null 2>&1 || true
     debugfs -w -R "write $ROOT_DIR/kernel/isodir/boot/logstore-test.svc logstore.svc" "$TMP_DIR/nvme_disk.img" >/dev/null 2>&1
+fi
+if [ -f "$ROOT_DIR/kernel/isodir/boot/shell.app" ]; then
+    debugfs -w -R "rm shell.app" "$TMP_DIR/nvme_disk.img" >/dev/null 2>&1 || true
+    debugfs -w -R "write $ROOT_DIR/kernel/isodir/boot/shell.app shell.app" "$TMP_DIR/nvme_disk.img" >/dev/null 2>&1
 fi
 
 LOG="$TMP_DIR/serial-live.log"
@@ -80,6 +124,8 @@ cmd = [
     "-drive", f"file={nvme_img},if=none,id=nvme0,format=raw",
     "-device", "nvme,serial=cubitnvme,drive=nvme0",
     "-device", "virtio-gpu-pci",
+    "-device", "i6300esb",
+    "-watchdog-action", "reset",
     "-monitor", f"unix:{mon_sock},server=on,wait=off",
     "-serial", "stdio",
 ]
@@ -133,7 +179,7 @@ with open(log_path, "wb") as lf:
                 mon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 mon.connect(mon_sock)
                 time.sleep(0.2)
-                for cmd_line in ["ps\n", "ls\n", "help\n"]:
+                for cmd_line in ["kernel\n", "ps\n", "ls\n"]:
                     send_keys(mon, cmd_line)
                     time.sleep(1.0)
                 mon.close()
@@ -176,18 +222,35 @@ forbid() {
     fi
 }
 
+require "CuBit com.cubit-os.kernel 0.1.0"
+require "HOT-SWAP PROBE: enrolled FIPS 186-5 Ed25519 trust anchor (fail-closed)"
 require "HOT-SWAP PROBE: found 'hotswap-live-kernel' -> pre-staging for post-boot live swap"
+require "hot-swap: verified com.cubit-os.kernel 0.2.0"
+require "hot-swap: candidate kernel signature VERIFIED (alg=1)"
 require "devmgr: startup complete, entering service loop"
+require "procmgr: CAP_KERNEL_UPGRADE ready:"
 require "procmgr: ready, entering receive loop"
 require "shell: cwd=@nvme:0/"
-require "hot-swap: live capsule sealed (23 sections) -> jumping to relocated Kernel B..."
+require "hot-swap: armed Layer-3 i6300esb hardware watchdog (15000 ms)"
+require "hot-swap: live capsule sealed (24 sections) -> jumping to relocated Kernel B..."
 require "HOT-SWAP: entered relocated kernel (CUBITH01)!"
+require "HOT-SWAP: Package: com.cubit-os.kernel 0.2.0"
 require "HOT-SWAP: Kernel_Log_Records=2048"
-require "HOT-SWAP: Phase-A ALL 23 live sections validated! Entering Phase-B live takeover..."
+require "HOT-SWAP: Phase-A SHA-384 capsule integrity VERIFIED!"
+require "HOT-SWAP: Phase-A ALL 24 live sections validated! Entering Phase-B live takeover..."
 if [ "$SMP_CPUS" -gt 1 ]; then
     require "HOT-SWAP: all SMP APs transitioned in 64-bit long mode!"
 fi
-require "HOT-SWAP: Phase-B LIVE TAKEOVER COMPLETE! swap_gen=1"
+require "HOT-SWAP: Phase-B LIVE TAKEOVER COMPLETE! com.cubit-os.kernel 0.2.0 swap_gen=1"
+if [ "$CHAINED_SWAP" = "1" ]; then
+    require "HOT-SWAP ROLLBACK PROBE: staging 'hotswap-rollback-kernel' from Awaiting_Confirm (Layer-2 rollback)..."
+    require "hot-swap: verified com.cubit-os.kernel 0.1.0"
+    require "HOT-SWAP: Package: com.cubit-os.kernel 0.1.0"
+    require "HOT-SWAP: Phase-B LIVE TAKEOVER COMPLETE! com.cubit-os.kernel 0.1.0 swap_gen=2"
+    require "hot-swap: disarmed Layer-3 i6300esb hardware watchdog"
+    require "hot-swap: Confirm_Healthy reclaimed old kernel at phys"
+    require "HOT-SWAP CONFIRM PROBE: Confirm_Healthy(gen=2) PASS!"
+fi
 require "HOT-SWAP: entering Scheduler on CPU 0 -> resuming live userspace!"
 forbid "Layer-1 abort-back landed cleanly"
 forbid "Last chance handler"

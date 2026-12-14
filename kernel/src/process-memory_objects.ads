@@ -139,6 +139,15 @@ package Process.Memory_Objects is
       (caller   : ProcessID;
        affected : Trust_Domains.Subtree_Mask);
 
+    -- Copy Bytes from a caller's readable Active CAP_MEMORY handle into a
+    -- contiguous kernel buffer Dest (used by Kernel_Upgrade Stage).
+    procedure Copy_Out
+      (Caller : ProcessID;
+       Handle : Unsigned_64;
+       Dest   : System.Address;
+       Bytes  : Unsigned_64;
+       OK     : out Boolean);
+
     -- Hot-swap state snapshot (SEC_MEMORY_OBJECTS): preserves Object_Table,
     -- Map_Table, Adopt_Table, zeroFrame, owner/holder lists, and window sets.
     function Hot_Swap_State_Bytes return Unsigned_64;
