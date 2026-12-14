@@ -83,6 +83,10 @@ is
 
     function Boot_Generation return Unsigned_32;
     function Secure_Boot_Enabled return Boolean;
+    function Has_Trust_Anchor return Boolean;
+    function Trust_Anchor_Embedded return Boolean;
+    function Boot_Manifest_Signed return Boolean;
+    function Boot_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record;
 
     Boot_Records : constant := 2;
     subtype Boot_Memory_Map is MemoryAreas.MemoryAreaArray

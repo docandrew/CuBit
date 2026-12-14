@@ -9,9 +9,17 @@ Pure Python + OpenSSL + sbsign (zero external efitools dependency):
       FAT32 8.3 names) plus CA.FPR (64-hex SHA-256 fingerprint of CuBit Boot CA).
       Pass --extra-db-cert (e.g. Microsoft UEFI CA 2011/2023) to preserve third-
       party firmware/dual-boot CAs alongside the CuBit Boot CA inside DB.AUT.
-  * sign-efi <pki-dir> <in-efi> <out-efi>
-      Authenticode-signs BOOTX64.EFI with the CuBit Boot CA (DB) key via sbsign
-      and verifies the signature with sbverify.
+  * stamp-anchor <in-efi> <out-efi> --ed25519-pub <pub-file>
+      Stamps a 32-byte Ed25519 public key (raw 32 B or 64-hex BOOT.PUB) and
+      its SHA-384 Key_ID into BOOTX64.EFI's Authenticode-covered .rodata
+      CBANCH01..ENDANCH1 trust anchor slot BEFORE sbsign.
+  * sign-efi <pki-dir> <in-efi> <out-efi> [--ed25519-pub <pub-file>]
+      Optionally stamps the embedded Ed25519 trust anchor, then Authenticode-
+      signs BOOTX64.EFI with the CuBit Boot CA (DB) key via sbsign and
+      verifies the signature with sbverify.
+  * sign-manifest <ed25519-key> <boot-ccl> <out-sig-hex>
+      Signs /EFI/CUBIT/BOOT.CCL with an Ed25519 private key (PEM or 32-byte
+      raw seed) and writes the 128-hex /EFI/CUBIT/BOOT.SIG file.
 """
 
 from __future__ import annotations
@@ -220,26 +228,167 @@ def cmd_init_pki(args: argparse.Namespace) -> None:
     print(f"  DB certs included:     {len(db_certs)}")
 
 
+ANCHOR_LEAD_MAGIC = b"CBANCH01"
+ANCHOR_TRAIL_MAGIC = b"ENDANCH1"
+ANCHOR_SLOT_BYTES = 64
+ANCHOR_VERSION = 1
+ANCHOR_ALG_ED25519 = 1
+ANCHOR_FLAG_ENROLLED = 1
+
+
+def load_ed25519_pubkey_raw(path: Path) -> bytes:
+    raw = path.read_bytes()
+    if len(raw) == 32:
+        return raw
+    txt = raw.decode("ascii").strip()
+    if len(txt) == 64:
+        return bytes.fromhex(txt)
+    # Try PEM SubjectPublicKeyInfo via openssl if someone passes a .pem
+    if b"BEGIN PUBLIC KEY" in raw:
+        res = subprocess.run(
+            ["openssl", "pkey", "-pubin", "-in", str(path), "-outform", "DER"],
+            check=True,
+            capture_output=True,
+        )
+        der = res.stdout
+        if len(der) == 44:
+            return der[-32:]
+    sys.exit(f"ERROR: unsupported Ed25519 public key format in {path} ({len(raw)} bytes)")
+
+
+def compute_key_id(pk_raw: bytes) -> int:
+    return struct.unpack("<Q", hashlib.sha384(pk_raw).digest()[:8])[0]
+
+
+def stamp_embedded_anchor_bytes(efi_bytes: bytes, pk_raw: bytes) -> tuple[bytes, int]:
+    if len(pk_raw) != 32:
+        sys.exit(f"ERROR: Ed25519 public key must be 32 bytes (got {len(pk_raw)})")
+    key_id = compute_key_id(pk_raw)
+    if key_id == 0:
+        sys.exit("ERROR: degenerate Key_ID == 0")
+
+    matches: list[int] = []
+    start = 0
+    while True:
+        idx = efi_bytes.find(ANCHOR_LEAD_MAGIC, start)
+        if idx < 0:
+            break
+        if (
+            idx + ANCHOR_SLOT_BYTES <= len(efi_bytes)
+            and efi_bytes[idx + 56 : idx + 64] == ANCHOR_TRAIL_MAGIC
+        ):
+            ver = struct.unpack_from("<H", efi_bytes, idx + 8)[0]
+            if ver == ANCHOR_VERSION:
+                matches.append(idx)
+        start = idx + 1
+
+    if len(matches) != 1:
+        sys.exit(
+            f"ERROR: expected exactly 1 CBANCH01..ENDANCH1 slot in BOOTX64.EFI, found {len(matches)}"
+        )
+
+    slot_off = matches[0]
+    packed = struct.pack(
+        "<8sHHHHQ32s8s",
+        ANCHOR_LEAD_MAGIC,
+        ANCHOR_VERSION,
+        ANCHOR_ALG_ED25519,
+        32,
+        ANCHOR_FLAG_ENROLLED,
+        key_id,
+        pk_raw,
+        ANCHOR_TRAIL_MAGIC,
+    )
+    assert len(packed) == ANCHOR_SLOT_BYTES
+    patched = bytearray(efi_bytes)
+    patched[slot_off : slot_off + ANCHOR_SLOT_BYTES] = packed
+    return bytes(patched), key_id
+
+
+def cmd_stamp_anchor(args: argparse.Namespace) -> None:
+    pk_raw = load_ed25519_pubkey_raw(Path(args.ed25519_pub))
+    efi_in = Path(args.in_efi).read_bytes()
+    patched, key_id = stamp_embedded_anchor_bytes(efi_in, pk_raw)
+    out_path = Path(args.out_efi)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(patched)
+    print(f"cubit_secureboot: stamped embedded Ed25519 trust anchor into {out_path} (key_id=0x{key_id:016x})")
+
+
+def cmd_sign_manifest(args: argparse.Namespace) -> None:
+    key_path = Path(args.ed25519_key)
+    key_bytes = key_path.read_bytes()
+    with tempfile.TemporaryDirectory(prefix="cubit-sb-man.") as td:
+        tmp = Path(td)
+        if b"BEGIN PRIVATE KEY" in key_bytes:
+            pem_path = key_path
+        else:
+            if len(key_bytes) == 32:
+                raw_seed = key_bytes
+            else:
+                txt = key_bytes.decode("ascii", errors="ignore").strip()
+                if len(txt) not in (64, 128):
+                    sys.exit(f"ERROR: unsupported Ed25519 private key format in {args.ed25519_key}")
+                raw_seed = bytes.fromhex(txt)[:32]
+            # RFC 8410 Ed25519 PKCS#8 PrivateKeyInfo DER
+            der = bytes.fromhex("302e020100300506032b657004220420") + raw_seed
+            der_path = tmp / "ed25519.der"
+            pem_path = tmp / "ed25519.pem"
+            der_path.write_bytes(der)
+            run(["openssl", "pkey", "-inform", "DER", "-in", str(der_path), "-out", str(pem_path)])
+
+        sig_bin = tmp / "manifest.sig"
+        run(
+            [
+                "openssl",
+                "pkeyutl",
+                "-sign",
+                "-inkey",
+                str(pem_path),
+                "-rawin",
+                "-in",
+                str(args.boot_ccl),
+                "-out",
+                str(sig_bin),
+            ]
+        )
+        sig = sig_bin.read_bytes()
+        assert len(sig) == 64
+        Path(args.out_sig).write_text(sig.hex() + "\n", encoding="ascii")
+    print(f"cubit_secureboot: signed {args.boot_ccl} -> {args.out_sig}")
+
+
 def cmd_sign_efi(args: argparse.Namespace) -> None:
     pki = Path(args.pki_dir)
     sbsign = shutil.which("sbsign")
     sbverify = shutil.which("sbverify")
     if not sbsign:
         sys.exit("ERROR: sbsign not found in PATH")
-    run(
-        [
-            sbsign,
-            "--key",
-            str(pki / "DB.key"),
-            "--cert",
-            str(pki / "DB.crt"),
-            "--output",
-            str(args.out_efi),
-            str(args.in_efi),
-        ]
-    )
-    if sbverify:
-        run([sbverify, "--cert", str(pki / "DB.crt"), str(args.out_efi)])
+
+    in_efi = Path(args.in_efi)
+    with tempfile.TemporaryDirectory(prefix="cubit-sb-sign.") as td:
+        src_efi = in_efi
+        if args.ed25519_pub:
+            pk_raw = load_ed25519_pubkey_raw(Path(args.ed25519_pub))
+            patched, key_id = stamp_embedded_anchor_bytes(in_efi.read_bytes(), pk_raw)
+            src_efi = Path(td) / "BOOTX64.STAMPED.EFI"
+            src_efi.write_bytes(patched)
+            print(f"cubit_secureboot: stamped embedded Ed25519 trust anchor (key_id=0x{key_id:016x}) before sbsign")
+
+        run(
+            [
+                sbsign,
+                "--key",
+                str(pki / "DB.key"),
+                "--cert",
+                str(pki / "DB.crt"),
+                "--output",
+                str(args.out_efi),
+                str(src_efi),
+            ]
+        )
+        if sbverify:
+            run([sbverify, "--cert", str(pki / "DB.crt"), str(args.out_efi)])
 
 
 def main() -> None:
@@ -257,11 +406,24 @@ def main() -> None:
     )
     p_init.set_defaults(func=cmd_init_pki)
 
+    p_stamp = sub.add_parser("stamp-anchor", help="Stamp embedded Ed25519 trust anchor into BOOTX64.EFI (.rodata).")
+    p_stamp.add_argument("in_efi")
+    p_stamp.add_argument("out_efi")
+    p_stamp.add_argument("--ed25519-pub", required=True, help="32-byte raw, 64-hex BOOT.PUB, or PEM Ed25519 public key.")
+    p_stamp.set_defaults(func=cmd_stamp_anchor)
+
     p_sign = sub.add_parser("sign-efi", help="Authenticode-sign BOOTX64.EFI with DB key.")
     p_sign.add_argument("pki_dir")
     p_sign.add_argument("in_efi")
     p_sign.add_argument("out_efi")
+    p_sign.add_argument("--ed25519-pub", default=None, help="Optional Ed25519 pubkey to stamp before sbsign.")
     p_sign.set_defaults(func=cmd_sign_efi)
+
+    p_man = sub.add_parser("sign-manifest", help="Sign /EFI/CUBIT/BOOT.CCL with an Ed25519 private key.")
+    p_man.add_argument("ed25519_key")
+    p_man.add_argument("boot_ccl")
+    p_man.add_argument("out_sig")
+    p_man.set_defaults(func=cmd_sign_manifest)
 
     args = parser.parse_args()
     args.func(args)

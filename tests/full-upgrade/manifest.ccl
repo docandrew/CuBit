@@ -1,0 +1,15 @@
+# upgrade_driver.app: Userspace E2E acceptance test for full-system rebootless
+# upgrade & atomic rollback (com.cubit-os.kernel + live userspace services)
+# driven exclusively over IPC through snapshots.svc -> procmgr -> CAP_KERNEL_UPGRADE.
+(Executable_Manifest
+  identity => "com.cubit.full-upgrade-driver"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "filesystem" "filesystem")
+    (service "snapshots-observer" "snapshots-observer")
+    (service "snapshots-control" "snapshots-control")
+    (Request.Kernel_Object (Kernel_Object_Request Kernel_Object.Test_Console "test-console"))]
+  optional => ["logstore"]
+  scopes => [
+    (filesystem [File_Right.Read] "@system/upgrade-plan.txt")])

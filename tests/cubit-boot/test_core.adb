@@ -14,6 +14,7 @@ with Interfaces; use Interfaces;
 with Boot_Config;
 with Boot_Decompress;
 with Boot_Picker_Logic;
+with Boot_Policy;
 with Boot_Signature;
 with Boot_State;
 with ELF2PE;
@@ -222,11 +223,157 @@ procedure Test_Core is
       CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
       pragma Assert (Ad_St = CuBit_Boot_Info.Success and then Cnt = 2);
 
+      --  Trust Anchor round-trip & invalid-anchor fail-closed checks
+      declare
+         TA : constant CuBit_Boot_Info.Trust_Anchor_Record :=
+           (Algorithm => CuBit_Boot_Info.Trust_Alg_Ed25519,
+            Key_Bytes => 32,
+            Reserved  => 0,
+            Key_ID    => 16#CAFE_BABE_1234_5678#,
+            Key_Data  => [others => 16#5A#]);
+      begin
+         CuBit_Boot_Info.Set_Trust_Anchor
+           (Block => Block, Anchor => TA, Embedded => True, Manifest_Signed => True, OK => OK);
+         pragma Assert (OK);
+         pragma Assert ((Block.Head.Flags and CuBit_Boot_Info.Flag_Has_Trust_Anchor) /= 0);
+         pragma Assert ((Block.Head.Flags and CuBit_Boot_Info.Flag_Trust_Anchor_Embedded) /= 0);
+         pragma Assert ((Block.Head.Flags and CuBit_Boot_Info.Flag_Boot_Manifest_Signed) /= 0);
+         CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+         pragma Assert (Ad_St = CuBit_Boot_Info.Success and then Cnt = 2);
+
+         --  Embedded anchor without Manifest_Signed must be rejected
+         Block.Head.Flags := Block.Head.Flags and (not CuBit_Boot_Info.Flag_Boot_Manifest_Signed);
+         CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+         pragma Assert (Ad_St = CuBit_Boot_Info.Invalid_Trust_Anchor and then Cnt = 0);
+
+         --  Corrupt Key_Bytes must be rejected
+         Block.Head.Flags := Block.Head.Flags or CuBit_Boot_Info.Flag_Boot_Manifest_Signed;
+         Block.Trust_Anchor.Key_Bytes := 31;
+         CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+         pragma Assert (Ad_St = CuBit_Boot_Info.Invalid_Trust_Anchor and then Cnt = 0);
+         Block.Trust_Anchor.Key_Bytes := 32;
+      end;
+
       --  Bad magic fails closed with zero published regions
       Block.Head.Magic := 0;
       CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
       pragma Assert (Ad_St = CuBit_Boot_Info.Wrong_Magic and then Cnt = 0);
    end Test_CuBit_Boot_Info;
+
+   procedure Test_Boot_Policy is
+      use type Boot_Policy.Anchor_Source;
+      use type Boot_Policy.Embedded_Decode_Status;
+      use type Boot_Policy.Policy_Verdict;
+      Slot    : Boot_Policy.Embedded_Slot_Bytes_Array := [others => 0];
+      Dec     : Boot_Policy.Decoded_Embedded_Anchor;
+      PD      : Boot_Policy.Policy_Decision;
+      PK      : constant SPARKNaCl.Bytes_32 := [others => 16#42#];
+      KID     : constant Unsigned_64 := Boot_Signature.Compute_Key_ID (PK);
+      Lead    : constant String := "CBANCH01";
+      Trail   : constant String := "ENDANCH1";
+   begin
+      pragma Assert (KID /= 0);
+      for I in 0 .. 7 loop
+         Slot (I) := Unsigned_8 (Character'Pos (Lead (1 + I)));
+         Slot (56 + I) := Unsigned_8 (Character'Pos (Trail (1 + I)));
+      end loop;
+      Slot (8) := 1; -- Version = 1
+
+      --  Unanchored slot decodes cleanly as Anchor_Absent
+      Boot_Policy.Decode_Embedded_Anchor (Slot, Dec);
+      pragma Assert (Dec.Status = Boot_Policy.Anchor_Absent);
+
+      --  SecureBoot=on with Anchor_Absent MUST refuse
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => True,
+         Embedded_Status     => Boot_Policy.Anchor_Absent,
+         Embedded_Key_ID_OK  => False,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => True,
+         ESP_Sig_Exists      => True,
+         ESP_Pub_Parsed_OK   => True,
+         ESP_Sig_Parsed_OK   => True,
+         ESP_Pub_Matches_Emb => False,
+         Signature_Valid     => True);
+      pragma Assert (PD.Verdict = Boot_Policy.Refuse_Secure_Boot_Unanchored);
+
+      --  Populate enrolled embedded Ed25519 anchor
+      Slot (10) := 1;  -- Alg = Ed25519
+      Slot (12) := 32; -- Key_Bytes = 32
+      Slot (14) := 1;  -- Flags = Enrolled
+      for I in 0 .. 7 loop
+         Slot (16 + I) := Unsigned_8 (Shift_Right (KID, I * 8) and 16#FF#);
+      end loop;
+      for I in 0 .. 31 loop
+         Slot (24 + I) := PK (SPARKNaCl.Index_32 (I));
+      end loop;
+
+      Boot_Policy.Decode_Embedded_Anchor (Slot, Dec);
+      pragma Assert (Dec.Status = Boot_Policy.Anchor_Present);
+      pragma Assert (Dec.Key_ID = KID);
+      pragma Assert (Boot_Policy.Keys_Equal (Dec.Ed25519, PK));
+
+      --  Key substitution (ESP BOOT.PUB disagrees with embedded anchor) -> REFUSE
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => True,
+         Embedded_Status     => Dec.Status,
+         Embedded_Key_ID_OK  => True,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => True,
+         ESP_Sig_Exists      => True,
+         ESP_Pub_Parsed_OK   => True,
+         ESP_Sig_Parsed_OK   => True,
+         ESP_Pub_Matches_Emb => False,
+         Signature_Valid     => True);
+      pragma Assert (PD.Verdict = Boot_Policy.Refuse_Key_Substitution);
+
+      --  Missing BOOT.SIG under embedded anchor -> REFUSE
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => True,
+         Embedded_Status     => Dec.Status,
+         Embedded_Key_ID_OK  => True,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => False,
+         ESP_Sig_Exists      => False,
+         ESP_Pub_Parsed_OK   => False,
+         ESP_Sig_Parsed_OK   => False,
+         ESP_Pub_Matches_Emb => False,
+         Signature_Valid     => False);
+      pragma Assert (PD.Verdict = Boot_Policy.Refuse_Missing_Pub_Or_Sig);
+
+      --  Valid embedded anchor + valid BOOT.SIG -> ALLOW, Force_Require_Digests=True
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => True,
+         Embedded_Status     => Dec.Status,
+         Embedded_Key_ID_OK  => True,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => True,
+         ESP_Sig_Exists      => True,
+         ESP_Pub_Parsed_OK   => True,
+         ESP_Sig_Parsed_OK   => True,
+         ESP_Pub_Matches_Emb => True,
+         Signature_Valid     => True);
+      pragma Assert (PD.Verdict = Boot_Policy.Allow_Signed_Boot);
+      pragma Assert (PD.Source = Boot_Policy.Embedded_Anchor);
+      pragma Assert (PD.Force_Require_Digests and then PD.Embedded_Origin and then PD.Manifest_Signed);
+
+      --  Corrupt trailing sentinel -> Anchor_Malformed -> REFUSE even with SB=off
+      Slot (63) := Unsigned_8 (Character'Pos ('X'));
+      Boot_Policy.Decode_Embedded_Anchor (Slot, Dec);
+      pragma Assert (Dec.Status = Boot_Policy.Anchor_Malformed);
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => False,
+         Embedded_Status     => Dec.Status,
+         Embedded_Key_ID_OK  => False,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => False,
+         ESP_Sig_Exists      => False,
+         ESP_Pub_Parsed_OK   => False,
+         ESP_Sig_Parsed_OK   => False,
+         ESP_Pub_Matches_Emb => False,
+         Signature_Valid     => False);
+      pragma Assert (PD.Verdict = Boot_Policy.Refuse_Malformed_Embedded_Anchor);
+   end Test_Boot_Policy;
 
    procedure Test_Boot_Picker_Logic is
       S : Boot_Picker_Logic.Picker_State :=
@@ -406,5 +553,6 @@ begin
    Test_ELF2PE_Rejections;
    Test_ELF_Loader;
    Test_CuBit_Boot_Info;
+   Test_Boot_Policy;
    Ada.Text_IO.Put_Line ("cubit-boot core unit tests: PASS");
 end Test_Core;

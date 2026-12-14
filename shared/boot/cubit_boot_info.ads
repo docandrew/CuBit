@@ -19,20 +19,31 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
    Boot_Magic      : constant Unsigned_64 := 16#4355_4249_5442_3031#;
    --  Passed in RDI at 64-bit hot-swap kernel entry ("CUBITH01").
    Hot_Swap_Magic  : constant Unsigned_64 := 16#4355_4249_5448_3031#;
-   ABI_Version     : constant Unsigned_32 := 1;
+   ABI_Version     : constant Unsigned_32 := 2;
    Bootstrap_Limit : constant Unsigned_64 := 2 ** 30; --  1 GiB bootstrap window
 
-   Max_Regions     : constant := 512;
-   Max_Modules     : constant := 64;
-   Max_Module_Name : constant := 64;
-   Max_RSDP_Bytes  : constant := 64;
+   Max_Regions         : constant := 512;
+   Max_Modules         : constant := 64;
+   Max_Module_Name     : constant := 64;
+   Max_RSDP_Bytes      : constant := 64;
+   Max_Trust_Key_Bytes : constant := 48;
 
    --  Header flags bitmask
-   Flag_Has_Framebuffer : constant Unsigned_32 := 16#0000_0001#;
-   Flag_Has_ACPI_RSDP   : constant Unsigned_32 := 16#0000_0002#;
-   Flag_ACPI_RSDP_V2    : constant Unsigned_32 := 16#0000_0004#;
-   Flag_Secure_Boot_On  : constant Unsigned_32 := 16#0000_0008#;
-   Valid_Flags_Mask     : constant Unsigned_32 := 16#0000_000F#;
+   Flag_Has_Framebuffer       : constant Unsigned_32 := 16#0000_0001#;
+   Flag_Has_ACPI_RSDP         : constant Unsigned_32 := 16#0000_0002#;
+   Flag_ACPI_RSDP_V2          : constant Unsigned_32 := 16#0000_0004#;
+   Flag_Secure_Boot_On        : constant Unsigned_32 := 16#0000_0008#;
+   Flag_Has_Trust_Anchor      : constant Unsigned_32 := 16#0000_0010#;
+   Flag_Trust_Anchor_Embedded : constant Unsigned_32 := 16#0000_0020#;
+   Flag_Boot_Manifest_Signed  : constant Unsigned_32 := 16#0000_0040#;
+   Valid_Flags_Mask           : constant Unsigned_32 := 16#0000_007F#;
+
+   --  Crypto-agile trust anchor algorithm codes (aligned with Kernel_Signature_ABI)
+   Trust_Alg_None       : constant Unsigned_16 := 0;
+   Trust_Alg_Ed25519    : constant Unsigned_16 := 1;
+   Trust_Alg_ECDSA_P384 : constant Unsigned_16 := 2;
+   Trust_Alg_ML_DSA_65  : constant Unsigned_16 := 3;
+   Trust_Alg_ML_DSA_87  : constant Unsigned_16 := 4;
 
    --  Wire region kind codes
    Wire_Kind_Usable       : constant Unsigned_32 := 1;
@@ -183,26 +194,50 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
    Module_Table_Bytes : constant := Max_Modules * Module_Record_Bytes;
    for Module_Table'Size use Module_Table_Bytes * 8;
 
-   Framebuffer_Offset : constant := Header_Bytes;
-   RSDP_Offset        : constant := Framebuffer_Offset + Framebuffer_Bytes;
-   Regions_Offset     : constant := RSDP_Offset + Max_RSDP_Bytes;
-   Modules_Offset     : constant := Regions_Offset + Region_Table_Bytes;
-   Raw_Block_Bytes    : constant := Modules_Offset + Module_Table_Bytes;
-   Raw_Block_Pages    : constant := (Raw_Block_Bytes + 4095) / 4096;
+   subtype Trust_Key_Index is Natural range 0 .. Max_Trust_Key_Bytes - 1;
+   type Trust_Key_Bytes is array (Trust_Key_Index) of Unsigned_8;
+   for Trust_Key_Bytes'Size use Max_Trust_Key_Bytes * 8;
+
+   type Trust_Anchor_Record is record
+      Algorithm : Unsigned_16     := Trust_Alg_None;
+      Key_Bytes : Unsigned_16     := 0;
+      Reserved  : Unsigned_32     := 0;
+      Key_ID    : Unsigned_64     := 0;
+      Key_Data  : Trust_Key_Bytes := [others => 0];
+   end record with Alignment => 8;
+   for Trust_Anchor_Record use record
+      Algorithm at  0 range 0 .. 15;
+      Key_Bytes at  2 range 0 .. 15;
+      Reserved  at  4 range 0 .. 31;
+      Key_ID    at  8 range 0 .. 63;
+      Key_Data  at 16 range 0 .. Max_Trust_Key_Bytes * 8 - 1;
+   end record;
+   Trust_Anchor_Bytes : constant := 64;
+   for Trust_Anchor_Record'Size use Trust_Anchor_Bytes * 8;
+
+   Framebuffer_Offset  : constant := Header_Bytes;
+   RSDP_Offset         : constant := Framebuffer_Offset + Framebuffer_Bytes;
+   Trust_Anchor_Offset : constant := RSDP_Offset + Max_RSDP_Bytes;
+   Regions_Offset      : constant := Trust_Anchor_Offset + Trust_Anchor_Bytes;
+   Modules_Offset      : constant := Regions_Offset + Region_Table_Bytes;
+   Raw_Block_Bytes     : constant := Modules_Offset + Module_Table_Bytes;
+   Raw_Block_Pages     : constant := (Raw_Block_Bytes + 4095) / 4096;
 
    type Raw_Block is record
-      Head        : Header_Record;
-      Framebuffer : Framebuffer_Record;
-      RSDP        : RSDP_Bytes;
-      Regions     : Region_Table;
-      Modules     : Module_Table;
+      Head         : Header_Record;
+      Framebuffer  : Framebuffer_Record;
+      RSDP         : RSDP_Bytes;
+      Trust_Anchor : Trust_Anchor_Record;
+      Regions      : Region_Table;
+      Modules      : Module_Table;
    end record with Alignment => 8;
    for Raw_Block use record
-      Head        at 0                  range 0 .. Header_Bytes * 8 - 1;
-      Framebuffer at Framebuffer_Offset range 0 .. Framebuffer_Bytes * 8 - 1;
-      RSDP        at RSDP_Offset        range 0 .. Max_RSDP_Bytes * 8 - 1;
-      Regions     at Regions_Offset     range 0 .. Region_Table_Bytes * 8 - 1;
-      Modules     at Modules_Offset     range 0 .. Module_Table_Bytes * 8 - 1;
+      Head         at 0                   range 0 .. Header_Bytes * 8 - 1;
+      Framebuffer  at Framebuffer_Offset  range 0 .. Framebuffer_Bytes * 8 - 1;
+      RSDP         at RSDP_Offset         range 0 .. Max_RSDP_Bytes * 8 - 1;
+      Trust_Anchor at Trust_Anchor_Offset range 0 .. Trust_Anchor_Bytes * 8 - 1;
+      Regions      at Regions_Offset      range 0 .. Region_Table_Bytes * 8 - 1;
+      Modules      at Modules_Offset      range 0 .. Module_Table_Bytes * 8 - 1;
    end record;
    for Raw_Block'Size use Raw_Block_Bytes * 8;
 
@@ -256,6 +291,13 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
       RSDP  : RSDP_Info;
       OK    : out Boolean);
 
+   procedure Set_Trust_Anchor
+     (Block           : in out Raw_Block;
+      Anchor          : Trust_Anchor_Record;
+      Embedded        : Boolean;
+      Manifest_Signed : Boolean;
+      OK              : out Boolean);
+
    procedure Finalize
      (Block           : in out Raw_Block;
       Boot_Generation : Unsigned_32 := 0;
@@ -282,6 +324,7 @@ package CuBit_Boot_Info with SPARK_Mode, Pure is
       Too_Many_Modules,
       Invalid_Module,
       Invalid_RSDP,
+      Invalid_Trust_Anchor,
       Capacity_Exceeded);
 
    procedure Admit_Address

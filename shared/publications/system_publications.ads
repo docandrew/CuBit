@@ -72,36 +72,46 @@ package System_Publications with Pure, SPARK_Mode is
 
    --  First-class live kernel identity & version (com.cubit-os.kernel),
    --  published at cold boot and updated in place on every live hot-swap.
-   --  All fields are aligned 64-bit words (104 bytes total).
+   --  All fields are aligned 64-bit words (120 bytes total).
+   Boot_Sec_Secure_Boot_On   : constant Unsigned_64 := 16#01#;
+   Boot_Sec_Anchor_Enrolled  : constant Unsigned_64 := 16#02#;
+   Boot_Sec_Anchor_Embedded  : constant Unsigned_64 := 16#04#;
+   Boot_Sec_Manifest_Signed  : constant Unsigned_64 := 16#08#;
+   Boot_Sec_Anchor_Locked    : constant Unsigned_64 := 16#10#;
+
    type Kernel_Identity_Facts is record
-      Version_Packed  : Unsigned_64 := 0; -- (Major << 32) | (Minor << 16) | Patch
-      ABI_Packed      : Unsigned_64 := 0; -- (ABI_Major << 16) | ABI_Minor
-      Swap_Generation : Unsigned_64 := 0; -- 0 at cold boot, incremented per swap
-      Phys_Base       : Unsigned_64 := 0; -- live physical load base of kernel
-      Package_ID_0    : Unsigned_64 := 0; -- ASCII bytes 1..8  ("com.cubi")
-      Package_ID_1    : Unsigned_64 := 0; -- ASCII bytes 9..16 ("t-os.ker")
-      Package_ID_2    : Unsigned_64 := 0; -- ASCII bytes 17..24 ("nel\0...")
-      Commit_0        : Unsigned_64 := 0; -- ASCII git commit 1..8
-      Commit_1        : Unsigned_64 := 0; -- ASCII git commit 9..16
-      Source_Hash_0   : Unsigned_64 := 0; -- ASCII SHA-256 1..8
-      Source_Hash_1   : Unsigned_64 := 0; -- ASCII SHA-256 9..16
-      Source_Hash_2   : Unsigned_64 := 0; -- ASCII SHA-256 17..24
-      Source_Hash_3   : Unsigned_64 := 0; -- ASCII SHA-256 25..32
+      Version_Packed      : Unsigned_64 := 0; -- (Major << 32) | (Minor << 16) | Patch
+      ABI_Packed          : Unsigned_64 := 0; -- (ABI_Major << 16) | ABI_Minor
+      Swap_Generation     : Unsigned_64 := 0; -- 0 at cold boot, incremented per swap
+      Phys_Base           : Unsigned_64 := 0; -- live physical load base of kernel
+      Package_ID_0        : Unsigned_64 := 0; -- ASCII bytes 1..8  ("com.cubi")
+      Package_ID_1        : Unsigned_64 := 0; -- ASCII bytes 9..16 ("t-os.ker")
+      Package_ID_2        : Unsigned_64 := 0; -- ASCII bytes 17..24 ("nel\0...")
+      Commit_0            : Unsigned_64 := 0; -- ASCII git commit 1..8
+      Commit_1            : Unsigned_64 := 0; -- ASCII git commit 9..16
+      Source_Hash_0       : Unsigned_64 := 0; -- ASCII SHA-256 1..8
+      Source_Hash_1       : Unsigned_64 := 0; -- ASCII SHA-256 9..16
+      Source_Hash_2       : Unsigned_64 := 0; -- ASCII SHA-256 17..24
+      Source_Hash_3       : Unsigned_64 := 0; -- ASCII SHA-256 25..32
+      Boot_Security_Flags : Unsigned_64 := 0; -- Boot_Sec_* bitmask (SecureBoot + anchor)
+      Trust_Anchor_Key_ID : Unsigned_64 := 0; -- LE SHA-384(PK)[0..7] of active anchor
    end record;
    for Kernel_Identity_Facts use record
-      Version_Packed  at  0 range 0 .. 63;
-      ABI_Packed      at  8 range 0 .. 63;
-      Swap_Generation at 16 range 0 .. 63;
-      Phys_Base       at 24 range 0 .. 63;
-      Package_ID_0    at 32 range 0 .. 63;
-      Package_ID_1    at 40 range 0 .. 63;
-      Package_ID_2    at 48 range 0 .. 63;
-      Commit_0        at 56 range 0 .. 63;
-      Commit_1        at 64 range 0 .. 63;
-      Source_Hash_0   at 72 range 0 .. 63;
-      Source_Hash_1   at 80 range 0 .. 63;
-      Source_Hash_2   at 88 range 0 .. 63;
-      Source_Hash_3   at 96 range 0 .. 63;
+      Version_Packed      at   0 range 0 .. 63;
+      ABI_Packed          at   8 range 0 .. 63;
+      Swap_Generation     at  16 range 0 .. 63;
+      Phys_Base           at  24 range 0 .. 63;
+      Package_ID_0        at  32 range 0 .. 63;
+      Package_ID_1        at  40 range 0 .. 63;
+      Package_ID_2        at  48 range 0 .. 63;
+      Commit_0            at  56 range 0 .. 63;
+      Commit_1            at  64 range 0 .. 63;
+      Source_Hash_0       at  72 range 0 .. 63;
+      Source_Hash_1       at  80 range 0 .. 63;
+      Source_Hash_2       at  88 range 0 .. 63;
+      Source_Hash_3       at  96 range 0 .. 63;
+      Boot_Security_Flags at 104 range 0 .. 63;
+      Trust_Anchor_Key_ID at 112 range 0 .. 63;
    end record;
 
    type Facts_Page is record
@@ -151,7 +161,7 @@ package System_Publications with Pure, SPARK_Mode is
       Scanout_Overwrites    at 128 range 0 .. 63;
       User_Wait_Cycles      at 136 range 0 .. 63;
       Free_Memory_Bytes     at 144 range 0 .. 63;
-      Kernel                at 152 range 0 .. 104 * 8 - 1;
+      Kernel                at 152 range 0 .. 120 * 8 - 1;
    end record;
    for Framebuffer_Geometry use record
       Width          at 0 range 0 .. 63;

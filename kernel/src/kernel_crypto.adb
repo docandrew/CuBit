@@ -13,15 +13,49 @@ package body Kernel_Crypto with SPARK_Mode => Off is
 
    package SHA384 renames SPARKNaCl.Hashing.SHA384;
 
-   Active_Anchor : Trust_Anchor := Empty_Anchor;
+   Active_Anchor    : Trust_Anchor := Empty_Anchor;
+   Boot_Locked      : Boolean      := False;
+   Signing_Enforced : Boolean      := False;
+   Boot_SB_On       : Boolean      := False;
+   Boot_Embedded    : Boolean      := False;
+   Boot_Signed      : Boolean      := False;
 
    function Has_Trust_Anchor return Boolean is (Active_Anchor.Enrolled);
 
+   function Signing_Required return Boolean is
+     (Active_Anchor.Enrolled or else Signing_Enforced);
+
+   function Is_Boot_Locked return Boolean is (Boot_Locked);
+
    function Current_Anchor return Trust_Anchor is (Active_Anchor);
+
+   function Boot_Security_Flags_Word return Unsigned_64 is
+      W : Unsigned_64 := 0;
+   begin
+      if Boot_SB_On then
+         W := W or 16#01#;
+      end if;
+      if Active_Anchor.Enrolled then
+         W := W or 16#02#;
+      end if;
+      if Boot_Embedded then
+         W := W or 16#04#;
+      end if;
+      if Boot_Signed then
+         W := W or 16#08#;
+      end if;
+      if Boot_Locked then
+         W := W or 16#10#;
+      end if;
+      return W;
+   end Boot_Security_Flags_Word;
 
    procedure Clear_Trust_Anchor is
    begin
-      Active_Anchor := Empty_Anchor;
+      if not Boot_Locked then
+         Active_Anchor := Empty_Anchor;
+         Signing_Enforced := False;
+      end if;
    end Clear_Trust_Anchor;
 
    function Compute_Key_ID (Pubkey : SPARKNaCl.Byte_Seq) return Unsigned_64 is
@@ -37,12 +71,62 @@ package body Kernel_Crypto with SPARK_Mode => Off is
 
    procedure Enroll_Ed25519_Anchor (PK : SPARKNaCl.Bytes_32) is
    begin
+      if Boot_Locked then
+         return;
+      end if;
       Active_Anchor :=
         (Enrolled   => True,
          Algorithm  => KSG.Alg_Ed25519,
          Key_ID     => Compute_Key_ID (PK),
          Ed25519_PK => PK);
+      Signing_Enforced := True;
    end Enroll_Ed25519_Anchor;
+
+   procedure Enroll_From_Boot_Info
+     (Secure_Boot_On  : Boolean;
+      Has_Anchor      : Boolean;
+      Embedded        : Boolean;
+      Manifest_Signed : Boolean;
+      Anchor          : CuBit_Boot_Info.Trust_Anchor_Record)
+   is
+   begin
+      Boot_SB_On    := Secure_Boot_On;
+      Boot_Embedded := Embedded;
+      Boot_Signed   := Manifest_Signed;
+
+      if Has_Anchor
+        and then Anchor.Algorithm = CuBit_Boot_Info.Trust_Alg_Ed25519
+        and then Anchor.Key_Bytes = 32
+      then
+         declare
+            PK  : SPARKNaCl.Bytes_32 := [others => 0];
+            KID : Unsigned_64;
+         begin
+            for I in 0 .. 31 loop
+               PK (SPARKNaCl.Index_32 (I)) := Anchor.Key_Data (I);
+            end loop;
+            KID := Compute_Key_ID (PK);
+            if KID /= 0 and then KID = Anchor.Key_ID then
+               Active_Anchor :=
+                 (Enrolled   => True,
+                  Algorithm  => KSG.Alg_Ed25519,
+                  Key_ID     => KID,
+                  Ed25519_PK => PK);
+               Signing_Enforced := True;
+               Boot_Locked      := Secure_Boot_On or else Embedded;
+               return;
+            end if;
+         end;
+      end if;
+
+      --  Fail-closed: under Secure Boot ON with no valid anchor, lock signing
+      --  enforcement so unsigned hot-swaps are unconditionally refused.
+      if Secure_Boot_On then
+         Active_Anchor    := Empty_Anchor;
+         Signing_Enforced := True;
+         Boot_Locked      := True;
+      end if;
+   end Enroll_From_Boot_Info;
 
    function Compute_Capsule_SHA384
      (Capsule_Addr : System.Address;

@@ -5,20 +5,20 @@
 # installed root (@ufs:0, @system), which devmgr attaches before procmgr;
 # so are the toolchain, the Storehouse and the workspace.
 (startup v1
-  (start "logstore.svc")
+  (start "logstore.svc" (replace graceful))
   # MET-002: the metrics store, before every program that declares a
   # com.cubit-os.stdmetric outlet (Desktop), so their outlets are wired at launch.
-  (start "metrics.svc")
-  (start "clock.svc")
+  (start "metrics.svc" (replace transparent))
+  (start "clock.svc" (replace transparent))
   # The agent path (AGENT-002): tls.svc holds the trust store (tls/roots.der)
   # and connects for llm.svc, whose one tls-scope is the Messages API host.
   # timesync keeps the wall clock certificate validation needs.
-  (start "tls.svc" (network approve-declared))
+  (start "tls.svc" (network approve-declared) (replace transparent))
   # (replace transparent): timesync has no clients and keeps nothing (the
   # next instance polls again); it exits on Stop between polls.
   (start "timesync.svc" (network approve-declared) (replace transparent))
   (start "config-storage.svc" (role config-storage))
-  (start "display.svc")
+  (start "display.svc" (replace graceful))
   # ACPI (ACPI-ONE-001): the one acpi.svc holds the hardware grant (FADT
   # fixed blocks, FACS/NVS memory), the platform-register pool through
   # its firmware-data endpoint and the read-only PCI configuration
@@ -51,7 +51,7 @@
                                  driver_grace_ms => 1000 button => Button_Policy.Power_Off
                                  reading_age_ms => 60000)))
   # Dictionary, thesaurus and spelling (docs/lexicon.md).
-  (start "lexicon.svc")
+  (start "lexicon.svc" (replace transparent))
   # GPU rendering is a settings grant (desktop.render.gpu, default on);
   # without a supported GPU devmgr refuses the session and Desktop renders
   # in software. One image for every machine (HW-002).
@@ -67,10 +67,10 @@
   # tls.svc has registered by now (llm.svc's TLS scope needs it). The API
   # key is the named secret anthropic-api-key, typed into agent.app's
   # masked entry; only llm.svc's registered role may use it (SEC-022).
-  (start "secrets.svc"
+  (start "secrets.svc" (replace graceful)
     (arguments (Secrets_Parameters
       grant => (Secret_Grant secret => "anthropic-api-key" holder => Secret_Holder.Llm_Service))))
-  (start "llm.svc" (network approve-declared)
+  (start "llm.svc" (network approve-declared) (replace transparent)
     (arguments (Llm_Service_Parameters
       endpoint => "api.anthropic.com:443" api_key_secret => "anthropic-api-key")))
   # The LAN remote session (tools/cubit-remote) with builds granted

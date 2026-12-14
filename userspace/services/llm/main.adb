@@ -1079,6 +1079,7 @@ procedure Main is
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.Exit_On_Stop;
    HIPC.Accept_Handles (4);
    CuBit.Log.Info ("llm: starting");
    if Endpoint_Text'Length = 0 or else Colon = 0 or else not Llm_Requests.Valid_Host (Host_Header)

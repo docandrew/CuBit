@@ -912,6 +912,7 @@ procedure Main is
    PM_EP   : CuBit.Handles.Services.Process_Manager.Optional_Endpoint;
 begin
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.Exit_On_Stop;
    if Startup.Clock.Present then
       Clock_EP := Startup.Clock.Value;
    end if;

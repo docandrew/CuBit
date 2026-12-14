@@ -22,6 +22,7 @@ package body CuBit_Boot_Info with SPARK_Mode is
       for I in RSDP_Index loop
          Block.RSDP (I) := 0;
       end loop;
+      Block.Trust_Anchor := (others => <>);
       for I in Region_Index loop
          Block.Regions (I) := (others => <>);
       end loop;
@@ -48,15 +49,15 @@ package body CuBit_Boot_Info with SPARK_Mode is
       if Count > 0 then
          declare
             Last_Idx : constant Region_Index := Count;
+            Last_Reg : Region_Record := Block.Regions (Last_Idx);
          begin
-            if Block.Regions (Last_Idx).Kind = Kind
-              and then Block.Regions (Last_Idx).Length <=
-                Unsigned_64'Last - Block.Regions (Last_Idx).Base
-              and then Block.Regions (Last_Idx).Base + Block.Regions (Last_Idx).Length = Base
-              and then Length <= Unsigned_64'Last - Block.Regions (Last_Idx).Length
+            if Last_Reg.Kind = Kind
+              and then Last_Reg.Length <= Unsigned_64'Last - Last_Reg.Base
+              and then Last_Reg.Base + Last_Reg.Length = Base
+              and then Length <= Unsigned_64'Last - Last_Reg.Length
             then
-               Block.Regions (Last_Idx).Length :=
-                 Block.Regions (Last_Idx).Length + Length;
+               Last_Reg.Length := Last_Reg.Length + Length;
+               Block.Regions (Last_Idx) := Last_Reg;
                OK := True;
                return;
             end if;
@@ -68,9 +69,14 @@ package body CuBit_Boot_Info with SPARK_Mode is
          return;
       end if;
 
-      Block.Regions (Count + 1) :=
-        (Base => Base, Length => Length, Kind => Kind, Reserved => 0);
-      Block.Head.Region_Count := Unsigned_32 (Count + 1);
+      declare
+         Slot : constant Region_Index := Count + 1;
+      begin
+         Block.Regions (Slot) :=
+           (Base => Base, Length => Length, Kind => Kind, Reserved => 0);
+         Block.Head.Region_Count := Unsigned_32 (Slot);
+      end;
+      pragma Assert (Block.Head.Region_Count <= Unsigned_32 (Max_Regions));
       OK := True;
    end Add_Region;
 
@@ -179,6 +185,47 @@ package body CuBit_Boot_Info with SPARK_Mode is
       end if;
       OK := True;
    end Set_ACPI_RSDP;
+
+   function Valid_Trust_Anchor (Anchor : Trust_Anchor_Record) return Boolean is
+     (Anchor.Reserved = 0
+      and then Anchor.Key_ID /= 0
+      and then Anchor.Key_Bytes >= 1
+      and then Anchor.Key_Bytes <= Unsigned_16 (Max_Trust_Key_Bytes)
+      and then ((Anchor.Algorithm = Trust_Alg_Ed25519 and then Anchor.Key_Bytes = 32)
+                or else (Anchor.Algorithm = Trust_Alg_ECDSA_P384 and then Anchor.Key_Bytes = 48)
+                or else (Anchor.Algorithm in Trust_Alg_ML_DSA_65 | Trust_Alg_ML_DSA_87
+                         and then Anchor.Key_Bytes = 48)));
+
+   procedure Set_Trust_Anchor
+     (Block           : in out Raw_Block;
+      Anchor          : Trust_Anchor_Record;
+      Embedded        : Boolean;
+      Manifest_Signed : Boolean;
+      OK              : out Boolean)
+   is
+      Clear_Mask : constant Unsigned_32 :=
+        Flag_Has_Trust_Anchor or Flag_Trust_Anchor_Embedded or Flag_Boot_Manifest_Signed;
+   begin
+      Block.Head.Flags := Block.Head.Flags and (not Clear_Mask);
+      Block.Trust_Anchor := (others => <>);
+
+      if not Valid_Trust_Anchor (Anchor)
+        or else (Embedded and then not Manifest_Signed)
+      then
+         OK := False;
+         return;
+      end if;
+
+      Block.Trust_Anchor := Anchor;
+      Block.Head.Flags := Block.Head.Flags or Flag_Has_Trust_Anchor;
+      if Embedded then
+         Block.Head.Flags := Block.Head.Flags or Flag_Trust_Anchor_Embedded;
+      end if;
+      if Manifest_Signed then
+         Block.Head.Flags := Block.Head.Flags or Flag_Boot_Manifest_Signed;
+      end if;
+      OK := True;
+   end Set_Trust_Anchor;
 
    procedure Finalize
      (Block           : in out Raw_Block;
@@ -296,6 +343,32 @@ package body CuBit_Boot_Info with SPARK_Mode is
             return;
          end if;
       end if;
+
+      --  Validate Trust Anchor consistency with header flags
+      declare
+         Has_Anchor      : constant Boolean := (Raw.Head.Flags and Flag_Has_Trust_Anchor) /= 0;
+         Anchor_Embedded : constant Boolean := (Raw.Head.Flags and Flag_Trust_Anchor_Embedded) /= 0;
+         Manifest_Signed : constant Boolean := (Raw.Head.Flags and Flag_Boot_Manifest_Signed) /= 0;
+      begin
+         if not Has_Anchor then
+            if Anchor_Embedded or else Manifest_Signed
+              or else Raw.Trust_Anchor.Algorithm /= Trust_Alg_None
+              or else Raw.Trust_Anchor.Key_Bytes /= 0
+              or else Raw.Trust_Anchor.Reserved /= 0
+              or else Raw.Trust_Anchor.Key_ID /= 0
+            then
+               Result := Invalid_Trust_Anchor;
+               return;
+            end if;
+         else
+            if not Valid_Trust_Anchor (Raw.Trust_Anchor)
+              or else (Anchor_Embedded and then not Manifest_Signed)
+            then
+               Result := Invalid_Trust_Anchor;
+               return;
+            end if;
+         end if;
+      end;
 
       --  Validate module descriptor basic bounds (ownership/RAM checked by Boot_Modules)
       for I in 1 .. Mod_Count loop

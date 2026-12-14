@@ -1549,6 +1549,26 @@ procedure main is
       putStr (", phys 0x");
       putHex32 (Unsigned_32 (Shift_Right (Phys, 32)));
       putHex32 (Unsigned_32 (Phys and 16#FFFF_FFFF#));
+      declare
+         Sec : constant Unsigned_64 := CuBit.System_Facts.Kernel_Boot_Security_Flags;
+         KID : constant Unsigned_64 := CuBit.System_Facts.Kernel_Trust_Anchor_Key_ID;
+      begin
+         putStr (", SB=");
+         putStr (if (Sec and 16#01#) /= 0 then "on" else "off");
+         if (Sec and 16#02#) /= 0 then
+            putStr (", anchor=0x");
+            putHex32 (Unsigned_32 (Shift_Right (KID, 32)));
+            putHex32 (Unsigned_32 (KID and 16#FFFF_FFFF#));
+            if (Sec and 16#04#) /= 0 then
+               putStr ("/embedded");
+            end if;
+            if (Sec and 16#10#) /= 0 then
+               putStr ("/locked");
+            end if;
+         elsif (Sec and 16#10#) /= 0 then
+            putStr (", anchor=LOCKED-NONE");
+         end if;
+      end;
       putChar (')');
    end putKernelSummary;
 

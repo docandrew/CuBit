@@ -6,6 +6,7 @@ with BuddyAllocator;
 with Capability_ABI;
 with Grant_Windows;
 with Interrupt_Windows;
+with Kernel_Window;
 with Memory_Accounting;
 with Memory_Object_ABI;
 with Memory_Object_Windows;
@@ -3098,11 +3099,15 @@ package body Process.Memory_Objects is
                         Take     : constant Unsigned_64 :=
                           Unsigned_64'Min (Unsigned_64 (Virtmem.PAGE_SIZE), Bytes - Copied);
                         Src_Phys : constant Virtmem.PhysAddress := frameAt (R.E.all, Page);
+                        Where    : System.Address;
                     begin
+                        Kernel_Window.Open
+                          (Process_Frames.Make (Unsigned_64 (Src_Phys)), Where);
                         Util.memCopy
                           (dest => Dest + Storage_Offset (Copied),
-                           src  => Virtmem.P2Va (Src_Phys),
+                           src  => Where,
                            len  => Storage_Count (Take));
+                        Kernel_Window.Close;
                         Copied := Copied + Take;
                         Page   := Page + 1;
                     end;

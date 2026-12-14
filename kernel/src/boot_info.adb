@@ -51,8 +51,12 @@ package body Boot_Info with SPARK_Mode => On is
     bootMapCount      : Natural := 0;
     bootFramebuffer   : Boot_Framebuffer.Result := (State => Boot_Framebuffer.Headless);
     bootFirmwareRoot  : Firmware_Tables.Root_Result := (Status => Firmware_Tables.Truncated);
-    bootGeneration    : Unsigned_32 := 0;
-    bootSecureBoot    : Boolean := False;
+    bootGeneration          : Unsigned_32 := 0;
+    bootSecureBoot          : Boolean := False;
+    bootHasTrustAnchor      : Boolean := False;
+    bootTrustAnchorEmbedded : Boolean := False;
+    bootManifestSigned      : Boolean := False;
+    bootTrustAnchor         : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
 
     extraReservations      : array (1 .. Max_Extra_Reservations) of Page_Span;
     extraReservationCount  : Natural := 0;
@@ -81,11 +85,28 @@ package body Boot_Info with SPARK_Mode => On is
       with SPARK_Mode => Off;
 
     function Boot_Generation return Unsigned_32 is
-      (if bootSnapshotReady then bootGeneration else 0)
+      (if savedRawValid then bootGeneration else 0)
       with SPARK_Mode => Off;
 
     function Secure_Boot_Enabled return Boolean is
-      (bootSnapshotReady and then bootSecureBoot)
+      (savedRawValid and then bootSecureBoot)
+      with SPARK_Mode => Off;
+
+    function Has_Trust_Anchor return Boolean is
+      (savedRawValid and then bootHasTrustAnchor)
+      with SPARK_Mode => Off;
+
+    function Trust_Anchor_Embedded return Boolean is
+      (savedRawValid and then bootTrustAnchorEmbedded)
+      with SPARK_Mode => Off;
+
+    function Boot_Manifest_Signed return Boolean is
+      (savedRawValid and then bootManifestSigned)
+      with SPARK_Mode => Off;
+
+    function Boot_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record is
+      (if savedRawValid and then bootHasTrustAnchor then bootTrustAnchor
+       else (others => <>))
       with SPARK_Mode => Off;
 
     function Firmware_Readable (Base, Length : Unsigned_64) return Boolean
@@ -277,6 +298,17 @@ package body Boot_Info with SPARK_Mode => On is
         bootGeneration := Raw.Head.Boot_Generation;
         bootSecureBoot :=
           (Raw.Head.Flags and CuBit_Boot_Info.Flag_Secure_Boot_On) /= 0;
+        bootHasTrustAnchor :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Has_Trust_Anchor) /= 0;
+        bootTrustAnchorEmbedded :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Trust_Anchor_Embedded) /= 0;
+        bootManifestSigned :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Boot_Manifest_Signed) /= 0;
+        if bootHasTrustAnchor then
+            bootTrustAnchor := Raw.Trust_Anchor;
+        else
+            bootTrustAnchor := (others => <>);
+        end if;
 
         --  Snapshot boot module descriptors into kernel-owned storage
         capturedModuleCount := Boot_Modules.Module_Count (Raw.Head.Module_Count);

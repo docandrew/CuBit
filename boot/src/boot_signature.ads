@@ -7,6 +7,7 @@
 --  Storehouse SHA-256 digest verification (BOOT-001.3).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with Interfaces; use Interfaces;
 with Boot_Config;
 with SPARKNaCl;
 with Storehouse;
@@ -44,6 +45,10 @@ package Boot_Signature with SPARK_Mode => On is
       Sig      : out Signature;
       OK       : out Boolean)
    with Pre => Hex_Text'First = 1 and then Hex_Text'Length <= 256;
+
+   --  Compute Key_ID = little-endian first 8 bytes of FIPS 180-4 SHA-384(Key)
+   --  (matches kernel Kernel_Crypto.Compute_Key_ID and tools/sign_kernel.py).
+   function Compute_Key_ID (Key : Public_Key) return Unsigned_64;
 
    --  Verifies an RFC 8032 Ed25519 signature over Manifest_Raw using
    --  SPARKTLSCrypto.Ed25519.Open. Uses fixed bounded buffers (zero heap).

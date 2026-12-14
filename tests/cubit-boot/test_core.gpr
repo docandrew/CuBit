@@ -20,6 +20,7 @@ project Test_Core is
       "boot_decompress.ads", "boot_decompress.adb",
       "boot_picker_logic.ads", "boot_picker_logic.adb",
       "boot_signature.ads", "boot_signature.adb",
+      "boot_policy.ads", "boot_policy.adb",
       "boot_state.ads", "boot_state.adb",
       "elf_loader.ads", "elf_loader.adb",
       "cubit_boot_info.ads", "cubit_boot_info.adb",
@@ -42,6 +43,7 @@ project Test_Core is
       "sparknacl-sanitize_u64.adb",
       "sparknacl-hashing.ads",
       "sparknacl-hashing-sha2_common.ads", "sparknacl-hashing-sha2_common.adb",
+      "sparknacl-hashing-sha384.ads", "sparknacl-hashing-sha384.adb",
       "sparknacl-hashing-sha512.ads", "sparknacl-hashing-sha512.adb",
       "sparktlscrypto.ads",
       "sparktlscrypto-tier_config.ads",
@@ -61,6 +63,7 @@ project Test_Core is
       for Switches ("sparknacl.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparknacl-car.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparknacl-hashing-sha2_common.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparknacl-hashing-sha384.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparknacl-hashing-sha512.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto.ads") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-cpu.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");

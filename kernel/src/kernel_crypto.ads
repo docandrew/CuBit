@@ -18,6 +18,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
+with CuBit_Boot_Info;
 with CuBit_Kernel_State_ABI;
 with Kernel_Signature_ABI;
 with SPARKNaCl;
@@ -62,11 +63,23 @@ package Kernel_Crypto with SPARK_Mode => Off is
       Anchor       : Trust_Anchor;
       Verified_Alg : out Unsigned_16) return Boolean;
 
-   --  Global enrolled kernel upgrade trust anchor (populated from build-time
-   --  policy or bootloader handoff; when Enrolled = True, Stage_Raw_ELF
-   --  fails closed on missing or invalid signatures).
+   --  Global enrolled kernel upgrade trust anchor (populated from bootloader
+   --  handoff via CuBit_Boot_Info or test enrollment). When Signing_Required
+   --  is True, Stage_Raw_ELF fails closed on missing or invalid signatures.
+   --  Once boot-locked (SecureBoot=on or Authenticode-embedded anchor), the
+   --  trust anchor is immutable for the lifetime of the machine across swaps.
    function Has_Trust_Anchor return Boolean;
+   function Signing_Required return Boolean;
+   function Is_Boot_Locked return Boolean;
    function Current_Anchor return Trust_Anchor;
+   function Boot_Security_Flags_Word return Unsigned_64;
+
+   procedure Enroll_From_Boot_Info
+     (Secure_Boot_On  : Boolean;
+      Has_Anchor      : Boolean;
+      Embedded        : Boolean;
+      Manifest_Signed : Boolean;
+      Anchor          : CuBit_Boot_Info.Trust_Anchor_Record);
 
    procedure Enroll_Ed25519_Anchor (PK : SPARKNaCl.Bytes_32);
    procedure Clear_Trust_Anchor;

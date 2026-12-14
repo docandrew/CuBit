@@ -99,7 +99,7 @@ for MARKER in \
     "cubit-boot: ACPI RSDP" \
     "cubit-boot: exiting UEFI Boot Services and handing off to CuBit" \
     "UEFI: owned CuBit boot metadata admitted (64-bit direct long mode)" \
-    "CuBit v0.0.1"; do
+    "CuBit com.cubit-os.kernel"; do
     if ! grep -qaF "$MARKER" "$LOG"; then
         echo "FAIL: missing expected marker: $MARKER" >&2
         PASS=0

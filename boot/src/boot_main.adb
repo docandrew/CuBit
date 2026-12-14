@@ -17,11 +17,13 @@ with System.Storage_Elements; use System.Storage_Elements;
 with Boot_Config;
 with Boot_Decompress;
 with Boot_Picker;
+with Boot_Policy;
 with Boot_Signature;
 with Boot_State;
 with CuBit_Boot_Info;
 with ELF_Loader;
 with Inflate_Streams;
+with SPARKNaCl;
 with Storehouse;
 with Storehouse.Hashing;
 with Storehouse.Hex;
@@ -44,6 +46,12 @@ package body Boot_Main is
       end if;
       return Sec_Stack_Ptr;
    end Get_Sec_Stack;
+
+   --  Authenticode-covered 64-byte embedded trust anchor slot in efi_crt0.asm (.rodata).
+   --  Imported as Volatile so GCC cannot constant-fold its patched bytes.
+   Embedded_Anchor_Raw : Boot_Policy.Embedded_Slot_Bytes_Array
+     with Import, Volatile, Convention => C,
+          External_Name => "cubit_boot_embedded_anchor";
 
    --  Trampoline symbols from handoff.asm
    Trampoline_Start : Unsigned_8
@@ -330,8 +338,14 @@ package body Boot_Main is
       GOP                  : UEFI.GOP_Info;
       Extra_Mod_Path       : String := "";
       Extra_Mod_Name       : String := "";
+      Has_Extra_Hash       : Boolean := False;
+      Extra_Hash_Hex       : Boot_Config.SHA256_Hex := [others => '0'];
       Boot_Generation      : Unsigned_32 := 0;
       Secure_Boot_On       : Boolean := False;
+      Has_Trust_Anchor     : Boolean := False;
+      Trust_Anchor         : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
+      Trust_Anchor_Emb     : Boolean := False;
+      Manifest_Signed      : Boolean := False;
       Self_Test_Verify     : Boolean := False)
    is
       Kernel_Addr    : Unsigned_64 := 0;
@@ -349,9 +363,13 @@ package body Boot_Main is
       ELF_St         : ELF_Loader.Status;
       use type ELF_Loader.Status;
    begin
-      if Require_Digests and then (not Has_Kernel_Hash or else (Initrd_Path'Length > 0 and then not Has_Initrd_Hash)) then
+      if Require_Digests
+        and then (not Has_Kernel_Hash
+                  or else (Initrd_Path'Length > 0 and then not Has_Initrd_Hash)
+                  or else (Extra_Mod_Path'Length > 0 and then not Has_Extra_Hash))
+      then
          UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: require-digests is set but SHA-256 pin is missing");
-         if Self_Test_Verify then
+         if Self_Test_Verify or else Secure_Boot_On or else Trust_Anchor_Emb then
             UEFI.Shutdown;
          end if;
          return;
@@ -391,6 +409,17 @@ package body Boot_Main is
             UEFI.Put_Line ("cubit-boot: ERROR failed to load extra module from ESP");
             return;
          end if;
+         if Has_Extra_Hash or else Require_Digests then
+            Verify_And_Maybe_Inflate
+              ("extra-module", Extra_Addr, Extra_Size, Max_Initrd_Bytes,
+               Require_Digests, Has_Extra_Hash, Extra_Hash_Hex,
+               False, [others => '0'],
+               Self_Test_Verify or else Secure_Boot_On or else Trust_Anchor_Emb, OK);
+            if not OK then
+               return;
+            end if;
+         end if;
+         Measure_Artifact (Extra_Addr, Extra_Size, "cubit-extra-module");
          UEFI.Put ("cubit-boot: extra module ");
          UEFI.Put (Extra_Mod_Name);
          UEFI.Put (" ");
@@ -595,6 +624,19 @@ package body Boot_Main is
             return;
          end if;
 
+         if Has_Trust_Anchor then
+            CuBit_Boot_Info.Set_Trust_Anchor
+              (Block           => Boot_Info,
+               Anchor          => Trust_Anchor,
+               Embedded        => Trust_Anchor_Emb,
+               Manifest_Signed => Manifest_Signed,
+               OK              => OK);
+            if not OK then
+               UEFI.Put_Line ("cubit-boot: ERROR recording boot trust anchor");
+               return;
+            end if;
+         end if;
+
          Boot_Picker.Show_Status (GOP, "Handing off to CuBitOS kernel (64-bit)...");
          UEFI.Put ("cubit-boot: exiting UEFI Boot Services and handing off to CuBit (boot_info=");
          UEFI.Put_Hex64 (Boot_Info_Addr);
@@ -790,8 +832,18 @@ package body Boot_Main is
       Needs_Write : Boolean := False;
       Sel_Idx     : Natural := 0;
       Zero_Hex    : constant Boot_Config.SHA256_Hex := [others => '0'];
+      Slot_Copy   : Boot_Policy.Embedded_Slot_Bytes_Array := [others => 0];
+      Embedded    : Boot_Policy.Decoded_Embedded_Anchor;
+      Emb_KID_OK  : Boolean := False;
+      SB_On       : Boolean := False;
+      Policy      : Boot_Policy.Policy_Decision;
+      Handoff_TA  : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
+      Has_TA      : Boolean := False;
       use type Boot_Config.Parse_Status;
       use type Boot_Config.Boot_Mode;
+      use type Boot_Policy.Anchor_Source;
+      use type Boot_Policy.Embedded_Decode_Status;
+      use type Boot_Policy.Policy_Verdict;
       use type Boot_State.Boot_Decision;
    begin
       UEFI.Initialize (Image_Handle, System_Table);
@@ -837,6 +889,25 @@ package body Boot_Main is
          UEFI.Put_Line ("unknown");
       end if;
 
+      SB_On := SB.Secure_Boot_Known and then SB.Secure_Boot_On;
+
+      --  Read and validate the Authenticode-covered embedded Trust Anchor slot
+      for I in Boot_Policy.Slot_Index loop
+         Slot_Copy (I) := Embedded_Anchor_Raw (I);
+      end loop;
+      Boot_Policy.Decode_Embedded_Anchor (Slot_Copy, Embedded);
+      if Embedded.Status = Boot_Policy.Anchor_Present then
+         Emb_KID_OK := Boot_Signature.Compute_Key_ID (Embedded.Ed25519) = Embedded.Key_ID;
+         UEFI.Put ("cubit-boot: TrustAnchor=embedded (Ed25519 key_id=");
+         UEFI.Put_Hex64 (Embedded.Key_ID);
+         UEFI.Put (if Emb_KID_OK then ")" else ", KEY_ID MISMATCH!)");
+         UEFI.Put_Line ("");
+      elsif Embedded.Status = Boot_Policy.Anchor_Malformed then
+         UEFI.Put_Line ("cubit-boot: TrustAnchor=MALFORMED");
+      else
+         UEFI.Put_Line ("cubit-boot: TrustAnchor=none (unanchored dev build)");
+      end if;
+
       if GOP.Present then
          UEFI.Put ("cubit-boot: GOP mode ");
          UEFI.Put_U64 (Unsigned_64 (GOP.Mode_Index));
@@ -872,62 +943,122 @@ package body Boot_Main is
       end if;
 
       UEFI.Read_ESP_File ("\EFI\CUBIT\BOOT.CCL", G_Config_Raw, Raw_Len, Read_OK);
-      if not Read_OK or else Raw_Len = 0 then
-         UEFI.Put_Line ("cubit-boot: \EFI\CUBIT\BOOT.CCL absent; using default \BOOT\KERNEL + \BOOT\INITRD.IMG");
-         Launch_Kernel ("\BOOT\KERNEL", "\BOOT\INITRD.IMG", False,
-                        False, Zero_Hex, False, Zero_Hex,
-                        False, Zero_Hex, False, Zero_Hex, GOP);
-         return 16#8000_0000_0000_000E#;
-      end if;
+      declare
+         Manifest_Present : constant Boolean := Read_OK and then Raw_Len > 0;
+         ESP_Pub_Exists   : constant Boolean := UEFI.ESP_File_Exists ("\EFI\CUBIT\BOOT.PUB");
+         ESP_Sig_Exists   : constant Boolean := UEFI.ESP_File_Exists ("\EFI\CUBIT\BOOT.SIG");
+         Pub_Raw          : String (1 .. 256) := [others => ' '];
+         Sig_Raw          : String (1 .. 256) := [others => ' '];
+         Pub_Len          : Natural := 0;
+         Sig_Len          : Natural := 0;
+         Pub_Read_OK      : Boolean := False;
+         Sig_Read_OK      : Boolean := False;
+         Pub_Parsed_OK    : Boolean := False;
+         Sig_Parsed_OK    : Boolean := False;
+         Pub_Key          : Boot_Signature.Public_Key := [others => 0];
+         Sig_Val          : Boot_Signature.Signature  := [others => 0];
+         Pub_Matches_Emb  : Boolean := False;
+         Sig_Valid        : Boolean := False;
+         Active_Key       : Boot_Signature.Public_Key := [others => 0];
+         Active_Key_ID    : Unsigned_64 := 0;
+      begin
+         if Manifest_Present then
+            UEFI.Put ("cubit-boot: read \EFI\CUBIT\BOOT.CCL (");
+            UEFI.Put_U64 (Unsigned_64 (Raw_Len));
+            UEFI.Put_Line (" bytes)");
+            Measure_Artifact
+              (Unsigned_64 (To_Integer (G_Config_Raw'Address)), Unsigned_64 (Raw_Len), "boot.ccl");
+         end if;
 
-      UEFI.Put ("cubit-boot: read \EFI\CUBIT\BOOT.CCL (");
-      UEFI.Put_U64 (Unsigned_64 (Raw_Len));
-      UEFI.Put_Line (" bytes)");
-      Measure_Artifact (Unsigned_64 (To_Integer (G_Config_Raw'Address)), Unsigned_64 (Raw_Len), "boot.ccl");
+         if ESP_Pub_Exists then
+            UEFI.Read_ESP_File ("\EFI\CUBIT\BOOT.PUB", Pub_Raw, Pub_Len, Pub_Read_OK);
+            if Pub_Read_OK and then Pub_Len > 0 then
+               Boot_Signature.Decode_Hex_Key (Pub_Raw (1 .. Pub_Len), Pub_Key, Pub_Parsed_OK);
+            end if;
+         end if;
 
-      --  Stage-1 Ed25519 manifest signature check (SPARKTLSCrypto.Ed25519)
-      if UEFI.ESP_File_Exists ("\EFI\CUBIT\BOOT.PUB")
-        or else UEFI.ESP_File_Exists ("\EFI\CUBIT\BOOT.SIG")
-      then
-         declare
-            Pub_Raw  : String (1 .. 256) := [others => ' '];
-            Sig_Raw  : String (1 .. 256) := [others => ' '];
-            Pub_Len  : Natural := 0;
-            Sig_Len  : Natural := 0;
-            Pub_OK   : Boolean := False;
-            Sig_OK   : Boolean := False;
-            Pub_Key  : Boot_Signature.Public_Key;
-            Sig_Val  : Boot_Signature.Signature;
-         begin
-            UEFI.Read_ESP_File ("\EFI\CUBIT\BOOT.PUB", Pub_Raw, Pub_Len, Pub_OK);
-            UEFI.Read_ESP_File ("\EFI\CUBIT\BOOT.SIG", Sig_Raw, Sig_Len, Sig_OK);
-            if not Pub_OK or else not Sig_OK then
-               UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: missing BOOT.PUB or BOOT.SIG");
-               UEFI.Shutdown;
-               return 16#8000_0000_0000_001A#;
+         if ESP_Sig_Exists then
+            UEFI.Read_ESP_File ("\EFI\CUBIT\BOOT.SIG", Sig_Raw, Sig_Len, Sig_Read_OK);
+            if Sig_Read_OK and then Sig_Len > 0 then
+               Boot_Signature.Decode_Hex_Signature (Sig_Raw (1 .. Sig_Len), Sig_Val, Sig_Parsed_OK);
             end if;
-            Boot_Signature.Decode_Hex_Key (Pub_Raw (1 .. Pub_Len), Pub_Key, Pub_OK);
-            Boot_Signature.Decode_Hex_Signature (Sig_Raw (1 .. Sig_Len), Sig_Val, Sig_OK);
-            if not Pub_OK or else not Sig_OK then
-               UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: malformed Ed25519 key or signature");
-               UEFI.Shutdown;
-               return 16#8000_0000_0000_001A#;
+         end if;
+
+         if Embedded.Status = Boot_Policy.Anchor_Present and then Emb_KID_OK then
+            if Pub_Parsed_OK then
+               Pub_Matches_Emb := Boot_Policy.Keys_Equal (Pub_Key, Embedded.Ed25519);
             end if;
-            if not Boot_Signature.Verify_Manifest (G_Config_Raw (1 .. Raw_Len), Sig_Val, Pub_Key) then
-               UEFI.Put_Line ("cubit-boot: SECURITY REFUSAL: BOOT.CCL Ed25519 signature invalid");
-               Boot_Picker.Show_Error
-                 (GOP, "Security Refusal", "EFI/CUBIT/BOOT.CCL Ed25519 signature is invalid.");
-               UEFI.Shutdown;
-               return 16#8000_0000_0000_001A#;
+            if Manifest_Present and then Sig_Parsed_OK then
+               Sig_Valid := Boot_Signature.Verify_Manifest
+                 (G_Config_Raw (1 .. Raw_Len), Sig_Val, Embedded.Ed25519);
             end if;
-            UEFI.Put_Line ("cubit-boot: BOOT.CCL Ed25519 signature verified OK (SPARKTLSCrypto.Ed25519)");
-         end;
-      end if;
+         elsif Manifest_Present and then Pub_Parsed_OK and then Sig_Parsed_OK then
+            Sig_Valid := Boot_Signature.Verify_Manifest
+              (G_Config_Raw (1 .. Raw_Len), Sig_Val, Pub_Key);
+         end if;
+
+         Policy := Boot_Policy.Evaluate
+           (Secure_Boot_On      => SB_On,
+            Embedded_Status     => Embedded.Status,
+            Embedded_Key_ID_OK  => Emb_KID_OK,
+            Manifest_Present    => Manifest_Present,
+            ESP_Pub_Exists      => ESP_Pub_Exists,
+            ESP_Sig_Exists      => ESP_Sig_Exists,
+            ESP_Pub_Parsed_OK   => Pub_Parsed_OK,
+            ESP_Sig_Parsed_OK   => Sig_Parsed_OK,
+            ESP_Pub_Matches_Emb => Pub_Matches_Emb,
+            Signature_Valid     => Sig_Valid);
+
+         if not Boot_Policy.Is_Allowed (Policy.Verdict) then
+            UEFI.Put ("cubit-boot: SECURITY REFUSAL: ");
+            UEFI.Put_Line (Boot_Policy.Verdict_Message (Policy.Verdict));
+            Boot_Picker.Show_Error
+              (GOP, "Security Refusal", Boot_Policy.Verdict_Message (Policy.Verdict));
+            UEFI.Shutdown;
+            return 16#8000_0000_0000_001A#;
+         end if;
+
+         if Policy.Verdict = Boot_Policy.Allow_Signed_Boot then
+            if Policy.Source = Boot_Policy.Embedded_Anchor then
+               Active_Key    := Embedded.Ed25519;
+               Active_Key_ID := Embedded.Key_ID;
+               UEFI.Put_Line
+                 ("cubit-boot: BOOT.CCL Ed25519 signature verified OK against embedded Secure Boot anchor (SPARKTLSCrypto.Ed25519)");
+            else
+               Active_Key    := Pub_Key;
+               Active_Key_ID := Boot_Signature.Compute_Key_ID (Pub_Key);
+               UEFI.Put_Line
+                 ("cubit-boot: BOOT.CCL Ed25519 signature verified OK (SPARKTLSCrypto.Ed25519)");
+            end if;
+
+            Has_TA := True;
+            Handoff_TA :=
+              (Algorithm => CuBit_Boot_Info.Trust_Alg_Ed25519,
+               Key_Bytes => 32,
+               Reserved  => 0,
+               Key_ID    => Active_Key_ID,
+               Key_Data  => [others => 0]);
+            for I in 0 .. 31 loop
+               Handoff_TA.Key_Data (I) := Active_Key (SPARKNaCl.Index_32 (I));
+            end loop;
+         end if;
+
+         if not Manifest_Present then
+            UEFI.Put_Line ("cubit-boot: \EFI\CUBIT\BOOT.CCL absent; using default \BOOT\KERNEL + \BOOT\INITRD.IMG");
+            Launch_Kernel ("\BOOT\KERNEL", "\BOOT\INITRD.IMG", False,
+                           False, Zero_Hex, False, Zero_Hex,
+                           False, Zero_Hex, False, Zero_Hex, GOP);
+            return 16#8000_0000_0000_000E#;
+         end if;
+      end;
 
       Boot_Config.Parse (G_Config_Raw (1 .. Raw_Len), Config, Status);
       if Status /= Boot_Config.Valid then
          UEFI.Put ("cubit-boot: ERROR parsing boot.ccl: ");
          UEFI.Put_Line (Boot_Config.Status_Image (Status));
+         if SB_On or else Policy.Embedded_Origin then
+            UEFI.Shutdown;
+         end if;
          return 16#8000_0000_0000_0002#;
       end if;
 
@@ -1049,7 +1180,9 @@ package body Boot_Main is
             end if;
 
             declare
-               G : Boot_Config.Generation_Entry renames Config.Generations (Chosen_Idx);
+               G                 : Boot_Config.Generation_Entry renames Config.Generations (Chosen_Idx);
+               Effective_Digests : constant Boolean :=
+                 Config.Require_Digests or else Policy.Force_Require_Digests;
             begin
                UEFI.Put ("cubit-boot: selected kernel=");
                UEFI.Put (G.Kernel.Data (1 .. G.Kernel.Length));
@@ -1063,16 +1196,27 @@ package body Boot_Main is
                UEFI.Put_Line ("");
 
                if Chosen_Mode = Boot_Config.Self_Test then
-                  if G.Has_Kernel_SHA256 or else Config.Require_Digests then
+                  if G.Has_Kernel_SHA256 or else Effective_Digests then
                      Launch_Kernel
                        (G.Kernel.Data (1 .. G.Kernel.Length),
                         G.Initrd.Data (1 .. G.Initrd.Length),
-                        Config.Require_Digests,
+                        Effective_Digests,
                         G.Has_Kernel_SHA256, G.Kernel_SHA256,
                         G.Has_Kernel_Raw_SHA256, G.Kernel_Raw_SHA256,
                         G.Has_Initrd_SHA256, G.Initrd_SHA256,
                         G.Has_Initrd_Raw_SHA256, G.Initrd_Raw_SHA256,
-                        GOP, Self_Test_Verify => True);
+                        GOP,
+                        Extra_Mod_Path   => G.Extra_Module_Path.Data (1 .. G.Extra_Module_Path.Length),
+                        Extra_Mod_Name   => G.Extra_Module_Name.Data (1 .. G.Extra_Module_Name.Length),
+                        Has_Extra_Hash   => G.Has_Extra_SHA256,
+                        Extra_Hash_Hex   => G.Extra_SHA256,
+                        Boot_Generation  => G.Number,
+                        Secure_Boot_On   => SB_On,
+                        Has_Trust_Anchor => Has_TA,
+                        Trust_Anchor     => Handoff_TA,
+                        Trust_Anchor_Emb => Policy.Embedded_Origin,
+                        Manifest_Signed  => Policy.Manifest_Signed,
+                        Self_Test_Verify => True);
                      return UEFI.EFI_Success;
                   end if;
                   UEFI.Put_Line ("CUBIT-BOOT: PASS");
@@ -1084,16 +1228,22 @@ package body Boot_Main is
                Launch_Kernel
                  (G.Kernel.Data (1 .. G.Kernel.Length),
                   G.Initrd.Data (1 .. G.Initrd.Length),
-                  Config.Require_Digests,
+                  Effective_Digests,
                   G.Has_Kernel_SHA256, G.Kernel_SHA256,
                   G.Has_Kernel_Raw_SHA256, G.Kernel_Raw_SHA256,
                   G.Has_Initrd_SHA256, G.Initrd_SHA256,
                   G.Has_Initrd_Raw_SHA256, G.Initrd_Raw_SHA256,
                   GOP,
-                  Extra_Mod_Path  => G.Extra_Module_Path.Data (1 .. G.Extra_Module_Path.Length),
-                  Extra_Mod_Name  => G.Extra_Module_Name.Data (1 .. G.Extra_Module_Name.Length),
-                  Boot_Generation => G.Number,
-                  Secure_Boot_On  => SB.Secure_Boot_Known and then SB.Secure_Boot_On);
+                  Extra_Mod_Path   => G.Extra_Module_Path.Data (1 .. G.Extra_Module_Path.Length),
+                  Extra_Mod_Name   => G.Extra_Module_Name.Data (1 .. G.Extra_Module_Name.Length),
+                  Has_Extra_Hash   => G.Has_Extra_SHA256,
+                  Extra_Hash_Hex   => G.Extra_SHA256,
+                  Boot_Generation  => G.Number,
+                  Secure_Boot_On   => SB_On,
+                  Has_Trust_Anchor => Has_TA,
+                  Trust_Anchor     => Handoff_TA,
+                  Trust_Anchor_Emb => Policy.Embedded_Origin,
+                  Manifest_Signed  => Policy.Manifest_Signed);
             end;
          end;
       end if;

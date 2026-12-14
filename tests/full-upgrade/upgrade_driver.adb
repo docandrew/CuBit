@@ -1,0 +1,380 @@
+------------------------------------------------------------------------------
+--  CuBit Full-System Rebootless Upgrade & Rollback E2E Driver
+--  Copyright (C) 2026 Jon Andrew
+--
+--  Drives an entire multi-component system upgrade & atomic rollback strictly
+--  from userspace via snapshots.svc -> procmgr -> CAP_KERNEL_UPGRADE +
+--  Service_Switches (ZERO kernel test probes, ZERO reboots):
+--    1. Negative check: unsigned/tampered kernel REFUSED by boot-locked kernel
+--    2. Live kernel hot-swap 0.1.0 -> 0.2.0 (Ed25519 verified against
+--       Authenticode-bound Secure Boot anchor, i6300esb armed & disarmed)
+--    3. Live userspace service replacement (clock.svc) on top of Kernel 0.2.0
+--    4. Atomic multi-component rollback (Switch_To 0): reverts BOTH clock.svc
+--       AND com.cubit-os.kernel (0.2.0 -> 0.1.0, gen=2) in one transaction!
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Interfaces; use Interfaces;
+with CuBit.Console_Route;
+with CuBit.Filesystems; use CuBit.Filesystems;
+with CuBit.Handles;
+with CuBit.Handles.Test_Consoles;
+with CuBit.Log;
+with CuBit.Memory_Loans;
+with CuBit.Messages; use CuBit.Messages;
+with CuBit.Snapshot_Client;
+with CuBit.Snapshot_Protocol;
+with CuBit.System_Facts;
+with CuBit.Waits;
+with Startup;
+
+procedure Upgrade_Driver is
+   package SC renames CuBit.Snapshot_Client;
+   package SP renames CuBit.Snapshot_Protocol;
+   package SF renames CuBit.System_Facts;
+
+   LF : constant Character := ASCII.LF;
+
+   --  System_Snapshots.Store.Switch_Outcome'Pos values
+   Outcome_Activated : constant Unsigned_64 := 0;
+
+   --  System_Publications.Boot_Sec_* flags
+   Sec_SB_On     : constant Unsigned_64 := 16#01#;
+   Sec_Enrolled  : constant Unsigned_64 := 16#02#;
+   Sec_Embedded  : constant Unsigned_64 := 16#04#;
+   Sec_Locked    : constant Unsigned_64 := 16#10#;
+   Sec_Full_SB   : constant Unsigned_64 := Sec_SB_On or Sec_Enrolled or Sec_Embedded or Sec_Locked;
+
+   procedure Write_Console (Text : String) is
+      TC : constant CuBit.Handles.Test_Console := Startup.Test_Console;
+      Res : CuBit.Handles.Test_Consoles.Outcome;
+      pragma Unreferenced (Res);
+   begin
+      if CuBit.Handles.Valid (TC) then
+         Res := CuBit.Handles.Test_Consoles.Write (TC, Text);
+      end if;
+   end Write_Console;
+
+   procedure Say (Line : String) is
+   begin
+      CuBit.Log.Info ("full-upgrade: " & Line);
+      Write_Console ("full-upgrade: " & Line & LF);
+   end Say;
+
+   procedure Fail (Line : String) is
+   begin
+      CuBit.Log.Warning ("full-upgrade: FAIL: " & Line);
+      Write_Console ("full-upgrade: FAIL: " & Line & LF);
+   end Fail;
+
+   function Hex_U64 (V : Unsigned_64) return String is
+      Digits_Hex : constant String := "0123456789abcdef";
+      Out_S : String (1 .. 16);
+      X : Unsigned_64 := V;
+   begin
+      for I in reverse 1 .. 16 loop
+         Out_S (I) := Digits_Hex (Natural (X and 16#F#) + 1);
+         X := Shift_Right (X, 4);
+      end loop;
+      return "0x" & Out_S;
+   end Hex_U64;
+
+   function Ver_Text (Packed : Unsigned_64) return String is
+      Maj : constant String := Unsigned_64'Image (Shift_Right (Packed, 32) and 16#FFFF#);
+      Min : constant String := Unsigned_64'Image (Shift_Right (Packed, 16) and 16#FFFF#);
+      Pat : constant String := Unsigned_64'Image (Packed and 16#FFFF#);
+   begin
+      return Maj (Maj'First + 1 .. Maj'Last) & "." &
+             Min (Min'First + 1 .. Min'Last) & "." &
+             Pat (Pat'First + 1 .. Pat'Last);
+   end Ver_Text;
+
+   function Read_Plan_File (Text : out String; Length : out Natural) return Boolean is
+      Path : constant String := "@system/upgrade-plan.txt";
+      Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      OK   : Boolean := False;
+      Req  : Message;
+      Tag  : MessageTag;
+      H    : Unsigned_64;
+   begin
+      Length := 0;
+      Text := [others => ' '];
+      CuBit.Memory_Loans.Create_Mapped (1, Loan, OK);
+      if not OK then
+         return False;
+      end if;
+
+      declare
+         Dst : String (1 .. Path'Length) with Import, Address => Loan.Base;
+      begin
+         Dst := Path;
+      end;
+      Req := (tag => (label => OP_OPEN, length => 4, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [0 => 0, 1 => Unsigned_64 (Path'Length), 2 => Unsigned_64 (OPEN_READ_ONLY), 3 => 0],
+              senderDomain => <>);
+      Tag := CuBit.Memory_Loans.Call_Lending (Startup.Filesystem, Req, Loan, Writable => False);
+      if Tag.label /= REPLY_OK then
+         CuBit.Memory_Loans.Close (Loan);
+         return False;
+      end if;
+      H := Req.words (0);
+
+      Req := (tag => (label => OP_READ_AT, length => 4, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [0 => H, 1 => 0, 2 => Unsigned_64 (Natural'Min (Text'Length, 4096)), 3 => 0],
+              senderDomain => <>);
+      Tag := CuBit.Memory_Loans.Call_Lending (Startup.Filesystem, Req, Loan, Writable => True);
+      if Tag.label = REPLY_OK then
+         Length := Natural'Min (Text'Length, Natural (Req.words (0)));
+         if Length > 0 then
+            declare
+               Src : String (1 .. Length) with Import, Address => Loan.Base;
+            begin
+               Text (Text'First .. Text'First + Length - 1) := Src;
+            end;
+         end if;
+      end if;
+
+      Req := (tag => (label => OP_CLOSE, length => 1, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0, words => [0 => H, others => 0], senderDomain => <>);
+      Tag := capCall (Startup.Filesystem, Req, Wait_Forever);
+      CuBit.Memory_Loans.Close (Loan);
+      return Length >= 192;
+   end Read_Plan_File;
+
+   procedure Extract_Line
+     (Buf : String; Len : Natural; Line_No : Positive;
+      Out_Hex : out String; OK : out Boolean)
+   is
+      Cur_Line : Positive := 1;
+      Pos      : Natural := Buf'First;
+      Start    : Natural := Buf'First;
+      Stop     : Natural := 0;
+   begin
+      Out_Hex := [others => '0'];
+      OK := False;
+      while Pos <= Buf'First + Len - 1 loop
+         if Buf (Pos) = LF then
+            if Cur_Line = Line_No then
+               Stop := Pos - 1;
+               exit;
+            end if;
+            Cur_Line := Cur_Line + 1;
+            Start := Pos + 1;
+         end if;
+         Pos := Pos + 1;
+      end loop;
+      if Stop = 0 and then Cur_Line = Line_No and then Start <= Buf'First + Len - 1 then
+         Stop := Buf'First + Len - 1;
+      end if;
+      if Stop >= Start and then Stop - Start + 1 = 64 then
+         Out_Hex := Buf (Start .. Stop);
+         OK := True;
+      end if;
+   end Extract_Line;
+
+   Plan_Text : String (1 .. 512) := [others => ' '];
+   Plan_Len  : Natural := 0;
+   Bad_K_Hex, Good_K_Hex, Clock_Hex : String (1 .. 64) := [others => '0'];
+   L1_OK, L2_OK, L3_OK : Boolean := False;
+
+   Cur, Lat, Rem_S : Unsigned_64 := 0;
+   Try_On, OK      : Boolean := False;
+   Ignore_U        : Unsigned_64;
+   pragma Unreferenced (Ignore_U);
+
+   PM_PID_0, Snap_PID_0, Clock_PID_0 : Unsigned_64 := 0;
+   Clock_PID_1, Clock_PID_2          : Unsigned_64 := 0;
+   KeyID_0, Sec_0                    : Unsigned_64 := 0;
+   SB_Enforced                       : Boolean := False;
+
+   Outcome, Detail, New_Cur : Unsigned_64 := 0;
+   Msg_Buf : String (1 .. 512) := [others => ' '];
+   Msg_Len : Natural := 0;
+begin
+   CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.Exit_On_Stop;
+
+   --  Wait briefly for snapshots.svc and clock.svc to finish startup registration.
+   for Attempt in 1 .. 40 loop
+      if SF.Registered (SP.Service_Role) /= 0
+        and then SF.Registered (DRIVER_CLOCK) /= 0
+        and then SF.Registered (DRIVER_PROCMGR) /= 0
+      then
+         exit;
+      end if;
+      Ignore_U := CuBit.Waits.Sleep_For (100);
+   end loop;
+
+   SC.Bind (Observer => Startup.Snapshots_Observer, Control => Startup.Snapshots_Control);
+   if not SC.Has_Control then
+      Fail ("missing snapshots-control endpoint");
+      return;
+   end if;
+
+   SC.Status (Cur, Lat, Try_On, Rem_S, OK);
+   if not OK then
+      Fail ("snapshots.svc Status failed");
+      return;
+   end if;
+
+   if not Read_Plan_File (Plan_Text, Plan_Len) then
+      Fail ("could not read @system/upgrade-plan.txt");
+      return;
+   end if;
+   Extract_Line (Plan_Text, Plan_Len, 1, Bad_K_Hex, L1_OK);
+   Extract_Line (Plan_Text, Plan_Len, 2, Good_K_Hex, L2_OK);
+   Extract_Line (Plan_Text, Plan_Len, 3, Clock_Hex, L3_OK);
+   if not (L1_OK and then L2_OK and then L3_OK) then
+      Fail ("malformed @system/upgrade-plan.txt");
+      return;
+   end if;
+
+   PM_PID_0    := SF.Registered (DRIVER_PROCMGR);
+   Snap_PID_0  := SF.Registered (SP.Service_Role);
+   Clock_PID_0 := SF.Registered (DRIVER_CLOCK);
+   Sec_0       := SF.Kernel_Boot_Security_Flags;
+   KeyID_0     := SF.Kernel_Trust_Anchor_Key_ID;
+   SB_Enforced := (Sec_0 and Sec_Full_SB) = Sec_Full_SB;
+
+   Say ("BEFORE: com.cubit-os.kernel " & Ver_Text (SF.Kernel_Version_Packed) &
+        " gen=" & Unsigned_64'Image (SF.Kernel_Swap_Generation) &
+        " phys=" & Hex_U64 (SF.Kernel_Phys_Base) &
+        " sec=" & Hex_U64 (Sec_0) &
+        " key_id=" & Hex_U64 (KeyID_0) &
+        " procmgr_pid=" & Unsigned_64'Image (PM_PID_0) &
+        " snapshots_pid=" & Unsigned_64'Image (Snap_PID_0) &
+        " clock_pid=" & Unsigned_64'Image (Clock_PID_0));
+
+   if Ver_Text (SF.Kernel_Version_Packed) /= "0.1.0" or else SF.Kernel_Swap_Generation /= 0 then
+      Fail ("unexpected initial kernel version or generation");
+      return;
+   end if;
+
+   --  Check 1: When boot-locked (SecureBoot=on / embedded anchor), an unsigned
+   --  or wrong-key kernel candidate MUST be refused fail-closed!
+   if SB_Enforced then
+      Say ("Check 1: submitting unsigned kernel candidate under boot-locked SecureBoot=on (MUST REFUSE)...");
+      SC.Activate_Digest
+        (Service => "com.cubit-os.kernel", Hex_Digest => Bad_K_Hex,
+         Try_Seconds => 0, Label => "Bad Unsigned Kernel",
+         Outcome => Outcome, Detail => Detail, Current => New_Cur,
+         Message => Msg_Buf, Msg_Length => Msg_Len, OK => OK);
+      if OK and then Outcome = Outcome_Activated then
+         Fail ("unsigned kernel was ACCEPTED under boot-locked SecureBoot=on!");
+         return;
+      end if;
+      if SF.Kernel_Swap_Generation /= 0 then
+         Fail ("swap generation changed after refused unsigned kernel");
+         return;
+      end if;
+      Say ("Check 1 PASS: unsigned kernel REFUSED fail-closed (" & Msg_Buf (1 .. Msg_Len) & ")");
+   end if;
+
+   --  Check 2: Live userspace-driven 4-CPU SMP kernel hot-swap 0.1.0 -> 0.2.0
+   Say ("Check 2: activating com.cubit-os.kernel 0.2.0 via snapshots.svc -> procmgr -> CAP_KERNEL_UPGRADE...");
+   SC.Activate_Digest
+     (Service => "com.cubit-os.kernel", Hex_Digest => Good_K_Hex,
+      Try_Seconds => 0, Label => "Kernel 0.2.0 Live Upgrade",
+      Outcome => Outcome, Detail => Detail, Current => New_Cur,
+      Message => Msg_Buf, Msg_Length => Msg_Len, OK => OK);
+   if not OK or else Outcome /= Outcome_Activated then
+      Fail ("kernel 0.2.0 upgrade failed: outcome=" & Unsigned_64'Image (Outcome) &
+            " msg=" & Msg_Buf (1 .. Msg_Len));
+      return;
+   end if;
+
+   Say ("AFTER KERNEL UPGRADE: com.cubit-os.kernel " & Ver_Text (SF.Kernel_Version_Packed) &
+        " gen=" & Unsigned_64'Image (SF.Kernel_Swap_Generation) &
+        " phys=" & Hex_U64 (SF.Kernel_Phys_Base) &
+        " sec=" & Hex_U64 (SF.Kernel_Boot_Security_Flags) &
+        " key_id=" & Hex_U64 (SF.Kernel_Trust_Anchor_Key_ID));
+
+   if Ver_Text (SF.Kernel_Version_Packed) /= "0.2.0"
+     or else SF.Kernel_Swap_Generation /= 1
+     or else SF.Kernel_Phys_Base < 16#1000_0000#
+   then
+      Fail ("Facts_Page did not reflect live Kernel 0.2.0 gen=1");
+      return;
+   end if;
+   if SB_Enforced and then
+     ((SF.Kernel_Boot_Security_Flags and Sec_Full_SB) /= Sec_Full_SB
+      or else SF.Kernel_Trust_Anchor_Key_ID /= KeyID_0)
+   then
+      Fail ("Kernel 0.2.0 lost boot-locked Secure Boot trust anchor!");
+      return;
+   end if;
+   if SF.Registered (DRIVER_PROCMGR) /= PM_PID_0
+     or else SF.Registered (SP.Service_Role) /= Snap_PID_0
+   then
+      Fail ("procmgr or snapshots.svc PID changed across kernel hot-swap!");
+      return;
+   end if;
+   Say ("Check 2 PASS: live userspace-driven kernel hot-swap 0.1.0 -> 0.2.0 (gen=1, same PIDs, anchor preserved)!");
+
+   --  Check 3: Live userspace service replacement (clock.svc) on Kernel 0.2.0
+   Say ("Check 3: live-replacing clock.svc on top of hot-swapped Kernel 0.2.0...");
+   SC.Activate_Digest
+     (Service => "clock.svc", Hex_Digest => Clock_Hex,
+      Try_Seconds => 0, Label => "Clock v2 Live Upgrade",
+      Outcome => Outcome, Detail => Detail, Current => New_Cur,
+      Message => Msg_Buf, Msg_Length => Msg_Len, OK => OK);
+   if not OK or else Outcome /= Outcome_Activated then
+      Fail ("clock.svc live replacement failed: outcome=" & Unsigned_64'Image (Outcome) &
+            " msg=" & Msg_Buf (1 .. Msg_Len));
+      return;
+   end if;
+   Clock_PID_1 := SF.Registered (DRIVER_CLOCK);
+   if Clock_PID_1 = 0 or else Clock_PID_1 = Clock_PID_0 then
+      Fail ("clock.svc PID did not change after live replacement");
+      return;
+   end if;
+   Say ("Check 3 PASS: clock.svc live-replaced (pid" & Unsigned_64'Image (Clock_PID_0) &
+        " ->" & Unsigned_64'Image (Clock_PID_1) & ") on Kernel 0.2.0!");
+
+   --  Check 4: Atomic multi-component rollback (Switch_To 0): reverts BOTH
+   --  clock.svc AND com.cubit-os.kernel (0.2.0 -> 0.1.0, gen=2) in ONE switch!
+   Say ("Check 4: atomic multi-component rollback Switch_To(0) -> reverting clock.svc + Kernel 0.2.0 -> 0.1.0...");
+   SC.Switch_To
+     (Target => 0, Try_Seconds => 0,
+      Outcome => Outcome, Detail => Detail, Current => New_Cur,
+      Message => Msg_Buf, Msg_Length => Msg_Len, OK => OK);
+   if not OK or else Outcome /= Outcome_Activated or else New_Cur /= 0 then
+      Fail ("atomic rollback Switch_To(0) failed: outcome=" & Unsigned_64'Image (Outcome) &
+            " cur=" & Unsigned_64'Image (New_Cur) & " msg=" & Msg_Buf (1 .. Msg_Len));
+      return;
+   end if;
+
+   Clock_PID_2 := SF.Registered (DRIVER_CLOCK);
+   Say ("AFTER ROLLBACK: com.cubit-os.kernel " & Ver_Text (SF.Kernel_Version_Packed) &
+        " gen=" & Unsigned_64'Image (SF.Kernel_Swap_Generation) &
+        " phys=" & Hex_U64 (SF.Kernel_Phys_Base) &
+        " sec=" & Hex_U64 (SF.Kernel_Boot_Security_Flags) &
+        " key_id=" & Hex_U64 (SF.Kernel_Trust_Anchor_Key_ID) &
+        " clock_pid=" & Unsigned_64'Image (Clock_PID_2));
+
+   if Ver_Text (SF.Kernel_Version_Packed) /= "0.1.0"
+     or else SF.Kernel_Swap_Generation /= 2
+     or else Clock_PID_2 = 0
+     or else Clock_PID_2 = Clock_PID_1
+   then
+      Fail ("atomic rollback did not revert both kernel and clock.svc!");
+      return;
+   end if;
+   if SB_Enforced and then
+     ((SF.Kernel_Boot_Security_Flags and Sec_Full_SB) /= Sec_Full_SB
+      or else SF.Kernel_Trust_Anchor_Key_ID /= KeyID_0)
+   then
+      Fail ("Kernel 0.1.0 lost boot-locked Secure Boot trust anchor after rollback!");
+      return;
+   end if;
+   if SF.Registered (DRIVER_PROCMGR) /= PM_PID_0
+     or else SF.Registered (SP.Service_Role) /= Snap_PID_0
+   then
+      Fail ("procmgr or snapshots.svc PID changed across atomic rollback!");
+      return;
+   end if;
+
+   Say ("Check 4 PASS: atomic multi-component rollback (clock.svc + Kernel 0.2.0 -> 0.1.0, gen=2)!");
+   Say ("FULL-SYSTEM REBOOTLESS UPGRADE + ROLLBACK (USERSPACE-DRIVEN): PASS");
+end Upgrade_Driver;

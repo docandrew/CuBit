@@ -1,0 +1,145 @@
+------------------------------------------------------------------------------
+--  CuBit UEFI Bootloader (cubit-boot)
+--  Copyright (C) 2026 Jon Andrew
+--
+--  @summary
+--  SPARK-proved Secure Boot & embedded trust-anchor admission policy (BOOT-001).
+--
+--  @description
+--  Closes the UEFI Secure Boot -> cubit-boot -> cubit_kernel chain of trust:
+--    1. Decodes the 64-byte Authenticode-covered embedded trust-anchor slot
+--       in BOOTX64.EFI (.rodata) with strict leading/trailing sentinel checks.
+--    2. Enforces fail-closed policy whenever UEFI SecureBoot=on OR an
+--       embedded trust anchor is present:
+--         - SecureBoot=on without an embedded anchor -> REFUSE.
+--         - Missing BOOT.CCL or BOOT.SIG -> REFUSE.
+--         - ESP BOOT.PUB disagreeing with embedded anchor -> REFUSE.
+--         - Invalid Ed25519 signature over BOOT.CCL -> REFUSE.
+--         - Always forces Require_Digests = True and locks Trust_Anchor into
+--           CuBit_Boot_Info for cubit_kernel + live hot-swap enforcement.
+--    3. Preserves unsigned dev-mode ergonomics only when SecureBoot=off AND
+--       no embedded anchor is present AND neither BOOT.PUB nor BOOT.SIG exists.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Interfaces; use Interfaces;
+with CuBit_Boot_Info;
+with SPARKNaCl;
+
+package Boot_Policy with SPARK_Mode => On, Pure is
+
+   Embedded_Slot_Bytes : constant := 64;
+   subtype Slot_Index is Natural range 0 .. Embedded_Slot_Bytes - 1;
+   type Embedded_Slot_Bytes_Array is array (Slot_Index) of Unsigned_8;
+
+   Slot_Version_Current : constant Unsigned_16 := 1;
+   Slot_Flag_Enrolled   : constant Unsigned_16 := 16#0001#;
+
+   type Embedded_Decode_Status is
+     (Anchor_Absent,
+      Anchor_Present,
+      Anchor_Malformed);
+
+   type Decoded_Embedded_Anchor is record
+      Status    : Embedded_Decode_Status := Anchor_Malformed;
+      Algorithm : Unsigned_16            := CuBit_Boot_Info.Trust_Alg_None;
+      Key_Bytes : Unsigned_16            := 0;
+      Key_ID    : Unsigned_64            := 0;
+      Ed25519   : SPARKNaCl.Bytes_32     := [others => 0];
+   end record;
+
+   procedure Decode_Embedded_Anchor
+     (Raw    : Embedded_Slot_Bytes_Array;
+      Anchor : out Decoded_Embedded_Anchor)
+   with Post =>
+     (if Anchor.Status = Anchor_Present then
+        Anchor.Algorithm = CuBit_Boot_Info.Trust_Alg_Ed25519
+        and then Anchor.Key_Bytes = 32
+        and then Anchor.Key_ID /= 0);
+
+   --  Constant-time comparison of two 32-byte Ed25519 public keys.
+   function Keys_Equal (A, B : SPARKNaCl.Bytes_32) return Boolean;
+
+   type Anchor_Source is (No_Anchor, Embedded_Anchor, ESP_Pub_Key);
+
+   type Policy_Verdict is
+     (Allow_Unsigned_Dev,
+      Allow_Signed_Boot,
+      Refuse_Malformed_Embedded_Anchor,
+      Refuse_Secure_Boot_Unanchored,
+      Refuse_Missing_Manifest,
+      Refuse_Missing_Pub_Or_Sig,
+      Refuse_Malformed_Pub_Or_Sig,
+      Refuse_Key_Substitution,
+      Refuse_Invalid_Signature);
+
+   type Policy_Decision is record
+      Verdict               : Policy_Verdict := Refuse_Invalid_Signature;
+      Source                : Anchor_Source  := No_Anchor;
+      Force_Require_Digests : Boolean        := True;
+      Embedded_Origin       : Boolean        := False;
+      Manifest_Signed       : Boolean        := False;
+   end record;
+
+   function Is_Allowed (V : Policy_Verdict) return Boolean is
+     (V in Allow_Unsigned_Dev | Allow_Signed_Boot);
+
+   function Verdict_Message (V : Policy_Verdict) return String is
+     (case V is
+        when Allow_Unsigned_Dev =>
+          "unsigned dev boot permitted (SecureBoot=off, no embedded anchor)",
+        when Allow_Signed_Boot =>
+          "signed BOOT.CCL verified",
+        when Refuse_Malformed_Embedded_Anchor =>
+          "embedded BOOTX64.EFI trust anchor slot is malformed or Key_ID mismatch",
+        when Refuse_Secure_Boot_Unanchored =>
+          "SecureBoot=on requires an Authenticode-bound embedded trust anchor in BOOTX64.EFI",
+        when Refuse_Missing_Manifest =>
+          "missing /EFI/CUBIT/BOOT.CCL while boot signing is enforced",
+        when Refuse_Missing_Pub_Or_Sig =>
+          "missing BOOT.PUB or BOOT.SIG",
+        when Refuse_Malformed_Pub_Or_Sig =>
+          "malformed Ed25519 key or signature",
+        when Refuse_Key_Substitution =>
+          "ESP BOOT.PUB does not match embedded Authenticode-bound trust anchor",
+        when Refuse_Invalid_Signature =>
+          "BOOT.CCL Ed25519 signature invalid");
+
+   --  Pure SPARK policy evaluation proving fail-closed Secure Boot guarantees.
+   function Evaluate
+     (Secure_Boot_On       : Boolean;
+      Embedded_Status      : Embedded_Decode_Status;
+      Embedded_Key_ID_OK   : Boolean;
+      Manifest_Present     : Boolean;
+      ESP_Pub_Exists       : Boolean;
+      ESP_Sig_Exists       : Boolean;
+      ESP_Pub_Parsed_OK    : Boolean;
+      ESP_Sig_Parsed_OK    : Boolean;
+      ESP_Pub_Matches_Emb  : Boolean;
+      Signature_Valid      : Boolean) return Policy_Decision
+   with Post =>
+     --  1. SecureBoot=on can NEVER boot unsigned.
+     (if Secure_Boot_On then Evaluate'Result.Verdict /= Allow_Unsigned_Dev)
+     --  2. SecureBoot=on without a valid embedded anchor ALWAYS refuses.
+     and then (if Secure_Boot_On
+                 and then (Embedded_Status /= Anchor_Present or else not Embedded_Key_ID_OK)
+               then not Is_Allowed (Evaluate'Result.Verdict))
+     --  3. Embedded anchor ALWAYS requires a valid signed manifest, refuses key
+     --     substitution, forces digest pinning, and marks Embedded_Origin.
+     and then (if Embedded_Status = Anchor_Present and then Embedded_Key_ID_OK
+                 and then Is_Allowed (Evaluate'Result.Verdict)
+               then Evaluate'Result.Verdict = Allow_Signed_Boot
+                    and then Evaluate'Result.Source = Embedded_Anchor
+                    and then Evaluate'Result.Force_Require_Digests
+                    and then Evaluate'Result.Embedded_Origin
+                    and then Evaluate'Result.Manifest_Signed
+                    and then Manifest_Present
+                    and then Signature_Valid
+                    and then (not ESP_Pub_Exists or else ESP_Pub_Matches_Emb))
+     --  4. Any Allow_Signed_Boot requires a present manifest and valid signature.
+     and then (if Evaluate'Result.Verdict = Allow_Signed_Boot then
+                 Manifest_Present
+                 and then Signature_Valid
+                 and then Evaluate'Result.Manifest_Signed
+                 and then Evaluate'Result.Source /= No_Anchor);
+
+end Boot_Policy;

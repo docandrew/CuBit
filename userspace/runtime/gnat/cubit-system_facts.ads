@@ -128,5 +128,7 @@ package CuBit.System_Facts is
    function Kernel_Package_ID_Word (Index : Natural) return Unsigned_64;
    function Kernel_Commit_Word (Index : Natural) return Unsigned_64;
    function Kernel_Source_Hash_Word (Index : Natural) return Unsigned_64;
+   function Kernel_Boot_Security_Flags return Unsigned_64;
+   function Kernel_Trust_Anchor_Key_ID return Unsigned_64;
 
 end CuBit.System_Facts;

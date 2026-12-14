@@ -51,6 +51,8 @@ package Boot_Config with SPARK_Mode, Pure is
       Initrd_SHA256         : SHA256_Hex := [others => '0'];
       Has_Initrd_Raw_SHA256 : Boolean    := False;
       Initrd_Raw_SHA256     : SHA256_Hex := [others => '0'];
+      Has_Extra_SHA256      : Boolean    := False;
+      Extra_SHA256          : SHA256_Hex := [others => '0'];
    end record;
 
    subtype Generation_Index is Positive range 1 .. Max_Generations;
@@ -117,7 +119,10 @@ package Boot_Config with SPARK_Mode, Pure is
                                      Is_Lower_Hex (Config.Generations (I).Initrd_SHA256))
                                   and then
                                   (if Config.Generations (I).Has_Initrd_Raw_SHA256 then
-                                     Is_Lower_Hex (Config.Generations (I).Initrd_Raw_SHA256)))
+                                     Is_Lower_Hex (Config.Generations (I).Initrd_Raw_SHA256))
+                                  and then
+                                  (if Config.Generations (I).Has_Extra_SHA256 then
+                                     Is_Lower_Hex (Config.Generations (I).Extra_SHA256)))
                       and then (for some I in 1 .. Config.Count =>
                                   Config.Generations (I).Number = Config.Default_Generation));
 

@@ -60,7 +60,8 @@ package Kernel_Upgrade with SPARK_Mode => Off is
     -- Returns only on pre-resume error or Layer-1 abort-back.
     procedure Commit_Live_Staged
       (Commit_Caller : Process.ThreadID;
-       Result        : out Kernel_Upgrade_ABI.Outcome);
+       Result        : out Kernel_Upgrade_ABI.Outcome;
+       Watchdog_Ms   : Unsigned_32 := 15_000);
 
     -- Entry point called from kmain when boot.asm receives CUBITH01.
     -- Runs Phase-A pure validation (no secondary stack, no shared-state

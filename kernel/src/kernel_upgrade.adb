@@ -117,7 +117,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
     Staged_Order          : BuddyAllocator.Order := 0;
     Running_Kernel_Bytes  : Unsigned_64 := 0;
     Live_Probe_Armed      : Boolean := False;
-    Live_Commit_Armed     : Boolean := False;
+    Live_Commit_Armed       : Boolean     := False;
+    Live_Commit_Watchdog_Ms : Unsigned_32 := 15_000;
     AP_Schedule_Gate_Open : Boolean := False with Atomic;
 
     -- Scratch buffer for ELF_Loader header parsing (static; avoids large stack).
@@ -342,8 +343,9 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         end;
 
         -- Enforce fail-closed FIPS 140-3 crypto-agile signature verification
-        -- whenever a trust anchor is enrolled or a signature envelope is supplied.
-        if Kernel_Crypto.Has_Trust_Anchor or else Sig_Bytes > 0 then
+        -- whenever signing is required (trust anchor enrolled or SecureBoot=on)
+        -- or a signature envelope is supplied.
+        if Kernel_Crypto.Signing_Required or else Sig_Bytes > 0 then
             declare
                 Verified_Alg : Unsigned_16 := Kernel_Signature_ABI.Alg_None;
             begin
@@ -773,7 +775,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
 
     procedure Commit_Live_Staged
       (Commit_Caller : Process.ThreadID;
-       Result        : out ABI.Outcome)
+       Result        : out ABI.Outcome;
+       Watchdog_Ms   : Unsigned_32 := 15_000)
     is
         use type Process.ThreadID;
         use type Process.ProcessMode;
@@ -915,8 +918,10 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         begin
             -- Arm Layer-3 hardware watchdog (Intel 6300ESB) if present, before
             -- BuddyAllocator snapshot so any MMIO page-table frame is captured.
-            if Hotswap_Watchdog.Arm (15_000) then
-                println ("hot-swap: armed Layer-3 i6300esb hardware watchdog (15000 ms)");
+            if Hotswap_Watchdog.Arm (Unsigned_64 (Watchdog_Ms)) then
+                print ("hot-swap: armed Layer-3 i6300esb hardware watchdog (");
+                printd (Watchdog_Ms);
+                println (" ms)");
             end if;
 
             -- Quiesce syscalls + park all online APs in 64-bit long-mode W^X
@@ -1841,8 +1846,23 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         end if;
         Resume_Capsule_Phys := 0;
 
-        -- 11. Advance SPARK upgrade state machine, refresh live Facts_Page
-        --     kernel identity in place, and initialize Upgrade_Lock.
+        -- 11. Re-enroll the boot-authenticated trust anchor from the adopted
+        --     CuBit_Boot_Info.Raw_Block (chain of trust never weakens across
+        --     N consecutive swaps!), advance SPARK upgrade state machine,
+        --     refresh live Facts_Page kernel identity, and initialize lock.
+        Kernel_Crypto.Enroll_From_Boot_Info
+          (Secure_Boot_On  => Boot_Info.Secure_Boot_Enabled,
+           Has_Anchor      => Boot_Info.Has_Trust_Anchor,
+           Embedded        => Boot_Info.Trust_Anchor_Embedded,
+           Manifest_Signed => Boot_Info.Boot_Manifest_Signed,
+           Anchor          => Boot_Info.Boot_Trust_Anchor);
+        if Kernel_Crypto.Has_Trust_Anchor then
+            print ("HOT-SWAP: inherited boot trust anchor (Ed25519 key_id=");
+            print (Kernel_Crypto.Current_Anchor.Key_ID);
+            print (if Kernel_Crypto.Is_Boot_Locked then ", locked)" else ")");
+            println ("");
+        end if;
+
         Running_Kernel_Bytes := Resume_Header.New_Kernel_Bytes;
         Spinlocks.Initialize (Upgrade_Lock);
         KUS.Enter_New_Kernel
@@ -1975,12 +1995,16 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Find_Bundle_Item (2, ELF_Addr, ELF_Len, Has_ELF);
                 Find_Bundle_Item (3, Sig_Addr, Sig_Len, Has_Sig);
                 if Has_PK and then PK_Len = 32 then
-                    declare
-                        PK : SPARKNaCl.Bytes_32 with Import, Address => PK_Addr;
-                    begin
-                        Kernel_Crypto.Enroll_Ed25519_Anchor (PK);
-                        println ("HOT-SWAP PROBE: enrolled FIPS 186-5 Ed25519 trust anchor (fail-closed)");
-                    end;
+                    if Kernel_Crypto.Is_Boot_Locked then
+                        println ("HOT-SWAP PROBE: boot trust anchor already locked from cubit-boot (immutable)");
+                    else
+                        declare
+                            PK : SPARKNaCl.Bytes_32 with Import, Address => PK_Addr;
+                        begin
+                            Kernel_Crypto.Enroll_Ed25519_Anchor (PK);
+                            println ("HOT-SWAP PROBE: enrolled FIPS 186-5 Ed25519 trust anchor (fail-closed)");
+                        end;
+                    end if;
                 end if;
                 if not Has_ELF or else ELF_Len = 0 then
                     println ("HOT-SWAP PROBE: bundle missing Kernel B ELF");
@@ -2196,7 +2220,7 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                   (if Sig_Len > 0 then Base + Storage_Offset (48) else System.Null_Address);
                 ELF_Ptr : constant System.Address := Base + Storage_Offset (48 + Sig_Len);
             begin
-                if Sig_Len > 0 then
+                if Sig_Len > 0 and then not Kernel_Crypto.Is_Boot_Locked then
                     Kernel_Crypto.Enroll_Ed25519_Anchor (PK);
                 end if;
                 println ("HOT-SWAP ROLLBACK PROBE: staging 'hotswap-rollback-kernel' from Awaiting_Confirm (Layer-2 rollback)...");
@@ -2255,7 +2279,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
         println ("hot-swap: userspace Commit worker executing live cutover on CPU 0...");
         Commit_Live_Staged
           (Commit_Caller => PerCPUData.getCurrentThread,
-           Result        => Res);
+           Result        => Res,
+           Watchdog_Ms   => Live_Commit_Watchdog_Ms);
         Spinlocks.enterCriticalSection (Upgrade_Lock);
         Live_Commit_Armed := False;
         Spinlocks.exitCriticalSection (Upgrade_Lock);
@@ -2469,6 +2494,15 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
                 Spinlocks.enterCriticalSection (Upgrade_Lock);
                 if Upgrade_State.Phase = KUS.Staged and then not Live_Commit_Armed then
                     Live_Commit_Armed := True;
+                    if Watchdog_Ms = 0 then
+                        Live_Commit_Watchdog_Ms := 15_000;
+                    elsif Watchdog_Ms < 5_000 then
+                        Live_Commit_Watchdog_Ms := 5_000;
+                    elsif Watchdog_Ms > 60_000 then
+                        Live_Commit_Watchdog_Ms := 60_000;
+                    else
+                        Live_Commit_Watchdog_Ms := Unsigned_32 (Watchdog_Ms);
+                    end if;
                     Target_Gen        := Upgrade_State.Swap_Generation + 1;
                     Can_Start         := True;
                 end if;

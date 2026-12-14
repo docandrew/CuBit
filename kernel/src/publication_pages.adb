@@ -11,6 +11,7 @@ with BuddyAllocator;
 with Boot_Info;
 with Build;
 with CuBit_Kernel_State_ABI;
+with Kernel_Crypto;
 with Kernel_Identity_ABI;
 with Platform_Monotonic;
 with User_Wait;
@@ -193,8 +194,11 @@ is
             Facts.Kernel.Commit_1        := KIA.Pack_ASCII_8 (Build.COMMIT, 9);
             Facts.Kernel.Source_Hash_0   := KIA.Pack_ASCII_8 (Build.HASH, 1);
             Facts.Kernel.Source_Hash_1   := KIA.Pack_ASCII_8 (Build.HASH, 9);
-            Facts.Kernel.Source_Hash_2   := KIA.Pack_ASCII_8 (Build.HASH, 17);
-            Facts.Kernel.Source_Hash_3   := KIA.Pack_ASCII_8 (Build.HASH, 25);
+            Facts.Kernel.Source_Hash_2       := KIA.Pack_ASCII_8 (Build.HASH, 17);
+            Facts.Kernel.Source_Hash_3       := KIA.Pack_ASCII_8 (Build.HASH, 25);
+            Facts.Kernel.Boot_Security_Flags := Kernel_Crypto.Boot_Security_Flags_Word;
+            Facts.Kernel.Trust_Anchor_Key_ID :=
+              (if Kernel_Crypto.Has_Trust_Anchor then Kernel_Crypto.Current_Anchor.Key_ID else 0);
             --  Write Swap_Generation last as the publication commit marker.
             Facts.Kernel.Swap_Generation := Swap_Generation;
         end;

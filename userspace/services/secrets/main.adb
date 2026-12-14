@@ -2142,6 +2142,7 @@ procedure Main is
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.Exit_On_Stop;
    SPARKTLS.RBG.Init (RBG_Ready);
    if not RBG_Ready then
       CuBit.Log.Warning ("secrets: FIPS DRBG/integrity self-test failed; persistence disabled");

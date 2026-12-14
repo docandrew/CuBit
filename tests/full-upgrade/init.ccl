@@ -1,0 +1,9 @@
+# Full-System Rebootless Upgrade E2E Startup Plan
+(startup v1
+  (start "logstore.svc" (test-console approve-declared) (replace graceful))
+  (start "clock.svc" (replace transparent))
+  (start "display.svc" (replace graceful))
+  (start "lexicon.svc" (replace transparent))
+  (start "snapshots.svc" (replace graceful))
+  (start "upgrade-driver.app" (test-console approve-declared))
+)

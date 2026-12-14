@@ -472,7 +472,7 @@ begin
    Check ((Magic and 16#FFFF#) > 16, "magic is not an argument block version");
 
    --  Layout facts the kernel and runtimes rely on.
-   Check (System_Publications.Facts_Page'Size = 256 * 8, "facts page size");
+   Check (System_Publications.Facts_Page'Size = 272 * 8, "facts page size");
    Check (System_Publications.Registry_Page'Size = (1 + 128) * 64, "registry size");
    --  The readiness page's statistics and the thread-count lines (layout 4).
    Check (Readiness_Publication.Readiness_Page'Size = 72 * 8, "readiness page size");

@@ -56,6 +56,7 @@ with CuBit.Handles.Control;
 with CuBit.Handles.Notifications;
 with CuBit.Handles.Boot_Roots;
 with CuBit.Handles.Kernel_Upgrades;
+with CuBit.System_Facts;
 with Kernel_Upgrade_ABI;
 with CuBit.Handles.Lines;
 with CuBit.ACPI_SCI_Route;
@@ -3000,7 +3001,19 @@ procedure main is
       Service : CuBit.Handles.Endpoint;
    begin
       if TLS_Policy_Ready then
-         return TLS_PID = TLS_Policy_PID;
+         if TLS_PID = TLS_Policy_PID then
+            return True;
+         end if;
+         if Valid (TLS_Policy) then
+            declare
+               Ignore_Close : constant HIPC.Close_Result := HIPC.Close (TLS_Policy);
+               pragma Unreferenced (Ignore_Close);
+            begin
+               TLS_Policy := H.No_Endpoint;
+            end;
+         end if;
+         TLS_Policy_Ready := False;
+         TLS_Policy_PID := No_Process;
       end if;
       if TLS_PID = No_Process then
          return False;
@@ -3042,7 +3055,19 @@ procedure main is
       Service : CuBit.Handles.Endpoint;
    begin
       if Metrics_Policy_Ready then
-         return Metrics_PID = Metrics_Policy_PID;
+         if Metrics_PID = Metrics_Policy_PID then
+            return True;
+         end if;
+         if Valid (Metrics_Policy) then
+            declare
+               Ignore_Close : constant HIPC.Close_Result := HIPC.Close (Metrics_Policy);
+               pragma Unreferenced (Ignore_Close);
+            begin
+               Metrics_Policy := H.No_Endpoint;
+            end;
+         end if;
+         Metrics_Policy_Ready := False;
+         Metrics_Policy_PID := No_Process;
       end if;
       if Metrics_PID = No_Process then
          return False;
@@ -10113,6 +10138,214 @@ procedure main is
          Launcher : Launch_State renames Launches.Values (launchIndex (sender));
       begin
          CuBit.Memory_Loans.Close_Mapped (Loan);
+
+         --  First-class live kernel hot-swap (com.cubit-os.kernel) via
+         --  CAP_KERNEL_UPGRADE: stages & verifies candidate ELF64 (+ optional
+         --  FIPS 186-5 .cbsig) in-kernel, commits live SMP cutover, waits for
+         --  Kernel_Swap_Generation to advance in the new kernel, confirms
+         --  healthy (disarming hardware watchdog & reclaiming old kernel RAM),
+         --  and replies SR.Switched directly from inside the new kernel!
+         if Service = "com.cubit-os.kernel" then
+            if Stage then
+               Refuse (SR.Not_Replaceable, "com.cubit-os.kernel uses live hot-swap, not boot staging");
+               return;
+            end if;
+            declare
+               package KU renames CuBit.Handles.Kernel_Upgrades;
+               package KU_ABI renames Kernel_Upgrade_ABI;
+               use type KU_ABI.Outcome;
+               Kernel_Path : constant String :=
+                 (if Program'Length > 0 then Program
+                  else "@system/storehouse/executables/base-kernel");
+               Sig_Path : constant String := Kernel_Path & ".cbsig";
+               Req_Stages : constant Boolean :=
+                 admitLaunch (Launcher, Staging_Probe) in Staged | Staged_Switch_Off
+                 and then (Program'Length = 0 or else launcherReads (Launcher, Program));
+               Allow_Switch : constant Boolean :=
+                 Staged_Launches_Allowed or else Launcher.Signed_Staged_Without_Switch;
+               ELF_Bytes : Unsigned_64 := 0;
+               Sig_Bytes : Unsigned_64 := 0;
+               ELF_Buf   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+               Sig_Buf   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+               ELF_OK    : Boolean := False;
+               Sig_OK    : Boolean := False;
+               Stg_Res   : KU.Stage_Info;
+               Com_Res   : KU.Commit_Info;
+               Wait_Ms   : Unsigned_64 := 0;
+               Landed    : Boolean := False;
+               Aborted   : Boolean := False;
+               K_Reply   : Message := NULL_MESSAGE;
+               Ignore_U  : Unsigned_64;
+               Ignore_O  : KU_ABI.Outcome;
+               pragma Unreferenced (Ignore_U, Ignore_O);
+            begin
+               if not H.Valid (PH.Kernel_Upgrade_Authority) then
+                  Refuse (SR.Not_Granted, "procmgr does not hold CAP_KERNEL_UPGRADE");
+                  return;
+               end if;
+               if not Req_Stages then
+                  Refuse (SR.Not_Granted, "com.cubit-os.kernel -> " & Kernel_Path);
+                  return;
+               end if;
+               if not Allow_Switch then
+                  Refuse (SR.Switch_Off, "com.cubit-os.kernel -> " & Kernel_Path);
+                  return;
+               end if;
+               if SS.Active (Switch) or else Plan_Running then
+                  Refuse (SR.Busy, "com.cubit-os.kernel");
+                  return;
+               end if;
+
+               --  1. Read candidate kernel ELF into a CAP_MEMORY object
+               ELF_Bytes := readFileFromFS (Kernel_Path, File_Request_Deadline_Ms);
+               if ELF_Bytes < 64 or else ELF_Bytes > 16 * 1024 * 1024 then
+                  Refuse ((if Program'Length > 0 then SR.Program_Unreadable else SR.Image_Unreadable),
+                          "com.cubit-os.kernel -> " & Kernel_Path);
+                  return;
+               end if;
+               CuBit.Memory_Loans.Create_Mapped ((ELF_Bytes + 4095) / 4096, ELF_Buf, ELF_OK);
+               if not ELF_OK then
+                  Refuse (SR.Busy, "out of memory staging kernel ELF");
+                  return;
+               end if;
+               declare
+                  subtype Raw_Bytes is Storage_Array (1 .. Storage_Offset (ELF_Bytes));
+                  Src : constant Raw_Bytes with Import, Address => imageBuf;
+                  Dst : Raw_Bytes with Import, Address => ELF_Buf.Base;
+               begin
+                  Dst := Src;
+               end;
+
+               --  2. Read optional detached FIPS 140-3 .cbsig envelope
+               Sig_Bytes := readFileFromFS (Sig_Path, File_Request_Deadline_Ms);
+               if Sig_Bytes >= 128 and then Sig_Bytes <= 8192 then
+                  CuBit.Memory_Loans.Create_Mapped ((Sig_Bytes + 4095) / 4096, Sig_Buf, Sig_OK);
+                  if Sig_OK then
+                     declare
+                        subtype Sig_Raw is Storage_Array (1 .. Storage_Offset (Sig_Bytes));
+                        Src : constant Sig_Raw with Import, Address => imageBuf;
+                        Dst : Sig_Raw with Import, Address => Sig_Buf.Base;
+                     begin
+                        Dst := Src;
+                     end;
+                  else
+                     Sig_Bytes := 0;
+                  end if;
+               else
+                  Sig_Bytes := 0;
+               end if;
+
+               --  3. Stage in-kernel (ELF64 + .note.cubit.hotswap + FIPS signature)
+               Warnings.Inform ("procmgr: hot-swapping com.cubit-os.kernel from " & Kernel_Path &
+                                " (" & Unsigned_64'Image (ELF_Bytes) & " B, sig=" &
+                                Unsigned_64'Image (Sig_Bytes) & " B)");
+               Stg_Res := KU.Stage
+                 (Object    => PH.Kernel_Upgrade_Authority,
+                  ELF_Mem   => ELF_Buf.Mem,
+                  ELF_Bytes => ELF_Bytes,
+                  Sig_Mem   => (if Sig_OK then Sig_Buf.Mem else MO.No_Memory),
+                  Sig_Bytes => Sig_Bytes);
+               CuBit.Memory_Loans.Close (ELF_Buf);
+               if Sig_OK then
+                  CuBit.Memory_Loans.Close (Sig_Buf);
+               end if;
+
+               if not Stg_Res.Answered or else Stg_Res.Outcome /= KU_ABI.OK then
+                  declare
+                     Why : constant SR.Refusal :=
+                       (if not Stg_Res.Answered then SR.Busy
+                        elsif Stg_Res.Outcome = KU_ABI.Bad_Signature then SR.Unsigned_Refused
+                        elsif Stg_Res.Outcome = KU_ABI.Bad_ELF then SR.Program_Unreadable
+                        elsif Stg_Res.Outcome = KU_ABI.ABI_Incompatible then SR.Manifest_Changed
+                        elsif Stg_Res.Outcome = KU_ABI.Not_Permitted then SR.Not_Granted
+                        else SR.Busy);
+                  begin
+                     Refuse (Why, "kernel Stage failed (" &
+                             KU_ABI.Outcome'Image (Stg_Res.Outcome) & ")");
+                     return;
+                  end;
+               end if;
+
+               --  4. Commit live cutover with hardware watchdog armed
+               Com_Res := KU.Commit
+                 (Object      => PH.Kernel_Upgrade_Authority,
+                  Watchdog_Ms => Unsigned_64'Max (15_000, Health + 10_000));
+               if not Com_Res.Answered or else Com_Res.Outcome /= KU_ABI.OK then
+                  Ignore_O := KU.Abort_Stage (PH.Kernel_Upgrade_Authority);
+                  Refuse (SR.Busy, "kernel Commit refused (" &
+                          KU_ABI.Outcome'Image (Com_Res.Outcome) & ")");
+                  return;
+               end if;
+
+               --  5. Wait for live cutover to complete in Kernel B (zero-syscall
+               --     Facts_Page poll), detecting Layer-1 abort-back promptly.
+               while Wait_Ms < Health loop
+                  if CuBit.System_Facts.Kernel_Swap_Generation >= Com_Res.Target_Generation then
+                     Landed := True;
+                     exit;
+                  end if;
+                  Ignore_U := CuBit.Waits.Sleep_For (25);
+                  Wait_Ms := Wait_Ms + 25;
+                  if Wait_Ms >= 300 and then Wait_Ms mod 100 = 0 then
+                     declare
+                        QS : constant KU.Status_Info := KU.Query_Status (PH.Kernel_Upgrade_Authority);
+                     begin
+                        if QS.Answered
+                          and then QS.Swap_Generation < Com_Res.Target_Generation
+                          and then QS.Phase_Code <= 1
+                        then
+                           Aborted := True;
+                           exit;
+                        end if;
+                     end;
+                  end if;
+               end loop;
+
+               if not Landed then
+                  Ignore_O := KU.Abort_Stage (PH.Kernel_Upgrade_Authority);
+                  Warnings.Warn ("procmgr: com.cubit-os.kernel hot-swap " &
+                                 (if Aborted then "aborted back (Layer-1)" else "timed out"));
+                  K_Reply.tag := (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+                  K_Reply.words (0) := SR.Outcome'Enum_Rep (SR.Rolled_Back);
+                  K_Reply.words (1) := SR.Health_Failure'Enum_Rep (SR.Start_Refused);
+                  K_Reply.words (2) := 0;
+                  Ignore_U := reply (sender, K_Reply);
+                  return;
+               end if;
+
+               --  6. Now executing live inside the new kernel! Verify identity
+               --     & status, then Confirm_Healthy to disarm Layer-3 watchdog
+               --     and reclaim the previous kernel's physical RAM.
+               declare
+                  ID   : constant KU.Identity_Info := KU.Query_Identity (PH.Kernel_Upgrade_Authority);
+                  Conf : constant KU.Confirm_Info  :=
+                    KU.Confirm_Healthy (PH.Kernel_Upgrade_Authority, Com_Res.Target_Generation);
+                  Maj  : constant Unsigned_64 := Shift_Right (ID.Version_Packed, 32) and 16#FFFF#;
+                  Min  : constant Unsigned_64 := Shift_Right (ID.Version_Packed, 16) and 16#FFFF#;
+                  Pat  : constant Unsigned_64 := ID.Version_Packed and 16#FFFF#;
+               begin
+                  Warnings.Inform
+                    ("procmgr: com.cubit-os.kernel LIVE HOT-SWAP COMPLETE -> " &
+                     Unsigned_64'Image (Maj) & "." & Unsigned_64'Image (Min) & "." &
+                     Unsigned_64'Image (Pat) & " gen=" &
+                     Unsigned_64'Image (Com_Res.Target_Generation) &
+                     " confirm=" & KU_ABI.Outcome'Image (Conf.Outcome) &
+                     (if Conf.Reclaimed then " reclaimed_bytes=" &
+                        Unsigned_64'Image (Conf.Reclaimed_Bytes) else ""));
+                  debugPrint
+                    ("procmgr: com.cubit-os.kernel live hot-swap OK (gen" &
+                     Unsigned_64'Image (Com_Res.Target_Generation) & ", confirmed)" & LF);
+               end;
+
+               K_Reply.tag := (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               K_Reply.words (0) := SR.Outcome'Enum_Rep (SR.Switched);
+               K_Reply.words (1) := SR.Health_Failure'Enum_Rep (SR.Healthy);
+               K_Reply.words (2) := 0;
+               Ignore_U := reply (sender, K_Reply);
+               return;
+            end;
+         end if;
+
          for N in 1 .. Startup_Plan.Plan.Launch_Count loop
             declare
                E : CCL.Configurations.Executable_Text renames Startup_Plan.Plan.Launches (N).Executable;
@@ -10361,6 +10594,12 @@ procedure main is
             Program_Print : Fingerprint_Access;
             Image_Length, Program_Length : Manifest_Fingerprints.Fingerprint_Length := 0;
          begin
+            if Service = "com.cubit-os.kernel" then
+               Warnings.Inform ("procmgr: " & Generation_Text &
+                                ": kernel pin com.cubit-os.kernel -> " & Program &
+                                " (live swap_gen=" &
+                                Unsigned_64'Image (CuBit.System_Facts.Kernel_Swap_Generation) & ")");
+            else
             for N in 1 .. Startup_Plan.Plan.Launch_Count loop
                declare
                   E : CCL.Configurations.Executable_Text renames Startup_Plan.Plan.Launches (N).Executable;
@@ -10430,6 +10669,7 @@ procedure main is
                               Program & ", not applied: " & BG.Verdict_Name (Verdict) &
                               "; it runs its image's program");
                debugPrint ("procmgr: generation drift: " & Service & ": " & BG.Verdict_Name (Verdict) & LF);
+            end if;
             end if;
          end;
       end loop;

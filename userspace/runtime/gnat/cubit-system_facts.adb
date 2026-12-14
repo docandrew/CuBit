@@ -146,4 +146,10 @@ package body CuBit.System_Facts is
       elsif Index = 3 then Facts.Kernel.Source_Hash_3
       else 0);
 
+   function Kernel_Boot_Security_Flags return Unsigned_64 is
+     (if Facts_Published then Facts.Kernel.Boot_Security_Flags else 0);
+
+   function Kernel_Trust_Anchor_Key_ID return Unsigned_64 is
+     (if Facts_Published then Facts.Kernel.Trust_Anchor_Key_ID else 0);
+
 end CuBit.System_Facts;

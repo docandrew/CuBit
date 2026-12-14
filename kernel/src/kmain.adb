@@ -40,6 +40,7 @@ with Scheduler_Alarm;
 with Serial;
 with Boot_Info;
 with CuBit_Boot_Info;
+with Kernel_Crypto;
 with CPU_Topology.Boot;
 with System.Machine_Code;
 with Services.Idle;
@@ -190,6 +191,21 @@ begin
         end if;
     else
         Boot_Info.Read_Information (magic, bootInfoPhysical);
+        Kernel_Crypto.Enroll_From_Boot_Info
+          (Secure_Boot_On  => Boot_Info.Secure_Boot_Enabled,
+           Has_Anchor      => Boot_Info.Has_Trust_Anchor,
+           Embedded        => Boot_Info.Trust_Anchor_Embedded,
+           Manifest_Signed => Boot_Info.Boot_Manifest_Signed,
+           Anchor          => Boot_Info.Boot_Trust_Anchor);
+        if Kernel_Crypto.Has_Trust_Anchor then
+            print ("Boot trust anchor enrolled: Ed25519 key_id=");
+            print (Kernel_Crypto.Current_Anchor.Key_ID);
+            print (if Boot_Info.Trust_Anchor_Embedded then " embedded=true" else " embedded=false");
+            print (if Boot_Info.Secure_Boot_Enabled then " SecureBoot=on" else " SecureBoot=off");
+            println (if Kernel_Crypto.Is_Boot_Locked then " (LOCKED)" else "");
+        elsif Boot_Info.Secure_Boot_Enabled then
+            println ("Boot trust anchor: SecureBoot=on with no anchor -> hot-swap LOCKED fail-closed");
+        end if;
     end if;
 
     cpuid.setupCPUID;
