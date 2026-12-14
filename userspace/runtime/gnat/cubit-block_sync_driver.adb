@@ -68,4 +68,32 @@ package body CuBit.Block_Sync_Driver is
       Identity : CuBit.Device_Identities.Identity) renames Driver.Start;
 
    procedure Serve_One renames Driver.Wait_And_Serve;
+
+   Sync_Handler : Control_Handler := null;
+
+   procedure Dispatch_Control
+     (Sender  : CuBit.Messages.Process_ID;
+      Request : CuBit.Messages.Message;
+      Handled : out Boolean);
+
+   procedure Dispatch_Control
+     (Sender  : CuBit.Messages.Process_ID;
+      Request : CuBit.Messages.Message;
+      Handled : out Boolean) is
+   begin
+      if Sync_Handler /= null then
+         Sync_Handler (Sender, Request, Handled);
+      else
+         Handled := False;
+      end if;
+   end Dispatch_Control;
+
+   procedure Set_Control_Handler (Handler : Control_Handler) is
+   begin
+      Sync_Handler := Handler;
+      Driver.Set_Control_Handler
+        (if Handler /= null then Dispatch_Control'Access else null);
+   end Set_Control_Handler;
+
+   procedure Set_Quiesced (Value : Boolean) renames Driver.Set_Quiesced;
 end CuBit.Block_Sync_Driver;

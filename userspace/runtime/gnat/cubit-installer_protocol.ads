@@ -77,6 +77,12 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
    type Next_Boot_Target is (Normal_Boot, Firmware_Setup);
    for Next_Boot_Target use (Normal_Boot => 0, Firmware_Setup => 1);
 
+   --  BOOT-001.7: Fresh_Install partitions and formats the disk; In_Place_Update
+   --  verifies an existing CuBit GPT + ESP + root layout and updates the ESP
+   --  boot slot non-destructively without touching Partition 2 (user data).
+   type Install_Mode is (Fresh_Install, In_Place_Update);
+   for Install_Mode use (Fresh_Install => 0, In_Place_Update => 1);
+
    type Install_Request is record
       Disk         : Disk_Ordinal := 0;
       --  Must equal the disk's identity: model, serial, size.
@@ -86,6 +92,7 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
       Ratio        : Inode_Ratio := 262_144;
       ESP_Size     : ESP_MiB := 260;
       Next_Boot    : Next_Boot_Target := Normal_Boot;
+      Mode         : Install_Mode := Fresh_Install;
       --  The payload directory: its esp/ and root/ trees are installed.
       Length       : Source_Length := 1;
       Source       : String (1 .. Maximum_Source) := [others => ' '];
@@ -109,13 +116,15 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
      (Installed, No_Such_Disk, Disk_Unidentified, Confirmation_Mismatch,
       Disk_Too_Small, Unsupported_Block_Size, Source_Unreadable, Payload_Too_Large,
       Files_Do_Not_Fit, Device_Failed, Random_Unavailable, Bad_Request,
-      Verify_Failed, Device_Timed_Out, Source_Timed_Out, Source_Changed);
+      Verify_Failed, Device_Timed_Out, Source_Timed_Out, Source_Changed,
+      Not_Existing_Install);
    for Install_Outcome use
      (Installed => 0, No_Such_Disk => 1, Disk_Unidentified => 2,
       Confirmation_Mismatch => 3, Disk_Too_Small => 4, Unsupported_Block_Size => 5,
       Source_Unreadable => 6, Payload_Too_Large => 7, Files_Do_Not_Fit => 8,
       Device_Failed => 9, Random_Unavailable => 10, Bad_Request => 11,
-      Verify_Failed => 12, Device_Timed_Out => 13, Source_Timed_Out => 14, Source_Changed => 15);
+      Verify_Failed => 12, Device_Timed_Out => 13, Source_Timed_Out => 14,
+      Source_Changed => 15, Not_Existing_Install => 16);
 
    --  The install's steps, in order (the installer library's Install_Steps:
    --  installer.svc maps one onto the other by name, checked by the

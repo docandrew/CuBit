@@ -198,8 +198,14 @@ procedure Main is
 
    --  Interrupting an install (power lost): once the writer has entered
    --  Stop_At, one more write lands and every later one fails (Done: never).
+   --  When Fence_Active is true, any write outside [Fence_First, Fence_Last)
+   --  counts as a fence violation and fails immediately (proving that
+   --  Write_ESP_In_Place never touches MBR, GPT, or Partition 2).
    Stop_At : Install_Steps.Step := Install_Steps.Done;
    Armed, Stopped : Boolean := False;
+   Fence_Active : Boolean := False;
+   Fence_First, Fence_Last : Unsigned_64 := 0;
+   Fence_Violations : Natural := 0;
    procedure Enter (Step : Install_Steps.Step) is
    begin
       if Step = Stop_At and then Stop_At /= Install_Steps.Done then
@@ -209,7 +215,12 @@ procedure Main is
 
    procedure Guarded_Put (Offset : Byte_Offset; Data : Bytes; OK : out Boolean) is
    begin
-      if Stopped then
+      if Fence_Active and then
+        (Offset < Fence_First or else Offset + Unsigned_64 (Data'Length) > Fence_Last)
+      then
+         Fence_Violations := Fence_Violations + 1;
+         OK := False;
+      elsif Stopped then
          OK := False;
       else
          Put (Offset, Data, OK);
@@ -219,7 +230,12 @@ procedure Main is
 
    procedure Guarded_Zero (Offset : Byte_Offset; Length : Unsigned_64; OK : out Boolean) is
    begin
-      if Stopped then
+      if Fence_Active and then
+        (Offset < Fence_First or else Offset + Length > Fence_Last)
+      then
+         Fence_Violations := Fence_Violations + 1;
+         OK := False;
+      elsif Stopped then
          OK := False;
       else
          Zero (Offset, Length, OK);
@@ -349,6 +365,34 @@ begin
          end;
       end;
    end loop;
+   --  BOOT-001.7: Non-destructive in-place ESP update must rewrite Partition 1
+   --  only and never issue a single write outside [ESP_First, Root_First),
+   --  leaving MBR, GPT, backup GPT, and Partition 2 user data bit-for-bit
+   --  identical while producing a valid bootable FAT32 ESP.
+   declare
+      B : constant Unsigned_64 := Unsigned_64 (Block);
+      Root_Off : constant Unsigned_64 := Root_First (Shape, Layout.Disk) * B;
+      MBR_Before : constant Bytes := Read_At (0, Partition_Tables.Sector_Bytes);
+      GPT_Before : constant Bytes := Read_At (B, Block);
+      Root_Before : constant Bytes := Read_At (Root_Off, 4096);
+      Updated_Layout : Writer.Install_Layout := Layout;
+   begin
+      Updated_Layout.ESP_Serial := 16#CB17_0002#;
+      Fence_First := ESP_First (Shape) * B;
+      Fence_Last := Root_Off;
+      Fence_Violations := 0;
+      Fence_Active := True;
+      Mismatches := 0;
+      Writer.Write_ESP_In_Place (Shape, Updated_Layout, ESP_Files, Result, Reached);
+      Fence_Active := False;
+      Check (Result = Writer.Written and then Reached = Install_Steps.Done
+             and then Mismatches = 0 and then Fence_Violations = 0,
+             "in-place ESP update wrote strictly within ESP");
+      Check (Read_At (0, Partition_Tables.Sector_Bytes) = MBR_Before
+             and then Read_At (B, Block) = GPT_Before
+             and then Read_At (Root_Off, 4096) = Root_Before,
+             "in-place ESP update preserved MBR, GPT, and Partition 2");
+   end;
    GNAT.OS_Lib.Close (Disk);
    declare
       Root_Volume : constant Ext2_Image.Volume :=

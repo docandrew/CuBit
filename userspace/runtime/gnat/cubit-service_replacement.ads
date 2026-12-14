@@ -75,9 +75,13 @@ with Interfaces; use Interfaces;
 
 package CuBit.Service_Replacement with SPARK_Mode, Pure is
 
-   Switch_Operation     : constant := 16#0112#;
-   Boot_Stage_Operation : constant := 16#0113#;
-   Request_Words        : constant := 4;
+   Switch_Operation            : constant := 16#0112#;
+   Boot_Stage_Operation        : constant := 16#0113#;
+   --  HOTSWAP-001.3: System-domain-only live stateful filesystem.svc handoff
+   --  verification (Export SHA-384 capsule -> Validate header/directory/handles/
+   --  locks -> Transfer block endpoints -> Resume rollback).
+   Handoff_Verify_FS_Operation : constant := 16#0F58#;
+   Request_Words               : constant := 4;
 
    --  The startup plan's executable names (CCL.Configurations.Executable_Text).
    Maximum_Service_Name_Bytes : constant := 64;

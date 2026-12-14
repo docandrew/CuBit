@@ -33,6 +33,7 @@ with CuBit.Monotonic;
 with CuBit.Canonical_Readers;
 with CuBit.Llm_Protocol;
 with CuBit.Secrets_Protocol;
+with CuBit.System_Facts;
 with CuBit.Broker_Domains;
 with CuBit.Domain_Control_IPC;
 with Domain_Control_ABI;
@@ -42,6 +43,9 @@ with Startup;
 with SPARKNaCl; use SPARKNaCl;
 with SPARKTLS.RBG;
 with Secrets_Vault;
+with SPARKNaCl.Hashing.SHA384;
+with TPM2_Protocol;
+with TPM2_Policy_Authorize;
 with X509;
 with Ada.Unchecked_Deallocation;
 with CuBit.Signed_Admission;
@@ -1756,6 +1760,188 @@ procedure Main is
       end;
    end Handle_Unlock_Vault;
 
+   --  BOOT-001.10: Upgrade-safe TPM2 PolicyAuthorize PCR-11 @system unlock.
+   procedure Handle_Unlock_TPM_Policy
+     (From            : Process_ID;
+      Request         : Message;
+      Table           : in out Secret_Array;
+      State           : in out Seal_State;
+      Is_Domain_Vault : Boolean;
+      Meta            : Vault_Meta)
+   is
+      package TPA renames TPM2_Policy_Authorize;
+      package TP renames TPM2_Protocol;
+      use type TPA.Unseal_Verdict;
+
+      Caller     : constant Secrets_Vault.Caller_Claims := Make_Caller_Claims (Is_Domain_Vault, Meta);
+      IKM_Len    : constant Unsigned_64 := Request.words (1);
+      Total_Len  : constant Unsigned_64 := Request.words (2);
+      Now_Ms     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Loan       : CuBit.Handles.Memory_Objects.Memory;
+      Address    : System.Address;
+      Acquired   : Boolean;
+      Boot_Flags : constant Unsigned_64 := CuBit.System_Facts.Kernel_Boot_Security_Flags;
+      TPM_Up     : constant Boolean     := (Boot_Flags and 16#40#) /= 0;
+      Anchor_KID : constant Unsigned_64 := CuBit.System_Facts.Kernel_Trust_Anchor_Key_ID;
+      Live_SVN   : constant Unsigned_32 := Unsigned_32 (CuBit.System_Facts.Kernel_Active_Min_SVN and 16#FFFF_FFFF#);
+      Live_PCR11 : TP.Bytes_32 := [others => 0];
+   begin
+      if not Caller.Is_System or else State.Tier /= Secrets_Vault.Tier_System then
+         Refuse (S_P.Not_Granted);
+         return;
+      elsif Secrets_Vault.Is_Rate_Limited (State.Throttle, Now_Ms) then
+         Refuse (S_P.Rate_Limited);
+         return;
+      elsif not FS_Available or else not RBG_Ready then
+         Refuse (S_P.Storage_Failed);
+         return;
+      elsif IKM_Len < 16 or else IKM_Len > Unsigned_64 (Secrets_Vault.Maximum_IKM_Bytes)
+        or else Total_Len /= Unsigned_64 (TPA.Record_Bytes) + 32 + IKM_Len
+      then
+         Refuse (S_P.Malformed_Request);
+         return;
+      end if;
+
+      for W_Idx in 0 .. 3 loop
+         declare
+            Word : constant Unsigned_64 := CuBit.System_Facts.Kernel_TPM_PCR11_Word (W_Idx);
+         begin
+            for B in 0 .. 7 loop
+               Live_PCR11 (W_Idx * 8 + B) := Unsigned_8 (Shift_Right (Word, B * 8) and 16#FF#);
+            end loop;
+         end;
+      end loop;
+
+      Map_Client_Loan (From, Total_Len, Loan, Address, Acquired);
+      if not Acquired then
+         return;
+      end if;
+
+      declare
+         Raw      : Byte_Seq (0 .. N32 (Total_Len) - 1) with Import, Address => Address;
+         Rec_Buf  : TPA.Record_Buffer := [others => 0];
+         Auth_PK  : Bytes_32 := [others => 0];
+         PK_Dig   : SPARKNaCl.Hashing.SHA384.Digest;
+         PK_KID   : Unsigned_64 := 0;
+         Rec      : TPA.Policy_Approval_Record;
+         Sig_OK   : Boolean := False;
+         Verdict  : TPA.Unseal_Verdict;
+         Material : Byte_Seq (0 .. N32 (IKM_Len) - 1) := [others => 0];
+         Blob_Len : N32 := 0;
+         Found, Read_OK, Unwrapped : Boolean := False;
+         Hdr      : Secrets_Vault.Envelope_Header;
+         V_St     : Secrets_Vault.Seal_Status;
+         KEK, MK  : Secrets_Vault.Vault_Key := [others => 0];
+         KEK_OK   : Boolean := False;
+         Plain_N  : N32 := 0;
+      begin
+         for I in 0 .. TPA.Record_Bytes - 1 loop
+            Rec_Buf (I) := Raw (N32 (I));
+         end loop;
+         for I in 0 .. 31 loop
+            Auth_PK (Index_32 (I)) := Raw (N32 (TPA.Record_Bytes + I));
+         end loop;
+         for I in 0 .. N32 (IKM_Len) - 1 loop
+            Material (I) := Raw (N32 (TPA.Record_Bytes + 32) + I);
+         end loop;
+         CuBit.Memory_Loans.Close_Mapped (Loan);
+
+         SPARKNaCl.Hashing.SHA384.Hash (PK_Dig, Auth_PK);
+         for I in 0 .. 7 loop
+            PK_KID := PK_KID or Shift_Left (Unsigned_64 (PK_Dig (N32 (I))), I * 8);
+         end loop;
+
+         TPA.Decode_Approval (Rec_Buf, Rec);
+         if (Anchor_KID = 0 or else PK_KID = Anchor_KID) then
+            Sig_OK := TPA.Verify_Approval_Ed25519 (Rec, Auth_PK, PK_KID);
+         end if;
+
+         Verdict := TPA.Evaluate_Policy_Unseal
+           (TPM_Present    => TPM_Up,
+            Approval_Valid => Sig_OK,
+            Live_PCR11     => Live_PCR11,
+            Approved_PCR11 => Rec.Approved_PCR11_SHA256,
+            Live_Min_SVN   => Live_SVN,
+            Approved_SVN   => Rec.Min_SVN);
+
+         if Verdict /= TPA.Allow_Unseal then
+            Secrets_Vault.Zeroize (Material);
+            Secrets_Vault.Record_Unlock_Failure (State.Throttle, Now_Ms);
+            CuBit.Log.Warning
+              ("secrets: AUDIT TPM2 PolicyAuthorize unlock REFUSED (" &
+               TPA.Unseal_Verdict'Image (Verdict) & ")");
+            Refuse (S_P.Auth_Failed);
+            return;
+         end if;
+
+         Read_Vault_File
+           (CBVT_Path ("tier", State.Tier, State.Domain_Word, Backup => False),
+            Blob_Scratch.all, Blob_Len, Found, Read_OK);
+         if not Read_OK or else not Found then
+            Secrets_Vault.Zeroize (Material);
+            Secrets_Vault.Zeroize (Blob_Scratch.all);
+            Refuse (S_P.Storage_Failed);
+            return;
+         end if;
+
+         Secrets_Vault.Inspect_Header_V2 (Blob_Scratch.all (0 .. Blob_Len - 1), Hdr, V_St);
+         if V_St = Secrets_Vault.OK and then Hdr.Domain_Word = State.Domain_Word
+           and then Hdr.Tier = State.Tier and then Hdr.Generation >= State.Generation
+         then
+            for S in 1 .. Hdr.Slot_Total loop
+               if Hdr.Slots (S).Active and then Hdr.Slots (S).Kind = Secrets_Vault.Slot_TPM_Boot then
+                  Derive_Slot_KEK
+                    (Hdr.Slots (S).Algo, Material, Hdr.Slots (S).Salt, Hdr.Slots (S).Iterations,
+                     State.Domain_Word, State.Tier, KEK, KEK_OK);
+                  if KEK_OK then
+                     Secrets_Vault.Unwrap_Master_Key
+                       (Hdr.Slots (S), KEK, State.Domain_Word, State.Tier, MK, V_St);
+                     Secrets_Vault.Zeroize (KEK);
+                     if V_St = Secrets_Vault.OK then
+                        Unwrapped := True;
+                        exit;
+                     end if;
+                  end if;
+               end if;
+            end loop;
+         end if;
+
+         Secrets_Vault.Zeroize (Material);
+         if not Unwrapped then
+            Secrets_Vault.Zeroize (MK);
+            Secrets_Vault.Zeroize (Blob_Scratch.all);
+            Secrets_Vault.Record_Unlock_Failure (State.Throttle, Now_Ms);
+            Refuse (S_P.Auth_Failed);
+            return;
+         end if;
+
+         Secrets_Vault.Unseal_V2
+           (Blob_Scratch.all (0 .. Blob_Len - 1), State.Domain_Word, State.Tier,
+            State.Generation, MK, Plain_Scratch.all, Plain_N, Hdr, V_St,
+            Expected_Kind => Secrets_Vault.Payload_Vault_Table);
+         Secrets_Vault.Zeroize (Blob_Scratch.all);
+         if V_St /= Secrets_Vault.OK or else not Deserialize_Table (Plain_Scratch.all, Plain_N, Table) then
+            Secrets_Vault.Zeroize (MK);
+            Secrets_Vault.Zeroize (Plain_Scratch.all);
+            Refuse (S_P.Auth_Failed);
+            return;
+         end if;
+         Secrets_Vault.Zeroize (Plain_Scratch.all);
+
+         Secrets_Vault.Record_Unlock_Success (State.Throttle);
+         State.Persistence_Enabled   := True;
+         State.Locked                := False;
+         State.Require_Hardware_Only := Hdr.Require_Hardware_Only;
+         State.Generation            := Unsigned_64'Max (State.Generation, Hdr.Generation);
+         State.Slots                 := Hdr.Slots;
+         State.Master_Key            := MK;
+         Secrets_Vault.Zeroize (MK);
+         Load_Builder_If_Present (State);
+         CuBit.Log.Info ("secrets: AUDIT @system vault unlocked via TPM2 PolicyAuthorize PCR 11");
+         Send_Current (S_P.Reply_OK, 2, State.Generation, Unsigned_64 (Secrets_Vault.Slot_Mask (State.Slots)));
+      end;
+   end Handle_Unlock_TPM_Policy;
+
    procedure Handle_Vault_Info (State : Seal_State) is
       Flags : constant Unsigned_64 :=
         (if State.Persistence_Enabled then S_P.Info_Flag_Persistence else 0)
@@ -1910,6 +2096,9 @@ procedure Main is
    begin
       if Request.tag.label = S_P.Unlock_Vault_Operation then
          Handle_Unlock_Vault (From, Request, Table, State, Is_Domain_Vault, Meta);
+         return;
+      elsif Request.tag.label = S_P.Unlock_TPM_Policy_Operation then
+         Handle_Unlock_TPM_Policy (From, Request, Table, State, Is_Domain_Vault, Meta);
          return;
       elsif Request.tag.label = S_P.Lock_Vault_Operation then
          Wipe_Table (Table);
@@ -2363,7 +2552,8 @@ begin
                  S_P.Vault_Info_Operation | S_P.Enroll_Slot_Operation |
                  S_P.Revoke_Slot_Operation | S_P.List_Metadata_Operation |
                  S_P.Init_Builder_Key_Operation | S_P.Get_Builder_Certs_Operation |
-                 S_P.Sign_Program_Operation | S_P.Enroll_Scoped_Signer_Operation =>
+                 S_P.Sign_Program_Operation | S_P.Enroll_Scoped_Signer_Operation |
+                 S_P.Unlock_TPM_Policy_Operation =>
                Serve (From, Request);
             when DCA.Op_Set_Domain_Ceiling | DCA.Op_Freeze_Domain |
                  DCA.Op_Unfreeze_Domain | DCA.Op_Revoke_Domain =>

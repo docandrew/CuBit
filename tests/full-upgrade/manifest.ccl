@@ -7,6 +7,7 @@
   requests => [
     (service "logstore" "logstore")
     (service "filesystem" "filesystem")
+    (service "process-manager" "process-manager")
     (service "snapshots-observer" "snapshots-observer")
     (service "snapshots-control" "snapshots-control")
     (Request.Kernel_Object (Kernel_Object_Request Kernel_Object.Test_Console "test-console"))]

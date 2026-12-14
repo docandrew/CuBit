@@ -162,4 +162,72 @@ package body Fs_Server.Locks is
    function nextLockDeadline return Unsigned_64 is
      (if table.Waiting_Count = 0 then Wait_Forever else Table_Locks.Earliest_Deadline (table));
 
+   procedure exportLocks
+     (Items : out FS_Handoff_ABI.Lock_Record_Array;
+      Count : out Natural)
+   is
+      N : Natural := 0;
+   begin
+      Items := [others => (others => <>)];
+      for slot in Handle_Slot loop
+         declare
+            M : constant Table_Locks.Mode := Table_Locks.Held (table, slot);
+         begin
+            if M /= Table_Locks.Unlocked and then N < Items'Length then
+               Items (Items'First + N) :=
+                 (Slot       => Unsigned_32 (slot),
+                  Object_Key => Unsigned_64 (Table_Locks.Object_Of (table, slot)),
+                  Mode       => (if M = Table_Locks.Shared
+                                 then FS_Handoff_ABI.Lock_Mode_Shared
+                                 else FS_Handoff_ABI.Lock_Mode_Exclusive));
+               N := N + 1;
+            end if;
+         end;
+      end loop;
+      Count := N;
+   end exportLocks;
+
+   procedure adoptLocks
+     (Items : FS_Handoff_ABI.Lock_Record_Array;
+      OK    : out Boolean)
+   is
+      Result   : Table_Locks.Outcome;
+      Released : Boolean;
+   begin
+      if Items'Length > FS_Handoff_ABI.Max_Locks
+        or else not FS_Handoff_ABI.Locks_Consistent (Items)
+      then
+         OK := False;
+         return;
+      end if;
+
+      table := (Slots => [others => (others => <>)], Next_Order => 1, Waiting_Count => 0);
+      waitRoutes := [others => (others => <>)];
+
+      for I in Items'Range loop
+         declare
+            Slot : constant Handle_Slot := Handle_Slot (Items (I).Slot);
+            Mode : constant Table_Locks.Lock_Mode :=
+              (if Items (I).Mode = FS_Handoff_ABI.Lock_Mode_Shared
+               then Table_Locks.Shared
+               else Table_Locks.Exclusive);
+         begin
+            Table_Locks.Request
+              (T        => table,
+               S        => Slot,
+               Object   => Table_Locks.Object_Key (Items (I).Object_Key),
+               Wanted   => Mode,
+               Wait     => False,
+               Until_At => Table_Locks.No_Deadline,
+               Result   => Result,
+               Released => Released);
+            if Result /= Table_Locks.Granted then
+               OK := False;
+               return;
+            end if;
+         end;
+      end loop;
+      OK := True;
+   end adoptLocks;
+
 end Fs_Server.Locks;

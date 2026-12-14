@@ -97,6 +97,12 @@ package System_Publications with Pure, SPARK_Mode is
       Source_Hash_3       : Unsigned_64 := 0; -- ASCII SHA-256 25..32
       Boot_Security_Flags : Unsigned_64 := 0; -- Boot_Sec_* bitmask (SecureBoot + anchor)
       Trust_Anchor_Key_ID : Unsigned_64 := 0; -- LE SHA-384(PK)[0..7] of active anchor
+      TPM_PCR11_Updates   : Unsigned_64 := 0; -- TPM2 pcrUpdateCounter for PCR 11
+      TPM_PCR11_0         : Unsigned_64 := 0; -- Live PCR 11 SHA-256 bytes 0..7 (LE)
+      TPM_PCR11_1         : Unsigned_64 := 0; -- Live PCR 11 SHA-256 bytes 8..15 (LE)
+      TPM_PCR11_2         : Unsigned_64 := 0; -- Live PCR 11 SHA-256 bytes 16..23 (LE)
+      TPM_PCR11_3         : Unsigned_64 := 0; -- Live PCR 11 SHA-256 bytes 24..31 (LE)
+      Active_Min_SVN      : Unsigned_64 := 0; -- Monotonic anti-rollback SVN floor
    end record;
    for Kernel_Identity_Facts use record
       Version_Packed      at   0 range 0 .. 63;
@@ -114,6 +120,12 @@ package System_Publications with Pure, SPARK_Mode is
       Source_Hash_3       at  96 range 0 .. 63;
       Boot_Security_Flags at 104 range 0 .. 63;
       Trust_Anchor_Key_ID at 112 range 0 .. 63;
+      TPM_PCR11_Updates   at 120 range 0 .. 63;
+      TPM_PCR11_0         at 128 range 0 .. 63;
+      TPM_PCR11_1         at 136 range 0 .. 63;
+      TPM_PCR11_2         at 144 range 0 .. 63;
+      TPM_PCR11_3         at 152 range 0 .. 63;
+      Active_Min_SVN      at 160 range 0 .. 63;
    end record;
 
    type Facts_Page is record
@@ -163,7 +175,7 @@ package System_Publications with Pure, SPARK_Mode is
       Scanout_Overwrites    at 128 range 0 .. 63;
       User_Wait_Cycles      at 136 range 0 .. 63;
       Free_Memory_Bytes     at 144 range 0 .. 63;
-      Kernel                at 152 range 0 .. 120 * 8 - 1;
+      Kernel                at 152 range 0 .. 168 * 8 - 1;
    end record;
    for Framebuffer_Geometry use record
       Width          at 0 range 0 .. 63;

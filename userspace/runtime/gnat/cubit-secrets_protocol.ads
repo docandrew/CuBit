@@ -77,6 +77,13 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    --    Reply OK: [total_anchors, 0, 0, 0].
    Enroll_Scoped_Signer_Operation : constant Unsigned_32 := 16#0D2F#;
 
+   --  BOOT-001.10: Upgrade-safe TPM2 PolicyAuthorize PCR-11 @system FDE unlock.
+   --    Request words: [tier (Tier_System), ikm_bytes (16..256), total_len, 0]
+   --    Loaned buffer: Policy_Approval_Record (128 B) || Authority_PK (32 B) || TPM_IKM
+   --    Verifies signed CBTPMP01 approval against live Facts_Page PCR 11 + SVN
+   --    + boot trust anchor Key_ID, then unwraps Slot_TPM_Boot (HKDF-SHA384).
+   Unlock_TPM_Policy_Operation : constant Unsigned_32 := 16#0D30#;
+
    --  3-tier wire codes (passed in word 0 of Unlock/Lock/Info/Enroll/Revoke,
    --  and optionally word 0 of Store/Forget/Status/Use/Revoke_Use where 0
    --  defaults to Tier_System for System callers and Tier_Domain for non-System).

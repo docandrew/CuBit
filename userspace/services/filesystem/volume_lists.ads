@@ -108,6 +108,21 @@ package Volume_Lists with SPARK_Mode is
                                              and then Volume /= System_Volume (List)
                                              and then Name (List, Volume) = Name (List'Old, Volume)
                             else Old = No_Endpoint);
+
+   --  HOTSWAP-001.3: atomically replace a mounted volume's block-driver
+   --  endpoint during a live block-driver hot-swap (permitted even on the
+   --  system volume, since the volume stays mounted and open handles remain
+   --  valid). Returns Old for the caller to close after flushing.
+   procedure Rebind
+     (List : in out State; Volume : Volume_Index; New_Endpoint : Endpoint_Type;
+      Old : out Endpoint_Type; Rebound : out Boolean)
+     with Pre  => Volume <= Count (List),
+          Post => Count (List) = Count (List'Old)
+                  and then System_Volume (List) = System_Volume (List'Old)
+                  and then Name (List, Volume) = Name (List'Old, Volume)
+                  and then (if Rebound then Binding (List, Volume).Endpoint = New_Endpoint
+                                            and then Old = Binding (List'Old, Volume).Endpoint
+                            else Old = No_Endpoint);
    --  The volume registered under Name, or No_Volume.
    function Find (List : State; Name : String) return Volume_Reference
      with Post => Find'Result <= Count (List);

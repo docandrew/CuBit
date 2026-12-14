@@ -70,9 +70,10 @@ begin
    Check (M.Recommended_Inode_Ratio (20_480) = 262_144, "medium disk (16..32 GiB) uses 256 KiB/inode");
    Check (M.Recommended_Inode_Ratio (131_072) = 1_048_576, "large SSD (>=32 GiB) uses 1 MiB/inode");
 
-   --  4. In_Place_Update mode is gated off until implemented
+   --  4. Both In_Place_Update and Fresh_Install modes advance when a disk is selected
    S.Mode := M.In_Place_Update;
-   Check (not M.Can_Advance (S), "In_Place_Update cannot advance yet");
+   Check (M.Can_Advance (S), "In_Place_Update with disk can advance");
+   Check (M.Outcome_Label (IP.Not_Existing_Install)'Length > 0, "Not_Existing_Install outcome label present");
    S.Mode := M.Fresh_Install;
    Check (M.Can_Advance (S), "Fresh_Install with disk can advance");
 

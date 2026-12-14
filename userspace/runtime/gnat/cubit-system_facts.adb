@@ -152,4 +152,18 @@ package body CuBit.System_Facts is
    function Kernel_Trust_Anchor_Key_ID return Unsigned_64 is
      (if Facts_Published then Facts.Kernel.Trust_Anchor_Key_ID else 0);
 
+   function Kernel_TPM_PCR11_Updates return Unsigned_64 is
+     (if Facts_Published then Facts.Kernel.TPM_PCR11_Updates else 0);
+
+   function Kernel_TPM_PCR11_Word (Index : Natural) return Unsigned_64 is
+     (if not Facts_Published then 0
+      elsif Index = 0 then Facts.Kernel.TPM_PCR11_0
+      elsif Index = 1 then Facts.Kernel.TPM_PCR11_1
+      elsif Index = 2 then Facts.Kernel.TPM_PCR11_2
+      elsif Index = 3 then Facts.Kernel.TPM_PCR11_3
+      else 0);
+
+   function Kernel_Active_Min_SVN return Unsigned_64 is
+     (if Facts_Published then Facts.Kernel.Active_Min_SVN else 0);
+
 end CuBit.System_Facts;

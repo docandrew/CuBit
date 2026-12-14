@@ -139,6 +139,26 @@ package body Volume_Lists with SPARK_Mode is
       Detached := True;
    end Detach;
 
+   procedure Rebind
+     (List : in out State; Volume : Volume_Index; New_Endpoint : Endpoint_Type;
+      Old : out Endpoint_Type; Rebound : out Boolean)
+   is
+   begin
+      Old := No_Endpoint;
+      Rebound := False;
+      if not Valid (New_Endpoint) then
+         return;
+      end if;
+      for I in 1 .. List.Used loop
+         if List.Items (I).Device.Endpoint = New_Endpoint then
+            return;
+         end if;
+      end loop;
+      Old := List.Items (Volume).Device.Endpoint;
+      List.Items (Volume).Device.Endpoint := New_Endpoint;
+      Rebound := True;
+   end Rebind;
+
    procedure Choose_System (List : in out State; Volume : Volume_Index; Rank : System_Rank) is
    begin
       if Rank > List.Rank then

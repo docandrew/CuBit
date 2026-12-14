@@ -22,6 +22,14 @@ package TPM2_Driver with SPARK_Mode => Off is
 
    function Is_Present return Boolean;
    function Hot_Swap_Extensions return Unsigned_32;
+   function Last_PCR11_Updates return Unsigned_32;
+   function Last_PCR11_Word (Index : Natural) return Unsigned_64;
+
+   --  Execute a real TPM2 StartAuthSession -> PolicyPCR(11, Expected) ->
+   --  PolicyAuthorize -> FlushContext check against live hardware PCR 11.
+   procedure Verify_Live_PCR11_Policy
+     (Expected_PCR11 : TPM2_Protocol.Bytes_32;
+      Policy_OK      : out Boolean);
 
    --  Execute a raw TPM 2.0 command/response exchange under kernel lock.
    procedure Submit_Command

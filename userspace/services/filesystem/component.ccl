@@ -1,5 +1,6 @@
 (Component name => "filesystem" kind => (Kind.Service Launcher.Device_Manager)
   source => (Source.Ada (Ada_Source
-    # Partition_Tables: a GPT disk's root partition (Fs_Partitions).
-    sources => ["userspace/lib/partitions"]
+    # Partition_Tables (Fs_Partitions) & HOTSWAP-001.3 stateful handoff ABI.
+    sources => ["userspace/lib/partitions" "shared/handoff"]
+    libraries => ["sparknacl" "sparktlscrypto"]
     language => Ada_Language.Ada_2022)))

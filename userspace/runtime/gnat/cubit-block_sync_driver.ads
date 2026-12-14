@@ -13,6 +13,7 @@ with System;
 with CuBit.Block_Requests; use CuBit.Block_Requests;
 with CuBit.Block_Work; use CuBit.Block_Work;
 with CuBit.Device_Identities;
+with CuBit.Messages;
 
 generic
    --  Whether writes need the write grant (no default: each driver says).
@@ -38,4 +39,12 @@ package CuBit.Block_Sync_Driver is
 
    --  Blocks until a request arrives and answers it.
    procedure Serve_One;
+
+   --  HOTSWAP-001.3: control-message hook & quiesce toggle for live driver swap.
+   type Control_Handler is access procedure
+     (Sender  : CuBit.Messages.Process_ID;
+      Request : CuBit.Messages.Message;
+      Handled : out Boolean);
+   procedure Set_Control_Handler (Handler : Control_Handler);
+   procedure Set_Quiesced (Value : Boolean);
 end CuBit.Block_Sync_Driver;

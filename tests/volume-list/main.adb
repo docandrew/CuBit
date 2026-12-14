@@ -206,10 +206,19 @@ begin
          pragma Assert (not Done, "another volume still uses endpoint 41");
          Attach (Late, Ata, 42, Done);
          pragma Assert (Done and Binding (Late, Ata).Endpoint = 42);
-         --  The system volume is never detached.
+         --  The system volume is never detached, but HOTSWAP-001.3 live
+         --  block-driver Rebind swaps its endpoint atomically without
+         --  unmounting or losing the volume identity.
          Choose_System (Late, Nvme, Development_Disk);
          Detach (Late, Nvme, Old, Gone);
          pragma Assert (not Gone and Old = 0 and Binding (Late, Nvme).Endpoint = 41);
+         Rebind (Late, Nvme, 42, Old, Gone);
+         pragma Assert (not Gone and Old = 0 and Binding (Late, Nvme).Endpoint = 41);
+         Rebind (Late, Nvme, 0, Old, Gone);
+         pragma Assert (not Gone and Old = 0 and Binding (Late, Nvme).Endpoint = 41);
+         Rebind (Late, Nvme, 43, Old, Gone);
+         pragma Assert (Gone and Old = 41 and Binding (Late, Nvme).Endpoint = 43
+                        and System_Volume (Late) = Nvme and Name (Late, Nvme) = "nvme:0");
       end;
    end;
    Put_Line ("VOLUME-LIST-CHECK: PASS");

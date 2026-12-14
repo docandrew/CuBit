@@ -237,7 +237,16 @@ package body CCL_Install_Bindings is
    begin
       Image := CCL.Objects.Empty (Contracts.Report);
       Put (CCL.Objects.Product_Cell (Install_Interface.REPORT_FIELDS));
-      Put (CCL.Objects.Variant_Cell (IP.Install_Outcome'Pos (Progress.Outcome) + 1));
+      --  CCL.Types.Maximum_Components caps enum variants at 16; map the
+      --  in-place-only Not_Existing_Install outcome (17th) onto Bad_Request.
+      declare
+         use type IP.Install_Outcome;
+         Mapped_Outcome : constant IP.Install_Outcome :=
+           (if Progress.Outcome = IP.Not_Existing_Install then IP.Bad_Request
+            else Progress.Outcome);
+      begin
+         Put (CCL.Objects.Variant_Cell (IP.Install_Outcome'Pos (Mapped_Outcome) + 1));
+      end;
       Put (CCL.Objects.Unit_Cell);
       Put (CCL.Objects.Variant_Cell (IP.Identity_Proof'Pos (Progress.Proof) + 1));
       Put (CCL.Objects.Unit_Cell);

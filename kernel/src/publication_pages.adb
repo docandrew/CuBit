@@ -14,6 +14,7 @@ with CuBit_Kernel_State_ABI;
 with Kernel_Crypto;
 with Kernel_Identity_ABI;
 with Platform_Monotonic;
+with TPM2_Driver;
 with User_Wait;
 with Util;
 
@@ -199,6 +200,12 @@ is
             Facts.Kernel.Boot_Security_Flags := Kernel_Crypto.Boot_Security_Flags_Word;
             Facts.Kernel.Trust_Anchor_Key_ID :=
               (if Kernel_Crypto.Has_Trust_Anchor then Kernel_Crypto.Current_Anchor.Key_ID else 0);
+            Facts.Kernel.TPM_PCR11_Updates   := Unsigned_64 (TPM2_Driver.Last_PCR11_Updates);
+            Facts.Kernel.TPM_PCR11_0         := TPM2_Driver.Last_PCR11_Word (0);
+            Facts.Kernel.TPM_PCR11_1         := TPM2_Driver.Last_PCR11_Word (1);
+            Facts.Kernel.TPM_PCR11_2         := TPM2_Driver.Last_PCR11_Word (2);
+            Facts.Kernel.TPM_PCR11_3         := TPM2_Driver.Last_PCR11_Word (3);
+            Facts.Kernel.Active_Min_SVN      := Unsigned_64 (Kernel_Crypto.Min_Security_Version);
             --  Write Swap_Generation last as the publication commit marker.
             Facts.Kernel.Swap_Generation := Swap_Generation;
         end;

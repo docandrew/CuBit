@@ -45,6 +45,11 @@ with CuBit.Signed_Admission.Decisions;
 with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signed_Admission.Trust_Lists;
 with CuBit.Service_Replacement;
+with Service_Handoff_ABI;
+with FS_Handoff_ABI;
+with Memory_Object_ABI;
+with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA384;
 with CuBit.Owned_Reservations;
 with CCL.Declarations;
 with System; use System;
@@ -10237,6 +10242,201 @@ procedure main is
    --  given when the switch ends.
    --  SR.Boot_Stage_Operation (Stage): the same admission, without the
    --  restart contract, for the next boot; nothing is stopped or started.
+   ---------------------------------------------------------------------------
+   --  HOTSWAP-001.3: Stateful filesystem.svc Handoff Live Verification
+   ---------------------------------------------------------------------------
+   --  System-domain-only: exercises live Op_Handoff_Export -> Memory_Object
+   --  Adopt + FIPS 180-4 SHA-384 verification + SPARK FS_Handoff_ABI schema
+   --  decode + Op_Handoff_Export_Endpoints transfer -> Op_Handoff_Resume
+   --  atomic rollback on the live running filesystem.svc.
+   procedure handleVerifyFSHandoff (sender : Process_ID; msg : Message) is
+      package SHA renames Service_Handoff_ABI;
+      package FHA renames FS_Handoff_ABI;
+      package MO  renames CuBit.Handles.Memory_Objects;
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome;
+
+      No_Handles   : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+      Exp_Req      : Message := NULL_MESSAGE;
+      Exp_Res      : HIPC.Call_Result;
+      Acc_Cap      : HIPC.Accepted_Memory;
+      Cap          : MO.Memory := MO.No_Memory;
+      Map_Addr     : System.Address := System.Null_Address;
+      MO_St        : Memory_Object_ABI.Outcome;
+      Ignore_MO    : Memory_Object_ABI.Outcome;
+      Ignore_Close : Boolean;
+      Total_Bytes  : Natural := 0;
+      Vol_Count    : Unsigned_64 := 0;
+      Hdl_Count    : Unsigned_64 := 0;
+      Ep_Exported  : Unsigned_64 := 0;
+      Verified     : Boolean := False;
+      Resumed_OK   : Boolean := False;
+
+      procedure Send_Res (OK : Boolean) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then REPLY_OK else REPLY_ERR),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := Vol_Count;
+         Ans.words (1) := Hdl_Count;
+         Ans.words (2) := Ep_Exported;
+         Ignore := reply (sender, Ans);
+      end Send_Res;
+   begin
+      if sender = No_Process
+        or else msg.senderDomain /= Domain_Identities.System_Domain
+        or else not H.Valid (PH.Filesystem)
+      then
+         Send_Res (False);
+         return;
+      end if;
+
+      --  1. Ask live filesystem.svc to quiesce, flush, and export SHA-384 capsule.
+      Exp_Req.tag := (label => SHA.Op_Handoff_Export, length => 1,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Exp_Req.words (0) := (if msg.words (0) = 0 then 1 else msg.words (0));
+      Exp_Res := HIPC.Call_With
+        (Target => PH.Filesystem, Msg => Exp_Req,
+         Deadline => CuBit.Monotonic.Milliseconds + 10_000,
+         Handles => No_Handles, Capacity => 1);
+      if not Exp_Res.Answered
+        or else Exp_Res.Tag.label /= REPLY_OK
+        or else Exp_Res.Received.Count /= 1
+        or else Exp_Req.words (0) < SHA.Header_Bytes
+        or else Exp_Req.words (0) > SHA.Max_Capsule_Bytes
+      then
+         Warnings.Warn ("procmgr: FS handoff export failed or refused");
+         Send_Res (False);
+         return;
+      end if;
+      Total_Bytes := Natural (Exp_Req.words (0));
+
+      Acc_Cap := HIPC.Accept_Memory (HIPC.Carried_At (Exp_Res.Received, 1));
+      if Acc_Cap.OK then
+         Cap := Acc_Cap.Value;
+         MO_St := MO.Adopt (Cap);
+         if MO_St = Memory_Object_ABI.Done then
+            MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+         end if;
+         if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+            declare
+               Buf  : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr  : SHA.Capsule_Header;
+               Dir  : SHA.Section_Directory;
+               St   : SHA.Decode_Status;
+               Calc : SHA.Digest_Bytes;
+               type Byte_Seq_Ptr is access SPARKNaCl.Byte_Seq;
+               procedure Free_Seq is new Ada.Unchecked_Deallocation
+                 (SPARKNaCl.Byte_Seq, Byte_Seq_Ptr);
+               Copy : Byte_Seq_Ptr := new SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+            begin
+               SHA.Decode_Header (Buf, Hdr, St);
+               if St = SHA.Status_OK
+                 and then Hdr.Service_Kind = SHA.Service_Filesystem
+                 and then Hdr.Total_Bytes = Unsigned_64 (Total_Bytes)
+               then
+                  for I in 0 .. Total_Bytes - 1 loop
+                     if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                        Copy (SPARKNaCl.N32 (I)) := 0;
+                     else
+                        Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                     end if;
+                  end loop;
+                  SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+                  for I in SHA.Digest_Index loop
+                     Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                  end loop;
+                  if SHA.Digests_Equal (Calc, Hdr.Digest) then
+                     SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                     if St = SHA.Status_OK then
+                        Verified := True;
+                        for S in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                           if Dir (S).Kind = FHA.Sec_FS_Volumes
+                             and then Dir (S).Length >= FHA.Volume_Header_Bytes
+                           then
+                              declare
+                                 VM : FHA.Volume_Meta;
+                                 OK : Boolean;
+                              begin
+                                 FHA.Decode_Volume_Meta (Buf, Natural (Dir (S).Offset), VM, OK);
+                                 if OK then
+                                    Vol_Count := Unsigned_64 (VM.Volume_Count);
+                                    Ep_Exported := Unsigned_64 (VM.Endpoint_Count);
+                                 else
+                                    Verified := False;
+                                 end if;
+                              end;
+                           elsif Dir (S).Kind = FHA.Sec_FS_Handles
+                             and then Dir (S).Length >= FHA.Handle_Header_Bytes
+                           then
+                              declare
+                                 HM : FHA.Handle_Meta;
+                                 OK : Boolean;
+                              begin
+                                 FHA.Decode_Handle_Meta (Buf, Natural (Dir (S).Offset), HM, OK);
+                                 if OK then
+                                    Hdl_Count := Unsigned_64 (HM.Handle_Count);
+                                 else
+                                    Verified := False;
+                                 end if;
+                              end;
+                           end if;
+                        end loop;
+                     end if;
+                  end if;
+               end if;
+               Free_Seq (Copy);
+            end;
+            Ignore_MO := MO.Unmap (Cap);
+         end if;
+         Ignore_MO := MO.Unadopt (Cap);
+         Ignore_Close := MO.Close (Cap);
+      end if;
+
+      --  2. Verify Quiesced_Standby blocks non-handoff requests fail-closed
+      --     (REPLY_BUSY) while preserving least-privilege block endpoints
+      --     (filesystem.svc intentionally holds Read_Write without Grant;
+      --     devmgr re-attaches master block endpoints during full cutover).
+      if Verified then
+         declare
+            Probe_Req : Message := NULL_MESSAGE;
+            Probe_Tag : MessageTag;
+         begin
+            Probe_Req.tag := (label => CuBit.Filesystems.OP_CLOSE, length => 1,
+                              protocol => 0, ipc => <>, reserved => 0);
+            Probe_Req.words (0) := 0;
+            Probe_Tag := capCall (PH.Filesystem, Probe_Req, CuBit.Monotonic.Milliseconds + 5_000);
+            if Probe_Tag.label /= CuBit.Filesystems.REPLY_BUSY then
+               Warnings.Warn ("procmgr: FS handoff quiesce probe did not return REPLY_BUSY");
+               Verified := False;
+            end if;
+         end;
+      end if;
+
+      --  3. Always roll back predecessor filesystem.svc from Quiesced_Standby -> Running.
+      declare
+         Res_Req : Message := NULL_MESSAGE;
+         Res_Tag : MessageTag;
+      begin
+         Res_Req.tag := (label => SHA.Op_Handoff_Resume, length => 0,
+                         protocol => 0, ipc => <>, reserved => 0);
+         Res_Tag := capCall (PH.Filesystem, Res_Req, CuBit.Monotonic.Milliseconds + 5_000);
+         Resumed_OK := Res_Tag.label = REPLY_OK;
+      end;
+
+      if Verified and then Resumed_OK then
+         Warnings.Inform ("procmgr: FS handoff verified (SHA-384 OK, volumes=" &
+                          Unsigned_64'Image (Vol_Count) & ", handles=" &
+                          Unsigned_64'Image (Hdl_Count) & ", endpoints=" &
+                          Unsigned_64'Image (Ep_Exported) & ", resumed=OK)");
+         Send_Res (True);
+      else
+         Warnings.Warn ("procmgr: FS handoff verification FAILED");
+         Send_Res (False);
+      end if;
+   end handleVerifyFSHandoff;
+
    procedure handleServiceSwitch (sender : Process_ID; msg : Message; Stage : Boolean := False) is
       Service_Bytes : constant Unsigned_64 := msg.words (1);
       Program_Bytes : constant Unsigned_64 := msg.words (2);
@@ -14049,6 +14249,8 @@ begin
                handleServiceSwitch (sender, msg);
             when CuBit.Service_Replacement.Boot_Stage_Operation =>
                handleServiceSwitch (sender, msg, Stage => True);
+            when CuBit.Service_Replacement.Handoff_Verify_FS_Operation =>
+               handleVerifyFSHandoff (sender, msg);
             when CuBit.Launch_Grants.Places_Operation =>
                handleDelegatedPlaces (sender, msg);
             when CuBit.Program_Descriptions.Description_Operation =>

@@ -32,6 +32,7 @@ project Test_Core is
       "firmware_tables-dmar.ads", "firmware_tables-dmar.adb",
       "firmware_tables-tpm2.ads", "firmware_tables-tpm2.adb",
       "tpm2_protocol.ads", "tpm2_protocol.adb",
+      "tpm2_policy_authorize.ads", "tpm2_policy_authorize.adb",
       "cubit_trust_chains.ads", "cubit_trust_chains.adb",
       "cubit_gatekeeper_policy.ads", "cubit_gatekeeper_policy.adb",
       "inflate_streams.ads", "inflate_streams.adb",

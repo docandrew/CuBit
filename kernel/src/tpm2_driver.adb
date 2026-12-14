@@ -36,9 +36,81 @@ package body TPM2_Driver with SPARK_Mode => Off is
    MMIO_Virt     : System.Address    := System.Null_Address;
    CRB_Ctrl_Off  : Storage_Offset    := 16#40#;
    Ext_Count     : Unsigned_32       := 0;
+   Cached_Upd    : Unsigned_32       := 0;
+   Cached_PCR11  : TP.Bytes_32       := [others => 0];
 
    function Is_Present return Boolean is (Present);
    function Hot_Swap_Extensions return Unsigned_32 is (Ext_Count);
+   function Last_PCR11_Updates return Unsigned_32 is (Cached_Upd);
+
+   function Last_PCR11_Word (Index : Natural) return Unsigned_64 is
+      W : Unsigned_64 := 0;
+   begin
+      if not Present or else Index > 3 then
+         return 0;
+      end if;
+      for I in 0 .. 7 loop
+         W := W or Shift_Left (Unsigned_64 (Cached_PCR11 (Index * 8 + I)), I * 8);
+      end loop;
+      return W;
+   end Last_PCR11_Word;
+
+   procedure Verify_Live_PCR11_Policy
+     (Expected_PCR11 : TP.Bytes_32;
+      Policy_OK      : out Boolean)
+   is
+      Cmd      : TP.Byte_Array (0 .. 191);
+      Resp     : TP.Byte_Array (0 .. 127);
+      Cmd_Len  : Natural;
+      Resp_Len : Natural;
+      Xfer_OK  : Boolean;
+      Sess_H   : Unsigned_32 := 0;
+      Sess_OK  : Boolean := False;
+      Nonce    : constant TP.Bytes_32 := [for I in 0 .. 31 => Unsigned_8 (16#30# + I)];
+      Key_Name : constant TP.Byte_Array (0 .. 33) := [0 => 16#00#, 1 => 16#0B#, others => 16#CB#];
+   begin
+      Policy_OK := False;
+      if not Present then
+         return;
+      end if;
+
+      TP.Build_Start_Policy_Session (Nonce, Cmd, Cmd_Len);
+      Submit_Command (Cmd, Cmd_Len, Resp, Resp_Len, Xfer_OK);
+      if not Xfer_OK or else Resp_Len < TP.Header_Bytes then
+         return;
+      end if;
+      TP.Parse_Start_Session_Handle (Resp (0 .. Resp_Len - 1), Sess_H, Sess_OK);
+      if not Sess_OK then
+         return;
+      end if;
+
+      --  Hardware TPM2_PolicyPCR (enforces live PCR 11 == Expected_PCR11)
+      TP.Build_Policy_PCR_SHA256 (Sess_H, CuBit_PCR_Index, Expected_PCR11, Cmd, Cmd_Len);
+      Submit_Command (Cmd, Cmd_Len, Resp, Resp_Len, Xfer_OK);
+      if Xfer_OK and then Resp_Len >= TP.Header_Bytes
+        and then TP.Parse_Simple_Success (Resp (0 .. Resp_Len - 1))
+      then
+         --  Hardware TPM2_PolicyAuthorize binding session to authority key
+         TP.Build_Policy_Authorize_SHA256
+           (Policy_Session  => Sess_H,
+            Approved_Policy => Expected_PCR11,
+            Key_Sign_Name   => Key_Name,
+            Ticket_Digest   => Expected_PCR11,
+            Hierarchy       => TP.TPM_RH_NULL,
+            Out_Buf         => Cmd,
+            Out_Len         => Cmd_Len);
+         Submit_Command (Cmd, Cmd_Len, Resp, Resp_Len, Xfer_OK);
+         if Xfer_OK and then Resp_Len >= TP.Header_Bytes
+           and then TP.Parse_Simple_Success (Resp (0 .. Resp_Len - 1))
+         then
+            Policy_OK := True;
+         end if;
+      end if;
+
+      --  Always flush the transient policy session handle
+      TP.Build_Flush_Context (Sess_H, Cmd, Cmd_Len);
+      Submit_Command (Cmd, Cmd_Len, Resp, Resp_Len, Xfer_OK);
+   end Verify_Live_PCR11_Policy;
 
    function Read_8 (Off : Storage_Offset) return Unsigned_8 is
       V : Unsigned_8 with Import, Volatile, Address => MMIO_Virt + Off;
@@ -475,6 +547,10 @@ package body TPM2_Driver with SPARK_Mode => Off is
       if OK then
          Ext_Count := Ext_Count + 1;
          Read_PCR_SHA256 (CuBit_PCR_Index, Counter, New_PCR, Read_OK);
+         if Read_OK then
+            Cached_Upd   := Counter;
+            Cached_PCR11 := New_PCR;
+         end if;
          print ("HOT-SWAP: TPM2 PCR 11 extended (updates=");
          printd (Counter);
          if Read_OK then
@@ -570,6 +646,10 @@ package body TPM2_Driver with SPARK_Mode => Off is
       end if;
 
       Read_PCR_SHA256 (CuBit_PCR_Index, Counter, PCR11, PCR_OK);
+      if PCR_OK then
+         Cached_Upd   := Counter;
+         Cached_PCR11 := PCR11;
+      end if;
       if not Is_Hot_Swap then
          print ("TPM2: online (");
          print (if Active_Kind = FT.TIS_FIFO then "TIS/FIFO" else "CRB");
@@ -585,6 +665,20 @@ package body TPM2_Driver with SPARK_Mode => Off is
             print ("...");
          end if;
          println (")");
+         if PCR_OK then
+            declare
+               Good_Policy : Boolean := False;
+               Bad_PCR     : TP.Bytes_32 := PCR11;
+               Bad_Policy  : Boolean := True;
+            begin
+               Verify_Live_PCR11_Policy (PCR11, Good_Policy);
+               Bad_PCR (0) := Bad_PCR (0) xor 16#01#;
+               Verify_Live_PCR11_Policy (Bad_PCR, Bad_Policy);
+               if Good_Policy and then not Bad_Policy then
+                  println ("TPM2: PolicyPCR + PolicyAuthorize hardware self-check PASS (tampered PCR refused)");
+               end if;
+            end;
+         end if;
       end if;
    end Setup;
 

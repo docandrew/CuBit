@@ -62,4 +62,9 @@ private package Fs_Server.Handles is
    --  A handle on (volume, target) other than a dropped parked one, or -1.
    function holderOf (volume : Volume_Index; target : Unsigned_32) return Integer;
 
+   --  HOTSWAP-001.3: handoff accessors for handle allocation cursor & version clock.
+   function currentPlainCursor return Unsigned_32;
+   function currentVersionClock return Unsigned_64;
+   procedure restoreCursorAndClock (Cursor : Unsigned_32; Clock : Unsigned_64);
+
 end Fs_Server.Handles;

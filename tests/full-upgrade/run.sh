@@ -280,7 +280,7 @@ kill "$QPID" 2>/dev/null || true
 wait "$QPID" 2>/dev/null || true
 
 echo "=== Serial Output (Key Markers) ==="
-tr -d '\r' < "$SERIAL_LOG" | grep -aE "cubit-boot: SecureBoot|TrustAnchor|BOOT\.CCL Ed25519|TPM2|Boot trust anchor|HOT-SWAP:|hot-swap:|procmgr:.*(init\.ccl|CAP_KERNEL_UPGRADE|hot-swap|switch)|snapshots:|full-upgrade:|PANIC|EXCEPTION|double fault" || true
+tr -d '\r' < "$SERIAL_LOG" | grep -aE "cubit-boot: SecureBoot|TrustAnchor|BOOT\.CCL Ed25519|TPM2|Boot trust anchor|HOT-SWAP:|hot-swap:|FS Handoff:|procmgr:.*(init\.ccl|CAP_KERNEL_UPGRADE|hot-swap|switch|FS handoff)|snapshots:|full-upgrade:|PANIC|EXCEPTION|double fault" || true
 
 if [ "$FOUND" -ne 1 ]; then
     echo "=== FULL SERIAL LOG TAIL (last 120 lines) ==="
@@ -298,6 +298,7 @@ for marker in \
     "embedded=true SecureBoot=on min_svn=1 (LOCKED)" \
     "ACPI: TPM2 table accepted (method=7" \
     "TPM2: online (CRB" \
+    "TPM2: PolicyPCR + PolicyAuthorize hardware self-check PASS (tampered PCR refused)" \
     "procmgr: init.ccl SIGN-001 verified OK" \
     "Check 1 PASS: unsigned kernel REFUSED fail-closed" \
     "HOT-SWAP: inherited boot trust anchor (Ed25519 key_id=" \
@@ -308,6 +309,7 @@ for marker in \
     "hot-swap: verified candidate via CBANCH02 rotation anchor!" \
     "hot-swap: candidate kernel security-version downgrade REFUSED (svn=1 < floor=2)" \
     "Check 5 PASS: live SVN=2 floor enforced (validly signed SVN=1 downgrade REFUSED:" \
+    "Check 6 PASS: live filesystem.svc SHA-384 handoff verified (" \
     "FULL-SYSTEM REBOOTLESS UPGRADE + ROLLBACK (USERSPACE-DRIVEN): PASS"; do
     if ! grep -qaF "$marker" "$SERIAL_LOG"; then
         echo "FAIL: missing required marker: $marker" >&2

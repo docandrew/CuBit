@@ -101,4 +101,16 @@ is
           Post => (if Result = Written then Reached = Install_Steps.Done
                    else Install_Steps.Rank (Reached) <= Install_Steps.Rank (Install_Steps.Making_Bootable));
 
+   --  BOOT-001.7: Non-destructive In-Place USB Snapshot Update.
+   --  Rewrites ONLY the existing EFI System Partition (Writing_ESP ->
+   --  Verifying_ESP -> Making_Bootable -> Flushing) without touching MBR, GPT,
+   --  or Partition 2 (root / Storehouse / user data).
+   procedure Write_ESP_In_Place
+     (Shape : Disk_Shape; Layout : Install_Layout;
+      ESP_Files : Install_Tree.Tree; Result : out Write_Result;
+      Reached : out Install_Steps.Step)
+     with Pre => Fits (Shape, Layout.Disk), Global => (In_Out => Layouts),
+          Post => (if Result = Written then Reached = Install_Steps.Done
+                   else Install_Steps.Rank (Reached) <= Install_Steps.Rank (Install_Steps.Making_Bootable));
+
 end Layout_Writer;

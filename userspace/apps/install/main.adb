@@ -280,6 +280,9 @@ procedure Main is
                                   and then State.Boot_To_Firmware
                                 then IP.Firmware_Setup
                                 else IP.Normal_Boot),
+         Mode               => (if State.Mode = M.In_Place_Update
+                                then IP.In_Place_Update
+                                else IP.Fresh_Install),
          Length             => SOURCE_PAYLOAD'Length,
          Source             => [others => ' '],
          Locale_Length      => M.Locale_Tag (State.Language)'Length,
@@ -710,12 +713,19 @@ procedure Main is
         (C, UI, Controls, CTRL_MODE_UPDATE,
          (x => In_O.x, y => In_O.y + 26, w => In_O.w, h => 22),
          Damage, Colors, M.Mode_Name (M.In_Place_Update), 1, Mode_V, Res,
-         enabled => False);
+         enabled => True);
+      if (Mode_V = 1) /= (State.Mode = M.In_Place_Update) then
+         State.Confirm_Erase := False;
+      end if;
       State.Mode := (if Mode_V = 0 then M.Fresh_Install else M.In_Place_Update);
 
       CuBit.UI.Widgets.Label
         (C, (x => In_O.x, y => In_O.y + 56, w => In_O.w, h => 20),
-         Colors, "EFI System Partition (ESP) size for cubit-boot & compressed System Snapshots:", muted => True);
+         Colors,
+         (if State.Mode = M.In_Place_Update
+          then "Existing GPT & Partition 2 user data preserved; ESP boot slot updated in-place:"
+          else "EFI System Partition (ESP) size for cubit-boot & compressed System Snapshots:"),
+         muted => True);
       declare
          RW : constant Natural := 162;
          RY : constant Natural := In_O.y + 78;
@@ -723,15 +733,18 @@ procedure Main is
          CuBit.UI.Widgets.Radio_Button
            (C, UI, Controls, CTRL_ESP_260,
             (x => In_O.x, y => RY, w => RW, h => 22),
-            Damage, Colors, "260 MiB (Standard)", 0, ESP_V, Res);
+            Damage, Colors, "260 MiB (Standard)", 0, ESP_V, Res,
+            enabled => State.Mode = M.Fresh_Install);
          CuBit.UI.Widgets.Radio_Button
            (C, UI, Controls, CTRL_ESP_512,
             (x => In_O.x + RW + 8, y => RY, w => RW + 42, h => 22),
-            Damage, Colors, "512 MiB (Recommended)", 1, ESP_V, Res);
+            Damage, Colors, "512 MiB (Recommended)", 1, ESP_V, Res,
+            enabled => State.Mode = M.Fresh_Install);
          CuBit.UI.Widgets.Radio_Button
            (C, UI, Controls, CTRL_ESP_1024,
             (x => In_O.x + 2 * RW + 56, y => RY, w => RW, h => 22),
-            Damage, Colors, "1024 MiB (Large)", 2, ESP_V, Res);
+            Damage, Colors, "1024 MiB (Large)", 2, ESP_V, Res,
+            enabled => State.Mode = M.Fresh_Install);
          if ESP_V <= M.ESP_Preset'Pos (M.ESP_Preset'Last) then
             State.ESP := M.ESP_Preset'Val (ESP_V);
          end if;
@@ -862,7 +875,10 @@ procedure Main is
       else
          Row ("Target Disk", "(None selected)");
       end if;
-      Row ("Disk Layout", "GPT + " & U64_Str (Unsigned_64 (M.ESP_Size_MiB (State.ESP))) & " MiB FAT32 ESP + ext2 Storehouse");
+      Row ("Disk Layout",
+           (if State.Mode = M.In_Place_Update
+            then "In-Place USB Update (Existing GPT & User Data Preserved; ESP Updated)"
+            else "GPT + " & U64_Str (Unsigned_64 (M.ESP_Size_MiB (State.ESP))) & " MiB FAT32 ESP + ext2 Storehouse"));
       Row ("Bootloader", "cubit-boot - " & M.Splash_Name (State.Splash));
       Row ("Secure Boot",
            M.Secure_Boot_Name (State.Secure_Boot)
@@ -880,7 +896,9 @@ procedure Main is
          (x => In_C.x, y => In_C.y + 6, w => In_C.w, h => 24),
          Damage, Colors, State.Confirm_Erase, Res,
          enabled => State.Installer_Online and then State.Num_Disks > 0,
-         label => "I understand all existing data on the selected target disk will be permanently erased.");
+         label => (if State.Mode = M.In_Place_Update
+                   then "I confirm updating the selected CuBitOS disk in-place (Partition 2 user data preserved)."
+                   else "I understand all existing data on the selected target disk will be permanently erased."));
       CuBit.UI.Widgets.Label
         (C, (x => In_C.x + 26, y => In_C.y + 30, w => In_C.w - 28, h => 20),
          Colors,

@@ -26,6 +26,7 @@ with CuBit_Boot_Info.Reclaim;
 with Firmware_Tables;
 with Firmware_Tables.TPM2;
 with TPM2_Protocol;
+with TPM2_Policy_Authorize;
 with CuBit_Trust_Chains;
 with CuBit_Gatekeeper_Policy;
 with SPARKNaCl;
@@ -865,6 +866,65 @@ procedure Test_Core is
          Slot (24) := 16#42#; --  non-zero pubkey byte
          Boot_Policy.Decode_Next_Embedded_Anchor (Slot, Dec);
          pragma Assert (Dec.Status = Boot_Policy.Anchor_Present and then Dec.Key_ID = 16#77#);
+      end;
+
+      --  BOOT-001.10: Upgrade-safe TPM2 PolicyAuthorize signed PCR-11 FDE unseal gate
+      declare
+         package TPA renames TPM2_Policy_Authorize;
+         package TP renames TPM2_Protocol;
+         use type TPA.Unseal_Verdict;
+         Seed  : constant SPARKNaCl.Bytes_32 := [for I in SPARKNaCl.Index_32 => Unsigned_8 (I * 7 + 5)];
+         PK    : SPARKNaCl.Bytes_32;
+         SK    : SPARKNaCl.Bytes_64;
+         KID   : Unsigned_64;
+         PCR_A : constant TP.Bytes_32 := [for I in 0 .. 31 => Unsigned_8 (I + 16#10#)];
+         PCR_B : constant TP.Bytes_32 := [for I in 0 .. 31 => Unsigned_8 (I + 16#50#)];
+         Msg   : TPA.Signed_Message_Bytes;
+         SM    : SPARKNaCl.Byte_Seq (0 .. 64 + 70 - 1);
+         Rec   : TPA.Policy_Approval_Record;
+         Buf   : TPA.Record_Buffer;
+         Dec   : TPA.Policy_Approval_Record;
+         SigOK : Boolean;
+      begin
+         SPARKTLSCrypto.Ed25519.Keypair (Seed, PK, SK);
+         KID := Boot_Signature.Compute_Key_ID (PK);
+
+         --  Sign Generation 1 (PCR_A, SVN=1)
+         TPA.Build_Signing_Message (11, 1, PCR_A, Msg);
+         SPARKTLSCrypto.Ed25519.Sign (SM, Msg, SK);
+         Rec :=
+           (Valid => True, PCR => 11, Min_SVN => 1, Authority_Key_ID => KID,
+            Approved_PCR11_SHA256 => PCR_A, Signature => [others => 0]);
+         for I in SPARKNaCl.Index_64 loop
+            Rec.Signature (I) := SM (I);
+         end loop;
+         TPA.Encode_Approval (Rec, Buf);
+         TPA.Decode_Approval (Buf, Dec);
+         SigOK := TPA.Verify_Approval_Ed25519 (Dec, PK, KID);
+         pragma Assert (SigOK);
+         pragma Assert (TPA.Evaluate_Policy_Unseal (True, SigOK, PCR_A, Dec.Approved_PCR11_SHA256, 1, Dec.Min_SVN)
+                        = TPA.Allow_Unseal);
+         --  Tampered PCR (PCR_B without Gen-2 approval) MUST refuse!
+         pragma Assert (TPA.Evaluate_Policy_Unseal (True, SigOK, PCR_B, Dec.Approved_PCR11_SHA256, 1, Dec.Min_SVN)
+                        = TPA.Refuse_PCR_Mismatch);
+         --  SVN rollback (live floor=2, approved=1) MUST refuse!
+         pragma Assert (TPA.Evaluate_Policy_Unseal (True, SigOK, PCR_A, Dec.Approved_PCR11_SHA256, 2, Dec.Min_SVN)
+                        = TPA.Refuse_SVN_Rollback);
+         --  Missing TPM MUST refuse!
+         pragma Assert (TPA.Evaluate_Policy_Unseal (False, SigOK, PCR_A, Dec.Approved_PCR11_SHA256, 1, Dec.Min_SVN)
+                        = TPA.Refuse_No_TPM);
+         --  Upgrade to Generation 2 (new PCR_B, SVN=2 signed by same authority) -> unseals cleanly!
+         TPA.Build_Signing_Message (11, 2, PCR_B, Msg);
+         SPARKTLSCrypto.Ed25519.Sign (SM, Msg, SK);
+         Rec.Min_SVN := 2;
+         Rec.Approved_PCR11_SHA256 := PCR_B;
+         for I in SPARKNaCl.Index_64 loop
+            Rec.Signature (I) := SM (I);
+         end loop;
+         SigOK := TPA.Verify_Approval_Ed25519 (Rec, PK, KID);
+         pragma Assert (SigOK);
+         pragma Assert (TPA.Evaluate_Policy_Unseal (True, SigOK, PCR_B, Rec.Approved_PCR11_SHA256, 2, Rec.Min_SVN)
+                        = TPA.Allow_Unseal);
       end;
    end Test_Trust_Chains_And_X509_Auth;
 

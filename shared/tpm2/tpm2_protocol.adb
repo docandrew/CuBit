@@ -398,6 +398,58 @@ package body TPM2_Protocol with SPARK_Mode is
       Out_Len := Total;
    end Build_Policy_Authorize_SHA256;
 
+   procedure Build_Start_Policy_Session
+     (Nonce_Caller : Bytes_32;
+      Out_Buf      : out Byte_Array;
+      Out_Len      : out Natural)
+   is
+   begin
+      Out_Buf := [others => 0];
+      --  Header(10) + tpmKey(4) + bind(4) + nonceCaller(2+32) + salt(2) + sessionType(1) + sym(2) + authHash(2) = 59
+      Write_Header (Out_Buf, TPM_ST_NO_SESSIONS, 59, TPM_CC_StartAuthSession);
+      Put_BE32 (Out_Buf, 10, TPM_RH_NULL);
+      Put_BE32 (Out_Buf, 14, TPM_RH_NULL);
+      Put_BE16 (Out_Buf, 18, 32);
+      for I in 0 .. 31 loop
+         Out_Buf (20 + I) := Nonce_Caller (I);
+      end loop;
+      Put_BE16 (Out_Buf, 52, 0);              --  encryptedSalt.size = 0
+      Out_Buf (54) := TPM_SE_POLICY;          --  sessionType = TPM_SE_POLICY
+      Put_BE16 (Out_Buf, 55, TPM_ALG_NULL);   --  symmetric = TPM_ALG_NULL
+      Put_BE16 (Out_Buf, 57, TPM_ALG_SHA256); --  authHash = SHA-256
+      Out_Len := 59;
+   end Build_Start_Policy_Session;
+
+   procedure Parse_Start_Session_Handle
+     (Resp   : Byte_Array;
+      Handle : out Unsigned_32;
+      OK     : out Boolean)
+   is
+      H : constant Response_Header := Parse_Response_Header (Resp);
+   begin
+      Handle := 0;
+      OK     := False;
+      if not H.Valid or else H.Response_Code /= TPM_RC_SUCCESS
+        or else H.Response_Size < 14
+      then
+         return;
+      end if;
+      Handle := Get_BE32 (Resp, 10);
+      OK     := Handle /= 0;
+   end Parse_Start_Session_Handle;
+
+   procedure Build_Flush_Context
+     (Handle  : Unsigned_32;
+      Out_Buf : out Byte_Array;
+      Out_Len : out Natural)
+   is
+   begin
+      Out_Buf := [others => 0];
+      Write_Header (Out_Buf, TPM_ST_NO_SESSIONS, 14, TPM_CC_FlushContext);
+      Put_BE32 (Out_Buf, 10, Handle);
+      Out_Len := 14;
+   end Build_Flush_Context;
+
    procedure Build_Quote_SHA256
      (Sign_Handle : Unsigned_32;
       PCR         : PCR_Index;

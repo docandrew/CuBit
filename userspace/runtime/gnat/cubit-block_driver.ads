@@ -106,4 +106,14 @@ package CuBit.Block_Driver is
 
    function Expired_Commands return Unsigned_64;
    function Refused_Writes return Unsigned_64;
+
+   --  HOTSWAP-001.3: optional control-message intercept (e.g. Service_Handoff_ABI
+   --  Op_Handoff_Export/Adopt/Resume/Commit) and live quiesce toggle pausing ring
+   --  draining and block transfers without tearing down client rings.
+   type Control_Handler is access procedure
+     (Sender  : CuBit.Messages.Process_ID;
+      Request : CuBit.Messages.Message;
+      Handled : out Boolean);
+   procedure Set_Control_Handler (Handler : Control_Handler);
+   procedure Set_Quiesced (Value : Boolean);
 end CuBit.Block_Driver;

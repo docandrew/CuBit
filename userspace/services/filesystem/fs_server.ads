@@ -60,6 +60,16 @@ package Fs_Server is
    procedure Detach_Storage (Sender : Process_ID; Msg : Message);
    --  procmgr's root stop: commit and detach every volume (PWR-003).
    procedure Stop_Storage (Sender : Process_ID; Msg : Message);
+   --  HOTSWAP-001.3: stateful filesystem.svc hot-swap & live block rebind.
+   function Is_Quiesced return Boolean;
+   function Should_Exit_After_Commit return Boolean;
+   procedure Handoff_Export (Sender : Process_ID; Msg : Message);
+   procedure Handoff_Export_Endpoints (Sender : Process_ID; Msg : Message);
+   procedure Handoff_Adopt_Endpoints (Sender : Process_ID; Msg : Message);
+   procedure Handoff_Adopt (Sender : Process_ID; Msg : Message);
+   procedure Handoff_Resume (Sender : Process_ID; Msg : Message);
+   procedure Handoff_Commit (Sender : Process_ID; Msg : Message);
+   procedure Rebind_Storage (Sender : Process_ID; Msg : Message);
    --  The service's Stop (CuBit.Messages.On_Stop): commit and detach what
    --  the storage stage has not, then the process ends.
    procedure Commit_On_Stop;

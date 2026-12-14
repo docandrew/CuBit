@@ -40,16 +40,20 @@ package TPM2_Protocol with SPARK_Mode, Pure is
    TPM_ALG_NULL   : constant Unsigned_16 := 16#0010#;
 
    --  TPM 2.0 Command Codes (CC)
-   TPM_CC_Quote           : constant Unsigned_32 := 16#0000_0158#;
-   TPM_CC_PolicyAuthorize : constant Unsigned_32 := 16#0000_016A#;
-   TPM_CC_GetCapability   : constant Unsigned_32 := 16#0000_017A#;
-   TPM_CC_GetRandom       : constant Unsigned_32 := 16#0000_017B#;
-   TPM_CC_PCR_Read        : constant Unsigned_32 := 16#0000_017E#;
-   TPM_CC_PolicyPCR       : constant Unsigned_32 := 16#0000_017F#;
-   TPM_CC_PCR_Extend      : constant Unsigned_32 := 16#0000_0182#;
+   TPM_CC_Quote            : constant Unsigned_32 := 16#0000_0158#;
+   TPM_CC_FlushContext     : constant Unsigned_32 := 16#0000_0165#;
+   TPM_CC_PolicyAuthorize  : constant Unsigned_32 := 16#0000_016A#;
+   TPM_CC_StartAuthSession : constant Unsigned_32 := 16#0000_0176#;
+   TPM_CC_GetCapability    : constant Unsigned_32 := 16#0000_017A#;
+   TPM_CC_GetRandom        : constant Unsigned_32 := 16#0000_017B#;
+   TPM_CC_PCR_Read         : constant Unsigned_32 := 16#0000_017E#;
+   TPM_CC_PolicyPCR        : constant Unsigned_32 := 16#0000_017F#;
+   TPM_CC_PCR_Extend       : constant Unsigned_32 := 16#0000_0182#;
 
    --  TPM 2.0 Reserved Handles & Capabilities
+   TPM_RH_NULL            : constant Unsigned_32 := 16#4000_0007#;
    TPM_RS_PW              : constant Unsigned_32 := 16#4000_0009#;
+   TPM_SE_POLICY          : constant Unsigned_8  := 16#01#;
    TPM_CAP_TPM_PROPERTIES : constant Unsigned_32 := 16#0000_0006#;
    TPM_PT_MANUFACTURER    : constant Unsigned_32 := 16#0000_0105#;
    TPM_PT_FIRMWARE_VER_1  : constant Unsigned_32 := 16#0000_010B#;
@@ -174,6 +178,27 @@ package TPM2_Protocol with SPARK_Mode, Pure is
                 and then Out_Buf'First = 0
                 and then Out_Buf'Length in 160 .. Max_Command_Bytes,
         Post => Out_Len >= 92 and then Out_Len <= Out_Buf'Length;
+
+   --  Build TPM2_StartAuthSession (unbound, unsalted policy session, SHA-256).
+   procedure Build_Start_Policy_Session
+     (Nonce_Caller : Bytes_32;
+      Out_Buf      : out Byte_Array;
+      Out_Len      : out Natural)
+   with Pre  => Out_Buf'First = 0 and then Out_Buf'Length in 60 .. Max_Command_Bytes,
+        Post => Out_Len = 59 and then Out_Len <= Out_Buf'Length;
+
+   procedure Parse_Start_Session_Handle
+     (Resp   : Byte_Array;
+      Handle : out Unsigned_32;
+      OK     : out Boolean)
+   with Pre => Resp'First = 0 and then Resp'Length <= Max_Response_Bytes;
+
+   procedure Build_Flush_Context
+     (Handle  : Unsigned_32;
+      Out_Buf : out Byte_Array;
+      Out_Len : out Natural)
+   with Pre  => Out_Buf'First = 0 and then Out_Buf'Length in 16 .. Max_Command_Bytes,
+        Post => Out_Len = 14 and then Out_Len <= Out_Buf'Length;
 
    --  Build TPM2_Quote (signs PCR 11 SHA-256 selection + nonce with AK handle).
    procedure Build_Quote_SHA256

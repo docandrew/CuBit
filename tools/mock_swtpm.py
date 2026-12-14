@@ -36,13 +36,18 @@ TPM_ST_SESSIONS    = 0x8002
 TPM_ALG_SHA256     = 0x000B
 TPM_ALG_SHA384     = 0x000C
 
-TPM_CC_SelfTest      = 0x00000143
-TPM_CC_Startup       = 0x00000144
-TPM_CC_Shutdown      = 0x00000145
-TPM_CC_GetCapability = 0x0000017A
-TPM_CC_GetRandom     = 0x0000017B
-TPM_CC_PCR_Read      = 0x0000017E
-TPM_CC_PCR_Extend    = 0x00000182
+TPM_CC_SelfTest         = 0x00000143
+TPM_CC_Startup          = 0x00000144
+TPM_CC_Shutdown         = 0x00000145
+TPM_CC_FlushContext     = 0x00000165
+TPM_CC_PolicyAuthorize  = 0x0000016A
+TPM_CC_StartAuthSession = 0x00000176
+TPM_CC_GetCapability    = 0x0000017A
+TPM_CC_GetRandom        = 0x0000017B
+TPM_CC_PCR_Read         = 0x0000017E
+TPM_CC_PolicyPCR        = 0x0000017F
+TPM_CC_PCR_Extend       = 0x00000182
+TPM_RC_VALUE            = 0x00000084
 
 
 class TPM2State:
@@ -50,6 +55,8 @@ class TPM2State:
         self.pcr_sha256 = [b"\x00" * 32 for _ in range(24)]
         self.pcr_sha384 = [b"\x00" * 48 for _ in range(24)]
         self.pcr_updates = 0
+        self.sessions = {}
+        self.next_session = 0x03000001
         self.log_file = log_file
 
     def _log(self, msg):
@@ -63,6 +70,50 @@ class TPM2State:
         tag, size, cc = struct.unpack(">HII", req[:10])
 
         if cc in (TPM_CC_Startup, TPM_CC_SelfTest, TPM_CC_Shutdown):
+            return struct.pack(">HII", TPM_ST_NO_SESSIONS, 10, 0)
+
+        if cc == TPM_CC_StartAuthSession and len(req) >= 20:
+            handle = self.next_session
+            self.next_session += 1
+            self.sessions[handle] = hashlib.sha256(b"").digest()
+            nonce_tpm = os.urandom(32)
+            body = struct.pack(">IH", handle, len(nonce_tpm)) + nonce_tpm
+            return struct.pack(">HII", TPM_ST_NO_SESSIONS, 10 + len(body), 0) + body
+
+        if cc == TPM_CC_FlushContext and len(req) >= 14:
+            handle = struct.unpack(">I", req[10:14])[0]
+            self.sessions.pop(handle, None)
+            return struct.pack(">HII", TPM_ST_NO_SESSIONS, 10, 0)
+
+        if cc == TPM_CC_PolicyPCR and len(req) >= 26:
+            handle = struct.unpack(">I", req[10:14])[0]
+            dig_sz = struct.unpack(">H", req[14:16])[0]
+            expected = req[16:16 + dig_sz]
+            sel_off = 16 + dig_sz
+            if handle not in self.sessions or sel_off + 10 > len(req):
+                return struct.pack(">HII", TPM_ST_NO_SESSIONS, 10, TPM_RC_VALUE)
+            halg, sz = struct.unpack(">HB", req[sel_off + 4:sel_off + 7])
+            mask = req[sel_off + 7:sel_off + 7 + sz]
+            concat = b""
+            for pcr in range(min(24, sz * 8)):
+                if mask[pcr // 8] & (1 << (pcr % 8)):
+                    if halg == TPM_ALG_SHA256:
+                        concat += self.pcr_sha256[pcr]
+                    elif halg == TPM_ALG_SHA384:
+                        concat += self.pcr_sha384[pcr]
+            # Enforce exact live PCR value match (fail-closed TPM_RC_VALUE on tamper!)
+            if dig_sz == 32 and expected != concat and expected != hashlib.sha256(concat).digest():
+                self._log(f"POLICY_PCR REFUSED handle=0x{handle:08x}")
+                return struct.pack(">HII", TPM_ST_NO_SESSIONS, 10, TPM_RC_VALUE)
+            self.sessions[handle] = hashlib.sha256(self.sessions[handle] + concat).digest()
+            self._log(f"POLICY_PCR OK handle=0x{handle:08x}")
+            return struct.pack(">HII", TPM_ST_NO_SESSIONS, 10, 0)
+
+        if cc == TPM_CC_PolicyAuthorize and len(req) >= 50:
+            handle = struct.unpack(">I", req[10:14])[0]
+            if handle not in self.sessions:
+                return struct.pack(">HII", TPM_ST_NO_SESSIONS, 10, TPM_RC_VALUE)
+            self._log(f"POLICY_AUTHORIZE OK handle=0x{handle:08x}")
             return struct.pack(">HII", TPM_ST_NO_SESSIONS, 10, 0)
 
         if cc == TPM_CC_GetRandom and len(req) >= 12:

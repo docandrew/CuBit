@@ -17,10 +17,12 @@ with Interfaces; use Interfaces;
 with CuBit.Console_Route;
 with CuBit.Filesystems; use CuBit.Filesystems;
 with CuBit.Handles;
+with CuBit.Handles.Services;
 with CuBit.Handles.Test_Consoles;
 with CuBit.Log;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Service_Replacement;
 with CuBit.Snapshot_Client;
 with CuBit.Snapshot_Protocol;
 with CuBit.System_Facts;
@@ -414,6 +416,119 @@ begin
       Say ("Check 5 PASS: live SVN=2 floor enforced (validly signed SVN=1 downgrade REFUSED: " &
            Msg_Buf (1 .. Msg_Len) & ")!");
    end if;
+
+   --  Check 6 (HOTSWAP-001.3): Live stateful filesystem.svc handoff
+   --  verification while holding an active open file descriptor on @system:
+   --    1. Open @system/upgrade-plan.txt and read bytes 1..16 (keeping handle OPEN)
+   --    2. Invoke procmgr Handoff_Verify_FS_Operation (quiesce -> flush ->
+   --       SHA-384 sealed capsule export -> adopt/verify -> block endpoint
+   --       transfer -> atomic Op_Handoff_Resume rollback)
+   --    3. Read bytes 17..32 from the EXACT SAME open handle & verify byte-for-byte
+   --       continuity against the earlier Plan snapshot with ZERO EIO!
+   Say ("Check 6: verifying live filesystem.svc SHA-384 stateful handoff + open-handle continuity...");
+   declare
+      Path     : constant String := "@system/upgrade-plan.txt";
+      Loan     : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      Loan_OK  : Boolean := False;
+      Req      : Message;
+      Tag      : MessageTag;
+      H        : Unsigned_64 := 0;
+      Chunk1   : String (1 .. 16) := [others => ' '];
+      Chunk2   : String (1 .. 16) := [others => ' '];
+      PM_Req   : Message := NULL_MESSAGE;
+      PM_Tag   : MessageTag;
+      Vols     : Unsigned_64 := 0;
+      Hdls     : Unsigned_64 := 0;
+      Eps      : Unsigned_64 := 0;
+   begin
+      CuBit.Memory_Loans.Create_Mapped (1, Loan, Loan_OK);
+      if not Loan_OK then
+         Fail ("Check 6: failed to allocate loan buffer");
+         return;
+      end if;
+
+      declare
+         Dst : String (1 .. Path'Length) with Import, Address => Loan.Base;
+      begin
+         Dst := Path;
+      end;
+      Req := (tag => (label => OP_OPEN, length => 4, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [0 => 0, 1 => Unsigned_64 (Path'Length), 2 => Unsigned_64 (OPEN_READ_ONLY), 3 => 0],
+              senderDomain => <>);
+      Tag := CuBit.Memory_Loans.Call_Lending (Startup.Filesystem, Req, Loan, Writable => False);
+      if Tag.label /= REPLY_OK then
+         CuBit.Memory_Loans.Close (Loan);
+         Fail ("Check 6: failed to open @system/upgrade-plan.txt");
+         return;
+      end if;
+      H := Req.words (0);
+
+      --  Read first 16 bytes (advancing handle offset to 16)
+      Req := (tag => (label => OP_READ, length => 4, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [0 => H, 1 => 0, 2 => 16, 3 => 0],
+              senderDomain => <>);
+      Tag := CuBit.Memory_Loans.Call_Lending (Startup.Filesystem, Req, Loan, Writable => True);
+      if Tag.label /= REPLY_OK or else Req.words (0) /= 16 then
+         CuBit.Memory_Loans.Close (Loan);
+         Fail ("Check 6: pre-handoff OP_READ failed");
+         return;
+      end if;
+      declare
+         Src : String (1 .. 16) with Import, Address => Loan.Base;
+      begin
+         Chunk1 := Src;
+      end;
+
+      --  Trigger procmgr live SHA-384 handoff export + endpoint transfer + resume
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Verify_FS_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 1;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      Vols := PM_Req.words (0);
+      Hdls := PM_Req.words (1);
+      Eps  := PM_Req.words (2);
+      if PM_Tag.label /= REPLY_OK or else Vols = 0 or else Hdls = 0 or else Eps = 0 then
+         CuBit.Memory_Loans.Close (Loan);
+         Fail ("Check 6: procmgr FS handoff verify failed (vols=" & Unsigned_64'Image (Vols) &
+               " hdls=" & Unsigned_64'Image (Hdls) & " eps=" & Unsigned_64'Image (Eps) & ")");
+         return;
+      end if;
+
+      --  Continue reading bytes 17..32 from the EXACT SAME OPEN HANDLE!
+      Req := (tag => (label => OP_READ, length => 4, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [0 => H, 1 => 0, 2 => 16, 3 => 0],
+              senderDomain => <>);
+      Tag := CuBit.Memory_Loans.Call_Lending (Startup.Filesystem, Req, Loan, Writable => True);
+      if Tag.label /= REPLY_OK or else Req.words (0) /= 16 then
+         CuBit.Memory_Loans.Close (Loan);
+         Fail ("Check 6: post-handoff OP_READ on open handle failed!");
+         return;
+      end if;
+      declare
+         Src : String (1 .. 16) with Import, Address => Loan.Base;
+      begin
+         Chunk2 := Src;
+      end;
+
+      Req := (tag => (label => OP_CLOSE, length => 1, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0, words => [0 => H, others => 0], senderDomain => <>);
+      Tag := capCall (Startup.Filesystem, Req, Wait_Forever);
+      CuBit.Memory_Loans.Close (Loan);
+
+      if Chunk1 /= Plan_Text (1 .. 16) or else Chunk2 /= Plan_Text (17 .. 32) then
+         Fail ("Check 6: open-handle byte continuity mismatch across FS handoff!");
+         return;
+      end if;
+      Say ("Check 6 PASS: live filesystem.svc SHA-384 handoff verified (vols=" &
+           Unsigned_64'Image (Vols) & ", handles=" & Unsigned_64'Image (Hdls) &
+           ", endpoints=" & Unsigned_64'Image (Eps) &
+           ", open-handle offset=16 continuity OK)!");
+   end;
 
    Say ("FULL-SYSTEM REBOOTLESS UPGRADE + ROLLBACK (USERSPACE-DRIVEN): PASS");
 end Upgrade_Driver;
