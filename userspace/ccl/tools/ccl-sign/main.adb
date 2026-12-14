@@ -24,8 +24,11 @@
 -------------------------------------------------------------------------------
 with Ada.Command_Line;
 with Ada.Containers.Indefinite_Vectors;
+with Ada.Directories;
+with Ada.Environment_Variables;
 with Ada.Exceptions;
 with Ada.Text_IO;
+with Interfaces;
 with SPARKNaCl;
 with SPARKTLSCrypto.Hashing.SHA384;
 with X509;
@@ -35,6 +38,8 @@ with CuBit.Signed_Admission.Certificates;
 with CuBit.Signed_Admission.Decisions;
 with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signing_Keys;
+with CuBit_Gatekeeper_Policy;
+with CuBit_Trust_Chains;
 with Host_Signing;
 
 procedure Main is
@@ -45,6 +50,7 @@ procedure Main is
    use type X509.N32;
    use type CuBit.Certificate_Encoder.Issue_Result;
    use type CuBit.Signed_Admission.Envelopes.Parse_Status;
+   use type CuBit.Signed_Admission.Refusal_Reason;
    package Admission renames CuBit.Signed_Admission;
    package Encoder renames CuBit.Certificate_Encoder;
    package Keys renames CuBit.Signing_Keys;
@@ -67,6 +73,7 @@ procedure Main is
    Command : constant String := (if Argument_Count >= 1 then Argument (1) else "");
    type Text_Access is access String;
    Signing_Directory, Name_Option, Purpose_Option, Identity_Option, Authority_Option : Text_Access := null;
+   Namespace_Option, Output_Option : Text_Access := null;
    Anchor_Paths : Text_Vectors.Vector;
    Operands : Text_Vectors.Vector;
 
@@ -92,6 +99,8 @@ procedure Main is
             elsif A = "--purpose" then Value (Purpose_Option);
             elsif A = "--identity" then Value (Identity_Option);
             elsif A = "--authority" then Value (Authority_Option);
+            elsif A = "--namespace" then Value (Namespace_Option);
+            elsif A = "--output" then Value (Output_Option);
             elsif A = "--anchor" then
                if I = Argument_Count then
                   raise Usage_Error with "--anchor needs a value";
@@ -115,6 +124,58 @@ procedure Main is
       end if;
       return Option.all;
    end Required;
+
+   --  Resolve signing directory without forcing boilerplate --signing flags:
+   --  1. Explicit --signing DIR
+   --  2. CUBIT_SIGNING environment variable
+   --  3. $HOME/.config/cubit/signing
+   function Resolve_Signing_Dir return String is
+   begin
+      if Signing_Directory /= null then
+         return Signing_Directory.all;
+      elsif Ada.Environment_Variables.Exists ("CUBIT_SIGNING")
+        and then Ada.Environment_Variables.Value ("CUBIT_SIGNING")'Length > 0
+      then
+         return Ada.Environment_Variables.Value ("CUBIT_SIGNING");
+      elsif Ada.Environment_Variables.Exists ("HOME")
+        and then Ada.Environment_Variables.Value ("HOME")'Length > 0
+      then
+         return Ada.Environment_Variables.Value ("HOME") & "/.config/cubit/signing";
+      end if;
+      raise Usage_Error with Command & " needs --signing DIR (or CUBIT_SIGNING / HOME)";
+   end Resolve_Signing_Dir;
+
+   function Base64_Encode (Data : SPARKNaCl.Byte_Seq) return String is
+      use Interfaces;
+      Alpha : constant String (1 .. 64) :=
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      N     : constant Natural := Data'Length;
+      Out_L : constant Natural := ((N + 2) / 3) * 4;
+      Buf   : String (1 .. Out_L);
+      I     : Natural := 0;
+      P     : Positive := 1;
+   begin
+      while I < N loop
+         declare
+            B0 : constant Unsigned_32 := Unsigned_32 (Data (Data'First + SPARKNaCl.N32 (I)));
+            Has1 : constant Boolean := I + 1 < N;
+            Has2 : constant Boolean := I + 2 < N;
+            B1 : constant Unsigned_32 :=
+              (if Has1 then Unsigned_32 (Data (Data'First + SPARKNaCl.N32 (I + 1))) else 0);
+            B2 : constant Unsigned_32 :=
+              (if Has2 then Unsigned_32 (Data (Data'First + SPARKNaCl.N32 (I + 2))) else 0);
+            T  : constant Unsigned_32 := Shift_Left (B0, 16) or Shift_Left (B1, 8) or B2;
+         begin
+            Buf (P)     := Alpha (Natural (Shift_Right (T, 18) and 63) + 1);
+            Buf (P + 1) := Alpha (Natural (Shift_Right (T, 12) and 63) + 1);
+            Buf (P + 2) := (if Has1 then Alpha (Natural (Shift_Right (T, 6) and 63) + 1) else '=');
+            Buf (P + 3) := (if Has2 then Alpha (Natural (T and 63) + 1) else '=');
+            I := I + 3;
+            P := P + 4;
+         end;
+      end loop;
+      return Buf;
+   end Base64_Encode;
 
    procedure Operand_Count (Count : Natural) is
    begin
@@ -258,7 +319,7 @@ procedure Main is
    ---------------------------------------------------------------------------
 
    procedure Sign is
-      Directory : constant String := Required (Signing_Directory, "--signing DIR");
+      Directory : constant String := Resolve_Signing_Dir;
       Signer : Host_Signing.Signer;
    begin
       Operand_Count (2);
@@ -395,10 +456,318 @@ procedure Main is
       end;
    end Digest;
 
+   ---------------------------------------------------------------------------
+   --  dev-init (TRUST-001.5): idempotent zero-config local developer signing
+   ---------------------------------------------------------------------------
+
+   procedure Dev_Init is
+      Directory : constant String := Resolve_Signing_Dir;
+      CA_Path   : constant String := Directory / Host_Signing.CA_Certificate_Name;
+   begin
+      Operand_Count (0);
+      if Ada.Directories.Exists (CA_Path) then
+         declare
+            Signer : Host_Signing.Signer;
+         begin
+            Host_Signing.Load (Signer, Directory);
+            declare
+               Hex : constant String :=
+                 Host_Signing.Hex (Admission.Certificates.Certificate_Digest (Host_Signing.Anchor_DER (Signer)));
+            begin
+               Put_Line ("ccl-sign: developer signing key already active in " & Directory);
+               Put_Line ("  CA SHA-384  " & CuBit_Trust_Chains.Text_Slice
+                           (CuBit_Trust_Chains.Format_Grouped_Hex (Hex, 12)));
+               Put_Line ("  export CUBIT_SIGNING=" & Directory);
+            end;
+            return;
+         end;
+      end if;
+
+      if Signing_Directory = null then
+         Signing_Directory := new String'(Directory);
+      end if;
+      if Name_Option = null then
+         if Ada.Environment_Variables.Exists ("USER")
+           and then Ada.Environment_Variables.Value ("USER")'Length > 0
+         then
+            Name_Option := new String'(Ada.Environment_Variables.Value ("USER"));
+         else
+            Name_Option := new String'("local");
+         end if;
+      end if;
+      Init;
+      Put_Line ("  export CUBIT_SIGNING=" & Directory);
+   end Dev_Init;
+
+   ---------------------------------------------------------------------------
+   --  publish-init (TRUST-001.5): generate ECDSA P-384 publisher CA + ready-
+   --  to-host typed CCL Trusted_Signer record for .well-known/cubit-ca.ccl
+   ---------------------------------------------------------------------------
+
+   procedure Publish_Init is
+      package GK renames CuBit_Gatekeeper_Policy;
+      package TC renames CuBit_Trust_Chains;
+      NS        : constant String := Required (Namespace_Option, "--namespace com.example");
+      Given     : constant String := Required (Name_Option, "--name ""Publisher Name""");
+      Directory : constant String := Resolve_Signing_Dir;
+      Out_Path  : constant String := (if Output_Option /= null then Output_Option.all else Directory / "cubit-ca.ccl");
+      URL_Buf   : String (1 .. GK.Max_URL_Length);
+      URL_Len   : GK.URL_Length;
+      URL_OK    : Boolean;
+      CA_Path   : constant String := Directory / Host_Signing.CA_Certificate_Name;
+      From      : constant X509.Date_Time := Host_Signing.Now;
+      CA_Suffix : constant String := " Publisher CA";
+      LF_Suffix : constant String := " Release Signer";
+      Max_Base  : constant Natural := Encoder.Max_Name_Length - LF_Suffix'Length;
+      Base_Name : constant String :=
+        Given (Given'First .. Given'First - 1 + Natural'Min (Given'Length, Max_Base));
+   begin
+      Operand_Count (0);
+      GK.Derive_Publisher_URL (NS, URL_Buf, URL_Len, URL_OK);
+      if not URL_OK then
+         raise Usage_Error with "invalid or reserved --namespace """ & NS
+           & """ (must be lowercase reverse-DNS like com.acme, never com.cubit-os or *)";
+      end if;
+
+      if not Ada.Directories.Exists (CA_Path) then
+         declare
+            CA_D, Leaf_D : Keys.Scalar;
+            CA_Q, Leaf_Q : Keys.Point;
+            Key_File     : Keys.Key_File;
+            No_Issuer    : constant X509.Byte_Seq (0 .. 0) := [0];
+         begin
+            Host_Signing.Make_Private_Directory (Directory);
+            New_Key (CA_D, CA_Q);
+            New_Key (Leaf_D, Leaf_Q);
+            declare
+               CA : constant X509.Byte_Seq :=
+                 Issue (Encoder.Root_CA, Base_Name & CA_Suffix, CA_Q, No_Issuer, CA_D,
+                        From, Plus_Years (From, CA_Years), CA_Path_Length);
+               Leaf : constant X509.Byte_Seq :=
+                 Issue (Encoder.Code_Signing_Leaf, Base_Name & LF_Suffix, Leaf_Q, CA, CA_D,
+                        From, Plus_Years (From, Leaf_Years), 0);
+            begin
+               Keys.Encode_Key (CA_D, CA_Q, Key_File);
+               Host_Signing.Write_File (Directory / Host_Signing.CA_Key_Name, Key_File, Host_Signing.Private_File);
+               Keys.Encode_Key (Leaf_D, Leaf_Q, Key_File);
+               Host_Signing.Write_File (Directory / Host_Signing.Leaf_Key_Name, Key_File, Host_Signing.Private_File);
+               Key_File := [others => 0];
+               CA_D := [others => 0];
+               Leaf_D := [others => 0];
+               Host_Signing.Write_File (CA_Path, To_Bytes (CA), Host_Signing.Public_File);
+               Host_Signing.Write_File
+                 (Directory / Host_Signing.Leaf_Certificate_Name, To_Bytes (Leaf), Host_Signing.Public_File);
+            end;
+         end;
+      end if;
+
+      declare
+         Signer  : Host_Signing.Signer;
+         CA_DER  : Host_Signing.Bytes_Access;
+         Hex_FP  : String (1 .. 96);
+         F       : File_Type;
+      begin
+         Host_Signing.Load (Signer, Directory);
+         Hex_FP := Host_Signing.Hex (Admission.Certificates.Certificate_Digest (Host_Signing.Anchor_DER (Signer)));
+         CA_DER := Host_Signing.Read_File (CA_Path, Admission.Max_Certificate_Length);
+         Create (F, Out_File, Out_Path);
+         Put_Line (F, "# CuBitOS Publisher Trust Declaration (SIGN-001 / TRUST-001.5)");
+         Put_Line (F, "# Host at: " & URL_Buf (1 .. URL_Len));
+         Put_Line (F, "(Trusted_Signer");
+         Put_Line (F, "  id => """ & NS & """");
+         Put_Line (F, "  name => """ & Base_Name & """");
+         Put_Line (F, "  namespace => """ & NS & """");
+         Put_Line (F, "  protects => ""Apps from " & NS & ".*""");
+         Put_Line (F, "  ceiling => ""Application_Authority""");
+         Put_Line (F, "  origin => """ & URL_Buf (1 .. URL_Len) & """");
+         Put_Line (F, "  algorithm => ""ECDSA P-384 / SHA-384""");
+         Put_Line (F, "  fingerprint => """ & TC.Text_Slice (TC.Format_Grouped_Hex (Hex_FP, 12)) & """");
+         Put_Line (F, "  ca_der_base64 => """ & Base64_Encode (CA_DER.all) & """)");
+         Close (F);
+         Host_Signing.Free (CA_DER);
+
+         Put_Line ("ccl-sign: publisher signing CA ready in " & Directory);
+         Put_Line ("  namespace    " & NS & ".* (Application_Authority ceiling)");
+         Put_Line ("  fingerprint  " & TC.Text_Slice (TC.Format_Grouped_Hex (Hex_FP, 12)));
+         Put_Line ("  declaration  " & Out_Path);
+         Put_Line ("  host at      " & URL_Buf (1 .. URL_Len));
+      end;
+   end Publish_Init;
+
+   ---------------------------------------------------------------------------
+   --  inspect (TRUST-001.1 / TRUST-001.5): plain-English Trust Chain diagram
+   ---------------------------------------------------------------------------
+
+   procedure Inspect is
+      package TC renames CuBit_Trust_Chains;
+      Data  : Host_Signing.Bytes_Access;
+      Chain : TC.Trust_Chain := TC.Empty_Chain;
+      OK    : Boolean := False;
+      Buf   : String (1 .. 2048);
+      Len   : Natural := 0;
+   begin
+      Operand_Count (1);
+      Data := Host_Signing.Read_File (Operands (1));
+      Chain.Title := TC.Make_Text ("Software Trust Chain: " & Operands (1));
+
+      declare
+         E : constant Admission.Envelopes.Envelope := Admission.Envelopes.Parse (Data.all);
+      begin
+         if E.Status = Admission.Envelopes.Unsigned then
+            declare
+               Hex : constant String := Host_Signing.Hex (SPARKTLSCrypto.Hashing.SHA384.Hash (Data.all));
+            begin
+               TC.Append_Link
+                 (Chain,
+                  (Role            => TC.Role_Artifact,
+                   Relation        => TC.Rel_None,
+                   Relation_Detail => TC.Empty_Text,
+                   Subject         => TC.Make_Text (Operands (1)),
+                   Detail_Line     => TC.Make_Text ("This file has no developer signature"),
+                   Origin_Line     => TC.Make_Text ("SHA-384: " & TC.Text_Slice (TC.Format_Grouped_Hex (Hex, 8))),
+                   Technical_Line  => TC.Make_Text ("SIGN-001 envelope: absent (unsigned)"),
+                   Verdict         => TC.Verdict_Dev_Build),
+                  OK);
+            end;
+         elsif E.Status = Admission.Envelopes.Malformed then
+            TC.Append_Link
+              (Chain,
+               (Role            => TC.Role_Artifact,
+                Relation        => TC.Rel_None,
+                Relation_Detail => TC.Empty_Text,
+                Subject         => TC.Make_Text (Operands (1)),
+                Detail_Line     => TC.Make_Text ("Blocked: signature envelope is damaged or tampered"),
+                Origin_Line     => TC.Empty_Text,
+                Technical_Line  => TC.Make_Text ("SIGN-001 parse status: Malformed"),
+                Verdict         => TC.Verdict_Blocked),
+               OK);
+         else
+            --  Try verifying against explicit --anchor paths or default signing CA if present
+            declare
+               Has_Anchors : Boolean := not Anchor_Paths.Is_Empty;
+               Default_CA  : constant String :=
+                 (if not Has_Anchors
+                    and then (Signing_Directory /= null
+                              or else Ada.Environment_Variables.Exists ("CUBIT_SIGNING")
+                              or else Ada.Environment_Variables.Exists ("HOME"))
+                  then Resolve_Signing_Dir / Host_Signing.CA_Certificate_Name
+                  else "");
+               Anchor_Count : Natural := Natural (Anchor_Paths.Length);
+            begin
+               if not Has_Anchors and then Default_CA'Length > 0
+                 and then Ada.Directories.Exists (Default_CA)
+               then
+                  Anchor_Count := 1;
+                  Has_Anchors := True;
+               end if;
+
+               if Has_Anchors then
+                  declare
+                     Anchors : Host_Signing.Anchor_List (1 .. Anchor_Count);
+                     V       : Admission.Verification;
+                     Pay_Hex : constant String := Host_Signing.Hex (E.Payload_Digest);
+                  begin
+                     if not Anchor_Paths.Is_Empty then
+                        for I in Anchors'Range loop
+                           Anchors (I) := Host_Signing.Read_File (Anchor_Paths (I), Admission.Max_Certificate_Length);
+                        end loop;
+                     else
+                        Anchors (1) := Host_Signing.Read_File (Default_CA, Admission.Max_Certificate_Length);
+                     end if;
+                     V := Host_Signing.Verify (Data.all, Anchors, Purpose_Of);
+                     for A of Anchors loop
+                        Host_Signing.Free (A);
+                     end loop;
+
+                     if V.Verified then
+                        TC.Append_Link
+                          (Chain,
+                           (Role            => TC.Role_Artifact,
+                            Relation        => TC.Rel_None,
+                            Relation_Detail => TC.Empty_Text,
+                            Subject         => TC.Make_Text (Operands (1)),
+                            Detail_Line     => TC.Make_Text ("Signature and file contents verified cleanly"),
+                            Origin_Line     => TC.Make_Text ("SHA-384: " & TC.Text_Slice (TC.Format_Grouped_Hex (Pay_Hex, 8))),
+                            Technical_Line  => TC.Make_Text ("Payload bytes:" & V.Signer.Payload_Length'Image),
+                            Verdict         => TC.Verdict_Trusted),
+                           OK);
+                        TC.Append_Link
+                          (Chain,
+                           (Role            => TC.Role_Authority,
+                            Relation        => TC.Rel_Signed_By,
+                            Relation_Detail => TC.Make_Text ("ECDSA P-384 / SHA-384"),
+                            Subject         => TC.Make_Text (V.Signer.Name.Data (1 .. V.Signer.Name.Length)),
+                            Detail_Line     => TC.Make_Text ("Matches a trusted signing authority on this computer"),
+                            Origin_Line     => TC.Make_Text
+                              ("Anchor: " & (if not Anchor_Paths.Is_Empty
+                                             then Anchor_Paths (V.Signer.Anchor)
+                                             else Default_CA)),
+                            Technical_Line  => TC.Make_Text
+                              ("Leaf SHA-384: " & TC.Text_Slice
+                                 (TC.Format_Grouped_Hex (Host_Signing.Hex (V.Signer.Leaf_Digest), 8))),
+                            Verdict         => TC.Verdict_Trusted),
+                           OK);
+                     else
+                        declare
+                           Is_Unknown : constant Boolean :=
+                             V.Reason = Admission.Untrusted_Builder;
+                        begin
+                           TC.Append_Link
+                             (Chain,
+                              (Role            => TC.Role_Artifact,
+                               Relation        => TC.Rel_None,
+                               Relation_Detail => TC.Empty_Text,
+                               Subject         => TC.Make_Text (Operands (1)),
+                               Detail_Line     => TC.Make_Text
+                                 (if Is_Unknown
+                                  then "Signed by an authority not yet in your trusted signers"
+                                  else "Blocked: signature verification failed (" & V.Reason'Image & ")"),
+                               Origin_Line     => TC.Make_Text ("SHA-384: " & TC.Text_Slice (TC.Format_Grouped_Hex (Pay_Hex, 8))),
+                               Technical_Line  => TC.Make_Text ("Reason: " & V.Reason'Image & " / " & V.Detail'Image),
+                               Verdict         => (if Is_Unknown then TC.Verdict_Needs_Approval else TC.Verdict_Blocked)),
+                              OK);
+                        end;
+                     end if;
+                  end;
+               else
+                  declare
+                     Pay_Hex : constant String := Host_Signing.Hex (E.Payload_Digest);
+                  begin
+                     TC.Append_Link
+                       (Chain,
+                        (Role            => TC.Role_Artifact,
+                         Relation        => TC.Rel_None,
+                         Relation_Detail => TC.Empty_Text,
+                         Subject         => TC.Make_Text (Operands (1)),
+                         Detail_Line     => TC.Make_Text ("Signed binary (pass --anchor CA.der to verify against a signer)"),
+                         Origin_Line     => TC.Make_Text ("SHA-384: " & TC.Text_Slice (TC.Format_Grouped_Hex (Pay_Hex, 8))),
+                         Technical_Line  => TC.Make_Text ("SIGN-001 envelope intact"),
+                         Verdict         => TC.Verdict_Needs_Approval),
+                        OK);
+                  end;
+               end if;
+            end;
+         end if;
+      end;
+
+      pragma Unreferenced (OK);
+      Host_Signing.Free (Data);
+      TC.Format_Text (Chain, Buf, Len, Show_Details => True);
+      if Len > 0 then
+         Put (Buf (1 .. Len));
+      end if;
+   end Inspect;
+
 begin
    Parse;
    if Command = "init" then
       Init;
+   elsif Command = "dev-init" then
+      Dev_Init;
+   elsif Command = "publish-init" then
+      Publish_Init;
+   elsif Command = "inspect" then
+      Inspect;
    elsif Command = "sign" then
       Sign;
    elsif Command = "verify" then
@@ -411,8 +780,7 @@ begin
 exception
    when E : Usage_Error =>
       Put_Line (Standard_Error, "ccl-sign: " & Ada.Exceptions.Exception_Message (E));
-      Put_Line (Standard_Error, "usage: ccl-sign init|sign|verify|digest ... (see the header of "
-                & "userspace/ccl/tools/ccl-sign/main.adb)");
+      Put_Line (Standard_Error, "usage: ccl-sign init|dev-init|publish-init|sign|verify|inspect|digest ...");
       Set_Exit_Status (Exit_Usage);
    when E : Host_Signing.Signing_Error =>
       Put_Line (Standard_Error, "ccl-sign: " & Ada.Exceptions.Exception_Message (E));

@@ -3,6 +3,7 @@ with Ada.Calendar.Formatting;
 with Ada.Command_Line;
 with Ada.Containers.Indefinite_Vectors;
 with Ada.Directories;
+with Ada.Environment_Variables;
 with Ada.Exceptions;
 with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
@@ -510,6 +511,10 @@ procedure Main is
             Build_Ada_Programs.Build (Store, Source_Root, Profile, Program, Compiler, Binutils, Result, Jobs => Jobs);
             if Given (Signing_Option) then
                Sign (Store, Value_Of (Signing_Option), Result);
+            elsif Ada.Environment_Variables.Exists ("CUBIT_SIGNING")
+              and then Ada.Environment_Variables.Value ("CUBIT_SIGNING")'Length > 0
+            then
+               Sign (Store, Ada.Environment_Variables.Value ("CUBIT_SIGNING"), Result);
             end if;
             Store.Put_Root (Checkout, To_String (Program.Executable),
                             Build_Generations.Encode_Root (Items (Result.Products), Pins));

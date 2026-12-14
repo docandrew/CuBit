@@ -130,6 +130,8 @@ with Desktop_Icon_Pixels;
 with CuBit.Fonts;
 with CuBit.UI_Metrics;
 with Desktop_Agent_Consent;
+with Desktop_Gatekeeper;
+with CuBit_Gatekeeper_Policy;
 with Text_Fit;
 with CuBit.UI.Window_Chrome;
 with CuBit.UI.Machined_LUTs;
@@ -4461,6 +4463,10 @@ procedure main is
 
    procedure scheduleRedrawRect (dirty : Rect);
 
+   gatekeeperModal : Desktop_Gatekeeper.State;
+   gatekeeperSnapSurface : SurfaceIndex := 0;
+   gatekeeperSnapAction  : Desktop_Settings.Snapshot_Action := Desktop_Settings.Snap_No_Action;
+
    procedure collectLaunch (Token : Unsigned_64; Delivered : Boolean; M : Message) is
       package LQ renames Desktop_Launch_Request;
       use type LQ.Reply_Kind;
@@ -4497,12 +4503,33 @@ procedure main is
       else
          debugPrint ("desktop: launch rejected token=" & Decimal (Token) & LF);
          declare
+            Fail    : constant CuBit.Launch_Arguments.Launch_Failure :=
+              CuBit.Launch_Arguments.Failure_Of (M.words (0));
             Refusal : Desktop_Launch_Notice.Notice;
+            use type CuBit.Launch_Arguments.Launch_Failure;
          begin
             Desktop_Launch_Notice.Show_Refusal
-              (Refusal, launchLabel (1 .. launchLabelLength),
-               CuBit.Launch_Arguments.Failure_Of (M.words (0)));
+              (Refusal, launchLabel (1 .. launchLabelLength), Fail);
             postLaunchNotice (Refusal, No_Process);
+            --  TRUST-001.4: surface the compositor-owned Gatekeeper modal on
+            --  signing/admission refusal so the user sees why the app was
+            --  held back and their safe options (Run Sandboxed / Look Up).
+            if Fail = CuBit.Launch_Arguments.Not_Granted then
+               declare
+                  App_T : constant String := launchLabel (1 .. launchLabelLength);
+                  App_N : constant String := launchName (1 .. launchNameLength);
+               begin
+                  Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
+                  Desktop_Gatekeeper.Open_App_Gatekeeper
+                    (S              => gatekeeperModal,
+                     Failure        => CuBit_Gatekeeper_Policy.Fail_Unknown_Signer,
+                     App_Title      => App_T,
+                     App_ID         => App_N,
+                     Publisher_Name => "Unverified / Staged Publisher",
+                     Technical      => "procmgr SIGN-001 refused launch (Not_Granted)");
+                  scheduleRedrawRect (primaryBounds);
+               end;
+            end if;
          end;
       end if;
    end collectLaunch;
@@ -9394,6 +9421,58 @@ procedure main is
       return res;
    end rightTrayRect;
 
+   procedure drawGatekeeperModal is
+      B : constant Rect := primaryBounds;
+   begin
+      if not Desktop_Gatekeeper.Is_Open (gatekeeperModal)
+        or else Desktop_Trust_Domains.Is_Locked
+      then
+         return;
+      end if;
+      Desktop_Gatekeeper.Draw
+        (S              => gatekeeperModal,
+         C              => desktopUICanvas,
+         Screen         => (B.x, B.y, B.w, B.h),
+         Colors         => CuBit.UI.Current_Theme,
+         OS_Code_Text   => Desktop_Trust_Domains.OS_Verify_Code_Text,
+         OS_Paired      => Desktop_Trust_Domains.OS_Verify_Paired,
+         OS_Seconds_Rem => Desktop_Trust_Domains.OS_Verify_Seconds_Left);
+   end drawGatekeeperModal;
+
+   procedure resolveGatekeeperAction (Act : Desktop_Gatekeeper.Action) is
+      use type Desktop_Gatekeeper.Action;
+      use type Desktop_Settings.Snapshot_Action;
+      Snap_Changed : Boolean := False;
+   begin
+      case Act is
+         when Desktop_Gatekeeper.Act_None =>
+            return;
+         when Desktop_Gatekeeper.Act_Cancel =>
+            gatekeeperSnapAction := Desktop_Settings.Snap_No_Action;
+         when Desktop_Gatekeeper.Act_Confirm_Switch =>
+            if gatekeeperSnapAction /= Desktop_Settings.Snap_No_Action then
+               settingsView.Pending_Snap_Action := gatekeeperSnapAction;
+               gatekeeperSnapAction := Desktop_Settings.Snap_No_Action;
+               Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
+               if Snap_Changed and then gatekeeperSnapSurface /= 0
+                 and then store.Surfaces (gatekeeperSnapSurface).used
+               then
+                  scheduleRedrawRect (surfaceRect (store.Surfaces (gatekeeperSnapSurface)));
+               end if;
+            end if;
+         when Desktop_Gatekeeper.Act_Run_Sandboxed =>
+            debugPrint ("desktop: gatekeeper chose Run Sandboxed for "
+                        & gatekeeperModal.App_Name (1 .. gatekeeperModal.App_Name_Len) & LF);
+         when Desktop_Gatekeeper.Act_Trust_This_App =>
+            debugPrint ("desktop: gatekeeper chose Trust This App for "
+                        & gatekeeperModal.App_Name (1 .. gatekeeperModal.App_Name_Len) & LF);
+         when Desktop_Gatekeeper.Act_Lookup_Publisher =>
+            debugPrint ("desktop: gatekeeper chose Look Up Publisher: "
+                        & gatekeeperModal.Lookup_URL (1 .. gatekeeperModal.Lookup_URL_Len) & LF);
+      end case;
+      scheduleRedrawRect (primaryBounds);
+   end resolveGatekeeperAction;
+
    procedure drawAgentConsentCard is
       C          : constant Rect := agentConsentCardRect;
       Th         : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
@@ -10981,6 +11060,7 @@ procedure main is
       drawLayerRole (CLS.Input_Method_Layer);
       drawShutdownDialog;
       drawAgentConsentCard;
+      drawGatekeeperModal;
       drawOSSealPairModal;
       drawAuthorityModal;
       drawToast;
@@ -14127,6 +14207,7 @@ procedure main is
             if Desktop_Trust_Domains.Is_Locked
               or else osSealPairOpen
               or else Desktop_Agent_Consent.Prompt_Visible
+              or else Desktop_Gatekeeper.Is_Open (gatekeeperModal)
             then
                --  SEC-027.4: Full-frame redact across ALL outputs when locked
                --  or showing security prompts (never limited to primaryBounds).
@@ -16132,11 +16213,30 @@ procedure main is
             end;
          when Desktop_Settings.Snapshots =>
             declare
+               use type Desktop_Settings.Snapshot_Action;
+               Snap_Act     : constant Desktop_Settings.Snapshot_Action := settingsView.Pending_Snap_Action;
                Snap_Changed : Boolean := False;
             begin
-               Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
-               if Snap_Changed then
-                  damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+               if Snap_Act in Desktop_Settings.Snap_Action_Switch | Desktop_Settings.Snap_Action_Rollback then
+                  --  TRUST-001.2: require OS-to-User Reverse-TOTP confirmation
+                  --  before switching or rolling back the live system snapshot.
+                  settingsView.Pending_Snap_Action := Desktop_Settings.Snap_No_Action;
+                  gatekeeperSnapSurface := Index;
+                  gatekeeperSnapAction := Snap_Act;
+                  Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
+                  Desktop_Gatekeeper.Open_System_Switch
+                    (S        => gatekeeperModal,
+                     Title    => (if Snap_Act = Desktop_Settings.Snap_Action_Rollback
+                                  then "Confirm System Rollback"
+                                  else "Confirm System Snapshot Switch"),
+                     Subtitle => "Verify this 6-digit OS code matches your authenticator before switching.",
+                     Chain    => settingsView.Trust_Chain);
+                  damage := unionRect (damage, primaryBounds);
+               else
+                  Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
+                  if Snap_Changed then
+                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+                  end if;
                end if;
             end;
       end case;
@@ -18431,6 +18531,36 @@ procedure main is
          return;
       end if;
 
+      if Desktop_Gatekeeper.Is_Open (gatekeeperModal) then
+         dismissTip;
+         declare
+            B        : constant Rect := primaryBounds;
+            Changed  : Boolean := False;
+            Resolved : Desktop_Gatekeeper.Action := Desktop_Gatekeeper.Act_None;
+            use type Desktop_Gatekeeper.Action;
+         begin
+            Desktop_Gatekeeper.Handle_Pointer
+              (S        => gatekeeperModal,
+               Screen   => (B.x, B.y, B.w, B.h),
+               X        => cursorX,
+               Y        => cursorY,
+               Pressed  => leftDown and then not leftWasDown,
+               Released => (not leftDown) and then leftWasDown,
+               Changed  => Changed,
+               Resolved => Resolved);
+            if Resolved /= Desktop_Gatekeeper.Act_None then
+               resolveGatekeeperAction (Resolved);
+            elsif Changed then
+               damage := unionRect (damage, primaryBounds);
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
       if Desktop_Agent_Consent.Prompt_Visible then
          dismissTip;
          declare
@@ -19247,6 +19377,7 @@ procedure main is
         or else osSealPairOpen
         or else authorityModalOpen
         or else Desktop_Agent_Consent.Prompt_Visible
+        or else Desktop_Gatekeeper.Is_Open (gatekeeperModal)
       then
          return KR.Apps_Menu;
       elsif key in UIK.Left_Super | UIK.Right_Super then
@@ -19699,6 +19830,19 @@ procedure main is
                   closeAuthorityModal;
                   scheduleRedrawRect (primaryBounds);
                end if;
+            elsif not release and then Desktop_Gatekeeper.Is_Open (gatekeeperModal) then
+               declare
+                  Changed  : Boolean := False;
+                  Resolved : Desktop_Gatekeeper.Action := Desktop_Gatekeeper.Act_None;
+                  use type Desktop_Gatekeeper.Action;
+               begin
+                  Desktop_Gatekeeper.Handle_Key (gatekeeperModal, key, Changed, Resolved);
+                  if Resolved /= Desktop_Gatekeeper.Act_None then
+                     resolveGatekeeperAction (Resolved);
+                  elsif Changed then
+                     scheduleRedrawRect (primaryBounds);
+                  end if;
+               end;
             elsif not release and then Desktop_Agent_Consent.Prompt_Visible then
                if key = UIK.Digit_1 then
                   Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Build_Test);
@@ -22319,6 +22463,18 @@ begin
                      scheduleRedrawRect (inflateRect (agentConsentCardRect, 4));
                   end if;
                end;
+            elsif Desktop_Gatekeeper.Is_Open (gatekeeperModal) then
+               declare
+                  wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
+                  wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
+               begin
+                  Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
+                  if Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
+                    or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
+                  then
+                     scheduleRedrawRect (primaryBounds);
+                  end if;
+               end;
             end if;
          end;
          --  Input, requests and presentation are done for this turn;
@@ -22365,6 +22521,7 @@ begin
               not Desktop_Trust_Domains.Is_Locked and then
               not osSealPairOpen and then
               not Desktop_Agent_Consent.Prompt_Visible and then
+              not Desktop_Gatekeeper.Is_Open (gatekeeperModal) and then
               DN.Toast_Due (notifications) = DN.Never and then
               not Desktop_Capture.Marked and then
               TTP.Next_Deadline (tipState) = TTP.NEVER and then
@@ -22434,7 +22591,8 @@ begin
                      then nextDueMs := flashDue; end if;
                      if (Desktop_Trust_Domains.Is_Locked
                          or else osSealPairOpen
-                         or else Desktop_Agent_Consent.Prompt_Visible)
+                         or else Desktop_Agent_Consent.Prompt_Visible
+                         or else Desktop_Gatekeeper.Is_Open (gatekeeperModal))
                        and then now < Unsigned_64'Last - 1_000
                      then
                         if nextDueMs = 0 or else now + 1_000 < nextDueMs then

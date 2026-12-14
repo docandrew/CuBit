@@ -142,5 +142,36 @@ expect 2 "a leaf not yet valid" "$sign" sign --signing future program x
 grep -q "not valid yet" out.txt && pass || fail "the future leaf is named as such"
 [ ! -e x ] && pass || fail "no refused signing wrote an output"
 
+# TRUST-001.5: Zero-config developer signing (`dev-init`, `publish-init`, `inspect`, CUBIT_SIGNING)
+expect 0 "dev-init creates a local dev key" "$sign" dev-init --signing devkeys
+[ -f devkeys/builder-ca.der ] && [ -f devkeys/builder.der ] && [ -f devkeys/builder.key ] && pass || fail "dev-init wrote CA, leaf, and key"
+expect 0 "dev-init is idempotent" "$sign" dev-init --signing devkeys
+grep -q "already active" out.txt && pass || fail "dev-init reports existing key"
+
+CUBIT_SIGNING="$PWD/devkeys" expect 0 "sign picks up CUBIT_SIGNING automatically" "$sign" sign program dev.signed
+expect 0 "inspect shows TRUSTED with matching anchor" "$sign" inspect --anchor devkeys/builder-ca.der dev.signed
+grep -q "\[TRUSTED\]" out.txt && pass || fail "inspect prints [TRUSTED]"
+expect 0 "inspect shows NEEDS APPROVAL without matching anchor" "$sign" inspect --anchor good/builder-ca.der dev.signed
+grep -q "\[NEEDS APPROVAL\]" out.txt && pass || fail "inspect prints [NEEDS APPROVAL]"
+expect 0 "inspect shows DEV BUILD for unsigned binary" "$sign" inspect program
+grep -q "\[DEV BUILD\]" out.txt && pass || fail "inspect prints [DEV BUILD]"
+cp dev.signed dev.tampered
+python3 - dev.tampered <<'PY'
+import sys
+p = sys.argv[1]
+d = bytearray(open(p, "rb").read())
+d[0] ^= 0xFF
+open(p, "wb").write(d)
+PY
+expect 0 "inspect shows BLOCKED for tampered binary" "$sign" inspect --anchor devkeys/builder-ca.der dev.tampered
+grep -q "\[BLOCKED\]" out.txt && pass || fail "inspect prints [BLOCKED]"
+
+expect 0 "publish-init creates CA and .well-known/cubit-ca.ccl" "$sign" publish-init --signing pubkeys --namespace com.acme-notes --name "Acme Notes"
+[ -f pubkeys/cubit-ca.ccl ] && pass || fail "publish-init wrote cubit-ca.ccl"
+grep -q 'namespace => "com.acme-notes"' pubkeys/cubit-ca.ccl && pass || fail "cubit-ca.ccl has namespace"
+grep -q 'ceiling => "Application_Authority"' pubkeys/cubit-ca.ccl && pass || fail "cubit-ca.ccl scopes authority to Application_Authority"
+grep -q 'https://acme-notes.com/.well-known/cubit-ca.ccl' out.txt && pass || fail "publish-init prints .well-known URL"
+expect 2 "publish-init refuses reserved com.cubit-os namespace" "$sign" publish-init --signing badns --namespace com.cubit-os --name "Spoof"
+
 echo "ccl-sign cli: $((checks - failures)) / $checks passed"
 [ "$failures" = 0 ]

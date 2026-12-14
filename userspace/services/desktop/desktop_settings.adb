@@ -625,7 +625,7 @@ package body Desktop_Settings is
    --  are not controls.
    type Part is (Sidebar_Part, Sidebar_Title_Part, Page_Part, Page_Header_Part,
                  Section_1_Part, Section_2_Part, Section_3_Part, Footer_Part,
-                 Preview_Part, Diagram_Part, Snap_Detail_Part);
+                 Preview_Part, Diagram_Part, Snap_Detail_Part, Trust_Chain_Part);
    function Id (Item : Control) return B.Widget_Id is (Control'Pos (Item));
    function Id (Item : Part) return B.Widget_Id is (Control'Pos (Control'Last) + 1 + Part'Pos (Item));
    function Control_Of (Item : B.Widget_Id) return Control is
@@ -677,6 +677,7 @@ package body Desktop_Settings is
       when Two_Finger_On | Key_Repeat_On => "On",
       when Pair_OS_Seal => "Pair OS Seal...",
       when Init_Builder_Key => "Init Local Builder Key",
+      when Toggle_Trust_Details => "Technical Details",
       when Snap_Keep => "Keep Permanent", when Snap_Revert_Try => "Revert Now",
       when Snap_Record => "Record Now", when Snap_Rollback => "Undo",
       when Snap_Try => "Try 60s", when Snap_Switch => "Switch Now",
@@ -1181,14 +1182,30 @@ package body Desktop_Settings is
 
             B.Begin_Column (T, Id (Section_3_Part), Spacing => M.Space_S, Margin => M.Space_M,
                             Width_Growth => B.Fill);
+            B.Add_Label (T, "Running System Trust Chain", B.Heading_Text);
+            declare
+               Chain_H : constant Natural :=
+                 Natural'Max
+                   (48,
+                    CuBit.UI.Trust_Chain_View.Measure_Height
+                      (View.Trust_Chain, View.Show_Trust_Details));
+            begin
+               B.Add_Block
+                 (T, Id (Trust_Chain_Part), Snap_List_Width,
+                  (Chain_H, Chain_H, BD.Fixed, 1));
+            end;
+            B.Begin_Row (T);
+            B.Add_Button
+              (T, (if View.Show_Trust_Details then "Hide technical details"
+                   else "Show technical details"),
+               Id (Toggle_Trust_Details));
+            B.Add_Button (T, Label (Init_Builder_Key), Id (Init_Builder_Key));
+            B.End_Box (T);
             B.Add_Label (T, "Code Signing (SIGN-001)", B.Heading_Text);
             B.Add_Wrapping_Label
               (T, (if View.Builder_Key_Status.Length > 0 then Text_Of (View.Builder_Key_Status)
                    else "Local builder signing key not initialized"),
                (if View.Builder_Key_Status.Available then B.Body_Text else B.Muted_Text));
-            B.Begin_Row (T);
-            B.Add_Button (T, Label (Init_Builder_Key), Id (Init_Builder_Key));
-            B.End_Box (T);
             B.Add_Wrapping_Label
               (T, "Only CuBit's System compositor can access your OS Seal secret or USB security key.",
                B.Muted_Text);
@@ -1484,6 +1501,7 @@ package body Desktop_Settings is
         when Keep_Mode => "KEEP_MODE",
         when Revert_Mode => "REVERT_MODE", when Pair_OS_Seal => "PAIR_OS_SEAL",
         when Init_Builder_Key => "INIT_BUILDER_KEY",
+        when Toggle_Trust_Details => "TOGGLE_TRUST_DETAILS",
         when Profile_Efficiency => "PROFILE_EFFICIENCY",
         when Profile_Balanced => "PROFILE_BALANCED",
         when Profile_Performance => "PROFILE_PERFORMANCE",
@@ -1513,7 +1531,7 @@ package body Desktop_Settings is
         when Section_1_Part => "SECTION_1", when Section_2_Part => "SECTION_2",
         when Section_3_Part => "SECTION_3", when Footer_Part => "FOOTER",
         when Preview_Part => "PREVIEW", when Diagram_Part => "DIAGRAM",
-        when Snap_Detail_Part => "SNAP_DETAIL");
+        when Snap_Detail_Part => "SNAP_DETAIL", when Trust_Chain_Part => "TRUST_CHAIN");
 
    procedure Publish_Layout (View : State; Window_Bounds : Rect) is
       T : Layout_Tree;
@@ -1658,7 +1676,8 @@ package body Desktop_Settings is
        (Item in Apply .. Revert
         and then View.Current_Page not in Security | Snapshots
         and then not (View.Current_Page = Monitor and then View.Trial_Open)) or else
-       (View.Current_Page = Security and then Item in Pair_OS_Seal | Init_Builder_Key) or else
+       (View.Current_Page = Security
+         and then Item in Pair_OS_Seal | Init_Builder_Key | Toggle_Trust_Details) or else
        (View.Current_Page = Snapshots and then
           (Item = Snap_List
            or else Item in Snap_Record .. Snap_GC
@@ -2179,8 +2198,28 @@ package body Desktop_Settings is
                                 Window.w - Natural'Min (Window.w, 2 * M.Space_XL), M.Control_Height),
                  Preview_Colors, Button_Normal, "Preview");
             end;
-         when Input | Power | Security =>
+         when Input | Power =>
             null;
+         when Security =>
+            declare
+               Chain_Box  : constant Rect := B.Bounds (T, Id (Trust_Chain_Part));
+               Chain_Clip : constant Canvas := With_Clip (C, Chain_Box);
+            begin
+               if View.Trust_Chain.Count > 0 and then Chain_Box.w >= 40 then
+                  CuBit.UI.Trust_Chain_View.Draw_Chain
+                    (C            => Chain_Clip,
+                     X            => Chain_Box.x,
+                     Origin_Y     => Integer (Chain_Box.y),
+                     Width        => Chain_Box.w,
+                     Colors       => Colors,
+                     Model        => View.Trust_Chain,
+                     Show_Details => View.Show_Trust_Details);
+               else
+                  Draw_UI_Text_Transparent
+                    (Chain_Clip, Chain_Box.x + 6, Chain_Box.y + 8,
+                     "System trust chain unavailable.", Colors.muted);
+               end if;
+            end;
          when Snapshots =>
             declare
                List : constant Rect := B.Bounds (T, Id (Snap_List));
@@ -2308,6 +2347,8 @@ package body Desktop_Settings is
          when Init_Builder_Key =>
             View.Pending_Security_Action := Sec_Init_Builder_Key;
             Apply_Requested := True;
+         when Toggle_Trust_Details =>
+            View.Show_Trust_Details := not View.Show_Trust_Details;
          when Mouse_Sens_Down =>
             if View.Pending_Input.Mouse_Sensitivity >= Sensitivity_Min + Sensitivity_Step then
                View.Pending_Input.Mouse_Sensitivity := View.Pending_Input.Mouse_Sensitivity - Sensitivity_Step;

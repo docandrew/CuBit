@@ -24,6 +24,7 @@ with Inflate_Streams;
 with CuBit_Boot_Info;
 with CuBit_Boot_Info.Reclaim;
 with CuBit_Trust_Chains;
+with CuBit_Gatekeeper_Policy;
 with SPARKNaCl;
 with SPARKTLSCrypto.Ed25519;
 with Storehouse;
@@ -649,6 +650,48 @@ procedure Test_Core is
       Auth (48) := 16#00#;
       Boot_Policy.Extract_Auth_X509 (Auth (0 .. 123), Off, Len, OK);
       pragma Assert (not OK and then Len = 0);
+
+      --  TRUST-001.4: Gatekeeper policy & reverse-DNS URL deriver checks
+      declare
+         package GK renames CuBit_Gatekeeper_Policy;
+         use type GK.Approved_Ceiling;
+         URL : String (1 .. GK.Max_URL_Length);
+         UL  : GK.URL_Length;
+         V   : Boolean;
+         Opt : GK.Gatekeeper_Options;
+      begin
+         GK.Derive_Publisher_URL ("com.acme.notes", URL, UL, V);
+         pragma Assert (V and then URL (1 .. UL) = "https://acme.com/.well-known/cubit-ca.ccl");
+
+         GK.Derive_Publisher_URL ("org.mozilla", URL, UL, V);
+         pragma Assert (V and then URL (1 .. UL) = "https://mozilla.org/.well-known/cubit-ca.ccl");
+
+         --  Reserved OS namespaces, wildcards, bad chars MUST be refused
+         GK.Derive_Publisher_URL ("com.cubit-os.kernel", URL, UL, V);
+         pragma Assert (not V and then UL = 0);
+         GK.Derive_Publisher_URL ("*", URL, UL, V);
+         pragma Assert (not V and then UL = 0);
+         GK.Derive_Publisher_URL ("com.evil/../../etc", URL, UL, V);
+         pragma Assert (not V and then UL = 0);
+
+         --  Tampered/Revoked ALWAYS hard-blocked with zero override
+         Opt := GK.Evaluate (GK.Fail_Tampered, "com.acme.notes", True, True);
+         pragma Assert (Opt.Hard_Block and then not Opt.Allow_Run_Sandboxed
+                        and then not Opt.Allow_Trust_This_App
+                        and then Opt.Max_Grant_Ceiling = GK.Ceiling_None);
+         Opt := GK.Evaluate (GK.Fail_Revoked, "com.acme.notes", True, True);
+         pragma Assert (Opt.Hard_Block and then not Opt.Allow_Run_Sandboxed);
+
+         --  Unknown third-party signer allows graduated options strictly capped at Application_Only
+         Opt := GK.Evaluate (GK.Fail_Unknown_Signer, "com.acme.notes", False, True);
+         pragma Assert (not Opt.Hard_Block and then Opt.Allow_Run_Sandboxed
+                        and then Opt.Allow_Trust_This_App and then Opt.Allow_Lookup_Publisher
+                        and then Opt.Max_Grant_Ceiling = GK.Ceiling_Application_Only);
+
+         --  Unknown signer pretending to be com.cubit-os.* is hard-blocked
+         Opt := GK.Evaluate (GK.Fail_Unknown_Signer, "com.cubit-os.clock", True, False);
+         pragma Assert (Opt.Hard_Block and then not Opt.Allow_Trust_This_App);
+      end;
    end Test_Trust_Chains_And_X509_Auth;
 
 begin

@@ -4180,11 +4180,14 @@ package body CCL_Console_View is
               CuBit.UI.Trust_Chain_View.Measure_Height (Model, Show_Details => True);
             Th    : CuBit.UI.Theme := CuBit.UI.Current_Theme;
          begin
-            Th.panel     := CARD_HOVER;
-            Th.highlight := Scale_Color (EDGE, 155, 100);
-            Th.shadow    := BACKGROUND;
-            Th.text      := INK;
-            Th.muted     := MUTED;
+            Th.panel      := CARD_HOVER;
+            Th.face       := CARD_HOVER;
+            Th.field      := BACKGROUND;
+            Th.highlight  := Scale_Color (EDGE, 155, 100);
+            Th.shadow     := BACKGROUND;
+            Th.darkShadow := BACKGROUND;
+            Th.text       := INK;
+            Th.muted      := MUTED;
             if Y + H > Top and then Y < Bottom then
                CuBit.UI.Trust_Chain_View.Draw_Chain
                  (C            => C,

@@ -197,7 +197,8 @@ def main():
         for directory in ('userspace/runtime/gnat', 'userspace/runtime/adalib',
                           # The runtime's ada_source_path names these.
                           'shared/time', 'shared/interrupts', 'shared/launch',
-                          'shared/publications', 'shared/capabilities', 'shared/boot'):
+                          'shared/publications', 'shared/capabilities', 'shared/boot',
+                          'shared/trust'):
             for path in sorted((source / directory).rglob('*')):
                 if path.is_file():
                     copy(path, path.relative_to(source))
