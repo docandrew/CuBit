@@ -65,11 +65,15 @@ package Install_Sources is
 
    --  Reads Source/INDEX into Trees and adds the storehouse and generation
    --  entries. When Firmware_Setup is True, also stages the one-shot 8.3
-   --  marker EFI/CUBIT/FWSETUP.REQ on the ESP for cubit-boot.
+   --  marker EFI/CUBIT/FWSETUP.REQ on the ESP for cubit-boot. When Locale,
+   --  Keyboard, or Timezone is non-empty, stages /install-region.ccl on Root.
    procedure Walk
      (Source         : String;
       Result         : out Walk_Result;
-      Firmware_Setup : Boolean := False);
+      Firmware_Setup : Boolean := False;
+      Locale         : String := "";
+      Keyboard       : String := "";
+      Timezone       : String := "");
 
    --  The root tree's first generation record (Layout_Writer's
    --  Generation_First) after a Walk.

@@ -598,7 +598,8 @@ begin
          ESP_Size           => IP.ESP_MiB (Plan.ESP_MiB),
          Next_Boot          => IP.Normal_Boot,
          Length             => Source_Root'Length,
-         Source             => [others => ' ']);
+         Source             => [others => ' '],
+         others             => <>);
       Req.Source (1 .. Source_Root'Length) := Source_Root;
 
       Emit ("starting install onto disk #" & Unsigned_32'Image (Target_Disk.Number)

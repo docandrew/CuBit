@@ -1,7 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-<defs><radialGradient id="g1" cx="0.4" cy="0.3" r="0.8"><stop offset="0" stop-color="#ff8a7a"/><stop offset="1" stop-color="#d4141e"/></radialGradient></defs>
-<ellipse cx="24.00" cy="29.00" rx="17.00" ry="11.00" fill="#6e0b0b" stroke="#2a0303" stroke-width="2.0"/>
-<ellipse cx="24.00" cy="25.00" rx="17.00" ry="11.00" fill="url(#g1)" stroke="#2a0303" stroke-width="2.0"/>
-<path d="M 18.5 21 A 7.5 5 0 1 0 29.5 21" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round"/>
-<polyline points="24.00,17.00 24.00,25.00" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9D2B22"/><stop offset="1" stop-color="#681913"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF9B8F"/><stop offset="1" stop-color="#9D2B22"/></linearGradient></defs>
+<circle cx="24.00" cy="25.50" r="16.50" fill="#18222C" stroke="#18222C" stroke-width="2.50"/>
+<circle cx="24.00" cy="23.00" r="16.50" fill="#18222C" stroke="#18222C" stroke-width="2.20"/>
+<circle cx="24.00" cy="25.50" r="16.50" fill="url(#g1)"/>
+<circle cx="24.00" cy="23.00" r="16.50" fill="url(#g2)"/>
+<polyline points="28.82,17.75 30.41,19.60 31.32,21.86 31.46,24.28 30.82,26.63 29.46,28.65 27.52,30.12 25.22,30.90 22.78,30.90 20.48,30.12 18.54,28.65 17.18,26.63 16.54,24.28 16.68,21.86 17.59,19.60 19.18,17.75" fill="none" stroke="#FFFFFF" stroke-width="2.50" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="24.00,13.50 24.00,22.00" fill="none" stroke="#FFFFFF" stroke-width="2.50" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

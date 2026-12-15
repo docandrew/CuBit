@@ -55,12 +55,17 @@ fn render_with(r: &Request, pixels: &mut [u8], style: Style) -> Option<Metrics> 
     if pixels.len() < bytes {
         return None;
     }
-    let face = r.face as usize;
-    let font = Face::parse(face_bytes(face)?, 0).ok()?;
+    let req_face = r.face as usize;
+    let code = printable(req_face, r.code);
+    let (face, font, id) = if let Some(found) = char_of(code).and_then(|c| resolve_glyph(req_face, c)) {
+        found
+    } else {
+        let font = Face::parse(face_bytes(req_face)?, 0).ok()?;
+        let id = font.glyph_index('?')?;
+        (req_face, font, id)
+    };
     let density = r.em_numerator as f32 / BASE_EM / r.em_denominator as f32;
     let ratio = (r.em_numerator as f32 / r.em_denominator as f32) / f32::from(font.units_per_em());
-    let code = printable(face, r.code);
-    let id = font.glyph_index(char_of(code)?)?;
     let advance = round_positive_metric(f32::from(font.glyph_hor_advance(id)?) * ratio).max(1);
     if advance > r.width {
         return None;

@@ -67,6 +67,8 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
 
    Maximum_Source : constant := 255;
    subtype Source_Length is Natural range 1 .. Maximum_Source;
+   Maximum_Region_Text : constant := 64;
+   subtype Region_Length is Natural range 0 .. Maximum_Region_Text;
 
    --  What the installed ESP's cubit-boot should do on its very first boot:
    --  boot normally into Snapshot 1, or arm UEFI OsIndications (one-shot
@@ -87,6 +89,14 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
       --  The payload directory: its esp/ and root/ trees are installed.
       Length       : Source_Length := 1;
       Source       : String (1 .. Maximum_Source) := [others => ' '];
+      --  Optional regional selection written to /install-region.ccl on root
+      --  (0 length = omit override and keep system.ccl defaults).
+      Locale_Length   : Region_Length := 0;
+      Locale          : String (1 .. Maximum_Region_Text) := [others => ' '];
+      Keyboard_Length : Region_Length := 0;
+      Keyboard        : String (1 .. Maximum_Region_Text) := [others => ' '];
+      Timezone_Length : Region_Length := 0;
+      Timezone        : String (1 .. Maximum_Region_Text) := [others => ' '];
    end record;
 
    --  Verify_Failed: what was read back is not what was written (the disk

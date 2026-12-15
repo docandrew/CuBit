@@ -342,8 +342,14 @@ package body CuBit.UI.Text_Views is
       Copied_Rows := 0;
       if Lines > 0 then
          --  New rows 0 .. Count - 1 - Lines were old rows Lines .. Count - 1.
+         --  Keep the box's left/right border out of the copied band so
+         --  beveled vertical border shading stays pixel-exact.
          Band := Row_Rect (Box, 0);
          Band.h := (Count - Lines) * Line_Pitch;
+         if Band.w > 4 then
+            Band.x := Band.x + 2;
+            Band.w := Band.w - 4;
+         end if;
          Copy_Moved (C, Previous, Band, Band.y + Lines * Line_Pitch, Copied);
       end if;
       if not Copied then

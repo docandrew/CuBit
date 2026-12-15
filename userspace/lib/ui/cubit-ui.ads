@@ -143,38 +143,38 @@ package CuBit.UI is
       menuRule => 16#808080#);
 
    CuBit_Alloy : constant Theme :=
-     (desktop => 16#545D63#,
-      panel => 16#D1D5D7#,
-      face => 16#D1D5D7#,
-      edge => 16#E6E9EA#,
-      shadow => 16#899298#,
-      text => 16#172026#,
-      muted => 16#4F5B64#,
-      accent => 16#2E7180#,
-      good => 16#39795A#,
-      danger => 16#A74949#,
+     (desktop => 16#23303B#,
+      panel => 16#ECEFF2#,
+      face => 16#F2F4F7#,
+      edge => 16#CFD6DD#,
+      shadow => 16#A3AEB9#,
+      text => 16#182026#,
+      muted => 16#55626E#,
+      accent => 16#227488#,
+      good => 16#2B8A5E#,
+      danger => 16#C4453B#,
       field => 16#FFFFFF#,
-      selection => 16#28788A#,
+      selection => 16#227488#,
       selectionText => 16#FFFFFF#,
-      highlight => 16#F5F7F8#,
-      darkShadow => 16#424A50#,
-      activeTitleTop => 16#47768E#,
-      activeTitleBottom => 16#294E68#,
-      inactiveTitleTop => 16#AAB1B5#,
-      inactiveTitleBottom => 16#8D969C#,
-      titleBar => 16#F4F6F8#,
-      menuRule => 16#D3D8DE#);
+      highlight => 16#FFFFFF#,
+      darkShadow => 16#7C8894#,
+      activeTitleTop => 16#2C879C#,
+      activeTitleBottom => 16#1D6577#,
+      inactiveTitleTop => 16#E4E8EC#,
+      inactiveTitleBottom => 16#DCE1E6#,
+      titleBar => 16#F5F7F9#,
+      menuRule => 16#D2D9E0#);
 
    CuBit_Alloy_Dark : constant Theme :=
-     (desktop => 16#20282E#, panel => 16#303A42#, face => 16#303A42#,
-      edge => 16#53616B#, shadow => 16#1C242A#, text => 16#E7ECEF#,
-      muted => 16#ACBAC3#, accent => 16#69B2C1#, good => 16#81C7A3#,
-      danger => 16#F09187#, field => 16#232C33#, selection => 16#306B7D#,
-      selectionText => 16#FFFFFF#, highlight => 16#63727D#,
-      darkShadow => 16#151C21#, activeTitleTop => 16#416A80#,
-      activeTitleBottom => 16#233E53#, inactiveTitleTop => 16#414D57#,
-      inactiveTitleBottom => 16#2E3942#, titleBar => 16#2B343B#,
-      menuRule => 16#3A454E#);
+     (desktop => 16#121920#, panel => 16#232A31#, face => 16#2E3741#,
+      edge => 16#38434E#, shadow => 16#161C22#, text => 16#E6ECEF#,
+      muted => 16#909FA9#, accent => 16#4CA4B8#, good => 16#42AA7A#,
+      danger => 16#E06358#, field => 16#161B20#, selection => 16#266D7F#,
+      selectionText => 16#FFFFFF#, highlight => 16#465360#,
+      darkShadow => 16#11161B#, activeTitleTop => 16#2E7689#,
+      activeTitleBottom => 16#205464#, inactiveTitleTop => 16#222930#,
+      inactiveTitleBottom => 16#1D2329#, titleBar => 16#2A323B#,
+      menuRule => 16#343E48#);
 
    function Default_Palette (Scheme : CuBit.Appearance.Color_Scheme) return Theme is
      (if Scheme = CuBit.Appearance.Alloy_Light then CuBit_Alloy
@@ -649,9 +649,24 @@ package CuBit.UI is
       Logical_W       : Positive;
       Logical_H       : Positive;
       Num, Den        : Client_Canvas_Geometry.Component) return Canvas;
+   function Blend (fg, bg : Color; alpha : Unsigned_8) return Color;
+   function Is_Dark_Theme (Colors : Theme) return Boolean;
+   --  Centered 11x11 precomputed AA micro-glyph blitter (indices match Machined_LUTs).
+   procedure Draw_Chevron_Glyph (c : Canvas; r : Rect; direction : Arrow_Direction; ink : Color);
 private
-   --  Shared with the child control packages (CuBit.UI.Tables).
+   --  Shared with the child control packages (CuBit.UI.Tables, Popup_Menus, Combo_Boxes).
    function Content_Rect (R : Rect; X_Pad, Y_Pad : Natural) return Rect;
    function Control_Edge (Colors : Theme) return Color;
    function Center_Text_Y (r : Rect) return Natural;
+   --  Zero-overdraw precomputed AA rounded machined surface primitive.
+   procedure Draw_Machined_Box
+     (c : Canvas; r : Rect;
+      topFill, bottomFill : Color;
+      borderTop, borderBottom : Color;
+      innerTop : Color; hasInnerTop : Boolean := False;
+      innerBottom : Color := 0; hasInnerBottom : Boolean := False;
+      radius : Natural := 3;
+      roundTop : Boolean := True;
+      roundBottom : Boolean := True);
+   procedure Draw_Checkmark_Glyph (c : Canvas; r : Rect; ink : Color);
 end CuBit.UI;

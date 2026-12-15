@@ -32,9 +32,12 @@ case "${1:-}" in
       cmp "$scratch/$f" "$root/userspace/ccl/src/$f" || {
         echo "FAIL: userspace/ccl/src/$f is stale: make -C kernel asset-codecs" >&2; exit 1; }
     done
-    # The real source list builds a one-wallpaper catalog.
+    # The real source list builds the four-wallpaper Precision Workstation catalog.
     "$tool" --wallpaper-catalog "$root/assets/wallpapers/wallpapers.ccl" "$scratch/catalog.ccl" > "$scratch/plan"
-    test "$(wc -l < "$scratch/catalog.ccl")" -eq 1
+    test "$(wc -l < "$scratch/catalog.ccl")" -eq 4
+    grep -q '^alloy-blueprint	alloy-blueprint.png	1920	1080$' "$scratch/plan"
+    grep -q '^anodized-obsidian	anodized-obsidian.png	1920	1080$' "$scratch/plan"
+    grep -q '^drafting-mist	drafting-mist.png	1920	1080$' "$scratch/plan"
     grep -q '^cubes	wallpaper2.png	2048	576$' "$scratch/plan"
     # Source lists the type system or the catalog rules refuse.
     mkdir -p "$scratch/src"

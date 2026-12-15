@@ -6,6 +6,7 @@
 --  Minimal desktop-surface harness for native CuBit UI applications
 ------------------------------------------------------------------------------
 with System;
+with CuBit.Desktop_Protocol;
 with CuBit.Memory_Loans;
 with Client_Frame_Pair;
 with Client_Input_Provenance;
@@ -227,6 +228,60 @@ package CuBit.UI.App is
    --  applications normally get this automatically from Apply_Pointer_Event.
    procedure Set_Pointer_Cursor
       (win : Window; cursor : CuBit.UI.Pointer_Cursor_Style);
+
+   --  Configure compositor layer role, declarative anchor, margins, exclusive
+   --  edge, input mode, focus policy, and alpha mode (Phase 2). Privileged
+   --  roles (App_Overlay, Bottom, Input_Method, Assistive_Overlay) are
+   --  admission-only; Desktop returns Denied unless this app's manifest
+   --  identity is explicitly allowlisted for the requested role.
+   procedure Configure_Layer
+      (win                 : Window;
+       role                : CuBit.Desktop_Protocol.Layer_Role;
+       anchor              : CuBit.Desktop_Protocol.Layer_Anchor := CuBit.Desktop_Protocol.Anchor_Free;
+       marginLeft          : CuBit.Desktop_Protocol.Layer_Margin := 0;
+       marginTop           : CuBit.Desktop_Protocol.Layer_Margin := 0;
+       marginRight         : CuBit.Desktop_Protocol.Layer_Margin := 0;
+       marginBottom        : CuBit.Desktop_Protocol.Layer_Margin := 0;
+       exclusiveEdge       : CuBit.Desktop_Protocol.Layer_Exclusive_Edge := CuBit.Desktop_Protocol.Edge_None;
+       exclusiveThickness  : CuBit.Desktop_Protocol.Layer_Exclusive_Thickness := 0;
+       inputMode           : CuBit.Desktop_Protocol.Layer_Input_Mode := CuBit.Desktop_Protocol.Input_Interactive;
+       focusPolicy         : CuBit.Desktop_Protocol.Layer_Focus_Policy := CuBit.Desktop_Protocol.Focus_Normal;
+       alphaMode           : CuBit.Desktop_Protocol.Layer_Alpha_Mode := CuBit.Desktop_Protocol.Alpha_Opaque;
+       attachSurface       : CuBit.Desktop_Protocol.Surface_Name := 0;
+       admitted            : out Boolean);
+
+   --  Set or clear one interactive hit region for Input_Regions mode.
+   procedure Set_Input_Region
+      (win      : Window;
+       index    : CuBit.Desktop_Protocol.Input_Region_Index;
+       count    : CuBit.Desktop_Protocol.Input_Region_Count;
+       area     : CuBit.UI.Rect;
+       accepted : out Boolean);
+
+   --  Phase 3/4: Report active text input focus & local caret rect to Desktop
+   --  so an admitted OSK (osk.app) can adapt layout/hint without seeing text.
+   procedure Report_Text_Input
+      (win   : Window;
+       hint  : CuBit.Desktop_Protocol.Input_Method_Hint;
+       caret : CuBit.UI.Rect);
+
+   --  Phase 4 (admitted Input_Method_Layer provider only): commit one Unicode
+   --  scalar or non-Super HID key press+release to the focused surface, or
+   --  query the focused surface's minimal IME state.
+   procedure Inject_IME_Text
+      (win       : Window;
+       codepoint : Interfaces.Unsigned_32;
+       accepted  : out Boolean);
+
+   procedure Inject_IME_Key
+      (win       : Window;
+       usage     : CuBit.Desktop_Protocol.HID_Usage;
+       modifiers : CuBit.Desktop_Protocol.Modifier_Payload := (others => <>);
+       accepted  : out Boolean);
+
+   procedure Query_IME_State
+      (win    : Window;
+       result : out CuBit.Desktop_Protocol.IME_Query_Result);
 
    -- Managed callers acquire before drawing and repaint the returned repair
    -- rectangle from retained state. Canvas is null outside the paint interval.

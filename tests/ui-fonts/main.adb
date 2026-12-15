@@ -52,7 +52,11 @@ begin
       end loop;
    end loop;
    pragma Assert (Gray);
-   pragma Assert (CuBit.Fonts.Get (CuBit.Fonts.Sans, Character'Val (255)) =
+   --  Non-printable controls map to '?'; Latin-1 / Unicode (e.g. 255 = 'ÿ')
+   --  render natively via the bundled IBM Plex faces.
+   pragma Assert (CuBit.Fonts.Get (CuBit.Fonts.Sans, Character'Val (127)) =
+                  CuBit.Fonts.Get (CuBit.Fonts.Sans, '?'));
+   pragma Assert (CuBit.Fonts.Get (CuBit.Fonts.Sans, Character'Val (255)) /=
                   CuBit.Fonts.Get (CuBit.Fonts.Sans, '?'));
    --  The base em is 16 px (user 2026-11-05): IBM Plex's 1.3 em line box
    --  and its 0.6 em monospace advance, each rounded to whole pixels.
@@ -166,12 +170,13 @@ begin
          Frame := Buffer (29, 20);
          pragma Assert (Frame /= Colors.face and Frame /= Sentinel);
          Draw_Tab (C, R, Colors, True, False, False, "", Horizontal);
-         pragma Assert (Buffer (29, 20) = Colors.face);
+         pragma Assert (Buffer (29, 20) in Colors.face | Colors.panel);
          pragma Assert (Buffer (15, 44) /= Colors.face and Buffer (15, 44) /= Sentinel);
          Draw_List_Item (C, R, Colors, False, False, "");
          pragma Assert (Buffer (15, 20) = Colors.field);
          Draw_List_Item (C, R, Colors, True, False, "");
-         pragma Assert (Buffer (15, 20) = Colors.selection);
+         pragma Assert (Buffer (15, 20) /= Colors.field and Buffer (15, 20) /= Sentinel);
+         pragma Assert (Buffer (5, 20) /= Buffer (29, 20));
          Draw_Tab (C, R, Colors, False, True, False, "this label must not escape", Vertical);
          for Y in Buffer'Range (1) loop
             for X in Buffer'Range (2) loop

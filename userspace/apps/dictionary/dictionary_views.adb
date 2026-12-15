@@ -1,5 +1,6 @@
 with CuBit.UI_Metrics;
 with Ada.Unchecked_Deallocation;
+with CuBit.UI.Boxes;
 with CuBit.UI.Widgets;
 
 package body Dictionary_Views is
@@ -15,12 +16,10 @@ package body Dictionary_Views is
    ---------------------------------------------------------------------------
    package M renames CuBit.UI_Metrics;
    CONTROL_HEIGHT : constant := M.Control_Height;
-   TOOLBAR_HEIGHT : constant := CONTROL_HEIGHT + 2 * M.Space_M;
-   STATUS_HEIGHT  : constant := M.Compact_Row_Height;
    NAV_WIDTH      : constant := CONTROL_HEIGHT + M.Space_S;
    GAP            : constant := 6;
    TAB_WIDTH      : constant := 6 * M.Base_Em + M.Space_M;
-   SCROLLBAR_WIDTH : constant := 14;
+   SCROLLBAR_WIDTH : constant := CuBit.UI.Boxes.Scrollbar_Track_Width;
    MARGIN         : constant := 32;     --  the page's left and right margins
    TOP_PAD        : constant := 22;
    BOTTOM_PAD     : constant := 28;
@@ -531,24 +530,52 @@ package body Dictionary_Views is
      (State : in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
       UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
    is
+      package B renames CuBit.UI.Boxes;
+      T : B.Tree (Capacity => 24, Text_Capacity => 32);
+      TB_ID      : constant B.Widget_Id := 1;
+      NAV_B_ID   : constant B.Widget_Id := 2;
+      NAV_F_ID   : constant B.Widget_Id := 3;
+      FIELD_ID   : constant B.Widget_Id := 4;
+      SEG_D_ID   : constant B.Widget_Id := 5;
+      SEG_T_ID   : constant B.Widget_Id := 6;
+      PAGE_ID    : constant B.Widget_Id := 7;
+      SBAR_ID    : constant B.Widget_Id := 8;
+      STATUS_ID  : constant B.Widget_Id := 9;
       Colors : constant Theme := Current_Theme;
-      Toolbar : constant Rect := (Bounds.x, Bounds.y, Bounds.w, TOOLBAR_HEIGHT);
-      Control_Y : constant Natural := Toolbar.y + (TOOLBAR_HEIGHT - CONTROL_HEIGHT) / 2;
-      Tabs_X : constant Natural :=
-        (if Bounds.w > 2 * TAB_WIDTH + 2 * GAP then Bounds.x + Bounds.w - 2 * TAB_WIDTH - 2 * GAP else 0);
-      Field_X : constant Natural := Bounds.x + GAP + 2 * (NAV_WIDTH + GAP) + GAP;
-      Field : constant Rect :=
-        (Field_X, Control_Y, (if Tabs_X > Field_X + 3 * GAP then Tabs_X - Field_X - 3 * GAP else 1), CONTROL_HEIGHT);
-      Status_Bar : constant Rect :=
-        (Bounds.x, Bounds.y + (if Bounds.h > STATUS_HEIGHT then Bounds.h - STATUS_HEIGHT else 0), Bounds.w, STATUS_HEIGHT);
-      Page : constant Rect :=
-        (Bounds.x, Bounds.y + TOOLBAR_HEIGHT,
-         (if Bounds.w > SCROLLBAR_WIDTH then Bounds.w - SCROLLBAR_WIDTH else 1),
-         (if Bounds.h > TOOLBAR_HEIGHT + STATUS_HEIGHT then Bounds.h - TOOLBAR_HEIGHT - STATUS_HEIGHT else 1));
+      Toolbar, Back_R, Fwd_R, Field, Page, Scroll_R, Status_Bar : Rect;
       Result : Widget_Result;
       Hovered : constant Natural := Over_Link (State, State.Hover_X, State.Hover_Y);
       Text : constant String := Ed.Content (State.Search);
    begin
+      B.Clear (T);
+      B.Begin_Column (T, Spacing => 0, Width_Growth => B.Fill, Height_Growth => B.Fill);
+         B.Begin_Toolbar (T, Id => TB_ID, Spacing => GAP, Pad_X => GAP, Pad_Y => M.Space_M);
+            B.Add_Block (T, NAV_B_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+            B.Add_Block (T, NAV_F_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+            B.Add_Block (T, FIELD_ID, B.Expand_Hint (Minimum => 80), B.Fixed_Hint (CONTROL_HEIGHT));
+            B.Begin_Row (T, Spacing => 0);
+               B.Add_Block (T, SEG_D_ID, B.Fixed_Hint (TAB_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block (T, SEG_T_ID, B.Fixed_Hint (TAB_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+            B.End_Box (T);
+         B.End_Box (T);
+         B.Begin_Row (T, Spacing => 0, Align => B.Align_Start,
+                      Width_Growth => B.Fill, Height_Growth => B.Fill);
+            B.Add_Block (T, PAGE_ID, B.Expand_Hint (Minimum => 1), B.Expand_Hint (Minimum => 1),
+                         Scrolls => True);
+            B.Add_Block (T, SBAR_ID, B.Fixed_Hint (SCROLLBAR_WIDTH), B.Expand_Hint (Minimum => 1));
+         B.End_Box (T);
+         B.Add_Status_Bar (T, STATUS_ID);
+      B.End_Box (T);
+      B.Arrange (T, Bounds);
+
+      Toolbar    := B.Bounds (T, TB_ID);
+      Back_R     := B.Bounds (T, NAV_B_ID);
+      Fwd_R      := B.Bounds (T, NAV_F_ID);
+      Field      := B.Bounds (T, FIELD_ID);
+      Page       := B.Bounds (T, PAGE_ID);
+      Scroll_R   := B.Bounds (T, SBAR_ID);
+      Status_Bar := B.Bounds (T, STATUS_ID);
+
       CuBit.UI.State.Begin_Frame (UI);
       Controls.Clear (Map);
       State.Content := Page;
@@ -558,10 +585,13 @@ package body Dictionary_Views is
       State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
 
       --  The scrollbar before the page so drag/wheel updates State.Scroll this frame.
-      Fill_Rect (C, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Colors.field);
+      Fill_Rect (C, Scroll_R, Colors.field);
       CuBit.UI.Widgets.Vertical_Scrollbar
-        (C, UI, Map, SCROLL_ID, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Page, Colors,
-         0, Max_Scroll (State), State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True);
+        (C, UI, Map, SCROLL_ID, Scroll_R, Bounds, Colors,
+         0, (if State.Content_Height > 0 then State.Content_Height - 1 else 0),
+         State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True,
+         wheelArea => Page, wheelStep => WHEEL_ROWS * Row);
+      State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
 
       --  The page.
       Fill_Rect (C, Page, Colors.field);
@@ -612,33 +642,33 @@ package body Dictionary_Views is
       --  The toolbar: back, forward, the search field, the two modes.
       CuBit.UI.Widgets.Toolbar (C, Toolbar, Colors);
       CuBit.UI.Widgets.Navigation_Button
-        (C, UI, Map, BACK_ID, (Bounds.x + GAP, Control_Y, NAV_WIDTH, CONTROL_HEIGHT), Toolbar, Colors,
+        (C, UI, Map, BACK_ID, Back_R, Toolbar, Colors,
          CuBit.UI.Widgets.Navigate_Back, "Back", State.History_At > 1, Result);
       CuBit.UI.Widgets.Navigation_Button
-        (C, UI, Map, FORWARD_ID, (Bounds.x + 2 * GAP + NAV_WIDTH, Control_Y, NAV_WIDTH, CONTROL_HEIGHT), Toolbar,
+        (C, UI, Map, FORWARD_ID, Fwd_R, Toolbar,
          Colors, CuBit.UI.Widgets.Navigate_Forward, "Forward", State.History_At < State.History_Used, Result);
       Controls.Add (Map, SEARCH_ID, Field, Toolbar, Pointer_Text);
       Draw_Text_Edit_Field
         (C, Field, Colors, Text, Ed.Cursor (State.Search) - 1,
          Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False,
          placeholder => (if State.Current = Thesaurus_Mode then "Find synonyms" else "Look up a word"));
-      for M in Mode loop
+      for Mode_Item in Mode loop
          declare
             CID : constant Controls.Control_ID :=
-              (if M = Dictionary_Mode then DICTIONARY_ID else THESAURUS_ID);
+              (if Mode_Item = Dictionary_Mode then DICTIONARY_ID else THESAURUS_ID);
             Seg_Box : constant Rect :=
-              (Tabs_X + Mode'Pos (M) * TAB_WIDTH, Control_Y, TAB_WIDTH, CONTROL_HEIGHT);
+              B.Bounds (T, (if Mode_Item = Dictionary_Mode then SEG_D_ID else SEG_T_ID));
             Hot : constant Boolean :=
               UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Seg_Box);
          begin
             Controls.Add_Button (Map, CID, Seg_Box, Toolbar);
             Draw_Segment
-              (C, Seg_Box, Colors, Title (M),
-               selected => State.Current = M,
+              (C, Seg_Box, Colors, Title (Mode_Item),
+               selected => State.Current = Mode_Item,
                hot => Hot,
                active => Controls.Is_Active (Map, CID),
-               isFirst => M = Dictionary_Mode,
-               isLast => M = Thesaurus_Mode);
+               isFirst => Mode_Item = Dictionary_Mode,
+               isLast => Mode_Item = Thesaurus_Mode);
          end;
       end loop;
 

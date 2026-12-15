@@ -1071,7 +1071,7 @@ test-qoi: wallpaper-assets icon-assets
 		--reference ../tests/qoi/build/reference >/dev/null
 	$(ALR) gprbuild -q -p -P ../tests/qoi/qoi.gpr
 	../tests/qoi/build/qoi_tests ../tests/qoi/build/fixtures ../tests/qoi/build/Assets ../tests/qoi/build/reference
-	python3 ../tools/build_icon_assets.py ../tests/qoi/build/Assets/cubit-icons/6 \
+	python3 ../tools/build_icon_assets.py ../tests/qoi/build/Assets/cubit-icons/7 \
 		--reference ../tests/qoi/build/reference >/dev/null
 	python3 ../tests/qoi/make_icon_fixtures.py ../tests/qoi/build/fixtures
 	$(ALR) gprbuild -q -p -P ../tests/qoi/icon_store.gpr
@@ -2810,6 +2810,10 @@ $(eval $(call ccl_program,../userspace/apps/ui-latency-probe,ui-latency-probe.ap
 calculator: isodir/boot/calculator.app
 $(eval $(call ccl_program,../userspace/apps/calculator,calculator.app,ui-fonts-native))
 
+.PHONY : osk
+osk: isodir/boot/osk.app
+$(eval $(call ccl_program,../userspace/apps/osk,osk.app,ui-fonts-native))
+
 .PHONY : vmm
 # vmm (VMM-001): the per-VM monitor as a desktop app, with the pinned guest.
 vmm: ccl-build user_runtime ccl-manifest ui-fonts-native
@@ -3147,7 +3151,7 @@ $(WALLPAPER_STAMP): $(WALLPAPER_SOURCES) ../tools/build_wallpaper_assets.py ../t
 # Desktop's application icon atlas (Desktop_Icon_Assets): the CuBit icon
 # PNGs at every exported edge, in Desktop_Icons.Icon_ID order, packed by
 # tools/build_icon_assets.py.
-ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/6
+ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/7
 ICON_ASSETS := build/$(ICON_PACKAGE)/applications.qoi
 ICON_SOURCES := $(wildcard ../assets/desktop-icons/png/*.png)
 ICON_DISK_FILES = --file "$(ICON_PACKAGE)/applications.qoi=$(ICON_ASSETS)"
@@ -3272,7 +3276,7 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb \
 	isodir/boot/capability-test.app \
 	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
-	isodir/boot/calculator.app \
+	isodir/boot/calculator.app isodir/boot/osk.app \
 	isodir/boot/config-inspector.app isodir/boot/ccl-vm.app isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-test-host.svc \
 	isodir/boot/clock.svc isodir/boot/timesync.svc isodir/boot/tls.svc isodir/boot/config-storage.svc \
@@ -3300,7 +3304,7 @@ DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc isodir/boot/desktop-shell.app \
 	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
-	isodir/boot/calculator.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
+	isodir/boot/calculator.app isodir/boot/osk.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
 	isodir/boot/neon-blast.app isodir/boot/debugger.app isodir/boot/teapots.app \
@@ -3380,7 +3384,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
-	desktop-shell devices power-app zones-app secrets-app files text cussh ssh-cli calculator config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
+	desktop-shell devices power-app zones-app secrets-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app

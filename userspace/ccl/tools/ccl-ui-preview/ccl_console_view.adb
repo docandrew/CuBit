@@ -3,6 +3,7 @@ with CCL.Held_Texts;
 with CCL.Interactive;
 with CCL_FS_Watches;
 with CuBit.UI_Metrics;
+with CuBit.UI.Machined_LUTs;
 with CuBit.UI.Widgets;
 with CCL_Wifi;
 with CCL_Secrets;
@@ -32,6 +33,7 @@ package body CCL_Console_View is
    use type CCL.VM.Value_Kind;
    package Edit renames CuBit.UI.Editor;
    package HL renames CCL.Highlighting;
+   package LUT renames CuBit.UI.Machined_LUTs;
    package NG renames CuBit.UI.Node_Graphs;
 
    ---------------------------------------------------------------------------
@@ -70,60 +72,60 @@ package body CCL_Console_View is
    PALETTES : constant array (CCL.Interfaces.Console.Theme) of Palette :=
      [CCL.Interfaces.Console.Midnight =>
         (
-         Background => 16#0A0E16#,
-         Header_Top => 16#141B2B#,
-         Header_Bottom => 16#0D121D#,
-         Card => 16#111725#,
-         Card_Hover => 16#16203A#,
-         Dock => 16#0E1420#,
-         Edge => 16#22304A#,
-         Ink => 16#D8E1F0#,
-         Muted => 16#71809C#,
-         Faint => 16#3A4761#,
-         Accent => 16#5CC8FF#,
-         Good => 16#7EE0B5#,
-         Danger => 16#FF6B7A#,
-         Selection => 16#1F3A5F#,
-         Popup => 16#151D2E#,
-         Popup_Selected => 16#22416A#,
-         Tooltip => 16#1B2438#,
-         Form_Color => 16#C792EA#,
-         Operator_Color => 16#89DDFF#,
-         Host_Color => 16#5CC8FF#,
-         Type_Color => 16#FFCB6B#,
-         Call_Color => 16#82AAFF#,
-         Number_Color => 16#F78C6C#,
-         Boolean_Color => 16#FF9CAC#,
-         String_Color => 16#C3E88D#,
-         Comment_Color => 16#56637E#),
+         Background => 16#11161E#,
+         Header_Top => 16#1D2532#,
+         Header_Bottom => 16#151C26#,
+         Card => 16#171E28#,
+         Card_Hover => 16#1E2836#,
+         Dock => 16#151C26#,
+         Edge => 16#2C384A#,
+         Ink => 16#DCE5F0#,
+         Muted => 16#7D8DA3#,
+         Faint => 16#455369#,
+         Accent => 16#58B8F6#,
+         Good => 16#5FD6A8#,
+         Danger => 16#F06E7B#,
+         Selection => 16#213D61#,
+         Popup => 16#19212E#,
+         Popup_Selected => 16#25446B#,
+         Tooltip => 16#1E2736#,
+         Form_Color => 16#C18CE8#,
+         Operator_Color => 16#7AD4F2#,
+         Host_Color => 16#58B8F6#,
+         Type_Color => 16#F2BF60#,
+         Call_Color => 16#7BA6F7#,
+         Number_Color => 16#F28D6C#,
+         Boolean_Color => 16#F292A6#,
+         String_Color => 16#B5DF85#,
+         Comment_Color => 16#5E6D85#),
       CCL.Interfaces.Console.Daylight =>
         (
-         Background => 16#F4F6FA#,
-         Header_Top => 16#FFFFFF#,
-         Header_Bottom => 16#EEF2F8#,
-         Card => 16#FFFFFF#,
-         Card_Hover => 16#EAF2FF#,
-         Dock => 16#F8FAFD#,
-         Edge => 16#CBD5E3#,
-         Ink => 16#1C2433#,
-         Muted => 16#5D6B82#,
-         Faint => 16#A9B5C7#,
-         Accent => 16#0B7BD6#,
-         Good => 16#1F9D6B#,
-         Danger => 16#D23B4E#,
-         Selection => 16#CFE3FF#,
-         Popup => 16#FFFFFF#,
-         Popup_Selected => 16#D9E9FF#,
-         Tooltip => 16#F1F5FB#,
-         Form_Color => 16#8E44C8#,
-         Operator_Color => 16#0E7C9C#,
-         Host_Color => 16#0B7BD6#,
-         Type_Color => 16#A86A00#,
-         Call_Color => 16#2F5FD0#,
-         Number_Color => 16#C25A1E#,
-         Boolean_Color => 16#C2345C#,
-         String_Color => 16#3D8A16#,
-         Comment_Color => 16#8693A8#)];
+         Background => 16#E7ECF2#,
+         Header_Top => 16#F7F9FC#,
+         Header_Bottom => 16#E5EBF3#,
+         Card => 16#FAFBFD#,
+         Card_Hover => 16#EEF4FB#,
+         Dock => 16#ECF1F7#,
+         Edge => 16#BFCBD9#,
+         Ink => 16#19222E#,
+         Muted => 16#57657A#,
+         Faint => 16#8B99AD#,
+         Accent => 16#126CC4#,
+         Good => 16#0E865F#,
+         Danger => 16#C43445#,
+         Selection => 16#CBE0FA#,
+         Popup => 16#FAFBFD#,
+         Popup_Selected => 16#D4E6FA#,
+         Tooltip => 16#F5F8FC#,
+         Form_Color => 16#7E3BB8#,
+         Operator_Color => 16#0C7290#,
+         Host_Color => 16#126CC4#,
+         Type_Color => 16#9C6005#,
+         Call_Color => 16#2855C2#,
+         Number_Color => 16#B85118#,
+         Boolean_Color => 16#B52C52#,
+         String_Color => 16#317B12#,
+         Comment_Color => 16#7A889E#)];
    Current_Theme : CCL.Interfaces.Console.Theme := CCL.Interfaces.Console.Midnight;
    function BACKGROUND return Color is (PALETTES (Current_Theme).Background);
    function HEADER_TOP return Color is (PALETTES (Current_Theme).Header_Top);
@@ -264,21 +266,180 @@ package body CCL_Console_View is
    SCROLLBAR_CONTROL_ID : constant CuBit.UI.Controls.Control_ID := 1;
 
    function Scrollbar_Theme return CuBit.UI.Theme is
+      T : CuBit.UI.Theme :=
+        (if Current_Theme = CCL.Interfaces.Console.Daylight
+         then CuBit.UI.CuBit_Alloy
+         else CuBit.UI.CuBit_Alloy_Dark);
    begin
-      if Current_Theme = CCL.Interfaces.Console.Daylight then
-         return
-           (desktop => 16#D6DCE3#, panel => 16#E2E6EC#, face => 16#ECEFF3#,
-            edge => 16#B4BDC8#, shadow => 16#8A94A0#, darkShadow => 16#5C6672#,
-            highlight => 16#FFFFFF#, text => 16#1A212B#, muted => 16#5B6573#,
-            accent => 16#1B68B8#, others => <>);
-      else
-         return
-           (desktop => 16#0C0F14#, panel => 16#1B212D#, face => 16#263042#,
-            edge => 16#3B485E#, shadow => 16#121720#, darkShadow => 16#080B10#,
-            highlight => 16#495A75#, text => 16#E6EDF5#, muted => 16#8B97AA#,
-            accent => 16#58A6FF#, others => <>);
-      end if;
+      T.accent := ACCENT;
+      return T;
    end Scrollbar_Theme;
+
+   function Mix_Color (A, B : Color; Weight_A : Natural) return Color is
+      WA : constant Natural := Natural'Min (Weight_A, 100);
+      WB : constant Natural := 100 - WA;
+      AR : constant Natural := Natural ((Interfaces.Unsigned_32 (A) / 65536) mod 256);
+      AG : constant Natural := Natural ((Interfaces.Unsigned_32 (A) / 256) mod 256);
+      AB : constant Natural := Natural (Interfaces.Unsigned_32 (A) mod 256);
+      BR : constant Natural := Natural ((Interfaces.Unsigned_32 (B) / 65536) mod 256);
+      BG : constant Natural := Natural ((Interfaces.Unsigned_32 (B) / 256) mod 256);
+      BB : constant Natural := Natural (Interfaces.Unsigned_32 (B) mod 256);
+      R  : constant Interfaces.Unsigned_32 := Interfaces.Unsigned_32 ((AR * WA + BR * WB) / 100);
+      G  : constant Interfaces.Unsigned_32 := Interfaces.Unsigned_32 ((AG * WA + BG * WB) / 100);
+      Bl : constant Interfaces.Unsigned_32 := Interfaces.Unsigned_32 ((AB * WA + BB * WB) / 100);
+   begin
+      return Color (R * 65536 + G * 256 + Bl);
+   end Mix_Color;
+
+   --  Precomputed soft penumbra drop shadow for cards, popups and tooltips.
+   --  Iterates only the 4 exterior strips (zero interior pixels visited).
+   procedure Draw_Soft_Shadow
+     (C        : Canvas;
+      Area     : Rect;
+      Elevated : Boolean := False)
+   is
+      use type Interfaces.Unsigned_8;
+      Light  : constant Boolean := Current_Theme = CCL.Interfaces.Console.Daylight;
+      Active : constant Rect := Clamp_Rect (C, (0, 0, C.width, C.height));
+      Spread : constant Positive := LUT.Inactive_Shadow_Spread;
+      DY     : constant Natural :=
+        (if Elevated then LUT.Active_Shadow_Offset_Y else LUT.Inactive_Shadow_Offset_Y);
+      Peak   : constant Interfaces.Unsigned_8 :=
+        (if Elevated then (if Light then 64 else 120)
+         else (if Light then 32 else 74));
+      S_Col  : constant Color := 16#080C12#;
+      FX     : constant Integer := Integer (Area.x);
+      FY     : constant Integer := Integer (Area.y);
+      RX1    : constant Integer := FX + Integer (Area.w) - 1;
+      BY1    : constant Integer := FY + Integer (Area.h) - 1;
+      RY0    : constant Integer := FY + Integer (DY);
+      RY1    : constant Integer := RY0 + Integer (Area.h) - 1;
+      OX0    : constant Integer := Integer'Max (Integer (Active.x), FX - Spread);
+      OY0    : constant Integer := Integer'Max (Integer (Active.y), RY0 - Spread);
+      OX1    : constant Integer := Integer'Min (Integer (Active.x + Active.w) - 1, RX1 + Spread);
+      OY1    : constant Integer := Integer'Min (Integer (Active.y + Active.h) - 1, RY1 + Spread);
+
+      procedure Blend_Band (X0, Y0, X1, Y1 : Integer) is
+         CX0 : constant Integer := Integer'Max (OX0, X0);
+         CY0 : constant Integer := Integer'Max (OY0, Y0);
+         CX1 : constant Integer := Integer'Min (OX1, X1);
+         CY1 : constant Integer := Integer'Min (OY1, Y1);
+         DX_Out, DY_Out : Integer;
+         Norm, A : Interfaces.Unsigned_8;
+      begin
+         if CX0 > CX1 or else CY0 > CY1 then
+            return;
+         end if;
+         for PY in CY0 .. CY1 loop
+            if PY < RY0 then DY_Out := RY0 - PY;
+            elsif PY > RY1 then DY_Out := PY - RY1;
+            else DY_Out := 0; end if;
+            for PX in CX0 .. CX1 loop
+               if PX < FX then DX_Out := FX - PX;
+               elsif PX > RX1 then DX_Out := PX - RX1;
+               else DX_Out := 0; end if;
+               if DX_Out = 0 and then DY_Out > 0 and then DY_Out <= Spread then
+                  Norm := LUT.Shadow_Edge_Alpha (False, DY_Out - 1);
+               elsif DY_Out = 0 and then DX_Out > 0 and then DX_Out <= Spread then
+                  Norm := LUT.Shadow_Edge_Alpha (False, DX_Out - 1);
+               elsif DX_Out > 0 and then DY_Out > 0 and then DX_Out <= Spread and then DY_Out <= Spread then
+                  Norm := LUT.Shadow_Corner_Alpha (False, DY_Out - 1, DX_Out - 1);
+               else
+                  Norm := 0;
+               end if;
+               A := LUT.Scale_Alpha (Norm, Peak);
+               if A > 0 then
+                  Blend_Pixel (C, Natural (PX), Natural (PY), S_Col, A);
+               end if;
+            end loop;
+         end loop;
+      end Blend_Band;
+   begin
+      if Is_Empty (Area) or else Is_Empty (Active) or else OX0 > OX1 or else OY0 > OY1 then
+         return;
+      end if;
+      Blend_Band (OX0, OY0, OX1, FY - 1);
+      Blend_Band (OX0, BY1 + 1, OX1, OY1);
+      Blend_Band (OX0, FY, FX - 1, BY1);
+      Blend_Band (RX1 + 1, FY, OX1, BY1);
+   end Draw_Soft_Shadow;
+
+   --  Precomputed AA rounded machined surface (zero floats, clip-exact).
+   procedure Draw_Rounded_Surface
+     (C           : Canvas;
+      Area        : Rect;
+      Radius      : LUT.Corner_Radius;
+      Fill_Top    : Color;
+      Fill_Bottom : Color;
+      Border_Col  : Color;
+      Top_Hi      : Color;
+      Has_Top_Hi  : Boolean := True)
+   is
+      R : constant Natural := Natural (Radius);
+      W : constant Natural := Area.w;
+      H : constant Natural := Area.h;
+      use type Interfaces.Unsigned_8;
+      procedure Corner_Px (CX, CY : Natural; CR, CC : LUT.Corner_Coord; Row_Fill : Color) is
+         Sample : constant LUT.Corner_Sample := LUT.Corner (Radius, CR, CC);
+         Fg     : Color;
+      begin
+         if Sample.Outer = 0 then
+            return;
+         elsif Sample.Inner = 255 then
+            Set_Pixel (C, CX, CY, Row_Fill);
+         elsif Sample.Inner = 0 then
+            if Sample.Outer = 255 then
+               Set_Pixel (C, CX, CY, Border_Col);
+            else
+               Blend_Pixel (C, CX, CY, Border_Col, Sample.Outer);
+            end if;
+         else
+            --  Pre-mix fill and border inside the covered subpixels, then blend once.
+            Fg := Mix_Color (Row_Fill, Border_Col,
+                             (Natural (Sample.Inner) * 100) / Natural (Sample.Outer));
+            if Sample.Outer = 255 then
+               Set_Pixel (C, CX, CY, Fg);
+            else
+               Blend_Pixel (C, CX, CY, Fg, Sample.Outer);
+            end if;
+         end if;
+      end Corner_Px;
+   begin
+      if W < 2 * R + 2 or else H < 2 * R + 2 then
+         Fill_Rect (C, Area, Fill_Top);
+         Stroke_Rect (C, Area, Border_Col, Border_Col);
+         return;
+      end if;
+      --  Horizontal top/bottom border spans
+      Fill_Rect (C, (Area.x + R, Area.y, W - 2 * R, 1), Border_Col);
+      Fill_Rect (C, (Area.x + R, Area.y + H - 1, W - 2 * R, 1), Border_Col);
+      --  Vertical left/right border spans
+      Fill_Rect (C, (Area.x, Area.y + R, 1, H - 2 * R), Border_Col);
+      Fill_Rect (C, (Area.x + W - 1, Area.y + R, 1, H - 2 * R), Border_Col);
+      --  Interior fill (satin vertical gradient or flat)
+      if Fill_Top = Fill_Bottom then
+         Fill_Rect (C, (Area.x + R, Area.y + 1, W - 2 * R, R - 1), Fill_Top);
+         Fill_Rect (C, (Area.x + 1, Area.y + R, W - 2, H - 2 * R), Fill_Top);
+         Fill_Rect (C, (Area.x + R, Area.y + H - R, W - 2 * R, R - 1), Fill_Bottom);
+      else
+         Fill_Vertical_Gradient (C, (Area.x + R, Area.y + 1, W - 2 * R, R - 1), Fill_Top, Fill_Top);
+         Fill_Vertical_Gradient (C, (Area.x + 1, Area.y + R, W - 2, H - 2 * R), Fill_Top, Fill_Bottom);
+         Fill_Rect (C, (Area.x + R, Area.y + H - R, W - 2 * R, R - 1), Fill_Bottom);
+      end if;
+      --  Crisp 1px inner top specular highlight
+      if Has_Top_Hi and then W > 2 * R + 2 then
+         Fill_Rect (C, (Area.x + R, Area.y + 1, W - 2 * R, 1), Top_Hi);
+      end if;
+      --  Four AA corners
+      for Row in 0 .. R - 1 loop
+         for Col in 0 .. R - 1 loop
+            Corner_Px (Area.x + Col, Area.y + Row, Row, Col, Fill_Top);
+            Corner_Px (Area.x + W - 1 - Col, Area.y + Row, Row, Col, Fill_Top);
+            Corner_Px (Area.x + Col, Area.y + H - 1 - Row, Row, Col, Fill_Bottom);
+            Corner_Px (Area.x + W - 1 - Col, Area.y + H - 1 - Row, Row, Col, Fill_Bottom);
+         end loop;
+      end loop;
+   end Draw_Rounded_Surface;
 
    function Layout (Bounds : Rect; Input : String) return Geometry is
       G : Geometry;
@@ -2618,14 +2779,15 @@ package body CCL_Console_View is
       Flush;
    end Draw_Text_Block;
 
-   --  A rounded-feeling pill: fill, 1px border, label centred.
+   --  Machined Alloy semantic badge pill (2px AA corners + subtle semantic tint).
    procedure Draw_Pill (C : Canvas; Area : Rect; Label : String; Ink, Border, Fill : Color) is
+      Light : constant Boolean := Current_Theme = CCL.Interfaces.Console.Daylight;
+      Tinted : constant Color := Mix_Color (Ink, Fill, (if Light then 10 else 14));
+      Rim    : constant Color := Mix_Color (Border, Ink, (if Light then 55 else 45));
+      Hi     : constant Color := (if Light then 16#FFFFFF# else Mix_Color (16#FFFFFF#, Tinted, 10));
    begin
-      Fill_Rect (C, Area, Fill);
-      Fill_Rect (C, (Area.x + 1, Area.y, Area.w - 2, 1), Border);
-      Fill_Rect (C, (Area.x + 1, Area.y + Area.h - 1, Area.w - 2, 1), Border);
-      Fill_Rect (C, (Area.x, Area.y + 1, 1, Area.h - 2), Border);
-      Fill_Rect (C, (Area.x + Area.w - 1, Area.y + 1, 1, Area.h - 2), Border);
+      Draw_Rounded_Surface (C, Area, Radius => 2, Fill_Top => Tinted, Fill_Bottom => Fill,
+                            Border_Col => Rim, Top_Hi => Hi, Has_Top_Hi => Light);
       Draw_UI_Text_Transparent (C, Area.x + (Area.w - UI_Text_Width (Label)) / 2,
         Area.y + (Area.h - UI_Text_Height) / 2, Label, Ink);
    end Draw_Pill;
@@ -2664,10 +2826,22 @@ package body CCL_Console_View is
       Length : constant Natural := CCL.Held_Texts.Length (Outcome.Literal);
    begin
       if Cell.First not in 1 .. Length or else Cell.Last not in 1 .. Length then return ""; end if;
-      --  Only the cell's characters, never a copy of the whole literal.
-      return CCL.Units.Humanize
-        (CCL.Units.Unit_Of (CCL.Types.Image (View.Shape.Fields (Column).Type_Name)),
-         CCL.Held_Texts.Slice (Outcome.Literal, Cell.First, Cell.Last));
+      declare
+         Type_Str : constant String := CCL.Types.Image (View.Shape.Fields (Column).Type_Name);
+         Raw      : constant String := CCL.Held_Texts.Slice (Outcome.Literal, Cell.First, Cell.Last);
+         Human    : constant String := CCL.Units.Humanize (CCL.Units.Unit_Of (Type_Str), Raw);
+         Prefix   : constant String := Type_Str & ".";
+      begin
+         --  For enum columns whose literal carries its own redundant type
+         --  prefix (e.g. Run_State.Sending -> Sending), display the member
+         --  name cleanly; Cell_Hit still inserts the canonical literal span.
+         if Human'Length > Prefix'Length
+           and then Human (Human'First .. Human'First + Prefix'Length - 1) = Prefix
+         then
+            return Human (Human'First + Prefix'Length .. Human'Last);
+         end if;
+         return Human;
+      end;
    end Cell_Text;
 
    procedure Tabulate
@@ -2817,23 +2991,14 @@ package body CCL_Console_View is
            (if CCL.Sessions.Result_Type_Image (Outcome)'Length = 0 then 0
             else Pill_Width (CCL.Sessions.Result_Type_Image (Outcome)) / CW + 2)));
 
-      --  A 3D beveled button chip (raised highlight/shadow bevels matching the
-      --  active CuBit theme — never a flat box).
+      --  Machined Alloy 3D button chip via CuBit.UI.Draw_Button_Frame.
       procedure Draw_Bevel_Chip
         (Target : CuBit.UI.Canvas; Area : Rect; Label : String; Ink : Color; Hovered : Boolean)
       is
          T : constant CuBit.UI.Theme := Scrollbar_Theme;
-         Face_C : constant Color := (if Hovered then T.edge else T.face);
       begin
          if Area.w < 4 or else Area.h < 4 then return; end if;
-         Fill_Rect (Target, Area, Face_C);
-         --  Raised 3D bevel: light top/left, dark bottom/right.
-         Fill_Rect (Target, (Area.x, Area.y, Area.w - 1, 1), T.highlight);
-         Fill_Rect (Target, (Area.x, Area.y, 1, Area.h - 1), T.highlight);
-         Fill_Rect (Target, (Area.x, Area.y + Area.h - 1, Area.w, 1), T.darkShadow);
-         Fill_Rect (Target, (Area.x + Area.w - 1, Area.y, 1, Area.h), T.darkShadow);
-         Fill_Rect (Target, (Area.x + 1, Area.y + Area.h - 2, Area.w - 2, 1), T.shadow);
-         Fill_Rect (Target, (Area.x + Area.w - 2, Area.y + 1, 1, Area.h - 2), T.shadow);
+         Draw_Button_Frame (Target, Area, T, (if Hovered then Button_Hot else Button_Normal));
          Draw_UI_Text_Transparent
            (Target, Area.x + (Area.w - UI_Text_Width (Label)) / 2,
             Area.y + (Area.h - UI_Text_Height) / 2, Label, Ink);
@@ -2895,11 +3060,14 @@ package body CCL_Console_View is
          Max_Bar_X : constant Natural := Bounds.x + Bounds.w - MARGIN;
       begin
          Fill_Vertical_Gradient (C, G.Header, HEADER_TOP, HEADER_BOTTOM);
+         Fill_Rect (C, (G.Header.x, G.Header.y, G.Header.w, 1),
+                    (if Current_Theme = CCL.Interfaces.Console.Daylight then 16#FFFFFF#
+                     else Mix_Color (16#FFFFFF#, HEADER_TOP, 10)));
          Fill_Rect (C, (G.Header.x, G.Header.y + G.Header.h - 1, G.Header.w, 1), EDGE);
-         --  The mark: a small accent block, then the name.
-         Fill_Rect (C, (Brand_X, G.Header.y + 10, 4, G.Header.h - 20), ACCENT);
-         Draw_Styled_Text_Transparent (C, Brand_X + 12, Y, "CCL", ACCENT, Emphasis_Face, Body_Size);
-         Draw_UI_Text_Transparent (C, Brand_X + 12 + Emphasis_Text_Width ("CCL "), Y, "console", INK);
+         --  The mark: a crisp precision accent stripe, then the name.
+         Fill_Rect (C, (Brand_X, G.Header.y + 9, 3, G.Header.h - 18), ACCENT);
+         Draw_Styled_Text_Transparent (C, Brand_X + 11, Y, "CCL", ACCENT, Emphasis_Face, Body_Size);
+         Draw_UI_Text_Transparent (C, Brand_X + 11 + Emphasis_Text_Width ("CCL "), Y, "console", INK);
          if Toggle_X + Toggle_W + MARGIN < Bounds.x + Bounds.w then
             --  3D-beveled 2-segment mode selector [ Console | Graph ] (UI-065.1).
             Draw_Segment
@@ -2919,6 +3087,11 @@ package body CCL_Console_View is
                Add_Hit (State, (Mode_Toggle_Hit, Graph_Area, 1, 0, 0, 0));
                Add_Hit (State, (Mode_Toggle_Hit, Console_Area, 0, 0, 0, 0));
             end if;
+         end if;
+         --  Subtle machined divider between mode selector and action tools.
+         if Bar_X + 8 < Max_Bar_X then
+            Fill_Rect (C, (Bar_X, Btn_Y + 2, 1, (if Btn_H > 4 then Btn_H - 4 else Btn_H)), EDGE);
+            Bar_X := Bar_X + 7;
          end if;
          --  Undo toolbar button (always available in Console and Graph views!).
          if Bar_X + 24 < Max_Bar_X then
@@ -2949,7 +3122,9 @@ package body CCL_Console_View is
                Zoom_Lbl : constant String := Image (State.Graph_View.Zoom) & "%";
                Zoom_W   : constant Natural := Pill_Width (Zoom_Lbl) + 4;
             begin
-               Tool_Icon_Btn (24, NG.Icon_Input, 16#5CCFE6#, Graph_Add_Input_Hit);
+               Tool_Icon_Btn (24, NG.Icon_Input,
+                              (if Current_Theme = CCL.Interfaces.Console.Daylight
+                               then 16#09729B# else 16#52C4E0#), Graph_Add_Input_Hit);
                Tool_Icon_Btn (24, NG.Icon_Tidy, GOOD, Graph_Tidy_Hit);
                Tool_Icon_Btn (22, NG.Icon_Zoom_Out, INK, Graph_Zoom_Out_Hit);
                if Bar_X + Zoom_W < Max_Bar_X then
@@ -2985,10 +3160,20 @@ package body CCL_Console_View is
                  Previous_Hover.Kind = Example_Hit and then Previous_Hover.Item = I;
             begin
                exit when Y + Area.h > G.Transcript.y + G.Transcript.h;
-               Fill_Rect (C, Area, (if Hovered then CARD_HOVER else CARD));
-               Fill_Rect (C, (Area.x, Area.y, 2, Area.h), (if Hovered then ACCENT else FAINT));
-               Draw_Text_Block (State, C, Area.x + 2 * CW, Y + 4, Sample, Card_W / CW,
-                 (if Hovered then CARD_HOVER else CARD), Area.y, Area.y + Area.h);
+               declare
+                  Bg_C : constant Color := (if Hovered then CARD_HOVER else CARD);
+                  Rim  : constant Color := (if Hovered then ACCENT else EDGE);
+                  Hi   : constant Color :=
+                    (if Current_Theme = CCL.Interfaces.Console.Daylight then 16#FFFFFF#
+                     else Mix_Color (16#FFFFFF#, Bg_C, 8));
+               begin
+                  Draw_Rounded_Surface (C, Area, Radius => 2, Fill_Top => Bg_C, Fill_Bottom => Bg_C,
+                                        Border_Col => Rim, Top_Hi => Hi);
+                  Fill_Rect (C, (Area.x + 2, Area.y + 3, 2, (if Area.h > 6 then Area.h - 6 else 1)),
+                             (if Hovered then ACCENT else FAINT));
+                  Draw_Text_Block (State, C, Area.x + 2 * CW, Y + 4, Sample, Card_W / CW,
+                    Bg_C, Area.y, Area.y + Area.h);
+               end;
                Add_Hit (State, (Example_Hit, Area, I, 0, 0, 0));
                Y := Y + Area.h + 6;
             end;
@@ -3071,12 +3256,14 @@ package body CCL_Console_View is
          end Parse_Int_Safe;
 
          --  Header (3D beveled, resizable dividers, sortable), then rows
-         --  (filtered & sorted in place when active), zebra-striped.
+         --  (filtered & sorted in place when active), zebra-striped with
+         --  pixel-exact left/right justification and column clipping.
          procedure Draw_Table
            (C : CuBit.UI.Canvas; X : Natural; Y : Integer;
             Outcome : CCL.Language.Interpretation_Result; View : Table_View;
             Fill : Color; Item : Positive)
          is
+            CELL_PAD : constant Natural := 8;
             Total_Width : Natural := 0;
             Col_Px : array (1 .. Maximum_Table_Columns) of Natural := [others => 48];
             function Col_Count return Natural is
@@ -3085,12 +3272,33 @@ package body CCL_Console_View is
                Offset : Natural := 0;
             begin
                for K in 1 .. Column - 1 loop
-                  Offset := Offset + Col_Px (K) + COLUMN_GAP * CW / 2;
+                  Offset := Offset + Col_Px (K);
                end loop;
                return X + Offset;
             end Column_X;
             function Visible (Row_Y : Integer) return Boolean is
               (Row_Y >= Top and then Row_Y + LH <= Bottom and then Row_Y >= 0);
+            function Fit_Header (Text : String; Max_Px : Natural) return String is
+               Len : Natural := Text'Length;
+            begin
+               if Max_Px = 0 or else Len = 0 then
+                  return "";
+               end if;
+               if Styled_Text_Width (Text, Emphasis_Face, Body_Size) <= Max_Px then
+                  return Text;
+               end if;
+               while Len > 1 loop
+                  declare
+                     Cand : constant String := Text (Text'First .. Text'First + Len - 2) & "~";
+                  begin
+                     if Styled_Text_Width (Cand, Emphasis_Face, Body_Size) <= Max_Px then
+                        return Cand;
+                     end if;
+                  end;
+                  Len := Len - 1;
+               end loop;
+               return Text (Text'First .. Text'First);
+            end Fit_Header;
             Order : array (1 .. Positive'Max (1, View.Shown)) of Positive := [others => 1];
             Shown_Count : Natural := 0;
             Filter_Str : constant String :=
@@ -3101,6 +3309,9 @@ package body CCL_Console_View is
               (if Item in State.Meta'Range then State.Meta (Item).Sort_Column else 0);
             Sort_Desc : constant Boolean :=
               (if Item in State.Meta'Range then State.Meta (Item).Sort_Descending else False);
+            Grid_Line : constant Color := Mix_Color (EDGE, Fill, 38);
+            Hdr_LH    : constant Natural := Natural'Max (12, Styled_Line_Height (Emphasis_Face, Body_Size));
+            Hdr_TY    : constant Natural := (if LH > Hdr_LH then (LH - Hdr_LH) / 2 else 0);
          begin
             --  Wide single records (e.g. 5-W Effective_Authority) render as a
             --  crisp 2-column vertical key-value card so values never squash.
@@ -3137,7 +3348,7 @@ package body CCL_Console_View is
                            if K mod 2 = 0 then
                               Fill_Rect (C, (X, Natural (Row_Y), Card_Px, LH), Shade);
                            end if;
-                           Draw_Styled_Text_Transparent (C, X + 4, Natural (Row_Y) + 1, FName, ACCENT, Emphasis_Face, Body_Size);
+                           Draw_Styled_Text_Transparent (C, X + 4, Natural (Row_Y) + Hdr_TY, FName, ACCENT, Emphasis_Face, Body_Size);
                            Draw_Text_Block (State, C, Val_X, Row_Y, Text, Positive'Max (1, Text'Length),
                              Shade, Top, Bottom);
                            Add_Hit (State, (Cell_Hit, (Val_X, Natural (Row_Y), Val_Px, LH),
@@ -3149,14 +3360,53 @@ package body CCL_Console_View is
                return;
             end if;
 
-            for K in 1 .. Col_Count loop
-               if Item in State.Meta'Range and then State.Meta (Item).Col_Widths (K) >= 36 then
-                  Col_Px (K) := State.Meta (Item).Col_Widths (K);
-               else
-                  Col_Px (K) := Natural'Max (40, View.Widths (K) * CW);
-               end if;
-               Total_Width := Total_Width + Col_Px (K) + COLUMN_GAP * CW / 2;
-            end loop;
+            --  Each column reserves symmetric CELL_PAD on both sides (2*CELL_PAD = 16px
+            --  <= COLUMN_GAP * CW = 20px), so contiguous columns always fit the card
+            --  while keeping a clean 16px visual gutter between adjacent columns.
+            declare
+               Has_Manual : Boolean := False;
+               Avail_Px   : constant Natural := Positive'Max (1, G.Card_Columns - 2) * CW;
+            begin
+               for K in 1 .. Col_Count loop
+                  if Item in State.Meta'Range and then State.Meta (Item).Col_Widths (K) >= 36 then
+                     Col_Px (K) := State.Meta (Item).Col_Widths (K);
+                     Has_Manual := True;
+                  else
+                     declare
+                        Field_Name : constant String := CCL.Types.Image (View.Shape.Fields (K).Identifier);
+                        Hdr_Need   : constant Natural :=
+                          Styled_Text_Width (Field_Name, Emphasis_Face, Body_Size) + 2 * CELL_PAD +
+                          (if Sort_Col = K then 14 else 0);
+                        Data_Need  : constant Natural := View.Widths (K) * CW + 2 * CELL_PAD;
+                     begin
+                        Col_Px (K) := Natural'Max (44, Natural'Max (Data_Need, Hdr_Need));
+                     end;
+                  end if;
+                  Total_Width := Total_Width + Col_Px (K);
+               end loop;
+               --  When columns were auto-sized and header minimums pushed the
+               --  table slightly past the card's inner width, trim the widest
+               --  columns cleanly so the grid stays inside its card frame.
+               while not Has_Manual and then Col_Count > 0 and then Total_Width > Avail_Px loop
+                  declare
+                     Widest : Positive := 1;
+                  begin
+                     for K in 2 .. Col_Count loop
+                        if Col_Px (K) > Col_Px (Widest) then
+                           Widest := K;
+                        end if;
+                     end loop;
+                     exit when Col_Px (Widest) <= 44;
+                     declare
+                        Trim : constant Natural :=
+                          Natural'Min (Total_Width - Avail_Px, Col_Px (Widest) - 44);
+                     begin
+                        Col_Px (Widest) := Col_Px (Widest) - Trim;
+                        Total_Width := Total_Width - Trim;
+                     end;
+                  end;
+               end loop;
+            end;
 
             --  Filter rows live if Filter_Str is non-empty.
             for R in 1 .. View.Shown loop
@@ -3216,29 +3466,39 @@ package body CCL_Console_View is
                                        HEADER_TOP, HEADER_BOTTOM);
                for K in 1 .. Col_Count loop
                   declare
-                     CX : constant Natural := Column_X (K);
-                     W  : constant Natural := Col_Px (K);
+                     CX         : constant Natural := Column_X (K);
+                     W          : constant Natural := Col_Px (K);
+                     Is_Num     : constant Boolean := View.Shape.Fields (K).Numeric;
+                     Show_Sort  : constant Boolean := Sort_Col = K and then W >= 24;
+                     Sort_Pad   : constant Natural := (if Show_Sort then 14 else 0);
+                     Inner_W    : constant Natural := (if W > 2 * CELL_PAD then W - 2 * CELL_PAD else 0);
+                     Hdr_Avail  : constant Natural := (if Inner_W > Sort_Pad then Inner_W - Sort_Pad else 0);
                      Field_Name : constant String := CCL.Types.Image (View.Shape.Fields (K).Identifier);
-                     Max_Ch : constant Positive := Positive'Max (1, W / CW);
-                     Shown_Name : constant String :=
-                       Field_Name (Field_Name'First ..
-                         Field_Name'First + Natural'Min (Field_Name'Length, Max_Ch) - 1);
-                     Name_X : constant Natural :=
-                       (if View.Shape.Fields (K).Numeric and then W > Shown_Name'Length * CW + 4
-                        then CX + W - Shown_Name'Length * CW - 4
-                        else CX + 2);
+                     Shown_Name : constant String := Fit_Header (Field_Name, Hdr_Avail);
+                     Name_Px    : constant Natural :=
+                       (if Shown_Name'Length > 0
+                        then Styled_Text_Width (Shown_Name, Emphasis_Face, Body_Size) else 0);
+                     Name_X     : constant Natural :=
+                       (if Is_Num and then W >= CELL_PAD + Sort_Pad + Name_Px
+                        then CX + W - CELL_PAD - Sort_Pad - Name_Px
+                        else CX + CELL_PAD);
+                     Cell_Clip  : constant CuBit.UI.Canvas :=
+                       CuBit.UI.With_Clip (C, (CX, Natural (Y), W, LH));
                   begin
-                     Draw_Styled_Text_Transparent (C, Name_X, Natural (Y) + 1, Shown_Name, INK, Emphasis_Face, Body_Size);
-                     if Sort_Col = K and then W >= 20 then
-                        NG.Draw_Icon (C, CX + W - 14, Natural (Y) + 2,
+                     if Shown_Name'Length > 0 then
+                        Draw_Styled_Text_Transparent
+                          (Cell_Clip, Name_X, Natural (Y) + Hdr_TY, Shown_Name, INK, Emphasis_Face, Body_Size);
+                     end if;
+                     if Show_Sort then
+                        NG.Draw_Icon (Cell_Clip, CX + W - CELL_PAD - 11, Natural (Y) + (if LH > 12 then (LH - 12) / 2 else 0),
                           (if Sort_Desc then NG.Icon_Sort_Desc else NG.Icon_Sort_Asc), ACCENT);
                      end if;
                      Add_Hit (State, (Header_Hit, (CX, Natural (Y), (if W > 6 then W - 6 else W), LH),
                                       Item, 0, 0, K));
                      --  Draggable 3D column resize divider handle at right edge of column.
                      if K < Col_Count then
-                        Fill_Rect (C, (CX + W, Natural (Y) + 2, 1, LH - 4), EDGE);
-                        Add_Hit (State, (Col_Resize_Hit, (CX + W - 3, Natural (Y), 7, LH), Item, W, 0, K));
+                        Fill_Rect (C, (CX + W - 1, Natural (Y) + 3, 1, (if LH > 6 then LH - 6 else LH)), EDGE);
+                        Add_Hit (State, (Col_Resize_Hit, (CX + W - 4, Natural (Y), 8, LH), Item, W, 0, K));
                      end if;
                   end;
                end loop;
@@ -3256,24 +3516,36 @@ package body CCL_Console_View is
                      end if;
                      for K in 1 .. Col_Count loop
                         declare
-                           CX : constant Natural := Column_X (K);
-                           W  : constant Natural := Col_Px (K);
-                           Max_Ch : constant Positive := Positive'Max (1, W / CW);
-                           Cell : constant CCL.Literal_Tables.Span := CCL.Literal_Tables.Cell (View.Cells, R, K);
-                           Human : constant String := Cell_Text (Outcome, View, R, K);
-                           Length : constant Natural := Human'Length;
-                           Fits : constant Boolean := Length <= Max_Ch;
-                           Shown : constant Natural := (if Fits then Length else Max_Ch - 1);
-                           Text : constant String :=
-                             Human (Human'First .. Human'First + Shown - 1) &
-                             (if Fits then "" else "~");
-                           Cell_X : constant Natural :=
-                             (if View.Shape.Fields (K).Numeric and then Fits and then W > Length * CW + 4
-                              then CX + W - Length * CW - 4
-                              else CX + 2);
+                           CX        : constant Natural := Column_X (K);
+                           W         : constant Natural := Col_Px (K);
+                           Inner_W   : constant Natural := (if W > 2 * CELL_PAD then W - 2 * CELL_PAD else 0);
+                           Max_Ch    : constant Positive := Positive'Max (1, Inner_W / CW);
+                           Cell      : constant CCL.Literal_Tables.Span := CCL.Literal_Tables.Cell (View.Cells, R, K);
+                           Human     : constant String := Cell_Text (Outcome, View, R, K);
+                           Length    : constant Natural := Human'Length;
+                           Fits      : constant Boolean := Length <= Max_Ch;
+                           Shown     : constant Natural :=
+                             (if Fits then Length elsif Max_Ch > 1 then Max_Ch - 1 else 1);
+                           Text      : constant String :=
+                             (if Length = 0 then ""
+                              elsif Fits then Human
+                              elsif Max_Ch > 1 then Human (Human'First .. Human'First + Shown - 1) & "~"
+                              else "~");
+                           Text_Px   : constant Natural := Text'Length * CW;
+                           Cell_X    : constant Natural :=
+                             (if View.Shape.Fields (K).Numeric and then W >= Text_Px + CELL_PAD
+                              then CX + W - CELL_PAD - Text_Px
+                              else CX + CELL_PAD);
+                           Cell_Clip : constant CuBit.UI.Canvas :=
+                             CuBit.UI.With_Clip (C, (CX, Natural (Row_Y), W, LH));
                         begin
-                           Draw_Text_Block (State, C, Cell_X, Row_Y, Text, Positive'Max (1, Text'Length),
-                             Shade, Top, Bottom);
+                           if Text'Length > 0 then
+                              Draw_Text_Block (State, Cell_Clip, Cell_X, Row_Y, Text, Positive'Max (1, Text'Length),
+                                Shade, Top, Bottom);
+                           end if;
+                           if K < Col_Count then
+                              Fill_Rect (C, (CX + W - 1, Natural (Row_Y), 1, LH), Grid_Line);
+                           end if;
                            Add_Hit (State, (Cell_Hit, (CX, Natural (Row_Y), W, LH),
                                             Item, Cell.First, Cell.Last, K));
                         end;
@@ -3536,20 +3808,49 @@ package body CCL_Console_View is
                         end if;
                      end if;
                      if Card_Bottom > Card_Top then
-                        Fill_Rect (TC, (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top), Fill);
-                        if Is_Upstream_Glow then
-                           Stroke_Rect (TC, (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top), ACCENT, ACCENT);
-                        elsif Is_Downstream_Glow then
-                           Stroke_Rect (TC, (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top), TYPE_COLOR, TYPE_COLOR);
-                        elsif State.Meta (I).Stale then
-                           Stroke_Rect (TC, (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top), TYPE_COLOR, EDGE);
-                        end if;
-                        Fill_Rect (TC, (Card_X, Card_Top, GUTTER, Card_Bottom - Card_Top),
-                          (if not Ok then DANGER
-                           elsif Entry_Value.Frozen_Snapshot then FORM_COLOR
-                           elsif State.Meta (I).Stale then TYPE_COLOR
-                           elsif Is_Upstream_Glow then ACCENT
-                           else GOOD));
+                        declare
+                           Card_R : constant Rect := (Card_X, Card_Top, Card_W, Card_Bottom - Card_Top);
+                           Light_C : constant Boolean := Current_Theme = CCL.Interfaces.Console.Daylight;
+                           Card_Rim : constant Color :=
+                             (if Is_Upstream_Glow then ACCENT
+                              elsif Is_Downstream_Glow then TYPE_COLOR
+                              elsif State.Meta (I).Stale then TYPE_COLOR
+                              else EDGE);
+                           Card_Hi : constant Color :=
+                             (if Light_C then 16#FFFFFF# else Mix_Color (16#FFFFFF#, Fill, 10));
+                           Rail_Col : constant Color :=
+                             (if not Ok then DANGER
+                              elsif Entry_Value.Frozen_Snapshot then FORM_COLOR
+                              elsif State.Meta (I).Stale then TYPE_COLOR
+                              elsif Is_Upstream_Glow then ACCENT
+                              else GOOD);
+                           Hdr_Strip_H : constant Natural := Card_Header_Height (Entry_Value);
+                        begin
+                           Draw_Soft_Shadow (TC, Card_R, Elevated => False);
+                           Draw_Rounded_Surface
+                             (TC, Card_R, Radius => 3,
+                              Fill_Top => Fill,
+                              Fill_Bottom => (if Light_C then Mix_Color (Fill, BACKGROUND, 94) else Fill),
+                              Border_Col => Card_Rim,
+                              Top_Hi => Card_Hi);
+                           --  Subtle machined card header band separating [%N] metadata from code body
+                           if Hdr_Strip_H > 0 and then Y >= Top and then Card_R.h > Hdr_Strip_H + CARD_PADDING + 4 then
+                              declare
+                                 Band_H : constant Natural := Hdr_Strip_H + CARD_PADDING - 2;
+                                 Band_C : constant Color :=
+                                   (if Light_C then Mix_Color (HEADER_BOTTOM, Fill, 45)
+                                    else Mix_Color (HEADER_TOP, Fill, 55));
+                              begin
+                                 Fill_Rect (TC, (Card_R.x + 3, Card_R.y + 2, Card_R.w - 6, Band_H), Band_C);
+                                 Fill_Rect (TC, (Card_R.x + 1, Card_R.y + 2 + Band_H, Card_R.w - 2, 1),
+                                            Mix_Color (EDGE, Fill, 55));
+                              end;
+                           end if;
+                           --  Inset precision semantic status rail (tucked cleanly inside the 3px corners)
+                           if Card_R.h > 8 then
+                              Fill_Rect (TC, (Card_R.x + 2, Card_R.y + 3, 3, Card_R.h - 6), Rail_Col);
+                           end if;
+                        end;
                      end if;
                      --  Source, highlighted.
                      Draw_Text_Block (State, TC, Text_X, Source_Y, Source, Wrap,
@@ -3909,41 +4210,43 @@ package body CCL_Console_View is
             Focused     : Boolean;
             Hot         : Boolean)
          is
-            Bg_Top : constant Color := (if Light_Mode then 16#FFFFFF# else 16#0F151E#);
-            Bg_Bot : constant Color := (if Light_Mode then 16#F5F8FC# else 16#151D29#);
-            B_Top  : constant Color :=
-              (if Focused then ACCENT elsif Hot then 16#5C7591#
-               elsif Light_Mode then 16#9AA9BA# else 16#0B0F16#);
-            B_Bot  : constant Color :=
-              (if Focused then ACCENT elsif Hot then 16#7D96B2#
-               elsif Light_Mode then 16#FFFFFF# else 16#3B4C62#);
+            Bg_Top : constant Color := (if Light_Mode then 16#FFFFFF# else 16#0E141C#);
+            Bg_Bot : constant Color := (if Light_Mode then 16#F7F9FC# else 16#131B26#);
+            Rim_C  : constant Color :=
+              (if Focused then ACCENT elsif Hot then (if Light_Mode then 16#6C849E# else 16#5C7591#)
+               elsif Light_Mode then 16#ABB8C8# else 16#334357#);
+            In_Top : constant Color :=
+              (if Light_Mode then 16#E5ECF4# else 16#090D13#);
             Txt_C  : constant Color := (if Light_Mode then 16#15202E# else 16#F0F6FC#);
             Ph_C   : constant Color := (if Light_Mode then 16#6C7D92# else 16#78899E#);
-            Max_W  : constant Natural := (if R.w > 12 then R.w - 12 else 0);
-            TY     : constant Natural := R.y + (if R.h > 14 then (R.h - 14) / 2 else 0);
+            Max_W  : constant Natural := (if R.w > 16 then R.w - 16 else 0);
+            Code_H : constant Natural := Natural'Max (12, Code_Text_Height);
+            TY     : constant Natural := R.y + (if R.h > Code_H then (R.h - Code_H) / 2 else 0);
          begin
-            Fill_Vertical_Gradient (Target, R, Bg_Top, Bg_Bot);
-            Stroke_Rect (Target, R, B_Top, B_Bot);
+            Draw_Rounded_Surface
+              (Target, R, Radius => 2,
+               Fill_Top => Bg_Top, Fill_Bottom => Bg_Bot,
+               Border_Col => Rim_C, Top_Hi => In_Top);
             if Text_Val'Length > 0 then
                declare
                   Fit_S : constant String := Fit_Code_Text (Text_Val, Max_W);
                begin
-                  Draw_Code_Text_Transparent (Target, R.x + 6, TY, Fit_S, Txt_C);
+                  Draw_Code_Text_Transparent (Target, R.x + 8, TY, Fit_S, Txt_C);
                   if Focused then
                      declare
-                        CX : constant Natural := Natural'Min (R.x + R.w - 4, R.x + 6 + Fit_S'Length * CW);
+                        CX : constant Natural := Natural'Min (R.x + R.w - 5, R.x + 8 + Fit_S'Length * CW);
                      begin
-                        Fill_Rect (Target, (CX, R.y + 3, 2, (if R.h > 6 then R.h - 6 else R.h)), ACCENT);
+                        Fill_Rect (Target, (CX, R.y + 4, 2, (if R.h > 8 then R.h - 8 else R.h)), ACCENT);
                      end;
                   end if;
                end;
             else
                if Placeholder'Length > 0 then
                   Draw_Styled_Text_Transparent
-                    (Target, R.x + 6, TY, Fit_UI_Text (Placeholder, Max_W), Ph_C, Interface_Face, Body_Size);
+                    (Target, R.x + 8, TY, Fit_UI_Text (Placeholder, Max_W), Ph_C, Interface_Face, Body_Size);
                end if;
                if Focused then
-                  Fill_Rect (Target, (R.x + 6, R.y + 3, 2, (if R.h > 6 then R.h - 6 else R.h)), ACCENT);
+                  Fill_Rect (Target, (R.x + 8, R.y + 4, 2, (if R.h > 8 then R.h - 8 else R.h)), ACCENT);
                end if;
             end if;
          end Draw_Node_Edit_Box;
@@ -3956,8 +4259,9 @@ package body CCL_Console_View is
                else Raw);
             Dot : Natural := 0;
          begin
-            --  Strip enum type prefix like File_Kind.File -> File (when no spaces).
-            if Raw'Length > 0 and then Raw (Raw'First) /= '"' then
+            --  Strip enum type prefix like File_Kind.File -> File (only for
+            --  capitalized identifiers without spaces, never numeric decimals).
+            if Raw'Length > 0 and then Raw (Raw'First) in 'A' .. 'Z' then
                for K in S'Range loop
                   exit when S (K) = ' ';
                   if S (K) = '.' then
@@ -4149,90 +4453,127 @@ package body CCL_Console_View is
                   end loop;
                end if;
 
-               --  3D beveled table header with sortable columns and draggable dividers.
-               if Row_Y + 18 <= Body_Bot then
-                  Fill_Vertical_Gradient
-                    (NC, (Body_R.x, Row_Y, Body_R.w, 18),
-                     (if Light_Mode then 16#E0E8F2# else 16#2A3748#),
-                     (if Light_Mode then 16#CEDAE8# else 16#1E2836#));
-                  Stroke_Rect
-                    (NC, (Body_R.x, Row_Y, Body_R.w, 18),
-                     (if Light_Mode then 16#FFFFFF# else 16#495D75#),
-                     (if Light_Mode then 16#A8B7C7# else 16#10161F#));
-                  declare
-                     CX : Natural := Body_R.x;
-                     Div_X : array (1 .. Maximum_Table_Columns) of Natural := [others => 0];
-                  begin
-                     for K in 1 .. Cols loop
-                        exit when CX >= Body_R.x + Body_R.w;
-                        declare
-                           W : constant Natural := Natural'Min (Col_Px (K), Body_R.x + Body_R.w - CX);
-                           Col_Name : constant String := CCL.Types.Image (TV.Shape.Fields (K).Identifier);
-                           Fit_N : constant String := Fit_UI_Text (Col_Name, (if W > 18 then W - 18 else W));
-                        begin
-                           if W >= 14 then
-                              Draw_Styled_Text_Transparent (NC, CX + 4, Row_Y + 2, Fit_N, INK, Emphasis_Face, Body_Size);
-                              if Sort_Col = K and then W >= 22 then
-                                 NG.Draw_Icon (NC, CX + W - 15, Row_Y + 3,
-                                   (if Sort_Desc then NG.Icon_Sort_Desc else NG.Icon_Sort_Asc), ACCENT);
-                              end if;
-                              Add_Hit (State, (Node_Table_Header_Hit,
-                                       NG.To_Screen (M, (CX + 4, Row_Y, (if W > 8 then W - 8 else W), 18), G.Transcript),
-                                       Idx, 0, 0, K));
-                           end if;
-                           if K < Cols and then CX + W < Body_R.x + Body_R.w then
-                              Fill_Rect
-                                (NC, (CX + W - 1, Row_Y + 2, 1, 14),
-                                 (if Light_Mode then 16#9DB0C4# else 16#596D85#));
-                              Div_X (K) := CX + W;
-                           end if;
-                           CX := CX + W;
-                        end;
-                     end loop;
-                     --  Add resize dividers AFTER all headers so resize handles always win hover/drag!
-                     for K in 1 .. Cols - 1 loop
-                        if Div_X (K) >= 4 then
-                           Add_Hit (State, (Col_Resize_Hit,
-                                    NG.To_Screen (M, (Div_X (K) - 4, Row_Y, 8, 18), G.Transcript),
-                                    Idx, (if State.Meta (Idx).Col_Widths (K) >= 36
-                                          then State.Meta (Idx).Col_Widths (K) else Col_Base (K)), 0, K));
-                        end if;
-                     end loop;
-                  end;
-                  Row_Y := Row_Y + 19;
-               end if;
-
-               --  Alternating tinted data rows.
+               --  Machined table header with sortable columns and draggable dividers.
                declare
-                  Row_H : constant Natural := 17;
+                  Hdr_LH  : constant Natural := Natural'Max (12, Styled_Line_Height (Emphasis_Face, Body_Size));
+                  Hdr_H   : constant Natural := Natural'Max (21, Hdr_LH + 4);
+                  Code_H  : constant Natural := Natural'Max (12, Code_Text_Height);
+                  Row_H   : constant Natural := Natural'Max (19, Code_H + 4);
+                  Foot_H  : constant Natural := 15;
+                  Tab_Top : constant Natural := Row_Y;
+                  Tab_Bot : constant Natural := (if Body_Bot > Foot_H then Body_Bot - Foot_H else Body_Bot);
+                  Tab_Rim : constant Color := (if Light_Mode then 16#B8C5D4# else 16#2D3A4C#);
+                  Inner_X : constant Natural := Body_R.x + 1;
+                  Inner_W : constant Natural := (if Body_R.w > 2 then Body_R.w - 2 else Body_R.w);
                begin
+                  if Row_Y + Hdr_H <= Tab_Bot and then Inner_W >= 12 then
+                     Fill_Vertical_Gradient
+                       (NC, (Inner_X, Row_Y + 1, Inner_W, Hdr_H - 1),
+                        (if Light_Mode then 16#E4ECF5# else 16#283444#),
+                        (if Light_Mode then 16#D2DEEC# else 16#1D2735#));
+                     Fill_Rect
+                       (NC, (Inner_X, Row_Y + 1, Inner_W, 1),
+                        (if Light_Mode then 16#FFFFFF# else 16#3A4B61#));
+                     Fill_Rect (NC, (Inner_X, Row_Y + Hdr_H, Inner_W, 1), Tab_Rim);
+                     declare
+                        CX : Natural := Inner_X;
+                        Div_X : array (1 .. Maximum_Table_Columns) of Natural := [others => 0];
+                        Hdr_TY : constant Natural := Row_Y + (if Hdr_H > Hdr_LH then (Hdr_H - Hdr_LH) / 2 else 0);
+                     begin
+                        for K in 1 .. Cols loop
+                           exit when CX >= Inner_X + Inner_W;
+                           declare
+                              W        : constant Natural := Natural'Min (Col_Px (K), Inner_X + Inner_W - CX);
+                              Is_Num   : constant Boolean := TV.Shape.Fields (K).Numeric;
+                              Show_Srt : constant Boolean := Sort_Col = K and then W >= 24;
+                              Sort_Pad : constant Natural := (if Show_Srt then 14 else 0);
+                              Col_Name : constant String := CCL.Types.Image (TV.Shape.Fields (K).Identifier);
+                              Fit_N    : constant String :=
+                                Fit_UI_Text (Col_Name, (if W > 14 + Sort_Pad then W - 14 - Sort_Pad else 0));
+                              Name_Px  : constant Natural :=
+                                (if Fit_N'Length > 0
+                                 then Styled_Text_Width (Fit_N, Emphasis_Face, Body_Size) else 0);
+                              Name_X   : constant Natural :=
+                                (if Is_Num and then W >= 7 + Sort_Pad + Name_Px
+                                 then CX + W - 7 - Sort_Pad - Name_Px
+                                 else CX + 7);
+                              H_Clip   : constant CuBit.UI.Canvas :=
+                                CuBit.UI.With_Clip (NC, (CX, Row_Y, W, Hdr_H));
+                           begin
+                              if W >= 16 then
+                                 if Fit_N'Length > 0 then
+                                    Draw_Styled_Text_Transparent (H_Clip, Name_X, Hdr_TY, Fit_N, INK, Emphasis_Face, Body_Size);
+                                 end if;
+                                 if Show_Srt then
+                                    NG.Draw_Icon (H_Clip, CX + W - 16, Row_Y + (Hdr_H - 12) / 2,
+                                      (if Sort_Desc then NG.Icon_Sort_Desc else NG.Icon_Sort_Asc), ACCENT);
+                                 end if;
+                                 Add_Hit (State, (Node_Table_Header_Hit,
+                                          NG.To_Screen (M, (CX + 4, Row_Y, W - 8, Hdr_H), G.Transcript),
+                                          Idx, 0, 0, K));
+                              end if;
+                              if K < Cols and then CX + W < Inner_X + Inner_W then
+                                 Fill_Rect
+                                   (NC, (CX + W - 1, Row_Y + 4, 1, (if Hdr_H > 8 then Hdr_H - 8 else Hdr_H)),
+                                    (if Light_Mode then 16#9DB0C4# else 16#495D75#));
+                                 Div_X (K) := CX + W;
+                              end if;
+                              CX := CX + W;
+                           end;
+                        end loop;
+                        --  Add resize dividers AFTER all headers so resize handles always win hover/drag!
+                        for K in 1 .. Cols - 1 loop
+                           if Div_X (K) >= 4 then
+                              Add_Hit (State, (Col_Resize_Hit,
+                                       NG.To_Screen (M, (Div_X (K) - 4, Row_Y, 8, Hdr_H), G.Transcript),
+                                       Idx, (if State.Meta (Idx).Col_Widths (K) >= 36
+                                             then State.Meta (Idx).Col_Widths (K) else Col_Base (K)), 0, K));
+                           end if;
+                        end loop;
+                     end;
+                     Row_Y := Row_Y + Hdr_H + 1;
+                  end if;
+
+                  --  Alternating tinted data rows with comfortable horizontal & vertical breathing room.
                   for Row_Idx in 1 .. Shown_Count loop
-                     exit when Row_Y + Row_H > Body_Bot - 14;
+                     exit when Row_Y + Row_H > Tab_Bot;
                      declare
                         R : constant Positive := Order (Row_Idx);
                         Shade : constant Color :=
                           (if Light_Mode then
-                             (if Row_Idx mod 2 = 0 then 16#EEF3F9# else 16#FFFFFF#)
+                             (if Row_Idx mod 2 = 0 then 16#EFF4FA# else 16#FFFFFF#)
                            else
-                             (if Row_Idx mod 2 = 0 then 16#212B39# else 16#18202B#));
-                        CX : Natural := Body_R.x;
+                             (if Row_Idx mod 2 = 0 then 16#1E2836# else 16#161E28#));
+                        CX : Natural := Inner_X;
+                        Cell_TY : constant Natural := Row_Y + (if Row_H > Code_H then (Row_H - Code_H) / 2 else 0);
                      begin
-                        Fill_Rect (NC, (Body_R.x, Row_Y, Body_R.w, Row_H), Shade);
+                        Fill_Rect (NC, (Inner_X, Row_Y, Inner_W, Row_H), Shade);
                         for K in 1 .. Cols loop
-                           exit when CX >= Body_R.x + Body_R.w;
+                           exit when CX >= Inner_X + Inner_W;
                            declare
-                              W : constant Natural := Natural'Min (Col_Px (K), Body_R.x + Body_R.w - CX);
+                              W       : constant Natural := Natural'Min (Col_Px (K), Inner_X + Inner_W - CX);
                               Raw_Val : constant String := Cell_Text (Outcome, TV, R, K);
-                              Val : constant String := Pretty_Cell (Raw_Val);
-                              Fit_V : constant String := Fit_Code_Text (Val, (if W > 8 then W - 8 else W));
+                              Val     : constant String := Pretty_Cell (Raw_Val);
+                              Fit_V   : constant String := Fit_Code_Text (Val, (if W > 14 then W - 14 else 0));
+                              Val_Px  : constant Natural := Fit_V'Length * CW;
+                              Val_X   : constant Natural :=
+                                (if TV.Shape.Fields (K).Numeric and then W >= Val_Px + 7
+                                 then CX + W - 7 - Val_Px
+                                 else CX + 7);
                               Col_Ink : constant Color :=
                                 (if TV.Shape.Fields (K).Numeric then TYPE_COLOR
                                  elsif Raw_Val = "true" then GOOD
                                  elsif Raw_Val = "false" then DANGER
                                  else INK);
+                              C_Clip  : constant CuBit.UI.Canvas :=
+                                CuBit.UI.With_Clip (NC, (CX, Row_Y, W, Row_H));
+                              Row_Div : constant Color := Mix_Color (Tab_Rim, Shade, 42);
                            begin
-                              if W >= 14 then
-                                 Draw_Code_Text_Transparent (NC, CX + 4, Row_Y + 1, Fit_V, Col_Ink);
+                              if W >= 16 and then Fit_V'Length > 0 then
+                                 Draw_Code_Text_Transparent (C_Clip, Val_X, Cell_TY, Fit_V, Col_Ink);
+                              end if;
+                              if K < Cols and then CX + W < Inner_X + Inner_W then
+                                 Fill_Rect (NC, (CX + W - 1, Row_Y, 1, Row_H), Row_Div);
                               end if;
                               CX := CX + W;
                            end;
@@ -4240,15 +4581,22 @@ package body CCL_Console_View is
                         Row_Y := Row_Y + Row_H;
                      end;
                   end loop;
-                  --  Compact footer row count.
-                  if Body_Bot >= 15 then
+
+                  --  Crisp 1px recessed frame around the table box
+                  if Row_Y > Tab_Top + 4 and then Body_R.w >= 8 then
+                     Stroke_Rect (NC, (Body_R.x, Tab_Top, Body_R.w, Row_Y - Tab_Top + 1), Tab_Rim, Tab_Rim);
+                  end if;
+
+                  --  Compact footer row count cleanly tucked below the framed table.
+                  if Body_Bot >= 14 then
                      declare
+                        Foot_LH : constant Natural := Natural'Max (10, Styled_Line_Height (Interface_Face, Superscript_Size));
                         Foot : constant String :=
                           Image (Shown_Count) & " / " & Image (CCL.Literal_Tables.Total (TV.Cells)) &
                           (if Filter_Str'Length > 0 then " filtered" else " rows");
                      begin
                         Draw_Styled_Text_Transparent
-                          (NC, Body_R.x + 2, Body_Bot - 13, Foot, MUTED, Interface_Face, Superscript_Size);
+                          (NC, Body_R.x + 2, Body_Bot - Foot_LH, Foot, MUTED, Interface_Face, Superscript_Size);
                      end;
                   end if;
                end;
@@ -4259,11 +4607,11 @@ package body CCL_Console_View is
          State.Scroll_Bounds := (others => 0);
          State.Scroll_Limit := 0;
 
-         --  Scaled major/minor dot grid background via CuBit.UI.Node_Graphs.
+         --  Precision CAD drafting background via CuBit.UI.Node_Graphs.
          if Light_Mode then
-            NG.Draw_Background (GC, G.Transcript, State.Graph_View, 16#EBF0F6#, 16#C8D3E0#, 16#94A5BA#);
+            NG.Draw_Background (GC, G.Transcript, State.Graph_View, 16#E7ECF2#, 16#C3CFDD#, 16#8699B0#);
          else
-            NG.Draw_Background (GC, G.Transcript, State.Graph_View, 16#121720#, 16#242E3E#, 16#3A4960#);
+            NG.Draw_Background (GC, G.Transcript, State.Graph_View, 16#11161E#, 16#232D3D#, 16#41536C#);
          end if;
 
          if Count = 0 then
@@ -4315,19 +4663,19 @@ package body CCL_Console_View is
                      Tab_Rows := State.Meta (I).Tab_Rows_Cached;
                      if not State.Meta (I).Size_Pinned then
                         if State.Meta (I).Is_Input then
-                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 360 else 304);
-                           State.Meta (I).Graph_H := (if State.Meta (I).Expanded then 128 else 104);
+                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 372 else 316);
+                           State.Meta (I).Graph_H := (if State.Meta (I).Expanded then 136 else 112);
                         elsif Is_Tab (I) and then State.Meta (I).Table_Expanded then
-                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 560 else 460);
+                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 576 else 476);
                            State.Meta (I).Graph_H :=
-                             (if State.Meta (I).Expanded then 260
-                              else Natural'Max (154, 86 + Tab_Rows * 18 + (if State.Meta (I).Filter_Open then 26 else 0)));
+                             (if State.Meta (I).Expanded then 274
+                              else Natural'Max (172, 102 + Tab_Rows * 20 + (if State.Meta (I).Filter_Open then 26 else 0)));
                         elsif State.Editing_Node = I and then not State.Editing_Filter then
-                           State.Meta (I).Graph_W := 348;
-                           State.Meta (I).Graph_H := 124;
+                           State.Meta (I).Graph_W := 360;
+                           State.Meta (I).Graph_H := 132;
                         else
-                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 432 else 320);
-                           State.Meta (I).Graph_H := (if State.Meta (I).Expanded then 172 else 128);
+                           State.Meta (I).Graph_W := (if State.Meta (I).Expanded then 444 else 332);
+                           State.Meta (I).Graph_H := (if State.Meta (I).Expanded then 180 else 136);
                         end if;
                         if State.Meta (I).Graph_W /= Old_W or else State.Meta (I).Graph_H /= Old_H then
                            Size_Changed := True;
@@ -4408,11 +4756,18 @@ package body CCL_Console_View is
                                    or else State.Selected_Set (I) or else State.Selected_Set (U);
                                  Wire_Col : constant Color :=
                                    (if Hot then ACCENT
-                                    elsif State.Meta (I).Stale then 16#FFB454#
-                                    elsif State.Meta (U).Is_Input then 16#5CCFE6#
-                                    elsif E.Frozen_Snapshot then 16#B58EFF#
-                                    elsif State.Meta (I).Live and then not State.Meta (I).Frozen then 16#7CE0B8#
-                                    else 16#69B2FF#);
+                                    elsif Light_Mode then
+                                      (if State.Meta (I).Stale then 16#B8640A#
+                                       elsif State.Meta (U).Is_Input then 16#09729B#
+                                       elsif E.Frozen_Snapshot then 16#6C42BF#
+                                       elsif State.Meta (I).Live and then not State.Meta (I).Frozen then 16#0C7D5A#
+                                       else 16#1D5FB8#)
+                                    else
+                                      (if State.Meta (I).Stale then 16#F5AE4E#
+                                       elsif State.Meta (U).Is_Input then 16#52C4E0#
+                                       elsif E.Frozen_Snapshot then 16#B189FA#
+                                       elsif State.Meta (I).Live and then not State.Meta (I).Frozen then 16#5FD6A8#
+                                       else 16#64AAFA#));
                               begin
                                  NG.Draw_Bezier_Wire (GC, G.Transcript, X1, Y1, X2, Y2, Wire_Col, Hot);
                               end;
@@ -4496,15 +4851,15 @@ package body CCL_Console_View is
                               M : NG.Node_Metrics renames Metrics (I);
                               HR : constant Rect := M.Header;
                               BR : constant Rect := M.Body_Area;
-                              Act_X : Natural := HR.x + HR.w - 4;
-                              Btn_H : constant Natural := Natural'Min (18, (if HR.h > 2 then HR.h - 2 else HR.h));
+                              Act_X : Natural := HR.x + HR.w - 6;
+                              Btn_H : constant Natural := Natural'Min (20, (if HR.h > 4 then HR.h - 4 else HR.h));
                               Btn_Y : constant Natural := HR.y + (if HR.h > Btn_H then (HR.h - Btn_H) / 2 else 0);
                               procedure Header_Action (Kind : Hit_Kind; Act_Icon : NG.Node_Icon; Col : Color) is
                               begin
-                                 if Act_X >= HR.x + 76 then
+                                 if Act_X >= HR.x + 82 then
                                     Act_X := Act_X - 20;
                                     declare
-                                       AR : constant Rect := (Act_X, Btn_Y, 18, Btn_H);
+                                       AR : constant Rect := (Act_X, Btn_Y, 19, Btn_H);
                                     begin
                                        NG.Draw_Icon_Button
                                          (M.Node_Canvas, AR, T, Act_Icon, Col,
@@ -4518,27 +4873,33 @@ package body CCL_Console_View is
                               --  Drag handle on full header behind action icons.
                               Add_Hit (State, (Graph_Node_Hit, NG.To_Screen (M, HR, G.Transcript), I, E.Cell_ID, 0, 0));
                               --  Clickable [%N] badge area on left of header inserts %N.
-                              if HR.w >= 54 then
+                              if HR.w >= 58 then
                                  Add_Hit (State, (Cell_Ref_Hit,
-                                          NG.To_Screen (M, (HR.x + 20, HR.y, 38, HR.h), G.Transcript),
+                                          NG.To_Screen (M, (HR.x + 24, HR.y, 40, HR.h), G.Transcript),
                                           I, E.Cell_ID, 0, 0));
                               end if;
-                              --  Compact colorful header icon actions (no noisy text pills!).
+                              --  Theme-aware crisp CVIF header action buttons!
                               Header_Action (Node_Delete_Hit, NG.Icon_Delete, DANGER);
                               Header_Action (Node_Expand_Hit, NG.Icon_Expand,
-                                (if State.Meta (I).Expanded then ACCENT else 16#9BB2C9#));
+                                (if State.Meta (I).Expanded then ACCENT
+                                 elsif Light_Mode then 16#495A6D# else 16#9BB2C9#));
                               if E.Effectful then
                                  Header_Action (Run_Cell_Hit, NG.Icon_Run,
-                                   (if State.Meta (I).Stale then 16#FFB454# else GOOD));
+                                   (if State.Meta (I).Stale then
+                                      (if Light_Mode then 16#B8640A# else 16#F5AE4E#)
+                                    else GOOD));
                               elsif not E.Frozen_Snapshot and then Ok then
-                                 Header_Action (Freeze_Cell_Hit, NG.Icon_Pin, 16#B58EFF#);
+                                 Header_Action (Freeze_Cell_Hit, NG.Icon_Pin,
+                                   (if Light_Mode then 16#6C42BF# else 16#B189FA#));
                               end if;
                               if not E.Frozen_Snapshot then
                                  Header_Action (Node_Edit_Hit, NG.Icon_Edit, ACCENT);
                               end if;
                               if Is_Tab (I) then
-                                 Header_Action (Node_Filter_Hit, NG.Icon_Filter, 16#5CCFE6#);
-                                 Header_Action (Node_Table_Toggle_Hit, NG.Icon_Table, 16#69B2FF#);
+                                 Header_Action (Node_Filter_Hit, NG.Icon_Filter,
+                                   (if Light_Mode then 16#09729B# else 16#52C4E0#));
+                                 Header_Action (Node_Table_Toggle_Hit, NG.Icon_Table,
+                                   (if Light_Mode then 16#1D5FB8# else 16#64AAFA#));
                               end if;
 
                               --  Node body toolkit widgets (all drawn at 100% logical scale onto M.Node_Canvas!).
@@ -4587,11 +4948,13 @@ package body CCL_Console_View is
                                                 Dec_R : constant Rect := (FR.x + FR.w + 4, FR.y, 22, FR.h);
                                                 Inc_R : constant Rect := (FR.x + FR.w + 28, FR.y, 22, FR.h);
                                              begin
-                                                NG.Draw_Icon_Button (BC, Dec_R, T, NG.Icon_Zoom_Out, 16#5CCFE6#,
+                                                NG.Draw_Icon_Button (BC, Dec_R, T, NG.Icon_Zoom_Out,
+                                                  (if Light_Mode then 16#09729B# else 16#52C4E0#),
                                                   Previous_Hover.Kind = Node_Step_Dec_Hit and then Previous_Hover.Item = I);
                                                 Add_Hit (State, (Node_Step_Dec_Hit,
                                                          NG.To_Screen (M, Dec_R, G.Transcript), I, E.Cell_ID, 0, 0));
-                                                NG.Draw_Icon_Button (BC, Inc_R, T, NG.Icon_Zoom_In, 16#5CCFE6#,
+                                                NG.Draw_Icon_Button (BC, Inc_R, T, NG.Icon_Zoom_In,
+                                                  (if Light_Mode then 16#09729B# else 16#52C4E0#),
                                                   Previous_Hover.Kind = Node_Step_Inc_Hit and then Previous_Hover.Item = I);
                                                 Add_Hit (State, (Node_Step_Inc_Hit,
                                                          NG.To_Screen (M, Inc_R, G.Transcript), I, E.Cell_ID, 0, 0));
@@ -4707,18 +5070,38 @@ package body CCL_Console_View is
             if R < First_Row or else R >= First_Row + Visible_Rows then return (others => 0); end if;
             return (G.Input.x + Col * CW, G.Input.y + (R - First_Row) * LH, CW, LH);
          end Cell;
+         Light_D : constant Boolean := Current_Theme = CCL.Interfaces.Console.Daylight;
+         Well_H  : constant Natural :=
+           (if G.Status.y > G.Dock.y + 8 then G.Status.y - G.Dock.y - 8 else 0);
+         Well_R  : constant Rect :=
+           (Bounds.x + MARGIN, G.Dock.y + 4,
+            (if Bounds.w > 2 * MARGIN then Bounds.w - 2 * MARGIN else Bounds.w), Well_H);
+         Well_Bg : constant Color := (if Light_D then 16#FFFFFF# else 16#0D1219#);
+         Well_Rim : constant Color :=
+           (if State_Of_Form = HL.Malformed then DANGER
+            elsif Text'Length > 0 then Mix_Color (ACCENT, EDGE, 55)
+            else EDGE);
+         Well_Top : constant Color := (if Light_D then 16#E8EEF5# else 16#080B10#);
       begin
          Fill_Rect (C, G.Dock, DOCK);
          Fill_Rect (C, (G.Dock.x, G.Dock.y, G.Dock.w, 1), EDGE);
+         Fill_Rect (C, (G.Dock.x, G.Dock.y + 1, G.Dock.w, 1),
+                    (if Light_D then 16#FFFFFF# else Mix_Color (16#FFFFFF#, DOCK, 8)));
+         if Well_R.w >= 16 and then Well_R.h >= 12 then
+            Draw_Rounded_Surface
+              (C, Well_R, Radius => 3,
+               Fill_Top => Well_Bg, Fill_Bottom => Well_Bg,
+               Border_Col => Well_Rim, Top_Hi => Well_Top);
+         end if;
          HL.Classify (Text, Marks);
          Locate (Text, G.Columns, Cursor, Cursor_Row, Cursor_Column);
          if Cursor_Row >= Visible_Rows then First_Row := Cursor_Row - Visible_Rows + 1; end if;
          --  The prompt: accent while the entry is complete, muted while open.
-         Draw_Code_Text (C, Bounds.x + MARGIN + CW / 2, G.Input.y, ">",
+         Draw_Code_Text (C, Bounds.x + MARGIN + CW / 2 + 4, G.Input.y, ">",
            (if State_Of_Form = HL.Open_Forms then MUTED
-            elsif State_Of_Form = HL.Malformed then DANGER else ACCENT), DOCK);
+            elsif State_Of_Form = HL.Malformed then DANGER else ACCENT), Well_Bg);
          for R in 1 .. Natural'Min (Rows, Visible_Rows) - 1 loop
-            Draw_Code_Text (C, Bounds.x + MARGIN + CW / 2, G.Input.y + R * LH, ".", FAINT, DOCK);
+            Draw_Code_Text (C, Bounds.x + MARGIN + CW / 2 + 4, G.Input.y + R * LH, ".", FAINT, Well_Bg);
          end loop;
          --  The partner of a parenthesis at or just before the caret.
          for Probe in reverse Natural'Max (1, Cursor - 1) .. Natural'Min (Cursor, Text'Length) loop
@@ -4764,7 +5147,7 @@ package body CCL_Console_View is
                         if Col = G.Columns then R := R + 1; Col := 0; end if;
                         if R >= First_Row and then R < First_Row + Visible_Rows then
                            Draw_Code_Text (IC, G.Input.x + Col * CW, G.Input.y + (R - First_Row) * LH + 1,
-                             [1 => Ch], Mark_Color (Marks (I)), (if Selected then SELECTION else DOCK));
+                             [1 => Ch], Mark_Color (Marks (I)), (if Selected then SELECTION else Well_Bg));
                         end if;
                         Col := Col + 1;
                      end if;
@@ -4773,14 +5156,14 @@ package body CCL_Console_View is
             end;
             if State.Secret_Entry then
                --  Stars only: the passphrase itself is never drawn.
-               Fill_Rect (IC, G.Input, DOCK);
+               Fill_Rect (IC, G.Input, Well_Bg);
                Draw_Code_Text (IC, G.Input.x, G.Input.y + 1,
                  (if State.Secret_For = Store_Secret
                   then "value for secret """ & CCL_Secrets.Requested_Name & """: "
                   else "passphrase for """ & CCL_Wifi.Requested_SSID & """: ")
-                 & [1 .. State.Secret_Length => '*'], ACCENT, DOCK);
+                 & [1 .. State.Secret_Length => '*'], ACCENT, Well_Bg);
             elsif Text'Length = 0 then
-               Draw_Code_Text (IC, G.Input.x, G.Input.y + 1, "an expression, or :env", FAINT, DOCK);
+               Draw_Code_Text (IC, G.Input.x, G.Input.y + 1, "an expression, or :env", FAINT, Well_Bg);
             end if;
             --  Ghost text: the rest of the selected completion.
             if State.Popup_Open and then State.Selected <= State.Candidate_Total then
@@ -4792,7 +5175,7 @@ package body CCL_Console_View is
                     (Cursor > Text'Length or else Text (Text'First + Cursor - 1) = ASCII.LF)
                   then
                      Draw_Code_Text (IC, Caret.x, Caret.y + 1,
-                       S.Name (State.Prefix_Length + 1 .. S.Length), FAINT, DOCK);
+                       S.Name (State.Prefix_Length + 1 .. S.Length), FAINT, Well_Bg);
                   end if;
                end;
             end if;
@@ -4854,10 +5237,14 @@ package body CCL_Console_View is
          X := Natural'Min (G.Input.x + Natural'Max (0, Caret_Column - Integer (State.Prefix_Length)) * CW,
                            (if Bounds.x + Bounds.w > W + MARGIN then Bounds.x + Bounds.w - W - MARGIN else Bounds.x));
          Y := (if G.Dock.y > H + Bounds.y + 4 then G.Dock.y - H - 4 else Bounds.y);
-         State.Last_Popup := (X, Y, W + 4, H + 4);
-         Fill_Rect (C, (X + 3, Y + 3, W, H), BACKGROUND);   --  shadow
-         Fill_Rect (C, (X, Y, W, H), POPUP);
-         Stroke_Rect (C, (X, Y, W, H), EDGE, EDGE);
+         State.Last_Popup :=
+           ((if X > 6 then X - 6 else 0), (if Y > 4 then Y - 4 else 0), W + 14, H + 16);
+         Draw_Soft_Shadow (C, (X, Y, W, H), Elevated => True);
+         Draw_Rounded_Surface
+           (C, (X, Y, W, H), Radius => 3,
+            Fill_Top => POPUP, Fill_Bottom => POPUP, Border_Col => EDGE,
+            Top_Hi => (if Current_Theme = CCL.Interfaces.Console.Daylight then 16#FFFFFF#
+                       else Mix_Color (16#FFFFFF#, POPUP, 14)));
          for I in 1 .. State.Candidate_Total loop
             declare
                Item : Candidate renames State.Candidates (I);
@@ -5006,13 +5393,17 @@ package body CCL_Console_View is
                State.Last_Tooltip := (others => 0);
                return;
             end if;
-            State.Last_Tooltip := (X, Y, W + 3, Height + 3);
+            State.Last_Tooltip :=
+              ((if X > 5 then X - 5 else 0), (if Y > 3 then Y - 3 else 0), W + 12, Height + 12);
             if not Rects_Intersect (Clamp_Rect (C, Bounds), State.Last_Tooltip) then
                return;
             end if;
-            Fill_Rect (C, (X + 2, Y + 2, W, Height), BACKGROUND);
-            Fill_Rect (C, (X, Y, W, Height), TOOLTIP);
-            Stroke_Rect (C, (X, Y, W, Height), EDGE, EDGE);
+            Draw_Soft_Shadow (C, (X, Y, W, Height), Elevated => False);
+            Draw_Rounded_Surface
+              (C, (X, Y, W, Height), Radius => 2,
+               Fill_Top => TOOLTIP, Fill_Bottom => TOOLTIP, Border_Col => EDGE,
+               Top_Hi => (if Current_Theme = CCL.Interfaces.Console.Daylight then 16#FFFFFF#
+                          else Mix_Color (16#FFFFFF#, TOOLTIP, 12)));
             Draw_UI_Text_Transparent (C, X + TOOLTIP_PADDING, Y + TOOLTIP_PADDING - 1, Tip,
               (if H.Kind = Name_Hit then HOST_COLOR else INK));
          end;

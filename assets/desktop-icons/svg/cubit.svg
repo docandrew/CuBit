@@ -1,7 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7b3fd6"/><stop offset="1" stop-color="#4f1fa0"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3ff0d6"/><stop offset="1" stop-color="#12a597"/></linearGradient><linearGradient id="g3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c9a2ff"/><stop offset="1" stop-color="#9a5cf2"/></linearGradient></defs>
-<polygon points="3.22,32.00 24.00,44.00 24.00,24.00 3.22,12.00" fill="url(#g1)" stroke="#25094d" stroke-width="2.0" stroke-linejoin="round"/>
-<polygon points="44.78,32.00 24.00,44.00 24.00,24.00 44.78,12.00" fill="url(#g2)" stroke="#25094d" stroke-width="2.0" stroke-linejoin="round"/>
-<polygon points="24.00,0.00 44.78,12.00 24.00,24.00 3.22,12.00" fill="url(#g3)" stroke="#25094d" stroke-width="2.0" stroke-linejoin="round"/>
-<polyline points="6.68,12.00 24.00,2.00 41.32,12.00" fill="none" stroke="#efe2ff" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#805CE6"/><stop offset="1" stop-color="#5638B5"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7CE2EF"/><stop offset="1" stop-color="#18687A"/></linearGradient><linearGradient id="g3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#C6B0FF"/><stop offset="1" stop-color="#805CE6"/></linearGradient><linearGradient id="g4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7CE2EF" stop-opacity="0.373"/><stop offset="1" stop-color="#2693A8" stop-opacity="0.373"/></linearGradient></defs>
+<polygon points="24.00,5.16 43.68,15.00 43.68,33.00 24.00,42.84 4.32,33.00 4.32,15.00" fill="#18222C" stroke="#18222C" stroke-width="3.40" stroke-linejoin="round"/>
+<polygon points="4.32,33.00 24.00,42.84 24.00,24.84 4.32,15.00" fill="url(#g1)"/>
+<polygon points="43.68,33.00 24.00,42.84 24.00,24.84 43.68,15.00" fill="url(#g2)"/>
+<polygon points="24.00,5.16 43.68,15.00 24.00,24.84 4.32,15.00" fill="url(#g3)"/>
+<polygon points="40.55,30.07 27.13,36.77 27.13,27.27 40.55,20.57" fill="url(#g4)"/>
+<polyline points="7.54,15.00 24.00,6.77 40.46,15.00" fill="none" stroke="#F2E8FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.824"/>
+<polyline points="4.32,15.00 24.00,24.84 43.68,15.00" fill="none" stroke="#1A1230" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="24.00,24.84 24.00,42.84" fill="none" stroke="#1A1230" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="24.00,5.16 43.68,15.00 43.68,33.00 24.00,42.84 4.32,33.00 4.32,15.00 24.00,5.16" fill="none" stroke="#1A1230" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

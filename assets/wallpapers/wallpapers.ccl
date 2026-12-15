@@ -7,6 +7,27 @@
 # here, not a code change. The first entry is the default wallpaper.
 (Wallpaper_Sources images => [
   (Wallpaper_Source
+    name => "alloy-blueprint"
+    label => "Alloy Blueprint"
+    source => "alloy-blueprint.png"
+    width => 1920
+    height => 1080
+    attribution => "CuBit project original procedural artwork (assets/wallpapers/generate_wallpapers.py)")
+  (Wallpaper_Source
+    name => "anodized-obsidian"
+    label => "Anodized Obsidian"
+    source => "anodized-obsidian.png"
+    width => 1920
+    height => 1080
+    attribution => "CuBit project original procedural artwork (assets/wallpapers/generate_wallpapers.py)")
+  (Wallpaper_Source
+    name => "drafting-mist"
+    label => "Drafting Mist"
+    source => "drafting-mist.png"
+    width => 1920
+    height => 1080
+    attribution => "CuBit project original procedural artwork (assets/wallpapers/generate_wallpapers.py)")
+  (Wallpaper_Source
     name => "cubes"
     label => "Cubes"
     source => "wallpaper2.png"

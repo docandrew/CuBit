@@ -2983,10 +2983,16 @@ package body Text_Shells is
 
    procedure Draw_Find (S : Shell_State; C : Canvas) is
       Colors : constant Theme := Current_Theme;
+      FC : constant Canvas := With_Clip (C, S.Find_Area);
+      Dark : constant Boolean := CuBit.UI.Is_Dark_Theme (Colors);
+      Top_C : constant Color := CuBit.UI.Blend (Colors.highlight, Colors.panel, (if Dark then 20 else 105));
+      Bot_C : constant Color := CuBit.UI.Blend (Colors.shadow, Colors.panel, (if Dark then 24 else 18));
       Text_Y : constant Natural := S.Find_Area.y + (FIND_HEIGHT - UI_Text_Height) / 2;
+      Cap_Y  : constant Natural :=
+        S.Find_Area.y + (if FIND_HEIGHT > CuBit.UI.Keycaps.Height then (FIND_HEIGHT - CuBit.UI.Keycaps.Height) / 2 else 0);
       procedure Field (F : CuBit.UI.Editor.Edit_State; Box : Rect; Focused : Boolean) is
       begin
-         Draw_Text_Edit_Field (C, Box, Colors, CuBit.UI.Editor.Content (F), CuBit.UI.Editor.Cursor (F) - 1,
+         Draw_Text_Edit_Field (FC, Box, Colors, CuBit.UI.Editor.Content (F), CuBit.UI.Editor.Cursor (F) - 1,
                                CuBit.UI.Editor.Selection_First (F) - 1, CuBit.UI.Editor.Selection_Last (F) - 1,
                                Focused, False);
       end Field;
@@ -2995,28 +3001,56 @@ package body Text_Shells is
       States : constant array (1 .. 3) of Boolean :=
         [S.Options.Case_Sensitive, S.Options.Whole_Word, S.Options.Regular];
    begin
-      Fill_Rect (C, S.Find_Area, Colors.panel);
-      Fill_Rect (C, (S.Find_Area.x, S.Find_Area.y, S.Find_Area.w, 1), Colors.edge);
-      Draw_UI_Text_Transparent (C, S.Find_Area.x + MARGIN + 6, Text_Y, "Find", Colors.text);
+      Fill_Vertical_Gradient (FC, S.Find_Area, Top_C, Bot_C);
+      Fill_Rect (FC, (S.Find_Area.x, S.Find_Area.y, S.Find_Area.w, 1), Colors.edge);
+      Draw_UI_Text_Transparent (FC, S.Find_Area.x + MARGIN + 6, Text_Y, "Find", Colors.text);
       Field (S.Find_Field, S.Find_Box, S.Focus = Find_Focus);
       for K in 1 .. 3 loop
-         Draw_Button (C, Option_Box (S, K), Colors, (if States (K) then Button_Active else Button_Normal), Option_Label (K));
+         Draw_Button (FC, Option_Box (S, K), Colors, (if States (K) then Button_Active else Button_Normal), Option_Label (K));
       end loop;
       declare
          X : Natural := Option_Box (S, 3).x + OPTION_WIDTH + 3 * MARGIN;
+         Right_End : constant Natural := S.Find_Area.x + S.Find_Area.w - MARGIN;
       begin
          if S.Replace_Visible then
-            Draw_UI_Text_Transparent (C, X, Text_Y, "Replace", Colors.text);
+            Draw_UI_Text_Transparent (FC, X, Text_Y, "Replace", Colors.text);
             Field (S.Replace_Field, S.Replace_Box, S.Focus = Replace_Focus);
             X := S.Replace_Box.x + S.Replace_Box.w + 2 * MARGIN;
          end if;
-         Draw_UI_Text_Transparent
-           (C, X, Text_Y,
-            (if S.Search_Bad then "not a valid pattern"
-             elsif Field_Text (S.Find_Field)'Length = 0 then "Enter: next   Shift+Enter: previous   Alt+Enter: all"
-             else Natural'Image (S.Match_Total) & (if S.Match_Total = 1 then " match" else " matches")
-                  & (if S.Count_Done then "" else "...")),
-            (if S.Search_Bad then Colors.danger else Colors.muted));
+         if X < Right_End then
+            if S.Search_Bad or else Field_Text (S.Find_Field)'Length > 0 then
+               declare
+                  Msg : constant String :=
+                    (if S.Search_Bad then "not a valid pattern"
+                     else Natural'Image (S.Match_Total) & (if S.Match_Total = 1 then " match" else " matches")
+                          & (if S.Count_Done then "" else "..."));
+               begin
+                  Draw_UI_Text_Transparent
+                    (FC, X, Text_Y, Fit_UI_Text (Msg, Right_End - X),
+                     (if S.Search_Bad then Colors.danger else Colors.muted));
+               end;
+            else
+               --  Raised keycaps for Find navigation (next / previous / all).
+               declare
+                  Pen : Natural := X;
+                  procedure Draw_Pair (Chord : UI_Keys.Chord; Desc : String) is
+                     CW : constant Natural := CuBit.UI.Keycaps.Width (Chord);
+                     DW : constant Natural := UI_Text_Width (Desc);
+                  begin
+                     if Pen + CW + 4 + DW <= Right_End then
+                        CuBit.UI.Keycaps.Draw (FC, Pen, Cap_Y, Chord, Colors);
+                        Pen := Pen + CW + 4;
+                        Draw_UI_Text_Transparent (FC, Pen, Text_Y, Desc, Colors.muted);
+                        Pen := Pen + DW + 12;
+                     end if;
+                  end Draw_Pair;
+               begin
+                  Draw_Pair (UI_Keys."+" (UI_Keys.Enter), "next");
+                  Draw_Pair (UI_Keys."+" (UI_Keys.Shift, UI_Keys.Enter), "prev");
+                  Draw_Pair (UI_Keys."+" (UI_Keys.Alt, UI_Keys.Enter), "all");
+               end;
+            end if;
+         end if;
       end;
    end Draw_Find;
 
@@ -3034,8 +3068,8 @@ package body Text_Shells is
             when Argument_Mode => Qualified_Name (S.Pending) & ": the argument, then Enter");
    begin
       Fill_Rect (C, (Box.x + 3, Box.y + 3, Box.w, Box.h), Colors.shadow);
-      Fill_Rect (C, Box, Colors.panel);
-      Stroke_Rect (C, Box, Colors.edge, Colors.darkShadow);
+      Draw_Raised_Box (C, Box, Colors);
+      Stroke_Rect (C, Box, Colors.darkShadow, Colors.darkShadow);
       Draw_Text_Edit_Field (C, Field_Box, Colors, Field_Text (S.Palette_Field), CuBit.UI.Editor.Cursor (S.Palette_Field) - 1,
                             CuBit.UI.Editor.Selection_First (S.Palette_Field) - 1,
                             CuBit.UI.Editor.Selection_Last (S.Palette_Field) - 1, True, False,
@@ -3062,15 +3096,56 @@ package body Text_Shells is
             end loop;
             declare
                Bar2 : Natural := Bar1 + 1;
+               Code_X : constant Natural := Line_Box.x + Line_Box.w / 2 + 16;
+               Title_Max_W : constant Natural := (if Code_X > Line_Box.x + 14 then Code_X - Line_Box.x - 14 else 40);
+               Right_Limit : Natural := Line_Box.x + Line_Box.w - 8;
             begin
                while Bar2 <= Text'Last and then Text (Bar2) /= '|' loop
                   Bar2 := Bar2 + 1;
                end loop;
-               Draw_UI_Text_Transparent (With_Clip (C, Line_Box), Line_Box.x + 6, Text_Y, Text (Text'First .. Bar1 - 1),
-                                         Ink);
-               if Bar2 - 1 >= Bar1 + 1 then
-                  Draw_Code_Text_Transparent (With_Clip (C, Line_Box), Line_Box.x + Line_Box.w / 2 + 20, Text_Y,
-                                              Text (Bar1 + 1 .. Bar2 - 1), Quiet);
+               --  Render command shortcut as a raised keycap when available.
+               if Bar2 + 1 <= Text'Last then
+                  declare
+                     Keys_Str : constant String := Text (Bar2 + 1 .. Text'Last);
+                     Has_Cmd : constant Boolean :=
+                       S.Mode = Commands_Mode and then Row <= S.Row_Count
+                       and then S.Rows (Row).Kind = Command_Row;
+                     UI_C : constant UI_Keys.Chord :=
+                       (if Has_Cmd then To_Keys (Binding (S.Rows (Row).Item))
+                        else UI_Keys.No_Chord);
+                  begin
+                     if UI_Keys.Is_Chord (UI_C) then
+                        declare
+                           CW : constant Natural := CuBit.UI.Keycaps.Width (UI_C);
+                           CX : constant Natural :=
+                             (if Line_Box.x + Line_Box.w > CW + 8 then Line_Box.x + Line_Box.w - CW - 8 else Line_Box.x);
+                           CY : constant Natural :=
+                             Line_Box.y + (if PALETTE_ROW_HEIGHT > CuBit.UI.Keycaps.Height
+                                           then (PALETTE_ROW_HEIGHT - CuBit.UI.Keycaps.Height) / 2 else 0);
+                        begin
+                           CuBit.UI.Keycaps.Draw (With_Clip (C, Line_Box), CX, CY, UI_C, Colors);
+                           if CX > 8 then Right_Limit := CX - 8; end if;
+                        end;
+                     else
+                        declare
+                           KW : constant Natural := UI_Text_Width (Keys_Str);
+                        begin
+                           Draw_UI_Text_Transparent
+                             (With_Clip (C, Line_Box), Line_Box.x + Line_Box.w - KW - 8, Text_Y, Keys_Str, Quiet);
+                           if Line_Box.x + Line_Box.w > KW + 16 then
+                              Right_Limit := Line_Box.x + Line_Box.w - KW - 16;
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end if;
+               Draw_UI_Text_Transparent
+                 (With_Clip (C, Line_Box), Line_Box.x + 6, Text_Y,
+                  Fit_UI_Text (Text (Text'First .. Bar1 - 1), Title_Max_W), Ink);
+               if Bar2 - 1 >= Bar1 + 1 and then Right_Limit > Code_X + 12 then
+                  Draw_Code_Text_Transparent
+                    (With_Clip (C, Line_Box), Code_X, Text_Y,
+                     Fit_Code_Text (Text (Bar1 + 1 .. Bar2 - 1), Right_Limit - Code_X), Quiet);
                end if;
                --  The characters the query matched, underlined: in the CCL
                --  name when it matched there, else in the title.
@@ -3091,8 +3166,7 @@ package body Text_Shells is
                         for I in In_Code'Range loop
                            if In_Code (I) then
                               Fill_Rect (With_Clip (C, Line_Box),
-                                         (Line_Box.x + Line_Box.w / 2 + 20
-                                          + (Code'Length - Short'Length + I - Short'First) * Code_Text_Width ("x"),
+                                         (Code_X + (Code'Length - Short'Length + I - Short'First) * Code_Text_Width ("x"),
                                           Under_Y, Code_Text_Width ("x"), 2), Mark);
                            end if;
                         end loop;
@@ -3107,14 +3181,6 @@ package body Text_Shells is
                      end if;
                   end if;
                end;
-               if Bar2 + 1 <= Text'Last then
-                  declare
-                     Keys : constant String := Text (Bar2 + 1 .. Text'Last);
-                  begin
-                     Draw_UI_Text_Transparent (With_Clip (C, Line_Box), Line_Box.x + Line_Box.w - UI_Text_Width (Keys) - 8,
-                                               Text_Y, Keys, Quiet);
-                  end;
-               end if;
             end;
          end;
       end loop;

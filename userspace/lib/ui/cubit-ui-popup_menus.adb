@@ -205,11 +205,16 @@ package body CuBit.UI.Popup_Menus is
             Y : Natural := Box.y + FRAME;
          begin
             Controls.Add_Surface (Map, Base + K - 1, Box);
-            Fill_Rect (C, Box, Colors.panel);
-            Stroke_Rect (C, Box, Colors.highlight, Colors.darkShadow);
-            if Box.w > 2 and then Box.h > 2 then
-               Stroke_Rect (C, Content_Rect (Box, 1, 1), Colors.panel, Colors.shadow);
-            end if;
+            declare
+               Border_C : constant Color :=
+                 (if Is_Dark_Theme (Colors) then Colors.darkShadow
+                  else Blend (Colors.text, Colors.panel, 115));
+            begin
+               Draw_Machined_Box
+                 (C, Box, Colors.panel, Colors.panel, Border_C, Border_C,
+                  innerTop => Colors.highlight, hasInnerTop => True,
+                  radius => 3);
+            end;
             for R in 1 .. Items (M, Here.Menu) loop
                declare
                   Row : Item renames M.Menus (Here.Menu).Rows (R);
@@ -219,22 +224,31 @@ package body CuBit.UI.Popup_Menus is
                   Ink : constant Color :=
                     (if not Row.Enabled and then Row.Submenu = 0 then Colors.muted
                      elsif Chosen then Colors.selectionText else Colors.text);
-                  Back : constant Color := (if Chosen then Colors.selection else Colors.panel);
                   Text_Y : constant Natural := Center_Text_Y (Line);
                begin
                   if Row.Separator then
                      Fill_Rect (Clipped, (Line.x + TEXT_INSET, Line.y + SEPARATOR_HEIGHT / 2, Line.w - 2 * TEXT_INSET, 1),
-                                Colors.shadow);
-                     Fill_Rect (Clipped, (Line.x + TEXT_INSET, Line.y + SEPARATOR_HEIGHT / 2 + 1,
-                                          Line.w - 2 * TEXT_INSET, 1), Colors.highlight);
+                                Colors.edge);
                   else
-                     Fill_Rect (Clipped, Line, Back);
+                     if Chosen then
+                        Draw_Machined_Box
+                          (Clipped, Line,
+                           Scale_Color (Colors.selection, 114, 100),
+                           Scale_Color (Colors.selection, 88, 100),
+                           Scale_Color (Colors.selection, 68, 100),
+                           Scale_Color (Colors.selection, 68, 100),
+                           innerTop => Blend (Colors.highlight, Colors.selection, 55),
+                           hasInnerTop => True,
+                           radius => 2);
+                     else
+                        Fill_Rect (Clipped, Line, Colors.panel);
+                     end if;
                      if Row.Has_Icon then
                         CuBit.UI.Icons.Draw
                           (Clipped, Line.x + (ICON_COLUMN - CuBit.UI.Icons.ICON_SIZE) / 2,
                            Line.y + (ROW_HEIGHT - CuBit.UI.Icons.ICON_SIZE) / 2, Row.Picture, Row.Enabled);
                      elsif Row.Checked then
-                        Draw_UI_Text_Transparent (Clipped, Line.x + TEXT_INSET, Text_Y, "*", Ink);
+                        Draw_Checkmark_Glyph (Clipped, (Line.x + 4, Line.y, ICON_COLUMN - 4, Line.h), Ink);
                      end if;
                      Draw_UI_Text_Transparent
                        (Clipped, Line.x + ICON_COLUMN, Text_Y, Row.Caption (1 .. Row.Caption_Length), Ink);
@@ -249,7 +263,9 @@ package body CuBit.UI.Popup_Menus is
                             else CuBit.UI.Keycaps.Normal));
                      end if;
                      if Row.Submenu > 0 then
-                        Draw_UI_Text_Transparent (Clipped, Line.x + Line.w - ARROW_COLUMN + 4, Text_Y, ">", Ink);
+                        Draw_Chevron_Glyph
+                          (Clipped, (Line.x + Line.w - ARROW_COLUMN, Line.y, ARROW_COLUMN, Line.h),
+                           Arrow_Right, Ink);
                      end if;
                   end if;
                   Y := Y + Height_Of (Row);

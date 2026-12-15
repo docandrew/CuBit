@@ -315,7 +315,10 @@ package body System_Install is
       end if;
       Install_Sources.Walk
         (Item.Source (1 .. Item.Length), Walked,
-         Firmware_Setup => Item.Next_Boot = IP.Firmware_Setup);
+         Firmware_Setup => Item.Next_Boot = IP.Firmware_Setup,
+         Locale         => Item.Locale (1 .. Item.Locale_Length),
+         Keyboard       => Item.Keyboard (1 .. Item.Keyboard_Length),
+         Timezone       => Item.Timezone (1 .. Item.Timezone_Length));
       if Walked /= Install_Sources.Walked then
          if Install_Sources.Last_Failed_Path'Length > 0 then
             Log ("payload: " & Install_Sources.Failure'Image (Install_Sources.Last_Failure) & " at " &

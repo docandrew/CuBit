@@ -1,4 +1,6 @@
 # System-wide settings: where the read-only asset packages live
 # (docs/assets.md), read by Desktop and lexicon.svc.
 (Setting_Catalog settings => [
-  (Setting "system.assets.root" Shape.Key Value.Text Class.Declaration_Managed "")])
+  (Setting "system.assets.root" Shape.Key Value.Text Class.Declaration_Managed "")
+  # Default BCP-47 locale (e.g. "en-US", "es-ES", "de-DE", "el-GR", "ru-RU", "ar-SA").
+  (Setting "system.locale" Shape.Key Value.Text Class.Application_State "")])

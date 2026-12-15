@@ -130,12 +130,17 @@ package body CuBit.UI.Drawers is
          begin
             Fill_Rect (Clipped, Box, Back);
             if Item.Section then
-               Draw_UI_Text_Transparent
+               Draw_Emphasis_Text_Transparent
                  (Clipped, Box.x + TEXT_INSET, Box.y + (SECTION_HEIGHT - UI_Text_Height) - 3,
                   Item.Caption (1 .. Item.Length), Ink);
                Fill_Rect (Clipped, (Box.x + TEXT_INSET, Box.y + Box.h - 1,
                                     (if Box.w > 2 * TEXT_INSET then Box.w - 2 * TEXT_INSET else 0), 1), Colors.edge);
             else
+               if Chosen and then Box.w > 3 and then Box.h > 4 then
+                  Fill_Rect (Clipped, (Box.x, Box.y + 2, 3, Box.h - 4), Colors.accent);
+               elsif K = Hot and then Box.w > 2 and then Box.h > 2 then
+                  Stroke_Rect (Clipped, Box, Colors.edge, Colors.edge);
+               end if;
                CuBit.UI.Icons.Draw
                  (Clipped, Box.x + TEXT_INSET, Box.y + (ROW_HEIGHT - CuBit.UI.Icons.ICON_SIZE) / 2, Item.Picture);
                Draw_UI_Text_Transparent

@@ -29,6 +29,16 @@ package Desktop_Wallpaper_Assets is
    --  in the catalog.
    procedure Settle (Requested : in out CuBit.Appearance.Preferences);
 
+   --  Update the astronomical / time-of-day clock snapshot for smart
+   --  procedural wallpapers. Changed is True only when Active's effective
+   --  procedural state actually changed (e.g. a 15-min solar step, lunar
+   --  phase step, or season boundary), so static and QOI wallpapers never
+   --  trigger a redraw.
+   procedure Set_Clock
+     (Clock   : Desktop_Backdrop_Style.Procedural_Clock;
+      Active  : CuBit.Appearance.Preferences;
+      Changed : out Boolean);
+
    --  Load Requested's image now if it is one that has not been tried.
    procedure Prepare (Requested : CuBit.Appearance.Preferences);
    --  Prepare Requested's image, then say what to draw: its wallpaper, the

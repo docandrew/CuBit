@@ -25,6 +25,7 @@
 ------------------------------------------------------------------------------
 with Interfaces;
 with System;
+with CuBit.Display_Geometry;
 with CuBit.Keys;
 with CuBit.UI.Editor;
 with CuBit.CPU_Load;
@@ -136,18 +137,23 @@ package Desktop_Status_Panel is
    ---------------------------------------------------------------------------
    --  Drawing and input.
    ---------------------------------------------------------------------------
-   --  Draw the whole panel (Width x Height) into the buffer; actions taken
-   --  this render are appended to Acts.
+   --  Draw the whole panel (Width x Height logical, rasterized at Scale into
+   --  the physical backing buffer); actions taken this render are appended to
+   --  Acts.
    procedure Render
      (V : View; Notes : DN.History; Net : DNR.Layout; Report : NMR.Report;
       Networks : DNM.Network_List; Network_Count : DNM.Network_Count;
-      Join : DNM.Join_State; Editor : DAE.Editor; Acts : in out Action_List);
+      Join : DNM.Join_State; Editor : DAE.Editor; Acts : in out Action_List;
+      Scale : CuBit.Display_Geometry.UI_Scale := (1, 1));
 
-   --  The buffer last rendered (BGRA, one pixel per logical pixel).
+   --  The buffer last rendered (BGRA, physical pixels at Buffer_Scale).
    function Buffer return System.Address;
+   function Logical_Width return Natural;
+   function Logical_Height return Natural;
    function Buffer_Width return Natural;
    function Buffer_Height return Natural;
    function Buffer_Pitch return Natural;
+   function Buffer_Scale return CuBit.Display_Geometry.UI_Scale;
 
    --  Pointer at (X, Y) in panel coordinates; render after.
    procedure Pointer (X, Y : Natural; Down, Pressed, Released : Boolean);

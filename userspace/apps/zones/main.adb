@@ -38,13 +38,14 @@ with CuBit.Process_Observer;
 with CuBit.Settings;
 with CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Boxes;
+with CuBit.UI.Boxes.Render;
 with CuBit.UI.Clipboard;
 with CuBit.UI.Color_Wheel;
 with CuBit.UI.Controls;
 with CuBit.UI.Icons;
 with CuBit.UI.Input;
 with CuBit.UI.Keycaps;
-with CuBit.UI.Layout.Stacks;
 with CuBit.UI.Line_Edits;
 with CuBit.UI.Menus;
 with CuBit.UI.Node_Graphs;
@@ -75,8 +76,9 @@ procedure Main is
    package Icons renames CuBit.UI.Icons;
    package Menus renames CuBit.UI.Menus;
    package Metrics renames CuBit.UI_Metrics;
+   package B    renames CuBit.UI.Boxes;
+   package BR   renames CuBit.UI.Boxes.Render;
    package NG   renames CuBit.UI.Node_Graphs;
-   package Stacks renames CuBit.UI.Layout.Stacks;
    package Tips renames CuBit.UI.Tooltips;
    package M    renames Zones_Model;
 
@@ -115,6 +117,11 @@ procedure Main is
    CTL_VIEW_FLOORPLAN : constant CuBit.UI.Controls.Control_ID := 34;
    CTL_VIEW_TREE      : constant CuBit.UI.Controls.Control_ID := 35;
    CTL_VIEW_CCL       : constant CuBit.UI.Controls.Control_ID := 36;
+   CTL_SCROLL_ROOMS   : constant CuBit.UI.Controls.Control_ID := 37;
+   CTL_SCROLL_TREE    : constant CuBit.UI.Controls.Control_ID := 38;
+   CTL_SCROLL_CCL     : constant CuBit.UI.Controls.Control_ID := 39;
+   CTL_SCROLL_PROCS   : constant CuBit.UI.Controls.Control_ID := 40;
+   CTL_SCROLL_AUDIT   : constant CuBit.UI.Controls.Control_ID := 41;
    MENU_ID_BASE       : constant Menus.ID_Base := 500; -- reserves 500..572
 
    --  Menu command IDs (0 = no action).
@@ -174,6 +181,8 @@ procedure Main is
    CTL_WIPE_CONFIRM   : constant CuBit.UI.Controls.Control_ID := 30;
    CTL_WIPE_CANCEL    : constant CuBit.UI.Controls.Control_ID := 31;
    CTL_TMPL_FIRST     : constant CuBit.UI.Controls.Control_ID := 40; -- 40..48
+   MODAL_WHEEL_ID     : constant B.Widget_Id := 49;
+   Modal_Tree         : B.Tree (Capacity => 64, Text_Capacity => 2_048);
 
    CTL_TREE_FIRST     : constant CuBit.UI.Controls.Control_ID := 100; -- 100..131
    CTL_ROOM_FIRST     : constant CuBit.UI.Controls.Control_ID := 200; -- 200..231
@@ -269,6 +278,11 @@ procedure Main is
 
    --  Audit Log drawer state (backed by logstore.svc log-observer).
    Audit_Open       : Boolean := False;
+   Rooms_Scroll     : Natural := 0;
+   Tree_Scroll      : Natural := 0;
+   CCL_Scroll       : Natural := 0;
+   Procs_Scroll     : Natural := 0;
+   Audit_Scroll     : Natural := 0;
    Audit_Trust_Only : Boolean := True;
    Audit_Rows       : M.Audit_Array;
    Audit_Count      : M.Audit_Count := 0;
@@ -1229,15 +1243,21 @@ procedure Main is
    procedure Put_UI
      (C : CuBit.UI.Canvas; X, Y, W : Natural; Text : String; FG, BG : CuBit.UI.Color)
    is
+      pragma Unreferenced (BG);
    begin
-      CuBit.UI.Draw_UI_Text_Fitted (C, (X, Y, W, CuBit.UI.UI_Text_Height), X, Y, Text, FG, BG);
+      CuBit.UI.Draw_UI_Text_Transparent
+        (CuBit.UI.With_Clip (C, (X, Y, W, CuBit.UI.UI_Text_Height)),
+         X, Y, CuBit.UI.Fit_UI_Text (Text, W), FG);
    end Put_UI;
 
    procedure Put_Code
      (C : CuBit.UI.Canvas; X, Y, W : Natural; Text : String; FG, BG : CuBit.UI.Color)
    is
+      pragma Unreferenced (BG);
    begin
-      CuBit.UI.Draw_Code_Text_Fitted (C, (X, Y, W, CuBit.UI.Code_Text_Height), X, Y, Text, FG, BG);
+      CuBit.UI.Draw_Code_Text_Transparent
+        (CuBit.UI.With_Clip (C, (X, Y, W, CuBit.UI.Code_Text_Height)),
+         X, Y, CuBit.UI.Fit_Code_Text (Text, W), FG);
    end Put_Code;
 
    ---------------------------------------------------------------------------
@@ -1260,14 +1280,15 @@ procedure Main is
    is
       Pressed : constant Boolean := Enabled and then Down_Ctl = Id;
       Style   : constant CuBit.UI.Button_Style :=
-        (if not Enabled then CuBit.UI.Button_Normal
+        (if not Enabled then CuBit.UI.Button_Disabled
          elsif Pressed or else Checked then CuBit.UI.Button_Pressed
          elsif Hot_Ctl = Id then CuBit.UI.Button_Hot
          else CuBit.UI.Button_Normal);
    begin
       Shift := (if Enabled and then (Pressed or else Checked) then 1 else 0);
-      if Enabled then CuBit.UI.Controls.Add_Button (Controls, Id, R, Parent);
-      else CuBit.UI.Controls.Add (Controls, Id, R, Parent); end if;
+      if Enabled then
+         CuBit.UI.Controls.Add_Button (Controls, Id, R, Parent);
+      end if;
       Tips.Set (Tip_Table, Id, Tip, Hint => Hint, Shade => Shade);
       CuBit.UI.Draw_Button_Frame (C, R, Colors, Style);
       if Enabled and then Checked and then R.w > 8 and then R.h > 5 then
@@ -1297,13 +1318,17 @@ procedure Main is
       Colors  : CuBit.UI.Theme;
       Enabled : Boolean := True)
    is
-      Ink     : constant CuBit.UI.Color := (if Enabled then 16#1E293B# else Colors.muted);
-      Cobalt  : constant CuBit.UI.Color := (if Enabled then 16#2563EB# else Colors.muted);
-      Sky     : constant CuBit.UI.Color := (if Enabled then 16#DBEAFE# else Colors.face);
-      Emerald : constant CuBit.UI.Color := (if Enabled then 16#16A34A# else Colors.muted);
-      Teal    : constant CuBit.UI.Color := (if Enabled then 16#0D9488# else Colors.muted);
-      Amber   : constant CuBit.UI.Color := (if Enabled then 16#D97706# else Colors.muted);
-      Crimson : constant CuBit.UI.Color := (if Enabled then 16#DC2626# else Colors.muted);
+      Dark    : constant Boolean := CuBit.UI.Is_Dark_Theme (Colors);
+      Ink     : constant CuBit.UI.Color := (if Enabled then Colors.text else Colors.muted);
+      Cobalt  : constant CuBit.UI.Color := (if Enabled then Colors.accent else Colors.muted);
+      Sky     : constant CuBit.UI.Color :=
+        (if Enabled then CuBit.UI.Blend (Colors.accent, Colors.field, (if Dark then 72 else 48))
+         else Colors.face);
+      Emerald : constant CuBit.UI.Color := (if Enabled then Colors.good else Colors.muted);
+      Teal    : constant CuBit.UI.Color := (if Enabled then Colors.accent else Colors.muted);
+      Amber   : constant CuBit.UI.Color :=
+        (if not Enabled then Colors.muted elsif Dark then 16#E0982A# else 16#C67B14#);
+      Crimson : constant CuBit.UI.Color := (if Enabled then Colors.danger else Colors.muted);
 
       procedure Px (DX, DY : Integer; Col : CuBit.UI.Color; Alpha : Unsigned_8 := 255) is
       begin
@@ -1442,20 +1467,6 @@ procedure Main is
       CuBit.UI.Draw_Sunken_Bar (C, R, Colors, Pct, Accent, stroked => True);
    end Draw_Sunken_Bar;
 
-   procedure Draw_5W_Row (C : CuBit.UI.Canvas; R : CuBit.UI.Rect; Colors : CuBit.UI.Theme; Tag, Value : String) is
-      Tag_W   : constant Natural := 72;
-      Tag_R   : constant CuBit.UI.Rect := (R.x, R.y, Tag_W, R.h);
-      Inner_R : constant CuBit.UI.Rect :=
-        (if Tag_R.w > 2 and then Tag_R.h > 2 then (Tag_R.x + 1, Tag_R.y + 1, Tag_R.w - 2, Tag_R.h - 2) else Tag_R);
-      Text_H  : constant Natural := CuBit.UI.UI_Text_Height;
-      Text_Y  : constant Natural := R.y + (if R.h > Text_H then (R.h - Text_H) / 2 else 0);
-   begin
-      CuBit.UI.Fill_Rect (C, Tag_R, Colors.panel);
-      CuBit.UI.Draw_UI_Text_Transparent (CuBit.UI.With_Clip (C, Inner_R), Tag_R.x + 6, Text_Y, Tag, Colors.accent);
-      CuBit.UI.Stroke_Rect (C, Tag_R, Colors.highlight, Colors.shadow);
-      Put_UI (C, R.x + Tag_W + 8, Text_Y, (if R.w > Tag_W + 10 then R.w - Tag_W - 10 else 24), Value, Colors.text, Colors.face);
-   end Draw_5W_Row;
-
    function Icon_For_Zone (Z : M.Zone_Record) return NG.Node_Icon is
      (if M.Is_System_Zone (Z) then NG.Icon_Process
       elsif M.Is_Frozen (Z) then NG.Icon_Frozen
@@ -1469,10 +1480,12 @@ procedure Main is
       Bounds : CuBit.UI.Rect;
       Colors : CuBit.UI.Theme)
    is
-      Light     : constant Boolean :=
-        ((Unsigned_32 (Colors.panel) / 65536) mod 256) > 128;
-      Canvas_BG : constant CuBit.UI.Color := (if Light then 16#F6F9FC# else 16#131A22#);
-      Grid_Dot  : constant CuBit.UI.Color := (if Light then 16#D6E0EC# else 16#233040#);
+      Light     : constant Boolean := not CuBit.UI.Is_Dark_Theme (Colors);
+      Canvas_BG : constant CuBit.UI.Color :=
+        (if Light then CuBit.UI.Blend (Colors.field, Colors.panel, 180)
+         else CuBit.UI.Blend (Colors.field, Colors.darkShadow, 180));
+      Grid_Dot  : constant CuBit.UI.Color :=
+        CuBit.UI.Blend (Colors.edge, Canvas_BG, (if Light then 190 else 110));
       Major_Dot : constant CuBit.UI.Color := (if Light then 16#B4C4D8# else 16#35475E#);
       Text_H    : constant Natural := CuBit.UI.UI_Text_Height;
 
@@ -1555,7 +1568,9 @@ procedure Main is
                  (C, Bounds, Graph_View, Integer (Pos.X), Integer (Pos.Y), Pos.W, Pos.H,
                   (if Frozen then NG.Tone_Frozen else NG.Tone_Neutral), Icon_For_Zone (Z), "",
                   Zone_Label_Of (Z_Idx), M.Room_Tag (Z), Colors,
-                  Selected => Z_Idx = Selected_Idx, Hovered => False,
+                  Selected => Z_Idx = Selected_Idx,
+                  Hovered => Active_Modal = No_Modal and then
+                             Hot_Ctl = CTL_ROOM_FIRST + CuBit.UI.Controls.Control_ID (Z_Idx - 1),
                   Metrics => Met, Accent_Override => Accent);
                if Met.Visible then
                   CuBit.UI.Controls.Add
@@ -1621,223 +1636,135 @@ procedure Main is
       end loop;
    end Draw_Node_Canvas;
 
-   procedure Draw_Modal_Frame
-     (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme; MW, MH : Natural;
-      Title : String; Mod_R : out CuBit.UI.Rect; Danger : Boolean := False)
-     renames CuBit.UI.Draw_Modal_Frame;
-
    procedure Render_Details_Modal
      (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme)
    is
-      Mod_R  : CuBit.UI.Rect;
-      Res    : CuBit.UI.Widget_Result;
-      pragma Warnings (Off, Res);
-      Code_H : constant Natural := CuBit.UI.Code_Text_Height;
-      Btn_H  : constant Natural := Metrics.Default_Button_Height;
-      Body_S : Stacks.VStack;
-      Row_B  : Stacks.Box;
+      Mod_R : CuBit.UI.Rect;
    begin
-      Draw_Modal_Frame
-        (C, Full_R, Colors, Natural'Min (620, Full_R.w - 40), 392,
+      B.Clear (Modal_Tree);
+      B.Begin_Modal
+        (Modal_Tree,
          "Technical Details - " & (if Selected_Zone_Valid then Zone_Label_Of (Selected_Idx) else "Room"),
-         Mod_R);
-      Body_S := Stacks.Make_VStack
-        (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + 38,
-                         (if Mod_R.w > 28 then Mod_R.w - 28 else 0),
-                         (if Mod_R.h > 82 then Mod_R.h - 82 else 0))),
-         Gap => 4);
-
-      if Selected_Zone_Valid then
-         declare
-            Z        : M.Zone_Record renames Zones (Selected_Idx);
-            Root_Str : constant String :=
-              (if Z.Storage_Root_Len > 0 then Z.Storage_Root (1 .. Z.Storage_Root_Len) else "(none)");
-            FS_R     : CuBit.UI.Rect;
-         begin
-            Stacks.Take_Top (Body_S, 24, Row_B);
-            Draw_5W_Row (C, Stacks.To_Rect (Row_B), Colors, "WHO",
-                         M.Principal_Label (Z.Principal_Kind) & " (" & M.Auth_Label (Z.Auth_Level) & ")");
-            Stacks.Take_Top (Body_S, 24, Row_B);
-            Draw_5W_Row (C, Stacks.To_Rect (Row_B), Colors, "WHERE",
-                         Root_Str & "  [Depth " & M.Format_Natural (Natural (Z.Depth)) & "]");
-            Stacks.Take_Top (Body_S, 24, Row_B);
-            Draw_5W_Row (C, Stacks.To_Rect (Row_B), Colors, "WHEN",
-                         (if M.Is_Frozen (Z) then "Frozen" else "Active") & " | "
-                         & (if M.Is_Ephemeral (Z) then "Ephemeral" else "Persistent"));
-            Stacks.Take_Top (Body_S, 24, Row_B);
-            Draw_5W_Row (C, Stacks.To_Rect (Row_B), Colors, "WHAT",
-                         M.Network_Label (Z) & " | " & M.Format_Natural (Role_Bit_Count (Z.Allowed_Roles_Mask)) & " brokers");
-            Stacks.Take_Top (Body_S, 24, Row_B);
-            Draw_5W_Row (C, Stacks.To_Rect (Row_B), Colors, "WHY",
-                         (if Z.Basis_Len > 0 then Z.Basis (1 .. Z.Basis_Len)
-                          else "Subdomain budget: " & M.Format_Natural (Natural (Z.Subdomain_Budget))));
-
-            Stacks.Skip_V (Body_S, 4);
-            Stacks.Take_Top (Body_S, 92, Row_B);
-            FS_R := Stacks.To_Rect (Row_B);
-            Draw_Sunken_Box (C, FS_R, Colors.field, Colors);
-            CuBit.UI.Draw_UI_Text (C, FS_R.x + 8, FS_R.y + 5, "Filesystem Ceiling, Aliases & Policy", Colors.accent, Colors.field);
-            Put_Code (C, FS_R.x + 8, FS_R.y + 26, FS_R.w - 16,
-                      (if Z.FS_Summary_Len > 0 then Z.FS_Summary (1 .. Z.FS_Summary_Len) else "Standard room ceiling"),
-                      Colors.text, Colors.field);
-            Put_Code (C, FS_R.x + 8, FS_R.y + 26 + Code_H, FS_R.w - 16,
-                      "Aliases: @zone=" & Root_Str & "  @system=boot volume", Colors.accent, Colors.field);
-            Put_Code (C, FS_R.x + 8, FS_R.y + 26 + 2 * Code_H, FS_R.w - 16,
-                      (if Policy_Len > 0 then Policy_Text (1 .. Policy_Len) else "Policy: Default")
-                      & " | Control: " & (if Has_Control then "domain-control" else "read-only"),
-                      Colors.muted, Colors.field);
-
-            Stacks.Skip_V (Body_S, 4);
-            Stacks.Take_Top (Body_S, Metrics.Default_Label_Height, Row_B);
-            CuBit.UI.Widgets.Label
-              (C, Stacks.To_Rect (Row_B), Colors,
-               "Switch to Config or open Audit Log for full details.",
-               muted => True);
-         end;
-      end if;
-
-      declare
-         Btn_S : Stacks.HStack := Stacks.Make_HStack
-           (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + Mod_R.h - Btn_H - 12,
-                            (if Mod_R.w > 28 then Mod_R.w - 28 else 0), Btn_H)),
-            Gap => 8);
-         AB, CB : Stacks.Box;
-      begin
-         Stacks.Take_Left (Btn_S, CuBit.UI.Widgets.Button_Width ("Audit Log", +Keys.A), AB);
-         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Close", +Keys.Escape), CB);
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CTL_DETAILS_AUDIT, Stacks.To_Rect (AB), Mod_R, Colors,
-            "Audit Log", Res, retainedInput => True, hint => +Keys.A);
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CTL_DETAILS_CLOSE, Stacks.To_Rect (CB), Mod_R, Colors,
-            "Close", Res, retainedInput => True, hint => +Keys.Escape, shade => KC.Accent);
-      end;
+         Min_Width => 580, Spacing => Metrics.Space_S);
+         if Selected_Zone_Valid then
+            declare
+               Z        : M.Zone_Record renames Zones (Selected_Idx);
+               Root_Str : constant String :=
+                 (if Z.Storage_Root_Len > 0 then Z.Storage_Root (1 .. Z.Storage_Root_Len) else "(none)");
+            begin
+               B.Add_Key_Value (Modal_Tree, "WHO",
+                                M.Principal_Label (Z.Principal_Kind) & " (" & M.Auth_Label (Z.Auth_Level) & ")",
+                                Key_Width => 72);
+               B.Add_Key_Value (Modal_Tree, "WHERE",
+                                Root_Str & "  [Depth " & M.Format_Natural (Natural (Z.Depth)) & "]",
+                                Key_Width => 72);
+               B.Add_Key_Value (Modal_Tree, "WHEN",
+                                (if M.Is_Frozen (Z) then "Frozen" else "Active") & " | "
+                                & (if M.Is_Ephemeral (Z) then "Ephemeral" else "Persistent"),
+                                Key_Width => 72);
+               B.Add_Key_Value (Modal_Tree, "WHAT",
+                                M.Network_Label (Z) & " | " &
+                                M.Format_Natural (Role_Bit_Count (Z.Allowed_Roles_Mask)) & " brokers",
+                                Key_Width => 72);
+               B.Add_Key_Value (Modal_Tree, "WHY",
+                                (if Z.Basis_Len > 0 then Z.Basis (1 .. Z.Basis_Len)
+                                 else "Subdomain budget: " & M.Format_Natural (Natural (Z.Subdomain_Budget))),
+                                Key_Width => 72);
+               B.Begin_Panel (Modal_Tree, Sunken => True, Padding => 8, Spacing => Metrics.Space_XS);
+                  B.Add_Label (Modal_Tree, "Filesystem Ceiling, Aliases & Policy", B.Heading_Text);
+                  B.Add_Label (Modal_Tree,
+                               (if Z.FS_Summary_Len > 0 then Z.FS_Summary (1 .. Z.FS_Summary_Len)
+                                else "Standard room ceiling"), B.Code_Text, Fill => True);
+                  B.Add_Label (Modal_Tree, "Aliases: @zone=" & Root_Str & "  @system=boot volume",
+                               B.Code_Text, Fill => True);
+                  B.Add_Label (Modal_Tree,
+                               (if Policy_Len > 0 then Policy_Text (1 .. Policy_Len) else "Policy: Default")
+                               & " | Control: " & (if Has_Control then "domain-control" else "read-only"),
+                               B.Muted_Text, Fill => True);
+               B.End_Box (Modal_Tree);
+               B.Add_Label (Modal_Tree, "Switch to Config or open Audit Log for full details.", B.Muted_Text);
+            end;
+         end if;
+         B.Begin_Row (Modal_Tree, Width_Growth => B.Fill);
+            BR.Add_Button (Modal_Tree, "Audit Log", CTL_DETAILS_AUDIT, Shortcut => +Keys.A);
+            B.Add_Glue (Modal_Tree);
+            BR.Add_Button (Modal_Tree, "Close", CTL_DETAILS_CLOSE,
+                           Tone => B.Button_Accent, Shortcut => +Keys.Escape);
+         B.End_Box (Modal_Tree);
+      B.End_Box (Modal_Tree);
+      B.Arrange_Modal (Modal_Tree, Full_R, Mod_R);
+      BR.Draw (C, UI, Controls, Modal_Tree, Colors, Mod_R, Retained_Input => True);
    end Render_Details_Modal;
 
    procedure Render_New_Zone_Modal
      (C : CuBit.UI.Canvas; Full_R : CuBit.UI.Rect; Colors : CuBit.UI.Theme)
    is
-      Mod_R   : CuBit.UI.Rect;
-      Res     : CuBit.UI.Widget_Result;
-      pragma Warnings (Off, Res);
-      Btn_H   : constant Natural := Metrics.Default_Button_Height;
-      Inp_H   : constant Natural := Metrics.Default_Input_Height;
-      Lbl_H   : constant Natural := Metrics.Default_Label_Height;
+      Mod_R, Field_R : CuBit.UI.Rect;
       Can_Sub : constant Boolean :=
         Selected_Zone_Valid and then not M.Is_System_Zone (Zones (Selected_Idx))
         and then Zones (Selected_Idx).Subdomain_Budget > 0;
-      Body_S  : Stacks.VStack;
-      Row_B, Lbl_B, Ctl_B : Stacks.Box;
-
-      procedure Draw_Check_Row
-        (Id : CuBit.UI.Controls.Control_ID; Value : in out Boolean; Text : String; Enabled : Boolean := True)
-      is
-         CB_B : Stacks.Box;
-      begin
-         Stacks.Take_Top (Body_S, Metrics.Default_Row_Height, CB_B);
-         CuBit.UI.Widgets.Checkbox
-           (C, UI, Controls, Id, Stacks.To_Rect (CB_B), Mod_R, Colors, Value, Res,
-            enabled => Enabled, label => Text);
-      end Draw_Check_Row;
    begin
-      Draw_Modal_Frame
-        (C, Full_R, Colors, Natural'Min (540, Full_R.w - 40), Natural'Min (532, Full_R.h - 20),
-         "Create a New Room", Mod_R);
-      Body_S := Stacks.Make_VStack
-        (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + 36,
-                         (if Mod_R.w > 28 then Mod_R.w - 28 else 0),
-                         (if Mod_R.h > 82 then Mod_R.h - 82 else 0))),
-         Gap => 6);
+      B.Clear (Modal_Tree);
+      B.Begin_Modal (Modal_Tree, "Create a New Room", Min_Width => 500, Spacing => Metrics.Space_S);
+         B.Add_Label (Modal_Tree, "Start from a preset:", B.Muted_Text);
+         B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
+            for T_I in 1 .. Natural'Min (Template_Count, 4) loop
+               B.Add_Radio (Modal_Tree, Templates (T_I).Label (1 .. Templates (T_I).Label_Len),
+                            Modal_Tmpl_Idx = T_I,
+                            CTL_TMPL_FIRST + CuBit.UI.Controls.Control_ID (T_I));
+            end loop;
+            B.Add_Radio (Modal_Tree, "Custom", Modal_Tmpl_Idx = 0, CTL_TMPL_FIRST);
+         B.End_Box (Modal_Tree);
 
-      Stacks.Take_Top (Body_S, Lbl_H, Row_B);
-      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Row_B), Colors, "Start from a preset:", muted => True);
+         B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
+            B.Add_Label (Modal_Tree, "Room name:");
+            B.Add_Block (Modal_Tree, CTL_MODAL_NAME,
+                         B.Expand_Hint (Minimum => 200, Preferred => 360),
+                         B.Fixed_Hint (Metrics.Default_Input_Height));
+         B.End_Box (Modal_Tree);
 
-      Stacks.Take_Top (Body_S, Metrics.Default_Row_Height, Row_B);
-      declare
-         Selected_Tmpl : Natural := Modal_Tmpl_Idx;
-         Preset_S : Stacks.HStack := Stacks.Make_HStack (Row_B, Gap => 6);
-         Slot_B : Stacks.Box;
-      begin
-         for T_I in 1 .. Natural'Min (Template_Count, 4) loop
-            declare
-               TL : constant String := Templates (T_I).Label (1 .. Templates (T_I).Label_Len);
-               RW : constant Natural := Natural'Max (78, CuBit.UI.UI_Text_Width (TL) + 26);
-            begin
-               exit when Stacks.Remaining_H (Preset_S).W < RW + 86;
-               Stacks.Take_Left (Preset_S, RW, Slot_B);
-               CuBit.UI.Widgets.Radio_Button
-                 (C, UI, Controls, CTL_TMPL_FIRST + CuBit.UI.Controls.Control_ID (T_I),
-                  Stacks.To_Rect (Slot_B), Mod_R, Colors, TL, T_I, Selected_Tmpl, Res);
-            end;
-         end loop;
-         Stacks.Take_Left (Preset_S, Natural'Max (78, CuBit.UI.UI_Text_Width ("Custom") + 26), Slot_B);
-         CuBit.UI.Widgets.Radio_Button
-           (C, UI, Controls, CTL_TMPL_FIRST, Stacks.To_Rect (Slot_B), Mod_R, Colors,
-            "Custom", 0, Selected_Tmpl, Res);
-         if Selected_Tmpl /= Modal_Tmpl_Idx then
-            Apply_Template_To_Modal (Selected_Tmpl);
-         end if;
-      end;
+         B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Align => B.Align_Start, Width_Growth => B.Fill);
+            B.Add_Label (Modal_Tree, "Color:");
+            B.Add_Block (Modal_Tree, MODAL_WHEEL_ID,
+                         B.Expand_Hint (Minimum => 220, Preferred => 360),
+                         B.Fixed_Hint (114));
+         B.End_Box (Modal_Tree);
 
-      Stacks.Take_Top (Body_S, Inp_H, Row_B);
-      Stacks.Split_Form_Row (Row_B, 96, 6, Lbl_B, Ctl_B);
-      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Lbl_B), Colors, "Room name:");
-      declare
-         Field_R : constant CuBit.UI.Rect := Stacks.To_Rect (Ctl_B);
-      begin
-         CuBit.UI.Controls.Add (Controls, CTL_MODAL_NAME, Field_R, Mod_R, CuBit.UI.Pointer_Text);
-         CuBit.UI.Draw_Text_Edit_Field
-           (C, Field_R, Colors, Name_Edits.Content (Modal_Name),
-            Name_Edits.Cursor (Modal_Name) - 1,
-            Name_Edits.Selection_First (Modal_Name) - 1,
-            Name_Edits.Selection_Last (Modal_Name) - 1, focused => True, hot => False,
-            placeholder => "e.g. Work or Banking");
-      end;
+         B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
+            B.Add_Label (Modal_Tree, "Network:");
+            B.Add_Radio (Modal_Tree, "Offline", Modal_Net_Mode = 0, CTL_MODAL_NET_OFF);
+            B.Add_Radio (Modal_Tree, "Web only", Modal_Net_Mode = 1, CTL_MODAL_NET_WEB);
+            B.Add_Radio (Modal_Tree, "Full network", Modal_Net_Mode = 2, CTL_MODAL_NET_LAN);
+         B.End_Box (Modal_Tree);
 
-      Stacks.Take_Top (Body_S, 114, Row_B);
-      Stacks.Split_Form_Row (Row_B, 96, 6, Lbl_B, Ctl_B);
-      CuBit.UI.Widgets.Label (C, (Lbl_B.X, Lbl_B.Y + 4, Lbl_B.W, Lbl_H), Colors, "Color:");
-      Last_Wheel_R := Stacks.To_Rect (Ctl_B);
+         B.Add_Checkbox (Modal_Tree, "Extra isolation (hardware-shielded room)", Modal_Shielded, CTL_MODAL_SHIELD);
+         B.Add_Checkbox (Modal_Tree, "Clear files automatically when closed", Modal_Ephemeral, CTL_MODAL_EPHEM);
+         B.Add_Checkbox (Modal_Tree, "Require security key to unlock", Modal_HWKey, CTL_MODAL_HWKEY);
+         B.Add_Checkbox (Modal_Tree,
+                         (if Can_Sub then "Place inside " & Zone_Label_Of (Selected_Idx)
+                          else "Create as a top-level room"),
+                         Modal_Subdomain, CTL_MODAL_SUBDOM, Enabled => Can_Sub);
+
+         B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
+            B.Add_Glue (Modal_Tree);
+            BR.Add_Button (Modal_Tree, "Cancel", CTL_MODAL_CANCEL, Shortcut => +Keys.Escape);
+            BR.Add_Button (Modal_Tree, "Create Room", CTL_MODAL_CREATE,
+                           Tone => B.Button_Accent, Shortcut => +Keys.Enter);
+         B.End_Box (Modal_Tree);
+      B.End_Box (Modal_Tree);
+      B.Arrange_Modal (Modal_Tree, Full_R, Mod_R);
+      BR.Draw (C, UI, Controls, Modal_Tree, Colors, Mod_R, Retained_Input => True);
+
+      Field_R := B.Bounds (Modal_Tree, CTL_MODAL_NAME);
+      CuBit.UI.Controls.Add (Controls, CTL_MODAL_NAME, Field_R, Mod_R, CuBit.UI.Pointer_Text);
+      CuBit.UI.Draw_Text_Edit_Field
+        (C, Field_R, Colors, Name_Edits.Content (Modal_Name),
+         Name_Edits.Cursor (Modal_Name) - 1,
+         Name_Edits.Selection_First (Modal_Name) - 1,
+         Name_Edits.Selection_Last (Modal_Name) - 1, focused => True, hot => False,
+         placeholder => "e.g. Work or Banking");
+      Last_Wheel_R := B.Bounds (Modal_Tree, MODAL_WHEEL_ID);
       CW.Draw (C, Last_Wheel_R, Colors, Modal_Hue, Modal_Sat, Modal_Val);
-
-      Stacks.Take_Top (Body_S, Metrics.Default_Row_Height, Row_B);
-      Stacks.Split_Form_Row (Row_B, 96, 6, Lbl_B, Ctl_B);
-      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Lbl_B), Colors, "Network:");
-      declare
-         Net_S : Stacks.HStack := Stacks.Make_HStack (Ctl_B, Gap => 6);
-         NB : Stacks.Box;
-      begin
-         Stacks.Take_Left (Net_S, 86, NB);
-         CuBit.UI.Widgets.Radio_Button (C, UI, Controls, CTL_MODAL_NET_OFF, Stacks.To_Rect (NB), Mod_R, Colors, "Offline", 0, Modal_Net_Mode, Res);
-         Stacks.Take_Left (Net_S, 108, NB);
-         CuBit.UI.Widgets.Radio_Button (C, UI, Controls, CTL_MODAL_NET_WEB, Stacks.To_Rect (NB), Mod_R, Colors, "Web only", 1, Modal_Net_Mode, Res);
-         Stacks.Take_Left (Net_S, 148, NB);
-         CuBit.UI.Widgets.Radio_Button (C, UI, Controls, CTL_MODAL_NET_LAN, Stacks.To_Rect (NB), Mod_R, Colors, "Full network", 2, Modal_Net_Mode, Res);
-      end;
-
-      Draw_Check_Row (CTL_MODAL_SHIELD, Modal_Shielded, "Extra isolation (hardware-shielded room)");
-      Draw_Check_Row (CTL_MODAL_EPHEM,  Modal_Ephemeral, "Clear files automatically when closed");
-      Draw_Check_Row (CTL_MODAL_HWKEY,  Modal_HWKey, "Require security key to unlock");
-      Draw_Check_Row (CTL_MODAL_SUBDOM, Modal_Subdomain,
-                      (if Can_Sub then "Place inside " & Zone_Label_Of (Selected_Idx)
-                       else "Create as a top-level room"), Enabled => Can_Sub);
-
-      declare
-         Btn_S : Stacks.HStack := Stacks.Make_HStack
-           (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + Mod_R.h - Btn_H - 12,
-                            (if Mod_R.w > 28 then Mod_R.w - 28 else 0), Btn_H)),
-            Gap => 8);
-         Create_B, Cancel_B : Stacks.Box;
-      begin
-         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Create Room", +Keys.Enter), Create_B);
-         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Cancel", +Keys.Escape), Cancel_B);
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CTL_MODAL_CANCEL, Stacks.To_Rect (Cancel_B), Mod_R, Colors,
-            "Cancel", Res, retainedInput => True, hint => +Keys.Escape);
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CTL_MODAL_CREATE, Stacks.To_Rect (Create_B), Mod_R, Colors,
-            "Create Room", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Accent);
-      end;
    end Render_New_Zone_Modal;
 
    procedure Render_Wipe_Modal
@@ -1846,39 +1773,20 @@ procedure Main is
       Mod_R : CuBit.UI.Rect;
       Lbl   : constant String :=
         (if Wipe_Target_Len > 0 then Wipe_Target_Label (1 .. Wipe_Target_Len) else "Room");
-      Res   : CuBit.UI.Widget_Result;
-      pragma Warnings (Off, Res);
-      Btn_H : constant Natural := Metrics.Default_Button_Height;
-      Body_S : Stacks.VStack;
-      Row_B : Stacks.Box;
    begin
-      Draw_Modal_Frame (C, Full_R, Colors, 430, 166, "Remove Room?", Mod_R, Danger => True);
-      Body_S := Stacks.Make_VStack
-        (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + 42,
-                         (if Mod_R.w > 28 then Mod_R.w - 28 else 0),
-                         (if Mod_R.h > 88 then Mod_R.h - 88 else 0))),
-         Gap => 4);
-      Stacks.Take_Top (Body_S, Metrics.Default_Label_Height, Row_B);
-      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Row_B), Colors, "Close and remove """ & Lbl & """?");
-      Stacks.Take_Top (Body_S, Metrics.Default_Label_Height, Row_B);
-      CuBit.UI.Widgets.Label (C, Stacks.To_Rect (Row_B), Colors, "Any apps running inside this room will be closed.", muted => True);
-
-      declare
-         Btn_S : Stacks.HStack := Stacks.Make_HStack
-           (Stacks.To_Box ((Mod_R.x + 14, Mod_R.y + Mod_R.h - Btn_H - 12,
-                            (if Mod_R.w > 28 then Mod_R.w - 28 else 0), Btn_H)),
-            Gap => 8);
-         Wipe_B, Cancel_B : Stacks.Box;
-      begin
-         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Remove Room", +Keys.Enter), Wipe_B);
-         Stacks.Take_Right (Btn_S, CuBit.UI.Widgets.Button_Width ("Cancel", +Keys.Escape), Cancel_B);
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CTL_WIPE_CANCEL, Stacks.To_Rect (Cancel_B), Mod_R, Colors,
-            "Cancel", Res, retainedInput => True, hint => +Keys.Escape);
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CTL_WIPE_CONFIRM, Stacks.To_Rect (Wipe_B), Mod_R, Colors,
-            "Remove Room", Res, retainedInput => True, hint => +Keys.Enter, shade => KC.Danger);
-      end;
+      B.Clear (Modal_Tree);
+      B.Begin_Modal (Modal_Tree, "Remove Room?", Danger => True, Min_Width => 400);
+         B.Add_Wrapping_Label (Modal_Tree, "Close and remove """ & Lbl & """?");
+         B.Add_Wrapping_Label (Modal_Tree, "Any apps running inside this room will be closed.", B.Muted_Text);
+         B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
+            B.Add_Glue (Modal_Tree);
+            BR.Add_Button (Modal_Tree, "Cancel", CTL_WIPE_CANCEL, Shortcut => +Keys.Escape);
+            BR.Add_Button (Modal_Tree, "Remove Room", CTL_WIPE_CONFIRM,
+                           Tone => B.Button_Danger, Shortcut => +Keys.Enter);
+         B.End_Box (Modal_Tree);
+      B.End_Box (Modal_Tree);
+      B.Arrange_Modal (Modal_Tree, Full_R, Mod_R);
+      BR.Draw (C, UI, Controls, Modal_Tree, Colors, Mod_R, Retained_Input => True);
    end Render_Wipe_Modal;
 
    procedure Render
@@ -1890,15 +1798,17 @@ procedure Main is
       Full_R    : constant CuBit.UI.Rect := CuBit.UI.App.Full_Rect (Win_Arg);
       Colors    : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       Menu_H    : constant Natural := Metrics.Menu_Bar_Height;
-      Toolbar_H : constant Natural := 36;
-      Status_H  : constant Natural := 24;
+      Toolbar_H : constant Natural := 38;
+      Status_H  : constant Natural := Metrics.Compact_Row_Height;
+      Btn_H_Std : constant Natural := Metrics.Default_Button_Height;
+      Dark      : constant Boolean := CuBit.UI.Is_Dark_Theme (Colors);
       Drawer_H  : constant Natural := (if Audit_Open then 148 else 0);
       Work_Y    : constant Natural := Full_R.y + Menu_H + Toolbar_H;
       Work_H    : constant Natural :=
         (if Full_R.h > Menu_H + Toolbar_H + Status_H + Drawer_H
          then Full_R.h - Menu_H - Toolbar_H - Status_H - Drawer_H else 100);
-      Left_W    : constant Natural := Natural'Min (192, Full_R.w / 4);
-      Right_W   : constant Natural := Natural'Min (252, Full_R.w / 3);
+      Left_W    : constant Natural := Natural'Min (196, Full_R.w / 4);
+      Right_W   : constant Natural := Natural'Min (256, Full_R.w / 3);
       Center_W  : constant Natural :=
         (if Full_R.w > Left_W + Right_W + 16 then Full_R.w - Left_W - Right_W - 16 else 220);
 
@@ -1912,6 +1822,7 @@ procedure Main is
       Res       : CuBit.UI.Widget_Result;
       pragma Warnings (Off, Res);
    begin
+      CuBit.UI.State.Begin_Frame (UI);
       CuBit.UI.Controls.Clear (Controls);
       Tips.Clear (Tip_Table);
       CuBit.UI.Fill_Rect (C, Full_R, Colors.face);
@@ -1972,7 +1883,10 @@ procedure Main is
          declare
             Seg_Labels : constant CuBit.UI.Widgets.Tab_Title_List :=
               [SEG_MAP_LBL'Unrestricted_Access, SEG_LIST_LBL'Unrestricted_Access, SEG_CFG_LBL'Unrestricted_Access];
-            Seg_W : constant Natural := 186;
+            Seg_W : constant Natural :=
+              Natural'Max (180,
+                CuBit.UI.UI_Text_Width ("Map") + CuBit.UI.UI_Text_Width ("List") +
+                CuBit.UI.UI_Text_Width ("Config") + 78);
             View_Idx : Natural := View_Mode'Pos (Current_View);
             View_Changed : Boolean := False;
          begin
@@ -1991,58 +1905,76 @@ procedure Main is
          end;
       end;
 
-      --  2. Left Pane: Clean Rooms list + Boundaries Legend.
+      --  2. Left Pane: Clean Scrollable Rooms list + Boundaries Legend.
       declare
          Left_In  : CuBit.UI.Rect;
          Row_Y    : Natural;
          Row_H    : constant Natural := 28;
-         Foot_H   : constant Natural := 118;
+         Foot_H   : constant Natural := 106;
          List_H   : constant Natural :=
-           (if Left_R.h > Foot_H + 56 then Left_R.h - Foot_H - 34 else 120);
+           (if Left_R.h > Foot_H + 56 then Left_R.h - Foot_H - 34 else 110);
          List_R   : CuBit.UI.Rect;
          Clip     : CuBit.UI.Canvas;
       begin
          CuBit.UI.Widgets.Group_Box (C, Left_R, Colors, "Rooms", Left_In, padding => 6);
          List_R := (Left_In.x, Left_In.y, Left_In.w, Natural'Min (List_H, Left_In.h));
          Draw_Sunken_Box (C, List_R, Colors.field, Colors);
-         Clip := CuBit.UI.With_Clip (C, (List_R.x + 2, List_R.y + 2, List_R.w - 4, List_R.h - 4));
-         Row_Y := List_R.y + 4;
+         declare
+            Vis_N   : constant Positive := Positive'Max (1, (if List_R.h > 8 then (List_R.h - 8) / Row_H else 1));
+            Need_SB : constant Boolean := Order_Count > Vis_N;
+            SB_W    : constant Natural := (if Need_SB then 16 else 0);
+            Max_Top : constant Natural := (if Order_Count > Vis_N then Order_Count - Vis_N else 0);
+            Inner_W : constant Natural := (if List_R.w > 4 + SB_W then List_R.w - 4 - SB_W else 0);
+         begin
+            if Rooms_Scroll > Max_Top then
+               Rooms_Scroll := Max_Top;
+            end if;
+            if Need_SB then
+               CuBit.UI.Widgets.Vertical_Scrollbar
+                 (C, UI, Controls, CTL_SCROLL_ROOMS,
+                  (List_R.x + List_R.w - 2 - SB_W, List_R.y + 2, SB_W, List_R.h - 4),
+                  Left_R, Colors, 0, Max_Top, Rooms_Scroll, Res,
+                  pageSize => Vis_N, wheelArea => List_R);
+            end if;
+            Clip := CuBit.UI.With_Clip (C, (List_R.x + 2, List_R.y + 2, Inner_W, (if List_R.h > 4 then List_R.h - 4 else 0)));
+            Row_Y := List_R.y + 4;
 
-         for K in 1 .. Order_Count loop
-            exit when Row_Y + Row_H > List_R.y + List_R.h - 2;
-            declare
-               Z_Idx  : constant M.Zone_Index := Order (K);
-               Z      : M.Zone_Record renames Zones (Z_Idx);
-               Indent : constant Natural := Depths (K) * 14;
-               Row_R  : constant CuBit.UI.Rect := (List_R.x + 3, Row_Y, List_R.w - 6, Row_H - 2);
-               CID    : constant CuBit.UI.Controls.Control_ID :=
-                 CTL_TREE_FIRST + CuBit.UI.Controls.Control_ID (Z_Idx - 1);
-               Is_Sel : constant Boolean := Z_Idx = Selected_Idx;
-               BG     : constant CuBit.UI.Color := (if Is_Sel then Colors.selection else Colors.field);
-               FG     : constant CuBit.UI.Color := (if Is_Sel then Colors.selectionText else Colors.text);
-               Sw_Col : constant CuBit.UI.Color :=
-                 (if M.Is_Frozen (Z) then Colors.muted else CuBit.UI.Color (Z.Accent_RGB));
-               Count_Txt : constant String := M.Format_Natural (Z.Process_Count);
-            begin
-               CuBit.UI.Controls.Add (Controls, CID, Row_R, Left_R);
-               if Is_Sel then
-                  CuBit.UI.Fill_Rect (Clip, Row_R, BG);
-               elsif CuBit.UI.State.Region_Hit (UI, Row_R) then
-                  CuBit.UI.Fill_Rect (Clip, Row_R, Colors.edge);
-               end if;
-               CuBit.UI.Fill_Rect (Clip, (Row_R.x + 6 + Indent, Row_R.y + 6, 11, 11), Sw_Col);
-               CuBit.UI.Stroke_Rect (Clip, (Row_R.x + 6 + Indent, Row_R.y + 6, 11, 11), Colors.highlight, Colors.darkShadow);
-               Put_UI (Clip, Row_R.x + 22 + Indent, Row_R.y + 4,
-                       (if Row_R.w > 50 + Indent then Row_R.w - 50 - Indent else 24),
-                       Zone_Label_Of (Z_Idx) & (if M.Is_Frozen (Z) then " (Paused)" else ""), FG, BG);
-               if Z.Process_Count > 0 then
-                  CuBit.UI.Draw_UI_Text
-                    (Clip, Row_R.x + Row_R.w - CuBit.UI.UI_Text_Width (Count_Txt) - 8,
-                     Row_R.y + 4, Count_Txt, (if Is_Sel then FG else Colors.muted), BG);
-               end if;
-            end;
-            Row_Y := Row_Y + Row_H;
-         end loop;
+            for K in Rooms_Scroll + 1 .. Order_Count loop
+               exit when Row_Y + Row_H > List_R.y + List_R.h - 2;
+               declare
+                  Z_Idx  : constant M.Zone_Index := Order (K);
+                  Z      : M.Zone_Record renames Zones (Z_Idx);
+                  Indent : constant Natural := Depths (K) * 14;
+                  Row_R  : constant CuBit.UI.Rect := (List_R.x + 3, Row_Y, (if Inner_W > 2 then Inner_W - 2 else 0), Row_H - 2);
+                  CID    : constant CuBit.UI.Controls.Control_ID :=
+                    CTL_TREE_FIRST + CuBit.UI.Controls.Control_ID (Z_Idx - 1);
+                  Is_Sel : constant Boolean := Z_Idx = Selected_Idx;
+                  FG     : constant CuBit.UI.Color := (if Is_Sel then Colors.selectionText else Colors.text);
+                  Sw_Col : constant CuBit.UI.Color :=
+                    (if M.Is_Frozen (Z) then Colors.muted else CuBit.UI.Color (Z.Accent_RGB));
+                  Count_Txt : constant String := M.Format_Natural (Z.Process_Count);
+                  Count_W   : constant Natural := (if Z.Process_Count > 0 then CuBit.UI.UI_Text_Width (Count_Txt) + 12 else 6);
+               begin
+                  CuBit.UI.Controls.Add (Controls, CID, Row_R, Left_R);
+                  if Is_Sel then
+                     CuBit.UI.Fill_Rect (Clip, Row_R, Colors.selection);
+                  elsif Active_Modal = No_Modal and then CuBit.UI.State.Region_Hit (UI, Row_R) then
+                     CuBit.UI.Fill_Rect (Clip, Row_R, Colors.panel);
+                  end if;
+                  CuBit.UI.Fill_Rect (Clip, (Row_R.x + 6 + Indent, Row_R.y + 7, 11, 11), Sw_Col);
+                  CuBit.UI.Stroke_Rect (Clip, (Row_R.x + 6 + Indent, Row_R.y + 7, 11, 11), Colors.highlight, Colors.darkShadow);
+                  Put_UI (Clip, Row_R.x + 22 + Indent, Row_R.y + 3,
+                          (if Row_R.w > 26 + Indent + Count_W then Row_R.w - 26 - Indent - Count_W else 24),
+                          Zone_Label_Of (Z_Idx) & (if M.Is_Frozen (Z) then " (Paused)" else ""), FG, Colors.field);
+                  if Z.Process_Count > 0 then
+                     CuBit.UI.Draw_UI_Text_Transparent
+                       (Clip, Row_R.x + Row_R.w - CuBit.UI.UI_Text_Width (Count_Txt) - 6,
+                        Row_R.y + 3, Count_Txt, (if Is_Sel then FG else Colors.muted));
+                  end if;
+               end;
+               Row_Y := Row_Y + Row_H;
+            end loop;
+         end;
 
          declare
             LY : Natural := List_R.y + List_R.h + 8;
@@ -2050,20 +1982,20 @@ procedure Main is
             begin
                if LY + 18 <= Left_In.y + Left_In.h - 2 then
                   if Solid then
-                     CuBit.UI.Fill_Rect (C, (Left_In.x + 2, LY + 3, 12, 10), Col);
-                     CuBit.UI.Stroke_Rect (C, (Left_In.x + 2, LY + 3, 12, 10), Colors.highlight, Colors.darkShadow);
+                     CuBit.UI.Fill_Rect (C, (Left_In.x + 2, LY + 4, 12, 10), Col);
+                     CuBit.UI.Stroke_Rect (C, (Left_In.x + 2, LY + 4, 12, 10), Colors.highlight, Colors.darkShadow);
                   else
-                     CuBit.UI.Stroke_Rect (C, (Left_In.x + 2, LY + 3, 12, 10), Col, Col);
-                     CuBit.UI.Fill_Rect (C, (Left_In.x + 4, LY + 5, 8, 6), Colors.panel);
+                     CuBit.UI.Stroke_Rect (C, (Left_In.x + 2, LY + 4, 12, 10), Col, Col);
+                     CuBit.UI.Fill_Rect (C, (Left_In.x + 4, LY + 6, 8, 6), Colors.panel);
                   end if;
-                  Put_UI (C, Left_In.x + 19, LY, Left_In.w - 22, Name, Colors.muted, Colors.face);
+                  Put_UI (C, Left_In.x + 19, LY, Left_In.w - 22, Name, Colors.muted, Colors.panel);
                   LY := LY + 19;
                end if;
             end Draw_Key_Item;
          begin
             if LY + 20 <= Left_In.y + Left_In.h - 4 then
-               CuBit.UI.Draw_UI_Text (C, Left_In.x + 2, LY, "Boundaries", Colors.text, Colors.face);
-               LY := LY + 18;
+               CuBit.UI.Draw_Emphasis_Text_Transparent (C, Left_In.x + 2, LY, "Boundaries", Colors.text);
+               LY := LY + 20;
                Draw_Key_Item (16#2563EB#, False, "Internet");
                Draw_Key_Item (16#16A34A#, False, "Protected (Key)");
                Draw_Key_Item (16#DC2626#, True,  "Offline");
@@ -2080,7 +2012,7 @@ procedure Main is
            (case Current_View is
                when Floorplan_View => "Room Map (" & M.Format_Natural (Zone_Count) & " rooms) - Drag to pan or rearrange",
                when Tree_View      => "Rooms Overview (" & M.Format_Natural (Zone_Count) & " active)",
-               when CCL_View       => "Declarative Config (Ctrl+C to Copy)");
+               when CCL_View       => "Declarative Config");
       begin
          CuBit.UI.Widgets.Group_Box (C, Center_R, Colors, Title, Mid_In, padding => 6);
          Draw_Sunken_Box (C, Mid_In, Colors.field, Colors);
@@ -2093,76 +2025,176 @@ procedure Main is
             Draw_Node_Canvas (Clip, Last_Canvas_R, Colors);
          elsif Current_View = Tree_View then
             declare
-               Hdr_R : constant CuBit.UI.Rect := (Mid_In.x + 2, Mid_In.y + 2, Mid_In.w - 4, 24);
-               TY    : Natural := Hdr_R.y + Hdr_R.h + 2;
+               Hdr_H   : constant Natural := Metrics.Compact_Row_Height;
+               Row_H   : constant Natural := 26;
+               Hdr_R   : constant CuBit.UI.Rect := (Mid_In.x + 2, Mid_In.y + 2, Mid_In.w - 4, Hdr_H);
+               List_Y  : constant Natural := Hdr_R.y + Hdr_R.h;
+               List_H  : constant Natural := (if Mid_In.y + Mid_In.h > List_Y + 2 then Mid_In.y + Mid_In.h - List_Y - 2 else 0);
+               Vis_N   : constant Positive := Positive'Max (1, List_H / Row_H);
+               Need_SB : constant Boolean := Order_Count > Vis_N;
+               SB_W    : constant Natural := (if Need_SB then 16 else 0);
+               Max_Top : constant Natural := (if Order_Count > Vis_N then Order_Count - Vis_N else 0);
+               Inner_W : constant Natural := (if Hdr_R.w > SB_W then Hdr_R.w - SB_W else 0);
+               --  Responsive proportional columns so Apps / RAM never clips off at MIN_WIDTH
+               Col_Room : constant Natural := (Inner_W * 22) / 100;
+               Col_Acc  : constant Natural := (Inner_W * 34) / 100;
+               Col_Net  : constant Natural := (Inner_W * 24) / 100;
+               Col_Ram  : constant Natural :=
+                 (if Inner_W > Col_Room + Col_Acc + Col_Net then Inner_W - Col_Room - Col_Acc - Col_Net else 48);
+               X_Room : constant Natural := Hdr_R.x;
+               X_Acc  : constant Natural := X_Room + Col_Room;
+               X_Net  : constant Natural := X_Acc + Col_Acc;
+               X_Ram  : constant Natural := X_Net + Col_Net;
+               Hdr_Top : constant CuBit.UI.Color :=
+                 CuBit.UI.Blend (Colors.highlight, Colors.panel, (if Dark then 22 else 115));
+               Hdr_Bot : constant CuBit.UI.Color :=
+                 CuBit.UI.Blend (Colors.shadow, Colors.panel, (if Dark then 28 else 22));
+               Text_H  : constant Natural := CuBit.UI.UI_Text_Height;
+               TY      : Natural := List_Y;
+               Row_Clip : constant CuBit.UI.Canvas :=
+                 CuBit.UI.With_Clip (C, (Hdr_R.x, List_Y, Inner_W, List_H));
             begin
-               CuBit.UI.Fill_Rect (Clip, Hdr_R, Colors.panel);
-               CuBit.UI.Stroke_Rect (Clip, Hdr_R, Colors.highlight, Colors.shadow);
-               CuBit.UI.Draw_UI_Text (Clip, Hdr_R.x + 8, Hdr_R.y + 4, "Room", Colors.text, Colors.panel);
-               CuBit.UI.Draw_UI_Text (Clip, Hdr_R.x + 96, Hdr_R.y + 4, "Access", Colors.text, Colors.panel);
-               CuBit.UI.Draw_UI_Text (Clip, Hdr_R.x + 298, Hdr_R.y + 4, "Network", Colors.text, Colors.panel);
-               CuBit.UI.Draw_UI_Text (Clip, Hdr_R.x + 422, Hdr_R.y + 4, "Apps / RAM", Colors.text, Colors.panel);
-               for K in 1 .. Order_Count loop
-                  exit when TY + 24 > Mid_In.y + Mid_In.h - 2;
+               if Tree_Scroll > Max_Top then
+                  Tree_Scroll := Max_Top;
+               end if;
+               CuBit.UI.Fill_Vertical_Gradient (Clip, Hdr_R, Hdr_Top, Hdr_Bot);
+               CuBit.UI.Fill_Rect (Clip, (Hdr_R.x, Hdr_R.y + Hdr_R.h - 1, Hdr_R.w, 1), Colors.edge);
+               Put_UI (Clip, X_Room + 8, Hdr_R.y + (Hdr_H - Text_H) / 2, (if Col_Room > 12 then Col_Room - 12 else 0), "Room", Colors.text, Hdr_Top);
+               Put_UI (Clip, X_Acc + 8, Hdr_R.y + (Hdr_H - Text_H) / 2, (if Col_Acc > 12 then Col_Acc - 12 else 0), "Access", Colors.text, Hdr_Top);
+               Put_UI (Clip, X_Net + 8, Hdr_R.y + (Hdr_H - Text_H) / 2, (if Col_Net > 12 then Col_Net - 12 else 0), "Network", Colors.text, Hdr_Top);
+               declare
+                  Ram_Hdr : constant String := "Apps / RAM";
+                  RW : constant Natural := CuBit.UI.UI_Text_Width (Ram_Hdr);
+                  RX : constant Natural := (if Col_Ram > RW + 16 then X_Ram + Col_Ram - RW - 8 else X_Ram + 4);
+               begin
+                  Put_UI (Clip, RX, Hdr_R.y + (Hdr_H - Text_H) / 2, (if Col_Ram > 8 then Col_Ram - 8 else 0), Ram_Hdr, Colors.text, Hdr_Top);
+               end;
+
+               if Need_SB then
+                  CuBit.UI.Widgets.Vertical_Scrollbar
+                    (C, UI, Controls, CTL_SCROLL_TREE,
+                     (Hdr_R.x + Inner_W, List_Y, SB_W, List_H),
+                     Center_R, Colors, 0, Max_Top, Tree_Scroll, Res,
+                     pageSize => Vis_N, wheelArea => (Hdr_R.x, List_Y, Hdr_R.w, List_H));
+               end if;
+
+               for K in Tree_Scroll + 1 .. Order_Count loop
+                  exit when TY + Row_H > List_Y + List_H;
                   declare
                      Z_Idx  : constant M.Zone_Index := Order (K);
                      Z      : M.Zone_Record renames Zones (Z_Idx);
-                     RR     : constant CuBit.UI.Rect := (Mid_In.x + 3, TY, Mid_In.w - 6, 22);
+                     RR     : constant CuBit.UI.Rect := (Hdr_R.x, TY, Inner_W, Row_H);
                      Is_Sel : constant Boolean := Z_Idx = Selected_Idx;
-                     BG     : constant CuBit.UI.Color := (if Is_Sel then Colors.selection else Colors.field);
+                     Is_Hot : constant Boolean := Active_Modal = No_Modal and then CuBit.UI.State.Region_Hit (UI, RR);
+                     BG     : constant CuBit.UI.Color :=
+                       (if Is_Sel then Colors.selection
+                        elsif Is_Hot then Colors.edge
+                        elsif K mod 2 = 0 then Colors.panel
+                        else Colors.field);
                      FG     : constant CuBit.UI.Color := (if Is_Sel then Colors.selectionText else Colors.text);
+                     Text_Y : constant Natural := RR.y + (Row_H - Text_H) / 2;
+                     Ram_S  : constant String := M.Format_Natural (Z.Process_Count) & " | " & M.Format_MiB (Z.Memory_KiB);
+                     Ram_W  : constant Natural := CuBit.UI.UI_Text_Width (Ram_S);
+                     Ram_X  : constant Natural := (if Col_Ram > Ram_W + 16 then X_Ram + Col_Ram - Ram_W - 8 else X_Ram + 4);
                   begin
                      CuBit.UI.Controls.Add (Controls, CTL_ROOM_FIRST + CuBit.UI.Controls.Control_ID (Z_Idx - 1), RR, Center_R);
-                     CuBit.UI.Fill_Rect (Clip, RR, BG);
-                     Put_UI (Clip, RR.x + 6, RR.y + 1, 86, Zone_Label_Of (Z_Idx), FG, BG);
-                     Put_UI (Clip, RR.x + 96, RR.y + 1, 198, M.Access_Summary (Z), FG, BG);
-                     Put_UI (Clip, RR.x + 298, RR.y + 1, 118, M.Network_Summary (Z), FG, BG);
-                     Put_UI (Clip, RR.x + 422, RR.y + 1, (if RR.w > 428 then RR.w - 428 else 40),
-                             M.Format_Natural (Z.Process_Count) & " | " & M.Format_MiB (Z.Memory_KiB), FG, BG);
+                     CuBit.UI.Fill_Rect (Row_Clip, RR, BG);
+                     CuBit.UI.Fill_Rect (Row_Clip, (RR.x, RR.y + RR.h - 1, RR.w, 1), Colors.edge);
+                     Put_UI (Row_Clip, X_Room + 8, Text_Y, (if Col_Room > 14 then Col_Room - 14 else 0), Zone_Label_Of (Z_Idx), FG, BG);
+                     Put_UI (Row_Clip, X_Acc + 8, Text_Y, (if Col_Acc > 14 then Col_Acc - 14 else 0), M.Access_Summary (Z), FG, BG);
+                     Put_UI (Row_Clip, X_Net + 8, Text_Y, (if Col_Net > 14 then Col_Net - 14 else 0), M.Network_Summary (Z), FG, BG);
+                     Put_UI (Row_Clip, Ram_X, Text_Y, (if Col_Ram > 8 then Col_Ram - 8 else 0), Ram_S, FG, BG);
                   end;
-                  TY := TY + 24;
+                  TY := TY + Row_H;
                end loop;
             end;
          else
             declare
-               Hdr_R       : constant CuBit.UI.Rect := (Mid_In.x + 2, Mid_In.y + 2, Mid_In.w - 4, 26);
-               CY          : Natural := Hdr_R.y + Hdr_R.h + 8;
+               Hdr_H       : constant Natural := 32;
+               Hdr_R       : constant CuBit.UI.Rect := (Mid_In.x + 2, Mid_In.y + 2, Mid_In.w - 4, Hdr_H);
+               Copy_W      : constant Natural := CuBit.UI.Widgets.Button_Width ("Copy", Keys.Ctrl + Keys.C);
                Code_H      : constant Natural := CuBit.UI.Code_Text_Height;
-               Foot_H      : constant Natural := 82;
+               Line_Step   : constant Natural := Code_H + 2;
+               Foot_H      : constant Natural := 76;
+               Code_Top    : constant Natural := Hdr_R.y + Hdr_R.h + 4;
                Code_Bottom : constant Natural :=
-                 (if Mid_In.h > Foot_H + 60 then Mid_In.y + Mid_In.h - Foot_H - 6 else Mid_In.y + Mid_In.h - 4);
+                 (if Mid_In.h > Foot_H + 80 then Mid_In.y + Mid_In.h - Foot_H - 6 else Mid_In.y + Mid_In.h - 4);
+               Code_Area_H : constant Natural := (if Code_Bottom > Code_Top then Code_Bottom - Code_Top else 0);
+               Hdr_Top     : constant CuBit.UI.Color :=
+                 CuBit.UI.Blend (Colors.highlight, Colors.panel, (if Dark then 22 else 115));
+               Hdr_Bot     : constant CuBit.UI.Color :=
+                 CuBit.UI.Blend (Colors.shadow, Colors.panel, (if Dark then 28 else 22));
             begin
-               CuBit.UI.Fill_Rect (Clip, Hdr_R, Colors.panel);
-               CuBit.UI.Stroke_Rect (Clip, Hdr_R, Colors.highlight, Colors.shadow);
-               Put_UI (Clip, Hdr_R.x + 8, Hdr_R.y + 3, Hdr_R.w - 16,
-                       (if Selected_Zone_Valid then "trust.zone." & Zone_Slug (Zone_Label_Of (Selected_Idx)) & "   [Ctrl+C to Copy]"
-                        else "Select a room to inspect its declarative config"), Colors.text, Colors.panel);
+               CuBit.UI.Fill_Vertical_Gradient (Clip, Hdr_R, Hdr_Top, Hdr_Bot);
+               CuBit.UI.Fill_Rect (Clip, (Hdr_R.x, Hdr_R.y + Hdr_R.h - 1, Hdr_R.w, 1), Colors.edge);
+               Put_UI (Clip, Hdr_R.x + 8, Hdr_R.y + (Hdr_H - CuBit.UI.UI_Text_Height) / 2,
+                       (if Hdr_R.w > Copy_W + 24 then Hdr_R.w - Copy_W - 24 else 40),
+                       (if Selected_Zone_Valid then "trust.zone." & Zone_Slug (Zone_Label_Of (Selected_Idx))
+                        else "Select a room to inspect its declarative config"), Colors.text, Hdr_Top);
+               if Selected_Zone_Valid and then Hdr_R.w > Copy_W + 16 then
+                  CuBit.UI.Widgets.Button
+                    (C, UI, Controls, CTL_COPY_CCL,
+                     (Hdr_R.x + Hdr_R.w - Copy_W - 4, Hdr_R.y + 3, Copy_W, Hdr_H - 6),
+                     Center_R, Colors, "Copy", Res, retainedInput => True, hint => Keys.Ctrl + Keys.C);
+               end if;
                if Selected_Zone_Valid then
                   declare
-                     CCL_Text : constant String := Format_Zone_CCL (Selected_Idx);
-                     Pos      : Positive := CCL_Text'First;
-                     Line_End : Natural;
+                     CCL_Text  : constant String := Format_Zone_CCL (Selected_Idx);
+                     Total_L   : Natural := 1;
+                     Vis_L     : constant Positive := Positive'Max (1, Code_Area_H / Line_Step);
+                     Need_SB   : Boolean;
+                     SB_W      : Natural;
+                     Max_Top   : Natural;
+                     Inner_W   : Natural;
+                     Pos       : Positive := CCL_Text'First;
+                     Line_End  : Natural;
+                     Line_Idx  : Natural := 0;
+                     CY        : Natural := Code_Top;
+                     Code_Clip : CuBit.UI.Canvas;
                   begin
-                     while Pos <= CCL_Text'Last and then CY + Code_H <= Code_Bottom loop
+                     for Ch of CCL_Text loop
+                        if Ch = LF then Total_L := Total_L + 1; end if;
+                     end loop;
+                     Need_SB := Total_L > Vis_L;
+                     SB_W := (if Need_SB then 16 else 0);
+                     Max_Top := (if Total_L > Vis_L then Total_L - Vis_L else 0);
+                     if CCL_Scroll > Max_Top then
+                        CCL_Scroll := Max_Top;
+                     end if;
+                     Inner_W := (if Mid_In.w > 4 + SB_W then Mid_In.w - 4 - SB_W else 0);
+                     if Need_SB then
+                        CuBit.UI.Widgets.Vertical_Scrollbar
+                          (C, UI, Controls, CTL_SCROLL_CCL,
+                           (Mid_In.x + Mid_In.w - 2 - SB_W, Code_Top, SB_W, Code_Area_H),
+                           Center_R, Colors, 0, Max_Top, CCL_Scroll, Res,
+                           pageSize => Vis_L, wheelArea => (Mid_In.x + 2, Code_Top, Mid_In.w - 4, Code_Area_H));
+                     end if;
+                     Code_Clip := CuBit.UI.With_Clip (C, (Mid_In.x + 2, Code_Top, Inner_W, Code_Area_H));
+                     while Pos <= CCL_Text'Last loop
                         Line_End := Pos;
                         while Line_End <= CCL_Text'Last and then CCL_Text (Line_End) /= LF loop
                            Line_End := Line_End + 1;
                         end loop;
-                        Put_Code (Clip, Mid_In.x + 10, CY, Mid_In.w - 20,
-                                  (if Line_End > Pos then CCL_Text (Pos .. Line_End - 1) else ""), Colors.text, Colors.field);
-                        CY := CY + Code_H + 1;
+                        if Line_Idx >= CCL_Scroll and then CY + Code_H <= Code_Bottom then
+                           Put_Code (Code_Clip, Mid_In.x + 10, CY,
+                                     (if Inner_W > 16 then Inner_W - 16 else 0),
+                                     (if Line_End > Pos then CCL_Text (Pos .. Line_End - 1) else ""),
+                                     Colors.text, Colors.field);
+                           CY := CY + Line_Step;
+                        end if;
+                        Line_Idx := Line_Idx + 1;
                         exit when Line_End >= CCL_Text'Last;
                         Pos := Line_End + 1;
                      end loop;
                   end;
                end if;
-               if Mid_In.h > Foot_H + 60 then
+               if Mid_In.h > Foot_H + 80 then
                   declare
                      FR : constant CuBit.UI.Rect := (Mid_In.x + 6, Code_Bottom + 4, Mid_In.w - 12, Foot_H - 2);
                      FY : Natural := FR.y + 4;
                   begin
                      Draw_Raised_Box (Clip, FR, Colors);
-                     CuBit.UI.Draw_UI_Text (Clip, FR.x + 8, FY, "CCL Console CLI:", Colors.text, Colors.face);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent (Clip, FR.x + 8, FY, "CCL Console CLI:", Colors.text);
                      FY := FY + CuBit.UI.UI_Text_Height + 2;
                      Put_Code (Clip, FR.x + 8, FY, FR.w - 16, "zones | zone ""Owner"" | zone-export ""Work""", Colors.muted, Colors.face);
                      Put_Code (Clip, FR.x + 8, FY + Code_H, FR.w - 16, "zone-create ""Ingress"" web shielded | zone-wipe", Colors.muted, Colors.face);
@@ -2172,24 +2204,30 @@ procedure Main is
          end if;
       end;
 
-      --  4. Right Pane: Selected Room Summary.
+      --  4. Right Pane: Selected Room Summary (overlap-free even with Audit Drawer open).
       declare
          Right_In : CuBit.UI.Rect;
          Y        : Natural;
          Text_H   : constant Natural := CuBit.UI.UI_Text_Height;
+         Tight    : Boolean;
+         Card_H   : Natural;
+         Card_Gap : Natural;
 
          procedure Draw_Info_Card (Lbl, Val : String) is
-            Card_R : constant CuBit.UI.Rect := (Right_In.x, Y, Right_In.w, 44);
+            Card_R : constant CuBit.UI.Rect := (Right_In.x, Y, Right_In.w, Card_H);
          begin
             Draw_Sunken_Box (C, Card_R, Colors.field, Colors);
-            CuBit.UI.Draw_UI_Text_Transparent (C, Card_R.x + 8, Card_R.y + 4, Lbl, Colors.muted);
-            Put_UI (C, Card_R.x + 8, Card_R.y + 21, Card_R.w - 16, Val, Colors.text, Colors.field);
-            Y := Y + 50;
+            CuBit.UI.Draw_UI_Text_Transparent (C, Card_R.x + 8, Card_R.y + 2, Lbl, Colors.muted);
+            Put_UI (C, Card_R.x + 8, Card_R.y + (if Tight then 17 else 21), Card_R.w - 16, Val, Colors.text, Colors.field);
+            Y := Y + Card_H + Card_Gap;
          end Draw_Info_Card;
       begin
          CuBit.UI.Widgets.Group_Box
            (C, Right_R, Colors, (if Selected_Zone_Valid then Zone_Label_Of (Selected_Idx) else "Room"), Right_In, padding => 8);
          Y := Right_In.y;
+         Tight := Right_In.h < 330;
+         Card_H := (if Tight then 38 else 44);
+         Card_Gap := (if Tight then 4 else 6);
 
          if Selected_Zone_Valid then
             declare
@@ -2200,52 +2238,74 @@ procedure Main is
                  Natural'Min (100, (if Z.Memory_KiB = 0 then 0 else Natural'Max (8, Natural (((Z.Memory_KiB / 1_024) * 100) / 512))));
             begin
                CuBit.UI.Widgets.Badge
-                 (C, (Right_In.x, Y, Right_In.w, 24), Colors,
+                 (C, (Right_In.x, Y, Right_In.w, Metrics.Default_Badge_Height), Colors,
                   (if Frozen then "Paused" elsif Is_Sys then "System Core"
                    elsif M.Is_Shielded (Z) then "Active - Extra Isolation" else "Active"),
                   style => (if Frozen then CuBit.UI.Widgets.Badge_Danger
                             elsif M.Is_Shielded (Z) or else not Is_Sys then CuBit.UI.Widgets.Badge_Good
                             else CuBit.UI.Widgets.Badge_Neutral));
-               Y := Y + 30;
+               Y := Y + Metrics.Default_Badge_Height + 6;
                Draw_Info_Card ("Access",  M.Access_Summary (Z));
                Draw_Info_Card ("Network", M.Network_Summary (Z));
                Draw_Info_Card ("Storage", M.Storage_Summary (Z));
 
                CuBit.UI.Widgets.Label (C, (Right_In.x, Y, Right_In.w, Text_H), Colors,
                                        "Memory: " & M.Format_MiB (Z.Memory_KiB), muted => True);
-               Draw_Sunken_Bar (C, (Right_In.x, Y + Text_H + 2, Right_In.w, 11), Colors, Mem_Pct,
+               Draw_Sunken_Bar (C, (Right_In.x, Y + Text_H + 2, Right_In.w, 10), Colors, Mem_Pct,
                                 (if Frozen then Colors.muted else CuBit.UI.Color (Z.Accent_RGB)));
-               Y := Y + Text_H + 20;
+               Y := Y + Text_H + 16;
 
                declare
-                  Well_H  : constant Natural := (if Right_In.y + Right_In.h > Y + 42 + Text_H then Right_In.y + Right_In.h - Y - 42 - Text_H else 40);
-                  Well_R  : constant CuBit.UI.Rect := (Right_In.x, Y + Text_H + 2, Right_In.w, Well_H);
-                  W_Clip  : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (C, (Well_R.x + 2, Well_R.y + 2, Well_R.w - 4, Well_R.h - 4));
-                  PY      : Natural := Well_R.y + 6;
-                  Btn_Y   : constant Natural := Right_In.y + Right_In.h - 28;
+                  Btn_Y   : constant Natural := Right_In.y + Right_In.h - Btn_H_Std;
+                  Well_Y  : constant Natural := Y + Text_H + 2;
+                  Well_H  : constant Natural :=
+                    (if Btn_Y > Well_Y + 8 then Btn_Y - Well_Y - 8 else 0);
+                  Well_R  : constant CuBit.UI.Rect := (Right_In.x, Well_Y, Right_In.w, Well_H);
+                  Row_Step : constant Natural := Text_H + 2;
+                  Vis_P   : constant Positive := Positive'Max (1, (if Well_H > 8 then (Well_H - 8) / Row_Step else 1));
+                  Need_SB : constant Boolean := Well_H >= 28 and then Z.Proc_Count > Vis_P;
+                  SB_W    : constant Natural := (if Need_SB then 16 else 0);
+                  Max_Top : constant Natural := (if Z.Proc_Count > Vis_P then Z.Proc_Count - Vis_P else 0);
+                  Inner_W : constant Natural := (if Well_R.w > 4 + SB_W then Well_R.w - 4 - SB_W else 0);
+                  W_Clip  : constant CuBit.UI.Canvas :=
+                    CuBit.UI.With_Clip (C, (Well_R.x + 2, Well_R.y + 2, Inner_W, (if Well_H > 4 then Well_H - 4 else 0)));
+                  PY      : Natural := Well_R.y + 5;
                   Third_W : constant Natural := (Right_In.w - 12) / 3;
                   Can_Mut : constant Boolean := Has_Control and then not Is_Sys;
                begin
-                  CuBit.UI.Widgets.Label (C, (Right_In.x, Y, Right_In.w, Text_H), Colors,
-                                          "Running Apps (" & M.Format_Natural (Z.Process_Count) & ")", muted => True);
-                  Draw_Sunken_Box (C, Well_R, Colors.field, Colors);
-                  if Z.Proc_Count = 0 then
-                     Put_UI (W_Clip, Well_R.x + 8, PY, Well_R.w - 16, "No apps open in this room.", Colors.muted, Colors.field);
-                  else
-                     for P in 1 .. Z.Proc_Count loop
-                        exit when PY + Text_H > Well_R.y + Well_R.h - 2;
-                        Put_UI (W_Clip, Well_R.x + 8, PY, Well_R.w - 16,
-                                Z.Procs (P).Name (1 .. Z.Procs (P).Name_Len) & "  (" & M.Format_MiB (Z.Procs (P).Mem_KiB) & ")",
-                                Colors.text, Colors.field);
-                        PY := PY + Text_H + 2;
-                     end loop;
+                  if Procs_Scroll > Max_Top then
+                     Procs_Scroll := Max_Top;
                   end if;
-                  Draw_Vector_Icon_Button (C, CTL_PAUSE_RESUME, (Right_In.x, Btn_Y, Third_W, 28), Right_R, Colors,
+                  if Well_H >= 24 then
+                     CuBit.UI.Widgets.Label (C, (Right_In.x, Y, Right_In.w, Text_H), Colors,
+                                             "Running Apps (" & M.Format_Natural (Z.Process_Count) & ")", muted => True);
+                     Draw_Sunken_Box (C, Well_R, Colors.field, Colors);
+                     if Need_SB then
+                        CuBit.UI.Widgets.Vertical_Scrollbar
+                          (C, UI, Controls, CTL_SCROLL_PROCS,
+                           (Well_R.x + Well_R.w - 2 - SB_W, Well_R.y + 2, SB_W, Well_H - 4),
+                           Right_R, Colors, 0, Max_Top, Procs_Scroll, Res,
+                           pageSize => Vis_P, wheelArea => Well_R);
+                     end if;
+                     if Z.Proc_Count = 0 then
+                        Put_UI (W_Clip, Well_R.x + 8, PY, (if Inner_W > 12 then Inner_W - 12 else 0),
+                                "No apps open in this room.", Colors.muted, Colors.field);
+                     else
+                        for P in Procs_Scroll + 1 .. Z.Proc_Count loop
+                           exit when PY + Text_H > Well_R.y + Well_R.h - 2;
+                           Put_UI (W_Clip, Well_R.x + 8, PY, (if Inner_W > 12 then Inner_W - 12 else 0),
+                                   Z.Procs (P).Name (1 .. Z.Procs (P).Name_Len) & "  (" & M.Format_MiB (Z.Procs (P).Mem_KiB) & ")",
+                                   Colors.text, Colors.field);
+                           PY := PY + Row_Step;
+                        end loop;
+                     end if;
+                  end if;
+                  Draw_Vector_Icon_Button (C, CTL_PAUSE_RESUME, (Right_In.x, Btn_Y, Third_W, Btn_H_Std), Right_R, Colors,
                                            (if Frozen then Vec_Play else Vec_Pause),
                                            (if Frozen then "Resume Room" else "Pause Room"), +Keys.P, Enabled => Can_Mut);
-                  Draw_Stock_Icon_Button (C, CTL_COPY_CCL, (Right_In.x + Third_W + 6, Btn_Y, Third_W, 28), Right_R, Colors,
+                  Draw_Stock_Icon_Button (C, CTL_COPY_CCL, (Right_In.x + Third_W + 6, Btn_Y, Third_W, Btn_H_Std), Right_R, Colors,
                                           Icons.Copy, "Copy Declarative Config", Keys.Ctrl + Keys.C);
-                  Draw_Stock_Icon_Button (C, CTL_WIPE_ZONE, (Right_In.x + 2 * (Third_W + 6), Btn_Y, Right_In.w - 2 * (Third_W + 6), 28),
+                  Draw_Stock_Icon_Button (C, CTL_WIPE_ZONE, (Right_In.x + 2 * (Third_W + 6), Btn_Y, Right_In.w - 2 * (Third_W + 6), Btn_H_Std),
                                           Right_R, Colors, Icons.Trash, "Remove Room", +Keys.Delete, KC.Danger, Enabled => Can_Mut);
                end;
             end;
@@ -2254,35 +2314,68 @@ procedure Main is
          end if;
       end;
 
-      --  5. Optional Bottom 3D Audit Log Drawer.
+      --  5. Optional Bottom 3D Scrollable Audit Log Drawer.
       if Audit_Open and then Drawer_H > 32 then
          declare
-            D_In  : CuBit.UI.Rect;
-            Clip  : CuBit.UI.Canvas;
-            AY    : Natural;
-            F_Lbl : constant String := (if Audit_Trust_Only then "Filter: Trust Events" else "Filter: All Logs");
-            FW    : constant Natural := CuBit.UI.Widgets.Button_Width (F_Lbl);
-            Log_R : CuBit.UI.Rect;
+            D_In     : CuBit.UI.Rect;
+            Clip     : CuBit.UI.Canvas;
+            AY       : Natural;
+            F_Lbl    : constant String := (if Audit_Trust_Only then "Filter: Trust Events" else "Filter: All Logs");
+            FW       : constant Natural := CuBit.UI.Widgets.Button_Width (F_Lbl);
+            Log_R    : CuBit.UI.Rect;
+            Row_Step : constant Natural := CuBit.UI.Code_Text_Height + 1;
+            Matched  : Natural := 0;
+            Vis_A    : Positive;
+            Need_SB  : Boolean;
+            SB_W     : Natural;
+            Max_Top  : Natural;
+            Inner_W  : Natural;
+            Seen     : Natural := 0;
          begin
             CuBit.UI.Widgets.Group_Box (C, Drawer_R, Colors, "Audit Log", D_In, padding => 6);
-            CuBit.UI.Widgets.Button (C, UI, Controls, CTL_AUDIT_FILTER, (D_In.x + D_In.w - FW, D_In.y, FW, 22), Drawer_R, Colors,
+            CuBit.UI.Widgets.Button (C, UI, Controls, CTL_AUDIT_FILTER, (D_In.x + D_In.w - FW, D_In.y, FW, 24), Drawer_R, Colors,
                                      F_Lbl, Res, retainedInput => True);
-            Log_R := (D_In.x, D_In.y + 26, D_In.w, (if D_In.h > 28 then D_In.h - 28 else 24));
+            Log_R := (D_In.x, D_In.y + 28, D_In.w, (if D_In.h > 30 then D_In.h - 30 else 24));
             Draw_Sunken_Box (C, Log_R, Colors.field, Colors);
-            Clip := CuBit.UI.With_Clip (C, (Log_R.x + 2, Log_R.y + 2, Log_R.w - 4, Log_R.h - 4));
+            if Has_Log_Observer then
+               for I in 1 .. Audit_Count loop
+                  if not Audit_Trust_Only or else Audit_Rows (I).Is_Trust then
+                     Matched := Matched + 1;
+                  end if;
+               end loop;
+            end if;
+            Vis_A := Positive'Max (1, (if Log_R.h > 8 then (Log_R.h - 8) / Row_Step else 1));
+            Need_SB := Matched > Vis_A;
+            SB_W := (if Need_SB then 16 else 0);
+            Max_Top := (if Matched > Vis_A then Matched - Vis_A else 0);
+            if Audit_Scroll > Max_Top then
+               Audit_Scroll := Max_Top;
+            end if;
+            Inner_W := (if Log_R.w > 4 + SB_W then Log_R.w - 4 - SB_W else 0);
+            if Need_SB then
+               CuBit.UI.Widgets.Vertical_Scrollbar
+                 (C, UI, Controls, CTL_SCROLL_AUDIT,
+                  (Log_R.x + Log_R.w - 2 - SB_W, Log_R.y + 2, SB_W, Log_R.h - 4),
+                  Drawer_R, Colors, 0, Max_Top, Audit_Scroll, Res,
+                  pageSize => Vis_A, wheelArea => Log_R);
+            end if;
+            Clip := CuBit.UI.With_Clip (C, (Log_R.x + 2, Log_R.y + 2, Inner_W, (if Log_R.h > 4 then Log_R.h - 4 else 0)));
             AY := Log_R.y + 4;
-            if not Has_Log_Observer or else Audit_Count = 0 then
-               CuBit.UI.Draw_UI_Text (Clip, Log_R.x + 8, AY,
-                                      (if not Has_Log_Observer then "Audit log is not enabled in this room."
-                                       else "Waiting for audit entries..."), Colors.muted, Colors.field);
+            if not Has_Log_Observer or else Matched = 0 then
+               Put_UI (Clip, Log_R.x + 8, AY, (if Inner_W > 12 then Inner_W - 12 else 0),
+                       (if not Has_Log_Observer then "Audit log is not enabled in this room."
+                        else "Waiting for audit entries..."), Colors.muted, Colors.field);
             else
                for I in reverse 1 .. Audit_Count loop
-                  exit when AY + CuBit.UI.Code_Text_Height > Log_R.y + Log_R.h - 2;
                   if not Audit_Trust_Only or else Audit_Rows (I).Is_Trust then
-                     Put_Code (Clip, Log_R.x + 6, AY, Log_R.w - 12,
-                               Audit_Rows (I).Text (1 .. Audit_Rows (I).Text_Len),
-                               (if Audit_Rows (I).Severity >= 3 then Colors.danger else Colors.text), Colors.field);
-                     AY := AY + CuBit.UI.Code_Text_Height + 1;
+                     if Seen >= Audit_Scroll then
+                        exit when AY + CuBit.UI.Code_Text_Height > Log_R.y + Log_R.h - 2;
+                        Put_Code (Clip, Log_R.x + 6, AY, (if Inner_W > 12 then Inner_W - 12 else 0),
+                                  Audit_Rows (I).Text (1 .. Audit_Rows (I).Text_Len),
+                                  (if Audit_Rows (I).Severity >= 3 then Colors.danger else Colors.text), Colors.field);
+                        AY := AY + Row_Step;
+                     end if;
+                     Seen := Seen + 1;
                   end if;
                end loop;
             end if;
@@ -2616,6 +2709,13 @@ procedure Main is
                if Active_Modal = New_Zone_Modal then
                   if Hit = CTL_MODAL_CREATE then Execute_Create_Zone;
                   elsif Hit = CTL_MODAL_CANCEL then Active_Modal := No_Modal;
+                  elsif Hit = CTL_MODAL_NET_OFF then Modal_Net_Mode := 0;
+                  elsif Hit = CTL_MODAL_NET_WEB then Modal_Net_Mode := 1;
+                  elsif Hit = CTL_MODAL_NET_LAN then Modal_Net_Mode := 2;
+                  elsif Hit = CTL_MODAL_SHIELD then Modal_Shielded := not Modal_Shielded;
+                  elsif Hit = CTL_MODAL_EPHEM then Modal_Ephemeral := not Modal_Ephemeral;
+                  elsif Hit = CTL_MODAL_HWKEY then Modal_HWKey := not Modal_HWKey;
+                  elsif Hit = CTL_MODAL_SUBDOM then Modal_Subdomain := not Modal_Subdomain;
                   elsif Hit >= CTL_TMPL_FIRST and then Hit <= CTL_TMPL_FIRST + CuBit.UI.Controls.Control_ID (M.Max_Templates) then
                      Apply_Template_To_Modal (Natural (Hit - CTL_TMPL_FIRST));
                   end if;

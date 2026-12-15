@@ -3,16 +3,21 @@
 --  Copyright (C) 2026 Jon Andrew
 --
 --  @summary
---  Layout containers (UI-033): rows, columns and grids of widgets that size
---  themselves from their content, nest, and share out a window's space by
---  resize policy, so an app never places a widget at a pixel rectangle.
+--  Layout containers (UI-033): rows, columns, grids, scroll panes, splits,
+--  and chrome-bearing containers (toolbars, sections, panels, cards, modals)
+--  that size themselves from their content, nest, and share out a window's
+--  space by resize policy, so an app never places a widget at a pixel
+--  rectangle.
 --
 --  @description
 --  An app describes its window as a tree each time it needs the geometry
---  (drawing, hit testing): containers (Begin_Row, Begin_Column, Begin_Grid
---  .. End_Box) and leaves (labels, wrapping labels, buttons, blocks for
---  anything the app draws itself, glue). Every leaf reports a minimum and a
---  preferred size from its content, text measured with the real UI font
+--  (drawing, hit testing): containers (Begin_App_Shell, Begin_Toolbar,
+--  Begin_Section, Begin_Panel, Begin_Card, Begin_Modal, Begin_Scroll,
+--  Begin_Split, Begin_Row, Begin_Column, Begin_Grid .. End_Box) and leaves
+--  (labels, wrapping labels, buttons, tabs, badges, key-value rows,
+--  checkboxes, separators, status bars, blocks for anything the app draws
+--  itself, glue, gaps). Every leaf reports a minimum and a preferred size
+--  from its content, text measured with the real UI font
 --  (CuBit.UI.UI_Text_Width); each axis has a policy, Fixed, Preferred or
 --  Expanding, with a stretch factor (Box_Distribution). Containers report
 --  their own minimum and preferred size upward. Arrange then lays the tree
@@ -20,22 +25,31 @@
 --  height-for-width: widths first (top-down from the window's width), then
 --  heights, which a wrapping label knows only once its width is known.
 --
+--  Scroll_Box containers measure their inner content naturally, reserve a
+--  vertical scrollbar and reflow wrapping text automatically only when
+--  content overflows the viewport, translate descendant coordinates by the
+--  clamped scroll offset, and clip pointer hit testing to the viewport.
+--
 --  Spacing and margins come from CuBit.UI_Metrics. Widgets are found by
 --  their Id (the app's own numbering, e.g. a control enumeration's 'Pos):
 --  Bounds and Hit, never pixel constants, so tests address widgets by
---  identity too.
+--  identity too. For automatic Machined Alloy rendering and CuBit.UI.Controls
+--  wiring, pair this package with CuBit.UI.Boxes.Render.
 --
 --  Proved (Box_Distribution, level 2): within a box no two children
 --  overlap, each gets at least its minimum, a non-expanding child at most
 --  its preferred size, and they stay inside the box whenever the minimums
 --  fit; otherwise Fits is False and the window's Minimum_Size is what
---  avoids it. Tested (tests/ui-layout): the tree passes, wrapping, grids.
+--  avoids it. Tested (tests/ui-layout): the tree passes, wrapping, grids,
+--  scroll panes, splits, chrome insets, and modal auto-sizing.
 --
 --  A tree holds Capacity nodes and Text_Capacity characters of label text,
 --  both chosen by the app from its content (Text_Needed helps); adding past
 --  either is refused and reported by Overflowed, never a silent cut.
 ------------------------------------------------------------------------------
 with Box_Distribution;
+with CuBit.Keys;
+with CuBit.Locale;
 with CuBit.UI_Metrics;
 
 package CuBit.UI.Boxes is
@@ -46,6 +60,14 @@ package CuBit.UI.Boxes is
    Fixed     : constant Policy := BD.Fixed;
    Preferred : constant Policy := BD.Preferred;
    Expanding : constant Policy := BD.Expanding;
+
+   function Fixed_Hint (Length : Extent) return Size_Hint is
+     (BD.Fixed_Hint (Length));
+   function Expand_Hint
+     (Minimum : Extent := 0; Preferred : Extent := 0;
+      Stretch : BD.Stretch_Factor := 1) return Size_Hint is
+     ((Minimum => Minimum, Preferred => Natural'Max (Minimum, Preferred),
+       Kind => Expanding, Stretch => Stretch));
 
    --  Named ceilings on one tree.
    MAXIMUM_NODES : constant := 4_096;
@@ -63,6 +85,21 @@ package CuBit.UI.Boxes is
    --  Where a child sits across its container when it does not fill it.
    type Alignment is (Align_Start, Align_Center, Align_End);
 
+   --  Visual chrome drawn around a container by CuBit.UI.Boxes.Render.
+   type Chrome_Kind is
+     (No_Chrome,
+      Toolbar_Chrome,
+      Panel_Chrome,
+      Sunken_Chrome,
+      Section_Chrome,
+      Status_Chrome,
+      Modal_Chrome,
+      Card_Chrome);
+
+   --  Semantic badge and button tones (parallel to CuBit.UI.Widgets / Keycaps).
+   type Badge_Tone is (Badge_Neutral, Badge_Good, Badge_Danger);
+   type Button_Tone is (Button_Normal, Button_Accent, Button_Danger, Button_Quiet);
+
    --  A wrapping label is never narrower than this (or its longest word,
    --  or its whole text if shorter): about a dozen words per line.
    Wrap_Minimum_Width : constant := 12 * CuBit.UI_Metrics.Base_Em;
@@ -73,6 +110,8 @@ package CuBit.UI.Boxes is
    --  TAB_TEXT_LEFT and TAB_TEXT_INSET) and Space_XS of air each side,
    --  never narrower than Button_Minimum_Width; one control high.
    Button_Minimum_Width : constant := 4 * CuBit.UI_Metrics.Base_Em;
+   --  Vertical scrollbar track width reserved automatically by Scroll_Box.
+   Scrollbar_Track_Width : constant Extent := CuBit.UI_Metrics.Glyph_Box + 2;
 
    --  How a container grows along an axis: as its children say (it expands
    --  when one of them does), never past its preferred size (a sidebar of
@@ -85,14 +124,19 @@ package CuBit.UI.Boxes is
 
    type Tree (Capacity : Node_Count; Text_Capacity : Text_Count) is private;
 
+   --  Writing direction for automatic horizontal RTL mirroring of Row_Box
+   --  containers and cross-axis start/end alignment (default: Direction_LTR).
+   procedure Set_Direction (T : in out Tree; Dir : CuBit.Locale.Writing_Direction);
+   function Direction_Of (T : Tree) return CuBit.Locale.Writing_Direction;
+
    --  Start describing a new layout (an empty tree).
    procedure Clear (T : in out Tree);
 
-   --  Containers. A row lays its children left to right, a column top to
-   --  bottom, a grid fills Columns columns row by row. Spacing is between
-   --  children (a grid: between columns; Row_Spacing between its rows);
-   --  Margin around them all. Align places children that do not fill the
-   --  cross axis. Every Begin_* is closed by one End_Box.
+   --  Pure layout containers. A row lays its children left to right, a column
+   --  top to bottom, a grid fills Columns columns row by row. Spacing is
+   --  between children (a grid: between columns; Row_Spacing between its
+   --  rows); Margin around them all. Align places children that do not fill
+   --  the cross axis. Every Begin_* is closed by one End_Box.
    procedure Begin_Row
      (T : in out Tree; Id : Widget_Id := No_Id;
       Spacing : Extent := CuBit.UI_Metrics.Space_M; Margin : Extent := 0;
@@ -108,22 +152,111 @@ package CuBit.UI.Boxes is
       Spacing : Extent := CuBit.UI_Metrics.Space_L;
       Row_Spacing : Extent := CuBit.UI_Metrics.Space_XS; Margin : Extent := 0;
       Width_Growth, Height_Growth : Growth := From_Content);
+
+   --  Semantic Machined Alloy chrome containers: layout + visual chrome +
+   --  canonical CuBit.UI_Metrics insets as one unit. Every Begin_* is closed
+   --  by End_Box.
+   procedure Begin_App_Shell
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Margin : Extent := CuBit.UI_Metrics.Space_M;
+      Spacing : Extent := CuBit.UI_Metrics.Space_S);
+   procedure Begin_Toolbar
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Spacing : Extent := CuBit.UI_Metrics.Space_S;
+      Pad_X : Extent := CuBit.UI_Metrics.Space_M;
+      Pad_Y : Extent := CuBit.UI_Metrics.Space_S + 1);
+   procedure Begin_Section
+     (T : in out Tree; Title : String; Id : Widget_Id := No_Id;
+      Padding : Extent := CuBit.UI_Metrics.Space_M;
+      Spacing : Extent := CuBit.UI_Metrics.Space_S;
+      Width_Growth : Growth := Fill; Height_Growth : Growth := From_Content);
+   procedure Begin_Panel
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Sunken : Boolean := False;
+      Padding : Extent := CuBit.UI_Metrics.Space_M;
+      Spacing : Extent := CuBit.UI_Metrics.Space_S;
+      Width_Growth : Growth := Fill; Height_Growth : Growth := From_Content);
+   procedure Begin_Card
+     (T : in out Tree; Id : Widget_Id := No_Id;
+      Selected : Boolean := False;
+      Padding : Extent := CuBit.UI_Metrics.Space_M;
+      Spacing : Extent := CuBit.UI_Metrics.Space_XS;
+      Width_Growth : Growth := Fill; Height_Growth : Growth := From_Content);
+   procedure Begin_Modal
+     (T : in out Tree; Title : String; Id : Widget_Id := No_Id;
+      Danger : Boolean := False;
+      Padding : Extent := CuBit.UI_Metrics.Space_L;
+      Spacing : Extent := CuBit.UI_Metrics.Space_M;
+      Min_Width : Extent := 320);
+
+   --  Auto-scrolling vertical container: lays children out at natural height,
+   --  automatically reserves a scrollbar and reflows wrapping text only when
+   --  content exceeds the viewport, shifts child bounds by the clamped scroll
+   --  offset, and clips Hit() to the viewport.
+   procedure Begin_Scroll
+     (T : in out Tree; Id : Widget_Id;
+      Scroll_Y : Natural := 0;
+      Min_Height : Extent := 4 * CuBit.UI_Metrics.Default_Row_Height;
+      Padding : Extent := CuBit.UI_Metrics.Space_S;
+      Spacing : Extent := CuBit.UI_Metrics.Space_XS;
+      Sunken : Boolean := False;
+      Width_Growth : Growth := Fill; Height_Growth : Growth := Fill);
+
+   --  Two-child resizable split container (Vertical => True places children
+   --  side by side with a vertical divider; False stacks them top/bottom).
+   procedure Begin_Split
+     (T : in out Tree; Id : Widget_Id;
+      Position : Natural;
+      Vertical : Boolean := True;
+      Min_First : Extent := 120;
+      Min_Second : Extent := 120;
+      Divider_Size : Extent := 6;
+      Width_Growth : Growth := Fill; Height_Growth : Growth := Fill);
+
    procedure End_Box (T : in out Tree);
 
    --  Leaves.
-   --  One line of text, as wide as it measures; never cut.
+   --  One line of text. Fill => True lets it expand and elide cleanly inside
+   --  narrow rows rather than forcing the container wider than its window.
    procedure Add_Label
-     (T : in out Tree; Text : String; Style : Text_Style := Body_Text; Id : Widget_Id := No_Id);
+     (T : in out Tree; Text : String; Style : Text_Style := Body_Text;
+      Id : Widget_Id := No_Id; Fill : Boolean := False);
    --  Text that wraps at spaces to the width it is given (a word longer
    --  than a line breaks between characters); as tall as its lines.
    procedure Add_Wrapping_Label
      (T : in out Tree; Text : String; Style : Text_Style := Body_Text; Id : Widget_Id := No_Id);
-   --  A push button sized from its label. Fill: as wide as its column
-   --  allows (sidebar tabs), otherwise its own width.
+   --  A push button sized from its label (plus optional Shortcut keycap width).
+   --  Fill: as wide as its column allows (sidebar tabs), otherwise its own width.
    procedure Add_Button
-     (T : in out Tree; Label : String; Id : Widget_Id; Fill : Boolean := False);
+     (T : in out Tree; Label : String; Id : Widget_Id;
+      Fill : Boolean := False;
+      Tone : Button_Tone := Button_Normal;
+      Enabled : Boolean := True;
+      Selected : Boolean := False;
+      Shortcut : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+      Hint_Width : Extent := 0);
    --  A tab (Draw_Tab) sized from its label, as wide as its column allows.
    procedure Add_Tab (T : in out Tree; Label : String; Id : Widget_Id);
+   --  Machined status chip sized from its text (matches Widgets.Badge_Width).
+   procedure Add_Badge
+     (T : in out Tree; Text : String; Tone : Badge_Tone := Badge_Neutral;
+      Id : Widget_Id := No_Id);
+   --  Aligned key/value inspection row (Key_Width => 0 uses proportional split).
+   procedure Add_Key_Value
+     (T : in out Tree; Key, Value : String;
+      Key_Width : Extent := 0; Muted : Boolean := False;
+      Id : Widget_Id := No_Id);
+   --  Checkbox and radio button with auto-sized caption.
+   procedure Add_Checkbox
+     (T : in out Tree; Label : String; Checked : Boolean; Id : Widget_Id;
+      Enabled : Boolean := True);
+   procedure Add_Radio
+     (T : in out Tree; Label : String; Selected : Boolean; Id : Widget_Id;
+      Enabled : Boolean := True);
+   --  Etched rule: horizontal in columns/scrolls, vertical in rows/toolbars.
+   procedure Add_Separator (T : in out Tree; Id : Widget_Id := No_Id);
+   --  Canonical bottom status bar slot (Compact_Row_Height, expanding width).
+   procedure Add_Status_Bar (T : in out Tree; Id : Widget_Id);
    --  Anything the app draws itself (a list, a preview, a diagram), with
    --  its own size hints. Scrolls: it scrolls its content (a list, a text
    --  field), so the mouse wheel over it is its (Scroll_Target).
@@ -150,15 +283,37 @@ package CuBit.UI.Boxes is
 
    --  Lay the tree out in Bounds.
    procedure Arrange (T : in out Tree; Bounds : Rect);
+   --  Measure T, center it inside Parent (clamped to fit with outer Margin),
+   --  and lay it out in Modal_Box.
+   procedure Arrange_Modal
+     (T : in out Tree; Parent : Rect; Modal_Box : out Rect;
+      Margin : Extent := CuBit.UI_Metrics.Space_L);
    --  Every box's children fitted at their minimums or better.
    function Fits (T : Tree) return Boolean;
 
-   --  The arranged rectangle of the first widget named Id (empty: none).
+   --  The arranged rectangle of the first widget named Id (empty: none or
+   --  scrolled out of view).
    function Bounds (T : Tree; Id : Widget_Id) return Rect;
-   --  The named leaf (button or block) under X, Y; No_Id when none.
+   --  Inner content rectangle of a container named Id (excluding chrome insets).
+   function Content_Bounds (T : Tree; Id : Widget_Id) return Rect;
+   --  Scroll metrics of a Scroll_Box named Id after Arrange.
+   procedure Scroll_Info
+     (T : Tree; Id : Widget_Id;
+      Viewport, Scrollbar : out Rect;
+      Content_Height, Max_Scroll, Clamped_Scroll : out Natural;
+      Needs_Scrollbar : out Boolean);
+   --  Divider metrics of a Split_Box named Id after Arrange.
+   procedure Split_Info
+     (T : Tree; Id : Widget_Id;
+      Divider : out Rect;
+      Origin, Position, Min_Pos, Max_Pos : out Natural;
+      Vertical : out Boolean);
+
+   --  The named interactive leaf (button, checkbox, card, or block) under X, Y;
+   --  No_Id when none or clipped outside an enclosing Scroll_Box.
    function Hit (T : Tree; X, Y : Natural) return Widget_Id;
-   --  UI-035: the scrolling block under X, Y, which takes the mouse wheel
-   --  there (no click into it first); No_Id when none.
+   --  UI-035: the innermost Scroll_Box or scrolling Block under X, Y, which
+   --  takes the mouse wheel there (no click into it first); No_Id when none.
    function Scroll_Target (T : Tree; X, Y : Natural) return Widget_Id;
 
    --  Every named widget and its arranged rectangle, in the order added
@@ -188,26 +343,64 @@ private
    subtype Node_Ref is Node_Count;
    No_Node : constant Node_Ref := 0;
 
-   type Node_Kind is (Row_Box, Column_Box, Grid_Box, Glue, Gap, Block, Label, Wrapping_Label, Button);
+   type Node_Kind is
+     (Row_Box, Column_Box, Grid_Box, Scroll_Box, Split_Box,
+      Glue, Gap, Block, Label, Wrapping_Label, Button,
+      Badge, Key_Value, Checkbox, Radio, Separator, Status_Bar);
    --  (A tab is a Button node: drawn by the app through Draw_Button's Id.)
-   subtype Container_Kind is Node_Kind range Row_Box .. Grid_Box;
+   subtype Container_Kind is Node_Kind range Row_Box .. Split_Box;
 
    type Node is record
       Kind : Node_Kind := Block;
       Id : Widget_Id := No_Id;
       Parent, First_Child, Last_Child, Next : Node_Ref := No_Node;
       Children : Node_Count := 0;
-      Spacing, Row_Spacing, Margin : Extent := 0;
+      Spacing, Row_Spacing : Extent := 0;
+      Pad_Left, Pad_Top, Pad_Right, Pad_Bottom : Extent := 0;
       Columns : Positive := 1;
       Align : Alignment := Align_Start;
       Width_Growth, Height_Growth : Growth := From_Content;
+      Chrome : Chrome_Kind := No_Chrome;
       Scrolls : Boolean := False;
       Style : Text_Style := Body_Text;
+      --  Text payload: label/title/key; Text2 holds Value for Key_Value.
       Text_First : Positive := 1;
       Text_Last : Natural := 0;
-      --  Measured hints, and the arranged rectangle.
+      Text2_First : Positive := 1;
+      Text2_Last : Natural := 0;
+      --  Leaf & chrome attributes.
+      Badge_Style : Badge_Tone := Badge_Neutral;
+      Btn_Tone : Button_Tone := Button_Normal;
+      Shortcut : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+      Key_Width : Extent := 0;
+      Min_Width_Floor : Extent := 0;
+      Enabled : Boolean := True;
+      Selected : Boolean := False;
+      Checked : Boolean := False;
+      Activated : Boolean := False;
+      Danger : Boolean := False;
+      Fill_Text : Boolean := False;
+      --  Scroll_Box state.
+      Scroll_Y : Natural := 0;
+      Min_Scroll_H : Extent := 0;
+      Content_H : Natural := 0;
+      Clamped_Scroll : Natural := 0;
+      Needs_Bar : Boolean := False;
+      --  Split_Box state.
+      Split_Vertical : Boolean := True;
+      Split_Pos : Natural := 0;
+      Split_Min : Extent := 0;
+      Split_Max : Extent := 0;
+      Split_Min_Second : Extent := 0;
+      Split_Divider : Extent := 6;
+      Split_Origin : Natural := 0;
+      --  Measured hints, arranged rectangle, and auxiliary viewport/divider rect.
       Width, Height : Size_Hint;
       Box : Rect;
+      Aux_Box : Rect;    --  Scroll_Box: scrollbar rect; Split_Box: divider rect
+      View_Box : Rect;   --  Scroll_Box: clipped inner viewport rect
+      Signed_Y : Integer := 0;
+      Clipped_Out : Boolean := False;
    end record;
    type Node_Array is array (Node_Ref range <>) of Node;
 
@@ -220,5 +413,6 @@ private
       Open : Node_Ref := No_Node;
       Refused : Boolean := False;
       Short : Boolean := False;
+      Direction : CuBit.Locale.Writing_Direction := CuBit.Locale.Direction_LTR;
    end record;
 end CuBit.UI.Boxes;

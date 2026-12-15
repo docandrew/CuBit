@@ -1,0 +1,22 @@
+project Layer_Stack is
+   for Source_Dirs use
+     (".",
+      "../../userspace/lib/compositor",
+      "../../userspace/runtime/gnat");
+   for Source_Files use
+     ("layer_stack_tests.adb",
+      "compositor_layer_stack.ads",
+      "compositor_layer_stack.adb",
+      "compositor_layer_policy.ads",
+      "compositor_layer_policy.adb",
+      "cubit.ads",
+      "cubit-desktop_protocol.ads",
+      "cubit-desktop_protocol.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("layer_stack_tests.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-O2");
+   end Compiler;
+end Layer_Stack;

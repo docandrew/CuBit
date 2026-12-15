@@ -16,22 +16,27 @@ package Compositor_Glyph_Layout with SPARK_Mode, Pure is
    subtype Face_Index is Natural range 0 .. Face_Count - 1;
    Sans_Face : constant Face_Index := 0;
    Semibold_Face : constant Face_Index := 2;
-   -- Rasterized code points: printable ASCII and the Windows-1252 upper
-   -- half (16#80# .. 16#FF#), every face's (CuBit.Fonts).
+   -- Rasterized code points: printable ASCII, Windows-1252 (16#80# .. 16#FF#),
+   -- and Unicode scalars up to U+10FFFF (Latin Ext-A/B, Greek, Cyrillic, etc.).
    First_Code : constant := 32;
    Last_ASCII : constant := 126;
-   Last_Code : constant := 255;
+   Last_Byte_Code : constant := 255;
+   Last_Code : constant := 16#10_FFFF#;
    subtype Code_Point is Natural range First_Code .. Last_Code;
+   subtype Byte_Code_Point is Natural range First_Code .. Last_Byte_Code;
    Code_Count : constant := Last_ASCII - First_Code + 1;
    -- The code a character's glyph is drawn as: printable ASCII and the
    -- Windows-1252 upper half are their own (window titles, which Desktop
    -- keeps as the faces' text), anything else '?'.
    Fallback_Code : constant Code_Point := Character'Pos ('?');
    function Code_Of (Ch : Character) return Code_Point is
-     (if Character'Pos (Ch) in First_Code .. Last_ASCII | 16#80# .. Last_Code
+     (if Character'Pos (Ch) in First_Code .. Last_ASCII | 16#80# .. Last_Byte_Code
       then Character'Pos (Ch) else Fallback_Code)
-     with Post => (if Character'Pos (Ch) in First_Code .. Last_ASCII | 16#80# .. Last_Code
+     with Post => (if Character'Pos (Ch) in First_Code .. Last_ASCII | 16#80# .. Last_Byte_Code
                    then Code_Of'Result = Character'Pos (Ch) else Code_Of'Result = Fallback_Code);
+   function Code_Of_Scalar (Code : Natural) return Code_Point is
+     (if Code in First_Code .. Last_ASCII | 16#80# .. 16#D7FF# | 16#E000# .. Last_Code
+      then Code else Fallback_Code);
    -- Every bundled face's printable ASCII at one density: the distinct
    -- glyph keys one Desktop frame (one output density) is sized for. Text
    -- above ASCII (window titles) can need more; a draw that fails then is

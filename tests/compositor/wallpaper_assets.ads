@@ -30,7 +30,7 @@ package Wallpaper_Assets is
      (case Item is
         when Test_Image =>
           (Scheme => Scheme, Image => Index (Item), Width => Widths (Item), Height => Heights (Item),
-           Position => Position, Color => CuBit.Appearance.Slate),
+           Position => Position, Color => CuBit.Appearance.Slate, others => <>),
         when Slate =>
           (Desktop_Backdrop_Style.Flat with delta Scheme => Scheme, Position => Position),
         when Ocean =>

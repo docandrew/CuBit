@@ -116,6 +116,7 @@ begin
    Pixels := [others => [others => Sentinel]];
    CuBit.UI.Widgets.Key_Value (C, (10, 10, 170, 30), CuBit_Alloy, "", "Value");
    Reference := Pixels;
+   Pixels := [others => [others => Sentinel]];
    CuBit.UI.Widgets.Key_Value (C, (10, 10, 170, 30), CuBit_Alloy,
      "A long key must not overlap its value", "Value");
    for Y in 10 .. 39 loop

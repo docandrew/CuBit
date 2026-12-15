@@ -62,19 +62,21 @@ package CuBit.UI.Window_Chrome with SPARK_Mode is
       Unavailable                    : Button_Colors;
    end record;
 
-   --  Light scheme: the "App-colour stripe" design (CuBit.Theme's neutrals).
-   Light_Active_Border   : constant Theme_Color := 16#4A535C#;
-   Light_Inactive_Border : constant Theme_Color := 16#6E7782#;
-   Light_Inactive_Bar    : constant Theme_Color := 16#E9ECEF#;
-   --  4.5:1 on the inactive bar.
-   Light_Inactive_Title  : constant Theme_Color := 16#5F6973#;
-   Light_Glyph           : constant Theme_Color := 16#3B444D#;
-   Light_Hover_Fill      : constant Theme_Color := 16#E4E8EC#;
-   Light_Hover_Edge      : constant Theme_Color := 16#AEB6BF#;
-   Close_Hover_Edge      : constant Theme_Color := 16#A63A31#;
-   Light_Unavailable_Fill  : constant Theme_Color := 16#F1F3F5#;
-   Light_Unavailable_Edge  : constant Theme_Color := 16#DDE1E5#;
-   Light_Unavailable_Glyph : constant Theme_Color := 16#BFC5CC#;
+   --  Light scheme: Machined Alloy (CuBit.Theme's bead-blasted aluminum neutrals).
+   Light_Active_Border   : constant Theme_Color := 16#636E79#;
+   Light_Inactive_Border : constant Theme_Color := 16#95A0AC#;
+   Light_Inactive_Bar    : constant Theme_Color := 16#E4E8EC#;
+   --  >= 4.5:1 on the inactive bar.
+   Light_Inactive_Title  : constant Theme_Color := 16#55626E#;
+   Light_Glyph           : constant Theme_Color := 16#2C363F#;
+   Light_Button_Fill     : constant Theme_Color := 16#F7F9FB#;
+   Light_Button_Edge     : constant Theme_Color := 16#B5BFC9#;
+   Light_Hover_Fill      : constant Theme_Color := 16#FFFFFF#;
+   Light_Hover_Edge      : constant Theme_Color := 16#4B8B9B#;
+   Close_Hover_Edge      : constant Theme_Color := 16#9B352D#;
+   Light_Unavailable_Fill  : constant Theme_Color := 16#EFF2F5#;
+   Light_Unavailable_Edge  : constant Theme_Color := 16#D6DCE2#;
+   Light_Unavailable_Glyph : constant Theme_Color := 16#B3BCC5#;
 
    Alloy_Light : constant Palette :=
      (Active_Border   => Light_Active_Border,
@@ -83,28 +85,28 @@ package CuBit.UI.Window_Chrome with SPARK_Mode is
       Active_Title    => CuBit.Theme.Text,
       Inactive_Title  => Light_Inactive_Title,
       Rule            => CuBit.Theme.Edge,
-      Button          => (CuBit.Theme.White, CuBit.Theme.Edge, Light_Glyph),
+      Button          => (Light_Button_Fill, Light_Button_Edge, Light_Glyph),
       Button_Hover    => (Light_Hover_Fill, Light_Hover_Edge, CuBit.Theme.Text),
       Inactive_Glyph  => CuBit.Theme.Muted,
       Close_Hover     => (CuBit.Theme.Danger, Close_Hover_Edge, CuBit.Theme.White),
       Unavailable     => (Light_Unavailable_Fill, Light_Unavailable_Edge,
                           Light_Unavailable_Glyph));
 
-   --  Dark scheme: the same structure on CuBit_Alloy_Dark's slate.
-   Dark_Active_Border   : constant Theme_Color := 16#0F1417#;
-   Dark_Inactive_Border : constant Theme_Color := 16#1C2328#;
-   Dark_Inactive_Bar    : constant Theme_Color := 16#232A30#;
-   Dark_Active_Title    : constant Theme_Color := 16#E7ECEF#;
-   Dark_Inactive_Title  : constant Theme_Color := 16#8E9BA4#;
-   Dark_Rule            : constant Theme_Color := 16#46525B#;
-   Dark_Unavailable_Edge : constant Theme_Color := 16#3A454E#;
-   Dark_Button_Fill     : constant Theme_Color := 16#343E46#;
-   Dark_Button_Edge     : constant Theme_Color := 16#4C5862#;
-   Dark_Glyph           : constant Theme_Color := 16#D5DCE1#;
-   Dark_Hover_Fill      : constant Theme_Color := 16#3F4A53#;
-   Dark_Hover_Edge      : constant Theme_Color := 16#5D6A75#;
-   Dark_Unavailable_Fill  : constant Theme_Color := 16#2E373E#;
-   Dark_Unavailable_Glyph : constant Theme_Color := 16#56626B#;
+   --  Dark scheme: anodized gunmetal slate matching CuBit_Alloy_Dark.
+   Dark_Active_Border   : constant Theme_Color := 16#111519#;
+   Dark_Inactive_Border : constant Theme_Color := 16#1B2127#;
+   Dark_Inactive_Bar    : constant Theme_Color := 16#1F262D#;
+   Dark_Active_Title    : constant Theme_Color := 16#E6ECEF#;
+   Dark_Inactive_Title  : constant Theme_Color := 16#8A99A4#;
+   Dark_Rule            : constant Theme_Color := 16#343E48#;
+   Dark_Unavailable_Edge : constant Theme_Color := 16#2D3640#;
+   Dark_Button_Fill     : constant Theme_Color := 16#313B45#;
+   Dark_Button_Edge     : constant Theme_Color := 16#151A1F#;
+   Dark_Glyph           : constant Theme_Color := 16#D6DEE4#;
+   Dark_Hover_Fill      : constant Theme_Color := 16#3B4752#;
+   Dark_Hover_Edge      : constant Theme_Color := 16#4CA4B8#;
+   Dark_Unavailable_Fill  : constant Theme_Color := 16#262E36#;
+   Dark_Unavailable_Glyph : constant Theme_Color := 16#52606C#;
 
    Alloy_Dark : constant Palette :=
      (Active_Border   => Dark_Active_Border,

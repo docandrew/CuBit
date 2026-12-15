@@ -28,21 +28,27 @@ package body Install_Wizard_Model with SPARK_Mode is
          when Step_Installing => "5. Installing",
          when Step_Complete   => "6. Complete");
 
+   function Locale_Of (Idx : Language_Index) return CuBit.Locale.Locale_ID is
+     (CuBit.Locale.Locale_ID'Val (Idx - 1));
+
+   function Keyboard_Of (Idx : Keyboard_Index) return CuBit.Locale.Keyboard_Layout is
+     (CuBit.Locale.Keyboard_Layout'Val (Idx - 1));
+
    function Language_Name (Idx : Language_Index) return String is
-     (case Idx is
-         when 1 => "English (United States)",
-         when 2 => "English (United Kingdom)",
-         when 3 => "Deutsch (Deutschland)",
-         when 4 => "Francais (France)",
-         when 5 => "Espanol (Espana)");
+     (CuBit.Locale.Display_Name (Locale_Of (Idx)));
+
+   function Locale_Tag (Idx : Language_Index) return String is
+     (CuBit.Locale.Tag (Locale_Of (Idx)));
+
+   function Default_Keyboard_Index (Idx : Language_Index) return Keyboard_Index is
+     (Keyboard_Index (CuBit.Locale.Keyboard_Layout'Pos
+        (CuBit.Locale.Default_Keyboard_Of (Locale_Of (Idx))) + 1));
 
    function Keyboard_Name (Idx : Keyboard_Index) return String is
-     (case Idx is
-         when 1 => "US QWERTY (Default)",
-         when 2 => "UK QWERTY",
-         when 3 => "US Dvorak",
-         when 4 => "US Colemak",
-         when 5 => "German QWERTZ");
+     (CuBit.Locale.Keyboard_Name (Keyboard_Of (Idx)));
+
+   function Keyboard_Tag (Idx : Keyboard_Index) return String is
+     (CuBit.Locale.Keyboard_Tag (Keyboard_Of (Idx)));
 
    function Timezone_Name (Idx : Timezone_Index) return String is
      (case Idx is
@@ -54,6 +60,17 @@ package body Install_Wizard_Model with SPARK_Mode is
          when 6 => "Europe/London (GMT/BST)",
          when 7 => "Europe/Berlin (CET/CEST)",
          when 8 => "Asia/Tokyo (JST)");
+
+   function Timezone_IANA (Idx : Timezone_Index) return String is
+     (case Idx is
+         when 1 => "America/Denver",
+         when 2 => "America/New_York",
+         when 3 => "America/Chicago",
+         when 4 => "America/Los_Angeles",
+         when 5 => "UTC",
+         when 6 => "Europe/London",
+         when 7 => "Europe/Berlin",
+         when 8 => "Asia/Tokyo");
 
    function Mode_Name (M : Install_Mode) return String is
      (case M is
@@ -193,7 +210,7 @@ package body Install_Wizard_Model with SPARK_Mode is
                if Frac >= P.Bytes then
                   return 20;
                else
-                  return 12 + Natural (Unsigned_64'Min (8, Frac / (P.Bytes / 8 + 1)));
+                  return Natural'Min (20, 12 + Natural (Unsigned_64'Min (8, Frac / (P.Bytes / 8 + 1))));
                end if;
             end if;
             Base := 15;
@@ -204,7 +221,7 @@ package body Install_Wizard_Model with SPARK_Mode is
                if Frac >= P.Bytes then
                   return 72;
                else
-                  return 20 + Natural (Unsigned_64'Min (52, Frac / (P.Bytes / 52 + 1)));
+                  return Natural'Min (72, 20 + Natural (Unsigned_64'Min (52, Frac / (P.Bytes / 52 + 1))));
                end if;
             end if;
             Base := 25;

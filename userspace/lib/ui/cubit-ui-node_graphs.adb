@@ -8,9 +8,13 @@
 pragma Ada_2022;
 with Interfaces;
 with System;
+with CuBit.UI.Machined_LUTs;
+with CuBit.UI.Vector_Icons;
 
 package body CuBit.UI.Node_Graphs is
    use type System.Address;
+   package LUT renames CuBit.UI.Machined_LUTs;
+   package VI  renames CuBit.UI.Vector_Icons;
 
    function To_Screen (M : Node_Metrics; Local_R : Rect; Bounds : Rect) return Rect is
       SX1 : constant Integer := M.Screen_X + (Integer (Local_R.x) * Integer (M.Zoom_Num)) / Integer (M.Zoom_Den);
@@ -42,94 +46,94 @@ package body CuBit.UI.Node_Graphs is
    function Tone_Accent (T : Node_Tone; Light : Boolean := False) return Color is
      (if Light then
         (case T is
-            when Tone_Live    => 16#0E8A63#,
-            when Tone_Frozen  => 16#7548C9#,
-            when Tone_Input   => 16#0B7EA8#,
-            when Tone_Stale   => 16#C26F0E#,
-            when Tone_Stream  => 16#2168C4#,
-            when Tone_Error   => 16#C93B32#,
-            when Tone_Neutral => 16#4F6072#)
+            when Tone_Live    => 16#0C7D5A#,
+            when Tone_Frozen  => 16#6C42BF#,
+            when Tone_Input   => 16#09729B#,
+            when Tone_Stale   => 16#B8640A#,
+            when Tone_Stream  => 16#1D5FB8#,
+            when Tone_Error   => 16#C0342D#,
+            when Tone_Neutral => 16#495A6D#)
       else
         (case T is
-            when Tone_Live    => 16#7CE0B8#,
-            when Tone_Frozen  => 16#B58EFF#,
-            when Tone_Input   => 16#5CCFE6#,
-            when Tone_Stale   => 16#FFB454#,
-            when Tone_Stream  => 16#69B2FF#,
-            when Tone_Error   => 16#F28779#,
-            when Tone_Neutral => 16#8A99A8#));
+            when Tone_Live    => 16#5FD6A8#,
+            when Tone_Frozen  => 16#B189FA#,
+            when Tone_Input   => 16#52C4E0#,
+            when Tone_Stale   => 16#F5AE4E#,
+            when Tone_Stream  => 16#64AAFA#,
+            when Tone_Error   => 16#EC7D72#,
+            when Tone_Neutral => 16#8A99AA#));
 
    function Tone_Header_Top (T : Node_Tone; Light : Boolean := False) return Color is
      (if Light then
         (case T is
-            when Tone_Live    => 16#DCF5EC#,
-            when Tone_Frozen  => 16#ECE4FA#,
-            when Tone_Input   => 16#DCF1F9#,
-            when Tone_Stale   => 16#FCEFD9#,
-            when Tone_Stream  => 16#DFECFB#,
-            when Tone_Error   => 16#FADFE0#,
-            when Tone_Neutral => 16#E5EBF2#)
+            when Tone_Live    => 16#E2F4ED#,
+            when Tone_Frozen  => 16#EFE8FA#,
+            when Tone_Input   => 16#E0F1F8#,
+            when Tone_Stale   => 16#FAF0DE#,
+            when Tone_Stream  => 16#E3EEFA#,
+            when Tone_Error   => 16#F9E4E5#,
+            when Tone_Neutral => 16#E9EEF4#)
       else
         (case T is
-            when Tone_Live    => 16#233D3B#,
-            when Tone_Frozen  => 16#342A4A#,
-            when Tone_Input   => 16#1D394C#,
-            when Tone_Stale   => 16#45341F#,
-            when Tone_Stream  => 16#1F344D#,
-            when Tone_Error   => 16#452429#,
-            when Tone_Neutral => 16#2A3442#));
+            when Tone_Live    => 16#213837#,
+            when Tone_Frozen  => 16#2E2642#,
+            when Tone_Input   => 16#1B3345#,
+            when Tone_Stale   => 16#3C2E1D#,
+            when Tone_Stream  => 16#1E3046#,
+            when Tone_Error   => 16#3D2227#,
+            when Tone_Neutral => 16#26303D#));
 
    function Tone_Header_Bottom (T : Node_Tone; Light : Boolean := False) return Color is
      (if Light then
         (case T is
-            when Tone_Live    => 16#C8EBDF#,
-            when Tone_Frozen  => 16#DDD1F4#,
-            when Tone_Input   => 16#C7E6F4#,
-            when Tone_Stale   => 16#F5DFBC#,
-            when Tone_Stream  => 16#CCE0F7#,
-            when Tone_Error   => 16#F4CACD#,
-            when Tone_Neutral => 16#D6DFEA#)
+            when Tone_Live    => 16#CFE9DF#,
+            when Tone_Frozen  => 16#E1D6F4#,
+            when Tone_Input   => 16#CCE5F2#,
+            when Tone_Stale   => 16#F2DFC2#,
+            when Tone_Stream  => 16#D1E1F5#,
+            when Tone_Error   => 16#F1D1D3#,
+            when Tone_Neutral => 16#DBE3EC#)
       else
         (case T is
-            when Tone_Live    => 16#1A2E2E#,
-            when Tone_Frozen  => 16#251E37#,
-            when Tone_Input   => 16#162A39#,
-            when Tone_Stale   => 16#312517#,
-            when Tone_Stream  => 16#17273B#,
-            when Tone_Error   => 16#311A1E#,
-            when Tone_Neutral => 16#202833#));
+            when Tone_Live    => 16#192B2B#,
+            when Tone_Frozen  => 16#221C32#,
+            when Tone_Input   => 16#152736#,
+            when Tone_Stale   => 16#2C2216#,
+            when Tone_Stream  => 16#172436#,
+            when Tone_Error   => 16#2D191D#,
+            when Tone_Neutral => 16#1E2631#));
 
    function Tone_Body_Top (T : Node_Tone; Light : Boolean := False) return Color is
      (if Light then
         (case T is
-            when Tone_Frozen  => 16#FAF8FE#,
-            when Tone_Input   => 16#F6FBFE#,
-            when Tone_Stale   => 16#FEFBF5#,
-            when Tone_Error   => 16#FEF7F7#,
-            when others       => 16#FAFCFE#)
+            when Tone_Frozen  => 16#FAF9FE#,
+            when Tone_Input   => 16#F8FCFE#,
+            when Tone_Stale   => 16#FEFBF7#,
+            when Tone_Error   => 16#FEF8F8#,
+            when others       => 16#FAFBFD#)
       else
         (case T is
-            when Tone_Frozen  => 16#1C1B28#,
-            when Tone_Input   => 16#17222D#,
-            when Tone_Stale   => 16#221E1A#,
-            when Tone_Error   => 16#231A1D#,
-            when others       => 16#1B222D#));
+            when Tone_Frozen  => 16#1A1926#,
+            when Tone_Input   => 16#16202A#,
+            when Tone_Stale   => 16#1F1C18#,
+            when Tone_Error   => 16#20181B#,
+            when others       => 16#18202A#));
 
    function Tone_Body_Bottom (T : Node_Tone; Light : Boolean := False) return Color is
      (if Light then
         (case T is
-            when Tone_Frozen  => 16#F2EEFA#,
-            when Tone_Input   => 16#EEF6FA#,
-            when Tone_Stale   => 16#F9F2E6#,
-            when Tone_Error   => 16#F9EDED#,
-            when others       => 16#F1F5FA#)
+            when Tone_Frozen  => 16#F2EFF9#,
+            when Tone_Input   => 16#EFF6FA#,
+            when Tone_Stale   => 16#F8F1E7#,
+            when Tone_Error   => 16#F8EEEE#,
+            when others       => 16#F2F5F9#)
       else
         (case T is
-            when Tone_Frozen  => 16#161522#,
-            when Tone_Input   => 16#131C26#,
-            when Tone_Stale   => 16#1B1815#,
-            when Tone_Error   => 16#1B1417#,
-            when others       => 16#151B24#));
+            when Tone_Frozen  => 16#151420#,
+            when Tone_Input   => 16#121A23#,
+            when Tone_Stale   => 16#191714#,
+            when Tone_Error   => 16#191316#,
+            when others       => 16#131A22#));
 
    ---------------------------------------------------------------------------
    --  Camera & coordinate transforms (unified on Zoom_To_Fraction rational)
@@ -331,7 +335,7 @@ package body CuBit.UI.Node_Graphs is
    end Draw_AA_Segment;
 
    ---------------------------------------------------------------------------
-   --  Background dot grid (major + minor, zoom-aware, clipped to repair rect)
+   --  Precision CAD drafting grid (minor dots + 5x5 major crosshairs, clipped)
    ---------------------------------------------------------------------------
    procedure Draw_Background (C : Canvas; Bounds : Rect; V : Viewport; Base, Grid, Major : Color) is
       Active     : constant Rect := Clamp_Rect (C, Bounds);
@@ -341,7 +345,7 @@ package body CuBit.UI.Node_Graphs is
       function Axis_Start (B_Orig, A_Orig, Off : Integer) return Integer is
          Base_P : constant Integer := B_Orig + (Off mod Step_I);
       begin
-         return (if Base_P < A_Orig - 1 then Base_P + ((A_Orig - 1 - Base_P + Step_I - 1) / Step_I) * Step_I else Base_P);
+         return (if Base_P < A_Orig - 2 then Base_P + ((A_Orig - 2 - Base_P + Step_I - 1) / Step_I) * Step_I else Base_P);
       end Axis_Start;
       Off_X   : constant Integer := Axis_Off (V.Pan_X);
       Off_Y   : constant Integer := Axis_Off (V.Pan_Y);
@@ -351,20 +355,29 @@ package body CuBit.UI.Node_Graphs is
    begin
       if Is_Empty (Active) then return; end if;
       Fill_Rect (C, Active, Base);
-      while GX < Integer (Active.x + Active.w) loop
+      while GX < Integer (Active.x + Active.w) + 2 loop
          declare
             Is_Major_X : constant Boolean := ((GX - Integer (Bounds.x) - Off_X) mod Major_Span) = 0;
          begin
             GY := Start_Y;
-            while GY < Integer (Active.y + Active.h) loop
+            while GY < Integer (Active.y + Active.h) + 2 loop
                if Is_Major_X and then ((GY - Integer (Bounds.y) - Off_Y) mod Major_Span) = 0 then
-                  if GX >= Integer (Bounds.x) and then GY >= Integer (Bounds.y)
-                    and then GX + 3 <= Integer (Bounds.x + Bounds.w)
-                    and then GY + 3 <= Integer (Bounds.y + Bounds.h)
-                  then
-                     Fill_Rect (C, (Natural (GX), Natural (GY), 2, 2), Major);
+                  --  Precision CAD crosshair (+) at major intersections
+                  Blend_Clipped (C, Active, GX, GY, Major, 225);
+                  Blend_Clipped (C, Active, GX - 1, GY, Major, 145);
+                  Blend_Clipped (C, Active, GX + 1, GY, Major, 145);
+                  Blend_Clipped (C, Active, GX, GY - 1, Major, 145);
+                  Blend_Clipped (C, Active, GX, GY + 1, Major, 145);
+                  if V.Zoom >= 80 then
+                     Blend_Clipped (C, Active, GX - 2, GY, Major, 64);
+                     Blend_Clipped (C, Active, GX + 2, GY, Major, 64);
+                     Blend_Clipped (C, Active, GX, GY - 2, Major, 64);
+                     Blend_Clipped (C, Active, GX, GY + 2, Major, 64);
                   end if;
-               elsif V.Zoom >= 70 and then GX >= Integer (Active.x) and then GY >= Integer (Active.y) then
+               elsif V.Zoom >= 70
+                 and then GX >= Integer (Active.x) and then GX < Integer (Active.x + Active.w)
+                 and then GY >= Integer (Active.y) and then GY < Integer (Active.y + Active.h)
+               then
                   Set_Pixel (C, Natural (GX), Natural (GY), Grid);
                end if;
                GY := GY + Step_I;
@@ -375,179 +388,548 @@ package body CuBit.UI.Node_Graphs is
    end Draw_Background;
 
    ---------------------------------------------------------------------------
-   --  Crisp colorful 12x12 procedural vector icons
+   --  Precomputed soft penumbra drop shadow (zero float, clipped, zero overdraw)
    ---------------------------------------------------------------------------
+   procedure Draw_Soft_Node_Shadow
+     (C        : Canvas;
+      Active   : Rect;
+      FX, FY   : Integer;
+      FW, FH   : Natural;
+      Light    : Boolean;
+      Selected : Boolean)
+   is
+      Spread : constant Positive := LUT.Inactive_Shadow_Spread;
+      DY     : constant Natural := (if Selected then 3 else LUT.Inactive_Shadow_Offset_Y);
+      Peak   : constant Unsigned_8 :=
+        (if Selected then (if Light then 68 else 132)
+         else (if Light then 44 else 92));
+      S_Col  : constant Color := 16#0A1018#;
+      RX1    : constant Integer := FX + Integer (FW) - 1;
+      BY1    : constant Integer := FY + Integer (FH) - 1;
+      RY0    : constant Integer := FY + Integer (DY);
+      RY1    : constant Integer := RY0 + Integer (FH) - 1;
+      OX0    : constant Integer := Integer'Max (Integer (Active.x), FX - Spread);
+      OY0    : constant Integer := Integer'Max (Integer (Active.y), RY0 - Spread);
+      OX1    : constant Integer := Integer'Min (Integer (Active.x + Active.w) - 1, RX1 + Spread);
+      OY1    : constant Integer := Integer'Min (Integer (Active.y + Active.h) - 1, RY1 + Spread);
+
+      procedure Blend_Band (X0, Y0, X1, Y1 : Integer) is
+         CX0 : constant Integer := Integer'Max (OX0, X0);
+         CY0 : constant Integer := Integer'Max (OY0, Y0);
+         CX1 : constant Integer := Integer'Min (OX1, X1);
+         CY1 : constant Integer := Integer'Min (OY1, Y1);
+         DX_Out, DY_Out : Integer;
+         Norm, A : Unsigned_8;
+      begin
+         if CX0 > CX1 or else CY0 > CY1 then
+            return;
+         end if;
+         for PY in CY0 .. CY1 loop
+            if PY < RY0 then DY_Out := RY0 - PY;
+            elsif PY > RY1 then DY_Out := PY - RY1;
+            else DY_Out := 0; end if;
+            for PX in CX0 .. CX1 loop
+               if PX < FX then DX_Out := FX - PX;
+               elsif PX > RX1 then DX_Out := PX - RX1;
+               else DX_Out := 0; end if;
+               if DX_Out = 0 and then DY_Out > 0 and then DY_Out <= Spread then
+                  Norm := LUT.Shadow_Edge_Alpha (False, DY_Out - 1);
+               elsif DY_Out = 0 and then DX_Out > 0 and then DX_Out <= Spread then
+                  Norm := LUT.Shadow_Edge_Alpha (False, DX_Out - 1);
+               elsif DX_Out > 0 and then DY_Out > 0 and then DX_Out <= Spread and then DY_Out <= Spread then
+                  Norm := LUT.Shadow_Corner_Alpha (False, DY_Out - 1, DX_Out - 1);
+               else
+                  Norm := 0;
+               end if;
+               A := LUT.Scale_Alpha (Norm, Peak);
+               if A > 0 then
+                  Blend_Pixel (C, Natural (PX), Natural (PY), S_Col, A);
+               end if;
+            end loop;
+         end loop;
+      end Blend_Band;
+   begin
+      if Is_Empty (Active) or else FW = 0 or else FH = 0 or else OX0 > OX1 or else OY0 > OY1 then
+         return;
+      end if;
+      --  4 disjoint exterior bands: zero interior pixels visited!
+      Blend_Band (OX0, OY0, OX1, FY - 1);           --  top strip above node
+      Blend_Band (OX0, BY1 + 1, OX1, OY1);          --  bottom strip below node
+      Blend_Band (OX0, FY, FX - 1, BY1);            --  left strip beside node
+      Blend_Band (RX1 + 1, FY, OX1, BY1);           --  right strip beside node
+   end Draw_Soft_Node_Shadow;
+
+   ---------------------------------------------------------------------------
+   --  CVIF pure-Ada 4x4 supersampled vector icons for Node_Graphs headers & tools
+   --  Cached by (Kind, Edge, Accent, Light) in a small fixed BSS table so
+   --  repeated/subsequent frames blit in ~2 us with zero heap allocation.
+   ---------------------------------------------------------------------------
+   function Mix_Color (A, B : Color; Num_A, Den : Positive) return Color;
+
+   Max_Cached_Edge : constant := 16;
+   Cache_Slots     : constant := 64;
+   subtype Cache_Index is Positive range 1 .. Cache_Slots;
+   type Icon_Cache_Entry is record
+      Valid  : Boolean := False;
+      Kind   : Node_Icon := Icon_Live;
+      Edge   : Positive range 4 .. Max_Cached_Edge := 12;
+      Accent : Color := 0;
+      Light  : Boolean := False;
+      Pixels : ARGB_Bitmap (0 .. Max_Cached_Edge - 1, 0 .. Max_Cached_Edge - 1) :=
+        [others => [others => 0]];
+   end record;
+   Icon_Cache : array (Cache_Index) of Icon_Cache_Entry;
+
+   procedure Draw_Icon_CVIF
+     (C      : Canvas;
+      R      : Rect;
+      Kind   : Node_Icon;
+      Accent : Color;
+      Light  : Boolean)
+   is
+      Edge : constant Natural := Natural'Min (R.w, R.h);
+      X0   : constant Natural := R.x + (R.w - Edge) / 2;
+      Y0   : constant Natural := R.y + (R.h - Edge) / 2;
+
+      procedure Blit_Cached (Slot : Cache_Index) is
+         P : Unsigned_32;
+         A : Unsigned_8;
+      begin
+         for PY in 0 .. Edge - 1 loop
+            for PX in 0 .. Edge - 1 loop
+               P := Icon_Cache (Slot).Pixels (PY, PX);
+               A := Unsigned_8 (Shift_Right (P, 24) and 16#FF#);
+               if A = 255 then
+                  Set_Pixel (C, X0 + PX, Y0 + PY, Color (P and 16#00FF_FFFF#));
+               elsif A > 0 then
+                  Blend_Pixel (C, X0 + PX, Y0 + PY, Color (P and 16#00FF_FFFF#), A);
+               end if;
+            end loop;
+         end loop;
+      end Blit_Cached;
+
+      procedure Emit (Cmds : VI.Command_Array; Ink_Col : Color) is
+      begin
+         if Edge <= Max_Cached_Edge then
+            declare
+               Hash : constant Unsigned_32 :=
+                 Unsigned_32 (Node_Icon'Pos (Kind)) * 31
+                 + Unsigned_32 (Edge) * 7
+                 + (if Light then 1 else 0)
+                 + (Unsigned_32 (Accent) xor Shift_Right (Unsigned_32 (Accent), 8));
+               Slot : constant Cache_Index := Cache_Index ((Hash mod Cache_Slots) + 1);
+               Buf  : ARGB_Bitmap (0 .. Edge - 1, 0 .. Edge - 1);
+            begin
+               VI.Rasterize (Cmds, Edge, Buf, Ink => Ink_Col);
+               Icon_Cache (Slot).Valid  := True;
+               Icon_Cache (Slot).Kind   := Kind;
+               Icon_Cache (Slot).Edge   := Edge;
+               Icon_Cache (Slot).Accent := Accent;
+               Icon_Cache (Slot).Light  := Light;
+               for PY in 0 .. Edge - 1 loop
+                  for PX in 0 .. Edge - 1 loop
+                     Icon_Cache (Slot).Pixels (PY, PX) := Buf (PY, PX);
+                  end loop;
+               end loop;
+               Blit_Cached (Slot);
+            end;
+         else
+            VI.Draw_Icon (C, R, Cmds, Ink => Ink_Col);
+         end if;
+      end Emit;
+
+      function U (V : Integer) return VI.Coord is (VI.Coord (V * VI.Unit_Scale));
+      function Pt (X, Y : Integer) return VI.Point is ((X => U (X), Y => U (Y)));
+      function Poly
+        (Verts : VI.Vertex_Array; Count : VI.Vertex_Count;
+         C0, C1 : Color; Axis : VI.Gradient_Axis := VI.Diagonal;
+         Sil : VI.Stroke_Width := 12) return VI.Command
+      is
+        ((Kind => VI.Shape_Polygon, Count => Count, Verts => Verts,
+          C0 => C0, C1 => C1, Axis => Axis, Alpha => 255, Silhouette => Sil, others => <>));
+      function RRect
+        (X, Y, W, H, Rad : Integer; C0, C1 : Color;
+         Axis : VI.Gradient_Axis := VI.Vertical;
+         Sil : VI.Stroke_Width := 10) return VI.Command
+      is
+        ((Kind => VI.Shape_RRect, X => U (X), Y => U (Y), W => U (W), H => U (H),
+          Radius => Natural (Rad * VI.Unit_Scale), C0 => C0, C1 => C1,
+          Axis => Axis, Alpha => 255, Silhouette => Sil, others => <>));
+      function Circ
+        (CX, CY, Rad : Integer; C0, C1 : Color;
+         Axis : VI.Gradient_Axis := VI.Diagonal;
+         Sil : VI.Stroke_Width := 10) return VI.Command
+      is
+        ((Kind => VI.Shape_Circle, X => U (CX), Y => U (CY),
+          Radius => Natural (Rad * VI.Unit_Scale), C0 => C0, C1 => C1,
+          Axis => Axis, Alpha => 255, Silhouette => Sil, others => <>));
+      function Line
+        (Verts : VI.Vertex_Array; Count : VI.Vertex_Count;
+         W_Px : Positive; Col : Color; Sil : VI.Stroke_Width := 0) return VI.Command
+      is
+        ((Kind => VI.Shape_Polyline, Count => Count, Verts => Verts,
+          Width => VI.Stroke_Width (W_Px * VI.Unit_Scale), C0 => Col, C1 => Col,
+          Alpha => 255, Silhouette => Sil, others => <>));
+
+      Hi        : constant Color := Mix_Color (16#FFFFFF#, Accent, (if Light then 35 else 42), 100);
+      Lo        : constant Color := Mix_Color (16#101820#, Accent, (if Light then 16 else 24), 100);
+      Metal_Top : constant Color := (if Light then 16#5C7088# else 16#EDF4FC#);
+      Metal_Bot : constant Color := (if Light then 16#36475C# else 16#A9BDD2#);
+      Track_C   : constant Color := (if Light then 16#8A9BB0# else 16#4F647B#);
+      Bezel_Top : constant Color := (if Light then 16#3D4E63# else 16#263344#);
+      Bezel_Bot : constant Color := (if Light then 16#253242# else 16#151D28#);
+      Ink_Col   : constant Color := (if Light then 16#1B2734# else 16#0C131B#);
+   begin
+      if Edge < 4 then
+         return;
+      end if;
+      --  Fast path: direct blit from fixed-size CVIF raster cache!
+      if Edge <= Max_Cached_Edge then
+         declare
+            Hash : constant Unsigned_32 :=
+              Unsigned_32 (Node_Icon'Pos (Kind)) * 31
+              + Unsigned_32 (Edge) * 7
+              + (if Light then 1 else 0)
+              + (Unsigned_32 (Accent) xor Shift_Right (Unsigned_32 (Accent), 8));
+            Slot : constant Cache_Index := Cache_Index ((Hash mod Cache_Slots) + 1);
+         begin
+            if Icon_Cache (Slot).Valid
+              and then Icon_Cache (Slot).Kind = Kind
+              and then Icon_Cache (Slot).Edge = Edge
+              and then Icon_Cache (Slot).Accent = Accent
+              and then Icon_Cache (Slot).Light = Light
+            then
+               Blit_Cached (Slot);
+               return;
+            end if;
+         end;
+      end if;
+      case Kind is
+         when Icon_Live =>
+            --  Precision faceted lightning bolt (vertical energy gradient + slate silhouette)
+            declare
+               V : constant VI.Vertex_Array :=
+                 (1 => Pt (27, 3),  2 => Pt (10, 26), 3 => Pt (23, 26),
+                  4 => Pt (18, 45), 5 => Pt (38, 20), 6 => Pt (25, 20),
+                  others => (0, 0));
+               Cmds : constant VI.Command_Array := (1 => Poly (V, 6, Hi, Lo, VI.Vertical, Sil => 14));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Frozen =>
+            --  Machined hexagonal crystal star with faceted center gem
+            declare
+               A1 : constant VI.Vertex_Array := (1 => Pt (24, 5),  2 => Pt (24, 43), others => (0, 0));
+               A2 : constant VI.Vertex_Array := (1 => Pt (7, 15),  2 => Pt (41, 33), others => (0, 0));
+               A3 : constant VI.Vertex_Array := (1 => Pt (41, 15), 2 => Pt (7, 33),  others => (0, 0));
+               Gem : constant VI.Vertex_Array :=
+                 (1 => Pt (24, 15), 2 => Pt (33, 24), 3 => Pt (24, 33), 4 => Pt (15, 24), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Line (A1, 2, 5, Accent, Sil => 8),
+                  2 => Line (A2, 2, 4, Metal_Top, Sil => 6),
+                  3 => Line (A3, 2, 4, Metal_Top, Sil => 6),
+                  4 => Poly (Gem, 4, Hi, Lo, VI.Diagonal, Sil => 10));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Stale | Icon_Run =>
+            --  Beveled precision play triangle
+            declare
+               V : constant VI.Vertex_Array :=
+                 (1 => Pt (11, 6), 2 => Pt (40, 24), 3 => Pt (11, 42), others => (0, 0));
+               Cmds : constant VI.Command_Array := (1 => Poly (V, 3, Hi, Lo, VI.Vertical, Sil => 14));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Input =>
+            --  Precision dual studio fader tracks with beveled machined sliders
+            declare
+               Cmds : constant VI.Command_Array :=
+                 (1 => RRect (4, 11, 40, 6, 3, Track_C, Track_C, VI.Vertical, Sil => 6),
+                  2 => RRect (4, 31, 40, 6, 3, Track_C, Track_C, VI.Vertical, Sil => 6),
+                  3 => RRect (24, 5, 13, 18, 4, Hi, Lo, VI.Vertical, Sil => 12),
+                  4 => RRect (10, 25, 13, 18, 4, Metal_Top, Metal_Bot, VI.Vertical, Sil => 12));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Table =>
+            --  Machined data grid slab (accent header cap + clean cell rows)
+            declare
+               Cmds : constant VI.Command_Array :=
+                 (1 => RRect (4, 5, 40, 38, 5, Bezel_Top, Bezel_Bot, VI.Vertical, Sil => 12),
+                  2 => RRect (7, 8, 34, 10, 3, Hi, Lo, VI.Vertical, Sil => 0),
+                  3 => RRect (7, 21, 15, 7, 2, Metal_Top, Metal_Bot, VI.Vertical, Sil => 0),
+                  4 => RRect (25, 21, 16, 7, 2, Track_C, Track_C, VI.Vertical, Sil => 0),
+                  5 => RRect (7, 31, 15, 7, 2, Metal_Top, Metal_Bot, VI.Vertical, Sil => 0),
+                  6 => RRect (25, 31, 16, 7, 2, Track_C, Track_C, VI.Vertical, Sil => 0));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Edit =>
+            --  Crisp diagonal drafting stylus with ferrule & sharp nib
+            declare
+               Body_V : constant VI.Vertex_Array :=
+                 (1 => Pt (30, 8), 2 => Pt (40, 18), 3 => Pt (19, 39), 4 => Pt (9, 29), others => (0, 0));
+               Cap_V : constant VI.Vertex_Array :=
+                 (1 => Pt (34, 4), 2 => Pt (44, 14), 3 => Pt (39, 19), 4 => Pt (29, 9), others => (0, 0));
+               Nib_V : constant VI.Vertex_Array :=
+                 (1 => Pt (9, 29), 2 => Pt (19, 39), 3 => Pt (5, 43), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Poly (Body_V, 4, Hi, Lo, VI.Diagonal, Sil => 12),
+                  2 => Poly (Cap_V, 4, Metal_Top, Metal_Bot, VI.Diagonal, Sil => 10),
+                  3 => Poly (Nib_V, 3, Metal_Top, Metal_Bot, VI.Diagonal, Sil => 10));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Filter =>
+            --  Tapered machined funnel
+            declare
+               V : constant VI.Vertex_Array :=
+                 (1 => Pt (5, 7),  2 => Pt (43, 7),  3 => Pt (43, 13),
+                  4 => Pt (29, 27), 5 => Pt (29, 42), 6 => Pt (19, 38),
+                  7 => Pt (19, 27), 8 => Pt (5, 13),  others => (0, 0));
+               Cmds : constant VI.Command_Array := (1 => Poly (V, 8, Hi, Lo, VI.Vertical, Sil => 12));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Process =>
+            --  Anodized mini console slab with crisp >_ prompt
+            declare
+               Chev : constant VI.Vertex_Array :=
+                 (1 => Pt (12, 15), 2 => Pt (22, 24), 3 => Pt (12, 33), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => RRect (4, 6, 40, 36, 6, Bezel_Top, Bezel_Bot, VI.Vertical, Sil => 12),
+                  2 => Line (Chev, 3, 5, Accent, Sil => 0),
+                  3 => RRect (24, 30, 14, 5, 2, Metal_Top, Metal_Bot, VI.Vertical, Sil => 0));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Stream =>
+            --  Twin smooth signal waveforms
+            declare
+               W1 : constant VI.Vertex_Array :=
+                 (1 => Pt (5, 19), 2 => Pt (16, 10), 3 => Pt (30, 22), 4 => Pt (43, 12), others => (0, 0));
+               W2 : constant VI.Vertex_Array :=
+                 (1 => Pt (5, 36), 2 => Pt (16, 27), 3 => Pt (30, 39), 4 => Pt (43, 29), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Line (W1, 4, 6, Accent, Sil => 8),
+                  2 => Line (W2, 4, 5, Metal_Top, Sil => 6));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Error =>
+            --  Faceted alert diamond with precision exclamation mark
+            declare
+               Dia : constant VI.Vertex_Array :=
+                 (1 => Pt (24, 4), 2 => Pt (44, 24), 3 => Pt (24, 44), 4 => Pt (4, 24), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Poly (Dia, 4, Hi, Lo, VI.Vertical, Sil => 12),
+                  2 => RRect (21, 13, 6, 14, 2, 16#FFFFFF#, 16#E8F0F8#, VI.Vertical, Sil => 0),
+                  3 => Circ (24, 34, 3, 16#FFFFFF#, 16#E8F0F8#, VI.Vertical, Sil => 0));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Tidy =>
+            --  Aligned 3-node DAG schematic with connecting wire
+            declare
+               Wire : constant VI.Vertex_Array :=
+                 (1 => Pt (17, 24), 2 => Pt (28, 14), others => (0, 0));
+               Wire2 : constant VI.Vertex_Array :=
+                 (1 => Pt (17, 24), 2 => Pt (28, 34), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Line (Wire, 2, 4, Track_C, Sil => 0),
+                  2 => Line (Wire2, 2, 4, Track_C, Sil => 0),
+                  3 => RRect (4, 16, 14, 16, 4, Hi, Lo, VI.Vertical, Sil => 10),
+                  4 => RRect (27, 6, 17, 14, 4, Metal_Top, Metal_Bot, VI.Vertical, Sil => 10),
+                  5 => RRect (27, 28, 17, 14, 4, Metal_Top, Metal_Bot, VI.Vertical, Sil => 10));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Zoom_In | Icon_Add =>
+            declare
+               Cmds : constant VI.Command_Array :=
+                 (1 => RRect (20, 7, 8, 34, 3, Hi, Lo, VI.Vertical, Sil => 8),
+                  2 => RRect (7, 20, 34, 8, 3, Hi, Lo, VI.Vertical, Sil => 8));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Zoom_Out =>
+            --  Bold 9-unit bar stays razor-crisp even at 50% zoom
+            declare
+               Cmds : constant VI.Command_Array :=
+                 (1 => RRect (7, 19, 34, 10, 3, Hi, Lo, VI.Vertical, Sil => 8));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Fit =>
+            --  Four CAD viewport reticle corners + center target
+            declare
+               TL : constant VI.Vertex_Array := (1 => Pt (7, 17), 2 => Pt (7, 7), 3 => Pt (17, 7), others => (0, 0));
+               TR : constant VI.Vertex_Array := (1 => Pt (31, 7), 2 => Pt (41, 7), 3 => Pt (41, 17), others => (0, 0));
+               BL : constant VI.Vertex_Array := (1 => Pt (7, 31), 2 => Pt (7, 41), 3 => Pt (17, 41), others => (0, 0));
+               BR : constant VI.Vertex_Array := (1 => Pt (31, 41), 2 => Pt (41, 41), 3 => Pt (41, 31), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Line (TL, 3, 5, Accent, Sil => 6),
+                  2 => Line (TR, 3, 5, Accent, Sil => 6),
+                  3 => Line (BL, 3, 5, Accent, Sil => 6),
+                  4 => Line (BR, 3, 5, Accent, Sil => 6),
+                  5 => RRect (17, 17, 14, 14, 3, Metal_Top, Metal_Bot, VI.Diagonal, Sil => 8));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Pin =>
+            --  Machined pushpin (rounded head + metallic flange + tapered needle)
+            declare
+               Needle : constant VI.Vertex_Array :=
+                 (1 => Pt (21, 27), 2 => Pt (27, 27), 3 => Pt (24, 44), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Poly (Needle, 3, Metal_Top, Metal_Bot, VI.Vertical, Sil => 8),
+                  2 => RRect (15, 6, 18, 15, 4, Hi, Lo, VI.Vertical, Sil => 10),
+                  3 => RRect (10, 20, 28, 7, 3, Metal_Top, Metal_Bot, VI.Vertical, Sil => 10));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Sort_Asc =>
+            declare
+               V : constant VI.Vertex_Array :=
+                 (1 => Pt (24, 12), 2 => Pt (40, 34), 3 => Pt (8, 34), others => (0, 0));
+               Cmds : constant VI.Command_Array := (1 => Poly (V, 3, Hi, Lo, VI.Vertical, Sil => 8));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Sort_Desc =>
+            declare
+               V : constant VI.Vertex_Array :=
+                 (1 => Pt (8, 14), 2 => Pt (40, 14), 3 => Pt (24, 36), others => (0, 0));
+               Cmds : constant VI.Command_Array := (1 => Poly (V, 3, Hi, Lo, VI.Vertical, Sil => 8));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Expand =>
+            --  Diagonal opposing expand arrows
+            declare
+               S1 : constant VI.Vertex_Array := (1 => Pt (38, 10), 2 => Pt (26, 22), others => (0, 0));
+               S2 : constant VI.Vertex_Array := (1 => Pt (10, 38), 2 => Pt (22, 26), others => (0, 0));
+               A1 : constant VI.Vertex_Array :=
+                 (1 => Pt (24, 7), 2 => Pt (41, 7), 3 => Pt (41, 24), others => (0, 0));
+               A2 : constant VI.Vertex_Array :=
+                 (1 => Pt (7, 24), 2 => Pt (7, 41), 3 => Pt (24, 41), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Line (S1, 2, 5, Metal_Top, Sil => 6),
+                  2 => Line (S2, 2, 5, Metal_Top, Sil => 6),
+                  3 => Poly (A1, 3, Hi, Lo, VI.Diagonal, Sil => 8),
+                  4 => Poly (A2, 3, Hi, Lo, VI.Diagonal, Sil => 8));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Delete =>
+            --  Crisp anti-aliased precision X
+            declare
+               D1 : constant VI.Vertex_Array := (1 => Pt (10, 10), 2 => Pt (38, 38), others => (0, 0));
+               D2 : constant VI.Vertex_Array := (1 => Pt (38, 10), 2 => Pt (10, 38), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Line (D1, 2, 7, Accent, Sil => 8),
+                  2 => Line (D2, 2, 7, Accent, Sil => 8));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Undo =>
+            --  Crisp curved return arrow
+            declare
+               Arc : constant VI.Vertex_Array :=
+                 (1 => Pt (15, 17), 2 => Pt (34, 17), 3 => Pt (39, 23),
+                  4 => Pt (39, 32), 5 => Pt (33, 37), 6 => Pt (18, 37), others => (0, 0));
+               Head : constant VI.Vertex_Array :=
+                 (1 => Pt (6, 17), 2 => Pt (20, 6), 3 => Pt (20, 28), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Line (Arc, 6, 6, Accent, Sil => 8),
+                  2 => Poly (Head, 3, Hi, Lo, VI.Vertical, Sil => 8));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Shield =>
+            declare
+               Sh : constant VI.Vertex_Array :=
+                 (1 => Pt (24, 4), 2 => Pt (41, 11), 3 => Pt (39, 28),
+                  4 => Pt (24, 44), 5 => Pt (9, 28), 6 => Pt (7, 11), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Poly (Sh, 6, Hi, Lo, VI.Vertical, Sil => 12),
+                  2 => RRect (21, 14, 6, 16, 2, Metal_Top, Metal_Bot, VI.Vertical, Sil => 0));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Lock =>
+            declare
+               Shackle : constant VI.Vertex_Array :=
+                 (1 => Pt (15, 22), 2 => Pt (15, 11), 3 => Pt (24, 6),
+                  4 => Pt (33, 11), 5 => Pt (33, 22), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Line (Shackle, 5, 5, Metal_Top, Sil => 8),
+                  2 => RRect (9, 21, 30, 22, 5, Hi, Lo, VI.Vertical, Sil => 12),
+                  3 => Circ (24, 32, 4, Bezel_Bot, Bezel_Bot, VI.Solid, Sil => 0));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Globe =>
+            declare
+               Eq : constant VI.Vertex_Array := (1 => Pt (8, 24), 2 => Pt (40, 24), others => (0, 0));
+               Me : constant VI.Vertex_Array := (1 => Pt (24, 8), 2 => Pt (24, 40), others => (0, 0));
+               Cmds : constant VI.Command_Array :=
+                 (1 => Circ (24, 24, 18, Hi, Lo, VI.Diagonal, Sil => 12),
+                  2 => Line (Eq, 2, 4, Metal_Top, Sil => 0),
+                  3 => Line (Me, 2, 4, Metal_Top, Sil => 0));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+
+         when Icon_Key =>
+            declare
+               Cmds : constant VI.Command_Array :=
+                 (1 => Circ (15, 24, 10, Hi, Lo, VI.Diagonal, Sil => 10),
+                  2 => Circ (15, 24, 4, Bezel_Bot, Bezel_Bot, VI.Solid, Sil => 0),
+                  3 => RRect (23, 21, 20, 6, 2, Hi, Lo, VI.Vertical, Sil => 8),
+                  4 => RRect (36, 26, 5, 8, 2, Hi, Lo, VI.Vertical, Sil => 6),
+                  5 => RRect (29, 26, 4, 6, 1, Hi, Lo, VI.Vertical, Sil => 6));
+            begin
+               Emit (Cmds, Ink_Col);
+            end;
+      end case;
+   end Draw_Icon_CVIF;
+
    procedure Draw_Icon
      (C      : Canvas;
       X, Y   : Natural;
       Kind   : Node_Icon;
       Accent : Color)
    is
-      procedure Dot (DX, DY : Natural; W, H : Positive; Col : Color := Accent) is
-      begin
-         Fill_Rect (C, (X + DX, Y + DY, W, H), Col);
-      end Dot;
-      Light : constant Color := 16#E8F0F8#;
+      R : constant Unsigned_32 := (Unsigned_32 (Accent) / 65536) mod 256;
+      G : constant Unsigned_32 := (Unsigned_32 (Accent) / 256) mod 256;
+      B : constant Unsigned_32 := Unsigned_32 (Accent) mod 256;
+      Light_Surface : constant Boolean := (R * 3 + G * 6 + B) < 1250;
    begin
-      case Kind is
-         when Icon_Live =>
-            --  Glowing lightning bolt
-            Dot (6, 0, 3, 2);
-            Dot (5, 2, 3, 2);
-            Dot (3, 4, 7, 2);
-            Dot (5, 6, 3, 2);
-            Dot (4, 8, 3, 2);
-            Dot (3, 10, 2, 2);
-         when Icon_Frozen =>
-            --  Crisp snowflake / crystal star
-            Dot (5, 0, 2, 12);
-            Dot (0, 5, 12, 2);
-            Dot (2, 2, 2, 2, Light);
-            Dot (8, 2, 2, 2, Light);
-            Dot (2, 8, 2, 2, Light);
-            Dot (8, 8, 2, 2, Light);
-            Dot (4, 4, 4, 4);
-         when Icon_Stale | Icon_Run =>
-            --  Solid play triangle
-            Dot (2, 1, 2, 10);
-            Dot (4, 2, 2, 8);
-            Dot (6, 3, 2, 6);
-            Dot (8, 4, 2, 4);
-            Dot (10, 5, 1, 2);
-         when Icon_Input =>
-            --  Two horizontal slider tracks with bright thumbs
-            Dot (0, 3, 12, 2, 16#4A6075#);
-            Dot (6, 1, 4, 6, Accent);
-            Dot (0, 8, 12, 2, 16#4A6075#);
-            Dot (2, 6, 4, 6, Light);
-         when Icon_Table =>
-            --  Crisp 3-row data grid
-            Dot (0, 1, 12, 3, Accent);
-            Dot (0, 5, 5, 2, Light);
-            Dot (6, 5, 6, 2, 16#7D94AA#);
-            Dot (0, 8, 5, 2, Light);
-            Dot (6, 8, 6, 2, 16#7D94AA#);
-            Dot (0, 11, 12, 1, 16#4A6075#);
-         when Icon_Edit =>
-            --  Diagonal golden pencil
-            Dot (8, 1, 3, 3, Light);
-            Dot (6, 3, 3, 3, Accent);
-            Dot (4, 5, 3, 3, Accent);
-            Dot (2, 7, 3, 3, Accent);
-            Dot (1, 9, 2, 2, 16#E0A860#);
-         when Icon_Filter =>
-            --  Funnel glyph
-            Dot (0, 1, 12, 2);
-            Dot (2, 3, 8, 2);
-            Dot (4, 5, 4, 3);
-            Dot (5, 8, 2, 4);
-         when Icon_Process =>
-            --  Terminal prompt >_
-            Dot (1, 2, 2, 2);
-            Dot (3, 4, 2, 2);
-            Dot (5, 5, 2, 2);
-            Dot (3, 7, 2, 2);
-            Dot (1, 9, 2, 2);
-            Dot (6, 9, 5, 2, Light);
-         when Icon_Stream =>
-            --  Flowing parallel wave chevrons
-            Dot (1, 2, 4, 2);
-            Dot (5, 4, 4, 2);
-            Dot (9, 2, 2, 2);
-            Dot (1, 7, 4, 2, Light);
-            Dot (5, 9, 4, 2, Light);
-            Dot (9, 7, 2, 2, Light);
-         when Icon_Error =>
-            --  Alert diamond with !
-            Dot (4, 1, 4, 2);
-            Dot (2, 3, 8, 6);
-            Dot (4, 9, 4, 2);
-            Dot (5, 3, 2, 4, 16#1B1417#);
-            Dot (5, 8, 2, 2, 16#1B1417#);
-         when Icon_Tidy =>
-            --  Aligned 3-node DAG layout icon
-            Dot (0, 4, 4, 4, Accent);
-            Dot (4, 5, 3, 2, 16#7D94AA#);
-            Dot (7, 1, 5, 4, Light);
-            Dot (7, 7, 5, 4, Light);
-         when Icon_Zoom_In =>
-            Dot (5, 1, 2, 10);
-            Dot (1, 5, 10, 2);
-         when Icon_Zoom_Out =>
-            Dot (1, 5, 10, 2);
-         when Icon_Fit =>
-            --  Four corner brackets
-            Dot (0, 0, 4, 2); Dot (0, 0, 2, 4);
-            Dot (8, 0, 4, 2); Dot (10, 0, 2, 4);
-            Dot (0, 10, 4, 2); Dot (0, 8, 2, 4);
-            Dot (8, 10, 4, 2); Dot (10, 8, 2, 4);
-            Dot (4, 4, 4, 4, Light);
-         when Icon_Add =>
-            Dot (5, 1, 2, 10);
-            Dot (1, 5, 10, 2);
-         when Icon_Pin =>
-            --  Thumbtack / pin diamond
-            Dot (4, 1, 4, 4);
-            Dot (2, 5, 8, 2, Light);
-            Dot (5, 7, 2, 4);
-         when Icon_Sort_Asc =>
-            Dot (5, 2, 2, 2);
-            Dot (3, 4, 6, 2);
-            Dot (1, 6, 10, 2);
-         when Icon_Sort_Desc =>
-            Dot (1, 3, 10, 2);
-            Dot (3, 5, 6, 2);
-            Dot (5, 7, 2, 2);
-         when Icon_Expand =>
-            --  Diagonal expand corners (top-right + bottom-left arrows)
-            Dot (6, 1, 5, 2); Dot (9, 1, 2, 5);
-            Dot (7, 4, 2, 2, Light);
-            Dot (1, 9, 5, 2); Dot (1, 6, 2, 5);
-            Dot (3, 7, 2, 2, Light);
-         when Icon_Delete =>
-            --  Crisp 10x10 X mark
-            for K in 0 .. 7 loop
-               Dot (2 + K, 2 + K, 2, 2);
-               Dot (9 - K, 2 + K, 2, 2);
-            end loop;
-         when Icon_Undo =>
-            --  Curved left-pointing undo arrow
-            Dot (3, 1, 2, 2);
-            Dot (1, 3, 4, 2);
-            Dot (3, 5, 2, 2);
-            Dot (4, 3, 6, 2);
-            Dot (9, 4, 2, 5);
-            Dot (5, 8, 5, 2);
-         when Icon_Shield =>
-            --  Protective shield glyph (trust membrane / isolated zone)
-            Dot (2, 1, 8, 2);
-            Dot (1, 3, 10, 4);
-            Dot (2, 7, 8, 2);
-            Dot (4, 9, 4, 2);
-            Dot (5, 11, 2, 1);
-            Dot (5, 4, 2, 3, Light);
-         when Icon_Lock =>
-            --  Padlock glyph (offline / key-locked vault)
-            Dot (3, 1, 6, 2, Light);
-            Dot (3, 3, 2, 2, Light);
-            Dot (7, 3, 2, 2, Light);
-            Dot (2, 5, 8, 6);
-            Dot (5, 7, 2, 2, Light);
-         when Icon_Globe =>
-            --  Network globe glyph (online / web compartment)
-            Dot (3, 1, 6, 2);
-            Dot (1, 3, 10, 6);
-            Dot (3, 9, 6, 2);
-            Dot (2, 5, 8, 2, Light);
-            Dot (5, 2, 2, 8, Light);
-         when Icon_Key =>
-            --  Hardware / passphrase key glyph
-            Dot (1, 3, 5, 5);
-            Dot (2, 4, 3, 3, Light);
-            Dot (6, 5, 5, 2);
-            Dot (9, 7, 2, 2);
-            Dot (7, 7, 1, 2);
-      end case;
+      Draw_Icon_CVIF (C, (X, Y, 12, 12), Kind, Accent, Light_Surface);
    end Draw_Icon;
 
    procedure Draw_Icon_Button
@@ -565,15 +947,18 @@ package body CuBit.UI.Node_Graphs is
          elsif Active then Button_Active
          elsif Hot then Button_Hot
          else Button_Normal);
-      IX : constant Natural := R.x + (if R.w > 12 then (R.w - 12) / 2 else 0);
-      IY : constant Natural := R.y + (if R.h > 12 then (R.h - 12) / 2 else 0);
+      Light : constant Boolean := Is_Light (Colors);
+      Edge  : constant Natural :=
+        (if R.w >= 20 and then R.h >= 20 then 13 else 12);
+      IX : constant Natural := R.x + (if R.w > Edge then (R.w - Edge) / 2 else 0);
+      IY : constant Natural := R.y + (if R.h > Edge then (R.h - Edge) / 2 else 0);
    begin
       Draw_Button_Frame (C, R, Colors, Style);
-      Draw_Icon (C, IX, IY, Kind, Accent);
+      Draw_Icon_CVIF (C, (IX, IY, Edge, Edge), Kind, Accent, Light);
    end Draw_Icon_Button;
 
    ---------------------------------------------------------------------------
-   --  Antialiased circular 3D beveled port socket (smooth 7px diameter)
+   --  Instrument-grade machined port socket (metallic bezel + luminous core)
    ---------------------------------------------------------------------------
    procedure Draw_Port
      (C      : Canvas;
@@ -582,28 +967,40 @@ package body CuBit.UI.Node_Graphs is
       Fill   : Color;
       Hot    : Boolean := False)
    is
-      Ring_Dark : constant Color := 16#0E141C#;
-      Ring_Hi   : constant Color := (if Hot then 16#FFFFFF# else 16#D4E4F4#);
-      --  Squared radii in 16x16 quarter-pixel units (1.0 px = 16, R^2 = 256).
-      R_Outer : constant Integer := (if Hot then 62 else 54);  --  ~3.8px / ~3.4px
-      R_Inner : constant Integer := (if Hot then 44 else 38);  --  ~2.75px / ~2.35px
+      Bezel_Col  : constant Color := 16#121A24#;
+      Collar_Col : constant Color := (if Hot then 16#FFFFFF# else 16#DCE8F4#);
+      R_Glow     : constant Integer := 82;                      --  ~5.1px soft hover halo
+      R_Outer    : constant Integer := (if Hot then 66 else 58); --  ~4.1px / ~3.6px
+      R_Collar   : constant Integer := (if Hot then 52 else 44); --  ~3.25px / ~2.75px
+      R_Core     : constant Integer := (if Hot then 38 else 32); --  ~2.4px / ~2.0px
    begin
-      if CX < Integer (Bounds.x) + 4 or else CX + 4 > Integer (Bounds.x + Bounds.w)
-        or else CY < Integer (Bounds.y) + 4 or else CY + 4 > Integer (Bounds.y + Bounds.h)
+      if CX < Integer (Bounds.x) + 5 or else CX + 5 > Integer (Bounds.x + Bounds.w)
+        or else CY < Integer (Bounds.y) + 5 or else CY + 5 > Integer (Bounds.y + Bounds.h)
       then
          return;
       end if;
-      for DY in -4 .. 4 loop
-         for DX in -4 .. 4 loop
+      for DY in -5 .. 5 loop
+         for DX in -5 .. 5 loop
             declare
-               Dist : constant Integer := Integer (ISqrt (Integer_64 ((DX * 16) * (DX * 16) + (DY * 16) * (DY * 16))));
+               Dist : constant Integer :=
+                 Integer (ISqrt (Integer_64 ((DX * 16) * (DX * 16) + (DY * 16) * (DY * 16))));
+               Glow_Cov : constant Integer :=
+                 (if Hot then Integer'Max (0, Integer'Min (95, ((R_Glow - Dist) * 95) / 24)) else 0);
                Out_Cov : constant Integer :=
                  Integer'Max (0, Integer'Min (255, ((R_Outer + 8 - Dist) * 255) / 16));
+               Col_Cov : constant Integer :=
+                 Integer'Max (0, Integer'Min (255, ((R_Collar + 8 - Dist) * 255) / 16));
                In_Cov  : constant Integer :=
-                 Integer'Max (0, Integer'Min (255, ((R_Inner + 8 - Dist) * 255) / 16));
+                 Integer'Max (0, Integer'Min (255, ((R_Core + 8 - Dist) * 255) / 16));
             begin
+               if Glow_Cov > 0 and then Out_Cov < 255 then
+                  Blend_Clipped (C, Bounds, CX + DX, CY + DY, Fill, Unsigned_8 (Glow_Cov));
+               end if;
                if Out_Cov > 0 then
-                  Blend_Clipped (C, Bounds, CX + DX, CY + DY, Ring_Dark, Unsigned_8 (Out_Cov));
+                  Blend_Clipped (C, Bounds, CX + DX, CY + DY, Bezel_Col, Unsigned_8 (Out_Cov));
+               end if;
+               if Col_Cov > 0 then
+                  Blend_Clipped (C, Bounds, CX + DX, CY + DY, Collar_Col, Unsigned_8 (Col_Cov));
                end if;
                if In_Cov > 0 then
                   Blend_Clipped (C, Bounds, CX + DX, CY + DY, Fill, Unsigned_8 (In_Cov));
@@ -611,8 +1008,8 @@ package body CuBit.UI.Node_Graphs is
             end;
          end loop;
       end loop;
-      --  Soft specular glint top-left of socket core
-      Blend_Clipped (C, Bounds, CX - 1, CY - 1, Ring_Hi, 180);
+      --  Crisp top-left specular pinpoint
+      Blend_Clipped (C, Bounds, CX - 1, CY - 1, 16#FFFFFF#, 200);
    end Draw_Port;
 
    ---------------------------------------------------------------------------
@@ -675,14 +1072,20 @@ package body CuBit.UI.Node_Graphs is
             NY : constant Integer := Integer ((B0 * P0Y + B1 * P1Y + B2 * P2Y + B3 * P3Y) / Denom);
             Last_Seg : constant Boolean := S = Steps;
          begin
-            --  Subtle soft drop shadow (+1.25 px below)
+            --  Subtle soft drop shadow (+1.5 px below)
             Draw_AA_Segment
-              (C, Active, Prev_X, Prev_Y + 320, NX, NY + 320,
-               Shadow_Col, Opacity => 64, Wide => False, Include_End => Last_Seg);
-            --  Sleek antialiased wire (~1.15 px normal; ~1.7 px luminous when hot)
+              (C, Active, Prev_X, Prev_Y + 384, NX, NY + 384,
+               Shadow_Col, Opacity => (if Hot then 82 else 54), Wide => Hot, Include_End => Last_Seg);
+            --  Subtle luminous halo when hot
+            if Hot then
+               Draw_AA_Segment
+                 (C, Active, Prev_X, Prev_Y, NX, NY,
+                  Wire_Color, Opacity => 85, Wide => True, Include_End => Last_Seg);
+            end if;
+            --  Machined antialiased wire (crisp ~1.5px; ~1.8px luminous when hot)
             Draw_AA_Segment
               (C, Active, Prev_X, Prev_Y, NX, NY,
-               Wire_Color, Opacity => (if Hot then 255 else 235), Wide => Hot, Include_End => Last_Seg);
+               Wire_Color, Opacity => (if Hot then 255 else 240), Wide => True, Include_End => Last_Seg);
             if S = Steps / 2 then
                Mid_X := NX;
                Mid_Y := NY;
@@ -694,7 +1097,7 @@ package body CuBit.UI.Node_Graphs is
          end;
       end loop;
 
-      --  Tangent-aligned sleek antialiased directional flow chevron at t = 0.5
+      --  Precision tangent-aligned filled AA directional arrowhead at t = 0.5
       declare
          Len : constant Integer_64 :=
            ISqrt (Integer_64 (Tan_X) * Integer_64 (Tan_X) + Integer_64 (Tan_Y) * Integer_64 (Tan_Y));
@@ -706,15 +1109,25 @@ package body CuBit.UI.Node_Graphs is
                UY : constant Integer := Integer ((Integer_64 (Tan_Y) * 256) / Len);
                PX : constant Integer := -UY;
                PY : constant Integer := UX;
-               Tip_X : constant Integer := Mid_X + (UX * 3) / 2;
-               Tip_Y : constant Integer := Mid_Y + (UY * 3) / 2;
-               W1_X  : constant Integer := Mid_X - (UX * 5) / 2 + (PX * 11) / 4;
-               W1_Y  : constant Integer := Mid_Y - (UY * 5) / 2 + (PY * 11) / 4;
-               W2_X  : constant Integer := Mid_X - (UX * 5) / 2 - (PX * 11) / 4;
-               W2_Y  : constant Integer := Mid_Y - (UY * 5) / 2 - (PY * 11) / 4;
+               Tip_X  : constant Integer := Mid_X + (UX * 5) / 2;
+               Tip_Y  : constant Integer := Mid_Y + (UY * 5) / 2;
+               Tail_X : constant Integer := Mid_X - (UX * 5) / 2;
+               Tail_Y : constant Integer := Mid_Y - (UY * 5) / 2;
+               W1_X   : constant Integer := Tail_X + (PX * 13) / 4;
+               W1_Y   : constant Integer := Tail_Y + (PY * 13) / 4;
+               W2_X   : constant Integer := Tail_X - (PX * 13) / 4;
+               W2_Y   : constant Integer := Tail_Y - (PY * 13) / 4;
+               --  Mid-wing fill line for a solid precision chevron arrowhead
+               M1_X   : constant Integer := Mid_X - UX + (PX * 7) / 4;
+               M1_Y   : constant Integer := Mid_Y - UY + (PY * 7) / 4;
+               M2_X   : constant Integer := Mid_X - UX - (PX * 7) / 4;
+               M2_Y   : constant Integer := Mid_Y - UY - (PY * 7) / 4;
             begin
-               Draw_AA_Segment (C, Active, W1_X, W1_Y, Tip_X, Tip_Y, Wire_Color, Opacity => 240, Wide => False, Include_End => True);
-               Draw_AA_Segment (C, Active, W2_X, W2_Y, Tip_X, Tip_Y, Wire_Color, Opacity => 240, Wide => False, Include_End => True);
+               Draw_AA_Segment (C, Active, W1_X, W1_Y, Tip_X, Tip_Y, Wire_Color, Opacity => 255, Wide => False, Include_End => True);
+               Draw_AA_Segment (C, Active, W2_X, W2_Y, Tip_X, Tip_Y, Wire_Color, Opacity => 255, Wide => False, Include_End => True);
+               Draw_AA_Segment (C, Active, M1_X, M1_Y, Tip_X, Tip_Y, Wire_Color, Opacity => 235, Wide => False, Include_End => True);
+               Draw_AA_Segment (C, Active, M2_X, M2_Y, Tip_X, Tip_Y, Wire_Color, Opacity => 235, Wide => False, Include_End => True);
+               Draw_AA_Segment (C, Active, W1_X, W1_Y, W2_X, W2_Y, Wire_Color, Opacity => 220, Wide => False, Include_End => True);
             end;
          end if;
       end;
@@ -878,12 +1291,22 @@ package body CuBit.UI.Node_Graphs is
                         else Mix_Color (Accent, 16#141B24#, 20, 100));
                      PC      : constant Canvas := With_Clip (C, PR);
                      Text_Y  : constant Natural := PR.y + (PR.h - Line_H) / 2;
+                     Rim_C   : constant Color :=
+                       (if Light then Mix_Color (Accent, 16#94A3B4#, 42, 100)
+                        else Mix_Color (Accent, 16#4B5B6E#, 55, 100));
+                     Hi_C    : constant Color :=
+                       (if Light then 16#FFFFFF# else Mix_Color (16#FFFFFF#, Top_C, 18, 100));
                   begin
-                     Fill_Vertical_Gradient (PC, PR, Top_C, Bot_C);
-                     Stroke_Rect (PC, PR, Colors.highlight, Colors.darkShadow);
-                     Fill_Rect (PC, (PR.x + 1, PR.y + 1, 3, PR.h - 2), Accent);
+                     Draw_Soft_Node_Shadow (C, Active, PX0, PY0, Pill_W, Pill_H, Light, Selected => False);
+                     Draw_Machined_Box
+                       (PC, PR,
+                        topFill => Top_C, bottomFill => Bot_C,
+                        borderTop => Rim_C, borderBottom => Rim_C,
+                        innerTop => Hi_C, hasInnerTop => True,
+                        radius => 2);
+                     Fill_Rect (PC, (PR.x + 2, PR.y + 3, 3, (if PR.h > 6 then PR.h - 6 else 1)), Accent);
                      Draw_Styled_Text_Transparent
-                       (PC, PR.x + 8, Text_Y, Full_Lbl,
+                       (PC, PR.x + 9, Text_Y, Full_Lbl,
                         (if Light then Colors.text else Colors.selectionText),
                         Emphasis_Face, Superscript_Size);
                   end;
@@ -920,7 +1343,7 @@ package body CuBit.UI.Node_Graphs is
       SX : constant Integer := World_To_Screen_X (V, Bounds, World_X);
       SY : constant Integer := World_To_Screen_Y (V, Bounds, World_Y);
       SW, SH : Natural;
-      Header_H : constant Natural := 28;
+      Header_H : constant Natural := 30;
       Light  : constant Boolean := Is_Light (Colors);
       Accent : constant Color :=
         (if Accent_Override /= 0 then Accent_Override else Tone_Accent (Tone, Light));
@@ -958,7 +1381,7 @@ package body CuBit.UI.Node_Graphs is
          return;
       end if;
 
-      --  Screen-space visible frame for drop shadow and exterior metrics.
+      --  Screen-space visible frame for soft penumbra drop shadow and metrics.
       declare
          Active : constant Rect := Clamp_Rect (C, Bounds);
          FX : constant Natural := Natural (Integer'Max (Integer (Bounds.x), SX));
@@ -968,27 +1391,17 @@ package body CuBit.UI.Node_Graphs is
       begin
          if Is_Empty (Active)
            or else RX <= Integer (FX) + 4 or else BY <= Integer (FY) + 4
-           or else SX + Integer (SW) + 5 <= Integer (Active.x)
-           or else SX - 4 >= Integer (Active.x + Active.w)
-           or else SY + Integer (SH) + 5 <= Integer (Active.y)
-           or else SY - 4 >= Integer (Active.y + Active.h)
+           or else SX + Integer (SW) + 7 <= Integer (Active.x)
+           or else SX - 7 >= Integer (Active.x + Active.w)
+           or else SY + Integer (SH) + 10 <= Integer (Active.y)
+           or else SY - 6 >= Integer (Active.y + Active.h)
          then
             return;
          end if;
          Metrics.Frame := (x => FX, y => FY, w => Natural (RX - Integer (FX)), h => Natural (BY - Integer (FY)));
 
-         --  Soft 3D drop shadow offset (+3, +4) in screen space inside viewport
-         --  (drawn even when only the shadow strip intersects the repair clip).
-         if FX + Metrics.Frame.w + 3 <= Bounds.x + Bounds.w
-           and then FY + Metrics.Frame.h + 4 <= Bounds.y + Bounds.h
-         then
-            declare
-               Shadow : constant Color := (if Light then 16#C5D0DC# else 16#0C1018#);
-            begin
-               Fill_Rect (C, (FX + 3, FY + Metrics.Frame.h, Metrics.Frame.w, 4), Shadow);
-               Fill_Rect (C, (FX + Metrics.Frame.w, FY + 3, 3, Metrics.Frame.h + 1), Shadow);
-            end;
-         end if;
+         --  Precomputed soft penumbra shadow in screen space (zero floats, zero overdraw).
+         Draw_Soft_Node_Shadow (C, Active, SX, SY, SW, SH, Light, Selected => Selected);
       end;
 
       NC := Scaled_Sub_Canvas (C, Bounds, SX, SY, World_W, World_H, Z_Num, Z_Den);
@@ -998,7 +1411,7 @@ package body CuBit.UI.Node_Graphs is
       Metrics.Node_Canvas := NC;
       Metrics.Visible := True;
 
-      --  Everything inside the node draws at clean 100% logical scale onto NC!
+      --  Machined Alloy precision module drawn at 100% logical scale onto NC!
       declare
          FR : constant Rect := (x => 0, y => 0, w => World_W, h => World_H);
          Head_H : constant Natural := Natural'Min (Header_H, World_H);
@@ -1007,67 +1420,118 @@ package body CuBit.UI.Node_Graphs is
                                       h => (if Head_H > 2 then Head_H - 2 else 1));
          Body_Top_Y : constant Natural := Head_H;
          Body_H : constant Natural := (if World_H > Head_H + 4 then World_H - Head_H - 4 else 0);
-         Border_Light : constant Color :=
-           (if Selected then Accent elsif Hovered then Colors.highlight else Colors.edge);
-         Border_Dark : constant Color :=
-           (if Selected then Accent else Colors.darkShadow);
+         Outer_Rim : constant Color :=
+           (if Selected then Accent
+            elsif Hovered then (if Light then 16#7A8CA2# else 16#52657D#)
+            elsif Light then 16#AEBBD0#
+            else 16#344254#);
+         Top_Spec : constant Color :=
+           (if Light then 16#FFFFFF# else Mix_Color (16#FFFFFF#, Hdr_Top, 18, 100));
+         Header_Rule : constant Color :=
+           (if Light then 16#C8D3E0# else 16#2C394A#);
+         Body_Inner_R : constant Rect :=
+           (x => 1, y => Body_Top_Y + 1,
+            w => (if World_W > 2 then World_W - 2 else 1),
+            h => (if World_H > Body_Top_Y + 2 then World_H - Body_Top_Y - 2 else 0));
       begin
-         --  Body mild vertical gradient
-         Fill_Vertical_Gradient (NC, FR, Tone_Body_Top (Tone, Light), Tone_Body_Bottom (Tone, Light));
+         --  Outer machined rounded shell (3px AA corners, satin body fill, crisp hairline rim)
+         Draw_Machined_Box
+           (NC, FR,
+            topFill => Tone_Body_Top (Tone, Light),
+            bottomFill => Tone_Body_Bottom (Tone, Light),
+            borderTop => Outer_Rim,
+            borderBottom => Outer_Rim,
+            innerTop => Top_Spec,
+            hasInnerTop => True,
+            radius => 3);
 
-         --  Header mild vertical gradient
-         Fill_Vertical_Gradient (NC, Header_R, Hdr_Top, Hdr_Bot);
+         --  Machined satin header cap (preserves the 3px AA rounded top corners!)
+         if Head_H > 4 and then World_W > 8 then
+            Fill_Rect (NC, (3, 1, World_W - 6, 1), Top_Spec);
+            Fill_Rect (NC, (2, 2, World_W - 4, 1),
+                       (if Light then Mix_Color (16#FFFFFF#, Hdr_Top, 55, 100)
+                        else Mix_Color (16#FFFFFF#, Hdr_Top, 12, 100)));
+            Fill_Vertical_Gradient (NC, (1, 3, World_W - 2, Head_H - 3), Hdr_Top, Hdr_Bot);
+         end if;
 
          --  Subtle 1px header separator rule
-         if Body_Top_Y < World_H then
-            Fill_Rect (NC, (1, Body_Top_Y, (if World_W > 2 then World_W - 2 else 1), 1),
-                       (if Light then 16#C2CEDB# else 16#334254#));
+         if Body_Top_Y < World_H and then World_W > 2 then
+            Fill_Rect (NC, (1, Body_Top_Y, World_W - 2, 1), Header_Rule);
+            if Body_Inner_R.h > 0 then
+               Fill_Rect (NC, (1, Body_Top_Y + 1, World_W - 2, 1),
+                          (if Light then 16#FFFFFF# else Mix_Color (16#FFFFFF#, Tone_Body_Top (Tone, Light), 5, 100)));
+            end if;
          end if;
 
-         --  Left colored accent rail (3px wide, full height)
-         Fill_Rect (NC, (1, 1, 3, (if World_H > 2 then World_H - 2 else 1)), Accent);
-
-         --  3D raised beveled outer border
-         Stroke_Rect (NC, FR, Border_Light, Border_Dark);
-         if Selected and then World_W > 4 and then World_H > 4 then
-            Stroke_Rect (NC, (1, 1, World_W - 2, World_H - 2), Accent, Accent);
+         --  Inset precision semantic status rail (3px wide, tucked neatly inside the rounded corners)
+         if World_H > 8 then
+            Fill_Rect (NC, (2, 3, 3, World_H - 6), Accent);
          end if;
 
-         --  Header contents: colorful icon + [%N] pill + bold title + small type tag
+         --  Crisp inner accent halo on selection (clean machined ring instead of heavy neon block)
+         if Selected and then World_W > 6 and then World_H > 6 then
+            declare
+               Halo : constant Color :=
+                 (if Light then Mix_Color (Accent, Hdr_Top, 45, 100)
+                  else Mix_Color (Accent, Hdr_Top, 65, 100));
+            begin
+               Fill_Rect (NC, (3, 1, World_W - 6, 1), Halo);
+               Fill_Rect (NC, (3, World_H - 2, World_W - 6, 1), Halo);
+               Fill_Rect (NC, (1, 3, 1, World_H - 6), Halo);
+               Fill_Rect (NC, (World_W - 2, 3, 1, World_H - 6), Halo);
+            end;
+         end if;
+
+         --  Header contents: 14x14 CVIF vector icon + compact [%N] badge + title + type tag
          declare
             HC : constant Canvas := With_Clip (NC, Header_R);
-            Cursor_X : Natural := Header_R.x + 6;
+            Cursor_X : Natural := Header_R.x + 8;
             Text_Right : constant Natural :=
-              (if Header_R.w > Right_Reserve + 8
+              (if Header_R.w > Right_Reserve + 10
                then Header_R.x + Header_R.w - Right_Reserve
                else Header_R.x + Header_R.w);
-            Mid_Y : constant Natural :=
-              Header_R.y + (if Header_R.h > 12 then (Header_R.h - 12) / 2 else 0);
+            Icon_Edge : constant Natural := 14;
+            Icon_Y : constant Natural :=
+              Header_R.y + (if Header_R.h > Icon_Edge then (Header_R.h - Icon_Edge) / 2 else 0);
+            Badge_LH : constant Natural :=
+              Natural'Max (10, Styled_Line_Height (Emphasis_Face, Superscript_Size));
+            Title_LH : constant Natural :=
+              Natural'Max (12, Styled_Line_Height (Emphasis_Face, Body_Size));
+            Tag_LH : constant Natural :=
+              Natural'Max (10, Styled_Line_Height (Interface_Face, Superscript_Size));
          begin
-            if Header_R.w >= 28 then
-               Draw_Icon (HC, Cursor_X, Mid_Y, Icon, Accent);
-               Cursor_X := Cursor_X + 16;
+            if Header_R.w >= 30 then
+               Draw_Icon_CVIF (HC, (Cursor_X, Icon_Y, Icon_Edge, Icon_Edge), Icon, Accent, Light);
+               Cursor_X := Cursor_X + Icon_Edge + 7;
             end if;
 
             if Badge'Length > 0 and then Cursor_X + 24 < Text_Right then
                declare
-                  BW : constant Natural := Natural'Min (UI_Text_Width (Badge) + 10, Header_R.w / 2);
-                  BH : constant Natural := Natural'Min (18, (if Header_R.h > 2 then Header_R.h - 2 else Header_R.h));
-                  BY_Pos : constant Natural := Header_R.y + (if Header_R.h > BH then (Header_R.h - BH) / 2 else 0);
+                  Txt_W : constant Natural :=
+                    Styled_Text_Width (Badge, Emphasis_Face, Superscript_Size);
+                  BW : constant Natural := Natural'Min (Txt_W + 12, Header_R.w / 2);
+                  BH : constant Natural :=
+                    Natural'Min (Natural'Max (16, Badge_LH + 4),
+                                 (if Header_R.h > 6 then Header_R.h - 6 else Header_R.h));
+                  BY_Pos : constant Natural :=
+                    Header_R.y + (if Header_R.h > BH then (Header_R.h - BH) / 2 else 0);
                   BR : constant Rect := (Cursor_X, BY_Pos, BW, BH);
+                  B_Top : constant Color := (if Light then 16#FFFFFF# else 16#2D3A4C#);
+                  B_Bot : constant Color := (if Light then 16#E6EDF5# else 16#212C3B#);
+                  B_Rim : constant Color := (if Light then 16#AEBAC8# else 16#465870#);
+                  B_Hi  : constant Color := (if Light then 16#FFFFFF# else 16#4E6178#);
+                  TX : constant Natural := BR.x + (if BW > Txt_W then (BW - Txt_W) / 2 else 0);
+                  TY : constant Natural := BR.y + (if BH > Badge_LH then (BH - Badge_LH) / 2 else 0);
                begin
-                  Fill_Vertical_Gradient
+                  Draw_Machined_Box
                     (HC, BR,
-                     (if Light then 16#FFFFFF# else 16#35455C#),
-                     (if Light then 16#E3EBF3# else 16#263345#));
-                  Stroke_Rect
-                    (HC, BR,
-                     (if Light then 16#FFFFFF# else 16#657B96#),
-                     (if Light then 16#A8B7C7# else 16#121822#));
+                     topFill => B_Top, bottomFill => B_Bot,
+                     borderTop => B_Rim, borderBottom => B_Rim,
+                     innerTop => B_Hi, hasInnerTop => True,
+                     radius => 2);
                   Draw_Styled_Text_Transparent
-                    (HC, BR.x + 5, BR.y + (if BH > 14 then (BH - 14) / 2 else 0),
-                     Badge, Accent, Emphasis_Face, Body_Size);
-                  Cursor_X := Cursor_X + BW + 6;
+                    (HC, TX, TY, Badge, Accent, Emphasis_Face, Superscript_Size);
+                  Cursor_X := Cursor_X + BW + 7;
                end;
             end if;
 
@@ -1076,11 +1540,11 @@ package body CuBit.UI.Node_Graphs is
                   Avail : constant Natural := Text_Right - Cursor_X - 4;
                   Fitted : constant String := Fit_UI_Text (Title, Avail);
                   TY : constant Natural :=
-                    Header_R.y + (if Header_R.h > 15 then (Header_R.h - 15) / 2 else 0);
+                    Header_R.y + (if Header_R.h > Title_LH then (Header_R.h - Title_LH) / 2 else 0);
                begin
                   Draw_Styled_Text_Transparent
                     (HC, Cursor_X, TY, Fitted, Colors.text, Emphasis_Face, Body_Size);
-                  Cursor_X := Cursor_X + Emphasis_Text_Width (Fitted) + 6;
+                  Cursor_X := Cursor_X + Emphasis_Text_Width (Fitted) + 7;
                end;
             end if;
 
@@ -1089,7 +1553,7 @@ package body CuBit.UI.Node_Graphs is
                   Avail : constant Natural := Text_Right - Cursor_X - 4;
                   Fitted : constant String := Fit_UI_Text (Type_Tag, Avail);
                   TY : constant Natural :=
-                    Header_R.y + (if Header_R.h > 12 then (Header_R.h - 12) / 2 else 0);
+                    Header_R.y + (if Header_R.h > Tag_LH then (Header_R.h - Tag_LH) / 2 + 1 else 0);
                begin
                   Draw_Styled_Text_Transparent
                     (HC, Cursor_X, TY, Fitted, Colors.muted, Interface_Face, Superscript_Size);
@@ -1098,9 +1562,9 @@ package body CuBit.UI.Node_Graphs is
          end;
 
          Metrics.Header := Header_R;
-         if Body_H >= 6 and then World_W > 12 then
-            Metrics.Body_Area := (x => 7, y => Body_Top_Y + 3,
-                                  w => World_W - 11, h => Body_H - 2);
+         if Body_H >= 12 and then World_W > 24 then
+            Metrics.Body_Area := (x => 12, y => Body_Top_Y + 6,
+                                  w => World_W - 22, h => Body_H - 8);
          end if;
 
          --  Classic 3D beveled bottom-right resize grip (logical 14x14 corner handle).

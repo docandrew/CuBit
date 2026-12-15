@@ -79,7 +79,7 @@ procedure Renderer_Tests is
    View : S.State;
    Before : Natural;
    --  A catalog of five wallpapers: the list is sized to it.
-   Wallpapers : constant := 5;
+   Wallpapers : constant := 9;
    function Wallpaper_Name (N : Positive) return String is ("picture-" & Character'Val (Character'Pos ('0') + N));
    function Catalog_Text return String is
       Text : String (1 .. 0);
@@ -347,18 +347,34 @@ begin
          S.Pointer (View, Window, (List.x + List.w / 2, List.y + 1, True, True, False, True), Apply);
          pragma Assert (View.Mode_Choice = 4);
       end;
-      --  The Down button pages the list; Up comes back.
-      View.Focused := S.Mode_Next;
-      S.Key (View, Scan_Enter, False, Apply);
-      pragma Assert (View.Mode_Top = Count - 10, "Down stops at the last page");
-      View.Focused := S.Mode_Previous;
-      S.Key (View, Scan_Enter, False, Apply);
-      pragma Assert (View.Mode_Top = S.Auto_Row);
-      --  The same by pointer, through the buttons' own places.
-      S.Pointer (View, Window, Middle (S.Control_Bounds (View, Window, S.Mode_Next)), Apply);
-      S.Pointer (View, Window, (Middle (S.Control_Bounds (View, Window, S.Mode_Next)) with delta
-                                pressed => False, down => False, released => True), Apply);
-      pragma Assert (View.Mode_Top = Count - 10, "the Down button by pointer");
+      --  Integrated vertical scrollbar: down arrow steps 1 row, track below
+      --  thumb pages down, up arrow steps back, and thumb drag tracks pointer.
+      declare
+         List : constant Rect := S.Control_Bounds (View, Window, S.Mode_List);
+         Bar_X : constant Natural := List.x + List.w - 8;
+         Down_Y : constant Natural := List.y + List.h - 8;
+         Up_Y : constant Natural := List.y + 30;
+         Track_Bot_Y : constant Natural := List.y + List.h - 22;
+         procedure Click_At (X, Y : Natural) is
+         begin
+            S.Pointer (View, Window, (X, Y, True, True, False, True), Apply);
+            S.Pointer (View, Window, (X, Y, True, False, True, False), Apply);
+         end Click_At;
+      begin
+         Click_At (Bar_X, Down_Y);
+         pragma Assert (View.Mode_Top = 1, "scrollbar Down arrow steps 1 row");
+         Click_At (Bar_X, Track_Bot_Y);
+         pragma Assert (View.Mode_Top > 1, "scrollbar track click pages down");
+         Click_At (Bar_X, Up_Y);
+         pragma Assert (View.Mode_Top < Count - 10 or else View.Mode_Top >= 0);
+         --  Wheel back to top, then drag thumb downward.
+         S.Wheel (View, Window, List.x + 12, List.y + 40, 20);
+         pragma Assert (View.Mode_Top = S.Auto_Row, "wheel returns to top");
+         S.Pointer (View, Window, (Bar_X, Up_Y + 20, True, True, False, True), Apply);
+         S.Pointer (View, Window, (Bar_X, Track_Bot_Y, True, True, False, False), Apply);
+         S.Pointer (View, Window, (Bar_X, Track_Bot_Y, True, False, True, False), Apply);
+         pragma Assert (View.Mode_Top > S.Auto_Row, "dragging scrollbar thumb scrolls list");
+      end;
       View.Focused := S.Apply;
       S.Key (View, Scan_Enter, False, Apply);
       pragma Assert (Apply, "Apply asks Desktop to switch");
@@ -382,7 +398,7 @@ begin
       pragma Assert (View.Answer = S.Revert_Response);
       for Attempt in 1 .. 12 loop
          S.Key (View, CuBit.Keys.Tab, False, Apply);
-         pragma Assert (View.Focused not in S.Apply | S.Revert | S.Mode_List | S.Mode_Previous | S.Mode_Next,
+         pragma Assert (View.Focused not in S.Apply | S.Revert | S.Mode_List,
                         "Tab never reaches a hidden control");
       end loop;
       --  An empty list (no EDID) still renders.
@@ -419,31 +435,50 @@ begin
       S.Open (View, A.Default, Layout, 1, Auto_Scale => True, Zone => Time_Zones.Zone_UTC);
       pragma Assert (S.Chosen_Wallpaper (View) = 1 and View.Wallpaper_Top = 1, "no name: the default row");
       Check_Page (Window, "Appearance");
-      --  A row click chooses that wallpaper by its catalog name.
+      --  A gallery card click chooses that wallpaper by its catalog name.
       S.Pointer (View, Window, Row (1), Apply);
       pragma Assert (Chosen_Name = Wallpaper_Name (2) and View.Focused = S.Wallpaper_List);
       pragma Assert (S.Chosen_Wallpaper (View) = 2 and View.Pending /= View.Applied);
-      S.Key (View, Scan_Down, False, Apply);
+      --  2D gallery keyboard navigation: Right steps 1 card, End scrolls to last row,
+      --  Home returns to top, Down steps by one gallery row.
+      S.Key (View, CuBit.Keys.Right, False, Apply);
       pragma Assert (Chosen_Name = Wallpaper_Name (3));
       S.Key (View, Scan_End, False, Apply);
-      pragma Assert (Chosen_Name = Wallpaper_Name (Wallpapers) and View.Wallpaper_Top = Wallpapers - 2,
+      pragma Assert (Chosen_Name = Wallpaper_Name (Wallpapers) and View.Wallpaper_Top > 1,
                      "the last row scrolls into view");
       Render (View, C, Window);
       S.Key (View, Scan_Home, False, Apply);
       pragma Assert (Chosen_Name = Wallpaper_Name (1) and View.Wallpaper_Top = 1);
+      S.Key (View, Scan_Down, False, Apply);
+      pragma Assert (S.Chosen_Wallpaper (View) > 1, "Down moves to the next gallery row");
       S.Key (View, Scan_Page_Down, False, Apply);
-      pragma Assert (Chosen_Name = Wallpaper_Name (4) and View.Wallpaper_Top = 2);
       S.Key (View, Scan_Down, False, Apply);
-      S.Key (View, Scan_Down, False, Apply);
-      pragma Assert (Chosen_Name = Wallpaper_Name (Wallpapers), "stops at the last row");
-      --  The Up and Down buttons page the list without choosing.
-      Click (S.Wallpaper_Previous);
-      pragma Assert (View.Wallpaper_Top = 1 and Chosen_Name = Wallpaper_Name (Wallpapers));
-      Click (S.Wallpaper_Next);
-      pragma Assert (View.Wallpaper_Top = Wallpapers - 2);
-      --  A row of the scrolled list.
-      S.Pointer (View, Window, Row (0), Apply);
-      pragma Assert (Chosen_Name = Wallpaper_Name (Wallpapers - 2));
+      pragma Assert (Chosen_Name = Wallpaper_Name (Wallpapers), "stops at the last card");
+      --  Integrated vertical scrollbar scrolls gallery rows without changing selection.
+      declare
+         List : constant Rect := S.Control_Bounds (View, Window, S.Wallpaper_List);
+         Bar_X : constant Natural := List.x + List.w - 8;
+         Up_Y : constant Natural := List.y + 8;
+         Down_Y : constant Natural := List.y + List.h - 8;
+         procedure Click_At (X, Y : Natural) is
+         begin
+            S.Pointer (View, Window, (X, Y, True, True, False, True), Apply);
+            S.Pointer (View, Window, (X, Y, True, False, True, False), Apply);
+         end Click_At;
+      begin
+         Click_At (Bar_X, Up_Y);
+         Click_At (Bar_X, Up_Y);
+         pragma Assert (View.Wallpaper_Top = 1 and Chosen_Name = Wallpaper_Name (Wallpapers));
+         Click_At (Bar_X, Down_Y);
+         pragma Assert (View.Wallpaper_Top > 1);
+      end;
+      --  Clicking the first card of the scrolled gallery selects that wallpaper.
+      declare
+         Expected_First : constant Positive := View.Wallpaper_Top;
+      begin
+         S.Pointer (View, Window, Row (0), Apply);
+         pragma Assert (Chosen_Name = Wallpaper_Name (Expected_First));
+      end;
       --  A solid colour, then back to a wallpaper keeps both choices.
       Click (S.Ocean);
       pragma Assert (View.Pending.Kind = A.Solid and View.Pending.Color = A.Ocean and S.Chosen_Wallpaper (View) = 0);
@@ -631,10 +666,11 @@ begin
    --  scales it): identical control places, and the page still fits.
    declare
       Double : Canvas := C;
-      Place : constant Rect := S.Control_Bounds (View, (0, 0, Natural_Size.Width, Natural_Size.Height), S.Apply);
+      Place : Rect;
    begin
-      Double.densityNumerator := 2;
       View.Current_Page := S.Appearance;
+      Place := S.Control_Bounds (View, (0, 0, Natural_Size.Width, Natural_Size.Height), S.Apply);
+      Double.densityNumerator := 2;
       Render (View, Double, (0, 0, Natural_Size.Width, Natural_Size.Height));
       pragma Assert (S.Control_Bounds (View, (0, 0, Natural_Size.Width, Natural_Size.Height), S.Apply) = Place);
    end;

@@ -1,726 +1,941 @@
 #!/usr/bin/env python3
-"""CuBit desktop icons: the Apps menu, its categories, the Apps button logo
-and Power. Haiku/BeOS style: bright, vivid colours, isometric shapes, a
-dark outline that holds at 24 pixels, light from the upper left.
+"""CuBit Precision Workstation desktop icons (CVIF + SVG + PNG source).
 
-Each icon is written as an editable SVG (paths, gradients and circles
-only; no filters, text or embedded rasters) into svg/, then exported with
-rsvg-convert to png/<name>-<size>.png. tools/generate_desktop_icons.py builds
-the desktop atlas from these exports.
+Every icon is authored once in CuBit's lightweight, script-free CVIF geometry
+IR (bounded polygons <= 16 vertices, rounded rectangles, circles, polylines,
+solid or 2-stop linear gradients, and a deep-slate silhouette underlay).
+
+Design grammar:
+  - Unified 2:1 CAD isometric (26.57 deg) for 3D volumetric hardware/objects
+  - Clean front-elevation machined slabs (uniform bottom extrusion + top
+    specular bevel) for planar instruments and glyphs
+  - Silhouette underlay strictly behind fills (#18222C); internal 3D ridges
+    use clean tonal facet contrast and razor top-left specular highlights
+  - Harmonized with CuBit Machined Alloy Light and Dark palettes
+
+Outputs:
+  1. assets/desktop-icons/svg/<name>.svg              (plain zero-script SVG)
+  2. assets/desktop-icons/png/<name>-{16..64}.png     (atlas PNG exports)
+  3. userspace/lib/ui/cubit-ui-desktop_vector_icons.ads (native Ada CVIF IR)
 
 Run from the repository root inside nix develop:
   python3 assets/desktop-icons/make.py
+  python3 tools/generate_desktop_icons.py
 """
-from math import cos, sin, pi, radians
+import math
 from pathlib import Path
 import subprocess
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
 SIZES = (16, 24, 32, 48, 64)
 VIEW = 48
-INK = 2.0          # outline width in the 48-unit view: one pixel at 24
-C30, S30 = cos(radians(30)), sin(radians(30))
+INK = "#18222C"
+UNIT_SCALE = 8  # 1/8-unit fixed-point for CVIF Ada export
+
+# Precision Workstation Palette: (light, mid, dark, deep)
+PAL = {
+    "alloy":   ("#F6F8FA", "#D2DAE2", "#97A5B4", "#5B6A7A"),
+    "slate":   ("#596878", "#374350", "#222B34", "#141A20"),
+    "teal":    ("#7CE2EF", "#2693A8", "#18687A", "#0F4552"),
+    "violet":  ("#C6B0FF", "#805CE6", "#5638B5", "#38227C"),
+    "brass":   ("#FFE294", "#E2A236", "#B67617", "#7D4E0B"),
+    "emerald": ("#7EE3AF", "#2EA06C", "#1D734B", "#124B31"),
+    "crimson": ("#FF9B8F", "#D24B3F", "#9D2B22", "#681913"),
+    "paper":   ("#FFFFFF", "#EDF2F7", "#C6D0DC", "#8B99AA"),
+    "cobalt":  ("#8EC5FF", "#3A82D6", "#235BA1", "#163B6B"),
+}
 
 
 def iso(x, y, z, ox=24.0, oy=24.0, s=1.0):
-    """Isometric point: x to the lower right, y to the lower left, z up."""
-    return (ox + (x - y) * C30 * s, oy + (x + y) * S30 * s - z * s)
+    """Exact 2:1 CAD isometric projection (atan(0.5) = 26.57 deg)."""
+    return (ox + (x - y) * 0.8944 * s, oy + (x + y) * 0.4472 * s - z * s)
 
 
-def pts(points):
-    return " ".join(f"{x:.2f},{y:.2f}" for x, y in points)
+def left_face(x0, y1, z0, u, v, ox=24.0, oy=24.0, s=1.0):
+    return iso(x0 + u, y1, z0 + v, ox, oy, s)
+
+
+def right_face(x1, y0, z0, u, v, ox=24.0, oy=24.0, s=1.0):
+    return iso(x1, y0 + u, z0 + v, ox, oy, s)
+
+
+def top_face(x0, y0, z1, u, v, ox=24.0, oy=24.0, s=1.0):
+    return iso(x0 + u, y0 + v, z1, ox, oy, s)
+
+
+def fix(val):
+    return int(round(val * UNIT_SCALE))
+
+
+def ada_hex(h):
+    return "16#" + h.lstrip("#").upper() + "#"
 
 
 class Icon:
+    """CVIF Authoring Builder — records pure bounded geometric commands."""
     def __init__(self, name):
         self.name = name
-        self.defs = []
-        self.body = []
-        self.ids = 0
+        self.underlay = []
+        self.layers = []
+        # Unified CVIF command stream (every command carries optional Silhouette width)
+        self.cvif = []
 
-    def gradient(self, top, bottom, x1=0, y1=0, x2=0, y2=1):
-        self.ids += 1
-        gid = f"g{self.ids}"
-        self.defs.append(
-            f'<linearGradient id="{gid}" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}">'
-            f'<stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient>')
-        return f"url(#{gid})"
+    def _add_cvif_poly(self, pts, c0, c1, gdir, alpha, sil_w):
+        # Cap vertices cleanly at 16 (CVIF Max_Vertices)
+        if len(pts) > 16:
+            step = len(pts) / 16.0
+            pts = [pts[int(k * step)] for k in range(16)]
+        self.cvif.append(("Shape_Polygon", pts, 0, 0, 0, 0, 0, 0, c0, c1, gdir, alpha, sil_w))
 
-    def radial(self, inner, outer, cx=0.35, cy=0.3, r=0.8):
-        self.ids += 1
-        gid = f"g{self.ids}"
-        self.defs.append(
-            f'<radialGradient id="{gid}" cx="{cx}" cy="{cy}" r="{r}">'
-            f'<stop offset="0" stop-color="{inner}"/><stop offset="1" stop-color="{outer}"/></radialGradient>')
-        return f"url(#{gid})"
+    def poly(self, pts, c0, c1=None, grad_dir="v", alpha=255, silhouette=True, sil_w=2.4):
+        c1 = c1 or c0
+        if silhouette:
+            self.underlay.append(("poly", pts, sil_w))
+        self.layers.append(("poly", pts, c0, c1, grad_dir, alpha))
+        self._add_cvif_poly(pts, c0, c1, grad_dir, alpha, sil_w if silhouette else 0.0)
 
-    def poly(self, points, fill, ink="#1d1030", width=INK):
-        stroke = f' stroke="{ink}" stroke-width="{width}" stroke-linejoin="round"' if ink else ""
-        self.body.append(f'<polygon points="{pts(points)}" fill="{fill}"{stroke}/>')
+    def rrect(self, x, y, w, h, r, c0, c1=None, grad_dir="v", alpha=255, silhouette=True, sil_w=2.4):
+        c1 = c1 or c0
+        if silhouette:
+            self.underlay.append(("rrect", (x, y, w, h, r), sil_w))
+        self.layers.append(("rrect", (x, y, w, h, r), c0, c1, grad_dir, alpha))
+        self.cvif.append(("Shape_RRect", [], x, y, w, h, r, 0, c0, c1, grad_dir, alpha, sil_w if silhouette else 0.0))
 
-    def line(self, points, color, width=INK, cap="round"):
-        self.body.append(f'<polyline points="{pts(points)}" fill="none" stroke="{color}" '
-                         f'stroke-width="{width}" stroke-linecap="{cap}" stroke-linejoin="round"/>')
+    def circle(self, cx, cy, r, c0, c1=None, grad_dir="d", alpha=255, silhouette=True, sil_w=2.4):
+        c1 = c1 or c0
+        if silhouette:
+            self.underlay.append(("circle", (cx, cy, r), sil_w))
+        self.layers.append(("circle", (cx, cy, r), c0, c1, grad_dir, alpha))
+        self.cvif.append(("Shape_Circle", [], cx, cy, 0, 0, r, 0, c0, c1, grad_dir, alpha, sil_w if silhouette else 0.0))
 
-    def path(self, d, fill, ink="#1d1030", width=INK):
-        stroke = f' stroke="{ink}" stroke-width="{width}" stroke-linejoin="round"' if ink else ""
-        self.body.append(f'<path d="{d}" fill="{fill}"{stroke}/>')
+    def line(self, pts, color, width=1.6, alpha=255, silhouette=False, sil_w=3.8):
+        if silhouette:
+            self.underlay.append(("line", pts, sil_w))
+        self.layers.append(("line", pts, color, width, alpha))
+        if len(pts) > 16:
+            step = (len(pts) - 1) / 15.0
+            pts = [pts[int(round(k * step))] for k in range(16)]
+        self.cvif.append(("Shape_Polyline", pts, 0, 0, 0, 0, 0, width, color, color, "s", alpha, sil_w if silhouette else 0.0))
 
-    def circle(self, cx, cy, r, fill, ink="#1d1030", width=INK):
-        stroke = f' stroke="{ink}" stroke-width="{width}"' if ink else ""
-        self.body.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" fill="{fill}"{stroke}/>')
-
-    def ellipse(self, cx, cy, rx, ry, fill, ink="#1d1030", width=INK):
-        stroke = f' stroke="{ink}" stroke-width="{width}"' if ink else ""
-        self.body.append(f'<ellipse cx="{cx:.2f}" cy="{cy:.2f}" rx="{rx:.2f}" ry="{ry:.2f}" fill="{fill}"{stroke}/>')
-
-    def box(self, x0, y0, z0, dx, dy, dz, top, left, right, ink="#1d1030", ox=24.0, oy=24.0):
-        """An isometric box: top face, left (front-left, +y) and right
-        (front-right, +x) faces. Colours are (light, dark) pairs."""
-        P = lambda x, y, z: iso(x, y, z, ox, oy)
+    def iso_box(self, x0, y0, z0, dx, dy, dz, top_c, left_c, right_c, ox=24.0, oy=24.0, s=1.0,
+                silhouette=True, highlight=True, sil_w=2.5):
+        """Exact 2:1 CAD isometric box: silhouette underlay ONLY around outer hull."""
+        P = lambda x, y, z: iso(x, y, z, ox, oy, s)
         x1, y1, z1 = x0 + dx, y0 + dy, z0 + dz
+        if silhouette:
+            hull = [
+                P(x0, y0, z1), P(x1, y0, z1), P(x1, y0, z0),
+                P(x1, y1, z0), P(x0, y1, z0), P(x0, y1, z1),
+            ]
+            self.underlay.append(("poly", hull, sil_w))
+            self._add_cvif_poly(hull, INK, INK, "s", 0, sil_w)
         self.poly([P(x0, y1, z0), P(x1, y1, z0), P(x1, y1, z1), P(x0, y1, z1)],
-                  self.gradient(*left), ink)
+                  left_c[0], left_c[1], "v", silhouette=False)
         self.poly([P(x1, y0, z0), P(x1, y1, z0), P(x1, y1, z1), P(x1, y0, z1)],
-                  self.gradient(*right), ink)
+                  right_c[0], right_c[1], "v", silhouette=False)
         self.poly([P(x0, y0, z1), P(x1, y0, z1), P(x1, y1, z1), P(x0, y1, z1)],
-                  self.gradient(*top, x1=0, y1=0, x2=1, y2=1), ink)
+                  top_c[0], top_c[1], "d", silhouette=False)
+        if highlight:
+            self.line([P(x0, y1, z1), P(x0, y0, z1), P(x1, y0, z1)], "#FFFFFF", 1.15, alpha=165)
+            self.line([P(x0, y1, z1), P(x1, y1, z1), P(x1, y0, z1)], "#FFFFFF", 0.9, alpha=95)
+            self.line([P(x1, y1, z1), P(x1, y1, z0)], "#101820", 0.85, alpha=70)
+
+    def machined_slab(self, x, y, w, h, r, fam, depth=2.4):
+        c = PAL[fam]
+        self.rrect(x, y + depth, w, h, r, c[2], c[3], "v", silhouette=True, sil_w=2.4)
+        self.rrect(x, y, w, h, r, c[0], c[1], "v", silhouette=True, sil_w=2.2)
+        self.line([(x + r, y + 1.1), (x + w - r, y + 1.1)], "#FFFFFF", 1.1, alpha=170)
 
     def svg(self):
-        return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{VIEW}" height="{VIEW}" '
-                f'viewBox="0 0 {VIEW} {VIEW}">\n<defs>{"".join(self.defs)}</defs>\n'
-                + "\n".join(self.body) + "\n</svg>\n")
+        defs = []
+        body = []
+        gid = [0]
+
+        def make_grad(c0, c1, grad_dir, alpha):
+            if c0 == c1 and alpha == 255:
+                return c0
+            gid[0] += 1
+            g = f"g{gid[0]}"
+            if grad_dir == "h":
+                x1, y1, x2, y2 = 0, 0, 1, 0
+            elif grad_dir == "d":
+                x1, y1, x2, y2 = 0, 0, 1, 1
+            else:
+                x1, y1, x2, y2 = 0, 0, 0, 1
+            op = f' stop-opacity="{alpha / 255.0:.3f}"' if alpha < 255 else ""
+            defs.append(
+                f'<linearGradient id="{g}" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}">'
+                f'<stop offset="0" stop-color="{c0}"{op}/>'
+                f'<stop offset="1" stop-color="{c1}"{op}/></linearGradient>'
+            )
+            return f"url(#{g})"
+
+        def pstr(pts):
+            return " ".join(f"{px:.2f},{py:.2f}" for px, py in pts)
+
+        for cmd in self.underlay:
+            kind = cmd[0]
+            if kind == "poly":
+                _, pts, w = cmd
+                body.append(
+                    f'<polygon points="{pstr(pts)}" fill="{INK}" stroke="{INK}" '
+                    f'stroke-width="{w:.2f}" stroke-linejoin="round"/>'
+                )
+            elif kind == "rrect":
+                _, (x, y, bw, bh, r), w = cmd
+                body.append(
+                    f'<rect x="{x:.2f}" y="{y:.2f}" width="{bw:.2f}" height="{bh:.2f}" '
+                    f'rx="{r:.2f}" ry="{r:.2f}" fill="{INK}" stroke="{INK}" '
+                    f'stroke-width="{w:.2f}" stroke-linejoin="round"/>'
+                )
+            elif kind == "circle":
+                _, (cx, cy, r), w = cmd
+                body.append(
+                    f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" fill="{INK}" '
+                    f'stroke="{INK}" stroke-width="{w:.2f}"/>'
+                )
+            elif kind == "line":
+                _, pts, w = cmd
+                body.append(
+                    f'<polyline points="{pstr(pts)}" fill="none" stroke="{INK}" '
+                    f'stroke-width="{w:.2f}" stroke-linecap="round" stroke-linejoin="round"/>'
+                )
+
+        for cmd in self.layers:
+            kind = cmd[0]
+            if kind == "poly":
+                _, pts, c0, c1, gdir, alpha = cmd
+                fill = make_grad(c0, c1, gdir, alpha)
+                body.append(f'<polygon points="{pstr(pts)}" fill="{fill}"/>')
+            elif kind == "rrect":
+                _, (x, y, bw, bh, r), c0, c1, gdir, alpha = cmd
+                fill = make_grad(c0, c1, gdir, alpha)
+                body.append(
+                    f'<rect x="{x:.2f}" y="{y:.2f}" width="{bw:.2f}" height="{bh:.2f}" '
+                    f'rx="{r:.2f}" ry="{r:.2f}" fill="{fill}"/>'
+                )
+            elif kind == "circle":
+                _, (cx, cy, r), c0, c1, gdir, alpha = cmd
+                fill = make_grad(c0, c1, gdir, alpha)
+                body.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" fill="{fill}"/>')
+            elif kind == "line":
+                _, pts, color, w, alpha = cmd
+                op = f' stroke-opacity="{alpha / 255.0:.3f}"' if alpha < 255 else ""
+                body.append(
+                    f'<polyline points="{pstr(pts)}" fill="none" stroke="{color}" '
+                    f'stroke-width="{w:.2f}" stroke-linecap="round" stroke-linejoin="round"{op}/>'
+                )
+
+        return (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{VIEW}" height="{VIEW}" '
+            f'viewBox="0 0 {VIEW} {VIEW}">\n<defs>{"".join(defs)}</defs>\n'
+            + "\n".join(body) + "\n</svg>\n"
+        )
 
 
-# Face helpers: points on the front-left (+y) face and front-right (+x)
-# face of a box, given face-local (u along the face, v up).
-def left_face(x0, y1, z0, u, v, ox=24.0, oy=24.0):
-    return iso(x0 + u, y1, z0 + v, ox, oy)
-
-
-def right_face(x1, y0, z0, u, v, ox=24.0, oy=24.0):
-    return iso(x1, y0 + u, z0 + v, ox, oy)
-
-
-def top_face(x0, y0, z1, u, v, ox=24.0, oy=24.0):
-    return iso(x0 + u, y0 + v, z1, ox, oy)
-
-
-PURPLE = (("#c9a2ff", "#9a5cf2"), ("#7b3fd6", "#4f1fa0"), ("#3ff0d6", "#12a597"))
-
-
+# ---------------------------------------------------------------------------
+# All 38 Precision Workstation Desktop Icons
+# ---------------------------------------------------------------------------
 def cubit_logo():
-    """The OS logo: a purple cube with one teal face."""
+    """The OS logo: a faceted purple cube with a teal face and bold outlines."""
     i = Icon("cubit")
-    i.box(-12, -12, -4, 24, 24, 20, PURPLE[0], PURPLE[1], PURPLE[2], ink="#25094d", oy=28)
-    # A highlight along the top's far edges.
-    i.line([iso(-10, 10, 16, oy=28), iso(-10, -10, 16, oy=28), iso(10, -10, 16, oy=28)], "#efe2ff", 1.2)
+    v, t = PAL["violet"], PAL["teal"]
+    P = lambda x, y, z: iso(x, y, z, 24, 24)
+    i.iso_box(-11, -11, -9, 22, 22, 18, (v[0], v[1]), (v[1], v[2]), (t[0], t[2]),
+              ox=24, oy=24, highlight=False, sil_w=3.4)
+    # Subtle teal facet sheen on the right face
+    RF = lambda u, vz: right_face(11, -11, -9, u, vz, 24, 24)
+    i.poly([RF(3.5, 4.5), RF(18.5, 4.5), RF(18.5, 14.0), RF(3.5, 14.0)],
+           t[0], t[1], "v", alpha=95, silhouette=False)
+    # Top-back machined specular highlight
+    i.line([P(-9.2, 9.2, 9), P(-9.2, -9.2, 9), P(9.2, -9.2, 9)], "#F2E8FF", 1.35, alpha=210)
+    # Strong crisp internal Y-seam outlines separating the three faces
+    seam = "#1A1230"
+    i.line([P(-11, 11, 9), P(11, 11, 9), P(11, -11, 9)], seam, 1.65)
+    i.line([P(11, 11, 9), P(11, 11, -9)], seam, 1.65)
+    # Crisp outer perimeter reinforcement
+    hull = [P(-11, -11, 9), P(11, -11, 9), P(11, -11, -9),
+            P(11, 11, -9), P(-11, 11, -9), P(-11, 11, 9), P(-11, -11, 9)]
+    i.line(hull, seam, 1.55)
     return i
 
 
 def workbench():
-    """CCL Workbench: a raised slate showing coloured code, on a base."""
     i = Icon("workbench")
-    i.box(-13, -10, -8, 26, 20, 5, ("#ffd36b", "#f5a524"), ("#d9821a", "#a55a0c"),
-          ("#f0a338", "#c06d10"), oy=26)
-    # The slate stands on the back edge, facing front-left.
-    x0, y1 = -11, -6
-    face = [left_face(x0, y1, -3, 0, 0, oy=26), left_face(x0, y1, -3, 20, 0, oy=26),
-            left_face(x0, y1, -3, 20, 21, oy=26), left_face(x0, y1, -3, 0, 21, oy=26)]
-    side = [left_face(x0 + 20, y1, -3, 0, 0, oy=26), iso(x0 + 20, y1 - 3, -3, oy=26),
-            iso(x0 + 20, y1 - 3, 18, oy=26), left_face(x0 + 20, y1, -3, 0, 21, oy=26)]
-    i.poly(side, i.gradient("#4c5d7a", "#27324a"))
-    i.poly(face, i.gradient("#2f4f9e", "#13224d"))
-    rows = (("#5cf08a", 2, 9), ("#ffd84a", 5, 14), ("#ff7a9c", 5, 11), ("#7fd8ff", 2, 16))
-    for n, (color, a, b) in enumerate(rows):
-        v = 17 - n * 4
-        i.line([left_face(x0, y1, -3, a, v, oy=26), left_face(x0, y1, -3, b, v, oy=26)], color, 2.2)
+    b, s = PAL["brass"], PAL["slate"]
+    i.iso_box(-12, -10, -11, 24, 20, 4.5, (b[0], b[1]), (b[1], b[2]), (b[2], b[3]), ox=24, oy=25)
+    i.iso_box(-10, -8, -6.5, 20, 5, 17, (s[0], s[1]), (s[1], s[2]), (s[2], s[3]), ox=24, oy=25)
+    P = lambda u, v: left_face(-10, -3, -6.5, u, v, 24, 25)
+    i.poly([P(1.5, 2), P(18.5, 2), P(18.5, 15), P(1.5, 15)], "#151D26", "#0E141B", "v", silhouette=False)
+    rows = [(PAL["teal"][0], 3, 11), (PAL["brass"][0], 5, 15), (PAL["emerald"][0], 5, 13), (PAL["violet"][0], 3, 16)]
+    for idx, (col, a, b_end) in enumerate(rows):
+        vz = 12.8 - idx * 3.0
+        i.line([P(a, vz), P(b_end, vz)], col, 1.8)
     return i
 
 
 def console():
-    """Console: a dark terminal block with a green prompt."""
     i = Icon("console")
-    i.box(-10, -12, -10, 20, 24, 22, ("#8a96aa", "#5d677a"), ("#2c3240", "#12151c"),
-          ("#59627a", "#30364a"), oy=25)
-    x0, y1 = -10, 12
-    i.line([left_face(x0, y1, -10, 3, 16, oy=25), left_face(x0, y1, -10, 8, 12, oy=25),
-            left_face(x0, y1, -10, 3, 8, oy=25)], "#4dff7c", 2.4)
-    i.line([left_face(x0, y1, -10, 10, 5, oy=25), left_face(x0, y1, -10, 16, 5, oy=25)], "#4dff7c", 2.4)
-    return i
-
-
-def logs():
-    """Logs: a stack of pages, each record marked by its severity colour."""
-    i = Icon("logs")
-    for k, dz in enumerate((-9, -5, -1)):
-        i.box(-12, -12, dz, 24, 24, 2, ("#ffffff", "#dfe6f2"), ("#b8c2d4", "#8e99ad"),
-              ("#d2dae8", "#a7b2c6"), oy=24 + k * 0)
-    colors = ("#ff4d4d", "#ffb020", "#3aa0ff", "#3ad46a")
-    for n, c in enumerate(colors):
-        v = -8 + n * 5
-        i.line([top_face(-12, -12, 1, 4, 12 + v, oy=24), top_face(-12, -12, 1, 7, 12 + v, oy=24)], c, 2.6)
-        i.line([top_face(-12, -12, 1, 10, 12 + v, oy=24), top_face(-12, -12, 1, 20, 12 + v, oy=24)],
-               "#6b7890", 1.4)
-    return i
-
-
-def trace():
-    """Desktop trace: an oscilloscope plate with a bright trace."""
-    i = Icon("trace")
-    i.box(-13, -13, -6, 26, 26, 4, ("#2b3550", "#141a2c"), ("#4d5a7a", "#262e44"),
-          ("#3a4664", "#1c2338"), oy=24)
-    grid = "#3f5a88"
-    for g in (-6, 0, 6):
-        i.line([top_face(-13, -13, -2, 2, 13 + g, oy=24), top_face(-13, -13, -2, 24, 13 + g, oy=24)], grid, 0.8)
-        i.line([top_face(-13, -13, -2, 13 + g, 2, oy=24), top_face(-13, -13, -2, 13 + g, 24, oy=24)], grid, 0.8)
-    wave = [(2, 14), (6, 14), (8, 5), (11, 22), (14, 9), (17, 16), (20, 13), (24, 13)]
-    i.line([top_face(-13, -13, -2, u, v, oy=24) for u, v in wave], "#44f3ff", 2.6)
-    i.line([top_face(-13, -13, -2, u, v, oy=24) for u, v in wave], "#e8ffff", 0.9)
-    return i
-
-
-def doom():
-    """DOOM: a red demon block with horns and burning eyes."""
-    i = Icon("doom")
-    oy = 29
-    i.box(-10, -10, -10, 20, 20, 16, ("#ff7a4a", "#e0381c"), ("#b3170c", "#6e0904"),
-          ("#e0301a", "#9e1408"), ink="#2a0602", oy=oy)
-    bone = i.gradient("#fff6d6", "#c9a35a")
-    lx, ly = iso(-10, 4, 6, oy=oy)
-    rx, ry = iso(4, -10, 6, oy=oy)
-    i.path(f"M {lx-1:.1f} {ly+1:.1f} C {lx-6:.1f} {ly-3:.1f} {lx-7:.1f} {ly-9:.1f} {lx-4:.1f} {ly-14:.1f} "
-           f"C {lx-3:.1f} {ly-9:.1f} {lx+1:.1f} {ly-5:.1f} {lx+5:.1f} {ly-3:.1f} Z", bone, ink="#2a0602", width=1.4)
-    i.path(f"M {rx+1:.1f} {ry+1:.1f} C {rx+6:.1f} {ry-3:.1f} {rx+7:.1f} {ry-9:.1f} {rx+4:.1f} {ry-14:.1f} "
-           f"C {rx+3:.1f} {ry-9:.1f} {rx-1:.1f} {ry-5:.1f} {rx-5:.1f} {ry-3:.1f} Z", bone, ink="#2a0602", width=1.4)
-    x0, y1 = -10, 10
-    F = lambda u, v: left_face(x0, y1, -10, u, v, oy=oy)
-    G = lambda u, v: right_face(10, -10, -10, u, v, oy=oy)
-    for face in (F, G):
-        a, b = (3, 11) if face is F else (9, 17)
-        i.poly([face(a, 10), face(a + 6, 8), face(a + 6, 11), face(a, 12)], "#ffe23d", ink="#2a0602", width=1.0)
-    i.poly([F(4, 3), F(16, 3), F(14, 6), F(6, 6)], "#3a0402", ink=None)
-    return i
-
-def devices():
-    """Devices: a green circuit board carrying a chip with gold pins."""
-    i = Icon("devices")
-    i.box(-14, -14, -6, 28, 28, 3, ("#4ee07a", "#169a45"), ("#127a35", "#0b4f22"),
-          ("#1c9c48", "#0e6a2c"), ink="#06290f", oy=26)
-    for u in (4, 9, 14):
-        i.line([top_face(-14, -14, -3, u, 2, oy=26), top_face(-14, -14, -3, u, 7, oy=26)], "#c9f7a0", 1.0)
-    for k in range(4):
-        u = 9 + k * 3.5
-        for v0, v1 in ((5, 9), (19, 23)):
-            i.line([top_face(-14, -14, -3, u, v0, oy=26), top_face(-14, -14, -3, u, v1, oy=26)], "#ffd447", 1.6)
-    i.box(-6, -6, -3, 12, 12, 4, ("#4a4f5c", "#22252e"), ("#15171d", "#08090c"),
-          ("#2a2d36", "#121318"), ink="#000000", oy=26)
-    i.circle(*iso(-3, -3, 1, oy=26), 1.1, "#9aa3b5", ink=None)
+    s, a = PAL["slate"], PAL["alloy"]
+    i.iso_box(-10, -10, -9, 20, 20, 18, (a[1], a[2]), (s[2], s[3]), (s[1], s[2]), ox=24, oy=24)
+    P = lambda u, v: left_face(-10, 10, -9, u, v, 24, 24)
+    i.poly([P(2, 2), P(18, 2), P(18, 16), P(2, 16)], "#11171D", "#0B1015", "v", silhouette=False)
+    i.line([P(4.2, 12.8), P(8.8, 9.5), P(4.2, 6.2)], PAL["emerald"][0], 2.0)
+    i.line([P(10.5, 5.8), P(15.8, 5.8)], PAL["teal"][0], 2.0)
     return i
 
 
 def files():
-    """Files: a yellow folder, Haiku style."""
     i = Icon("files")
-    back = [(7, 12), (19, 12), (22, 15), (41, 15), (41, 37), (7, 37)]
-    i.poly(back, i.gradient("#f7c64a", "#d18d16"), ink="#3c2400")
-    front = [(5, 20), (39, 20), (44, 39), (10, 39)]
-    i.poly(front, i.gradient("#ffe991", "#f6b52c"), ink="#3c2400")
-    i.line([(9, 23), (37, 23)], "#fff8d0", 1.3)
+    b, p = PAL["brass"], PAL["paper"]
+    back = [(6, 11), (18, 11), (21, 15), (42, 15), (42, 39), (6, 39)]
+    i.poly(back, b[2], b[3], "v", sil_w=2.5)
+    i.rrect(10, 15.5, 28, 10, 1.5, p[0], p[1], "v", silhouette=False)
+    i.line([(13, 18.5), (27, 18.5)], PAL["teal"][1], 1.2, alpha=160)
+    i.rrect(6, 19.5, 36, 19.5, 2.5, b[0], b[1], "v", silhouette=True, sil_w=2.0)
+    i.line([(8.5, 20.8), (39.5, 20.8)], "#FFFFFF", 1.2, alpha=180)
+    i.line([(8.5, 37.8), (39.5, 37.8)], b[3], 1.1, alpha=130)
     return i
 
-
-def gameboy():
-    """SameBoy: a handheld console, slightly turned."""
-    i = Icon("gameboy")
-    i.path("M 13 7 L 33 4 Q 36 4 36 7 L 37 40 Q 37 43 34 43 L 27 44 Q 15 46 13 42 Z", "#8e8ea0", ink="#26263a")
-    i.path("M 11 6 L 31 4 Q 34 4 34 7 L 34 39 Q 34 42 31 42 L 25 43 Q 14 45 11 41 Z",
-           i.gradient("#f7f7fa", "#c9c9d4", x2=1, y2=1), ink="#26263a")
-    i.path("M 14 9 L 31 8 L 31 23 L 14 24 Z", "#55557a", ink=None)
-    i.path("M 16.5 11 L 28.5 10.4 L 28.5 21 L 16.5 21.6 Z", i.gradient("#c4ee6a", "#6fae2a"), ink=None)
-    i.line([(14.5, 32), (21.5, 31.6)], "#26263a", 2.6)
-    i.line([(18, 28.3), (18, 35.3)], "#26263a", 2.6)
-    i.circle(26.5, 32.5, 2.1, "#e8244e", ink="#26263a", width=0.9)
-    i.circle(30.8, 29.8, 2.1, "#e8244e", ink="#26263a", width=0.9)
-    return i
 
 def settings():
-    """Settings: an extruded steel-blue gear lying flat."""
     i = Icon("settings")
-    teeth, r_out, r_in, hole = 8, 15.5, 11.5, 5.0
-    outline = []
-    for k in range(teeth * 4):
-        a = 2 * pi * k / (teeth * 4)
-        r = r_out if (k % 4) in (1, 2) else r_in
-        outline.append((r * cos(a), r * sin(a)))
-    depth = 5
-    for k in range(len(outline)):
-        (ax, ay), (bx, by) = outline[k], outline[(k + 1) % len(outline)]
-        mx, my = (ax + bx) / 2, (ay + by) / 2
-        # Side faces that face the viewer (toward +x+y).
-        if mx + my > -2:
-            face = [iso(ax, ay, 0, oy=25), iso(bx, by, 0, oy=25), iso(bx, by, -depth, oy=25),
-                    iso(ax, ay, -depth, oy=25)]
-            shade = "#3a5f9e" if (bx - ax) * 1 + (by - ay) * -1 > 0 else "#24447a"
-            i.poly(face, shade, ink="#0d1a33", width=1.0)
-    i.poly([iso(x, y, 0, oy=25) for x, y in outline], i.gradient("#d8e8ff", "#7ea6e6", x2=1), ink="#0d1a33")
-    ring = [iso(hole * cos(2 * pi * k / 24), hole * sin(2 * pi * k / 24), 0, oy=25) for k in range(24)]
-    i.poly(ring, "#1d3360", ink="#0d1a33")
+    a, t = PAL["alloy"], PAL["teal"]
+    cx, cy = 24.0, 23.0
+    teeth = 8
+    # Draw gear as base circular disc + 8 machined teeth so CVIF stays <= 16 verts per poly!
+    for dy_e, col0, col1, sw in ((2.5, a[2], a[3], 2.4), (0.0, a[0], a[2], 2.1)):
+        for k in range(teeth):
+            ang = k * (2 * math.pi / teeth)
+            ca, sa = math.cos(ang), math.sin(ang)
+            tx, ty = -sa * 3.1, ca * 3.1
+            r0, r1 = 11.5, 17.6
+            tooth = [
+                (cx + ca * r0 - tx, cy + dy_e + sa * r0 - ty),
+                (cx + ca * r1 - tx * 0.78, cy + dy_e + sa * r1 - ty * 0.78),
+                (cx + ca * r1 + tx * 0.78, cy + dy_e + sa * r1 + ty * 0.78),
+                (cx + ca * r0 + tx, cy + dy_e + sa * r0 + ty),
+            ]
+            i.poly(tooth, col0, col1, "d", sil_w=sw)
+        i.circle(cx, cy + dy_e, 13.4, col0, col1, "d", sil_w=sw)
+    i.circle(cx, cy, 8.8, a[2], a[3], "v", silhouette=False)
+    i.circle(cx, cy, 7.2, t[0], t[2], "d", silhouette=False)
+    i.circle(cx, cy, 3.6, PAL["slate"][2], PAL["slate"][3], "v", silhouette=False)
     return i
 
 
-def inspector():
-    """Config Inspector: a settings page under a magnifying glass."""
-    i = Icon("inspector")
-    page = [(8, 6), (32, 6), (38, 12), (38, 42), (8, 42)]
-    i.poly(page, i.gradient("#ffffff", "#dce4f2"), ink="#1d2440")
-    i.poly([(32, 6), (32, 12), (38, 12)], "#b9c6de", ink="#1d2440", width=1.2)
-    for n, (k, v) in enumerate(((10, 14), (10, 20), (10, 26), (10, 32))):
-        i.line([(12, 13 + n * 6), (18, 13 + n * 6)], "#7b3fd6", 2.2)
-        i.line([(21, 13 + n * 6), (31, 13 + n * 6)], "#7a869e", 1.6)
-    i.line([(33, 33), (43, 43)], "#2b2b2b", 5.5)
-    i.line([(33, 33), (43, 43)], "#e0a030", 3.2)
-    i.circle(26, 26, 9, i.radial("#e8fbff", "#7fd0ff"), ink="#11346b", width=2.6)
-    i.path("M 21 23 A 6 6 0 0 1 27 20", "none", ink="#ffffff", width=1.6)
+def devices():
+    i = Icon("devices")
+    e, s, b = PAL["emerald"], PAL["slate"], PAL["brass"]
+    i.iso_box(-13, -13, -5, 26, 26, 3.5, (e[0], e[1]), (e[1], e[2]), (e[2], e[3]), ox=24, oy=26)
+    for u in (4, 10, 16, 22):
+        i.line([left_face(-13, 13, -5, u, 0.5, 24, 26), left_face(-13, 13, -5, u, 2.8, 24, 26)], b[0], 1.6)
+        i.line([right_face(13, -13, -5, u, 0.5, 24, 26), right_face(13, -13, -5, u, 2.8, 24, 26)], b[1], 1.6)
+    i.iso_box(-7, -7, -1.5, 14, 14, 5.5, (s[0], s[1]), (s[1], s[2]), (s[2], s[3]), ox=24, oy=26, sil_w=1.8)
+    dot = top_face(-7, -7, 4.0, 3.5, 3.5, 24, 26)
+    i.circle(dot[0], dot[1], 1.7, PAL["teal"][0], PAL["teal"][1], silhouette=False)
     return i
 
 
-def power():
-    """Power: a red button with the power glyph."""
-    i = Icon("power")
-    i.ellipse(24, 29, 17, 11, "#6e0b0b", ink="#2a0303")
-    i.ellipse(24, 25, 17, 11, i.radial("#ff8a7a", "#d4141e", cx=0.4, cy=0.3), ink="#2a0303")
-    i.path("M 18.5 21 A 7.5 5 0 1 0 29.5 21", "none", ink="#ffffff", width=2.6)
-    i.line([(24, 17), (24, 25)], "#ffffff", 2.6)
+def logs():
+    i = Icon("logs")
+    p = PAL["paper"]
+    for z0 in (-9, -3.5, 2):
+        i.iso_box(-12, -11, z0, 24, 22, 3.0, (p[0], p[1]), (p[1], p[2]), (p[2], p[3]), ox=24, oy=24, sil_w=2.0)
+    cols = [PAL["crimson"][1], PAL["brass"][1], PAL["teal"][1], PAL["emerald"][1]]
+    for idx, col in enumerate(cols):
+        y_off = 3.5 + idx * 4.2
+        i.line([top_face(-12, -11, 5.0, 3.5, y_off, 24, 24), top_face(-12, -11, 5.0, 8.0, y_off, 24, 24)], col, 2.2)
+        i.line([top_face(-12, -11, 5.0, 10.5, y_off, 24, 24), top_face(-12, -11, 5.0, 20.5, y_off, 24, 24)], PAL["slate"][0], 1.4, alpha=160)
+    return i
+
+
+def trace():
+    i = Icon("trace")
+    i.machined_slab(6, 9, 36, 28, 3.5, "slate", depth=2.6)
+    i.rrect(9, 12, 30, 22, 2.0, "#101820", "#0B1117", "v", silhouette=False)
+    i.line([(9.5, 23), (38.5, 23)], PAL["teal"][2], 0.8, alpha=110)
+    i.line([(24, 12.5), (24, 33.5)], PAL["teal"][2], 0.8, alpha=110)
+    wave = [(10.5, 24), (15, 24), (18, 16.5), (22, 30), (26.5, 19.5), (30, 24), (37.5, 24)]
+    i.line(wave, PAL["teal"][0], 2.1)
+    i.circle(26.5, 19.5, 2.0, PAL["emerald"][0], silhouette=False)
     return i
 
 
 def system():
-    """System: a computer tower with a blue status light."""
     i = Icon("system")
-    i.box(-6, -12, -12, 12, 24, 26, ("#e2e7f0", "#aeb7c8"), ("#c7cfdd", "#8c96aa"),
-          ("#9aa5ba", "#6a7489"), ink="#1a2030", oy=24)
-    x0, y1 = -6, 12
-    for v in (20, 16):
-        i.line([left_face(x0, y1, -12, 4, v), left_face(x0, y1, -12, 20, v)], "#5a6478", 1.4)
-    lx, ly = left_face(x0, y1, -12, 17, 5)
-    i.circle(lx, ly, 2.0, "#3ab7ff", ink="#0a3e66", width=0.8)
+    a, s, t = PAL["alloy"], PAL["slate"], PAL["teal"]
+    i.iso_box(-7, -10, -12, 14, 20, 24, (a[0], a[1]), (a[1], a[2]), (s[1], s[2]), ox=24, oy=25)
+    P = lambda u, v: left_face(-7, 10, -12, u, v, 24, 25)
+    for vz in (19, 16, 13):
+        i.line([P(2.5, vz), P(11.5, vz)], s[1], 1.4)
+    led = P(4.2, 6.0)
+    i.circle(led[0], led[1], 1.8, t[0], t[1], silhouette=False)
     return i
 
 
 def development():
-    """Development: an orange block carrying </>."""
     i = Icon("development")
-    i.box(-12, -9, -9, 24, 18, 16, ("#ffcf7a", "#ff9a1f"), ("#f07f12", "#b4520a"),
-          ("#ff9e3a", "#c96510"), ink="#3a1800", oy=26)
-    x0, y1 = -12, 9
-    L = lambda u, v: left_face(x0, y1, -9, u, v, oy=26)
-    i.line([L(8, 12), L(4, 8), L(8, 4)], "#ffffff", 2.4)
-    i.line([L(16, 12), L(20, 8), L(16, 4)], "#ffffff", 2.4)
-    i.line([L(11, 3), L(13, 13)], "#ffffff", 2.0)
-    return i
-
-
-def web():
-    """Web: a blue globe with green continents."""
-    i = Icon("web")
-    i.circle(24, 24, 18, i.radial("#a8e6ff", "#1667d9", cx=0.35, cy=0.3, r=0.85), ink="#0a2a66")
-    land = i.gradient("#7cf08e", "#1fa84a")
-    i.path("M 11 15 C 15 10 22 10 24 13 C 25 16 21 17 21 20 C 21 23 25 24 23 28 C 21 32 18 35 16 33 "
-           "C 15 29 12 27 10 25 C 8 21 9 18 11 15 Z", land, ink="#0d5a2a", width=1.0)
-    i.path("M 29 14 C 33 13 38 17 39 22 C 39 26 36 27 33 26 C 31 28 33 32 31 35 C 28 37 26 33 27 29 "
-           "C 27 25 28 22 27 19 C 26 17 27 15 29 14 Z", land, ink="#0d5a2a", width=1.0)
-    i.path("M 13 13 A 16 9 0 0 1 35 11", "none", ink="#ffffff", width=1.4)
-    i.circle(24, 24, 18, "none", ink="#0a2a66")
-    return i
-
-def games():
-    """Games: a purple game pad, isometric."""
-    i = Icon("games")
-    body = "M 9 20 C 9 14 15 13 20 15 L 28 15 C 33 13 39 14 39 20 L 42 32 C 43 37 37 39 34 34 " \
-           "L 31 30 L 17 30 L 14 34 C 11 39 5 37 6 32 Z"
-    i.path("M 9 23 C 9 17 15 16 20 18 L 28 18 C 33 16 39 17 39 23 L 42 35 C 43 40 37 42 34 37 " \
-           "L 31 33 L 17 33 L 14 37 C 11 42 5 40 6 35 Z", "#3a1470", ink="#170530")
-    i.path(body, i.gradient("#c79bff", "#7b3fd6"), ink="#170530")
-    i.line([(13, 22), (19, 22)], "#ffffff", 2.4)
-    i.line([(16, 19), (16, 25)], "#ffffff", 2.4)
-    i.circle(31, 23, 1.9, "#3ff0d6", ink="#170530", width=0.8)
-    i.circle(35, 20, 1.9, "#ff4d7a", ink="#170530", width=0.8)
-    return i
-
-
-def media():
-    """Media: a magenta slab with a play mark and a music note."""
-    i = Icon("media")
-    i.box(-12, -12, -7, 24, 24, 5, ("#ff8ad8", "#e2289f"), ("#b0127a", "#6e0a4c"),
-          ("#d61f92", "#930d63"), ink="#33001f", oy=29)
-    tri = [top_face(-12, -12, -2, 5, 8, oy=29), top_face(-12, -12, -2, 5, 20, oy=29),
-           top_face(-12, -12, -2, 15, 14, oy=29)]
-    i.poly(tri, "#ffffff", ink="#33001f", width=1.2)
-    i.path("M 30 20 L 30 5 L 40 3 L 40 8 L 32 9.6 L 32 20 Z", "#1d1030", ink="#1d1030", width=1.0)
-    i.ellipse(28.4, 20.2, 3.4, 2.6, "#ffe23d", ink="#1d1030", width=1.2)
-    return i
-
-def tools():
-    """Tools: a steel wrench crossed with a red screwdriver."""
-    i = Icon("tools")
-    i.line([(12, 36), (32, 16)], "#1a2030", 7.0)
-    i.line([(12, 36), (32, 16)], "#c3cad8", 4.4)
-    i.path("M 27 11 A 8 8 0 1 0 37 21 L 33 20 L 30 23 L 25 18 L 28 15 Z",
-           i.gradient("#f4f7fb", "#8e98ae", x2=1, y2=1), ink="#1a2030", width=1.8)
-    i.circle(12, 36, 3.6, "#c3cad8", ink="#1a2030", width=1.6)
-    i.circle(12, 36, 1.4, "#1a2030", ink=None)
-    i.line([(16, 15), (25, 24)], "#1a2030", 2.6)
-    i.line([(16, 15), (25, 24)], "#e8ecf2", 1.2)
-    i.path("M 23 25 L 26 22 L 38 34 Q 41 38 38 41 Q 35 43 32 39 Z", i.gradient("#ff6b5a", "#b80f1c", x2=1, y2=1),
-           ink="#2a0303", width=1.6)
-    return i
-
-def mesa():
-    """Mesa Cube: the classic red-green-blue shaded triangle on a dark tile."""
-    i = Icon("mesa")
-    i.box(-13, -13, -7, 26, 26, 3, ("#3a3f52", "#1c2030"), ("#4d5470", "#262a3a"),
-          ("#3e4560", "#1f2333"), ink="#0b0d14", oy=27)
-    top, right, left = (24, 5), (40, 33), (8, 33)
-    centre = (24, 24)
-    # Each third shades from its corner's colour to white at the centre.
-    for corner, nxt, prv, color in ((top, right, left, "#ff2d2d"), (right, left, top, "#2dff4f"),
-                                    (left, top, right, "#2d62ff")):
-        mid1 = ((corner[0] + nxt[0]) / 2, (corner[1] + nxt[1]) / 2)
-        mid2 = ((corner[0] + prv[0]) / 2, (corner[1] + prv[1]) / 2)
-        g = i.gradient(color, "#f4f4ff", x1=0, y1=0, x2=1, y2=1) if False else None
-        i.ids += 1
-        gid = f"g{i.ids}"
-        i.defs.append(f'<linearGradient id="{gid}" gradientUnits="userSpaceOnUse" x1="{corner[0]}" y1="{corner[1]}" '
-                      f'x2="{centre[0]}" y2="{centre[1]}"><stop offset="0" stop-color="{color}"/>'
-                      f'<stop offset="1" stop-color="#ffffff"/></linearGradient>')
-        i.poly([corner, mid1, centre, mid2], f"url(#{gid})", ink=None)
-    i.poly([top, right, left], "none", ink="#0b0d14")
-    return i
-
-
-def boot():
-    """Boot Diagnostics: a clipboard of passed checks."""
-    i = Icon("boot")
-    i.path("M 9 8 L 37 8 Q 39 8 39 10 L 39 43 Q 39 45 37 45 L 9 45 Q 7 45 7 43 L 7 10 Q 7 8 9 8 Z",
-           i.gradient("#c98a4a", "#8a5222"), ink="#2a1606")
-    i.poly([(11, 12), (35, 12), (35, 41), (11, 41)], i.gradient("#ffffff", "#e2e8f2"), ink="#2a1606", width=1.2)
-    i.path("M 17 5 L 29 5 L 30 11 L 16 11 Z", i.gradient("#e8ecf2", "#9aa4b8"), ink="#2a1606", width=1.4)
-    for n in range(3):
-        y = 19 + n * 7.5
-        i.line([(14, y), (16.5, y + 2.5), (21, y - 2.5)], "#22c55e", 2.4)
-        i.line([(24, y), (32, y)], "#7a869e", 1.6)
-    return i
-
-
-# Clipboard manager (docs/clipboard.md): the manager's own icon, one per
-# entry type, the mask for secrets and the pin.
-def clipboard():
-    """Clipboard manager: a wooden board, clip and a page."""
-    i = Icon("clipboard")
-    i.path("M 9 8 L 37 8 Q 39 8 39 10 L 39 43 Q 39 45 37 45 L 9 45 Q 7 45 7 43 L 7 10 Q 7 8 9 8 Z",
-           i.gradient("#7aa8ff", "#2f5fd0"), ink="#0d1c45")
-    i.poly([(11, 13), (35, 13), (35, 41), (11, 41)], i.gradient("#ffffff", "#dfe8f6"), ink="#0d1c45", width=1.2)
-    i.path("M 16 5 L 30 5 L 31 11 L 15 11 Z", i.gradient("#f2f5fa", "#9aa6bc"), ink="#0d1c45", width=1.4)
-    for n, (c, w) in enumerate((("#ff8a3d", 14), ("#3fbf7f", 18), ("#8c5cf5", 11))):
-        y = 19 + n * 7
-        i.line([(15, y), (15 + w, y)], c, 2.6)
-    return i
-
-
-def clip_text():
-    """A text entry: a white sheet with blue lines and a folded corner."""
-    i = Icon("clip-text")
-    i.poly([(10, 5), (30, 5), (38, 13), (38, 43), (10, 43)], i.gradient("#ffffff", "#e3eaf5"), ink="#13284f")
-    i.poly([(30, 5), (30, 13), (38, 13)], i.gradient("#c9d6ec", "#9fb2d4"), ink="#13284f", width=1.4)
-    for n, w in enumerate((18, 22, 14, 20)):
-        y = 19 + n * 6
-        i.line([(15, y), (15 + w, y)], "#2f7cf6", 2.4)
-    return i
-
-
-def clip_value():
-    """A typed CCL value: an orange tag with a purple cube charm."""
-    i = Icon("clip-value")
-    i.path("M 6 22 L 20 8 L 40 8 L 40 28 L 26 42 Z", i.gradient("#ffc56b", "#f07a12"), ink="#3d1a00")
-    i.circle(33, 15, 3.2, "#fff4de", ink="#3d1a00", width=1.6)
-    i.box(-6, -6, -2, 12, 12, 10, PURPLE[0], PURPLE[1], PURPLE[2], ink="#25094d", ox=19, oy=30, )
-    return i
-
-
-def clip_mask():
-    """A secret: a deep purple masquerade mask with gold trim."""
-    i = Icon("clip-mask")
-    mask = ("M 4 18 Q 12 11 24 16 Q 36 11 44 18 Q 44 30 34 33 Q 28 34 24 28 "
-            "Q 20 34 14 33 Q 4 30 4 18 Z")
-    i.path(mask, i.gradient("#7d3df0", "#3a1286"), ink="#1a0640")
-    i.path("M 6 19 Q 13 13 24 18 Q 35 13 42 19", "none", ink="#ffd24a", width=1.8)
-    i.ellipse(15, 23, 5, 3.2, "#120428", ink="#ffd24a", width=1.4)
-    i.ellipse(33, 23, 5, 3.2, "#120428", ink="#ffd24a", width=1.4)
-    i.line([(24, 30), (24, 41)], "#ffd24a", 1.8)
-    return i
-
-
-def clip_pin():
-    """Pinned: a red push pin, isometric head and steel point."""
-    i = Icon("clip-pin")
-    i.line([(23, 28), (14, 43)], "#5b6577", 3.2)
-    i.line([(23, 28), (14, 43)], "#d7dde8", 1.4)
-    i.ellipse(27, 25, 12, 6, i.gradient("#c4151f", "#7a0a10"), ink="#2a0303")
-    i.path("M 21 23 L 23 10 L 33 10 L 33 23 Z", i.gradient("#ff6b6b", "#d4141e"), ink="#2a0303")
-    i.ellipse(28, 10, 8, 4, i.radial("#ffb3a8", "#ff3b3b"), ink="#2a0303")
-    return i
-
-
-# Integrated Deskbar (docs/development-backlog.md UI-027): the Text editor,
-# Teapots, agents and archives as apps, then the status button's items.
-def text():
-    """Text: a sheet with ruled lines and an orange pencil writing on it."""
-    i = Icon("text")
-    i.poly([(10, 5), (30, 5), (38, 13), (38, 43), (10, 43)], i.gradient("#ffffff", "#dfe6ee", x2=1),
-           ink="#2b3440")
-    i.poly([(30, 5), (30, 13), (38, 13)], i.gradient("#f3f6f9", "#b9c4d0", x2=1), ink="#2b3440")
-    for y, x1 in ((18, 31), (24, 33), (30, 27)):
-        i.line([(15, y), (x1, y)], "#6c86a8", 2.0)
-    i.poly([(26, 41), (40, 21), (45, 25), (31, 45), (25, 46)], i.gradient("#ffb35c", "#d9641b", y2=0, x2=1),
-           ink="#3c1d00")
-    i.poly([(25, 46), (26, 41), (31, 45)], "#3c1d00", ink=None)
-    i.line([(38, 24), (42, 27)], "#ffe2b8", 1.3)
-    return i
-
-
-def teapots():
-    """Teapots: a glossy magenta teapot (the 3D demo's model), lid and knob."""
-    i = Icon("teapots")
-    ink = "#3a0626"
-    # Handle behind the body, then the spout, then the body over both.
-    i.path("M 34 19 C 44 17 46 31 35 35 L 35 31 C 41 29 40 22 34 23 Z",
-           i.gradient("#ff8fcf", "#a3196f", x2=1, y2=1), ink=ink, width=1.8)
-    i.path("M 13 27 C 9 26 6 21 3 15 L 6 14 C 9 18 11 21 15 22 Z",
-           i.gradient("#ff9ad6", "#b8237f"), ink=ink, width=1.8)
-    i.ellipse(24, 40, 13, 3.4, "#7a0f52", ink=ink, width=1.6)
-    i.path("M 11 26 C 11 16 37 16 37 26 C 37 35 31 40 24 40 C 17 40 11 35 11 26 Z",
-           i.radial("#ffc4e8", "#b8237f", cx=0.35, cy=0.3, r=0.8), ink=ink)
-    i.ellipse(24, 19, 9, 3, i.gradient("#ffb3df", "#c42d88"), ink=ink, width=1.6)
-    i.circle(24, 14.5, 2.6, i.radial("#ffe0f2", "#d0399a"), ink=ink, width=1.4)
-    i.path("M 15 25 A 9 7 0 0 1 21 20", "none", ink="#ffffff", width=1.6)
-    return i
-
-
-def rounded(x0, y0, x1, y1, r):
-    """A rounded rectangle as an SVG path."""
-    return (f"M {x0 + r} {y0} L {x1 - r} {y0} Q {x1} {y0} {x1} {y0 + r} L {x1} {y1 - r} "
-            f"Q {x1} {y1} {x1 - r} {y1} L {x0 + r} {y1} Q {x0} {y1} {x0} {y1 - r} "
-            f"L {x0} {y0 + r} Q {x0} {y0} {x0 + r} {y0} Z")
-
-
-def calculator():
-    """Calculator: a bright teal calculator with a pale display, white keys
-    and an orange operator column, thick enough to stand on the desk."""
-    i = Icon("calculator")
-    ink = "#063a32"
-    # The body's depth (lower right), then its face.
-    i.path(rounded(12, 6, 40, 45, 4.5), "#0b6e60", ink=ink)
-    i.path(rounded(8, 3, 36, 42, 4.5), i.gradient("#8af8e4", "#13ad96", x2=1, y2=1), ink=ink)
-    i.line([(11.5, 6.4), (32.5, 6.4)], "#e2fff8", 1.3)
-    # The display: pale green glass with a result in dark segments.
-    i.path(rounded(11.5, 8, 32.5, 17.5, 1.8), i.gradient("#fbfffd", "#bdeedf"), ink=ink, width=1.6)
-    for x0, x1 in ((19.5, 22.5), (24.5, 27.5)):
-        i.line([(x0, 12.8), (x1, 12.8)], "#0b4a40", 2.0)
-    i.line([(29.6, 10.4), (29.6, 15.2)], "#0b4a40", 2.0)
-    # Keys: three columns of white keys and an orange operator column.
-    for row in range(3):
-        y = 20.5 + row * 6.8
-        for col in range(4):
-            x = 11.5 + col * 5.4
-            if col < 3:
-                fill = i.gradient("#ffffff", "#d3e0dc")
-            elif row < 2:
-                fill = i.gradient("#ffd796", "#f39a2a")
-            else:
-                fill = i.gradient("#ff9f6b", "#e0461a")
-            i.path(rounded(x, y, x + 4.4, y + 5.2, 1.2), fill, ink=ink, width=1.2)
-    return i
-
-
-def agent():
-    """An agent: a violet cube with two teal eyes, lit from the upper left."""
-    i = Icon("agent")
-    ink = "#1d1150"
-    i.poly([(24, 4), (42, 15), (24, 26), (6, 15)], i.gradient("#e9e3ff", "#9c87f2", x2=1), ink=ink)
-    i.poly([(6, 15), (24, 26), (24, 44), (6, 33)], i.gradient("#b9a6ff", "#5b3fc4"), ink=ink)
-    i.poly([(42, 15), (24, 26), (24, 44), (42, 33)], i.gradient("#7d62e8", "#3b2690", y2=0, x2=1), ink=ink)
-    i.circle(15, 28, 2.6, "#7ff0e0", ink=ink, width=1.2)
-    i.circle(33, 28, 2.6, "#7ff0e0", ink=ink, width=1.2)
-    i.line([(10, 12), (24, 6), (38, 12)], "#ffffff", 1.3)
+    b, s = PAL["brass"], PAL["slate"]
+    i.iso_box(-11, -10, -9, 22, 20, 18, (b[0], b[1]), (b[1], b[2]), (b[2], b[3]), ox=24, oy=24)
+    P = lambda u, v: left_face(-11, 10, -9, u, v, 24, 24)
+    i.line([P(7.5, 12.5), P(3.5, 9.0), P(7.5, 5.5)], "#FFFFFF", 2.0)
+    i.line([P(10.0, 5.0), P(12.2, 13.0)], s[3], 1.8, alpha=200)
+    i.line([P(14.5, 12.5), P(18.5, 9.0), P(14.5, 5.5)], "#FFFFFF", 2.0)
     return i
 
 
 def archive():
-    """An archive: a cardboard box taped along its seam."""
     i = Icon("archive")
-    ink = "#2e1a05"
-    i.poly([(24, 6), (42, 15), (24, 24), (6, 15)], i.gradient("#e8d2a6", "#c49a5a", x2=1), ink=ink)
-    i.poly([(6, 15), (24, 24), (24, 43), (6, 34)], i.gradient("#c8945a", "#8d5f2c"), ink=ink)
-    i.poly([(42, 15), (24, 24), (24, 43), (42, 34)], i.gradient("#a87640", "#6c4519"), ink=ink)
-    i.line([(15, 10.5), (33, 19.5), (33, 38.5)], "#f2e6c8", 3.0)
-    i.body.append('<polyline points="15,10.5 33,19.5 33,38.5" fill="none" stroke="#2e1a05" '
-                  'stroke-width="1" stroke-dasharray="2 2"/>')
+    b, a = PAL["brass"], PAL["alloy"]
+    i.iso_box(-11, -11, -9, 22, 22, 18, (b[0], b[1]), (b[1], b[2]), (b[2], b[3]), ox=24, oy=24)
+    T = lambda u, v: top_face(-11, -11, 9, u, v, 24, 24)
+    R = lambda u, v: right_face(11, -11, -9, u, v, 24, 24)
+    i.poly([T(8.5, 0), T(13.5, 0), T(13.5, 22), T(8.5, 22)], a[0], a[2], "v", alpha=220, silhouette=False)
+    i.poly([R(0, 11), R(22, 11), R(22, 15), R(0, 15)], a[1], a[3], "h", alpha=165, silhouette=False)
     return i
 
 
-# The status items were drafted on a 24-unit grid; their coordinates here
-# are doubled into the 48-unit view, so outlines stay one pixel at 24.
-def wifi():
-    """Wi-Fi: two blue signal arcs over a dot."""
-    i = Icon("wifi")
-    ink, fill = "#06324a", i.gradient("#7fe0ff", "#1e8fc4")
-    i.path("M 5 19 A 27 27 0 0 1 43 19 L 37.8 24.2 A 19.6 19.6 0 0 0 10.2 24.2 Z", fill, ink=ink, width=2.4)
-    i.path("M 14 28 A 14.2 14.2 0 0 1 34 28 L 28.8 33.2 A 6.8 6.8 0 0 0 19.2 33.2 Z", fill, ink=ink, width=2.4)
-    i.circle(24, 38.6, 4.2, fill, ink=ink, width=2.4)
+def agent():
+    i = Icon("agent")
+    v, t = PAL["violet"], PAL["teal"]
+    i.iso_box(-10, -10, -9, 20, 20, 18, (v[0], v[1]), (v[1], v[2]), (v[2], v[3]), ox=24, oy=24)
+    n_top = top_face(-10, -10, 9, 10, 10, 24, 24)
+    n_l = left_face(-10, 10, -9, 10, 9, 24, 24)
+    n_r = right_face(10, -10, -9, 10, 9, 24, 24)
+    i.line([n_top, n_l], t[0], 1.2, alpha=160)
+    i.line([n_top, n_r], t[0], 1.2, alpha=160)
+    for nx, ny in (n_top, n_l, n_r):
+        i.circle(nx, ny, 2.5, "#FFFFFF", t[0], silhouette=False)
     return i
 
 
-def battery():
-    """Battery: a light cell, mostly charged in green."""
-    i = Icon("battery")
-    ink = "#1d252e"
-    i.path("M 3 13 H 39 V 35 H 3 Z", i.gradient("#f4f7fa", "#b6c0cb"), ink=ink, width=2.6)
-    i.path("M 39 19 H 45 V 29 H 39 Z", "#6b7682", ink=ink, width=2.2)
-    i.path("M 6.4 16.4 H 30.4 V 31.6 H 6.4 Z", i.gradient("#a6f08a", "#2f9e3a"), ink=None)
-    i.line([(8, 18.6), (29, 18.6)], "#e6ffd8", 2.0, cap="butt")
+def calculator():
+    i = Icon("calculator")
+    s, a, b = PAL["slate"], PAL["alloy"], PAL["brass"]
+    i.machined_slab(10, 5, 28, 36, 3.0, "slate", depth=2.6)
+    i.rrect(13.5, 8.5, 21, 8.5, 1.4, PAL["emerald"][0], PAL["emerald"][1], "v", silhouette=False)
+    i.line([(26, 12.8), (32, 12.8)], s[3], 1.8)
+    for row in range(3):
+        for col in range(3):
+            kx = 13.5 + col * 7.5
+            ky = 20.5 + row * 6.0
+            is_eq = (row == 2 and col == 2)
+            col0, col1 = (b[0], b[1]) if is_eq else (a[0], a[2])
+            i.rrect(kx, ky, 5.8, 4.4, 1.0, col0, col1, "v", silhouette=False)
     return i
 
 
-def speaker(name, muted):
+def text():
+    i = Icon("text")
+    p, t, b, s = PAL["paper"], PAL["teal"], PAL["brass"], PAL["slate"]
+    i.rrect(9, 7.5, 26, 34, 2.0, p[2], p[3], "v", sil_w=2.4)
+    i.rrect(9, 5.5, 26, 34, 2.0, p[0], p[1], "v", sil_w=2.1)
+    i.line([(13, 11.5), (30, 11.5)], t[1], 2.0)
+    for ly, rw in ((17, 17), (22, 14), (27, 16), (32, 10)):
+        i.line([(13, ly), (13 + rw, ly)], s[0], 1.5, alpha=170)
+    pen = [(26, 36), (38.5, 23.5), (42, 27), (29.5, 39.5), (25, 40.5)]
+    i.poly(pen, b[0], b[2], "d", sil_w=2.2)
+    return i
+
+
+def inspector():
+    i = Icon("inspector")
+    p, t, a, s = PAL["paper"], PAL["teal"], PAL["alloy"], PAL["slate"]
+    i.rrect(7, 7, 25, 32, 2.0, p[0], p[1], "v", sil_w=2.3)
+    for ly in (13, 18, 23):
+        i.line([(11, ly), (26, ly)], s[0], 1.5, alpha=150)
+    i.line([(32.5, 31.5), (40.5, 39.5)], s[1], 3.8, silhouette=True, sil_w=6.2)
+    i.circle(27, 26, 9.2, a[0], a[2], "d", sil_w=2.3)
+    i.circle(27, 26, 6.2, t[0], t[1], "d", silhouette=False)
+    i.line([(23.8, 23.2), (26.5, 21.8)], "#FFFFFF", 1.3, alpha=200)
+    return i
+
+
+def boot():
+    i = Icon("boot")
+    p, e, s = PAL["paper"], PAL["emerald"], PAL["slate"]
+    i.machined_slab(10, 8, 28, 33, 2.5, "alloy", depth=2.4)
+    i.rrect(17, 5, 14, 6, 1.8, s[0], s[2], "v", sil_w=2.0)
+    i.rrect(13.5, 12.5, 21, 25, 1.2, p[0], p[1], "v", silhouette=False)
+    for ly in (17.5, 24.0, 30.5):
+        i.line([(16.0, ly), (17.8, ly + 1.8), (21.2, ly - 1.8)], e[1], 1.9)
+        i.line([(24.0, ly), (31.5, ly)], s[0], 1.6, alpha=170)
+    return i
+
+
+def clipboard():
+    i = Icon("clipboard")
+    p, a, s = PAL["paper"], PAL["alloy"], PAL["slate"]
+    i.machined_slab(10, 8, 28, 33, 2.5, "teal", depth=2.4)
+    i.rrect(17, 5, 14, 6, 1.8, a[0], a[2], "v", sil_w=2.0)
+    i.rrect(13.5, 12.5, 21, 25, 1.2, p[0], p[1], "v", silhouette=False)
+    i.line([(16.5, 18), (31, 18)], PAL["violet"][1], 1.7)
+    i.line([(16.5, 24), (29, 24)], s[0], 1.6, alpha=165)
+    i.line([(16.5, 30), (26, 30)], PAL["emerald"][1], 1.7)
+    return i
+
+
+def clip_text():
+    i = Icon("clip-text")
+    p, t, s = PAL["paper"], PAL["teal"], PAL["slate"]
+    i.rrect(11, 7.5, 26, 33, 2.2, p[2], p[3], "v", sil_w=2.3)
+    i.rrect(11, 5.5, 26, 33, 2.2, p[0], p[1], "v", sil_w=2.1)
+    for ly, rw in ((13, 16), (19, 18), (25, 14), (31, 16)):
+        i.line([(15, ly), (15 + rw, ly)], t[1] if ly == 13 else s[0], 1.8)
+    return i
+
+
+def clip_value():
+    i = Icon("clip-value")
+    b, v, t = PAL["brass"], PAL["violet"], PAL["teal"]
+    tag = [(10, 12), (30, 12), (40, 24), (30, 36), (10, 36)]
+    i.poly(tag, b[0], b[2], "v", sil_w=2.3)
+    i.circle(33.5, 24, 2.3, INK, silhouette=False)
+    i.iso_box(-5, -5, -4, 10, 10, 8, (v[0], v[1]), (v[1], v[2]), (t[0], t[2]), ox=19.5, oy=24, sil_w=1.6)
+    return i
+
+
+def clip_mask():
+    """A secret: precision masquerade eyemask in deep anodized violet with brass trim."""
+    i = Icon("clip-mask")
+    b = PAL["brass"]
+    # Sleek brass handle stick extending cleanly below the nose bridge
+    i.line([(24.0, 27.5), (24.0, 41.0)], b[0], 1.85, silhouette=True, sil_w=3.4)
+    # Sleek, wide 14-vertex domino eyemask silhouette (fits CVIF <= 16 vertex bound)
+    mask = [
+        (3.5, 17.5), (9.5, 13.5), (17.0, 13.5), (24.0, 16.5),
+        (31.0, 13.5), (38.5, 13.5), (44.5, 17.5), (43.2, 24.5),
+        (37.5, 30.2), (30.2, 30.5), (24.0, 26.2), (17.8, 30.5),
+        (10.5, 30.2), (4.8, 24.5),
+    ]
+    i.poly(mask, "#8352EC", "#421D8F", "v", sil_w=2.8)
+    # Crisp gold/brass brow trim tracing the upper cat-eye arches
+    brow = [
+        (6.2, 17.6), (10.8, 15.2), (17.0, 15.2), (24.0, 18.2),
+        (31.0, 15.2), (37.2, 15.2), (41.8, 17.6),
+    ]
+    i.line(brow, "#FFD559", 1.75)
+    # Wide almond eye cutouts with crisp gold rims
+    def eye_poly(cx, cy, rx, ry):
+        return [
+            (cx - rx, cy),
+            (cx - rx * 0.55, cy - ry * 0.85),
+            (cx, cy - ry),
+            (cx + rx * 0.55, cy - ry * 0.85),
+            (cx + rx, cy),
+            (cx + rx * 0.55, cy + ry * 0.85),
+            (cx, cy + ry),
+            (cx - rx * 0.55, cy + ry * 0.85),
+        ]
+    for ex in (14.6, 33.4):
+        i.poly(eye_poly(ex, 22.8, 5.9, 3.6), "#FFD559", "#C88B14", "v", silhouette=False)
+        i.poly(eye_poly(ex, 22.8, 4.6, 2.5), "#120824", "#090414", "v", silhouette=False)
+    return i
+
+
+def clip_pin():
+    i = Icon("clip-pin")
+    c, a = PAL["crimson"], PAL["alloy"]
+    i.line([(24, 27), (24, 41)], a[1], 2.6, silhouette=True, sil_w=4.8)
+    i.rrect(13, 21, 22, 6, 2.5, c[1], c[2], "v", sil_w=2.3)
+    i.rrect(16.5, 9, 15, 13, 2.0, c[0], c[1], "v", sil_w=2.2)
+    i.rrect(14.5, 6.5, 19, 4.5, 2.0, c[0], c[1], "v", sil_w=2.2)
+    return i
+
+
+def power():
+    i = Icon("power")
+    c = PAL["crimson"]
+    i.circle(24, 25.5, 16.5, c[2], c[3], "v", sil_w=2.5)
+    i.circle(24, 23.0, 16.5, c[0], c[2], "d", sil_w=2.2)
+    pts = [
+        (24 + 7.5 * math.cos(math.radians(-50 + k * (280 / 15.0))),
+         23.5 + 7.5 * math.sin(math.radians(-50 + k * (280 / 15.0))))
+        for k in range(16)
+    ]
+    i.line(pts, "#FFFFFF", 2.5)
+    i.line([(24, 13.5), (24, 22.0)], "#FFFFFF", 2.5)
+    return i
+
+
+def mesa():
+    i = Icon("mesa")
+    s, a = PAL["slate"], PAL["alloy"]
+    i.iso_box(-12, -12, -10, 24, 24, 4, (s[0], s[1]), (s[1], s[2]), (s[2], s[3]), ox=24, oy=26)
+    tri = [(24, 7.5), (37, 30.5), (11, 30.5)]
+    i.poly(tri, a[0], a[2], "d", sil_w=2.3)
+    i.poly([(24, 11), (33.5, 28.5), (24, 28.5)], PAL["teal"][0], PAL["cobalt"][1], "v", alpha=210, silhouette=False)
+    i.poly([(24, 11), (24, 28.5), (14.5, 28.5)], PAL["crimson"][0], PAL["brass"][0], "v", alpha=190, silhouette=False)
+    i.poly([(24, 20), (31, 28.5), (17, 28.5)], PAL["emerald"][0], PAL["emerald"][1], "v", alpha=185, silhouette=False)
+    i.line([(24, 8.5), (12, 29.8)], "#FFFFFF", 1.2, alpha=190)
+    return i
+
+
+def web():
+    i = Icon("web")
+    c, e = PAL["cobalt"], PAL["emerald"]
+    i.circle(24, 24, 16.8, c[0], c[2], "d", sil_w=2.4)
+    i.poly([(13, 15), (22, 12), (25, 19), (19, 26), (12, 22)], e[0], e[1], "v", alpha=230, silhouette=False)
+    i.poly([(26, 22), (36, 20), (37, 30), (29, 35), (25, 29)], e[0], e[2], "v", alpha=220, silhouette=False)
+    # Crisp precision latitude & longitude arcs
+    i.line([(8.5, 24), (39.5, 24)], "#FFFFFF", 1.1, alpha=150)
+    i.line([(12, 16.5), (36, 16.5)], "#FFFFFF", 0.9, alpha=110)
+    i.line([(12, 31.5), (36, 31.5)], "#FFFFFF", 0.9, alpha=110)
+    i.line([(24, 8.5), (24, 39.5)], "#FFFFFF", 1.1, alpha=150)
+    return i
+
+
+def media():
+    i = Icon("media")
+    i.machined_slab(7, 9, 34, 28, 3.5, "slate", depth=2.6)
+    i.rrect(10, 12, 28, 22, 2.0, PAL["slate"][2], PAL["slate"][3], "v", silhouette=False)
+    play = [(19.5, 16.5), (32.0, 23.0), (19.5, 29.5)]
+    i.poly(play, PAL["teal"][0], PAL["teal"][2], "v", sil_w=1.8)
+    return i
+
+
+def tools():
+    i = Icon("tools")
+    a, t = PAL["alloy"], PAL["teal"]
+    # Precision open-ended U-jaw CNC spanner (true cutout — background shows through jaws!)
+    jaw = [
+        (29.5, 11.5), (34.5, 6.5), (37.5, 8.5), (33.5, 12.5),
+        (35.5, 14.5), (39.5, 10.5), (41.5, 13.5), (36.5, 18.5),
+        (31.5, 19.5), (28.5, 16.5),
+    ]
+    i.line([(11, 37), (31, 17)], a[1], 5.2, silhouette=True, sil_w=7.6)
+    i.poly(jaw, a[0], a[2], "d", sil_w=2.2)
+    i.line([(11, 37), (30, 18)], a[0], 2.0)
+    # Precision teal driver accent crossing
+    i.line([(12, 12), (36, 36)], t[1], 4.2, silhouette=True, sil_w=6.6)
+    i.line([(12, 12), (22, 22)], a[0], 2.4)
+    return i
+
+
+def games():
+    i = Icon("games")
+    s, t, b, a = PAL["slate"], PAL["teal"], PAL["brass"], PAL["alloy"]
+    i.rrect(7, 15.5, 34, 19, 8.5, s[2], s[3], "v", sil_w=2.4)
+    i.rrect(7, 13.5, 34, 19, 8.5, s[0], s[2], "v", sil_w=2.1)
+    i.line([(13, 23), (20, 23)], a[0], 2.6)
+    i.line([(16.5, 19.5), (16.5, 26.5)], a[0], 2.6)
+    i.circle(32.5, 20.8, 2.1, t[0], t[1], silhouette=False)
+    i.circle(35.5, 24.8, 2.1, b[0], b[1], silhouette=False)
+    return i
+
+
+def gameboy():
+    i = Icon("gameboy")
+    s, e, c = PAL["slate"], PAL["emerald"], PAL["crimson"]
+    i.machined_slab(11, 5, 26, 36, 3.0, "alloy", depth=2.5)
+    i.rrect(14, 8, 20, 14, 1.5, s[1], s[2], "v", silhouette=False)
+    i.rrect(16.5, 10, 15, 10, 1.0, e[0], e[1], "v", silhouette=False)
+    i.line([(15, 30.5), (21, 30.5)], s[2], 2.2)
+    i.line([(18, 27.5), (18, 33.5)], s[2], 2.2)
+    i.circle(28.5, 31.8, 2.0, c[1], c[2], silhouette=False)
+    i.circle(32.5, 29.2, 2.0, c[1], c[2], silhouette=False)
+    return i
+
+
+def doom():
+    i = Icon("doom")
+    c, s, b = PAL["crimson"], PAL["slate"], PAL["brass"]
+    helm = [(24, 6), (38, 12), (40, 28), (33, 39), (24, 42), (15, 39), (8, 28), (10, 12)]
+    i.poly(helm, c[0], c[2], "v", sil_w=2.4)
+    i.poly([(11, 24), (24, 30), (37, 24), (33, 37), (24, 40), (15, 37)], s[1], s[3], "v", silhouette=False)
+    visor = [(13, 17.5), (24, 21.5), (35, 17.5), (33.5, 24.5), (24, 27), (14.5, 24.5)]
+    i.poly(visor, b[0], b[1], "v", sil_w=1.5)
+    return i
+
+
+def teapots():
+    i = Icon("teapots")
+    a, t = PAL["alloy"], PAL["teal"]
+    i.line([(33, 21), (41, 21), (41, 29), (33, 31)], a[1], 3.2, silhouette=True, sil_w=5.6)
+    i.line([(14, 28), (7.5, 22), (6.5, 19)], a[1], 3.4, silhouette=True, sil_w=5.8)
+    i.rrect(16, 34, 16, 4.5, 2.0, a[2], a[3], "v", sil_w=2.2)
+    i.circle(24, 26.5, 10.5, a[0], a[2], "d", sil_w=2.4)
+    i.rrect(16, 14.5, 16, 4.0, 2.0, a[0], a[1], "v", sil_w=2.0)
+    i.circle(24, 12.5, 2.6, t[0], t[2], "d", sil_w=1.8)
+    i.line([(18.5, 22), (21.5, 19.5)], "#FFFFFF", 1.8, alpha=210)
+    return i
+
+
+def book(name, fam, emblem_kind):
     i = Icon(name)
-    ink = "#1d252e"
-    i.poly([(5, 18), (14, 18), (25, 9), (25, 39), (14, 30), (5, 30)], i.gradient("#e6ebf1", "#7d8996", x2=1),
-           ink=ink, width=2.6)
-    if muted:
-        # Muted: a red cross where the sound waves were.
-        i.line([(31, 18), (43, 30)], "#d4141e", 3.6)
-        i.line([(43, 18), (31, 30)], "#d4141e", 3.6)
-    else:
-        i.path("M 31 17 A 10 10 0 0 1 31 31", "none", ink="#2f7fd0", width=4.0)
-        i.path("M 37 11 A 18 18 0 0 1 37 37", "none", ink="#2f7fd0", width=4.0)
-    return i
-
-
-def volume():
-    """Volume: a steel speaker with two blue sound waves."""
-    return speaker("volume", muted=False)
-
-
-def volume_muted():
-    """Volume muted: the speaker with a red cross."""
-    return speaker("volume-muted", muted=True)
-
-
-# Per book: its outline ink, its spine's shadow and its ribbon.
-BOOK_INKS = {
-    "dictionary": ("#2a0d10", "#1a0408", "#2f7fd0"),
-    "thesaurus": ("#06261c", "#03190f", "#e3243b"),
-    "bible": ("#0b1030", "#060a24", "#e3243b"),
-}
-
-
-def book(name, cover, cover_dark, emblem):
-    """A bound book stood a little open to the right: its cover, the page
-    block on its fore edge, a gold band across the spine and a ribbon."""
-    i = Icon(name)
-    ink, spine_shadow, ribbon = BOOK_INKS[name]
-    # The page block behind the cover: cream, ruled with its leaves.
-    i.poly([(30, 5), (40, 10), (40, 42), (30, 38)], i.gradient("#fffaf0", "#e2d6bd", x2=1), ink=ink)
-    for y in (13, 18, 23, 28, 33):
-        i.line([(32, y - 4 + (y - 13) * 0.0), (38.5, y - 0.7)], "#c9b996", 0.9)
-    i.poly([(10, 42), (30, 38), (40, 42), (20, 46)], i.gradient("#f7efdc", "#cdbd98", x2=1), ink=ink)
-    # The spine's thickness, then the front cover over it.
-    i.poly([(6, 10), (10, 8), (10, 42), (6, 44)], i.gradient(cover_dark, spine_shadow, x2=1), ink=ink)
-    i.poly([(10, 8), (30, 4), (30, 38), (10, 42)], i.gradient(cover, cover_dark, x2=1, y2=1), ink=ink)
-    # Gold bands near the spine's top and foot.
-    for y in (12, 34):
-        i.poly([(10, y), (30, y - 4), (30, y - 2), (10, y + 2)], i.gradient("#ffe58a", "#c8901c", x2=1), ink=None)
-    # The emblem, in gold, in the cover's middle.
-    emblem(i)
-    # A ribbon bookmark hanging from the pages.
-    i.poly([(26, 39), (29, 38.4), (29, 46), (27.5, 44.5), (26, 46.6)], ribbon, ink=ink, width=1.2)
-    # Light from the upper left along the cover's top edge.
-    i.line([(11.5, 9.6), (28.5, 6.2)], "#ffffff", 1.1)
+    c, p, b = PAL[fam], PAL["paper"], PAL["brass"]
+    i.rrect(11, 35, 26, 6.5, 2.0, p[1], p[2], "v", sil_w=2.3)
+    i.rrect(10, 6.5, 28, 31.5, 2.5, c[0], c[2], "d", sil_w=2.4)
+    i.rrect(10, 6.5, 6.5, 31.5, 2.0, c[2], c[3], "v", silhouette=False)
+    i.line([(16.8, 7.5), (16.8, 37.0)], "#FFFFFF", 1.0, alpha=125)
+    cx, cy = 27.0, 21.0
+    if emblem_kind == "cross":
+        i.line([(cx, cy - 6.5), (cx, cy + 6.5)], b[0], 2.4)
+        i.line([(cx - 4.5, cy - 2.0), (cx + 4.5, cy - 2.0)], b[0], 2.4)
+    elif emblem_kind == "A":
+        i.line([(cx - 4.5, cy + 5.0), (cx, cy - 5.5), (cx + 4.5, cy + 5.0)], b[0], 2.2)
+        i.line([(cx - 2.6, cy + 1.5), (cx + 2.6, cy + 1.5)], b[0], 1.8)
+    elif emblem_kind == "arrows":
+        i.line([(cx - 4.5, cy - 2.5), (cx + 4.5, cy - 2.5)], b[0], 2.0)
+        i.line([(cx + 2.0, cy - 5.0), (cx + 4.5, cy - 2.5), (cx + 2.0, cy)], b[0], 2.0)
+        i.line([(cx + 4.5, cy + 3.0), (cx - 4.5, cy + 3.0)], b[0], 2.0)
+        i.line([(cx - 2.0, cy + 0.5), (cx - 4.5, cy + 3.0), (cx - 2.0, cy + 5.5)], b[0], 2.0)
     return i
 
 
 def dictionary():
-    """Dictionary: a crimson bound book with a gold A on its cover."""
-    def emblem(i):
-        gold = i.gradient("#fff1a8", "#d99a1e", x2=1, y2=1)
-        # A capital A: two legs and a bar, drawn as one path.
-        i.path("M 14.5 30.5 L 19.2 15.6 L 21.6 15.1 L 26.2 28.6 L 23.6 29.1 L 22.4 25.4 L 18.1 26.2 "
-               "L 17.0 30.0 Z M 18.8 23.8 L 21.7 23.2 L 20.3 18.8 Z", gold, ink="#5a2a00", width=1.0)
-    return book("dictionary", "#e0405a", "#8e1023", emblem)
+    return book("dictionary", "crimson", "A")
 
 
 def thesaurus():
-    """Thesaurus: an emerald bound book with gold arrows both ways: words
-    that mean the same."""
-    def emblem(i):
-        gold = i.gradient("#fff1a8", "#d99a1e", x2=1, y2=1)
-        i.path("M 13.5 21.5 L 18 17.6 L 18 19.8 L 26.5 18.1 L 26.5 21.1 L 18 22.8 L 18 25 Z",
-               gold, ink="#5a2a00", width=1.0)
-        i.path("M 26.8 26.2 L 22.3 30.1 L 22.3 27.9 L 13.8 29.6 L 13.8 26.6 L 22.3 24.9 L 22.3 22.7 Z",
-               gold, ink="#5a2a00", width=1.0)
-    return book("thesaurus", "#2fc48a", "#0b6b45", emblem)
+    return book("thesaurus", "emerald", "arrows")
 
 
 def bible():
-    """Bible: a deep blue bound book with a gold cross on its cover and a
-    red ribbon (APP-005)."""
-    def emblem(i):
-        gold = i.gradient("#fff1a8", "#d99a1e", x2=1, y2=1)
-        # A Latin cross, upright on the cover's slant: the long stem and the
-        # bar a third of the way down.
-        i.path("M 18.9 14.3 L 21.3 13.8 L 21.3 18.6 L 25.0 17.9 L 25.0 20.3 L 21.3 21.0 L 21.3 30.6 "
-               "L 18.9 31.1 L 18.9 21.5 L 15.2 22.2 L 15.2 19.8 L 18.9 19.1 Z", gold, ink="#5a2a00", width=1.0)
-    return book("bible", "#4660b8", "#1b2a66", emblem)
+    return book("bible", "cobalt", "cross")
 
 
 def reference():
-    """Reference category: two books upright on a shelf, crimson and deep
-    blue, gold bands on their spines."""
     i = Icon("reference")
-    ink = "#1d1030"
-    # The shelf.
-    i.poly([(4, 40), (44, 40), (44, 44), (4, 44)], i.gradient("#c99a62", "#7a5126"), ink=ink)
-    # A crimson book, then a deep blue one beside it.
-    for x0, top, cover, dark in ((9, 8, "#e0405a", "#8e1023"), (23, 12, "#4660b8", "#1b2a66")):
-        i.poly([(x0, top), (x0 + 12, top), (x0 + 12, 40), (x0, 40)], i.gradient(cover, dark, x2=1), ink=ink)
-        for y in (top + 5, 34):
-            i.poly([(x0 + 1.5, y), (x0 + 10.5, y), (x0 + 10.5, y + 2.2), (x0 + 1.5, y + 2.2)],
-                   i.gradient("#ffe58a", "#c8901c", x2=1), ink=None)
-        i.line([(x0 + 2, top + 1.6), (x0 + 10, top + 1.6)], "#ffffff", 1.0)
-    # A cream page edge showing past the blue book.
-    i.poly([(35, 15), (39, 17), (39, 40), (35, 40)], i.gradient("#fffaf0", "#e2d6bd", x2=1), ink=ink)
+    i.rrect(6, 35, 36, 5, 1.5, PAL["alloy"][1], PAL["alloy"][3], "v", sil_w=2.3)
+    for x, h, fam in ((9, 25, "crimson"), (19, 28, "cobalt"), (29, 23, "teal")):
+        c = PAL[fam]
+        i.rrect(x, 35 - h, 9, h, 1.4, c[0], c[2], "h", sil_w=2.0)
+        i.line([(x + 2, 35 - h + 4), (x + 7, 35 - h + 4)], PAL["brass"][0], 1.4)
     return i
 
 
-ICONS = (cubit_logo, workbench, console, logs, trace, doom, devices, files, gameboy, settings,
-         inspector, mesa, boot, power, system, development, web, games, media, tools,
-         clipboard, clip_text, clip_value, clip_mask, clip_pin,
-         text, teapots, calculator, dictionary, thesaurus, agent, archive, wifi, battery, volume,
-         volume_muted, bible, reference)
+def wifi():
+    i = Icon("wifi")
+    t = PAL["teal"]
+    cx, cy = 24.0, 35.5
+    for rad, col in ((22.0, t[1]), (15.0, t[0]), (8.5, t[0])):
+        pts = [
+            (cx + rad * math.cos(math.radians(a)), cy + rad * math.sin(math.radians(a)))
+            for a in range(-132, -47, 10)
+        ]
+        i.line(pts, col, 3.6, silhouette=True, sil_w=6.0)
+    i.circle(cx, cy, 3.3, t[0], t[2], "d", sil_w=2.2)
+    return i
+
+
+def battery():
+    i = Icon("battery")
+    a, e = PAL["alloy"], PAL["emerald"]
+    i.rrect(38.5, 19, 4.5, 10, 1.5, a[1], a[2], "v", sil_w=2.2)
+    i.machined_slab(6, 13, 33, 22, 2.8, "alloy", depth=2.0)
+    i.rrect(9.5, 16.5, 22, 15, 1.4, e[0], e[2], "v", silhouette=False)
+    return i
+
+
+def speaker(name, muted=False):
+    i = Icon(name)
+    a, t, c = PAL["alloy"], PAL["teal"], PAL["crimson"]
+    cone = [(9, 18), (17, 18), (27, 10), (27, 38), (17, 30), (9, 30)]
+    i.poly(cone, a[0], a[2], "v", sil_w=2.4)
+    i.line([(17, 18.5), (17, 29.5)], PAL["slate"][0], 1.1, alpha=140)
+    if muted:
+        i.line([(31.5, 18.5), (41.5, 29.5)], c[1], 3.4, silhouette=True, sil_w=5.6)
+        i.line([(41.5, 18.5), (31.5, 29.5)], c[1], 3.4, silhouette=True, sil_w=5.6)
+    else:
+        for rad in (7.0, 12.5):
+            pts = [
+                (27 + rad * math.cos(math.radians(ang)), 24 + rad * math.sin(math.radians(ang)))
+                for ang in range(-45, 46, 12)
+            ]
+            i.line(pts, t[0], 2.8, silhouette=True, sil_w=5.0)
+    return i
+
+
+def volume():
+    return speaker("volume", False)
+
+
+def volume_muted():
+    return speaker("volume-muted", True)
+
+
+def zones():
+    """Machined multi-compartment Trust Zones security shield."""
+    i = Icon("zones")
+    a, s, t, c, v = PAL["alloy"], PAL["slate"], PAL["teal"], PAL["cobalt"], PAL["violet"]
+
+    # Outer machined alloy armor shield (8-vertex architectural escutcheon)
+    outer = [
+        (24.0, 4.5), (40.5, 10.0), (39.5, 25.0), (33.5, 36.0),
+        (24.0, 43.5), (14.5, 36.0), (8.5, 25.0), (7.5, 10.0),
+    ]
+    i.poly(outer, a[0], a[2], "d", sil_w=3.0)
+
+    # Recessed dark anodized containment membrane
+    inner = [
+        (24.0, 8.2), (36.8, 12.6), (36.0, 24.4), (31.0, 33.4),
+        (24.0, 39.2), (17.0, 33.4), (12.0, 24.4), (11.2, 12.6),
+    ]
+    i.poly(inner, s[1], s[3], "v", silhouette=False)
+
+    # Three sealed compartment cells separated by dark security bulkheads
+    # Top-left compartment: luminous teal (primary trusted zone)
+    cell_tl = [
+        (23.0, 9.8), (12.8, 13.4), (13.4, 22.8), (23.0, 22.8),
+    ]
+    i.poly(cell_tl, t[0], t[1], "v", silhouette=False)
+
+    # Top-right compartment: precision cobalt (isolated work/network zone)
+    cell_tr = [
+        (25.0, 9.8), (35.2, 13.4), (34.6, 22.8), (25.0, 22.8),
+    ]
+    i.poly(cell_tr, c[0], c[1], "v", silhouette=False)
+
+    # Bottom compartment: deep anodized teal-violet (sealed vault/sandbox zone)
+    cell_bot = [
+        (13.6, 24.8), (34.4, 24.8), (29.8, 32.6), (24.0, 37.3), (18.2, 32.6),
+    ]
+    i.poly(cell_bot, t[1], t[2], "v", silhouette=False)
+
+    # Subtle bottom-right facet tint for 3D volumetric shield curvature
+    cell_bot_r = [
+        (25.0, 24.8), (34.4, 24.8), (29.8, 32.6), (24.0, 37.3), (24.0, 24.8),
+    ]
+    i.poly(cell_bot_r, v[1], v[2], "v", alpha=110, silhouette=False)
+
+    # Machined center security bulkhead node (hub linking the 3 isolated cells)
+    i.circle(24.0, 23.8, 3.6, s[3], s[3], silhouette=False)
+    i.circle(24.0, 23.8, 2.3, a[0], a[2], "d", silhouette=False)
+
+    # Razor top-left shield specular bevel
+    i.line([(8.8, 10.6), (24.0, 5.4), (39.2, 10.6)], "#FFFFFF", 1.3, alpha=185)
+    return i
+
+
+def secrets():
+    """CNC-machined brass and hardened steel high-security vault padlock."""
+    i = Icon("secrets")
+    a, b, s = PAL["alloy"], PAL["brass"], PAL["slate"]
+
+    # Hardened brushed-steel U-shackle (semicircular arch + straight shoulders)
+    shackle = [(15.2, 22.5), (15.2, 15.5)]
+    for deg in range(180, -1, -20):
+        rad = math.radians(deg)
+        shackle.append((24.0 + 8.8 * math.cos(rad), 15.5 - 8.8 * math.sin(rad)))
+    shackle.append((32.8, 22.5))
+    i.line(shackle, a[1], 5.0, silhouette=True, sil_w=8.2)
+    # Brushed steel specular gleam along top-left arch
+    gleam = [
+        (24.0 + 9.4 * math.cos(math.radians(deg)), 15.3 - 9.4 * math.sin(math.radians(deg)))
+        for deg in range(165, 55, -18)
+    ]
+    i.line(gleam, "#FFFFFF", 1.5, alpha=205)
+
+    # Heavy chamfered brass lock body extrusion (3D bottom depth)
+    i.rrect(8.5, 22.0, 31.0, 21.0, 3.8, b[2], b[3], "v", sil_w=2.8)
+    # Main CNC-machined satin brass faceplate
+    i.rrect(8.5, 19.5, 31.0, 20.5, 3.8, b[0], b[1], "d", sil_w=2.6)
+    # Subtle lower bevel step along bottom of faceplate
+    i.rrect(10.0, 37.5, 28.0, 2.2, 1.0, b[2], b[3], "v", alpha=160, silhouette=False)
+
+    # Machined side grip grooves (left & right precision milling)
+    for gy in (25.0, 29.0, 33.0):
+        i.line([(10.8, gy), (14.2, gy)], b[3], 1.3, alpha=165)
+        i.line([(33.8, gy), (37.2, gy)], b[3], 1.3, alpha=165)
+
+    # Recessed anodized keyhole escutcheon plate
+    i.circle(24.0, 29.8, 6.2, s[1], s[3], "v", silhouette=False)
+    i.circle(24.0, 29.8, 5.2, s[2], s[3], "v", silhouette=False)
+
+    # Crisp keyhole bore (upper cylinder + tapered ward slot)
+    i.circle(24.0, 28.2, 2.5, "#0D1218", "#0D1218", silhouette=False)
+    slot = [(22.4, 29.0), (25.6, 29.0), (26.4, 34.4), (21.6, 34.4)]
+    i.poly(slot, "#0D1218", "#0D1218", silhouette=False)
+
+    # Razor top specular edge on brass housing
+    i.line([(11.5, 20.6), (36.5, 20.6)], "#FFFFFF", 1.3, alpha=185)
+    return i
+
+
+BUILDERS = [
+    cubit_logo, workbench, console, logs, trace, doom, devices, files,
+    gameboy, settings, inspector, mesa, boot, power, system, development,
+    web, games, media, tools, clipboard, clip_text, clip_value, clip_mask,
+    clip_pin, text, teapots, calculator, dictionary, thesaurus, agent,
+    archive, wifi, battery, volume, volume_muted, bible, reference,
+    zones, secrets,
+]
+
+
+def ada_ident(name):
+    return "Icon_" + "_".join(part.capitalize() for part in name.split("-"))
+
+
+def emit_cvif_ada(icons, target_path):
+    """Emit compact native Ada CVIF vector icon programs (CuBit.UI.Desktop_Vector_Icons)."""
+    axis_map = {"s": "Solid", "v": "Vertical", "h": "Horizontal", "d": "Diagonal"}
+    lines = [
+        "------------------------------------------------------------------------------",
+        "--  CuBit",
+        "--  Generated by assets/desktop-icons/make.py; do not edit by hand.",
+        "--",
+        "--  @summary",
+        "--  Native CVIF vector icon programs for all 40 Precision Workstation icons",
+        "------------------------------------------------------------------------------",
+        "with CuBit.UI.Vector_Icons; use CuBit.UI.Vector_Icons;",
+        "",
+        "package CuBit.UI.Desktop_Vector_Icons with SPARK_Mode is",
+    ]
+    for ic in icons:
+        ident = ada_ident(ic.name)
+        lines.append(f"   {ident} : constant Command_Array := [")
+        for idx, cmd in enumerate(ic.cvif):
+            kind, pts, x, y, w, h, r, sw, c0, c1, gdir, alpha, sil_w = cmd
+            axis = "Solid" if c0 == c1 else axis_map[gdir]
+            parts = [f"Kind => {kind}"]
+            if pts:
+                v_items = ", ".join(f"{vi + 1} => ({fix(px)}, {fix(py)})" for vi, (px, py) in enumerate(pts))
+                parts.append(f"Count => {len(pts)}")
+                parts.append(f"Verts => [{v_items}, others => (0, 0)]")
+            else:
+                parts.append(f"X => {fix(x)}, Y => {fix(y)}")
+                if kind == "Shape_RRect":
+                    parts.append(f"W => {fix(w)}, H => {fix(h)}, Radius => {fix(r)}")
+                elif kind == "Shape_Circle":
+                    parts.append(f"Radius => {fix(r)}")
+            if sw > 0:
+                parts.append(f"Width => {fix(sw)}")
+            parts.append(f"C0 => {ada_hex(c0)}, C1 => {ada_hex(c1)}, Axis => {axis}")
+            if alpha != 255:
+                parts.append(f"Alpha => {alpha}")
+            if sil_w > 0:
+                parts.append(f"Silhouette => {fix(sil_w)}")
+            parts.append("others => <>")
+            comma = "," if idx + 1 < len(ic.cvif) else ""
+            lines.append("     (" + ", ".join(parts) + ")" + comma)
+        lines.append("   ];")
+    lines.append("end CuBit.UI.Desktop_Vector_Icons;")
+    target_path.write_text("\n".join(lines) + "\n")
+    print(f"wrote {target_path} ({len(icons)} native CVIF vector icon programs)")
 
 
 def main():
-    (HERE / "svg").mkdir(exist_ok=True)
-    (HERE / "png").mkdir(exist_ok=True)
-    for make in ICONS:
-        icon = make()
-        svg = HERE / "svg" / f"{icon.name}.svg"
-        svg.write_text(icon.svg())
+    svg_dir = HERE / "svg"
+    png_dir = HERE / "png"
+    svg_dir.mkdir(exist_ok=True)
+    png_dir.mkdir(exist_ok=True)
+
+    icons = [build() for build in BUILDERS]
+    for icon in icons:
+        svg_path = svg_dir / f"{icon.name}.svg"
+        svg_path.write_text(icon.svg())
         for size in SIZES:
-            subprocess.run(["rsvg-convert", "-w", str(size), "-h", str(size), "-o",
-                            str(HERE / "png" / f"{icon.name}-{size}.png"), str(svg)], check=True)
-    print(f"{len(ICONS)} icons -> {HERE / 'svg'} and {HERE / 'png'}")
+            out = png_dir / f"{icon.name}-{size}.png"
+            subprocess.run(
+                ["rsvg-convert", "-w", str(size), "-h", str(size), str(svg_path), "-o", str(out)],
+                check=True,
+            )
+
+    emit_cvif_ada(icons, ROOT / "userspace/lib/ui/cubit-ui-desktop_vector_icons.ads")
+    print(f"wrote {len(icons)} Precision Workstation SVGs and {len(icons) * len(SIZES)} PNGs")
 
 
 if __name__ == "__main__":

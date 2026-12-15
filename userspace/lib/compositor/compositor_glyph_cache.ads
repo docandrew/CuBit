@@ -132,7 +132,7 @@ private
    --  Where each face's code was last reserved (0: nowhere yet): Find tries
    --  it first, so a hit costs one comparison instead of a pass over every
    --  slot. Only a hint; Find still scans when it does not match.
-   type Hint_Row is array (L.Code_Point) of Search_Result;
+   type Hint_Row is array (L.Byte_Code_Point) of Search_Result;
    type Hints is array (L.Face_Index) of Hint_Row;
    No_Hints : constant Hints := [others => [others => 0]];
    type State is record

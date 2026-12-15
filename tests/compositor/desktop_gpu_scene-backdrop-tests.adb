@@ -13,7 +13,7 @@ procedure Desktop_GPU_Scene.Backdrop.Tests is
      return Desktop_Backdrop_Style.Backdrop is
      (case Item is
         when Test_Image => (Scheme => Scheme, Image => Test_Backdrop'Pos (Item) + 1, Width => Widths (Item),
-                            Height => Heights (Item), Position => Position, Color => Slate),
+                            Height => Heights (Item), Position => Position, Color => Slate, others => <>),
         when Slate_Fill => (Desktop_Backdrop_Style.Flat with delta Scheme => Scheme, Position => Position),
         when Ocean_Fill => (Desktop_Backdrop_Style.Flat with delta Scheme => Scheme, Position => Position,
                                                                     Color => Ocean));

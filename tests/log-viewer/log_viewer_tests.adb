@@ -607,6 +607,86 @@ begin
    Check (Row_Text (State.all, 4) = "... 7 records not retained, 5 records lost before delivery ...",
           "both counts: " & Row_Text (State.all, 4));
 
+   --  Responsive toolbar: never clobber Only/Clear/Follow across default (880px),
+   --  compressed single-row (620..880px), and 2-row wrapped (< 620px) widths.
+   declare
+      function Overlaps (A, B : CuBit.UI.Rect) return Boolean is
+        (A.w > 0 and then A.h > 0 and then B.w > 0 and then B.h > 0
+         and then A.x < B.x + B.w and then B.x < A.x + A.w
+         and then A.y < B.y + B.h and then B.y < A.y + A.h);
+
+      procedure Check_Width (W : Positive; Save_Name : String := "") is
+         H : constant Positive := 360;
+         type Buf_Array is array (Natural range <>) of Unsigned_32;
+         type Buf_Access is access Buf_Array;
+         Buf : constant Buf_Access := new Buf_Array (0 .. W * H - 1);
+         C : constant CuBit.UI.Canvas :=
+           (addr => Buf.all'Address, width => W, height => H, pitch => W * 4,
+            clipEnabled => False, clip => (others => 0), others => <>);
+         IDs : constant array (1 .. 7) of Controls.Control_ID :=
+           [SEARCH_ID, SERVICE_BASE, TIME_BASE, LEVEL_BASE, ONLY_ID, CLEAR_ID, FOLLOW_ID];
+         Boxes : array (1 .. 7) of CuBit.UI.Rect;
+      begin
+         Handle (State.all, (Kind => Resize, X => W, Y => H, others => <>), Map.all, Redraw);
+         Render (State.all, C, (0, 0, W, H), UI.all, Map.all);
+         for K in IDs'Range loop
+            Boxes (K) := Controls.Bounds (Map.all, IDs (K));
+            Check (Boxes (K).w > 0 and then Boxes (K).h > 0,
+                   "toolbar control" & K'Image & " visible at width" & W'Image);
+            Check (Boxes (K).x + Boxes (K).w <= W,
+                   "toolbar control" & K'Image & " stays in bounds at width" & W'Image);
+         end loop;
+         for A in Boxes'Range loop
+            for B in A + 1 .. Boxes'Last loop
+               Check (not Overlaps (Boxes (A), Boxes (B)),
+                      "toolbar controls" & A'Image & " and" & B'Image & " do not overlap at width" & W'Image);
+            end loop;
+         end loop;
+         if Save_Name'Length > 0 then
+            declare
+               use Ada.Streams.Stream_IO;
+               File : File_Type;
+               Hdr : constant String := "P6" & ASCII.LF &
+                 W'Image (2 .. W'Image'Last) & " " & H'Image (2 .. H'Image'Last) & ASCII.LF & "255" & ASCII.LF;
+               Row : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (W * 3));
+            begin
+               Create (File, Out_File, "build/" & Save_Name & ".ppm");
+               for Ch of Hdr loop
+                  Ada.Streams.Stream_Element_Array'Write
+                    (Stream (File), [1 => Ada.Streams.Stream_Element (Character'Pos (Ch))]);
+               end loop;
+               for Y in 0 .. H - 1 loop
+                  for X in 0 .. W - 1 loop
+                     declare
+                        P : constant Unsigned_32 := Buf (Y * W + X);
+                        Idx : constant Ada.Streams.Stream_Element_Offset :=
+                          Ada.Streams.Stream_Element_Offset (X * 3);
+                     begin
+                        Row (Idx + 1) := Ada.Streams.Stream_Element (Shift_Right (P, 16) and 16#FF#);
+                        Row (Idx + 2) := Ada.Streams.Stream_Element (Shift_Right (P, 8) and 16#FF#);
+                        Row (Idx + 3) := Ada.Streams.Stream_Element (P and 16#FF#);
+                     end;
+                  end loop;
+                  Ada.Streams.Stream_Element_Array'Write (Stream (File), Row);
+               end loop;
+               Close (File);
+            end;
+         end if;
+      end Check_Width;
+   begin
+      --  Activate Only + Clear buttons via a search query so all 7 toolbar controls register hit boxes.
+      Click (SEARCH_ID);
+      Type_Text ("net");
+      Check_Width (960);
+      Check_Width (880, "logs-toolbar-880");
+      Check_Width (720);
+      Check_Width (640, "logs-toolbar-640");
+      Check_Width (620);
+      Check_Width (619);
+      Check_Width (520, "logs-toolbar-520");
+      Check_Width (440);
+   end;
+
    Ada.Text_IO.Put_Line
      ((if Failures = 0 then "PASS" else "FAIL") & ": Logs view," & Natural'Image (Checks) & " checks");
    if Failures > 0 then Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure); end if;

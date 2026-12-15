@@ -10,6 +10,7 @@ with CuBit.UI.Focus;
 with CuBit.UI.Widgets;
 with CuBit.Net_Link;
 with Desktop_Deskbar_Style;
+with Desktop_Layer;
 with CuBit.UI_Metrics;
 with Desktop_Icons;
 with Desktop_Canvas_Icons;
@@ -19,7 +20,6 @@ with Desktop_Network_Glyphs;
 
 package body Desktop_Status_Panel is
    use Interfaces;
-   use type System.Address;
    use type CuBit.Wifi_Control.State, CuBit.Net_Link.Link_Kind, CuBit.Net_Link.Link_Condition;
    use type DNM.Phase, DNM.Failure, DNM.Security, DNR.Row_Kind, DAE.Method, DAE.Outcome;
    package Controls renames CuBit.UI.Controls;
@@ -33,7 +33,6 @@ package body Desktop_Status_Panel is
    use type DN.Urgency, DNA.Problem, NMR.Policy;
 
    Width : constant := DBS.Panel_Width;
-   Bytes_Per_Pixel : constant := 4;
    Volume_Step : constant := 5;
 
    ---------------------------------------------------------------------------
@@ -85,36 +84,17 @@ package body Desktop_Status_Panel is
    Secret_Ready, Fields_Ready : Boolean := False;
 
    ---------------------------------------------------------------------------
-   --  The buffer (CuAlloc), grown with the panel's height.
+   --  The backing layer (Desktop_Layer), grown with the panel's height/scale.
    ---------------------------------------------------------------------------
-   function Allocate_Zeroed (Bytes, Alignment : Unsigned_64) return System.Address
-     with Import, Convention => C, External_Name => "cualloc_allocate_zeroed";
-   procedure Free (Item : System.Address)
-     with Import, Convention => C, External_Name => "cualloc_free";
-   Heap_Alignment : constant := 64;
+   Backing : Desktop_Layer.Layer;
 
-   Store : System.Address := System.Null_Address;
-   Store_Rows : Natural := 0;
-   Rows_Drawn : Natural := 0;
-
-   function Buffer return System.Address is (Store);
-   function Buffer_Width return Natural is (Width);
-   function Buffer_Height return Natural is (Rows_Drawn);
-   function Buffer_Pitch return Natural is (Width * Bytes_Per_Pixel);
-
-   procedure Reserve (Rows : Natural; OK : out Boolean) is
-   begin
-      OK := True;
-      if Rows <= Store_Rows and then Store /= System.Null_Address then
-         return;
-      end if;
-      if Store /= System.Null_Address then
-         Free (Store);
-      end if;
-      Store := Allocate_Zeroed (Unsigned_64 (Rows) * Unsigned_64 (Width * Bytes_Per_Pixel), Heap_Alignment);
-      Store_Rows := (if Store = System.Null_Address then 0 else Rows);
-      OK := Store /= System.Null_Address;
-   end Reserve;
+   function Buffer return System.Address is (Desktop_Layer.Buffer (Backing));
+   function Logical_Width return Natural is (Width);
+   function Logical_Height return Natural is (Desktop_Layer.Logical_Height (Backing));
+   function Buffer_Width return Natural is (Desktop_Layer.Buffer_Width (Backing));
+   function Buffer_Height return Natural is (Desktop_Layer.Buffer_Height (Backing));
+   function Buffer_Pitch return Natural is (Desktop_Layer.Buffer_Pitch (Backing));
+   function Buffer_Scale return CuBit.Display_Geometry.UI_Scale is (Desktop_Layer.Scale (Backing));
 
    function To_Short (S : String) return Short_Text is
       T : Short_Text;
@@ -295,7 +275,8 @@ package body Desktop_Status_Panel is
    procedure Render
      (V : View; Notes : DN.History; Net : DNR.Layout; Report : NMR.Report;
       Networks : DNM.Network_List; Network_Count : DNM.Network_Count;
-      Join : DNM.Join_State; Editor : DAE.Editor; Acts : in out Action_List)
+      Join : DNM.Join_State; Editor : DAE.Editor; Acts : in out Action_List;
+      Scale : CuBit.Display_Geometry.UI_Scale := (1, 1))
    is
       pragma Unreferenced (Network_Count);
       Colors : constant Theme := Current_Theme;
@@ -818,13 +799,13 @@ package body Desktop_Status_Panel is
          end loop;
       end Notifications;
    begin
-      Reserve (Rows, OK);
-      if not OK then
-         Rows_Drawn := 0;
+      if Rows = 0 then
          return;
       end if;
-      Rows_Drawn := Rows;
-      C := (addr => Store, width => Width, height => Rows, pitch => Width * Bytes_Per_Pixel, others => <>);
+      Desktop_Layer.Begin_Draw (Backing, Width, Rows, Scale, C, OK);
+      if not OK then
+         return;
+      end if;
       Full := (0, 0, Width, Rows);
       CuBit.UI.State.Begin_Frame (UI);
       Controls.Clear (Map);

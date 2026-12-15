@@ -102,6 +102,10 @@ package CuBit.UI.Tables is
       Target : CuBit.UI.Controls.Control_ID;
       Changed : out Boolean);
 
+   --  Columns whose text sits against the cell's right padding (numbers).
+   type Column_Flags is array (Column_Index) of Boolean;
+   NO_COLUMNS : constant Column_Flags := [others => False];
+
    --  The header's columns are laid out over bounds.w - Scrollbar_Room, in
    --  line with rows that leave that room for a vertical scrollbar; the
    --  header over the scrollbar is plain.
@@ -116,11 +120,8 @@ package CuBit.UI.Tables is
        damage : CuBit.UI.Rect;
        colors : CuBit.UI.Theme;
        Layout : in out Column_Layout;
-       Scrollbar_Room : Natural := 0);
-
-   --  Columns whose text sits against the cell's right padding (numbers).
-   type Column_Flags is array (Column_Index) of Boolean;
-   NO_COLUMNS : constant Column_Flags := [others => False];
+       Scrollbar_Room : Natural := 0;
+       Right_Aligned : Column_Flags := NO_COLUMNS);
 
    --  One row: Cell gives each column's text, Ink its color given the
    --  row's ordinary text color (selected rows pass the selection text).

@@ -10,16 +10,16 @@ with Interfaces; use Interfaces;
 package CuBit.Theme is
    subtype Color is Unsigned_32;
 
-   Desktop : constant Color := 16#0025_2A2E#;
-   Panel   : constant Color := 16#00E7_EAED#;
-   Face    : constant Color := 16#00F7_F8FA#;
-   Edge    : constant Color := 16#00C4_CBD3#;
-   Shadow  : constant Color := 16#008F_98A3#;
-   Text    : constant Color := 16#001E_252B#;
-   Muted   : constant Color := 16#0068_727D#;
-   Accent  : constant Color := 16#002F_7D8C#;
-   Good    : constant Color := 16#002F_875B#;
-   Danger  : constant Color := 16#00C9_4D42#;
+   Desktop : constant Color := 16#0023_303B#;
+   Panel   : constant Color := 16#00EC_EFF2#;
+   Face    : constant Color := 16#00F5_F7F9#;
+   Edge    : constant Color := 16#00CF_D6DD#;
+   Shadow  : constant Color := 16#009E_A9B4#;
+   Text    : constant Color := 16#0018_2026#;
+   Muted   : constant Color := 16#0055_626E#;
+   Accent  : constant Color := 16#0022_7488#;
+   Good    : constant Color := 16#002B_8A5E#;
+   Danger  : constant Color := 16#00C4_453B#;
    White   : constant Color := 16#00FF_FFFF#;
    Black   : constant Color := 16#0000_0000#;
 end CuBit.Theme;

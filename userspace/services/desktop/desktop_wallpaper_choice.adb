@@ -33,13 +33,21 @@ package body Desktop_Wallpaper_Choice is
       end if;
    end Settle;
 
+   use type Desktop_Backdrop_Style.Procedural_Kind;
+
+   function Is_Ready (Index : Catalog.Wallpaper_Count) return Boolean is
+     (Index /= Catalog.No_Wallpaper and then Index <= Catalog.Count and then
+      (Catalog.Procedural (Index) /= Desktop_Backdrop_Style.None or else Store.Ready (Index)));
+
    function Shown_Index (Chosen : Catalog.Wallpaper_Count) return Catalog.Wallpaper_Count is
      (if Chosen = Catalog.No_Wallpaper then Catalog.No_Wallpaper
-      elsif Store.Ready (Chosen) then Chosen
-      elsif Store.Ready (Catalog.Default_Wallpaper) then Catalog.Default_Wallpaper
+      elsif Is_Ready (Chosen) then Chosen
+      elsif Is_Ready (Catalog.Default_Wallpaper) then Catalog.Default_Wallpaper
       else Catalog.No_Wallpaper);
 
-   function Style_For (Requested : A.Preferences; Index : Catalog.Wallpaper_Count)
+   function Style_For
+     (Requested : A.Preferences; Index : Catalog.Wallpaper_Count;
+      Clock : Desktop_Backdrop_Style.Procedural_Clock := Desktop_Backdrop_Style.Default_Clock)
      return Desktop_Backdrop_Style.Backdrop
    is
       Result : Desktop_Backdrop_Style.Backdrop :=
@@ -47,7 +55,12 @@ package body Desktop_Wallpaper_Choice is
          Color => (if Requested.Kind = A.Solid then Requested.Color else A.Slate),
          others => <>);
    begin
-      if Store.Ready (Index) then
+      if Index /= Catalog.No_Wallpaper and then Index <= Catalog.Count and then
+        Catalog.Procedural (Index) /= Desktop_Backdrop_Style.None
+      then
+         Result.Procedural := Catalog.Procedural (Index);
+         Result.Clock := Desktop_Backdrop_Style.Effective_Clock (Result.Procedural, Clock);
+      elsif Store.Ready (Index) then
          Result.Image := Index;
          Result.Width := Store.Width (Index);
          Result.Height := Store.Height (Index);

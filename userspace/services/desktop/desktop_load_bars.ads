@@ -99,10 +99,10 @@ package Desktop_Load_Bars with SPARK_Mode, Pure is
                   CPU_Grid'Result.Rows * CPU_Grid'Result.Cell_Size
                   + (CPU_Grid'Result.Rows - 1) * CPU_Grid'Result.Gap;
 
-   --  Deskbar monitor well geometry (3D sunken wells with CPU / RAM labels).
+   --  Deskbar monitor well geometry (3D recessed machined wells).
    Well_Inset      : constant := 2;
    Label_Gap       : constant := M.Space_XS;
-   Group_Gap       : constant := M.Space_S;
+   Group_Gap       : constant := M.Space_S + M.Space_XS;  --  6px between CPU and RAM wells
    RAM_Gauge_Width : constant := M.Space_S + M.Space_XS;
 
    --  The panel's System section: one vertical bar per CPU, and a

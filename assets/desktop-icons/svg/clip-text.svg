@@ -1,9 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e3eaf5"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c9d6ec"/><stop offset="1" stop-color="#9fb2d4"/></linearGradient></defs>
-<polygon points="10.00,5.00 30.00,5.00 38.00,13.00 38.00,43.00 10.00,43.00" fill="url(#g1)" stroke="#13284f" stroke-width="2.0" stroke-linejoin="round"/>
-<polygon points="30.00,5.00 30.00,13.00 38.00,13.00" fill="url(#g2)" stroke="#13284f" stroke-width="1.4" stroke-linejoin="round"/>
-<polyline points="15.00,19.00 33.00,19.00" fill="none" stroke="#2f7cf6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-<polyline points="15.00,25.00 37.00,25.00" fill="none" stroke="#2f7cf6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-<polyline points="15.00,31.00 29.00,31.00" fill="none" stroke="#2f7cf6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-<polyline points="15.00,37.00 35.00,37.00" fill="none" stroke="#2f7cf6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#C6D0DC"/><stop offset="1" stop-color="#8B99AA"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EDF2F7"/></linearGradient></defs>
+<rect x="11.00" y="7.50" width="26.00" height="33.00" rx="2.20" ry="2.20" fill="#18222C" stroke="#18222C" stroke-width="2.30" stroke-linejoin="round"/>
+<rect x="11.00" y="5.50" width="26.00" height="33.00" rx="2.20" ry="2.20" fill="#18222C" stroke="#18222C" stroke-width="2.10" stroke-linejoin="round"/>
+<rect x="11.00" y="7.50" width="26.00" height="33.00" rx="2.20" ry="2.20" fill="url(#g1)"/>
+<rect x="11.00" y="5.50" width="26.00" height="33.00" rx="2.20" ry="2.20" fill="url(#g2)"/>
+<polyline points="15.00,13.00 31.00,13.00" fill="none" stroke="#2693A8" stroke-width="1.80" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="15.00,19.00 33.00,19.00" fill="none" stroke="#596878" stroke-width="1.80" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="15.00,25.00 29.00,25.00" fill="none" stroke="#596878" stroke-width="1.80" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline points="15.00,31.00 31.00,31.00" fill="none" stroke="#596878" stroke-width="1.80" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
