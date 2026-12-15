@@ -210,17 +210,17 @@
     "sparktlscrypto": {
       "flake": false,
       "locked": {
-        "lastModified": 1795227918,
-        "narHash": "sha256-ZmoqHvlqwogvxX0hkq7tepLw2pNk7FRx315Ff0em3hM=",
+        "lastModified": 1797290686,
+        "narHash": "sha256-EmLeHEfMHgJ6GS1c7rdnLWmUOY7afujpGwJ7CUoCEN0=",
         "owner": "docandrew",
         "repo": "sparktlscrypto",
-        "rev": "e0ca4e9ed98fe953f0c65ba10a8e10a24a828f2f",
+        "rev": "908b91e72df7f35bd4219baaee535d4c5cb60312",
         "type": "github"
       },
       "original": {
         "owner": "docandrew",
         "repo": "sparktlscrypto",
-        "rev": "e0ca4e9ed98fe953f0c65ba10a8e10a24a828f2f",
+        "rev": "908b91e72df7f35bd4219baaee535d4c5cb60312",
         "type": "github"
       }
     },

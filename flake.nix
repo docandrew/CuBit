@@ -33,7 +33,7 @@
     flake = false;
   };
   inputs.sparktlscrypto = {
-    url = "github:docandrew/sparktlscrypto/e0ca4e9ed98fe953f0c65ba10a8e10a24a828f2f";
+    url = "github:docandrew/sparktlscrypto/908b91e72df7f35bd4219baaee535d4c5cb60312";
     flake = false;
   };
   inputs.sparkx509 = {

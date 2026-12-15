@@ -18,7 +18,8 @@ project SPARKTLS_CuBit is
    for Languages use ("Ada");
    for Source_Dirs use
      (Crates & "sparktls/src", Crates & "sparktls/generated",
-      Crates & "sparktlscrypto/src", Crates & "sparktlscrypto/src/tiers/enabled",
+      Crates & "sparktlscrypto/src", Crates & "sparktlscrypto/src/arch/x86_64",
+      Crates & "sparktlscrypto/src/u128/native", Crates & "sparktlscrypto/src/tiers/enabled",
       Crates & "sparkx509/src",
       Crates & "sparkentropy/src", Crates & "sparkentropy/src/timer/x86_64",
       Crates & "sparkmlkem/src",
@@ -56,6 +57,7 @@ project SPARKTLS_CuBit is
    AES_NI := ("-maes", "-mpclmul", "-mssse3");
    ADX := ("-mbmi2", "-madx");
    AVX2 := ("-mavx2");
+   VAES_AVX2 := ("-mavx2", "-maes", "-mpclmul", "-mvaes", "-mvpclmulqdq");
    AVX512 := ("-mavx512f", "-mavx512dq", "-mavx512bw", "-mavx512vl",
               "-mavx512ifma", "-mvaes",
               "-mvpclmulqdq");
@@ -66,6 +68,7 @@ project SPARKTLS_CuBit is
       for Switches ("sparktlscrypto-ghash_ni.adb") use Base & AES_NI;
       for Switches ("sparktlscrypto-bignat64_adx.adb") use Base & ADX;
       for Switches ("sparktlscrypto-p256_gather_avx2.adb") use Base & AVX2;
+      for Switches ("sparktlscrypto-aes_gcm_avx2.adb") use Base & VAES_AVX2;
       for Switches ("sparktlscrypto-aes_gcm_avx512.adb") use Base & AVX512;
       for Switches ("sparktlscrypto-chacha20_avx512.adb") use Base & AVX512;
       for Switches ("sparktlscrypto-poly1305_avx512.adb") use Base & AVX512;
