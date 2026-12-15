@@ -31,12 +31,15 @@
   (file optical "virtio-net" "apps/virtio-net.drv")
   (file optical "virtio-gpu" "apps/virtio-gpu.drv")
   (file optical "intel-gpu" "apps/intel-gpu.drv")
+  (file optical "radeon-gpu" "apps/radeon-gpu.drv")
   (file optical "ufs" "apps/ufs.drv")
   (file optical "installer" "apps/installer.svc")
   (file optical "install-app" "apps/install.app")
   # The bootstrap filesystem resolves application paths beneath apps/.
   (file optical "intel-guc" "apps/firmware/intel/tgl_guc_70.bin")
   (file optical "intel-firmware-license" "licenses/Intel-GPU.txt")
+  (file optical "amdgpu-firmware" "apps/firmware/amdgpu")
+  (file optical "amdgpu-firmware-license" "licenses/AMD-GPU.txt")
   (file optical "hda" "apps/hda.drv")
   (file optical "rtw89" "apps/rtw89.drv")
   # The touchpad (SUP-001): the GPIO controller driver (ACPI launch), the

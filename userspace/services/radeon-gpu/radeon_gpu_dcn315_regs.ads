@@ -40,10 +40,12 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
    ---------------------------------------------------------------------------
    --  NBIO 7.2 / 7.3 fixed & segment-2 dword offsets
    ---------------------------------------------------------------------------
-   --  Segment 0 (base = 0x0000): indirect register/VRAM access
+   --  Segment 0 (base = 0x0000): indirect register/VRAM & SMN access
    Reg_MM_INDEX         : constant Unsigned_32 := 16#0000#;
    Reg_MM_DATA          : constant Unsigned_32 := 16#0001#;
    Reg_MM_INDEX_HI      : constant Unsigned_32 := 16#0006#;
+   Reg_PCIE_INDEX2      : constant Unsigned_32 := 16#000E#; -- NBIO SMN byte address
+   Reg_PCIE_DATA2       : constant Unsigned_32 := 16#000F#; -- NBIO SMN 32-bit data
    MM_INDEX_VRAM_Bit    : constant Unsigned_32 := 16#8000_0000#;
 
    --  Segment 2 (NBIO base[2] = 0x0D20 on Chungus):
@@ -51,7 +53,11 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
    NBIO_Reg_CONFIG_MEMSIZE   : constant Unsigned_32 := 16#00C3#; -- abs 0x0DE3
    NBIO_Reg_INTERRUPT_CNTL   : constant Unsigned_32 := 16#00F1#; -- abs 0x0E11
    NBIO_Reg_INTERRUPT_CNTL2  : constant Unsigned_32 := 16#00F2#; -- abs 0x0E12
+   NBIO_Reg_HDP_FLUSH_CNTL   : constant Unsigned_32 := 16#00F7#; -- BIF_BX_PF0_HDP_MEM_COHERENCY_FLUSH_CNTL
    NBIO_Reg_BIF_FB_EN        : constant Unsigned_32 := 16#00FF#; -- abs 0x0E1F
+
+   --  HDP 5.2.0 — segment 0 (HDP base[0] = 0x0F20 on Chungus):
+   HDP_Reg_READ_CACHE_INV    : constant Unsigned_32 := 16#00D1#; -- mmHDP_READ_CACHE_INVALIDATE
 
    NBIO_INT_CNTL_DUMMY_RD_OVERRIDE : constant Unsigned_32 := 16#0000_0001#;
    NBIO_INT_CNTL_REQ_NONSNOOP_EN   : constant Unsigned_32 := 16#0000_0008#;
@@ -85,11 +91,13 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
    IH_WPTR_OVERFLOW_CLR_Bit : constant Unsigned_32 := 16#8000_0000#;
 
    IH_MC_Space_Sysmem : constant Unsigned_32 := 1;
+   IH_MC_Space_VRAM   : constant Unsigned_32 := 4;
    IH_Ring_Size_Log2_DW_4K : constant Unsigned_32 := 10; -- 4096 / 4 = 1024 = 2^10
 
    function Encode_IH_RB_CNTL
      (Enable_Ring, Enable_Intr, Enable_MSI_Rearm : Boolean;
-      Clear_Overflow : Boolean := False) return Unsigned_32
+      Clear_Overflow : Boolean := False;
+      Use_VRAM       : Boolean := False) return Unsigned_32
    is
      ((if Enable_Ring then IH_RB_ENABLE_Bit else 0)
       or Shift_Left (IH_Ring_Size_Log2_DW_4K, IH_RB_SIZE_Shift)
@@ -99,13 +107,14 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
       or (if Enable_Intr then IH_ENABLE_INTR_Bit else 0)
       or IH_MC_SNOOP_Bit
       or (if Enable_MSI_Rearm then IH_RPTR_REARM_Bit else 0)
-      or Shift_Left (IH_MC_Space_Sysmem, IH_MC_SPACE_Shift)
+      or Shift_Left ((if Use_VRAM then IH_MC_Space_VRAM else IH_MC_Space_Sysmem),
+                     IH_MC_SPACE_Shift)
       or (if Clear_Overflow then IH_WPTR_OVERFLOW_CLR_Bit else 0));
 
    --  32-byte (8 x Unsigned_32) OSS 5.x IV ring entry.
    type IH_IV_Words is array (0 .. 7) of Unsigned_32;
 
-   SOC15_IH_CLIENTID_DCE : constant Unsigned_8 := 16#0A#;
+   SOC15_IH_CLIENTID_DCE : constant Unsigned_8 := 16#04#;
    DCN_SRCID_VLINE0_Base : constant Unsigned_8 := 16#1E#; -- + Pipe (0..3)
    DCN_SRCID_FLIP_Base   : constant Unsigned_8 := 16#4F#; -- + Pipe (0..3)
 

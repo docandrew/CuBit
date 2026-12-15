@@ -20,6 +20,7 @@ package Radeon_GPU_Boot with SPARK_Mode, Pure is
    Ready_Tag        : constant Unsigned_64 := 16#5241_4445_4F4E_0002#;
    Configure_Label  : constant Unsigned_32 := 16#0240#;
    Enable_MSI_Label : constant Unsigned_32 := 16#0241#;
+   Alloc_Slab_Label : constant Unsigned_32 := 16#0242#;
    Protocol_Version : constant Unsigned_64 := 1;
 
    --  Fixed virtual addresses inside radeon-gpu.drv for device & DMA mappings.
@@ -27,6 +28,17 @@ package Radeon_GPU_Boot with SPARK_Mode, Pure is
    MMIO_Virtual     : constant Unsigned_64 := 16#0000_6000_0000_0000#;
    Doorbell_Virtual : constant Unsigned_64 := 16#0000_6000_0020_0000#;
    VRAM_Virtual     : constant Unsigned_64 := 16#0000_6000_1000_0000#;
+
+   --  Coherent WB DDR5 sysmem arena (up to 256 x 2 MiB huge-page DMA slabs =
+   --  512 MiB) allocated lazily on demand via devmgr Alloc_Slab_Label. Mapped
+   --  virtually contiguous so multi-slab BOs wrap cleanly via MO.Wrap_Owned
+   --  and map zero-copy into GC 10.3.6 GPUVM (PTE_System | PTE_Snooped).
+   Sysmem_Arena_Virtual : constant Unsigned_64 := 16#0000_6000_4000_0000#;
+   Sysmem_Slab_Order    : constant Unsigned_64 := 9; -- 2^9 = 512 x 4 KiB = 2 MiB
+   Sysmem_Slab_Pages    : constant := 512;
+   Sysmem_Slab_Bytes    : constant Unsigned_64 := 2 * 1_024 * 1_024;
+   Sysmem_Max_Slabs     : constant := 256;
+   Sysmem_Total_Pages   : constant := Sysmem_Max_Slabs * Sysmem_Slab_Pages;
 
    --  Retained 64 KiB DMA region allocated by devmgr for IH 5.2.1 ring:
    --    [0 .. 4095]      : IH ring buffer (128 x 32-byte IV entries)

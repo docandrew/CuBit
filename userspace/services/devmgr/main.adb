@@ -370,6 +370,8 @@ procedure main is
    Radeon_Mailbox : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
    Radeon_Broker : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
    Radeon_MSI_Enabled : Boolean := False;
+   type Radeon_Slab_Phys_Table is array (0 .. Radeon_GPU_Boot.Sysmem_Max_Slabs - 1) of Unsigned_64;
+   Radeon_Slab_Phys : Radeon_Slab_Phys_Table := [others => 0];
    Intel_Inspection_PID : Process_ID := No_Process;
    --  intel-gpu's launch: devmgr's process control and untagged endpoint
    --  (Grant: admitted applications get copies badged with their session),
@@ -383,9 +385,18 @@ procedure main is
    Intel_Mailbox : H.Endpoint;
    Intel_Broker  : H.Endpoint;
    package GP renames Native_GPU_Probe_Protocol;
-   function Intel_Driver return H.Endpoint is (Intel_Broker);
-   function Intel_Driver_PID return Unsigned_64 is (To_Word (Intel_Inspection_PID));
-   function Intel_Render_Source return H.Endpoint is (Intel_Mailbox);
+   function Intel_Driver return H.Endpoint is
+     (if Intel_Inspection_PID /= No_Process then Intel_Broker else Radeon_Broker);
+   function Intel_Driver_PID return Unsigned_64 is
+     (To_Word (if Intel_Inspection_PID /= No_Process then Intel_Inspection_PID else Radeon_PID));
+   function Intel_Render_Source return H.Endpoint is
+     (if Intel_Inspection_PID /= No_Process then Intel_Mailbox else Radeon_Mailbox);
+   function Is_Render_Control_Driver (From : Process_ID; Tag : Unsigned_64) return Boolean is
+     ((Intel_Inspection_PID /= No_Process and then From = Intel_Inspection_PID
+       and then Tag = Intel_Ready_Tag)
+      or else
+      (Radeon_PID /= No_Process and then From = Radeon_PID
+       and then Tag = Radeon_GPU_Boot.Ready_Tag));
    package GPU_Launch is new Intel_Render_Broker
      (Intel_Driver, Intel_Driver_PID, Intel_Render_Source, 16#4750_1000#, 16#4750_1FFF#);
    GPU_Launches : GPU_Launch.Broker;
@@ -6818,6 +6829,15 @@ procedure main is
             Warnings.Warn ("devmgr: platform pool: host bridge " & Hex (Unsigned_64 (Vendor)) & ":" &
                            Hex (Unsigned_64 (Device)) &
                            " unknown; no register blocks read from it");
+         when PP.No_Source =>
+            if Kind = PP.AMD_AM5 then
+               Warnings.Inform ("devmgr: platform pool: AMD AM5 host bridge " &
+                                Hex (Unsigned_64 (Vendor)) & ":" & Hex (Unsigned_64 (Device)) &
+                                " recognized (SMN-only, no MCHBAR window)");
+            else
+               Warnings.Warn ("devmgr: platform pool: host bridge register block not usable (" &
+                              Status_Name (Block.Status) & ")");
+            end if;
          when others =>
             Warnings.Warn ("devmgr: platform pool: host bridge register block not usable (" &
                            Status_Name (Block.Status) & ")");
@@ -10662,8 +10682,7 @@ begin
                                  authorityTag => 0, words => [others => 0], senderDomain => <>));
          end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Watch_Control_Label
-        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
-        and then msg.authorityTag = Intel_Ready_Tag
+        and then Is_Render_Control_Driver (from, msg.authorityTag)
       then
          declare
             package N renames CuBit.Handles.Notifications;
@@ -10702,8 +10721,7 @@ begin
             end if;
          end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Take_Control_Label
-        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
-        and then msg.authorityTag = Intel_Ready_Tag
+        and then Is_Render_Control_Driver (from, msg.authorityTag)
       then
          declare
             Cmd_Token : Unsigned_64 := 0;
@@ -10742,8 +10760,7 @@ begin
             end if;
          end;
       elsif msg.tag.label = Intel_GPU_Broker_Request.Answer_Control_Label
-        and then Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID
-        and then msg.authorityTag = Intel_Ready_Tag
+        and then Is_Render_Control_Driver (from, msg.authorityTag)
       then
          declare
             Slot : constant Protocol_Flags := msg.tag.protocol;
@@ -10780,10 +10797,13 @@ begin
             --  Why a render session (Desktop's GPU rendering) will be
             --  refused, for the bring-up photo; intel-gpu's own stage lines
             --  say why it refuses one when it runs.
-            if not intelDev.found or else Intel_Inspection_PID = No_Process then
+            if (not intelDev.found and then not radeonDev.found)
+              or else (Intel_Inspection_PID = No_Process and then Radeon_PID = No_Process)
+            then
                Warnings.Inform ("devmgr: render admission refused: " &
-                 (if not intelDev.found then "no supported GPU bound (software rendering)"
-                  else "intel-gpu.drv not running (software rendering)"));
+                 (if not intelDev.found and then not radeonDev.found
+                  then "no supported GPU bound (software rendering)"
+                  else "GPU driver not running (software rendering)"));
             elsif ID = 0 then
                Warnings.Inform ("devmgr: render admission refused: request not admissible");
             end if;
@@ -11301,6 +11321,49 @@ begin
                words => [(if OK then 0 else 1), 0, 0, 0],
                senderDomain => <>));
          end;
+      elsif msg.tag = (label => Radeon_GPU_Boot.Alloc_Slab_Label, length => 4,
+                       protocol => 0, ipc => <>, reserved => 0)
+        and then Radeon_PID /= No_Process and then from = Radeon_PID
+        and then msg.authorityTag = Radeon_GPU_Boot.Ready_Tag
+      then
+         declare
+            Idx  : constant Unsigned_64 := msg.words (0);
+            Phys : Unsigned_64 := 0;
+            OK   : Boolean := False;
+         begin
+            if radeonDev.found and then Idx < Unsigned_64 (Radeon_GPU_Boot.Sysmem_Max_Slabs) then
+               declare
+                  Slot : constant Natural := Natural (Idx);
+               begin
+                  if Radeon_Slab_Phys (Slot) /= 0 then
+                     Phys := Radeon_Slab_Phys (Slot);
+                     OK   := True;
+                  else
+                     Phys := HC.Allocate_DMA
+                       (Radeon_PID, Radeon_Control,
+                        Radeon_GPU_Boot.Sysmem_Slab_Order,
+                        Radeon_GPU_Boot.Sysmem_Arena_Virtual
+                          + Idx * Radeon_GPU_Boot.Sysmem_Slab_Bytes,
+                        DMA_Mode_Buffer,
+                        Radeon_GPU_Boot.IH_DMA_Ceiling);
+                     if Phys /= reterr and then Phys /= 0
+                       and then Phys mod Radeon_GPU_Boot.Sysmem_Slab_Bytes = 0
+                     then
+                        Radeon_Slab_Phys (Slot) := Phys;
+                        OK := True;
+                     else
+                        Phys := 0;
+                     end if;
+                  end if;
+               end;
+            end if;
+            ret := reply (from,
+              (tag => (label => Radeon_GPU_Boot.Alloc_Slab_Label, length => 4,
+                       protocol => 0, ipc => <>, reserved => 0),
+               authorityTag => 0,
+               words => [(if OK then 0 else 1), Phys, 0, 0],
+               senderDomain => <>));
+         end;
       elsif msg.tag = (label => 16#022E#, length => 0, protocol => 0, ipc => <>, reserved => 0) and then
         Intel_Inspection_PID /= No_Process and then from = Intel_Inspection_PID and then
         msg.authorityTag = Intel_Ready_Tag and then msg.words = [0, 0, 0, 0]
@@ -11759,6 +11822,10 @@ begin
                when CuBit.Devices.Display_Controller =>
                   if Same_Location (item.location, gpuDev) then
                      driverPID := virtioGpuPID;
+                  elsif Same_Location (item.location, intelDev) then
+                     driverPID := Intel_Inspection_PID;
+                  elsif Same_Location (item.location, radeonDev) then
+                     driverPID := Radeon_PID;
                   end if;
                when CuBit.Devices.Audio_Controller | CuBit.Devices.USB_Controller =>
                   driverPID := instances (Natural (msg.words (0))).PID;
@@ -11802,6 +11869,7 @@ begin
                then instances (Natural (msg.words (0))).Interrupts
                elsif Same_Location (item.location, gpuDev) then gpuInterrupts
                elsif Same_Location (item.location, intelDev) then intelInterrupts
+               elsif Same_Location (item.location, radeonDev) then radeonInterrupts
                elsif Same_Location (item.location, inputDev) then inputInterrupts
                else (others => <>));
             mode : constant CuBit.Devices.Interrupt_Mode :=

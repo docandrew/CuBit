@@ -635,6 +635,43 @@ package body acpi is
         end;
     end parseDMAR;
 
+    procedure parseIVRS (ivrsAddr : System.Address; length : Natural) is
+        package IV renames Firmware_Tables.IVRS;
+        use type IV.Parse_Status;
+        Data : Firmware_Tables.Bytes (1 .. length) with Import, Address => ivrsAddr;
+    begin
+        if ivrsStatus /= IVRS_Absent then
+            println ("ACPI: second IVRS ignored");
+            return;
+        end if;
+        ivrsFacts := IV.Parse (Data);
+        if ivrsFacts.Status = IV.Accepted then
+            ivrsStatus := IVRS_Accepted;
+            print ("ACPI: IVRS accepted: units ");
+            print (Integer (ivrsFacts.Unit_Total));
+            print (", ivmd regions ");
+            print (Integer (ivrsFacts.Region_Total));
+            print (", va=");
+            print (Integer (ivrsFacts.VA_Bits));
+            print (" pa=");
+            println (Integer (ivrsFacts.PA_Bits));
+        else
+            ivrsStatus := IVRS_Rejected;
+            case ivrsFacts.Status is
+                when IV.Invalid_Header =>
+                    println ("ACPI: IVRS rejected: invalid header");
+                when IV.Truncated_Block =>
+                    println ("ACPI: IVRS rejected: truncated block");
+                when IV.Malformed_Block =>
+                    println ("ACPI: IVRS rejected: malformed block");
+                when IV.No_IVHD_Units =>
+                    println ("ACPI: IVRS rejected: no IVHD units");
+                when IV.Accepted =>
+                    null;
+            end case;
+        end if;
+    end parseIVRS;
+
     ---------------------------------------------------------------------------
     -- setup
     -- parse ACPI tables, get information we need out of them.
@@ -904,6 +941,8 @@ package body acpi is
                             println ("ACPI: unsupported or duplicate TPM2 descriptor ignored");
                         end if;
                     end;
+                elsif descHdr.signature = "IVRS" then
+                    parseIVRS (descHdr'Address, Natural (descHdr.length));
                 elsif descHdr.signature = "SSDT" then
                     println(" SSDT present, not supported.");
                 else

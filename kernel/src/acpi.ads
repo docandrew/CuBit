@@ -15,6 +15,7 @@ with Firmware_Tables.Catalog;
 with Firmware_Tables.Snapshots;
 with Firmware_Tables.Snapshots.Transfers;
 with Firmware_Tables.Exposure;
+with Firmware_Tables.IVRS;
 with Firmware_Tables.Remapping;
 with Firmware_Tables.Power_Registers;
 with Firmware_Tables.TPM2;
@@ -57,6 +58,11 @@ package acpi is
                       Firmware_Tables.Remapping.Header_Rejected;
     dmarOffset    : Natural := 0;
     dmarFacts     : Firmware_Tables.Remapping.Facts;
+
+    --  AMD-Vi I/O Virtualization Reporting Structure (ACPI "IVRS").
+    type IVRS_Status is (IVRS_Absent, IVRS_Rejected, IVRS_Accepted);
+    ivrsStatus    : IVRS_Status := IVRS_Absent;
+    ivrsFacts     : Firmware_Tables.IVRS.IVRS_Facts;
 
     type ACPIVersion is (AcpiVersion1, AcpiVersion2);
 

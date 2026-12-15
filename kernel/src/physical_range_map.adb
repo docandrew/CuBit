@@ -147,6 +147,18 @@ package body Physical_Range_Map with SPARK_Mode => Off is
                  acpi.tpm2Desc.MMIO_Base + Firmware_Tables.TPM2.MMIO_Window_Bytes - 1,
                  PR.Kernel_MMIO);
       end if;
+      declare
+         use type acpi.IVRS_Status;
+      begin
+         if acpi.ivrsStatus = acpi.IVRS_Accepted then
+            for U in 1 .. acpi.ivrsFacts.Unit_Total loop
+               PR.Add (Kernel_Map, acpi.ivrsFacts.Units (U).MMIO_Base,
+                       acpi.ivrsFacts.Units (U).MMIO_Base
+                         + acpi.ivrsFacts.Units (U).MMIO_Bytes - 1,
+                       PR.Kernel_MMIO);
+            end loop;
+         end if;
+      end;
       -- The FACS page: firmware memory (write-back) when it is a whole
       -- NVS or firmware-reserved page; nothing when the FADT names none.
       if acpi.facsAddr /= 0 then

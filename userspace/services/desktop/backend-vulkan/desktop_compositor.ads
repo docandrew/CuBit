@@ -209,7 +209,7 @@ package Desktop_Compositor with SPARK_Mode, Abstract_State => Engine, Initialize
    type Target_Release is (Targets_Retired, Targets_Busy, Targets_Unsafe);
    -- Retire/cancel all accepted work and drop target imports without new work.
    -- Busy retains every target; only Retired permits Display/grant teardown.
-   procedure Forget_Targets (Result : out Target_Release)
+   procedure Forget_Targets (Result : out Target_Release; Keep_Alive : Boolean := False)
      with Global => (In_Out => (Engine, Desktop_Vulkan_Startup.Engine)),
        Pre => Valid and Desktop_Vulkan_Startup.Valid,
        Post => Valid and Desktop_Vulkan_Startup.Valid;

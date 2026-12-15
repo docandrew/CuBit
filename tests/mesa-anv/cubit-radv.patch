@@ -1,0 +1,535 @@
+--- a/src/amd/vulkan/tools/radv_rmv.c
++++ b/src/amd/vulkan/tools/radv_rmv.c
+@@ -4,7 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+ #include <dirent.h>
+ #include <unistd.h>
+ #endif
+@@ -68,7 +68,7 @@
+ static void
+ open_trace_pipe(uint32_t cpu_index, int *dst_fd)
+ {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+    *dst_fd = -1;
+ #else
+    char filename[2048];
+@@ -274,7 +274,7 @@
+ void
+ radv_memory_trace_init(struct radv_device *device)
+ {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    DIR *dir = opendir(RADV_FTRACE_INSTANCE_PATH);
+    if (!dir) {
+       fprintf(stderr,
+--- a/src/amd/vulkan/tools/radv_debug_hang.c
++++ b/src/amd/vulkan/tools/radv_debug_hang.c
+@@ -10,7 +10,7 @@
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+ #include <sys/utsname.h>
+ #endif
+ #include <sys/stat.h>
+@@ -790,7 +790,7 @@
+ static void
+ radv_dump_cmd(const char *cmd, FILE *f)
+ {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    char line[2048];
+    FILE *p;
+ 
+@@ -860,7 +860,7 @@
+ static void
+ radv_dump_device_name(const struct radv_device *device, FILE *f)
+ {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    const struct radeon_info *gpu_info = &pdev->info;
+    char kernel_version[128] = {0};
+@@ -878,7 +878,7 @@
+ static void
+ radv_dump_umr_ring(const struct radv_queue *queue, FILE *f)
+ {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    const struct radv_device *device = radv_queue_device(queue);
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    const enum amd_ip_type ring = radv_queue_ring(queue);
+@@ -963,7 +963,7 @@
+ static char *
+ radv_create_dump_dir()
+ {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    char dump_dir[256], buf_time[128];
+    struct tm *timep, result;
+    time_t raw_time;
+@@ -1002,7 +1002,7 @@
+ 
+    fprintf(stderr, "radv: GPU hang detected...\n");
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    const struct radv_instance *instance = radv_physical_device_instance(pdev);
+    const bool save_hang_report = !device->vk.enabled_features.deviceFaultVendorBinaryEXT;
+@@ -1392,7 +1392,7 @@
+ 
+    fprintf(stderr, "radv: Trap handler reached...\n");
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    char *dump_dir = NULL;
+    char dump_path[512];
+--- a/src/amd/common/ac_drm_fourcc.h
++++ b/src/amd/common/ac_drm_fourcc.h
+@@ -7,7 +7,7 @@
+ #ifndef AC_DRM_FOURCC_H
+ #define AC_DRM_FOURCC_H
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+ #include <stdint.h>
+ typedef uint64_t __u64;
+ #define DRM_FORMAT_MOD_VENDOR_NONE    0
+--- a/src/amd/vulkan/radv_physical_device.h
++++ b/src/amd/vulkan/radv_physical_device.h
+@@ -28,7 +28,7 @@
+ #include "vk_sync.h"
+ #include "vk_sync_timeline.h"
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+ #include <xf86drm.h>
+ #endif
+ 
+@@ -151,7 +151,7 @@
+    /* Bitmask of memory types that are protected. */
+    uint32_t memory_types_protected;
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    int available_nodes;
+    drmPciBusInfo bus_info;
+ 
+--- a/src/amd/common/ac_linux_drm.h
++++ b/src/amd/common/ac_linux_drm.h
+@@ -9,7 +9,7 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(__cubit__)
+ #include "drm-uapi/amdgpu_drm.h"
+ #include "amdgpu.h"
+ #else
+@@ -325,7 +325,7 @@
+ #endif
+ 
+ /* All functions are static inline stubs on Windows. */
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+ #define __U_STUB__
+ #endif
+ #include "util/u_stub.h"
+@@ -336,7 +336,7 @@
+ struct radeon_info;
+ 
+ typedef union ac_drm_bo {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+    void *abo;
+ #else
+    amdgpu_bo_handle abo;
+--- a/src/amd/common/meson.build
++++ b/src/amd/common/meson.build
+@@ -198,7 +198,7 @@
+   )
+ endif
+ 
+-if not with_platform_windows
++if not with_platform_windows and host_machine.system() != 'cubit'
+   amd_common_files += files(
+     'ac_linux_drm.c',
+   )
+--- a/meson.build
++++ b/meson.build
+@@ -1897,7 +1897,7 @@
+ 
+ _libdrm_checks = [
+   ['intel', with_gallium_i915],
+-  ['amdgpu', (with_amd_vk and not with_platform_windows) or with_gallium_radeonsi],
++  ['amdgpu', (with_amd_vk and not with_platform_windows and host_machine.system() != 'cubit') or with_gallium_radeonsi],
+ ]
+ 
+ # Loop over the enables versions and get the highest libdrm requirement for all
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -20,6 +20,7 @@
+ 
+ #include <stdio.h>
+ #include <ctype.h>
++#include <errno.h>
+ #include <inttypes.h>
+ 
+ #define AMDGPU_MI100_RANGE       0x32, 0x3C
+@@ -30,7 +31,7 @@
+ #define ASICREV_IS_MI200(r)      ASICREV_IS(r, MI200)
+ #define ASICREV_IS_GFX940(r)     ASICREV_IS(r, GFX940)
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+ static int drmGetCap(int fd, uint64_t capability, uint64_t *value)
+ {
+    return -EINVAL;
+@@ -42,10 +43,12 @@
+ {
+    return -ENODEV;
+ }
++#ifdef _WIN32
+ static intptr_t readlink(const char *path, char *buf, size_t bufsiz)
+ {
+    return -1;
+ }
++#endif
+ static char *
+ drmGetFormatModifierName(uint64_t modifier)
+ {
+@@ -2223,7 +2226,7 @@
+       for (unsigned i = 0; i < modifier_count; i++) {
+          char *name = drmGetFormatModifierName(modifiers[i]);
+ 
+-         fprintf(f, "    %s\n", name);
++         fprintf(f, "    %s\n", name ? name : "(unknown)");
+          free(name);
+       }
+    }
+--- a/src/amd/common/ac_surface.c
++++ b/src/amd/common/ac_surface.c
+@@ -23,7 +23,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+ #define AMDGPU_TILING_ARRAY_MODE_SHIFT			0
+ #define AMDGPU_TILING_ARRAY_MODE_MASK			0xf
+ #define AMDGPU_TILING_PIPE_CONFIG_SHIFT			4
+@@ -4890,7 +4890,7 @@
+ 
+       if (surf->modifier != DRM_FORMAT_MOD_INVALID) {
+          char *name = drmGetFormatModifierName(surf->modifier);
+-         fprintf(out, "    Modifier: %s\n", name);
++         fprintf(out, "    Modifier: %s\n", name ? name : "(unknown)");
+          free(name);
+       }
+ 
+--- a/src/amd/vulkan/meson.build
++++ b/src/amd/vulkan/meson.build
+@@ -217,7 +217,12 @@
+   'radv_wsi.h',
+ )
+ 
+-if not with_platform_windows
++if host_machine.system() == 'cubit'
++  libradv_files += files(
++    'radv_cubit_winsys.c',
++    'radv_cubit_winsys.h',
++  )
++elif not with_platform_windows
+   libradv_files += files(
+     'winsys/amdgpu/radv_amdgpu_bo.c',
+     'winsys/amdgpu/radv_amdgpu_bo.h',
+@@ -275,10 +280,25 @@
+   radv_flags += '-DRADV_U_TRACE=1'
+ endif
+ 
+-libvulkan_radeon = shared_library(
++if host_machine.system() == 'cubit'
++  radv_library_kwargs = {
++    'target_type' : 'static_library',
++    'install' : false,
++  }
++else
++  radv_library_kwargs = {
++    'target_type' : 'shared_library',
++    'vs_module_defs' : vulkan_api_def,
++    'link_args' : [ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections, vulkan_icd_link_args],
++    'link_depends' : vulkan_icd_link_depends,
++    'name_prefix' : host_machine.system() == 'windows' ? '' : [],
++    'install' : true,
++  }
++endif
++
++libvulkan_radeon = build_target(
+   'vulkan_radeon',
+   [libradv_files, radv_entrypoints, radv_drirc, sha1_h, radix_sort_spv, bvh_spv, radv_annotate_layer],
+-  vs_module_defs : vulkan_api_def,
+   include_directories : [
+     inc_include, inc_src, inc_amd, inc_amd_common, inc_amd_common_llvm,
+     inc_util, inc_virtio_gpu
+@@ -295,16 +315,11 @@
+   ],
+   c_args : [no_override_init_args, radv_flags, c_msvc_compat_args],
+   cpp_args : [radv_flags, cpp_msvc_compat_args],
+-  link_args : [
+-    ld_args_build_id, ld_args_bsymbolic, ld_args_gc_sections, vulkan_icd_link_args,
+-  ],
+-  link_depends : vulkan_icd_link_depends,
+   gnu_symbol_visibility : 'hidden',
+-  name_prefix : host_machine.system() == 'windows' ? '' : [],
+-  install : true,
++  kwargs : radv_library_kwargs,
+ )
+ 
+-if with_symbols_check
++if with_symbols_check and host_machine.system() != 'cubit'
+   test(
+     'radv symbols check',
+     symbols_check,
+--- a/src/amd/vulkan/radv_instance.h
++++ b/src/amd/vulkan/radv_instance.h
+@@ -14,6 +14,9 @@
+ #include "util/simple_mtx.h"
+ #include "radv_drirc.h"
+ #include "radv_radeon_winsys.h"
++#ifdef __cubit__
++#include "radv_cubit_winsys.h"
++#endif
+ #include "vk_instance.h"
+ 
+ #ifdef ANDROID_STRICT
+@@ -182,6 +185,10 @@
+    struct radv_drirc drirc;
+ 
+    FILE *pso_history_logfile;
++#ifdef __cubit__
++   struct radv_cubit_provider cubit_provider;
++   bool has_cubit_provider;
++#endif
+ };
+ 
+ VK_DEFINE_HANDLE_CASTS(radv_instance, vk.base, VkInstance, VK_OBJECT_TYPE_INSTANCE)
+--- a/src/amd/vulkan/radv_instance.c
++++ b/src/amd/vulkan/radv_instance.c
+@@ -434,9 +434,11 @@
+ /* The loader wants us to expose a second GetInstanceProcAddr function
+  * to work around certain LD_PRELOAD issues seen in apps.
+  */
++#ifndef __cubit__
+ PUBLIC
+ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+ vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
+ {
+    return radv_GetInstanceProcAddr(instance, pName);
+ }
++#endif
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -34,8 +34,11 @@
+ #include "radv_video.h"
+ #include "radv_wsi.h"
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+ typedef void *drmDevicePtr;
++#ifdef __cubit__
++#include "radv_cubit_winsys.h"
++#endif
+ #else
+ #include "drm-uapi/amdgpu_drm.h"
+ #include "util/os_drm.h"
+@@ -47,7 +50,7 @@
+ #include <llvm-c/TargetMachine.h>
+ #endif
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+ #define RADV_SUPPORT_CALIBRATED_TIMESTAMPS 0
+ #else
+ #define RADV_SUPPORT_CALIBRATED_TIMESTAMPS 1
+@@ -904,7 +907,7 @@
+       .EXT_nested_command_buffer = true,
+       .EXT_non_seamless_cube_map = true,
+       .EXT_pci_bus_info = true,
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+       .EXT_physical_device_drm = true,
+ #endif
+       .EXT_pipeline_creation_cache_control = true,
+@@ -2135,7 +2138,7 @@
+           */
+          pdev->info.family != CHIP_NAVI21 && pdev->info.family != CHIP_NAVI22 && pdev->info.family != CHIP_VANGOGH,
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+       /* VK_EXT_pci_bus_info */
+       .pciDomain = pdev->bus_info.domain,
+       .pciBus = pdev->bus_info.bus,
+@@ -2473,7 +2476,7 @@
+    p->identicalMemoryTypeRequirements = false;
+ 
+    /* VK_EXT_physical_device_drm */
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    if (pdev->available_nodes & (1 << DRM_NODE_PRIMARY)) {
+       p->drmHasPrimary = true;
+       p->drmPrimaryMajor = (int64_t)major(pdev->primary_devid);
+@@ -2525,6 +2528,30 @@
+    VkResult result;
+    int fd = -1;
+    int wsi_master_fd = -1, wsi_syncobj_fd = -1;
++#if defined(__cubit__)
++   (void)drm_device;
++   if (!instance->has_cubit_provider)
++      return VK_ERROR_INCOMPATIBLE_DRIVER;
++
++   struct radv_physical_device *pdev =
++      vk_zalloc2(&instance->vk.alloc, NULL, sizeof(*pdev), 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
++   if (!pdev)
++      return vk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   struct vk_physical_device_dispatch_table dispatch_table;
++   vk_physical_device_dispatch_table_from_entrypoints(&dispatch_table, &radv_physical_device_entrypoints, true);
++   vk_physical_device_dispatch_table_from_entrypoints(&dispatch_table, &wsi_physical_device_entrypoints, false);
++
++   result = vk_physical_device_init(&pdev->vk, &instance->vk, NULL, NULL, NULL, &dispatch_table);
++   if (result != VK_SUCCESS)
++      goto fail_alloc;
++
++   const struct vk_sync_type **cubit_syncs = NULL;
++   result = radv_cubit_query_info(&instance->cubit_provider, &pdev->info, &cubit_syncs);
++   if (result != VK_SUCCESS)
++      goto fail_base;
++   pdev->vk.supported_sync_types = cubit_syncs;
++#else
+    const char *path = drm_device->nodes[DRM_NODE_RENDER];
+    enum radv_drm_device_type drm_device_type;
+    drmVersionPtr version;
+@@ -2639,6 +2666,7 @@
+       if (fd != -1)
+          wsi_syncobj_fd = os_dupfd_cloexec(fd);
+    }
++#endif
+ 
+    /* Allow all devices on a virtual winsys, otherwise do a basic support check. */
+    if (!radv_is_gpu_supported(&pdev->info)) {
+@@ -2770,6 +2798,7 @@
+    radv_physical_device_get_supported_extensions(pdev, &pdev->vk.supported_extensions);
+    radv_physical_device_get_features(pdev, &pdev->vk.supported_features);
+ 
++#if !defined(__cubit__)
+    struct stat primary_stat = {0}, render_stat = {0};
+ 
+    pdev->available_nodes = drm_device->available_nodes;
+@@ -2790,6 +2819,7 @@
+       goto fail_perfcounters;
+    }
+    pdev->render_devid = render_stat.st_rdev;
++#endif
+ 
+    if (radv_device_get_cache_uuid(pdev, pdev->cache_uuid)) {
+       result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED, "cannot generate UUID");
+@@ -2875,10 +2905,41 @@
+ #endif
+ }
+ 
++#ifdef __cubit__
++static VkResult
++radv_cubit_enumerate_vk(struct vk_instance *vk_instance)
++{
++   struct radv_instance *instance = container_of(vk_instance, struct radv_instance, vk);
++   if (!instance->has_cubit_provider)
++      return VK_SUCCESS;
++   struct radv_physical_device *pdev = NULL;
++   VkResult res = radv_physical_device_try_create(instance, NULL, &pdev);
++   if (res == VK_ERROR_INCOMPATIBLE_DRIVER)
++      return VK_SUCCESS;
++   if (res != VK_SUCCESS)
++      return res;
++   list_addtail(&pdev->vk.link, &vk_instance->physical_devices.list);
++   return VK_SUCCESS;
++}
++
++VkResult
++radv_cubit_install_discovery(struct radv_instance *instance,
++                             const struct radv_cubit_provider *provider)
++{
++   if (!instance || !provider || !cubit_endpoint_present(provider->endpoint))
++      return VK_ERROR_INITIALIZATION_FAILED;
++   instance->cubit_provider = *provider;
++   instance->has_cubit_provider = true;
++   instance->vk.physical_devices.try_create_for_drm = NULL;
++   instance->vk.physical_devices.enumerate = radv_cubit_enumerate_vk;
++   return VK_SUCCESS;
++}
++#endif
++
+ VkResult
+ create_drm_physical_device(struct vk_instance *vk_instance, struct _drmDevice *device, struct vk_physical_device **out)
+ {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    bool supported_device = false;
+ 
+    if (!(device->available_nodes & (1 << DRM_NODE_RENDER)))
+@@ -2919,7 +2980,7 @@
+    if (pdev->wsi_syncobj_fd != -1)
+       close(pdev->wsi_syncobj_fd);
+    simple_mtx_destroy(&pdev->drm_device_mtx);
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    if (pdev->drm_device)
+       ac_drm_device_deinitialize(pdev->drm_device);
+ #endif
+@@ -3149,7 +3210,7 @@
+    }
+ }
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__cubit__)
+ struct radeon_winsys_heap_info {
+    uint64_t allocated_vram;
+    uint64_t vram_usage;
+--- a/src/amd/vulkan/radv_device.c
++++ b/src/amd/vulkan/radv_device.c
+@@ -31,7 +31,9 @@
+ #include "vk_common_entrypoints.h"
+ #include "vk_pipeline_cache.h"
+ #include "vk_util.h"
+-#ifndef _WIN32
++#if defined(__cubit__)
++#include "radv_cubit_winsys.h"
++#elif !defined(_WIN32)
+ #include "winsys/amdgpu/radv_amdgpu_winsys_public.h"
+ #endif
+ #include "util/mesa-blake3.h"
+@@ -827,7 +829,7 @@
+    if (radv_bvh_dumping_enabled(instance) && radv_enable_rt(pdev))
+       add_entrypoints(&b, &rra_device_entrypoints, RADV_RRA_DISPATCH_TABLE);
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__cubit__)
+    if (instance->vk.trace_mode & VK_TRACE_MODE_RMV)
+       add_entrypoints(&b, &rmv_device_entrypoints, RADV_RMV_DISPATCH_TABLE);
+ #endif
+@@ -1319,6 +1321,8 @@
+ {
+ #ifdef _WIN32
+    return VK_ERROR_INCOMPATIBLE_DRIVER;
++#elif defined(__cubit__)
++   return radv_cubit_winsys_create(radv_device_physical(device), &device->ws);
+ #else
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    const struct radv_instance *instance = radv_physical_device_instance(pdev);

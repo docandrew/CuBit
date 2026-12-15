@@ -1378,6 +1378,10 @@ package body CuBit.Libc_System_Calls is
          when SYS_sched_yield =>
             R := To_Long (Kernel (K.Yield));
             return 0;
+         when SYS_sched_setaffinity =>
+            --  Mesa util_queue / ACO threads request CPU affinity hints; accept
+            --  as a no-op so libc never opens a competing logstore channel.
+            return 0;
          when SYS_sched_getaffinity =>
             if B < CPU_Mask_Bytes then
                return Error (EINVAL);

@@ -90,6 +90,7 @@ package Devmgr_Platform_Pool with Pure, SPARK_Mode is
 
    --  PCI identities.
    Intel_Vendor : constant Unsigned_16 := 16#8086#;
+   AMD_Vendor   : constant Unsigned_16 := 16#1022#;
    QEMU_Edu_Vendor : constant Unsigned_16 := 16#1234#;
    QEMU_Edu_Device : constant Unsigned_16 := 16#11E8#;
    QEMU_Q35_Host_Bridge : constant Unsigned_16 := 16#29C0#;
@@ -97,6 +98,11 @@ package Devmgr_Platform_Pool with Pure, SPARK_Mode is
    --  Alder Lake-N host bridges (00:00.0), both sources above.
    ADL_N_IDs : constant array (Positive range <>) of Unsigned_16 :=
      [16#4614#, 16#4617#, 16#461B#, 16#461C#, 16#4677#, 16#4678#, 16#4679#, 16#467C#];
+
+   --  AMD AM5 (Raphael / Granite Ridge, 00:00.0) Root Complex host bridge.
+   --  Uses SMN via PCI config 0x60/0x64 rather than an Intel MCHBAR block.
+   AMD_AM5_IDs : constant array (Positive range <>) of Unsigned_16 :=
+     [16#14D8#];
 
    --  Host bridge configuration registers (00:00.0).
    MCHBAR_Low_Offset  : constant := 16#48#;
@@ -110,16 +116,20 @@ package Devmgr_Platform_Pool with Pure, SPARK_Mode is
 
    Edu_BAR0_Bytes : constant := 16#10_0000#;   --  edu's BAR0 (1 MiB, QEMU docs/specs/edu.rst)
 
-   type Bridge_Kind is (Alder_Lake_N, QEMU_Q35_Test, Unknown);
+   type Bridge_Kind is (Alder_Lake_N, AMD_AM5, QEMU_Q35_Test, Unknown);
 
    function Known_ADL_N (Device : Unsigned_16) return Boolean is
      (for some D of ADL_N_IDs => D = Device);
+
+   function Known_AMD_AM5 (Device : Unsigned_16) return Boolean is
+     (for some D of AMD_AM5_IDs => D = Device);
 
    --  Which host bridge this is. QEMU_Q35_Test only with the declared test
    --  profile; never for real hardware's IDs.
    function Bridge_Of
      (Vendor, Device : Unsigned_16; Test_Profile : Boolean) return Bridge_Kind
    is (if Vendor = Intel_Vendor and then Known_ADL_N (Device) then Alder_Lake_N
+       elsif Vendor = AMD_Vendor and then Known_AMD_AM5 (Device) then AMD_AM5
        elsif Test_Profile and then Vendor = Intel_Vendor
              and then Device = QEMU_Q35_Host_Bridge then QEMU_Q35_Test
        else Unknown);

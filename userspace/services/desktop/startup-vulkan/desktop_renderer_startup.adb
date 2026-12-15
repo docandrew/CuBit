@@ -86,7 +86,7 @@ package body Desktop_Renderer_Startup with SPARK_Mode,
       Step.Enter (Desktop_Breadcrumbs.Pipeline_After); end if;
          if Evidence.Pipeline then
             Step.Enter (Desktop_Breadcrumbs.Upload_Before);
-      GPU.Configure_Upload (Upload_Staging_Bytes, Evidence.Upload);
+      GPU.Configure_Upload (Natural'Max (Upload_Staging_Bytes, Bytes), Evidence.Upload);
       Step.Enter (Desktop_Breadcrumbs.Upload_After);
             -- Upload storage is required for this backend. Once it is denied,
             -- readback cannot make the renderer usable; retain failure evidence

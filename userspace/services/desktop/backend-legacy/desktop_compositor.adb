@@ -105,5 +105,9 @@ package body Desktop_Compositor with SPARK_Mode,
      (Target : System.Address; Writer : Compositor_Pool.Ticket;
       Secondary, Poll : Boolean; Result : out Render_Completion) renames Renderer.Complete_Output;
    procedure Forget_Source (Pixels : System.Address; Result : out Source_Release) renames Renderer.Forget_Source;
-   procedure Forget_Targets (Result : out Target_Release) renames Renderer.Forget_Targets;
+   procedure Forget_Targets (Result : out Target_Release; Keep_Alive : Boolean := False) is
+      pragma Unreferenced (Keep_Alive);
+   begin
+      Renderer.Forget_Targets (Result);
+   end Forget_Targets;
 end Desktop_Compositor;

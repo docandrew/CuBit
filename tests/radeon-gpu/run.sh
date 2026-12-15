@@ -13,10 +13,22 @@ cp "$root/userspace/services/radeon-gpu/radeon_gpu_boot.ads" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_regs.adb" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_ddc.ads" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_ddc.adb" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_dmcub.ads" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_dmcub.adb" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_modeset.ads" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_modeset.adb" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_flip_queue.ads" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_flip_queue.adb" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_psp_smu.ads" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_psp_smu.adb" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_gpuvm.ads" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_gpuvm.adb" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_pm4_ring.ads" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_pm4_ring.adb" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_render_service.ads" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_render_service.adb" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_sysmem_pool.ads" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_sysmem_pool.adb" \
    "$root/userspace/services/desktop/desktop_pointer_scaling.ads" \
    "$root/userspace/services/desktop/desktop_pointer_scaling.adb" \
    "$root/userspace/runtime/gnat/cubit.ads" \
@@ -34,7 +46,13 @@ if [[ ${1:-} == --prove ]]; then
            radeon_gpu_ip_discovery.adb \
            radeon_gpu_dcn315_regs.adb \
            radeon_gpu_dcn315_ddc.adb \
+           radeon_gpu_dcn315_dmcub.adb \
            radeon_gpu_dcn315_modeset.adb \
            radeon_gpu_flip_queue.adb \
+           radeon_gpu_psp_smu.adb \
+           radeon_gpu_gpuvm.adb \
+           radeon_gpu_pm4_ring.adb \
+           radeon_gpu_render_service.adb \
+           radeon_gpu_sysmem_pool.adb \
            desktop_pointer_scaling.adb
 fi

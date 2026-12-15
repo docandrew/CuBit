@@ -93,5 +93,5 @@
   (start "ccl-remote.app" (network approve-declared) (display-capture approve-declared)
     (arguments (Remote_Parameters listen => Remote_Listen.Off
       display => Pairing_Display.Window work => "@mem:0/work"
-      files => false builds => false mail => false)))
+      files => true builds => true mail => false)))
 )

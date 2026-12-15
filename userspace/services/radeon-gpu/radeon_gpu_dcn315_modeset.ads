@@ -34,6 +34,8 @@ package Radeon_GPU_DCN315_Modeset with SPARK_Mode, Pure is
    Reg_OTG0_H_SYNC_A_CNTL       : constant Unsigned_32 := 16#1B2D#;
    Reg_OTG0_V_TOTAL_MIN         : constant Unsigned_32 := 16#1B30#;
    Reg_OTG0_V_TOTAL_MAX         : constant Unsigned_32 := 16#1B31#;
+   Reg_OTG0_V_TOTAL_MID         : constant Unsigned_32 := 16#1B32#;
+   Reg_OTG0_V_TOTAL_CONTROL     : constant Unsigned_32 := 16#1B33#;
    Reg_OTG0_V_SYNC_A            : constant Unsigned_32 := 16#1B37#;
    Reg_OTG0_V_SYNC_A_CNTL       : constant Unsigned_32 := 16#1B38#;
    Reg_OTG0_DOUBLE_BUFFER_CNTL  : constant Unsigned_32 := 16#1B5B#;
@@ -46,9 +48,14 @@ package Radeon_GPU_DCN315_Modeset with SPARK_Mode, Pure is
    --  OTG_DOUBLE_BUFFER_CONTROL bits.
    OTG_UPDATE_PENDING_BIT : constant Unsigned_32 := 16#0000_0001#;
 
-   --  DIO HDMI / TMDS registers (DIG0 in DMU segment 2).
+   --  DIO HDMI / TMDS & VPG0 InfoFrame registers (DMU segment 2).
+   Reg_VPG0_GENERIC_ACCESS_CTRL : constant Unsigned_32 := 16#2068#;
+   Reg_VPG0_GENERIC_PACKET_DATA : constant Unsigned_32 := 16#2069#;
+   Reg_VPG0_GSP_IMM_UPDATE_CTRL : constant Unsigned_32 := 16#206B#;
+   Reg_VPG0_GENERIC_STATUS      : constant Unsigned_32 := 16#206C#;
    Reg_DIG0_DIG_FE_CNTL         : constant Unsigned_32 := 16#208B#;
    Reg_DIG0_HDMI_CONTROL        : constant Unsigned_32 := 16#2093#;
+   Reg_DIG0_HDMI_GEN_PKT_CTRL0  : constant Unsigned_32 := 16#209A#;
    Reg_DIG0_HDMI_GC             : constant Unsigned_32 := 16#209D#;
    Reg_DIG0_DIG_BE_CNTL         : constant Unsigned_32 := 16#20B0#;
    Reg_DIG0_TMDS_CNTL           : constant Unsigned_32 := 16#20D7#;
@@ -58,9 +65,61 @@ package Radeon_GPU_DCN315_Modeset with SPARK_Mode, Pure is
    Reg_DTBCLK_DTO0_MODULO       : constant Unsigned_32 := 16#001F#; -- +1 per OTG
    Reg_HDMISTREAMCLK0_DTO_PARAM : constant Unsigned_32 := 16#005B#;
 
-   --  SCDC (I2C 0x54) register addresses (HDMI 2.0/2.1 specification).
-   SCDC_TMDS_Config_Reg : constant Unsigned_8 := 16#20#;
-   SCDC_Config_1_Reg    : constant Unsigned_8 := 16#31#; -- FRL_Rate[3:0] | FFE_Levels[7:4]
+   --  SCDC (I2C 0x54) register addresses & flags (HDMI 2.0/2.1 specification).
+   SCDC_Update_0_Reg       : constant Unsigned_8 := 16#10#; -- bit 5 = FLT_update, bit 4 = FRL_start
+   SCDC_TMDS_Config_Reg    : constant Unsigned_8 := 16#20#;
+   SCDC_Config_1_Reg       : constant Unsigned_8 := 16#31#; -- FRL_Rate[3:0] | FFE_Levels[7:4]
+   SCDC_Status_Flags_0_Reg : constant Unsigned_8 := 16#40#; -- bit 6 = FLT_ready, bits 4:1 = LN3..0_lock
+   SCDC_Status_Flags_1_Reg : constant Unsigned_8 := 16#41#;
+
+   SCDC_Update_FRL_Start_Bit  : constant Unsigned_8 := 16#10#;
+   SCDC_Update_FLT_Update_Bit : constant Unsigned_8 := 16#20#;
+   SCDC_Status_FLT_Ready_Bit  : constant Unsigned_8 := 16#40#;
+   SCDC_Status_LN0_Lock_Bit   : constant Unsigned_8 := 16#02#;
+   SCDC_Status_LN1_Lock_Bit   : constant Unsigned_8 := 16#04#;
+   SCDC_Status_LN2_Lock_Bit   : constant Unsigned_8 := 16#08#;
+   SCDC_Status_LN3_Lock_Bit   : constant Unsigned_8 := 16#10#;
+
+   --  OPTC ODM combine control (DCN 3.1.5, relative to DMU base[2] = 0x34C0).
+   Reg_OPTC0_DATA_SOURCE_SELECT : constant Unsigned_32 := 16#1B07#;
+   Reg_OPTC0_WIDTH_CONTROL      : constant Unsigned_32 := 16#1B16#;
+   Reg_HDMI_FRL_CONTROL         : constant Unsigned_32 := 16#2110#;
+
+   function Encode_SCDC_Config_1 (Rate : Cat.FRL_Rate; Max_FFE : Natural := 0) return Unsigned_8 is
+     (Unsigned_8 (Rate) or Shift_Left (Unsigned_8 (Natural'Min (Max_FFE, 3)), 4));
+
+   function SCDC_Lanes_Locked (Status0 : Unsigned_8; Lanes : Natural) return Boolean is
+     (if Lanes >= 4
+      then (Status0 and 16#1E#) = 16#1E#
+      elsif Lanes = 3
+      then (Status0 and 16#0E#) = 16#0E#
+      else False);
+
+   type FRL_Train_Phase is
+     (FRL_Idle, FRL_Wait_Ready, FRL_Configure_Rate, FRL_Wait_Lock, FRL_Wait_Start,
+      FRL_Trained, FRL_Failed);
+
+   type FRL_Train_State is record
+      Phase       : FRL_Train_Phase := FRL_Idle;
+      Target_Rate : Cat.FRL_Rate    := 0;
+      Target_Lanes : Natural range 0 .. 4 := 0;
+      Attempts    : Natural         := 0;
+   end record;
+
+   procedure Begin_FRL_Training
+     (State : out FRL_Train_State;
+      Rate  : Cat.FRL_Rate)
+     with Pre  => Rate in 1 .. Max_FRL_Rate_HW,
+          Post => State.Phase = FRL_Wait_Ready and then State.Target_Rate = Rate;
+
+   procedure Step_FRL_Training
+     (State      : in out FRL_Train_State;
+      Status0    : Unsigned_8;
+      Update0    : Unsigned_8;
+      Timed_Out  : Boolean;
+      Write_Cfg1 : out Boolean;
+      Clear_Upd0 : out Boolean)
+     with Post => (if Timed_Out then State.Phase = FRL_Failed);
 
    --  DCN 3.1.5 silicon ceilings (from dcn315_resource.c).
    Max_Width_Px        : constant := 7_680;
@@ -225,18 +284,92 @@ package Radeon_GPU_DCN315_Modeset with SPARK_Mode, Pure is
       Unsigned_32 (Live_Clock_10kHz) * 10 = Plan.PixClk_kHz);
 
    ---------------------------------------------------------------------------
+   --  DCN 3.1.5 FreeSync / HDMI 2.1 VRR & LFC (RADEON-001.9)
+   ---------------------------------------------------------------------------
+   --  OTG0_OTG_V_TOTAL_CONTROL bit definitions (dcn_3_1_5_sh_mask.h):
+   OTG_V_Total_Min_Sel_Bit        : constant Unsigned_32 := 16#0000_0001#;
+   OTG_V_Total_Max_Sel_Bit        : constant Unsigned_32 := 16#0000_0002#;
+   OTG_Force_Lock_On_Event_Bit    : constant Unsigned_32 := 16#0000_0010#;
+   OTG_Set_V_Total_Min_Mask_Bit0  : constant Unsigned_32 := 16#0001_0000#;
+   Max_VRR_V_Total_Reg            : constant Unsigned_32 := 16#0000_FFFF#;
+
+   function Encode_OTG_V_Total_Control
+     (VRR_Enabled         : Boolean;
+      Force_Lock_On_Event : Boolean := True) return Unsigned_32 is
+     (if not VRR_Enabled then 0
+      else OTG_V_Total_Min_Sel_Bit
+           or OTG_V_Total_Max_Sel_Bit
+           or OTG_Set_V_Total_Min_Mask_Bit0
+           or (if Force_Lock_On_Event then OTG_Force_Lock_On_Event_Bit else 0));
+
+   type VRR_Plan is record
+      Supported           : Boolean        := False;
+      FreeSync            : Boolean        := False;
+      LFC_Capable         : Boolean        := False;
+      Min_Hz              : Cat.Refresh_Hz := 0;
+      Max_Hz              : Cat.Refresh_Hz := 0;
+      V_Total_Min_Reg     : Unsigned_32    := 0;
+      V_Total_Max_Reg     : Unsigned_32    := 0;
+      V_Total_Control_Reg : Unsigned_32    := 0;
+   end record;
+
+   --  Compute bounded DCN 3.1.5 OTG V_TOTAL_MIN / V_TOTAL_MAX / V_TOTAL_CONTROL
+   --  values for a live mode + EDID sink limits. Guarantees V_Total_Max_Reg >=
+   --  V_Total_Min_Reg and V_Total_Max_Reg <= 65535 whenever Supported = True.
+   function Compute_VRR_Plan
+     (Nominal_V_Total     : Positive;
+      Nominal_Refresh_mHz : Unsigned_32;
+      Sink                : Cat.Sink_Limits) return VRR_Plan
+     with Pre  => Nominal_V_Total <= 16_384,
+          Post => (if Compute_VRR_Plan'Result.Supported then
+                     Compute_VRR_Plan'Result.Min_Hz > 0
+                     and then Compute_VRR_Plan'Result.Max_Hz > Compute_VRR_Plan'Result.Min_Hz
+                     and then Compute_VRR_Plan'Result.V_Total_Max_Reg
+                              >= Compute_VRR_Plan'Result.V_Total_Min_Reg
+                     and then Compute_VRR_Plan'Result.V_Total_Max_Reg <= Max_VRR_V_Total_Reg
+                     and then Compute_VRR_Plan'Result.V_Total_Control_Reg /= 0
+                   else
+                     Compute_VRR_Plan'Result.V_Total_Control_Reg = 0);
+
+   --  Low Framerate Compensation (LFC) frame-repeat multiplier: returns 1 when
+   --  Target_Frame_Us is inside the panel's native VRR window, or 2 .. 8 so
+   --  the panel refreshes within [Min_Hz, Max_Hz] during slow frames.
+   function Compute_LFC_Multiplier
+     (Target_Frame_Us : Unsigned_64;
+      Min_Hz          : Positive;
+      Max_Hz          : Positive) return Positive
+     with Pre  => Min_Hz <= 1_023 and then Max_Hz <= 1_023 and then Max_Hz >= Min_Hz,
+          Post => Compute_LFC_Multiplier'Result in 1 .. 8;
+
+   --  9 x 32-bit VPG0 Generic InfoFrame words (word 0 = HB0..HB3, words 1..8 = SB0..SB31).
+   type HDMI_InfoFrame_Words is array (0 .. 8) of Unsigned_32;
+
+   --  Build the standard AMD FreeSync v1 Vendor-Specific SPD InfoFrame (HDMI):
+   --  HB0=0x83 (SPD), HB1=0x01, HB2=0x08, SB1..3=OUI 0x00001A, SB6=flags,
+   --  SB7=Min_Hz, SB8=Max_Hz, SB0=two's-complement checksum (Linux freesync.c).
+   function Build_FreeSync_SPD_InfoFrame
+     (Min_Hz    : Cat.Refresh_Hz;
+      Max_Hz    : Cat.Refresh_Hz;
+      Supported : Boolean := True;
+      Enabled   : Boolean := True;
+      Active    : Boolean := True) return HDMI_InfoFrame_Words
+     with Pre  => Min_Hz <= 255 and then Max_Hz <= 255,
+          Post => (Build_FreeSync_SPD_InfoFrame'Result (0) and 16#00FF_FFFF#) = 16#0008_0183#;
+
+   ---------------------------------------------------------------------------
    --  Live Pipe Snapshot & Modeset Rollback State Machine
    ---------------------------------------------------------------------------
    type Pipe_Snapshot is record
-      Valid       : Boolean := False;
-      Pipe        : Regs.Pipe_Index := 0;
-      Width       : Positive := 1;
-      Height      : Positive := 1;
-      Pitch_Bytes : Positive := 4;
-      OTG         : OTG_Timing_Regs;
-      HUBP_Pitch  : Unsigned_32 := 0;
-      HUBP_Start  : Unsigned_32 := 0;
-      HUBP_Dim    : Unsigned_32 := 0;
+      Valid           : Boolean := False;
+      Pipe            : Regs.Pipe_Index := 0;
+      Width           : Positive := 1;
+      Height          : Positive := 1;
+      Pitch_Bytes     : Positive := 4;
+      OTG             : OTG_Timing_Regs;
+      V_Total_Control : Unsigned_32 := 0;
+      HUBP_Pitch      : Unsigned_32 := 0;
+      HUBP_Start      : Unsigned_32 := 0;
+      HUBP_Dim        : Unsigned_32 := 0;
    end record;
 
    type Modeset_Phase is

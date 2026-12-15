@@ -228,12 +228,12 @@ begin
            (E (63), 1, Value, 0, 4096, 0, 0, Generation'Access);
          pragma Assert (Status = 4 and Generation = 0 and M.Calls = Before);
       end loop;
-      for Value of Values'(0, 1, 16 * 1024 * 1024 + 4096, Unsigned_64'Last) loop
+      for Value of Values'(0, 1, 64 * 1024 * 1024 + 4096, Unsigned_64'Last) loop
          Status := Native_GPU_Buffers.Update_Binding
            (E (63), 1, 4096, 0, Value, 0, 0, Generation'Access);
          pragma Assert (Status = 4 and Generation = 0 and M.Calls = Before);
       end loop;
-      for Value of Values'(1, 16 * 1024 * 1024, Unsigned_64'Last) loop
+      for Value of Values'(1, 64 * 1024 * 1024, Unsigned_64'Last) loop
          Status := Native_GPU_Buffers.Update_Binding
            (E (63), 1, 4096, Value, 4096, 0, 0, Generation'Access);
          pragma Assert (Status = 4 and Generation = 0 and M.Calls = Before);
@@ -365,7 +365,7 @@ begin
       pragma Assert (Status = 4 and M.Calls = Before);
       Status := Native_GPU_Buffers.Bind_GPU (E (63), ID, 4096, 1, 4096);
       pragma Assert (Status = 4 and M.Calls = Before);
-      Status := Native_GPU_Buffers.Bind_GPU (E (63), ID, 4096, 16 * 1024 * 1024, 4096);
+      Status := Native_GPU_Buffers.Bind_GPU (E (63), ID, 4096, 64 * 1024 * 1024, 4096);
       pragma Assert (Status = 4 and M.Calls = Before);
       Status := Native_GPU_Buffers.Bind_GPU (E (63), ID, 4096, Unsigned_64'Last, 4096);
       pragma Assert (Status = 4 and M.Calls = Before);

@@ -20,8 +20,29 @@ package Radeon_GPU_MMIO is
    procedure Write_MMIO (Byte_Offset : R.MMIO_Byte_Offset; Value : Unsigned_32);
 
    --  Read/write by (IP Discovery dword base, register dword offset).
+   --  Supports both direct BAR5 (< 512 KiB) and indirect MM_INDEX/MM_DATA
+   --  register access (for SMN/high-segment registers such as MP1 SMU 13.0.5).
    function Read_Reg (Base_Dword, Rel_Dword : Unsigned_32) return Unsigned_32;
    procedure Write_Reg (Base_Dword, Rel_Dword, Value : Unsigned_32);
+
+   function Read_Reg_Indirect (Base_Dword, Rel_Dword : Unsigned_32) return Unsigned_32;
+   procedure Write_Reg_Indirect (Base_Dword, Rel_Dword, Value : Unsigned_32);
+
+   --  SMN (System Management Network) 32-bit indirect access via NBIO 7.2/7.3
+   --  BIF_BX0_PCIE_INDEX2 (0x0E) / PCIE_DATA2 (0x0F). Required for MP1 SMU 13.0.5
+   --  mailbox registers (0x03B1_0508 / 0x03B1_0984 / 0x03B1_0988).
+   function Read_SMN (SMN_Byte_Addr : Unsigned_32) return Unsigned_32;
+   procedure Write_SMN (SMN_Byte_Addr, Value : Unsigned_32);
+
+   --  Direct volatile 32/64-bit access inside mapped BAR0 VRAM (Radeon_GPU_Boot.VRAM_Virtual).
+   function Read_VRAM_U32 (VRAM_Byte_Offset : Unsigned_64) return Unsigned_32;
+   procedure Write_VRAM_U32 (VRAM_Byte_Offset : Unsigned_64; Value : Unsigned_32);
+   function Read_VRAM_U64 (VRAM_Byte_Offset : Unsigned_64) return Unsigned_64;
+   procedure Write_VRAM_U64 (VRAM_Byte_Offset : Unsigned_64; Value : Unsigned_64);
+
+   --  Write 64-bit doorbell qword inside BAR2 (Radeon_GPU_Boot.Doorbell_Virtual)
+   --  preceded by sfence so ring packet writes are visible before ring kick.
+   procedure Write_Doorbell_64 (Byte_Offset : Unsigned_64; Value : Unsigned_64);
 
    --  Read 32-bit dword from VRAM at arbitrary 64-bit VRAM byte offset via
    --  NBIO MM_INDEX (bit 31 = VRAM) / MM_INDEX_HI / MM_DATA. Works regardless
@@ -65,6 +86,11 @@ package Radeon_GPU_MMIO is
 
    --  Copy a flat byte buffer (e.g., 256 KiB cursor) into WC VRAM + sfence.
    procedure Copy_Bytes_To_WC (Src_Base, Dst_Base, Byte_Count : Unsigned_64);
+
+   --  Stream-read a flat byte buffer from WC BAR0 VRAM into WB RAM using
+   --  CPUID-gated SSE4.1 MOVNTDQA (64-byte WC fill-buffer line bursts, ~50x
+   --  faster than rep movsq on WC memory), falling back to 64-bit copy.
+   procedure Copy_From_WC (Src_Base, Dst_Base, Byte_Count : Unsigned_64);
 
    --  Volatile 32-bit read/write in mapped DMA memory (IH ring & WPTR WB).
    function Read_DMA_U32 (Virt_Addr : Unsigned_64) return Unsigned_32;

@@ -21098,7 +21098,7 @@ procedure main is
          declare Empty : LR.State; begin outputLeaseRequests (Output) := Empty; end;
       end if;
       if Output_Retirement.Status (R) = Output_Retirement.Renderer_Pending then
-         Desktop_Compositor.Forget_Targets (Renderer);
+         Desktop_Compositor.Forget_Targets (Renderer, Keep_Alive => not shutdownRequested);
          Output_Retirement.Observe_Renderer
            (R, (case Renderer is
               when Desktop_Compositor.Targets_Retired => Output_Retirement.Retired,
@@ -22225,7 +22225,9 @@ procedure main is
                settingsView.Trial_Open := True;
                settingsView.Trial_Seconds := Desktop_Mode_Trial.Seconds_Left (modeTrial, Now);
                trialSecondsShown := settingsView.Trial_Seconds;
-               settingsView.Focused := Desktop_Settings.Keep_Mode;
+               --  Focus Revert by default so Enter/Space/Escape on a blank
+               --  screen recovers immediately rather than keeping a bad mode.
+               settingsView.Focused := Desktop_Settings.Revert_Mode;
                settingsView.Monitor_Status := Desktop_Settings.Mode_Ready;
                debugPrint ("desktop: keep this display mode? (" & Request_Text (modeSwitch.Trial) & ")" & LF);
             else

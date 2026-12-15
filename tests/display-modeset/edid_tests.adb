@@ -330,6 +330,317 @@ procedure EDID_Tests is
 
       Put_Line ("PASS: DisplayID 1.3/2.0 (4K@240Hz, 1440p@240Hz) and HDMI 2.1 FRL/DSC");
    end Check_DisplayID_And_HDMI21;
+
+   --  CTA-861-H high-resolution/high-refresh VICs (DCI 4K, 5K2K, 8K, 10K) and
+   --  DisplayID 2.0 Type VII 8K + Type IX (0x24) / Type X (0x2A) CVT-RBv1/v2/v3
+   --  formula timings (including 10-bit extended refresh up to 540+ Hz).
+   procedure Check_CTA861H_And_DisplayID_Formula is
+      procedure Finalize_EDID (Blk : in out C.Block) is
+         Sum : Unsigned_8 := 0;
+      begin
+         Blk (127) := 0;
+         for B of Blk loop
+            Sum := Sum + B;
+         end loop;
+         Blk (127) := 0 - Sum;
+      end Finalize_EDID;
+
+      procedure Finalize_DisplayID (Blk : in out C.Block) is
+         Len : constant Natural := Natural (Blk (2));
+         Sum : Unsigned_8 := 0;
+      begin
+         Blk (5 + Len) := 0;
+         for I in 1 .. 5 + Len loop
+            Sum := Sum + Blk (I);
+         end loop;
+         Blk (5 + Len) := 0 - Sum;
+         Finalize_EDID (Blk);
+      end Finalize_DisplayID;
+
+      procedure Put_U16 (Blk : in out C.Block; Off : Natural; Val : Natural) is
+      begin
+         Blk (Off) := Unsigned_8 (Val mod 256);
+         Blk (Off + 1) := Unsigned_8 ((Val / 256) mod 256);
+      end Put_U16;
+
+      procedure Check_VIC (Code : C.Video_Identification; W, H, Expected_Hz : Positive) is
+         K : constant C.Known_Code := C.Code_Timing (Code);
+         Hz : Natural;
+      begin
+         pragma Assert (K.Known, "missing VIC" & Code'Image);
+         pragma Assert (K.Timing.Width = W and then K.Timing.Height = H, "size mismatch VIC" & Code'Image);
+         Hz := Natural ((E.Refresh_Millihertz (K.Timing) + 500) / 1000);
+         pragma Assert (Hz = Expected_Hz, "refresh mismatch VIC" & Code'Image & Hz'Image);
+      end Check_VIC;
+
+      CTA_HiRes : C.Block := [others => 0];
+      DID_Formula : C.Block := [others => 0];
+      DID_RBv3 : C.Block := [others => 0];
+      DID_8K : C.Block := [others => 0];
+   begin
+      --  Direct CTA-861-H VIC spot checks across 720p120, 21:9, 4K, DCI 4K, 5K2K, 8K, 10K.
+      Check_VIC (41, 1280, 720, 100);
+      Check_VIC (47, 1280, 720, 120);
+      Check_VIC (90, 2560, 1080, 60);
+      Check_VIC (91, 2560, 1080, 100);
+      Check_VIC (92, 2560, 1080, 120);
+      Check_VIC (93, 3840, 2160, 24);
+      Check_VIC (94, 3840, 2160, 25);
+      Check_VIC (114, 3840, 2160, 48);
+      Check_VIC (118, 3840, 2160, 120);
+      Check_VIC (98, 4096, 2160, 24);
+      Check_VIC (102, 4096, 2160, 60);
+      Check_VIC (218, 4096, 2160, 100);
+      Check_VIC (219, 4096, 2160, 120);
+      Check_VIC (125, 5120, 2160, 50);
+      Check_VIC (126, 5120, 2160, 60);
+      Check_VIC (127, 5120, 2160, 100);
+      Check_VIC (193, 5120, 2160, 120);
+      Check_VIC (194, 7680, 4320, 24);
+      Check_VIC (196, 7680, 4320, 30);
+      Check_VIC (198, 7680, 4320, 50);
+      Check_VIC (199, 7680, 4320, 60);
+      Check_VIC (200, 7680, 4320, 100);
+      Check_VIC (201, 7680, 4320, 120);
+      Check_VIC (215, 10240, 4320, 60);
+      Check_VIC (217, 10240, 4320, 120);
+
+      --  CTA-861 Video Data Block advertising DCI 4K@120 (219), 5K2K@120 (193),
+      --  8K@60 (199), 8K@120 (201), and 10K@120 (217).
+      CTA_HiRes (0) := 16#02#;
+      CTA_HiRes (1) := 16#03#;
+      CTA_HiRes (2) := 4 + 6;
+      CTA_HiRes (4) := 16#45#;  --  Video Data Block, 5 SVDs
+      CTA_HiRes (5) := 219;
+      CTA_HiRes (6) := 193;
+      CTA_HiRes (7) := 199;
+      CTA_HiRes (8) := 201;
+      CTA_HiRes (9) := 217;
+      Finalize_EDID (CTA_HiRes);
+
+      --  DisplayID 2.0 extension with:
+      --   Block 1: Type IX (0x24, 6-byte): 3840x2160 @ 240 Hz CVT-RBv2
+      --   Block 2: Type X  (0x2A, 7-byte, rev=0x10):
+      --     1) 2560x1440 @ 360 Hz CVT-RBv2 (refresh-1 = 359 = 0x167)
+      --     2) 1920x1080 @ 500 Hz CVT-RBv2 (refresh-1 = 499 = 0x1F3)
+      --     3) 1920x1080 @ 540 Hz CVT-RBv2 (refresh-1 = 539 = 0x21B)
+      --     4) 1920x1080 @ 480 Hz YCbCr 4:2:0-only (0x82) -> must be rejected
+      --     5) 1920x1080 @ 480 Hz stereo (0x22) -> must be rejected
+      --     6) 1920x1080 @ 480 Hz invalid EVS on RBv2 (0x0A) -> must be rejected
+      DID_Formula (0) := 16#70#;
+      DID_Formula (1) := 16#20#;
+      DID_Formula (2) := (3 + 6) + (3 + 6 * 7);
+      DID_Formula (3) := 16#05#;  --  Desktop Gaming
+      DID_Formula (4) := 0;
+      --  Block 1: Type IX at offset 5
+      DID_Formula (5) := 16#24#;
+      DID_Formula (6) := 0;
+      DID_Formula (7) := 6;
+      DID_Formula (8) := 16#02#;  --  CVT-RBv2
+      Put_U16 (DID_Formula, 9, 3840 - 1);
+      Put_U16 (DID_Formula, 11, 2160 - 1);
+      DID_Formula (13) := 240 - 1;
+      --  Block 2: Type X (7-byte descriptors, rev bits 6:4 = 1 => 0x10) at offset 14
+      DID_Formula (14) := 16#2A#;
+      DID_Formula (15) := 16#10#;
+      DID_Formula (16) := 42;
+      --  Entry 1: 2560x1440 @ 360 Hz RBv2
+      DID_Formula (17) := 16#02#;
+      Put_U16 (DID_Formula, 18, 2560 - 1);
+      Put_U16 (DID_Formula, 20, 1440 - 1);
+      DID_Formula (22) := 16#67#;
+      DID_Formula (23) := 16#01#;
+      --  Entry 2: 1920x1080 @ 500 Hz RBv2
+      DID_Formula (24) := 16#02#;
+      Put_U16 (DID_Formula, 25, 1920 - 1);
+      Put_U16 (DID_Formula, 27, 1080 - 1);
+      DID_Formula (29) := 16#F3#;
+      DID_Formula (30) := 16#01#;
+      --  Entry 3: 1920x1080 @ 540 Hz RBv2
+      DID_Formula (31) := 16#02#;
+      Put_U16 (DID_Formula, 32, 1920 - 1);
+      Put_U16 (DID_Formula, 34, 1080 - 1);
+      DID_Formula (36) := 16#1B#;
+      DID_Formula (37) := 16#02#;
+      --  Entry 4: YCbCr 4:2:0-only (rejected)
+      DID_Formula (38) := 16#82#;
+      Put_U16 (DID_Formula, 39, 1920 - 1);
+      Put_U16 (DID_Formula, 41, 1080 - 1);
+      DID_Formula (43) := 16#DF#;
+      DID_Formula (44) := 16#01#;
+      --  Entry 5: Stereo (rejected)
+      DID_Formula (45) := 16#22#;
+      Put_U16 (DID_Formula, 46, 1920 - 1);
+      Put_U16 (DID_Formula, 48, 1080 - 1);
+      DID_Formula (50) := 16#DF#;
+      DID_Formula (51) := 16#01#;
+      --  Entry 6: EVS on RBv2 (rejected)
+      DID_Formula (52) := 16#0A#;
+      Put_U16 (DID_Formula, 53, 1920 - 1);
+      Put_U16 (DID_Formula, 55, 1080 - 1);
+      DID_Formula (57) := 16#DF#;
+      DID_Formula (58) := 16#01#;
+      Finalize_DisplayID (DID_Formula);
+
+      --  DisplayID 2.0 Type X (8-byte, rev=0x20) CVT-RBv3 with Early VSync,
+      --  HBlank=160 + 2*8=176, Alt_Min_VBlank=300us, 3840x2160 @ 240 Hz, plus
+      --  an invalid rev=0x30 (9-byte) Type X block that must be skipped cleanly.
+      DID_RBv3 (0) := 16#70#;
+      DID_RBv3 (1) := 16#21#;
+      DID_RBv3 (2) := (3 + 8) + (3 + 9);
+      DID_RBv3 (3) := 16#05#;
+      DID_RBv3 (4) := 0;
+      DID_RBv3 (5) := 16#2A#;
+      DID_RBv3 (6) := 16#20#;  --  8-byte descriptor
+      DID_RBv3 (7) := 8;
+      --  Flags: Formula=3 (RBv3), EVS=1 (0x08), VR_HB=1 (0x10 -> 160px) => 0x1B
+      DID_RBv3 (8) := 16#1B#;
+      Put_U16 (DID_RBv3, 9, 3840 - 1);
+      Put_U16 (DID_RBv3, 11, 2160 - 1);
+      DID_RBv3 (13) := 240 - 1;
+      --  Byte 6: refresh_hi=0, delta_hblank=2 (bits 4:2 -> 0x08), add_vblank=0
+      DID_RBv3 (14) := 16#08#;
+      --  Byte 7: alt_min_vblank=1 (300 us)
+      DID_RBv3 (15) := 16#01#;
+      --  Invalid 9-byte Type X block at offset 16 (skipped)
+      DID_RBv3 (16) := 16#2A#;
+      DID_RBv3 (17) := 16#30#;
+      DID_RBv3 (18) := 9;
+      Finalize_DisplayID (DID_RBv3);
+
+      --  DisplayID 2.0 Type VII 8K (7680x4320 @ 60 Hz, 2,376,000 kHz, HBlank=1320).
+      DID_8K (0) := 16#70#;
+      DID_8K (1) := 16#20#;
+      DID_8K (2) := 23;
+      DID_8K (3) := 16#02#;
+      DID_8K (4) := 0;
+      DID_8K (5) := 16#22#;
+      DID_8K (6) := 0;
+      DID_8K (7) := 20;
+      declare
+         Raw_Clock : constant Unsigned_32 := 2_376_000 - 1;
+      begin
+         DID_8K (8) := Unsigned_8 (Raw_Clock and 16#FF#);
+         DID_8K (9) := Unsigned_8 (Shift_Right (Raw_Clock, 8) and 16#FF#);
+         DID_8K (10) := Unsigned_8 (Shift_Right (Raw_Clock, 16) and 16#FF#);
+         DID_8K (11) := 16#80#;
+         Put_U16 (DID_8K, 12, 7680 - 1);
+         Put_U16 (DID_8K, 14, 1320 - 1);
+         Put_U16 (DID_8K, 16, (552 - 1) + 16#8000#);
+         Put_U16 (DID_8K, 18, 176 - 1);
+         Put_U16 (DID_8K, 20, 4320 - 1);
+         Put_U16 (DID_8K, 22, 80 - 1);
+         Put_U16 (DID_8K, 24, (16 - 1) + 16#8000#);
+         Put_U16 (DID_8K, 26, 20 - 1);
+      end;
+      Finalize_DisplayID (DID_8K);
+
+      declare
+         Exts : constant C.Block_Array (1 .. 4) := [CTA_HiRes, DID_Formula, DID_RBv3, DID_8K];
+         List : constant C.Mode_List := C.Modes (UHD_HDMI_Base, Exts);
+         Found_4K240_RB2 : Boolean := False;
+         Found_4K240_RB3 : Boolean := False;
+         Found_1440_360 : Boolean := False;
+         Found_1080_500 : Boolean := False;
+         Found_1080_540 : Boolean := False;
+         Found_1080_480 : Boolean := False;
+      begin
+         --  CTA-861-H high-res modes admitted from Video Data Block (8K@60 deduped by Type VII).
+         pragma Assert (Find (List, 4096, 2160, 118_800) /= 0);
+         pragma Assert (Find (List, 5120, 2160, 148_500) /= 0);
+         pragma Assert (Find (List, 7680, 4320, 237_600) /= 0);
+         pragma Assert (List.Items (Find (List, 7680, 4320, 237_600)).Source = C.DisplayID_Detailed);
+         pragma Assert (Find (List, 7680, 4320, 475_200) /= 0);
+         pragma Assert (Find (List, 10240, 4320, 594_000) /= 0);
+
+         for I in 1 .. List.Count loop
+            declare
+               T : constant E.Timing := List.Items (I).Timing;
+               mHz : constant Unsigned_64 := E.Refresh_Millihertz (T);
+            begin
+               pragma Assert (T.Horizontal_Front_Porch + T.Horizontal_Sync_Width <=
+                              T.Horizontal_Blank);
+               pragma Assert (T.Vertical_Front_Porch + T.Vertical_Sync_Width <=
+                              T.Vertical_Blank);
+               if T.Width = 3840 and then T.Height = 2160 and then
+                 T.Horizontal_Blank = 80 and then mHz in 239_990 .. 240_010
+               then
+                  Found_4K240_RB2 := True;
+                  pragma Assert (T.Vertical_Blank = 269);
+               elsif T.Width = 3840 and then T.Height = 2160 and then
+                 T.Horizontal_Blank = 176 and then mHz in 239_990 .. 240_020
+               then
+                  Found_4K240_RB3 := True;
+               elsif T.Width = 2560 and then T.Height = 1440 and then mHz in 359_990 .. 360_010 then
+                  Found_1440_360 := True;
+               elsif T.Width = 1920 and then T.Height = 1080 and then mHz in 499_990 .. 500_010 then
+                  Found_1080_500 := True;
+                  pragma Assert (T.Clock = 140_300 and then T.Vertical_Blank = 323);
+               elsif T.Width = 1920 and then T.Height = 1080 and then mHz in 539_990 .. 540_010 then
+                  Found_1080_540 := True;
+               elsif T.Width = 1920 and then T.Height = 1080 and then mHz in 479_000 .. 481_000 then
+                  Found_1080_480 := True;
+               end if;
+            end;
+         end loop;
+
+         pragma Assert (Found_4K240_RB2);
+         pragma Assert (Found_4K240_RB3);
+         pragma Assert (Found_1440_360);
+         pragma Assert (Found_1080_500);
+         pragma Assert (Found_1080_540);
+         pragma Assert (not Found_1080_480);
+      end;
+
+      Put_Line ("PASS: CTA-861-H (DCI 4K/5K2K/8K/10K) & DisplayID 2.0 Type IX/X (360/500/540Hz)");
+
+      --  HDMI 2.1 HF-EEODB (CTA Extended Tag 0x78) extension count override
+      --  and HF-SCDB (Extended Tag 0x79) FRL6 + DSC 1.2a sink capability block.
+      declare
+         HF_Ext : C.Block := [others => 0];
+         Sink   : C.Sink_Limits;
+      begin
+         HF_Ext (0) := 16#02#;
+         HF_Ext (1) := 16#03#;
+         HF_Ext (2) := 4 + 3 + 12;
+         --  Bytes 4..6: HF-EEODB (Tag=7, Len=2 => 0xE2, ExtTag=0x78, Count=2)
+         HF_Ext (4) := 16#E2#;
+         HF_Ext (5) := 16#78#;
+         HF_Ext (6) := 2;
+         --  Bytes 7..18: HF-SCDB (Tag=7, Len=11 => 0xEB, ExtTag=0x79, Resv 0,0,
+         --  Ver=1, MaxTMDS=120, SCDC=0x80, FRL=0x60, VRRflags=0, VRRmin=48|VRRmaxHi=0,
+         --  VRRmaxLo=240, DSC=0x80)
+         HF_Ext (7)  := 16#EB#;
+         HF_Ext (8)  := 16#79#;
+         HF_Ext (11) := 16#01#;
+         HF_Ext (12) := 120;
+         HF_Ext (13) := 16#80#;
+         HF_Ext (14) := 16#60#;
+         HF_Ext (16) := 48;  -- VRRmin = 48 Hz, VRRmax[9:8] = 0
+         HF_Ext (17) := 240; -- VRRmax[7:0] = 240 Hz
+         HF_Ext (18) := 16#80#;
+         --  Bytes 19..26: AMD FreeSync VSDB (Tag=3, Len=7 => 0x67, OUI=1A,00,00,
+         --  Ver=2, Flags=0, Min=48, Max=240)
+         HF_Ext (2)  := 4 + 3 + 12 + 8;
+         HF_Ext (19) := 16#67#;
+         HF_Ext (20) := 16#1A#;
+         HF_Ext (21) := 16#00#;
+         HF_Ext (22) := 16#00#;
+         HF_Ext (23) := 16#02#;
+         HF_Ext (24) := 16#00#;
+         HF_Ext (25) := 48;
+         HF_Ext (26) := 240;
+         Finalize_EDID (HF_Ext);
+         pragma Assert (C.HF_EEODB_Extensions (HF_Ext) = 2);
+         pragma Assert (C.HF_EEODB_Extensions (CTA_HiRes) = 0);
+         Sink := C.Limits (UHD_HDMI_Base, [1 => HF_Ext]);
+         pragma Assert (Sink.HDMI and then Sink.SCDC and then Sink.Max_TMDS = 600_000);
+         pragma Assert (Sink.Max_FRL_Rate = 6 and then Sink.DSC_1p2);
+         pragma Assert (Sink.VRR_Supported and then Sink.FreeSync_Supported
+                        and then Sink.VRR_Min_Hz = 48 and then Sink.VRR_Max_Hz = 240);
+         Put_Line ("PASS: HDMI 2.1 HF-EEODB (0x78), HF-SCDB (0x79) & VRR/FreeSync");
+      end;
+   end Check_CTA861H_And_DisplayID_Formula;
 begin
    Check_UHD;
    Check_Listed;
@@ -337,6 +648,7 @@ begin
    Check_Corruption;
    Check_Overrun;
    Check_DisplayID_And_HDMI21;
+   Check_CTA861H_And_DisplayID_Formula;
    for Code in C.Video_Identification loop
       declare
          K : constant C.Known_Code := C.Code_Timing (Code);
@@ -344,6 +656,8 @@ begin
          if K.Known then
             pragma Assert (K.Timing.Horizontal_Front_Porch + K.Timing.Horizontal_Sync_Width <=
                            K.Timing.Horizontal_Blank);
+            pragma Assert (K.Timing.Vertical_Front_Porch + K.Timing.Vertical_Sync_Width <=
+                           K.Timing.Vertical_Blank);
          end if;
       end;
    end loop;

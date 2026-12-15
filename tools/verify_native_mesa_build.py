@@ -48,7 +48,8 @@ def check(directory, bundle, combined, continued=False):
         raise ValueError('mismatched source/build directories')
     options = {item['name']: item['value'] for item in json.loads(
         (native / 'meson-info/intro-buildoptions.json').read_text())}
-    expected = {'vulkan-drivers': ['intel'], 'gallium-drivers': ['softpipe'] if combined else [],
+    expected_vulkan = [] if record.get('arch') == 'aarch64' else ['intel', 'amd']
+    expected = {'vulkan-drivers': expected_vulkan, 'gallium-drivers': ['softpipe'] if combined else [],
                 'llvm': 'disabled', 'default_library': 'static'}
     if combined:
         expected['draw-use-llvm'] = False
@@ -64,7 +65,7 @@ def check(directory, bundle, combined, continued=False):
     archives = {Path(name).resolve() for target in targets if target['type'] == 'static library'
                 for name in target['filename']}
     if combined:
-        archives = set(select_archives(targets, native))
+        archives = set(select_archives(targets, native, vulkan_drivers=expected_vulkan))
         selected = sorted(str(p.relative_to(native)) for p in archives)
         if sorted(record.get('selected_archives', [])) != selected:
             raise ValueError('selected archive record does not match native engine policy')

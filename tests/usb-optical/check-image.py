@@ -99,6 +99,23 @@ licenses = entries(*root['licenses'])
 assert hashlib.sha256(contents(intel['tgl_guc_70.bin'])).hexdigest() == '2f1f57a1b23d186f2592318d1e07a1365968932841ccb3e7177c516ba006e2f6'
 assert hashlib.sha256(contents(licenses['Intel-GPU.txt'])).hexdigest() == '8542aeabf2761935122d693561e16766ce1bcc2b0d003204f9040b7d6d929f2e'
 print('INTEL FIRMWARE AUDIT PASS: reachable firmware and original license hashes match')
+if 'amdgpu' in firmware:
+    amdgpu = entries(*firmware['amdgpu'])
+    expected_amdgpu = {
+        'psp_13_0_5_toc.bin': '2dfcc2b4d6b7f072a471da3852164560ae709bb563626997c41ef1ef17588bbe',
+        'psp_13_0_5_ta.bin': '74f86b7a6a210d3d92119f3f4b2892073fb827d85c0da6ee8dbfb3efa3174503',
+        'dcn_3_1_5_dmcub.bin': '231fc839e472febe194a480b29dd34ec1cb65a2d266a1b6ae1910ddddc1e0125',
+        'gc_10_3_6_pfp.bin': '3b67cbd55ed7cbd6a3ae2092793337a25b667202a50f8e74faee4b2a46e46fb2',
+        'gc_10_3_6_me.bin': '6e39cdb6f6656525c5aad79b34083f73f21deb0fcce0417fa92e5e51c4df6b13',
+        'gc_10_3_6_ce.bin': '670b41f58a4799997ffc1ecb7b8f8365bd3d995623b445b53bcdcda39fd446fd',
+        'gc_10_3_6_rlc.bin': 'acfbac75c0dcfbfe40e222640ef17eb3dc8d206d30bc3863f275f2dd1cb132a5',
+        'gc_10_3_6_mec.bin': '350c480c7b6653b0b5c7b947798095aee81842fe4045df2d8c2d363cad4f441c',
+        'sdma_5_2_6.bin': '3a163db00eb7e4752be8adbd61cf7dd8f08d924e59a6f798ced7dfcd89f340ed',
+    }
+    for fw_name, fw_sha in expected_amdgpu.items():
+        assert hashlib.sha256(contents(amdgpu[fw_name])).hexdigest() == fw_sha, fw_name
+    assert hashlib.sha256(contents(licenses['AMD-GPU.txt'])).hexdigest() == '4e27b14fe77c4c1b9fd023567c41dda0fee5617e63e90eeea4290b0dcf55a55c'
+    print('AMD FIRMWARE AUDIT PASS: 9 Granite Ridge/Raphael blobs and license hashes match')
 expected_apps = {'config.svc', 'netmgr.svc', 'netstack.svc', 'virtio-net.drv',
                  'virtio-gpu.drv', 'intel-gpu.drv', 'hda.drv', 'mixer.svc', 'procmgr.svc',
                  'logstore.svc', 'clock.svc', 'display.svc', 'desktop.svc', 'boot-logs.app',

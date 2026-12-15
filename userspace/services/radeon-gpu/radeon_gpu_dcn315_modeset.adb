@@ -135,6 +135,11 @@ package body Radeon_GPU_DCN315_Modeset with SPARK_Mode is
          return Plan;
       end if;
 
+      if T.Width > Max_Width_Px or else T.Height > Max_Height_Px then
+         Plan.Verdict := Frame_Too_Large;
+         return Plan;
+      end if;
+
       Plan.PixClk_kHz    := Unsigned_32 (T.Clock) * 10;
       Plan.Refresh_mHz   := Refresh_Millihertz (T);
       --  8 bpc RGB 4:4:4 = 24 bits/pixel => Mbps = PixClk_kHz * 24 / 1000.
@@ -283,4 +288,179 @@ package body Radeon_GPU_DCN315_Modeset with SPARK_Mode is
          T.Rollbacks := T.Rollbacks + 1;
       end if;
    end Mark_Rolled_Back;
+
+   procedure Begin_FRL_Training
+     (State : out FRL_Train_State;
+      Rate  : Cat.FRL_Rate)
+   is
+   begin
+      State :=
+        (Phase        => FRL_Wait_Ready,
+         Target_Rate  => Rate,
+         Target_Lanes => FRL_Lane_Count (Rate),
+         Attempts     => 0);
+   end Begin_FRL_Training;
+
+   function Compute_VRR_Plan
+     (Nominal_V_Total     : Positive;
+      Nominal_Refresh_mHz : Unsigned_32;
+      Sink                : Cat.Sink_Limits) return VRR_Plan
+   is
+      Result     : VRR_Plan;
+      Nominal_Hz : Natural;
+      Eff_Min    : Natural;
+      Eff_Max    : Natural;
+      VT_Min     : constant Unsigned_32 := Unsigned_32 (Nominal_V_Total - 1);
+      VT_Max_U64 : Unsigned_64;
+      VT_Max     : Unsigned_32;
+   begin
+      if not Sink.VRR_Supported or else Nominal_Refresh_mHz < 24_000 then
+         return Result;
+      end if;
+
+      Nominal_Hz :=
+        Natural (Unsigned_32'Min ((Nominal_Refresh_mHz + 500) / 1_000, Unsigned_32 (Cat.Refresh_Hz'Last)));
+      Eff_Min    := Sink.VRR_Min_Hz;
+      Eff_Max    := (if Sink.VRR_Max_Hz > 0 then Sink.VRR_Max_Hz else Nominal_Hz);
+      if Eff_Max > Nominal_Hz then
+         Eff_Max := Nominal_Hz;
+      end if;
+
+      --  Require a genuine adaptive window (>= 24 Hz floor and Max > Min).
+      if Eff_Min < 24 or else Eff_Max <= Eff_Min then
+         return Result;
+      end if;
+
+      --  V_TOTAL_MAX = floor(Nominal_V_Total * Nominal_Refresh_mHz / (Eff_Min * 1000)) - 1,
+      --  clamped safely to [VT_Min, Max_VRR_V_Total_Reg].
+      VT_Max_U64 :=
+        (Unsigned_64 (Nominal_V_Total) * Unsigned_64 (Nominal_Refresh_mHz))
+        / (Unsigned_64 (Eff_Min) * 1_000);
+      if VT_Max_U64 <= Unsigned_64 (VT_Min) + 1 then
+         VT_Max := VT_Min;
+      elsif VT_Max_U64 - 1 > Unsigned_64 (Max_VRR_V_Total_Reg) then
+         VT_Max := Max_VRR_V_Total_Reg;
+      else
+         VT_Max := Unsigned_32 (VT_Max_U64 - 1);
+      end if;
+
+      Result :=
+        (Supported           => True,
+         FreeSync            => Sink.FreeSync_Supported,
+         LFC_Capable         => Eff_Max >= 2 * Eff_Min,
+         Min_Hz              => Eff_Min,
+         Max_Hz              => Eff_Max,
+         V_Total_Min_Reg     => VT_Min,
+         V_Total_Max_Reg     => VT_Max,
+         V_Total_Control_Reg => Encode_OTG_V_Total_Control (True, Force_Lock_On_Event => True));
+      return Result;
+   end Compute_VRR_Plan;
+
+   function Compute_LFC_Multiplier
+     (Target_Frame_Us : Unsigned_64;
+      Min_Hz          : Positive;
+      Max_Hz          : Positive) return Positive
+   is
+      Max_Period_Us : constant Unsigned_64 := 1_000_000 / Unsigned_64 (Min_Hz);
+      Min_Period_Us : constant Unsigned_64 := 1_000_000 / Unsigned_64 (Max_Hz);
+   begin
+      if Target_Frame_Us <= Max_Period_Us or else Max_Hz < 2 * Min_Hz then
+         return 1;
+      end if;
+      for Mult in Positive range 2 .. 8 loop
+         declare
+            Sub_Period : constant Unsigned_64 := Target_Frame_Us / Unsigned_64 (Mult);
+         begin
+            if Sub_Period <= Max_Period_Us and then Sub_Period >= Min_Period_Us then
+               return Mult;
+            end if;
+         end;
+      end loop;
+      return 2;
+   end Compute_LFC_Multiplier;
+
+   function Build_FreeSync_SPD_InfoFrame
+     (Min_Hz    : Cat.Refresh_Hz;
+      Max_Hz    : Cat.Refresh_Hz;
+      Supported : Boolean := True;
+      Enabled   : Boolean := True;
+      Active    : Boolean := True) return HDMI_InfoFrame_Words
+   is
+      HB0   : constant Unsigned_8 := 16#83#; -- HDMI SPD InfoFrame
+      HB1   : constant Unsigned_8 := 16#01#; -- Version 1
+      HB2   : constant Unsigned_8 := 16#08#; -- Payload length = 8 bytes (PB1..PB8)
+      Flags : Unsigned_8 := 0;
+      SB1   : constant Unsigned_8 := 16#1A#; -- AMD IEEE OUI 0x00001A LSB
+      SB7   : constant Unsigned_8 := Unsigned_8 (Min_Hz);
+      SB8   : constant Unsigned_8 := Unsigned_8 (Max_Hz);
+      Sum   : Unsigned_8;
+      SB0   : Unsigned_8;
+      W     : HDMI_InfoFrame_Words := [others => 0];
+   begin
+      if Supported then
+         Flags := Flags or 16#01#;
+      end if;
+      if Enabled then
+         Flags := Flags or 16#02#;
+      end if;
+      if Active then
+         Flags := Flags or 16#04#;
+      end if;
+      Sum := HB0 + HB1 + HB2 + SB1 + Flags + SB7 + SB8;
+      SB0 := 0 - Sum; -- modulo-256 two's complement so total sum mod 256 = 0
+      W (0) := Unsigned_32 (HB0)
+        or Shift_Left (Unsigned_32 (HB1), 8)
+        or Shift_Left (Unsigned_32 (HB2), 16);
+      --  SB0..SB3: checksum, OUI 0x1A, 0x00, 0x00
+      W (1) := Unsigned_32 (SB0) or Shift_Left (Unsigned_32 (SB1), 8);
+      --  SB4..SB7: reserved(0), reserved(0), Flags, Min_Hz
+      W (2) := Shift_Left (Unsigned_32 (Flags), 16)
+        or Shift_Left (Unsigned_32 (SB7), 24);
+      --  SB8..SB11: Max_Hz, 0, 0, 0
+      W (3) := Unsigned_32 (SB8);
+      return W;
+   end Build_FreeSync_SPD_InfoFrame;
+
+   procedure Step_FRL_Training
+     (State      : in out FRL_Train_State;
+      Status0    : Unsigned_8;
+      Update0    : Unsigned_8;
+      Timed_Out  : Boolean;
+      Write_Cfg1 : out Boolean;
+      Clear_Upd0 : out Boolean)
+   is
+   begin
+      Write_Cfg1 := False;
+      Clear_Upd0 := False;
+      if Timed_Out then
+         State.Phase := FRL_Failed;
+         return;
+      end if;
+      if State.Attempts < Natural'Last then
+         State.Attempts := State.Attempts + 1;
+      end if;
+      case State.Phase is
+         when FRL_Wait_Ready =>
+            if (Status0 and SCDC_Status_FLT_Ready_Bit) /= 0 then
+               State.Phase := FRL_Configure_Rate;
+               Write_Cfg1  := True;
+            end if;
+         when FRL_Configure_Rate =>
+            State.Phase := FRL_Wait_Lock;
+         when FRL_Wait_Lock =>
+            if SCDC_Lanes_Locked (Status0, State.Target_Lanes) then
+               State.Phase := FRL_Wait_Start;
+               Clear_Upd0  := (Update0 and SCDC_Update_FLT_Update_Bit) /= 0;
+            elsif (Update0 and SCDC_Update_FLT_Update_Bit) /= 0 then
+               Clear_Upd0 := True;
+            end if;
+         when FRL_Wait_Start =>
+            if (Update0 and SCDC_Update_FRL_Start_Bit) /= 0 then
+               Clear_Upd0  := True;
+               State.Phase := FRL_Trained;
+            end if;
+         when FRL_Idle | FRL_Trained | FRL_Failed =>
+            null;
+      end case;
+   end Step_FRL_Training;
 end Radeon_GPU_DCN315_Modeset;

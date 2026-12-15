@@ -1,12 +1,13 @@
 pragma Ada_2022;
 with Interfaces;
 
---  Everything else a monitor's EDID says (VESA E-EDID 1.4, CTA-861-G):
---  who it is, its name and physical size, every detailed timing in the base
---  block and the CTA-861 extensions, the CTA short video codes CuBit knows,
---  and the HDMI sink's TMDS limits. Untrusted metadata like the parent: it
---  says what the monitor claims, not what a link can drive. Mode admission
---  (the display driver) decides that.
+--  Everything else a monitor's EDID says (VESA E-EDID 1.4, CTA-861-H,
+--  VESA DisplayID 1.3/2.0): who it is, its name and physical size, every
+--  detailed timing in the base block and CTA-861 / DisplayID extensions,
+--  formula-based CVT-RB timings (DisplayID Type IX / Type X), the CTA short
+--  video codes CuBit knows, and the HDMI sink's TMDS/FRL/DSC limits. Untrusted
+--  metadata like the parent: it says what the monitor claims, not what a link
+--  can drive. Mode admission (the display driver) decides that.
 package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
    use Interfaces;
 
@@ -20,6 +21,12 @@ package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
    --  Base block byte 126: the extension blocks that follow it.
    function Extensions_Declared (Base : Block) return Extension_Count is
      (Extension_Count (Base (126)));
+
+   --  HDMI 2.1 HF-EEODB (CTA-861 Block 1 bytes 4..6, Extended Tag 0x78):
+   --  returns the overridden total extension block count when present (> 0),
+   --  or 0 when absent. Allows reading DisplayID 2.0 Block 2+ on HDMI 2.1
+   --  monitors whose base block declares 1 extension for legacy compatibility.
+   function HF_EEODB_Extensions (Ext1 : Block) return Extension_Count;
 
    --  The checksum of any 128-byte block (base or extension).
    function Valid_Checksum (Data : Block) return Boolean;
@@ -62,9 +69,10 @@ package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
    --  Established and Standard: the base block's established-timing bits
    --  and standard-timing slots (VESA E-EDID 1.4 3.8, 3.9), whose timings
    --  are the VESA DMT ones CuBit knows (DMT_Timing). DisplayID_Detailed:
-   --  VESA DisplayID 1.3 Type I (0x03) or DisplayID 2.0 Type VII (0x22)
-   --  detailed timings (required for pixel clocks above 655.35 MHz, e.g.
-   --  4K @ 240 Hz).
+   --  VESA DisplayID 1.3 Type I (0x03), DisplayID 2.0 Type VII (0x22), and
+   --  DisplayID 2.0 Type IX (0x24) / Type X (0x2A) CVT-RB formula timings
+   --  (required for pixel clocks above 655.35 MHz, e.g. 4K @ 240 Hz,
+   --  1080p @ 500 Hz, or 8K @ 120 Hz).
    type Mode_Source is
      (Base_Detailed, Extension_Detailed, DisplayID_Detailed, Video_Code, Established, Standard);
    --  CTA-861 Video Identification Code (zero: not from a short descriptor).
@@ -125,8 +133,8 @@ package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
      with Pre => Extensions'Length <= Extension_Count'Last and then
                  List.Capacity >= Capacity (Extensions'Length);
 
-   --  The timing of a CTA-861 code CuBit knows (progressive, square-pixel
-   --  modes up to 4096 x 2160 at 60 Hz).
+   --  The timing of a CTA-861-H code CuBit knows (progressive modes up to
+   --  10240 x 4320 at 120 Hz, including 4K, DCI 4K, 5K2K, and 8K).
    type Known_Code (Known : Boolean := False) is record
       case Known is
          when True => Timing : Monitor_EDID.Timing;
@@ -145,6 +153,8 @@ package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
    --  3 = 4L x 6G (24 Gbps), 4 = 4L x 8G (32 Gbps),
    --  5 = 4L x 10G (40 Gbps), 6 = 4L x 12G (48 Gbps).
    subtype FRL_Rate is Natural range 0 .. 6;
+   --  Vertical refresh rate in whole hertz (0 = not stated; up to 1023 Hz for HDMI 2.1 VRR).
+   subtype Refresh_Hz is Natural range 0 .. 1_023;
    type Sink_Limits is record
       --  An HDMI vendor block is present: the sink is HDMI, not DVI.
       HDMI : Boolean := False;
@@ -159,6 +169,14 @@ package CuBit.Monitor_EDID.Catalog with SPARK_Mode, Pure is
       Max_FRL_Rate : FRL_Rate := 0;
       --  HDMI Forum VSDB: sink supports Display Stream Compression 1.2a.
       DSC_1p2 : Boolean := False;
+      --  Variable Refresh Rate (HDMI 2.1 VRR via HF-VSDB/HF-SCDB or AMD FreeSync VSDB).
+      VRR_Supported : Boolean := False;
+      FreeSync_Supported : Boolean := False;
+      VRR_Min_Hz : Refresh_Hz := 0;
+      VRR_Max_Hz : Refresh_Hz := 0;
+      --  Base EDID 0xFD display range limits vertical bounds (0 = absent).
+      Range_Min_Hz : Refresh_Hz := 0;
+      Range_Max_Hz : Refresh_Hz := 0;
    end record;
    function Limits (Base : Block; Extensions : Block_Array) return Sink_Limits
      with Pre => Extensions'Length <= Extension_Count'Last;

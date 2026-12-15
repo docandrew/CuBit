@@ -33,8 +33,11 @@
   # The bootstrap filesystem resolves application paths beneath apps/.
   (file optical "intel-guc" "apps/firmware/intel/tgl_guc_70.bin")
   (file optical "intel-firmware-license" "licenses/Intel-GPU.txt")
+  (file optical "amdgpu-firmware" "apps/firmware/amdgpu")
+  (file optical "amdgpu-firmware-license" "licenses/AMD-GPU.txt")
   (file optical "hda" "apps/hda.drv")
   (file optical "rtw89" "apps/rtw89.drv")
+  (file optical "igc" "apps/igc.drv")
   # The touchpad (SUP-001): the GPIO controller driver (ACPI launch), the
   # I2C controller driver (one per controller, generic PCI launch) and the
   # HID-over-I2C driver devmgr starts through Start_Child. hid-i2c.drv is

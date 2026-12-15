@@ -45,6 +45,129 @@ package body Radeon_GPU_MMIO is
       end if;
    end Write_Reg;
 
+   function Read_Reg_Indirect (Base_Dword, Rel_Dword : Unsigned_32) return Unsigned_32 is
+      Off : constant R.Reg_Offset := R.Make_Reg (Base_Dword, Rel_Dword);
+   begin
+      if Off.Valid then
+         return Read_MMIO (Off.Byte_Offset);
+      end if;
+      declare
+         Full_DW : constant Unsigned_64 := Unsigned_64 (Base_Dword) + Unsigned_64 (Rel_Dword);
+         Byte_Lo : constant Unsigned_32 :=
+           Unsigned_32 ((Full_DW * 4) and 16#7FFF_FFFF#); -- bit 31 = 0 -> MMIO register space
+         Byte_Hi : constant Unsigned_32 :=
+           Unsigned_32 (Shift_Right (Full_DW * 4, 31) and 16#FFFF_FFFF#);
+      begin
+         Write_MMIO (Unsigned_64 (R.Reg_MM_INDEX_HI) * 4, Byte_Hi);
+         Write_MMIO (Unsigned_64 (R.Reg_MM_INDEX) * 4, Byte_Lo);
+         return Read_MMIO (Unsigned_64 (R.Reg_MM_DATA) * 4);
+      end;
+   end Read_Reg_Indirect;
+
+   procedure Write_Reg_Indirect (Base_Dword, Rel_Dword, Value : Unsigned_32) is
+      Off : constant R.Reg_Offset := R.Make_Reg (Base_Dword, Rel_Dword);
+   begin
+      if Off.Valid then
+         Write_MMIO (Off.Byte_Offset, Value);
+         return;
+      end if;
+      declare
+         Full_DW : constant Unsigned_64 := Unsigned_64 (Base_Dword) + Unsigned_64 (Rel_Dword);
+         Byte_Lo : constant Unsigned_32 :=
+           Unsigned_32 ((Full_DW * 4) and 16#7FFF_FFFF#);
+         Byte_Hi : constant Unsigned_32 :=
+           Unsigned_32 (Shift_Right (Full_DW * 4, 31) and 16#FFFF_FFFF#);
+      begin
+         Write_MMIO (Unsigned_64 (R.Reg_MM_INDEX_HI) * 4, Byte_Hi);
+         Write_MMIO (Unsigned_64 (R.Reg_MM_INDEX) * 4, Byte_Lo);
+         Write_MMIO (Unsigned_64 (R.Reg_MM_DATA) * 4, Value);
+      end;
+   end Write_Reg_Indirect;
+
+   function Read_SMN (SMN_Byte_Addr : Unsigned_32) return Unsigned_32 is
+   begin
+      Write_MMIO (Unsigned_64 (R.Reg_PCIE_INDEX2) * 4, SMN_Byte_Addr);
+      return Read_MMIO (Unsigned_64 (R.Reg_PCIE_DATA2) * 4);
+   end Read_SMN;
+
+   procedure Write_SMN (SMN_Byte_Addr, Value : Unsigned_32) is
+   begin
+      Write_MMIO (Unsigned_64 (R.Reg_PCIE_INDEX2) * 4, SMN_Byte_Addr);
+      Write_MMIO (Unsigned_64 (R.Reg_PCIE_DATA2) * 4, Value);
+   end Write_SMN;
+
+   function Read_VRAM_U32 (VRAM_Byte_Offset : Unsigned_64) return Unsigned_32 is
+   begin
+      if VRAM_Byte_Offset > Radeon_GPU_Boot.VRAM_Aperture_Bytes - 4 then
+         return 0;
+      end if;
+      declare
+         Slot : Unsigned_32
+           with Volatile, Import,
+                Address => To_Address (Integer_Address (Radeon_GPU_Boot.VRAM_Virtual + VRAM_Byte_Offset));
+      begin
+         return Slot;
+      end;
+   end Read_VRAM_U32;
+
+   procedure Write_VRAM_U32 (VRAM_Byte_Offset : Unsigned_64; Value : Unsigned_32) is
+   begin
+      if VRAM_Byte_Offset > Radeon_GPU_Boot.VRAM_Aperture_Bytes - 4 then
+         return;
+      end if;
+      declare
+         Slot : Unsigned_32
+           with Volatile, Import,
+                Address => To_Address (Integer_Address (Radeon_GPU_Boot.VRAM_Virtual + VRAM_Byte_Offset));
+      begin
+         Slot := Value;
+      end;
+   end Write_VRAM_U32;
+
+   function Read_VRAM_U64 (VRAM_Byte_Offset : Unsigned_64) return Unsigned_64 is
+   begin
+      if VRAM_Byte_Offset > Radeon_GPU_Boot.VRAM_Aperture_Bytes - 8 then
+         return 0;
+      end if;
+      declare
+         Slot : Unsigned_64
+           with Volatile, Import,
+                Address => To_Address (Integer_Address (Radeon_GPU_Boot.VRAM_Virtual + VRAM_Byte_Offset));
+      begin
+         return Slot;
+      end;
+   end Read_VRAM_U64;
+
+   procedure Write_VRAM_U64 (VRAM_Byte_Offset : Unsigned_64; Value : Unsigned_64) is
+   begin
+      if VRAM_Byte_Offset > Radeon_GPU_Boot.VRAM_Aperture_Bytes - 8 then
+         return;
+      end if;
+      declare
+         Slot : Unsigned_64
+           with Volatile, Import,
+                Address => To_Address (Integer_Address (Radeon_GPU_Boot.VRAM_Virtual + VRAM_Byte_Offset));
+      begin
+         Slot := Value;
+      end;
+   end Write_VRAM_U64;
+
+   procedure Write_Doorbell_64 (Byte_Offset : Unsigned_64; Value : Unsigned_64) is
+   begin
+      if Byte_Offset > Radeon_GPU_Boot.Doorbell_BAR_Bytes - 8 or else Byte_Offset mod 8 /= 0 then
+         return;
+      end if;
+      Write_Fence;
+      declare
+         Slot : Unsigned_64
+           with Volatile, Import,
+                Address => To_Address (Integer_Address (Radeon_GPU_Boot.Doorbell_Virtual + Byte_Offset));
+      begin
+         Slot := Value;
+      end;
+      Write_Fence;
+   end Write_Doorbell_64;
+
    function Read_VRAM_Indirect_U32 (VRAM_Byte_Offset : Unsigned_64) return Unsigned_32 is
       Lo : constant Unsigned_32 :=
         Unsigned_32 (VRAM_Byte_Offset and 16#7FFF_FFFF#) or R.MM_INDEX_VRAM_Bit;
@@ -190,6 +313,103 @@ package body Radeon_GPU_MMIO is
       Copy_Span_64 (Src_Base, Dst_Base, Byte_Count);
       Write_Fence;
    end Copy_Bytes_To_WC;
+
+   SSE41_Probed : Boolean := False;
+   SSE41_Avail  : Boolean := False;
+
+   function Has_SSE41 return Boolean is
+   begin
+      if not SSE41_Probed then
+         declare
+            EAX_V : Unsigned_32 := 1;
+            EBX_V : Unsigned_32 := 0;
+            ECX_V : Unsigned_32 := 0;
+            EDX_V : Unsigned_32 := 0;
+            pragma Unreferenced (EBX_V, EDX_V);
+         begin
+            Asm ("cpuid",
+                 Outputs  => [Unsigned_32'Asm_Output ("+a", EAX_V),
+                              Unsigned_32'Asm_Output ("=b", EBX_V),
+                              Unsigned_32'Asm_Output ("=c", ECX_V),
+                              Unsigned_32'Asm_Output ("=d", EDX_V)],
+                 Volatile => True);
+            SSE41_Avail  := (ECX_V and Shift_Left (Unsigned_32'(1), 19)) /= 0;
+            SSE41_Probed := True;
+         end;
+      end if;
+      return SSE41_Avail;
+   end Has_SSE41;
+
+   procedure Copy_From_WC (Src_Base, Dst_Base, Byte_Count : Unsigned_64) is
+      Src : Unsigned_64 := Src_Base;
+      Dst : Unsigned_64 := Dst_Base;
+      Rem_Bytes : Unsigned_64 := Byte_Count;
+   begin
+      if Rem_Bytes = 0 then
+         return;
+      end if;
+      Read_Fence;
+      if not Has_SSE41 or else Rem_Bytes < 64 then
+         Copy_Span_64 (Src, Dst, Rem_Bytes);
+         Read_Fence;
+         return;
+      end if;
+      --  Align WC source to 16 bytes for MOVNTDQA.
+      if (Src and 15) /= 0 then
+         declare
+            Lead : constant Unsigned_64 := 16 - (Src and 15);
+         begin
+            for I in Unsigned_64 range 0 .. Lead - 1 loop
+               declare
+                  SB : Unsigned_8 with Import, Address => To_Address (Integer_Address (Src + I));
+                  DB : Unsigned_8 with Import, Address => To_Address (Integer_Address (Dst + I));
+               begin
+                  DB := SB;
+               end;
+            end loop;
+            Src       := Src + Lead;
+            Dst       := Dst + Lead;
+            Rem_Bytes := Rem_Bytes - Lead;
+         end;
+      end if;
+      declare
+         Lines : Unsigned_64 := Rem_Bytes / 64;
+      begin
+         if Lines > 0 then
+            declare
+               S : Unsigned_64 := Src;
+               D : Unsigned_64 := Dst;
+               N : Unsigned_64 := Lines;
+            begin
+               Asm ("1:" & ASCII.LF &
+                    "  movntdqa 0(%0), %%xmm0" & ASCII.LF &
+                    "  movntdqa 16(%0), %%xmm1" & ASCII.LF &
+                    "  movntdqa 32(%0), %%xmm2" & ASCII.LF &
+                    "  movntdqa 48(%0), %%xmm3" & ASCII.LF &
+                    "  movdqu %%xmm0, 0(%1)" & ASCII.LF &
+                    "  movdqu %%xmm1, 16(%1)" & ASCII.LF &
+                    "  movdqu %%xmm2, 32(%1)" & ASCII.LF &
+                    "  movdqu %%xmm3, 48(%1)" & ASCII.LF &
+                    "  add $64, %0" & ASCII.LF &
+                    "  add $64, %1" & ASCII.LF &
+                    "  dec %2" & ASCII.LF &
+                    "  jnz 1b",
+                    Outputs  => [Unsigned_64'Asm_Output ("+r", S),
+                                 Unsigned_64'Asm_Output ("+r", D),
+                                 Unsigned_64'Asm_Output ("+r", N)],
+                    Clobber  => "xmm0,xmm1,xmm2,xmm3,cc,memory",
+                    Volatile => True);
+               Src       := S;
+               Dst       := D;
+               Rem_Bytes := Rem_Bytes - Lines * 64;
+            end;
+         end if;
+      end;
+      if Rem_Bytes > 0 then
+         Copy_Span_64 (Src, Dst, Rem_Bytes);
+      end if;
+      Read_Fence;
+   end Copy_From_WC;
 
    function Read_DMA_U32 (Virt_Addr : Unsigned_64) return Unsigned_32 is
       Cell : Unsigned_32

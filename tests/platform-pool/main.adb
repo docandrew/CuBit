@@ -334,8 +334,13 @@ procedure Main is
              "q35 with the test profile");
       Check (P.Bridge_Of (16#8086#, 16#461C#, True) = P.Alder_Lake_N,
              "the test profile never changes real hardware");
-      Check (P.Bridge_Of (16#1022#, 16#14D8#, True) = P.Unknown,
-             "another vendor's bridge is unknown even with the profile");
+      Check (P.Bridge_Of (16#1022#, 16#14D8#, False) = P.AMD_AM5
+             and then P.Bridge_Of (16#1022#, 16#14D8#, True) = P.AMD_AM5,
+             "AMD AM5 host bridge 1022:14D8 is recognized (with or without profile)");
+      Check (P.Discover (P.AMD_AM5, 16#FEDC_0001#, 0, 0, 0).Status = P.No_Source,
+             "AMD AM5 host bridge has no Intel MCHBAR window");
+      Check (P.Bridge_Of (16#1022#, 16#9999#, True) = P.Unknown,
+             "an unrecognized vendor bridge is unknown even with the profile");
 
       B := P.Discover (P.Alder_Lake_N, 16#FEDC_0001#, 0, 0, 0);
       Check (B.Status = P.Found and then B.Base = 16#FEDC_0000# and then B.Bytes = 16#2_0000#,

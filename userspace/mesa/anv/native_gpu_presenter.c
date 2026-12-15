@@ -63,7 +63,7 @@ cubit_presenter_attach_completed_linear(struct cubit_presenter *r,
    uint64_t surface, uint64_t offset, uint32_t width, uint32_t height,
    uint32_t pitch)
 {
-   const uint64_t limit = 16 * 1024 * 1024;
+   const uint64_t limit = 64 * 1024 * 1024;
    if (!r || r->state != CUBIT_PRESENTER_EMPTY)
       return 5;
    if (!cubit_endpoint_present(render) || !cubit_endpoint_present(desktop) || !handle || !surface ||

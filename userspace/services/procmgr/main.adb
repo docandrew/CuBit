@@ -252,7 +252,7 @@ procedure main is
       Seen : constant Render_Launch.Phase := (if Retried then Withdrawn_Render_Outcome else Outcome);
       Item : GR.Report_Entry :=
         (Kind => GR.Program, Id => GR.Subject_Id (CuBit.Process_IDs.To_Word (Pid) and GR.Maximum_Word), Subject => GR.To_Name (Name),
-         Path => GR.Hardware, Why => GR.None, Detail => 0, Device => GR.To_Name ("intel-gpu"),
+         Path => GR.Hardware, Why => GR.None, Detail => 0, Device => GR.To_Name ("gpu"),
          Since => GR.Milliseconds'Min (CuBit.Monotonic.Milliseconds, GR.Maximum_Milliseconds),
          Stale => False);
       Delivered : Boolean;

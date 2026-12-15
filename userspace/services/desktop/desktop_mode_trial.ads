@@ -20,9 +20,9 @@ package Desktop_Mode_Trial with SPARK_Mode, Pure is
    type Time is range 0 .. 2 ** 62;
    function Time_Of (Clock : Unsigned_64) return Time is
      (if Clock >= Unsigned_64 (Time'Last) then Time'Last else Time (Clock));
-   --  How long the question waits: an explicit, named limit (Windows asks
-   --  for 15 s, GNOME for 20 s).
-   Confirmation_Window : constant Time := 15_000;
+   --  How long the question waits: an explicit, named limit (10 s auto-revert
+   --  so a mode the monitor cannot show recovers quickly without user input).
+   Confirmation_Window : constant Time := 10_000;
    Second : constant Time := 1_000;
    subtype Countdown is Natural range 0 .. Natural (Confirmation_Window / Second);
 

@@ -18,21 +18,35 @@ with Radeon_GPU_Boot;
 with Radeon_GPU_IP_Discovery;
 with Radeon_GPU_DCN315_Regs;
 with Radeon_GPU_DCN315_DDC;
+with Radeon_GPU_DCN315_DMCUB;
 with Radeon_GPU_DCN315_Modeset;
 with Radeon_GPU_Flip_Queue;
+with Radeon_GPU_PSP_SMU;
+with Radeon_GPU_GPUVM;
+with Radeon_GPU_PM4_Ring;
+with Radeon_GPU_Render_Service;
+with Radeon_GPU_Sysmem_Pool;
 
 procedure Radeon_GPU_Tests is
    package EDID renames CuBit.Monitor_EDID;
    package Cat  renames CuBit.Monitor_EDID.Catalog;
    package DPS  renames Desktop_Pointer_Scaling;
+   package RS   renames Radeon_GPU_Render_Service;
+   package SP   renames Radeon_GPU_Sysmem_Pool;
    package Boot renames Radeon_GPU_Boot;
    package IPD  renames Radeon_GPU_IP_Discovery;
    package Regs renames Radeon_GPU_DCN315_Regs;
    package DDC  renames Radeon_GPU_DCN315_DDC;
+   package DMC  renames Radeon_GPU_DCN315_DMCUB;
    package MS   renames Radeon_GPU_DCN315_Modeset;
    package FQ   renames Radeon_GPU_Flip_Queue;
+   package PSP  renames Radeon_GPU_PSP_SMU;
+   package VM   renames Radeon_GPU_GPUVM;
+   package PM4  renames Radeon_GPU_PM4_Ring;
 
    use type IPD.Parse_Status;
+   use type PSP.PSP_Phase;
+   use type VM.Acquire_Outcome;
    use type DDC.I2C_Outcome;
    use type MS.Admission_Verdict;
    use type MS.Link_Transport;
@@ -320,11 +334,11 @@ procedure Radeon_GPU_Tests is
       Check (DDC.Decode_SW_Status (16#0000_0104#) = DDC.NACK, "I2C SW_DONE NACK");
       Check (DDC.Decode_SW_Status (16#0000_0000#) = DDC.Busy, "I2C busy");
 
-      --  HPD IH IV decoding (DCN client 0x0A, SRCID 9, CTXID 0 = HPD0, CTXID 6 = HPD0 RX).
-      IV := Regs.Decode_IH_IV ([16#0000_090A#, 0, 0, 0, 0, 0, 0, 0]);
+      --  HPD IH IV decoding (DCN client 0x04, SRCID 9, CTXID 0 = HPD0, CTXID 6 = HPD0 RX).
+      IV := Regs.Decode_IH_IV ([16#0000_0904#, 0, 0, 0, 0, 0, 0, 0]);
       Match := DDC.Decode_HPD_IRQ (IV);
       Check (Match.Matched and then Match.Pin = 0 and then not Match.Is_RX, "HPD0 IRQ decoded");
-      IV := Regs.Decode_IH_IV ([16#0000_090A#, 0, 0, 0, 7, 0, 0, 0]);
+      IV := Regs.Decode_IH_IV ([16#0000_0904#, 0, 0, 0, 7, 0, 0, 0]);
       Match := DDC.Decode_HPD_IRQ (IV);
       Check (Match.Matched and then Match.Pin = 1 and then Match.Is_RX, "HPD1 RX IRQ decoded");
 
@@ -369,13 +383,17 @@ procedure Radeon_GPU_Tests is
 
       HDMI_20  : constant Cat.Sink_Limits :=
         (HDMI => True, Max_TMDS => 600_000, SCDC => True,
-         Max_Pixel_Clock => 600_000, Max_FRL_Rate => 0, DSC_1p2 => False);
+         Max_Pixel_Clock => 600_000, Max_FRL_Rate => 0, DSC_1p2 => False,
+         others => <>);
       HDMI_21_NoDSC : constant Cat.Sink_Limits :=
         (HDMI => True, Max_TMDS => 600_000, SCDC => True,
-         Max_Pixel_Clock => 0, Max_FRL_Rate => 6, DSC_1p2 => False);
+         Max_Pixel_Clock => 0, Max_FRL_Rate => 6, DSC_1p2 => False,
+         others => <>);
       HDMI_21_DSC : constant Cat.Sink_Limits :=
         (HDMI => True, Max_TMDS => 600_000, SCDC => True,
-         Max_Pixel_Clock => 0, Max_FRL_Rate => 6, DSC_1p2 => True);
+         Max_Pixel_Clock => 0, Max_FRL_Rate => 6, DSC_1p2 => True,
+         VRR_Supported => True, FreeSync_Supported => True,
+         VRR_Min_Hz => 48, VRR_Max_Hz => 240, others => <>);
 
       P_4K60     : constant MS.Mode_Plan := MS.Plan_Mode (T_4K60, HDMI_20, 3_840, 2_160, 59_400);
       P_1440_240 : constant MS.Mode_Plan := MS.Plan_Mode (T_1440_240, HDMI_21_NoDSC);
@@ -404,9 +422,48 @@ procedure Radeon_GPU_Tests is
       Check (P_4K240.HUBP.Frame_Bytes <= FQ.Slot_Stride_Bytes,
              "4K frame fits 32 MiB VRAM scanout slot");
 
+      --  Verify DCN 3.1.5 FreeSync / HDMI 2.1 VRR & LFC planning.
+      declare
+         VRR_240 : constant MS.VRR_Plan :=
+           MS.Compute_VRR_Plan (MS.Vertical_Total (T_4K240), P_4K240.Refresh_mHz, HDMI_21_DSC);
+         VRR_Off : constant MS.VRR_Plan :=
+           MS.Compute_VRR_Plan (MS.Vertical_Total (T_4K60), P_4K60.Refresh_mHz, HDMI_20);
+      begin
+         Check (VRR_240.Supported and then VRR_240.FreeSync and then VRR_240.LFC_Capable
+                and then VRR_240.Min_Hz = 48 and then VRR_240.Max_Hz = 240
+                and then VRR_240.V_Total_Min_Reg = Unsigned_32 (MS.Vertical_Total (T_4K240) - 1)
+                and then VRR_240.V_Total_Max_Reg > VRR_240.V_Total_Min_Reg * 4
+                and then VRR_240.V_Total_Control_Reg = 16#0001_0013#,
+                "DCN 3.1.5 VRR plan computes 48..240Hz LFC + OTG_V_TOTAL_CONTROL=0x10013");
+         Check (not VRR_Off.Supported and then VRR_Off.V_Total_Control_Reg = 0,
+                "Non-VRR HDMI 2.0 monitor keeps OTG_V_TOTAL_CONTROL=0");
+         Check (MS.Compute_LFC_Multiplier (10_000, 48, 240) = 1
+                and then MS.Compute_LFC_Multiplier (33_333, 48, 240) = 2
+                and then MS.Compute_LFC_Multiplier (50_000, 48, 240) = 3,
+                "LFC repeat multiplier keeps 30fps (2x->60Hz) and 20fps (3x->60Hz) inside VRR");
+         declare
+            SPD : constant MS.HDMI_InfoFrame_Words :=
+              MS.Build_FreeSync_SPD_InfoFrame (Min_Hz => 48, Max_Hz => 120);
+            Sum : Unsigned_8 := 0;
+         begin
+            for W in 0 .. 3 loop
+               Sum := Sum + Unsigned_8 (SPD (W) and 16#FF#)
+                 + Unsigned_8 (Shift_Right (SPD (W), 8) and 16#FF#)
+                 + Unsigned_8 (Shift_Right (SPD (W), 16) and 16#FF#)
+                 + Unsigned_8 (Shift_Right (SPD (W), 24) and 16#FF#);
+            end loop;
+            Check (SPD (0) = 16#0008_0183#
+                   and then ((SPD (1) / 256) and 16#FF#) = 16#1A#
+                   and then SPD (2) = 16#3007_0000#
+                   and then SPD (3) = 16#0000_0078#
+                   and then Sum = 0,
+                   "AMD FreeSync SPD InfoFrame encodes OUI 0x00001A, 48..120Hz, and exact checksum");
+         end;
+      end;
+
       --  Verify snapshot/rollback state machine on latch timeout and latch commit.
       Snap := (Valid => True, Pipe => 0, Width => 3_840, Height => 2_160,
-               Pitch_Bytes => 3_840 * 4, OTG => P_4K60.OTG,
+               Pitch_Bytes => 3_840 * 4, OTG => P_4K60.OTG, V_Total_Control => 0,
                HUBP_Pitch => P_4K60.HUBP.Pitch_Reg, HUBP_Start => 0,
                HUBP_Dim => P_4K60.HUBP.Viewport_Dim);
       MS.Begin_Modeset (Tracker, Snap, Frame_Count => 100);
@@ -442,6 +499,435 @@ procedure Radeon_GPU_Tests is
       Check (Dst (0) = 16#FF11_2233# and then Dst (35) = 16#FF11_2233#,
              "150% bilinear sprite scale preserves uniform ARGB");
    end Test_HiDPI_Pointer_Scaling;
+
+   procedure Test_PSP_And_SMU is
+      procedure Put_U32 (Raw : in out PSP.Raw_Common_Header; Off : Natural; V : Unsigned_32) is
+      begin
+         Raw (Off)     := Unsigned_8 (V and 16#FF#);
+         Raw (Off + 1) := Unsigned_8 (Shift_Right (V, 8) and 16#FF#);
+         Raw (Off + 2) := Unsigned_8 (Shift_Right (V, 16) and 16#FF#);
+         Raw (Off + 3) := Unsigned_8 (Shift_Right (V, 24) and 16#FF#);
+      end Put_U32;
+
+      Raw    : PSP.Raw_Common_Header := [others => 0];
+      Hdr    : PSP.Firmware_Header;
+      S      : PSP.PSP_State;
+      Fence  : Unsigned_32;
+      Frame  : PSP.PSP_RB_Frame;
+      Cmd    : PSP.PSP_Cmd_Words;
+      WB     : PSP.Waitboost_State;
+      Act    : PSP.Power_Action;
+   begin
+      --  Valid DMCUB header matching pinned 242,208-byte blob.
+      Put_U32 (Raw, 0, 242_208);
+      Put_U32 (Raw, 4, 40);
+      Put_U32 (Raw, 16, 16#0500_2E00#);
+      Put_U32 (Raw, 20, 241_952);
+      Put_U32 (Raw, 24, 256);
+      Hdr := PSP.Parse_Header (Raw, 242_208);
+      Check (Hdr.Valid and then PSP.Matches_Pinned (PSP.FW_DMCUB, Hdr, 242_208),
+             "DMCUB common_firmware_header validates against pinned size");
+      Check (Hdr.Ucode_Version = 16#0500_2E00# and then Hdr.Ucode_Size_Bytes = 241_952,
+             "DMCUB ucode version & size parsed");
+      Check (not PSP.Parse_Header (Raw, 200_000).Valid,
+             "truncated firmware file rejected");
+      Put_U32 (Raw, 20, 300_000);
+      Check (not PSP.Parse_Header (Raw, 242_208).Valid,
+             "out-of-bounds ucode_size rejected");
+
+      --  PSP 13.0.5 ring frame, commands, and bring-up lifecycle.
+      Frame := PSP.Encode_RB_Frame (16#0001_0000_0000#, 256, 16#0001_0000_2000#, 7);
+      Check (Frame (0) = 0 and then Frame (1) = 1 and then Frame (2) = 256 and then Frame (5) = 7,
+             "PSP RB frame encodes 64-bit cmd/fence addrs");
+      Cmd := PSP.Encode_Load_IP_FW (PSP.FW_DMCUB, 16#F4_0900_0000#, 241_952);
+      Check (Cmd (2) = PSP.PSP_Cmd_Load_IP_FW and then Cmd (10) = 51,
+             "PSP Load_IP_FW encodes cmd_id at +8 and GFX_FW_TYPE_DMUB=51 at +40");
+      Cmd := PSP.Encode_Setup_TMR (16#F4_0900_0000#, 16#02_0900_0000#, 16 * 1_048_576);
+      Check (Cmd (2) = PSP.PSP_Cmd_Setup_TMR and then Cmd (10) = 2
+             and then Cmd (11) = 16#0900_0000# and then Cmd (12) = 2,
+             "PSP Setup_TMR encodes virt_phy_addr=1 + 64-bit VRAM PA");
+
+      PSP.Note_Ring_Created (S);
+      Check (S.Phase = PSP.PSP_Ring_Created, "PSP ring created");
+      PSP.Advance_Ring (S, Fence);
+      Check (Fence = 1 and then S.WPTR_Dwords = 16, "PSP ring WPTR advances by 16 dwords (64B)");
+      PSP.Note_TOC_Loaded (S, 16 * 1_048_576);
+      Check (S.Phase = PSP.PSP_TOC_Loaded, "PSP TOC loaded");
+      PSP.Note_TMR_Ready (S);
+      Check (S.Phase = PSP.PSP_TMR_Ready, "PSP TMR ready");
+      for K in PSP.Firmware_Kind loop
+         PSP.Note_Firmware_Loaded (S, K);
+      end loop;
+      PSP.Finalize_Autoload (S);
+      Check (S.Phase = PSP.PSP_Firmware_Ready, "PSP autoload completes when all core FW loaded");
+
+      --  SMU 13.0.5 waitboost 50ms work / 1000ms input holds + GFXOFF disallow.
+      PSP.Note_Work_Boost (WB, Now_Ms => 100, Action => Act);
+      Check (Act.Send_GfxOff_Disallow and then Act.Send_Set_Hard_Min
+             and then Act.Hard_Min_MHz = PSP.Boosted_GfxClk_MHz,
+             "work boost disallows GFXOFF and raises HardMinGfxClk");
+      PSP.Tick_Power (WB, Now_Ms => 149, Action => Act);
+      Check (WB.Boost_Active and then not Act.Send_Set_Hard_Min,
+             "work boost still active at 49ms");
+      PSP.Tick_Power (WB, Now_Ms => 150, Action => Act);
+      Check (not WB.Boost_Active and then Act.Send_Set_Hard_Min
+             and then Act.Hard_Min_MHz = PSP.Idle_GfxClk_MHz,
+             "work boost expires cleanly at 50ms");
+      PSP.Note_Input_Boost (WB, Now_Ms => 200, Action => Act);
+      Check (WB.Hold_Until_Ms = 1_200 and then Act.Hard_Min_MHz = PSP.Boosted_GfxClk_MHz,
+             "input boost holds 1000ms");
+      PSP.Set_Policy (WB, Enabled => False, Now_Ms => 250, Action => Act);
+      Check (not WB.Boost_Active and then Act.Hard_Min_MHz = PSP.Idle_GfxClk_MHz,
+             "Boost_Policy_Off drops immediately to idle clock");
+   end Test_PSP_And_SMU;
+
+   procedure Test_GMC_GPUVM is
+      Test_VAs : constant array (1 .. 4) of Unsigned_64 :=
+        [16#0000_0000_0000_0000#,
+         16#0000_0001_0020_1ABC#,
+         16#0000_7FFF_FFFF_F000#,
+         16#0000_FFFF_FFFF_FFFF#];
+      PTE_S, PTE_V, PDE : Unsigned_64;
+      Alloc : VM.VMID_Allocator;
+      Res   : VM.Acquire_Result;
+   begin
+      for VA of Test_VAs loop
+         declare
+            Idx : constant VM.VA_Indices := VM.Split_VA (VA);
+         begin
+            Check (VM.Compose_VA (Idx) = VA, "4-level 48-bit GPUVM VA round-trip");
+         end;
+      end loop;
+
+      PTE_S := VM.Encode_Sysmem_PTE (16#0000_0010_0020_0000#, True, True, Huge_2MiB => True);
+      Check (VM.Decode_Phys_Addr (PTE_S) = 16#0000_0010_0020_0000#
+             and then (PTE_S and VM.PTE_PDE_PTE_Bit) /= 0
+             and then (PTE_S and VM.PTE_System_Bit) /= 0,
+             "2 MiB sysmem PTE encodes PA + SYSTEM + PDE_PTE");
+
+      PTE_V := VM.Encode_VRAM_PTE (16#0000_00F4_0200_0000#, True, True);
+      Check (VM.Decode_Phys_Addr (PTE_V) = 16#0000_00F4_0200_0000#
+             and then (PTE_V and VM.PTE_System_Bit) = 0,
+             "VRAM PTE encodes PA with SYSTEM=0");
+
+      PDE := VM.Encode_PDE (16#0000_0000_5D50_0000#, In_Sysmem => True);
+      Check (VM.Decode_Phys_Addr (PDE) = 16#0000_0000_5D50_0000#
+             and then (PDE and VM.PTE_PDE_PTE_Bit) = 0,
+             "PDE encodes next-level table PA");
+
+      --  Fill all 15 user VMIDs (1..15) with distinct sessions.
+      for S in VM.User_VMID loop
+         VM.Acquire_VMID (Alloc, VM.Session_ID (S), Unsigned_64 (S) * 4_096, Res);
+         Check (Res.Outcome = VM.Allocated_Fresh and then Res.VMID = S
+                and then Res.Needs_Flush,
+                "fresh VMID allocated");
+      end loop;
+      Check (VM.No_Duplicate_Sessions (Alloc), "no duplicate sessions invariant holds");
+
+      --  All 15 busy -> 16th session gets All_Busy.
+      VM.Acquire_VMID (Alloc, 16, 16#10000#, Res);
+      Check (Res.Outcome = VM.All_Busy, "all-busy VMID pool refuses eviction");
+
+      --  Complete job on VMID 3 -> 16th session evicts LRU VMID 3 cleanly.
+      VM.Complete_Job (Alloc, 3);
+      VM.Acquire_VMID (Alloc, 16, 16#10000#, Res);
+      Check (Res.Outcome = VM.Evicted_LRU and then Res.VMID = 3
+             and then Res.Evicted_ID = 3 and then Res.Needs_Flush,
+             "idle LRU VMID evicted cleanly with flush required");
+
+      --  Reuse bound session 16 without changing root -> no flush needed.
+      VM.Acquire_VMID (Alloc, 16, 16#10000#, Res);
+      Check (Res.Outcome = VM.Bound_Existing and then Res.VMID = 3
+             and then not Res.Needs_Flush,
+             "same-root VMID reuse skips redundant TLB flush");
+
+      --  Release session after draining jobs.
+      VM.Complete_Job (Alloc, 3);
+      VM.Complete_Job (Alloc, 3);
+      VM.Release_Session (Alloc, 16);
+      Check (not Alloc.Slots (3).Assigned and then VM.No_Duplicate_Sessions (Alloc),
+             "released idle session frees hardware VMID");
+   end Test_GMC_GPUVM;
+
+   procedure Test_PM4_And_SDMA_Rings is
+      IB   : constant PM4.PM4_IB_Packet      := PM4.Build_PM4_Indirect_Buffer (16#1000_0000#, 128, 3);
+      REL  : constant PM4.PM4_Release_Mem_64 := PM4.Build_PM4_Release_Mem_64 (16#2000_0000#, 42, True);
+      WD   : constant PM4.PM4_Write_Data_64  := PM4.Build_PM4_Write_Data_64 (16#2000_0008#, 16#CAFE_BABE_1234_5678#);
+      CPY  : constant PM4.SDMA_Copy_Packet   := PM4.Build_SDMA_Copy (16#1000#, 16#2000#, 4_096);
+      SUB  : constant PM4.SDMA_Subwin_Packet :=
+        PM4.Build_SDMA_Copy_Subwin_32
+          (Src_Base_MC => 16#F4_8000_0000#, Dst_Base_MC => 16#F4_0200_0000#,
+           Pitch_Pixels => 3_840, Slice_Pixels => 3_840 * 2_160,
+           X => 100, Y => 200, Width => 800, Height => 600);
+      FIL  : constant PM4.SDMA_Fill_Packet   := PM4.Build_SDMA_Const_Fill (16#3000#, 16#1122_3344#, 4_096);
+      FNC  : constant PM4.SDMA_Fence_Packet  := PM4.Build_SDMA_Fence_64 (16#4000#, 16#0001_0000_0000_0002#);
+      Ring : PM4.Ring_State;
+      W0, DB, Fence : Unsigned_64;
+      Tripped : Boolean;
+      EOP_IV : constant Regs.IH_IV_Entry :=
+        (Client_ID => PM4.SOC15_IH_CLIENTID_GRBM_CP, Src_ID => PM4.CP_SRCID_EOP_Interrupt, others => <>);
+      SDMA_IV : constant Regs.IH_IV_Entry :=
+        (Client_ID => PM4.SOC15_IH_CLIENTID_SDMA0, Src_ID => PM4.SDMA_SRCID_Trap_Interrupt, others => <>);
+   begin
+      Check ((IB (0) and 16#FF00_FF00#) = 16#C000_3F00# and then IB (3) = (128 or 16#0300_0000#),
+             "PM4 INDIRECT_BUFFER encodes VMID=3 & DW count");
+      Check (REL'Length = 8 and then REL (5) = 42 and then REL (6) = 0 and then REL (7) = 0
+             and then (REL (2) and 16#4200_0000#) = 16#4200_0000#,
+             "PM4 GFX10 8-DW RELEASE_MEM encodes 64-bit fence + IH IRQ");
+      Check ((PM4.Encode_CP_Doorbell_Cntl (16#20#, True) and 16#4000_0000#) = 16#4000_0000#
+             and then PM4.Encode_SDMA_Doorbell_Cntl (True) = 16#1000_0000#,
+             "GC 10.3.6 CP (bit 30) & SDMA0 (bit 28) doorbell enable bits");
+      Check (VM.Encode_VM_Invalidate_Req (16#0002#) = 16#00F8_0002#,
+             "GFXHUB 2.1 VM invalidate encodes L2 PTE/PDE0..2 + L1 PTEs");
+      Check (WD (4) = 16#1234_5678# and then WD (5) = 16#CAFE_BABE#,
+             "PM4 WRITE_DATA encodes 64-bit payload");
+      Check (CPY (0) = 1 and then CPY (1) = 4_095, "SDMA COPY encodes Byte_Count-1");
+      Check (SUB (0) = 16#4000_0401#
+             and then SUB (3) = (100 or Shift_Left (Unsigned_32'(200), 16))
+             and then SUB (4) = Shift_Left (Unsigned_32'(3_839), 13)
+             and then SUB (11) = (799 or Shift_Left (Unsigned_32'(599), 16))
+             and then SUB (12) = 0,
+             "SDMA 5.2 LINEAR_SUB_WINDOW encodes 32bpp 2D rect & pitch-1<<13");
+      Check (FIL (0) = 16#8000_000B# and then FIL (3) = 16#1122_3344#,
+             "SDMA CONST_FILL encodes op=11 + fillsize=2 (32-bit dword)");
+      Check ((PM4.Encode_SDMA_RB_CNTL (12, True) and 16#0080_1001#) = 16#0080_1001#,
+             "SDMA RB_CNTL preserves RB_PRIV + RPTR_WB + RB_ENABLE");
+      Check (PM4.Build_SDMA_Trap'Length = 2 and then PM4.Build_SDMA_Trap (0) = 6,
+             "SDMA TRAP packet is 2 dwords (op=6, ctx=0)");
+      Check (FNC (0) = 16#0003_0005# and then FNC (3) = 2 and then FNC (7) = 16#0001_0000#,
+             "SDMA FENCE encodes MTYPE=3 at bit 16 + 64-bit UC fence");
+      Check (PM4.Is_GFX_EOP_IRQ (EOP_IV) and then PM4.Is_SDMA0_Trap_IRQ (SDMA_IV),
+             "IH EOP & SDMA0 trap matchers accurate");
+      Check (PM4.Build_PM4_Context_Control (True) (1) = 16#8101_8003#
+             and then PM4.Build_PM4_Context_Control (False) (1) = 16#8000_0000#,
+             "PM4 CONTEXT_CONTROL matches gfx_v10_0_ring_emit_cntxcntl");
+      Check (PM4.Build_PM4_PFP_Sync_ME (0) = PM4.PM4_Header (PM4.PM4_OP_PFP_SYNC_ME, 1)
+             and then PM4.Build_PM4_Switch_Buffer (0) = PM4.PM4_Header (PM4.PM4_OP_SWITCH_BUFFER, 1),
+             "PM4 PFP_SYNC_ME and SWITCH_BUFFER packet headers accurate");
+      Check (VM.Encode_VM_Context_Cntl (Depth => 3, Enable => True) = 16#0055_5407#
+             and then VM.Encode_VM_Context_Cntl (Depth => 0, Enable => True) = 16#0000_0001#
+             and then VM.Encode_VM_Context_Cntl (Depth => 3, Enable => False) = 0,
+             "GCVM_CONTEXT1_CNTL includes all 7 protection-fault default bits");
+      Check (VM.GART_GPU_VA (16#0000_00F4_8000_0000#, 3) = 16#0000_00F4_8000_3000#
+             and then VM.Decode_Phys_Addr (VM.Encode_GART_PTE (16#0000_0001_2345_6000#)) = 16#0000_0001_2345_6000#
+             and then (VM.Encode_GART_PTE (16#0000_0001_2345_6000#) and 16#67#) = 16#67#,
+             "VMID 0 flat GART VA and snooped RW sysmem PTE encoding accurate");
+      Check (PM4.Doorbell_Byte_Offset (PM4.Engine_GFX) = 16#458#
+             and then PM4.Doorbell_Byte_Offset (PM4.Engine_SDMA0) = 16#800#,
+             "BAR2 doorbell byte offsets match Navi10/GC10.3 assignment");
+
+      PM4.Init_Ring (Ring, PM4.Engine_GFX);
+      PM4.Reserve_Submit (Ring, 16, Now_Us => 1_000, Start_WPTR => W0, Doorbell_WPTR => DB, Issued_Fence => Fence);
+      Check (W0 = 0 and then DB = 16 and then Fence = 1, "first ring submit reserves 16 dwords");
+      PM4.Check_Watchdog (Ring, Now_Us => 1_999_999, Tripped => Tripped);
+      Check (not Tripped and then not Ring.Faulted, "watchdog does not trip before 2s");
+      PM4.Observe_Progress (Ring, Observed_Fence => 1, Observed_RPTR => 16, Now_Us => 1_500_000);
+      Check (Ring.Completed_Fence = 1 and then PM4.Free_Dwords (Ring) = PM4.Ring_Dwords,
+             "ring completion frees ring space");
+
+      PM4.Reserve_Submit (Ring, 16, Now_Us => 2_000_000, Start_WPTR => W0, Doorbell_WPTR => DB, Issued_Fence => Fence);
+      PM4.Check_Watchdog (Ring, Now_Us => 4_000_000, Tripped => Tripped);
+      Check (Tripped and then Ring.Faulted and then Ring.Watchdog_Trips = 1,
+             "hung GPU job trips 2s watchdog cleanly");
+   end Test_PM4_And_SDMA_Rings;
+
+   procedure Test_Render_Service_And_FRL is
+      use type MS.FRL_Train_Phase;
+      Svc : RS.Service_State;
+      Resp : RS.Words;
+      Tag : Unsigned_64;
+      BO_Slot_Idx : Natural;
+      Handle : Unsigned_32;
+      Map_Tok : Unsigned_32;
+      New_Gen : Unsigned_32;
+      Status : Unsigned_64;
+      Batch_BO : Natural;
+      Batch_Off : Unsigned_64;
+      FRL : MS.FRL_Train_State;
+      W_Cfg1, Clr_Upd : Boolean;
+      Pool : VM.PT_Pool;
+      PT_OK : Boolean;
+      PT_Idx : VM.PT_Page_Index;
+   begin
+      --  VRAM IH ring (MC_SPACE=4) encoding check.
+      Check ((Regs.Encode_IH_RB_CNTL (True, True, True, False, Use_VRAM => True) and 16#7000_0000#) = 16#4000_0000#,
+             "IH_RB_CNTL encodes MC_SPACE=4 for APU VRAM ring");
+
+      --  PT Pool allocation & release.
+      VM.Alloc_PT_Page (Pool, PT_OK, PT_Idx);
+      Check (PT_OK and then PT_Idx = 0 and then Pool.Used_Count = 1, "PT_Pool allocates page 0");
+      VM.Free_PT_Page (Pool, PT_Idx);
+      Check (Pool.Used_Count = 0, "PT_Pool frees page 0");
+
+      --  SCDC HDMI 2.1 FRL5 link training state machine.
+      MS.Begin_FRL_Training (FRL, 5);
+      MS.Step_FRL_Training (FRL, MS.SCDC_Status_FLT_Ready_Bit, 0, False, W_Cfg1, Clr_Upd);
+      Check (W_Cfg1 and then FRL.Phase = MS.FRL_Configure_Rate, "FRL transitions to Configure_Rate on FLT_Ready");
+      MS.Step_FRL_Training (FRL, MS.SCDC_Status_FLT_Ready_Bit, 0, False, W_Cfg1, Clr_Upd);
+      Check (FRL.Phase = MS.FRL_Wait_Lock, "FRL enters Wait_Lock");
+      MS.Step_FRL_Training (FRL, 16#1E#, MS.SCDC_Update_FLT_Update_Bit, False, W_Cfg1, Clr_Upd);
+      Check (Clr_Upd and then FRL.Phase = MS.FRL_Wait_Start, "FRL locks all 4 lanes");
+      MS.Step_FRL_Training (FRL, 16#1E#, MS.SCDC_Update_FRL_Start_Bit, False, W_Cfg1, Clr_Upd);
+      Check (Clr_Upd and then FRL.Phase = MS.FRL_Trained, "FRL completes on FRL_Start");
+
+      --  Render service Reserve -> Activate -> Query -> BO -> Map -> Bind -> Lookup -> Close.
+      RS.Init (Svc, Device_ID => 16#13C0#, Revision => 16#C9#, Ready => True);
+      RS.Handle_Control (Svc, [1, 16#0001_0000_0000_002A#, 0, RS.Ctrl_Reserve], Resp);
+      Check (Resp (0) = RS.Status_OK and then Resp (2) >= RS.Tag_Base, "render control Reserve succeeds");
+      Tag := Resp (2);
+      RS.Handle_Control (Svc, [1, 16#0001_0000_0000_002A#, Tag, RS.Ctrl_Activate], Resp);
+      Check (Resp (0) = RS.Status_OK and then Svc.Active_Sessions = 1, "render control Activate succeeds");
+
+      Resp := RS.Handle_Device_Query (Svc, Tag, [1, 0, 0, 0]);
+      Check (Resp (0) = RS.Status_OK and then (Resp (2) and 16#FFFF#) = 16#1002#
+             and then Shift_Right (Resp (2), 16) mod 65_536 = 16#13C0#,
+             "Device Query 0x0A20/0 returns AMD 1002:13C0");
+      Resp := RS.Handle_Device_Query (Svc, Tag, [1, 3, 0, 0]);
+      Check (Resp (0) = RS.Status_OK and then Resp (2) = 2, "Memory contract = Owned_WB_Coherent (2)");
+      Resp := RS.Handle_Device_Query (Svc, Tag, [1, 4, 0, 0]);
+      Check (Resp (0) = RS.Status_OK and then Resp (2) = 48 and then Resp (3) = 1,
+             "VM contract = 48-bit private GPUVM");
+
+      RS.Create_BO (Svc, Tag, 65_536, BO_Slot_Idx, Handle, Status);
+      Check (Status = RS.Status_OK and then BO_Slot_Idx in RS.BO_Slot and then Handle = 1,
+             "Create_BO allocates 64 KiB BO + VRAM heap chunk");
+      RS.Register_Map (Svc, Tag, Handle, 0, 65_536, True, BO_Slot_Idx, Map_Tok, Status);
+      Check (Status = RS.Status_OK and then Map_Tok = 1, "Register_Map issues token 1");
+      RS.Bind_Or_Unbind_VA (Svc, Tag, Handle, 16#0001_0000_0000#, 0, 65_536,
+                            Remove => False, Live_Update => True, Prev_Gen => 0,
+                            New_Gen => New_Gen, BO_Idx => BO_Slot_Idx, Status => Status);
+      Check (Status = RS.Status_OK and then New_Gen = 1, "Live GPUVM bind bumps vm_generation=1");
+      RS.Lookup_Bound_Batch (Svc, Tag, 16#0001_0000_1000#, 4_096, Batch_BO, Batch_Off);
+      Check (Batch_BO = BO_Slot_Idx and then Batch_Off = 4_096, "Lookup_Bound_Batch resolves GPU VA");
+      RS.Retire_Map (Svc, Tag, Map_Tok, Status);
+      Check (Status = RS.Status_OK, "Retire_Map retires token");
+      RS.Handle_Close_Own (Svc, Tag, [1, 0, 0, 0], Resp);
+      Check (Resp (0) = RS.Status_OK and then Svc.Active_Sessions = 0 and then Svc.BO_Count = 0,
+             "Close_Own retires session and frees all BOs & VRAM chunks");
+   end Test_Render_Service_And_FRL;
+
+   procedure Test_DMCUB_And_HPO_FRL is
+      St     : constant DMC.DMCUB_Boot_Status :=
+        DMC.Decode_Boot_Status (DMC.DMCUB_CNTL_Enable_Bit, 16#0000_0087#);
+      Ring   : DMC.Inbox1_Ring;
+      Off    : Unsigned_32;
+      Wptr   : Unsigned_32;
+      OK_HW  : Boolean;
+      Clk    : constant DMC.DMUB_Cmd_Words :=
+        DMC.Build_Set_Pixel_Clock_Cmd
+          (PixClk_10kHz => 118_800, Transmitter => 1,
+           Encoder_Mode => DMC.ATOM_Mode_HDMI_FRL, Pipe_ID => 0);
+      Enc    : constant DMC.DMUB_Cmd_Words :=
+        DMC.Build_DIG_Encoder_Cmd
+          (Action => DMC.ATOM_TX_Action_Enable, PixClk_10kHz => 118_800,
+           Encoder_Mode => DMC.ATOM_Mode_HDMI_FRL, Lane_Count => 4, Link_Gbps => 10);
+      Tx     : constant DMC.DMUB_Cmd_Words :=
+        DMC.Build_DIG_Transmitter_Cmd
+          (Action => DMC.ATOM_TX_Action_Enable, Transmitter => 1,
+           Lane_Count => 4, Link_Gbps => 10, FRL_Mode => True);
+      FRL5   : constant DMC.HPO_FRL_Link_Plan := DMC.Build_HPO_FRL_Plan (5, Pipe => 0);
+      FRL6   : constant DMC.HPO_FRL_Link_Plan := DMC.Build_HPO_FRL_Plan (6, Pipe => 1);
+      FRL0   : constant DMC.HPO_FRL_Link_Plan := DMC.Build_HPO_FRL_Plan (0, Pipe => 0);
+   begin
+      Check (DMC.Inbox_Usable (St) and then St.Optimized_Init and then St.HW_Power_Init,
+             "DMCUB boot status decodes DAL + mailbox ready + HW power init");
+      Check (not DMC.Inbox_Usable (DMC.Decode_Boot_Status (0, 16#0000_0003#)),
+             "DMCUB disabled in CNTL marks inbox unusable");
+
+      --  Inbox1 256-byte ring (4 slots of 64 bytes -> 3 usable slots before full).
+      DMC.Init_Inbox1 (Ring, Base_MC => 16#0000_00F4_0900_0000#, Size_Bytes => 256,
+                       Init_RPTR => 0, Init_WPTR => 0);
+      DMC.Enqueue_Inbox1 (Ring, Off, Wptr);
+      Check (Off = 0 and then Wptr = 64, "Inbox1 slot 0 enqueued");
+      DMC.Enqueue_Inbox1 (Ring, Off, Wptr);
+      Check (Off = 64 and then Wptr = 128, "Inbox1 slot 1 enqueued");
+      DMC.Enqueue_Inbox1 (Ring, Off, Wptr);
+      Check (Off = 128 and then Wptr = 192 and then not DMC.Ring_Has_Space (Ring),
+             "Inbox1 reports full at Size-64 without overwriting RPTR");
+      DMC.Sync_Inbox1_RPTR (Ring, HW_RPTR => 128, Valid_HW => OK_HW);
+      Check (OK_HW and then DMC.Ring_Has_Space (Ring), "Inbox1 RPTR advance frees slots");
+      DMC.Enqueue_Inbox1 (Ring, Off, Wptr);
+      Check (Off = 192 and then Wptr = 0, "Inbox1 WPTR wraps cleanly to 0");
+      DMC.Sync_Inbox1_RPTR (Ring, HW_RPTR => 7, Valid_HW => OK_HW);
+      Check (not OK_HW and then Ring.RPTR_Bytes = 128, "Misaligned HW RPTR rejected safely");
+
+      Check ((Clk (0) and 16#FFFF#) = 16#0280# and then Clk (1) = 11_880_000
+             and then (Clk (2) and 16#FF#) = Unsigned_32 (DMC.ATOM_ComboPHY_PLL0 + 1),
+             "DMUB VBIOS SET_PIXEL_CLOCK header, 100Hz clock & ComboPHY PLL ID accurate");
+      Check ((Enc (0) and 16#FFFF#) = 16#0080# and then Enc (2) = 118_800
+             and then Enc (3) = Unsigned_32 (DMC.ATOM_Panel_8BPC),
+             "DMUB VBIOS DIGX_ENCODER_CONTROL header, 10kHz clock & 8bpc payload accurate");
+      Check ((Tx (0) and 16#FFFF#) = 16#0180# and then Tx (2) = 1_000_000
+             and then (Tx (1) and 16#FF#) = 1
+             and then (Tx (3) and 16#FF00#) = 0,
+             "DMUB VBIOS DIG1_TRANSMITTER_CONTROL v1_7 phyid, digfe_sel=0 & FRL5 10G clock accurate");
+      Check (DMC.Encode_HDMI_Control (16#0001_0011#, High_Rate => True) = 16#0001_001F#
+             and then DMC.Encode_HDMI_Control (16#0001_001F#, High_Rate => False) = 16#0001_0019#,
+             "DIG0_HDMI_CONTROL sets keepout/ver/no-extra-null and toggles scramble + 1/40x clock");
+
+      Check (FRL5.Valid and then FRL5.Four_Lanes and then FRL5.Lane_Gbps = 10
+             and then FRL5.Char_Clock_kHz = 555_555
+             and then FRL5.FRL_Train_Config = 16#8765_0003#
+             and then FRL5.FRL_Active_Config = 16#0000_0001#,
+             "HPO FRL5 (4x10G) train/active config & 555.555MHz char clock accurate");
+      Check (FRL6.Valid and then FRL6.Four_Lanes and then FRL6.Lane_Gbps = 12
+             and then FRL6.Char_Clock_kHz = 666_666 and then FRL6.Stream_Mux_Reg = 1,
+             "HPO FRL6 (4x12G) char clock & pipe 1 stream mux accurate");
+      Check (not FRL0.Valid, "HPO FRL rate 0 cleanly returns invalid plan");
+   end Test_DMCUB_And_HPO_FRL;
+
+   procedure Test_GFX10_Clear_State_Buffer is
+      CSB : constant PM4.GFX10_CSB_Buffer := PM4.Build_GFX10_Clear_State_Buffer (0);
+      H   : Unsigned_64 := 16#CBF2_9CE4_8422_2325#;
+   begin
+      for W of CSB loop
+         for S in 0 .. 3 loop
+            H := H xor Unsigned_64 (Shift_Right (W, S * 8) and 16#FF#);
+            H := H * 16#0000_0100_0000_01B3#;
+         end loop;
+      end loop;
+      Check (CSB'Length = 949, "GFX10 CSB length matches Linux gfx_v10_0_get_csb_buffer (949 DWs)");
+      Check (CSB (138) = 16#0000_FFFF#, "CSB sets PA_SC_CLIPRECT_RULE = 0xFFFF");
+      Check (CSB (147) = 16#AA99_AAAA#, "CSB sets PA_SC_EDGERULE = 0xAA99AAAA");
+      Check (CSB (151) = 16#8000_0000# and then CSB (152) = 16#4000_4000#,
+             "CSB sets PA_SC_GENERIC_SCISSOR_TL/BR = 0x80000000 / 0x40004000");
+      Check (CSB (188) = 16#3F80_0000# and then CSB (218) = 16#3F80_0000#,
+             "CSB sets PA_SC_VPORT_ZMAX_0..15 = 1.0f");
+      Check (CSB (744) = 16#3F80_0000# and then CSB (764) = 16#FFFF_FFFF#,
+             "CSB sets PA_CL_GB_VERT_CLIP_ADJ = 1.0f and PA_SC_AA_MASK = 0xFFFFFFFF");
+      Check (H = 16#4D42_2D1D_B4BF_3332#,
+             "GFX10 CSB 949-dword stream matches Linux clearstate_gfx10.h bit-for-bit (FNV-1a)");
+   end Test_GFX10_Clear_State_Buffer;
+
+   procedure Test_Sysmem_Pool is
+      Pool : SP.Pool_State;
+      P1, P2, P3 : SP.Page_Index;
+      S0, S1 : SP.Slab_Index;
+      OK : Boolean;
+   begin
+      SP.Alloc_Run (Pool, 16, P1, S0, S1, OK);
+      Check (OK and then P1 = 0 and then S0 = 0 and then S1 = 0 and then Pool.Used_Pages = 16,
+             "Sysmem pool allocates first 16-page run in slab 0");
+      SP.Register_Slab (Pool, 0, 16#0000_0001_0000_0000#);
+      SP.Register_Slab (Pool, 1, 16#0000_0002_0020_0000#);
+      Check (SP.Resolve_Page_Phys (Pool, 5) = 16#0000_0001_0000_5000#,
+             "Sysmem pool resolves slab 0 page 5 physical address");
+      --  Cross-slab 600-page (~2.34 MiB) run spanning slab 0 into slab 1.
+      SP.Alloc_Run (Pool, 600, P2, S0, S1, OK);
+      Check (OK and then P2 = 16 and then S0 = 0 and then S1 = 1 and then Pool.Used_Pages = 616,
+             "Sysmem pool allocates multi-slab 600-page run across slabs 0..1");
+      Check (SP.Resolve_Page_Phys (Pool, 512) = 16#0000_0002_0020_0000#,
+             "Sysmem pool resolves slab 1 page 0 physical address across non-contiguous slabs");
+      SP.Free_Run (Pool, P1, 16);
+      Check (Pool.Used_Pages = 600 and then not SP.Page_Is_Used (Pool, 0),
+             "Sysmem pool frees first run cleanly");
+      SP.Alloc_Run (Pool, 16, P3, S0, S1, OK);
+      Check (OK and then P3 = 0 and then Pool.Used_Pages = 616,
+             "Sysmem pool reuses freed hole first-fit");
+      SP.Free_Run (Pool, P2, 600);
+      SP.Free_Run (Pool, P3, 16);
+      Check (Pool.Used_Pages = 0, "Sysmem pool coalesces back to 0 used pages");
+   end Test_Sysmem_Pool;
 begin
    Test_Boot_Codec;
    Test_IP_Discovery;
@@ -450,5 +936,12 @@ begin
    Test_DDC_And_HPD;
    Test_HDMI21_Modeset_And_Rollback;
    Test_HiDPI_Pointer_Scaling;
+   Test_PSP_And_SMU;
+   Test_GMC_GPUVM;
+   Test_PM4_And_SDMA_Rings;
+   Test_Render_Service_And_FRL;
+   Test_DMCUB_And_HPO_FRL;
+   Test_GFX10_Clear_State_Buffer;
+   Test_Sysmem_Pool;
    Put_Line ("PASS radeon-gpu hosted suite:" & Checks'Image & " checks");
 end Radeon_GPU_Tests;

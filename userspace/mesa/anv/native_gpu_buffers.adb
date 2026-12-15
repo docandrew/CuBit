@@ -107,7 +107,7 @@ package body Native_GPU_Buffers is
       Expected : constant MessageTag := (label => 16#0A28#, length => 4, protocol => 0, ipc => <>, reserved => 0);
       Msg : Message := NULL_MESSAGE;
       Returned : MessageTag;
-      Limit : constant Unsigned_64 := 16 * 1024 * 1024;
+      Limit : constant Unsigned_64 := 64 * 1024 * 1024;
    begin
       if Generation /= null then Generation.all := 0; end if;
       if Generation = null or else not Native_GPU_Calls.Present (Endpoint) or else
@@ -163,8 +163,8 @@ package body Native_GPU_Buffers is
    begin
       if not Native_GPU_Calls.Present (Endpoint) or Handle = 0 or GPU = 0 or
         GPU >= 2 ** 48 or GPU mod 4096 /= 0 or Bytes = 0 or
-        Bytes mod 4096 /= 0 or Bytes > 16 * 1024 * 1024 or
-        Offset mod 4096 /= 0 or Offset > 16 * 1024 * 1024 - Bytes
+        Bytes mod 4096 /= 0 or Bytes > 64 * 1024 * 1024 or
+        Offset mod 4096 /= 0 or Offset > 64 * 1024 * 1024 - Bytes
       then return 4; end if;
       if Bytes > 2 ** 48 - GPU then return 4; end if;
       Msg.tag := Expected;
@@ -205,7 +205,7 @@ package body Native_GPU_Buffers is
       if Mapping = null or Reference = null or not Native_GPU_Calls.Present (Endpoint)
         or Handle = 0 or (Operation /= 0 and Operation /= 1 and Operation /= 3)
         or Offset mod 4096 /= 0 or Bytes = 0
-        or Bytes mod 4096 /= 0 or Bytes > 16 * 1024 * 1024
+        or Bytes mod 4096 /= 0 or Bytes > 64 * 1024 * 1024
         or Offset > Unsigned_64'Last - Bytes then return 5; end if;
       if Native_GPU_Calls.Service_Stalled then return 5; end if;
       Msg.tag := Map_Tag;
@@ -327,7 +327,7 @@ package body Native_GPU_Buffers is
    begin
       if Handle = null then return 4; end if;
       Handle.all := 0;
-      if Bytes = 0 or Bytes mod 4096 /= 0 or Bytes > 16 * 1024 * 1024
+      if Bytes = 0 or Bytes mod 4096 /= 0 or Bytes > 64 * 1024 * 1024
       then return 4; end if;
       Status := Execute (Endpoint, 0, Bytes, ID);
       if Status = 0 then Handle.all := ID; end if;

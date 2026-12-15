@@ -122,7 +122,7 @@ procedure Forget_Source (Pixels : System.Address; Result : out Source_Release)
   with Global => (In_Out => State, Proof_In => Desktop_Vulkan_Startup.Engine),
     Pre => Valid and Desktop_Vulkan_Startup.Valid,
     Post => Valid;
-procedure Forget_Targets (Result : out Target_Release)
+procedure Forget_Targets (Result : out Target_Release; Keep_Alive : Boolean := False)
   with Pre => Valid and Desktop_Vulkan_Startup.Valid,
     Post => Valid and Desktop_Vulkan_Startup.Valid;
    procedure Draw_Preview
@@ -514,7 +514,7 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       if Safe then Result := Source_Retired;
       elsif R.Faulted (Sources) then Result := Source_Unsafe; end if;
    end Forget_Source;
-   procedure Forget_Targets (Result : out Target_Release) is
+   procedure Forget_Targets (Result : out Target_Release; Keep_Alive : Boolean := False) is
       Safe : Boolean;
       Completion : Render_Completion;
    begin
@@ -536,6 +536,12 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       if Desktop_Readback_Output.Current (Copy) /= Desktop_Readback_Output.Idle or else
          D.Readback_Pending /= D.No_Presentation then
          Result := Targets_Unsafe; return;
+      end if;
+      --  Mode switch / display reopen with same target geometry: once the active
+      --  frame and readback have drained, GPU holds zero references to the lent
+      --  display scanout buffers, so keep Vulkan targets/sources/glyphs live.
+      if Keep_Alive then
+         Result := Targets_Retired; return;
       end if;
       R.Close (Sources, True, Safe);
       if not Safe then
@@ -789,9 +795,9 @@ procedure Forget_Source (Pixels : System.Address; Result : out Source_Release) i
 begin
 if Use_GPU then GPU.Forget_Source (Pixels, Result); else CPU.Forget_Source (Pixels, Result); end if;
 end Forget_Source;
-procedure Forget_Targets (Result : out Target_Release) is
+procedure Forget_Targets (Result : out Target_Release; Keep_Alive : Boolean := False) is
 begin
-if Use_GPU then GPU.Forget_Targets (Result); else CPU.Forget_Targets (Result); end if;
+if Use_GPU then GPU.Forget_Targets (Result, Keep_Alive); else CPU.Forget_Targets (Result); end if;
 end Forget_Targets;
    procedure Draw_Preview
      (Target : Compositor_Formats.Image; Target_Bytes : Compositor_Formats.Byte_Count;

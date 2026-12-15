@@ -4,6 +4,7 @@ with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with acpi;
+with AMD_VI_IOMMU;
 with BuddyAllocator;
 with CPU_Topology.Boot;
 with Device_Memory_Diagnostics;
@@ -30,6 +31,7 @@ package body DMA_Remapping with SPARK_Mode => Off is
     package Pub renames Device_Memory_Publication;
     use type R.Scope_Kind;
     use type acpi.DMAR_Status;
+    use type acpi.IVRS_Status;
     use type ID.Domain_Status;
     use type ID.Bind_Status;
     use type ID.Map_Status;
@@ -1166,6 +1168,10 @@ package body DMA_Remapping with SPARK_Mode => Off is
         Unit_Note (U, "translating");
     end Enable_Unit;
 
+    AMD_Units_Listed      : Unsigned_64 := 0;
+    AMD_Translating_Units : Unsigned_64 := 0;
+    AMD_Graphics_Pass     : Boolean := False;
+
     procedure Report_State is
         Status : Pub.IOMMU_Status := Pub.Active;
         Reason : Pub.IOMMU_Reason := Pub.No_Reason;
@@ -1174,37 +1180,50 @@ package body DMA_Remapping with SPARK_Mode => Off is
         Rejection : Unsigned_64 := 0;
         Segment_Problem : Boolean := False;
     begin
-        case acpi.dmarStatus is
-            when acpi.DMAR_Absent =>
+        if acpi.dmarStatus = acpi.DMAR_Absent and then acpi.ivrsStatus = acpi.IVRS_Accepted then
+            Units_Listed      := AMD_Units_Listed;
+            Translating_Units := AMD_Translating_Units;
+            Graphics          := AMD_Graphics_Pass;
+            if Translating_Units = 0 then
                 Status := Pub.Degraded;
-                Reason := Pub.No_DMAR;
-            when acpi.DMAR_Rejected =>
-                Status := Pub.Degraded;
-                Reason := Pub.DMAR_Rejected;
-                Rejection := Unsigned_64 (R.Rejection'Pos (acpi.dmarRejection));
-            when acpi.DMAR_Accepted =>
-                Units_Listed := Unsigned_64 (Unit_Total);
-                for U in 1 .. Unit_Total loop
-                    case Units (U).State is
-                        when Translating =>
-                            Translating_Units := Translating_Units + 1;
-                            Graphics := Graphics or else Units (U).Graphics_Pass;
-                        when Graphics_Untranslated =>
-                            Graphics := True;
-                        when Skipped | Failed | Ready | Unused =>
-                            if acpi.dmarFacts.Units (U).Segment /= 0 then
-                                Segment_Problem := True;
-                            end if;
-                            Status := Pub.Degraded;
-                            Reason := (if Segment_Problem then Pub.Segment_Unsupported
-                                       else Pub.Unit_Failed);
-                    end case;
-                end loop;
-                if Translating_Units = 0 then
+                Reason := Pub.No_Unit_Translating;
+            else
+                Status := Pub.Active;
+                Reason := Pub.No_Reason;
+            end if;
+        else
+            case acpi.dmarStatus is
+                when acpi.DMAR_Absent =>
                     Status := Pub.Degraded;
-                    Reason := Pub.No_Unit_Translating;
-                end if;
-        end case;
+                    Reason := Pub.No_DMAR;
+                when acpi.DMAR_Rejected =>
+                    Status := Pub.Degraded;
+                    Reason := Pub.DMAR_Rejected;
+                    Rejection := Unsigned_64 (R.Rejection'Pos (acpi.dmarRejection));
+                when acpi.DMAR_Accepted =>
+                    Units_Listed := Unsigned_64 (Unit_Total);
+                    for U in 1 .. Unit_Total loop
+                        case Units (U).State is
+                            when Translating =>
+                                Translating_Units := Translating_Units + 1;
+                                Graphics := Graphics or else Units (U).Graphics_Pass;
+                            when Graphics_Untranslated =>
+                                Graphics := True;
+                            when Skipped | Failed | Ready | Unused =>
+                                if acpi.dmarFacts.Units (U).Segment /= 0 then
+                                    Segment_Problem := True;
+                                end if;
+                                Status := Pub.Degraded;
+                                Reason := (if Segment_Problem then Pub.Segment_Unsupported
+                                           else Pub.Unit_Failed);
+                        end case;
+                    end loop;
+                    if Translating_Units = 0 then
+                        Status := Pub.Degraded;
+                        Reason := Pub.No_Unit_Translating;
+                    end if;
+            end case;
+        end if;
         Device_Memory_Diagnostics.Record_IOMMU_State
           (Shift_Left (Unsigned_64 (Pub.IOMMU_Status'Pos (Status)), Pub.State_Status_Shift)
            or Shift_Left (Unsigned_64 (Pub.IOMMU_Reason'Pos (Reason)), Pub.State_Reason_Shift)
@@ -1239,6 +1258,9 @@ package body DMA_Remapping with SPARK_Mode => Off is
                     Any_Translating := True;
                 end if;
             end loop;
+        elsif acpi.ivrsStatus = acpi.IVRS_Accepted then
+            AMD_VI_IOMMU.Setup (AMD_Units_Listed, AMD_Translating_Units, AMD_Graphics_Pass);
+            Any_Translating := AMD_VI_IOMMU.Active;
         end if;
         Report_State;
     end Setup;
@@ -1270,6 +1292,23 @@ package body DMA_Remapping with SPARK_Mode => Off is
         Result := Unconfined;
         if not Any_Translating then
             return;
+        end if;
+        if AMD_VI_IOMMU.Active then
+            declare
+                AMD_Mapped     : Boolean;
+                AMD_Unconfined : Boolean;
+            begin
+                AMD_VI_IOMMU.Map_Grant
+                  (Requester, Owner, Physical, Pages, Writable, Domain, AMD_Mapped, AMD_Unconfined);
+                if AMD_Unconfined then
+                    Result := Unconfined;
+                elsif AMD_Mapped then
+                    Result := Mapped_In_Domain;
+                else
+                    Result := Refused;
+                end if;
+                return;
+            end;
         end if;
         U := Unit_For (Who);
         if U = 0 or else Units (U).State /= Translating
@@ -1349,6 +1388,10 @@ package body DMA_Remapping with SPARK_Mode => Off is
         M : Natural;
     begin
         Released := False;
+        if AMD_VI_IOMMU.Active then
+            AMD_VI_IOMMU.Unmap_Grant (Domain, Physical, Pages, Released);
+            return;
+        end if;
         if Domain not in 1 .. ID.Maximum_Domains or else Pages not in 1 .. ID.Maximum_Run_Pages
           or else Physical / IO_Page_Tables.Page_Bytes >= ID.Frame_Limit
         then
@@ -1371,6 +1414,10 @@ package body DMA_Remapping with SPARK_Mode => Off is
     procedure Release_Owner (Owner : Unsigned_64) is
     begin
         if Owner = 0 or else not Setup_Done then
+            return;
+        end if;
+        if AMD_VI_IOMMU.Active then
+            AMD_VI_IOMMU.Release_Owner (Owner);
             return;
         end if;
         Spinlocks.enterCriticalSection (Lock);
@@ -1476,11 +1523,15 @@ package body DMA_Remapping with SPARK_Mode => Off is
             return;
         end if;
         Spinlocks.enterCriticalSection (Fault_Lock);
-        for U in 1 .. Unit_Total loop
-            if Units (U).State = Translating then
-                Drain_Unit (U);
-            end if;
-        end loop;
+        if AMD_VI_IOMMU.Active then
+            AMD_VI_IOMMU.Service_Faults;
+        else
+            for U in 1 .. Unit_Total loop
+                if Units (U).State = Translating then
+                    Drain_Unit (U);
+                end if;
+            end loop;
+        end if;
         Spinlocks.exitCriticalSection (Fault_Lock);
     end Service_Faults;
 

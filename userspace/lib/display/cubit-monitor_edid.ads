@@ -6,10 +6,10 @@ with Interfaces;
 --  decoded here; extensions and other timing encodings are deliberately absent.
 package CuBit.Monitor_EDID with SPARK_Mode, Pure is
    type Base_Block is array (Natural range 0 .. 127) of Interfaces.Unsigned_8;
-   subtype Extent is Positive range 1 .. 4095;
+   subtype Extent is Positive range 1 .. 16_384;
    subtype Dimension_MM is Natural range 0 .. 4095;
-   subtype Pixel_Clock_10kHz is Positive range 1 .. 500_000;
-   subtype Blanking is Positive range 1 .. 4095;
+   subtype Pixel_Clock_10kHz is Positive range 1 .. 1_000_000;
+   subtype Blanking is Positive range 1 .. 8_191;
    type Sync_Kind is
      (Analog_Composite, Bipolar_Analog_Composite, Digital_Composite, Digital_Separate);
    -- Decoded semantics, not a memory-mapped register or wire overlay.

@@ -115,6 +115,7 @@ package body Devmgr_Platform_Pool with SPARK_Mode is
    begin
       case Kind is
          when Alder_Lake_N  => return Decode_MCHBAR (MCHBAR_Low, MCHBAR_High);
+         when AMD_AM5       => return (Status => No_Source, Base => 0, Bytes => 0);
          when QEMU_Q35_Test => return Test_Block (Test_BAR_Base, Test_BAR_Bytes);
          when Unknown       => return (Status => Unknown_Host_Bridge, Base => 0, Bytes => 0);
       end case;

@@ -15,7 +15,8 @@ package Desktop_Bootstrap_Notes with SPARK_Mode is
    Kill_Capacity   : constant := 4;
    --  The render driver's records: the latest one is shown (its startup
    --  steps carry t=..., so a stalled step is visible).
-   Driver_Prefix   : constant String := "intel-gpu:";
+   Driver_Prefix        : constant String := "intel-gpu:";
+   Radeon_Driver_Prefix : constant String := "radeon-gpu:";
    --  Record numbers beyond this are kept as this (never wrap).
    Number_Limit    : constant := 1_000_000_000;
    subtype Record_Number is Natural range 0 .. Number_Limit;
@@ -52,8 +53,11 @@ package Desktop_Bootstrap_Notes with SPARK_Mode is
       and then Text (Text'First .. Text'First + (Map_Prefix'Length - 1)) = Map_Prefix);
 
    function Is_Driver_Record (Text : String) return Boolean is
-     (Text'Length >= Driver_Prefix'Length
-      and then Text (Text'First .. Text'First + (Driver_Prefix'Length - 1)) = Driver_Prefix);
+     ((Text'Length >= Driver_Prefix'Length
+       and then Text (Text'First .. Text'First + (Driver_Prefix'Length - 1)) = Driver_Prefix)
+      or else
+      (Text'Length >= Radeon_Driver_Prefix'Length
+       and then Text (Text'First .. Text'First + (Radeon_Driver_Prefix'Length - 1)) = Radeon_Driver_Prefix));
 
    --  The number after Prefix at the start of Text, or 0 (saturating at
    --  Number_Limit).

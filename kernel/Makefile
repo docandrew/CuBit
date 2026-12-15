@@ -3060,9 +3060,13 @@ $(eval $(call ccl_program,../userspace/services/hda,hda.drv,))
 
 # Build the Realtek RTL8852BE Wi-Fi bring-up driver (docs/wifi.md). Its
 # firmware is embedded at build time from firmware/rtw89 (D6).
-.PHONY : rtw89
+.PHONY : rtw89 igc
 rtw89: isodir/boot/rtw89.drv
 $(eval $(call ccl_program,../userspace/services/rtw89,rtw89.drv,))
+
+# Build the Intel I225/I226 (2.5GbE) wired Ethernet driver.
+igc: isodir/boot/igc.drv
+$(eval $(call ccl_program,../userspace/services/igc,igc.drv,))
 
 # Build the userspace audio mixer service
 .PHONY : mixer
@@ -3483,7 +3487,7 @@ isodir/boot/virtio-gpu.drv: virtio-gpu ;
 # to the staging targets: copying an old service beside a newly rebuilt driver
 # can silently violate their capability/protocol contract.
 INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
-	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 config netmgr wifi procmgr devmgr
+	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 igc config netmgr wifi procmgr devmgr
 
 # Binaries used by the graphical desktop session. Keep this as a separate
 # staging target so run-desktop can build/copy them into isodir first, then
@@ -3534,7 +3538,7 @@ $(CAPABILITY_SECURITY_DISK): capability-test logstore-test ../tests/headless/ini
 # all services have been staged so a parallel caller cannot capture a partial
 # archive.
 CAPABILITY_SECURITY_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net \
-	virtio-gpu hda mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 config netmgr wifi procmgr devmgr
+	virtio-gpu hda mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs generic-check gpio-launch-check hid-launch-check rtw89 igc config netmgr wifi procmgr devmgr
 
 .PHONY : capability-security-image
 capability-security-image: cubit_kernel cubit-boot $(CAPABILITY_SECURITY_STAGE1) $(CAPABILITY_SECURITY_DISK)
@@ -3571,9 +3575,9 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 # this separate from the normal two-stage image: the laptop must reach a
 # desktop and diagnostic UI before AHCI or any other block driver works.
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
-	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 config netmgr wifi procmgr devmgr \
+	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
-LAPTOP_LIVE_STAGE2 := logstore clock display desktop ccl-workbench ccl-console logs devices power-app zones-app secrets-app files config-inspector boot-logs \
+LAPTOP_LIVE_STAGE2 := logstore clock display desktop ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app files config-inspector boot-logs \
 	storage-check doom sameboy tls timesync secrets hwkey usb-audio vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
