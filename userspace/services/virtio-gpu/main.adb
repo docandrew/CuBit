@@ -179,6 +179,7 @@ procedure main is
    FORMAT_B8G8R8A8_UNORM : constant Unsigned_32 := 1;
    FORMAT_B8G8R8X8_UNORM : constant Unsigned_32 := 2;
    SUBMIT_POLL_LIMIT : constant Natural := 500_000;
+   SUBMIT_TIMEOUT_MS : constant Unsigned_64 := 2_000;
 
    --  Per-command tracing is useful while bringing up the virtqueue, but it is
    --  catastrophic once the display server starts presenting frames. Each frame
@@ -547,6 +548,11 @@ procedure main is
       id : constant Natural := nextDesc;
       polls : Natural := 0;
       ignoreSleep : Unsigned_64;
+      Start_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Deadline : constant Unsigned_64 :=
+        (if Start_Ms /= Unsigned_64'Last and then Start_Ms <= Unsigned_64'Last - SUBMIT_TIMEOUT_MS
+         then Start_Ms + SUBMIT_TIMEOUT_MS
+         else Unsigned_64'Last);
       typ : Unsigned_32;
    begin
       if TRACE_COMMANDS then
@@ -575,11 +581,22 @@ procedure main is
       trace ("notify queue");
       notifyQueue;
 
-      while used.idx = lastUsedIdx and then polls < SUBMIT_POLL_LIMIT loop
-         if polls /= 0 and then (polls mod 50_000) = 0 then
+      while used.idx = lastUsedIdx loop
+         if polls < 5_000 then
+            polls := polls + 1;
+         else
+            declare
+               Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            begin
+               if Start_Ms /= Unsigned_64'Last and then Now_Ms /= Unsigned_64'Last then
+                  exit when Now_Ms >= Deadline;
+               else
+                  exit when polls >= SUBMIT_POLL_LIMIT;
+                  polls := polls + 1;
+               end if;
+            end;
             ignoreSleep := CuBit.Waits.Sleep_For (1);
          end if;
-         polls := polls + 1;
       end loop;
       if used.idx = lastUsedIdx then
          debugPrint ("virtio-gpu: command timeout cmd=0x");

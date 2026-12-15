@@ -14,20 +14,25 @@ package CCL.List_Operations with SPARK_Mode => On is
    type Operation is
      (First_Items, Last_Items, Skip_Items, Reverse_Items, Sort_Items,
       Sum_Items, Min_Items, Max_Items, Contains_Item, Join_Items,
-      Range_Items, Split_Text);
+      Range_Items, Split_Text, Words_Text, Lines_Text, Distinct_Items,
+      Append_Items, Push_Item, Index_Of_Item);
    for Operation use
      (First_Items => 0, Last_Items => 1, Skip_Items => 2, Reverse_Items => 3,
       Sort_Items => 4, Sum_Items => 5, Min_Items => 6, Max_Items => 7,
-      Contains_Item => 8, Join_Items => 9, Range_Items => 10, Split_Text => 11);
+      Contains_Item => 8, Join_Items => 9, Range_Items => 10, Split_Text => 11,
+      Words_Text => 12, Lines_Text => 13, Distinct_Items => 14,
+      Append_Items => 15, Push_Item => 16, Index_Of_Item => 17);
 
    --  The built-ins that apply a function to each element (List_Apply's
    --  immediate). Their operands in source: the function, fold's initial
-   --  value, then the subject list.
+   --  value (or zip-with's left list), then the subject list.
    type Apply_Operation is
-     (Each_Items, Where_Items, Fold_Items, Any_Items, All_Items, Count_Items, Sort_By_Items);
+     (Each_Items, Where_Items, Fold_Items, Any_Items, All_Items, Count_Items, Sort_By_Items,
+      Flat_Map_Items, Zip_With_Items, Take_While_Items, Drop_While_Items);
    for Apply_Operation use
      (Each_Items => 0, Where_Items => 1, Fold_Items => 2, Any_Items => 3, All_Items => 4,
-      Count_Items => 5, Sort_By_Items => 6);
+      Count_Items => 5, Sort_By_Items => 6, Flat_Map_Items => 7, Zip_With_Items => 8,
+      Take_While_Items => 9, Drop_While_Items => 10);
 
    --  The positions From .. To of a Length-element list that first, last or
    --  skip keeps, N clamped to 0 .. Length. Empty when To < From.

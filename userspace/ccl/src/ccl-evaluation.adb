@@ -48,7 +48,7 @@ package body CCL.Evaluation is
          when CCL.VM.Host_Call_Failed => L.Host_Call_Failed,
          when CCL.VM.Host_Argument_Out_Of_Bounds => L.Host_Argument_Out_Of_Bounds,
          when CCL.VM.Invalid_Bytecode | CCL.VM.Paused | CCL.VM.Stopped |
-              CCL.VM.Waiting_For_Host | CCL.VM.No_Result => L.Not_Compiled);
+              CCL.VM.Waiting_For_Host | CCL.VM.Needs_Growth | CCL.VM.No_Result => L.Not_Compiled);
 
    procedure Name_Reason (Result : in out L.Interpretation_Result; Reason : String) is
    begin
@@ -561,8 +561,21 @@ package body CCL.Evaluation is
          N.Initialize (Item.Program, Fuel, Machine.all, Growable => True);
          loop
             N.Continue_Execution_For (Item.Program, Machine.all, Fuel, Step);
-            exit when Step.Status /= CCL.VM.Waiting_For_Host;
-            if Step.Stream_Requested then
+            if Step.Status = CCL.VM.Needs_Growth then
+               declare
+                  Wanted : constant CCL.VM.Rooms := Step.Wanted_Rooms;
+                  Grown : constant Machine_Access :=
+                    new N.Sized_Machine
+                      (Wanted.Nodes, Wanted.Slots, Wanted.Text, Wanted.Strings,
+                       Wanted.Elements, Wanted.Lists);
+               begin
+                  N.Grow (Machine.all, Grown.all);
+                  Free (Machine);
+                  Machine := Grown;
+               end;
+            elsif Step.Status /= CCL.VM.Waiting_For_Host then
+               exit;
+            elsif Step.Stream_Requested then
                declare
                   Reply : CCL.Streams.View_Reply;
                begin

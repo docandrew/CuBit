@@ -144,7 +144,9 @@ package body CCL.VM.Text_Ops with SPARK_Mode => On is
          Copy (Operands (1), A (1 .. A_Length), Good);
          if not Good then return; end if;
       end if;
-      if Item = T.Replace then
+      if T.Signature_Of (Item).Count >= 2 and then
+        T.Signature_Of (Item).Operands (2) = T.Text_Operand
+      then
          B_Length := Natural'Min (Text_Regions.Length (Operands (2).Text), MAX_PATTERN_BYTES);
          if Text_Regions.Length (Operands (2).Text) > MAX_PATTERN_BYTES then
             Status := Text_Storage_Exhausted; return;
@@ -156,15 +158,32 @@ package body CCL.VM.Text_Ops with SPARK_Mode => On is
          when T.Upper | T.Lower | T.Reverse_Text =>
             T.Transform (Item, S (1 .. S_Length), Output (1 .. S_Length));
             Store (Output (1 .. S_Length));
-         when T.Trim | T.First_Chars | T.Last_Chars | T.Skip_Chars =>
+         when T.Trim | T.Trim_Start | T.Trim_End | T.First_Chars | T.Last_Chars | T.Skip_Chars =>
             declare
                Low : Positive;
                High : Natural;
             begin
                T.Slice (Item, S (1 .. S_Length),
-                        (if Item = T.Trim then 0 else Operands (1).Integer), Low, High);
+                        (if Item in T.Trim | T.Trim_Start | T.Trim_End then 0 else Operands (1).Integer),
+                        Low, High);
                Store (S (Low .. High));
             end;
+         when T.Substr =>
+            declare
+               Low : Positive;
+               High : Natural;
+            begin
+               T.Substring_Bounds (S (1 .. S_Length), Operands (1).Integer, Operands (2).Integer, Low, High);
+               Store (S (Low .. High));
+            end;
+         when T.Pad_Left | T.Pad_Right =>
+            T.Pad (Item, S (1 .. S_Length), Operands (1).Integer, B (1 .. B_Length),
+                   Output, Output_Length, Outcome);
+            if Outcome = T.Done then
+               Store (Output (1 .. Output_Length));
+            else
+               Status := Text_Storage_Exhausted;
+            end if;
          when T.Contains | T.Starts_With | T.Ends_With =>
             Result := Boolean_Constant (T.Test (Item, S (1 .. S_Length), A (1 .. A_Length)));
             Status := Completed;

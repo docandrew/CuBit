@@ -3,11 +3,14 @@ with CCL.Catalog;
 with CCL.Catalog.Completion;
 with CCL.Completions;
 with CCL.DAG_Scheduler;
+with CCL.IPC;
+with CCL.IPC.Client;
 with CCL.Language;
 with CCL.Sessions;
 with CCL.Interfaces.Console;
 with CCL.Language.Views;
 with CCL.Streams;
+with CCL_IPC_Bindings;
 with CuBit.UI;
 with CuBit.UI.Controls;
 with CuBit.UI.Editor;
@@ -102,9 +105,11 @@ package CCL_Console_View is
    --  matching live Watch_FS_Path cells due at the next Refresh.
    procedure Note_FS_Change (State : in out View_State; Path : String);
 
-   --  Hybrid Console <-> 2D Node-Graph Canvas mode over the same live DAG.
+   --  Hybrid Console <-> 2D Node-Graph <-> Live Streams Patchbay mode.
    function Graph_Mode (State : View_State) return Boolean;
    procedure Set_Graph_Mode (State : in out View_State; Enabled : Boolean);
+   function Streams_Mode (State : View_State) return Boolean;
+   procedure Set_Streams_Mode (State : in out View_State; Enabled : Boolean);
    function Graph_Zoom (State : View_State) return CuBit.UI.Node_Graphs.Zoom_Percent;
    procedure Tidy_Graph (State : in out View_State; Fit_View : Boolean := True);
    procedure Fit_Graph (State : in out View_State);
@@ -310,6 +315,8 @@ private
       Node_Edit_Hit, Node_Input_Field_Hit, Node_Step_Dec_Hit, Node_Step_Inc_Hit,
       Node_Filter_Hit, Node_Table_Toggle_Hit, Node_Table_Header_Hit, Col_Resize_Hit,
       Node_Resize_Hit, Node_Expand_Hit, Node_Delete_Hit, Graph_Undo_Hit,
+      Streams_Toggle_Hit, Stream_Node_Hit, Stream_Inlet_Hit, Stream_Outlet_Hit,
+      Stream_Wire_Hit,
       Link_Hit,      --  an article's word: First .. Last, the word in the literal
       Page_Hit);     --  an article's next page
    type Hit_Section is (Sec_Header, Sec_Canvas, Sec_Dock, Sec_Overlay);
@@ -362,6 +369,19 @@ private
       Maximum_Links => CCL.Sessions.Maximum_History * 6);
    type Selection_Flags is array (CCL.Sessions.History_Index) of Boolean;
 
+   type Stream_Node_Pos is record
+      Used   : Boolean := False;
+      Name   : String (1 .. 64) := [others => ' '];
+      Len    : Natural range 0 .. 64 := 0;
+      Pinned : Boolean := False;
+      X      : Integer := 0;
+      Y      : Integer := 0;
+      W      : Positive := 248;
+      H      : Positive := 116;
+   end record;
+   type Stream_Pos_Array is
+     array (1 .. CCL.IPC.Client.MAX_ATTACHED_ENDPOINTS) of Stream_Node_Pos;
+
    type View_State is limited record
       Session : CCL.Sessions.Session;
       Meta : Meta_Array := [others => <>];
@@ -392,8 +412,19 @@ private
       Selecting : Boolean := False;
       --  Hybrid 2D Node-Graph Canvas state (CuBit.UI.Node_Graphs toolkit).
       Graph_Mode : Boolean := False;
+      Streams_Mode : Boolean := False;
       Graph_View : CuBit.UI.Node_Graphs.Viewport;
+      Streams_View : CuBit.UI.Node_Graphs.Viewport;
       Graph_Bounds : Rect := (others => 0);
+      Stream_Topology : CCL_IPC_Bindings.Stream_Topology;
+      Stream_Topology_Ver : Interfaces.Unsigned_64 := Interfaces.Unsigned_64'Last;
+      Stream_Nodes : Stream_Pos_Array := [others => <>];
+      Drag_Stream_Node : Natural := 0;
+      Wire_Dragging : Boolean := False;
+      Wire_From_Slot : CCL.IPC.Client.Endpoint_Slot := 0;
+      Wire_From_Port : CCL.IPC.Port_Index := 1;
+      Wire_From_X : Integer := 0;
+      Wire_From_Y : Integer := 0;
       Selected_Node : CCL.Sessions.History_Count := 0;
       Selected_Set  : Selection_Flags := [others => False];
       Drag_Node : CCL.Sessions.History_Count := 0;

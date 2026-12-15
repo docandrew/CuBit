@@ -74,7 +74,8 @@ package body CCL.VM.Verifier_Flow with SPARK_Mode => On is
                Operations.Find_Apply_Operation (Ins.Immediate, Operation, Known);
                if Known then
                   Abstract_Stacks.Peek_At
-                    (State.Values, (if Operation = L.Fold_Items then 2 else 1), Fn_Slot, Stack_Result);
+                    (State.Values, (if Operation in L.Fold_Items | L.Zip_With_Items then 2 else 1),
+                     Fn_Slot, Stack_Result);
                end if;
                if not Known or else Ins.Alternative /= 0 or else
                  Stack_Result /= Abstract_Stacks.Stack_Ok or else Fn_Slot.Kind /= Function_Value or else
@@ -89,12 +90,16 @@ package body CCL.VM.Verifier_Flow with SPARK_Mode => On is
                      Pop_Kind (State, List_Value, Error, Ins.Data_Type);
                      if Operation = L.Fold_Items then
                         Pop_Kind (State, Kind_For_Type (Types, Result), Error, Reference_For_Type (Types, Result));
+                     elsif Operation = L.Zip_With_Items then
+                        Pop_Kind (State, List_Value, Error, Operations.List_Of (Types, D.Parts (1).Payload));
                      end if;
                      Pop_Kind (State, Function_Value, Error, Fn_Slot.Data_Type);
                      case Operation is
-                        when L.Each_Items =>
+                        when L.Each_Items | L.Zip_With_Items =>
                            Push_Kind (State, List_Value, Error, Operations.List_Of (Types, Result));
-                        when L.Where_Items | L.Sort_By_Items =>
+                        when L.Flat_Map_Items =>
+                           Push_Kind (State, List_Value, Error, Result);
+                        when L.Where_Items | L.Sort_By_Items | L.Take_While_Items | L.Drop_While_Items =>
                            Push_Kind (State, List_Value, Error, Ins.Data_Type);
                         when L.Any_Items | L.All_Items =>
                            Push_Kind (State, Boolean_Value, Error);

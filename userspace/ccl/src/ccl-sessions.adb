@@ -174,7 +174,9 @@ package body CCL.Sessions with SPARK_Mode is
    --  so every cell reference becomes a permanent concrete DAG edge.
    function Resolve_Latest_Ref (Item : Session; Source : String) return String is
    begin
-      if Item.Last_Good_Cell = No_Cell or else Source'Length = 0 then
+      if Item.Last_Good_Cell = No_Cell or else Source'Length = 0
+        or else Source'Length > CCL.Language.DEFAULT_SOURCE_ROOM
+      then
          return Source;
       end if;
       declare
@@ -1606,15 +1608,17 @@ package body CCL.Sessions with SPARK_Mode is
          Is_Blank (Text (First + Prefix'Length)));
       P : Natural;
    begin
-      if Starts_With ("(define") or else Starts_With ("(type") then
-         P := First + (if Starts_With ("(define") then 7 else 5);
+      if Starts_With ("(define") or else Starts_With ("(type") or else Starts_With ("(alias") then
+         P := First + (if Starts_With ("(define") then 7
+                       elsif Starts_With ("(alias") then 6
+                       else 5);
          while P <= Last and then Is_Blank (Text (P)) loop P := P + 1; end loop;
          if P > Last then return Result; end if;
          if Text (P) = '(' then
-            if Starts_With ("(type") then return Result; end if;
+            if Starts_With ("(type") or else Starts_With ("(alias") then return Result; end if;
             Result.Kind := Definition_Form;
             P := P + 1;
-         elsif Starts_With ("(type") then
+         elsif Starts_With ("(type") or else Starts_With ("(alias") then
             Result.Kind := Definition_Form;
          else
             Result.Kind := Value_Form;
@@ -2388,14 +2392,18 @@ package body CCL.Sessions with SPARK_Mode is
    begin
       Run_Command (Item, Resolved, Outcome, Handled);
       if not Handled then
-         Prepare (Item, Resolved, Program, Read);
-         Assemble (Item, Program.Data (1 .. Program.Length), Read.Drop_Body, Planned);
-         if Planned.Fits then
-            CCL.Evaluation.Evaluate
-              (CCL.Held_Texts.Image (Planned.Program), Fuel, Item.Catalog, Outcome);
-            Finish (Item, Planned, Read, Outcome);
-         else
+         if Resolved'Length > CCL.Language.DEFAULT_SOURCE_ROOM then
             Too_Large (Outcome);
+         else
+            Prepare (Item, Resolved, Program, Read);
+            Assemble (Item, Program.Data (1 .. Program.Length), Read.Drop_Body, Planned);
+            if Planned.Fits then
+               CCL.Evaluation.Evaluate
+                 (CCL.Held_Texts.Image (Planned.Program), Fuel, Item.Catalog, Outcome);
+               Finish (Item, Planned, Read, Outcome);
+            else
+               Too_Large (Outcome);
+            end if;
          end if;
       end if;
       if not (Handled and then Resolved'Length >= 7
@@ -2432,14 +2440,18 @@ package body CCL.Sessions with SPARK_Mode is
       --  Evaluate the original source, never a truncated history copy.
       Run_Command (Item, Resolved, Outcome, Handled);
       if not Handled then
-         Prepare (Item, Resolved, Program, Read);
-         Assemble (Item, Program.Data (1 .. Program.Length), Read.Drop_Body, Planned);
-         if Planned.Fits then
-            Evaluate (CCL.Held_Texts.Image (Planned.Program), Fuel, Item.Catalog,
-                      Grants, Context, Outcome);
-            Finish (Item, Planned, Read, Outcome);
-         else
+         if Resolved'Length > CCL.Language.DEFAULT_SOURCE_ROOM then
             Too_Large (Outcome);
+         else
+            Prepare (Item, Resolved, Program, Read);
+            Assemble (Item, Program.Data (1 .. Program.Length), Read.Drop_Body, Planned);
+            if Planned.Fits then
+               Evaluate (CCL.Held_Texts.Image (Planned.Program), Fuel, Item.Catalog,
+                         Grants, Context, Outcome);
+               Finish (Item, Planned, Read, Outcome);
+            else
+               Too_Large (Outcome);
+            end if;
          end if;
       end if;
       if not (Handled and then Resolved'Length >= 7
@@ -2477,14 +2489,18 @@ package body CCL.Sessions with SPARK_Mode is
    begin
       Run_Command (Item, Resolved, Outcome, Handled);
       if not Handled then
-         Prepare (Item, Resolved, Program, Read);
-         Assemble (Item, Program.Data (1 .. Program.Length), Read.Drop_Body, Planned);
-         if Planned.Fits then
-            Evaluate (CCL.Held_Texts.Image (Planned.Program), Fuel, Item.Catalog,
-                      Grants, Context, Outcome);
-            Finish (Item, Planned, Read, Outcome);
-         else
+         if Resolved'Length > CCL.Language.DEFAULT_SOURCE_ROOM then
             Too_Large (Outcome);
+         else
+            Prepare (Item, Resolved, Program, Read);
+            Assemble (Item, Program.Data (1 .. Program.Length), Read.Drop_Body, Planned);
+            if Planned.Fits then
+               Evaluate (CCL.Held_Texts.Image (Planned.Program), Fuel, Item.Catalog,
+                         Grants, Context, Outcome);
+               Finish (Item, Planned, Read, Outcome);
+            else
+               Too_Large (Outcome);
+            end if;
          end if;
       end if;
       if not (Handled and then Resolved'Length >= 7

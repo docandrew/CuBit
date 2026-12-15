@@ -1,20 +1,26 @@
 --  Hosted tests of xhci.drv's ring, interrupter, port, boot settle, recovery and role
 --  logic (the pure units the native driver uses), and their SPARK proofs.
 project XHCI_Hotplug_Tests is
-   for Source_Dirs use (".", "../../userspace/services/xhci");
+   for Source_Dirs use (".", "../../userspace/services/xhci", "../../userspace/lib/audio-vst");
    for Source_Files use
      ("ring_tests.adb", "ehb_tests.adb", "port_machine_tests.adb", "recovery_tests.adb",
-      "settle_tests.adb", "xhci_boot_settle.ads", "xhci_registers.ads", "xhci_rings.ads", "xhci_rings.adb",
+      "settle_tests.adb", "usb_audio_midi_tests.adb",
+      "xhci_boot_settle.ads", "xhci_registers.ads", "xhci_rings.ads", "xhci_rings.adb",
       "xhci_port_machine.ads", "xhci_port_machine.adb",
       "xhci_endpoint_recovery.ads", "xhci_endpoint_recovery.adb",
       "xhci_controller_identity.ads", "usb_device_roles.ads",
       "usb_configurations.ads", "usb_configurations.adb",
       "xhci_completions.ads", "xhci_completions.adb",
-      "xhci_ports.ads", "xhci_ports.adb");
+      "xhci_ports.ads", "xhci_ports.adb",
+      "xhci_topology.ads", "xhci_topology.adb",
+      "xhci_isoch.ads", "xhci_isoch.adb",
+      "usb_midi_ring.ads", "usb_midi_ring.adb",
+      "usb_pcm_decode.ads", "usb_pcm_decode.adb",
+      "usb_music_protocol.ads");
    for Object_Dir use "build";
    for Exec_Dir use "build";
    for Main use ("ring_tests.adb", "ehb_tests.adb", "port_machine_tests.adb", "recovery_tests.adb",
-                 "settle_tests.adb");
+                 "settle_tests.adb", "usb_audio_midi_tests.adb");
    package Compiler is
       for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa");
    end Compiler;

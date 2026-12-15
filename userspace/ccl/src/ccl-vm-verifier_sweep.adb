@@ -76,7 +76,9 @@ package body CCL.VM.Verifier_Sweep with SPARK_Mode => On is
 
       case Ins.Op is
          when Push_Integer | Push_Boolean | Add_Integer | Subtract_Integer | Multiply_Integer |
-              Divide_Integer | Modulo_Integer | Equal_Integer | Less_Integer | Less_Equal_Integer |
+              Divide_Integer | Modulo_Integer | Abs_Integer | Bit_And_Integer | Bit_Or_Integer |
+              Bit_Xor_Integer | Shift_Left_Integer | Shift_Right_Integer |
+              Equal_Integer | Less_Integer | Less_Equal_Integer |
               Equal_Boolean | Equal_Character | Not_Boolean | Drop | Check_Range =>
             Verifier_Values.Step_Scalar (Candidate, Ins, State, Error);
          when Make_Variant | Equal_Variant | Project_Field | Make_Node =>

@@ -9,6 +9,7 @@ with Ada.Unchecked_Conversion;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with Memory_Object_ABI;
+with CuBit.Benchmark_Clock;
 with CuBit.Messages; use CuBit.Messages;
 
 package body Mixer is
@@ -165,6 +166,12 @@ package body Mixer is
          end if;
       end loop;
 
+      for I in VST_Inlet_Index loop
+         if VST_Inlets (I).Active then
+            return True;
+         end if;
+      end loop;
+
       return False;
    end hasRunningOutput;
 
@@ -310,6 +317,92 @@ package body Mixer is
          end if;
       end loop;
 
+      --  Accumulate from all active CCL.IPC Stream<AudioBlock_48k> VST inlets
+      for I in VST_Inlet_Index loop
+         if VST_Inlets (I).Active
+           and then System."/=" (VST_Inlets (I).Ring_Addr, System.Null_Address)
+         then
+            declare
+               Ring_View : VST_Audio_Ring.Shared_Ring
+                 with Import, Address => VST_Inlets (I).Ring_Addr;
+               Block     : VST_Audio_Ring.Audio_Block;
+               Avail     : Natural := 0;
+               Taken     : Boolean;
+               Pos       : Natural := 0;
+               Now_TSC   : Unsigned_64;
+            begin
+               --  Wait for a healthy pre-buffer watermark (6 blocks = 8.0 ms)
+               --  before starting playback so HDA never starts half-empty.
+               if not VST_Inlets (I).Primed then
+                  VST_Audio_Ring.Peek_Available (VST_Inlets (I).Consumer, Ring_View, Avail);
+                  if Avail >= VST_Audio_Ring.Mixer_Prebuffer_Blocks then
+                     VST_Inlets (I).Primed := True;
+                  end if;
+               end if;
+
+               if VST_Inlets (I).Primed then
+                  while Pos + VST_Audio_Ring.Block_Frames <= maxFrames loop
+                     VST_Audio_Ring.Try_Take (VST_Inlets (I).Consumer, Ring_View, Block, Taken);
+                     exit when not Taken;
+                     VST_Inlets (I).Blocks_Mixed := VST_Inlets (I).Blocks_Mixed + 1;
+                     if Block.Produced_TSC /= 0 then
+                        Now_TSC := CuBit.Benchmark_Clock.Read_Counter;
+                        if Now_TSC >= Block.Produced_TSC then
+                           CuBit.Timing_Histograms.Add
+                             (VST_Pipeline_Timing, Now_TSC - Block.Produced_TSC);
+                        end if;
+                     end if;
+                     for F in 0 .. VST_Audio_Ring.Block_Frames - 1 loop
+                        declare
+                           Out_Idx : constant Natural := (Pos + F) * 2;
+                        begin
+                           mixBuf (Out_Idx) :=
+                             mixBuf (Out_Idx) + Integer_32 (Block.Samples (F * 2));
+                           mixBuf (Out_Idx + 1) :=
+                             mixBuf (Out_Idx + 1) + Integer_32 (Block.Samples (F * 2 + 1));
+                        end;
+                     end loop;
+                     VST_Inlets (I).Last_L :=
+                       Block.Samples ((VST_Audio_Ring.Block_Frames - 1) * 2);
+                     VST_Inlets (I).Last_R :=
+                       Block.Samples ((VST_Audio_Ring.Block_Frames - 1) * 2 + 1);
+                     Pos := Pos + VST_Audio_Ring.Block_Frames;
+                  end loop;
+
+                  if Pos < maxFrames then
+                     --  Count ANY partial or full underrun honestly, ramp down
+                     --  the final sample cleanly over 32 frames (no hard pop),
+                     --  and re-buffer cleanly before resuming.
+                     VST_Inlets (I).Underruns := VST_Inlets (I).Underruns + 1;
+                     declare
+                        Fade_Frames : constant Natural := Natural'Min (32, maxFrames - Pos);
+                     begin
+                        for F in 0 .. Fade_Frames - 1 loop
+                           declare
+                              Out_Idx : constant Natural := (Pos + F) * 2;
+                              Scale   : constant Integer_32 := Integer_32 (Fade_Frames - F);
+                              Denom   : constant Integer_32 := Integer_32 (Fade_Frames + 1);
+                           begin
+                              mixBuf (Out_Idx) := mixBuf (Out_Idx) +
+                                (Integer_32 (VST_Inlets (I).Last_L) * Scale) / Denom;
+                              mixBuf (Out_Idx + 1) := mixBuf (Out_Idx + 1) +
+                                (Integer_32 (VST_Inlets (I).Last_R) * Scale) / Denom;
+                           end;
+                        end loop;
+                     end;
+                     VST_Inlets (I).Last_L := 0;
+                     VST_Inlets (I).Last_R := 0;
+                     VST_Inlets (I).Primed := False;
+                  end if;
+
+                  if Pos > maxRead then
+                     maxRead := Pos;
+                  end if;
+               end if;
+            end;
+         end if;
+      end loop;
+
       --  Clamp 32-bit mix to 16-bit and always write the full DMA period
       --  so DMA never loops stale data (unread portion is silence from
       --  the cleared mixBuf).
@@ -339,5 +432,139 @@ package body Mixer is
 
       return maxRead;
    end mixPeriod;
+
+   procedure Retire_VST_Slot (I : VST_Inlet_Index) is
+      package MO renames CuBit.Handles.Memory_Objects;
+      Ignore_MO : Memory_Object_ABI.Outcome;
+      Ignore_B  : Boolean;
+   begin
+      if VST_Inlets (I).Active then
+         if System."/=" (VST_Inlets (I).Ring_Addr, System.Null_Address) then
+            declare
+               Ring_View : VST_Audio_Ring.Shared_Ring
+                 with Import, Address => VST_Inlets (I).Ring_Addr;
+            begin
+               VST_Audio_Ring.Mark_Inactive (Ring_View);
+            end;
+         end if;
+         if MO.Valid (VST_Inlets (I).Mem) then
+            Ignore_MO := MO.Unmap (VST_Inlets (I).Mem);
+            Ignore_B := MO.Close (VST_Inlets (I).Mem);
+         end if;
+         VST_Inlets (I) := (others => <>);
+      end if;
+      pragma Unreferenced (Ignore_MO, Ignore_B);
+   end Retire_VST_Slot;
+
+   procedure Attach_VST_Inlet
+     (Owner_PID   : Unsigned_64;
+      Channel_Key : Unsigned_64;
+      Generation  : Unsigned_64;
+      Mem         : CuBit.Handles.Memory_Objects.Memory;
+      Addr        : System.Address;
+      Slot_Out    : out Natural;
+      OK          : out Boolean)
+   is
+      Target : Natural := 0;
+   begin
+      Slot_Out := 0;
+      OK := False;
+
+      --  If Channel_Key = 0 (default re-wire on primary channel), replace any
+      --  existing slot belonging to this same introducer/owner so live re-wiring
+      --  swaps cleanly; non-zero Channel_Key allocates a parallel mix slot.
+      for I in VST_Inlet_Index loop
+         if VST_Inlets (I).Active
+           and then VST_Inlets (I).Owner_PID = Owner_PID
+           and then VST_Inlets (I).Channel_Key = Channel_Key
+         then
+            Retire_VST_Slot (I);
+            Target := I;
+            exit;
+         end if;
+      end loop;
+
+      if Target = 0 then
+         for I in VST_Inlet_Index loop
+            if not VST_Inlets (I).Active then
+               Target := I;
+               exit;
+            end if;
+         end loop;
+      end if;
+
+      if Target = 0 then
+         return;
+      end if;
+
+      VST_Inlets (Target) :=
+        (Active       => True,
+         Owner_PID    => Owner_PID,
+         Channel_Key  => Channel_Key,
+         Generation   => Generation,
+         Mem          => Mem,
+         Ring_Addr    => Addr,
+         Consumer     => VST_Audio_Ring.Block_Rings.New_Consumer,
+         Blocks_Mixed => 0,
+         Underruns    => 0,
+         Primed       => False,
+         Last_L       => 0,
+         Last_R       => 0);
+      Slot_Out := Target;
+      OK := True;
+   end Attach_VST_Inlet;
+
+   procedure Detach_VST_Inlet
+     (Owner_PID  : Unsigned_64;
+      Generation : Unsigned_64)
+   is
+   begin
+      for I in VST_Inlet_Index loop
+         if VST_Inlets (I).Active
+           and then VST_Inlets (I).Owner_PID = Owner_PID
+           and then (Generation = 0 or else VST_Inlets (I).Generation = Generation)
+         then
+            Retire_VST_Slot (I);
+         end if;
+      end loop;
+   end Detach_VST_Inlet;
+
+   function VST_Active_Count return Natural is
+      N : Natural := 0;
+   begin
+      for I in VST_Inlet_Index loop
+         if VST_Inlets (I).Active then
+            N := N + 1;
+         end if;
+      end loop;
+      return N;
+   end VST_Active_Count;
+
+   function VST_Total_Blocks return Unsigned_64 is
+      Total : Unsigned_64 := 0;
+   begin
+      for I in VST_Inlet_Index loop
+         Total := Total + VST_Inlets (I).Blocks_Mixed;
+      end loop;
+      return Total;
+   end VST_Total_Blocks;
+
+   function VST_Total_Underruns return Unsigned_64 is
+      Total : Unsigned_64 := 0;
+   begin
+      for I in VST_Inlet_Index loop
+         Total := Total + VST_Inlets (I).Underruns;
+      end loop;
+      return Total;
+   end VST_Total_Underruns;
+
+   procedure Reset_VST_Stats is
+   begin
+      VST_Pipeline_Timing := CuBit.Timing_Histograms.Empty;
+      for I in VST_Inlet_Index loop
+         VST_Inlets (I).Blocks_Mixed := 0;
+         VST_Inlets (I).Underruns := 0;
+      end loop;
+   end Reset_VST_Stats;
 
 end Mixer;

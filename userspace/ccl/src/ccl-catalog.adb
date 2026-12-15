@@ -63,7 +63,48 @@ is
       Item.Length := Text'Length;
    end Make_Name;
 
+   procedure Make_Operation_Name
+     (Text  : String;
+      Item  : out Bounded_Operation_Name;
+      Valid : out Boolean)
+   is
+   begin
+      Item := (others => <>);
+      Valid := Text'Length in 1 .. MAX_OPERATION_NAME_LENGTH;
+      if not Valid then
+         return;
+      end if;
+
+      if Text (Text'First) = '.' or else Text (Text'Last) = '.' then
+         Valid := False;
+         return;
+      end if;
+      for Position in 0 .. Text'Length - 1 loop
+         if not Valid_Name_Character (Text (Text'First + Position))
+           or else (Position > 0 and then Text (Text'First + Position) = '.'
+                    and then Text (Text'First + Position - 1) = '.')
+         then
+            Valid := False;
+            return;
+         end if;
+         Item.Data (Position + 1) := Text (Text'First + Position);
+      end loop;
+      Item.Length := Text'Length;
+   end Make_Operation_Name;
+
    function Names_Equal (Left, Right : Bounded_Name) return Boolean is
+   begin
+      if Left.Length /= Right.Length then
+         return False;
+      elsif Left.Length = 0 then
+         return True;
+      else
+         return Left.Data (1 .. Left.Length) =
+           Right.Data (1 .. Right.Length);
+      end if;
+   end Names_Equal;
+
+   function Names_Equal (Left, Right : Bounded_Operation_Name) return Boolean is
    begin
       if Left.Length /= Right.Length then
          return False;
@@ -141,7 +182,7 @@ is
       Valid : Boolean;
    begin
       Item := (others => <>);
-      Make_Name (Name, Item.Name, Valid);
+      Make_Operation_Name (Name, Item.Name, Valid);
       if not Valid then
          Error := Invalid_Operation_Name;
       elsif not CCL.Host_Values.Well_Formed (Import) then
@@ -328,13 +369,16 @@ is
 
    --  Interface.Operation as one name, character K (1-based).
    function Qualified_Character
-     (Interface_Name, Operation_Name : Bounded_Name; K : Positive) return Character is
+     (Interface_Name : Bounded_Name; Operation_Name : Bounded_Operation_Name;
+      K : Positive) return Character is
      (if K <= Interface_Name.Length then Interface_Name.Data (K)
       elsif K = Interface_Name.Length + 1 then '.'
       else Operation_Name.Data (K - Interface_Name.Length - 1))
    with Pre => K <= Interface_Name.Length + 1 + Operation_Name.Length;
 
-   function Same_Qualified (A_Interface, A_Operation, B_Interface, B_Operation : Bounded_Name)
+   function Same_Qualified
+     (A_Interface : Bounded_Name; A_Operation : Bounded_Operation_Name;
+      B_Interface : Bounded_Name; B_Operation : Bounded_Operation_Name)
      return Boolean is
      (A_Interface.Length + A_Operation.Length = B_Interface.Length + B_Operation.Length
       and then (for all K in 1 .. A_Interface.Length + 1 + A_Operation.Length =>
@@ -410,7 +454,7 @@ is
 
    function Qualified_Name_Matches
      (Interface_Name : Bounded_Name;
-      Operation_Name : Bounded_Name;
+      Operation_Name : Bounded_Operation_Name;
       Candidate      : String) return Boolean
    is
       Expected : constant Natural :=
@@ -447,7 +491,8 @@ is
       return True;
    end Qualified_Name_Matches;
 
-   function Bare_Name_Matches (Operation_Name : Bounded_Name; Candidate : String) return Boolean is
+   function Bare_Name_Matches
+     (Operation_Name : Bounded_Operation_Name; Candidate : String) return Boolean is
      (Candidate'Length = Operation_Name.Length and then
       (for all K in Candidate'Range =>
          Candidate (K) = Operation_Name.Data (K - Candidate'First + 1)));

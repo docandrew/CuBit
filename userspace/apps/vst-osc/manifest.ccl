@@ -1,0 +1,11 @@
+# Zero-authority isolated PolyBLEP Wave & Musical Note Oscillator plugin.
+# Talks only to its launcher for initial endpoint handoff and peer-to-peer
+# audio ring negotiation (no filesystem, network, display, or HDA authority).
+(Executable_Manifest
+  identity => "com.cubit.vst.osc"
+  version => "0.1.0"
+  requests => [
+    (scheduling "scheduling" 600 5000)
+    (service "launcher" "launcher")
+    (service "logstore" "logstore")]
+  optional => ["scheduling" "logstore"])

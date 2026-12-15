@@ -24,9 +24,12 @@
 --    Offset 0x040: Ring data (bufferSize bytes)
 ------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
+with System;
 with CuBit.Audio_Control;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Audio_Ring;
+with CuBit.Timing_Histograms;
+with VST_Audio_Ring;
 
 package Mixer is
    Master : CuBit.Audio_Control.State;
@@ -177,5 +180,50 @@ package Mixer is
                        periodAddr : Unsigned_64;
                        Slot : Period_Slot;
                        maxFrames  : Natural) return Natural;
+
+   ---------------------------------------------------------------------------
+   --  Typed CCL.IPC Stream<AudioBlock_48k> peer-to-peer inlets
+   --  (Producers.Multiple_Producers: up to MAX_VST_INLETS mixed live into HDA)
+   ---------------------------------------------------------------------------
+   MAX_VST_INLETS : constant := 4;
+   subtype VST_Inlet_Index is Positive range 1 .. MAX_VST_INLETS;
+
+   type VST_Inlet_Info is record
+      Active       : Boolean := False;
+      Owner_PID    : Unsigned_64 := 0;
+      Channel_Key  : Unsigned_64 := 0;
+      Generation   : Unsigned_64 := 0;
+      Mem          : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      Ring_Addr    : System.Address := System.Null_Address;
+      Consumer     : VST_Audio_Ring.Block_Rings.Consumer :=
+        VST_Audio_Ring.Block_Rings.New_Consumer;
+      Blocks_Mixed : Unsigned_64 := 0;
+      Underruns    : Unsigned_64 := 0;
+      Primed       : Boolean := False;
+      Last_L       : Integer_16 := 0;
+      Last_R       : Integer_16 := 0;
+   end record;
+
+   VST_Inlets          : array (VST_Inlet_Index) of VST_Inlet_Info := [others => <>];
+   VST_Pipeline_Timing : CuBit.Timing_Histograms.Histogram := CuBit.Timing_Histograms.Empty;
+
+   procedure Attach_VST_Inlet
+     (Owner_PID   : Unsigned_64;
+      Channel_Key : Unsigned_64;
+      Generation  : Unsigned_64;
+      Mem         : CuBit.Handles.Memory_Objects.Memory;
+      Addr        : System.Address;
+      Slot_Out    : out Natural;
+      OK          : out Boolean);
+
+   procedure Detach_VST_Inlet
+     (Owner_PID  : Unsigned_64;
+      Generation : Unsigned_64);
+
+   function VST_Active_Count return Natural;
+   function VST_Total_Blocks return Unsigned_64;
+   function VST_Total_Underruns return Unsigned_64;
+   procedure Reset_VST_Stats;
 
 end Mixer;

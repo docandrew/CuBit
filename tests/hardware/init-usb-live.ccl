@@ -58,6 +58,8 @@
           cleanup => 1000 idle_backoff => 1))))
   # Dictionary, thesaurus and spelling (docs/lexicon.md).
   (start "lexicon.svc")
+  # Live USB Audio (UAC1/UAC2 Isoch) & USB MIDI 1.0 stream gateway.
+  (start "usb-audio.svc")
   # GPU rendering is a settings grant (desktop.render.gpu, default on);
   # without a supported GPU devmgr refuses the session and Desktop renders
   # in software. One image for every machine (HW-002).

@@ -1,0 +1,17 @@
+# Headless real-time CCL-over-IPC multi-process audio pipeline benchmark:
+# launches 3 isolated zero-authority VST processes (vst-osc, vst-filter, vst-fx),
+# wires & live-rewires them directly into mixer.svc via peer-to-peer CAP_MEMORY
+# Slot_Rings + pure CCL |> expressions, and verifies end-to-end RT latency.
+(Executable_Manifest
+  identity => "com.cubit.bench.audio-ccl"
+  version => "0.1.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "process-manager" "process-manager")
+    (service "launch" "launch")
+    (service "mixer" "mixer")]
+  optional => ["logstore"]
+  may_launch => [
+    (Launch "vst-osc.app")
+    (Launch "vst-filter.app")
+    (Launch "vst-fx.app")])

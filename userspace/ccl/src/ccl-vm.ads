@@ -29,7 +29,7 @@ is
    INSTRUCTION_CEILING  : constant := CCL.Ownership.Bytecode.CODE_CEILING;
    DEFAULT_INSTRUCTIONS : constant := CCL.Ownership.Bytecode.DEFAULT_CODE;
    --  Functions per program ("Functions" below).
-   MAX_FUNCTIONS    : constant := 16;
+   MAX_FUNCTIONS    : constant := 64;
    MAX_STACK_DEPTH  : constant := 64;
    MAX_IMPORTS      : constant := 16;
 
@@ -448,7 +448,14 @@ is
       --  in Data_Type, and for a window the count below it, then suspends
       --  for the host's reader (Waiting_For_Host with Stream_Requested).
       Push_Stream,
-      Stream_View);
+      Stream_View,
+      --  Scalar math & bitwise integer operations.
+      Abs_Integer,
+      Bit_And_Integer,
+      Bit_Or_Integer,
+      Bit_Xor_Integer,
+      Shift_Left_Integer,
+      Shift_Right_Integer);
    for Op_Code use
      (Halt                    => 0,
       Push_Integer            => 1,
@@ -504,7 +511,13 @@ is
       Call_Value              => 51,
       List_Apply              => 52,
       Push_Stream             => 53,
-      Stream_View             => 54);
+      Stream_View             => 54,
+      Abs_Integer             => 55,
+      Bit_And_Integer         => 56,
+      Bit_Or_Integer          => 57,
+      Bit_Xor_Integer         => 58,
+      Shift_Left_Integer      => 59,
+      Shift_Right_Integer     => 60);
    for Op_Code'Size use 8;
 
    type Authority_Class is
@@ -765,8 +778,19 @@ is
       Host_Argument_Out_Of_Bounds,
       Invalid_Bytecode,
       Waiting_For_Host,
+      Needs_Growth,
       Host_Call_Failed,
       No_Result);
+
+   type Rooms is record
+      Nodes : Node_Room_Count := DEFAULT_VALUE_NODES;
+      Slots : Slot_Room_Count := DEFAULT_VALUE_SLOTS;
+      Text : Text_Regions.Byte_Room := DEFAULT_TEXT_BYTES;
+      Strings : Text_Regions.Value_Room_Count := DEFAULT_TEXT_VALUES;
+      Elements : List_Regions.Element_Room := DEFAULT_LIST_ELEMENTS;
+      Lists : List_Regions.Value_Room_Count := DEFAULT_LIST_VALUES;
+   end record;
+   DEFAULT_ROOMS : constant Rooms := (others => <>);
 
    type Execution_Result is record
       Status         : Execution_Status := No_Result;
@@ -812,6 +836,9 @@ is
       --  interpreter, which stops with Waiting_On_Task and is run again).
       Stream_Requested : Boolean := False;
       Stream_Request : CCL.Streams.View_Request := (others => <>);
+      --  Needs_Growth: the next instruction needs larger rooms than the
+      --  machine currently holds; the host grows into Wanted_Rooms and resumes.
+      Wanted_Rooms : Rooms := DEFAULT_ROOMS;
    end record;
 
    --  A machine whose value arena holds Node_Room nodes in Slot_Room slots,
@@ -826,15 +853,6 @@ is
      (Node_Room => DEFAULT_VALUE_NODES, Slot_Room => DEFAULT_VALUE_SLOTS,
       Text_Room => DEFAULT_TEXT_BYTES, String_Room => DEFAULT_TEXT_VALUES,
       Element_Room => DEFAULT_LIST_ELEMENTS, List_Room => DEFAULT_LIST_VALUES);
-   type Rooms is record
-      Nodes : Node_Room_Count := DEFAULT_VALUE_NODES;
-      Slots : Slot_Room_Count := DEFAULT_VALUE_SLOTS;
-      Text : Text_Regions.Byte_Room := DEFAULT_TEXT_BYTES;
-      Strings : Text_Regions.Value_Room_Count := DEFAULT_TEXT_VALUES;
-      Elements : List_Regions.Element_Room := DEFAULT_LIST_ELEMENTS;
-      Lists : List_Regions.Value_Room_Count := DEFAULT_LIST_VALUES;
-   end record;
-   DEFAULT_ROOMS : constant Rooms := (others => <>);
    function Rooms_Of (State : Sized_Machine_State) return Rooms is
      ((State.Node_Room, State.Slot_Room, State.Text_Room, State.String_Room, State.Element_Room,
        State.List_Room));
@@ -1008,9 +1026,10 @@ private
    type Call_Depth is range 0 .. MAX_FUNCTIONS;
    subtype Frame_Index is Call_Depth range 0 .. MAX_FUNCTIONS - 1;
 
-   --  A List_Apply in progress: at most one per live frame level (the main
-   --  body and each call), so the table never needs more entries.
-   MAX_ITERATIONS : constant := MAX_FUNCTIONS + 1;
+   --  A List_Apply in progress: bounded nesting depth of active higher-order
+   --  list iterations (decoupled from MAX_FUNCTIONS so programs may define up
+   --  to MAX_FUNCTIONS functions/lambdas without inflating machine state).
+   MAX_ITERATIONS : constant := 17;
    type Iteration is record
       Active : Boolean := False;
       --  Calling the function for element Position: its result is next.
@@ -1129,6 +1148,10 @@ private
       Waiting_Stream      : Boolean := False;
       Stream_Request      : CCL.Streams.View_Request := (others => <>);
       Stream_Result_Type  : CCL.Types.Type_Reference := CCL.Types.Invalid_Type;
+      --  When True, Continue_Execution_For pauses with Needs_Growth before an
+      --  allocating instruction whose room would be exhausted, letting the
+      --  host grow the machine via Copy_State and resume without side effects.
+      Growable            : Boolean := False;
    end record;
 
    --  Whether Into's rooms hold everything From holds now.

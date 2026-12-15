@@ -73,6 +73,7 @@ package body CCL_Host_Environment is
       if Success then CCL_Metric_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Net_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Git_Bindings.Install (Catalog, Grants, Success); end if;
+      if Success then CCL_IPC_Bindings.Install (Catalog, Grants, Success); end if;
       if not Success then return; end if;
       CCL.Interfaces.Clock.Publish (Catalog, Error);
       Success := Error = CCL.Catalog.Catalog_Valid;
@@ -112,6 +113,7 @@ package body CCL_Host_Environment is
       CCL_Authority_Bindings.Handles (Binding) or else
       CCL_Metric_Bindings.Handles (Binding) or else CCL_Net_Bindings.Handles (Binding) or else
       CCL_Git_Bindings.Handles (Binding) or else
+      CCL_IPC_Bindings.Handles (Binding) or else
       CCL_Agent_Bindings.Handles (Binding));
 
    CLOCK_UNAVAILABLE : constant CuBit.Failures.Failure := CuBit.Failures.Failed
@@ -182,6 +184,8 @@ package body CCL_Host_Environment is
          begin
             CCL_Git_Bindings.Invoke (Binding, Argument, Now, Streams, Reply);
          end;
+      elsif CCL_IPC_Bindings.Handles (Binding) then
+         CCL_IPC_Bindings.Invoke (Binding, Argument, Reply);
       elsif CCL_Agent_Bindings.Handles (Binding) then
          declare
             Clock_Available : Boolean;

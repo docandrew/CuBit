@@ -11,7 +11,7 @@ package body CCL.Call_Context with SPARK_Mode is
       function Space (C : Character) return Boolean is
         (C in ' ' | ASCII.HT | ASCII.CR | ASCII.LF);
       function Name_Character (C : Character) return Boolean is
-        (C in 'a' .. 'z' | '0' .. '9' | '-' | '.');
+        (C in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.');
    begin
       Result := (others => <>);
       if Source'Length > Maximum_Source or else Offset > Source'Length then return; end if;

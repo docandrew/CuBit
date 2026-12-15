@@ -27,8 +27,18 @@ package CuBit.Handles.Endpoint_Objects is
    --  the authority Create takes.
    function Own_Process return Process;
 
+   --  This process's own default endpoint receive right ("self-recv").
+   function Own_Receive_Right return Receive_Right;
+
    --  A new endpoint charged to this process (Own_Process names it).
    function Create (Self : Process; Item : out Receive_Right) return ABI.Outcome;
+
+   --  Mint a badged send capability (CAP_ENDPOINT, RW, optional Grant) for Item.
+   function Mint_Send
+     (Item   : Receive_Right;
+      Badge  : Unsigned_64;
+      Grant  : Boolean;
+      Result : out Endpoint) return ABI.Outcome;
 
    --  Ends the endpoint.
    function Close (Item : Receive_Right) return Boolean;

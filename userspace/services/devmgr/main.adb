@@ -138,6 +138,7 @@ with XHCI_Bring_Up_Report;
 with XHCI_Controller_Identity;
 with Domain_Identities;
 with USB_CCID_Protocol;
+with USB_Music_Protocol;
 with Intel_GPU_Probe;
 with Intel_GPU_Display_Pages;
 with Intel_GPU_Pipe_Pages;
@@ -10756,6 +10757,53 @@ begin
                   xhciDiagnostics.interruptMode :=
                     CuBit.Devices.Interrupt_Polling;
             end case;
+         end;
+      elsif msg.tag.label = USB_Music_Protocol.Op_Devmgr_Get_USB_Music then
+         declare
+            Wanted     : constant Unsigned_64 := msg.words (0);
+            Total_XHCI : Natural := 0;
+            Picked     : Natural := 0;
+            Sent_OK    : Boolean;
+         begin
+            if msg.senderDomain /= Domain_Identities.System_Domain then
+               ret := reply
+                    (from,
+                     (tag => (label => CuBit.Devices.REPLY_ERROR,
+                              length => 1, protocol => 0, ipc => <>, reserved => 0),
+                      authorityTag => 0,
+                      words => [0 => USB_Music_Protocol.Err_Unauthorized, others => 0],
+                      senderDomain => <>));
+            else
+               for I in 1 .. inventoryCount loop
+                  if instances (I).Child /= DL.No_Child
+                    and then Bound_To (I, "xhci.drv")
+                  then
+                     if Unsigned_64 (Total_XHCI) = Wanted then
+                        Picked := I;
+                     end if;
+                     Total_XHCI := Total_XHCI + 1;
+                  end if;
+               end loop;
+               if Picked /= 0 then
+                  Sent_OK := Answer_With
+                    (from,
+                     [0 => Unsigned_64 (Total_XHCI), 1 => 1, others => 0],
+                     2,
+                     H.Badged
+                       (DL.Mailbox (instances (Picked).Child),
+                        H.Read_Write,
+                        USB_Music_Protocol.Music_Badge));
+                  pragma Unreferenced (Sent_OK);
+               else
+                  ret := reply
+                       (from,
+                        (tag => (label => REPLY_OK,
+                                 length => 2, protocol => 0, ipc => <>, reserved => 0),
+                         authorityTag => 0,
+                         words => [0 => Unsigned_64 (Total_XHCI), 1 => 0, others => 0],
+                         senderDomain => <>));
+               end if;
+            end if;
          end;
       elsif msg.tag.label = USB_CCID_Protocol.Op_Devmgr_Get_CCID then
          declare

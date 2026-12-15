@@ -1,0 +1,4 @@
+(Component name => "vst-fx" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/ccl/src" "userspace/lib/audio-vst" "userspace/lib/audio-vst/native"]
+    language => Ada_Language.Ada_2022)))

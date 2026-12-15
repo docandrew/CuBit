@@ -14,7 +14,9 @@ private package CCL.VM.Verifier_Values with SPARK_Mode => On is
      (Candidate : Sized_Program; Ins : Instruction; State : in out Abstract_State; Error : in out Validation_Error)
      with Global => null,
           Pre => Ins.Op in Push_Integer | Push_Boolean | Add_Integer | Subtract_Integer | Multiply_Integer |
-                   Divide_Integer | Modulo_Integer | Equal_Integer | Less_Integer | Less_Equal_Integer |
+                   Divide_Integer | Modulo_Integer | Abs_Integer | Bit_And_Integer | Bit_Or_Integer |
+                   Bit_Xor_Integer | Shift_Left_Integer | Shift_Right_Integer |
+                   Equal_Integer | Less_Integer | Less_Equal_Integer |
                    Equal_Boolean | Equal_Character | Not_Boolean | Drop | Check_Range,
           Post => (if Error'Old /= Valid then Error = Error'Old);
 

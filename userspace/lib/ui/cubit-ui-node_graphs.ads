@@ -162,8 +162,10 @@ package CuBit.UI.Node_Graphs is
       Fill   : Color;
       Hot    : Boolean := False);
 
-   --  Smooth cubic Bezier curve from (X1, Y1) to (X2, Y2) with drop shadow,
-   --  midpoint directional chevron, and circular end sockets.
+   --  Smooth cubic Bezier curve from (X1, Y1) to (X2, Y2) with soft glow,
+   --  drop shadow, midpoint directional chevron, and circular end sockets.
+   --  When Dip_Y /= 0, drapes as a C1-smooth two-arc patch cord through
+   --  ((X1 + X2) / 2, Dip_Y) so skip-column cables arc gracefully below cards.
    procedure Draw_Bezier_Wire
      (C          : Canvas;
       Bounds     : Rect;
@@ -171,7 +173,8 @@ package CuBit.UI.Node_Graphs is
       X2, Y2     : Integer;
       Wire_Color : Color;
       Hot        : Boolean := False;
-      Show_Ports : Boolean := True);
+      Show_Ports : Boolean := True;
+      Dip_Y      : Integer := 0);
 
    --  Draw a world-space translucent boundary / membrane / Venn-diagram region
    --  with a floating 3D beveled title pill. Multiple overlapping Boundary_Venn

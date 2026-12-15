@@ -430,7 +430,9 @@ begin
                   (if XHCI.Has_Mouse then "1" else "0") & " storage=" &
                   (if XHCI.Has_Storage then "1" else "0") & " disk=" &
                   (if XHCI.Has_Disk then "1" else "0") & " ccid=" &
-                  (if XHCI.Has_CCID then "1" else "0") & " ports=" &
+                  (if XHCI.Has_CCID then "1" else "0") & " audio=" &
+                  (if XHCI.Has_Audio_In or else XHCI.Has_Audio_Out then "1" else "0") & " midi=" &
+                  (if XHCI.Has_MIDI then "1" else "0") & " ports=" &
                   Image (Unsigned_64 (XHCI.Port_Count)) & " connected=" &
                   Image (Unsigned_64 (XHCI.Connected_Port_Count)));
    Boot_Log.Line ("xhci: " & Location & " bring-up complete (" &

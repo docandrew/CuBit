@@ -104,6 +104,9 @@ package CCL.Host_Values with SPARK_Mode => On is
       -- repurpose persistence schema keys or program-local ownership tags.
       Authority : CCL.VM.Authority_Class := CCL.VM.No_Authority;
       Binding : Interfaces.Unsigned_32 := 0;
+      --  The argument is a stream of Argument (with Argument_Schema): the
+      --  caller passes a live typed Stream<T> handle (Integer_Value).
+      Argument_Stream : Boolean := False;
       --  The result is a stream of Result (with Result_Schema): the host
       --  opens it in the session's table and replies with its handle, an
       --  Integer_Value (docs/ccl-streams.md).
@@ -167,12 +170,16 @@ package CCL.Host_Values with SPARK_Mode => On is
       (if Item.Argument = Resource_Value then Item.Ownership_Argument and
          Item.Transfer /= CCL.Imports.Copy_Argument) and
       Item.Result /= Handler_Value and
+      (if Item.Argument_Stream then
+         Item.Argument in Integer_Value | Boolean_Value | Text_Value | Object_Value and
+         not Has_Resources (Item) and not Item.Ownership_Argument) and
       (if Item.Result_Stream or Item.Result_Task then
          Item.Result in Integer_Value | Boolean_Value | Text_Value | Object_Value and
          not Has_Resources (Item) and not Item.Ownership_Argument) and
       not (Item.Result_Stream and Item.Result_Task));
    function Scalar_Only (Item : Import_Declaration) return Boolean is
      (Well_Formed (Item) and not Has_Resources (Item) and Item.Argument in Integer_Value | Boolean_Value and
+      not Item.Argument_Stream and
       Item.Result in Integer_Value | Boolean_Value and not Item.Result_Stream);
    procedure To_Bytecode
      (Item : Import_Declaration; Types : CCL.Types.Registry;
