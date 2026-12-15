@@ -1,0 +1,40 @@
+# The repository's AArch64 build parameters for CCL build (docs/ccl-build.md):
+# the AArch64 cross-toolchain pins and what every native AArch64 program shares.
+# Selected with `ccl-build --params build-params-aarch64.ccl --catalog build-catalog-aarch64.ccl --build-dir build-aarch64`.
+(Parameters
+  toolchains => [
+    # On Linux: placeholder AArch64 cross-toolchain pin; supply the host's
+    # hash and --import when building AArch64 natively on Linux.
+    (Host_Toolchains Build_Host.Linux
+      (Toolchain "gnat-15.3.0-aarch64-linux-musl"
+        "0000000000000000000000000000000000000000000000000000000000000000"
+        prefix => "aarch64-unknown-linux-musl-")
+      (Toolchain "binutils-2.46-aarch64"
+        "0000000000000000000000000000000000000000000000000000000000000000" prefix => "")
+      (Manifest_Tool.Checkout "userspace/ccl/build/manifest/ccl-manifest"))
+    # On Darwin (aarch64-darwin): GCC/GNAT 15.3 AArch64 cross-compiler and
+    # binutils 2.46 from nixpkgs (CUBIT_AARCH64_GNAT, CUBIT_AARCH64_BINUTILS).
+    (Host_Toolchains Build_Host.Darwin
+      (Toolchain "gnat-15.3.0-aarch64-linux-musl"
+        "be860b9eaac7a81ab6b9415f7afae0cc1257622ec2aa1097368d8bfc07fb05b8"
+        prefix => "aarch64-unknown-linux-musl-")
+      (Toolchain "binutils-2.46-aarch64"
+        "2300ca9c7a79e8227e91981721446d075762ee52d4b569e4fc2b5248104a6935" prefix => "")
+      (Manifest_Tool.Checkout "userspace/ccl/build/manifest/ccl-manifest"))]
+  runtime => "userspace/runtime-aarch64"
+  manifest_schema => "userspace/ccl/interfaces/executable-manifest.ccl"
+  process_manager_catalog => "userspace/ccl/catalogs/native-runtime-services.ccl"
+  device_manager_catalog => "userspace/ccl/catalogs/driver-services.ccl"
+  # Native CuBit AArch64 EL0 code: NEON/FP is enabled at EL0 (so no
+  # -mgeneral-regs-only, unlike the kernel), not position independent.
+  # --eh-frame-hdr: the unwinder's search table over .eh_frame, which a
+  # static link leaves out unless asked (zero-cost exceptions, EXC-001).
+  target => ["-fno-pic"]
+  binder => ["-d_C" "-nostdlib"]
+  linker => [(Link_Argument.Text "-nostdlib") (Link_Argument.Text "-static")
+             (Link_Argument.Text "-no-pie") (Link_Argument.Text "-Wl,--eh-frame-hdr")
+             (Link_Argument.Text "-Wl,-z,max-page-size=4096")
+             (Link_Argument.Text "-Wl,-z,stack-size=16777216")
+             (Link_Argument.Text "-lgnat-user") (Link_Argument.Text "-T")
+             (Link_Argument.File "userspace/c/link.ld") (Link_Argument.File "userspace/c/build-aarch64/crt0.o")
+             Link_Argument.Manifest_Object])

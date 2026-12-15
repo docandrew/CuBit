@@ -94,9 +94,13 @@ EXCLUDED = (
 )
 
 
-# The one program entry, and the files that may define a _start of their
-# own, each with why (named one by one, never a pattern).
+# The one program entry (one per architecture), and the files that may
+# define a _start of their own, each with why (named one by one, never a pattern).
 START_SOURCE = 'userspace/runtime/start/cubit_start.S'
+START_SOURCES = (
+    START_SOURCE,
+    'userspace/runtime/start/cubit_start_aarch64.S',
+)
 OWN_ENTRY = {
     # The binutils test's input: a Linux reference program assembled and
     # linked by as/ld on CuBit and compared with Linux's output.
@@ -111,7 +115,7 @@ START_DEFINITION = re.compile(r'(^|[\s"])(_start\s*:|\.(globl|global|weak)\s+_st
 
 def check_entry(rel, text):
     """A _start defined outside the shared entry."""
-    if rel == START_SOURCE or rel in OWN_ENTRY:
+    if rel in START_SOURCES or rel in OWN_ENTRY:
         return []
     return [(rel, text.count('\n', 0, match.start()) + 1,
              f'_start defined here: include {START_SOURCE} instead')
@@ -129,14 +133,8 @@ def ada_constant(text, name):
 
 
 def check_start_constants(root):
-    """cubit_start.S's constants equal the Ada declarations they copy."""
+    """cubit_start*.S's constants equal the Ada declarations they copy."""
     findings = []
-    start = root / START_SOURCE
-    if not start.is_file():
-        return [(START_SOURCE, 0, 'the shared program entry is missing')]
-    text = start.read_text()
-    sets = {m.group(1): int(m.group(2), 0)
-            for m in re.finditer(r'\.set\s+(\w+),\s*(0x[0-9A-Fa-f]+|[0-9]+)', text)}
     gnat = root / 'userspace/runtime/gnat'
     try:
         block = (gnat / 'cubit-launch_block.adb').read_text()
@@ -162,14 +160,23 @@ def check_start_constants(root):
     name = number(tables, 'Maximum_Name_Bytes')
     if None not in (header, entries, fixed, name):
         expected['CUBIT_MAXIMUM_TABLE_BYTES'] = str(int(header) + int(entries) * (int(fixed) + int(name)))
-    for constant, value in expected.items():
-        if value is None or not value.strip().isdigit():
-            findings.append((START_SOURCE, 0, f'{constant}: cannot find the Ada value it copies'))
-        elif constant not in sets:
-            findings.append((START_SOURCE, 0, f'{constant} is not set'))
-        elif sets[constant] != int(value):
-            findings.append((START_SOURCE, 0, f'{constant} is {sets[constant]:#x}, the Ada '
-                             f'declaration says {int(value):#x}'))
+
+    for source in START_SOURCES:
+        start = root / source
+        if not start.is_file():
+            findings.append((source, 0, 'the shared program entry is missing'))
+            continue
+        text = start.read_text()
+        sets = {m.group(1): int(m.group(2), 0)
+                for m in re.finditer(r'\.set\s+(\w+),\s*(0x[0-9A-Fa-f]+|[0-9]+)', text)}
+        for constant, value in expected.items():
+            if value is None or not value.strip().isdigit():
+                findings.append((source, 0, f'{constant}: cannot find the Ada value it copies'))
+            elif constant not in sets:
+                findings.append((source, 0, f'{constant} is not set'))
+            elif sets[constant] != int(value):
+                findings.append((source, 0, f'{constant} is {sets[constant]:#x}, the Ada '
+                                 f'declaration says {int(value):#x}'))
     return findings
 
 
@@ -371,6 +378,7 @@ def self_test():
     ]
     entry_good = [
         (START_SOURCE, '    .global _start\n_start:'),
+        ('userspace/runtime/start/cubit_start_aarch64.S', '    .global _start\n_start:'),
         ('userspace/rust/cubit/src/thread.rs', 'extern "C" fn thread_start<T>(start: *mut Start<T>) -> ! {'),
         ('userspace/c/crt0.S', '    .include "cubit_start.S"\n__cubit_language_start:'),
     ]

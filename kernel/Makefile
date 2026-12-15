@@ -4123,8 +4123,147 @@ run-aarch64: $(BOOT_IMG_AARCH64)
 		-serial file:serial_output_aarch64.log \
 		-no-reboot
 
+# ==============================================================================
+# AArch64 Milestone 3 Userspace Runtime, Libc, Initrd Services, Shell, & Disk
+# ==============================================================================
+
+STAGED_AARCH64 := build-aarch64/staged
+UNSTAGED_AARCH64 := build-aarch64/unstaged
+define stage_aarch64
+@mkdir -p $(STAGED_AARCH64) isodir-aarch64/boot
+@if [ -e isodir-aarch64/boot/$(2) ] && cmp -s $(1) $(STAGED_AARCH64)/$(2); then :; else \
+  echo "stage-aarch64 $(2)"; cp $(1) $(STAGED_AARCH64)/$(2).new && cp $(1) isodir-aarch64/boot/$(2) && mv $(STAGED_AARCH64)/$(2).new $(STAGED_AARCH64)/$(2); fi
+endef
+
+USER_AARCH64_CC = $(KERNEL_AARCH64_GCC) -B$(CUBIT_AARCH64_BINUTILS)/bin/
+USER_AARCH64_AR = $(CUBIT_AARCH64_BINUTILS)/bin/ar
+USER_AARCH64_OBJCOPY = $(CUBIT_AARCH64_BINUTILS)/bin/objcopy
+export CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG := --config=$(abspath ../userspace/toolchain/gnat-15-aarch64.cgpr) \
+	-XCUBIT_AARCH64_GNAT=$(CUBIT_AARCH64_GNAT) -XCUBIT_AARCH64_BINUTILS=$(CUBIT_AARCH64_BINUTILS) \
+	-XCUBIT_GPRBIND=$(GPRBUILD_LIBEXEC)/gprbind -XCUBIT_GPRLIB=$(GPRBUILD_LIBEXEC)/gprlib \
+	-XCUBIT_RUNTIME=$(abspath ../userspace/runtime-aarch64) -XCUBIT_SOURCE_ROOT=$(abspath ..)
+USER_AARCH64_GPRBUILD = $(ALR) gprbuild $(CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG) \
+	-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+USER_AARCH64_GPRLS = $(ALR) gprls -d -s $(CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG) \
+	-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+
+.PHONY: print-native-aarch64-gprbuild-config
+print-native-aarch64-gprbuild-config:
+	@echo $(CUBIT_NATIVE_AARCH64_GPRBUILD_CONFIG)
+
+GPR_AARCH64_STEP_VARIABLES := CUBIT_AARCH64_GNAT CUBIT_AARCH64_BINUTILS CUBIT_SPARK_CRATES CBOR_ADA_SRC CUBIT_DISPLAY_TEST_MODE \
+	CUBIT_GPU_TEST_MODE CUBIT_COMPOSITOR CUBIT_COMPOSITOR_TIMING CUBIT_COMPOSITOR_STORAGE CUBIT_DESKTOP_FAULT \
+	CUBIT_INPUT_OVERLAY CUBIT_NVME_IO_PROFILE CUBIT_MESA_BUILD CUBIT_MESA_BUNDLE CUBIT_MESA_SOURCE CUBIT_MESA_CACHE
+GPR_AARCH64_STEP_INPUTS = build-aarch64/gpr-step.args $(wildcard ../userspace/runtime-aarch64/adalib/*) ../userspace/c/build-aarch64/crt0.o \
+	../userspace/c/link.ld $(wildcard ../userspace/rust/build-aarch64/font-native/libcubit_fonts.a) \
+	$(wildcard ../userspace/ccl/catalogs/*.ccl ../userspace/ccl/interfaces/*) $(CCL_MANIFEST_TOOL) \
+	../userspace/toolchain/gnat-15-aarch64.cgpr ../flake.lock ../flake.nix
+build-aarch64/gpr-step.args: FORCE
+	@mkdir -p build-aarch64
+	@printf '%s\n' $(foreach v,$(GPR_AARCH64_STEP_VARIABLES),'$(v)=$($(v))') > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+
+PORT_AARCH64_INPUTS = $(LIBC_AARCH64_STAMP) $(CCL_MANIFEST_TOOL) ../userspace/ccl/catalogs/native-runtime-services.ccl \
+	$(wildcard ../userspace/runtime/gnat/*.ad? ../userspace/runtime-aarch64/gnat/*.ad? ../userspace/libc/ada/*.ad? ../userspace/libc/ada-aarch64/*.ad? ../shared/*/*.ad?) \
+	../userspace/libc/libc-ada.adc ../flake.lock ../flake.nix
+
+CCL_BUILD_AARCH64 = $(CCL_BUILD_TOOL) build --store $(CCL_BUILD_STORE) --source-root $(abspath ..) \
+	--params ../build-params-aarch64.ccl --catalog ../build-catalog-aarch64.ccl --build-dir build-aarch64 \
+	--import gnat-15.3.0-aarch64-linux-musl=$(CUBIT_AARCH64_GNAT) \
+	--import binutils-2.46-aarch64=$(CUBIT_AARCH64_BINUTILS) \
+	--signing $(CUBIT_SIGNING) --out $(abspath ..)
+
+SIGN_PROGRAMS_AARCH64 = CUBIT_BINUTILS=$(CUBIT_AARCH64_BINUTILS) $(ALR) python3 ../tools/sign_programs.py \
+	isodir-aarch64/boot --signing $(CUBIT_SIGNING) --sign-tool $(CCL_SIGN_TOOL) \
+	--debug-dir debug-aarch64 --exclude cubit_kernel_aarch64
+
+define compile_manifest_aarch64_with
+mkdir -p $(3)/generated $(3)/generated.new
+../userspace/ccl/build/manifest/ccl-manifest $(1) $(2)/manifest.ccl --startup-output $(3)/generated.new/startup.ads > $(3)/manifest.S.new
+for f in $(3)/generated.new/*; do \
+  if cmp -s $$f $(3)/generated/$${f##*/}; then rm $$f; else mv $$f $(3)/generated/; fi; done
+if cmp -s $(3)/manifest.S.new $(3)/manifest.S; then rm $(3)/manifest.S.new; \
+  else mv $(3)/manifest.S.new $(3)/manifest.S; fi
+[ $(3)/manifest.o -nt $(3)/manifest.S ] || $(USER_AARCH64_CC) -c $(3)/manifest.S -o $(3)/manifest.o
+endef
+
+define compile_driver_manifest_aarch64
+$(call compile_manifest_aarch64_with,../userspace/ccl/catalogs/driver-services.ccl,$(1),$(1)/build-aarch64)
+endef
+
+define compile_ccl_manifest_aarch64
+$(call compile_manifest_aarch64_with,../userspace/ccl/catalogs/native-runtime-services.ccl,$(1),$(1)/build-aarch64)
+endef
+
+define ccl_program_aarch64
+build-aarch64/ccl/$(2).stamp: $$(CCL_STEP_INPUTS) ../build-params-aarch64.ccl ../build-catalog-aarch64.ccl | ccl-build user_runtime_aarch64 ccl-manifest $(3)
+	@mkdir -p build-aarch64/ccl $(1)/build-aarch64
+	$$(CCL_BUILD_AARCH64) --jobs $$(CCL_BUILD_JOBS) --inputs build-aarch64/ccl/$(2).inputs $(1)/component.ccl
+	@{ printf '%s: \\\n' $$@; sed 's|.*|  ../& \\|' build-aarch64/ccl/$(2).inputs; echo; \
+	  sed 's|.*|../&:|' build-aarch64/ccl/$(2).inputs; } > build-aarch64/ccl/$(2).d
+	@touch $$@
+-include build-aarch64/ccl/$(2).d
+$(1)/build-aarch64/$(2): build-aarch64/ccl/$(2).stamp ;
+isodir-aarch64/boot/$(2): $(1)/build-aarch64/$(2)
+	@mkdir -p $$(@D)
+	cp $$< $$@
+endef
+
+UNWINDER_AARCH64_OBJECTS := unwind-dw2.o unwind-dw2-fde-dip.o \
+	__aarch64_have_sme.o __arm_tpidr2_save.o __arm_za_disable.o
+LIBGCC_AARCH64_ATOMIC_PATTERN := ^(cas|swp|ldadd|ldclr|ldeor|ldset)_[0-9]+_[0-9]+\.o$$
+
+.PHONY : user_runtime_aarch64 libc_aarch64
+user_runtime_aarch64: build-aarch64/gate/user_runtime.stamp
+build-aarch64/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../userspace/allocator ../shared -type d \
+		\( -name 'build*' -o -name adalib \) -prune -o -type f -print) \
+		$(if $(wildcard ../userspace/runtime-aarch64),$(shell find ../userspace/runtime-aarch64 -type d \( -name 'build*' -o -name adalib \) -prune -o -type f -print)) \
+		$(wildcard ../userspace/c/*.S ../userspace/c/*.h ../userspace/c/Makefile ../userspace/c/link.ld) \
+		../userspace/toolchain/gnat-15-aarch64.cgpr $(HOST_TOOL_INPUTS)
+	$(check_kernel_aarch64_gnat)
+	$(ALR) $(MAKE) -C ../userspace/c ARCH=aarch64 build-aarch64/crt0.o
+	mkdir -p ../userspace/runtime-aarch64/build/unwinder ../userspace/runtime-aarch64/adalib
+	$(USER_AARCH64_GPRBUILD) -p -P ../userspace/runtime/user_runtime_aarch64.gpr
+	$(USER_AARCH64_GPRBUILD) -p -P ../userspace/allocator/allocator_native_aarch64.gpr
+	cp ../userspace/runtime-aarch64/adalib/libgnat-user.a ../userspace/runtime-aarch64/adalib/libgnat-user.a.new
+	$(USER_AARCH64_AR) rcs ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/allocator/build/native-objects-aarch64/*.o
+	$(USER_AARCH64_CC) -c -O2 -g -fno-pic -fexceptions \
+	  -ffile-prefix-map=$(abspath ..)=. -DIN_RTS -DSTANDALONE -DGXX_EH_INTEROP=0 \
+	  -Dabort=__cubit_unwind_abort -I../userspace/runtime-aarch64/gnat -I../userspace/runtime/gnat \
+	  ../userspace/runtime/gnat/raise-gcc.c -o ../userspace/runtime-aarch64/build/unwinder/raise-gcc.o
+	$(USER_AARCH64_AR) rcs ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/build/unwinder/raise-gcc.o
+	cd ../userspace/runtime-aarch64/build/unwinder && $(USER_AARCH64_AR) x $$($(USER_AARCH64_CC) -print-file-name=libgcc_eh.a) $(UNWINDER_AARCH64_OBJECTS)
+	for object in $(UNWINDER_AARCH64_OBJECTS); do \
+	  $(USER_AARCH64_OBJCOPY) --redefine-syms=../userspace/runtime/unwinder-symbols.txt \
+	    ../userspace/runtime-aarch64/build/unwinder/$$object ../userspace/runtime-aarch64/build/unwinder/cubit-$$object || exit 1; \
+	done
+	$(USER_AARCH64_AR) rcs ../userspace/runtime-aarch64/adalib/libgnat-user.a.new $(addprefix ../userspace/runtime-aarch64/build/unwinder/cubit-,$(UNWINDER_AARCH64_OBJECTS))
+	cd ../userspace/runtime-aarch64/build/unwinder && \
+	  libgcc=$$($(USER_AARCH64_CC) -print-libgcc-file-name) && \
+	  atomic_objs=$$($(USER_AARCH64_AR) t "$$libgcc" | grep -E '$(LIBGCC_AARCH64_ATOMIC_PATTERN)') && \
+	  $(USER_AARCH64_AR) x "$$libgcc" $$atomic_objs && \
+	  $(USER_AARCH64_AR) rcs ../../adalib/libgnat-user.a.new $$atomic_objs
+	if cmp -s ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/adalib/libgnat-user.a; then \
+	  rm ../userspace/runtime-aarch64/adalib/libgnat-user.a.new; else \
+	  mv ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/adalib/libgnat-user.a; fi
+	@mkdir -p $(@D) && touch $@
+
+LIBC_AARCH64_STAMP := ../userspace/libc/build-aarch64/.built
+LIBC_AARCH64_INPUTS := $(shell find ../userspace/libc -path '../userspace/libc/build*' -prune -o -type f -print) \
+	$(wildcard ../userspace/runtime/gnat/*.ad? ../userspace/runtime-aarch64/gnat/*.ad? \
+		../userspace/runtime/start/* ../userspace/allocator/src/*.ad? \
+		../userspace/allocator/process/*.ad? ../userspace/runtime-aarch64/allocator/*.ad? ../shared/*/*.ad?) \
+	../flake.lock ../flake.nix
+libc_aarch64: $(LIBC_AARCH64_STAMP)
+$(LIBC_AARCH64_STAMP): $(LIBC_AARCH64_INPUTS)
+	$(check_kernel_aarch64_gnat)
+	ARCH=aarch64 bash ../userspace/libc/build.sh
+	touch $@
+
 
 .PHONY: clean-aarch64
 clean-aarch64:
-	-rm -rf build-aarch64 debug-aarch64 runtime_aarch64/adalib
+	-rm -rf build-aarch64 debug-aarch64 runtime_aarch64/adalib \
+		../userspace/runtime-aarch64/build ../userspace/runtime-aarch64/adalib \
+		../userspace/allocator/build/native-objects-aarch64 ../userspace/allocator/build/native-lib-aarch64
 	-rm -f cubit_kernel_aarch64 cubit_kernel_aarch64.map cubit_boot_aarch64.img

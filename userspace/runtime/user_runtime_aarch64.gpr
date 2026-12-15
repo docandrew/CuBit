@@ -1,0 +1,30 @@
+library project User_Runtime_AArch64 extends "user_runtime.gpr" is
+    for Source_Dirs use ("../runtime-aarch64/gnat");
+
+    for Object_Dir use "../runtime-aarch64/build";
+
+    for Runtime ("Ada") use "../runtime-aarch64";
+
+    package Compiler is
+        for Default_Switches ("Ada") use
+        (
+            "-O2",
+            "-mno-outline-atomics",
+            "-fno-pic",
+            "-I-"
+        );
+
+        for Switches ("a-tags.adb") use
+          Compiler'Default_Switches ("Ada") & ("-fno-tree-loop-distribute-patterns");
+        for Switches ("cubit-unwinder_support.adb") use
+          Compiler'Default_Switches ("Ada") & ("-fno-tree-loop-distribute-patterns");
+        for Switches ("cubit-string.adb") use
+          Compiler'Default_Switches ("Ada") & ("-fno-tree-loop-distribute-patterns");
+        for Switches ("s-traceb.adb") use
+          Compiler'Default_Switches ("Ada") & ("-fno-optimize-sibling-calls");
+    end Compiler;
+
+    for Library_Kind use "static";
+    for Library_Name use "gnat-user";
+    for Library_Dir use "../runtime-aarch64/adalib";
+end User_Runtime_AArch64;
