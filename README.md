@@ -94,6 +94,24 @@ works:
 
     make -C kernel run-desktop QEMU_ACCEL=
 
+macOS (Apple Silicon / `aarch64-darwin`)
+----------------------------------------
+`nix develop` supports `aarch64-darwin` natively using Determinate Nix (or Nix
+with flakes enabled), providing the `x86_64-unknown-linux-musl` cross toolchain
+and building `cubit-boot`, the kernel, userspace, and Mesa natively on macOS.
+Inside `nix develop`, the same workflow applies:
+
+    make -C kernel signing-key
+    export CUBIT_SIGNING=~/.config/cubit/signing
+    make -C kernel world
+    make -C kernel run          # or: make -C kernel run-desktop
+
+On Apple Silicon macOS, `run` and `run-desktop` default to QEMU's Cocoa display
+(`cocoa`), CoreAudio (`coreaudio`), and multi-threaded TCG software emulation
+(`tcg,thread=multi`, without `+invtsc`), so guest execution is slower than
+native x86-64 KVM. `gnatprove` (`make -C kernel prove` / SPARK proofs) remains
+Linux-only.
+
 Other ways to run it
 --------------------
 

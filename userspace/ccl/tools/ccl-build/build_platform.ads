@@ -22,7 +22,7 @@ package Build_Platform is
 
    --  The host this body runs on, which selects the toolchains a build
    --  runs its steps with (build-params.ccl's toolchains, by host).
-   type Build_Host is (Linux, CuBit);
+   type Build_Host is (Linux, Darwin, CuBit);
    function This_Host return Build_Host;
 
    --  Whether a tree imported from Path (a Toolchain's, or a fetched

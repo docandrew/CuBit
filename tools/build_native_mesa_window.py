@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from host_toolchain import binutils_tool
 
 
 def digest(path):
@@ -59,7 +60,8 @@ def main():
                      build / 'native/compile_commands.json',
                      verifier_tools / 'verify_native_mesa_build.py',
                      verifier_tools / 'verify_mesa_service_bundle.py',
-                     verifier_tools / 'native_mesa_targets.py'):
+                     verifier_tools / 'native_mesa_targets.py',
+                     verifier_tools / 'host_toolchain.py'):
             track(path)
         if args.continued:
             track(build / 'continuation.json')
@@ -78,13 +80,14 @@ def main():
             objects.append(obj)
         with (output / 'window-manifest.S').open('w') as stream:
             run([manifest_tool, catalog, manifest], stream)
-        run(['as', '--64', output / 'window-manifest.S', '-o', output / 'window-manifest.o'])
+        run([binutils_tool('as'), '--64', output / 'window-manifest.S', '-o', output / 'window-manifest.o'])
         elf = output / 'native-mesa-window.app'
         run([*prefix, *objects, *flags, '--manifest', output / 'window-manifest.o', '-o', elf])
-        if subprocess.check_output(['nm', '-u', str(elf)], text=True).strip():
+        nm_tool = binutils_tool('nm')
+        if subprocess.check_output([nm_tool, '-u', str(elf)], text=True).strip():
             raise ValueError('unresolved fixture symbols')
         symbols = {line.split()[-1] for line in subprocess.check_output(
-            ['nm', '--defined-only', str(elf)], text=True).splitlines() if line.split()}
+            [nm_tool, '--defined-only', str(elf)], text=True).splitlines() if line.split()}
         if not {'main', 'softpipe_create_screen', 'cubit_mesa_service_start'} <= symbols:
             raise ValueError('missing fixture/engine symbols')
         check(build, bundle, True, continued=args.continued)

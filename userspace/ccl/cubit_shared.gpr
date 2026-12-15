@@ -12,11 +12,11 @@ project CuBit_Shared is
    for Source_Dirs use ("runtime-shared");
    --  The full Ada runtime the including tool runs on: the Linux host's,
    --  or the GCC port's libgnat on CuBit (ccl_build.gpr's cubit target).
-   type Tool_Targets is ("linux", "cubit");
+   type Tool_Targets is ("linux", "darwin", "cubit");
    Tool_Target : Tool_Targets := external ("CCL_TOOL_TARGET", "linux");
    Target := ();
    case Tool_Target is
-      when "linux" => for Object_Dir use "build/cubit-shared";
+      when "linux" | "darwin" => for Object_Dir use "build/cubit-shared";
       when "cubit" =>
          for Object_Dir use "build/cubit-shared-cubit";
          Target := ("-mno-red-zone");   --  native code has no red zone

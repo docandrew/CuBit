@@ -7,11 +7,13 @@ from pathlib import Path
 import re
 import subprocess
 
+from host_toolchain import binutils_tool
+
 
 def audit(binary):
-    dynamic = subprocess.check_output(["readelf", "-d", str(binary)], text=True)
+    dynamic = subprocess.check_output([binutils_tool("readelf"), "-d", str(binary)], text=True)
     symbols = subprocess.check_output(
-        ["nm", "-D", "--undefined-only", str(binary)], text=True
+        [binutils_tool("nm"), "-D", "--undefined-only", str(binary)], text=True
     )
     imports = sorted({line.split()[-1].split("@")[0]
                       for line in symbols.splitlines() if line.strip()})

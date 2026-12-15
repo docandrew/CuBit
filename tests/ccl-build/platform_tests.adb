@@ -143,11 +143,11 @@ begin
 
       --  Which imported trees are recorded in place, by host.
       case Build_Platform.This_Host is
-         when Build_Platform.Linux =>
+         when Build_Platform.Linux | Build_Platform.Darwin =>
             Check (Build_Platform.Records_In_Place ("/nix/store/0-gnat", Toolchain => True)
                    and then Build_Platform.Records_In_Place ("/nix/store/0-crate", Toolchain => False)
                    and then not Build_Platform.Records_In_Place (Scratch, Toolchain => True),
-                   "linux: trees in the Nix store, and only those, are recorded in place");
+                   "host: trees in the Nix store, and only those, are recorded in place");
          when Build_Platform.CuBit =>
             Check (Build_Platform.Records_In_Place ("/toolchain", Toolchain => True)
                    and then not Build_Platform.Records_In_Place ("/toolchain", Toolchain => False),

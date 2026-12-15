@@ -64,9 +64,22 @@ ifneq ($(filter $(SHADOW_SCHEDULING),0 1),$(SHADOW_SCHEDULING))
 $(error SHADOW_SCHEDULING must be 0 or 1)
 endif
 
-# Use Alire to get toolchain on PATH: gprbuild, gnatprove's GNAT and hosted
-# test programs (alire.toml pins gnat_native to exactly 15.3.1).
+# Use Alire to get toolchain on PATH on Linux: gprbuild, gnatprove's GNAT and
+# hosted test programs (alire.toml pins gnat_native to exactly 15.3.1).
+# On Darwin (or when CUBIT_NO_ALIRE=1), gprbuild is directly on PATH.
+HOST_OS := $(shell uname -s)
+ifeq ($(HOST_OS),Darwin)
+ALR :=
+CCL_TOOL_TARGET ?= darwin
+else
+ifeq ($(CUBIT_NO_ALIRE),1)
+ALR :=
+else
 ALR := alr exec --
+endif
+CCL_TOOL_TARGET ?= linux
+endif
+export CCL_TOOL_TARGET
 
 # The kernel compiler (KERN-012): exactly the GCC/GNAT 15.3 that native CuBit
 # Ada uses, nixpkgs' musl cross GNAT (flake.nix exports CUBIT_GNAT and
@@ -99,7 +112,7 @@ endef
 # After linking: every object in the image was compiled by that GNAT (a stale
 # object from another compiler, or a different build of 15.3, fails here).
 define check_kernel_image_gnat
-@idents=$$(readelf -p .comment $(1) | sed -n 's/^ *\[ *[0-9a-f]*\] *//p' | sort -u); \
+@idents=$$($(CUBIT_BINUTILS)/bin/readelf -p .comment $(1) | sed -n 's/^ *\[ *[0-9a-f]*\] *//p' | sort -u); \
 if [ "$$idents" != "$(KERNEL_GNAT_IDENT)" ]; then \
   echo "KERN-012: $(1) contains code from compilers other than '$(KERNEL_GNAT_IDENT)':" >&2; \
   echo "$$idents" >&2; echo "(objects from an earlier compiler: make clean)" >&2; rm -f $(1); exit 1; fi
@@ -108,7 +121,25 @@ endef
 # Interactive runs should exercise CuBit at native CPU speed.  Override with
 # QEMU_ACCEL=tcg when instruction emulation is specifically desired; headless
 # tests select their accelerator independently in tests/headless/run.sh.
+# On Darwin, default to TCG multi-threaded, Cocoa display, CoreAudio, and no
+# +invtsc / GDK_BACKEND=x11.
+ifeq ($(HOST_OS),Darwin)
+QEMU_ACCEL ?= tcg,thread=multi
+QEMU_RUN_CPU ?= Broadwell,vendor=GenuineIntel
+QEMU_USB_LIVE_CPU ?= $(QEMU_RUN_CPU)
+QEMU_DESKTOP_DISPLAY ?= cocoa
+QEMU_RUN_ENV :=
+QEMU_AUDIO_ARGS ?= -audiodev coreaudio,id=snd0
+QEMU_AUDIO_PIPEWIRE_ARGS ?= -audiodev coreaudio,id=snd0
+else
 QEMU_ACCEL ?= kvm
+QEMU_RUN_CPU ?= Broadwell,vendor=GenuineIntel,+invtsc
+QEMU_USB_LIVE_CPU ?= host
+QEMU_DESKTOP_DISPLAY ?= gtk,zoom-to-fit=on
+QEMU_RUN_ENV := GDK_BACKEND=x11
+QEMU_AUDIO_ARGS ?= -audiodev sdl,id=snd0
+QEMU_AUDIO_PIPEWIRE_ARGS ?= -audiodev pipewire,id=snd0,out.frequency=48000
+endif
 QEMU_ACCEL_ARGS := $(if $(strip $(QEMU_ACCEL)),-accel $(QEMU_ACCEL),)
 # The guest CPU of the interactive run targets (run, run-desktop and its
 # variants). tests/headless/run.sh --test desktop-session boots with this
@@ -119,7 +150,6 @@ QEMU_ACCEL_ARGS := $(if $(strip $(QEMU_ACCEL)),-accel $(QEMU_ACCEL),)
 # the kernel's timer waits keep the HPET's epoch; sleeps then return at
 # once, and virtio-gpu.drv's boot commands time out (run-desktop never
 # reached the desktop). TCG drops the flag with a warning.
-QEMU_RUN_CPU ?= Broadwell,vendor=GenuineIntel,+invtsc
 
 .PHONY : print-run-cpu
 print-run-cpu:
@@ -164,6 +194,7 @@ build/ccl/$(2).stamp: $$(CCL_STEP_INPUTS) | ccl-build user_runtime ccl-manifest 
 -include build/ccl/$(2).d
 $(1)/build/$(2): build/ccl/$(2).stamp ;
 isodir/boot/$(2): $(1)/build/$(2)
+	@mkdir -p $$(@D)
 	cp $$< $$@
 endef
 
@@ -187,7 +218,7 @@ CCL_MANIFEST_TOOL := ../userspace/ccl/build/manifest/ccl-manifest
 STAGED := build/staged
 UNSTAGED := build/unstaged
 define stage
-@mkdir -p $(STAGED)
+@mkdir -p $(STAGED) isodir/boot
 @if [ -e isodir/boot/$(2) ] && cmp -s $(1) $(STAGED)/$(2); then :; else \
   echo "stage $(2)"; cp $(1) $(STAGED)/$(2).new && cp $(1) isodir/boot/$(2) && mv $(STAGED)/$(2).new $(STAGED)/$(2); fi
 endef
@@ -918,6 +949,12 @@ build/ccl-build.args: FORCE
 ../userspace/c/build/%: user_runtime ;
 ../userspace/allocator/build/%: user_runtime ;
 ../userspace/rust/build/font-native/%: ui-fonts-native ;
+../userspace/runtime-aarch64/adalib/%: user_runtime_aarch64 ;
+../userspace/runtime-aarch64/build/%: user_runtime_aarch64 ;
+../userspace/c/build-aarch64/%: user_runtime_aarch64 ;
+../userspace/allocator/build/native-objects-aarch64/%: user_runtime_aarch64 ;
+../userspace/allocator/build/native-lib-aarch64/%: user_runtime_aarch64 ;
+../userspace/rust/build-aarch64/font-native/%: ui-fonts-native-aarch64 ;
 
 # gpr_component stamps (BLD-001 interim, until these move onto ccl-build):
 # the programs gprbuild still links run their recipe only when an input
@@ -981,6 +1018,7 @@ $(UNSTAGED)/doom.elf: $(filter-out %/build,$(wildcard ../userspace/ports/doom/*)
 	mkdir -p $(UNSTAGED)
 	bash ../userspace/ports/doom/build.sh $(abspath $@)
 isodir/boot/doom.elf: $(UNSTAGED)/doom.elf
+	@mkdir -p $(@D)
 	cp $< $@
 
 # SameBoy: the upstream core on the CuBit libc, frontend in Ada
@@ -991,6 +1029,7 @@ $(UNSTAGED)/sameboy.app: $(filter-out %/build,$(wildcard ../userspace/ports/same
 	mkdir -p $(UNSTAGED)
 	bash ../userspace/ports/sameboy/build.sh $(abspath $@)
 isodir/boot/sameboy.app: $(UNSTAGED)/sameboy.app
+	@mkdir -p $(@D)
 	cp $< $@
 ../userspace/ports/sameboy/build/test.gb: $(UNSTAGED)/sameboy.app ;
 
@@ -1264,7 +1303,7 @@ $(eval $(call ccl_program,../tests/ipc-fairness/client,fairness-client.app,))
 # Build the freestanding CuBit Control Language VM self-test app.
 .PHONY : ccl-run
 ccl-run:
-	$(ALR) gprbuild -P ../userspace/ccl/ccl_run.gpr -p
+	$(ALR) gprbuild -P ../userspace/ccl/ccl_run.gpr -p -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 
 .PHONY : ccl-control
 ccl-control: build/gpr/ccl-control.stamp
@@ -1497,7 +1536,7 @@ build/gate/ui-fonts-native.stamp: $(shell find ../userspace/rust ../userspace/al
 	@mkdir -p $(@D) && touch $@
 
 ccl-ui-preview: ui-fonts-host
-	$(ALR) gprbuild -P ../userspace/ccl/ccl_ui_preview.gpr -p
+	$(ALR) gprbuild -P ../userspace/ccl/ccl_ui_preview.gpr -p -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 	cd .. && userspace/ccl/build/ccl-ui-preview/ccl-ui-preview
 
 .PHONY : ccl-workspace-test ccl-workspace-prove
@@ -1537,7 +1576,7 @@ ui-surfaces-test: ui-fonts-host
 
 .PHONY : ccl-test-native
 ccl-test-native:
-	$(ALR) gprbuild -P ../userspace/ccl/ccl_native.gpr -p
+	$(ALR) gprbuild -P ../userspace/ccl/ccl_native.gpr -p -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 	../userspace/ccl/build/native/main
 
 .PHONY : ccl-vm
@@ -1552,10 +1591,13 @@ build/gate/rust-probe.stamp: $(RUST_CORE_INPUTS) build/gate/ccl-manifest.stamp b
 	$(MAKE) -C ../userspace/rust
 	@mkdir -p $(@D) && touch $@
 isodir/boot/rust-probe.app: build/gate/rust-probe.stamp
+	@mkdir -p $(@D)
 	cp ../userspace/rust/build/rust-probe.app $@
 isodir/boot/rust-probe-denied.app: build/gate/rust-probe.stamp
+	@mkdir -p $(@D)
 	cp ../userspace/rust/build/rust-probe-denied.app $@
 isodir/boot/rust-probe-mismatch.app: build/gate/rust-probe.stamp
+	@mkdir -p $(@D)
 	cp ../userspace/rust/build/rust-probe-mismatch.app $@
 # CCL.Setting_Kinds and the typed settings' decoders (CCL.Setting_Codecs),
 # generated from the setting catalog (CAP-003); the generated files are kept
@@ -1567,7 +1609,7 @@ setting-kinds: ccl-manifest
 	../userspace/ccl/build/manifest/ccl-manifest --service-roles ../userspace/ccl/catalogs/native-runtime-services.ccl \
 	  ../userspace/ccl/src/ccl-service_roles.ads
 	# The decoders are generated from the kinds compiled into the tool.
-	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_manifest.gpr
+	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_manifest.gpr -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 	../userspace/ccl/build/manifest/ccl-manifest --setting-codecs ../userspace/ccl/src \
 	  --schema ../userspace/ccl/interfaces/executable-manifest.ccl
 
@@ -1581,7 +1623,7 @@ asset-codecs: ccl-manifest
 .PHONY : ccl-manifest
 ccl-manifest: build/gate/ccl-manifest.stamp
 build/gate/ccl-manifest.stamp: $(HOST_TOOL_INPUTS)
-	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_manifest.gpr
+	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_manifest.gpr -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 	@python3 ../tools/gpr_inputs.py build/gate/ccl-manifest.d $@ -- $(HOST_GPRLS) -P ../userspace/ccl/ccl_manifest.gpr
 	@touch $@
 -include build/gate/ccl-manifest.d
@@ -1596,7 +1638,7 @@ CONFIG_SOURCES := ../init.ccl ../system.ccl \
 ccl-config: $(CCL_CONFIG_TOOL)
 $(CCL_CONFIG_TOOL): $(wildcard ../userspace/ccl/src/*.ad?) \
 	../userspace/ccl/ccl_config.gpr ../userspace/ccl/tools/ccl-config/main.adb
-	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_config.gpr
+	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_config.gpr -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 
 # Optional host preflight; native services evaluate these same source files.
 configurations: $(CCL_CONFIG_TOOL)
@@ -1617,7 +1659,7 @@ ccl-image: $(CCL_IMAGE_TOOL) ccl-config
 $(CCL_IMAGE_TOOL): $(wildcard ../userspace/ccl/src/*.ad?) \
 	../userspace/ccl/ccl_image.gpr ../userspace/ccl/tools/ccl-image/main.adb \
 	../userspace/ccl/tools/ccl-image/device_index.adb
-	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_image.gpr
+	$(ALR) gprbuild -p -P ../userspace/ccl/ccl_image.gpr -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 test-ccl-images: ccl-image
 	$(ALR) python3 ../tests/ccl-images/test-images.py -v
 
@@ -1691,7 +1733,7 @@ NATIVE_GPRBUILD = $(ALR) gprbuild $(CUBIT_NATIVE_GPRBUILD_CONFIG)
 # build-params.ccl's pins.
 CCL_BUILD_TOOL := ../userspace/ccl/build/ccl-build/ccl-build
 CCL_BUILD_STORE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/cubit/storehouse
-CCL_BUILD_JOBS ?= $(shell nproc 2>/dev/null | awk '{print ($$1 > 32 ? 32 : ($$1 < 1 ? 1 : $$1))}')
+CCL_BUILD_JOBS ?= $(shell (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4) | awk '{print ($$1 > 32 ? 32 : ($$1 < 1 ? 1 : $$1))}')
 CCL_BUILD = $(CCL_BUILD_TOOL) build --store $(CCL_BUILD_STORE) --source-root $(abspath ..) \
 	--import gnat-15.3.0-x86_64-linux-musl=$(CUBIT_GNAT) --import binutils-2.46=$(CUBIT_BINUTILS) \
 	--signing $(CUBIT_SIGNING) --out $(abspath ..)
@@ -1700,12 +1742,12 @@ CCL_BUILD = $(CCL_BUILD_TOOL) build --store $(CCL_BUILD_STORE) --source-root $(a
 # when an input changed, the inputs gprls lists after a build
 # (tools/gpr_inputs.py) plus the flake, which pins the compiler and the
 # SPARK crates.
-HOST_GPRLS = $(ALR) gprls -d -s
+HOST_GPRLS = $(ALR) gprls -d -s -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 HOST_TOOL_INPUTS = ../flake.lock ../flake.nix
 .PHONY: ccl-build
 ccl-build: build/gate/ccl-build.stamp
 build/gate/ccl-build.stamp: $(HOST_TOOL_INPUTS)
-	$(ALR) gprbuild -p -q -P ../userspace/ccl/ccl_build.gpr
+	$(ALR) gprbuild -p -q -P ../userspace/ccl/ccl_build.gpr -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 	@python3 ../tools/gpr_inputs.py build/gate/ccl-build.d $@ -- $(HOST_GPRLS) -P ../userspace/ccl/ccl_build.gpr
 	@touch $@
 -include build/gate/ccl-build.d
@@ -1727,7 +1769,7 @@ CCL_SIGN_TOOL := ../userspace/ccl/build/sign/ccl-sign
 .PHONY: ccl-sign signing-key sign-programs
 ccl-sign: build/gate/ccl-sign.stamp
 build/gate/ccl-sign.stamp: $(HOST_TOOL_INPUTS)
-	$(ALR) gprbuild -p -q -P ../userspace/ccl/ccl_sign.gpr
+	$(ALR) gprbuild -p -q -P ../userspace/ccl/ccl_sign.gpr -XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET)
 	@python3 ../tools/gpr_inputs.py build/gate/ccl-sign.d $@ -- $(HOST_GPRLS) -P ../userspace/ccl/ccl_sign.gpr
 	@touch $@
 -include build/gate/ccl-sign.d
@@ -1879,23 +1921,23 @@ build/gate/ccl-console-fetch-test.stamp: $(VARIANT_INPUTS) $(CONSOLE_FETCH_APP) 
 	$(call compile_ccl_manifest,$(CONSOLE_FETCH_VARIANT))
 	cmp $(CONSOLE_FETCH_VARIANT)/build/generated/startup.ads \
 		../userspace/ccl/apps/ccl-console/build/generated/startup.ads
-	$(ALR) objcopy --dump-section .cubit.startup=$(CONSOLE_FETCH_VARIANT)/startup-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.startup=$(CONSOLE_FETCH_VARIANT)/startup-test.bin \
 		$(CONSOLE_FETCH_VARIANT)/build/manifest.o
-	$(ALR) objcopy --dump-section .cubit.startup=$(CONSOLE_FETCH_VARIANT)/startup-production.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.startup=$(CONSOLE_FETCH_VARIANT)/startup-production.bin \
 		$(CONSOLE_FETCH_APP) $(CONSOLE_FETCH_VARIANT)/scratch.out
 	cmp $(CONSOLE_FETCH_VARIANT)/startup-test.bin $(CONSOLE_FETCH_VARIANT)/startup-production.bin
 	rm -f $(CONSOLE_FETCH_VARIANT)/access-test.bin $(CONSOLE_FETCH_VARIANT)/access-production.bin
-	$(ALR) objcopy --dump-section .cubit.access=$(CONSOLE_FETCH_VARIANT)/access-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.access=$(CONSOLE_FETCH_VARIANT)/access-test.bin \
 		$(CONSOLE_FETCH_VARIANT)/build/manifest.o
-	$(ALR) objcopy --dump-section .cubit.access=$(CONSOLE_FETCH_VARIANT)/access-production.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.access=$(CONSOLE_FETCH_VARIANT)/access-production.bin \
 		$(CONSOLE_FETCH_APP) $(CONSOLE_FETCH_VARIANT)/scratch.out
 	test -s $(CONSOLE_FETCH_VARIANT)/access-test.bin
 	test $$(stat -c %s $(CONSOLE_FETCH_VARIANT)/access-test.bin) -eq \
 		$$(stat -c %s $(CONSOLE_FETCH_VARIANT)/access-production.bin)
 	! cmp -s $(CONSOLE_FETCH_VARIANT)/access-test.bin $(CONSOLE_FETCH_VARIANT)/access-production.bin
-	$(ALR) objcopy --update-section .cubit.access=$(CONSOLE_FETCH_VARIANT)/access-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --update-section .cubit.access=$(CONSOLE_FETCH_VARIANT)/access-test.bin \
 		$(CONSOLE_FETCH_APP) $(UNSTAGED)/ccl-console-fetch-test.app
-	$(ALR) objcopy --dump-section .cubit.access=$(CONSOLE_FETCH_VARIANT)/access-installed.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.access=$(CONSOLE_FETCH_VARIANT)/access-installed.bin \
 		$(UNSTAGED)/ccl-console-fetch-test.app
 	cmp $(CONSOLE_FETCH_VARIANT)/access-test.bin $(CONSOLE_FETCH_VARIANT)/access-installed.bin
 	$(call stage,$(UNSTAGED)/ccl-console-fetch-test.app,ccl-console-fetch-test.app)
@@ -1938,15 +1980,15 @@ build/gate/timesync-test.stamp: $(VARIANT_INPUTS) ../userspace/services/timesync
 	$(call compile_ccl_manifest,$(TIMESYNC_VARIANT))
 	cmp $(TIMESYNC_VARIANT)/build/generated/startup.ads \
 		../userspace/services/timesync/build/generated/startup.ads
-	$(ALR) objcopy --dump-section .cubit.startup=$(TIMESYNC_VARIANT)/startup-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.startup=$(TIMESYNC_VARIANT)/startup-test.bin \
 		$(TIMESYNC_VARIANT)/build/manifest.o
-	$(ALR) objcopy --dump-section .cubit.startup=$(TIMESYNC_VARIANT)/startup-production.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.startup=$(TIMESYNC_VARIANT)/startup-production.bin \
 		../userspace/services/timesync/build/timesync.svc $(TIMESYNC_VARIANT)/scratch.out
 	cmp $(TIMESYNC_VARIANT)/startup-test.bin $(TIMESYNC_VARIANT)/startup-production.bin
 	rm -f $(TIMESYNC_VARIANT)/caps-test.bin $(TIMESYNC_VARIANT)/caps-production.bin
-	$(ALR) objcopy --dump-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-test.bin \
 		$(TIMESYNC_VARIANT)/build/manifest.o
-	$(ALR) objcopy --dump-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-production.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-production.bin \
 		../userspace/services/timesync/build/timesync.svc $(TIMESYNC_VARIANT)/scratch.out
 	test -s $(TIMESYNC_VARIANT)/caps-test.bin
 	test $$(stat -c %s $(TIMESYNC_VARIANT)/caps-test.bin) -eq \
@@ -1955,12 +1997,12 @@ build/gate/timesync-test.stamp: $(VARIANT_INPUTS) ../userspace/services/timesync
 	# A network request's network is in .cubit.network (CuBit.Network_Sections),
 	# beside its .cubit.caps entry: the variant replaces both.
 	rm -f $(TIMESYNC_VARIANT)/network-test.bin $(TIMESYNC_VARIANT)/network-installed.bin
-	$(ALR) objcopy --dump-section .cubit.network=$(TIMESYNC_VARIANT)/network-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.network=$(TIMESYNC_VARIANT)/network-test.bin \
 		$(TIMESYNC_VARIANT)/build/manifest.o
-	$(ALR) objcopy --update-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --update-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-test.bin \
 		--update-section .cubit.network=$(TIMESYNC_VARIANT)/network-test.bin \
 		../userspace/services/timesync/build/timesync.svc $(UNSTAGED)/timesync-test.svc
-	$(ALR) objcopy --dump-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-installed.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.caps=$(TIMESYNC_VARIANT)/caps-installed.bin \
 		--dump-section .cubit.network=$(TIMESYNC_VARIANT)/network-installed.bin \
 		$(UNSTAGED)/timesync-test.svc
 	cmp $(TIMESYNC_VARIANT)/caps-test.bin $(TIMESYNC_VARIANT)/caps-installed.bin
@@ -1986,9 +2028,9 @@ build/gate/logstore-test.stamp: $(VARIANT_INPUTS) ../userspace/services/logstore
 	$(call compile_ccl_manifest,$(LOGSTORE_VARIANT))
 	set -e; for section in $(LOGSTORE_SECTIONS_SAME); do \
 		rm -f $(LOGSTORE_VARIANT)/$$section-test.bin $(LOGSTORE_VARIANT)/$$section-production.bin; \
-		$(ALR) objcopy --dump-section .cubit.$$section=$(LOGSTORE_VARIANT)/$$section-test.bin \
+		$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(LOGSTORE_VARIANT)/$$section-test.bin \
 			$(LOGSTORE_VARIANT)/build/manifest.o $(LOGSTORE_VARIANT)/scratch.o 2>/dev/null || true; \
-		$(ALR) objcopy --dump-section .cubit.$$section=$(LOGSTORE_VARIANT)/$$section-production.bin \
+		$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(LOGSTORE_VARIANT)/$$section-production.bin \
 			../userspace/services/logstore/build/logstore.svc $(LOGSTORE_VARIANT)/scratch.svc 2>/dev/null || true; \
 		if [ -e $(LOGSTORE_VARIANT)/$$section-test.bin ] || [ -e $(LOGSTORE_VARIANT)/$$section-production.bin ]; then \
 			cmp $(LOGSTORE_VARIANT)/$$section-test.bin $(LOGSTORE_VARIANT)/$$section-production.bin; \
@@ -1996,16 +2038,16 @@ build/gate/logstore-test.stamp: $(VARIANT_INPUTS) ../userspace/services/logstore
 	done
 	set -e; for section in caps startup; do \
 		rm -f $(LOGSTORE_VARIANT)/$$section-test.bin $(LOGSTORE_VARIANT)/$$section-production.bin; \
-		$(ALR) objcopy --dump-section .cubit.$$section=$(LOGSTORE_VARIANT)/$$section-test.bin \
+		$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(LOGSTORE_VARIANT)/$$section-test.bin \
 			$(LOGSTORE_VARIANT)/build/manifest.o $(LOGSTORE_VARIANT)/scratch.o; \
-		$(ALR) objcopy --dump-section .cubit.$$section=$(LOGSTORE_VARIANT)/$$section-production.bin \
+		$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(LOGSTORE_VARIANT)/$$section-production.bin \
 			../userspace/services/logstore/build/logstore.svc $(LOGSTORE_VARIANT)/scratch.svc; \
 		! cmp -s $(LOGSTORE_VARIANT)/$$section-test.bin $(LOGSTORE_VARIANT)/$$section-production.bin; \
 	done
-	$(ALR) objcopy --update-section .cubit.caps=$(LOGSTORE_VARIANT)/caps-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --update-section .cubit.caps=$(LOGSTORE_VARIANT)/caps-test.bin \
 		--update-section .cubit.startup=$(LOGSTORE_VARIANT)/startup-test.bin \
 		../userspace/services/logstore/build/logstore.svc $(UNSTAGED)/logstore-test.svc
-	$(ALR) objcopy --dump-section .cubit.startup=$(LOGSTORE_VARIANT)/startup-installed.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.startup=$(LOGSTORE_VARIANT)/startup-installed.bin \
 		$(UNSTAGED)/logstore-test.svc $(LOGSTORE_VARIANT)/scratch.svc
 	cmp $(LOGSTORE_VARIANT)/startup-test.bin $(LOGSTORE_VARIANT)/startup-installed.bin
 	$(call stage,$(UNSTAGED)/logstore-test.svc,logstore-test.svc)
@@ -2031,19 +2073,19 @@ build/gate/ccl-remote-test.stamp: $(VARIANT_INPUTS) $(STAGED)/ccl-remote.app ../
 	$(call compile_ccl_manifest,$(CCL_REMOTE_VARIANT))
 	set -e; for section in $(CCL_REMOTE_SECTIONS_SAME); do \
 		rm -f $(CCL_REMOTE_VARIANT)/$$section-test.bin $(CCL_REMOTE_VARIANT)/$$section-production.bin; \
-		$(ALR) objcopy --dump-section .cubit.$$section=$(CCL_REMOTE_VARIANT)/$$section-test.bin \
+		$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(CCL_REMOTE_VARIANT)/$$section-test.bin \
 			$(CCL_REMOTE_VARIANT)/build/manifest.o $(CCL_REMOTE_VARIANT)/scratch.o 2>/dev/null || true; \
-		$(ALR) objcopy --dump-section .cubit.$$section=$(CCL_REMOTE_VARIANT)/$$section-production.bin \
+		$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(CCL_REMOTE_VARIANT)/$$section-production.bin \
 			$(STAGED)/ccl-remote.app $(CCL_REMOTE_VARIANT)/scratch.app 2>/dev/null || true; \
 		if [ -e $(CCL_REMOTE_VARIANT)/$$section-test.bin ] || [ -e $(CCL_REMOTE_VARIANT)/$$section-production.bin ]; then \
 			cmp $(CCL_REMOTE_VARIANT)/$$section-test.bin $(CCL_REMOTE_VARIANT)/$$section-production.bin; \
 		fi; \
 	done
 	set -e; for section in caps startup; do \
-		$(ALR) objcopy --dump-section .cubit.$$section=$(CCL_REMOTE_VARIANT)/$$section-test.bin \
+		$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(CCL_REMOTE_VARIANT)/$$section-test.bin \
 			$(CCL_REMOTE_VARIANT)/build/manifest.o $(CCL_REMOTE_VARIANT)/scratch.o; \
 	done
-	$(ALR) objcopy --update-section .cubit.caps=$(CCL_REMOTE_VARIANT)/caps-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --update-section .cubit.caps=$(CCL_REMOTE_VARIANT)/caps-test.bin \
 		--update-section .cubit.startup=$(CCL_REMOTE_VARIANT)/startup-test.bin \
 		$(STAGED)/ccl-remote.app $(UNSTAGED)/ccl-remote-test.app
 	$(FIPS_INJECT) $(UNSTAGED)/ccl-remote-test.app
@@ -2124,23 +2166,23 @@ build/gate/llm-test.stamp: $(VARIANT_INPUTS) ../userspace/services/llm/build/llm
 	$(call compile_ccl_manifest,$(LLM_VARIANT))
 	cmp $(LLM_VARIANT)/build/generated/startup.ads \
 		../userspace/services/llm/build/generated/startup.ads
-	$(ALR) objcopy --dump-section .cubit.startup=$(LLM_VARIANT)/startup-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.startup=$(LLM_VARIANT)/startup-test.bin \
 		$(LLM_VARIANT)/build/manifest.o
-	$(ALR) objcopy --dump-section .cubit.startup=$(LLM_VARIANT)/startup-production.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.startup=$(LLM_VARIANT)/startup-production.bin \
 		../userspace/services/llm/build/llm.svc $(LLM_VARIANT)/scratch.out
 	cmp $(LLM_VARIANT)/startup-test.bin $(LLM_VARIANT)/startup-production.bin
 	rm -f $(LLM_VARIANT)/access-test.bin $(LLM_VARIANT)/access-production.bin
-	$(ALR) objcopy --dump-section .cubit.access=$(LLM_VARIANT)/access-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.access=$(LLM_VARIANT)/access-test.bin \
 		$(LLM_VARIANT)/build/manifest.o
-	$(ALR) objcopy --dump-section .cubit.access=$(LLM_VARIANT)/access-production.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.access=$(LLM_VARIANT)/access-production.bin \
 		../userspace/services/llm/build/llm.svc $(LLM_VARIANT)/scratch.out
 	test -s $(LLM_VARIANT)/access-test.bin
 	test $$(stat -c %s $(LLM_VARIANT)/access-test.bin) -eq \
 		$$(stat -c %s $(LLM_VARIANT)/access-production.bin)
 	! cmp -s $(LLM_VARIANT)/access-test.bin $(LLM_VARIANT)/access-production.bin
-	$(ALR) objcopy --update-section .cubit.access=$(LLM_VARIANT)/access-test.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --update-section .cubit.access=$(LLM_VARIANT)/access-test.bin \
 		../userspace/services/llm/build/llm.svc $(UNSTAGED)/llm-test.svc
-	$(ALR) objcopy --dump-section .cubit.access=$(LLM_VARIANT)/access-installed.bin \
+	$(CUBIT_BINUTILS)/bin/objcopy --dump-section .cubit.access=$(LLM_VARIANT)/access-installed.bin \
 		$(UNSTAGED)/llm-test.svc
 	cmp $(LLM_VARIANT)/access-test.bin $(LLM_VARIANT)/access-installed.bin
 	$(call stage,$(UNSTAGED)/llm-test.svc,llm-test.svc)
@@ -2231,7 +2273,7 @@ libc-check: build/gate/libc-check.stamp
 build/gate/libc-check.stamp: $(LIBC_STAMP) $(CCL_MANIFEST_TOOL) $(wildcard ../userspace/ccl/catalogs/*.ccl) ../userspace/ccl/interfaces/executable-manifest.ccl $(wildcard ../userspace/libc/tests/libc-check.c ../userspace/libc/tests/manifest.ccl ../userspace/c/*.h) | libc ccl-manifest libc-protection-check
 	mkdir -p ../userspace/libc/build/libc-check
 	../userspace/ccl/build/manifest/ccl-manifest ../userspace/ccl/catalogs/native-runtime-services.ccl ../userspace/libc/tests/manifest.ccl --schema ../userspace/ccl/interfaces/executable-manifest.ccl --c-output ../userspace/libc/build/libc-check/startup.h > ../userspace/libc/build/libc-check-manifest.S
-	as --64 ../userspace/libc/build/libc-check-manifest.S -o ../userspace/libc/build/libc-check-manifest.o
+	$(CUBIT_BINUTILS)/bin/as --64 ../userspace/libc/build/libc-check-manifest.S -o ../userspace/libc/build/libc-check-manifest.o
 	../userspace/libc/cubit-cc -O2 -g -pthread -I../userspace/libc/build/libc-check -I../userspace/c -o $(UNSTAGED)/libc-check.app ../userspace/libc/tests/libc-check.c --manifest ../userspace/libc/build/libc-check-manifest.o
 	$(call stage,$(UNSTAGED)/libc-check.app,libc-check.app)
 	@mkdir -p $(@D) && touch $@
@@ -2239,7 +2281,7 @@ cxx-check: build/gate/cxx-check.stamp
 build/gate/cxx-check.stamp: $(LIBC_STAMP) $(CCL_MANIFEST_TOOL) $(wildcard ../userspace/ccl/catalogs/*.ccl) ../userspace/ccl/interfaces/executable-manifest.ccl $(wildcard ../userspace/libc/tests/cxx-check.cpp ../userspace/libc/tests/cxx-manifest.ccl) | libc ccl-manifest
 	mkdir -p $(UNSTAGED)
 	../userspace/ccl/build/manifest/ccl-manifest ../userspace/ccl/catalogs/native-runtime-services.ccl ../userspace/libc/tests/cxx-manifest.ccl --schema ../userspace/ccl/interfaces/executable-manifest.ccl > ../userspace/libc/build/cxx-check-manifest.S
-	as --64 ../userspace/libc/build/cxx-check-manifest.S -o ../userspace/libc/build/cxx-check-manifest.o
+	$(CUBIT_BINUTILS)/bin/as --64 ../userspace/libc/build/cxx-check-manifest.S -o ../userspace/libc/build/cxx-check-manifest.o
 	../userspace/libc/cubit-c++ -O2 -g -pthread -o $(UNSTAGED)/cxx-check.app ../userspace/libc/tests/cxx-check.cpp --manifest ../userspace/libc/build/cxx-check-manifest.o
 	$(call stage,$(UNSTAGED)/cxx-check.app,cxx-check.app)
 	@mkdir -p $(@D) && touch $@
@@ -2249,7 +2291,7 @@ libc-protection-check: build/gate/libc-protection-check.stamp
 build/gate/libc-protection-check.stamp: $(LIBC_STAMP) $(CCL_MANIFEST_TOOL) $(wildcard ../userspace/ccl/catalogs/*.ccl) ../userspace/ccl/interfaces/executable-manifest.ccl $(wildcard ../userspace/libc/tests/protection-fault.c ../userspace/libc/tests/protection-manifest.ccl) | libc ccl-manifest
 	mkdir -p $(UNSTAGED)
 	../userspace/ccl/build/manifest/ccl-manifest ../userspace/ccl/catalogs/native-runtime-services.ccl ../userspace/libc/tests/protection-manifest.ccl > ../userspace/libc/build/protection-manifest.S
-	as --64 ../userspace/libc/build/protection-manifest.S -o ../userspace/libc/build/protection-manifest.o
+	$(CUBIT_BINUTILS)/bin/as --64 ../userspace/libc/build/protection-manifest.S -o ../userspace/libc/build/protection-manifest.o
 	../userspace/libc/cubit-cc -O2 -g -o $(UNSTAGED)/guard-fault.app ../userspace/libc/tests/protection-fault.c --manifest ../userspace/libc/build/protection-manifest.o
 	$(call stage,$(UNSTAGED)/guard-fault.app,guard-fault.app)
 	../userspace/libc/cubit-cc -O2 -g -DFAULT_READ_ONLY=1 -o $(UNSTAGED)/readonly-fault.app ../userspace/libc/tests/protection-fault.c --manifest ../userspace/libc/build/protection-manifest.o
@@ -2377,6 +2419,7 @@ build/gate/debug-demo-rs.stamp: $(DEBUG_DEMO_RS_INPUTS) build/gate/ccl-manifest.
 	bash ../userspace/apps/debug-demo-rs/build.sh
 	@mkdir -p $(@D) && touch $@
 isodir/boot/debug-demo-rs.app: build/gate/debug-demo-rs.stamp
+	@mkdir -p $(@D)
 	cp ../userspace/rust/build/debug-demo-rs.app $@
 debug-engine-rs-check: isodir/boot/debug-engine-rs-check.app
 $(eval $(call ccl_program,../userspace/apps/debug-engine-rs-check,debug-engine-rs-check.app,))
@@ -2510,6 +2553,7 @@ FIPS_INJECT := ../tools/fips-inject/build/fips_inject
 fips-inject: build/gate/fips-inject.stamp
 build/gate/fips-inject.stamp: $(HOST_TOOL_INPUTS) | tls-crates
 	$(ALR) gprbuild -p -j8 -P ../tools/fips-inject/fips_inject.gpr \
+		-XCCL_TOOL_TARGET=$(CCL_TOOL_TARGET) \
 		-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
 	@python3 ../tools/gpr_inputs.py build/gate/fips-inject.d $@ -- $(HOST_GPRLS) -P ../tools/fips-inject/fips_inject.gpr \
 		-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
@@ -2555,7 +2599,7 @@ build/gpr/clock.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/clock
 	$(call compile_ccl_manifest,../userspace/services/clock)
 	$(call generate_clock_floor,../userspace/services/clock/build/generated/clock_floor.ads)
 	$(NATIVE_GPRBUILD) -P ../userspace/services/clock/clock.gpr
-	$(ALR) objcopy \
+	$(CUBIT_BINUTILS)/bin/objcopy \
 		--add-section .cubit.interfaces=../userspace/ccl/interfaces/clock.ccl-interface \
 		--set-section-flags .cubit.interfaces=readonly,data \
 		../userspace/services/clock/build/clock.svc $(UNSTAGED)/clock.svc
@@ -2595,7 +2639,7 @@ build/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../userspace/al
 	# Assembled as a copy, which replaces the archive only when its
 	# contents changed (BLD-001): nothing that links it looks newer than it is.
 	cp ../userspace/runtime/adalib/libgnat-user.a ../userspace/runtime/adalib/libgnat-user.a.new
-	ar rcs ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/allocator/build/native-objects/*.o
+	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/allocator/build/native-objects/*.o
 	# Zero-cost exceptions (EXC-001). GNAT's personality routine, upstream's
 	# raise-gcc.c unchanged, compiled as libgnat does (IN_RTS), with no
 	# libgcc configuration headers (STANDALONE: runtime.h), no C++
@@ -2605,17 +2649,17 @@ build/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../userspace/al
 	  -ffile-prefix-map=$(abspath ..)=. -DIN_RTS -DSTANDALONE -DGXX_EH_INTEROP=0 \
 	  -Dabort=__cubit_unwind_abort -I../userspace/runtime/gnat \
 	  ../userspace/runtime/gnat/raise-gcc.c -o ../userspace/runtime/build/unwinder/raise-gcc.o
-	ar rcs ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/build/unwinder/raise-gcc.o
+	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/build/unwinder/raise-gcc.o
 	# libgcc's DWARF unwinder, for zero-cost exceptions and tracebacks: the
 	# pinned compiler's own objects, unchanged except that their libc calls
 	# are renamed to CuBit.Unwinder_Support's
 	# (userspace/runtime/unwinder-symbols.txt).
-	cd ../userspace/runtime/build/unwinder && ar x $$($(KERNEL_GCC) -print-file-name=libgcc_eh.a) $(UNWINDER_OBJECTS)
+	cd ../userspace/runtime/build/unwinder && $(CUBIT_BINUTILS)/bin/ar x $$($(KERNEL_GCC) -print-file-name=libgcc_eh.a) $(UNWINDER_OBJECTS)
 	for object in $(UNWINDER_OBJECTS); do \
 	  $(CUBIT_BINUTILS)/bin/objcopy --redefine-syms=../userspace/runtime/unwinder-symbols.txt \
 	    ../userspace/runtime/build/unwinder/$$object ../userspace/runtime/build/unwinder/cubit-$$object || exit 1; \
 	done
-	ar rcs ../userspace/runtime/adalib/libgnat-user.a.new $(addprefix ../userspace/runtime/build/unwinder/cubit-,$(UNWINDER_OBJECTS))
+	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new $(addprefix ../userspace/runtime/build/unwinder/cubit-,$(UNWINDER_OBJECTS))
 	if cmp -s ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/adalib/libgnat-user.a; then \
 	  rm ../userspace/runtime/adalib/libgnat-user.a.new; else \
 	  mv ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/adalib/libgnat-user.a; fi
@@ -3064,7 +3108,7 @@ build/gpr/config.stamp: $(GPR_STEP_INPUTS) $(wildcard ../userspace/services/conf
 	mkdir -p ../userspace/services/config/build $(UNSTAGED)
 	$(call compile_driver_manifest,../userspace/services/config)
 	$(NATIVE_GPRBUILD) -P ../userspace/services/config/config.gpr
-	$(ALR) objcopy \
+	$(CUBIT_BINUTILS)/bin/objcopy \
 		--add-section .cubit.interfaces=../userspace/ccl/interfaces/config.ccl-interface \
 		--set-section-flags .cubit.interfaces=readonly,data \
 		../userspace/services/config/build/config.svc $(UNSTAGED)/config.svc
@@ -3536,15 +3580,15 @@ usb-live-iso: cubit-boot ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE
 
 run-usb-live:
 	@test -f cubit_live_uefi.img || (echo "missing cubit_live_uefi.img; run make -C kernel usb-live-iso first" && false)
-	GDK_BACKEND=x11 qemu-system-x86_64 $(QEMU_ACCEL_ARGS) -machine q35 -cpu host -smp 4 -m 8G \
+	$(QEMU_RUN_ENV) qemu-system-x86_64 $(QEMU_ACCEL_ARGS) -machine q35 -cpu $(QEMU_USB_LIVE_CPU) -smp 4 -m 8G \
 		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_CODE) \
 		-nodefaults -device VGA -device qemu-xhci,id=xhci \
 		-drive file=cubit_live_uefi.img,if=none,id=livecd,media=cdrom,format=raw,readonly=on \
 		-device usb-bot,id=usbcd,bus=xhci.0,port=1 \
 		-device scsi-cd,bus=usbcd.0,lun=0,drive=livecd,bootindex=1 \
 		-device usb-mouse,bus=xhci.0,port=2 \
-		-audiodev sdl,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0 \
-		-serial file:/tmp/cubit-usb-live-serial.log -display gtk,zoom-to-fit=on -no-reboot
+		$(QEMU_AUDIO_ARGS) -device ich9-intel-hda -device hda-output,audiodev=snd0 \
+		-serial file:/tmp/cubit-usb-live-serial.log -display $(QEMU_DESKTOP_DISPLAY) -no-reboot
 
 # RELEASE-001: the public preview image (images/preview.ccl), pure UEFI.
 .PHONY: preview-uefi-iso
@@ -3622,6 +3666,7 @@ cubit-boot:
 boot-img: $(BOOT_IMG)
 # The headless tests copy the same kernel in: copied only when it differs.
 isodir/boot/cubit_kernel: cubit_kernel FORCE
+	@mkdir -p $(@D)
 	@cmp -s $< $@ || { echo "stage cubit_kernel"; cp $< $@; }
 # Signed first: a boot image never packs a program the sign step has not seen.
 build/boot-img.stamp: FORCE isodir/boot/cubit_kernel isodir/boot/initrd.img ../boot/build/BOOTX64.EFI | ccl-sign
@@ -3707,7 +3752,7 @@ headless-test: world
 .PHONY : run
 run: nvme_disk.img $(BOOT_IMG)
 	@rm -f serial_output.log net.pcap
-	GDK_BACKEND=x11 qemu-system-x86_64 \
+	$(QEMU_RUN_ENV) qemu-system-x86_64 \
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
@@ -3715,14 +3760,14 @@ run: nvme_disk.img $(BOOT_IMG)
 		-m 256M \
 		$(QEMU_UEFI_ARGS) \
 		-serial file:serial_output.log \
-		-display gtk,zoom-to-fit=on \
+		-display $(QEMU_DESKTOP_DISPLAY) \
 		-drive file=nvme_disk.img,if=none,id=nvme0,format=raw \
 		-device nvme,serial=cubitnvme,drive=nvme0 \
 		-device virtio-net-pci,netdev=net0 \
 		-device virtio-gpu-pci \
 		-netdev user,id=net0 \
 		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
-		-audiodev sdl,id=snd0 \
+		$(QEMU_AUDIO_ARGS) \
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-no-reboot
@@ -3749,7 +3794,7 @@ QEMU_USB_ARGS := $(if $(strip $(QEMU_USB_HOST_OPTS)),-device qemu-xhci -device u
 # resized freely; every resize is offered to the guest as a new preferred
 # mode, and CuBit follows it (docs/vm-guide.md). zoom-to-fit=off would pin
 # the window's minimum size to the guest mode, so it could only grow.
-QEMU_DESKTOP_DISPLAY ?= gtk,zoom-to-fit=on
+# (QEMU_DESKTOP_DISPLAY is defaulted near the top by HOST_OS.)
 .PHONY: run-desktop-dual
 run-desktop-dual: QEMU_DESKTOP_DEVICE = '{"driver":"virtio-vga","id":"multi-gpu","max_outputs":2,"outputs":[{"name":"CuBit Main","xres":1024,"yres":768},{"name":"CuBit Side","xres":1024,"yres":768}]}'
 run-desktop-dual: run-desktop
@@ -3786,7 +3831,7 @@ run-desktop: desktop-stage
 		debugfs -w -R "write isodir/boot/logstore-test.svc logstore.svc" $(DESKTOP_SCRATCH_DISK) && \
 		echo "run-desktop: CONSOLE_MIRROR=1: console text is mirrored to serial_output.log")
 	@rm -f serial_output.log net.pcap
-	GDK_BACKEND=x11 qemu-system-x86_64 \
+	$(QEMU_RUN_ENV) qemu-system-x86_64 \
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
@@ -3804,7 +3849,7 @@ run-desktop: desktop-stage
 		-device virtio-net-pci,netdev=net0 \
 		-netdev user,id=net0$(QEMU_BRIDGE_FWD) \
 		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
-		-audiodev sdl,id=snd0 \
+		$(QEMU_AUDIO_ARGS) \
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-no-reboot
@@ -3826,7 +3871,7 @@ run-desktop-bridge: desktop-stage
 	@echo "CuBit Bridge 4D Situation Room: https://127.0.0.1:$(BRIDGE_HOST_PORT)/"
 	@echo "Dev mTLS client credentials in: kernel/build/bridge-dev-tls/"
 	@rm -f serial_output.log net.pcap
-	GDK_BACKEND=x11 qemu-system-x86_64 \
+	$(QEMU_RUN_ENV) qemu-system-x86_64 \
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
@@ -3844,7 +3889,7 @@ run-desktop-bridge: desktop-stage
 		-device virtio-net-pci,netdev=net0 \
 		-netdev user,id=net0$(QEMU_BRIDGE_FWD) \
 		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
-		-audiodev sdl,id=snd0 \
+		$(QEMU_AUDIO_ARGS) \
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-no-reboot
@@ -3859,7 +3904,7 @@ run-desktop-fast:
 	@test -f nvme_disk.img || (echo "missing nvme_disk.img; run make -C kernel run-desktop once first" && false)
 	@rm -f net.pcap
 	$(MAKE) prepare-desktop-disk
-	GDK_BACKEND=x11 python3 ../tools/run_logged_qemu.py \
+	$(QEMU_RUN_ENV) python3 ../tools/run_logged_qemu.py \
 		--log-root desktop-logs --latest serial_output.log \
 		--hash isodir/boot/desktop.svc \
 		--hash $(BOOT_IMG) -- qemu-system-x86_64 \
@@ -3880,7 +3925,7 @@ run-desktop-fast:
 		-device virtio-net-pci,netdev=net0 \
 		-netdev user,id=net0 \
 		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
-		-audiodev pipewire,id=snd0,out.frequency=48000 \
+		$(QEMU_AUDIO_PIPEWIRE_ARGS) \
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-no-reboot
@@ -3898,7 +3943,7 @@ run-desktop-inspect:
 	@test -f nvme_disk.img || (echo "missing nvme_disk.img; run make -C kernel run-desktop once first" && false)
 	@rm -f serial_output.log net.pcap $(QEMU_QMP) $(QEMU_MONITOR) $(QEMU_SCREENSHOT)
 	$(MAKE) prepare-desktop-disk
-	GDK_BACKEND=x11 qemu-system-x86_64 \
+	$(QEMU_RUN_ENV) qemu-system-x86_64 \
 		$(QEMU_ACCEL_ARGS) \
 		-machine q35 \
 		-cpu $(QEMU_RUN_CPU) \
@@ -3917,7 +3962,7 @@ run-desktop-inspect:
 		-device virtio-net-pci,netdev=net0 \
 		-netdev user,id=net0 \
 		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
-		-audiodev sdl,id=snd0 \
+		$(QEMU_AUDIO_ARGS) \
 		-device intel-hda \
 		-device hda-output,audiodev=snd0 \
 		-no-reboot
@@ -3937,3 +3982,4 @@ docs:
 html:
 #	gnathtml.pl -l1 -I build/ -d -f -o documentation/html src/*.adb src/*.ads
 	$(ALR) gnathtml.pl -cc grey -sc red -o build/gnathtml src/*.adb src/*.ads
+

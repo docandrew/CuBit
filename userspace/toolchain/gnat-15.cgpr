@@ -26,11 +26,11 @@ configuration project Default is
    for Default_Language use "Ada";
    for Toolchain_Version ("Ada") use "GNAT 15.3";
    for Runtime_Dir ("Ada") use Runtime;
-   for Object_Lister use ("nm", "-g");
+   for Object_Lister use (Binutils & "/bin/nm", "-g");
    for Object_Lister_Matcher use " [TDRB] (.*)";
-   for Archive_Builder use ("ar", "cr");
+   for Archive_Builder use (Binutils & "/bin/ar", "cr");
    for Archive_Builder_Append_Option use ("q");
-   for Archive_Indexer use ("ranlib");
+   for Archive_Indexer use (Binutils & "/bin/ranlib");
    for Archive_Suffix use ".a";
    for Library_Builder use external ("CUBIT_GPRLIB");
    for Library_Support use "static_only";

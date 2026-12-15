@@ -2,8 +2,15 @@
 # Built with CuBit's existing self-hosted GNAT 15.3 (x86_64-unknown-linux-musl)
 # + ld + yasm + SPARK-proved tools/elf2pe (zero mingw32 dependency).
 
+HOST_OS := $(shell uname -s)
+ifeq ($(HOST_OS),Darwin)
+ALR :=
+else ifeq ($(CUBIT_NO_ALIRE),1)
+ALR :=
+else
 ALR := cd ../kernel && alr exec --
-GPRBUILD_LIBEXEC := $(dir $(shell cd ../kernel && alr exec -- which gprbuild))../libexec/gprbuild
+endif
+GPRBUILD_LIBEXEC := $(dir $(shell $(ALR) which gprbuild))../libexec/gprbuild
 BOOT_LD := $(CUBIT_BINUTILS)/bin/ld
 BOOT_GPRBUILD := $(ALR) gprbuild --config=$(abspath ../userspace/toolchain/gnat-15.cgpr) \
 	-XCUBIT_GNAT=$(CUBIT_GNAT) -XCUBIT_BINUTILS=$(CUBIT_BINUTILS) \
