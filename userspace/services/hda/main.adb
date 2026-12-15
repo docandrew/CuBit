@@ -132,13 +132,23 @@ begin
    end if;
 
    --  Bind the controller's MSI vector to a thread-bound notification before
-   --  telling devmgr we are ready.
+   --  telling devmgr we are ready, or use polled mode when no IRQ was given.
    declare
-      irqReceiver : constant CuBit.Device_Interrupts.Receiver :=
-        CuBit.Device_Interrupts.Open (Startup.Controller);
+      Has_IRQ     : Boolean := Startup.Controller.Present;
+      irqReceiver : CuBit.Device_Interrupts.Receiver :=
+        CuBit.Device_Interrupts.No_Receiver;
       OP_READY    : constant Unsigned_32 := 16#FF00#;
       ignore      : MessageTag;
+      Poll_Ms     : constant Unsigned_64 := 5;
+      gotMsg      : Boolean;
    begin
+      if Has_IRQ then
+         irqReceiver := CuBit.Device_Interrupts.Open (Startup.Controller.Value);
+         Has_IRQ := CuBit.Device_Interrupts.Is_Open (irqReceiver);
+      end if;
+      if not Has_IRQ then
+         debugPrint ("hda: controller IRQ absent, using polled mode" & ASCII.LF);
+      end if;
       ignore := capSend (Startup.Ready,
          (tag      => (label => OP_READY, length => 0,
                        protocol => 0, ipc => <>, reserved => 0),
@@ -149,15 +159,21 @@ begin
 
       --  Service loop: handle IPC from mixer
       loop
-         receive (from, msg);
+         if Has_IRQ or else not streamRunning then
+            receive (from, msg);
+            gotMsg := True;
+         else
+            receiveUntil (Deadline_After (Poll_Ms), from, msg, gotMsg);
+         end if;
          Received_At := CuBit.Benchmark_Clock.Read_Counter;
 
-         if from = No_Process then
-            if CuBit.Device_Interrupts.Poll (irqReceiver) /= 0 then
-               --  Hardware IRQs arrive on the bound notification.  Acknowledge the
-               --  device before notifying the mixer so the line cannot remain
-               --  asserted while userspace is scheduled.
-               irqEvent : declare
+         if not gotMsg or else (from = No_Process and then Has_IRQ
+                                and then CuBit.Device_Interrupts.Poll (irqReceiver) /= 0)
+         then
+            --  Hardware IRQs (or polled period ticks) arrive here.  Acknowledge
+            --  the device before notifying the mixer so the line cannot remain
+            --  asserted while userspace is scheduled.
+            irqEvent : declare
             completedSlot, advance : Natural;
             position      : Unsigned_32;
             completed     : Boolean;
@@ -199,9 +215,8 @@ begin
                end if;
             end if;
          end irqEvent;
-            end if;
 
-      else
+      elsif gotMsg and then from /= No_Process then
       case msg.tag.label is
          when OP_AUDIO_HW_INIT =>
             declare

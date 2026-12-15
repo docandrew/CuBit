@@ -17,4 +17,4 @@
     (service "device-manager" "ready")
     # ABI-002: its debug text, once devmgr introduces logstore.
     (service "logstore" "logstore")]
-  optional => ["registration" "logstore"])
+  optional => ["completion" "registration" "logstore"])

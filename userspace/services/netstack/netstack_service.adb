@@ -67,8 +67,10 @@ with IPv6_Link;
 with Connection_Table;
 with CuBit.Locators;
 with CuBit.Net_Locator;
+with CuBit.Barriers;
+with CuBit.Benchmark_Clock;
+with CuBit.Hardware_Random;
 with CuBit.Net_Address;
-with System.Machine_Code;
 with Network_Grants;
 with Network_Channel_Handles;
 with UDP_Channels;
@@ -1412,7 +1414,7 @@ package body Netstack_Service is
    begin
       len := Unsigned_32 (frameLen);
       --  The frame is written before the count that hands it over.
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Write_Barrier;
       Frame_Ring.Commit (ifc.txRing);
       produced := Unsigned_32 (ifc.txRing.Produced);
       ifc.txDoorbell := True;
@@ -1650,7 +1652,7 @@ package body Netstack_Service is
             begin
                if ifc.txDoorbell and then (N.Valid (ifc.driverWaker) or else ifc.txWait.present) then
                   --  The counts were published before the epoch is read.
-                  System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+                  CuBit.Barriers.Full_Barrier;
                   declare
                      epoch : Unsigned_32 with Volatile, Import,
                        Address => txWord (ifc, Frames.Wake_At);
@@ -2109,7 +2111,7 @@ package body Netstack_Service is
       for k in 1 .. provenance.Chain_Length loop
          putName (chain (k));
       end loop;
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Write_Barrier;
    end writeResolution;
 
    procedure handleDNSResponse (dnsBuf : System.Address;
@@ -3209,13 +3211,13 @@ package body Netstack_Service is
    --  flag against re-reading the client's index.
    procedure fullFence with Inline is
    begin
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
    end fullFence;
 
    --  Ring bytes are written before the index that publishes them.
    procedure compilerFence with Inline is
    begin
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
    end compilerFence;
 
    function headerWord (chIdx : Network_Channel_Handles.Channel_Index; offset : Natural)
@@ -3415,7 +3417,7 @@ package body Netstack_Service is
              Value  => value,
              others => <>));
          --  The answer is written before the count that hands it over.
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Write_Barrier;
          produced := Unsigned_32 (queues (q).server.Answers.Produced);
       end;
       wakeOwner (queues (q).owner);
@@ -5897,7 +5899,7 @@ package body Netstack_Service is
          return;
       end if;
       --  The requests were written before the count was: read them after.
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Read_Barrier;
       while Control.Can_Take (queues (q).server) loop
          --  A private copy of the entry: what is checked is what is used.
          Control.Take (queues (q).server, requests, item);
@@ -5941,7 +5943,7 @@ package body Netstack_Service is
       end loop;
       if took then
          --  The entries were copied out before their slots are handed back.
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Read_Barrier;
          consumed := Unsigned_32 (queues (q).server.Requests.Consumed);
       end if;
    end serviceQueue;
@@ -5972,7 +5974,7 @@ package body Netstack_Service is
                pending : Control.Submissions.Count;
             begin
                wake := queueEpoch;
-               System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+               CuBit.Barriers.Full_Barrier;
                pending := Control.Submissions.Distance
                  (queues (q).server.Requests.Consumed,
                   Control.Submissions.Index (produced));
@@ -6168,7 +6170,7 @@ package body Netstack_Service is
       end if;
       for Attempt in 1 .. NL.Read_Attempts loop
          before := generation;
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Read_Barrier;
          for W in NL.Report_Index loop
             declare
                value : Unsigned_32 with Volatile, Import, Address => word (W);
@@ -6176,7 +6178,7 @@ package body Netstack_Service is
                words (W) := value;
             end;
          end loop;
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Read_Barrier;
          after := generation;
          Link_Tracker.Observe (ifc.link, before, words, after, step);
          exit when step.Found /= Link_Tracker.Unstable;
@@ -6835,7 +6837,7 @@ package body Netstack_Service is
       put32 (Layout.Explain_Schedule_At + 4, Layout.Resolve_First_Wait_Ms);
       put32 (Layout.Explain_Schedule_At + 8, Layout.Resolve_Deadline_Ms);
       put32 (Layout.Explain_Local_Names_At, 0);   --  none yet (NET-004)
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Write_Barrier;
       CuBit.Memory_Loans.Close_Mapped (loan);
       replyOKWord (sender, 0);
    end handleNameExplain;
@@ -6875,7 +6877,7 @@ package body Netstack_Service is
       begin
          for Attempt in 1 .. NL.Read_Attempts loop
             before := generation;
-            System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+            CuBit.Barriers.Read_Barrier;
             for W in CuBit.Wifi_Scan.Generation_Word + 1 .. CuBit.Wifi_Scan.Block_Words - 1 loop
                declare
                   source : Unsigned_32 with Volatile, Import, Address => blockWord (W);
@@ -6884,7 +6886,7 @@ package body Netstack_Service is
                   target := source;
                end;
             end loop;
-            System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+            CuBit.Barriers.Read_Barrier;
             after := generation;
             stable := NL.Stable (before, after);
             exit when stable;
@@ -7113,7 +7115,7 @@ package body Netstack_Service is
             return;
          end if;
          --  The frames were written before the count was: read them after.
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Read_Barrier;
          if ifc.rxRing.Available > 0 then
             inRxBatch := True;
             clockNow := CuBit.Monotonic.Milliseconds;
@@ -7144,12 +7146,12 @@ package body Netstack_Service is
             end loop;
             Prof.Charge (Prof.Batch, mark);
             --  The frames are handled before their slots are handed back.
-            System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+            CuBit.Barriers.Read_Barrier;
             consumed := Unsigned_32 (ifc.rxRing.Consumed);
             mark := Prof.Now;
             tcpBatchDone;
             Prof.Charge (Prof.Batch_Done, mark);
-            System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+            CuBit.Barriers.Full_Barrier;
             if spaceWanted /= 0 then
                ifc.txDoorbell := True;   --  the driver waits for slots
             end if;
@@ -7160,7 +7162,7 @@ package body Netstack_Service is
          --  could see the request).
          ifc.rxEpoch := (if ifc.rxEpoch = Unsigned_32'Last then 1 else ifc.rxEpoch + 1);
          doorbell := ifc.rxEpoch;
-         System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Full_Barrier;
          --  A report being written (odd generation) rings the doorbell
          --  once it is complete: no need to wait for it here.
          exit when Frame_Ring.Index (produced) = ifc.rxRing.Consumed and then
@@ -7180,41 +7182,19 @@ package body Netstack_Service is
       end loop;
    end drainAll;
 
-   --  64 random bits from the CPU (RDRAND), or, without it, a mix of the
-   --  time-stamp counter and the clock: weak, and reported. To come from
+   --  64 random bits from hardware RNG, or, without it, a mix of the
+   --  benchmark counter and the clock: weak, and reported. To come from
    --  the entropy service.
    function hardwareRandom return Unsigned_64 is
-      use System.Machine_Code;
-      EAX, EBX, ECX, EDX : Unsigned_32;
       value : Unsigned_64 := 0;
-      carry : Unsigned_8 := 0;
-      low, high : Unsigned_32;
+      ok    : Boolean := False;
    begin
-      Asm ("cpuid",
-           Outputs => [Unsigned_32'Asm_Output ("=a", EAX),
-                       Unsigned_32'Asm_Output ("=b", EBX),
-                       Unsigned_32'Asm_Output ("=c", ECX),
-                       Unsigned_32'Asm_Output ("=d", EDX)],
-           Inputs => [Unsigned_32'Asm_Input ("a", 1),
-                      Unsigned_32'Asm_Input ("c", 0)],
-           Volatile => True);
-      if (ECX and 16#4000_0000#) /= 0 then   --  CPUID.01H:ECX.RDRAND
-         for Attempt in 1 .. 10 loop
-            Asm ("rdrand %0; setc %1",
-                 Outputs => [Unsigned_64'Asm_Output ("=r", value),
-                             Unsigned_8'Asm_Output ("=qm", carry)],
-                 Volatile => True);
-            if carry = 1 then
-               return value;
-            end if;
-         end loop;
+      CuBit.Hardware_Random.Word (value, ok);
+      if ok then
+         return value;
       end if;
-      debugPrint ("netstack: no RDRAND; TCP sequence numbers are weakly keyed" & LF);
-      Asm ("rdtsc",
-           Outputs => [Unsigned_32'Asm_Output ("=a", low),
-                       Unsigned_32'Asm_Output ("=d", high)],
-           Volatile => True);
-      value := (Shift_Left (Unsigned_64 (high), 32) or Unsigned_64 (low)) xor
+      debugPrint ("netstack: no hardware RNG; TCP sequence numbers are weakly keyed" & LF);
+      value := CuBit.Benchmark_Clock.Read_Counter xor
                CuBit.Monotonic.Milliseconds * 16#9E37_79B9_7F4A_7C15#;
       return value;
    end hardwareRandom;

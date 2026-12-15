@@ -464,7 +464,8 @@ begin
          --  The vectors are the capability in the manifest's completion
          --  slot; devmgr programmed the table entries for them.
          configValid := configMessage.tag.length = 0 and then
-           CuBit.Device_Interrupts.Block_Of (Startup.Completion).Valid;
+           Startup.Completion.Present and then
+           CuBit.Device_Interrupts.Block_Of (Startup.Completion.Value).Valid;
          useInterrupts := configValid;
       elsif configValid then
          configValid :=
@@ -523,7 +524,7 @@ begin
    if useInterrupts then
       declare
          R : constant CuBit.Device_Interrupts.Receiver :=
-           CuBit.Device_Interrupts.Open (Startup.Completion, Bind_To_Thread => False);
+           CuBit.Device_Interrupts.Open (Startup.Completion.Value, Bind_To_Thread => False);
       begin
          if CuBit.Device_Interrupts.Is_Open (R) then
             NVMe.setInterruptReceiver (R);

@@ -12,13 +12,13 @@
 --  and flushes the resources. The Desktop, not this driver, chooses a primary.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Barriers;
 with CuBit.Console_Route;
 with CuBit.Process_Calls;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
-with System.Machine_Code;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Readiness;
@@ -444,39 +444,33 @@ procedure main is
    end mmioAddr;
 
    procedure write8 (offset : Unsigned_64; value : Unsigned_8) is
-      reg : Unsigned_8 with Import, Address => mmioAddr (offset), Volatile;
    begin
-      reg := value;
+      CuBit.Barriers.MMIO_Write8 (mmioAddr (offset), value);
    end write8;
 
    function read8 (offset : Unsigned_64) return Unsigned_8 is
-      reg : Unsigned_8 with Import, Address => mmioAddr (offset), Volatile;
    begin
-      return reg;
+      return CuBit.Barriers.MMIO_Read8 (mmioAddr (offset));
    end read8;
 
    procedure write16 (offset : Unsigned_64; value : Unsigned_16) is
-      reg : Unsigned_16 with Import, Address => mmioAddr (offset), Volatile;
    begin
-      reg := value;
+      CuBit.Barriers.MMIO_Write16 (mmioAddr (offset), value);
    end write16;
 
    function read16 (offset : Unsigned_64) return Unsigned_16 is
-      reg : Unsigned_16 with Import, Address => mmioAddr (offset), Volatile;
    begin
-      return reg;
+      return CuBit.Barriers.MMIO_Read16 (mmioAddr (offset));
    end read16;
 
    procedure write32 (offset : Unsigned_64; value : Unsigned_32) is
-      reg : Unsigned_32 with Import, Address => mmioAddr (offset), Volatile;
    begin
-      reg := value;
+      CuBit.Barriers.MMIO_Write32 (mmioAddr (offset), value);
    end write32;
 
    function read32 (offset : Unsigned_64) return Unsigned_32 is
-      reg : Unsigned_32 with Import, Address => mmioAddr (offset), Volatile;
    begin
-      return reg;
+      return CuBit.Barriers.MMIO_Read32 (mmioAddr (offset));
    end read32;
 
    procedure write64 (offset : Unsigned_64; value : Unsigned_64) is
@@ -489,9 +483,8 @@ procedure main is
       notifyAddr : constant System.Address :=
          To_Address (Integer_Address
            (BAR_VIRT_BASE + queueNotifyOffset));
-      reg : Unsigned_16 with Import, Address => notifyAddr, Volatile;
    begin
-      reg := CTRL_QUEUE;
+      CuBit.Barriers.MMIO_Write16 (notifyAddr, CTRL_QUEUE);
    end notifyQueue;
 
    procedure zeroDma is
@@ -577,7 +570,9 @@ procedure main is
 
       avail.ring (Natural (avail.idx mod Unsigned_16 (QUEUE_SIZE))) :=
          Unsigned_16 (id);
+      CuBit.Barriers.Write_Barrier;
       avail.idx := avail.idx + 1;
+      CuBit.Barriers.Full_Barrier;
       trace ("notify queue");
       notifyQueue;
 
@@ -610,7 +605,7 @@ procedure main is
       end if;
 
       --  Boot commands have one outstanding chain. Do not parse a short reply.
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       declare
          Completion : constant VringUsedElem :=
            used.ring (Natural (lastUsedIdx mod Unsigned_16 (QUEUE_SIZE)));
@@ -734,12 +729,14 @@ procedure main is
          return;
       end if;
 
-      interruptBlock :=
-        CuBit.Device_Interrupts.Block_Of (Startup.Device);
+      if Startup.Device.Present then
+         interruptBlock :=
+           CuBit.Device_Interrupts.Block_Of (Startup.Device.Value);
+      end if;
       messageInterrupts := interruptBlock.Valid;
       if messageInterrupts then
          irqReceiver := CuBit.Device_Interrupts.Open
-           (Startup.Device, Count => interruptBlock.Count);
+           (Startup.Device.Value, Count => interruptBlock.Count);
          messageInterrupts := CuBit.Device_Interrupts.Is_Open (irqReceiver);
       end if;
       if messageInterrupts then
@@ -1009,10 +1006,10 @@ procedure main is
    cursorTransfer : Cursor_Transfer;
 
    procedure notifyCursorQueue is
-      reg : Unsigned_16 with Import, Volatile,
-        Address => To_Address (Integer_Address (BAR_VIRT_BASE + cursorNotifyOffset));
    begin
-      reg := CURSOR_QUEUE;
+      CuBit.Barriers.MMIO_Write16
+        (To_Address (Integer_Address (BAR_VIRT_BASE + cursorNotifyOffset)),
+         CURSOR_QUEUE);
    end notifyCursorQueue;
 
    --  Retire used cursor commands. QEMU completes the cursor queue in order;
@@ -1020,7 +1017,7 @@ procedure main is
    procedure reclaimCursorQueue is
       Seen : constant Unsigned_16 := cursorUsed.idx;
    begin
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Read_Barrier;
       if Seen - cursorUsedSeen > cursorAvailIdx - cursorUsedSeen then
          cursorFaulted := True;
          debugPrint ("virtio-gpu: invalid cursor used index" & LF);
@@ -1060,10 +1057,10 @@ procedure main is
             cursorDescs (Slot) :=
               (dmaPhys + Unsigned_64 (Cmd), UPDATE_CURSOR_BYTES, 0, 0);
             cursorAvail.ring (Slot) := Unsigned_16 (Slot);
-            System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+            CuBit.Barriers.Full_Barrier;
             cursorAvailIdx := cursorAvailIdx + 1;
             cursorAvail.idx := cursorAvailIdx;
-            System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+            CuBit.Barriers.Full_Barrier;
             notifyCursorQueue;
             cursors (Head).Dirty := False;
             --  A queued definition is followed only by moves.
@@ -1322,16 +1319,15 @@ procedure main is
    --  The device configuration structure, at its own offset in the BAR
    --  (read32/write32 address the common configuration).
    function configWord (Offset : Unsigned_64) return Unsigned_32 is
-      Reg : Unsigned_32 with Import, Volatile,
-        Address => To_Address (Integer_Address (BAR_VIRT_BASE + deviceOff + Offset));
    begin
-      return Reg;
+      return CuBit.Barriers.MMIO_Read32
+        (To_Address (Integer_Address (BAR_VIRT_BASE + deviceOff + Offset)));
    end configWord;
    procedure setConfigWord (Offset : Unsigned_64; Value : Unsigned_32) is
-      Reg : Unsigned_32 with Import, Volatile,
-        Address => To_Address (Integer_Address (BAR_VIRT_BASE + deviceOff + Offset));
    begin
-      Reg := Value;
+      CuBit.Barriers.MMIO_Write32
+        (To_Address (Integer_Address (BAR_VIRT_BASE + deviceOff + Offset)),
+         Value);
    end setConfigWord;
 
    --  Synchronous commands need the control queue to themselves.
@@ -1617,11 +1613,11 @@ procedure main is
       descs (ID + 1) :=
         (dmaPhys + Unsigned_64 (Resp), 24, VRING_DESC_F_WRITE, 0);
       avail.ring (Natural (avail.idx mod Unsigned_16 (QUEUE_SIZE))) := Unsigned_16 (ID);
-      --  x86 coherent DMA: publish all command/pixel/descriptor writes before
+      --  Publish all command/pixel/descriptor writes before
       --  the producer index, and the index before notifying the device.
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       avail.idx := avail.idx + 1;
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       notifyQueue;
    end issueCommand;
 
@@ -1685,9 +1681,9 @@ procedure main is
         (dmaPhys + Unsigned_64 (CURSOR_TRANSFER_RESP), 24, VRING_DESC_F_WRITE, 0);
       avail.ring (Natural (avail.idx mod Unsigned_16 (QUEUE_SIZE))) :=
         Unsigned_16 (CURSOR_TRANSFER_ID);
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       avail.idx := avail.idx + 1;
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       notifyQueue;
    end issueCursorTransfer;
 
@@ -1707,7 +1703,7 @@ procedure main is
       --  Bounded even if the peer produces completions continuously.
       for Count in 1 .. QUEUE_SIZE loop
          exit when used.idx = lastUsedIdx;
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Read_Barrier;
          Entry_Value := used.ring (Natural (lastUsedIdx mod Unsigned_16 (QUEUE_SIZE)));
          lastUsedIdx := lastUsedIdx + 1;
          if Entry_Value.id = Unsigned_32 (CURSOR_TRANSFER_ID) then
@@ -2432,12 +2428,10 @@ begin
             end if;
          elsif eventFound then
          declare
-            isr : Unsigned_8 with
-               Import,
-               Address => To_Address (Integer_Address (BAR_VIRT_BASE + isrOff)),
-               Volatile;
             --  Reading the ISR acknowledges (clears) it: read it exactly once.
-            Status : constant Unsigned_8 := isr;
+            Status : constant Unsigned_8 :=
+              CuBit.Barriers.MMIO_Read8
+                (To_Address (Integer_Address (BAR_VIRT_BASE + isrOff)));
          begin
             --  A configuration change (display event) is handled once the
             --  control queue is idle.
@@ -2457,14 +2451,22 @@ begin
          begin
             for Item of Pending loop
                if Item.Phase in Transfer | Awaiting_Scanout | Set_Scanout | Flush then
-                  Deadline := Unsigned_64'Min (Deadline, Item.Deadline);
+                  if not messageInterrupts then
+                     Deadline := Unsigned_64'Min (Deadline, CuBit.Monotonic.Milliseconds + 1);
+                  else
+                     Deadline := Unsigned_64'Min (Deadline, Item.Deadline);
+                  end if;
                elsif Item.Phase = Awaiting_Vblank then
                   --  The next millisecond: the latch is polled, as intel-gpu does.
                   Deadline := Unsigned_64'Min (Deadline, CuBit.Monotonic.Milliseconds + 1);
                end if;
             end loop;
             if cursorTransfer.Phase = Transfer then
-               Deadline := Unsigned_64'Min (Deadline, cursorTransfer.Deadline);
+               if not messageInterrupts then
+                  Deadline := Unsigned_64'Min (Deadline, CuBit.Monotonic.Milliseconds + 1);
+               else
+                  Deadline := Unsigned_64'Min (Deadline, cursorTransfer.Deadline);
+               end if;
             end if;
             --  A display event waits for in-flight commands to complete;
             --  their completions wake this wait.

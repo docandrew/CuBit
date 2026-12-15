@@ -5,6 +5,7 @@
 --  @summary
 --  Intel High Definition Audio controller driver implementation
 ------------------------------------------------------------------------------
+with CuBit.Barriers;
 with CuBit.Waits;
 with System.Storage_Elements; use System.Storage_Elements;
 
@@ -61,52 +62,28 @@ package body HDA is
    ---------------------------------------------------------------------------
 
    procedure writeReg32 (offset : Unsigned_64; value : Unsigned_32) is
-      reg : Unsigned_32
-         with Import, Address => To_Address (Integer_Address (barBase + offset)),
-              Volatile;
    begin
-      reg := value;
+      CuBit.Barriers.MMIO_Write32 (To_Address (Integer_Address (barBase + offset)), value);
    end writeReg32;
 
    function readReg32 (offset : Unsigned_64) return Unsigned_32 is
-      reg : Unsigned_32
-         with Import, Address => To_Address (Integer_Address (barBase + offset)),
-              Volatile;
-   begin
-      return reg;
-   end readReg32;
+     (CuBit.Barriers.MMIO_Read32 (To_Address (Integer_Address (barBase + offset))));
 
    procedure writeReg16 (offset : Unsigned_64; value : Unsigned_16) is
-      reg : Unsigned_16
-         with Import, Address => To_Address (Integer_Address (barBase + offset)),
-              Volatile;
    begin
-      reg := value;
+      CuBit.Barriers.MMIO_Write16 (To_Address (Integer_Address (barBase + offset)), value);
    end writeReg16;
 
    function readReg16 (offset : Unsigned_64) return Unsigned_16 is
-      reg : Unsigned_16
-         with Import, Address => To_Address (Integer_Address (barBase + offset)),
-              Volatile;
-   begin
-      return reg;
-   end readReg16;
+     (CuBit.Barriers.MMIO_Read16 (To_Address (Integer_Address (barBase + offset))));
 
    procedure writeReg8 (offset : Unsigned_64; value : Unsigned_8) is
-      reg : Unsigned_8
-         with Import, Address => To_Address (Integer_Address (barBase + offset)),
-              Volatile;
    begin
-      reg := value;
+      CuBit.Barriers.MMIO_Write8 (To_Address (Integer_Address (barBase + offset)), value);
    end writeReg8;
 
    function readReg8 (offset : Unsigned_64) return Unsigned_8 is
-      reg : Unsigned_8
-         with Import, Address => To_Address (Integer_Address (barBase + offset)),
-              Volatile;
-   begin
-      return reg;
-   end readReg8;
+     (CuBit.Barriers.MMIO_Read8 (To_Address (Integer_Address (barBase + offset))));
 
    ---------------------------------------------------------------------------
    --  DMA buffer overlays

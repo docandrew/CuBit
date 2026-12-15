@@ -22,7 +22,7 @@
 with CuBit.Process_Calls;
 with CuBit.Waits;
 with System.Storage_Elements; use System.Storage_Elements;
-with System.Machine_Code;
+with CuBit.Barriers;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles.Devices;
@@ -127,39 +127,29 @@ package body NVMe is
 #end if;
 
    ---------------------------------------------------------------------------
-   --  Volatile MMIO read/write via overlay
+   --  HVF-safe MMIO read/write via CuBit.Barriers
    ---------------------------------------------------------------------------
    procedure writeReg32 (offset : Storage_Offset; val : Unsigned_32) is
-      reg : Unsigned_32 with Volatile, Import,
-            Address => barBase + offset;
    begin
-      reg := val;
+      CuBit.Barriers.MMIO_Write32 (barBase + offset, val);
    end writeReg32;
 
    function readReg32 (offset : Storage_Offset) return Unsigned_32 is
-      reg : Unsigned_32 with Volatile, Import,
-            Address => barBase + offset;
    begin
-      return reg;
+      return CuBit.Barriers.MMIO_Read32 (barBase + offset);
    end readReg32;
 
    procedure writeReg64 (offset : Storage_Offset; val : Unsigned_64) is
-      regLo : Unsigned_32 with Volatile, Import,
-              Address => barBase + offset;
-      regHi : Unsigned_32 with Volatile, Import,
-              Address => barBase + offset + 4;
    begin
-      regLo := Unsigned_32 (val and 16#FFFF_FFFF#);
-      regHi := Unsigned_32 (Shift_Right (val, 32));
+      CuBit.Barriers.MMIO_Write32 (barBase + offset, Unsigned_32 (val and 16#FFFF_FFFF#));
+      CuBit.Barriers.MMIO_Write32 (barBase + offset + 4, Unsigned_32 (Shift_Right (val, 32)));
    end writeReg64;
 
    function readReg64 (offset : Storage_Offset) return Unsigned_64 is
-      regLo : Unsigned_32 with Volatile, Import,
-              Address => barBase + offset;
-      regHi : Unsigned_32 with Volatile, Import,
-              Address => barBase + offset + 4;
+      lo : constant Unsigned_32 := CuBit.Barriers.MMIO_Read32 (barBase + offset);
+      hi : constant Unsigned_32 := CuBit.Barriers.MMIO_Read32 (barBase + offset + 4);
    begin
-      return Shift_Left (Unsigned_64 (regHi), 32) or Unsigned_64 (regLo);
+      return Shift_Left (Unsigned_64 (hi), 32) or Unsigned_64 (lo);
    end readReg64;
 
    ---------------------------------------------------------------------------
@@ -170,9 +160,8 @@ package body NVMe is
         DOORBELL_BASE +
         Storage_Offset (2 * Natural (queueId)) * Storage_Offset (doorbellStride);
    begin
-      --  Publish payload/SQ writes before notifying this x86 coherent-DMA
-      --  device. x86 provides store ordering; prohibit compiler reordering.
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      --  Publish payload/SQ writes before notifying the controller.
+      CuBit.Barriers.Write_Barrier;
       writeReg32 (offset, Unsigned_32 (tail));
    end ringSqDoorbell;
 
@@ -231,9 +220,9 @@ package body NVMe is
    procedure takeAdmin (cqe : out CompletionEntry) is
    begin
       --  Read the controller's phase publication BEFORE copying other
-      --  fields; the compiler barrier keeps the snapshot after the check.
+      --  fields; the read barrier keeps the snapshot after the check.
       --  The controller cannot reuse this entry until our CQ doorbell.
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Read_Barrier;
       cqe := adminCq (adminCursor.Head);
       adminCursor := Advance (adminCursor);
       ringCqDoorbell (Admin_Queue, adminCursor.Head);
@@ -241,7 +230,7 @@ package body NVMe is
 
    procedure takeIO (cqe : out CompletionEntry) is
    begin
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Read_Barrier;
       cqe := ioCq (ioCursor.Head);
       ioCursor := Advance (ioCursor);
       ringCqDoorbell (IO_Queue, ioCursor.Head);

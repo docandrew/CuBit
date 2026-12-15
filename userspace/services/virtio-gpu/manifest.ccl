@@ -22,4 +22,4 @@
     (notification "gpu" Notify_Access.Manage "registration")
     # ABI-002: its debug text, once devmgr introduces logstore.
     (service "logstore" "logstore")]
-  optional => ["registration" "logstore"])
+  optional => ["device" "registration" "logstore"])

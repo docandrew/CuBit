@@ -1,4 +1,4 @@
-with System.Machine_Code;
+with CuBit.Barriers;
 with CuBit.Busy_Poll;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
@@ -597,7 +597,7 @@ package body Fs_Server.Client_Queues is
          return;
       end if;
       --  The requests were written before the count was: read them after.
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Read_Barrier;
       while FQueues.Can_Take (clientQueues (q).server) loop
          --  A private copy of the entry: what is checked is what is used.
          FQueues.Take (clientQueues (q).server, requests, item);
@@ -605,7 +605,7 @@ package body Fs_Server.Client_Queues is
          dispatchEntry (q, item);
       end loop;
       if took then
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Write_Barrier;
          consumed := Unsigned_32 (clientQueues (q).server.Requests.Consumed);
       end if;
    end serviceQueue;
@@ -675,7 +675,7 @@ package body Fs_Server.Client_Queues is
                pending : FQueues.Submissions.Count;
             begin
                wake := clientQueueEpoch;
-               System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+               CuBit.Barriers.Full_Barrier;
                pending := FQueues.Submissions.Distance
                  (clientQueues (q).server.Requests.Consumed,
                   FQueues.Submissions.Index (produced));

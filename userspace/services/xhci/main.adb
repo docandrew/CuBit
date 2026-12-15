@@ -386,11 +386,13 @@ begin
         CuBit.Device_Interrupts.No_Receiver;
    begin
       if interruptMode in XHCI.INTERRUPT_MSI | XHCI.INTERRUPT_MSIX then
-         if not CuBit.Device_Interrupts.Block_Of (Startup.Events).Valid then
+         if not Startup.Events.Present
+           or else not CuBit.Device_Interrupts.Block_Of (Startup.Events.Value).Valid
+         then
             Boot_Log.Line ("xhci: " & Location & " stage configure fail no interrupt capability; polling", True);
             interruptMode := XHCI.INTERRUPT_POLLING;
          else
-            irqReceiver := CuBit.Device_Interrupts.Open (Startup.Events);
+            irqReceiver := CuBit.Device_Interrupts.Open (Startup.Events.Value);
             if not CuBit.Device_Interrupts.Is_Open (irqReceiver) then
                Boot_Log.Line ("xhci: " & Location & " stage configure fail interrupt notification bind; polling", True);
                interruptMode := XHCI.INTERRUPT_POLLING;

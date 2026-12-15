@@ -41,7 +41,7 @@ with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with System.Address_To_Access_Conversions;
-with System.Machine_Code;
+with CuBit.Benchmark_Clock;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Process_Events;
@@ -334,12 +334,11 @@ procedure main is
    --  A transaction identifier: unique per exchange, not secret (RFC 2131
    --  4.1 asks only that clients choose them to avoid collisions).
    function Random32 return Unsigned_32 is
-      Low, High : Unsigned_32;
-      Golden : constant Unsigned_32 := 16#9E37_79B9#;
+      Counter : constant Unsigned_64 := CuBit.Benchmark_Clock.Read_Counter;
+      Low     : constant Unsigned_32 := Unsigned_32 (Counter and 16#FFFF_FFFF#);
+      High    : constant Unsigned_32 := Unsigned_32 (Shift_Right (Counter, 32));
+      Golden  : constant Unsigned_32 := 16#9E37_79B9#;
    begin
-      System.Machine_Code.Asm ("rdtsc",
-        Outputs => [Unsigned_32'Asm_Output ("=a", Low), Unsigned_32'Asm_Output ("=d", High)],
-        Volatile => True);
       return Low xor (High * Golden) xor Unsigned_32 (CuBit.Monotonic.Milliseconds and 16#FFFF_FFFF#);
    end Random32;
 

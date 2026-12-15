@@ -1,4 +1,4 @@
-with System.Machine_Code;
+with CuBit.Barriers;
 with Fs_Server.Handles; use Fs_Server.Handles;
 with Fs_Server.Replies; use Fs_Server.Replies;
 with Fs_Server.Watches; use Fs_Server.Watches;
@@ -113,7 +113,7 @@ package body Fs_Server.Delegations is
          key : constant Inode_Identity := (files (slot).volume, files (slot).inodeNum);
       begin
          valid := 0;
-         System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Full_Barrier;
          if grant then
             --  Writes buffered under a write delegation reach the file
             --  without fileChanging: the version moves on now, so pages
@@ -127,7 +127,7 @@ package body Fs_Server.Delegations is
               (Open_Inodes.Value (inodeObjects, Open_Inodes.Owner_Index (slot)));
             mode := (if writeDelegated (slot) then FQ.Write_Delegation
                      else FQ.Read_Delegation);
-            System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+            CuBit.Barriers.Write_Barrier;
             valid := 1;
          end if;
       end;
@@ -151,21 +151,25 @@ package body Fs_Server.Delegations is
    subtype Dirty_Index is Dirty_Runs.Item_Index;
    harvestItems : Dirty_Runs.Item_Array;
 
+   function Atomic_Compare_Exchange_4
+     (Target   : not null access Unsigned_32;
+      Expected : not null access Unsigned_32;
+      Desired  : Unsigned_32;
+      Weak     : Boolean;
+      Success_Model, Failure_Model : Integer) return Boolean
+     with Import, Convention => Intrinsic, External_Name => "__atomic_compare_exchange_4";
+
    --  Atomically replace expected at addr with desired; True if it was so.
    function compareAndSwap
      (addr : System.Address; expected, desired : Unsigned_32) return Boolean
    is
-      previous : Unsigned_32;
+      SEQUENTIALLY_CONSISTENT : constant := 5;
+      Target_Word : aliased Unsigned_32 with Import, Address => addr;
+      Expected_Val : aliased Unsigned_32 := expected;
    begin
-      System.Machine_Code.Asm
-        ("lock cmpxchgl %2, (%1)",
-         Outputs  => Unsigned_32'Asm_Output ("=a", previous),
-         Inputs   => [System.Address'Asm_Input ("r", addr),
-                      Unsigned_32'Asm_Input ("r", desired),
-                      Unsigned_32'Asm_Input ("a", expected)],
-         Clobber  => "memory",
-         Volatile => True);
-      return previous = expected;
+      return Atomic_Compare_Exchange_4
+        (Target_Word'Unchecked_Access, Expected_Val'Unchecked_Access,
+         desired, False, SEQUENTIALLY_CONSISTENT, SEQUENTIALLY_CONSISTENT);
    end compareAndSwap;
 
    --  Entries found in one scan of the arena, listed per handle slot
@@ -303,7 +307,7 @@ package body Fs_Server.Delegations is
                   begin
                      harvestBuffer (length .. length + n - 1) :=
                        source (item.Start .. item.Stop - 1);
-                     System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+                     CuBit.Barriers.Read_Barrier;
                      --  Rewritten while copied: stop here; it is taken later.
                      exit when seqWord /= item.Sequence;
                      length := length + n;
@@ -340,7 +344,7 @@ package body Fs_Server.Delegations is
                   waitBudget := waitBudget - 1;
                   sequence := seqWord;
                end loop;
-               System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+               CuBit.Barriers.Read_Barrier;
                declare
                   tag : constant Unsigned_32 := slotWord;
                   handle : constant Integer := taggedHandle (tag, owner);
@@ -405,7 +409,7 @@ package body Fs_Server.Delegations is
       if not held then
          return;
       end if;
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       harvestOwner (q);
       for slot in Handle_Slot loop
          if delegated (slot) and then files (slot).ownerPID = owner then
@@ -419,7 +423,7 @@ package body Fs_Server.Delegations is
    begin
       if writeDelegated (slot) then
          delegate (slot, False);
-         System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Full_Barrier;
          harvest (slot);
       end if;
    end recallWrite;

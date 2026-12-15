@@ -20,4 +20,4 @@
     # ABI-002: its debug text, once devmgr introduces logstore.
     (service "logstore" "logstore")]
   # A modern device's BAR is mapped by devmgr: no legacy ports then.
-  optional => ["registers" "logstore"])
+  optional => ["registers" "device" "logstore"])

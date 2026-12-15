@@ -1,4 +1,4 @@
-with System.Machine_Code;
+with CuBit.Barriers;
 with CuBit.Handles.Memory_Objects;
 
 package body Fs_Server.Replies is
@@ -35,7 +35,7 @@ package body Fs_Server.Replies is
          end if;
       end loop;
       --  Published before the change it announces takes effect.
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
    end bumpNamespace;
 
    --  Answer queue q's held wake request (its saved reply capability is
@@ -72,7 +72,7 @@ package body Fs_Server.Replies is
            (clientQueues (q).server, ring, curRoute.token,
             (Status => label, Reserved => rights, Value => word0, Spare => word1));
          --  The answer is written before the count that hands it over.
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Write_Barrier;
          produced := Unsigned_32 (clientQueues (q).server.Answers.Produced);
          declare
             Sig : CuBit.Channels.Signal_Result;

@@ -10,6 +10,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with ACPI_CMOS_Handover_Protocol;
+with CuBit.Barriers;
 with CuBit.Waits;
 with Devmgr_Children;
 with Devmgr_PCI_Broker;
@@ -75,6 +76,8 @@ with Platform_Pool_ABI;
 with Capability_ABI;
 with CuBit.Firmware_Snapshot;
 with CuBit.Firmware_Snapshot.Whole_Tables;
+with Firmware_Tables;
+with Firmware_Tables.MCFG;
 with CuBit.ACPI_SCI_Route;
 with CuBit.Handles.Lines;
 with Interrupt_Line_ABI;
@@ -588,9 +591,241 @@ procedure main is
 
    reterr : constant Unsigned_64 := Unsigned_64'Last;
 
+   --  Our PID (discovered via Registered_Driver at startup)
+   myPID : Process_ID := No_Process;
+
    ---------------------------------------------------------------------------
-   -- PCI config space access via port I/O syscalls
+   -- Platform PCI config space access: x86-64 I/O ports (0xCF8/0xCFC) or
+   -- ACPI MCFG ECAM MMIO (AArch64 / no legacy I/O ports).
    ---------------------------------------------------------------------------
+   ECAM_VIRT_BASE : constant Unsigned_64 := 16#0000_6100_0000_0000#;
+   Max_ECAM_Allocs : constant := 16;
+
+   type ECAM_Alloc is record
+      Base      : Unsigned_64 := 0;
+      First_Bus : Unsigned_8 := 0;
+      Last_Bus  : Unsigned_8 := 0;
+      Valid     : Boolean := False;
+   end record;
+
+   type Bus_Map_State is (Bus_Unmapped, Bus_Mapped, Bus_Unavailable);
+
+   Legacy_Ports_Present : Boolean := True;
+   GICv2m_Present       : Boolean := False;
+   GICv2m_Doorbell      : Unsigned_64 := 0;
+   GICv2m_SPI_Base      : Unsigned_32 := 0;
+   GICv2m_SPI_Count     : Unsigned_32 := 0;
+   Use_ECAM             : Boolean := False;
+   ECAM_Allocs          : array (1 .. Max_ECAM_Allocs) of ECAM_Alloc := [others => <>];
+   ECAM_Alloc_Count     : Natural range 0 .. Max_ECAM_Allocs := 0;
+   ECAM_Bus_States      : array (Unsigned_8) of Bus_Map_State := [others => Bus_Unmapped];
+
+   function Ensure_ECAM_Bus (bus : Unsigned_8) return Boolean is
+      Phys : Unsigned_64 := 0;
+      Found : Boolean := False;
+      Mem : H.Device_Memory;
+      Page_Bytes : constant := 4096;
+      Bus_Pages : constant := 256;
+      Bus_Bytes : constant := Bus_Pages * Page_Bytes;
+   begin
+      case ECAM_Bus_States (bus) is
+         when Bus_Mapped      => return True;
+         when Bus_Unavailable => return False;
+         when Bus_Unmapped    => null;
+      end case;
+
+      for K in 1 .. ECAM_Alloc_Count loop
+         if ECAM_Allocs (K).Valid and then
+           bus >= ECAM_Allocs (K).First_Bus and then bus <= ECAM_Allocs (K).Last_Bus
+         then
+            Phys := ECAM_Allocs (K).Base + Unsigned_64 (bus) * Bus_Bytes;
+            Found := True;
+            exit;
+         end if;
+      end loop;
+
+      if not Found then
+         ECAM_Bus_States (bus) := Bus_Unavailable;
+         return False;
+      end if;
+
+      Mem := Devmgr_Authority.ECAM_Root (Phys, Bus_Bytes);
+      if not H.Valid (Mem) then
+         ECAM_Bus_States (bus) := Bus_Unavailable;
+         return False;
+      end if;
+
+      if mapInto (myPID, Phys,
+                  ECAM_VIRT_BASE + Unsigned_64 (bus) * Bus_Bytes,
+                  Bus_Pages, MAP_INTO_DEVICE, Root.Process_Root, Mem) = reterr
+      then
+         ECAM_Bus_States (bus) := Bus_Unavailable;
+         return False;
+      end if;
+      ECAM_Bus_States (bus) := Bus_Mapped;
+      return True;
+   end Ensure_ECAM_Bus;
+
+   function ECAM_Addr (bus, pSlot, func, offset : Unsigned_8) return Unsigned_64 is
+     (ECAM_VIRT_BASE +
+      Shift_Left (Unsigned_64 (bus), 20) +
+      Shift_Left (Unsigned_64 (pSlot), 15) +
+      Shift_Left (Unsigned_64 (func), 12) +
+      Unsigned_64 (offset and 16#FC#));
+
+   procedure Initialize_Platform_PCI is
+      package WT renames CuBit.Firmware_Snapshot.Whole_Tables;
+      package FT renames Firmware_Tables;
+      use type WT.Read_Status;
+
+      Tables : constant CuBit.Firmware_Snapshot.Authority :=
+        CuBit.Firmware_Snapshot.Held (Root.Firmware_Snapshot_Root);
+
+      procedure Check_MADT is
+         Table : CuBit.Firmware_Snapshot.Table_ID;
+         Bytes : WT.Table_Bytes;
+         Status : WT.Read_Status;
+      begin
+         WT.Find (Tables, "APIC", Table, Bytes, Status);
+         if Status /= WT.Found or else Bytes < 45 then
+            return;
+         end if;
+         declare
+            Data : WT.Byte_Array (1 .. Bytes);
+            Pos : Positive := 45;
+
+            function LE16 (I : Positive) return Unsigned_16 is
+              (Unsigned_16 (Data (I)) or Shift_Left (Unsigned_16 (Data (I + 1)), 8));
+
+            function LE32 (I : Positive) return Unsigned_32 is
+              (Unsigned_32 (LE16 (I)) or Shift_Left (Unsigned_32 (LE16 (I + 2)), 16));
+
+            function LE64 (I : Positive) return Unsigned_64 is
+              (Unsigned_64 (LE32 (I)) or Shift_Left (Unsigned_64 (LE32 (I + 4)), 32));
+         begin
+            WT.Copy (Tables, Table, Data, Status);
+            if Status /= WT.Found then
+               return;
+            end if;
+            while Pos + 1 <= Data'Last loop
+               declare
+                  Entry_Type : constant Unsigned_8 := Data (Pos);
+                  Entry_Len  : constant Unsigned_8 := Data (Pos + 1);
+               begin
+                  exit when Entry_Len < 2 or else Pos + Natural (Entry_Len) - 1 > Data'Last;
+                  --  MADT types 11 (GICC), 12 (GICD), 13 (GIC MSI Frame), 14 (GICR).
+                  if Entry_Type in 11 | 12 | 13 | 14 then
+                     Legacy_Ports_Present := False;
+                  end if;
+                  if Entry_Type = 13 and then Entry_Len >= 24 and then not GICv2m_Present then
+                     declare
+                        Phys_Base : constant Unsigned_64 := LE64 (Pos + 8);
+                        Flags     : constant Unsigned_32 := LE32 (Pos + 16);
+                        SPI_Count : constant Unsigned_32 := Unsigned_32 (LE16 (Pos + 20));
+                        SPI_Base  : constant Unsigned_32 := Unsigned_32 (LE16 (Pos + 22));
+                     begin
+                        --  The GICv2m frame MMIO is sealed as Kernel_MMIO, so
+                        --  userspace reads SPI_Base/SPI_Count from MADT
+                        --  (Flags bit 0 = 1: firmware supplies the override).
+                        if Phys_Base /= 0 and then (Flags and 1) /= 0
+                          and then SPI_Count > 0 and then SPI_Base >= 32
+                        then
+                           GICv2m_Present := True;
+                           GICv2m_Doorbell := Phys_Base + 16#0040#;
+                           GICv2m_SPI_Base := SPI_Base;
+                           GICv2m_SPI_Count := SPI_Count;
+                        end if;
+                     end;
+                  end if;
+                  Pos := Pos + Natural (Entry_Len);
+               end;
+            end loop;
+         end;
+      end Check_MADT;
+
+      procedure Load_MCFG is
+         Table : CuBit.Firmware_Snapshot.Table_ID;
+         Bytes : WT.Table_Bytes;
+         Status : WT.Read_Status;
+      begin
+         WT.Find (Tables, "MCFG", Table, Bytes, Status);
+         if Status /= WT.Found or else Bytes < FT.MCFG.Fixed_Size then
+            return;
+         end if;
+         declare
+            Data : WT.Byte_Array (1 .. Bytes);
+            FT_Data : FT.Bytes (1 .. Bytes);
+            Meta : FT.MCFG.Table_Metadata;
+         begin
+            WT.Copy (Tables, Table, Data, Status);
+            if Status /= WT.Found then
+               return;
+            end if;
+            for I in Data'Range loop
+               FT_Data (I) := Data (I);
+            end loop;
+            Meta := FT.MCFG.Decode (FT_Data);
+            if not Meta.Valid then
+               return;
+            end if;
+            for Idx in 1 .. Meta.Count loop
+               declare
+                  R : constant FT.MCFG.Allocation_Result :=
+                    FT.MCFG.Read_Allocation (FT_Data, Idx);
+               begin
+                  if R.Valid and then R.Value.Segment = 0 and then R.Value.Base /= 0
+                    and then R.Value.First_Bus <= R.Value.Last_Bus
+                    and then ECAM_Alloc_Count < Max_ECAM_Allocs
+                  then
+                     ECAM_Alloc_Count := ECAM_Alloc_Count + 1;
+                     ECAM_Allocs (ECAM_Alloc_Count) :=
+                       (Base      => R.Value.Base,
+                        First_Bus => R.Value.First_Bus,
+                        Last_Bus  => R.Value.Last_Bus,
+                        Valid     => True);
+                  end if;
+               end;
+            end loop;
+         end;
+      end Load_MCFG;
+
+      ignore : Unsigned_64;
+   begin
+      ECAM_Alloc_Count := 0;
+      Legacy_Ports_Present := True;
+      GICv2m_Present := False;
+      GICv2m_Doorbell := 0;
+      GICv2m_SPI_Base := 0;
+      GICv2m_SPI_Count := 0;
+      Use_ECAM := False;
+      ECAM_Bus_States := [others => Bus_Unmapped];
+
+      Check_MADT;
+      Load_MCFG;
+
+      if GICv2m_Present then
+         debugPrint ("devmgr: GICv2m MSI frame doorbell=" &
+                     Devmgr_Bindings.Hex (GICv2m_Doorbell, 16) &
+                     " spi=" & Unsigned_32'Image (GICv2m_SPI_Base) &
+                     " count=" & Unsigned_32'Image (GICv2m_SPI_Count) & LF);
+      end if;
+
+      if Legacy_Ports_Present and then ECAM_Alloc_Count > 0 then
+         --  If ACPI MADT did not declare GIC, still avoid x86 port I/O
+         --  when 0xCF8 does not latch PCI config mechanism 1.
+         ignore := portOutp32 (Root.PCI_Ports, PCI_CONFIG_ADDR, 16#8000_0000#);
+         if (portInp32 (Root.PCI_Ports, PCI_CONFIG_ADDR) and 16#8000_0000#) = 0 then
+            Legacy_Ports_Present := False;
+         end if;
+      end if;
+
+      if not Legacy_Ports_Present and then ECAM_Alloc_Count > 0 then
+         Use_ECAM := True;
+         debugPrint ("devmgr: using ACPI MCFG PCIe ECAM (legacy I/O ports disabled)" & LF);
+      elsif not Legacy_Ports_Present then
+         debugPrint ("devmgr: legacy I/O ports disabled and no MCFG ECAM found" & LF);
+      end if;
+   end Initialize_Platform_PCI;
    function pciReadConfig32 (bus    : Unsigned_8;
                              pSlot  : Unsigned_8;
                              func   : Unsigned_8;
@@ -599,6 +834,16 @@ procedure main is
       addr : Unsigned_32;
       ignore : Unsigned_64;
    begin
+      if Use_ECAM then
+         if not Ensure_ECAM_Bus (bus) then
+            return 16#FFFF_FFFF#;
+         end if;
+         return CuBit.Barriers.MMIO_Read32
+           (To_Address (Integer_Address (ECAM_Addr (bus, pSlot, func, offset))));
+      end if;
+      if not Legacy_Ports_Present then
+         return 16#FFFF_FFFF#;
+      end if;
       addr := 16#8000_0000# or
               Shift_Left (Unsigned_32 (bus), 16) or
               Shift_Left (Unsigned_32 (pSlot), 11) or
@@ -617,6 +862,17 @@ procedure main is
       ignore : Unsigned_64;
       data : Unsigned_64;
    begin
+      if Use_ECAM or else not Legacy_Ports_Present then
+         declare
+            D32 : constant Unsigned_32 := pciReadConfig32 (bus, pSlot, func, offset);
+         begin
+            if (offset and 2) /= 0 then
+               return Unsigned_16 (Shift_Right (D32, 16) and 16#FFFF#);
+            else
+               return Unsigned_16 (D32 and 16#FFFF#);
+            end if;
+         end;
+      end if;
       addr := 16#8000_0000# or
               Shift_Left (Unsigned_32 (bus), 16) or
               Shift_Left (Unsigned_32 (pSlot), 11) or
@@ -660,6 +916,18 @@ procedure main is
          debugPrint ("devmgr: rejected PCI write to claimed Intel GPU" & LF);
          return;
       end if;
+      if Use_ECAM then
+         if not Ensure_ECAM_Bus (bus) then
+            return;
+         end if;
+         CuBit.Barriers.MMIO_Write32
+           (To_Address (Integer_Address (ECAM_Addr (bus, pSlot, func, offset))),
+            value);
+         return;
+      end if;
+      if not Legacy_Ports_Present then
+         return;
+      end if;
       addr := 16#8000_0000# or
               Shift_Left (Unsigned_32 (bus), 16) or
               Shift_Left (Unsigned_32 (pSlot), 11) or
@@ -682,6 +950,19 @@ procedure main is
         bus = intelDev.bus and then pSlot = intelDev.slot and then func = intelDev.func
       then
          debugPrint ("devmgr: rejected PCI write to claimed Intel GPU" & LF);
+         return;
+      end if;
+      if Use_ECAM then
+         if not Ensure_ECAM_Bus (bus) then
+            return;
+         end if;
+         CuBit.Barriers.MMIO_Write16
+           (To_Address (Integer_Address
+              (ECAM_Addr (bus, pSlot, func, offset) + Unsigned_64 (offset and 2))),
+            value);
+         return;
+      end if;
+      if not Legacy_Ports_Present then
          return;
       end if;
       addr := 16#8000_0000# or
@@ -1404,12 +1685,14 @@ procedure main is
 
       vendorID  : Unsigned_16;
       lastFunc  : Unsigned_8;
+      maxBus    : Unsigned_8 := (if Use_ECAM then 0 else 255);
+      bus       : Unsigned_8 := 0;
    begin
       --  PCI devices on real machines are not confined to bus zero or
       --  function zero.  Probe every bus, and probe functions 1..7 only when
       --  function zero advertises a multifunction device.  Configuration
       --  reads for absent buses and slots return 0xFFFF.
-      for bus in Unsigned_8'Range loop
+      loop
          for pSlot in Unsigned_8 range 0 .. 31 loop
             vendorID := pciReadConfig16 (bus, pSlot, 0, PCI_VENDOR_ID);
             if vendorID /= 16#FFFF# then
@@ -1422,10 +1705,24 @@ procedure main is
                end if;
 
                for func in Unsigned_8 range 0 .. lastFunc loop
+                  if (pciReadConfig8 (bus, pSlot, func, PCI_HEADER_TYPE) and
+                      PCI_HEADER_LAYOUT_MASK) = PCI_HEADER_BRIDGE
+                  then
+                     declare
+                        Sub_Bus : constant Unsigned_8 :=
+                          pciReadConfig8 (bus, pSlot, func, 16#1A#);
+                     begin
+                        if Sub_Bus > maxBus then
+                           maxBus := Sub_Bus;
+                        end if;
+                     end;
+                  end if;
                   observeFunction (bus, pSlot, func);
                end loop;
             end if;
          end loop;
+         exit when bus >= maxBus;
+         bus := bus + 1;
       end loop;
       Claim_Display_Memory;
    end scanPCI;
@@ -1924,7 +2221,7 @@ procedure main is
       end loop;
       ataPrimaryPresent := (for some I in 1 .. inventoryCount =>
                               inventory (I).classCode = CLASS_STORAGE_IDE);
-      ps2Present := True;
+      ps2Present := Legacy_Ports_Present;
 
       --  The devices devmgr's single-instance setups will start.
       gpuDev   := Bound_Location ("virtio-gpu.drv", not Starts_First ("virtio-gpu.drv"));
@@ -1932,7 +2229,8 @@ procedure main is
       intelDev := Bound_Location ("intel-gpu.drv", not Starts_First ("intel-gpu.drv"));
       for I in 1 .. inventoryCount loop
          if Same_Location (inventory (I).location, gpuDev) then
-            gpuIsPrimary := inventory (I).classCode = CLASS_DISPLAY_VGA;
+            gpuIsPrimary := inventory (I).classCode = CLASS_DISPLAY_VGA
+              or else bootFramebuffer.Bytes = 0;
          end if;
       end loop;
 
@@ -2138,9 +2436,6 @@ procedure main is
       end loop;
       return False;
    end Give_Declared_Scheduling;
-
-   --  Our PID (discovered via registerDriver)
-   myPID : Process_ID := No_Process;
 
    ---------------------------------------------------------------------------
    -- Wait for a driver to signal readiness via IPC.
@@ -2611,11 +2906,11 @@ procedure main is
       Register : PCI_Message_Interrupts.Entry_Register;
       Value : Unsigned_32)
    is
-      type Table_Register is new Unsigned_32 with Volatile_Full_Access;
-      Target : Table_Register with Import, Address => To_Address (Integer_Address
-        (current.Table + PCI_Message_Interrupts.Entry_Offset (Index, Register)));
    begin
-      Target := Table_Register (Value);
+      CuBit.Barriers.MMIO_Write32
+        (To_Address (Integer_Address
+           (current.Table + PCI_Message_Interrupts.Entry_Offset (Index, Register))),
+         Value);
    end Write_Entry;
 
    function Read_Function_16 (Offset : Natural) return Unsigned_16 is
@@ -2697,7 +2992,8 @@ procedure main is
            Natural'Image (F.Vectors.Head) &
            (if F.Vectors.Count > 1 then " +" & Natural'Image (F.Vectors.Count - 1)
             else "") &
-           " -> APIC" & Natural'Image (F.Vectors.Destination) & LF);
+           (if Legacy_Ports_Present then " -> APIC" else " -> GIC/CPU") &
+           Natural'Image (F.Vectors.Destination) & LF);
       end if;
    end Report;
 
@@ -2737,8 +3033,29 @@ procedure main is
       --  The last vector allocation the kernel refused, for the warning.
       refused : Boolean := False;
       why     : CuBit.Handles.Refusal := CuBit.Handles.ABI.Invalid_Argument;
+
+      function GICv2m_Range_OK
+        (Alloc : CuBit.Device_Interrupts.Allocation) return Boolean
+      is
+        (Legacy_Ports_Present or else
+         (GICv2m_Present and then
+          Unsigned_64 (Alloc.Head - Device_Vector_ABI.First_Vector) +
+            Unsigned_64 (Alloc.Count) <= Unsigned_64 (GICv2m_SPI_Count)));
+
+      function Doorbell_Low return Unsigned_32 is
+        (Unsigned_32 (GICv2m_Doorbell and 16#FFFF_FFFF#));
+
+      function Doorbell_High return Unsigned_32 is
+        (Unsigned_32 (Shift_Right (GICv2m_Doorbell, 32)));
+
+      function GICv2m_Data_Base (Head : Device_Vector_ABI.Device_Vector) return Unsigned_32 is
+        (GICv2m_SPI_Base + Unsigned_32 (Head - Device_Vector_ABI.First_Vector));
    begin
       F := (Device => dev, Owner => owner, others => <>);
+      if not Legacy_Ports_Present and then not GICv2m_Present then
+         debugPrint ("devmgr: " & name & " using polled mode (no platform MSI controller)" & LF);
+         return;
+      end if;
       if not request.Present then
          debugPrint ("devmgr: " & name & " manifest asks for no message interrupt" & LF);
          return;
@@ -2785,14 +3102,29 @@ procedure main is
                   if not F.Vectors.Valid then
                      refused := True;
                      why := F.Vectors.Why;
+                  elsif not GICv2m_Range_OK (F.Vectors) then
+                     declare
+                        Ignore_Rel : constant Boolean :=
+                          CuBit.Device_Interrupts.Release (F.Vectors.Head, Root.Vector_Authority);
+                     begin
+                        null;
+                     end;
+                     F.Vectors := (others => <>);
+                     refused := True;
                   else
                      Bind_Vectors (F);
                      F.Mode := MSIX_Mode;
                      F.Capability := msix;
                      F.Table := window + table mod PAGE_BYTES;
                      current := F;
-                     Message_Functions.Program_MSIX
-                       (F.Vectors.Head, F.Vectors.Count, F.Vectors.Destination);
+                     if Legacy_Ports_Present then
+                        Message_Functions.Program_MSIX
+                          (F.Vectors.Head, F.Vectors.Count, F.Vectors.Destination);
+                     else
+                        Message_Functions.Program_MSIX_At
+                          (Doorbell_Low, Doorbell_High,
+                           GICv2m_Data_Base (F.Vectors.Head), F.Vectors.Count);
+                     end if;
                      Disable_INTx (dev);
                   end if;
                end if;
@@ -2806,16 +3138,36 @@ procedure main is
          if not F.Vectors.Valid then
             refused := True;
             why := F.Vectors.Why;
+         elsif not GICv2m_Range_OK (F.Vectors) then
+            declare
+               Ignore_Rel : constant Boolean :=
+                 CuBit.Device_Interrupts.Release (F.Vectors.Head, Root.Vector_Authority);
+            begin
+               null;
+            end;
+            F.Vectors := (others => <>);
+            refused := True;
          else
             Bind_Vectors (F);
             F.Mode := MSI_Mode;
             F.Capability := msi;
             current := F;
-            if Enable_MSI then
-               Message_Functions.Program_MSI (F.Vectors.Head, F.Vectors.Destination);
-               Disable_INTx (dev);
+            if Legacy_Ports_Present then
+               if Enable_MSI then
+                  Message_Functions.Program_MSI (F.Vectors.Head, F.Vectors.Destination);
+                  Disable_INTx (dev);
+               else
+                  Message_Functions.Prepare_MSI (F.Vectors.Head, F.Vectors.Destination);
+               end if;
             else
-               Message_Functions.Prepare_MSI (F.Vectors.Head, F.Vectors.Destination);
+               if Enable_MSI then
+                  Message_Functions.Program_MSI_At
+                    (Doorbell_Low, Doorbell_High, GICv2m_Data_Base (F.Vectors.Head));
+                  Disable_INTx (dev);
+               else
+                  Message_Functions.Prepare_MSI_At
+                    (Doorbell_Low, Doorbell_High, GICv2m_Data_Base (F.Vectors.Head));
+               end if;
             end if;
          end if;
       end if;
@@ -3496,6 +3848,9 @@ procedure main is
       --  Completion interrupts by MSI-X, programmed here and left masked
       --  until the driver has created its queues; otherwise it polls.
       Setup_Message_Interrupts (dev, child, "nvme.drv", instances (I).Interrupts);
+      if instances (I).Interrupts.Mode = Polled then
+         DL.Withhold (child, "completion");
+      end if;
 
       --  Allocate DMA
       dmaPhys := allocDeviceDma (instances (I).PID, DMA_ORDER, DMA_VIRT_BASE, DL.Control (child),
@@ -3652,13 +4007,15 @@ procedure main is
       end if;
 
       --  Do not trust the firmware's legacy interrupt-line byte as an APIC
-      --  route. Require MSI-X, left masked until the driver has set its
-      --  queue vectors. No periodic fallback.
+      --  route. Use MSI-X on x86-64; allow polled fallback when legacy I/O
+      --  ports / LAPIC MSI are absent (AArch64 QEMU virt).
       Setup_Message_Interrupts (netDev, virtioNetChild, "virtio-net.drv", netInterrupts);
-      if netInterrupts.Mode /= MSIX_Mode then
+      if netInterrupts.Mode /= MSIX_Mode and then Legacy_Ports_Present then
          debugPrint ("devmgr: virtio-net requires MSI-X" & LF);
          Close_Message_Interrupts (netInterrupts);
          return;
+      elsif netInterrupts.Mode /= MSIX_Mode then
+         DL.Withhold (virtioNetChild, "device");
       end if;
 
       --  Enable I/O + MMIO + bus master; disable legacy INTx output.
@@ -3970,13 +4327,16 @@ procedure main is
       Setup_Message_Interrupts (gpuDev, virtioGpuChild, "virtio-gpu.drv", gpuInterrupts);
       if gpuInterrupts.Mode = MSIX_Mode then
          Open_Message_Interrupts (gpuInterrupts);
-      else
+      elsif Legacy_Ports_Present then
          --  No MSI-X: the legacy line, acknowledged through the ISR register.
          Close_Message_Interrupts (gpuInterrupts);
          irqLine := pciReadConfig8 (gpuDev.bus, gpuDev.slot, gpuDev.func,
                                     PCI_INTERRUPT_LINE);
          irqVector := LEGACY_VECTOR_BASE + Unsigned_64 (irqLine);
          Give_Line (virtioGpuChild, "", irqVector);
+      else
+         Close_Message_Interrupts (gpuInterrupts);
+         DL.Withhold (virtioGpuChild, "device");
       end if;
 
       dmaPhys := allocDeviceDma (virtioGpuPID, DMA_ORDER, DMA_VIRT_BASE, DL.Control (virtioGpuChild),
@@ -4123,12 +4483,15 @@ procedure main is
       inputModernBytes := Unsigned_64'Min (size, VIC.Maximum_Modern_Bytes);
       inputModernBytes := inputModernBytes - inputModernBytes mod 4096;
 
-      --  MSI-X entry 0, masked until the driver has set its queue vector.
+      --  MSI-X entry 0, masked until the driver has set its queue vector,
+      --  or polled when no platform MSI controller is present.
       Setup_Message_Interrupts (dev, virtioInputChild, "virtio-input.drv", inputInterrupts);
-      if inputInterrupts.Mode /= MSIX_Mode then
+      if inputInterrupts.Mode /= MSIX_Mode and then Legacy_Ports_Present then
          debugPrint ("devmgr: virtio-input requires MSI-X" & LF);
          Close_Message_Interrupts (inputInterrupts);
          return;
+      elsif inputInterrupts.Mode /= MSIX_Mode then
+         DL.Withhold (virtioInputChild, "device");
       end if;
 
       pciCmd := pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND);
@@ -4597,17 +4960,15 @@ procedure main is
       Mapping : Unsigned_64;
 
       function Read32 (Offset : Unsigned_64) return Unsigned_32 is
-         Register : Unsigned_32 with Import, Volatile,
-           Address => To_Address (Integer_Address (Window + Offset));
       begin
-         return Register;
+         return CuBit.Barriers.MMIO_Read32
+           (To_Address (Integer_Address (Window + Offset)));
       end Read32;
 
       procedure Write32 (Offset : Unsigned_64; Value : Unsigned_32) is
-         Register : Unsigned_32 with Import, Volatile,
-           Address => To_Address (Integer_Address (Window + Offset));
       begin
-         Register := Value;
+         CuBit.Barriers.MMIO_Write32
+           (To_Address (Integer_Address (Window + Offset)), Value);
       end Write32;
 
       --  Until (Read32 (Offset) and Mask) = Expected, at most Limit_Ms.
@@ -4793,16 +5154,14 @@ procedure main is
          return;
       end if;
       declare
-         type Capability_Register is new Unsigned_32 with Volatile_Full_Access;
-         --  HCSPARAMS1 and HCSPARAMS2 (xHCI 1.2 sections 5.3.3, 5.3.4).
-         structural : Capability_Register with Import,
-           Address => To_Address (Integer_Address (probePage + 4));
-         parameters : Capability_Register with Import,
-           Address => To_Address (Integer_Address (probePage + 8));
+         structural : constant Unsigned_32 :=
+           CuBit.Barriers.MMIO_Read32 (To_Address (Integer_Address (probePage + 4)));
+         parameters : constant Unsigned_32 :=
+           CuBit.Barriers.MMIO_Read32 (To_Address (Integer_Address (probePage + 8)));
          HCSPARAMS1_SLOTS_MASK : constant Unsigned_32 := 16#FF#;
       begin
-         scratchpads := XHCI_Capabilities.Scratchpad_Count (Unsigned_32 (parameters));
-         reportedSlots := Natural (Unsigned_32 (structural) and HCSPARAMS1_SLOTS_MASK);
+         scratchpads := XHCI_Capabilities.Scratchpad_Count (parameters);
+         reportedSlots := Natural (structural and HCSPARAMS1_SLOTS_MASK);
       end;
       if reportedSlots = 0 then
          Warnings.Warn ("devmgr: " & Name & " reports no device slots (HCSPARAMS1 MaxSlots=0)");
@@ -8387,8 +8746,9 @@ begin
       end if;
    end if;
 
-   --  Scan PCI bus for devices, then bind each to the driver that
-   --  declares it (devices.index).
+   --  Discover PCI access mechanism (x86 I/O ports vs ACPI MCFG ECAM) and
+   --  scan PCI bus for devices, then bind each to its driver.
+   Initialize_Platform_PCI;
    scanPCI;
    Warnings.Inform ("devmgr: PCI memory claimed for devices:" & Natural'Image (PCI_Extents_Claimed) &
                     " BAR extents and bridge windows");
@@ -8665,9 +9025,13 @@ begin
          begin
             response := capCall (DL.Mailbox (virtioInputChild), cfg, CuBit.Messages.Wait_Forever);
             if response.label = REPLY_OK then
-               --  The queue vector is set: unmask the entry and the function.
-               Open_Message_Interrupts (inputInterrupts);
-               debugPrint ("devmgr: virtio-input driver started (MSI-X)" & LF);
+               if inputInterrupts.Mode = MSIX_Mode then
+                  --  The queue vector is set: unmask the entry and the function.
+                  Open_Message_Interrupts (inputInterrupts);
+                  debugPrint ("devmgr: virtio-input driver started (MSI-X)" & LF);
+               else
+                  debugPrint ("devmgr: virtio-input driver started (polled)" & LF);
+               end if;
                if not waitReady (virtioInputPID) then
                   virtioInputPID := No_Process;
                end if;
@@ -8828,7 +9192,39 @@ begin
                         Valid : Boolean;
                         Key : constant String := "clock.boot-sample";
                      begin
-                        Boot_RTC.Read (Root.IO_Ports_Root, UTC, Mono, Valid, CMOS_History);
+                        if Legacy_Ports_Present then
+                           Boot_RTC.Read (Root.IO_Ports_Root, UTC, Mono, Valid, CMOS_History);
+                        else
+                           declare
+                              PL031_Phys : constant Unsigned_64 := 16#0901_0000#;
+                              PL031_Virt : constant Unsigned_64 := 16#0000_6000_4000_0000#;
+                              Mem        : constant H.Device_Memory :=
+                                Devmgr_Authority.Device_Region (PL031_Phys, PAGE_BYTES);
+                              function PL32 (Off : Unsigned_64) return Unsigned_32 is
+                                (CuBit.Barriers.MMIO_Read32
+                                   (To_Address (Integer_Address (PL031_Virt + Off))));
+                           begin
+                              UTC := 0;
+                              Mono := 0;
+                              Valid := False;
+                              if H.Valid (Mem) and then
+                                mapInto (myPID, PL031_Phys, PL031_Virt, 1, MAP_INTO_DEVICE,
+                                         Root.Process_Root, Mem) /= reterr
+                              then
+                                 if (PL32 (16#FE0#) and 16#FF#) = 16#31# and then
+                                    (PL32 (16#FE4#) and 16#0F#) = 0 and then
+                                    (PL32 (16#FF0#) and 16#FF#) = 16#0D# and then
+                                    (PL32 (16#FF4#) and 16#FF#) = 16#F0# and then
+                                    (PL32 (16#FF8#) and 16#FF#) = 16#05# and then
+                                    (PL32 (16#FFC#) and 16#FF#) = 16#B1#
+                                 then
+                                    UTC := Unsigned_64 (PL32 (16#000#));
+                                    Mono := CuBit.Monotonic.Milliseconds;
+                                    Valid := UTC >= 1_700_000_000;
+                                 end if;
+                              end if;
+                           end;
+                        end if;
                         if CMOS_History.Selector_Completed and then CMOS_History.Legacy_Validated then
                            declare
                               Result : Devmgr_Port_Claims.CMOS_Handover_Result;
@@ -8972,9 +9368,13 @@ begin
                      response := capCall (DL.Mailbox (virtioNetChild), cfg, CuBit.Messages.Wait_Forever);
                      netTransportReady := response.label = REPLY_OK;
                      if netTransportReady then
-                        --  Queue vectors are set: unmask the entry and the function.
-                        Open_Message_Interrupts (instances (I).Interrupts);
-                        debugPrint ("devmgr: virtio-net using MSI-X (" & Name & ")" & LF);
+                        if instances (I).Interrupts.Mode = MSIX_Mode then
+                           --  Queue vectors are set: unmask the entry and the function.
+                           Open_Message_Interrupts (instances (I).Interrupts);
+                           debugPrint ("devmgr: virtio-net using MSI-X (" & Name & ")" & LF);
+                        else
+                           debugPrint ("devmgr: virtio-net using polled mode (" & Name & ")" & LF);
+                        end if;
                      else
                         Close_Message_Interrupts (instances (I).Interrupts);
                      end if;

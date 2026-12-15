@@ -2,7 +2,7 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
-with System.Machine_Code;
+with CuBit.Benchmark_Clock;
 with CuBit.Messages;
 
 package body Netstack_Profile is
@@ -12,17 +12,11 @@ package body Netstack_Profile is
    Report_Interval : constant := 2 ** 16;
 
    function Now return Unsigned_64 is
-      Low, High : Unsigned_32;
    begin
       if not Enabled then
          return 0;
       end if;
-      System.Machine_Code.Asm
-        ("rdtsc",
-         Outputs => [Unsigned_32'Asm_Output ("=a", Low),
-                     Unsigned_32'Asm_Output ("=d", High)],
-         Volatile => True);
-      return Shift_Left (Unsigned_64 (High), 32) or Unsigned_64 (Low);
+      return CuBit.Benchmark_Clock.Read_Counter;
    end Now;
 
    procedure Charge (S : Stage; Since : Unsigned_64) is

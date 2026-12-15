@@ -4260,10 +4260,301 @@ $(LIBC_AARCH64_STAMP): $(LIBC_AARCH64_INPUTS)
 	ARCH=aarch64 bash ../userspace/libc/build.sh
 	touch $@
 
+.PHONY : procmgr-aarch64 filesystem-aarch64 virtio-net-aarch64 virtio-input-aarch64 netmgr-aarch64 logstore-aarch64 shell_aarch64
+procmgr-aarch64: isodir-aarch64/boot/procmgr.svc
+$(eval $(call ccl_program_aarch64,../userspace/services/procmgr,procmgr.svc,))
 
-.PHONY: clean-aarch64
+filesystem-aarch64: isodir-aarch64/boot/filesystem.svc
+$(eval $(call ccl_program_aarch64,../userspace/services/filesystem,filesystem.svc,))
+
+virtio-net-aarch64: isodir-aarch64/boot/virtio-net.drv
+$(eval $(call ccl_program_aarch64,../userspace/services/virtio-net,virtio-net.drv,))
+
+virtio-input-aarch64: isodir-aarch64/boot/virtio-input.drv
+$(eval $(call ccl_program_aarch64,../userspace/services/virtio-input,virtio-input.drv,))
+
+netmgr-aarch64: isodir-aarch64/boot/netmgr.svc
+$(eval $(call ccl_program_aarch64,../userspace/services/netmgr,netmgr.svc,))
+
+logstore-aarch64: isodir-aarch64/boot/logstore.svc
+$(eval $(call ccl_program_aarch64,../userspace/services/logstore,logstore.svc,))
+
+shell_aarch64: isodir-aarch64/boot/shell.app
+$(eval $(call ccl_program_aarch64,../userspace/apps/shell,shell.app,))
+
+.PHONY : devmgr-aarch64 nvme-aarch64 virtio-gpu-aarch64 netstack-aarch64 ramdisk-aarch64 config-aarch64 display-aarch64
+devmgr-aarch64: build-aarch64/gpr/devmgr.stamp
+build-aarch64/gpr/devmgr.stamp: $(GPR_AARCH64_STEP_INPUTS) | user_runtime_aarch64 intel-buffer-layout-check
+	$(check_kernel_aarch64_gnat)
+	mkdir -p ../userspace/services/devmgr/build-aarch64
+	$(USER_AARCH64_GPRBUILD) -p -P ../userspace/services/devmgr/devmgr.gpr -XCUBIT_ARCH=aarch64 -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	$(call stage_aarch64,../userspace/services/devmgr/build-aarch64/devmgr.svc,devmgr.svc)
+	@python3 ../tools/gpr_inputs.py build-aarch64/gpr/devmgr.d $@ -- $(USER_AARCH64_GPRLS) -P ../userspace/services/devmgr/devmgr.gpr -XCUBIT_ARCH=aarch64 -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	@touch $@
+-include build-aarch64/gpr/devmgr.d
+
+nvme-aarch64: build-aarch64/gpr/nvme.stamp
+build-aarch64/gpr/nvme.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../userspace/services/nvme/manifest.ccl) | user_runtime_aarch64 ccl-manifest
+	$(check_kernel_aarch64_gnat)
+	mkdir -p ../userspace/services/nvme/build-aarch64
+	$(call compile_driver_manifest_aarch64,../userspace/services/nvme)
+	$(USER_AARCH64_GPRBUILD) -p -P ../userspace/services/nvme/nvme_drv.gpr -XCUBIT_ARCH=aarch64 -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	$(call stage_aarch64,../userspace/services/nvme/build-aarch64/nvme.drv,nvme.drv)
+	@python3 ../tools/gpr_inputs.py build-aarch64/gpr/nvme.d $@ -- $(USER_AARCH64_GPRLS) -P ../userspace/services/nvme/nvme_drv.gpr -XCUBIT_ARCH=aarch64 -XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+	@touch $@
+-include build-aarch64/gpr/nvme.d
+
+virtio-gpu-aarch64: build-aarch64/gpr/virtio-gpu.stamp
+GPU_AARCH64_BUILD_DIR = $(if $(filter production,$(CUBIT_GPU_TEST_MODE)),build-aarch64,build-aarch64-$(CUBIT_GPU_TEST_MODE))
+build-aarch64/gpr/virtio-gpu.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../userspace/services/virtio-gpu/manifest.ccl) | user_runtime_aarch64 ccl-manifest
+	$(check_kernel_aarch64_gnat)
+	mkdir -p ../userspace/services/virtio-gpu/build-aarch64
+	$(call compile_driver_manifest_aarch64,../userspace/services/virtio-gpu)
+	$(USER_AARCH64_GPRBUILD) -p -P ../userspace/services/virtio-gpu/virtio_gpu.gpr -XCUBIT_ARCH=aarch64 -XCUBIT_GPU_TEST_MODE=$(CUBIT_GPU_TEST_MODE)
+	$(call stage_aarch64,../userspace/services/virtio-gpu/$(GPU_AARCH64_BUILD_DIR)/virtio-gpu.drv,virtio-gpu.drv)
+	@python3 ../tools/gpr_inputs.py build-aarch64/gpr/virtio-gpu.d $@ -- $(USER_AARCH64_GPRLS) -P ../userspace/services/virtio-gpu/virtio_gpu.gpr -XCUBIT_ARCH=aarch64 -XCUBIT_GPU_TEST_MODE=$(CUBIT_GPU_TEST_MODE)
+	@touch $@
+-include build-aarch64/gpr/virtio-gpu.d
+
+netstack-aarch64: build-aarch64/gpr/netstack.stamp
+build-aarch64/gpr/netstack.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../userspace/services/netstack/manifest.ccl) | user_runtime_aarch64 ccl-manifest
+	$(check_kernel_aarch64_gnat)
+	mkdir -p ../userspace/services/netstack/build-aarch64
+	$(call compile_driver_manifest_aarch64,../userspace/services/netstack)
+	$(USER_AARCH64_GPRBUILD) -p -P ../userspace/services/netstack/netstack.gpr -XCUBIT_ARCH=aarch64
+	$(call stage_aarch64,../userspace/services/netstack/build-aarch64/netstack.svc,netstack.svc)
+	@python3 ../tools/gpr_inputs.py build-aarch64/gpr/netstack.d $@ -- $(USER_AARCH64_GPRLS) -P ../userspace/services/netstack/netstack.gpr -XCUBIT_ARCH=aarch64
+	@touch $@
+-include build-aarch64/gpr/netstack.d
+
+ramdisk-aarch64: build-aarch64/gpr/ramdisk.stamp
+build-aarch64/gpr/ramdisk.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../userspace/services/ramdisk/*.ad? ../userspace/services/ramdisk/manifest.ccl) | user_runtime_aarch64 ccl-manifest
+	$(check_kernel_aarch64_gnat)
+	mkdir -p build-aarch64/ramdisk/obj
+	$(call compile_manifest_aarch64_with,../userspace/ccl/catalogs/driver-services.ccl,../userspace/services/ramdisk,build-aarch64/ramdisk)
+	printf '%s\n' \
+	  'project Ramdisk_AArch64 is' \
+	  '   for Languages use ("Ada");' \
+	  '   for Object_Dir use "obj";' \
+	  '   for Exec_Dir use ".";' \
+	  '   for Source_Dirs use ("../../../userspace/services/ramdisk", "generated", "../../../userspace/services/filesystem");' \
+	  '   for Source_Files use ("main.adb", "ram_device.ads", "ram_device.adb", "cpio.ads", "cpio.adb", "startup.ads", "startup.adb");' \
+	  '   for Main use ("main.adb");' \
+	  '   for Runtime ("Ada") use "../../../userspace/runtime-aarch64";' \
+	  '   package Builder is' \
+	  '      for Executable ("main.adb") use "ramdisk.drv";' \
+	  '      for Default_Switches ("Ada") use ("-g", "-gnatwa", "-gnatw.X", "-s", "-v", "-nostdlib");' \
+	  '   end Builder;' \
+	  '   package Compiler is' \
+	  '      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer", "-mno-outline-atomics", "-fno-pic");' \
+	  '   end Compiler;' \
+	  '   package Binder is' \
+	  '      for Default_Switches ("Ada") use ("-d_C");' \
+	  '   end Binder;' \
+	  '   package Linker is' \
+	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
+	  '   end Linker;' \
+	  'end Ramdisk_AArch64;' > build-aarch64/ramdisk/ramdisk_aarch64.gpr
+	$(USER_AARCH64_GPRBUILD) -p -P build-aarch64/ramdisk/ramdisk_aarch64.gpr
+	$(call stage_aarch64,build-aarch64/ramdisk/ramdisk.drv,ramdisk.drv)
+	@mkdir -p $(@D) && touch $@
+
+config-aarch64: build-aarch64/gpr/config.stamp
+build-aarch64/gpr/config.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../userspace/services/config/*.ad? ../userspace/services/config/manifest.ccl ../userspace/lib/config/*.ad? ../userspace/ccl/persistence/*.ad?) | user_runtime_aarch64 ccl-manifest
+	$(check_kernel_aarch64_gnat)
+	mkdir -p build-aarch64/config/obj $(UNSTAGED_AARCH64)
+	$(call compile_manifest_aarch64_with,../userspace/ccl/catalogs/driver-services.ccl,../userspace/services/config,build-aarch64/config)
+	printf '%s\n' \
+	  'project Config_AArch64 is' \
+	  '   for Languages use ("Ada");' \
+	  '   for Object_Dir use "obj";' \
+	  '   for Exec_Dir use ".";' \
+	  '   CBOR_Source := external ("CBOR_ADA_SRC");' \
+	  '   for Source_Dirs use ("../../../userspace/services/config", "generated", "../../../userspace/lib/config", "../../../userspace/ccl/src", "../../../userspace/ccl/persistence", CBOR_Source & "/src");' \
+	  '   for Main use ("main.adb");' \
+	  '   for Runtime ("Ada") use "../../../userspace/runtime-aarch64";' \
+	  '   package Builder is' \
+	  '      for Executable ("main.adb") use "config.svc";' \
+	  '      for Default_Switches ("Ada") use ("-g", "-gnatwa", "-gnatw.X", "-s", "-v", "-nostdlib");' \
+	  '   end Builder;' \
+	  '   package Compiler is' \
+	  '      for Default_Switches ("Ada") use ("-gnat2022", "-O2", "-fstack-usage", "-fomit-frame-pointer", "-mno-outline-atomics", "-fno-pic");' \
+	  '   end Compiler;' \
+	  '   package Binder is' \
+	  '      for Default_Switches ("Ada") use ("-d_C");' \
+	  '   end Binder;' \
+	  '   package Linker is' \
+	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
+	  '   end Linker;' \
+	  'end Config_AArch64;' > build-aarch64/config/config_aarch64.gpr
+	$(USER_AARCH64_GPRBUILD) -p -P build-aarch64/config/config_aarch64.gpr
+	$(USER_AARCH64_OBJCOPY) \
+		--add-section .cubit.interfaces=../userspace/ccl/interfaces/config.ccl-interface \
+		--set-section-flags .cubit.interfaces=readonly,data \
+		build-aarch64/config/config.svc $(UNSTAGED_AARCH64)/config.svc
+	$(call stage_aarch64,$(UNSTAGED_AARCH64)/config.svc,config.svc)
+	@mkdir -p $(@D) && touch $@
+
+display-aarch64: build-aarch64/gpr/display.stamp
+build-aarch64/gpr/display.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../userspace/services/display/*.ad? ../userspace/services/display/production/*.ad? ../userspace/services/display/manifest.ccl ../userspace/lib/display/*.ad? ../userspace/lib/compositor/*.ad?) | user_runtime_aarch64 ccl-manifest
+	$(check_kernel_aarch64_gnat)
+	mkdir -p build-aarch64/display/obj
+	$(call compile_manifest_aarch64_with,../userspace/ccl/catalogs/native-runtime-services.ccl,../userspace/services/display,build-aarch64/display)
+	printf '%s\n' \
+	  'project Display_AArch64 is' \
+	  '   for Languages use ("Ada");' \
+	  '   for Object_Dir use "obj";' \
+	  '   for Exec_Dir use ".";' \
+	  '   for Source_Dirs use ("../../../userspace/lib/display", "../../../userspace/lib/compositor", "../../../userspace/services/display", "../../../userspace/services/display/production", "generated");' \
+	  '   for Main use ("main.adb");' \
+	  '   for Runtime ("Ada") use "../../../userspace/runtime-aarch64";' \
+	  '   package Builder is' \
+	  '      for Executable ("main.adb") use "display.svc";' \
+	  '      for Default_Switches ("Ada") use ("-g", "-gnatwa", "-gnatw.X", "-s", "-v", "-nostdlib");' \
+	  '   end Builder;' \
+	  '   package Compiler is' \
+	  '      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer", "-mno-outline-atomics", "-fno-pic");' \
+	  '   end Compiler;' \
+	  '   package Binder is' \
+	  '      for Default_Switches ("Ada") use ("-d_C");' \
+	  '   end Binder;' \
+	  '   package Linker is' \
+	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
+	  '   end Linker;' \
+	  'end Display_AArch64;' > build-aarch64/display/display_aarch64.gpr
+	$(USER_AARCH64_GPRBUILD) -p -P build-aarch64/display/display_aarch64.gpr
+	$(call stage_aarch64,build-aarch64/display/display.svc,display.svc)
+	@mkdir -p $(@D) && touch $@
+isodir-aarch64/boot/display.svc: build-aarch64/gpr/display.stamp ;
+
+INITRD_AARCH64_SERVICES := procmgr-aarch64 devmgr-aarch64 filesystem-aarch64 \
+	ramdisk-aarch64 nvme-aarch64 virtio-net-aarch64 virtio-gpu-aarch64 \
+	hda-aarch64 mixer-aarch64 xhci-aarch64 \
+	virtio-input-aarch64 netstack-aarch64 config-aarch64 netmgr-aarch64
+
+.PHONY : initrd_aarch64
+initrd_aarch64: isodir-aarch64/boot/initrd.img
+isodir-aarch64/boot/initrd.img: ../system.ccl $(CCL_IMAGE_REALIZER) ../tools/image_debug.py \
+		$(CCL_IMAGE_TOOL) $(CCL_CONFIG_TOOL) FORCE | $(INITRD_AARCH64_SERVICES) ccl-image ccl-sign
+	@set -e; \
+	mkdir -p build-aarch64 isodir-aarch64/boot; \
+	printf '%s\n' \
+	  '(image-artifacts v1' \
+	  '  (catalog "cubit-native-v1")' \
+	  '  (artifact "devmgr" repository "kernel/isodir-aarch64/boot/devmgr.svc")' \
+	  '  (artifact "filesystem" repository "kernel/isodir-aarch64/boot/filesystem.svc")' \
+	  '  (artifact "ramdisk" repository "kernel/isodir-aarch64/boot/ramdisk.drv")' \
+	  '  (artifact "nvme" repository "kernel/isodir-aarch64/boot/nvme.drv")' \
+	  '  (artifact "netstack" repository "kernel/isodir-aarch64/boot/netstack.svc")' \
+	  '  (artifact "virtio-net" repository "kernel/isodir-aarch64/boot/virtio-net.drv")' \
+	  '  (artifact "virtio-gpu" repository "kernel/isodir-aarch64/boot/virtio-gpu.drv")' \
+	  '  (artifact "hda" repository "kernel/isodir-aarch64/boot/hda.drv")' \
+	  '  (artifact "mixer" repository "kernel/isodir-aarch64/boot/mixer.svc")' \
+	  '  (artifact "xhci" repository "kernel/isodir-aarch64/boot/xhci.drv")' \
+	  '  (artifact "virtio-input" repository "kernel/isodir-aarch64/boot/virtio-input.drv")' \
+	  '  (artifact "config" repository "kernel/isodir-aarch64/boot/config.svc")' \
+	  '  (artifact "netmgr" repository "kernel/isodir-aarch64/boot/netmgr.svc")' \
+	  '  (artifact "procmgr" repository "kernel/isodir-aarch64/boot/procmgr.svc")' \
+	  '  (artifact "system-default" repository "system.ccl")' \
+	  '  (bootstrap-requires "disk" "devmgr" "devmgr.svc")' \
+	  '  (bootstrap-requires "disk" "filesystem" "filesystem.svc")' \
+	  '  (bootstrap-requires "disk" "ramdisk" "ramdisk.drv")' \
+	  '  (bootstrap-requires "disk" "nvme" "nvme.drv")' \
+	  '  (bootstrap-requires "disk" "netstack" "netstack.svc")' \
+	  '  (bootstrap-requires "disk" "virtio-net" "virtio-net.drv")' \
+	  '  (bootstrap-requires "disk" "virtio-gpu" "virtio-gpu.drv")' \
+	  '  (bootstrap-requires "disk" "hda" "hda.drv")' \
+	  '  (bootstrap-requires "disk" "mixer" "mixer.svc")' \
+	  '  (bootstrap-requires "disk" "xhci" "xhci.drv")' \
+	  '  (bootstrap-requires "disk" "config" "config.svc")' \
+	  '  (bootstrap-requires "disk" "netmgr" "netmgr.svc")' \
+	  '  (bootstrap-requires "disk" "procmgr" "procmgr.svc")' \
+	  ')' > build-aarch64/artifacts-aarch64.ccl; \
+	printf '%s\n' \
+	  '(system-image v1' \
+	  '  (catalog "cubit-native-v1")' \
+	  '  (layout bootstrap-only)' \
+	  '  (provider "disk")' \
+	  '  (builder host-development (import "cubit-signing-ca") (identities "*") (ceiling hardware-and-system))' \
+	  '  (settings "system-default")' \
+	  '  (file bootstrap "devmgr" "devmgr.svc")' \
+	  '  (file bootstrap "filesystem" "filesystem.svc")' \
+	  '  (file bootstrap "ramdisk" "ramdisk.drv")' \
+	  '  (file bootstrap "nvme" "nvme.drv")' \
+	  '  (file bootstrap "netstack" "netstack.svc")' \
+	  '  (file bootstrap "virtio-net" "virtio-net.drv")' \
+	  '  (file bootstrap "virtio-gpu" "virtio-gpu.drv")' \
+	  '  (file bootstrap "hda" "hda.drv")' \
+	  '  (file bootstrap "mixer" "mixer.svc")' \
+	  '  (file bootstrap "xhci" "xhci.drv")' \
+	  '  (file bootstrap "virtio-input" "virtio-input.drv")' \
+	  '  (file bootstrap "config" "config.svc")' \
+	  '  (file bootstrap "netmgr" "netmgr.svc")' \
+	  '  (file bootstrap "procmgr" "procmgr.svc")' \
+	  ')' > build-aarch64/initrd-aarch64.ccl; \
+	$(SIGN_PROGRAMS_AARCH64); \
+	CUBIT_BINUTILS=$(CUBIT_AARCH64_BINUTILS) $(ALR) python3 $(CCL_IMAGE_REALIZER) \
+	  build-aarch64/initrd-aarch64.ccl --catalog build-aarch64/artifacts-aarch64.ccl \
+	  $(IMAGE_SIGNING) --debug-dir debug-aarch64 --output $@ --depfile build-aarch64/initrd.img.d
+
+nvme_disk_aarch64.img: isodir-aarch64/boot/logstore.svc isodir-aarch64/boot/display.svc isodir-aarch64/boot/shell.app ../userspace/motd.txt ../tools/build_development_disk.py | ccl-sign
+	$(check_kernel_aarch64_gnat)
+	@mkdir -p build-aarch64
+	printf '%s\n' '(startup v1' '  (start "logstore.svc" (replace graceful))' '  (start "display.svc" (replace graceful))' '  (start "shell.app")' ')' > build-aarch64/init.ccl
+	$(SIGN_PROGRAMS_AARCH64)
+	CUBIT_BINUTILS=$(CUBIT_AARCH64_BINUTILS) $(ALR) python3 ../tools/build_development_disk.py $@ \
+		--debug-dir debug-aarch64 \
+		--boot isodir-aarch64/boot/logstore.svc isodir-aarch64/boot/display.svc isodir-aarch64/boot/shell.app \
+		--file "motd.txt=../userspace/motd.txt" \
+		--file "init.ccl=build-aarch64/init.ccl"
+
+BOOT_IMG_SHELL_AARCH64 := cubit_boot_shell_aarch64.img
+.PHONY : boot-img-shell-aarch64 run-shell-aarch64
+$(BOOT_IMG_SHELL_AARCH64): cubit_kernel_aarch64 isodir-aarch64/boot/initrd.img ../boot/build-aarch64/BOOTAA64.EFI
+	@echo "make_cubit_esp.py --arch aarch64 -> $@ (cubit-boot UEFI + initrd)"
+	python3 ../tools/make_cubit_esp.py \
+		--arch aarch64 \
+		--efi ../boot/build-aarch64/BOOTAA64.EFI \
+		--kernel cubit_kernel_aarch64 \
+		--initrd isodir-aarch64/boot/initrd.img \
+		--output $@
+
+boot-img-shell-aarch64: $(BOOT_IMG_SHELL_AARCH64)
+
+run-shell-aarch64: nvme_disk_aarch64.img $(BOOT_IMG_SHELL_AARCH64)
+	@rm -f serial_output_aarch64.log
+	qemu-system-aarch64 \
+		-M virt,gic-version=3,msi=gicv2m \
+		-accel $(QEMU_AARCH64_ACCEL) \
+		-cpu $(QEMU_AARCH64_CPU) \
+		-smp 4 \
+		-m 2G \
+		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_AARCH64_CODE) \
+		-drive file=$(BOOT_IMG_SHELL_AARCH64),if=none,id=esp,format=raw,readonly=on \
+		-device virtio-blk-pci,drive=esp,bootindex=0 \
+		-drive file=nvme_disk_aarch64.img,if=none,id=nvme0,format=raw \
+		-device nvme,serial=cubitnvme,drive=nvme0 \
+		-device virtio-net-pci,netdev=net0 \
+		-netdev user,id=net0 \
+		-device virtio-gpu-pci \
+		-device ramfb \
+		$(QEMU_POINTER_ARGS) \
+		-display none \
+		-serial file:serial_output_aarch64.log \
+		-no-reboot
+
 clean-aarch64:
-	-rm -rf build-aarch64 debug-aarch64 runtime_aarch64/adalib \
+	-rm -rf build-aarch64 isodir-aarch64 debug-aarch64 runtime_aarch64/adalib \
 		../userspace/runtime-aarch64/build ../userspace/runtime-aarch64/adalib \
-		../userspace/allocator/build/native-objects-aarch64 ../userspace/allocator/build/native-lib-aarch64
-	-rm -f cubit_kernel_aarch64 cubit_kernel_aarch64.map cubit_boot_aarch64.img
+		../userspace/allocator/build/native-objects-aarch64 ../userspace/allocator/build/native-lib-aarch64 \
+		../userspace/rust/build-aarch64 \
+		../userspace/lib/tls/build-aarch64 \
+		../userspace/ports/doom/build-aarch64 ../userspace/ports/sameboy/build-aarch64 \
+		../userspace/services/*/build-aarch64* ../userspace/apps/*/build-aarch64* \
+		../userspace/ccl/apps/*/build-aarch64* ../userspace/ccl/services/*/build-aarch64* \
+		../tests/headless/logstore-test/build-aarch64
+	-rm -f cubit_kernel_aarch64 cubit_kernel_aarch64.map cubit_boot_aarch64.img \
+		cubit_boot_shell_aarch64.img nvme_disk_aarch64.img nvme_disk_desktop_aarch64.img \
+		desktop_scratch_aarch64.img desktop_scratch_aarch64-prepared.img \
+		serial_output_aarch64.log serial_aarch64_output.log
+

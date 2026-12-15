@@ -111,6 +111,10 @@ package Devmgr_Authority is
    procedure Device_Root_Extent (K : Positive; First, Bytes : out Unsigned_64)
    with Pre => K <= Device_Root_Count;
 
+   --  Internal ECAM mapping root for devmgr's own configuration-space access
+   --  without granting or exposing ECAM pages as driver/ACPI-data claims.
+   function ECAM_Root (Physical, Bytes : Unsigned_64) return H.Device_Memory;
+
    --  Claim whole pages [Physical, Physical + Bytes) as a granted firmware-
    --  data envelope (ACPI's for the rest of the boot). Report says why when
    --  the ledger could not grow.

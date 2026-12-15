@@ -18,11 +18,12 @@ pragma Ada_2022;
 --    0x6000+          : Packet buffers (112 x 2K: 0-31 RX, 32-111 TX; the
 --                       256 KiB region devmgr allocates holds 116)
 ------------------------------------------------------------------------------
+with CuBit.Barriers;
 with CuBit.Console_Route;
+with CuBit.Monotonic;
 with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
-with System.Machine_Code;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles.IPC;
@@ -110,6 +111,7 @@ procedure main is
    linkUp        : Boolean := True;
    irqReceiver   : CuBit.Device_Interrupts.Receiver :=
      CuBit.Device_Interrupts.No_Receiver;
+   hasIRQ        : Boolean := False;
    linkGeneration : NL.Generation := NL.Never_Reported;
 
    ---------------------------------------------------------------------------
@@ -377,7 +379,7 @@ procedure main is
          txPending := False;
          --  The avail index must be visible before the device's event
          --  index (or flags) is read.
-         System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Full_Barrier;
          if kickDue (txAvailEvent, now, txKickedIdx, usedFlags) then
             notifyQueue (TX_QUEUE);
          end if;
@@ -395,7 +397,7 @@ procedure main is
    begin
       --  The replenished avail index must be visible before the device's
       --  event index (or flags) is read.
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       if now /= rxKickedIdx and then kickDue (rxAvailEvent, now, rxKickedIdx, usedFlags) then
          notifyQueue (RX_QUEUE);
       end if;
@@ -476,14 +478,14 @@ procedure main is
             return False;
          end if;
          --  The frames were written before the count was: read them after.
-         System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+         CuBit.Barriers.Read_Barrier;
          while txRing.Available > 0 loop
             processTXUsed;
             if txPool.Top = 0 then
                --  Out of descriptors with frames waiting: let the device's
                --  completion wake us to reclaim them.
                setTXInterrupts (True);
-               System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+               CuBit.Barriers.Full_Barrier;
                processTXUsed;
                exit when txPool.Top = 0;
             end if;
@@ -505,7 +507,7 @@ procedure main is
          end loop;
          if took then
             --  Copied out before the slots are handed back.
-            System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+            CuBit.Barriers.Write_Barrier;
             consumed := Unsigned_32 (txRing.Consumed);
             kickTX;
          end if;
@@ -551,10 +553,10 @@ procedure main is
       ignore : Unsigned_64;
    begin
       --  The frames were written before the count that hands them over.
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Write_Barrier;
       produced := Unsigned_32 (rxRing.Produced);
       --  The count must be visible before the flag is read.
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       epoch := doorbell;
       if epoch /= 0 and then epoch /= rxRungEpoch then
          rxRungEpoch := epoch;
@@ -577,7 +579,7 @@ procedure main is
          return True;
       end if;
       wanted := 1;
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       if rxSpace then
          wanted := 0;
          return True;
@@ -688,8 +690,7 @@ procedure main is
       end if;
       linkGeneration := NL.Begin_Write (linkGeneration);
       generation := linkGeneration;
-      --  x86 keeps stores in order; the compiler must too.
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Write_Barrier;
       for W in NL.Report_Index loop
          declare
             word : Unsigned_32 with Volatile, Import, Address => linkWord (W);
@@ -697,11 +698,11 @@ procedure main is
             word := report (W);
          end;
       end loop;
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Write_Barrier;
       linkGeneration := NL.End_Write (linkGeneration);
       generation := linkGeneration;
       --  The report must be visible before netstack's epoch is read.
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
       epoch := doorbell;
       if epoch /= 0 and then epoch /= rxRungEpoch then
          rxRungEpoch := epoch;
@@ -904,11 +905,9 @@ begin
       else
          valid := False;
       end if;
-      --  devmgr programmed MSI-X entry MSIX_Entry for the vector in the
-      --  manifest's device slot; without it there is no interrupt path.
-      if not valid or else
-        not CuBit.Device_Interrupts.Block_Of (Startup.Device).Valid
-      then
+      hasIRQ := Startup.Device.Present and then
+        CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid;
+      if not valid or else (not modern and then not hasIRQ) then
          modern := False;
          ignore := reply (configSender,
            (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0),
@@ -1013,15 +1012,17 @@ begin
          RING_USED  : constant := 16#2000#;
          rxPhys : constant Unsigned_64 := DMA_PHYS_BASE + Unsigned_64 (RX_VRING_OFFSET);
          txPhys : constant Unsigned_64 := DMA_PHYS_BASE + Unsigned_64 (TX_VRING_OFFSET);
+         msixVec : constant Unsigned_16 :=
+           (if hasIRQ then CuBit.Virtio_Net_Control.MSIX_Entry else 16#FFFF#);
          ok, ok2, ok3 : Boolean;
       begin
          Virtio.Modern.Setup_Queue
            (RX_QUEUE, Virtio.QUEUE_SIZE, rxPhys, rxPhys + RING_AVAIL, rxPhys + RING_USED,
-            CuBit.Virtio_Net_Control.MSIX_Entry, ok);
+            msixVec, ok);
          Virtio.Modern.Setup_Queue
            (TX_QUEUE, Virtio.QUEUE_SIZE, txPhys, txPhys + RING_AVAIL, txPhys + RING_USED,
-            CuBit.Virtio_Net_Control.MSIX_Entry, ok2);
-         Virtio.Modern.Set_Config_Vector (CuBit.Virtio_Net_Control.MSIX_Entry, ok3);
+            msixVec, ok2);
+         Virtio.Modern.Set_Config_Vector (msixVec, ok3);
          if not (ok and then ok2 and then ok3) then
             debugPrint ("virtio-net: queue setup failed" & LF);
             Reject_Configuration;
@@ -1062,11 +1063,14 @@ begin
    end if;
    --  Devmgr may now unmask the function. Bind our IRQ notification first so
    --  any IRQ before our wait is retained by the kernel notification latch.
-   irqReceiver := CuBit.Device_Interrupts.Open (Startup.Device);
+   if hasIRQ then
+      irqReceiver := CuBit.Device_Interrupts.Open (Startup.Device.Value);
+   end if;
    ignore := reply (configSender,
      (tag => (label => REPLY_OK, length => 0, protocol => 0, ipc => <>, reserved => 0),
       authorityTag => 0, words => [others => 0], senderDomain => <>));
-   debugPrint ("virtio-net: MSI-X RX/TX/config vectors ready" & LF);
+   debugPrint (if hasIRQ then "virtio-net: MSI-X RX/TX/config vectors ready" & LF
+               else "virtio-net: RX/TX queues ready (polled)" & LF);
 
    --  7. Notify device that RX buffers are available
    notifyQueue (RX_QUEUE);
@@ -1131,10 +1135,12 @@ begin
       while Poll_Event (evtMsg) loop
          null;
       end loop;
-      evtFound := CuBit.Device_Interrupts.Poll (irqReceiver) /= 0;
+      evtFound := (if hasIRQ then CuBit.Device_Interrupts.Poll (irqReceiver) /= 0 else False);
       --  A configuration change shares the vector with the queues: on an
-      --  interrupt (never per frame), look at the link.
-      if evtFound and then statusFeature and then attached and then deviceLinkUp /= linkUp then
+      --  interrupt (or periodic polled wake), look at the link.
+      if (evtFound or else (not hasIRQ and then woke))
+        and then statusFeature and then attached and then deviceLinkUp /= linkUp
+      then
          linkUp := not linkUp;
          publishLink;
       end if;
@@ -1196,8 +1202,7 @@ begin
                if eventIdx then
                   rxUsedEvent := lastRXUsedIdx;
                end if;
-               System.Machine_Code.Asm
-                 ("mfence", Clobber => "memory", Volatile => True);
+               CuBit.Barriers.Full_Barrier;
                if Frame_Ring.Index (produced) /= txRing.Consumed or else
                  (eventIdx and then rxUsed.idx /= lastRXUsedIdx)
                then
@@ -1210,8 +1215,14 @@ begin
       if not ipcFound and not evtFound and not rxActive then
          declare
             activity : Activity_Result;
+            Now_Ms   : constant Unsigned_64 :=
+              (if hasIRQ then 0 else CuBit.Monotonic.Milliseconds);
+            Deadline : constant Unsigned_64 :=
+              (if hasIRQ then Unsigned_64'Last
+               elsif Now_Ms <= Unsigned_64'Last - 5 then Now_Ms + 5
+               else Unsigned_64'Last);
          begin
-            activity := Wait_For_Activity_Until (Unsigned_64'Last);
+            activity := Wait_For_Activity_Until (Deadline);
             woke := True;
             if activity = Unavailable then
                debugPrint ("virtio-net: activity wait unavailable" & LF);
