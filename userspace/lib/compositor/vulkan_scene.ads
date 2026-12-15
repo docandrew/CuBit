@@ -67,6 +67,10 @@ package Vulkan_Scene with SPARK_Mode is
    function Sources_Ready (S : State; Submission : V.State) return Boolean;
    function Open (Screen : A.G.Output; Background : A.Word := 0) return State
      with Post => Current (Open'Result) = Collecting and Count (Open'Result) = 0 and Output (Open'Result) = Screen;
+   -- In-place reset avoids stack-allocating and zeroing the full layer tables
+   -- on every frame capture/retirement.
+   procedure Reset (S : in out State; Screen : A.G.Output; Background : A.Word := 0)
+     with Post => Current (S) = Collecting and Count (S) = 0 and Output (S) = Screen;
    -- Late edits and overflow reject without discarding captured metadata.
    procedure Append (S : in out State; Value : Layer; Accepted : out Boolean)
      with Post => Output (S) = Output (S'Old) and

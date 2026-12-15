@@ -10,7 +10,8 @@ package body Desktop_GPU_Wake is
    --  Without GPU work of Desktop's own (CPU composition), the policy is
    --  offered at most once a Report_Period_Ms until the driver takes it.
    Policy_Retry_Ms : Unsigned_64 := 0;
-   Looked_Again : Boolean := False;
+   Look_Again_Budget : constant := 8;
+   Looked_Again : Natural range 0 .. Look_Again_Budget := 0;
    Disabled : Boolean := False;
 
    --  Evidence for the current report period.
@@ -92,7 +93,7 @@ package body Desktop_GPU_Wake is
          end if;
       end if;
       if not Rendering then
-         Looked_Again := False;
+         Looked_Again := 0;
          return;
       end if;
       if Armed then
@@ -108,18 +109,23 @@ package body Desktop_GPU_Wake is
          when Hook.Armed =>
             Armed := True;
             Period.Armed := Period.Armed + 1;
-            Looked_Again := False;
+            Looked_Again := 0;
             Mode := Event;
          when Hook.Idle =>
             Period.Idle := Period.Idle + 1;
-            --  Done already: look once more without sleeping. Pending work
-            --  that is not the GPU's (a CPU renderer, a begin not yet
-            --  submitted) keeps the timer after that.
-            Mode := (if Looked_Again then Timer else Look_Again);
-            Looked_Again := not Looked_Again;
+            --  Synchronous Vulkan queues finish inline, so Upload -> Render ->
+            --  Readback -> Present span several consecutive Idle ticks; allow a
+            --  bounded burst without sleeping 1 ms between stages.
+            if Looked_Again < Look_Again_Budget then
+               Mode := Look_Again;
+               Looked_Again := Looked_Again + 1;
+            else
+               Mode := Timer;
+               Looked_Again := 0;
+            end if;
          when Hook.Unavailable =>
             Period.Timer := Period.Timer + 1;
-            Looked_Again := False;
+            Looked_Again := 0;
       end case;
    end Prepare_Wait;
 

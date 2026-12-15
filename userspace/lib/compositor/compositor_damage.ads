@@ -50,7 +50,12 @@ package Compositor_Damage with SPARK_Mode, Pure is
             Covers (Pending, Item (Pending'Old, I))) and
          (for all I in 1 .. Count (Frame'Old) =>
             Covers (Pending, Item (Frame'Old, I))) and
-         (if Count (Frame'Old) = 0 then Pending = Pending'Old);
+         (if Count (Frame'Old) = 0 then Pending = Pending'Old
+          elsif Count (Pending'Old) = 0 then
+            Count (Pending) > 0 and Contains (Bounds (Frame'Old), Bounds (Pending))
+          else
+            Count (Pending) > 0 and
+              Contains (Envelope (Bounds (Pending'Old), Bounds (Frame'Old)), Bounds (Pending)));
    procedure Add (S : in out State; R : Box)
      with Pre => Valid (S) and Valid (R),
        Post => Valid (S) and Count (S) > 0 and Covers (S, R) and

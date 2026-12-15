@@ -421,6 +421,28 @@ procedure Main is
    Wake_Context       : GQ.Context_Index := 0;
    Wake_Target        : Unsigned_64 := 0;
 
+   --  Non-blocking in-flight GC 10.3.6 GFX IB state (completed via CP EOP
+   --  IH 5.2.1 MSI IRQ without busy-spinning or stalling cursor/flips).
+   type In_Flight_GFX_State is record
+      Active         : Boolean := False;
+      Orphaned       : Boolean := False;
+      Slot           : RS.Session_Slot := 1;
+      Ctx            : GQ.Context_Index := 0;
+      VMID           : VM.User_VMID := 1;
+      Tag            : Unsigned_64 := 0;
+      GPU_VA         : Unsigned_64 := 0;
+      Batch_Bytes    : Unsigned_64 := 0;
+      Signal_Val     : Unsigned_64 := 0;
+      Sub_Tag        : GQ.Queues.Token := 0;
+      Doorbell_W     : Unsigned_64 := 0;
+      Fence_Val      : Unsigned_64 := 0;
+      Deadline_Ms    : Unsigned_64 := 0;
+      Defer_Readback : Boolean := False;
+      Post_To_Queue  : Boolean := True;
+      Last_Done_OK   : Boolean := False;
+   end record;
+   In_Flight_GFX : In_Flight_GFX_State := (others => <>);
+
    ---------------------------------------------------------------------------
    --  DCN 3.1.5 pipe register readout & programming helpers
    ---------------------------------------------------------------------------
@@ -434,6 +456,7 @@ procedure Main is
        OTG_Position     => MMIO.Read_Reg (DMU_Base_2, Regs.OTG_Reg (Pipe, Regs.OTG0_STATUS_POSITION)),
        HUBP_Cntl        => MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBP0_DCHUBP_CNTL)),
        Surface_Config   => MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBP0_SURFACE_CONFIG)),
+       Viewport_Dim     => MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBP0_PRI_VIEWPORT_DIMENSION)),
        Surface_Pitch    => MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_SURFACE_PITCH)),
        Primary_Addr_Lo  => MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_PRIMARY_SURF_ADDR)),
        Primary_Addr_Hi  => MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_PRIMARY_SURF_ADDR_HI)),
@@ -731,6 +754,7 @@ procedure Main is
                  " otg_en=" & Boolean'Image (Dec.OTG_Enabled) &
                  " blank=" & Boolean'Image (Dec.HUBP_Blanked) &
                  " active=" & Img (Dec.Active_Width) & "x" & Img (Dec.Active_Height) &
+                 " vp=" & Img (Dec.Viewport_Width) & "x" & Img (Dec.Viewport_Height) &
                  " total=" & Img (Dec.Total_Width) & "x" & Img (Dec.Total_Height) &
                  " pitch_px=" & Img (Dec.Pitch_Pixels) &
                  " fmt=" & Hex (Unsigned_64 (Dec.Pixel_Format), 2) &
@@ -750,8 +774,8 @@ procedure Main is
                else
                   FB_MC_Base := Dec.Primary_MC_Addr;
                end if;
-               Screen_Width  := Dec.Active_Width;
-               Screen_Height := Dec.Active_Height;
+               Screen_Width  := Dec.Scanout_Width;
+               Screen_Height := Dec.Scanout_Height;
                Screen_Pitch  := Dec.Pitch_Bytes;
                Frame_Bytes   := Unsigned_64 (Screen_Pitch) * Unsigned_64 (Screen_Height);
                Frame_Pages   := (Frame_Bytes + Page_Bytes - 1) / Page_Bytes;
@@ -1500,13 +1524,19 @@ procedure Main is
    end Send_VBIOS_SMU_Msg;
 
    procedure Apply_SMU_Action (Act : PSP.Power_Action) is
+      Max_Val     : Unsigned_32 := 0;
       Hard_Val    : Unsigned_32 := 0;
       Soft_Val    : Unsigned_32 := 0;
       Live_Clk    : Unsigned_32 := 0;
+      Max_OK      : Boolean := False;
       Hard_OK     : Boolean := False;
       Soft_OK     : Boolean := False;
+      Max_Resp    : Unsigned_32 := 0;
+      Hard_Resp   : Unsigned_32 := 0;
+      Soft_Resp   : Unsigned_32 := 0;
+      Target      : Unsigned_32 := Act.Hard_Min_MHz;
       Ignored_OK  : Boolean;
-      pragma Unreferenced (Hard_Val, Soft_Val, Ignored_OK);
+      pragma Unreferenced (Ignored_OK);
    begin
       if not SMU_Online then
          return;
@@ -1515,14 +1545,31 @@ procedure Main is
          Ignored_OK := Send_SMU_Msg (PSP.PPSMC_MSG_Disallow_GfxOff, 0, Hard_Val);
       end if;
       if Act.Send_Set_Hard_Min then
-         Hard_OK := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Hard_Min_GfxClk, Act.Hard_Min_MHz, Hard_Val);
-         Soft_OK := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Soft_Min_GfxClk, Act.Hard_Min_MHz, Soft_Val);
+         if Target >= PSP.Boosted_GfxClk_MHz then
+            Max_OK   := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Soft_Max_GfxClk, Target, Max_Val);
+            Max_Resp := SMU_Last_Raw_Resp;
+         end if;
+         Hard_OK   := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Hard_Min_GfxClk, Target, Hard_Val);
+         Hard_Resp := SMU_Last_Raw_Resp;
+         Soft_OK   := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Soft_Min_GfxClk, Target, Soft_Val);
+         Soft_Resp := SMU_Last_Raw_Resp;
+         --  If 2200 MHz exceeds this SKU's fused ceiling, step down to find
+         --  the highest frequency SMU 13.0.5 accepts.
+         if not Hard_OK and then not Soft_OK and then Target >= PSP.Boosted_GfxClk_MHz then
+            for Fallback in 1 .. 2 loop
+               Target := (if Fallback = 1 then 2_000 else 1_800);
+               Hard_OK := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Hard_Min_GfxClk, Target, Hard_Val);
+               Soft_OK := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Soft_Min_GfxClk, Target, Soft_Val);
+               exit when Hard_OK or else Soft_OK;
+            end loop;
+         end if;
          if not SMU_Boost_Logged and then Act.Hard_Min_MHz >= PSP.Boosted_GfxClk_MHz then
             SMU_Boost_Logged := True;
             Ignored_OK := Send_SMU_Msg (PSP.PPSMC_MSG_Get_GfxClk_Freq, 0, Live_Clk);
-            Log ("radeon-gpu: SMU boost target=" & Img64 (Unsigned_64 (Act.Hard_Min_MHz)) &
-                 "MHz hard_ok=" & Boolean'Image (Hard_OK) &
-                 " soft_ok=" & Boolean'Image (Soft_OK) &
+            Log ("radeon-gpu: SMU boost target=" & Img64 (Unsigned_64 (Target)) &
+                 "MHz max=" & Boolean'Image (Max_OK) & "/" & Hex (Unsigned_64 (Max_Resp), 2) &
+                 " hard=" & Boolean'Image (Hard_OK) & "/" & Hex (Unsigned_64 (Hard_Resp), 2) &
+                 " soft=" & Boolean'Image (Soft_OK) & "/" & Hex (Unsigned_64 (Soft_Resp), 2) &
                  " gfxclk=" & Img64 (Unsigned_64 (Live_Clk)) & "MHz");
          end if;
       end if;
@@ -3328,6 +3375,16 @@ procedure Main is
          end;
 
          Scratch_R0 := MMIO.Read_Reg (GC_Base_1, PM4.GC_Reg_SCRATCH_REG0);
+         if GFX_Online then
+            declare
+               Int_C : constant Unsigned_32 :=
+                 MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_INT_CNTL_RING0);
+            begin
+               MMIO.Write_Reg
+                 (GC_Base_0, PM4.GC_Reg_CP_INT_CNTL_RING0,
+                  Int_C or PM4.CP_INT_TIME_STAMP_Enable);
+            end;
+         end if;
          Log ("radeon-gpu: [stage 6] engines sdma0_online=" & Boolean'Image (SDMA_Online) &
               " gfx_online=" & Boolean'Image (GFX_Online) &
               " kiq=" & Img64 (Unsigned_64 (KIQ_Fence)) & "/" & Hex (Unsigned_64 (KIQ_RPTR), 4) &
@@ -3398,8 +3455,6 @@ procedure Main is
             Dis23_OK  : constant Boolean := Send_SMU_Msg (PSP.PPSMC_MSG_Disallow_GfxOff, 0, Dis_Val);
             pragma Unreferenced (Got_Clk);
          begin
-            PSP.Note_Work_Boost (Power_State, Now_Ms, Act);
-            Apply_SMU_Action (Act);
             Log ("radeon-gpu: [stage 6] SMU 13.0.5 online via " &
                  (if SMU_Use_Bar5 then "BAR5" else "SMN(PCIE_INDEX2)") &
                  " ver=" & Hex (Unsigned_64 (SMU_Version), 8) &
@@ -3412,6 +3467,12 @@ procedure Main is
       Init_GFXHUB_2_1;
       Init_PSP_Firmware;
       Init_SDMA0_And_GFX_Rings;
+
+      --  Boost GFXCLK after PSP autoload has booted RLC/GFX DPM.
+      if SMU_Online then
+         PSP.Note_Work_Boost (Power_State, Now_Ms, Act);
+         Apply_SMU_Action (Act);
+      end if;
 
       RS.Init (Render_Svc, Config.Device_ID, Config.Revision_ID,
                Ready => VRAM_Mapped and then (GFX_Online or else SDMA_Online or else Flip_State.Ready));
@@ -4746,6 +4807,7 @@ procedure Main is
                  " copy_us=" & Img64 (Last_Copy_Us) & "/" & Img64 (Max_Copy_Us) &
                  " cursor=" & Img64 (Cursor_Moves) &
                  " ih_ivs=" & Img64 (IH_Total_IVs) &
+                 " eop=" & Img64 (IH_GFX_EOP_IVs) &
                  " wptr=" & Hex (Unsigned_64 (Wptr_MMIO), 4) & "/" & Hex (Unsigned_64 (Wptr_WB), 4) &
                  " fint=" & Hex (Unsigned_64 (Flip_Int), 6));
          end;
@@ -4862,6 +4924,9 @@ procedure Main is
    procedure Cleanup_Session_Runtime (Slot : RS.Session_Slot) is
       Tag : constant Unsigned_64 := Render_Svc.Sessions (Slot).Tag;
    begin
+      if In_Flight_GFX.Active and then In_Flight_GFX.Slot = Slot then
+         In_Flight_GFX.Orphaned := True;
+      end if;
       if Wake_Owed and then Wake_Session = Slot then
          Answer_Held_Wake (GQ.No_Queue);
       end if;
@@ -4886,26 +4951,33 @@ procedure Main is
       end loop;
    end Cleanup_Session_Runtime;
 
-   function Execute_GFX_Batch
+   function Start_GFX_Batch_Async
      (Slot           : RS.Session_Slot;
+      Ctx            : GQ.Context_Index;
       BO_Idx         : RS.BO_Slot;
       GPU_VA         : Unsigned_64;
       Offset_In_BO   : Unsigned_64;
       Batch_Bytes    : Unsigned_64;
-      Defer_Readback : Boolean := False) return Boolean
+      Signal_Val     : Unsigned_64;
+      Sub_Tag        : GQ.Queues.Token;
+      Defer_Readback : Boolean := False;
+      Post_To_Queue  : Boolean := True) return Boolean
    is
-      Tag       : constant Unsigned_64 := Render_Svc.Sessions (Slot).Tag;
-      Act       : PSP.Power_Action;
-      BO        : RS.BO_Record renames Render_Svc.BOs (BO_Idx);
-      IB_Dwords : Unsigned_64;
-      Res       : VM.Acquire_Result;
-      Root_MC   : Unsigned_64;
-      Fence_MC  : Unsigned_64;
-      Start_W   : Unsigned_64;
+      Tag        : constant Unsigned_64 := Render_Svc.Sessions (Slot).Tag;
+      Act        : PSP.Power_Action;
+      BO         : RS.BO_Record renames Render_Svc.BOs (BO_Idx);
+      IB_Dwords  : Unsigned_64;
+      Res        : VM.Acquire_Result;
+      Root_MC    : Unsigned_64;
+      Fence_MC   : Unsigned_64;
+      Start_W    : Unsigned_64;
       Doorbell_W : Unsigned_64;
-      Fence_Val : Unsigned_64;
-      Deadline  : Unsigned_64;
+      Fence_Val  : Unsigned_64;
    begin
+      pragma Unreferenced (BO, Offset_In_BO);
+      if In_Flight_GFX.Active then
+         return False;
+      end if;
       if SMU_Online then
          PSP.Note_Work_Boost (Power_State, Now_Ms, Act);
          Apply_SMU_Action (Act);
@@ -4944,9 +5016,9 @@ procedure Main is
          end;
       end if;
 
-      --  If GC 10.3.6 GFX ring is online, submit real PM4 CONTEXT_CONTROL +
-      --  ACQUIRE_MEM + PFP_SYNC_ME + INDIRECT_BUFFER (in the session's
-      --  hardware VMID 1..15) + RELEASE_MEM + SWITCH_BUFFER!
+      --  Submit real PM4 CONTEXT_CONTROL + ACQUIRE_MEM + PFP_SYNC_ME +
+      --  INDIRECT_BUFFER (hardware VMID 1..15) + RELEASE_MEM(Trigger_IRQ=True)
+      --  + SWITCH_BUFFER and return immediately without busy-spinning!
       if GFX_Online and then Doorbell_Mapped and then VRAM_Mapped
         and then Batch_Bytes >= 4 and then Batch_Bytes mod 4 = 0
         and then Batch_Bytes <= 4 * 1_024 * 1_024
@@ -4964,23 +5036,22 @@ procedure Main is
 
          IB_Dwords := Batch_Bytes / 4;
          declare
-            Ctx_Pkt  : constant PM4.PM4_Context_Control :=
+            Ctx_Pkt   : constant PM4.PM4_Context_Control :=
               PM4.Build_PM4_Context_Control (Has_Ctx_Switch => Res.Needs_Flush);
-            Acq_Pkt  : constant PM4.PM4_Acquire_Mem := PM4.Build_PM4_Acquire_Mem_Full;
-            Sync_Pkt : constant PM4.PM4_PFP_Sync_ME := PM4.Build_PM4_PFP_Sync_ME;
-            IB_Pkt   : constant PM4.PM4_IB_Packet :=
+            Acq_Pkt   : constant PM4.PM4_Acquire_Mem := PM4.Build_PM4_Acquire_Mem_Full;
+            Sync_Pkt  : constant PM4.PM4_PFP_Sync_ME := PM4.Build_PM4_PFP_Sync_ME;
+            IB_Pkt    : constant PM4.PM4_IB_Packet :=
               PM4.Build_PM4_Indirect_Buffer
                 (IB_GPU_Addr => GPU_VA,
                  IB_Dwords   => Positive (IB_Dwords),
                  VMID        => Res.VMID);
-            Rel_Pkt  : PM4.PM4_Release_Mem_64;
-            Sw_Pkt   : constant PM4.PM4_Switch_Buffer := PM4.Build_PM4_Switch_Buffer;
+            Rel_Pkt   : PM4.PM4_Release_Mem_64;
+            Sw_Pkt    : constant PM4.PM4_Switch_Buffer := PM4.Build_PM4_Switch_Buffer;
             Used_DW   : constant Positive :=
               Ctx_Pkt'Length + Acq_Pkt'Length + Sync_Pkt'Length
               + IB_Pkt'Length + Rel_Pkt'Length + Sw_Pkt'Length;
             Commit_DW : constant Positive := 256;
             NOP_Word  : constant Unsigned_32 := PM4.Build_PM4_NOP;
-            Done_OK   : Boolean := False;
             Cur_W     : Unsigned_64;
          begin
             if not PM4.Has_Space (GFX_Ring, Commit_DW) then
@@ -5009,64 +5080,91 @@ procedure Main is
             end loop;
             Kick_GFX_Ring (Doorbell_W);
 
-            Deadline := Now_Ms + 200;
+            In_Flight_GFX :=
+              (Active         => True,
+               Orphaned       => False,
+               Slot           => Slot,
+               Ctx            => Ctx,
+               VMID           => Res.VMID,
+               Tag            => Tag,
+               GPU_VA         => GPU_VA,
+               Batch_Bytes    => Batch_Bytes,
+               Signal_Val     => Signal_Val,
+               Sub_Tag        => Sub_Tag,
+               Doorbell_W     => Doorbell_W,
+               Fence_Val      => Fence_Val,
+               Deadline_Ms    => Now_Ms + 200,
+               Defer_Readback => Defer_Readback,
+               Post_To_Queue  => Post_To_Queue,
+               Last_Done_OK   => False);
+            return True;
+         end;
+      end if;
+
+      return False;
+   end Start_GFX_Batch_Async;
+
+   procedure Service_In_Flight_GFX is
+      Done_OK   : Boolean := False;
+      Timed_Out : Boolean := False;
+      Sig_R     : Ch.Signal_Result;
+   begin
+      if not In_Flight_GFX.Active then
+         return;
+      end if;
+
+      Invalidate_HDP_Read;
+      if MMIO.Read_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_GFX_Fence) >= In_Flight_GFX.Fence_Val then
+         PM4.Observe_Progress (GFX_Ring, In_Flight_GFX.Fence_Val, In_Flight_GFX.Doorbell_W, Now_Us);
+         Done_OK := True;
+      elsif Now_Ms >= In_Flight_GFX.Deadline_Ms then
+         Timed_Out := True;
+      else
+         return;
+      end if;
+
+      declare
+         Job : constant In_Flight_GFX_State := In_Flight_GFX;
+      begin
+         In_Flight_GFX.Active       := False;
+         In_Flight_GFX.Last_Done_OK := Done_OK;
+         VM.Complete_Job (VMID_Pool, Job.VMID);
+
+         if not Done_OK then
             declare
-               Wait_Iter : Unsigned_32 := 0;
+               F_Stat : constant Unsigned_32 :=
+                 MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Status);
+               F_Lo   : constant Unsigned_32 :=
+                 MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Lo);
+               F_Hi   : constant Unsigned_32 :=
+                 MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Hi);
+               F_Addr : constant Unsigned_64 :=
+                 Shift_Left (Unsigned_64 (F_Hi), 44) or Shift_Left (Unsigned_64 (F_Lo), 12);
             begin
-               loop
-                  Invalidate_HDP_Read;
-                  if MMIO.Read_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_GFX_Fence) >= Fence_Val then
-                     PM4.Observe_Progress (GFX_Ring, Fence_Val, Doorbell_W, Now_Us);
-                     Done_OK := True;
-                     exit;
-                  end if;
-                  Wait_Iter := Wait_Iter + 1;
-                  if (Wait_Iter and 63) = 0 then
-                     Service_Flips;
-                  end if;
-                  exit when Now_Ms >= Deadline;
-               end loop;
+               Log ("radeon-gpu: GFX IB timeout vm=" & Img (Job.VMID) &
+                    " va=" & Hex (Job.GPU_VA) & " bytes=" & Img64 (Job.Batch_Bytes) &
+                    " hqd_rptr=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_RPTR)), 8) &
+                    " cp_stat=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_STAT)), 8) &
+                    " grbm=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_STATUS)), 8) &
+                    " vm_fault=" & Hex (Unsigned_64 (F_Stat), 8) &
+                    " fault_va=" & Hex (F_Addr),
+                    CuBit.Log_Records.Warning);
             end;
-            VM.Complete_Job (VMID_Pool, Res.VMID);
-            if not Done_OK then
-               declare
-                  F_Stat : constant Unsigned_32 :=
-                    MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Status);
-                  F_Lo   : constant Unsigned_32 :=
-                    MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Lo);
-                  F_Hi   : constant Unsigned_32 :=
-                    MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Hi);
-                  F_Addr : constant Unsigned_64 :=
-                    Shift_Left (Unsigned_64 (F_Hi), 44) or Shift_Left (Unsigned_64 (F_Lo), 12);
-               begin
-                  Log ("radeon-gpu: GFX IB timeout vm=" & Img (Res.VMID) &
-                       " va=" & Hex (GPU_VA) & " bytes=" & Img64 (Batch_Bytes) &
-                       " hqd_rptr=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_RPTR)), 8) &
-                       " cp_stat=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_STAT)), 8) &
-                       " grbm=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_STATUS)), 8) &
-                       " vm_fault=" & Hex (Unsigned_64 (F_Stat), 8) &
-                       " fault_va=" & Hex (F_Addr),
-                       CuBit.Log_Records.Warning);
-               end;
-               return False;
-            end if;
-            --  Coherent sysmem BOs (BO_Sysmem = True) require ZERO readback:
-            --  GC 10.3.6 RELEASE_MEM flushes GL2 directly into coherent WB DDR5!
-            --  Legacy VRAM BOs fall back to SSE4.1 MOVNTDQA streaming WC loads.
+         else
             MMIO.Read_Fence;
             declare
-               RB_Start  : constant Unsigned_64 := Now_Us;
-               RB_Us     : Unsigned_64;
-               Need_HDP  : Boolean := True;
+               RB_Start : constant Unsigned_64 := Now_Us;
+               RB_Us    : Unsigned_64;
+               Need_HDP : Boolean := True;
             begin
                for B in RS.BO_Slot loop
                   if Render_Svc.BOs (B).In_Use
-                    and then Render_Svc.BOs (B).Owner_Tag = Tag
+                    and then Render_Svc.BOs (B).Owner_Tag = Job.Tag
                   then
                      BO_GPU_Written (B) := True;
                      if not BO_Sysmem (B)
                        and then Render_Svc.BOs (B).VRAM_Allocated
-                       and then not Defer_Readback
+                       and then not Job.Defer_Readback
                        and then Render_Svc.BOs (B).Map_Count > 0
                        and then BO_VA (B) /= 0
                      then
@@ -5095,7 +5193,7 @@ procedure Main is
                        Shift_Left (Unsigned_64 (F_Hi), 44) or Shift_Left (Unsigned_64 (F_Lo), 12);
                   begin
                      Log ("radeon-gpu: GFX IB #" & Img64 (GFX_Batches) & " completed vm=" &
-                          Img (Res.VMID) & " va=" & Hex (GPU_VA) & " bytes=" & Img64 (Batch_Bytes) &
+                          Img (Job.VMID) & " va=" & Hex (Job.GPU_VA) & " bytes=" & Img64 (Job.Batch_Bytes) &
                           " rb_us=" & Img64 (RB_Us) &
                           " flt=" & Hex (Unsigned_64 (F_Stat), 8) &
                           " fva=" & Hex (F_Addr));
@@ -5110,15 +5208,90 @@ procedure Main is
                   end;
                end if;
             end;
-            return True;
-         end;
-      end if;
+         end if;
 
-      --  Fallback when GFX ring is not yet running (e.g., UEFI GOP without PSP
-      --  autoload): keep BO accounting coherent and acknowledge safely.
-      pragma Unreferenced (BO, Offset_In_BO);
-      return GFX_Online;
-   end Execute_GFX_Batch;
+         if Job.Post_To_Queue
+           and then not Job.Orphaned
+           and then Queue_Links (Job.Slot).Chan.Active
+           and then Queue_Links (Job.Slot).Chan.Own_Base /= 0
+         then
+            declare
+               Link     : Session_Queue_Link renames Queue_Links (Job.Slot);
+               Comp_Out : Unsigned_32 with Import, Volatile,
+                 Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completed_At));
+               type Cmp_Array is array (0 .. GQ.Slots - 1) of GQ.Queues.Completion;
+               Cmps     : Cmp_Array with Import, Volatile,
+                 Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completions_At));
+               Cmp_Idx  : constant Natural := Natural (Link.Completed mod Unsigned_32 (GQ.Slots));
+               Ans      : GQ.Answer := (others => <>);
+            begin
+               Ans.Context := Unsigned_32 (Job.Ctx);
+               Ans.Value   := Job.Signal_Val;
+               if Done_OK then
+                  Link.Completed_Val (Job.Ctx) := Job.Signal_Val;
+                  Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Completed);
+               else
+                  Link.Faulted (Job.Ctx) := True;
+                  Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Device_Lost);
+                  Ans.Detail := GQ.Fault_Reason'Enum_Rep (GQ.Hang);
+               end if;
+               Write_Queue_Status_Line (Job.Slot, Job.Ctx);
+               Cmps (Cmp_Idx) := (Tag => Job.Sub_Tag, Answer => Ans);
+               MMIO.Write_Fence;
+               Link.Completed := Link.Completed + 1;
+               Comp_Out       := Link.Completed;
+               Ch.Signal (Link.Chan, Sync => False, Result => Sig_R);
+               if Sig_R = Ch.Ended then
+                  Cleanup_Session_Runtime (Job.Slot);
+               elsif Wake_Owed and then Wake_Session = Job.Slot then
+                  if Link.Faulted (Wake_Context)
+                    or else Link.Completed_Val (Wake_Context) >= Wake_Target
+                  then
+                     Answer_Held_Wake (GQ.Woken);
+                  end if;
+               end if;
+            end;
+         end if;
+      end;
+      pragma Unreferenced (Timed_Out);
+   end Service_In_Flight_GFX;
+
+   function Execute_GFX_Batch_Sync
+     (Slot         : RS.Session_Slot;
+      BO_Idx       : RS.BO_Slot;
+      GPU_VA       : Unsigned_64;
+      Offset_In_BO : Unsigned_64;
+      Batch_Bytes  : Unsigned_64) return Boolean
+   is
+      Deadline : constant Unsigned_64 := Now_Ms + 250;
+   begin
+      while In_Flight_GFX.Active and then Now_Ms < Deadline loop
+         Service_Flips;
+         Service_In_Flight_GFX;
+      end loop;
+      if In_Flight_GFX.Active then
+         return False;
+      end if;
+      if not Start_GFX_Batch_Async
+        (Slot           => Slot,
+         Ctx            => 0,
+         BO_Idx         => BO_Idx,
+         GPU_VA         => GPU_VA,
+         Offset_In_BO   => Offset_In_BO,
+         Batch_Bytes    => Batch_Bytes,
+         Signal_Val     => 0,
+         Sub_Tag        => 0,
+         Defer_Readback => False,
+         Post_To_Queue  => False)
+      then
+         return False;
+      end if;
+      while In_Flight_GFX.Active and then Now_Ms < Deadline loop
+         Service_Flips;
+         Service_In_Flight_GFX;
+      end loop;
+      return (not In_Flight_GFX.Active) and then In_Flight_GFX.Last_Done_OK;
+   end Execute_GFX_Batch_Sync;
 
    procedure Arm_Render_Control_Watch is
       use type N.ABI.Outcome;
@@ -5189,6 +5362,7 @@ procedure Main is
       Got_E : Boolean;
       Sig_R : Ch.Signal_Result;
    begin
+      Service_In_Flight_GFX;
       --  Drain any kernel grant-end notices so exited clients clean up cleanly.
       loop
          CuBit.Process_Events.Next (Event, Got_E);
@@ -5225,12 +5399,23 @@ procedure Main is
                   begin
                      while Link.Taken /= Submitted and then Processed < GQ.Slots loop
                         declare
-                           Sub_Idx : constant Natural := Natural (Link.Taken mod Unsigned_32 (GQ.Slots));
-                           Cmp_Idx : constant Natural := Natural (Link.Completed mod Unsigned_32 (GQ.Slots));
-                           Item    : constant GQ.Queues.Submission := Subs (Sub_Idx);
-                           D       : GQ.Descriptor renames Item.Item;
-                           Ans     : GQ.Answer := (others => <>);
+                           Sub_Idx     : constant Natural := Natural (Link.Taken mod Unsigned_32 (GQ.Slots));
+                           Cmp_Idx     : constant Natural := Natural (Link.Completed mod Unsigned_32 (GQ.Slots));
+                           Item        : constant GQ.Queues.Submission := Subs (Sub_Idx);
+                           D           : GQ.Descriptor renames Item.Item;
+                           Ans         : GQ.Answer := (others => <>);
+                           Async_Armed : Boolean := False;
                         begin
+                           --  Keep strict per-context ordering and single-IB
+                           --  non-blocking dispatch while a GFX IB is in flight.
+                           if In_Flight_GFX.Active
+                             and then (D.Operation = GQ.Opcode'Enum_Rep (GQ.Execute)
+                                       or else (In_Flight_GFX.Slot = S
+                                                and then D.Context = Unsigned_8 (In_Flight_GFX.Ctx)))
+                           then
+                              exit;
+                           end if;
+
                            if D.Context <= GQ.Context_Index'Last then
                               declare
                                  Ctx : constant GQ.Context_Index := GQ.Context_Index (D.Context);
@@ -5252,7 +5437,7 @@ procedure Main is
                                     declare
                                        BO_Idx  : Natural;
                                        BO_Off  : Unsigned_64;
-                                       Exec_OK : Boolean := False;
+                                       Started : Boolean := False;
                                     begin
                                        RS.Lookup_Bound_Batch
                                          (Render_Svc, Render_Svc.Sessions (S).Tag,
@@ -5266,16 +5451,18 @@ procedure Main is
                                                CuBit.Log_Records.Warning);
                                        else
                                           Link.Accepted_Val (Ctx) := D.Signal_Value;
-                                          Exec_OK := Execute_GFX_Batch
+                                          Started := Start_GFX_Batch_Async
                                             (Slot           => S,
+                                             Ctx            => Ctx,
                                              BO_Idx         => BO_Idx,
                                              GPU_VA         => D.Batch_GPU,
                                              Offset_In_BO   => BO_Off,
                                              Batch_Bytes    => Unsigned_64 (D.Batch_Bytes),
+                                             Signal_Val     => D.Signal_Value,
+                                             Sub_Tag        => Item.Tag,
                                              Defer_Readback => (Link.Taken + 1 /= Submitted));
-                                          if Exec_OK then
-                                             Link.Completed_Val (Ctx) := D.Signal_Value;
-                                             Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Completed);
+                                          if Started then
+                                             Async_Armed := True;
                                           else
                                              Link.Faulted (Ctx) := True;
                                              Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Device_Lost);
@@ -5293,6 +5480,13 @@ procedure Main is
                            else
                               Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Rejected);
                               Ans.Detail := GQ.Fault_Reason'Enum_Rep (GQ.Bad_Context);
+                           end if;
+
+                           if Async_Armed then
+                              MMIO.Write_Fence;
+                              Link.Taken := Link.Taken + 1;
+                              Taken_Out  := Link.Taken;
+                              exit;
                            end if;
 
                            Cmps (Cmp_Idx) := (Tag => Item.Tag, Answer => Ans);
@@ -5735,7 +5929,7 @@ procedure Main is
             if Sess in RS.Session_Slot and then Request.tag.length = 4 then
                RS.Lookup_Bound_Batch (Render_Svc, Tag, Req_W (2), Req_W (3), BO_Idx, BO_Off);
                if BO_Idx in RS.BO_Slot
-                 and then Execute_GFX_Batch (Sess, BO_Idx, Req_W (2), BO_Off, Req_W (3))
+                 and then Execute_GFX_Batch_Sync (Sess, BO_Idx, Req_W (2), BO_Off, Req_W (3))
                then
                   Reply_4Words (Sender, Label, [RS.Status_OK, 1, 0, 0]);
                else
@@ -5799,6 +5993,7 @@ procedure Main is
          Service_GPU_Queues;
          return True;
       elsif Label = GQ.OP_GPU_WAKE then
+         Service_In_Flight_GFX;
          declare
             Sess   : constant Natural := RS.Find_Active_Session (Render_Svc, Tag);
             Ctx_W  : constant Unsigned_64 := Request.words (GQ.Wake_Context_Word);
@@ -6449,7 +6644,8 @@ begin
    --  idle cadence otherwise.
    loop
       declare
-         Wait_Ms : constant Unsigned_64 := (if Flip_State.Owed then 1 else 25);
+         Wait_Ms : constant Unsigned_64 :=
+           (if Flip_State.Owed or else In_Flight_GFX.Active then 1 else 25);
       begin
          Sender_W := HIPC.Receive_Request (Incoming, Deadline_After (Wait_Ms));
       end;
@@ -6459,10 +6655,10 @@ begin
       end if;
 
       Service_MSI_Bringup;
+      Service_Flips;
       Service_Render_Control;
       Service_GPU_Queues;
       Service_Power_Policy;
-      Service_Flips;
       Service_Hotplug;
       Maybe_Log_Stats;
    end loop;

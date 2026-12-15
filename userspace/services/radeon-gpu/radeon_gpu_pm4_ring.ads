@@ -124,6 +124,8 @@ package Radeon_GPU_PM4_Ring with SPARK_Mode, Pure is
    GC_Reg_CP_RB_DOORBELL_UPPER   : constant Unsigned_32 := 16#1DFB#;
    GC_Reg_CP_MEC_DOORBELL_LOWER  : constant Unsigned_32 := 16#1DFC#;
    GC_Reg_CP_MEC_DOORBELL_UPPER  : constant Unsigned_32 := 16#1DFD#;
+   GC_Reg_CP_INT_CNTL_RING0      : constant Unsigned_32 := 16#1E0A#; -- bit 26 = TIME_STAMP_INT_ENABLE
+   CP_INT_TIME_STAMP_Enable      : constant Unsigned_32 := 16#0400_0000#;
    GC_Reg_CP_PQ_WPTR_POLL_CNTL   : constant Unsigned_32 := 16#1E23#;
    GC_Reg_CP_MAX_CONTEXT         : constant Unsigned_32 := 16#1E4E#;
    GC_Reg_CP_RB0_BASE_HI         : constant Unsigned_32 := 16#1E51#;

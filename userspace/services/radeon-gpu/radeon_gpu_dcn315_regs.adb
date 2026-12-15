@@ -26,12 +26,24 @@ package body Radeon_GPU_DCN315_Regs with SPARK_Mode is
    function Decode_Pipe (Raw : Raw_Pipe_Regs) return Decoded_Pipe is
       --  DCSURF_SURFACE_PITCH.PITCH stores (pitch_in_pixels - 1) in bits [13:0].
       Pitch_Px : constant Natural := Natural (Raw.Surface_Pitch and 16#3FFF#) + 1;
+      Act_W    : constant Natural := Decode_Active_Span (Raw.OTG_H_Blank, Raw.OTG_H_Total);
+      Act_H    : constant Natural := Decode_Active_Span (Raw.OTG_V_Blank, Raw.OTG_V_Total);
+      VP_W     : constant Natural := Natural (Raw.Viewport_Dim and 16#3FFF#);
+      VP_H     : constant Natural := Natural (Shift_Right (Raw.Viewport_Dim, 16) and 16#3FFF#);
+      Scan_W   : constant Natural :=
+        (if VP_W in 320 .. 7_680 and then VP_W <= Act_W then VP_W else Act_W);
+      Scan_H   : constant Natural :=
+        (if VP_H in 200 .. 4_320 and then VP_H <= Act_H then VP_H else Act_H);
    begin
       return
         (OTG_Enabled      => (Raw.OTG_Control and OTG_MASTER_EN_Bit) /= 0,
          HUBP_Blanked     => (Raw.HUBP_Cntl and HUBP_BLANK_EN_Bit) /= 0,
-         Active_Width     => Decode_Active_Span (Raw.OTG_H_Blank, Raw.OTG_H_Total),
-         Active_Height    => Decode_Active_Span (Raw.OTG_V_Blank, Raw.OTG_V_Total),
+         Active_Width     => Act_W,
+         Active_Height    => Act_H,
+         Viewport_Width   => VP_W,
+         Viewport_Height  => VP_H,
+         Scanout_Width    => Scan_W,
+         Scanout_Height   => Scan_H,
          Total_Width      => Natural (Raw.OTG_H_Total and 16#7FFF#) + 1,
          Total_Height     => Natural (Raw.OTG_V_Total and 16#7FFF#) + 1,
          Pitch_Pixels     => Pitch_Px,

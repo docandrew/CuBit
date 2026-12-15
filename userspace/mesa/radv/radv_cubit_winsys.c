@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "ac_gpu_info.h"
 #include "ac_linux_drm.h"
@@ -91,14 +92,51 @@ radv_cubit_cs_cast(struct ac_cmdbuf *cs)
 
 struct radv_cubit_sync {
    struct vk_sync base;
+   cubit_endpoint endpoint;
+   uint64_t signal_seq;
    bool signaled;
 };
+
+static uint64_t
+radv_cubit_now_ns(void)
+{
+   struct timespec ts;
+   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+      return 0;
+   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static bool
+radv_cubit_sync_poll(struct radv_cubit_sync *s, bool *lost_out)
+{
+   if (!s || s->signaled)
+      return true;
+   if (s->signal_seq == 0 || !cubit_endpoint_present(s->endpoint))
+      return false;
+   struct native_gpu_values completed = {0}, submitted = {0};
+   enum cubit_gpu_queue_status st = cubit_gpu_queue_observe(s->endpoint, &completed, &submitted);
+   if (st == CUBIT_GPU_QUEUE_OK) {
+      if (completed.value[0] >= s->signal_seq) {
+         s->signaled = true;
+         s->signal_seq = 0;
+         return true;
+      }
+      return false;
+   }
+   if (st == CUBIT_GPU_QUEUE_FAILED || st == CUBIT_GPU_QUEUE_CLOSED) {
+      if (lost_out)
+         *lost_out = true;
+   }
+   return false;
+}
 
 static VkResult
 radv_cubit_sync_init(struct vk_device *device, struct vk_sync *sync, uint64_t initial_value)
 {
    (void)device;
    struct radv_cubit_sync *s = (struct radv_cubit_sync *)sync;
+   s->endpoint = CUBIT_NO_ENDPOINT;
+   s->signal_seq = 0;
    s->signaled = (initial_value != 0);
    return VK_SUCCESS;
 }
@@ -116,6 +154,7 @@ radv_cubit_sync_signal(struct vk_device *device, struct vk_sync *sync, uint64_t 
    (void)device;
    (void)value;
    struct radv_cubit_sync *s = (struct radv_cubit_sync *)sync;
+   s->signal_seq = 0;
    s->signaled = true;
    return VK_SUCCESS;
 }
@@ -125,6 +164,7 @@ radv_cubit_sync_reset(struct vk_device *device, struct vk_sync *sync)
 {
    (void)device;
    struct radv_cubit_sync *s = (struct radv_cubit_sync *)sync;
+   s->signal_seq = 0;
    s->signaled = false;
    return VK_SUCCESS;
 }
@@ -135,7 +175,11 @@ radv_cubit_sync_move(struct vk_device *device, struct vk_sync *dst, struct vk_sy
    (void)device;
    struct radv_cubit_sync *d = (struct radv_cubit_sync *)dst;
    struct radv_cubit_sync *s = (struct radv_cubit_sync *)src;
+   d->endpoint = s->endpoint;
+   d->signal_seq = s->signal_seq;
    d->signaled = s->signaled;
+   s->endpoint = CUBIT_NO_ENDPOINT;
+   s->signal_seq = 0;
    s->signaled = false;
    return VK_SUCCESS;
 }
@@ -148,23 +192,52 @@ radv_cubit_sync_wait_many(struct vk_device *device,
                           uint64_t abs_timeout_ns)
 {
    (void)device;
-   (void)abs_timeout_ns;
    if (wait_count == 0)
       return VK_SUCCESS;
-   if (wait_flags & VK_SYNC_WAIT_ANY) {
+
+   const bool any = (wait_flags & VK_SYNC_WAIT_ANY) != 0;
+   const bool pending = (wait_flags & VK_SYNC_WAIT_PENDING) != 0;
+
+   for (;;) {
+      bool lost = false;
+      uint32_t satisfied = 0;
+      cubit_endpoint wait_ep = CUBIT_NO_ENDPOINT;
+      uint64_t wait_seq = 0;
+
       for (uint32_t i = 0; i < wait_count; i++) {
-         const struct radv_cubit_sync *s = (const struct radv_cubit_sync *)waits[i].sync;
-         if (!s || s->signaled)
-            return VK_SUCCESS;
+         struct radv_cubit_sync *s = (struct radv_cubit_sync *)waits[i].sync;
+         if (!s || radv_cubit_sync_poll(s, &lost) || (pending && s->signal_seq != 0)) {
+            satisfied++;
+         } else if (s->signal_seq != 0 && cubit_endpoint_present(s->endpoint)) {
+            if (wait_seq == 0 || (any && s->signal_seq < wait_seq) ||
+                (!any && s->signal_seq > wait_seq)) {
+               wait_ep = s->endpoint;
+               wait_seq = s->signal_seq;
+            }
+         }
       }
-      return VK_TIMEOUT;
-   }
-   for (uint32_t i = 0; i < wait_count; i++) {
-      const struct radv_cubit_sync *s = (const struct radv_cubit_sync *)waits[i].sync;
-      if (s && !s->signaled)
+
+      if (lost)
+         return VK_ERROR_DEVICE_LOST;
+      if (satisfied == wait_count || (any && satisfied > 0))
+         return VK_SUCCESS;
+      if (abs_timeout_ns == 0 || wait_seq == 0)
          return VK_TIMEOUT;
+
+      uint64_t remaining_ns = CUBIT_GPU_NO_TIMEOUT;
+      if (abs_timeout_ns != UINT64_MAX) {
+         const uint64_t now = radv_cubit_now_ns();
+         if (now >= abs_timeout_ns)
+            return VK_TIMEOUT;
+         remaining_ns = abs_timeout_ns - now;
+      }
+
+      enum cubit_gpu_queue_status st = cubit_gpu_queue_wait(wait_ep, 0, wait_seq, remaining_ns);
+      if (st == CUBIT_GPU_QUEUE_TIMED_OUT)
+         return VK_TIMEOUT;
+      if (st != CUBIT_GPU_QUEUE_OK)
+         return VK_ERROR_DEVICE_LOST;
    }
-   return VK_SUCCESS;
 }
 
 static const struct vk_sync_type radv_cubit_sync_type = {
@@ -1002,22 +1075,37 @@ radv_cubit_cs_submit(struct radeon_winsys_ctx *rctx,
       if (cubit_gpu_queue_submit(ws->endpoint, &sig_job, &sig) == CUBIT_GPU_QUEUE_OK)
          ctx->last_signal = sig;
    }
+   const uint64_t submit_seq = ctx->last_signal;
    simple_mtx_unlock(&ws->lock);
 
-   if (ctx->last_signal != 0) {
-      if (cubit_gpu_queue_wait(ws->endpoint, 0, ctx->last_signal, CUBIT_GPU_NO_TIMEOUT) !=
+   for (uint32_t i = 0; i < wait_count; i++) {
+      if (waits && waits[i].sync && waits[i].sync->type == &radv_cubit_sync_type) {
+         struct radv_cubit_sync *s = (struct radv_cubit_sync *)waits[i].sync;
+         s->signal_seq = 0;
+         s->signaled = false;
+      }
+   }
+   bool attached_gpu_sync = false;
+   for (uint32_t i = 0; i < signal_count; i++) {
+      if (signals && signals[i].sync && signals[i].sync->type == &radv_cubit_sync_type) {
+         struct radv_cubit_sync *s = (struct radv_cubit_sync *)signals[i].sync;
+         if (submit_seq != 0) {
+            s->endpoint = ws->endpoint;
+            s->signal_seq = submit_seq;
+            s->signaled = false;
+            attached_gpu_sync = true;
+         } else {
+            s->signal_seq = 0;
+            s->signaled = true;
+         }
+      }
+   }
+   if (!attached_gpu_sync && submit_seq != 0) {
+      if (cubit_gpu_queue_wait(ws->endpoint, 0, submit_seq, CUBIT_GPU_NO_TIMEOUT) !=
           CUBIT_GPU_QUEUE_OK) {
          ws->lost = true;
          return VK_ERROR_DEVICE_LOST;
       }
-   }
-   for (uint32_t i = 0; i < wait_count; i++) {
-      if (waits && waits[i].sync && waits[i].sync->type == &radv_cubit_sync_type)
-         ((struct radv_cubit_sync *)waits[i].sync)->signaled = false;
-   }
-   for (uint32_t i = 0; i < signal_count; i++) {
-      if (signals && signals[i].sync && signals[i].sync->type == &radv_cubit_sync_type)
-         ((struct radv_cubit_sync *)signals[i].sync)->signaled = true;
    }
    return VK_SUCCESS;
 }

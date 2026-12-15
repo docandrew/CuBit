@@ -14,6 +14,7 @@ struct cubit_vulkan_affine_engine {
     VkDescriptorSetLayout descriptors;
     VkPipelineLayout layout;
     VkPipeline pipeline[3];
+    VkPipeline fast_pipeline[3];
     VkSampler sampler;
     PFN_vkDestroyDescriptorSetLayout destroy_descriptors;
     PFN_vkDestroyPipelineLayout destroy_layout;

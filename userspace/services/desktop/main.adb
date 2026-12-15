@@ -503,6 +503,15 @@ procedure main is
    subtype Output_Index is DSP.Output_Number range 0 .. 1;
    --  DESKTOP-FIRST-SCENE was printed for the output.
    firstSceneReported : array (Output_Index) of Boolean := [others => False];
+   --  Incremented once per top-level frame (never on a Vulkan cold-upload
+   --  recapture of the same frame) so Desktop_Layers render at most once per
+   --  frame and never invalidate an upload they just submitted.
+   sceneDrawEpoch     : Unsigned_64 := 1;
+   sceneEpochRetrying : array (Output_Index) of Boolean := [others => False];
+   Layer_Wallpaper_Base : constant Unsigned_64 := 16#4C59_0080_0000_0000#;
+   wallpaperGPUKey    : array (Output_Index) of Compositor_Source_Content.Source_Key := [others => 0];
+   wallpaperGPUVer    : array (Output_Index) of Unsigned_64 := [others => 0];
+   inBandedPass       : Boolean := False;
    type Target_Storage is record
       Slot_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Address : System.Address := System.Null_Address;
@@ -4984,6 +4993,32 @@ procedure main is
          -- Retain the output writer's history independently of GPU target repair.
          Writer_Repair := RP.Pending (P.Repaint, BP.Writer (P.Pool).Buffer);
          if nativeScene and then not Bootstrap_CPU then
+            --  If a display mode change altered output dimensions so the live
+            --  Vulkan target/readback layout no longer matches, fall back
+            --  cleanly via Renderer_Recovery instead of exiting Desktop.
+            if Output = 0 and then Desktop_Compositor.Full_Output
+              and then not Desktop_Compositor.Matches_Output
+                (Natural (P.Geometry.Width), Natural (P.Geometry.Height))
+            then
+               declare
+                  Held : constant BP.Ticket := BP.Writer (P.Pool);
+                  Next_Writer : BP.Ticket;
+               begin
+                  debugPrint ("desktop: output geometry changed under GPU renderer; " &
+                    "draining cleanly to software to preserve windows" & LF);
+                  Renderer_Recovery := True;
+                  Renderer_Recovery_Key :=
+                    (Unsigned_64 (Output), Held.Epoch, Held.Serial, Unsigned_64 (Held.Buffer));
+                  BP.Start_Render (P.Pool, Held);
+                  BP.Finish_Render (P.Pool, Held, BP.Failed_Quiescent);
+                  if BP.Faulted (P.Pool) then exitCompositor (1); end if;
+                  BP.Acquire (P.Pool, Next_Writer);
+                  if Next_Writer = BP.None then exitCompositor (1); end if;
+                  P.Buffer := (if P.Staged then P.Composed else P.Targets (Next_Writer.Buffer).Address);
+                  if directOutput then backBufferAddr := P.Buffer; cursorSaveValid := False; end if;
+                  return;
+               end;
+            end if;
             declare
                Started : Desktop_Compositor.Output_Start;
             begin
@@ -5020,6 +5055,10 @@ procedure main is
             P.Raw_Pixels := 0;
          end;
          latencyCompose (Output, P.Frame_Damage);
+         if not sceneEpochRetrying (Output) then
+            sceneDrawEpoch := sceneDrawEpoch + 1;
+         end if;
+         sceneEpochRetrying (Output) := False;
          if Bootstrap_CPU then
             renderOutput (Output, (0, 0, Natural (P.Geometry.Width), Natural (P.Geometry.Height)));
          elsif not directOutput then
@@ -5100,9 +5139,11 @@ procedure main is
             -- Preserve fresh damage and mark this possibly partial target for
             -- full repair before reusing it; never send it to Display.
             if not nativeScene then exitCompositor (1); end if;
+            sceneEpochRetrying (Output) := True;
             Held := BP.Writer (P.Pool);
             if Held = BP.None then exitCompositor (1); end if;
             declare
+               use type Desktop_Compositor.Retry_Cause;
                Cause : constant Desktop_Compositor.Retry_Cause := Desktop_Compositor.Last_Retry_Cause;
                Stalled : Boolean;
             begin
@@ -5116,10 +5157,23 @@ procedure main is
                   Renderer_Recovery := True;
                   Renderer_Recovery_Key := (Unsigned_64 (Output), Held.Epoch, Held.Serial, Unsigned_64 (Held.Buffer));
                end if;
+               BP.Finish_Render (P.Pool, Held, BP.Failed_Quiescent);
+               if BP.Faulted (P.Pool) then exitCompositor (1); end if;
+               if P.Lent and then Desktop_Compositor.Full_Output
+                 and then Cause = Desktop_Compositor.Cold_Upload
+                 and then not Renderer_Recovery
+                 and then (Compositor_Damage.Count (P.Frame_Damage) = 0
+                           or else Compositor_Damage.Contains
+                             (RP.Bounds (P.Repaint), Compositor_Damage.Bounds (P.Frame_Damage)))
+               then
+                  --  Cold_Upload aborts during scene capture before submitting
+                  --  any GPU draw or readback to Held.Buffer: preserve partial
+                  --  repair instead of blowing the next frame up to full 4K.
+                  RP.Restore (P.Repaint, Held.Buffer, P.Frame_Damage);
+               else
+                  RP.Failed_Render (P.Repaint, Held.Buffer);
+               end if;
             end;
-            BP.Finish_Render (P.Pool, Held, BP.Failed_Quiescent);
-            if BP.Faulted (P.Pool) then exitCompositor (1); end if;
-            RP.Failed_Render (P.Repaint, Held.Buffer);
             Compositor_Damage.Restore (P.Damage, P.Frame_Damage);
             BP.Acquire (P.Pool, Next_Writer);
             if Next_Writer = BP.None then exitCompositor (1); end if;
@@ -5435,7 +5489,66 @@ procedure main is
                end if;
             end loop;
          end if;
-         declare P : Output_Presentation renames presentations (activeOutput); begin
+         declare
+            P : Output_Presentation renames presentations (activeOutput);
+            use type Compositor_Source_Content.Source_Key;
+         begin
+            if Desktop_Compositor.Full_Output and then not Bootstrap_CPU
+              and then Desktop_Backdrop_Style.Has_Procedural (shown)
+            then
+               declare
+                  W_Addr   : System.Address;
+                  W_Serial : Unsigned_64;
+                  W_Ver    : Unsigned_64;
+                  W_Ready  : Boolean;
+                  W_W      : constant Natural := Natural (P.Geometry.Width);
+                  W_H      : constant Natural := Natural (P.Geometry.Height);
+                  W_Pitch  : constant Natural := W_W * 4;
+                  New_Key  : Compositor_Source_Content.Source_Key;
+                  Bounds   : constant Rect := logicalBounds (P.Geometry);
+                  Surf_B   : constant DG.Logical_Rectangle :=
+                    (DG.Logical_Coordinate (Bounds.x), DG.Logical_Coordinate (Bounds.y),
+                     DG.Logical_Coordinate (Bounds.x + Bounds.w),
+                     DG.Logical_Coordinate (Bounds.y + Bounds.h));
+                  Drawn, Must_Restart : Boolean := False;
+                  use type Compositor_Source_Content.Source_Key;
+               begin
+                  Desktop_Wallpaper_Layers.Acquire
+                    (Desktop_Wallpaper_Layers.Layer_Index (activeOutput),
+                     W_W, W_H, shown, W_Addr, W_Serial, W_Ver, W_Ready);
+                  if W_Ready then
+                     New_Key := Compositor_Source_Content.Source_Key
+                       (Layer_Wallpaper_Base + Unsigned_64 (activeOutput) * 16#10000# + W_Serial);
+                     if wallpaperGPUKey (activeOutput) /= New_Key then
+                        if wallpaperGPUKey (activeOutput) /= 0 then
+                           Desktop_Compositor.Retire_Source (wallpaperGPUKey (activeOutput));
+                        end if;
+                        wallpaperGPUKey (activeOutput) := New_Key;
+                        wallpaperGPUVer (activeOutput) := 0;
+                     end if;
+                     if wallpaperGPUVer (activeOutput) /= W_Ver then
+                        wallpaperGPUVer (activeOutput) := W_Ver;
+                        Desktop_Compositor.Note_Source_Change
+                          (New_Key, Compositor_Source_Content.Whole
+                             (Natural'Min (W_H, Compositor_Source_Content.Maximum_Rows)));
+                     end if;
+                     Desktop_Compositor.Draw_Output
+                       ((P.Buffer, Unsigned_32 (W_W), Unsigned_32 (W_H), Unsigned_32 (P.Pitch), 1),
+                        (W_Addr, Unsigned_32 (W_W), Unsigned_32 (W_H), Unsigned_32 (W_Pitch), 0),
+                        Unsigned_64 (P.Pitch) * Unsigned_64 (W_H),
+                        Unsigned_64 (W_Pitch) * Unsigned_64 (W_H),
+                        P.Geometry, Surf_B, outputDamage,
+                        New_Key, Compositor_Source_Content.Content_Version (W_Ver),
+                        activeOutput = 1, Drawn, Must_Restart);
+                     if Must_Restart then exitCompositor (1); end if;
+                     if Drawn then return; end if;
+                  end if;
+               end;
+            elsif wallpaperGPUKey (activeOutput) /= 0 then
+               Desktop_Compositor.Retire_Source (wallpaperGPUKey (activeOutput));
+               wallpaperGPUKey (activeOutput) := 0;
+               wallpaperGPUVer (activeOutput) := 0;
+            end if;
             declare Drawn, Must_Restart : Boolean; begin
                Desktop_Compositor.Draw_Backdrop
                  ((P.Buffer, Unsigned_32 (P.Geometry.Width),
@@ -6663,12 +6776,6 @@ procedure main is
    gatekeeperLayer   : Desktop_Layer.Layer;
    superHintLayers   : array (SK.Command) of Desktop_Layer.Layer;
 
-   --  Incremented once per top-level frame (shared across all 256px bands
-   --  within a single renderOutputBanded call) so each Desktop_Layer renders
-   --  at most once per frame when damaged.
-   sceneDrawEpoch : Unsigned_64 := 1;
-   inBandedPass   : Boolean := False;
-
    procedure initDesktopLayers is
    begin
       Desktop_Layer.Initialize (settingsLayer, Layer_Settings_Base);
@@ -6700,16 +6807,19 @@ procedure main is
       use type Compositor_Source_Content.Source_Key;
       Key_Changed : Boolean;
       Old_Key     : Compositor_Source_Content.Source_Key;
+      Changed     : Boolean;
    begin
-      Desktop_Layer.Commit (L, Key_Changed, Old_Key);
+      Desktop_Layer.Commit (L, Key_Changed, Old_Key, Changed);
       if Key_Changed and then Old_Key /= 0 then
          Desktop_Compositor.Retire_Source (Old_Key);
       end if;
       if Desktop_Layer.Ready (L) then
-         Desktop_Compositor.Note_Source_Change
-           (Compositor_Source_Content.Source_Key (Desktop_Layer.Source_ID (L)),
-            Compositor_Source_Content.Whole
-              (Natural'Min (Desktop_Layer.Buffer_Height (L), Compositor_Source_Content.Maximum_Rows)));
+         if Changed then
+            Desktop_Compositor.Note_Source_Change
+              (Compositor_Source_Content.Source_Key (Desktop_Layer.Source_ID (L)),
+               Compositor_Source_Content.Whole
+                 (Natural'Min (Desktop_Layer.Buffer_Height (L), Compositor_Source_Content.Maximum_Rows)));
+         end if;
          Desktop_Layer.Set_Draw_Epoch (L, sceneDrawEpoch);
       end if;
    end commitLayer;
@@ -7377,7 +7487,8 @@ procedure main is
                   return;
                end if;
                if not Desktop_Layer.Matches (settingsLayer, bounds.w, bounds.h, Scale)
-                 or else Desktop_Layer.Draw_Epoch (settingsLayer) /= sceneDrawEpoch
+                 or else (dragMode /= DRAG_MOVE
+                          and then Desktop_Layer.Draw_Epoch (settingsLayer) /= sceneDrawEpoch)
                then
                   Desktop_Layer.Begin_Draw (settingsLayer, bounds.w, bounds.h, Scale, C, OK);
                   if OK then
@@ -10980,7 +11091,8 @@ procedure main is
          return;
       end if;
       if not Desktop_Layer.Matches (deskbarLayer, bar.w, bar.h, Scale)
-        or else Desktop_Layer.Draw_Epoch (deskbarLayer) /= sceneDrawEpoch
+        or else (dragMode /= DRAG_MOVE
+                 and then Desktop_Layer.Draw_Epoch (deskbarLayer) /= sceneDrawEpoch)
       then
          declare
             UC : CuBit.UI.Canvas;
@@ -11199,13 +11311,13 @@ procedure main is
       Bottom      : constant Natural := Area.y + Area.h;
    begin
       if Area.h <= Band_Height or else repaintChecking
+        or else Desktop_Compositor.Full_Output
         or else not Desktop_Pointer_Plane.Hardware
         or else dragMode /= DRAG_NONE or else lastButtons /= 0
       then
          renderOutput (Output, Area);
          return;
       end if;
-      sceneDrawEpoch := sceneDrawEpoch + 1;
       inBandedPass := True;
       while Y < Bottom loop
          declare
@@ -11231,9 +11343,6 @@ procedure main is
       Pixels : constant Unsigned_64 := Unsigned_64 (Area.w) * Unsigned_64 (Area.h);
    begin
       if isEmpty (Area) then return; end if;
-      if not inBandedPass then
-         sceneDrawEpoch := sceneDrawEpoch + 1;
-      end if;
       backdropPixels := Unsigned_64 (Area.w) * Unsigned_64 (Area.h);
       activeOutput := Output;
       outputDamage := (DG.Pixel_Edge (Area.x), DG.Pixel_Edge (Area.y),
@@ -21081,8 +21190,15 @@ procedure main is
       R : Output_Retirement.State renames outputRetirement (Output);
       Grants : Output_Retirement.Grant_Set;
       Renderer : Desktop_Compositor.Target_Release;
+      use type Compositor_Source_Content.Source_Key;
    begin
       lastPresented (Output) := 0;
+      sceneEpochRetrying (Output) := False;
+      if wallpaperGPUKey (Output) /= 0 then
+         Desktop_Compositor.Retire_Source (wallpaperGPUKey (Output));
+         wallpaperGPUKey (Output) := 0;
+         wallpaperGPUVer (Output) := 0;
+      end if;
       Desktop_Wallpaper_Layers.Release (Natural (Output));
       if CP.Current (P.Transfer) = CP.Prepared then
          -- No successful publication occurred. Retire only this local hold;

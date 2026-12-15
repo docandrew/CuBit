@@ -13,6 +13,41 @@ layout(push_constant) uniform Draw {
     layout(offset=80) uvec4 region;
 } draw;
 layout(location=0) out vec4 color;
+#ifdef CUBIT_VULKAN_FAST_BLIT
+// Dedicated fast path for plain textured quads (mask == 0, non-preview,
+// bounded 32-bit exact rational coordinates). Compiles without the 4 KiB
+// glyph_gamma LUT, backdrop/preview paths, or 64-bit software division loops.
+uint texel32(int base, ivec2 step_xy, uint denom_half, uint size, ivec2 centre) {
+    int num = 2 * base + step_xy.x * centre.x + step_xy.y * centre.y;
+    if (num < 0) return 0u;
+    uint denom = 2u * denom_half;
+    uint unum = uint(num);
+    if (unum >= denom) return size - 1u;
+    return (unum * size) / denom;
+}
+void main() {
+    uvec2 size = uvec2(textureSize(source_image, 0));
+    uvec2 origin = uvec2(0u);
+    if (draw.region.z != 0u) {
+        origin = draw.region.xy;
+        if (any(greaterThanEqual(origin, size)) || any(greaterThan(draw.region.zw, size - origin))) discard;
+        size = draw.region.zw;
+    }
+    ivec2 centre = 2 * ivec2(gl_FragCoord.xy) + ivec2(1);
+    ivec2 pixel;
+    if (draw.ud.x == size.x && draw.vd.x == size.y) {
+        // Exact 1:1 blit at any rotation (0, 90, 180, 270 deg): zero divisions.
+        int nx = 2 * int(draw.u0.x) + draw.steps.x * centre.x + draw.steps.y * centre.y;
+        int ny = 2 * int(draw.v0.x) + draw.steps.z * centre.x + draw.steps.w * centre.y;
+        pixel = clamp(ivec2(nx >> 1, ny >> 1), ivec2(0), ivec2(size) - ivec2(1));
+    } else {
+        // Exact 32-bit fractional DPI scaling at any rotation.
+        pixel = ivec2(texel32(int(draw.u0.x), draw.steps.xy, draw.ud.x, size.x, centre),
+                      texel32(int(draw.v0.x), draw.steps.zw, draw.vd.x, size.y, centre));
+    }
+    color = texelFetch(source_image, pixel + ivec2(origin), 0);
+}
+#else
 // Exact 64-bit integer arithmetic using Vulkan 1.0 core 32-bit operations.
 // No shaderInt64 feature and no floating interpolation of texture coordinates.
 uvec2 twice(uvec2 x) { return uvec2(x.x<<1,(x.y<<1)|(x.x>>31)); }
@@ -281,3 +316,4 @@ void main() {
     vec4 sample_color=texelFetch(source_image,pixel+ivec2(origin),0);
     color=draw.mask!=0u?glyph_coverage(sample_color.r)*draw.tint:sample_color;
 }
+#endif

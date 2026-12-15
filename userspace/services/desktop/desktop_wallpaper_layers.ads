@@ -1,3 +1,4 @@
+with Interfaces;
 with System;
 with Desktop_Backdrop_Style;
 --  Retained wallpaper layers (docs/assets.md): one private, pre-scaled copy
@@ -16,6 +17,18 @@ package Desktop_Wallpaper_Layers is
      (Layer : Layer_Index; Target : System.Address;
       Width, Height, Pitch : Positive; X, Y, W, H : Natural;
       Style : Desktop_Backdrop_Style.Backdrop);
+
+   --  Ensure Layer holds Style at Width x Height and expose its backing buffer
+   --  and monotonic identity/version for retained GPU upload.
+   procedure Acquire
+     (Layer   : Layer_Index;
+      Width   : Positive;
+      Height  : Positive;
+      Style   : Desktop_Backdrop_Style.Backdrop;
+      Base    : out System.Address;
+      Serial  : out Interfaces.Unsigned_64;
+      Version : out Interfaces.Unsigned_64;
+      Ready   : out Boolean);
 
    --  Free Layer's memory (output teardown). Painting rebuilds it.
    procedure Release (Layer : Layer_Index);

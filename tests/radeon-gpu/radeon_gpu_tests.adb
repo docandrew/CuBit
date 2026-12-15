@@ -241,6 +241,18 @@ procedure Radeon_GPU_Tests is
       Check (Dec.Active_Width = 3840 and then Dec.Active_Height = 2160, "4K active extents");
       Check (Dec.Pitch_Bytes = 3840 * 4, "4K pitch bytes");
       Check (Dec.Primary_MC_Addr = 16#0000_00F4_0000_0000#, "MC address combine");
+      Check (Dec.Scanout_Width = 3840 and then Dec.Scanout_Height = 2160, "native 4K scanout dims");
+
+      --  Hardware-scaled UEFI GOP mode (1920x1080 HUBP viewport upscaled to 3840x2160 OTG).
+      Raw.Viewport_Dim  := 1920 or Shift_Left (Unsigned_32'(1080), 16);
+      Raw.Surface_Pitch := 1919; -- 1920 px
+      Dec := Regs.Decode_Pipe (Raw);
+      Check (Regs.Valid_Firmware_Scanout (Dec), "scaled 1080p->4K GOP scanout valid");
+      Check (Dec.Scanout_Width = 1920 and then Dec.Scanout_Height = 1080, "scaled scanout uses viewport");
+      Raw.Surface_Pitch := 1023; -- pitch < viewport width rejected
+      Check (not Regs.Valid_Firmware_Scanout (Regs.Decode_Pipe (Raw)), "pitch smaller than viewport rejected");
+      Raw.Viewport_Dim  := 0;
+      Raw.Surface_Pitch := 3839;
 
       --  Blanked HUBP rejected.
       Raw.HUBP_Cntl := Regs.HUBP_BLANK_EN_Bit;

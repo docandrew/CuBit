@@ -4,7 +4,6 @@
   (timeout 0)
   (mode normal)
   (fast-boot true)
-  (video-mode 1920 1080)
   (generation 1
     (kernel "\\BOOT\\KERNEL")
     (initrd "\\BOOT\\INITRD.IMG")

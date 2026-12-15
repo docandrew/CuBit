@@ -42,4 +42,9 @@ package body Compositor_Repaint with SPARK_Mode is
    begin
       S.Queues (B) := Full (S.Extent);
    end Failed_Render;
+   procedure Restore (S : in out State; B : Slot; Areas : D.State) is
+      Restoring : D.State := Areas;
+   begin
+      D.Restore (S.Queues (B), Restoring);
+   end Restore;
 end Compositor_Repaint;

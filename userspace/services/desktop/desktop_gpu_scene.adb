@@ -10,7 +10,7 @@ package body Desktop_GPU_Scene with SPARK_Mode is
       Safe := False;
       if not D.Can_Retire_Readers then return; end if;
       -- Drop the CPU snapshot BEFORE attesting that its references retired.
-      S.Scene := V.Open (V.Output (S.Scene));
+      V.Reset (S.Scene, V.Output (S.Scene));
       if S.Reservation /= Compositor_Pool.None then
          D.Cancel_Capture (S.Reservation, Cancelled);
          if not Cancelled then S.Status := Quarantined; return; end if;
@@ -57,7 +57,7 @@ package body Desktop_GPU_Scene with SPARK_Mode is
       D.Reserve_Capture (Screen, S.Reservation);
       Accepted := S.Reservation /= Compositor_Pool.None;
       if not Accepted then return; end if;
-      S.Scene := V.Open (Screen, Background); S.Status := Capturing;
+      V.Reset (S.Scene, Screen, Background); S.Status := Capturing;
       S.Cold := False; S.Invalid := False;
    end Begin_Frame;
    procedure Pin_Image (S : in out State; Source : Vulkan_Submission.Source_Ticket; Accepted : out Boolean) is

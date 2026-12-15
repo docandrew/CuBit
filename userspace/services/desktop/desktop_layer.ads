@@ -42,13 +42,15 @@ package Desktop_Layer is
       OK             : out Boolean;
       Reserve_Height : Natural := 0);
 
-   --  Finalize a draw (or partial row-band update): bumps content version and
-   --  reports whether the backing address or physical extent changed so the
-   --  caller can retire Old_Key (when /= 0) and register the new Source_ID.
+   --  Finalize a draw (or partial row-band update): bumps content version only
+   --  when pixels or backing identity changed (Changed = True) and reports
+   --  whether the backing address or physical extent changed so the caller can
+   --  retire Old_Key (when /= 0) and register the new Source_ID.
    procedure Commit
      (L           : in out Layer;
       Key_Changed : out Boolean;
-      Old_Key     : out CSC.Source_Key);
+      Old_Key     : out CSC.Source_Key;
+      Changed     : out Boolean);
 
    --  Free backing storage when a transient popup or modal closes. If
    --  Old_Key /= 0, the caller must call Desktop_Compositor.Retire_Source.
@@ -92,6 +94,7 @@ private
       Bound_Log_W   : Natural := 0;
       Bound_Log_H   : Natural := 0;
       Epoch         : Unsigned_64 := 0;
+      Last_Hash     : Unsigned_64 := 0;
    end record;
 
    function Ready (L : Layer) return Boolean is

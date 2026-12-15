@@ -15,7 +15,10 @@ _Static_assert(sizeof(struct cubit_vulkan_coefficients)==64,"Ada coefficient ABI
 void cubit_vulkan_affine_destroy(struct cubit_vulkan_affine_engine *e)
 {
     if(!e)return;
-    for(unsigned i=0;i<3;i++) if(e->pipeline[i]) e->destroy_pipeline(e->device,e->pipeline[i],NULL);
+    for(unsigned i=0;i<3;i++) {
+        if(e->fast_pipeline[i]) e->destroy_pipeline(e->device,e->fast_pipeline[i],NULL);
+        if(e->pipeline[i]) e->destroy_pipeline(e->device,e->pipeline[i],NULL);
+    }
     if(e->sampler)e->destroy_sampler(e->device,e->sampler,NULL);
     if(e->layout)e->destroy_layout(e->device,e->layout,NULL);
     if(e->descriptors)e->destroy_descriptors(e->device,e->descriptors,NULL);
@@ -37,7 +40,7 @@ VkResult cubit_vulkan_affine_create(struct cubit_vulkan_affine_engine *e,
     LOAD(11,CreateDescriptorSetLayout); LOAD(12,CreatePipelineLayout); LOAD(13,CreateSampler);
     LOAD(14,CreateShaderModule); LOAD(15,DestroyShaderModule); LOAD(16,CreateGraphicsPipelines);
 #undef LOAD
-    VkResult result; VkShaderModule vertex=VK_NULL_HANDLE,fragment=VK_NULL_HANDLE;
+    VkResult result; VkShaderModule vertex=VK_NULL_HANDLE,fragment=VK_NULL_HANDLE,fast_fragment=VK_NULL_HANDLE;
 #define TRY(stage,index,expr) do { result=(expr); if(result!=VK_SUCCESS){pipeline_failure(stage,index,result);goto done;} } while(0)
     const VkDescriptorSetLayoutBinding binding={.binding=0,.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         .descriptorCount=1,.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT};
@@ -57,10 +60,16 @@ VkResult cubit_vulkan_affine_create(struct cubit_vulkan_affine_engine *e,
         .codeSize=sizeof(vulkan_affine_vertex),.pCode=vulkan_affine_vertex};
     const VkShaderModuleCreateInfo fi={.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize=sizeof(vulkan_affine_fragment),.pCode=vulkan_affine_fragment};
+    const VkShaderModuleCreateInfo ffi={.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize=sizeof(vulkan_affine_fast_fragment),.pCode=vulkan_affine_fast_fragment};
     TRY(104,0,CreateShaderModule(device,&vi,NULL,&vertex)); TRY(105,0,CreateShaderModule(device,&fi,NULL,&fragment));
+    TRY(105,1,CreateShaderModule(device,&ffi,NULL,&fast_fragment));
     const VkPipelineShaderStageCreateInfo stages[2]={
         {.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_VERTEX_BIT,.module=vertex,.pName="main"},
         {.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_FRAGMENT_BIT,.module=fragment,.pName="main"}};
+    const VkPipelineShaderStageCreateInfo fast_stages[2]={
+        {.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_VERTEX_BIT,.module=vertex,.pName="main"},
+        {.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_FRAGMENT_BIT,.module=fast_fragment,.pName="main"}};
     const VkPipelineVertexInputStateCreateInfo input={.sType=VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     const VkPipelineInputAssemblyStateCreateInfo assembly={.sType=VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
@@ -80,11 +89,16 @@ VkResult cubit_vulkan_affine_create(struct cubit_vulkan_affine_engine *e,
             .pVertexInputState=&input,.pInputAssemblyState=&assembly,.pViewportState=&view,.pRasterizationState=&raster,.pMultisampleState=&samples,
             .pColorBlendState=&blend,.pDynamicState=&dynamic,.layout=e->layout,.renderPass=pass,.subpass=0};
         TRY(106,over,CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&graphics,NULL,&e->pipeline[over]));
+        const VkGraphicsPipelineCreateInfo fast_graphics={.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,.stageCount=2,.pStages=fast_stages,
+            .pVertexInputState=&input,.pInputAssemblyState=&assembly,.pViewportState=&view,.pRasterizationState=&raster,.pMultisampleState=&samples,
+            .pColorBlendState=&blend,.pDynamicState=&dynamic,.layout=e->layout,.renderPass=pass,.subpass=0};
+        TRY(106,over+3,CreateGraphicsPipelines(device,VK_NULL_HANDLE,1,&fast_graphics,NULL,&e->fast_pipeline[over]));
     }
     result=VK_SUCCESS;
 done:
     if(vertex)DestroyShaderModule(device,vertex,NULL);
     if(fragment)DestroyShaderModule(device,fragment,NULL);
+    if(fast_fragment)DestroyShaderModule(device,fast_fragment,NULL);
     if(result!=VK_SUCCESS)cubit_vulkan_affine_destroy(e);
     return result;
 #undef TRY
@@ -134,7 +148,17 @@ static uint32_t record_affine(void *borrowed,const struct cubit_mesa_affine *d,
     push.tint[2]=(argb&255)/255.0f*alpha; push.tint[3]=alpha;
     const VkViewport viewport={0,0,(float)b->width,(float)b->height,0,1};
     const VkRect2D clip={{(int32_t)d->clip_x,(int32_t)d->clip_y},{d->clip_w,d->clip_h}};
-    e->bind_pipeline(b->command,VK_PIPELINE_BIND_POINT_GRAPHICS,e->pipeline[d->over]);
+#ifndef CUBIT_VULKAN_DISABLE_FAST_BLIT
+    const int use_fast = (e->fast_pipeline[d->over] != VK_NULL_HANDLE)
+        && !mask && !preview
+        && c->ud > 0 && c->ud <= 32767
+        && c->vd > 0 && c->vd <= 32767
+        && c->u0 >= -1000000 && c->u0 <= 1000000
+        && c->v0 >= -1000000 && c->v0 <= 1000000;
+#else
+    const int use_fast = 0;
+#endif
+    e->bind_pipeline(b->command,VK_PIPELINE_BIND_POINT_GRAPHICS,use_fast?e->fast_pipeline[d->over]:e->pipeline[d->over]);
     e->bind_descriptors(b->command,VK_PIPELINE_BIND_POINT_GRAPHICS,e->layout,0,1,&b->source,0,NULL);
     e->viewport(b->command,0,1,&viewport); e->scissor(b->command,0,1,&clip);
     e->constants(b->command,e->layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);

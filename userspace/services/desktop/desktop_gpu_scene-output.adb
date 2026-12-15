@@ -30,7 +30,12 @@ package body Desktop_GPU_Scene.Output with SPARK_Mode is
                return;
             end if;
          when R.Transferring =>
-            if Poll_Only then R.Poll_Transfer (Copy, Writer); end if;
+            if Poll_Only then
+               R.Poll_Transfer (Copy, Writer);
+               if R.Current (Copy) = R.Copying then
+                  R.Advance (Copy, Writer, Byte_Budget, OK);
+               end if;
+            end if;
          when R.Copying =>
             if Poll_Only then R.Advance (Copy, Writer, Byte_Budget, OK); end if;
          when R.Complete | R.Repaint => null;

@@ -162,6 +162,7 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
 
    --  HUBP0 / HUBPREQ0 / CURSOR0_0 base dword offsets (relative to DMU base[2]):
    HUBP0_SURFACE_CONFIG          : constant Unsigned_32 := 16#05E5#;
+   HUBP0_PRI_VIEWPORT_DIMENSION  : constant Unsigned_32 := 16#05EA#;
    HUBP0_DCHUBP_CNTL             : constant Unsigned_32 := 16#05F3#;
    HUBPREQ0_SURFACE_PITCH        : constant Unsigned_32 := 16#0607#;
    HUBPREQ0_PRIMARY_SURF_ADDR    : constant Unsigned_32 := 16#060A#;
@@ -236,6 +237,7 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
       OTG_Position      : Unsigned_32 := 0;
       HUBP_Cntl         : Unsigned_32 := 0;
       Surface_Config    : Unsigned_32 := 0;
+      Viewport_Dim      : Unsigned_32 := 0;
       Surface_Pitch     : Unsigned_32 := 0;
       Primary_Addr_Lo   : Unsigned_32 := 0;
       Primary_Addr_Hi   : Unsigned_32 := 0;
@@ -249,6 +251,10 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
       HUBP_Blanked       : Boolean     := True;
       Active_Width       : Natural     := 0;
       Active_Height      : Natural     := 0;
+      Viewport_Width     : Natural     := 0;
+      Viewport_Height    : Natural     := 0;
+      Scanout_Width      : Natural     := 0;
+      Scanout_Height     : Natural     := 0;
       Total_Width        : Natural     := 0;
       Total_Height       : Natural     := 0;
       Pitch_Pixels       : Natural     := 0;
@@ -283,7 +289,9 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
       and then not P.HUBP_Blanked
       and then P.Active_Width in 320 .. 7_680
       and then P.Active_Height in 200 .. 4_320
-      and then P.Pitch_Pixels >= P.Active_Width
+      and then P.Scanout_Width in 320 .. 7_680
+      and then P.Scanout_Height in 200 .. 4_320
+      and then P.Pitch_Pixels >= P.Scanout_Width
       and then P.Pitch_Bytes <= 65_536
       and then P.Primary_MC_Addr /= 0
       and then (P.Primary_MC_Addr and 16#FF#) = 0);

@@ -8,10 +8,9 @@ package Vulkan_Submission with SPARK_Mode is
    type Phase is (Idle, Recording, Sealed, Pending, Quarantined);
    -- Per-frame draw budget. Each scene layer may expand into one draw per
    -- damage box (Vulkan_Scene.Maximum_Layers = Maximum_Draws / box capacity);
-   -- 4096 capped a frame at 512 layers, which a full repaint with the Apps
-   -- menu open (one layer per glyph) can exceed. An unrepresentable scene
-   -- retries forever, so the budget must cover realistic desktops.
-   Maximum_Draws : constant := 16384;
+   -- 65536 allows 8192 layers so complex 4K desktops (Settings + Diagnostics +
+   -- Remote Access + Deskbar) never hit Layer_Limit and retry forever.
+   Maximum_Draws : constant := 65536;
    subtype Draw_Count is Natural range 0 .. Maximum_Draws;
    -- Fixed descriptor metadata, independent of the configured pixel-byte budget.
    -- Native mirrors: CUBIT_VULKAN_GLYPH_SLOTS/SOURCE_CAPACITY/OWNED_SOURCE_CAPACITY.

@@ -481,7 +481,7 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       G.Images.Complete (Scene, Sources, Copy, Destination, Capacity, Writer,
         Poll and not (not Captured and G.Current (Scene) = G.Capturing
                       and not R.Upload_Work (Sources)),
-        Captured, 256 * 1024, Finished, Copy_Repair);
+        Captured, 8 * 1024 * 1024, Finished, Copy_Repair);
       Result := (case Finished is when G.Output_Complete => Complete,
         when G.Output_Repaint => Retry, when G.Output_Pending => Pending, when G.Output_Unsafe => Unsafe);
       if Finished in G.Output_Complete | G.Output_Repaint then
@@ -654,6 +654,12 @@ function Full_Output return Boolean is
 begin
 if Use_GPU then return GPU.Full_Output; else return CPU.Full_Output; end if;
 end Full_Output;
+function Matches_Output (Width, Height : Natural) return Boolean is
+begin
+if Use_GPU then return Desktop_Vulkan_Startup.Readback_Layout_Matches (Width, Height);
+else return True;
+end if;
+end Matches_Output;
 function Software_Text return Boolean is
 begin
 if Use_GPU then return GPU.Software_Text; else return CPU.Software_Text; end if;

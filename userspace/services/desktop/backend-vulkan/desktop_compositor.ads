@@ -36,6 +36,8 @@ package Desktop_Compositor with SPARK_Mode, Abstract_State => Engine, Initialize
    -- Deferred GPU output owns command capture and readback. This flag routes
    -- drawing through the renderer; Begin_Output returns required repaint regions.
    function Full_Output return Boolean with Global => (Input => Engine);
+   function Matches_Output (Width, Height : Natural) return Boolean
+     with Global => (Input => (Engine, Desktop_Vulkan_Startup.Engine));
    function Software_Text return Boolean with Global => (Input => Engine);
    type Output_Start is (Started, Deferred, Start_Unsafe);
    -- Selected renderers receive Begin before any native-output drawing or

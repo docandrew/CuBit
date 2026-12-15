@@ -22,6 +22,10 @@ package body Vulkan_Scene with SPARK_Mode is
       S.Screen := Screen; S.Background := Background;
       return S;
    end Open;
+   procedure Reset (S : in out State; Screen : A.G.Output; Background : A.Word := 0) is
+   begin
+      S.Status := Collecting; S.Used := 0; S.Screen := Screen; S.Background := Background;
+   end Reset;
    procedure Append (S : in out State; Value : Layer; Accepted : out Boolean) is
    begin
       Accepted := False;

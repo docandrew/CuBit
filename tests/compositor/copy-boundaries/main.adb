@@ -68,7 +68,7 @@ begin
       for I in Large_Source'Range loop Large_Source (I) := Unsigned_8 (I mod 251); end loop;
       Reset_Copies;
       Compositor_Readback_Copy.Copy (Large_Source (0)'Address, Large_Target (16)'Address,
-        128, 1024, 0, 524_288, 524_288, 512, 524_288, Rows);
+        128, 1024, 0, 524_288, 524_288, 512, 262_144, Rows);
       pragma Assert (Rows = 512 and Copy_Calls = 1);
       for I in Large_Target'Range loop
          pragma Assert (Large_Target (I) =
@@ -77,7 +77,7 @@ begin
       Large_Target := (others => 16#EE#); Reset_Copies;
       Compositor_Readback_Copy.Copy_Region
         (Large_Source (0)'Address, Large_Target (16)'Address,
-         128, 1024, 0, (1, 0, 128, 1024), 524_288, 524_288, 512, 524_288, Rows);
+         128, 1024, 0, (1, 0, 128, 1024), 524_288, 524_288, 512, 262_144, Rows);
       pragma Assert (Rows = 516 and Copy_Bytes = 262_128 and Copy_Calls = 516);
       for I in Large_Target'Range loop
          pragma Assert (Large_Target (I) =

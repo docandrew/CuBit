@@ -17,12 +17,14 @@ package body Desktop_Wallpaper_Layers is
    LF : constant Character := Character'Val (10);
 
    type Retained is record
-      Base   : System.Address := System.Null_Address;
-      Bytes  : Unsigned_64 := 0;          --  whole pages
-      Width  : Natural := 0;
-      Height : Natural := 0;
-      Style  : Desktop_Backdrop_Style.Backdrop := Desktop_Backdrop_Style.Flat;
-      Built  : Boolean := False;
+      Base    : System.Address := System.Null_Address;
+      Bytes   : Unsigned_64 := 0;          --  whole pages
+      Width   : Natural := 0;
+      Height  : Natural := 0;
+      Style   : Desktop_Backdrop_Style.Backdrop := Desktop_Backdrop_Style.Flat;
+      Built   : Boolean := False;
+      Serial  : Unsigned_64 := 0;
+      Version : Unsigned_64 := 0;
    end record;
    Layers : array (Layer_Index) of Retained;
    --  Report one allocation failure, not one per frame.
@@ -39,7 +41,12 @@ package body Desktop_Wallpaper_Layers is
             Desktop_Logs.Warn ("desktop: wallpaper layer release failed output=" & Layer'Image);
          end if;
       end if;
-      L := (others => <>);
+      L.Base := System.Null_Address;
+      L.Bytes := 0;
+      L.Width := 0;
+      L.Height := 0;
+      L.Style := Desktop_Backdrop_Style.Flat;
+      L.Built := False;
    end Release;
 
    --  Make Layer hold Style at Width x Height; False if it cannot.
@@ -71,6 +78,9 @@ package body Desktop_Wallpaper_Layers is
          end if;
          L.Base := To_Address (Integer_Address (Raw));
          L.Bytes := Needed;
+         L.Serial := L.Serial + 1;
+      elsif L.Width /= Width or else L.Height /= Height then
+         L.Serial := L.Serial + 1;
       end if;
       Started := CuBit.Monotonic.Milliseconds;
       Desktop_Path_Timing.Enter (Desktop_Path_Timing.Backdrop_Build);
@@ -80,11 +90,39 @@ package body Desktop_Wallpaper_Layers is
       L.Height := Height;
       L.Style := Style;
       L.Built := True;
+      L.Version := L.Version + 1;
       Desktop_Logs.Write ("desktop: wallpaper layer built output=" & Layer'Image & " size=" &
         Width'Image & " x" & Height'Image & " ms=" &
         Unsigned_64'Image (CuBit.Monotonic.Milliseconds - Started) & LF);
       return True;
    end Ensure;
+
+   procedure Acquire
+     (Layer   : Layer_Index;
+      Width   : Positive;
+      Height  : Positive;
+      Style   : Desktop_Backdrop_Style.Backdrop;
+      Base    : out System.Address;
+      Serial  : out Interfaces.Unsigned_64;
+      Version : out Interfaces.Unsigned_64;
+      Ready   : out Boolean)
+   is
+   begin
+      Base := System.Null_Address;
+      Serial := 0;
+      Version := 0;
+      Ready := False;
+      if Width > Maximum_Side or else Height > Maximum_Side then
+         return;
+      end if;
+      if not Ensure (Layer, Width, Height, Style) then
+         return;
+      end if;
+      Base := Layers (Layer).Base;
+      Serial := Layers (Layer).Serial;
+      Version := Layers (Layer).Version;
+      Ready := Base /= System.Null_Address;
+   end Acquire;
 
    procedure Paint
      (Layer : Layer_Index; Target : System.Address;

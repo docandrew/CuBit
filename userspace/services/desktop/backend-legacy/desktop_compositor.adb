@@ -15,6 +15,11 @@ package body Desktop_Compositor with SPARK_Mode,
       Writer_Retired, Repaint_Queued : Boolean; Result : out Recovery_Result) renames Renderer.Recover_Renderer;
    function Selected return Boolean renames Renderer.Selected;
    function Full_Output return Boolean renames Renderer.Full_Output;
+   function Matches_Output (Width, Height : Natural) return Boolean is
+      pragma Unreferenced (Width, Height);
+   begin
+      return True;
+   end Matches_Output;
    function Software_Text return Boolean renames Renderer.Software_Text;
    procedure Begin_Output
      (Target : Compositor_Formats.Image; Target_Bytes : Compositor_Formats.Byte_Count;

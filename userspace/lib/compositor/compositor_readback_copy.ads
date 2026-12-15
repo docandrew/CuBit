@@ -5,7 +5,7 @@ with Compositor_Row_Copy;
 package Compositor_Readback_Copy with SPARK_Mode is
    -- No Ada globals; Target's raw bytes are written synchronously. Mapping,
    -- exclusivity and physical non-aliasing remain caller/FFI obligations.
-   Maximum_Batch_Bytes : constant := 256 * 1024;
+   Maximum_Batch_Bytes : constant := 8 * 1024 * 1024;
    procedure Copy
      (Source, Target : System.Address;
       Width, Height, First_Row : Compositor_Row_Copy.G.Pixel_Edge;
@@ -15,7 +15,7 @@ package Compositor_Readback_Copy with SPARK_Mode is
        Post => Copied_Rows <= Natural (Height) -
          Natural'Min (Natural (First_Row), Natural (Height));
    -- Copies only Repair, with row progress relative to Repair.Top. Same
-   -- ownership and mapping obligations as Copy; budget capped at 256 KiB.
+   -- ownership and mapping obligations as Copy; budget capped at 8 MiB.
    procedure Copy_Region
      (Source, Target : System.Address;
       Width, Height, First_Row : Compositor_Row_Copy.G.Pixel_Edge;
