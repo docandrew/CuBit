@@ -5,6 +5,7 @@ with Memory_Account_Store;
 with Spinlocks;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
+with Util;
 package body Memory_Accounting is
    use Interfaces;
    Ledger_Lock : Spinlocks.Spinlock;
@@ -230,4 +231,80 @@ package body Memory_Accounting is
       Faulted := Broken;
       Spinlocks.exitCriticalSection (Ledger_Lock);
    end Metadata_Status;
+
+   Store_Bytes : constant Storage_Count :=
+     Storage_Count ((Store'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+   type Store_Raw is array (1 .. Store_Bytes) of Unsigned_8;
+
+   type Accounting_Wire is record
+      Raw_Store      : Store_Raw;
+      W_In_Flight    : Identity;
+      W_Retiring     : Identity;
+      W_Meta_Limit   : Identity;
+      W_Retained     : Identity;
+      W_Ret_Limit    : Identity;
+      W_Ready        : Boolean;
+      W_Broken       : Boolean;
+   end record;
+
+   function Hot_Swap_State_Bytes return Unsigned_64 is
+     (Unsigned_64 (Accounting_Wire'Size / System.Storage_Unit));
+
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64)
+   is
+      Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+   begin
+      Written := 0;
+      if Dest = Null_Address or else Max_Bytes < Need then
+         return;
+      end if;
+      declare
+         Wire : Accounting_Wire with Import, Address => Dest;
+      begin
+         Util.memCopy (Wire.Raw_Store'Address, Store'Address, Store_Bytes);
+         Wire.W_In_Flight  := In_Flight;
+         Wire.W_Retiring   := Retiring_Bytes;
+         Wire.W_Meta_Limit := Metadata_Limit;
+         Wire.W_Retained   := Retained_Pages;
+         Wire.W_Ret_Limit  := Retained_Limit;
+         Wire.W_Ready      := Ready;
+         Wire.W_Broken     := Broken;
+      end;
+      Written := Need;
+   end Export_Hot_Swap_State;
+
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean)
+   is
+      Refund_OK : Boolean := False;
+   begin
+      OK := False;
+      if Src = Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+         return;
+      end if;
+      Spinlocks.Initialize (Ledger_Lock);
+      Prepared       := [others => Null_Address];
+      Deferred       := [others => Null_Address];
+      Prepared_Count := 0;
+      Deferred_Count := 0;
+      declare
+         Wire : Accounting_Wire with Import, Address => Src;
+      begin
+         Util.memCopy (Store'Address, Wire.Raw_Store'Address, Store_Bytes);
+         In_Flight      := Wire.W_In_Flight;
+         Retiring_Bytes := Wire.W_Retiring;
+         Metadata_Limit := Wire.W_Meta_Limit;
+         Retained_Pages := Wire.W_Retained;
+         Retained_Limit := Wire.W_Ret_Limit;
+         Ready          := Wire.W_Ready;
+         Broken         := Wire.W_Broken;
+      end;
+      BuddyAllocator.installChargeRefundHandler (Physical_Refund'Access, Refund_OK);
+      OK := Refund_OK;
+   end Adopt_Hot_Swap_State;
 end Memory_Accounting;

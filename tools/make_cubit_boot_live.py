@@ -206,17 +206,14 @@ def build_image(
         kernel_raw = kernel_path.read_bytes()
         initrd_raw = initrd_path.read_bytes()
 
-        # Optional: Authenticode-sign BOOTX64.EFI with persistent CuBit Secure Boot CA
-        # (used on BOTH the live USB ESP and the installed SSD ESP) and collect
-        # EFI/CUBIT/KEYS/{DB,KEK,PK}.AUT + CA.FPR for the installed SSD ESP.
+        # Optional: collect Secure Boot enrollment bundle from persistent PKI.
+        # Each BOOTX64.EFI (installed SSD and live USB) gets its corresponding
+        # Ed25519 trust anchor stamped into .rodata BEFORE Authenticode sbsign
+        # so the key is cryptographically bound to UEFI Secure Boot.
         effective_efi_bin = efi_bin
+        sb_tool = Path(__file__).resolve().parent / "cubit_secureboot.py"
         sb_extra_esp: dict[str, bytes] = {}
         if secureboot_pki is not None:
-            sb_tool = Path(__file__).resolve().parent / "cubit_secureboot.py"
-            signed_efi = work / "BOOTX64.SIGNED.EFI"
-            print(f"=== Authenticode-signing BOOTX64.EFI with Secure Boot PKI ({secureboot_pki}) ===")
-            run(["python3", str(sb_tool), "sign-efi", str(secureboot_pki), str(efi_bin), str(signed_efi)])
-            effective_efi_bin = signed_efi
             for fname in ("DB.AUT", "KEK.AUT", "PK.AUT", "CA.FPR"):
                 src_f = secureboot_pki / fname
                 if not src_f.is_file():
@@ -364,8 +361,26 @@ def build_image(
             inst_key_prefix = work / "installed_boot"
             run([str(enroll_bin), "keygen", str(inst_key_prefix)])
 
+            inst_efi_bytes = efi_bytes
+            if secureboot_pki is not None:
+                inst_signed_efi = work / "BOOTX64.INSTALLED.SIGNED.EFI"
+                print(f"=== Stamping Ed25519 anchor & Authenticode-signing installed BOOTX64.EFI ({secureboot_pki}) ===")
+                run(
+                    [
+                        "python3",
+                        str(sb_tool),
+                        "sign-efi",
+                        str(secureboot_pki),
+                        str(efi_bin),
+                        str(inst_signed_efi),
+                        "--ed25519-pub",
+                        str(work / "installed_boot.pub"),
+                    ]
+                )
+                inst_efi_bytes = inst_signed_efi.read_bytes()
+
             pre_entries = install_payload.entries(
-                efi=efi_bytes,
+                efi=inst_efi_bytes,
                 kernel=kernel_raw,
                 initrd=installed_initrd_bytes,
                 root=root_files,
@@ -393,7 +408,7 @@ def build_image(
                 **sb_extra_esp,
             }
             final_entries = install_payload.entries(
-                efi=efi_bytes,
+                efi=inst_efi_bytes,
                 kernel=kernel_raw,
                 initrd=installed_initrd_bytes,
                 root=root_files,
@@ -449,6 +464,23 @@ def build_image(
 
         key_prefix = work / "live_boot"
         run([str(enroll_bin), "keygen", str(key_prefix)])
+
+        if secureboot_pki is not None:
+            live_signed_efi = work / "BOOTX64.LIVE.SIGNED.EFI"
+            print(f"=== Stamping Ed25519 anchor & Authenticode-signing live BOOTX64.EFI ({secureboot_pki}) ===")
+            run(
+                [
+                    "python3",
+                    str(sb_tool),
+                    "sign-efi",
+                    str(secureboot_pki),
+                    str(efi_bin),
+                    str(live_signed_efi),
+                    "--ed25519-pub",
+                    str(work / "live_boot.pub"),
+                ]
+            )
+            effective_efi_bin = live_signed_efi
 
         boot_ccl = (
             "(cubit-boot v1\n"

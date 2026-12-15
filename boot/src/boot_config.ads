@@ -38,6 +38,7 @@ package Boot_Config with SPARK_Mode, Pure is
 
    type Generation_Entry is record
       Number            : Unsigned_32           := 0;
+      Security_Version  : Unsigned_32           := 0;
       Kernel            : Path_Text             := (others => <>);
       Initrd            : Path_Text             := (others => <>);
       Extra_Module_Path : Path_Text             := (others => <>);
@@ -51,6 +52,8 @@ package Boot_Config with SPARK_Mode, Pure is
       Initrd_SHA256         : SHA256_Hex := [others => '0'];
       Has_Initrd_Raw_SHA256 : Boolean    := False;
       Initrd_Raw_SHA256     : SHA256_Hex := [others => '0'];
+      Has_Extra_SHA256      : Boolean    := False;
+      Extra_SHA256          : SHA256_Hex := [others => '0'];
    end record;
 
    subtype Generation_Index is Positive range 1 .. Max_Generations;
@@ -59,6 +62,7 @@ package Boot_Config with SPARK_Mode, Pure is
 
    type Manifest is record
       Default_Generation : Unsigned_32      := 0;
+      Min_Generation     : Unsigned_32      := 0;
       Timeout_Seconds    : Unsigned_32      := 3;
       Mode               : Boot_Mode        := Normal;
       Require_Digests    : Boolean          := False;
@@ -117,7 +121,10 @@ package Boot_Config with SPARK_Mode, Pure is
                                      Is_Lower_Hex (Config.Generations (I).Initrd_SHA256))
                                   and then
                                   (if Config.Generations (I).Has_Initrd_Raw_SHA256 then
-                                     Is_Lower_Hex (Config.Generations (I).Initrd_Raw_SHA256)))
+                                     Is_Lower_Hex (Config.Generations (I).Initrd_Raw_SHA256))
+                                  and then
+                                  (if Config.Generations (I).Has_Extra_SHA256 then
+                                     Is_Lower_Hex (Config.Generations (I).Extra_SHA256)))
                       and then (for some I in 1 .. Config.Count =>
                                   Config.Generations (I).Number = Config.Default_Generation));
 

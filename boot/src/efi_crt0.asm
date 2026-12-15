@@ -211,3 +211,37 @@ com1_putc:
     out dx, al
 .ret:
     ret
+
+;------------------------------------------------------------------------------
+; Authenticode-protected embedded Ed25519 Boot Trust Anchor slot (BOOT-001).
+; Lives in PE32+ .rodata (covered by sbsign Authenticode hash). Stamped via
+; tools/cubit_secureboot.py stamp-anchor BEFORE Authenticode signing so the
+; Ed25519 manifest & kernel-upgrade root key is cryptographically bound to
+; UEFI Secure Boot (PK/KEK/db) and cannot be substituted on the FAT32 ESP.
+;------------------------------------------------------------------------------
+section .rodata
+align 8
+global cubit_boot_embedded_anchor
+cubit_boot_embedded_anchor:
+    db "CBANCH01"               ; +0x00: 8-byte leading magic
+    dw 1                        ; +0x08: Version = 1
+    dw 0                        ; +0x0A: Algorithm (0=none, 1=Ed25519)
+    dw 0                        ; +0x0C: Key_Bytes (0 or 32)
+    dw 0                        ; +0x0E: Flags (bit 0 = Enrolled)
+    dq 0                        ; +0x10: Key_ID (LE first 8 B of SHA-384(PK))
+    times 32 db 0               ; +0x18: Ed25519 public key (32 bytes)
+    db "ENDANCH1"               ; +0x38: 8-byte trailing sentinel
+
+; Secondary rotation anchor slot (BOOT-001.13): allows zero-downtime key
+; rotation across cold boot and live hot-swaps before revoking old keys via dbx.
+align 8
+global cubit_boot_next_anchor
+cubit_boot_next_anchor:
+    db "CBANCH02"               ; +0x00: 8-byte leading magic
+    dw 1                        ; +0x08: Version = 1
+    dw 0                        ; +0x0A: Algorithm (0=none, 1=Ed25519)
+    dw 0                        ; +0x0C: Key_Bytes (0 or 32)
+    dw 0                        ; +0x0E: Flags (bit 0 = Enrolled)
+    dq 0                        ; +0x10: Key_ID (LE first 8 B of SHA-384(PK))
+    times 32 db 0               ; +0x18: Ed25519 rotation public key (32 bytes)
+    db "ENDANCH2"               ; +0x38: 8-byte trailing sentinel

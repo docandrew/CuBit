@@ -3,6 +3,7 @@
 -- Copyright (C) 2020 Jon Andrew
 -------------------------------------------------------------------------------
 with PerCpuData;
+with Hotswap_Quiesce;
 with Process;
 with Syscall_Census;
 with Modules;
@@ -149,6 +150,15 @@ package body Syscall is
         -- CPU.
         waitPID    : Process.ProcessID := Process.NO_PROCESS;
     begin
+        -- Hot-swap syscall-entry barrier: rewind RIP -= 2 and yield out before
+        -- executing any syscall logic if a live kernel cutover is quiescing.
+        if Hotswap_Quiesce.Barrier_Active then
+            if Hotswap_Quiesce.Rewind_If_Barred (caller, syscallNumRaw) then
+                return syscallNumRaw;
+            end if;
+        end if;
+        Hotswap_Quiesce.Enter_Syscall (caller);
+
         -- The thread's own line in its process's thread-count pages
         -- (Readiness_Publication; only this thread writes it).
         declare
@@ -179,6 +189,7 @@ package body Syscall is
             end if;
             Process.serviceReschedule;
             Process.checkTermination;
+            Hotswap_Quiesce.Leave_Syscall (caller);
             return Capability_ABI.No_Such_Call;
         end if;
 
@@ -425,6 +436,7 @@ package body Syscall is
         if Trace.IsEnabled then
             Trace.Emit (Trace.EVENT_SYSCALL_RETURN, syscallNumRaw, 0);
         end if;
+        Hotswap_Quiesce.Leave_Syscall (caller);
         return retval;
     end syscallHandler;
 

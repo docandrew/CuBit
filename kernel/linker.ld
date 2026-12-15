@@ -62,6 +62,12 @@ SECTIONS
         KEEP(*(.note.gnu.build-id))
     }
 
+    /* First-class com.cubit-os.kernel version & hot-swap ABI ELF note. */
+    .note.cubit.hotswap : ALIGN(4) SUBALIGN(4)
+    {
+        KEEP(*(.note.cubit.hotswap))
+    }
+
     . = ALIGN(4K);
     erodata = .;
     

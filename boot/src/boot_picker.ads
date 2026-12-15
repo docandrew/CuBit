@@ -10,6 +10,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Boot_Config;
+with CuBit_Trust_Chains;
 with UEFI;
 
 package Boot_Picker is
@@ -56,9 +57,11 @@ package Boot_Picker is
    procedure Show_Success (GOP : UEFI.GOP_Info; Title : String; Detail : String);
 
    --  Interactive 3D-beveled UEFI Setup Mode Secure Boot CA enrollment modal
-   --  (with serial text-console fallback when GOP is absent).
+   --  displaying an explicit Provenance & Trust Chain diagram (with serial
+   --  text-console fallback when GOP is absent).
    procedure Prompt_Secure_Boot_Enroll
      (GOP            : UEFI.GOP_Info;
+      Chain          : CuBit_Trust_Chains.Trust_Chain;
       CA_Fingerprint : String;
       Accepted       : out Boolean);
 

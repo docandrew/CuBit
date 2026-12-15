@@ -34,6 +34,10 @@ package CuBit.Launch_Failure_Text with Pure, SPARK_Mode is
         when Parameters_Rejected   => "its typed parameters are not of its parameter record",
         when Parameters_Unexpected => "it declares no parameters and the launch gave some",
         when Parameter_Signature_Invalid => "its parameter signature (.cubit.parameters) is malformed",
-        when Request_Withheld      => "it requires authority its session withholds");
+        when Request_Withheld      => "it requires authority its session withholds",
+        when Signature_Tampered    => "its signature or payload failed integrity verification",
+        when Signature_Revoked     => "its signing key or certificate has been revoked",
+        when Signature_Untrusted_Signer => "its publisher is not yet in your trusted signers",
+        when Signature_Unsigned    => "it has no developer signature");
 
 end CuBit.Launch_Failure_Text;

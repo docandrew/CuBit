@@ -14,6 +14,7 @@ with Interfaces; use Interfaces;
 with Boot_Config;
 with Boot_Decompress;
 with Boot_Picker_Logic;
+with Boot_Policy;
 with Boot_Signature;
 with Boot_State;
 with ELF2PE;
@@ -22,6 +23,12 @@ with ELF_Loader;
 with Inflate_Streams;
 with CuBit_Boot_Info;
 with CuBit_Boot_Info.Reclaim;
+with Firmware_Tables;
+with Firmware_Tables.TPM2;
+with TPM2_Protocol;
+with TPM2_Policy_Authorize;
+with CuBit_Trust_Chains;
+with CuBit_Gatekeeper_Policy;
 with SPARKNaCl;
 with SPARKTLSCrypto.Ed25519;
 with Storehouse;
@@ -222,11 +229,175 @@ procedure Test_Core is
       CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
       pragma Assert (Ad_St = CuBit_Boot_Info.Success and then Cnt = 2);
 
+      --  Trust Anchor round-trip & invalid-anchor fail-closed checks
+      declare
+         TA : constant CuBit_Boot_Info.Trust_Anchor_Record :=
+           (Algorithm => CuBit_Boot_Info.Trust_Alg_Ed25519,
+            Key_Bytes => 32,
+            Reserved  => 0,
+            Key_ID    => 16#CAFE_BABE_1234_5678#,
+            Key_Data  => [others => 16#5A#]);
+      begin
+         CuBit_Boot_Info.Set_Trust_Anchor
+           (Block => Block, Anchor => TA, Embedded => True, Manifest_Signed => True, OK => OK);
+         pragma Assert (OK);
+         pragma Assert ((Block.Head.Flags and CuBit_Boot_Info.Flag_Has_Trust_Anchor) /= 0);
+         pragma Assert ((Block.Head.Flags and CuBit_Boot_Info.Flag_Trust_Anchor_Embedded) /= 0);
+         pragma Assert ((Block.Head.Flags and CuBit_Boot_Info.Flag_Boot_Manifest_Signed) /= 0);
+         CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+         pragma Assert (Ad_St = CuBit_Boot_Info.Success and then Cnt = 2);
+
+         --  Embedded anchor without Manifest_Signed must be rejected
+         Block.Head.Flags := Block.Head.Flags and (not CuBit_Boot_Info.Flag_Boot_Manifest_Signed);
+         CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+         pragma Assert (Ad_St = CuBit_Boot_Info.Invalid_Trust_Anchor and then Cnt = 0);
+
+         --  Corrupt Key_Bytes must be rejected
+         Block.Head.Flags := Block.Head.Flags or CuBit_Boot_Info.Flag_Boot_Manifest_Signed;
+         Block.Trust_Anchor.Key_Bytes := 31;
+         CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
+         pragma Assert (Ad_St = CuBit_Boot_Info.Invalid_Trust_Anchor and then Cnt = 0);
+         Block.Trust_Anchor.Key_Bytes := 32;
+      end;
+
       --  Bad magic fails closed with zero published regions
       Block.Head.Magic := 0;
       CuBit_Boot_Info.Validate (Block, 2 ** 47 - 1, Map, Cnt, Ad_St);
       pragma Assert (Ad_St = CuBit_Boot_Info.Wrong_Magic and then Cnt = 0);
    end Test_CuBit_Boot_Info;
+
+   procedure Test_Boot_Policy is
+      use type Boot_Policy.Anchor_Source;
+      use type Boot_Policy.Embedded_Decode_Status;
+      use type Boot_Policy.Policy_Verdict;
+      Slot    : Boot_Policy.Embedded_Slot_Bytes_Array := [others => 0];
+      Dec     : Boot_Policy.Decoded_Embedded_Anchor;
+      PD      : Boot_Policy.Policy_Decision;
+      PK      : constant SPARKNaCl.Bytes_32 := [others => 16#42#];
+      KID     : constant Unsigned_64 := Boot_Signature.Compute_Key_ID (PK);
+      Lead    : constant String := "CBANCH01";
+      Trail   : constant String := "ENDANCH1";
+   begin
+      pragma Assert (KID /= 0);
+      for I in 0 .. 7 loop
+         Slot (I) := Unsigned_8 (Character'Pos (Lead (1 + I)));
+         Slot (56 + I) := Unsigned_8 (Character'Pos (Trail (1 + I)));
+      end loop;
+      Slot (8) := 1; -- Version = 1
+
+      --  Unanchored slot decodes cleanly as Anchor_Absent
+      Boot_Policy.Decode_Embedded_Anchor (Slot, Dec);
+      pragma Assert (Dec.Status = Boot_Policy.Anchor_Absent);
+
+      --  SecureBoot=on with Anchor_Absent MUST refuse
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => True,
+         Embedded_Status     => Boot_Policy.Anchor_Absent,
+         Embedded_Key_ID_OK  => False,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => True,
+         ESP_Sig_Exists      => True,
+         ESP_Pub_Parsed_OK   => True,
+         ESP_Sig_Parsed_OK   => True,
+         ESP_Pub_Matches_Emb => False,
+         Signature_Valid     => True);
+      pragma Assert (PD.Verdict = Boot_Policy.Refuse_Secure_Boot_Unanchored);
+
+      --  Populate enrolled embedded Ed25519 anchor
+      Slot (10) := 1;  -- Alg = Ed25519
+      Slot (12) := 32; -- Key_Bytes = 32
+      Slot (14) := 1;  -- Flags = Enrolled
+      for I in 0 .. 7 loop
+         Slot (16 + I) := Unsigned_8 (Shift_Right (KID, I * 8) and 16#FF#);
+      end loop;
+      for I in 0 .. 31 loop
+         Slot (24 + I) := PK (SPARKNaCl.Index_32 (I));
+      end loop;
+
+      Boot_Policy.Decode_Embedded_Anchor (Slot, Dec);
+      pragma Assert (Dec.Status = Boot_Policy.Anchor_Present);
+      pragma Assert (Dec.Key_ID = KID);
+      pragma Assert (Boot_Policy.Keys_Equal (Dec.Ed25519, PK));
+
+      --  Key substitution (ESP BOOT.PUB disagrees with embedded anchor) -> REFUSE
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => True,
+         Embedded_Status     => Dec.Status,
+         Embedded_Key_ID_OK  => True,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => True,
+         ESP_Sig_Exists      => True,
+         ESP_Pub_Parsed_OK   => True,
+         ESP_Sig_Parsed_OK   => True,
+         ESP_Pub_Matches_Emb => False,
+         Signature_Valid     => True);
+      pragma Assert (PD.Verdict = Boot_Policy.Refuse_Key_Substitution);
+
+      --  Missing BOOT.SIG under embedded anchor -> REFUSE
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => True,
+         Embedded_Status     => Dec.Status,
+         Embedded_Key_ID_OK  => True,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => False,
+         ESP_Sig_Exists      => False,
+         ESP_Pub_Parsed_OK   => False,
+         ESP_Sig_Parsed_OK   => False,
+         ESP_Pub_Matches_Emb => False,
+         Signature_Valid     => False);
+      pragma Assert (PD.Verdict = Boot_Policy.Refuse_Missing_Pub_Or_Sig);
+
+      --  Valid embedded anchor + valid BOOT.SIG -> ALLOW, Force_Require_Digests=True
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => True,
+         Embedded_Status     => Dec.Status,
+         Embedded_Key_ID_OK  => True,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => True,
+         ESP_Sig_Exists      => True,
+         ESP_Pub_Parsed_OK   => True,
+         ESP_Sig_Parsed_OK   => True,
+         ESP_Pub_Matches_Emb => True,
+         Signature_Valid     => True);
+      pragma Assert (PD.Verdict = Boot_Policy.Allow_Signed_Boot);
+      pragma Assert (PD.Source = Boot_Policy.Embedded_Anchor);
+      pragma Assert (PD.Force_Require_Digests and then PD.Embedded_Origin and then PD.Manifest_Signed);
+
+      --  BOOT-001.9: Hardware anti-rollback SVN policy & monotonicity checks
+      pragma Assert (Boot_Policy.SVN_Allowed (Enforced => True, Candidate_SVN => 2, Min_SVN => 2));
+      pragma Assert (Boot_Policy.SVN_Allowed (Enforced => True, Candidate_SVN => 3, Min_SVN => 2));
+      pragma Assert (not Boot_Policy.SVN_Allowed (Enforced => True, Candidate_SVN => 1, Min_SVN => 2));
+      pragma Assert (Boot_Policy.SVN_Allowed (Enforced => False, Candidate_SVN => 0, Min_SVN => 5));
+      pragma Assert (Boot_Policy.Next_Min_SVN (True, False, 1, 2) = 2);
+      pragma Assert (Boot_Policy.Next_Min_SVN (True, True, 1, 2) = 1);   --  pending trial keeps floor
+      pragma Assert (Boot_Policy.Next_Min_SVN (True, False, 3, 2) = 3);  --  monotonic (never lowers)
+      declare
+         SVN_Cfg : constant String :=
+           "(cubit-boot v1 (default 1) (generation 1 (kernel ""\\BOOT\\KERNEL"") (initrd ""\\BOOT\\INITRD.IMG"") (security-version 7)))";
+         M  : Boot_Config.Manifest;
+         St : Boot_Config.Parse_Status;
+      begin
+         Boot_Config.Parse (SVN_Cfg, M, St);
+         pragma Assert (St = Boot_Config.Valid and then M.Count = 1 and then M.Generations (1).Security_Version = 7);
+      end;
+
+      --  Corrupt trailing sentinel -> Anchor_Malformed -> REFUSE even with SB=off
+      Slot (63) := Unsigned_8 (Character'Pos ('X'));
+      Boot_Policy.Decode_Embedded_Anchor (Slot, Dec);
+      pragma Assert (Dec.Status = Boot_Policy.Anchor_Malformed);
+      PD := Boot_Policy.Evaluate
+        (Secure_Boot_On      => False,
+         Embedded_Status     => Dec.Status,
+         Embedded_Key_ID_OK  => False,
+         Manifest_Present    => True,
+         ESP_Pub_Exists      => False,
+         ESP_Sig_Exists      => False,
+         ESP_Pub_Parsed_OK   => False,
+         ESP_Sig_Parsed_OK   => False,
+         ESP_Pub_Matches_Emb => False,
+         Signature_Valid     => False);
+      pragma Assert (PD.Verdict = Boot_Policy.Refuse_Malformed_Embedded_Anchor);
+   end Test_Boot_Policy;
 
    procedure Test_Boot_Picker_Logic is
       S : Boot_Picker_Logic.Picker_State :=
@@ -386,6 +557,377 @@ procedure Test_Core is
       end;
    end Sign_File_CLI;
 
+   procedure Test_Trust_Chains_And_X509_Auth is
+      package TC renames CuBit_Trust_Chains;
+      use type TC.Link_Role;
+      use type TC.Link_Verdict;
+      Chain : TC.Trust_Chain := TC.Empty_Chain;
+      OK    : Boolean;
+      Out_S : String (1 .. 2048);
+      Out_N : Natural := 0;
+
+      CN_Text : constant String := "CuBitOS Boot CA";
+      Cert    : Boot_Policy.Byte_Array (0 .. 31) := [others => 0];
+      Auth    : Boot_Policy.Byte_Array (0 .. 159) := [others => 0];
+      Off, Len : Natural;
+      CN_Buf  : String (1 .. 64);
+      CN_Len  : Natural;
+      X509_GUID : constant Boot_Policy.Byte_Array (0 .. 15) :=
+        [16#A1#, 16#59#, 16#C0#, 16#A5#, 16#E4#, 16#94#, 16#A7#, 16#4A#,
+         16#87#, 16#B5#, 16#AB#, 16#15#, 16#5C#, 16#2B#, 16#F0#, 16#72#];
+   begin
+      Chain.Title := TC.Make_Text ("Test Provenance Chain");
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Artifact,
+          Relation        => TC.Rel_None,
+          Relation_Detail => TC.Empty_Text,
+          Subject         => TC.Make_Text ("CuBitOS Kernel 0.2.0"),
+          Detail_Line     => TC.Make_Text ("Key ID: " & TC.Text_Slice (TC.Format_Key_ID (16#ABCD_1234_5678_90EF#))),
+          Origin_Line     => TC.Make_Text ("Verified from boot manifest"),
+          Technical_Line  => TC.Make_Text ("com.cubit-os.kernel 0.2.0"),
+          Verdict         => TC.Verdict_Trusted),
+         OK);
+      pragma Assert (OK and then Chain.Count = 1);
+      pragma Assert (TC.Text_Slice (TC.Format_Key_ID (16#ABCD_1234_5678_90EF#)) = "0xabcd-1234-5678-90ef");
+      pragma Assert (TC.Text_Slice (TC.Format_Grouped_Hex ("a8bb3755227c5e21", 4)) = "a8bb-3755-227c-5e21");
+
+      TC.Append_Link
+        (Chain,
+         (Role            => TC.Role_Authority,
+          Relation        => TC.Rel_Signed_By,
+          Relation_Detail => TC.Make_Text ("Ed25519"),
+          Subject         => TC.Make_Text ("CuBitOS Boot Signing Authority"),
+          Detail_Line     => TC.Make_Text ("Fingerprint: " & TC.Text_Slice (TC.Format_Grouped_Hex ("e3b0c44298fc1c14", 4))),
+          Origin_Line     => TC.Make_Text ("Built into CuBitOS startup software"),
+          Technical_Line  => TC.Make_Text ("X.509 CN: CuBitOS Boot CA"),
+          Verdict         => TC.Verdict_Needs_Approval),
+         OK);
+      pragma Assert (OK and then Chain.Count = 2);
+
+      TC.Format_Text (Chain, Out_S, Out_N, Show_Details => True);
+      pragma Assert (Out_N > 60 and then Out_N <= Out_S'Length);
+
+      --  Build synthetic DER certificate snippet: SEQUENCE { ... OID 2.5.4.3, UTF8String CN_Text }
+      Cert (0) := 16#30#;
+      Cert (1) := 30;
+      Cert (2) := 16#06#;
+      Cert (3) := 16#03#;
+      Cert (4) := 16#55#;
+      Cert (5) := 16#04#;
+      Cert (6) := 16#03#;
+      Cert (7) := 16#0C#;
+      Cert (8) := Unsigned_8 (CN_Text'Length);
+      for I in 0 .. CN_Text'Length - 1 loop
+         Cert (9 + I) := Unsigned_8 (Character'Pos (CN_Text (1 + I)));
+      end loop;
+
+      --  Build EFI_VARIABLE_AUTHENTICATION_2 + ESL + X.509 DER
+      Auth (16) := 32;      --  dwLength = 32
+      Auth (20) := 16#00#;  --  wRevision = 0x0200
+      Auth (21) := 16#02#;
+      Auth (22) := 16#F1#;  --  wCertificateType = 0x0EF1 (WIN_CERT_TYPE_EFI_GUID)
+      Auth (23) := 16#0E#;
+      for I in 0 .. 15 loop
+         Auth (48 + I) := X509_GUID (I);
+      end loop;
+      Auth (64) := 76;
+      Auth (72) := 48;
+      for I in 0 .. 31 loop
+         Auth (92 + I) := Cert (I);
+      end loop;
+
+      Boot_Policy.Extract_Auth_X509 (Auth (0 .. 123), Off, Len, OK);
+      pragma Assert (OK and then Off = 92 and then Len = 32);
+
+      declare
+         Extracted : Boot_Policy.Byte_Array (0 .. Len - 1);
+      begin
+         for I in 0 .. Len - 1 loop
+            Extracted (I) := Auth (Off + I);
+         end loop;
+         Boot_Policy.Extract_X509_CN (Extracted, CN_Buf, CN_Len);
+      end;
+      pragma Assert (CN_Len = CN_Text'Length and then CN_Buf (1 .. CN_Len) = CN_Text);
+
+      --  Wrong signature type GUID must be rejected
+      Auth (48) := 16#00#;
+      Boot_Policy.Extract_Auth_X509 (Auth (0 .. 123), Off, Len, OK);
+      pragma Assert (not OK and then Len = 0);
+
+      --  TRUST-001.4: Gatekeeper policy & reverse-DNS URL deriver checks
+      declare
+         package GK renames CuBit_Gatekeeper_Policy;
+         use type GK.Approved_Ceiling;
+         URL : String (1 .. GK.Max_URL_Length);
+         UL  : GK.URL_Length;
+         V   : Boolean;
+         Opt : GK.Gatekeeper_Options;
+      begin
+         GK.Derive_Publisher_URL ("com.acme.notes", URL, UL, V);
+         pragma Assert (V and then URL (1 .. UL) = "https://acme.com/.well-known/cubit-ca.ccl");
+
+         GK.Derive_Publisher_URL ("org.mozilla", URL, UL, V);
+         pragma Assert (V and then URL (1 .. UL) = "https://mozilla.org/.well-known/cubit-ca.ccl");
+
+         --  Reserved OS namespaces, wildcards, bad chars MUST be refused
+         GK.Derive_Publisher_URL ("com.cubit-os.kernel", URL, UL, V);
+         pragma Assert (not V and then UL = 0);
+         GK.Derive_Publisher_URL ("*", URL, UL, V);
+         pragma Assert (not V and then UL = 0);
+         GK.Derive_Publisher_URL ("com.evil/../../etc", URL, UL, V);
+         pragma Assert (not V and then UL = 0);
+
+         --  Tampered/Revoked ALWAYS hard-blocked with zero override
+         Opt := GK.Evaluate (GK.Fail_Tampered, "com.acme.notes", True, True);
+         pragma Assert (Opt.Hard_Block and then not Opt.Allow_Run_Sandboxed
+                        and then not Opt.Allow_Trust_This_App
+                        and then Opt.Max_Grant_Ceiling = GK.Ceiling_None);
+         Opt := GK.Evaluate (GK.Fail_Revoked, "com.acme.notes", True, True);
+         pragma Assert (Opt.Hard_Block and then not Opt.Allow_Run_Sandboxed);
+
+         --  Unknown third-party signer allows graduated options strictly capped at Application_Only
+         Opt := GK.Evaluate (GK.Fail_Unknown_Signer, "com.acme.notes", False, True);
+         pragma Assert (not Opt.Hard_Block and then Opt.Allow_Run_Sandboxed
+                        and then Opt.Allow_Trust_This_App and then Opt.Allow_Lookup_Publisher
+                        and then Opt.Max_Grant_Ceiling = GK.Ceiling_Application_Only);
+
+         --  Unknown signer pretending to be com.cubit-os.* is hard-blocked
+         Opt := GK.Evaluate (GK.Fail_Unknown_Signer, "com.cubit-os.clock", True, False);
+         pragma Assert (Opt.Hard_Block and then not Opt.Allow_Trust_This_App);
+      end;
+
+      --  BOOT-001.11: STATE.CCL min-generation floor & unsigned PROVISION.CCL override policy
+      pragma Assert (not Boot_Policy.State_Selection_Allowed (Enforced => True, Selected_Gen => 1, Min_Gen => 3));
+      pragma Assert (Boot_Policy.State_Selection_Allowed (Enforced => True, Selected_Gen => 3, Min_Gen => 3));
+      pragma Assert (Boot_Policy.State_Selection_Allowed (Enforced => False, Selected_Gen => 1, Min_Gen => 3));
+      pragma Assert (not Boot_Policy.Provision_Override_Allowed (Enforced => True));
+      pragma Assert (Boot_Policy.Provision_Override_Allowed (Enforced => False));
+
+      declare
+         Min_CCL : constant String :=
+           "(cubit-boot v1 (default 4) (min-generation 3) " &
+           "(generation 3 (kernel ""\\K3"") (initrd ""\\I3"")) " &
+           "(generation 4 (kernel ""\\K4"") (initrd ""\\I4"")))";
+         Cfg : Boot_Config.Manifest;
+         St  : Boot_Config.Parse_Status;
+      begin
+         Boot_Config.Parse (Min_CCL, Cfg, St);
+         pragma Assert (St = Boot_Config.Valid and then Cfg.Min_Generation = 3);
+      end;
+
+      --  BOOT-001.12 Part 2: Pure SPARK DMAR DRHD pre-boot extraction
+      declare
+         --  48-byte DMAR header + 24-byte display-only DRHD (00:02.0) + 16-byte INCLUDE_PCI_ALL DRHD = 88 bytes
+         Buf  : Firmware_Tables.Bytes (1 .. 88) := [others => 0];
+         Plan : Boot_Policy.PreBoot_DRHD_Plan;
+         Sum  : Unsigned_8 := 0;
+
+         procedure Put_LE64 (Pos : Positive; V : Unsigned_64) is
+         begin
+            for K in 0 .. 7 loop
+               Buf (Pos + K) := Unsigned_8 (Shift_Right (V, K * 8) and 16#FF#);
+            end loop;
+         end Put_LE64;
+      begin
+         Buf (1) := Character'Pos ('D');
+         Buf (2) := Character'Pos ('M');
+         Buf (3) := Character'Pos ('A');
+         Buf (4) := Character'Pos ('R');
+         Buf (5) := 88; --  Length LE32
+         Buf (9) := 1;  --  Revision
+         Buf (37) := 38; --  Host address width (39-bit)
+         Buf (38) := 16#05#; --  INTR_REMAP | DMA_CTRL_PLATFORM_OPT_IN_FLAG (bit 2)
+
+         --  Record 1 (offset 48, len 24): DRHD for display-only 00:02.0 (MUST be skipped)
+         Buf (49) := 0; Buf (50) := 0; --  Type 0 (DRHD)
+         Buf (51) := 24; Buf (52) := 0; --  Length 24
+         Buf (53) := 0; --  Flags: NOT INCLUDE_PCI_ALL
+         Put_LE64 (57, 16#FED9_0000#);
+         --  Device scope (offset 64, len 8): Endpoint (1), len 8, bus 0, dev 2, fn 0
+         Buf (65) := 1; Buf (66) := 8; Buf (69) := 0; Buf (70) := 0; Buf (71) := 2; Buf (72) := 0;
+
+         --  Record 2 (offset 72, len 16): DRHD INCLUDE_PCI_ALL at 0xFED91000 (MUST be admitted)
+         Buf (73) := 0; Buf (74) := 0; --  Type 0 (DRHD)
+         Buf (75) := 16; Buf (76) := 0; --  Length 16
+         Buf (77) := 1; --  Flags: INCLUDE_PCI_ALL
+         Put_LE64 (81, 16#FED9_1000#);
+
+         for I in Buf'Range loop
+            Sum := Sum + Buf (I);
+         end loop;
+         Buf (10) := 0 - Sum; --  ACPI checksum byte
+
+         Boot_Policy.Extract_PreBoot_DRHDs (Buf, Plan);
+         pragma Assert (Plan.Valid);
+         pragma Assert (Plan.Opt_In);
+         pragma Assert (Plan.Count = 1);
+         pragma Assert (Plan.Units (1).Register_Base = 16#FED9_1000#);
+         pragma Assert (Plan.Units (1).Include_All);
+
+         --  Corrupt checksum -> MUST reject
+         Buf (10) := Buf (10) xor 16#01#;
+         Boot_Policy.Extract_PreBoot_DRHDs (Buf, Plan);
+         pragma Assert (not Plan.Valid and then Plan.Count = 0);
+      end;
+
+      --  BOOT-001.10: Pure SPARK ACPI TPM2 decoder & TPM2_Protocol command/response marshaler
+      declare
+         package FT renames Firmware_Tables.TPM2;
+         package TP renames TPM2_Protocol;
+         use type FT.Interface_Kind;
+         Tab : Firmware_Tables.Bytes (1 .. 52) := [others => 0];
+         Sum : Unsigned_8 := 0;
+         D   : FT.Descriptor;
+         Cmd : TP.Byte_Array (0 .. 191);
+         Len : Natural;
+         D256 : constant TP.Bytes_32 := [for I in 0 .. 31 => Unsigned_8 (I + 1)];
+         D384 : constant TP.Bytes_48 := [for I in 0 .. 47 => Unsigned_8 (I + 16#40#)];
+         Key_Name : constant TP.Byte_Array (0 .. 33) := [0 => 16#00#, 1 => 16#0B#, others => 16#5A#];
+      begin
+         Tab (1) := Character'Pos ('T');
+         Tab (2) := Character'Pos ('P');
+         Tab (3) := Character'Pos ('M');
+         Tab (4) := Character'Pos ('2');
+         Tab (5) := 52; --  Length LE32
+         Tab (9) := 4;  --  Revision
+         --  Control_Area_Address = 0xFED40040 (CRB offset 0x40 in page 0xFED40000)
+         Tab (41) := 16#40#; Tab (42) := 16#00#; Tab (43) := 16#D4#; Tab (44) := 16#FE#;
+         Tab (49) := 7; --  Start_Method = 7 (CRB)
+         for I in Tab'Range loop
+            Sum := Sum + Tab (I);
+         end loop;
+         Tab (10) := 0 - Sum;
+         D := FT.Decode (Tab, 16#0000_FFFF_FFFF_FFFF#);
+         pragma Assert (D.Valid and then D.Kind = FT.CRB
+                        and then D.MMIO_Base = 16#FED4_0000#
+                        and then D.Control_Area_Address = 16#FED4_0040#);
+
+         --  PCR_Read(11, SHA256) wire format check
+         TP.Build_PCR_Read (11, TP.TPM_ALG_SHA256, Cmd, Len);
+         pragma Assert (Len = 20 and then Cmd (17) = 0 and then Cmd (18) = 16#08# and then Cmd (19) = 0);
+
+         --  PCR_Extend dual bank (SHA-256 + SHA-384) wire format check
+         TP.Build_PCR_Extend_Dual (11, D256, D384, Cmd, Len);
+         pragma Assert (Len = 115 and then Cmd (0) = 16#80# and then Cmd (1) = 16#02#
+                        and then Cmd (13) = 11 and then Cmd (30) = 2);
+
+         --  PolicyPCR, PolicyAuthorize & Quote builders
+         TP.Build_Policy_PCR_SHA256 (16#0300_0001#, 11, D256, Cmd, Len);
+         pragma Assert (Len = 58);
+         TP.Build_Policy_Authorize_SHA256 (16#0300_0001#, D256, Key_Name, D256, 16#4000_0007#, Cmd, Len);
+         pragma Assert (Len = 126);
+         TP.Build_Quote_SHA256 (16#8101_0001#, 11, D256, Cmd, Len);
+         pragma Assert (Len = 73);
+
+         --  Parse a valid TPM2_PCR_Read SHA-256 response
+         declare
+            Resp : TP.Byte_Array (0 .. 65) := [others => 0];
+            Upd  : Unsigned_32;
+            OutD : TP.Bytes_32;
+            OK   : Boolean;
+         begin
+            Resp (0) := 16#80#; Resp (1) := 16#01#;
+            Resp (5) := 66; --  responseSize = 66
+            Resp (13) := 5; --  pcrUpdateCounter = 5
+            Resp (17) := 1; --  pcrSelectionOut.count = 1
+            Resp (19) := 16#0B#; Resp (20) := 3; Resp (22) := 16#08#;
+            Resp (27) := 1; --  pcrValues.count = 1
+            Resp (29) := 32; --  digest size = 32
+            for I in 0 .. 31 loop
+               Resp (30 + I) := Unsigned_8 (16#A0# + I);
+            end loop;
+            TP.Parse_PCR_Read_SHA256 (Resp, Upd, OutD, OK);
+            pragma Assert (OK and then Upd = 5 and then OutD (0) = 16#A0# and then OutD (31) = 16#BF#);
+         end;
+      end;
+
+      --  BOOT-001.13: Dual-slot CBANCH02 rotation anchor decoding
+      declare
+         use type Boot_Policy.Embedded_Decode_Status;
+         Slot : Boot_Policy.Embedded_Slot_Bytes_Array := [others => 0];
+         Dec  : Boot_Policy.Decoded_Embedded_Anchor;
+         Lead : constant String := "CBANCH02";
+         Trl  : constant String := "ENDANCH2";
+      begin
+         for I in 0 .. 7 loop
+            Slot (I)      := Unsigned_8 (Character'Pos (Lead (1 + I)));
+            Slot (56 + I) := Unsigned_8 (Character'Pos (Trl (1 + I)));
+         end loop;
+         Slot (8) := 1; --  Version 1
+         Boot_Policy.Decode_Next_Embedded_Anchor (Slot, Dec);
+         pragma Assert (Dec.Status = Boot_Policy.Anchor_Absent);
+
+         --  Enrolled rotation key
+         Slot (10) := 1;  --  Ed25519
+         Slot (12) := 32; --  Key_Bytes
+         Slot (14) := 1;  --  Enrolled
+         Slot (16) := 16#77#; --  Key_ID /= 0
+         Slot (24) := 16#42#; --  non-zero pubkey byte
+         Boot_Policy.Decode_Next_Embedded_Anchor (Slot, Dec);
+         pragma Assert (Dec.Status = Boot_Policy.Anchor_Present and then Dec.Key_ID = 16#77#);
+      end;
+
+      --  BOOT-001.10: Upgrade-safe TPM2 PolicyAuthorize signed PCR-11 FDE unseal gate
+      declare
+         package TPA renames TPM2_Policy_Authorize;
+         package TP renames TPM2_Protocol;
+         use type TPA.Unseal_Verdict;
+         Seed  : constant SPARKNaCl.Bytes_32 := [for I in SPARKNaCl.Index_32 => Unsigned_8 (I * 7 + 5)];
+         PK    : SPARKNaCl.Bytes_32;
+         SK    : SPARKNaCl.Bytes_64;
+         KID   : Unsigned_64;
+         PCR_A : constant TP.Bytes_32 := [for I in 0 .. 31 => Unsigned_8 (I + 16#10#)];
+         PCR_B : constant TP.Bytes_32 := [for I in 0 .. 31 => Unsigned_8 (I + 16#50#)];
+         Msg   : TPA.Signed_Message_Bytes;
+         SM    : SPARKNaCl.Byte_Seq (0 .. 64 + 70 - 1);
+         Rec   : TPA.Policy_Approval_Record;
+         Buf   : TPA.Record_Buffer;
+         Dec   : TPA.Policy_Approval_Record;
+         SigOK : Boolean;
+      begin
+         SPARKTLSCrypto.Ed25519.Keypair (Seed, PK, SK);
+         KID := Boot_Signature.Compute_Key_ID (PK);
+
+         --  Sign Generation 1 (PCR_A, SVN=1)
+         TPA.Build_Signing_Message (11, 1, PCR_A, Msg);
+         SPARKTLSCrypto.Ed25519.Sign (SM, Msg, SK);
+         Rec :=
+           (Valid => True, PCR => 11, Min_SVN => 1, Authority_Key_ID => KID,
+            Approved_PCR11_SHA256 => PCR_A, Signature => [others => 0]);
+         for I in SPARKNaCl.Index_64 loop
+            Rec.Signature (I) := SM (I);
+         end loop;
+         TPA.Encode_Approval (Rec, Buf);
+         TPA.Decode_Approval (Buf, Dec);
+         SigOK := TPA.Verify_Approval_Ed25519 (Dec, PK, KID);
+         pragma Assert (SigOK);
+         pragma Assert (TPA.Evaluate_Policy_Unseal (True, SigOK, PCR_A, Dec.Approved_PCR11_SHA256, 1, Dec.Min_SVN)
+                        = TPA.Allow_Unseal);
+         --  Tampered PCR (PCR_B without Gen-2 approval) MUST refuse!
+         pragma Assert (TPA.Evaluate_Policy_Unseal (True, SigOK, PCR_B, Dec.Approved_PCR11_SHA256, 1, Dec.Min_SVN)
+                        = TPA.Refuse_PCR_Mismatch);
+         --  SVN rollback (live floor=2, approved=1) MUST refuse!
+         pragma Assert (TPA.Evaluate_Policy_Unseal (True, SigOK, PCR_A, Dec.Approved_PCR11_SHA256, 2, Dec.Min_SVN)
+                        = TPA.Refuse_SVN_Rollback);
+         --  Missing TPM MUST refuse!
+         pragma Assert (TPA.Evaluate_Policy_Unseal (False, SigOK, PCR_A, Dec.Approved_PCR11_SHA256, 1, Dec.Min_SVN)
+                        = TPA.Refuse_No_TPM);
+         --  Upgrade to Generation 2 (new PCR_B, SVN=2 signed by same authority) -> unseals cleanly!
+         TPA.Build_Signing_Message (11, 2, PCR_B, Msg);
+         SPARKTLSCrypto.Ed25519.Sign (SM, Msg, SK);
+         Rec.Min_SVN := 2;
+         Rec.Approved_PCR11_SHA256 := PCR_B;
+         for I in SPARKNaCl.Index_64 loop
+            Rec.Signature (I) := SM (I);
+         end loop;
+         SigOK := TPA.Verify_Approval_Ed25519 (Rec, PK, KID);
+         pragma Assert (SigOK);
+         pragma Assert (TPA.Evaluate_Policy_Unseal (True, SigOK, PCR_B, Rec.Approved_PCR11_SHA256, 2, Rec.Min_SVN)
+                        = TPA.Allow_Unseal);
+      end;
+   end Test_Trust_Chains_And_X509_Auth;
+
 begin
    if Ada.Command_Line.Argument_Count = 4
      and then Ada.Command_Line.Argument (1) = "--sign-ed25519"
@@ -406,5 +948,7 @@ begin
    Test_ELF2PE_Rejections;
    Test_ELF_Loader;
    Test_CuBit_Boot_Info;
+   Test_Boot_Policy;
+   Test_Trust_Chains_And_X509_Auth;
    Ada.Text_IO.Put_Line ("cubit-boot core unit tests: PASS");
 end Test_Core;

@@ -1,4 +1,10 @@
 pragma Ada_2022;
+with Ada.Unchecked_Deallocation;
+with Memory_Object_ABI;
+with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA384;
+with Service_Handoff_ABI;
+with Desktop_Handoff_ABI;
 with CuBit.Readiness;
 with CuBit.Waits;
 with Desktop_Log_IO;
@@ -130,6 +136,8 @@ with Desktop_Icon_Pixels;
 with CuBit.Fonts;
 with CuBit.UI_Metrics;
 with Desktop_Agent_Consent;
+with Desktop_Gatekeeper;
+with CuBit_Gatekeeper_Policy;
 with Text_Fit;
 with CuBit.UI.Window_Chrome;
 with CuBit.UI.Machined_LUTs;
@@ -875,6 +883,12 @@ procedure main is
    focusSurface  : Unsigned_64 := 0;
    internalShellSurface : Unsigned_64 := 0;
    inputOwned : Boolean := False;
+
+   --  HOTSWAP-001.4: Stateful compositor handoff state machine.
+   handoffPhase           : Service_Handoff_ABI.Handoff_Phase := Service_Handoff_ABI.Phase_Running;
+   handoffGeneration      : Unsigned_64 := 0;
+   handoffStandbyCapsule  : MO.Memory := MO.No_Memory;
+   handoffCommitRequested : Boolean := False;
 
    package IQ renames Compositor_Input_Queue;
    subtype PendingInput is IQ.Event;
@@ -4461,6 +4475,10 @@ procedure main is
 
    procedure scheduleRedrawRect (dirty : Rect);
 
+   gatekeeperModal : Desktop_Gatekeeper.State;
+   gatekeeperSnapSurface : SurfaceIndex := 0;
+   gatekeeperSnapAction  : Desktop_Settings.Snapshot_Action := Desktop_Settings.Snap_No_Action;
+
    procedure collectLaunch (Token : Unsigned_64; Delivered : Boolean; M : Message) is
       package LQ renames Desktop_Launch_Request;
       use type LQ.Reply_Kind;
@@ -4497,12 +4515,55 @@ procedure main is
       else
          debugPrint ("desktop: launch rejected token=" & Decimal (Token) & LF);
          declare
+            Fail    : constant CuBit.Launch_Arguments.Launch_Failure :=
+              CuBit.Launch_Arguments.Failure_Of (M.words (0));
             Refusal : Desktop_Launch_Notice.Notice;
+            use type CuBit.Launch_Arguments.Launch_Failure;
          begin
             Desktop_Launch_Notice.Show_Refusal
-              (Refusal, launchLabel (1 .. launchLabelLength),
-               CuBit.Launch_Arguments.Failure_Of (M.words (0)));
+              (Refusal, launchLabel (1 .. launchLabelLength), Fail);
             postLaunchNotice (Refusal, No_Process);
+            --  TRUST-001.4: surface the compositor-owned Gatekeeper modal on
+            --  structured SIGN-001 signature refusals from procmgr so the user
+            --  gets a genuine hard-block (Tampered/Revoked) or graduated
+            --  approval options (Unknown Publisher / Unsigned Dev Build).
+            if Fail in CuBit.Launch_Arguments.Signature_Tampered
+                     | CuBit.Launch_Arguments.Signature_Revoked
+                     | CuBit.Launch_Arguments.Signature_Untrusted_Signer
+                     | CuBit.Launch_Arguments.Signature_Unsigned
+            then
+               declare
+                  App_T : constant String := launchLabel (1 .. launchLabelLength);
+                  App_N : constant String := launchName (1 .. launchNameLength);
+                  GK_F  : constant CuBit_Gatekeeper_Policy.Verification_Failure :=
+                    (case Fail is
+                       when CuBit.Launch_Arguments.Signature_Tampered =>
+                         CuBit_Gatekeeper_Policy.Fail_Tampered,
+                       when CuBit.Launch_Arguments.Signature_Revoked =>
+                         CuBit_Gatekeeper_Policy.Fail_Revoked,
+                       when CuBit.Launch_Arguments.Signature_Unsigned =>
+                         CuBit_Gatekeeper_Policy.Fail_Unsigned,
+                       when others =>
+                         CuBit_Gatekeeper_Policy.Fail_Unknown_Signer);
+                  Pub_Lbl : constant String :=
+                    (case Fail is
+                       when CuBit.Launch_Arguments.Signature_Unsigned => "",
+                       when CuBit.Launch_Arguments.Signature_Revoked => "Revoked Signer",
+                       when CuBit.Launch_Arguments.Signature_Tampered => "Unverified / Tampered Signer",
+                       when others => "Unknown Publisher");
+               begin
+                  Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
+                  Desktop_Gatekeeper.Open_App_Gatekeeper
+                    (S              => gatekeeperModal,
+                     Failure        => GK_F,
+                     App_Title      => App_T,
+                     App_ID         => App_N,
+                     Publisher_Name => Pub_Lbl,
+                     Technical      => "procmgr SIGN-001: " &
+                                       CuBit.Launch_Arguments.Launch_Failure'Image (Fail));
+                  scheduleRedrawRect (primaryBounds);
+               end;
+            end if;
          end;
       end if;
    end collectLaunch;
@@ -6577,6 +6638,7 @@ procedure main is
    Layer_OS_Seal_Base      : constant Unsigned_64 := 16#4C59_0C00_0000_0000#;
    Layer_Authority_Base    : constant Unsigned_64 := 16#4C59_0D00_0000_0000#;
    Layer_Consent_Base      : constant Unsigned_64 := 16#4C59_0E00_0000_0000#;
+   Layer_Gatekeeper_Base   : constant Unsigned_64 := 16#4C59_0F00_0000_0000#;
    Layer_Super_Hint_Base   : constant Unsigned_64 := 16#4C59_1000_0000_0000#;
    Layer_Super_Hint_Stride : constant Unsigned_64 := 16#0000_0100_0000_0000#;
 
@@ -6594,6 +6656,7 @@ procedure main is
    osSealLayer       : Desktop_Layer.Layer;
    authorityLayer    : Desktop_Layer.Layer;
    agentConsentLayer : Desktop_Layer.Layer;
+   gatekeeperLayer   : Desktop_Layer.Layer;
    superHintLayers   : array (SK.Command) of Desktop_Layer.Layer;
 
    --  Incremented once per top-level frame (shared across all 256px bands
@@ -6618,6 +6681,7 @@ procedure main is
       Desktop_Layer.Initialize (osSealLayer, Layer_OS_Seal_Base);
       Desktop_Layer.Initialize (authorityLayer, Layer_Authority_Base);
       Desktop_Layer.Initialize (agentConsentLayer, Layer_Consent_Base);
+      Desktop_Layer.Initialize (gatekeeperLayer, Layer_Gatekeeper_Base);
       for Cmd in SK.Command loop
          Desktop_Layer.Initialize
            (superHintLayers (Cmd),
@@ -9394,6 +9458,102 @@ procedure main is
       return res;
    end rightTrayRect;
 
+   procedure drawGatekeeperModal is
+      B     : constant Rect := primaryBounds;
+      Th    : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      MR    : CuBit.UI.Rect;
+      Scale : constant DG.UI_Scale := currentLayerScale;
+      UC    : CuBit.UI.Canvas;
+      OK    : Boolean;
+   begin
+      if not Desktop_Gatekeeper.Is_Open (gatekeeperModal)
+        or else Desktop_Trust_Domains.Is_Locked
+      then
+         releaseLayer (gatekeeperLayer);
+         return;
+      end if;
+      MR := Desktop_Gatekeeper.Modal_Rect (gatekeeperModal, (B.x, B.y, B.w, B.h));
+      if MR.w < 100 or else MR.h < 100 then
+         releaseLayer (gatekeeperLayer);
+         return;
+      end if;
+      if not isEmpty (B) then
+         fillRect (B.x, B.y, B.w, B.h, blendColor (Th.darkShadow, Th.desktop, 55));
+      end if;
+      if not passSees (inflateRect ((x => MR.x, y => MR.y, w => MR.w, h => MR.h), 8)) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (gatekeeperLayer, MR.w, MR.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (gatekeeperLayer) /= sceneDrawEpoch
+      then
+         Desktop_Layer.Begin_Draw (gatekeeperLayer, MR.w, MR.h, Scale, UC, OK);
+         if OK then
+            Desktop_Gatekeeper.Draw
+              (S              => gatekeeperModal,
+               C              => UC,
+               Screen         => (0, 0, MR.w, MR.h),
+               Colors         => Th,
+               OS_Code_Text   => Desktop_Trust_Domains.OS_Verify_Code_Text,
+               OS_Paired      => Desktop_Trust_Domains.OS_Verify_Paired,
+               OS_Seconds_Rem => Desktop_Trust_Domains.OS_Verify_Seconds_Left);
+            commitLayer (gatekeeperLayer);
+         end if;
+      end if;
+      drawLayer (gatekeeperLayer, MR.x, MR.y);
+   end drawGatekeeperModal;
+
+   procedure trySpawnApplication
+     (name         : String;
+      label        : String;
+      targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain);
+
+   procedure resolveGatekeeperAction (Act : Desktop_Gatekeeper.Action) is
+      use type Desktop_Gatekeeper.Action;
+      use type Desktop_Settings.Snapshot_Action;
+      Snap_Changed : Boolean := False;
+   begin
+      case Act is
+         when Desktop_Gatekeeper.Act_None =>
+            return;
+         when Desktop_Gatekeeper.Act_Cancel =>
+            gatekeeperSnapAction := Desktop_Settings.Snap_No_Action;
+         when Desktop_Gatekeeper.Act_Confirm_Switch =>
+            if gatekeeperSnapAction /= Desktop_Settings.Snap_No_Action then
+               settingsView.Pending_Snap_Action := gatekeeperSnapAction;
+               gatekeeperSnapAction := Desktop_Settings.Snap_No_Action;
+               Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
+               if Snap_Changed and then gatekeeperSnapSurface /= 0
+                 and then store.Surfaces (gatekeeperSnapSurface).used
+               then
+                  scheduleRedrawRect (surfaceRect (store.Surfaces (gatekeeperSnapSurface)));
+               end if;
+            end if;
+         when Desktop_Gatekeeper.Act_Run_Sandboxed =>
+            declare
+               App_N  : constant String := gatekeeperModal.App_ID (1 .. gatekeeperModal.App_ID_Len);
+               App_T  : constant String := gatekeeperModal.App_Name (1 .. gatekeeperModal.App_Name_Len);
+               Zone   : Domain_Identities.Domain_Identity := Desktop_Trust_Domains.Find_Zone_By_Label ("Untrusted");
+            begin
+               if Zone = Domain_Identities.No_Domain then
+                  Zone := Desktop_Trust_Domains.Find_Zone_By_Label ("Guest");
+               end if;
+               debugPrint ("desktop: gatekeeper chose Run Sandboxed for " & App_T & LF);
+               if Zone /= Domain_Identities.No_Domain and then App_N'Length > 0 then
+                  trySpawnApplication (App_N, App_T, Zone);
+               end if;
+            end;
+         when Desktop_Gatekeeper.Act_Trust_This_App =>
+            debugPrint ("desktop: gatekeeper chose Trust This App for "
+                        & gatekeeperModal.App_Name (1 .. gatekeeperModal.App_Name_Len)
+                        & " (use ccl-sign trust-add or secrets.svc Enroll_Scoped_Signer)" & LF);
+         when Desktop_Gatekeeper.Act_Lookup_Publisher =>
+            debugPrint ("desktop: gatekeeper chose Look Up Publisher: "
+                        & gatekeeperModal.Lookup_URL (1 .. gatekeeperModal.Lookup_URL_Len)
+                        & " (strictly Application_Authority ceiling)" & LF);
+      end case;
+      scheduleRedrawRect (primaryBounds);
+   end resolveGatekeeperAction;
+
    procedure drawAgentConsentCard is
       C          : constant Rect := agentConsentCardRect;
       Th         : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
@@ -10981,6 +11141,7 @@ procedure main is
       drawLayerRole (CLS.Input_Method_Layer);
       drawShutdownDialog;
       drawAgentConsentCard;
+      drawGatekeeperModal;
       drawOSSealPairModal;
       drawAuthorityModal;
       drawToast;
@@ -14023,6 +14184,520 @@ procedure main is
    answeringDeferred : CuBit.Handles.Reply := CuBit.Handles.No_Reply;
    replayingDeferred : Boolean := False;
 
+   --  HOTSWAP-001.4: Stateful desktop.svc handoff (Op_Handoff_Export / Adopt /
+   --  Resume / Commit), strictly System-domain only.
+   procedure handleDesktopHandoff
+     (from    : Process_ID;
+      request : Message;
+      handled : out Boolean)
+   is
+      package SHA  renames Service_Handoff_ABI;
+      package DHA  renames Desktop_Handoff_ABI;
+      package HIPC renames CuBit.Handles.IPC;
+      use type SHA.Decode_Status;
+      use type Memory_Object_ABI.Outcome;
+
+      Handoff_Reply_OK  : constant Unsigned_32 := 16#F000#;
+      Handoff_Reply_Err : constant Unsigned_32 := 16#F001#;
+
+      procedure Close_Standby_Capsule is
+         Ignore_Close : Boolean;
+      begin
+         if MO.Valid (handoffStandbyCapsule) then
+            Ignore_Close := MO.Close (handoffStandbyCapsule);
+            handoffStandbyCapsule := MO.No_Memory;
+         end if;
+      end Close_Standby_Capsule;
+
+      procedure Reply_Status (OK : Boolean; W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0; W2 : Unsigned_64 := 0) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then Handoff_Reply_OK else Handoff_Reply_Err),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := W0;
+         Ans.words (1) := W1;
+         Ans.words (2) := W2;
+         Ignore := reply (from, Ans);
+      end Reply_Status;
+   begin
+      handled := False;
+      if request.tag.label /= SHA.Op_Handoff_Export
+        and then request.tag.label /= SHA.Op_Handoff_Adopt
+        and then request.tag.label /= SHA.Op_Handoff_Resume
+        and then request.tag.label /= SHA.Op_Handoff_Commit
+      then
+         return;
+      end if;
+      handled := True;
+
+      --  Fail-closed: only System-domain coordinator (procmgr) may drive handoff.
+      if from = No_Process or else request.senderDomain /= Domain_Identities.System_Domain then
+         Reply_Status (False);
+         return;
+      end if;
+
+      if request.tag.label = SHA.Op_Handoff_Export then
+         declare
+            Quiesced    : Boolean := False;
+            Win_Count   : Natural := 0;
+            Z_Count     : Natural := 0;
+            Disp_Len    : constant Natural := DHA.Display_Meta_Bytes;
+            Wins_Len    : Natural := 0;
+            Z_Len       : Natural := 0;
+            Off_Disp    : constant Natural := SHA.Header_Bytes + 3 * SHA.Section_Entry_Bytes;
+            Off_Wins    : Natural := 0;
+            Off_Z       : Natural := 0;
+            Total_Bytes : Natural := 0;
+            Alloc_Pages : Unsigned_64 := 0;
+            Cap         : MO.Memory := MO.No_Memory;
+            Map_Addr    : System.Address := System.Null_Address;
+            MO_St       : Memory_Object_ABI.Outcome;
+            Ignore_MO   : Memory_Object_ABI.Outcome;
+            Ignore_Cl   : Boolean;
+         begin
+            if not SHA.Admits_Mutations (handoffPhase) then
+               Reply_Status (False);
+               return;
+            end if;
+            SHA.Enter_Quiesced_Standby (handoffPhase, Quiesced);
+            if not Quiesced then
+               Reply_Status (False);
+               return;
+            end if;
+            Close_Standby_Capsule;
+
+            if store /= null then
+               for I in store.Surfaces'Range loop
+                  if store.Surfaces (I).used and then Win_Count < DHA.Max_Windows then
+                     Win_Count := Win_Count + 1;
+                     if Z_Count < DHA.Max_Windows then
+                        Z_Count := Z_Count + 1;
+                     end if;
+                  end if;
+               end loop;
+            end if;
+
+            Wins_Len := Win_Count * DHA.Window_Record_Bytes;
+            Z_Len    := Z_Count * 8;
+            Off_Wins := Off_Disp + ((Disp_Len + 7) / 8) * 8;
+            Off_Z    := Off_Wins + ((Wins_Len + 7) / 8) * 8;
+            Total_Bytes := Off_Z + ((Z_Len + 7) / 8) * 8;
+            if Total_Bytes > SHA.Max_Capsule_Bytes then
+               SHA.Resume_From_Standby (handoffPhase, Quiesced);
+               Reply_Status (False);
+               return;
+            end if;
+
+            Alloc_Pages := Unsigned_64 ((Total_Bytes + 4095) / 4096);
+            MO_St := MO.Create
+              (Self => MO.Own_Process, Pages => Memory_Object_ABI.Page_Count (Alloc_Pages),
+               Writable => True, Item => Cap, Grant => True);
+            if MO_St /= Memory_Object_ABI.Done then
+               SHA.Resume_From_Standby (handoffPhase, Quiesced);
+               Reply_Status (False);
+               return;
+            end if;
+            MO_St := MO.Map (Cap, Writable => True, Address => Map_Addr);
+            if MO_St /= Memory_Object_ABI.Done or else Map_Addr = System.Null_Address then
+               Ignore_Cl := MO.Close (Cap);
+               SHA.Resume_From_Standby (handoffPhase, Quiesced);
+               Reply_Status (False);
+               return;
+            end if;
+
+            declare
+               Buf : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr : SHA.Capsule_Header :=
+                 (Magic         => SHA.Capsule_Magic,
+                  ABI_Major_Ver => SHA.ABI_Major,
+                  ABI_Minor_Ver => SHA.ABI_Minor,
+                  Service_Kind  => SHA.Service_Desktop,
+                  Digest_Alg    => SHA.Digest_Alg_SHA384,
+                  Flags         => 0,
+                  Generation    => (if request.words (0) /= 0 then request.words (0) else handoffGeneration + 1),
+                  Total_Bytes   => Unsigned_64 (Total_Bytes),
+                  Section_Count => 3,
+                  Dir_Offset    => SHA.Header_Bytes,
+                  Source_PID    => 0,
+                  Timestamp_Ms  => CuBit.Monotonic.Milliseconds,
+                  Digest        => SHA.Zero_Digest);
+               Meta : DHA.Display_Meta;
+               Sec_Flags : Unsigned_32 := DHA.Sec_Flag_Domain_Borders or DHA.Sec_Flag_Capture_Redaction;
+               W_Pos : Natural := Off_Wins;
+               Z_Pos : Natural := Off_Z;
+               Written_Wins : Natural := 0;
+               Written_Z    : Natural := 0;
+               type Byte_Seq_Ptr is access SPARKNaCl.Byte_Seq;
+               procedure Free_Seq is new Ada.Unchecked_Deallocation
+                 (SPARKNaCl.Byte_Seq, Byte_Seq_Ptr);
+               Copy : Byte_Seq_Ptr := new SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+            begin
+               Buf := [others => 0];
+               if Desktop_Trust_Domains.OS_Verify_Available then
+                  Sec_Flags := Sec_Flags or DHA.Sec_Flag_Trusted_Path_Active;
+               end if;
+               Meta :=
+                 (Next_Surface_Id  => nextSurfaceId,
+                  Focus_Surface_Id => focusSurface,
+                  Shell_Surface_Id => internalShellSurface,
+                  Screen_Width     => Unsigned_32 (Natural'Max (1, primaryBounds.w)),
+                  Screen_Height    => Unsigned_32 (Natural'Max (1, primaryBounds.h)),
+                  Scale_Percent    => 100,
+                  Theme_Mode       => 0,
+                  Pointer_X        => Unsigned_32 (cursorX),
+                  Pointer_Y        => Unsigned_32 (cursorY),
+                  Window_Count     => Unsigned_32 (Win_Count),
+                  ZOrder_Count     => Unsigned_32 (Z_Count),
+                  Security_Flags   => Sec_Flags);
+
+               --  Section directory: Display, Windows, ZOrder.
+               SHA.Encode_Section_Entry
+                 (Buf, 0,
+                  (Kind => DHA.Sec_Desktop_Display, Version => DHA.Section_Version_V1, Flags => 0,
+                   Offset => Unsigned_64 (Off_Disp), Length => Unsigned_64 (Disp_Len)));
+               SHA.Encode_Section_Entry
+                 (Buf, 1,
+                  (Kind => DHA.Sec_Desktop_Windows, Version => DHA.Section_Version_V1, Flags => 0,
+                   Offset => Unsigned_64 (Off_Wins), Length => Unsigned_64 (Wins_Len)));
+               SHA.Encode_Section_Entry
+                 (Buf, 2,
+                  (Kind => DHA.Sec_Desktop_ZOrder, Version => DHA.Section_Version_V1, Flags => 0,
+                   Offset => Unsigned_64 (Off_Z), Length => Unsigned_64 (Z_Len)));
+
+               DHA.Encode_Display_Meta (Buf, Off_Disp, Meta);
+
+               if store /= null then
+                  for I in store.Surfaces'Range loop
+                     exit when Written_Wins >= Win_Count;
+                     declare
+                        S : Surface renames store.Surfaces (I);
+                     begin
+                        if S.used then
+                           declare
+                              W : DHA.Window_Record :=
+                                (Surface_Id      => S.id,
+                                 Owner_PID       => To_Word (S.owner),
+                                 Owner_Domain    => Domain_Identities.To_Word (S.ownerDomain),
+                                 X               => Unsigned_32 (S.x),
+                                 Y               => Unsigned_32 (S.y),
+                                 W               => Unsigned_32 (S.w),
+                                 H               => Unsigned_32 (S.h),
+                                 Restore_X       => Unsigned_32 (S.restoreX),
+                                 Restore_Y       => Unsigned_32 (S.restoreY),
+                                 Restore_W       => Unsigned_32 (S.restoreW),
+                                 Restore_H       => Unsigned_32 (S.restoreH),
+                                 Min_W           => Unsigned_32 (S.minW),
+                                 Min_H           => Unsigned_32 (S.minH),
+                                 Max_W           => Unsigned_32 (S.maxW),
+                                 Max_H           => Unsigned_32 (S.maxH),
+                                 State_Flags     =>
+                                   (if S.minimized then DHA.Win_Flag_Minimized else 0)
+                                   or (if S.maximized then DHA.Win_Flag_Maximized else 0)
+                                   or (if S.publicationMode then DHA.Win_Flag_Publication else 0)
+                                   or (if S.ringFrames then DHA.Win_Flag_Ring_Frames else 0)
+                                   or (if S.bufferAttached then DHA.Win_Flag_Buffer_Attached else 0),
+                                 Window_Flags    => S.windowFlags,
+                                 Serial          => S.serial,
+                                 Task_Order      => S.taskOrder,
+                                 Buffer_W        => Unsigned_32 (S.bufferW),
+                                 Buffer_H        => Unsigned_32 (S.bufferH),
+                                 Buffer_Pitch    => Unsigned_32 (S.bufferPitch),
+                                 Buffer_Format   => Unsigned_32 (S.bufferFormat and 16#FFFF_FFFF#),
+                                 App_Kind        => Unsigned_8 (App_Kind'Pos (S.appKind)),
+                                 Title_Length    => Natural'Min (S.titleLen, DHA.Max_Title_Bytes),
+                                 Title           => [others => ' '],
+                                 Identity_Length => Natural'Min (S.appIdentityLength, DHA.Max_Identity_Bytes),
+                                 App_Identity    => [others => ' ']);
+                           begin
+                              if W.Title_Length > 0 then
+                                 W.Title (1 .. W.Title_Length) := S.titleBytes (1 .. W.Title_Length);
+                              end if;
+                              if W.Identity_Length > 0 then
+                                 W.App_Identity (1 .. W.Identity_Length) := S.appIdentity (1 .. W.Identity_Length);
+                              end if;
+                              DHA.Encode_Window_Record (Buf, W_Pos, W);
+                              W_Pos := W_Pos + DHA.Window_Record_Bytes;
+                              Written_Wins := Written_Wins + 1;
+                              if Written_Z < Z_Count then
+                                 SHA.Write_LE64 (Buf, Z_Pos, S.id);
+                                 Z_Pos := Z_Pos + 8;
+                                 Written_Z := Written_Z + 1;
+                              end if;
+                           end;
+                        end if;
+                     end;
+                  end loop;
+               end if;
+
+               --  Encode header with zeroed digest, hash full capsule (FIPS 180-4 SHA-384), re-encode header.
+               SHA.Encode_Header (Buf, Hdr);
+               for I in 0 .. Total_Bytes - 1 loop
+                  Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+               end loop;
+               SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+               Free_Seq (Copy);
+               for I in SHA.Digest_Index loop
+                  Hdr.Digest (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+               end loop;
+               SHA.Encode_Header (Buf, Hdr);
+            end;
+
+            Ignore_MO := MO.Unmap (Cap);
+            handoffStandbyCapsule := Cap;
+            handoffGeneration := (if request.words (0) /= 0 then request.words (0) else handoffGeneration + 1);
+
+            declare
+               Rep : Message := NULL_MESSAGE;
+               Res : HIPC.Reply_Result;
+               pragma Unreferenced (Res);
+            begin
+               Rep.tag := (label => Handoff_Reply_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               Rep.words (0) := Unsigned_64 (Total_Bytes);
+               Rep.words (1) := Unsigned_64 (Win_Count);
+               Rep.words (2) := Unsigned_64 (Z_Count);
+               Res := HIPC.Reply_With
+                 (from, Rep, [1 => HIPC.Copied (MO.Copy (Cap, (Read => True, Grant => True, others => False)))]);
+            end;
+         end;
+         return;
+
+      elsif request.tag.label = SHA.Op_Handoff_Adopt then
+         declare
+            Cap_Bytes : constant Unsigned_64 := request.words (0);
+            Rec       : constant HIPC.Received_Handles := HIPC.Take_Offered (from, 1);
+            Acc       : HIPC.Accepted_Memory;
+            Cap       : MO.Memory := MO.No_Memory;
+            Map_Addr  : System.Address := System.Null_Address;
+            MO_St     : Memory_Object_ABI.Outcome;
+            Ignore_MO : Memory_Object_ABI.Outcome;
+            Ignore_Cl : Boolean;
+            Adopted   : Boolean := False;
+            Win_Restored : Unsigned_64 := 0;
+         begin
+            if Rec.Count = 1 and then Cap_Bytes >= SHA.Header_Bytes and then Cap_Bytes <= SHA.Max_Capsule_Bytes then
+               Acc := HIPC.Accept_Memory (HIPC.Carried_At (Rec, 1));
+               if Acc.OK then
+                  Cap := Acc.Value;
+                  MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+                  if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+                     declare
+                        Total_N : constant Natural := Natural (Cap_Bytes);
+                        Buf     : SHA.Byte_Buffer (0 .. Total_N - 1) with Import, Address => Map_Addr;
+                        Hdr     : SHA.Capsule_Header;
+                        Dir     : SHA.Section_Directory;
+                        St      : SHA.Decode_Status;
+                        Calc    : SHA.Digest_Bytes;
+                        type Byte_Seq_Ptr is access SPARKNaCl.Byte_Seq;
+                        procedure Free_Seq is new Ada.Unchecked_Deallocation
+                          (SPARKNaCl.Byte_Seq, Byte_Seq_Ptr);
+                        Copy    : Byte_Seq_Ptr := new SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_N - 1));
+                        Dig     : SPARKTLSCrypto.Hashing.SHA384.Digest;
+                        Meta    : DHA.Display_Meta;
+                        Has_Meta : Boolean := False;
+                        Meta_OK  : Boolean := False;
+                        Win_OK   : Boolean := True;
+                        Wins    : DHA.Window_Array (1 .. DHA.Max_Windows) := [others => <>];
+                        Z_Ids   : DHA.ZOrder_Array (1 .. DHA.Max_Windows) := [others => 0];
+                        Win_Cnt : Natural := 0;
+                        Z_Cnt   : Natural := 0;
+                        Valid_Tree : Boolean := False;
+                     begin
+                        SHA.Decode_Header (Buf, Hdr, St);
+                        if St = SHA.Status_OK
+                          and then Hdr.Service_Kind = SHA.Service_Desktop
+                          and then Hdr.Total_Bytes = Cap_Bytes
+                        then
+                           for I in 0 .. Total_N - 1 loop
+                              if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                                 Copy (SPARKNaCl.N32 (I)) := 0;
+                              else
+                                 Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                              end if;
+                           end loop;
+                           SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+                           for I in SHA.Digest_Index loop
+                              Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                           end loop;
+                           if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                              SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                              if St = SHA.Status_OK then
+                                 for S_Idx in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                                    declare
+                                       Ent : SHA.Section_Entry renames Dir (S_Idx);
+                                       Off : constant Natural := Natural (Ent.Offset);
+                                       Len : constant Natural := Natural (Ent.Length);
+                                    begin
+                                       if Ent.Kind = DHA.Sec_Desktop_Display and then Len >= DHA.Display_Meta_Bytes then
+                                          DHA.Decode_Display_Meta (Buf, Off, Meta, Meta_OK);
+                                          Has_Meta := Meta_OK;
+                                       elsif Ent.Kind = DHA.Sec_Desktop_Windows then
+                                          Win_Cnt := Natural'Min (Len / DHA.Window_Record_Bytes, DHA.Max_Windows);
+                                          for W_I in 1 .. Win_Cnt loop
+                                             declare
+                                                Item_OK : Boolean;
+                                             begin
+                                                DHA.Decode_Window_Record
+                                                  (Buf, Off + (W_I - 1) * DHA.Window_Record_Bytes, Wins (W_I), Item_OK);
+                                                if not Item_OK then
+                                                   Win_OK := False;
+                                                end if;
+                                             end;
+                                          end loop;
+                                       elsif Ent.Kind = DHA.Sec_Desktop_ZOrder then
+                                          Z_Cnt := Natural'Min (Len / 8, DHA.Max_Windows);
+                                          for Z_I in 1 .. Z_Cnt loop
+                                             Z_Ids (Z_I) := SHA.Read_LE64 (Buf, Off + (Z_I - 1) * 8);
+                                          end loop;
+                                       end if;
+                                    end;
+                                 end loop;
+
+                                 if Has_Meta and then Win_OK
+                                   and then Natural (Meta.Window_Count) = Win_Cnt
+                                   and then Natural (Meta.ZOrder_Count) = Z_Cnt
+                                   and then DHA.Window_Tree_Consistent
+                                     (Meta, Wins (1 .. Win_Cnt), Z_Ids (1 .. Z_Cnt))
+                                 then
+                                    Valid_Tree := True;
+                                 end if;
+                              end if;
+                           end if;
+                        end if;
+                        Free_Seq (Copy);
+
+                        if Valid_Tree then
+                           --  Grow surface table if needed, then restore full window tree & focus.
+                           declare
+                              Grown : Boolean := True;
+                           begin
+                              if store = null or else store.Last + 1 < Win_Cnt then
+                                 if Win_Cnt > 0 and then Win_Cnt <= MAX_SURFACES then
+                                    resizeSurfaceTables (Win_Cnt, Grown);
+                                 end if;
+                              end if;
+                              if Grown and then store /= null then
+                                 for I in store.Surfaces'Range loop
+                                    store.Surfaces (I) := (others => <>);
+                                    store.Channels (I) := (others => <>);
+                                 end loop;
+                                 nextSurfaceId        := Unsigned_64'Max (nextSurfaceId, Meta.Next_Surface_Id);
+                                 focusSurface         := Meta.Focus_Surface_Id;
+                                 internalShellSurface := Meta.Shell_Surface_Id;
+                                 if Meta.Pointer_X < Unsigned_32 (Natural'Max (1, primaryBounds.w)) then
+                                    cursorX := Natural (Meta.Pointer_X);
+                                 end if;
+                                 if Meta.Pointer_Y < Unsigned_32 (Natural'Max (1, primaryBounds.h)) then
+                                    cursorY := Natural (Meta.Pointer_Y);
+                                 end if;
+                                 --  Place windows back-to-front in capsule Z-order.
+                                 declare
+                                    Slot_Pos : Natural := 0;
+                                 begin
+                                    for Z_I in 1 .. Z_Cnt loop
+                                       for W_I in 1 .. Win_Cnt loop
+                                          if Wins (W_I).Surface_Id = Z_Ids (Z_I) and then Slot_Pos <= store.Last then
+                                             declare
+                                                W : DHA.Window_Record renames Wins (W_I);
+                                                S : Surface renames store.Surfaces (SurfaceIndex (Slot_Pos));
+                                                C : SurfaceInputChannel renames store.Channels (SurfaceIndex (Slot_Pos));
+                                             begin
+                                                S.used         := True;
+                                                S.id           := W.Surface_Id;
+                                                S.owner        := From_Word (W.Owner_PID);
+                                                S.ownerDomain  := Domain_Identities.From_Word (W.Owner_Domain);
+                                                S.x            := Natural (W.X);
+                                                S.y            := Natural (W.Y);
+                                                S.w            := Natural (W.W);
+                                                S.h            := Natural (W.H);
+                                                S.restoreX     := Natural (W.Restore_X);
+                                                S.restoreY     := Natural (W.Restore_Y);
+                                                S.restoreW     := Natural (W.Restore_W);
+                                                S.restoreH     := Natural (W.Restore_H);
+                                                S.minW         := Natural (W.Min_W);
+                                                S.minH         := Natural (W.Min_H);
+                                                S.maxW         := Natural (W.Max_W);
+                                                S.maxH         := Natural (W.Max_H);
+                                                S.minimized    := (W.State_Flags and DHA.Win_Flag_Minimized) /= 0;
+                                                S.maximized    := (W.State_Flags and DHA.Win_Flag_Maximized) /= 0;
+                                                S.flags        := SURFACE_FLAG_WINDOW;
+                                                S.windowFlags  := W.Window_Flags;
+                                                S.serial       := W.Serial;
+                                                S.taskOrder    := W.Task_Order;
+                                                S.bufferW      := Natural (W.Buffer_W);
+                                                S.bufferH      := Natural (W.Buffer_H);
+                                                S.bufferPitch  := Natural (W.Buffer_Pitch);
+                                                S.bufferFormat := Unsigned_64 (W.Buffer_Format);
+                                                S.titleLen     := Natural'Min (W.Title_Length, DP.Maximum_Window_Title);
+                                                if S.titleLen > 0 then
+                                                   S.titleBytes (1 .. S.titleLen) := W.Title (1 .. S.titleLen);
+                                                end if;
+                                                S.appIdentityLength :=
+                                                  Natural'Min (W.Identity_Length, CuBit.App_Names.Maximum_Identity_Bytes);
+                                                if S.appIdentityLength > 0 then
+                                                   S.appIdentity (1 .. S.appIdentityLength) :=
+                                                     W.App_Identity (1 .. S.appIdentityLength);
+                                                end if;
+                                                S.dirty          := True;
+                                                S.describeWanted := True;
+                                                S.described      := False;
+                                                refreshStripe (S);
+                                                C.target := S.id;
+                                                queueConfigure (S.id, Unsigned_64 (S.w), Unsigned_64 (S.h));
+                                                Slot_Pos := Slot_Pos + 1;
+                                                Win_Restored := Win_Restored + 1;
+                                             end;
+                                             exit;
+                                          end if;
+                                       end loop;
+                                    end loop;
+                                 end;
+                                 handoffGeneration := Hdr.Generation;
+                                 handoffPhase := SHA.Phase_Running;
+                                 scheduleRedrawRect (primaryBounds);
+                                 Adopted := True;
+                                 Desktop_Logs.Write
+                                   ("desktop: HOTSWAP-001.4 adopted SHA-384 compositor capsule (windows=" &
+                                    Decimal (Win_Restored) & ")" & LF);
+                              end if;
+                           end;
+                        end if;
+                     end;
+                     Ignore_MO := MO.Unmap (Cap);
+                  end if;
+                  Ignore_Cl := MO.Close (Cap);
+               end if;
+            end if;
+            Reply_Status (Adopted, Win_Restored, focusSurface, nextSurfaceId);
+         end;
+         return;
+
+      elsif request.tag.label = SHA.Op_Handoff_Resume then
+         declare
+            Resumed : Boolean := False;
+         begin
+            SHA.Resume_From_Standby (handoffPhase, Resumed);
+            Close_Standby_Capsule;
+            Reply_Status (Resumed, handoffGeneration, focusSurface, 0);
+         end;
+         return;
+
+      elsif request.tag.label = SHA.Op_Handoff_Commit then
+         declare
+            Committed : Boolean := False;
+         begin
+            SHA.Commit_Cutover (handoffPhase, Committed);
+            Close_Standby_Capsule;
+            if Committed then
+               handoffCommitRequested := True;
+            end if;
+            Reply_Status (Committed, handoffGeneration, 0, 0);
+         end;
+         return;
+      end if;
+   end handleDesktopHandoff;
+
    procedure handleRequest (from : Process_ID; request : Message) is
       replyMsg : Message := NULL_MESSAGE;
       ignore   : Unsigned_64;
@@ -14039,6 +14714,17 @@ procedure main is
       use type DP.Protocol_Revision;
       use type DP.Operation;
    begin
+      --  HOTSWAP-001.4: Stateful compositor handoff (System-domain only).
+      declare
+         Handoff_Handled : Boolean := False;
+      begin
+         handleDesktopHandoff (from, request, Handoff_Handled);
+         if Handoff_Handled then
+            statsRequests := statsRequests + 1;
+            return;
+         end if;
+      end;
+
       --  An input driver opening a source ring (IPC-009), then a window
       --  opening its surface ring (Compositor_Surface_Ring).
       declare
@@ -14127,6 +14813,7 @@ procedure main is
             if Desktop_Trust_Domains.Is_Locked
               or else osSealPairOpen
               or else Desktop_Agent_Consent.Prompt_Visible
+              or else Desktop_Gatekeeper.Is_Open (gatekeeperModal)
             then
                --  SEC-027.4: Full-frame redact across ALL outputs when locked
                --  or showing security prompts (never limited to primaryBounds).
@@ -14934,7 +15621,10 @@ procedure main is
             end if;
 
          when OP_SURFACE_CREATE =>
-           if not desktopStarted and then not replayingDeferred then
+            if not Service_Handoff_ABI.Admits_Mutations (handoffPhase) then
+               replyMsg := CuBit.Desktop_Messages.From_Wire
+                 (DP.Encode_Creation_Result ((Status => DP.Bad_State)));
+            elsif not desktopStarted and then not replayingDeferred then
             declare
                saved : constant CuBit.Handles.IPC.Saved_Reply := CuBit.Handles.IPC.Save_Reply;
                Kept : Boolean := False;
@@ -16132,11 +16822,30 @@ procedure main is
             end;
          when Desktop_Settings.Snapshots =>
             declare
+               use type Desktop_Settings.Snapshot_Action;
+               Snap_Act     : constant Desktop_Settings.Snapshot_Action := settingsView.Pending_Snap_Action;
                Snap_Changed : Boolean := False;
             begin
-               Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
-               if Snap_Changed then
-                  damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+               if Snap_Act in Desktop_Settings.Snap_Action_Switch | Desktop_Settings.Snap_Action_Rollback then
+                  --  TRUST-001.2: require OS-to-User Reverse-TOTP confirmation
+                  --  before switching or rolling back the live system snapshot.
+                  settingsView.Pending_Snap_Action := Desktop_Settings.Snap_No_Action;
+                  gatekeeperSnapSurface := Index;
+                  gatekeeperSnapAction := Snap_Act;
+                  Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
+                  Desktop_Gatekeeper.Open_System_Switch
+                    (S        => gatekeeperModal,
+                     Title    => (if Snap_Act = Desktop_Settings.Snap_Action_Rollback
+                                  then "Confirm System Rollback"
+                                  else "Confirm System Snapshot Switch"),
+                     Subtitle => "Verify this 6-digit OS code matches your authenticator before switching.",
+                     Chain    => settingsView.Trust_Chain);
+                  damage := unionRect (damage, primaryBounds);
+               else
+                  Desktop_Snapshots.Handle_Action (settingsView, Snap_Changed);
+                  if Snap_Changed then
+                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+                  end if;
                end if;
             end;
       end case;
@@ -18431,6 +19140,36 @@ procedure main is
          return;
       end if;
 
+      if Desktop_Gatekeeper.Is_Open (gatekeeperModal) then
+         dismissTip;
+         declare
+            B        : constant Rect := primaryBounds;
+            Changed  : Boolean := False;
+            Resolved : Desktop_Gatekeeper.Action := Desktop_Gatekeeper.Act_None;
+            use type Desktop_Gatekeeper.Action;
+         begin
+            Desktop_Gatekeeper.Handle_Pointer
+              (S        => gatekeeperModal,
+               Screen   => (B.x, B.y, B.w, B.h),
+               X        => cursorX,
+               Y        => cursorY,
+               Pressed  => leftDown and then not leftWasDown,
+               Released => (not leftDown) and then leftWasDown,
+               Changed  => Changed,
+               Resolved => Resolved);
+            if Resolved /= Desktop_Gatekeeper.Act_None then
+               resolveGatekeeperAction (Resolved);
+            elsif Changed then
+               damage := unionRect (damage, primaryBounds);
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
       if Desktop_Agent_Consent.Prompt_Visible then
          dismissTip;
          declare
@@ -19247,6 +19986,7 @@ procedure main is
         or else osSealPairOpen
         or else authorityModalOpen
         or else Desktop_Agent_Consent.Prompt_Visible
+        or else Desktop_Gatekeeper.Is_Open (gatekeeperModal)
       then
          return KR.Apps_Menu;
       elsif key in UIK.Left_Super | UIK.Right_Super then
@@ -19699,6 +20439,19 @@ procedure main is
                   closeAuthorityModal;
                   scheduleRedrawRect (primaryBounds);
                end if;
+            elsif not release and then Desktop_Gatekeeper.Is_Open (gatekeeperModal) then
+               declare
+                  Changed  : Boolean := False;
+                  Resolved : Desktop_Gatekeeper.Action := Desktop_Gatekeeper.Act_None;
+                  use type Desktop_Gatekeeper.Action;
+               begin
+                  Desktop_Gatekeeper.Handle_Key (gatekeeperModal, key, Changed, Resolved);
+                  if Resolved /= Desktop_Gatekeeper.Act_None then
+                     resolveGatekeeperAction (Resolved);
+                  elsif Changed then
+                     scheduleRedrawRect (primaryBounds);
+                  end if;
+               end;
             elsif not release and then Desktop_Agent_Consent.Prompt_Visible then
                if key = UIK.Digit_1 then
                   Desktop_Agent_Consent.Toggle_Checkbox (Desktop_Agent_Consent.Scope_Build_Test);
@@ -22014,6 +22767,10 @@ begin
                   if Diagnostic_Requests < Unsigned_64'Last then Diagnostic_Requests := Diagnostic_Requests + 1; end if;
                   handleRequest (from, msg);
                   noteTiming (Request_Dispatch, Started);
+                  if handoffCommitRequested then
+                     Desktop_Logs.Write ("desktop: handoff committed; releasing display" & LF);
+                     running := False;
+                  end if;
                end;
                requestsTaken := True;
                DB.Charge_Request (Batch);
@@ -22319,6 +23076,18 @@ begin
                      scheduleRedrawRect (inflateRect (agentConsentCardRect, 4));
                   end if;
                end;
+            elsif Desktop_Gatekeeper.Is_Open (gatekeeperModal) then
+               declare
+                  wasSec  : constant Natural := Desktop_Trust_Domains.OS_Verify_Seconds_Left;
+                  wasCode : constant String := Desktop_Trust_Domains.OS_Verify_Code_Text;
+               begin
+                  Desktop_Trust_Domains.Refresh_OS_Verify (curMonotonic);
+                  if Desktop_Trust_Domains.OS_Verify_Seconds_Left /= wasSec
+                    or else Desktop_Trust_Domains.OS_Verify_Code_Text /= wasCode
+                  then
+                     scheduleRedrawRect (primaryBounds);
+                  end if;
+               end;
             end if;
          end;
          --  Input, requests and presentation are done for this turn;
@@ -22365,6 +23134,7 @@ begin
               not Desktop_Trust_Domains.Is_Locked and then
               not osSealPairOpen and then
               not Desktop_Agent_Consent.Prompt_Visible and then
+              not Desktop_Gatekeeper.Is_Open (gatekeeperModal) and then
               DN.Toast_Due (notifications) = DN.Never and then
               not Desktop_Capture.Marked and then
               TTP.Next_Deadline (tipState) = TTP.NEVER and then
@@ -22434,7 +23204,8 @@ begin
                      then nextDueMs := flashDue; end if;
                      if (Desktop_Trust_Domains.Is_Locked
                          or else osSealPairOpen
-                         or else Desktop_Agent_Consent.Prompt_Visible)
+                         or else Desktop_Agent_Consent.Prompt_Visible
+                         or else Desktop_Gatekeeper.Is_Open (gatekeeperModal))
                        and then now < Unsigned_64'Last - 1_000
                      then
                         if nextDueMs = 0 or else now + 1_000 < nextDueMs then

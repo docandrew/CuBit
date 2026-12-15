@@ -516,9 +516,16 @@ is
         Inline,
         Post => To_Integer(P2Va'Result) >= LINEAR_BASE;
 
+    -- Physical offset from the link-time load address (KERNEL_PHYS = 0x10_0000):
+    -- 0 on cold boot, New_Phys_Base - 0x10_0000 on hot-swap. Defined in
+    -- boot.asm (.data) and written before adainit runs so Ada elaboration
+    -- never overwrites it and Mem_mgr's kernel section subtypes see it.
+    Kernel_Phys_Delta : PhysAddress
+        with Import, Convention => C, External_Name => "cubit_kernel_phys_delta";
+
     ---------------------------------------------------------------------------
-    -- K2P - Kernel to Virtual address conversion for physical mem mapped into
-    -- the kernel's text/data/bss area.
+    -- K2P - Kernel virtual address to physical address conversion for the
+    -- kernel's text/rodata/data/bss area (accounting for Kernel_Phys_Delta).
     --
     -- @param kernAddr : A virtual address in the kernel-mapped region.
     ---------------------------------------------------------------------------
@@ -529,6 +536,14 @@ is
     function K2P (kernAddr : in System.Address) return PhysAddress with
         Inline,
         Pre => To_Integer(kernAddr) >= KERNEL_BASE;
+
+    ---------------------------------------------------------------------------
+    -- P2K - Physical address to kernel higher-half virtual address conversion
+    -- (inverse of K2P for pages belonging to the running kernel image).
+    ---------------------------------------------------------------------------
+    function P2K (physAddr : in PhysAddress) return VirtAddress with
+        Inline,
+        Pre => physAddr >= Kernel_Phys_Delta;
 
     ---------------------------------------------------------------------------
     -- Virtual mem constants and addresses

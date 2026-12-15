@@ -29,6 +29,12 @@ with CuBit.Handles.Control;
 with CuBit.Handles.Devices;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
+with CuBit.Service_Replacement;
+with Memory_Object_ABI;
+with Service_Handoff_ABI;
+with Root_Handoff_ABI;
+with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA384;
 with CuBit.Memory_Loans;
 with CuBit.Owned_Reservations;
 with System_Publications;
@@ -2344,6 +2350,11 @@ procedure main is
    function Attach_Storage
      (Which : Fs_Attachments.Device; Driver : DL.Child;
       Ordinal : Fs_Attachments.Device_Ordinal := 0) return Boolean;
+   --  HOTSWAP-001.3: live block-driver hot-swap helpers.
+   function Flush_Filesystem_Volumes return Boolean;
+   function Rebind_Storage
+     (Which : Fs_Attachments.Device; Driver : DL.Child;
+      Ordinal : Fs_Attachments.Device_Ordinal := 0) return Boolean;
    --  The same, offering Copy of the driver's endpoint (a write-badged one
    --  for the system disk).
    function Attach_Storage_With
@@ -2360,6 +2371,41 @@ procedure main is
       end if;
       return Attach_Storage_With (Which, Ordinal, H.Copy (DL.Mailbox (Driver), H.Read_Write));
    end Attach_Storage;
+
+   function Flush_Filesystem_Volumes return Boolean is
+      Request : Message :=
+        (tag => (label => Fs_Attachments.Flush_Label, length => 0,
+                 protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0, words => [others => 0], senderDomain => <>);
+      Reply : MessageTag;
+   begin
+      if not H.Valid (Filesystem_Endpoint) then
+         return False;
+      end if;
+      Reply := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+      return Reply.label = REPLY_OK;
+   end Flush_Filesystem_Volumes;
+
+   function Rebind_Storage
+     (Which : Fs_Attachments.Device; Driver : DL.Child;
+      Ordinal : Fs_Attachments.Device_Ordinal := 0) return Boolean
+   is
+      Request : Message :=
+        (tag => (label => Fs_Attachments.Rebind_Label, length => Fs_Attachments.Rebind_Words,
+                 protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words => [Fs_Attachments.Device_Code (Which), Unsigned_64 (Ordinal), 0, 0],
+         senderDomain => <>);
+      Reply : MessageTag;
+   begin
+      if Driver = DL.No_Child or else not H.Valid (Filesystem_Endpoint) then
+         return False;
+      end if;
+      Reply := IPC.Call_With
+        (Filesystem_Endpoint, Request, CuBit.Monotonic.Milliseconds + 5_000,
+         [IPC.Copied (H.Copy (DL.Mailbox (Driver), H.Read_Write))], 0).Tag;
+      return Reply.label = REPLY_OK;
+   end Rebind_Storage;
 
    --  The attach call itself, waiting until Deadline at most.
    function Offer_Storage
@@ -9355,7 +9401,11 @@ begin
             --  Trust Domain root control (CTX-001, Domain_ABI): procmgr is its
             --  sole policy-plane holder. devmgr never calls it.
             Domain_Root =>
-              DL.Place (C, H.Copy (Root.Domain_Root, Read_Write_Grant)));
+              DL.Place (C, H.Copy (Root.Domain_Root, Read_Write_Grant)),
+            --  Hot-swappable kernel upgrade authority (Kernel_Upgrade_ABI):
+            --  procmgr holds it and delegates it to com.cubit.snapshots.
+            Kernel_Upgrade =>
+              DL.Place (C, H.Copy (Root.Kernel_Upgrade_Root, Read_Write_Grant)));
       begin
          if not LC.Process_Handles_Well_Formed (Handles) then
             debugPrint ("devmgr: procmgr handles incomplete; boot denied" & LF);
@@ -10851,6 +10901,584 @@ begin
                          senderDomain => <>));
                end if;
             end if;
+         end;
+      elsif msg.tag.label = CuBit.Service_Replacement.Handoff_Swap_NVMe_Operation then
+         --  HOTSWAP-001.3: Live stateful NVMe block-driver hot-swap + zero-handle-loss
+         --  filesystem.svc endpoint rebind (System-domain procmgr-only).
+         declare
+            package MO renames CuBit.Handles.Memory_Objects;
+            package SHA renames Service_Handoff_ABI;
+            use type Memory_Object_ABI.Outcome;
+
+            Wanted_Ord    : constant Natural := Natural (Unsigned_64'Min (msg.words (0), 255));
+            Saved_Rep     : constant IPC.Saved_Reply := IPC.Save_Reply;
+            Slot_Idx      : Natural := 0;
+            Old_Child     : DL.Child := DL.No_Child;
+            Old_PID       : Process_ID := No_Process;
+            New_Child     : DL.Child := DL.No_Child;
+            New_PID       : Process_ID := No_Process;
+            No_Handles    : constant IPC.Sent_Handles (1 .. 0) := [others => <>];
+            Cap           : MO.Memory := MO.No_Memory;
+            Cap_Bytes     : Unsigned_64 := 0;
+            Cap_Adopted   : Boolean := False;
+            Swapped_OK    : Boolean := False;
+            Stage         : Unsigned_64 := 0;
+            Ignore_MO     : Memory_Object_ABI.Outcome;
+            Ignore_Close  : Boolean;
+            Ignore_Sleep  : Unsigned_64;
+         begin
+            if procmgrPID /= No_Process and then from = procmgrPID
+              and then msg.senderDomain = Domain_Identities.System_Domain
+            then
+               for I in 1 .. inventoryCount loop
+                  if Bound_To (I, "nvme.drv")
+                    and then Ordinal_Of (I, "nvme.drv") = Wanted_Ord
+                    and then instances (I).PID /= No_Process
+                  then
+                     Slot_Idx := I;
+                     exit;
+                  end if;
+               end loop;
+            end if;
+
+            if Slot_Idx /= 0 then
+               Stage := 1;
+               Old_Child := instances (Slot_Idx).Child;
+               Old_PID   := instances (Slot_Idx).PID;
+
+               --  1. Flush all dirty filesystem blocks before quiescing old nvme.drv.
+               if Flush_Filesystem_Volumes then
+                  Stage := 2;
+                  --  2. Quiesce old nvme.drv and export FIPS 180-4 SHA-384 controller capsule.
+                  declare
+                     Exp_Req : Message :=
+                       (tag => (label => SHA.Op_Handoff_Export, length => 1,
+                                protocol => 0, ipc => <>, reserved => 0),
+                        authorityTag => 0, words => [0 => 1, others => 0], senderDomain => <>);
+                     Exp_Res : constant IPC.Call_Result :=
+                       IPC.Call_With (DL.Mailbox (Old_Child), Exp_Req,
+                                      CuBit.Monotonic.Milliseconds + 5_000, No_Handles, 1);
+                  begin
+                     if Exp_Res.Answered and then Exp_Res.Tag.label = REPLY_OK
+                       and then Exp_Res.Received.Count = 1
+                     then
+                        Cap_Bytes := Exp_Req.words (0);
+                        declare
+                           Acc : constant IPC.Accepted_Memory :=
+                             IPC.Accept_Memory (IPC.Carried_At (Exp_Res.Received, 1));
+                        begin
+                           if Acc.OK then
+                              Cap := Acc.Value;
+                              if MO.Adopt (Cap) = Memory_Object_ABI.Done then
+                                 Cap_Adopted := True;
+                              end if;
+                           end if;
+                        end;
+                     end if;
+                  end;
+
+                  if Cap_Adopted then
+                     Stage := 3;
+                     --  3. Retire old nvme.drv cleanly so its PCI IOMMU domain,
+                     --     DMA allocation, and MSI-X vectors release before successor starts.
+                     Close_Message_Interrupts (instances (Slot_Idx).Interrupts);
+                     declare
+                        Com_Req : Message :=
+                          (tag => (label => SHA.Op_Handoff_Commit, length => 0,
+                                   protocol => 0, ipc => <>, reserved => 0),
+                           authorityTag => 0, words => [others => 0], senderDomain => <>);
+                        Com_Tag : MessageTag;
+                        pragma Unreferenced (Com_Tag);
+                     begin
+                        Com_Tag := capCall (DL.Mailbox (Old_Child), Com_Req, CuBit.Monotonic.Milliseconds + 5_000);
+                     end;
+                     for Wait_Try in 1 .. 200 loop
+                        exit when Wanted_Ord = 0 and then Registered_Driver (DRIVER_NVME) /= Old_PID;
+                        Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                     end loop;
+                     Ignore_Sleep := CuBit.Waits.Sleep_For (50);
+
+                     Stage := 4;
+                     --  4. Spawn fresh successor nvme.drv (new PID, fresh DMA + IOMMU + MSI-X).
+                     New_Child := spawnFromBootStorage ("nvme.drv");
+                     New_PID := PID_Of (New_Child);
+                     if New_PID /= No_Process then
+                        instances (Slot_Idx).Child := New_Child;
+                        instances (Slot_Idx).PID := New_PID;
+                        steerInterrupts (New_Child, "nvme.drv");
+                        setupNvme (Slot_Idx);
+                        if Wanted_Ord /= 0 then
+                           DL.Withhold (New_Child, "registration");
+                        end if;
+                        Give_Logstore (New_Child, Next_Log_Issuance);
+                        if DL.Start (New_Child) then
+                           Stage := 5;
+                           declare
+                              use CuBit.NVMe_Control;
+                              Cfg : Message :=
+                                (tag => (label => Operation'Enum_Rep
+                                           (if instances (Slot_Idx).Interrupts.Mode /= Polled
+                                            then Configure_Interrupts else Configure_Polled),
+                                         length => 0, protocol => 0, ipc => <>, reserved => 0),
+                                 authorityTag => 0, words => [others => 0], senderDomain => <>);
+                              Resp : MessageTag;
+                           begin
+                              Resp := capCall (DL.Mailbox (New_Child), Cfg, CuBit.Monotonic.Milliseconds + 5_000);
+                              if Resp.label = REPLY_OK then
+                                 Open_Message_Interrupts (instances (Slot_Idx).Interrupts);
+                              else
+                                 Close_Message_Interrupts (instances (Slot_Idx).Interrupts);
+                              end if;
+                           end;
+
+                           Stage := 6;
+                           declare
+                              Rdy_Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 3_000;
+                              Rdy_OK       : Boolean := False;
+                              Got_Msg      : Boolean := False;
+                              R_Sender     : Process_ID;
+                              R_Msg        : Message;
+                              Ignore_R     : Unsigned_64;
+                           begin
+                              while CuBit.Monotonic.Milliseconds < Rdy_Deadline loop
+                                 Poll_Service_Request (R_Sender, R_Msg, Got_Msg);
+                                 if Got_Msg then
+                                    if R_Sender = New_PID
+                                      and then not
+                                        (R_Msg.tag.label = CuBit.Late_Introduction.Await_Request
+                                         and then R_Msg.authorityTag = CuBit.Late_Introduction.Introducer_Tag)
+                                    then
+                                       Ignore_R := reply (R_Sender, NULL_MESSAGE);
+                                       Rdy_OK := R_Msg.tag.label = OP_READY;
+                                       exit;
+                                    else
+                                       Answer_Startup_Message (R_Sender, R_Msg);
+                                    end if;
+                                 else
+                                    Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                                 end if;
+                              end loop;
+
+                              if Rdy_OK then
+                                 Stage := 7;
+                                 --  5. Hand adopted SHA-384 controller capsule to successor
+                                 --     to verify hardware identity (BAR0, blocks, sector size, BDF).
+                                 declare
+                                    Adp_Req : Message :=
+                                      (tag => (label => SHA.Op_Handoff_Adopt, length => 2,
+                                               protocol => 0, ipc => <>, reserved => 0),
+                                       authorityTag => 0,
+                                       words => [0 => Cap_Bytes, 1 => 1, others => 0],
+                                       senderDomain => <>);
+                                    Adp_Res : constant IPC.Call_Result :=
+                                      IPC.Call_With
+                                        (DL.Mailbox (New_Child), Adp_Req,
+                                         CuBit.Monotonic.Milliseconds + 5_000,
+                                         [1 => IPC.Copied (MO.Copy (Cap, H.Read_Only))], 0);
+                                 begin
+                                    if Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK then
+                                       Stage := 8;
+                                       --  6. Atomically rebind filesystem.svc onto successor nvme.drv
+                                       --     with zero dropped open file handles!
+                                       if Rebind_Storage (Fs_Attachments.NVMe_Device, New_Child,
+                                                          Fs_Attachments.Device_Ordinal (Wanted_Ord))
+                                       then
+                                          Stage := 9;
+                                          Swapped_OK := True;
+                                          Warnings.Inform
+                                            ("devmgr: LIVE NVMe hot-swap complete (old pid=" &
+                                             Decimal (Natural (To_Word (Old_PID) and 16#FFFF_FFFF#)) &
+                                             ", new pid=" &
+                                             Decimal (Natural (To_Word (New_PID) and 16#FFFF_FFFF#)) &
+                                             ", filesystem rebound with zero dropped handles)");
+                                       end if;
+                                    end if;
+                                 end;
+                              end if;
+                           end;
+                        end if;
+                     end if;
+                  end if;
+               end if;
+            end if;
+
+            if MO.Valid (Cap) then
+               if Cap_Adopted then
+                  Ignore_MO := MO.Unadopt (Cap);
+               end if;
+               Ignore_Close := MO.Close (Cap);
+            end if;
+
+            declare
+               Ans : constant Message :=
+                 (tag => (label => (if Swapped_OK then REPLY_OK else CuBit.Devices.REPLY_ERROR),
+                          length => 3, protocol => 0, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [0 => To_Word (Old_PID), 1 => To_Word (New_PID), 2 => Stage, others => 0],
+                  senderDomain => <>);
+            begin
+               if Saved_Rep.Saved then
+                  declare
+                     Answered_OK : constant Boolean := IPC.Answer (Saved_Rep.Handle, Ans);
+                     pragma Unreferenced (Answered_OK);
+                  begin
+                     null;
+                  end;
+               else
+                  ret := reply (from, Ans);
+               end if;
+            end;
+         end;
+      elsif msg.tag.label = CuBit.Service_Replacement.Handoff_Swap_Devmgr_Service_Operation then
+         --  HOTSWAP-001.5 / 001.6: Universal live hot-swap & self-export verification
+         --  for devmgr-managed services (System-domain procmgr-only):
+         --    words(0) = 2 -> live netmgr.svc hot-swap (SHA-384 Net_Handoff_ABI capsule
+         --                    export -> MO.Adopt -> commit -> respawn -> Op_Handoff_Adopt)
+         --    words(0) = 3 -> devmgr.svc self-export SHA-384 Root_Handoff_ABI capsule
+         --                    + SPARK-proved Devmgr_Bindings_Consistent verification
+         declare
+            package MO  renames CuBit.Handles.Memory_Objects;
+            package SHA renames Service_Handoff_ABI;
+            package RHA renames Root_Handoff_ABI;
+            use type Memory_Object_ABI.Outcome, SHA.Decode_Status;
+
+            Target_Id    : constant Unsigned_64 := msg.words (0);
+            Saved_Rep    : constant IPC.Saved_Reply := IPC.Save_Reply;
+            No_Handles   : constant IPC.Sent_Handles (1 .. 0) := [others => <>];
+            OK_Res       : Boolean := False;
+            W0           : Unsigned_64 := 0;
+            W1           : Unsigned_64 := 0;
+            Stage        : Unsigned_64 := 0;
+            Ignore_MO    : Memory_Object_ABI.Outcome;
+            Ignore_Close : Boolean;
+            Ignore_Sleep : Unsigned_64;
+         begin
+            if procmgrPID /= No_Process and then from = procmgrPID
+              and then msg.senderDomain = Domain_Identities.System_Domain
+            then
+               if Target_Id = 2 and then netmgrPID /= No_Process then
+                  --  LIVE netmgr.svc HOT-SWAP
+                  declare
+                     Old_Child   : constant DL.Child := netmgrChild;
+                     Old_PID     : constant Process_ID := netmgrPID;
+                     New_Child   : DL.Child := DL.No_Child;
+                     New_PID     : Process_ID := No_Process;
+                     Cap         : MO.Memory := MO.No_Memory;
+                     Cap_Bytes   : Unsigned_64 := 0;
+                     Cap_Adopted : Boolean := False;
+                  begin
+                     W0 := To_Word (Old_PID);
+                     Stage := 1;
+                     --  1. Export SHA-384 Net_Handoff_ABI capsule from live netmgr.svc.
+                     declare
+                        Exp_Req : Message :=
+                          (tag => (label => SHA.Op_Handoff_Export, length => 1,
+                                   protocol => 0, ipc => <>, reserved => 0),
+                           authorityTag => 0, words => [0 => 1, others => 0], senderDomain => <>);
+                        Exp_Res : constant IPC.Call_Result :=
+                          IPC.Call_With (DL.Mailbox (Old_Child), Exp_Req,
+                                         CuBit.Monotonic.Milliseconds + 5_000, No_Handles, 1);
+                     begin
+                        if Exp_Res.Answered and then Exp_Res.Tag.label = REPLY_OK
+                          and then Exp_Res.Received.Count = 1
+                        then
+                           Cap_Bytes := Exp_Req.words (0);
+                           declare
+                              Acc : constant IPC.Accepted_Memory :=
+                                IPC.Accept_Memory (IPC.Carried_At (Exp_Res.Received, 1));
+                           begin
+                              if Acc.OK then
+                                 Cap := Acc.Value;
+                                 if MO.Adopt (Cap) = Memory_Object_ABI.Done then
+                                    Cap_Adopted := True;
+                                 end if;
+                              end if;
+                           end;
+                        end if;
+                     end;
+
+                     if Cap_Adopted then
+                        Stage := 2;
+                        --  2. Commit & retire old netmgr.svc cleanly (without revoking capsule).
+                        declare
+                           Com_Req : Message :=
+                             (tag => (label => SHA.Op_Handoff_Commit, length => 0,
+                                      protocol => 0, ipc => <>, reserved => 0),
+                              authorityTag => 0, words => [others => 0], senderDomain => <>);
+                           Com_Tag : MessageTag;
+                           pragma Unreferenced (Com_Tag);
+                        begin
+                           Com_Tag := capCall (DL.Mailbox (Old_Child), Com_Req, CuBit.Monotonic.Milliseconds + 5_000);
+                        end;
+                        for Wait_Try in 1 .. 200 loop
+                           exit when Registered_Driver (DRIVER_NETMGR) /= Old_PID;
+                           Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                        end loop;
+                        Ignore_Sleep := CuBit.Waits.Sleep_For (25);
+
+                        Stage := 3;
+                        --  3. Spawn fresh successor netmgr.svc with identical scopes & handles.
+                        New_Child := spawnFromBootStorage ("netmgr.svc");
+                        New_PID := PID_Of (New_Child);
+                        W1 := To_Word (New_PID);
+                        if New_PID /= No_Process then
+                           if netstackPID /= No_Process then
+                              DL.Give (New_Child, "netstack",
+                                H.Badged (DL.Mailbox (netstackChild), H.Read_Write,
+                                          CuBit.Network_Authority.Manager_Authority_Tag));
+                           else
+                              DL.Withhold (New_Child, "netstack");
+                           end if;
+                           sendDeclaredConfigScopes (New_Child, "netmgr.svc");
+                           Give_Logstore (New_Child, Netmgr_Log_Issuance);
+                           if DL.Start (New_Child) then
+                              Stage := 4;
+                              declare
+                                 Rdy_Deadline : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + 3_000;
+                                 Rdy_OK       : Boolean := False;
+                                 Got_Msg      : Boolean := False;
+                                 R_Sender     : Process_ID;
+                                 R_Msg        : Message;
+                                 Ignore_R     : Unsigned_64;
+                              begin
+                                 while CuBit.Monotonic.Milliseconds < Rdy_Deadline loop
+                                    Poll_Service_Request (R_Sender, R_Msg, Got_Msg);
+                                    if Got_Msg then
+                                       if R_Sender = New_PID
+                                         and then not
+                                           (R_Msg.tag.label = CuBit.Late_Introduction.Await_Request
+                                            and then R_Msg.authorityTag = CuBit.Late_Introduction.Introducer_Tag)
+                                       then
+                                          Ignore_R := reply (R_Sender, NULL_MESSAGE);
+                                          Rdy_OK := R_Msg.tag.label = OP_READY;
+                                          exit;
+                                       else
+                                          Answer_Startup_Message (R_Sender, R_Msg);
+                                       end if;
+                                    else
+                                       Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                                    end if;
+                                 end loop;
+
+                                 if Rdy_OK then
+                                    Stage := 5;
+                                    DL.Provide (Unsigned_32 (DRIVER_NETMGR), DL.Mailbox (New_Child));
+                                    netmgrChild := New_Child;
+                                    netmgrPID := New_PID;
+                                    --  4. Hand adopted SHA-384 Net_Handoff_ABI capsule to successor!
+                                    declare
+                                       Adp_Req : Message :=
+                                         (tag => (label => SHA.Op_Handoff_Adopt, length => 1,
+                                                  protocol => 0, ipc => <>, reserved => 0),
+                                          authorityTag => 0,
+                                          words => [0 => Cap_Bytes, others => 0],
+                                          senderDomain => <>);
+                                       Adp_Res : constant IPC.Call_Result :=
+                                         IPC.Call_With
+                                           (DL.Mailbox (New_Child), Adp_Req,
+                                            CuBit.Monotonic.Milliseconds + 5_000,
+                                            [1 => IPC.Copied (MO.Copy (Cap, H.Read_Only))], 0);
+                                    begin
+                                       if Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK then
+                                          Stage := 6;
+                                          OK_Res := True;
+                                          Warnings.Inform
+                                            ("devmgr: LIVE netmgr.svc hot-swap complete (old pid=" &
+                                             Decimal (Natural (To_Word (Old_PID) and 16#FFFF_FFFF#)) &
+                                             ", new pid=" &
+                                             Decimal (Natural (To_Word (New_PID) and 16#FFFF_FFFF#)) &
+                                             ", SHA-384 Net_Handoff_ABI adopted=OK)");
+                                       end if;
+                                    end;
+                                 end if;
+                              end;
+                           end if;
+                        end if;
+                     end if;
+
+                     if MO.Valid (Cap) then
+                        if Cap_Adopted then
+                           Ignore_MO := MO.Unadopt (Cap);
+                        end if;
+                        Ignore_Close := MO.Close (Cap);
+                     end if;
+                  end;
+
+               elsif Target_Id = 3 then
+                  --  HOTSWAP-001.6: Self-export live devmgr PCI device bindings into a
+                  --  FIPS 180-4 SHA-384 Root_Handoff_ABI capsule & prove consistency!
+                  declare
+                     Items : RHA.Binding_Array (1 .. RHA.Max_Bindings) := [others => <>];
+                     B_Cnt : Natural := 0;
+                     Cap   : MO.Memory := MO.No_Memory;
+                     Map_A : System.Address := System.Null_Address;
+                     MO_St : Memory_Object_ABI.Outcome;
+                     Off_B : constant Natural := SHA.Header_Bytes + SHA.Section_Entry_Bytes;
+                     B_Len : Natural := 0;
+                     Tot_B : Natural := 0;
+                     Pgs   : Memory_Object_ABI.Page_Count := 1;
+                  begin
+                     Stage := 1;
+                     for I in 1 .. inventoryCount loop
+                        exit when B_Cnt >= RHA.Max_Bindings;
+                        if deviceBindings (I).Kind = DI.Bound
+                          and then deviceBindings (I).Driver <= Devmgr_Bindings.Index.Count
+                        then
+                           declare
+                              D_Name : constant String := Devmgr_Bindings.Name_Of (deviceBindings (I).Driver);
+                              L      : constant Natural := Natural'Min (D_Name'Length, RHA.Max_Driver_Name);
+                              Mode_B : constant Unsigned_8 :=
+                                (case instances (I).Interrupts.Mode is
+                                    when Polled    => 0,
+                                    when MSI_Mode  => 1,
+                                    when MSIX_Mode => 2);
+                           begin
+                              if L > 0 and then inventory (I).location.slot <= 31
+                                and then inventory (I).location.func <= 7
+                              then
+                                 B_Cnt := B_Cnt + 1;
+                                 Items (B_Cnt) :=
+                                   (PCI_Bus        => inventory (I).location.bus,
+                                    PCI_Slot       => inventory (I).location.slot,
+                                    PCI_Func       => inventory (I).location.func,
+                                    Interrupt_Mode => Mode_B,
+                                    Ordinal        => Unsigned_16 (Ordinal_Of (I, D_Name)),
+                                    Flags          => (if instances (I).PID /= No_Process then 1 else 0),
+                                    Driver_PID     => To_Word (instances (I).PID),
+                                    BAR0_Phys      => 0,
+                                    Name_Length    => L,
+                                    Driver_Name    => [others => ' ']);
+                                 Items (B_Cnt).Driver_Name (1 .. L) :=
+                                   D_Name (D_Name'First .. D_Name'First + L - 1);
+                              end if;
+                           end;
+                        end if;
+                     end loop;
+
+                     B_Len := B_Cnt * RHA.Binding_Record_Bytes;
+                     Tot_B := Off_B + ((B_Len + 7) / 8) * 8;
+                     Pgs   := Memory_Object_ABI.Page_Count ((Tot_B + 4095) / 4096);
+                     W0    := Unsigned_64 (B_Cnt);
+                     W1    := Unsigned_64 (Tot_B);
+                     Stage := 2;
+
+                     MO_St := MO.Create (MO.Own_Process, Pgs, Writable => True, Item => Cap, Grant => True);
+                     if MO_St = Memory_Object_ABI.Done then
+                        MO_St := MO.Map (Cap, Writable => True, Address => Map_A);
+                        if MO_St = Memory_Object_ABI.Done and then Map_A /= System.Null_Address then
+                           Stage := 3;
+                           declare
+                              Buf  : SHA.Byte_Buffer (0 .. Tot_B - 1) with Import, Address => Map_A;
+                              Hdr  : SHA.Capsule_Header :=
+                                (Magic         => SHA.Capsule_Magic,
+                                 ABI_Major_Ver => SHA.ABI_Major,
+                                 ABI_Minor_Ver => SHA.ABI_Minor,
+                                 Service_Kind  => SHA.Service_Devmgr,
+                                 Digest_Alg    => SHA.Digest_Alg_SHA384,
+                                 Flags         => 0,
+                                 Generation    => 1,
+                                 Total_Bytes   => Unsigned_64 (Tot_B),
+                                 Section_Count => 1,
+                                 Dir_Offset    => SHA.Header_Bytes,
+                                 Source_PID    => To_Word (myPID),
+                                 Timestamp_Ms  => CuBit.Monotonic.Milliseconds,
+                                 Digest        => SHA.Zero_Digest);
+                              Copy : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Tot_B - 1));
+                              Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+                              D_Hdr  : SHA.Capsule_Header;
+                              D_Dir  : SHA.Section_Directory;
+                              D_St   : SHA.Decode_Status;
+                              D_Calc : SHA.Digest_Bytes;
+                              D_It   : RHA.Binding_Array (1 .. RHA.Max_Bindings) := [others => <>];
+                              D_N    : Natural := 0;
+                              D_All  : Boolean := True;
+                           begin
+                              Buf := [others => 0];
+                              SHA.Encode_Section_Entry
+                                (Buf, 0, (Kind => RHA.Sec_Devmgr_Bindings, Version => RHA.Section_Version_V1, Flags => 0,
+                                          Offset => Unsigned_64 (Off_B), Length => Unsigned_64 (B_Len)));
+                              for I in 1 .. B_Cnt loop
+                                 RHA.Encode_Device_Binding (Buf, Off_B + (I - 1) * RHA.Binding_Record_Bytes, Items (I));
+                              end loop;
+                              SHA.Encode_Header (Buf, Hdr);
+                              for I in 0 .. Tot_B - 1 loop
+                                 Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                              end loop;
+                              SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+                              for I in SHA.Digest_Index loop
+                                 Hdr.Digest (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                              end loop;
+                              SHA.Encode_Header (Buf, Hdr);
+
+                              Stage := 4;
+                              SHA.Decode_Header (Buf, D_Hdr, D_St);
+                              if D_St = SHA.Status_OK and then D_Hdr.Service_Kind = SHA.Service_Devmgr
+                                and then D_Hdr.Total_Bytes = Unsigned_64 (Tot_B)
+                              then
+                                 for I in 0 .. Tot_B - 1 loop
+                                    if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                                       Copy (SPARKNaCl.N32 (I)) := 0;
+                                    else
+                                       Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                                    end if;
+                                 end loop;
+                                 SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+                                 for I in SHA.Digest_Index loop
+                                    D_Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                                 end loop;
+                                 if SHA.Digests_Equal (D_Hdr.Digest, D_Calc) then
+                                    SHA.Decode_And_Validate_Directory (Buf, D_Hdr, D_Dir, D_St);
+                                    if D_St = SHA.Status_OK and then D_Hdr.Section_Count = 1 then
+                                       D_N := Natural'Min
+                                         (Natural (D_Dir (0).Length) / RHA.Binding_Record_Bytes, RHA.Max_Bindings);
+                                       for I in 1 .. D_N loop
+                                          declare
+                                             OK_I : Boolean;
+                                          begin
+                                             RHA.Decode_Device_Binding
+                                               (Buf, Natural (D_Dir (0).Offset) + (I - 1) * RHA.Binding_Record_Bytes,
+                                                D_It (I), OK_I);
+                                             if not OK_I then D_All := False; end if;
+                                          end;
+                                       end loop;
+                                       if D_All and then RHA.Devmgr_Bindings_Consistent (D_It (1 .. D_N)) then
+                                          Stage := 5;
+                                          OK_Res := True;
+                                          Warnings.Inform
+                                            ("devmgr: HOTSWAP-001.6 self-export SHA-384 Root_Handoff_ABI verified (bindings=" &
+                                             Decimal (D_N) & ", bytes=" & Decimal (Tot_B) & ")");
+                                       end if;
+                                    end if;
+                                 end if;
+                              end if;
+                           end;
+                           Ignore_MO := MO.Unmap (Cap);
+                        end if;
+                        Ignore_Close := MO.Close (Cap);
+                     end if;
+                  end;
+               end if;
+            end if;
+
+            declare
+               Ans : constant Message :=
+                 (tag => (label => (if OK_Res then REPLY_OK else CuBit.Devices.REPLY_ERROR),
+                          length => 3, protocol => 0, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [0 => W0, 1 => W1, 2 => Stage, others => 0],
+                  senderDomain => <>);
+            begin
+               if Saved_Rep.Saved then
+                  declare
+                     Answered_OK : constant Boolean := IPC.Answer (Saved_Rep.Handle, Ans);
+                     pragma Unreferenced (Answered_OK);
+                  begin
+                     null;
+                  end;
+               else
+                  ret := reply (from, Ans);
+               end if;
+            end;
          end;
       elsif msg.tag.label = CuBit.Devices.OP_XHCI_DIAGNOSTICS then
          declare

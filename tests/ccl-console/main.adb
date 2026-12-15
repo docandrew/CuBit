@@ -19,6 +19,7 @@ with CCL_Console_Bindings;
 with CCL.Units;
 with CCL_File_Bindings;
 with CCL_Authority_Bindings;
+with CCL_Trust_Bindings;
 with CCL_Process_Bindings;
 with CCL_Wifi_Bindings;
 with Ada.Directories;
@@ -1068,6 +1069,14 @@ begin
              "authority prelude alias lowers to (authority.self)");
       Check (CCL.Interactive.Lower ("authority 42", Has_Here => False) = "(authority.of 42)",
              "authority <pid> prelude alias lowers to (authority.of <pid>)");
+      Check (CCL.Interactive.Lower ("trust", Has_Here => False) = "(trust.kernel)",
+             "trust prelude alias lowers to (trust.kernel)");
+      Check (CCL.Interactive.Lower ("trust clock.svc", Has_Here => False) = "(trust.of ""clock.svc"")",
+             "trust <target> prelude alias lowers to (trust.of <target>)");
+      Check (CCL.Interactive.Lower ("signers", Has_Here => False) = "(trust.signers)",
+             "signers prelude alias lowers to (trust.signers)");
+      Check (CCL.Interactive.Lower ("signer boot-ca", Has_Here => False) = "(trust.signer ""boot-ca"")",
+             "signer <id> prelude alias lowers to (trust.signer <id>)");
    end;
 
    --  First-class CuBit.UI.Node_Graphs & Rich Node Interaction showcase + tests:
@@ -1089,6 +1098,8 @@ begin
       begin
          if CCL_Authority_Bindings.Handles (Binding) then
             CCL_Authority_Bindings.Invoke (Binding, Argument, Reply);
+         elsif CCL_Trust_Bindings.Handles (Binding) then
+            CCL_Trust_Bindings.Invoke (Binding, Argument, Reply);
          else
             CCL_File_Bindings.Invoke (Binding, Argument, Reply);
          end if;
@@ -1133,6 +1144,8 @@ begin
       Check (Installed, "rich graph test fs.* installed");
       CCL_Authority_Bindings.Install (Rich_Catalog, Rich_Grants, Installed);
       Check (Installed, "rich graph test authority.* installed");
+      CCL_Trust_Bindings.Install (Rich_Catalog, Rich_Grants, Installed);
+      Check (Installed, "rich graph test trust.* installed");
       Initialize (Rich_View, Rich_Catalog);
 
       --  Build a rich multi-branch DAG:
@@ -1886,6 +1899,69 @@ begin
             begin
                Check (Has_Sub (ZD, "revoked") or else Has_Sub (ZD, "Ingress"),
                       "zone-wipe revokes named zone (" & ZD & ")");
+            end;
+
+            --  TRUST-001.3: Strongly typed Trust_Chain & Trusted_CA in CCL Console
+            --  Switch to a clean sheet in Transcript mode to verify and render
+            --  both `trust` (3D beveled Trust_Chain cards) and `cas` (Trusted_CA table)!
+            CCL_Console_Shell.Switch_Sheet (Shell, 3);
+            Run_S ("trust");
+            declare
+               TC_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
+            begin
+               Check (Has_Sub (TC_Res, "Trust_Chain")
+                      and then Has_Sub (TC_Res, "CuBitOS Kernel")
+                      and then Has_Sub (TC_Res, "Trust_Status.Trusted"),
+                      "trust prelude returns typed Trust_Chain (" & TC_Res & ")");
+            end;
+
+            Run_S ("(field (trust.kernel) status)");
+            declare
+               St_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
+            begin
+               Check (Has_Sub (St_Res, "Trust_Status.Trusted"),
+                      "typed field access (field (trust.kernel) status) works (" & St_Res & ")");
+            end;
+
+            Run_S ("signers");
+            declare
+               Signers_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
+            begin
+               Check (Has_Sub (Signers_Res, "CuBitOS Boot Signing Authority")
+                      and then Has_Sub (Signers_Res, "CuBitOS Official Release Key"),
+                      "signers prelude returns typed (List Trusted_Signer) (" & Signers_Res & ")");
+            end;
+
+            Run_S ("signer boot-ca");
+            declare
+               Signer_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
+            begin
+               Check (Has_Sub (Signer_Res, "CuBitOS Boot Signing Authority")
+                      and then Has_Sub (Signer_Res, "RSA-2048"),
+                      "signer boot-ca returns single typed Trusted_Signer (" & Signer_Res & ")");
+            end;
+
+            --  Capture real rendered CCL Console screenshot showing 3D beveled
+            --  Trust_Chain cards (`trust`) + Trusted_Signer table (`signers`) in Console mode!
+            declare
+               Trust_View : View_State;
+               procedure T_Handle is new Handle (Exec_R, Now);
+               procedure Run_T (Source : String) is
+               begin
+                  for C of Source loop
+                     T_Handle (Trust_View, (Kind => Text_Input, Character_Value => C, others => <>),
+                               Submitted, Redraw);
+                  end loop;
+                  T_Handle (Trust_View, (Kind => Run, others => <>), Submitted, Redraw);
+               end Run_T;
+            begin
+               Initialize (Trust_View, Rich_Catalog);
+               Run_T ("trust");
+               Draw (Trust_View, Canvas, Bounds);
+               Save ("console-trust-chain");
+               Run_T ("signers");
+               Draw (Trust_View, Canvas, Bounds);
+               Save ("console-trust-live");
             end;
          end;
       end;

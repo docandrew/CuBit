@@ -1,14 +1,14 @@
 # CuBit Stage 2 Init
 (startup v1
-  (start "logstore.svc")
-  (start "clock.svc")
+  (start "logstore.svc" (replace graceful))
+  (start "clock.svc" (replace transparent))
   # Approves timesync's declared scope: outbound UDP port 123 and DNS.
-  (start "timesync.svc" (network approve-declared))
+  (start "timesync.svc" (network approve-declared) (replace transparent))
   # Approves tls.svc's declared scope: outbound TCP with DNS. Clients still
   # need their own tls-scope names.
-  (start "tls.svc" (network approve-declared))
-  (start "display.svc")
+  (start "tls.svc" (network approve-declared) (replace transparent))
+  (start "display.svc" (replace graceful))
   # Dictionary, thesaurus and spelling for the apps and CCL (docs/lexicon.md).
-  (start "lexicon.svc")
+  (start "lexicon.svc" (replace transparent))
   (start "shell.app")
 )

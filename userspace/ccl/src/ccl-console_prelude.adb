@@ -175,6 +175,7 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
       return V = "ls" or else V = "cd" or else V = "pwd" or else V = "cat"
         or else V = "ps" or else V = "logs" or else V = "metrics"
         or else V = "zones" or else V = "authority"
+        or else V = "trust" or else V = "signers" or else V = "signer"
         or else V = "dns" or else V = "wifi" or else V = "power"
         or else V = "gpu" or else V = "time" or else V = "build"
         or else V = "ccl-build" or else V = "run"
@@ -266,6 +267,16 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
          else
             Emit ("(authority.of " & R & ")", Result, Length, Matched);
          end if;
+      elsif Verb = "trust" then
+         if R'Length = 0 then
+            Emit ("(trust.kernel)", Result, Length, Matched);
+         else
+            Emit ("(trust.of " & Quote (R) & ")", Result, Length, Matched);
+         end if;
+      elsif Verb = "signers" and then R'Length = 0 then
+         Emit ("(trust.signers)", Result, Length, Matched);
+      elsif Verb = "signer" and then R'Length > 0 then
+         Emit ("(trust.signer " & Quote (R) & ")", Result, Length, Matched);
       elsif Verb = "logs" then
          if R'Length = 0 then
             Emit ("(logs.recent ""desktop"")", Result, Length, Matched);
@@ -452,6 +463,7 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
       "  pwd              -> here / (fs.home)        cat <path>   -> (fs.read Excerpt)" & ASCII.LF &
       "  ps               -> (proc.list)             logs [svc]   -> (logs.recent svc)" & ASCII.LF &
       "  zones / zone <n> -> live Trust Zones & 5-W  authority [pid] -> 5-W effective authority" & ASCII.LF &
+      "  trust [target]   -> (trust.kernel/.of)      signers / signer <id> -> trusted signers" & ASCII.LF &
       "  zone-create/pause/resume/wipe/export <name> -> declarative Trust Zone admin CLI" & ASCII.LF &
       "  build <comp>     -> (programs.build ...)    run <path>   -> (programs.run ...)" & ASCII.LF &
       "  generations      -> (snapshots.list)        snapshot-show N -> (snapshots.show N)" & ASCII.LF &

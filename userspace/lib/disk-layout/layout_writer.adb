@@ -546,4 +546,44 @@ is
       end if;
    end Write_Disk;
 
+   procedure Write_ESP_In_Place
+     (Shape : Disk_Shape; Layout : Install_Layout;
+      ESP_Files : Install_Tree.Tree; Result : out Write_Result;
+      Reached : out Install_Steps.Step)
+     with Refined_Global => (In_Out => (ESP_Layout, Scratch))
+   is
+      Durable : Boolean;
+
+      procedure Step (Next : Install_Steps.Step) is
+      begin
+         Reached := Next;
+         Enter (Next);
+      end Step;
+   begin
+      Step (Install_Steps.Writing_ESP);
+      ESP_Body (Writing, Shape, Layout, ESP_Files, Result);
+      if Result = Written then
+         Step (Install_Steps.Verifying_ESP);
+         Flush (Durable);
+         ESP_Body (Verifying, Shape, Layout, ESP_Files, Result);
+         if Result = Written and then not Durable then
+            Result := Device_Failed;
+         end if;
+      end if;
+      if Result = Written then
+         Step (Install_Steps.Making_Bootable);
+         Boot_Sectors (Shape, Layout, Result);
+      end if;
+      if Result = Written then
+         Step (Install_Steps.Flushing);
+         Flush (Durable);
+         Result := (if Durable then Written else Device_Failed);
+      end if;
+      if Result = Written then
+         Step (Install_Steps.Done);
+      elsif Reached = Install_Steps.Flushing then
+         Reached := Install_Steps.Making_Bootable;
+      end if;
+   end Write_ESP_In_Place;
+
 end Layout_Writer;

@@ -262,4 +262,60 @@ is
         return pool.paddedSize;
     end Storage_Size;
 
+    procedure Export_Slab (pool : in Slab; Snap : out Hot_Swap_Slab)
+      with SPARK_Mode => Off
+    is
+        use type System.Address;
+        Head : constant System.Address := pool.freeList'Address;
+    begin
+        Snap.Num_Free    := pool.numFree;
+        Snap.Block_Order := pool.blockOrder;
+        Snap.Blocks      := pool.blocks;
+        Snap.Num_Blocks  := pool.numBlocks;
+        Snap.Obj_Size    := pool.objSize;
+        Snap.Alignment   := pool.alignment;
+        Snap.Padded_Size := pool.paddedSize;
+        Snap.Initialized := pool.initialized;
+        if not pool.initialized or else pool.numFree = 0 or else pool.freeList.next = Head then
+            Snap.First_Free := System.Null_Address;
+            Snap.Last_Free  := System.Null_Address;
+        else
+            Snap.First_Free := pool.freeList.next;
+            Snap.Last_Free  := pool.freeList.prev;
+        end if;
+    end Export_Slab;
+
+    procedure Adopt_Slab (pool : in out Slab; Snap : in Hot_Swap_Slab)
+      with SPARK_Mode => Off
+    is
+        use type System.Address;
+        Head : constant System.Address := pool.freeList'Address;
+    begin
+        Spinlocks.Initialize (pool.mutex);
+        pool.numFree     := Snap.Num_Free;
+        pool.blockOrder  := Snap.Block_Order;
+        pool.blocks      := Snap.Blocks;
+        pool.numBlocks   := Snap.Num_Blocks;
+        pool.objSize     := Snap.Obj_Size;
+        pool.alignment   := Snap.Alignment;
+        pool.paddedSize  := Snap.Padded_Size;
+        pool.initialized := Snap.Initialized;
+        if not Snap.Initialized or else Snap.Num_Free = 0
+          or else Snap.First_Free = System.Null_Address
+        then
+            pool.freeList.next := Head;
+            pool.freeList.prev := Head;
+        else
+            pool.freeList.next := Snap.First_Free;
+            pool.freeList.prev := Snap.Last_Free;
+            declare
+                First_Node : FreeNode with Import, Address => Snap.First_Free;
+                Last_Node  : FreeNode with Import, Address => Snap.Last_Free;
+            begin
+                First_Node.prev := Head;
+                Last_Node.next  := Head;
+            end;
+        end if;
+    end Adopt_Slab;
+
 end SlabAllocator;

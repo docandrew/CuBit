@@ -18,7 +18,7 @@ package CCL.Binding_Blocks with Pure, SPARK_Mode is
      (Host_Clock, Config, Log, Images, Console, Files, Processes, Programs,
       Lexicon, Calc, Install, Wifi, Config_Values, Llm, Secrets, Agent, Display, Bible,
       Machine, Metrics, Debug, Power, Net, Archive, Git, Graphics, Snapshots, Authority,
-      IPC_Dynamic);
+      IPC_Dynamic, Trust);
    --  20 is reserved for the ACPI Power block. Machine is machine.*
    --  (power.svc's power-off and halt, PWR-003). Metrics is metrics.*
    --  (metrics.svc's series store, MET-002). Debug is debug.* (the debugger
@@ -34,7 +34,7 @@ package CCL.Binding_Blocks with Pure, SPARK_Mode is
       Install => 13, Wifi => 14, Config_Values => 15, Llm => 16, Secrets => 17,
       Agent => 18, Display => 19, Bible => 21, Machine => 22, Metrics => 23, Debug => 24,
       Power => 25, Net => 26, Archive => 27, Git => 28, Graphics => 29, Snapshots => 30,
-      Authority => 31, IPC_Dynamic => 32);
+      Authority => 31, IPC_Dynamic => 32, Trust => 33);
 
    BLOCK_WIDTH : constant := 16#1_0000#;
 

@@ -17,6 +17,7 @@ with CCL_Power_Bindings;
 with CCL_Graphics_Bindings;
 with CCL_Snapshot_Bindings;
 with CCL_Authority_Bindings;
+with CCL_Trust_Bindings;
 with CCL_Metric_Bindings;
 with CCL_Agent_Bindings;
 with CCL_Process_Bindings;
@@ -70,6 +71,7 @@ package body CCL_Host_Environment is
       if Success then CCL_Graphics_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Snapshot_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Authority_Bindings.Install (Catalog, Grants, Success); end if;
+      if Success then CCL_Trust_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Metric_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Net_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Git_Bindings.Install (Catalog, Grants, Success); end if;
@@ -111,6 +113,7 @@ package body CCL_Host_Environment is
       CCL_Graphics_Bindings.Handles (Binding) or else
       CCL_Snapshot_Bindings.Handles (Binding) or else
       CCL_Authority_Bindings.Handles (Binding) or else
+      CCL_Trust_Bindings.Handles (Binding) or else
       CCL_Metric_Bindings.Handles (Binding) or else CCL_Net_Bindings.Handles (Binding) or else
       CCL_Git_Bindings.Handles (Binding) or else
       CCL_IPC_Bindings.Handles (Binding) or else
@@ -168,6 +171,8 @@ package body CCL_Host_Environment is
          CCL_Snapshot_Bindings.Invoke (Binding, Argument, Reply);
       elsif CCL_Authority_Bindings.Handles (Binding) then
          CCL_Authority_Bindings.Invoke (Binding, Argument, Reply);
+      elsif CCL_Trust_Bindings.Handles (Binding) then
+         CCL_Trust_Bindings.Invoke (Binding, Argument, Reply);
       elsif CCL_Metric_Bindings.Handles (Binding) then
          CCL_Metric_Bindings.Invoke (Binding, Argument, Reply);
       elsif CCL_Net_Bindings.Handles (Binding) then

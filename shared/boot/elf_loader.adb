@@ -12,15 +12,23 @@ package body ELF_Loader with SPARK_Mode is
 
    function Read_16 (Data : Byte_Array; Pos : Natural) return Unsigned_16
    with Pre => Data'First = 0 and then Data'Length <= 65536
-               and then Pos <= Data'Length and then Data'Length - Pos >= 2 is
+               and then Pos <= Data'Length and then Data'Length - Pos >= 2;
+
+   function Read_32 (Data : Byte_Array; Pos : Natural) return Unsigned_32
+   with Pre => Data'First = 0 and then Data'Length <= 65536
+               and then Pos <= Data'Length and then Data'Length - Pos >= 4;
+
+   function Read_64 (Data : Byte_Array; Pos : Natural) return Unsigned_64
+   with Pre => Data'First = 0 and then Data'Length <= 65536
+               and then Pos <= Data'Length and then Data'Length - Pos >= 8;
+
+   function Read_16 (Data : Byte_Array; Pos : Natural) return Unsigned_16 is
    begin
       return Unsigned_16 (Data (Pos))
         or Shift_Left (Unsigned_16 (Data (Pos + 1)), 8);
    end Read_16;
 
-   function Read_32 (Data : Byte_Array; Pos : Natural) return Unsigned_32
-   with Pre => Data'First = 0 and then Data'Length <= 65536
-               and then Pos <= Data'Length and then Data'Length - Pos >= 4 is
+   function Read_32 (Data : Byte_Array; Pos : Natural) return Unsigned_32 is
    begin
       return Unsigned_32 (Data (Pos))
         or Shift_Left (Unsigned_32 (Data (Pos + 1)), 8)
@@ -28,9 +36,7 @@ package body ELF_Loader with SPARK_Mode is
         or Shift_Left (Unsigned_32 (Data (Pos + 3)), 24);
    end Read_32;
 
-   function Read_64 (Data : Byte_Array; Pos : Natural) return Unsigned_64
-   with Pre => Data'First = 0 and then Data'Length <= 65536
-               and then Pos <= Data'Length and then Data'Length - Pos >= 8 is
+   function Read_64 (Data : Byte_Array; Pos : Natural) return Unsigned_64 is
       Lo : constant Unsigned_64 := Unsigned_64 (Read_32 (Data, Pos));
       Hi : constant Unsigned_64 := Unsigned_64 (Read_32 (Data, Pos + 4));
    begin

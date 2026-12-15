@@ -6,7 +6,7 @@
 -- that this file will be pre-processed by a tool like sed to produce the
 -- actual build.ads file used during compilation.
 -------------------------------------------------------------------------------
-package Build with SPARK_MODE => On 
+package Build with SPARK_MODE => On, Pure
 is
     -- Diagnostic demand accounting only; never changes scheduling policy.
     Observe_Scheduling_Budgets : constant Boolean := SED_SHADOW_SCHEDULING;
@@ -56,12 +56,22 @@ is
     -- Kernel_Log_Publication.Maximum_Records; a test build shrinks it to
     -- exercise overflow (KERNEL_LOG_RECORDS=64 make -C kernel world).
     Kernel_Log_Records : constant := SED_KERNEL_LOG_RECORDS;
+    -- First-class package identity & semantic version (com.cubit-os.kernel)
+    PACKAGE_ID       : constant String := "com.cubit-os.kernel";
+    VERSION          : constant String := "SED_KERNEL_VERSION";
+    VERSION_MAJOR    : constant := SED_KERNEL_VER_MAJOR;
+    VERSION_MINOR    : constant := SED_KERNEL_VER_MINOR;
+    VERSION_PATCH    : constant := SED_KERNEL_VER_PATCH;
+    SECURITY_VERSION : constant := SED_KERNEL_SECURITY_VERSION;
+
     -- Git Commit
-    COMMIT : constant String := "SED_GIT_HASH";
+    COMMIT    : constant String := "SED_GIT_HASH";
+    COMMIT_16 : constant String (1 .. 16) := "SED_GIT_HASH_16";
 
     -- Date of Build
     DATE : constant String := "SED_BUILD_DATE";
 
     -- SHA-256 hash of all the files in src/
-    HASH : constant String := "SED_SRC_HASH";
+    HASH    : constant String := "SED_SRC_HASH";
+    HASH_32 : constant String (1 .. 32) := "SED_SRC_HASH_32";
 end Build;

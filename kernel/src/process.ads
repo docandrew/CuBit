@@ -1392,6 +1392,22 @@ package Process is
     ---------------------------------------------------------------------------
     procedure restoreUserCPUState (tid : ThreadID);
 
+    -- Hot-swap state snapshot: preserves Process_Table, Thread_Table,
+    -- Process_States, FrameLists.nodeSlab, ready lists, ReaperPID, and
+    -- realtimeAdmitted across kernel upgrades; refreshes user P4 higher-half
+    -- mappings, guard pages, callCounter pointers, and thread continuations.
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src        : System.Address;
+       Bytes      : Unsigned_64;
+       Idle_Entry : System.Address;
+       Wire_User  : not null access procedure (Thr : in out Thread);
+       OK         : out Boolean);
+
 private
     ---------------------------------------------------------------------------
     -- Ring 3 entry point in interrupt.asm. Processes will initially set

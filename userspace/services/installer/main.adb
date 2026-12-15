@@ -18,6 +18,7 @@ pragma Ada_2022;
 with CuBit.Console_Route;
 with Interfaces; use Interfaces;
 with System;
+with CuBit.Control_Events;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
@@ -189,6 +190,7 @@ procedure Main is
    From : Process_ID;
    Request : Message;
    Found : Boolean;
+   Stop_Requested : Boolean := False;
    Ignore : Unsigned_64;
    Ignored_Activity : Activity_Result;
 begin
@@ -200,11 +202,37 @@ begin
    Ignore := registerDriver (Service_Role, Startup.Registration);
    Log ("registered");
    loop
+      declare
+         use type CuBit.Control_Events.Event_Kind;
+         use type CuBit.Control_Events.Control_Kind;
+         Ev_Sender : Process_ID;
+         Ev_Msg    : Message;
+      begin
+         while Poll_Event (Ev_Msg, Ev_Sender) loop
+            if Ev_Sender = No_Process and then Ev_Msg.tag.label = CuBit.Control_Events.Control_Label then
+               declare
+                  Ev : constant CuBit.Control_Events.Event :=
+                    CuBit.Control_Events.Decode
+                      (Ev_Msg.tag.label, Ev_Msg.tag.length,
+                       Ev_Msg.words (0), Ev_Msg.words (1), Ev_Msg.words (2));
+               begin
+                  if Ev.Kind = CuBit.Control_Events.Control and then Ev.Control = CuBit.Control_Events.Stop then
+                     Stop_Requested := True;
+                  end if;
+               end;
+            end if;
+         end loop;
+      end;
+      exit when Stop_Requested;
       Poll_Any_Ipc (From, Request, Found);
       if not Found then
          Ignored_Activity := Wait_For_Activity_Until (Wait_Forever);
+         exit when Ignored_Activity = Unavailable;
       else
          Dispatch (From, Request);
       end if;
    end loop;
+   if Stop_Requested then
+      Log ("stop requested; exiting cleanly");
+   end if;
 end Main;

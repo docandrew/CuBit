@@ -2185,4 +2185,118 @@ is
         println (" MiB");
 
     end print;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot)
+      with SPARK_Mode => Off
+    is
+        function Addr_To_Phys (A : System.Address) return Unsigned_64 is
+        begin
+            if A = System.Null_Address then
+                return 0;
+            end if;
+            return Unsigned_64 (Virtmem.V2P (A));
+        end Addr_To_Phys;
+    begin
+        Snap.Max_Pin_PFN           := maxPinPFN;
+        Snap.Max_Region            := maxRegion;
+        Snap.Bitmap_Phys           := Addr_To_Phys (bitmapBase);
+        Snap.Pin_State_Phys        := Addr_To_Phys (pinStateBase);
+        Snap.Frame_Owner_Phys      := Addr_To_Phys (frameOwnerBase);
+        Snap.Block_State_Phys      := Addr_To_Phys (blockStateBase);
+        Snap.Link_Phys             := Addr_To_Phys (linkBase);
+        Snap.Pool_Phys             := Addr_To_Phys (poolBase);
+        Snap.Total_Managed_Bytes   := Unsigned_64 (totalManagedBytes);
+        Snap.Pool_Free_Frames      := Unsigned_64 (poolFreeFrameCount);
+        Snap.Pool_Clean_Frames     := Unsigned_64 (poolCleanFrameCount);
+        Snap.Pool_Free_List        := poolFreeList;
+        Snap.Pool_Regions          := Unsigned_32 (poolRegions);
+        Snap.Charge_Metadata_Pages := chargeMetadataPages;
+
+        for ord in Order'Range loop
+            declare
+                Head : constant System.Address := getListAddress (ord);
+            begin
+                Snap.Free_Lists (ord).Count := Unsigned_64 (freeLists (ord).numFreeBlocks);
+                if freeLists (ord).numFreeBlocks = 0 or else freeLists (ord).nextBlock = Head then
+                    Snap.Free_Lists (ord).Next_Phys := 0;
+                    Snap.Free_Lists (ord).Prev_Phys := 0;
+                else
+                    Snap.Free_Lists (ord).Next_Phys := Addr_To_Phys (freeLists (ord).nextBlock);
+                    Snap.Free_Lists (ord).Prev_Phys := Addr_To_Phys (freeLists (ord).prevBlock);
+                end if;
+            end;
+        end loop;
+
+        for I in chargeRoot'Range loop
+            Snap.Charge_Root (I) := chargeRoot (I);
+        end loop;
+    end Export_Snapshot;
+
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot)
+      with SPARK_Mode => Off
+    is
+    begin
+        Spinlocks.Initialize (lock, lockName'Access);
+        maxPinPFN           := Snap.Max_Pin_PFN;
+        maxRegion           := Snap.Max_Region;
+        bitmapLayout        := Buddy_Bitmap.Make
+          (Buddy_Bitmap.Frame_Number (Snap.Max_Pin_PFN), bitmapLayout.Last_Order);
+        bitmapBase          := Virtmem.P2Va (Virtmem.PhysAddress (Snap.Bitmap_Phys));
+        pinStateBase        := Virtmem.P2Va (Virtmem.PhysAddress (Snap.Pin_State_Phys));
+        frameOwnerBase      := Virtmem.P2Va (Virtmem.PhysAddress (Snap.Frame_Owner_Phys));
+        blockStateBase      := Virtmem.P2Va (Virtmem.PhysAddress (Snap.Block_State_Phys));
+        linkBase            := Virtmem.P2Va (Virtmem.PhysAddress (Snap.Link_Phys));
+        poolBase            := Virtmem.P2Va (Virtmem.PhysAddress (Snap.Pool_Phys));
+        totalManagedBytes   := Storage_Count (Snap.Total_Managed_Bytes);
+        poolFreeFrameCount  := Natural (Snap.Pool_Free_Frames);
+        poolCleanFrameCount := Natural (Snap.Pool_Clean_Frames);
+        poolFreeList        := Snap.Pool_Free_List;
+        poolRegions         := Natural (Snap.Pool_Regions);
+        chargeMetadataPages := Snap.Charge_Metadata_Pages;
+        reclaiming          := False;
+        chargeRefund        := null;
+        poolReclaim         := null;
+
+        for ord in Order'Range loop
+            declare
+                Head : constant System.Address := getListAddress (ord);
+            begin
+                freeLists (ord).buddy         := System.Null_Address;
+                freeLists (ord).numFreeBlocks := Natural (Snap.Free_Lists (ord).Count);
+                if Snap.Free_Lists (ord).Count = 0 or else Snap.Free_Lists (ord).Next_Phys = 0 then
+                    freeLists (ord).nextBlock := Head;
+                    freeLists (ord).prevBlock := Head;
+                else
+                    freeLists (ord).nextBlock :=
+                      Virtmem.P2Va (Virtmem.PhysAddress (Snap.Free_Lists (ord).Next_Phys));
+                    freeLists (ord).prevBlock :=
+                      Virtmem.P2Va (Virtmem.PhysAddress (Snap.Free_Lists (ord).Prev_Phys));
+                end if;
+            end;
+        end loop;
+
+        for I in chargeRoot'Range loop
+            chargeRoot (I) := Snap.Charge_Root (I);
+        end loop;
+
+        initialized := True;
+    end Adopt_Snapshot;
+
+    procedure Replay_Pool_Detaches with SPARK_Mode => Off is
+    begin
+        if poolBase = System.Null_Address then
+            return;
+        end if;
+        for r in 0 .. maxRegion loop
+            declare
+                item : Pool_Record with Import, Address => poolRecordAddress (r);
+            begin
+                if item.Joined then
+                    Detach
+                      (Base  => Virtmem.PhysAddress (r * Region_Frames * Unsigned_64 (Virtmem.FRAME_SIZE)),
+                       Saved => item.Saved);
+                end if;
+            end;
+        end loop;
+    end Replay_Pool_Detaches;
 end BuddyAllocator;

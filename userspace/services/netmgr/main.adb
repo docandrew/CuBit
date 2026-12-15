@@ -65,6 +65,11 @@ with DHCP_Client;
 with Net_Interface_Settings;
 with Network_Context;
 with Startup;
+with Domain_Identities;
+with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA384;
+with Service_Handoff_ABI;
+with Net_Handoff_ABI;
 with CuBit.Monotonic;
 
 procedure main is
@@ -994,8 +999,354 @@ procedure main is
       Answer_Client (From, True);
    end DNS_Request;
 
-   procedure Client_Request (From : Process_ID; Msg : Message) is
+   --  HOTSWAP-001.5: Stateful netmgr.svc handoff (SHA-384 sealed).
+   package SHA  renames Service_Handoff_ABI;
+   package NA   renames Net_Handoff_ABI;
+   package HIPC renames CuBit.Handles.IPC;
+
+   Handoff_Phase   : SHA.Handoff_Phase := SHA.Phase_Running;
+   Handoff_Gen     : Unsigned_64 := 0;
+   Handoff_Capsule : MO.Memory := MO.No_Memory;
+   Handoff_Exit    : Boolean := False;
+
+   procedure Close_Handoff_Capsule (Revoke_Object : Boolean := True) is
+      Ignore_Rev : MA.Outcome;
+      Ignore_Cls : Boolean;
    begin
+      if MO.Valid (Handoff_Capsule) then
+         if Revoke_Object then
+            Ignore_Rev := MO.Revoke (Handoff_Capsule);
+         end if;
+         Ignore_Cls := MO.Close (Handoff_Capsule);
+         Handoff_Capsule := MO.No_Memory;
+      end if;
+   end Close_Handoff_Capsule;
+
+   procedure Handle_Handoff (Sender : Process_ID; Req : Message; Handled : out Boolean) is
+      use type SHA.Decode_Status, MA.Outcome, Domain_Identities.Domain_Identity;
+      Handoff_Reply_OK  : constant Unsigned_32 := 16#F000#;
+      Handoff_Reply_Err : constant Unsigned_32 := 16#F001#;
+
+      procedure Reply_H (OK : Boolean; W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0; W2 : Unsigned_64 := 0) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then Handoff_Reply_OK else Handoff_Reply_Err),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words := [0 => W0, 1 => W1, 2 => W2, 3 => 0];
+         Ignore := reply (Sender, Ans);
+      end Reply_H;
+   begin
+      Handled := False;
+      if Req.tag.label not in SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt |
+                              SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit
+      then
+         return;
+      end if;
+      Handled := True;
+
+      if Sender = No_Process
+        or else Domain_Identities."/=" (Req.senderDomain, Domain_Identities.System_Domain)
+        or else (Sender /= Registered_Driver (DRIVER_PROCMGR)
+                 and then Sender /= Registered_Driver (DRIVER_DEVMGR))
+      then
+         Reply_H (False);
+         return;
+      end if;
+
+      if Req.tag.label = SHA.Op_Handoff_Export then
+         declare
+            Quiesced    : Boolean := False;
+            If_Cnt      : Natural := 0;
+            Rt_Cnt      : Natural := 0;
+            Off_Ifs     : constant Natural := SHA.Header_Bytes + 2 * SHA.Section_Entry_Bytes;
+            Ifs_Len     : Natural := 0;
+            Off_Rts     : Natural := 0;
+            Rts_Len     : Natural := 0;
+            Total_Bytes : Natural := 0;
+            Pages_Need  : MA.Page_Count := 1;
+            Cap         : MO.Memory := MO.No_Memory;
+            Map_Addr    : System.Address := System.Null_Address;
+            MO_St       : MA.Outcome;
+            Ignore_MO   : MA.Outcome;
+            Ignore_Cl   : Boolean;
+         begin
+            if not SHA.Admits_Mutations (Handoff_Phase) then
+               Reply_H (False);
+               return;
+            end if;
+            SHA.Enter_Quiesced_Standby (Handoff_Phase, Quiesced);
+            if not Quiesced then
+               Reply_H (False);
+               return;
+            end if;
+            Close_Handoff_Capsule (Revoke_Object => True);
+
+            for I in 1 .. Capacity loop
+               if Item (I).State = Live and then If_Cnt < NA.Max_Interfaces then
+                  If_Cnt := If_Cnt + 1;
+                  if Item (I).Applied.Gateway /= NM.No_IPv4 and then Rt_Cnt < NA.Max_Routes then
+                     Rt_Cnt := Rt_Cnt + 1;
+                  end if;
+               end if;
+            end loop;
+
+            Ifs_Len     := If_Cnt * NA.Interface_Record_Bytes;
+            Off_Rts     := Off_Ifs + ((Ifs_Len + 7) / 8) * 8;
+            Rts_Len     := Rt_Cnt * NA.Route_Record_Bytes;
+            Total_Bytes := Off_Rts + ((Rts_Len + 7) / 8) * 8;
+            Pages_Need  := MA.Page_Count ((Total_Bytes + 4095) / 4096);
+            MO_St := MO.Create (MO.Own_Process, Pages_Need, Writable => True, Item => Cap, Grant => True);
+            if MO_St /= MA.Done then
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+            MO_St := MO.Map (Cap, Writable => True, Address => Map_Addr);
+            if MO_St /= MA.Done or else System."=" (Map_Addr, System.Null_Address) then
+               Ignore_Cl := MO.Close (Cap);
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+
+            declare
+               Buf    : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr    : SHA.Capsule_Header :=
+                 (Magic         => SHA.Capsule_Magic,
+                  ABI_Major_Ver => SHA.ABI_Major,
+                  ABI_Minor_Ver => SHA.ABI_Minor,
+                  Service_Kind  => SHA.Service_Netmgr,
+                  Digest_Alg    => SHA.Digest_Alg_SHA384,
+                  Flags         => 0,
+                  Generation    => Handoff_Gen + 1,
+                  Total_Bytes   => Unsigned_64 (Total_Bytes),
+                  Section_Count => 2,
+                  Dir_Offset    => SHA.Header_Bytes,
+                  Source_PID    => 0,
+                  Timestamp_Ms  => CuBit.Monotonic.Milliseconds,
+                  Digest        => SHA.Zero_Digest);
+               I_Pos  : Natural := Off_Ifs;
+               R_Pos  : Natural := Off_Rts;
+               W_Ifs  : Natural := 0;
+               W_Rts  : Natural := 0;
+               Copy   : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig    : SPARKTLSCrypto.Hashing.SHA384.Digest;
+            begin
+               Buf := [others => 0];
+               SHA.Encode_Section_Entry
+                 (Buf, 0, (Kind => NA.Sec_Net_Interfaces, Version => NA.Section_Version_V1, Flags => 0,
+                           Offset => Unsigned_64 (Off_Ifs), Length => Unsigned_64 (Ifs_Len)));
+               SHA.Encode_Section_Entry
+                 (Buf, 1, (Kind => NA.Sec_Net_Routes, Version => NA.Section_Version_V1, Flags => 0,
+                           Offset => Unsigned_64 (Off_Rts), Length => Unsigned_64 (Rts_Len)));
+
+               for I in 1 .. Capacity loop
+                  exit when W_Ifs >= If_Cnt;
+                  if Item (I).State = Live then
+                     declare
+                        R       : Interface_Record renames Item (I).all;
+                        If_Name : constant String := Name_Of (R);
+                        N_Len   : constant Natural := Natural'Min (Natural'Max (1, If_Name'Length), NA.Max_If_Name_Bytes);
+                        Rec     : NA.Interface_Record :=
+                          (If_Id          => Unsigned_32 (W_Ifs + 1),
+                           Flags          => (if R.Condition = NL.Up then NA.If_Flag_Link_Up else 0)
+                                             or (if R.Setting.Kind = NS.Automatic then NA.If_Flag_DHCP else 0)
+                                             or (if R.Kind /= NL.Ethernet then NA.If_Flag_WiFi else 0),
+                           MTU            => 1500,
+                           Prefix_Len     => Unsigned_8 (R.Applied.Prefix),
+                           MAC            => [0 => R.MAC (0), 1 => R.MAC (1), 2 => R.MAC (2),
+                                              3 => R.MAC (3), 4 => R.MAC (4), 5 => R.MAC (5)],
+                           IPv4_Addr      => Unsigned_32 (R.Applied.Address),
+                           Gateway_IPv4   => Unsigned_32 (R.Applied.Gateway),
+                           DNS_Primary    => Unsigned_32 (Settings_DNS_1),
+                           DNS_Secondary  => Unsigned_32 (Settings_DNS_2),
+                           Lease_Expiry_S => 0,
+                           Name_Length    => N_Len,
+                           Name           => [others => ' ']);
+                     begin
+                        if If_Name'Length > 0 then
+                           Rec.Name (1 .. N_Len) := If_Name (If_Name'First .. If_Name'First + N_Len - 1);
+                        else
+                           Rec.Name (1 .. 3) := "net";
+                           Rec.Name_Length := 3;
+                        end if;
+                        NA.Encode_Interface (Buf, I_Pos, Rec);
+                        I_Pos := I_Pos + NA.Interface_Record_Bytes;
+                        W_Ifs := W_Ifs + 1;
+                        if R.Applied.Gateway /= NM.No_IPv4 and then W_Rts < Rt_Cnt then
+                           NA.Encode_Route
+                             (Buf, R_Pos,
+                              (Dest_IPv4 => 0, Prefix_Len => 0, Metric => Unsigned_16 (Automatic_Metric),
+                               Next_Hop => Unsigned_32 (R.Applied.Gateway), If_Id => Rec.If_Id, Flags => 1));
+                           R_Pos := R_Pos + NA.Route_Record_Bytes;
+                           W_Rts := W_Rts + 1;
+                        end if;
+                     end;
+                  end if;
+               end loop;
+
+               SHA.Encode_Header (Buf, Hdr);
+               for I in 0 .. Total_Bytes - 1 loop
+                  Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+               end loop;
+               SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+               for I in SHA.Digest_Index loop
+                  Hdr.Digest (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+               end loop;
+               SHA.Encode_Header (Buf, Hdr);
+            end;
+
+            Ignore_MO := MO.Unmap (Cap);
+            Handoff_Capsule := Cap;
+            Handoff_Gen := Handoff_Gen + 1;
+
+            declare
+               Rep : Message := NULL_MESSAGE;
+               Res : HIPC.Reply_Result;
+               pragma Unreferenced (Res);
+            begin
+               Rep.tag := (label => Handoff_Reply_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               Rep.words := [0 => Unsigned_64 (Total_Bytes), 1 => Unsigned_64 (If_Cnt),
+                             2 => Unsigned_64 (Rt_Cnt), 3 => 0];
+               Res := HIPC.Reply_With
+                 (Sender, Rep, [1 => HIPC.Copied (MO.Copy (Cap, (Read => True, Grant => True, others => False)))]);
+            end;
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Adopt then
+         declare
+            Cap_Bytes : constant Unsigned_64 := Req.words (0);
+            Rec       : constant HIPC.Received_Handles := HIPC.Take_Offered (Sender, 1);
+            Acc       : HIPC.Accepted_Memory;
+            Cap       : MO.Memory := MO.No_Memory;
+            Map_Addr  : System.Address := System.Null_Address;
+            MO_St     : MA.Outcome;
+            Ignore_MO : MA.Outcome;
+            Ignore_Cl : Boolean;
+            Adopted   : Boolean := False;
+            If_Rest   : Unsigned_64 := 0;
+            Rt_Rest   : Unsigned_64 := 0;
+         begin
+            if Rec.Count = 1 and then Cap_Bytes >= SHA.Header_Bytes and then Cap_Bytes <= 65_536 then
+               Acc := HIPC.Accept_Memory (HIPC.Carried_At (Rec, 1));
+               if Acc.OK then
+                  Cap := Acc.Value;
+                  MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+                  if MO_St = MA.Done and then not System."=" (Map_Addr, System.Null_Address) then
+                     declare
+                        Total_N : constant Natural := Natural (Cap_Bytes);
+                        Buf     : SHA.Byte_Buffer (0 .. Total_N - 1) with Import, Address => Map_Addr;
+                        Hdr     : SHA.Capsule_Header;
+                        Dir     : SHA.Section_Directory;
+                        St      : SHA.Decode_Status;
+                        Copy    : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_N - 1));
+                        Dig     : SPARKTLSCrypto.Hashing.SHA384.Digest;
+                        Calc    : SHA.Digest_Bytes;
+                        Ifs     : NA.Interface_Array (1 .. NA.Max_Interfaces) := [others => <>];
+                        Rts     : NA.Route_Array (1 .. NA.Max_Routes) := [others => <>];
+                        If_N    : Natural := 0;
+                        Rt_N    : Natural := 0;
+                        Dec_All : Boolean := True;
+                     begin
+                        SHA.Decode_Header (Buf, Hdr, St);
+                        if St = SHA.Status_OK and then Hdr.Service_Kind = SHA.Service_Netmgr
+                          and then Hdr.Total_Bytes = Cap_Bytes
+                        then
+                           for I in 0 .. Total_N - 1 loop
+                              if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                                 Copy (SPARKNaCl.N32 (I)) := 0;
+                              else
+                                 Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                              end if;
+                           end loop;
+                           SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+                           for I in SHA.Digest_Index loop
+                              Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                           end loop;
+                           if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                              SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                              if St = SHA.Status_OK then
+                                 for S_I in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                                    declare
+                                       Ent : SHA.Section_Entry renames Dir (S_I);
+                                       Off : constant Natural := Natural (Ent.Offset);
+                                       Len : constant Natural := Natural (Ent.Length);
+                                       OK_I : Boolean;
+                                    begin
+                                       if Ent.Kind = NA.Sec_Net_Interfaces then
+                                          If_N := Natural'Min (Len / NA.Interface_Record_Bytes, NA.Max_Interfaces);
+                                          for K in 1 .. If_N loop
+                                             NA.Decode_Interface
+                                               (Buf, Off + (K - 1) * NA.Interface_Record_Bytes, Ifs (K), OK_I);
+                                             if not OK_I then Dec_All := False; end if;
+                                          end loop;
+                                       elsif Ent.Kind = NA.Sec_Net_Routes then
+                                          Rt_N := Natural'Min (Len / NA.Route_Record_Bytes, NA.Max_Routes);
+                                          for K in 1 .. Rt_N loop
+                                             NA.Decode_Route
+                                               (Buf, Off + (K - 1) * NA.Route_Record_Bytes, Rts (K), OK_I);
+                                             if not OK_I then Dec_All := False; end if;
+                                          end loop;
+                                       end if;
+                                    end;
+                                 end loop;
+                                 if Dec_All and then NA.Network_State_Consistent (Ifs (1 .. If_N), Rts (1 .. Rt_N)) then
+                                    if If_N > 0 and then Ifs (1).DNS_Primary /= 0 then
+                                       Settings_DNS_1 := NM.IPv4_Word (Ifs (1).DNS_Primary);
+                                       Settings_DNS_2 := NM.IPv4_Word (Ifs (1).DNS_Secondary);
+                                       Apply_DNS;
+                                    end if;
+                                    Handoff_Gen := Hdr.Generation;
+                                    Handoff_Phase := SHA.Phase_Running;
+                                    If_Rest := Unsigned_64 (If_N);
+                                    Rt_Rest := Unsigned_64 (Rt_N);
+                                    Adopted := True;
+                                    Say ("netmgr: HOTSWAP-001.5 adopted SHA-384 network capsule (ifs=" &
+                                         Image (If_Rest) & ", routes=" & Image (Rt_Rest) & ")");
+                                 end if;
+                              end if;
+                           end if;
+                        end if;
+                     end;
+                     Ignore_MO := MO.Unmap (Cap);
+                  end if;
+                  Ignore_Cl := MO.Close (Cap);
+               end if;
+            end if;
+            Reply_H (Adopted, If_Rest, Rt_Rest, Handoff_Gen);
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Resume then
+         declare
+            OK : Boolean := False;
+         begin
+            SHA.Resume_From_Standby (Handoff_Phase, OK);
+            Close_Handoff_Capsule (Revoke_Object => False);
+            Reply_H (OK, Handoff_Gen, 0, 0);
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Commit then
+         declare
+            OK : Boolean := False;
+         begin
+            SHA.Commit_Cutover (Handoff_Phase, OK);
+            Close_Handoff_Capsule (Revoke_Object => False);
+            if OK then
+               Handoff_Exit := True;
+            end if;
+            Reply_H (OK, Handoff_Gen, 0, 0);
+         end;
+      end if;
+   end Handle_Handoff;
+
+   procedure Client_Request (From : Process_ID; Msg : Message) is
+      Handoff_Handled : Boolean := False;
+   begin
+      Handle_Handoff (From, Msg, Handoff_Handled);
+      if Handoff_Handled then
+         return;
+      end if;
       if not NMC.Is_Operation (Msg.tag.label)
         or else Natural (Msg.tag.length) /= NMC.Request_Words (NMC.Operation_Of (Msg.tag.label))
       then
@@ -1242,6 +1593,7 @@ begin
    end if;
 
    loop
+      exit when Handoff_Exit;
       declare
          Activity : constant Activity_Result := Wait_For_Activity_Until (Next_Deadline);
          Sender : Process_ID;

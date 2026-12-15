@@ -119,4 +119,19 @@ package CuBit.System_Facts is
    function Thread_System_Calls return Unsigned_64;
    procedure Enter_Thread (Slot : SP.Thread_Slot);
 
+   --  Live com.cubit-os.kernel identity & version (read directly from
+   --  Facts_Page, updated in place across live kernel hot-swaps).
+   function Kernel_Version_Packed return Unsigned_64;
+   function Kernel_ABI_Packed return Unsigned_64;
+   function Kernel_Swap_Generation return Unsigned_64;
+   function Kernel_Phys_Base return Unsigned_64;
+   function Kernel_Package_ID_Word (Index : Natural) return Unsigned_64;
+   function Kernel_Commit_Word (Index : Natural) return Unsigned_64;
+   function Kernel_Source_Hash_Word (Index : Natural) return Unsigned_64;
+   function Kernel_Boot_Security_Flags return Unsigned_64;
+   function Kernel_Trust_Anchor_Key_ID return Unsigned_64;
+   function Kernel_TPM_PCR11_Updates return Unsigned_64;
+   function Kernel_TPM_PCR11_Word (Index : Natural) return Unsigned_64;
+   function Kernel_Active_Min_SVN return Unsigned_64;
+
 end CuBit.System_Facts;

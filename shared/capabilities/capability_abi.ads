@@ -130,7 +130,7 @@ package Capability_ABI with Pure, SPARK_Mode is
       Hardware_Group, Hardware_Register, Firmware_Snapshot, Platform_Power, Trace,
       Process_List, Test_Console, Debug_Observe, Debug_Pause, Debug_Modify,
       Debug_Instrument, VM_Create, VM, VCPU, Notification_Object, Endpoint_Recv,
-      Domain);
+      Domain, Kernel_Upgrade);
    for Kind use
      (No_Capability     => 0,
       Endpoint          => 1,
@@ -159,7 +159,8 @@ package Capability_ABI with Pure, SPARK_Mode is
       VCPU              => 24,
       Notification_Object => 25,
       Endpoint_Recv     => 26,
-      Domain            => 27);
+      Domain            => 27,
+      Kernel_Upgrade    => 28);
 
    ---------------------------------------------------------------------------
    --  Rights, as a mask of these bits.

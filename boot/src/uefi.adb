@@ -4,6 +4,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with System.Storage_Elements; use System.Storage_Elements;
+with Firmware_Tables;
 
 package body UEFI is
 
@@ -87,10 +88,14 @@ package body UEFI is
    RT_GetVariable_Off      : constant Storage_Offset := 72;
    RT_SetVariable_Off      : constant Storage_Offset := 88;
    RT_ResetSystem_Off      : constant Storage_Offset := 104;
+   --  NV (0x1) | BS (0x2) — Boot-Services-Only Non-Volatile (inaccessible after ExitBootServices)
+   EFI_Attr_NV_BS          : constant Unsigned_64 := 16#0000_0003#;
    --  NV (0x1) | BS (0x2) | RT (0x4)
    EFI_Attr_NV_BS_RT       : constant Unsigned_64 := 16#0000_0007#;
    --  NV (0x1) | BS (0x2) | RT (0x4) | TIME_BASED_AUTHENTICATED_WRITE_ACCESS (0x20)
    EFI_Attr_Auth_Write     : constant Unsigned_64 := 16#0000_0027#;
+   --  EFI_Attr_Auth_Write | EFI_VARIABLE_APPEND_WRITE (0x40)
+   EFI_Attr_Auth_Append    : constant Unsigned_64 := 16#0000_0067#;
    EFI_OsInd_Boot_To_FW_UI : constant Unsigned_64 := 16#0000_0000_0000_0001#;
    Efi_Reset_Warm          : constant Unsigned_64 := 1;
    Efi_Reset_Shutdown      : constant Unsigned_64 := 2;
@@ -138,6 +143,11 @@ package body UEFI is
    File_Info_GUID : aliased constant EFI_GUID :=
      (Data1 => 16#09576E92#, Data2 => 16#6D3F#, Data3 => 16#11D2#,
       Data4 => [16#8E#, 16#39#, 16#00#, 16#A0#, 16#C9#, 16#69#, 16#72#, 16#3B#]);
+
+   --  CuBit Owner GUID: c0b17001-5ec0-4b00-9a1e-c0b1705ec001
+   CuBit_Owner_GUID : aliased constant EFI_GUID :=
+     (Data1 => 16#C0B17001#, Data2 => 16#5EC0#, Data3 => 16#4B00#,
+      Data4 => [16#9A#, 16#1E#, 16#C0#, 16#B1#, 16#70#, 16#5E#, 16#C0#, 16#01#]);
 
    GOP_GUID : aliased constant EFI_GUID :=
      (Data1 => 16#9042A9DE#, Data2 => 16#23DC#, Data3 => 16#4A38#,
@@ -688,6 +698,285 @@ package body UEFI is
       end;
    end Query_BGRT;
 
+   --  EDKII_IOMMU_PROTOCOL GUID: 4E939DE9-D948-4B0F-88ED-E6E1CE517C1E
+   EDKII_IOMMU_GUID : aliased constant EFI_GUID :=
+     (Data1 => 16#4E93_9DE9#,
+      Data2 => 16#D948#,
+      Data3 => 16#4B0F#,
+      Data4 => (16#88#, 16#ED#, 16#E6#, 16#E1#, 16#CE#, 16#51#, 16#7C#, 16#1E#));
+
+   procedure Discover_DMAR
+     (RSDP        : CuBit_Boot_Info.RSDP_Info;
+      Plan        : out Boot_Policy.PreBoot_DRHD_Plan;
+      FW_IOMMU_Up : out Boolean)
+   is
+      DMAR_Sig   : constant Unsigned_32 := 16#5241_4D44#; --  "DMAR" little-endian
+      Table_Addr : Unsigned_64 := 0;
+      Entry_Size : Unsigned_64 := 4;
+      IOMMU_Ptr  : aliased System.Address := System.Null_Address;
+      St         : EFI_Status;
+
+      function Read_RSDP_U32 (Off : Natural) return Unsigned_32 is
+        (Unsigned_32 (RSDP.Data (Off))
+         or Shift_Left (Unsigned_32 (RSDP.Data (Off + 1)), 8)
+         or Shift_Left (Unsigned_32 (RSDP.Data (Off + 2)), 16)
+         or Shift_Left (Unsigned_32 (RSDP.Data (Off + 3)), 24));
+
+      function Read_RSDP_U64 (Off : Natural) return Unsigned_64 is
+        (Unsigned_64 (Read_RSDP_U32 (Off))
+         or Shift_Left (Unsigned_64 (Read_RSDP_U32 (Off + 4)), 32));
+   begin
+      Plan        := (others => <>);
+      FW_IOMMU_Up := False;
+
+      --  Check if UEFI firmware installed EDKII_IOMMU_PROTOCOL (informational)
+      if G_BS /= System.Null_Address then
+         St := EFI_Call3
+           (Read_Ptr (G_BS, BS_LocateProtocol_Off),
+            Addr_To_U64 (EDKII_IOMMU_GUID'Address),
+            0,
+            Addr_To_U64 (IOMMU_Ptr'Address));
+         if St = EFI_Success and then IOMMU_Ptr /= System.Null_Address then
+            FW_IOMMU_Up := True;
+         end if;
+      end if;
+
+      if not RSDP.Present then
+         return;
+      end if;
+
+      if RSDP.Is_V2 and then RSDP.Length >= 32 then
+         Table_Addr := Read_RSDP_U64 (24); --  XsdtAddress
+         Entry_Size := 8;
+      elsif RSDP.Length >= 20 then
+         Table_Addr := Unsigned_64 (Read_RSDP_U32 (16)); --  RsdtAddress
+         Entry_Size := 4;
+      end if;
+
+      if Table_Addr = 0 then
+         return;
+      end if;
+
+      declare
+         SDT_Base : constant System.Address := U64_To_Addr (Table_Addr);
+         SDT_Len  : constant Unsigned_32 := Read_U32 (SDT_Base, 4);
+         Offset   : Unsigned_64 := 36;
+      begin
+         if SDT_Len < 36 or else SDT_Len > 65536 then
+            return;
+         end if;
+         while Offset + Entry_Size <= Unsigned_64 (SDT_Len) loop
+            declare
+               Ptr : constant Unsigned_64 :=
+                 (if Entry_Size = 8
+                  then Read_U64 (SDT_Base, Storage_Offset (Offset))
+                  else Unsigned_64 (Read_U32 (SDT_Base, Storage_Offset (Offset))));
+            begin
+               if Ptr /= 0 then
+                  declare
+                     TBase : constant System.Address := U64_To_Addr (Ptr);
+                     Sig   : constant Unsigned_32 := Read_U32 (TBase, 0);
+                     TLen  : constant Unsigned_32 := Read_U32 (TBase, 4);
+                  begin
+                     if Sig = DMAR_Sig and then TLen >= 48 and then TLen <= 4096 then
+                        declare
+                           Copy : Firmware_Tables.Bytes (1 .. Natural (TLen));
+                        begin
+                           for I in 0 .. Natural (TLen) - 1 loop
+                              Copy (I + 1) := Read_U8 (TBase, Storage_Offset (I));
+                           end loop;
+                           Boot_Policy.Extract_PreBoot_DRHDs (Copy, Plan);
+                           return;
+                        end;
+                     end if;
+                  end;
+               end if;
+            end;
+            Offset := Offset + Entry_Size;
+         end loop;
+      end;
+   end Discover_DMAR;
+
+   procedure Engage_PreBoot_VTD
+     (Plan            : Boot_Policy.PreBoot_DRHD_Plan;
+      Deny_Root_Page  : Unsigned_64;
+      IGD_Root_Page   : Unsigned_64;
+      IGD_Bus0_Page   : Unsigned_64;
+      Protected_Units : out Natural)
+   is
+      CAP_Reg       : constant Storage_Offset := 16#08#;
+      ECAP_Reg      : constant Storage_Offset := 16#10#;
+      GCMD_Reg      : constant Storage_Offset := 16#18#;
+      GSTS_Reg      : constant Storage_Offset := 16#1C#;
+      RTADDR_Reg    : constant Storage_Offset := 16#20#;
+      CCMD_Reg      : constant Storage_Offset := 16#28#;
+      FSTS_Reg      : constant Storage_Offset := 16#34#;
+      FECTL_Reg     : constant Storage_Offset := 16#38#;
+
+      GCMD_TE       : constant Unsigned_32 := Shift_Left (1, 31);
+      GCMD_SRTP     : constant Unsigned_32 := Shift_Left (1, 30);
+      GCMD_WBF      : constant Unsigned_32 := Shift_Left (1, 27);
+      GCMD_QIE      : constant Unsigned_32 := Shift_Left (1, 26);
+      GCMD_IRE      : constant Unsigned_32 := Shift_Left (1, 25);
+      Persist_Mask  : constant Unsigned_32 := 16#96FF_FFFF#;
+
+      CAP_RWBF      : constant Unsigned_64 := Shift_Left (1, 4);
+      ECAP_PT       : constant Unsigned_64 := Shift_Left (1, 6);
+      CCMD_ICC      : constant Unsigned_64 := Shift_Left (1, 63);
+      CCMD_Global   : constant Unsigned_64 := Shift_Left (1, 61);
+      IOTLB_IVT     : constant Unsigned_64 := Shift_Left (1, 63);
+      IOTLB_Global  : constant Unsigned_64 := Shift_Left (1, 60);
+      IOTLB_DR      : constant Unsigned_64 := Shift_Left (1, 49);
+      IOTLB_DW      : constant Unsigned_64 := Shift_Left (1, 48);
+      FECTL_IM      : constant Unsigned_32 := Shift_Left (1, 31);
+
+      Poll_Limit    : constant := 2_000_000;
+
+      function MMIO_Read_32 (Base : Unsigned_64; Off : Storage_Offset) return Unsigned_32 is
+         V : Unsigned_32 with Import, Volatile, Address => U64_To_Addr (Base) + Off;
+      begin
+         return V;
+      end MMIO_Read_32;
+
+      procedure MMIO_Write_32 (Base : Unsigned_64; Off : Storage_Offset; Val : Unsigned_32) is
+         V : Unsigned_32 with Import, Volatile, Address => U64_To_Addr (Base) + Off;
+      begin
+         V := Val;
+      end MMIO_Write_32;
+
+      function MMIO_Read_64 (Base : Unsigned_64; Off : Storage_Offset) return Unsigned_64 is
+         V : Unsigned_64 with Import, Volatile, Address => U64_To_Addr (Base) + Off;
+      begin
+         return V;
+      end MMIO_Read_64;
+
+      procedure MMIO_Write_64 (Base : Unsigned_64; Off : Storage_Offset; Val : Unsigned_64) is
+         V : Unsigned_64 with Import, Volatile, Address => U64_To_Addr (Base) + Off;
+      begin
+         V := Val;
+      end MMIO_Write_64;
+
+      function Wait_GSTS (Base : Unsigned_64; Bit : Unsigned_32; Want_Set : Boolean) return Boolean is
+      begin
+         for I in 1 .. Poll_Limit loop
+            declare
+               Cur : constant Boolean := (MMIO_Read_32 (Base, GSTS_Reg) and Bit) /= 0;
+            begin
+               if Cur = Want_Set then
+                  return True;
+               end if;
+            end;
+         end loop;
+         return False;
+      end Wait_GSTS;
+
+      function Wait_Clear_64 (Base : Unsigned_64; Off : Storage_Offset; Bit : Unsigned_64) return Boolean is
+      begin
+         for I in 1 .. Poll_Limit loop
+            if (MMIO_Read_64 (Base, Off) and Bit) = 0 then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end Wait_Clear_64;
+
+      IGD_Prepared : Boolean := False;
+   begin
+      Protected_Units := 0;
+      if not Plan.Valid or else Plan.Count = 0 or else Deny_Root_Page = 0 then
+         return;
+      end if;
+
+      for U in 1 .. Plan.Count loop
+         declare
+            Base   : constant Unsigned_64 := Plan.Units (U).Register_Base;
+            Status : constant Unsigned_32 := MMIO_Read_32 (Base, GSTS_Reg);
+            Cap    : constant Unsigned_64 := MMIO_Read_64 (Base, CAP_Reg);
+            ECap   : constant Unsigned_64 := MMIO_Read_64 (Base, ECAP_Reg);
+            IRO    : constant Unsigned_64 := Shift_Right (ECap, 8) and 16#3FF#;
+            IOTLB_Off : constant Storage_Offset := Storage_Offset (IRO * 16 + 8);
+            Root_Use  : Unsigned_64 := Deny_Root_Page;
+            SAGAW  : constant Unsigned_64 := Shift_Right (Cap, 8) and 16#1F#;
+            AW     : Unsigned_64 := 0;
+            OK     : Boolean := True;
+         begin
+            --  If firmware already enabled VT-d translation, preserve it.
+            if (Status and GCMD_TE) /= 0 then
+               Protected_Units := Protected_Units + 1;
+            elsif (Status and GCMD_IRE) /= 0 then
+               --  Do not disturb firmware interrupt remapping (matches kernel DMA_Remapping).
+               null;
+            else
+               --  Disable firmware queued invalidation if left enabled.
+               if (Status and GCMD_QIE) /= 0 then
+                  MMIO_Write_32 (Base, GCMD_Reg, (Status and Persist_Mask) and (not GCMD_QIE));
+                  OK := Wait_GSTS (Base, GCMD_QIE, False);
+               end if;
+
+               --  For INCLUDE_PCI_ALL units supporting Pass-Through, pass-through
+               --  integrated graphics (00:02.0) so GOP scanout stays uninterrupted
+               --  while blocking 100% of other PCIe/Thunderbolt/NVMe/USB DMA.
+               if OK and then Plan.Units (U).Include_All
+                 and then (ECap and ECAP_PT) /= 0
+                 and then IGD_Root_Page /= 0 and then IGD_Bus0_Page /= 0
+               then
+                  if (SAGAW and 2#00100#) /= 0 then
+                     AW := 2; --  4-level 48-bit
+                  elsif (SAGAW and 2#00010#) /= 0 then
+                     AW := 1; --  3-level 39-bit
+                  end if;
+                  if AW /= 0 then
+                     if not IGD_Prepared then
+                        --  Bus 0, Dev 2, Func 0 -> context entry index 16 (offset 256)
+                        MMIO_Write_64 (IGD_Bus0_Page, 16 * 16,     16#09#); --  P=1, T=10b (Pass-Through)
+                        MMIO_Write_64 (IGD_Bus0_Page, 16 * 16 + 8, AW or Shift_Left (1, 8)); --  AW | DID=1
+                        --  Root entry 0 -> Bus 0 context table
+                        MMIO_Write_64 (IGD_Root_Page, 0, (IGD_Bus0_Page and (not 16#FFF#)) or 1);
+                        MMIO_Write_64 (IGD_Root_Page, 8, 0);
+                        IGD_Prepared := True;
+                     end if;
+                     Root_Use := IGD_Root_Page;
+                  end if;
+               end if;
+
+               --  Flush write buffers if required by CAP.RWBF.
+               if OK and then (Cap and CAP_RWBF) /= 0 then
+                  MMIO_Write_32 (Base, GCMD_Reg, (MMIO_Read_32 (Base, GSTS_Reg) and Persist_Mask) or GCMD_WBF);
+                  OK := Wait_GSTS (Base, GCMD_WBF, False);
+               end if;
+
+               --  Mask fault interrupts and clear pending fault status before TE.
+               if OK then
+                  MMIO_Write_32 (Base, FECTL_Reg, MMIO_Read_32 (Base, FECTL_Reg) or FECTL_IM);
+                  MMIO_Write_32 (Base, FSTS_Reg, 16#7F#);
+                  MMIO_Write_64 (Base, RTADDR_Reg, Root_Use);
+                  MMIO_Write_32 (Base, GCMD_Reg, (MMIO_Read_32 (Base, GSTS_Reg) and Persist_Mask) or GCMD_SRTP);
+                  OK := Wait_GSTS (Base, GCMD_SRTP, True);
+               end if;
+
+               if OK then
+                  MMIO_Write_64 (Base, CCMD_Reg, CCMD_ICC or CCMD_Global);
+                  OK := Wait_Clear_64 (Base, CCMD_Reg, CCMD_ICC);
+               end if;
+
+               if OK and then IRO > 0 and then IRO < 256 then
+                  MMIO_Write_64 (Base, IOTLB_Off, IOTLB_IVT or IOTLB_Global or IOTLB_DR or IOTLB_DW);
+                  OK := Wait_Clear_64 (Base, IOTLB_Off, IOTLB_IVT);
+               end if;
+
+               if OK then
+                  MMIO_Write_32 (Base, GCMD_Reg, (MMIO_Read_32 (Base, GSTS_Reg) and Persist_Mask) or GCMD_TE);
+                  OK := Wait_GSTS (Base, GCMD_TE, True);
+               end if;
+
+               if OK then
+                  Protected_Units := Protected_Units + 1;
+               end if;
+            end if;
+         end;
+      end loop;
+   end Engage_PreBoot_VTD;
+
    procedure Allocate_Low_Pages_Kind
      (Mem_Kind : Unsigned_64;
       Pages    : Unsigned_64;
@@ -736,6 +1025,16 @@ package body UEFI is
    begin
       Allocate_Low_Pages_Kind (Efi_Loader_Code, Pages, Max_Addr, Addr, OK);
    end Allocate_Low_Code_Pages;
+
+   procedure Allocate_Low_Reserved_Pages
+     (Pages    : Unsigned_64;
+      Max_Addr : Unsigned_64;
+      Addr     : out Unsigned_64;
+      OK       : out Boolean)
+   is
+   begin
+      Allocate_Low_Pages_Kind (0, Pages, Max_Addr, Addr, OK); --  EfiReservedMemoryType
+   end Allocate_Low_Reserved_Pages;
 
    procedure Free_Pages (Addr : Unsigned_64; Pages : Unsigned_64) is
       Free_Fn : System.Address;
@@ -840,12 +1139,15 @@ package body UEFI is
       Is_Image_DB : Boolean;
       Data_Addr   : Unsigned_64;
       Data_Len    : Unsigned_64;
-      OK          : out Boolean)
+      OK          : out Boolean;
+      Append      : Boolean := False)
    is
       type Name_UTF16 is array (0 .. 31) of Unsigned_16 with Convention => C;
       WName     : aliased Name_UTF16 := [others => 0];
       GUID_Addr : constant System.Address :=
         (if Is_Image_DB then Image_Security_DB_GUID'Address else Global_Variable_GUID'Address);
+      Attrs     : constant Unsigned_64 :=
+        (if Append then EFI_Attr_Auth_Append else EFI_Attr_Auth_Write);
       St        : EFI_Status;
    begin
       OK := False;
@@ -862,7 +1164,7 @@ package body UEFI is
         (Read_Ptr (G_RT, RT_SetVariable_Off),
          Addr_To_U64 (WName'Address),
          Addr_To_U64 (GUID_Addr),
-         EFI_Attr_Auth_Write,
+         Attrs,
          Data_Len,
          Data_Addr);
       if St /= EFI_Success then
@@ -874,6 +1176,72 @@ package body UEFI is
       end if;
       OK := St = EFI_Success;
    end Enroll_Secure_Boot_Variable;
+
+   procedure Read_Min_SVN
+     (Min_SVN : out Unsigned_32;
+      Found   : out Boolean)
+   is
+      type Name_UTF16 is array (0 .. 15) of Unsigned_16 with Convention => C;
+      Var_Name  : constant String := "CuBitMinSVN";
+      WName     : aliased Name_UTF16 := [others => 0];
+      Data_Size : aliased Unsigned_64 := 4;
+      Val       : aliased Unsigned_32 := 0;
+      St        : EFI_Status;
+   begin
+      Min_SVN := 0;
+      Found   := False;
+      if G_RT = System.Null_Address then
+         return;
+      end if;
+      for I in 0 .. Var_Name'Length - 1 loop
+         WName (I) := Unsigned_16 (Character'Pos (Var_Name (Var_Name'First + I)));
+      end loop;
+      WName (Var_Name'Length) := 0;
+      St := EFI_Call5
+        (Read_Ptr (G_RT, RT_GetVariable_Off),
+         Addr_To_U64 (WName'Address),
+         Addr_To_U64 (CuBit_Owner_GUID'Address),
+         0,
+         Addr_To_U64 (Data_Size'Address),
+         Addr_To_U64 (Val'Address));
+      if St = EFI_Success and then Data_Size = 4 then
+         Min_SVN := Val;
+         Found   := True;
+      end if;
+   end Read_Min_SVN;
+
+   procedure Write_Min_SVN
+     (Min_SVN : Unsigned_32;
+      OK      : out Boolean)
+   is
+      type Name_UTF16 is array (0 .. 15) of Unsigned_16 with Convention => C;
+      Var_Name : constant String := "CuBitMinSVN";
+      WName    : aliased Name_UTF16 := [others => 0];
+      Val      : aliased Unsigned_32 := Min_SVN;
+      St       : EFI_Status;
+   begin
+      OK := False;
+      if G_RT = System.Null_Address then
+         return;
+      end if;
+      for I in 0 .. Var_Name'Length - 1 loop
+         WName (I) := Unsigned_16 (Character'Pos (Var_Name (Var_Name'First + I)));
+      end loop;
+      WName (Var_Name'Length) := 0;
+      St := EFI_Call5
+        (Read_Ptr (G_RT, RT_SetVariable_Off),
+         Addr_To_U64 (WName'Address),
+         Addr_To_U64 (CuBit_Owner_GUID'Address),
+         EFI_Attr_NV_BS,
+         4,
+         Addr_To_U64 (Val'Address));
+      if St /= EFI_Success then
+         Put ("cubit-boot: SetVariable(CuBitMinSVN) failed status=");
+         Put_Hex64 (St);
+         Put_Line ("");
+      end if;
+      OK := St = EFI_Success;
+   end Write_Min_SVN;
 
    procedure Read_Key (Key : out Input_Key; Got_Key : out Boolean) is
       K  : aliased Input_Key := (others => 0);

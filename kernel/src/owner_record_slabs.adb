@@ -9,6 +9,10 @@ package body Owner_Record_Slabs is
    package Arenas is new System.Address_To_Access_Conversions (Arena_Data);
    package Slabs is new System.Address_To_Access_Conversions (Slab);
    function Metadata_Bytes return Unsigned_64 is (Bytes);
+   procedure Restore_Metadata_Bytes (Value : Unsigned_64) is
+   begin
+      Bytes := Value;
+   end Restore_Metadata_Bytes;
    function Empty (Object : Arena) return Boolean is
      (Object = null or else Object.Live = 0);
    function Empty (Object : List) return Boolean is (Object.First = null);

@@ -8,6 +8,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
 with CuBit_Boot_Info;
+with Boot_Policy;
 
 package UEFI is
 
@@ -92,6 +93,23 @@ package UEFI is
      (RSDP : CuBit_Boot_Info.RSDP_Info;
       Info : out BGRT_Info);
 
+   --  BOOT-001.12 Part 2: Discover Intel VT-d DRHD remapping units from ACPI
+   --  DMAR via SPARK-proved Boot_Policy.Extract_PreBoot_DRHDs, check whether
+   --  firmware exposes EDKII_IOMMU_PROTOCOL, and engage pre-boot deny-all VT-d
+   --  translation immediately after ExitBootServices so zero DMA window exists
+   --  before the kernel's DMA_Remapping.Setup takes over.
+   procedure Discover_DMAR
+     (RSDP         : CuBit_Boot_Info.RSDP_Info;
+      Plan         : out Boot_Policy.PreBoot_DRHD_Plan;
+      FW_IOMMU_Up  : out Boolean);
+
+   procedure Engage_PreBoot_VTD
+     (Plan            : Boot_Policy.PreBoot_DRHD_Plan;
+      Deny_Root_Page  : Unsigned_64;
+      IGD_Root_Page   : Unsigned_64;
+      IGD_Bus0_Page   : Unsigned_64;
+      Protected_Units : out Natural);
+
    --  Allocate page-aligned EfiLoaderData RAM strictly below Max_Addr.
    procedure Allocate_Low_Pages
      (Pages    : Unsigned_64;
@@ -101,6 +119,15 @@ package UEFI is
 
    --  Allocate page-aligned executable EfiLoaderCode RAM strictly below Max_Addr.
    procedure Allocate_Low_Code_Pages
+     (Pages    : Unsigned_64;
+      Max_Addr : Unsigned_64;
+      Addr     : out Unsigned_64;
+      OK       : out Boolean);
+
+   --  Allocate page-aligned EfiReservedMemoryType RAM strictly below Max_Addr
+   --  (retained across ExitBootServices so pre-boot VT-d root/context tables
+   --  are never overwritten before kernel DMA_Remapping.Setup takes over).
+   procedure Allocate_Low_Reserved_Pages
      (Pages    : Unsigned_64;
       Max_Addr : Unsigned_64;
       Addr     : out Unsigned_64;
@@ -124,14 +151,27 @@ package UEFI is
 
    procedure Query_Secure_Boot (Info : out Secure_Boot_Info);
 
-   --  Enroll a signed EFI_VARIABLE_AUTHENTICATION_2 bundle (DB.AUTH, KEK.AUTH,
-   --  or PK.AUTH) via RuntimeServices->SetVariable while in UEFI Setup Mode.
+   --  Enroll a signed EFI_VARIABLE_AUTHENTICATION_2 bundle (DB.AUT, KEK.AUT,
+   --  PK.AUT, or DBX.AUT) via RuntimeServices->SetVariable. Set Append => True
+   --  for incremental User-Mode dbx updates (EFI_VARIABLE_APPEND_WRITE).
    procedure Enroll_Secure_Boot_Variable
      (Name        : String;
       Is_Image_DB : Boolean;
       Data_Addr   : Unsigned_64;
       Data_Len    : Unsigned_64;
-      OK          : out Boolean);
+      OK          : out Boolean;
+      Append      : Boolean := False);
+
+   --  BOOT-001.9: Read/write monotonic minimum Security Version Number (SVN)
+   --  stored in a Boot-Services-Only Non-Volatile UEFI variable (NV|BS, NO RT)
+   --  so post-ExitBootServices OS/kernel code cannot lower or delete it.
+   procedure Read_Min_SVN
+     (Min_SVN : out Unsigned_32;
+      Found   : out Boolean);
+
+   procedure Write_Min_SVN
+     (Min_SVN : Unsigned_32;
+      OK      : out Boolean);
 
    --  Non-blocking UEFI ConIn->ReadKeyStroke and BootServices->Stall.
    procedure Read_Key (Key : out Input_Key; Got_Key : out Boolean);

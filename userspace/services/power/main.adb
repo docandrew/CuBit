@@ -49,6 +49,7 @@ with CuBit.Power_Requests;
 with CuBit.Power_Sources;
 with CuBit.Power_Event_Exchange;
 with CuBit.Settings;
+with CuBit.Control_Events;
 with CuBit.System_Stops;
 with Power_Decisions;
 with Power_Protection_Policy;
@@ -549,6 +550,7 @@ procedure Main is
    Request : Message;
    Found : Boolean;
    Activity : Activity_Result;
+   Stop_Requested : Boolean := False;
    Waker_Outcome : CuBit.Handles.Notifications.ABI.Outcome;
    pragma Unreferenced (Waker_Outcome);
 begin
@@ -580,6 +582,28 @@ begin
    loop
       Activity := Wait_For_Activity_Until (Earliest (0, Power_Source_Service.Next_Due));
       exit when Activity = Unavailable;
+      declare
+         use type CuBit.Control_Events.Event_Kind;
+         use type CuBit.Control_Events.Control_Kind;
+         Ev_Sender : Process_ID;
+         Ev_Msg    : Message;
+      begin
+         while Poll_Event (Ev_Msg, Ev_Sender) loop
+            if Ev_Sender = No_Process and then Ev_Msg.tag.label = CuBit.Control_Events.Control_Label then
+               declare
+                  Ev : constant CuBit.Control_Events.Event :=
+                    CuBit.Control_Events.Decode
+                      (Ev_Msg.tag.label, Ev_Msg.tag.length,
+                       Ev_Msg.words (0), Ev_Msg.words (1), Ev_Msg.words (2));
+               begin
+                  if Ev.Kind = CuBit.Control_Events.Control and then Ev.Control = CuBit.Control_Events.Stop then
+                     Stop_Requested := True;
+                  end if;
+               end;
+            end if;
+         end loop;
+      end;
+      exit when Stop_Requested and then State = PD.Idle;
       Power_Source_Service.Advance (CuBit.Monotonic.Milliseconds);
       Evaluate_Protection;
       Handle_Button_Events;
@@ -597,5 +621,9 @@ begin
          end if;
       end loop;
    end loop;
-   CuBit.Log.Error ("power: activity wait unavailable; stopping");
+   if Stop_Requested then
+      CuBit.Log.Info ("power: stop requested; exiting cleanly");
+   else
+      CuBit.Log.Error ("power: activity wait unavailable; stopping");
+   end if;
 end Main;

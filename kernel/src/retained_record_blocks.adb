@@ -65,4 +65,64 @@ package body Retained_Record_Blocks with SPARK_Mode => Off is
          end if;
       end loop;
    end Next_Present;
+
+   type Addr_Dir is array (0 .. Maximum_Blocks - 1) of System.Address;
+   type Store_Wire is record
+      Addrs : Addr_Dir;
+      Count : Natural;
+   end record;
+
+   function Hot_Swap_State_Bytes return Interfaces.Unsigned_64 is
+     (Interfaces.Unsigned_64 (Store_Wire'Size / System.Storage_Unit));
+
+   procedure Export_Hot_Swap_State
+     (Storage   : Store;
+      Dest      : System.Address;
+      Max_Bytes : Interfaces.Unsigned_64;
+      Written   : out Interfaces.Unsigned_64)
+   is
+      use type Interfaces.Unsigned_64;
+      Need : constant Interfaces.Unsigned_64 := Hot_Swap_State_Bytes;
+   begin
+      Written := 0;
+      if Dest = System.Null_Address or else Max_Bytes < Need then
+         return;
+      end if;
+      declare
+         Wire : Store_Wire with Import, Address => Dest;
+      begin
+         for B in Storage.Blocks'Range loop
+            Wire.Addrs (B) :=
+              (if Storage.Blocks (B) = null then System.Null_Address
+               else Pointers.To_Address (Storage.Blocks (B)));
+         end loop;
+         Wire.Count := Storage.Count;
+      end;
+      Written := Need;
+   end Export_Hot_Swap_State;
+
+   procedure Adopt_Hot_Swap_State
+     (Storage : in out Store;
+      Src     : System.Address;
+      Bytes   : Interfaces.Unsigned_64;
+      OK      : out Boolean)
+   is
+      use type Interfaces.Unsigned_64;
+   begin
+      OK := False;
+      if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+         return;
+      end if;
+      declare
+         Wire : Store_Wire with Import, Address => Src;
+      begin
+         for B in Storage.Blocks'Range loop
+            Storage.Blocks (B) :=
+              (if Wire.Addrs (B) = System.Null_Address then null
+               else Pointers.To_Pointer (Wire.Addrs (B)));
+         end loop;
+         Storage.Count := Wire.Count;
+      end;
+      OK := True;
+   end Adopt_Hot_Swap_State;
 end Retained_Record_Blocks;

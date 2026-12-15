@@ -475,5 +475,52 @@ is
     ---------------------------------------------------------------------------
     procedure print with
         Pre => BuddyAllocator.initialized;
-    
+
+    ---------------------------------------------------------------------------
+    -- Hot-swap state snapshot (SEC_PHYS_BUDDY): O(1) out-of-band physical
+    -- metadata table handoff preserving all pins, owners, pool bitmaps,
+    -- charges, and free lists without scanning RAM.
+    ---------------------------------------------------------------------------
+    type Free_List_Wire is record
+        Prev_Phys : Unsigned_64 := 0; -- 0 => empty (points to head)
+        Next_Phys : Unsigned_64 := 0; -- 0 => empty (points to head)
+        Count     : Unsigned_64 := 0;
+    end record;
+
+    type Free_List_Wire_Array is array (Order) of Free_List_Wire;
+    type Charge_Root_Wire is array (Natural range 0 .. 511) of Unsigned_64;
+
+    type Hot_Swap_Snapshot is record
+        Max_Pin_PFN           : Unsigned_64 := 0;
+        Max_Region            : Unsigned_64 := 0;
+        Bitmap_Phys           : Unsigned_64 := 0;
+        Pin_State_Phys        : Unsigned_64 := 0;
+        Frame_Owner_Phys      : Unsigned_64 := 0;
+        Block_State_Phys      : Unsigned_64 := 0;
+        Link_Phys             : Unsigned_64 := 0;
+        Pool_Phys             : Unsigned_64 := 0;
+        Total_Managed_Bytes   : Unsigned_64 := 0;
+        Pool_Free_Frames      : Unsigned_64 := 0;
+        Pool_Clean_Frames     : Unsigned_64 := 0;
+        Pool_Free_List        : Unsigned_32 := Unsigned_32'Last;
+        Pool_Regions          : Unsigned_32 := 0;
+        Charge_Metadata_Pages : Unsigned_64 := 0;
+        Free_Lists            : Free_List_Wire_Array;
+        Charge_Root           : Charge_Root_Wire := (others => 0);
+    end record;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot)
+      with SPARK_Mode => Off;
+
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot)
+      with SPARK_Mode => Off;
+
+    -- Replay Mem_mgr.detachLinearRegion for every joined 2 MiB process-pool
+    -- region against Kernel B's newly constructed kernelP4, updating each
+    -- Pool_Record.Saved PTE to Kernel B's entry.
+    generic
+        with procedure Detach (Base  : Virtmem.PhysAddress;
+                               Saved : out Virtmem.PageTableEntry);
+    procedure Replay_Pool_Detaches;
+
 end BuddyAllocator;

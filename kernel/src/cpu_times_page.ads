@@ -50,4 +50,13 @@ is
     -- Map the page into an address space (the caller holds its lock).
     -- Mapping it again is harmless. Fails before Publish.
     procedure Map_Into (Root : in out Virtmem.P4; Success : out Boolean);
+
+    -- Hot-swap state snapshot (SEC_PUBLICATIONS).
+    type Hot_Swap_Snapshot is record
+        Frame_Phys           : Unsigned_64 := 0;
+        Published_Processors : Unsigned_32 := 0;
+    end record;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot);
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot);
 end Cpu_Times_Page;

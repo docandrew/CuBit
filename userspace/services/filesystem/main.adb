@@ -28,6 +28,7 @@ with Startup;
 with CuBit.Console_Route;
 with CuBit.Monotonic;
 with Domain_Control_ABI;
+with Service_Handoff_ABI;
 
 procedure main is
    use ASCII;
@@ -96,13 +97,16 @@ begin
    --  driver I/O is implemented.
    nextCommit := CuBit.Monotonic.Milliseconds + Fs_Server.Commit_Interval_Ms;
    loop
-      --  Queued requests first; block only when none wait, and at most
-      --  until the next journal commit.
-      Fs_Server.Service_Client_Queues;
-      Fs_Server.Settle_Watches;
-      Fs_Server.Run_Copies;
-      Fs_Server.Expire_Lock_Waits;
-      if not Fs_Server.Arm_Client_Queues then
+      exit when Fs_Server.Should_Exit_After_Commit;
+      --  Queued requests first (paused while quiesced for hot-swap handoff);
+      --  block only when none wait, and at most until the next journal commit.
+      if not Fs_Server.Is_Quiesced then
+         Fs_Server.Service_Client_Queues;
+         Fs_Server.Settle_Watches;
+         Fs_Server.Run_Copies;
+         Fs_Server.Expire_Lock_Waits;
+      end if;
+      if Fs_Server.Is_Quiesced or else not Fs_Server.Arm_Client_Queues then
       --  Copies in progress: look for messages without waiting; lock waits:
       --  wake for the earliest deadline.
       receiveUntil ((if Fs_Server.Copies_Active then 0
@@ -110,6 +114,25 @@ begin
                     sender, msg, received);
       if received then
          Fs_Server.Note_Sender_Domain (sender, msg.senderDomain);
+         if Fs_Server.Is_Quiesced
+           and then msg.tag.label not in
+             Service_Handoff_ABI.Op_Handoff_Export
+             | Service_Handoff_ABI.Op_Handoff_Export_Endpoints
+             | Service_Handoff_ABI.Op_Handoff_Adopt_Endpoints
+             | Service_Handoff_ABI.Op_Handoff_Adopt
+             | Service_Handoff_ABI.Op_Handoff_Resume
+             | Service_Handoff_ABI.Op_Handoff_Commit
+             | CuBit.System_Stops.Storage_Operation
+         then
+            declare
+               Busy_Reply : Message := NULL_MESSAGE;
+               Ignore     : Unsigned_64;
+            begin
+               Busy_Reply.tag :=
+                 (label => REPLY_BUSY, length => 0, protocol => 0, ipc => <>, reserved => 0);
+               Ignore := reply (sender, Busy_Reply);
+            end;
+         else
       case msg.tag.label is
          when CuBit.Channel_Protocol.OP_OPEN_PRODUCING
             | CuBit.Channel_Protocol.OP_OPEN_CONSUMING =>   --  consuming: the event ring
@@ -161,6 +184,22 @@ begin
             Fs_Server.Attach_Storage (sender, msg);
          when Fs_Attachments.Detach_Label =>
             Fs_Server.Detach_Storage (sender, msg);
+         when Fs_Attachments.Rebind_Label =>
+            Fs_Server.Rebind_Storage (sender, msg);
+         when Fs_Attachments.Flush_Label =>
+            Fs_Server.Flush_Storage (sender, msg);
+         when Service_Handoff_ABI.Op_Handoff_Export =>
+            Fs_Server.Handoff_Export (sender, msg);
+         when Service_Handoff_ABI.Op_Handoff_Export_Endpoints =>
+            Fs_Server.Handoff_Export_Endpoints (sender, msg);
+         when Service_Handoff_ABI.Op_Handoff_Adopt_Endpoints =>
+            Fs_Server.Handoff_Adopt_Endpoints (sender, msg);
+         when Service_Handoff_ABI.Op_Handoff_Adopt =>
+            Fs_Server.Handoff_Adopt (sender, msg);
+         when Service_Handoff_ABI.Op_Handoff_Resume =>
+            Fs_Server.Handoff_Resume (sender, msg);
+         when Service_Handoff_ABI.Op_Handoff_Commit =>
+            Fs_Server.Handoff_Commit (sender, msg);
          when CuBit.System_Stops.Storage_Operation =>
             Fs_Server.Stop_Storage (sender, msg);
          when OP_RELEASE_OWNER =>
@@ -184,9 +223,10 @@ begin
          when others =>
             Fs_Server.Refuse (sender);
       end case;
+         end if;
       end if;
       end if;
-      if CuBit.Monotonic.Milliseconds >= nextCommit then
+      if not Fs_Server.Is_Quiesced and then CuBit.Monotonic.Milliseconds >= nextCommit then
          Fs_Server.Commit_Tick;
          nextCommit := CuBit.Monotonic.Milliseconds + Fs_Server.Commit_Interval_Ms;
       end if;

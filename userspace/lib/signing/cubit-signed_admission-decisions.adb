@@ -174,7 +174,8 @@ package body CuBit.Signed_Admission.Decisions with SPARK_Mode => On is
 
    function Admit
      (V : Verification; Anchors : Anchor_Array; Prefixes : Prefix_Array;
-      Identity : Identity_Text; Requested : Requested_Authority) return Admission
+      Identity : Identity_Text; Requested : Requested_Authority;
+      Allow_Test_Builders : Boolean := True) return Admission
    is
    begin
       if not V.Verified then
@@ -185,7 +186,9 @@ package body CuBit.Signed_Admission.Decisions with SPARK_Mode => On is
       declare
          A : Anchor renames Anchors (V.Signer.Anchor);
       begin
-         if not Scopes.In_Scope (Prefixes, A.First_Prefix, A.Last_Prefix, Identity) then
+         if not Allow_Test_Builders and then A.Kind = Test then
+            return (Admitted => False, Reason => Untrusted_Builder, Detail => No_Anchor);
+         elsif not Scopes.In_Scope (Prefixes, A.First_Prefix, A.Last_Prefix, Identity) then
             return (Admitted => False, Reason => Outside_Builder_Scope, Detail => Identity_Outside_Scope);
          elsif not Scopes.Ceiling_Allows (A.Ceiling, Requested) then
             return (Admitted => False, Reason => Outside_Builder_Scope, Detail => Authority_Above_Ceiling);

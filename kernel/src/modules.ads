@@ -7,6 +7,7 @@
 -- user-mode OS features before the filesystem is available.
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
+with System;
 with Process;
 
 
@@ -70,5 +71,17 @@ is
     -- about them.
     ---------------------------------------------------------------------------
     procedure setup;
+
+    -- Hot-swap state snapshot (SEC_BOOT_MODULES): preserves initrd physical
+    -- span, Boot_Module_Lifetime refcount table, and per-process held counts.
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
 
 end Modules;

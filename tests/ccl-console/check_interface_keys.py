@@ -80,7 +80,10 @@ CHECKS = [
       'GC_KEY': 'Storehouse_GC_Report', 'ACTIVATE_KEY': 'Activate_Request', 'TEXT_KEY': 'String'}),
     (SRC / 'ccl-interfaces-authority.ads',
      {'DIGEST': None, 'ZONE_KEY': 'Trust_Zone', 'ZONES_KEY': 'List-Trust_Zone',
-      'AUTHORITY_KEY': 'Effective_Authority'})]
+      'AUTHORITY_KEY': 'Effective_Authority'}),
+    (SRC / 'ccl-interfaces-trust.ads',
+     {'DIGEST': None, 'LINK_KEY': 'Trust_Link', 'LINKS_KEY': 'List-Trust_Link',
+      'CHAIN_KEY': 'Trust_Chain', 'SIGNER_KEY': 'Trusted_Signer', 'SIGNERS_KEY': 'List-Trusted_Signer'})]
 
 
 def constant(text, name):

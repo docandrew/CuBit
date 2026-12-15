@@ -4,8 +4,10 @@
 --
 -- ACPI - Advanced Configuration and Power Interface
 -------------------------------------------------------------------------------
+with Ada.Unchecked_Conversion;
 with System.Storage_Elements; use System.Storage_Elements;
 with Boot_Info;
+with CPU_Topology;
 with CPU_Topology.Boot;
 with CuBit_Boot_Info;
 with Firmware_Tables;
@@ -859,6 +861,27 @@ package body acpi is
                     end;
                 elsif descHdr.signature = "DMAR" then
                     parseDMAR (descHdr'Address, Natural (descHdr.length));
+                elsif descHdr.signature = "TPM2" then
+                    declare
+                        Data : Firmware_Tables.Bytes (1 .. Natural (descHdr.length))
+                          with Import, Address => descHdr'Address;
+                        Item : constant Firmware_Tables.TPM2.Descriptor :=
+                          Firmware_Tables.TPM2.Decode
+                            (Data, Unsigned_64 (Integer_Address'Min
+                              (Virtmem.PhysAddress'Last,
+                               Integer_Address'Last - Virtmem.LINEAR_BASE)));
+                    begin
+                        if Item.Valid and then not tpm2Desc.Valid then
+                            tpm2Desc := Item;
+                            print ("ACPI: TPM2 table accepted (method=");
+                            printd (Item.Start_Method);
+                            print (", mmio=");
+                            print (Item.MMIO_Base);
+                            println (")");
+                        else
+                            println ("ACPI: unsupported or duplicate TPM2 descriptor ignored");
+                        end if;
+                    end;
                 elsif descHdr.signature = "SSDT" then
                     println(" SSDT present, not supported.");
                 else
@@ -880,5 +903,138 @@ package body acpi is
         end if;
         return True;
     end setup;
+
+    type ACPI_Wire_State is record
+        Lapic_Addr        : Unsigned_64;
+        Ioapic_Addr       : Unsigned_64;
+        Ioapic_ID         : Unsigned_32;
+        Ioapic_GSI_Base   : Unsigned_32;
+        Hpet_Addr         : Unsigned_64;
+        Facs_Addr         : Unsigned_64;
+        Power_Regs        : Firmware_Tables.Power_Registers.Description;
+        DMAR_St           : DMAR_Status;
+        DMAR_Rej          : Firmware_Tables.Remapping.Rejection;
+        DMAR_Off          : Natural;
+        DMAR_Data         : Firmware_Tables.Remapping.Facts;
+        TPM2_Data         : Firmware_Tables.TPM2.Descriptor;
+        Num_CPUs          : Natural;
+        Num_IOAPICs       : Natural;
+        Ioapic_Addrs      : IOAPICAddressArray;
+        Ioapic_Overflow   : Boolean;
+        Lapic_NMI_Present : Boolean;
+        Lapic_NMI_LINT    : LAPIC_LINT_Index;
+        Lapic_NMI_Flags   : MPSInterruptFlags;
+        Lapic_NMI_Per_CPU : Natural;
+        PCIe_Cfg          : MMAPConfigurationSpace;
+        Inventory         : Firmware_Tables.Catalog.State;
+        CPUs              : CPU_Topology.Topology;
+        Snapshot_Phys     : Unsigned_64;
+        Snapshot_Cap      : Unsigned_64;
+        Capture_Tried     : Boolean;
+    end record;
+
+    function Addr_To_Snap is new Ada.Unchecked_Conversion (System.Address, Snapshot_Access);
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (ACPI_Wire_State'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : ACPI_Wire_State with Import, Address => Dest;
+        begin
+            Wire.Lapic_Addr        := Unsigned_64 (lapicAddr);
+            Wire.Ioapic_Addr       := Unsigned_64 (ioapicAddr);
+            Wire.Ioapic_ID         := ioapicID;
+            Wire.Ioapic_GSI_Base   := ioapicGSIBase;
+            Wire.Hpet_Addr         := Unsigned_64 (hpetAddr);
+            Wire.Facs_Addr         := facsAddr;
+            Wire.Power_Regs        := powerRegisters;
+            Wire.DMAR_St           := dmarStatus;
+            Wire.DMAR_Rej          := dmarRejection;
+            Wire.DMAR_Off          := dmarOffset;
+            Wire.DMAR_Data         := dmarFacts;
+            Wire.TPM2_Data         := tpm2Desc;
+            Wire.Num_CPUs          := numCPUs;
+            Wire.Num_IOAPICs       := numIOAPICs;
+            Wire.Ioapic_Addrs      := ioapicAddrs;
+            Wire.Ioapic_Overflow   := ioapicOverflow;
+            Wire.Lapic_NMI_Present := lapicNMIPresent;
+            Wire.Lapic_NMI_LINT    := lapicNMILINT;
+            Wire.Lapic_NMI_Flags   := lapicNMIFlags;
+            Wire.Lapic_NMI_Per_CPU := lapicNMIPerProcessor;
+            Wire.PCIe_Cfg          := pcieConfig;
+            Wire.Inventory         := Source_Inventory;
+            Wire.CPUs              := CPU_Topology.Boot.CPUs;
+            Wire.Snapshot_Phys     :=
+              (if Boot_Snapshot /= null and then Snapshot_Pool.Base /= System.Null_Address
+               then Unsigned_64 (Virtmem.V2P (Snapshot_Pool.Base))
+               else 0);
+            Wire.Snapshot_Cap      := Unsigned_64 (Snapshot_Pool.Capacity);
+            Wire.Capture_Tried     := Capture_Attempted;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        declare
+            Wire : ACPI_Wire_State with Import, Address => Src;
+        begin
+            lapicAddr            := Virtmem.PhysAddress (Wire.Lapic_Addr);
+            ioapicAddr           := Virtmem.PhysAddress (Wire.Ioapic_Addr);
+            ioapicID             := Wire.Ioapic_ID;
+            ioapicGSIBase        := Wire.Ioapic_GSI_Base;
+            hpetAddr             := Virtmem.PhysAddress (Wire.Hpet_Addr);
+            facsAddr             := Wire.Facs_Addr;
+            powerRegisters       := Wire.Power_Regs;
+            dmarStatus           := Wire.DMAR_St;
+            dmarRejection        := Wire.DMAR_Rej;
+            dmarOffset           := Wire.DMAR_Off;
+            dmarFacts            := Wire.DMAR_Data;
+            tpm2Desc             := Wire.TPM2_Data;
+            numCPUs              := Wire.Num_CPUs;
+            numIOAPICs           := Wire.Num_IOAPICs;
+            ioapicAddrs          := Wire.Ioapic_Addrs;
+            ioapicOverflow       := Wire.Ioapic_Overflow;
+            lapicNMIPresent      := Wire.Lapic_NMI_Present;
+            lapicNMILINT         := Wire.Lapic_NMI_LINT;
+            lapicNMIFlags        := Wire.Lapic_NMI_Flags;
+            lapicNMIPerProcessor := Wire.Lapic_NMI_Per_CPU;
+            pcieConfig           := Wire.PCIe_Cfg;
+            Source_Inventory     := Wire.Inventory;
+            CPU_Topology.Boot.CPUs := Wire.CPUs;
+            Capture_Attempted    := Wire.Capture_Tried;
+            if Wire.Snapshot_Phys /= 0 then
+                Snapshot_Pool.Base     := Virtmem.P2Va (Virtmem.PhysAddress (Wire.Snapshot_Phys));
+                Snapshot_Pool.Capacity := Storage_Count (Wire.Snapshot_Cap);
+                Snapshot_Pool.Consumed := True;
+                Boot_Snapshot          := Addr_To_Snap (Snapshot_Pool.Base);
+            else
+                Snapshot_Pool.Base     := System.Null_Address;
+                Snapshot_Pool.Capacity := 0;
+                Snapshot_Pool.Consumed := False;
+                Boot_Snapshot          := null;
+            end if;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
 
 end acpi;

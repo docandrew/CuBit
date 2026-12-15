@@ -98,6 +98,11 @@ package Mem_mgr is
     ---------------------------------------------------------------------------
     procedure setup (areas : in MemoryAreas.MemoryAreaArray);
 
+    -- Live hot-swap resume: build Kernel B's strict W^X kernelP4 using the
+    -- already-adopted BuddyAllocator (never touching BootAllocator), replay
+    -- Process_Pool 2 MiB linear-map detaches, and switch CR3 onto kernelP4.
+    procedure setupWithBuddy (areas : in MemoryAreas.MemoryAreaArray);
+
     ---------------------------------------------------------------------------
     -- mapIOFrame
     -- Maps a physical frame of memory-mapped I/O to the Kernel's
@@ -209,6 +214,24 @@ package Mem_mgr is
     procedure installKernelTable
       (Index : Virtmem.PageTableIndex; Table : Virtmem.PhysAddress)
       with Pre => Virtmem."<=" (256, Index);
+
+    -- Copy the kernel's linear-map P4 entries (256 .. 507) into a hot-swap
+    -- transition PML4 so the new kernel can immediately read the capsule via
+    -- LINEAR_BASE while mapping its own higher-half image at P4[511].
+    procedure copyLinearEntriesInto (targetP4 : in out Virtmem.P4);
+
+    -- Map or unmap the 2-page W^X hot-swap trampoline (Code RX, Data RW) at
+    -- P4[508] in the active kernelP4 (matching the transition PML4 layout).
+    HOTSWAP_TRAMP_CODE_VIRT : constant Virtmem.VirtAddress := 16#FFFF_FE00_0000_0000#;
+    HOTSWAP_TRAMP_DATA_VIRT : constant Virtmem.VirtAddress := 16#FFFF_FE00_0000_1000#;
+    HOTSWAP_TRAMP_P4_INDEX  : constant Virtmem.PageTableIndex := 508;
+
+    procedure mapHotswapTrampoline
+      (Code_Phys : Virtmem.PhysAddress;
+       Data_Phys : Virtmem.PhysAddress;
+       Success   : out Boolean);
+
+    procedure unmapHotswapTrampoline;
 
 private
     ---------------------------------------------------------------------------

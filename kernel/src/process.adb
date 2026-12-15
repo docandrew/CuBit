@@ -74,6 +74,7 @@ with Scheduler;
 with Scheduler_Timing;
 with Scheduler_Alarm;
 with Segment;
+with SlabAllocator;
 with TextIO; use TextIO;
 with x86;
 with CPUID;
@@ -3295,5 +3296,249 @@ package body Process is
             end if;
         end freePID;
     end PIDTracker;
+
+    ---------------------------------------------------------------------------
+    -- Hot-swap state export & adoption
+    ---------------------------------------------------------------------------
+    type Ready_Thread_Array is
+      array (0 .. Config.MAX_SMP_CPUS - 1) of ThreadID;
+
+    type Process_Hot_Swap_Meta is record
+        Ready_Heads   : Ready_Thread_Array := [others => NO_THREAD];
+        Ready_Tails   : Ready_Thread_Array := [others => NO_THREAD];
+        RT_Admitted   : Realtime_Admission.Total := 0;
+        Reaper_PID    : ProcessID := NO_PROCESS;
+        Extra_Threads : Natural := 0;
+        Frame_Slab    : SlabAllocator.Hot_Swap_Slab;
+    end record;
+
+    function Align8 (N : Unsigned_64) return Unsigned_64 is
+      (((N + 7) / 8) * 8);
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+    begin
+        return Align8 (Unsigned_64 (Process_Hot_Swap_Meta'Size / 8))
+          + Align8 (Process_Table.Hot_Swap_State_Bytes)
+          + Align8 (Thread_Table.Hot_Swap_State_Bytes)
+          + Align8 (Process_States.Hot_Swap_State_Bytes);
+    end Hot_Swap_State_Bytes;
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Meta_Sz   : constant Unsigned_64 := Align8 (Unsigned_64 (Process_Hot_Swap_Meta'Size / 8));
+        PT_Sz     : constant Unsigned_64 := Align8 (Process_Table.Hot_Swap_State_Bytes);
+        TT_Sz     : constant Unsigned_64 := Align8 (Thread_Table.Hot_Swap_State_Bytes);
+        ST_Sz     : constant Unsigned_64 := Align8 (Process_States.Hot_Swap_State_Bytes);
+        Need      : constant Unsigned_64 := Meta_Sz + PT_Sz + TT_Sz + ST_Sz;
+        Sub_W     : Unsigned_64;
+        Off       : Storage_Offset := 0;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Meta : Process_Hot_Swap_Meta with Import, Address => Dest;
+        begin
+            for C in cpuReadyLists'Range loop
+                Meta.Ready_Heads (C) := cpuReadyLists (C).head;
+                Meta.Ready_Tails (C) := cpuReadyLists (C).tail;
+            end loop;
+            Meta.RT_Admitted   := realtimeAdmitted;
+            Meta.Reaper_PID    := ReaperPID;
+            Meta.Extra_Threads := extraThreads;
+            SlabAllocator.Export_Slab (FrameLists.nodeSlab, Meta.Frame_Slab);
+        end;
+        Off := Storage_Offset (Meta_Sz);
+
+        Process_Table.Export_Hot_Swap_State
+          (Dest + Off, Process_Table.Hot_Swap_State_Bytes, Sub_W);
+        if Sub_W = 0 then
+            return;
+        end if;
+        Off := Off + Storage_Offset (PT_Sz);
+
+        Thread_Table.Export_Hot_Swap_State
+          (Dest + Off, Thread_Table.Hot_Swap_State_Bytes, Sub_W);
+        if Sub_W = 0 then
+            return;
+        end if;
+        Off := Off + Storage_Offset (TT_Sz);
+
+        Process_States.Export_Hot_Swap_State
+          (States, Dest + Off, Process_States.Hot_Swap_State_Bytes, Sub_W);
+        if Sub_W = 0 then
+            return;
+        end if;
+
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src        : System.Address;
+       Bytes      : Unsigned_64;
+       Idle_Entry : System.Address;
+       Wire_User  : not null access procedure (Thr : in out Thread);
+       OK         : out Boolean)
+    is
+        Meta_Sz : constant Unsigned_64 := Align8 (Unsigned_64 (Process_Hot_Swap_Meta'Size / 8));
+        PT_Sz   : constant Unsigned_64 := Align8 (Process_Table.Hot_Swap_State_Bytes);
+        TT_Sz   : constant Unsigned_64 := Align8 (Thread_Table.Hot_Swap_State_Bytes);
+        ST_Sz   : constant Unsigned_64 := Align8 (Process_States.Hot_Swap_State_Bytes);
+        Need    : constant Unsigned_64 := Meta_Sz + PT_Sz + TT_Sz + ST_Sz;
+        Sub_OK  : Boolean;
+        Off     : Storage_Offset := 0;
+        use type Process_States.Element_Access;
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Need then
+            return;
+        end if;
+
+        -- 1. Re-initialize all kernel-local locks and CPU save instruction.
+        Spinlocks.Initialize (lock, lockname'Access);
+        Spinlocks.Initialize (grantLock, grantLockName'Access);
+        Spinlocks.Initialize (processTableLock, processTableLockName'Access);
+        Spinlocks.Initialize (threadTableLock, threadTableLockName'Access);
+        Spinlocks.Initialize (stateLock);
+        for t in ThreadID loop
+            Spinlocks.Initialize (ipcLocks (t), ipcLockName'Access);
+        end loop;
+        for C in cpuReadyLists'Range loop
+            Spinlocks.Initialize (cpuReadyLists (C).lock);
+        end loop;
+        Charges.Setup;
+        chooseSaveInstruction;
+        TextIO.enableOutputLocking;
+        Kernel_Log.Enable_Locking;
+        Kernel_Log.Use_Clock (Time.msTicks'Address);
+
+        -- 2. Adopt metadata + slab + Object_Tables + Process_States.
+        declare
+            Meta : Process_Hot_Swap_Meta with Import, Address => Src;
+        begin
+            for C in cpuReadyLists'Range loop
+                cpuReadyLists (C).head := Meta.Ready_Heads (C);
+                cpuReadyLists (C).tail := Meta.Ready_Tails (C);
+            end loop;
+            realtimeAdmitted := Meta.RT_Admitted;
+            ReaperPID        := Meta.Reaper_PID;
+            extraThreads     := Meta.Extra_Threads;
+            SlabAllocator.Adopt_Slab (FrameLists.nodeSlab, Meta.Frame_Slab);
+        end;
+        Off := Storage_Offset (Meta_Sz);
+
+        Process_Table.Adopt_Hot_Swap_State
+          (Src + Off, Process_Table.Hot_Swap_State_Bytes, Sub_OK);
+        if not Sub_OK then
+            return;
+        end if;
+        Off := Off + Storage_Offset (PT_Sz);
+
+        Thread_Table.Adopt_Hot_Swap_State
+          (Src + Off, Thread_Table.Hot_Swap_State_Bytes, Sub_OK);
+        if not Sub_OK then
+            return;
+        end if;
+        Off := Off + Storage_Offset (TT_Sz);
+
+        Process_States.Adopt_Hot_Swap_State
+          (States, Src + Off, Process_States.Hot_Swap_State_Bytes, Sub_OK);
+        if not Sub_OK then
+            return;
+        end if;
+
+        cpuOnline     := [others => False];
+        cpuRunningKey := [others => 0];
+
+        -- 3. Re-initialize retained Process_State locks and refresh every live
+        --    process's P4[256..511] from Kernel B's kernelP4.
+        for pid in ProcessID loop
+            declare
+                S : constant Process_States.Element_Access :=
+                  Process_States.Find (States, pid);
+            begin
+                if S /= null then
+                    Spinlocks.Initialize (S.admission);
+                    S.tables := Spinlocks.Unowned_Table_Lock;
+                end if;
+            end;
+
+            declare
+                R : constant Process_Table.Element_Ref := Process_Table.Lookup (pid);
+            begin
+                if not Process_Table.Is_Absent (R) then
+                    Spinlocks.Initialize (R.E.addressSpaceLock, addressSpaceLockName'Access);
+                    Spinlocks.Initialize (R.E.privateFutexLock, privateFutexLockName'Access);
+                    Spinlocks.Initialize (R.E.listSlotLock, listSlotLockName'Access);
+                    if R.E.pgTable /= NO_PROCESS
+                      and then Process_States.Find (States, R.E.pgTable) /= null
+                    then
+                        Mem_mgr.mapKernelMemIntoProcess (addrtab (R.E.pgTable));
+                    end if;
+                end if;
+            end;
+        end loop;
+
+        -- 4. Re-install every live thread's guard page in Kernel B's kernelP4,
+        --    normalize callCounter, and wire kernel/user continuations.
+        for tid in ThreadID loop
+            declare
+                TR : constant Thread_Table.Element_Ref :=
+                  Thread_Table.Lookup (Natural (tid));
+            begin
+                if not Thread_Table.Is_Absent (TR) and then TR.E.state /= INVALID then
+                    if TR.E.guardPage /= 0 then
+                        Mem_mgr.createGuardPage (TR.E.guardPage);
+                    end if;
+
+                    if TR.E.mode = USER then
+                        TR.E.callCounter := uncountedCalls'Address;
+                        if TR.E.process /= NO_PROCESS then
+                            declare
+                                PR : constant Process_Table.Element_Ref :=
+                                  Process_Table.Lookup (TR.E.process);
+                            begin
+                                if not Process_Table.Is_Absent (PR)
+                                  and then PR.E.threadCountFrames (0) /= Readiness_Pages.No_Frame
+                                then
+                                    TR.E.callCounter :=
+                                      Readiness_Pages.Line
+                                        (PR.E.threadCountFrames, TR.E.countSlot);
+                                end if;
+                            end;
+                        end if;
+                        Wire_User (TR.E.all);
+                    else
+                        TR.E.callCounter := uncountedCalls'Address;
+                        declare
+                            Entry_Addr : constant System.Address :=
+                              (if TR.E.idle then Idle_Entry
+                               elsif TR.E.process = ReaperPID then retirementWorker'Address
+                               else Idle_Entry);
+                        begin
+                            TR.E.kernelStack.canary := KSTACK_CANARY;
+                            TR.E.kernelStack.interruptFrame := (
+                                interruptNumber => 0,
+                                rip             => Entry_Addr,
+                                rsp             => TR.E.kernelStackTop,
+                                rflags          => x86.FLAGS_INTERRUPT,
+                                cs              => Segment.GDTOffset'Enum_Rep (Segment.GDT_OFFSET_KERNEL_CODE),
+                                ss              => Segment.GDTOffset'Enum_Rep (Segment.GDT_OFFSET_KERNEL_DATA),
+                                others          => 0);
+                            TR.E.kernelStack.returnAddress := interruptReturn'Address;
+                            TR.E.kernelStack.context       := (rip => start'Address, others => 0);
+                            TR.E.context := TR.E.kernelStack.context'Address;
+                        end;
+                    end if;
+                end if;
+            end;
+        end loop;
+
+        OK := True;
+    end Adopt_Hot_Swap_State;
 
 end Process;

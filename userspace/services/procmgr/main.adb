@@ -42,8 +42,18 @@ with System_Snapshots.Reading;
 with Storehouse.Hashing;
 with CuBit.Signed_Admission;
 with CuBit.Signed_Admission.Decisions;
+with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signed_Admission.Trust_Lists;
 with CuBit.Service_Replacement;
+with Service_Handoff_ABI;
+with FS_Handoff_ABI;
+with Desktop_Handoff_ABI;
+with Secrets_Handoff_ABI;
+with Net_Handoff_ABI;
+with Root_Handoff_ABI;
+with Memory_Object_ABI;
+with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA384;
 with CuBit.Owned_Reservations;
 with CCL.Declarations;
 with System; use System;
@@ -55,6 +65,9 @@ with CuBit.Handles.IPC;
 with CuBit.Handles.Control;
 with CuBit.Handles.Notifications;
 with CuBit.Handles.Boot_Roots;
+with CuBit.Handles.Kernel_Upgrades;
+with CuBit.System_Facts;
+with Kernel_Upgrade_ABI;
 with CuBit.Handles.Lines;
 with CuBit.ACPI_SCI_Route;
 with Interrupt_Line_ABI;
@@ -78,6 +91,7 @@ with CuBit.Log_Protocol;
 with CuBit.Metric_Protocol;
 with CuBit.Authority; use CuBit.Authority;
 with CuBit.Handles.Memory_Objects;
+with CuBit.Handles.Test_Consoles;
 with CuBit.Process_Observer;
 with CuBit.App_Names;
 with CuBit.Boot_Milestone_Codes;
@@ -208,7 +222,7 @@ procedure main is
    package GPU_Grants renames CuBit.Capability_Grants;
    package H renames CuBit.Handles;
    use all type H.Endpoint, H.Process, H.Device_Memory, H.Notification, H.Firmware_Snapshot,
-                H.Platform_Power, H.Trace, H.Test_Console, H.VM_Create,
+                H.Platform_Power, H.Trace, H.Test_Console, H.VM_Create, H.Kernel_Upgrade,
                 H.Rights, H.Derivation;
    package HIPC renames CuBit.Handles.IPC;
    package HC renames CuBit.Handles.Control;
@@ -2998,7 +3012,19 @@ procedure main is
       Service : CuBit.Handles.Endpoint;
    begin
       if TLS_Policy_Ready then
-         return TLS_PID = TLS_Policy_PID;
+         if TLS_PID = TLS_Policy_PID then
+            return True;
+         end if;
+         if Valid (TLS_Policy) then
+            declare
+               Ignore_Close : constant HIPC.Close_Result := HIPC.Close (TLS_Policy);
+               pragma Unreferenced (Ignore_Close);
+            begin
+               TLS_Policy := H.No_Endpoint;
+            end;
+         end if;
+         TLS_Policy_Ready := False;
+         TLS_Policy_PID := No_Process;
       end if;
       if TLS_PID = No_Process then
          return False;
@@ -3040,7 +3066,19 @@ procedure main is
       Service : CuBit.Handles.Endpoint;
    begin
       if Metrics_Policy_Ready then
-         return Metrics_PID = Metrics_Policy_PID;
+         if Metrics_PID = Metrics_Policy_PID then
+            return True;
+         end if;
+         if Valid (Metrics_Policy) then
+            declare
+               Ignore_Close : constant HIPC.Close_Result := HIPC.Close (Metrics_Policy);
+               pragma Unreferenced (Ignore_Close);
+            begin
+               Metrics_Policy := H.No_Endpoint;
+            end;
+         end if;
+         Metrics_Policy_Ready := False;
+         Metrics_Policy_PID := No_Process;
       end if;
       if Metrics_PID = No_Process then
          return False;
@@ -8406,6 +8444,7 @@ procedure main is
      (Bytes_Len   : Unsigned_64;
       Is_Service  : Boolean;
       Verdict     : out CuBit.Service_Replacement.Signature_Verdict;
+      Sig_Failure : out CuBit.Launch_Arguments.Launch_Failure;
       Detail_Text : out String;
       Detail_Len  : out Natural);
 
@@ -8631,6 +8670,7 @@ procedure main is
                   use type CuBit.Service_Replacement.Signature_Verdict;
                   Staged_Size : Unsigned_64;
                   Verdict : CuBit.Service_Replacement.Signature_Verdict := CuBit.Service_Replacement.Unsigned;
+                  Sig_Fail : LA.Launch_Failure := LA.Signature_Tampered;
                   Sig_Detail : String (1 .. 128) := [others => ' '];
                   Sig_Len : Natural := 0;
                begin
@@ -8638,15 +8678,16 @@ procedure main is
                   Staged_Size := readFileFromFS (Name, File_Request_Deadline_Ms);
                   if Staged_Size < 64 or else Staged_Size > Unsigned_64 (Natural'Last / 4) then
                      Warnings.Warn ("procmgr: staged program " & Name & " unreadable for SIGN-001 check");
-                     Fail (LA.Not_Granted);
+                     Fail (LA.Executable_Not_Found);
                      return;
                   end if;
                   verifyProgramInBuffer (Staged_Size, Is_Service => False, Verdict => Verdict,
+                                         Sig_Failure => Sig_Fail,
                                          Detail_Text => Sig_Detail, Detail_Len => Sig_Len);
                   if Verdict /= CuBit.Service_Replacement.Signed_Valid then
                      Warnings.Warn ("procmgr: staged program " & Name & " refused by SIGN-001: " &
                                     Sig_Detail (1 .. Sig_Len));
-                     Fail (LA.Not_Granted);
+                     Fail (Sig_Fail);
                      return;
                   end if;
                   Warnings.Inform ("procmgr: staged program " & Name & " admitted by SIGN-001 (signer: " &
@@ -9197,6 +9238,29 @@ procedure main is
    --  Its plan entry (0: none), the program it switches to, the program
    --  the entry ran before (for a rollback), and the requester's saved reply.
    Switch_Entry : CCL.Configurations.Launch_Number := 0;
+   --  HOTSWAP-001.4/5: Universal adopted SHA-384 stateful handoff capsule
+   --  carried across Service_Switches old -> new replacement for stateful
+   --  procmgr-supervised services (desktop.svc, secrets.svc, tls.svc).
+   --  SECURITY: For secrets.svc, the capsule carries ONLY non-secret metadata
+   --  (at-rest generation + grant policy bindings); procmgr NEVER sees any
+   --  secret values, vault master keys, or wrapping keys.
+   Switch_Handoff_Capsule   : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+   Switch_Handoff_Cap_Bytes : Unsigned_64 := 0;
+   Switch_Handoff_Role      : Service_Role := 0;
+
+   procedure Release_Switch_Handoff_Capsule is
+      package MO renames CuBit.Handles.Memory_Objects;
+      Ignore_MO : Memory_Object_ABI.Outcome;
+      Ignore_Cl : Boolean;
+   begin
+      if MO.Valid (Switch_Handoff_Capsule) then
+         Ignore_MO := MO.Unadopt (Switch_Handoff_Capsule);
+         Ignore_Cl := MO.Close (Switch_Handoff_Capsule);
+         Switch_Handoff_Capsule := MO.No_Memory;
+      end if;
+      Switch_Handoff_Cap_Bytes := 0;
+      Switch_Handoff_Role      := 0;
+   end Release_Switch_Handoff_Capsule;
    Switch_Program, Switch_Previous : Program_Text;
    Switch_Reply : H.Reply := H.No_Reply;
    --  Late stops (graceful entries): a switch that ended Stop_Failed because
@@ -9341,6 +9405,24 @@ procedure main is
    Startup_Profile_Deadline_Ms : constant := 10_000;
    Profile_Retry_Ms : constant := 100;
 
+   --  SIGN-001 runtime trust store (loaded before processInitCCL so init.ccl
+   --  and all subsequent services/staged launches are verified against it).
+   Trust_List_Name : constant String := "trust-list";
+   Enrolled_Trust_Path : constant String := "@system/trust/local-builders";
+   package SA renames CuBit.Signed_Admission;
+   package SATL renames CuBit.Signed_Admission.Trust_Lists;
+   type Trust_Store_Access is access SATL.Trust_Store;
+   Trust_List : Trust_Store_Access := null;
+
+   --  BOOT-001.11: True when booted under UEFI Secure Boot with a locked
+   --  Authenticode-bound trust anchor (Sec_Secure_Boot_On | Sec_Anchor_Locked).
+   function isEnforcingSecureBoot return Boolean is
+      Flags : constant Unsigned_64 := CuBit.System_Facts.Kernel_Boot_Security_Flags;
+      Mask  : constant Unsigned_64 := 16#11#;
+   begin
+      return (Flags and Mask) = Mask;
+   end isEnforcingSecureBoot;
+
    procedure processInitCCL (Compiled : out Boolean) is
       use CCL.Configurations;
       Source_Size : Unsigned_64 := 0;
@@ -9356,6 +9438,15 @@ procedure main is
       begin
          debugPrint (Line & LF);
          Warnings.Warn (Line);
+         if Valid (PH.Test_Console_Object) then
+            declare
+               Ign : constant CuBit.Handles.Test_Consoles.Outcome :=
+                 CuBit.Handles.Test_Consoles.Write (PH.Test_Console_Object, Line & LF);
+               pragma Unreferenced (Ign);
+            begin
+               null;
+            end;
+         end if;
       end Stop;
    begin
       Compiled := False;
@@ -9383,15 +9474,113 @@ procedure main is
             Stop ("is missing: the install looks incomplete, or this is not a CuBit system disk");
          end if;
          return;
-      elsif Source_Size > CCL.Declarations.MAX_SOURCE then
-         Stop ("is larger than" & Natural'Image (CCL.Declarations.MAX_SOURCE) & " bytes");
+      elsif Source_Size > Unsigned_64 (SA.Max_File_Length) then
+         Stop ("is larger than SIGN-001 maximum size");
          return;
       end if;
+
+      --  BOOT-001.11: Authenticate init.ccl when signed with SIGN-001
+      --  (Purpose => Generation_Record), and require a valid signature
+      --  fail-closed whenever Secure Boot + locked anchor is enforced.
       declare
-         Source : String (1 .. Natural (Source_Size))
+         use type SA.Refusal_Reason;
+         use type SA.Envelopes.Parse_Status;
+         File_Bytes : constant SA.Bytes (0 .. SA.File_Index (Source_Size) - 1)
            with Import, Address => imageBuf;
+         Env         : constant SA.Envelopes.Envelope := SA.Envelopes.Parse (File_Bytes);
+         Enforcing   : constant Boolean := isEnforcingSecureBoot;
+         Compile_Len : Unsigned_64 := Source_Size;
       begin
-         Compile (Source, Startup_Plan);
+         if Env.Status /= SA.Envelopes.Unsigned then
+            if Trust_List = null or else Trust_List.Anchor_Count = 0 then
+               Stop ("SECURITY REFUSAL: init.ccl is signed but SIGN-001 trust-list is empty");
+               return;
+            end if;
+            declare
+               Rev_Set : SA.Revocation_Set
+                 (Keys         => Trust_List.Revoked_Key_Count,
+                  Certificates => Trust_List.Revoked_Cert_Count,
+                  Programs     => Trust_List.Revoked_Prog_Count);
+            begin
+               if Trust_List.Revoked_Key_Count > 0 then
+                  Rev_Set.Revoked_Keys := Trust_List.Revoked_Keys (1 .. Trust_List.Revoked_Key_Count);
+               end if;
+               if Trust_List.Revoked_Cert_Count > 0 then
+                  Rev_Set.Revoked_Certificates := Trust_List.Revoked_Certs (1 .. Trust_List.Revoked_Cert_Count);
+               end if;
+               if Trust_List.Revoked_Prog_Count > 0 then
+                  Rev_Set.Revoked_Programs := Trust_List.Revoked_Progs (1 .. Trust_List.Revoked_Prog_Count);
+               end if;
+               declare
+                  V : constant SA.Verification :=
+                    SA.Decisions.Verify
+                      (File        => File_Bytes,
+                       Expected    => SA.Generation_Record,
+                       Anchors     => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
+                       Revoked_Set => Rev_Set);
+                  Init_Id : SA.Identity_Text := (Length => 17, Data => [others => ' ']);
+               begin
+                  if not V.Verified then
+                     Stop ("SECURITY REFUSAL: init.ccl signature failed (" &
+                           SA.Refusal_Reason'Image (V.Reason) & " / " &
+                           SA.Refusal_Detail'Image (V.Detail) & ")");
+                     return;
+                  end if;
+                  Init_Id.Data (1 .. 17) := "com.cubit-os.init";
+                  declare
+                     A : constant SA.Admission :=
+                       SA.Decisions.Admit
+                         (V                   => V,
+                          Anchors             => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
+                          Prefixes            => Trust_List.Prefixes (1 .. Trust_List.Prefix_Count),
+                          Identity            => Init_Id,
+                          Requested           => SA.Hardware_Or_System_Authority,
+                          Allow_Test_Builders => not Enforcing);
+                  begin
+                     if not A.Admitted then
+                        Stop ("SECURITY REFUSAL: init.ccl signer refused (" &
+                              SA.Refusal_Reason'Image (A.Reason) & " / " &
+                              SA.Refusal_Detail'Image (A.Detail) & ")");
+                        return;
+                     end if;
+                     Compile_Len := Unsigned_64 (V.Signer.Payload_Length);
+                     declare
+                        OK_Msg : constant String :=
+                          "procmgr: init.ccl SIGN-001 verified OK (signer: " &
+                          A.Signer.Name.Data (1 .. A.Signer.Name.Length) & ")";
+                     begin
+                        debugPrint (OK_Msg & LF);
+                        Warnings.Inform (OK_Msg);
+                        if Valid (PH.Test_Console_Object) then
+                           declare
+                              Ign : constant CuBit.Handles.Test_Consoles.Outcome :=
+                                CuBit.Handles.Test_Consoles.Write (PH.Test_Console_Object, OK_Msg & LF);
+                              pragma Unreferenced (Ign);
+                           begin
+                              null;
+                           end;
+                        end if;
+                     end;
+                  end;
+               end;
+            end;
+         elsif Enforcing then
+            Stop ("SECURITY REFUSAL: unsigned init.ccl refused under Secure Boot");
+            return;
+         else
+            debugPrint ("procmgr: init.ccl unsigned (allowed: Secure Boot not enforced)" & LF);
+         end if;
+
+         if Compile_Len = 0 or else Compile_Len > CCL.Declarations.MAX_SOURCE then
+            Stop ("is larger than" & Natural'Image (CCL.Declarations.MAX_SOURCE) & " bytes");
+            return;
+         end if;
+         declare
+            Source : String (1 .. Natural (Compile_Len))
+              with Import, Address => imageBuf;
+         begin
+            Compile (Source, Startup_Plan);
+         end;
       end;
       if not Startup_Plan.Success or else Startup_Plan.Plan.Kind /= Startup_Profile then
          debugPrint ("procmgr: init.ccl rejected at" & Startup_Plan.Position'Image &
@@ -9695,6 +9884,86 @@ procedure main is
          case Next is
             when SS.Nothing => null;
             when SS.Ask_Stop =>
+               --  HOTSWAP-001.4/5: Before stopping a stateful procmgr-supervised
+               --  service (desktop.svc, secrets.svc, tls.svc), quiesce and export
+               --  its FIPS 180-4 SHA-384 capsule so the successor seamlessly adopts
+               --  live state (window tree, AES-256-GCM wrapped vault key, or TLS policy).
+               declare
+                  Old_PID    : constant Process_ID := From_Word (Switch.Old_Process);
+                  Match_Role : Service_Role := 0;
+                  Is_Stateful : Boolean := False;
+               begin
+                  if Old_PID /= No_Process then
+                     if Registrants (DRIVER_DESKTOP) = Old_PID then
+                        Match_Role := DRIVER_DESKTOP;
+                        Is_Stateful := True;
+                     elsif Registrants (CuBit.Secrets_Protocol.Service_Role) = Old_PID then
+                        Match_Role := CuBit.Secrets_Protocol.Service_Role;
+                        Is_Stateful := True;
+                     elsif Registrants (CuBit.TLS_Protocol.Service_Role) = Old_PID then
+                        Match_Role := CuBit.TLS_Protocol.Service_Role;
+                        Is_Stateful := True;
+                     end if;
+                  end if;
+
+                  if Is_Stateful then
+                     declare
+                        package SHA renames Service_Handoff_ABI;
+                        package MO  renames CuBit.Handles.Memory_Objects;
+                        use type Memory_Object_ABI.Outcome;
+                        Svc_Ep     : constant H.Endpoint := mailboxOf (Old_PID);
+                        No_Handles : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+                        Exp_Req    : Message := NULL_MESSAGE;
+                        Exp_Res    : HIPC.Call_Result;
+                        Acc        : HIPC.Accepted_Memory;
+                     begin
+                        Release_Switch_Handoff_Capsule;
+                        if H.Valid (Svc_Ep) then
+                           Exp_Req.tag := (label => SHA.Op_Handoff_Export, length => 1,
+                                           protocol => 0, ipc => <>, reserved => 0);
+                           Exp_Req.words (0) := 1;
+                           Exp_Res := HIPC.Call_With
+                             (Svc_Ep, Exp_Req, CuBit.Monotonic.Milliseconds + 5_000, No_Handles, 1);
+                           if Exp_Res.Answered and then Exp_Res.Tag.label = REPLY_OK
+                             and then Exp_Res.Received.Count = 1
+                           then
+                              Acc := HIPC.Accept_Memory (HIPC.Carried_At (Exp_Res.Received, 1));
+                              if Acc.OK then
+                                 if MO.Adopt (Acc.Value) = Memory_Object_ABI.Done then
+                                    Switch_Handoff_Capsule   := Acc.Value;
+                                    Switch_Handoff_Cap_Bytes := Exp_Req.words (0);
+                                    Switch_Handoff_Role      := Match_Role;
+                                    Warnings.Inform
+                                      ("procmgr: switch " & Entry_Name & ": exported SHA-384 handoff capsule (" &
+                                       Unsigned_64'Image (Switch_Handoff_Cap_Bytes) & " B, items=" &
+                                       Unsigned_64'Image (Exp_Req.words (1)) & ")");
+                                    --  For secrets.svc, send Op_Handoff_Commit so old vault flushes
+                                    --  encrypted-at-rest CBVT storage and zeroizes all RAM keys before exit.
+                                    if Match_Role = CuBit.Secrets_Protocol.Service_Role then
+                                       declare
+                                          Com_Req : Message := NULL_MESSAGE;
+                                          Com_Tag : MessageTag;
+                                          pragma Unreferenced (Com_Tag);
+                                       begin
+                                          Com_Req.tag := (label => SHA.Op_Handoff_Commit, length => 0,
+                                                          protocol => 0, ipc => <>, reserved => 0);
+                                          Com_Tag := capCall (Svc_Ep, Com_Req, CuBit.Monotonic.Milliseconds + 2_000);
+                                       end;
+                                    end if;
+                                 else
+                                    declare
+                                       Ignore_C : constant Boolean := MO.Close (Acc.Value);
+                                       pragma Unreferenced (Ignore_C);
+                                    begin
+                                       null;
+                                    end;
+                                 end if;
+                              end if;
+                           end if;
+                        end if;
+                     end;
+                  end if;
+               end;
                declare
                   Answer : constant Unsigned_64 := HC.Send_Control
                     (From_Word (Switch.Old_Process),
@@ -9775,6 +10044,7 @@ procedure main is
                      Ignore := HIPC.Answer (Switch_Reply, Reply);
                   end if;
                   Switch_Reply := H.No_Reply;
+                  Release_Switch_Handoff_Capsule;
                   SS.Answered (Switch);
                   Switch_Entry := 0;
                end;
@@ -9802,6 +10072,40 @@ procedure main is
       if SS.Active (Switch) and then Switch.State = SS.Checking then
          Registered := providedRole (From_Word (Switch.New_Process), Role)
            and then Registered_Driver (Role) = From_Word (Switch.New_Process);
+         --  HOTSWAP-001.4/5: As soon as a stateful successor registers its role
+         --  (desktop.svc, secrets.svc, tls.svc), offer the adopted SHA-384 capsule
+         --  (and ephemeral KEK for secrets.svc) so it restores state seamlessly!
+         if Registered and then Switch_Handoff_Role /= 0 and then Role = Switch_Handoff_Role
+           and then CuBit.Handles.Memory_Objects.Valid (Switch_Handoff_Capsule)
+         then
+            declare
+               package SHA renames Service_Handoff_ABI;
+               package MO  renames CuBit.Handles.Memory_Objects;
+               Svc_Ep  : constant H.Endpoint := mailboxOf (From_Word (Switch.New_Process));
+               Adp_Req : Message := NULL_MESSAGE;
+               Adp_Res : HIPC.Call_Result;
+            begin
+               if H.Valid (Svc_Ep) then
+                  Adp_Req.tag := (label => SHA.Op_Handoff_Adopt, length => 1,
+                                  protocol => 0, ipc => <>, reserved => 0);
+                  Adp_Req.words (0) := Switch_Handoff_Cap_Bytes;
+                  Adp_Res := HIPC.Call_With
+                    (Svc_Ep, Adp_Req, CuBit.Monotonic.Milliseconds + 5_000,
+                     [1 => HIPC.Copied (MO.Copy (Switch_Handoff_Capsule, H.Read_Only))], 0);
+                  if Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK then
+                     Warnings.Inform
+                       ("procmgr: switch role" & Unsigned_64'Image (Role) &
+                        ": successor adopted SHA-384 handoff capsule (w0=" &
+                        Unsigned_64'Image (Adp_Req.words (0)) & ")");
+                  else
+                     Warnings.Warn
+                       ("procmgr: switch role" & Unsigned_64'Image (Role) &
+                        ": successor refused SHA-384 handoff capsule");
+                  end if;
+               end if;
+               Release_Switch_Handoff_Capsule;
+            end;
+         end if;
       end if;
       if SS.Active (Switch) then
          SS.Tick (Switch, Unsigned_64'Min (CuBit.Monotonic.Milliseconds, SS.Latest_Time), Registered, Next);
@@ -9819,13 +10123,8 @@ procedure main is
    ---------------------------------------------------------------------------
    --  SIGN-001 runtime trust list and signature admission
    ---------------------------------------------------------------------------
-   Trust_List_Name : constant String := "trust-list";
-   Enrolled_Trust_Path : constant String := "@system/trust/local-builders";
-   package SA renames CuBit.Signed_Admission;
-   package SATL renames CuBit.Signed_Admission.Trust_Lists;
-   type Trust_Store_Access is access SATL.Trust_Store;
-   Trust_List : Trust_Store_Access := null;
-
+   --  SIGN-001 runtime trust-list loader and verifier (SNAP-001.2 / BOOT-001.11)
+   ---------------------------------------------------------------------------
    procedure loadTrustList is
       use type SATL.Decode_Status;
       Size : Unsigned_64;
@@ -9932,10 +10231,20 @@ procedure main is
    --  Verify the program bytes currently loaded in imageBuf (0 .. Bytes_Len - 1)
    --  against the image's SIGN-001 trust list, then check manifest identity
    --  scope and authority ceiling. Verifies cryptography BEFORE parsing ELF.
+   function classifySignFailure (Reason : SA.Refusal_Reason) return CuBit.Launch_Arguments.Launch_Failure is
+     (case Reason is
+        when SA.Not_Signed            => CuBit.Launch_Arguments.Signature_Unsigned,
+        when SA.Revoked               => CuBit.Launch_Arguments.Signature_Revoked,
+        when SA.Untrusted_Builder     => CuBit.Launch_Arguments.Signature_Untrusted_Signer,
+        when SA.Envelope_Malformed | SA.Digest_Mismatch | SA.Signature_Invalid
+           | SA.Outside_Builder_Scope | SA.Below_Security_Floor
+                                      => CuBit.Launch_Arguments.Signature_Tampered);
+
    procedure verifyProgramInBuffer
      (Bytes_Len   : Unsigned_64;
       Is_Service  : Boolean;
       Verdict     : out SR.Signature_Verdict;
+      Sig_Failure : out CuBit.Launch_Arguments.Launch_Failure;
       Detail_Text : out String;
       Detail_Len  : out Natural)
    is
@@ -9951,10 +10260,12 @@ procedure main is
       end Set_Detail;
    begin
       Verdict := SR.Signature_Invalid;
+      Sig_Failure := CuBit.Launch_Arguments.Signature_Tampered;
       Detail_Text := [others => ' '];
       Detail_Len := 0;
 
       if Trust_List = null or else Trust_List.Anchor_Count = 0 then
+         Sig_Failure := CuBit.Launch_Arguments.Signature_Untrusted_Signer;
          Set_Detail ("trust-list empty (no trusted anchors)");
          return;
       end if;
@@ -9995,6 +10306,7 @@ procedure main is
                else
                   Verdict := SR.Signature_Invalid;
                end if;
+               Sig_Failure := classifySignFailure (V.Reason);
                Set_Detail (SA.Refusal_Reason'Image (V.Reason) & " / " &
                            SA.Refusal_Detail'Image (V.Detail));
                return;
@@ -10029,14 +10341,18 @@ procedure main is
                declare
                   A : constant SA.Admission :=
                     SA.Decisions.Admit
-                      (V         => V,
-                       Anchors   => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
-                       Prefixes  => Trust_List.Prefixes (1 .. Trust_List.Prefix_Count),
-                       Identity  => Id_Text,
-                       Requested => Requested);
+                      (V                   => V,
+                       Anchors             => Trust_List.Anchors (1 .. Trust_List.Anchor_Count),
+                       Prefixes            => Trust_List.Prefixes (1 .. Trust_List.Prefix_Count),
+                       Identity            => Id_Text,
+                       Requested           => Requested,
+                       Allow_Test_Builders =>
+                         (not isEnforcingSecureBoot)
+                         and then Handle_Admission."=" (Debugging_Gate, Handle_Admission.Development));
                begin
                   if not A.Admitted then
                      Verdict := SR.Signature_Invalid;
+                     Sig_Failure := classifySignFailure (A.Reason);
                      Set_Detail (SA.Refusal_Reason'Image (A.Reason) & " / " &
                                  SA.Refusal_Detail'Image (A.Detail));
                      return;
@@ -10068,6 +10384,1317 @@ procedure main is
    --  given when the switch ends.
    --  SR.Boot_Stage_Operation (Stage): the same admission, without the
    --  restart contract, for the next boot; nothing is stopped or started.
+   ---------------------------------------------------------------------------
+   --  HOTSWAP-001.3: Stateful filesystem.svc Handoff Live Verification
+   ---------------------------------------------------------------------------
+   --  System-domain-only: exercises live Op_Handoff_Export -> Memory_Object
+   --  Adopt + FIPS 180-4 SHA-384 verification + SPARK FS_Handoff_ABI schema
+   --  decode + Op_Handoff_Export_Endpoints transfer -> Op_Handoff_Resume
+   --  atomic rollback on the live running filesystem.svc.
+   procedure handleVerifyFSHandoff (sender : Process_ID; msg : Message) is
+      package SHA renames Service_Handoff_ABI;
+      package FHA renames FS_Handoff_ABI;
+      package MO  renames CuBit.Handles.Memory_Objects;
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome;
+
+      No_Handles   : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+      Exp_Req      : Message := NULL_MESSAGE;
+      Exp_Res      : HIPC.Call_Result;
+      Acc_Cap      : HIPC.Accepted_Memory;
+      Cap          : MO.Memory := MO.No_Memory;
+      Map_Addr     : System.Address := System.Null_Address;
+      MO_St        : Memory_Object_ABI.Outcome;
+      Ignore_MO    : Memory_Object_ABI.Outcome;
+      Ignore_Close : Boolean;
+      Total_Bytes  : Natural := 0;
+      Vol_Count    : Unsigned_64 := 0;
+      Hdl_Count    : Unsigned_64 := 0;
+      Ep_Exported  : Unsigned_64 := 0;
+      Verified     : Boolean := False;
+      Resumed_OK   : Boolean := False;
+
+      procedure Send_Res (OK : Boolean) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then REPLY_OK else REPLY_ERR),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := Vol_Count;
+         Ans.words (1) := Hdl_Count;
+         Ans.words (2) := Ep_Exported;
+         Ignore := reply (sender, Ans);
+      end Send_Res;
+   begin
+      if sender = No_Process
+        or else msg.senderDomain /= Domain_Identities.System_Domain
+        or else not H.Valid (PH.Filesystem)
+      then
+         Send_Res (False);
+         return;
+      end if;
+
+      --  1. Ask live filesystem.svc to quiesce, flush, and export SHA-384 capsule.
+      Exp_Req.tag := (label => SHA.Op_Handoff_Export, length => 1,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Exp_Req.words (0) := (if msg.words (0) = 0 then 1 else msg.words (0));
+      Exp_Res := HIPC.Call_With
+        (Target => PH.Filesystem, Msg => Exp_Req,
+         Deadline => CuBit.Monotonic.Milliseconds + 10_000,
+         Handles => No_Handles, Capacity => 1);
+      if not Exp_Res.Answered
+        or else Exp_Res.Tag.label /= REPLY_OK
+        or else Exp_Res.Received.Count /= 1
+        or else Exp_Req.words (0) < SHA.Header_Bytes
+        or else Exp_Req.words (0) > SHA.Max_Capsule_Bytes
+      then
+         Warnings.Warn ("procmgr: FS handoff export failed or refused");
+         Send_Res (False);
+         return;
+      end if;
+      Total_Bytes := Natural (Exp_Req.words (0));
+
+      Acc_Cap := HIPC.Accept_Memory (HIPC.Carried_At (Exp_Res.Received, 1));
+      if Acc_Cap.OK then
+         Cap := Acc_Cap.Value;
+         MO_St := MO.Adopt (Cap);
+         if MO_St = Memory_Object_ABI.Done then
+            MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+         end if;
+         if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+            declare
+               Buf  : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr  : SHA.Capsule_Header;
+               Dir  : SHA.Section_Directory;
+               St   : SHA.Decode_Status;
+               Calc : SHA.Digest_Bytes;
+               type Byte_Seq_Ptr is access SPARKNaCl.Byte_Seq;
+               procedure Free_Seq is new Ada.Unchecked_Deallocation
+                 (SPARKNaCl.Byte_Seq, Byte_Seq_Ptr);
+               Copy : Byte_Seq_Ptr := new SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+            begin
+               SHA.Decode_Header (Buf, Hdr, St);
+               if St = SHA.Status_OK
+                 and then Hdr.Service_Kind = SHA.Service_Filesystem
+                 and then Hdr.Total_Bytes = Unsigned_64 (Total_Bytes)
+               then
+                  for I in 0 .. Total_Bytes - 1 loop
+                     if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                        Copy (SPARKNaCl.N32 (I)) := 0;
+                     else
+                        Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                     end if;
+                  end loop;
+                  SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+                  for I in SHA.Digest_Index loop
+                     Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                  end loop;
+                  if SHA.Digests_Equal (Calc, Hdr.Digest) then
+                     SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                     if St = SHA.Status_OK then
+                        Verified := True;
+                        for S in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                           if Dir (S).Kind = FHA.Sec_FS_Volumes
+                             and then Dir (S).Length >= FHA.Volume_Header_Bytes
+                           then
+                              declare
+                                 VM : FHA.Volume_Meta;
+                                 OK : Boolean;
+                              begin
+                                 FHA.Decode_Volume_Meta (Buf, Natural (Dir (S).Offset), VM, OK);
+                                 if OK then
+                                    Vol_Count := Unsigned_64 (VM.Volume_Count);
+                                    Ep_Exported := Unsigned_64 (VM.Endpoint_Count);
+                                 else
+                                    Verified := False;
+                                 end if;
+                              end;
+                           elsif Dir (S).Kind = FHA.Sec_FS_Handles
+                             and then Dir (S).Length >= FHA.Handle_Header_Bytes
+                           then
+                              declare
+                                 HM : FHA.Handle_Meta;
+                                 OK : Boolean;
+                              begin
+                                 FHA.Decode_Handle_Meta (Buf, Natural (Dir (S).Offset), HM, OK);
+                                 if OK then
+                                    Hdl_Count := Unsigned_64 (HM.Handle_Count);
+                                 else
+                                    Verified := False;
+                                 end if;
+                              end;
+                           end if;
+                        end loop;
+                     end if;
+                  end if;
+               end if;
+               Free_Seq (Copy);
+            end;
+            Ignore_MO := MO.Unmap (Cap);
+         end if;
+         Ignore_MO := MO.Unadopt (Cap);
+         Ignore_Close := MO.Close (Cap);
+      end if;
+
+      --  2. Verify Quiesced_Standby blocks non-handoff requests fail-closed
+      --     (REPLY_BUSY) while preserving least-privilege block endpoints
+      --     (filesystem.svc intentionally holds Read_Write without Grant;
+      --     devmgr re-attaches master block endpoints during full cutover).
+      if Verified then
+         declare
+            Probe_Req : Message := NULL_MESSAGE;
+            Probe_Tag : MessageTag;
+         begin
+            Probe_Req.tag := (label => CuBit.Filesystems.OP_CLOSE, length => 1,
+                              protocol => 0, ipc => <>, reserved => 0);
+            Probe_Req.words (0) := 0;
+            Probe_Tag := capCall (PH.Filesystem, Probe_Req, CuBit.Monotonic.Milliseconds + 5_000);
+            if Probe_Tag.label /= CuBit.Filesystems.REPLY_BUSY then
+               Warnings.Warn ("procmgr: FS handoff quiesce probe did not return REPLY_BUSY");
+               Verified := False;
+            end if;
+         end;
+      end if;
+
+      --  3. Always roll back predecessor filesystem.svc from Quiesced_Standby -> Running.
+      declare
+         Res_Req : Message := NULL_MESSAGE;
+         Res_Tag : MessageTag;
+      begin
+         Res_Req.tag := (label => SHA.Op_Handoff_Resume, length => 0,
+                         protocol => 0, ipc => <>, reserved => 0);
+         Res_Tag := capCall (PH.Filesystem, Res_Req, CuBit.Monotonic.Milliseconds + 5_000);
+         Resumed_OK := Res_Tag.label = REPLY_OK;
+      end;
+
+      if Verified and then Resumed_OK then
+         Warnings.Inform ("procmgr: FS handoff verified (SHA-384 OK, volumes=" &
+                          Unsigned_64'Image (Vol_Count) & ", handles=" &
+                          Unsigned_64'Image (Hdl_Count) & ", endpoints=" &
+                          Unsigned_64'Image (Ep_Exported) & ", resumed=OK)");
+         Send_Res (True);
+      else
+         Warnings.Warn ("procmgr: FS handoff verification FAILED");
+         Send_Res (False);
+      end if;
+   end handleVerifyFSHandoff;
+
+   ---------------------------------------------------------------------------
+   --  HOTSWAP-001.4: Live stateful desktop.svc handoff verification
+   --  (Op_Handoff_Export -> SHA-384 + SPARK Window_Tree_Consistent ->
+   --  Op_Handoff_Resume). Strictly System-domain only.
+   ---------------------------------------------------------------------------
+   procedure handleVerifyDesktopHandoff (sender : Process_ID; msg : Message) is
+      package SHA renames Service_Handoff_ABI;
+      package DHA renames Desktop_Handoff_ABI;
+      package MO  renames CuBit.Handles.Memory_Objects;
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome;
+
+      No_Handles   : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+      Desk_Ep      : constant H.Endpoint :=
+        (if Registrants (DRIVER_DESKTOP) /= No_Process
+         then mailboxOf (Registrants (DRIVER_DESKTOP))
+         else H.No_Endpoint);
+      Exp_Req      : Message := NULL_MESSAGE;
+      Exp_Res      : HIPC.Call_Result;
+      Acc_Cap      : HIPC.Accepted_Memory;
+      Cap          : MO.Memory := MO.No_Memory;
+      Map_Addr     : System.Address := System.Null_Address;
+      MO_St        : Memory_Object_ABI.Outcome;
+      Ignore_MO    : Memory_Object_ABI.Outcome;
+      Ignore_Close : Boolean;
+      Total_Bytes  : Natural := 0;
+      Win_Count    : Unsigned_64 := 0;
+      Z_Count      : Unsigned_64 := 0;
+      Focus_Id     : Unsigned_64 := 0;
+      Stage        : Unsigned_64 := 0;
+      Verified     : Boolean := False;
+      Resumed_OK   : Boolean := False;
+      Adopted_OK   : Boolean := False;
+
+      procedure Send_Res (OK : Boolean) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then REPLY_OK else REPLY_ERR),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := Win_Count;
+         Ans.words (1) := Z_Count;
+         Ans.words (2) := (if OK then Focus_Id else Stage);
+         Ignore := reply (sender, Ans);
+      end Send_Res;
+   begin
+      if sender = No_Process
+        or else msg.senderDomain /= Domain_Identities.System_Domain
+        or else not H.Valid (Desk_Ep)
+      then
+         Stage := 1;
+         Send_Res (False);
+         return;
+      end if;
+
+      --  1. Ask live desktop.svc to quiesce and export SHA-384 compositor capsule.
+      Stage := 2;
+      Exp_Req.tag := (label => SHA.Op_Handoff_Export, length => 1,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Exp_Req.words (0) := (if msg.words (0) = 0 then 1 else msg.words (0));
+      Exp_Res := HIPC.Call_With
+        (Target => Desk_Ep, Msg => Exp_Req,
+         Deadline => CuBit.Monotonic.Milliseconds + 10_000,
+         Handles => No_Handles, Capacity => 1);
+      if not Exp_Res.Answered
+        or else Exp_Res.Tag.label /= REPLY_OK
+        or else Exp_Res.Received.Count /= 1
+        or else Exp_Req.words (0) < SHA.Header_Bytes
+        or else Exp_Req.words (0) > SHA.Max_Capsule_Bytes
+      then
+         Stage := (if not Exp_Res.Answered then 21
+                   elsif Exp_Res.Tag.label /= REPLY_OK then
+                     16#2200_0000# or Unsigned_64 (Exp_Res.Tag.label)
+                   elsif Exp_Res.Received.Count /= 1 then 23
+                   else 24);
+         Warnings.Warn ("procmgr: desktop handoff export failed or refused");
+         Send_Res (False);
+         return;
+      end if;
+      Total_Bytes := Natural (Exp_Req.words (0));
+      Stage := 3;
+
+      Acc_Cap := HIPC.Accept_Memory (HIPC.Carried_At (Exp_Res.Received, 1));
+      if Acc_Cap.OK then
+         Cap := Acc_Cap.Value;
+         MO_St := MO.Adopt (Cap);
+         if MO_St = Memory_Object_ABI.Done then
+            MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+         end if;
+         if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+            Stage := 4;
+            declare
+               Buf  : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr  : SHA.Capsule_Header;
+               Dir  : SHA.Section_Directory;
+               St   : SHA.Decode_Status;
+               Calc : SHA.Digest_Bytes;
+               type Byte_Seq_Ptr is access SPARKNaCl.Byte_Seq;
+               procedure Free_Seq is new Ada.Unchecked_Deallocation
+                 (SPARKNaCl.Byte_Seq, Byte_Seq_Ptr);
+               Copy : Byte_Seq_Ptr := new SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+               Meta : DHA.Display_Meta;
+               Has_Meta : Boolean := False;
+               Meta_OK : Boolean := False;
+               Win_OK : Boolean := True;
+               Wins : DHA.Window_Array (1 .. DHA.Max_Windows) := [others => <>];
+               Z_Ids : DHA.ZOrder_Array (1 .. DHA.Max_Windows) := [others => 0];
+               W_N : Natural := 0;
+               Z_N : Natural := 0;
+            begin
+               SHA.Decode_Header (Buf, Hdr, St);
+               if St = SHA.Status_OK
+                 and then Hdr.Service_Kind = SHA.Service_Desktop
+                 and then Hdr.Total_Bytes = Unsigned_64 (Total_Bytes)
+               then
+                  for I in 0 .. Total_Bytes - 1 loop
+                     if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                        Copy (SPARKNaCl.N32 (I)) := 0;
+                     else
+                        Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                     end if;
+                  end loop;
+                  SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+                  for I in SHA.Digest_Index loop
+                     Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                  end loop;
+                  if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                     SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                     if St = SHA.Status_OK then
+                        for S_Idx in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                           declare
+                              Ent : SHA.Section_Entry renames Dir (S_Idx);
+                              Off : constant Natural := Natural (Ent.Offset);
+                              Len : constant Natural := Natural (Ent.Length);
+                           begin
+                              if Ent.Kind = DHA.Sec_Desktop_Display and then Len >= DHA.Display_Meta_Bytes then
+                                 DHA.Decode_Display_Meta (Buf, Off, Meta, Meta_OK);
+                                 Has_Meta := Meta_OK;
+                              elsif Ent.Kind = DHA.Sec_Desktop_Windows then
+                                 W_N := Natural'Min (Len / DHA.Window_Record_Bytes, DHA.Max_Windows);
+                                 for W_I in 1 .. W_N loop
+                                    declare
+                                       Item_OK : Boolean;
+                                    begin
+                                       DHA.Decode_Window_Record
+                                         (Buf, Off + (W_I - 1) * DHA.Window_Record_Bytes, Wins (W_I), Item_OK);
+                                       if not Item_OK then
+                                          Win_OK := False;
+                                       end if;
+                                    end;
+                                 end loop;
+                              elsif Ent.Kind = DHA.Sec_Desktop_ZOrder then
+                                 Z_N := Natural'Min (Len / 8, DHA.Max_Windows);
+                                 for Z_I in 1 .. Z_N loop
+                                    Z_Ids (Z_I) := SHA.Read_LE64 (Buf, Off + (Z_I - 1) * 8);
+                                 end loop;
+                              end if;
+                           end;
+                        end loop;
+                        if Has_Meta and then Win_OK
+                          and then Natural (Meta.Window_Count) = W_N
+                          and then Natural (Meta.ZOrder_Count) = Z_N
+                          and then DHA.Window_Tree_Consistent
+                            (Meta, Wins (1 .. W_N), Z_Ids (1 .. Z_N))
+                        then
+                           Win_Count := Unsigned_64 (W_N);
+                           Z_Count   := Unsigned_64 (Z_N);
+                           Focus_Id  := Meta.Focus_Surface_Id;
+                           Verified  := True;
+                        end if;
+                     end if;
+                  end if;
+               end if;
+               Free_Seq (Copy);
+            end;
+            Ignore_MO := MO.Unmap (Cap);
+         end if;
+      end if;
+
+      --  2. Resume live desktop.svc from standby cleanly.
+      if Verified then
+         Stage := 5;
+      end if;
+      declare
+         Res_Req : Message := NULL_MESSAGE;
+         Res_Tag : MessageTag;
+      begin
+         Res_Req.tag := (label => SHA.Op_Handoff_Resume, length => 0,
+                         protocol => 0, ipc => <>, reserved => 0);
+         Res_Tag := capCall (Desk_Ep, Res_Req, CuBit.Monotonic.Milliseconds + 5_000);
+         Resumed_OK := Res_Tag.label = REPLY_OK;
+      end;
+
+      --  3. Live round-trip Op_Handoff_Adopt on desktop.svc offering the
+      --     verified SHA-384 capsule to prove full decode + Window_Tree_Consistent
+      --     + window-tree restore + redraw on the live compositor!
+      if Verified and then Resumed_OK and then MO.Valid (Cap) then
+         Stage := 6;
+         declare
+            Adp_Req : Message := NULL_MESSAGE;
+            Adp_Res : HIPC.Call_Result;
+         begin
+            Adp_Req.tag := (label => SHA.Op_Handoff_Adopt, length => 1,
+                            protocol => 0, ipc => <>, reserved => 0);
+            Adp_Req.words (0) := Unsigned_64 (Total_Bytes);
+            Adp_Res := HIPC.Call_With
+              (Desk_Ep, Adp_Req, CuBit.Monotonic.Milliseconds + 5_000,
+               [1 => HIPC.Copied (MO.Copy (Cap, H.Read_Only))], 0);
+            Adopted_OK := Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK;
+            if not Adopted_OK then
+               Stage := (if not Adp_Res.Answered then 61 else 62);
+            end if;
+         end;
+      end if;
+
+      if MO.Valid (Cap) then
+         Ignore_MO := MO.Unadopt (Cap);
+         Ignore_Close := MO.Close (Cap);
+      end if;
+
+      if Verified and then Resumed_OK and then Adopted_OK then
+         Warnings.Inform
+           ("procmgr: HOTSWAP-001.4 live desktop.svc SHA-384 handoff verified (windows=" &
+            Unsigned_64'Image (Win_Count) & ", z=" & Unsigned_64'Image (Z_Count) & ", adopted=OK)");
+      end if;
+      Send_Res (Verified and then Resumed_OK and then Adopted_OK);
+   end handleVerifyDesktopHandoff;
+
+   ---------------------------------------------------------------------------
+   --  HOTSWAP-001.5: Live encrypted-at-rest-only secrets.svc handoff
+   --  verification (Op_Handoff_Export -> SHA-384 + SPARK Vault_Handoff_Safe
+   --  proving zero key/secret material & At_Rest_Only -> Op_Handoff_Resume ->
+   --  Op_Handoff_Adopt round-trip). Strictly System-domain only.
+   ---------------------------------------------------------------------------
+   procedure handleVerifySecretsHandoff (sender : Process_ID; msg : Message) is
+      package SHA  renames Service_Handoff_ABI;
+      package SECA renames Secrets_Handoff_ABI;
+      package MO   renames CuBit.Handles.Memory_Objects;
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome;
+
+      No_Handles   : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+      Sec_Ep       : constant H.Endpoint :=
+        (if Registrants (CuBit.Secrets_Protocol.Service_Role) /= No_Process
+         then mailboxOf (Registrants (CuBit.Secrets_Protocol.Service_Role))
+         else H.No_Endpoint);
+      Exp_Req      : Message := NULL_MESSAGE;
+      Exp_Res      : HIPC.Call_Result;
+      Acc_Cap      : HIPC.Accepted_Memory;
+      Cap          : MO.Memory := MO.No_Memory;
+      Map_Addr     : System.Address := System.Null_Address;
+      MO_St        : Memory_Object_ABI.Outcome;
+      Ignore_MO    : Memory_Object_ABI.Outcome;
+      Ignore_Close : Boolean;
+      Total_Bytes  : Natural := 0;
+      Entry_Cnt    : Unsigned_64 := 0;
+      Grant_Cnt    : Unsigned_64 := 0;
+      Flags_W      : Unsigned_64 := 0;
+      Stage        : Unsigned_64 := 0;
+      Verified     : Boolean := False;
+      Resumed_OK   : Boolean := False;
+      Adopted_OK   : Boolean := False;
+
+      procedure Send_Res (OK : Boolean) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then REPLY_OK else REPLY_ERR),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := Entry_Cnt;
+         Ans.words (1) := Grant_Cnt;
+         Ans.words (2) := (if OK then Flags_W else Stage);
+         Ignore := reply (sender, Ans);
+      end Send_Res;
+   begin
+      if sender = No_Process
+        or else msg.senderDomain /= Domain_Identities.System_Domain
+        or else not H.Valid (Sec_Ep)
+      then
+         Stage := 1;
+         Send_Res (False);
+         return;
+      end if;
+
+      Stage := 2;
+      Exp_Req.tag := (label => SHA.Op_Handoff_Export, length => 1,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Exp_Req.words (0) := 1;
+      Exp_Res := HIPC.Call_With
+        (Target => Sec_Ep, Msg => Exp_Req,
+         Deadline => CuBit.Monotonic.Milliseconds + 10_000,
+         Handles => No_Handles, Capacity => 1);
+      if not Exp_Res.Answered
+        or else Exp_Res.Tag.label /= REPLY_OK
+        or else Exp_Res.Received.Count /= 1
+        or else Exp_Req.words (0) < SHA.Header_Bytes
+        or else Exp_Req.words (0) > SHA.Max_Capsule_Bytes
+      then
+         Stage := (if not Exp_Res.Answered then 21
+                   elsif Exp_Res.Tag.label /= REPLY_OK then
+                     16#2200_0000# or Unsigned_64 (Exp_Res.Tag.label)
+                   elsif Exp_Res.Received.Count /= 1 then 23
+                   else 24);
+         Send_Res (False);
+         return;
+      end if;
+      Total_Bytes := Natural (Exp_Req.words (0));
+      Stage := 3;
+
+      Acc_Cap := HIPC.Accept_Memory (HIPC.Carried_At (Exp_Res.Received, 1));
+      if Acc_Cap.OK then
+         Cap := Acc_Cap.Value;
+         MO_St := MO.Adopt (Cap);
+         if MO_St = Memory_Object_ABI.Done then
+            MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+         end if;
+         if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+            Stage := 4;
+            declare
+               Buf  : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr  : SHA.Capsule_Header;
+               Dir  : SHA.Section_Directory;
+               St   : SHA.Decode_Status;
+               Calc : SHA.Digest_Bytes;
+               type Byte_Seq_Ptr is access SPARKNaCl.Byte_Seq;
+               procedure Free_Seq is new Ada.Unchecked_Deallocation
+                 (SPARKNaCl.Byte_Seq, Byte_Seq_Ptr);
+               Copy : Byte_Seq_Ptr := new SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+               Meta : SECA.Vault_Meta;
+               Has_Meta : Boolean := False;
+               Meta_OK  : Boolean := False;
+               Grants : SECA.Grant_Array (1 .. SECA.Max_Grants) := [others => <>];
+               G_N    : Natural := 0;
+               Sec_OK : Boolean := True;
+            begin
+               SHA.Decode_Header (Buf, Hdr, St);
+               if St = SHA.Status_OK
+                 and then Hdr.Service_Kind = SHA.Service_Secrets
+                 and then Hdr.Total_Bytes = Unsigned_64 (Total_Bytes)
+               then
+                  for I in 0 .. Total_Bytes - 1 loop
+                     if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                        Copy (SPARKNaCl.N32 (I)) := 0;
+                     else
+                        Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                     end if;
+                  end loop;
+                  SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+                  for I in SHA.Digest_Index loop
+                     Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                  end loop;
+                  if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                     SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                     if St = SHA.Status_OK then
+                        for S_Idx in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                           declare
+                              Ent : SHA.Section_Entry renames Dir (S_Idx);
+                              Off : constant Natural := Natural (Ent.Offset);
+                              Len : constant Natural := Natural (Ent.Length);
+                           begin
+                              if not SECA.Is_Allowed_Section_Kind (Ent.Kind) then
+                                 Sec_OK := False;
+                              elsif Ent.Kind = SECA.Sec_Secrets_Vault_Meta and then Len >= SECA.Vault_Meta_Bytes then
+                                 SECA.Decode_Vault_Meta (Buf, Off, Meta, Meta_OK);
+                                 Has_Meta := Meta_OK;
+                              elsif Ent.Kind = SECA.Sec_Secrets_Grants then
+                                 G_N := Natural'Min (Len / SECA.Grant_Record_Bytes, SECA.Max_Grants);
+                                 for G_I in 1 .. G_N loop
+                                    declare
+                                       Item_OK : Boolean;
+                                    begin
+                                       SECA.Decode_Grant_Record
+                                         (Buf, Off + (G_I - 1) * SECA.Grant_Record_Bytes, Grants (G_I), Item_OK);
+                                       if not Item_OK then
+                                          Sec_OK := False;
+                                       end if;
+                                    end;
+                                 end loop;
+                              else
+                                 Sec_OK := False;
+                              end if;
+                           end;
+                        end loop;
+                        if Has_Meta and then Sec_OK
+                          and then SECA.Vault_Handoff_Safe (Meta, Grants (1 .. G_N))
+                        then
+                           Entry_Cnt := Unsigned_64 (Meta.Entry_Count);
+                           Grant_Cnt := Unsigned_64 (G_N);
+                           Flags_W   := Unsigned_64 (Meta.Flags);
+                           Verified  := True;
+                        end if;
+                     end if;
+                  end if;
+               end if;
+               Free_Seq (Copy);
+            end;
+            Ignore_MO := MO.Unmap (Cap);
+         end if;
+      end if;
+
+      if Verified then
+         Stage := 5;
+      end if;
+      declare
+         Res_Req : Message := NULL_MESSAGE;
+         Res_Tag : MessageTag;
+      begin
+         Res_Req.tag := (label => SHA.Op_Handoff_Resume, length => 0,
+                         protocol => 0, ipc => <>, reserved => 0);
+         Res_Tag := capCall (Sec_Ep, Res_Req, CuBit.Monotonic.Milliseconds + 5_000);
+         Resumed_OK := Res_Tag.label = REPLY_OK;
+      end;
+
+      if Verified and then Resumed_OK and then MO.Valid (Cap) then
+         Stage := 6;
+         declare
+            Adp_Req : Message := NULL_MESSAGE;
+            Adp_Res : HIPC.Call_Result;
+         begin
+            Adp_Req.tag := (label => SHA.Op_Handoff_Adopt, length => 1,
+                            protocol => 0, ipc => <>, reserved => 0);
+            Adp_Req.words (0) := Unsigned_64 (Total_Bytes);
+            Adp_Res := HIPC.Call_With
+              (Sec_Ep, Adp_Req, CuBit.Monotonic.Milliseconds + 5_000,
+               [1 => HIPC.Copied (MO.Copy (Cap, H.Read_Only))], 0);
+            Adopted_OK := Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK;
+            if not Adopted_OK then
+               Stage := (if not Adp_Res.Answered then 61 else 62);
+            end if;
+         end;
+      end if;
+
+      if MO.Valid (Cap) then
+         Ignore_MO := MO.Unadopt (Cap);
+         Ignore_Close := MO.Close (Cap);
+      end if;
+
+      if Verified and then Resumed_OK and then Adopted_OK then
+         Warnings.Inform
+           ("procmgr: HOTSWAP-001.5 live secrets.svc encrypted-at-rest-only SHA-384 handoff verified (entries=" &
+            Unsigned_64'Image (Entry_Cnt) & ", grants=" & Unsigned_64'Image (Grant_Cnt) &
+            ", at_rest_only=true, zero_key_transfer=true, adopted=OK)");
+      end if;
+      Send_Res (Verified and then Resumed_OK and then Adopted_OK);
+   end handleVerifySecretsHandoff;
+
+   ---------------------------------------------------------------------------
+   --  HOTSWAP-001.5: Live stateful tls.svc handoff verification
+   --  (Op_Handoff_Export -> SHA-384 + Net_Handoff_ABI.Decode_TLS_Policy ->
+   --  Op_Handoff_Resume -> Op_Handoff_Adopt round-trip). System-domain only.
+   ---------------------------------------------------------------------------
+   procedure handleVerifyTLSHandoff (sender : Process_ID; msg : Message) is
+      package SHA renames Service_Handoff_ABI;
+      package NA  renames Net_Handoff_ABI;
+      package MO  renames CuBit.Handles.Memory_Objects;
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome;
+
+      No_Handles   : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+      TLS_Ep       : constant H.Endpoint :=
+        (if Registrants (CuBit.TLS_Protocol.Service_Role) /= No_Process
+         then mailboxOf (Registrants (CuBit.TLS_Protocol.Service_Role))
+         else H.No_Endpoint);
+      Exp_Req      : Message := NULL_MESSAGE;
+      Exp_Res      : HIPC.Call_Result;
+      Acc_Cap      : HIPC.Accepted_Memory;
+      Cap          : MO.Memory := MO.No_Memory;
+      Map_Addr     : System.Address := System.Null_Address;
+      MO_St        : Memory_Object_ABI.Outcome;
+      Ignore_MO    : Memory_Object_ABI.Outcome;
+      Ignore_Close : Boolean;
+      Total_Bytes  : Natural := 0;
+      Root_CAs     : Unsigned_64 := 0;
+      Active_Conns : Unsigned_64 := 0;
+      Pol_Flags    : Unsigned_64 := 0;
+      Stage        : Unsigned_64 := 0;
+      Verified     : Boolean := False;
+      Resumed_OK   : Boolean := False;
+      Adopted_OK   : Boolean := False;
+
+      procedure Send_Res (OK : Boolean) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then REPLY_OK else REPLY_ERR),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := Root_CAs;
+         Ans.words (1) := Active_Conns;
+         Ans.words (2) := (if OK then Pol_Flags else Stage);
+         Ignore := reply (sender, Ans);
+      end Send_Res;
+   begin
+      if sender = No_Process
+        or else msg.senderDomain /= Domain_Identities.System_Domain
+        or else not H.Valid (TLS_Ep)
+      then
+         Stage := 1;
+         Send_Res (False);
+         return;
+      end if;
+
+      Stage := 2;
+      Exp_Req.tag := (label => SHA.Op_Handoff_Export, length => 1,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Exp_Req.words (0) := 1;
+      Exp_Res := HIPC.Call_With
+        (Target => TLS_Ep, Msg => Exp_Req,
+         Deadline => CuBit.Monotonic.Milliseconds + 10_000,
+         Handles => No_Handles, Capacity => 1);
+      if not Exp_Res.Answered
+        or else Exp_Res.Tag.label /= REPLY_OK
+        or else Exp_Res.Received.Count /= 1
+        or else Exp_Req.words (0) < SHA.Header_Bytes
+        or else Exp_Req.words (0) > 4096
+      then
+         Stage := (if not Exp_Res.Answered then 21
+                   elsif Exp_Res.Tag.label /= REPLY_OK then
+                     16#2200_0000# or Unsigned_64 (Exp_Res.Tag.label)
+                   elsif Exp_Res.Received.Count /= 1 then 23
+                   else 24);
+         Send_Res (False);
+         return;
+      end if;
+      Total_Bytes := Natural (Exp_Req.words (0));
+      Stage := 3;
+
+      Acc_Cap := HIPC.Accept_Memory (HIPC.Carried_At (Exp_Res.Received, 1));
+      if Acc_Cap.OK then
+         Cap := Acc_Cap.Value;
+         MO_St := MO.Adopt (Cap);
+         if MO_St = Memory_Object_ABI.Done then
+            MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+         end if;
+         if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+            Stage := 4;
+            declare
+               Buf    : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr    : SHA.Capsule_Header;
+               Dir    : SHA.Section_Directory;
+               St     : SHA.Decode_Status;
+               Calc   : SHA.Digest_Bytes;
+               Copy   : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig    : SPARKTLSCrypto.Hashing.SHA384.Digest;
+               Pol    : NA.TLS_Policy_State;
+               Pol_OK : Boolean := False;
+            begin
+               SHA.Decode_Header (Buf, Hdr, St);
+               if St = SHA.Status_OK
+                 and then Hdr.Service_Kind = SHA.Service_TLS
+                 and then Hdr.Total_Bytes = Unsigned_64 (Total_Bytes)
+               then
+                  for I in 0 .. Total_Bytes - 1 loop
+                     if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                        Copy (SPARKNaCl.N32 (I)) := 0;
+                     else
+                        Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                     end if;
+                  end loop;
+                  SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+                  for I in SHA.Digest_Index loop
+                     Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                  end loop;
+                  if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                     SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                     if St = SHA.Status_OK and then Hdr.Section_Count = 1
+                       and then Dir (0).Kind = NA.Sec_TLS_Policy_State
+                       and then Dir (0).Length >= NA.TLS_Policy_Bytes
+                     then
+                        NA.Decode_TLS_Policy (Buf, Natural (Dir (0).Offset), Pol, Pol_OK);
+                        if Pol_OK then
+                           Root_CAs     := Unsigned_64 (Pol.Root_CA_Count);
+                           Active_Conns := Unsigned_64 (Pol.Active_Conn_Count);
+                           Pol_Flags    := Unsigned_64 (Pol.Policy_Flags);
+                           Verified     := True;
+                        end if;
+                     end if;
+                  end if;
+               end if;
+            end;
+            Ignore_MO := MO.Unmap (Cap);
+         end if;
+      end if;
+
+      if Verified then
+         Stage := 5;
+      end if;
+      declare
+         Res_Req : Message := NULL_MESSAGE;
+         Res_Tag : MessageTag;
+      begin
+         Res_Req.tag := (label => SHA.Op_Handoff_Resume, length => 0,
+                         protocol => 0, ipc => <>, reserved => 0);
+         Res_Tag := capCall (TLS_Ep, Res_Req, CuBit.Monotonic.Milliseconds + 5_000);
+         Resumed_OK := Res_Tag.label = REPLY_OK;
+      end;
+
+      if Verified and then Resumed_OK and then MO.Valid (Cap) then
+         Stage := 6;
+         declare
+            Adp_Req : Message := NULL_MESSAGE;
+            Adp_Res : HIPC.Call_Result;
+         begin
+            Adp_Req.tag := (label => SHA.Op_Handoff_Adopt, length => 1,
+                            protocol => 0, ipc => <>, reserved => 0);
+            Adp_Req.words (0) := Unsigned_64 (Total_Bytes);
+            Adp_Res := HIPC.Call_With
+              (TLS_Ep, Adp_Req, CuBit.Monotonic.Milliseconds + 5_000,
+               [1 => HIPC.Copied (MO.Copy (Cap, H.Read_Only))], 0);
+            Adopted_OK := Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK;
+            if not Adopted_OK then
+               Stage := (if not Adp_Res.Answered then 61 else 62);
+            end if;
+         end;
+      end if;
+
+      if MO.Valid (Cap) then
+         Ignore_MO := MO.Unadopt (Cap);
+         Ignore_Close := MO.Close (Cap);
+      end if;
+
+      if Verified and then Resumed_OK and then Adopted_OK then
+         Warnings.Inform
+           ("procmgr: HOTSWAP-001.5 live tls.svc SHA-384 FIPS policy handoff verified (cas=" &
+            Unsigned_64'Image (Root_CAs) & ", flags=" & Unsigned_64'Image (Pol_Flags) & ", adopted=OK)");
+      end if;
+      Send_Res (Verified and then Resumed_OK and then Adopted_OK);
+   end handleVerifyTLSHandoff;
+
+   ---------------------------------------------------------------------------
+   --  HOTSWAP-001.5: Live stateful netmgr.svc handoff verification
+   --  (Op_Handoff_Export -> SHA-384 + SPARK Network_State_Consistent ->
+   --  Op_Handoff_Resume -> Op_Handoff_Adopt round-trip). System-domain only.
+   ---------------------------------------------------------------------------
+   procedure handleVerifyNetmgrHandoff (sender : Process_ID; msg : Message) is
+      package SHA renames Service_Handoff_ABI;
+      package NA  renames Net_Handoff_ABI;
+      package MO  renames CuBit.Handles.Memory_Objects;
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome;
+
+      No_Handles   : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+      Net_Ep       : constant H.Endpoint := providerFor (DRIVER_NETMGR);
+      Exp_Req      : Message := NULL_MESSAGE;
+      Exp_Res      : HIPC.Call_Result;
+      Acc_Cap      : HIPC.Accepted_Memory;
+      Cap          : MO.Memory := MO.No_Memory;
+      Map_Addr     : System.Address := System.Null_Address;
+      MO_St        : Memory_Object_ABI.Outcome;
+      Ignore_MO    : Memory_Object_ABI.Outcome;
+      Ignore_Close : Boolean;
+      Total_Bytes  : Natural := 0;
+      If_Count     : Unsigned_64 := 0;
+      Rt_Count     : Unsigned_64 := 0;
+      Gen_Out      : Unsigned_64 := 0;
+      Stage        : Unsigned_64 := 0;
+      Verified     : Boolean := False;
+      Resumed_OK   : Boolean := False;
+      Adopted_OK   : Boolean := False;
+
+      procedure Send_Res (OK : Boolean) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then REPLY_OK else REPLY_ERR),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := If_Count;
+         Ans.words (1) := Rt_Count;
+         Ans.words (2) := (if OK then Gen_Out else Stage);
+         Ignore := reply (sender, Ans);
+      end Send_Res;
+   begin
+      if sender = No_Process
+        or else msg.senderDomain /= Domain_Identities.System_Domain
+        or else not H.Valid (Net_Ep)
+      then
+         Stage := 1;
+         Send_Res (False);
+         return;
+      end if;
+
+      Stage := 2;
+      Exp_Req.tag := (label => SHA.Op_Handoff_Export, length => 1,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Exp_Req.words (0) := 1;
+      Exp_Res := HIPC.Call_With
+        (Target => Net_Ep, Msg => Exp_Req,
+         Deadline => CuBit.Monotonic.Milliseconds + 10_000,
+         Handles => No_Handles, Capacity => 1);
+      if not Exp_Res.Answered
+        or else Exp_Res.Tag.label /= REPLY_OK
+        or else Exp_Res.Received.Count /= 1
+        or else Exp_Req.words (0) < SHA.Header_Bytes
+        or else Exp_Req.words (0) > SHA.Max_Capsule_Bytes
+      then
+         Stage := (if not Exp_Res.Answered then 21
+                   elsif Exp_Res.Tag.label /= REPLY_OK then
+                     16#2200_0000# or Unsigned_64 (Exp_Res.Tag.label)
+                   elsif Exp_Res.Received.Count /= 1 then 23
+                   else 24);
+         Send_Res (False);
+         return;
+      end if;
+      Total_Bytes := Natural (Exp_Req.words (0));
+      Stage := 3;
+
+      Acc_Cap := HIPC.Accept_Memory (HIPC.Carried_At (Exp_Res.Received, 1));
+      if Acc_Cap.OK then
+         Cap := Acc_Cap.Value;
+         MO_St := MO.Adopt (Cap);
+         if MO_St = Memory_Object_ABI.Done then
+            MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+         end if;
+         if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+            Stage := 4;
+            declare
+               Buf  : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr  : SHA.Capsule_Header;
+               Dir  : SHA.Section_Directory;
+               St   : SHA.Decode_Status;
+               Calc : SHA.Digest_Bytes;
+               type Byte_Seq_Ptr is access SPARKNaCl.Byte_Seq;
+               procedure Free_Seq is new Ada.Unchecked_Deallocation
+                 (SPARKNaCl.Byte_Seq, Byte_Seq_Ptr);
+               Copy : Byte_Seq_Ptr := new SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+               Ifs  : NA.Interface_Array (1 .. NA.Max_Interfaces) := [others => <>];
+               Rts  : NA.Route_Array (1 .. NA.Max_Routes) := [others => <>];
+               If_N : Natural := 0;
+               Rt_N : Natural := 0;
+               Dec_OK : Boolean := True;
+            begin
+               SHA.Decode_Header (Buf, Hdr, St);
+               if St = SHA.Status_OK
+                 and then Hdr.Service_Kind = SHA.Service_Netmgr
+                 and then Hdr.Total_Bytes = Unsigned_64 (Total_Bytes)
+               then
+                  for I in 0 .. Total_Bytes - 1 loop
+                     if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                        Copy (SPARKNaCl.N32 (I)) := 0;
+                     else
+                        Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                     end if;
+                  end loop;
+                  SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+                  for I in SHA.Digest_Index loop
+                     Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                  end loop;
+                  if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                     SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                     if St = SHA.Status_OK then
+                        for S_Idx in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                           declare
+                              Ent : SHA.Section_Entry renames Dir (S_Idx);
+                              Off : constant Natural := Natural (Ent.Offset);
+                              Len : constant Natural := Natural (Ent.Length);
+                           begin
+                              if Ent.Kind = NA.Sec_Net_Interfaces then
+                                 If_N := Natural'Min (Len / NA.Interface_Record_Bytes, NA.Max_Interfaces);
+                                 for J in 1 .. If_N loop
+                                    declare
+                                       Item_OK : Boolean;
+                                    begin
+                                       NA.Decode_Interface
+                                         (Buf, Off + (J - 1) * NA.Interface_Record_Bytes, Ifs (J), Item_OK);
+                                       if not Item_OK then Dec_OK := False; end if;
+                                    end;
+                                 end loop;
+                              elsif Ent.Kind = NA.Sec_Net_Routes then
+                                 Rt_N := Natural'Min (Len / NA.Route_Record_Bytes, NA.Max_Routes);
+                                 for J in 1 .. Rt_N loop
+                                    declare
+                                       Item_OK : Boolean;
+                                    begin
+                                       NA.Decode_Route
+                                         (Buf, Off + (J - 1) * NA.Route_Record_Bytes, Rts (J), Item_OK);
+                                       if not Item_OK then Dec_OK := False; end if;
+                                    end;
+                                 end loop;
+                              end if;
+                           end;
+                        end loop;
+                        if Dec_OK and then NA.Network_State_Consistent (Ifs (1 .. If_N), Rts (1 .. Rt_N)) then
+                           If_Count := Unsigned_64 (If_N);
+                           Rt_Count := Unsigned_64 (Rt_N);
+                           Gen_Out  := Hdr.Generation;
+                           Verified := True;
+                        end if;
+                     end if;
+                  end if;
+               end if;
+               Free_Seq (Copy);
+            end;
+            Ignore_MO := MO.Unmap (Cap);
+         end if;
+      end if;
+
+      if Verified then
+         Stage := 5;
+      end if;
+      declare
+         Res_Req : Message := NULL_MESSAGE;
+         Res_Tag : MessageTag;
+      begin
+         Res_Req.tag := (label => SHA.Op_Handoff_Resume, length => 0,
+                         protocol => 0, ipc => <>, reserved => 0);
+         Res_Tag := capCall (Net_Ep, Res_Req, CuBit.Monotonic.Milliseconds + 5_000);
+         Resumed_OK := Res_Tag.label = REPLY_OK;
+      end;
+
+      if Verified and then Resumed_OK and then MO.Valid (Cap) then
+         Stage := 6;
+         declare
+            Adp_Req : Message := NULL_MESSAGE;
+            Adp_Res : HIPC.Call_Result;
+         begin
+            Adp_Req.tag := (label => SHA.Op_Handoff_Adopt, length => 1,
+                            protocol => 0, ipc => <>, reserved => 0);
+            Adp_Req.words (0) := Unsigned_64 (Total_Bytes);
+            Adp_Res := HIPC.Call_With
+              (Net_Ep, Adp_Req, CuBit.Monotonic.Milliseconds + 5_000,
+               [1 => HIPC.Copied (MO.Copy (Cap, H.Read_Only))], 0);
+            Adopted_OK := Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK;
+            if not Adopted_OK then
+               Stage := (if not Adp_Res.Answered then 61 else 62);
+            end if;
+         end;
+      end if;
+
+      if MO.Valid (Cap) then
+         Ignore_MO := MO.Unadopt (Cap);
+         Ignore_Close := MO.Close (Cap);
+      end if;
+
+      if Verified and then Resumed_OK and then Adopted_OK then
+         Warnings.Inform
+           ("procmgr: HOTSWAP-001.5 live netmgr.svc SHA-384 handoff verified (ifs=" &
+            Unsigned_64'Image (If_Count) & ", routes=" & Unsigned_64'Image (Rt_Count) & ", adopted=OK)");
+      end if;
+      Send_Res (Verified and then Resumed_OK and then Adopted_OK);
+   end handleVerifyNetmgrHandoff;
+
+   ---------------------------------------------------------------------------
+   --  HOTSWAP-001.6: Live self-export & SPARK Root_Handoff_ABI verification
+   --  of procmgr.svc supervisor state (live processes, Trust Domains, roles).
+   --  Strictly System-domain only.
+   ---------------------------------------------------------------------------
+   procedure handleVerifyProcmgrHandoff (sender : Process_ID; msg : Message) is
+      package SHA renames Service_Handoff_ABI;
+      package RHA renames Root_Handoff_ABI;
+      package MO  renames CuBit.Handles.Memory_Objects;
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome;
+
+      Listed       : constant Unsigned_64 :=
+        HC.Process_List (PH.Process_List_Object, processList'Address, Process_List_Bytes);
+      Proc_List_N  : constant Natural :=
+        (if Listed /= Unsigned_64'Last
+         then Natural (Unsigned_64'Min (Listed, Process_List_Bytes / Process_Entry_Bytes))
+         else 0);
+      Procs        : RHA.Process_Array (1 .. RHA.Max_Processes) := [others => <>];
+      P_Cnt        : Natural := 0;
+      Roles        : RHA.Role_Array (1 .. RHA.Max_Roles) := [others => <>];
+      R_Cnt        : Natural := 0;
+      Cap          : MO.Memory := MO.No_Memory;
+      Map_Addr     : System.Address := System.Null_Address;
+      MO_St        : Memory_Object_ABI.Outcome;
+      Ignore_MO    : Memory_Object_ABI.Outcome;
+      Ignore_Close : Boolean;
+      Verified     : Boolean := False;
+      Total_Bytes  : Natural := 0;
+      Stage        : Unsigned_64 := 0;
+
+      procedure Send_Res (OK : Boolean) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then REPLY_OK else REPLY_ERR),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := Unsigned_64 (P_Cnt);
+         Ans.words (1) := Unsigned_64 (R_Cnt);
+         Ans.words (2) := (if OK then Unsigned_64 (Total_Bytes) else Stage);
+         Ignore := reply (sender, Ans);
+      end Send_Res;
+   begin
+      if sender = No_Process
+        or else msg.senderDomain /= Domain_Identities.System_Domain
+      then
+         Stage := 1;
+         Send_Res (False);
+         return;
+      end if;
+
+      --  1. Snapshot live process records (deduplicated by PID).
+      for I in 0 .. Proc_List_N - 1 loop
+         exit when P_Cnt >= RHA.Max_Processes;
+         declare
+            Item : constant CuBit.Process_List.Process_Entry :=
+              CuBit.Process_List.Get (processList'Address, I);
+            Pid  : constant Process_ID := Item.Identity;
+            PidW : constant Unsigned_64 := To_Word (Pid);
+            Name : constant String := CuBit.Process_List.Name_Of (Item);
+            Known_Idx : constant Records.Index := Records.Find (Pid);
+            Dup  : Boolean := False;
+         begin
+            if PidW /= 0 and then not (Name'Length = 0 and then Item.State = 10) then
+               for K in 1 .. P_Cnt loop
+                  if Procs (K).PID = PidW then
+                     Dup := True;
+                     exit;
+                  end if;
+               end loop;
+               if not Dup then
+                  P_Cnt := P_Cnt + 1;
+                  Procs (P_Cnt).PID := PidW;
+                  Procs (P_Cnt).Flags := Unsigned_32 (Item.State);
+                  if Known_Idx /= 0 and then Records.Values (Known_Idx).Valid then
+                     Procs (P_Cnt).Domain_Id :=
+                       Domain_Identities.To_Word (Records.Values (Known_Idx).Domain);
+                     if Records.Values (Known_Idx).Identity_Length > 0 then
+                        declare
+                           L : constant Natural :=
+                             Natural'Min (Records.Values (Known_Idx).Identity_Length, RHA.Max_Identity_Bytes);
+                        begin
+                           Procs (P_Cnt).Identity_Length := L;
+                           Procs (P_Cnt).Identity (1 .. L) := Records.Values (Known_Idx).Identity (1 .. L);
+                        end;
+                     elsif Name'Length > 0 then
+                        declare
+                           L : constant Natural := Natural'Min (Name'Length, RHA.Max_Identity_Bytes);
+                        begin
+                           Procs (P_Cnt).Identity_Length := L;
+                           Procs (P_Cnt).Identity (1 .. L) := Name (Name'First .. Name'First + L - 1);
+                        end;
+                     else
+                        Procs (P_Cnt).Identity_Length := 7;
+                        Procs (P_Cnt).Identity (1 .. 7) := "unknown";
+                     end if;
+                  else
+                     Procs (P_Cnt).Domain_Id :=
+                       Domain_Identities.To_Word (Domain_Identities.System_Domain);
+                     if Name'Length > 0 then
+                        declare
+                           L : constant Natural := Natural'Min (Name'Length, RHA.Max_Identity_Bytes);
+                        begin
+                           Procs (P_Cnt).Identity_Length := L;
+                           Procs (P_Cnt).Identity (1 .. L) := Name (Name'First .. Name'First + L - 1);
+                        end;
+                     else
+                        Procs (P_Cnt).Identity_Length := 6;
+                        Procs (P_Cnt).Identity (1 .. 6) := "kernel";
+                     end if;
+                  end if;
+               end if;
+            end if;
+         end;
+      end loop;
+
+      --  2. Snapshot active registered service roles (Role_Id >= 1, PID /= 0).
+      for R in Service_Role range 1 .. Maximum_Role loop
+         exit when R_Cnt >= RHA.Max_Roles;
+         if Registrants (R) /= No_Process and then To_Word (Registrants (R)) /= 0 then
+            R_Cnt := R_Cnt + 1;
+            Roles (R_Cnt) := (Role_Id => Unsigned_32 (R), Flags => 0, PID => To_Word (Registrants (R)));
+         end if;
+      end loop;
+
+      --  3. Encode FIPS 180-4 SHA-384 capsule into a Memory_Object, then re-decode
+      --     and verify SHA-384 + SPARK-proved Root_Handoff_ABI.Procmgr_State_Consistent!
+      declare
+         Off_Meta  : constant Natural := SHA.Header_Bytes + 3 * SHA.Section_Entry_Bytes;
+         Off_Procs : constant Natural := Off_Meta + RHA.Procmgr_Meta_Bytes;
+         Procs_Len : constant Natural := P_Cnt * RHA.Process_Record_Bytes;
+         Off_Roles : constant Natural := Off_Procs + ((Procs_Len + 7) / 8) * 8;
+         Roles_Len : constant Natural := R_Cnt * RHA.Role_Record_Bytes;
+         Pages_N   : Memory_Object_ABI.Page_Count := 1;
+         Meta      : constant RHA.Procmgr_Meta :=
+           (Active_Generation => 1,
+            Process_Count     => Unsigned_32 (P_Cnt),
+            Role_Count        => Unsigned_32 (R_Cnt),
+            Plan_Entry_Count  => Unsigned_32 (Plan_Done),
+            Policy_Flags      => (if Staged_Launches_Allowed then RHA.Policy_Flag_Allow_App_Replace else 0),
+            Domain_Count      => 1,
+            Uptime_Ms         => CuBit.Monotonic.Milliseconds);
+      begin
+         Total_Bytes := Off_Roles + ((Roles_Len + 7) / 8) * 8;
+         Pages_N := Memory_Object_ABI.Page_Count ((Total_Bytes + 4095) / 4096);
+         Stage := 2;
+         MO_St := MO.Create (MO.Own_Process, Pages_N, Writable => True, Item => Cap, Grant => True);
+         if MO_St = Memory_Object_ABI.Done then
+            MO_St := MO.Map (Cap, Writable => True, Address => Map_Addr);
+            if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+               Stage := 3;
+               declare
+                  Buf : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+                  Hdr : SHA.Capsule_Header :=
+                    (Magic         => SHA.Capsule_Magic,
+                     ABI_Major_Ver => SHA.ABI_Major,
+                     ABI_Minor_Ver => SHA.ABI_Minor,
+                     Service_Kind  => SHA.Service_Procmgr,
+                     Digest_Alg    => SHA.Digest_Alg_SHA384,
+                     Flags         => 0,
+                     Generation    => 1,
+                     Total_Bytes   => Unsigned_64 (Total_Bytes),
+                     Section_Count => 3,
+                     Dir_Offset    => SHA.Header_Bytes,
+                     Source_PID    => To_Word (Registered_Driver (DRIVER_PROCMGR)),
+                     Timestamp_Ms  => CuBit.Monotonic.Milliseconds,
+                     Digest        => SHA.Zero_Digest);
+                  type Byte_Seq_Ptr is access SPARKNaCl.Byte_Seq;
+                  procedure Free_Seq is new Ada.Unchecked_Deallocation
+                    (SPARKNaCl.Byte_Seq, Byte_Seq_Ptr);
+                  Copy : Byte_Seq_Ptr := new SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+                  Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+                  Dec_Hdr  : SHA.Capsule_Header;
+                  Dec_Dir  : SHA.Section_Directory;
+                  Dec_St   : SHA.Decode_Status;
+                  Dec_Calc : SHA.Digest_Bytes;
+                  Dec_Meta : RHA.Procmgr_Meta;
+                  Dec_M_OK : Boolean := False;
+                  Dec_P    : RHA.Process_Array (1 .. RHA.Max_Processes) := [others => <>];
+                  Dec_R    : RHA.Role_Array (1 .. RHA.Max_Roles) := [others => <>];
+                  Dec_PN   : Natural := 0;
+                  Dec_RN   : Natural := 0;
+                  Dec_All  : Boolean := True;
+               begin
+                  Buf := [others => 0];
+                  SHA.Encode_Section_Entry
+                    (Buf, 0, (Kind => RHA.Sec_Procmgr_Meta, Version => RHA.Section_Version_V1, Flags => 0,
+                              Offset => Unsigned_64 (Off_Meta), Length => Unsigned_64 (RHA.Procmgr_Meta_Bytes)));
+                  SHA.Encode_Section_Entry
+                    (Buf, 1, (Kind => RHA.Sec_Procmgr_Processes, Version => RHA.Section_Version_V1, Flags => 0,
+                              Offset => Unsigned_64 (Off_Procs), Length => Unsigned_64 (Procs_Len)));
+                  SHA.Encode_Section_Entry
+                    (Buf, 2, (Kind => RHA.Sec_Procmgr_Roles, Version => RHA.Section_Version_V1, Flags => 0,
+                              Offset => Unsigned_64 (Off_Roles), Length => Unsigned_64 (Roles_Len)));
+                  RHA.Encode_Procmgr_Meta (Buf, Off_Meta, Meta);
+                  for I in 1 .. P_Cnt loop
+                     RHA.Encode_Process_Record (Buf, Off_Procs + (I - 1) * RHA.Process_Record_Bytes, Procs (I));
+                  end loop;
+                  for I in 1 .. R_Cnt loop
+                     RHA.Encode_Role_Record (Buf, Off_Roles + (I - 1) * RHA.Role_Record_Bytes, Roles (I));
+                  end loop;
+                  SHA.Encode_Header (Buf, Hdr);
+                  for I in 0 .. Total_Bytes - 1 loop
+                     Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                  end loop;
+                  SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+                  for I in SHA.Digest_Index loop
+                     Hdr.Digest (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                  end loop;
+                  SHA.Encode_Header (Buf, Hdr);
+
+                  --  Round-trip decode + SHA-384 + SPARK Procmgr_State_Consistent verification.
+                  Stage := 4;
+                  SHA.Decode_Header (Buf, Dec_Hdr, Dec_St);
+                  if Dec_St = SHA.Status_OK and then Dec_Hdr.Service_Kind = SHA.Service_Procmgr
+                    and then Dec_Hdr.Total_Bytes = Unsigned_64 (Total_Bytes)
+                  then
+                     for I in 0 .. Total_Bytes - 1 loop
+                        if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                           Copy (SPARKNaCl.N32 (I)) := 0;
+                        else
+                           Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                        end if;
+                     end loop;
+                     SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy.all);
+                     for I in SHA.Digest_Index loop
+                        Dec_Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                     end loop;
+                     if SHA.Digests_Equal (Dec_Hdr.Digest, Dec_Calc) then
+                        SHA.Decode_And_Validate_Directory (Buf, Dec_Hdr, Dec_Dir, Dec_St);
+                        if Dec_St = SHA.Status_OK then
+                           RHA.Decode_Procmgr_Meta (Buf, Natural (Dec_Dir (0).Offset), Dec_Meta, Dec_M_OK);
+                           Dec_PN := Natural'Min (Natural (Dec_Dir (1).Length) / RHA.Process_Record_Bytes, RHA.Max_Processes);
+                           for I in 1 .. Dec_PN loop
+                              declare
+                                 OK_I : Boolean;
+                              begin
+                                 RHA.Decode_Process_Record
+                                   (Buf, Natural (Dec_Dir (1).Offset) + (I - 1) * RHA.Process_Record_Bytes, Dec_P (I), OK_I);
+                                 if not OK_I then Dec_All := False; end if;
+                              end;
+                           end loop;
+                           Dec_RN := Natural'Min (Natural (Dec_Dir (2).Length) / RHA.Role_Record_Bytes, RHA.Max_Roles);
+                           for I in 1 .. Dec_RN loop
+                              declare
+                                 OK_I : Boolean;
+                              begin
+                                 RHA.Decode_Role_Record
+                                   (Buf, Natural (Dec_Dir (2).Offset) + (I - 1) * RHA.Role_Record_Bytes, Dec_R (I), OK_I);
+                                 if not OK_I then Dec_All := False; end if;
+                              end;
+                           end loop;
+                           if Dec_M_OK and then Dec_All
+                             and then RHA.Procmgr_State_Consistent
+                               (Dec_Meta, Dec_P (1 .. Dec_PN), Dec_R (1 .. Dec_RN))
+                           then
+                              Verified := True;
+                           end if;
+                        end if;
+                     end if;
+                  end if;
+                  Free_Seq (Copy);
+               end;
+               Ignore_MO := MO.Unmap (Cap);
+            end if;
+            Ignore_Close := MO.Close (Cap);
+         end if;
+      end;
+
+      if Verified then
+         Warnings.Inform
+           ("procmgr: HOTSWAP-001.6 self-export SHA-384 Root_Handoff_ABI verified (procs=" &
+            Natural'Image (P_Cnt) & ", roles=" & Natural'Image (R_Cnt) & ", bytes=" &
+            Natural'Image (Total_Bytes) & ")");
+      end if;
+      Send_Res (Verified);
+   end handleVerifyProcmgrHandoff;
+
    procedure handleServiceSwitch (sender : Process_ID; msg : Message; Stage : Boolean := False) is
       Service_Bytes : constant Unsigned_64 := msg.words (1);
       Program_Bytes : constant Unsigned_64 := msg.words (2);
@@ -10111,6 +11738,215 @@ procedure main is
          Launcher : Launch_State renames Launches.Values (launchIndex (sender));
       begin
          CuBit.Memory_Loans.Close_Mapped (Loan);
+
+         --  First-class live kernel hot-swap (com.cubit-os.kernel) via
+         --  CAP_KERNEL_UPGRADE: stages & verifies candidate ELF64 (+ optional
+         --  FIPS 186-5 .cbsig) in-kernel, commits live SMP cutover, waits for
+         --  Kernel_Swap_Generation to advance in the new kernel, confirms
+         --  healthy (disarming hardware watchdog & reclaiming old kernel RAM),
+         --  and replies SR.Switched directly from inside the new kernel!
+         if Service = "com.cubit-os.kernel" then
+            if Stage then
+               Refuse (SR.Not_Replaceable, "com.cubit-os.kernel uses live hot-swap, not boot staging");
+               return;
+            end if;
+            declare
+               package KU renames CuBit.Handles.Kernel_Upgrades;
+               package KU_ABI renames Kernel_Upgrade_ABI;
+               use type KU_ABI.Outcome;
+               Kernel_Path : constant String :=
+                 (if Program'Length > 0 then Program
+                  else "@system/storehouse/executables/base-kernel");
+               Sig_Path : constant String := Kernel_Path & ".cbsig";
+               Req_Stages : constant Boolean :=
+                 admitLaunch (Launcher, Staging_Probe) in Staged | Staged_Switch_Off
+                 and then (Program'Length = 0 or else launcherReads (Launcher, Program));
+               Allow_Switch : constant Boolean :=
+                 Staged_Launches_Allowed or else Launcher.Signed_Staged_Without_Switch;
+               ELF_Bytes : Unsigned_64 := 0;
+               Sig_Bytes : Unsigned_64 := 0;
+               ELF_Buf   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+               Sig_Buf   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+               ELF_OK    : Boolean := False;
+               Sig_OK    : Boolean := False;
+               Stg_Res   : KU.Stage_Info;
+               Com_Res   : KU.Commit_Info;
+               Wait_Ms   : Unsigned_64 := 0;
+               Landed    : Boolean := False;
+               Aborted   : Boolean := False;
+               K_Reply   : Message := NULL_MESSAGE;
+               Ignore_U  : Unsigned_64;
+               Ignore_O  : KU_ABI.Outcome;
+               pragma Unreferenced (Ignore_U, Ignore_O);
+            begin
+               if not H.Valid (PH.Kernel_Upgrade_Authority) then
+                  Refuse (SR.Not_Granted, "procmgr does not hold CAP_KERNEL_UPGRADE");
+                  return;
+               end if;
+               if not Req_Stages then
+                  Refuse (SR.Not_Granted, "com.cubit-os.kernel -> " & Kernel_Path);
+                  return;
+               end if;
+               if not Allow_Switch then
+                  Refuse (SR.Switch_Off, "com.cubit-os.kernel -> " & Kernel_Path);
+                  return;
+               end if;
+               if SS.Active (Switch) or else Plan_Running then
+                  Refuse (SR.Busy, "com.cubit-os.kernel");
+                  return;
+               end if;
+
+               --  1. Read candidate kernel ELF into a CAP_MEMORY object
+               ELF_Bytes := readFileFromFS (Kernel_Path, File_Request_Deadline_Ms);
+               if ELF_Bytes < 64 or else ELF_Bytes > 16 * 1024 * 1024 then
+                  Refuse ((if Program'Length > 0 then SR.Program_Unreadable else SR.Image_Unreadable),
+                          "com.cubit-os.kernel -> " & Kernel_Path);
+                  return;
+               end if;
+               CuBit.Memory_Loans.Create_Mapped ((ELF_Bytes + 4095) / 4096, ELF_Buf, ELF_OK);
+               if not ELF_OK then
+                  Refuse (SR.Busy, "out of memory staging kernel ELF");
+                  return;
+               end if;
+               declare
+                  subtype Raw_Bytes is Storage_Array (1 .. Storage_Offset (ELF_Bytes));
+                  Src : constant Raw_Bytes with Import, Address => imageBuf;
+                  Dst : Raw_Bytes with Import, Address => ELF_Buf.Base;
+               begin
+                  Dst := Src;
+               end;
+
+               --  2. Read optional detached FIPS 140-3 .cbsig envelope
+               Sig_Bytes := readFileFromFS (Sig_Path, File_Request_Deadline_Ms);
+               if Sig_Bytes >= 128 and then Sig_Bytes <= 8192 then
+                  CuBit.Memory_Loans.Create_Mapped ((Sig_Bytes + 4095) / 4096, Sig_Buf, Sig_OK);
+                  if Sig_OK then
+                     declare
+                        subtype Sig_Raw is Storage_Array (1 .. Storage_Offset (Sig_Bytes));
+                        Src : constant Sig_Raw with Import, Address => imageBuf;
+                        Dst : Sig_Raw with Import, Address => Sig_Buf.Base;
+                     begin
+                        Dst := Src;
+                     end;
+                  else
+                     Sig_Bytes := 0;
+                  end if;
+               else
+                  Sig_Bytes := 0;
+               end if;
+
+               --  3. Stage in-kernel (ELF64 + .note.cubit.hotswap + FIPS signature)
+               Warnings.Inform ("procmgr: hot-swapping com.cubit-os.kernel from " & Kernel_Path &
+                                " (" & Unsigned_64'Image (ELF_Bytes) & " B, sig=" &
+                                Unsigned_64'Image (Sig_Bytes) & " B)");
+               Stg_Res := KU.Stage
+                 (Object    => PH.Kernel_Upgrade_Authority,
+                  ELF_Mem   => ELF_Buf.Mem,
+                  ELF_Bytes => ELF_Bytes,
+                  Sig_Mem   => (if Sig_OK then Sig_Buf.Mem else MO.No_Memory),
+                  Sig_Bytes => Sig_Bytes);
+               CuBit.Memory_Loans.Close (ELF_Buf);
+               if Sig_OK then
+                  CuBit.Memory_Loans.Close (Sig_Buf);
+               end if;
+
+               if not Stg_Res.Answered or else Stg_Res.Outcome /= KU_ABI.OK then
+                  declare
+                     Why : constant SR.Refusal :=
+                       (if not Stg_Res.Answered then SR.Busy
+                        elsif Stg_Res.Outcome in KU_ABI.Bad_Signature | KU_ABI.Rollback_Refused then
+                          SR.Unsigned_Refused
+                        elsif Stg_Res.Outcome = KU_ABI.Bad_ELF then SR.Program_Unreadable
+                        elsif Stg_Res.Outcome = KU_ABI.ABI_Incompatible then SR.Manifest_Changed
+                        elsif Stg_Res.Outcome = KU_ABI.Not_Permitted then SR.Not_Granted
+                        else SR.Busy);
+                  begin
+                     Refuse (Why, "kernel Stage failed (" &
+                             KU_ABI.Outcome'Image (Stg_Res.Outcome) & ")");
+                     return;
+                  end;
+               end if;
+
+               --  4. Commit live cutover with hardware watchdog armed
+               Com_Res := KU.Commit
+                 (Object      => PH.Kernel_Upgrade_Authority,
+                  Watchdog_Ms => Unsigned_64'Max (15_000, Health + 10_000));
+               if not Com_Res.Answered or else Com_Res.Outcome /= KU_ABI.OK then
+                  Ignore_O := KU.Abort_Stage (PH.Kernel_Upgrade_Authority);
+                  Refuse (SR.Busy, "kernel Commit refused (" &
+                          KU_ABI.Outcome'Image (Com_Res.Outcome) & ")");
+                  return;
+               end if;
+
+               --  5. Wait for live cutover to complete in Kernel B (zero-syscall
+               --     Facts_Page poll), detecting Layer-1 abort-back promptly.
+               while Wait_Ms < Health loop
+                  if CuBit.System_Facts.Kernel_Swap_Generation >= Com_Res.Target_Generation then
+                     Landed := True;
+                     exit;
+                  end if;
+                  Ignore_U := CuBit.Waits.Sleep_For (25);
+                  Wait_Ms := Wait_Ms + 25;
+                  if Wait_Ms >= 300 and then Wait_Ms mod 100 = 0 then
+                     declare
+                        QS : constant KU.Status_Info := KU.Query_Status (PH.Kernel_Upgrade_Authority);
+                     begin
+                        if QS.Answered
+                          and then QS.Swap_Generation < Com_Res.Target_Generation
+                          and then QS.Phase_Code <= 1
+                        then
+                           Aborted := True;
+                           exit;
+                        end if;
+                     end;
+                  end if;
+               end loop;
+
+               if not Landed then
+                  Ignore_O := KU.Abort_Stage (PH.Kernel_Upgrade_Authority);
+                  Warnings.Warn ("procmgr: com.cubit-os.kernel hot-swap " &
+                                 (if Aborted then "aborted back (Layer-1)" else "timed out"));
+                  K_Reply.tag := (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+                  K_Reply.words (0) := SR.Outcome'Enum_Rep (SR.Rolled_Back);
+                  K_Reply.words (1) := SR.Health_Failure'Enum_Rep (SR.Start_Refused);
+                  K_Reply.words (2) := 0;
+                  Ignore_U := reply (sender, K_Reply);
+                  return;
+               end if;
+
+               --  6. Now executing live inside the new kernel! Verify identity
+               --     & status, then Confirm_Healthy to disarm Layer-3 watchdog
+               --     and reclaim the previous kernel's physical RAM.
+               declare
+                  ID   : constant KU.Identity_Info := KU.Query_Identity (PH.Kernel_Upgrade_Authority);
+                  Conf : constant KU.Confirm_Info  :=
+                    KU.Confirm_Healthy (PH.Kernel_Upgrade_Authority, Com_Res.Target_Generation);
+                  Maj  : constant Unsigned_64 := Shift_Right (ID.Version_Packed, 32) and 16#FFFF#;
+                  Min  : constant Unsigned_64 := Shift_Right (ID.Version_Packed, 16) and 16#FFFF#;
+                  Pat  : constant Unsigned_64 := ID.Version_Packed and 16#FFFF#;
+               begin
+                  Warnings.Inform
+                    ("procmgr: com.cubit-os.kernel LIVE HOT-SWAP COMPLETE -> " &
+                     Unsigned_64'Image (Maj) & "." & Unsigned_64'Image (Min) & "." &
+                     Unsigned_64'Image (Pat) & " gen=" &
+                     Unsigned_64'Image (Com_Res.Target_Generation) &
+                     " confirm=" & KU_ABI.Outcome'Image (Conf.Outcome) &
+                     (if Conf.Reclaimed then " reclaimed_bytes=" &
+                        Unsigned_64'Image (Conf.Reclaimed_Bytes) else ""));
+                  debugPrint
+                    ("procmgr: com.cubit-os.kernel live hot-swap OK (gen" &
+                     Unsigned_64'Image (Com_Res.Target_Generation) & ", confirmed)" & LF);
+               end;
+
+               K_Reply.tag := (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               K_Reply.words (0) := SR.Outcome'Enum_Rep (SR.Switched);
+               K_Reply.words (1) := SR.Health_Failure'Enum_Rep (SR.Healthy);
+               K_Reply.words (2) := 0;
+               Ignore_U := reply (sender, K_Reply);
+               return;
+            end;
+         end if;
+
          for N in 1 .. Startup_Plan.Plan.Launch_Count loop
             declare
                E : CCL.Configurations.Executable_Text renames Startup_Plan.Plan.Launches (N).Executable;
@@ -10171,9 +12007,15 @@ procedure main is
                           Service & " -> " & (if Program'Length = 0 then "its image" else Program));
                   return;
                end if;
-               verifyProgramInBuffer
-                 (Target_Size, Is_Service => True, Verdict => Facts.Signature,
-                  Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+               declare
+                  Switch_Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
+                  pragma Unreferenced (Switch_Sig_Fail);
+               begin
+                  verifyProgramInBuffer
+                    (Target_Size, Is_Service => True, Verdict => Facts.Signature,
+                     Sig_Failure => Switch_Sig_Fail,
+                     Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+               end;
                if Program'Length > 0 and then Facts.Signature = SR.Signed_Valid then
                   Program_Print := new Manifest_Fingerprints.Bytes
                     (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
@@ -10359,6 +12201,12 @@ procedure main is
             Program_Print : Fingerprint_Access;
             Image_Length, Program_Length : Manifest_Fingerprints.Fingerprint_Length := 0;
          begin
+            if Service = "com.cubit-os.kernel" then
+               Warnings.Inform ("procmgr: " & Generation_Text &
+                                ": kernel pin com.cubit-os.kernel -> " & Program &
+                                " (live swap_gen=" &
+                                Unsigned_64'Image (CuBit.System_Facts.Kernel_Swap_Generation) & ")");
+            else
             for N in 1 .. Startup_Plan.Plan.Launch_Count loop
                declare
                   E : CCL.Configurations.Executable_Text renames Startup_Plan.Plan.Launches (N).Executable;
@@ -10391,9 +12239,15 @@ procedure main is
                      Facts.Content_Matches :=
                        Storehouse.Hashing.Of_Bytes (Bytes) = Storehouse.Digest (G.Pins (P).Program);
                      if Facts.Content_Matches then
-                        verifyProgramInBuffer
-                          (Size, Is_Service => True, Verdict => Sig_Verdict,
-                           Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+                        declare
+                           Pin_Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
+                           pragma Unreferenced (Pin_Sig_Fail);
+                        begin
+                           verifyProgramInBuffer
+                             (Size, Is_Service => True, Verdict => Sig_Verdict,
+                              Sig_Failure => Pin_Sig_Fail,
+                              Detail_Text => Sig_Detail, Detail_Len => Sig_Detail_Len);
+                        end;
                         Facts.Signature_Valid := Sig_Verdict = SR.Signed_Valid;
                         if not Facts.Signature_Valid then
                            Warnings.Warn ("procmgr: boot pin SIGN-001 refused for " & Service &
@@ -10428,6 +12282,7 @@ procedure main is
                               Program & ", not applied: " & BG.Verdict_Name (Verdict) &
                               "; it runs its image's program");
                debugPrint ("procmgr: generation drift: " & Service & ": " & BG.Verdict_Name (Verdict) & LF);
+            end if;
             end if;
          end;
       end loop;
@@ -13446,15 +15301,47 @@ begin
    declare
       Compiled : Boolean;
    begin
+      --  Load the image's SIGN-001 trust list first so init.ccl itself can be
+      --  cryptographically verified before applying startup approvals (BOOT-001.11).
+      loadTrustList;
       processInitCCL (Compiled);
       if Compiled then
-         --  Load the image's SIGN-001 trust list before admitting boot pins or live switches.
-         loadTrustList;
          --  The current system generation's pins, before anything starts.
          applyCurrentGeneration;
          startPlan;
       end if;
    end;
+
+   if Valid (PH.Kernel_Upgrade_Authority) then
+      declare
+         package KU renames CuBit.Handles.Kernel_Upgrades;
+         use type Kernel_Upgrade_ABI.Outcome;
+         St : constant KU.Status_Info := KU.Query_Status (PH.Kernel_Upgrade_Authority);
+         Id : constant KU.Identity_Info := KU.Query_Identity (PH.Kernel_Upgrade_Authority);
+      begin
+         if St.Answered and then St.Outcome = Kernel_Upgrade_ABI.OK
+           and then Id.Answered and then Id.Outcome = Kernel_Upgrade_ABI.OK
+         then
+            declare
+               Maj  : constant Unsigned_64 := Shift_Right (Id.Version_Packed, 32) and 16#FFFF#;
+               Min  : constant Unsigned_64 := Shift_Right (Id.Version_Packed, 16) and 16#FFFF#;
+               Pat  : constant Unsigned_64 := Id.Version_Packed and 16#FFFF#;
+               AMaj : constant Unsigned_64 := Shift_Right (St.ABI_Packed, 16) and 16#FFFF#;
+               AMin : constant Unsigned_64 := St.ABI_Packed and 16#FFFF#;
+            begin
+               debugPrint ("procmgr: CAP_KERNEL_UPGRADE ready: com.cubit-os.kernel"
+                           & Unsigned_64'Image (Maj) & "."
+                           & Unsigned_64'Image (Min) & "."
+                           & Unsigned_64'Image (Pat)
+                           & " gen=" & Unsigned_64'Image (St.Swap_Generation)
+                           & " abi=" & Unsigned_64'Image (AMaj) & "."
+                           & Unsigned_64'Image (AMin) & LF);
+            end;
+         else
+            debugPrint ("procmgr: CAP_KERNEL_UPGRADE query refused" & LF);
+         end if;
+      end;
+   end if;
 
    debugPrint ("procmgr: ready, entering receive loop" & LF);
 
@@ -13620,6 +15507,45 @@ begin
                handleServiceSwitch (sender, msg);
             when CuBit.Service_Replacement.Boot_Stage_Operation =>
                handleServiceSwitch (sender, msg, Stage => True);
+            when CuBit.Service_Replacement.Handoff_Verify_FS_Operation =>
+               handleVerifyFSHandoff (sender, msg);
+            when CuBit.Service_Replacement.Handoff_Verify_Desktop_Operation =>
+               handleVerifyDesktopHandoff (sender, msg);
+            when CuBit.Service_Replacement.Handoff_Verify_Secrets_Operation =>
+               handleVerifySecretsHandoff (sender, msg);
+            when CuBit.Service_Replacement.Handoff_Verify_TLS_Operation =>
+               handleVerifyTLSHandoff (sender, msg);
+            when CuBit.Service_Replacement.Handoff_Verify_Netmgr_Operation =>
+               handleVerifyNetmgrHandoff (sender, msg);
+            when CuBit.Service_Replacement.Handoff_Verify_Procmgr_Operation =>
+               handleVerifyProcmgrHandoff (sender, msg);
+            when CuBit.Service_Replacement.Handoff_Swap_NVMe_Operation
+               | CuBit.Service_Replacement.Handoff_Swap_Devmgr_Service_Operation =>
+               declare
+                  Fwd    : Message := NULL_MESSAGE;
+                  Tag    : MessageTag;
+                  Ans    : Message := NULL_MESSAGE;
+                  Ignore : Unsigned_64;
+               begin
+                  if sender /= No_Process
+                    and then msg.senderDomain = Domain_Identities.System_Domain
+                    and then H.Valid (PH.Device_Manager)
+                  then
+                     Fwd.tag := (label => msg.tag.label,
+                                 length => 2, protocol => 0, ipc => <>, reserved => 0);
+                     Fwd.words (0) := msg.words (0);
+                     Fwd.words (1) := msg.words (1);
+                     Tag := capCall (PH.Device_Manager, Fwd, CuBit.Monotonic.Milliseconds + 20_000);
+                     Ans.tag := (label => (if Tag.label = REPLY_OK then REPLY_OK else REPLY_ERR),
+                                 length => 3, protocol => 0, ipc => <>, reserved => 0);
+                     Ans.words (0) := Fwd.words (0);
+                     Ans.words (1) := Fwd.words (1);
+                     Ans.words (2) := Fwd.words (2);
+                  else
+                     Ans.tag := (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0);
+                  end if;
+                  Ignore := reply (sender, Ans);
+               end;
             when CuBit.Launch_Grants.Places_Operation =>
                handleDelegatedPlaces (sender, msg);
             when CuBit.Program_Descriptions.Description_Operation =>

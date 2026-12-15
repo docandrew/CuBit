@@ -18,6 +18,7 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
    ESP_At           : constant := 8;
    Source_Length_At : constant := 12;
    Next_Boot_At     : constant := 14;
+   Mode_At          : constant := 15;
    Confirm_Blocks_At : constant := 16;
    Confirm_Size_At  : constant := 24;
    Confirmation_At  : constant := 32;
@@ -76,6 +77,7 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
       Put (Result, ESP_At, Unsigned_64 (Item.ESP_Size), 4);
       Put (Result, Source_Length_At, Unsigned_64 (Item.Length), 2);
       Put (Result, Next_Boot_At, Unsigned_64 (Next_Boot_Target'Enum_Rep (Item.Next_Boot)), 1);
+      Put (Result, Mode_At, Unsigned_64 (Install_Mode'Enum_Rep (Item.Mode)), 1);
       Put (Result, Confirm_Blocks_At, Item.Confirm_Blocks, 8);
       Put (Result, Confirm_Size_At, Unsigned_64 (Item.Confirm_Block_Size), 4);
       Result (Confirmation_At + 1 .. Confirmation_At + DId.Record_Bytes) :=
@@ -104,6 +106,7 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
       ESP : constant Unsigned_64 := Get (Data, ESP_At, 4);
       Length : constant Unsigned_64 := Get (Data, Source_Length_At, 2);
       Next_Boot_Raw : constant Unsigned_64 := Get (Data, Next_Boot_At, 1);
+      Mode_Raw      : constant Unsigned_64 := Get (Data, Mode_At, 1);
       Loc_Len : constant Unsigned_8 := Data (Region_Lengths_At + 1);
       KB_Len  : constant Unsigned_8 := Data (Region_Lengths_At + 2);
       TZ_Len  : constant Unsigned_8 := Data (Region_Lengths_At + 3);
@@ -119,6 +122,7 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
         and then ESP in Unsigned_64 (ESP_MiB'First) .. Unsigned_64 (ESP_MiB'Last)
         and then Length in 1 .. Maximum_Source
         and then Next_Boot_Raw <= Next_Boot_Target'Enum_Rep (Next_Boot_Target'Last)
+        and then Mode_Raw <= Install_Mode'Enum_Rep (Install_Mode'Last)
         and then Natural (Loc_Len) <= Maximum_Region_Text
         and then Natural (KB_Len) <= Maximum_Region_Text
         and then Natural (TZ_Len) <= Maximum_Region_Text;
@@ -129,6 +133,7 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
       Item.Ratio := Inode_Ratio (Ratio);
       Item.ESP_Size := ESP_MiB (ESP);
       Item.Next_Boot := Next_Boot_Target'Enum_Val (Next_Boot_Raw);
+      Item.Mode := Install_Mode'Enum_Val (Mode_Raw);
       Item.Length := Source_Length (Length);
       Item.Locale_Length := Region_Length (Loc_Len);
       Item.Keyboard_Length := Region_Length (KB_Len);

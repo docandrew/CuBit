@@ -22,6 +22,8 @@ package body CuBit_Boot_Info with SPARK_Mode is
       for I in RSDP_Index loop
          Block.RSDP (I) := 0;
       end loop;
+      Block.Trust_Anchor := (others => <>);
+      Block.Next_Trust_Anchor := (others => <>);
       for I in Region_Index loop
          Block.Regions (I) := (others => <>);
       end loop;
@@ -48,15 +50,15 @@ package body CuBit_Boot_Info with SPARK_Mode is
       if Count > 0 then
          declare
             Last_Idx : constant Region_Index := Count;
+            Last_Reg : Region_Record := Block.Regions (Last_Idx);
          begin
-            if Block.Regions (Last_Idx).Kind = Kind
-              and then Block.Regions (Last_Idx).Length <=
-                Unsigned_64'Last - Block.Regions (Last_Idx).Base
-              and then Block.Regions (Last_Idx).Base + Block.Regions (Last_Idx).Length = Base
-              and then Length <= Unsigned_64'Last - Block.Regions (Last_Idx).Length
+            if Last_Reg.Kind = Kind
+              and then Last_Reg.Length <= Unsigned_64'Last - Last_Reg.Base
+              and then Last_Reg.Base + Last_Reg.Length = Base
+              and then Length <= Unsigned_64'Last - Last_Reg.Length
             then
-               Block.Regions (Last_Idx).Length :=
-                 Block.Regions (Last_Idx).Length + Length;
+               Last_Reg.Length := Last_Reg.Length + Length;
+               Block.Regions (Last_Idx) := Last_Reg;
                OK := True;
                return;
             end if;
@@ -68,9 +70,14 @@ package body CuBit_Boot_Info with SPARK_Mode is
          return;
       end if;
 
-      Block.Regions (Count + 1) :=
-        (Base => Base, Length => Length, Kind => Kind, Reserved => 0);
-      Block.Head.Region_Count := Unsigned_32 (Count + 1);
+      declare
+         Slot : constant Region_Index := Count + 1;
+      begin
+         Block.Regions (Slot) :=
+           (Base => Base, Length => Length, Kind => Kind, Reserved => 0);
+         Block.Head.Region_Count := Unsigned_32 (Slot);
+      end;
+      pragma Assert (Block.Head.Region_Count <= Unsigned_32 (Max_Regions));
       OK := True;
    end Add_Region;
 
@@ -180,11 +187,74 @@ package body CuBit_Boot_Info with SPARK_Mode is
       OK := True;
    end Set_ACPI_RSDP;
 
-   procedure Finalize
+   function Valid_Trust_Anchor (Anchor : Trust_Anchor_Record) return Boolean is
+     (Anchor.Reserved = 0
+      and then Anchor.Key_ID /= 0
+      and then Anchor.Key_Bytes >= 1
+      and then Anchor.Key_Bytes <= Unsigned_16 (Max_Trust_Key_Bytes)
+      and then ((Anchor.Algorithm = Trust_Alg_Ed25519 and then Anchor.Key_Bytes = 32)
+                or else (Anchor.Algorithm = Trust_Alg_ECDSA_P384 and then Anchor.Key_Bytes = 48)
+                or else (Anchor.Algorithm in Trust_Alg_ML_DSA_65 | Trust_Alg_ML_DSA_87
+                         and then Anchor.Key_Bytes = 48)));
+
+   procedure Set_Trust_Anchor
      (Block           : in out Raw_Block;
-      Boot_Generation : Unsigned_32 := 0;
-      Secure_Boot_On  : Boolean := False;
+      Anchor          : Trust_Anchor_Record;
+      Embedded        : Boolean;
+      Manifest_Signed : Boolean;
       OK              : out Boolean)
+   is
+      Clear_Mask : constant Unsigned_32 :=
+        Flag_Has_Trust_Anchor or Flag_Trust_Anchor_Embedded or Flag_Boot_Manifest_Signed;
+   begin
+      Block.Head.Flags := Block.Head.Flags and (not Clear_Mask);
+      Block.Trust_Anchor := (others => <>);
+      Block.Next_Trust_Anchor := (others => <>);
+
+      if not Valid_Trust_Anchor (Anchor)
+        or else (Embedded and then not Manifest_Signed)
+      then
+         OK := False;
+         return;
+      end if;
+
+      Block.Trust_Anchor := Anchor;
+      Block.Head.Flags := Block.Head.Flags or Flag_Has_Trust_Anchor;
+      if Embedded then
+         Block.Head.Flags := Block.Head.Flags or Flag_Trust_Anchor_Embedded;
+      end if;
+      if Manifest_Signed then
+         Block.Head.Flags := Block.Head.Flags or Flag_Boot_Manifest_Signed;
+      end if;
+      OK := True;
+   end Set_Trust_Anchor;
+
+   procedure Set_Next_Trust_Anchor
+     (Block  : in out Raw_Block;
+      Anchor : Trust_Anchor_Record;
+      OK     : out Boolean)
+   is
+   begin
+      Block.Head.Flags := Block.Head.Flags and (not Flag_Has_Next_Anchor);
+      Block.Next_Trust_Anchor := (others => <>);
+
+      if not Valid_Trust_Anchor (Anchor) then
+         OK := False;
+         return;
+      end if;
+
+      Block.Next_Trust_Anchor := Anchor;
+      Block.Head.Flags := Block.Head.Flags or Flag_Has_Next_Anchor;
+      OK := True;
+   end Set_Next_Trust_Anchor;
+
+   procedure Finalize
+     (Block                 : in out Raw_Block;
+      Boot_Generation       : Unsigned_32 := 0;
+      Secure_Boot_On        : Boolean := False;
+      Min_Security_Version  : Unsigned_32 := 0;
+      PreBoot_DMA_Protected : Boolean := False;
+      OK                    : out Boolean)
    is
    begin
       if Block.Head.Region_Count = 0
@@ -199,10 +269,16 @@ package body CuBit_Boot_Info with SPARK_Mode is
       Block.Head.Version := ABI_Version;
       Block.Head.Total_Size := Unsigned_32 (Raw_Block_Bytes);
       Block.Head.Boot_Generation := Boot_Generation;
+      Block.Head.Min_Security_Version := Min_Security_Version;
       if Secure_Boot_On then
          Block.Head.Flags := Block.Head.Flags or Flag_Secure_Boot_On;
       else
          Block.Head.Flags := Block.Head.Flags and (not Flag_Secure_Boot_On);
+      end if;
+      if PreBoot_DMA_Protected then
+         Block.Head.Flags := Block.Head.Flags or Flag_PreBoot_DMA_Protected;
+      else
+         Block.Head.Flags := Block.Head.Flags and (not Flag_PreBoot_DMA_Protected);
       end if;
       OK := True;
    end Finalize;
@@ -297,6 +373,47 @@ package body CuBit_Boot_Info with SPARK_Mode is
          end if;
       end if;
 
+      --  Validate Trust Anchor consistency with header flags
+      declare
+         Has_Anchor      : constant Boolean := (Raw.Head.Flags and Flag_Has_Trust_Anchor) /= 0;
+         Anchor_Embedded : constant Boolean := (Raw.Head.Flags and Flag_Trust_Anchor_Embedded) /= 0;
+         Manifest_Signed : constant Boolean := (Raw.Head.Flags and Flag_Boot_Manifest_Signed) /= 0;
+         Has_Next_Anchor : constant Boolean := (Raw.Head.Flags and Flag_Has_Next_Anchor) /= 0;
+      begin
+         if not Has_Anchor then
+            if Anchor_Embedded or else Manifest_Signed or else Has_Next_Anchor
+              or else Raw.Trust_Anchor.Algorithm /= Trust_Alg_None
+              or else Raw.Trust_Anchor.Key_Bytes /= 0
+              or else Raw.Trust_Anchor.Reserved /= 0
+              or else Raw.Trust_Anchor.Key_ID /= 0
+            then
+               Result := Invalid_Trust_Anchor;
+               return;
+            end if;
+         else
+            if not Valid_Trust_Anchor (Raw.Trust_Anchor)
+              or else (Anchor_Embedded and then not Manifest_Signed)
+            then
+               Result := Invalid_Trust_Anchor;
+               return;
+            end if;
+         end if;
+
+         if not Has_Next_Anchor then
+            if Raw.Next_Trust_Anchor.Algorithm /= Trust_Alg_None
+              or else Raw.Next_Trust_Anchor.Key_Bytes /= 0
+              or else Raw.Next_Trust_Anchor.Reserved /= 0
+              or else Raw.Next_Trust_Anchor.Key_ID /= 0
+            then
+               Result := Invalid_Trust_Anchor;
+               return;
+            end if;
+         elsif not Valid_Trust_Anchor (Raw.Next_Trust_Anchor) then
+            Result := Invalid_Trust_Anchor;
+            return;
+         end if;
+      end;
+
       --  Validate module descriptor basic bounds (ownership/RAM checked by Boot_Modules)
       for I in 1 .. Mod_Count loop
          declare
@@ -313,36 +430,34 @@ package body CuBit_Boot_Info with SPARK_Mode is
 
       --  Decode and validate every memory map region
       for I in 1 .. Reg_Count loop
-         pragma Loop_Invariant (I - 1 <= Map'Length);
-         pragma Loop_Invariant
-           (for all J in 0 .. I - 2 => Valid (Map (Map'First + J), Maximum_Address));
-         declare
-            R    : Region_Record renames Raw.Regions (I);
-            Item : Decoded_Region := (others => <>);
-         begin
-            if R.Length /= 0 then
-               if R.Base > Maximum_Address or else R.Length - 1 > Maximum_Address - R.Base then
-                  for K in Map'Range loop
-                     Map (K) := (others => <>);
-                  end loop;
-                  Count := 0;
-                  Result := Invalid_Region;
-                  return;
-               end if;
-               Item :=
-                 (First => R.Base,
-                  Last  => R.Base + (R.Length - 1),
-                  Empty => False,
-                  Kind  =>
-                    (case R.Kind is
-                       when Wire_Kind_Usable       => Usable,
-                       when Wire_Kind_ACPI_Reclaim => ACPI_Reclaim,
-                       when Wire_Kind_ACPI_NVS     => ACPI_NVS,
-                       when Wire_Kind_Defective    => Defective,
-                       when others                 => Reserved));
+         if Raw.Regions (I).Length = 0 then
+            Map (Map'First + (I - 1)) := (others => <>);
+         else
+            if Raw.Regions (I).Base > Maximum_Address
+              or else Raw.Regions (I).Length - 1 > Maximum_Address - Raw.Regions (I).Base
+            then
+               for K in Map'Range loop
+                  Map (K) := (others => <>);
+               end loop;
+               Count := 0;
+               Result := Invalid_Region;
+               return;
             end if;
-            Map (Map'First + (I - 1)) := Item;
-         end;
+            Map (Map'First + (I - 1)) :=
+              (First => Raw.Regions (I).Base,
+               Last  => Raw.Regions (I).Base + (Raw.Regions (I).Length - 1),
+               Empty => False,
+               Kind  =>
+                 (case Raw.Regions (I).Kind is
+                    when Wire_Kind_Usable       => Usable,
+                    when Wire_Kind_ACPI_Reclaim => ACPI_Reclaim,
+                    when Wire_Kind_ACPI_NVS     => ACPI_NVS,
+                    when Wire_Kind_Defective    => Defective,
+                    when others                 => Reserved));
+         end if;
+         pragma Loop_Invariant (I <= Map'Length);
+         pragma Loop_Invariant
+           (for all J in 0 .. I - 1 => Valid (Map (Map'First + J), Maximum_Address));
       end loop;
 
       Count := Reg_Count;

@@ -9,6 +9,7 @@ with Interfaces; use Interfaces;
 
 with MemoryAreas;
 with Config;
+with CuBit_Boot_Info;
 with Boot_Modules;
 with Boot_Framebuffer;
 with Firmware_Tables;
@@ -22,6 +23,25 @@ is
     --  cubit-boot) are validated before constructing a raw overlay.
     --  Snapshots all boot metadata into kernel-owned static storage.
     procedure Read_Information (Magic, Physical : Unsigned_64);
+
+    --  Copy the retained validated CuBit_Boot_Info.Raw_Block for hot-swap
+    --  serialization (SEC_PLATFORM_BOOT) after the loader metadata pages have
+    --  been reclaimed.
+    procedure Copy_Raw_Block
+      (Dest  : out CuBit_Boot_Info.Raw_Block;
+       Ready : out Boolean);
+
+    --  Hot-swap resume: validate and adopt a CuBit_Boot_Info.Raw_Block from
+    --  SEC_PLATFORM_BOOT without referencing the reclaimed loader pages.
+    procedure Adopt_Raw_Block
+      (Raw : CuBit_Boot_Info.Raw_Block;
+       OK  : out Boolean);
+
+    --  Hot-swap resume: reserve an extra page-aligned physical span [First, Limit)
+    --  as BOOT_RESERVED so BootAllocator and BuddyAllocator never allocate over
+    --  a relocated kernel image or adopted persistent publication frames.
+    Max_Extra_Reservations : constant := 8;
+    procedure Reserve_Hot_Swap_Range (First, Limit : Unsigned_64);
 
     --  Published only after complete module/map admission. Never returns
     --  loader pointers; payload physical pages stay reserved.
@@ -62,14 +82,25 @@ is
     function Loader_Metadata (Index : Positive) return Page_Span;
 
     function Boot_Generation return Unsigned_32;
+    function Min_Security_Version return Unsigned_32;
     function Secure_Boot_Enabled return Boolean;
+    function Has_Trust_Anchor return Boolean;
+    function Trust_Anchor_Embedded return Boolean;
+    function Boot_Manifest_Signed return Boolean;
+    function PreBoot_DMA_Protected return Boolean;
+    function Boot_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record;
+    function Has_Next_Trust_Anchor return Boolean;
+    function Next_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record;
 
     Boot_Records : constant := 2;
     subtype Boot_Memory_Map is MemoryAreas.MemoryAreaArray
       (1 .. Config.MAX_BOOT_MEMORY_REGIONS + Boot_Records +
-            Boot_Modules.Maximum_Modules + Maximum_Metadata_Spans);
+            Boot_Modules.Maximum_Modules + Maximum_Metadata_Spans +
+            Max_Extra_Reservations);
 
     procedure getMemoryAreas
-      (Areas : out Boot_Memory_Map; Last : out Natural);
+      (Areas                : out Boot_Memory_Map;
+       Last                 : out Natural;
+       Preserve_Live_Memory : Boolean := False);
 
 end Boot_Info;

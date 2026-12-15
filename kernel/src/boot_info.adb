@@ -10,7 +10,6 @@ with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with TextIO; use TextIO;
 with Virtmem;
-with CuBit_Boot_Info;
 with CuBit_Boot_Info.Reclaim;
 with CPUID;
 with Boot_Font;
@@ -28,21 +27,42 @@ package body Boot_Info with SPARK_Mode => On is
     function Overlaps_Kernel (Base, Length : Integer_Address) return Boolean
       with SPARK_Mode => Off
     is
-    begin
-        return Base < Virtmem.V2P (To_Address (Virtmem.STACK_TOP)) and then
+        Low_Overlap : constant Boolean :=
+          Base < Virtmem.V2P (To_Address (Virtmem.STACK_TOP)) and then
           Base + Length > Config.MIN_PHYS_ALLOC;
+        Reloc_Start : constant Integer_Address :=
+          Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address));
+        Reloc_End   : constant Integer_Address :=
+          Virtmem.K2P (To_Integer (Virtmem.KERNEL_END_VIRT'Address));
+        Reloc_Overlap : constant Boolean :=
+          Virtmem.Kernel_Phys_Delta /= 0 and then
+          Base < Reloc_End and then Base + Length > Reloc_Start;
+    begin
+        return Low_Overlap or else Reloc_Overlap;
     end Overlaps_Kernel;
 
     --  Single-threaded early-boot workspace (kernel-owned static storage).
-    bootMapSnapshot : CuBit_Boot_Info.Entries (1 .. Config.MAX_BOOT_MEMORY_REGIONS);
-    bootCatalog     : Boot_Modules.Catalog;
+    savedRawBlock     : CuBit_Boot_Info.Raw_Block;
+    savedRawValid     : Boolean := False;
+    bootMapSnapshot   : CuBit_Boot_Info.Entries (1 .. Config.MAX_BOOT_MEMORY_REGIONS);
+    bootCatalog       : Boot_Modules.Catalog;
     bootSnapshotReady : Boolean := False;
     bootInfoPhysical  : Unsigned_64 := 0;
     bootMapCount      : Natural := 0;
     bootFramebuffer   : Boot_Framebuffer.Result := (State => Boot_Framebuffer.Headless);
     bootFirmwareRoot  : Firmware_Tables.Root_Result := (Status => Firmware_Tables.Truncated);
-    bootGeneration    : Unsigned_32 := 0;
-    bootSecureBoot    : Boolean := False;
+    bootGeneration          : Unsigned_32 := 0;
+    bootSecureBoot          : Boolean := False;
+    bootHasTrustAnchor      : Boolean := False;
+    bootTrustAnchorEmbedded : Boolean := False;
+    bootManifestSigned      : Boolean := False;
+    bootPreBootDMAProtected : Boolean := False;
+    bootTrustAnchor         : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
+    bootHasNextAnchor       : Boolean := False;
+    bootNextTrustAnchor     : CuBit_Boot_Info.Trust_Anchor_Record := (others => <>);
+
+    extraReservations      : array (1 .. Max_Extra_Reservations) of Page_Span;
+    extraReservationCount  : Natural := 0;
 
     Framebuffer_Budget : constant Boot_Framebuffer.Byte_Count :=
       Boot_Framebuffer.Byte_Count'Last;
@@ -68,11 +88,45 @@ package body Boot_Info with SPARK_Mode => On is
       with SPARK_Mode => Off;
 
     function Boot_Generation return Unsigned_32 is
-      (if bootSnapshotReady then bootGeneration else 0)
+      (if savedRawValid then bootGeneration else 0)
       with SPARK_Mode => Off;
 
     function Secure_Boot_Enabled return Boolean is
-      (bootSnapshotReady and then bootSecureBoot)
+      (savedRawValid and then bootSecureBoot)
+      with SPARK_Mode => Off;
+
+    function Has_Trust_Anchor return Boolean is
+      (savedRawValid and then bootHasTrustAnchor)
+      with SPARK_Mode => Off;
+
+    function Trust_Anchor_Embedded return Boolean is
+      (savedRawValid and then bootTrustAnchorEmbedded)
+      with SPARK_Mode => Off;
+
+    function Boot_Manifest_Signed return Boolean is
+      (savedRawValid and then bootManifestSigned)
+      with SPARK_Mode => Off;
+
+    function PreBoot_DMA_Protected return Boolean is
+      (savedRawValid and then bootPreBootDMAProtected)
+      with SPARK_Mode => Off;
+
+    function Boot_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record is
+      (if savedRawValid and then bootHasTrustAnchor then bootTrustAnchor
+       else (others => <>))
+      with SPARK_Mode => Off;
+
+    function Has_Next_Trust_Anchor return Boolean is
+      (savedRawValid and then bootHasNextAnchor)
+      with SPARK_Mode => Off;
+
+    function Next_Trust_Anchor return CuBit_Boot_Info.Trust_Anchor_Record is
+      (if savedRawValid and then bootHasNextAnchor then bootNextTrustAnchor
+       else (others => <>))
+      with SPARK_Mode => Off;
+
+    function Min_Security_Version return Unsigned_32 is
+      (if savedRawValid then savedRawBlock.Head.Min_Security_Version else 0)
       with SPARK_Mode => Off;
 
     function Firmware_Readable (Base, Length : Unsigned_64) return Boolean
@@ -209,12 +263,164 @@ package body Boot_Info with SPARK_Mode => On is
         return Boot_Modules.Get (bootCatalog, Index);
     end Boot_Module;
 
-    procedure Read_Information (Magic, Physical : Unsigned_64)
+    procedure Copy_Raw_Block
+      (Dest  : out CuBit_Boot_Info.Raw_Block;
+       Ready : out Boolean)
+      with SPARK_Mode => Off
+    is
+    begin
+        Ready := savedRawValid;
+        if savedRawValid then
+            Dest := savedRawBlock;
+        else
+            CuBit_Boot_Info.Initialize (Dest);
+        end if;
+    end Copy_Raw_Block;
+
+    procedure Reserve_Hot_Swap_Range (First, Limit : Unsigned_64)
+      with SPARK_Mode => Off
+    is
+        Page : constant Unsigned_64 := Unsigned_64 (Boot_Modules.Page_Bytes);
+    begin
+        if First = 0 or else Limit <= First
+          or else First mod Page /= 0 or else Limit mod Page /= 0
+          or else extraReservationCount >= Max_Extra_Reservations
+        then
+            return;
+        end if;
+        extraReservationCount := extraReservationCount + 1;
+        extraReservations (extraReservationCount) :=
+          (First => Boot_Modules.Address (First),
+           Limit => Boot_Modules.Address (Limit));
+    end Reserve_Hot_Swap_Range;
+
+    procedure Parse_Raw_Block
+      (Raw : CuBit_Boot_Info.Raw_Block;
+       OK  : out Boolean)
       with SPARK_Mode => Off
     is
         use type CuBit_Boot_Info.Admission_Status;
         use type Firmware_Tables.Admission;
         Status : CuBit_Boot_Info.Admission_Status;
+    begin
+        OK := False;
+        CuBit_Boot_Info.Validate
+          (Raw, Unsigned_64 (Virtmem.PhysAddress'Last),
+           bootMapSnapshot, bootMapCount, Status);
+        if Status /= CuBit_Boot_Info.Success then
+            print ("CuBit boot info admission: ");
+            println (Natural'Image (CuBit_Boot_Info.Admission_Status'Pos (Status)));
+            return;
+        end if;
+
+        savedRawBlock := Raw;
+        savedRawValid := True;
+        bootGeneration := Raw.Head.Boot_Generation;
+        bootSecureBoot :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Secure_Boot_On) /= 0;
+        bootHasTrustAnchor :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Has_Trust_Anchor) /= 0;
+        bootTrustAnchorEmbedded :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Trust_Anchor_Embedded) /= 0;
+        bootManifestSigned :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Boot_Manifest_Signed) /= 0;
+        bootPreBootDMAProtected :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_PreBoot_DMA_Protected) /= 0;
+        if bootHasTrustAnchor then
+            bootTrustAnchor := Raw.Trust_Anchor;
+        else
+            bootTrustAnchor := (others => <>);
+        end if;
+        bootHasNextAnchor :=
+          (Raw.Head.Flags and CuBit_Boot_Info.Flag_Has_Next_Anchor) /= 0;
+        if bootHasNextAnchor then
+            bootNextTrustAnchor := Raw.Next_Trust_Anchor;
+        else
+            bootNextTrustAnchor := (others => <>);
+        end if;
+
+        --  Snapshot boot module descriptors into kernel-owned storage
+        capturedModuleCount := Boot_Modules.Module_Count (Raw.Head.Module_Count);
+        for I in 1 .. capturedModuleCount loop
+            declare
+                Len : constant Natural := Natural (Raw.Modules (I).Name_Length);
+            begin
+                capturedModules (I).First := Raw.Modules (I).First;
+                capturedModules (I).Limit := Raw.Modules (I).Limit;
+                capturedModules (I).Name := (Text => [others => ' '], Length => Len);
+                for C in 1 .. Len loop
+                    capturedModules (I).Name.Text (C) := Raw.Modules (I).Name (C);
+                end loop;
+            end;
+        end loop;
+
+        --  Validate ACPI RSDP copy via shared SPARK Firmware_Tables.Read_Root
+        bootFirmwareRoot := (Status => Firmware_Tables.Truncated);
+        if (Raw.Head.Flags and CuBit_Boot_Info.Flag_Has_ACPI_RSDP) /= 0 then
+            declare
+                Len : constant Natural := Natural (Raw.Head.RSDP_Length);
+                RSDP_Buf : Firmware_Tables.Bytes (0 .. Len - 1);
+            begin
+                for I in 0 .. Len - 1 loop
+                    RSDP_Buf (I) := Raw.RSDP (I);
+                end loop;
+                bootFirmwareRoot := Firmware_Tables.Read_Root (RSDP_Buf);
+                if bootFirmwareRoot.Status /= Firmware_Tables.Accepted
+                  or else bootFirmwareRoot.Extent /= Len
+                then
+                    return;
+                end if;
+            end;
+        end if;
+
+        --  Admit optional GOP linear framebuffer (headless UEFI has none)
+        if (Raw.Head.Flags and CuBit_Boot_Info.Flag_Has_Framebuffer) /= 0 then
+            bootFramebuffer := Boot_Framebuffer.Decode
+              ((Base           => Raw.Framebuffer.Base,
+                Width          => Raw.Framebuffer.Width,
+                Height         => Raw.Framebuffer.Height,
+                Pitch          => Raw.Framebuffer.Pitch,
+                Kind           => 1,
+                Depth          => Raw.Framebuffer.Depth,
+                Red_Position   => Raw.Framebuffer.Red_Position,
+                Red_Size       => Raw.Framebuffer.Red_Size,
+                Green_Position => Raw.Framebuffer.Green_Position,
+                Green_Size     => Raw.Framebuffer.Green_Size,
+                Blue_Position  => Raw.Framebuffer.Blue_Position,
+                Blue_Size      => Raw.Framebuffer.Blue_Size),
+               Boot_Framebuffer.Address (Unsigned_64'Min
+                 (Virtmem.LINEAR_PHYSICAL_LIMIT, CPUID.Physical_Address_Limit)),
+               Framebuffer_Budget);
+            if bootFramebuffer.State /= Boot_Framebuffer.Success
+              or else bootFramebuffer.Value.Width < Boot_Font.Width + 1
+              or else bootFramebuffer.Value.Height < 2 * Boot_Font.Height
+            then
+                return;
+            end if;
+        else
+            bootFramebuffer := (State => Boot_Framebuffer.Headless);
+        end if;
+
+        OK := True;
+    end Parse_Raw_Block;
+
+    procedure Adopt_Raw_Block
+      (Raw : CuBit_Boot_Info.Raw_Block;
+       OK  : out Boolean)
+      with SPARK_Mode => Off
+    is
+    begin
+        bootInfoPhysical := 0;
+        metadataCount := 0;
+        Parse_Raw_Block (Raw, OK);
+    end Adopt_Raw_Block;
+
+    procedure Read_Information (Magic, Physical : Unsigned_64)
+      with SPARK_Mode => Off
+    is
+        use type CuBit_Boot_Info.Admission_Status;
+        Status : CuBit_Boot_Info.Admission_Status;
+        Parsed : Boolean;
     begin
         CuBit_Boot_Info.Admit_Address
           (Magic, Physical, CuBit_Boot_Info.Bootstrap_Limit, Status);
@@ -229,100 +435,20 @@ package body Boot_Info with SPARK_Mode => On is
             Raw : CuBit_Boot_Info.Raw_Block
               with Import, Address => To_Address (Integer_Address (Physical));
         begin
-            CuBit_Boot_Info.Validate
-              (Raw, Unsigned_64 (Virtmem.PhysAddress'Last),
-               bootMapSnapshot, bootMapCount, Status);
-            if Status /= CuBit_Boot_Info.Success then
-                print ("CuBit boot info admission: ");
-                println (Natural'Image (CuBit_Boot_Info.Admission_Status'Pos (Status)));
+            Parse_Raw_Block (Raw, Parsed);
+            if not Parsed then
                 raise MemoryAreas.InvalidMemoryMap with "Invalid CuBit boot metadata";
             end if;
-
             bootInfoPhysical := Physical;
-            bootGeneration := Raw.Head.Boot_Generation;
-            bootSecureBoot :=
-              (Raw.Head.Flags and CuBit_Boot_Info.Flag_Secure_Boot_On) /= 0;
-
-            --  Snapshot boot module descriptors into kernel-owned storage
-            capturedModuleCount := Boot_Modules.Module_Count (Raw.Head.Module_Count);
-            for I in 1 .. capturedModuleCount loop
-                declare
-                    Len : constant Natural := Natural (Raw.Modules (I).Name_Length);
-                begin
-                    capturedModules (I).First := Raw.Modules (I).First;
-                    capturedModules (I).Limit := Raw.Modules (I).Limit;
-                    capturedModules (I).Name := (Text => [others => ' '], Length => Len);
-                    for C in 1 .. Len loop
-                        capturedModules (I).Name.Text (C) := Raw.Modules (I).Name (C);
-                    end loop;
-                end;
-            end loop;
-
-            --  Validate ACPI RSDP copy via shared SPARK Firmware_Tables.Read_Root
-            bootFirmwareRoot := (Status => Firmware_Tables.Truncated);
-            if (Raw.Head.Flags and CuBit_Boot_Info.Flag_Has_ACPI_RSDP) /= 0 then
-                declare
-                    Len : constant Natural := Natural (Raw.Head.RSDP_Length);
-                    RSDP_Buf : Firmware_Tables.Bytes (0 .. Len - 1);
-                begin
-                    for I in 0 .. Len - 1 loop
-                        RSDP_Buf (I) := Raw.RSDP (I);
-                    end loop;
-                    bootFirmwareRoot := Firmware_Tables.Read_Root (RSDP_Buf);
-                    if bootFirmwareRoot.Status /= Firmware_Tables.Accepted
-                      or else bootFirmwareRoot.Extent /= Len
-                    then
-                        raise MemoryAreas.InvalidMemoryMap with "Invalid UEFI ACPI RSDP";
-                    end if;
-                end;
-            end if;
-
-            --  Admit optional GOP linear framebuffer (headless UEFI has none)
-            if (Raw.Head.Flags and CuBit_Boot_Info.Flag_Has_Framebuffer) /= 0 then
-                bootFramebuffer := Boot_Framebuffer.Decode
-                  ((Base           => Raw.Framebuffer.Base,
-                    Width          => Raw.Framebuffer.Width,
-                    Height         => Raw.Framebuffer.Height,
-                    Pitch          => Raw.Framebuffer.Pitch,
-                    Kind           => 1,
-                    Depth          => Raw.Framebuffer.Depth,
-                    Red_Position   => Raw.Framebuffer.Red_Position,
-                    Red_Size       => Raw.Framebuffer.Red_Size,
-                    Green_Position => Raw.Framebuffer.Green_Position,
-                    Green_Size     => Raw.Framebuffer.Green_Size,
-                    Blue_Position  => Raw.Framebuffer.Blue_Position,
-                    Blue_Size      => Raw.Framebuffer.Blue_Size),
-                   Boot_Framebuffer.Address (Unsigned_64'Min
-                     (Virtmem.LINEAR_PHYSICAL_LIMIT, CPUID.Physical_Address_Limit)),
-                   Framebuffer_Budget);
-                case bootFramebuffer.State is
-                    when Boot_Framebuffer.Success =>
-                        if bootFramebuffer.Value.Width < Boot_Font.Width + 1 or else
-                          bootFramebuffer.Value.Height < 2 * Boot_Font.Height
-                        then
-                            raise MemoryAreas.InvalidMemoryMap with
-                              "Boot framebuffer too small for diagnostics";
-                        end if;
-                    when Boot_Framebuffer.Headless =>
-                        raise MemoryAreas.InvalidMemoryMap with "Unexpected headless framebuffer state";
-                    when Boot_Framebuffer.Unsupported_Format =>
-                        raise MemoryAreas.InvalidMemoryMap with "Unsupported boot framebuffer format";
-                    when Boot_Framebuffer.Invalid_Geometry =>
-                        raise MemoryAreas.InvalidMemoryMap with "Invalid boot framebuffer geometry";
-                    when Boot_Framebuffer.Budget_Exceeded =>
-                        raise MemoryAreas.InvalidMemoryMap with "Boot framebuffer exceeds backend budget";
-                    when Boot_Framebuffer.Invalid_Address =>
-                        raise MemoryAreas.InvalidMemoryMap with "Invalid boot framebuffer mapping extent";
-                end case;
-            else
-                bootFramebuffer := (State => Boot_Framebuffer.Headless);
-            end if;
         end;
 
         println ("UEFI: owned CuBit boot metadata admitted (64-bit direct long mode)");
     end Read_Information;
 
-    procedure getMemoryAreas (Areas : out Boot_Memory_Map; Last : out Natural)
+    procedure getMemoryAreas
+      (Areas                : out Boot_Memory_Map;
+       Last                 : out Natural;
+       Preserve_Live_Memory : Boolean := False)
       with SPARK_Mode => Off
     is
         use type CuBit_Boot_Info.Region_Kind;
@@ -374,10 +500,12 @@ package body Boot_Info with SPARK_Mode => On is
             raise MemoryAreas.InvalidMemoryMap with "Missing UEFI memory map";
         end if;
 
-        Require_Source_RAM
-          (Integer_Address (bootInfoPhysical), CuBit_Boot_Info.Raw_Block_Bytes);
-        Note_Metadata
-          (Integer_Address (bootInfoPhysical), CuBit_Boot_Info.Raw_Block_Bytes);
+        if bootInfoPhysical /= 0 then
+            Require_Source_RAM
+              (Integer_Address (bootInfoPhysical), CuBit_Boot_Info.Raw_Block_Bytes);
+            Note_Metadata
+              (Integer_Address (bootInfoPhysical), CuBit_Boot_Info.Raw_Block_Bytes);
+        end if;
 
         for I in 1 .. capturedModuleCount loop
             declare
@@ -407,14 +535,16 @@ package body Boot_Info with SPARK_Mode => On is
         end loop;
         Boot_Modules.Seal (bootCatalog);
 
-        for I in 1 .. capturedModuleCount loop
-            declare
-                Item : constant Boot_Modules.Image := Boot_Modules.Get (bootCatalog, I);
-            begin
-                Reject_Metadata_Overlap
-                  (Item, Integer_Address (bootInfoPhysical), CuBit_Boot_Info.Raw_Block_Bytes);
-            end;
-        end loop;
+        if bootInfoPhysical /= 0 then
+            for I in 1 .. capturedModuleCount loop
+                declare
+                    Item : constant Boot_Modules.Image := Boot_Modules.Get (bootCatalog, I);
+                begin
+                    Reject_Metadata_Overlap
+                      (Item, Integer_Address (bootInfoPhysical), CuBit_Boot_Info.Raw_Block_Bytes);
+                end;
+            end loop;
+        end if;
 
         print ("Boot reservations: kernel image to "); print (kernelEnd);
         print (", "); print (Integer (capturedModuleCount)); print (" modules, ");
@@ -458,6 +588,13 @@ package body Boot_Info with SPARK_Mode => On is
                              endAddr   => Integer_Address (metadataSpans (I).Limit) - 1);
         end loop;
 
+        for I in 1 .. extraReservationCount loop
+            Next := Next + 1;
+            Areas (Next) := (kind      => MemoryAreas.BOOT_RESERVED,
+                             startAddr => Integer_Address (extraReservations (I).First),
+                             endAddr   => Integer_Address (extraReservations (I).Limit) - 1);
+        end loop;
+
         if bootFramebuffer.State = Boot_Framebuffer.Success then
             declare
                 Item : constant Boot_Framebuffer.Description := bootFramebuffer.Value;
@@ -495,21 +632,23 @@ package body Boot_Info with SPARK_Mode => On is
             end;
         end if;
 
-        for I in 1 .. capturedModuleCount loop
-            declare
-                Item : constant Boot_Modules.Image := Boot_Modules.Get (bootCatalog, I);
-            begin
-                if Item.Limit < Item.Page_Limit then
-                    declare
-                        Payload : CuBit_Boot_Info.Bytes
-                          (0 .. Natural (Item.Page_Limit - Item.First) - 1)
-                          with Import, Address => Virtmem.P2Va (Integer_Address (Item.First));
-                    begin
-                        Boot_Modules.Clear_Padding (Payload, Natural (Item.Limit - Item.First));
-                    end;
-                end if;
-            end;
-        end loop;
+        if not Preserve_Live_Memory then
+            for I in 1 .. capturedModuleCount loop
+                declare
+                    Item : constant Boot_Modules.Image := Boot_Modules.Get (bootCatalog, I);
+                begin
+                    if Item.Limit < Item.Page_Limit then
+                        declare
+                            Payload : CuBit_Boot_Info.Bytes
+                              (0 .. Natural (Item.Page_Limit - Item.First) - 1)
+                              with Import, Address => Virtmem.P2Va (Integer_Address (Item.First));
+                        begin
+                            Boot_Modules.Clear_Padding (Payload, Natural (Item.Limit - Item.First));
+                        end;
+                    end if;
+                end;
+            end loop;
+        end if;
 
         bootSnapshotReady := True;
         Last := Next;

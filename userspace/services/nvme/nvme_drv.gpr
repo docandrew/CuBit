@@ -1,3 +1,5 @@
+with "../../lib/tls/sparktls_cubit.gpr";
+
 project NVMe_Drv is
 
     type Profile_Mode is ("off", "on");
@@ -7,7 +9,7 @@ project NVMe_Drv is
 
     for Object_Dir use "build";
 
-    for Source_Dirs use (".", "build/generated");
+    for Source_Dirs use (".", "../../../shared/handoff", "build/generated");
 
     for Main use ("main.adb");
 

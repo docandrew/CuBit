@@ -1,0 +1,26 @@
+--  Hosted unit tests and SPARK level-2 proofs for Service_Handoff_ABI and
+--  FS_Handoff_ABI (HOTSWAP-001.3): run.sh.
+project Service_Handoff_Tests is
+   for Source_Dirs use (".", "../../shared/handoff");
+   for Source_Files use
+     ("service_handoff_abi.ads", "service_handoff_abi.adb",
+      "fs_handoff_abi.ads", "fs_handoff_abi.adb",
+      "desktop_handoff_abi.ads", "desktop_handoff_abi.adb",
+      "secrets_handoff_abi.ads", "secrets_handoff_abi.adb",
+      "net_handoff_abi.ads", "net_handoff_abi.adb",
+      "root_handoff_abi.ads", "root_handoff_abi.adb",
+      "main.adb");
+   for Object_Dir use external ("SERVICE_HANDOFF_OBJ", "build/obj");
+   for Exec_Dir use "build";
+   for Main use ("main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-O2", "-gnata", "-gnato", "-gnatwa", "-gnatwe");
+   end Compiler;
+
+   package Prove is
+      for Proof_Switches ("Ada") use
+        ("--level=2", "--checks-as-errors=on", "--report=fail");
+   end Prove;
+end Service_Handoff_Tests;

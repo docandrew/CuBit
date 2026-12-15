@@ -30,6 +30,7 @@ with CCL.Interfaces.Archive;
 with CCL.Interfaces.Git;
 with CCL.Interfaces.Snapshots;
 with CCL.Interfaces.Authority;
+with CCL.Interfaces.Trust;
 with CCL_Execution;
 with CCL_IPC_Bindings;
 
@@ -66,7 +67,7 @@ package CCL_Host_Environment is
      CCL.Interfaces.Net.PUBLISHED_INTERFACES + CCL.Interfaces.Archive.PUBLISHED_INTERFACES +
      CCL.Interfaces.Git.PUBLISHED_INTERFACES + CCL.Interfaces.Snapshots.PUBLISHED_INTERFACES +
      CCL.Interfaces.Authority.PUBLISHED_INTERFACES +
-     CCL_IPC_Bindings.PUBLISHED_INTERFACES;
+     CCL_IPC_Bindings.PUBLISHED_INTERFACES + CCL.Interfaces.Trust.PUBLISHED_INTERFACES;
    MOST_SCHEMAS : constant :=
      CCL.Interfaces.Config.PUBLISHED_SCHEMAS + CCL_Execution.PUBLISHED_SCHEMAS +
      CCL.Interfaces.Logs.PUBLISHED_SCHEMAS + CCL.Interfaces.Images.PUBLISHED_SCHEMAS +
@@ -87,7 +88,7 @@ package CCL_Host_Environment is
      CCL.Interfaces.Net.PUBLISHED_SCHEMAS + CCL.Interfaces.Archive.PUBLISHED_SCHEMAS +
      CCL.Interfaces.Git.PUBLISHED_SCHEMAS + CCL.Interfaces.Snapshots.PUBLISHED_SCHEMAS +
      CCL.Interfaces.Authority.PUBLISHED_SCHEMAS +
-     CCL_IPC_Bindings.PUBLISHED_SCHEMAS;
+     CCL_IPC_Bindings.PUBLISHED_SCHEMAS + CCL.Interfaces.Trust.PUBLISHED_SCHEMAS;
    MOST_TYPES : constant :=
      CCL.Interfaces.Config.PUBLISHED_TYPES + CCL_Execution.PUBLISHED_TYPES +
      CCL.Interfaces.Logs.PUBLISHED_TYPES + CCL.Interfaces.Images.PUBLISHED_TYPES +
@@ -108,7 +109,7 @@ package CCL_Host_Environment is
      CCL.Interfaces.Net.PUBLISHED_TYPES + CCL.Interfaces.Archive.PUBLISHED_TYPES +
      CCL.Interfaces.Git.PUBLISHED_TYPES + CCL.Interfaces.Snapshots.PUBLISHED_TYPES +
      CCL.Interfaces.Authority.PUBLISHED_TYPES +
-     CCL_IPC_Bindings.PUBLISHED_TYPES;
+     CCL_IPC_Bindings.PUBLISHED_TYPES + CCL.Interfaces.Trust.PUBLISHED_TYPES;
    --  Types a session declares beside the interfaces' (its own, and the
    --  Task, Stream and List types its calls need: system.install's
    --  Task<Install_Report>, a timer's Stream<Integer>). Not a room: the

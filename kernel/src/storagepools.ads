@@ -5,6 +5,8 @@
 -- General-purpose allocation package. This uses the SlabAllocator for small
 -- allocations (< 4KiB) and BuddyAllocator directly for large allocations.
 -------------------------------------------------------------------------------
+with Interfaces;
+with System;
 with System.Storage_Elements;
 -- with System.Storage_Pool;
 
@@ -84,5 +86,16 @@ package StoragePools is
 
     function Storage_Size (pool : in StoragePool)
         return System.Storage_Elements.Storage_Count;
+
+    -- Hot-swap state snapshot: preserves all SlabAllocator slabs in place.
+    function Hot_Swap_State_Bytes return Interfaces.Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Interfaces.Unsigned_64;
+       Written   : out Interfaces.Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Interfaces.Unsigned_64;
+       OK    : out Boolean);
 
 end StoragePools;

@@ -123,6 +123,18 @@ begin
    Check (LQ.Classify (True, Reply_Err, 1,
                        [LA.Launch_Failure'Enum_Rep (LA.Not_Granted), 0, 0, 0]) = LQ.Refused,
           "refused with a reason");
+   Check (LQ.Classify (True, Reply_Err, 1,
+                       [LA.Launch_Failure'Enum_Rep (LA.Signature_Tampered), 0, 0, 0]) = LQ.Refused,
+          "refused: SIGN-001 signature tampered");
+   Check (LQ.Classify (True, Reply_Err, 1,
+                       [LA.Launch_Failure'Enum_Rep (LA.Signature_Revoked), 0, 0, 0]) = LQ.Refused,
+          "refused: SIGN-001 signature revoked");
+   Check (LQ.Classify (True, Reply_Err, 1,
+                       [LA.Launch_Failure'Enum_Rep (LA.Signature_Untrusted_Signer), 0, 0, 0]) = LQ.Refused,
+          "refused: SIGN-001 untrusted signer");
+   Check (LQ.Classify (True, Reply_Err, 1,
+                       [LA.Launch_Failure'Enum_Rep (LA.Signature_Unsigned), 0, 0, 0]) = LQ.Refused,
+          "refused: SIGN-001 unsigned binary");
    Check (LQ.Classify (True, Reply_Err, 4,
                        [LA.Launch_Failure'Enum_Rep (LA.Request_Withheld), 16#41#, 0, 0]) = LQ.Refused,
           "refused: a request withheld, its label after it");

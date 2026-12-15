@@ -197,7 +197,8 @@ def main():
         for directory in ('userspace/runtime/gnat', 'userspace/runtime/adalib',
                           # The runtime's ada_source_path names these.
                           'shared/time', 'shared/interrupts', 'shared/launch',
-                          'shared/publications', 'shared/capabilities', 'shared/boot'):
+                          'shared/publications', 'shared/capabilities', 'shared/boot',
+                          'shared/trust', 'shared/handoff'):
             for path in sorted((source / directory).rglob('*')):
                 if path.is_file():
                     copy(path, path.relative_to(source))
@@ -206,6 +207,7 @@ def main():
                          'userspace/mesa/mesa_service.ads', 'userspace/mesa/mesa_service.adb',
                          'userspace/mesa/service-device.h',
                          'userspace/c/cubit_handles.h', 'userspace/services/desktop/manifest.ccl',
+                         'userspace/lib/tls/sparktls_cubit.gpr',
                          'userspace/rust/build/font-native/libcubit_fonts.a'):
             copy(source / relative, Path(relative))
         # anv/cubit_handles.h is a link to the C ABI header: copy its target.

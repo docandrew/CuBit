@@ -127,13 +127,11 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
      (case S.Step is
          when Step_Region     => True,
          when Step_Disk       => S.Num_Disks > 0
-                                 and then S.Selected_Disk <= S.Num_Disks
-                                 and then S.Mode = Fresh_Install,
+                                 and then S.Selected_Disk <= S.Num_Disks,
          when Step_Boot       => True,
          when Step_Review     => S.Installer_Online
                                  and then S.Num_Disks > 0
                                  and then S.Selected_Disk <= S.Num_Disks
-                                 and then S.Mode = Fresh_Install
                                  and then S.Confirm_Erase,
          when Step_Installing => False,
          when Step_Complete   => False);

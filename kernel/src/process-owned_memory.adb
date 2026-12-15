@@ -1411,4 +1411,40 @@ package body Process.Owned_Memory is
        end;
       end loop;
    end Forget_Exited;
+
+   Tables_Bytes : constant Storage_Count :=
+     Storage_Count ((Tables'Size + System.Storage_Unit - 1) / System.Storage_Unit);
+
+   function Hot_Swap_State_Bytes return Unsigned_64 is
+     (Unsigned_64 (Tables_Bytes));
+
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64)
+   is
+      Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+   begin
+      Written := 0;
+      if Dest = System.Null_Address or else Max_Bytes < Need then
+         return;
+      end if;
+      Util.memCopy (Dest, Tables'Address, Tables_Bytes);
+      Written := Need;
+   end Export_Hot_Swap_State;
+
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean)
+   is
+   begin
+      OK := False;
+      if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+         return;
+      end if;
+      Spinlocks.Initialize (Registry_Lock);
+      Util.memCopy (Tables'Address, Src, Tables_Bytes);
+      OK := True;
+   end Adopt_Hot_Swap_State;
 end Process.Owned_Memory;

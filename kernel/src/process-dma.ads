@@ -23,6 +23,18 @@ package Process.DMA is
    -- that does not complete poisons the record: backing quarantined.
    procedure Retire_Step
      (PID : ProcessID; CPU_And_Grants_Retired : Boolean; Complete : out Boolean);
+
+   -- Hot-swap state snapshot (SEC_DMA_RECORDS): preserves all live DMA arenas,
+   -- owned allocations, retained orphans, and poison lists in place.
+   function Hot_Swap_State_Bytes return Unsigned_64;
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64);
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean);
 private
    procedure Release_Owner (Physical_Page, Owner : Unsigned_64);
    procedure Free_Block (Physical : Unsigned_64; Order : Natural);

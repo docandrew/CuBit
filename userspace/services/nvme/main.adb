@@ -27,7 +27,17 @@ with CuBit.Device_Identities;
 with CuBit.Busy_Poll;
 with CuBit.NVMe_Control;
 with CuBit.Device_Interrupts;
+with CuBit.Handles;
+with CuBit.Handles.IPC;
+with CuBit.Handles.Memory_Objects;
+with CuBit.Monotonic;
 with CuBit.Process_Calls;
+with Domain_Identities;
+with Memory_Object_ABI;
+with SPARKNaCl;
+with SPARKTLSCrypto.Hashing.SHA384;
+with Service_Handoff_ABI;
+with FS_Handoff_ABI;
 with Startup;
 with NVMe;
 
@@ -126,6 +136,7 @@ procedure main is
    --  Bring-up variables
    bar0Phys : Unsigned_64;
    dmaPhys  : Unsigned_64;
+   ctrlLoc  : Unsigned_64 := 0;
    --  devmgr's startup configuration (CuBit.NVMe_Control).
    configSender : Process_ID;
    configMessage : Message;
@@ -133,6 +144,303 @@ procedure main is
    useInterrupts : Boolean := False;
    configValid : Boolean;
    queuesOk : Boolean;
+
+   ---------------------------------------------------------------------------
+   --  HOTSWAP-001.3: Stateful NVMe Driver Hot-Swap Handoff (SHA-384 sealed)
+   ---------------------------------------------------------------------------
+   package SHA renames Service_Handoff_ABI;
+   package FHA renames FS_Handoff_ABI;
+   package MO  renames CuBit.Handles.Memory_Objects;
+   package IPC renames CuBit.Handles.IPC;
+
+   use type SHA.Handoff_Phase, SHA.Decode_Status, Memory_Object_ABI.Outcome, IPC.Reply_Outcome;
+
+   Handoff_Phase   : SHA.Handoff_Phase := SHA.Phase_Running;
+   Handoff_Exit    : Boolean := False;
+   Standby_Capsule : MO.Memory := MO.No_Memory;
+
+   function Is_Handoff_Admin (Sender : Process_ID; Req : Message) return Boolean is
+     (Sender /= No_Process
+      and then (Sender = Registered_Driver (DRIVER_PROCMGR)
+                or else Sender = Registered_Driver (DRIVER_DEVMGR))
+      and then Req.senderDomain = Domain_Identities.System_Domain);
+
+   function Live_NVMe_Record (Generation : Unsigned_64) return FHA.NVMe_State_Record is
+      Rec   : FHA.NVMe_State_Record;
+      Flags : Unsigned_8 := FHA.NVMe_Flag_IOMMU_Bound;
+   begin
+      if NVMe.volatileWriteCache then
+         Flags := Flags or FHA.NVMe_Flag_Volatile_Cache;
+      end if;
+      if NVMe.interruptsEnabled then
+         Flags := Flags or FHA.NVMe_Flag_Use_Interrupts;
+      end if;
+      Rec.BAR0_Phys             := bar0Phys;
+      Rec.DMA_Phys              := dmaPhys;
+      Rec.NS_Block_Count        := NVMe.nsBlockCount;
+      Rec.NS_Sector_Size        := NVMe.nsSectorSize;
+      Rec.Max_Transfer_Bytes    := Unsigned_32 (Unsigned_64'Min (NVMe.maxTransferBytes, Unsigned_64 (Unsigned_32'Last)));
+      Rec.Flags                 := Flags;
+      Rec.PCI_Bus               := Unsigned_8 (Shift_Right (ctrlLoc, 8) and 16#FF#);
+      Rec.PCI_Device            := Unsigned_8 (Shift_Right (ctrlLoc, 3) and 16#1F#);
+      Rec.PCI_Function          := Unsigned_8 (ctrlLoc and 16#07#);
+      Rec.Controller_Generation := Generation;
+      return Rec;
+   end Live_NVMe_Record;
+
+   procedure Compute_NVMe_Digest
+     (Base        : System.Address;
+      Total_Bytes : Natural;
+      Digest      : out SHA.Digest_Bytes)
+   is
+      Raw     : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Base;
+      Copy    : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+      Out_Dig : SPARKTLSCrypto.Hashing.SHA384.Digest;
+   begin
+      for I in 0 .. Total_Bytes - 1 loop
+         if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+            Copy (SPARKNaCl.N32 (I)) := 0;
+         else
+            Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Raw (I));
+         end if;
+      end loop;
+      SPARKTLSCrypto.Hashing.SHA384.Hash (Out_Dig, Copy);
+      for I in SHA.Digest_Index loop
+         Digest (I) := Unsigned_8 (Out_Dig (SPARKNaCl.N32 (I)));
+      end loop;
+   end Compute_NVMe_Digest;
+
+   procedure Close_NVMe_Standby (Revoke_Object : Boolean := True) is
+      Ignore_Rev : Memory_Object_ABI.Outcome;
+      Ignore_Cls : Boolean;
+   begin
+      if MO.Valid (Standby_Capsule) then
+         if Revoke_Object then
+            Ignore_Rev := MO.Revoke (Standby_Capsule);
+         end if;
+         Ignore_Cls := MO.Close (Standby_Capsule);
+         Standby_Capsule := MO.No_Memory;
+      end if;
+   end Close_NVMe_Standby;
+
+   procedure Handle_Handoff
+     (Sender  : Process_ID;
+      Request : Message;
+      Handled : out Boolean)
+   is
+      OK : Boolean;
+   begin
+      Handled := False;
+      case Request.tag.label is
+         when SHA.Op_Handoff_Export =>
+            Handled := True;
+            if not Is_Handoff_Admin (Sender, Request) then
+               sendReply (Sender, REPLY_ERROR, 0);
+               return;
+            end if;
+            SHA.Enter_Quiesced_Standby (Handoff_Phase, OK);
+            if not OK then
+               sendReply (Sender, REPLY_ERROR, 0);
+               return;
+            end if;
+            Block_Server.Set_Quiesced (True);
+            --  Drain volatile write cache before exporting controller state.
+            declare
+               Durable : Boolean := True;
+            begin
+               flush (Durable);
+               if not Durable then
+                  Block_Server.Set_Quiesced (False);
+                  SHA.Resume_From_Standby (Handoff_Phase, OK);
+                  sendReply (Sender, REPLY_ERROR, 0);
+                  return;
+               end if;
+            end;
+            declare
+               Sec_Off      : constant Natural := SHA.Header_Bytes + SHA.Section_Entry_Bytes;
+               Total_Bytes  : constant Natural := Sec_Off + FHA.NVMe_Record_Bytes;
+               Map_Addr     : System.Address := System.Null_Address;
+               MO_Status    : Memory_Object_ABI.Outcome;
+               Ignore_Unmap : Memory_Object_ABI.Outcome;
+            begin
+               Close_NVMe_Standby;
+               MO_Status := MO.Create
+                 (Self => MO.Own_Process, Pages => 1, Writable => True,
+                  Item => Standby_Capsule, Grant => True);
+               if MO_Status /= Memory_Object_ABI.Done then
+                  Block_Server.Set_Quiesced (False);
+                  SHA.Resume_From_Standby (Handoff_Phase, OK);
+                  sendReply (Sender, REPLY_ERROR, 0);
+                  return;
+               end if;
+               MO_Status := MO.Map (Standby_Capsule, Writable => True, Address => Map_Addr);
+               if MO_Status /= Memory_Object_ABI.Done or else Map_Addr = System.Null_Address then
+                  Close_NVMe_Standby;
+                  Block_Server.Set_Quiesced (False);
+                  SHA.Resume_From_Standby (Handoff_Phase, OK);
+                  sendReply (Sender, REPLY_ERROR, 0);
+                  return;
+               end if;
+               declare
+                  Buf : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+                  Hdr : SHA.Capsule_Header :=
+                    (Magic         => SHA.Capsule_Magic,
+                     ABI_Major_Ver => SHA.ABI_Major,
+                     ABI_Minor_Ver => SHA.ABI_Minor,
+                     Service_Kind  => SHA.Service_NVMe,
+                     Digest_Alg    => SHA.Digest_Alg_SHA384,
+                     Flags         => 0,
+                     Generation    => Request.words (0),
+                     Total_Bytes   => Unsigned_64 (Total_Bytes),
+                     Section_Count => 1,
+                     Dir_Offset    => SHA.Header_Bytes,
+                     Source_PID    => To_Word (Registered_Driver (DRIVER_NVME)),
+                     Timestamp_Ms  => CuBit.Monotonic.Milliseconds,
+                     Digest        => SHA.Zero_Digest);
+               begin
+                  Buf := [others => 0];
+                  SHA.Encode_Header (Buf, Hdr);
+                  SHA.Encode_Section_Entry
+                    (Buf, 0,
+                     (Kind => FHA.Sec_NVMe_Controller, Version => FHA.Section_Version_V1,
+                      Flags => SHA.Section_Flag_Mandatory,
+                      Offset => Unsigned_64 (Sec_Off), Length => Unsigned_64 (FHA.NVMe_Record_Bytes)));
+                  FHA.Encode_NVMe_State (Buf, Sec_Off, Live_NVMe_Record (Request.words (0)));
+                  Compute_NVMe_Digest (Map_Addr, Total_Bytes, Hdr.Digest);
+                  SHA.Encode_Header (Buf, Hdr);
+               end;
+               Ignore_Unmap := MO.Unmap (Standby_Capsule);
+               declare
+                  Reply_Msg : Message := NULL_MESSAGE;
+                  Cap_Copy  : constant IPC.Sent_Handles (1 .. 1) :=
+                    [1 => IPC.Copied (MO.Copy (Standby_Capsule, (Read => True, Grant => True, others => False)))];
+                  Res : IPC.Reply_Result;
+               begin
+                  Reply_Msg.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
+                  Reply_Msg.words (0) := Unsigned_64 (Total_Bytes);
+                  Reply_Msg.words (1) := 0;
+                  Res := IPC.Reply_With (Sender, Reply_Msg, Cap_Copy);
+                  if Res.Outcome /= IPC.Transferred then
+                     Close_NVMe_Standby;
+                     Block_Server.Set_Quiesced (False);
+                     SHA.Resume_From_Standby (Handoff_Phase, OK);
+                     sendReply (Sender, REPLY_ERROR, 0);
+                     return;
+                  end if;
+               end;
+               debugPrint ("NVMe Handoff: exported sealed SHA-384 controller capsule; Quiesced_Standby" & LF);
+               CuBit.Console_Route.Flush;
+            end;
+
+         when SHA.Op_Handoff_Adopt =>
+            Handled := True;
+            if not Is_Handoff_Admin (Sender, Request) or else not IPC.Offers (Request) then
+               sendReply (Sender, REPLY_ERROR, 0);
+               return;
+            end if;
+            declare
+               Offered      : constant IPC.Received_Handles := IPC.Take_Offered (Sender, 1);
+               Acc_Mem      : IPC.Accepted_Memory;
+               Cap          : MO.Memory := MO.No_Memory;
+               Map_Addr     : System.Address := System.Null_Address;
+               MO_Status    : Memory_Object_ABI.Outcome;
+               Ignore_Unmap : Memory_Object_ABI.Outcome;
+               Ignore_Close : Boolean;
+               Total_Bytes  : Natural;
+               Admitted     : Boolean := False;
+            begin
+               if Offered.Count = 1 and then Request.words (0) in SHA.Header_Bytes .. 4096 then
+                  Total_Bytes := Natural (Request.words (0));
+                  Acc_Mem := IPC.Accept_Memory (IPC.Carried_At (Offered, 1));
+                  if Acc_Mem.OK then
+                     Cap := Acc_Mem.Value;
+                     MO_Status := MO.Map (Cap, Writable => False, Address => Map_Addr);
+                     if MO_Status = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+                        declare
+                           Buf    : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+                           Hdr    : SHA.Capsule_Header;
+                           Dir    : SHA.Section_Directory;
+                           Status : SHA.Decode_Status;
+                           Calc   : SHA.Digest_Bytes;
+                           Saved  : FHA.NVMe_State_Record;
+                           Rec_OK : Boolean := False;
+                        begin
+                           SHA.Decode_Header (Buf, Hdr, Status);
+                           if Status = SHA.Status_OK
+                             and then Hdr.Service_Kind = SHA.Service_NVMe
+                             and then Hdr.Total_Bytes = Unsigned_64 (Total_Bytes)
+                           then
+                              Compute_NVMe_Digest (Map_Addr, Total_Bytes, Calc);
+                              if SHA.Digests_Equal (Calc, Hdr.Digest) then
+                                 SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, Status);
+                                 if Status = SHA.Status_OK
+                                   and then Hdr.Section_Count = 1
+                                   and then Dir (0).Kind = FHA.Sec_NVMe_Controller
+                                   and then Dir (0).Length >= FHA.NVMe_Record_Bytes
+                                 then
+                                    FHA.Decode_NVMe_State (Buf, Natural (Dir (0).Offset), Saved, Rec_OK);
+                                    if Rec_OK and then FHA.NVMe_Identity_Matches (Saved, Live_NVMe_Record (Hdr.Generation)) then
+                                       Admitted := True;
+                                    end if;
+                                 end if;
+                              end if;
+                           end if;
+                        end;
+                        Ignore_Unmap := MO.Unmap (Cap);
+                     end if;
+                     Ignore_Close := MO.Close (Cap);
+                  end if;
+               end if;
+               if Admitted then
+                  debugPrint ("NVMe Handoff: adopted SHA-384 controller capsule (identity verified)" & LF);
+                  CuBit.Console_Route.Flush;
+                  sendReply (Sender, REPLY_OK, NVMe.nsBlockCount);
+               else
+                  debugPrint ("NVMe Handoff: capsule verification/identity mismatch; refused" & LF);
+                  sendReply (Sender, REPLY_ERROR, 0);
+               end if;
+            end;
+
+         when SHA.Op_Handoff_Resume =>
+            Handled := True;
+            if not Is_Handoff_Admin (Sender, Request) then
+               sendReply (Sender, REPLY_ERROR, 0);
+               return;
+            end if;
+            SHA.Resume_From_Standby (Handoff_Phase, OK);
+            if OK then
+               Close_NVMe_Standby;
+               Block_Server.Set_Quiesced (False);
+               debugPrint ("NVMe Handoff: rolled back to Running" & LF);
+               CuBit.Console_Route.Flush;
+               sendReply (Sender, REPLY_OK, 0);
+            else
+               sendReply (Sender, REPLY_ERROR, 0);
+            end if;
+
+         when SHA.Op_Handoff_Commit =>
+            Handled := True;
+            if not Is_Handoff_Admin (Sender, Request) then
+               sendReply (Sender, REPLY_ERROR, 0);
+               return;
+            end if;
+            SHA.Commit_Cutover (Handoff_Phase, OK);
+            if OK then
+               --  Do NOT revoke Standby_Capsule on commit: devmgr has adopted it
+               --  to hand over to the successor nvme.drv after we exit!
+               Close_NVMe_Standby (Revoke_Object => False);
+               Handoff_Exit := True;
+               debugPrint ("NVMe Handoff: committed; predecessor exiting cleanly" & LF);
+               CuBit.Console_Route.Flush;
+               sendReply (Sender, REPLY_OK, 0);
+            else
+               sendReply (Sender, REPLY_ERROR, 0);
+            end if;
+
+         when others =>
+            null;
+      end case;
+   end Handle_Handoff;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console;
    --  queued until devmgr introduces logstore (CuBit.Late_Introduction).
@@ -174,6 +482,7 @@ begin
         (Launch_Configuration.NVMe_Controller, Configuration, Configured);
       bar0Phys := (if Configured then Configuration.Registers else 0);
       dmaPhys  := (if Configured then Configuration.DMA else 0);
+      ctrlLoc  := (if Configured then Unsigned_64 (Configuration.Location) else 0);
       if Configured then
          --  devmgr starts one driver per controller: this one's.
          debugPrint ("NVMe Driver: controller " &
@@ -247,6 +556,12 @@ begin
       end;
    end if;
 
+   --  5b. Arm handle reception and block/handoff handlers BEFORE reporting
+   --  OP_READY so devmgr's immediate Op_Handoff_Adopt / ring open never races.
+   IPC.Accept_Handles (4);
+   Block_Server.Set_Control_Handler (Handle_Handoff'Access);
+   Block_Server.Start (deviceState, CuBit.Device_Identities.No_Identity);
+
    --  Signal devmgr that we are ready
    declare
       OP_READY       : constant Unsigned_32 := 16#FF00#;
@@ -262,8 +577,8 @@ begin
    debugPrint ("NVMe Driver: Ready, entering message loop." & LF);
 
    --  6. IPC receive loop
-   Block_Server.Start (deviceState, CuBit.Device_Identities.No_Identity);
    loop
+      exit when Handoff_Exit;
       Block_Server.Serve_One;
    end loop;
 end main;

@@ -6,7 +6,7 @@
 --  decoding/encoding to CuBit's proved Storehouse.Hex.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with Interfaces; use Interfaces;
+with SPARKNaCl.Hashing.SHA384;
 with SPARKTLSCrypto.Ed25519;
 
 package body Boot_Signature with SPARK_Mode => On is
@@ -103,6 +103,17 @@ package body Boot_Signature with SPARK_Mode => On is
       end loop;
       OK := True;
    end Decode_Hex_Signature;
+
+   function Compute_Key_ID (Key : Public_Key) return Unsigned_64 is
+      Dig : SPARKNaCl.Hashing.SHA384.Digest;
+      ID  : Unsigned_64 := 0;
+   begin
+      SPARKNaCl.Hashing.SHA384.Hash (Dig, Key);
+      for I in 0 .. 7 loop
+         ID := ID or Shift_Left (Unsigned_64 (Dig (SPARKNaCl.N32 (I))), I * 8);
+      end loop;
+      return ID;
+   end Compute_Key_ID;
 
    function Verify_Manifest
      (Manifest_Raw : String;

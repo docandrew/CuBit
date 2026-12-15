@@ -10,6 +10,8 @@ with CuBit.Messages;
 with CuBit.Memory_Loans;
 with CuBit.Secrets_Protocol;
 with CuBit.Snapshot_Client;
+with CuBit.System_Facts;
+with CuBit.UI.Trust_Chain_View;
 
 package body Desktop_Snapshots is
 
@@ -140,12 +142,92 @@ package body Desktop_Snapshots is
       end if;
    end Refresh;
 
+   function Format_Key_ID (KID : Unsigned_64) return String is
+      Hex : constant String (1 .. 16) := "0123456789abcdef";
+      H16 : String (1 .. 16);
+      X   : Unsigned_64 := KID;
+   begin
+      for I in reverse 1 .. 16 loop
+         H16 (I) := Hex (Natural (X and 16#F#) + 1);
+         X := Shift_Right (X, 4);
+      end loop;
+      return "0x" & H16 (1 .. 4) & "-" & H16 (5 .. 8) & "-" & H16 (9 .. 12) & "-" & H16 (13 .. 16);
+   end Format_Key_ID;
+
+   procedure Refresh_System_Trust_Chain (View : in out DS.State) is
+      package TCV renames CuBit.UI.Trust_Chain_View;
+      Ver        : constant Unsigned_64 := CuBit.System_Facts.Kernel_Version_Packed;
+      Abi        : constant Unsigned_64 := CuBit.System_Facts.Kernel_ABI_Packed;
+      Gen        : constant Unsigned_64 := CuBit.System_Facts.Kernel_Swap_Generation;
+      Sec        : constant Unsigned_64 := CuBit.System_Facts.Kernel_Boot_Security_Flags;
+      KID        : constant Unsigned_64 := CuBit.System_Facts.Kernel_Trust_Anchor_Key_ID;
+      Maj        : constant Unsigned_64 := Shift_Right (Ver, 32) and 16#FFFF#;
+      Min        : constant Unsigned_64 := Shift_Right (Ver, 16) and 16#FFFF#;
+      Pat        : constant Unsigned_64 := Ver and 16#FFFF#;
+      AMaj       : constant Unsigned_64 := Shift_Right (Abi, 16) and 16#FFFF#;
+      AMin       : constant Unsigned_64 := Abi and 16#FFFF#;
+      SB_On      : constant Boolean := (Sec and 16#01#) /= 0;
+      Has_Anchor : constant Boolean := (Sec and 16#02#) /= 0;
+      Embedded   : constant Boolean := (Sec and 16#04#) /= 0;
+      Man_Signed : constant Boolean := (Sec and 16#08#) /= 0;
+      Locked     : constant Boolean := (Sec and 16#10#) /= 0;
+      Top_St     : constant TCV.Card_Status :=
+        (if SB_On and then Has_Anchor and then Embedded and then Man_Signed
+         then TCV.Trusted
+         else TCV.Dev_Build);
+   begin
+      View.Trust_Chain := (others => <>);
+      TCV.Set_Card
+        (View.Trust_Chain, 1,
+         Subject     => "CuBitOS Kernel " & Img64 (Maj) & "." & Img64 (Min) & "."
+                        & Img64 (Pat) & " (live swap #" & Img64 (Gen) & ")",
+         Relation    => "",
+         Summary     => "Currently running in memory",
+         Technical   => "com.cubit-os.kernel | ABI " & Img64 (AMaj) & "." & Img64 (AMin),
+         Status      => Top_St);
+
+      if Has_Anchor then
+         TCV.Set_Card
+           (View.Trust_Chain, 2,
+            Subject     => "CuBitOS Official Release Key",
+            Relation    => "Signed by",
+            Summary     => (if Embedded
+                            then "Built into your CuBitOS startup software (cannot be changed by apps)"
+                            else "Loaded from development startup disk"),
+            Fingerprint => "Key ID: " & Format_Key_ID (KID),
+            Technical   => (if Locked then "Pinned read-only in kernel memory"
+                            else "Unlocked development anchor"),
+            Status      => (if Embedded and then Locked then TCV.Trusted else TCV.Dev_Build));
+      else
+         TCV.Set_Card
+           (View.Trust_Chain, 2,
+            Subject     => "No Signing Key Found",
+            Relation    => "Signed by",
+            Summary     => (if Locked then "Live kernel upgrades are blocked without a verified key"
+                            else "Running in local developer mode"),
+            Technical   => "Kernel_Trust_Anchor_Key_ID = 0",
+            Status      => (if Locked then TCV.Blocked else TCV.Dev_Build));
+      end if;
+
+      TCV.Set_Card
+        (View.Trust_Chain, 3,
+         Subject     => (if SB_On then "Your Computer's Secure Boot" else "Secure Boot is Turned Off"),
+         Relation    => "Protected by",
+         Summary     => (if SB_On and then Man_Signed
+                         then "Active on this computer - untrusted startup software is blocked"
+                         else "Development mode - startup files are not checked by Secure Boot"),
+         Technical   => (if SB_On then "UEFI SecureBoot=on (User Mode) + signed BOOT.CCL"
+                         else "UEFI SecureBoot=off"),
+         Status      => (if SB_On and then Man_Signed then TCV.Trusted else TCV.Dev_Build));
+   end Refresh_System_Trust_Chain;
+
    procedure Refresh_Builder_Key (View : in out DS.State) is
       Buf : CuBit.Memory_Loans.Buffer;
       Lent : Boolean := False;
       M : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
       Tag : CuBit.Messages.MessageTag;
    begin
+      Refresh_System_Trust_Chain (View);
       if not CuBit.Handles.Valid (Secrets_Endpoint) then
          View.Builder_Key_Status :=
            DS.Line_Of ("secrets.svc unavailable on this profile", Available => False);
@@ -228,6 +310,56 @@ package body Desktop_Snapshots is
                        Available => False);
       end if;
    end Init_Builder_Key;
+
+   procedure Enroll_Scoped_Signer
+     (Prefix   : String;
+      CA_DER   : String;
+      Enrolled : out Boolean;
+      Status   : out Desktop_Settings.Monitor_Line)
+   is
+      Buf  : CuBit.Memory_Loans.Buffer;
+      Lent : Boolean := False;
+      M    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Tag  : CuBit.Messages.MessageTag;
+   begin
+      Enrolled := False;
+      if not CuBit.Handles.Valid (Secrets_Endpoint) then
+         Status := DS.Line_Of ("secrets.svc unavailable on this profile");
+         return;
+      end if;
+      if Prefix'Length = 0 or else CA_DER'Length = 0
+        or else Prefix'Length + CA_DER'Length > SP.Builder_Page_Bytes
+      then
+         Status := DS.Line_Of ("Invalid signer prefix or certificate length");
+         return;
+      end if;
+      CuBit.Memory_Loans.Create_Mapped (1, Buf, Lent);
+      if not Lent then
+         Status := DS.Line_Of ("Could not allocate IPC buffer for secrets.svc");
+         return;
+      end if;
+      declare
+         Loan_Page : String (1 .. SP.Builder_Page_Bytes) with Import, Address => Buf.Base;
+      begin
+         Loan_Page (1 .. Prefix'Length) := Prefix;
+         Loan_Page (Prefix'Length + 1 .. Prefix'Length + CA_DER'Length) := CA_DER;
+         M.tag := (label => SP.Enroll_Scoped_Signer_Operation, length => 4, protocol => 0,
+                   ipc => <>, reserved => 0);
+         M.words := [Unsigned_64 (Prefix'Length), Unsigned_64 (CA_DER'Length), 0, 0];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Secrets_Endpoint, M, Buf, Writable => False,
+            Deadline => CuBit.Messages.Deadline_After (5_000));
+      end;
+      CuBit.Memory_Loans.Close (Buf);
+      if Tag.label = SP.Reply_OK then
+         Enrolled := True;
+         Status := DS.Line_Of ("Enrolled scoped app signer for " & Prefix &
+                               " (" & Img64 (M.words (0)) & " trusted anchor(s))",
+                               Available => True);
+      else
+         Status := DS.Line_Of ("Scoped signer enrollment refused (code" & Img64 (M.words (0)) & ")");
+      end if;
+   end Enroll_Scoped_Signer;
 
    procedure Handle_Action
      (View    : in out DS.State;

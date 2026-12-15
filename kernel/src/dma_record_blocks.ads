@@ -45,8 +45,9 @@ private
       Owner : System.Address := System.Null_Address;
    end record;
    type Pool is limited record
-      Free : Reference := null;
-      Bytes : Interfaces.Unsigned_64 := 0;
+      Free      : Reference := null;
+      Bytes     : Interfaces.Unsigned_64 := 0;
+      Owner_Tag : System.Address := System.Null_Address;
    end record;
    type List is limited record
       First, Last : Reference := null;

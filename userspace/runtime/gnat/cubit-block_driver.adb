@@ -52,6 +52,8 @@ package body CuBit.Block_Driver is
    Device_Identity   : CuBit.Device_Identities.Identity;
    Expired           : Unsigned_64 := 0;
    Refused           : Unsigned_64 := 0;
+   Custom_Handler    : Control_Handler := null;
+   Quiesced          : Boolean := False;
 
    procedure Reset_Session (Session : in out Ring_Session);
    procedure Count (Event : Driver_Event; Counter : in out Unsigned_64);
@@ -129,6 +131,16 @@ package body CuBit.Block_Driver is
 
    function Expired_Commands return Unsigned_64 is (Expired);
    function Refused_Writes return Unsigned_64 is (Refused);
+
+   procedure Set_Control_Handler (Handler : Control_Handler) is
+   begin
+      Custom_Handler := Handler;
+   end Set_Control_Handler;
+
+   procedure Set_Quiesced (Value : Boolean) is
+   begin
+      Quiesced := Value;
+   end Set_Quiesced;
 
    --  The reply for a collected command; a transfer's grant goes back.
    function Result_Reply (Work : Work_Order; Outcome : Work_Outcome)
@@ -485,7 +497,18 @@ package body CuBit.Block_Driver is
       Identity   : CuBit.Device_Identities.Identity;
       Authority  : Write_Authority;
       Allow_Ring : Boolean) is
+      Handled : Boolean := False;
    begin
+      if Custom_Handler /= null then
+         Custom_Handler (Sender, Request, Handled);
+         if Handled then
+            return;
+         end if;
+      end if;
+      if Quiesced then
+         Respond (Sender, Status_Reply (False, 0));
+         return;
+      end if;
       declare
          View : constant Device_State := Granted_View (State, Authority);
       begin
@@ -567,7 +590,7 @@ package body CuBit.Block_Driver is
       Drained    : Natural;
    begin
       Progressed := False;
-      if Active_Ring_Count = 0 then
+      if Active_Ring_Count = 0 or else Quiesced then
          return;
       end if;
 

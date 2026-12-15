@@ -3,6 +3,7 @@ with System;
 with CuBit.UI; use CuBit.UI;
 with CuBit.Keys;
 with CuBit.UI.Boxes;
+with CuBit.UI.Trust_Chain_View;
 with CuBit.Appearance;
 with CuBit.Display_Layouts;
 with Desktop_Settings;
@@ -662,8 +663,38 @@ begin
    end loop;
    --  The minimum is the largest page's: some page does not fit in less.
    pragma Assert (Too_Narrow > 0, "the minimum width is tight" & Too_Narrow'Image & Too_Short'Image);
+   --  TRUST-001.3: Security page trust chain cards and Show/Hide technical details toggle.
+   declare
+      Apply : Boolean;
+      Chain : CuBit.UI.Trust_Chain_View.Chain_Model;
+   begin
+      S.Open (View, A.Default, Layout, 1, Auto_Scale => True, Zone => Time_Zones.Zone_UTC);
+      CuBit.UI.Trust_Chain_View.Set_Card
+        (Chain, 1, "CuBit Operating System", "",
+         "Verified at startup by your computer's secure boot",
+         Technical => "v0.1.0-alpha  ECDSA-P384  SVN 1",
+         Status => CuBit.UI.Trust_Chain_View.Trusted);
+      CuBit.UI.Trust_Chain_View.Set_Card
+        (Chain, 2, "CuBit OS Local Release Signing Key", "Signed by",
+         "Official release signing key",
+         Fingerprint => "FPR 6E21-A531-0348-C19E",
+         Technical => "UEFI db + embedded CA  ECDSA-P384",
+         Status => CuBit.UI.Trust_Chain_View.Trusted);
+      View.Trust_Chain := Chain;
+      S.Measure (View, Least, Natural_Size);
+      View.Current_Page := S.Security;
+      pragma Assert (not View.Show_Trust_Details);
+      Check_Page ((0, 0, Natural_Size.Width, Natural_Size.Height), "Security trust chain");
+      View.Focused := S.Toggle_Trust_Details;
+      S.Key (View, CuBit.Keys.Enter, False, Apply);
+      pragma Assert (View.Show_Trust_Details, "Toggle_Trust_Details expands technical details");
+      S.Measure (View, Least, Natural_Size);
+      Check_Page ((0, 0, Natural_Size.Width, Natural_Size.Height), "Security trust chain details");
+      Cases := Cases + 1;
+   end;
    --  At 2x density the layout is the same logical geometry (the canvas
    --  scales it): identical control places, and the page still fits.
+   View.Current_Page := S.Appearance;
    declare
       Double : Canvas := C;
       Place : Rect;

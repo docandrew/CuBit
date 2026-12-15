@@ -5,6 +5,7 @@ with Fs_Server.Copies;
 with Fs_Server.Locks;
 with Fs_Server.Directory_Requests;
 with Fs_Server.File_Requests;
+with Fs_Server.Handoff;
 with Fs_Server.Namespace_Requests;
 with Fs_Server.Replies;
 with Fs_Server.Storage;
@@ -18,6 +19,18 @@ package body Fs_Server is
    procedure Attach_Storage (Sender : Process_ID; Msg : Message) renames Storage.handleAttach;
    procedure Detach_Storage (Sender : Process_ID; Msg : Message) renames Storage.handleDetach;
    procedure Stop_Storage (Sender : Process_ID; Msg : Message) renames Storage.handleStorageStop;
+   function Is_Quiesced return Boolean renames Handoff.isQuiesced;
+   function Should_Exit_After_Commit return Boolean renames Handoff.shouldExitAfterCommit;
+   procedure Handoff_Export (Sender : Process_ID; Msg : Message) renames Handoff.handleHandoffExport;
+   procedure Handoff_Export_Endpoints (Sender : Process_ID; Msg : Message)
+     renames Handoff.handleHandoffExportEndpoints;
+   procedure Handoff_Adopt_Endpoints (Sender : Process_ID; Msg : Message)
+     renames Handoff.handleHandoffAdoptEndpoints;
+   procedure Handoff_Adopt (Sender : Process_ID; Msg : Message) renames Handoff.handleHandoffAdopt;
+   procedure Handoff_Resume (Sender : Process_ID; Msg : Message) renames Handoff.handleHandoffResume;
+   procedure Handoff_Commit (Sender : Process_ID; Msg : Message) renames Handoff.handleHandoffCommit;
+   procedure Rebind_Storage (Sender : Process_ID; Msg : Message) renames Handoff.handleRebindStorage;
+   procedure Flush_Storage (Sender : Process_ID; Msg : Message) renames Handoff.handleFlushStorage;
    procedure Commit_On_Stop renames Storage.commitOnStop;
    procedure Service_Client_Queues renames Client_Queues.serviceClientQueues;
    procedure Settle_Watches renames Watches.settleWatches;

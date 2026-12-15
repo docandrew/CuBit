@@ -2,7 +2,7 @@ with "../../lib/tls/sparktls_cubit.gpr";
 
 project TLS is
    for Languages use ("Ada");
-   for Source_Dirs use (".", "../../lib/time", "../../lib/tls/cubit", "build/generated");
+   for Source_Dirs use (".", "../../lib/time", "../../lib/tls/cubit", "../../../shared/handoff", "build/generated");
    for Object_Dir use "build";
    for Main use ("main.adb");
    for Runtime ("Ada") use "../../runtime";

@@ -33,6 +33,8 @@
 -- service rounds, Spinlocks).
 -------------------------------------------------------------------------------
 pragma Ada_2022;
+with Interfaces;
+with System;
 with Capabilities;
 with Process;
 
@@ -63,5 +65,16 @@ package Debug_Sessions is
    -- exist and no global lock is held. Ends every session that targets it
    -- or that it views through, removing their views first.
    procedure Process_Ended (Pid : Process.ProcessID);
+
+   -- Hot-swap state snapshot: preserves live debug sessions across kernels.
+   function Hot_Swap_State_Bytes return Interfaces.Unsigned_64;
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Interfaces.Unsigned_64;
+      Written   : out Interfaces.Unsigned_64);
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Interfaces.Unsigned_64;
+      OK    : out Boolean);
 
 end Debug_Sessions;

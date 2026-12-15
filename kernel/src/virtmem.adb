@@ -739,12 +739,18 @@ is
     function K2P (kernAddr : in VirtAddress) return PhysAddress
         with SPARK_Mode => On is
     begin
-        return kernAddr - KERNEL_BASE;
+        return (kernAddr - KERNEL_BASE) + Kernel_Phys_Delta;
     end K2P;
 
     function K2P (kernAddr : in System.Address) return PhysAddress
         with SPARK_Mode => On is
     begin
-        return To_Integer(kernAddr) - KERNEL_BASE;
+        return (To_Integer(kernAddr) - KERNEL_BASE) + Kernel_Phys_Delta;
     end K2P;
+
+    function P2K (physAddr : in PhysAddress) return VirtAddress
+        with SPARK_Mode => On is
+    begin
+        return (physAddr - Kernel_Phys_Delta) + KERNEL_BASE;
+    end P2K;
 end virtmem;

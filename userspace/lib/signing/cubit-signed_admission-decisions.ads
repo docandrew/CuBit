@@ -134,11 +134,13 @@ package CuBit.Signed_Admission.Decisions with SPARK_Mode => On is
 
    function Admit
      (V : Verification; Anchors : Anchor_Array; Prefixes : Prefix_Array;
-      Identity : Identity_Text; Requested : Requested_Authority) return Admission
+      Identity : Identity_Text; Requested : Requested_Authority;
+      Allow_Test_Builders : Boolean := True) return Admission
    with Post =>
      Admit'Result.Admitted =
        (V.Verified
         and then V.Signer.Anchor in Anchors'Range
+        and then (Allow_Test_Builders or else Anchors (V.Signer.Anchor).Kind /= Test)
         and then Scopes.In_Scope (Prefixes, Anchors (V.Signer.Anchor).First_Prefix,
                                   Anchors (V.Signer.Anchor).Last_Prefix, Identity)
         and then Scopes.Ceiling_Allows (Anchors (V.Signer.Anchor).Ceiling, Requested))

@@ -105,4 +105,17 @@ package Object_Table with SPARK_Mode => Off is
     function Retired_Pages return Natural;
     function Absent_Is_Pristine return Boolean;
 
+    -- Hot-swap state snapshot: preserves live Directory pages in place, the
+    -- complete Id_Ledger (all generations and retired IDs), Published flags,
+    -- Retired grace-period pages, High, and Live counts.
+    function Hot_Swap_State_Bytes return Interfaces.Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Interfaces.Unsigned_64;
+       Written   : out Interfaces.Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Interfaces.Unsigned_64;
+       OK    : out Boolean);
+
 end Object_Table;

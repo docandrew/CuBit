@@ -26,6 +26,15 @@ package Desktop_Snapshots is
 
    procedure Init_Builder_Key (View : in out Desktop_Settings.State);
 
+   --  TRUST-001.4: System-domain-only IPC to secrets.svc to persist a
+   --  third-party publisher CA strictly capped at Applications_Only ceiling
+   --  for Prefix into @system/trust/local-builders (procmgr reloads live).
+   procedure Enroll_Scoped_Signer
+     (Prefix   : String;
+      CA_DER   : String;
+      Enrolled : out Boolean;
+      Status   : out Desktop_Settings.Monitor_Line);
+
    procedure Handle_Action
      (View    : in out Desktop_Settings.State;
       Changed : out Boolean);

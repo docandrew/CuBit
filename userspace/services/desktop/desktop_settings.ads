@@ -3,6 +3,7 @@ with CuBit.Keys;
 with CuBit.Locale;
 with CuBit.UI;
 with CuBit.UI.Boxes;
+with CuBit.UI.Trust_Chain_View;
 with Desktop_Backdrop_Style;
 with Desktop_Wallpaper_Catalog;
 with CuBit.Display_Layouts;
@@ -23,7 +24,7 @@ package Desktop_Settings is
                     Wallpaper_List,
                     Fill, Fit, Center, Apply, Revert, Make_Primary, Scale_Down, Scale_Up, Scale_Auto,
                     Zone_List, Locale_Prev, Locale_Next, Keyboard_Prev, Keyboard_Next, Mode_List,
-                    Keep_Mode, Revert_Mode, Pair_OS_Seal, Init_Builder_Key,
+                    Keep_Mode, Revert_Mode, Pair_OS_Seal, Init_Builder_Key, Toggle_Trust_Details,
                     Profile_Efficiency, Profile_Balanced, Profile_Performance,
                     Mouse_Sens_Down, Mouse_Sens_Up, Scroll_Standard, Scroll_Inverted,
                     Touchpad_Sens_Down, Touchpad_Sens_Up, Two_Finger_Off, Two_Finger_On,
@@ -237,6 +238,8 @@ package Desktop_Settings is
       OS_Seal_Paired : Boolean := False;
       HWKey_Status : Monitor_Line;
       Builder_Key_Status : Monitor_Line;
+      Trust_Chain : CuBit.UI.Trust_Chain_View.Chain_Model;
+      Show_Trust_Details : Boolean := False;
       Pending_Security_Action : Security_Action := Sec_No_Action;
       --  System Snapshots view state (populated by Desktop via CuBit.Snapshot_Client).
       Snap_Available : Boolean := False;

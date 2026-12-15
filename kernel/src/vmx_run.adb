@@ -61,6 +61,11 @@ package body VMX_Run with SPARK_Mode => Off is
         return Failed = 0;
     end VMXON;
 
+    procedure VMXOFF is
+    begin
+        Asm ("vmxoff", Clobber => "cc, memory", Volatile => True);
+    end VMXOFF;
+
     type INVVPID_Descriptor is record
         VPID   : Unsigned_64 := 0;
         Linear : Unsigned_64 := 0;
@@ -199,6 +204,7 @@ package body VMX_Run with SPARK_Mode => Off is
     -- Per-CPU VMXON regions, the maps, the controls
     ---------------------------------------------------------------------------
     subtype CPU_Number is Natural range 0 .. Config.MAX_CPUS - 1;
+    VMXON_Regions : array (CPU_Number) of Virtmem.PhysAddress := [others => 0];
     IO_A, IO_B, MSR_Map, MSR_Map_Pass : Unsigned_64 := 0;
     Revision : Unsigned_32 := 0;
 
@@ -248,11 +254,34 @@ package body VMX_Run with SPARK_Mode => Off is
                and x86.rdmsr (IA32_VMX_CR4_FIXED1);
         x86.setCR4 (CR4);
         if not VMXON (Unsigned_64 (Region)) then
+            x86.setCR4 (Read_CR (4) and not CR4_VMXE);
+            BuddyAllocator.freeFrame (Region);
             println ("vm: VMXON refused on this CPU");
             return;
         end if;
+        VMXON_Regions (CPU) := Region;
         OK := True;
     end Enable_This_CPU;
+
+    procedure Disable_This_CPU (CPU : Natural; Region_Phys : out Virtmem.PhysAddress) is
+    begin
+        Region_Phys := 0;
+        if CPU > CPU_Number'Last or else VMXON_Regions (CPU) = 0 then
+            return;
+        end if;
+        VMXOFF;
+        x86.setCR4 (Read_CR (4) and not CR4_VMXE);
+        Region_Phys := VMXON_Regions (CPU);
+        VMXON_Regions (CPU) := 0;
+    end Disable_This_CPU;
+
+    function VMXON_Region (CPU : Natural) return Virtmem.PhysAddress is
+    begin
+        if CPU > CPU_Number'Last then
+            return 0;
+        end if;
+        return VMXON_Regions (CPU);
+    end VMXON_Region;
 
     -- The MSRs the guest reaches without an exit: those the VMCS switches
     -- (FS and GS base, SYSENTER) and those the MSR lists switch, for reads

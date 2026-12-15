@@ -301,10 +301,128 @@ package body CCL.Presentations is
       if not Found then Page := (others => <>); end if;
    end Describe_Article;
 
+   --  A Trust_Chain literal (CCL.Interfaces.Trust):
+   --    (Trust_Chain "title" Trust_Status.Trusted
+   --      [(Trust_Link "subj" "rel" "sum" "fp" "tech" Trust_Status.Trusted) ...])
+   procedure Describe_Trust_Chain
+     (Outcome : CCL.Language.Interpretation_Result;
+      Chain   : out Trust_Chain_View;
+      Found   : out Boolean)
+   is
+      Length : constant Natural := CCL.Held_Texts.Length (Outcome.Literal);
+      P      : Positive := 1;
+      Ok     : Boolean := True;
+
+      function At_End return Boolean is (P > Length);
+      function Peek return Character is
+        (if At_End then ASCII.NUL else CCL.Held_Texts.Element (Outcome.Literal, P));
+      procedure Skip_Space is
+      begin
+         while not At_End and then Peek = ' ' loop P := P + 1; end loop;
+      end Skip_Space;
+      procedure Expect (C : Character) is
+      begin
+         Skip_Space;
+         if Ok and then Peek = C then P := P + 1; else Ok := False; end if;
+      end Expect;
+      function Atom return Literal_Span is
+      begin
+         Skip_Space;
+         declare
+            Start : constant Positive := P;
+         begin
+            while not At_End and then Peek not in ' ' | '(' | ')' | '[' | ']' | '"' loop
+               P := P + 1;
+            end loop;
+            if P = Start then Ok := False; end if;
+            return (First => Start, Last => P - 1);
+         end;
+      end Atom;
+      function Atom_Is (Text : String) return Boolean is
+         Span : constant Literal_Span := Atom;
+      begin
+         return Ok and then Span_Text (Outcome, Span) = Text;
+      end Atom_Is;
+      procedure Read_String (Span : out Literal_Span) is
+      begin
+         Span := (1, 0);
+         Expect ('"');
+         if not Ok then return; end if;
+         Span.First := P;
+         while not At_End and then Peek /= '"' loop
+            if Peek = '\' then P := P + 1; end if;
+            P := P + 1;
+         end loop;
+         Span.Last := Natural'Min (P, Length + 1) - 1;
+         Expect ('"');
+      end Read_String;
+      procedure Read_Status (S : out Chain_Status) is
+         Sp : constant Literal_Span := Atom;
+         T  : constant String := Span_Text (Outcome, Sp);
+      begin
+         if T = "Trust_Status.Trusted" then
+            S := Status_Trusted;
+         elsif T = "Trust_Status.Needs_Approval" then
+            S := Status_Needs_Approval;
+         elsif T = "Trust_Status.Dev_Build" then
+            S := Status_Dev_Build;
+         elsif T = "Trust_Status.Blocked" then
+            S := Status_Blocked;
+         else
+            S := Status_Blocked;
+            Ok := False;
+         end if;
+      end Read_Status;
+      procedure Read_Link (L : out Chain_Link_View) is
+      begin
+         L := (others => <>);
+         Expect ('(');
+         if not Atom_Is ("Trust_Link") then Ok := False; return; end if;
+         Read_String (L.Subject);
+         Read_String (L.Relation);
+         Read_String (L.Summary);
+         Read_String (L.Fingerprint);
+         Read_String (L.Technical);
+         Read_Status (L.Status);
+         Expect (')');
+      end Read_Link;
+   begin
+      Chain := (others => <>);
+      Found := False;
+      if not Outcome.Has_Literal or else Length = 0 then
+         return;
+      end if;
+      Expect ('(');
+      if not Atom_Is ("Trust_Chain") then
+         return;
+      end if;
+      Read_String (Chain.Title);
+      Read_Status (Chain.Status);
+      Expect ('[');
+      Skip_Space;
+      while Ok and then not At_End and then Peek /= ']' loop
+         if Chain.Link_Count = Maximum_Chain_Links then
+            Ok := False;
+            exit;
+         end if;
+         Chain.Link_Count := Chain.Link_Count + 1;
+         Read_Link (Chain.Links (Chain.Link_Count));
+         Skip_Space;
+      end loop;
+      Expect (']');
+      Expect (')');
+      Skip_Space;
+      Found := Ok and then At_End and then Chain.Link_Count > 0;
+      if not Found then
+         Chain := (others => <>);
+      end if;
+   end Describe_Trust_Chain;
+
    procedure Describe
      (Outcome : CCL.Language.Interpretation_Result; Result : out Presentation)
    is
       Is_Article : Boolean;
+      Is_Chain   : Boolean;
    begin
       Result := (others => <>);
       if Outcome.Status /= CCL.Language.Succeeded then
@@ -314,6 +432,11 @@ package body CCL.Presentations is
       Describe_Article (Outcome, Result.Page, Is_Article);
       if Is_Article then
          Result.Kind := Article;
+         return;
+      end if;
+      Describe_Trust_Chain (Outcome, Result.Chain, Is_Chain);
+      if Is_Chain then
+         Result.Kind := Trust_Chain;
          return;
       end if;
       if not Outcome.Has_Literal or else Outcome.Literal_Shape.Count = 0 then

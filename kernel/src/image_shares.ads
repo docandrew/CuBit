@@ -33,6 +33,7 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with System;
 with Virtmem;
 with Image_Share_Policy;
 
@@ -103,5 +104,16 @@ package Image_Shares is
 
    -- Images in the table and their frames (for the boot log and tests).
    procedure Statistics (Count, Frames : out Natural);
+
+   -- Hot-swap state snapshot (SEC_IMAGE_SHARES).
+   function Hot_Swap_State_Bytes return Unsigned_64;
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64);
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean);
 
 end Image_Shares;

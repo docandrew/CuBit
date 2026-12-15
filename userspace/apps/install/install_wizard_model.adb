@@ -75,7 +75,7 @@ package body Install_Wizard_Model with SPARK_Mode is
    function Mode_Name (M : Install_Mode) return String is
      (case M is
          when Fresh_Install   => "Fresh Install (Erase Disk: GPT + ESP + Storehouse)",
-         when In_Place_Update => "In-Place USB Snapshot Update (Coming Soon)");
+         when In_Place_Update => "In-Place USB Snapshot Update (Preserves User Data)");
 
    function Splash_Name (M : Boot_Splash_Mode) return String is
      (case M is
@@ -124,7 +124,8 @@ package body Install_Wizard_Model with SPARK_Mode is
          when IP.Verify_Failed          => "Read-back verification failed",
          when IP.Device_Timed_Out       => "Block device timed out",
          when IP.Source_Timed_Out       => "Payload read timed out",
-         when IP.Source_Changed         => "Payload digest mismatch (source changed)");
+         when IP.Source_Changed         => "Payload digest mismatch (source changed)",
+         when IP.Not_Existing_Install   => "Target disk does not contain an existing CuBitOS install");
 
    function Disk_Size_MiB (Blocks : Unsigned_64; Block_Size : Unsigned_32) return Unsigned_64 is
       MiB : constant Unsigned_64 := 1024 * 1024;

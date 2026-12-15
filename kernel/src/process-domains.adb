@@ -999,4 +999,61 @@ package body Process.Domains is
       end case;
    end Call;
 
+   type Domains_Wire is record
+      W_Table        : TD.Domain_Table;
+      W_Scrub_Count  : Unsigned_64;
+      W_L1D_Count    : Unsigned_64;
+      W_SMT_Defers   : Unsigned_32;
+   end record;
+
+   function Hot_Swap_State_Bytes return Unsigned_64 is
+     (Unsigned_64 (Domains_Wire'Size / System.Storage_Unit));
+
+   procedure Export_Hot_Swap_State
+     (Dest      : System.Address;
+      Max_Bytes : Unsigned_64;
+      Written   : out Unsigned_64)
+   is
+      Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+   begin
+      Written := 0;
+      if Dest = System.Null_Address or else Max_Bytes < Need then
+         return;
+      end if;
+      declare
+         Wire : Domains_Wire with Import, Address => Dest;
+      begin
+         Wire.W_Table       := domainTable;
+         Wire.W_Scrub_Count := shieldedScrubCount;
+         Wire.W_L1D_Count   := shieldedL1DCount;
+         Wire.W_SMT_Defers  := smtDeferCount;
+      end;
+      Written := Need;
+   end Export_Hot_Swap_State;
+
+   procedure Adopt_Hot_Swap_State
+     (Src   : System.Address;
+      Bytes : Unsigned_64;
+      OK    : out Boolean)
+   is
+   begin
+      OK := False;
+      if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+         return;
+      end if;
+      Spinlocks.Initialize (domainLock, domainLockName'Access);
+      declare
+         Wire : Domains_Wire with Import, Address => Src;
+      begin
+         domainTable        := Wire.W_Table;
+         shieldedScrubCount := Wire.W_Scrub_Count;
+         shieldedL1DCount   := Wire.W_L1D_Count;
+         smtDeferCount      := Wire.W_SMT_Defers;
+      end;
+      cpuSwitchStates   := [others => TD.Initial_Switch_State];
+      cpuRunningDomains := [others => TD.No_Domain_Slot];
+      Refresh_SMT_Topology;
+      OK := True;
+   end Adopt_Hot_Swap_State;
+
 end Process.Domains;

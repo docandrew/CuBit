@@ -102,4 +102,17 @@ is
             mapPage (Frame, CTP.Page_Address, Virtmem.PG_USERDATARO, Root, Success);
         end if;
     end Map_Into;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot) is
+    begin
+        Snap :=
+          (Frame_Phys           => Unsigned_64 (Frame),
+           Published_Processors => Unsigned_32 (Published_Processors));
+    end Export_Snapshot;
+
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot) is
+    begin
+        Frame                := Virtmem.PhysAddress (Snap.Frame_Phys);
+        Published_Processors := Natural (Snap.Published_Processors);
+    end Adopt_Snapshot;
 end Cpu_Times_Page;

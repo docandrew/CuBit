@@ -33,20 +33,32 @@ with CuBit.Monotonic;
 with CuBit.Canonical_Readers;
 with CuBit.Llm_Protocol;
 with CuBit.Secrets_Protocol;
+with CuBit.System_Facts;
 with CuBit.Broker_Domains;
 with CuBit.Domain_Control_IPC;
 with Domain_Control_ABI;
 with Domain_Identities;
 with Parameters;
 with Startup;
+with Memory_Object_ABI;
 with SPARKNaCl; use SPARKNaCl;
+with SPARKNaCl.AES;
 with SPARKTLS.RBG;
+with SPARKTLSCrypto.AES_GCM;
+with SPARKTLSCrypto.Hashing.SHA384;
 with Secrets_Vault;
+with Service_Handoff_ABI;
+with Secrets_Handoff_ABI;
+with SPARKNaCl.Hashing.SHA384;
+with TPM2_Protocol;
+with TPM2_Policy_Authorize;
 with X509;
 with Ada.Unchecked_Deallocation;
 with CuBit.Signed_Admission;
+with CuBit.Signed_Admission.Certificates;
 with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signed_Admission.Trust_Lists;
+with CuBit_Gatekeeper_Policy;
 with CuBit.Signing_Keys;
 with CuBit.Certificate_Encoder;
 with CuBit.Program_Signing;
@@ -796,7 +808,7 @@ procedure Main is
    procedure Send_Current (Label : Unsigned_32; Length : Unsigned_8;
                            W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0;
                            W2 : Unsigned_64 := 0; W3 : Unsigned_64 := 0) is
-      Ignore : Unsigned_64;
+   Ignore : Unsigned_64;
    begin
       Ignore := reply
         (Client_Now,
@@ -838,6 +850,7 @@ procedure Main is
 
    procedure Enroll_Local_Builder_CA (CA_DER : X509.Byte_Seq) is
       package SATL renames CuBit.Signed_Admission.Trust_Lists;
+      use type SATL.Decode_Status;
       type Store_Access is access SATL.Trust_Store;
       subtype Trust_Blob is SA.Bytes (0 .. 8_191);
       type Blob_Access is access Trust_Blob;
@@ -846,7 +859,9 @@ procedure Main is
       Store : Store_Access := null;
       Blob  : Blob_Access := null;
       Prefix : constant SA.Identity_Text := (Length => 1, Data => ['*', others => ' ']);
-      Added, Enc_OK, Wrote : Boolean := False;
+      Added, Enc_OK, Wrote, Prev_Found, Prev_OK : Boolean := False;
+      Prev_Len : N32 := 0;
+      Dec_Status : SATL.Decode_Status := SATL.Bad_Magic;
       Enc_Len : SA.File_Index := 0;
    begin
       if not FS_Available or else CA_DER'Length not in SA.Certificate_Length then
@@ -855,6 +870,25 @@ procedure Main is
       end if;
       Store := new SATL.Trust_Store;
       Blob := new Trust_Blob;
+      --  Preserve any previously enrolled scoped publisher anchors.
+      declare
+         Prev_Buf : Byte_Seq (0 .. 8_191) := [others => 0];
+      begin
+         Read_Vault_File ("@system/trust/local-builders", Prev_Buf, Prev_Len, Prev_Found, Prev_OK);
+         if Prev_Found and then Prev_OK and then Prev_Len > 0 and then Prev_Len <= 8_192 then
+            declare
+               Prev_SA : SA.Bytes (0 .. SA.File_Index (Prev_Len) - 1);
+            begin
+               for I in 0 .. Prev_Len - 1 loop
+                  Prev_SA (SA.File_Index (I)) := Prev_Buf (I);
+               end loop;
+               SATL.Decode (Prev_SA, Store.all, Dec_Status);
+               if Dec_Status /= SATL.Decoded then
+                  Store.all := (others => <>);
+               end if;
+            end;
+         end if;
+      end;
       SATL.Add_Anchor
         (Store   => Store.all,
          Kind    => SA.Device_Local,
@@ -892,6 +926,150 @@ procedure Main is
       Free_Store (Store);
       Free_Blob (Blob);
    end Enroll_Local_Builder_CA;
+
+   --  TRUST-001.4: System-domain-only scoped third-party signer enrollment.
+   --  Strictly enforces SPARK-proved reverse-DNS namespace check (never
+   --  com.cubit-os or *), RFC 5280 CA profile, and Applications_Only ceiling.
+   procedure Handle_Enroll_Scoped_Signer
+     (From    : Process_ID;
+      Request : Message;
+      Permit  : Secrets_Vault.Builder_Permit)
+   is
+      pragma Unreferenced (Permit);
+      package SATL renames CuBit.Signed_Admission.Trust_Lists;
+      package GK renames CuBit_Gatekeeper_Policy;
+      use type SATL.Decode_Status;
+      Prefix_Len : constant Unsigned_64 := Request.words (0);
+      DER_Len    : constant Unsigned_64 := Request.words (1);
+      Loan       : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      Mapped     : System.Address := System.Null_Address;
+      Mapped_Len : Unsigned_64 := 0;
+      Mapped_OK  : Boolean := False;
+   begin
+      if not FS_Available then
+         Refuse (S_P.Storage_Failed);
+         return;
+      end if;
+      if Prefix_Len = 0 or else Prefix_Len > Unsigned_64 (SA.Max_Identity_Length)
+        or else DER_Len < Unsigned_64 (SA.Min_Certificate_Length)
+        or else DER_Len > Unsigned_64 (SA.Max_Certificate_Length)
+        or else Prefix_Len + DER_Len > Unsigned_64 (S_P.Builder_Page_Bytes)
+      then
+         Refuse (S_P.Malformed_Request);
+         return;
+      end if;
+
+      CuBit.Memory_Loans.Map_Offered
+        (From, Prefix_Len + DER_Len, Writable => False,
+         Mem => Loan, Base => Mapped, Mapped_Bytes => Mapped_Len, OK => Mapped_OK);
+      if not Mapped_OK or else Mapped_Len < Prefix_Len + DER_Len then
+         Refuse (S_P.Malformed_Request);
+         return;
+      end if;
+
+      declare
+         Page     : constant Byte_Seq (0 .. N32 (Prefix_Len + DER_Len) - 1)
+           with Import, Address => Mapped;
+         Pfx_Str  : String (1 .. Natural (Prefix_Len));
+         CA_DER   : X509.Byte_Seq (0 .. X509.N32 (DER_Len) - 1);
+         URL_Buf  : String (1 .. GK.Max_URL_Length);
+         URL_Len  : GK.URL_Length := 0;
+         URL_OK   : Boolean := False;
+      begin
+         for I in Pfx_Str'Range loop
+            Pfx_Str (I) := Character'Val (Natural (Page (N32 (I - 1))));
+         end loop;
+         for I in CA_DER'Range loop
+            CA_DER (I) := X509.Byte (Page (N32 (Prefix_Len) + N32 (I)));
+         end loop;
+         CuBit.Memory_Loans.Close_Mapped (Loan);
+
+         --  Enforce SPARK-proved namespace guard (blocks com.cubit-os, *, bad chars).
+         GK.Derive_Publisher_URL (Pfx_Str, URL_Buf, URL_Len, URL_OK);
+         if not URL_OK or else GK.Is_Reserved_OS_Namespace (Pfx_Str) then
+            CuBit.Log.Warning ("secrets: AUDIT refused scoped signer for invalid/reserved namespace: " & Pfx_Str);
+            Refuse (S_P.Bad_Name);
+            return;
+         end if;
+
+         --  Validate X.509 CA anchor profile before accepting into trust list.
+         if not SA.Certificates.Profile_Holds (CA_DER, SA.Certificates.Anchor_Role) then
+            CuBit.Log.Warning ("secrets: AUDIT refused scoped signer with invalid CA certificate profile");
+            Refuse (S_P.Bad_Value);
+            return;
+         end if;
+
+         declare
+            type Store_Access is access SATL.Trust_Store;
+            subtype Trust_Blob is SA.Bytes (0 .. 16_383);
+            type Blob_Access is access Trust_Blob;
+            procedure Free_Store is new Ada.Unchecked_Deallocation (SATL.Trust_Store, Store_Access);
+            procedure Free_Blob is new Ada.Unchecked_Deallocation (Trust_Blob, Blob_Access);
+            Store      : Store_Access := new SATL.Trust_Store;
+            Blob       : Blob_Access := new Trust_Blob;
+            Prev_Buf   : Byte_Seq (0 .. 16_383) := [others => 0];
+            Prev_Len   : N32 := 0;
+            Prev_Found, Prev_OK, Added, Enc_OK, Wrote : Boolean := False;
+            Dec_Status : SATL.Decode_Status := SATL.Bad_Magic;
+            Enc_Len    : SA.File_Index := 0;
+            Pfx_Id     : SA.Identity_Text := (Length => Pfx_Str'Length, Data => [others => ' ']);
+            Anchors    : Unsigned_64 := 0;
+         begin
+            Pfx_Id.Data (1 .. Pfx_Str'Length) := Pfx_Str;
+            Read_Vault_File ("@system/trust/local-builders", Prev_Buf, Prev_Len, Prev_Found, Prev_OK);
+            if Prev_Found and then Prev_OK and then Prev_Len > 0 and then Prev_Len <= 16_384 then
+               declare
+                  Prev_SA : SA.Bytes (0 .. SA.File_Index (Prev_Len) - 1);
+               begin
+                  for I in 0 .. Prev_Len - 1 loop
+                     Prev_SA (SA.File_Index (I)) := Prev_Buf (I);
+                  end loop;
+                  SATL.Decode (Prev_SA, Store.all, Dec_Status);
+                  if Dec_Status /= SATL.Decoded then
+                     Store.all := (others => <>);
+                  end if;
+               end;
+            end if;
+
+            SATL.Add_Anchor
+              (Store   => Store.all,
+               Kind    => SA.Organisation,
+               Ceiling => SA.Applications_Only,
+               DER     => CA_DER,
+               Prefix  => Pfx_Id,
+               Added   => Added);
+            if Added then
+               SATL.Encode (Store.all, Blob.all, Enc_Len, Enc_OK);
+               if Enc_OK and then Enc_Len > 0 and then Enc_Len <= 16_384 then
+                  declare
+                     Out_Bytes : Byte_Seq (0 .. N32 (Enc_Len) - 1);
+                  begin
+                     for I in 0 .. N32 (Enc_Len) - 1 loop
+                        Out_Bytes (I) := Blob (SA.File_Index (I));
+                     end loop;
+                     Ensure_Dir ("@system/trust");
+                     Wrote := Write_Atomic_File
+                       ("@system/trust/local-builders.tmp",
+                        "@system/trust/local-builders",
+                        Out_Bytes);
+                  end;
+               end if;
+            end if;
+            Anchors := Unsigned_64 (Store.Anchor_Count);
+            Free_Store (Store);
+            Free_Blob (Blob);
+
+            if not Added then
+               Refuse (S_P.Full);
+            elsif not Wrote then
+               Refuse (S_P.Storage_Failed);
+            else
+               CuBit.Log.Info ("secrets: AUDIT enrolled scoped Application_Only signer for " & Pfx_Str);
+               Send_Current (S_P.Reply_OK, 1, Anchors);
+            end if;
+         end;
+      end;
+   end Handle_Enroll_Scoped_Signer;
 
    function Persist_Builder (State : Seal_State) return Boolean is
       Pos : N32 := 12;
@@ -1588,6 +1766,188 @@ procedure Main is
       end;
    end Handle_Unlock_Vault;
 
+   --  BOOT-001.10: Upgrade-safe TPM2 PolicyAuthorize PCR-11 @system unlock.
+   procedure Handle_Unlock_TPM_Policy
+     (From            : Process_ID;
+      Request         : Message;
+      Table           : in out Secret_Array;
+      State           : in out Seal_State;
+      Is_Domain_Vault : Boolean;
+      Meta            : Vault_Meta)
+   is
+      package TPA renames TPM2_Policy_Authorize;
+      package TP renames TPM2_Protocol;
+      use type TPA.Unseal_Verdict;
+
+      Caller     : constant Secrets_Vault.Caller_Claims := Make_Caller_Claims (Is_Domain_Vault, Meta);
+      IKM_Len    : constant Unsigned_64 := Request.words (1);
+      Total_Len  : constant Unsigned_64 := Request.words (2);
+      Now_Ms     : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Loan       : CuBit.Handles.Memory_Objects.Memory;
+      Address    : System.Address;
+      Acquired   : Boolean;
+      Boot_Flags : constant Unsigned_64 := CuBit.System_Facts.Kernel_Boot_Security_Flags;
+      TPM_Up     : constant Boolean     := (Boot_Flags and 16#40#) /= 0;
+      Anchor_KID : constant Unsigned_64 := CuBit.System_Facts.Kernel_Trust_Anchor_Key_ID;
+      Live_SVN   : constant Unsigned_32 := Unsigned_32 (CuBit.System_Facts.Kernel_Active_Min_SVN and 16#FFFF_FFFF#);
+      Live_PCR11 : TP.Bytes_32 := [others => 0];
+   begin
+      if not Caller.Is_System or else State.Tier /= Secrets_Vault.Tier_System then
+         Refuse (S_P.Not_Granted);
+         return;
+      elsif Secrets_Vault.Is_Rate_Limited (State.Throttle, Now_Ms) then
+         Refuse (S_P.Rate_Limited);
+         return;
+      elsif not FS_Available or else not RBG_Ready then
+         Refuse (S_P.Storage_Failed);
+         return;
+      elsif IKM_Len < 16 or else IKM_Len > Unsigned_64 (Secrets_Vault.Maximum_IKM_Bytes)
+        or else Total_Len /= Unsigned_64 (TPA.Record_Bytes) + 32 + IKM_Len
+      then
+         Refuse (S_P.Malformed_Request);
+         return;
+      end if;
+
+      for W_Idx in 0 .. 3 loop
+         declare
+            Word : constant Unsigned_64 := CuBit.System_Facts.Kernel_TPM_PCR11_Word (W_Idx);
+         begin
+            for B in 0 .. 7 loop
+               Live_PCR11 (W_Idx * 8 + B) := Unsigned_8 (Shift_Right (Word, B * 8) and 16#FF#);
+            end loop;
+         end;
+      end loop;
+
+      Map_Client_Loan (From, Total_Len, Loan, Address, Acquired);
+      if not Acquired then
+         return;
+      end if;
+
+      declare
+         Raw      : Byte_Seq (0 .. N32 (Total_Len) - 1) with Import, Address => Address;
+         Rec_Buf  : TPA.Record_Buffer := [others => 0];
+         Auth_PK  : Bytes_32 := [others => 0];
+         PK_Dig   : SPARKNaCl.Hashing.SHA384.Digest;
+         PK_KID   : Unsigned_64 := 0;
+         Rec      : TPA.Policy_Approval_Record;
+         Sig_OK   : Boolean := False;
+         Verdict  : TPA.Unseal_Verdict;
+         Material : Byte_Seq (0 .. N32 (IKM_Len) - 1) := [others => 0];
+         Blob_Len : N32 := 0;
+         Found, Read_OK, Unwrapped : Boolean := False;
+         Hdr      : Secrets_Vault.Envelope_Header;
+         V_St     : Secrets_Vault.Seal_Status;
+         KEK, MK  : Secrets_Vault.Vault_Key := [others => 0];
+         KEK_OK   : Boolean := False;
+         Plain_N  : N32 := 0;
+      begin
+         for I in 0 .. TPA.Record_Bytes - 1 loop
+            Rec_Buf (I) := Raw (N32 (I));
+         end loop;
+         for I in 0 .. 31 loop
+            Auth_PK (Index_32 (I)) := Raw (N32 (TPA.Record_Bytes + I));
+         end loop;
+         for I in 0 .. N32 (IKM_Len) - 1 loop
+            Material (I) := Raw (N32 (TPA.Record_Bytes + 32) + I);
+         end loop;
+         CuBit.Memory_Loans.Close_Mapped (Loan);
+
+         SPARKNaCl.Hashing.SHA384.Hash (PK_Dig, Auth_PK);
+         for I in 0 .. 7 loop
+            PK_KID := PK_KID or Shift_Left (Unsigned_64 (PK_Dig (N32 (I))), I * 8);
+         end loop;
+
+         TPA.Decode_Approval (Rec_Buf, Rec);
+         if (Anchor_KID = 0 or else PK_KID = Anchor_KID) then
+            Sig_OK := TPA.Verify_Approval_Ed25519 (Rec, Auth_PK, PK_KID);
+         end if;
+
+         Verdict := TPA.Evaluate_Policy_Unseal
+           (TPM_Present    => TPM_Up,
+            Approval_Valid => Sig_OK,
+            Live_PCR11     => Live_PCR11,
+            Approved_PCR11 => Rec.Approved_PCR11_SHA256,
+            Live_Min_SVN   => Live_SVN,
+            Approved_SVN   => Rec.Min_SVN);
+
+         if Verdict /= TPA.Allow_Unseal then
+            Secrets_Vault.Zeroize (Material);
+            Secrets_Vault.Record_Unlock_Failure (State.Throttle, Now_Ms);
+            CuBit.Log.Warning
+              ("secrets: AUDIT TPM2 PolicyAuthorize unlock REFUSED (" &
+               TPA.Unseal_Verdict'Image (Verdict) & ")");
+            Refuse (S_P.Auth_Failed);
+            return;
+         end if;
+
+         Read_Vault_File
+           (CBVT_Path ("tier", State.Tier, State.Domain_Word, Backup => False),
+            Blob_Scratch.all, Blob_Len, Found, Read_OK);
+         if not Read_OK or else not Found then
+            Secrets_Vault.Zeroize (Material);
+            Secrets_Vault.Zeroize (Blob_Scratch.all);
+            Refuse (S_P.Storage_Failed);
+            return;
+         end if;
+
+         Secrets_Vault.Inspect_Header_V2 (Blob_Scratch.all (0 .. Blob_Len - 1), Hdr, V_St);
+         if V_St = Secrets_Vault.OK and then Hdr.Domain_Word = State.Domain_Word
+           and then Hdr.Tier = State.Tier and then Hdr.Generation >= State.Generation
+         then
+            for S in 1 .. Hdr.Slot_Total loop
+               if Hdr.Slots (S).Active and then Hdr.Slots (S).Kind = Secrets_Vault.Slot_TPM_Boot then
+                  Derive_Slot_KEK
+                    (Hdr.Slots (S).Algo, Material, Hdr.Slots (S).Salt, Hdr.Slots (S).Iterations,
+                     State.Domain_Word, State.Tier, KEK, KEK_OK);
+                  if KEK_OK then
+                     Secrets_Vault.Unwrap_Master_Key
+                       (Hdr.Slots (S), KEK, State.Domain_Word, State.Tier, MK, V_St);
+                     Secrets_Vault.Zeroize (KEK);
+                     if V_St = Secrets_Vault.OK then
+                        Unwrapped := True;
+                        exit;
+                     end if;
+                  end if;
+               end if;
+            end loop;
+         end if;
+
+         Secrets_Vault.Zeroize (Material);
+         if not Unwrapped then
+            Secrets_Vault.Zeroize (MK);
+            Secrets_Vault.Zeroize (Blob_Scratch.all);
+            Secrets_Vault.Record_Unlock_Failure (State.Throttle, Now_Ms);
+            Refuse (S_P.Auth_Failed);
+            return;
+         end if;
+
+         Secrets_Vault.Unseal_V2
+           (Blob_Scratch.all (0 .. Blob_Len - 1), State.Domain_Word, State.Tier,
+            State.Generation, MK, Plain_Scratch.all, Plain_N, Hdr, V_St,
+            Expected_Kind => Secrets_Vault.Payload_Vault_Table);
+         Secrets_Vault.Zeroize (Blob_Scratch.all);
+         if V_St /= Secrets_Vault.OK or else not Deserialize_Table (Plain_Scratch.all, Plain_N, Table) then
+            Secrets_Vault.Zeroize (MK);
+            Secrets_Vault.Zeroize (Plain_Scratch.all);
+            Refuse (S_P.Auth_Failed);
+            return;
+         end if;
+         Secrets_Vault.Zeroize (Plain_Scratch.all);
+
+         Secrets_Vault.Record_Unlock_Success (State.Throttle);
+         State.Persistence_Enabled   := True;
+         State.Locked                := False;
+         State.Require_Hardware_Only := Hdr.Require_Hardware_Only;
+         State.Generation            := Unsigned_64'Max (State.Generation, Hdr.Generation);
+         State.Slots                 := Hdr.Slots;
+         State.Master_Key            := MK;
+         Secrets_Vault.Zeroize (MK);
+         Load_Builder_If_Present (State);
+         CuBit.Log.Info ("secrets: AUDIT @system vault unlocked via TPM2 PolicyAuthorize PCR 11");
+         Send_Current (S_P.Reply_OK, 2, State.Generation, Unsigned_64 (Secrets_Vault.Slot_Mask (State.Slots)));
+      end;
+   end Handle_Unlock_TPM_Policy;
+
    procedure Handle_Vault_Info (State : Seal_State) is
       Flags : constant Unsigned_64 :=
         (if State.Persistence_Enabled then S_P.Info_Flag_Persistence else 0)
@@ -1743,6 +2103,9 @@ procedure Main is
       if Request.tag.label = S_P.Unlock_Vault_Operation then
          Handle_Unlock_Vault (From, Request, Table, State, Is_Domain_Vault, Meta);
          return;
+      elsif Request.tag.label = S_P.Unlock_TPM_Policy_Operation then
+         Handle_Unlock_TPM_Policy (From, Request, Table, State, Is_Domain_Vault, Meta);
+         return;
       elsif Request.tag.label = S_P.Lock_Vault_Operation then
          Wipe_Table (Table);
          Wipe_Seal_Key (State);
@@ -1773,6 +2136,7 @@ procedure Main is
       if Request.tag.label = S_P.Init_Builder_Key_Operation
         or else Request.tag.label = S_P.Get_Builder_Certs_Operation
         or else Request.tag.label = S_P.Sign_Program_Operation
+        or else Request.tag.label = S_P.Enroll_Scoped_Signer_Operation
       then
          declare
             Caller   : constant Secrets_Vault.Caller_Claims :=
@@ -1791,6 +2155,8 @@ procedure Main is
                Handle_Init_Builder_Key (From, Request, State, B_Permit);
             elsif Request.tag.label = S_P.Get_Builder_Certs_Operation then
                Handle_Get_Builder_Certs (From, State, B_Permit);
+            elsif Request.tag.label = S_P.Enroll_Scoped_Signer_Operation then
+               Handle_Enroll_Scoped_Signer (From, Request, B_Permit);
             else
                Handle_Sign_Program (From, Request, State, B_Permit);
             end if;
@@ -2137,11 +2503,422 @@ procedure Main is
    From : Process_ID;
    Request : Message;
    Found : Boolean;
+   --  HOTSWAP-001.5: Strictly encrypted-at-rest-only secrets.svc live replacement.
+   --  SECURITY INVARIANT: No plaintext secret, no vault Master_Key, no builder
+   --  private key, and no wrapped key blob EVER leaves secrets.svc or enters
+   --  any handoff capsule / IPC register / procmgr memory. Before retiring,
+   --  secrets.svc flushes any dirty unlocked tiers to encrypted-at-rest CBVT
+   --  storage on disk (FIPS AES-256-GCM) and zeroizes all in-RAM key material.
+   package SHA  renames Service_Handoff_ABI;
+   package SECA renames Secrets_Handoff_ABI;
+   package MO   renames CuBit.Handles.Memory_Objects;
+   package HIPC renames CuBit.Handles.IPC;
+
+   Handoff_Phase   : SHA.Handoff_Phase := SHA.Phase_Running;
+   Handoff_Gen     : Unsigned_64 := 0;
+   Handoff_Capsule : MO.Memory := MO.No_Memory;
+   Handoff_Exit    : Boolean := False;
+
+   procedure Close_Handoff_Capsule (Revoke_Object : Boolean := True) is
+      Ignore_Rev : Memory_Object_ABI.Outcome;
+      Ignore_Cls : Boolean;
+   begin
+      if MO.Valid (Handoff_Capsule) then
+         if Revoke_Object then
+            Ignore_Rev := MO.Revoke (Handoff_Capsule);
+         end if;
+         Ignore_Cls := MO.Close (Handoff_Capsule);
+         Handoff_Capsule := MO.No_Memory;
+      end if;
+   end Close_Handoff_Capsule;
+
+   procedure Flush_All_Encrypted_At_Rest (All_OK : out Boolean) is
+      Ignored : Boolean;
+   begin
+      All_OK := True;
+      for T in Secrets_Vault.Vault_Tier loop
+         if System_Tiers (T).Table /= null and then not System_Tiers (T).Seal.Locked then
+            if not Persist_Vault (System_Tiers (T).Table.all, System_Tiers (T).Seal) then
+               All_OK := False;
+            end if;
+            if System_Tiers (T).Seal.Builder /= null and then System_Tiers (T).Seal.Builder.Present then
+               Ignored := Persist_Builder (System_Tiers (T).Seal);
+               if not Ignored then All_OK := False; end if;
+            end if;
+         end if;
+      end loop;
+      for V in Vault_Index loop
+         if Vault_Used (V) then
+            for T in Secrets_Vault.Vault_Tier loop
+               if Domain_Tiers (V) (T).Table /= null and then not Domain_Tiers (V) (T).Seal.Locked then
+                  if not Persist_Vault (Domain_Tiers (V) (T).Table.all, Domain_Tiers (V) (T).Seal) then
+                     All_OK := False;
+                  end if;
+                  if Domain_Tiers (V) (T).Seal.Builder /= null and then Domain_Tiers (V) (T).Seal.Builder.Present then
+                     Ignored := Persist_Builder (Domain_Tiers (V) (T).Seal);
+                     if not Ignored then All_OK := False; end if;
+                  end if;
+               end if;
+            end loop;
+         end if;
+      end loop;
+   end Flush_All_Encrypted_At_Rest;
+
+   procedure Lock_And_Zeroize_All is
+   begin
+      for T in Secrets_Vault.Vault_Tier loop
+         Lock_Tier_Store (System_Tiers (T));
+      end loop;
+      for V in Vault_Index loop
+         if Vault_Used (V) then
+            for T in Secrets_Vault.Vault_Tier loop
+               Lock_Tier_Store (Domain_Tiers (V) (T));
+            end loop;
+         end if;
+      end loop;
+   end Lock_And_Zeroize_All;
+
+   procedure Quiesce_And_Zeroize_On_Stop is
+      Flush_OK : Boolean;
+      pragma Unreferenced (Flush_OK);
+   begin
+      Flush_All_Encrypted_At_Rest (Flush_OK);
+      Lock_And_Zeroize_All;
+   end Quiesce_And_Zeroize_On_Stop;
+
+   procedure Handle_Handoff (Sender : Process_ID; Req : Message) is
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome;
+      Handoff_Reply_OK  : constant Unsigned_32 := 16#F000#;
+      Handoff_Reply_Err : constant Unsigned_32 := 16#F001#;
+
+      procedure Reply_H (OK : Boolean; W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0; W2 : Unsigned_64 := 0) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then Handoff_Reply_OK else Handoff_Reply_Err),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words := [0 => W0, 1 => W1, 2 => W2, 3 => 0];
+         Ignore := reply (Sender, Ans);
+      end Reply_H;
+   begin
+      if Sender = No_Process
+        or else Req.senderDomain /= DI.System_Domain
+        or else Sender /= Registered_Driver (DRIVER_PROCMGR)
+      then
+         Reply_H (False);
+         return;
+      end if;
+
+      if Req.tag.label = SHA.Op_Handoff_Export then
+         declare
+            Quiesced    : Boolean := False;
+            Flush_OK    : Boolean := False;
+            Entry_Cnt   : Natural := 0;
+            Grant_Cnt   : Natural := 0;
+            Off_Meta    : constant Natural := SHA.Header_Bytes + 2 * SHA.Section_Entry_Bytes;
+            Off_Grants  : constant Natural := Off_Meta + SECA.Vault_Meta_Bytes;
+            Grants_Len  : Natural := 0;
+            Total_Bytes : Natural := 0;
+            Pages_Need  : Memory_Object_ABI.Page_Count := 1;
+            Cap         : MO.Memory := MO.No_Memory;
+            Map_Addr    : System.Address := System.Null_Address;
+            MO_St       : Memory_Object_ABI.Outcome;
+            Ignore_MO   : Memory_Object_ABI.Outcome;
+            Ignore_Cl   : Boolean;
+         begin
+            if not SHA.Admits_Mutations (Handoff_Phase) then
+               Reply_H (False);
+               return;
+            end if;
+            SHA.Enter_Quiesced_Standby (Handoff_Phase, Quiesced);
+            if not Quiesced then
+               Reply_H (False);
+               return;
+            end if;
+            Close_Handoff_Capsule (Revoke_Object => True);
+
+            --  Flush any dirty unlocked tiers to encrypted-at-rest CBVT files on disk.
+            --  ZERO secret values and ZERO key material ever enter the handoff capsule!
+            Flush_All_Encrypted_At_Rest (Flush_OK);
+            if not Flush_OK then
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+
+            for I in Secret_Index loop
+               if Secrets (I).Used then
+                  if Secrets (I).Stored then
+                     Entry_Cnt := Entry_Cnt + 1;
+                  end if;
+                  if Secrets (I).Holder /= 0 and then Secrets (I).Name_Length > 0
+                    and then Grant_Cnt < SECA.Max_Grants
+                  then
+                     Grant_Cnt := Grant_Cnt + 1;
+                  end if;
+               end if;
+            end loop;
+
+            Grants_Len  := Grant_Cnt * SECA.Grant_Record_Bytes;
+            Total_Bytes := Off_Grants + ((Grants_Len + 7) / 8) * 8;
+            Pages_Need  := Memory_Object_ABI.Page_Count ((Total_Bytes + 4095) / 4096);
+            MO_St := MO.Create (MO.Own_Process, Pages_Need, Writable => True, Item => Cap, Grant => True);
+            if MO_St /= Memory_Object_ABI.Done then
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+            MO_St := MO.Map (Cap, Writable => True, Address => Map_Addr);
+            if MO_St /= Memory_Object_ABI.Done or else System."=" (Map_Addr, System.Null_Address) then
+               Ignore_Cl := MO.Close (Cap);
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+
+            declare
+               Buf  : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr  : SHA.Capsule_Header :=
+                 (Magic         => SHA.Capsule_Magic,
+                  ABI_Major_Ver => SHA.ABI_Major,
+                  ABI_Minor_Ver => SHA.ABI_Minor,
+                  Service_Kind  => SHA.Service_Secrets,
+                  Digest_Alg    => SHA.Digest_Alg_SHA384,
+                  Flags         => 0,
+                  Generation    => Handoff_Gen + 1,
+                  Total_Bytes   => Unsigned_64 (Total_Bytes),
+                  Section_Count => 2,
+                  Dir_Offset    => SHA.Header_Bytes,
+                  Source_PID    => 0,
+                  Timestamp_Ms  => CuBit.Monotonic.Milliseconds,
+                  Digest        => SHA.Zero_Digest);
+               Meta : constant SECA.Vault_Meta :=
+                 (Flags            => SECA.Vault_Flag_At_Rest_Only or SECA.Vault_Flag_TPM2_Policy,
+                  Cipher_Alg       => SECA.Cipher_AES_256_GCM,
+                  KDF_Alg          => SECA.KDF_PBKDF2_HMAC_SHA384,
+                  Entry_Count      => Unsigned_32 (Entry_Cnt),
+                  Grant_Count      => Unsigned_32 (Grant_Cnt),
+                  Session_Epoch    => Handoff_Gen + 1,
+                  Vault_Generation => System_Tiers (Secrets_Vault.Tier_System).Seal.Generation,
+                  Flush_Time_Ms    => CuBit.Monotonic.Milliseconds,
+                  Vault_Digest_Lo  => 0);
+               G_Pos   : Natural := Off_Grants;
+               Written : Natural := 0;
+               Copy    : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig     : SPARKTLSCrypto.Hashing.SHA384.Digest;
+            begin
+               Buf := [others => 0];
+               SHA.Encode_Section_Entry
+                 (Buf, 0, (Kind => SECA.Sec_Secrets_Vault_Meta, Version => SECA.Section_Version_V1, Flags => 0,
+                           Offset => Unsigned_64 (Off_Meta), Length => Unsigned_64 (SECA.Vault_Meta_Bytes)));
+               SHA.Encode_Section_Entry
+                 (Buf, 1, (Kind => SECA.Sec_Secrets_Grants, Version => SECA.Section_Version_V1, Flags => 0,
+                           Offset => Unsigned_64 (Off_Grants), Length => Unsigned_64 (Grants_Len)));
+               SECA.Encode_Vault_Meta (Buf, Off_Meta, Meta);
+               for I in Secret_Index loop
+                  exit when Written >= Grant_Cnt;
+                  if Secrets (I).Used and then Secrets (I).Holder /= 0 and then Secrets (I).Name_Length > 0 then
+                     declare
+                        G : SECA.Grant_Record :=
+                          (Holder_Role => Unsigned_32 (Secrets (I).Holder and 16#FFFF_FFFF#),
+                           Flags       => (if Secrets (I).Use_Revoked then 1 else 0),
+                           Name_Length => Natural'Min (Secrets (I).Name_Length, SECA.Max_Secret_Name_Bytes),
+                           Name        => [others => ' ']);
+                     begin
+                        G.Name (1 .. G.Name_Length) := Secrets (I).Name (1 .. G.Name_Length);
+                        SECA.Encode_Grant_Record (Buf, G_Pos, G);
+                        G_Pos := G_Pos + SECA.Grant_Record_Bytes;
+                        Written := Written + 1;
+                     end;
+                  end if;
+               end loop;
+               SHA.Encode_Header (Buf, Hdr);
+               for I in 0 .. Total_Bytes - 1 loop
+                  Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+               end loop;
+               SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+               for I in SHA.Digest_Index loop
+                  Hdr.Digest (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+               end loop;
+               SHA.Encode_Header (Buf, Hdr);
+            end;
+
+            Ignore_MO := MO.Unmap (Cap);
+            Handoff_Capsule := Cap;
+            Handoff_Gen := Handoff_Gen + 1;
+
+            declare
+               Rep : Message := NULL_MESSAGE;
+               Res : HIPC.Reply_Result;
+               pragma Unreferenced (Res);
+            begin
+               Rep.tag := (label => Handoff_Reply_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               Rep.words := [0 => Unsigned_64 (Total_Bytes), 1 => Unsigned_64 (Grant_Cnt),
+                             2 => Unsigned_64 (SECA.Vault_Flag_At_Rest_Only), 3 => 0];
+               Res := HIPC.Reply_With
+                 (Sender, Rep, [1 => HIPC.Copied (MO.Copy (Cap, (Read => True, Grant => True, others => False)))]);
+            end;
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Adopt then
+         declare
+            Cap_Bytes : constant Unsigned_64 := Req.words (0);
+            Rec       : constant HIPC.Received_Handles := HIPC.Take_Offered (Sender, 1);
+            Acc       : HIPC.Accepted_Memory;
+            Cap       : MO.Memory := MO.No_Memory;
+            Map_Addr  : System.Address := System.Null_Address;
+            MO_St     : Memory_Object_ABI.Outcome;
+            Ignore_MO : Memory_Object_ABI.Outcome;
+            Ignore_Cl : Boolean;
+            Adopted   : Boolean := False;
+            Grants_N  : Unsigned_64 := 0;
+            Flags_W   : Unsigned_64 := 0;
+         begin
+            if Rec.Count = 1 and then Cap_Bytes >= SHA.Header_Bytes and then Cap_Bytes <= 65_536 then
+               Acc := HIPC.Accept_Memory (HIPC.Carried_At (Rec, 1));
+               if Acc.OK then
+                  Cap := Acc.Value;
+                  MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+                  if MO_St = Memory_Object_ABI.Done and then not System."=" (Map_Addr, System.Null_Address) then
+                     declare
+                        Total_N  : constant Natural := Natural (Cap_Bytes);
+                        Buf      : SHA.Byte_Buffer (0 .. Total_N - 1) with Import, Address => Map_Addr;
+                        Hdr      : SHA.Capsule_Header;
+                        Dir      : SHA.Section_Directory;
+                        St       : SHA.Decode_Status;
+                        Copy     : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_N - 1));
+                        Dig      : SPARKTLSCrypto.Hashing.SHA384.Digest;
+                        Calc     : SHA.Digest_Bytes;
+                        Meta     : SECA.Vault_Meta;
+                        Has_Meta : Boolean := False;
+                        Grants   : SECA.Grant_Array (1 .. SECA.Max_Grants) := [others => <>];
+                        G_Cnt    : Natural := 0;
+                        Sec_OK   : Boolean := True;
+                     begin
+                        SHA.Decode_Header (Buf, Hdr, St);
+                        if St = SHA.Status_OK and then Hdr.Service_Kind = SHA.Service_Secrets
+                          and then Hdr.Total_Bytes = Cap_Bytes
+                        then
+                           for I in 0 .. Total_N - 1 loop
+                              if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                                 Copy (SPARKNaCl.N32 (I)) := 0;
+                              else
+                                 Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                              end if;
+                           end loop;
+                           SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+                           for I in SHA.Digest_Index loop
+                              Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                           end loop;
+                           if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                              SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                              if St = SHA.Status_OK then
+                                 for S_I in 0 .. Natural (Hdr.Section_Count) - 1 loop
+                                    declare
+                                       Ent : SHA.Section_Entry renames Dir (S_I);
+                                       Off : constant Natural := Natural (Ent.Offset);
+                                       Len : constant Natural := Natural (Ent.Length);
+                                       Dec_OK : Boolean;
+                                    begin
+                                       if not SECA.Is_Allowed_Section_Kind (Ent.Kind) then
+                                          Sec_OK := False;
+                                       elsif Ent.Kind = SECA.Sec_Secrets_Vault_Meta
+                                         and then Len >= SECA.Vault_Meta_Bytes
+                                       then
+                                          SECA.Decode_Vault_Meta (Buf, Off, Meta, Dec_OK);
+                                          Has_Meta := Dec_OK;
+                                       elsif Ent.Kind = SECA.Sec_Secrets_Grants then
+                                          G_Cnt := Natural'Min (Len / SECA.Grant_Record_Bytes, SECA.Max_Grants);
+                                          for K in 1 .. G_Cnt loop
+                                             SECA.Decode_Grant_Record
+                                               (Buf, Off + (K - 1) * SECA.Grant_Record_Bytes, Grants (K), Dec_OK);
+                                             if not Dec_OK then Sec_OK := False; end if;
+                                          end loop;
+                                       else
+                                          Sec_OK := False;
+                                       end if;
+                                    end;
+                                 end loop;
+
+                                 if Has_Meta and then Sec_OK
+                                   and then SECA.Vault_Handoff_Safe (Meta, Grants (1 .. G_Cnt))
+                                 then
+                                    --  Enforce locked state: zero plaintext secrets or master keys
+                                    --  are ever loaded from a handoff capsule! Vault reloads strictly
+                                    --  from encrypted-at-rest CBVT storage on disk.
+                                    Lock_And_Zeroize_All;
+                                    if Meta.Vault_Generation > System_Tiers (Secrets_Vault.Tier_System).Seal.Revocation_Floor then
+                                       System_Tiers (Secrets_Vault.Tier_System).Seal.Revocation_Floor :=
+                                         Meta.Vault_Generation;
+                                    end if;
+                                    for K in 1 .. G_Cnt loop
+                                       declare
+                                          Nm  : constant String := Grants (K).Name (1 .. Grants (K).Name_Length);
+                                          Idx : constant Natural := Entry_For (Nm);
+                                       begin
+                                          if Idx /= 0 then
+                                             Secrets (Idx).Holder := Unsigned_64 (Grants (K).Holder_Role);
+                                             Secrets (Idx).Use_Revoked := (Grants (K).Flags and 1) /= 0;
+                                          end if;
+                                       end;
+                                    end loop;
+                                    Handoff_Gen := Hdr.Generation;
+                                    Handoff_Phase := SHA.Phase_Running;
+                                    Grants_N := Unsigned_64 (G_Cnt);
+                                    Flags_W  := Unsigned_64 (Meta.Flags);
+                                    Adopted  := True;
+                                    CuBit.Log.Info
+                                      ("secrets: HOTSWAP-001.5 adopted encrypted-at-rest-only SHA-384 capsule (grants=" &
+                                       Image (Grants_N) & ", locked=true, zero-key-transfer)");
+                                 end if;
+                              end if;
+                           end if;
+                        end if;
+                     end;
+                     Ignore_MO := MO.Unmap (Cap);
+                  end if;
+                  Ignore_Cl := MO.Close (Cap);
+               end if;
+            end if;
+            Reply_H (Adopted, Grants_N, Flags_W, Handoff_Gen);
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Resume then
+         declare
+            OK : Boolean := False;
+         begin
+            SHA.Resume_From_Standby (Handoff_Phase, OK);
+            Close_Handoff_Capsule (Revoke_Object => False);
+            Reply_H (OK, Handoff_Gen, 0, 0);
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Commit then
+         declare
+            OK       : Boolean := False;
+            Flush_OK : Boolean := False;
+            pragma Unreferenced (Flush_OK);
+         begin
+            SHA.Commit_Cutover (Handoff_Phase, OK);
+            --  Do NOT revoke Handoff_Capsule (procmgr adopted the non-secret
+            --  metadata capsule for successor), and flush + zeroize EVERY
+            --  master key, builder key, and plaintext secret in RAM before exit!
+            Close_Handoff_Capsule (Revoke_Object => False);
+            if OK then
+               Flush_All_Encrypted_At_Rest (Flush_OK);
+               Lock_And_Zeroize_All;
+               Handoff_Exit := True;
+            end if;
+            Reply_H (OK, Handoff_Gen, 0, 0);
+         end;
+      end if;
+   end Handle_Handoff;
+
    Ignore : Unsigned_64;
    Loan_OK : Boolean;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console.
    CuBit.Console_Route.Route_Named ("logstore");
+   CuBit.Messages.On_Stop (Quiesce_And_Zeroize_On_Stop'Unrestricted_Access);
    SPARKTLS.RBG.Init (RBG_Ready);
    if not RBG_Ready then
       CuBit.Log.Warning ("secrets: FIPS DRBG/integrity self-test failed; persistence disabled");
@@ -2173,25 +2950,30 @@ begin
          end if;
       end if;
    end;
+   CuBit.Handles.IPC.Accept_Handles (4);
    Ignore := registerDriver (S_P.Service_Role, Startup.Registration);
    if Ignore = Unsigned_64'Last then
       CuBit.Log.Warning ("secrets: registration failed");
       return;
    end if;
-   CuBit.Handles.IPC.Accept_Handles (4);
    CuBit.Log.Info ("secrets: ready");
    loop
+      exit when Handoff_Exit;
       Poll_Service_Request (From, Request, Found);
       Client_Now := From;
       if Found then
          case Request.tag.label is
+            when SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt |
+                 SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit =>
+               Handle_Handoff (From, Request);
             when S_P.Store_Operation | S_P.Forget_Operation | S_P.Status_Operation |
                  S_P.Use_Operation | S_P.Revoke_Use_Operation |
                  S_P.Unlock_Vault_Operation | S_P.Lock_Vault_Operation |
                  S_P.Vault_Info_Operation | S_P.Enroll_Slot_Operation |
                  S_P.Revoke_Slot_Operation | S_P.List_Metadata_Operation |
                  S_P.Init_Builder_Key_Operation | S_P.Get_Builder_Certs_Operation |
-                 S_P.Sign_Program_Operation =>
+                 S_P.Sign_Program_Operation | S_P.Enroll_Scoped_Signer_Operation |
+                 S_P.Unlock_TPM_Policy_Operation =>
                Serve (From, Request);
             when DCA.Op_Set_Domain_Ceiling | DCA.Op_Freeze_Domain |
                  DCA.Op_Unfreeze_Domain | DCA.Op_Revoke_Domain =>

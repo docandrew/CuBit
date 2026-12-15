@@ -85,7 +85,9 @@ package body Boot_Config with SPARK_Mode is
                                 and then (if Entry_Out.Has_Initrd_SHA256 then
                                             Is_Lower_Hex (Entry_Out.Initrd_SHA256))
                                 and then (if Entry_Out.Has_Initrd_Raw_SHA256 then
-                                            Is_Lower_Hex (Entry_Out.Initrd_Raw_SHA256)))
+                                            Is_Lower_Hex (Entry_Out.Initrd_Raw_SHA256))
+                                and then (if Entry_Out.Has_Extra_SHA256 then
+                                            Is_Lower_Hex (Entry_Out.Extra_SHA256)))
    is
       Num   : Unsigned_32;
       First : Positive;
@@ -111,6 +113,8 @@ package body Boot_Config with SPARK_Mode is
            (if Entry_Out.Has_Initrd_SHA256 then Is_Lower_Hex (Entry_Out.Initrd_SHA256));
          pragma Loop_Invariant
            (if Entry_Out.Has_Initrd_Raw_SHA256 then Is_Lower_Hex (Entry_Out.Initrd_Raw_SHA256));
+         pragma Loop_Invariant
+           (if Entry_Out.Has_Extra_SHA256 then Is_Lower_Hex (Entry_Out.Extra_SHA256));
          Prev_Pos := Pos;
          Skip_Whitespace (S, Pos);
          if Pos > S'Length then
@@ -215,6 +219,23 @@ package body Boot_Config with SPARK_Mode is
                   Field_OK := False;
                end if;
             end;
+         elsif Span_Equals (S, First, Last, "extra-module-sha256") then
+            declare
+               Hex_Buf : String (1 .. SHA256_Hex_Length);
+               Hex_Len : Natural;
+            begin
+               Read_Quoted (S, Pos, Hex_Buf, Hex_Len, Field_OK);
+               if Field_OK and then Hex_Len = SHA256_Hex_Length
+                 and then Is_Lower_Hex (Hex_Buf)
+               then
+                  Entry_Out.Extra_SHA256 := Hex_Buf;
+                  Entry_Out.Has_Extra_SHA256 := True;
+               else
+                  Field_OK := False;
+               end if;
+            end;
+         elsif Span_Equals (S, First, Last, "security-version") then
+            Read_U32 (S, Pos, Entry_Out.Security_Version, Field_OK);
          else
             OK := False;
             return;
@@ -292,7 +313,10 @@ package body Boot_Config with SPARK_Mode is
                  Is_Lower_Hex (Config.Generations (I).Kernel_Raw_SHA256))
               and then
               (if Config.Generations (I).Has_Initrd_Raw_SHA256 then
-                 Is_Lower_Hex (Config.Generations (I).Initrd_Raw_SHA256)));
+                 Is_Lower_Hex (Config.Generations (I).Initrd_Raw_SHA256))
+              and then
+              (if Config.Generations (I).Has_Extra_SHA256 then
+                 Is_Lower_Hex (Config.Generations (I).Extra_SHA256)));
          Prev_Pos := Pos;
          Skip_Whitespace (Source, Pos);
          if Pos > Source'Length then
@@ -326,6 +350,19 @@ package body Boot_Config with SPARK_Mode is
                return;
             end if;
             Has_Def := True;
+            Expect_Char (Source, Pos, ')', OK);
+            if not OK then
+               Config := (others => <>);
+               Status := Bad_Syntax;
+               return;
+            end if;
+         elsif Span_Equals (Source, First, Last, "min-generation") then
+            Read_U32 (Source, Pos, Config.Min_Generation, OK);
+            if not OK then
+               Config := (others => <>);
+               Status := Bad_Value;
+               return;
+            end if;
             Expect_Char (Source, Pos, ')', OK);
             if not OK then
                Config := (others => <>);

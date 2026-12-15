@@ -284,4 +284,58 @@ package body Process.Wait_Timers is
         Notifications.Unbind_Thread_Of (t);
     end Cancel;
 
+    type Heap_Array is array (CPU_Index) of WD.Heap;
+    type Earliest_Array is array (CPU_Index) of Unsigned_64;
+    type Wait_Timers_Wire is record
+        W_Heaps    : Heap_Array;
+        W_Earliest : Earliest_Array;
+    end record;
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (Wait_Timers_Wire'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : Wait_Timers_Wire with Import, Address => Dest;
+        begin
+            for C in CPU_Index loop
+                Wire.W_Heaps (C)    := heaps (C);
+                Wire.W_Earliest (C) := earliest (C);
+            end loop;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        declare
+            Wire : Wait_Timers_Wire with Import, Address => Src;
+        begin
+            for C in CPU_Index loop
+                Spinlocks.Initialize (heapLocks (C));
+                heaps (C)    := Wire.W_Heaps (C);
+                earliest (C) := Wire.W_Earliest (C);
+            end loop;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
+
 end Process.Wait_Timers;

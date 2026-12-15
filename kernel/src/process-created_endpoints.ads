@@ -234,4 +234,18 @@ package Process.Created_Endpoints is
     -- every live endpoint owned by any domain in affected.
     procedure Revoke_Domain_Endpoints (affected : Trust_Domains.Subtree_Mask);
 
+    -- Hot-swap state snapshot (SEC_ENDPOINTS): preserves Object_Table,
+    -- Endpoint_Lists, and Endpoints arrays, and re-binds all per-endpoint locks.
+    procedure Unlink_Receiver_If_Linked (me : ThreadID);
+
+    function Hot_Swap_State_Bytes return Unsigned_64;
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64);
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean);
+
 end Process.Created_Endpoints;

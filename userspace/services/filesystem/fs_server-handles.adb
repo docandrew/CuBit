@@ -292,4 +292,18 @@ package body Fs_Server.Handles is
       return -1;
    end holderOf;
 
+   function currentPlainCursor return Unsigned_32 is (Unsigned_32 (plainCursor));
+
+   function currentVersionClock return Unsigned_64 is (versionClock);
+
+   procedure restoreCursorAndClock (Cursor : Unsigned_32; Clock : Unsigned_64) is
+   begin
+      if Cursor in EXTENDED_HANDLES .. MAX_OPEN_FILES - 1 then
+         plainCursor := Natural (Cursor);
+      end if;
+      if Clock > versionClock then
+         versionClock := Clock;
+      end if;
+   end restoreCursorAndClock;
+
 end Fs_Server.Handles;

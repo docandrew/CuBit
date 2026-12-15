@@ -5,6 +5,7 @@
 -- CuBitOS Entry Point / Main routine
 -------------------------------------------------------------------------------
 with Interfaces; use Interfaces;
+with System;
 
 package kmain is
 
@@ -20,6 +21,13 @@ package kmain is
     procedure apEnter(cpuNum : in Unsigned_32)
         with Export => True, Convention => C, External_Name => "apEnter";
     Pragma No_Return (apEnter);
+
+    -- 64-bit long-mode AP resume entry point for live kernel hot-swap (Slice 4)
+    procedure apHotSwapResume
+      (cpuNum        : in Unsigned_32;
+       trampDataVirt : in System.Address)
+        with Export => True, Convention => C, External_Name => "apHotSwapResume";
+    pragma No_Return (apHotSwapResume);
 
     ---------------------------------------------------------------------------
     -- When we boot the other cores, we set this value so the CPU knows what

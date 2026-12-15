@@ -10,6 +10,7 @@ with Pic;
 with Process.Notifications;
 with Spinlocks;
 with TextIO; use TextIO;
+with Virtmem;
 
 package body Interrupt_Lines with
     SPARK_Mode => Off   -- MMIO controller instantiation and the spinlock
@@ -256,5 +257,69 @@ is
         end loop;
         Spinlocks.exitCriticalSection (Lines_Lock);
     end Release_Process;
+
+    type Lines_Wire_State is record
+        Lines_Data      : Line_Table;
+        Targets_Data    : Line_Targets;
+        Pending_Data    : Line_Pending;
+        Controller_Phys : Unsigned_64;
+        Serves          : Boolean;
+        Inputs          : Natural;
+    end record;
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (Lines_Wire_State'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : Lines_Wire_State with Import, Address => Dest;
+        begin
+            Wire.Lines_Data      := Lines;
+            Wire.Targets_Data    := Targets;
+            Wire.Pending_Data    := Pending;
+            Wire.Controller_Phys :=
+              (if Controller_Base = System.Null_Address then 0
+               else Unsigned_64 (Virtmem.V2P (Controller_Base)));
+            Wire.Serves          := Serves_Lines;
+            Wire.Inputs          := Input_Count;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Spinlocks.Initialize (Lines_Lock);
+        declare
+            Wire : Lines_Wire_State with Import, Address => Src;
+        begin
+            Lines           := Wire.Lines_Data;
+            Targets         := Wire.Targets_Data;
+            Pending         := Wire.Pending_Data;
+            Controller_Base :=
+              (if Wire.Controller_Phys = 0 then System.Null_Address
+               else Virtmem.P2Va (Virtmem.PhysAddress (Wire.Controller_Phys)));
+            Serves_Lines    := Wire.Serves;
+            Input_Count     := Wire.Inputs;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
 
 end Interrupt_Lines;

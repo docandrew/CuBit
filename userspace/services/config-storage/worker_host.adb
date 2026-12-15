@@ -1,5 +1,6 @@
 with Interfaces; use Interfaces;
 with CuBit.Console_Route;
+with CuBit.Control_Events;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Settings;
 with CCL.Objects.Persistence;
@@ -96,14 +97,47 @@ package body Worker_Host is
          Worker : Receiver.State;
          Sender : Process_ID;
          Request, Response : Message;
+         Found : Boolean;
+         Activity : Activity_Result;
          Ignore : Unsigned_64;
       begin
          CuBit.Console_Route.Route_To (Startup.Logstore);
          CuBit.Handles.IPC.Accept_Handles (4);
          debugPrint ("CONFIG-STORAGE: ready" & ASCII.LF);
          loop
-            receive (Sender, Request);
-            if not Authorized (Sender, Request.authorityTag) then
+            declare
+               use type CuBit.Control_Events.Event_Kind;
+               use type CuBit.Control_Events.Control_Kind;
+               Ev_Sender : Process_ID;
+               Ev_Msg    : Message;
+            begin
+               while Poll_Event (Ev_Msg, Ev_Sender) loop
+                  if Ev_Sender = No_Process
+                    and then Ev_Msg.tag.label = CuBit.Control_Events.Control_Label
+                  then
+                     declare
+                        Ev : constant CuBit.Control_Events.Event :=
+                          CuBit.Control_Events.Decode
+                            (Ev_Msg.tag.label, Ev_Msg.tag.length,
+                             Ev_Msg.words (0), Ev_Msg.words (1), Ev_Msg.words (2));
+                     begin
+                        if Ev.Kind = CuBit.Control_Events.Control
+                          and then Ev.Control = CuBit.Control_Events.Stop
+                        then
+                           debugPrint ("CONFIG-STORAGE: stop requested; closing cleanly" & ASCII.LF);
+                           return 0;
+                        end if;
+                     end;
+                  end if;
+               end loop;
+            end;
+            Poll_Service_Request (Sender, Request, Found);
+            if not Found then
+               Activity := Wait_For_Activity_Until (Wait_Forever);
+               if Activity = Unavailable then
+                  return 0;
+               end if;
+            elsif not Authorized (Sender, Request.authorityTag) then
                Ignore := reply (Sender, Config_Worker_Messages.Error (Config_Worker_Messages.Denied));
             else
                declare

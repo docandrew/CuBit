@@ -6,6 +6,7 @@ with BuddyAllocator;
 with Capability_ABI;
 with Grant_Windows;
 with Interrupt_Windows;
+with Kernel_Window;
 with Memory_Accounting;
 with Memory_Object_ABI;
 with Memory_Object_Windows;
@@ -3030,5 +3031,203 @@ package body Process.Memory_Objects is
             end;
         end loop;
     end End_Domain_Objects;
+
+    type Created_Count_Array is array (List_Owner_PID) of Natural;
+    type Pinned_Active_Array is array (Creator_PID) of Natural;
+    type Holder_Windows_Array is array (Holder_PID) of Grant_Windows.Window_Set;
+    type Holder_Mappings_Array is array (Holder_PID) of Mapping_Id;
+    type Holder_Adoptions_Array is array (ProcessID) of Adoption_Id;
+    type Adopted_Charged_Array is array (ProcessID) of Natural;
+
+    type Mem_Obj_Extra_Wire is record
+        W_Zero_Frame        : Unsigned_64;
+        W_Heads             : List_Heads;
+        W_Created_Count     : Created_Count_Array;
+        W_Pinned_Active     : Pinned_Active_Array;
+        W_Holder_Windows    : Holder_Windows_Array;
+        W_Holder_Mappings   : Holder_Mappings_Array;
+        W_Holder_Adoptions  : Holder_Adoptions_Array;
+        W_Pending_Refunds   : Holder_Adoptions_Array;
+        W_Adopted_Charged   : Adopted_Charged_Array;
+    end record;
+
+    ---------------------------------------------------------------------------
+    -- Copy_Out: copy bytes from a caller's readable Live CAP_MEMORY handle
+    -- into a contiguous kernel buffer (used by Kernel_Upgrade.Call Stage).
+    ---------------------------------------------------------------------------
+    procedure Copy_Out
+      (Caller : ProcessID;
+       Handle : Unsigned_64;
+       Dest   : System.Address;
+       Bytes  : Unsigned_64;
+       OK     : out Boolean)
+    is
+        Found  : Process_Capabilities.Found;
+        Copied : Unsigned_64 := 0;
+        Page   : Natural := 0;
+    begin
+        OK := False;
+        if Dest = System.Null_Address or else Bytes = 0 then
+            return;
+        end if;
+
+        Spinlocks.enterCriticalSection (tableLock (Caller));
+        Found := Process_Capabilities.Find_Any (proctab (Caller).caps, Handle);
+        Spinlocks.exitCriticalSection (tableLock (Caller));
+
+        if not Found.OK
+          or else Found.Cap.capType /= Caps.CAP_MEMORY
+          or else not Found.Cap.rights (Caps.RIGHT_READ)
+          or else Found.Cap.object.ref not in 1 .. Max_Objects
+        then
+            return;
+        end if;
+
+        declare
+            R : constant Table.Element_Ref := slot (Found.Cap.object.ref);
+        begin
+            if Table.Is_Absent (R) then
+                return;
+            end if;
+            Spinlocks.enterCriticalSection (R.E.Lock);
+            if names (R.E.all, Found.Cap.gen)
+              and then R.E.Obj.State = MO.Live
+              and then Bytes <= Unsigned_64 (R.E.Built) * Unsigned_64 (Virtmem.PAGE_SIZE)
+            then
+                while Copied < Bytes loop
+                    declare
+                        Take     : constant Unsigned_64 :=
+                          Unsigned_64'Min (Unsigned_64 (Virtmem.PAGE_SIZE), Bytes - Copied);
+                        Src_Phys : constant Virtmem.PhysAddress := frameAt (R.E.all, Page);
+                        Where    : System.Address;
+                    begin
+                        Kernel_Window.Open
+                          (Process_Frames.Make (Unsigned_64 (Src_Phys)), Where);
+                        Util.memCopy
+                          (dest => Dest + Storage_Offset (Copied),
+                           src  => Where,
+                           len  => Storage_Count (Take));
+                        Kernel_Window.Close;
+                        Copied := Copied + Take;
+                        Page   := Page + 1;
+                    end;
+                end loop;
+                OK := True;
+            end if;
+            Spinlocks.exitCriticalSection (R.E.Lock);
+        end;
+    end Copy_Out;
+
+    function Round_Up_8 (N : Unsigned_64) return Unsigned_64 is
+      (((N + 7) / 8) * 8);
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Round_Up_8 (Table.Hot_Swap_State_Bytes) +
+       Round_Up_8 (Map_Table.Hot_Swap_State_Bytes) +
+       Round_Up_8 (Adopt_Table.Hot_Swap_State_Bytes) +
+       Round_Up_8 (Unsigned_64 (Mem_Obj_Extra_Wire'Size / System.Storage_Unit)));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        Need   : constant Unsigned_64 := Hot_Swap_State_Bytes;
+        Off_1  : constant Unsigned_64 := Round_Up_8 (Table.Hot_Swap_State_Bytes);
+        Off_2  : constant Unsigned_64 := Off_1 + Round_Up_8 (Map_Table.Hot_Swap_State_Bytes);
+        Off_3  : constant Unsigned_64 := Off_2 + Round_Up_8 (Adopt_Table.Hot_Swap_State_Bytes);
+        W1, W2, W3 : Unsigned_64 := 0;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        Table.Export_Hot_Swap_State (Dest, Off_1, W1);
+        Map_Table.Export_Hot_Swap_State (Dest + Storage_Offset (Off_1), Off_2 - Off_1, W2);
+        Adopt_Table.Export_Hot_Swap_State (Dest + Storage_Offset (Off_2), Off_3 - Off_2, W3);
+        if W1 = 0 or else W2 = 0 or else W3 = 0 then
+            return;
+        end if;
+        declare
+            Wire : Mem_Obj_Extra_Wire
+              with Import, Address => Dest + Storage_Offset (Off_3);
+        begin
+            Wire.W_Zero_Frame := Unsigned_64 (zeroFrame);
+            Wire.W_Heads      := heads;
+            for P in List_Owner_PID loop
+                Wire.W_Created_Count (P) := createdCount (P);
+            end loop;
+            for P in Creator_PID loop
+                Wire.W_Pinned_Active (P) := pinnedActive (P);
+            end loop;
+            for P in Holder_PID loop
+                Wire.W_Holder_Windows (P)  := holderWindows (P);
+                Wire.W_Holder_Mappings (P) := holderMappings (P);
+            end loop;
+            for P in ProcessID loop
+                Wire.W_Holder_Adoptions (P) := holderAdoptions (P);
+                Wire.W_Pending_Refunds (P)  := pendingRefundAdoptions (P);
+                Wire.W_Adopted_Charged (P)  := adoptedChargedCount (P);
+            end loop;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+        B1    : constant Unsigned_64 := Table.Hot_Swap_State_Bytes;
+        B2    : constant Unsigned_64 := Map_Table.Hot_Swap_State_Bytes;
+        B3    : constant Unsigned_64 := Adopt_Table.Hot_Swap_State_Bytes;
+        Off_1 : constant Unsigned_64 := Round_Up_8 (B1);
+        Off_2 : constant Unsigned_64 := Off_1 + Round_Up_8 (B2);
+        Off_3 : constant Unsigned_64 := Off_2 + Round_Up_8 (B3);
+        OK1, OK2, OK3 : Boolean := False;
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Spinlocks.Initialize (objectsLock, tableLockName'Access);
+        Spinlocks.Initialize (mapTabLock, mapTabLockName'Access);
+        Spinlocks.Initialize (adpTabLock, adpTabLockName'Access);
+        Spinlocks.Initialize (ownersLock, ownersLockName'Access);
+        Table.Adopt_Hot_Swap_State (Src, B1, OK1);
+        Map_Table.Adopt_Hot_Swap_State (Src + Storage_Offset (Off_1), B2, OK2);
+        Adopt_Table.Adopt_Hot_Swap_State (Src + Storage_Offset (Off_2), B3, OK3);
+        if not (OK1 and then OK2 and then OK3) then
+            return;
+        end if;
+        for id in 1 .. Table.High_Water loop
+            if Table.Present (id) then
+                Spinlocks.Initialize (Table.Lookup (id).E.Lock, objectLockName'Access);
+            end if;
+        end loop;
+        declare
+            Wire : Mem_Obj_Extra_Wire
+              with Import, Address => Src + Storage_Offset (Off_3);
+        begin
+            zeroFrame := Virtmem.PhysAddress (Wire.W_Zero_Frame);
+            heads     := Wire.W_Heads;
+            for P in List_Owner_PID loop
+                createdCount (P) := Wire.W_Created_Count (P);
+            end loop;
+            for P in Creator_PID loop
+                pinnedActive (P) := Wire.W_Pinned_Active (P);
+            end loop;
+            for P in Holder_PID loop
+                holderWindows (P)  := Wire.W_Holder_Windows (P);
+                holderMappings (P) := Wire.W_Holder_Mappings (P);
+            end loop;
+            for P in ProcessID loop
+                holderAdoptions (P)        := Wire.W_Holder_Adoptions (P);
+                pendingRefundAdoptions (P) := Wire.W_Pending_Refunds (P);
+                adoptedChargedCount (P)    := Wire.W_Adopted_Charged (P);
+            end loop;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
 
 end Process.Memory_Objects;

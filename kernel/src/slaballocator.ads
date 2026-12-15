@@ -243,4 +243,24 @@ is
         return System.Storage_Elements.Storage_Count with
         Pre => pool.initialized;
 
+    -- Hot-swap state snapshot: preserves backing buddy blocks and normalizes
+    -- the circular free-list head sentinel (freeList'Address) across kernels.
+    type Hot_Swap_Slab is record
+        First_Free  : System.Address := System.Null_Address;
+        Last_Free   : System.Address := System.Null_Address;
+        Num_Free    : Natural := 0;
+        Block_Order : BuddyAllocator.Order := 0;
+        Blocks      : BlockList := (others => System.Null_Address);
+        Num_Blocks  : Natural := 0;
+        Obj_Size    : Storage_Count := 0;
+        Alignment   : Storage_Offset := 0;
+        Padded_Size : Storage_Count := 0;
+        Initialized : Boolean := False;
+    end record;
+
+    procedure Export_Slab (pool : in Slab; Snap : out Hot_Swap_Slab)
+      with SPARK_Mode => Off;
+    procedure Adopt_Slab (pool : in out Slab; Snap : in Hot_Swap_Slab)
+      with SPARK_Mode => Off;
+
 end SlabAllocator;

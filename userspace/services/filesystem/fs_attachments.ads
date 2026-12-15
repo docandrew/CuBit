@@ -55,6 +55,19 @@ package Fs_Attachments with Pure is
    Detach_Label : constant Unsigned_32 := 16#0091#;
    Detach_Words : constant := 2;
 
+   --  HOTSWAP-001.3: live block-driver hot-swap rebind (devmgr or procmgr
+   --  offers the successor block driver's Read+Write endpoint for an already
+   --  mounted volume). words (0) = Device_Code, words (1) = Device_Ordinal.
+   --  Flushes dirty blocks, swaps the underlying endpoint and block ring
+   --  transparently without invalidating any open client file handles.
+   Rebind_Label : constant Unsigned_32 := 16#0092#;
+   Rebind_Words : constant := 2;
+
+   --  HOTSWAP-001.3: devmgr/procmgr pre-swap flush barrier. Harvests client
+   --  dirty pages and flushes all admitted writable volumes while the old
+   --  block driver is still online, before quiescing/retiring it.
+   Flush_Label  : constant Unsigned_32 := 16#0093#;
+
    --  A controller's place among those of its kind, from 0: below devmgr's
    --  PCI inventory size (checked in devmgr). The filesystem's volume list
    --  bounds how many it can name; past that it refuses the attachment.

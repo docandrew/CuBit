@@ -15,13 +15,15 @@ with Install_Sources;
 with Install_Steps;
 with Install_Tree;
 with Layout_Writer;
+with Partition_Tables;
 
 package body System_Install is
    package BC renames CuBit.Block_Client;
    package DIC renames CuBit.Disk_Install.Client;
    package DI renames CuBit.Disk_Install;
    use type Install_Tree.Entry_Kind;
-   use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Identity_Proof, IP.Next_Boot_Target;
+   use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Identity_Proof,
+            IP.Next_Boot_Target, IP.Install_Mode;
 
    --  Sessions move up to a writer batch at a time.
    Session_Pages : constant BC.Page_Count := 16;
@@ -389,20 +391,100 @@ package body System_Install is
          Disk_Block := Unsigned_64 (Description.logicalBlockSize);
          Buffer_Zero := False;
          Device_Timed_Out := False;
-         declare
-            Root_Bytes : constant Unsigned_64 :=
-              (Root_Last (Shape, Layout.Disk) - Root_First (Shape, Layout.Disk) + 1) * Disk_Block;
-            Vol : constant Ext2_Image.Volume := Ext2_Image.Plan (Root_Bytes, Layout.Root.Inode_Ratio);
-         begin
-            Format_Expected_Blocks :=
-              Unsigned_64 (Vol.Groups) * (Unsigned_64 (Vol.Inode_Table_Blocks) + 2);
-            Format_Done_Blocks := 0;
-         end;
-         Log ("installing to disk" & Item.Disk'Image & " """ & Show (Identity.Model) & """/""" &
-              Show (Identity.Serial) & """:" & Files'Image & " files (" &
-              Natural'Image (Install_Sources.Components) & " components into the storehouse)," &
-              Bytes_Written'Image & " bytes, inode ratio" & Item.Ratio'Image);
-         Writer.Write_Disk (Shape, Layout, ESP_Files, Root_Files, Written, Reached);
+
+         if Item.Mode = IP.In_Place_Update then
+            --  BOOT-001.7: Verify an existing CuBit GPT (Partition 1 = ESP at
+            --  ESP_First, Partition 2 = root filesystem after ESP) before
+            --  writing ONLY the ESP; Partition 2 / user data stays untouched.
+            declare
+               package PT renames Partition_Tables;
+               use type PT.Header_Result, PT.GUID;
+               Hdr_Buf : Bytes (1 .. Positive (Disk_Block)) := [others => 0];
+               Ent_Buf : Bytes (1 .. Positive (Disk_Block)) := [others => 0];
+               Hdr_OK, Ent_OK : Boolean := False;
+               Hdr     : PT.GPT_Header;
+               Hdr_Res : PT.Header_Result;
+               P1, P2  : PT.Partition_Entry;
+               ESP_Blks, ESP_MiB_Val : Unsigned_64;
+               Blks_Per_MiB : constant Unsigned_64 := Mebibyte / Disk_Block;
+            begin
+               Get (Disk_Block, Hdr_Buf, Hdr_OK);
+               if Hdr_OK then
+                  PT.Decode_Header (Hdr_Buf, 1, Shape.Blocks, Hdr, Hdr_Res);
+                  if Hdr_Res = PT.Header_Valid and then Hdr.Entry_Count >= 2
+                    and then Hdr.Entry_Bytes = PT.Minimum_Entry_Bytes
+                  then
+                     Get (Hdr.Entries_LBA * Disk_Block, Ent_Buf, Ent_OK);
+                  end if;
+               end if;
+               if not Hdr_OK or else not Ent_OK or else Hdr_Res /= PT.Header_Valid
+                 or else Ent_Buf'Length < 256
+               then
+                  Install_Sources.Finish;
+                  BC.Close (Disk);
+                  Log ("in-place update refused: target disk has no valid CuBit GPT");
+                  Outcome := IP.Not_Existing_Install;
+                  return;
+               end if;
+               P1 := PT.Decode_Entry (Ent_Buf, 0);
+               P2 := PT.Decode_Entry (Ent_Buf, 128);
+               if P1.Kind /= PT.EFI_System
+                 or else P1.First /= ESP_First (Shape)
+                 or else P1.Last <= P1.First
+                 or else PT.Is_Unused (P2)
+                 or else P2.First <= P1.Last
+                 or else not PT.Entry_In_Range (Hdr, P1)
+                 or else not PT.Entry_In_Range (Hdr, P2)
+               then
+                  Install_Sources.Finish;
+                  BC.Close (Disk);
+                  Log ("in-place update refused: existing ESP + root partitions not found");
+                  Outcome := IP.Not_Existing_Install;
+                  return;
+               end if;
+               ESP_Blks := P1.Last - P1.First + 1;
+               if (ESP_Blks mod Blks_Per_MiB) /= 0 then
+                  Install_Sources.Finish;
+                  BC.Close (Disk);
+                  Outcome := IP.Not_Existing_Install;
+                  return;
+               end if;
+               ESP_MiB_Val := ESP_Blks / Blks_Per_MiB;
+               if ESP_MiB_Val < Disk_Layout.Minimum_ESP_MiB
+                 or else ESP_MiB_Val > Disk_Layout.ESP_MiB'Last
+               then
+                  Install_Sources.Finish;
+                  BC.Close (Disk);
+                  Outcome := IP.Not_Existing_Install;
+                  return;
+               end if;
+               Layout.Disk.ESP_Size := Disk_Layout.ESP_MiB (ESP_MiB_Val);
+               if not Fits (Shape, Layout.Disk) then
+                  Install_Sources.Finish;
+                  BC.Close (Disk);
+                  Outcome := IP.Disk_Too_Small;
+                  return;
+               end if;
+               Log ("in-place USB update on disk" & Item.Disk'Image &
+                    " (ESP=" & ESP_MiB_Val'Image & " MiB; Partition 2 user data preserved untouched)");
+               Writer.Write_ESP_In_Place (Shape, Layout, ESP_Files, Written, Reached);
+            end;
+         else
+            declare
+               Root_Bytes : constant Unsigned_64 :=
+                 (Root_Last (Shape, Layout.Disk) - Root_First (Shape, Layout.Disk) + 1) * Disk_Block;
+               Vol : constant Ext2_Image.Volume := Ext2_Image.Plan (Root_Bytes, Layout.Root.Inode_Ratio);
+            begin
+               Format_Expected_Blocks :=
+                 Unsigned_64 (Vol.Groups) * (Unsigned_64 (Vol.Inode_Table_Blocks) + 2);
+               Format_Done_Blocks := 0;
+            end;
+            Log ("installing to disk" & Item.Disk'Image & " """ & Show (Identity.Model) & """/""" &
+                 Show (Identity.Serial) & """:" & Files'Image & " files (" &
+                 Natural'Image (Install_Sources.Components) & " components into the storehouse)," &
+                 Bytes_Written'Image & " bytes, inode ratio" & Item.Ratio'Image);
+            Writer.Write_Disk (Shape, Layout, ESP_Files, Root_Files, Written, Reached);
+         end if;
          Install_Sources.Finish;
          BC.Close (Disk);
          Current.Step := To_Wire (Reached);
@@ -458,5 +540,6 @@ package body System_Install is
         when IP.Verify_Failed => "what was read back differs from what was written",
         when IP.Device_Timed_Out => "the disk's driver did not answer in time",
         when IP.Source_Timed_Out => "the filesystem did not answer a payload read in time",
-        when IP.Source_Changed => "a component's bytes are not its recorded SHA-256");
+        when IP.Source_Changed => "a component's bytes are not its recorded SHA-256",
+        when IP.Not_Existing_Install => "target disk does not contain an existing CuBitOS installation");
 end System_Install;

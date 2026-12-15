@@ -352,6 +352,53 @@ package body System_Snapshots.Store is
       Rename_Path (Temp_Path, Target_Dir & "/" & Hex (Hash), Status);
    end Copy_Content_Addressed;
 
+   procedure Copy_Sidecar_If_Present (Source_Path, Target_Path : String) is
+      Src_H, Dst_H : Unsigned_64 := 0;
+      Temp_Path    : constant String := Incoming_File & ".sig";
+      Offset       : Unsigned_64 := 0;
+      Req          : Message;
+      St           : Store_Status := OK;
+   begin
+      if not File_Exists (Source_Path) then
+         return;
+      end if;
+      Open_File (Source_Path, OPEN_READ_ONLY, Src_H, St);
+      if St /= OK then
+         return;
+      end if;
+      Open_File (Temp_Path, OPEN_WRITE_ONLY or OPEN_CREATE or OPEN_TRUNCATE, Dst_H, St);
+      if St /= OK then
+         Close_File (Src_H);
+         return;
+      end if;
+      loop
+         Req := (tag => (label => OP_READ_AT, length => 4, protocol => 0, ipc => <>, reserved => 0),
+                 authorityTag => 0,
+                 words => [0 => Src_H, 1 => Offset, 2 => Unsigned_64 (BUFFER_BYTES), 3 => 0],
+                 senderDomain => <>);
+         St := Call_FS_Lent (Req, Writable => True);
+         exit when St /= OK;
+         declare
+            Got : constant Natural := Natural'Min (BUFFER_BYTES, Natural (Req.words (0)));
+         begin
+            exit when Got = 0;
+            Req := (tag => (label => OP_WRITE_AT, length => 4, protocol => 0, ipc => <>, reserved => 0),
+                    authorityTag => 0,
+                    words => [0 => Dst_H, 1 => Offset, 2 => Unsigned_64 (Got), 3 => 0],
+                    senderDomain => <>);
+            St := Call_FS_Lent (Req, Writable => False);
+            exit when St /= OK;
+            Offset := Offset + Unsigned_64 (Got);
+            exit when Got < BUFFER_BYTES;
+         end;
+      end loop;
+      Close_File (Src_H);
+      Close_File (Dst_H);
+      if St = OK and then Offset > 0 then
+         Rename_Path (Temp_Path, Target_Path, St);
+      end if;
+   end Copy_Sidecar_If_Present;
+
    procedure Ensure_Store_Dirs (Status : out Store_Status) is
    begin
       Make_Dir (Storehouse_Root, Status);
@@ -628,6 +675,9 @@ package body System_Snapshots.Store is
          Set_Msg (Report, "could not stage " & Source_Path & " (" & Store_Status'Image (Status) & ")");
          return;
       end if;
+      if Service = "com.cubit-os.kernel" then
+         Copy_Sidecar_If_Present (Source_Path & ".cbsig", Program_File (Hash) & ".cbsig");
+      end if;
       At_Pin := Pin_Of (From, Service);
       if At_Pin /= 0 and then From.Pins (At_Pin).Program = Hash then
          Report.Outcome := Unchanged;
@@ -791,6 +841,7 @@ package body System_Snapshots.Store is
       for I in 1 .. Prune_Count loop
          if not Contains (Keep_Digests, Keep_Count, Prune_Digests (I)) then
             Unlink_File (Program_File (Prune_Digests (I)));
+            Unlink_File (Program_File (Prune_Digests (I)) & ".cbsig");
          end if;
       end loop;
       Status := OK;

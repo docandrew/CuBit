@@ -215,8 +215,11 @@ is
         debugStack        : ISTStack;   -- IST 4 (#DB, DBG-001)
     end record;
 
-    -- One set of IST stacks per CPU
+    -- One set of IST stacks and one PerCPUData record per CPU (off the
+    -- bootstrap stacks so hot-swap AP resume can initialize PerCPUData cleanly
+    -- without depending on the 8..16 MiB boot stack layout).
     allISTStacks : array (0..Config.MAX_CPUS - 1) of ISTStacks;
+    allCPUData   : array (0..Config.MAX_CPUS - 1) of aliased PerCPUData;
 
     InterruptException : exception;
 

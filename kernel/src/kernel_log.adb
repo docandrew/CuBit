@@ -16,17 +16,30 @@ is
 
     Ring_Capacity : constant KLP.Record_Capacity := Build.Kernel_Log_Records;
 
-    -- Never initialized by the program: it is bss, which boot zeroes before
-    -- the first print, so it records from the first line on. (A default
-    -- initialization would be elaboration code copying a 1 MiB aggregate
-    -- over records already written.) All zero is the empty ring.
-    Area : KLP.Ring_Area with Volatile, Alignment => KLP.Page_Bytes;
-    pragma Suppress_Initialization (Area);
+    -- Early-boot backing inside .bss.boot_reclaim (zeroed by the loader before
+    -- the first print, reclaimed into BuddyAllocator right after
+    -- Kernel_Log_Mapping.Setup promotes the ring to persistent buddy frames).
+    Early_Max_Records : constant := 256;
+    Early_Capacity : constant KLP.Record_Capacity :=
+      Unsigned_64'Min (Ring_Capacity, Early_Max_Records);
+    type Early_Record_Table is array (Unsigned_64 range 0 .. Early_Max_Records - 1) of KLP.Log_Record;
 
-    Header_Version : Unsigned_64 with
-        Import, Atomic, Address => Area.Head.Version'Address;
-    Header_Total : Unsigned_64 with
-        Import, Atomic, Address => Area.Head.Total'Address;
+    Early_Header  : KLP.Header
+      with Volatile, Alignment => KLP.Page_Bytes,
+           Linker_Section => ".bss.boot_reclaim";
+    pragma Suppress_Initialization (Early_Header);
+
+    Early_Records : Early_Record_Table
+      with Volatile, Alignment => KLP.Page_Bytes,
+           Linker_Section => ".bss.boot_reclaim";
+    pragma Suppress_Initialization (Early_Records);
+
+    -- Active backing addresses and capacity. Start on the reclaimable early
+    -- ring, then move atomically to buddy-allocated linear-map frames in
+    -- Install_Storage before Boot_Reclaim unmaps .bss.boot_reclaim.
+    Active_Header   : System.Address := Early_Header'Address with Volatile;
+    Active_Records  : System.Address := Early_Records'Address with Volatile;
+    Active_Capacity : KLP.Record_Capacity := Early_Capacity with Volatile;
 
     -- The writing CPU's kernel GS base; Early_Owner for a CPU without one
     -- (the boot CPU before Enable_Locking, a CPU still being brought up);
@@ -60,7 +73,8 @@ is
         end;
     end now;
 
-    function Area_Address return System.Address is (Area'Address);
+    function Header_Address return System.Address is (Active_Header);
+    function Records_Address return System.Address is (Active_Records);
 
     procedure Enable_Locking is
     begin
@@ -97,8 +111,9 @@ is
     end restoreFlags;
 
     procedure countReentered is
+        Head : KLP.Header with Import, Volatile, Address => Active_Header;
         Count : Unsigned_64 with
-            Import, Volatile, Address => Area.Head.Reentered'Address;
+            Import, Volatile, Address => Head.Reentered'Address;
     begin
         if Count < Unsigned_64'Last then
             Count := Count + 1;
@@ -108,10 +123,17 @@ is
     -- The writer's step, holding the lock: number the record, write it
     -- with Writing in its Sequence, then its number, then Total.
     procedure store (Item : KLP.Log_Record) is
+        Head : KLP.Header with Import, Volatile, Address => Active_Header;
+        Records : KLP.Record_Table with Import, Volatile, Address => Active_Records;
+        Header_Version : Unsigned_64 with
+            Import, Atomic, Address => Head.Version'Address;
+        Header_Total : Unsigned_64 with
+            Import, Atomic, Address => Head.Total'Address;
+        Cap   : constant KLP.Record_Capacity := Active_Capacity;
         Total : constant Unsigned_64 := Header_Total;
     begin
         if Header_Version /= KLP.Layout_Version then
-            Area.Head.Capacity := Ring_Capacity;
+            Head.Capacity := Cap;
             Header_Version := KLP.Layout_Version;
         end if;
         if not KLP.Can_Number (Total) then
@@ -120,12 +142,12 @@ is
         end if;
         declare
             Number : constant KLP.Record_Number := KLP.Next_Number (Total);
-            Where  : constant KLP.Slot := KLP.Slot_Of (Number, Ring_Capacity);
+            Where  : constant KLP.Slot := KLP.Slot_Of (Number, Cap);
             Sequence : Unsigned_64 with
-                Import, Atomic, Address => Area.Records (Where).Sequence'Address;
+                Import, Atomic, Address => Records (Where).Sequence'Address;
         begin
             Sequence := KLP.Writing;
-            Area.Records (Where) := Item;
+            Records (Where) := Item;
             Sequence := Number;
             Header_Total := Number;
         end;
@@ -159,6 +181,91 @@ is
         Writer_Owner := No_Owner;
         restoreFlags (Flags);
     end unlock;
+
+    procedure Install_Storage
+      (Header_Address_In  : System.Address;
+       Records_Address_In : System.Address;
+       Copy_Early         : Boolean)
+    is
+        Flags : Unsigned_64;
+        Taken : Boolean;
+    begin
+        lock (Flags, Taken);
+        if not Taken then
+            return;
+        end if;
+        if Copy_Early then
+            declare
+                Old_Head : KLP.Header with Import, Volatile, Address => Active_Header;
+                New_Head : KLP.Header with Import, Volatile, Address => Header_Address_In;
+                New_Records : KLP.Record_Table
+                  with Import, Volatile, Address => Records_Address_In;
+                Old_Total : constant Unsigned_64 := Old_Head.Total;
+                Old_Cap   : constant KLP.Record_Capacity := Active_Capacity;
+                First     : Unsigned_64;
+            begin
+                New_Head := Old_Head;
+                New_Head.Capacity := Ring_Capacity;
+                if Old_Head.Version /= KLP.Layout_Version then
+                    New_Head.Version := KLP.Layout_Version;
+                end if;
+                if Old_Total > 0 then
+                    if Old_Total > Old_Cap then
+                        First := Old_Total - Old_Cap + 1;
+                    else
+                        First := 1;
+                    end if;
+                    for N in First .. Old_Total loop
+                        declare
+                            Old_Slot : constant Unsigned_64 := KLP.Slot_Of (N, Old_Cap);
+                            New_Slot : constant KLP.Slot := KLP.Slot_Of (N, Ring_Capacity);
+                        begin
+                            New_Records (New_Slot) := Early_Records (Old_Slot);
+                        end;
+                    end loop;
+                end if;
+            end;
+            Active_Header   := Header_Address_In;
+            Active_Records  := Records_Address_In;
+            Active_Capacity := Ring_Capacity;
+        else
+            -- Hot-swap adoption: preserve the existing ring's capacity (even if
+            -- Kernel A and Kernel B were built with different KERNEL_LOG_RECORDS)
+            -- and append any early-boot records emitted by Kernel B before Adopt
+            -- so zero lines are dropped across cutover.
+            declare
+                Adopted_Head : KLP.Header
+                  with Import, Volatile, Address => Header_Address_In;
+                Adopted_Cap  : constant KLP.Record_Capacity :=
+                  (if Adopted_Head.Capacity in 1 .. KLP.Maximum_Records
+                   then Adopted_Head.Capacity
+                   else Ring_Capacity);
+                Early_Total  : constant Unsigned_64 := Early_Header.Total;
+                Early_Cap    : constant KLP.Record_Capacity := Early_Capacity;
+                First        : Unsigned_64;
+            begin
+                Active_Header   := Header_Address_In;
+                Active_Records  := Records_Address_In;
+                Active_Capacity := Adopted_Cap;
+                if Early_Total > 0 then
+                    if Early_Total > Early_Cap then
+                        First := Early_Total - Early_Cap + 1;
+                    else
+                        First := 1;
+                    end if;
+                    for N in First .. Early_Total loop
+                        declare
+                            Early_Slot : constant Unsigned_64 := KLP.Slot_Of (N, Early_Cap);
+                            Item       : constant KLP.Log_Record := Early_Records (Early_Slot);
+                        begin
+                            store (Item);
+                        end;
+                    end loop;
+                end if;
+            end;
+        end if;
+        unlock (Flags);
+    end Install_Storage;
 
     procedure append (Item : KLP.Log_Record) is
         Flags : Unsigned_64;

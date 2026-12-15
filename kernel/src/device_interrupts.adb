@@ -219,4 +219,76 @@ is
         end loop;
         return total;
     end strayCount;
+
+    type Target_Array is array (Vector) of Process.Notifications.Target;
+    type Pending_Array is array (Vector) of Boolean;
+    type Count_Matrix is array (Counting_CPU) of Vector_Counts;
+    type Stray_Array is array (Counting_CPU) of Unsigned_64;
+
+    type Device_Vectors_Wire is record
+        Vec_Table   : Device_Vectors.Vector_Table;
+        Vec_Targets : Target_Array;
+        Vec_Pending : Pending_Array;
+        Vec_Counts  : Count_Matrix;
+        Vec_Strays  : Stray_Array;
+    end record;
+
+    function Hot_Swap_State_Bytes return Unsigned_64 is
+      (Unsigned_64 (Device_Vectors_Wire'Size / System.Storage_Unit));
+
+    procedure Export_Hot_Swap_State
+      (Dest      : System.Address;
+       Max_Bytes : Unsigned_64;
+       Written   : out Unsigned_64)
+    is
+        use type System.Address;
+        Need : constant Unsigned_64 := Hot_Swap_State_Bytes;
+    begin
+        Written := 0;
+        if Dest = System.Null_Address or else Max_Bytes < Need then
+            return;
+        end if;
+        declare
+            Wire : Device_Vectors_Wire with Import, Address => Dest;
+        begin
+            Wire.Vec_Table   := table;
+            for V in Vector loop
+                Wire.Vec_Targets (V) := targets (V);
+                Wire.Vec_Pending (V) := pending (V);
+            end loop;
+            for C in Counting_CPU loop
+                Wire.Vec_Counts (C) := counts (C);
+                Wire.Vec_Strays (C) := strays (C);
+            end loop;
+        end;
+        Written := Need;
+    end Export_Hot_Swap_State;
+
+    procedure Adopt_Hot_Swap_State
+      (Src   : System.Address;
+       Bytes : Unsigned_64;
+       OK    : out Boolean)
+    is
+        use type System.Address;
+    begin
+        OK := False;
+        if Src = System.Null_Address or else Bytes /= Hot_Swap_State_Bytes then
+            return;
+        end if;
+        Spinlocks.Initialize (lock);
+        declare
+            Wire : Device_Vectors_Wire with Import, Address => Src;
+        begin
+            table := Wire.Vec_Table;
+            for V in Vector loop
+                targets (V) := Wire.Vec_Targets (V);
+                pending (V) := Wire.Vec_Pending (V);
+            end loop;
+            for C in Counting_CPU loop
+                counts (C) := Wire.Vec_Counts (C);
+                strays (C) := Wire.Vec_Strays (C);
+            end loop;
+        end;
+        OK := True;
+    end Adopt_Hot_Swap_State;
 end Device_Interrupts;

@@ -5,10 +5,16 @@
 -- The kernel's side of the system publications (publication_pages.ads).
 -------------------------------------------------------------------------------
 with System;
+with System.Storage_Elements;
 with acpi;
 with BuddyAllocator;
 with Boot_Info;
+with Build;
+with CuBit_Kernel_State_ABI;
+with Kernel_Crypto;
+with Kernel_Identity_ABI;
 with Platform_Monotonic;
+with TPM2_Driver;
 with User_Wait;
 with Util;
 
@@ -68,6 +74,11 @@ is
             Registry.Version := SP.Layout_Version;
             Wall.Version := SP.Layout_Version;
         end;
+        Publish_Kernel_Identity
+          (Swap_Generation => 0,
+           Phys_Base       => Unsigned_64
+             (Virtmem.K2P (System.Storage_Elements.To_Integer
+                (Virtmem.KERNEL_START_VIRT'Address))));
     end Publish_Facts;
 
     procedure Map (Root : in out Virtmem.P4; Success : out Boolean) is
@@ -156,6 +167,50 @@ is
         end if;
     end Set_Free_Memory;
 
+    procedure Publish_Kernel_Identity
+      (Swap_Generation : Unsigned_64;
+       Phys_Base       : Unsigned_64)
+    is
+        package KIA renames Kernel_Identity_ABI;
+        package KSA renames CuBit_Kernel_State_ABI;
+    begin
+        if Facts_Frame = 0 then
+            return;
+        end if;
+        declare
+            Facts : SP.Facts_Page with
+                Import, Volatile, Address => Virtmem.P2Va (Facts_Frame);
+            Ver : constant KIA.Kernel_Version :=
+              (Major => Build.VERSION_MAJOR,
+               Minor => Build.VERSION_MINOR,
+               Patch => Build.VERSION_PATCH);
+        begin
+            Facts.Kernel.Version_Packed  := KIA.Pack_Version (Ver);
+            Facts.Kernel.ABI_Packed      := KIA.Pack_ABI (KSA.ABI_Major, KSA.ABI_Minor);
+            Facts.Kernel.Phys_Base       := Phys_Base;
+            Facts.Kernel.Package_ID_0    := KIA.Pack_ASCII_8 (Build.PACKAGE_ID, 1);
+            Facts.Kernel.Package_ID_1    := KIA.Pack_ASCII_8 (Build.PACKAGE_ID, 9);
+            Facts.Kernel.Package_ID_2    := KIA.Pack_ASCII_8 (Build.PACKAGE_ID, 17);
+            Facts.Kernel.Commit_0        := KIA.Pack_ASCII_8 (Build.COMMIT, 1);
+            Facts.Kernel.Commit_1        := KIA.Pack_ASCII_8 (Build.COMMIT, 9);
+            Facts.Kernel.Source_Hash_0   := KIA.Pack_ASCII_8 (Build.HASH, 1);
+            Facts.Kernel.Source_Hash_1   := KIA.Pack_ASCII_8 (Build.HASH, 9);
+            Facts.Kernel.Source_Hash_2       := KIA.Pack_ASCII_8 (Build.HASH, 17);
+            Facts.Kernel.Source_Hash_3       := KIA.Pack_ASCII_8 (Build.HASH, 25);
+            Facts.Kernel.Boot_Security_Flags := Kernel_Crypto.Boot_Security_Flags_Word;
+            Facts.Kernel.Trust_Anchor_Key_ID :=
+              (if Kernel_Crypto.Has_Trust_Anchor then Kernel_Crypto.Current_Anchor.Key_ID else 0);
+            Facts.Kernel.TPM_PCR11_Updates   := Unsigned_64 (TPM2_Driver.Last_PCR11_Updates);
+            Facts.Kernel.TPM_PCR11_0         := TPM2_Driver.Last_PCR11_Word (0);
+            Facts.Kernel.TPM_PCR11_1         := TPM2_Driver.Last_PCR11_Word (1);
+            Facts.Kernel.TPM_PCR11_2         := TPM2_Driver.Last_PCR11_Word (2);
+            Facts.Kernel.TPM_PCR11_3         := TPM2_Driver.Last_PCR11_Word (3);
+            Facts.Kernel.Active_Min_SVN      := Unsigned_64 (Kernel_Crypto.Min_Security_Version);
+            --  Write Swap_Generation last as the publication commit marker.
+            Facts.Kernel.Swap_Generation := Swap_Generation;
+        end;
+    end Publish_Kernel_Identity;
+
     procedure Set_User_Wait_Cycles (Cycles : Unsigned_64) is
         Facts : SP.Facts_Page with
             Import, Volatile, Address => Virtmem.P2Va (Facts_Frame);
@@ -210,4 +265,19 @@ is
             Native_Word := (if Native then 1 else 0);
         end if;
     end Set_Boot_Display_Native;
+
+    procedure Export_Snapshot (Snap : out Hot_Swap_Snapshot) is
+    begin
+        Snap :=
+          (Facts_Phys      => Unsigned_64 (Facts_Frame),
+           Registry_Phys   => Unsigned_64 (Registry_Frame),
+           Wall_Clock_Phys => Unsigned_64 (Wall_Clock_Frame));
+    end Export_Snapshot;
+
+    procedure Adopt_Snapshot (Snap : Hot_Swap_Snapshot) is
+    begin
+        Facts_Frame      := Virtmem.PhysAddress (Snap.Facts_Phys);
+        Registry_Frame   := Virtmem.PhysAddress (Snap.Registry_Phys);
+        Wall_Clock_Frame := Virtmem.PhysAddress (Snap.Wall_Clock_Phys);
+    end Adopt_Snapshot;
 end Publication_Pages;

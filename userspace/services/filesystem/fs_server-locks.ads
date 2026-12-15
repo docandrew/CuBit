@@ -7,6 +7,8 @@
 --  Queue_Unlock): the proved table (File_Locks) over the handle table,
 --  and the answers of waits granted, expired or cancelled.
 ------------------------------------------------------------------------------
+with FS_Handoff_ABI;
+
 private package Fs_Server.Locks is
 
    --  Queue_Lock: Handle (an ext2 file), Options = FQ.Lock_Shared or
@@ -32,5 +34,15 @@ private package Fs_Server.Locks is
    --  The earliest deadline of a wait (Wait_Forever: none), so the loop
    --  does not sleep past it.
    function nextLockDeadline return Unsigned_64;
+
+   --  HOTSWAP-001.3: export/adopt active advisory file locks across live
+   --  filesystem.svc replacement while preserving File_Locks.Consistent.
+   procedure exportLocks
+     (Items : out FS_Handoff_ABI.Lock_Record_Array;
+      Count : out Natural);
+
+   procedure adoptLocks
+     (Items : FS_Handoff_ABI.Lock_Record_Array;
+      OK    : out Boolean);
 
 end Fs_Server.Locks;
