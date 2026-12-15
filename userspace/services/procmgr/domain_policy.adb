@@ -35,7 +35,10 @@ is
    end Attenuate_Storage;
 
    function Attenuate_Network (Parent, Requested : Network_Ceiling) return Network_Ceiling is
-      Prof : Network_Profile;
+      Prof         : Network_Profile;
+      Allow_Listen : Boolean := False;
+      Port_First   : Port_Number := No_Port;
+      Port_Last    : Port_Number := No_Port;
    begin
       if Profile_Covered (Requested.Profile, Parent.Profile) then
          Prof := Requested.Profile;
@@ -49,12 +52,79 @@ is
          return No_Network_Ceiling;
       end if;
 
+      if Parent.Allow_Listen
+        and then Requested.Allow_Listen
+        and then Listen_Range_Valid (Parent)
+        and then Listen_Range_Valid (Requested)
+      then
+         declare
+            Lo : constant Port_Number := Port_Number'Max (Parent.Listen_Port_First, Requested.Listen_Port_First);
+            Hi : constant Port_Number := Port_Number'Min (Parent.Listen_Port_Last, Requested.Listen_Port_Last);
+         begin
+            if Lo >= 1 and then Lo <= Hi then
+               Allow_Listen := True;
+               Port_First := Lo;
+               Port_Last := Hi;
+            end if;
+         end;
+      end if;
+
       return
-        (Profile         => Prof,
-         Allow_LAN       => Parent.Allow_LAN and then Requested.Allow_LAN,
-         Max_Connections => Connection_Limit'Min (Parent.Max_Connections,
-                                                  Requested.Max_Connections));
+        (Profile           => Prof,
+         Allow_LAN         => Parent.Allow_LAN and then Requested.Allow_LAN,
+         Max_Connections   => Connection_Limit'Min (Parent.Max_Connections,
+                                                    Requested.Max_Connections),
+         Allow_Listen      => Allow_Listen,
+         Listen_Port_First => Port_First,
+         Listen_Port_Last  => Port_Last);
    end Attenuate_Network;
+
+   function Attenuate_For_App_Isolation
+     (Parent  : Domain_Spec;
+      Mode    : App_Isolation_Mode;
+      App_Seg : Path_Segment_Id) return Domain_Spec
+   is
+      Req_Net : constant Network_Ceiling :=
+        (if Mode = Shielded_Web_App then
+            (Profile           => Public_Web_Only,
+             Allow_LAN         => False,
+             Max_Connections   => 64,
+             Allow_Listen      => False,
+             Listen_Port_First => No_Port,
+             Listen_Port_Last  => No_Port)
+         else
+            No_Network_Ceiling);
+      Net : constant Network_Ceiling := Attenuate_Network (Parent.Envelope.Network, Req_Net);
+      Kinds : SL.Kind_Set := Parent.Envelope.Kinds;
+      Storage : Storage_Ceiling := Parent.Envelope.Storage;
+      Next_Budget : constant Subdomain_Depth := Parent.Envelope.Subdomain_Budget - 1;
+   begin
+      Kinds (SL.Startup_Only_Control) := False;
+      Kinds (SL.Observation) := False;
+      if Mode = Shielded_Offline_App then
+         Kinds (SL.Outbound_Network) := False;
+      end if;
+      if Storage.Has_Root then
+         Storage.Root_Path.Depth := Storage.Root_Path.Depth + 1;
+         Storage.Root_Path.Segments (Storage.Root_Path.Depth) := App_Seg;
+      else
+         Storage.Allow_Write := False;
+      end if;
+      return
+        (Envelope =>
+           (Kinds               => Kinds,
+            Service_Rights      => Parent.Envelope.Service_Rights,
+            Allowed_Roles       => Intersect_Roles (Parent.Envelope.Allowed_Roles,
+                                                    App_Sandbox_Allowed_Roles),
+            Storage             => Storage,
+            Network             => Net,
+            Allow_Debug_Observe => False,
+            Allow_Subdomains    => Next_Budget > 0,
+            Subdomain_Budget    => Next_Budget),
+         Shielded      => True,
+         Rank          => Parent.Rank,
+         Unlock_Claims => Parent.Unlock_Claims);
+   end Attenuate_For_App_Isolation;
 
    function Attenuate_Envelope (Parent, Requested : Domain_Envelope) return Domain_Envelope is
       Sub_Allowed : constant Boolean :=

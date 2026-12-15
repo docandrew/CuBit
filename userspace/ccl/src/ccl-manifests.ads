@@ -8,7 +8,7 @@ with CuBit.Parameter_Signatures;
 --  Pure executable-declaration frontend. This emits requests, never grants.
 --  Field expressions use the existing CCL evaluator without a host adapter.
 package CCL.Manifests with SPARK_Mode => On is
-   MAX_SECTION_BYTES : constant := 4_096;
+   MAX_SECTION_BYTES : constant := 8_192;
    MAX_BINDINGS : constant := 32;
    MAX_NAME_TEXT : constant := 64;
    MAX_SIGNATURE_BYTES : constant := CuBit.Parameter_Signatures.Maximum_Signature_Bytes;

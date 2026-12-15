@@ -4,12 +4,16 @@ with CuBit.Protocols;
 with CuBit.Failures;
 with CCL.Binding_Blocks;
 with CCL.Catalog;
+with CCL.Console_Prelude;
 with CCL.Host_Values;
+with CCL.Interactive;
 with CCL.Interfaces.Clock;
 with CCL.Interfaces.Logs;
 with CCL.Held_Texts;
 with CCL.Language;
+with CCL.Reactive_Session;
 with CCL.Sessions;
+with CCL_Authority_Bindings;
 with CCL_Config_Bindings;
 with CCL_File_Bindings;
 with CCL_Image_Bindings;
@@ -36,13 +40,20 @@ package body Remote_Host is
    Grants : CCL.Catalog.Granted_Bindings;
    Session : CCL.Sessions.Session;
    Ready : Boolean := False;
+   Has_Here : Boolean := False;
    --  (display.capture): only with the display-capture grant.
    Display_Ready : Boolean := False;
    --  Per-request mTLS Consent Card gates for CCL bindings.
    Session_Allow_Files   : Boolean := True;
    Session_Allow_Capture : Boolean := True;
-   --  The last evaluation's result text, whole (Read_Result reads it).
+   --  The last evaluation's result text, whole (Read_Result reads it),
+   --  plus its CCL.Sessions reactive cell metadata.
    Last_Result : CCL.Held_Texts.Text;
+   Last_Cell   : Natural := 0;
+   Last_Watch  : CCL.Sessions.Watch_Kind := CCL.Sessions.No_Watch;
+   Last_Eff    : Boolean := False;
+   Last_Deps   : CCL.Sessions.Cell_Dep_Array := [others => 1];
+   Last_DCount : CCL.Sessions.Cell_Dep_Count := 0;
 
    procedure Set_Session_Grants (Allow_Files : Boolean; Allow_Capture : Boolean) is
    begin
@@ -83,6 +94,8 @@ package body Remote_Host is
          CCL_Metric_Bindings.Invoke (Binding, Argument, Reply);
       elsif CCL_Process_Bindings.Handles (Binding) then
          CCL_Process_Bindings.Invoke (Binding, Argument, Reply);
+      elsif CCL_Authority_Bindings.Handles (Binding) then
+         CCL_Authority_Bindings.Invoke (Binding, Argument, Reply);
       elsif CCL_Config_Bindings.Handles (Binding) then
          CCL_Config_Bindings.Invoke (Binding, Argument, Reply);
       elsif CCL_File_Bindings.Handles (Binding) then
@@ -118,6 +131,28 @@ package body Remote_Host is
    end Invoke;
 
    procedure Submit is new CCL.Sessions.Submit_With_Values (Context_Type, Invoke);
+   procedure Reevaluate is new CCL.Sessions.Reevaluate_With_Values (Context_Type, Invoke);
+
+   procedure Capture_Cell_Meta (Index : CCL.Sessions.History_Count) is
+      Sub   : CCL.Sessions.Submission;
+      Found : Boolean := False;
+   begin
+      Last_Cell := 0;
+      Last_Watch := CCL.Sessions.No_Watch;
+      Last_Eff := False;
+      Last_DCount := 0;
+      if Index = 0 then
+         return;
+      end if;
+      CCL.Sessions.Recall (Session, Index, Sub, Found);
+      if Found then
+         Last_Cell := Sub.Cell_ID;
+         Last_Watch := Sub.Watch;
+         Last_Eff := Sub.Effectful;
+         Last_DCount := Sub.Dep_Count;
+         Last_Deps := Sub.Deps;
+      end if;
+   end Capture_Cell_Meta;
 
    procedure Initialize (Success : out Boolean) is
       Error : CCL.Catalog.Catalog_Error;
@@ -134,6 +169,7 @@ package body Remote_Host is
       --  metrics.* (MET-002): read only, within the manifest's metrics scope.
       if Success then CCL_Metric_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Process_Bindings.Install (Catalog, Grants, Success); end if;
+      if Success then CCL_Authority_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_File_Bindings.Install (Catalog, Grants, Success); end if;
       if Success then CCL_Image_Bindings.Install (Catalog, Grants, Success); end if;
       if not Success then return; end if;
@@ -160,6 +196,7 @@ package body Remote_Host is
          if not Success then return; end if;
       end if;
       CCL.Sessions.Initialize (Session, Catalog);
+      Has_Here := False;
       Ready := True;
    end Initialize;
 
@@ -171,10 +208,67 @@ package body Remote_Host is
          Last_Result := CCL.Held_Texts.To_Text ("the remote session's CCL environment did not start");
          return;
       end if;
-      Submit (Session, Source, CCL.Sessions.Default_Fuel, Grants, Context, Outcome);
-      Succeeded := Outcome.Status = CCL.Language.Succeeded;
-      Last_Result := CCL.Held_Texts.To_Text (CCL.Sessions.Result_Image (Outcome));
+      if CCL.Reactive_Session.Is_Prelude_Help_Command (Source) then
+         Succeeded := True;
+         Capture_Cell_Meta (0);
+         Last_Result := CCL.Held_Texts.To_Text (CCL.Console_Prelude.Summary);
+         return;
+      end if;
+      declare
+         Lowered : constant String := CCL.Interactive.Lower (Source, Has_Here => Has_Here);
+      begin
+         Submit (Session, Lowered, CCL.Sessions.Default_Fuel, Grants, Context, Outcome);
+         Succeeded := Outcome.Status = CCL.Language.Succeeded;
+         if Succeeded and then Lowered'Length >= 12
+           and then Lowered (Lowered'First .. Lowered'First + 11) = "(define here"
+         then
+            Has_Here := True;
+         end if;
+         Capture_Cell_Meta (CCL.Sessions.Length (Session));
+         Last_Result := CCL.Held_Texts.To_Text (CCL.Sessions.Result_Image (Outcome));
+      end;
    end Evaluate;
+
+   procedure Reevaluate_Cell
+     (Cell_ID   : Positive;
+      Succeeded : out Boolean;
+      Changed   : out Boolean)
+   is
+      Idx      : constant CCL.Sessions.History_Count :=
+        (if Ready then CCL.Sessions.Index_Of_Cell (Session, Cell_ID) else 0);
+      Old_Sub  : CCL.Sessions.Submission;
+      Found    : Boolean := False;
+      Outcome  : CCL.Language.Interpretation_Result;
+      Reevaled : Boolean := False;
+   begin
+      Succeeded := False;
+      Changed := False;
+      if not Ready or else Idx = 0 then
+         Capture_Cell_Meta (0);
+         Last_Result := CCL.Held_Texts.To_Text ("cell %" & Positive'Image (Cell_ID) & " is no longer in session history");
+         return;
+      end if;
+      CCL.Sessions.Recall (Session, Idx, Old_Sub, Found);
+      Reevaluate (Session, Idx, CCL.Sessions.Default_Fuel, Grants, Context, Outcome, Reevaled);
+      if not Reevaled then
+         Capture_Cell_Meta (Idx);
+         Last_Result := CCL.Held_Texts.To_Text ("cell cannot be re-evaluated");
+         return;
+      end if;
+      Succeeded := Outcome.Status = CCL.Language.Succeeded;
+      Changed := (not Found) or else not CCL.Sessions.Same_Outcome_Value (Old_Sub.Outcome, Outcome);
+      Capture_Cell_Meta (Idx);
+      Last_Result := CCL.Held_Texts.To_Text (CCL.Sessions.Result_Image (Outcome));
+   end Reevaluate_Cell;
+
+   function Last_Cell_ID return Natural is (Last_Cell);
+
+   function Last_Watch_Kind return String is (CCL.Reactive_Session.Watch_Name (Last_Watch));
+
+   function Last_Effectful return Boolean is (Last_Eff);
+   function Last_Dep_Count return Natural is (Last_DCount);
+   function Last_Dep (Index : Positive) return Positive is
+     (if Index <= Last_DCount then Last_Deps (Index) else 1);
 
    function Result_Length return Natural is (CCL.Held_Texts.Length (Last_Result));
 

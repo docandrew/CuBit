@@ -47,7 +47,7 @@ procedure Main is
    package M     renames Install_Wizard_Model;
    package Keys  renames CuBit.Keys;
    use type IP.Install_State, IP.Install_Step, IP.Install_Outcome, IP.Start_Result,
-            IP.Identity_Proof;
+            IP.Identity_Proof, IP.Machine_Profile;
    use type M.Wizard_Step, M.Install_Mode, M.Boot_Splash_Mode, M.Secure_Boot_Policy;
 
    INITIAL_WIDTH    : constant Positive := 920;
@@ -86,6 +86,7 @@ procedure Main is
    CTRL_KBD_BASE     : constant CuBit.UI.Controls.Control_ID := 60;
    CTRL_TZ_BASE      : constant CuBit.UI.Controls.Control_ID := 80;
    CTRL_DISK_BASE    : constant CuBit.UI.Controls.Control_ID := 100;
+   CTRL_PROFILE_BASE : constant CuBit.UI.Controls.Control_ID := 120;
 
    Win      : CuBit.UI.App.Window;
    UI       : CuBit.UI.State.UI_State;
@@ -130,6 +131,7 @@ procedure Main is
    function Step_Name_Only (Step : M.Wizard_Step) return String is
      (case Step is
          when M.Step_Region     => "Region & Keyboard",
+         when M.Step_Profile    => "Machine Profile",
          when M.Step_Disk       => "Disk & Layout",
          when M.Step_Boot       => "Boot & Security",
          when M.Step_Review     => "Review & Confirm",
@@ -139,11 +141,19 @@ procedure Main is
    function Step_Subtitle (Step : M.Wizard_Step) return String is
      (case Step is
          when M.Step_Region     => "Choose your language, keyboard layout, and time zone.",
+         when M.Step_Profile    => "Choose the default Trust Zones and security posture for this machine.",
          when M.Step_Disk       => "Select a drive and disk layout.",
          when M.Step_Boot       => "Choose startup display and Secure Boot options.",
          when M.Step_Review     => "Review your settings before installing CuBitOS.",
          when M.Step_Installing => "Installing CuBitOS to the selected drive...",
          when M.Step_Complete   => "Installation complete.");
+
+   function Short_Profile (P : IP.Machine_Profile) return String is
+     (case P is
+         when IP.Profile_Personal    => "Personal (Home)",
+         when IP.Profile_Family      => "Family (3 Zones)",
+         when IP.Profile_Workstation => "Workstation (HW-Key)",
+         when IP.Profile_Server      => "Homelab / Server");
 
    function Short_Language (Idx : M.Language_Index) return String is
      (M.Locale_Tag (Idx));
@@ -283,6 +293,7 @@ procedure Main is
          Mode               => (if State.Mode = M.In_Place_Update
                                 then IP.In_Place_Update
                                 else IP.Fresh_Install),
+         Profile            => State.Profile,
          Length             => SOURCE_PAYLOAD'Length,
          Source             => [others => ' '],
          Locale_Length      => M.Locale_Tag (State.Language)'Length,
@@ -381,15 +392,15 @@ procedure Main is
    is
       Inner  : CuBit.UI.Rect;
       Y      : Natural;
-      Row_H  : constant Natural := 30;
-      Pill_S : constant Natural := 20;
+      Row_H  : constant Natural := 26;
+      Pill_S : constant Natural := 18;
    begin
       CuBit.UI.Widgets.Panel (C, Bounds, Colors, Inner, padding => 10);
 
       CuBit.UI.Widgets.Label
         (C, (x => Inner.x + 2, y => Inner.y, w => Inner.w - 4, h => 20),
          Colors, "SETUP STEPS", muted => True);
-      Y := Inner.y + 24;
+      Y := Inner.y + 22;
 
       for Step in M.Wizard_Step loop
          declare
@@ -409,30 +420,30 @@ procedure Main is
                CuBit.UI.Fill_Rect (C, Pill_R, COLOR_WHITE);
                CuBit.UI.Stroke_Rect (C, Pill_R, Colors.darkShadow, Colors.highlight);
                CuBit.UI.Draw_UI_Text
-                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y + 1,
+                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y,
                   Num_S, Colors.selection, COLOR_WHITE);
                CuBit.UI.Draw_UI_Text_Transparent
-                 (C, Text_X, Row_R.y + 6, Step_Name_Only (Step), Colors.selectionText);
+                 (C, Text_X, Row_R.y + 4, Step_Name_Only (Step), Colors.selectionText);
             elsif Is_Done then
                CuBit.UI.Fill_Rect (C, Pill_R, COLOR_DONE_BG);
                CuBit.UI.Stroke_Rect (C, Pill_R, Colors.highlight, Colors.darkShadow);
                CuBit.UI.Draw_UI_Text
-                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y + 1,
+                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y,
                   Num_S, COLOR_WHITE, COLOR_DONE_BG);
                CuBit.UI.Widgets.Label
-                 (C, (x => Text_X, y => Row_R.y + 5, w => Row_R.w - 38, h => 20),
+                 (C, (x => Text_X, y => Row_R.y + 3, w => Row_R.w - 38, h => 20),
                   Colors, Step_Name_Only (Step), muted => False);
             else
                Draw_Sunken_Box (C, Pill_R, Colors, Colors.panel);
                CuBit.UI.Draw_UI_Text
-                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y + 1,
+                 (C, Pill_R.x + (Pill_S - Num_W) / 2, Pill_R.y,
                   Num_S, Colors.muted, Colors.panel);
                CuBit.UI.Widgets.Label
-                 (C, (x => Text_X, y => Row_R.y + 5, w => Row_R.w - 38, h => 20),
+                 (C, (x => Text_X, y => Row_R.y + 3, w => Row_R.w - 38, h => 20),
                   Colors, Step_Name_Only (Step), muted => True);
             end if;
          end;
-         Y := Y + Row_H + 5;
+         Y := Y + Row_H + 4;
       end loop;
 
       --  Live Declarative Summary Card pinned to the bottom of the left rail
@@ -457,7 +468,7 @@ procedure Main is
          if Card_Y >= Y + 4 then
             Draw_Sunken_Box (C, Card_R, Colors, Colors.panel);
             Summary_Line ("LOCALE", Short_Language (State.Language) & " / " & Short_Keyboard (State.Keyboard));
-            Summary_Line ("TIME ZONE", Short_Timezone (State.Timezone));
+            Summary_Line ("PROFILE", Short_Profile (State.Profile));
             if State.Num_Disks > 0 then
                declare
                   D : M.Disk_Entry renames State.Disks (State.Selected_Disk);
@@ -588,6 +599,86 @@ procedure Main is
          end;
       end if;
    end Render_Step_Region;
+
+   procedure Render_Step_Profile
+     (C      : CuBit.UI.Canvas;
+      Area   : CuBit.UI.Rect;
+      Damage : CuBit.UI.Rect;
+      Colors : CuBit.UI.Theme)
+   is
+      Gap    : constant Natural := 10;
+      Top_H  : constant Natural := 166;
+      Top_R  : constant CuBit.UI.Rect := (x => Area.x, y => Area.y, w => Area.w, h => Top_H);
+      Det_Y  : constant Natural := Area.y + Top_H + Gap;
+      Det_H  : constant Natural := (if Area.y + Area.h > Det_Y then Area.y + Area.h - Det_Y else 170);
+      Det_R  : constant CuBit.UI.Rect := (x => Area.x, y => Det_Y, w => Area.w, h => Det_H);
+      In_P, In_D : CuBit.UI.Rect;
+      Res    : CuBit.UI.Widget_Result;
+      Sel    : Natural := IP.Machine_Profile'Pos (State.Profile);
+      Y      : Natural;
+
+      function Profile_Zones_Text (P : IP.Machine_Profile) return String is
+        (case P is
+            when IP.Profile_Personal    => "Home (Machine Owner, default quiet chrome)",
+            when IP.Profile_Family      => "Parent (Owner)  |  Member (Standard)  |  Guest (Ephemeral)",
+            when IP.Profile_Workstation => "Personal (Standard)  |  Work (Shielded)  |  Admin (HW-Key)",
+            when IP.Profile_Server      => "Owner (Ports 1-65535, depth 4)  |  Agent (Headless)");
+
+      function Profile_Auth_Text (P : IP.Machine_Profile) return String is
+        (case P is
+            when IP.Profile_Workstation => "Hardware Security Key + local presence + step-up confirm",
+            when others                 => "Password (upgradeable to Hardware Key anytime in Zones)");
+   begin
+      CuBit.UI.Widgets.Group_Box (C, Top_R, Colors, "How Will This Machine Be Used?", In_P, 8);
+      for P in IP.Machine_Profile loop
+         declare
+            Idx : constant Natural := IP.Machine_Profile'Pos (P);
+         begin
+            CuBit.UI.Widgets.Radio_Button
+              (C, UI, Controls, CTRL_PROFILE_BASE + CuBit.UI.Controls.Control_ID (Idx),
+               (x => In_P.x, y => In_P.y + Idx * 30, w => In_P.w, h => 24),
+               Damage, Colors, M.Profile_Name (P), Idx, Sel, Res);
+         end;
+      end loop;
+      if Sel <= IP.Machine_Profile'Pos (IP.Machine_Profile'Last) then
+         State.Profile := IP.Machine_Profile'Val (Sel);
+      end if;
+
+      CuBit.UI.Widgets.Group_Box (C, Det_R, Colors, "Trust Zone Posture Included", In_D, 10);
+      Y := In_D.y;
+      declare
+         Box_R : constant CuBit.UI.Rect := (x => In_D.x, y => Y, w => In_D.w, h => 42);
+      begin
+         Draw_Sunken_Box (C, Box_R, Colors, Colors.panel);
+         CuBit.UI.Widgets.Label
+           (C, (x => Box_R.x + 8, y => Box_R.y + 4, w => Box_R.w - 16, h => 34),
+            Colors, M.Profile_Summary (State.Profile), muted => False);
+      end;
+      Y := Y + 52;
+      if Y + 22 <= In_D.y + In_D.h then
+         CuBit.UI.Widgets.Key_Value
+           (C, (x => In_D.x, y => Y, w => In_D.w, h => 22),
+            Colors, "Boot Zones", Profile_Zones_Text (State.Profile));
+         Y := Y + 26;
+      end if;
+      if Y + 22 <= In_D.y + In_D.h then
+         CuBit.UI.Widgets.Key_Value
+           (C, (x => In_D.x, y => Y, w => In_D.w, h => 22),
+            Colors, "Admin Floor", Profile_Auth_Text (State.Profile));
+         Y := Y + 26;
+      end if;
+      if Y + 22 <= In_D.y + In_D.h then
+         CuBit.UI.Widgets.Key_Value
+           (C, (x => In_D.x, y => Y, w => In_D.w, h => 22),
+            Colors, "App Sandboxes", "Automatic shielded child zones for web & untrusted apps");
+         Y := Y + 26;
+      end if;
+      if Y + 22 <= In_D.y + In_D.h then
+         CuBit.UI.Widgets.Key_Value
+           (C, (x => In_D.x, y => Y, w => In_D.w, h => 22),
+            Colors, "Profile File", "@system/config/machine-profile.ccl");
+      end if;
+   end Render_Step_Profile;
 
    procedure Render_Partition_Bar
      (C      : CuBit.UI.Canvas;
@@ -860,6 +951,7 @@ procedure Main is
       CuBit.UI.Widgets.Group_Box (C, Sum_R, Colors, "Installation Summary", In_S, 10);
       Y := In_S.y;
       Row ("Region & Input", Short_Language (State.Language) & "  |  " & Short_Keyboard (State.Keyboard) & "  |  " & Short_Timezone (State.Timezone));
+      Row ("Machine Profile", M.Profile_Name (State.Profile));
       if State.Num_Disks > 0 then
          declare
             D      : M.Disk_Entry renames State.Disks (State.Selected_Disk);
@@ -1085,7 +1177,7 @@ procedure Main is
             elsif State.Installer_Online or else State.Install_Succeeded then CuBit.UI.Widgets.Badge_Good
             else CuBit.UI.Widgets.Badge_Neutral);
          B_W     : constant Natural := Natural'Max (116, CuBit.UI.UI_Text_Width (B_Label) + 20);
-         Step_S  : constant String := "Step " & Step_Num_Str (State.Step) & " of 6";
+         Step_S  : constant String := "Step " & Step_Num_Str (State.Step) & " of 7";
          Step_W  : constant Natural := Natural'Max (92, CuBit.UI.UI_Text_Width (Step_S) + 20);
          Step_X  : constant Natural := (if Full.w > Pad + Step_W then Full.w - Pad - Step_W else Pad);
          Sep_X   : constant Natural := Pad + B_W + 10;
@@ -1111,6 +1203,7 @@ procedure Main is
       --  from Controls and every selection updates the left-rail summary card.
       case State.Step is
          when M.Step_Region     => Render_Step_Region (C, Main_R, Full, Colors);
+         when M.Step_Profile    => Render_Step_Profile (C, Main_R, Full, Colors);
          when M.Step_Disk       => Render_Step_Disk (C, Main_R, Full, Colors);
          when M.Step_Boot       => Render_Step_Boot (C, Main_R, Full, Colors);
          when M.Step_Review     => Render_Step_Review (C, Main_R, Full, Colors);
@@ -1214,7 +1307,12 @@ procedure Main is
                      Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
                   end if;
                when Keys.Up =>
-                  if State.Step = M.Step_Disk and then State.Num_Disks > 0
+                  if State.Step = M.Step_Profile
+                    and then State.Profile > IP.Machine_Profile'First
+                  then
+                     State.Profile := IP.Machine_Profile'Pred (State.Profile);
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  elsif State.Step = M.Step_Disk and then State.Num_Disks > 0
                     and then State.Selected_Disk > 1
                   then
                      M.Select_Disk (State, State.Selected_Disk - 1);
@@ -1224,7 +1322,12 @@ procedure Main is
                      Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
                   end if;
                when Keys.Down =>
-                  if State.Step = M.Step_Disk and then State.Num_Disks > 0
+                  if State.Step = M.Step_Profile
+                    and then State.Profile < IP.Machine_Profile'Last
+                  then
+                     State.Profile := IP.Machine_Profile'Succ (State.Profile);
+                     Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  elsif State.Step = M.Step_Disk and then State.Num_Disks > 0
                     and then State.Selected_Disk < State.Num_Disks
                   then
                      M.Select_Disk (State, State.Selected_Disk + 1);

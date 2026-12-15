@@ -352,7 +352,7 @@ if [ -z "$TIMEOUT_SECONDS" ]; then
         desktop-launch)
             # Five launches and three closes; the driver quits when done.
             TIMEOUT_SECONDS=300 ;;
-        shutdown|acpi-shutdown)
+        shutdown|acpi-shutdown|ccl-remote-mtls)
             TIMEOUT_SECONDS=$SHUTDOWN_TIMEOUT_SECONDS ;;
         network-authority)
             TIMEOUT_SECONDS=$NETWORK_AUTHORITY_TIMEOUT_SECONDS ;;
@@ -990,7 +990,7 @@ with open(sys.argv[1], "wb") as f:
         ;;
     ccl-remote-mtls)
         # TLS 1.3 mTLS ccl-remote + Compositor Consent Card + Agent Trust Domain.
-        INIT_PROFILE="$ROOT_DIR/tests/headless/init-remote-screenshot.ccl"
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-ccl-remote-mtls.ccl"
         ;;
     service-switch|service-switch-reboot)
         # service-switch-reboot (--disk: the disk a service-switch run kept,
@@ -2968,6 +2968,12 @@ if [ -n "$INIT_PROFILE" ]; then
                 echo "write $MTLS_CERT_DIR/remote-ca.der tls/remote-ca.der"
                 echo "write $MTLS_CERT_DIR/remote-server.der tls/remote-server.der"
                 echo "write $MTLS_CERT_DIR/remote-server.key tls/remote-server.key"
+                echo "mkdir Assets"
+                echo "mkdir Assets/cubit-bridge"
+                for B_UI_FILE in index.html style.css bridge.js blueprint.js drc.js console.js highlight.js units.js; do
+                    echo "rm Assets/cubit-bridge/$B_UI_FILE"
+                    echo "write $ROOT_DIR/userspace/ccl/tools/cubit-bridge-ui/$B_UI_FILE Assets/cubit-bridge/$B_UI_FILE"
+                done
             } > "$MTLS_COMMANDS"
             debugfs -w -f "$MTLS_COMMANDS" "$TEMP_DISK" >/dev/null 2>&1
             rm -f "$MTLS_COMMANDS"

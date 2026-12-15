@@ -61,10 +61,10 @@ procedure Main is
    Accent_Vault_Test : constant Unsigned_32 := 16#00DC_2626#;
 
    Work_Spec_Cfg : constant Domain_Spec := Load_Fixture
-     ("(Trust_Zone label => ""Work"" principal => Zone_Principal.Standard_User template => false " &
+     ("(Trust_Zone label => ""Work"" principal => Zone_Principal.Standard_User template => false default => false " &
       "color => (Zone_RGB red => 22 green => 163 blue => 74) " &
       "storage => (Zone_Storage home => ""@system/domains/work"" rw => ""@system/work"" ro => """" ephemeral => false sys_ro => true) " &
-      "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128) " &
+      "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128 listen_first => 0 listen_last => 0) " &
       "unlock => (Zone_Unlock auth => Zone_Auth.Password presence => false confirm => false) " &
       "shielded => false debug => true subdomains => 2 rank => 0 " &
       "roles => ""desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"" " &
@@ -72,10 +72,10 @@ procedure Main is
       Seg_Work_Fixture);
 
    Web_Spec_Cfg : constant Domain_Spec := Load_Fixture
-     ("(Trust_Zone label => ""Web"" principal => Zone_Principal.Standard_User template => false " &
+     ("(Trust_Zone label => ""Web"" principal => Zone_Principal.Standard_User template => false default => false " &
       "color => (Zone_RGB red => 217 green => 119 blue => 6) " &
       "storage => (Zone_Storage home => ""@system/domains/web"" rw => ""@system/ladybird-profile"" ro => """" ephemeral => true sys_ro => true) " &
-      "network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64) " &
+      "network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64 listen_first => 0 listen_last => 0) " &
       "unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false) " &
       "shielded => true debug => false subdomains => 2 rank => 0 " &
       "roles => ""desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"" " &
@@ -83,10 +83,10 @@ procedure Main is
       Seg_Web_Fixture);
 
    Vault_Spec_Cfg : constant Domain_Spec := Load_Fixture
-     ("(Trust_Zone label => ""Vault"" principal => Zone_Principal.Standard_User template => false " &
+     ("(Trust_Zone label => ""Vault"" principal => Zone_Principal.Standard_User template => false default => false " &
       "color => (Zone_RGB red => 220 green => 38 blue => 38) " &
       "storage => (Zone_Storage home => ""@system/domains/vault"" rw => """" ro => """" ephemeral => false sys_ro => false) " &
-      "network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0) " &
+      "network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0 listen_first => 0 listen_last => 0) " &
       "unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true) " &
       "shielded => true debug => false subdomains => 0 rank => 2 " &
       "roles => ""desktop filesystem secrets hwkey config logstore clock file-picker launcher"" " &
@@ -94,10 +94,10 @@ procedure Main is
       Seg_Vault_Fixture);
 
    Agent_Spec_Cfg : constant Domain_Spec := Load_Fixture
-     ("(Trust_Zone label => ""Agent"" principal => Zone_Principal.Autonomous_Agent template => true " &
+     ("(Trust_Zone label => ""Agent"" principal => Zone_Principal.Autonomous_Agent template => true default => false " &
       "color => (Zone_RGB red => 124 green => 58 blue => 237) " &
       "storage => (Zone_Storage home => ""@system/users/agent"" rw => """" ro => ""@system/storehouse"" ephemeral => false sys_ro => true) " &
-      "network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32) " &
+      "network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32 listen_first => 0 listen_last => 0) " &
       "unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false) " &
       "shielded => false debug => false subdomains => 2 rank => 0 " &
       "roles => ""filesystem network-stack tls config secrets logstore clock llm log-observer process-observer"" " &
@@ -105,10 +105,10 @@ procedure Main is
       Seg_Agent_Fixture);
 
    SSO_Admin_Spec_Cfg : constant Domain_Spec := Load_Fixture
-     ("(Trust_Zone label => ""Ops-SSO"" principal => Zone_Principal.Admin_User template => false " &
+     ("(Trust_Zone label => ""Ops-SSO"" principal => Zone_Principal.Admin_User template => false default => false " &
       "color => (Zone_RGB red => 14 green => 116 blue => 144) " &
       "storage => (Zone_Storage home => ""@system/domains/ops"" rw => """" ro => """" ephemeral => false sys_ro => true) " &
-      "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128) " &
+      "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128 listen_first => 0 listen_last => 0) " &
       "unlock => (Zone_Unlock auth => Zone_Auth.Federated_MFA presence => false confirm => true) " &
       "shielded => false debug => true subdomains => 1 rank => 0 " &
       "roles => ""desktop filesystem network-stack process-manager config logstore clock snapshots-observer snapshots-control power-sources netmgr wifi device-manager disk-install acpi role:98 role:99"" " &
@@ -117,10 +117,10 @@ procedure Main is
       Auth_Floor => SSO_Admin_Policy);
 
    PW_Admin_Source : constant String :=
-     "(Trust_Zone label => ""Owner-PW"" principal => Zone_Principal.Machine_Owner template => false " &
+     "(Trust_Zone label => ""Owner-PW"" principal => Zone_Principal.Machine_Owner template => false default => false " &
      "color => (Zone_RGB red => 37 green => 99 blue => 235) " &
      "storage => (Zone_Storage home => ""@system/domains/owner"" rw => """" ro => """" ephemeral => false sys_ro => true) " &
-     "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128) " &
+     "network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128 listen_first => 0 listen_last => 0) " &
      "unlock => (Zone_Unlock auth => Zone_Auth.Password presence => false confirm => true) " &
      "shielded => false debug => true subdomains => 2 rank => 0 " &
      "roles => ""desktop filesystem network-stack config logstore clock snapshots-control power-sources wifi role:98 role:99"" " &
@@ -191,7 +191,8 @@ begin
       Ephemeral       => False,
       Quota_Bytes     => 0);
    Widen_Req.Network := (Profile => Standard_Outbound, Allow_LAN => True,
-                         Max_Connections => 512);
+                         Max_Connections => 512, Allow_Listen => True,
+                         Listen_Port_First => 1, Listen_Port_Last => 65535);
    Widen_Req.Allow_Debug_Observe := True;
    Widen_Req.Allow_Subdomains := True;
    Widen_Req.Subdomain_Budget := 5;
@@ -806,16 +807,98 @@ begin
                 and then Zone_Config.Safe_Place_Path ("@system/domains/custom"),
                 "Zone_Config rejects bare @system, traversal, double/trailing slashes, and non-@ paths");
          TZ.Decode
-           ("(Trust_Zone label => ""Bad"" principal => Zone_Principal.Standard_User template => false " &
+           ("(Trust_Zone label => ""Bad"" principal => Zone_Principal.Standard_User template => false default => false " &
             "color => (Zone_RGB red => 1 green => 2 blue => 3) " &
             "storage => (Zone_Storage home => ""@system"" rw => """" ro => """" ephemeral => false sys_ro => true) " &
-            "network => (Zone_Net profile => Zone_Network.None lan => true max_conn => 99) " &
+            "network => (Zone_Net profile => Zone_Network.None lan => true max_conn => 99 listen_first => 0 listen_last => 0) " &
             "unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false) " &
             "shielded => false debug => false subdomains => 0 rank => 0 roles => ""desktop"" categories => """")",
             Bad_Cfg, Dec_OK);
          Zone_Config.To_Domain_Spec (Bad_Cfg, 99, Bad_Kind, Bad_Spec, Bad_Accent, Val_OK);
          Check (Dec_OK and then not Val_OK,
                 "Zone_Config rejects Trust_Zone with home => @system");
+         declare
+            Owner_No_Sys_RO : Domain_Spec := SSO_Admin_Spec_Cfg;
+         begin
+            Owner_No_Sys_RO.Envelope.Storage.Allow_System_RO := False;
+            Check (Can_Browse_System_Volumes_RO (Machine_Owner, SSO_Admin_Spec_Cfg, SSO_Admin_Policy)
+                   and then Can_Browse_System_Volumes_RO (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy),
+                   "Machine_Owner and Admin_User satisfying Auth_Floor with Allow_System_RO may browse system volumes RO");
+            Check (not Can_Browse_System_Volumes_RO (Machine_Owner, Owner_No_Sys_RO, SSO_Admin_Policy)
+                   and then not Can_Browse_System_Volumes_RO (Machine_Owner, SSO_Admin_Spec_Cfg, Hardware_Key_Admin_Policy)
+                   and then not Can_Browse_System_Volumes_RO (Standard_User, SSO_Admin_Spec_Cfg, Password_Admin_Policy)
+                   and then not Can_Browse_System_Volumes_RO (Autonomous_Agent, SSO_Admin_Spec_Cfg, Password_Admin_Policy)
+                   and then not Can_Browse_System_Volumes_RO (Ephemeral_Guest, SSO_Admin_Spec_Cfg, Password_Admin_Policy),
+                   "Can_Browse_System_Volumes_RO denies non-admin principals, Allow_System_RO=False, and unmet Auth_Floor");
+         end;
+
+         --  Phase 3A/3B: Inbound listen ceilings, headless role stripping,
+         --  automatic shielded app sandboxes, and child relative subpaths.
+         declare
+            Srv_Parent : constant Network_Ceiling :=
+              (Profile => Standard_Outbound, Allow_LAN => True, Max_Connections => 128,
+               Allow_Listen => True, Listen_Port_First => 8000, Listen_Port_Last => 9000);
+            Sub_OK_Net : constant Network_Ceiling :=
+              (Profile => Standard_Outbound, Allow_LAN => False, Max_Connections => 32,
+               Allow_Listen => True, Listen_Port_First => 8080, Listen_Port_Last => 8080);
+            Sub_Wide_Net : constant Network_Ceiling :=
+              (Profile => Standard_Outbound, Allow_LAN => False, Max_Connections => 32,
+               Allow_Listen => True, Listen_Port_First => 80, Listen_Port_Last => 8080);
+            Sub_Disjoint : constant Network_Ceiling :=
+              (Profile => Standard_Outbound, Allow_LAN => False, Max_Connections => 32,
+               Allow_Listen => True, Listen_Port_First => 22, Listen_Port_Last => 22);
+            Att_Wide : constant Network_Ceiling := Attenuate_Network (Srv_Parent, Sub_Wide_Net);
+            Att_Disj : constant Network_Ceiling := Attenuate_Network (Srv_Parent, Sub_Disjoint);
+            Headless_Roles : constant Role_Set := Strip_Desktop_Roles (Work_Spec_Cfg.Envelope.Allowed_Roles);
+            App_Web_Spec : constant Domain_Spec :=
+              Attenuate_For_App_Isolation (Work_Spec_Cfg, Shielded_Web_App, 777);
+            App_Off_Spec : constant Domain_Spec :=
+              Attenuate_For_App_Isolation (Work_Spec_Cfg, Shielded_Offline_App, 778);
+         begin
+            Check (Network_Covered (Sub_OK_Net, Srv_Parent)
+                   and then not Network_Covered (Sub_Wide_Net, Srv_Parent)
+                   and then not Network_Covered (Sub_OK_Net, Web_Untrusted_Default.Envelope.Network),
+                   "Inbound listen port ranges require monotonic coverage");
+            Check (Att_Wide.Allow_Listen
+                   and then Att_Wide.Listen_Port_First = 8000
+                   and then Att_Wide.Listen_Port_Last = 8080
+                   and then not Att_Disj.Allow_Listen
+                   and then Att_Disj.Listen_Port_First = No_Port,
+                   "Attenuate_Network intersects listen port ranges and closes disjoint ranges");
+            Check (Roles_Covered (Headless_Roles, Work_Spec_Cfg.Envelope.Allowed_Roles)
+                   and then not Headless_Roles (Role_Desktop)
+                   and then not Headless_Roles (Role_Display)
+                   and then not Headless_Roles (Role_GPU)
+                   and then not Headless_Roles (Role_Mixer)
+                   and then not Headless_Roles (Role_File_Picker)
+                   and then Headless_Roles (Role_Filesystem)
+                   and then Headless_Roles (Role_Netstack),
+                   "Strip_Desktop_Roles removes GUI/audio roles while preserving service roles");
+            Check (Can_Spawn_Subdomain (Work_Spec_Cfg, App_Web_Spec)
+                   and then App_Web_Spec.Shielded
+                   and then App_Web_Spec.Envelope.Network.Profile = Public_Web_Only
+                   and then not App_Web_Spec.Envelope.Network.Allow_LAN
+                   and then not App_Web_Spec.Envelope.Network.Allow_Listen
+                   and then not App_Web_Spec.Envelope.Allowed_Roles (Role_Secrets)
+                   and then not App_Web_Spec.Envelope.Allowed_Roles (Role_Domain_Control)
+                   and then App_Web_Spec.Envelope.Storage.Root_Path.Depth = 3,
+                   "Attenuate_For_App_Isolation (Shielded_Web) produces valid shielded web child");
+            Check (Can_Spawn_Subdomain (Work_Spec_Cfg, App_Off_Spec)
+                   and then App_Off_Spec.Shielded
+                   and then App_Off_Spec.Envelope.Network.Profile = No_Network,
+                   "Attenuate_For_App_Isolation (Shielded_Offline) produces offline shielded child");
+            Check (Zone_Config.Safe_Relative_Subpath ("Shared/Dave")
+                   and then Zone_Config.Safe_Relative_Subpath ("Blog/public")
+                   and then Zone_Config.Safe_Relative_Subpath (".apps/ladybird")
+                   and then not Zone_Config.Safe_Relative_Subpath ("")
+                   and then not Zone_Config.Safe_Relative_Subpath ("/abs")
+                   and then not Zone_Config.Safe_Relative_Subpath ("@system/zones/home")
+                   and then not Zone_Config.Safe_Relative_Subpath ("Shared/../Secret")
+                   and then not Zone_Config.Safe_Relative_Subpath ("Shared//Dave")
+                   and then not Zone_Config.Safe_Relative_Subpath ("Shared/")
+                   and then not Zone_Config.Safe_Relative_Subpath ("."),
+                   "Zone_Config.Safe_Relative_Subpath validates child subpaths strictly");
+         end;
       end;
    end;
 

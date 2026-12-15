@@ -28,12 +28,16 @@ requests => [
 # "started", "a host paired", refusals: never the token or contents.
 (service "logstore" "logstore")
 (service "clock" "clock")
+# Live per-CPU busy ticks and host RAM telemetry (BRIDGE-002 M3).
+(Request.Publication "cpu-times")
 # (logs.recent "service"), (logs.minimum): read-only log observation.
 (service "log-observer" "log-observer")
 # metrics.*: the series store (MET-002), in the scope below.
 (service "metrics-observer" "series")
-# (proc.list), through procmgr's observer role.
+# (proc.list) & Trust Domain map, through procmgr's observer role.
 (service "process-observer" "process-observer")
+# Optional live Trust Domain lifecycle control (Pause/Resume/Wipe in Bridge).
+(service "domain-control" "domain-control")
 # Global non-secret Config read, never write/admin.
 (service "config" "config")
 (service "filesystem" "filesystem")
@@ -81,7 +85,7 @@ requests => [
 (service "gpu" "gpu-probe")
 (service "mixer" "mixer")]
 # ---- end DEVELOPMENT-ONLY ---------------------------------------------
-optional => ["series" "log-observer" "process-observer" "process-manager" "launch" "desktop" "display-capture"
+optional => ["series" "log-observer" "process-observer" "domain-control" "process-manager" "launch" "desktop" "display-capture"
   # DEVELOPMENT-ONLY (app replace), as above.
   "log-control" "lexicon" "installer" "wifi" "power" "llm" "secrets" "device-manager" "gpu-probe" "mixer"]
 scopes => [
@@ -101,6 +105,8 @@ scopes => [
 (filesystem [File_Right.Read] "@system/cubit-src")
 # mTLS 1.3 credentials (remote-ca.der, remote-server.der, remote-server.key).
 (filesystem [File_Right.Read] "@system/tls")
+# Static CuBit Bridge 4D Situation Room web UI bundle served over TLS 1.3.
+(filesystem [File_Right.Read] "@system/Assets/cubit-bridge")
 # ---- DEVELOPMENT-ONLY: app replace (SELF-002), as above ---------------
 # Each covers a shipped app's own declared scopes (at most 16 scopes a
 # manifest: hence whole volumes where one app reads a volume).
@@ -126,6 +132,6 @@ scopes => [
 # outlet asks for metrics.svc's publisher endpoint, which a launcher must
 # hold to pass on; declaring the outlet is how a program asks for it.
 outlets => [(Outlet "com.cubit-os.stdmetric" Element.Metric_Records)]
-# Builds; apps built here (procmgr asks "Allow app replacement").
-may_launch => [(Launch "ccl-build.app") (Launch "@system/work/generations/")]
+# Builds; apps built here; declarative Bridge supervised workloads.
+may_launch => [(Launch "ccl-build.app") (Launch "@system/work/generations/") (Launch "sleep.app") (Launch "ccl-vm.app")]
 parameters => (Parameter_Signature.Declared "Remote_Parameters"))

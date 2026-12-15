@@ -52,6 +52,7 @@ is
    use type DP.Network_Profile;
    use type SR.Role_Tier;
    use type TZ.Zone_Network_Value;
+   use type TZ.Zone_Port_Value;
 
    function To_DP_Tier (T : SR.Role_Tier) return DP.Role_Tier is
      (case T is
@@ -133,6 +134,28 @@ is
                    (for all I in Path'First .. Path'Last - 2 =>
                       not (Path (I) = '/' and then Path (I + 1) = '.'
                            and then Path (I + 2) = '/'))))
+   with Global => null;
+
+   --  Whether a relative sub-path under a parent Zone's storage root is safe
+   --  (e.g. "Shared/Dave", "Blog/public"): non-empty printable ASCII without
+   --  leading/trailing '/', '@', "..", "//", "/./", "./", or "/." so joining
+   --  Parent_Home & "/" & Sub can never escape Parent_Home.
+   function Safe_Relative_Subpath (Sub : String) return Boolean is
+     (Sub'Length >= 1
+      and then Sub (Sub'First) /= '/'
+      and then Sub (Sub'Last) /= '/'
+      and then Sub /= "."
+      and then (for all C of Sub => C in '!' .. '~' and then C /= '@')
+      and then (for all I in Sub'First .. Sub'Last - 1 =>
+                  not (Sub (I) = '.' and then Sub (I + 1) = '.')
+                  and then not (Sub (I) = '/' and then Sub (I + 1) = '/'))
+      and then (if Sub'Length >= 2 then
+                   not (Sub (Sub'First) = '.' and then Sub (Sub'First + 1) = '/')
+                   and then not (Sub (Sub'Last - 1) = '/' and then Sub (Sub'Last) = '.'))
+      and then (if Sub'Length >= 3 then
+                   (for all I in Sub'First .. Sub'Last - 2 =>
+                      not (Sub (I) = '/' and then Sub (I + 1) = '.'
+                           and then Sub (I + 2) = '/'))))
    with Global => null;
 
    --  Convert a decoded CCL Trust_Zone setting into a Domain_Spec, Principal_Kind,

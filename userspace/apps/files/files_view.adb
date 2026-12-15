@@ -118,14 +118,16 @@ package body Files_View is
    MAXIMUM_CLOSED_TABS : constant := 8;
    SEARCH_WIDTH : constant := 260;
    SEARCH_HEIGHT : constant := M.Compact_Row_Height;
-   MAXIMUM_PLACES : constant := 12;
+   MAXIMUM_PLACES : constant := 64;
    MAXIMUM_BOOKMARKS : constant := 16;
    MAXIMUM_RECENT : constant := 8;
-   --  Drawer rows carry what they lead to: a place, bookmark or recent
-   --  folder, by index above these bases.
+   --  Drawer rows carry what they lead to: a place, zone subfolder, bookmark,
+   --  recent folder, or the Aliases & Volumes inspector, by index above these bases.
    PLACE_VALUE : constant := 0;
-   BOOKMARK_VALUE : constant := 100;
-   RECENT_VALUE : constant := 200;
+   ZONE_SUB_VALUE : constant := 100;
+   BOOKMARK_VALUE : constant := 200;
+   RECENT_VALUE : constant := 300;
+   ALIASES_ACTION_VALUE : constant := 400;
    HISTORY_DEPTH : constant := 32;
    MAXIMUM_MESSAGE : constant := 120;
    MICROSECONDS_PER_SECOND : constant := 1_000_000;
@@ -273,6 +275,16 @@ package body Files_View is
    --  Something changed on it since: ask again.
    Volume_Stale : Boolean := False;
    Volume_Free, Volume_Total : Unsigned_64 := 0;
+   --  Canonical physical volume backing "@system" (from Queue_Describe_Volume).
+   System_Volume_Name : String (1 .. VD.Maximum_Name_Bytes) := [others => ' '];
+   System_Volume_Len : Natural range 0 .. VD.Maximum_Name_Bytes := 0;
+   Zone_Home_Index : Natural range 0 .. MAXIMUM_PLACES := 0;
+   --  Visible non-duplicate places shown in the Aliases & Volumes modal.
+   Aliases_Indices : array (1 .. MAXIMUM_PLACES) of Positive := [others => 1];
+   Aliases_Count : Natural range 0 .. MAXIMUM_PLACES := 0;
+   Aliases_Cursor : Natural := 1;
+   Aliases_List_Area : Rect := (others => 0);
+   ALIASES_ROW_HEIGHT : constant := 24;
 
    --  A status message, shown for MESSAGE_LIFETIME_US and then cleared.
    procedure Say (Text : String) is
@@ -374,10 +386,10 @@ package body Files_View is
    Popup : CuBit.UI.Popup_Menus.Popup_State;
    Menu_Side : Side := Left_Pane;
 
-   --  The modal prompt: confirming an operation, asking for a name, or
-   --  asking what to do about a name conflict.
+   --  The modal prompt: confirming an operation, asking for a name, asking
+   --  what to do about a name conflict, or inspecting path aliases & volumes.
    type Prompt_Kind is (No_Prompt, Confirm_Copy, Confirm_Move, Confirm_Delete, Ask_Folder_Name, Ask_New_Name,
-                        Ask_Conflict);
+                        Ask_Conflict, Show_Aliases);
    Prompt : Prompt_Kind := No_Prompt;
    Prompt_Side : Side := Left_Pane;
    Prompt_Policy : Files_Operations.Conflict_Policy := Files_Operations.Ask;
@@ -773,8 +785,9 @@ package body Files_View is
      (case Kind is
          when Files_Places.Live_Workspace => CuBit.UI.Icons.Folder,
          when Files_Places.Boot_Image => CuBit.UI.Icons.Archive_File,
-         when Files_Places.NVMe_Volume | Files_Places.ATA_Volume | Files_Places.Optical_Disc
-            | Files_Places.USB_Volume | Files_Places.Other_Volume => CuBit.UI.Icons.Drive);
+         when Files_Places.NVMe_Volume | Files_Places.UFS_Volume | Files_Places.ATA_Volume
+            | Files_Places.Optical_Disc | Files_Places.USB_Volume | Files_Places.Other_Volume =>
+              CuBit.UI.Icons.Drive);
 
    --  Pane Which starts at the first place (it had no folder, or the one it
    --  showed last cannot be opened); with no place at all it says so.
@@ -870,12 +883,24 @@ package body Files_View is
                         return Last_Slash > 0 and then Last_Dot > Last_Slash + 1 and then Last_Dot < S'Last;
                      end Is_Single_File_Grant;
 
+                     function Is_Hidden_System_Place (S : String) return Boolean is
+                        Rec_Head : constant String := "@system/Recovery";
+                     begin
+                        return S = Rec_Head
+                          or else (S'Length > Rec_Head'Length
+                                   and then S (S'First .. S'First + Rec_Head'Length - 1) = Rec_Head
+                                   and then S (S'First + Rec_Head'Length) = '/');
+                     end Is_Hidden_System_Place;
+
                      function Place_Icon (S : String) return CuBit.UI.Icons.Icon is
+                        Zone_Head : constant String := "@system/zones/";
                         Dom_Head  : constant String := "@system/domains/";
                         User_Head : constant String := "@system/users/";
                      begin
-                        if (S'Length > Dom_Head'Length
-                            and then S (S'First .. S'First + Dom_Head'Length - 1) = Dom_Head)
+                        if (S'Length > Zone_Head'Length
+                            and then S (S'First .. S'First + Zone_Head'Length - 1) = Zone_Head)
+                          or else (S'Length > Dom_Head'Length
+                                   and then S (S'First .. S'First + Dom_Head'Length - 1) = Dom_Head)
                           or else (S'Length > User_Head'Length
                                    and then S (S'First .. S'First + User_Head'Length - 1) = User_Head)
                         then
@@ -887,14 +912,20 @@ package body Files_View is
                         end if;
                      end Place_Icon;
                   begin
-                     if not Is_Single_File_Grant (Prefix) then
+                     if not Is_Single_File_Grant (Prefix) and then not Is_Hidden_System_Place (Prefix) then
                         DP.Set_Root (Prefix, Where, Done);
                         if Done then
                            Found := Found + 1;
-                           Insert_Place (State, Found, Files_Places.Caption (Prefix), Prefix,
-                                         Place_Icon (Prefix),
-                                         Effective_Rights => Rights_Mask,
-                                         Rights_Known => True);
+                           declare
+                              Base_Cap : constant String := Files_Places.Caption (Prefix);
+                              Cap      : constant String :=
+                                (if (Rights_Mask and 2) = 0 then Base_Cap & " (RO)" else Base_Cap);
+                           begin
+                              Insert_Place (State, Found, Cap, Prefix,
+                                            Place_Icon (Prefix),
+                                            Effective_Rights => Rights_Mask,
+                                            Rights_Known => True);
+                           end;
                            Listed_Places := Natural'Min (Found, Place_Count);
                            if not Has_First_Place then
                               Has_First_Place := True;
@@ -1003,6 +1034,26 @@ package body Files_View is
          Volume_Read_Only := (Item.Flags and VD.Read_Only) /= 0;
          Volume_Free := Item.Free_Blocks * Unsigned_64 (Item.Block);
          Volume_Total := Item.Total_Blocks * Unsigned_64 (Item.Block);
+         declare
+            Root : constant String := DP.Value (Volume_Of);
+         begin
+            if (Root = "@system/" or else Root = "@system") and then Item.Length > 0 then
+               declare
+                  Resolved : String (1 .. Item.Length);
+               begin
+                  for K in 1 .. Item.Length loop
+                     Resolved (K) := Character'Val (Item.Name (K));
+                  end loop;
+                  if System_Volume_Len /= Item.Length
+                    or else System_Volume_Name (1 .. System_Volume_Len) /= Resolved
+                  then
+                     System_Volume_Len := Item.Length;
+                     System_Volume_Name (1 .. System_Volume_Len) := Resolved;
+                     Rebuild_Shortcuts;
+                  end if;
+               end;
+            end if;
+         end;
       end if;
    end Take_Volume;
 
@@ -1179,15 +1230,126 @@ package body Files_View is
       return Result;
    end Make_Place;
 
+   function Has_System_Root_Place return Boolean is
+   begin
+      for K in 1 .. Place_Count loop
+         declare
+            P : constant String := DP.Value (Places (K).Where);
+         begin
+            if P = "@system" or else P = "@system/" then
+               return True;
+            end if;
+         end;
+      end loop;
+      return False;
+   end Has_System_Root_Place;
+
+   --  Avoid showing both "@system/" and its backing physical volume (e.g.
+   --  "@mem:0/" on live boot or "@ufs:0/") as duplicate Volumes entries.
+   function Is_Duplicate_System_Volume (Prefix : String) return Boolean is
+   begin
+      if System_Volume_Len = 0 or else not Has_System_Root_Place or else not Files_Places.Is_Root (Prefix) then
+         return False;
+      end if;
+      declare
+         Tag : constant String := "@" & System_Volume_Name (1 .. System_Volume_Len);
+      begin
+         return Prefix = Tag or else Prefix = Tag & "/";
+      end;
+   end Is_Duplicate_System_Volume;
+
+   function Effective_Place_Caption (K : Positive) return String is
+      P : constant String := DP.Value (Places (K).Where);
+   begin
+      if P = "@system" or else P = "@system/" then
+         declare
+            Base : constant String :=
+              Files_Places.System_Caption (System_Volume_Name (1 .. System_Volume_Len));
+         begin
+            if Places (K).Rights_Known and then (Places (K).Effective_Rights and 2) = 0 then
+               return Base & " (RO)";
+            end if;
+            return Base;
+         end;
+      end if;
+      return Places (K).Caption (1 .. Places (K).Caption_Length);
+   end Effective_Place_Caption;
+
    procedure Rebuild_Shortcuts is
       use CuBit.UI.Drawers;
+      Has_Zone_Items   : Boolean := False;
+      Has_Volume_Items : Boolean := False;
+      Added_Zone_Subs  : Boolean := False;
    begin
       Clear (Shortcuts);
-      Add_Section (Shortcuts, "Places");
+      Zone_Home_Index := 0;
+      Aliases_Count := 0;
+
       for K in 1 .. Place_Count loop
-         Add_Shortcut (Shortcuts, Places (K).Caption (1 .. Places (K).Caption_Length), Places (K).Picture,
-                       PLACE_VALUE + K);
+         declare
+            P : constant String := DP.Value (Places (K).Where);
+         begin
+            if Files_Places.Is_Root (P) then
+               if not Is_Duplicate_System_Volume (P) then
+                  Has_Volume_Items := True;
+               end if;
+            else
+               Has_Zone_Items := True;
+            end if;
+         end;
       end loop;
+
+      if Has_Zone_Items then
+         Add_Section (Shortcuts, "Zone");
+         for K in 1 .. Place_Count loop
+            declare
+               P : constant String := DP.Value (Places (K).Where);
+            begin
+               if not Files_Places.Is_Root (P) then
+                  Add_Shortcut (Shortcuts, Effective_Place_Caption (K), Places (K).Picture, PLACE_VALUE + K);
+                  if Aliases_Count < MAXIMUM_PLACES then
+                     Aliases_Count := Aliases_Count + 1;
+                     Aliases_Indices (Aliases_Count) := K;
+                  end if;
+                  if not Added_Zone_Subs and then Files_Places.Is_Zone_Home (P)
+                    and then (not Places (K).Rights_Known or else (Places (K).Effective_Rights and 2) /= 0)
+                  then
+                     Zone_Home_Index := K;
+                     Added_Zone_Subs := True;
+                     Add_Shortcut (Shortcuts, "Documents", CuBit.UI.Icons.Folder, ZONE_SUB_VALUE + 1);
+                     Add_Shortcut (Shortcuts, "Downloads", CuBit.UI.Icons.Folder, ZONE_SUB_VALUE + 2);
+                  end if;
+               end if;
+            end;
+         end loop;
+      end if;
+
+      if Has_Volume_Items or else Place_Count > 0 then
+         Add_Section (Shortcuts, "Volumes");
+         for K in 1 .. Place_Count loop
+            declare
+               P : constant String := DP.Value (Places (K).Where);
+            begin
+               if Files_Places.Is_Root (P) and then not Is_Duplicate_System_Volume (P) then
+                  Add_Shortcut (Shortcuts, Effective_Place_Caption (K), Places (K).Picture, PLACE_VALUE + K);
+                  if Aliases_Count < MAXIMUM_PLACES then
+                     Aliases_Count := Aliases_Count + 1;
+                     Aliases_Indices (Aliases_Count) := K;
+                  end if;
+               end if;
+            end;
+         end loop;
+         Add_Shortcut (Shortcuts, "Aliases & volumes...", CuBit.UI.Icons.Drive, ALIASES_ACTION_VALUE);
+      end if;
+
+      if Aliases_Count > 0 and then Aliases_Cursor > Aliases_Count then
+         Aliases_Cursor := Aliases_Count;
+      elsif Aliases_Count = 0 then
+         Aliases_Cursor := 0;
+      elsif Aliases_Cursor = 0 then
+         Aliases_Cursor := 1;
+      end if;
+
       Add_Section (Shortcuts, "Bookmarks" & (if Bookmark_Count = 0 and then Key_Text (Panes_Map, Bookmark_Folder)'Length > 0
                                              then "  (" & Key_Text (Panes_Map, Bookmark_Folder) & ")" else ""));
       for K in 1 .. Bookmark_Count loop
@@ -1601,6 +1763,11 @@ package body Files_View is
       Volume_Known := False;
       Volume_Stale := False;
       Volume_Of := Empty_Path;
+      System_Volume_Len := 0;
+      Zone_Home_Index := 0;
+      Aliases_Count := 0;
+      Aliases_Cursor := 1;
+      Drawer.Width := 17 * M.Base_Em;
       Places_Slot := (others => <>);
       Places_Known := False;
       Has_First_Place := False;
@@ -1813,25 +1980,28 @@ package body Files_View is
          end if;
       end loop;
       --  The active pane's volume, when it changes place or after changes.
+      --  Query Full_Path (P) rather than Root_Of (P) so confined Zones without
+      --  volume-root read rights still describe their volume via their Zone home.
       declare
          P : Pane_State renames State.Panes (State.Current).all;
          Root : constant String := Root_Of (P);
+         Probe : constant String := Full_Path (P);
          Sent, Done : Boolean;
       begin
-         if P.Load = Loaded and then Root'Length > 0 and then not Volume_Slot.Busy
+         if P.Load = Loaded and then Root'Length > 0 and then Probe'Length > 0 and then not Volume_Slot.Busy
            and then (DP.Value (Volume_Of) /= Root or else Volume_Stale)
          then
             Volume_Stale := False;
             declare
-               Bytes : Files_Listing.Name_Bytes (1 .. Root'Length);
+               Bytes : Files_Listing.Name_Bytes (1 .. Probe'Length);
             begin
                for K in Bytes'Range loop
-                  Bytes (K) := Character'Pos (Root (Root'First + K - 1));
+                  Bytes (K) := Character'Pos (Probe (Probe'First + K - 1));
                end loop;
                Files_Queue.Write_Arena (VOLUME_BASE, Bytes);
             end;
-            Submit ((Operation => FQ.Queue_Describe_Volume, Position => Root'Length,
-                     Length => Unsigned_64'Max (Root'Length, VD.Record_Bytes), Arena_Offset => VOLUME_BASE,
+            Submit ((Operation => FQ.Queue_Describe_Volume, Position => Probe'Length,
+                     Length => Unsigned_64'Max (Probe'Length, VD.Record_Bytes), Arena_Offset => VOLUME_BASE,
                      others => <>), Volume_Slot, 0, Sent);
             if Sent then
                DP.Set_Root (Root, Volume_Asked, Done);
@@ -2172,6 +2342,10 @@ package body Files_View is
                                         OPERATIONS_BASE, Now_Us);
             end if;
          when Ask_Conflict => null;
+         when Show_Aliases =>
+            if Aliases_Cursor in 1 .. Aliases_Count then
+               Go_To (State, State.Current, Places (Aliases_Indices (Aliases_Cursor)).Where, "");
+            end if;
       end case;
       Files_Queue.Flush;
       Dirty_All (State);
@@ -2280,6 +2454,27 @@ package body Files_View is
          return;
       end if;
       if Item.Kind = Key_Event then
+         if Prompt = Show_Aliases and then Aliases_Count > 0 then
+            case Item.Key is
+               when Keys.Up =>
+                  Aliases_Cursor := (if Aliases_Cursor > 1 then Aliases_Cursor - 1 else Aliases_Count);
+                  Dirty_All (State);
+                  return;
+               when Keys.Down | Keys.Tab =>
+                  Aliases_Cursor := (if Aliases_Cursor < Aliases_Count then Aliases_Cursor + 1 else 1);
+                  Dirty_All (State);
+                  return;
+               when Keys.Home =>
+                  Aliases_Cursor := 1;
+                  Dirty_All (State);
+                  return;
+               when Keys.End_Key =>
+                  Aliases_Cursor := Aliases_Count;
+                  Dirty_All (State);
+                  return;
+               when others => null;
+            end case;
+         end if;
          Maps.Find (Prompt_Map, Chord_Of (Item), Found, Chosen);
          if Found and then Enabled (Chosen) then
             Run_Prompt (State, Chosen);
@@ -2298,6 +2493,23 @@ package body Files_View is
             Prompt := No_Prompt;
          end if;
       elsif Item.Kind = Pointer_Event then
+         if Prompt = Show_Aliases and then Item.Action = Controls.Pointer_Press
+           and then Aliases_Count > 0 and then Point_In_Rect (Item.X, Item.Y, Aliases_List_Area)
+         then
+            declare
+               Row : constant Natural := (Item.Y - Aliases_List_Area.y) / ALIASES_ROW_HEIGHT + 1;
+            begin
+               if Row in 1 .. Aliases_Count then
+                  if Row = Aliases_Cursor then
+                     Accept_Prompt (State);
+                  else
+                     Aliases_Cursor := Row;
+                  end if;
+                  Dirty_All (State);
+                  return;
+               end if;
+            end;
+         end if;
          --  The dialog's buttons do what their keys do.
          Bars.Take_Chosen (Dialog_Bar, Map, Prompt_Map, Found, Chosen);
          if Found and then Enabled (Chosen) then
@@ -2412,6 +2624,7 @@ package body Files_View is
             Add (PM.ROOT, "Eject, closing open files", Eject_Closing_Files, not Eject_Slot.Busy);
          end if;
          Add (PM.ROOT, (if Drawer.Open then "Hide the drawer" else "Show the drawer"), Toggle_Drawer, Icon => True);
+         Add (PM.ROOT, "Aliases & volumes...", Show_Aliases, Icon => True);
       end if;
       PM.Open (Popup, Menu, X, Y, State.Bounds);
       Dirty (State, PM.Covered (Popup));
@@ -2528,6 +2741,12 @@ package body Files_View is
          when Sort_By_Modified => Set_Rule (State, Which, Files_Order.By_Modified);
          when Sort_By_Size => Set_Rule (State, Which, Files_Order.By_Size);
          when Toggle_Drawer => Drawer.Open := not Drawer.Open;
+         when Show_Aliases =>
+            Prompt := Show_Aliases;
+            Prompt_Side := Which;
+            if Aliases_Count > 0 and then Aliases_Cursor not in 1 .. Aliases_Count then
+               Aliases_Cursor := 1;
+            end if;
          when Files_Commands.Column_Command =>
             Toggle_Column
               (P, Column_Kind'Val (Column_Kind'Pos (Extension_Column)
@@ -3164,12 +3383,38 @@ package body Files_View is
                   if Row > 0 then
                      declare
                         Value : constant Natural := Shortcuts.Rows (Row).Value;
-                        Where : constant DP.Path :=
-                          (if Value > RECENT_VALUE then Recent (Value - RECENT_VALUE).Where
-                           elsif Value > BOOKMARK_VALUE then Bookmarks (Value - BOOKMARK_VALUE).Where
-                           else Places (Value - PLACE_VALUE).Where);
                      begin
-                        Go_To (State, State.Current, Where, "");
+                        if Value = ALIASES_ACTION_VALUE then
+                           Prompt := Show_Aliases;
+                           Prompt_Side := State.Current;
+                           if Aliases_Count > 0 and then Aliases_Cursor not in 1 .. Aliases_Count then
+                              Aliases_Cursor := 1;
+                           end if;
+                           Dirty_All (State);
+                        elsif Value in ZONE_SUB_VALUE + 1 .. ZONE_SUB_VALUE + 2 then
+                           if Zone_Home_Index in 1 .. Place_Count then
+                              declare
+                                 Sub : constant String :=
+                                   (if Value = ZONE_SUB_VALUE + 1 then "/Documents" else "/Downloads");
+                                 Target_Path : DP.Path;
+                                 Done : Boolean;
+                              begin
+                                 DP.Set_Root (DP.Value (Places (Zone_Home_Index).Where) & Sub, Target_Path, Done);
+                                 if Done then
+                                    Go_To (State, State.Current, Target_Path, "");
+                                 end if;
+                              end;
+                           end if;
+                        else
+                           declare
+                              Where : constant DP.Path :=
+                                (if Value > RECENT_VALUE then Recent (Value - RECENT_VALUE).Where
+                                 elsif Value > BOOKMARK_VALUE then Bookmarks (Value - BOOKMARK_VALUE).Where
+                                 else Places (Value - PLACE_VALUE).Where);
+                           begin
+                              Go_To (State, State.Current, Where, "");
+                           end;
+                        end if;
                      end;
                   end if;
                end;
@@ -3758,6 +4003,142 @@ package body Files_View is
 
    function Quoted (Text : String) return String is ('"' & Text & '"');
 
+   procedure Draw_Aliases_Dialog
+     (C : Canvas; Bounds : Rect; UI : CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
+   is
+      Colors : constant Theme := Current_Theme;
+      Line_H : constant Natural := UI_Text_Height + 6;
+      Alias_Box_H : constant Natural := 2 * Line_H + 12;
+      List_Rows : constant Natural := Natural'Max (1, Natural'Min (Aliases_Count, 10));
+      List_Box_H : constant Natural := List_Rows * ALIASES_ROW_HEIGHT + 4;
+      Btn_Row_H : Natural := M.Control_Height;
+      Want_W : constant Natural := Natural'Min (640, (if Bounds.w > 24 then Bounds.w - 24 else Bounds.w));
+      Want_H : constant Natural :=
+        PATH_HEIGHT + 12
+        + Line_H + Alias_Box_H + 12
+        + Line_H + List_Box_H + 10
+        + Line_H + 8
+        + Btn_Row_H + 2 * DIALOG_INSET;
+      Box_H : constant Natural := Natural'Min (Want_H, (if Bounds.h > 24 then Bounds.h - 24 else Bounds.h));
+      Box : constant Rect :=
+        (Bounds.x + (if Bounds.w > Want_W then (Bounds.w - Want_W) / 2 else 0),
+         Bounds.y + (if Bounds.h > Box_H then (Bounds.h - Box_H) / 2 else 0),
+         Want_W, Box_H);
+      Title_Bar : constant Rect := (Box.x + 2, Box.y + 2, (if Box.w > 4 then Box.w - 4 else 0), PATH_HEIGHT);
+      Inner : constant Canvas := With_Clip (C, Box);
+      Pad : constant Natural := 16;
+      Content_W : constant Natural := (if Box.w > 2 * Pad then Box.w - 2 * Pad else 0);
+      Y : Natural := Title_Bar.y + Title_Bar.h + 10;
+      Zone_Target : constant String :=
+        (if Zone_Home_Index in 1 .. Place_Count then DP.Value (Places (Zone_Home_Index).Where)
+         else "(none in this Zone)");
+      Sys_Target : constant String :=
+        (if System_Volume_Len > 0 then "@" & System_Volume_Name (1 .. System_Volume_Len)
+         else "(resolving...)");
+   begin
+      Dialog_Area := Box;
+      Fill_Rect (C, Box, Colors.face);
+      Stroke_Rect (C, Box, Colors.darkShadow, Colors.darkShadow);
+      if Box.w > 2 and then Box.h > 2 then
+         Stroke_Rect (C, (Box.x + 1, Box.y + 1, Box.w - 2, Box.h - 2), Colors.highlight, Colors.edge);
+      end if;
+      Fill_Vertical_Gradient (C, Title_Bar, Colors.activeTitleTop, Colors.activeTitleBottom);
+      Draw_UI_Text_Transparent (Inner, Title_Bar.x + TEXT_INSET, Title_Bar.y + (Title_Bar.h - UI_Text_Height) / 2,
+                                "Aliases & Volumes", Colors.selectionText);
+
+      --  Section 1: Path Aliases (3D sunken well)
+      Draw_UI_Text_Transparent (Inner, Box.x + Pad, Y, "Path Aliases", Colors.text);
+      Y := Y + Line_H;
+      declare
+         Well : constant Rect := (Box.x + Pad, Y, Content_W, Alias_Box_H);
+         Row_Y : Natural := Well.y + 6;
+      begin
+         Fill_Rect (Inner, Well, Colors.field);
+         Stroke_Rect (Inner, Well, Colors.shadow, Colors.highlight);
+         if Well.w > 2 and then Well.h > 2 then
+            Stroke_Rect (Inner, (Well.x + 1, Well.y + 1, Well.w - 2, Well.h - 2), Colors.darkShadow, Colors.edge);
+         end if;
+         Draw_UI_Text_Transparent (Inner, Well.x + 10, Row_Y, "@zone", Colors.accent);
+         Draw_UI_Text_Transparent (Inner, Well.x + 100, Row_Y, "->  " & Zone_Target, Colors.text);
+         Row_Y := Row_Y + Line_H;
+         Draw_UI_Text_Transparent (Inner, Well.x + 10, Row_Y, "@system", Colors.accent);
+         Draw_UI_Text_Transparent (Inner, Well.x + 100, Row_Y, "->  " & Sys_Target, Colors.text);
+      end;
+      Y := Y + Alias_Box_H + 12;
+
+      --  Section 2: Accessible Places & Volumes (selectable 3D sunken list)
+      Draw_UI_Text_Transparent (Inner, Box.x + Pad, Y, "Accessible Places & Volumes  (Up/Down, Enter to open)",
+                                Colors.text);
+      Y := Y + Line_H;
+      declare
+         List_Rect : constant Rect := (Box.x + Pad, Y, Content_W, List_Box_H);
+      begin
+         Aliases_List_Area := (List_Rect.x + 2, List_Rect.y + 2,
+                               (if List_Rect.w > 4 then List_Rect.w - 4 else 0),
+                               (if List_Rect.h > 4 then List_Rect.h - 4 else 0));
+         Fill_Rect (Inner, List_Rect, Colors.field);
+         Stroke_Rect (Inner, List_Rect, Colors.shadow, Colors.highlight);
+         if List_Rect.w > 2 and then List_Rect.h > 2 then
+            Stroke_Rect (Inner, (List_Rect.x + 1, List_Rect.y + 1, List_Rect.w - 2, List_Rect.h - 2),
+                         Colors.darkShadow, Colors.edge);
+         end if;
+         if Aliases_Count = 0 then
+            Draw_UI_Text_Transparent (Inner, List_Rect.x + 10, List_Rect.y + 6,
+                                      "(no accessible places in this Zone)", Colors.muted);
+         else
+            for Row in 1 .. Natural'Min (Aliases_Count, List_Rows) loop
+               declare
+                  Idx : constant Positive := Aliases_Indices (Row);
+                  Selected : constant Boolean := Row = Aliases_Cursor;
+                  Row_R : constant Rect :=
+                    (Aliases_List_Area.x, Aliases_List_Area.y + (Row - 1) * ALIASES_ROW_HEIGHT,
+                     Aliases_List_Area.w, ALIASES_ROW_HEIGHT);
+                  Text_Y : constant Natural := Row_R.y + (Row_R.h - UI_Text_Height) / 2;
+                  RW : constant Boolean :=
+                    not Places (Idx).Rights_Known or else (Places (Idx).Effective_Rights and 2) /= 0;
+                  Badge : constant String := (if RW then "RW" else "RO");
+                  Path_Str : constant String := DP.Value (Places (Idx).Where);
+                  Cap_Str : constant String := Effective_Place_Caption (Idx);
+                  FG : constant Color := (if Selected then Colors.selectionText else Colors.text);
+                  Mute_FG : constant Color := (if Selected then Colors.selectionText else Colors.muted);
+                  Badge_FG : constant Color :=
+                    (if Selected then Colors.selectionText
+                     elsif RW then Colors.accent
+                     else Colors.muted);
+               begin
+                  if Selected then
+                     Fill_Rect (Inner, Row_R, Colors.selection);
+                  elsif Row mod 2 = 0 then
+                     Fill_Rect (Inner, Row_R, Colors.panel);
+                  end if;
+                  Draw_UI_Text_Transparent (Inner, Row_R.x + 8, Text_Y, Badge, Badge_FG);
+                  Draw_UI_Text_Transparent (Inner, Row_R.x + 42, Text_Y, Path_Str, FG);
+                  if Row_R.w > 300 then
+                     Draw_UI_Text_Transparent (Inner, Row_R.x + 270, Text_Y, Cap_Str, Mute_FG);
+                  end if;
+               end;
+            end loop;
+         end if;
+      end;
+      Y := Y + List_Box_H + 8;
+
+      Draw_UI_Text_Transparent
+        (Inner, Box.x + Pad, Y,
+         "Protected: @system/secrets and other Zones are isolated even when @system is read-only.",
+         Colors.muted);
+
+      Bars.Clear (Dialog_Bar, DIALOG_FIRST, Bars.Plain_Style, Bars.Align_Right);
+      if Aliases_Count > 0 then
+         Bars.Add_Command (Dialog_Bar, Prompt_Accept);
+      end if;
+      Bars.Add_Command (Dialog_Bar, Prompt_Cancel);
+      Btn_Row_H := Bars.Height (Dialog_Bar, Prompt_Map, Box.w - 2 * DIALOG_INSET, Revealed_Now);
+      Bars.Draw (Inner, Map, Tips, Dialog_Bar, Prompt_Map,
+                 (Box.x + DIALOG_INSET, Box.y + Box.h - Btn_Row_H - DIALOG_INSET,
+                  Box.w - 2 * DIALOG_INSET, Btn_Row_H),
+                 Colors, UI.pointer, Revealed_Now, Now_Ms);
+   end Draw_Aliases_Dialog;
+
    procedure Draw_Dialog
      (State : View_State; C : Canvas; Bounds : Rect; UI : CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
    is
@@ -3775,7 +4156,8 @@ package body Files_View is
         (case Prompt is
             when Confirm_Copy => "Copy", when Confirm_Move => "Move", when Confirm_Delete => "Delete",
             when Ask_Folder_Name => "New folder", when Ask_New_Name => "Rename",
-            when Ask_Conflict => "Name conflict", when No_Prompt => "");
+            when Ask_Conflict => "Name conflict", when Show_Aliases => "Aliases & Volumes",
+            when No_Prompt => "");
       Line_1 : constant String :=
         (case Prompt is
             when Confirm_Copy => "Copy " & What & " to",
@@ -3784,7 +4166,7 @@ package body Files_View is
             when Ask_Folder_Name => "Name of the new folder in " & Full_Path (P) & ":",
             when Ask_New_Name => "New name:",
             when Ask_Conflict => Quoted (Files_Operations.Current) & " exists in the target.",
-            when No_Prompt => "");
+            when Show_Aliases | No_Prompt => "");
       Line_2 : constant String :=
         (case Prompt is
             when Confirm_Copy | Confirm_Move => Destination,
@@ -3805,6 +4187,10 @@ package body Files_View is
       Text_W : Natural;
       Y : Natural;
    begin
+      if Prompt = Show_Aliases then
+         Draw_Aliases_Dialog (C, Bounds, UI, Map);
+         return;
+      end if;
       --  Prepare button bars first so the modal dynamically resizes to fit wrapped rows.
       Bars.Clear (Dialog_Bar, DIALOG_FIRST, Bars.Plain_Style, Bars.Align_Right);
       if Prompt = Ask_Conflict then

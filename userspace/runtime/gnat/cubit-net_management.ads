@@ -33,7 +33,7 @@ package CuBit.Net_Management with Pure, SPARK_Mode is
    type Operation is
      (Configure, Set_DNS, Route_Add, Route_Delete, Interface_Next,
       Interface_Detail, Route_List, Ping, Watch, DHCP_Open, DHCP_Send,
-      DHCP_Await, Scan_Results, Name_Explain);
+      DHCP_Await, Scan_Results, Name_Explain, Socket_List);
    for Operation use
      (Configure        => 16#0430#,
       Set_DNS          => 16#0432#,
@@ -48,7 +48,8 @@ package CuBit.Net_Management with Pure, SPARK_Mode is
       DHCP_Send        => 16#043B#,
       DHCP_Await       => 16#043C#,
       Scan_Results     => 16#043D#,
-      Name_Explain     => 16#043E#);
+      Name_Explain     => 16#043E#,
+      Socket_List      => 16#043F#);
 
    function Label (Op : Operation) return Unsigned_32 is (Operation'Enum_Rep (Op));
 
@@ -65,7 +66,7 @@ package CuBit.Net_Management with Pure, SPARK_Mode is
          when DHCP_Open | DHCP_Send | Scan_Results | Name_Explain => 2,
          when Set_DNS => 3,
          when Ping => 3,
-         when Interface_Next | Interface_Detail | Route_List | Watch | DHCP_Await => 1);
+         when Interface_Next | Interface_Detail | Route_List | Watch | DHCP_Await | Socket_List => 1);
 
    --  Who may send it: the manager's badge, or any holder of netstack's
    --  endpoint (inspection only). Name_Explain is inspection like the
@@ -77,7 +78,7 @@ package CuBit.Net_Management with Pure, SPARK_Mode is
    --  Name_Explain: words 0 = the name's length, 1 = a grant of
    --  Net_Channel_Layout.Resolve_Page_Bytes (Net_Channel_Layout, "Name_Explain").
    function Manager_Only (Op : Operation) return Boolean is
-     (Op not in Interface_Next | Interface_Detail | Route_List | Scan_Results | Name_Explain);
+     (Op not in Interface_Next | Interface_Detail | Route_List | Scan_Results | Name_Explain | Socket_List);
 
    ---------------------------------------------------------------------------
    --  IPv4 words and the 16-byte address.
@@ -321,5 +322,37 @@ package CuBit.Net_Management with Pure, SPARK_Mode is
    subtype Message_Length is Natural range Minimum_Message .. Maximum_Message;
    DHCP_Client_Port : constant := 68;
    DHCP_Server_Port : constant := 67;
+
+   ---------------------------------------------------------------------------
+   --  Socket_List (inspection; BRIDGE-002 M3): live active TCP listeners,
+   --  TCP connections, and UDP channels in netstack.svc.
+   --  Request: word 0 = cursor (0 for start); caller lends 1 writable 4 KiB
+   --  page via CuBit.Memory_Loans.Call_Lending.
+   --  Reply: word 0 = records written, word 1 = total matching sockets,
+   --         word 2 = total netstack drops (TX deferred + UDP drops).
+   --  Packed 32-byte little-endian Socket_Record layout:
+   --     0.. 7  u64 owner PID
+   --     8..15  u64 owner Trust Domain word
+   --    16..19  u32 local IPv4 word (a | b<<8 | c<<16 | d<<24)
+   --    20..23  u32 remote IPv4 word
+   --    24..25  u16 local port
+   --    26..27  u16 remote port
+   --    28      u8  proto (6 = TCP, 17 = UDP)
+   --    29      u8  kind  (1 = LISTEN, 2 = CLIENT, 3 = SERVER)
+   --    30      u8  state (TCP state or channel status)
+   --    31      u8  reserved (0)
+   ---------------------------------------------------------------------------
+   Socket_Page_Bytes    : constant := 4_096;
+   Socket_Record_Bytes  : constant := 32;
+   Socket_Page_Records  : constant := Socket_Page_Bytes / Socket_Record_Bytes;
+   Sock_Pid_Off         : constant := 0;
+   Sock_Domain_Off      : constant := 8;
+   Sock_Local_IP_Off    : constant := 16;
+   Sock_Remote_IP_Off   : constant := 20;
+   Sock_Local_Port_Off  : constant := 24;
+   Sock_Remote_Port_Off : constant := 26;
+   Sock_Proto_Off       : constant := 28;
+   Sock_Kind_Off        : constant := 29;
+   Sock_State_Off       : constant := 30;
 
 end CuBit.Net_Management;

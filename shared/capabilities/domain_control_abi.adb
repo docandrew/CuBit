@@ -16,7 +16,8 @@ is
    function Net_Bits_To_Policy (Word : Unsigned_64) return Net_Access_Policy is
      ((Allow_Network     => (Word and Bit_Net_Allow) /= 0,
        Allow_LAN_RFC1918 => (Word and Bit_Net_LAN) /= 0,
-       Allow_DNS         => (Word and Bit_Net_DNS) /= 0));
+       Allow_DNS         => (Word and Bit_Net_DNS) /= 0,
+       Allow_Listen      => (Word and Bit_Net_Listen) /= 0));
 
    function Raw_To_Auth (Raw : Unsigned_64) return Wire_Auth_Level is
      (case Raw is
@@ -61,14 +62,14 @@ is
      (Length >= 3
       and then Is_Restricted_Domain (DI.From_Word (Words (0)))
       and then Net_Bits_Valid (Words (1))
-      and then Words (2) <= Unsigned_64 (Connection_Cap'Last));
+      and then Shift_Right (Words (2), 48) = 0);
 
    function Extract_Net_Ceiling (Words : Wire_Words) return Net_Ceiling_Spec is
-     ((Domain          => DI.From_Word (Words (0)),
-       Access_Policy   => Net_Bits_To_Policy (Words (1)),
-       Max_Connections => Connection_Cap (Words (2))))
-   with
-      Pre => Words (2) <= Unsigned_64 (Connection_Cap'Last);
+     ((Domain            => DI.From_Word (Words (0)),
+       Access_Policy     => Net_Bits_To_Policy (Words (1)),
+       Max_Connections   => Connection_Cap (Words (2) and 16#FFFF#),
+       Listen_Port_First => Port_Cap (Shift_Right (Words (2), 16) and 16#FFFF#),
+       Listen_Port_Last  => Port_Cap (Shift_Right (Words (2), 32) and 16#FFFF#)));
 
    function Valid_Secrets_Ceiling (Words : Wire_Words; Length : Natural) return Boolean is
      (Length >= 3
@@ -125,6 +126,7 @@ is
           Agent_Personal_RO => (Words (2) and Bit_Sto_Agent_Pers) /= 0,
           Segment_Id        => Unsigned_32 (Shift_Right (Words (2), 32) and 16#FFFF_FFFF#)),
        Shielded             => (Words (3) and Bit_Meta_Shielded) /= 0,
+       Headless             => (Words (3) and Bit_Meta_Headless) /= 0,
        Require_Hardware_Key => (Words (3) and Bit_Meta_HWKey) /= 0,
        Rank                 => Wire_Rank (Shift_Right (Words (3), 8) and 16#FF#),
        Subdomain_Budget     => Wire_Subdomain_Depth (Shift_Right (Words (3), 16) and 16#FF#),
@@ -282,15 +284,10 @@ is
 
    procedure Lemma_Net_Ceiling_Roundtrip (Spec : Net_Ceiling_Spec) is
       Enc : constant Encoded_Control := Encode_Net_Ceiling (Spec);
-      W2  : constant Unsigned_64 := Unsigned_64 (Spec.Max_Connections);
-      Dec : Net_Ceiling_Spec;
    begin
       DI.Lemma_From_To_Word (Spec.Domain);
-      pragma Assert (Enc.Words (2) = W2);
-      pragma Assert (Connection_Cap (W2) = Spec.Max_Connections);
       pragma Assert (Valid_Net_Ceiling (Enc.Words, Enc.Length));
-      Dec := Extract_Net_Ceiling (Enc.Words);
-      pragma Assert (Dec = Spec);
+      pragma Assert (Extract_Net_Ceiling (Enc.Words) = Spec);
    end Lemma_Net_Ceiling_Roundtrip;
 
    procedure Lemma_Secrets_Ceiling_Roundtrip (Spec : Secrets_Ceiling_Spec) is

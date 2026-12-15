@@ -13,6 +13,11 @@
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/")
     (filesystem [File_Right.Read] "@mem:0/")
+    (filesystem [File_Right.Read] "@boot/")
+    (filesystem [File_Right.Read] "@cd:0/")
+    (filesystem [File_Right.Read] "@nvme:1/")
+    (filesystem [File_Right.Read] "@ata:0/")
+    (filesystem [File_Right.Read] "@ufs:0/")
     # USB sticks (FS-034), read and written, and ejected (Eject needs write
     # access to the whole volume); by position until removable places are
     # named by label (@media, FS-033).

@@ -196,13 +196,39 @@ is
    Max_Domain_Connections : constant := 1_024;
    subtype Connection_Limit is Natural range 0 .. Max_Domain_Connections;
 
+   type Port_Number is range 0 .. 65_535;
+   No_Port : constant Port_Number := 0;
+
    type Network_Ceiling is record
-      Profile         : Network_Profile := No_Network;
-      Allow_LAN       : Boolean := False;
-      Max_Connections : Connection_Limit := 0;
+      Profile           : Network_Profile  := No_Network;
+      Allow_LAN         : Boolean          := False;
+      Max_Connections   : Connection_Limit := 0;
+      Allow_Listen      : Boolean          := False;
+      Listen_Port_First : Port_Number      := No_Port;
+      Listen_Port_Last  : Port_Number      := No_Port;
    end record;
 
    No_Network_Ceiling : constant Network_Ceiling := (others => <>);
+
+   function Listen_Range_Valid (N : Network_Ceiling) return Boolean is
+     (if N.Allow_Listen then
+         N.Profile /= No_Network
+         and then N.Listen_Port_First >= 1
+         and then N.Listen_Port_First <= N.Listen_Port_Last
+      else
+         N.Listen_Port_First = No_Port
+         and then N.Listen_Port_Last = No_Port);
+
+   function Listen_Covered (Child, Parent : Network_Ceiling) return Boolean is
+     (if Child.Allow_Listen then
+         Parent.Allow_Listen
+         and then Listen_Range_Valid (Child)
+         and then Listen_Range_Valid (Parent)
+         and then Child.Listen_Port_First >= Parent.Listen_Port_First
+         and then Child.Listen_Port_Last <= Parent.Listen_Port_Last
+      else
+         Child.Listen_Port_First = No_Port
+         and then Child.Listen_Port_Last = No_Port);
 
    function Profile_Covered (Child, Parent : Network_Profile) return Boolean is
      (Child = No_Network
@@ -214,12 +240,39 @@ is
      (Profile_Covered (Child.Profile, Parent.Profile)
       and then (if Child.Allow_LAN then Parent.Allow_LAN)
       and then (if Child.Profile = No_Network then
-                   not Child.Allow_LAN and then Child.Max_Connections = 0)
-      and then Child.Max_Connections <= Parent.Max_Connections);
+                   not Child.Allow_LAN
+                   and then Child.Max_Connections = 0
+                   and then not Child.Allow_Listen
+                   and then Child.Listen_Port_First = No_Port
+                   and then Child.Listen_Port_Last = No_Port)
+      and then Child.Max_Connections <= Parent.Max_Connections
+      and then Listen_Covered (Child, Parent));
 
    function Attenuate_Network (Parent, Requested : Network_Ceiling) return Network_Ceiling
    with
-      Post => Network_Covered (Attenuate_Network'Result, Parent);
+      Post => Network_Covered (Attenuate_Network'Result, Parent)
+              and then (if not Requested.Allow_LAN then
+                           not Attenuate_Network'Result.Allow_LAN)
+              and then (if not Requested.Allow_Listen then
+                           not Attenuate_Network'Result.Allow_Listen)
+              and then (if Requested.Profile = No_Network then
+                           Attenuate_Network'Result.Profile = No_Network);
+
+   --  Strip all interactive Desktop/Display/GPU/Audio roles when spawning a
+   --  headless child service or share Zone (Phase 3B).
+   function Strip_Desktop_Roles (Roles : Role_Set) return Role_Set is
+     ([for R in Service_Role_Index =>
+         Roles (R)
+         and then R /= Role_Desktop
+         and then R /= Role_Display
+         and then R /= Role_GPU
+         and then R /= Role_Mixer
+         and then R /= Role_Mixer_Control
+         and then R /= Role_File_Picker
+         and then R /= Role_Launcher])
+   with
+      Post => Roles_Covered (Strip_Desktop_Roles'Result, Roles)
+              and then not Strip_Desktop_Roles'Result (Role_Desktop);
 
    ---------------------------------------------------------------------------
    --  3. The 3-part Domain_Envelope (DP-1)
@@ -425,6 +478,18 @@ is
       and then (if Auth_Floor.Require_Recent_Confirm then
                    Target_Spec.Unlock_Claims.Require_Recent_Confirm));
 
+   --  Whether a Trust Domain may browse attached system volumes read-only
+   --  (@system, @mem:0, @boot, @cd:0, etc.). Requires Allow_System_RO plus
+   --  admin-role eligibility under Auth_Floor; filesystem.svc still hard-denies
+   --  @system/secrets and cross-zone paths under @system/zones/<other>.
+   function Can_Browse_System_Volumes_RO
+     (Target_Kind : Principal_Kind;
+      Target_Spec : Domain_Spec;
+      Auth_Floor  : Admin_Auth_Policy) return Boolean
+   is
+     (Target_Spec.Envelope.Storage.Allow_System_RO
+      and then Can_Delegate_Admin_Roles (Target_Kind, Target_Spec, Auth_Floor));
+
    --  Role-number-blind Trust-Domain session & boot admission (CTX-002):
    --  * Tier comes dynamically from the service's signed manifest / catalog
    --    (supporting dynamically installed hardware drivers & services);
@@ -523,6 +588,44 @@ is
    ---------------------------------------------------------------------------
    --  5. Default everyday presets ("computing without fear")
    ---------------------------------------------------------------------------
+   --  Automatic per-app shielded child-domain attenuation (Phase 3A):
+   --  an executable declaring Shielded_Web or Shielded_Offline launches inside
+   --  an isolated child Trust Domain under whichever Zone started it, with
+   --  no LAN access, no inbound listen ports, no admin/secrets/debug roles,
+   --  and storage narrowed strictly beneath the parent Zone.
+   type App_Isolation_Mode is
+     (No_App_Isolation,
+      Shielded_Web_App,
+      Shielded_Offline_App);
+
+   App_Sandbox_Allowed_Roles : constant Role_Set :=
+     [Role_Desktop | Role_Display | Role_GPU | Role_Filesystem | Role_Netstack
+      | Role_TLS | Role_Mixer | Role_Config | Role_Logstore | Role_Clock
+      | Role_Lexicon | Role_File_Picker | Role_Printer => True,
+      others => False];
+
+   function Attenuate_For_App_Isolation
+     (Parent  : Domain_Spec;
+      Mode    : App_Isolation_Mode;
+      App_Seg : Path_Segment_Id) return Domain_Spec
+   with
+      Pre  => Mode /= No_App_Isolation
+              and then Parent.Envelope.Allow_Subdomains
+              and then Parent.Envelope.Subdomain_Budget > 0
+              and then App_Seg /= No_Segment
+              and then (if Parent.Envelope.Storage.Has_Root then
+                           Path_Valid (Parent.Envelope.Storage.Root_Path)
+                           and then Parent.Envelope.Storage.Root_Path.Depth < Max_Path_Segments),
+      Post => Can_Spawn_Subdomain (Parent, Attenuate_For_App_Isolation'Result)
+              and then Attenuate_For_App_Isolation'Result.Shielded
+              and then not Attenuate_For_App_Isolation'Result.Envelope.Network.Allow_LAN
+              and then not Attenuate_For_App_Isolation'Result.Envelope.Network.Allow_Listen
+              and then not Attenuate_For_App_Isolation'Result.Envelope.Allow_Debug_Observe
+              and then not Attenuate_For_App_Isolation'Result.Envelope.Allowed_Roles (Role_Domain_Control)
+              and then not Attenuate_For_App_Isolation'Result.Envelope.Allowed_Roles (Role_Secrets)
+              and then (if Mode = Shielded_Offline_App then
+                           Attenuate_For_App_Isolation'Result.Envelope.Network.Profile = No_Network);
+
    Web_Untrusted_Default : constant Domain_Spec :=
      (Envelope =>
         (Kinds               => [SL.Service | SL.Offerable_Self | SL.Render
@@ -538,7 +641,8 @@ is
                                  Allow_Write => True, Allow_System_RO => True,
                                  Ephemeral => True, Quota_Bytes => 0),
          Network             => (Profile => Public_Web_Only, Allow_LAN => False,
-                                 Max_Connections => 64),
+                                 Max_Connections => 64, Allow_Listen => False,
+                                 Listen_Port_First => No_Port, Listen_Port_Last => No_Port),
          Allow_Debug_Observe => False,
          Allow_Subdomains    => True,
          Subdomain_Budget    => 2),
@@ -559,7 +663,9 @@ is
                                  Allow_Write => False, Allow_System_RO => False,
                                  Ephemeral => True, Quota_Bytes => 0),
          Network             => (Profile => No_Network, Allow_LAN => False,
-                                 Max_Connections => 0),
+                                 Max_Connections => 0, Allow_Listen => False,
+                                 Listen_Port_First => No_Port,
+                                 Listen_Port_Last => No_Port),
          Allow_Debug_Observe => False,
          Allow_Subdomains    => False,
          Subdomain_Budget    => 0),

@@ -1434,27 +1434,23 @@ package body CCL_Console_View is
                      end;
                   end loop;
                   if Live_Count < MAXIMUM_LIVE_CELLS then
-                     if Added_Entry.Watch = CCL.Sessions.Watch_FS_Path then
-                        Auto_Live := True;
-                        Auto_Interval := 0;
-                        Auto_Due := Interfaces.Unsigned_64'Last;
-                        if Added_Entry.Watch_Length > 0 then
+                     declare
+                        Spec : constant CCL.Reactive_Session.Auto_Live_Spec :=
+                          CCL.Reactive_Session.Classify_Auto_Live (Added_Entry.Watch, Has_Live_Parent);
+                     begin
+                        Auto_Live := Spec.Live;
+                        Auto_Interval := Spec.Interval_Ms;
+                        Auto_Due :=
+                          (if not Spec.Live or else Spec.Event_Driven or else Spec.Interval_Ms = 0
+                           then Interfaces.Unsigned_64'Last
+                           else Finished + Spec.Interval_Ms);
+                        if Added_Entry.Watch = CCL.Sessions.Watch_FS_Path
+                          and then Added_Entry.Watch_Length > 0
+                        then
                            CCL_FS_Watches.Ensure_Watched
                              (Added_Entry.Watch_Target (1 .. Added_Entry.Watch_Length));
                         end if;
-                     elsif Added_Entry.Watch = CCL.Sessions.Watch_Stream then
-                        Auto_Live := True;
-                        Auto_Interval := 0;
-                        Auto_Due := Interfaces.Unsigned_64'Last;
-                     elsif Added_Entry.Watch in CCL.Sessions.Watch_Logs | CCL.Sessions.Watch_Processes then
-                        Auto_Live := True;
-                        Auto_Interval := 2_000;
-                        Auto_Due := Finished + 2_000;
-                     elsif Has_Live_Parent then
-                        Auto_Live := True;
-                        Auto_Interval := 0;
-                        Auto_Due := Interfaces.Unsigned_64'Last;
-                     end if;
+                     end;
                   end if;
                end if;
                State.Meta (After) :=
@@ -6640,7 +6636,7 @@ package body CCL_Console_View is
       Outcome : CCL.Language.Interpretation_Result;
       Reevaluated : Boolean;
       Now : Interfaces.Unsigned_64 := Now_Ms;
-      Changed : array (1 .. CCL.Sessions.Maximum_History) of Boolean := [others => False];
+      Changed : CCL.Reactive_Session.Changed_Flags := [others => False];
       Propagated : array (1 .. CCL.Sessions.Maximum_History) of Boolean := [others => False];
       Any_New : Boolean := False;
    begin
@@ -6725,42 +6721,14 @@ package body CCL_Console_View is
       end loop;
 
       --  Pass 2: O(|V_dirty| + |E_dirty|) diamond-safe Kahn topological
-      --  propagation via CCL.DAG_Scheduler with value-equality early cut-off!
+      --  propagation via shared CCL.Reactive_Session with value-equality cut-off.
       if Any_New then
          declare
-            Roots : DAG.Node_List (1 .. CCL.Sessions.Maximum_History) := [others => 1];
-            Root_Count : DAG.Node_Count := 0;
             Order : DAG.Node_List (1 .. CCL.Sessions.Maximum_History) := [others => 1];
             Order_Count : DAG.Node_Count := 0;
-            Added : Boolean;
          begin
-            DAG.Clear (State.DAG_Index);
-            for J in 1 .. Count loop
-               if Changed (J) then
-                  Root_Count := Root_Count + 1;
-                  Roots (Root_Count) := J;
-               end if;
-               declare
-                  E : CCL.Sessions.Submission;
-                  Found : Boolean;
-               begin
-                  CCL.Sessions.Recall (State.Session, J, E, Found);
-                  if Found and then not E.Deleted then
-                     for D in 1 .. E.Dep_Count loop
-                        declare
-                           U : constant CCL.Sessions.History_Count :=
-                             CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
-                        begin
-                           if U in 1 .. Count then
-                              DAG.Add_Dependency (State.DAG_Index, U, J, Added);
-                           end if;
-                        end;
-                     end loop;
-                  end if;
-               end;
-            end loop;
-
-            DAG.Plan_Downstream (State.DAG_Index, Roots, Root_Count, Order, Order_Count);
+            CCL.Reactive_Session.Build_And_Plan_Downstream
+              (State.Session, State.DAG_Index, Changed, Order, Order_Count);
 
             for K in 1 .. Order_Count loop
                declare
@@ -6770,17 +6738,9 @@ package body CCL_Console_View is
                   Upstream_Actually_Changed : Boolean := False;
                begin
                   CCL.Sessions.Recall (State.Session, J, E, Found);
-                  if Found and then not E.Deleted then
-                     for D in 1 .. E.Dep_Count loop
-                        declare
-                           U : constant CCL.Sessions.History_Count :=
-                             CCL.Sessions.Index_Of_Cell (State.Session, E.Deps (D));
-                        begin
-                           if U in 1 .. Count and then Changed (U) then
-                              Upstream_Actually_Changed := True;
-                           end if;
-                        end;
-                     end loop;
+                  if Found then
+                     Upstream_Actually_Changed :=
+                       CCL.Reactive_Session.Has_Changed_Upstream (State.Session, E, Changed);
                   end if;
                   if Upstream_Actually_Changed then
                      Propagated (J) := True;

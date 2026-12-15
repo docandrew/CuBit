@@ -27,7 +27,7 @@ package body Files_Commands is
          when Copy => "Copy", when Move => "Move", when Rename => "Rename", when New_Folder => "Folder",
          when Delete => "Delete", when Quit => "Quit", when Sort_By_Name => "Name",
          when Sort_By_Extension => "Extension", when Sort_By_Modified => "Modified", when Sort_By_Size => "Size",
-         when Toggle_Drawer => "Places", when Bookmark_Folder => "Bookmark", when Bookmark_Entry => "Bookmark",
+         when Toggle_Drawer => "Places", when Show_Aliases => "Aliases", when Bookmark_Folder => "Bookmark", when Bookmark_Entry => "Bookmark",
          when Open_In_Other_Pane => "Open there", when Context_Menu => "Menu", when Columns_Menu => "Columns",
          when Copy_Entry_Names => "Copy names", when Copy_Entry_Paths => "Copy paths",
          when Eject_Volume => "Eject", when Eject_Closing_Files => "Eject, closing files", when Show_Extension => "Ext",
@@ -48,7 +48,7 @@ package body Files_Commands is
          when Rename => "Rename", when New_Folder => "New folder", when Delete => "Delete",
          when Quit => "Quit", when Single_Pane => "One pane or all", when History_Back => "Back",
          when History_Forward => "Forward", when Parent_Folder => "Up to the parent folder",
-         when Toggle_Drawer => "Places", when Columns_Menu => "Columns", when New_Tab => "New tab",
+         when Toggle_Drawer => "Places", when Show_Aliases => "Path aliases and attached volumes", when Columns_Menu => "Columns", when New_Tab => "New tab",
          when Add_Pane => "Add a pane", when Toggle_Left_Pane => "Show or hide the left pane",
          when Toggle_Right_Pane => "Show or hide the right pane", when Sort_By_Name => "Sort by name",
          when Sort_By_Extension => "Sort by extension", when Sort_By_Modified => "Sort by modified",
@@ -74,7 +74,7 @@ package body Files_Commands is
          when View => IC.Document_File, when New_Tab => IC.New_Tab, when Add_Pane => IC.Add_Pane,
          when Single_Pane => IC.Close, when Rename => IC.Rename, when Open_Entry => IC.Folder,
          when Bookmark_Folder | Bookmark_Entry => IC.Favorites,
-         when Eject_Volume | Eject_Closing_Files => IC.Drive,
+         when Eject_Volume | Eject_Closing_Files | Show_Aliases => IC.Drive,
          when others => IC.File);
 
    function Panes return Files_Keymaps.Map.Binding_List is
@@ -102,7 +102,7 @@ package body Files_Commands is
       (+Keys.F8, Delete), (+Keys.Delete, Delete), (+Keys.F10, Quit),
       (Keys.Ctrl + Keys.F3, Sort_By_Name), (Keys.Ctrl + Keys.F4, Sort_By_Extension),
       (Keys.Ctrl + Keys.F5, Sort_By_Modified), (Keys.Ctrl + Keys.F6, Sort_By_Size),
-      (Keys.Ctrl + Keys.B, Toggle_Drawer), (Keys.Ctrl + Keys.D, Bookmark_Folder),
+      (Keys.Ctrl + Keys.B, Toggle_Drawer), (Keys.Ctrl + Keys.L, Show_Aliases), (Keys.Ctrl + Keys.D, Bookmark_Folder),
       (Keys.Shift + Keys.F10, Context_Menu), (+Keys.Menu, Context_Menu),
       (+Keys.F12, Toggle_Overlay), (Keys.Ctrl + Keys.F12, Toggle_Key_Bar)];
 

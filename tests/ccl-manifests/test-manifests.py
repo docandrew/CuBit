@@ -792,7 +792,7 @@ class Manifests(unittest.TestCase):
             self.reject(source.replace('read write create', rights), diagnostic='INVALID_ACCESS_RIGHTS')
         self.reject(source[:-1] + ' (filesystem-scope (rights read) "@mem:0/work"))',
                     diagnostic='DUPLICATE_SCOPE')
-        many = ''.join(f'(filesystem-scope (rights read) "p{i}")' for i in range(17))
+        many = ''.join(f'(filesystem-scope (rights read) "p{i}")' for i in range(65))
         self.reject(SOURCE[:-2] + many + ')', diagnostic='TOO_MANY_SCOPES')
 
     def test_keyword_stream_form_is_gone(self):
@@ -2000,6 +2000,21 @@ class Manifests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         _, entries = self.startup(self.sections(result.stdout)['.cubit.startup'])
         self.assertEqual([name for name, *_ in entries], ['desktop'])
+
+    def test_zone_isolation_encoded_in_access_header(self):
+        """Phase 3A: Zone_Isolation on App_Presentation encodes into .cubit.access byte 14."""
+        catalog = (ROOT / 'userspace/ccl/catalogs/native-runtime-services.ccl').read_text()
+        for iso, expected in (('Shielded_Web', 1), ('Shielded_Offline', 2)):
+            source = (
+                '(Executable_Manifest identity => "com.cubit-os.iso-test" version => "0.1.0" '
+                f'app => (App_Declaration.Declared (App_Presentation name => "Iso" isolation => Zone_Isolation.{iso})) '
+                'requests => [(service "desktop" "desktop")])'
+            )
+            result = self.compile(source, catalog)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            access = self.sections(result.stdout)['.cubit.access']
+            self.assertEqual(access[:4], b'CACC')
+            self.assertEqual(access[14], expected)
 
 if __name__ == '__main__':
     unittest.main()

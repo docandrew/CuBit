@@ -319,6 +319,9 @@ package body Remote_TLS is
 
    function Is_Enabled return Boolean is (TLS_Active);
 
+   function Peer_Authenticated return Boolean is
+     (TLS_Active and then Session_Open and then Peer_Captured and then Peer_Name_Len > 0);
+
    function Peer_Name return String is
      (if Peer_Name_Len = 0 then "" else Peer_Name_Buf (1 .. Peer_Name_Len));
 
@@ -417,7 +420,12 @@ package body Remote_TLS is
       Cfg.Versions := SPARKTLS.TLS_1_3_Only;
       Cfg.Verify_Mode := SPARKTLS.Mode_RFC5280;
       Cfg.Request_Client_Cert := True;
-      Cfg.Require_Client_Cert := True;
+      --  Allow zero-install browsers without a client cert to complete TLS 1.3
+      --  so Bridge_HTTP can serve ONLY the read-only static UI allowlist and
+      --  Consent-Card enrollment; invalid certs are still rejected during TLS
+      --  handshake, and every operational API / CBRM frame fails closed unless
+      --  Peer_Authenticated (mTLS) or an approved enrolled session holds.
+      Cfg.Require_Client_Cert := False;
       Cfg.Verify_Peer := Capture_Peer_Identity'Access;
 
       Sess := SPARKTLS.Server.Configure (Cfg, Pool.all);
@@ -449,15 +457,22 @@ package body Remote_TLS is
                end if;
             when SPARKTLS.Handshake_Done =>
                Flush_Output (Deadline, IO_OK);
-               if IO_OK and then SPARKTLS.Server.Has_Peer_Certificate (Sess)
-                 and then Peer_Captured and then Peer_Name_Len > 0
-               then
-                  Remote_Log.Note ("ccl-remote: mTLS authenticated agent=" & Peer_Name &
-                                   " fp=" & Peer_Fingerprint_Short_Hex);
-                  Success := True;
-               else
-                  Remote_Log.Note ("ccl-remote: mTLS rejected peer (missing/invalid client cert)");
+               if not IO_OK then
                   Close_Connection;
+                  return;
+               end if;
+               if SPARKTLS.Server.Has_Peer_Certificate (Sess) then
+                  if Peer_Captured and then Peer_Name_Len > 0 then
+                     Remote_Log.Note ("ccl-remote: mTLS authenticated agent=" & Peer_Name &
+                                      " fp=" & Peer_Fingerprint_Short_Hex);
+                     Success := True;
+                  else
+                     Remote_Log.Note ("ccl-remote: mTLS rejected peer (invalid client cert identity)");
+                     Close_Connection;
+                  end if;
+               else
+                  --  TLS 1.3 without client cert: static Bridge UI & enrollment only.
+                  Success := True;
                end if;
                return;
             when SPARKTLS.Error_Alert | SPARKTLS.Shutdown =>
@@ -534,6 +549,71 @@ package body Remote_TLS is
       end loop;
       Success := True;
    end Read_Exact;
+
+   procedure Read_Some
+     (Data : out String; Count : out Natural; Deadline : Monotonic_Ms; Success : out Boolean)
+   is
+      Act    : SPARKTLS.Action;
+      Read_N : N32 := 0;
+      IO_OK  : Boolean;
+   begin
+      Count := 0;
+      Success := False;
+      if not TLS_Active then
+         Remote_Transport.Read_Some (Data, Count, Unsigned_64 (Deadline), Success);
+         return;
+      end if;
+      if not Session_Open or else Data'Length = 0 then
+         return;
+      end if;
+
+      loop
+         if Monotonic_Ms (CuBit.Monotonic.Milliseconds) >= Deadline then
+            return;
+         end if;
+         if Plain_Pos < Plain_Len then
+            declare
+               Take : constant Natural := Natural'Min (Plain_Len - Plain_Pos, Data'Length);
+            begin
+               for I in 0 .. Take - 1 loop
+                  Data (Data'First + I) :=
+                    Character'Val (Unsigned_8 (Plain_Buf (N32 (Plain_Pos + I))));
+               end loop;
+               Plain_Pos := Plain_Pos + Take;
+               Count := Take;
+               Success := True;
+               return;
+            end;
+         else
+            Plain_Pos := 0;
+            Plain_Len := 0;
+            SPARKTLS.Read_Plaintext (Sess, Plain_Buf, Read_N);
+            if Read_N > 0 then
+               Plain_Len := Natural (Read_N);
+            else
+               SPARKTLS.Server.Advance (Sess, Pool.all, Act);
+               case Act is
+                  when SPARKTLS.Plaintext_Ready =>
+                     null;
+                  when SPARKTLS.Has_Output =>
+                     Flush_Output (Deadline, IO_OK);
+                     if not IO_OK then
+                        return;
+                     end if;
+                  when SPARKTLS.Need_Input =>
+                     Pump_Input (Deadline, IO_OK);
+                     if not IO_OK then
+                        return;
+                     end if;
+                  when SPARKTLS.Shutdown | SPARKTLS.Error_Alert =>
+                     return;
+                  when others =>
+                     null;
+               end case;
+            end if;
+         end if;
+      end loop;
+   end Read_Some;
 
    procedure Write_All (Data : String; Deadline : Monotonic_Ms; Success : out Boolean) is
       Offset : Natural := 0;

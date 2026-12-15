@@ -70,11 +70,7 @@ package body CCL_File_Bindings is
    function Joined (Root, Path : String) return String is
      (if Path'Length = 0 then Root else Root & PATH_SEPARATOR & Path);
 
-   --  The manifest line that grants reading Where.
-   function Read_Scope (Where : String) return String is
-     ("the program's manifest must declare (filesystem-scope (rights read) """ & Where & """)");
-
-   --  Why listing Where did not succeed, in the words of its result.
+   --  Why listing/reading Where did not succeed, in the words of its result.
    function Listing_Failure (Result : CCL_Places.Result_Kind; Where : String) return Failures.Failure is
      (case Result is
          when CCL_Places.Listed_All => Failures.Failed
@@ -82,7 +78,8 @@ package body CCL_File_Bindings is
          when CCL_Places.Not_Found => Failures.Failed
            (Failures.Not_Found, "nothing is at " & Where),
          when CCL_Places.Access_Denied => Failures.Failed
-           (Failures.Outside_Scope, Where & " is outside this program's filesystem scope", Read_Scope (Where)),
+           (Failures.Outside_Scope, Where & " is outside this session's accessible places",
+            "denied by app manifest or active Zone ceiling — run 'places' to see accessible folders"),
          when CCL_Places.Unavailable => Failures.Failed
            (Failures.Unavailable, "the filesystem service is not running or refused the request queue",
             "the program's manifest must request the filesystem service " &
@@ -109,9 +106,74 @@ package body CCL_File_Bindings is
                   Place_Value (Root, "", Image, Built);
                else
                   Reply.Why := Failures.Failed
-                    (Failures.Not_Granted, "this program has no workspace",
-                     "the program's manifest must declare a place it may use, such as " &
-                     "(filesystem-scope (rights read write create) ""@nvme:0/work"")");
+                    (Failures.Not_Granted, "this session has no writable Zone home",
+                     "run 'places' to see folders granted to this app in your active Zone");
+               end if;
+            end;
+         when Files.Places =>
+            declare
+               Items  : CCL_Places.Place_List;
+               Count  : CCL_Places.Place_Count;
+               Result : CCL_Places.Result_Kind;
+               Buf    : String (1 .. 4096) := [others => ' '];
+               Len    : Natural := 0;
+               Step   : CCL.Objects.Build_Result;
+               use type CCL_Places.Result_Kind;
+
+               procedure Append_Str (S : String) is
+                  Take : constant Natural := Natural'Min (S'Length, Buf'Length - Len);
+               begin
+                  if Take > 0 then
+                     Buf (Len + 1 .. Len + Take) := S (S'First .. S'First + Take - 1);
+                     Len := Len + Take;
+                  end if;
+               end Append_Str;
+            begin
+               CCL_Places.List_Places (Items, Count, Result);
+               if Result /= CCL_Places.Listed_All then
+                  Reply.Why := Listing_Failure (Result, "places");
+               else
+                  declare
+                     Zone_Home : constant String := CCL_Places.Home;
+                     Sys_Vol   : constant String := CCL_Places.System_Volume;
+                     Has_Alias : constant Boolean := Zone_Home'Length > 0 or else Sys_Vol'Length > 0;
+                  begin
+                     if Has_Alias then
+                        Append_Str ("Aliases:" & ASCII.LF);
+                        if Zone_Home'Length > 0 then
+                           Append_Str ("  @zone   -> " & Zone_Home & ASCII.LF);
+                        end if;
+                        if Sys_Vol'Length > 0 then
+                           Append_Str ("  @system -> " & Sys_Vol & ASCII.LF);
+                        end if;
+                        Append_Str ("Places:" & ASCII.LF);
+                     end if;
+                     if Count = 0 then
+                        Append_Str ("  (no accessible filesystem places in this Zone)");
+                     else
+                        for I in 1 .. Count loop
+                           if I > 1 then
+                              Append_Str ("" & ASCII.LF);
+                           end if;
+                           if Has_Alias then
+                              Append_Str ("  ");
+                           end if;
+                           if Items (I).Readable and then Items (I).Writable then
+                              Append_Str ("rw  ");
+                           elsif Items (I).Writable then
+                              Append_Str ("wo  ");
+                           elsif Items (I).Readable then
+                              Append_Str ("ro  ");
+                           else
+                              Append_Str ("--  ");
+                           end if;
+                           Append_Str (Items (I).Path (1 .. Items (I).Path_Length));
+                        end loop;
+                     end if;
+                  end;
+                  Image := CCL.Objects.Empty (Contracts.Text);
+                  CCL.Objects.Append_Text (Image, Buf (1 .. Len), Step);
+                  Built := Step = CCL.Objects.Added and then CCL.Objects.Validate (Image, Contracts.Text);
                end if;
             end;
          when Files.Enter =>

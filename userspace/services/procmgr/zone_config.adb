@@ -263,15 +263,27 @@ is
          when TZ.Public_Web =>
             Kinds (SL.Outbound_Network) := True;
             Net :=
-              (Profile         => DP.Public_Web_Only,
-               Allow_LAN       => False,
-               Max_Connections => Natural (Cfg.network.max_conn));
+              (Profile           => DP.Public_Web_Only,
+               Allow_LAN         => False,
+               Max_Connections   => Natural (Cfg.network.max_conn),
+               Allow_Listen      => False,
+               Listen_Port_First => DP.No_Port,
+               Listen_Port_Last  => DP.No_Port);
          when TZ.Standard =>
             Kinds (SL.Outbound_Network) := True;
-            Net :=
-              (Profile         => DP.Standard_Outbound,
-               Allow_LAN       => Cfg.network.lan,
-               Max_Connections => Natural (Cfg.network.max_conn));
+            declare
+               Can_Listen : constant Boolean :=
+                 Cfg.network.listen_first >= 1
+                 and then Cfg.network.listen_first <= Cfg.network.listen_last;
+            begin
+               Net :=
+                 (Profile           => DP.Standard_Outbound,
+                  Allow_LAN         => Cfg.network.lan,
+                  Max_Connections   => Natural (Cfg.network.max_conn),
+                  Allow_Listen      => Can_Listen,
+                  Listen_Port_First => (if Can_Listen then DP.Port_Number (Cfg.network.listen_first) else DP.No_Port),
+                  Listen_Port_Last  => (if Can_Listen then DP.Port_Number (Cfg.network.listen_last) else DP.No_Port));
+            end;
       end case;
 
       Spec :=

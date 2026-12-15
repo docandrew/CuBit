@@ -99,6 +99,7 @@ evaluations, so a list that changes meanwhile may shift between them.
 import argparse
 import getpass
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -409,11 +410,112 @@ def save_hosts(store):
 
 
 class Host:
-    def __init__(self, name, address, port, token, tls=None):
+    def __init__(self, name, address, port, token, tls=None, persistent=True):
         self.name, self.address, self.port, self.token, self.tls = name, address, port, token, tls
+        self.persistent = persistent
+        self._raw_sock = None
+        self._sock = None
+        self._tls_ctx = None
+
+    def close(self):
+        for s in (self._sock, self._raw_sock):
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        self._sock = None
+        self._raw_sock = None
+
+    def __del__(self):
+        self.close()
+
+    def _open_conn(self, timeout):
+        raw_sock = socket.create_connection((self.address, self.port), timeout=CONNECT_TIMEOUT_S)
+        raw_sock.settimeout(timeout)
+        if self.tls:
+            if self._tls_ctx is None:
+                self._tls_ctx = make_tls_context(self.tls)
+            sni = self.tls.get("server_name") or self.address
+            try:
+                sock = self._tls_ctx.wrap_socket(raw_sock, server_hostname=sni)
+            except Exception:
+                raw_sock.close()
+                raise
+        else:
+            sock = raw_sock
+        self._raw_sock = raw_sock
+        self._sock = sock
+        return sock
 
     def call(self, operation, place="none", body=b"", timeout=EXCHANGE_TIMEOUT_S):
-        return exchange(self.address, self.port, self.token, operation, place, body, timeout, tls=self.tls)
+        if not self.persistent:
+            return exchange(self.address, self.port, self.token, operation, place, body, timeout, tls=self.tls)
+        frame = request_bytes(operation, place, self.token, body)
+        for attempt in range(2):
+            reused = self._sock is not None
+            try:
+                sock = self._sock if reused else self._open_conn(timeout)
+                sock.settimeout(timeout)
+                sock.sendall(frame)
+                header = _read_exact(sock, RESPONSE_HEADER_BYTES)
+                if header[:4] != MAGIC or header[4] != PROTOCOL_VERSION:
+                    self.close()
+                    raise RemoteError(1, "not a ccl-remote response")
+                length = struct.unpack(">I", header[8:12])[0]
+                if length > MAXIMUM_RESPONSE_BODY:
+                    self.close()
+                    raise RemoteError(1, "response too long")
+                payload = _read_exact(sock, length)
+                break
+            except (OSError, RemoteError) as exc:
+                self.close()
+                # Retry once seamlessly when a persistent keep-alive socket was closed by peer.
+                if reused and attempt == 0 and (isinstance(exc, OSError) or exc.status == 8):
+                    continue
+                raise
+        if header[5] != 0:
+            detail = payload.decode("ascii", "replace") if operation == "evaluate" else ""
+            if self.tls and header[5] == 2 and not detail:
+                detail = "consent denied/timed out on Desktop or Agent Zone is paused/wiped"
+            raise RemoteError(header[5], detail)
+        return payload
+
+    def http_json(self, method, path, payload=None, timeout=EXCHANGE_TIMEOUT_S):
+        self.close()
+        if not self.tls:
+            raise SystemExit("cubit-bridge: Bridge HTTPS APIs require TLS 1.3 mTLS (--tls-ca/--tls-cert/--tls-key)")
+        if self._tls_ctx is None:
+            self._tls_ctx = make_tls_context(self.tls)
+        sni = self.tls.get("server_name") or self.address
+        raw = socket.create_connection((self.address, self.port), timeout=CONNECT_TIMEOUT_S)
+        raw.settimeout(timeout)
+        sock = self._tls_ctx.wrap_socket(raw, server_hostname=sni)
+        try:
+            body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else b""
+            hdrs = [
+                f"{method} {path} HTTP/1.1",
+                f"Host: {sni}:{self.port}",
+                "Connection: close",
+            ]
+            if body_bytes:
+                hdrs.append("Content-Type: application/json")
+                hdrs.append(f"Content-Length: {len(body_bytes)}")
+            req_raw = ("\r\n".join(hdrs) + "\r\n\r\n").encode("ascii") + body_bytes
+            sock.sendall(req_raw)
+            resp = http.client.HTTPResponse(sock)
+            resp.begin()
+            data = resp.read()
+            status = resp.status
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        parsed = json.loads(data.decode("utf-8", "replace")) if data else {}
+        if status >= 400:
+            raise RemoteError(2 if status in (401, 403) else 8, parsed.get("error", f"HTTP {status}"))
+        return parsed
 
 
 def tls_from_args(args, base=None):
@@ -617,7 +719,16 @@ def put_file(host, place, local, name, progress=None):
             if offset > 0 and not chunk:
                 break
             digest.update(chunk)
-            host.call("put", place, name_field(name) + struct.pack(">Q", offset) + chunk)
+            chunk_body = name_field(name) + struct.pack(">Q", offset) + chunk
+            for retry in range(3):
+                try:
+                    host.call("put", place, chunk_body)
+                    break
+                except (OSError, RemoteError) as exc:
+                    if retry < 2 and (isinstance(exc, OSError) or exc.status == 8):
+                        time.sleep(0.15 * (retry + 1))
+                        continue
+                    raise
             offset += len(chunk)
             if progress:
                 progress(offset, size)
@@ -1358,6 +1469,38 @@ def command_app(args):
     return 0
 
 
+def command_topology(args):
+    host = selected_host(args)
+    topo = host.http_json("GET", "/api/topology")
+    if getattr(args, "json", False):
+        print(json.dumps(topo, indent=2))
+        return 0
+    peer = topo.get("peer", {})
+    print("CuBit Bridge Topology — uptime %d ms | peer %s (%s, fp %s)" % (
+        topo.get("uptime_ms", 0), peer.get("name", "?"), peer.get("auth", "?"), peer.get("fp", "—")))
+    zones = topo.get("zones", [])
+    procs = topo.get("processes", [])
+    print("\nZones (%d):" % len(zones))
+    for z in zones:
+        flags = [f for f, on in (
+            ("DESKTOP", z.get("allow_desktop")),
+            ("NET", z.get("allow_net")),
+            ("LAN", z.get("allow_lan")),
+            ("SHIELDED", z.get("shielded")),
+            ("FROZEN", z.get("frozen")),
+        ) if on]
+        print("  %-18s %-18s procs=%-3d rank=%-2d [%s]" % (
+            z.get("label") or "(unnamed)", z.get("id", ""), z.get("processes", 0),
+            z.get("rank", 0), ", ".join(flags) or "isolated"))
+    if args.command == "topology":
+        print("\nProcesses (%d):" % len(procs))
+        for p in procs:
+            print("  %-22s pid=%s dom=%s state=%-9s class=%-11s frames=%d" % (
+                p.get("name", ""), p.get("pid", ""), p.get("domain", ""),
+                p.get("state", ""), p.get("class", ""), p.get("frames", 0)))
+    return 0
+
+
 def command_system(args):
     host = selected_host(args)
     if args.system_command == "generations":
@@ -1428,6 +1571,11 @@ def parser():
     s.set_defaults(run=command_logs)
     s = sub.add_parser("ps", help="the processes")
     s.set_defaults(run=command_ps)
+    for zcmd, zhelp in (("zones", "live Zones and capabilities via CuBit Bridge"),
+                        ("topology", "live 4D Situation Room topology (Zones + processes)")):
+        s = sub.add_parser(zcmd, help=zhelp)
+        s.add_argument("--json", action="store_true", help="print raw Bridge JSON")
+        s.set_defaults(run=command_topology)
     s = sub.add_parser("metrics", help="metrics.svc's series (MET-002)")
     s.add_argument("what", choices=("series", "range", "window", "latency"))
     s.add_argument("name", nargs="?", help="a series name (series: a trailing * is a prefix)")

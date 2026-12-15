@@ -46,6 +46,8 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
 
    function Info_Of (Id : DI.Domain_Identity) return Domain_Info;
    function Is_Non_System (Id : DI.Domain_Identity) return Boolean;
+   function Default_Desktop_Zone return DI.Domain_Identity;
+   function Needs_Boundary_Chrome (Id : DI.Domain_Identity) return Boolean;
    function Is_Shielded (Id : DI.Domain_Identity) return Boolean;
    function Is_Frozen (Id : DI.Domain_Identity) return Boolean;
    function Rank_Of (Id : DI.Domain_Identity) return CDP.Classification_Rank;

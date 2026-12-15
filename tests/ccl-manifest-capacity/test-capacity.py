@@ -78,12 +78,25 @@ class Capacity(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, '', 'a refused manifest emitted metadata')
         self.assertIn('over the 512 a launch table holds', result.stderr)
-        # A seventeenth access scope: the manifest's 16 (TOO_MANY_SCOPES).
-        more = source.replace('"@mem:0/large-manifest-probe/declared-read-only-area-number-16/")]',
-                              '"@mem:0/large-manifest-probe/declared-read-only-area-number-16/")\n'
-                              '    (filesystem [File_Right.Read] "@mem:0/large-manifest-probe/one-more/")]')
-        self.assertNotEqual(more, source)
-        result = self.compile(more)
+        # A 17th scope now compiles cleanly (the old 16-scope cap is lifted).
+        seventeen = source.replace('"@mem:0/large-manifest-probe/declared-read-only-area-number-16/")]',
+                                   '"@mem:0/large-manifest-probe/declared-read-only-area-number-16/")\n'
+                                   '    (filesystem [File_Right.Read] "@mem:0/large-manifest-probe/one-more/")]')
+        self.assertNotEqual(seventeen, source)
+        result = self.compile(seventeen)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(struct.unpack_from('<H', sections(result.stdout)['.cubit.access'], 6)[0], 17)
+        # Past the 64-scope ceiling (TOO_MANY_SCOPES).
+        many_scopes = '\n    '.join(
+            f'(filesystem [File_Right.Read] "@mem:0/p{n}")' for n in range(65))
+        too_many = (
+            '(Executable_Manifest\n'
+            '  identity => "com.cubit.test.too-many-scopes"\n'
+            '  version => "0.1.0"\n'
+            '  requests => [(service "filesystem" "fs")]\n'
+            f'  scopes => [\n    {many_scopes}])\n'
+        )
+        result = self.compile(too_many)
         self.assertEqual(result.returncode, 1)
         self.assertIn('TOO_MANY_SCOPES', result.stderr)
 

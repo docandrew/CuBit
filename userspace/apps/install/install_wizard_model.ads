@@ -24,6 +24,7 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
 
    type Wizard_Step is
      (Step_Region,
+      Step_Profile,
       Step_Disk,
       Step_Boot,
       Step_Review,
@@ -73,6 +74,7 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
       Language           : Language_Index     := 1;
       Keyboard           : Keyboard_Index     := 1;
       Timezone           : Timezone_Index     := 1;
+      Profile            : IP.Machine_Profile := IP.Profile_Personal;
       Mode               : Install_Mode       := Fresh_Install;
       ESP                : ESP_Preset         := ESP_512_MiB;
       Splash             : Boot_Splash_Mode   := Seamless_BGRT;
@@ -98,6 +100,8 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
    function Keyboard_Tag (Idx : Keyboard_Index) return String;
    function Timezone_Name (Idx : Timezone_Index) return String;
    function Timezone_IANA (Idx : Timezone_Index) return String;
+   function Profile_Name (P : IP.Machine_Profile) return String;
+   function Profile_Summary (P : IP.Machine_Profile) return String;
    function Mode_Name (M : Install_Mode) return String;
    function Splash_Name (M : Boot_Splash_Mode) return String;
    function Secure_Boot_Name (P : Secure_Boot_Policy) return String;
@@ -121,11 +125,12 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
    --  and cannot begin a Fresh_Install without explicit erase confirmation and
    --  an online installer.svc.
    function Can_Go_Back (S : Wizard_State) return Boolean is
-     (S.Step in Step_Disk .. Step_Review);
+     (S.Step in Step_Profile .. Step_Review);
 
    function Can_Advance (S : Wizard_State) return Boolean is
      (case S.Step is
          when Step_Region     => True,
+         when Step_Profile    => True,
          when Step_Disk       => S.Num_Disks > 0
                                  and then S.Selected_Disk <= S.Num_Disks,
          when Step_Boot       => True,

@@ -77,10 +77,11 @@ package body CuBit.Launching is
       Arguments : CuBit.Launch_Arguments.Block;
       Grants    : CuBit.Launch_Grants.Bytes;
       Started   : out Child;
-      Result    : out Launch_Result;
-      Failure   : out CuBit.Launch_Arguments.Launch_Failure;
-      Rings     : CuBit.Outlet_Rings.Table := (others => <>);
-      Parameters : String := "")
+      Result        : out Launch_Result;
+      Failure       : out CuBit.Launch_Arguments.Launch_Failure;
+      Rings         : CuBit.Outlet_Rings.Table := (others => <>);
+      Parameters    : String := "";
+      Target_Domain : Unsigned_64 := 0)
    is
       Service : CuBit.Handles.Endpoint renames Through.Service;
       Wire_Rings : CuBit.Outlet_Rings.Table := Rings;
@@ -142,7 +143,7 @@ package body CuBit.Launching is
       Msg.tag := (label => LA.Launch_Operation, length => LA.Launch_Request_Words,
                   protocol => 0, ipc => <>, reserved => 0);
       Msg.words :=
-        [1,
+        [(if Target_Domain > 1 then Target_Domain else 1),
          Unsigned_64 (Program'Length), Unsigned_64 (Arguments'Length),
          LG.Request_Word (Grants'Length, Ring_Bytes, Parameters'Length)];
       declare

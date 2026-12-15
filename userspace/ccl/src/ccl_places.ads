@@ -18,8 +18,22 @@ package CCL_Places is
    type Listing is array (1 .. Files.MAXIMUM_LISTED) of Listed;
    type Result_Kind is (Listed_All, Not_Found, Access_Denied, Unavailable, Failed);
 
+   MAXIMUM_PLACES : constant := 64;
+   type Granted_Place is record
+      Path        : String (1 .. Files.MAXIMUM_PATH) := [others => ' '];
+      Path_Length : Natural range 0 .. Files.MAXIMUM_PATH := 0;
+      Readable    : Boolean := False;
+      Writable    : Boolean := False;
+   end record;
+   subtype Place_Count is Natural range 0 .. MAXIMUM_PLACES;
+   type Place_List is array (1 .. MAXIMUM_PLACES) of Granted_Place;
+
    --  The process's workspace root ("" when it has none).
    function Home return String;
+   --  Canonical physical volume backing "@system" (e.g. "@nvme:0", or "" if unknown).
+   function System_Volume return String;
+   --  Accessible filesystem places granted to this process (Process_Scope ∩ Zone_Ceiling).
+   procedure List_Places (Items : out Place_List; Count : out Place_Count; Result : out Result_Kind);
    --  The directory at Path (a place's root and path, joined by "/"): the
    --  first Count entries; Total counts all of them.
    procedure List

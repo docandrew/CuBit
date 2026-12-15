@@ -105,61 +105,59 @@
     (Net_Interface.Static (Static_Interface address => "::ffff:10.0.2.15" prefix => 120
       gateway => (Gateway.Via "::ffff:10.0.2.2"))))
   (setting "net.dns.primary" "::ffff:10.0.2.3")
-  # Trust Zones (CTX-002): compartments, auth policy floor, and templates.
+  # Trust Zones (CTX-002): default Zone, admin floor, and runtime templates.
   (setting "trust.policy" (Trust_Policy admin_min_auth => Policy_Auth.Password))
   (setting "trust.system-ro" "@system/Assets @system/ladybird @system/sameboy @system/doom1.wad @cd:0 @mem:0")
-  (setting "trust.zone.10-personal"
-    (Trust_Zone label => "Personal" color => (Zone_RGB red => 37 green => 99 blue => 235)
-      storage => (Zone_Storage home => "@system/domains/personal" rw => "@system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3")
-      network => (Zone_Net) unlock => (Zone_Unlock)
-      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"
-      categories => "Games Media Reference *"))
-  (setting "trust.zone.20-work"
-    (Trust_Zone label => "Work" color => (Zone_RGB red => 22 green => 163 blue => 74)
-      storage => (Zone_Storage home => "@system/domains/work" rw => "@system/work @system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3" ro => "@system/toolchain @system/Debug")
-      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true
-      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"
-      categories => "Development Tools System"))
-  (setting "trust.zone.30-web"
-    (Trust_Zone label => "Web" color => (Zone_RGB red => 217 green => 119 blue => 6)
-      storage => (Zone_Storage home => "@system/domains/web" rw => "@system/ladybird-profile" ephemeral => true)
-      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64)
-      unlock => (Zone_Unlock) shielded => true
-      roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"
-      categories => "Web"))
-  (setting "trust.zone.40-vault"
-    (Trust_Zone label => "Vault" color => (Zone_RGB red => 220 green => 38 blue => 38)
-      storage => (Zone_Storage home => "@system/domains/vault" sys_ro => false)
-      network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0)
-      unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true)
-      shielded => true subdomains => 0 rank => 2
-      roles => "desktop filesystem secrets hwkey config logstore clock file-picker launcher"))
-  (setting "trust.zone.45-owner"
-    (Trust_Zone label => "Owner" principal => Zone_Principal.Machine_Owner color => (Zone_RGB red => 13 green => 148 blue => 136)
-      storage => (Zone_Storage home => "@system/domains/owner" rw => "@system/ @usb:0 @usb:1 @usb:2 @usb:3")
-      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 2
-      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer domain-control snapshots-observer snapshots-control"))
-  # Runtime principal spawn templates (`template => true`): cloned when adding
-  # new users/seats, Kids zones, Ephemeral Guests, or Autonomous Agents later.
+  (setting "trust.zone.10-home"
+    (Trust_Zone label => "Home" default => true principal => Zone_Principal.Machine_Owner
+      color => (Zone_RGB red => 37 green => 99 blue => 235)
+      storage => (Zone_Storage home => "@system/zones/home" rw => "@system/Recovery @usb:0 @usb:1 @usb:2 @usb:3" ro => "@system/toolchain @system/Debug")
+      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 3
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer wifi netmgr clock-control mixer-control power-sources power-profile power-console printer"
+      categories => "*"))
+  # Runtime spawn templates (template => true).
   (setting "trust.zone.90-template-user"
     (Trust_Zone label => "User" template => true color => (Zone_RGB red => 37 green => 99 blue => 235)
-      storage => (Zone_Storage home => "@system/users/principal")
+      storage => (Zone_Storage home => "@system/zones/user")
       network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password)
       roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"))
   (setting "trust.zone.91-template-admin"
     (Trust_Zone label => "Admin" principal => Zone_Principal.Admin_User template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
-      storage => (Zone_Storage home => "@system/users/admin" rw => "@system/work" ro => "@system/toolchain @system/Debug")
-      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password confirm => true) debug => true
-      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control power-sources netmgr wifi printer"))
+      storage => (Zone_Storage home => "@system/zones/admin" ro => "@system/toolchain @system/Debug")
+      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password confirm => true) debug => true
+      roles => "desktop filesystem network-stack process-manager tls mixer usb-audio config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi printer"))
   (setting "trust.zone.92-template-agent"
     (Trust_Zone label => "Agent" principal => Zone_Principal.Autonomous_Agent template => true color => (Zone_RGB red => 124 green => 58 blue => 237)
-      storage => (Zone_Storage home => "@system/users/agent" ro => "@system/storehouse @system/toolchain @system/tools @system/cubit-src")
+      storage => (Zone_Storage home => "@system/zones/agent" ro => "@system/storehouse @system/toolchain @system/tools @system/cubit-src")
       network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32) unlock => (Zone_Unlock)
       roles => "filesystem network-stack tls config secrets logstore clock llm log-observer process-observer"))
   (setting "trust.zone.93-template-guest"
     (Trust_Zone label => "Guest" principal => Zone_Principal.Ephemeral_Guest template => true color => (Zone_RGB red => 8 green => 145 blue => 178)
-      storage => (Zone_Storage home => "@system/users/guest" ephemeral => true)
+      storage => (Zone_Storage home => "@system/zones/guest" ephemeral => true)
       network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32)
       unlock => (Zone_Unlock) shielded => true subdomains => 1
       roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"))
+  (setting "trust.zone.94-template-work"
+    (Trust_Zone label => "Work" template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
+      storage => (Zone_Storage home => "@system/zones/work" ro => "@system/toolchain @system/Debug")
+      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"))
+  (setting "trust.zone.95-template-vault"
+    (Trust_Zone label => "Vault" template => true color => (Zone_RGB red => 220 green => 38 blue => 38)
+      storage => (Zone_Storage home => "@system/zones/vault" sys_ro => false)
+      network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0)
+      unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true)
+      shielded => true subdomains => 0 rank => 2
+      roles => "desktop filesystem secrets hwkey config logstore clock file-picker launcher"))
+  (setting "trust.zone.96-template-sandbox"
+    (Trust_Zone label => "Sandbox" template => true color => (Zone_RGB red => 217 green => 119 blue => 6)
+      storage => (Zone_Storage home => "@system/zones/sandbox" ephemeral => true)
+      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64)
+      unlock => (Zone_Unlock) shielded => true subdomains => 2
+      roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"))
+  # Bridge principal rules (BRIDGE-002 M1; enforced by SPARK Bridge_Policy).
+  (setting "bridge.principal.10-owner" "cn=owner.local visibility=host headless=true caps=all")
+  (setting "bridge.principal.20-ops" "cn=*.ops.cubit.local visibility=host headless=true caps=observe,mutate")
+  (setting "bridge.principal.30-auditor" "cn=auditor.local visibility=host headless=true caps=observe")
+  (setting "bridge.principal.31-audit-wild" "cn=*.audit.cubit.local visibility=host headless=true caps=observe")
 )

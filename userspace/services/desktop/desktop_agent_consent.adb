@@ -38,10 +38,36 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
    Expires_At_Ms    : Monotonic_Ms := DCA.No_Deadline;
 
    function Hex_Nib (V : Unsigned_8) return Character is
-      H : constant String (1 .. 16) := "0123456789abcdef";
+      H : constant String (1 .. 16) := "0123456789ABCDEF";
    begin
       return H (Natural (V and 16#0F#) + 1);
    end Hex_Nib;
+
+   function To_Lower_ASCII (C : Character) return Character is
+     (if C in 'A' .. 'Z' then Character'Val (Character'Pos (C) + 32) else C);
+
+   function Name_Contains_CI (Needle : String) return Boolean is
+   begin
+      if Needle'Length = 0 or else Name_Len < Needle'Length then
+         return False;
+      end if;
+      for Start in 1 .. Name_Len - Needle'Length + 1 loop
+         declare
+            Match : Boolean := True;
+         begin
+            for K in 0 .. Needle'Length - 1 loop
+               if To_Lower_ASCII (Name_Buf (Start + K)) /= To_Lower_ASCII (Needle (Needle'First + K)) then
+                  Match := False;
+                  exit;
+               end if;
+            end loop;
+            if Match then
+               return True;
+            end if;
+         end;
+      end loop;
+      return False;
+   end Name_Contains_CI;
 
    function Compute_Expiry (Now_Ms : Monotonic_Ms; Choice : ACP.Lifetime_Kind) return Monotonic_Ms is
       Dur : constant Monotonic_Ms := ACP.Lifetime_Duration_Ms (Choice);
@@ -83,6 +109,7 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
                 Agent_Personal_RO => Want_Pers,
                 Segment_Id        => 0),
              Shielded             => True,
+             Headless             => True,
              Require_Hardware_Key => False,
              Rank                 => 0,
              Subdomain_Budget     => 0,
@@ -292,19 +319,38 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
    function Pill_Visible return Boolean is (State in ACP.Active | ACP.Paused_Frozen);
    function Pill_Paused return Boolean is (State = ACP.Paused_Frozen);
 
+   function Is_Autonomous_Agent return Boolean is
+     (Name_Contains_CI (".agent.")
+      or else Name_Contains_CI ("agent")
+      or else Name_Contains_CI ("claude")
+      or else Name_Contains_CI ("agy"));
+
    function Pill_Text return String is
-     (if State = ACP.Paused_Frozen then "Agent · Paused" else "Agent · Active");
+      Prefix : constant String := (if Is_Autonomous_Agent then "Agent" else "Remote");
+   begin
+      return Prefix & (if State = ACP.Paused_Frozen then " · Paused" else " · Active");
+   end Pill_Text;
 
    function Agent_Name return String is
-     (if Name_Len = 0 then "unknown-agent" else Name_Buf (1 .. Name_Len));
+     (if Name_Len = 0 then "unknown-peer" else Name_Buf (1 .. Name_Len));
 
+   --  Grouped uppercase 16-hex SAS fingerprint ("ABCD-EF12-3456-7890"),
+   --  matching the CuBit Bridge enrollment card byte-for-byte.
    function Cert_FP_Short_Hex return String is
-      Out_S : String (1 .. 16);
+      Raw   : String (1 .. 16);
+      Out_S : String (1 .. 19);
    begin
       for I in 1 .. 8 loop
-         Out_S (2 * I - 1) := Hex_Nib (Shift_Right (Cert_FP (I), 4));
-         Out_S (2 * I)     := Hex_Nib (Cert_FP (I));
+         Raw (2 * I - 1) := Hex_Nib (Shift_Right (Cert_FP (I), 4));
+         Raw (2 * I)     := Hex_Nib (Cert_FP (I));
       end loop;
+      Out_S (1 .. 4)   := Raw (1 .. 4);
+      Out_S (5)        := '-';
+      Out_S (6 .. 9)   := Raw (5 .. 8);
+      Out_S (10)       := '-';
+      Out_S (11 .. 14) := Raw (9 .. 12);
+      Out_S (15)       := '-';
+      Out_S (16 .. 19) := Raw (13 .. 16);
       return Out_S;
    end Cert_FP_Short_Hex;
 

@@ -117,7 +117,7 @@ package CCL.Manifests.Model with SPARK_Mode => On is
    MAX_CATALOG_ENTRIES : constant := 2 * (MAXIMUM_ROLE + 1);
    subtype Catalog_Count is Natural range 0 .. MAX_CATALOG_ENTRIES;
    type Service_Array is array (Positive range 1 .. MAX_CATALOG_ENTRIES) of Service_Binding;
-   MAX_SCOPES : constant := 16;
+   MAX_SCOPES : constant := 64;
    type Access_Right is (Read_File, Write_File, Execute_File, Create_File);
    for Access_Right use (Read_File => 1, Write_File => 2, Execute_File => 4, Create_File => 8);
    type Access_Rights is array (Access_Right) of Boolean;
@@ -130,6 +130,8 @@ package CCL.Manifests.Model with SPARK_Mode => On is
    type Access_Domain is (Filesystem_Domain, Config_Domain, Tls_Domain, Metrics_Domain);
    for Access_Domain use
      (Filesystem_Domain => 0, Config_Domain => 1, Tls_Domain => 2, Metrics_Domain => 3);
+   type Zone_Isolation_Kind is (No_Isolation, Shielded_Web, Shielded_Offline);
+   for Zone_Isolation_Kind use (No_Isolation => 0, Shielded_Web => 1, Shielded_Offline => 2);
    type Scope is record
       Domain : Access_Domain := Filesystem_Domain;
       Path : Metadata_Text;
@@ -175,6 +177,7 @@ package CCL.Manifests.Model with SPARK_Mode => On is
       Count : Request_Count := 0;
       Scopes : Scope_Array := [others => (others => <>)];
       Scope_Count : Scope_Count_Type := 0;
+      Isolation : Zone_Isolation_Kind := No_Isolation;
       --  An explicit statement that the executable requests no capabilities:
       --  an empty .cubit.caps section rather than none.
       Explicit_No_Requests : Boolean := False;

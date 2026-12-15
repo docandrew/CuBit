@@ -83,6 +83,19 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
    type Install_Mode is (Fresh_Install, In_Place_Update);
    for Install_Mode use (Fresh_Install => 0, In_Place_Update => 1);
 
+   --  Installed machine Trust Zone posture (Phase 4): written by installer.svc
+   --  to @system/config/machine-profile.ccl and overlaid by procmgr on boot.
+   type Machine_Profile is
+     (Profile_Personal,
+      Profile_Family,
+      Profile_Workstation,
+      Profile_Server);
+   for Machine_Profile use
+     (Profile_Personal    => 0,
+      Profile_Family      => 1,
+      Profile_Workstation => 2,
+      Profile_Server      => 3);
+
    type Install_Request is record
       Disk         : Disk_Ordinal := 0;
       --  Must equal the disk's identity: model, serial, size.
@@ -93,6 +106,7 @@ package CuBit.Installer_Protocol with Pure, SPARK_Mode is
       ESP_Size     : ESP_MiB := 260;
       Next_Boot    : Next_Boot_Target := Normal_Boot;
       Mode         : Install_Mode := Fresh_Install;
+      Profile      : Machine_Profile := Profile_Personal;
       --  The payload directory: its esp/ and root/ trees are installed.
       Length       : Source_Length := 1;
       Source       : String (1 .. Maximum_Source) := [others => ' '];

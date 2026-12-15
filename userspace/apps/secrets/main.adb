@@ -134,7 +134,7 @@ procedure Main is
    MI_REFRESH_LBL     : aliased constant String := "Refresh";
    MI_CLOSE_LBL       : aliased constant String := "Close";
    MI_PERSONAL_LBL    : aliased constant String := "Personal Vault";
-   MI_ROOM_LBL        : aliased constant String := "Current Room";
+   MI_ROOM_LBL        : aliased constant String := "Current Zone";
    MI_SYSTEM_LBL      : aliased constant String := "System Vault";
    MI_DETAILS_LBL     : aliased constant String := "Technical Details...";
 
@@ -537,7 +537,7 @@ procedure Main is
       Dline   : Unsigned_64;
    begin
       if not Has_Secrets or else not Loan_Ready then
-         Set_Status ("Vault is unavailable in this room.");
+         Set_Status ("Vault is unavailable in this zone.");
          return;
       end if;
       if Mat_Len = 0 then
@@ -784,7 +784,7 @@ procedure Main is
    procedure Open_Unlock_Modal is
    begin
       if not Has_Secrets or else Tiers (Active_Tier).Denied then
-         Set_Status ("This vault is not available in this room.");
+         Set_Status ("This vault is not available in this zone.");
          return;
       end if;
       Wipe_Secret_Input;
@@ -1279,7 +1279,7 @@ procedure Main is
          SY : Natural := Side_R.y + 10;
 
          procedure Draw_Vault_Row (T : M.Tier_Id; CID : CuBit.UI.Controls.Control_ID) is
-            IR     : constant CuBit.UI.Rect := (SX, SY, SW, 46);
+            IR     : constant CuBit.UI.Rect := (SX, SY, SW, 52);
             Is_Sel : constant Boolean := T = Active_Tier;
             Is_Hot : constant Boolean :=
               Active_Modal = No_Modal and then
@@ -1329,7 +1329,7 @@ procedure Main is
          end if;
 
          SY := SY + 8;
-         CuBit.UI.Draw_Emphasis_Text_Transparent (C, SX, SY, "Rooms", Colors.muted);
+         CuBit.UI.Draw_Emphasis_Text_Transparent (C, SX, SY, "Zones", Colors.muted);
          SY := SY + Text_H + 6;
          declare
             Details_Y : constant Natural := Side_R.y + Side_R.h - Btn_H - 10;
@@ -1407,7 +1407,7 @@ procedure Main is
                   elsif Unlocked then " - Unlocked" else " - Locked"), Hero_TW),
             Colors.text);
          Put_UI (C, Hero_R.x + 74, Hero_R.y + 32, Hero_TW,
-                 (if not Has_Secrets or else Cur_Info.Denied then "This room does not have access to your vault."
+                 (if not Has_Secrets or else Cur_Info.Denied then "This zone does not have access to your vault."
                   elsif Unlocked then "Open for this session  |  " & M.Format_Natural (Slot_N)
                                       & (if Slot_N = 1 then " unlock key active" else " unlock keys active")
                   else "Encrypted on disk. Unlock to save or manage secrets."), Colors.muted, Hero_Bot);
@@ -1504,8 +1504,8 @@ procedure Main is
             Rules_H : constant Natural := Natural'Min (Desired_Rules_H, Rules_Cap_H);
             Box_H   : constant Natural := (if Avail_Boxes > Rules_H then Avail_Boxes - Rules_H else 64);
          begin
-            --  B3. Room Locks
-            CuBit.UI.Draw_Emphasis_Text_Transparent (C, MX, Y + (Badge_H - Text_H) / 2, "Room Locks", Colors.text);
+            --  B3. Zone Locks
+            CuBit.UI.Draw_Emphasis_Text_Transparent (C, MX, Y + (Badge_H - Text_H) / 2, "Zone Locks", Colors.text);
             if Policy_Len > 0 then
                declare
                   PW : constant Natural := CuBit.UI.Widgets.Badge_Width (Policy_Text (1 .. Policy_Len));
@@ -1515,7 +1515,6 @@ procedure Main is
                end;
             end if;
             Y := Y + Badge_H + 6;
-
             declare
                Rules_R   : constant CuBit.UI.Rect := (MX, Y, MW, Rules_H);
                Row_H     : constant Natural := 26;
@@ -1540,7 +1539,7 @@ procedure Main is
                      pageSize => Vis_Rules, wheelArea => Rules_R);
                end if;
                if Room_Count = 0 then
-                  Put_UI (R_Clip, Rules_R.x + 10, RY + 8, Inner_W - 16, "No rooms configured.", Colors.muted, Colors.panel);
+                  Put_UI (R_Clip, Rules_R.x + 10, RY + 8, Inner_W - 16, "No zones configured.", Colors.muted, Colors.panel);
                else
                   for I in Rules_Top + 1 .. Room_Count loop
                      exit when RY + Row_H > Rules_R.y + Rules_R.h - 2;
@@ -1634,7 +1633,7 @@ procedure Main is
 
                if not Has_Secrets or else Cur_Info.Denied or else Cur_Info.Locked or else Entry_Count = 0 then
                   Put_UI (B_Clip, Box_R.x + 12, SY + 10, (if Inner_W > 20 then Inner_W - 20 else 0),
-                          (if not Has_Secrets or else Cur_Info.Denied then "Vault access is not enabled for this room."
+                          (if not Has_Secrets or else Cur_Info.Denied then "Vault access is not enabled for this zone."
                            elsif Cur_Info.Locked then "Unlock your vault to save or manage secrets."
                            else "No saved secrets yet. Click + Save Secret to add one."),
                           Colors.muted, Colors.field);
@@ -2040,7 +2039,7 @@ begin
 
    Set_Status
      (if Has_Secrets then "Vault ready."
-      else "Vault unavailable in this room.");
+      else "Vault unavailable in this zone.");
    Next_Poll_Ms := CuBit.Monotonic.Milliseconds + POLL_INTERVAL_MS;
 
    CuBit.UI.App.Open

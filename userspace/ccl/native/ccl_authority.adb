@@ -464,6 +464,7 @@ package body CCL_Authority is
                Agent_Personal_RO => False,
                Segment_Id        => Next_CLI_Seg),
             Shielded             => Shielded,
+            Headless             => False,
             Require_Hardware_Key => False,
             Rank                 => 0,
             Subdomain_Budget     => 2);

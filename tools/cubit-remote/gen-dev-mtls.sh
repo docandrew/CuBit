@@ -123,6 +123,30 @@ openssl x509 -req -sha256 -days 365 -in "$WORK/client.csr" \
   -extfile "$WORK/client.cnf" -extensions v3_cli \
   -out "$OUT_DIR/agent-client.pem"
 
+# 3b. Trusted Read-Only Auditor Client Certificate (CN=auditor.local)
+cat >"$WORK/auditor.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+req_extensions = v3_cli
+prompt = no
+[dn]
+CN = auditor.local
+O = CuBit Auditor
+[v3_cli]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = clientAuth
+subjectAltName = DNS:auditor.local
+EOF
+
+openssl ecparam -name prime256v1 -genkey -noout -out "$OUT_DIR/auditor-client.key.pem"
+chmod 600 "$OUT_DIR/auditor-client.key.pem"
+openssl req -new -sha256 -key "$OUT_DIR/auditor-client.key.pem" -config "$WORK/auditor.cnf" -out "$WORK/auditor.csr"
+openssl x509 -req -sha256 -days 365 -in "$WORK/auditor.csr" \
+  -CA "$OUT_DIR/remote-ca.pem" -CAkey "$WORK/ca.key.pem" -CAserial "$WORK/ca.srl" \
+  -extfile "$WORK/auditor.cnf" -extensions v3_cli \
+  -out "$OUT_DIR/auditor-client.pem"
+
 # 4. Untrusted Rogue Client Certificate (for negative mTLS tests)
 cat >"$WORK/rogue-ca.cnf" <<'EOF'
 [req]

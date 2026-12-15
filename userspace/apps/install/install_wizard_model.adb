@@ -13,6 +13,7 @@ package body Install_Wizard_Model with SPARK_Mode is
    function Step_Title (Step : Wizard_Step) return String is
      (case Step is
          when Step_Region     => "Region, Language & Keyboard",
+         when Step_Profile    => "Machine Profile & Trust Zones",
          when Step_Disk       => "Target Disk & Partition Layout",
          when Step_Boot       => "Bootloader & Secure Boot Setup",
          when Step_Review     => "Review & Confirm Installation",
@@ -22,11 +23,12 @@ package body Install_Wizard_Model with SPARK_Mode is
    function Step_Short_Label (Step : Wizard_Step) return String is
      (case Step is
          when Step_Region     => "1. Region & Keyboard",
-         when Step_Disk       => "2. Disk & Layout",
-         when Step_Boot       => "3. Boot & Security",
-         when Step_Review     => "4. Review & Confirm",
-         when Step_Installing => "5. Installing",
-         when Step_Complete   => "6. Complete");
+         when Step_Profile    => "2. Machine Profile",
+         when Step_Disk       => "3. Disk & Layout",
+         when Step_Boot       => "4. Boot & Security",
+         when Step_Review     => "5. Review & Confirm",
+         when Step_Installing => "6. Installing",
+         when Step_Complete   => "7. Complete");
 
    function Locale_Of (Idx : Language_Index) return CuBit.Locale.Locale_ID is
      (CuBit.Locale.Locale_ID'Val (Idx - 1));
@@ -71,6 +73,24 @@ package body Install_Wizard_Model with SPARK_Mode is
          when 6 => "Europe/London",
          when 7 => "Europe/Berlin",
          when 8 => "Asia/Tokyo");
+
+   function Profile_Name (P : IP.Machine_Profile) return String is
+     (case P is
+         when IP.Profile_Personal    => "Personal Computer (Home Zone)",
+         when IP.Profile_Family      => "Family Computer (Parent + Member + Guest)",
+         when IP.Profile_Workstation => "Hardened Workstation (Personal + Work + HW-Key Admin)",
+         when IP.Profile_Server      => "Homelab / Server (Owner + Headless Services)");
+
+   function Profile_Summary (P : IP.Machine_Profile) return String is
+     (case P is
+         when IP.Profile_Personal    =>
+           "Single-owner laptop or desktop with a quiet Home zone, automatic app sandboxes, and full child-zone creation.",
+         when IP.Profile_Family      =>
+           "Owner-managed Parent zone plus separate Member and ephemeral shielded Guest zones with strict folder isolation.",
+         when IP.Profile_Workstation =>
+           "Everyday Personal zone, hardware-shielded Work zone, and a Hardware-Key-gated Admin zone for system changes.",
+         when IP.Profile_Server      =>
+           "Owner zone with delegated inbound port ranges and a headless Autonomous Agent zone for background services.");
 
    function Mode_Name (M : Install_Mode) return String is
      (case M is
@@ -156,6 +176,8 @@ package body Install_Wizard_Model with SPARK_Mode is
       end if;
       case S.Step is
          when Step_Region =>
+            S.Step := Step_Profile;
+         when Step_Profile =>
             S.Step := Step_Disk;
          when Step_Disk =>
             S.Step := Step_Boot;
@@ -174,8 +196,10 @@ package body Install_Wizard_Model with SPARK_Mode is
          return;
       end if;
       case S.Step is
-         when Step_Disk =>
+         when Step_Profile =>
             S.Step := Step_Region;
+         when Step_Disk =>
+            S.Step := Step_Profile;
          when Step_Boot =>
             S.Step := Step_Disk;
          when Step_Review =>

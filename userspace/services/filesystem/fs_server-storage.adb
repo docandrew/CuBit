@@ -656,10 +656,13 @@ package body Fs_Server.Storage is
       sendReply (owner, REPLY_OK, VD.Record_Bytes);
    end handleDescribeVolume;
 
+   --  Scratch wire buffer for handleListPlaces (single-threaded server loop).
+   listPlacesWire : CuBit.File_Access.Wire_Bytes
+     (1 .. CuBit.File_Access.Maximum_Entries * CuBit.File_Access.Wire_Entry_Bytes);
+
    procedure handleListPlaces (owner : Process_ID; rangeBytes : Unsigned_64) is
       package FA renames CuBit.File_Access;
       package FP renames CuBit.Filesystem_Places;
-      wire : FA.Wire_Bytes (1 .. FA.Maximum_Entries * FA.Wire_Entry_Bytes);
       scopeCount : Natural;
       --  Every registered volume, the @system logical alias, the boot archive and the optical disc.
       FIXED_STORES : constant := 3;
@@ -676,7 +679,7 @@ package body Fs_Server.Storage is
          end if;
       end add;
    begin
-      scopesOf (owner, wire, scopeCount);
+      scopesOf (owner, listPlacesWire, scopeCount);
       for v in 1 .. Count (Volumes) loop
          if CuBit.Handles.Valid (Binding (Volumes, v).Endpoint) then
             declare
@@ -707,7 +710,7 @@ package body Fs_Server.Storage is
             add (Volume_List.Optical_Name);
          end if;
       end;
-      needed := FP.Count_Places (wire, scopeCount, present (1 .. used));
+      needed := FP.Count_Places (listPlacesWire, scopeCount, present (1 .. used));
       if Unsigned_64 (needed) * FA.Wire_Entry_Bytes > rangeBytes then
          sendReply (owner, REPLY_NO_SPACE, Unsigned_64 (needed));
          return;
@@ -717,7 +720,7 @@ package body Fs_Server.Storage is
            with Import, Address => curArena;
          written : Natural;
       begin
-         FP.Select_Places (wire, scopeCount, present (1 .. used), target, written);
+         FP.Select_Places (listPlacesWire, scopeCount, present (1 .. used), target, written);
          sendReply (owner, REPLY_OK, Unsigned_64 (written));
       end;
    end handleListPlaces;

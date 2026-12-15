@@ -140,7 +140,14 @@
 # back to the launcher entry's label and says so. Written
 #   app => (App_Declaration.Declared (App_Presentation name => "Files"))
 # (no smart constructor: the schema is at CCL's 16-function limit).
-(type App_Presentation (record (name String)))
+# Automatic shielded child Trust Domain attenuation (Phase 3A):
+# - None: runs in the launching Zone directly.
+# - Shielded_Web: launches in an automatic shielded child Trust Domain under
+#   the launching Zone (no LAN, no inbound listen, no admin/secrets/debug,
+#   storage narrowed to <parent>/.apps/<slug> + <parent>/Downloads).
+# - Shielded_Offline: same as Shielded_Web, plus completely offline.
+(type Zone_Isolation (enum None Shielded_Web Shielded_Offline))
+(type App_Presentation (record (name String) (isolation Zone_Isolation Zone_Isolation.None)))
 (type App_Declaration (variant (Undeclared) (Declared App_Presentation)))
 (type Executable_Manifest (record
   (identity String) (version String)

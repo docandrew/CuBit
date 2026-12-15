@@ -61,6 +61,7 @@ package Desktop_Agent_Consent with SPARK_Mode => Off is
    function Pill_Visible return Boolean;
    function Pill_Paused return Boolean;
    function Pill_Text return String;
+   function Is_Autonomous_Agent return Boolean;
    function Agent_Name return String;
    function Cert_FP_Short_Hex return String;
    function Requested_Scopes return Scope_Mask;

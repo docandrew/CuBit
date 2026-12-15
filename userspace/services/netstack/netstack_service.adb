@@ -121,8 +121,10 @@ package body Netstack_Service is
    --  Trust Domain two-tier ceilings (CTX-001, broker_ceiling)
    ---------------------------------------------------------------------------
    type Net_Domain_Ceiling is record
-      Access_Policy : DCA.Net_Access_Policy := DCA.Net_Offline;
-      Max_Conns     : DCA.Connection_Cap    := 0;
+      Access_Policy     : DCA.Net_Access_Policy := DCA.Net_Offline;
+      Max_Conns         : DCA.Connection_Cap    := 0;
+      Listen_Port_First : DCA.Port_Cap          := 0;
+      Listen_Port_Last  : DCA.Port_Cap          := 0;
    end record;
 
    Empty_Net_Domain_Ceiling : constant Net_Domain_Ceiling := (others => <>);
@@ -183,6 +185,28 @@ package body Netstack_Service is
       end if;
       return True;
    end domainAllowsAddress;
+
+   function domainAllowsListen
+     (domain : DI.Domain_Identity;
+      port   : Unsigned_16) return Boolean
+   is
+      permitted : Boolean;
+      isSystem  : Boolean;
+      ceiling   : Net_Domain_Ceiling;
+   begin
+      Net_Domain_Ceilings.Lookup_Active (netDomainCeilings, domain, permitted, isSystem, ceiling);
+      if not permitted then
+         return False;
+      elsif isSystem then
+         return True;
+      elsif not ceiling.Access_Policy.Allow_Network
+        or else not ceiling.Access_Policy.Allow_Listen
+      then
+         return False;
+      end if;
+      return port in ceiling.Listen_Port_First .. ceiling.Listen_Port_Last
+        and then ceiling.Listen_Port_First >= 1;
+   end domainAllowsListen;
 
    function isDomainAdmin
      (owner : Process_ID;
@@ -811,7 +835,7 @@ package body Netstack_Service is
             end if;
          end;
       end loop;
-      return inUse < ceiling.Max_Conns;
+      return inUse < Natural (ceiling.Max_Conns);
    end domainUnderConnCap;
 
    function allowedConnect
@@ -4988,8 +5012,10 @@ package body Netstack_Service is
             end if;
          end;
       end loop;
-      --  Only on an address one of our interfaces is configured with.
+      --  Only on an address one of our interfaces is configured with, within
+      --  both the caller's Trust Domain listen ceiling and manifest scope.
       if not ipOK or else conflict or else not isOurAddress (address) or else
+        not domainAllowsListen (channels (chIdx).ownerDomain, scheme.port) or else
         not domainAllowsAddress (channels (chIdx).ownerDomain, scopeAddress (address)) or else
         not Network_Grants.Allows
           (networkGrants, snd, tag, Network_Authority.Listen_TCP,
@@ -7297,6 +7323,123 @@ package body Netstack_Service is
       end case;
    end dispatchDriver;
 
+   --  Socket_List (inspection; BRIDGE-002 M3): copy live active TCP listeners,
+   --  TCP connections, and UDP channels into a caller-lent 4 KiB page.
+   --  Enforces Trust-Domain scoping at netstack.svc: System_Domain callers see
+   --  all active sockets; non-System callers see only their own Domain's sockets.
+   procedure handleSocketList (sender : Process_ID; m : Message) is
+      loan        : CuBit.Handles.Memory_Objects.Memory := CuBit.Handles.Memory_Objects.No_Memory;
+      mapped      : System.Address;
+      mappedBytes : Unsigned_64;
+      acquired    : Boolean;
+      cursor      : constant Unsigned_64 := m.words (0);
+      seeAll      : constant Boolean := (m.senderDomain = DI.System_Domain);
+      total       : Unsigned_64 := 0;
+      written     : Natural := 0;
+      drops       : constant Unsigned_64 :=
+        txDropped + udpNoChannel + udpBadChecksum + udpOversized + udpRingFull;
+
+      procedure put64 (off : Natural; v : Unsigned_64) is
+         dst : Unsigned_64 with Import, Address => mapped + Storage_Offset (off);
+      begin
+         dst := v;
+      end put64;
+      procedure put32 (off : Natural; v : Unsigned_32) is
+         dst : Unsigned_32 with Import, Address => mapped + Storage_Offset (off);
+      begin
+         dst := v;
+      end put32;
+      procedure put16 (off : Natural; v : Unsigned_16) is
+         dst : Unsigned_16 with Import, Address => mapped + Storage_Offset (off);
+      begin
+         dst := v;
+      end put16;
+      procedure put8 (off : Natural; v : Unsigned_8) is
+         dst : Unsigned_8 with Import, Address => mapped + Storage_Offset (off);
+      begin
+         dst := v;
+      end put8;
+   begin
+      CuBit.Memory_Loans.Map_Offered
+        (sender, NM.Socket_Page_Bytes, Writable => True, Mem => loan,
+         Base => mapped, Mapped_Bytes => mappedBytes, OK => acquired);
+      if not acquired or else mappedBytes < NM.Socket_Page_Bytes then
+         if acquired then
+            CuBit.Memory_Loans.Close_Mapped (loan);
+         end if;
+         replyError (sender);
+         return;
+      end if;
+
+      for K in 1 .. activeChCount loop
+         declare
+            I : constant Network_Channel_Handles.Channel_Index := activeCh (K);
+            C : NetChannel renames channels (I);
+         begin
+            if C.kind /= CHANNEL_NONE
+              and then (seeAll or else C.ownerDomain = m.senderDomain)
+            then
+               total := total + 1;
+               if total > cursor and then written < NM.Socket_Page_Records then
+                  declare
+                     base     : constant Natural := written * NM.Socket_Record_Bytes;
+                     locIP    : Unsigned_32 := 0;
+                     remIP    : Unsigned_32 := 0;
+                     locPort  : Unsigned_16 := C.localPort;
+                     remPort  : Unsigned_16 := C.remotePort;
+                     kindCode : Unsigned_8 := 2;
+                     stCode   : Unsigned_8 := Unsigned_8 (C.status and 16#FF#);
+                  begin
+                     if C.kind = CHANNEL_LISTENER then
+                        kindCode := 1;
+                        stCode   := 1;
+                        remIP    := 0;
+                        remPort  := 0;
+                     elsif C.connIdx in TCP_Slots.Connection_Index then
+                        kindCode := (if C.kind = CHANNEL_CLIENT then 2 else 3);
+                        locIP    := Unsigned_32 (Net.packIPv4 (tcpConns (C.connIdx).localIP));
+                        remIP    := Unsigned_32 (Net.packIPv4 (tcpConns (C.connIdx).remoteIP));
+                        locPort  := tcpConns (C.connIdx).localPort;
+                        remPort  := tcpConns (C.connIdx).remotePort;
+                        stCode   := Unsigned_8
+                          (TCP_Connection.State'Pos
+                             (if tcpFlows (C.connIdx) = null then TCP_Connection.Closed
+                              else tcpFlows (C.connIdx).E.C.St));
+                     else
+                        kindCode := (if C.kind = CHANNEL_CLIENT then 2 else 3);
+                        remIP    := Unsigned_32 (Net.packIPv4 (C.remoteIP));
+                     end if;
+                     put64 (base + NM.Sock_Pid_Off, To_Word (C.pid));
+                     put64 (base + NM.Sock_Domain_Off, DI.To_Word (C.ownerDomain));
+                     put32 (base + NM.Sock_Local_IP_Off, locIP);
+                     put32 (base + NM.Sock_Remote_IP_Off, remIP);
+                     put16 (base + NM.Sock_Local_Port_Off, locPort);
+                     put16 (base + NM.Sock_Remote_Port_Off, remPort);
+                     put8  (base + NM.Sock_Proto_Off, C.proto);
+                     put8  (base + NM.Sock_Kind_Off, kindCode);
+                     put8  (base + NM.Sock_State_Off, stCode);
+                     put8  (base + 31, 0);
+                     written := written + 1;
+                  end;
+               end if;
+            end if;
+         end;
+      end loop;
+
+      CuBit.Memory_Loans.Close_Mapped (loan);
+      declare
+         reply : constant Message :=
+           (tag          => (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0),
+            authorityTag => 0,
+            words        => [0 => Unsigned_64 (written), 1 => total, 2 => drops, 3 => 0],
+            senderDomain => <>);
+         ignore : Unsigned_64;
+         pragma Unreferenced (ignore);
+      begin
+         ignore := Send_Answer (Current_Request, reply);
+      end;
+   end handleSocketList;
+
    procedure dispatchManager (sender : Process_ID; m : Message) is
    begin
       case NM.Operation_Of (m.tag.label) is
@@ -7339,6 +7482,8 @@ package body Netstack_Service is
             handleDHCPAwait (sender, m);
          when NM.Scan_Results =>
             handleScanResults (sender, m);
+         when NM.Socket_List =>
+            handleSocketList (sender, m);
       end case;
    end dispatchManager;
 
@@ -7622,8 +7767,10 @@ package body Netstack_Service is
                      Net_Domain_Ceilings.Set_Ceiling
                        (netDomainCeilings,
                         spec.Domain,
-                        (Access_Policy => spec.Access_Policy,
-                         Max_Conns     => spec.Max_Connections),
+                        (Access_Policy     => spec.Access_Policy,
+                         Max_Conns         => spec.Max_Connections,
+                         Listen_Port_First => spec.Listen_Port_First,
+                         Listen_Port_Last  => spec.Listen_Port_Last),
                         status);
                      if status in Net_Domain_Ceilings.Inserted | Net_Domain_Ceilings.Updated then
                         replyLabel := DCA.Reply_Broker_OK;

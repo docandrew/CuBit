@@ -66,7 +66,18 @@ private
    package FS renames CuBit.Filesystem_Sessions;
    MAXIMUM_NAME : constant := 4_096;
    MAXIMUM_OFFERED : constant := 16;
+   MAXIMUM_PLACES : constant := 16;
+   MAX_PLACE_LABEL : constant := 48;
+   MAX_PLACE_PATH : constant := 256;
    PASTE_BYTES : constant := 1_048_576;
+
+   type Place_Entry is record
+      Label      : String (1 .. MAX_PLACE_LABEL) := [others => ' '];
+      Label_Len  : Natural range 0 .. MAX_PLACE_LABEL := 0;
+      Path       : String (1 .. MAX_PLACE_PATH) := [others => ' '];
+      Path_Len   : Natural range 0 .. MAX_PLACE_PATH := 0;
+   end record;
+   type Place_Array is array (1 .. MAXIMUM_PLACES) of Place_Entry;
 
    type Load_Phase is (No_Load, Load_Opening, Load_Reading, Load_Closing);
    type Save_Phase is (No_Save, Save_Opening, Save_Ready, Save_Writing, Save_Flushing, Save_Closing, Save_Renaming,
@@ -114,5 +125,7 @@ private
       Paste_Ready, Paste_Truncated : Boolean := False;
       Offered : Name_Array;
       Offered_Count : Natural := 0;
+      Places : Place_Array;
+      Places_Count : Natural range 0 .. MAXIMUM_PLACES := 0;
    end record;
 end Text_Host_Native;

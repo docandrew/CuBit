@@ -31,13 +31,14 @@ package body Desktop_Trust_Domains with SPARK_Mode => Off is
    Cache_Count : Cached_Count := 0;
    Last_Sync   : Monotonic_Ms := DCA.No_Deadline;
 
-   --  Config-driven category -> Zone label mappings read from `trust.zone.*`.
+   --  Config-driven default Zone & category -> Zone label rules from `trust.zone.*`.
    Max_Zone_Configs : constant := 32;
    type Zone_Category_Rule is record
       Label      : String (1 .. 32) := [others => ' '];
       Label_Len  : Natural range 0 .. 32 := 0;
       Categories : String (1 .. 128) := [others => ' '];
       Cat_Len    : Natural range 0 .. 128 := 0;
+      Is_Default : Boolean := False;
    end record;
    Zone_Rules       : array (1 .. Max_Zone_Configs) of Zone_Category_Rule;
    Zone_Rules_Count : Natural range 0 .. Max_Zone_Configs := 0;
@@ -237,6 +238,7 @@ package body Desktop_Trust_Domains with SPARK_Mode => Off is
                                     Zone_Rules (Zone_Rules_Count).Label_Len, Lbl);
                         Copy_Fixed (Zone_Rules (Zone_Rules_Count).Categories,
                                     Zone_Rules (Zone_Rules_Count).Cat_Len, Cat);
+                        Zone_Rules (Zone_Rules_Count).Is_Default := Cfg.default;
                      end if;
                   end;
                end if;
@@ -339,7 +341,7 @@ package body Desktop_Trust_Domains with SPARK_Mode => Off is
    function Pill_Text (Id : DI.Domain_Identity) return String is
       Info : constant Domain_Info := Info_Of (Id);
    begin
-      if Info.Is_System then
+      if not Needs_Boundary_Chrome (Id) then
          return "";
       end if;
       declare
@@ -371,8 +373,10 @@ package body Desktop_Trust_Domains with SPARK_Mode => Off is
       if (E.Flags and DCA.TM_Flag_Frozen) /= 0 then
          return False;
       end if;
-      --  Only expose top-level seat Zones (Parent = No_Domain or System_Domain)
-      --  belonging to the active seat (or root Zones in Owner mode).
+      if (E.Flags and DCA.TM_Flag_Allow_Desktop) = 0 then
+         return False;
+      end if;
+      --  Only expose top-level interactive seat Zones belonging to the active seat.
       if Parent /= DI.No_Domain and then Parent /= DI.System_Domain then
          return False;
       end if;
@@ -424,6 +428,64 @@ package body Desktop_Trust_Domains with SPARK_Mode => Off is
       end loop;
       return False;
    end Contains_Token;
+
+   function Default_Desktop_Zone return DI.Domain_Identity is
+      Wildcard_Match : DI.Domain_Identity := DI.No_Domain;
+      D              : DI.Domain_Identity;
+   begin
+      for I in 1 .. Zone_Rules_Count loop
+         declare
+            R   : Zone_Category_Rule renames Zone_Rules (I);
+            Lbl : constant String := R.Label (1 .. R.Label_Len);
+         begin
+            if R.Is_Default then
+               D := Find_Zone_By_Label (Lbl);
+               if D /= DI.No_Domain then
+                  return D;
+               end if;
+            end if;
+         end;
+      end loop;
+      for I in 1 .. Zone_Rules_Count loop
+         declare
+            R    : Zone_Category_Rule renames Zone_Rules (I);
+            Lbl  : constant String := R.Label (1 .. R.Label_Len);
+            Cats : constant String := R.Categories (1 .. R.Cat_Len);
+         begin
+            if Wildcard_Match = DI.No_Domain and then Contains_Token (Cats, "*") then
+               Wildcard_Match := Find_Zone_By_Label (Lbl);
+            end if;
+         end;
+      end loop;
+      if Wildcard_Match /= DI.No_Domain then
+         return Wildcard_Match;
+      end if;
+      for I in 1 .. Cache_Count loop
+         if Is_Launchable_Zone (Cache (I)) then
+            return DI.From_Word (Cache (I).Domain_Word);
+         end if;
+      end loop;
+      return DI.No_Domain;
+   end Default_Desktop_Zone;
+
+   function Needs_Boundary_Chrome (Id : DI.Domain_Identity) return Boolean is
+      Info : constant Domain_Info := Info_Of (Id);
+      Def  : constant DI.Domain_Identity := Default_Desktop_Zone;
+   begin
+      if Info.Is_System then
+         return False;
+      end if;
+      if not DSP.Is_Guest_Active (Seat)
+        and then Def /= DI.No_Domain
+        and then Id = Def
+        and then not Info.Shielded
+        and then not Info.Frozen
+        and then Info.Allow_Net
+      then
+         return False;
+      end if;
+      return True;
+   end Needs_Boundary_Chrome;
 
    function Default_Zone_For_Category (Category_Name : String) return DI.Domain_Identity is
       Wildcard_Match : DI.Domain_Identity := DI.No_Domain;
@@ -599,8 +661,22 @@ package body Desktop_Trust_Domains with SPARK_Mode => Off is
    end Clipboard_Permitted;
 
    function Seat_Chip_Text return String is
-     (if DSP.Is_Guest_Active (Seat) then "Guest · Exit"
-      elsif DSP.Is_Locked (Seat) then "Locked" else "Owner");
+   begin
+      if DSP.Is_Guest_Active (Seat) then
+         return "Guest · Exit";
+      elsif DSP.Is_Locked (Seat) then
+         return "Locked";
+      else
+         declare
+            Def : constant DI.Domain_Identity := Default_Desktop_Zone;
+         begin
+            if Def /= DI.No_Domain then
+               return Label_Text (Def);
+            end if;
+            return "Owner";
+         end;
+      end if;
+   end Seat_Chip_Text;
 
    function Seat_Chip_Color return Unsigned_32 is
      (if DSP.Is_Guest_Active (Seat) then 16#FF08_91B2# else 16#FF47_5569#);
@@ -641,6 +717,7 @@ package body Desktop_Trust_Domains with SPARK_Mode => Off is
                    Agent_Personal_RO => False,
                    Segment_Id        => 0),
                 Shielded             => True,
+                Headless             => False,
                 Require_Hardware_Key => False,
                 Rank                 => 0,
                 Subdomain_Budget     => 1,

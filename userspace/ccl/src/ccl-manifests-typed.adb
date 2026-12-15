@@ -1618,7 +1618,9 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
             Locate ("app");
             if Alt (App) = "Declared" then
                declare
-                  Value : constant String := Text (Named (Views.Payload (Object, App), "name"));
+                  Pres     : constant Views.Cursor := Views.Payload (Object, App);
+                  Value    : constant String := Text (Named (Pres, "name"));
+                  Iso_Name : constant String := Alt (Named (Pres, "isolation"));
                begin
                   if Valid_App_Name (Value) then
                      Set_Text (Decl.App_Name, Value);
@@ -1626,6 +1628,13 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
                      Fail (Invalid_Text, """" & Value & """ is not 1 to" & Natural'Image (MAX_APP_NAME) &
                            " printable characters",
                            "use letters, digits and punctuation, with single spaces between words");
+                  end if;
+                  if Iso_Name = "Shielded_Web" then
+                     Decl.Isolation := Shielded_Web;
+                  elsif Iso_Name = "Shielded_Offline" then
+                     Decl.Isolation := Shielded_Offline;
+                  else
+                     Decl.Isolation := No_Isolation;
                   end if;
                end;
             end if;

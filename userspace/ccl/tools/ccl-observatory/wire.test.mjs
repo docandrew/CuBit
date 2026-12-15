@@ -150,7 +150,7 @@ test('native presentation vectors decode to what the console shows', async () =>
   assert.deepEqual(names.candidates.map(c => c.name), ['image.plot', 'image.pixels']);
   assert.ok(names.candidates.every(c => c.origin === 'service' && c.signature.startsWith('(image.')));
   assert.equal(vectors['complete-signature'].candidates.length, 0);
-  assert.equal(vectors['complete-signature'].signature, '(image.plot Object) -> Object');
+  assert.equal(vectors['complete-signature'].signature, '(image.plot List<Integer>) -> Image');
   assert.deepEqual(vectors['complete-words'].candidates.map(c => [c.name, c.origin]), [['sort', 'built-in'], ['sort-by', 'built-in']]);
   assert.deepEqual([vectors.integer.form, vectors.integer.type, vectors.integer.value], ['text', 'Integer', '42']);
   assert.deepEqual([vectors.failure.ok, vectors.failure.form, vectors.failure.position], [false, 'failure', '1']);
