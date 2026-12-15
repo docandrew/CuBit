@@ -2,9 +2,11 @@
 --  level 2, nothing unproved): every native program that links the core
 --  (the Calculator app, CCL front ends through calc.*) compiles them with
 --  these switches, without run-time checks.
+with "../../cubit_arch.gpr";
+
 abstract project Calc_Flags is
    for Source_Files use ();
    Proved_Switches :=
-     ("-O3", "-gnatp", "-gnat2022", "-gnatwa", "-fstack-usage", "-fomit-frame-pointer",
-      "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+     ("-O3", "-gnatp", "-gnat2022", "-gnatwa", "-fstack-usage") &
+     CuBit_Arch.Compiler_Switches & ("-fno-tree-vrp");
 end Calc_Flags;

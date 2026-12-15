@@ -6,8 +6,8 @@ pragma Ada_2022;
 with Capability_ABI;
 with Memory_Object_ABI;
 with Notification_ABI;
-with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
@@ -67,13 +67,13 @@ package body CuBit.Libc_Net is
    procedure Compiler_Barrier;
    procedure Compiler_Barrier is
    begin
-      Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Compiler_Barrier;
    end Compiler_Barrier;
 
    procedure Full_Fence;
    procedure Full_Fence is
    begin
-      Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
    end Full_Fence;
 
    subtype Lock_Word is CuBit.Libc_Imports.Lock_Word;

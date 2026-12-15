@@ -1,6 +1,6 @@
 pragma Ada_2022;
+with System;
 with System.Storage_Elements;
-with System.Machine_Code;
 with Interfaces;
 
 package body CuBit.Readiness is
@@ -36,14 +36,17 @@ package body CuBit.Readiness is
       end if;
    end Took;
 
+   SEQ_CST : constant := 5;
+
+   function Atomic_Fetch_Add_8
+     (Ptr : System.Address; Val : Count; Model : Integer) return Count
+   with Import, Convention => Intrinsic, External_Name => "__atomic_fetch_add_8";
+
    procedure Note_Taken (Class : Queue_Class) is
-      One : Count := 1;
+      Ignore : constant Count :=
+        Atomic_Fetch_Add_8 (Taken_By_Waits (Class)'Address, 1, SEQ_CST);
    begin
-      System.Machine_Code.Asm
-        ("lock xaddq %0, %1",
-         Outputs => (Count'Asm_Output ("+r", One),
-                     Count'Asm_Output ("+m", Taken_By_Waits (Class))),
-         Clobber => "memory, cc", Volatile => True);
+      null;
    end Note_Taken;
 
    procedure Caught_Up (T : in out Tracker; Class : Queue_Class; Seen : Count) is

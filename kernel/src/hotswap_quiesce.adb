@@ -5,8 +5,7 @@
 -- Live hot-swap syscall-entry barrier and Interrupt_Windows drain.
 -------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Machine_Code;
-with System.Storage_Elements; use System.Storage_Elements;
+with Process_Arch;
 with Time;
 with x86;
 
@@ -42,16 +41,10 @@ package body Hotswap_Quiesce with SPARK_Mode => Off is
          return False;
       end if;
 
-      -- Rewind user RIP by 2 bytes (size of x86-64 SYSCALL opcode 0F 05) so
-      -- whether this thread resumes in Kernel B via interruptReturn or returns
-      -- to user mode after a Layer-1 abort-back in Kernel A, it cleanly
-      -- re-executes SYSCALL with its original RAX and argument registers.
-      Process.threadtab (Caller).kernelStack.interruptFrame.rip :=
-        Process.threadtab (Caller).kernelStack.interruptFrame.rip - 2;
-      Process.threadtab (Caller).kernelStack.interruptFrame.rax := Syscall_Num;
+      Process_Arch.Rewind_Syscall_Entry (Caller, Syscall_Num);
 
       -- Yield with In_Syscall (Caller) = False so Caller stays READY with
-      -- clean Ring-3 restart state while Commit_TID drains and cuts over.
+      -- clean restart state while Commit_TID drains and cuts over.
       Process.yield;
       return True;
    end Rewind_If_Barred;
@@ -107,7 +100,7 @@ package body Hotswap_Quiesce with SPARK_Mode => Off is
          -- Yield CPU so any thread preempted in Interrupt_Windows.Open can
          -- finish its syscall and return to Ring 3 (or hit the barrier).
          Process.yield;
-         System.Machine_Code.Asm ("pause", Volatile => True);
+         x86.pause;
       end loop;
 
       Drained := True;

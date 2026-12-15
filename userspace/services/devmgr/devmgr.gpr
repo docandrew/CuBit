@@ -1,10 +1,11 @@
+with "../../cubit_arch.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
 
 project Devmgr is
 
     for Languages use ("Ada");
 
-    for Object_Dir use "build";
+    for Object_Dir use CuBit_Arch.Build_Subdir;
 
     for Source_Dirs use (".", "../filesystem", "../xhci", "../intel-gpu", "../../ccl/src", "../../lib/time", "../../mesa/anv", "../../lib/display", "../../lib/logging", "../../../shared/acpi", "../../../shared/firmware",
        "platform_quirks", "../../../shared/platform", "../../lib/i2c-admission", "../../lib/gpio-admission",
@@ -203,7 +204,7 @@ project Devmgr is
        "ccl-interfaces-desktop_launch.ads", "ccl-interfaces-desktop_launch-icons.ads",
        "ccl-interfaces-calc_types.ads", "ccl-interfaces-net_interface.ads", "ccl-interfaces-log_retention.ads");
 
-    for Runtime ("Ada") use "../../runtime";
+    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
 
     for Library_Dir use "";
 
@@ -226,13 +227,7 @@ project Devmgr is
     -- For compiler & assembler
     package Compiler is
         for Default_Switches ("Ada") use
-        (
-            "-O2", "-gnat2022",
-            "-fstack-usage",
-            "-fomit-frame-pointer",
-            "-mno-red-zone",
-            "-fno-pic"
-        );
+          ("-O2", "-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
     end Compiler;
 
     -- For binder
@@ -245,16 +240,7 @@ project Devmgr is
 
     -- For linker (uses C runtime crt0 + linker script for _start entry)
     package Linker is
-        for Default_Switches ("Ada") use
-        (
-            "-nostdlib",
-            "-static",
-            "-no-pie",
-            "-Wl,-z,stack-size=16777216",
-            "-lgnat-user",
-            "-T", "../../c/link.ld",
-            "../../c/build/crt0.o"
-        );
+        for Default_Switches ("Ada") use CuBit_Arch.Base_Linker_Switches;
     end Linker;
 
 end Devmgr;

@@ -1,5 +1,6 @@
 --  agent.app (AGENT-002): the Agent app, on the CCL console's host environment
 --  and the agent core (userspace/lib/agent); its own window (this directory).
+with "../../../cubit_arch.gpr";
 with "../../../lib/ui/fonts_native.gpr";
 with "../../../lib/ui/toolkit_flags.gpr";
 with "../../../lib/calc/calc_flags.gpr";
@@ -8,9 +9,9 @@ project Agent_App is
    for Languages use ("Ada");
    for Source_Dirs use (".", "../../../lib/lexicon", "../../../lib/bible", "../../../lib/bible/native", "../../../lib/debug", "../../../lib/debug/native", "../../../lib/system-snapshots/client", "../../../lib/lexicon/channel", "../../../lib/archive", "../../../lib/fetch", "../../../lib/git", "../../../lib/compress", "../../../lib/audio-vst", "../../../lib/audio-vst/native", "../../src", "../../../lib/agent", "../../native", "../../tools/ccl-ui-preview",
       "../../../lib/ui", "../../../lib/input", "../../../lib/calc", "../../../lib/theme", "../../../lib/config", "../../../lib/compositor", "../../../lib/display", "../../../allocator/src");
-   for Object_Dir use "build";
+   for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("agent_main.adb");
-   for Runtime ("Ada") use "../../../runtime";
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    for Library_Dir use "";
 
    package Builder is
@@ -21,8 +22,7 @@ project Agent_App is
 
    package Compiler extends Toolkit_Flags.Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer",
-         "-mno-red-zone", "-fno-pic");
+        ("-O2", "-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
       for Switches ("calc_limbs.adb") use Calc_Flags.Proved_Switches;
       for Switches ("calc_naturals.adb") use Calc_Flags.Proved_Switches;
       for Switches ("calc_numbers.adb") use Calc_Flags.Proved_Switches;
@@ -37,9 +37,6 @@ project Agent_App is
 
    package Linker is
       for Default_Switches ("Ada") use
-        ("-nostdlib", "-static", "-no-pie",
-         "-Wl,-z,stack-size=16777216", "-lgnat-user",
-         "-T", "../../../c/link.ld", "../../../c/build/crt0.o",
-         "build/manifest.o");
+        CuBit_Arch.Base_Linker_Switches & (CuBit_Arch.Build_Subdir & "/manifest.o");
    end Linker;
 end Agent_App;

@@ -1,3 +1,4 @@
+with "../../cubit_arch.gpr";
 with "../../lib/ui/fonts_native.gpr";
 with "../../lib/ui/toolkit_flags.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
@@ -36,7 +37,7 @@ project Desktop is
 
     --  Metrics are always on (MET-002): Desktop publishes through the
     --  com.cubit-os.stdmetric outlet its manifest declares.
-    Manifest_Directory := "build";
+    Manifest_Directory := CuBit_Arch.Build_Subdir;
 
     --  Test-only fault injection (Desktop_Fault_Policy): the headless
     --  desktop-restart test's desktop fails once on purpose.
@@ -60,16 +61,16 @@ project Desktop is
     Test_Mode : Test_Mode_Type := external ("CUBIT_DISPLAY_TEST_MODE", "production");
     case Test_Mode is
         when "production" =>
-            for Object_Dir use "build" & Backend_Suffix;
+            for Object_Dir use CuBit_Arch.Build_Subdir & Backend_Suffix;
             for Source_Dirs use ("../../mesa", "../../lib/display", "../../lib/compositor", "../../lib/image", "../../allocator/src", Backend_Directory, Startup_Directory, Input_Overlay_Directory, Timing_Directory, Fault_Directory, Storage_Directory, Manifest_Directory & "/generated", ".", "../../lib/theme", "../../lib/ui", "../../lib/input", "../../lib/time", "../../lib/time/build/generated", "../../lib/auth", "../../lib/system-snapshots/client", "../../ccl/src", "../display/production", "../../../shared/trust", "../../../shared/handoff");
         when "delayed" =>
-            for Object_Dir use "build-delayed" & Backend_Suffix;
+            for Object_Dir use CuBit_Arch.Build_Subdir & "-delayed" & Backend_Suffix;
             for Source_Dirs use ("../../mesa", "../../lib/display", "../../lib/compositor", "../../lib/image", "../../allocator/src", Backend_Directory, Startup_Directory, Input_Overlay_Directory, Timing_Directory, Fault_Directory, Storage_Directory, Manifest_Directory & "/generated", ".", "../../lib/theme", "../../lib/ui", "../../lib/input", "../../lib/time", "../../lib/time/build/generated", "../../lib/auth", "../../lib/system-snapshots/client", "../../ccl/src", "../display/test-delayed", "../../../shared/trust", "../../../shared/handoff");
     end case;
 
     for Main use ("main.adb");
 
-    for Runtime ("Ada") use "../../runtime";
+    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
 
     for Library_Dir use "";
 
@@ -89,22 +90,15 @@ project Desktop is
 
     package Compiler extends Toolkit_Flags.Compiler is
         for Default_Switches ("Ada") use
-        (
-            "-O2",
-            "-gnat2022",
-            "-fstack-usage",
-            "-fomit-frame-pointer",
-            "-mno-red-zone",
-            "-fno-pic"
-        );
+          ("-O2", "-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
         --  Compose units proved free of run-time errors (SPARK level 2, no
         --  unproved checks, no assumptions): built without run-time checks
         --  and at -O3, like drivers and services. Proof: the units' own
         --  gnatprove runs (tests/compositor). -fno-tree-vrp: GCC's
         --  value-range propagation miscompiles some Ada in GNAT 15.
         Proved_Compose_Switches :=
-          ("-O3", "-gnatp", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer",
-           "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+          ("-O3", "-gnatp", "-gnat2022", "-fstack-usage", "-fno-tree-vrp")
+          & CuBit_Arch.Compiler_Switches;
         for Switches ("compositor_row_copy.adb") use Proved_Compose_Switches;
         for Switches ("compositor_sampling.adb") use Proved_Compose_Switches;
         for Switches ("compositor_image_sampling.adb") use Proved_Compose_Switches;
@@ -128,16 +122,7 @@ project Desktop is
 
     package Linker is
         for Default_Switches ("Ada") use
-        (
-            "-nostdlib",
-            "-static",
-            "-no-pie",
-            "-Wl,-z,stack-size=16777216",
-            "-lgnat-user",
-            "-T", "../../c/link.ld",
-            "../../c/build/crt0.o",
-            Manifest_Directory & "/manifest.o"
-        );
+          CuBit_Arch.Base_Linker_Switches & (Manifest_Directory & "/manifest.o");
     end Linker;
 
 end Desktop;

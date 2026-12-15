@@ -1,3 +1,4 @@
+with "../../cubit_arch.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
 with "../../lib/ui/fonts_native.gpr";
 
@@ -5,7 +6,7 @@ project CuSSH is
    for Languages use ("Ada");
    for Source_Dirs use
      (".",
-      "build/generated",
+      CuBit_Arch.Build_Subdir & "/generated",
       "../../lib/ui",
       "../../lib/input",
       "../../lib/theme",
@@ -15,17 +16,17 @@ project CuSSH is
       "../../lib/ssh",
       "../../lib/auth",
       "../../allocator/src");
-   for Object_Dir use "build";
+   for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("main.adb");
-   for Runtime ("Ada") use "../../runtime";
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    for Library_Dir use "";
 
    Base_Switches :=
-     ("-O2", "-march=x86-64-v3", "-gnat2022", "-fstack-usage",
-      "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+     ("-O2") & CuBit_Arch.X86_V3_Switches &
+     ("-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches & ("-fno-tree-vrp");
    Fast_Switches :=
-     ("-O3", "-march=x86-64-v3", "-gnat2022", "-fstack-usage",
-      "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+     ("-O3") & CuBit_Arch.X86_V3_Switches &
+     ("-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches & ("-fno-tree-vrp");
 
    package Builder is
       for Executable ("main.adb") use "cussh.app";
@@ -37,7 +38,7 @@ project CuSSH is
       for Default_Switches ("Ada") use Base_Switches;
       for Switches ("client_raster.adb") use Fast_Switches;
       for Switches ("client_glyph_blend.adb") use Fast_Switches;
-      for Switches ("vt_scanner.adb") use Fast_Switches & ("-mavx2");
+      for Switches ("vt_scanner.adb") use Fast_Switches & CuBit_Arch.AVX2_Switches;
       for Switches ("vt_parser.adb") use Fast_Switches & ("-gnatp");
       for Switches ("vt_screen.adb") use Fast_Switches;
    end Compiler;
@@ -48,9 +49,6 @@ project CuSSH is
 
    package Linker is
       for Default_Switches ("Ada") use
-        ("-nostdlib", "-static", "-no-pie",
-         "-Wl,-z,stack-size=16777216", "-lgnat-user",
-         "-T", "../../c/link.ld", "../../c/build/crt0.o",
-         "build/manifest.o");
+        CuBit_Arch.Base_Linker_Switches & (CuBit_Arch.Build_Subdir & "/manifest.o");
    end Linker;
 end CuSSH;

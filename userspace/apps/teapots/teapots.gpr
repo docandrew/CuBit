@@ -1,16 +1,17 @@
 --  CuBit Teapots (native). Compiled and bound by gprbuild; linked by
 --  tools/build_teapots.py against libc and the verified Mesa (ANV) bundle,
 --  like Desktop's Vulkan build.
+with "../../cubit_arch.gpr";
 with "../../lib/ui/fonts_native.gpr";
 with "../../lib/ui/toolkit_flags.gpr";
 project Teapots is
    for Languages use ("Ada");
-   for Object_Dir use "build";
-   for Source_Dirs use (".", "build/generated", "../../lib/ui", "../../lib/input", "../../lib/ui/gpu-native",
-                        "../../lib/theme", "../../lib/compositor", "../../lib/display",
-                        "../../mesa", "../../allocator/src");
+   for Object_Dir use CuBit_Arch.Build_Subdir;
+   for Source_Dirs use (".", CuBit_Arch.Build_Subdir & "/generated", "../../lib/ui", "../../lib/input",
+                        "../../lib/ui/gpu-native", "../../lib/theme", "../../lib/compositor",
+                        "../../lib/display", "../../mesa", "../../allocator/src");
    for Main use ("main.adb");
-   for Runtime ("Ada") use "../../runtime";
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    for Library_Dir use "";
 
    package Builder is
@@ -20,10 +21,10 @@ project Teapots is
 
    package Compiler extends Toolkit_Flags.Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic");
+        ("-O2", "-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
       --  Proved (tests/gpu-canvas/run.sh --prove, level 2): no run-time checks.
-      Proved := ("-O3", "-gnatp", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer",
-                 "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+      Proved := ("-O3", "-gnatp", "-gnat2022", "-fstack-usage", "-fno-tree-vrp")
+        & CuBit_Arch.Compiler_Switches;
       for Switches ("gpu_canvas_slots.adb") use Proved;
    end Compiler;
 

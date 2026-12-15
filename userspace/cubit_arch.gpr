@@ -1,0 +1,48 @@
+--  Shared architecture parameterization for CuBit userspace GPR projects.
+--  Selected via -XCUBIT_ARCH=x86_64 (default) or -XCUBIT_ARCH=aarch64.
+abstract project CuBit_Arch is
+   type Arch_Type is ("x86_64", "aarch64");
+   Arch : Arch_Type := external ("CUBIT_ARCH", "x86_64");
+
+   Userspace_Root := Project'Project_Dir;
+
+   Build_Subdir      := "build";
+   Runtime_Dir       := Userspace_Root & "runtime";
+   CRT0_Path         := Userspace_Root & "c/build/crt0.o";
+   Link_Script       := Userspace_Root & "c/link.ld";
+   Fonts_Dir         := Userspace_Root & "rust/build/font-native";
+   Fonts_Archive     := Fonts_Dir & "/libcubit_fonts.a";
+   Compiler_Switches := ();
+   X86_V3_Switches   := ();
+   AVX2_Switches     := ();
+   Linker_Switches   := ();
+
+   case Arch is
+      when "x86_64" =>
+         Build_Subdir      := "build";
+         Runtime_Dir       := Userspace_Root & "runtime";
+         CRT0_Path         := Userspace_Root & "c/build/crt0.o";
+         Fonts_Dir         := Userspace_Root & "rust/build/font-native";
+         Fonts_Archive     := Fonts_Dir & "/libcubit_fonts.a";
+         Compiler_Switches := ("-fomit-frame-pointer", "-mno-red-zone", "-fno-pic");
+         X86_V3_Switches   := ("-march=x86-64-v3");
+         AVX2_Switches     := ("-mavx2");
+         Linker_Switches   := ();
+      when "aarch64" =>
+         Build_Subdir      := "build-aarch64";
+         Runtime_Dir       := Userspace_Root & "runtime-aarch64";
+         CRT0_Path         := Userspace_Root & "c/build-aarch64/crt0.o";
+         Fonts_Dir         := Userspace_Root & "rust/build-aarch64/font-native";
+         Fonts_Archive     := Fonts_Dir & "/libcubit_fonts.a";
+         Compiler_Switches := ("-fomit-frame-pointer", "-mno-outline-atomics", "-fno-pic");
+         X86_V3_Switches   := ();
+         AVX2_Switches     := ();
+         Linker_Switches   := ("-Wl,-z,max-page-size=4096", "-Wl,--eh-frame-hdr");
+   end case;
+
+   Base_Linker_Switches :=
+     ("-nostdlib", "-static", "-no-pie",
+      "-Wl,-z,stack-size=16777216") &
+     Linker_Switches &
+     ("-lgnat-user", "-T", Link_Script, CRT0_Path);
+end CuBit_Arch;

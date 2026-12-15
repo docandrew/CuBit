@@ -12,6 +12,8 @@ package body CuBit.Debug.Elf is
    Little_Endian   : constant := 1;
    Ident_Class_At  : constant := 4;
    Ident_Data_At   : constant := 5;
+   Machine_At      : constant := 18;
+   EM_AArch64      : constant := 183;
    Shoff_At        : constant := 40;
    Shentsize_At    : constant := 58;
    Section_Header_Bytes : constant := 64;
@@ -37,6 +39,29 @@ package body CuBit.Debug.Elf is
          when Eh_Frame => ".eh_frame",
          when Text => ".text",
          when Build_Id_Note => ".note.gnu.build-id");
+
+   function Read_Arch (Data : B.Byte_Buffer) return Target_Arch is
+      C : B.Cursor;
+      V, Machine : Unsigned_64;
+      Limit : constant B.Offset := B.Offset (Data'Length);
+   begin
+      if Data'First /= 0 or else Limit < Section_Header_Bytes then
+         return X86_64;
+      end if;
+      C := B.Make (0, Limit);
+      B.U32 (Data, C, V);
+      if not C.Ok or else V /= ELF_Magic or else Data (Ident_Class_At) /= Class_64
+        or else Data (Ident_Data_At) /= Little_Endian
+      then
+         return X86_64;
+      end if;
+      C := B.Make (Machine_At, Limit);
+      B.U16 (Data, C, Machine);
+      if C.Ok and then Machine = EM_AArch64 then
+         return AArch64;
+      end if;
+      return X86_64;
+   end Read_Arch;
 
    procedure Read_Sections
      (Data : B.Byte_Buffer; Table : out Section_Table; Result : out Image_Result)

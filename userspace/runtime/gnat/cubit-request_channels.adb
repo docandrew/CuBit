@@ -3,27 +3,16 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 
 package body CuBit.Request_Channels is
 
    use type System.Address;
 
-   --  Compiler barrier: x86-64 keeps stores in order and loads in order.
-   procedure Barrier;
-   procedure Barrier is
-   begin
-      System.Machine_Code.Asm ("", Volatile => True, Clobber => "memory");
-   end Barrier;
-
-   --  A store, then a load of the peer's word (the wake handshake): x86-64
-   --  may let the load pass the store, so each side fences.
-   procedure Full_Fence;
-   procedure Full_Fence is
-   begin
-      System.Machine_Code.Asm ("mfence", Volatile => True, Clobber => "memory");
-   end Full_Fence;
+   procedure Read_Barrier renames CuBit.Barriers.Read_Barrier;
+   procedure Write_Barrier renames CuBit.Barriers.Write_Barrier;
+   procedure Full_Fence renames CuBit.Barriers.Full_Barrier;
 
    function At_Offset (Base : System.Address; Offset : Natural) return System.Address is
      (Base + Storage_Offset (Offset));
@@ -119,7 +108,7 @@ package body CuBit.Request_Channels is
       begin
          Queues.Submit (C.Ring, Slots, Tag, Item);
       end;
-      Barrier;
+      Write_Barrier;
       Store (C.Own, Submitted_At, Unsigned_32 (C.Ring.Requests.Produced));
       Full_Fence;
       Submitted := True;
@@ -149,9 +138,9 @@ package body CuBit.Request_Channels is
       declare
          Slots : constant Queues.Completions.Ring with Import, Address => At_Offset (C.Peer, Ring_At);
       begin
-         Barrier;
+         Read_Barrier;
          Queues.Reap (C.Ring, Slots, Item, Got);
-         Barrier;
+         Read_Barrier;
          Store (C.Own, Reaped_At, Unsigned_32 (C.Ring.Answers.Consumed));
       end;
    end Reap;
@@ -260,9 +249,9 @@ package body CuBit.Request_Channels is
       declare
          Slots : constant Queues.Submissions.Ring with Import, Address => At_Offset (S.Peer, Ring_At);
       begin
-         Barrier;
+         Read_Barrier;
          Queues.Take (S.Ring, Slots, Item);
-         Barrier;
+         Read_Barrier;
       end;
       Store (S.Own, Taken_At, Unsigned_32 (S.Ring.Requests.Consumed));
       Full_Fence;
@@ -276,13 +265,13 @@ package body CuBit.Request_Channels is
       Armed : Unsigned_32;
    begin
       Queues.Complete (S.Ring, Slots, Tag, Answer);
-      Barrier;
+      Write_Barrier;
       Store (S.Own, Completed_At, Unsigned_32 (S.Ring.Answers.Produced));
       Full_Fence;
       --  The arming, then its skip mask (written before it): loads stay in
       --  order, so a skip read here belongs to this arming or a later one.
       Armed := Load (S.Peer, Client_Waiting_At);
-      Barrier;
+      Read_Barrier;
       if (Load (S.Peer, Client_Skip_At) and Kind_Bit (Kind)) /= 0 then
          Ring_Peer := False;
       else

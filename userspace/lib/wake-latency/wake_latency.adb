@@ -1,5 +1,5 @@
 pragma Ada_2022;
-with System.Machine_Code; use System.Machine_Code;
+with CuBit.Benchmark_Clock;
 with CuBit.Monotonic;
 with CuBit.Waits;
 with CuBit.Process_Calls;
@@ -9,14 +9,7 @@ package body Wake_Latency is
    Ignore : Unsigned_64;
 
    function TSC return Unsigned_64 is
-      Low, High : Unsigned_32;
-   begin
-      Asm ("lfence; rdtsc",
-           Outputs => [Unsigned_32'Asm_Output ("=a", Low),
-                       Unsigned_32'Asm_Output ("=d", High)],
-           Volatile => True);
-      return Shift_Left (Unsigned_64 (High), 32) or Unsigned_64 (Low);
-   end TSC;
+     (CuBit.Benchmark_Clock.Read_Counter);
 
    procedure Futex_Wake (X : access Word) is
    begin

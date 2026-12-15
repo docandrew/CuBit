@@ -3,8 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 with Capability_ABI;
 with Memory_Object_ABI;
 with Notification_ABI;
@@ -158,68 +158,28 @@ package body CuBit.Libc_Files is
       To := From;
    end Copy;
 
-   --  128-byte baseline SSE2 movdqu loop with source prefetch for coalesced
-   --  multi-page reads (> 4 KiB), avoiding musl's rep movsq on cold-L3 scans
-   --  while keeping Copy tiny and inlineable for <= 4 KiB paths.
    procedure Copy_Bulk (Target, Source : Unsigned_64; Bytes : Natural);
    procedure Copy_Bulk (Target, Source : Unsigned_64; Bytes : Natural) is
-      Dst       : Unsigned_64 := Target;
-      Src       : Unsigned_64 := Source;
-      Remaining : Unsigned_64 := Unsigned_64 (Bytes);
    begin
-      if Remaining >= 128 then
-         Asm
-           ("1:" & ASCII.LF
-            & "prefetcht0 512(%1)" & ASCII.LF
-            & "prefetcht0 576(%1)" & ASCII.LF
-            & "movdqu    (%1), %%xmm0" & ASCII.LF
-            & "movdqu  16(%1), %%xmm1" & ASCII.LF
-            & "movdqu  32(%1), %%xmm2" & ASCII.LF
-            & "movdqu  48(%1), %%xmm3" & ASCII.LF
-            & "movdqu  64(%1), %%xmm4" & ASCII.LF
-            & "movdqu  80(%1), %%xmm5" & ASCII.LF
-            & "movdqu  96(%1), %%xmm6" & ASCII.LF
-            & "movdqu 112(%1), %%xmm7" & ASCII.LF
-            & "movdqu %%xmm0,    (%0)" & ASCII.LF
-            & "movdqu %%xmm1,  16(%0)" & ASCII.LF
-            & "movdqu %%xmm2,  32(%0)" & ASCII.LF
-            & "movdqu %%xmm3,  48(%0)" & ASCII.LF
-            & "movdqu %%xmm4,  64(%0)" & ASCII.LF
-            & "movdqu %%xmm5,  80(%0)" & ASCII.LF
-            & "movdqu %%xmm6,  96(%0)" & ASCII.LF
-            & "movdqu %%xmm7, 112(%0)" & ASCII.LF
-            & "add $128, %1" & ASCII.LF
-            & "add $128, %0" & ASCII.LF
-            & "sub $128, %2" & ASCII.LF
-            & "cmp $128, %2" & ASCII.LF
-            & "jae 1b",
-            Outputs  => [Unsigned_64'Asm_Output ("+r", Dst),
-                         Unsigned_64'Asm_Output ("+r", Src),
-                         Unsigned_64'Asm_Output ("+r", Remaining)],
-            Clobber  => "xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7, cc, memory",
-            Volatile => True);
-      end if;
-      if Remaining > 0 then
-         Copy (Dst, Src, Natural (Remaining));
-      end if;
+      Copy (Target, Source, Bytes);
    end Copy_Bulk;
 
    procedure Compiler_Barrier;
    procedure Compiler_Barrier is
    begin
-      Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Compiler_Barrier;
    end Compiler_Barrier;
 
    procedure Full_Fence;
    procedure Full_Fence is
    begin
-      Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
    end Full_Fence;
 
    procedure Pause;
    procedure Pause is
    begin
-      Asm ("pause", Volatile => True);
+      CuBit.Barriers.Pause;
    end Pause;
 
    FS_Lock : aliased CuBit.Libc_Imports.Lock_Word := 0;

@@ -62,4 +62,7 @@
     # A component using it names the crates too.
     (Library name => "wifi-crypto"
       code => (Library_Code.Profile "proved")
-      sources => ["userspace/lib/wifi/crypto"])])
+      sources => ["userspace/lib/wifi/crypto"])
+    # In-process register capture for CuBit.Debug_Stub.Checkpoint.
+    (Library name => "debug-stub-capture"
+      sources => ["userspace/lib/debug/stub/x86_64"])])

@@ -11,6 +11,7 @@ with Firmware_Tables.Remapping;
 with Firmware_Tables.TPM2;
 with Config;
 with Boot_Info;
+with Kernel_Arch;
 with TextIO; use TextIO;
 with Virtmem;
 
@@ -20,16 +21,12 @@ package body Physical_Range_Map with SPARK_Mode => Off is
    use type Firmware_Tables.Catalog.Phase;
    use type acpi.DMAR_Status;
 
-   -- The x86 interrupt-message window: the local APIC registers and every
-   -- MSI/MSI-X write target. Architectural, independent of firmware tables.
-   Interrupt_Window_First : constant := 16#FEE0_0000#;
-   Interrupt_Window_Last  : constant := 16#FEEF_FFFF#;
    -- One page of registers for an I/O APIC or HPET block.
    Register_Page_Last_Offset : constant := PR.Page_Bytes - 1;
 
    -- Low memory, kernel image (+ optional relocated kernel image), framebuffer,
-   -- interrupt window, local APIC, HPET.
-   Fixed_Spans : constant := 7;
+   -- architecture interrupt-controller/MSI MMIO, local APIC, HPET.
+   Fixed_Spans : constant := 10;
 
    pragma Compile_Time_Error
      (Config.MAX_BOOT_MEMORY_REGIONS + Boot_Modules.Maximum_Modules
@@ -125,8 +122,7 @@ package body Physical_Range_Map with SPARK_Mode => Off is
                  PR.Kernel_Image);
       end if;
       Boot_Info.Describe_Physical_Ranges (Kernel_Map);
-      PR.Add (Kernel_Map, Interrupt_Window_First, Interrupt_Window_Last,
-              PR.Kernel_MMIO);
+      Kernel_Arch.Register_Arch_MMIO (Kernel_Map);
       Add_Register_Page (acpi.lapicAddr);
       for Physical of acpi.ioapicAddrs loop
          Add_Register_Page (Physical);

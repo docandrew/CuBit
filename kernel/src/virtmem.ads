@@ -176,6 +176,18 @@ is
     -- The all-zero entry (not present, no frame): every field's default.
     EMPTY_PTE : constant PageTableEntry := (others => <>);
 
+    -- Descriptor query/mutation helpers matching AArch64 Virtmem API
+    function isPresent (E : PageTableEntry) return Boolean is (E.present) with Inline;
+    function isTable (E : PageTableEntry) return Boolean is
+        (E.present and then not E.size) with Inline;
+    function isPage (E : PageTableEntry) return Boolean is
+        (E.present) with Inline;
+    function isWritable (E : PageTableEntry) return Boolean is
+        (E.present and then E.writable) with Inline;
+    function isUser (E : PageTableEntry) return Boolean is
+        (E.present and then E.user) with Inline;
+    procedure clearPresent (E : in out PageTableEntry) with Inline;
+
     -- Types for the page tables
     type P4 is array (PageTableIndex) of PageTableEntry
         with Alignment => PAGE_SIZE, Size => 512*64, Convention => C;
@@ -456,6 +468,11 @@ is
     --function mapHuge(phys : in PhysAddress; virt : in VirtAddress;
     --                     flags : in Unsigned_64; myP4 : access P4) return Boolean;
 
+
+    ---------------------------------------------------------------------------
+    -- makeTablePTE - build an intermediate page-directory/table entry.
+    ---------------------------------------------------------------------------
+    function makeTablePTE (tableFrame : in PFN) return PageTableEntry;
 
     ---------------------------------------------------------------------------
     -- makePTE - convenience function for setting the PFN and each of the bool 

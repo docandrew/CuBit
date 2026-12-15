@@ -3,27 +3,16 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 
 package body CuBit.Event_Channels is
 
    use type System.Address;
 
-   --  Compiler ordering only (x86 keeps stores ordered).
-   procedure Barrier;
-   procedure Barrier is
-   begin
-      System.Machine_Code.Asm ("", Volatile => True, Clobber => "memory");
-   end Barrier;
-
-   --  A store must be visible before a later load of the peer's word (the
-   --  arm-then-check and publish-then-check handshakes).
-   procedure Full_Fence;
-   procedure Full_Fence is
-   begin
-      System.Machine_Code.Asm ("mfence", Volatile => True, Clobber => "memory");
-   end Full_Fence;
+   procedure Read_Barrier renames CuBit.Barriers.Read_Barrier;
+   procedure Write_Barrier renames CuBit.Barriers.Write_Barrier;
+   procedure Full_Fence renames CuBit.Barriers.Full_Barrier;
 
    function At_Offset (Base : System.Address; Offset : Natural) return System.Address is
      (Base + Storage_Offset (Offset));
@@ -110,7 +99,7 @@ package body CuBit.Event_Channels is
       begin
          Rings.Push (P.Ring, Slots, Item);
       end;
-      Barrier;
+      Write_Barrier;
       Store (P.Own, Produced_At, Unsigned_32 (P.Ring.Produced));
       Full_Fence;
       Pushed := True;
@@ -198,9 +187,9 @@ package body CuBit.Event_Channels is
          --  is copied once and the caller decides on the copy.
          Slots : constant Rings.Ring with Import, Address => At_Offset (C.Peer, Ring_At);
       begin
-         Barrier;
+         Read_Barrier;
          Item := Slots (Rings.Head_Slot (C.Ring));
-         Barrier;
+         Read_Barrier;
       end;
       Got := True;
    end Peek;
@@ -224,9 +213,9 @@ package body CuBit.Event_Channels is
          Slot  : constant Rings.Slot :=
            Rings.Slot_Of (Rings.Index (Unsigned_32 (C.Ring.Consumed) + Unsigned_32 (Offset)));
       begin
-         Barrier;
+         Read_Barrier;
          Item := Slots (Slot);
-         Barrier;
+         Read_Barrier;
       end;
       Got := True;
    end Peek_At;
@@ -246,9 +235,9 @@ package body CuBit.Event_Channels is
          --  the element once and the caller decides on the copy.
          Slots : constant Rings.Ring with Import, Address => At_Offset (C.Peer, Ring_At);
       begin
-         Barrier;
+         Read_Barrier;
          Rings.Take (C.Ring, Slots, Item);
-         Barrier;
+         Read_Barrier;
       end;
       Store (C.Own, Consumed_At, Unsigned_32 (C.Ring.Consumed));
       Full_Fence;

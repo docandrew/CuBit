@@ -13,7 +13,6 @@ with Config;
 with Serial;
 with Strings; use Strings;
 with Boot_Output;
-with System.Machine_Code; use System.Machine_Code;
 with x86;
 with Console_Ring;
 with Kernel_Log;
@@ -180,13 +179,16 @@ package body TextIO is
         while compareAndSwapTransmitter (TRANSMITTER_FREE, TRANSMITTER_TAKEN) /=
               TRANSMITTER_FREE
         loop
-            Asm ("pause", Volatile => True);
+            x86.pause;
         end loop;
     end takeTransmitter;
 
     procedure releaseTransmitter is
     begin
-        if not x86.panicked then transmitting := TRANSMITTER_FREE; end if;
+        if not x86.panicked then
+            x86.releaseFence;
+            transmitting := TRANSMITTER_FREE;
+        end if;
     end releaseTransmitter;
 
     -- The ring is full: this writer pays for one batch, as it would have
@@ -356,30 +358,6 @@ package body TextIO is
       with Import, Convention => Intrinsic,
            External_Name => "__sync_val_compare_and_swap_8";
 
-    function kernelGSBase return Unsigned_64 is
-        Value : Unsigned_64;
-    begin
-        Asm ("rdgsbase %0", Outputs => Unsigned_64'Asm_Output ("=r", Value),
-             Volatile => True);
-        return Value;
-    end kernelGSBase;
-
-    function saveFlagsAndDisable return Unsigned_64 is
-        Flags : Unsigned_64;
-    begin
-        Asm ("pushfq; popq %0; cli",
-             Outputs => Unsigned_64'Asm_Output ("=r", Flags),
-             Volatile => True, Clobber => "memory");
-        return Flags;
-    end saveFlagsAndDisable;
-
-    procedure restoreFlags (Flags : Unsigned_64) is
-    begin
-        Asm ("pushq %0; popfq",
-             Inputs => Unsigned_64'Asm_Input ("r", Flags),
-             Volatile => True, Clobber => "memory,cc");
-    end restoreFlags;
-
     procedure enableOutputLocking is
     begin
         outputOwner := 0;
@@ -399,13 +377,13 @@ package body TextIO is
         if not outputLocking or else x86.panicked then
             return;
         end if;
-        Me := kernelGSBase;
+        Me := x86.kernelPerCPUBase;
         if Me = 0 or else outputOwner = Me then
             return;   -- no per-CPU data yet, or a nested print on this CPU
         end if;
-        hold.Flags := saveFlagsAndDisable;
+        hold.Flags := x86.saveFlagsAndDisable;
         while compareAndSwap (outputOwner'Address, 0, Me) /= 0 loop
-            Asm ("pause", Volatile => True);
+            x86.pause;
         end loop;
         hold.Locked := True;
     end lockOutput;
@@ -413,8 +391,9 @@ package body TextIO is
     procedure unlockOutput (hold : Output_Hold) is
     begin
         if hold.Locked then
+            x86.releaseFence;
             outputOwner := 0;
-            restoreFlags (hold.Flags);
+            x86.restoreFlags (hold.Flags);
         end if;
     end unlockOutput;
 
@@ -453,7 +432,7 @@ package body TextIO is
         end if;
         -- Interrupts stay masked from taking the transmitter until it is
         -- released: a preempted owner would stall every other writer.
-        flags := saveFlagsAndDisable;
+        flags := x86.saveFlagsAndDisable;
         lockOutput (hold);
         if Console_Ring.Is_Empty (consoleRing) then
             stalledTicks := 0;
@@ -468,10 +447,11 @@ package body TextIO is
         unlockOutput (hold);
         if owned then
             writeBatch (b, n);
+            x86.releaseFence;
             transmitting := TRANSMITTER_FREE;
             stalledTicks := 0;
         end if;
-        restoreFlags (flags);
+        x86.restoreFlags (flags);
     end drainConsole;
 
     procedure drainStalledConsole is

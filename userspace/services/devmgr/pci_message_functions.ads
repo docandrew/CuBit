@@ -44,6 +44,10 @@ package PCI_Message_Functions with SPARK_Mode => On is
      (Head : Device_Vector; Count : Block_Size; Destination : Destination_ID)
    with Pre => Count - 1 <= Last_Vector - Head;
 
+   procedure Program_MSIX_At
+     (Doorbell_Low, Doorbell_High, Data_Base : Unsigned_32; Count : Block_Size)
+   with Pre => Unsigned_64 (Data_Base) + Unsigned_64 (Count - 1) <= Unsigned_64 (Unsigned_32'Last);
+
    procedure Open_MSIX (Count : Block_Size);
 
    procedure Close_MSIX (Count : Block_Size);
@@ -51,8 +55,12 @@ package PCI_Message_Functions with SPARK_Mode => On is
    --  MSI: the single message sends Vector.
    procedure Program_MSI (Vector : Device_Vector; Destination : Destination_ID);
 
+   procedure Program_MSI_At (Doorbell_Low, Doorbell_High, Data : Unsigned_32);
+
    --  MSI programmed with MSI Enable left clear.
    procedure Prepare_MSI (Vector : Device_Vector; Destination : Destination_ID);
+
+   procedure Prepare_MSI_At (Doorbell_Low, Doorbell_High, Data : Unsigned_32);
 
    procedure Close_MSI;
 

@@ -1,11 +1,12 @@
+with "../../cubit_arch.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
 
 project TLS is
    for Languages use ("Ada");
-   for Source_Dirs use (".", "../../lib/time", "../../lib/tls/cubit", "../../../shared/handoff", "build/generated");
-   for Object_Dir use "build";
+   for Source_Dirs use (".", "../../lib/time", "../../lib/tls/cubit", "../../../shared/handoff", CuBit_Arch.Build_Subdir & "/generated");
+   for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("main.adb");
-   for Runtime ("Ada") use "../../runtime";
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    for Library_Dir use "";
 
    package Builder is
@@ -16,8 +17,7 @@ project TLS is
 
    package Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer",
-         "-mno-red-zone", "-fno-pic");
+        ("-O2", "-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
    end Compiler;
 
    package Binder is
@@ -26,9 +26,6 @@ project TLS is
 
    package Linker is
       for Default_Switches ("Ada") use
-        ("-nostdlib", "-static", "-no-pie",
-         "-Wl,-z,stack-size=16777216", "-lgnat-user",
-         "-T", "../../c/link.ld", "../../c/build/crt0.o",
-         "build/manifest.o");
+        CuBit_Arch.Base_Linker_Switches & (CuBit_Arch.Build_Subdir & "/manifest.o");
    end Linker;
 end TLS;

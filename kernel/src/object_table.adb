@@ -1,5 +1,4 @@
 with System.Address_To_Access_Conversions;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 
 -- Adapter over the proved Id_Ledger and Quiescent_Reclamation rules: memory
@@ -58,9 +57,13 @@ package body Object_Table with SPARK_Mode => Off is
     -- under it. This is required by the x86 memory model (a store-then-load
     -- pattern between two CPUs); the hosted stress test does not reach this
     -- window, so it is reasoned, not tested.
+    procedure Memory_Barrier
+      with Import, Convention => Intrinsic,
+           External_Name => "__sync_synchronize";
+
     procedure Full_Fence is
     begin
-        System.Machine_Code.Asm ("mfence", Volatile => True, Clobber => "memory");
+        Memory_Barrier;
     end Full_Fence;
 
     function Present (I : Id) return Boolean is

@@ -5,8 +5,9 @@
 pragma Ada_2022;
 with Interfaces.C;
 with System; use type System.Address;
-with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Hardware_Random;
+with CuBit.Published_Clock;
 with CuBit.Kernel_ABI;
 with CuBit.Launch_Arguments; use CuBit.Launch_Arguments;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
@@ -21,7 +22,6 @@ package body CuBit.Libc_Start is
    --  musl's stack protector and hash seeds: AT_RANDOM's 16 bytes.
    Random_Bytes : constant := 16;
    Random_Words : constant := Random_Bytes / 8;
-   RDRAND_Attempts : constant := 16;
    --  Auxiliary vector: five pairs and AT_NULL.
    Auxiliary_Words : constant := 12;
 
@@ -68,31 +68,19 @@ package body CuBit.Libc_Start is
    function Address_Value (Where : System.Address) return Unsigned_64 is
      (Unsigned_64 (To_Integer (Where)));
 
-   --  16 random bytes: RDRAND, else the time-stamp counter.
+   --  16 random bytes: hardware RNG, else the published monotonic clock.
    procedure Fill_Random;
    procedure Fill_Random is
       Value : Unsigned_64;
-      Carry : Unsigned_8;
+      OK    : Boolean;
    begin
       for W in Random'Range loop
-         Carry := 0;
-         for Attempt in 1 .. RDRAND_Attempts loop
-            Asm ("rdrand %0" & ASCII.LF & "setc %1",
-                 Outputs => [Unsigned_64'Asm_Output ("=r", Value),
-                             Unsigned_8'Asm_Output ("=qm", Carry)],
-                 Volatile => True);
-            exit when Carry /= 0;
-         end loop;
-         if Carry = 0 then
-            declare
-               Low, High : Unsigned_32;
-            begin
-               Asm ("rdtsc",
-                    Outputs => [Unsigned_32'Asm_Output ("=a", Low),
-                                Unsigned_32'Asm_Output ("=d", High)],
-                    Volatile => True);
-               Value := Shift_Left (Unsigned_64 (High), 32) or Unsigned_64 (Low);
-            end;
+         CuBit.Hardware_Random.Word (Value, OK);
+         if not OK then
+            CuBit.Published_Clock.Read_Nanoseconds (Value, OK);
+            if not OK then
+               Value := CuBit.Published_Clock.Microseconds_Now;
+            end if;
          end if;
          Random (W) := Value;
       end loop;

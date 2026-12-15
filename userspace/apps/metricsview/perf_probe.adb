@@ -1,8 +1,8 @@
 pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
 with System; use System;
+with CuBit.Benchmark_Clock;
 with System.Storage_Elements; use System.Storage_Elements;
-with System.Machine_Code; use System.Machine_Code;
 
 package body Perf_Probe is
    ROUNDS : constant := 21;
@@ -21,13 +21,7 @@ package body Perf_Probe is
    end Image;
 
    function TSC return Unsigned_64 is
-      Lo, Hi : Unsigned_32;
-   begin
-      Asm ("lfence" & ASCII.LF & "rdtsc",
-           Outputs => (Unsigned_32'Asm_Output ("=a", Lo), Unsigned_32'Asm_Output ("=d", Hi)),
-           Volatile => True);
-      return Shift_Left (Unsigned_64 (Hi), 32) or Unsigned_64 (Lo);
-   end TSC;
+     (CuBit.Benchmark_Clock.Read_Counter);
 
    procedure Sort (S : in out Samples) is
       T : Unsigned_64;
@@ -355,11 +349,9 @@ package body Perf_Probe is
             C1 := TSC;
             Print ("perf011: copy bytes=" & Image (Unsigned_64 (Words * 4)) & " cycles=" & Per (C1 - C0, Copies));
          end Copy_Of;
-         --  Raw rep movsb (as the native runtime's memmove does) and a
-         --  plain word loop, outside any runtime routine.
          procedure Rep_Movsb (Bytes : Natural) is
+            type Byte_Arr is array (0 .. Bytes - 1) of Unsigned_8;
             D, S2 : System.Address;
-            N : Unsigned_64;
          begin
             C0 := TSC;
             for I in 1 .. Copies loop
@@ -368,11 +360,12 @@ package body Perf_Probe is
                begin
                   D := Dst (K)'Address;
                   S2 := Src (2048 - K)'Address;
-                  N := Unsigned_64 (Bytes);
-                  Asm ("rep movsb",
-                       Outputs => (System.Address'Asm_Output ("+D", D), System.Address'Asm_Output ("+S", S2),
-                                   Unsigned_64'Asm_Output ("+c", N)),
-                       Clobber => "memory", Volatile => True);
+                  declare
+                     Dst_B : Byte_Arr with Import, Address => D;
+                     Src_B : constant Byte_Arr with Import, Address => S2;
+                  begin
+                     Dst_B := Src_B;
+                  end;
                end;
             end loop;
             C1 := TSC;

@@ -9,6 +9,7 @@ with Config;
 with CPU_Topology;
 with CPU_Topology.Boot;
 with Device_Vectors;
+with Kernel_Arch;
 with PerCPUData;
 with Process_Identities;
 with Spinlocks;
@@ -82,6 +83,12 @@ is
         end if;
         leave;
 
+        if status = Device_Vectors.Allocated then
+            for offset in 0 .. count - 1 loop
+                Kernel_Arch.Enable_Device_Vector (head + offset, cpu);
+            end loop;
+        end if;
+
         outcome := (if status = Device_Vectors.Allocated then Allocated
                     else Vectors_Exhausted);
     end allocate;
@@ -108,7 +115,11 @@ is
         end if;
         leave;
         released := status = Device_Vectors.Released;
-        if not released then
+        if released then
+            for offset in 0 .. count - 1 loop
+                Kernel_Arch.Disable_Device_Vector (head + offset);
+            end loop;
+        else
             count := 1;
             owner := 0;
         end if;

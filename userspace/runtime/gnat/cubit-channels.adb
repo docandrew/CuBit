@@ -5,8 +5,8 @@
 pragma Ada_2022;
 with Capability_ABI;
 with Memory_Object_ABI;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 with CuBit.Datagram_Rings;
 with CuBit.Handles.IPC;
 with CuBit.Kernel_ABI;
@@ -61,17 +61,9 @@ package body CuBit.Channels is
    function Index_Word (Base : Unsigned_64; Offset : Natural) return Rings.Index is
      (Rings.Index (Word (Base, Offset) and 16#FFFF_FFFF#));
 
-   procedure Fence;
-   procedure Fence is
-   begin
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
-   end Fence;
-
-   procedure Full_Fence;
-   procedure Full_Fence is
-   begin
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
-   end Full_Fence;
+   procedure Read_Fence renames CuBit.Barriers.Read_Barrier;
+   procedure Write_Fence renames CuBit.Barriers.Write_Barrier;
+   procedure Full_Fence renames CuBit.Barriers.Full_Barrier;
 
    --  CAP_MEMORY objects retire synchronously on Close/Revoke: no async
    --  retirement queue is needed.
@@ -674,7 +666,7 @@ package body CuBit.Channels is
          case Put_Result_Of_Ring is
             when DR.Put =>
                Set_Word (C.Own_Base, CP.PRODUCER_WAITING_OFFSET, Not_Waiting);
-               Fence;
+               Write_Fence;
                Set_Word (C.Own_Base, CP.PRODUCED_OFFSET, Unsigned_64 (C.Writer.Produced));
                Full_Fence;
                if Word (C.Peer_Base, CP.CONSUMER_WAITING_OFFSET) /= Not_Waiting then
@@ -699,7 +691,7 @@ package body CuBit.Channels is
       if not C.Active or else C.This_Side /= Consuming or else C.Own_Base = 0 then
          return;
       end if;
-      Fence;
+      Read_Fence;
       Set_Word (C.Own_Base, CP.CONSUMED_OFFSET, Unsigned_64 (C.Reader.Consumed));
       Full_Fence;
       if Word (C.Peer_Base, CP.PRODUCER_WAITING_OFFSET) /= Not_Waiting then

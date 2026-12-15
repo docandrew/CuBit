@@ -4,7 +4,7 @@
 --
 -- @summary System call census (ABI-002): which processes call which calls
 -------------------------------------------------------------------------------
-with System.Machine_Code; use System.Machine_Code;
+with System;
 with Process;
 with Process_Identities;
 with Spinlocks;
@@ -38,11 +38,15 @@ package body Syscall_Census is
     Numbers : Number_Table := (others => 0);
     Dirty   : Flags := (others => False);
 
+    function Fetch_Add_32 (Ptr : System.Address; Val : Unsigned_32) return Unsigned_32
+      with Import, Convention => Intrinsic,
+           External_Name => "__sync_fetch_and_add_4";
+
     procedure Note (S : Slot; C : Call; Number : Unsigned_64) is
+        Ignore : Unsigned_32;
+        pragma Unreferenced (Ignore);
     begin
-        Asm ("lock incl %0",
-             Outputs => Unsigned_32'Asm_Output ("+m", Counts (S, C)),
-             Volatile => True, Clobber => "memory, cc");
+        Ignore := Fetch_Add_32 (Counts (S, C)'Address, 1);
         Numbers (C) := Number;
         Dirty (S) := True;
     end Note;

@@ -19,6 +19,8 @@ with Process_Memory_Budget;
 with Readiness_Pages;
 with Strings;
 with TextIO; use TextIO;
+with Kernel_Arch;
+with x86;
 
 package body Process.Loader is
 
@@ -79,8 +81,9 @@ package body Process.Loader is
             return False;
         end if;
 
-        if hdr.e_machine /= ELF.EM_X86_64 then
-            println ("Process.Loader: ELF object not compiled for X86-64");
+        if hdr.e_machine /= Kernel_Arch.Expected_ELF_Machine then
+            println ("Process.Loader: ELF object not compiled for " &
+                     Kernel_Arch.Arch_Display_Name);
             return False;
         end if;
 
@@ -170,6 +173,7 @@ package body Process.Loader is
         S : Image_Shares.Share;
         scratch : System.Address := System.Null_Address;
         pace : Interrupt_Windows.Pace := Interrupt_Windows.Start;
+        hasExec : Boolean := False;
 
         -- The file bytes of one page of segment seg (page i), and how many.
         procedure fileSpan (seg : Policy.Segment; i : Unsigned_64; count : out Storage_Count) is
@@ -195,6 +199,9 @@ package body Process.Loader is
         begin
             Good := False;
             for k in 1 .. key.Count loop
+                if key.Segments (k).Executable then
+                    hasExec := True;
+                end if;
                 for i in 0 .. Policy.Pages_Of (key.Segments (k)) - 1 loop
                     Interrupt_Windows.Point (pace);
                     fileSpan (key.Segments (k), i, count);
@@ -208,6 +215,9 @@ package body Process.Loader is
                             Kernel_Window.Open (Pool_Frame, window);
                             readSource (elfAddr, key.Segments (k).Offset + i * Policy.Page_Bytes,
                                         count, window, sourcePID, copied);
+                            if key.Segments (k).Executable and then copied then
+                                x86.cleanDCachePoC (window, Unsigned_64 (PAGE));
+                            end if;
                             Kernel_Window.Close;
                             if not copied then
                                 Process_Pool.Free_Frame (Pool_Frame);
@@ -296,6 +306,9 @@ package body Process.Loader is
             return;
         end if;
         if fresh then
+            if hasExec then
+                x86.invalidateICacheAllIS;
+            end if;
             Image_Shares.Publish (S);
         end if;
         -- From here the process holds the share: discardUnpublished or
@@ -352,6 +365,7 @@ package body Process.Loader is
         numPages : constant Storage_Count := Storage_Count
           ((segment.p_memsz + 4095) / 4096);
         flags    : constant Unsigned_64 := toPageFlags (ELF.SegmentFlags (segment.p_flags));
+        isExec   : constant Boolean := (segment.p_flags and Unsigned_32 (ELF.PF_X)) /= 0;
         storage  : Process_Frames.Process_Frame;
         allocation : Page_Allocation_Result;
         copied : Boolean;
@@ -403,6 +417,9 @@ package body Process.Loader is
                         Kernel_Window.Open (storage, page);
                         readSource (elfAddr, segment.p_offset + Unsigned_64 (pageOff),
                                     copySize, page, sourcePID, copied);
+                        if isExec and then copied then
+                            x86.cleanDCachePoC (page, Unsigned_64 (Virtmem.PAGE_SIZE));
+                        end if;
                         Kernel_Window.Close;
                     end;
                     if not copied then
@@ -413,6 +430,9 @@ package body Process.Loader is
             end;
 
         end loop;
+        if isExec then
+            x86.invalidateICacheAllIS;
+        end if;
         println ("Process.Loader: Segment mapped OK.");
         success := True;
     end addSegmentToProcess;

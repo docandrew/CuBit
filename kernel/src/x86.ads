@@ -758,6 +758,20 @@ is
     procedure verwScrub with Inline;
 
     ---------------------------------------------------------------------------
+    -- Portable architecture primitives shared by arch-independent kernel units
+    ---------------------------------------------------------------------------
+    procedure pause with Inline;
+    procedure memoryFence with Inline;
+    procedure storeFence with Inline;
+    procedure releaseFence with Inline;
+    function activePageTableRoot return Unsigned_64 with Inline;
+    function kernelPerCPUBase return Unsigned_64 with Inline;
+    function saveFlagsAndDisable return Unsigned_64 with Inline;
+    procedure restoreFlags (Flags : Unsigned_64) with Inline;
+    procedure cleanDCachePoC (Addr : System.Address; Len : Unsigned_64) with Inline;
+    procedure invalidateICacheAllIS with Inline;
+
+    ---------------------------------------------------------------------------
     -- PAT (Page Atribute Table)
     ---------------------------------------------------------------------------
     type PATFlag is mod 255;

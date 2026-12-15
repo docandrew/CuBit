@@ -1,3 +1,5 @@
+with "../../cubit_arch.gpr";
+
 project Virtio_GPU is
 
     for Languages use ("Ada");
@@ -5,23 +7,23 @@ project Virtio_GPU is
     Test_Mode : Test_Mode_Type := external ("CUBIT_GPU_TEST_MODE", "production");
     case Test_Mode is
         when "production" =>
-            for Object_Dir use "build";
-            for Source_Dirs use ("../../lib/display", ".", "production", "build/generated");
+            for Object_Dir use CuBit_Arch.Build_Subdir;
+            for Source_Dirs use ("../../lib/display", ".", "production", CuBit_Arch.Build_Subdir & "/generated");
         when "delayed" =>
-            for Object_Dir use "build-delayed";
-            for Source_Dirs use ("../../lib/display", ".", "test-delayed", "build/generated");
+            for Object_Dir use CuBit_Arch.Build_Subdir & "-delayed";
+            for Source_Dirs use ("../../lib/display", ".", "test-delayed", CuBit_Arch.Build_Subdir & "/generated");
         when "clear-failure" =>
-            for Object_Dir use "build-clear-failure";
-            for Source_Dirs use ("../../lib/display", ".", "test-clear-failure", "build/generated");
+            for Object_Dir use CuBit_Arch.Build_Subdir & "-clear-failure";
+            for Source_Dirs use ("../../lib/display", ".", "test-clear-failure", CuBit_Arch.Build_Subdir & "/generated");
         when "vblank" =>
-            for Object_Dir use "build-vblank";
-            for Source_Dirs use ("../../lib/display", ".", "test-vblank", "build/generated");
+            for Object_Dir use CuBit_Arch.Build_Subdir & "-vblank";
+            for Source_Dirs use ("../../lib/display", ".", "test-vblank", CuBit_Arch.Build_Subdir & "/generated");
         when "init-failure" =>
-            for Object_Dir use "build-init-failure";
-            for Source_Dirs use ("../../lib/display", ".", "test-init-failure", "build/generated");
+            for Object_Dir use CuBit_Arch.Build_Subdir & "-init-failure";
+            for Source_Dirs use ("../../lib/display", ".", "test-init-failure", CuBit_Arch.Build_Subdir & "/generated");
     end case;
     for Main use ("main.adb");
-    for Runtime ("Ada") use "../../runtime";
+    for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
     for Library_Dir use "";
 
     package Builder is
@@ -39,13 +41,7 @@ project Virtio_GPU is
 
     package Compiler is
         for Default_Switches ("Ada") use
-        (
-            "-O2",
-            "-fstack-usage",
-            "-fomit-frame-pointer",
-            "-mno-red-zone",
-            "-fno-pic"
-        );
+          ("-O2", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
     end Compiler;
 
     package Binder is
@@ -54,16 +50,7 @@ project Virtio_GPU is
 
     package Linker is
         for Default_Switches ("Ada") use
-        (
-            "-nostdlib",
-            "-static",
-            "-no-pie",
-            "-Wl,-z,stack-size=16777216",
-            "-lgnat-user",
-            "-T", "../../c/link.ld",
-            "../../c/build/crt0.o",
-            "build/manifest.o"
-        );
+          CuBit_Arch.Base_Linker_Switches & (CuBit_Arch.Build_Subdir & "/manifest.o");
     end Linker;
 
 end Virtio_GPU;

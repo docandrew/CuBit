@@ -6,9 +6,9 @@ with Boot_Output;
 with Interfaces; use Interfaces;
 with Publication_Pages;
 with Spinlocks;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with Virtmem;
+with x86;
 
 --  Trusted hardware/synchronization boundary. Pure content, glyph addressing
 --  and framebuffer arithmetic are checked separately; this is not a proof of
@@ -167,7 +167,7 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       QR;
       --  Fence on the WRITING CPU before unlocking, including write-combined
       --  mappings; a retiring CPU cannot drain another CPU's WC buffer.
-      System.Machine_Code.Asm ("sfence", Clobber => "memory", Volatile => True);
+      x86.storeFence;
    end Paint;
 
    procedure Paint_Full_Panel (Error_Mode : Boolean) is
@@ -218,7 +218,7 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
          end loop;
       end if;
       QR;
-      System.Machine_Code.Asm ("sfence", Clobber => "memory", Volatile => True);
+      x86.storeFence;
    end Paint_Full_Panel;
 
    procedure Setup (Item : Boot_Framebuffer.Description) is
@@ -355,7 +355,7 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       Boot_Panel.Retire (Model);
       --  Drain WC stores before authorizing another owner to touch hardware.
       --  This is a CPU store fence, not evidence of native GPU DMA completion.
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      x86.memoryFence;
       Base := System.Null_Address;
       Spinlocks.exitCriticalSection (Lock);
    end Retire;
@@ -463,7 +463,7 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
                Put (X, Y, Stuck_Erased);
             end loop;
          end loop;
-         System.Machine_Code.Asm ("sfence", Clobber => "memory", Volatile => True);
+         x86.storeFence;
          Stuck_Erasures := Stuck_Erasures + 1;
          Publication_Pages.Set_Scanout_Overwrites (Stuck_Erasures);
       else
@@ -474,7 +474,7 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
          end loop;
       end if;
       Stuck_Shown := Shown;
-      System.Machine_Code.Asm ("sfence", Clobber => "memory", Volatile => True);
+      x86.storeFence;
    end Stuck_Calls;
 
    procedure Emergency (Message : System.Address; Detail : String) is
@@ -516,6 +516,6 @@ package body Boot_Diagnostics with SPARK_Mode => Off is
       end loop;
       Text (Line (1 .. Last), 1, Foreground, Emergency_Background);
       QR_With_Error (Boot_Panel.Fit (Line (1 .. Last)));
-      System.Machine_Code.Asm ("sfence", Clobber => "memory", Volatile => True);
+      x86.storeFence;
    end Emergency;
 end Boot_Diagnostics;

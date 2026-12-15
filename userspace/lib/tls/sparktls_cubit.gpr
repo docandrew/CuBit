@@ -11,29 +11,68 @@
 --    CUBIT_SPARK_CRATES  directory holding the crates, with a trailing slash.
 --                        nix develop exports the pinned flake inputs; override
 --                        an input to develop against a local checkout.
+with "../../cubit_arch.gpr";
+
 project SPARKTLS_CuBit is
    Crates := external ("CUBIT_SPARK_CRATES");
    Keccak := Crates & "libkeccak";
 
+   Crypto_Dirs := ();
+   Timer_Dir := ();
+   Portable_Dirs := ();
+   Portable_Excluded := ();
+   AES_NI := ();
+   ADX := ();
+   AVX2 := ();
+   VAES_AVX2 := ();
+   AVX512 := ();
+
+   case CuBit_Arch.Arch is
+      when "x86_64" =>
+         Crypto_Dirs :=
+           (Crates & "sparktlscrypto/src",
+            Crates & "sparktlscrypto/src/arch/x86_64",
+            Crates & "sparktlscrypto/src/u128/native",
+            Crates & "sparktlscrypto/src/tiers/enabled");
+         Timer_Dir := (Crates & "sparkentropy/src/timer/x86_64");
+         AES_NI := ("-maes", "-mpclmul", "-mssse3");
+         ADX := ("-mbmi2", "-madx");
+         AVX2 := ("-mavx2");
+         VAES_AVX2 := ("-mavx2", "-maes", "-mpclmul", "-mvaes", "-mvpclmulqdq");
+         AVX512 := ("-mavx512f", "-mavx512dq", "-mavx512bw", "-mavx512vl",
+                    "-mavx512ifma", "-mvaes",
+                    "-mvpclmulqdq");
+      when "aarch64" =>
+         Crypto_Dirs :=
+           (Crates & "sparktlscrypto/src",
+            Crates & "sparktlscrypto/src/arch/portable",
+            Crates & "sparktlscrypto/src/u128/native",
+            Crates & "sparktlscrypto/src/tiers/disabled");
+         Timer_Dir := (Crates & "sparkentropy/src/timer/aarch64");
+         Portable_Dirs := ("portable");
+         Portable_Excluded := ("sparkentropy-noise.adb");
+   end case;
+
    for Languages use ("Ada");
    for Source_Dirs use
-     (Crates & "sparktls/src", Crates & "sparktls/generated",
-      Crates & "sparktlscrypto/src", Crates & "sparktlscrypto/src/arch/x86_64",
-      Crates & "sparktlscrypto/src/u128/native", Crates & "sparktlscrypto/src/tiers/enabled",
-      Crates & "sparkx509/src",
-      Crates & "sparkentropy/src", Crates & "sparkentropy/src/timer/x86_64",
-      Crates & "sparkmlkem/src",
+     (Crates & "sparktls/src", Crates & "sparktls/generated") &
+     Crypto_Dirs &
+     (Crates & "sparkx509/src",
+      Crates & "sparkentropy/src") & Timer_Dir &
+     (Crates & "sparkmlkem/src",
       Crates & "sparkfido2/src",
       Crates & "sparknacl/src",
-      Keccak & "/src/common", Keccak & "/src/generic");
+      Keccak & "/src/common", Keccak & "/src/generic") &
+     Portable_Dirs;
    for Excluded_Source_Files use
      ("sparktls-credentials.ads", "sparktls-credentials.adb",
       "sparktls-credentials-parsing.ads", "sparktls-credentials-parsing.adb",
       "sparktls-system_roots.ads", "sparktls-system_roots.adb",
       "sparknacl-debug.ads", "sparknacl-debug.adb",
-      "sparknacl-pdebug.ads", "sparknacl-pdebug.adb");
-   for Object_Dir use "build";
-   for Runtime ("Ada") use "../../runtime";
+      "sparknacl-pdebug.ads", "sparknacl-pdebug.adb") &
+     Portable_Excluded;
+   for Object_Dir use CuBit_Arch.Build_Subdir;
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
 
    --  Matches CuBit services, except for three things, each as upstream
    --  builds do it:
@@ -45,22 +84,23 @@ project SPARKTLS_CuBit is
    --    bytes. That broke HMAC and the HMAC-DRBG on CPUs without SHA-NI, and
    --    SPARKTLS's DRBG self-test caught it on CuBit (reproduced with GNAT
    --    15.3 and 16.1). Applying it to all crates is the conservative choice.
-   --  * Generic code targets x86-64-v3, CuBit's minimum CPU (the kernel
-   --    refuses older ones at boot; upstream's default is x86-64-v2). The
-   --    kernel enables AVX in XCR0 and saves user state eagerly with XSAVE.
-   --    Accelerated units get upstream's instruction switches and still run
-   --    only after CPUID and XCR0 dispatch; AVX-512 stays off because CuBit
-   --    does not enable its XCR0 state.
-   Base := ("-O2", "-march=x86-64-v3", "-gnat2022", "-gnatp", "-fno-tree-vrp", "-gnatQ",
-            "-gnatw.X", "-gnatws", "-fomit-frame-pointer", "-mno-red-zone",
-            "-fno-pic");
-   AES_NI := ("-maes", "-mpclmul", "-mssse3");
-   ADX := ("-mbmi2", "-madx");
-   AVX2 := ("-mavx2");
-   VAES_AVX2 := ("-mavx2", "-maes", "-mpclmul", "-mvaes", "-mvpclmulqdq");
-   AVX512 := ("-mavx512f", "-mavx512dq", "-mavx512bw", "-mavx512vl",
-              "-mavx512ifma", "-mvaes",
-              "-mvpclmulqdq");
+   --  * On x86_64, generic code targets x86-64-v3, CuBit's minimum CPU (the
+   --    kernel refuses older ones at boot; upstream's default is x86-64-v2).
+   --    Accelerated units get upstream's instruction switches and run only
+   --    after CPUID and XCR0 dispatch; on aarch64, portable implementations
+   --    and tiers/disabled are used.
+   Base := ("-O2") & CuBit_Arch.X86_V3_Switches &
+           ("-gnat2022", "-gnatp", "-fno-tree-vrp", "-gnatQ",
+            "-gnatw.X", "-gnatws") & CuBit_Arch.Compiler_Switches;
+
+   package Naming is
+      case CuBit_Arch.Arch is
+         when "aarch64" =>
+            null;
+         when "x86_64" =>
+            null;
+      end case;
+   end Naming;
 
    package Compiler is
       for Default_Switches ("Ada") use Base;
@@ -73,6 +113,9 @@ project SPARKTLS_CuBit is
       for Switches ("sparktlscrypto-chacha20_avx512.adb") use Base & AVX512;
       for Switches ("sparktlscrypto-poly1305_avx512.adb") use Base & AVX512;
       for Switches ("sparktlscrypto-poly1305_avx512_ifma.adb") use Base & AVX512;
+      for Switches ("sparkentropy-noise.portable.adb") use
+        ("-O0", "-gnat2022", "-gnatp", "-fno-tree-vrp", "-gnatQ",
+         "-gnatw.X", "-gnatws") & CuBit_Arch.Compiler_Switches;
    end Compiler;
    --  SPARKTLS's FIPS 140-3 module boundary (sparktls_fips_cubit.ld): every
    --  program that links these crates gets it, as upstream's

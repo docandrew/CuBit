@@ -3,8 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 with CuBit.Channel_Contracts;
 with CuBit.Channel_Protocol;
 with CuBit.Channel_Rings;
@@ -86,12 +86,12 @@ package body CuBit.Libc_Log is
    procedure Fence;
    procedure Fence is
    begin
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Compiler_Barrier;
    end Fence;
    procedure Full_Fence;
    procedure Full_Fence is
    begin
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
    end Full_Fence;
 
    procedure Lose;

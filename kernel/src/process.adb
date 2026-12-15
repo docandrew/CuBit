@@ -73,11 +73,10 @@ with Process.Queues;
 with Scheduler;
 with Scheduler_Timing;
 with Scheduler_Alarm;
-with Segment;
+with Process_Arch;
 with SlabAllocator;
 with TextIO; use TextIO;
 with x86;
-with CPUID;
 
 -- Ada implementation: custom storage, address overlays or live context state.
 -- Only separately annotated SPARK policy/state routines carry proof obligations.
@@ -702,40 +701,12 @@ package body Process is
     --  How user FP/SIMD state is saved: XSAVEOPT (skips untouched and
     --  unchanged components) when boot.asm enabled XSAVE and the CPU has it,
     --  else XSAVE, else FXSAVE (x87 and SSE only). Chosen once in setup.
-    type Save_Instruction is (Use_FXSAVE, Use_XSAVE, Use_XSAVEOPT);
-    saveWith : Save_Instruction := Use_FXSAVE;
+    use type Process_Arch.FPU_Save_Kind;
+    saveWith : Process_Arch.FPU_Save_Kind := Process_Arch.Use_FXSAVE;
 
-    procedure chooseSaveInstruction is
-        eax, ebx, ecx, edx : Unsigned_32;
-        XSAVEOPT_BIT : constant Unsigned_32 := 1;
-    begin
-        saveWith := Use_FXSAVE;
-        if (x86.getCR4 and x86.CR4_OSXSAVE) = 0 then
-            return;
-        end if;
-        --  CPUID 0Dh.0 EBX: bytes the enabled components need.
-        CPUID.cpuid (16#D#, 0, eax, ebx, ecx, edx);
-        if ebx = 0 or else ebx > XSAVE_AREA_BYTES then
-            TextIO.println ("Process: XSAVE area too large; FXSAVE only");
-            return;
-        end if;
-        CPUID.cpuid (16#D#, 1, eax, ebx, ecx, edx);
-        saveWith := (if (eax and XSAVEOPT_BIT) /= 0 then Use_XSAVEOPT else Use_XSAVE);
-    end chooseSaveInstruction;
-
-    procedure initializeFPUState (state : out FPUState) with SPARK_Mode => On
-    is
-    begin
-        state := [others => 0];
-
-        -- x87 control word 16#037F# at byte offset 0.
-        state(1) := 16#7F#;
-        state(2) := 16#03#;
-
-        -- MXCSR architectural reset value 16#0000_1F80# at byte offset 24.
-        state(25) := 16#80#;
-        state(26) := 16#1F#;
-    end initializeFPUState;
+    procedure aarch64ProcessStart
+      with Export => True, Convention => C,
+           External_Name => "aarch64_process_start";
 
     ---------------------------------------------------------------------------
     -- setup
@@ -777,12 +748,8 @@ package body Process is
         Domains.Setup;
         Created_Endpoints.Setup;
         Memory_Objects.Setup;
-        chooseSaveInstruction;
-        TextIO.println ("Process: user FP/SIMD state saved with " &
-            (case saveWith is
-                when Use_XSAVEOPT => "XSAVEOPT",
-                when Use_XSAVE    => "XSAVE",
-                when Use_FXSAVE   => "FXSAVE"));
+        saveWith := Process_Arch.Detect_FPU_Save;
+        TextIO.println (Process_Arch.FPU_Save_Banner (saveWith));
         TextIO.enableOutputLocking;
         Kernel_Log.Enable_Locking;
         Kernel_Log.Use_Clock (Time.msTicks'Address);
@@ -850,16 +817,14 @@ package body Process is
                     interruptNumber => 0,
                     rip             => procStart,
                     rsp             => thr.kernelStackTop,
-                    rflags          => x86.FLAGS_INTERRUPT,
-                    cs              => Segment.GDTOffset'Enum_Rep(Segment.GDT_OFFSET_KERNEL_CODE) or 0,
-                    ss              => Segment.GDTOffset'Enum_Rep(Segment.GDT_OFFSET_KERNEL_DATA) or 0,
+                    rflags          => Process_Arch.Kernel_Flags,
+                    cs              => Process_Arch.Kernel_CS,
+                    ss              => Process_Arch.Kernel_SS,
                     others          => 0
                 );
 
-            thr.kernelStack.returnAddress := interruptReturn'Address;
-            thr.kernelStack.context       := (rip => start'Address, others => 0);
-
-            thr.context := thr.kernelStack.context'Address;
+            Process_Arch.Setup_Initial_Switch_Context
+              (thr, start'Address, interruptReturn'Address);
         end;
         return newPID;
     end createKernelThread;
@@ -1056,7 +1021,7 @@ package body Process is
                 threadtab (tid).kernelStack.all'Address +
                 Storage_Offset (KERNEL_STACK_PAGES * Virtmem.PAGE_SIZE);
         begin
-            initializeFPUState (area);
+            Process_Arch.Initialize_FPU_State (area);
             threadtab (tid).fpu := area'Address;
         end initializeState;
         threadtab (tid).kernelStack.filler := [others => 0];
@@ -1070,15 +1035,13 @@ package body Process is
                 rsp             => userRSP,
                 rdi             => argument,
                 rsi             => second,
-                rflags          => x86.FLAGS_INTERRUPT,
-                cs              => Segment.GDTOffset'Enum_Rep(Segment.GDT_OFFSET_USER_CODE) or 3,
-                ss              => Segment.GDTOffset'Enum_Rep(Segment.GDT_OFFSET_USER_DATA) or 3,
+                rflags          => Process_Arch.User_Flags,
+                cs              => Process_Arch.User_CS,
+                ss              => Process_Arch.User_SS,
                 others          => 0);
 
-        threadtab (tid).kernelStack.returnAddress := interruptReturn'Address;
-        threadtab (tid).kernelStack.context := (rip => start'Address, others => 0);
-
-        threadtab (tid).context := threadtab (tid).kernelStack.context'Address;
+        Process_Arch.Setup_Initial_Switch_Context
+          (threadtab (tid).E.all, start'Address, interruptReturn'Address);
     end initializeUserEntry;
 
     function create (procStart    : in System.Address;
@@ -1987,6 +1950,11 @@ package body Process is
         -- Return to interruptReturn.
     end start;
 
+    procedure aarch64ProcessStart is
+    begin
+        start;
+    end aarch64ProcessStart;
+
     ---------------------------------------------------------------------------
     -- switch
     -- Save the outer critical section's restoration policy on this context's
@@ -2008,24 +1976,14 @@ package body Process is
     end switch;
 
     ---------------------------------------------------------------------------
-    -- symbols needed for createFirstProcess to load the init binary image.
-    ---------------------------------------------------------------------------
-    initBinaryStart     : Util.Symbol with
-        Import => True, External_Name => "_binary_build_init_bin_start";
-
-    initBinarySize      : Util.Symbol with
-        Import => True, External_Name => "_binary_build_init_bin_size";
-
-    ---------------------------------------------------------------------------
     -- createFirstProcess
     -- The first process (called init in other systems) just makes syscalls to
     --  start running the first executable from disk.
     ---------------------------------------------------------------------------
-    procedure createFirstProcess    -- use of 'Address
+    procedure createFirstProcess
     is
-        -- This is kind of funky. The initBinarySize gets stored as though it were
-        -- an address.
-        initSize : constant Storage_Count := Storage_Count(Util.addrToNum (initBinarySize'Address));
+        initAddr : System.Address;
+        initSize : Storage_Count;
 
         InitImageTooBigException : exception;
         allocation : Page_Allocation_Result;
@@ -2033,6 +1991,7 @@ package body Process is
         pid          : ProcessID;
         imageFrame : Process_Frames.Process_Frame;
     begin
+        Process_Arch.Get_First_Process_Image (initAddr, initSize);
         if initSize > Virtmem.PAGE_SIZE then
             raise InitImageTooBigException with "Init image is too big to fit in one page.";
         end if;
@@ -2061,7 +2020,8 @@ package body Process is
             raise ProcessException with "Insufficient memory for bootstrap image";
         end if;
 
-        Kernel_Window.Write (imageFrame, 0, initBinaryStart'Address, initSize);
+        Kernel_Window.Write (imageFrame, 0, initAddr, initSize);
+        x86.invalidateICacheAllIS;
 
         publish (pid);
         resume (pid);
@@ -3004,9 +2964,9 @@ package body Process is
             -- the same eager state transition explicitly.
             if threadtab (fromT).mode = USER then
                 case saveWith is
-                    when Use_XSAVEOPT => x86.xsaveopt (threadtab (fromT).fpu);
-                    when Use_XSAVE    => x86.xsave (threadtab (fromT).fpu);
-                    when Use_FXSAVE   => x86.fxsave (threadtab (fromT).fpu);
+                    when Process_Arch.Use_XSAVEOPT => x86.xsaveopt (threadtab (fromT).fpu);
+                    when Process_Arch.Use_XSAVE    => x86.xsave (threadtab (fromT).fpu);
+                    when Process_Arch.Use_FXSAVE   => x86.fxsave (threadtab (fromT).fpu);
                 end case;
                 threadtab (fromT).fsBase := x86.rdfsbase;
             end if;
@@ -3029,7 +2989,7 @@ package body Process is
                         IPI.sendReschedule (Wake_Sib);
                     end if;
                     cpuData.fpuOwner := toPID;
-                    if saveWith = Use_FXSAVE then
+                    if saveWith = Process_Arch.Use_FXSAVE then
                         x86.fxrstor (threadtab (toT).fpu);
                     else
                         x86.xrstor (threadtab (toT).fpu);
@@ -3085,9 +3045,9 @@ package body Process is
     begin
         if threadtab (tid).mode = USER then
             case saveWith is
-                when Use_XSAVEOPT => x86.xsaveopt (threadtab (tid).fpu);
-                when Use_XSAVE    => x86.xsave (threadtab (tid).fpu);
-                when Use_FXSAVE   => x86.fxsave (threadtab (tid).fpu);
+                when Process_Arch.Use_XSAVEOPT => x86.xsaveopt (threadtab (tid).fpu);
+                when Process_Arch.Use_XSAVE    => x86.xsave (threadtab (tid).fpu);
+                when Process_Arch.Use_FXSAVE   => x86.fxsave (threadtab (tid).fpu);
             end case;
             threadtab (tid).fsBase := x86.rdfsbase;
             clearLoadedState : declare
@@ -3109,7 +3069,7 @@ package body Process is
             -- FXRSTOR64 raises #NM while CR0.TS is set, so clear TS before
             -- restoring the process' always-valid initial/saved state image.
             enableFPU;
-            if saveWith = Use_FXSAVE then
+            if saveWith = Process_Arch.Use_FXSAVE then
                 x86.fxrstor (threadtab (tid).fpu);
             else
                 x86.xrstor (threadtab (tid).fpu);
@@ -3411,7 +3371,7 @@ package body Process is
             Spinlocks.Initialize (cpuReadyLists (C).lock);
         end loop;
         Charges.Setup;
-        chooseSaveInstruction;
+        saveWith := Process_Arch.Detect_FPU_Save;
         TextIO.enableOutputLocking;
         Kernel_Log.Enable_Locking;
         Kernel_Log.Use_Clock (Time.msTicks'Address);
@@ -3525,13 +3485,12 @@ package body Process is
                                 interruptNumber => 0,
                                 rip             => Entry_Addr,
                                 rsp             => TR.E.kernelStackTop,
-                                rflags          => x86.FLAGS_INTERRUPT,
-                                cs              => Segment.GDTOffset'Enum_Rep (Segment.GDT_OFFSET_KERNEL_CODE),
-                                ss              => Segment.GDTOffset'Enum_Rep (Segment.GDT_OFFSET_KERNEL_DATA),
+                                rflags          => Process_Arch.Kernel_Flags,
+                                cs              => Process_Arch.Kernel_CS,
+                                ss              => Process_Arch.Kernel_SS,
                                 others          => 0);
-                            TR.E.kernelStack.returnAddress := interruptReturn'Address;
-                            TR.E.kernelStack.context       := (rip => start'Address, others => 0);
-                            TR.E.context := TR.E.kernelStack.context'Address;
+                            Process_Arch.Setup_Initial_Switch_Context
+                              (TR.E.all, start'Address, interruptReturn'Address);
                         end;
                     end if;
                 end if;

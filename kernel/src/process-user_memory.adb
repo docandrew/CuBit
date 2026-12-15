@@ -4,7 +4,6 @@ with User_Page_Walk;
 with User_Buffer_Copy;
 with User_Access_Ranges;
 with Debug_ABI;
-with Address_Space_Tags;
 with TextIO;
 with x86;
 
@@ -46,7 +45,7 @@ package body Process.User_Memory is
          return False;
       end if;
       Root := Unsigned_64 (rootPhysical (proctab(Caller).pgTable));
-      if Address_Space_Tags.Root_Of (Unsigned_64 (x86.getCR3)) /= Root then
+      if x86.activePageTableRoot /= Root then
          if not Space_Mismatch_Reported then
             Space_Mismatch_Reported := True;
             TextIO.println ("KERN-014: user access refused: caller's tables not loaded");

@@ -1,9 +1,15 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
-with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 package body Compositor_Stream_Copy with SPARK_Mode => Off is
    Line : constant := 64;
+
+   --  4-byte-aligned 64-bit word wrapper so GCC never emits aligned 16-byte
+   --  loads/stores against unaligned source/target pixel offsets.
+   type U64_Pixel_Pair is record
+      Val : Unsigned_64;
+   end record with Pack, Size => 64, Alignment => 4;
 
    --  Ordinary stores for the unaligned edges of a row.
    procedure Copy_Words (Target, Source : System.Address; Words : Natural) is
@@ -17,31 +23,29 @@ package body Compositor_Stream_Copy with SPARK_Mode => Off is
       T := S;
    end Copy_Words;
 
-   --  Chunks of 64 bytes, Target 16-byte aligned.
+   --  Chunks of 64 bytes via 64-bit word copies.
    procedure Stream_Chunks (Target, Source : System.Address; Chunks : Natural) is
-      D : System.Address := Target;
-      S : System.Address := Source;
-      N : Unsigned_64 := Unsigned_64 (Chunks);
+      type Pair_Array is array (Natural range <>) of U64_Pixel_Pair;
    begin
       if Chunks = 0 then return; end if;
-      Asm ("1:" & ASCII.LF &
-           "movdqu   (%1), %%xmm0" & ASCII.LF &
-           "movdqu 16(%1), %%xmm1" & ASCII.LF &
-           "movdqu 32(%1), %%xmm2" & ASCII.LF &
-           "movdqu 48(%1), %%xmm3" & ASCII.LF &
-           "movntdq %%xmm0,   (%0)" & ASCII.LF &
-           "movntdq %%xmm1, 16(%0)" & ASCII.LF &
-           "movntdq %%xmm2, 32(%0)" & ASCII.LF &
-           "movntdq %%xmm3, 48(%0)" & ASCII.LF &
-           "add $64, %0" & ASCII.LF &
-           "add $64, %1" & ASCII.LF &
-           "dec %2" & ASCII.LF &
-           "jnz 1b",
-           Outputs => [System.Address'Asm_Output ("+r", D),
-                       System.Address'Asm_Output ("+r", S),
-                       Unsigned_64'Asm_Output ("+r", N)],
-           Clobber => "memory,cc,xmm0,xmm1,xmm2,xmm3",
-           Volatile => True);
+      declare
+         Total : constant Natural := Chunks * 8;
+         T : Pair_Array (0 .. Total - 1) with Import, Address => Target;
+         S : constant Pair_Array (0 .. Total - 1) with Import, Address => Source;
+         I : Natural := 0;
+      begin
+         while I < Total loop
+            T (I)     := S (I);
+            T (I + 1) := S (I + 1);
+            T (I + 2) := S (I + 2);
+            T (I + 3) := S (I + 3);
+            T (I + 4) := S (I + 4);
+            T (I + 5) := S (I + 5);
+            T (I + 6) := S (I + 6);
+            T (I + 7) := S (I + 7);
+            I := I + 8;
+         end loop;
+      end;
    end Stream_Chunks;
 
    procedure Copy_Box
@@ -72,6 +76,6 @@ package body Compositor_Stream_Copy with SPARK_Mode => Off is
 
    procedure Fence is
    begin
-      Asm ("sfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Write_Barrier;
    end Fence;
 end Compositor_Stream_Copy;

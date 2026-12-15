@@ -4,8 +4,8 @@
 --
 -- The kernel log ring's writer (kernel_log.ads).
 -------------------------------------------------------------------------------
-with System.Machine_Code; use System.Machine_Code;
 with Build;
+with x86;
 
 package body Kernel_Log with
     SPARK_Mode => Off
@@ -86,30 +86,6 @@ is
       with Import, Convention => Intrinsic,
            External_Name => "__sync_val_compare_and_swap_8";
 
-    function kernelGSBase return Unsigned_64 is
-        Value : Unsigned_64;
-    begin
-        Asm ("rdgsbase %0", Outputs => Unsigned_64'Asm_Output ("=r", Value),
-             Volatile => True);
-        return Value;
-    end kernelGSBase;
-
-    function saveFlagsAndDisable return Unsigned_64 is
-        Flags : Unsigned_64;
-    begin
-        Asm ("pushfq; popq %0; cli",
-             Outputs => Unsigned_64'Asm_Output ("=r", Flags),
-             Volatile => True, Clobber => "memory");
-        return Flags;
-    end saveFlagsAndDisable;
-
-    procedure restoreFlags (Flags : Unsigned_64) is
-    begin
-        Asm ("pushq %0; popfq",
-             Inputs => Unsigned_64'Asm_Input ("r", Flags),
-             Volatile => True, Clobber => "memory,cc");
-    end restoreFlags;
-
     procedure countReentered is
         Head : KLP.Header with Import, Volatile, Address => Active_Header;
         Count : Unsigned_64 with
@@ -158,28 +134,29 @@ is
     procedure lock (Flags : out Unsigned_64; Taken : out Boolean) is
         Me : Unsigned_64 := Early_Owner;
     begin
-        Flags := saveFlagsAndDisable;
+        Flags := x86.saveFlagsAndDisable;
         Taken := False;
         if Locking then
-            Me := kernelGSBase;
+            Me := x86.kernelPerCPUBase;
             if Me = No_Owner then
                 Me := Early_Owner;
             end if;
         end if;
         if Writer_Owner = Me then
-            restoreFlags (Flags);
+            x86.restoreFlags (Flags);
             return;
         end if;
         while compareAndSwap (Writer_Owner'Address, No_Owner, Me) /= No_Owner loop
-            Asm ("pause", Volatile => True);
+            x86.pause;
         end loop;
         Taken := True;
     end lock;
 
     procedure unlock (Flags : Unsigned_64) is
     begin
+        x86.releaseFence;
         Writer_Owner := No_Owner;
-        restoreFlags (Flags);
+        x86.restoreFlags (Flags);
     end unlock;
 
     procedure Install_Storage
