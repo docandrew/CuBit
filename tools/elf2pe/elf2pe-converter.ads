@@ -2,7 +2,7 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 --
---  Pure SPARK converter from a position-independent x86-64 ELF64 binary
+--  Pure SPARK converter from a position-independent x86-64 or AArch64 ELF64 binary
 --  (linked by CuBit's existing ELF ld) into a W^X PE32+ UEFI application
 --  (EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION) with base relocations translated
 --  from .rela.dyn. Zero I/O and zero unchecked conversions.
@@ -41,7 +41,7 @@ package ELF2PE.Converter with SPARK_Mode, Pure is
         when Too_Small              => "ELF input too small",
         when Too_Large              => "ELF input exceeds bound",
         when Bad_ELF_Header         => "invalid ELF64 little-endian header",
-        when Unsupported_Machine    => "unsupported ELF machine or type (need x86-64 ET_DYN)",
+        when Unsupported_Machine    => "unsupported ELF machine or type (need x86-64 or AArch64 ET_DYN)",
         when Bad_Program_Headers    => "invalid or out-of-bounds ELF program headers",
         when Bad_Section_Headers    => "invalid or out-of-bounds ELF section headers",
         when Too_Many_Segments      => "too many PT_LOAD segments",
@@ -49,13 +49,13 @@ package ELF2PE.Converter with SPARK_Mode, Pure is
         when Segment_Not_Aligned    => "PT_LOAD segment is not 4 KiB aligned or starts below 0x1000",
         when Segment_Overlap        => "PT_LOAD segments are out of order or overlapping",
         when Bad_Entry_Point        => "entry point does not fall inside an executable PT_LOAD segment",
-        when Unsupported_Relocation => "unsupported ELF relocation type (only R_X86_64_RELATIVE/NONE allowed)",
+        when Unsupported_Relocation => "unsupported ELF relocation type (only RELATIVE/NONE allowed)",
         when Too_Many_Relocations   => "relocation count exceeds bound",
         when Bad_Relocation_Offset  => "relocation target offset does not fall inside a loaded segment",
         when Output_Too_Small       => "PE output buffer too small");
 
-   --  Convert an x86-64 PIE ELF64 image in Input into a valid PE32+ UEFI
-   --  application in Output (0-based slice Output (0 .. Out_Length - 1)).
+   --  Convert an x86-64 or AArch64 PIE ELF64 image in Input into a valid PE32+
+   --  UEFI application in Output (0-based slice Output (0 .. Out_Length - 1)).
    procedure Convert
      (Input      : Byte_Array;
       Output     : out Byte_Array;

@@ -6,9 +6,8 @@ pragma Ada_2022;
 
 package body ELF_Loader with SPARK_Mode is
 
-   ET_EXEC   : constant Unsigned_16 := 2;
-   EM_X86_64 : constant Unsigned_16 := 62;
-   PT_LOAD   : constant Unsigned_32 := 1;
+   ET_EXEC : constant Unsigned_16 := 2;
+   PT_LOAD : constant Unsigned_32 := 1;
 
    function Read_16 (Data : Byte_Array; Pos : Natural) return Unsigned_16
    with Pre => Data'First = 0 and then Data'Length <= 65536
@@ -47,8 +46,16 @@ package body ELF_Loader with SPARK_Mode is
      (Header           : Byte_Array;
       Total_File_Bytes : Unsigned_64;
       Plan             : out Load_Plan;
-      Result           : out Status)
+      Result           : out Status;
+      Arch             : Target_Arch := Arch_X86_64)
    is
+      Expected_Machine : constant Unsigned_16 :=
+        (case Arch is
+           when Arch_X86_64  => EM_X86_64,
+           when Arch_AArch64 => EM_AARCH64);
+      Min_Phys : constant Unsigned_64 := Min_Phys_For (Arch);
+      Max_Phys : constant Unsigned_64 := Phys_Limit_For (Arch);
+
       E_Type      : Unsigned_16;
       E_Machine   : Unsigned_16;
       E_Entry     : Unsigned_64;
@@ -79,7 +86,7 @@ package body ELF_Loader with SPARK_Mode is
       E_Phentsize := Read_16 (Header, 54);
       E_Phnum     := Read_16 (Header, 56);
 
-      if E_Type /= ET_EXEC or else E_Machine /= EM_X86_64 then
+      if E_Type /= ET_EXEC or else E_Machine /= Expected_Machine then
          Result := Unsupported_Machine;
          return;
       end if;
@@ -104,7 +111,10 @@ package body ELF_Loader with SPARK_Mode is
          for I in 0 .. Ph_Cnt - 1 loop
             pragma Loop_Invariant (Plan.Count <= Max_Segments);
             pragma Loop_Invariant
-              (if Found_Entry then Plan.Entry_Virt /= 0 and then Plan.Entry_Phys < Max_Phys_Limit);
+              (if Found_Entry then
+                 Plan.Entry_Virt /= 0
+                 and then Plan.Entry_Phys >= Min_Phys
+                 and then Plan.Entry_Phys < Max_Phys);
             pragma Loop_Invariant
               (for all S in 1 .. Plan.Count =>
                  Plan.Segments (S).Mem_Size > 0
@@ -112,9 +122,10 @@ package body ELF_Loader with SPARK_Mode is
                  and then Plan.Segments (S).File_Offset <= Total_File_Bytes
                  and then Plan.Segments (S).File_Size <=
                             Total_File_Bytes - Plan.Segments (S).File_Offset
-                 and then Plan.Segments (S).Phys_Addr < Max_Phys_Limit
+                 and then Plan.Segments (S).Phys_Addr >= Min_Phys
+                 and then Plan.Segments (S).Phys_Addr < Max_Phys
                  and then Plan.Segments (S).Mem_Size <=
-                            Max_Phys_Limit - Plan.Segments (S).Phys_Addr);
+                            Max_Phys - Plan.Segments (S).Phys_Addr);
             declare
                P_Off   : constant Natural := Ph_Off + I * Ph_Ent;
                P_Type  : constant Unsigned_32 := Read_32 (Header, P_Off);
@@ -137,7 +148,7 @@ package body ELF_Loader with SPARK_Mode is
                      Result := Bad_Program_Headers;
                      return;
                   end if;
-                  if PAddr >= Max_Phys_Limit or else MemSz > Max_Phys_Limit - PAddr then
+                  if PAddr < Min_Phys or else PAddr >= Max_Phys or else MemSz > Max_Phys - PAddr then
                      Plan := (others => <>);
                      Result := Segment_Out_Of_Range;
                      return;

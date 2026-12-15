@@ -79,7 +79,7 @@
           # its prebuilt freestanding core/alloc. No rustup or Linux libc in
           # native CuBit executables; host tools still use the Linux target.
           cubitRust = pkgs.rust-bin.stable.latest.default.override {
-            targets = [ "x86_64-unknown-none" ];
+            targets = [ "x86_64-unknown-none" "aarch64-unknown-none" ];
             # Native std/Turso bring-up builds the pinned library sources;
             # existing no_std apps continue using prebuilt core/alloc.
             extensions = [ "rust-src" ];
@@ -216,6 +216,9 @@
               pkg;
           cubitGnat =
             wrapDarwinCrossGnat pkgs.pkgsCross.musl64.buildPackages.gnat15.cc;
+          cubitAarch64Gnat =
+            wrapDarwinCrossGnat
+              pkgs.pkgsCross.aarch64-multiplatform-musl.buildPackages.gnat15.cc;
           # Cross binutils for CUBIT_BINUTILS: unprefixed ELF tools on Darwin
           # (kept out of PATH so Apple cctools handles host Mach-O builds).
           cubitBinutils =
@@ -231,6 +234,18 @@
               ''
             else
               pkgs.binutils-unwrapped;
+          # Cross binutils for CUBIT_AARCH64_BINUTILS: unprefixed and prefixed
+          # AArch64 ELF tools on both Linux and Darwin (kept out of PATH).
+          cubitAarch64Binutils =
+            pkgs.runCommand "cubit-aarch64-binutils" { } ''
+              mkdir -p $out/bin
+              for tool in ${pkgs.pkgsCross.aarch64-multiplatform-musl.buildPackages.binutils-unwrapped}/bin/aarch64-unknown-linux-musl-*; do
+                base=$(basename "$tool")
+                short=''${base#aarch64-unknown-linux-musl-}
+                ln -s "$tool" "$out/bin/$short"
+                ln -s "$tool" "$out/bin/$base"
+              done
+            '';
           # Upstream GNAT-FSF-builds binaries for aarch64-darwin (nixpkgs'
           # gprbuild/alire/gnatprove are broken on Darwin, and gprbuild's
           # canonical target is aarch64-darwin rather than nixpkgs' arm64-apple-darwin).
@@ -371,6 +386,8 @@
               # on CuBit (userspace/toolchain/gnat-15.cgpr, docs/ccl-build.md).
               export CUBIT_GNAT="${cubitGnat}"
               export CUBIT_BINUTILS="${cubitBinutils}"
+              export CUBIT_AARCH64_GNAT="${cubitAarch64Gnat}"
+              export CUBIT_AARCH64_BINUTILS="${cubitAarch64Binutils}"
               # tls.svc's trust store (cubitCaCerts, tools/pem_bundle_to_der.py).
               export CUBIT_CA_BUNDLE="${cubitCaCerts}/etc/ssl/certs/ca-bundle.crt"
               # Lexicon sources (tools/build_lexicon.py, docs/lexicon.md):

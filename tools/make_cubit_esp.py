@@ -15,22 +15,55 @@ import tempfile
 from pathlib import Path
 
 
-def find_ovmf_code() -> Path:
-    qemu = shutil.which(os.environ.get("QEMU_BIN", "qemu-system-x86_64"))
-    if not qemu:
-        raise FileNotFoundError("qemu-system-x86_64 not found in PATH")
-    share = Path(qemu).resolve().parent.parent / "share" / "qemu"
-    cand = share / "edk2-x86_64-code.fd"
-    if cand.is_file():
-        return cand
-    for fallback in (
-        Path("/usr/share/OVMF/OVMF_CODE.fd"),
-        Path("/usr/share/edk2/ovmf/OVMF_CODE.fd"),
-        Path("/usr/share/qemu/edk2-x86_64-code.fd"),
-    ):
-        if fallback.is_file():
-            return fallback
-    raise FileNotFoundError(f"edk2-x86_64-code.fd not found near {share}")
+def find_ovmf_code(arch: str = "x86_64") -> Path:
+    if arch == "x86_64":
+        qemu = shutil.which(os.environ.get("QEMU_BIN", "qemu-system-x86_64"))
+        if not qemu:
+            raise FileNotFoundError("qemu-system-x86_64 not found in PATH")
+        share = Path(qemu).resolve().parent.parent / "share" / "qemu"
+        cand = share / "edk2-x86_64-code.fd"
+        if cand.is_file():
+            return cand
+        for fallback in (
+            Path("/usr/share/OVMF/OVMF_CODE.fd"),
+            Path("/usr/share/edk2/ovmf/OVMF_CODE.fd"),
+            Path("/usr/share/qemu/edk2-x86_64-code.fd"),
+        ):
+            if fallback.is_file():
+                return fallback
+        raise FileNotFoundError(f"edk2-x86_64-code.fd not found near {share}")
+
+    if arch == "aarch64":
+        qemu_names: list[str] = []
+        env_qemu = os.environ.get("QEMU_BIN")
+        if env_qemu:
+            qemu_names.append(env_qemu)
+        qemu_names.extend(["qemu-system-aarch64", "qemu-system-x86_64"])
+
+        shares: list[Path] = []
+        for name in qemu_names:
+            qemu = shutil.which(name)
+            if not qemu:
+                continue
+            share = Path(qemu).resolve().parent.parent / "share" / "qemu"
+            if share not in shares:
+                shares.append(share)
+            cand = share / "edk2-aarch64-code.fd"
+            if cand.is_file():
+                return cand
+        for fallback in (
+            Path("/usr/share/AAVMF/AAVMF_CODE.fd"),
+            Path("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd"),
+            Path("/usr/share/edk2/aarch64/QEMU_EFI.fd"),
+            Path("/usr/share/qemu/edk2-aarch64-code.fd"),
+        ):
+            if fallback.is_file():
+                return fallback
+        if shares:
+            raise FileNotFoundError(f"edk2-aarch64-code.fd not found near {shares[0]}")
+        raise FileNotFoundError("qemu-system-aarch64 or qemu-system-x86_64 not found in PATH")
+
+    raise ValueError(f"unsupported arch: {arch!r}")
 
 
 def build_esp(
@@ -39,6 +72,7 @@ def build_esp(
     kernel: Path,
     initrd: Path | None,
     output: Path,
+    arch: str = "x86_64",
     extra_module: tuple[Path, str] | None = None,
     boot_ccl_path: Path | None = None,
     video_mode: tuple[int, int] | None = None,
@@ -47,6 +81,12 @@ def build_esp(
     label: str = "CuBitOS (UEFI 64-bit)",
     secureboot_keys: Path | None = None,
 ) -> None:
+    if arch == "x86_64":
+        efi_dest = "::/EFI/BOOT/BOOTX64.EFI"
+    elif arch == "aarch64":
+        efi_dest = "::/EFI/BOOT/BOOTAA64.EFI"
+    else:
+        raise ValueError(f"unsupported arch: {arch!r}")
     if not efi.is_file():
         raise FileNotFoundError(f"cubit-boot EFI binary not found: {efi}")
     if not kernel.is_file():
@@ -117,7 +157,7 @@ def build_esp(
             check=True,
         )
         subprocess.run(
-            ["mcopy", "-i", str(img_tmp), str(efi), "::/EFI/BOOT/BOOTX64.EFI"],
+            ["mcopy", "-i", str(img_tmp), str(efi), efi_dest],
             check=True,
         )
         subprocess.run(
@@ -159,8 +199,14 @@ def build_esp(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build a cubit-boot UEFI ESP image.")
+    parser.add_argument(
+        "--arch",
+        choices=("x86_64", "aarch64"),
+        default="x86_64",
+        help="Target UEFI architecture (default: x86_64).",
+    )
     parser.add_argument("--print-ovmf", action="store_true", help="Print OVMF code path and exit.")
-    parser.add_argument("--efi", type=Path, help="Path to BOOTX64.EFI (cubit-boot).")
+    parser.add_argument("--efi", type=Path, help="Path to BOOTX64.EFI / BOOTAA64.EFI (cubit-boot).")
     parser.add_argument("--kernel", type=Path, help="Path to cubit_kernel ELF64.")
     parser.add_argument("--initrd", type=Path, default=None, help="Optional initrd CPIO.")
     parser.add_argument(
@@ -194,7 +240,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.print_ovmf:
-        print(find_ovmf_code())
+        print(find_ovmf_code(arch=args.arch))
         return 0
 
     if not args.efi or not args.kernel or not args.output:
@@ -216,6 +262,7 @@ def main() -> int:
         kernel=args.kernel,
         initrd=args.initrd,
         output=args.output,
+        arch=args.arch,
         extra_module=extra,
         boot_ccl_path=args.boot_ccl,
         video_mode=vm,

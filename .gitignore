@@ -30,7 +30,12 @@ nix-tmp.*/
 cubit_kernel
 cubit_kernel.iso
 cubit_kernel.map
+cubit_kernel_aarch64
+cubit_kernel_aarch64.map
+kernel/cubit_kernel_aarch64
+kernel/cubit_kernel_aarch64.map
 runtime/adalib
+adalib/
 src/build.ads
 /kernel/src/build.ads
 /kernel/*.iso.plan.json
@@ -38,6 +43,8 @@ src/build.ads
 /kernel/isodir/boot/*.img.plan.json
 # Separated debug files of image binaries, by build-id (docs/image-debug-info.md).
 /kernel/debug/
+/kernel/debug-aarch64/
+/kernel/isodir-aarch64/
 /kernel/isodir/boot/debug/
 /kernel/isodir/licenses/cbor_ada.txt
 # Local A/B backups of built images.

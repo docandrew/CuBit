@@ -2,7 +2,7 @@
 --  CuBit UEFI Bootloader (cubit-boot)
 --  Copyright (C) 2026 Jon Andrew
 --
---  Minimal UEFI 2.10 x86-64 protocol bindings over the efi_crt0.asm bridge.
+--  Minimal UEFI 2.10 protocol bindings over the efi_crt0 bridge.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;

@@ -10,7 +10,7 @@ package body UEFI is
 
    use type System.Address;
 
-   --  Low-level MS-x64 ABI trampolines in efi_crt0.asm
+   --  Low-level ABI trampolines in efi_crt0.{asm,S}
    function EFI_Call1 (Fn : System.Address; A1 : Unsigned_64) return EFI_Status
      with Import, Convention => C, External_Name => "efi_call1";
    function EFI_Call2 (Fn : System.Address; A1, A2 : Unsigned_64) return EFI_Status
@@ -21,8 +21,8 @@ package body UEFI is
      with Import, Convention => C, External_Name => "efi_call4";
    function EFI_Call5 (Fn : System.Address; A1, A2, A3, A4, A5 : Unsigned_64) return EFI_Status
      with Import, Convention => C, External_Name => "efi_call5";
-   procedure COM1_Putc (Ch : Unsigned_8)
-     with Import, Convention => C, External_Name => "com1_putc";
+   procedure Serial_Putc (Ch : Unsigned_8)
+     with Import, Convention => C, External_Name => "serial_putc";
 
    function Addr_To_U64 (A : System.Address) return Unsigned_64 is
      (Unsigned_64 (To_Integer (A)));
@@ -60,7 +60,7 @@ package body UEFI is
       return Val;
    end Read_Ptr;
 
-   --  UEFI 2.10 x86-64 table offsets
+   --  UEFI 2.10 64-bit table offsets
    ST_ConIn_Off           : constant Storage_Offset := 48;
    ST_ConOut_Off          : constant Storage_Offset := 64;
    ST_RuntimeServices_Off : constant Storage_Offset := 88;
@@ -232,10 +232,10 @@ package body UEFI is
       if G_Console_Muted then
          for C of Text loop
             if C = ASCII.LF then
-               COM1_Putc (13);
-               COM1_Putc (10);
+               Serial_Putc (13);
+               Serial_Putc (10);
             else
-               COM1_Putc (Unsigned_8 (Character'Pos (C)));
+               Serial_Putc (Unsigned_8 (Character'Pos (C)));
             end if;
          end loop;
          return;
