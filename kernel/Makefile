@@ -3983,3 +3983,148 @@ html:
 #	gnathtml.pl -l1 -I build/ -d -f -o documentation/html src/*.adb src/*.ads
 	$(ALR) gnathtml.pl -cc grey -sc red -o build/gnathtml src/*.adb src/*.ads
 
+# ==============================================================================
+# AArch64 Milestone 1 Kernel, Bootloader Image, and QEMU Run Target
+# ==============================================================================
+
+HOST_ARCH := $(shell uname -m)
+ifeq ($(HOST_OS)_$(HOST_ARCH),Darwin_arm64)
+QEMU_AARCH64_ACCEL ?= hvf
+QEMU_AARCH64_CPU ?= host
+else
+QEMU_AARCH64_ACCEL ?= tcg,thread=multi
+QEMU_AARCH64_CPU ?= cortex-a72
+endif
+QEMU_AARCH64_ACCEL_ARGS := $(if $(strip $(QEMU_AARCH64_ACCEL)),-accel $(QEMU_AARCH64_ACCEL),)
+QEMU_AARCH64_DESKTOP_DEVICE ?= virtio-gpu-pci,xres=1024,yres=768
+
+KERNEL_AARCH64_GNAT_VERSION := 15.3.0
+KERNEL_AARCH64_GNAT_TRIPLET := aarch64-unknown-linux-musl
+KERNEL_AARCH64_GNAT_IDENT := GCC: (GNU) $(KERNEL_AARCH64_GNAT_VERSION)
+KERNEL_AARCH64_GCC = $(CUBIT_AARCH64_GNAT)/bin/$(KERNEL_AARCH64_GNAT_TRIPLET)-gcc
+KERNEL_AARCH64_AS = $(CUBIT_AARCH64_BINUTILS)/bin/as
+KERNEL_AARCH64_LD = $(CUBIT_AARCH64_BINUTILS)/bin/ld
+KERNEL_AARCH64_GPRBUILD = $(ALR) gprbuild --config=$(abspath ../userspace/toolchain/gnat-15-aarch64.cgpr) \
+	-XCUBIT_AARCH64_GNAT=$(CUBIT_AARCH64_GNAT) -XCUBIT_AARCH64_BINUTILS=$(CUBIT_AARCH64_BINUTILS) \
+	-XCUBIT_GPRBIND=$(GPRBUILD_LIBEXEC)/gprbind -XCUBIT_GPRLIB=$(GPRBUILD_LIBEXEC)/gprlib \
+	-XCUBIT_RUNTIME=$(abspath runtime_aarch64) -XCUBIT_SOURCE_ROOT=$(abspath ..) \
+	-XCUBIT_SPARK_CRATES=$(CUBIT_SPARK_CRATES)
+
+define check_kernel_aarch64_gnat
+@test -n "$(CUBIT_AARCH64_GNAT)" -a -n "$(CUBIT_AARCH64_BINUTILS)" || \
+  { echo "KERN-012: CUBIT_AARCH64_GNAT/CUBIT_AARCH64_BINUTILS are not set; build inside nix develop" >&2; exit 1; }
+@version=$$($(KERNEL_AARCH64_GCC) -dumpfullversion) || \
+  { echo "KERN-012: no kernel compiler at $(KERNEL_AARCH64_GCC)" >&2; exit 1; }; \
+if [ "$$version" != "$(KERNEL_AARCH64_GNAT_VERSION)" ]; then \
+  echo "KERN-012: kernel compiler $(KERNEL_AARCH64_GCC) is GCC $$version, not the pinned $(KERNEL_AARCH64_GNAT_VERSION)" >&2; exit 1; fi
+endef
+
+define check_kernel_aarch64_image_gnat
+@idents=$$($(CUBIT_AARCH64_BINUTILS)/bin/readelf -p .comment $(1) | sed -n 's/^ *\[ *[0-9a-f]*\] *//p' | sort -u); \
+if [ "$$idents" != "$(KERNEL_AARCH64_GNAT_IDENT)" ]; then \
+  echo "KERN-012: $(1) contains code from compilers other than '$(KERNEL_AARCH64_GNAT_IDENT)':" >&2; \
+  echo "$$idents" >&2; echo "(objects from an earlier compiler: make -C kernel clean-aarch64)" >&2; rm -f $(1); exit 1; fi
+endef
+
+build-aarch64/build_ads.stamp: src/build.pre
+	@mkdir -p build-aarch64
+	$(eval A64_SRC_HASH = $(shell find src/ -type f ! -path src/build.ads -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum))
+	$(eval KERNEL_VERSION ?= 0.1.0)
+	$(eval KERNEL_SECURITY_VERSION ?= 0)
+	$(eval KERNEL_VER_MAJOR = $(word 1,$(subst ., ,$(KERNEL_VERSION))))
+	$(eval KERNEL_VER_MINOR = $(word 2,$(subst ., ,$(KERNEL_VERSION))))
+	$(eval KERNEL_VER_PATCH = $(word 3,$(subst ., ,$(KERNEL_VERSION))))
+	$(eval GIT_HASH_16 = $(shell printf '%-16.16s' "$(GIT_HASH)" | tr ' ' '0'))
+	$(eval SRC_HASH_32 = $(shell printf '%-32.32s' "$(A64_SRC_HASH)" | tr ' ' '0'))
+	sed -e 's/SED_GIT_HASH_16/$(GIT_HASH_16)/' \
+		-e 's/SED_GIT_HASH/$(GIT_HASH)/' \
+		-e 's/SED_KERNEL_VERSION/$(KERNEL_VERSION)/' \
+		-e 's/SED_KERNEL_VER_MAJOR/$(if $(KERNEL_VER_MAJOR),$(KERNEL_VER_MAJOR),0)/' \
+		-e 's/SED_KERNEL_VER_MINOR/$(if $(KERNEL_VER_MINOR),$(KERNEL_VER_MINOR),1)/' \
+		-e 's/SED_KERNEL_VER_PATCH/$(if $(KERNEL_VER_PATCH),$(KERNEL_VER_PATCH),0)/' \
+		-e 's/SED_KERNEL_SECURITY_VERSION/$(if $(KERNEL_SECURITY_VERSION),$(KERNEL_SECURITY_VERSION),0)/' \
+		-e 's/SED_BUILD_DATE/$(BUILD_DATE)/' \
+		-e 's/SED_SHADOW_SCHEDULING/$(if $(filter 1,$(SHADOW_SCHEDULING)),True,False)/' \
+		-e 's/SED_DEADLINE_TIMER_TEST/$(if $(filter 1,$(DEADLINE_TIMER_TEST)),True,False)/' \
+		-e 's/SED_LATENCY_TRACE/$(if $(filter 1,$(LATENCY_TRACE)),True,False)/' \
+		-e 's/SED_WAKEUP_SCHEDULING/$(if $(filter 1,$(WAKEUP_SCHEDULING)),True,False)/' \
+		-e 's/SED_ONESHOT_SCHEDULING/$(if $(filter 1,$(ONESHOT_SCHEDULING)),True,False)/' \
+		-e 's/SED_WORK_STEALING/$(if $(filter 1,$(WORK_STEALING)),True,False)/' \
+		-e 's/SED_USER_WAIT_PAUSE/$(if $(filter 1,$(USER_WAIT_PAUSE)),True,False)/' \
+		-e 's/SED_TAGGED_TLB/$(if $(filter 1,$(TAGGED_TLB)),True,False)/' \
+		-e 's/SED_SYSCALL_CENSUS/$(if $(filter 1,$(SYSCALL_CENSUS)),True,False)/' \
+		-e 's/SED_SMAP_ENTRY_PROBE/$(if $(filter 1,$(SMAP_ENTRY_PROBE)),True,False)/' \
+		-e 's/SED_KERN014_PROBE/$(if $(filter 1,$(KERN014_PROBE)),True,False)/' \
+		-e 's/SED_DEBUG_REGISTER_PROBE/$(if $(filter 1,$(DEBUG_REGISTER_PROBE)),True,False)/' \
+		-e 's/SED_CLOCK_STALL_PROBE/$(if $(filter 1,$(CLOCK_STALL_PROBE)),True,False)/' \
+		-e 's/SED_TSC_SKEW_PROBE/$(if $(filter 1,$(TSC_SKEW_PROBE)),True,False)/' \
+		-e 's/SED_KERNEL_LOG_RECORDS/$(KERNEL_LOG_RECORDS)/' \
+		-e 's/SED_SRC_HASH_32/$(SRC_HASH_32)/' \
+		-e 's/SED_SRC_HASH/$(A64_SRC_HASH)/' src/build.pre > src/build.ads
+	@touch $@
+
+runtime_aarch64/adalib/libgnat-kernel.a: runtime_aarch64/kernel_runtime_aarch64.gpr $(wildcard runtime/gnat/*.ad?)
+	$(check_kernel_aarch64_gnat)
+	@mkdir -p runtime_aarch64/adalib build-aarch64/rt
+	$(KERNEL_AARCH64_GPRBUILD) -p -Pruntime_aarch64/kernel_runtime_aarch64.gpr
+
+KERNEL_AARCH64_ASM_OBJECTS := build-aarch64/boot.o build-aarch64/vectors.o \
+	build-aarch64/syscall_entry.o build-aarch64/context_switch.o
+$(KERNEL_AARCH64_ASM_OBJECTS): build-aarch64/%.o: src/arch/aarch64/%.S
+	$(check_kernel_aarch64_gnat)
+	@mkdir -p build-aarch64
+	$(KERNEL_AARCH64_AS) -o $@ $<
+
+cubit_kernel_aarch64: build-aarch64/build_ads.stamp runtime_aarch64/adalib/libgnat-kernel.a $(KERNEL_AARCH64_ASM_OBJECTS) \
+		cubit_aarch64.gpr cubit.gpr gnat.adc linker_aarch64.ld Makefile \
+		$(wildcard src/*.ads src/*.adb src/services/*.ads src/services/*.adb \
+		           src/arch/aarch64/*.ads src/arch/aarch64/*.adb \
+		           ../shared/*/*.ads ../shared/*/*.adb)
+	$(check_kernel_aarch64_gnat)
+	@mkdir -p build-aarch64/obj
+	$(KERNEL_AARCH64_GPRBUILD) -p -b -c -Pcubit_aarch64.gpr
+	$(KERNEL_AARCH64_LD) -n --build-id=sha1 -o cubit_kernel_aarch64 -T linker_aarch64.ld \
+		$(KERNEL_AARCH64_ASM_OBJECTS) build-aarch64/obj/*.o \
+		runtime_aarch64/adalib/libgnat-kernel.a \
+		-Map cubit_kernel_aarch64.map
+	$(call check_kernel_aarch64_image_gnat,cubit_kernel_aarch64)
+
+BOOT_IMG_AARCH64 := cubit_boot_aarch64.img
+OVMF_AARCH64_CODE = $(shell python3 ../tools/make_cubit_esp.py --arch aarch64 --print-ovmf)
+
+.PHONY : cubit-boot-aarch64 boot-img-aarch64 run-aarch64 clean-aarch64
+cubit-boot-aarch64:
+	$(MAKE) -C ../boot ARCH=aarch64 all
+
+../boot/build-aarch64/BOOTAA64.EFI: cubit-boot-aarch64 ;
+
+$(BOOT_IMG_AARCH64): cubit_kernel_aarch64 ../boot/build-aarch64/BOOTAA64.EFI
+	@echo "make_cubit_esp.py --arch aarch64 -> $@ (cubit-boot UEFI)"
+	python3 ../tools/make_cubit_esp.py \
+		--arch aarch64 \
+		--efi ../boot/build-aarch64/BOOTAA64.EFI \
+		--kernel cubit_kernel_aarch64 \
+		--output $@
+
+boot-img-aarch64: $(BOOT_IMG_AARCH64)
+
+run-aarch64: $(BOOT_IMG_AARCH64)
+	@rm -f serial_output_aarch64.log
+	qemu-system-aarch64 \
+		-M virt,gic-version=3 \
+		-accel $(QEMU_AARCH64_ACCEL) \
+		-cpu $(QEMU_AARCH64_CPU) \
+		-smp 4 \
+		-m 2G \
+		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_AARCH64_CODE) \
+		-drive file=$(BOOT_IMG_AARCH64),if=none,id=esp,format=raw,readonly=on \
+		-device virtio-blk-pci,drive=esp,bootindex=0 \
+		-display none \
+		-serial file:serial_output_aarch64.log \
+		-no-reboot
+
+
+.PHONY: clean-aarch64
+clean-aarch64:
+	-rm -rf build-aarch64 debug-aarch64 runtime_aarch64/adalib
+	-rm -f cubit_kernel_aarch64 cubit_kernel_aarch64.map cubit_boot_aarch64.img
