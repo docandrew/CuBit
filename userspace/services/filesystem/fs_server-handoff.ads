@@ -49,4 +49,8 @@ private package Fs_Server.Handoff is
    --  re-opens its block ring without closing a single open file handle.
    procedure handleRebindStorage (sender : Process_ID; msg : Message);
 
+   --  Fs_Attachments.Flush_Label (16#0093#): devmgr/procmgr-only pre-swap
+   --  flush barrier committing all dirty client & volume blocks cleanly.
+   procedure handleFlushStorage (sender : Process_ID; msg : Message);
+
 end Fs_Server.Handoff;

@@ -215,9 +215,10 @@ package body Process.DMA is
       W_Poisoned : Storage_Array (1 .. Poisoned_Bytes);
       W_Current  : Storage_Array (1 .. Current_Bytes);
       W_Pos      : Storage_Array (1 .. Pos_Bytes);
-      W_Pending  : Storage_Array (1 .. Flag_Bytes);
-      W_Active   : Storage_Array (1 .. Flag_Bytes);
-      W_Next_PID : ProcessID;
+      W_Pending    : Storage_Array (1 .. Flag_Bytes);
+      W_Active     : Storage_Array (1 .. Flag_Bytes);
+      W_Next_PID   : ProcessID;
+      W_Meta_Bytes : Unsigned_64;
    end record;
 
    function Hot_Swap_State_Bytes return Unsigned_64 is
@@ -246,7 +247,8 @@ package body Process.DMA is
          Util.memCopy (Wire.W_Pos'Address,      Positions'Address, Pos_Bytes);
          Util.memCopy (Wire.W_Pending'Address,  Pending'Address,   Flag_Bytes);
          Util.memCopy (Wire.W_Active'Address,   Active'Address,    Flag_Bytes);
-         Wire.W_Next_PID := Next_PID;
+         Wire.W_Next_PID   := Next_PID;
+         Wire.W_Meta_Bytes := Records.Metadata_Bytes;
       end;
       Written := Need;
    end Export_Hot_Swap_State;
@@ -275,6 +277,7 @@ package body Process.DMA is
          Util.memCopy (Pending'Address,   Wire.W_Pending'Address,  Flag_Bytes);
          Util.memCopy (Active'Address,    Wire.W_Active'Address,   Flag_Bytes);
          Next_PID := Wire.W_Next_PID;
+         Records.Restore_Metadata_Bytes (Wire.W_Meta_Bytes);
       end;
       OK := True;
    end Adopt_Hot_Swap_State;

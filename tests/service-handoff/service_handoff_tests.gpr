@@ -5,6 +5,10 @@ project Service_Handoff_Tests is
    for Source_Files use
      ("service_handoff_abi.ads", "service_handoff_abi.adb",
       "fs_handoff_abi.ads", "fs_handoff_abi.adb",
+      "desktop_handoff_abi.ads", "desktop_handoff_abi.adb",
+      "secrets_handoff_abi.ads", "secrets_handoff_abi.adb",
+      "net_handoff_abi.ads", "net_handoff_abi.adb",
+      "root_handoff_abi.ads", "root_handoff_abi.adb",
       "main.adb");
    for Object_Dir use external ("SERVICE_HANDOFF_OBJ", "build/obj");
    for Exec_Dir use "build";

@@ -70,6 +70,7 @@ package Fs_Server is
    procedure Handoff_Resume (Sender : Process_ID; Msg : Message);
    procedure Handoff_Commit (Sender : Process_ID; Msg : Message);
    procedure Rebind_Storage (Sender : Process_ID; Msg : Message);
+   procedure Flush_Storage (Sender : Process_ID; Msg : Message);
    --  The service's Stop (CuBit.Messages.On_Stop): commit and detach what
    --  the storage stage has not, then the process ends.
    procedure Commit_On_Stop;

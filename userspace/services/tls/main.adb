@@ -24,6 +24,11 @@ with SPARKTLS.RBG;
 with X509;
 with TLS_Clock;
 with Client_Scopes;
+with Memory_Object_ABI;
+with Domain_Identities;
+with SPARKTLSCrypto.Hashing.SHA384;
+with Service_Handoff_ABI;
+with Net_Handoff_ABI;
 with CuBit.Monotonic;
 
 --  tls.svc: TLS client service. Applications ask for a TLS stream to a host
@@ -111,6 +116,7 @@ procedure Main is
    Next_Id : Unsigned_64 := 1;
    Scopes : Client_Scopes.Table;
    Roots : aliased Trust_Store;
+   Loaded_Root_Count : Unsigned_32 := 0;
 
    --  Static name overrides from the tls.hosts setting ("name=a.b.c.d ...").
    Maximum_Hosts : constant := 8;
@@ -948,6 +954,9 @@ procedure Main is
            with Import, Address => Loan.Base;
       begin
          SPARKTLS.Cert_Verify.Load_Roots (Roots, DER, Loaded, OK);
+      if OK then
+         Loaded_Root_Count := Unsigned_32 (Loaded);
+      end if;
       end;
       CuBit.Memory_Loans.Close (Loan);
       CuBit.Log.Info ("tls: loaded" & Loaded'Image & " trust anchors");
@@ -1057,6 +1066,249 @@ procedure Main is
 
    Entropy_OK : Boolean;
    From : Process_ID;
+   --  HOTSWAP-001.5: Stateful FIPS 140-3 tls.svc handoff (SHA-384 sealed).
+   package SHA renames Service_Handoff_ABI;
+   package NA  renames Net_Handoff_ABI;
+   package MO  renames CuBit.Handles.Memory_Objects;
+
+   Handoff_Phase   : SHA.Handoff_Phase := SHA.Phase_Running;
+   Handoff_Gen     : Unsigned_64 := 0;
+   Handoff_Capsule : MO.Memory := MO.No_Memory;
+   Handoff_Exit    : Boolean := False;
+
+   procedure Close_Handoff_Capsule (Revoke_Object : Boolean := True) is
+      Ignore_Rev : Memory_Object_ABI.Outcome;
+      Ignore_Cls : Boolean;
+   begin
+      if MO.Valid (Handoff_Capsule) then
+         if Revoke_Object then
+            Ignore_Rev := MO.Revoke (Handoff_Capsule);
+         end if;
+         Ignore_Cls := MO.Close (Handoff_Capsule);
+         Handoff_Capsule := MO.No_Memory;
+      end if;
+   end Close_Handoff_Capsule;
+
+   procedure Handle_Handoff (Sender : Process_ID; Req : Message) is
+      use type SHA.Decode_Status, Memory_Object_ABI.Outcome, Domain_Identities.Domain_Identity;
+      Handoff_Reply_OK  : constant Unsigned_32 := 16#F000#;
+      Handoff_Reply_Err : constant Unsigned_32 := 16#F001#;
+
+      procedure Reply_H (OK : Boolean; W0 : Unsigned_64 := 0; W1 : Unsigned_64 := 0; W2 : Unsigned_64 := 0) is
+         Ans    : Message := NULL_MESSAGE;
+         Ignore : Unsigned_64;
+      begin
+         Ans.tag := (label => (if OK then Handoff_Reply_OK else Handoff_Reply_Err),
+                     length => 3, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words := [0 => W0, 1 => W1, 2 => W2, 3 => 0];
+         Ignore := reply (Sender, Ans);
+      end Reply_H;
+   begin
+      if Sender = No_Process
+        or else Domain_Identities."/=" (Req.senderDomain, Domain_Identities.System_Domain)
+        or else Sender /= Registered_Driver (DRIVER_PROCMGR)
+      then
+         Reply_H (False);
+         return;
+      end if;
+
+      if Req.tag.label = SHA.Op_Handoff_Export then
+         declare
+            Quiesced    : Boolean := False;
+            Active_Conn : Unsigned_32 := 0;
+            Off_Pol     : constant Natural := SHA.Header_Bytes + SHA.Section_Entry_Bytes;
+            Total_Bytes : constant Natural := Off_Pol + NA.TLS_Policy_Bytes;
+            Cap         : MO.Memory := MO.No_Memory;
+            Map_Addr    : System.Address := System.Null_Address;
+            MO_St       : Memory_Object_ABI.Outcome;
+            Ignore_MO   : Memory_Object_ABI.Outcome;
+            Ignore_Cl   : Boolean;
+         begin
+            if not SHA.Admits_Mutations (Handoff_Phase) then
+               Reply_H (False);
+               return;
+            end if;
+            SHA.Enter_Quiesced_Standby (Handoff_Phase, Quiesced);
+            if not Quiesced then
+               Reply_H (False);
+               return;
+            end if;
+            Close_Handoff_Capsule (Revoke_Object => True);
+
+            for I in Channel_Index loop
+               if Channels (I).Phase /= Free then
+                  Active_Conn := Active_Conn + 1;
+               end if;
+            end loop;
+
+            MO_St := MO.Create (MO.Own_Process, 1, Writable => True, Item => Cap, Grant => True);
+            if MO_St /= Memory_Object_ABI.Done then
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+            MO_St := MO.Map (Cap, Writable => True, Address => Map_Addr);
+            if MO_St /= Memory_Object_ABI.Done or else Map_Addr = System.Null_Address then
+               Ignore_Cl := MO.Close (Cap);
+               SHA.Resume_From_Standby (Handoff_Phase, Quiesced);
+               Reply_H (False);
+               return;
+            end if;
+
+            declare
+               Buf  : SHA.Byte_Buffer (0 .. Total_Bytes - 1) with Import, Address => Map_Addr;
+               Hdr  : SHA.Capsule_Header :=
+                 (Magic         => SHA.Capsule_Magic,
+                  ABI_Major_Ver => SHA.ABI_Major,
+                  ABI_Minor_Ver => SHA.ABI_Minor,
+                  Service_Kind  => SHA.Service_TLS,
+                  Digest_Alg    => SHA.Digest_Alg_SHA384,
+                  Flags         => 0,
+                  Generation    => Handoff_Gen + 1,
+                  Total_Bytes   => Unsigned_64 (Total_Bytes),
+                  Section_Count => 1,
+                  Dir_Offset    => SHA.Header_Bytes,
+                  Source_PID    => 0,
+                  Timestamp_Ms  => CuBit.Monotonic.Milliseconds,
+                  Digest        => SHA.Zero_Digest);
+               Pol  : constant NA.TLS_Policy_State :=
+                 (Policy_Flags       => NA.TLS_Flag_FIPS_Only or NA.TLS_Flag_MLKEM_Hybrid or NA.TLS_Flag_Strict_SNI,
+                  Root_CA_Count      => Loaded_Root_Count,
+                  Active_Scope_Count => 0,
+                  Active_Conn_Count  => Active_Conn,
+                  Bundle_Epoch       => Handoff_Gen + 1,
+                  Bundle_SHA256      => [others => 0]);
+               Copy : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_Bytes - 1));
+               Dig  : SPARKTLSCrypto.Hashing.SHA384.Digest;
+            begin
+               Buf := [others => 0];
+               SHA.Encode_Section_Entry
+                 (Buf, 0, (Kind => NA.Sec_TLS_Policy_State, Version => NA.Section_Version_V1, Flags => 0,
+                           Offset => Unsigned_64 (Off_Pol), Length => Unsigned_64 (NA.TLS_Policy_Bytes)));
+               NA.Encode_TLS_Policy (Buf, Off_Pol, Pol);
+               SHA.Encode_Header (Buf, Hdr);
+               for I in 0 .. Total_Bytes - 1 loop
+                  Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+               end loop;
+               SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+               for I in SHA.Digest_Index loop
+                  Hdr.Digest (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+               end loop;
+               SHA.Encode_Header (Buf, Hdr);
+            end;
+
+            Ignore_MO := MO.Unmap (Cap);
+            Handoff_Capsule := Cap;
+            Handoff_Gen := Handoff_Gen + 1;
+
+            declare
+               Rep : Message := NULL_MESSAGE;
+               Res : HIPC.Reply_Result;
+               pragma Unreferenced (Res);
+            begin
+               Rep.tag := (label => Handoff_Reply_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               Rep.words := [0 => Unsigned_64 (Total_Bytes), 1 => Unsigned_64 (Loaded_Root_Count),
+                             2 => Unsigned_64 (Active_Conn), 3 => 0];
+               Res := HIPC.Reply_With
+                 (Sender, Rep, [1 => HIPC.Copied (MO.Copy (Cap, (Read => True, Grant => True, others => False)))]);
+            end;
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Adopt then
+         declare
+            Cap_Bytes : constant Unsigned_64 := Req.words (0);
+            Rec       : constant HIPC.Received_Handles := HIPC.Take_Offered (Sender, 1);
+            Acc       : HIPC.Accepted_Memory;
+            Cap       : MO.Memory := MO.No_Memory;
+            Map_Addr  : System.Address := System.Null_Address;
+            MO_St     : Memory_Object_ABI.Outcome;
+            Ignore_MO : Memory_Object_ABI.Outcome;
+            Ignore_Cl : Boolean;
+            Adopted   : Boolean := False;
+            CA_Count  : Unsigned_64 := 0;
+         begin
+            if Rec.Count = 1 and then Cap_Bytes >= SHA.Header_Bytes and then Cap_Bytes <= 4096 then
+               Acc := HIPC.Accept_Memory (HIPC.Carried_At (Rec, 1));
+               if Acc.OK then
+                  Cap := Acc.Value;
+                  MO_St := MO.Map (Cap, Writable => False, Address => Map_Addr);
+                  if MO_St = Memory_Object_ABI.Done and then Map_Addr /= System.Null_Address then
+                     declare
+                        Total_N : constant Natural := Natural (Cap_Bytes);
+                        Buf     : SHA.Byte_Buffer (0 .. Total_N - 1) with Import, Address => Map_Addr;
+                        Hdr     : SHA.Capsule_Header;
+                        Dir     : SHA.Section_Directory;
+                        St      : SHA.Decode_Status;
+                        Copy    : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Total_N - 1));
+                        Dig     : SPARKTLSCrypto.Hashing.SHA384.Digest;
+                        Calc    : SHA.Digest_Bytes;
+                        Pol     : NA.TLS_Policy_State;
+                        Pol_OK  : Boolean := False;
+                     begin
+                        SHA.Decode_Header (Buf, Hdr, St);
+                        if St = SHA.Status_OK and then Hdr.Service_Kind = SHA.Service_TLS
+                          and then Hdr.Total_Bytes = Cap_Bytes
+                        then
+                           for I in 0 .. Total_N - 1 loop
+                              if I in SHA.Digest_Field_Offset .. SHA.Digest_Field_End then
+                                 Copy (SPARKNaCl.N32 (I)) := 0;
+                              else
+                                 Copy (SPARKNaCl.N32 (I)) := SPARKNaCl.Byte (Buf (I));
+                              end if;
+                           end loop;
+                           SPARKTLSCrypto.Hashing.SHA384.Hash (Dig, Copy);
+                           for I in SHA.Digest_Index loop
+                              Calc (I) := Unsigned_8 (Dig (SPARKNaCl.N32 (I)));
+                           end loop;
+                           if SHA.Digests_Equal (Hdr.Digest, Calc) then
+                              SHA.Decode_And_Validate_Directory (Buf, Hdr, Dir, St);
+                              if St = SHA.Status_OK and then Hdr.Section_Count = 1
+                                and then Dir (0).Kind = NA.Sec_TLS_Policy_State
+                                and then Dir (0).Length >= NA.TLS_Policy_Bytes
+                              then
+                                 NA.Decode_TLS_Policy (Buf, Natural (Dir (0).Offset), Pol, Pol_OK);
+                                 if Pol_OK then
+                                    Handoff_Gen := Hdr.Generation;
+                                    Handoff_Phase := SHA.Phase_Running;
+                                    CA_Count := Unsigned_64 (Pol.Root_CA_Count);
+                                    Adopted := True;
+                                    CuBit.Log.Info ("tls: HOTSWAP-001.5 adopted SHA-384 FIPS TLS policy capsule");
+                                 end if;
+                              end if;
+                           end if;
+                        end if;
+                     end;
+                     Ignore_MO := MO.Unmap (Cap);
+                  end if;
+                  Ignore_Cl := MO.Close (Cap);
+               end if;
+            end if;
+            Reply_H (Adopted, CA_Count, Handoff_Gen, 0);
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Resume then
+         declare
+            OK : Boolean := False;
+         begin
+            SHA.Resume_From_Standby (Handoff_Phase, OK);
+            Close_Handoff_Capsule (Revoke_Object => False);
+            Reply_H (OK, Handoff_Gen, 0, 0);
+         end;
+
+      elsif Req.tag.label = SHA.Op_Handoff_Commit then
+         declare
+            OK : Boolean := False;
+         begin
+            SHA.Commit_Cutover (Handoff_Phase, OK);
+            Close_Handoff_Capsule (Revoke_Object => False);
+            if OK then
+               Handoff_Exit := True;
+            end if;
+            Reply_H (OK, Handoff_Gen, 0, 0);
+         end;
+      end if;
+   end Handle_Handoff;
+
    Request : Message;
    Found, Progress : Boolean;
    Ignore : Unsigned_64;
@@ -1088,6 +1340,7 @@ begin
    CuBit.Log.Info ("tls: ready");
 
    loop
+      exit when Handoff_Exit;
       Progress := False;
       for I in Channel_Index loop
          if Channels (I).Phase = Connecting then
@@ -1114,7 +1367,11 @@ begin
       Client_Now := From;
       if Found then
          Progress := True;
-         if Request.authorityTag = Policy_Tag then
+         if Request.tag.label in SHA.Op_Handoff_Export | SHA.Op_Handoff_Adopt |
+                                 SHA.Op_Handoff_Resume | SHA.Op_Handoff_Commit
+         then
+            Handle_Handoff (From, Request);
+         elsif Request.authorityTag = Policy_Tag then
             case Request.tag.label is
                when Set_Scopes_Operation => Handle_Set_Scopes (From, Request);
                when Revoke_Operation => Handle_Revoke (Request);

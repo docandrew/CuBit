@@ -30,6 +30,7 @@ package body Fs_Server is
    procedure Handoff_Resume (Sender : Process_ID; Msg : Message) renames Handoff.handleHandoffResume;
    procedure Handoff_Commit (Sender : Process_ID; Msg : Message) renames Handoff.handleHandoffCommit;
    procedure Rebind_Storage (Sender : Process_ID; Msg : Message) renames Handoff.handleRebindStorage;
+   procedure Flush_Storage (Sender : Process_ID; Msg : Message) renames Handoff.handleFlushStorage;
    procedure Commit_On_Stop renames Storage.commitOnStop;
    procedure Service_Client_Queues renames Client_Queues.serviceClientQueues;
    procedure Settle_Watches renames Watches.settleWatches;

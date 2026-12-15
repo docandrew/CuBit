@@ -84,7 +84,7 @@ cp "$ROOT_DIR/kernel/cubit_kernel" "$WORK/kernel_b.elf"
 make -C "$ROOT_DIR/kernel" KERNEL_VERSION=0.1.0 KERNEL_SECURITY_VERSION=1 KERNEL_LOG_RECORDS=4096 cubit_kernel >/dev/null
 cp "$ROOT_DIR/kernel/cubit_kernel" "$WORK/kernel_a.elf"
 
-# Build distinct validly SIGN-001-signed clock-v2 binary (same manifest, distinct SHA-256)
+# Build distinct validly SIGN-001-signed clock-v2 and secrets-v2 binaries (same manifest, distinct SHA-256)
 python3 - "$ROOT_DIR/tools" "$ROOT_DIR/kernel/isodir/boot/clock.svc" "$WORK/clock_v2.unsigned" <<'PY'
 import pathlib, sys
 sys.path.insert(0, sys.argv[1])
@@ -96,6 +96,18 @@ if payload is None:
 pathlib.Path(sys.argv[3]).write_bytes(payload + b"full-upgrade-v2\n")
 PY
 "$CCL_SIGN" sign --signing "$SIGNING_DIR" "$WORK/clock_v2.unsigned" "$WORK/clock_v2.svc"
+
+python3 - "$ROOT_DIR/tools" "$ROOT_DIR/kernel/isodir/boot/secrets.svc" "$WORK/secrets_v2.unsigned" <<'PY'
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import image_debug
+data = pathlib.Path(sys.argv[2]).read_bytes()
+payload = image_debug.signed_payload(data)
+if payload is None:
+    payload = data
+pathlib.Path(sys.argv[3]).write_bytes(payload + b"secrets-handoff-v2\n")
+PY
+"$CCL_SIGN" sign --signing "$SIGNING_DIR" "$WORK/secrets_v2.unsigned" "$WORK/secrets_v2.svc"
 
 echo "=== 2. Initializing UEFI Secure Boot PKI & Authenticode-bound Ed25519 Trust Anchor ==="
 python3 "$SB_TOOL" init-pki "$WORK/cubit-pki" --prefix "CuBitOS"
@@ -123,6 +135,7 @@ KB_HASH="$(sha256sum "$WORK/kernel_b.elf" | awk '{print $1}')"
 KC_HASH="$(sha256sum "$WORK/kernel_c.elf" | awk '{print $1}')"
 KBAD_HASH="$(sha256sum "$WORK/kernel_bad.elf" | awk '{print $1}')"
 CLK_HASH="$(sha256sum "$WORK/clock_v2.svc" | awk '{print $1}')"
+SEC_HASH="$(sha256sum "$WORK/secrets_v2.svc" | awk '{print $1}')"
 INITRD_HASH="$(sha256sum "$ROOT_DIR/kernel/isodir/boot/initrd.img" | awk '{print $1}')"
 
 echo "  Kernel A (0.1.0, SVN=1): $KA_HASH"
@@ -130,10 +143,11 @@ echo "  Kernel B (0.2.0, SVN=1): $KB_HASH"
 echo "  Kernel C (0.2.1, SVN=2): $KC_HASH"
 echo "  Kernel Bad (nosig):      $KBAD_HASH"
 echo "  Clock v2:                $CLK_HASH"
+echo "  Secrets v2:              $SEC_HASH"
 
 echo "=== 3. Preparing Writable NVMe Disk with Storehouse Payloads & upgrade-driver.app ==="
 cp "$ROOT_DIR/kernel/nvme_disk.img" "$WORK/nvme_upgrade.img"
-printf '%s\n%s\n%s\n%s\n' "$KBAD_HASH" "$KB_HASH" "$CLK_HASH" "$KC_HASH" > "$WORK/upgrade-plan.txt"
+printf '%s\n%s\n%s\n%s\n%s\n' "$KBAD_HASH" "$KB_HASH" "$CLK_HASH" "$KC_HASH" "$SEC_HASH" > "$WORK/upgrade-plan.txt"
 
 "$CCL_SIGN" sign --signing "$SIGNING_DIR" --purpose generation-record "$TEST_DIR/init.ccl" "$WORK/init.ccl.signed"
 debugfs -w "$WORK/nvme_upgrade.img" <<EOF >/dev/null 2>&1
@@ -143,6 +157,14 @@ rm upgrade-driver.app
 write $WORK/upgrade-driver.app upgrade-driver.app
 rm snapshots.svc
 write $ROOT_DIR/kernel/isodir/boot/snapshots.svc snapshots.svc
+rm desktop.svc
+write $ROOT_DIR/kernel/isodir/boot/desktop.svc desktop.svc
+rm secrets.svc
+write $ROOT_DIR/kernel/isodir/boot/secrets.svc secrets.svc
+rm tls.svc
+write $ROOT_DIR/kernel/isodir/boot/tls.svc tls.svc
+rm metrics.svc
+write $ROOT_DIR/kernel/isodir/boot/metrics.svc metrics.svc
 rm upgrade-plan.txt
 write $WORK/upgrade-plan.txt upgrade-plan.txt
 mkdir storehouse
@@ -157,6 +179,7 @@ write $WORK/kernel_c.elf storehouse/executables/$KC_HASH
 write $WORK/kernel_c.cbsig storehouse/executables/$KC_HASH.cbsig
 write $WORK/kernel_bad.elf storehouse/executables/$KBAD_HASH
 write $WORK/clock_v2.svc storehouse/executables/$CLK_HASH
+write $WORK/secrets_v2.svc storehouse/executables/$SEC_HASH
 EOF
 e2fsck -fy "$WORK/nvme_upgrade.img" >/dev/null 2>&1 || true
 
@@ -246,7 +269,7 @@ done
 SERIAL_LOG="$WORK/serial.log"
 qemu-system-x86_64 \
     -machine q35,smm=on "${ACCEL_ARGS[@]}" -cpu Broadwell,vendor=GenuineIntel \
-    -smp "$SMP_CPUS" -m 1024M \
+    -smp "$SMP_CPUS" -m 1536M \
     -global driver=cfi.pflash01,property=secure,value=on \
     -chardev "socket,id=chrtpm,path=$TPM_SOCK" \
     -tpmdev emulator,id=tpm0,chardev=chrtpm \
@@ -257,6 +280,8 @@ qemu-system-x86_64 \
     -drive "if=pflash,format=raw,unit=1,file=$WORK/vars.fd" \
     -drive "file=$WORK/esp.img,if=none,id=esp,format=raw" \
     -device ide-hd,drive=esp,bootindex=0 \
+    -netdev user,id=net0 \
+    -device virtio-net-pci,netdev=net0 \
     -drive "file=$WORK/nvme_upgrade.img,if=none,id=nvme0,format=raw" \
     -device nvme,drive=nvme0,serial=cubit-upgrade &
 QPID=$!
@@ -310,6 +335,12 @@ for marker in \
     "hot-swap: candidate kernel security-version downgrade REFUSED (svn=1 < floor=2)" \
     "Check 5 PASS: live SVN=2 floor enforced (validly signed SVN=1 downgrade REFUSED:" \
     "Check 6 PASS: live filesystem.svc SHA-384 handoff verified (" \
+    "Check 7 PASS: LIVE nvme.drv hot-swap complete (" \
+    "Check 8 PASS: live desktop.svc SHA-384 stateful handoff + adopt verified (" \
+    "Check 9 PASS: LIVE secrets.svc encrypted-at-rest-only SHA-384 handoff & live PID replacement verified (" \
+    "Check 10 PASS: live tls.svc SHA-384 FIPS policy handoff + adopt verified (" \
+    "Check 11 PASS: LIVE netmgr.svc hot-swap + SHA-384 Net_Handoff_ABI verified (" \
+    "Check 12 PASS: live procmgr.svc + devmgr.svc Root_Handoff_ABI SHA-384 verified (" \
     "FULL-SYSTEM REBOOTLESS UPGRADE + ROLLBACK (USERSPACE-DRIVEN): PASS"; do
     if ! grep -qaF "$marker" "$SERIAL_LOG"; then
         echo "FAIL: missing required marker: $marker" >&2

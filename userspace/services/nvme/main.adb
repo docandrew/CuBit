@@ -210,12 +210,14 @@ procedure main is
       end loop;
    end Compute_NVMe_Digest;
 
-   procedure Close_NVMe_Standby is
+   procedure Close_NVMe_Standby (Revoke_Object : Boolean := True) is
       Ignore_Rev : Memory_Object_ABI.Outcome;
       Ignore_Cls : Boolean;
    begin
       if MO.Valid (Standby_Capsule) then
-         Ignore_Rev := MO.Revoke (Standby_Capsule);
+         if Revoke_Object then
+            Ignore_Rev := MO.Revoke (Standby_Capsule);
+         end if;
          Ignore_Cls := MO.Close (Standby_Capsule);
          Standby_Capsule := MO.No_Memory;
       end if;
@@ -311,7 +313,7 @@ procedure main is
                declare
                   Reply_Msg : Message := NULL_MESSAGE;
                   Cap_Copy  : constant IPC.Sent_Handles (1 .. 1) :=
-                    [1 => IPC.Copied (MO.Copy (Standby_Capsule, CuBit.Handles.Read_Only))];
+                    [1 => IPC.Copied (MO.Copy (Standby_Capsule, (Read => True, Grant => True, others => False)))];
                   Res : IPC.Reply_Result;
                begin
                   Reply_Msg.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
@@ -424,7 +426,9 @@ procedure main is
             end if;
             SHA.Commit_Cutover (Handoff_Phase, OK);
             if OK then
-               Close_NVMe_Standby;
+               --  Do NOT revoke Standby_Capsule on commit: devmgr has adopted it
+               --  to hand over to the successor nvme.drv after we exit!
+               Close_NVMe_Standby (Revoke_Object => False);
                Handoff_Exit := True;
                debugPrint ("NVMe Handoff: committed; predecessor exiting cleanly" & LF);
                CuBit.Console_Route.Flush;
@@ -552,6 +556,12 @@ begin
       end;
    end if;
 
+   --  5b. Arm handle reception and block/handoff handlers BEFORE reporting
+   --  OP_READY so devmgr's immediate Op_Handoff_Adopt / ring open never races.
+   IPC.Accept_Handles (4);
+   Block_Server.Set_Control_Handler (Handle_Handoff'Access);
+   Block_Server.Start (deviceState, CuBit.Device_Identities.No_Identity);
+
    --  Signal devmgr that we are ready
    declare
       OP_READY       : constant Unsigned_32 := 16#FF00#;
@@ -567,9 +577,6 @@ begin
    debugPrint ("NVMe Driver: Ready, entering message loop." & LF);
 
    --  6. IPC receive loop
-   IPC.Accept_Handles (1);
-   Block_Server.Set_Control_Handler (Handle_Handoff'Access);
-   Block_Server.Start (deviceState, CuBit.Device_Identities.No_Identity);
    loop
       exit when Handoff_Exit;
       Block_Server.Serve_One;

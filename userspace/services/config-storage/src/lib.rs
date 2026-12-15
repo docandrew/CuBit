@@ -75,9 +75,14 @@ extern "C" fn __cubit_language_start(_initial_stack: u64, _payload_length: u64) 
     // SAFETY: one stable, exclusively borrowed Database, no other thread uses
     // it. The Ada loop retains no pointer after return and supplies owned FFI
     // buffers only. All external messages pass its authenticated grant shell.
-    let _status =
+    let status =
         unsafe { cubit_config_storage_run((&mut database as *mut Database).cast()) };
-    // Run returns only on terminal failure. Do not retry a write or checkpoint
+    if status == 0 {
+        drop(database);
+        cubit::debug_write("CONFIG-STORAGE: stopped cleanly (exit 0)\n");
+        cubit::exit(0);
+    }
+    // Non-zero returns indicate terminal failure. Do not retry a write or checkpoint
     // an uncertain session while exiting. Process teardown reclaims resources.
     cubit::debug_write("CONFIG-STORAGE: retired; restart/recovery required\n");
     cubit::exit(1)

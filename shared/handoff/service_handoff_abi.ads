@@ -55,15 +55,19 @@ package Service_Handoff_ABI with SPARK_Mode, Pure is
 
    --  Service kind identifiers carried in Capsule_Header.Service_Kind.
    subtype Service_Kind_Code is Unsigned_32;
-   Service_Filesystem : constant Service_Kind_Code := 1;
-   Service_NVMe       : constant Service_Kind_Code := 2;
-   Service_Desktop    : constant Service_Kind_Code := 3;
-   Service_Netmgr     : constant Service_Kind_Code := 4;
-   Service_Secrets    : constant Service_Kind_Code := 5;
-   Service_Procmgr    : constant Service_Kind_Code := 6;
+   Service_Filesystem    : constant Service_Kind_Code := 1;
+   Service_NVMe          : constant Service_Kind_Code := 2;
+   Service_Desktop       : constant Service_Kind_Code := 3;
+   Service_Netmgr        : constant Service_Kind_Code := 4;
+   Service_Secrets       : constant Service_Kind_Code := 5;
+   Service_Procmgr       : constant Service_Kind_Code := 6;
+   Service_TLS           : constant Service_Kind_Code := 7;
+   Service_Devmgr        : constant Service_Kind_Code := 8;
+   Service_Block_Generic : constant Service_Kind_Code := 9;
+   Service_Display       : constant Service_Kind_Code := 10;
 
    function Is_Known_Service (Kind : Service_Kind_Code) return Boolean is
-     (Kind in Service_Filesystem .. Service_Procmgr);
+     (Kind in Service_Filesystem .. Service_Display);
 
    --  Section_Entry.Flags bits
    Section_Flag_Mandatory : constant Unsigned_16 := 16#0001#;

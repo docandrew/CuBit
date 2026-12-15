@@ -590,7 +590,7 @@ procedure Main is
       Store.Activate_By_Digest
         (Service => Svc (1 .. Natural (Svc_Len)),
          Program_Digest => Dig,
-         Grace_Ms => 0, Health_Ms => 5_000,
+         Grace_Ms => 2_000, Health_Ms => 5_000,
          Origin => SS.Local_Build,
          Label => Label (1 .. Natural (Label_Len)),
          Report => Report);

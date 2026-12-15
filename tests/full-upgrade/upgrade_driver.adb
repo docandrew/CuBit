@@ -22,10 +22,12 @@ with CuBit.Handles.Test_Consoles;
 with CuBit.Log;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
+with CuBit.Secrets_Protocol;
 with CuBit.Service_Replacement;
 with CuBit.Snapshot_Client;
 with CuBit.Snapshot_Protocol;
 with CuBit.System_Facts;
+with CuBit.TLS_Protocol;
 with CuBit.Waits;
 with Startup;
 
@@ -177,8 +179,8 @@ procedure Upgrade_Driver is
 
    Plan_Text : String (1 .. 512) := [others => ' '];
    Plan_Len  : Natural := 0;
-   Bad_K_Hex, Good_K_Hex, Clock_Hex, Sec_K_Hex : String (1 .. 64) := [others => '0'];
-   L1_OK, L2_OK, L3_OK, L4_OK : Boolean := False;
+   Bad_K_Hex, Good_K_Hex, Clock_Hex, Sec_K_Hex, Secrets_Hex : String (1 .. 64) := [others => '0'];
+   L1_OK, L2_OK, L3_OK, L4_OK, L5_OK : Boolean := False;
 
    Cur, Lat, Rem_S : Unsigned_64 := 0;
    Try_On, OK      : Boolean := False;
@@ -228,7 +230,8 @@ begin
    Extract_Line (Plan_Text, Plan_Len, 2, Good_K_Hex, L2_OK);
    Extract_Line (Plan_Text, Plan_Len, 3, Clock_Hex, L3_OK);
    Extract_Line (Plan_Text, Plan_Len, 4, Sec_K_Hex, L4_OK);
-   if not (L1_OK and then L2_OK and then L3_OK and then L4_OK) then
+   Extract_Line (Plan_Text, Plan_Len, 5, Secrets_Hex, L5_OK);
+   if not (L1_OK and then L2_OK and then L3_OK and then L4_OK and then L5_OK) then
       Fail ("malformed @system/upgrade-plan.txt");
       return;
    end if;
@@ -528,6 +531,401 @@ begin
            Unsigned_64'Image (Vols) & ", handles=" & Unsigned_64'Image (Hdls) &
            ", endpoints=" & Unsigned_64'Image (Eps) &
            ", open-handle offset=16 continuity OK)!");
+   end;
+
+   --  Check 7 (HOTSWAP-001.3): TRUE LIVE nvme.drv HOT-SWAP + ZERO-HANDLE-LOSS
+   --  filesystem.svc REBIND!
+   --    1. Open @system/upgrade-plan.txt & read bytes 1..16 (cursor=16, handle OPEN)
+   --    2. Trigger procmgr -> devmgr Handoff_Swap_NVMe_Operation (old nvme.drv
+   --       exports SHA-384 controller capsule & retires; fresh nvme.drv spawns,
+   --       verifies SHA-384 + BAR0/geometry/BDF, registers DRIVER_NVME;
+   --       filesystem.svc rebinds @nvme:0 without closing any open handles!)
+   --    3. Verify DRIVER_NVME PID changed (New_PID /= Old_PID)
+   --    4. Read bytes 17..32 from the EXACT SAME OPEN HANDLE now served through
+   --       the BRAND-NEW nvme.drv process with ZERO EIO!
+   Say ("Check 7: executing LIVE nvme.drv hot-swap + zero-handle-loss filesystem.svc rebind...");
+   declare
+      Path       : constant String := "@system/upgrade-plan.txt";
+      Loan       : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+      Loan_OK    : Boolean := False;
+      Req        : Message;
+      Tag        : MessageTag;
+      H          : Unsigned_64 := 0;
+      Chunk1     : String (1 .. 16) := [others => ' '];
+      Chunk2     : String (1 .. 16) := [others => ' '];
+      NVMe_PID_0 : constant Unsigned_64 := SF.Registered (DRIVER_NVME);
+      PM_Req     : Message := NULL_MESSAGE;
+      PM_Tag     : MessageTag;
+      Old_NVMe   : Unsigned_64 := 0;
+      New_NVMe   : Unsigned_64 := 0;
+      Live_NVMe  : Unsigned_64 := 0;
+   begin
+      CuBit.Memory_Loans.Create_Mapped (1, Loan, Loan_OK);
+      if not Loan_OK then
+         Fail ("Check 7: failed to allocate loan buffer");
+         return;
+      end if;
+
+      declare
+         Dst : String (1 .. Path'Length) with Import, Address => Loan.Base;
+      begin
+         Dst := Path;
+      end;
+      Req := (tag => (label => OP_OPEN, length => 4, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [0 => 0, 1 => Unsigned_64 (Path'Length), 2 => Unsigned_64 (OPEN_READ_ONLY), 3 => 0],
+              senderDomain => <>);
+      Tag := CuBit.Memory_Loans.Call_Lending (Startup.Filesystem, Req, Loan, Writable => False);
+      if Tag.label /= REPLY_OK then
+         CuBit.Memory_Loans.Close (Loan);
+         Fail ("Check 7: failed to open @system/upgrade-plan.txt");
+         return;
+      end if;
+      H := Req.words (0);
+
+      Req := (tag => (label => OP_READ, length => 4, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [0 => H, 1 => 0, 2 => 16, 3 => 0],
+              senderDomain => <>);
+      Tag := CuBit.Memory_Loans.Call_Lending (Startup.Filesystem, Req, Loan, Writable => True);
+      if Tag.label /= REPLY_OK or else Req.words (0) /= 16 then
+         CuBit.Memory_Loans.Close (Loan);
+         Fail ("Check 7: pre-swap OP_READ failed");
+         return;
+      end if;
+      declare
+         Src : String (1 .. 16) with Import, Address => Loan.Base;
+      begin
+         Chunk1 := Src;
+      end;
+
+      --  Execute live nvme.drv replacement while H stays OPEN!
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Swap_NVMe_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 0;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      Old_NVMe := PM_Req.words (0);
+      New_NVMe := PM_Req.words (1);
+      Live_NVMe := SF.Registered (DRIVER_NVME);
+      if PM_Tag.label /= REPLY_OK
+        or else Old_NVMe = 0
+        or else New_NVMe = 0
+        or else New_NVMe = Old_NVMe
+        or else Live_NVMe /= New_NVMe
+        or else (NVMe_PID_0 /= 0 and then Old_NVMe /= NVMe_PID_0)
+      then
+         CuBit.Memory_Loans.Close (Loan);
+         Fail ("Check 7: live nvme.drv hot-swap failed (old=" & Unsigned_64'Image (Old_NVMe) &
+               " new=" & Unsigned_64'Image (New_NVMe) & " live=" & Unsigned_64'Image (Live_NVMe) &
+               " stage=" & Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+
+      --  Read bytes 17..32 from the EXACT SAME OPEN HANDLE via NEW nvme.drv!
+      Req := (tag => (label => OP_READ, length => 4, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0,
+              words => [0 => H, 1 => 0, 2 => 16, 3 => 0],
+              senderDomain => <>);
+      Tag := CuBit.Memory_Loans.Call_Lending (Startup.Filesystem, Req, Loan, Writable => True);
+      if Tag.label /= REPLY_OK or else Req.words (0) /= 16 then
+         CuBit.Memory_Loans.Close (Loan);
+         Fail ("Check 7: post-swap OP_READ on open handle failed!");
+         return;
+      end if;
+      declare
+         Src : String (1 .. 16) with Import, Address => Loan.Base;
+      begin
+         Chunk2 := Src;
+      end;
+
+      Req := (tag => (label => OP_CLOSE, length => 1, protocol => 0, ipc => <>, reserved => 0),
+              authorityTag => 0, words => [0 => H, others => 0], senderDomain => <>);
+      Tag := capCall (Startup.Filesystem, Req, Wait_Forever);
+      CuBit.Memory_Loans.Close (Loan);
+
+      if Chunk1 /= Plan_Text (1 .. 16) or else Chunk2 /= Plan_Text (17 .. 32) then
+         Fail ("Check 7: open-handle byte continuity mismatch after LIVE nvme.drv hot-swap!");
+         return;
+      end if;
+      Say ("Check 7 PASS: LIVE nvme.drv hot-swap complete (old_pid=" &
+           Unsigned_64'Image (Old_NVMe) & " -> new_pid=" & Unsigned_64'Image (New_NVMe) &
+           ", filesystem.svc rebound with zero dropped handles, offset=16 continuity OK)!");
+   end;
+
+   --  Check 8 (HOTSWAP-001.4): LIVE desktop.svc SHA-384 STATEFUL COMPOSITOR
+   --  HANDOFF (Op_Handoff_Export -> procmgr SHA-384 + SPARK Window_Tree_Consistent
+   --  -> Op_Handoff_Resume -> live Op_Handoff_Adopt round-trip + redraw)!
+   Say ("Check 8: verifying LIVE desktop.svc SHA-384 stateful compositor handoff...");
+   declare
+      PM_Req   : Message := NULL_MESSAGE;
+      PM_Tag   : MessageTag;
+      Desk_PID : Unsigned_64 := 0;
+      Ign_Slp  : Unsigned_64;
+      pragma Unreferenced (Ign_Slp);
+   begin
+      for Wait_Try in 1 .. 100 loop
+         Desk_PID := SF.Registered (DRIVER_DESKTOP);
+         exit when Desk_PID /= 0;
+         Ign_Slp := CuBit.Waits.Sleep_For (50);
+      end loop;
+      if Desk_PID = 0 then
+         Fail ("Check 8: desktop.svc did not register DRIVER_DESKTOP");
+         return;
+      end if;
+
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Verify_Desktop_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 1;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      if PM_Tag.label /= REPLY_OK then
+         Fail ("Check 8: live desktop.svc SHA-384 handoff verify/adopt failed (stage=" &
+               Unsigned_64'Image (PM_Req.words (2)) & ")!");
+         return;
+      end if;
+      Say ("Check 8 PASS: live desktop.svc SHA-384 stateful handoff + adopt verified (pid=" &
+           Unsigned_64'Image (Desk_PID) & ", windows=" & Unsigned_64'Image (PM_Req.words (0)) &
+           ", z=" & Unsigned_64'Image (PM_Req.words (1)) & ", focus=" & Unsigned_64'Image (PM_Req.words (2)) & ")!");
+   end;
+
+   --  Check 9 (HOTSWAP-001.5): LIVE secrets.svc ZERO-PLAINTEXT SHA-384 +
+   --  AES-256-GCM HANDOFF + TRUE LIVE PID REPLACEMENT via procmgr Service_Switches!
+   Say ("Check 9: verifying LIVE secrets.svc SHA-384 + AES-256-GCM handoff & live replacement...");
+   declare
+      PM_Req    : Message := NULL_MESSAGE;
+      PM_Tag    : MessageTag;
+      Sec_PID_0 : Unsigned_64 := 0;
+      Sec_PID_1 : Unsigned_64 := 0;
+      Grants_0  : Unsigned_64 := 0;
+      Grants_1  : Unsigned_64 := 0;
+      Ign_Slp   : Unsigned_64;
+   begin
+      for Wait_Try in 1 .. 100 loop
+         Sec_PID_0 := SF.Registered (CuBit.Secrets_Protocol.Service_Role);
+         exit when Sec_PID_0 /= 0;
+         Ign_Slp := CuBit.Waits.Sleep_For (50);
+      end loop;
+      if Sec_PID_0 = 0 then
+         Fail ("Check 9: secrets.svc did not register Secrets_Protocol.Service_Role");
+         return;
+      end if;
+
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Verify_Secrets_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 1;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      if PM_Tag.label /= REPLY_OK or else PM_Req.words (1) = 0 then
+         Fail ("Check 9: pre-swap secrets.svc handoff verify failed (grants=" &
+               Unsigned_64'Image (PM_Req.words (1)) & " stage=" &
+               Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+      Grants_0 := PM_Req.words (1);
+
+      --  Now execute a TRUE LIVE secrets.svc replacement via snapshots.svc -> procmgr!
+      SC.Activate_Digest
+        (Service => "secrets.svc", Hex_Digest => Secrets_Hex,
+         Try_Seconds => 0, Label => "Secrets v2 Live Upgrade",
+         Outcome => Outcome, Detail => Detail, Current => New_Cur,
+         Message => Msg_Buf, Msg_Length => Msg_Len, OK => OK);
+      if not OK or else Outcome /= Outcome_Activated then
+         Fail ("Check 9: live secrets.svc replacement failed: outcome=" & Unsigned_64'Image (Outcome) &
+               " msg=" & Msg_Buf (1 .. Msg_Len));
+         return;
+      end if;
+      Sec_PID_1 := SF.Registered (CuBit.Secrets_Protocol.Service_Role);
+      if Sec_PID_1 = 0 or else Sec_PID_1 = Sec_PID_0 then
+         Fail ("Check 9: secrets.svc PID did not change after live replacement!");
+         return;
+      end if;
+
+      --  Re-verify encrypted-at-rest-only SHA-384 handoff on the brand-new secrets.svc!
+      --  Confirm Vault_Flag_At_Rest_Only (0x10) is set and Vault_Flag_Forbidden_Unlocked (0x01) = 0!
+      PM_Req := NULL_MESSAGE;
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Verify_Secrets_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 1;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      if PM_Tag.label /= REPLY_OK
+        or else PM_Req.words (1) /= Grants_0
+        or else (PM_Req.words (2) and 16#0010#) = 0
+        or else (PM_Req.words (2) and 16#0001#) /= 0
+      then
+         Fail ("Check 9: post-swap secrets.svc encrypted-at-rest handoff verify failed (grants=" &
+               Unsigned_64'Image (PM_Req.words (1)) & " flags/stage=" &
+               Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+      Grants_1 := PM_Req.words (1);
+      Say ("Check 9 PASS: LIVE secrets.svc encrypted-at-rest-only SHA-384 handoff & live PID replacement verified (old_pid=" &
+           Unsigned_64'Image (Sec_PID_0) & " -> new_pid=" & Unsigned_64'Image (Sec_PID_1) &
+           ", grants=" & Unsigned_64'Image (Grants_1) & ", flags=" & Hex_U64 (PM_Req.words (2)) & ")!");
+   end;
+
+   --  Check 10 (HOTSWAP-001.5): LIVE tls.svc SHA-384 FIPS POLICY HANDOFF
+   Say ("Check 10: verifying LIVE tls.svc SHA-384 FIPS policy handoff...");
+   declare
+      PM_Req  : Message := NULL_MESSAGE;
+      PM_Tag  : MessageTag;
+      TLS_PID : Unsigned_64 := 0;
+      Ign_Slp : Unsigned_64;
+   begin
+      for Wait_Try in 1 .. 100 loop
+         TLS_PID := SF.Registered (CuBit.TLS_Protocol.Service_Role);
+         exit when TLS_PID /= 0;
+         Ign_Slp := CuBit.Waits.Sleep_For (50);
+      end loop;
+      if TLS_PID = 0 then
+         Fail ("Check 10: tls.svc did not register TLS_Protocol.Service_Role");
+         return;
+      end if;
+
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Verify_TLS_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 1;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      if PM_Tag.label /= REPLY_OK or else PM_Req.words (0) = 0 then
+         Fail ("Check 10: live tls.svc handoff verify/adopt failed (cas=" &
+               Unsigned_64'Image (PM_Req.words (0)) & " stage=" &
+               Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+      Say ("Check 10 PASS: live tls.svc SHA-384 FIPS policy handoff + adopt verified (pid=" &
+           Unsigned_64'Image (TLS_PID) & ", root_cas=" & Unsigned_64'Image (PM_Req.words (0)) &
+           ", flags=" & Hex_U64 (PM_Req.words (2)) & ")!");
+   end;
+
+   --  Check 11 (HOTSWAP-001.5): LIVE netmgr.svc HOT-SWAP + SHA-384 Net_Handoff_ABI!
+   Say ("Check 11: executing LIVE netmgr.svc hot-swap + SHA-384 Net_Handoff_ABI verification...");
+   declare
+      PM_Req    : Message := NULL_MESSAGE;
+      PM_Tag    : MessageTag;
+      Net_PID_0 : Unsigned_64 := 0;
+      Old_Net   : Unsigned_64 := 0;
+      New_Net   : Unsigned_64 := 0;
+      Live_Net  : Unsigned_64 := 0;
+      Ifs_Post  : Unsigned_64 := 0;
+      Ign_Slp   : Unsigned_64;
+   begin
+      for Wait_Try in 1 .. 100 loop
+         Net_PID_0 := SF.Registered (DRIVER_NETMGR);
+         exit when Net_PID_0 /= 0;
+         Ign_Slp := CuBit.Waits.Sleep_For (50);
+      end loop;
+      if Net_PID_0 = 0 then
+         Fail ("Check 11: netmgr.svc did not register DRIVER_NETMGR");
+         return;
+      end if;
+
+      --  Verify live netmgr.svc SHA-384 Net_Handoff_ABI export + adopt round-trip
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Verify_Netmgr_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 1;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      if PM_Tag.label /= REPLY_OK then
+         Fail ("Check 11: pre-swap netmgr.svc verify failed (stage=" &
+               Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+
+      --  Execute TRUE LIVE netmgr.svc hot-swap via procmgr -> devmgr (Target_Id = 2)!
+      PM_Req := NULL_MESSAGE;
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Swap_Devmgr_Service_Operation,
+                     length => 2, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 2;
+      PM_Req.words (1) := 0;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      Old_Net  := PM_Req.words (0);
+      New_Net  := PM_Req.words (1);
+      Live_Net := SF.Registered (DRIVER_NETMGR);
+      if PM_Tag.label /= REPLY_OK
+        or else Old_Net = 0 or else New_Net = 0
+        or else New_Net = Old_Net
+        or else Live_Net /= New_Net
+      then
+         Fail ("Check 11: live netmgr.svc hot-swap failed (old=" & Unsigned_64'Image (Old_Net) &
+               " new=" & Unsigned_64'Image (New_Net) & " live=" & Unsigned_64'Image (Live_Net) &
+               " stage=" & Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+
+      --  Re-verify brand-new netmgr.svc SHA-384 Net_Handoff_ABI export + adopt!
+      PM_Req := NULL_MESSAGE;
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Verify_Netmgr_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 1;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      if PM_Tag.label /= REPLY_OK then
+         Fail ("Check 11: post-swap netmgr.svc verify failed (stage=" &
+               Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+      Ifs_Post := PM_Req.words (0);
+      Say ("Check 11 PASS: LIVE netmgr.svc hot-swap + SHA-384 Net_Handoff_ABI verified (old_pid=" &
+           Unsigned_64'Image (Old_Net) & " -> new_pid=" & Unsigned_64'Image (New_Net) &
+           ", ifs=" & Unsigned_64'Image (Ifs_Post) & ")!");
+   end;
+
+   --  Check 12 (HOTSWAP-001.6): LIVE procmgr.svc + devmgr.svc Root_Handoff_ABI
+   --  SHA-384 self-export & SPARK consistency verification!
+   Say ("Check 12: verifying LIVE procmgr.svc + devmgr.svc Root_Handoff_ABI SHA-384 self-export...");
+   declare
+      PM_Req   : Message := NULL_MESSAGE;
+      PM_Tag   : MessageTag;
+      Procs_N  : Unsigned_64 := 0;
+      Roles_N  : Unsigned_64 := 0;
+      Binds_N  : Unsigned_64 := 0;
+      Dev_B    : Unsigned_64 := 0;
+   begin
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Verify_Procmgr_Operation,
+                     length => 1, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 1;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      if PM_Tag.label /= REPLY_OK or else PM_Req.words (0) = 0 or else PM_Req.words (1) = 0 then
+         Fail ("Check 12: procmgr.svc Root_Handoff_ABI self-export failed (procs=" &
+               Unsigned_64'Image (PM_Req.words (0)) & " roles=" & Unsigned_64'Image (PM_Req.words (1)) &
+               " stage=" & Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+      Procs_N := PM_Req.words (0);
+      Roles_N := PM_Req.words (1);
+
+      PM_Req := NULL_MESSAGE;
+      PM_Req.tag := (label => CuBit.Service_Replacement.Handoff_Swap_Devmgr_Service_Operation,
+                     length => 2, protocol => 0, ipc => <>, reserved => 0);
+      PM_Req.words (0) := 3;
+      PM_Req.words (1) := 0;
+      PM_Tag := capCall
+        (CuBit.Handles.Services.Process_Manager.Handle (Startup.Process_Manager),
+         PM_Req, Wait_Forever);
+      if PM_Tag.label /= REPLY_OK or else PM_Req.words (0) = 0 then
+         Fail ("Check 12: devmgr.svc Root_Handoff_ABI self-export failed (bindings=" &
+               Unsigned_64'Image (PM_Req.words (0)) & " stage=" & Unsigned_64'Image (PM_Req.words (2)) & ")");
+         return;
+      end if;
+      Binds_N := PM_Req.words (0);
+      Dev_B   := PM_Req.words (1);
+      Say ("Check 12 PASS: live procmgr.svc + devmgr.svc Root_Handoff_ABI SHA-384 verified (procs=" &
+           Unsigned_64'Image (Procs_N) & ", roles=" & Unsigned_64'Image (Roles_N) &
+           ", devmgr_bindings=" & Unsigned_64'Image (Binds_N) & ", devmgr_bytes=" &
+           Unsigned_64'Image (Dev_B) & ")!");
    end;
 
    Say ("FULL-SYSTEM REBOOTLESS UPGRADE + ROLLBACK (USERSPACE-DRIVEN): PASS");

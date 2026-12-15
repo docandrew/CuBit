@@ -1,3 +1,5 @@
+with "../../lib/tls/sparktls_cubit.gpr";
+
 project Devmgr is
 
     for Languages use ("Ada");
@@ -13,7 +15,9 @@ project Devmgr is
        "../gpio/lib",
        --  USB CCID & USB Audio/MIDI System-only IPC protocols.
        "../../lib/auth",
-       "../../lib/audio-vst");
+       "../../lib/audio-vst",
+       --  HOTSWAP-001.3 stateful service handoff ABI.
+       "../../../shared/handoff");
 
     for Main use ("main.adb");
 
@@ -29,6 +33,8 @@ project Devmgr is
        "devmgr_graphics_report.ads", "devmgr_graphics_report.adb",
        "usb_ccid_protocol.ads",
        "usb_music_protocol.ads",
+       "service_handoff_abi.ads", "service_handoff_abi.adb",
+       "root_handoff_abi.ads", "root_handoff_abi.adb",
        --  The root stop's driver stage (PWR-003).
        "devmgr_driver_stops.ads", "devmgr_driver_stops.adb",
        --  Message-signaled interrupts (docs/msi-interrupts.md).

@@ -186,6 +186,8 @@ begin
             Fs_Server.Detach_Storage (sender, msg);
          when Fs_Attachments.Rebind_Label =>
             Fs_Server.Rebind_Storage (sender, msg);
+         when Fs_Attachments.Flush_Label =>
+            Fs_Server.Flush_Storage (sender, msg);
          when Service_Handoff_ABI.Op_Handoff_Export =>
             Fs_Server.Handoff_Export (sender, msg);
          when Service_Handoff_ABI.Op_Handoff_Export_Endpoints =>

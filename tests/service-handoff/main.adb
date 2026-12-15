@@ -7,14 +7,20 @@ with Ada.Text_IO;
 with Interfaces; use Interfaces;
 with Service_Handoff_ABI;
 with FS_Handoff_ABI;
+with Desktop_Handoff_ABI;
+with Secrets_Handoff_ABI;
+with Net_Handoff_ABI;
+with Root_Handoff_ABI;
 
 procedure Main is
    package SHA renames Service_Handoff_ABI;
    package FHA renames FS_Handoff_ABI;
+   package DHA renames Desktop_Handoff_ABI;
 
    use type SHA.Decode_Status, SHA.Handoff_Phase;
    use type FHA.Volume_Meta, FHA.Handle_Meta, FHA.Handle_Record,
             FHA.Gone_Record, FHA.Orphan_Record, FHA.Lock_Record;
+   use type DHA.Display_Meta, DHA.Window_Record;
 
    Failures : Natural := 0;
 
@@ -249,6 +255,220 @@ begin
       SHA.Resume_From_Standby (Phase, OK);
       Check (not OK and then Phase = SHA.Phase_Committed,
              "Committed cannot be resumed");
+   end;
+
+   --  6. HOTSWAP-001.4 Desktop_Handoff_ABI codecs & Window_Tree_Consistent
+   declare
+      DM_In, DM_Out : DHA.Display_Meta;
+      W1, W2, W_Out : DHA.Window_Record;
+      OK : Boolean;
+   begin
+      DM_In :=
+        (Next_Surface_Id  => 10,
+         Focus_Surface_Id => 2,
+         Shell_Surface_Id => 1,
+         Screen_Width     => 1920,
+         Screen_Height    => 1080,
+         Scale_Percent    => 125,
+         Theme_Mode       => 0,
+         Pointer_X        => 640,
+         Pointer_Y        => 480,
+         Window_Count     => 2,
+         ZOrder_Count     => 2,
+         Security_Flags   => DHA.Sec_Flag_Domain_Borders or DHA.Sec_Flag_Capture_Redaction);
+      DHA.Encode_Display_Meta (Buf, 2048, DM_In);
+      DHA.Decode_Display_Meta (Buf, 2048, DM_Out, OK);
+      Check (OK and then DM_Out = DM_In, "Desktop Display_Meta round-trip");
+
+      W1.Surface_Id := 1;
+      W1.Owner_PID := 11;
+      W1.Owner_Domain := 0;
+      W1.X := 40;
+      W1.Y := 60;
+      W1.W := 900;
+      W1.H := 600;
+      W1.State_Flags := DHA.Win_Flag_Publication or DHA.Win_Flag_Buffer_Attached;
+      W1.Title_Length := 11;
+      W1.Title (1 .. 11) := "CCL Console";
+      W1.Identity_Length := 21;
+      W1.App_Identity (1 .. 21) := "com.cubit.ccl-console";
+
+      W2 := W1;
+      W2.Surface_Id := 2;
+      W2.Owner_PID := 12;
+      W2.Owner_Domain := 7;
+      W2.Title_Length := 8;
+      W2.Title (1 .. 8) := "Settings";
+
+      DHA.Encode_Window_Record (Buf, 2112, W1);
+      DHA.Decode_Window_Record (Buf, 2112, W_Out, OK);
+      Check (OK and then W_Out = W1, "Desktop Window_Record round-trip");
+
+      declare
+         Wins    : constant DHA.Window_Array (1 .. 2) := [1 => W1, 2 => W2];
+         Good_Z  : constant DHA.ZOrder_Array (1 .. 2) := [1 => 1, 2 => 2];
+         Bad_Dup : constant DHA.ZOrder_Array (1 .. 2) := [1 => 2, 2 => 2];
+         Bad_Ref : constant DHA.ZOrder_Array (1 .. 2) := [1 => 1, 2 => 99];
+         Min_W2  : DHA.Window_Record := W2;
+      begin
+         Check (DHA.Window_Tree_Consistent (DM_In, Wins, Good_Z),
+                "consistent window tree + Z-order + focus accepted");
+         Check (not DHA.Window_Tree_Consistent (DM_In, Wins, Bad_Dup),
+                "duplicate Z-order entry rejected");
+         Check (not DHA.Window_Tree_Consistent (DM_In, Wins, Bad_Ref),
+                "dangling Z-order window ID rejected");
+         Min_W2.State_Flags := Min_W2.State_Flags or DHA.Win_Flag_Minimized;
+         Check (not DHA.Window_Tree_Consistent (DM_In, [1 => W1, 2 => Min_W2], Good_Z),
+                "minimized focused window rejected");
+      end;
+   end;
+
+   --  7. HOTSWAP-001.5 Secrets_Handoff_ABI codecs & encrypted-at-rest-only invariants
+   declare
+      package SECA renames Secrets_Handoff_ABI;
+      use type SECA.Vault_Meta;
+      Buf   : SHA.Byte_Buffer (0 .. 511) := [others => 0];
+      VM_In : constant SECA.Vault_Meta :=
+        (Flags            => SECA.Vault_Flag_At_Rest_Only or SECA.Vault_Flag_TPM2_Policy,
+         Cipher_Alg       => SECA.Cipher_AES_256_GCM,
+         KDF_Alg          => SECA.KDF_PBKDF2_HMAC_SHA384,
+         Entry_Count      => 12,
+         Grant_Count      => 1,
+         Session_Epoch    => 7,
+         Vault_Generation => 42,
+         Flush_Time_Ms    => 12345,
+         Vault_Digest_Lo  => 16#CAFE_BABE_1234_5678#);
+      VM_Out : SECA.Vault_Meta;
+      G_In   : SECA.Grant_Record := (Holder_Role => 42, Flags => 1, Name_Length => 17, others => <>);
+      G_Out  : SECA.Grant_Record;
+      OK     : Boolean;
+   begin
+      G_In.Name (1 .. 17) := "anthropic-api-key";
+      SECA.Encode_Vault_Meta (Buf, 0, VM_In);
+      SECA.Decode_Vault_Meta (Buf, 0, VM_Out, OK);
+      Check (OK and then VM_Out = VM_In, "Secrets Vault_Meta encrypted-at-rest round-trip");
+
+      SECA.Encode_Grant_Record (Buf, 160, G_In);
+      SECA.Decode_Grant_Record (Buf, 160, G_Out, OK);
+      Check (OK and then G_Out.Holder_Role = 42 and then G_Out.Name (1 .. 17) = "anthropic-api-key",
+             "Secrets Grant_Record round-trip");
+
+      Check (SECA.Vault_Handoff_Safe (VM_In, [1 => G_In]),
+             "encrypted-at-rest-only secrets handoff accepted");
+      Check (not SECA.Is_Allowed_Section_Kind (16#0402#),
+             "key-material section kind 0x0402 permanently disallowed");
+      declare
+         Bad_Unlocked : SECA.Vault_Meta := VM_In;
+         Bad_No_AtRest : SECA.Vault_Meta := VM_In;
+      begin
+         Bad_Unlocked.Flags := SECA.Vault_Flag_At_Rest_Only or SECA.Vault_Flag_Forbidden_Unlocked;
+         Check (not SECA.Vault_Handoff_Safe (Bad_Unlocked, [1 => G_In]),
+                "unlocked flag in secrets handoff rejected fail-closed");
+         SECA.Encode_Vault_Meta (Buf, 0, Bad_Unlocked);
+         SECA.Decode_Vault_Meta (Buf, 0, VM_Out, OK);
+         Check (not OK, "Decode_Vault_Meta rejects unlocked flag fail-closed");
+
+         Bad_No_AtRest.Flags := SECA.Vault_Flag_TPM2_Policy;
+         Check (not SECA.Vault_Handoff_Safe (Bad_No_AtRest, [1 => G_In]),
+                "missing At_Rest_Only flag rejected fail-closed");
+      end;
+   end;
+
+   --  8. HOTSWAP-001.5 Net_Handoff_ABI codecs & network invariants
+   declare
+      package NA renames Net_Handoff_ABI;
+      use type NA.Route_Record, NA.TLS_Policy_State;
+      Buf    : SHA.Byte_Buffer (0 .. 511) := [others => 0];
+      If_In  : NA.Interface_Record :=
+        (If_Id => 1, Flags => NA.If_Flag_Link_Up or NA.If_Flag_DHCP,
+         MTU => 1500, Prefix_Len => 24, MAC => [16#52#, 16#54#, 0, 16#12#, 16#34#, 16#56#],
+         IPv4_Addr => 16#0A00_020F#, Gateway_IPv4 => 16#0A00_0202#,
+         DNS_Primary => 16#0A00_0203#, DNS_Secondary => 16#0101_0101#,
+         Lease_Expiry_S => 3600, Name_Length => 4, others => <>);
+      If_Out : NA.Interface_Record;
+      Rt_In  : constant NA.Route_Record :=
+        (Dest_IPv4 => 0, Prefix_Len => 0, Metric => 10, Next_Hop => 16#0A00_0202#, If_Id => 1, Flags => 1);
+      Rt_Out : NA.Route_Record;
+      TLS_In : constant NA.TLS_Policy_State :=
+        (Policy_Flags => NA.TLS_Flag_FIPS_Only or NA.TLS_Flag_MLKEM_Hybrid,
+         Root_CA_Count => 142, Active_Scope_Count => 3, Active_Conn_Count => 2,
+         Bundle_Epoch => 5, Bundle_SHA256 => [others => 16#AB#]);
+      TLS_Out : NA.TLS_Policy_State;
+      OK      : Boolean;
+   begin
+      If_In.Name (1 .. 4) := "eth0";
+      NA.Encode_Interface (Buf, 0, If_In);
+      NA.Decode_Interface (Buf, 0, If_Out, OK);
+      Check (OK and then If_Out.If_Id = 1 and then If_Out.Name (1 .. 4) = "eth0",
+             "Net Interface_Record round-trip");
+
+      NA.Encode_Route (Buf, 96, Rt_In);
+      NA.Decode_Route (Buf, 96, Rt_Out, OK);
+      Check (OK and then Rt_Out = Rt_In, "Net Route_Record round-trip");
+
+      NA.Encode_TLS_Policy (Buf, 160, TLS_In);
+      NA.Decode_TLS_Policy (Buf, 160, TLS_Out, OK);
+      Check (OK and then TLS_Out = TLS_In, "Net TLS_Policy_State round-trip");
+
+      Check (NA.Network_State_Consistent ([1 => If_In], [1 => Rt_In]),
+             "consistent interface + default route accepted");
+      declare
+         Bad_Rt : NA.Route_Record := Rt_In;
+      begin
+         Bad_Rt.If_Id := 99;
+         Check (not NA.Network_State_Consistent ([1 => If_In], [1 => Bad_Rt]),
+                "route referencing unknown interface rejected");
+      end;
+   end;
+
+   --  9. HOTSWAP-001.6 Root_Handoff_ABI codecs & procmgr/devmgr invariants
+   declare
+      package RA renames Root_Handoff_ABI;
+      use type RA.Procmgr_Meta, RA.Role_Record;
+      Buf  : SHA.Byte_Buffer (0 .. 511) := [others => 0];
+      PM_I : constant RA.Procmgr_Meta :=
+        (Active_Generation => 3, Process_Count => 2, Role_Count => 1,
+         Plan_Entry_Count => 8, Policy_Flags => RA.Policy_Flag_Secure_Boot_On,
+         Domain_Count => 2, Uptime_Ms => 99999);
+      PM_O : RA.Procmgr_Meta;
+      P1   : RA.Process_Record := (PID => 100, Domain_Id => 1, Plan_Index => 1, Flags => 1, Identity_Length => 15, others => <>);
+      P2   : RA.Process_Record := (PID => 101, Domain_Id => 1, Plan_Index => 2, Flags => 1, Identity_Length => 17, others => <>);
+      P_O  : RA.Process_Record;
+      R1   : constant RA.Role_Record := (Role_Id => 5, Flags => 0, PID => 100);
+      R_O  : RA.Role_Record;
+      B1   : RA.Device_Binding_Record :=
+        (PCI_Bus => 0, PCI_Slot => 4, PCI_Func => 0, Interrupt_Mode => 2,
+         Ordinal => 0, Flags => 1, Driver_PID => 101, BAR0_Phys => 16#FE00_0000#,
+         Name_Length => 8, others => <>);
+      B_O  : RA.Device_Binding_Record;
+      OK   : Boolean;
+   begin
+      P1.Identity (1 .. 15) := "com.cubit.clock";
+      P2.Identity (1 .. 17) := "com.cubit.desktop";
+      B1.Driver_Name (1 .. 8) := "nvme.drv";
+      RA.Encode_Procmgr_Meta (Buf, 0, PM_I);
+      RA.Decode_Procmgr_Meta (Buf, 0, PM_O, OK);
+      Check (OK and then PM_O = PM_I, "Root Procmgr_Meta round-trip");
+      RA.Encode_Process_Record (Buf, 64, P1);
+      RA.Decode_Process_Record (Buf, 64, P_O, OK);
+      Check (OK and then P_O.PID = 100 and then P_O.Identity (1 .. 15) = "com.cubit.clock",
+             "Root Process_Record round-trip");
+      RA.Encode_Role_Record (Buf, 192, R1);
+      RA.Decode_Role_Record (Buf, 192, R_O, OK);
+      Check (OK and then R_O = R1, "Root Role_Record round-trip");
+      RA.Encode_Device_Binding (Buf, 224, B1);
+      RA.Decode_Device_Binding (Buf, 224, B_O, OK);
+      Check (OK and then B_O.Driver_PID = 101 and then B_O.Driver_Name (1 .. 8) = "nvme.drv",
+             "Root Device_Binding_Record round-trip");
+
+      Check (RA.Procmgr_State_Consistent (PM_I, [1 => P1, 2 => P2], [1 => R1]),
+             "consistent procmgr process + role table accepted");
+      Check (not RA.Procmgr_State_Consistent (PM_I, [1 => P1, 2 => P1], [1 => R1]),
+             "duplicate PID in procmgr handoff rejected");
+      Check (RA.Devmgr_Bindings_Consistent ([1 => B1]),
+             "unique PCI BDF binding accepted");
+      Check (not RA.Devmgr_Bindings_Consistent ([1 => B1, 2 => B1]),
+             "duplicate PCI BDF binding rejected");
    end;
 
    if Failures = 0 then

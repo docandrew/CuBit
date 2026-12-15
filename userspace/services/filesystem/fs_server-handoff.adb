@@ -100,12 +100,14 @@ package body Fs_Server.Handoff is
       end loop;
    end Compute_Capsule_Digest;
 
-   procedure Close_Standby_Capsule is
+   procedure Close_Standby_Capsule (Revoke_Object : Boolean := True) is
       Ignore_Rev : Memory_Object_ABI.Outcome;
       Ignore_Cls : Boolean;
    begin
       if MO.Valid (Standby_Capsule) then
-         Ignore_Rev := MO.Revoke (Standby_Capsule);
+         if Revoke_Object then
+            Ignore_Rev := MO.Revoke (Standby_Capsule);
+         end if;
          Ignore_Cls := MO.Close (Standby_Capsule);
          Standby_Capsule := MO.No_Memory;
       end if;
@@ -392,7 +394,7 @@ package body Fs_Server.Handoff is
          declare
             Reply_Msg : Message := NULL_MESSAGE;
             Cap_Copy  : constant IPC.Sent_Handles (1 .. 1) :=
-              [1 => IPC.Copied (MO.Copy (Standby_Capsule, CuBit.Handles.Read_Only))];
+              [1 => IPC.Copied (MO.Copy (Standby_Capsule, (Read => True, Grant => True, others => False)))];
             Res : IPC.Reply_Result;
          begin
             Reply_Msg.tag :=
@@ -884,7 +886,7 @@ package body Fs_Server.Handoff is
          return;
       end if;
 
-      Close_Standby_Capsule;
+      Close_Standby_Capsule (Revoke_Object => False);
       Exit_Requested := True;
       debugPrint ("FS Handoff: cutover committed; predecessor exiting cleanly" & LF);
       CuBit.Console_Route.Flush;
@@ -987,5 +989,34 @@ package body Fs_Server.Handoff is
          Replies.sendReply (sender, REPLY_OK, 0);
       end;
    end handleRebindStorage;
+
+   procedure handleFlushStorage (sender : Process_ID; msg : Message) is
+      Status : Ext2.Flush_Status;
+   begin
+      if sender = No_Process
+        or else (sender /= Registered_Driver (DRIVER_DEVMGR)
+                 and then sender /= Registered_Driver (DRIVER_PROCMGR))
+        or else msg.senderDomain /= Domain_Identities.System_Domain
+      then
+         Replies.sendReply (sender, REPLY_ACCESS_DENIED, 0);
+         return;
+      end if;
+
+      for q in clientQueues'Range loop
+         if clientQueues (q).owner /= No_Process then
+            Delegations.harvestOwner (q);
+         end if;
+      end loop;
+      for V in 1 .. Volume_List.Count (Volumes) loop
+         if Contexts (V).Status = Admitted and then Fs_Volumes.dirtyBlocks (Contexts (V).Fs) then
+            Fs_Volumes.Flush (Contexts (V).Fs, Status);
+            if Status /= Ext2.Flush_Complete then
+               Replies.sendReply (sender, REPLY_IO_ERROR, 0);
+               return;
+            end if;
+         end if;
+      end loop;
+      Replies.sendReply (sender, REPLY_OK, 0);
+   end handleFlushStorage;
 
 end Fs_Server.Handoff;

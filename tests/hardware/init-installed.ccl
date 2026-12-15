@@ -12,7 +12,7 @@
   # timesync keeps the wall clock certificate validation needs.
   (start "tls.svc" (network approve-declared) (replace transparent))
   (start "timesync.svc" (network approve-declared) (replace transparent))
-  (start "config-storage.svc" (role config-storage))
+  (start "config-storage.svc" (role config-storage) (replace graceful))
   (start "display.svc" (replace graceful))
   # ACPI (ACPI-ONE-001): offers PNP0C50 (IdeaPad precision touchpad), batteries,
   # power button, and S5 shutdown on the installed SSD.
@@ -24,6 +24,7 @@
   # PWR-003/PWR-004: power manager for clean shutdown, restart, and battery status.
   (start "power.svc"
     (platform-power approve-declared)
+    (replace graceful)
     (arguments (Power_Parameters undeclared_grace_ms => 2000 storage_deadline_ms => 10000
                                  driver_grace_ms => 1000 button => Button_Policy.Power_Off
                                  reading_age_ms => 60000)))

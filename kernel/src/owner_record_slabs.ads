@@ -22,6 +22,7 @@ package Owner_Record_Slabs is
    procedure Pop (Object : in out List; Item : out Reference);
    procedure Move (Source, Target : in out List);
    function Metadata_Bytes return Interfaces.Unsigned_64;
+   procedure Restore_Metadata_Bytes (Value : Interfaces.Unsigned_64);
    procedure Open
      (Owner, Byte_Limit : Interfaces.Unsigned_64; Object : out Arena; OK : out Boolean);
    -- Consumes the arena handle. Outstanding records keep its original owner
