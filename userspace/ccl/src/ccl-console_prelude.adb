@@ -173,6 +173,7 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
       V : constant String := Strip_Colon (Name);
    begin
       return V = "ls" or else V = "cd" or else V = "pwd" or else V = "cat"
+        or else V = "places"
         or else V = "ps" or else V = "logs" or else V = "metrics"
         or else V = "zones" or else V = "authority"
         or else V = "trust" or else V = "signers" or else V = "signer"
@@ -238,6 +239,8 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
          end if;
       elsif Verb = "pwd" and then R'Length = 0 then
          Emit (Base_Place (Has_Here), Result, Length, Matched);
+      elsif Verb = "places" and then R'Length = 0 then
+         Emit ("(fs.places)", Result, Length, Matched);
       elsif (Verb = "cat" or else Cmd = "fs.read") and then R'Length > 0 then
          if R (R'First) = '(' then
             Emit ("(fs.read " & R & ")", Result, Length, Matched);
@@ -460,7 +463,7 @@ package body CCL.Console_Prelude with SPARK_Mode => On is
    function Summary return String is
      ("Console Prelude aliases (PowerShell/Nushell style -> typed CCL):" & ASCII.LF &
       "  ls [path]        -> (fs.list Place)         cd [path|..] -> (define here Place)" & ASCII.LF &
-      "  pwd              -> here / (fs.home)        cat <path>   -> (fs.read Excerpt)" & ASCII.LF &
+      "  pwd / places     -> here / accessible dirs  cat <path>   -> (fs.read Excerpt)" & ASCII.LF &
       "  ps               -> (proc.list)             logs [svc]   -> (logs.recent svc)" & ASCII.LF &
       "  zones / zone <n> -> live Trust Zones & 5-W  authority [pid] -> 5-W effective authority" & ASCII.LF &
       "  trust [target]   -> (trust.kernel/.of)      signers / signer <id> -> trusted signers" & ASCII.LF &

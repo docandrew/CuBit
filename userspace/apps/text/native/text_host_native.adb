@@ -1,5 +1,7 @@
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Directory_Pages;
+with CuBit.File_Access;
+with CuBit.Filesystem_Places;
 with CuBit.Filesystem_Queues;
 with CuBit.Filesystems;
 with CuBit.Monotonic;
@@ -36,10 +38,15 @@ package body Text_Host_Native is
 
    function Chunk_Limit (H : Host) return Positive is (Positive (Half (H)));
 
+   procedure Load_Places (H : in out Host);
+
    procedure Open (H : in out Host; Endpoint : CuBit.Handles.Endpoint; Ready : out Boolean) is
    begin
       FS.Open (H.Session, Endpoint, FQ.Transfer_Pages, Ready);
       H.Paste := new String (1 .. PASTE_BYTES);
+      if Ready then
+         Load_Places (H);
+      end if;
    end Open;
 
    procedure Close (H : in out Host) is
@@ -609,33 +616,164 @@ package body Text_Host_Native is
       Sort_Names (Files);
    end List_Directory;
 
-   function Place_Count (H : Host) return Natural is
-      pragma Unreferenced (H);
+   procedure Load_Places (H : in out Host) is
+      package FA renames CuBit.File_Access;
+      package FP renames CuBit.Filesystem_Places;
+      Status      : Unsigned_32;
+      Got         : Unsigned_64;
+      Replied     : Boolean;
+      Arena_Room  : constant Unsigned_64 :=
+        (if FS.Arena_Bytes (H.Session) > DATA_AT then FS.Arena_Bytes (H.Session) - DATA_AT else 0);
+      Max_Bytes   : constant Natural :=
+        Natural (Unsigned_64'Min (Unsigned_64 (FA.Maximum_Entries * FA.Wire_Entry_Bytes), Arena_Room));
+      Entry_Count : Natural;
+
+      function Starts_With (S, Head : String) return Boolean is
+        (S'Length >= Head'Length and then S (S'First .. S'First + Head'Length - 1) = Head);
+
+      function Is_Single_File (S : String) return Boolean is
+         Last_Slash : Natural := 0;
+         Last_Dot   : Natural := 0;
+      begin
+         if S'Length = 0 or else S (S'Last) = '/' then
+            return False;
+         end if;
+         for I in S'Range loop
+            if S (I) = '/' then Last_Slash := I;
+            elsif S (I) = '.' then Last_Dot := I;
+            end if;
+         end loop;
+         return Last_Slash > 0 and then Last_Dot > Last_Slash + 1 and then Last_Dot < S'Last;
+      end Is_Single_File;
+
+      function Format_Slug (Raw : String) return String is
+         Res      : String (1 .. Raw'Length);
+         Cap_Next : Boolean := True;
+      begin
+         for I in Raw'Range loop
+            declare
+               C       : constant Character := Raw (I);
+               Out_Idx : constant Positive := I - Raw'First + 1;
+            begin
+               if C = '_' or else C = '-' then
+                  Res (Out_Idx) := ' ';
+                  Cap_Next := True;
+               elsif Cap_Next and then C in 'a' .. 'z' then
+                  Res (Out_Idx) := Character'Val (Character'Pos (C) - 32);
+                  Cap_Next := False;
+               else
+                  Res (Out_Idx) := C;
+                  Cap_Next := False;
+               end if;
+            end;
+         end loop;
+         return Res;
+      end Format_Slug;
+
+      function Label_For (Prefix : String; Writable : Boolean) return String is
+         Zone_Head : constant String := "@system/zones/";
+         User_Head : constant String := "@system/users/";
+         Dom_Head  : constant String := "@system/domains/";
+         Sys_Head  : constant String := "@system/";
+         Suffix    : constant String := (if Writable then "" else " (RO)");
+      begin
+         if Prefix = "@system" or else Prefix = "@system/" then
+            return "System" & Suffix;
+         elsif Starts_With (Prefix, Zone_Head) and then Prefix'Length > Zone_Head'Length then
+            return Format_Slug (Prefix (Prefix'First + Zone_Head'Length .. Prefix'Last)) & Suffix;
+         elsif Starts_With (Prefix, User_Head) and then Prefix'Length > User_Head'Length then
+            return Format_Slug (Prefix (Prefix'First + User_Head'Length .. Prefix'Last)) & Suffix;
+         elsif Starts_With (Prefix, Dom_Head) and then Prefix'Length > Dom_Head'Length then
+            return Format_Slug (Prefix (Prefix'First + Dom_Head'Length .. Prefix'Last)) & Suffix;
+         elsif Starts_With (Prefix, Sys_Head) and then Prefix'Length > Sys_Head'Length then
+            return Format_Slug (Prefix (Prefix'First + Sys_Head'Length .. Prefix'Last)) & Suffix;
+         else
+            return Prefix & Suffix;
+         end if;
+      end Label_For;
+
+      procedure Add_Place (Lbl, Path : String) is
+         Dir_Path : constant String :=
+           (if Path'Length > 0 and then Path (Path'Last) = '/' then Path else Path & "/");
+         L_Len : constant Natural := Natural'Min (Lbl'Length, MAX_PLACE_LABEL);
+         P_Len : constant Natural := Natural'Min (Dir_Path'Length, MAX_PLACE_PATH);
+      begin
+         if H.Places_Count < MAXIMUM_PLACES and then L_Len > 0 and then P_Len > 0 then
+            H.Places_Count := H.Places_Count + 1;
+            H.Places (H.Places_Count).Label := [others => ' '];
+            H.Places (H.Places_Count).Label (1 .. L_Len) := Lbl (Lbl'First .. Lbl'First + L_Len - 1);
+            H.Places (H.Places_Count).Label_Len := L_Len;
+            H.Places (H.Places_Count).Path := [others => ' '];
+            H.Places (H.Places_Count).Path (1 .. P_Len) := Dir_Path (Dir_Path'First .. Dir_Path'First + P_Len - 1);
+            H.Places (H.Places_Count).Path_Len := P_Len;
+         end if;
+      end Add_Place;
    begin
-      return 4;
-   end Place_Count;
+      H.Places_Count := 0;
+      if Max_Bytes < FA.Wire_Entry_Bytes then
+         return;
+      end if;
+      Call_Dir (H, (Operation => FQ.Queue_List_Places, Length => Unsigned_64 (Max_Bytes),
+                    Arena_Offset => DATA_AT, others => <>), Status, Got, Replied);
+      if not Replied or else Status /= Text_Host_Native.Files.REPLY_OK or else Got = 0 then
+         return;
+      end if;
+      Entry_Count := Natural (Unsigned_64'Min (Got, Unsigned_64 (Max_Bytes / FA.Wire_Entry_Bytes)));
+      declare
+         type Byte_Buf is array (1 .. Max_Bytes) of Unsigned_8;
+         Shared : Byte_Buf
+           with Import, Address => FS.Arena (H.Session) + Storage_Offset (DATA_AT);
+         Copy   : constant Byte_Buf := Shared;
+      begin
+         for N in 1 .. Entry_Count loop
+            declare
+               Base        : constant Positive := (N - 1) * FA.Wire_Entry_Bytes + 1;
+               Rights_Mask : constant Unsigned_8 := Copy (Base + FP.Rights_At);
+               Len         : constant Natural :=
+                 Natural'Min
+                   (Natural (Copy (Base + FP.Prefix_Length_At))
+                    + FP.Byte_Radix * Natural (Copy (Base + FP.Prefix_Length_At + 1)),
+                    FA.Maximum_Prefix_Bytes);
+               Prefix      : String (1 .. Len);
+               Writable    : constant Boolean := (Rights_Mask and 2) /= 0;
+            begin
+               for K in Prefix'Range loop
+                  Prefix (K) := Character'Val (Copy (Base + FP.Prefix_At + K - 1));
+               end loop;
+               if Len > 0
+                 and then not Is_Single_File (Prefix)
+                 and then Prefix /= "@system/Recovery"
+                 and then not Starts_With (Prefix, "@system/Recovery/")
+               then
+                  if Writable
+                    and then (Starts_With (Prefix, "@system/zones/")
+                              or else Starts_With (Prefix, "@system/users/")
+                              or else Starts_With (Prefix, "@system/domains/"))
+                  then
+                     Add_Place ("Documents", Prefix & "/Documents");
+                  end if;
+                  Add_Place (Label_For (Prefix, Writable), Prefix);
+               end if;
+            end;
+         end loop;
+      end;
+   end Load_Places;
+
+   function Place_Count (H : Host) return Natural is (H.Places_Count);
 
    function Place_Label (H : Host; Index : Positive) return String is
-      pragma Unreferenced (H);
    begin
-      case Index is
-         when 1 => return "Documents";
-         when 2 => return "Work";
-         when 3 => return "Room";
-         when 4 => return "System";
-         when others => return "";
-      end case;
+      if Index <= H.Places_Count then
+         return H.Places (Index).Label (1 .. H.Places (Index).Label_Len);
+      end if;
+      return "";
    end Place_Label;
 
    function Place_Path (H : Host; Index : Positive) return String is
-      pragma Unreferenced (H);
    begin
-      case Index is
-         when 1 => return "@system/Documents/";
-         when 2 => return "@system/work/";
-         when 3 => return "@zone/";
-         when 4 => return "@system/";
-         when others => return "";
-      end case;
+      if Index <= H.Places_Count then
+         return H.Places (Index).Path (1 .. H.Places (Index).Path_Len);
+      end if;
+      return "";
    end Place_Path;
 end Text_Host_Native;

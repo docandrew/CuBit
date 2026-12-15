@@ -102,7 +102,8 @@ is
 
    subtype Wire_Rank is Natural range 0 .. 4;
    subtype Wire_Subdomain_Depth is Natural range 0 .. 7;
-   subtype Connection_Cap is Natural range 0 .. 65_535;
+   subtype Connection_Cap is Unsigned_16;
+   subtype Port_Cap is Unsigned_16;
 
    function Is_Restricted_Domain (Id : DI.Domain_Identity) return Boolean is
      (Id /= DI.No_Domain and then Id /= DI.System_Domain);
@@ -136,19 +137,22 @@ is
       Allow_Network     : Boolean := False;
       Allow_LAN_RFC1918 : Boolean := False;
       Allow_DNS         : Boolean := False;
+      Allow_Listen      : Boolean := False;
    end record;
 
    Net_Offline : constant Net_Access_Policy :=
-     (Allow_Network => False, Allow_LAN_RFC1918 => False, Allow_DNS => False);
+     (Allow_Network => False, Allow_LAN_RFC1918 => False, Allow_DNS => False, Allow_Listen => False);
    Net_Web     : constant Net_Access_Policy :=
-     (Allow_Network => True,  Allow_LAN_RFC1918 => False, Allow_DNS => True);
+     (Allow_Network => True,  Allow_LAN_RFC1918 => False, Allow_DNS => True,  Allow_Listen => False);
    Net_Full    : constant Net_Access_Policy :=
-     (Allow_Network => True,  Allow_LAN_RFC1918 => True,  Allow_DNS => True);
+     (Allow_Network => True,  Allow_LAN_RFC1918 => True,  Allow_DNS => True,  Allow_Listen => False);
 
    type Net_Ceiling_Spec is record
-      Domain          : DI.Domain_Identity := DI.No_Domain;
-      Access_Policy   : Net_Access_Policy  := Net_Offline;
-      Max_Connections : Connection_Cap     := 0;
+      Domain            : DI.Domain_Identity := DI.No_Domain;
+      Access_Policy     : Net_Access_Policy  := Net_Offline;
+      Max_Connections   : Connection_Cap     := 0;
+      Listen_Port_First : Port_Cap           := 0;
+      Listen_Port_Last  : Port_Cap           := 0;
    end record;
 
    function Encode_Net_Ceiling (Spec : Net_Ceiling_Spec) return Encoded_Control
@@ -237,6 +241,7 @@ is
       Network              : Net_Access_Policy    := Net_Offline;
       Storage              : Storage_Spawn_Policy := (others => <>);
       Shielded             : Boolean              := False;
+      Headless             : Boolean              := False;
       Require_Hardware_Key : Boolean              := False;
       Rank                 : Wire_Rank            := 0;
       Subdomain_Budget     : Wire_Subdomain_Depth := 0;
@@ -385,11 +390,12 @@ is
    type Label_Text is array (Label_Index) of Character;
 
    type Trust_Map_Flags is mod 2 ** 32;
-   TM_Flag_Active    : constant Trust_Map_Flags := 1;
-   TM_Flag_Frozen    : constant Trust_Map_Flags := 2;
-   TM_Flag_Shielded  : constant Trust_Map_Flags := 4;
-   TM_Flag_Allow_Net : constant Trust_Map_Flags := 8;
-   TM_Flag_Allow_LAN : constant Trust_Map_Flags := 16;
+   TM_Flag_Active        : constant Trust_Map_Flags := 1;
+   TM_Flag_Frozen        : constant Trust_Map_Flags := 2;
+   TM_Flag_Shielded      : constant Trust_Map_Flags := 4;
+   TM_Flag_Allow_Net     : constant Trust_Map_Flags := 8;
+   TM_Flag_Allow_LAN     : constant Trust_Map_Flags := 16;
+   TM_Flag_Allow_Desktop : constant Trust_Map_Flags := 32;
 
    type Trust_Map_Entry is record
       Domain_Word   : Unsigned_64 := 0;
@@ -419,24 +425,40 @@ is
      (Trust_Map_Entry'Size /= 56 * 8,
       "Trust_Map_Entry wire size must remain 56 bytes");
 
-   --  Optional 32-byte loaned metadata on Op_Domain_Spawn_Sub carrying a
-   --  caller-chosen Zone label and 24-bit accent color (CTX-002.3).
-   type Create_Meta_Reserved is array (1 .. 3) of Unsigned_8;
+   --  Optional 128-byte loaned metadata on Op_Domain_Spawn_Sub carrying a
+   --  caller-chosen Zone label, accent color, optional inbound listen port
+   --  range, and optional relative storage sub-path beneath Parent_Home
+   --  (CTX-002.3 + Phase 3B headless service/share zones).
+   Max_Sub_Path_Bytes : constant := 88;
+   subtype Sub_Path_Index is Positive range 1 .. Max_Sub_Path_Bytes;
+   subtype Sub_Path_Length is Natural range 0 .. Max_Sub_Path_Bytes;
+   type Sub_Path_Text is array (Sub_Path_Index) of Character;
+   type Create_Meta_Reserved is array (1 .. 2) of Unsigned_8;
    type Domain_Create_Meta is record
-      Accent_RGB : Unsigned_32          := 0;
-      Label_Len  : Unsigned_8           := 0;
-      Reserved   : Create_Meta_Reserved := [others => 0];
-      Label      : Label_Text           := [others => ' '];
+      Accent_RGB        : Unsigned_32          := 0;
+      Label_Len         : Unsigned_8           := 0;
+      Sub_Path_Len      : Unsigned_8           := 0;
+      Reserved          : Create_Meta_Reserved := [others => 0];
+      Label             : Label_Text           := [others => ' '];
+      Listen_Port_First : Unsigned_16          := 0;
+      Listen_Port_Last  : Unsigned_16          := 0;
+      Reserved_Ports    : Unsigned_32          := 0;
+      Sub_Path          : Sub_Path_Text        := [others => ' '];
    end record;
    for Domain_Create_Meta use record
-      Accent_RGB at 0 range 0 .. 31;
-      Label_Len  at 4 range 0 .. 7;
-      Reserved   at 5 range 0 .. 23;
-      Label      at 8 range 0 .. 191;
+      Accent_RGB        at 0  range 0 .. 31;
+      Label_Len         at 4  range 0 .. 7;
+      Sub_Path_Len      at 5  range 0 .. 7;
+      Reserved          at 6  range 0 .. 15;
+      Label             at 8  range 0 .. 191;
+      Listen_Port_First at 32 range 0 .. 15;
+      Listen_Port_Last  at 34 range 0 .. 15;
+      Reserved_Ports    at 36 range 0 .. 31;
+      Sub_Path          at 40 range 0 .. 703;
    end record;
    pragma Compile_Time_Error
-     (Domain_Create_Meta'Size /= 32 * 8,
-      "Domain_Create_Meta wire size must remain 32 bytes");
+     (Domain_Create_Meta'Size /= 128 * 8,
+      "Domain_Create_Meta wire size must remain 128 bytes");
 
    ---------------------------------------------------------------------------
    --  6. Read-only 5-W Effective Authority Snapshot (512 bytes, fixed layout)
@@ -446,17 +468,20 @@ is
    Max_Storage_Root_Bytes : constant := 64;
    Max_FS_Summary_Bytes   : constant := 128;
    Max_Basis_Bytes        : constant := 96;
+   Max_Net_Summary_Bytes  : constant := 80;
 
    subtype App_Name_Length     is Natural range 0 .. Max_App_Name_Bytes;
    subtype Storage_Root_Length is Natural range 0 .. Max_Storage_Root_Bytes;
    subtype FS_Summary_Length   is Natural range 0 .. Max_FS_Summary_Bytes;
    subtype Basis_Length        is Natural range 0 .. Max_Basis_Bytes;
+   subtype Net_Summary_Length  is Natural range 0 .. Max_Net_Summary_Bytes;
 
    type App_Name_Text     is array (1 .. Max_App_Name_Bytes) of Character;
    type Storage_Root_Text is array (1 .. Max_Storage_Root_Bytes) of Character;
    type FS_Summary_Text   is array (1 .. Max_FS_Summary_Bytes) of Character;
    type Basis_Text        is array (1 .. Max_Basis_Bytes) of Character;
-   type Authority_Padding is array (1 .. 88) of Unsigned_8;
+   type Net_Summary_Text  is array (1 .. Max_Net_Summary_Bytes) of Character;
+   type Authority_Padding is array (1 .. 8) of Unsigned_8;
 
    type Authority_Flags is mod 2 ** 32;
    Auth_Flag_Active      : constant Authority_Flags := 1;
@@ -509,14 +534,16 @@ is
       Storage_Root_Len   : Unsigned_8 := 0;
       FS_Summary_Len     : Unsigned_8 := 0;
       Basis_Len          : Unsigned_8 := 0;
-      Reserved_0         : Unsigned_8 := 0;
-      Reserved_1         : Unsigned_32 := 0;
-      --  Text fields: Who, Where, What, Why
+      Net_Summary_Len    : Unsigned_8 := 0;
+      Listen_Port_First  : Unsigned_16 := 0;
+      Listen_Port_Last   : Unsigned_16 := 0;
+      --  Text fields: Who, Where, What, Why, Network scopes
       App_Name           : App_Name_Text     := [others => ' '];
       Zone_Label         : Label_Text        := [others => ' '];
       Storage_Root       : Storage_Root_Text := [others => ' '];
       FS_Summary         : FS_Summary_Text   := [others => ' '];
       Basis              : Basis_Text        := [others => ' '];
+      Net_Summary        : Net_Summary_Text  := [others => ' '];
       Reserved_Pad       : Authority_Padding := [others => 0];
    end record;
    for Authority_Snapshot use record
@@ -543,14 +570,16 @@ is
       Storage_Root_Len   at 72  range 0 .. 7;
       FS_Summary_Len     at 73  range 0 .. 7;
       Basis_Len          at 74  range 0 .. 7;
-      Reserved_0         at 75  range 0 .. 7;
-      Reserved_1         at 76  range 0 .. 31;
+      Net_Summary_Len    at 75  range 0 .. 7;
+      Listen_Port_First  at 76  range 0 .. 15;
+      Listen_Port_Last   at 78  range 0 .. 15;
       App_Name           at 80  range 0 .. 255;
       Zone_Label         at 112 range 0 .. 191;
       Storage_Root       at 136 range 0 .. 511;
       FS_Summary         at 200 range 0 .. 1023;
       Basis              at 328 range 0 .. 767;
-      Reserved_Pad       at 424 range 0 .. 703;
+      Net_Summary        at 424 range 0 .. 639;
+      Reserved_Pad       at 504 range 0 .. 63;
    end record;
    pragma Compile_Time_Error
      (Authority_Snapshot'Size /= 512 * 8,
@@ -589,7 +618,9 @@ private
    Bit_Net_Allow   : constant Unsigned_64 := 1;
    Bit_Net_LAN     : constant Unsigned_64 := 2;
    Bit_Net_DNS     : constant Unsigned_64 := 4;
-   Mask_Net_Valid  : constant Unsigned_64 := Bit_Net_Allow or Bit_Net_LAN or Bit_Net_DNS;
+   Bit_Net_Listen  : constant Unsigned_64 := 8;
+   Mask_Net_Valid  : constant Unsigned_64 :=
+     Bit_Net_Allow or Bit_Net_LAN or Bit_Net_DNS or Bit_Net_Listen;
 
    Bit_Sec_Local   : constant Unsigned_64 := 1;
    Bit_Sec_Step_Up : constant Unsigned_64 := 2;
@@ -614,8 +645,10 @@ private
      or Bit_Sto_Ephemeral or Bit_Sto_Agent_Work or Bit_Sto_Agent_Pers;
 
    Bit_Meta_Shielded : constant Unsigned_64 := 1;
+   Bit_Meta_Headless : constant Unsigned_64 := 2;
    Bit_Meta_HWKey    : constant Unsigned_64 := 4;
-   Mask_Meta_Flags   : constant Unsigned_64 := Bit_Meta_Shielded or Bit_Meta_HWKey;
+   Mask_Meta_Flags   : constant Unsigned_64 :=
+     Bit_Meta_Shielded or Bit_Meta_Headless or Bit_Meta_HWKey;
 
    Bit_UC_Confirm : constant Unsigned_64 := 4;
    Bit_UC_Seat    : constant Unsigned_64 := 256;
@@ -625,7 +658,8 @@ private
    function Encode_Net_Bits (P : Net_Access_Policy) return Unsigned_64 is
      ((if P.Allow_Network     then Bit_Net_Allow else 0)
       or (if P.Allow_LAN_RFC1918 then Bit_Net_LAN else 0)
-      or (if P.Allow_DNS         then Bit_Net_DNS else 0));
+      or (if P.Allow_DNS         then Bit_Net_DNS else 0)
+      or (if P.Allow_Listen      then Bit_Net_Listen else 0));
 
    function Encode_Auth (A : Wire_Auth_Level) return Unsigned_64 is
      (case A is
@@ -672,7 +706,9 @@ private
        Words  =>
          [0 => DI.To_Word (Spec.Domain),
           1 => Encode_Net_Bits (Spec.Access_Policy),
-          2 => Unsigned_64 (Spec.Max_Connections),
+          2 => Unsigned_64 (Spec.Max_Connections)
+               or Shift_Left (Unsigned_64 (Spec.Listen_Port_First), 16)
+               or Shift_Left (Unsigned_64 (Spec.Listen_Port_Last), 32),
           3 => 0]));
 
    function Encode_Secrets_Ceiling (Spec : Secrets_Ceiling_Spec) return Encoded_Control is
@@ -713,6 +749,7 @@ private
                or (if Spec.Storage.Agent_Personal_RO then Bit_Sto_Agent_Pers else 0)
                or Shift_Left (Unsigned_64 (Spec.Storage.Segment_Id), 32),
           3 => (if Spec.Shielded then Bit_Meta_Shielded else 0)
+               or (if Spec.Headless then Bit_Meta_Headless else 0)
                or (if Spec.Require_Hardware_Key then Bit_Meta_HWKey else 0)
                or Shift_Left (Unsigned_64 (Spec.Rank), 8)
                or Shift_Left (Unsigned_64 (Spec.Subdomain_Budget), 16)

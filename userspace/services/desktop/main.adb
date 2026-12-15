@@ -7213,14 +7213,14 @@ procedure main is
       chrome  : Window_Chrome.Palette renames chromePalette;
       bar     : constant Unsigned_32 :=
         (if active then CuBit.UI.Current_Theme.titleBar else chrome.Inactive_Bar);
-      nonSysDomain : constant Boolean :=
-        Desktop_Trust_Domains.Is_Non_System (s.ownerDomain);
+      showDomChrome : constant Boolean :=
+        Desktop_Trust_Domains.Needs_Boundary_Chrome (s.ownerDomain);
       domColor : constant Unsigned_32 :=
         Desktop_Trust_Domains.Accent_Color (s.ownerDomain);
       domShielded : constant Boolean :=
-        nonSysDomain and then Desktop_Trust_Domains.Is_Shielded (s.ownerDomain);
+        showDomChrome and then Desktop_Trust_Domains.Is_Shielded (s.ownerDomain);
       stripe  : constant Unsigned_32 :=
-        (if nonSysDomain then
+        (if showDomChrome then
             (if active then domColor else blendColor (domColor, chrome.Inactive_Bar, 55))
          elsif active then s.stripe.Stripe
          else s.stripe.Muted_Stripe);
@@ -7298,7 +7298,7 @@ procedure main is
          pillLabel : constant String := Desktop_Trust_Domains.Pill_Text (s.ownerDomain);
          pillReserved : Natural := 0;
       begin
-         if nonSysDomain and then pillLabel'Length > 0 then
+         if showDomChrome and then pillLabel'Length > 0 then
             declare
                pr       : constant Rect := domainPillRect (frame);
                shieldW  : constant Natural := (if domShielded then 13 else 0);
@@ -7511,7 +7511,7 @@ procedure main is
                   textY   : constant Natural :=
                     r.y + (if r.h > CuBit.Fonts.Line_Height then (r.h - CuBit.Fonts.Line_Height) / 2 else 0);
                   taskStripe : constant Unsigned_32 :=
-                    (if Desktop_Trust_Domains.Is_Non_System (S.ownerDomain) then
+                    (if Desktop_Trust_Domains.Needs_Boundary_Chrome (S.ownerDomain) then
                         (if Group.Minimized
                          then blendColor (Desktop_Trust_Domains.Accent_Color (S.ownerDomain), fill, 55)
                          else Desktop_Trust_Domains.Accent_Color (S.ownerDomain))
@@ -9187,7 +9187,10 @@ procedure main is
    ---------------------------------------------------------------------------
    --  mTLS Remote Agent Consent Card & Deskbar Violet Agent Button
    ---------------------------------------------------------------------------
-   Agent_Title_Text   : constant String := "Agent Access Request";
+   function agentConsentTitle return String is
+     (if Desktop_Agent_Consent.Is_Autonomous_Agent
+      then "Agent Access Request"
+      else "Remote Access Request");
    Agent_Row_1_Text   : constant String := "Build & test (@system/work)";
    Agent_Row_2_Text   : constant String := "Upgrade apps";
    Agent_Row_3_Text   : constant String := "Capture screen (redacted)";
@@ -9210,7 +9213,7 @@ procedure main is
    AGENT_CARD_H     : constant Natural := AGENT_SEAL_Y + GREETER_SEAL_H + 16;
 
    function agentPeerSubtitle return String is
-     (Desktop_Agent_Consent.Agent_Name & "  ·  mTLS " & Desktop_Agent_Consent.Cert_FP_Short_Hex);
+     (Desktop_Agent_Consent.Agent_Name & "  ·  ID " & Desktop_Agent_Consent.Cert_FP_Short_Hex);
 
    function agentLifetimeLine return String is
      ("Duration:  " & Desktop_Agent_Consent.Lifetime_Label);
@@ -9228,7 +9231,7 @@ procedure main is
    function agentConsentCardRect return Rect is
       B : constant Rect := primaryBounds;
       Title_W : constant Natural :=
-        38 + uiTextWidth (Agent_Title_Text, CuBit.Fonts.Sans_Semibold) + AGENT_PAD_X;
+        38 + uiTextWidth (agentConsentTitle, CuBit.Fonts.Sans_Semibold) + AGENT_PAD_X;
       Sub_W   : constant Natural :=
         AGENT_PAD_X + uiTextWidth (agentPeerSubtitle) + AGENT_PAD_X;
       Rows_Text_W : constant Natural :=
@@ -9627,7 +9630,7 @@ procedure main is
               (UC, (2, 2, C.w - 4, AGENT_TITLE_H - 2), Violet, VioletDark);
             drawCanvasDomainShield (UC, 14, (AGENT_TITLE_H - 11) / 2, Unsigned_32 (Th.selectionText));
             CuBit.UI.Draw_Emphasis_Text_Transparent
-              (UC, 32, (AGENT_TITLE_H - Line_H) / 2, Agent_Title_Text, Th.selectionText);
+              (UC, 32, (AGENT_TITLE_H - Line_H) / 2, agentConsentTitle, Th.selectionText);
             CuBit.UI.Draw_UI_Text_Transparent (UC, AGENT_PAD_X, AGENT_SUB_Y, agentPeerSubtitle, Th.muted);
             CuBit.UI.Fill_Rect (UC, (AGENT_PAD_X, AGENT_ROWS_Y - 8, C.w - 2 * AGENT_PAD_X, 1), Th.shadow);
             CuBit.UI.Fill_Rect (UC, (AGENT_PAD_X, AGENT_ROWS_Y - 7, C.w - 2 * AGENT_PAD_X, 1), Th.highlight);
@@ -16952,24 +16955,13 @@ procedure main is
       if Desktop_Trust_Domains.Is_Guest_Active then
          return Desktop_Trust_Domains.Active_Seat_Root;
       end if;
-      --  Config-driven category -> Zone routing (`trust.zone.*` categories).
+      --  Option A placement: respect explicit category rules when configured,
+      --  otherwise launch directly into the configured default Desktop Zone.
       D := Desktop_Trust_Domains.Default_Zone_For_Category (categoryConfigName (Item.Group));
       if D /= Domain_Identities.No_Domain then
          return D;
       end if;
-      if Desktop_Trust_Domains.Launchable_Zone_Count > 0 then
-         declare
-            Lbl  : Desktop_Trust_Domains.DCA.Label_Text;
-            Len  : Desktop_Trust_Domains.DCA.Label_Length;
-            Acc  : Unsigned_32;
-            Shld : Boolean;
-            pragma Unreferenced (Lbl, Len, Acc, Shld);
-         begin
-            Desktop_Trust_Domains.Launchable_Zone_At (1, D, Lbl, Len, Acc, Shld);
-            return D;
-         end;
-      end if;
-      return Domain_Identities.No_Domain;
+      return Desktop_Trust_Domains.Default_Desktop_Zone;
    end resolvePreferredLaunchDomain;
 
    procedure performLaunchAction

@@ -5,6 +5,7 @@ with CCL.Completions;
 with CCL.DAG_Scheduler;
 with CCL.IPC;
 with CCL.IPC.Client;
+with CCL.Reactive_Session;
 with CCL.Language;
 with CCL.Sessions;
 with CCL.Interfaces.Console;
@@ -359,9 +360,7 @@ private
    SECRET_CHARACTERS : constant := 256;
    --  Where a secret entry goes.
    type Secret_Target is (Wifi_Passphrase, Store_Secret);
-   package DAG is new CCL.DAG_Scheduler
-     (Maximum_Nodes => CCL.Sessions.Maximum_History,
-      Maximum_Edges => CCL.Sessions.Maximum_History * CCL.Sessions.Maximum_Cell_Dependencies);
+   package DAG renames CCL.Reactive_Session.DAG;
    package Node_Grid is new CuBit.UI.Node_Graphs.Spatial
      (Maximum_Nodes => CCL.Sessions.Maximum_History,
       Bucket_Count  => 64,

@@ -62,6 +62,16 @@ package body Fs_Server.Access_Control is
 
    aclProfiles : array (0 .. MAX_ACL_PROFILES - 1) of ACLProfile;
 
+   --  Package-level scratch buffers (filesystem.svc is single-threaded) so
+   --  raising CuBit.File_Access.Maximum_Entries never inflates stack frames.
+   setAclCandidate : CuBit.File_Access.Policy;
+   setAclWire      : CuBit.File_Access.Wire_Bytes
+     (1 .. CuBit.File_Access.Maximum_Entries * CuBit.File_Access.Wire_Entry_Bytes);
+   scopesProcWire  : CuBit.File_Access.Wire_Bytes
+     (1 .. CuBit.File_Access.Maximum_Entries * CuBit.File_Access.Wire_Entry_Bytes);
+   listScopesWire  : CuBit.File_Access.Wire_Bytes
+     (1 .. CuBit.File_Access.Maximum_Entries * CuBit.File_Access.Wire_Entry_Bytes);
+
    package Domain_Ceilings is new CuBit.Broker_Domains
      (Ceiling        => Dynamic_Ceiling,
       Empty_Ceiling  => Empty_Dynamic_Ceiling,
@@ -69,27 +79,116 @@ package body Fs_Server.Access_Control is
 
    domainCeilings : Domain_Ceilings.Table;
 
+   function First_Slash (Path : String) return Natural is
+   begin
+      for K in Path'Range loop
+         if Path (K) = '/' then
+            return K;
+         end if;
+      end loop;
+      return 0;
+   end First_Slash;
+
+   --  True when Prefix names a bare volume root ("@system", "@system/",
+   --  "@nvme:0", "@nvme:0/", etc.) with no subdirectory components.
+   function Is_Bare_Volume_Root (Prefix : String) return Boolean is
+      Slash : constant Natural := First_Slash (Prefix);
+   begin
+      if Prefix'Length < 2 or else Prefix (Prefix'First) /= '@' then
+         return False;
+      end if;
+      return Slash = 0 or else Slash = Prefix'Last;
+   end Is_Bare_Volume_Root;
+
+   --  Hard TCB exclusion: non-System Trust Domains may NEVER access the
+   --  at-rest secrets vault directory ("<vol>/secrets" or descendants), even
+   --  when granted read-only volume-root browsing.
+   function Is_TCB_Secrets_Path (Path : String) return Boolean is
+      function Starts_Secrets (Rel : String) return Boolean is
+      begin
+         return Rel = "secrets"
+           or else (Rel'Length >= 8
+                    and then Rel (Rel'First .. Rel'First + 7) = "secrets/");
+      end Starts_Secrets;
+   begin
+      if Path'Length = 0 then
+         return False;
+      end if;
+      if Path (Path'First) = '@' then
+         declare
+            Slash : constant Natural := First_Slash (Path);
+         begin
+            if Slash = 0 or else Slash >= Path'Last then
+               return False;
+            end if;
+            return Starts_Secrets (Path (Slash + 1 .. Path'Last));
+         end;
+      elsif Path (Path'First) = '/' then
+         if Path'Length <= 1 then
+            return False;
+         end if;
+         return Starts_Secrets (Path (Path'First + 1 .. Path'Last));
+      else
+         return Starts_Secrets (Path);
+      end if;
+   end Is_TCB_Secrets_Path;
+
+   --  Cross-zone isolation guard: paths inside any specific Zone / legacy
+   --  domain / user home ("<vol>/zones/<slug>...", "<vol>/domains/<slug>...",
+   --  "<vol>/users/<slug>...") may ONLY match an explicit zone-scoped ceiling
+   --  entry, NEVER a bare volume-root ceiling entry such as RO "@system".
+   function Is_Isolated_Zone_Path (Path : String) return Boolean is
+      function Has_Child_Under (Rel, Dir : String) return Boolean is
+      begin
+         return Rel'Length > Dir'Length
+           and then Rel (Rel'First .. Rel'First + Dir'Length - 1) = Dir;
+      end Has_Child_Under;
+
+      Slash : Natural;
+   begin
+      if Path'Length < 2 or else Path (Path'First) /= '@' then
+         return False;
+      end if;
+      Slash := First_Slash (Path);
+      if Slash = 0 or else Slash >= Path'Last then
+         return False;
+      end if;
+      declare
+         Rel : constant String := Path (Slash + 1 .. Path'Last);
+      begin
+         return Has_Child_Under (Rel, "zones/")
+           or else Has_Child_Under (Rel, "domains/")
+           or else Has_Child_Under (Rel, "users/");
+      end;
+   end Is_Isolated_Zone_Path;
+
    function ceilingAllowsDirect
      (pol    : Dynamic_Ceiling;
       path   : String;
       rights : CuBit.File_Access.Rights_Set) return Boolean
    is
       use type CuBit.File_Access.Rights_Set;
+      Zone_Scoped : constant Boolean := Is_Isolated_Zone_Path (path);
    begin
       if rights = CuBit.File_Access.No_Rights
         or else not CuBit.File_Access.Valid_Path (path)
+        or else Is_TCB_Secrets_Path (path)
         or else pol.Entries = null
         or else pol.Count = 0
       then
          return False;
       end if;
       for I in 1 .. pol.Count loop
-         if CuBit.File_Access.Includes (pol.Entries (I).Rights, rights)
-           and then CuBit.File_Access.Scope_Matches
-             (pol.Entries (I).Prefix (1 .. pol.Entries (I).Length), path)
-         then
-            return True;
-         end if;
+         declare
+            Prefix : constant String := pol.Entries (I).Prefix (1 .. pol.Entries (I).Length);
+         begin
+            if not (Zone_Scoped and then Is_Bare_Volume_Root (Prefix))
+              and then CuBit.File_Access.Includes (pol.Entries (I).Rights, rights)
+              and then CuBit.File_Access.Scope_Matches (Prefix, path)
+            then
+               return True;
+            end if;
+         end;
       end loop;
       return False;
    end ceilingAllowsDirect;
@@ -105,6 +204,9 @@ package body Fs_Server.Access_Control is
       otherLength : Natural;
       spelled     : Boolean := False;
    begin
+      if Is_TCB_Secrets_Path (path) then
+         return False;
+      end if;
       if ceilingAllowsDirect (pol, path, req) then
          return True;
       end if;
@@ -118,20 +220,27 @@ package body Fs_Server.Access_Control is
      (pol  : Dynamic_Ceiling;
       path : String) return Boolean
    is
+      Zone_Scoped : constant Boolean := Is_Isolated_Zone_Path (path);
    begin
       if path'Length = 0
         or else not CuBit.File_Access.Valid_Path (path)
+        or else Is_TCB_Secrets_Path (path)
         or else pol.Entries = null
         or else pol.Count = 0
       then
          return False;
       end if;
       for I in 1 .. pol.Count loop
-         if pol.Entries (I).Length > 0
-           and then CuBit.File_Access.Scope_Matches
-             (path, pol.Entries (I).Prefix (1 .. pol.Entries (I).Length))
-         then
-            return True;
+         if pol.Entries (I).Length > 0 then
+            declare
+               Prefix : constant String := pol.Entries (I).Prefix (1 .. pol.Entries (I).Length);
+            begin
+               if not (Zone_Scoped and then Is_Bare_Volume_Root (Prefix))
+                 and then CuBit.File_Access.Scope_Matches (path, Prefix)
+               then
+                  return True;
+               end if;
+            end;
          end if;
       end loop;
       return False;
@@ -301,7 +410,6 @@ package body Fs_Server.Access_Control is
       grantAddr     : System.Address := System.Null_Address;
       grantOk       : Boolean := False;
       returned      : Boolean := False;
-      candidate     : CuBit.File_Access.Policy;
       decoded       : Boolean := False;
    begin
       if not isAdmin (sender) then
@@ -366,14 +474,15 @@ package body Fs_Server.Access_Control is
 
       if entryCount = 0 then
          --  Existing trusted bootstrap operation, not the default Policy.
-         CuBit.File_Access.Allow_All_For_Bootstrap (candidate);
+         CuBit.File_Access.Allow_All_For_Bootstrap (setAclCandidate);
       else
          declare
-            buf : CuBit.File_Access.Wire_Bytes (1 .. entryCount * CuBit.File_Access.Wire_Entry_Bytes)
+            Byte_Len : constant Positive := entryCount * CuBit.File_Access.Wire_Entry_Bytes;
+            buf : CuBit.File_Access.Wire_Bytes (1 .. Byte_Len)
               with Import, Address => grantAddr;
-            snapshot : constant CuBit.File_Access.Wire_Bytes := buf;
          begin
-            CuBit.File_Access.Decode (snapshot, candidate, decoded);
+            setAclWire (1 .. Byte_Len) := buf;
+            CuBit.File_Access.Decode (setAclWire (1 .. Byte_Len), setAclCandidate, decoded);
          end;
          returnClientMemory (returned);
          if not returned or else not decoded then
@@ -400,7 +509,7 @@ package body Fs_Server.Access_Control is
          end if;
       end;
       aclProfiles (slotIdx).pid := targetPID;
-      aclProfiles (slotIdx).policy := candidate;
+      aclProfiles (slotIdx).policy := setAclCandidate;
       aclProfiles (slotIdx).active := True;
       debugPrint ("FS Server: ACL set for PID" & LF);
       sendReply (sender, REPLY_OK, 0);
@@ -586,7 +695,6 @@ package body Fs_Server.Access_Control is
       permitted : Boolean;
       isSystem  : Boolean;
       domPol    : Dynamic_Ceiling;
-      procWire  : FA.Wire_Bytes (1 .. FA.Maximum_Entries * FA.Wire_Entry_Bytes);
       procCount : Natural := 0;
    begin
       wire := [others => 0];
@@ -608,18 +716,56 @@ package body Fs_Server.Access_Control is
             --  Queue_List_Places / Queue_List_Scopes only surface reachable places
             --  (e.g. Files in Work sees @nvme:0/Documents, @nvme:0/work, @nvme:0/Assets
             --  instead of the denied @nvme:0/ root).
-            FA.Encode (profile.policy, procWire, procCount);
+            FA.Encode (profile.policy, scopesProcWire, procCount);
             for P_Idx in 1 .. procCount loop
                declare
-                  PLen : constant Natural := Read_Wire_Len (procWire, P_Idx);
+                  PLen : constant Natural := Read_Wire_Len (scopesProcWire, P_Idx);
                   PPath : constant String :=
                     (if PLen <= FA.Maximum_Prefix_Bytes
-                     then Read_Wire_Path (procWire, P_Idx, PLen) else "");
+                     then Read_Wire_Path (scopesProcWire, P_Idx, PLen) else "");
                   Direct_R : constant Unsigned_8 :=
                     (if PLen > 0 then Intersect_Rights (profile.policy, domPol, PPath) else 0);
                begin
                   if Direct_R /= 0 then
                      Emit (Direct_R, PPath);
+                     --  When a volume root is granted RO (e.g. Machine_Owner browsing
+                     --  @system/), still surface any more-specific ceiling entry under
+                     --  PPath that carries strictly higher rights (e.g. a shared RW
+                     --  folder) or an isolated zone grant (which bare volume roots
+                     --  cannot traverse into).
+                     if Is_Bare_Volume_Root (PPath)
+                       and then domPol.Entries /= null
+                       and then domPol.Count > 0
+                     then
+                        for D_Idx in 1 .. domPol.Count loop
+                           declare
+                              DLen : constant Natural := domPol.Entries (D_Idx).Length;
+                           begin
+                              if DLen in 1 .. FA.Maximum_Prefix_Bytes then
+                                 declare
+                                    Raw_D : constant String := domPol.Entries (D_Idx).Prefix (1 .. DLen);
+                                 begin
+                                    if not Is_Bare_Volume_Root (Raw_D)
+                                      and then not Is_TCB_Secrets_Path (Raw_D)
+                                      and then FA.Scope_Matches (PPath, Raw_D)
+                                    then
+                                       declare
+                                          R : constant Unsigned_8 :=
+                                            Intersect_Rights (profile.policy, domPol, Raw_D);
+                                       begin
+                                          if R /= 0
+                                            and then ((R and not Direct_R) /= 0
+                                                      or else Is_Isolated_Zone_Path (Raw_D))
+                                          then
+                                             Emit (R, Raw_D);
+                                          end if;
+                                       end;
+                                    end if;
+                                 end;
+                              end if;
+                           end;
+                        end loop;
+                     end if;
                   elsif domPol.Entries /= null and then domPol.Count > 0 then
                      for D_Idx in 1 .. domPol.Count loop
                         declare
@@ -648,10 +794,9 @@ package body Fs_Server.Access_Control is
 
    procedure handleListScopes (owner : Process_ID; rangeBytes : Unsigned_64) is
       package FA renames CuBit.File_Access;
-      wire : FA.Wire_Bytes (1 .. FA.Maximum_Entries * FA.Wire_Entry_Bytes);
       count : Natural;
    begin
-      scopesOf (owner, wire, count);
+      scopesOf (owner, listScopesWire, count);
       if Unsigned_64 (count) * FA.Wire_Entry_Bytes > rangeBytes then
          sendReply (owner, REPLY_NO_SPACE, Unsigned_64 (count));
          return;
@@ -661,7 +806,7 @@ package body Fs_Server.Access_Control is
             target : FA.Wire_Bytes (1 .. count * FA.Wire_Entry_Bytes)
               with Import, Address => curArena;
          begin
-            target := wire (1 .. count * FA.Wire_Entry_Bytes);
+            target := listScopesWire (1 .. count * FA.Wire_Entry_Bytes);
          end;
       end if;
       sendReply (owner, REPLY_OK, Unsigned_64 (count));

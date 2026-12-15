@@ -21,5 +21,9 @@
   (start "hwkey.svc")
   # USB Audio (UAC1/UAC2 Isoch) & USB MIDI 1.0 stream gateway.
   (start "usb-audio.svc")
+  # Encrypted secrets vault & zone key broker (SEC-022 / CTX-002.2).
+  (start "secrets.svc"
+    (arguments (Secrets_Parameters
+      grant => (Secret_Grant secret => "anthropic-api-key" holder => Secret_Holder.Llm_Service))))
   (start "desktop.svc")
 )

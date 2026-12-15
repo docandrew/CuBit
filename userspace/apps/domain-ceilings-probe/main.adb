@@ -398,17 +398,18 @@ procedure Main is
       return False;
    end Net_Install_Wildcard_Scope;
 
-   --  Set a 0-entry (deny-all) or 1-entry FS domain ceiling.
+   --  Set or append a 0-entry (deny-all) or 1-entry FS domain ceiling.
    function FS_Set_Domain_Ceiling
-     (Domain : DI.Domain_Identity; Prefix : String) return Boolean
+     (Domain : DI.Domain_Identity; Prefix : String;
+      Rights : Storage_Element := 11; Append : Boolean := False) return Boolean
    is
       Msg : M.Message := M.NULL_MESSAGE;
       Tag : M.MessageTag;
    begin
-      Msg.tag := (label => DCA.Op_Set_Domain_Ceiling, length => 2,
+      Msg.tag := (label => DCA.Op_Set_Domain_Ceiling, length => (if Append then 3 else 2),
                   protocol => 0, ipc => <>, reserved => 0);
       if Prefix'Length = 0 then
-         Msg.words := [0 => DI.To_Word (Domain), 1 => 0, 2 => 0, 3 => 0];
+         Msg.words := [0 => DI.To_Word (Domain), 1 => 0, 2 => (if Append then 1 else 0), 3 => 0];
          Tag := IPC.Call (Roots.Filesystem, Msg, Deadline_Ms (3_000));
       else
          declare
@@ -416,8 +417,8 @@ procedure Main is
               with Import, Address => IO_Buf.Base;
          begin
             Wire := [others => 0];
-            --  Read + Write + Create = 1 + 2 + 8 = 11
-            Wire (1) := 11;
+            --  Read = 1, Read + Write + Create = 11
+            Wire (1) := Rights;
             Wire (2) := Storage_Element (Unsigned_16 (Prefix'Length) and 16#FF#);
             Wire (3) := Storage_Element (Shift_Right (Unsigned_16 (Prefix'Length), 8) and 16#FF#);
             for I in 0 .. Prefix'Length - 1 loop
@@ -425,7 +426,7 @@ procedure Main is
                  Storage_Element (Character'Pos (Prefix (Prefix'First + I)));
             end loop;
          end;
-         Msg.words := [0 => DI.To_Word (Domain), 1 => 1, 2 => 0, 3 => 0];
+         Msg.words := [0 => DI.To_Word (Domain), 1 => 1, 2 => (if Append then 1 else 0), 3 => 0];
          Tag := CuBit.Memory_Loans.Call_Lending
            (Roots.Filesystem, Msg, IO_Buf, Writable => False, Deadline => Deadline_Ms (3_000));
       end if;
@@ -433,15 +434,19 @@ procedure Main is
    end FS_Set_Domain_Ceiling;
 
    function Net_Set_Domain_Ceiling
-     (Domain    : DI.Domain_Identity;
-      Policy    : DCA.Net_Access_Policy;
-      Max_Conns : DCA.Connection_Cap) return Boolean
+     (Domain       : DI.Domain_Identity;
+      Policy       : DCA.Net_Access_Policy;
+      Max_Conns    : DCA.Connection_Cap;
+      Listen_First : DCA.Port_Cap := 0;
+      Listen_Last  : DCA.Port_Cap := 0) return Boolean
    is
       Msg : M.Message := DCI.To_Message
         (DCA.Encode_Net_Ceiling
-           ((Domain          => Domain,
-             Access_Policy   => Policy,
-             Max_Connections => Max_Conns)));
+           ((Domain            => Domain,
+             Access_Policy     => Policy,
+             Max_Connections   => Max_Conns,
+             Listen_Port_First => Listen_First,
+             Listen_Port_Last  => Listen_Last)));
       Tag : M.MessageTag;
    begin
       Tag := IPC.Call (Roots.Network_Policy, Msg, Deadline_Ms (3_000));
@@ -1502,6 +1507,30 @@ begin
          Check (W_FS_Open (Agent_W, "@system/users/agent/task.txt", Create_Write => False)
                 and then not W_FS_Open (Agent_W, "@system/users/alice/note.txt", Create_Write => False),
                 "Multi-root FS: Agent reads @system/users/agent and is REFUSED alice");
+
+         --  RO volume browsing + hard TCB secrets & cross-zone exclusions:
+         --  granting RO "@system" alongside RW "@system/users/alice" allows
+         --  reading system files while still refusing writes, @system/secrets,
+         --  and other zones/users under @system/users/... or @system/zones/...
+         FS_Mkdir ("@system/secrets");
+         FS_Mkdir ("@system/zones");
+         FS_Mkdir ("@system/zones/other");
+         Check (FS_Seed_File ("@system/public-ro.txt")
+                and then FS_Seed_File ("@system/secrets/tcb-guard.bin")
+                and then FS_Seed_File ("@system/zones/other/priv.txt"),
+                "RO volume guard: seed public-ro, TCB secrets, and other zone files");
+         Check (FS_Set_Domain_Ceiling (Alice_Dom.Domain, "@system", Rights => 1, Append => True),
+                "RO volume guard: append RO @system to Alice ceiling");
+         Check (W_FS_Open (Alice_W, "@system/public-ro.txt", Create_Write => False)
+                and then not W_FS_Open (Alice_W, "@system/public-ro.txt", Create_Write => True)
+                and then W_FS_Open (Alice_W, "@system/users/alice/note.txt", Create_Write => False),
+                "RO volume guard: Alice reads @system/public-ro.txt (RO only) and keeps own zone");
+         Check (not W_FS_Open (Alice_W, "@system/secrets/tcb-guard.bin", Create_Write => False)
+                and then not W_FS_Open (Alice_W, "@system/users/agent/task.txt", Create_Write => False)
+                and then not W_FS_Open (Alice_W, "@system/zones/other/priv.txt", Create_Write => False),
+                "RO volume guard: RO @system hard-denies @system/secrets and other Zones/Users");
+         Check (FS_Set_Domain_Ceiling (Alice_Dom.Domain, "@system/users/alice"),
+                "RO volume guard: restore Alice zone-only FS ceiling");
 
          --  SEC-027.3 (H3): Alice (Hardware_Key claims) stores owner-key;
          --  unattended Agent (Current_Auth < Min_Auth) is refused Store as well as Use.

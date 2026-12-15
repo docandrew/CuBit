@@ -55,6 +55,11 @@ package body CCL.Interfaces.Files with SPARK_Mode is
               (Argument => CCL.Host_Values.Integer_Value,
                Result => CCL.Host_Values.Object_Value, Result_Schema => PLACE_KEY,
                Authority => CCL.VM.Observe_Authority, others => <>),
+            --  Listing every filesystem place granted to this process in its active Zone.
+            when Places =>
+              (Argument => CCL.Host_Values.Integer_Value,
+               Result => CCL.Host_Values.Object_Value, Result_Schema => TEXT_KEY,
+               Authority => CCL.VM.Observe_Authority, others => <>),
             --  Naming a child or the parent grants nothing; listing is checked.
             when Up =>
               (Argument => CCL.Host_Values.Object_Value, Argument_Schema => PLACE_KEY,
@@ -96,7 +101,7 @@ package body CCL.Interfaces.Files with SPARK_Mode is
       for Op in Operation loop
          exit when Error /= CCL.Catalog.Catalog_Valid;
          CCL.Catalog.Define_Host_Operation
-           (Name (Op), (if Op = Home then 0 else 1), Contract_Of (Op), Entry_Operation, Error);
+           (Name (Op), (if Op in Home | Places then 0 else 1), Contract_Of (Op), Entry_Operation, Error);
          if Error = CCL.Catalog.Catalog_Valid then
             CCL.Catalog.Add_Operation (Descriptor, Entry_Operation, Error);
          end if;

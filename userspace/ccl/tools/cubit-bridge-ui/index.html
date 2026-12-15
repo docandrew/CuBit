@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CuBit Bridge — Declarative Architectural Blueprint</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Enrollment / Authentication Gate (Zero-Install WebCrypto + Desktop Consent Card) -->
+  <div id="auth-gate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="auth-emblem">
+        <div class="emblem-ring"></div>
+        <div class="emblem-core"></div>
+      </div>
+      <h1>CuBit Bridge</h1>
+      <p class="auth-subtitle">Declarative Architectural Blueprint &amp; Capability-Scoped Remote Control</p>
+      <div class="auth-badges">
+        <span class="pill pill-tls" id="auth-tls-badge">TLS 1.3 Active</span>
+        <span class="pill pill-crypto">ECDSA P-256 / SHA-256</span>
+        <span class="pill pill-desktop" id="auth-desktop-badge">Checking Desktop…</span>
+      </div>
+      <div class="auth-form">
+        <label for="enroll-name">Operator / Workstation Name</label>
+        <input id="enroll-name" type="text" maxlength="48" value="Bridge-Browser" autocomplete="off">
+        <div class="sas-box">
+          <div class="sas-label">Browser Ephemeral Key SAS Fingerprint (verify on CuBit Desktop Consent Card)</div>
+          <code id="enroll-sas">Generating WebCrypto P-256 keypair…</code>
+        </div>
+        <button id="enroll-btn" class="btn btn-primary btn-lg" disabled>Request Access on CuBit Desktop</button>
+        <div id="enroll-status" class="auth-status"></div>
+      </div>
+      <p class="auth-footnote">
+        Served directly from CuBit over TLS 1.3. Operational APIs fail closed until approved via mTLS client certificate or CuBit's unspoofable Desktop Consent Card.
+      </p>
+    </div>
+  </div>
+
+  <!-- Main Left-to-Right / Macro-to-Micro CAD Workbench Shell -->
+  <div id="app" class="app-shell">
+    <!-- Slim Single-Row Command Top Bar (44px) -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-toggle-tree" class="icon-btn active" title="Toggle Left Outliner Tree (Ctrl+B)" aria-label="Toggle Outliner">☰</button>
+        <div class="brand" id="brand-home" title="Return to Host Overview">
+          <span class="brand-dot"></span>
+          <span class="brand-title">CuBit Bridge</span>
+        </div>
+        <span class="topbar-divider"></span>
+        <!-- Macro -> Micro Clickable Breadcrumb -->
+        <nav id="nav-breadcrumb" class="breadcrumb" aria-label="Hierarchy">
+          <button class="crumb active" data-crumb="host">CuBit Host</button>
+        </nav>
+      </div>
+
+      <div class="topbar-center">
+        <!-- Declarative Lifecycle Mode -->
+        <div class="seg-group" id="mode-switcher" title="Switch between Live observation, CAD Design editing, and Convergence Plan">
+          <button class="seg active" data-mode="live">Live</button>
+          <button class="seg" data-mode="design">Design</button>
+          <button class="seg" data-mode="plan">Plan <span id="plan-badge" class="mini-badge hidden">0</span></button>
+        </div>
+
+        <!-- View Split: Blueprint Diagram / Split / Raw .ccl Source -->
+        <div class="seg-group" id="view-switcher" title="Toggle Blueprint Diagram and .ccl Declarative Source">
+          <button class="seg active" data-view="diagram">Diagram</button>
+          <button class="seg" data-view="split">Split</button>
+          <button class="seg" data-view="ccl">.ccl</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="hdr-vitals" class="pill pill-stat pill-btn" title="Live Host CPU, RAM & Processes (click for Host Overview)">0 Zones · 0 Procs</button>
+        <button id="btn-drc-pill" class="pill pill-drc-ok" title="Open Infrastructure DRC Linter">DRC · Clean</button>
+        <button id="btn-cmdk" class="btn btn-sm btn-cmdk" title="Quick Jump Palette (Ctrl+K / ⌘K)">⌘K</button>
+        <button id="btn-toggle-pip" class="btn btn-sm" title="Toggle Live Screen PiP">PiP</button>
+        <span class="pill pill-tls" id="hdr-auth" title="Active TLS 1.3 remote identity">Connecting…</span>
+        <button id="btn-toggle-inspector" class="icon-btn active" title="Toggle Context Inspector" aria-label="Toggle Inspector">◫</button>
+        <button id="btn-lock" class="btn btn-sm btn-danger" title="Clear browser session token">Lock</button>
+      </div>
+    </header>
+
+    <!-- Declarative Plan / Convergence Banner (visible when Design has pending changes or in Plan mode) -->
+    <div id="plan-banner" class="plan-banner hidden">
+      <div class="plan-banner-left">
+        <span class="plan-dot"></span>
+        <strong id="plan-title">Declarative Plan Ready</strong>
+        <span id="plan-summary" class="plan-summary">In sync with observed CuBit state</span>
+      </div>
+      <div class="plan-banner-actions">
+        <button id="btn-plan-discard" class="btn btn-xs">Discard Changes</button>
+        <button id="btn-plan-deploy" class="btn btn-xs btn-primary">Deploy to CuBit</button>
+      </div>
+    </div>
+
+    <!-- Main 3-Pane CAD Workbench Body: Outliner | Stage + Drawer | Context Inspector -->
+    <main id="workbench-body" class="workbench-body">
+      <!-- LEFT PANE: Hierarchical System Outliner Tree (Macro Navigation) -->
+      <aside id="outliner-pane" class="outliner-pane">
+        <div class="outliner-search-wrap">
+          <span class="outliner-search-icon">⌕</span>
+          <input id="tree-search" type="text" class="outliner-search" placeholder="Filter zones, procs, sockets…" autocomplete="off" spellcheck="false">
+          <button id="btn-tree-clear" class="tree-clear-btn hidden" title="Clear filter">×</button>
+        </div>
+
+        <div class="outliner-scroll">
+          <!-- Section 1: Trust Zones -> Supervised Workloads & Processes -->
+          <details class="tree-section" open>
+            <summary class="tree-section-head">
+              <span class="tree-section-title">Trust Zones <span id="tree-zones-badge" class="tree-count">0</span></span>
+              <span class="tree-section-actions">
+                <button id="btn-add-zone" class="tree-mini-btn" title="Add a declarative Trust Zone">+ Zone</button>
+                <button id="btn-add-saas" class="tree-mini-btn accent" title="Scaffold 3-Tier SaaS Stack (Edge-Proxy :443, API-Worker :8080, Data-Store :5432)">+ SaaS</button>
+              </span>
+            </summary>
+            <div id="tree-zones" class="tree-list"></div>
+          </details>
+
+          <!-- Section 2: Live Network & Sockets (netstack.svc) -->
+          <details class="tree-section" open>
+            <summary class="tree-section-head">
+              <span class="tree-section-title">Network &amp; Sockets <span id="tree-socks-badge" class="tree-count">0</span></span>
+            </summary>
+            <div id="tree-sockets" class="tree-list"></div>
+          </details>
+
+          <!-- Section 3: Storage & Volumes -->
+          <details class="tree-section" open>
+            <summary class="tree-section-head">
+              <span class="tree-section-title">Storage &amp; Volumes <span id="tree-vols-badge" class="tree-count">0</span></span>
+            </summary>
+            <div id="tree-volumes" class="tree-list"></div>
+          </details>
+
+          <!-- Section 4: Security, Principals & Audit -->
+          <details class="tree-section" open>
+            <summary class="tree-section-head">
+              <span class="tree-section-title">Security &amp; Audit <span id="tree-sec-badge" class="tree-count">0</span></span>
+            </summary>
+            <div id="tree-security" class="tree-list"></div>
+          </details>
+        </div>
+      </aside>
+
+      <!-- CENTER COLUMN: CAD Tool Dock + Blueprint Canvas + Collapsible Bottom Workbench Drawer -->
+      <section class="center-column">
+        <div class="stage-row">
+          <!-- Slim Vertical CAD Tool Dock (48px) -->
+          <div id="cad-dock" class="cad-dock" aria-label="CAD Tools, Layers and Lenses">
+            <div class="dock-group" title="CAD Actions">
+              <span class="dock-label">CAD</span>
+              <button id="dock-add-zone" class="dock-btn" title="Add Declarative Trust Zone">+Z</button>
+              <button id="dock-add-saas" class="dock-btn dock-accent" title="Scaffold 3-Tier SaaS Stack">+S</button>
+              <button id="btn-fit-cam" class="dock-btn" title="Fit Blueprint to Viewport">Fit</button>
+              <button id="btn-tidy-cam" class="dock-btn" title="Reset Custom Node Positions">Tidy</button>
+            </div>
+
+            <div class="dock-sep"></div>
+
+            <!-- KiCad-style CAD Layer Visibility Toggles -->
+            <div class="dock-group" id="layer-bar" title="Toggle CAD Layers (Click a layer to toggle; click All to reset)">
+              <span class="dock-label">LAYERS</span>
+              <button class="dock-btn layer-toggle active" data-layer="network" title="Toggle Network Layer (Ports, Sockets, WAN/LAN)"><span class="ldot ldot-net"></span>Net</button>
+              <button class="dock-btn layer-toggle active" data-layer="filesystem" title="Toggle Filesystem Layer (Volumes & Mounts)"><span class="ldot ldot-fs"></span>FS</button>
+              <button class="dock-btn layer-toggle active" data-layer="capabilities" title="Toggle Secrets & Capability Conduits"><span class="ldot ldot-cap"></span>Cap</button>
+              <button class="dock-btn layer-toggle active" data-layer="observability" title="Toggle Observability Layer (Telemetry & Sparklines)"><span class="ldot ldot-obs"></span>Obs</button>
+              <button class="dock-btn layer-toggle active" data-layer="activity" title="Toggle Users & Activity Audit Layer"><span class="ldot ldot-act"></span>Act</button>
+              <button class="dock-btn layer-preset active" data-preset="all" title="Show All CAD Layers">All</button>
+            </div>
+
+            <div class="dock-sep"></div>
+
+            <!-- Declarative Blueprint Lenses -->
+            <div class="dock-group" id="lens-switcher" title="Declarative Blueprint Lenses">
+              <span class="dock-label">LENS</span>
+              <button class="dock-btn seg active" data-lens="capabilities" title="Capabilities Lens — All Conduits">Caps</button>
+              <button class="dock-btn seg" data-lens="flow" title="Flow Lens — Network & IPC Traffic">Flow</button>
+              <button class="dock-btn seg" data-lens="pressure" title="Pressure Lens — Memory & Compute Heat">Heat</button>
+              <button class="dock-btn seg" data-lens="drift" title="Drift Lens — Declarative Plan & Timeline Diff">Diff</button>
+            </div>
+          </div>
+
+          <!-- Blueprint Canvas + Optional .ccl Source Split + 4D Timeline -->
+          <div class="stage-pane">
+            <div id="workspace-split" class="workspace-split view-diagram">
+              <!-- Architectural Blueprint CAD Canvas -->
+              <div id="viewport" class="viewport">
+                <div id="hud-tooltip" class="hud-tooltip hidden"></div>
+
+                <!-- Minimal Top-Left Active Lens Chip -->
+                <div class="stage-overlay-tl">
+                  <span id="hud-lens-tag" class="hud-chip">Lens: Capabilities</span>
+                </div>
+
+                <!-- Top-Right Semantic Altitude Switcher -->
+                <div class="stage-overlay-tr">
+                  <div class="seg-group seg-compact" id="altitude-switcher">
+                    <button class="seg" data-alt="overview">Overview</button>
+                    <button class="seg active" data-alt="blueprint">Blueprint</button>
+                    <button class="seg" data-alt="microscope">Microscope</button>
+                  </div>
+                </div>
+
+                <!-- Bottom-Left Minimal Zoom Readout -->
+                <div class="stage-overlay-bl">
+                  <span id="hud-zoom-pct" class="zoom-readout">100%</span>
+                  <button id="btn-zoom-in" class="btn btn-xs" title="Zoom In">+</button>
+                  <button id="btn-zoom-out" class="btn btn-xs" title="Zoom Out">−</button>
+                </div>
+
+                <!-- Floating Live Screen PiP -->
+                <div id="screen-pip" class="screen-pip hidden">
+                  <div class="pip-header">
+                    <span>Live Screen PiP</span>
+                    <div class="pip-controls">
+                      <label class="pip-auto"><input type="checkbox" id="pip-auto-chk"> Auto</label>
+                      <button id="pip-refresh" class="btn btn-xs">Grab</button>
+                      <button id="pip-close" class="btn btn-xs">×</button>
+                    </div>
+                  </div>
+                  <div class="pip-body">
+                    <img id="pip-img" alt="CuBit Display Capture" class="hidden">
+                    <div id="pip-msg" class="pip-msg">Click Grab to capture (requires Desktop Screen Capture switch).</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Bi-Directional Declarative .ccl Source Pane (Split / .ccl view) -->
+              <div id="ccl-source-pane" class="ccl-source-pane">
+                <div class="ccl-source-header">
+                  <div class="ccl-source-title">
+                    <span class="ccl-file-dot"></span>
+                    <strong>system-blueprint.ccl</strong>
+                    <span id="ccl-sync-badge" class="pill pill-stat">Synced</span>
+                  </div>
+                  <div class="inline-controls">
+                    <button id="btn-ccl-apply-text" class="btn btn-xs btn-primary" title="Parse .ccl edits into the Blueprint CAD">Sync to Diagram</button>
+                    <button id="btn-ccl-copy" class="btn btn-xs">Copy</button>
+                    <button id="btn-ccl-download" class="btn btn-xs">Export .ccl</button>
+                    <button id="btn-ccl-reset" class="btn btn-xs" title="Regenerate .ccl from live observed host">Reset</button>
+                  </div>
+                </div>
+                <textarea id="ccl-source-editor" class="ccl-source-editor" spellcheck="false" placeholder="# Declarative CuBit .ccl Blueprint"></textarea>
+                <div id="ccl-source-status" class="ccl-source-status">Live two-way projection · Edit Zones visually or in .ccl and save to Git.</div>
+              </div>
+            </div>
+
+            <!-- 4th Dimension: Synchronized Timeline Scrubber & Diff -->
+            <div class="dvr-bar">
+              <button id="dvr-live-btn" class="btn btn-xs btn-live active">LIVE</button>
+              <button id="dvr-play-btn" class="btn btn-xs" title="Play / Pause Timeline Replay">▶</button>
+              <div class="dvr-track">
+                <canvas id="dvr-sparkline" width="600" height="22"></canvas>
+                <input id="dvr-slider" type="range" min="0" max="0" value="0" step="1">
+              </div>
+              <span id="dvr-clock" class="dvr-clock">LIVE (0 frames)</span>
+              <button id="dvr-diff-btn" class="btn btn-xs" title="Compare scrubbed frame against LIVE state">Diff</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- COLLAPSIBLE BOTTOM WORKBENCH DRAWER (VS Code / DevTools Style) -->
+        <section id="bottom-drawer" class="bottom-drawer collapsed">
+          <div id="drawer-resize-handle" class="drawer-resize-handle" title="Drag to resize drawer"></div>
+          <div class="drawer-bar">
+            <div class="drawer-tabs" role="tablist">
+              <button class="drawer-tab active" data-drawer="console">CCL Console</button>
+              <button class="drawer-tab" data-drawer="logs">Logs</button>
+              <button class="drawer-tab" data-drawer="metrics">Metrics</button>
+              <button class="drawer-tab" data-drawer="activity">Activity &amp; Audit <span id="tab-act-badge" class="mini-badge hidden">0</span></button>
+              <button class="drawer-tab" data-drawer="files">Workspace Files</button>
+              <button class="drawer-tab" data-drawer="system">Snapshots &amp; Builds</button>
+            </div>
+            <div class="drawer-bar-right">
+              <span class="drawer-hint">Ctrl+`</span>
+              <button id="btn-drawer-toggle" class="icon-btn icon-btn-sm" title="Expand / Collapse Workbench Drawer (Ctrl+`)" aria-label="Toggle Bottom Drawer">▴</button>
+            </div>
+          </div>
+
+          <div class="drawer-content">
+            <!-- Drawer 1: Reactive CCL Console -->
+            <div id="drawer-console" class="drawer-panel active">
+              <div class="drawer-toolbar">
+                <div class="quick-chips">
+                  <button class="chip" data-ccl="ps">ps</button>
+                  <button class="chip" data-ccl="zones">zones</button>
+                  <button class="chip" data-ccl="metrics">metrics</button>
+                  <button class="chip" data-ccl="time">time</button>
+                  <button class="chip" data-ccl="ps |> count">ps |&gt; count</button>
+                </div>
+                <div class="inline-controls">
+                  <button id="btn-ccl-clear" class="btn btn-xs">Clear</button>
+                </div>
+              </div>
+              <div id="ccl-history" class="ccl-history drawer-scroll"></div>
+              <form id="ccl-form" class="ccl-form">
+                <span class="prompt">λ&gt;</span>
+                <input id="ccl-input" type="text" autocomplete="off" spellcheck="false"
+                       placeholder="Evaluate or watch a live reactive CCL expression (e.g. ps, zones, metrics, ps |> count)…">
+                <button type="submit" class="btn btn-xs btn-primary">Watch</button>
+              </form>
+            </div>
+
+            <!-- Drawer 2: Typed Logstore -->
+            <div id="drawer-logs" class="drawer-panel">
+              <div class="drawer-toolbar">
+                <div class="inline-controls">
+                  <input id="log-service" list="log-service-list" type="text" value="procmgr" class="input-sm log-svc-input" placeholder="service">
+                  <datalist id="log-service-list">
+                    <option value="procmgr"></option>
+                    <option value="desktop"></option>
+                    <option value="ccl-remote"></option>
+                    <option value="display"></option>
+                    <option value="netstack"></option>
+                    <option value="secrets"></option>
+                    <option value="metrics"></option>
+                    <option value="tls"></option>
+                  </datalist>
+                  <div class="sev-filters" id="log-sev-filters">
+                    <button class="sev-pill active" data-sev="ALL">All</button>
+                    <button class="sev-pill" data-sev="ERROR">Err+</button>
+                    <button class="sev-pill" data-sev="WARN">Warn+</button>
+                    <button class="sev-pill" data-sev="INFO">Info</button>
+                    <button class="sev-pill" data-sev="DEBUG">Debug</button>
+                  </div>
+                  <input id="log-filter-text" type="text" class="input-sm log-search" placeholder="Filter messages…">
+                </div>
+                <div class="inline-controls">
+                  <label class="pip-auto" title="Auto-tail every 2 seconds"><input type="checkbox" id="log-auto-chk"> Tail</label>
+                  <button id="btn-log-raw" class="btn btn-xs" title="Toggle Raw Typed CCL">CCL</button>
+                  <button id="btn-fetch-logs" class="btn btn-xs btn-primary">Query</button>
+                </div>
+              </div>
+              <div id="logs-stream" class="log-stream drawer-scroll">
+                <div class="log-empty">Select a service or click Query to inspect typed logstore records…</div>
+              </div>
+              <pre id="logs-output" class="code-box drawer-scroll hidden"></pre>
+              <div id="logs-tally" class="log-tally hidden"></div>
+            </div>
+
+            <!-- Drawer 3: Metrics Series -->
+            <div id="drawer-metrics" class="drawer-panel">
+              <div class="drawer-toolbar">
+                <div class="inline-controls">
+                  <select id="metrics-select" class="input-sm" style="min-width:260px;"></select>
+                  <button id="btn-fetch-metrics" class="btn btn-xs btn-primary">Plot 60s Range</button>
+                </div>
+                <span class="muted" style="margin:0;">Standard CuBit metrics (host.cpu.*, host.memory.*, host.net.*)</span>
+              </div>
+              <div class="drawer-split-2">
+                <canvas id="metrics-chart" class="metrics-chart" width="560" height="160"></canvas>
+                <pre id="metrics-output" class="code-box drawer-scroll"></pre>
+              </div>
+            </div>
+
+            <!-- Drawer 4: Activity, Principals & Trust Domain Audit -->
+            <div id="drawer-activity" class="drawer-panel">
+              <div class="drawer-split-2">
+                <div class="drawer-col">
+                  <div class="panel-head">
+                    <h4>Your Trust Domain Boundary</h4>
+                    <span id="viewer-posture-badge" class="pill pill-tls">Scoped</span>
+                  </div>
+                  <div id="viewer-envelope" class="badge-row"></div>
+                  <div class="panel-head" style="margin-top:6px;">
+                    <h4>Active Users &amp; Principals</h4>
+                    <span id="sessions-count-badge" class="pill pill-stat">0 active</span>
+                  </div>
+                  <div id="sessions-list" class="entity-list drawer-scroll"></div>
+                </div>
+                <div class="drawer-col">
+                  <div class="panel-head">
+                    <h4>Live Activity &amp; Audit Feed</h4>
+                    <div class="sev-filters" id="act-filters">
+                      <button class="sev-pill active" data-af="ALL">All</button>
+                      <button class="sev-pill" data-af="DENIED">Denied</button>
+                      <button class="sev-pill" data-af="MUTATE">Mutations</button>
+                      <button class="sev-pill" data-af="PROBE">Probes</button>
+                    </div>
+                  </div>
+                  <div id="activity-feed" class="activity-feed drawer-scroll">
+                    <div class="log-empty">No remote activity recorded yet.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Drawer 5: Zone Workspace Files (Chunked >32 KiB SHA-256) -->
+            <div id="drawer-files" class="drawer-panel">
+              <div class="drawer-split-files">
+                <div class="drawer-col">
+                  <div class="panel-head">
+                    <div class="path-bar" id="files-path">/</div>
+                    <div class="inline-controls">
+                      <button id="btn-files-up" class="btn btn-xs">Up</button>
+                      <button id="btn-files-refresh" class="btn btn-xs">Refresh</button>
+                    </div>
+                  </div>
+                  <div id="files-list" class="entity-list file-list drawer-scroll"></div>
+                </div>
+                <div class="drawer-col">
+                  <div class="panel-head">
+                    <input id="file-edit-path" type="text" class="input-sm" style="flex:1;" placeholder="relative/blueprint.ccl">
+                    <div class="inline-controls">
+                      <button id="btn-file-save" class="btn btn-xs btn-primary">Save</button>
+                      <button id="btn-file-delete" class="btn btn-xs btn-danger">Del</button>
+                    </div>
+                  </div>
+                  <textarea id="file-editor" class="file-editor drawer-scroll" spellcheck="false" placeholder="Select a file or save your system-blueprint.ccl to the workspace…"></textarea>
+                  <div id="file-status" class="muted-note"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Drawer 6: System Snapshots & Detachable Build Jobs -->
+            <div id="drawer-system" class="drawer-panel">
+              <div class="drawer-split-2">
+                <div class="drawer-col">
+                  <div class="panel-head">
+                    <h4>System Snapshots &amp; Hot-Swap</h4>
+                    <div class="inline-controls">
+                      <button id="btn-gen-refresh" class="btn btn-xs">Refresh</button>
+                      <button id="btn-gen-rollback" class="btn btn-xs btn-danger">Atomic Rollback</button>
+                    </div>
+                  </div>
+                  <pre id="gen-list" class="code-box drawer-scroll">Loading system snapshots…</pre>
+                  <div class="inline-controls" style="margin-top:4px;">
+                    <input id="gen-service" type="text" class="input-sm" style="flex:1;" placeholder="service (e.g. desktop.svc)">
+                    <input id="gen-product" type="text" class="input-sm" style="flex:1;" placeholder="workspace artifact path">
+                    <button id="btn-gen-activate" class="btn btn-xs btn-primary">Hot-Swap</button>
+                  </div>
+                  <div id="gen-status" class="muted-note"></div>
+                </div>
+                <div class="drawer-col">
+                  <div class="panel-head">
+                    <h4>Detachable Build Jobs</h4>
+                    <div class="inline-controls">
+                      <input id="job-component" type="text" class="input-sm" style="width:160px;" placeholder="component (e.g. hello)">
+                      <button id="btn-job-start" class="btn btn-xs btn-primary">Start Build</button>
+                      <button id="btn-jobs-refresh" class="btn btn-xs">Refresh</button>
+                    </div>
+                  </div>
+                  <div id="jobs-list" class="entity-list drawer-scroll"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- RIGHT PANE: Pure Selection-Driven Micro Context Inspector (+ DRC Linter toggle) -->
+      <aside id="inspector-pane" class="inspector-pane">
+        <div class="inspector-header">
+          <span id="inspector-title" class="inspector-title">Host Overview</span>
+          <div class="inline-controls">
+            <button id="btn-inspector-drc" class="btn btn-xs" title="Toggle Infrastructure DRC Linter">DRC <span id="tab-drc-badge" class="mini-badge hidden">0</span></button>
+            <button id="btn-close-inspector" class="icon-btn icon-btn-sm" title="Collapse Inspector" aria-label="Collapse Inspector">×</button>
+          </div>
+        </div>
+
+        <div class="inspector-body">
+          <!-- Mode A: Macro Host Overview (when nothing is selected) -->
+          <div id="inspect-host" class="inspect-section"></div>
+
+          <!-- Mode B: Micro Selection Detail (Zone / Process / Socket / Volume / Boundary) -->
+          <div id="inspect-detail" class="inspect-section hidden"></div>
+
+          <!-- Mode C: Infrastructure DRC Linter View -->
+          <div id="inspect-drc" class="inspect-section hidden">
+            <div class="panel-head">
+              <h3>Architecture Linter (DRC)</h3>
+              <span id="drc-summary-badge" class="pill pill-drc-ok">0 Errors</span>
+            </div>
+            <p class="muted">Continuously verifies Trust Zone isolation, exfiltration paths, vault boundaries, and blueprint drift. Click a finding to locate it on the diagram.</p>
+            <div id="drc-list" class="drc-list"></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Custom CAD Right-Click Context Menu -->
+  <div id="cad-context-menu" class="cad-context-menu hidden"></div>
+
+  <!-- Floating ⌘K Quick Jump Command Palette -->
+  <div id="cmd-palette-backdrop" class="cmd-backdrop hidden">
+    <div class="cmd-modal">
+      <div class="cmd-input-row">
+        <span class="cmd-glyph">⌘K</span>
+        <input id="cmd-input" type="text" autocomplete="off" spellcheck="false"
+               placeholder="Jump to Zone, Process, DRC finding, Lens, or CAD action…">
+        <span class="cmd-esc">ESC</span>
+      </div>
+      <div id="cmd-results" class="cmd-results"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/bridge.js"></script>
+</body>
+</html>

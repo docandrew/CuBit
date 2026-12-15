@@ -114,79 +114,66 @@
   # least two must agree before the clock is adjusted. TLS to the agent's
   # API host needs trustworthy time.
   (setting "time.servers" "time.cloudflare.com 0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org")
-  # Trust Zones (CTX-002): user-facing compartments & templates declared in config.
+  # Trust Zones (CTX-002): default Desktop Trust Zone & templates declared in config.
   (setting "trust.policy" (Trust_Policy admin_min_auth => Policy_Auth.Password))
   (setting "trust.system-ro" "@system/Assets @system/ladybird @system/sameboy @system/doom1.wad @cd:0 @mem:0")
-  (setting "trust.zone.10-personal"
+  (setting "trust.zone.10-home"
     (Trust_Zone
-      label => "Personal"
+      label => "Home"
+      principal => Zone_Principal.Machine_Owner
+      default => true
       color => (Zone_RGB red => 37 green => 99 blue => 235)
       storage => (Zone_Storage
-        home => "@system/domains/personal"
-        rw => "@system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"
-        ro => ""
-        ephemeral => false
-        sys_ro => true)
-      network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128)
-      unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false)
-      shielded => false
-      debug => false
-      subdomains => 2
-      rank => 0
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"
-      categories => "Games Media Reference *"))
-  (setting "trust.zone.20-work"
-    (Trust_Zone
-      label => "Work"
-      color => (Zone_RGB red => 22 green => 163 blue => 74)
-      storage => (Zone_Storage
-        home => "@system/domains/work"
-        rw => "@system/work @system/Documents @system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"
+        home => "@system/zones/home"
+        rw => "@system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"
         ro => "@system/toolchain @system/Debug"
         ephemeral => false
         sys_ro => true)
-      network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128)
+      network => (Zone_Net profile => Zone_Network.Standard lan => true max_conn => 128 listen_first => 1 listen_last => 65535)
       unlock => (Zone_Unlock auth => Zone_Auth.Password presence => false confirm => false)
       shielded => false
       debug => true
-      subdomains => 2
+      subdomains => 3
       rank => 0
-      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"
-      categories => "Development Tools System"))
-  (setting "trust.zone.30-web"
-    (Trust_Zone
-      label => "Web"
-      color => (Zone_RGB red => 217 green => 119 blue => 6)
-      storage => (Zone_Storage
-        home => "@system/domains/web"
-        rw => "@system/ladybird-profile"
-        ro => ""
-        ephemeral => true
-        sys_ro => true)
-      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64)
-      unlock => (Zone_Unlock auth => Zone_Auth.None presence => false confirm => false)
-      shielded => true
-      debug => false
-      subdomains => 2
-      rank => 0
-      roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"
-      categories => "Web"))
-  (setting "trust.zone.40-vault"
-    (Trust_Zone
-      label => "Vault"
-      color => (Zone_RGB red => 220 green => 38 blue => 38)
-      storage => (Zone_Storage
-        home => "@system/domains/vault"
-        rw => ""
-        ro => ""
-        ephemeral => false
-        sys_ro => false)
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer wifi netmgr clock-control mixer-control power-sources power-profile power-console printer"
+      categories => "*"))
+  (setting "trust.zone.90-template-user"
+    (Trust_Zone label => "User" template => true color => (Zone_RGB red => 37 green => 99 blue => 235)
+      storage => (Zone_Storage home => "@system/zones/user")
+      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password)
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer"))
+  (setting "trust.zone.91-template-admin"
+    (Trust_Zone label => "Admin" principal => Zone_Principal.Admin_User template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
+      storage => (Zone_Storage home => "@system/zones/admin" ro => "@system/toolchain @system/Debug")
+      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password confirm => true) debug => true
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi printer"))
+  (setting "trust.zone.92-template-agent"
+    (Trust_Zone label => "Agent" principal => Zone_Principal.Autonomous_Agent template => true color => (Zone_RGB red => 124 green => 58 blue => 237)
+      storage => (Zone_Storage home => "@system/zones/agent" ro => "@system/storehouse @system/toolchain @system/tools @system/cubit-src")
+      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32) unlock => (Zone_Unlock)
+      roles => "filesystem network-stack tls config secrets logstore clock llm log-observer process-observer"))
+  (setting "trust.zone.93-template-guest"
+    (Trust_Zone label => "Guest" principal => Zone_Principal.Ephemeral_Guest template => true color => (Zone_RGB red => 8 green => 145 blue => 178)
+      storage => (Zone_Storage home => "@system/zones/guest" ephemeral => true)
+      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32)
+      unlock => (Zone_Unlock) shielded => true subdomains => 1
+      roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"))
+  (setting "trust.zone.94-template-work"
+    (Trust_Zone label => "Work" template => true color => (Zone_RGB red => 22 green => 163 blue => 74)
+      storage => (Zone_Storage home => "@system/zones/work" ro => "@system/toolchain @system/Debug")
+      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true
+      roles => "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer printer"))
+  (setting "trust.zone.95-template-vault"
+    (Trust_Zone label => "Vault" template => true color => (Zone_RGB red => 220 green => 38 blue => 38)
+      storage => (Zone_Storage home => "@system/zones/vault" sys_ro => false)
       network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0)
       unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true)
-      shielded => true
-      debug => false
-      subdomains => 0
-      rank => 2
-      roles => "desktop filesystem secrets hwkey config logstore clock file-picker launcher"
-      categories => ""))
+      shielded => true subdomains => 0 rank => 2
+      roles => "desktop filesystem secrets hwkey config logstore clock file-picker launcher"))
+  (setting "trust.zone.96-template-sandbox"
+    (Trust_Zone label => "Sandbox" template => true color => (Zone_RGB red => 217 green => 119 blue => 6)
+      storage => (Zone_Storage home => "@system/zones/sandbox" ephemeral => true)
+      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64)
+      unlock => (Zone_Unlock) shielded => true subdomains => 2
+      roles => "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher"))
 )

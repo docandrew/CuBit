@@ -41,6 +41,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Handles;
+with CuBit.Installer_Protocol;
 with Disk_Layout;
 with Install_Tree;
 
@@ -63,17 +64,20 @@ package Install_Sources is
    type Payload_Trees is array (Disk_Layout.Install_Volume) of Install_Tree.Tree;
    Trees : Payload_Trees;
 
-   --  Reads Source/INDEX into Trees and adds the storehouse and generation
-   --  entries. When Firmware_Setup is True, also stages the one-shot 8.3
-   --  marker EFI/CUBIT/FWSETUP.REQ on the ESP for cubit-boot. When Locale,
-   --  Keyboard, or Timezone is non-empty, stages /install-region.ccl on Root.
+   --  Reads Source/INDEX into Trees and adds the storehouse, installed machine
+   --  profile (config/machine-profile.ccl), and generation entries. When
+   --  Firmware_Setup is True, also stages the one-shot 8.3 marker
+   --  EFI/CUBIT/FWSETUP.REQ on the ESP for cubit-boot. When Locale, Keyboard,
+   --  or Timezone is non-empty, stages /install-region.ccl on Root.
    procedure Walk
      (Source         : String;
       Result         : out Walk_Result;
       Firmware_Setup : Boolean := False;
       Locale         : String := "";
       Keyboard       : String := "";
-      Timezone       : String := "");
+      Timezone       : String := "";
+      Profile        : CuBit.Installer_Protocol.Machine_Profile :=
+        CuBit.Installer_Protocol.Profile_Personal);
 
    --  The root tree's first generation record (Layout_Writer's
    --  Generation_First) after a Walk.

@@ -17,6 +17,24 @@ package body CCL_Places is
       then Ada.Environment_Variables.Value ("CCL_PREVIEW_PLACE")
       else Dirs.Current_Directory);
 
+   function System_Volume return String is ("");
+
+   procedure List_Places (Items : out Place_List; Count : out Place_Count; Result : out Result_Kind) is
+      H : constant String := Home;
+      N : constant Natural := Natural'Min (H'Length, Files.MAXIMUM_PATH);
+   begin
+      Items := [others => <>];
+      Count := 0;
+      if N > 0 then
+         Count := 1;
+         Items (1).Path (1 .. N) := H (H'First .. H'First + N - 1);
+         Items (1).Path_Length := N;
+         Items (1).Readable := True;
+         Items (1).Writable := True;
+      end if;
+      Result := Listed_All;
+   end List_Places;
+
    procedure List
      (Path : String; Entries : out Listing; Count : out Listed_Count;
       Total : out Natural; Result : out Result_Kind)

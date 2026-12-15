@@ -1,13 +1,16 @@
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Filesystems; use CuBit.Filesystems;
+with CuBit.File_Access;
 with CuBit.Filesystem_Events;
+with CuBit.Filesystem_Places;
 with CuBit.Filesystem_Queues;
 with CuBit.Directory_Pages;
 with CuBit.Channel_Protocol;
 with CuBit.Channels;
 with CuBit.Memory_Loans;
 with CCL_Native_Bindings;
+with CuBit.Volume_Descriptions;
 with CuBit.Volume_Ejection;
 
 --  Places through the filesystem's request queue (docs/filesystem-data-
@@ -20,8 +23,8 @@ package body CCL_Places is
    package Q renames FQ.Queues;
    use type Q.Token;
 
-   --  The roots a CCL app's manifest grants (filesystem-scope), preferred
-   --  first: persistent storage, then the in-memory volume.
+   --  Fallback roots when Queue_List_Places returns no specific scoped place
+   --  (e.g. System-domain headless test runs with wildcard filesystem ACLs).
    ROOT_COUNT : constant := 2;
    function Root_Text (Index : Positive) return String is
      (if Index = 1 then "@system/work" else "@mem:0/work");
@@ -167,24 +170,229 @@ package body CCL_Places is
       Call (FQ.Queue_Close_Directory, Directory, 0, Status, Ignored);
    end Close;
 
-   Home_Index : Natural := 0;
+   Home_Path   : String (1 .. Files.MAXIMUM_PATH) := [others => ' '];
+   Home_Length : Natural range 0 .. Files.MAXIMUM_PATH := 0;
+   Home_Tried  : Boolean := False;
+
+   function Is_Single_File_Grant (S : String) return Boolean is
+      Last_Slash : Natural := 0;
+      Last_Dot   : Natural := 0;
+   begin
+      if S'Length = 0 or else S (S'Last) = '/' then
+         return False;
+      end if;
+      for I in S'Range loop
+         if S (I) = '/' then
+            Last_Slash := I;
+         elsif S (I) = '.' then
+            Last_Dot := I;
+         end if;
+      end loop;
+      return Last_Slash > 0 and then Last_Dot > Last_Slash + 1 and then Last_Dot < S'Last;
+   end Is_Single_File_Grant;
+
+   function Starts_With (S, Prefix : String) return Boolean is
+     (S'Length >= Prefix'Length
+      and then S (S'First .. S'First + Prefix'Length - 1) = Prefix);
+
+   function Is_Zone_Home_Path (S : String) return Boolean is
+     (Starts_With (S, "@system/zones/")
+      or else Starts_With (S, "@system/users/")
+      or else Starts_With (S, "@system/domains/"));
+
+   procedure List_Places (Items : out Place_List; Count : out Place_Count; Result : out Result_Kind) is
+      package FA renames CuBit.File_Access;
+      package FP renames CuBit.Filesystem_Places;
+      Status      : Unsigned_32;
+      Got         : Unsigned_64;
+      Max_Bytes   : constant Natural :=
+        Natural'Min (FA.Maximum_Entries * FA.Wire_Entry_Bytes, ARENA_BYTES);
+      Entry_Count : Natural;
+   begin
+      Items := [others => <>];
+      Count := 0;
+      if not Initialize then
+         Result := Unavailable;
+         return;
+      end if;
+      Call (FQ.Queue_List_Places, 0, Unsigned_64 (Max_Bytes), Status, Got);
+      if Status /= REPLY_OK then
+         Result := Outcome (Status);
+         return;
+      end if;
+      Entry_Count := Natural (Unsigned_64'Min (Got, Unsigned_64 (Max_Bytes / FA.Wire_Entry_Bytes)));
+      if Entry_Count > 0 then
+         declare
+            type Byte_Buf is array (1 .. Max_Bytes) of Unsigned_8;
+            Arena : Byte_Buf
+              with Import, Address => To_Address (Integer_Address (Arena_Address));
+            Copy  : constant Byte_Buf := Arena;
+         begin
+            for N in 1 .. Entry_Count loop
+               declare
+                  Base        : constant Positive := (N - 1) * FA.Wire_Entry_Bytes + 1;
+                  Rights_Mask : constant Unsigned_8 := Copy (Base + FP.Rights_At);
+                  Len         : constant Natural :=
+                    Natural'Min
+                      (Natural (Copy (Base + FP.Prefix_Length_At))
+                       + FP.Byte_Radix * Natural (Copy (Base + FP.Prefix_Length_At + 1)),
+                       Natural'Min (FA.Maximum_Prefix_Bytes, Files.MAXIMUM_PATH));
+                  Prefix      : String (1 .. Len);
+               begin
+                  for K in Prefix'Range loop
+                     Prefix (K) := Character'Val (Copy (Base + FP.Prefix_At + K - 1));
+                  end loop;
+                  if Len > 0
+                    and then not Is_Single_File_Grant (Prefix)
+                    and then Prefix /= "@system/Recovery"
+                    and then not Starts_With (Prefix, "@system/Recovery/")
+                    and then Count < MAXIMUM_PLACES
+                  then
+                     Count := Count + 1;
+                     Items (Count).Path (1 .. Len) := Prefix;
+                     Items (Count).Path_Length := Len;
+                     Items (Count).Readable := (Rights_Mask and 1) /= 0;
+                     Items (Count).Writable := (Rights_Mask and 2) /= 0;
+                  end if;
+               end;
+            end loop;
+         end;
+      end if;
+      Result := Listed_All;
+   end List_Places;
 
    function Home return String is
       Directory : Unsigned_64;
-      Result : Result_Kind;
+      Result    : Result_Kind;
+
+      procedure Try_Set_Home (Candidate : String; Done : out Boolean) is
+         Open_Res : Result_Kind;
+      begin
+         Done := False;
+         if Candidate'Length = 0 or else Candidate'Length > Files.MAXIMUM_PATH then
+            return;
+         end if;
+         Open (Candidate, Directory, Open_Res);
+         if Open_Res = Listed_All then
+            Close (Directory);
+            Home_Path (1 .. Candidate'Length) := Candidate;
+            Home_Length := Candidate'Length;
+            Done := True;
+         end if;
+      end Try_Set_Home;
    begin
-      if Home_Index = 0 and then Initialize then
-         for Index in 1 .. ROOT_COUNT loop
-            Open (Root_Text (Index), Directory, Result);
-            if Result = Listed_All then
-               Close (Directory);
-               Home_Index := Index;
-               exit;
+      if not Home_Tried and then Initialize then
+         Home_Tried := True;
+         declare
+            Places : Place_List;
+            Count  : Place_Count;
+            Picked : Boolean := False;
+         begin
+            List_Places (Places, Count, Result);
+            if Result = Listed_All and then Count > 0 then
+               --  1. Prefer the active Zone's own writable home root.
+               for I in 1 .. Count loop
+                  declare
+                     P : constant String := Places (I).Path (1 .. Places (I).Path_Length);
+                  begin
+                     if Places (I).Writable and then Is_Zone_Home_Path (P) then
+                        Try_Set_Home (P, Picked);
+                        exit when Picked;
+                     end if;
+                  end;
+               end loop;
+               --  2. Otherwise prefer any non-USB writable place (e.g. @system/work).
+               if not Picked then
+                  for I in 1 .. Count loop
+                     declare
+                        P : constant String := Places (I).Path (1 .. Places (I).Path_Length);
+                     begin
+                        if Places (I).Writable and then not Starts_With (P, "@usb:") then
+                           Try_Set_Home (P, Picked);
+                           exit when Picked;
+                        end if;
+                     end;
+                  end loop;
+               end if;
             end if;
-         end loop;
+            --  3. Fallback for System-domain tests with wildcard filesystem ACLs.
+            if not Picked then
+               for Index in 1 .. ROOT_COUNT loop
+                  Try_Set_Home (Root_Text (Index), Picked);
+                  exit when Picked;
+               end loop;
+            end if;
+         end;
       end if;
-      return (if Home_Index = 0 then "" else Root_Text (Home_Index));
+      return (if Home_Length = 0 then "" else Home_Path (1 .. Home_Length));
    end Home;
+
+   Sys_Vol_Checked : Boolean := False;
+   Sys_Vol_Path    : String (1 .. CuBit.Volume_Descriptions.Maximum_Name_Bytes + 1) := [others => ' '];
+   Sys_Vol_Len     : Natural := 0;
+
+   function System_Volume return String is
+      package VD renames CuBit.Volume_Descriptions;
+
+      procedure Try_Probe (Path : String; Found : out Boolean) is
+         Status : Unsigned_32;
+         Value  : Unsigned_64;
+         Image  : VD.Record_Image;
+         Item   : VD.Description;
+         OK     : Boolean := False;
+      begin
+         Found := False;
+         if Path'Length = 0 or else Path'Length > ARENA_BYTES or else not Initialize then
+            return;
+         end if;
+         declare
+            Bytes : String (1 .. Path'Length)
+              with Import, Address => To_Address (Integer_Address (Arena_Address));
+         begin
+            Bytes := Path;
+         end;
+         Call (FQ.Queue_Describe_Volume, 0,
+               Unsigned_64'Max (Unsigned_64 (Path'Length), VD.Record_Bytes),
+               Status, Value, Position => Unsigned_64 (Path'Length));
+         if Status /= REPLY_OK or else Value /= VD.Record_Bytes then
+            return;
+         end if;
+         declare
+            Raw : VD.Record_Image
+              with Import, Address => To_Address (Integer_Address (Arena_Address));
+         begin
+            Image := Raw;
+         end;
+         VD.Decode (Image, Item, OK);
+         if OK and then Item.Length > 0 then
+            Sys_Vol_Path (1) := '@';
+            for K in 1 .. Item.Length loop
+               Sys_Vol_Path (K + 1) := Character'Val (Item.Name (K));
+            end loop;
+            Sys_Vol_Len := Item.Length + 1;
+            Found := True;
+         end if;
+      end Try_Probe;
+   begin
+      if not Sys_Vol_Checked then
+         Sys_Vol_Checked := True;
+         declare
+            Found : Boolean := False;
+            H     : constant String := Home;
+         begin
+            if H'Length > 0
+              and then ((H'Length >= 8 and then H (H'First .. H'First + 7) = "@system/")
+                        or else H = "@system")
+            then
+               Try_Probe (H, Found);
+            end if;
+            if not Found then
+               Try_Probe ("@system/", Found);
+            end if;
+         end;
+      end if;
+      return (if Sys_Vol_Len = 0 then "" else Sys_Vol_Path (1 .. Sys_Vol_Len));
+   end System_Volume;
 
    --  Take one Directory.Page.V2 from the arena: copied, then checked.
    --  On_Page: the entries it carries.

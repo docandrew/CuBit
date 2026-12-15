@@ -13,6 +13,7 @@ package CCL.Interfaces.Trust_Zone with SPARK_Mode, Pure is
      "(type Zone_Auth (enum None Password Hardware_Key Federated_MFA)) " &
      "(type Zone_Rank (range 0 3)) " &
      "(type Zone_Connections (range 0 256)) " &
+     "(type Zone_Port (range 0 65535)) " &
      "(type Zone_Budget (range 0 4)) " &
      "(type Zone_Storage (record " &
      "(home String) " &
@@ -23,7 +24,9 @@ package CCL.Interfaces.Trust_Zone with SPARK_Mode, Pure is
      "(type Zone_Net (record " &
      "(profile Zone_Network Zone_Network.Standard) " &
      "(lan Boolean true) " &
-     "(max_conn Zone_Connections 128))) " &
+     "(max_conn Zone_Connections 128) " &
+     "(listen_first Zone_Port 0) " &
+     "(listen_last Zone_Port 0))) " &
      "(type Zone_Unlock (record " &
      "(auth Zone_Auth Zone_Auth.None) " &
      "(presence Boolean false) " &
@@ -32,6 +35,7 @@ package CCL.Interfaces.Trust_Zone with SPARK_Mode, Pure is
      "(label String) " &
      "(principal Zone_Principal Zone_Principal.Standard_User) " &
      "(template Boolean false) " &
+     "(default Boolean false) " &
      "(color Zone_RGB) " &
      "(storage Zone_Storage) " &
      "(network Zone_Net) " &

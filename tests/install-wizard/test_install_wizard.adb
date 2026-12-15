@@ -17,6 +17,7 @@ procedure Test_Install_Wizard is
    package IP  renames CuBit.Installer_Protocol;
    package M   renames Install_Wizard_Model;
    use type M.Wizard_Step;
+   use type IP.Machine_Profile;
 
    procedure Check (Cond : Boolean; Name : String) is
    begin
@@ -38,7 +39,43 @@ begin
    Check (not M.Can_Go_Back (S), "cannot go back from Step_Region");
    Check (M.Can_Advance (S), "can advance from Step_Region");
 
-   --  2. Advance to Step_Disk with 0 disks -> blocked
+   --  2. Advance through Step_Profile -> Step_Disk with 0 disks -> blocked
+   M.Advance (S);
+   Check (S.Step = M.Step_Profile, "advanced to Step_Profile");
+   Check (M.Can_Go_Back (S), "can go back from Step_Profile");
+   Check (M.Can_Advance (S), "can advance from Step_Profile");
+   Check (S.Profile = IP.Profile_Personal, "defaults to Profile_Personal");
+   for Prof in IP.Machine_Profile loop
+      S.Profile := Prof;
+      Check (M.Profile_Name (Prof)'Length > 0 and then M.Profile_Summary (Prof)'Length > 0,
+             "Machine_Profile has non-empty name & summary");
+   end loop;
+   S.Profile := IP.Profile_Workstation;
+
+   --  Verify Installer_Protocol round-trip preserves Machine_Profile
+   declare
+      Req_In  : IP.Install_Request :=
+        (Disk               => 0,
+         Confirmation       => (Model => DId.To_Text ("NVMe SSD"), Serial => DId.To_Text ("SN-1")),
+         Confirm_Blocks     => 100_000,
+         Confirm_Block_Size => 4096,
+         Ratio              => 262_144,
+         ESP_Size           => 512,
+         Next_Boot          => IP.Firmware_Setup,
+         Profile            => IP.Profile_Workstation,
+         Length             => 13,
+         Source             => [1 => '@', 2 => 'c', 3 => 'd', 4 => ':', 5 => '0', 6 => '/',
+                                7 => 'i', 8 => 'n', 9 => 's', 10 => 't', 11 => 'a', 12 => 'l',
+                                13 => 'l', others => ' ']);
+      Encoded : constant IP.Page := IP.Encode_Install (Req_In);
+      Req_Out : IP.Install_Request;
+      Dec_OK  : Boolean;
+   begin
+      IP.Decode_Install (Encoded, Req_Out, Dec_OK);
+      Check (Dec_OK and then Req_Out.Profile = IP.Profile_Workstation,
+             "Installer_Protocol preserves Machine_Profile across Encode/Decode");
+   end;
+
    M.Advance (S);
    Check (S.Step = M.Step_Disk, "advanced to Step_Disk");
    Check (M.Can_Go_Back (S), "can go back from Step_Disk");

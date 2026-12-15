@@ -1301,14 +1301,16 @@ test-ccl-remote:
 	../tests/ccl-remote/build/main
 	../tests/ccl-remote/build/host_tests
 	../tests/ccl-remote/build/periodic_tests
-	# The LAN remote session's wire profile, and its host client.
+	# The LAN remote session's wire profile, Bridge HTTP router, and host client.
 	../tests/ccl-remote/build/remote_wire_tests
+	../tests/ccl-remote/build/bridge_http_tests
 	../tests/ccl-remote/build/remote_activity_tests
 	# Build output as whole lines (byte-by-byte stderr regression).
 	../tests/ccl-remote/build/remote_output_lines_tests
 	# Screenshots: the PNG encoder, checked by an independent decoder.
 	cd ../tests/ccl-remote && build/png_tests && python3 -I check_png.py
 	python3 -I ../tools/cubit-remote/test_cubit_remote.py
+	python3 -I ../tools/cubit-bridge/test_cubit_bridge.py
 	# The Observatory decodes these exact bytes (wire.test.mjs).
 	../tests/ccl-remote/build/wire_vectors > ../tests/ccl-remote/build/wire-vectors.json
 	cmp ../tests/ccl-remote/build/wire-vectors.json ../userspace/ccl/tools/ccl-observatory/wire-vectors.json
@@ -1331,11 +1333,11 @@ prove-ccl-remote:
 		-u control_http.adb control_wire.adb ccl-control.adb --level=2 --report=all --checks-as-errors=on -j2
 	@cat ../tests/ccl-remote/build/wire-proof/gnatprove/gnatprove.out
 
-# The LAN remote session's wire profile: level 2, no assumptions.
+# The LAN remote session's wire profile & CuBit Bridge HTTP/Policy gate: level 2, no assumptions.
 .PHONY: prove-ccl-remote-wire
 prove-ccl-remote-wire:
 	$(ALR) gnatprove -P../tests/ccl-remote/remote.gpr --subdirs=remote-wire-proof \
-		-u remote_wire.adb --level=2 --report=all --checks-as-errors=on -j2
+		-u remote_wire.adb bridge_http.adb bridge_policy.adb --level=2 --report=all --checks-as-errors=on -j2
 	@cat ../tests/ccl-remote/build/remote-wire-proof/gnatprove/gnatprove.out
 
 # The LAN remote session in QEMU: pair, eval, logs, files, mail, a build job.
@@ -3218,11 +3220,25 @@ bible-assets: $(BIBLE_ASSETS)
 $(BIBLE_ASSETS) &: ../tools/build_bible.py ../assets/bible/sources.json
 	$(ALR) python3 -I ../tools/build_bible.py build/$(BIBLE_PACKAGE)
 
+# CuBit Bridge Architectural Blueprint & Declarative IaC web UI bundle
+# (served over TLS 1.3 by ccl-remote.app on port 8445).
+BRIDGE_UI_PACKAGE := $(ASSET_ROOT)/cubit-bridge
+BRIDGE_UI_SRC := ../userspace/ccl/tools/cubit-bridge-ui
+BRIDGE_UI_FILES := index.html style.css bridge.js blueprint.js drc.js console.js highlight.js units.js
+BRIDGE_UI_ASSETS := $(foreach f,$(BRIDGE_UI_FILES),build/$(BRIDGE_UI_PACKAGE)/$(f))
+BRIDGE_UI_DISK_FILES = $(foreach f,$(BRIDGE_UI_ASSETS),--file "$(BRIDGE_UI_PACKAGE)/$(notdir $(f))=$(f)")
+
+.PHONY : bridge-ui-assets
+bridge-ui-assets: $(BRIDGE_UI_ASSETS)
+build/$(BRIDGE_UI_PACKAGE)/%: $(BRIDGE_UI_SRC)/%
+	mkdir -p $(@D)
+	cp $< $@
+
 # Every asset package the desktop session reads (Desktop: wallpapers and
-# icons; lexicon.svc: the lexicon; bible.app: the Bible), and their disk
-# placements.
-DESKTOP_ASSETS = $(WALLPAPER_ASSETS) $(ICON_ASSETS) $(LEXICON_ASSETS) $(BIBLE_ASSETS)
-DESKTOP_ASSET_DISK_FILES = $(WALLPAPER_DISK_FILES) $(ICON_DISK_FILES) $(LEXICON_DISK_FILES) $(BIBLE_DISK_FILES)
+# icons; lexicon.svc: the lexicon; bible.app: the Bible; ccl-remote: Bridge UI),
+# and their disk placements.
+DESKTOP_ASSETS = $(WALLPAPER_ASSETS) $(ICON_ASSETS) $(LEXICON_ASSETS) $(BIBLE_ASSETS) $(BRIDGE_UI_ASSETS)
+DESKTOP_ASSET_DISK_FILES = $(WALLPAPER_DISK_FILES) $(ICON_DISK_FILES) $(LEXICON_DISK_FILES) $(BIBLE_DISK_FILES) $(BRIDGE_UI_DISK_FILES)
 
 # Build the userspace display scanout service prototype
 .PHONY : display
@@ -3343,7 +3359,7 @@ DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/m
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
 	isodir/boot/neon-blast.app isodir/boot/debugger.app isodir/boot/teapots.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app \
-	isodir/boot/hwkey.svc \
+	isodir/boot/hwkey.svc isodir/boot/secrets.svc isodir/boot/ccl-remote.app \
 	isodir/boot/usb-audio.svc \
 	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app
 DESKTOP_SAMPLE_ARGS = $(foreach sample,$(DESKTOP_CONFIG_SAMPLES),--file "work/$(notdir $(sample))=$(sample)") \
@@ -3392,6 +3408,7 @@ desktop-disk-reset: $(DESKTOP_PREPARED_DISK)
 # an image's. The targets stage content-stably (stage above).
 # Their own up-to-date checks (gprbuild, the scripts) run on every make.
 isodir/boot/ccl-console.app: ccl-console ;
+isodir/boot/ccl-remote.app: ccl-remote ;
 isodir/boot/ccl-vm.app: ccl-vm ;
 isodir/boot/ccl-workbench.app: ccl-workbench ;
 isodir/boot/clock.svc: clock ;
@@ -3422,7 +3439,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
 	desktop-shell devices power-app zones-app secrets-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
-	lexicon dictionary bible neon-blast debugger teapots agent hwkey usb-audio vst-osc vst-filter vst-fx vst-scope
+	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets ccl-remote usb-audio vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
 # Requires: mke2fs, debugfs (from e2fsprogs)
@@ -3753,7 +3770,11 @@ test-desktop-mixed: desktop display virtio-gpu display-check ccl-workbench
 # prepared base and every shipped image are unchanged (tests/test-console).
 # CONSOLE_MIRROR=0 boots the shipped logstore.
 CONSOLE_MIRROR ?= 1
-.PHONY : run-desktop desktop-stage
+BRIDGE_HOST_PORT ?= 8445
+QEMU_BRIDGE_FWD ?= $(if $(strip $(BRIDGE_HOST_PORT)),$(comma)hostfwd=tcp:127.0.0.1:$(BRIDGE_HOST_PORT)-10.0.2.15:8445,)
+comma := ,
+
+.PHONY : run-desktop run-desktop-bridge desktop-stage
 desktop-stage: desktop-session-content isodir/boot/cubit_kernel nvme_disk.img isodir/boot/initrd.img \
 		$(BOOT_IMG) desktop-disk-reset
 run-desktop: desktop-stage
@@ -3778,7 +3799,47 @@ run-desktop: desktop-stage
 		-drive file=$(DESKTOP_SCRATCH_DISK),if=none,id=nvme0,format=raw \
 		-device nvme,serial=cubitnvme,drive=nvme0 \
 		-device virtio-net-pci,netdev=net0 \
-		-netdev user,id=net0 \
+		-netdev user,id=net0$(QEMU_BRIDGE_FWD) \
+		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
+		-audiodev sdl,id=snd0 \
+		-device intel-hda \
+		-device hda-output,audiodev=snd0 \
+		-no-reboot
+
+# Interactive CuBit Desktop with CuBit Bridge (TLS 1.3 4D Situation Room)
+# pre-provisioned with dev TLS 1.3 certs and forwarded on https://127.0.0.1:8445/
+run-desktop-bridge: DESKTOP_INIT = ../tests/headless/init-desktop-bridge.ccl
+run-desktop-bridge: desktop-stage
+	mkdir -p build/bridge-dev-tls
+	test -f build/bridge-dev-tls/remote-server.key || \
+		../tools/cubit-remote/gen-dev-mtls.sh build/bridge-dev-tls "owner.local" "cubit.local"
+	debugfs -w -R "mkdir tls" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "rm tls/remote-ca.der" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "rm tls/remote-server.der" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "rm tls/remote-server.key" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write build/bridge-dev-tls/remote-ca.der tls/remote-ca.der" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1
+	debugfs -w -R "write build/bridge-dev-tls/remote-server.der tls/remote-server.der" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1
+	debugfs -w -R "write build/bridge-dev-tls/remote-server.key tls/remote-server.key" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1
+	@echo "CuBit Bridge 4D Situation Room: https://127.0.0.1:$(BRIDGE_HOST_PORT)/"
+	@echo "Dev mTLS client credentials in: kernel/build/bridge-dev-tls/"
+	@rm -f serial_output.log net.pcap
+	GDK_BACKEND=x11 qemu-system-x86_64 \
+		$(QEMU_ACCEL_ARGS) \
+		-machine q35 \
+		-cpu $(QEMU_RUN_CPU) \
+		-smp 4 \
+		-m $(DESKTOP_MEMORY) \
+		$(QEMU_UEFI_ARGS) \
+		-serial file:serial_output.log \
+		-vga none \
+		-device $(QEMU_DESKTOP_DEVICE) \
+		-display $(QEMU_DESKTOP_DISPLAY) \
+		$(QEMU_POINTER_ARGS) \
+		$(QEMU_USB_ARGS) \
+		-drive file=$(DESKTOP_SCRATCH_DISK),if=none,id=nvme0,format=raw \
+		-device nvme,serial=cubitnvme,drive=nvme0 \
+		-device virtio-net-pci,netdev=net0 \
+		-netdev user,id=net0$(QEMU_BRIDGE_FWD) \
 		-object filter-dump,id=f0,netdev=net0,file=net.pcap \
 		-audiodev sdl,id=snd0 \
 		-device intel-hda \

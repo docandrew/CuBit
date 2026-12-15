@@ -123,6 +123,18 @@ package body CCL.Setting_Codecs.Trust_Zone with SPARK_Mode is
       Item := Zone_Connections_Value (Value);
    end Read_Zone_Connections;
 
+   procedure Read_Zone_Port
+     (Source : String; Position : in out Positive; OK : in out Boolean; Item : out Zone_Port_Value)
+   with Always_Terminates,
+     Pre => R.In_Source (Source, Position),
+     Post => R.In_Source (Source, Position) and then Position >= Position'Old
+   is
+      Value : Interfaces.Integer_64;
+   begin
+      R.Read_Integer (Source, Position, OK, Interfaces.Integer_64 (Zone_Port_Value'First), Interfaces.Integer_64 (Zone_Port_Value'Last), Value);
+      Item := Zone_Port_Value (Value);
+   end Read_Zone_Port;
+
    procedure Read_Zone_Net
      (Source : String; Position : in out Positive; OK : in out Boolean; Item : out Zone_Net_Value)
    with Always_Terminates,
@@ -137,6 +149,10 @@ package body CCL.Setting_Codecs.Trust_Zone with SPARK_Mode is
       R.Read_Boolean (Source, Position, OK, Item.lan);
       R.Expect (Source, Position, OK, " max_conn => ");
       Read_Zone_Connections (Source, Position, OK, Item.max_conn);
+      R.Expect (Source, Position, OK, " listen_first => ");
+      Read_Zone_Port (Source, Position, OK, Item.listen_first);
+      R.Expect (Source, Position, OK, " listen_last => ");
+      Read_Zone_Port (Source, Position, OK, Item.listen_last);
       R.Expect (Source, Position, OK, ")");
    end Read_Zone_Net;
 
@@ -222,6 +238,8 @@ package body CCL.Setting_Codecs.Trust_Zone with SPARK_Mode is
       Read_Zone_Principal (Source, Position, OK, Item.principal);
       R.Expect (Source, Position, OK, " template => ");
       R.Read_Boolean (Source, Position, OK, Item.template);
+      R.Expect (Source, Position, OK, " default => ");
+      R.Read_Boolean (Source, Position, OK, Item.default);
       R.Expect (Source, Position, OK, " color => ");
       Read_Zone_RGB (Source, Position, OK, Item.color);
       R.Expect (Source, Position, OK, " storage => ");

@@ -10,7 +10,7 @@ package CuBit.File_Access with SPARK_Mode => On is
    --  A scope may name any path the service takes
    --  (CuBit.Directory_Paths.Maximum_Bytes).
    Maximum_Prefix_Bytes : constant := 256;
-   Maximum_Entries : constant := 16;
+   Maximum_Entries : constant := 64;
    --  Per entry: rights, the prefix length (u16, little-endian), five zero
    --  bytes, then the prefix.
    Wire_Header_Bytes : constant := 8;

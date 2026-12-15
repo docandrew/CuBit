@@ -444,8 +444,10 @@ procedure main is
       --  Delegated by its launcher (CuBit.Launch_Grants), not its manifest.
       Delegated : Boolean := False;
    end record;
-   type Held_Scope_Array is
-     array (1 .. CuBit.File_Access.Maximum_Entries) of Held_Scope;
+   type Held_Scope_Array is array (Positive range <>) of Held_Scope;
+   type Held_Scope_Array_Access is access Held_Scope_Array;
+   procedure Free_Held_Scopes is new Ada.Unchecked_Deallocation
+     (Held_Scope_Array, Held_Scope_Array_Access);
    --  Service roles below this are tracked as held; others never pass on.
    TRACKED_SERVICE_ROLES : constant := 64;
    --  Per role, the rights of each endpoint held (Launch_Attenuation).
@@ -468,8 +470,8 @@ procedure main is
       Network       : Held_Network_Array := [others => CuBit.Network_Authority.Denied_Scope];
       Network_Tags  : Held_Network_Tags := [others => 0];
       Network_Count : Natural range 0 .. MAXIMUM_HELD_NETWORK := 0;
-      Scope_Count  : Natural range 0 .. CuBit.File_Access.Maximum_Entries := 0;
-      Scopes       : Held_Scope_Array;
+      Scope_Count  : Natural := 0;
+      Scopes       : Held_Scope_Array_Access := null;
       --  It holds an offerable self endpoint (CuBit.Self_Offers): a child
       --  it launches may declare one too.
       Offerable_Self : Boolean := False;
@@ -531,6 +533,24 @@ procedure main is
    --  everything but not resumed; its supervisor releases it.
    pendingHold : Boolean := False;
 
+   --  Append one held scope to a Launch_State, growing its backing array on demand.
+   procedure Add_Held_Scope (Held : in out Launch_State; Item : Held_Scope) is
+      Next_Cap : Positive;
+      Grown    : Held_Scope_Array_Access;
+   begin
+      if Held.Scopes = null then
+         Held.Scopes := new Held_Scope_Array (1 .. 8);
+      elsif Held.Scope_Count >= Held.Scopes'Last then
+         Next_Cap := Held.Scopes'Length * 2;
+         Grown := new Held_Scope_Array (1 .. Next_Cap);
+         Grown (1 .. Held.Scope_Count) := Held.Scopes (1 .. Held.Scope_Count);
+         Free_Held_Scopes (Held.Scopes);
+         Held.Scopes := Grown;
+      end if;
+      Held.Scope_Count := Held.Scope_Count + 1;
+      Held.Scopes (Held.Scope_Count) := Item;
+   end Add_Held_Scope;
+
    --  pid starts afresh: no launch table, services or scopes yet.
    procedure resetLaunchState (pid : Process_ID) is
       I : constant Launches.Index := Launches.Find (pid);
@@ -540,6 +560,7 @@ procedure main is
          Launches.Values (I).Services := [others => LAtt.None_Held];
          Launches.Values (I).Render_Approved := False;
          Launches.Values (I).Network_Count := 0;
+         Free_Held_Scopes (Launches.Values (I).Scopes);
          Launches.Values (I).Scope_Count := 0;
          Launches.Values (I).Signed_Staged_Without_Switch := False;
       end if;
@@ -547,7 +568,12 @@ procedure main is
 
    --  pid has ended and its rings are returned: drop its entry.
    procedure forgetLaunchState (pid : Process_ID) is
+      I : constant Launches.Index := Launches.Find (pid);
    begin
+      if I /= 0 then
+         Free_Held_Scopes (Launches.Values (I).Scopes);
+         Launches.Values (I).Scope_Count := 0;
+      end if;
       Launches.Remove (pid);
    end forgetLaunchState;
 
@@ -1324,8 +1350,10 @@ procedure main is
    REQ_NOTIFICATION : constant Unsigned_8 := 7;
 
    --  Config store IPC labels
-   OP_CONFIG_GET  : constant Unsigned_32 := 16#0600#;
-   OP_CONFIG_LIST : constant Unsigned_32 := 16#0603#;
+   OP_CONFIG_GET    : constant Unsigned_32 := 16#0600#;
+   OP_CONFIG_SET    : constant Unsigned_32 := 16#0601#;
+   OP_CONFIG_DELETE : constant Unsigned_32 := 16#0602#;
+   OP_CONFIG_LIST   : constant Unsigned_32 := 16#0603#;
 
    --  ELF section header type for PROGBITS
    SHT_PROGBITS     : constant Unsigned_32 := 1;
@@ -2990,7 +3018,7 @@ procedure main is
    --  Access manifest constants
    ---------------------------------------------------------------------------
    ACCESS_MAGIC : constant Unsigned_32 := 16#43434143#;  -- "CACC" LE
-   MAX_ACL      : constant := 16;
+   MAX_ACL      : constant := CuBit.File_Access.Maximum_Entries;
    --  An access entry withheld from a launched child (its launcher does not
    --  cover it): no service is this, so no pass installs it.
    WITHHELD_SCOPE : constant Unsigned_8 := Unsigned_8'Last;
@@ -3167,13 +3195,11 @@ procedure main is
                   prefix : String (1 .. LAuth.Maximum_Prefix_Bytes) := [others => ' '];
                begin
                   prefix (1 .. name'Length) := name;
-                  if Held.Scope_Count < Held.Scopes'Last then
-                     Held.Scope_Count := Held.Scope_Count + 1;
-                     Held.Scopes (Held.Scope_Count) :=
-                       (Service => SERVICE_FS, Rights => rights,
-                        Length => name'Length, Prefix => prefix,
-                        Delegated => True);
-                  end if;
+                  Add_Held_Scope
+                    (Held,
+                     (Service => SERVICE_FS, Rights => rights,
+                      Length => name'Length, Prefix => prefix,
+                      Delegated => True));
                end;
             end if;
          end;
@@ -3212,6 +3238,9 @@ procedure main is
    System_RO_Places    : String (1 .. Max_System_RO_Bytes) := [others => ' '];
    System_RO_Len       : Natural range 0 .. Max_System_RO_Bytes := 0;
 
+   Default_Zone_Home     : String (1 .. 128) := [others => ' '];
+   Default_Zone_Home_Len : Natural range 0 .. 128 := 0;
+
    Max_Template_Places : constant := 256;
    type Principal_Template_Record is record
       Loaded     : Boolean := False;
@@ -3230,10 +3259,11 @@ procedure main is
 
    Max_Zone_Home_Bytes : constant := 128;
    type Zone_Home_Entry is record
-      Used   : Boolean := False;
-      Domain : DI.Domain_Identity := DI.No_Domain;
-      Prefix : String (1 .. Max_Zone_Home_Bytes) := [others => ' '];
-      Length : Natural range 0 .. Max_Zone_Home_Bytes := 0;
+      Used      : Boolean := False;
+      Auto_Reap : Boolean := False;
+      Domain    : DI.Domain_Identity := DI.No_Domain;
+      Prefix    : String (1 .. Max_Zone_Home_Bytes) := [others => ' '];
+      Length    : Natural range 0 .. Max_Zone_Home_Bytes := 0;
    end record;
    Domain_Homes : array (DR.Domain_Index) of Zone_Home_Entry;
 
@@ -3256,12 +3286,73 @@ procedure main is
       end loop;
       if Free_Slot /= 0 then
          Domain_Homes (Free_Slot).Used := True;
+         Domain_Homes (Free_Slot).Auto_Reap := False;
          Domain_Homes (Free_Slot).Domain := Id;
          Domain_Homes (Free_Slot).Prefix := [others => ' '];
          Domain_Homes (Free_Slot).Prefix (1 .. Len) := Prefix (Prefix'First .. Prefix'First + Len - 1);
          Domain_Homes (Free_Slot).Length := Len;
       end if;
    end Set_Domain_Home;
+
+   procedure Mark_Domain_Auto_Reap (Id : DI.Domain_Identity) is
+      Free_Slot : Natural := 0;
+   begin
+      if Id = DI.No_Domain or else Id = DI.System_Domain then
+         return;
+      end if;
+      for I in Domain_Homes'Range loop
+         if Domain_Homes (I).Used and then Domain_Homes (I).Domain = Id then
+            Domain_Homes (I).Auto_Reap := True;
+            return;
+         elsif not Domain_Homes (I).Used and then Free_Slot = 0 then
+            Free_Slot := I;
+         end if;
+      end loop;
+      if Free_Slot /= 0 then
+         Domain_Homes (Free_Slot).Used := True;
+         Domain_Homes (Free_Slot).Auto_Reap := True;
+         Domain_Homes (Free_Slot).Domain := Id;
+         Domain_Homes (Free_Slot).Prefix := [others => ' '];
+         Domain_Homes (Free_Slot).Length := 0;
+      end if;
+   end Mark_Domain_Auto_Reap;
+
+   function Is_Domain_Auto_Reap (Id : DI.Domain_Identity) return Boolean is
+   begin
+      if Id = DI.No_Domain or else Id = DI.System_Domain then
+         return False;
+      end if;
+      for I in Domain_Homes'Range loop
+         if Domain_Homes (I).Used and then Domain_Homes (I).Domain = Id then
+            return Domain_Homes (I).Auto_Reap;
+         end if;
+      end loop;
+      return False;
+   end Is_Domain_Auto_Reap;
+
+   function Zone_Slug_Of (S : String) return String is
+      Out_Buf : String (1 .. S'Length) := [others => '-'];
+      Out_Len : Natural := 0;
+   begin
+      for C of S loop
+         if C in 'a' .. 'z' | '0' .. '9' then
+            Out_Len := Out_Len + 1;
+            Out_Buf (Out_Len) := C;
+         elsif C in 'A' .. 'Z' then
+            Out_Len := Out_Len + 1;
+            Out_Buf (Out_Len) := Character'Val (Character'Pos (C) + 32);
+         elsif C in ' ' | '-' | '_' | '.' and then Out_Len > 0
+           and then Out_Buf (Out_Len) /= '-'
+         then
+            Out_Len := Out_Len + 1;
+            Out_Buf (Out_Len) := '-';
+         end if;
+      end loop;
+      if Out_Len = 0 then
+         return "zone";
+      end if;
+      return Out_Buf (1 .. Out_Len);
+   end Zone_Slug_Of;
 
    procedure Clear_Domain_Home (Id : DI.Domain_Identity) is
    begin
@@ -3325,15 +3416,54 @@ procedure main is
          Deadline => Deadline_After (1_000));
    end FS_Ensure_Dir;
 
+   procedure FS_Ensure_Path_Tree (Path : String) is
+      First_Slash : Natural := 0;
+   begin
+      if Path'Length = 0 or else Path'Length > 256 then
+         return;
+      end if;
+      for I in Path'Range loop
+         if Path (I) = '/' then
+            if First_Slash = 0 then
+               First_Slash := I;
+            elsif I > First_Slash + 1 then
+               FS_Ensure_Dir (Path (Path'First .. I - 1));
+            end if;
+         end if;
+      end loop;
+      FS_Ensure_Dir (Path);
+   end FS_Ensure_Path_Tree;
+
    procedure Ensure_Zone_Home_Dir (Id : DI.Domain_Identity) is
-      Home : constant String := Domain_Home_Of (Id);
+      Home  : constant String := Domain_Home_Of (Id);
+      Found : Boolean;
+      Rec   : DR.Domain_Record;
    begin
       if Home'Length = 0 then
          return;
       end if;
-      FS_Ensure_Dir ("@system/domains");
-      FS_Ensure_Dir (Home);
+      FS_Ensure_Path_Tree (Home);
+      DR.Lookup (Domains_State, Id, Found, Rec);
+      if Found
+        and then not Rec.Spec.Envelope.Storage.Ephemeral
+        and then not Is_Domain_Auto_Reap (Id)
+      then
+         FS_Ensure_Dir (Home & "/Documents");
+         FS_Ensure_Dir (Home & "/Downloads");
+      end if;
    end Ensure_Zone_Home_Dir;
+
+   procedure Push_Broker_Ceilings
+     (Id                  : DI.Domain_Identity;
+      Spec                : DP.Domain_Spec;
+      Storage_Prefix      : String;
+      Extra_RW            : String := "";
+      Extra_RO            : String := "";
+      Include_Personal_RO : Boolean := False);
+
+   procedure Broadcast_Domain_Lifecycle
+     (Op : Unsigned_32;
+      Id : DI.Domain_Identity);
 
    --  Single System-service broker grant funnel: every shared System_Domain
    --  service endpoint handed to a non-System Trust Domain MUST be marked
@@ -3397,6 +3527,57 @@ procedure main is
          return Raw;
       end if;
    end Resolve_Zone_Prefix;
+
+   ---------------------------------------------------------------------------
+   --  parseAccessIsolation
+   --  Read .cubit.access header byte 14 (Zone_Isolation_Kind) from the ELF in
+   --  elfBuf so procmgr can automatically wrap Shielded_Web / Shielded_Offline
+   --  executables in an ephemeral attenuated child Trust Domain (Phase 3A).
+   ---------------------------------------------------------------------------
+   function parseAccessIsolation (elfSize : Unsigned_64) return DP.App_Isolation_Mode is
+      e_shoff     : Unsigned_64;
+      e_shentsize : Unsigned_16;
+      e_shnum     : Unsigned_16;
+   begin
+      if elfSize < 64 then
+         return DP.No_App_Isolation;
+      end if;
+      e_shoff     := readU64 (40);
+      e_shentsize := readU16 (58);
+      e_shnum     := readU16 (60);
+      if e_shentsize /= 64 or else e_shoff = 0 or else e_shnum = 0 then
+         return DP.No_App_Isolation;
+      end if;
+      if e_shoff > elfSize or else Unsigned_64 (e_shnum) > (elfSize - e_shoff) / 64 then
+         return DP.No_App_Isolation;
+      end if;
+      for I in 0 .. Unsigned_16'(e_shnum - 1) loop
+         declare
+            shBase    : constant Unsigned_64 := e_shoff + Unsigned_64 (I) * 64;
+            sh_type   : constant Unsigned_32 := readU32 (shBase + 4);
+            sh_offset : Unsigned_64;
+            sh_size   : Unsigned_64;
+         begin
+            if sh_type = SHT_PROGBITS then
+               sh_offset := readU64 (shBase + 24);
+               sh_size   := readU64 (shBase + 32);
+               if sh_size >= 16
+                 and then sh_offset <= elfSize
+                 and then sh_size <= elfSize - sh_offset
+                 and then readU32 (sh_offset) = ACCESS_MAGIC
+                 and then readU16 (sh_offset + 4) = 1
+               then
+                  case readU8 (sh_offset + 14) is
+                     when 1      => return DP.Shielded_Web_App;
+                     when 2      => return DP.Shielded_Offline_App;
+                     when others => return DP.No_App_Isolation;
+                  end case;
+               end if;
+            end if;
+         end;
+      end loop;
+      return DP.No_App_Isolation;
+   end parseAccessIsolation;
 
    ---------------------------------------------------------------------------
    --  parseAndSendACL
@@ -3690,19 +3871,17 @@ procedure main is
                                  Held : Launch_State renames
                                    Launches.Values (launchIndex (childPID));
                               begin
-                                 if Held.Scope_Count < Held.Scopes'Last then
-                                    Held.Scope_Count := Held.Scope_Count + 1;
-                                    Held.Scopes (Held.Scope_Count) :=
-                                      (Service => locals (j).service,
-                                       Rights => locals (j).rights,
-                                       Length => Natural (locals (j).prefixLen),
-                                       --  A manifest prefix (up to 128 bytes
-                                       --  after @zone expansion), padded.
-                                       Prefix => locals (j).prefix &
-                                         [1 .. LAuth.Maximum_Prefix_Bytes -
-                                               locals (j).prefix'Length => ' '],
-                                       Delegated => False);
-                                 end if;
+                                 Add_Held_Scope
+                                   (Held,
+                                    (Service => locals (j).service,
+                                     Rights => locals (j).rights,
+                                     Length => Natural (locals (j).prefixLen),
+                                     --  A manifest prefix (up to 128 bytes
+                                     --  after @zone expansion), padded.
+                                     Prefix => locals (j).prefix &
+                                       [1 .. LAuth.Maximum_Prefix_Bytes -
+                                             locals (j).prefix'Length => ' '],
+                                     Delegated => False));
                               end;
                            end if;
                         end loop;
@@ -4366,6 +4545,7 @@ procedure main is
       pkgId         : String (1 .. 128);
       pkgIdLen      : Natural := 0;
       Target_Domain : Domain_Identities.Domain_Identity := Domain_Identities.System_Domain;
+      Auto_Sandboxed_Domain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
       appName       : String (1 .. CuBit.App_Names.Maximum_Name_Bytes) := [others => ' '];
       appNameLen    : CuBit.App_Names.Name_Length := 0;
       streamBitmask : Unsigned_64 := 0;
@@ -4460,6 +4640,24 @@ procedure main is
          end if;
       end Close_Launch_Handles;
 
+      procedure Revoke_Auto_Sandbox is
+         Ignore_Rev : Domain_ABI.Outcome;
+         Rev_Cnt    : DR.Domain_Count;
+         pragma Unreferenced (Ignore_Rev);
+         pragma Warnings (Off, Rev_Cnt);
+      begin
+         if Auto_Sandboxed_Domain /= DI.No_Domain then
+            Broadcast_Domain_Lifecycle (DCA.Op_Revoke_Domain, Auto_Sandboxed_Domain);
+            if H.Valid (PH.Domain_Authority) then
+               Ignore_Rev := CuBit.Handles.Domains.Revoke
+                 (PH.Domain_Authority, Auto_Sandboxed_Domain);
+            end if;
+            DR.Revoke_Subtree (Domains_State, Auto_Sandboxed_Domain, Rev_Cnt);
+            Clear_Domain_Home (Auto_Sandboxed_Domain);
+            Auto_Sandboxed_Domain := DI.No_Domain;
+         end if;
+      end Revoke_Auto_Sandbox;
+
       procedure Stop_Suspended_Child is
       begin
          -- The child's own Control handle: the kernel binds it to this
@@ -4479,6 +4677,7 @@ procedure main is
          if not Recorded then
             closeChildHandles (Child.Control, Child.Mailbox);
          end if;
+         Revoke_Auto_Sandbox;
       end Stop_Suspended_Child;
 
       procedure Discard_Authorized_Child is
@@ -6212,6 +6411,118 @@ procedure main is
          end if;
       end;
 
+      --  Phase 3A: Automatic shielded per-app child Trust Domain attenuation.
+      --  When an executable declares isolation => Zone_Isolation.Shielded_Web
+      --  or Shielded_Offline and launches into a non-System Zone (not already
+      --  an auto-reaped app sandbox), mint an ephemeral attenuated child Trust
+      --  Domain under Target_Domain so untrusted content stays isolated from
+      --  the parent Zone's Documents, secrets, LAN, and admin capabilities.
+      declare
+         use type DP.App_Isolation_Mode;
+         use type Domain_ABI.Outcome;
+         App_Iso : constant DP.App_Isolation_Mode := parseAccessIsolation (elfSize);
+      begin
+         if App_Iso /= DP.No_App_Isolation
+           and then Target_Domain /= DI.No_Domain
+           and then Target_Domain /= DI.System_Domain
+           and then not Is_Domain_Auto_Reap (Target_Domain)
+           and then H.Valid (PH.Domain_Authority)
+         then
+            declare
+               Parent_Found : Boolean;
+               Parent_Rec   : DR.Domain_Record;
+               Raw_Id       : constant String :=
+                 (if pkgIdLen > 0 then pkgId (1 .. pkgIdLen) else name);
+               Slug         : constant String := Zone_Slug_Of (Raw_Id);
+               Disp_Name    : constant String :=
+                 (if appNameLen > 0 then appName (1 .. appNameLen) else Slug);
+               Hash_Val     : Unsigned_32 := 2166136261;
+               App_Seg      : DP.Path_Segment_Id;
+               Child_Spec   : DP.Domain_Spec;
+               Created      : CuBit.Handles.Domains.Create_Result;
+               Reg_OK       : Boolean := False;
+            begin
+               DR.Lookup (Domains_State, Target_Domain, Parent_Found, Parent_Rec);
+               if not Parent_Found
+                 or else not Parent_Rec.Spec.Envelope.Allow_Subdomains
+                 or else Parent_Rec.Spec.Envelope.Subdomain_Budget = 0
+                 or else (Parent_Rec.Spec.Envelope.Storage.Has_Root
+                          and then (not DP.Path_Valid (Parent_Rec.Spec.Envelope.Storage.Root_Path)
+                                    or else Parent_Rec.Spec.Envelope.Storage.Root_Path.Depth
+                                              = DP.Max_Path_Segments))
+               then
+                  Warnings.Warn ("procmgr: shielded app sandbox refused for " & Raw_Id &
+                                 ": parent Zone lacks subdomain budget or path depth");
+                  Failure := LA.Not_Granted;
+                  return No_Process;
+               end if;
+               for C of Slug loop
+                  Hash_Val := (Hash_Val xor Unsigned_32 (Character'Pos (C))) * 16777619;
+               end loop;
+               App_Seg := DP.Path_Segment_Id (16#1000# + (Hash_Val mod 16#7000_0000#));
+               Child_Spec := DP.Attenuate_For_App_Isolation (Parent_Rec.Spec, App_Iso, App_Seg);
+
+               Created := CuBit.Handles.Domains.Create
+                 (PH.Domain_Authority, Target_Domain, Child_Spec.Shielded);
+               if Created.Outcome /= Domain_ABI.Done then
+                  Warnings.Warn ("procmgr: shielded app sandbox create failed for " & Raw_Id);
+                  Failure := LA.Out_Of_Memory;
+                  return No_Process;
+               end if;
+
+               declare
+                  Parent_Label : constant String :=
+                    Domain_Label_Of (Target_Domain);
+                  Full_Label   : constant String :=
+                    (if Parent_Label'Length > 0 then Disp_Name & " (" & Parent_Label & ")"
+                     else Disp_Name);
+                  Cap_Len      : constant Natural :=
+                    Natural'Min (Full_Label'Length, DCA.Max_Label_Bytes);
+                  Parent_Home  : constant String := Domain_Home_Of (Target_Domain);
+                  App_Root     : constant String :=
+                    (if Child_Spec.Envelope.Storage.Has_Root and then Parent_Home'Length > 0
+                     then Parent_Home & "/.apps/" & Slug else "");
+                  Downloads_RW : constant String :=
+                    (if App_Iso = DP.Shielded_Web_App
+                       and then Child_Spec.Envelope.Storage.Allow_Write
+                       and then Parent_Home'Length > 0
+                     then Parent_Home & "/Downloads" else "");
+               begin
+                  DR.Register_Subdomain
+                    (Domains_State, Target_Domain, Created.Domain,
+                     Full_Label (Full_Label'First .. Full_Label'First + Cap_Len - 1),
+                     Parent_Rec.Accent_RGB, Child_Spec, Reg_OK);
+                  if not Reg_OK then
+                     declare
+                        Ignore_R : constant Domain_ABI.Outcome :=
+                          CuBit.Handles.Domains.Revoke (PH.Domain_Authority, Created.Domain);
+                        pragma Unreferenced (Ignore_R);
+                     begin
+                        null;
+                     end;
+                     Warnings.Warn ("procmgr: shielded app sandbox register failed for " & Raw_Id);
+                     Failure := LA.Out_Of_Memory;
+                     return No_Process;
+                  end if;
+                  Push_Broker_Ceilings
+                    (Created.Domain, Child_Spec, App_Root,
+                     Extra_RW => Downloads_RW);
+                  if App_Root'Length > 0 then
+                     FS_Ensure_Path_Tree (App_Root);
+                  end if;
+                  if Downloads_RW'Length > 0 then
+                     FS_Ensure_Path_Tree (Downloads_RW);
+                  end if;
+                  Mark_Domain_Auto_Reap (Created.Domain);
+                  Auto_Sandboxed_Domain := Created.Domain;
+                  Target_Domain := Created.Domain;
+                  debugPrint ("procmgr: auto-sandboxed " & Raw_Id & " into shielded domain" &
+                              Unsigned_64'Image (DI.To_Word (Created.Domain)) & LF);
+               end;
+            end;
+         end if;
+      end;
+
       t0 := CuBit.Monotonic.Milliseconds;
       declare
          Spawned : constant HC.Spawn_Result := HC.Spawn
@@ -6227,6 +6538,7 @@ procedure main is
       begin
          if not Spawned.Spawned then
             debugPrint ("procmgr: spawn refused: " & H.ABI.Refusal'Image (Spawned.Why) & LF);
+            Revoke_Auto_Sandbox;
             if Spawned.Why in H.ABI.Out_Of_Memory then
                Failure := LA.Out_Of_Memory;
             end if;
@@ -13830,11 +14142,30 @@ procedure main is
             end Emit_Place_List;
 
             procedure Emit_Uniform_System_RO is
+               Dom_Found : Boolean;
+               Dom_Rec   : DR.Domain_Record;
             begin
-               if not Spec.Envelope.Storage.Allow_System_RO or else System_RO_Len = 0 then
+               if not Spec.Envelope.Storage.Allow_System_RO then
                   return;
                end if;
-               Emit_Place_List (1, System_RO_Places (1 .. System_RO_Len));
+               --  Machine_Owner / Admin_User zones that satisfy System_Auth_Floor
+               --  may explore attached system volumes read-only; filesystem.svc
+               --  still hard-denies @system/secrets and cross-zone directories.
+               DR.Lookup (Domains_State, Id, Dom_Found, Dom_Rec);
+               if Dom_Found
+                 and then DP.Can_Browse_System_Volumes_RO (Dom_Rec.Kind, Spec, System_Auth_Floor)
+               then
+                  Emit_Place (1, "@system");
+                  Emit_Place (1, "@mem:0");
+                  Emit_Place (1, "@boot");
+                  Emit_Place (1, "@cd:0");
+                  Emit_Place (1, "@nvme:1");
+                  Emit_Place (1, "@ata:0");
+                  Emit_Place (1, "@ufs:0");
+               end if;
+               if System_RO_Len > 0 then
+                  Emit_Place_List (1, System_RO_Places (1 .. System_RO_Len));
+               end if;
             end Emit_Uniform_System_RO;
          begin
             --  Canonical @zone home root first.
@@ -13847,7 +14178,11 @@ procedure main is
             Emit_Place_List (1, Extra_RO);
             Emit_Uniform_System_RO;
             if Include_Personal_RO then
-               Emit_Place (1, "@system/Documents");
+               if Default_Zone_Home_Len > 0 then
+                  Emit_Place (1, Default_Zone_Home (1 .. Default_Zone_Home_Len) & "/Documents");
+               else
+                  Emit_Place (1, "@system/zones/home/Documents");
+               end if;
             end if;
 
             Flush_Chunk;
@@ -13858,9 +14193,11 @@ procedure main is
       if Valid (PH.Network_Policy) then
          Req := DCI.To_Message
            (DCA.Encode_Net_Ceiling
-              ((Domain          => Id,
-                Access_Policy   => DR.Net_Policy_Of (Spec.Envelope.Network),
-                Max_Connections => DCA.Connection_Cap (Spec.Envelope.Network.Max_Connections))));
+              ((Domain            => Id,
+                Access_Policy     => DR.Net_Policy_Of (Spec.Envelope.Network),
+                Max_Connections   => DCA.Connection_Cap (Spec.Envelope.Network.Max_Connections),
+                Listen_Port_First => DCA.Port_Cap (Spec.Envelope.Network.Listen_Port_First),
+                Listen_Port_Last  => DCA.Port_Cap (Spec.Envelope.Network.Listen_Port_Last))));
          Ignore := capCall (PH.Network_Policy, Req, Deadline_After (500));
       end if;
 
@@ -13962,6 +14299,165 @@ procedure main is
          Dst_Len := N;
       end Copy_Fixed;
 
+      procedure Config_Set (Key : String; Value : String) is
+         Msg : Message := NULL_MESSAGE;
+         Tag : MessageTag;
+         Buf : String (1 .. 4096) with Import, Address => Config_Buf.Base;
+         pragma Unreferenced (Tag);
+      begin
+         if Key'Length = 0 or else Key'Length + Value'Length > 4096 then
+            return;
+         end if;
+         Buf (1 .. Key'Length) := Key;
+         if Value'Length > 0 then
+            Buf (Key'Length + 1 .. Key'Length + Value'Length) := Value;
+         end if;
+         Msg.tag := (label => OP_CONFIG_SET, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words := [0 => 0, 1 => 0, 2 => Unsigned_64 (Key'Length), 3 => Unsigned_64 (Value'Length)];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (PH.Config, Msg, Config_Buf, Writable => False, Deadline => Deadline_After (2_000));
+      end Config_Set;
+
+      procedure Config_Delete (Key : String) is
+         Msg : Message := NULL_MESSAGE;
+         Tag : MessageTag;
+         Buf : String (1 .. 4096) with Import, Address => Config_Buf.Base;
+         pragma Unreferenced (Tag);
+      begin
+         if Key'Length = 0 or else Key'Length > 4096 then
+            return;
+         end if;
+         Buf (1 .. Key'Length) := Key;
+         Msg.tag := (label => OP_CONFIG_DELETE, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         Msg.words := [0 => 0, 1 => 0, 2 => Unsigned_64 (Key'Length), 3 => 0];
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (PH.Config, Msg, Config_Buf, Writable => False, Deadline => Deadline_After (2_000));
+      end Config_Delete;
+
+      --  Phase 4: On an installed disk, installer.svc writes the user's chosen
+      --  Machine Profile to @system/config/machine-profile.ccl. If present and
+      --  valid, overlay its `trust.*` settings onto config.svc (replacing the
+      --  initrd seed's `trust.zone.*` entries) before materializing Trust Zones.
+      procedure Overlay_Installed_Machine_Profile is
+         Path   : constant String := "@system/config/machine-profile.ccl";
+         Max_Sz : constant := 8_192;
+         Source : String (1 .. Max_Sz) := [others => ' '];
+         Total  : Natural := 0;
+         Handle : CuBit.Filesystems.File_Handle := 0;
+         Msg    : Message;
+         Tag    : MessageTag;
+         type Plan_Access is access CCL.Configurations.Compilation_Result;
+         procedure Free_Plan is new Ada.Unchecked_Deallocation
+           (CCL.Configurations.Compilation_Result, Plan_Access);
+         Plan   : Plan_Access := null;
+         use type CCL.Configurations.Profile_Kind;
+      begin
+         if not Valid (PH.Filesystem) or else System."=" (FS_Buf.Base, System.Null_Address) then
+            return;
+         end if;
+         declare
+            Dst : String (1 .. Path'Length) with Import, Address => FS_Buf.Base;
+         begin
+            Dst := Path;
+         end;
+         Msg := CuBit.Filesystems.Open_Request (Path'Length);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (PH.Filesystem, Msg, FS_Buf, Writable => False, Deadline => Deadline_After (1_000));
+         if Tag = NULL_TAG or else Tag.label /= REPLY_OK then
+            return;
+         end if;
+         Handle := CuBit.Filesystems.File_Handle (Msg.words (0));
+         while Total < Max_Sz loop
+            declare
+               Want  : constant Natural := Natural'Min (4096, Max_Sz - Total);
+               Chunk : String (1 .. Want) with Import, Address => FS_Buf.Base;
+            begin
+               Msg := CuBit.Filesystems.Read_At_Request
+                 (Handle, Unsigned_64 (Want), Unsigned_64 (Total));
+               Tag := CuBit.Memory_Loans.Call_Lending
+                 (PH.Filesystem, Msg, FS_Buf, Writable => True, Deadline => Deadline_After (1_000));
+               exit when Tag = NULL_TAG or else Tag.label /= REPLY_OK;
+               declare
+                  Got : constant Natural :=
+                    Natural (Unsigned_64'Min (Msg.words (0), Unsigned_64 (Want)));
+               begin
+                  exit when Got = 0;
+                  Source (Total + 1 .. Total + Got) := Chunk (1 .. Got);
+                  Total := Total + Got;
+               end;
+            end;
+         end loop;
+         declare
+            Close_Msg : Message := CuBit.Filesystems.Close_Request (Handle);
+            Ignore_T  : MessageTag;
+            pragma Unreferenced (Ignore_T);
+         begin
+            Ignore_T := capCall (PH.Filesystem, Close_Msg, Deadline_After (1_000));
+         end;
+         if Total = 0 then
+            return;
+         end if;
+
+         Plan := new CCL.Configurations.Compilation_Result;
+         CCL.Configurations.Compile (Source (1 .. Total), Plan.all);
+         if not Plan.Success or else Plan.Plan.Kind /= CCL.Configurations.System_Profile then
+            Warnings.Warn ("procmgr: ignoring invalid @system/config/machine-profile.ccl (" &
+                           CCL.Configurations.Diagnostic_Name (Plan.Diagnostic) & ")");
+            Free_Plan (Plan);
+            return;
+         end if;
+
+         --  Remove seeded initrd `trust.zone.*` keys before writing the
+         --  installed profile's zones so stale defaults do not linger.
+         declare
+            Old_Keys  : array (1 .. Max_Cfg_Zones) of Zone_Key_Entry;
+            Old_Count : Natural := 0;
+            List_N    : Unsigned_64 := 0;
+            List_OK   : Boolean := False;
+            List_Buf  : String (1 .. 4096) with Import, Address => Config_Buf.Base;
+         begin
+            Config_Call (OP_CONFIG_LIST, Prefix, List_N, List_OK);
+            if List_OK and then List_N <= 256 then
+               declare
+                  Pos   : Positive := 1;
+                  First : Positive;
+               begin
+                  for I in 1 .. Natural (List_N) loop
+                     First := Pos;
+                     while Pos <= List_Buf'Last and then List_Buf (Pos) /= ASCII.NUL loop
+                        Pos := Pos + 1;
+                     end loop;
+                     exit when Pos > List_Buf'Last or else Pos = First;
+                     if Old_Count < Max_Cfg_Zones and then Pos - First in 1 .. 64 then
+                        Old_Count := Old_Count + 1;
+                        Copy_Fixed
+                          (Old_Keys (Old_Count).Text, Old_Keys (Old_Count).Length,
+                           List_Buf (First .. Pos - 1));
+                     end if;
+                     exit when Pos = List_Buf'Last;
+                     Pos := Pos + 1;
+                  end loop;
+               end;
+               for I in 1 .. Old_Count loop
+                  Config_Delete (Old_Keys (I).Text (1 .. Old_Keys (I).Length));
+               end loop;
+            end if;
+         end;
+
+         for Item of Plan.Plan.Settings (1 .. Plan.Plan.Setting_Count) loop
+            declare
+               K : constant String := Item.Key.Data (1 .. Item.Key.Length);
+               V : constant String := Item.Value.Data (1 .. Item.Value.Length);
+            begin
+               if K'Length >= 6 and then K (K'First .. K'First + 5) = "trust." then
+                  Config_Set (K, V);
+               end if;
+            end;
+         end loop;
+         debugPrint ("procmgr: overlaid @system/config/machine-profile.ccl" & LF);
+         Free_Plan (Plan);
+      end Overlay_Installed_Machine_Profile;
+
       Broker_OK : Boolean := False;
       Reg_OK    : Boolean;
       Cfg_N     : Unsigned_64 := 0;
@@ -14012,12 +14508,14 @@ procedure main is
       DR.Register_Root_Domain
         (Domains_State, DI.System_Domain, "System", DR.Accent_System, DR.System_Spec, Reg_OK,
          Kind => DP.System_Principal);
-      FS_Ensure_Dir ("@system/domains");
+      FS_Ensure_Dir ("@system/zones");
 
       if not Valid (PH.Config) or else not Config_Buf_Ready then
          debugPrint ("procmgr: Trust Domains initialized (System only; config unavailable)" & LF);
          return;
       end if;
+
+      Overlay_Installed_Machine_Profile;
 
       --  0a. Optional `trust.policy` (Principal Claims floor for Admin_Control).
       Config_Call (OP_CONFIG_GET, "trust.policy", Cfg_N, Cfg_OK);
@@ -14121,15 +14619,17 @@ procedure main is
                               declare
                                  T : Principal_Template_Record renames Principal_Templates (Principal);
                               begin
-                                 T.Loaded := True;
-                                 T.Spec := Spec;
-                                 T.Accent_RGB := Accent;
-                                 Copy_Fixed (T.Label, T.Label_Len, Lbl);
-                                 Copy_Fixed (T.Home, T.Home_Len, Home);
-                                 Copy_Fixed (T.Extra_RW, T.RW_Len, RW_List);
-                                 Copy_Fixed (T.Extra_RO, T.RO_Len, RO_List);
-                                 debugPrint ("procmgr: loaded Principal template """ & Lbl &
-                                             """ for " & DP.Principal_Kind'Image (Principal) & LF);
+                                 if not T.Loaded then
+                                    T.Loaded := True;
+                                    T.Spec := Spec;
+                                    T.Accent_RGB := Accent;
+                                    Copy_Fixed (T.Label, T.Label_Len, Lbl);
+                                    Copy_Fixed (T.Home, T.Home_Len, Home);
+                                    Copy_Fixed (T.Extra_RW, T.RW_Len, RW_List);
+                                    Copy_Fixed (T.Extra_RO, T.RO_Len, RO_List);
+                                    debugPrint ("procmgr: loaded Principal template """ & Lbl &
+                                                """ for " & DP.Principal_Kind'Image (Principal) & LF);
+                                 end if;
                               end;
                            else
                               declare
@@ -14142,10 +14642,13 @@ procedure main is
                                       (Domains_State, Created.Domain, Lbl, Accent, Spec, M_OK,
                                        Kind => Principal);
                                     if M_OK then
+                                       if Cfg.default or else Default_Zone_Home_Len = 0 then
+                                          Copy_Fixed (Default_Zone_Home, Default_Zone_Home_Len, Home);
+                                       end if;
                                        Push_Broker_Ceilings
                                          (Created.Domain, Spec, Home,
                                           Extra_RW => RW_List, Extra_RO => RO_List);
-                                       FS_Ensure_Dir (Home);
+                                       Ensure_Zone_Home_Dir (Created.Domain);
                                        Loaded := Loaded + 1;
                                        debugPrint ("procmgr: configured Trust Zone """ & Lbl &
                                                    """ (" & Home & ")" & LF);
@@ -14201,10 +14704,12 @@ procedure main is
       Claims     : DP.Principal_Claims;
       Flags      : DCA.Authority_Flags := 0;
       Roles      : Unsigned_32 := 0;
-      FS_Sum     : String (1 .. DCA.Max_FS_Summary_Bytes) := [others => ' '];
-      FS_Sum_Len : Natural := 0;
-      FS_Cnt     : Natural := 0;
-      Net_Cnt    : Natural := 0;
+      FS_Sum      : String (1 .. DCA.Max_FS_Summary_Bytes) := [others => ' '];
+      FS_Sum_Len  : Natural := 0;
+      Net_Sum     : String (1 .. DCA.Max_Net_Summary_Bytes) := [others => ' '];
+      Net_Sum_Len : Natural := 0;
+      FS_Cnt      : Natural := 0;
+      Net_Cnt     : Natural := 0;
 
       procedure Append_FS (Text : String) is
          Room : constant Natural := DCA.Max_FS_Summary_Bytes - FS_Sum_Len;
@@ -14216,6 +14721,23 @@ procedure main is
             FS_Sum_Len := FS_Sum_Len + Take;
          end if;
       end Append_FS;
+
+      procedure Append_Net (Text : String) is
+         Room : constant Natural := DCA.Max_Net_Summary_Bytes - Net_Sum_Len;
+         Take : constant Natural := Natural'Min (Text'Length, Room);
+      begin
+         if Take > 0 then
+            Net_Sum (Net_Sum_Len + 1 .. Net_Sum_Len + Take) :=
+              Text (Text'First .. Text'First + Take - 1);
+            Net_Sum_Len := Net_Sum_Len + Take;
+         end if;
+      end Append_Net;
+
+      function U16_Img (V : Unsigned_16) return String is
+         S : constant String := Unsigned_16'Image (V);
+      begin
+         return (if S'Length > 0 and then S (S'First) = ' ' then S (S'First + 1 .. S'Last) else S);
+      end U16_Img;
 
       procedure Set_Field
         (Dst_Addr : System.Address;
@@ -14265,6 +14787,40 @@ procedure main is
                Held : Launch_State renames Launches.Values (launchIndex (Target_PID));
             begin
                Net_Cnt := Held.Network_Count;
+               for I in 1 .. Held.Network_Count loop
+                  declare
+                     NS : CuBit.Network_Authority.Scope renames Held.Network (I);
+                  begin
+                     if Net_Sum_Len > 0 then
+                        Append_Net (", ");
+                     end if;
+                     case NS.Action is
+                        when CuBit.Network_Authority.Listen_TCP =>
+                           Append_Net ("LISTEN tcp:");
+                           Append_Net (U16_Img (NS.First_Port));
+                           if NS.Last_Port > NS.First_Port then
+                              Append_Net ("-" & U16_Img (NS.Last_Port));
+                           end if;
+                        when CuBit.Network_Authority.Connect_TCP =>
+                           Append_Net ("CONNECT tcp:");
+                           Append_Net (U16_Img (NS.First_Port));
+                           if NS.Last_Port > NS.First_Port then
+                              Append_Net ("-" & U16_Img (NS.Last_Port));
+                           end if;
+                           if NS.Resolve_Names then
+                              Append_Net ("+dns");
+                           end if;
+                        when CuBit.Network_Authority.Connect_UDP =>
+                           Append_Net ("UDP:");
+                           Append_Net (U16_Img (NS.First_Port));
+                           if NS.Last_Port > NS.First_Port then
+                              Append_Net ("-" & U16_Img (NS.Last_Port));
+                           end if;
+                        when CuBit.Network_Authority.Resolve =>
+                           Append_Net ("DNS");
+                     end case;
+                  end;
+               end loop;
                for I in 1 .. Held.Scope_Count loop
                   if Held.Scopes (I).Service = SERVICE_FS then
                      FS_Cnt := FS_Cnt + 1;
@@ -14304,6 +14860,8 @@ procedure main is
       Snap.Depth := Unsigned_8 (Rec.Depth);
       Snap.Subdomain_Budget := Unsigned_8 (Rec.Spec.Envelope.Subdomain_Budget);
       Snap.Max_Connections := Unsigned_16 (Rec.Spec.Envelope.Network.Max_Connections);
+      Snap.Listen_Port_First := Unsigned_16 (Rec.Spec.Envelope.Network.Listen_Port_First);
+      Snap.Listen_Port_Last := Unsigned_16 (Rec.Spec.Envelope.Network.Listen_Port_Last);
       Snap.FS_Scope_Count := Unsigned_8 (Natural'Min (FS_Cnt, 255));
       Snap.Net_Scope_Count := Unsigned_8 (Natural'Min (Net_Cnt, 255));
       Snap.Zone_Label := Rec.Label;
@@ -14362,7 +14920,7 @@ procedure main is
            (if Rec.Identity = DI.System_Domain then "@system/ (full system root)"
             elsif Home'Length > 0 then Home
             elsif not Rec.Spec.Envelope.Storage.Has_Root then "(no storage root)"
-            else "@system/domains/");
+            else "@system/zones/");
       begin
          Set_Field (Snap.Storage_Root'Address, DCA.Max_Storage_Root_Bytes, Snap.Storage_Root_Len, Root);
       end;
@@ -14381,6 +14939,7 @@ procedure main is
          end if;
       end if;
       Set_Field (Snap.FS_Summary'Address, DCA.Max_FS_Summary_Bytes, Snap.FS_Summary_Len, FS_Sum (1 .. FS_Sum_Len));
+      Set_Field (Snap.Net_Summary'Address, DCA.Max_Net_Summary_Bytes, Snap.Net_Summary_Len, Net_Sum (1 .. Net_Sum_Len));
 
       declare
          Z_Name : constant String := String (Rec.Label (1 .. Rec.Label_Len));
@@ -14598,37 +15157,20 @@ procedure main is
                end if;
                Parent_Id := Sp.Parent_Domain;
                Seg_Id := DP.Path_Segment_Id (Sp.Storage.Segment_Id);
-               --  Optional 32-byte loaned Domain_Create_Meta carrying custom
-               --  caller-chosen Zone label & accent RGB (CTX-002.3).
+               --  Optional 128-byte loaned Domain_Create_Meta carrying custom
+               --  caller-chosen Zone label, accent RGB, child subpath, and
+               --  delegated inbound listen port range (CTX-002.3 / Phase 3B).
                declare
-                  Has_Custom_Meta : Boolean := False;
-                  Custom_Label    : String (1 .. DCA.Max_Label_Bytes) := [others => ' '];
-                  Custom_Len      : Natural range 0 .. DCA.Max_Label_Bytes := 0;
-                  Custom_Accent   : Unsigned_32 := 0;
+                  Has_Custom_Meta    : Boolean := False;
+                  Custom_Label       : String (1 .. DCA.Max_Label_Bytes) := [others => ' '];
+                  Custom_Len         : Natural range 0 .. DCA.Max_Label_Bytes := 0;
+                  Custom_Accent      : Unsigned_32 := 0;
+                  Has_Custom_Subpath : Boolean := False;
+                  Custom_Subpath     : String (1 .. DCA.Max_Sub_Path_Bytes) := [others => ' '];
+                  Custom_Subpath_Len : Natural range 0 .. DCA.Max_Sub_Path_Bytes := 0;
+                  Meta_Listen_First  : Unsigned_16 := 0;
+                  Meta_Listen_Last   : Unsigned_16 := 0;
 
-                  function Slug_Of (S : String) return String is
-                     Out_Buf : String (1 .. S'Length) := [others => '-'];
-                     Out_Len : Natural := 0;
-                  begin
-                     for C of S loop
-                        if C in 'a' .. 'z' | '0' .. '9' then
-                           Out_Len := Out_Len + 1;
-                           Out_Buf (Out_Len) := C;
-                        elsif C in 'A' .. 'Z' then
-                           Out_Len := Out_Len + 1;
-                           Out_Buf (Out_Len) := Character'Val (Character'Pos (C) + 32);
-                        elsif C in ' ' | '-' | '_' and then Out_Len > 0
-                          and then Out_Buf (Out_Len) /= '-'
-                        then
-                           Out_Len := Out_Len + 1;
-                           Out_Buf (Out_Len) := '-';
-                        end if;
-                     end loop;
-                     if Out_Len = 0 then
-                        return "zone";
-                     end if;
-                     return Out_Buf (1 .. Out_Len);
-                  end Slug_Of;
                   function Dom_Tag_Image (Id : DI.Domain_Identity) return String is
                      Img : constant String := Unsigned_64'Image (DI.To_Word (Id));
                   begin
@@ -14652,18 +15194,55 @@ procedure main is
                     (Base          : DP.Domain_Spec;
                      Clamp_To_Base : Boolean) return DP.Domain_Spec
                   is
-                     S       : DP.Domain_Spec := Base;
-                     Req_Net : constant DP.Network_Ceiling :=
-                       (if not Sp.Network.Allow_Network then DP.No_Network_Ceiling
-                        elsif Sp.Network.Allow_LAN_RFC1918 then
-                          (Profile         => DP.Standard_Outbound,
-                           Allow_LAN       => True,
-                           Max_Connections => Base.Envelope.Network.Max_Connections)
-                        else
-                          (Profile         => DP.Public_Web_Only,
-                           Allow_LAN       => False,
-                           Max_Connections => Base.Envelope.Network.Max_Connections));
+                     S              : DP.Domain_Spec := Base;
+                     Req_Listen     : Boolean := False;
+                     Req_Port_First : DP.Port_Number := DP.No_Port;
+                     Req_Port_Last  : DP.Port_Number := DP.No_Port;
+                     Req_Net        : DP.Network_Ceiling;
                   begin
+                     if Sp.Network.Allow_Network and then Sp.Network.Allow_Listen then
+                        if Meta_Listen_First >= 1 and then Meta_Listen_Last >= Meta_Listen_First then
+                           Req_Listen := True;
+                           Req_Port_First := DP.Port_Number (Meta_Listen_First);
+                           Req_Port_Last  := DP.Port_Number (Meta_Listen_Last);
+                        elsif Meta_Listen_First = 0 and then Meta_Listen_Last = 0 then
+                           if Base.Envelope.Network.Allow_Listen then
+                              Req_Listen := True;
+                              Req_Port_First := Base.Envelope.Network.Listen_Port_First;
+                              Req_Port_Last  := Base.Envelope.Network.Listen_Port_Last;
+                           elsif not Clamp_To_Base then
+                              --  Preserve escalation attempt so DP.Can_Spawn_Subdomain denies it.
+                              Req_Listen := True;
+                              Req_Port_First := 1;
+                              Req_Port_Last  := 65535;
+                           end if;
+                        end if;
+                     end if;
+
+                     if not Sp.Network.Allow_Network then
+                        Req_Net := DP.No_Network_Ceiling;
+                     elsif Sp.Network.Allow_LAN_RFC1918 then
+                        Req_Net :=
+                          (Profile           => DP.Standard_Outbound,
+                           Allow_LAN         => True,
+                           Max_Connections   => Base.Envelope.Network.Max_Connections,
+                           Allow_Listen      => Req_Listen,
+                           Listen_Port_First => Req_Port_First,
+                           Listen_Port_Last  => Req_Port_Last);
+                     else
+                        Req_Net :=
+                          (Profile           => DP.Public_Web_Only,
+                           Allow_LAN         => False,
+                           Max_Connections   => Base.Envelope.Network.Max_Connections,
+                           Allow_Listen      => Req_Listen,
+                           Listen_Port_First => Req_Port_First,
+                           Listen_Port_Last  => Req_Port_Last);
+                     end if;
+
+                     if Sp.Headless then
+                        S.Envelope.Allowed_Roles :=
+                          DP.Strip_Desktop_Roles (S.Envelope.Allowed_Roles);
+                     end if;
                      if Sp.Require_Hardware_Key then
                         S.Unlock_Claims.Require_Auth := True;
                         if S.Unlock_Claims.Min_Auth < DP.Hardware_Key then
@@ -14737,6 +15316,7 @@ procedure main is
                               M     : DCA.Domain_Create_Meta with Import, Address => Meta_Addr;
                               L     : constant Natural := Natural (M.Label_Len);
                               Clean : Boolean := L in 1 .. DCA.Max_Label_Bytes;
+                              SL    : constant Natural := Natural (M.Sub_Path_Len);
                            begin
                               if Clean then
                                  for J in 1 .. L loop
@@ -14752,6 +15332,22 @@ procedure main is
                                  Custom_Len := L;
                                  Custom_Accent := M.Accent_RGB and 16#00FF_FFFF#;
                               end if;
+                              if SL in 1 .. DCA.Max_Sub_Path_Bytes then
+                                 declare
+                                    Cand : String (1 .. SL);
+                                 begin
+                                    for J in 1 .. SL loop
+                                       Cand (J) := M.Sub_Path (J);
+                                    end loop;
+                                    if Zone_Config.Safe_Relative_Subpath (Cand) then
+                                       Has_Custom_Subpath := True;
+                                       Custom_Subpath (1 .. SL) := Cand;
+                                       Custom_Subpath_Len := SL;
+                                    end if;
+                                 end;
+                              end if;
+                              Meta_Listen_First := M.Listen_Port_First;
+                              Meta_Listen_Last  := M.Listen_Port_Last;
                            end;
                            CuBit.Memory_Loans.Close_Mapped (Meta_Loan);
                         end if;
@@ -14801,10 +15397,10 @@ procedure main is
                            Raw_Prefix : constant String :=
                              (if Is_Work_Agent then "@system/work"
                               elsif Has_Custom_Meta and then Custom_Len > 0
-                              then "@system/domains/" & Slug_Of (Custom_Label (1 .. Custom_Len))
+                              then "@system/zones/" & Zone_Slug_Of (Custom_Label (1 .. Custom_Len))
                               elsif Tmpl.Loaded and then Tmpl.Home_Len > 0
                               then Tmpl.Home (1 .. Tmpl.Home_Len)
-                              else "@system/domains/user");
+                              else "@system/zones/user");
                            Tmpl_RW : constant String :=
                              (if Tmpl.Loaded and then Tmpl.RW_Len > 0
                               then Tmpl.Extra_RW (1 .. Tmpl.RW_Len) else "");
@@ -14845,7 +15441,7 @@ procedure main is
                                  Extra_RO            => Tmpl_RO,
                                  Include_Personal_RO =>
                                    New_Kind = DP.Autonomous_Agent and then Sp.Storage.Agent_Personal_RO);
-                              FS_Ensure_Dir (Root_Prefix);
+                              FS_Ensure_Path_Tree (Root_Prefix);
                            end;
                         end;
                      end;
@@ -14896,15 +15492,17 @@ procedure main is
                      Parent_Home : constant String := Domain_Home_Of (Parent_Id);
                      Sub_Slug    : constant String :=
                        (if Has_Custom_Meta and then Custom_Len > 0
-                        then Slug_Of (Custom_Label (1 .. Custom_Len)) else "sub");
+                        then Zone_Slug_Of (Custom_Label (1 .. Custom_Len)) else "sub");
                      Sub_Prefix  : constant String :=
-                       (if Req_Spec.Envelope.Storage.Has_Root and then Parent_Home'Length > 0
-                        then Parent_Home & "/" & Sub_Slug & "-" & Dom_Tag_Image (Created.Domain)
-                        else "");
+                       (if not Req_Spec.Envelope.Storage.Has_Root or else Parent_Home'Length = 0
+                        then ""
+                        elsif Has_Custom_Subpath and then Custom_Subpath_Len > 0
+                        then Parent_Home & "/" & Custom_Subpath (1 .. Custom_Subpath_Len)
+                        else Parent_Home & "/" & Sub_Slug & "-" & Dom_Tag_Image (Created.Domain));
                   begin
                      Push_Broker_Ceilings (Created.Domain, Req_Spec, Sub_Prefix);
                      if Sub_Prefix'Length > 0 then
-                        FS_Ensure_Dir (Sub_Prefix);
+                        FS_Ensure_Path_Tree (Sub_Prefix);
                      end if;
                   end;
                   Reply_Domain_Control
@@ -15658,9 +16256,41 @@ begin
                      Discard_Held_Bootstrap (Exited);
                      if Known /= 0 and then Records.Values (Known).Valid then
                         if Records.Values (Known).Domain_Counted then
-                           DR.Note_Process_Delta
-                             (Domains_State, Records.Values (Known).Domain, Increment => False);
-                           Records.Values (Known).Domain_Counted := False;
+                           declare
+                              Exit_Dom : constant DI.Domain_Identity :=
+                                Records.Values (Known).Domain;
+                              Dom_Found : Boolean;
+                              Dom_Rec   : DR.Domain_Record;
+                              Rev_Cnt   : DR.Domain_Count;
+                              use type Domain_ABI.Outcome;
+                              pragma Unreferenced (Rev_Cnt);
+                           begin
+                              DR.Note_Process_Delta
+                                (Domains_State, Exit_Dom, Increment => False);
+                              Records.Values (Known).Domain_Counted := False;
+                              --  Phase 3A: Auto-reap ephemeral shielded app sandboxes
+                              --  when their last process exits.
+                              if Is_Domain_Auto_Reap (Exit_Dom) then
+                                 DR.Lookup (Domains_State, Exit_Dom, Dom_Found, Dom_Rec);
+                                 if Dom_Found and then Dom_Rec.Process_Count = 0 then
+                                    Broadcast_Domain_Lifecycle (DCA.Op_Revoke_Domain, Exit_Dom);
+                                    if H.Valid (PH.Domain_Authority) then
+                                       declare
+                                          Ignore_R : constant Domain_ABI.Outcome :=
+                                            CuBit.Handles.Domains.Revoke
+                                              (PH.Domain_Authority, Exit_Dom);
+                                          pragma Unreferenced (Ignore_R);
+                                       begin
+                                          null;
+                                       end;
+                                    end if;
+                                    DR.Revoke_Subtree (Domains_State, Exit_Dom, Rev_Cnt);
+                                    Clear_Domain_Home (Exit_Dom);
+                                    debugPrint ("procmgr: auto-reaped shielded app domain" &
+                                                Unsigned_64'Image (DI.To_Word (Exit_Dom)) & LF);
+                                 end if;
+                              end if;
+                           end;
                         end if;
                         closeChildHandles
                           (Records.Values (Known).Control, Records.Values (Known).Mailbox);

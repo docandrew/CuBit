@@ -238,11 +238,13 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
             end if;
          end;
       end if;
-      if Scope_Count > 0 then
+      if Scope_Count > 0 or else Decl.Isolation /= No_Isolation then
          Append (Result.Access_Scopes, 16#4343_4143#, 4);
          Append (Result.Access_Scopes, 1, 2);
          Append (Result.Access_Scopes, Unsigned_64 (Scope_Count), 2);
-         Append (Result.Access_Scopes, 0, 8);
+         --  Bytes 8..15: byte 13 = sandbox (0), byte 14 = Zone_Isolation_Kind.
+         Append (Result.Access_Scopes,
+                 Shift_Left (Unsigned_64 (Zone_Isolation_Kind'Enum_Rep (Decl.Isolation)), 48), 8);
          for Item of Scopes (1 .. Scope_Count) loop
             declare
                Mask : Unsigned_64 := 0;

@@ -88,7 +88,9 @@ is
                                  Allow_Write => True, Allow_System_RO => True,
                                  Ephemeral => False, Quota_Bytes => 0),
          Network             => (Profile => DP.Standard_Outbound, Allow_LAN => True,
-                                 Max_Connections => DP.Max_Domain_Connections),
+                                 Max_Connections => DP.Max_Domain_Connections,
+                                 Allow_Listen => True, Listen_Port_First => 1,
+                                 Listen_Port_Last => 65_535),
          Allow_Debug_Observe => True,
          Allow_Subdomains    => True,
          Subdomain_Budget    => DP.Max_Subdomain_Depth),
@@ -120,7 +122,9 @@ is
                                  Allow_Write => True, Allow_System_RO => False,
                                  Ephemeral => True, Quota_Bytes => 0),
          Network             => (Profile => DP.No_Network, Allow_LAN => False,
-                                 Max_Connections => 0),
+                                 Max_Connections => 0, Allow_Listen => False,
+                                 Listen_Port_First => DP.No_Port,
+                                 Listen_Port_Last => DP.No_Port),
          Allow_Debug_Observe => False,
          Allow_Subdomains    => False,
          Subdomain_Budget    => 0),
@@ -147,10 +151,11 @@ is
    function Net_Policy_Of (N : DP.Network_Ceiling) return DCA.Net_Access_Policy is
      (case N.Profile is
          when DP.No_Network => DCA.Net_Offline,
-         when DP.Public_Web_Only | DP.Restricted_CIDR =>
-           (if N.Allow_LAN then DCA.Net_Full else DCA.Net_Web),
-         when DP.Standard_Outbound =>
-           (if N.Allow_LAN then DCA.Net_Full else DCA.Net_Web));
+         when DP.Public_Web_Only | DP.Restricted_CIDR | DP.Standard_Outbound =>
+           (Allow_Network     => True,
+            Allow_LAN_RFC1918 => N.Allow_LAN,
+            Allow_DNS         => True,
+            Allow_Listen      => N.Allow_Listen));
 
    function Make_Label (Text : String) return DCA.Label_Text
    with

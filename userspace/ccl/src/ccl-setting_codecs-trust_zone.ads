@@ -25,10 +25,13 @@ package CCL.Setting_Codecs.Trust_Zone with SPARK_Mode, Pure is
    end record;
    type Zone_Network_Value is (None, Public_Web, Standard);
    type Zone_Connections_Value is range 0 .. 256;
+   type Zone_Port_Value is range 0 .. 65535;
    type Zone_Net_Value is record
       profile : Zone_Network_Value := Zone_Network_Value'First;
       lan : Boolean := False;
       max_conn : Zone_Connections_Value := Zone_Connections_Value'First;
+      listen_first : Zone_Port_Value := Zone_Port_Value'First;
+      listen_last : Zone_Port_Value := Zone_Port_Value'First;
    end record;
    type Zone_Auth_Value is (None, Password, Hardware_Key, Federated_MFA);
    type Zone_Unlock_Value is record
@@ -42,6 +45,7 @@ package CCL.Setting_Codecs.Trust_Zone with SPARK_Mode, Pure is
       label : Text := CuBit.Canonical_Readers.Empty_Text;
       principal : Zone_Principal_Value := Zone_Principal_Value'First;
       template : Boolean := False;
+      default : Boolean := False;
       color : Zone_RGB_Value := (others => <>);
       storage : Zone_Storage_Value := (others => <>);
       network : Zone_Net_Value := (others => <>);

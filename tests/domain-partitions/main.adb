@@ -176,7 +176,12 @@ begin
       Tgt : Domain_Identity;
 
       Net_In  : constant DCA.Net_Ceiling_Spec :=
-        (Domain => D1, Access_Policy => DCA.Net_Web, Max_Connections => 64);
+        (Domain            => D1,
+         Access_Policy     => (Allow_Network => True, Allow_LAN_RFC1918 => True,
+                               Allow_DNS => True, Allow_Listen => True),
+         Max_Connections   => 64,
+         Listen_Port_First => 8000,
+         Listen_Port_Last  => 8090);
       Net_Out : DCA.Net_Ceiling_Spec;
 
       Sec_In  : constant DCA.Secrets_Ceiling_Spec :=
@@ -210,6 +215,7 @@ begin
             Agent_Personal_RO => False,
             Segment_Id        => 16#CAFE_BABE#),
          Shielded             => True,
+         Headless             => True,
          Require_Hardware_Key => True,
          Rank                 => 3,
          Subdomain_Budget     => 5,
@@ -237,15 +243,17 @@ begin
 
       Enc := DCA.Encode_Net_Ceiling (Net_In);
       DCA.Decode_Net_Ceiling (Enc.Words, Enc.Length, Net_Out, OK);
-      Check (OK and then Net_Out = Net_In, "ABI: Net_Ceiling round-trip");
+      Check (OK and then Net_Out = Net_In, "ABI: Net_Ceiling round-trip (with listen ports)");
       Bad_Words := Enc.Words;
-      Bad_Words (2) := Unsigned_64 (Natural'Last) + 1;
+      Bad_Words (2) := Shift_Left (Unsigned_64'(1), 48);
       DCA.Decode_Net_Ceiling (Bad_Words, 3, Net_Out, OK);
-      Check (not OK, "ABI: Net_Ceiling rejects Max_Connections overflow");
+      Check (not OK, "ABI: Net_Ceiling rejects reserved high bits in word 2");
       Bad_Words := Enc.Words;
       Bad_Words (1) := 16#80#;
       DCA.Decode_Net_Ceiling (Bad_Words, 3, Net_Out, OK);
       Check (not OK, "ABI: Net_Ceiling rejects unknown flag bits");
+      Check (DCA.Domain_Create_Meta'Size / 8 = 128,
+             "ABI: Domain_Create_Meta is exactly 128 bytes");
 
       Enc := DCA.Encode_Secrets_Ceiling (Sec_In);
       DCA.Decode_Secrets_Ceiling (Enc.Words, Enc.Length, Sec_Out, OK);

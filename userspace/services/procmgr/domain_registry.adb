@@ -704,6 +704,9 @@ is
                if Rec.Spec.Envelope.Network.Allow_LAN then
                   Flags := Flags or DCA.TM_Flag_Allow_LAN;
                end if;
+               if Rec.Spec.Envelope.Allowed_Roles (DP.Role_Desktop) then
+                  Flags := Flags or DCA.TM_Flag_Allow_Desktop;
+               end if;
                Entries (N) :=
                  (Domain_Word   => DI.To_Word (Rec.Identity),
                   Parent_Word   => DI.To_Word (Rec.Parent),

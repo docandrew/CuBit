@@ -84,15 +84,16 @@ package CuBit.Launching is
    Maximum_Parameter_Bytes : constant := 1_024;
 
    procedure Launch
-     (Through   : Launcher;
-      Program   : String;
-      Arguments : CuBit.Launch_Arguments.Block;
-      Grants    : CuBit.Launch_Grants.Bytes;
-      Started   : out Child;
-      Result    : out Launch_Result;
-      Failure   : out CuBit.Launch_Arguments.Launch_Failure;
-      Rings     : CuBit.Outlet_Rings.Table := (others => <>);
-      Parameters : String := "")
+     (Through       : Launcher;
+      Program       : String;
+      Arguments     : CuBit.Launch_Arguments.Block;
+      Grants        : CuBit.Launch_Grants.Bytes;
+      Started       : out Child;
+      Result        : out Launch_Result;
+      Failure       : out CuBit.Launch_Arguments.Launch_Failure;
+      Rings         : CuBit.Outlet_Rings.Table := (others => <>);
+      Parameters    : String := "";
+      Target_Domain : Unsigned_64 := 0)
    with Pre => Program'Length in 1 .. CuBit.Launch_Arguments.Maximum_Name_Bytes
                and then Arguments'Length <= CuBit.Launch_Arguments.Maximum_Block_Bytes
                and then Grants'Length <= CuBit.Launch_Grants.Maximum_Bytes

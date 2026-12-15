@@ -89,7 +89,9 @@ procedure Main is
             TP.Policy_Auth_Value, TZ.Zone_Network_Value, TZ.Zone_Auth_Value,
             TZ.Zone_Principal_Value;
 
-   package Name_Edits is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => 24);
+   package Name_Edits    is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => 24);
+   package Subpath_Edits is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => DCA.Max_Sub_Path_Bytes);
+   package Port_Edits    is new CuBit.UI.Line_Edits (MAX_TEXT_LENGTH => 15);
 
    INITIAL_WIDTH    : constant Positive := 1_080;
    INITIAL_HEIGHT   : constant Positive := 690;
@@ -143,18 +145,18 @@ procedure Main is
    CMD_TIDY_MAP       : constant Natural := 23;
 
    --  Aliased menu bar & item captions for CuBit.UI.Menus.
-   M_ROOMS_LBL    : aliased constant String := "Rooms";
+   M_ROOMS_LBL    : aliased constant String := "Zones";
    M_VIEW_LBL     : aliased constant String := "View";
    M_MAP_LBL      : aliased constant String := "Map";
-   MI_NEW_LBL     : aliased constant String := "New Room...";
-   MI_PAUSE_LBL   : aliased constant String := "Pause Room";
-   MI_RESUME_LBL  : aliased constant String := "Resume Room";
-   MI_REMOVE_LBL  : aliased constant String := "Remove Room...";
+   MI_NEW_LBL     : aliased constant String := "New Zone...";
+   MI_PAUSE_LBL   : aliased constant String := "Pause Zone";
+   MI_RESUME_LBL  : aliased constant String := "Resume Zone";
+   MI_REMOVE_LBL  : aliased constant String := "Remove Zone...";
    MI_COPY_LBL    : aliased constant String := "Copy Declarative Config";
-   MI_REFRESH_LBL : aliased constant String := "Refresh Rooms";
+   MI_REFRESH_LBL : aliased constant String := "Refresh Zones";
    MI_CLOSE_LBL   : aliased constant String := "Close";
-   MI_MAP_LBL     : aliased constant String := "Room Map";
-   MI_LIST_LBL    : aliased constant String := "Rooms List";
+   MI_MAP_LBL     : aliased constant String := "Zone Map";
+   MI_LIST_LBL    : aliased constant String := "Zones List";
    MI_CONFIG_LBL  : aliased constant String := "Declarative Config";
    MI_VENN_LBL    : aliased constant String := "Show Boundaries";
    MI_AUDIT_LBL   : aliased constant String := "Live Audit Log";
@@ -182,7 +184,11 @@ procedure Main is
    CTL_WIPE_CANCEL    : constant CuBit.UI.Controls.Control_ID := 31;
    CTL_TMPL_FIRST     : constant CuBit.UI.Controls.Control_ID := 40; -- 40..48
    MODAL_WHEEL_ID     : constant B.Widget_Id := 49;
-   Modal_Tree         : B.Tree (Capacity => 64, Text_Capacity => 2_048);
+   Modal_Tree         : B.Tree (Capacity => 80, Text_Capacity => 3_072);
+   CTL_MODAL_HEADLESS : constant CuBit.UI.Controls.Control_ID := 50;
+   CTL_MODAL_READONLY : constant CuBit.UI.Controls.Control_ID := 51;
+   CTL_MODAL_SUBPATH  : constant CuBit.UI.Controls.Control_ID := 52;
+   CTL_MODAL_PORT     : constant CuBit.UI.Controls.Control_ID := 53;
 
    CTL_TREE_FIRST     : constant CuBit.UI.Controls.Control_ID := 100; -- 100..131
    CTL_ROOM_FIRST     : constant CuBit.UI.Controls.Control_ID := 200; -- 200..231
@@ -257,9 +263,13 @@ procedure Main is
    Policy_Text         : String (1 .. 32) := [others => ' '];
    Policy_Len          : Natural range 0 .. 32 := 0;
 
+   type Modal_Focus_Field is (Focus_Name, Focus_Subpath, Focus_Port);
    --  Modal state (+ New Zone with RGB Color Wheel & Wipe Confirm).
    Active_Modal    : Modal_Mode := No_Modal;
+   Modal_Focus     : Modal_Focus_Field := Focus_Name;
    Modal_Name      : Name_Edits.Edit_State;
+   Modal_Subpath   : Subpath_Edits.Edit_State;
+   Modal_Port      : Port_Edits.Edit_State;
    Modal_Tmpl_Idx  : Natural := 0;  --  0 = Custom, 1..Template_Count = config template
    Modal_Hue       : CW.Hue_Degree := 175;
    Modal_Sat       : CW.Byte_Level := 233;
@@ -271,6 +281,8 @@ procedure Main is
    Modal_Ephemeral : Boolean := False;
    Modal_HWKey     : Boolean := False;
    Modal_Subdomain : Boolean := False;
+   Modal_Headless  : Boolean := False;
+   Modal_Read_Only : Boolean := False;
    Modal_Principal : DCA.Wire_Principal_Kind := DCA.Principal_Standard_User;
    Modal_Rank      : DCA.Wire_Rank := 0;
    Modal_Budget    : DCA.Wire_Subdomain_Depth := 2;
@@ -828,7 +840,12 @@ procedure Main is
          return;
       end if;
       Name_Edits.Initialize (Modal_Name, "", Accepted);
+      Subpath_Edits.Initialize (Modal_Subpath, "", Accepted);
+      Port_Edits.Initialize (Modal_Port, "", Accepted);
+      Modal_Focus := Focus_Name;
       Modal_Subdomain := False;
+      Modal_Headless := False;
+      Modal_Read_Only := False;
       if Template_Count > 0 then
          Apply_Template_To_Modal (1);
       else
@@ -837,14 +854,84 @@ procedure Main is
       Active_Modal := New_Zone_Modal;
    end Open_New_Zone_Modal;
 
+   procedure Parse_Port_Range
+     (Text  : String;
+      First : out Unsigned_16;
+      Last  : out Unsigned_16;
+      Valid : out Boolean)
+   is
+      Dash : Natural := 0;
+      function Parse_One (S : String; Val : out Unsigned_16) return Boolean is
+         Acc : Unsigned_32 := 0;
+      begin
+         Val := 0;
+         if S'Length = 0 or else S'Length > 5 then
+            return False;
+         end if;
+         for C of S loop
+            if C not in '0' .. '9' then
+               return False;
+            end if;
+            Acc := Acc * 10 + Unsigned_32 (Character'Pos (C) - Character'Pos ('0'));
+            if Acc > 65_535 then
+               return False;
+            end if;
+         end loop;
+         if Acc = 0 then
+            return False;
+         end if;
+         Val := Unsigned_16 (Acc);
+         return True;
+      end Parse_One;
+   begin
+      First := 0;
+      Last  := 0;
+      Valid := True;
+      if Text'Length = 0 then
+         return;
+      end if;
+      for I in Text'Range loop
+         if Text (I) = '-' then
+            if Dash /= 0 then
+               Valid := False;
+               return;
+            end if;
+            Dash := I;
+         end if;
+      end loop;
+      if Dash = 0 then
+         if Parse_One (Text, First) then
+            Last := First;
+         else
+            Valid := False;
+         end if;
+      elsif Dash = Text'First or else Dash = Text'Last then
+         Valid := False;
+      else
+         if not Parse_One (Text (Text'First .. Dash - 1), First)
+           or else not Parse_One (Text (Dash + 1 .. Text'Last), Last)
+           or else First > Last
+         then
+            First := 0;
+            Last := 0;
+            Valid := False;
+         end if;
+      end if;
+   end Parse_Port_Range;
+
    procedure Execute_Create_Zone is
-      Name_Str : constant String := Name_Edits.Content (Modal_Name);
-      Parent_D : DI.Domain_Identity := DI.No_Domain;
-      Net_Pol  : DCA.Net_Access_Policy := DCA.Net_Full;
-      Sp       : DCA.Spawn_Sub_Spec;
-      Enc      : DCA.Encoded_Control;
-      Msg      : Message;
-      Tag      : MessageTag;
+      Name_Str   : constant String := Name_Edits.Content (Modal_Name);
+      Sub_Str    : constant String := Subpath_Edits.Content (Modal_Subpath);
+      Port_Str   : constant String := Port_Edits.Content (Modal_Port);
+      Port_First : Unsigned_16 := 0;
+      Port_Last  : Unsigned_16 := 0;
+      Port_OK    : Boolean := True;
+      Parent_D   : DI.Domain_Identity := DI.No_Domain;
+      Net_Pol    : DCA.Net_Access_Policy := DCA.Net_Full;
+      Sp         : DCA.Spawn_Sub_Spec;
+      Enc        : DCA.Encoded_Control;
+      Msg        : Message;
+      Tag        : MessageTag;
    begin
       if not Has_Control or else not Loan_Ready then
          Set_Status ("domain-control endpoint unavailable.");
@@ -854,6 +941,14 @@ procedure Main is
       if Name_Str'Length = 0 then
          Set_Status ("Please enter a Zone name before creating.");
          return;
+      end if;
+
+      if Modal_Net_Mode /= 0 and then Port_Str'Length > 0 then
+         Parse_Port_Range (Port_Str, Port_First, Port_Last, Port_OK);
+         if not Port_OK then
+            Set_Status ("Invalid listen port: use a number (e.g. 8080) or range (8000-8090).");
+            return;
+         end if;
       end if;
 
       if Modal_Subdomain and then Selected_Zone_Valid
@@ -867,6 +962,9 @@ procedure Main is
          when 1      => Net_Pol := DCA.Net_Web;
          when others => Net_Pol := DCA.Net_Full;
       end case;
+      if Port_First > 0 and then Net_Pol.Allow_Network then
+         Net_Pol.Allow_Listen := True;
+      end if;
 
       Next_Seg_Id := Next_Seg_Id + 1;
       Sp :=
@@ -875,13 +973,14 @@ procedure Main is
          Network              => Net_Pol,
          Storage              =>
            (Has_Root          => True,
-            Allow_Write       => True,
+            Allow_Write       => not Modal_Read_Only,
             Allow_System_RO   => Modal_Net_Mode /= 0 or else not Modal_Shielded,
             Ephemeral         => Modal_Ephemeral,
             Agent_Work_Scope  => False,
             Agent_Personal_RO => False,
             Segment_Id        => Next_Seg_Id),
          Shielded             => Modal_Shielded,
+         Headless             => Modal_Headless,
          Require_Hardware_Key => Modal_HWKey,
          Rank                 => Modal_Rank,
          Subdomain_Budget     => Modal_Budget);
@@ -892,6 +991,8 @@ procedure Main is
       declare
          Meta : DCA.Domain_Create_Meta with Import, Address => Loan_Buf.Base;
          N    : constant Natural := Natural'Min (Name_Str'Length, DCA.Max_Label_Bytes);
+         SN   : constant Natural :=
+           (if Modal_Subdomain then Natural'Min (Sub_Str'Length, DCA.Max_Sub_Path_Bytes) else 0);
       begin
          Meta := (others => <>);
          Meta.Accent_RGB := Unsigned_32 (CW.HSV_To_RGB (Modal_Hue, Modal_Sat, Modal_Val));
@@ -899,6 +1000,12 @@ procedure Main is
          for J in 1 .. N loop
             Meta.Label (J) := Name_Str (Name_Str'First + J - 1);
          end loop;
+         Meta.Sub_Path_Len := Unsigned_8 (SN);
+         for J in 1 .. SN loop
+            Meta.Sub_Path (J) := Sub_Str (Sub_Str'First + J - 1);
+         end loop;
+         Meta.Listen_Port_First := Port_First;
+         Meta.Listen_Port_Last  := Port_Last;
       end;
 
       Tag := CuBit.Memory_Loans.Call_Lending
@@ -964,7 +1071,7 @@ procedure Main is
    procedure Execute_Wipe_Zone is
       Target_Word : constant Unsigned_64 := Wipe_Target_Word;
       Lbl         : constant String :=
-        (if Wipe_Target_Len > 0 then Wipe_Target_Label (1 .. Wipe_Target_Len) else "Room");
+        (if Wipe_Target_Len > 0 then Wipe_Target_Label (1 .. Wipe_Target_Len) else "Zone");
    begin
       Active_Modal := No_Modal; Wipe_Target_Word := 0; Wipe_Target_Len := 0;
       if not Has_Control or else Target_Word = 0 or else Target_Word = DI.To_Word (DI.System_Domain) then
@@ -1075,7 +1182,7 @@ procedure Main is
         Escape_CCL_String
           ((if Z.Storage_Root_Len > 0
             then Z.Storage_Root (1 .. Z.Storage_Root_Len)
-            else "@system/domains/" & Slug));
+            else "@system/zones/" & Slug));
       NL   : constant String := [1 => LF];
    begin
       return
@@ -1100,7 +1207,7 @@ procedure Main is
       Outcome : CuBit.UI.Clipboard.Outcome;
    begin
       if not Selected_Zone_Valid then
-         Set_Status ("Select a room to copy its declarative config.");
+         Set_Status ("Select a zone to copy its declarative config.");
          return;
       end if;
       CuBit.UI.Clipboard.Copy_Text
@@ -1214,7 +1321,7 @@ procedure Main is
          when CMD_REFRESH      =>
             Refresh_Zones;
             Poll_Audit_Log;
-            Set_Status ("Refreshed " & M.Format_Natural (Zone_Count) & " rooms.");
+            Set_Status ("Refreshed " & M.Format_Natural (Zone_Count) & " zones.");
          when CMD_CLOSE_APP    => Running := False;
          when CMD_VIEW_MAP     => Current_View := Floorplan_View;
          when CMD_VIEW_LIST    => Current_View := Tree_View;
@@ -1234,7 +1341,7 @@ procedure Main is
          when CMD_TIDY_MAP     =>
             if Current_View = Floorplan_View then
                Reset_Tidy_Layout;
-               Set_Status ("Arranged rooms.");
+               Set_Status ("Arranged zones.");
             end if;
          when others           => null;
       end case;
@@ -1644,7 +1751,7 @@ procedure Main is
       B.Clear (Modal_Tree);
       B.Begin_Modal
         (Modal_Tree,
-         "Technical Details - " & (if Selected_Zone_Valid then Zone_Label_Of (Selected_Idx) else "Room"),
+         "Technical Details - " & (if Selected_Zone_Valid then Zone_Label_Of (Selected_Idx) else "Zone"),
          Min_Width => 580, Spacing => Metrics.Space_S);
          if Selected_Zone_Valid then
             declare
@@ -1674,7 +1781,7 @@ procedure Main is
                   B.Add_Label (Modal_Tree, "Filesystem Ceiling, Aliases & Policy", B.Heading_Text);
                   B.Add_Label (Modal_Tree,
                                (if Z.FS_Summary_Len > 0 then Z.FS_Summary (1 .. Z.FS_Summary_Len)
-                                else "Standard room ceiling"), B.Code_Text, Fill => True);
+                                else "Standard zone ceiling"), B.Code_Text, Fill => True);
                   B.Add_Label (Modal_Tree, "Aliases: @zone=" & Root_Str & "  @system=boot volume",
                                B.Code_Text, Fill => True);
                   B.Add_Label (Modal_Tree,
@@ -1705,7 +1812,7 @@ procedure Main is
         and then Zones (Selected_Idx).Subdomain_Budget > 0;
    begin
       B.Clear (Modal_Tree);
-      B.Begin_Modal (Modal_Tree, "Create a New Room", Min_Width => 500, Spacing => Metrics.Space_S);
+      B.Begin_Modal (Modal_Tree, "Create a New Zone", Min_Width => 520, Spacing => Metrics.Space_S);
          B.Add_Label (Modal_Tree, "Start from a preset:", B.Muted_Text);
          B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
             for T_I in 1 .. Natural'Min (Template_Count, 4) loop
@@ -1717,7 +1824,7 @@ procedure Main is
          B.End_Box (Modal_Tree);
 
          B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
-            B.Add_Label (Modal_Tree, "Room name:");
+            B.Add_Label (Modal_Tree, "Zone name:");
             B.Add_Block (Modal_Tree, CTL_MODAL_NAME,
                          B.Expand_Hint (Minimum => 200, Preferred => 360),
                          B.Fixed_Hint (Metrics.Default_Input_Height));
@@ -1737,18 +1844,38 @@ procedure Main is
             B.Add_Radio (Modal_Tree, "Full network", Modal_Net_Mode = 2, CTL_MODAL_NET_LAN);
          B.End_Box (Modal_Tree);
 
-         B.Add_Checkbox (Modal_Tree, "Extra isolation (hardware-shielded room)", Modal_Shielded, CTL_MODAL_SHIELD);
+         if Modal_Net_Mode /= 0 then
+            B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
+               B.Add_Label (Modal_Tree, "Listen port:");
+               B.Add_Block (Modal_Tree, CTL_MODAL_PORT,
+                            B.Expand_Hint (Minimum => 200, Preferred => 360),
+                            B.Fixed_Hint (Metrics.Default_Input_Height));
+            B.End_Box (Modal_Tree);
+         end if;
+
+         B.Add_Checkbox (Modal_Tree, "Extra isolation (hardware-shielded zone)", Modal_Shielded, CTL_MODAL_SHIELD);
+         B.Add_Checkbox (Modal_Tree, "Headless service / share (no desktop UI)", Modal_Headless, CTL_MODAL_HEADLESS);
+         B.Add_Checkbox (Modal_Tree, "Read-only storage (no writes)", Modal_Read_Only, CTL_MODAL_READONLY);
          B.Add_Checkbox (Modal_Tree, "Clear files automatically when closed", Modal_Ephemeral, CTL_MODAL_EPHEM);
          B.Add_Checkbox (Modal_Tree, "Require security key to unlock", Modal_HWKey, CTL_MODAL_HWKEY);
          B.Add_Checkbox (Modal_Tree,
                          (if Can_Sub then "Place inside " & Zone_Label_Of (Selected_Idx)
-                          else "Create as a top-level room"),
+                          else "Create as a top-level zone"),
                          Modal_Subdomain, CTL_MODAL_SUBDOM, Enabled => Can_Sub);
+
+         if Modal_Subdomain and then Can_Sub then
+            B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
+               B.Add_Label (Modal_Tree, "Sub-folder:");
+               B.Add_Block (Modal_Tree, CTL_MODAL_SUBPATH,
+                            B.Expand_Hint (Minimum => 200, Preferred => 360),
+                            B.Fixed_Hint (Metrics.Default_Input_Height));
+            B.End_Box (Modal_Tree);
+         end if;
 
          B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
             B.Add_Glue (Modal_Tree);
             BR.Add_Button (Modal_Tree, "Cancel", CTL_MODAL_CANCEL, Shortcut => +Keys.Escape);
-            BR.Add_Button (Modal_Tree, "Create Room", CTL_MODAL_CREATE,
+            BR.Add_Button (Modal_Tree, "Create Zone", CTL_MODAL_CREATE,
                            Tone => B.Button_Accent, Shortcut => +Keys.Enter);
          B.End_Box (Modal_Tree);
       B.End_Box (Modal_Tree);
@@ -1761,10 +1888,32 @@ procedure Main is
         (C, Field_R, Colors, Name_Edits.Content (Modal_Name),
          Name_Edits.Cursor (Modal_Name) - 1,
          Name_Edits.Selection_First (Modal_Name) - 1,
-         Name_Edits.Selection_Last (Modal_Name) - 1, focused => True, hot => False,
-         placeholder => "e.g. Work or Banking");
+         Name_Edits.Selection_Last (Modal_Name) - 1, focused => Modal_Focus = Focus_Name, hot => False,
+         placeholder => "e.g. Work or Blog");
       Last_Wheel_R := B.Bounds (Modal_Tree, MODAL_WHEEL_ID);
       CW.Draw (C, Last_Wheel_R, Colors, Modal_Hue, Modal_Sat, Modal_Val);
+      if Modal_Net_Mode /= 0 then
+         Field_R := B.Bounds (Modal_Tree, CTL_MODAL_PORT);
+         CuBit.UI.Controls.Add (Controls, CTL_MODAL_PORT, Field_R, Mod_R, CuBit.UI.Pointer_Text);
+         CuBit.UI.Draw_Text_Edit_Field
+           (C, Field_R, Colors, Port_Edits.Content (Modal_Port),
+            Port_Edits.Cursor (Modal_Port) - 1,
+            Port_Edits.Selection_First (Modal_Port) - 1,
+            Port_Edits.Selection_Last (Modal_Port) - 1,
+            focused => Modal_Focus = Focus_Port, hot => False,
+            placeholder => "Optional: e.g. 8080 or 8000-8090");
+      end if;
+      if Modal_Subdomain and then Can_Sub then
+         Field_R := B.Bounds (Modal_Tree, CTL_MODAL_SUBPATH);
+         CuBit.UI.Controls.Add (Controls, CTL_MODAL_SUBPATH, Field_R, Mod_R, CuBit.UI.Pointer_Text);
+         CuBit.UI.Draw_Text_Edit_Field
+           (C, Field_R, Colors, Subpath_Edits.Content (Modal_Subpath),
+            Subpath_Edits.Cursor (Modal_Subpath) - 1,
+            Subpath_Edits.Selection_First (Modal_Subpath) - 1,
+            Subpath_Edits.Selection_Last (Modal_Subpath) - 1,
+            focused => Modal_Focus = Focus_Subpath, hot => False,
+            placeholder => "Optional: e.g. Shared/Dave or Blog/public");
+      end if;
    end Render_New_Zone_Modal;
 
    procedure Render_Wipe_Modal
@@ -1772,16 +1921,16 @@ procedure Main is
    is
       Mod_R : CuBit.UI.Rect;
       Lbl   : constant String :=
-        (if Wipe_Target_Len > 0 then Wipe_Target_Label (1 .. Wipe_Target_Len) else "Room");
+        (if Wipe_Target_Len > 0 then Wipe_Target_Label (1 .. Wipe_Target_Len) else "Zone");
    begin
       B.Clear (Modal_Tree);
-      B.Begin_Modal (Modal_Tree, "Remove Room?", Danger => True, Min_Width => 400);
+      B.Begin_Modal (Modal_Tree, "Remove Zone?", Danger => True, Min_Width => 400);
          B.Add_Wrapping_Label (Modal_Tree, "Close and remove """ & Lbl & """?");
-         B.Add_Wrapping_Label (Modal_Tree, "Any apps running inside this room will be closed.", B.Muted_Text);
+         B.Add_Wrapping_Label (Modal_Tree, "Any apps running inside this zone will be closed.", B.Muted_Text);
          B.Begin_Row (Modal_Tree, Spacing => Metrics.Space_M, Width_Growth => B.Fill);
             B.Add_Glue (Modal_Tree);
             BR.Add_Button (Modal_Tree, "Cancel", CTL_WIPE_CANCEL, Shortcut => +Keys.Escape);
-            BR.Add_Button (Modal_Tree, "Remove Room", CTL_WIPE_CONFIRM,
+            BR.Add_Button (Modal_Tree, "Remove Zone", CTL_WIPE_CONFIRM,
                            Tone => B.Button_Danger, Shortcut => +Keys.Enter);
          B.End_Box (Modal_Tree);
       B.End_Box (Modal_Tree);
@@ -1856,8 +2005,8 @@ procedure Main is
             TX := TX + Btn_W + Gap;
          end Push_Vec;
       begin
-         Push_Stock (CTL_NEW_ZONE, Icons.Add, "New Room", +Keys.N, KC.Accent, Enabled => Has_Control);
-         Push_Stock (CTL_REFRESH, Icons.Refresh, "Refresh Rooms", +Keys.F5);
+         Push_Stock (CTL_NEW_ZONE, Icons.Add, "New Zone", +Keys.N, KC.Accent, Enabled => Has_Control);
+         Push_Stock (CTL_REFRESH, Icons.Refresh, "Refresh Zones", +Keys.F5);
          TX := TX + 4;
          Draw_Tool_Divider (C, TX, TY + 2, Btn_H - 4, Colors);
          TX := TX + 8;
@@ -1895,7 +2044,7 @@ procedure Main is
                CuBit.UI.Widgets.Segmented_Control
                  (C, UI, Controls, CTL_VIEW_FLOORPLAN, (Right_X, TY, Seg_W, Btn_H), Tool_R, Colors,
                   Seg_Labels, View_Idx, View_Changed);
-               Tips.Set (Tip_Table, CTL_VIEW_FLOORPLAN, "Room Map", Hint => +Keys.F);
+               Tips.Set (Tip_Table, CTL_VIEW_FLOORPLAN, "Zone Map", Hint => +Keys.F);
                Tips.Set (Tip_Table, CTL_VIEW_TREE, "Rooms List", Hint => +Keys.T);
                Tips.Set (Tip_Table, CTL_VIEW_CCL, "Declarative Config", Hint => +Keys.C);
                if View_Changed and then View_Idx <= View_Mode'Pos (View_Mode'Last) then
@@ -2010,8 +2159,8 @@ procedure Main is
          Clip   : CuBit.UI.Canvas;
          Title  : constant String :=
            (case Current_View is
-               when Floorplan_View => "Room Map (" & M.Format_Natural (Zone_Count) & " rooms) - Drag to pan or rearrange",
-               when Tree_View      => "Rooms Overview (" & M.Format_Natural (Zone_Count) & " active)",
+               when Floorplan_View => "Zone Map (" & M.Format_Natural (Zone_Count) & " zones) - Drag to pan or rearrange",
+               when Tree_View      => "Zones Overview (" & M.Format_Natural (Zone_Count) & " active)",
                when CCL_View       => "Declarative Config");
       begin
          CuBit.UI.Widgets.Group_Box (C, Center_R, Colors, Title, Mid_In, padding => 6);
@@ -2059,7 +2208,7 @@ procedure Main is
                end if;
                CuBit.UI.Fill_Vertical_Gradient (Clip, Hdr_R, Hdr_Top, Hdr_Bot);
                CuBit.UI.Fill_Rect (Clip, (Hdr_R.x, Hdr_R.y + Hdr_R.h - 1, Hdr_R.w, 1), Colors.edge);
-               Put_UI (Clip, X_Room + 8, Hdr_R.y + (Hdr_H - Text_H) / 2, (if Col_Room > 12 then Col_Room - 12 else 0), "Room", Colors.text, Hdr_Top);
+               Put_UI (Clip, X_Room + 8, Hdr_R.y + (Hdr_H - Text_H) / 2, (if Col_Room > 12 then Col_Room - 12 else 0), "Zone", Colors.text, Hdr_Top);
                Put_UI (Clip, X_Acc + 8, Hdr_R.y + (Hdr_H - Text_H) / 2, (if Col_Acc > 12 then Col_Acc - 12 else 0), "Access", Colors.text, Hdr_Top);
                Put_UI (Clip, X_Net + 8, Hdr_R.y + (Hdr_H - Text_H) / 2, (if Col_Net > 12 then Col_Net - 12 else 0), "Network", Colors.text, Hdr_Top);
                declare
@@ -2130,7 +2279,7 @@ procedure Main is
                Put_UI (Clip, Hdr_R.x + 8, Hdr_R.y + (Hdr_H - CuBit.UI.UI_Text_Height) / 2,
                        (if Hdr_R.w > Copy_W + 24 then Hdr_R.w - Copy_W - 24 else 40),
                        (if Selected_Zone_Valid then "trust.zone." & Zone_Slug (Zone_Label_Of (Selected_Idx))
-                        else "Select a room to inspect its declarative config"), Colors.text, Hdr_Top);
+                        else "Select a zone to inspect its declarative config"), Colors.text, Hdr_Top);
                if Selected_Zone_Valid and then Hdr_R.w > Copy_W + 16 then
                   CuBit.UI.Widgets.Button
                     (C, UI, Controls, CTL_COPY_CCL,
@@ -2196,7 +2345,7 @@ procedure Main is
                      Draw_Raised_Box (Clip, FR, Colors);
                      CuBit.UI.Draw_Emphasis_Text_Transparent (Clip, FR.x + 8, FY, "CCL Console CLI:", Colors.text);
                      FY := FY + CuBit.UI.UI_Text_Height + 2;
-                     Put_Code (Clip, FR.x + 8, FY, FR.w - 16, "zones | zone ""Owner"" | zone-export ""Work""", Colors.muted, Colors.face);
+                     Put_Code (Clip, FR.x + 8, FY, FR.w - 16, "zones | zone ""Home"" | zone-export ""Home""", Colors.muted, Colors.face);
                      Put_Code (Clip, FR.x + 8, FY + Code_H, FR.w - 16, "zone-create ""Ingress"" web shielded | zone-wipe", Colors.muted, Colors.face);
                   end;
                end if;
@@ -2223,7 +2372,7 @@ procedure Main is
          end Draw_Info_Card;
       begin
          CuBit.UI.Widgets.Group_Box
-           (C, Right_R, Colors, (if Selected_Zone_Valid then Zone_Label_Of (Selected_Idx) else "Room"), Right_In, padding => 8);
+           (C, Right_R, Colors, (if Selected_Zone_Valid then Zone_Label_Of (Selected_Idx) else "Zone"), Right_In, padding => 8);
          Y := Right_In.y;
          Tight := Right_In.h < 330;
          Card_H := (if Tight then 38 else 44);
@@ -2289,7 +2438,7 @@ procedure Main is
                      end if;
                      if Z.Proc_Count = 0 then
                         Put_UI (W_Clip, Well_R.x + 8, PY, (if Inner_W > 12 then Inner_W - 12 else 0),
-                                "No apps open in this room.", Colors.muted, Colors.field);
+                                "No apps open in this zone.", Colors.muted, Colors.field);
                      else
                         for P in Procs_Scroll + 1 .. Z.Proc_Count loop
                            exit when PY + Text_H > Well_R.y + Well_R.h - 2;
@@ -2310,7 +2459,7 @@ procedure Main is
                end;
             end;
          else
-            CuBit.UI.Widgets.Label (C, (Right_In.x, Y, Right_In.w, 22), Colors, "Select a room to inspect.", muted => True);
+            CuBit.UI.Widgets.Label (C, (Right_In.x, Y, Right_In.w, 22), Colors, "Select a zone to inspect.", muted => True);
          end if;
       end;
 
@@ -2444,9 +2593,19 @@ procedure Main is
          end if;
          if Event.payload0 in 32 .. 126 then
             declare
-               Changed : Boolean;
+               Changed : Boolean := False;
+               Ch      : constant Character := Character'Val (Event.payload0);
             begin
-               Name_Edits.Insert (Modal_Name, [1 => Character'Val (Event.payload0)], Changed);
+               case Modal_Focus is
+                  when Focus_Name =>
+                     Name_Edits.Insert (Modal_Name, [1 => Ch], Changed);
+                  when Focus_Subpath =>
+                     Subpath_Edits.Insert (Modal_Subpath, [1 => Ch], Changed);
+                  when Focus_Port =>
+                     if Ch in '0' .. '9' | '-' then
+                        Port_Edits.Insert (Modal_Port, [1 => Ch], Changed);
+                     end if;
+               end case;
                if Changed then Dirty := CuBit.UI.App.Full_Rect (Win_Arg); end if;
             end;
          end if;
@@ -2481,21 +2640,78 @@ procedure Main is
                declare
                   Shift_Held : constant Boolean := Chord.Modifiers (Keys.Shift);
                   Ctrl_Held  : constant Boolean := Chord.Modifiers (Keys.Ctrl);
+                  Can_Sub_F  : constant Boolean :=
+                    Modal_Subdomain and then Selected_Zone_Valid
+                    and then not M.Is_System_Zone (Zones (Selected_Idx))
+                    and then Zones (Selected_Idx).Subdomain_Budget > 0;
+                  Can_Port_F : constant Boolean := Modal_Net_Mode /= 0;
                begin
-                  if Ctrl_Held and then Pressed = Keys.A then
-                     Name_Edits.Select_All (Modal_Name);
+                  if Pressed = Keys.Tab then
+                     if Shift_Held then
+                        case Modal_Focus is
+                           when Focus_Name    => Modal_Focus := (if Can_Sub_F then Focus_Subpath elsif Can_Port_F then Focus_Port else Focus_Name);
+                           when Focus_Port    => Modal_Focus := Focus_Name;
+                           when Focus_Subpath => Modal_Focus := (if Can_Port_F then Focus_Port else Focus_Name);
+                        end case;
+                     else
+                        case Modal_Focus is
+                           when Focus_Name    => Modal_Focus := (if Can_Port_F then Focus_Port elsif Can_Sub_F then Focus_Subpath else Focus_Name);
+                           when Focus_Port    => Modal_Focus := (if Can_Sub_F then Focus_Subpath else Focus_Name);
+                           when Focus_Subpath => Modal_Focus := Focus_Name;
+                        end case;
+                     end if;
+                  elsif Ctrl_Held and then Pressed = Keys.A then
+                     case Modal_Focus is
+                        when Focus_Name    => Name_Edits.Select_All (Modal_Name);
+                        when Focus_Subpath => Subpath_Edits.Select_All (Modal_Subpath);
+                        when Focus_Port    => Port_Edits.Select_All (Modal_Port);
+                     end case;
                   else
                      case Pressed is
                         when Keys.Escape    => Active_Modal := No_Modal;
                         when Keys.Enter     => Execute_Create_Zone;
-                        when Keys.Backspace => Name_Edits.Backspace (Modal_Name, Changed);
-                        when Keys.Delete    => Name_Edits.Delete_Forward (Modal_Name, Changed);
+                        when Keys.Backspace =>
+                           case Modal_Focus is
+                              when Focus_Name    => Name_Edits.Backspace (Modal_Name, Changed);
+                              when Focus_Subpath => Subpath_Edits.Backspace (Modal_Subpath, Changed);
+                              when Focus_Port    => Port_Edits.Backspace (Modal_Port, Changed);
+                           end case;
+                        when Keys.Delete    =>
+                           case Modal_Focus is
+                              when Focus_Name    => Name_Edits.Delete_Forward (Modal_Name, Changed);
+                              when Focus_Subpath => Subpath_Edits.Delete_Forward (Modal_Subpath, Changed);
+                              when Focus_Port    => Port_Edits.Delete_Forward (Modal_Port, Changed);
+                           end case;
                         when Keys.Left      =>
-                           Name_Edits.Move (Modal_Name, (if Ctrl_Held then Name_Edits.Move_Word_Left else Name_Edits.Move_Left), Extend_Selection => Shift_Held);
+                           case Modal_Focus is
+                              when Focus_Name =>
+                                 Name_Edits.Move (Modal_Name, (if Ctrl_Held then Name_Edits.Move_Word_Left else Name_Edits.Move_Left), Extend_Selection => Shift_Held);
+                              when Focus_Subpath =>
+                                 Subpath_Edits.Move (Modal_Subpath, (if Ctrl_Held then Subpath_Edits.Move_Word_Left else Subpath_Edits.Move_Left), Extend_Selection => Shift_Held);
+                              when Focus_Port =>
+                                 Port_Edits.Move (Modal_Port, (if Ctrl_Held then Port_Edits.Move_Word_Left else Port_Edits.Move_Left), Extend_Selection => Shift_Held);
+                           end case;
                         when Keys.Right     =>
-                           Name_Edits.Move (Modal_Name, (if Ctrl_Held then Name_Edits.Move_Word_Right else Name_Edits.Move_Right), Extend_Selection => Shift_Held);
-                        when Keys.Home      => Name_Edits.Move (Modal_Name, Name_Edits.Move_Start, Extend_Selection => Shift_Held);
-                        when Keys.End_Key   => Name_Edits.Move (Modal_Name, Name_Edits.Move_End, Extend_Selection => Shift_Held);
+                           case Modal_Focus is
+                              when Focus_Name =>
+                                 Name_Edits.Move (Modal_Name, (if Ctrl_Held then Name_Edits.Move_Word_Right else Name_Edits.Move_Right), Extend_Selection => Shift_Held);
+                              when Focus_Subpath =>
+                                 Subpath_Edits.Move (Modal_Subpath, (if Ctrl_Held then Subpath_Edits.Move_Word_Right else Subpath_Edits.Move_Right), Extend_Selection => Shift_Held);
+                              when Focus_Port =>
+                                 Port_Edits.Move (Modal_Port, (if Ctrl_Held then Port_Edits.Move_Word_Right else Port_Edits.Move_Right), Extend_Selection => Shift_Held);
+                           end case;
+                        when Keys.Home      =>
+                           case Modal_Focus is
+                              when Focus_Name    => Name_Edits.Move (Modal_Name, Name_Edits.Move_Start, Extend_Selection => Shift_Held);
+                              when Focus_Subpath => Subpath_Edits.Move (Modal_Subpath, Subpath_Edits.Move_Start, Extend_Selection => Shift_Held);
+                              when Focus_Port    => Port_Edits.Move (Modal_Port, Port_Edits.Move_Start, Extend_Selection => Shift_Held);
+                           end case;
+                        when Keys.End_Key   =>
+                           case Modal_Focus is
+                              when Focus_Name    => Name_Edits.Move (Modal_Name, Name_Edits.Move_End, Extend_Selection => Shift_Held);
+                              when Focus_Subpath => Subpath_Edits.Move (Modal_Subpath, Subpath_Edits.Move_End, Extend_Selection => Shift_Held);
+                              when Focus_Port    => Port_Edits.Move (Modal_Port, Port_Edits.Move_End, Extend_Selection => Shift_Held);
+                           end case;
                         when others         => return;
                      end case;
                   end if;
@@ -2593,6 +2809,20 @@ procedure Main is
          begin
             Last_Pointer_X := PX; Last_Pointer_Y := PY;
             if Active_Modal = New_Zone_Modal then
+               Hit := CuBit.UI.Controls.Hit (Controls, PX, PY);
+               if Hit = CTL_MODAL_NAME then
+                  Modal_Focus := Focus_Name;
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  return;
+               elsif Hit = CTL_MODAL_SUBPATH then
+                  Modal_Focus := Focus_Subpath;
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  return;
+               elsif Hit = CTL_MODAL_PORT then
+                  Modal_Focus := Focus_Port;
+                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+                  return;
+               end if;
                CW.Hit_Test (Last_Wheel_R, PX, PY, Part, Sw_Idx);
                if Part = CW.Part_Swatch and then Sw_Idx in 1 .. 6 then
                   CW.RGB_To_HSV (CW.Default_Presets (Sw_Idx), Modal_Hue, Modal_Sat, Modal_Val);

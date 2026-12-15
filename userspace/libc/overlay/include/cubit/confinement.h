@@ -29,7 +29,7 @@ extern "C" {
 
 enum {
 	CUBIT_CONFINEMENT_MAX_CAPABILITIES = 40,   /* Startup_Tables.Maximum_Entries */
-	CUBIT_CONFINEMENT_MAX_PLACES = 16,         /* File_Access.Maximum_Entries */
+	CUBIT_CONFINEMENT_MAX_PLACES = 64,         /* File_Access.Maximum_Entries */
 	CUBIT_CONFINEMENT_CAPABILITY_NAME_BYTES = 64,
 	CUBIT_CONFINEMENT_PLACE_NAME_BYTES = 256,
 };

@@ -134,9 +134,9 @@ package body Install_Sources is
       Kind  : Source_Kind := In_Payload;
       First : Index_Position := 1;
       Last  : Index_Position := 0;
-      --  Generated: which text (1..2 = generation records, 3 = FWSETUP.REQ,
-      --  4 = install-region.ccl).
-      Text  : Natural range 0 .. 3 := 0;
+      --  Generated: 1..2 = generation records, 3 = FWSETUP.REQ,
+      --  4 = install-region.ccl, 5 = machine-profile.ccl.
+      Text  : Natural range 0 .. 5 := 0;
    end record;
    type Source_Table is array (Disk_Layout.Install_Volume, Install_Tree.Entry_Index) of File_Source;
    Sources : Source_Table;
@@ -156,6 +156,9 @@ package body Install_Sources is
       Data   : String (1 .. Maximum_Generated) := [others => ' '];
    end record;
    Generated_Texts : array (1 .. 4) of Generated_Text;
+   Maximum_Profile_Text : constant := 8_192;
+   Profile_Text   : String (1 .. Maximum_Profile_Text) := [others => ' '];
+   Profile_Length : Natural range 0 .. Maximum_Profile_Text := 0;
 
    --  The medium's root: the source directory's volume ("@cd:0").
    function Medium return String is
@@ -561,13 +564,177 @@ package body Install_Sources is
       end if;
    end Add_Region_Config;
 
+   function Machine_Profile_CCL
+     (Profile : CuBit.Installer_Protocol.Machine_Profile) return String
+   is
+      package IP renames CuBit.Installer_Protocol;
+      NL : constant Character := ASCII.LF;
+      Owner_Roles : constant String :=
+        "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer wifi netmgr clock-control mixer-control power-sources power-profile power-console printer";
+      User_Roles : constant String :=
+        "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer";
+      Admin_Roles : constant String :=
+        "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi printer";
+      Agent_Roles : constant String :=
+        "filesystem network-stack tls config secrets logstore clock llm log-observer process-observer";
+      Guest_Roles : constant String :=
+        "desktop filesystem network-stack tls mixer config logstore clock file-picker launcher";
+      Templates : constant String :=
+        "  (setting ""trust.zone.90-template-user""" & NL &
+        "    (Trust_Zone label => ""User"" template => true color => (Zone_RGB red => 37 green => 99 blue => 235)" & NL &
+        "      storage => (Zone_Storage home => ""@system/zones/user"")" & NL &
+        "      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password)" & NL &
+        "      roles => """ & User_Roles & """))" & NL &
+        "  (setting ""trust.zone.91-template-admin""" & NL &
+        "    (Trust_Zone label => ""Admin"" principal => Zone_Principal.Admin_User template => true color => (Zone_RGB red => 22 green => 163 blue => 74)" & NL &
+        "      storage => (Zone_Storage home => ""@system/zones/admin"" ro => ""@system/toolchain @system/Debug"")" & NL &
+        "      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password confirm => true) debug => true" & NL &
+        "      roles => """ & Admin_Roles & """))" & NL &
+        "  (setting ""trust.zone.92-template-agent""" & NL &
+        "    (Trust_Zone label => ""Agent"" principal => Zone_Principal.Autonomous_Agent template => true color => (Zone_RGB red => 124 green => 58 blue => 237)" & NL &
+        "      storage => (Zone_Storage home => ""@system/zones/agent"" ro => ""@system/storehouse @system/toolchain @system/tools @system/cubit-src"")" & NL &
+        "      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32) unlock => (Zone_Unlock)" & NL &
+        "      roles => """ & Agent_Roles & """))" & NL &
+        "  (setting ""trust.zone.93-template-guest""" & NL &
+        "    (Trust_Zone label => ""Guest"" principal => Zone_Principal.Ephemeral_Guest template => true color => (Zone_RGB red => 8 green => 145 blue => 178)" & NL &
+        "      storage => (Zone_Storage home => ""@system/zones/guest"" ephemeral => true)" & NL &
+        "      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32)" & NL &
+        "      unlock => (Zone_Unlock) shielded => true subdomains => 1" & NL &
+        "      roles => """ & Guest_Roles & """))" & NL &
+        "  (setting ""trust.zone.94-template-work""" & NL &
+        "    (Trust_Zone label => ""Work"" template => true color => (Zone_RGB red => 22 green => 163 blue => 74)" & NL &
+        "      storage => (Zone_Storage home => ""@system/zones/work"" ro => ""@system/toolchain @system/Debug"")" & NL &
+        "      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true" & NL &
+        "      roles => """ & User_Roles & " debug-session snapshots-observer""))" & NL &
+        "  (setting ""trust.zone.95-template-vault""" & NL &
+        "    (Trust_Zone label => ""Vault"" template => true color => (Zone_RGB red => 220 green => 38 blue => 38)" & NL &
+        "      storage => (Zone_Storage home => ""@system/zones/vault"" sys_ro => false)" & NL &
+        "      network => (Zone_Net profile => Zone_Network.None lan => false max_conn => 0)" & NL &
+        "      unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true)" & NL &
+        "      shielded => true subdomains => 0 rank => 2" & NL &
+        "      roles => ""desktop filesystem secrets hwkey config logstore clock file-picker launcher""))" & NL &
+        "  (setting ""trust.zone.96-template-sandbox""" & NL &
+        "    (Trust_Zone label => ""Sandbox"" template => true color => (Zone_RGB red => 217 green => 119 blue => 6)" & NL &
+        "      storage => (Zone_Storage home => ""@system/zones/sandbox"" ephemeral => true)" & NL &
+        "      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 64)" & NL &
+        "      unlock => (Zone_Unlock) shielded => true subdomains => 2" & NL &
+        "      roles => """ & Guest_Roles & """))" & NL;
+   begin
+      case Profile is
+         when IP.Profile_Personal =>
+            return
+              "# Installed Machine Profile: Personal Computer" & NL &
+              "(system-config v1" & NL &
+              "  (setting ""trust.policy"" (Trust_Policy admin_min_auth => Policy_Auth.Password))" & NL &
+              "  (setting ""trust.zone.10-home""" & NL &
+              "    (Trust_Zone label => ""Home"" default => true principal => Zone_Principal.Machine_Owner" & NL &
+              "      color => (Zone_RGB red => 37 green => 99 blue => 235)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/home"" rw => ""@system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"" ro => ""@system/toolchain @system/Debug"")" & NL &
+              "      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 3" & NL &
+              "      roles => """ & Owner_Roles & """ categories => ""*""))" & NL &
+              Templates & ")" & NL;
+         when IP.Profile_Family =>
+            return
+              "# Installed Machine Profile: Family Computer" & NL &
+              "(system-config v1" & NL &
+              "  (setting ""trust.policy"" (Trust_Policy admin_min_auth => Policy_Auth.Password))" & NL &
+              "  (setting ""trust.zone.10-parent""" & NL &
+              "    (Trust_Zone label => ""Parent"" default => true principal => Zone_Principal.Machine_Owner" & NL &
+              "      color => (Zone_RGB red => 37 green => 99 blue => 235)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/parent"" rw => ""@system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"" ro => ""@system/toolchain @system/Debug"")" & NL &
+              "      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 3" & NL &
+              "      roles => """ & Owner_Roles & """ categories => ""*""))" & NL &
+              "  (setting ""trust.zone.20-member""" & NL &
+              "    (Trust_Zone label => ""Member"" principal => Zone_Principal.Standard_User" & NL &
+              "      color => (Zone_RGB red => 22 green => 163 blue => 74)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/member"")" & NL &
+              "      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) subdomains => 2" & NL &
+              "      roles => """ & User_Roles & """ categories => ""*""))" & NL &
+              "  (setting ""trust.zone.30-guest""" & NL &
+              "    (Trust_Zone label => ""Guest"" principal => Zone_Principal.Ephemeral_Guest" & NL &
+              "      color => (Zone_RGB red => 8 green => 145 blue => 178)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/guest"" ephemeral => true)" & NL &
+              "      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32)" & NL &
+              "      unlock => (Zone_Unlock) shielded => true subdomains => 1" & NL &
+              "      roles => """ & Guest_Roles & """ categories => ""*""))" & NL &
+              Templates & ")" & NL;
+         when IP.Profile_Workstation =>
+            return
+              "# Installed Machine Profile: Hardened Workstation" & NL &
+              "(system-config v1" & NL &
+              "  (setting ""trust.policy"" (Trust_Policy admin_min_auth => Policy_Auth.Hardware_Key require_admin_presence => true require_admin_confirm => true))" & NL &
+              "  (setting ""trust.zone.10-personal""" & NL &
+              "    (Trust_Zone label => ""Personal"" default => true principal => Zone_Principal.Standard_User" & NL &
+              "      color => (Zone_RGB red => 37 green => 99 blue => 235)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/personal"")" & NL &
+              "      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) subdomains => 2" & NL &
+              "      roles => """ & User_Roles & """ categories => ""*""))" & NL &
+              "  (setting ""trust.zone.20-work""" & NL &
+              "    (Trust_Zone label => ""Work"" principal => Zone_Principal.Standard_User" & NL &
+              "      color => (Zone_RGB red => 22 green => 163 blue => 74)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/work"" ro => ""@system/toolchain @system/Debug"")" & NL &
+              "      network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) shielded => true debug => true subdomains => 2" & NL &
+              "      roles => """ & User_Roles & " debug-session snapshots-observer"" categories => ""*""))" & NL &
+              "  (setting ""trust.zone.30-admin""" & NL &
+              "    (Trust_Zone label => ""Admin"" principal => Zone_Principal.Admin_User" & NL &
+              "      color => (Zone_RGB red => 220 green => 38 blue => 38)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/admin"" rw => ""@system/Recovery"" ro => ""@system/toolchain @system/Debug"")" & NL &
+              "      network => (Zone_Net listen_first => 1 listen_last => 65535)" & NL &
+              "      unlock => (Zone_Unlock auth => Zone_Auth.Hardware_Key presence => true confirm => true) debug => true subdomains => 3" & NL &
+              "      roles => """ & Admin_Roles & """ categories => ""*""))" & NL &
+              Templates & ")" & NL;
+         when IP.Profile_Server =>
+            return
+              "# Installed Machine Profile: Homelab / Server" & NL &
+              "(system-config v1" & NL &
+              "  (setting ""trust.policy"" (Trust_Policy admin_min_auth => Policy_Auth.Password))" & NL &
+              "  (setting ""trust.zone.10-owner""" & NL &
+              "    (Trust_Zone label => ""Owner"" default => true principal => Zone_Principal.Machine_Owner" & NL &
+              "      color => (Zone_RGB red => 37 green => 99 blue => 235)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/owner"" rw => ""@system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"" ro => ""@system/toolchain @system/Debug"")" & NL &
+              "      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 4" & NL &
+              "      roles => """ & Owner_Roles & """ categories => ""*""))" & NL &
+              "  (setting ""trust.zone.20-agent""" & NL &
+              "    (Trust_Zone label => ""Agent"" principal => Zone_Principal.Autonomous_Agent" & NL &
+              "      color => (Zone_RGB red => 124 green => 58 blue => 237)" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/agent"" ro => ""@system/storehouse @system/toolchain @system/tools @system/cubit-src"")" & NL &
+              "      network => (Zone_Net profile => Zone_Network.Public_Web lan => false max_conn => 32) unlock => (Zone_Unlock) subdomains => 2" & NL &
+              "      roles => """ & Agent_Roles & """ categories => ""*""))" & NL &
+              Templates & ")" & NL;
+      end case;
+   end Machine_Profile_CCL;
+
+   procedure Add_Machine_Profile
+     (Profile : CuBit.Installer_Protocol.Machine_Profile;
+      Result  : in out Walk_Result)
+   is
+      Cfg_Dir : Install_Tree.Parent_Index := Install_Tree.Volume_Root;
+      Text    : constant String := Machine_Profile_CCL (Profile);
+   begin
+      if Text'Length > Maximum_Profile_Text then
+         Result := Too_Large;
+         return;
+      end if;
+      Profile_Text := [others => ' '];
+      Profile_Text (1 .. Text'Length) := Text;
+      Profile_Length := Text'Length;
+      Directory (Disk_Layout.Root_Volume, Install_Tree.Volume_Root, "config", Cfg_Dir, Result);
+      if Result = Walked and then Child (Disk_Layout.Root_Volume, Cfg_Dir, "machine-profile.ccl") = 0 then
+         File (Disk_Layout.Root_Volume, Cfg_Dir, "machine-profile.ccl",
+               Unsigned_64 (Profile_Length), (Kind => Generated, First => 1, Last => 0, Text => 5),
+               Executable => False, Result => Result);
+      end if;
+   end Add_Machine_Profile;
+
    procedure Walk
      (Source         : String;
       Result         : out Walk_Result;
       Firmware_Setup : Boolean := False;
       Locale         : String := "";
       Keyboard       : String := "";
-      Timezone       : String := "")
+      Timezone       : String := "";
+      Profile        : CuBit.Installer_Protocol.Machine_Profile :=
+        CuBit.Installer_Protocol.Profile_Personal)
    is
       Line_First : Positive := 1;
    begin
@@ -611,6 +778,9 @@ package body Install_Sources is
       end if;
       if Result = Walked then
          Add_Components (Result);
+      end if;
+      if Result = Walked then
+         Add_Machine_Profile (Profile, Result);
       end if;
       if Result = Walked then
          Add_Generation (Result);
@@ -676,14 +846,22 @@ package body Install_Sources is
       Item := Sources (Volume, File);
       Size := Trees (Volume).Entries (File).Size;
       if Item.Kind = Generated then
-         if Item.Text not in Generated_Texts'Range
+         if Item.Text = 5 then
+            if Offset + Unsigned_64 (Data'Length) > Unsigned_64 (Profile_Length) then
+               return;
+            end if;
+            for I in Data'Range loop
+               Data (I) := Character'Pos (Profile_Text (Natural (Offset) + I - Data'First + 1));
+            end loop;
+         elsif Item.Text not in Generated_Texts'Range
            or else Offset + Unsigned_64 (Data'Length) > Unsigned_64 (Generated_Texts (Item.Text).Length)
          then
             return;
+         else
+            for I in Data'Range loop
+               Data (I) := Character'Pos (Generated_Texts (Item.Text).Data (Natural (Offset) + I - Data'First + 1));
+            end loop;
          end if;
-         for I in Data'Range loop
-            Data (I) := Character'Pos (Generated_Texts (Item.Text).Data (Natural (Offset) + I - Data'First + 1));
-         end loop;
       else
          if Open_Entry /= File or else Open_Volume /= Volume then
             Finish;

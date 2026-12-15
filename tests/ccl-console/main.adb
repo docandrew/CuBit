@@ -1817,12 +1817,20 @@ begin
                return False;
             end Has_Sub;
          begin
+            Run_S ("places");
+            declare
+               Pl_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
+            begin
+               Check (Has_Sub (Pl_Res, "rw  "),
+                      "places prelude lists accessible places with rights (" & Pl_Res & ")");
+            end;
+
             Run_S ("zones");
             declare
                Z_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
             begin
-               Check (Has_Sub (Z_Res, "Work")
-                      and then Has_Sub (Z_Res, "Web")
+               Check (Has_Sub (Z_Res, "Home")
+                      and then Has_Sub (Z_Res, "Sandbox")
                       and then Has_Sub (Z_Res, "Vault"),
                       "zones prelude lists typed Trust_Zone records (" & Z_Res & ")");
             end;
@@ -1831,7 +1839,7 @@ begin
             declare
                A_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
             begin
-               Check (Has_Sub (A_Res, "Work") and then Has_Sub (A_Res, "Manifest"),
+               Check (Has_Sub (A_Res, "Home") and then Has_Sub (A_Res, "Manifest"),
                       "authority prelude returns 5-W Effective_Authority for self (" & A_Res & ")");
             end;
 
@@ -1839,28 +1847,28 @@ begin
             declare
                P_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
             begin
-               Check (Has_Sub (P_Res, "Web") and then Has_Sub (P_Res, "Shielded"),
+               Check (Has_Sub (P_Res, "Sandbox") and then Has_Sub (P_Res, "Shielded"),
                       "authority 42 returns 5-W Effective_Authority for PID 42 (" & P_Res & ")");
             end;
 
-            Run_S ("(field %11 why)");
+            Run_S ("(field %12 why)");
             declare
                Why_Res : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
             begin
-               Check (Has_Sub (Why_Res, "Web Zone") and then Has_Sub (Why_Res, "no LAN"),
-                      "downstream typed field access (field %11 why) works (" & Why_Res & ")");
+               Check (Has_Sub (Why_Res, "Sandbox Zone") and then Has_Sub (Why_Res, "no LAN"),
+                      "downstream typed field access (field %12 why) works (" & Why_Res & ")");
             end;
 
             --  CTX-002.3 Enterprise CCL CLI: inspect, create, pause, resume, export, wipe
-            Run_S ("zone Work");
+            Run_S ("zone Home");
             declare
                ZW : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
             begin
-               Check (Has_Sub (ZW, "Work") and then Has_Sub (ZW, "Standard"),
-                      "zone Work inspects a single named Trust_Zone (" & ZW & ")");
+               Check (Has_Sub (ZW, "Home") and then Has_Sub (ZW, "Machine Owner"),
+                      "zone Home inspects a single named Trust_Zone (" & ZW & ")");
             end;
 
-            Run_S ("zone-export Work");
+            Run_S ("zone-export Home");
             declare
                ZE : constant String := Latest_Result (CCL_Console_Shell.Active_View (Shell).all);
             begin

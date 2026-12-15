@@ -398,9 +398,16 @@ begin
    Differential (Trust_Policy_Setting, "(Trust_Policy admin_min_auth => Policy_Auth.Federated_MFA require_admin_confirm => true)");
    Differential
      (Trust_Zone_Setting,
-      "(Trust_Zone label => ""Work"" color => (Zone_RGB red => 22 green => 163 blue => 74) " &
-      "storage => (Zone_Storage home => ""@system/domains/work"" rw => ""@system/work"") " &
+      "(Trust_Zone label => ""Home"" default => true principal => Zone_Principal.Machine_Owner " &
+      "color => (Zone_RGB red => 37 green => 99 blue => 235) " &
+      "storage => (Zone_Storage home => ""@system/zones/home"") " &
       "network => (Zone_Net) unlock => (Zone_Unlock auth => Zone_Auth.Password) " &
+      "debug => true roles => ""desktop filesystem"")");
+   Differential
+     (Trust_Zone_Setting,
+      "(Trust_Zone label => ""Work"" color => (Zone_RGB red => 22 green => 163 blue => 74) " &
+      "storage => (Zone_Storage home => ""@system/zones/work"") " &
+      "network => (Zone_Net listen_first => 8000 listen_last => 8090) unlock => (Zone_Unlock auth => Zone_Auth.Password) " &
       "debug => true roles => ""desktop filesystem"" categories => ""Development"")");
    Check (not Referenced (Log_Retention_Setting, "(Log_Retention per_source => 4096)"),
           "a Log_Retention needs all three ceilings");

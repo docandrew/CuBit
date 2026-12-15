@@ -54,11 +54,10 @@ package body CCL_Authority is
    begin
       Entries := [others => (others => <>)];
       Set (1, "System",   18, False, False, True,  True,  0);
-      Set (2, "Personal",  3, False, False, True,  True,  1);
-      Set (3, "Work",      2, False, False, True,  True,  1);
-      Set (4, "Web",       1, True,  False, True,  False, 1);
-      Set (5, "Vault",     0, True,  False, False, False, 1);
-      Count := Natural'Min (5, Entries'Length);
+      Set (2, "Home",      5, False, False, True,  True,  1);
+      Set (3, "Sandbox",   1, True,  False, True,  False, 1);
+      Set (4, "Vault",     0, True,  False, False, False, 1);
+      Count := Natural'Min (4, Entries'Length);
       OK := True;
       Why := (others => <>);
    end List_Zones;
@@ -71,25 +70,25 @@ package body CCL_Authority is
       Info := (others => <>);
       Info.PID := PID;
       if PID = 1 or else PID = 100 then
-         Put_Str ("Work", Info.Zone, Info.Zone_Len);
-         Put_Str ("ccl-console.app (Standard User)", Info.Who, Info.Who_Len);
-         Put_Str ("Work Zone | Root: @system/domains/work", Info.Where, Info.Where_Len);
+         Put_Str ("Home", Info.Zone, Info.Zone_Len);
+         Put_Str ("ccl-console.app (Machine Owner)", Info.Who, Info.Who_Len);
+         Put_Str ("Home Zone | Root: @system/zones/home", Info.Where, Info.Where_Len);
          Put_Str ("Age 42s | Password/PIN | Local Keyboard", Info.When_Active, Info.When_Active_Len);
          Put_Str ("Full + LAN (max 128)", Info.What_Network, Info.What_Network_Len);
-         Put_Str ("RW @system/domains/work, RO @system/Assets", Info.What_FS, Info.What_FS_Len);
+         Put_Str ("RW @system/zones/home, RO @system/Assets", Info.What_FS, Info.What_FS_Len);
          Put_Str ("Desktop, FS, Net, Config, Secrets, Audio, Print", Info.What_Brokers, Info.What_Brokers_Len);
-         Put_Str ("Manifest & Work Zone (isolated home, RO @system assets)", Info.Why, Info.Why_Len);
+         Put_Str ("Manifest & Home Zone (isolated home, RO @system assets)", Info.Why, Info.Why_Len);
          Info.Shielded := False;
          Info.Frozen := False;
       else
-         Put_Str ("Web", Info.Zone, Info.Zone_Len);
+         Put_Str ("Sandbox", Info.Zone, Info.Zone_Len);
          Put_Str ("browser.app (Standard User)", Info.Who, Info.Who_Len);
-         Put_Str ("Web Zone | Root: @system/domains/web", Info.Where, Info.Where_Len);
+         Put_Str ("Sandbox Zone | Root: @system/zones/sandbox", Info.Where, Info.Where_Len);
          Put_Str ("Age 19s | Unauthenticated | Local Keyboard", Info.When_Active, Info.When_Active_Len);
          Put_Str ("Public Web Only (no LAN, max 64)", Info.What_Network, Info.What_Network_Len);
-         Put_Str ("RW @system/domains/web, RO @system/Assets", Info.What_FS, Info.What_FS_Len);
+         Put_Str ("RW @system/zones/sandbox, RO @system/Assets", Info.What_FS, Info.What_FS_Len);
          Put_Str ("Desktop, FS, Net, Config, Audio", Info.What_Brokers, Info.What_Brokers_Len);
-         Put_Str ("Manifest & Web Zone (Shielded, public net only, no LAN)", Info.Why, Info.Why_Len);
+         Put_Str ("Manifest & Sandbox Zone (Shielded, public net only, no LAN)", Info.Why, Info.Why_Len);
          Info.Shielded := True;
          Info.Frozen := False;
       end if;
@@ -137,7 +136,7 @@ package body CCL_Authority is
          Why := CuBit.Failures.Failed (CuBit.Failures.Invalid_Argument, "zone name required");
          return;
       end if;
-      Fill_Preview ((if Zone_Name = "Web" then 2 else 100), Info);
+      Fill_Preview ((if Zone_Name = "Sandbox" then 2 else 100), Info);
       Put_Str (Zone_Name, Info.Zone, Info.Zone_Len);
       OK := True;
       Why := (others => <>);

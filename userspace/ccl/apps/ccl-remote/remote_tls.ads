@@ -39,14 +39,17 @@ package Remote_TLS is
    procedure Accept_Handshake (Deadline : Monotonic_Ms; Success : out Boolean);
 
    --  Authenticated client X.509 identity (valid after Accept_Handshake when
-   --  Is_Enabled is True).
+   --  Is_Enabled and Peer_Authenticated are True).
+   function Peer_Authenticated return Boolean;
    function Peer_Name return String;
    function Peer_Fingerprint return Auth_TOTP.SHA256_Digest_Bytes;
    function Peer_Fingerprint_Short_Hex return String;
 
-   --  Encrypted (mTLS) or passthrough framed I/O matching Remote_Transport.
+   --  Encrypted (TLS 1.3) or passthrough framed I/O matching Remote_Transport.
    procedure Read_Exact
      (Data : out String; Deadline : Monotonic_Ms; Success : out Boolean);
+   procedure Read_Some
+     (Data : out String; Count : out Natural; Deadline : Monotonic_Ms; Success : out Boolean);
    procedure Write_All
      (Data : String; Deadline : Monotonic_Ms; Success : out Boolean);
    procedure Close_Connection;
