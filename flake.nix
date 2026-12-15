@@ -159,6 +159,24 @@
                     -exec cp --parents {} $out/share/licenses/openlibm/ \;
                 '';
               });
+          sameboyMathAarch64 =
+            pkgs.pkgsCross.aarch64-multiplatform-musl.openlibm.overrideAttrs (previous: {
+              hardeningDisable = (previous.hardeningDisable or []) ++
+                [ "stackprotector" "fortify" ];
+              nativeBuildInputs = (previous.nativeBuildInputs or []) ++
+                [ pkgs.coreutils ];
+              makeFlags = (previous.makeFlags or []) ++ [
+                "OS=Linux"
+                "AR=${pkgs.pkgsCross.aarch64-multiplatform-musl.stdenv.cc.targetPrefix}ar"
+              ];
+              postInstall = (previous.postInstall or "") + ''
+                mkdir -p $out/share/licenses/openlibm
+                cp LICENSE.md $out/share/licenses/openlibm/
+                # Preserve the individual BSD/ISC copyright notices too.
+                find src aarch64 bsdsrc -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) \
+                  -exec cp --parents {} $out/share/licenses/openlibm/ \;
+              '';
+            });
           # Native CuBit Ada: GCC/GNAT 15.3 cross-compiler targeting musl64.
           # On Darwin, nixpkgs' gnat15 gen_il-main crashes with CONSTRAINT_ERROR
           # on macOS 27.2, so bootstrap cross-gnat15 with darwinGnat wrapped for
@@ -380,6 +398,7 @@
               export SAMEBOY_SRC="${sameboy}"
               export SAMEBOY_LIBM="${sameboyMath}/lib/libopenlibm.a"
               export SAMEBOY_LIBM_NOTICES="${sameboyMath}/share/licenses/openlibm"
+              export SAMEBOY_AARCH64_LIBM="${sameboyMathAarch64}/lib/libopenlibm.a"
               export CBOR_ADA_SRC="${cbor_ada}"
               export CUBIT_SPARK_CRATES="${sparkCrates}/"
               # Native CuBit Ada: GCC/GNAT 15.3, the compiler that also runs

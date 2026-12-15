@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+from host_toolchain import binutils_tool
 from native_mesa_targets import archives as select_archives
 
 
@@ -40,7 +41,7 @@ def track_archive(path, track):
     with path.open('rb') as stream:
         thin = stream.read(8) == b'!<thin>\n'
     if thin:
-        for name in subprocess.check_output(['ar', 't', str(path)], text=True).splitlines():
+        for name in subprocess.check_output([binutils_tool('ar'), 't', str(path)], text=True).splitlines():
             member = Path(name)
             track(member if member.is_absolute() else path.parent / member)
 
@@ -50,9 +51,13 @@ def main():
     parser.add_argument('build', type=Path)
     parser.add_argument('output', type=Path, help='new, nonexistent directory')
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument('--arch', choices=('x86_64', 'aarch64'),
+                        default=os.environ.get('CUBIT_ARCH', 'x86_64'))
     args = parser.parse_args()
     if not os.environ.get('IN_NIX_SHELL'):
         raise SystemExit('Run inside the pinned Nix development shell')
+    if args.arch == 'aarch64' and os.environ.get('CUBIT_AARCH64_BINUTILS'):
+        os.environ['CUBIT_BINUTILS'] = os.environ['CUBIT_AARCH64_BINUTILS']
     root, build, out = args.root.resolve(), args.build.resolve(), args.output.resolve()
     metadata_path = build / 'meson-info/meson-info.json'
     metadata = json.loads(metadata_path.read_text())
@@ -78,58 +83,72 @@ def main():
     options_file = track(build / 'meson-info/intro-buildoptions.json')
     options = {item['name']: item['value'] for item in json.loads(options_file.read_text())}
     gallium = options.get('gallium-drivers')
+    vulkan_drivers = options.get('vulkan-drivers', [])
     if gallium not in ([], ['softpipe']):
-        raise SystemExit('Expected ANV-only or combined ANV/softpipe configuration')
+        raise SystemExit('Expected ANV-only, softpipe-only, or combined ANV/softpipe configuration')
+    if vulkan_drivers not in ([], ['intel']):
+        raise SystemExit('Expected Intel ANV or no Vulkan driver configuration')
+    has_vulkan = vulkan_drivers == ['intel']
     combined = gallium == ['softpipe']
+    if not has_vulkan and not combined:
+        raise SystemExit('Expected at least softpipe or Intel ANV driver')
     track(Path(__file__).with_name('native_mesa_targets.py'))
     libraries = sorted({Path(name).resolve() for target in targets
                         if target['type'] == 'static library' for name in target['filename']})
-    aggregate = build / 'src/intel/vulkan/libvulkan_intel.a'
-    if combined:
-        libraries = select_archives(targets, build)
-    if aggregate not in libraries or any(not p.is_relative_to(build) or p.suffix != '.a'
-                                         for p in libraries):
+    aggregate = build / 'src/intel/vulkan/libvulkan_intel.a' if has_vulkan else None
+    if combined or not has_vulkan:
+        libraries = select_archives(targets, build, vulkan_drivers=vulkan_drivers)
+    if (aggregate is not None and aggregate not in libraries) or any(
+            not p.is_relative_to(build) or p.suffix != '.a' for p in libraries):
         raise SystemExit('Invalid native static archive inventory')
     for path in libraries:
         track_archive(path, track)
     native = root / 'userspace/mesa/anv'
-    prepared = source / 'src/intel/vulkan'
-    for name in ('anv_cubit_memory.c', 'anv_cubit_memory.h', 'anv_cubit_physical.c',
-                 'anv_cubit_physical.h', 'native_gpu_mapping.c', 'native_gpu_mapping.h'):
-        track(prepared / name)
-    for owned in sorted(native.iterdir()):
-        if owned.suffix not in ('.c', '.h', '.ads', '.adb', '.ld'):
-            continue
-        track(owned)
-        copied = prepared / owned.name
-        if copied.is_file() and owned.suffix in ('.c', '.h'):
-            track(copied)
-            if tracked[str(owned.resolve())] != tracked[str(copied.resolve())]:
-                raise SystemExit('Stale prepared transport: ' + owned.name)
+    if has_vulkan:
+        prepared = source / 'src/intel/vulkan'
+        for name in ('anv_cubit_memory.c', 'anv_cubit_memory.h', 'anv_cubit_physical.c',
+                     'anv_cubit_physical.h', 'native_gpu_mapping.c', 'native_gpu_mapping.h'):
+            track(prepared / name)
+        for owned in sorted(native.iterdir()):
+            if owned.suffix not in ('.c', '.h', '.ads', '.adb', '.ld'):
+                continue
+            track(owned)
+            copied = prepared / owned.name
+            if copied.is_file() and owned.suffix in ('.c', '.h'):
+                track(copied)
+                if tracked[str(owned.resolve())] != tracked[str(copied.resolve())]:
+                    raise SystemExit('Stale prepared transport: ' + owned.name)
+    else:
+        track(native / 'native_build_id.ld')
     service = root / 'userspace/mesa'
     for name in ('service-device.c', 'service-device.h', 'device-bootstrap.h', 'launch-session.h'):
         track(service / name)
-    runtime = track(root / 'userspace/runtime/adalib/libgnat-user.a')
+    is_aarch64 = args.arch == 'aarch64'
+    runtime_dir = root / ('userspace/runtime-aarch64' if is_aarch64 else 'userspace/runtime')
+    libc_build_dir = root / ('userspace/libc/build-aarch64' if is_aarch64 else 'userspace/libc/build')
+    runtime = track(runtime_dir / 'adalib/libgnat-user.a')
     wrapper = track(root / 'tests/mesa-anv/native-compiler.sh')
-    sysroot = root / 'userspace/libc/build/sysroot/lib'
+    wrapper_prefix = ['bash', str(wrapper), '--arch', 'aarch64'] if is_aarch64 else ['bash', str(wrapper)]
+    sysroot = libc_build_dir / 'sysroot/lib'
     for name in ('libc.a', 'cubit-crt1.o', 'crti.o', 'crtn.o', 'cubit.ld'):
         track(sysroot / name)
-    track(root / 'userspace/libc/build/cross-gcc')
+    track(libc_build_dir / 'cross-gcc')
     # Capture header state before compilation, not just headers visible after
     # a successful compile. Archive hashes establish binary identity, not that
     # these libraries were rebuilt from every current upstream source file.
     for directory, suffixes in (
         (source, ('.h',)), (build, ('.h',)),
-        (root / 'userspace/runtime', ('.ads', '.adb', '.ali')),
-        (root / 'userspace/libc/build/sysroot/include', ('.h',))):
+        (runtime_dir, ('.ads', '.adb', '.ali')),
+        (libc_build_dir / 'sysroot/include', ('.h',))):
         for path in sorted(directory.rglob('*')):
             if path.is_file() and path.suffix in suffixes:
                 track(path)
-    entries = [e for e in json.loads(commands_file.read_text())
-               if e['file'].endswith('/vulkan/anv_kmd_backend.c')]
-    if len(entries) != 1:
-        raise SystemExit('Expected one native ANV backend compiler entry')
-    entry = entries[0]
+    if has_vulkan:
+        entries = [e for e in json.loads(commands_file.read_text())
+                   if e['file'].endswith('/vulkan/anv_kmd_backend.c')]
+        if len(entries) != 1:
+            raise SystemExit('Expected one native ANV backend compiler entry')
+        entry = entries[0]
     out.mkdir(parents=False, exist_ok=False)
     commands = []
 
@@ -140,50 +159,75 @@ def main():
             subprocess.run(command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, check=True)
 
     objects = []
-    obj = out / 'service-device.o'
-    run(compiler_command(entry) + ['-I' + str(native), '-c', service / 'service-device.c', '-o', obj],
-        Path(entry['directory']))
-    objects.append(obj)
-    for name in ('native_build_id', 'native_build_id_link'):
-        obj = out / (name + '.o')
-        run(['bash', wrapper, 'c', '-c', native / (name + '.c'), '-o', obj])
+    if has_vulkan:
+        obj = out / 'service-device.o'
+        run(compiler_command(entry) + ['-I' + str(native), '-c', service / 'service-device.c', '-o', obj],
+            Path(entry['directory']))
         objects.append(obj)
-    for name in ('native_gpu_calls', 'native_gpu_buffers', 'native_gpu_memory', 'native_gpu_query',
-                 'native_gpu_queue'):
-        run(['gnatmake', '-q', '-c', '-gnatA', '-gnat2022', '-gnatp', '-O2', '-mno-red-zone', '-fno-pic',
-             '--RTS=' + str(root / 'userspace/runtime'), '-I' + str(native), native / (name + '.adb')])
-        objects.append(out / (name + '.o'))
-    # The session queue's proved logic (GPU-001 step 3), compiled with it.
-    objects += [out / 'native_gpu_timeline.o', out / 'native_gpu_job_rules.o']
-    # -gnatp, as the user runtime: it supplies no check handlers. The timeline
-    # logic is proved free of run-time errors (SPARK level 2).
-    # C imports these units by name and no binder elaborates them: any
-    # elaboration code would never run. Refuse it.
-    for obj in objects:
-        if obj.name.startswith('native_gpu_') and '___elab' in subprocess.check_output(
-                ['nm', '--defined-only', str(obj)], text=True):
-            raise SystemExit('Mesa Ada unit needs elaboration, which never runs: ' + obj.name)
-    symbols = ['cubit_mesa_service_' + name for name in ('start', 'device', 'status', 'close')]
-    if combined:
-        symbols += ['softpipe_create_screen', 'util_make_vertex_passthrough_shader',
-                    'util_make_fragment_tex_shader']
-    dispatch = ['vk_common_' + name for name in ('GetPhysicalDeviceProperties2', 'CreateFramebuffer',
-                'DestroyFramebuffer', 'CreatePipelineLayout', 'DestroyPipelineLayout',
-                'QueueSubmit', 'CmdCopyImageToBuffer')]
-    link_args = [*map(str, objects), *('-Wl,--undefined=' + name for name in symbols),
-                 '-Wl,--build-id=sha1', '-Wl,--start-group', '-Wl,--whole-archive', str(aggregate),
-                 '-Wl,--no-whole-archive', *(str(p) for p in libraries if p != aggregate),
-                 str(runtime), '-Wl,--end-group']
+        for name in ('native_build_id', 'native_build_id_link'):
+            obj = out / (name + '.o')
+            run([*wrapper_prefix, 'c', '-c', native / (name + '.c'), '-o', obj])
+            objects.append(obj)
+        gnat_root = os.environ.get('CUBIT_AARCH64_GNAT' if is_aarch64 else 'CUBIT_GNAT')
+        binutils_root = os.environ.get('CUBIT_AARCH64_BINUTILS' if is_aarch64 else 'CUBIT_BINUTILS')
+        gnat_triplet = 'aarch64-unknown-linux-musl' if is_aarch64 else 'x86_64-unknown-linux-musl'
+        ada_arch_flags = ['-mno-outline-atomics'] if is_aarch64 else ['-mno-red-zone', '-fno-pic']
+        if gnat_root:
+            gnat_gcc = [os.path.join(gnat_root, 'bin', f'{gnat_triplet}-gcc')]
+            if binutils_root:
+                gnat_gcc.append(f'-B{binutils_root}/bin/')
+            for unit in ('native_gpu_calls.adb', 'native_gpu_buffers.adb', 'native_gpu_memory.adb',
+                         'native_gpu_query.adb', 'native_gpu_queue.adb', 'native_gpu_timeline.adb',
+                         'native_gpu_job_rules.ads'):
+                run([*gnat_gcc, '-c', '-gnatA', '-gnat2022', '-gnatp', '-O2', *ada_arch_flags,
+                     '--RTS=' + str(runtime_dir), '-I' + str(native), native / unit])
+                objects.append(out / (Path(unit).stem + '.o'))
+        else:
+            for name in ('native_gpu_calls', 'native_gpu_buffers', 'native_gpu_memory', 'native_gpu_query',
+                         'native_gpu_queue'):
+                run(['gnatmake', '-q', '-c', '-gnatA', '-gnat2022', '-gnatp', '-O2', *ada_arch_flags,
+                     '--RTS=' + str(runtime_dir), '-I' + str(native), native / (name + '.adb')])
+                objects.append(out / (name + '.o'))
+            # The session queue's proved logic (GPU-001 step 3), compiled with it.
+            objects += [out / 'native_gpu_timeline.o', out / 'native_gpu_job_rules.o']
+        # -gnatp, as the user runtime: it supplies no check handlers. The timeline
+        # logic is proved free of run-time errors (SPARK level 2).
+        # C imports these units by name and no binder elaborates them: any
+        # elaboration code would never run. Refuse it.
+        nm_tool = binutils_tool('nm')
+        for obj in objects:
+            if obj.name.startswith('native_gpu_') and '___elab' in subprocess.check_output(
+                    [nm_tool, '--defined-only', str(obj)], text=True):
+                raise SystemExit('Mesa Ada unit needs elaboration, which never runs: ' + obj.name)
+        symbols = ['cubit_mesa_service_' + name for name in ('start', 'device', 'status', 'close')]
+        if combined:
+            symbols += ['softpipe_create_screen', 'util_make_vertex_passthrough_shader',
+                        'util_make_fragment_tex_shader']
+        dispatch = ['vk_common_' + name for name in ('GetPhysicalDeviceProperties2', 'CreateFramebuffer',
+                    'DestroyFramebuffer', 'CreatePipelineLayout', 'DestroyPipelineLayout',
+                    'QueueSubmit', 'CmdCopyImageToBuffer')]
+        link_args = [*map(str, objects), *('-Wl,--undefined=' + name for name in symbols),
+                     '-Wl,--build-id=sha1', '-Wl,--start-group', '-Wl,--whole-archive', str(aggregate),
+                     '-Wl,--no-whole-archive', *(str(p) for p in libraries if p != aggregate),
+                     str(runtime), '-Wl,--end-group']
+    else:
+        nm_tool = binutils_tool('nm')
+        symbols = ['softpipe_create_screen', 'util_make_vertex_passthrough_shader',
+                   'util_make_fragment_tex_shader']
+        dispatch = []
+        link_args = [*('-Wl,--undefined=' + name for name in symbols),
+                     '-Wl,--build-id=sha1', '-Wl,--start-group',
+                     *(str(p) for p in libraries), str(runtime), '-Wl,--end-group']
     # This main does not invoke Vulkan, synthesize replies or acquire authority.
     check_source = out / 'link-check.c'
     check_source.write_text('int main(void) { return 0; }\n')
     check_obj, elf = out / 'link-check.o', out / 'link-check.app'
-    run(['bash', wrapper, 'c', '-c', check_source, '-o', check_obj])
-    run(['bash', wrapper, 'cpp', check_obj, *link_args, '-o', elf])
+    run([*wrapper_prefix, 'c', '-c', check_source, '-o', check_obj])
+    run([*wrapper_prefix, 'cpp', check_obj, *link_args, '-o', elf])
     defined = {line.split()[-1] for line in subprocess.check_output(
-        ['nm', '--defined-only', str(elf)], text=True).splitlines() if line.split()}
+        [nm_tool, '--defined-only', str(elf)], text=True).splitlines() if line.split()}
     missing = set(symbols + dispatch) - defined
-    undefined = subprocess.check_output(['nm', '-u', str(elf)], text=True).strip()
+    undefined = subprocess.check_output([nm_tool, '-u', str(elf)], text=True).strip()
     if missing or undefined:
         raise SystemExit('Incomplete final ELF: ' + repr((sorted(missing), undefined)))
     for path, expected in tracked.items():
@@ -191,8 +235,11 @@ def main():
             raise SystemExit('Input changed during build: ' + path)
     (out / 'link-args.json').write_text(json.dumps(link_args, indent=2) + '\n')
     (out / 'inputs.json').write_text(json.dumps({
+        'arch': args.arch,
+        'vulkan_drivers': vulkan_drivers,
+        'gallium_drivers': gallium,
         'inputs_sha256': tracked, 'objects_sha256': {str(p): digest(p) for p in objects},
-        'commands': commands, 'link_prefix': ['bash', str(wrapper), 'cpp'],
+        'commands': commands, 'link_prefix': [*wrapper_prefix, 'cpp'],
         'required_symbols': symbols + dispatch, 'executed': False,
         'link_check_sha256': digest(elf), 'link_args_sha256': digest(out / 'link-args.json'),
         'status': 'LINK_PASS',

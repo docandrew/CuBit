@@ -4352,7 +4352,7 @@ build-aarch64/gpr/ramdisk.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../usersp
 	  '      for Default_Switches ("Ada") use ("-d_C");' \
 	  '   end Binder;' \
 	  '   package Linker is' \
-	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
+	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-Wl,--eh-frame-hdr", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
 	  '   end Linker;' \
 	  'end Ramdisk_AArch64;' > build-aarch64/ramdisk/ramdisk_aarch64.gpr
 	$(USER_AARCH64_GPRBUILD) -p -P build-aarch64/ramdisk/ramdisk_aarch64.gpr
@@ -4384,7 +4384,7 @@ build-aarch64/gpr/config.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../userspa
 	  '      for Default_Switches ("Ada") use ("-d_C");' \
 	  '   end Binder;' \
 	  '   package Linker is' \
-	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
+	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-Wl,--eh-frame-hdr", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
 	  '   end Linker;' \
 	  'end Config_AArch64;' > build-aarch64/config/config_aarch64.gpr
 	$(USER_AARCH64_GPRBUILD) -p -P build-aarch64/config/config_aarch64.gpr
@@ -4419,7 +4419,7 @@ build-aarch64/gpr/display.stamp: $(GPR_AARCH64_STEP_INPUTS) $(wildcard ../usersp
 	  '      for Default_Switches ("Ada") use ("-d_C");' \
 	  '   end Binder;' \
 	  '   package Linker is' \
-	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
+	  '      for Default_Switches ("Ada") use ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216", "-Wl,-z,max-page-size=4096", "-Wl,--eh-frame-hdr", "-lgnat-user", "-T", "../../../userspace/c/link.ld", "../../../userspace/c/build-aarch64/crt0.o", "manifest.o");' \
 	  '   end Linker;' \
 	  'end Display_AArch64;' > build-aarch64/display/display_aarch64.gpr
 	$(USER_AARCH64_GPRBUILD) -p -P build-aarch64/display/display_aarch64.gpr
@@ -4558,3 +4558,417 @@ clean-aarch64:
 		desktop_scratch_aarch64.img desktop_scratch_aarch64-prepared.img \
 		serial_output_aarch64.log serial_aarch64_output.log
 
+# ==============================================================================
+# AArch64 Milestone 4 Graphical Desktop, Rust, TLS, & Ports
+# ==============================================================================
+
+.PHONY : ui-fonts-native-aarch64 config-storage-aarch64 logstore-test-aarch64 \
+	desktop-aarch64 teapots-aarch64 neon-blast-aarch64 ccl-remote-aarch64 debug-demo-rs-aarch64 \
+	desktop-session-content-aarch64 desktop-stage-aarch64 \
+	prepare-desktop-disk-aarch64 desktop-disk-aarch64-reset \
+	run-desktop-aarch64 run-desktop-fast-aarch64 run-desktop-bridge-aarch64 \
+	test-programs-aarch64 world-aarch64 headless-test-aarch64
+
+ui-fonts-native-aarch64: build-aarch64/gate/ui-fonts-native.stamp
+build-aarch64/gate/ui-fonts-native.stamp: $(shell find ../userspace/rust ../userspace/allocator -type d \
+		\( -name 'build*' -o -name target \) -prune -o -type f -print) $(HOST_TOOL_INPUTS) \
+		../tools/check_archive_overlap.py $(wildcard ../userspace/runtime-aarch64/adalib/libgnat-user.a) | user_runtime_aarch64
+	$(MAKE) -C ../userspace/rust fonts-native-aarch64
+	@mkdir -p $(@D) && touch $@
+
+config-storage-aarch64: build-aarch64/gpr/config-storage.stamp
+isodir-aarch64/boot/config-storage.svc: config-storage-aarch64 ;
+build-aarch64/gpr/config-storage.stamp: $(GPR_AARCH64_STEP_INPUTS) ../userspace/runtime/start/cubit_start_aarch64.S \
+		$(shell find ../userspace/services/config-storage ../userspace/rust/cubit \
+		../tests/config-turso/native ../userspace/rust/std -type d \( -name 'build*' -o -name target \) -prune \
+		-o -type f -print) | user_runtime_aarch64 ccl-manifest
+	ARCH=aarch64 bash ../userspace/services/config-storage/build.sh
+	$(call stage_aarch64,../userspace/services/config-storage/build-aarch64/config-storage.svc,config-storage.svc)
+	@mkdir -p $(@D) && touch $@
+
+define port_program_aarch64
+.PHONY : $(1)-aarch64
+$(1)-aarch64: isodir-aarch64/boot/$(2)
+$$(UNSTAGED_AARCH64)/$(2): $$(filter-out %/build %/build-aarch64,$$(wildcard ../userspace/ports/$(1)/*)) $$(PORT_AARCH64_INPUTS) | libc_aarch64 ccl-manifest
+	@mkdir -p $$(UNSTAGED_AARCH64)
+	ARCH=aarch64 bash ../userspace/ports/$(1)/build.sh $$(abspath $$@)
+isodir-aarch64/boot/$(2): $$(UNSTAGED_AARCH64)/$(2)
+	@mkdir -p $$(@D)
+	cp $$< $$@
+endef
+
+$(eval $(call port_program_aarch64,doom,doom.elf))
+$(eval $(call port_program_aarch64,sameboy,sameboy.app))
+../userspace/ports/sameboy/build-aarch64/test.gb: $(UNSTAGED_AARCH64)/sameboy.app ;
+
+# All CCL-built AArch64 stage-1 audio/USB and desktop session programs.
+CCL_AARCH64_PLAIN_PROGRAMS := \
+	hda:../userspace/services/hda:hda.drv \
+	mixer:../userspace/services/mixer:mixer.svc \
+	xhci:../userspace/services/xhci:xhci.drv \
+	usb-audio:../userspace/services/usb-audio:usb-audio.svc \
+	timesync:../userspace/services/timesync:timesync.svc \
+	metricsvc:../userspace/services/metricsvc:metrics.svc \
+	lexicon:../userspace/services/lexicon:lexicon.svc \
+	power:../userspace/services/power:power.svc \
+	llm:../userspace/services/llm:llm.svc \
+	ccl-test-host:../userspace/ccl/services/test-host:ccl-test-host.svc \
+	vst-osc:../userspace/apps/vst-osc:vst-osc.app \
+	vst-filter:../userspace/apps/vst-filter:vst-filter.app \
+	vst-fx:../userspace/apps/vst-fx:vst-fx.app \
+	wget:../userspace/apps/wget:wget.app \
+	sleep:../userspace/apps/sleep:sleep.app \
+	installer:../userspace/services/installer:installer.svc \
+	converger:../userspace/apps/converger:converger.app \
+	storage-check:../userspace/apps/storage-check:storage-check.app \
+	bench-ipc-server:../userspace/apps/bench-ipc-server:bench-ipc-server.app \
+	bench-ipc-client:../userspace/apps/bench-ipc-client:bench-ipc-client.app \
+	debug-demo:../userspace/apps/debug-demo:debug-demo.app \
+	console-route-check:../userspace/apps/console-route-check:console-route-check.app \
+	late-intro-check:../userspace/apps/late-intro-check:late-intro-check.app \
+	log-retire:../userspace/apps/log-retire:log-retire.app \
+	log-check:../userspace/apps/log-check:log-check.app \
+	log-fields-check:../userspace/apps/log-fields-check:log-fields-check.app \
+	log-flood:../userspace/apps/log-flood:log-flood.app \
+	log-retention-check:../userspace/apps/log-retention-check:log-retention-check.app \
+	log-exit-probe:../userspace/apps/log-exit-probe:log-exit-probe.app \
+	crash-probe:../userspace/apps/crash-probe:crash-probe.app \
+	stack-probe:../userspace/apps/stack-probe:stack-probe.app \
+	network-check:../userspace/apps/network-check:network-check.app \
+	net-chain-check:../userspace/apps/net-chain-check:net-chain-check.app \
+	net-link-check:../userspace/apps/net-link-check:net-link-check.app \
+	net-multi-check:../userspace/apps/net-multi-check:net-multi-check.app \
+	timesync-check:../userspace/apps/timesync-check:timesync-check.app \
+	tls-check:../userspace/apps/tls-check:tls-check.app \
+	config-check:../userspace/apps/config-check:config-check.app \
+	metrics-check:../userspace/apps/metrics-check:metrics-check.app \
+	input-stress:../userspace/apps/input-stress:input-stress.app \
+	bench-storage:../userspace/apps/bench-storage:bench-storage.app \
+	bench-input:../userspace/apps/bench-input:bench-input.app \
+	disk-write-check:../userspace/apps/disk-write-check:disk-write-check.app \
+	install-boot-check:../userspace/apps/install-boot-check:install-boot-check.app
+
+CCL_AARCH64_UI_PROGRAMS := \
+	desktop-shell:../userspace/apps/desktop-shell:desktop-shell.app \
+	devices:../userspace/apps/devices:devices.app \
+	power-app:../userspace/apps/power:power.app \
+	zones-app:../userspace/apps/zones:zones.app \
+	secrets-app:../userspace/apps/secrets:secrets.app \
+	files:../userspace/apps/files:files.app \
+	text:../userspace/apps/text:text.app \
+	calculator:../userspace/apps/calculator:calculator.app \
+	osk:../userspace/apps/osk:osk.app \
+	config-inspector:../userspace/apps/config-inspector:config-inspector.app \
+	logs:../userspace/apps/logs:logs.app \
+	boot-logs:../userspace/apps/boot-logs:boot-logs.app \
+	desktop-check:../userspace/apps/desktop-check:desktop-check.app \
+	clipboard-check:../userspace/apps/clipboard-check:clipboard-check.app \
+	metricsview:../userspace/apps/metricsview:metricsview.app \
+	dictionary:../userspace/apps/dictionary:dictionary.app \
+	bible:../userspace/apps/bible:bible.app \
+	debugger:../userspace/apps/debugger:debugger.app \
+	vst-scope:../userspace/apps/vst-scope:vst-scope.app
+
+define register_ccl_aarch64
+.PHONY : $(1)-aarch64
+$(1)-aarch64: isodir-aarch64/boot/$(3)
+$(call ccl_program_aarch64,$(2),$(3),$(4))
+endef
+
+$(foreach spec,$(CCL_AARCH64_PLAIN_PROGRAMS),$(eval $(call register_ccl_aarch64,$(word 1,$(subst :, ,$(spec))),$(word 2,$(subst :, ,$(spec))),$(word 3,$(subst :, ,$(spec))),)))
+$(foreach spec,$(CCL_AARCH64_UI_PROGRAMS),$(eval $(call register_ccl_aarch64,$(word 1,$(subst :, ,$(spec))),$(word 2,$(subst :, ,$(spec))),$(word 3,$(subst :, ,$(spec))),ui-fonts-native-aarch64)))
+
+# GPR-built AArch64 desktop services and applications.
+# (1)=target (2)=dir (3)=gpr (4)=bin (5)=extra_order_prereqs (6)=extra_gpr_flags (7)=pre_hook (8)=post_hook (9)=stage_src
+define gpr_program_aarch64
+.PHONY : $(1)-aarch64
+$(1)-aarch64: build-aarch64/gpr/$(1).stamp
+isodir-aarch64/boot/$(4): $(1)-aarch64 ;
+build-aarch64/gpr/$(1).stamp: $$(GPR_AARCH64_STEP_INPUTS) $$(wildcard $(2)/manifest.ccl) | user_runtime_aarch64 ccl-manifest $(5)
+	$$(check_kernel_aarch64_gnat)
+	mkdir -p $(2)/build-aarch64 $$(UNSTAGED_AARCH64)
+	$$(call compile_ccl_manifest_aarch64,$(2))
+	$(7)
+	[ $(2)/build-aarch64/$(4) -nt $(2)/build-aarch64/manifest.o ] || rm -f $(2)/build-aarch64/$(4)
+	$$(USER_AARCH64_GPRBUILD) -p -j8 -P $(2)/$(3) -XCUBIT_ARCH=aarch64 $(6)
+	$(8)
+	$$(call stage_aarch64,$(9),$(4))
+	@python3 ../tools/gpr_inputs.py build-aarch64/gpr/$(1).d $$@ -- $$(USER_AARCH64_GPRLS) -P $(2)/$(3) -XCUBIT_ARCH=aarch64 $(6)
+	@touch $$@
+-include build-aarch64/gpr/$(1).d
+endef
+
+$(eval $(call gpr_program_aarch64,tls,../userspace/services/tls,tls.gpr,tls.svc,tls-crates fips-inject,,,$$(FIPS_INJECT) ../userspace/services/tls/build-aarch64/tls.svc,../userspace/services/tls/build-aarch64/tls.svc))
+$(eval $(call gpr_program_aarch64,secrets,../userspace/services/secrets,secrets.gpr,secrets.svc,tls-crates fips-inject,,,$$(FIPS_INJECT) ../userspace/services/secrets/build-aarch64/secrets.svc,../userspace/services/secrets/build-aarch64/secrets.svc))
+$(eval $(call gpr_program_aarch64,hwkey,../userspace/services/hwkey,hwkey.gpr,hwkey.svc,tls-crates fips-inject,-XHWKEY_TEST_MOCK=off,,$$(FIPS_INJECT) ../userspace/services/hwkey/build-aarch64/hwkey.svc,../userspace/services/hwkey/build-aarch64/hwkey.svc))
+$(eval $(call gpr_program_aarch64,cussh,../userspace/apps/cussh,cussh.gpr,cussh.app,ui-fonts-native-aarch64 tls-crates fips-inject,,,$$(FIPS_INJECT) ../userspace/apps/cussh/build-aarch64/cussh.app,../userspace/apps/cussh/build-aarch64/cussh.app))
+$(eval $(call gpr_program_aarch64,ssh-cli,../userspace/apps/ssh,ssh.gpr,ssh.app,tls-crates fips-inject,,,$$(FIPS_INJECT) ../userspace/apps/ssh/build-aarch64/ssh.app,../userspace/apps/ssh/build-aarch64/ssh.app))
+$(eval $(call gpr_program_aarch64,agent,../userspace/ccl/apps/agent,agent_app.gpr,agent.app,ui-fonts-native-aarch64 tls-crates,,,,../userspace/ccl/apps/agent/build-aarch64/agent.app))
+$(eval $(call gpr_program_aarch64,ccl-workbench,../userspace/ccl/apps/ccl-workbench,ccl_workbench.gpr,ccl-workbench.app,ui-fonts-native-aarch64 tls-crates,,,,../userspace/ccl/apps/ccl-workbench/build-aarch64/ccl-workbench.app))
+$(eval $(call gpr_program_aarch64,ccl-console,../userspace/ccl/apps/ccl-console,ccl_console.gpr,ccl-console.app,ui-fonts-native-aarch64 tls-crates,,,,../userspace/ccl/apps/ccl-console/build-aarch64/ccl-console.app))
+$(eval $(call gpr_program_aarch64,ccl-remote,../userspace/ccl/apps/ccl-remote,ccl_remote.gpr,ccl-remote.app,ui-fonts-native-aarch64 tls-crates fips-inject,,,$$(FIPS_INJECT) ../userspace/ccl/apps/ccl-remote/build-aarch64/ccl-remote.app,../userspace/ccl/apps/ccl-remote/build-aarch64/ccl-remote.app))
+$(eval $(call gpr_program_aarch64,ccl-vm,../userspace/ccl/apps/ccl-vm,ccl_vm.gpr,ccl-vm.app,,,,,../userspace/ccl/apps/ccl-vm/build-aarch64/ccl-vm.app))
+
+debug-demo-rs-aarch64: isodir-aarch64/boot/debug-demo-rs.app
+build-aarch64/gate/debug-demo-rs.stamp: $(DEBUG_DEMO_RS_INPUTS) build/gate/ccl-manifest.stamp build-aarch64/gate/user_runtime.stamp | ccl-manifest user_runtime_aarch64
+	ARCH=aarch64 bash ../userspace/apps/debug-demo-rs/build.sh
+	$(call stage_aarch64,../userspace/rust/build-aarch64/debug-demo-rs.app,debug-demo-rs.app)
+	@mkdir -p $(@D) && touch $@
+isodir-aarch64/boot/debug-demo-rs.app: build-aarch64/gate/debug-demo-rs.stamp ;
+$(eval $(call gpr_program_aarch64,clock,../userspace/services/clock,clock.gpr,clock.svc,../userspace/ccl/interfaces/clock.ccl-interface time-zones,,$$(call generate_clock_floor,../userspace/services/clock/build-aarch64/generated/clock_floor.ads),$$(CUBIT_AARCH64_BINUTILS)/bin/objcopy --add-section .cubit.interfaces=../userspace/ccl/interfaces/clock.ccl-interface --set-section-flags .cubit.interfaces=readonly$$(QEMU_USB_COMMA)data ../userspace/services/clock/build-aarch64/clock.svc $$(UNSTAGED_AARCH64)/clock.svc,$$(UNSTAGED_AARCH64)/clock.svc))
+
+# Test-console variant of logstore for AArch64 CONSOLE_MIRROR=1 development boots.
+LOGSTORE_AARCH64_VARIANT := ../tests/headless/logstore-test/build-aarch64/variant
+logstore-test-aarch64: build-aarch64/gate/logstore-test.stamp
+build-aarch64/gate/logstore-test.stamp: $(VARIANT_INPUTS) ../userspace/services/logstore/build-aarch64/logstore.svc ../tests/headless/logstore-test/manifest.ccl | logstore-aarch64
+	mkdir -p $(LOGSTORE_AARCH64_VARIANT)/build-aarch64/generated $(UNSTAGED_AARCH64)
+	cp ../tests/headless/logstore-test/manifest.ccl $(LOGSTORE_AARCH64_VARIANT)/manifest.ccl
+	$(call compile_ccl_manifest_aarch64,$(LOGSTORE_AARCH64_VARIANT))
+	set -e; for section in $(LOGSTORE_SECTIONS_SAME); do \
+		rm -f $(LOGSTORE_AARCH64_VARIANT)/$$section-test.bin $(LOGSTORE_AARCH64_VARIANT)/$$section-production.bin; \
+		$(CUBIT_AARCH64_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(LOGSTORE_AARCH64_VARIANT)/$$section-test.bin \
+			$(LOGSTORE_AARCH64_VARIANT)/build-aarch64/manifest.o $(LOGSTORE_AARCH64_VARIANT)/scratch.o 2>/dev/null || true; \
+		$(CUBIT_AARCH64_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(LOGSTORE_AARCH64_VARIANT)/$$section-production.bin \
+			../userspace/services/logstore/build-aarch64/logstore.svc $(LOGSTORE_AARCH64_VARIANT)/scratch.svc 2>/dev/null || true; \
+		if [ -e $(LOGSTORE_AARCH64_VARIANT)/$$section-test.bin ] || [ -e $(LOGSTORE_AARCH64_VARIANT)/$$section-production.bin ]; then \
+			cmp $(LOGSTORE_AARCH64_VARIANT)/$$section-test.bin $(LOGSTORE_AARCH64_VARIANT)/$$section-production.bin; \
+		fi; \
+	done
+	set -e; for section in caps startup; do \
+		rm -f $(LOGSTORE_AARCH64_VARIANT)/$$section-test.bin $(LOGSTORE_AARCH64_VARIANT)/$$section-production.bin; \
+		$(CUBIT_AARCH64_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(LOGSTORE_AARCH64_VARIANT)/$$section-test.bin \
+			$(LOGSTORE_AARCH64_VARIANT)/build-aarch64/manifest.o $(LOGSTORE_AARCH64_VARIANT)/scratch.o; \
+		$(CUBIT_AARCH64_BINUTILS)/bin/objcopy --dump-section .cubit.$$section=$(LOGSTORE_AARCH64_VARIANT)/$$section-production.bin \
+			../userspace/services/logstore/build-aarch64/logstore.svc $(LOGSTORE_AARCH64_VARIANT)/scratch.svc; \
+		! cmp -s $(LOGSTORE_AARCH64_VARIANT)/$$section-test.bin $(LOGSTORE_AARCH64_VARIANT)/$$section-production.bin; \
+	done
+	$(CUBIT_AARCH64_BINUTILS)/bin/objcopy --update-section .cubit.caps=$(LOGSTORE_AARCH64_VARIANT)/caps-test.bin \
+		--update-section .cubit.startup=$(LOGSTORE_AARCH64_VARIANT)/startup-test.bin \
+		../userspace/services/logstore/build-aarch64/logstore.svc $(UNSTAGED_AARCH64)/logstore-test.svc
+	$(CUBIT_AARCH64_BINUTILS)/bin/objcopy --dump-section .cubit.startup=$(LOGSTORE_AARCH64_VARIANT)/startup-installed.bin \
+		$(UNSTAGED_AARCH64)/logstore-test.svc $(LOGSTORE_AARCH64_VARIANT)/scratch.svc
+	cmp $(LOGSTORE_AARCH64_VARIANT)/startup-test.bin $(LOGSTORE_AARCH64_VARIANT)/startup-installed.bin
+	$(call stage_aarch64,$(UNSTAGED_AARCH64)/logstore-test.svc,logstore-test.svc)
+	@mkdir -p $(@D) && touch $@
+
+# Mesa compositor (softpipe) and GPU apps for AArch64 (coordinated with arm-mesa).
+MESA_AARCH64_STEP_INPUTS = $(wildcard ../userspace/mesa/build/combined-aarch64/current.json) \
+	$(wildcard ../userspace/mesa/*.sh ../userspace/mesa/*.py) ../userspace/lib/ui/gpu_canvas_vk.c
+desktop-aarch64: build-aarch64/gpr/desktop.stamp
+isodir-aarch64/boot/desktop.svc: desktop-aarch64 ;
+build-aarch64/gpr/desktop.stamp: $(GPR_AARCH64_STEP_INPUTS) $(MESA_AARCH64_STEP_INPUTS) $(wildcard ../userspace/services/desktop/manifest.ccl) $(DESKTOP_STEP_INPUTS) $(LIBC_AARCH64_STAMP) | libc_aarch64 user_runtime_aarch64 ccl-manifest ui-fonts-native-aarch64 time-zones
+	$(check_kernel_aarch64_gnat)
+	mkdir -p ../userspace/services/desktop/build-aarch64 $(UNSTAGED_AARCH64)
+	$(call compile_ccl_manifest_aarch64,../userspace/services/desktop)
+	python3 ../tools/build_mesa_desktop.py --arch aarch64 --scenario-output
+	$(call stage_aarch64,../userspace/services/desktop/build-aarch64-mesa/desktop.svc,desktop.svc)
+	@mkdir -p $(@D) && touch $@
+
+teapots-aarch64: build-aarch64/gpr/teapots.stamp
+isodir-aarch64/boot/teapots.app: teapots-aarch64 ;
+build-aarch64/gpr/teapots.stamp: $(GPR_AARCH64_STEP_INPUTS) $(MESA_AARCH64_STEP_INPUTS) $(LIBC_AARCH64_STAMP) ../tools/build_teapots.py \
+		$(filter-out %/build %/build-aarch64,$(wildcard ../userspace/apps/teapots/*)) | libc_aarch64 user_runtime_aarch64 ccl-manifest ui-fonts-native-aarch64
+	$(check_kernel_aarch64_gnat)
+	ARCH=aarch64 bash ../userspace/mesa/build.sh
+	@python3 ../tools/gpr_inputs.py build-aarch64/gpr/teapots.d $@ -- $(USER_AARCH64_GPRLS) -P ../userspace/apps/teapots/teapots.gpr -XCUBIT_ARCH=aarch64
+	@touch $@
+-include build-aarch64/gpr/teapots.d
+
+neon-blast-aarch64: build-aarch64/gpr/neon-blast.stamp
+isodir-aarch64/boot/neon-blast.app: neon-blast-aarch64 ;
+build-aarch64/gpr/neon-blast.stamp: $(GPR_AARCH64_STEP_INPUTS) $(MESA_AARCH64_STEP_INPUTS) $(LIBC_AARCH64_STAMP) ../tools/build_neon_blast.py \
+		$(filter-out %/build %/build-aarch64,$(wildcard ../userspace/apps/neon-blast/*)) | libc_aarch64 user_runtime_aarch64 ccl-manifest ui-fonts-native-aarch64
+	$(check_kernel_aarch64_gnat)
+	mkdir -p $(UNSTAGED_AARCH64)
+	python3 ../tools/build_neon_blast.py --arch aarch64 --output $(UNSTAGED_AARCH64)/neon-blast.app
+	$(call stage_aarch64,$(UNSTAGED_AARCH64)/neon-blast.app,neon-blast.app)
+	@python3 ../tools/gpr_inputs.py build-aarch64/gpr/neon-blast.d $@ -- $(USER_AARCH64_GPRLS) -P ../userspace/apps/neon-blast/neon_blast.gpr -XCUBIT_ARCH=aarch64
+	@touch $@
+-include build-aarch64/gpr/neon-blast.d
+
+desktop-session-content-aarch64: $(INITRD_AARCH64_SERVICES) \
+	desktop-aarch64 display-aarch64 logstore-aarch64 config-storage-aarch64 \
+	clock-aarch64 tls-aarch64 hwkey-aarch64 secrets-aarch64 \
+	cussh-aarch64 ssh-cli-aarch64 agent-aarch64 ccl-workbench-aarch64 ccl-console-aarch64 ccl-remote-aarch64 ccl-vm-aarch64 \
+	doom-aarch64 sameboy-aarch64 teapots-aarch64 neon-blast-aarch64 shell_aarch64 \
+	$(foreach spec,$(CCL_AARCH64_PLAIN_PROGRAMS) $(CCL_AARCH64_UI_PROGRAMS),$(word 1,$(subst :, ,$(spec)))-aarch64)
+
+DISK_CONTENTS_AARCH64 := isodir-aarch64/boot/shell.app isodir-aarch64/boot/doom.elf isodir-aarch64/boot/sleep.app \
+	isodir-aarch64/boot/sameboy.app ../userspace/ports/sameboy/build-aarch64/test.gb \
+	isodir-aarch64/boot/wget.app isodir-aarch64/boot/devices.app isodir-aarch64/boot/power.app \
+	isodir-aarch64/boot/zones.app isodir-aarch64/boot/secrets.app isodir-aarch64/boot/files.app \
+	isodir-aarch64/boot/text.app isodir-aarch64/boot/cussh.app isodir-aarch64/boot/ssh.app \
+	isodir-aarch64/boot/calculator.app isodir-aarch64/boot/osk.app \
+	isodir-aarch64/boot/config-inspector.app isodir-aarch64/boot/ccl-vm.app isodir-aarch64/boot/ccl-workbench.app \
+	isodir-aarch64/boot/ccl-console.app isodir-aarch64/boot/ccl-remote.app isodir-aarch64/boot/ccl-test-host.svc \
+	isodir-aarch64/boot/bench-ipc-client.app isodir-aarch64/boot/bench-ipc-server.app \
+	isodir-aarch64/boot/clock.svc isodir-aarch64/boot/timesync.svc isodir-aarch64/boot/tls.svc \
+	isodir-aarch64/boot/config-storage.svc isodir-aarch64/boot/lexicon.svc \
+	isodir-aarch64/boot/dictionary.app isodir-aarch64/boot/bible.app \
+	isodir-aarch64/boot/desktop-shell.app isodir-aarch64/boot/metrics.svc isodir-aarch64/boot/metricsview.app \
+	isodir-aarch64/boot/logs.app isodir-aarch64/boot/debugger.app isodir-aarch64/boot/agent.app \
+	isodir-aarch64/boot/secrets.svc isodir-aarch64/boot/power.svc isodir-aarch64/boot/llm.svc \
+	isodir-aarch64/boot/logstore.svc isodir-aarch64/boot/display.svc isodir-aarch64/boot/desktop.svc \
+	isodir-aarch64/boot/hwkey.svc isodir-aarch64/boot/usb-audio.svc \
+	isodir-aarch64/boot/teapots.app isodir-aarch64/boot/neon-blast.app \
+	isodir-aarch64/boot/vst-osc.app isodir-aarch64/boot/vst-filter.app \
+	isodir-aarch64/boot/vst-fx.app isodir-aarch64/boot/vst-scope.app \
+	build/tls-roots.der ../init.ccl ../userspace/motd.txt ../userspace/apps/text/notes.txt \
+	$(DOOM_WAD) $(DESKTOP_ASSETS)
+
+nvme_disk_desktop_aarch64.img: $(DISK_CONTENTS_AARCH64) $(DESKTOP_CONFIG_SAMPLES) ../tools/build_development_disk.py | ccl-sign
+	$(check_kernel_aarch64_gnat)
+	$(SIGN_PROGRAMS_AARCH64)
+	CUBIT_BINUTILS=$(CUBIT_AARCH64_BINUTILS) $(ALR) python3 ../tools/build_development_disk.py $@ \
+		--debug-dir debug-aarch64 \
+		--boot $(filter isodir-aarch64/boot/%,$(DISK_CONTENTS_AARCH64)) \
+		--file "motd.txt=../userspace/motd.txt" \
+		--file "doom1.wad=$(DOOM_WAD)" \
+		--file "sameboy/00.gb=../userspace/ports/sameboy/build-aarch64/test.gb" \
+		--file "tls/roots.der=build/tls-roots.der" \
+		--file "init.ccl=../init.ccl" \
+		--file "Documents/notes.txt=../userspace/apps/text/notes.txt" \
+		$(DESKTOP_SAMPLE_ARGS) \
+		$(DESKTOP_ASSET_DISK_FILES)
+
+DESKTOP_BASE_DISK_AARCH64 ?= nvme_disk_desktop_aarch64.img
+DESKTOP_SCRATCH_DISK_AARCH64 ?= desktop_scratch_aarch64.img
+DESKTOP_PREPARED_DISK_AARCH64 ?= $(basename $(DESKTOP_SCRATCH_DISK_AARCH64))-prepared.img
+DESKTOP_OVERLAY_AARCH64 := $(filter isodir-aarch64/boot/%,$(DISK_CONTENTS_AARCH64)) \
+	../userspace/ports/sameboy/build-aarch64/test.gb
+DESKTOP_DISK_AARCH64_ARGS = --boot $(DESKTOP_OVERLAY_AARCH64) \
+	--file "init.ccl=$(DESKTOP_INIT)" $(DESKTOP_SAMPLE_ARGS) $(DESKTOP_ASSET_DISK_FILES)
+
+prepare-desktop-disk-aarch64: $(DESKTOP_ASSETS)
+	$(SIGN_PROGRAMS_AARCH64)
+	CUBIT_BINUTILS=$(CUBIT_AARCH64_BINUTILS) python3 ../tools/prepare_desktop_disk.py \
+		"$(DESKTOP_BASE_DISK_AARCH64)" "$(DESKTOP_SCRATCH_DISK_AARCH64)" --replace \
+		$(DESKTOP_DISK_AARCH64_ARGS)
+
+build-aarch64/desktop-disk.args: FORCE $(DESKTOP_ASSETS)
+	@mkdir -p build-aarch64
+	@printf '%s\n' '$(DESKTOP_BASE_DISK_AARCH64) $(strip $(DESKTOP_DISK_AARCH64_ARGS))' > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+
+$(DESKTOP_PREPARED_DISK_AARCH64): $(DESKTOP_BASE_DISK_AARCH64) $(DESKTOP_OVERLAY_AARCH64) $(DESKTOP_INIT) \
+		$(DESKTOP_CONFIG_SAMPLES) $(DESKTOP_ASSETS) ../tools/prepare_desktop_disk.py build-aarch64/desktop-disk.args | ccl-sign
+	$(SIGN_PROGRAMS_AARCH64)
+	CUBIT_BINUTILS=$(CUBIT_AARCH64_BINUTILS) python3 ../tools/prepare_desktop_disk.py \
+		"$(DESKTOP_BASE_DISK_AARCH64)" "$@" --replace $(DESKTOP_DISK_AARCH64_ARGS)
+
+desktop-disk-aarch64-reset: $(DESKTOP_PREPARED_DISK_AARCH64)
+	cp --sparse=always $(DESKTOP_PREPARED_DISK_AARCH64) $(DESKTOP_SCRATCH_DISK_AARCH64).new
+	mv $(DESKTOP_SCRATCH_DISK_AARCH64).new $(DESKTOP_SCRATCH_DISK_AARCH64)
+	@echo "AArch64 desktop scratch disk: reset from $(DESKTOP_PREPARED_DISK_AARCH64)"
+
+desktop-stage-aarch64: desktop-session-content-aarch64 cubit_kernel_aarch64 nvme_disk_desktop_aarch64.img \
+		isodir-aarch64/boot/initrd.img $(BOOT_IMG_SHELL_AARCH64) desktop-disk-aarch64-reset
+
+QEMU_AARCH64_DESKTOP_ARGS = -M virt,gic-version=3,msi=gicv2m $(QEMU_AARCH64_ACCEL_ARGS) -cpu $(QEMU_AARCH64_CPU) \
+	-smp 4 -m $(DESKTOP_MEMORY) \
+	-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_AARCH64_CODE) \
+	-drive file=$(BOOT_IMG_SHELL_AARCH64),if=none,id=esp,format=raw,readonly=on \
+	-device virtio-blk-pci,drive=esp,bootindex=0 \
+	-vga none -device ramfb -device $(QEMU_AARCH64_DESKTOP_DEVICE) \
+	-display $(QEMU_DESKTOP_DISPLAY) \
+	$(QEMU_POINTER_ARGS) -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 $(QEMU_USB_ARGS) \
+	-drive file=$(DESKTOP_SCRATCH_DISK_AARCH64),if=none,id=nvme0,format=raw \
+	-device nvme,serial=cubitnvme,drive=nvme0 \
+	-device virtio-net-pci,netdev=net0 -netdev user,id=net0$(QEMU_BRIDGE_FWD) \
+	$(QEMU_AUDIO_ARGS) -device intel-hda -device hda-output,audiodev=snd0 \
+	-serial file:serial_aarch64_output.log -no-reboot
+
+run-desktop-aarch64: desktop-stage-aarch64
+	$(if $(filter 1,$(CONSOLE_MIRROR)),$(MAKE) logstore-test-aarch64)
+	$(if $(filter 1,$(CONSOLE_MIRROR)),$(SIGN_PROGRAMS_AARCH64) && \
+		debugfs -w -R "rm logstore.svc" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1; \
+		debugfs -w -R "write isodir-aarch64/boot/logstore-test.svc logstore.svc" $(DESKTOP_SCRATCH_DISK_AARCH64) && \
+		echo "run-desktop-aarch64: CONSOLE_MIRROR=1: console text is mirrored to serial_aarch64_output.log")
+	@rm -f serial_aarch64_output.log
+	$(QEMU_RUN_ENV) qemu-system-aarch64 $(QEMU_AARCH64_DESKTOP_ARGS)
+
+run-desktop-bridge-aarch64: DESKTOP_INIT = ../tests/headless/init-desktop-bridge.ccl
+run-desktop-bridge-aarch64: desktop-stage-aarch64
+	mkdir -p build/bridge-dev-tls
+	test -f build/bridge-dev-tls/remote-server.key || \
+		../tools/cubit-remote/gen-dev-mtls.sh build/bridge-dev-tls "owner.local" "cubit.local"
+	debugfs -w -R "mkdir tls" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1 || true
+	debugfs -w -R "rm tls/remote-ca.der" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1 || true
+	debugfs -w -R "rm tls/remote-server.der" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1 || true
+	debugfs -w -R "rm tls/remote-server.key" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1 || true
+	debugfs -w -R "write build/bridge-dev-tls/remote-ca.der tls/remote-ca.der" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1
+	debugfs -w -R "write build/bridge-dev-tls/remote-server.der tls/remote-server.der" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1
+	debugfs -w -R "write build/bridge-dev-tls/remote-server.key tls/remote-server.key" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1
+	@echo "CuBit Bridge (AArch64): https://127.0.0.1:$(BRIDGE_HOST_PORT)/"
+	@rm -f serial_aarch64_output.log
+	$(QEMU_RUN_ENV) qemu-system-aarch64 $(QEMU_AARCH64_DESKTOP_ARGS)
+
+TEST_PROGRAMS_AARCH64 := logs-aarch64 boot-logs-aarch64 logstore-test-aarch64 ccl-console-aarch64 \
+	ccl-remote-aarch64 console-route-check-aarch64 late-intro-check-aarch64 \
+	log-retire-aarch64 log-check-aarch64 log-fields-check-aarch64 \
+	log-flood-aarch64 log-retention-check-aarch64 log-exit-probe-aarch64 \
+	crash-probe-aarch64 stack-probe-aarch64 network-check-aarch64 \
+	net-chain-check-aarch64 net-link-check-aarch64 net-multi-check-aarch64 \
+	timesync-check-aarch64 tls-check-aarch64 config-check-aarch64 \
+	desktop-check-aarch64 clipboard-check-aarch64 metrics-check-aarch64 \
+	input-stress-aarch64 bench-storage-aarch64 bench-input-aarch64 \
+	disk-write-check-aarch64 install-boot-check-aarch64 \
+	bench-ipc-server-aarch64 bench-ipc-client-aarch64 \
+	debug-demo-aarch64 debug-demo-rs-aarch64 installer-aarch64 converger-aarch64 storage-check-aarch64
+
+test-programs-aarch64: $(TEST_PROGRAMS_AARCH64)
+
+.PHONY : check-declarations-aarch64
+check-declarations-aarch64: build-aarch64/gate/check-declarations.stamp
+build-aarch64/gate/check-declarations.stamp: $(DECLARATION_INPUTS) \
+		../tools/check_declarations.py ../tests/test-console/check-shipped.py
+	python3 ../tools/check_declarations.py --self-test
+	python3 ../tools/check_declarations.py --root ..
+	python3 ../tests/test-console/check-shipped.py
+	@mkdir -p $(@D) && touch $@
+
+world-aarch64: check-declarations-aarch64 desktop-stage-aarch64 test-programs-aarch64 nvme_disk_aarch64.img
+	$(SIGN_PROGRAMS_AARCH64)
+
+headless-test-aarch64: desktop-stage-aarch64 logstore-test-aarch64
+	$(SIGN_PROGRAMS_AARCH64)
+	cp --sparse=always $(DESKTOP_PREPARED_DISK_AARCH64) build-aarch64/headless_verify.img
+	debugfs -w -R "rm logstore.svc" build-aarch64/headless_verify.img >/dev/null 2>&1 || true
+	debugfs -w -R "write isodir-aarch64/boot/logstore-test.svc logstore.svc" build-aarch64/headless_verify.img >/dev/null
+	@rm -f build-aarch64/headless_verify.log
+	timeout 30s qemu-system-aarch64 \
+		-M virt,gic-version=3,msi=gicv2m $(QEMU_AARCH64_ACCEL_ARGS) -cpu $(QEMU_AARCH64_CPU) \
+		-smp 4 -m $(DESKTOP_MEMORY) \
+		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_AARCH64_CODE) \
+		-drive file=$(BOOT_IMG_SHELL_AARCH64),if=none,id=esp,format=raw,readonly=on \
+		-device virtio-blk-pci,drive=esp,bootindex=0 \
+		-vga none -device ramfb -device $(QEMU_AARCH64_DESKTOP_DEVICE) \
+		-display none \
+		$(QEMU_POINTER_ARGS) -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 \
+		-drive file=build-aarch64/headless_verify.img,if=none,id=nvme0,format=raw \
+		-device nvme,serial=cubitnvme,drive=nvme0 \
+		-device virtio-net-pci,netdev=net0 -netdev user,id=net0 \
+		-audiodev none,id=snd0 -device intel-hda -device hda-output,audiodev=snd0 \
+		-serial file:build-aarch64/headless_verify.log -no-reboot || true
+	grep -q "GICv2m: base=" build-aarch64/headless_verify.log
+	grep -q "devmgr: GICv2m" build-aarch64/headless_verify.log
+	grep -Eq "nvme.drv .* using MSI-X" build-aarch64/headless_verify.log
+	grep -q "acquired HDA period grant" build-aarch64/headless_verify.log
+	grep -q "secrets: ready" build-aarch64/headless_verify.log
+	grep -q "RTC seed" build-aarch64/headless_verify.log
+	! grep -q "RTC seed.*unavailable" build-aarch64/headless_verify.log
+	! grep -q "weakly keyed" build-aarch64/headless_verify.log
+	grep -q "DESKTOP-FIRST-SCENE" build-aarch64/headless_verify.log
+	rm -f build-aarch64/headless_verify.img build-aarch64/headless_verify.log
+
+run-desktop-fast-aarch64:
+	@test -f $(BOOT_IMG_SHELL_AARCH64) || (echo "missing $(BOOT_IMG_SHELL_AARCH64); run make -C kernel run-desktop-aarch64 once first" && false)
+	@test -f $(DESKTOP_BASE_DISK_AARCH64) || (echo "missing $(DESKTOP_BASE_DISK_AARCH64); run make -C kernel run-desktop-aarch64 once first" && false)
+	$(MAKE) prepare-desktop-disk-aarch64
+	$(if $(filter 1,$(CONSOLE_MIRROR)),$(MAKE) logstore-test-aarch64)
+	$(if $(filter 1,$(CONSOLE_MIRROR)),$(SIGN_PROGRAMS_AARCH64) && \
+		debugfs -w -R "rm logstore.svc" $(DESKTOP_SCRATCH_DISK_AARCH64) >/dev/null 2>&1; \
+		debugfs -w -R "write isodir-aarch64/boot/logstore-test.svc logstore.svc" $(DESKTOP_SCRATCH_DISK_AARCH64) && \
+		echo "run-desktop-fast-aarch64: CONSOLE_MIRROR=1: console text is mirrored to serial_aarch64_output.log")
+	@rm -f serial_aarch64_output.log
+	$(QEMU_RUN_ENV) qemu-system-aarch64 $(QEMU_AARCH64_DESKTOP_ARGS)

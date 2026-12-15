@@ -221,6 +221,7 @@ impl Table {
         }
 
         // SAFETY: invokes SYSCALL_REPLY_RECV with valid user pointers.
+        #[cfg(target_arch = "x86_64")]
         unsafe fn reply_recv(
             a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64,
         ) -> u64 {
@@ -241,6 +242,29 @@ impl Table {
                     in("r9") a5,
                     lateout("rcx") _,
                     lateout("r11") _,
+                );
+            }
+            result
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        unsafe fn reply_recv(
+            a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64,
+        ) -> u64 {
+            let result: u64;
+            unsafe {
+                core::arch::asm!(
+                    "svc #0",
+                    in("x8") SYSCALL_REPLY_RECV,
+                    inlateout("x0") a0 => result,
+                    inlateout("x1") a1 => _,
+                    inlateout("x2") a2 => _,
+                    inlateout("x3") a3 => _,
+                    inlateout("x4") a4 => _,
+                    inlateout("x5") a5 => _,
+                    inlateout("x6") a6 => _,
+                    lateout("x7") _,
+                    options(nostack),
                 );
             }
             result

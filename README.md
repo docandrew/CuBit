@@ -112,6 +112,24 @@ On Apple Silicon macOS, `run` and `run-desktop` default to QEMU's Cocoa display
 native x86-64 KVM. `gnatprove` (`make -C kernel prove` / SPARK proofs) remains
 Linux-only.
 
+AArch64 (ARM64) on Apple Silicon HVF / QEMU `virt`
+--------------------------------------------------
+`nix develop` also provides the `aarch64-unknown-linux-musl` cross toolchain
+for building native AArch64 CuBit. On Apple Silicon macOS, AArch64 targets run
+hardware-accelerated under Apple's Hypervisor Framework (`-accel hvf -cpu host`);
+on Linux they default to multi-threaded TCG (`cortex-a72`):
+
+    make -C kernel signing-key
+    export CUBIT_SIGNING=~/.config/cubit/signing
+    make -C kernel run-shell-aarch64      # AArch64 microkernel + EL0 shell
+    make -C kernel run-desktop-aarch64    # Full AArch64 graphical desktop + ports
+
+`run-desktop-aarch64` boots a 4-CPU `virt,gic-version=3` machine with
+`virtio-gpu-pci`, `virtio-tablet-pci`, `virtio-keyboard-pci`, NVMe,
+`virtio-net-pci`, and HDA audio, writing serial output to
+`kernel/serial_aarch64_output.log`. Use `make -C kernel run-desktop-fast-aarch64`
+to relaunch without rebuilding.
+
 Other ways to run it
 --------------------
 
@@ -121,6 +139,8 @@ Other ways to run it
 | `make -C kernel run-desktop-fast` | Boot the desktop again without rebuilding |
 | `make -C kernel run-desktop-dual` | Desktop across two virtual monitors |
 | `make -C kernel run` | Boot to the NVMe profile with a 128 MiB guest |
+| `make -C kernel run-shell-aarch64` | Build and boot AArch64 kernel + EL0 shell (`QEMU virt`) |
+| `make -C kernel run-desktop-aarch64` | Build and boot the AArch64 graphical desktop (`QEMU virt`) |
 | `make -C kernel usb-live-uefi-iso` | Build the UEFI live image used on real hardware (`kernel/cubit_live_uefi.img`) |
 
 Automated tests

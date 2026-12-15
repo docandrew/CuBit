@@ -7,7 +7,10 @@ No mode enables GPU drawing or stages an executable.
 """
 from pathlib import Path
 import argparse,hashlib,importlib.util,json,os,shutil,subprocess
+from ensure_native_mesa import c_compiler_prefix, gprbuild_config
+from host_toolchain import alr_prefix, binutils_tool
 parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--arch', choices=('x86_64', 'aarch64'), default=os.environ.get('CUBIT_ARCH', 'x86_64'))
 parser.add_argument('--device-startup-probe', action='store_true', help='exercise no-authority startup/retirement in private Desktop')
 parser.add_argument('--optional-render-probe', action='store_true', help='test-only check that the startup table declares render optional')
 parser.add_argument('--prepare-pipeline', action='store_true', help='opt-in existing Vulkan texture pipeline/source pool startup; requires target preparation')
@@ -23,11 +26,16 @@ if args.prepare_targets and not args.admitted_startup:parser.error('--prepare-ta
 if args.admitted_startup and (not args.optional_render_probe or args.device_startup_probe):parser.error('--admitted-startup requires --optional-render-probe and excludes --device-startup-probe')
 root=Path(__file__).resolve().parents[1]
 if not os.environ.get('IN_NIX_SHELL'):raise SystemExit('Use the pinned Nix development environment')
-for command in ('glslangValidator','spirv-val','alr','nm'):
+arch=args.arch;is_aarch64=(arch=='aarch64')
+if is_aarch64 and os.environ.get('CUBIT_AARCH64_BINUTILS'):os.environ['CUBIT_BINUTILS']=os.environ['CUBIT_AARCH64_BINUTILS']
+nm_tool=binutils_tool('nm')
+objcopy_tool=binutils_tool('objcopy')
+for command in ('glslangValidator','spirv-val',*alr_prefix()[:1],'gprbuild',nm_tool,objcopy_tool):
  if not shutil.which(command):raise SystemExit('Missing '+command+'; use tests/compositor/vulkan-affine-shell.nix')
 spec=importlib.util.spec_from_file_location('bundle',root/'tools/verify_mesa_service_bundle.py')
 bundle=importlib.util.module_from_spec(spec);spec.loader.exec_module(bundle)
 prefix,flags=bundle.verify(args.bundle.resolve())
+c_prefix=c_compiler_prefix(prefix)
 mesa=args.mesa_source.resolve();out=args.output.resolve();out.mkdir(parents=True,exist_ok=False)
 inputs={}
 def copy(path):
@@ -37,14 +45,18 @@ for rel in ('userspace/services/desktop','userspace/lib/compositor','userspace/l
  'userspace/lib/ui','userspace/lib/input','userspace/ccl/src','userspace/allocator/src','userspace/services/display/production'):
  for path in (root/rel).rglob('*'):
   if path.is_file() and path.suffix in ('.ads','.adb','.gpr','.c','.h','.vert','.frag') and not any(p.startswith('build') for p in path.relative_to(root/rel).parts):copy(path)
-for rel in ('userspace/runtime/gnat','userspace/runtime/adalib','shared/time','shared/interrupts','shared/launch',
+runtime_rel='userspace/runtime-aarch64' if is_aarch64 else 'userspace/runtime'
+fonts_rel='userspace/rust/build-aarch64/font-native/libcubit_fonts.a' if is_aarch64 else 'userspace/rust/build/font-native/libcubit_fonts.a'
+build_dir='build-aarch64' if is_aarch64 else 'build'
+for rel in (f'{runtime_rel}/gnat',f'{runtime_rel}/adalib','shared/time','shared/interrupts','shared/launch',
  'shared/publications','shared/capabilities','shared/boot'):
  for path in (root/rel).rglob('*'):
   if path.is_file():copy(path)
-for rel in ('userspace/runtime/ada_source_path','userspace/runtime/ada_object_path','userspace/runtime/runtime.xml','userspace/runtime/target_properties',
+for rel in (f'{runtime_rel}/ada_source_path',f'{runtime_rel}/ada_object_path',f'{runtime_rel}/runtime.xml',f'{runtime_rel}/target_properties',
  'userspace/mesa/mesa_service.ads','userspace/mesa/mesa_service.adb','userspace/mesa/service-device.h','userspace/c/cubit_handles.h',
- 'userspace/services/desktop/build/generated/startup.ads','userspace/services/desktop/build/manifest.o',
- 'userspace/rust/build/font-native/libcubit_fonts.a','tests/compositor/build-vulkan-affine-shaders.py'):
+ f'userspace/services/desktop/{build_dir}/generated/startup.ads',f'userspace/services/desktop/{build_dir}/manifest.o',
+ 'userspace/cubit_arch.gpr',
+ fonts_rel,'tests/compositor/build-vulkan-affine-shaders.py'):
  copy(root/rel)
 # anv/cubit_handles.h links to the C ABI header.
 data=(root/'userspace/c/cubit_handles.h').read_bytes();dest=out/'userspace/mesa/anv/cubit_handles.h';dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(data)
@@ -53,7 +65,7 @@ if args.optional_render_probe:
  # CAP-002: Desktop's manifest declares its render session optional; check
  # the startup table says so (nothing is rewritten).
  table=out/'startup.bin';manifest=desktop/'build/manifest.o'
- subprocess.run(['objcopy','--dump-section','.cubit.startup='+str(table),str(manifest)],check=True)
+ subprocess.run([objcopy_tool,'--dump-section','.cubit.startup='+str(table),str(manifest)],check=True)
  data=table.read_bytes();count=int.from_bytes(data[6:8],'little')
  entries=[data[16+80*i:16+80*(i+1)] for i in range(count)]
  render=[e for e in entries if e[16:16+e[3]]==b'render']
@@ -177,24 +189,24 @@ env={**os.environ,'CUBIT_STACK_SIZE':'16777216','NIX_HARDENING_ENABLE':''}
 def run(command,cwd=out):subprocess.run(list(map(str,command)),cwd=cwd,env=env,check=True)
 result={'status':'INCOMPLETE','gpu_enabled':False,'gpu_drawing_enabled':False,'admitted_device_startup_enabled':args.admitted_startup,'executed':False,'device_startup_probe':args.device_startup_probe,'optional_render_probe':args.optional_render_probe,'admitted_startup':args.admitted_startup,'prepare_targets':args.prepare_targets,'prepare_pipeline':args.prepare_pipeline}
 try:
- run(['alr','exec','--','gprbuild', *os.environ['CUBIT_NATIVE_GPRBUILD_CONFIG'].split(),'-q','-p','-c','-b','-P',gpr,'-XCUBIT_COMPOSITOR=legacy'],root/'kernel')
+ run([*alr_prefix(),'gprbuild',*gprbuild_config(root,arch,out/runtime_rel,out),'-q','-p','-c','-b','-P',gpr,'-XCUBIT_COMPOSITOR=legacy',f'-XCUBIT_ARCH={arch}'],root/'kernel')
  generated=out/'generated';run(['python3',out/'tests/compositor/build-vulkan-affine-shaders.py',generated])
  objects=[]
  for name in ('vulkan_context','vulkan_submission_native','vulkan_affine','vulkan_backdrop','vulkan_sources','vulkan_device_storage','vulkan_upload_buffer','vulkan_upload_record','vulkan_targets','vulkan_owned_image','vulkan_owned_target_binding'):
   obj=out/(name+'.o');objects.append(obj)
-  run(['bash',root/'tests/mesa-anv/native-compiler.sh','c','-std=c11','-O2','-Wall','-Wextra','-Werror',
+  run([*c_prefix,'-std=c11','-O2','-Wall','-Wextra','-Werror',
    '-I'+str(mesa/'include'),'-I'+str(generated),'-c',out/'userspace/lib/compositor'/(name+'.c'),'-o',obj])
- directory=desktop/'build';exchange=(directory/'main.bexch').read_text()
+ directory=desktop/build_dir;exchange=(directory/'main.bexch').read_text()
  bound=exchange.split('[BOUND OBJECT FILES]\n',1)[1].split('\n[',1)[0].splitlines()
  exe=out/'desktop-vulkan-link.svc'
  run([*prefix,'--manifest',directory/'manifest.o',directory/'b__main.o',*bound,*objects,
-  out/'userspace/rust/build/font-native/libcubit_fonts.a',*flags,'-o',exe])
+  out/fonts_rel,*flags,'-o',exe])
  if args.optional_render_probe:
   final_caps=out/'linked.caps'
-  run(['objcopy','--dump-section','.cubit.caps='+str(final_caps),exe])
+  run([objcopy_tool,'--dump-section','.cubit.caps='+str(final_caps),exe])
   assert final_caps.read_bytes()==modified
- assert not subprocess.check_output(['nm','-u',str(exe)],text=True).strip()
- symbols={line.split()[-1] for line in subprocess.check_output(['nm','--defined-only',str(exe)],text=True).splitlines() if line.split()}
+ assert not subprocess.check_output([nm_tool,'-u',str(exe)],text=True).strip()
+ symbols={line.split()[-1] for line in subprocess.check_output([nm_tool,'--defined-only',str(exe)],text=True).splitlines() if line.split()}
  required=['mesa_service__start','mesa_service__close','vulkan_context_owner__initialize','vulkan_context_owner__close',
   'cubit_vulkan_context_create','cubit_vulkan_context_release','cubit_mesa_service_start','cubit_mesa_service_close']
  if args.device_startup_probe:required += ['vulkan_device_owner__start','vulkan_device_owner__close','cubit_vulkan_device_context_request']

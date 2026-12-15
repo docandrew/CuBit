@@ -31,6 +31,35 @@ unsafe extern "C" fn cubit_std_random(ptr: *mut u8, len: usize) -> bool {
     let bytes = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
     getrandom::fill(bytes).is_ok()
 }
+
+// AArch64 FIPS 140-3 NIST SP 800-90A HMAC_DRBG(SHA-256) custom getrandom
+// backend seeded by SP 800-90B CPU timing & volatile memory-walk jitter.
+#[cfg(target_arch = "aarch64")]
+#[path = "../../rust/std/moto-rt-cubit/src/aarch64_drbg.rs"]
+mod aarch64_drbg;
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64_getrandom {
+    use super::aarch64_drbg;
+
+    fn custom_02(dest: &mut [u8]) -> Result<(), getrandom02::Error> {
+        aarch64_drbg::fill(dest);
+        Ok(())
+    }
+
+    getrandom02::register_custom_getrandom!(custom_02);
+
+    // Satisfies both getrandom 0.3 and 0.4 (`--cfg getrandom_backend="custom"`).
+    #[unsafe(no_mangle)]
+    unsafe extern "Rust" fn __getrandom_v03_custom(
+        dest: *mut u8,
+        len: usize,
+    ) -> Result<(), getrandom::Error> {
+        let slice = unsafe { core::slice::from_raw_parts_mut(dest, len) };
+        aarch64_drbg::fill(slice);
+        Ok(())
+    }
+}
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cubit_std_diagnostic(ptr: *const u8, len: usize) {
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };

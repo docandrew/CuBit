@@ -4,6 +4,12 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
+try:
+    from host_toolchain import binutils_tool
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from host_toolchain import binutils_tool
 from verify_mesa_service_bundle import verify
 from native_mesa_targets import archives as select_archives
 
@@ -69,21 +75,22 @@ def check(directory, bundle, combined, continued=False):
         with archive.open('rb') as stream:
             thin = stream.read(8) == b'!<thin>\n'
         if thin:
-            for name in subprocess.check_output(['ar', 't', str(archive)], text=True).splitlines():
+            for name in subprocess.check_output([binutils_tool('ar'), 't', str(archive)], text=True).splitlines():
                 member = Path(name)
                 member = (member if member.is_absolute() else archive.parent / member).resolve()
                 if str(member) not in inventory:
                     raise ValueError('thin member missing from bundle inventory: ' + str(member))
                 members.add(member)
+    nm_tool = binutils_tool('nm')
     symbols = {line.split()[-1] for line in subprocess.check_output(
-        ['nm', '--defined-only', str(bundle / 'link-check.app')], text=True).splitlines() if line.split()}
+        [nm_tool, '--defined-only', str(bundle / 'link-check.app')], text=True).splitlines() if line.split()}
     required = {'cubit_mesa_service_start', 'cubit_mesa_service_close'}
     if combined:
         required |= {'softpipe_create_screen', 'util_make_vertex_passthrough_shader',
                      'util_make_fragment_tex_shader'}
     if not required <= symbols:
         raise ValueError('link check omitted required engine entrypoints')
-    if subprocess.check_output(['nm', '-u', str(bundle / 'link-check.app')], text=True).strip():
+    if subprocess.check_output([nm_tool, '-u', str(bundle / 'link-check.app')], text=True).strip():
         raise ValueError('unresolved native symbols')
     return {'status': 'VERIFIED_LINK_ONLY', 'combined': combined, 'continued': continued,
             'archives': len(archives), 'external_members': len(members),

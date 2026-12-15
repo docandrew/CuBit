@@ -116,16 +116,19 @@ package body Lexicon_Loading is
 
       --  Read the open file into Data, sized from its header.
       procedure Read_File is
+         Chunk_Deadline : Unsigned_64;
          Count : Unsigned_64;
          Status : Unsigned_32;
          At_Byte : Natural := 0;
          Declared : Open_Status;
       begin
          loop
+            Chunk_Deadline := Unsigned_64'Max
+              (Deadline, CuBit.Messages.Deadline_After (10_000));
             Status := Call ((Operation => FQ.Queue_Read_At, Handle => Handle,
                              Position => Unsigned_64 (At_Byte), Length => CHUNK_BYTES,
                              Arena_Offset => DATA_AT, others => <>),
-                            Deadline, Count);
+                            Chunk_Deadline, Count);
             if Status /= CuBit.Filesystems.REPLY_OK or else Count > CHUNK_BYTES then
                Finish (Read_Failed);
                return;

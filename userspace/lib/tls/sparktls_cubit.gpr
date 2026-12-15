@@ -96,7 +96,7 @@ project SPARKTLS_CuBit is
    package Naming is
       case CuBit_Arch.Arch is
          when "aarch64" =>
-            null;
+            for Body ("SPARKEntropy.Noise") use "sparkentropy-noise.portable.adb";
          when "x86_64" =>
             null;
       end case;
