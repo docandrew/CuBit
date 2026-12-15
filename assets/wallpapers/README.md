@@ -20,12 +20,12 @@ decoded-memory ceiling) and keeps one pre-scaled copy per output. Settings
 lists every catalog wallpaper plus the solid Slate and Ocean backgrounds,
 with Fill/Fit/Center placement.
 
-The package ships one wallpaper, **Cubes** (`cubes`): the project owner's
-unmodified `wallpaper2.png` (5120x1440), reduced to a 2048x576 raster.
-It is not a Bluecurve or IBM asset. No third-party license or independent
-provenance verification is asserted here; confirm redistribution terms with
-the project owner before including this artwork in a public release. Its
-catalog entry carries the same note.
+The package ships four wallpapers:
+- **Alloy Blueprint** (`alloy-blueprint`, default): 1920x1080 deep drafting slate with soft directional studio lighting, subtle registration crosses, and a quiet isometric CuBit monolith.
+- **Anodized Obsidian** (`anodized-obsidian`): 1920x1080 dark milled titanium planes with subtle contour hairlines for low-glare dark-mode work.
+- **Drafting Mist** (`drafting-mist`): 1920x1080 architectural daylight silver-slate with layered tonal mist planes.
+- **Cubes** (`cubes`): the project owner's unmodified `wallpaper2.png` (5120x1440), reduced to a 2048x576 raster.
+All three architectural wallpapers are generated reproducibly by `assets/wallpapers/generate_wallpapers.py`. For `wallpaper2.png`, it is not a Bluecurve or IBM asset; confirm redistribution terms with the project owner before including it in a public release. Its catalog entry carries the same note.
 
 With USB live boot, desktop.svc and the wallpaper package load from the
 optical filesystem (`@cd:0/Assets/`) rather than the initrd. The ROM

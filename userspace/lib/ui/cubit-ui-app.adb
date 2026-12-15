@@ -11,7 +11,6 @@ with CuBit.Messages; use CuBit.Messages;
 with CuBit.Control_Events;
 with CuBit.Process_Events;
 with CuBit.Process_IDs;
-with CuBit.Desktop_Protocol;
 with CuBit.Desktop_Messages;
 with CuBit.UI.Theme_Data;
 with CuBit.UI.Window_Chrome;
@@ -994,6 +993,180 @@ package body CuBit.UI.App is
          debugPrint ("ui-app: pointer cursor request failed" & LF);
       end if;
    end Set_Pointer_Cursor;
+
+   procedure Configure_Layer
+      (win                 : Window;
+       role                : CuBit.Desktop_Protocol.Layer_Role;
+       anchor              : CuBit.Desktop_Protocol.Layer_Anchor := CuBit.Desktop_Protocol.Anchor_Free;
+       marginLeft          : CuBit.Desktop_Protocol.Layer_Margin := 0;
+       marginTop           : CuBit.Desktop_Protocol.Layer_Margin := 0;
+       marginRight         : CuBit.Desktop_Protocol.Layer_Margin := 0;
+       marginBottom        : CuBit.Desktop_Protocol.Layer_Margin := 0;
+       exclusiveEdge       : CuBit.Desktop_Protocol.Layer_Exclusive_Edge := CuBit.Desktop_Protocol.Edge_None;
+       exclusiveThickness  : CuBit.Desktop_Protocol.Layer_Exclusive_Thickness := 0;
+       inputMode           : CuBit.Desktop_Protocol.Layer_Input_Mode := CuBit.Desktop_Protocol.Input_Interactive;
+       focusPolicy         : CuBit.Desktop_Protocol.Layer_Focus_Policy := CuBit.Desktop_Protocol.Focus_Normal;
+       alphaMode           : CuBit.Desktop_Protocol.Layer_Alpha_Mode := CuBit.Desktop_Protocol.Alpha_Opaque;
+       attachSurface       : CuBit.Desktop_Protocol.Surface_Name := 0;
+       admitted            : out Boolean)
+   is
+      req : DP.Layer_Config_Request;
+      reply : Message;
+      res : DP.Layer_Config_Result;
+   begin
+      admitted := False;
+      if win.surfaceId = 0 then
+         return;
+      end if;
+      req :=
+        (Surface             => DP.Live_Surface_Name (win.surfaceId),
+         Role                => role,
+         Anchor              => anchor,
+         Exclusive_Edge      => exclusiveEdge,
+         Exclusive_Thickness => exclusiveThickness,
+         Input_Mode          => inputMode,
+         Focus_Policy        => focusPolicy,
+         Alpha_Mode          => alphaMode,
+         Margin_Left         => marginLeft,
+         Margin_Top          => marginTop,
+         Margin_Right        => marginRight,
+         Margin_Bottom       => marginBottom,
+         Attach_Surface      => attachSurface);
+      if not DP.Valid_Layer_Config (req) then
+         return;
+      end if;
+      reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Layer_Config (req));
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      res := DP.Decode_Layer_Config_Result (CuBit.Desktop_Messages.To_Wire (reply));
+      admitted := res.Status = DP.Success;
+   end Configure_Layer;
+
+   procedure Set_Input_Region
+      (win      : Window;
+       index    : CuBit.Desktop_Protocol.Input_Region_Index;
+       count    : CuBit.Desktop_Protocol.Input_Region_Count;
+       area     : CuBit.UI.Rect;
+       accepted : out Boolean)
+   is
+      req : DP.Input_Region_Request;
+      reply : Message;
+   begin
+      accepted := False;
+      if win.surfaceId = 0 then
+         return;
+      end if;
+      req :=
+        (Surface => DP.Live_Surface_Name (win.surfaceId),
+         Index   => index,
+         Count   => count,
+         Area    => (DP.Pixel_Coordinate (Natural'Min (area.x, Natural (DP.Pixel_Coordinate'Last))),
+                     DP.Pixel_Coordinate (Natural'Min (area.y, Natural (DP.Pixel_Coordinate'Last))),
+                     DP.Pixel_Extent (Natural'Min (area.w, Natural (DP.Pixel_Extent'Last))),
+                     DP.Pixel_Extent (Natural'Min (area.h, Natural (DP.Pixel_Extent'Last)))));
+      if not DP.Valid_Input_Region (req) then
+         return;
+      end if;
+      reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Input_Region (req));
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      accepted := DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (reply),
+                                    DP.Set_Input_Regions) = DP.Success;
+   end Set_Input_Region;
+
+   procedure Report_Text_Input
+      (win   : Window;
+       hint  : CuBit.Desktop_Protocol.Input_Method_Hint;
+       caret : CuBit.UI.Rect)
+   is
+      req : DP.Text_Input_Report_Request;
+      reply : Message;
+   begin
+      if win.surfaceId = 0 then
+         return;
+      end if;
+      req :=
+        (Surface => DP.Live_Surface_Name (win.surfaceId),
+         Hint    => hint,
+         Caret   => (DP.Pixel_Coordinate (Natural'Min (caret.x, Natural (DP.Pixel_Coordinate'Last))),
+                     DP.Pixel_Coordinate (Natural'Min (caret.y, Natural (DP.Pixel_Coordinate'Last))),
+                     DP.Pixel_Extent (Natural'Min (caret.w, Natural (DP.Pixel_Extent'Last))),
+                     DP.Pixel_Extent (Natural'Min (caret.h, Natural (DP.Pixel_Extent'Last)))));
+      reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Text_Input_Report (req));
+      declare
+         Ignored : constant MessageTag :=
+           capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+         pragma Unreferenced (Ignored);
+      begin
+         null;
+      end;
+   end Report_Text_Input;
+
+   procedure Inject_IME_Text
+      (win       : Window;
+       codepoint : Interfaces.Unsigned_32;
+       accepted  : out Boolean)
+   is
+      req : DP.IME_Inject_Request;
+      reply : Message;
+   begin
+      accepted := False;
+      if win.surfaceId = 0 or else not DP.Valid_IME_Codepoint (codepoint) then
+         return;
+      end if;
+      req :=
+        (Surface   => DP.Live_Surface_Name (win.surfaceId),
+         Action    => DP.IME_Commit_Text,
+         Codepoint => codepoint,
+         Key       => DP.No_HID_Usage,
+         Modifiers => (others => <>));
+      reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_IME_Inject (req));
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      accepted := DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (reply),
+                                    DP.Inject_Input_Method) = DP.Success;
+   end Inject_IME_Text;
+
+   procedure Inject_IME_Key
+      (win       : Window;
+       usage     : CuBit.Desktop_Protocol.HID_Usage;
+       modifiers : CuBit.Desktop_Protocol.Modifier_Payload := (others => <>);
+       accepted  : out Boolean)
+   is
+      req : DP.IME_Inject_Request;
+      reply : Message;
+   begin
+      accepted := False;
+      if win.surfaceId = 0 then
+         return;
+      end if;
+      req :=
+        (Surface   => DP.Live_Surface_Name (win.surfaceId),
+         Action    => DP.IME_Commit_Key,
+         Codepoint => 16#0020#,
+         Key       => usage,
+         Modifiers => modifiers);
+      if not DP.Valid_IME_Inject (req) then
+         return;
+      end if;
+      reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_IME_Inject (req));
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      accepted := DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (reply),
+                                    DP.Inject_Input_Method) = DP.Success;
+   end Inject_IME_Key;
+
+   procedure Query_IME_State
+      (win    : Window;
+       result : out CuBit.Desktop_Protocol.IME_Query_Result)
+   is
+      reply : Message;
+   begin
+      if win.surfaceId = 0 then
+         result := (Status => DP.Bad_State);
+         return;
+      end if;
+      reply := CuBit.Desktop_Messages.From_Wire
+        (DP.Encode_IME_Query (DP.Live_Surface_Name (win.surfaceId)));
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      result := DP.Decode_IME_Query_Result (CuBit.Desktop_Messages.To_Wire (reply));
+   end Query_IME_State;
 
    procedure Present
       (win : in out Window; damage : CuBit.UI.Rect)

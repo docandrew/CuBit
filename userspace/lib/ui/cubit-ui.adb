@@ -17,6 +17,8 @@ with Client_Glyph_Blend;
 with Compositor_Glyph_Placement;
 with Text_Fit;
 with Client_Text_Encoding;
+with Client_Text_Fold;
+with CuBit.UI.Machined_LUTs;
 
 package body CuBit.UI is
    --  Glyph cells are overlaid as Client_Raster masks: one shape.
@@ -273,21 +275,27 @@ package body CuBit.UI is
    end Scale_Color;
 
    procedure Draw_Raised_Box (c : Canvas; r : Rect; colors : Theme) is
+      Top_F : constant Color := Blend (colors.highlight, colors.face, (if Is_Dark_Theme (colors) then 50 else 110));
+      Bot_F : constant Color := Blend (colors.shadow, colors.face, (if Is_Dark_Theme (colors) then 55 else 30));
+      B_Top : constant Color := Blend (colors.shadow, colors.panel, (if Is_Dark_Theme (colors) then 210 else 170));
+      B_Bot : constant Color := Blend (colors.darkShadow, colors.panel, (if Is_Dark_Theme (colors) then 230 else 180));
    begin
-      Fill_Rect (c, r, colors.face);
-      Stroke_Rect (c, r, colors.highlight, colors.darkShadow);
-      if r.w > 2 and then r.h > 2 then
-         Stroke_Rect (c, (r.x + 1, r.y + 1, r.w - 2, r.h - 2), colors.edge, colors.shadow);
-      end if;
+      Draw_Machined_Box
+        (c, r, Top_F, Bot_F, B_Top, B_Bot,
+         innerTop => colors.highlight, hasInnerTop => True,
+         innerBottom => Blend (colors.shadow, colors.face, 60), hasInnerBottom => True,
+         radius => 3);
    end Draw_Raised_Box;
 
    procedure Draw_Sunken_Box (c : Canvas; r : Rect; fill : Color; colors : Theme) is
+      B_Top : constant Color := Blend (colors.darkShadow, colors.panel, (if Is_Dark_Theme (colors) then 220 else 175));
+      B_Bot : constant Color := (if Is_Dark_Theme (colors) then colors.edge else Blend (colors.shadow, colors.panel, 105));
+      In_Top : constant Color := Blend (colors.shadow, fill, (if Is_Dark_Theme (colors) then 85 else 42));
    begin
-      Fill_Rect (c, r, fill);
-      Stroke_Rect (c, r, colors.shadow, colors.highlight);
-      if r.w > 2 and then r.h > 2 then
-         Stroke_Rect (c, (r.x + 1, r.y + 1, r.w - 2, r.h - 2), colors.darkShadow, colors.edge);
-      end if;
+      Draw_Machined_Box
+        (c, r, fill, fill, B_Top, B_Bot,
+         innerTop => In_Top, hasInnerTop => True,
+         radius => 3);
    end Draw_Sunken_Box;
 
    procedure Draw_Sunken_Bar
@@ -298,14 +306,17 @@ package body CuBit.UI is
       Inner_H : constant Natural := (if r.h > 4 then r.h - 4 else 0);
       Fill_W  : constant Natural := (Inner_W * Natural'Min (100, pct)) / 100;
       Top_Col : constant Color := Scale_Color (accent, 118, 100);
-      Bot_Col : constant Color := Scale_Color (accent, 78, 100);
+      Bot_Col : constant Color := Scale_Color (accent, 82, 100);
    begin
-      Draw_Sunken_Box (c, r, colors.field, colors);
+      Draw_Sunken_Box (c, r, Blend (colors.shadow, colors.panel, (if Is_Dark_Theme (colors) then 90 else 38)), colors);
       if Fill_W > 0 and then Inner_H > 0 then
-         Fill_Vertical_Gradient (c, (r.x + 2, r.y + 2, Fill_W, Inner_H), Top_Col, Bot_Col);
-         if stroked then
-            Stroke_Rect (c, (r.x + 2, r.y + 2, Fill_W, Inner_H), Top_Col, colors.darkShadow);
-         end if;
+         Draw_Machined_Box
+           (c, (r.x + 2, r.y + 2, Fill_W, Inner_H),
+            Top_Col, Bot_Col,
+            (if stroked then Bot_Col else Top_Col),
+            (if stroked then colors.darkShadow else Bot_Col),
+            innerTop => Blend (colors.highlight, Top_Col, 70), hasInnerTop => True,
+            radius => 2);
       end if;
    end Draw_Sunken_Bar;
 
@@ -315,15 +326,26 @@ package body CuBit.UI is
    is
       MX  : constant Natural := bounds.x + (if bounds.w > width then (bounds.w - width) / 2 else 0);
       MY  : constant Natural := bounds.y + (if bounds.h > height then (bounds.h - height) / 2 else 0);
-      Top : constant Color := (if danger then colors.danger else colors.activeTitleTop);
-      Bot : constant Color := (if danger then Scale_Color (colors.danger, 72, 100) else colors.activeTitleBottom);
-      FG  : constant Color := (if danger then 16#FFFFFF# else colors.selectionText);
+      Stripe : constant Color := (if danger then colors.danger else colors.accent);
+      Border : constant Color := (if Is_Dark_Theme (colors) then colors.darkShadow else Blend (colors.text, colors.panel, 125));
+      Header_H : constant Natural := 30;
    begin
       frame := (MX, MY, width, height);
-      Draw_Raised_Box (c, frame, colors);
-      if width > 4 and then height > 30 then
-         Fill_Vertical_Gradient (c, (MX + 2, MY + 2, width - 4, 28), Top, Bot);
-         Draw_UI_Text (c, MX + 12, MY + 7, title, FG, Top);
+      Draw_Machined_Box
+        (c, frame, colors.panel, colors.panel, Border, Border,
+         innerTop => colors.highlight, hasInnerTop => True,
+         radius => 4);
+      if width > 6 and then height > Header_H + 4 then
+         --  Unified Machined Alloy header continuing Window_Chrome's language:
+         --  3px precision stripe + bright titleBar + crisp hairline divider.
+         Fill_Rect (c, (MX + 1, MY + 4, width - 2, Header_H - 3), colors.titleBar);
+         Fill_Rect (c, (MX + 4, MY + 1, width - 8, 3), Stripe);
+         Fill_Rect (c, (MX + 4, MY + 1, width - 8, 1), Blend (colors.highlight, Stripe, 65));
+         Fill_Rect (c, (MX + 1, MY + Header_H + 1, width - 2, 1), colors.edge);
+         Draw_Emphasis_Text_Transparent
+           (With_Clip (c, (MX + 12, MY + 4, (if width > 24 then width - 24 else 0), Header_H - 3)),
+            MX + 12, MY + 4 + (if Header_H - 3 > UI_Text_Height then (Header_H - 3 - UI_Text_Height) / 2 else 0),
+            title, colors.text);
       end if;
    end Draw_Modal_Frame;
 
@@ -455,6 +477,247 @@ package body CuBit.UI is
          end loop;
       end loop;
    end Blend_Pixel;
+
+   function Is_Dark_Theme (Colors : Theme) return Boolean is
+      R : constant Unsigned_32 := Shift_Right (Colors.panel, 16) and 16#FF#;
+      G : constant Unsigned_32 := Shift_Right (Colors.panel, 8) and 16#FF#;
+      B : constant Unsigned_32 := Colors.panel and 16#FF#;
+   begin
+      return (77 * R + 150 * G + 29 * B) < 32_768;
+   end Is_Dark_Theme;
+
+   procedure Draw_Machined_Box
+     (c : Canvas; r : Rect;
+      topFill, bottomFill : Color;
+      borderTop, borderBottom : Color;
+      innerTop : Color; hasInnerTop : Boolean := False;
+      innerBottom : Color := 0; hasInnerBottom : Boolean := False;
+      radius : Natural := 3;
+      roundTop : Boolean := True;
+      roundBottom : Boolean := True)
+   is
+      package LUT renames CuBit.UI.Machined_LUTs;
+      Max_R : constant Natural :=
+        Natural'Min (radius, Natural'Min (LUT.Max_Corner_Radius, Natural'Min (r.w / 2, r.h / 2)));
+      R_Top : constant Natural := (if roundTop and then r.w >= 2 * Max_R + 2 and then r.h >= 2 * Max_R + 2 then Max_R else 0);
+      R_Bot : constant Natural := (if roundBottom and then r.w >= 2 * Max_R + 2 and then r.h >= 2 * Max_R + 2 then Max_R else 0);
+      Side_Mid : constant Color := Blend (borderBottom, borderTop, 128);
+
+      function Row_Fill (Row : Natural) return Color is
+      begin
+         if topFill = bottomFill or else r.h <= 1 then
+            return topFill;
+         end if;
+         return Blend (bottomFill, topFill, Unsigned_8 ((Row * 255) / (r.h - 1)));
+      end Row_Fill;
+
+      procedure Paint_Corner (CX_Corner, CY_Corner : Natural; Rad : LUT.Corner_Radius;
+                              Right_Side, Bottom_Side : Boolean)
+      is
+         S : LUT.Corner_Sample;
+         PX, PY : Natural;
+         Row : Natural;
+         Fill_C, Border_C, Pix : Color;
+      begin
+         for CY in 0 .. Rad - 1 loop
+            for CX in 0 .. Rad - 1 loop
+               S := LUT.Corner (Rad, CY, CX);
+               if S.Outer > 0 then
+                  PX := (if Right_Side then CX_Corner + Rad - 1 - CX else CX_Corner + CX);
+                  PY := (if Bottom_Side then CY_Corner + Rad - 1 - CY else CY_Corner + CY);
+                  Row := PY - r.y;
+                  Fill_C := Row_Fill (Row);
+                  if Row = 1 and then hasInnerTop then
+                     Fill_C := innerTop;
+                  elsif Row = r.h - 2 and then hasInnerBottom then
+                     Fill_C := innerBottom;
+                  end if;
+                  Border_C := (if Bottom_Side then borderBottom else borderTop);
+                  if S.Inner = 255 then
+                     Set_Pixel (c, PX, PY, Fill_C);
+                  elsif S.Outer = 255 then
+                     Set_Pixel (c, PX, PY, Blend (Fill_C, Border_C, S.Inner));
+                  else
+                     if S.Inner = 0 then
+                        Pix := Border_C;
+                     else
+                        Pix := Blend (Fill_C, Border_C,
+                                      Unsigned_8 ((Unsigned_32 (S.Inner) * 255) / Unsigned_32 (S.Outer)));
+                     end if;
+                     Blend_Pixel (c, PX, PY, Pix, S.Outer);
+                  end if;
+               end if;
+            end loop;
+         end loop;
+      end Paint_Corner;
+   begin
+      if Is_Empty (r) then
+         return;
+      end if;
+      if r.w < 3 or else r.h < 3 then
+         Fill_Rect (c, r, topFill);
+         return;
+      end if;
+
+      --  1. Top and bottom straight outer hairline borders (non-overlapping with corners).
+      if r.w > 2 * R_Top then
+         Fill_Rect (c, (r.x + R_Top, r.y, r.w - 2 * R_Top, 1), borderTop);
+      end if;
+      if r.w > 2 * R_Bot then
+         Fill_Rect (c, (r.x + R_Bot, r.y + r.h - 1, r.w - 2 * R_Bot, 1), borderBottom);
+      end if;
+
+      --  2. Left and right straight outer borders (split top/bottom for gentle lighting).
+      if r.h > R_Top + R_Bot then
+         declare
+            Side_Y : constant Natural := r.y + R_Top;
+            Side_H : constant Natural := r.h - R_Top - R_Bot;
+            Half_H : constant Natural := Side_H / 2;
+         begin
+            if Half_H > 0 then
+               Fill_Rect (c, (r.x, Side_Y, 1, Half_H), borderTop);
+               Fill_Rect (c, (r.x + r.w - 1, Side_Y, 1, Half_H), borderTop);
+            end if;
+            if Side_H > Half_H then
+               Fill_Rect (c, (r.x, Side_Y + Half_H, 1, Side_H - Half_H), Side_Mid);
+               Fill_Rect (c, (r.x + r.w - 1, Side_Y + Half_H, 1, Side_H - Half_H), Side_Mid);
+            end if;
+         end;
+      end if;
+
+      --  3. Zero-overdraw interior satin bands (strictly disjoint from outer border & corner tiles).
+      if topFill = bottomFill then
+         --  Fast solid interior (at most 3 horizontal bands + optional inner specular lines).
+         if R_Top > 1 and then r.w > 2 * R_Top then
+            if hasInnerTop then
+               Fill_Rect (c, (r.x + R_Top, r.y + 1, r.w - 2 * R_Top, 1), innerTop);
+               if R_Top > 2 then
+                  Fill_Rect (c, (r.x + R_Top, r.y + 2, r.w - 2 * R_Top, R_Top - 2), topFill);
+               end if;
+            else
+               Fill_Rect (c, (r.x + R_Top, r.y + 1, r.w - 2 * R_Top, R_Top - 1), topFill);
+            end if;
+         end if;
+         declare
+            Mid_Top : constant Natural := (if R_Top > 1 then R_Top else 1);
+            Mid_Bot : constant Natural := (if R_Bot > 1 then r.h - R_Bot else r.h - 1);
+         begin
+            if Mid_Bot > Mid_Top and then r.w > 2 then
+               if R_Top <= 1 and then hasInnerTop then
+                  Fill_Rect (c, (r.x + 1, r.y + Mid_Top, r.w - 2, 1), innerTop);
+                  if Mid_Bot > Mid_Top + 1 then
+                     Fill_Rect (c, (r.x + 1, r.y + Mid_Top + 1, r.w - 2, Mid_Bot - Mid_Top - 1), topFill);
+                  end if;
+               elsif R_Bot <= 1 and then hasInnerBottom then
+                  if Mid_Bot > Mid_Top + 1 then
+                     Fill_Rect (c, (r.x + 1, r.y + Mid_Top, r.w - 2, Mid_Bot - Mid_Top - 1), topFill);
+                  end if;
+                  Fill_Rect (c, (r.x + 1, r.y + Mid_Bot - 1, r.w - 2, 1), innerBottom);
+               else
+                  Fill_Rect (c, (r.x + 1, r.y + Mid_Top, r.w - 2, Mid_Bot - Mid_Top), topFill);
+               end if;
+            end if;
+         end;
+         if R_Bot > 1 and then r.w > 2 * R_Bot then
+            if hasInnerBottom then
+               if R_Bot > 2 then
+                  Fill_Rect (c, (r.x + R_Bot, r.y + r.h - R_Bot, r.w - 2 * R_Bot, R_Bot - 2), bottomFill);
+               end if;
+               Fill_Rect (c, (r.x + R_Bot, r.y + r.h - 2, r.w - 2 * R_Bot, 1), innerBottom);
+            else
+               Fill_Rect (c, (r.x + R_Bot, r.y + r.h - R_Bot, r.w - 2 * R_Bot, R_Bot - 1), bottomFill);
+            end if;
+         end if;
+      else
+         --  Smooth satin vertical gradient (each row painted once, zero overdraw).
+         for Row in 1 .. r.h - 2 loop
+            declare
+               Inset : constant Natural :=
+                 (if Row < R_Top then R_Top
+                  elsif Row >= r.h - R_Bot then R_Bot
+                  else 1);
+               Col : constant Color :=
+                 (if Row = 1 and then hasInnerTop then innerTop
+                  elsif Row = r.h - 2 and then hasInnerBottom then innerBottom
+                  else Row_Fill (Row));
+            begin
+               if r.w > 2 * Inset then
+                  Fill_Rect (c, (r.x + Inset, r.y + Row, r.w - 2 * Inset, 1), Col);
+               end if;
+            end;
+         end loop;
+      end if;
+
+      --  4. Precomputed 4x4 supersampled AA corner tiles (touched exactly once).
+      if R_Top > 0 then
+         Paint_Corner (r.x, r.y, R_Top, Right_Side => False, Bottom_Side => False);
+         Paint_Corner (r.x + r.w - R_Top, r.y, R_Top, Right_Side => True, Bottom_Side => False);
+      end if;
+      if R_Bot > 0 then
+         Paint_Corner (r.x, r.y + r.h - R_Bot, R_Bot, Right_Side => False, Bottom_Side => True);
+         Paint_Corner (r.x + r.w - R_Bot, r.y + r.h - R_Bot, R_Bot, Right_Side => True, Bottom_Side => True);
+      end if;
+   end Draw_Machined_Box;
+
+   procedure Draw_Micro_Glyph
+     (c : Canvas; r : Rect; glyph : CuBit.UI.Machined_LUTs.Micro_Glyph;
+      ink : Color; dx : Integer := 0; dy : Integer := 0;
+      Even_Center : Boolean := False)
+   is
+      package LUT renames CuBit.UI.Machined_LUTs;
+      pc : constant Canvas := With_Clip (c, r);
+      Span : constant Integer := (if Even_Center then LUT.Glyph_Mask_Size + 1 else LUT.Glyph_Mask_Size);
+      X0 : constant Integer := Integer (r.x) + (Integer (r.w) - Span) / 2 + dx;
+      Y0 : constant Integer := Integer (r.y) + (Integer (r.h) - Span) / 2 + dy;
+      A : Unsigned_8;
+      PX, PY : Integer;
+   begin
+      if Is_Empty (r) then
+         return;
+      end if;
+      for Row in LUT.Glyph_Mask_Coord loop
+         PY := Y0 + Row;
+         if PY >= Integer (r.y) and then PY < Integer (r.y + r.h) then
+            for Col in LUT.Glyph_Mask_Coord loop
+               A := LUT.Glyph_Alpha (glyph, Row, Col);
+               if A > 0 then
+                  PX := X0 + Col;
+                  if PX >= Integer (r.x) and then PX < Integer (r.x + r.w) then
+                     Blend_Pixel (pc, Natural (PX), Natural (PY), ink, A);
+                  end if;
+               end if;
+            end loop;
+         end if;
+      end loop;
+   end Draw_Micro_Glyph;
+
+   procedure Draw_Checkmark_Glyph (c : Canvas; r : Rect; ink : Color) is
+   begin
+      Draw_Micro_Glyph (c, r, CuBit.UI.Machined_LUTs.Glyph_Checkmark, ink);
+   end Draw_Checkmark_Glyph;
+
+   procedure Draw_Chevron_Glyph (c : Canvas; r : Rect; direction : Arrow_Direction; ink : Color) is
+      package LUT renames CuBit.UI.Machined_LUTs;
+      Use_Even : constant Boolean :=
+        (case direction is
+            when Arrow_Up | Arrow_Down     => r.w mod 2 = 0,
+            when Arrow_Left | Arrow_Right  => r.h mod 2 = 0);
+      G : constant LUT.Micro_Glyph :=
+        (if Use_Even then
+           (case direction is
+               when Arrow_Up    => LUT.Glyph_Chevron_Up_Even,
+               when Arrow_Down  => LUT.Glyph_Chevron_Down_Even,
+               when Arrow_Left  => LUT.Glyph_Chevron_Left_Even,
+               when Arrow_Right => LUT.Glyph_Chevron_Right_Even)
+         else
+           (case direction is
+               when Arrow_Up    => LUT.Glyph_Chevron_Up,
+               when Arrow_Down  => LUT.Glyph_Chevron_Down,
+               when Arrow_Left  => LUT.Glyph_Chevron_Left,
+               when Arrow_Right => LUT.Glyph_Chevron_Right));
+   begin
+      Draw_Micro_Glyph (c, r, G, ink, Even_Center => Use_Even);
+   end Draw_Chevron_Glyph;
 
    --  Disabled artwork: desaturated (Rec. 601 luma), pulled halfway to the
    --  theme's muted text colour so it stays visible on dark faces as well
@@ -591,21 +854,18 @@ package body CuBit.UI is
       end loop;
    end Fill_Vertical_Gradient;
 
-   --  The one measure (CuBit.Fonts.Width): unrounded advances and kerning,
-   --  the same pen positions the drawing below places glyphs at.
-   --  Text is UTF-8, drawn in the faces' encoding (Client_Text_Encoding).
+   --  The one measure (CuBit.Fonts.Width_UTF8): unrounded advances and kerning,
+   --  the same pen positions the drawing below places glyphs at across the full
+   --  bundled TrueType Unicode repertoire (ASCII, Latin, Greek, Cyrillic, etc.).
    function UI_Text_Width (text : String) return Natural is
-     (CuBit.Fonts.Width (CuBit.Fonts.Sans, Client_Text_Encoding.Face_Text (text)));
+     (CuBit.Fonts.Width_UTF8 (CuBit.Fonts.Sans, text));
    function Emphasis_Text_Width (text : String) return Natural is
-     (CuBit.Fonts.Width (CuBit.Fonts.Sans_Semibold, Client_Text_Encoding.Face_Text (text)));
+     (CuBit.Fonts.Width_UTF8 (CuBit.Fonts.Sans_Semibold, text));
 
    function UI_Text_Caret_X (text : String; count : Natural) return Natural is
-     (CuBit.Fonts.Boundary
-        (CuBit.Fonts.Sans, Client_Text_Encoding.Face_Text (text),
-         Client_Text_Encoding.Face_Count (text, Natural'Min (count, text'Length))));
+     (CuBit.Fonts.Boundary_UTF8 (CuBit.Fonts.Sans, text, Natural'Min (count, text'Length)));
    function UI_Text_Position_At (text : String; x : Natural) return Natural is
-     (Client_Text_Encoding.Source_Count
-        (text, CuBit.Fonts.Boundary_At (CuBit.Fonts.Sans, Client_Text_Encoding.Face_Text (text), x)));
+     (CuBit.Fonts.Boundary_At_UTF8 (CuBit.Fonts.Sans, text, x));
 
    function UI_Text_Height return Natural is
    begin
@@ -842,8 +1102,8 @@ package body CuBit.UI is
          originY            => Origin_Pad);
    end Scaled_Sub_Canvas;
 
-   procedure Draw_Density_Glyph
-     (c : Canvas; Pen : Glyph_Pen.Position; y : Natural; ch : Character; face : CuBit.Fonts.Face; fg : Color;
+   procedure Draw_Density_Glyph_Code
+     (c : Canvas; Pen : Glyph_Pen.Position; y : Natural; code : Unsigned_32; face : CuBit.Fonts.Face; fg : Color;
       Size : CuBit.Fonts.Raster_Size := CuBit.Fonts.Normal)
    is
       package G renames Client_Canvas_Geometry;
@@ -879,9 +1139,7 @@ package body CuBit.UI is
         Pen_X > G.Logical_Edge'Last - c.originX or else y > G.Logical_Edge'Last - c.originY
       then return; end if;
       Key := (CuBit.Fonts.Face'Pos (face),
-        --  Every face's repertoire: printable ASCII and Windows-1252 above
-        --  it (an unassigned code draws as '?' there); a control is '?'.
-        (if Character'Pos (ch) in 32 .. 126 | 16#80# .. 16#FF# then Character'Pos (ch) else Character'Pos ('?')),
+        F.L.Code_Of_Scalar (Natural (Unsigned_32'Min (code, Unsigned_32 (F.L.Last_Code)))),
         (F.L.G.Scale_Component (Em_C_N), F.L.G.Scale_Component (Em_C_D)));
       F.Read (Density_Fonts, Key, View);
       if not F.Ready (View) then return; end if;
@@ -950,6 +1208,13 @@ package body CuBit.UI is
          Paint_View;
       end;
       F.Finish (Density_Fonts, View);
+   end Draw_Density_Glyph_Code;
+
+   procedure Draw_Density_Glyph
+     (c : Canvas; Pen : Glyph_Pen.Position; y : Natural; ch : Character; face : CuBit.Fonts.Face; fg : Color;
+      Size : CuBit.Fonts.Raster_Size := CuBit.Fonts.Normal) is
+   begin
+      Draw_Density_Glyph_Code (c, Pen, y, Unsigned_32 (Character'Pos (ch)), face, fg, Size);
    end Draw_Density_Glyph;
 
    --  Paint mask columns of Glyph into clipped, the mask's pen origin column
@@ -1026,7 +1291,7 @@ package body CuBit.UI is
    subtype Composite_Index is Natural range 0 .. COMPOSITE_ENTRIES - 1;
    type Composite_Key is record
       Face : CuBit.Fonts.Face := CuBit.Fonts.Sans;
-      Ch : Character := ' ';
+      Code : Unsigned_32 := Character'Pos (' ');
       Scale : Positive := 1;
       Ink, Under : Color := 0;
    end record;
@@ -1042,7 +1307,7 @@ package body CuBit.UI is
    Composites : Composite_Table;
 
    function Composite_Slot (Key : Composite_Key) return Composite_Index is
-      H : Unsigned_32 := Unsigned_32 (Character'Pos (Key.Ch)) * 16#9E37_79B1#;
+      H : Unsigned_32 := Key.Code * 16#9E37_79B1#;
    begin
       H := H xor (Unsigned_32 (CuBit.Fonts.Face'Pos (Key.Face)) * 16#85EB_CA6B#);
       H := H xor (Key.Ink * 16#C2B2_AE35#) xor (Key.Under * 16#27D4_EB2F#) xor Unsigned_32 (Key.Scale);
@@ -1052,8 +1317,8 @@ package body CuBit.UI is
 
    --  The glyph's whole cell (Advance logical pixels wide, a line high),
    --  ink over Under: what an opaque density glyph draws.
-   procedure Draw_Density_Cell
-     (c : Canvas; x, y : Natural; ch : Character; face : CuBit.Fonts.Face; fg, bg : Color;
+   procedure Draw_Density_Cell_Code
+     (c : Canvas; x, y : Natural; code : Unsigned_32; face : CuBit.Fonts.Face; fg, bg : Color;
       Advance : Natural)
    is
       package F renames Client_Glyphs;
@@ -1063,7 +1328,7 @@ package body CuBit.UI is
       Scale : constant Natural :=
         (if c.densityNumerator mod c.densityDenominator = 0
          then Natural (c.densityNumerator / c.densityDenominator) else 0);
-      Key : constant Composite_Key := (face, ch, Positive'Max (1, Scale), fg, bg);
+      Key : constant Composite_Key := (face, code, Positive'Max (1, Scale), fg, bg);
       Slot : constant Composite_Index := Composite_Slot (Key);
       E : Composite_Entry renames Composites (Slot);
       --  Physical columns of the mask left of its pen origin.
@@ -1082,7 +1347,7 @@ package body CuBit.UI is
             return;
          end if;
          Glyph_Key := (CuBit.Fonts.Face'Pos (face),
-           (if Character'Pos (ch) in 32 .. 126 then Character'Pos (ch) else 63),
+           F.L.Code_Of_Scalar (Natural (Unsigned_32'Min (code, Unsigned_32 (F.L.Last_Code)))),
            (F.L.G.Scale_Component (c.densityNumerator), F.L.G.Scale_Component (c.densityDenominator)));
          F.Read (Density_Fonts, Glyph_Key, View);
          if not F.Ready (View) then
@@ -1123,7 +1388,7 @@ package body CuBit.UI is
       end if;
       if not E.Usable then
          Fill_Rect (c, (x, y, Advance, CuBit.Fonts.Line_Height), bg);
-         Draw_Density_Glyph (c, Glyph_Pen.Start (x), y, ch, face, fg);
+         Draw_Density_Glyph_Code (c, Glyph_Pen.Start (x), y, code, face, fg);
          return;
       end if;
       declare
@@ -1144,7 +1409,7 @@ package body CuBit.UI is
               (Target, Pitch, (Cell.x, 0, Cell.w, Cell.h), E.Pixels, COMPOSITE_WIDTH, Cell.x - Left, Cell.y - Top);
          end;
       end;
-   end Draw_Density_Cell;
+   end Draw_Density_Cell_Code;
 
    --  Opaque monospace cells at density 1 (code over a known background)
    --  have their own cache of small cells: an editor's palette (token inks
@@ -1160,7 +1425,7 @@ package body CuBit.UI is
    subtype Direct_Cell is Client_Raster.Pixels (0 .. DIRECT_WIDTH * DIRECT_HEIGHT - 1);
    type Direct_Cell_Access is access Direct_Cell;
    type Direct_Entry is record
-      Ch : Character := ' ';
+      Code : Unsigned_32 := Character'Pos (' ');
       Face : CuBit.Fonts.Face := CuBit.Fonts.Sans;
       Ink, Under : Color := 0;
       Width : Natural := 0;   --  0: empty
@@ -1169,8 +1434,8 @@ package body CuBit.UI is
    type Direct_Table is array (Direct_Index) of Direct_Entry;
    Directs : Direct_Table;
 
-   function Direct_Slot (ch : Character; face : CuBit.Fonts.Face; fg, bg : Color) return Direct_Index is
-      H : Unsigned_32 := Unsigned_32 (Character'Pos (ch)) * 16#9E37_79B1#;
+   function Direct_Slot (code : Unsigned_32; face : CuBit.Fonts.Face; fg, bg : Color) return Direct_Index is
+      H : Unsigned_32 := code * 16#9E37_79B1#;
    begin
       H := H xor (Unsigned_32 (CuBit.Fonts.Face'Pos (face)) * 16#85EB_CA6B#);
       H := H xor (fg * 16#C2B2_AE35#) xor (bg * 16#27D4_EB2F#);
@@ -1184,8 +1449,8 @@ package body CuBit.UI is
    --  blended over bg once into the direct cache, then row copies. The
    --  cached cell is exactly what Blit_Glyph paints, so the pixels are the
    --  same either way; a cell the cache cannot hold is blended directly.
-   procedure Draw_Opaque_Glyph
-     (c : Canvas; x, y : Natural; ch : Character; face : CuBit.Fonts.Face; glyph : CuBit.Fonts.Glyph_Access;
+   procedure Draw_Opaque_Glyph_Code
+     (c : Canvas; x, y : Natural; code : Unsigned_32; face : CuBit.Fonts.Face; glyph : CuBit.Fonts.Glyph_Access;
       Width : Natural; fg, bg : Color)
    is
       package R renames Client_Raster;
@@ -1205,14 +1470,14 @@ package body CuBit.UI is
          return;
       end if;
       declare
-         E : Direct_Entry renames Directs (Direct_Slot (ch, face, fg, bg));
+         E : Direct_Entry renames Directs (Direct_Slot (code, face, fg, bg));
       begin
-         if E.Width /= Width or else E.Ch /= ch or else CuBit.Fonts."/=" (E.Face, face) or else E.Ink /= fg or else E.Under /= bg
+         if E.Width /= Width or else E.Code /= code or else CuBit.Fonts."/=" (E.Face, face) or else E.Ink /= fg or else E.Under /= bg
          then
             declare
                Source : R.Mask with Import, Address => glyph.Alpha'Address;
             begin
-               E.Ch := ch;
+               E.Code := code;
                E.Face := face;
                E.Ink := fg;
                E.Under := bg;
@@ -1234,7 +1499,7 @@ package body CuBit.UI is
                           clipped.x - x, clipped.y - y);
          end;
       end;
-   end Draw_Opaque_Glyph;
+   end Draw_Opaque_Glyph_Code;
 
    --  Ink-over-background colour ramps for opaque text (Draw_UI_Text), one
    --  per recent (ink, background) pair. Only the keys are static (3 KiB); a
@@ -1299,6 +1564,28 @@ package body CuBit.UI is
       Each (Face, text, x, Size);
    end Draw_Sans_Glyphs;
 
+   procedure Draw_Sans_UTF8
+     (c : Canvas; x, y : Natural; text : String; fg : Color; Opaque : Boolean := False; bg : Color := 0;
+      Face : CuBit.Fonts.Face := CuBit.Fonts.Sans; Size : CuBit.Fonts.Raster_Size := CuBit.Fonts.Normal)
+   is
+      Over : constant Ramp_Access :=
+        (if Opaque and then c.densityNumerator = c.densityDenominator then Ramp_For (fg, bg) else null);
+      procedure Place (Index : Positive; Code : Unsigned_32; Pen : Glyph_Pen.Position) is
+         pragma Unreferenced (Index);
+      begin
+         if c.densityNumerator /= c.densityDenominator then
+            Draw_Density_Glyph_Code (c, Pen, y, Code, Face, fg, Size);
+         else
+            Blit_Ink (c, CuBit.Fonts.Get_Code (Face, Code, Size, Glyph_Pen.Phase_Of (Pen)),
+                      Pen_Pixel (Pen), y, fg, bg, Over);
+         end if;
+      end Place;
+      procedure Each is new CuBit.Fonts.Lay_Out_UTF8 (Place);
+   begin
+      if x > Glyph_Pen.Last_Pixel then return; end if;
+      Each (Face, text, x, Size);
+   end Draw_Sans_UTF8;
+
    --  The run is visible at all (before measuring or rasterizing anything).
    function Run_Visible (c : Canvas; x, y : Natural; text : String) return Boolean is
      (text'Length > 0 and then x < c.width and then y < c.height and then
@@ -1315,12 +1602,8 @@ package body CuBit.UI is
       end if;
       --  One background for the run, then every glyph over it: kerned and
       --  phased glyphs overlap their neighbours' cells.
-      declare
-         Shown : constant String := Client_Text_Encoding.Face_Text (text);
-      begin
-         Fill_Rect (c, Run_Box (x, y, CuBit.Fonts.Width (CuBit.Fonts.Sans, Shown)), bg);
-         Draw_Sans_Glyphs (c, x, y, Shown, fg, Opaque => True, bg => bg);
-      end;
+      Fill_Rect (c, Run_Box (x, y, CuBit.Fonts.Width_UTF8 (CuBit.Fonts.Sans, text)), bg);
+      Draw_Sans_UTF8 (c, x, y, text, fg, Opaque => True, bg => bg);
    end Draw_UI_Text;
 
    procedure Draw_UI_Text_Transparent
@@ -1330,7 +1613,7 @@ package body CuBit.UI is
       if not Run_Visible (c, x, y, text) then
          return;
       end if;
-      Draw_Sans_Glyphs (c, x, y, Client_Text_Encoding.Face_Text (text), fg);
+      Draw_Sans_UTF8 (c, x, y, text, fg);
    end Draw_UI_Text_Transparent;
 
    function Font_Of (face : Text_Face) return CuBit.Fonts.Face is
@@ -1343,11 +1626,11 @@ package body CuBit.UI is
          when Superscript_Size => CuBit.Fonts.Small);
 
    --  A reading face's text is in the faces' encoding already (its
-   --  caller's, Bible_Text.To_Face); the others' is UTF-8.
-   function Styled_Face_Text (text : String; face : Text_Face) return String is
-     (if face = Reading_Face then text else Client_Text_Encoding.Face_Text (text));
+   --  caller's, Bible_Text.To_Face); the others' is native UTF-8.
    function Styled_Text_Width (text : String; face : Text_Face; size : Text_Size := Body_Size) return Natural is
-     (CuBit.Fonts.Width (Font_Of (face), Styled_Face_Text (text, face), Raster_Of (size)));
+     (if face = Reading_Face
+      then CuBit.Fonts.Width (Font_Of (face), text, Raster_Of (size))
+      else CuBit.Fonts.Width_UTF8 (Font_Of (face), text, Raster_Of (size)));
    function Styled_Line_Height (face : Text_Face; size : Text_Size := Body_Size) return Natural is
      (CuBit.Fonts.Line_Height * Size_Numerator (Raster_Of (size)) / Size_Denominator (Raster_Of (size)));
    function Styled_Baseline (face : Text_Face; size : Text_Size := Body_Size) return Natural is
@@ -1364,7 +1647,11 @@ package body CuBit.UI is
       then
          return;
       end if;
-      Draw_Sans_Glyphs (c, x, y, Styled_Face_Text (text, face), fg, Face => Font_Of (face), Size => Raster_Of (size));
+      if face = Reading_Face then
+         Draw_Sans_Glyphs (c, x, y, text, fg, Face => Font_Of (face), Size => Raster_Of (size));
+      else
+         Draw_Sans_UTF8 (c, x, y, text, fg, Face => Font_Of (face), Size => Raster_Of (size));
+      end if;
    end Draw_Styled_Text_Transparent;
 
    procedure Draw_Emphasis_Text_Transparent
@@ -1374,52 +1661,58 @@ package body CuBit.UI is
       if not Run_Visible (c, x, y, text) then
          return;
       end if;
-      Draw_Sans_Glyphs (c, x, y, Client_Text_Encoding.Face_Text (text), fg, Face => CuBit.Fonts.Sans_Semibold);
+      Draw_Sans_UTF8 (c, x, y, text, fg, Face => CuBit.Fonts.Sans_Semibold);
    end Draw_Emphasis_Text_Transparent;
 
-   --  Code text in the faces' encoding: one glyph per byte.
-   procedure Draw_Code_Face_Text_Transparent
+   procedure Draw_Code_Text_Transparent
       (c : Canvas; x, y : Natural; text : String; fg : Color)
    is
       cx : Natural := x;
-      width : constant Natural := text'Length * CuBit.Fonts.Mono_Width;
+      Index : Positive;
+      Scalar : Natural;
+      Length : Positive;
+      Valid : Boolean;
+      Code : Unsigned_32;
       glyph : CuBit.Fonts.Glyph_Access;
       clipped : Rect;
    begin
-      if c.densityNumerator /= c.densityDenominator then
-         for i in text'Range loop
-            exit when cx >= c.width or else (c.clipEnabled and then cx >= c.clip.x + c.clip.w);
-            Draw_Density_Glyph (c, Glyph_Pen.Start (cx), y, text (i), CuBit.Fonts.Monospace, fg);
-            cx := cx + CuBit.Fonts.Mono_Width;
-         end loop;
+      if text'Length = 0 then
          return;
       end if;
       if c.clipEnabled and then
-        (text'Length = 0 or else
-         x >= c.clip.x + c.clip.w or else
-         x + width <= c.clip.x or else
+        (x >= c.clip.x + c.clip.w or else
          y >= c.clip.y + c.clip.h or else
          y + CuBit.Fonts.Line_Height <= c.clip.y)
       then
          return;
       end if;
-      for i in text'Range loop
+      Index := text'First;
+      loop
          exit when cx >= c.width or else (c.clipEnabled and then cx >= c.clip.x + c.clip.w);
-         glyph := CuBit.Fonts.Get (CuBit.Fonts.Monospace, text (i));
-         clipped := Clamp_Rect (c, (x => cx, y => y, w => CuBit.Fonts.Mono_Width, h => CuBit.Fonts.Line_Height));
-         Blit_Glyph (c, clipped, glyph, cx, y, fg, False, 0);
+         Client_Text_Fold.Decode (text, Index, Scalar, Length, Valid);
+         if Valid and then (Scalar in 32 .. 126 or else Scalar >= 16#A0#) then
+            Code := Unsigned_32 (Scalar);
+         elsif not Valid and then Character'Pos (text (Index)) in 16#80# .. 16#FF# then
+            Code := Unsigned_32 (Character'Pos (text (Index)));
+            Length := 1;
+         else
+            Code := Character'Pos ('?');
+         end if;
+         if c.densityNumerator /= c.densityDenominator then
+            Draw_Density_Glyph_Code (c, Glyph_Pen.Start (cx), y, Code, CuBit.Fonts.Monospace, fg);
+         else
+            glyph := CuBit.Fonts.Get_Code (CuBit.Fonts.Monospace, Code);
+            clipped := Clamp_Rect (c, (x => cx, y => y, w => CuBit.Fonts.Mono_Width, h => CuBit.Fonts.Line_Height));
+            Blit_Glyph (c, clipped, glyph, cx, y, fg, False, 0);
+         end if;
          cx := cx + CuBit.Fonts.Mono_Width;
+         exit when text'Last - Index < Length;
+         Index := Index + Length;
       end loop;
-   end Draw_Code_Face_Text_Transparent;
-
-   procedure Draw_Code_Text_Transparent
-      (c : Canvas; x, y : Natural; text : String; fg : Color) is
-   begin
-      Draw_Code_Face_Text_Transparent (c, x, y, Client_Text_Encoding.Face_Text (text), fg);
    end Draw_Code_Text_Transparent;
 
    function Code_Text_Width (text : String) return Natural is
-     (CuBit.Fonts.Width (CuBit.Fonts.Monospace, Client_Text_Encoding.Face_Text (text)));
+     (CuBit.Fonts.Width_UTF8 (CuBit.Fonts.Monospace, text));
 
    function Code_Text_Height return Natural is
      (CuBit.Fonts.Line_Height);
@@ -1500,53 +1793,55 @@ package body CuBit.UI is
       Draw_Code_Text (With_Clip (c, box), x, y, Fit_Code_Text (text, Room_Right_Of (box, x)), fg, bg);
    end Draw_Code_Text_Fitted;
 
-   procedure Draw_Code_Glyph
-      (c : Canvas; x, y : Natural; ch : Character; fg, bg : Color)
-   is
-      glyph : constant CuBit.Fonts.Glyph_Access := CuBit.Fonts.Get (CuBit.Fonts.Monospace, ch);
-   begin
-      Draw_Opaque_Glyph (c, x, y, ch, CuBit.Fonts.Monospace, glyph, CuBit.Fonts.Mono_Width, fg, bg);
-   end Draw_Code_Glyph;
-
-   procedure Draw_Code_Face_Text
+   procedure Draw_Code_Text
       (c : Canvas; x, y : Natural; text : String; fg, bg : Color)
    is
       cx : Natural := x;
-      width : constant Natural := Mono_Width (text);
+      Index : Positive;
+      Scalar : Natural;
+      Length : Positive;
+      Valid : Boolean;
+      Code : Unsigned_32;
    begin
-      if c.densityNumerator /= c.densityDenominator then
-         for i in text'Range loop
-            exit when cx >= c.width or else (c.clipEnabled and then cx >= c.clip.x + c.clip.w);
-            Draw_Density_Cell (c, cx, y, text (i), CuBit.Fonts.Monospace, fg, bg, CuBit.Fonts.Mono_Width);
-            cx := cx + CuBit.Fonts.Mono_Width;
-         end loop;
+      if text'Length = 0 then
          return;
       end if;
       if c.clipEnabled and then
-        (text'Length = 0 or else
-         x >= c.clip.x + c.clip.w or else
-         x + width <= c.clip.x or else
+        (x >= c.clip.x + c.clip.w or else
          y >= c.clip.y + c.clip.h or else
          y + CuBit.Fonts.Line_Height <= c.clip.y)
       then
          return;
       end if;
-      for i in text'Range loop
-         exit when cx >= c.width;
+      Index := text'First;
+      loop
+         exit when cx >= c.width or else (c.clipEnabled and then cx >= c.clip.x + c.clip.w);
+         Client_Text_Fold.Decode (text, Index, Scalar, Length, Valid);
+         if Valid and then (Scalar in 32 .. 126 or else Scalar >= 16#A0#) then
+            Code := Unsigned_32 (Scalar);
+         elsif not Valid and then Character'Pos (text (Index)) in 16#80# .. 16#FF# then
+            Code := Unsigned_32 (Character'Pos (text (Index)));
+            Length := 1;
+         else
+            Code := Character'Pos ('?');
+         end if;
          if not c.clipEnabled or else
-           (cx < c.clip.x + c.clip.w and then
-            cx + CuBit.Fonts.Mono_Width > c.clip.x)
+           (cx < c.clip.x + c.clip.w and then cx + CuBit.Fonts.Mono_Width > c.clip.x)
          then
-            Draw_Code_Glyph (c, cx, y, text (i), fg, bg);
+            if c.densityNumerator /= c.densityDenominator then
+               Draw_Density_Cell_Code (c, cx, y, Code, CuBit.Fonts.Monospace, fg, bg, CuBit.Fonts.Mono_Width);
+            else
+               declare
+                  glyph : constant CuBit.Fonts.Glyph_Access := CuBit.Fonts.Get_Code (CuBit.Fonts.Monospace, Code);
+               begin
+                  Draw_Opaque_Glyph_Code (c, cx, y, Code, CuBit.Fonts.Monospace, glyph, CuBit.Fonts.Mono_Width, fg, bg);
+               end;
+            end if;
          end if;
          cx := cx + CuBit.Fonts.Mono_Width;
+         exit when text'Last - Index < Length;
+         Index := Index + Length;
       end loop;
-   end Draw_Code_Face_Text;
-
-   procedure Draw_Code_Text
-      (c : Canvas; x, y : Natural; text : String; fg, bg : Color) is
-   begin
-      Draw_Code_Face_Text (c, x, y, Client_Text_Encoding.Face_Text (text), fg, bg);
    end Draw_Code_Text;
 
    function Content_Rect (R : Rect; X_Pad, Y_Pad : Natural) return Rect is
@@ -1555,7 +1850,8 @@ package body CuBit.UI is
        R.h - Natural'Min (2 * Y_Pad, R.h)));
 
    function Control_Edge (Colors : Theme) return Color is
-     (Blend (Colors.text, Colors.panel, 70));
+     (if Is_Dark_Theme (Colors) then Blend (Colors.darkShadow, Colors.panel, 200)
+      else Blend (Colors.darkShadow, Colors.panel, 165));
 
    --  Label insets: a button's text keeps BUTTON_TEXT_INSET from both
    --  sides; a tab's starts TAB_TEXT_LEFT in and ends TAB_TEXT_INSET short.
@@ -1613,21 +1909,28 @@ package body CuBit.UI is
 
    package body Control_Renderer is
       procedure Stroke_Sunken (c : Canvas; r : Rect; colors : Theme) is
+         Top_Edge : constant Color :=
+           (if Is_Dark_Theme (colors) then colors.darkShadow else colors.shadow);
+         Bot_Edge : constant Color :=
+           (if Is_Dark_Theme (colors) then colors.edge else Blend (colors.highlight, colors.edge, 130));
       begin
-         Stroke_Rect (c, r, colors.shadow, colors.highlight);
+         Stroke_Rect (c, r, Top_Edge, Bot_Edge);
          if r.w > 2 and then r.h > 2 then
             Stroke_Rect (c, Content_Rect (r, 1, 1),
-              Blend (colors.darkShadow, colors.field, 150), colors.field);
+              Blend (colors.shadow, colors.field, (if Is_Dark_Theme (colors) then 85 else 45)), colors.field);
          end if;
       end Stroke_Sunken;
 
       procedure Stroke_Raised (c : Canvas; r : Rect; colors : Theme) is
+         Top_Edge : constant Color :=
+           (if Is_Dark_Theme (colors) then colors.darkShadow else Blend (colors.shadow, colors.panel, 195));
+         Bot_Edge : constant Color :=
+           (if Is_Dark_Theme (colors) then colors.darkShadow else colors.darkShadow);
       begin
-         Stroke_Rect (c, r, Blend (colors.shadow, colors.face, 180),
-           colors.darkShadow);
+         Stroke_Rect (c, r, Top_Edge, Bot_Edge);
          if r.w > 2 and then r.h > 2 then
             Stroke_Rect (c, Content_Rect (r, 1, 1), colors.highlight,
-              Blend (colors.shadow, colors.face, 190));
+              Blend (colors.shadow, colors.face, (if Is_Dark_Theme (colors) then 120 else 95)));
          end if;
       end Stroke_Raised;
 
@@ -1716,15 +2019,59 @@ package body CuBit.UI is
           label : String;
           orientation : Tab_Orientation := Horizontal)
       is
+         Dark : constant Boolean := Is_Dark_Theme (colors);
          bg : Color := colors.panel;
-         fg : constant Color := colors.text;
+         fg : constant Color :=
+           (if selected or else hot or else active then colors.text
+            elsif orientation = Vertical then colors.muted
+            else colors.text);
          ty : Natural := r.y;
          clipped : constant Canvas := With_Clip (c, Content_Rect (r, TAB_TEXT_INSET, 2));
          --  The label elided to end at the right inset.
          shown : constant String :=
            Fit_UI_Text (label, (if r.w > TAB_TEXT_LEFT + TAB_TEXT_INSET then r.w - TAB_TEXT_LEFT - TAB_TEXT_INSET else 0));
+         seam : constant Color := Control_Edge (colors);
       begin
          if Is_Empty (r) then return; end if;
+         if orientation = Vertical then
+            --  Precision Workstation attached vertical notebook tab:
+            --  * Selected tab bridges seamlessly into the page canvas on the right
+            --    (colors.face fill covering the seam, 3px left accent rail, crisp
+            --    top/left/bottom hairline border + 1px inner top specular).
+            --  * Unselected tabs sit quietly on the sidebar rail (no floating button
+            --    box!), with a soft machined hover wash and the 1px vertical seam
+            --    preserved on the right edge.
+            if selected then
+               bg := colors.face;
+               Fill_Rect (c, r, bg);
+               if r.w > 2 and then r.h > 2 then
+                  --  Top, left, and bottom hairline frame; right edge stays open into page!
+                  Fill_Rect (c, (r.x, r.y, r.w, 1), seam);
+                  Fill_Rect (c, (r.x, r.y + r.h - 1, r.w, 1), seam);
+                  Fill_Rect (c, (r.x, r.y, 1, r.h), seam);
+                  --  Subtle 1px inner top specular sheen
+                  Fill_Rect (c, (r.x + 1, r.y + 1, r.w - 1, 1),
+                    Blend (colors.highlight, bg, (if Dark then 45 else 160)));
+                  --  Crisp 3px left accent indicator bar
+                  Fill_Rect (c, (r.x, r.y + 1, Natural'Min (3, r.w), r.h - 2), colors.accent);
+               end if;
+            else
+               bg := (if active then Blend (colors.shadow, colors.panel, (if Dark then 90 else 45))
+                      elsif hot then Blend (colors.face, colors.panel, (if Dark then 115 else 155))
+                      else colors.panel);
+               Fill_Rect (c, r, bg);
+               if (hot or else active) and then r.w > 4 and then r.h > 2 then
+                  Fill_Rect (c, (r.x, r.y + 1, Natural'Min (2, r.w), r.h - 2),
+                    Blend (colors.accent, bg, 120));
+               end if;
+               --  Preserve the continuous 1px vertical notebook seam along the right edge
+               Fill_Rect (c, (r.x + r.w - 1, r.y, 1, r.h), seam);
+            end if;
+            ty := Center_Text_Y (r);
+            Draw_UI_Text (clipped, r.x + TAB_TEXT_LEFT, ty, shown, fg, bg);
+            return;
+         end if;
+
          if selected then
             bg := colors.face;
          elsif hot then
@@ -1748,53 +2095,60 @@ package body CuBit.UI is
          if r.h > 1 and then r.w > 2 then
             Fill_Rect (c, (r.x + 1, r.y + r.h - 2, r.w - 2, 1), bg);
          end if;
-         Fill_Rect (c, (r.x, r.y + r.h - 1, r.w, 1), Control_Edge (colors));
+         Fill_Rect (c, (r.x, r.y + r.h - 1, r.w, 1), seam);
          ty := Center_Text_Y (r);
          Draw_UI_Text (clipped, r.x + TAB_TEXT_LEFT, ty, shown, fg, bg);
          if selected then
-            case orientation is
-               when Horizontal =>
-                  Fill_Rect (c, (r.x, r.y, r.w, Natural'Min (2, r.h)), colors.accent);
-                  if r.w > 2 then
-                     Fill_Rect (c, (r.x, r.y, 1, Natural'Min (2, r.h)),
-                       Blend (colors.highlight, colors.accent, 90));
-                     Fill_Rect (c, (r.x + r.w - 1, r.y, 1, Natural'Min (2, r.h)),
-                       Blend (colors.shadow, colors.accent, 85));
-                  end if;
-                  if r.w > 2 then
-                     Fill_Rect
-                       (c, (r.x + 1, r.y + r.h - 1, r.w - 2, 1), bg);
-                  end if;
-               when Vertical =>
-                  if r.h > 2 then
-                     --  The selected tab opens into its page on the right.
-                     Fill_Rect
-                       (c, (r.x + r.w - 1, r.y + 1, 1, r.h - 2), bg);
-                     Fill_Rect
-                       (c, (r.x, r.y + 1, Natural'Min (2, r.w), r.h - 2),
-                        colors.accent);
-                  end if;
-            end case;
+            Fill_Rect (c, (r.x, r.y, r.w, Natural'Min (2, r.h)), colors.accent);
+            if r.w > 2 then
+               Fill_Rect (c, (r.x, r.y, 1, Natural'Min (2, r.h)),
+                 Blend (colors.highlight, colors.accent, 90));
+               Fill_Rect (c, (r.x + r.w - 1, r.y, 1, Natural'Min (2, r.h)),
+                 Blend (colors.shadow, colors.accent, 85));
+            end if;
+            if r.w > 2 then
+               Fill_Rect
+                 (c, (r.x + 1, r.y + r.h - 1, r.w - 2, 1), bg);
+            end if;
          end if;
       end Draw_Tab;
 
       function Activity_Fill (Colors : Theme; Tier : Activity_Tier) return Color is
         (case Tier is
-           when Activity_Idle     => Blend (Colors.muted, Colors.panel, 115),
-           when Activity_Low      => 16#2EB365#,
+           when Activity_Idle     =>
+             (if Is_Dark_Theme (Colors)
+              then Blend (Colors.muted, Colors.panel, 82)
+              else Blend (Colors.muted, Colors.panel, 145)),
+           when Activity_Low      => 16#26B364#,
            when Activity_Moderate => 16#E0961B#,
-           when Activity_High     => 16#DA383A#);
+           when Activity_High     => 16#DC3A3E#);
+
+      --  Compact machined telemetry well height: fits 1..64 CPU grids (up to
+      --  15px inner height) and pairs cleanly with 24px Deskbar icons inside
+      --  a 32px status capsule (6px top and bottom breathing room).
+      Activity_Well_Target_Height : constant Natural := 20;
 
       procedure Draw_Activity_Well
         (C : Canvas; Well : Rect; Colors : Theme; Hot : Boolean)
       is
-         Interior : constant Color := Blend (Colors.darkShadow, Colors.panel, 65);
+         Dark     : constant Boolean := Is_Dark_Theme (Colors);
+         Interior : constant Color :=
+           (if Dark then Blend (Colors.darkShadow, Colors.panel, 185)
+            else Blend (Colors.darkShadow, Colors.panel, 72));
+         Top_Rim  : constant Color :=
+           (if Dark then Colors.darkShadow else Colors.shadow);
+         Bot_Rim  : constant Color :=
+           (if Dark then Colors.edge else Colors.highlight);
+         Inner_Sh : constant Color := Blend (Colors.darkShadow, Interior, 45);
       begin
          if Is_Empty (Well) then
             return;
          end if;
          Fill_Rect (C, Well, Interior);
-         Stroke_Sunken (C, Well, Colors);
+         Stroke_Rect (C, Well, Top_Rim, Bot_Rim);
+         if Well.w > 2 and then Well.h > 2 then
+            Fill_Rect (C, (Well.x + 1, Well.y + 1, Well.w - 2, 1), Inner_Sh);
+         end if;
          if Hot then
             Stroke_Rect (C, Well, Colors.accent, Blend (Colors.darkShadow, Colors.accent, 140));
          end if;
@@ -1810,8 +2164,7 @@ package body CuBit.UI is
       is
          BG    : constant Color := (if Use_Background then Background else Colors.face);
          WellX : Natural := R.x;
-         WellH : constant Natural :=
-           Natural'Min (R.h, CuBit.UI_Metrics.Line_Height + 2 * Activity_Well_Inset);
+         WellH : constant Natural := Natural'Min (R.h, Activity_Well_Target_Height);
          WellY : constant Natural := R.y + (if R.h > WellH then (R.h - WellH) / 2 else 0);
       begin
          if Is_Empty (R) or else Cells'Length = 0 then
@@ -1826,11 +2179,15 @@ package body CuBit.UI is
             Grid   : constant Activity_Grid_Layout := Layout_Activity_Grid (Count);
             WellW  : constant Natural := Grid.Width + 2 * Activity_Well_Inset;
             Well   : constant Rect := (WellX, WellY, WellW, WellH);
+            PadY   : constant Natural :=
+              (if WellH >= Grid.Height + 2 * Activity_Well_Inset
+               then Activity_Well_Inset
+               else 2);
             InnerH : constant Natural :=
-              (if WellH > 2 * Activity_Well_Inset then WellH - 2 * Activity_Well_Inset else 0);
+              (if WellH > 2 * PadY then WellH - 2 * PadY else 0);
             BaseX  : constant Natural := WellX + Activity_Well_Inset;
             BaseY  : constant Natural :=
-              WellY + Activity_Well_Inset + (if InnerH > Grid.Height then (InnerH - Grid.Height) / 2 else 0);
+              WellY + PadY + (if InnerH > Grid.Height then (InnerH - Grid.Height) / 2 else 0);
          begin
             Draw_Activity_Well (C, Well, Colors, Hot);
             for Idx in 0 .. Count - 1 loop
@@ -1845,8 +2202,8 @@ package body CuBit.UI is
                   Fill_Rect (C, (CX, CY, Grid.Cell_Size, Grid.Cell_Size), Fill);
                   if Grid.Cell_Size >= 5 then
                      declare
-                        Hi : constant Color := Blend (Colors.highlight, Fill, 70);
-                        Lo : constant Color := Blend (Colors.darkShadow, Fill, 45);
+                        Hi : constant Color := Blend (Colors.highlight, Fill, 65);
+                        Lo : constant Color := Blend (Colors.darkShadow, Fill, 42);
                      begin
                         Fill_Rect (C, (CX, CY, Grid.Cell_Size, 1), Hi);
                         Fill_Rect (C, (CX, CY, 1, Grid.Cell_Size), Hi);
@@ -1873,8 +2230,7 @@ package body CuBit.UI is
          Clamped : constant Natural := Natural'Min (Percent, 100);
          WellX   : Natural := R.x;
          WellW   : constant Natural := Bar_Width + 2 * Activity_Well_Inset;
-         WellH   : constant Natural :=
-           Natural'Min (R.h, CuBit.UI_Metrics.Line_Height + 2 * Activity_Well_Inset);
+         WellH   : constant Natural := Natural'Min (R.h, Activity_Well_Target_Height);
          WellY   : constant Natural := R.y + (if R.h > WellH then (R.h - WellH) / 2 else 0);
          InnerH  : constant Natural :=
            (if WellH > 2 * Activity_Well_Inset then WellH - 2 * Activity_Well_Inset else 0);
@@ -1899,7 +2255,8 @@ package body CuBit.UI is
             begin
                Fill_Rect (C, (FX, FY, Bar_Width, FillH), Fill);
                if Bar_Width >= 3 then
-                  Fill_Rect (C, (FX, FY, 1, FillH), Blend (Colors.highlight, Fill, 70));
+                  Fill_Rect (C, (FX, FY, Bar_Width, 1), Blend (Colors.highlight, Fill, 85));
+                  Fill_Rect (C, (FX, FY, 1, FillH), Blend (Colors.highlight, Fill, 50));
                end if;
             end;
          end if;
@@ -1936,29 +2293,95 @@ package body CuBit.UI is
         (C, R, Colors, Percent, Tier, Label, Background, Use_Background, Hot, Bar_Width);
    end Draw_Level_Meter;
 
-   procedure Stroke_Sunken (C : Canvas; R : Rect; Colors : Theme) is
-   begin
-      Canvas_Controls.Stroke_Sunken (C, R, Colors);
-   end Stroke_Sunken;
-
-   procedure Stroke_Raised (C : Canvas; R : Rect; Colors : Theme) is
-   begin
-      Canvas_Controls.Stroke_Raised (C, R, Colors);
-   end Stroke_Raised;
-
    procedure Draw_Button_Frame
       (c : Canvas; r : Rect; colors : Theme; style : Button_Style)
    is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
+      Top_F, Bot_F, B_Top, B_Bot, In_Top, In_Bot : Color;
+      Has_Top : Boolean := True;
+      Has_Bot : Boolean := True;
    begin
-      Canvas_Controls.Draw_Button_Frame (c, r, colors, style);
+      if Is_Empty (r) then
+         return;
+      end if;
+      case style is
+         when Button_Normal =>
+            Top_F  := Blend (colors.highlight, colors.face, (if Dark then 65 else 155));
+            Bot_F  := Blend (colors.shadow, colors.face, (if Dark then 55 else 42));
+            B_Top  := (if Dark then colors.shadow else Blend (colors.shadow, colors.panel, 200));
+            B_Bot  := (if Dark then colors.darkShadow else Blend (colors.darkShadow, colors.shadow, 150));
+            In_Top := colors.highlight;
+            In_Bot := Blend (colors.shadow, colors.face, (if Dark then 80 else 60));
+         when Button_Hot =>
+            Top_F  := (if Dark then Blend (colors.highlight, colors.face, 110) else colors.highlight);
+            Bot_F  := Blend (colors.accent, colors.face, (if Dark then 32 else 22));
+            B_Top  := Blend (colors.accent, colors.panel, (if Dark then 180 else 195));
+            B_Bot  := B_Top;
+            In_Top := colors.highlight;
+            In_Bot := Blend (colors.accent, colors.face, 38);
+         when Button_Pressed =>
+            Top_F  := Blend (colors.shadow, colors.panel, (if Dark then 115 else 72));
+            Bot_F  := Blend (colors.shadow, colors.panel, (if Dark then 65 else 35));
+            B_Top  := (if Dark then colors.darkShadow else colors.darkShadow);
+            B_Bot  := (if Dark then colors.edge else Blend (colors.shadow, colors.panel, 160));
+            In_Top := Blend (colors.darkShadow, Top_F, (if Dark then 95 else 65));
+            In_Bot := Bot_F;
+            Has_Bot := False;
+         when Button_Active =>
+            Top_F  := Scale_Color (colors.selection, 118, 100);
+            Bot_F  := Scale_Color (colors.selection, 84, 100);
+            B_Top  := Scale_Color (colors.selection, 68, 100);
+            B_Bot  := Scale_Color (colors.selection, 60, 100);
+            In_Top := Blend (colors.highlight, Top_F, 65);
+            In_Bot := Scale_Color (colors.selection, 72, 100);
+         when Button_Disabled =>
+            Top_F  := Blend (colors.panel, colors.face, 140);
+            Bot_F  := Top_F;
+            B_Top  := Blend (colors.edge, colors.panel, 185);
+            B_Bot  := B_Top;
+            In_Top := Top_F;
+            In_Bot := Top_F;
+            Has_Top := False;
+            Has_Bot := False;
+      end case;
+
+      Draw_Machined_Box
+        (c, r, Top_F, Bot_F, B_Top, B_Bot,
+         innerTop => In_Top, hasInnerTop => Has_Top,
+         innerBottom => In_Bot, hasInnerBottom => Has_Bot,
+         radius => 3);
    end Draw_Button_Frame;
 
    procedure Draw_Button
       (c : Canvas; r : Rect; colors : Theme; style : Button_Style;
        label : String)
    is
+      shown : constant String :=
+        Fit_UI_Text (label, (if r.w > 2 * BUTTON_TEXT_INSET then r.w - 2 * BUTTON_TEXT_INSET else 0));
+      textW : constant Natural :=
+        (if style = Button_Active then Emphasis_Text_Width (shown) else UI_Text_Width (shown));
+      tx : Natural := r.x + BUTTON_TEXT_INSET;
+      ty : constant Natural := Center_Text_Y (r) + (if style = Button_Pressed then 1 else 0);
+      fg : Color := colors.text;
+      clipBox : constant Canvas := With_Clip (c, Content_Rect (r, BUTTON_TEXT_INSET, 2));
    begin
-      Canvas_Controls.Draw_Button (c, r, colors, style, label);
+      if Is_Empty (r) then
+         return;
+      end if;
+      Draw_Button_Frame (c, r, colors, style);
+      if r.w > textW then
+         tx := r.x + (r.w - textW) / 2;
+      end if;
+      if style = Button_Disabled then
+         fg := colors.muted;
+      elsif style = Button_Active then
+         fg := colors.selectionText;
+      end if;
+      if style = Button_Active then
+         Draw_Emphasis_Text_Transparent (clipBox, tx, ty, shown, fg);
+      else
+         Draw_UI_Text_Transparent (clipBox, tx, ty, shown, fg);
+      end if;
    end Draw_Button;
 
    --  The menu bar continues the compositor's title bar (one flat band, the
@@ -1980,16 +2403,26 @@ package body CuBit.UI is
       (c : Canvas; r : Rect; colors : Theme;
        hot : Boolean; active : Boolean; label : String)
    is
-      bg : constant Color := (if active then colors.selection else colors.face);
       fg : constant Color := (if active then colors.selectionText else colors.text);
       inner : constant Rect := Content_Rect (r, 2, 2);
    begin
       if Is_Empty (r) then return; end if;
       -- Use the same row colors as the strip, including during partial repair.
       Draw_Menu_Surface (c, r, colors);
-      if active or hot then
-         Fill_Rect (c, inner, bg);
-         Stroke_Rect (c, inner, colors.shadow, colors.shadow);
+      if active then
+         Draw_Machined_Box
+           (c, inner,
+            Scale_Color (colors.selection, 114, 100), Scale_Color (colors.selection, 88, 100),
+            Scale_Color (colors.selection, 68, 100), Scale_Color (colors.selection, 68, 100),
+            innerTop => Blend (colors.highlight, colors.selection, 55), hasInnerTop => True,
+            radius => 2);
+      elsif hot then
+         Draw_Machined_Box
+           (c, inner,
+            Blend (colors.highlight, colors.face, 90), Blend (colors.shadow, colors.face, 28),
+            colors.edge, colors.shadow,
+            innerTop => colors.highlight, hasInnerTop => True,
+            radius => 2);
       end if;
       Draw_UI_Text_Transparent (With_Clip (c, inner),
         r.x + MENU_TITLE_PADDING, Center_Text_Y (r), label, fg);
@@ -2001,7 +2434,9 @@ package body CuBit.UI is
    procedure Draw_Status_Bar
       (c : Canvas; r : Rect; colors : Theme; left, right : String)
    is
-      textBounds : constant Rect := Content_Rect (r, 8, 3);
+      Dark : constant Boolean := Is_Dark_Theme (colors);
+      barBg : constant Color := Blend (colors.shadow, colors.panel, (if Dark then 65 else 24));
+      textBounds : constant Rect := Content_Rect (r, 8, 2);
       rightWidth : constant Natural :=
         (if right'Length = 0 or else textBounds.w < 120 then 0
          else Natural'Min (UI_Text_Width (right), textBounds.w / 3));
@@ -2012,16 +2447,16 @@ package body CuBit.UI is
         (textBounds.x + textBounds.w - rightWidth, textBounds.y, rightWidth, textBounds.h);
    begin
       if Is_Empty (r) then return; end if;
-      Fill_Rect (c, r, colors.panel);
-      -- A recessed status well with a narrow panel margin around its rim.
-      Stroke_Rect (c, Content_Rect (r, 1, 1), colors.shadow, colors.highlight);
-      Stroke_Rect (c, Content_Rect (r, 2, 2),
-        Blend (colors.darkShadow, colors.panel, 150), colors.panel);
-      Draw_UI_Text_Fitted (c, leftBounds, leftBounds.x, Center_Text_Y (r),
-        left, colors.text, colors.panel);
+      Fill_Rect (c, r, barBg);
+      Fill_Rect (c, (r.x, r.y, r.w, 1), colors.edge);
+      if r.h > 1 and then not Dark then
+         Fill_Rect (c, (r.x, r.y + 1, r.w, 1), Blend (colors.highlight, barBg, 140));
+      end if;
+      Draw_UI_Text_Transparent (With_Clip (c, leftBounds), leftBounds.x, Center_Text_Y (r),
+        Fit_UI_Text (left, leftBounds.w), colors.text);
       if rightWidth > 0 then
-         Draw_UI_Text_Fitted (c, rightBounds, rightBounds.x, Center_Text_Y (r),
-           right, colors.muted, colors.panel);
+         Draw_UI_Text_Transparent (With_Clip (c, rightBounds), rightBounds.x, Center_Text_Y (r),
+           Fit_UI_Text (right, rightBounds.w), colors.muted);
       end if;
    end Draw_Status_Bar;
 
@@ -2061,9 +2496,11 @@ package body CuBit.UI is
    procedure Draw_Status_Parts
       (c : Canvas; r : Rect; colors : Theme; left, right : String)
    is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
+      barBg : constant Color := Blend (colors.shadow, colors.panel, (if Dark then 65 else 24));
       STATUS_INSET : constant := 8;
       STATUS_GAP : constant := 16;
-      textBounds : constant Rect := Content_Rect (r, STATUS_INSET, 3);
+      textBounds : constant Rect := Content_Rect (r, STATUS_INSET, 2);
       shownRight : constant String := Fit_UI_Parts (right, textBounds.w / 2);
       rightWidth : constant Natural := UI_Text_Width (shownRight);
       gap : constant Natural := (if rightWidth > 0 then STATUS_GAP else 0);
@@ -2071,10 +2508,11 @@ package body CuBit.UI is
         Fit_UI_Parts (left, (if textBounds.w > rightWidth + gap then textBounds.w - rightWidth - gap else 0));
    begin
       if Is_Empty (r) then return; end if;
-      Fill_Rect (c, r, colors.panel);
-      Stroke_Rect (c, Content_Rect (r, 1, 1), colors.shadow, colors.highlight);
-      Stroke_Rect (c, Content_Rect (r, 2, 2),
-        Blend (colors.darkShadow, colors.panel, 150), colors.panel);
+      Fill_Rect (c, r, barBg);
+      Fill_Rect (c, (r.x, r.y, r.w, 1), colors.edge);
+      if r.h > 1 and then not Dark then
+         Fill_Rect (c, (r.x, r.y + 1, r.w, 1), Blend (colors.highlight, barBg, 140));
+      end if;
       Draw_UI_Text_Transparent (With_Clip (c, textBounds), textBounds.x, Center_Text_Y (r), shownLeft, colors.text);
       if rightWidth > 0 then
          Draw_UI_Text_Transparent
@@ -2099,14 +2537,23 @@ package body CuBit.UI is
                else 0));
       titleRect : constant Rect :=
         (x => r.x + 8, y => r.y, w => titleW + 8, h => UI_Text_Height);
+      pc : constant Canvas := With_Clip (c, r);
+      ruleCol : constant Color := colors.edge;
    begin
       if Is_Empty (r) then return; end if;
-      Fill_Rect (c, r, colors.panel);
-      Stroke_Rect (With_Clip (c, r), frame, Control_Edge (colors), Control_Edge (colors));
+      Fill_Rect (pc, r, colors.panel);
+      if not Is_Empty (frame) then
+         Draw_Machined_Box
+           (pc, frame, colors.panel, colors.panel, ruleCol, ruleCol,
+            innerTop => Blend (colors.highlight, colors.panel, (if Is_Dark_Theme (colors) then 35 else 150)),
+            hasInnerTop => True,
+            radius => 3);
+      end if;
       if shown'Length > 0 then
-         Fill_Rect (With_Clip (c, Content_Rect (r, 8, 0)), titleRect, colors.panel);
-         Draw_UI_Text (With_Clip (c, Content_Rect (r, PANE_TITLE_INSET, 0)), titleRect.x + 4, titleRect.y,
-                       shown, colors.muted, colors.panel);
+         Fill_Rect (With_Clip (pc, Content_Rect (r, 8, 0)), titleRect, colors.panel);
+         Draw_UI_Text_Transparent
+           (With_Clip (pc, Content_Rect (r, PANE_TITLE_INSET, 0)),
+            titleRect.x + 4, titleRect.y, shown, colors.muted);
       end if;
    end Draw_Pane;
 
@@ -2114,15 +2561,16 @@ package body CuBit.UI is
       (c : Canvas; r : Rect; colors : Theme)
    is
    begin
-      Fill_Rect (c, r, colors.field);
-      Stroke_Sunken (c, r, colors);
+      Draw_Sunken_Box (c, r, colors.field, colors);
    end Draw_Table_Viewport;
 
    procedure Draw_Table_Viewport_Frame
       (c : Canvas; r : Rect; colors : Theme)
    is
+      B_Top : constant Color := Blend (colors.darkShadow, colors.panel, (if Is_Dark_Theme (colors) then 220 else 175));
+      B_Bot : constant Color := (if Is_Dark_Theme (colors) then colors.edge else Blend (colors.shadow, colors.panel, 105));
    begin
-      Stroke_Sunken (c, r, colors);
+      Stroke_Rect (c, r, B_Top, B_Bot);
    end Draw_Table_Viewport_Frame;
 
    function Table_Interior (r : Rect) return Rect is
@@ -2180,23 +2628,29 @@ package body CuBit.UI is
       labelY : constant Natural := Center_Text_Y (labelBounds);
    begin
       if Is_Empty (r) then return; end if;
-      Fill_Rect (c, r, colors.panel);
-      Fill_Rect (c, (r.x, r.y + r.h - 1, r.w, 1), Control_Edge (colors));
+      Fill_Vertical_Gradient
+        (c, r,
+         Blend (colors.highlight, colors.panel, (if Is_Dark_Theme (colors) then 35 else 95)),
+         Blend (colors.shadow, colors.panel, (if Is_Dark_Theme (colors) then 35 else 18)));
+      Fill_Rect (c, (r.x, r.y + r.h - 1, r.w, 1), colors.edge);
       if firstWidth > 0 and firstWidth < r.w then
-         Fill_Rect (c, (r.x + firstWidth - 1, r.y, 1, r.h), Control_Edge (colors));
+         Fill_Rect (c, (r.x + firstWidth - 1, r.y + 3, 1, (if r.h > 6 then r.h - 6 else r.h)), colors.edge);
       end if;
       if secondWidth > 0 and firstWidth + secondWidth < r.w then
-         Fill_Rect (c, (r.x + firstWidth + secondWidth - 1, r.y, 1, r.h), Control_Edge (colors));
+         Fill_Rect (c, (r.x + firstWidth + secondWidth - 1, r.y + 3, 1, (if r.h > 6 then r.h - 6 else r.h)), colors.edge);
       end if;
-      Draw_UI_Text_Fitted
-        (c, Content_Rect (first, layout.Cell_Padding, 2), first.x + layout.Cell_Padding,
-         labelY, c1, colors.text, colors.panel);
-      Draw_UI_Text_Fitted
-        (c, Content_Rect (second, layout.Cell_Padding, 2), second.x + layout.Cell_Padding,
-         labelY, c2, colors.text, colors.panel);
-      Draw_UI_Text_Fitted
-        (c, Content_Rect (third, layout.Cell_Padding, 2), third.x + layout.Cell_Padding,
-         labelY, c3, colors.text, colors.panel);
+      Draw_Emphasis_Text_Transparent
+        (With_Clip (c, Content_Rect (first, layout.Cell_Padding, 2)), first.x + layout.Cell_Padding,
+         labelY, Fit_UI_Text (c1, (if first.w > 2 * layout.Cell_Padding then first.w - 2 * layout.Cell_Padding else 0)),
+         colors.muted);
+      Draw_Emphasis_Text_Transparent
+        (With_Clip (c, Content_Rect (second, layout.Cell_Padding, 2)), second.x + layout.Cell_Padding,
+         labelY, Fit_UI_Text (c2, (if second.w > 2 * layout.Cell_Padding then second.w - 2 * layout.Cell_Padding else 0)),
+         colors.muted);
+      Draw_Emphasis_Text_Transparent
+        (With_Clip (c, Content_Rect (third, layout.Cell_Padding, 2)), third.x + layout.Cell_Padding,
+         labelY, Fit_UI_Text (c3, (if third.w > 2 * layout.Cell_Padding then third.w - 2 * layout.Cell_Padding else 0)),
+         colors.muted);
    end Draw_Table_Header;
 
    procedure Draw_Table_Row
@@ -2261,22 +2715,17 @@ package body CuBit.UI is
          bg := colors.selection;
          fg := colors.selectionText;
       elsif hot then
-         bg := colors.panel;
+         bg := Blend (colors.panel, colors.field, 155);
       end if;
 
       Fill_Rect (c, r, bg);
-      Fill_Rect (c, (x => r.x, y => r.y + r.h - 1, w => r.w, h => 1),
-                 colors.edge);
-      if firstWidth > 0 and then firstWidth < r.w then
-         Fill_Rect
-           (c, (x => r.x + firstWidth - 1, y => r.y, w => 1, h => r.h),
-            colors.edge);
-      end if;
-      if secondWidth > 0 and then firstWidth + secondWidth < r.w then
-         Fill_Rect
-           (c, (x => r.x + firstWidth + secondWidth - 1,
-                y => r.y, w => 1, h => r.h), colors.edge);
-      end if;
+      declare
+         Rule : constant Color :=
+           (if selected then Scale_Color (colors.selection, 85, 100)
+            else Blend (colors.edge, colors.field, 115));
+      begin
+         Fill_Rect (c, (x => r.x, y => r.y + r.h - 1, w => r.w, h => 1), Rule);
+      end;
       Draw_Cell (first, c1);
       Draw_Cell (second, c2);
       Draw_Cell (third, c3, detail3);
@@ -2317,7 +2766,7 @@ package body CuBit.UI is
       if r.h > 0 then
          Fill_Rect
            (c, (x => r.x, y => r.y + r.h - 1, w => r.w, h => 1),
-            Control_Edge (colors));
+            colors.shadow);
       end if;
    end Draw_Tab_Strip;
 
@@ -2327,8 +2776,99 @@ package body CuBit.UI is
        label : String;
        orientation : Tab_Orientation := Horizontal)
    is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
+      shown : constant String :=
+        Fit_UI_Text (label, (if r.w > TAB_TEXT_LEFT + TAB_TEXT_INSET then r.w - TAB_TEXT_LEFT - TAB_TEXT_INSET else 0));
+      clipped : constant Canvas := With_Clip (c, Content_Rect (r, TAB_TEXT_INSET, 2));
+      ty : constant Natural := Center_Text_Y (r);
+      Top_F, Bot_F, B_Col : Color;
+      fg : constant Color := (if selected or else hot or else active then colors.text else colors.muted);
    begin
-      Canvas_Controls.Draw_Tab (c, r, colors, selected, hot, active, label, orientation);
+      if Is_Empty (r) then return; end if;
+      if selected then
+         Top_F := colors.titleBar;
+         Bot_F := colors.panel;
+         B_Col := (if Dark then colors.edge else colors.shadow);
+      elsif active then
+         Top_F := Blend (colors.shadow, colors.panel, (if Dark then 90 else 55));
+         Bot_F := colors.panel;
+         B_Col := colors.shadow;
+      elsif hot then
+         Top_F := Blend (colors.titleBar, colors.panel, 165);
+         Bot_F := colors.panel;
+         B_Col := colors.shadow;
+      else
+         Top_F := Blend (colors.shadow, colors.panel, (if Dark then 75 else 26));
+         Bot_F := Blend (colors.shadow, colors.panel, (if Dark then 40 else 14));
+         B_Col := colors.edge;
+      end if;
+
+      case orientation is
+         when Horizontal =>
+            declare
+               Tab_Box : constant Rect :=
+                 (if selected or else r.h <= 4 then r
+                  else (r.x, r.y + 2, r.w, r.h - 2));
+            begin
+               if not selected and then r.h > 4 then
+                  Fill_Rect (c, (r.x, r.y, r.w, 2), colors.panel);
+               end if;
+               Draw_Machined_Box
+                 (c, Tab_Box, Top_F, Bot_F, B_Col,
+                  (if selected then colors.panel else colors.shadow),
+                  innerTop => Blend (colors.highlight, Top_F, (if Dark then 55 else 150)),
+                  hasInnerTop => not active,
+                  radius => 3, roundTop => True, roundBottom => False);
+               if selected then
+                  if r.w > 4 and then r.h > 3 then
+                     Fill_Rect (c, (r.x + 2, r.y + 1, r.w - 4, 2), colors.accent);
+                  end if;
+                  if r.w > 2 and then r.h > 1 then
+                     Fill_Rect (c, (r.x + 1, r.y + r.h - 1, r.w - 2, 1), colors.panel);
+                  end if;
+               else
+                  Fill_Rect (c, (r.x, r.y + r.h - 1, r.w, 1), colors.shadow);
+               end if;
+            end;
+         when Vertical =>
+            declare
+               Seam : constant Color := Control_Edge (colors);
+            begin
+               if selected then
+                  Draw_Machined_Box
+                    (c, r, colors.face, colors.face, Seam, Seam,
+                     innerTop => Blend (colors.highlight, colors.face, (if Dark then 45 else 160)),
+                     hasInnerTop => True,
+                     radius => 2);
+                  if r.h > 2 then
+                     --  Open the right edge seamlessly into the page canvas
+                     Fill_Rect (c, (r.x + r.w - 2, r.y + 1, Natural'Min (2, r.w), r.h - 2), colors.face);
+                     --  Crisp 3px left accent rail
+                     Fill_Rect (c, (r.x, r.y + 1, Natural'Min (3, r.w), r.h - 2), colors.accent);
+                  end if;
+               else
+                  declare
+                     V_Bg : constant Color :=
+                       (if active then Blend (colors.shadow, colors.panel, (if Dark then 90 else 45))
+                        elsif hot then Blend (colors.face, colors.panel, (if Dark then 115 else 155))
+                        else colors.panel);
+                  begin
+                     Fill_Rect (c, r, V_Bg);
+                     if (hot or else active) and then r.w > 4 and then r.h > 2 then
+                        Fill_Rect (c, (r.x, r.y + 1, Natural'Min (2, r.w), r.h - 2),
+                          Blend (colors.accent, V_Bg, 120));
+                     end if;
+                     Fill_Rect (c, (r.x + r.w - 1, r.y, 1, r.h), Seam);
+                  end;
+               end if;
+            end;
+      end case;
+
+      if selected then
+         Draw_Emphasis_Text_Transparent (clipped, r.x + TAB_TEXT_LEFT, ty, shown, fg);
+      else
+         Draw_UI_Text_Transparent (clipped, r.x + TAB_TEXT_LEFT, ty, shown, fg);
+      end if;
    end Draw_Tab;
 
    procedure Draw_Natural_Value
@@ -2370,24 +2910,39 @@ package body CuBit.UI is
       (c : Canvas; r : Rect; colors : Theme;
        minValue, maxValue, value : Natural)
    is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
+      Track_Bg : constant Color := Blend (colors.shadow, colors.panel, (if Dark then 95 else 42));
       span : Natural := 1;
       pos : Natural := 0;
+      innerW : constant Natural := (if r.w > 2 then r.w - 2 else 0);
+      innerH : constant Natural := (if r.h > 2 then r.h - 2 else 0);
       fillW : Natural := 0;
+      Top_G : constant Color := Scale_Color (colors.good, 118, 100);
+      Bot_G : constant Color := Scale_Color (colors.good, 84, 100);
    begin
+      if Is_Empty (r) then return; end if;
       if maxValue > minValue then
          span := maxValue - minValue;
       end if;
       if value > minValue then
          pos := Natural'Min (value - minValue, span);
       end if;
-      if r.w > 0 then
-         fillW := (pos * r.w) / span;
+      if innerW > 0 then
+         fillW := (pos * innerW) / span;
       end if;
 
-      Fill_Rect (c, r, colors.shadow);
-      if fillW > 0 then
-         Fill_Rect (c, (x => r.x, y => r.y, w => fillW, h => r.h),
-                    colors.good);
+      Draw_Machined_Box
+        (c, r, Track_Bg, Track_Bg,
+         (if Dark then colors.darkShadow else colors.shadow),
+         (if Dark then colors.edge else Blend (colors.shadow, colors.panel, 110)),
+         innerTop => Blend (colors.darkShadow, Track_Bg, 55), hasInnerTop => True,
+         radius => 2);
+      if fillW > 0 and then innerH > 0 then
+         Draw_Machined_Box
+           (c, (x => r.x + 1, y => r.y + 1, w => fillW, h => innerH),
+            Top_G, Bot_G, Bot_G, Bot_G,
+            innerTop => Blend (colors.highlight, Top_G, 75), hasInnerTop => True,
+            radius => 1);
       end if;
    end Draw_Progress_Bar;
 
@@ -2406,6 +2961,7 @@ package body CuBit.UI is
       (c : Canvas; r : Rect; colors : Theme; text : String;
        focused : Boolean; hot : Boolean)
    is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
       face : constant Color := colors.field;
       textX : constant Natural := r.x + 8;
       textY : Natural := r.y;
@@ -2413,30 +2969,34 @@ package body CuBit.UI is
       cursor : Rect;
       textCanvas : constant Canvas := With_Clip
         (c, Content_Rect (r, 8, 2));
+      B_Top : constant Color :=
+        (if focused then colors.accent
+         elsif hot then Blend (colors.accent, colors.shadow, 145)
+         elsif Dark then colors.darkShadow else colors.shadow);
+      B_Bot : constant Color :=
+        (if focused then colors.accent
+         elsif hot then Blend (colors.accent, colors.shadow, 125)
+         elsif Dark then colors.edge else Blend (colors.shadow, colors.panel, 110));
+      In_Top : constant Color :=
+        (if focused then Blend (colors.accent, face, (if Dark then 85 else 55))
+         else Blend (colors.shadow, face, (if Dark then 85 else 38)));
    begin
       if Is_Empty (r) then return; end if;
 
-      Fill_Rect (c, r, face);
-      if focused or hot then
-         Stroke_Rect (c, r, colors.accent, colors.highlight);
-         if r.w > 2 and then r.h > 2 then
-            Stroke_Rect (c, Content_Rect (r, 1, 1),
-              Blend (colors.accent, colors.field, 100), colors.field);
-         end if;
-      else
-         Stroke_Sunken (c, r, colors);
-      end if;
+      Draw_Machined_Box
+        (c, r, face, face, B_Top, B_Bot,
+         innerTop => In_Top, hasInnerTop => True,
+         radius => 3);
 
-      textY := Center_Text_Y (r) +
-        (if r.h >= UI_Text_Height + 8 then 2 else 0);
+      textY := Center_Text_Y (r);
 
-      Draw_UI_Text (textCanvas, textX, textY, text, colors.text, face);
+      Draw_UI_Text_Transparent (textCanvas, textX, textY, text, colors.text);
       if focused then
-         if cursorX + 1 >= r.x + r.w - Natural'Min (8, r.w) then
+         if cursorX + 2 >= r.x + r.w - Natural'Min (8, r.w) then
             cursorX := r.x + r.w - Natural'Min (10, r.w);
          end if;
          cursor := (x => cursorX + 1, y => textY + 2,
-                    w => 1, h => UI_Text_Height - 4);
+                    w => 2, h => UI_Text_Height - 4);
          Fill_Rect (textCanvas, cursor, colors.accent);
       end if;
    end Draw_Text_Field;
@@ -2478,19 +3038,27 @@ package body CuBit.UI is
          end;
       end if;
 
-      Fill_Rect (c, r, face);
-      if focused or hot then
-         Stroke_Rect (c, r, colors.accent, colors.highlight);
-         if r.w > 2 and then r.h > 2 then
-            Stroke_Rect (c, Content_Rect (r, 1, 1),
-              Blend (colors.accent, colors.field, 100), colors.field);
-         end if;
-      else
-         Stroke_Sunken (c, r, colors);
-      end if;
+      declare
+         Dark : constant Boolean := Is_Dark_Theme (colors);
+         B_Top : constant Color :=
+           (if focused then colors.accent
+            elsif hot then Blend (colors.accent, colors.shadow, 145)
+            elsif Dark then colors.darkShadow else colors.shadow);
+         B_Bot : constant Color :=
+           (if focused then colors.accent
+            elsif hot then Blend (colors.accent, colors.shadow, 125)
+            elsif Dark then colors.edge else Blend (colors.shadow, colors.panel, 110));
+         In_Top : constant Color :=
+           (if focused then Blend (colors.accent, face, (if Dark then 85 else 55))
+            else Blend (colors.shadow, face, (if Dark then 85 else 38)));
+      begin
+         Draw_Machined_Box
+           (c, r, face, face, B_Top, B_Bot,
+            innerTop => In_Top, hasInnerTop => True,
+            radius => 3);
+      end;
 
-      textY := Center_Text_Y (r) +
-        (if r.h >= UI_Text_Height + 8 then 2 else 0);
+      textY := Center_Text_Y (r);
 
       --  The text as one run (kerning, subpixel pens); the selection is a
       --  rectangle between two caret boundaries of that same layout, its
@@ -2535,11 +3103,11 @@ package body CuBit.UI is
       end if;
 
       if focused then
-         if cursorX + 1 >= r.x + r.w - Natural'Min (8, r.w) then
+         if cursorX + 2 >= r.x + r.w - Natural'Min (8, r.w) then
             cursorX := r.x + r.w - Natural'Min (10, r.w);
          end if;
          caret := (x => cursorX + 1, y => textY + 2,
-                   w => 1, h => UI_Text_Height - 4);
+                   w => 2, h => UI_Text_Height - 4);
          Fill_Rect (textCanvas, caret, colors.accent);
       end if;
    end Draw_Text_Edit_Field;
@@ -2667,17 +3235,24 @@ package body CuBit.UI is
             previousStyleEnd := Style.lastPosition;
          end loop;
       end if;
-      if hot then face := colors.face; end if;
-      Fill_Rect (c, r, face);
-      if focused then
-         Stroke_Rect (c, r, colors.accent, colors.highlight);
-         if r.w > 2 and then r.h > 2 then
-            Stroke_Rect (c, Content_Rect (r, 1, 1),
-              Blend (colors.accent, colors.field, 100), colors.field);
-         end if;
-      else
-         Stroke_Sunken (c, r, colors);
-      end if;
+      if hot then face := Blend (colors.panel, colors.field, 60); end if;
+      declare
+         Dark : constant Boolean := Is_Dark_Theme (colors);
+         B_Top : constant Color :=
+           (if focused then colors.accent
+            elsif Dark then colors.darkShadow else colors.shadow);
+         B_Bot : constant Color :=
+           (if focused then colors.accent
+            elsif Dark then colors.edge else Blend (colors.shadow, colors.panel, 110));
+         In_Top : constant Color :=
+           (if focused then Blend (colors.accent, face, (if Dark then 85 else 55))
+            else Blend (colors.shadow, face, (if Dark then 85 else 38)));
+      begin
+         Draw_Machined_Box
+           (c, r, face, face, B_Top, B_Bot,
+            innerTop => In_Top, hasInnerTop => True,
+            radius => 3);
+      end;
 
       for index in text'Range loop
          if line >= firstLine and then line <= lastVisible and then
@@ -2735,22 +3310,14 @@ package body CuBit.UI is
        label : String := "")
    is
       pc : constant Canvas := With_Clip (c, r);
-      --  Disabled: no hover or press, the disabled button's edge and face,
-      --  the mark muted.
-      edge : constant Color :=
-        (if not enabled then Blend (colors.text, colors.face, 35)
-         elsif hot or active then colors.accent else Control_Edge (colors));
-      fill : constant Color :=
-        (if not enabled then colors.face elsif checked then colors.selection else colors.field);
-      mark : constant Color := (if enabled then colors.selectionText else colors.muted);
+      Dark : constant Boolean := Is_Dark_Theme (colors);
       boxSide : constant Natural :=
         (if label'Length = 0 then Natural'Min (r.w, r.h)
          else Natural'Min (CuBit.UI_Metrics.Default_Checkbox_Size, Natural'Min (r.w, r.h)));
       box : constant Rect :=
         (if label'Length = 0 then r
          else (r.x, r.y + (r.h - boxSide) / 2, boxSide, boxSide));
-      cx : constant Natural := box.x + box.w / 2;
-      cy : constant Natural := box.y + box.h / 2;
+      mark : constant Color := (if enabled then colors.selectionText else colors.muted);
       textGap : constant := 6;
       textLeft : constant Natural := box.x + box.w + textGap;
       textRoom : constant Natural :=
@@ -2758,19 +3325,29 @@ package body CuBit.UI is
       textColor : constant Color := (if enabled then colors.text else colors.muted);
    begin
       if Is_Empty (r) then return; end if;
-      Fill_Rect (pc, box, fill);
-      Stroke_Rect (pc, box, edge, (if enabled then colors.highlight else edge));
-      if box.w > 2 and then box.h > 2 then
-         Stroke_Rect (pc, Content_Rect (box, 1, 1),
-           (if enabled then Blend (colors.darkShadow, edge, 100) else fill), fill);
+      if not enabled then
+         Draw_Machined_Box
+           (pc, box, colors.face, colors.face, colors.edge, colors.edge,
+            innerTop => colors.face, hasInnerTop => False, radius => 2);
+      elsif checked then
+         Draw_Machined_Box
+           (pc, box, colors.selection, colors.selection,
+            Scale_Color (colors.selection, 68, 100), Scale_Color (colors.selection, 68, 100),
+            innerTop => Blend (colors.highlight, colors.selection, 65), hasInnerTop => True,
+            radius => 2);
+      else
+         Draw_Machined_Box
+           (pc, box, colors.field, colors.field,
+            (if hot or else active then colors.accent
+             elsif Dark then colors.darkShadow else colors.shadow),
+            (if hot or else active then colors.accent
+             elsif Dark then colors.edge else Blend (colors.shadow, colors.panel, 110)),
+            innerTop => Blend (colors.shadow, colors.field, (if Dark then 85 else 38)),
+            hasInnerTop => True,
+            radius => 2);
       end if;
-      if checked and then box.w >= 12 and then box.h >= 12 then
-         for I in 0 .. 2 loop
-            Fill_Rect (pc, (cx - 4 + I, cy + I, 2, 2), mark);
-         end loop;
-         for I in 0 .. 4 loop
-            Fill_Rect (pc, (cx - 1 + I, cy + 2 - I, 2, 2), mark);
-         end loop;
+      if checked and then box.w >= 10 and then box.h >= 10 then
+         Draw_Checkmark_Glyph (pc, box, mark);
       end if;
       if label'Length > 0 and then textRoom > 0 then
          Draw_UI_Text_Transparent
@@ -2878,7 +3455,7 @@ package body CuBit.UI is
       box : constant Rect := (r.x, r.y + (r.h - size) / 2, size, size);
       edge : constant Color :=
         (if not enabled then colors.muted
-         elsif hot or active then colors.accent
+         elsif selected or else hot or else active then colors.accent
          else Control_Edge (colors));
       innerFill : constant Color := (if enabled then colors.field else colors.face);
       dotColor  : constant Color := (if enabled then colors.accent else colors.muted);
@@ -2927,15 +3504,26 @@ package body CuBit.UI is
       bg : Color := colors.field;
       fg : Color := colors.text;
    begin
+      if Is_Empty (r) then return; end if;
       if selected then
          bg := colors.selection;
          fg := colors.selectionText;
-      elsif hot then
-         bg := colors.edge;
+         Fill_Vertical_Gradient
+           (c, r,
+            Scale_Color (colors.selection, 112, 100),
+            Scale_Color (colors.selection, 92, 100));
+         Draw_Emphasis_Text_Transparent
+           (With_Clip (c, Content_Rect (r, 8, 2)), r.x + 8, Center_Text_Y (r),
+            Fit_UI_Text (label, (if r.w > 16 then r.w - 16 else 0)), fg);
+      else
+         if hot then
+            bg := Blend (colors.panel, colors.field, 155);
+         end if;
+         Fill_Rect (c, r, bg);
+         Draw_UI_Text_Transparent
+           (With_Clip (c, Content_Rect (r, 8, 2)), r.x + 8, Center_Text_Y (r),
+            Fit_UI_Text (label, (if r.w > 16 then r.w - 16 else 0)), fg);
       end if;
-
-      Fill_Rect (c, r, bg);
-      Draw_UI_Text_Fitted (c, Content_Rect (r, 8, 2), r.x + 8, Center_Text_Y (r), label, fg, bg);
    end Draw_List_Item;
 
    procedure Draw_Menu_Item
@@ -2972,14 +3560,15 @@ package body CuBit.UI is
        minValue, maxValue, value : Natural) return Horizontal_Slider_Layout
    is
       result : Horizontal_Slider_Layout;
-      thumbWidth : constant Natural := Natural'Min (10, r.w);
+      thumbWidth : constant Natural := Natural'Min (14, r.w);
       thumbHeight : constant Natural :=
-        (if r.h > 6 then r.h - 6 else r.h);
+        (if r.h > 6 then Natural'Min (20, r.h - 4) else r.h);
       inset : constant Natural :=
         (if r.w > thumbWidth + 2 then 1 else 0);
       span : Natural := 1;
       pos  : Natural := 0;
       travel : Natural := 0;
+      trackH : constant Natural := Natural'Min (5, r.h);
       trackY : Natural := r.y;
    begin
       result.minimumThumbX := r.x + inset;
@@ -2999,15 +3588,15 @@ package body CuBit.UI is
          y => r.y + (if r.h > thumbHeight then (r.h - thumbHeight) / 2 else 0),
          w => thumbWidth,
          h => thumbHeight);
-      if r.h >= 4 then
-         trackY := r.y + (r.h - 4) / 2;
+      if r.h >= trackH then
+         trackY := r.y + (r.h - trackH) / 2;
       end if;
       if thumbWidth > 0 then
          result.track :=
            (x => result.minimumThumbX + thumbWidth / 2,
             y => trackY,
             w => travel + 1,
-            h => Natural'Min (4, r.h));
+            h => trackH);
       end if;
       return result;
    end Layout_Horizontal_Slider;
@@ -3017,30 +3606,66 @@ package body CuBit.UI is
        minValue, maxValue, value : Natural;
        hot : Boolean; active : Boolean)
    is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
       layout : constant Horizontal_Slider_Layout :=
         Layout_Horizontal_Slider (r, minValue, maxValue, value);
-      fillColor : Color := colors.accent;
+      fillColor : constant Color := (if active then colors.good else colors.accent);
+      Track_Bg : constant Color := Blend (colors.shadow, colors.panel, (if Dark then 95 else 42));
+      Thumb_Top : constant Color :=
+        (if active then Blend (colors.shadow, colors.face, 45)
+         elsif hot then colors.highlight
+         else Blend (colors.highlight, colors.face, (if Dark then 70 else 155)));
+      Thumb_Bot : constant Color :=
+        (if active then colors.face
+         else Blend (colors.shadow, colors.face, (if Dark then 55 else 42)));
+      Thumb_Border : constant Color :=
+        (if hot or else active then colors.accent
+         elsif Dark then colors.darkShadow else colors.shadow);
    begin
-      if active then
-         fillColor := colors.good;
-      elsif hot then
-         fillColor := colors.accent;
-      end if;
-
+      if Is_Empty (r) then return; end if;
       Fill_Rect (c, r, colors.panel);
       if not Is_Empty (layout.track) then
-         Fill_Rect (c, layout.track, colors.shadow);
-         Fill_Rect (c, (x => layout.track.x, y => layout.track.y,
-                        w => layout.thumb.x + layout.thumb.w / 2 -
-                          layout.track.x + 1,
-                        h => layout.track.h),
-                    fillColor);
+         Draw_Machined_Box
+           (c, layout.track, Track_Bg, Track_Bg,
+            (if Dark then colors.darkShadow else colors.shadow),
+            (if Dark then colors.edge else Blend (colors.shadow, colors.panel, 110)),
+            innerTop => Track_Bg, hasInnerTop => False,
+            radius => 2);
+         declare
+            Fill_W : constant Natural :=
+              (if layout.thumb.x + layout.thumb.w / 2 > layout.track.x
+               then layout.thumb.x + layout.thumb.w / 2 - layout.track.x else 0);
+         begin
+            if Fill_W > 1 and then layout.track.h > 2 then
+               Fill_Rect
+                 (c, (x => layout.track.x + 1, y => layout.track.y + 1,
+                      w => Natural'Min (Fill_W, (if layout.track.w > 2 then layout.track.w - 2 else 0)),
+                      h => layout.track.h - 2),
+                  fillColor);
+            elsif Fill_W > 0 then
+               Fill_Rect
+                 (c, (x => layout.track.x, y => layout.track.y,
+                      w => Natural'Min (Fill_W, layout.track.w),
+                      h => layout.track.h),
+                  fillColor);
+            end if;
+         end;
       end if;
-      Fill_Rect (c, layout.thumb, colors.face);
-      if active then
-         Stroke_Sunken (c, layout.thumb, colors);
-      else
-         Stroke_Raised (c, layout.thumb, colors);
+      if not Is_Empty (layout.thumb) then
+         Draw_Machined_Box
+           (c, layout.thumb, Thumb_Top, Thumb_Bot,
+            Thumb_Border, colors.darkShadow,
+            innerTop => colors.highlight, hasInnerTop => not active,
+            radius => 2);
+         --  Machined center precision indicator pip.
+         if layout.thumb.w >= 8 and then layout.thumb.h >= 10 then
+            Fill_Rect
+              (c, (x => layout.thumb.x + layout.thumb.w / 2 - 1,
+                   y => layout.thumb.y + 4,
+                   w => 2,
+                   h => layout.thumb.h - 8),
+               fillColor);
+         end if;
       end if;
    end Draw_Horizontal_Slider;
 
@@ -3163,31 +3788,34 @@ package body CuBit.UI is
       (c : Canvas; r : Rect; colors : Theme; style : Button_Style;
        direction : Arrow_Direction)
    is
+      package LUT renames CuBit.UI.Machined_LUTs;
       pc : constant Canvas := With_Clip (c, r);
-      offset : constant Natural := (if style = Button_Pressed then 1 else 0);
+      --  Machined Alloy buttons depress straight down (+1px Y) without kicking
+      --  the arrow horizontally off the scrollbar midline.
+      press_y : constant Integer := (if style = Button_Pressed then 1 else 0);
       ink : constant Color := (if style = Button_Disabled then colors.muted else colors.text);
-      cx, cy : Natural;
+      Use_Even : constant Boolean :=
+        (case direction is
+            when Arrow_Up | Arrow_Down     => r.w mod 2 = 0,
+            when Arrow_Left | Arrow_Right  => r.h mod 2 = 0);
+      G : constant LUT.Micro_Glyph :=
+        (if Use_Even then
+           (case direction is
+               when Arrow_Up    => LUT.Glyph_Chevron_Up_Even,
+               when Arrow_Down  => LUT.Glyph_Chevron_Down_Even,
+               when Arrow_Left  => LUT.Glyph_Chevron_Left_Even,
+               when Arrow_Right => LUT.Glyph_Chevron_Right_Even)
+         else
+           (case direction is
+               when Arrow_Up    => LUT.Glyph_Chevron_Up,
+               when Arrow_Down  => LUT.Glyph_Chevron_Down,
+               when Arrow_Left  => LUT.Glyph_Chevron_Left,
+               when Arrow_Right => LUT.Glyph_Chevron_Right));
    begin
+      if Is_Empty (r) then return; end if;
       Draw_Button_Frame (pc, r, colors, style);
-      if r.w < 8 or else r.h < 8 then return; end if;
-      --  Flat disabled frames need no bevel compensation.
-      --  Pressed glyphs move with the recessed face.
-      cx := r.x + r.w / 2 - (if style = Button_Disabled then 0 else 1) + offset;
-      cy := r.y + r.h / 2 + offset;
-      for step in 0 .. 3 loop
-         case direction is
-            when Arrow_Up | Arrow_Down =>
-               declare
-                  half : constant Natural := (if direction = Arrow_Up then step else 3 - step);
-               begin
-                  Fill_Rect (pc, (cx - half, cy - 2 + step, 1 + 2 * half, 1), ink);
-               end;
-            when Arrow_Left | Arrow_Right =>
-               Fill_Rect (pc,
-                 ((if direction = Arrow_Left then cx - 2 + step else cx + 2 - step),
-                  cy - step, 1, 1 + 2 * step), ink);
-         end case;
-      end loop;
+      if r.w < 7 or else r.h < 7 then return; end if;
+      Draw_Micro_Glyph (pc, r, G, ink, dx => 0, dy => press_y, Even_Center => Use_Even);
    end Draw_Arrow_Button;
 
    procedure Draw_Vertical_Scrollbar
@@ -3196,31 +3824,33 @@ package body CuBit.UI is
        hot : Boolean; active : Boolean; pageSize : Positive := 1;
        pressedPart : Scrollbar_Part := Scrollbar_Thumb)
    is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
       layout : constant Vertical_Scrollbar_Layout :=
         Layout_Vertical_Scrollbar
           (r, minValue, maxValue, value, pageSize);
       total : constant Natural :=
         (if maxValue >= minValue then maxValue - minValue + 1 else 1);
       shown : constant Natural := Natural'Min (pageSize, total);
-      knobColor : Color := colors.face;
+      Track_Bg : constant Color := Blend (colors.shadow, colors.panel, (if Dark then 92 else 36));
       canDecrement : constant Boolean :=
         shown < total and then value > minValue;
       canIncrement : constant Boolean :=
         shown < total and then value < layout.maximumValue;
-
-
+      Thumb_Top : constant Color :=
+        (if active then Blend (colors.shadow, colors.face, 40)
+         elsif hot then Blend (colors.highlight, colors.face, (if Dark then 105 else 190))
+         else Blend (colors.highlight, colors.face, (if Dark then 55 else 115)));
+      Thumb_Bot : constant Color :=
+        (if active then colors.face
+         elsif hot then Blend (colors.accent, colors.face, 24)
+         else Blend (colors.shadow, colors.face, (if Dark then 55 else 42)));
+      Thumb_Border : constant Color :=
+        (if hot or else active then colors.accent
+         elsif Dark then colors.darkShadow else colors.shadow);
    begin
-      if active then
-         knobColor := Blend (colors.edge, colors.face, 64);
-      elsif hot then
-         knobColor := colors.accent;
-      end if;
-
-      Fill_Rect (c, r, colors.panel);
-      if not Is_Empty (layout.trackFrame) then
-         Fill_Rect (c, layout.trackFrame, Blend (colors.shadow, colors.panel, 48));
-         Stroke_Rect (c, layout.trackFrame, colors.shadow, colors.shadow);
-      end if;
+      if Is_Empty (r) then return; end if;
+      Fill_Rect (c, r, Track_Bg);
+      Fill_Rect (c, (r.x, r.y, 1, r.h), colors.edge);
       Draw_Arrow_Button
         (c, layout.decrementButton, colors,
          (if not canDecrement then Button_Disabled
@@ -3233,8 +3863,27 @@ package body CuBit.UI is
           else Button_Normal), Arrow_Down);
 
       if not Is_Empty (layout.thumb) then
-         Fill_Rect (c, layout.thumb, knobColor);
-         Stroke_Raised (c, layout.thumb, colors);
+         declare
+            T : constant Rect :=
+              (if layout.thumb.w > 4 then (layout.thumb.x + 2, layout.thumb.y, layout.thumb.w - 4, layout.thumb.h)
+               else layout.thumb);
+         begin
+            Draw_Machined_Box
+              (c, T, Thumb_Top, Thumb_Bot,
+               Thumb_Border, colors.darkShadow,
+               innerTop => colors.highlight, hasInnerTop => True,
+               radius => 2);
+            --  Subtle 3-line machined grip at thumb center.
+            if T.w >= 8 and then T.h >= 20 then
+               declare
+                  GY : constant Natural := T.y + T.h / 2 - 3;
+               begin
+                  for I in 0 .. 2 loop
+                     Fill_Rect (c, (T.x + 3, GY + I * 3, T.w - 6, 1), colors.shadow);
+                  end loop;
+               end;
+            end if;
+         end;
       end if;
    end Draw_Vertical_Scrollbar;
 
@@ -3244,31 +3893,33 @@ package body CuBit.UI is
        hot : Boolean; active : Boolean; pageSize : Positive := 1;
        pressedPart : Scrollbar_Part := Scrollbar_Thumb)
    is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
       layout : constant Horizontal_Scrollbar_Layout :=
         Layout_Horizontal_Scrollbar
           (r, minValue, maxValue, value, pageSize);
       total : constant Natural :=
         (if maxValue >= minValue then maxValue - minValue + 1 else 1);
       shown : constant Natural := Natural'Min (pageSize, total);
-      knobColor : Color := colors.face;
+      Track_Bg : constant Color := Blend (colors.shadow, colors.panel, (if Dark then 92 else 36));
       canDecrement : constant Boolean :=
         shown < total and then value > minValue;
       canIncrement : constant Boolean :=
         shown < total and then value < layout.maximumValue;
-
-
+      Thumb_Top : constant Color :=
+        (if active then Blend (colors.shadow, colors.face, 40)
+         elsif hot then Blend (colors.highlight, colors.face, (if Dark then 105 else 190))
+         else Blend (colors.highlight, colors.face, (if Dark then 55 else 115)));
+      Thumb_Bot : constant Color :=
+        (if active then colors.face
+         elsif hot then Blend (colors.accent, colors.face, 24)
+         else Blend (colors.shadow, colors.face, (if Dark then 55 else 42)));
+      Thumb_Border : constant Color :=
+        (if hot or else active then colors.accent
+         elsif Dark then colors.darkShadow else colors.shadow);
    begin
-      if active then
-         knobColor := Blend (colors.edge, colors.face, 64);
-      elsif hot then
-         knobColor := colors.accent;
-      end if;
-
-      Fill_Rect (c, r, colors.panel);
-      if not Is_Empty (layout.trackFrame) then
-         Fill_Rect (c, layout.trackFrame, Blend (colors.shadow, colors.panel, 48));
-         Stroke_Rect (c, layout.trackFrame, colors.shadow, colors.shadow);
-      end if;
+      if Is_Empty (r) then return; end if;
+      Fill_Rect (c, r, Track_Bg);
+      Fill_Rect (c, (r.x, r.y, r.w, 1), colors.edge);
       Draw_Arrow_Button
         (c, layout.decrementButton, colors,
          (if not canDecrement then Button_Disabled
@@ -3281,8 +3932,26 @@ package body CuBit.UI is
           else Button_Normal), Arrow_Right);
 
       if not Is_Empty (layout.thumb) then
-         Fill_Rect (c, layout.thumb, knobColor);
-         Stroke_Raised (c, layout.thumb, colors);
+         declare
+            T : constant Rect :=
+              (if layout.thumb.h > 4 then (layout.thumb.x, layout.thumb.y + 2, layout.thumb.w, layout.thumb.h - 4)
+               else layout.thumb);
+         begin
+            Draw_Machined_Box
+              (c, T, Thumb_Top, Thumb_Bot,
+               Thumb_Border, colors.darkShadow,
+               innerTop => colors.highlight, hasInnerTop => True,
+               radius => 2);
+            if T.h >= 8 and then T.w >= 20 then
+               declare
+                  GX : constant Natural := T.x + T.w / 2 - 3;
+               begin
+                  for I in 0 .. 2 loop
+                     Fill_Rect (c, (GX + I * 3, T.y + 3, 1, T.h - 6), colors.shadow);
+                  end loop;
+               end;
+            end if;
+         end;
       end if;
    end Draw_Horizontal_Scrollbar;
 

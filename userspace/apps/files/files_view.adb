@@ -11,6 +11,7 @@ with CuBit.Volume_Ejection;
 with Files_Ejections;
 with CuBit.UI.Button_Bars;
 with CuBit.UI.Drawers;
+with CuBit.UI.Keycaps;
 with CuBit.UI.Modifier_Reveal;
 with CuBit.UI.Popup_Menus;
 with CuBit.UI.Standard_Keys;
@@ -3519,14 +3520,21 @@ package body Files_View is
                   Close : constant Rect := Tab_Close_Box (P, K);
                   Hot_Close : constant Boolean :=
                     UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Close);
+                  Cap_Room : constant Natural :=
+                    (if not Is_Empty (Close) and then Close.x > Box.x + 12
+                     then Close.x - Box.x - 12 else (if Box.w > 12 then Box.w - 12 else 0));
                begin
                   Draw_Tab (C, Box, Colors, K = P.Current_Tab,
                             UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Box), False,
-                            Caption_Of (Where));
+                            Fit_UI_Text (Caption_Of (Where), Cap_Room));
                   if not Is_Empty (Close) then
                      Tooltips.Set_Region (Tips, Close, "Close tab", Maps.Hint (Panes_Map, Close_Tab));
-                     if Hot_Close or else P.Close_Press = K then
-                        Fill_Rect (C, Close, (if P.Close_Press = K then Colors.shadow else Colors.edge));
+                     if P.Close_Press = K then
+                        Fill_Rect (C, Close, Colors.shadow);
+                        Stroke_Rect (C, Close, Colors.darkShadow, Colors.highlight);
+                     elsif Hot_Close then
+                        Fill_Rect (C, Close, Colors.face);
+                        Stroke_Rect (C, Close, Colors.highlight, Colors.shadow);
                      end if;
                      CuBit.UI.Icons.Draw (C, Close.x, Close.y, CuBit.UI.Icons.Close);
                   end if;
@@ -3576,7 +3584,8 @@ package body Files_View is
       end if;
       --  The header's columns line up with the rows' (left of the scrollbar).
       Header (C, UI, Map, COLUMNS_BASE (Which), Regions.Header, Table, Colors, P.Columns,
-              Scrollbar_Room => Regions.Rows.w - Row_Width);
+              Scrollbar_Room => Regions.Rows.w - Row_Width,
+              Right_Aligned => Right_Columns (P));
       if Scrolls then
          declare
             Value : Natural := P.View.Top;
@@ -3753,12 +3762,7 @@ package body Files_View is
      (State : View_State; C : Canvas; Bounds : Rect; UI : CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
    is
       Colors : constant Theme := Current_Theme;
-      Box : constant Rect :=
-        (Bounds.x + (if Bounds.w > DIALOG_WIDTH then (Bounds.w - DIALOG_WIDTH) / 2 else 0),
-         Bounds.y + (if Bounds.h > DIALOG_HEIGHT then (Bounds.h - DIALOG_HEIGHT) / 3 else 0),
-         Natural'Min (DIALOG_WIDTH, Bounds.w), Natural'Min (DIALOG_HEIGHT, Bounds.h));
-      Title_Bar : constant Rect := (Box.x, Box.y, Box.w, PATH_HEIGHT);
-      Inner : constant Canvas := With_Clip (C, Box);
+      Box_W  : constant Natural := Natural'Min (DIALOG_WIDTH, (if Bounds.w > 24 then Bounds.w - 24 else Bounds.w));
       P : Pane_State renames State.Panes (Prompt_Side).all;
       Count : constant Natural := Source_Count (P);
       What : constant String :=
@@ -3785,38 +3789,23 @@ package body Files_View is
         (case Prompt is
             when Confirm_Copy | Confirm_Move => Destination,
             when Confirm_Delete => "This cannot be undone.",
-            when Ask_Conflict => "Shift with a choice: for every name that exists.",
+            when Ask_Conflict => "Hold Shift with a choice for every name that exists.",
             when others => "");
       Line_3 : constant String :=
         (case Prompt is
             when Confirm_Copy | Confirm_Move => "If a name exists:",
             when others => "");
       Line_Height : constant Natural := UI_Text_Height + 6;
-      Y : Natural := Title_Bar.y + PATH_HEIGHT + 10;
+      Dialog_Row_H : Natural;
+      Policy_Row_H : Natural := 0;
+      Body_H : Natural;
+      Box_H : Natural;
+      Box : Rect;
+      Inner : Canvas;
+      Text_W : Natural;
+      Y : Natural;
    begin
-      Dialog_Area := Box;
-      Fill_Rect (C, Box, Colors.face);
-      --  A dark outer edge, then the bevel inside it: the dialog stands
-      --  apart from the panes in the dark scheme as well as the light one.
-      Stroke_Rect (C, Box, Colors.darkShadow, Colors.darkShadow);
-      if Box.w > 2 and then Box.h > 2 then
-         Stroke_Rect (C, (Box.x + 1, Box.y + 1, Box.w - 2, Box.h - 2), Colors.highlight, Colors.edge);
-      end if;
-      Fill_Vertical_Gradient (C, Title_Bar, Colors.activeTitleTop, Colors.activeTitleBottom);
-      Draw_UI_Text_Transparent (Inner, Title_Bar.x + TEXT_INSET, Title_Bar.y + 4, Title, Colors.selectionText);
-      Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Line_1, Colors.text);
-      Y := Y + Line_Height;
-      if Prompt in Ask_Folder_Name | Ask_New_Name then
-         Draw_Text_Edit_Field (Inner, (Box.x + 16, Y, Box.w - 32, SEARCH_HEIGHT), Colors, Input (1 .. Input_Length),
-                               Input_Length, Input_Length, Input_Length, True, False);
-      else
-         Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Line_2,
-                                   (if Prompt = Confirm_Delete then Colors.danger else Colors.text));
-         Y := Y + Line_Height;
-         Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Line_3, Colors.muted);
-      end if;
-      --  The prompt's choices are toolkit buttons with their keycaps
-      --  (UI-051): "OK [Enter]", "Cancel [Esc]", "Skip [S]".
+      --  Prepare button bars first so the modal dynamically resizes to fit wrapped rows.
       Bars.Clear (Dialog_Bar, DIALOG_FIRST, Bars.Plain_Style, Bars.Align_Right);
       if Prompt = Ask_Conflict then
          Bars.Add_Command (Dialog_Bar, Skip_Existing);
@@ -3826,13 +3815,9 @@ package body Files_View is
          Bars.Add_Command (Dialog_Bar, Prompt_Accept);
       end if;
       Bars.Add_Command (Dialog_Bar, Prompt_Cancel);
-      declare
-         Row : constant Natural := Bars.Height (Dialog_Bar, Prompt_Map, Box.w - 2 * DIALOG_INSET, Revealed_Now);
-      begin
-         Bars.Draw (Inner, Map, Tips, Dialog_Bar, Prompt_Map,
-                    (Box.x + DIALOG_INSET, Box.y + Box.h - Row - DIALOG_INSET, Box.w - 2 * DIALOG_INSET, Row),
-                    Colors, UI.pointer, Revealed_Now, Now_Ms);
-      end;
+      Dialog_Row_H := Bars.Height (Dialog_Bar, Prompt_Map,
+        (if Box_W > 2 * DIALOG_INSET then Box_W - 2 * DIALOG_INSET else Box_W), Revealed_Now);
+
       if Prompt in Confirm_Copy | Confirm_Move then
          Bars.Clear (Policy_Bar, POLICY_FIRST, Bars.Plain_Style, Bars.Align_Left);
          Bars.Add_Command (Policy_Bar, Skip_Existing);
@@ -3840,14 +3825,66 @@ package body Files_View is
          Bars.Add_Command (Policy_Bar, Keep_Both);
          Bars.Add_Command (Policy_Bar, Ask_Each);
          declare
+            Policy_Left_Rel : constant Natural := 16 + UI_Text_Width (Line_3) + M.Space_S;
+            Policy_W : constant Natural := (if Box_W > Policy_Left_Rel + 16 then Box_W - Policy_Left_Rel - 16 else 120);
+         begin
+            Policy_Row_H := Bars.Height (Policy_Bar, Prompt_Map, Policy_W, Revealed_Now);
+         end;
+         Body_H := Line_Height * 2 + Natural'Max (Line_Height, Policy_Row_H + 6);
+      elsif Prompt in Ask_Folder_Name | Ask_New_Name then
+         Body_H := Line_Height + SEARCH_HEIGHT + 10;
+      else
+         Body_H := Line_Height * 2 + 8;
+      end if;
+
+      Box_H := Natural'Min
+        ((if Bounds.h > 24 then Bounds.h - 24 else Bounds.h),
+         Natural'Max (DIALOG_HEIGHT, 44 + Body_H + Dialog_Row_H + 2 * DIALOG_INSET));
+      Draw_Modal_Frame (C, Bounds, Colors, Box_W, Box_H, Title, Box, Danger => Prompt = Confirm_Delete);
+      Dialog_Area := Box;
+      Inner := With_Clip (C, Box);
+      Text_W := (if Box.w > 32 then Box.w - 32 else 0);
+      Y := Box.y + 40;
+
+      Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Fit_UI_Text_Tail (Line_1, Text_W), Colors.text);
+      Y := Y + Line_Height;
+      if Prompt in Ask_Folder_Name | Ask_New_Name then
+         Draw_Text_Edit_Field (Inner, (Box.x + 16, Y, Text_W, SEARCH_HEIGHT), Colors, Input (1 .. Input_Length),
+                               Input_Length, Input_Length, Input_Length, True, False);
+      elsif Prompt = Ask_Conflict then
+         declare
+            Shift_Mod : constant CuBit.Keys.Modifier_Set :=
+              [CuBit.Keys.Shift => True, others => False];
+            Cap_W : constant Natural := CuBit.UI.Keycaps.Modifiers_Width (Shift_Mod);
+            Cap_Y : constant Natural :=
+              Y + (if UI_Text_Height > CuBit.UI.Keycaps.Height then (UI_Text_Height - CuBit.UI.Keycaps.Height) / 2 else 0);
+            Rest_X : constant Natural := Box.x + 16 + Cap_W + 6;
+            Rest_W : constant Natural := (if Box.x + Box.w > Rest_X + 16 then Box.x + Box.w - Rest_X - 16 else 0);
+         begin
+            CuBit.UI.Keycaps.Draw_Modifiers (Inner, Box.x + 16, Cap_Y, Shift_Mod, Colors);
+            Draw_UI_Text_Transparent (Inner, Rest_X, Y,
+                                      Fit_UI_Text ("with a choice: apply to every name that exists.", Rest_W), Colors.muted);
+         end;
+      else
+         Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Fit_UI_Text_Tail (Line_2, Text_W),
+                                   (if Prompt = Confirm_Delete then Colors.danger else Colors.text));
+         Y := Y + Line_Height;
+         if Line_3'Length > 0 then
+            Draw_UI_Text_Transparent (Inner, Box.x + 16, Y, Line_3, Colors.muted);
+         end if;
+      end if;
+
+      Bars.Draw (Inner, Map, Tips, Dialog_Bar, Prompt_Map,
+                 (Box.x + DIALOG_INSET, Box.y + Box.h - Dialog_Row_H - DIALOG_INSET,
+                  (if Box.w > 2 * DIALOG_INSET then Box.w - 2 * DIALOG_INSET else Box.w), Dialog_Row_H),
+                 Colors, UI.pointer, Revealed_Now, Now_Ms);
+      if Prompt in Confirm_Copy | Confirm_Move then
+         declare
             Left : constant Natural := Box.x + 16 + UI_Text_Width (Line_3) + M.Space_S;
-            Row : constant Natural :=
-              Bars.Height (Policy_Bar, Prompt_Map, (if Box.x + Box.w > Left then Box.x + Box.w - Left else 0),
-                           Revealed_Now);
+            Avail : constant Natural := (if Box.x + Box.w > Left + 16 then Box.x + Box.w - Left - 16 else 0);
          begin
             Bars.Draw (Inner, Map, Tips, Policy_Bar, Prompt_Map,
-                       (Left, Y + (UI_Text_Height / 2) - Row / 2, (if Box.x + Box.w > Left then Box.x + Box.w - Left else 0),
-                        Row), Colors, UI.pointer, Revealed_Now, Now_Ms);
+                       (Left, Y, Avail, Policy_Row_H), Colors, UI.pointer, Revealed_Now, Now_Ms);
          end;
       end if;
    end Draw_Dialog;
@@ -3856,7 +3893,8 @@ package body Files_View is
       Colors : constant Theme := Current_Theme;
       Box : constant Rect :=
         (Bounds.x + (if Bounds.w > OVERLAY_WIDTH + MARGIN then Bounds.w - OVERLAY_WIDTH - MARGIN else 0),
-         Bounds.y + PATH_HEIGHT + Table_Header_Height + MARGIN, OVERLAY_WIDTH, OVERLAY_LINES * OVERLAY_LINE + 2 * MARGIN);
+         Bounds.y + TOOLBAR_HEIGHT + PATH_HEIGHT + Table_Header_Height + MARGIN,
+         OVERLAY_WIDTH, OVERLAY_LINES * OVERLAY_LINE + 2 * MARGIN);
       function Rate (Which : Side) return String is
          P : Pane_State renames State.Panes (Which).all;
          Took : constant Unsigned_64 :=
@@ -3875,8 +3913,7 @@ package body Files_View is
          Line := Line + 1;
       end Put;
    begin
-      Fill_Rect (C, Box, Colors.panel);
-      Stroke_Rect (C, Box, Colors.edge, Colors.shadow);
+      Draw_Raised_Box (C, Box, Colors);
       Put ("frame " & Milliseconds (State.Last_Render_Us) & " (worst " & Milliseconds (State.Worst_Render_Us) & ")");
       Put ("pump " & Milliseconds (State.Last_Pump_Us) & ", work " & Thousands (State.Last_Work));
       Put (Rate (State.Current));
@@ -3892,28 +3929,48 @@ package body Files_View is
    is
       Colors : constant Theme := Current_Theme;
       P : Pane_State renames State.Panes (State.Current).all;
+      --  Shrink Search gracefully on narrow windows and give Tool_Bar only the
+      --  non-overlapping strip to the left so buttons never collide with Search.
+      Search_W : constant Natural :=
+        (if Bar.w >= 760 then SEARCH_WIDTH
+         elsif Bar.w >= 540 then Natural'Max (150, Bar.w - 500)
+         else Natural'Min (140, Bar.w / 3));
       Search : constant Rect :=
-        (Bar.x + (if Bar.w > SEARCH_WIDTH + MARGIN then Bar.w - SEARCH_WIDTH - MARGIN else 0),
-         Bar.y + (TOOLBAR_HEIGHT - SEARCH_HEIGHT) / 2, Natural'Min (SEARCH_WIDTH, Bar.w), SEARCH_HEIGHT);
+        (Bar.x + (if Bar.w > Search_W + MARGIN then Bar.w - Search_W - MARGIN else 0),
+         Bar.y + (TOOLBAR_HEIGHT - SEARCH_HEIGHT) / 2, Search_W, SEARCH_HEIGHT);
+      Buttons_W : constant Natural :=
+        (if Search.x > Bar.x + MARGIN then Search.x - Bar.x - MARGIN else 0);
+      Buttons_Bar : constant Rect := (Bar.x, Bar.y, Buttons_W, Bar.h);
       Drawn : constant Boolean := Intersects (Bar, Damage);
    begin
+      if Drawn then
+         CuBit.UI.Widgets.Toolbar (C, Bar, Colors);
+      end if;
       --  The toolbar is a button bar of icon-only buttons (UI-051): their
       --  shortcuts show in the tooltips, under them while Alt is held and
       --  as their controls' accessibility data.
-      Bars.Draw (C, Map, Tips, Tool_Bar, Panes_Map, Bar, Colors, UI.pointer, Revealed_Now, Now_Ms);
+      if Buttons_W > 0 then
+         Bars.Draw (With_Clip (C, Buttons_Bar), Map, Tips, Tool_Bar, Panes_Map,
+                    Buttons_Bar, Colors, UI.pointer, Revealed_Now, Now_Ms);
+      end if;
       Controls.Add (Map, SEARCH_ID, Search, Search, Pointer_Text);
       if Drawn and then Intersects (Search, Damage) then
          declare
             Query : constant String := Files_Filter.Query (P.Filter);
+            Icon_Sz : constant Natural := CuBit.UI.Icons.ICON_SIZE;
          begin
             Draw_Text_Edit_Field (C, Search, Colors, Query, Query'Length, Query'Length, Query'Length,
                                   Files_Filter.Active (P.Filter),
                                   UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Search));
             if Query'Length = 0 then
-               CuBit.UI.Icons.Draw (With_Clip (C, Search), Search.x + 6, Search.y + (SEARCH_HEIGHT - 16) / 2,
+               CuBit.UI.Icons.Draw (With_Clip (C, Search), Search.x + 6, Search.y + (SEARCH_HEIGHT - Icon_Sz) / 2,
                                     CuBit.UI.Icons.Search);
-               Draw_UI_Text_Transparent (With_Clip (C, Search), Search.x + 28, Search.y + (if SEARCH_HEIGHT > UI_Text_Height then (SEARCH_HEIGHT - UI_Text_Height) / 2 else 0),
-                                         "Filter: type anywhere", Colors.muted);
+               Draw_UI_Text_Transparent
+                 (With_Clip (C, Search), Search.x + 12 + Icon_Sz,
+                  Search.y + (if SEARCH_HEIGHT > UI_Text_Height then (SEARCH_HEIGHT - UI_Text_Height) / 2 else 0),
+                  Fit_UI_Text ("Filter: type anywhere",
+                               (if Search.w > Icon_Sz + 18 then Search.w - Icon_Sz - 18 else 0)),
+                  Colors.muted);
             end if;
          end;
       end if;

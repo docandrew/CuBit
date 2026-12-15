@@ -1,6 +1,7 @@
 with Ada.Unchecked_Deallocation;
 with Interfaces;
 with CuBit.UI_Metrics;
+with CuBit.UI.Boxes;
 with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
 with CuBit.Reading_Faces;
@@ -27,8 +28,6 @@ package body Bible_Views is
    --  Geometry (logical pixels).
    ---------------------------------------------------------------------------
    CONTROL_HEIGHT  : constant := M.Control_Height;
-   TOOLBAR_HEIGHT  : constant := CONTROL_HEIGHT + 2 * M.Space_M;
-   STATUS_HEIGHT   : constant := M.Compact_Row_Height;
    NAV_WIDTH       : constant := CONTROL_HEIGHT + M.Space_S;
    GAP             : constant := 6;
    --  The translation list: wide enough for the longest caption, at most.
@@ -39,7 +38,7 @@ package body Bible_Views is
    CHAPTER_BUTTON_WIDTH : constant := 5 * M.Base_Em;
    FACE_BUTTON_WIDTH : constant := 9 * M.Base_Em;
    RED_WIDTH : constant := 7 * M.Base_Em;          --  its checkbox and label
-   SCROLLBAR_WIDTH : constant := 14;
+   SCROLLBAR_WIDTH : constant := CuBit.UI.Boxes.Scrollbar_Track_Width;
    PLACEHOLDER_INSET : constant := 6;
    --  The sidebar: its default width and the narrowest each part may get.
    SIDEBAR_WIDTH   : constant := 15 * M.Base_Em;
@@ -1150,49 +1149,80 @@ package body Bible_Views is
      (State : in out View_State; C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect;
       UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
    is
+      package B renames CuBit.UI.Boxes;
+      T : B.Tree (Capacity => 32, Text_Capacity => 32);
+      TB_ID      : constant B.Widget_Id := 1;
+      NAV_B_ID   : constant B.Widget_Id := 2;
+      NAV_F_ID   : constant B.Widget_Id := 3;
+      FIELD_ID   : constant B.Widget_Id := 4;
+      PREV_B_ID  : constant B.Widget_Id := 5;
+      NEXT_B_ID  : constant B.Widget_Id := 6;
+      RED_B_ID   : constant B.Widget_Id := 7;
+      FACE_B_ID  : constant B.Widget_Id := 8;
+      TRANS_B_ID : constant B.Widget_Id := 9;
+      BODY_B_ID  : constant B.Widget_Id := 10;
+      STATUS_ID  : constant B.Widget_Id := 11;
+
       Colors : constant Theme := Current_Theme;
-      Toolbar : constant Rect := (Bounds.x, Bounds.y, Bounds.w, TOOLBAR_HEIGHT);
-      Control_Y : constant Natural := Toolbar.y + (TOOLBAR_HEIGHT - CONTROL_HEIGHT) / 2;
       function Widest_Caption return Natural is
          Widest : Natural := 0;
       begin
-         for T in Translation loop
-            Widest := Natural'Max (Widest, UI_Text_Width (CAPTIONS (T).all));
+         for Tr in Translation loop
+            Widest := Natural'Max (Widest, UI_Text_Width (CAPTIONS (Tr).all));
          end loop;
          return Widest;
       end Widest_Caption;
       Tabs_Width : constant Natural :=
         Natural'Min (PICKER_MAXIMUM, Widest_Caption + 2 * PLACEHOLDER_INSET + PICKER_ARROW);
-      Tabs_X : constant Natural := (if Bounds.w > Tabs_Width + GAP then Bounds.x + Bounds.w - Tabs_Width - GAP else 0);
       Face_Width : constant Natural :=
         (if CuBit.Reading_Faces.Count > 1
          then Natural'Min (14 * M.Base_Em, CB.Preferred_Width (State.Face_Model, FACE_BUTTON_WIDTH))
          else 0);
-      Face_X : constant Natural :=
-        (if Face_Width > 0 and then Tabs_X > Face_Width + GAP then Tabs_X - Face_Width - GAP else 0);
-      Red_Anchor : constant Natural := (if Face_X > 0 then Face_X else Tabs_X);
-      Red_X : constant Natural := (if Red_Anchor > RED_WIDTH + GAP then Red_Anchor - RED_WIDTH - GAP else 0);
-      Field_X : constant Natural := Bounds.x + GAP + 2 * (NAV_WIDTH + GAP) + GAP;
-      --  Previous and Next where the field keeps FIELD_MINIMUM beside them
-      --  (else Ctrl+Page Up and Down alone step chapters).
-      Buttons_X : constant Natural :=
-        (if Red_X > 2 * CHAPTER_BUTTON_WIDTH + 3 * GAP + Field_X + FIELD_MINIMUM + 2 * GAP
-         then Red_X - 2 * CHAPTER_BUTTON_WIDTH - 3 * GAP else 0);
-      Field_Right : constant Natural := (if Buttons_X > 0 then Buttons_X else Red_X);
-      Field : constant Rect :=
-        (Field_X, Control_Y, (if Field_Right > Field_X + 2 * GAP then Field_Right - Field_X - 2 * GAP else 1),
-         CONTROL_HEIGHT);
-      Status_Bar : constant Rect :=
-        (Bounds.x, Bounds.y + (if Bounds.h > STATUS_HEIGHT then Bounds.h - STATUS_HEIGHT else 0), Bounds.w,
-         STATUS_HEIGHT);
-      Body_Box : constant Rect :=
-        (Bounds.x, Bounds.y + TOOLBAR_HEIGHT, Bounds.w,
-         (if Bounds.h > TOOLBAR_HEIGHT + STATUS_HEIGHT then Bounds.h - TOOLBAR_HEIGHT - STATUS_HEIGHT else 1));
-      Sidebar, Page_Box : Rect;
+      Show_Face : constant Boolean := Face_Width > 0 and then State.Face_Model.Count > 1;
+      Right_Fixed : constant Natural :=
+        Tabs_Width + (if Show_Face then Face_Width + GAP else 0) + RED_WIDTH + 2 * GAP;
+      Left_Fixed : constant Natural := 2 * NAV_WIDTH + 3 * GAP;
+      Show_Chapter_Btns : constant Boolean :=
+        Bounds.w > Left_Fixed + FIELD_MINIMUM + 2 * CHAPTER_BUTTON_WIDTH + 3 * GAP + Right_Fixed;
+      Toolbar, Back_R, Fwd_R, Field, Prev_R, Next_R, Red_R, Face_R, Tabs_R : Rect;
+      Body_Box, Status_Bar, Sidebar, Page_Box : Rect;
       Result : Widget_Result;
       Hovered : constant Natural := Over_Link (State, State.Hover_X, State.Hover_Y);
       Text : constant String := Ed.Content (State.Search);
    begin
+      B.Clear (T);
+      B.Begin_Column (T, Spacing => 0, Width_Growth => B.Fill, Height_Growth => B.Fill);
+         B.Begin_Toolbar (T, Id => TB_ID, Spacing => GAP, Pad_X => GAP, Pad_Y => M.Space_M);
+            B.Add_Block (T, NAV_B_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+            B.Add_Block (T, NAV_F_ID, B.Fixed_Hint (NAV_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+            B.Add_Block (T, FIELD_ID, B.Expand_Hint (Minimum => 80), B.Fixed_Hint (CONTROL_HEIGHT));
+            if Show_Chapter_Btns then
+               B.Add_Block (T, PREV_B_ID, B.Fixed_Hint (CHAPTER_BUTTON_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+               B.Add_Block (T, NEXT_B_ID, B.Fixed_Hint (CHAPTER_BUTTON_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+            end if;
+            B.Add_Block (T, RED_B_ID, B.Fixed_Hint (RED_WIDTH), B.Fixed_Hint (CONTROL_HEIGHT));
+            if Show_Face then
+               B.Add_Block (T, FACE_B_ID, B.Fixed_Hint (Face_Width), B.Fixed_Hint (CONTROL_HEIGHT));
+            end if;
+            B.Add_Block (T, TRANS_B_ID, B.Fixed_Hint (Tabs_Width), B.Fixed_Hint (CONTROL_HEIGHT));
+         B.End_Box (T);
+         B.Add_Block (T, BODY_B_ID, B.Expand_Hint (Minimum => 1), B.Expand_Hint (Minimum => 1));
+         B.Add_Status_Bar (T, STATUS_ID);
+      B.End_Box (T);
+      B.Arrange (T, Bounds);
+
+      Toolbar    := B.Bounds (T, TB_ID);
+      Back_R     := B.Bounds (T, NAV_B_ID);
+      Fwd_R      := B.Bounds (T, NAV_F_ID);
+      Field      := B.Bounds (T, FIELD_ID);
+      Prev_R     := B.Bounds (T, PREV_B_ID);
+      Next_R     := B.Bounds (T, NEXT_B_ID);
+      Red_R      := B.Bounds (T, RED_B_ID);
+      Face_R     := B.Bounds (T, FACE_B_ID);
+      Tabs_R     := B.Bounds (T, TRANS_B_ID);
+      Body_Box   := B.Bounds (T, BODY_B_ID);
+      Status_Bar := B.Bounds (T, STATUS_ID);
+
       CuBit.UI.State.Begin_Frame (UI);
       Controls.Clear (Map);
       if State.Split = 0 then
@@ -1205,21 +1235,28 @@ package body Bible_Views is
          first => Sidebar, second => Page_Box, splitterSize => SPLITTER, minFirst => SIDEBAR_MINIMUM,
          minSecond => PAGE_MINIMUM, retainedInput => True);
 
-      --  The page.
+      --  The reading pane and its vertical scrollbar.
       declare
          Page : constant Rect :=
            (Page_Box.x, Page_Box.y, (if Page_Box.w > SCROLLBAR_WIDTH then Page_Box.w - SCROLLBAR_WIDTH else 1),
             Page_Box.h);
+         Scroll_R : constant Rect := (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h);
+         Page_Max : Natural;
       begin
          State.Content := Page;
          if State.Laid_Out_Width /= Page.w then
             Lay_Out (State, Page.w);
          end if;
          State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
-         Fill_Rect (C, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Colors.field);
+         Page_Max := (if State.Content_Height > 0 then State.Content_Height - 1 else 0);
+         Fill_Rect (C, Scroll_R, Colors.field);
          CuBit.UI.Widgets.Vertical_Scrollbar
-           (C, UI, Map, PAGE_SCROLL_ID, (Page.x + Page.w, Page.y, SCROLLBAR_WIDTH, Page.h), Page, Colors,
-            0, Max_Scroll (State), State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True);
+           (C, UI, Map, PAGE_SCROLL_ID, Scroll_R, Page_Box, Colors,
+            0, Page_Max, State.Scroll, Result, Positive'Max (1, Page.h), retainedInput => True,
+            wheelArea => (if CB.Is_Open (State.Picker) or else CB.Is_Open (State.Face_Picker)
+                          then (others => 0) else Page),
+            wheelStep => WHEEL_LINES * READING_LINE);
+         State.Scroll := Natural'Min (State.Scroll, Max_Scroll (State));
          Fill_Rect (C, Page, Colors.field);
          declare
             PC : constant Canvas := With_Clip (C, Page);
@@ -1318,9 +1355,13 @@ package body Bible_Views is
          Fill_Rect (C, Frame_Content, Colors.field);
          CuBit.UI.Widgets.Vertical_Scrollbar
            (C, UI, Map, TREE_SCROLL_ID,
-            (Frame_Content.x + Rows_Box.w, Frame_Content.y, SCROLLBAR_WIDTH, Frame_Content.h), Rows_Box, Colors,
+            (Frame_Content.x + Rows_Box.w, Frame_Content.y, SCROLLBAR_WIDTH, Frame_Content.h),
+            Frame_Content, Colors,
             0, (if State.Node_Count > 0 then State.Node_Count - 1 else 0), State.Tree_Scroll, Result,
-            Positive'Max (1, Visible), retainedInput => True);
+            Positive'Max (1, Visible), retainedInput => True,
+            wheelArea => (if CB.Is_Open (State.Picker) or else CB.Is_Open (State.Face_Picker)
+                          then (others => 0) else Rows_Box),
+            wheelStep => WHEEL_LINES);
          for I in 1 .. State.Node_Count loop
             declare
                N : Node renames State.Nodes (I);
@@ -1360,34 +1401,32 @@ package body Bible_Views is
       --  translations.
       CuBit.UI.Widgets.Toolbar (C, Toolbar, Colors);
       CuBit.UI.Widgets.Navigation_Button
-        (C, UI, Map, BACK_ID, (Bounds.x + GAP, Control_Y, NAV_WIDTH, CONTROL_HEIGHT), Toolbar, Colors,
+        (C, UI, Map, BACK_ID, Back_R, Toolbar, Colors,
          CuBit.UI.Widgets.Navigate_Back, "Back", State.History_At > 1, Result);
       CuBit.UI.Widgets.Navigation_Button
-        (C, UI, Map, FORWARD_ID, (Bounds.x + 2 * GAP + NAV_WIDTH, Control_Y, NAV_WIDTH, CONTROL_HEIGHT), Toolbar,
+        (C, UI, Map, FORWARD_ID, Fwd_R, Toolbar,
          Colors, CuBit.UI.Widgets.Navigate_Forward, "Forward", State.History_At < State.History_Used, Result);
       Controls.Add (Map, SEARCH_ID, Field, Toolbar, Pointer_Text);
       Draw_Text_Edit_Field
         (C, Field, Colors, Text, Ed.Cursor (State.Search) - 1,
          Ed.Selection_First (State.Search) - 1, Ed.Selection_Last (State.Search) - 1, True, False,
          placeholder => "Go to a passage (John 3:16) or search for words");
-      if Buttons_X > 0 then
+      if Show_Chapter_Btns then
          CuBit.UI.Widgets.Button
-           (C, UI, Map, PREVIOUS_ID, (Buttons_X, Control_Y, CHAPTER_BUTTON_WIDTH, CONTROL_HEIGHT), Toolbar, Colors,
+           (C, UI, Map, PREVIOUS_ID, Prev_R, Toolbar, Colors,
             "Previous", Result, retainedInput => True, quiet => True);
          CuBit.UI.Widgets.Button
-           (C, UI, Map, NEXT_ID, (Buttons_X + CHAPTER_BUTTON_WIDTH + GAP, Control_Y, CHAPTER_BUTTON_WIDTH,
-                                   CONTROL_HEIGHT), Toolbar, Colors,
+           (C, UI, Map, NEXT_ID, Next_R, Toolbar, Colors,
             "Next", Result, retainedInput => True, quiet => True);
       end if;
       --  The words of Christ in red: a single labeled checkbox (entire row clickable).
-      if Red_X > 0 then
+      if not Is_Empty (Red_R) then
          declare
             Checked : Boolean := State.Red;
             Available : constant Boolean := Red_Letters_Available (State);
-            Box : constant Rect := (Red_X, Control_Y, RED_WIDTH, CONTROL_HEIGHT);
          begin
             --  Greyed where the translation marks no words of Christ.
-            CuBit.UI.Widgets.Checkbox (C, UI, Map, RED_ID, Box, Toolbar, Colors, Checked, Result,
+            CuBit.UI.Widgets.Checkbox (C, UI, Map, RED_ID, Red_R, Toolbar, Colors, Checked, Result,
                                        enabled => Available, label => "Red letters");
             if Checked /= State.Red then
                Set_Red_Letters (State, Checked);
@@ -1403,17 +1442,17 @@ package body Bible_Views is
       declare
          procedure Draw_Face_Picker is
          begin
-            if Face_X > 0 and then State.Face_Model.Count > 1 then
+            if Show_Face and then not Is_Empty (Face_R) then
                CB.Draw (C, Map, State.Face_Picker, State.Face_Model, FACE_BASE,
-                        (Face_X, Control_Y, Face_Width, CONTROL_HEIGHT), Colors,
+                        Face_R, Colors,
                         Visible_Rows => State.Face_Model.Count);
             end if;
          end Draw_Face_Picker;
          procedure Draw_Translation_Picker is
          begin
-            if Tabs_X > 0 then
+            if not Is_Empty (Tabs_R) then
                CB.Draw (C, Map, State.Picker, State.Picker_Model, TRANSLATION_BASE,
-                        (Tabs_X, Control_Y, Tabs_Width, CONTROL_HEIGHT), Colors,
+                        Tabs_R, Colors,
                         Visible_Rows => State.Picker_Model.Count);
             end if;
          end Draw_Translation_Picker;

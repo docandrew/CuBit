@@ -33,6 +33,8 @@
   (setting "desktop.input.key-repeat"
     (Key_Repeat enabled => true delay_ms => 500 rate_hz => 30))
   # The NUC live disc: the user's zone (Settings > Date & Time changes it).
+  (setting "system.locale" "en-US")
+  (setting "desktop.input.keyboard-layout" "us-qwerty")
   (setting "clock.time-zone" "America/Denver")
   (setting "logs.minimum-level" "Severity.Information")
   # What logstore's retained history keeps, in records (LOG-005,

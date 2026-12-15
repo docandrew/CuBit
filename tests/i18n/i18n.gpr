@@ -1,0 +1,37 @@
+project I18n is
+   for Source_Dirs use
+     (".",
+      "../../userspace/ccl/runtime-shared",
+      "../../userspace/lib/compositor",
+      "../../userspace/lib/display",
+      "../../userspace/lib/ui",
+      "../../userspace/apps/install");
+   for Source_Files use
+     ("i18n_tests.adb",
+      "cubit.ads",
+      "cubit-locale.ads",
+      "cubit-locale.adb",
+      "cubit-device_identities.ads",
+      "cubit-device_identities.adb",
+      "cubit-disk_install.ads",
+      "cubit-disk_install.adb",
+      "cubit-installer_protocol.ads",
+      "cubit-installer_protocol.adb",
+      "install_wizard_model.ads",
+      "install_wizard_model.adb",
+      "cubit-display_geometry.ads",
+      "cubit-display_geometry.adb",
+      "cubit-ui_metrics.ads",
+      "compositor_identity.ads",
+      "compositor_glyph_layout.ads",
+      "compositor_glyph_layout.adb",
+      "compositor_glyph_cache.ads",
+      "compositor_glyph_cache.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   for Main use ("i18n_tests.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-O2");
+   end Compiler;
+end I18n;

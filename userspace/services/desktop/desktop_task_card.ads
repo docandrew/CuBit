@@ -26,6 +26,7 @@ pragma Ada_2022;
 with System;
 with Interfaces;
 with Compositor_Source_Content;
+with CuBit.Display_Geometry;
 with CuBit.Theme;
 with Desktop_Deskbar_Style;
 with Desktop_Icons;
@@ -81,9 +82,9 @@ package Desktop_Task_Card is
       Source_Picture : Picture;
    end record;
 
-   --  Lay out and draw the whole card except the thumbnail's pixels, which
-   --  start over (Advance draws them). False: no memory for the layer.
-   procedure Render (V : View; OK : out Boolean);
+   --  Lay out and draw the whole card at Scale except the thumbnail's pixels,
+   --  which start over (Advance draws them). False: no memory for the layer.
+   procedure Render (V : View; OK : out Boolean; Scale : CuBit.Display_Geometry.UI_Scale := (1, 1));
 
    --  Rows of the thumbnail drawn per Advance: about a quarter of a
    --  millisecond of scaling on the test host (tests/ui061 "TIME:").
@@ -99,9 +100,12 @@ package Desktop_Task_Card is
 
    function Layout return TC.Layout;
    function Buffer return System.Address;
-   function Buffer_Width return Natural is (TC.Width);
+   function Logical_Width return Natural is (TC.Width);
+   function Logical_Height return Natural;
+   function Buffer_Width return Natural;
    function Buffer_Height return Natural;
    function Buffer_Pitch return Natural;
+   function Buffer_Scale return CuBit.Display_Geometry.UI_Scale;
 
    --  The last scale's cost in timing builds (Desktop_Timing_Policy), else 0.
    function Last_Band_Microseconds return Interfaces.Unsigned_64;

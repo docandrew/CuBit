@@ -22,8 +22,12 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
    Confirm_Size_At  : constant := 24;
    Confirmation_At  : constant := 32;
    Source_At        : constant := Confirmation_At + DId.Record_Bytes;
+   Region_Lengths_At : constant := Source_At + Maximum_Source;
+   Locale_At         : constant := Region_Lengths_At + 3;
+   Keyboard_At       : constant := Locale_At + Maximum_Region_Text;
+   Timezone_At       : constant := Keyboard_At + Maximum_Region_Text;
 
-   pragma Compile_Time_Error (Source_At + Maximum_Source > Page_Bytes, "install request too big");
+   pragma Compile_Time_Error (Timezone_At + Maximum_Region_Text > Page_Bytes, "install request too big");
 
    procedure Put (Data : in out Page; At_Byte : Natural; Value : Unsigned_64; Width : Positive)
      with Pre => Width <= 8 and then At_Byte <= Page_Bytes - Width;
@@ -58,7 +62,6 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
 
    procedure Decode_Disk (Data : Page; Item : out Disk_Record; Valid : out Boolean) is
    begin
-      Item := (others => <>);
       Item.Blocks := Get (Data, Blocks_At, 8);
       Item.Block_Size := Unsigned_32 (Get (Data, Block_Size_At, 4) mod 2 ** 32);
       DId.Decode (DId.Byte_Array (Data (Identity_At + 1 .. Identity_At + DId.Record_Bytes)),
@@ -80,6 +83,18 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
       for I in 1 .. Item.Length loop
          Result (Source_At + I) := Character'Pos (Item.Source (I));
       end loop;
+      Result (Region_Lengths_At + 1) := Unsigned_8 (Item.Locale_Length);
+      Result (Region_Lengths_At + 2) := Unsigned_8 (Item.Keyboard_Length);
+      Result (Region_Lengths_At + 3) := Unsigned_8 (Item.Timezone_Length);
+      for I in 1 .. Item.Locale_Length loop
+         Result (Locale_At + I) := Character'Pos (Item.Locale (I));
+      end loop;
+      for I in 1 .. Item.Keyboard_Length loop
+         Result (Keyboard_At + I) := Character'Pos (Item.Keyboard (I));
+      end loop;
+      for I in 1 .. Item.Timezone_Length loop
+         Result (Timezone_At + I) := Character'Pos (Item.Timezone (I));
+      end loop;
       return Result;
    end Encode_Install;
 
@@ -89,13 +104,24 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
       ESP : constant Unsigned_64 := Get (Data, ESP_At, 4);
       Length : constant Unsigned_64 := Get (Data, Source_Length_At, 2);
       Next_Boot_Raw : constant Unsigned_64 := Get (Data, Next_Boot_At, 1);
+      Loc_Len : constant Unsigned_8 := Data (Region_Lengths_At + 1);
+      KB_Len  : constant Unsigned_8 := Data (Region_Lengths_At + 2);
+      TZ_Len  : constant Unsigned_8 := Data (Region_Lengths_At + 3);
+      function Valid_Region_Byte (B : Unsigned_8) return Boolean is
+        (B in Character'Pos ('a') .. Character'Pos ('z')
+         or else B in Character'Pos ('A') .. Character'Pos ('Z')
+         or else B in Character'Pos ('0') .. Character'Pos ('9')
+         or else B in Character'Pos ('-') | Character'Pos ('_') | Character'Pos ('/') | Character'Pos ('+'));
    begin
       Item := (others => <>);
       Valid := Disk <= Unsigned_64 (Disk_Ordinal'Last)
         and then Ratio in Unsigned_64 (Inode_Ratio'First) .. Unsigned_64 (Inode_Ratio'Last)
         and then ESP in Unsigned_64 (ESP_MiB'First) .. Unsigned_64 (ESP_MiB'Last)
         and then Length in 1 .. Maximum_Source
-        and then Next_Boot_Raw <= Next_Boot_Target'Enum_Rep (Next_Boot_Target'Last);
+        and then Next_Boot_Raw <= Next_Boot_Target'Enum_Rep (Next_Boot_Target'Last)
+        and then Natural (Loc_Len) <= Maximum_Region_Text
+        and then Natural (KB_Len) <= Maximum_Region_Text
+        and then Natural (TZ_Len) <= Maximum_Region_Text;
       if not Valid then
          return;
       end if;
@@ -104,6 +130,9 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
       Item.ESP_Size := ESP_MiB (ESP);
       Item.Next_Boot := Next_Boot_Target'Enum_Val (Next_Boot_Raw);
       Item.Length := Source_Length (Length);
+      Item.Locale_Length := Region_Length (Loc_Len);
+      Item.Keyboard_Length := Region_Length (KB_Len);
+      Item.Timezone_Length := Region_Length (TZ_Len);
       Item.Confirm_Blocks := Get (Data, Confirm_Blocks_At, 8);
       Item.Confirm_Block_Size := Unsigned_32 (Get (Data, Confirm_Size_At, 4) mod 2 ** 32);
       for I in 1 .. Item.Length loop
@@ -112,6 +141,27 @@ package body CuBit.Installer_Protocol with SPARK_Mode is
             return;
          end if;
          Item.Source (I) := Character'Val (Data (Source_At + I));
+      end loop;
+      for I in 1 .. Item.Locale_Length loop
+         if not Valid_Region_Byte (Data (Locale_At + I)) then
+            Valid := False;
+            return;
+         end if;
+         Item.Locale (I) := Character'Val (Data (Locale_At + I));
+      end loop;
+      for I in 1 .. Item.Keyboard_Length loop
+         if not Valid_Region_Byte (Data (Keyboard_At + I)) then
+            Valid := False;
+            return;
+         end if;
+         Item.Keyboard (I) := Character'Val (Data (Keyboard_At + I));
+      end loop;
+      for I in 1 .. Item.Timezone_Length loop
+         if not Valid_Region_Byte (Data (Timezone_At + I)) then
+            Valid := False;
+            return;
+         end if;
+         Item.Timezone (I) := Character'Val (Data (Timezone_At + I));
       end loop;
       DId.Decode (DId.Byte_Array (Data (Confirmation_At + 1 .. Confirmation_At + DId.Record_Bytes)),
                   Item.Confirmation, Valid);

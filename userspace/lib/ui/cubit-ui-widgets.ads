@@ -56,6 +56,8 @@ package CuBit.UI.Widgets is
        content : out CuBit.UI.Rect;
        padding : Natural := 8);
 
+   function Badge_Width (label : String) return Natural;
+
    procedure Badge
       (c : CuBit.UI.Canvas;
        bounds : CuBit.UI.Rect;

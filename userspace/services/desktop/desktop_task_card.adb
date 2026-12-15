@@ -5,43 +5,43 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
+with Client_Canvas_Geometry;
 with Client_Thumbnails;
 with CuBit.Benchmark_Clock;
 with CuBit.Published_Clock;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI_Metrics;
 with Desktop_Canvas_Icons;
+with Desktop_Layer;
 with Desktop_Timing_Policy;
 
 package body Desktop_Task_Card is
+   package CCG renames Client_Canvas_Geometry;
    package CT renames Client_Thumbnails;
    package M renames CuBit.UI_Metrics;
    use type System.Address;
 
-   Bytes_Per_Pixel : constant := 4;
-   Pitch : constant := TC.Width * Bytes_Per_Pixel;
-
-   function Allocate_Zeroed (Bytes, Alignment : Unsigned_64) return System.Address
-     with Import, Convention => C, External_Name => "cualloc_allocate_zeroed";
-   Heap_Alignment : constant := 64;
-
-   --  The layer: TC.Width wide, room for the tallest card, taken once.
-   Store : System.Address := System.Null_Address;
-   Rows_Drawn : Natural := 0;
+   --  The layer: physical pixels at Scale, managed by Desktop_Layer.
+   Backing : Desktop_Layer.Layer;
    Plan : TC.Layout;
-   --  The thumbnail being drawn: its source's size and the next target row.
+   --  The thumbnail being drawn: its source's size, physical target box, and
+   --  the next physical target row.
    Drawn_Picture : Picture;
    Fitted : CT.Size := (1, 1);
+   Thumb_X, Thumb_Y, Thumb_W, Thumb_H : Natural := 0;
    Next_Row : Natural := 0;
    Band_Microseconds : Unsigned_64 := 0;
 
    function Layout return TC.Layout is (Plan);
-   function Buffer return System.Address is (Store);
-   function Buffer_Height return Natural is (Rows_Drawn);
-   function Buffer_Pitch return Natural is (Pitch);
+   function Buffer return System.Address is (Desktop_Layer.Buffer (Backing));
+   function Logical_Height return Natural is (Desktop_Layer.Logical_Height (Backing));
+   function Buffer_Width return Natural is (Desktop_Layer.Buffer_Width (Backing));
+   function Buffer_Height return Natural is (Desktop_Layer.Buffer_Height (Backing));
+   function Buffer_Pitch return Natural is (Desktop_Layer.Buffer_Pitch (Backing));
+   function Buffer_Scale return CuBit.Display_Geometry.UI_Scale is (Desktop_Layer.Scale (Backing));
    function Last_Band_Microseconds return Unsigned_64 is (Band_Microseconds);
    function Complete return Boolean is
-     (not Drawn_Picture.Present or else Next_Row >= Fitted.Height);
+     (not Drawn_Picture.Present or else Thumb_W = 0 or else Thumb_H = 0 or else Next_Row >= Thumb_H);
    procedure Restart is
    begin
       Next_Row := 0;
@@ -56,29 +56,38 @@ package body Desktop_Task_Card is
    function Text_Y (Top, Height : Natural) return Natural is
      (Top + (if Height > UI_Text_Height then (Height - UI_Text_Height) / 2 else 0));
 
-   procedure Render (V : View; OK : out Boolean) is
+   procedure Render (V : View; OK : out Boolean; Scale : CuBit.Display_Geometry.UI_Scale := (1, 1)) is
       C : Canvas;
       Colors : constant DBS.Palette := V.Colors;
       Note : constant String := Note_Text (V.Source);
       Shown_Picture : constant Boolean := Usable (V.Source_Picture);
+      Num : constant CCG.Component := CCG.Component (Scale.Numerator);
+      Den : constant CCG.Component := CCG.Component (Scale.Denominator);
    begin
-      OK := True;
-      if Store = System.Null_Address then
-         Store := Allocate_Zeroed (Unsigned_64 (TC.Maximum_Height) * Unsigned_64 (Pitch), Heap_Alignment);
-         if Store = System.Null_Address then
-            OK := False;
-            return;
-         end if;
-      end if;
       Fitted := (if Shown_Picture
                  then CT.Fit ((V.Source_Picture.Width, V.Source_Picture.Height), TC.Thumbnail_Bound)
                  else (1, 1));
       Plan := TC.Plan ((Windows => V.Windows, Note => Note'Length > 0,
                         Has_Thumbnail => Shown_Picture, Thumbnail => Fitted));
+      Desktop_Layer.Begin_Draw
+        (Backing, TC.Width, Plan.Height, Scale, C, OK, Reserve_Height => TC.Maximum_Height);
+      if not OK then
+         return;
+      end if;
       Drawn_Picture := (if Shown_Picture then V.Source_Picture else (others => <>));
       Next_Row := 0;
-      Rows_Drawn := Plan.Height;
-      C := (addr => Store, width => TC.Width, height => Plan.Height, pitch => Pitch, others => <>);
+      if Shown_Picture and then Plan.Thumbnail.W > 0 and then Plan.Thumbnail.H > 0 then
+         Thumb_X := CCG.Edge (Plan.Thumbnail.X, Num, Den);
+         Thumb_Y := CCG.Edge (Plan.Thumbnail.Y, Num, Den);
+         Thumb_W := Natural'Min
+           (CT.Target_Extent'Last,
+            CCG.Edge (Plan.Thumbnail.X + Plan.Thumbnail.W, Num, Den) - Thumb_X);
+         Thumb_H := Natural'Min
+           (CT.Target_Extent'Last,
+            CCG.Edge (Plan.Thumbnail.Y + Plan.Thumbnail.H, Num, Den) - Thumb_Y);
+      else
+         Thumb_X := 0; Thumb_Y := 0; Thumb_W := 0; Thumb_H := 0;
+      end if;
 
       --  Flat and square: the panel, a 1-pixel edge, the app-colour stripe.
       Fill_Rect (C, (0, 0, TC.Width, Plan.Height), Colors.Panel);
@@ -175,27 +184,32 @@ package body Desktop_Task_Card is
    end Render;
 
    procedure Advance (Current : Picture; Rows : out Compositor_Source_Content.Row_Band) is
+      Phys_W : constant Natural := Desktop_Layer.Buffer_Width (Backing);
+      Phys_H : constant Natural := Desktop_Layer.Buffer_Height (Backing);
+      Store  : constant System.Address := Desktop_Layer.Buffer (Backing);
    begin
       Rows := Compositor_Source_Content.Empty_Band;
       if Store = System.Null_Address or else not Usable (Current) or else not Usable (Drawn_Picture)
         or else Current.Width /= Drawn_Picture.Width or else Current.Height /= Drawn_Picture.Height
         or else Current.Pitch_Pixels /= Drawn_Picture.Pitch_Pixels
-        or else Plan.Thumbnail.H /= Fitted.Height or else Next_Row >= Fitted.Height
+        or else Plan.Thumbnail.H /= Fitted.Height or else Thumb_W = 0 or else Thumb_H = 0
+        or else Next_Row >= Thumb_H or else Phys_W = 0 or else Phys_H = 0
+        or else Thumb_X + Thumb_W > Phys_W or else Thumb_Y + Thumb_H > Phys_H
       then
          return;
       end if;
       Drawn_Picture.Address := Current.Address;
       declare
-         Count : constant Natural := Natural'Min (Thumbnail_Band_Rows, Fitted.Height - Next_Row);
+         Count : constant Natural := Natural'Min (Thumbnail_Band_Rows, Thumb_H - Next_Row);
          Source : CT.Pixel_Array (0 .. Current.Height * Current.Pitch_Pixels - 1)
            with Import, Address => Current.Address;
-         Target : CT.Pixel_Array (0 .. Rows_Drawn * TC.Width - 1)
+         Target : CT.Pixel_Array (0 .. Phys_H * Phys_W - 1)
            with Import, Address => Store;
          Started : constant Unsigned_64 :=
            (if Desktop_Timing_Policy.Enabled then CuBit.Benchmark_Clock.Read_Counter else 0);
       begin
          CT.Scale (Source, (Current.Width, Current.Height), Current.Pitch_Pixels,
-                   Target, TC.Width, Plan.Thumbnail.X, Plan.Thumbnail.Y, Fitted.Width, Fitted.Height,
+                   Target, Phys_W, Thumb_X, Thumb_Y, Thumb_W, Thumb_H,
                    Next_Row, Count);
          if Desktop_Timing_Policy.Enabled then
             declare
@@ -207,7 +221,7 @@ package body Desktop_Task_Card is
             end;
          end if;
          Rows := Compositor_Source_Content.Band
-           (Plan.Thumbnail.Y + Next_Row, Plan.Thumbnail.Y + Next_Row + Count);
+           (Thumb_Y + Next_Row, Thumb_Y + Next_Row + Count);
          Next_Row := Next_Row + Count;
       end;
    end Advance;

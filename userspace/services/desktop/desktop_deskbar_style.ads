@@ -57,9 +57,21 @@ package Desktop_Deskbar_Style with SPARK_Mode is
 
    Status_Height     : constant := Button_Height;
    Status_Top        : constant := (Bar_Height - Status_Height) / 2;
-   Status_Padding    : constant := M.Space_L;
-   Status_Item_Gap   : constant := M.Space_M;
-   Badge_Size        : constant := M.Line_Height;
+   Status_Padding    : constant := M.Space_M + M.Space_XS;  --  10px balanced outer inset
+   --  24px status icons have ~2-3px internal margin per side, so a 4px box gap
+   --  produces ~9-10px optical spacing between icons.
+   Status_Item_Gap   : constant := M.Space_S;
+   --  Paired badges / group separators inside the status capsule.
+   Status_Badge_Gap  : constant := M.Space_M;
+   Status_Divider_Height : constant := 16;
+   --  Flush-edge -> divider -> icon-box (3px inner pad) = 8 + 1 + 6 = 15px
+   Status_Divider_Before_Icons : constant := 8;
+   Status_Divider_After_Icons  : constant := 6;
+   --  Icon-box (2-3px inner pad) -> divider -> clock = 7 + 1 + 9 = 17px
+   Status_Divider_Before_Clock_From_Icon : constant := 7;
+   Status_Divider_Before_Clock_From_Load : constant := 8;
+   Status_Divider_After_Clock  : constant := 9;
+   Badge_Size        : constant := 20;
 
    --  The Deskbar panel and the toast, right-aligned above the status button.
    Panel_Width       : constant := 25 * M.Base_Em;
@@ -110,65 +122,65 @@ package Desktop_Deskbar_Style with SPARK_Mode is
    Deskbar_Purple : constant Color := 16#5B3FC4#;
 
    Alloy_Light : constant Palette :=
-     (Bar          => 16#F4F6F8#,
-      Bar_Edge     => CuBit.Theme.Edge,
-      Separator    => CuBit.Theme.Edge,
-      Button       => 16#EEF1F4#,
-      Button_Edge  => 16#D3D8DE#,
-      Button_Text  => 16#3B444D#,
-      Active       => CuBit.Theme.White,
-      Active_Edge  => 16#9AA3AD#,
+     (Bar          => 16#E1E5E9#,
+      Bar_Edge     => 16#B4BEC8#,
+      Separator    => 16#C4CDD6#,
+      Button       => 16#ECEFF2#,
+      Button_Edge  => 16#C3CCD5#,
+      Button_Text  => 16#35404A#,
+      Active       => 16#F7F9FB#,
+      Active_Edge  => 16#8E9BA8#,
       Active_Text  => CuBit.Theme.Text,
-      Dimmed_Text  => 16#636D78#,
-      Status       => CuBit.Theme.White,
-      Status_Edge  => CuBit.Theme.Edge,
-      Status_Open  => 16#4A535C#,
+      Dimmed_Text  => 16#5D6975#,
+      Status       => 16#F5F7F9#,
+      Status_Edge  => 16#BAC3CC#,
+      Status_Open  => 16#4A5662#,
       Badge        => CuBit.Theme.Danger,
       Badge_Text   => CuBit.Theme.White,
-      Panel        => 16#F4F6F8#,
-      Panel_Edge   => 16#4A535C#,
-      Panel_Stripe => Deskbar_Purple,
-      Section      => 16#E9ECEF#,
-      Section_Text => 16#3B444D#,
+      Panel        => 16#ECEFF2#,
+      Panel_Edge   => 16#636E79#,
+      Panel_Stripe => CuBit.Theme.Accent,
+      Section      => 16#E2E6EA#,
+      Section_Text => 16#35404A#,
       Row          => CuBit.Theme.White,
-      Row_Rule     => 16#E1E5E9#,
+      Row_Rule     => 16#DCE1E6#,
       Muted        => CuBit.Theme.Muted,
-      Track        => CuBit.Theme.Edge,
+      Track        => 16#CFD6DD#,
       Thumb        => CuBit.Theme.White,
-      Thumb_Edge   => 16#4A535C#,
-      Focus        => 16#2F4F9E#,
+      Thumb_Edge   => 16#636E79#,
+      Focus        => CuBit.Theme.Accent,
       Focus_Text   => CuBit.Theme.White);
 
-   --  Dark: the same structure on the window chrome's dark slate.
+   --  Dark: anodized gunmetal slate matching CuBit_Alloy_Dark.
    Alloy_Dark : constant Palette :=
-     (Bar          => 16#1C2328#,
-      Bar_Edge     => 16#0F1417#,
-      Separator    => 16#3A454E#,
-      Button       => 16#2E373E#,
-      Button_Edge  => 16#3A454E#,
-      Button_Text  => 16#D5DCE1#,
-      Active       => 16#46525B#,
-      Active_Edge  => 16#6E7B86#,
-      Active_Text  => 16#F4F6F8#,
-      Dimmed_Text  => 16#96A2AB#,
-      Status       => 16#2E373E#,
-      Status_Edge  => 16#3A454E#,
-      Status_Open  => 16#8E9BA4#,
+     (Bar          => 16#1B2127#,
+      Bar_Edge     => 16#111519#,
+      Separator    => 16#313B45#,
+      Button       => 16#262E36#,
+      Button_Edge  => 16#343E48#,
+      Button_Text  => 16#D4DCE2#,
+      Active       => 16#323C46#,
+      Active_Edge  => 16#4F5D6B#,
+      Active_Text  => 16#F2F5F8#,
+      Dimmed_Text  => 16#909FA9#,
+      Status       => 16#2A323B#,
+      Status_Edge  => 16#394450#,
+      Status_Open  => 16#7D8E9B#,
       Badge        => CuBit.Theme.Danger,
       Badge_Text   => CuBit.Theme.White,
-      Panel        => 16#232A30#,
-      Panel_Edge   => 16#0F1417#,
-      Panel_Stripe => Deskbar_Purple,
-      Section      => 16#1C2328#,
-      Section_Text => 16#D5DCE1#,
-      Row          => 16#2E373E#,
-      Row_Rule     => 16#3A454E#,
-      Muted        => 16#9AA6AF#,
-      Track        => 16#4C5862#,
-      Thumb        => 16#D5DCE1#,
-      Thumb_Edge   => 16#0F1417#,
-      Focus        => 16#7FA6FF#,
-      Focus_Text   => 16#0F1417#);
+      Panel        => 16#232A31#,
+      Panel_Edge   => 16#111519#,
+      Panel_Stripe => 16#4CA4B8#,
+      Section      => 16#1C2228#,
+      Section_Text => 16#D4DCE2#,
+      Row          => 16#2A323B#,
+      Row_Rule     => 16#343E48#,
+      Muted        => 16#909FA9#,
+      Track        => 16#3A4652#,
+      Thumb        => 16#D6DEE4#,
+      Thumb_Edge   => 16#111519#,
+      Focus        => 16#4CA4B8#,
+      Focus_Text   => 16#111519#);
 
    function Colors (Scheme : CuBit.Appearance.Color_Scheme) return Palette is
      (if Scheme = CuBit.Appearance.Alloy_Light then Alloy_Light else Alloy_Dark);

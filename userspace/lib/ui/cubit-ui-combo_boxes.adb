@@ -364,15 +364,33 @@ package body CuBit.UI.Combo_Boxes is
          BG := (if I = State.Highlighted then Colors.selection else Colors.field);
          FG := (if not Definition.Choices (I).Enabled then Colors.muted
                 elsif I = State.Highlighted then Colors.selectionText else Colors.text);
-         Fill_Rect (With_Clip (RC, Row), Row, BG);
+         if I = State.Highlighted then
+            Draw_Machined_Box
+              (With_Clip (RC, Row), Row,
+               Scale_Color (Colors.selection, 114, 100),
+               Scale_Color (Colors.selection, 88, 100),
+               Scale_Color (Colors.selection, 68, 100),
+               Scale_Color (Colors.selection, 68, 100),
+               innerTop => Blend (Colors.highlight, Colors.selection, 55),
+               hasInnerTop => True,
+               radius => 2);
+         else
+            Fill_Rect (With_Clip (RC, Row), Row, BG);
+         end if;
          declare
             Item_Text : constant String := Value (Definition.Choices (I).Caption);
             Text_Room : constant Natural := Row.w - Natural'Min (16, Row.w);
+            Text_Clip : constant Canvas :=
+              With_Clip (RC, (Row.x + Natural'Min (8, Row.w), Row.y + 2,
+                              Text_Room, Row.h - Natural'Min (4, Row.h)));
+            Text_Y : constant Natural :=
+              Row.y + (if Row.h > UI_Text_Height then (Row.h - UI_Text_Height) / 2 else 0);
          begin
-            Draw_UI_Text_Fitted (RC, (Row.x + Natural'Min (8, Row.w), Row.y + 2,
-              Text_Room, Row.h - Natural'Min (4, Row.h)),
-              Row.x + 8, Row.y + (if Row.h > UI_Text_Height then (Row.h - UI_Text_Height) / 2 else 0),
-              Item_Text, FG, BG);
+            if I = State.Highlighted then
+               Draw_Emphasis_Text_Transparent (Text_Clip, Row.x + 8, Text_Y, Fit_UI_Text (Item_Text, Text_Room), FG);
+            else
+               Draw_UI_Text_Transparent (Text_Clip, Row.x + 8, Text_Y, Fit_UI_Text (Item_Text, Text_Room), FG);
+            end if;
             if Tips /= null and then UI_Text_Width (Item_Text) > Text_Room then
                Tooltips.Set_Region (Tips.all, Row, Item_Text);
             end if;

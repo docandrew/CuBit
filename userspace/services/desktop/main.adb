@@ -21,6 +21,8 @@ with Desktop_Display_Timing;
 with CuBit.Display_Frame_Damage;
 with Desktop_Composition_Settings;
 with Compositor_Focus;
+with Compositor_Layer_Stack;
+with Compositor_Layer_Policy;
 with Compositor_Source_Damage;
 with Compositor_Source_Content;
 with Vulkan_Submission;
@@ -30,7 +32,6 @@ with Compositor_Source_Loans;
 with Compositor_Density;
 with Compositor_Density_Selection;
 with CuBit.Desktop_Protocol.Publication;
-with Compositor_Gradient;
 with Compositor_Workspace;
 ------------------------------------------------------------------------------
 --  CuBit
@@ -46,6 +47,8 @@ with Compositor_Stream_Copy;
 with Desktop_Logs;
 with Desktop_Storage_Policy;
 with Compositor_Text;
+with Compositor_Glyph_Software;
+with Client_Glyphs;
 with Client_Glyph_Blend;
 with Glyph_Gamma;
 with Glyph_Pen;
@@ -129,7 +132,7 @@ with CuBit.UI_Metrics;
 with Desktop_Agent_Consent;
 with Text_Fit;
 with CuBit.UI.Window_Chrome;
-with Desktop_Wallpaper;
+with CuBit.UI.Machined_LUTs;
 with Desktop_Wallpaper_Assets;
 with Desktop_Icon_Assets;
 with Icon_Edge_Choice;
@@ -137,7 +140,9 @@ with Desktop_Wallpaper_Layers;
 with Desktop_Window_Placement;
 with Desktop_Settings;
 with Desktop_Snapshots;
+with Desktop_Locale_Setting;
 with Desktop_Time_Zone_Setting;
+with CuBit.Locale;
 with Time_Zones;
 with Desktop_Launch;
 with Desktop_Launch_Notice;
@@ -168,6 +173,8 @@ with Auth_QR;
 with Desktop_Address_Editor;
 with Desktop_Net_Address;
 with Desktop_Status_Panel;
+with Desktop_Layer;
+with Desktop_Canvas_Icons;
 with Desktop_Network_Glyphs;
 with CuBit.UI.Editor;
 with Desktop_Load_Bars;
@@ -202,7 +209,6 @@ with Desktop_Super_Keys;
 with CuBit.Keys;
 with CuBit.Keys.Labels;
 with CuBit.UI.Keycaps;
-with CuBit.UI.Keycap_Renderer;
 with CuBit.UI.Modifier_Reveal;
 with Desktop_App_Describe;
 with Desktop_Task_Card;
@@ -262,6 +268,7 @@ procedure main is
    use type DP.Damage_Mode;
    use type CuBit.Input.Device_Class;
    use type CuBit.Input.Delivery_Class;
+   use type CuBit.Appearance.Color_Scheme;
    use type CuBit.Keys.Key;
 
 
@@ -285,6 +292,17 @@ procedure main is
    OP_WINDOW_SET_LIMITS : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Window_Limits);
    OP_WINDOW_SET_TITLE  : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Window_Title);
    OP_WINDOW_APPEND_TITLE : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Append_Window_Title);
+   OP_CONFIGURE_LAYER   : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Configure_Layer);
+   OP_SET_INPUT_REGIONS : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Set_Input_Regions);
+   OP_REPORT_TEXT_INPUT : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Report_Text_Input);
+   OP_INJECT_IME        : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Inject_Input_Method);
+   OP_QUERY_IME         : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Query_Input_Method);
+
+   package CLS renames Compositor_Layer_Stack;
+   package CLP renames Compositor_Layer_Policy;
+   use type CLS.Surface_Role, CLS.Anchor_Kind, CLS.Exclusive_Edge,
+            CLS.Input_Mode, CLS.Focus_Policy, CLS.Alpha_Mode, CLS.Admission_Decision;
+   use type DP.Input_Method_Hint, DP.IME_Action_Kind, DP.HID_Page, DP.HID_Usage_ID;
    OP_INPUT_POLL       : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Poll_Input);
    OP_INPUT_WAIT       : constant Unsigned_32 := DP.Operation'Enum_Rep (DP.Wait_Input);
    INPUT_REPLY_MORE_PENDING : constant Protocol_Flags := 1;
@@ -833,6 +851,20 @@ procedure main is
       --  once whenever the app's name changes (not per frame).
       labelsMeasured : Boolean := False;
       appLabelWidth : Natural := 0;
+      --  Phase 2 generalized compositor layer attributes (default = standard
+      --  decorated Window_Layer, fully interactive, opaque, normal focus).
+      layerRole               : CLS.Surface_Role := CLS.Window_Layer;
+      layerAnchor             : CLS.Anchor_Kind := CLS.Anchor_Free;
+      layerMargins            : CLS.Margins := CLS.Zero_Margins;
+      layerExclusiveEdge      : CLS.Exclusive_Edge := CLS.Edge_None;
+      layerExclusiveThickness : CLS.Exclusive_Thickness := 0;
+      layerInputMode          : CLS.Input_Mode := CLS.Input_Interactive;
+      layerFocusPolicy        : CLS.Focus_Policy := CLS.Focus_Normal;
+      layerAlphaMode          : CLS.Alpha_Mode := CLS.Alpha_Opaque;
+      layerAttachTarget       : Unsigned_64 := 0;
+      layerRegions            : CLS.Input_Region_Array := CLS.Empty_Regions;
+      layerRegionCount        : CLS.Region_Count := 0;
+      layerAdmitted           : Boolean := True;
    end record;
 
    package Focus_Policy renames Compositor_Focus;
@@ -1348,10 +1380,11 @@ procedure main is
    CLIENT_INSET_TOP : constant Natural := Window_Chrome.Client_Top;
    CLIENT_INSET_BOTTOM : constant Natural := Window_Chrome.Border_Width;
    DROP_SHADOW_DEPTH : constant Positive := 3;
+   SOFT_SHADOW_SPREAD : constant Positive := CuBit.UI.Machined_LUTs.Active_Shadow_Spread;
    --  Compositor decorations extend beyond the client-visible window
-   --  geometry. Damage retains one extra pixel beyond the shadow so every
+   --  geometry. Damage retains extra pixels beyond the soft penumbra so every
    --  pixel painted by the old geometry is restored during movement.
-   WINDOW_VISUAL_MARGIN : constant Natural := DROP_SHADOW_DEPTH + 1;
+   WINDOW_VISUAL_MARGIN : constant Natural := SOFT_SHADOW_SPREAD + 4;
    TASKBAR_H    : constant Natural := DBS.Bar_Height;
    MENU_W       : constant Natural := 16 * CuBit.UI_Metrics.Base_Em;
    --  Menu layout: category rows every LAUNCH_STEP pixels (a large icon
@@ -1487,7 +1520,6 @@ procedure main is
    end assignApp;
 
    procedure Load_Theme is
-      use type CuBit.Appearance.Color_Scheme;
       use all type CuBit.Settings.Outcome;
       --  One scheme's theme: the stored CCL source (Present), else the
       --  built-in Alloy palette.
@@ -1754,6 +1786,52 @@ procedure main is
    --  composes the UI, the LAT-002 A/B arm; read once, logged either way.
    uiComposition : Compositor_Backend_Selection.Composition :=
      Desktop_Composition_Settings.Default_Composition;
+   layerPolicy : CLP.Policy := CLP.Default_Policy;
+   overlaysSuppressed : Boolean := False;
+   imeActiveSurface : Unsigned_64 := 0;
+   imeActiveHint    : DP.Input_Method_Hint := DP.IME_Hint_None;
+   imeCaretScreen   : Rect := (others => 0);
+
+   procedure Load_Layer_Policy is
+      use all type CuBit.Settings.Outcome;
+      Ov_Read  : constant Startup.Settings.Desktop_Appearance_Layers_Overlays.Reading :=
+        Startup.Settings.Desktop_Appearance_Layers_Overlays.Read;
+      IM_Read  : constant Startup.Settings.Desktop_Appearance_Layers_Input_Method.Reading :=
+        Startup.Settings.Desktop_Appearance_Layers_Input_Method.Read;
+      A11_Read : constant Startup.Settings.Desktop_Appearance_Layers_Assistive.Reading :=
+        Startup.Settings.Desktop_Appearance_Layers_Assistive.Read;
+   begin
+      layerPolicy := CLP.Default_Policy;
+      if Ov_Read.Kind = Present then
+         CLP.Load_Overlay_Allowlist (layerPolicy, CuBit.Settings.Image (Ov_Read.Item));
+      end if;
+      if IM_Read.Kind = Present then
+         declare
+            Raw : constant String := CuBit.Settings.Image (IM_Read.Item);
+         begin
+            if Raw /= "none" then
+               CLP.Set_Input_Method_Provider (layerPolicy, Raw);
+            end if;
+         end;
+      else
+         --  Admit the signed built-in CuBit On-Screen Keyboard by default so
+         --  accessibility works out of the box; operators can override or set
+         --  desktop.appearance.layers.input-method = "none" to disable it.
+         CLP.Set_Input_Method_Provider (layerPolicy, "com.cubit.osk");
+      end if;
+      if A11_Read.Kind = Present then
+         CLP.Set_Assistive_Provider (layerPolicy, CuBit.Settings.Image (A11_Read.Item));
+      end if;
+      debugPrint ("desktop: layer policy overlays=" & Decimal (Unsigned_64 (layerPolicy.Overlay_Len)) &
+                  " input_method=" &
+                  (if layerPolicy.Input_Method.Length > 0
+                   then layerPolicy.Input_Method.Text (1 .. layerPolicy.Input_Method.Length)
+                   else "none") &
+                  " assistive=" &
+                  (if layerPolicy.Assistive.Length > 0
+                   then layerPolicy.Assistive.Text (1 .. layerPolicy.Assistive.Length)
+                   else "none") & LF);
+   end Load_Layer_Policy;
    procedure Load_Composition is
       use all type CuBit.Settings.Outcome;
       package Setting renames Startup.Settings.Desktop_Composition;
@@ -2720,6 +2798,116 @@ procedure main is
       end;
    end readBackPixel;
 
+   procedure blendPixelAlpha (x, y : Natural; fg : Unsigned_32; alpha : Unsigned_8) is
+      bg : Unsigned_32;
+      a, inv : Unsigned_32;
+      r, g, b : Unsigned_32;
+   begin
+      if alpha = 0 or else x >= fbWidth or else y >= fbHeight then
+         return;
+      end if;
+      if clipEnabled and then
+         (x < clipRect.x or else y < clipRect.y or else
+          x >= clipRect.x + clipRect.w or else
+          y >= clipRect.y + clipRect.h)
+      then
+         return;
+      end if;
+      if nativeOutputPass then
+         if not Desktop_Compositor.Full_Output then
+            declare
+               O : Output_Presentation renames presentations (activeOutput);
+               Damage : constant DG.Physical_Rectangle := physicalClip ((x, y, 1, 1));
+            begin
+               if O.Buffer /= System.Null_Address and then
+                 Damage.Left < Damage.Right and then Damage.Top < Damage.Bottom
+               then
+                  a := Unsigned_32 (alpha);
+                  inv := 255 - a;
+                  for py in Natural (Damage.Top) .. Natural (Damage.Bottom) - 1 loop
+                     for px in Natural (Damage.Left) .. Natural (Damage.Right) - 1 loop
+                        declare
+                           pxWord : Unsigned_32
+                             with Import, Address => O.Buffer + Storage_Offset (py * O.Pitch + px * 4);
+                        begin
+                           if alpha = 255 then
+                              pxWord := fg or 16#FF00_0000#;
+                           else
+                              bg := pxWord;
+                              r := (((Shift_Right (fg, 16) and 16#FF#) * a) + ((Shift_Right (bg, 16) and 16#FF#) * inv) + 127) / 255;
+                              g := (((Shift_Right (fg, 8) and 16#FF#) * a) + ((Shift_Right (bg, 8) and 16#FF#) * inv) + 127) / 255;
+                              b := (((fg and 16#FF#) * a) + ((bg and 16#FF#) * inv) + 127) / 255;
+                              pxWord := 16#FF00_0000# or Shift_Left (r, 16) or Shift_Left (g, 8) or b;
+                           end if;
+                        end;
+                     end loop;
+                  end loop;
+                  return;
+               end if;
+            end;
+         end if;
+         if alpha >= 128 then
+            putPixel (x, y, fg);
+         end if;
+         return;
+      end if;
+      if alpha = 255 then
+         putPixel (x, y, fg);
+         return;
+      end if;
+      bg := readBackPixel (x, y);
+      a := Unsigned_32 (alpha);
+      inv := 255 - a;
+      r := (((Shift_Right (fg, 16) and 16#FF#) * a) + ((Shift_Right (bg, 16) and 16#FF#) * inv) + 127) / 255;
+      g := (((Shift_Right (fg, 8) and 16#FF#) * a) + ((Shift_Right (bg, 8) and 16#FF#) * inv) + 127) / 255;
+      b := (((fg and 16#FF#) * a) + ((bg and 16#FF#) * inv) + 127) / 255;
+      putPixel (x, y, 16#FF00_0000# or Shift_Left (r, 16) or Shift_Left (g, 8) or b);
+   end blendPixelAlpha;
+
+   function blendColor (a, b : Unsigned_32; weightA : Natural) return Unsigned_32 is
+      wa : constant Natural := Natural'Min (weightA, 100);
+      wb : constant Natural := 100 - wa;
+      ar : constant Natural := Natural (Shift_Right (a, 16) and 16#FF#);
+      ag : constant Natural := Natural (Shift_Right (a, 8) and 16#FF#);
+      ab : constant Natural := Natural (a and 16#FF#);
+      br : constant Natural := Natural (Shift_Right (b, 16) and 16#FF#);
+      bg : constant Natural := Natural (Shift_Right (b, 8) and 16#FF#);
+      bb : constant Natural := Natural (b and 16#FF#);
+      rr : constant Unsigned_32 := Unsigned_32 ((ar * wa + br * wb) / 100);
+      rg : constant Unsigned_32 := Unsigned_32 ((ag * wa + bg * wb) / 100);
+      rb : constant Unsigned_32 := Unsigned_32 ((ab * wa + bb * wb) / 100);
+   begin
+      return 16#FF00_0000# or Shift_Left (rr, 16) or Shift_Left (rg, 8) or rb;
+   end blendColor;
+
+   procedure drawMicroGlyph
+     (r : Rect; glyph : CuBit.UI.Machined_LUTs.Micro_Glyph; ink : Unsigned_32)
+   is
+      package LUT renames CuBit.UI.Machined_LUTs;
+      X0 : constant Integer := Integer (r.x) + (Integer (r.w) - LUT.Glyph_Mask_Size) / 2;
+      Y0 : constant Integer := Integer (r.y) + (Integer (r.h) - LUT.Glyph_Mask_Size) / 2;
+      A : Unsigned_8;
+      PX, PY : Integer;
+   begin
+      if r.w = 0 or else r.h = 0 then
+         return;
+      end if;
+      for Row in LUT.Glyph_Mask_Coord loop
+         PY := Y0 + Row;
+         if PY >= Integer (r.y) and then PY < Integer (r.y + r.h) then
+            for Col in LUT.Glyph_Mask_Coord loop
+               A := LUT.Glyph_Alpha (glyph, Row, Col);
+               if A > 0 then
+                  PX := X0 + Col;
+                  if PX >= Integer (r.x) and then PX < Integer (r.x + r.w) then
+                     blendPixelAlpha (Natural (PX), Natural (PY), ink, A);
+                  end if;
+               end if;
+            end loop;
+         end if;
+      end loop;
+   end drawMicroGlyph;
+
    procedure writeBackPixel (x, y : Natural; color : Unsigned_32) is
       offset : Storage_Offset;
    begin
@@ -3044,6 +3232,7 @@ procedure main is
       for I in store.Surfaces'Range loop
          W (TG.Window_Slot (I)) :=
            (Present   => store.Surfaces (I).used and then
+                         store.Surfaces (I).layerRole = CLS.Window_Layer and then
                          (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0 and then
                          Desktop_Trust_Domains.Surface_Visible (store.Surfaces (I).ownerDomain),
             Key       => store.Surfaces (I).appKey,
@@ -3107,18 +3296,40 @@ procedure main is
      (if not memoryKnown then 0
       else CuBit.UI.Measure_Level_Meter);
 
-   function loadBarsWidth return Natural is
+   function loadBarsOnlyWidth return Natural is
       cw : constant Natural := cpuGroupWidth;
       rw : constant Natural := ramGroupWidth;
    begin
       if cw = 0 and then rw = 0 then
          return 0;
       elsif cw > 0 and then rw > 0 then
-         return cw + DLB.Group_Gap + rw + DBS.Status_Item_Gap;
+         return cw + DLB.Group_Gap + rw;
       else
-         return cw + rw + DBS.Status_Item_Gap;
+         return cw + rw;
+      end if;
+   end loadBarsOnlyWidth;
+
+   function loadBarsWidth return Natural is
+      bars : constant Natural := loadBarsOnlyWidth;
+   begin
+      if bars = 0 then
+         return 0;
+      elsif DSI.Count (statusShown) > 0 then
+         return bars + DBS.Status_Divider_Before_Icons + 1 + DBS.Status_Divider_After_Icons;
+      else
+         return bars + DBS.Status_Divider_Before_Clock_From_Load + 1 + DBS.Status_Divider_After_Clock;
       end if;
    end loadBarsWidth;
+
+   function statusIconsWidth return Natural is
+      n : constant Natural := DSI.Count (statusShown);
+   begin
+      if n = 0 then
+         return 0;
+      end if;
+      return n * Desktop_Icons.ICON_SIZE + (n - 1) * DBS.Status_Item_Gap +
+        DBS.Status_Divider_Before_Clock_From_Icon + 1 + DBS.Status_Divider_After_Clock;
+   end statusIconsWidth;
 
    --  The panel's System section: while the CPU-times page is readable.
    function systemShown return Boolean is (cpuCount > 0);
@@ -3127,9 +3338,9 @@ procedure main is
    --  bars, the shown items, then the clock.
    function statusWidth return Natural is
      (2 * DBS.Status_Padding +
-      (if DN.Unread (notifications) > 0 then DBS.Badge_Size + DBS.Status_Item_Gap else 0) +
+      (if DN.Unread (notifications) > 0 then DBS.Badge_Size + DBS.Status_Badge_Gap else 0) +
       loadBarsWidth +
-      DSI.Count (statusShown) * (Desktop_Icons.ICON_SIZE + DBS.Status_Item_Gap) +
+      statusIconsWidth +
       uiTextWidth ("00:00"));
 
    function statusRect return Rect is
@@ -3145,7 +3356,7 @@ procedure main is
 
    function loadMonitorStartX (r : Rect) return Natural is
      (r.x + DBS.Status_Padding +
-      (if DN.Unread (notifications) > 0 then DBS.Badge_Size + DBS.Status_Item_Gap else 0));
+      (if DN.Unread (notifications) > 0 then DBS.Badge_Size + DBS.Status_Badge_Gap else 0));
 
    function cpuMonitorRect return Rect is
       r  : constant Rect := statusRect;
@@ -3634,6 +3845,9 @@ procedure main is
 
    function clientRect (s : Surface) return Rect is
    begin
+      if s.layerRole /= CLS.Window_Layer then
+         return clampRect ((x => s.x, y => s.y, w => s.w, h => s.h));
+      end if;
       if s.w <= CLIENT_INSET_X * 2 or else
          s.h <= CLIENT_INSET_TOP + CLIENT_INSET_BOTTOM
       then
@@ -3927,22 +4141,59 @@ procedure main is
 
    --  The topmost shown window at (x, y), -1 for none. The Deskbar is above
    --  every window, so a point on it is never a window's.
+   function trustedModalActive return Boolean;
+
+   function surfaceLayerVisible (S : Surface) return Boolean is
+     (S.used
+      and then not S.minimized
+      and then S.id /= compositionExcludedSurface
+      and then ((S.layerRole in CLS.Input_Method_Layer | CLS.Assistive_Overlay_Layer
+                 and then S.layerAdmitted)
+                or else Desktop_Trust_Domains.Surface_Visible (S.ownerDomain))
+      and then CLS.Layer_Visible
+                 (Role                => S.layerRole,
+                  Locked              => Desktop_Trust_Domains.Is_Locked,
+                  Trusted_Modal_Open  => trustedModalActive,
+                  Overlays_Suppressed => overlaysSuppressed,
+                  Admitted            => S.layerAdmitted));
+
    function hitSurface (x, y : Natural) return Integer is
+      type Role_Scan_Order is array (Positive range <>) of CLS.Surface_Role;
+      Top_Down : constant Role_Scan_Order :=
+        [CLS.Assistive_Overlay_Layer,
+         CLS.Input_Method_Layer,
+         CLS.App_Overlay_Layer,
+         CLS.Window_Layer,
+         CLS.Bottom_Layer];
+      PX : constant CLS.Coordinate := CLS.Coordinate (Natural'Min (x, Natural (CLS.Coordinate'Last)));
+      PY : constant CLS.Coordinate := CLS.Coordinate (Natural'Min (y, Natural (CLS.Coordinate'Last)));
    begin
-      if shellSurfaceVisible and then pointInRect (x, y, taskbarRect) then
-         return -1;
-      end if;
-      for i in reverse store.Surfaces'Range loop
-         if store.Surfaces (i).used and then
-            not store.Surfaces (i).minimized and then
-            (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0 and then
-            Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain) and then
-            x >= store.Surfaces (i).x and then y >= store.Surfaces (i).y and then
-            x < store.Surfaces (i).x + store.Surfaces (i).w and then
-            y < store.Surfaces (i).y + store.Surfaces (i).h
-         then
-            return Integer (i);
+      for Role of Top_Down loop
+         if Role = CLS.Window_Layer and then shellSurfaceVisible and then pointInRect (x, y, taskbarRect) then
+            return -1;
          end if;
+         for i in reverse store.Surfaces'Range loop
+            declare
+               S : Surface renames store.Surfaces (i);
+            begin
+               if S.layerRole = Role
+                 and then surfaceLayerVisible (S)
+                 and then (if Role = CLS.Window_Layer then (S.flags and SURFACE_FLAG_WINDOW) /= 0 else True)
+               then
+                  declare
+                     SB : constant CLS.Rect :=
+                       (X => CLS.Coordinate (Natural'Min (S.x, Natural (CLS.Coordinate'Last))),
+                        Y => CLS.Coordinate (Natural'Min (S.y, Natural (CLS.Coordinate'Last))),
+                        W => CLS.Extent (Natural'Min (S.w, Natural (CLS.Extent'Last))),
+                        H => CLS.Extent (Natural'Min (S.h, Natural (CLS.Extent'Last))));
+                  begin
+                     if CLS.Point_Hits_Layer (SB, S.layerInputMode, S.layerRegions, S.layerRegionCount, PX, PY) then
+                        return Integer (i);
+                     end if;
+                  end;
+               end if;
+            end;
+         end loop;
       end loop;
 
       return -1;
@@ -3960,6 +4211,9 @@ procedure main is
       inTitle    : constant Boolean :=
          y >= s.y and then y < s.y + TITLE_HEIGHT;
    begin
+      if s.layerRole /= CLS.Window_Layer then
+         return DRAG_NONE;
+      end if;
       if pointInRect (x, y, closeButtonRect (s)) then
          return HIT_CLOSE;
       elsif maximizeAvailable (s) and then pointInRect (x, y, maximizeButtonRect (s)) then
@@ -4079,6 +4333,29 @@ procedure main is
       if Winner = primaryOutput and then Result.h > TASKBAR_H then
          Result.h := Result.h - TASKBAR_H;
       end if;
+      --  Subtract admitted exclusive edges from Shell_Layer and Input_Method_Layer
+      --  (e.g., on-screen keyboard reserving bottom work area).
+      declare
+         Work : CLS.Rect :=
+           (X => CLS.Coordinate (Natural'Min (Result.x, Natural (CLS.Coordinate'Last))),
+            Y => CLS.Coordinate (Natural'Min (Result.y, Natural (CLS.Coordinate'Last))),
+            W => CLS.Extent (Natural'Min (Result.w, Natural (CLS.Extent'Last))),
+            H => CLS.Extent (Natural'Min (Result.h, Natural (CLS.Extent'Last))));
+      begin
+         for S of store.Surfaces loop
+            if S.used and then not S.minimized
+              and then S.layerAdmitted
+              and then CLS.Allows_Exclusive_Edge (S.layerRole)
+              and then S.layerExclusiveEdge /= CLS.Edge_None
+              and then S.layerExclusiveThickness > 0
+              and then Natural (Work.X) + Natural (Work.W) <= Natural (CLS.Coordinate'Last)
+              and then Natural (Work.Y) + Natural (Work.H) <= Natural (CLS.Coordinate'Last)
+            then
+               Work := CLS.Subtract_Exclusive_Edge (Work, S.layerExclusiveEdge, S.layerExclusiveThickness);
+            end if;
+         end loop;
+         Result := (x => Natural (Work.X), y => Natural (Work.Y), w => Natural (Work.W), h => Natural (Work.H));
+      end;
       return Result;
    end windowWorkArea;
 
@@ -5237,6 +5514,106 @@ procedure main is
       Desktop_Path_Timing.Leave (clippedPixels (x, y, w, h));
    end drawDappledShadow;
 
+   --  Precomputed soft penumbra shadow (Machined Alloy elevation): uses zero
+   --  runtime floats or blur passes, reading normalized falloff ramps and corner
+   --  tiles from CuBit.UI.Machined_LUTs. Native GPU outputs reuse the bounded
+   --  compositor shadow path.
+   procedure drawSoftShadow (x, y, w, h : Natural; active : Boolean := True) is
+      package LUT renames CuBit.UI.Machined_LUTs;
+      Spread : constant Positive :=
+        (if active then LUT.Active_Shadow_Spread else LUT.Inactive_Shadow_Spread);
+      DY : constant Natural :=
+        (if active then LUT.Active_Shadow_Offset_Y else LUT.Inactive_Shadow_Offset_Y);
+      Is_Dark : constant Boolean := appearance.Scheme = CuBit.Appearance.Alloy_Dark;
+      Peak : constant Unsigned_8 :=
+        (if active then (if Is_Dark then 120 else 76)
+         else (if Is_Dark then 64 else 40));
+      Shadow_RGB : constant Unsigned_32 := 16#FF0A_0E12#;
+      A : Unsigned_8;
+      Left_X : constant Natural := (if x > Spread then x - Spread else 0);
+      Top_Y  : constant Natural := (if y > 2 then y - 2 else 0);
+      Outer  : constant Rect :=
+        (Left_X, Top_Y, (x - Left_X) + w + Spread, (y - Top_Y) + h + Spread + DY);
+   begin
+      if w = 0 or else h = 0 then
+         return;
+      end if;
+      if nativeOutputPass then
+         drawDappledShadow (x, y, w, h);
+         return;
+      end if;
+      if not passSees (Outer) then
+         return;
+      end if;
+      Desktop_Path_Timing.Enter (Desktop_Path_Timing.Blend);
+      --  Bottom edge penumbra (underneath window, shifted by DY).
+      if passSees ((x, y + h, w, Spread + DY)) then
+         for Row in 0 .. Spread + DY - 1 loop
+            declare
+               Idx : constant Natural := (if Row < DY then 0 else Row - DY);
+            begin
+               if Idx < Spread then
+                  A := LUT.Scale_Alpha (LUT.Shadow_Edge_Alpha (active, Idx), Peak);
+                  if A > 0 then
+                     for XX in x .. x + w - 1 loop
+                        blendPixelAlpha (XX, y + h + Row, Shadow_RGB, A);
+                     end loop;
+                  end if;
+               end if;
+            end;
+         end loop;
+      end if;
+      --  Right edge penumbra.
+      if passSees ((x + w, y + DY, Spread, h)) then
+         for Col in 0 .. Spread - 1 loop
+            A := LUT.Scale_Alpha (LUT.Shadow_Edge_Alpha (active, Col), Peak);
+            if A > 0 then
+               for YY in y + DY .. y + h - 1 loop
+                  blendPixelAlpha (x + w + Col, YY, Shadow_RGB, A);
+               end loop;
+            end if;
+         end loop;
+      end if;
+      --  Left edge penumbra (slightly softer than right/bottom).
+      if x > 0 and then passSees ((Left_X, y + DY, x - Left_X, h)) then
+         for Col in 0 .. Natural'Min (Spread, x) - 1 loop
+            A := LUT.Scale_Alpha (LUT.Shadow_Edge_Alpha (active, Col), Unsigned_8 (Unsigned_32 (Peak) * 3 / 4));
+            if A > 0 then
+               for YY in y + DY .. y + h - 1 loop
+                  blendPixelAlpha (x - 1 - Col, YY, Shadow_RGB, A);
+               end loop;
+            end if;
+         end loop;
+      end if;
+      --  Bottom-right and bottom-left precomputed corner penumbras.
+      for Row in 0 .. Spread - 1 loop
+         for Col in 0 .. Spread - 1 loop
+            A := LUT.Scale_Alpha (LUT.Shadow_Corner_Alpha (active, Row, Col), Peak);
+            if A > 0 then
+               blendPixelAlpha (x + w + Col, y + h + DY + Row, Shadow_RGB, A);
+               if x > Col then
+                  blendPixelAlpha (x - 1 - Col, y + h + DY + Row, Shadow_RGB, A);
+               end if;
+            end if;
+         end loop;
+      end loop;
+      --  Fill the tiny DY corner gap directly below left/right edges before the corner tile starts.
+      if DY > 0 then
+         for Row in 0 .. DY - 1 loop
+            for Col in 0 .. Spread - 1 loop
+               A := LUT.Scale_Alpha (LUT.Shadow_Edge_Alpha (active, Col), Peak);
+               if A > 0 then
+                  blendPixelAlpha (x + w + Col, y + h + Row, Shadow_RGB, A);
+                  if x > Col then
+                     blendPixelAlpha (x - 1 - Col, y + h + Row, Shadow_RGB, Unsigned_8 (Unsigned_32 (A) * 3 / 4));
+                  end if;
+               end if;
+            end loop;
+         end loop;
+      end if;
+      Desktop_Path_Timing.Leave (clippedPixels (Outer.x, Outer.y, Outer.w, Outer.h));
+   end drawSoftShadow;
+
    procedure strokeRect
       (x, y, w, h : Natural; light : Unsigned_32; dark : Unsigned_32)
    is
@@ -5479,7 +5856,12 @@ procedure main is
 
    --  CPU text (bootstrap and fallback): blend ch's ink with its pen at Pen
    --  (quarter-pixel phase), coverage through the ink's Glyph_Gamma row like
-   --  every other glyph path. The run's background is already drawn.
+   --  every other glyph path. On scaled native outputs (1.25x, 1.5x, 2x, ...)
+   --  rasterize at O.Geometry.Scale via Client_Glyphs + Compositor_Glyph_Software
+   --  instead of nearest-neighbor upscaling a 1x mask; fall back to 1x only if
+   --  the density cache refuses. The run's background is already drawn.
+   fallbackGlyphs : Client_Glyphs.State;
+
    procedure drawUIGlyphUntimed
       (Pen  : Glyph_Pen.Position;
        y    : Natural;
@@ -5487,69 +5869,133 @@ procedure main is
        fg   : Unsigned_32;
        face : CuBit.Fonts.Face)
    is
-      glyph : constant CuBit.Fonts.Glyph_Access :=
-        CuBit.Fonts.Get (face, ch, CuBit.Fonts.Normal, Glyph_Pen.Phase_Of (Pen));
-      Ink_Row : constant Glyph_Gamma.Bucket := Glyph_Gamma.Bucket_Of (fg);
-      --  The ink box in logical coordinates; it may start left of 0.
-      Left : constant Integer := Glyph_Pen.Pixel_Of (Pen) - CuBit.Fonts.Origin + Natural (glyph.Ink_Left);
-      Top : constant Natural := y + Natural (glyph.Ink_Top);
-      Width : constant Natural := Natural (glyph.Ink_Width);
-      Height : constant Natural := Natural (glyph.Ink_Height);
-      Column0 : constant Natural := Natural (glyph.Ink_Left);
-      Row0 : constant Natural := Natural (glyph.Ink_Top);
+      use type DG.Scale_Component;
    begin
-      if Width = 0 or else Height = 0 or else Column0 + Width > CuBit.Fonts.Max_Width or else
-        Row0 + Height > CuBit.Fonts.Coverage'Length (1)
-      then return; end if;
-
       if nativeOutputPass then
          declare
             O : Output_Presentation renames presentations (activeOutput);
-            Visible_Left : constant Natural := Natural (Integer'Max (0, Left));
-            Damage : constant DG.Physical_Rectangle :=
-              (if Left + Width <= 0 then DG.Empty
-               else physicalClip ((Visible_Left, Top, Left + Width - Visible_Left, Height)));
-            Cell : constant DG.Logical_Rectangle :=
-              (DG.Logical_Coordinate (Left), DG.Logical_Coordinate (Top),
-               DG.Logical_Coordinate (Left + Width), DG.Logical_Coordinate (Top + Height));
          begin
-            if Damage.Left >= Damage.Right or else Damage.Top >= Damage.Bottom then return; end if;
-            for Y in Natural (Damage.Top) .. Natural (Damage.Bottom) - 1 loop
-               for X in Natural (Damage.Left) .. Natural (Damage.Right) - 1 loop
-                  declare
-                     M : constant Compositor_Sampling.Sample := Compositor_Sampling.Map
-                       (O.Geometry, (DG.Pixel_Index (X), DG.Pixel_Index (Y)), Cell,
-                        DG.Physical_Extent (Width), DG.Physical_Extent (Height));
-                  begin
-                     if M.Valid then
-                        declare
-                           Target : Unsigned_32 with Import, Address => O.Buffer + Storage_Offset (Y * O.Pitch + X * 4);
-                           Coverage : constant Unsigned_8 :=
-                             glyph.Alpha (Row0 + Natural (M.Y), Column0 + Natural (M.X));
-                        begin
-                           if Coverage /= 0 then
-                              Target := Client_Glyph_Blend.Ink (fg, Target, Ink_Row, Coverage);
-                           end if;
-                        end;
-                     end if;
-                  end;
-               end loop;
-            end loop;
+            if O.Geometry.Scale.Numerator /= O.Geometry.Scale.Denominator and then
+              O.Buffer /= System.Null_Address and then O.Pitch > 0 and then O.Pitch mod 4 = 0
+            then
+               declare
+                  package CG renames Client_Glyphs;
+                  package SW renames Compositor_Glyph_Software;
+                  Whole : constant Natural := Pen / Glyph_Pen.Unit;
+                  Origin_Left : constant Integer := Whole - CuBit.Fonts.Origin;
+                  Area : constant Rect := (if clipEnabled then clampRect (clipRect) else (0, 0, fbWidth, fbHeight));
+                  Pitch_Px : constant Natural := O.Pitch / 4;
+                  View : CG.View;
+               begin
+                  if not isEmpty (Area) and then Pitch_Px >= Natural (O.Geometry.Width) and then
+                    Pitch_Px <= Natural'Last / Natural (O.Geometry.Height)
+                  then
+                     declare
+                        Cell : constant DG.Logical_Rectangle :=
+                          (DG.Logical_Coordinate (Origin_Left), DG.Logical_Coordinate (y),
+                           DG.Logical_Coordinate (Origin_Left + CuBit.Fonts.Max_Width),
+                           DG.Logical_Coordinate (y + CuBit.Fonts.Line_Height));
+                        Damage : constant DG.Physical_Rectangle :=
+                          Compositor_Text.Clip (O.Geometry, Cell, physicalClip (Area));
+                     begin
+                        if Damage.Left >= Damage.Right or else Damage.Top >= Damage.Bottom then
+                           return;
+                        end if;
+                        CG.Read
+                          (fallbackGlyphs,
+                           (Face  => CuBit.Fonts.Face'Pos (face),
+                            Code  => Compositor_Text.L.Code_Of (ch),
+                            Scale => O.Geometry.Scale),
+                           View);
+                        if CG.Ready (View) then
+                           declare
+                              Layout : constant CG.L.Layout := CG.Raster (View);
+                              Mask   : SW.Bytes (0 .. Layout.Bytes - 1)
+                                with Import, Address => CG.Pixels (View);
+                              Target : SW.Pixels (0 .. Pitch_Px * Natural (O.Geometry.Height) - 1)
+                                with Import, Address => O.Buffer, Alignment => 1;
+                           begin
+                              SW.Paint
+                                (O.Geometry,
+                                 (DG.Logical_Coordinate (Origin_Left), DG.Logical_Coordinate (y)),
+                                 Pen mod Glyph_Pen.Unit, Damage, Mask, Target, Pitch_Px,
+                                 fg or 16#FF00_0000#);
+                           end;
+                           CG.Finish (fallbackGlyphs, View);
+                           return;
+                        end if;
+                     end;
+                  end if;
+               end;
+            end if;
          end;
-         return;
       end if;
-      for yy in 0 .. Height - 1 loop
-         for xx in 0 .. Width - 1 loop
+
+      declare
+         glyph : constant CuBit.Fonts.Glyph_Access :=
+           CuBit.Fonts.Get (face, ch, CuBit.Fonts.Normal, Glyph_Pen.Phase_Of (Pen));
+         Ink_Row : constant Glyph_Gamma.Bucket := Glyph_Gamma.Bucket_Of (fg);
+         --  The ink box in logical coordinates; it may start left of 0.
+         Left : constant Integer := Glyph_Pen.Pixel_Of (Pen) - CuBit.Fonts.Origin + Natural (glyph.Ink_Left);
+         Top : constant Natural := y + Natural (glyph.Ink_Top);
+         Width : constant Natural := Natural (glyph.Ink_Width);
+         Height : constant Natural := Natural (glyph.Ink_Height);
+         Column0 : constant Natural := Natural (glyph.Ink_Left);
+         Row0 : constant Natural := Natural (glyph.Ink_Top);
+      begin
+         if Width = 0 or else Height = 0 or else Column0 + Width > CuBit.Fonts.Max_Width or else
+           Row0 + Height > CuBit.Fonts.Coverage'Length (1)
+         then return; end if;
+
+         if nativeOutputPass then
             declare
-               Coverage : constant Unsigned_8 := glyph.Alpha (Row0 + yy, Column0 + xx);
+               O : Output_Presentation renames presentations (activeOutput);
+               Visible_Left : constant Natural := Natural (Integer'Max (0, Left));
+               Damage : constant DG.Physical_Rectangle :=
+                 (if Left + Width <= 0 then DG.Empty
+                  else physicalClip ((Visible_Left, Top, Left + Width - Visible_Left, Height)));
+               Cell : constant DG.Logical_Rectangle :=
+                 (DG.Logical_Coordinate (Left), DG.Logical_Coordinate (Top),
+                  DG.Logical_Coordinate (Left + Width), DG.Logical_Coordinate (Top + Height));
             begin
-               if Coverage /= 0 and then Left + xx >= 0 then
-                  putPixel (Left + xx, Top + yy, Client_Glyph_Blend.Ink
-                    (fg, readBackPixel (Left + xx, Top + yy), Ink_Row, Coverage));
-               end if;
+               if Damage.Left >= Damage.Right or else Damage.Top >= Damage.Bottom then return; end if;
+               for Y in Natural (Damage.Top) .. Natural (Damage.Bottom) - 1 loop
+                  for X in Natural (Damage.Left) .. Natural (Damage.Right) - 1 loop
+                     declare
+                        M : constant Compositor_Sampling.Sample := Compositor_Sampling.Map
+                          (O.Geometry, (DG.Pixel_Index (X), DG.Pixel_Index (Y)), Cell,
+                           DG.Physical_Extent (Width), DG.Physical_Extent (Height));
+                     begin
+                        if M.Valid then
+                           declare
+                              Target : Unsigned_32 with Import, Address => O.Buffer + Storage_Offset (Y * O.Pitch + X * 4);
+                              Coverage : constant Unsigned_8 :=
+                                glyph.Alpha (Row0 + Natural (M.Y), Column0 + Natural (M.X));
+                           begin
+                              if Coverage /= 0 then
+                                 Target := Client_Glyph_Blend.Ink (fg, Target, Ink_Row, Coverage);
+                              end if;
+                           end;
+                        end if;
+                     end;
+                  end loop;
+               end loop;
             end;
+            return;
+         end if;
+         for yy in 0 .. Height - 1 loop
+            for xx in 0 .. Width - 1 loop
+               declare
+                  Coverage : constant Unsigned_8 := glyph.Alpha (Row0 + yy, Column0 + xx);
+               begin
+                  if Coverage /= 0 and then Left + xx >= 0 then
+                     putPixel (Left + xx, Top + yy, Client_Glyph_Blend.Ink
+                       (fg, readBackPixel (Left + xx, Top + yy), Ink_Row, Coverage));
+                  end if;
+               end;
+            end loop;
          end loop;
-      end loop;
+      end;
    end drawUIGlyphUntimed;
 
    procedure drawUIGlyph
@@ -5860,9 +6306,9 @@ procedure main is
       use type DG.Orientation;
       P : Desktop_Composition.Blit_Plan;
       Logical_W : constant Natural :=
-        (if S.publicationMode then S.bufferLogicalW else S.bufferW);
+        (if S.publicationMode or else S.bufferLogicalW > 0 then S.bufferLogicalW else S.bufferW);
       Logical_H : constant Natural :=
-        (if S.publicationMode then S.bufferLogicalH else S.bufferH);
+        (if S.publicationMode or else S.bufferLogicalH > 0 then S.bufferLogicalH else S.bufferH);
       drawn, mustRestart : Boolean;
       Sampled : Boolean := False;
       --  The sampler's pixels (timing builds' per-path attribution).
@@ -5896,26 +6342,28 @@ procedure main is
          begin
             if Damage.Left >= Damage.Right or else Damage.Top >= Damage.Bottom then return; end if;
             drawn := False; mustRestart := False;
-            Desktop_Compositor.Draw_Output
-              ((O.Buffer, Unsigned_32 (O.Geometry.Width), Unsigned_32 (O.Geometry.Height), Unsigned_32 (O.Pitch), 1),
-               (s.bufferAddr, Unsigned_32 (s.bufferW), Unsigned_32 (s.bufferH), Unsigned_32 (s.bufferPitch), 0),
-               Unsigned_64 (O.Pitch) * Unsigned_64 (O.Geometry.Height),
-               Unsigned_64 (s.bufferPitch) * Unsigned_64 (s.bufferH),
-               O.Geometry, Surface_Bounds, Damage,
-               Compositor_Source_Content.Source_Key (s.id), s.contentVersion,
-               activeOutput = 1, drawn, mustRestart);
-            if mustRestart then exitCompositor (1); end if;
-            if drawn then
-               noteClientDraw (S);
-               if not physicalClientAnnounced then
-                  debugPrint ("desktop: physical output client drawing active" & LF);
-                  physicalClientAnnounced := True;
+            if s.layerAlphaMode = CLS.Alpha_Opaque then
+               Desktop_Compositor.Draw_Output
+                 ((O.Buffer, Unsigned_32 (O.Geometry.Width), Unsigned_32 (O.Geometry.Height), Unsigned_32 (O.Pitch), 1),
+                  (s.bufferAddr, Unsigned_32 (s.bufferW), Unsigned_32 (s.bufferH), Unsigned_32 (s.bufferPitch), 0),
+                  Unsigned_64 (O.Pitch) * Unsigned_64 (O.Geometry.Height),
+                  Unsigned_64 (s.bufferPitch) * Unsigned_64 (s.bufferH),
+                  O.Geometry, Surface_Bounds, Damage,
+                  Compositor_Source_Content.Source_Key (s.id), s.contentVersion,
+                  activeOutput = 1, drawn, mustRestart);
+               if mustRestart then exitCompositor (1); end if;
+               if drawn then
+                  noteClientDraw (S);
+                  if not physicalClientAnnounced then
+                     debugPrint ("desktop: physical output client drawing active" & LF);
+                     physicalClientAnnounced := True;
+                  end if;
+                  if not mesaAnnounced then
+                     debugPrint ("desktop: Mesa imported-surface compositor active" & LF);
+                     mesaAnnounced := True;
+                  end if;
+                  return;
                end if;
-               if not mesaAnnounced then
-                  debugPrint ("desktop: Mesa imported-surface compositor active" & LF);
-                  mesaAnnounced := True;
-               end if;
-               return;
             end if;
             if not softwareAnnounced then
                -- Startup and runtime selections announce their own cause.
@@ -5991,7 +6439,21 @@ procedure main is
                                       Storage_Offset (Natural (MY.Index) * s.bufferPitch + Natural (MX.Index) * 4);
                                     Target : Unsigned_32 with Import, Address => O.Buffer +
                                       Storage_Offset (Y * O.Pitch + X * 4);
-                                 begin Target := Source; end;
+                                 begin
+                                    if s.layerAlphaMode = CLS.Alpha_Straight then
+                                       declare
+                                          A : constant Unsigned_8 := Unsigned_8 (Shift_Right (Source, 24));
+                                       begin
+                                          if A = 255 then
+                                             Target := Source;
+                                          elsif A > 0 then
+                                             Target := blendColor (Source, Target, Natural (A));
+                                          end if;
+                                       end;
+                                    else
+                                       Target := Source;
+                                    end if;
+                                 end;
                               end if;
                            end;
                         end loop;
@@ -6018,7 +6480,21 @@ procedure main is
                              Storage_Offset (Natural (M.Y) * s.bufferPitch + Natural (M.X) * 4);
                            Target : Unsigned_32 with Import, Address => O.Buffer +
                              Storage_Offset (Y * O.Pitch + X * 4);
-                        begin Target := Source; end;
+                        begin
+                           if s.layerAlphaMode = CLS.Alpha_Straight then
+                              declare
+                                 A : constant Unsigned_8 := Unsigned_8 (Shift_Right (Source, 24));
+                              begin
+                                 if A = 255 then
+                                    Target := Source;
+                                 elsif A > 0 then
+                                    Target := blendColor (Source, Target, Natural (A));
+                                 end if;
+                              end;
+                           else
+                              Target := Source;
+                           end if;
+                        end;
                      end if;
                   end;
                end loop;
@@ -6080,6 +6556,124 @@ procedure main is
       end loop;
       noteClientDraw (S);
    end drawClientBuffer;
+
+   ---------------------------------------------------------------------------
+   --  Compositor-owned UI layers (Desktop_Layer): every baked-in Desktop
+   --  surface (Settings, trusted modals, Deskbar, menus, toast, tooltip,
+   --  Super hints) renders onto its own HiDPI CuBit.UI.Canvas via the real
+   --  CuBit.UI toolkit and composites through drawClientBuffer.
+   ---------------------------------------------------------------------------
+   Layer_Settings_Base     : constant Unsigned_64 := 16#4C59_0100_0000_0000#;
+   Layer_Deskbar_Base      : constant Unsigned_64 := 16#4C59_0200_0000_0000#;
+   Layer_Launch_Base       : constant Unsigned_64 := 16#4C59_0300_0000_0000#;
+   Layer_Launch_Sub_Base   : constant Unsigned_64 := 16#4C59_0400_0000_0000#;
+   Layer_Launch_Zone_Base  : constant Unsigned_64 := 16#4C59_0500_0000_0000#;
+   Layer_Group_List_Base   : constant Unsigned_64 := 16#4C59_0600_0000_0000#;
+   Layer_Clipboard_Base    : constant Unsigned_64 := 16#4C59_0700_0000_0000#;
+   Layer_Toast_Base        : constant Unsigned_64 := 16#4C59_0800_0000_0000#;
+   Layer_Tooltip_Base      : constant Unsigned_64 := 16#4C59_0900_0000_0000#;
+   Layer_Shutdown_Base     : constant Unsigned_64 := 16#4C59_0A00_0000_0000#;
+   Layer_Greeter_Base      : constant Unsigned_64 := 16#4C59_0B00_0000_0000#;
+   Layer_OS_Seal_Base      : constant Unsigned_64 := 16#4C59_0C00_0000_0000#;
+   Layer_Authority_Base    : constant Unsigned_64 := 16#4C59_0D00_0000_0000#;
+   Layer_Consent_Base      : constant Unsigned_64 := 16#4C59_0E00_0000_0000#;
+   Layer_Super_Hint_Base   : constant Unsigned_64 := 16#4C59_1000_0000_0000#;
+   Layer_Super_Hint_Stride : constant Unsigned_64 := 16#0000_0100_0000_0000#;
+
+   settingsLayer     : Desktop_Layer.Layer;
+   deskbarLayer      : Desktop_Layer.Layer;
+   launchLayer       : Desktop_Layer.Layer;
+   launchSubLayer    : Desktop_Layer.Layer;
+   launchZoneLayer   : Desktop_Layer.Layer;
+   groupListLayer    : Desktop_Layer.Layer;
+   clipboardLayer    : Desktop_Layer.Layer;
+   toastLayer        : Desktop_Layer.Layer;
+   tooltipLayer      : Desktop_Layer.Layer;
+   shutdownLayer     : Desktop_Layer.Layer;
+   greeterLayer      : Desktop_Layer.Layer;
+   osSealLayer       : Desktop_Layer.Layer;
+   authorityLayer    : Desktop_Layer.Layer;
+   agentConsentLayer : Desktop_Layer.Layer;
+   superHintLayers   : array (SK.Command) of Desktop_Layer.Layer;
+
+   --  Incremented once per top-level frame (shared across all 256px bands
+   --  within a single renderOutputBanded call) so each Desktop_Layer renders
+   --  at most once per frame when damaged.
+   sceneDrawEpoch : Unsigned_64 := 1;
+   inBandedPass   : Boolean := False;
+
+   procedure initDesktopLayers is
+   begin
+      Desktop_Layer.Initialize (settingsLayer, Layer_Settings_Base);
+      Desktop_Layer.Initialize (deskbarLayer, Layer_Deskbar_Base);
+      Desktop_Layer.Initialize (launchLayer, Layer_Launch_Base);
+      Desktop_Layer.Initialize (launchSubLayer, Layer_Launch_Sub_Base);
+      Desktop_Layer.Initialize (launchZoneLayer, Layer_Launch_Zone_Base);
+      Desktop_Layer.Initialize (groupListLayer, Layer_Group_List_Base);
+      Desktop_Layer.Initialize (clipboardLayer, Layer_Clipboard_Base);
+      Desktop_Layer.Initialize (toastLayer, Layer_Toast_Base);
+      Desktop_Layer.Initialize (tooltipLayer, Layer_Tooltip_Base);
+      Desktop_Layer.Initialize (shutdownLayer, Layer_Shutdown_Base);
+      Desktop_Layer.Initialize (greeterLayer, Layer_Greeter_Base);
+      Desktop_Layer.Initialize (osSealLayer, Layer_OS_Seal_Base);
+      Desktop_Layer.Initialize (authorityLayer, Layer_Authority_Base);
+      Desktop_Layer.Initialize (agentConsentLayer, Layer_Consent_Base);
+      for Cmd in SK.Command loop
+         Desktop_Layer.Initialize
+           (superHintLayers (Cmd),
+            Layer_Super_Hint_Base + Unsigned_64 (SK.Command'Pos (Cmd)) * Layer_Super_Hint_Stride);
+      end loop;
+   end initDesktopLayers;
+
+   function currentLayerScale return DG.UI_Scale is
+     (if nativeOutputPass then presentations (activeOutput).Geometry.Scale else (1, 1));
+
+   procedure commitLayer (L : in out Desktop_Layer.Layer) is
+      use type Compositor_Source_Content.Source_Key;
+      Key_Changed : Boolean;
+      Old_Key     : Compositor_Source_Content.Source_Key;
+   begin
+      Desktop_Layer.Commit (L, Key_Changed, Old_Key);
+      if Key_Changed and then Old_Key /= 0 then
+         Desktop_Compositor.Retire_Source (Old_Key);
+      end if;
+      if Desktop_Layer.Ready (L) then
+         Desktop_Compositor.Note_Source_Change
+           (Compositor_Source_Content.Source_Key (Desktop_Layer.Source_ID (L)),
+            Compositor_Source_Content.Whole
+              (Natural'Min (Desktop_Layer.Buffer_Height (L), Compositor_Source_Content.Maximum_Rows)));
+         Desktop_Layer.Set_Draw_Epoch (L, sceneDrawEpoch);
+      end if;
+   end commitLayer;
+
+   procedure releaseLayer (L : in out Desktop_Layer.Layer) is
+      use type Compositor_Source_Content.Source_Key;
+      Old_Key : Compositor_Source_Content.Source_Key;
+   begin
+      Desktop_Layer.Release (L, Old_Key);
+      if Old_Key /= 0 then
+         Desktop_Compositor.Retire_Source (Old_Key);
+      end if;
+   end releaseLayer;
+
+   procedure drawLayer (L : Desktop_Layer.Layer; x, y : Natural) is
+      S : Surface := (others => <>);
+   begin
+      if not Desktop_Layer.Ready (L) then
+         return;
+      end if;
+      S.id := Desktop_Layer.Source_ID (L);
+      S.bufferAttached := True;
+      S.bufferAddr := Desktop_Layer.Buffer (L);
+      S.bufferW := Desktop_Layer.Buffer_Width (L);
+      S.bufferH := Desktop_Layer.Buffer_Height (L);
+      S.bufferLogicalW := Desktop_Layer.Logical_Width (L);
+      S.bufferLogicalH := Desktop_Layer.Logical_Height (L);
+      S.bufferPitch := Desktop_Layer.Buffer_Pitch (L);
+      S.bufferFormat := PIXEL_FORMAT_BGRA8888;
+      S.contentVersion := Desktop_Layer.Version (L);
+      drawClientBuffer (S, x, y, S.bufferLogicalW, S.bufferLogicalH);
+   end drawLayer;
 
    procedure restoreCursorOverlay is
    begin
@@ -6441,127 +7035,8 @@ procedure main is
       return False;
    end tryFastClientRedraw;
 
-   -- Settings uses logical layout and clip coordinates; all control pixels
-   -- are emitted into the currently owned physical output writer.
-   procedure settingsFill (C : CuBit.UI.Canvas; R : CuBit.UI.Rect; Fill : CuBit.UI.Color) is
-      P : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (C, R);
-   begin
-      fillRect (P.x, P.y, P.w, P.h, Fill);
-   end settingsFill;
-
-   procedure settingsStroke
-     (C : CuBit.UI.Canvas; R : CuBit.UI.Rect; Light, Dark : CuBit.UI.Color) is
-   begin
-      if R.w < 2 or else R.h < 2 then return; end if;
-      settingsFill (C, (R.x, R.y, R.w, 1), Light);
-      settingsFill (C, (R.x, R.y, 1, R.h), Light);
-      settingsFill (C, (R.x, R.y + R.h - 1, R.w, 1), Dark);
-      settingsFill (C, (R.x + R.w - 1, R.y, 1, R.h), Dark);
-   end settingsStroke;
-
-   procedure settingsGradient
-     (C : CuBit.UI.Canvas; R : CuBit.UI.Rect; TopColor, BottomColor : CuBit.UI.Color)
-   is
-      P : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (C, R);
-   begin
-      if P.w = 0 or else P.h = 0 then return; end if;
-      if R.h = 1 then settingsFill (C, R, TopColor); return; end if;
-      -- Preserve the original gradient origin. Equal-color rows form one
-      -- fill, bounding a complete gradient to at most 256 backend operations.
-      declare
-         Y : Natural := P.y;
-         Last : Natural;
-      begin
-         while Y < P.y + P.h loop
-            Last := Natural'Min (P.y + P.h - 1,
-              R.y + Compositor_Gradient.Color_Run_Last
-                (TopColor, BottomColor, Y - R.y, R.h));
-            settingsFill (C, (P.x, Y, P.w, Last - Y + 1),
-              Compositor_Gradient.At_Row (TopColor, BottomColor, Y - R.y, R.h));
-            Y := Last + 1;
-         end loop;
-      end;
-   end settingsGradient;
-
-   procedure settingsText
-     (C : CuBit.UI.Canvas; X, Y : Natural; Text : String; FG, BG : CuBit.UI.Color)
-   is
-      Saved_Enabled : constant Boolean := clipEnabled;
-      Saved_Clip : constant Rect := clipRect;
-      P : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (C, (0, 0, C.width, C.height));
-   begin
-      clipEnabled := True;
-      clipRect := (P.x, P.y, P.w, P.h);
-      drawUIText (X, Y, Text, FG, BG);
-      clipEnabled := Saved_Enabled;
-      clipRect := Saved_Clip;
-   end settingsText;
-
-   package Settings_Controls is new CuBit.UI.Control_Renderer
-     (settingsFill, settingsStroke, settingsText);
-
-   function desktopUICanvas return CuBit.UI.Canvas is
-     ((addr => (if nativeOutputPass then System.Null_Address else backBufferAddr),
-       width => fbWidth, height => fbHeight, pitch => fbPitch,
-       clipEnabled => clipEnabled,
-       clip => (if clipEnabled then (clipRect.x, clipRect.y, clipRect.w, clipRect.h)
-                else (0, 0, fbWidth, fbHeight)),
-       others => <>));
-
-   --  Desktop draws keycap shortcut hints with its own fill and text (its
-   --  output may be a GPU scene), through the toolkit's one keycap renderer.
-   procedure hintFill (S : Boolean; R : CuBit.UI.Rect; Ink : CuBit.UI.Color) is
-      pragma Unreferenced (S);
-   begin
-      fillRect (R.x, R.y, R.w, R.h, Unsigned_32 (Ink));
-   end hintFill;
-   function hintLabelWidth (Text : String) return Natural is (uiTextWidth (Text, CuBit.Fonts.Sans_Semibold));
-   function hintLabelHeight return Natural is (CuBit.Fonts.Line_Height);
-   procedure hintLabelText (S : Boolean; X, Y : Natural; Text : String; Ink : CuBit.UI.Color) is
-      pragma Unreferenced (S);
-   begin
-      drawUIText (X, Y, Text, Unsigned_32 (Ink), 0, transparent => True, face => CuBit.Fonts.Sans_Semibold);
-   end hintLabelText;
-   function hintCaptionWidth (Text : String) return Natural is (uiTextWidth (Text));
-   procedure hintCaptionText (S : Boolean; X, Y : Natural; Text : String; Ink : CuBit.UI.Color) is
-      pragma Unreferenced (S);
-   begin
-      drawUIText (X, Y, Text, Unsigned_32 (Ink), 0, transparent => True);
-   end hintCaptionText;
-   package Hints is new CuBit.UI.Keycap_Renderer
-     (Boolean, hintFill, hintLabelWidth, hintLabelHeight, hintLabelText, hintCaptionWidth, hintLabelHeight,
-      hintCaptionText);
-
-   procedure settingsWallpaper
-     (C : CuBit.UI.Canvas; Bounds : CuBit.UI.Rect; Style : CuBit.Appearance.Preferences)
-   is
-      P : constant CuBit.UI.Rect := CuBit.UI.Clamp_Rect (C, Bounds);
-      O : Output_Presentation renames presentations (activeOutput);
-      Drawn, Must_Restart : Boolean;
-      Shown : Desktop_Backdrop_Style.Backdrop;
-   begin
-      if P.w = 0 or else P.h = 0 then return; end if;
-      Desktop_Wallpaper_Assets.Resolve (Style, Shown);
-      if Desktop_Compositor.Full_Output then
-         Desktop_Compositor.Draw_Preview
-           ((O.Buffer, Unsigned_32 (O.Geometry.Width), Unsigned_32 (O.Geometry.Height), Unsigned_32 (O.Pitch), 1),
-            Unsigned_64 (O.Pitch) * Unsigned_64 (O.Geometry.Height),
-            (DG.Logical_Coordinate (Bounds.x), DG.Logical_Coordinate (Bounds.y),
-             DG.Logical_Coordinate (Bounds.x + Bounds.w), DG.Logical_Coordinate (Bounds.y + Bounds.h)),
-            physicalClip ((P.x, P.y, P.w, P.h)), Shown, activeOutput = 1, Drawn, Must_Restart);
-         if Must_Restart then exitCompositor (1); end if;
-         if Drawn then return; end if;
-      end if;
-      Desktop_Wallpaper.Paint_Output
-        (O.Buffer, O.Pitch, O.Geometry,
-         (DG.Logical_Coordinate (Bounds.x), DG.Logical_Coordinate (Bounds.y),
-          DG.Logical_Coordinate (Bounds.x + Bounds.w), DG.Logical_Coordinate (Bounds.y + Bounds.h)),
-         physicalClip ((P.x, P.y, P.w, P.h)), Shown);
-   end settingsWallpaper;
-
-   procedure renderSettings is new Desktop_Settings.Render
-     (settingsFill, settingsStroke, settingsGradient, settingsText,
-      Settings_Controls.Draw_Button, Settings_Controls.Draw_Tab, settingsWallpaper);
+   procedure drawSettingsCanvas is new Desktop_Settings.Draw_Canvas
+     (Desktop_Wallpaper_Assets.Resolve);
 
    --  UI-033: tests address Settings' widgets by identity. When its page,
    --  question or place changes, its layout goes to the log, one line per
@@ -6599,34 +7074,38 @@ procedure main is
        look  : Window_Chrome.Button_Colors;
        glyph : Button_Glyph)
    is
-      G  : constant Natural := Window_Chrome.Glyph_Size;
-      --  A window too narrow for its buttons has empty button rects
-      --  (minimizeButtonRect and the others): nothing to draw, and no
-      --  glyph offset to compute.
-      gx : constant Natural := r.x + (if r.w > G then (r.w - G) / 2 else 0);
-      gy : constant Natural := r.y + (if r.h > G then (r.h - G) / 2 else 0);
+      package LUT renames CuBit.UI.Machined_LUTs;
+      Top_Hi : constant Unsigned_32 :=
+        (if appearance.Scheme = CuBit.Appearance.Alloy_Dark
+         then blendColor (C_WHITE, look.Fill, 14)
+         else blendColor (C_WHITE, look.Fill, 65));
+      Bot_Sh : constant Unsigned_32 :=
+        (if appearance.Scheme = CuBit.Appearance.Alloy_Dark
+         then blendColor (C_BLACK, look.Fill, 18)
+         else blendColor (look.Edge, look.Fill, 26));
+      Half_H : constant Natural := r.h / 2;
+      G_Kind : constant LUT.Micro_Glyph :=
+        (case glyph is
+            when Minimize_Glyph => LUT.Glyph_Minimize,
+            when Maximize_Glyph => LUT.Glyph_Maximize,
+            when Restore_Glyph  => LUT.Glyph_Restore,
+            when Close_Glyph    => LUT.Glyph_Close);
    begin
-      if isEmpty (r) or else r.w < G or else r.h < G then
+      if isEmpty (r) or else r.w < 6 or else r.h < 6 then
          return;
       end if;
-      fillRect (r.x, r.y, r.w, r.h, look.Fill);
+      --  Machined satin cap: crisp 2-tone fill + top inner specular + hairline edge.
+      if Half_H > 0 then
+         fillRect (r.x, r.y, r.w, Half_H, look.Fill);
+      end if;
+      if r.h > Half_H then
+         fillRect (r.x, r.y + Half_H, r.w, r.h - Half_H, Bot_Sh);
+      end if;
       strokeRect (r.x, r.y, r.w, r.h, look.Edge, look.Edge);
-      case glyph is
-         when Minimize_Glyph =>
-            fillRect (gx + 1, gy + G - 3, G - 2, 1, look.Glyph);
-         when Maximize_Glyph =>
-            strokeRect (gx + 1, gy + 1, G - 2, G - 2, look.Glyph, look.Glyph);
-         when Restore_Glyph =>
-            --  A back square behind a filled front square.
-            strokeRect (gx + 3, gy + 1, G - 4, G - 4, look.Glyph, look.Glyph);
-            fillRect (gx + 1, gy + 3, G - 4, G - 4, look.Fill);
-            strokeRect (gx + 1, gy + 3, G - 4, G - 4, look.Glyph, look.Glyph);
-         when Close_Glyph =>
-            for I in 0 .. G - 4 loop
-               fillRect (gx + 2 + I, gy + 2 + I, 1, 1, look.Glyph);
-               fillRect (gx + G - 2 - I, gy + 2 + I, 1, 1, look.Glyph);
-            end loop;
-      end case;
+      if r.w > 2 and then r.h > 2 then
+         fillRect (r.x + 1, r.y + 1, r.w - 2, 1, Top_Hi);
+      end if;
+      drawMicroGlyph (r, G_Kind, look.Glyph);
    end drawChromeButton;
 
    --  Option A trusted domain chrome helpers (CTX-001, Slice 4):
@@ -6644,100 +7123,8 @@ procedure main is
       fillRect (x + 4, y + 2, 1, 6, C_WHITE);
    end drawDomainShield;
 
-   --  Tiny 9x10 person silhouette ("you" / Local Owner seat indicator).
-   procedure drawUserGlyph (x, y : Natural; color : Unsigned_32) is
-   begin
-      fillRect (x + 3, y, 3, 1, color);
-      fillRect (x + 2, y + 1, 5, 2, color);
-      fillRect (x + 3, y + 3, 3, 1, color);
-      fillRect (x + 2, y + 5, 5, 1, color);
-      fillRect (x + 1, y + 6, 7, 2, color);
-      fillRect (x,     y + 8, 9, 2, color);
-   end drawUserGlyph;
-
-   --  Tiny 10x10 IEC power symbol for the shutdown modal title bar.
-   procedure drawPowerGlyph (x, y : Natural; color : Unsigned_32) is
-   begin
-      fillRect (x + 4, y,     2, 5, color);
-      fillRect (x + 1, y + 2, 2, 1, color);
-      fillRect (x + 7, y + 2, 2, 1, color);
-      fillRect (x,     y + 3, 2, 4, color);
-      fillRect (x + 8, y + 3, 2, 4, color);
-      fillRect (x + 1, y + 7, 2, 1, color);
-      fillRect (x + 7, y + 7, 2, 1, color);
-      fillRect (x + 2, y + 8, 6, 1, color);
-      fillRect (x + 3, y + 9, 4, 1, color);
-   end drawPowerGlyph;
-
-   --  18x12 USB Hardware Security Key icon (metallic USB connector, beveled
-   --  matte token body, gold touch-contact ring, glowing emerald LED when
-   --  active, and lanyard eyelet).
-   procedure drawHardwareKeyGlyph
-     (x, y : Natural; active : Boolean; bg : Unsigned_32)
-   is
-      Plug_Body  : constant Unsigned_32 :=
-        (if active then 16#FFCB_D5E1# else 16#FF94_A3B8#);
-      Plug_Hi    : constant Unsigned_32 :=
-        (if active then 16#FFF1_F5F9# else 16#FFCB_D5E1#);
-      Plug_Slot  : constant Unsigned_32 :=
-        (if active then 16#FF47_5569# else 16#FF64_748B#);
-      Body_Fill  : constant Unsigned_32 :=
-        (if active then 16#FF1E_293B# else 16#FF64_748B#);
-      Body_Hi    : constant Unsigned_32 :=
-        (if active then 16#FF47_5569# else 16#FF94_A3B8#);
-      Body_Edge  : constant Unsigned_32 :=
-        (if active then 16#FF0F_172A# else 16#FF47_5569#);
-      Ring_Color : constant Unsigned_32 :=
-        (if active then 16#FFF5_9E0B# else 16#FFCB_D5E1#);
-      Ring_Hi    : constant Unsigned_32 :=
-        (if active then 16#FFFDE047# else 16#FFE2_E8F0#);
-      Core_Color : constant Unsigned_32 :=
-        (if active then 16#FF10_B981# else 16#FF94_A3B8#);
-   begin
-      --  USB connector tip (x+0 .. x+4, y+2 .. y+9)
-      fillRect (x,     y + 2, 5, 8, Plug_Body);
-      fillRect (x,     y + 2, 5, 1, Plug_Hi);
-      fillRect (x,     y + 9, 5, 1, Plug_Slot);
-      fillRect (x + 1, y + 4, 2, 1, Plug_Slot);
-      fillRect (x + 1, y + 7, 2, 1, Plug_Slot);
-
-      --  Chamfered dark security-key body (x+5 .. x+17, y+0 .. y+11)
-      fillRect (x + 6, y,      11, 1, Body_Hi);
-      fillRect (x + 5, y + 1,  13, 10, Body_Fill);
-      fillRect (x + 6, y + 11, 11, 1, Body_Edge);
-      fillRect (x + 5, y + 1,  1,  10, Body_Edge);
-      fillRect (x + 17, y + 1, 1,  10, Body_Edge);
-
-      --  Gold metallic touch-contact ring (centered at x+8..13, y+3..8)
-      fillRect (x + 9,  y + 3, 4, 1, Ring_Hi);
-      fillRect (x + 8,  y + 4, 1, 4, Ring_Color);
-      fillRect (x + 13, y + 4, 1, 4, Ring_Color);
-      fillRect (x + 9,  y + 8, 4, 1, Ring_Color);
-      --  Active emerald LED / muted center
-      fillRect (x + 10, y + 5, 2, 2, Core_Color);
-
-      --  Lanyard cutout on right edge
-      fillRect (x + 15, y + 5, 1, 2, bg);
-   end drawHardwareKeyGlyph;
-
-   function blendColor (a, b : Unsigned_32; weightA : Natural) return Unsigned_32 is
-      wa : constant Natural := Natural'Min (weightA, 100);
-      wb : constant Natural := 100 - wa;
-      ar : constant Natural := Natural (Shift_Right (a, 16) and 16#FF#);
-      ag : constant Natural := Natural (Shift_Right (a, 8) and 16#FF#);
-      ab : constant Natural := Natural (a and 16#FF#);
-      br : constant Natural := Natural (Shift_Right (b, 16) and 16#FF#);
-      bg : constant Natural := Natural (Shift_Right (b, 8) and 16#FF#);
-      bb : constant Natural := Natural (b and 16#FF#);
-      rr : constant Unsigned_32 := Unsigned_32 ((ar * wa + br * wb) / 100);
-      rg : constant Unsigned_32 := Unsigned_32 ((ag * wa + bg * wb) / 100);
-      rb : constant Unsigned_32 := Unsigned_32 ((ab * wa + bb * wb) / 100);
-   begin
-      return 16#FF00_0000# or Shift_Left (rr, 16) or Shift_Left (rg, 8) or rb;
-   end blendColor;
-
    --  Tactile pill box (1px colored frame + subtle top inner bevel highlight)
-   --  for title-bar and Deskbar Trust Domain pills (CTX-001).
+   --  for title-bar Trust Domain pills (CTX-001).
    procedure drawDomainPillBox
      (x, y, w, h : Natural; fill, edge : Unsigned_32)
    is
@@ -6816,15 +7203,18 @@ procedure main is
       --  Nothing of the window (frame, shadow, client) in this pass: skip it.
       --  Settings is drawn regardless (its layout is noted while drawing).
       if s.appKind /= APP_SETTINGS and then
-        not passSees ((x, y, w + DROP_SHADOW_DEPTH, h + DROP_SHADOW_DEPTH))
+        not passSees (inflateRect ((x, y, w, h), WINDOW_VISUAL_MARGIN))
       then
          return;
       end if;
 
-      drawDappledShadow (x, y, w, h);
+      drawSoftShadow (x, y, w, h, active => active);
       strokeRect (x, y, w, h, borderColor, borderColor);
       fillRect (x + Window_Chrome.Border_Width, y + Window_Chrome.Border_Width,
                 inner, Window_Chrome.Stripe_Height, stripe);
+      --  Subtle machined top highlight along the app-colour precision stripe.
+      fillRect (x + Window_Chrome.Border_Width, y + Window_Chrome.Border_Width,
+                inner, 1, blendColor (C_WHITE, stripe, 26));
       fillRect (x + Window_Chrome.Border_Width, y + Window_Chrome.Bar_Top,
                 inner, Window_Chrome.Bar_Height, bar);
       fillRect (x + Window_Chrome.Border_Width,
@@ -6909,25 +7299,24 @@ procedure main is
          when APP_SETTINGS =>
             declare
                bounds : constant Rect := clientRect (frame);
-               C : constant CuBit.UI.Canvas := CuBit.UI.With_Clip
-                 ((addr => (if nativeOutputPass then System.Null_Address else backBufferAddr),
-                   width => fbWidth, height => fbHeight, pitch => fbPitch,
-                   clipEnabled => True,
-                   clip => (if clipEnabled then (clipRect.x, clipRect.y, clipRect.w, clipRect.h)
-                            else (0, 0, fbWidth, fbHeight)), others => <>),
-                  (bounds.x, bounds.y, bounds.w, bounds.h));
+               Scale  : constant DG.UI_Scale := currentLayerScale;
+               C      : CuBit.UI.Canvas;
+               OK     : Boolean;
             begin
                noteSettingsLayout (bounds);
-               if nativeOutputPass then
-                  renderSettings (settingsView, C, (bounds.x, bounds.y, bounds.w, bounds.h));
-               else
-                  declare
-                     Preview : Desktop_Backdrop_Style.Backdrop;
-                  begin
-                     Desktop_Wallpaper_Assets.Resolve (settingsView.Pending, Preview);
-                     Desktop_Settings.Draw (settingsView, C, (bounds.x, bounds.y, bounds.w, bounds.h), Preview);
-                  end;
+               if not passSees (bounds) then
+                  return;
                end if;
+               if not Desktop_Layer.Matches (settingsLayer, bounds.w, bounds.h, Scale)
+                 or else Desktop_Layer.Draw_Epoch (settingsLayer) /= sceneDrawEpoch
+               then
+                  Desktop_Layer.Begin_Draw (settingsLayer, bounds.w, bounds.h, Scale, C, OK);
+                  if OK then
+                     drawSettingsCanvas (settingsView, C, (0, 0, bounds.w, bounds.h));
+                     commitLayer (settingsLayer);
+                  end if;
+               end if;
+               drawLayer (settingsLayer, bounds.x, bounds.y);
             end;
          when others =>
             if s.bufferAttached then
@@ -6947,34 +7336,31 @@ procedure main is
       end case;
    end drawWindow;
 
-   --  Where a taskbar button's label goes: its line box centred in the
-   --  button, the same for the Apps button and every window button, so the
-   --  baselines line up.
-   function taskbarTextY (r : Rect) return Natural is
-     (r.y + (if r.h > CuBit.Fonts.Line_Height then (r.h - CuBit.Fonts.Line_Height) / 2 else 0));
-
-   --  Square, flat and bordered (the window chrome's look): one fill, one edge.
-   procedure drawBox (r : Rect; fill, edge : Unsigned_32) is
+   --  Machined Alloy button box on a CuBit.UI.Canvas (Deskbar tasks, Apps
+   --  button, status capsule, menus, toast, tooltip): subtle top-half satin
+   --  lift + 1px inner top specular + crisp hairline edge.
+   procedure drawCanvasBox (UC : CuBit.UI.Canvas; r : CuBit.UI.Rect; fill, edge : Unsigned_32) is
+      Is_Dark : constant Boolean := appearance.Scheme = CuBit.Appearance.Alloy_Dark;
+      Top_F   : constant CuBit.UI.Color :=
+        CuBit.UI.Color (if Is_Dark then blendColor (C_WHITE, fill, 6) else blendColor (C_WHITE, fill, 38));
+      Top_Hi  : constant CuBit.UI.Color :=
+        CuBit.UI.Color (if Is_Dark then blendColor (C_WHITE, fill, 15) else C_WHITE);
+      Half_H  : constant Natural := r.h / 2;
    begin
-      if isEmpty (r) then
+      if CuBit.UI.Is_Empty (r) then
          return;
       end if;
-      fillRect (r.x, r.y, r.w, r.h, fill);
-      strokeRect (r.x, r.y, r.w, r.h, edge, edge);
-   end drawBox;
-
-   --  The emphasis face, IBM Plex Sans SemiBold.
-   procedure drawBoldTextUntimed (x, y : Natural; s : String; fg, bg : Unsigned_32) is
-   begin
-      drawUIText (x, y, s, fg, bg, face => CuBit.Fonts.Sans_Semibold);
-   end drawBoldTextUntimed;
-
-   procedure drawBoldText (x, y : Natural; s : String; fg, bg : Unsigned_32) is
-   begin
-      Desktop_Path_Timing.Enter (Desktop_Path_Timing.Text);
-      drawBoldTextUntimed (x, y, s, fg, bg);
-      Desktop_Path_Timing.Leave (0);
-   end drawBoldText;
+      if Half_H > 0 then
+         CuBit.UI.Fill_Rect (UC, (r.x, r.y, r.w, Half_H), Top_F);
+      end if;
+      if r.h > Half_H then
+         CuBit.UI.Fill_Rect (UC, (r.x, r.y + Half_H, r.w, r.h - Half_H), CuBit.UI.Color (fill));
+      end if;
+      CuBit.UI.Stroke_Rect (UC, r, CuBit.UI.Color (edge), CuBit.UI.Color (edge));
+      if r.w > 2 and then r.h > 2 then
+         CuBit.UI.Fill_Rect (UC, (r.x + 1, r.y + 1, r.w - 2, 1), Top_Hi);
+      end if;
+   end drawCanvasBox;
 
    --  s cut to fit width pixels, ending in "..." when cut.
    --  The toolkit's proved fit (Text_Fit), one instance per face: s, its
@@ -7001,28 +7387,33 @@ procedure main is
       return image (image'First + 1 .. image'Last);
    end countText;
 
-   --  The keyboard focus ring, inside a button or row.
-   procedure drawFocusRing (r : Rect) is
+   --  The keyboard focus ring, inside a button or row on a CuBit.UI.Canvas.
+   procedure drawCanvasFocusRing (UC : CuBit.UI.Canvas; r : CuBit.UI.Rect) is
+      Focus_Ink : constant CuBit.UI.Color := CuBit.UI.Color (deskbarColors.Focus);
    begin
       if r.w > 2 * DBS.Focus_Inset and then r.h > 2 * DBS.Focus_Inset then
-         strokeRect (r.x + DBS.Focus_Inset, r.y + DBS.Focus_Inset,
-                     r.w - 2 * DBS.Focus_Inset, r.h - 2 * DBS.Focus_Inset,
-                     deskbarColors.Focus, deskbarColors.Focus);
+         CuBit.UI.Stroke_Rect
+           (UC,
+            (r.x + DBS.Focus_Inset, r.y + DBS.Focus_Inset,
+             r.w - 2 * DBS.Focus_Inset, r.h - 2 * DBS.Focus_Inset),
+            Focus_Ink, Focus_Ink);
       end if;
-   end drawFocusRing;
+   end drawCanvasFocusRing;
 
-   --  An icon centred vertically in r, Left in from its left edge.
-   procedure drawIconIn (id : Desktop_Icons.Icon_ID; r : Rect; left : Natural; bg : Unsigned_32) is
+   --  A density-matched vector icon centred vertically in r, Left in from its left edge.
+   procedure drawCanvasIconIn
+     (UC : CuBit.UI.Canvas; id : Desktop_Icons.Icon_ID; r : CuBit.UI.Rect; left : Natural; bg : Unsigned_32) is
    begin
-      drawIcon (id, r.x + left,
-                r.y + (if r.h > Desktop_Icons.ICON_SIZE then (r.h - Desktop_Icons.ICON_SIZE) / 2 else 0),
-                bg);
-   end drawIconIn;
+      Desktop_Canvas_Icons.Draw
+        (UC, id, r.x + left,
+         r.y + (if r.h > Desktop_Icons.ICON_SIZE then (r.h - Desktop_Icons.ICON_SIZE) / 2 else 0),
+         CuBit.UI.Color (bg));
+   end drawCanvasIconIn;
 
    --  One task button per app: its app-colour stripe (muted when every
    --  window is minimized), icon and label; the active window's button is
    --  white and semibold; a group shows its window count.
-   procedure drawTaskButtons is
+   procedure drawTaskButtons (UC : CuBit.UI.Canvas; Ox, Oy : Natural) is
       W : constant TG.Windows := taskWindows;
       M : constant TG.Model := taskModel (W);
       spans : constant DBL.Span_List := spansOf (W, M);
@@ -7032,28 +7423,29 @@ procedure main is
          declare
             Group : constant TG.Group := M.Groups (G);
             Place : constant TG.Group_Index := TG.Position (W, M, G);
-            r     : constant Rect := placeRect (spans, Place);
+            gr    : constant Rect := placeRect (spans, Place);
             S     : Surface renames store.Surfaces (SurfaceIndex (Group.First));
             fill  : constant Unsigned_32 := (if Group.Active then C.Active else C.Button);
             edge  : constant Unsigned_32 := (if Group.Active then C.Active_Edge else C.Button_Edge);
-            ink   : constant Unsigned_32 :=
-              (if Group.Active then C.Active_Text
-               elsif Group.Minimized then C.Dimmed_Text else C.Button_Text);
-            textX : constant Natural := r.x + DBS.Icon_Left + Desktop_Icons.ICON_SIZE + DBS.Icon_Label_Gap;
-            --  An icon-only button (crowded bar) has no room for the count.
-            counted : constant Boolean := Group.Members > 1 and then r.w >= DBS.Task_Minimum;
-            countW : constant Natural :=
-              (if counted then DBS.Count_Width + DBS.Count_Gap else 0);
-            room  : constant Natural :=
-              (if r.x + r.w > textX + DBS.Label_Right + countW
-               then r.x + r.w - textX - DBS.Label_Right - countW else 0);
-            label : constant String := fitText
-              (taskLabel (S), room,
-               (if Group.Active then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans));
+            ink   : constant CuBit.UI.Color :=
+              CuBit.UI.Color
+                (if Group.Active then C.Active_Text
+                 elsif Group.Minimized then C.Dimmed_Text else C.Button_Text);
          begin
-            if not isEmpty (r) then
-               drawBox (r, fill, edge);
+            if not isEmpty (gr) and then gr.x >= Ox and then gr.y >= Oy then
                declare
+                  r       : constant CuBit.UI.Rect := (gr.x - Ox, gr.y - Oy, gr.w, gr.h);
+                  textX   : constant Natural := r.x + DBS.Icon_Left + Desktop_Icons.ICON_SIZE + DBS.Icon_Label_Gap;
+                  counted : constant Boolean := Group.Members > 1 and then r.w >= DBS.Task_Minimum;
+                  countW  : constant Natural := (if counted then DBS.Count_Width + DBS.Count_Gap else 0);
+                  room    : constant Natural :=
+                    (if r.x + r.w > textX + DBS.Label_Right + countW
+                     then r.x + r.w - textX - DBS.Label_Right - countW else 0);
+                  label   : constant String := fitText
+                    (taskLabel (S), room,
+                     (if Group.Active then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans));
+                  textY   : constant Natural :=
+                    r.y + (if r.h > CuBit.Fonts.Line_Height then (r.h - CuBit.Fonts.Line_Height) / 2 else 0);
                   taskStripe : constant Unsigned_32 :=
                     (if Desktop_Trust_Domains.Is_Non_System (S.ownerDomain) then
                         (if Group.Minimized
@@ -7062,30 +7454,33 @@ procedure main is
                      elsif Group.Minimized then S.stripe.Muted_Stripe
                      else S.stripe.Stripe);
                begin
-                  fillRect (r.x, r.y, r.w, DBS.Stripe_Height, taskStripe);
+                  drawCanvasBox (UC, r, fill, edge);
+                  CuBit.UI.Fill_Rect (UC, (r.x, r.y, r.w, DBS.Stripe_Height), CuBit.UI.Color (taskStripe));
+                  drawCanvasIconIn (UC, S.appIcon, r, DBS.Icon_Left, fill);
+                  if Group.Active then
+                     CuBit.UI.Draw_Emphasis_Text_Transparent (UC, textX, textY, label, ink);
+                  else
+                     CuBit.UI.Draw_UI_Text_Transparent (UC, textX, textY, label, ink);
+                  end if;
+                  if counted then
+                     declare
+                        box : constant CuBit.UI.Rect :=
+                          (x => r.x + r.w - DBS.Label_Right - DBS.Count_Width,
+                           y => r.y + (r.h - DBS.Count_Height) / 2, w => DBS.Count_Width,
+                           h => DBS.Count_Height);
+                        text : constant String := countText (Natural (Group.Members));
+                        tw   : constant Natural := CuBit.UI.UI_Text_Width (text);
+                     begin
+                        drawCanvasBox (UC, box, fill, edge);
+                        CuBit.UI.Draw_UI_Text_Transparent
+                          (UC, box.x + (if box.w > tw then (box.w - tw) / 2 else 0),
+                           textY, text, ink);
+                     end;
+                  end if;
+                  if deskbarFocus = Task_Focus and then deskbarFocusTask = Place then
+                     drawCanvasFocusRing (UC, r);
+                  end if;
                end;
-               drawIconIn (S.appIcon, r, DBS.Icon_Left, fill);
-               if Group.Active then
-                  drawBoldText (textX, taskbarTextY (r), label, ink, fill);
-               else
-                  drawUIText (textX, taskbarTextY (r), label, ink, fill);
-               end if;
-               if counted then
-                  declare
-                     box : constant Rect :=
-                       (x => r.x + r.w - DBS.Label_Right - DBS.Count_Width,
-                        y => r.y + (r.h - DBS.Count_Height) / 2, w => DBS.Count_Width,
-                        h => DBS.Count_Height);
-                     text : constant String := countText (Natural (Group.Members));
-                  begin
-                     drawBox (box, fill, edge);
-                     drawUIText (box.x + (if box.w > uiTextWidth (text) then (box.w - uiTextWidth (text)) / 2 else 0),
-                                 taskbarTextY (r), text, ink, fill);
-                  end;
-               end if;
-               if deskbarFocus = Task_Focus and then deskbarFocusTask = Place then
-                  drawFocusRing (r);
-               end if;
             end if;
          end;
       end loop;
@@ -7166,7 +7561,7 @@ procedure main is
          elsif Desktop_Shutdown.Current = Desktop_Shutdown.Refused then "OK"
          else Desktop_Shutdown.Confirm_Text);
       Key_W : constant Natural :=
-        Hints.Key_Width (if default then UIK.Enter else UIK.Escape);
+        CuBit.UI.Keycaps.Key_Width (if default then UIK.Enter else UIK.Escape);
       Min_W : constant Natural := (if default then 128 else 108);
    begin
       return Natural'Max
@@ -7251,12 +7646,114 @@ procedure main is
           h => SHUTDOWN_BTN_H));
    end shutdownButtonRect;
 
+   ---------------------------------------------------------------------------
+   --  Canvas-native trusted chrome glyphs & helpers (used by Desktop_Layer
+   --  modals and Deskbar so all glyphs scale cleanly at HiDPI density).
+   ---------------------------------------------------------------------------
+   procedure drawCanvasDomainShield (C : CuBit.UI.Canvas; x, y : Natural; color : Unsigned_32) is
+   begin
+      CuBit.UI.Fill_Rect (C, (x + 2, y, 5, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x, y + 1, 9, 4), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 1, y + 5, 7, 2), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 2, y + 7, 5, 2), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 3, y + 9, 3, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 4, y + 10, 1, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 4, y + 2, 1, 6), CuBit.UI.Color (C_WHITE));
+   end drawCanvasDomainShield;
+
+   procedure drawCanvasUserGlyph (C : CuBit.UI.Canvas; x, y : Natural; color : Unsigned_32) is
+   begin
+      CuBit.UI.Fill_Rect (C, (x + 3, y, 3, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 2, y + 1, 5, 2), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 3, y + 3, 3, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 2, y + 5, 5, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 1, y + 6, 7, 2), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x,     y + 8, 9, 2), CuBit.UI.Color (color));
+   end drawCanvasUserGlyph;
+
+   procedure drawCanvasPowerGlyph (C : CuBit.UI.Canvas; x, y : Natural; color : Unsigned_32) is
+   begin
+      CuBit.UI.Fill_Rect (C, (x + 4, y,     2, 5), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 1, y + 2, 2, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 7, y + 2, 2, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x,     y + 3, 2, 4), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 8, y + 3, 2, 4), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 1, y + 7, 2, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 7, y + 7, 2, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 2, y + 8, 6, 1), CuBit.UI.Color (color));
+      CuBit.UI.Fill_Rect (C, (x + 3, y + 9, 4, 1), CuBit.UI.Color (color));
+   end drawCanvasPowerGlyph;
+
+   procedure drawCanvasHardwareKeyGlyph
+     (C : CuBit.UI.Canvas; x, y : Natural; active : Boolean; bg : Unsigned_32)
+   is
+      Plug_Body  : constant CuBit.UI.Color :=
+        (if active then 16#FFCB_D5E1# else 16#FF94_A3B8#);
+      Plug_Hi    : constant CuBit.UI.Color :=
+        (if active then 16#FFF1_F5F9# else 16#FFCB_D5E1#);
+      Plug_Slot  : constant CuBit.UI.Color :=
+        (if active then 16#FF47_5569# else 16#FF64_748B#);
+      Body_Fill  : constant CuBit.UI.Color :=
+        (if active then 16#FF1E_293B# else 16#FF64_748B#);
+      Body_Hi    : constant CuBit.UI.Color :=
+        (if active then 16#FF47_5569# else 16#FF94_A3B8#);
+      Body_Edge  : constant CuBit.UI.Color :=
+        (if active then 16#FF0F_172A# else 16#FF47_5569#);
+      Ring_Color : constant CuBit.UI.Color :=
+        (if active then 16#FFF5_9E0B# else 16#FFCB_D5E1#);
+      Ring_Hi    : constant CuBit.UI.Color :=
+        (if active then 16#FFFDE047# else 16#FFE2_E8F0#);
+      Core_Color : constant CuBit.UI.Color :=
+        (if active then 16#FF10_B981# else 16#FF94_A3B8#);
+   begin
+      CuBit.UI.Fill_Rect (C, (x,     y + 2, 5, 8), Plug_Body);
+      CuBit.UI.Fill_Rect (C, (x,     y + 2, 5, 1), Plug_Hi);
+      CuBit.UI.Fill_Rect (C, (x,     y + 9, 5, 1), Plug_Slot);
+      CuBit.UI.Fill_Rect (C, (x + 1, y + 4, 2, 1), Plug_Slot);
+      CuBit.UI.Fill_Rect (C, (x + 1, y + 7, 2, 1), Plug_Slot);
+      CuBit.UI.Fill_Rect (C, (x + 6, y,      11, 1), Body_Hi);
+      CuBit.UI.Fill_Rect (C, (x + 5, y + 1,  13, 10), Body_Fill);
+      CuBit.UI.Fill_Rect (C, (x + 6, y + 11, 11, 1), Body_Edge);
+      CuBit.UI.Fill_Rect (C, (x + 5, y + 1,  1,  10), Body_Edge);
+      CuBit.UI.Fill_Rect (C, (x + 17, y + 1, 1,  10), Body_Edge);
+      CuBit.UI.Fill_Rect (C, (x + 9,  y + 3, 4, 1), Ring_Hi);
+      CuBit.UI.Fill_Rect (C, (x + 8,  y + 4, 1, 4), Ring_Color);
+      CuBit.UI.Fill_Rect (C, (x + 13, y + 4, 1, 4), Ring_Color);
+      CuBit.UI.Fill_Rect (C, (x + 9,  y + 8, 4, 1), Ring_Color);
+      CuBit.UI.Fill_Rect (C, (x + 10, y + 5, 2, 2), Core_Color);
+      CuBit.UI.Fill_Rect (C, (x + 15, y + 5, 1, 2), CuBit.UI.Color (bg));
+   end drawCanvasHardwareKeyGlyph;
+
+   procedure drawCanvasRaisedPanel (C : CuBit.UI.Canvas; R : CuBit.UI.Rect; Th : CuBit.UI.Theme) is
+   begin
+      CuBit.UI.Fill_Rect (C, R, Th.panel);
+      CuBit.UI.Stroke_Rect (C, R, Th.highlight, Th.darkShadow);
+      if R.w > 2 and then R.h > 2 then
+         CuBit.UI.Stroke_Rect (C, (R.x + 1, R.y + 1, R.w - 2, R.h - 2), Th.face, Th.shadow);
+      end if;
+   end drawCanvasRaisedPanel;
+
+   procedure drawCanvasDomainPillBox
+     (C : CuBit.UI.Canvas; x, y, w, h : Natural; fill, edge : Unsigned_32)
+   is
+      hi : constant CuBit.UI.Color := CuBit.UI.Color (blendColor (C_WHITE, fill, 45));
+   begin
+      if w < 3 or else h < 3 then
+         return;
+      end if;
+      CuBit.UI.Fill_Rect (C, (x, y, w, h), CuBit.UI.Color (fill));
+      CuBit.UI.Stroke_Rect (C, (x, y, w, h), CuBit.UI.Color (edge), CuBit.UI.Color (edge));
+      CuBit.UI.Fill_Rect (C, (x + 1, y + 1, w - 2, 1), hi);
+   end drawCanvasDomainPillBox;
+
    procedure drawShutdownDialog is
       D      : constant Rect := shutdownDialogRect;
       Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
       Line_H : constant Natural := CuBit.Fonts.Line_Height;
-      Cap_H  : constant Natural := Hints.Cap_Height;
+      Cap_H  : constant Natural := CuBit.UI.Keycaps.Cap_Height;
+      Scale  : constant DG.UI_Scale := currentLayerScale;
+      UC     : CuBit.UI.Canvas;
+      OK     : Boolean;
 
       procedure Draw_Dialog_Button
         (Default  : Boolean;
@@ -7264,7 +7761,7 @@ procedure main is
          Label    : String;
          Key_Hint : UIK.Key)
       is
-         R          : constant Rect := shutdownButtonRect (Default);
+         GR         : constant Rect := shutdownButtonRect (Default);
          Is_Focused : constant Boolean :=
            (if Desktop_Shutdown.Current = Desktop_Shutdown.Refused
             then Default
@@ -7276,72 +7773,88 @@ procedure main is
             elsif Is_Hot then CuBit.UI.Button_Hot
             else CuBit.UI.Button_Normal);
          Shift      : constant Natural := (if Is_Pressed then 1 else 0);
-         LW         : constant Natural := uiTextWidth (Label, CuBit.Fonts.Sans_Semibold);
-         Cap_W      : constant Natural := Hints.Key_Width (Key_Hint);
+         LW         : constant Natural := CuBit.UI.Emphasis_Text_Width (Label);
+         Cap_W      : constant Natural := CuBit.UI.Keycaps.Key_Width (Key_Hint);
          Tot_W      : constant Natural := LW + 8 + Cap_W;
-         SX         : constant Natural :=
-           R.x + (if R.w > Tot_W then (R.w - Tot_W) / 2 else 8) + Shift;
+         LR         : CuBit.UI.Rect;
+         SX         : Natural;
       begin
-         if isEmpty (R) then
+         if isEmpty (GR) or else GR.x < D.x or else GR.y < D.y then
             return;
          end if;
-         Settings_Controls.Draw_Button_Frame (UC, (R.x, R.y, R.w, R.h), Th, Style);
-         drawUIText (SX, R.y + (R.h - Line_H) / 2 + Shift, Label,
-                     Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-         Hints.Draw_Key
-           (False, SX + LW + 8,
-            R.y + (if R.h > Cap_H then (R.h - Cap_H) / 2 else 0) + Shift,
+         LR := (GR.x - D.x, GR.y - D.y, GR.w, GR.h);
+         SX := LR.x + (if LR.w > Tot_W then (LR.w - Tot_W) / 2 else 8) + Shift;
+         CuBit.UI.Draw_Button_Frame (UC, LR, Th, Style);
+         CuBit.UI.Draw_Emphasis_Text_Transparent
+           (UC, SX, LR.y + (LR.h - Line_H) / 2 + Shift, Label, Th.text);
+         CuBit.UI.Keycaps.Draw_Key
+           (UC, SX + LW + 8,
+            LR.y + (if LR.h > Cap_H then (LR.h - Cap_H) / 2 else 0) + Shift,
             Key_Hint, Th,
             Shade => (if Is_Focused then CuBit.UI.Keycaps.Accent else CuBit.UI.Keycaps.Neutral));
          if Is_Focused and then not Is_Pressed then
-            drawFocusRing (R);
+            CuBit.UI.Draw_Focus_Ring (UC, LR, Th);
          end if;
       end Draw_Dialog_Button;
    begin
       if isEmpty (D) then
+         releaseLayer (shutdownLayer);
          return;
       end if;
-      drawDappledShadow (D.x, D.y, D.w, D.h);
-      fillRect (D.x, D.y, D.w, D.h, Th.panel);
-      Settings_Controls.Stroke_Raised (UC, (D.x, D.y, D.w, D.h), Th);
-      --  Non-flat CuBit gradient title bar matching Unlock CuBit.
-      settingsGradient
-        (UC, (D.x + 2, D.y + 2, D.w - 4, SHUTDOWN_TITLE_H - 2),
-         Th.activeTitleTop, Th.activeTitleBottom);
-      drawPowerGlyph (D.x + 14, D.y + (SHUTDOWN_TITLE_H - 10) / 2, Th.selectionText);
-      drawUIText (D.x + 32, D.y + (SHUTDOWN_TITLE_H - Line_H) / 2, shutdownTitleText,
-                  Th.selectionText, Th.activeTitleTop, True, CuBit.Fonts.Sans_Semibold);
-      case Desktop_Shutdown.Current is
-         when Desktop_Shutdown.Shutting_Down =>
-            declare
-               Well : constant CuBit.UI.Rect :=
-                 (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y,
-                  D.w - 2 * SHUTDOWN_PAD_X, Line_H + 14);
-            begin
-               fillRect (Well.x, Well.y, Well.w, Well.h, Th.face);
-               Settings_Controls.Stroke_Sunken (UC, Well, Th);
-               drawUIText (Well.x + 12, Well.y + (Well.h - Line_H) / 2,
-                           Desktop_Shutdown.Progress_Text,
-                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-            end;
-         when Desktop_Shutdown.Refused =>
-            drawUIText (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y,
-                        Desktop_Shutdown.Note, Th.text, Th.panel, True);
-            fillRect (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y + Line_H + 14,
-                      D.w - 2 * SHUTDOWN_PAD_X, 1, Th.shadow);
-            fillRect (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y + Line_H + 15,
-                      D.w - 2 * SHUTDOWN_PAD_X, 1, Th.highlight);
-            Draw_Dialog_Button (True, 2, "OK", UIK.Enter);
-         when others =>
-            drawUIText (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y,
-                        Desktop_Shutdown.Body_Text, Th.text, Th.panel, True);
-            fillRect (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y + Line_H + 14,
-                      D.w - 2 * SHUTDOWN_PAD_X, 1, Th.shadow);
-            fillRect (D.x + SHUTDOWN_PAD_X, D.y + SHUTDOWN_BODY_Y + Line_H + 15,
-                      D.w - 2 * SHUTDOWN_PAD_X, 1, Th.highlight);
-            Draw_Dialog_Button (False, 1, Desktop_Shutdown.Cancel_Text, UIK.Escape);
-            Draw_Dialog_Button (True, 2, Desktop_Shutdown.Confirm_Text, UIK.Enter);
-      end case;
+      if not passSees (inflateRect (D, 8)) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (shutdownLayer, D.w, D.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (shutdownLayer) /= sceneDrawEpoch
+      then
+         Desktop_Layer.Begin_Draw (shutdownLayer, D.w, D.h, Scale, UC, OK);
+         if OK then
+            drawCanvasRaisedPanel (UC, (0, 0, D.w, D.h), Th);
+            CuBit.UI.Fill_Vertical_Gradient
+              (UC, (2, 2, D.w - 4, SHUTDOWN_TITLE_H - 2),
+               Th.activeTitleTop, Th.activeTitleBottom);
+            drawCanvasPowerGlyph (UC, 14, (SHUTDOWN_TITLE_H - 10) / 2, Unsigned_32 (Th.selectionText));
+            CuBit.UI.Draw_Emphasis_Text_Transparent
+              (UC, 32, (SHUTDOWN_TITLE_H - Line_H) / 2, shutdownTitleText, Th.selectionText);
+            case Desktop_Shutdown.Current is
+               when Desktop_Shutdown.Shutting_Down =>
+                  declare
+                     Well : constant CuBit.UI.Rect :=
+                       (SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y,
+                        D.w - 2 * SHUTDOWN_PAD_X, Line_H + 14);
+                  begin
+                     CuBit.UI.Draw_Sunken_Box (UC, Well, Th.face, Th);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, Well.x + 12, Well.y + (Well.h - Line_H) / 2,
+                        Desktop_Shutdown.Progress_Text, Th.text);
+                  end;
+               when Desktop_Shutdown.Refused =>
+                  CuBit.UI.Draw_UI_Text_Transparent
+                    (UC, SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y, Desktop_Shutdown.Note, Th.text);
+                  CuBit.UI.Fill_Rect
+                    (UC, (SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y + Line_H + 14,
+                          D.w - 2 * SHUTDOWN_PAD_X, 1), Th.shadow);
+                  CuBit.UI.Fill_Rect
+                    (UC, (SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y + Line_H + 15,
+                          D.w - 2 * SHUTDOWN_PAD_X, 1), Th.highlight);
+                  Draw_Dialog_Button (True, 2, "OK", UIK.Enter);
+               when others =>
+                  CuBit.UI.Draw_UI_Text_Transparent
+                    (UC, SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y, Desktop_Shutdown.Body_Text, Th.text);
+                  CuBit.UI.Fill_Rect
+                    (UC, (SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y + Line_H + 14,
+                          D.w - 2 * SHUTDOWN_PAD_X, 1), Th.shadow);
+                  CuBit.UI.Fill_Rect
+                    (UC, (SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y + Line_H + 15,
+                          D.w - 2 * SHUTDOWN_PAD_X, 1), Th.highlight);
+                  Draw_Dialog_Button (False, 1, Desktop_Shutdown.Cancel_Text, UIK.Escape);
+                  Draw_Dialog_Button (True, 2, Desktop_Shutdown.Confirm_Text, UIK.Enter);
+            end case;
+            commitLayer (shutdownLayer);
+         end if;
+      end if;
+      drawSoftShadow (D.x, D.y, D.w, D.h);
+      drawLayer (shutdownLayer, D.x, D.y);
    end drawShutdownDialog;
 
    ---------------------------------------------------------------------------
@@ -7406,14 +7919,14 @@ procedure main is
    function seatChipRect return Rect is
       r   : constant Rect := statusRect;
       lbl : constant String := Desktop_Trust_Domains.Seat_Chip_Text;
-      cw  : constant Natural := 14 + uiTextWidth (lbl, CuBit.Fonts.Sans_Semibold) + 16;
-      ch  : constant Natural := 24;
+      cw  : constant Natural := 14 + uiTextWidth (lbl, CuBit.Fonts.Sans_Semibold) + 18;
+      ch  : constant Natural := DBS.Button_Height;
    begin
       if isEmpty (r) or else r.x <= primaryBounds.x + cw + 120 then
          return (others => 0);
       end if;
       return clampRect
-        ((x => r.x - cw - 8,
+        ((x => r.x - cw - 6,
           y => r.y + (r.h - ch) / 2,
           w => cw,
           h => ch));
@@ -7525,8 +8038,8 @@ procedure main is
         (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Sub_Text
          elsif Show_PIN then Greeter_Owner_Fall_Sub_Text
          else Greeter_Owner_Sub_Text);
-      Enter_Cap_W   : constant Natural := Hints.Key_Width (UIK.Enter);
-      Guest_Cap_W   : constant Natural := Hints.Key_Width (UIK.G);
+      Enter_Cap_W   : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.Enter);
+      Guest_Cap_W   : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.G);
       Title_W       : constant Natural :=
         38 + uiTextWidth (Greeter_Title_Text, CuBit.Fonts.Sans_Semibold) + GREETER_PAD_X;
       Sub_W         : constant Natural :=
@@ -7618,43 +8131,42 @@ procedure main is
    end greeterGuestButtonRect;
 
    procedure drawOSSealStrip
-     (R      : Rect;
+     (UC     : CuBit.UI.Canvas;
+      R      : CuBit.UI.Rect;
       Has_T  : Boolean;
       Paired : Boolean;
       Label  : String;
       Secs   : Natural)
    is
       Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
       Line_H : constant Natural := CuBit.Fonts.Line_Height;
       TY     : constant Natural := R.y + (if R.h > Line_H then (R.h - Line_H) / 2 else 0);
       Blue   : constant Unsigned_32 := 16#FF25_63EB#;
       Green  : constant Unsigned_32 := 16#FF05_9669#;
       Accent : constant Unsigned_32 :=
-        (if Paired then Green elsif Has_T then Blue else Th.muted);
+        (if Paired then Green elsif Has_T then Blue else Unsigned_32 (Th.muted));
       Bar_W  : constant Natural := 36;
       Bar_H  : constant Natural := 6;
       Fill_W : constant Natural := (if Has_T then (Natural'Min (Secs, 30) * Bar_W) / 30 else 0);
    begin
-      if isEmpty (R) then
+      if CuBit.UI.Is_Empty (R) then
          return;
       end if;
-      fillRect (R.x, R.y, R.w, R.h, Th.face);
-      Settings_Controls.Stroke_Sunken (UC, (R.x, R.y, R.w, R.h), Th);
-      drawDomainShield (R.x + 8, R.y + (if R.h > 11 then (R.h - 11) / 2 else 0), Accent);
-      drawUIText
-        (R.x + 24, TY, Label,
-         (if Has_T then Th.text else Th.muted), Th.face, True,
-         (if Has_T then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans));
+      CuBit.UI.Draw_Sunken_Box (UC, R, Th.face, Th);
+      drawCanvasDomainShield (UC, R.x + 8, R.y + (if R.h > 11 then (R.h - 11) / 2 else 0), Accent);
+      if Has_T then
+         CuBit.UI.Draw_Emphasis_Text_Transparent (UC, R.x + 24, TY, Label, Th.text);
+      else
+         CuBit.UI.Draw_UI_Text_Transparent (UC, R.x + 24, TY, Label, Th.muted);
+      end if;
       if Has_T and then R.w > Bar_W + 24 then
          declare
             BX : constant Natural := R.x + R.w - Bar_W - 10;
             BY : constant Natural := R.y + (if R.h > Bar_H then (R.h - Bar_H) / 2 else 0);
          begin
-            fillRect (BX, BY, Bar_W, Bar_H, Th.panel);
-            Settings_Controls.Stroke_Sunken (UC, (BX, BY, Bar_W, Bar_H), Th);
+            CuBit.UI.Draw_Sunken_Box (UC, (BX, BY, Bar_W, Bar_H), Th.panel, Th);
             if Fill_W > 2 then
-               fillRect (BX + 1, BY + 1, Fill_W - 2, Bar_H - 2, Accent);
+               CuBit.UI.Fill_Rect (UC, (BX + 1, BY + 1, Fill_W - 2, Bar_H - 2), CuBit.UI.Color (Accent));
             end if;
          end;
       end if;
@@ -7668,18 +8180,19 @@ procedure main is
       PIN_R    : constant Rect := greeterPINFieldRect;
       Show_PIN : constant Boolean := greeterShowPIN;
       Th       : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-      UC       : constant CuBit.UI.Canvas := desktopUICanvas;
       Bg       : constant Unsigned_32 := blendColor (Th.darkShadow, Th.desktop, 55);
       Blue     : constant Unsigned_32 := 16#FF25_63EB#;
       Cyan     : constant Unsigned_32 := 16#FF08_91B2#;
-      Green    : constant Unsigned_32 := 16#FF05_9669#;
-      Amber    : constant Unsigned_32 := 16#FFD9_7706#;
+      Amber    : constant CuBit.UI.Color := 16#FFD9_7706#;
       Line_H   : constant Natural := CuBit.Fonts.Line_Height;
-      Cap_H    : constant Natural := Hints.Cap_Height;
+      Cap_H    : constant Natural := CuBit.UI.Keycaps.Cap_Height;
+      Scale    : constant DG.UI_Scale := currentLayerScale;
+      UC       : CuBit.UI.Canvas;
+      OK       : Boolean;
       PIN_Len  : Natural := 0;
 
       procedure Draw_Greeter_Button
-        (R        : Rect;
+        (GR       : Rect;
          Kind     : Greeter_Button_Kind;
          Index    : Positive;
          Accent   : Unsigned_32;
@@ -7697,183 +8210,178 @@ procedure main is
             elsif Is_Hot then CuBit.UI.Button_Hot
             else CuBit.UI.Button_Normal);
          Shift       : constant Natural := (if Is_Pressed then 1 else 0);
-         Cap_W       : constant Natural := Hints.Key_Width (Key_Hint);
-         Cap_X       : constant Natural :=
-           (if R.w > Cap_W + 14 then R.x + R.w - Cap_W - 14 + Shift else R.x + 8);
-         Cap_Y       : constant Natural :=
-           R.y + (if R.h > Cap_H then (R.h - Cap_H) / 2 else 0) + Shift;
+         Cap_W       : constant Natural := CuBit.UI.Keycaps.Key_Width (Key_Hint);
+         R           : CuBit.UI.Rect;
+         Cap_X, Cap_Y : Natural;
       begin
-         if isEmpty (R) then
+         if isEmpty (GR) or else GR.x < C.x or else GR.y < C.y then
             return;
          end if;
-         Settings_Controls.Draw_Button_Frame (UC, (R.x, R.y, R.w, R.h), Th, Style);
+         R := (GR.x - C.x, GR.y - C.y, GR.w, GR.h);
+         Cap_X := (if R.w > Cap_W + 14 then R.x + R.w - Cap_W - 14 + Shift else R.x + 8);
+         Cap_Y := R.y + (if R.h > Cap_H then (R.h - Cap_H) / 2 else 0) + Shift;
+         CuBit.UI.Draw_Button_Frame (UC, R, Th, Style);
          if Kind = Greeter_Owner and then Show_PIN and then PIN_Len > 0 then
-            drawHardwareKeyGlyph (R.x + 10 + Shift, R.y + 11 + Shift, True, Th.face);
+            drawCanvasHardwareKeyGlyph (UC, R.x + 10 + Shift, R.y + 11 + Shift, True, Unsigned_32 (Th.face));
          elsif Kind = Greeter_Owner then
-            drawUserGlyph (R.x + 14 + Shift, R.y + 11 + Shift, Accent);
+            drawCanvasUserGlyph (UC, R.x + 14 + Shift, R.y + 11 + Shift, Accent);
          else
-            drawDomainShield (R.x + 14 + Shift, R.y + 11 + Shift, Accent);
+            drawCanvasDomainShield (UC, R.x + 14 + Shift, R.y + 11 + Shift, Accent);
          end if;
-         drawUIText (R.x + 34 + Shift, R.y + 8 + Shift, Title,
-                     Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-         drawUIText (R.x + 34 + Shift, R.y + 8 + Line_H + 2 + Shift, Subtitle,
-                     Th.muted, Th.face, True);
-         Hints.Draw_Key
-           (False, Cap_X, Cap_Y, Key_Hint, Th,
+         CuBit.UI.Draw_Emphasis_Text_Transparent (UC, R.x + 34 + Shift, R.y + 8 + Shift, Title, Th.text);
+         CuBit.UI.Draw_UI_Text_Transparent (UC, R.x + 34 + Shift, R.y + 8 + Line_H + 2 + Shift, Subtitle, Th.muted);
+         CuBit.UI.Keycaps.Draw_Key
+           (UC, Cap_X, Cap_Y, Key_Hint, Th,
             Shade => (if Is_Focused then CuBit.UI.Keycaps.Accent else CuBit.UI.Keycaps.Neutral));
          if Is_Focused and then not Is_Pressed then
-            drawFocusRing (R);
+            CuBit.UI.Draw_Focus_Ring (UC, R, Th);
          end if;
       end Draw_Greeter_Button;
    begin
       if not Desktop_Trust_Domains.Is_Locked or else isEmpty (B) then
+         releaseLayer (greeterLayer);
          return;
       end if;
       ensureGreeterPIN;
       PIN_Len := CuBit.UI.Editor.Length (greeterPIN);
       fillRect (B.x, B.y, B.w, B.h, Bg);
       if isEmpty (C) then
+         releaseLayer (greeterLayer);
          return;
       end if;
-      drawDappledShadow (C.x, C.y, C.w, C.h);
-      fillRect (C.x, C.y, C.w, C.h, Th.panel);
-      Settings_Controls.Stroke_Raised (UC, (C.x, C.y, C.w, C.h), Th);
-      --  Non-flat CuBit gradient title bar.
-      settingsGradient
-        (UC, (C.x + 2, C.y + 2, C.w - 4, GREETER_TITLE_H - 2),
-         Th.activeTitleTop, Th.activeTitleBottom);
-      drawDomainShield (C.x + 14, C.y + (GREETER_TITLE_H - 11) / 2, Th.selectionText);
-      drawUIText (C.x + 32, C.y + (GREETER_TITLE_H - Line_H) / 2, Greeter_Title_Text,
-                  Th.selectionText, Th.activeTitleTop, True, CuBit.Fonts.Sans_Semibold);
-      drawUIText
-        (C.x + GREETER_PAD_X, C.y + GREETER_SUB_Y,
-         (if Show_PIN then Greeter_Key_Subtitle_Text else Greeter_Subtitle_Text),
-         Th.muted, Th.panel, True);
+      if not passSees (inflateRect (C, 8)) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (greeterLayer, C.w, C.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (greeterLayer) /= sceneDrawEpoch
+      then
+         Desktop_Layer.Begin_Draw (greeterLayer, C.w, C.h, Scale, UC, OK);
+         if OK then
+            drawCanvasRaisedPanel (UC, (0, 0, C.w, C.h), Th);
+            CuBit.UI.Fill_Vertical_Gradient
+              (UC, (2, 2, C.w - 4, GREETER_TITLE_H - 2),
+               Th.activeTitleTop, Th.activeTitleBottom);
+            drawCanvasDomainShield (UC, 14, (GREETER_TITLE_H - 11) / 2, Unsigned_32 (Th.selectionText));
+            CuBit.UI.Draw_Emphasis_Text_Transparent
+              (UC, 32, (GREETER_TITLE_H - Line_H) / 2, Greeter_Title_Text, Th.selectionText);
+            CuBit.UI.Draw_UI_Text_Transparent
+              (UC, GREETER_PAD_X, GREETER_SUB_Y,
+               (if Show_PIN then Greeter_Key_Subtitle_Text else Greeter_Subtitle_Text), Th.muted);
 
-      --  When a USB Security Key is present, show an honest 3D sunken hardware
-      --  key panel with native masked CuBit.UI.Editor PIN input.
-      if Show_PIN then
-         declare
-            Box : constant CuBit.UI.Rect :=
-              (C.x + GREETER_PAD_X, C.y + greeterPINBoxY,
-               C.w - 2 * GREETER_PAD_X, greeterPINBoxH);
-            Y1  : constant Natural := Box.y + 10;
-            Y2  : constant Natural := Y1 + Line_H + 4;
-            Y3  : constant Natural := Y2 + Line_H + 10;
-         begin
-            fillRect (Box.x, Box.y, Box.w, Box.h, Th.face);
-            Settings_Controls.Stroke_Sunken (UC, Box, Th);
-            drawHardwareKeyGlyph (Box.x + 12, Y1 + (Line_H - 12) / 2, True, Th.face);
-            drawUIText
-              (Box.x + 36, Y1, Desktop_Trust_Domains.HWKey_Status_Text,
-               Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-            drawUIText
-              (Box.x + 12, Y2, Desktop_Trust_Domains.HWKey_Honest_Note,
-               Th.muted, Th.face, True);
-            drawUIText
-              (Box.x + 12, Y3, Greeter_PIN_Label_Text,
-               Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-            if not isEmpty (PIN_R) then
+            if Show_PIN then
                declare
-                  Is_PIN_Focused : constant Boolean := greeterFocused = Greeter_PIN;
-                  Is_PIN_Hot     : constant Boolean := greeterHover = 3;
-                  Text_X         : constant Natural := PIN_R.x + 8;
-                  Text_Y         : constant Natural := PIN_R.y + (PIN_R.h - Line_H) / 2;
-                  Mask_Str       : constant String (1 .. PIN_Len) := [others => '*'];
-                  Cur_Pos        : constant Natural :=
-                    Natural'Min (CuBit.UI.Editor.Cursor (greeterPIN) - 1, PIN_Len);
-                  Sel_A          : constant Natural :=
-                    Natural'Min (CuBit.UI.Editor.Selection_First (greeterPIN) - 1, PIN_Len);
-                  Sel_B          : constant Natural :=
-                    Natural'Min (CuBit.UI.Editor.Selection_Last (greeterPIN) - 1, PIN_Len);
-                  Caret_X        : constant Natural :=
-                    Text_X + (if Cur_Pos > 0 then uiTextWidth (Mask_Str (1 .. Cur_Pos)) else 0);
+                  Box : constant CuBit.UI.Rect :=
+                    (GREETER_PAD_X, greeterPINBoxY, C.w - 2 * GREETER_PAD_X, greeterPINBoxH);
+                  Y1  : constant Natural := Box.y + 10;
+                  Y2  : constant Natural := Y1 + Line_H + 4;
+                  Y3  : constant Natural := Y2 + Line_H + 10;
                begin
-                  --  Retained-scene 3D sunken text field (works on both CPU & GPU scenes).
-                  fillRect (PIN_R.x, PIN_R.y, PIN_R.w, PIN_R.h, Th.field);
-                  Settings_Controls.Stroke_Sunken
-                    (UC, (PIN_R.x, PIN_R.y, PIN_R.w, PIN_R.h), Th);
-                  if Is_PIN_Focused or else Is_PIN_Hot then
-                     settingsStroke
-                       (UC, (PIN_R.x, PIN_R.y, PIN_R.w, PIN_R.h), Th.accent, Th.highlight);
-                     if PIN_R.w > 2 and then PIN_R.h > 2 then
-                        settingsStroke
-                          (UC, (PIN_R.x + 1, PIN_R.y + 1, PIN_R.w - 2, PIN_R.h - 2),
-                           blendColor (Th.accent, Th.field, 100), Th.field);
-                     end if;
-                  end if;
-                  if PIN_Len = 0 then
-                     drawUIText
-                       (Text_X + 3, Text_Y, Greeter_PIN_Hint_Text, Th.muted, Th.field, True);
-                  else
-                     if Is_PIN_Focused and then Sel_A < Sel_B then
-                        declare
-                           From_X : constant Natural :=
-                             Text_X + (if Sel_A > 0 then uiTextWidth (Mask_Str (1 .. Sel_A)) else 0);
-                           To_X   : constant Natural :=
-                             Text_X + uiTextWidth (Mask_Str (1 .. Sel_B));
-                        begin
-                           if To_X > From_X then
-                              fillRect (From_X, Text_Y, To_X - From_X, Line_H, Th.selection);
+                  CuBit.UI.Draw_Sunken_Box (UC, Box, Th.face, Th);
+                  drawCanvasHardwareKeyGlyph (UC, Box.x + 12, Y1 + (Line_H - 12) / 2, True, Unsigned_32 (Th.face));
+                  CuBit.UI.Draw_Emphasis_Text_Transparent
+                    (UC, Box.x + 36, Y1, Desktop_Trust_Domains.HWKey_Status_Text, Th.text);
+                  CuBit.UI.Draw_UI_Text_Transparent
+                    (UC, Box.x + 12, Y2, Desktop_Trust_Domains.HWKey_Honest_Note, Th.muted);
+                  CuBit.UI.Draw_Emphasis_Text_Transparent
+                    (UC, Box.x + 12, Y3, Greeter_PIN_Label_Text, Th.text);
+                  if not isEmpty (PIN_R) and then PIN_R.x >= C.x and then PIN_R.y >= C.y then
+                     declare
+                        LPIN           : constant CuBit.UI.Rect :=
+                          (PIN_R.x - C.x, PIN_R.y - C.y, PIN_R.w, PIN_R.h);
+                        Is_PIN_Focused : constant Boolean := greeterFocused = Greeter_PIN;
+                        Is_PIN_Hot     : constant Boolean := greeterHover = 3;
+                        Text_X         : constant Natural := LPIN.x + 8;
+                        Text_Y         : constant Natural := LPIN.y + (LPIN.h - Line_H) / 2;
+                        Mask_Str       : constant String (1 .. PIN_Len) := [others => '*'];
+                        Cur_Pos        : constant Natural :=
+                          Natural'Min (CuBit.UI.Editor.Cursor (greeterPIN) - 1, PIN_Len);
+                        Sel_A          : constant Natural :=
+                          Natural'Min (CuBit.UI.Editor.Selection_First (greeterPIN) - 1, PIN_Len);
+                        Sel_B          : constant Natural :=
+                          Natural'Min (CuBit.UI.Editor.Selection_Last (greeterPIN) - 1, PIN_Len);
+                        Caret_X        : constant Natural :=
+                          Text_X + (if Cur_Pos > 0 then CuBit.UI.UI_Text_Width (Mask_Str (1 .. Cur_Pos)) else 0);
+                     begin
+                        CuBit.UI.Draw_Sunken_Box (UC, LPIN, Th.field, Th);
+                        if Is_PIN_Focused or else Is_PIN_Hot then
+                           CuBit.UI.Stroke_Rect (UC, LPIN, Th.accent, Th.highlight);
+                           if LPIN.w > 2 and then LPIN.h > 2 then
+                              CuBit.UI.Stroke_Rect
+                                (UC, (LPIN.x + 1, LPIN.y + 1, LPIN.w - 2, LPIN.h - 2),
+                                 CuBit.UI.Color (blendColor (Unsigned_32 (Th.accent), Unsigned_32 (Th.field), 100)),
+                                 Th.field);
                            end if;
-                        end;
-                     end if;
-                     drawUIText (Text_X, Text_Y, Mask_Str, Th.text, Th.field, True);
+                        end if;
+                        if PIN_Len = 0 then
+                           CuBit.UI.Draw_UI_Text_Transparent
+                             (UC, Text_X + 3, Text_Y, Greeter_PIN_Hint_Text, Th.muted);
+                        else
+                           if Is_PIN_Focused and then Sel_A < Sel_B then
+                              declare
+                                 From_X : constant Natural :=
+                                   Text_X + (if Sel_A > 0 then CuBit.UI.UI_Text_Width (Mask_Str (1 .. Sel_A)) else 0);
+                                 To_X   : constant Natural :=
+                                   Text_X + CuBit.UI.UI_Text_Width (Mask_Str (1 .. Sel_B));
+                              begin
+                                 if To_X > From_X then
+                                    CuBit.UI.Fill_Rect (UC, (From_X, Text_Y, To_X - From_X, Line_H), Th.selection);
+                                 end if;
+                              end;
+                           end if;
+                           CuBit.UI.Draw_UI_Text_Transparent (UC, Text_X, Text_Y, Mask_Str, Th.text);
+                        end if;
+                        if Is_PIN_Focused and then Caret_X + 2 < LPIN.x + LPIN.w - 4 then
+                           CuBit.UI.Fill_Rect (UC, (Caret_X, LPIN.y + 5, 2, LPIN.h - 10), Th.text);
+                        end if;
+                     end;
                   end if;
-                  if Is_PIN_Focused and then Caret_X + 2 < PIN_R.x + PIN_R.w - 4 then
-                     fillRect (Caret_X, PIN_R.y + 5, 2, PIN_R.h - 10, Th.text);
+                  if greeterPINNoteLen > 0 and then PIN_R.y >= C.y then
+                     CuBit.UI.Draw_UI_Text_Transparent
+                       (UC, Box.x + 12, (PIN_R.y - C.y) + PIN_R.h + 6,
+                        greeterPINNote (1 .. greeterPINNoteLen),
+                        (if greeterPINNoteWarn then Amber else Th.muted));
                   end if;
                end;
             end if;
-            if greeterPINNoteLen > 0 then
-               drawUIText
-                 (Box.x + 12, PIN_R.y + PIN_R.h + 6,
-                  greeterPINNote (1 .. greeterPINNoteLen),
-                  (if greeterPINNoteWarn then Amber else Th.muted),
-                  Th.face, True);
+
+            Draw_Greeter_Button
+              (Owner, Greeter_Owner, 1, Blue,
+               (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Title_Text
+                else Greeter_Owner_Title_Text),
+               (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Sub_Text
+                elsif Show_PIN then Greeter_Owner_Fall_Sub_Text
+                else Greeter_Owner_Sub_Text),
+               UIK.Enter);
+            Draw_Greeter_Button
+              (Guest, Greeter_Guest, 2, Cyan,
+               Greeter_Guest_Title_Text, Greeter_Guest_Sub_Text, UIK.G);
+
+            if not Show_PIN then
+               declare
+                  Foot : constant CuBit.UI.Rect :=
+                    (GREETER_PAD_X, greeterFootY, C.w - 2 * GREETER_PAD_X, GREETER_FOOT_H);
+                  TY   : constant Natural := Foot.y + (Foot.h - Line_H) / 2;
+               begin
+                  CuBit.UI.Draw_Sunken_Box (UC, Foot, Th.face, Th);
+                  drawCanvasHardwareKeyGlyph
+                    (UC, Foot.x + 10, Foot.y + (Foot.h - 12) / 2, False, Unsigned_32 (Th.face));
+                  CuBit.UI.Draw_UI_Text_Transparent
+                    (UC, Foot.x + 34, TY, Desktop_Trust_Domains.HWKey_Status_Text, Th.muted);
+               end;
             end if;
-         end;
+
+            drawOSSealStrip
+              (UC,
+               (GREETER_PAD_X, greeterSealY, C.w - 2 * GREETER_PAD_X, GREETER_SEAL_H),
+               Desktop_Trust_Domains.OS_Verify_Available,
+               Desktop_Trust_Domains.OS_Verify_Paired,
+               greeterOSVerifyText,
+               Desktop_Trust_Domains.OS_Verify_Seconds_Left);
+            commitLayer (greeterLayer);
+         end if;
       end if;
-
-      Draw_Greeter_Button
-        (Owner, Greeter_Owner, 1, Blue,
-         (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Title_Text
-          else Greeter_Owner_Title_Text),
-         (if Show_PIN and then PIN_Len > 0 then Greeter_Owner_Key_Sub_Text
-          elsif Show_PIN then Greeter_Owner_Fall_Sub_Text
-          else Greeter_Owner_Sub_Text),
-         UIK.Enter);
-      Draw_Greeter_Button
-        (Guest, Greeter_Guest, 2, Cyan,
-         Greeter_Guest_Title_Text, Greeter_Guest_Sub_Text, UIK.G);
-
-      --  Sunken 3D hardware key status well (when no key is inserted).
-      if not Show_PIN then
-         declare
-            Foot : constant CuBit.UI.Rect :=
-              (C.x + GREETER_PAD_X, C.y + greeterFootY,
-               C.w - 2 * GREETER_PAD_X, GREETER_FOOT_H);
-            TY   : constant Natural := Foot.y + (Foot.h - Line_H) / 2;
-         begin
-            fillRect (Foot.x, Foot.y, Foot.w, Foot.h, Th.face);
-            Settings_Controls.Stroke_Sunken (UC, Foot, Th);
-            drawHardwareKeyGlyph (Foot.x + 10, Foot.y + (Foot.h - 12) / 2, False, Th.face);
-            drawUIText (Foot.x + 34, TY, Desktop_Trust_Domains.HWKey_Status_Text,
-                        Th.muted, Th.face, True);
-         end;
-      end if;
-
-      --  Mutual OS -> User Anti-Phishing Verification Strip (Reverse-TOTP).
-      --  Always drawn by desktop.svc in System_Domain and capture-redacted.
-      drawOSSealStrip
-        ((x => C.x + GREETER_PAD_X,
-          y => C.y + greeterSealY,
-          w => C.w - 2 * GREETER_PAD_X,
-          h => GREETER_SEAL_H),
-         Desktop_Trust_Domains.OS_Verify_Available,
-         Desktop_Trust_Domains.OS_Verify_Paired,
-         greeterOSVerifyText,
-         Desktop_Trust_Domains.OS_Verify_Seconds_Left);
+      drawSoftShadow (C.x, C.y, C.w, C.h);
+      drawLayer (greeterLayer, C.x, C.y);
    end drawSeatGreeter;
 
    ---------------------------------------------------------------------------
@@ -8031,7 +8539,7 @@ procedure main is
         2 * SEAL_PAD_X + uiTextWidth ("Manual key: " & osSealFormattedSeed);
       Algo_W  : constant Natural :=
         2 * SEAL_PAD_X + 24 + uiTextWidth (osSealAlgoLabel, CuBit.Fonts.Sans_Semibold)
-        + Hints.Key_Width (UIK.A) + 16;
+        + CuBit.UI.Keycaps.Key_Width (UIK.A) + 16;
       Prev_W  : constant Natural :=
         2 * SEAL_PAD_X + 26 + uiTextWidth (osSealPreviewLabel, CuBit.Fonts.Sans_Semibold) + 56;
       Need_W  : constant Natural :=
@@ -8072,7 +8580,7 @@ procedure main is
         Natural'Max
           (126,
            uiTextWidth (OS_Seal_Cancel_Text, CuBit.Fonts.Sans_Semibold)
-           + Hints.Key_Width (UIK.Escape) + 34);
+           + CuBit.UI.Keycaps.Key_Width (UIK.Escape) + 34);
    begin
       if isEmpty (C) or else C.w <= 2 * SEAL_PAD_X + CW then
          return (others => 0);
@@ -8097,156 +8605,166 @@ procedure main is
       B      : constant Rect := primaryBounds;
       C      : constant Rect := osSealPairCardRect;
       Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
       Line_H : constant Natural := CuBit.Fonts.Line_Height;
-      Cap_H  : constant Natural := Hints.Cap_Height;
-      Green  : constant Unsigned_32 := 16#FF05_9669#;
+      Cap_H  : constant Natural := CuBit.UI.Keycaps.Cap_Height;
+      Green  : constant CuBit.UI.Color := 16#FF05_9669#;
+      Scale  : constant DG.UI_Scale := currentLayerScale;
+      UC     : CuBit.UI.Canvas;
+      OK     : Boolean;
    begin
       if not osSealPairOpen or else isEmpty (C) or else Desktop_Trust_Domains.Is_Locked then
+         releaseLayer (osSealLayer);
          return;
       end if;
-      --  Compositor-exclusive backdrop dim over viewport & Deskbar.
       if not isEmpty (B) then
          fillRect (B.x, B.y, B.w, B.h, blendColor (Th.darkShadow, Th.desktop, 55));
       end if;
-      drawDappledShadow (C.x, C.y, C.w, C.h);
-      fillRect (C.x, C.y, C.w, C.h, Th.panel);
-      Settings_Controls.Stroke_Raised (UC, (C.x, C.y, C.w, C.h), Th);
-      settingsGradient
-        (UC, (C.x + 2, C.y + 2, C.w - 4, SEAL_TITLE_H - 2),
-         Th.activeTitleTop, Th.activeTitleBottom);
-      drawDomainShield (C.x + 14, C.y + (SEAL_TITLE_H - 11) / 2, Th.selectionText);
-      drawUIText (C.x + 32, C.y + (SEAL_TITLE_H - Line_H) / 2, OS_Seal_Title_Text,
-                  Th.selectionText, Th.activeTitleTop, True, CuBit.Fonts.Sans_Semibold);
-      drawUIText (C.x + SEAL_PAD_X, C.y + SEAL_SUB1_Y, OS_Seal_Sub1_Text,
-                  Th.text, Th.panel, True);
-      drawUIText (C.x + SEAL_PAD_X, C.y + SEAL_SUB2_Y, OS_Seal_Sub2_Text,
-                  Th.muted, Th.panel, True);
+      if not passSees (inflateRect (C, 8)) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (osSealLayer, C.w, C.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (osSealLayer) /= sceneDrawEpoch
+      then
+         Desktop_Layer.Begin_Draw (osSealLayer, C.w, C.h, Scale, UC, OK);
+         if OK then
+            drawCanvasRaisedPanel (UC, (0, 0, C.w, C.h), Th);
+            CuBit.UI.Fill_Vertical_Gradient
+              (UC, (2, 2, C.w - 4, SEAL_TITLE_H - 2),
+               Th.activeTitleTop, Th.activeTitleBottom);
+            drawCanvasDomainShield (UC, 14, (SEAL_TITLE_H - 11) / 2, Unsigned_32 (Th.selectionText));
+            CuBit.UI.Draw_Emphasis_Text_Transparent
+              (UC, 32, (SEAL_TITLE_H - Line_H) / 2, OS_Seal_Title_Text, Th.selectionText);
+            CuBit.UI.Draw_UI_Text_Transparent (UC, SEAL_PAD_X, SEAL_SUB1_Y, OS_Seal_Sub1_Text, Th.text);
+            CuBit.UI.Draw_UI_Text_Transparent (UC, SEAL_PAD_X, SEAL_SUB2_Y, OS_Seal_Sub2_Text, Th.muted);
 
-      --  Crisp Version 6-L QR Code centered inside a white sunken frame.
-      declare
-         QR_X : constant Natural := C.x + (C.w - SEAL_QR_BOX) / 2;
-         QR_Y : constant Natural := C.y + SEAL_QR_Y;
-         M_X0 : constant Natural := QR_X + SEAL_QR_QUIET;
-         M_Y0 : constant Natural := QR_Y + SEAL_QR_QUIET;
-      begin
-         fillRect (QR_X, QR_Y, SEAL_QR_BOX, SEAL_QR_BOX, C_WHITE);
-         Settings_Controls.Stroke_Sunken (UC, (QR_X, QR_Y, SEAL_QR_BOX, SEAL_QR_BOX), Th);
-         if osSealPairQROK then
-            for Row in Auth_QR.Coord loop
-               for Col in Auth_QR.Coord loop
-                  if osSealPairQR (Row, Col) then
-                     fillRect
-                       (M_X0 + Col * SEAL_QR_SCALE,
-                        M_Y0 + Row * SEAL_QR_SCALE,
-                        SEAL_QR_SCALE, SEAL_QR_SCALE, 16#FF0F_172A#);
-                  end if;
-               end loop;
-            end loop;
-         else
-            drawUIText (QR_X + 24, QR_Y + SEAL_QR_BOX / 2 - Line_H / 2,
-                        "QR unavailable", Th.muted, C_WHITE, True);
-         end if;
-      end;
-
-      --  Manual Base32 key centered below QR.
-      declare
-         Seed_Line : constant String := "Manual key: " & osSealFormattedSeed;
-         SW        : constant Natural := uiTextWidth (Seed_Line);
-         SX        : constant Natural :=
-           (if C.w > SW + 2 * SEAL_PAD_X then C.x + (C.w - SW) / 2 else C.x + SEAL_PAD_X);
-      begin
-         drawUIText (SX, C.y + SEAL_SEED_Y, Seed_Line, Th.muted, Th.panel, True);
-      end;
-
-      --  Algorithm selector button (FIPS 140-3 SHA-256 default vs SHA-1 legacy).
-      declare
-         AR    : constant Rect := osSealAlgoButtonRect;
-         Style : constant CuBit.UI.Button_Style :=
-           (if osSealPairPressing = 1 then CuBit.UI.Button_Pressed
-            elsif osSealPairHover = 1 then CuBit.UI.Button_Hot
-            else CuBit.UI.Button_Normal);
-         Cap_W : constant Natural := Hints.Key_Width (UIK.A);
-      begin
-         if not isEmpty (AR) then
-            Settings_Controls.Draw_Button_Frame (UC, (AR.x, AR.y, AR.w, AR.h), Th, Style);
-            drawUIText (AR.x + 12, AR.y + (AR.h - Line_H) / 2, osSealAlgoLabel,
-                        Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-            if AR.w > Cap_W + 12 then
-               Hints.Draw_Key
-                 (False, AR.x + AR.w - Cap_W - 10,
-                  AR.y + (if AR.h > Cap_H then (AR.h - Cap_H) / 2 else 0),
-                  UIK.A, Th, Shade => CuBit.UI.Keycaps.Neutral);
-            end if;
-         end if;
-      end;
-
-      --  Live Reverse-TOTP preview strip for the pending key.
-      drawOSSealStrip
-        ((x => C.x + SEAL_PAD_X,
-          y => C.y + SEAL_PREV_Y,
-          w => C.w - 2 * SEAL_PAD_X,
-          h => SEAL_PREV_H),
-         Desktop_Trust_Domains.Pending_OS_Seal_Available,
-         Paired => True,
-         Label  => osSealPreviewLabel,
-         Secs   => Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left);
-
-      --  Cancel [Esc] and Confirm Match [Enter] buttons.
-      declare
-         CR      : constant Rect := osSealCancelButtonRect;
-         MR      : constant Rect := osSealConfirmButtonRect;
-         CW      : constant Natural := uiTextWidth (OS_Seal_Cancel_Text, CuBit.Fonts.Sans_Semibold);
-         MW      : constant Natural := uiTextWidth (OS_Seal_Confirm_Text, CuBit.Fonts.Sans_Semibold);
-         Esc_W   : constant Natural := Hints.Key_Width (UIK.Escape);
-         Ent_W   : constant Natural := Hints.Key_Width (UIK.Enter);
-         C_Style : constant CuBit.UI.Button_Style :=
-           (if osSealPairPressing = 2 then CuBit.UI.Button_Pressed
-            elsif osSealPairHover = 2 or else osSealPairFocused = 0 then CuBit.UI.Button_Hot
-            else CuBit.UI.Button_Normal);
-         M_Style : constant CuBit.UI.Button_Style :=
-           (if osSealPairPressing = 3 then CuBit.UI.Button_Pressed
-            elsif osSealPairHover = 3 or else osSealPairFocused = 1 then CuBit.UI.Button_Hot
-            else CuBit.UI.Button_Normal);
-      begin
-         if not isEmpty (CR) then
-            Settings_Controls.Draw_Button_Frame (UC, (CR.x, CR.y, CR.w, CR.h), Th, C_Style);
             declare
-               Tot : constant Natural := CW + 8 + Esc_W;
-               SX  : constant Natural := CR.x + (if CR.w > Tot then (CR.w - Tot) / 2 else 8);
+               QR_X : constant Natural := (C.w - SEAL_QR_BOX) / 2;
+               QR_Y : constant Natural := SEAL_QR_Y;
+               M_X0 : constant Natural := QR_X + SEAL_QR_QUIET;
+               M_Y0 : constant Natural := QR_Y + SEAL_QR_QUIET;
             begin
-               drawUIText (SX, CR.y + (CR.h - Line_H) / 2, OS_Seal_Cancel_Text,
-                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-               Hints.Draw_Key
-                 (False, SX + CW + 8,
-                  CR.y + (if CR.h > Cap_H then (CR.h - Cap_H) / 2 else 0),
-                  UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Neutral);
+               CuBit.UI.Draw_Sunken_Box (UC, (QR_X, QR_Y, SEAL_QR_BOX, SEAL_QR_BOX), CuBit.UI.Color (C_WHITE), Th);
+               if osSealPairQROK then
+                  for Row in Auth_QR.Coord loop
+                     for Col in Auth_QR.Coord loop
+                        if osSealPairQR (Row, Col) then
+                           CuBit.UI.Fill_Rect
+                             (UC,
+                              (M_X0 + Col * SEAL_QR_SCALE,
+                               M_Y0 + Row * SEAL_QR_SCALE,
+                               SEAL_QR_SCALE, SEAL_QR_SCALE), 16#FF0F_172A#);
+                        end if;
+                     end loop;
+                  end loop;
+               else
+                  CuBit.UI.Draw_UI_Text_Transparent
+                    (UC, QR_X + 24, QR_Y + SEAL_QR_BOX / 2 - Line_H / 2, "QR unavailable", Th.muted);
+               end if;
             end;
-            if osSealPairFocused = 0 then
-               drawFocusRing (CR);
-            end if;
-         end if;
-         if not isEmpty (MR) then
-            Settings_Controls.Draw_Button_Frame (UC, (MR.x, MR.y, MR.w, MR.h), Th, M_Style);
-            if MR.h > 8 then
-               fillRect (MR.x + 4, MR.y + 4, 3, MR.h - 8, Green);
-            end if;
+
             declare
-               Tot : constant Natural := MW + 8 + Ent_W;
-               SX  : constant Natural := MR.x + (if MR.w > Tot then (MR.w - Tot) / 2 else 10);
+               Seed_Line : constant String := "Manual key: " & osSealFormattedSeed;
+               SW        : constant Natural := CuBit.UI.UI_Text_Width (Seed_Line);
+               SX        : constant Natural :=
+                 (if C.w > SW + 2 * SEAL_PAD_X then (C.w - SW) / 2 else SEAL_PAD_X);
             begin
-               drawUIText (SX, MR.y + (MR.h - Line_H) / 2, OS_Seal_Confirm_Text,
-                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-               Hints.Draw_Key
-                 (False, SX + MW + 8,
-                  MR.y + (if MR.h > Cap_H then (MR.h - Cap_H) / 2 else 0),
-                  UIK.Enter, Th, Shade => CuBit.UI.Keycaps.Accent);
+               CuBit.UI.Draw_UI_Text_Transparent (UC, SX, SEAL_SEED_Y, Seed_Line, Th.muted);
             end;
-            if osSealPairFocused = 1 then
-               drawFocusRing (MR);
-            end if;
+
+            declare
+               GAR   : constant Rect := osSealAlgoButtonRect;
+               Style : constant CuBit.UI.Button_Style :=
+                 (if osSealPairPressing = 1 then CuBit.UI.Button_Pressed
+                  elsif osSealPairHover = 1 then CuBit.UI.Button_Hot
+                  else CuBit.UI.Button_Normal);
+               Cap_W : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.A);
+            begin
+               if not isEmpty (GAR) and then GAR.x >= C.x and then GAR.y >= C.y then
+                  declare
+                     AR : constant CuBit.UI.Rect := (GAR.x - C.x, GAR.y - C.y, GAR.w, GAR.h);
+                  begin
+                     CuBit.UI.Draw_Button_Frame (UC, AR, Th, Style);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, AR.x + 12, AR.y + (AR.h - Line_H) / 2, osSealAlgoLabel, Th.text);
+                     if AR.w > Cap_W + 12 then
+                        CuBit.UI.Keycaps.Draw_Key
+                          (UC, AR.x + AR.w - Cap_W - 10,
+                           AR.y + (if AR.h > Cap_H then (AR.h - Cap_H) / 2 else 0),
+                           UIK.A, Th, Shade => CuBit.UI.Keycaps.Neutral);
+                     end if;
+                  end;
+               end if;
+            end;
+
+            drawOSSealStrip
+              (UC,
+               (SEAL_PAD_X, SEAL_PREV_Y, C.w - 2 * SEAL_PAD_X, SEAL_PREV_H),
+               Desktop_Trust_Domains.Pending_OS_Seal_Available,
+               Paired => True,
+               Label  => osSealPreviewLabel,
+               Secs   => Desktop_Trust_Domains.Pending_OS_Seal_Seconds_Left);
+
+            declare
+               GCR     : constant Rect := osSealCancelButtonRect;
+               GMR     : constant Rect := osSealConfirmButtonRect;
+               CW      : constant Natural := CuBit.UI.Emphasis_Text_Width (OS_Seal_Cancel_Text);
+               MW      : constant Natural := CuBit.UI.Emphasis_Text_Width (OS_Seal_Confirm_Text);
+               Esc_W   : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.Escape);
+               Ent_W   : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.Enter);
+               C_Style : constant CuBit.UI.Button_Style :=
+                 (if osSealPairPressing = 2 then CuBit.UI.Button_Pressed
+                  elsif osSealPairHover = 2 or else osSealPairFocused = 0 then CuBit.UI.Button_Hot
+                  else CuBit.UI.Button_Normal);
+               M_Style : constant CuBit.UI.Button_Style :=
+                 (if osSealPairPressing = 3 then CuBit.UI.Button_Pressed
+                  elsif osSealPairHover = 3 or else osSealPairFocused = 1 then CuBit.UI.Button_Hot
+                  else CuBit.UI.Button_Normal);
+            begin
+               if not isEmpty (GCR) and then GCR.x >= C.x and then GCR.y >= C.y then
+                  declare
+                     CR  : constant CuBit.UI.Rect := (GCR.x - C.x, GCR.y - C.y, GCR.w, GCR.h);
+                     Tot : constant Natural := CW + 8 + Esc_W;
+                     SX  : constant Natural := CR.x + (if CR.w > Tot then (CR.w - Tot) / 2 else 8);
+                  begin
+                     CuBit.UI.Draw_Button_Frame (UC, CR, Th, C_Style);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, SX, CR.y + (CR.h - Line_H) / 2, OS_Seal_Cancel_Text, Th.text);
+                     CuBit.UI.Keycaps.Draw_Key
+                       (UC, SX + CW + 8,
+                        CR.y + (if CR.h > Cap_H then (CR.h - Cap_H) / 2 else 0),
+                        UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Neutral);
+                     if osSealPairFocused = 0 then
+                        CuBit.UI.Draw_Focus_Ring (UC, CR, Th);
+                     end if;
+                  end;
+               end if;
+               if not isEmpty (GMR) and then GMR.x >= C.x and then GMR.y >= C.y then
+                  declare
+                     MR  : constant CuBit.UI.Rect := (GMR.x - C.x, GMR.y - C.y, GMR.w, GMR.h);
+                     Tot : constant Natural := MW + 8 + Ent_W;
+                     SX  : constant Natural := MR.x + (if MR.w > Tot then (MR.w - Tot) / 2 else 10);
+                  begin
+                     CuBit.UI.Draw_Button_Frame (UC, MR, Th, M_Style);
+                     if MR.h > 8 then
+                        CuBit.UI.Fill_Rect (UC, (MR.x + 4, MR.y + 4, 3, MR.h - 8), Green);
+                     end if;
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, SX, MR.y + (MR.h - Line_H) / 2, OS_Seal_Confirm_Text, Th.text);
+                     CuBit.UI.Keycaps.Draw_Key
+                       (UC, SX + MW + 8,
+                        MR.y + (if MR.h > Cap_H then (MR.h - Cap_H) / 2 else 0),
+                        UIK.Enter, Th, Shade => CuBit.UI.Keycaps.Accent);
+                     if osSealPairFocused = 1 then
+                        CuBit.UI.Draw_Focus_Ring (UC, MR, Th);
+                     end if;
+                  end;
+               end if;
+            end;
+            commitLayer (osSealLayer);
          end if;
-      end;
+      end if;
+      drawSoftShadow (C.x, C.y, C.w, C.h);
+      drawLayer (osSealLayer, C.x, C.y);
    end drawOSSealPairModal;
 
    ---------------------------------------------------------------------------
@@ -8443,7 +8961,7 @@ procedure main is
       C  : constant Rect := authorityModalCardRect;
       RW : constant Natural :=
         Natural'Max (118, uiTextWidth (AUTH_Refresh_Label, CuBit.Fonts.Sans_Semibold)
-                          + Hints.Key_Width (UIK.R) + 34);
+                          + CuBit.UI.Keycaps.Key_Width (UIK.R) + 34);
    begin
       if isEmpty (C) or else C.w <= 2 * AUTH_PAD_X + RW then
          return (others => 0);
@@ -8458,7 +8976,7 @@ procedure main is
       C  : constant Rect := authorityModalCardRect;
       CW : constant Natural :=
         Natural'Max (118, uiTextWidth (AUTH_Close_Label, CuBit.Fonts.Sans_Semibold)
-                          + Hints.Key_Width (UIK.Escape) + 34);
+                          + CuBit.UI.Keycaps.Key_Width (UIK.Escape) + 34);
    begin
       if isEmpty (C) or else C.w <= 2 * AUTH_PAD_X + CW then
          return (others => 0);
@@ -8470,12 +8988,10 @@ procedure main is
    end authorityCloseButtonRect;
 
    procedure drawAuthorityModal is
-      B      : constant Rect := primaryBounds;
       C      : constant Rect := authorityModalCardRect;
       Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
       Line_H : constant Natural := CuBit.Fonts.Line_Height;
-      Cap_H  : constant Natural := Hints.Cap_Height;
+      Cap_H  : constant Natural := CuBit.UI.Keycaps.Cap_Height;
       DomCol : constant Unsigned_32 :=
         (if authorityModalSnap.Accent_RGB /= 0
          then 16#FF00_0000# or authorityModalSnap.Accent_RGB
@@ -8485,6 +9001,9 @@ procedure main is
       Box_W  : Natural;
       Box_H  : Natural;
       Lbl_W  : constant Natural := 62;
+      Scale  : constant DG.UI_Scale := currentLayerScale;
+      UC     : CuBit.UI.Canvas;
+      OK     : Boolean;
 
       procedure Draw_W_Row (Idx : Natural; Tag_Label : String; Value : String) is
          RY   : constant Natural := Box_Y + 8 + Idx * AUTH_ROW_H;
@@ -8493,104 +9012,112 @@ procedure main is
            (if Box_X + Box_W > ValX + 10 then Box_X + Box_W - ValX - 10 else 0);
       begin
          if Tag_Label'Length > 0 then
-            drawUIText (Box_X + 10, RY + (AUTH_ROW_H - Line_H) / 2, Tag_Label,
-                        DomCol, Th.face, True, CuBit.Fonts.Sans_Semibold);
+            CuBit.UI.Draw_Emphasis_Text_Transparent
+              (UC, Box_X + 10, RY + (AUTH_ROW_H - Line_H) / 2, Tag_Label, CuBit.UI.Color (DomCol));
          end if;
-         drawUIText (ValX, RY + (AUTH_ROW_H - Line_H) / 2,
-                     fitText (Value, Room, CuBit.Fonts.Sans),
-                     Th.text, Th.face, True);
+         CuBit.UI.Draw_UI_Text_Transparent
+           (UC, ValX, RY + (AUTH_ROW_H - Line_H) / 2,
+            fitText (Value, Room, CuBit.Fonts.Sans), Th.text);
       end Draw_W_Row;
    begin
       if not authorityModalOpen or else isEmpty (C) or else Desktop_Trust_Domains.Is_Locked then
+         releaseLayer (authorityLayer);
          return;
       end if;
-      --  Keep the live desktop and inspected window visible behind the
-      --  shadowed 3D-beveled Authority Inspector modal.
-      drawDappledShadow (C.x, C.y, C.w, C.h);
-      fillRect (C.x, C.y, C.w, C.h, Th.panel);
-      Settings_Controls.Stroke_Raised (UC, (C.x, C.y, C.w, C.h), Th);
-      --  Zone-accented gradient title bar with shield icon.
-      settingsGradient
-        (UC, (C.x + 2, C.y + 2, C.w - 4, AUTH_TITLE_H - 2),
-         blendColor (DomCol, Th.activeTitleTop, 45),
-         blendColor (DomCol, Th.activeTitleBottom, 35));
-      fillRect (C.x + 2, C.y + 2, C.w - 4, 3, DomCol);
-      drawDomainShield (C.x + 12, C.y + (AUTH_TITLE_H - 11) / 2, Th.selectionText);
-      drawUIText
-        (C.x + 30, C.y + (AUTH_TITLE_H - Line_H) / 2,
-         fitText ("Effective Authority - " & authZoneName & " Zone",
-                  (if C.w > 44 then C.w - 44 else 0), CuBit.Fonts.Sans_Semibold),
-         Th.selectionText, DomCol, True, CuBit.Fonts.Sans_Semibold);
-
-      --  Sunken 5-W panel (WHO / WHERE / WHEN / WHAT / WHY).
-      Box_X := C.x + AUTH_PAD_X;
-      Box_Y := C.y + AUTH_TITLE_H + 10;
-      Box_W := (if C.w > 2 * AUTH_PAD_X then C.w - 2 * AUTH_PAD_X else 0);
-      Box_H := 7 * AUTH_ROW_H + 16;
-      if Box_W > 8 then
-         fillRect (Box_X, Box_Y, Box_W, Box_H, Th.face);
-         Settings_Controls.Stroke_Sunken (UC, (Box_X, Box_Y, Box_W, Box_H), Th);
-         Draw_W_Row (0, "WHO",   authWhoLine);
-         Draw_W_Row (1, "WHERE", authWhereLine);
-         Draw_W_Row (2, "WHEN",  authWhenLine);
-         Draw_W_Row (3, "WHAT",  authWhatNetLine);
-         Draw_W_Row (4, "",      authWhatBrokersLine);
-         Draw_W_Row (5, "",      authWhatFSLine);
-         Draw_W_Row (6, "WHY",   authWhyLine);
+      if not passSees (inflateRect (C, 8)) then
+         return;
       end if;
+      if not Desktop_Layer.Matches (authorityLayer, C.w, C.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (authorityLayer) /= sceneDrawEpoch
+      then
+         Desktop_Layer.Begin_Draw (authorityLayer, C.w, C.h, Scale, UC, OK);
+         if OK then
+            drawCanvasRaisedPanel (UC, (0, 0, C.w, C.h), Th);
+            CuBit.UI.Fill_Vertical_Gradient
+              (UC, (2, 2, C.w - 4, AUTH_TITLE_H - 2),
+               CuBit.UI.Color (blendColor (DomCol, Unsigned_32 (Th.activeTitleTop), 45)),
+               CuBit.UI.Color (blendColor (DomCol, Unsigned_32 (Th.activeTitleBottom), 35)));
+            CuBit.UI.Fill_Rect (UC, (2, 2, C.w - 4, 3), CuBit.UI.Color (DomCol));
+            drawCanvasDomainShield (UC, 12, (AUTH_TITLE_H - 11) / 2, Unsigned_32 (Th.selectionText));
+            CuBit.UI.Draw_Emphasis_Text_Transparent
+              (UC, 30, (AUTH_TITLE_H - Line_H) / 2,
+               fitText ("Effective Authority - " & authZoneName & " Zone",
+                        (if C.w > 44 then C.w - 44 else 0), CuBit.Fonts.Sans_Semibold),
+               Th.selectionText);
 
-      --  Raised 3D Refresh [R] and Close [Esc] buttons.
-      declare
-         RR      : constant Rect := authorityRefreshButtonRect;
-         CR      : constant Rect := authorityCloseButtonRect;
-         RW      : constant Natural := uiTextWidth (AUTH_Refresh_Label, CuBit.Fonts.Sans_Semibold);
-         CW      : constant Natural := uiTextWidth (AUTH_Close_Label, CuBit.Fonts.Sans_Semibold);
-         R_Key_W : constant Natural := Hints.Key_Width (UIK.R);
-         E_Key_W : constant Natural := Hints.Key_Width (UIK.Escape);
-         R_Style : constant CuBit.UI.Button_Style :=
-           (if authorityModalPressing = 1 then CuBit.UI.Button_Pressed
-            elsif authorityModalHover = 1 or else authorityModalFocused = 1 then CuBit.UI.Button_Hot
-            else CuBit.UI.Button_Normal);
-         C_Style : constant CuBit.UI.Button_Style :=
-           (if authorityModalPressing = 2 then CuBit.UI.Button_Pressed
-            elsif authorityModalHover = 2 or else authorityModalFocused = 0 then CuBit.UI.Button_Hot
-            else CuBit.UI.Button_Normal);
-      begin
-         if not isEmpty (RR) then
-            Settings_Controls.Draw_Button_Frame (UC, (RR.x, RR.y, RR.w, RR.h), Th, R_Style);
-            declare
-               Tot : constant Natural := RW + 8 + R_Key_W;
-               SX  : constant Natural := RR.x + (if RR.w > Tot then (RR.w - Tot) / 2 else 8);
-            begin
-               drawUIText (SX, RR.y + (RR.h - Line_H) / 2, AUTH_Refresh_Label,
-                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-               Hints.Draw_Key
-                 (False, SX + RW + 8,
-                  RR.y + (if RR.h > Cap_H then (RR.h - Cap_H) / 2 else 0),
-                  UIK.R, Th, Shade => CuBit.UI.Keycaps.Neutral);
-            end;
-            if authorityModalFocused = 1 then
-               drawFocusRing (RR);
+            Box_X := AUTH_PAD_X;
+            Box_Y := AUTH_TITLE_H + 10;
+            Box_W := (if C.w > 2 * AUTH_PAD_X then C.w - 2 * AUTH_PAD_X else 0);
+            Box_H := 7 * AUTH_ROW_H + 16;
+            if Box_W > 8 then
+               CuBit.UI.Draw_Sunken_Box (UC, (Box_X, Box_Y, Box_W, Box_H), Th.face, Th);
+               Draw_W_Row (0, "WHO",   authWhoLine);
+               Draw_W_Row (1, "WHERE", authWhereLine);
+               Draw_W_Row (2, "WHEN",  authWhenLine);
+               Draw_W_Row (3, "WHAT",  authWhatNetLine);
+               Draw_W_Row (4, "",      authWhatBrokersLine);
+               Draw_W_Row (5, "",      authWhatFSLine);
+               Draw_W_Row (6, "WHY",   authWhyLine);
             end if;
-         end if;
-         if not isEmpty (CR) then
-            Settings_Controls.Draw_Button_Frame (UC, (CR.x, CR.y, CR.w, CR.h), Th, C_Style);
+
             declare
-               Tot : constant Natural := CW + 8 + E_Key_W;
-               SX  : constant Natural := CR.x + (if CR.w > Tot then (CR.w - Tot) / 2 else 8);
+               GRR     : constant Rect := authorityRefreshButtonRect;
+               GCR     : constant Rect := authorityCloseButtonRect;
+               RW      : constant Natural := CuBit.UI.Emphasis_Text_Width (AUTH_Refresh_Label);
+               CW      : constant Natural := CuBit.UI.Emphasis_Text_Width (AUTH_Close_Label);
+               R_Key_W : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.R);
+               E_Key_W : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.Escape);
+               R_Style : constant CuBit.UI.Button_Style :=
+                 (if authorityModalPressing = 1 then CuBit.UI.Button_Pressed
+                  elsif authorityModalHover = 1 or else authorityModalFocused = 1 then CuBit.UI.Button_Hot
+                  else CuBit.UI.Button_Normal);
+               C_Style : constant CuBit.UI.Button_Style :=
+                 (if authorityModalPressing = 2 then CuBit.UI.Button_Pressed
+                  elsif authorityModalHover = 2 or else authorityModalFocused = 0 then CuBit.UI.Button_Hot
+                  else CuBit.UI.Button_Normal);
             begin
-               drawUIText (SX, CR.y + (CR.h - Line_H) / 2, AUTH_Close_Label,
-                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-               Hints.Draw_Key
-                 (False, SX + CW + 8,
-                  CR.y + (if CR.h > Cap_H then (CR.h - Cap_H) / 2 else 0),
-                  UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Accent);
+               if not isEmpty (GRR) and then GRR.x >= C.x and then GRR.y >= C.y then
+                  declare
+                     RR  : constant CuBit.UI.Rect := (GRR.x - C.x, GRR.y - C.y, GRR.w, GRR.h);
+                     Tot : constant Natural := RW + 8 + R_Key_W;
+                     SX  : constant Natural := RR.x + (if RR.w > Tot then (RR.w - Tot) / 2 else 8);
+                  begin
+                     CuBit.UI.Draw_Button_Frame (UC, RR, Th, R_Style);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, SX, RR.y + (RR.h - Line_H) / 2, AUTH_Refresh_Label, Th.text);
+                     CuBit.UI.Keycaps.Draw_Key
+                       (UC, SX + RW + 8,
+                        RR.y + (if RR.h > Cap_H then (RR.h - Cap_H) / 2 else 0),
+                        UIK.R, Th, Shade => CuBit.UI.Keycaps.Neutral);
+                     if authorityModalFocused = 1 then
+                        CuBit.UI.Draw_Focus_Ring (UC, RR, Th);
+                     end if;
+                  end;
+               end if;
+               if not isEmpty (GCR) and then GCR.x >= C.x and then GCR.y >= C.y then
+                  declare
+                     CR  : constant CuBit.UI.Rect := (GCR.x - C.x, GCR.y - C.y, GCR.w, GCR.h);
+                     Tot : constant Natural := CW + 8 + E_Key_W;
+                     SX  : constant Natural := CR.x + (if CR.w > Tot then (CR.w - Tot) / 2 else 8);
+                  begin
+                     CuBit.UI.Draw_Button_Frame (UC, CR, Th, C_Style);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, SX, CR.y + (CR.h - Line_H) / 2, AUTH_Close_Label, Th.text);
+                     CuBit.UI.Keycaps.Draw_Key
+                       (UC, SX + CW + 8,
+                        CR.y + (if CR.h > Cap_H then (CR.h - Cap_H) / 2 else 0),
+                        UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Accent);
+                     if authorityModalFocused = 0 then
+                        CuBit.UI.Draw_Focus_Ring (UC, CR, Th);
+                     end if;
+                  end;
+               end if;
             end;
-            if authorityModalFocused = 0 then
-               drawFocusRing (CR);
-            end if;
+            commitLayer (authorityLayer);
          end if;
-      end;
+      end if;
+      drawSoftShadow (C.x, C.y, C.w, C.h);
+      drawLayer (authorityLayer, C.x, C.y);
    end drawAuthorityModal;
 
    ---------------------------------------------------------------------------
@@ -8628,11 +9155,11 @@ procedure main is
      (Natural'Max
         (132,
          uiTextWidth (Agent_Deny_Text, CuBit.Fonts.Sans_Semibold)
-         + Hints.Key_Width (UIK.Escape) + 34));
+         + CuBit.UI.Keycaps.Key_Width (UIK.Escape) + 34));
 
    function agentApproveMinWidth return Natural is
      (uiTextWidth (Agent_Approve_Text, CuBit.Fonts.Sans_Semibold)
-      + Hints.Key_Width (UIK.Enter) + 38);
+      + CuBit.UI.Keycaps.Key_Width (UIK.Enter) + 38);
 
    function agentConsentCardRect return Rect is
       B : constant Rect := primaryBounds;
@@ -8646,11 +9173,11 @@ procedure main is
            Natural'Max
              (Natural'Max (uiTextWidth (Agent_Row_3_Text), uiTextWidth (Agent_Row_4_Text)),
               uiTextWidth (Agent_Row_5_Text)));
-      Digit_Cap_W : constant Natural := Hints.Key_Width (UIK.Digit_1);
+      Digit_Cap_W : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.Digit_1);
       Rows_W  : constant Natural := 2 * AGENT_PAD_X + 28 + Rows_Text_W + 14 + Digit_Cap_W + 8;
       Life_W  : constant Natural :=
         2 * AGENT_PAD_X + 12 + uiTextWidth (agentLifetimeLine, CuBit.Fonts.Sans_Semibold)
-        + 14 + Hints.Key_Width (UIK.T) + 12;
+        + 14 + CuBit.UI.Keycaps.Key_Width (UIK.T) + 12;
       Btns_W  : constant Natural :=
         2 * AGENT_PAD_X + agentDenyButtonWidth + 12 + agentApproveMinWidth;
       Seal_W  : constant Natural :=
@@ -8734,8 +9261,8 @@ procedure main is
       baseX : constant Natural := (if isEmpty (seatR) then statusRect.x else seatR.x);
       lbl   : constant String :=
         Desktop_Agent_Consent.Pill_Text & "  |  " & agentPillActionLabel & "  |  Wipe";
-      cw    : constant Natural := 14 + uiTextWidth (lbl, CuBit.Fonts.Sans_Semibold) + 16;
-      ch    : constant Natural := 24;
+      cw    : constant Natural := 14 + uiTextWidth (lbl, CuBit.Fonts.Sans_Semibold) + 18;
+      ch    : constant Natural := DBS.Button_Height;
    begin
       if not Desktop_Agent_Consent.Pill_Visible or else baseX <= primaryBounds.x + cw + 96 then
          return (others => 0);
@@ -8827,8 +9354,8 @@ procedure main is
          return (others => 0);
       end if;
       declare
-         cw : constant Natural := (if chipShield then 13 else 0) + textW + 16;
-         ch : constant Natural := 24;
+         cw : constant Natural := (if chipShield then 13 else 0) + textW + 18;
+         ch : constant Natural := DBS.Button_Height;
       begin
          if chipRightX <= primaryBounds.x + cw + 120 then
             return (others => 0);
@@ -8868,17 +9395,19 @@ procedure main is
    end rightTrayRect;
 
    procedure drawAgentConsentCard is
-      C      : constant Rect := agentConsentCardRect;
-      Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-      UC     : constant CuBit.UI.Canvas := desktopUICanvas;
-      Violet : constant Unsigned_32 := 16#FF7C_3AED#;
-      VioletDark : constant Unsigned_32 := 16#FF4C_1D95#;
-      Amber  : constant Unsigned_32 := 16#FFD9_7706#;
-      Line_H : constant Natural := CuBit.Fonts.Line_Height;
-      Cap_H  : constant Natural := Hints.Cap_Height;
+      C          : constant Rect := agentConsentCardRect;
+      Th         : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Violet     : constant CuBit.UI.Color := 16#FF7C_3AED#;
+      VioletDark : constant CuBit.UI.Color := 16#FF4C_1D95#;
+      Amber      : constant CuBit.UI.Color := 16#FFD9_7706#;
+      Line_H     : constant Natural := CuBit.Fonts.Line_Height;
+      Cap_H      : constant Natural := CuBit.UI.Keycaps.Cap_Height;
+      Scale      : constant DG.UI_Scale := currentLayerScale;
+      UC         : CuBit.UI.Canvas;
+      OK         : Boolean;
       use type Desktop_Agent_Consent.Scope_Mask;
-      Req    : constant Desktop_Agent_Consent.Scope_Mask := Desktop_Agent_Consent.Requested_Scopes;
-      Chk    : constant Desktop_Agent_Consent.Scope_Mask := Desktop_Agent_Consent.Checked_Scopes;
+      Req        : constant Desktop_Agent_Consent.Scope_Mask := Desktop_Agent_Consent.Requested_Scopes;
+      Chk        : constant Desktop_Agent_Consent.Scope_Mask := Desktop_Agent_Consent.Checked_Scopes;
 
       procedure Draw_Scope_Row
         (Row      : Positive;
@@ -8886,29 +9415,32 @@ procedure main is
          Key_Hint : UIK.Key;
          Text     : String;
          Warn     : Boolean := False) is
-         R      : constant Rect := agentCheckboxRect (Row);
+         GR     : constant Rect := agentCheckboxRect (Row);
          Asked  : constant Boolean := (Req and Bit) /= Desktop_Agent_Consent.Scope_None;
          On     : constant Boolean := (Chk and Bit) /= Desktop_Agent_Consent.Scope_None;
-         Box_Y  : constant Natural := R.y + (if R.h > 16 then (R.h - 16) / 2 else 0);
-         RowBg  : constant Unsigned_32 :=
-           (if On and Warn then blendColor (Amber, Th.panel, 22) else Th.panel);
-         TxtCol : constant Unsigned_32 := (if Asked then Th.text else Th.muted);
-         Cap_W  : constant Natural := Hints.Key_Width (Key_Hint);
+         RowBg  : constant CuBit.UI.Color :=
+           (if On and Warn
+            then CuBit.UI.Color (blendColor (Unsigned_32 (Amber), Unsigned_32 (Th.panel), 22))
+            else Th.panel);
+         TxtCol : constant CuBit.UI.Color := (if Asked then Th.text else Th.muted);
+         Cap_W  : constant Natural := CuBit.UI.Keycaps.Key_Width (Key_Hint);
+         R      : CuBit.UI.Rect;
+         Box_Y  : Natural;
       begin
-         if isEmpty (R) then
+         if isEmpty (GR) or else GR.x < C.x or else GR.y < C.y then
             return;
          end if;
-         fillRect (R.x, R.y, R.w, R.h, RowBg);
-         --  Sunken 3D checkbox well matching CuBit toolkit style.
-         fillRect (R.x + 4, Box_Y, 16, 16, (if Asked then Th.field else Th.face));
-         Settings_Controls.Stroke_Sunken (UC, (R.x + 4, Box_Y, 16, 16), Th);
+         R := (GR.x - C.x, GR.y - C.y, GR.w, GR.h);
+         Box_Y := R.y + (if R.h > 16 then (R.h - 16) / 2 else 0);
+         CuBit.UI.Fill_Rect (UC, R, RowBg);
+         CuBit.UI.Draw_Sunken_Box (UC, (R.x + 4, Box_Y, 16, 16), (if Asked then Th.field else Th.face), Th);
          if On then
-            fillRect (R.x + 8, Box_Y + 4, 8, 8, (if Warn then Amber else Violet));
+            CuBit.UI.Fill_Rect (UC, (R.x + 8, Box_Y + 4, 8, 8), (if Warn then Amber else Violet));
          end if;
-         drawUIText (R.x + 26, R.y + (R.h - Line_H) / 2, Text, TxtCol, RowBg, True);
+         CuBit.UI.Draw_UI_Text_Transparent (UC, R.x + 26, R.y + (R.h - Line_H) / 2, Text, TxtCol);
          if R.w > Cap_W + 8 then
-            Hints.Draw_Key
-              (False, R.x + R.w - Cap_W - 4,
+            CuBit.UI.Keycaps.Draw_Key
+              (UC, R.x + R.w - Cap_W - 4,
                R.y + (if R.h > Cap_H then (R.h - Cap_H) / 2 else 0),
                Key_Hint, Th,
                Shade => (if On and Warn then CuBit.UI.Keycaps.Danger
@@ -8919,113 +9451,128 @@ procedure main is
       end Draw_Scope_Row;
    begin
       if isEmpty (C) or else Desktop_Trust_Domains.Is_Locked then
+         releaseLayer (agentConsentLayer);
          return;
       end if;
-      drawDappledShadow (C.x, C.y, C.w, C.h);
-      fillRect (C.x, C.y, C.w, C.h, Th.panel);
-      Settings_Controls.Stroke_Raised (UC, (C.x, C.y, C.w, C.h), Th);
-      --  Violet gradient title bar for Autonomous Agent consent.
-      settingsGradient (UC, (C.x + 2, C.y + 2, C.w - 4, AGENT_TITLE_H - 2), Violet, VioletDark);
-      drawDomainShield (C.x + 14, C.y + (AGENT_TITLE_H - 11) / 2, Th.selectionText);
-      drawUIText (C.x + 32, C.y + (AGENT_TITLE_H - Line_H) / 2, Agent_Title_Text,
-                  Th.selectionText, Violet, True, CuBit.Fonts.Sans_Semibold);
-      drawUIText (C.x + AGENT_PAD_X, C.y + AGENT_SUB_Y, agentPeerSubtitle,
-                  Th.muted, Th.panel, True);
-      fillRect (C.x + AGENT_PAD_X, C.y + AGENT_ROWS_Y - 8, C.w - 2 * AGENT_PAD_X, 1, Th.shadow);
-      fillRect (C.x + AGENT_PAD_X, C.y + AGENT_ROWS_Y - 7, C.w - 2 * AGENT_PAD_X, 1, Th.highlight);
+      if not passSees (inflateRect (C, 8)) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (agentConsentLayer, C.w, C.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (agentConsentLayer) /= sceneDrawEpoch
+      then
+         Desktop_Layer.Begin_Draw (agentConsentLayer, C.w, C.h, Scale, UC, OK);
+         if OK then
+            drawCanvasRaisedPanel (UC, (0, 0, C.w, C.h), Th);
+            CuBit.UI.Fill_Vertical_Gradient
+              (UC, (2, 2, C.w - 4, AGENT_TITLE_H - 2), Violet, VioletDark);
+            drawCanvasDomainShield (UC, 14, (AGENT_TITLE_H - 11) / 2, Unsigned_32 (Th.selectionText));
+            CuBit.UI.Draw_Emphasis_Text_Transparent
+              (UC, 32, (AGENT_TITLE_H - Line_H) / 2, Agent_Title_Text, Th.selectionText);
+            CuBit.UI.Draw_UI_Text_Transparent (UC, AGENT_PAD_X, AGENT_SUB_Y, agentPeerSubtitle, Th.muted);
+            CuBit.UI.Fill_Rect (UC, (AGENT_PAD_X, AGENT_ROWS_Y - 8, C.w - 2 * AGENT_PAD_X, 1), Th.shadow);
+            CuBit.UI.Fill_Rect (UC, (AGENT_PAD_X, AGENT_ROWS_Y - 7, C.w - 2 * AGENT_PAD_X, 1), Th.highlight);
 
-      Draw_Scope_Row (1, Desktop_Agent_Consent.Scope_Build_Test, UIK.Digit_1, Agent_Row_1_Text);
-      Draw_Scope_Row (2, Desktop_Agent_Consent.Scope_Upgrade_Apps, UIK.Digit_2, Agent_Row_2_Text);
-      Draw_Scope_Row (3, Desktop_Agent_Consent.Scope_Capture_Screen, UIK.Digit_3, Agent_Row_3_Text);
-      Draw_Scope_Row (4, Desktop_Agent_Consent.Scope_Network_LAN, UIK.Digit_4, Agent_Row_4_Text);
-      Draw_Scope_Row (5, Desktop_Agent_Consent.Scope_Read_Personal, UIK.Digit_5, Agent_Row_5_Text,
-                      Warn => True);
+            Draw_Scope_Row (1, Desktop_Agent_Consent.Scope_Build_Test, UIK.Digit_1, Agent_Row_1_Text);
+            Draw_Scope_Row (2, Desktop_Agent_Consent.Scope_Upgrade_Apps, UIK.Digit_2, Agent_Row_2_Text);
+            Draw_Scope_Row (3, Desktop_Agent_Consent.Scope_Capture_Screen, UIK.Digit_3, Agent_Row_3_Text);
+            Draw_Scope_Row (4, Desktop_Agent_Consent.Scope_Network_LAN, UIK.Digit_4, Agent_Row_4_Text);
+            Draw_Scope_Row (5, Desktop_Agent_Consent.Scope_Read_Personal, UIK.Digit_5, Agent_Row_5_Text,
+                            Warn => True);
 
-      declare
-         LR    : constant Rect := agentLifetimeRect;
-         Style : constant CuBit.UI.Button_Style :=
-           (if consentPressing = 1 then CuBit.UI.Button_Pressed
-            elsif consentHover = 1 then CuBit.UI.Button_Hot
-            else CuBit.UI.Button_Normal);
-         Cap_W : constant Natural := Hints.Key_Width (UIK.T);
-      begin
-         if not isEmpty (LR) then
-            Settings_Controls.Draw_Button_Frame (UC, (LR.x, LR.y, LR.w, LR.h), Th, Style);
-            drawUIText (LR.x + 12, LR.y + (LR.h - Line_H) / 2,
-                        agentLifetimeLine, Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-            if LR.w > Cap_W + 12 then
-               Hints.Draw_Key
-                 (False, LR.x + LR.w - Cap_W - 10,
-                  LR.y + (if LR.h > Cap_H then (LR.h - Cap_H) / 2 else 0),
-                  UIK.T, Th, Shade => CuBit.UI.Keycaps.Neutral);
-            end if;
-         end if;
-      end;
-
-      declare
-         DR       : constant Rect := agentDenyButtonRect;
-         AR       : constant Rect := agentApproveButtonRect;
-         DW       : constant Natural := uiTextWidth (Agent_Deny_Text, CuBit.Fonts.Sans_Semibold);
-         AW       : constant Natural := uiTextWidth (Agent_Approve_Text, CuBit.Fonts.Sans_Semibold);
-         Esc_W    : constant Natural := Hints.Key_Width (UIK.Escape);
-         Ent_W    : constant Natural := Hints.Key_Width (UIK.Enter);
-         D_Style  : constant CuBit.UI.Button_Style :=
-           (if consentPressing = 2 then CuBit.UI.Button_Pressed
-            elsif consentHover = 2 or else consentFocused = 0 then CuBit.UI.Button_Hot
-            else CuBit.UI.Button_Normal);
-         A_Style  : constant CuBit.UI.Button_Style :=
-           (if consentPressing = 3 then CuBit.UI.Button_Pressed
-            elsif consentHover = 3 or else consentFocused = 1 then CuBit.UI.Button_Hot
-            else CuBit.UI.Button_Normal);
-         D_Tot    : constant Natural := DW + 8 + Esc_W;
-         A_Tot    : constant Natural := AW + 8 + Ent_W;
-      begin
-         if not isEmpty (DR) then
-            Settings_Controls.Draw_Button_Frame (UC, (DR.x, DR.y, DR.w, DR.h), Th, D_Style);
             declare
-               SX : constant Natural := DR.x + (if DR.w > D_Tot then (DR.w - D_Tot) / 2 else 8);
+               GLR   : constant Rect := agentLifetimeRect;
+               Style : constant CuBit.UI.Button_Style :=
+                 (if consentPressing = 1 then CuBit.UI.Button_Pressed
+                  elsif consentHover = 1 then CuBit.UI.Button_Hot
+                  else CuBit.UI.Button_Normal);
+               Cap_W : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.T);
             begin
-               drawUIText (SX, DR.y + (DR.h - Line_H) / 2, Agent_Deny_Text,
-                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-               Hints.Draw_Key
-                 (False, SX + DW + 8,
-                  DR.y + (if DR.h > Cap_H then (DR.h - Cap_H) / 2 else 0),
-                  UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Neutral);
+               if not isEmpty (GLR) and then GLR.x >= C.x and then GLR.y >= C.y then
+                  declare
+                     LR : constant CuBit.UI.Rect := (GLR.x - C.x, GLR.y - C.y, GLR.w, GLR.h);
+                  begin
+                     CuBit.UI.Draw_Button_Frame (UC, LR, Th, Style);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, LR.x + 12, LR.y + (LR.h - Line_H) / 2, agentLifetimeLine, Th.text);
+                     if LR.w > Cap_W + 12 then
+                        CuBit.UI.Keycaps.Draw_Key
+                          (UC, LR.x + LR.w - Cap_W - 10,
+                           LR.y + (if LR.h > Cap_H then (LR.h - Cap_H) / 2 else 0),
+                           UIK.T, Th, Shade => CuBit.UI.Keycaps.Neutral);
+                     end if;
+                  end;
+               end if;
             end;
-            if consentFocused = 0 then
-               drawFocusRing (DR);
-            end if;
-         end if;
-         if not isEmpty (AR) then
-            Settings_Controls.Draw_Button_Frame (UC, (AR.x, AR.y, AR.w, AR.h), Th, A_Style);
-            if AR.h > 8 then
-               fillRect (AR.x + 4, AR.y + 4, 3, AR.h - 8, Violet);
-            end if;
+
             declare
-               SX : constant Natural := AR.x + (if AR.w > A_Tot then (AR.w - A_Tot) / 2 else 10);
+               GDR      : constant Rect := agentDenyButtonRect;
+               GAR      : constant Rect := agentApproveButtonRect;
+               DW       : constant Natural := CuBit.UI.Emphasis_Text_Width (Agent_Deny_Text);
+               AW       : constant Natural := CuBit.UI.Emphasis_Text_Width (Agent_Approve_Text);
+               Esc_W    : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.Escape);
+               Ent_W    : constant Natural := CuBit.UI.Keycaps.Key_Width (UIK.Enter);
+               D_Style  : constant CuBit.UI.Button_Style :=
+                 (if consentPressing = 2 then CuBit.UI.Button_Pressed
+                  elsif consentHover = 2 or else consentFocused = 0 then CuBit.UI.Button_Hot
+                  else CuBit.UI.Button_Normal);
+               A_Style  : constant CuBit.UI.Button_Style :=
+                 (if consentPressing = 3 then CuBit.UI.Button_Pressed
+                  elsif consentHover = 3 or else consentFocused = 1 then CuBit.UI.Button_Hot
+                  else CuBit.UI.Button_Normal);
+               D_Tot    : constant Natural := DW + 8 + Esc_W;
+               A_Tot    : constant Natural := AW + 8 + Ent_W;
             begin
-               drawUIText (SX, AR.y + (AR.h - Line_H) / 2, Agent_Approve_Text,
-                           Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-               Hints.Draw_Key
-                 (False, SX + AW + 8,
-                  AR.y + (if AR.h > Cap_H then (AR.h - Cap_H) / 2 else 0),
-                  UIK.Enter, Th, Shade => CuBit.UI.Keycaps.Accent);
+               if not isEmpty (GDR) and then GDR.x >= C.x and then GDR.y >= C.y then
+                  declare
+                     DR : constant CuBit.UI.Rect := (GDR.x - C.x, GDR.y - C.y, GDR.w, GDR.h);
+                     SX : constant Natural := DR.x + (if DR.w > D_Tot then (DR.w - D_Tot) / 2 else 8);
+                  begin
+                     CuBit.UI.Draw_Button_Frame (UC, DR, Th, D_Style);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, SX, DR.y + (DR.h - Line_H) / 2, Agent_Deny_Text, Th.text);
+                     CuBit.UI.Keycaps.Draw_Key
+                       (UC, SX + DW + 8,
+                        DR.y + (if DR.h > Cap_H then (DR.h - Cap_H) / 2 else 0),
+                        UIK.Escape, Th, Shade => CuBit.UI.Keycaps.Neutral);
+                     if consentFocused = 0 then
+                        CuBit.UI.Draw_Focus_Ring (UC, DR, Th);
+                     end if;
+                  end;
+               end if;
+               if not isEmpty (GAR) and then GAR.x >= C.x and then GAR.y >= C.y then
+                  declare
+                     AR : constant CuBit.UI.Rect := (GAR.x - C.x, GAR.y - C.y, GAR.w, GAR.h);
+                     SX : constant Natural := AR.x + (if AR.w > A_Tot then (AR.w - A_Tot) / 2 else 10);
+                  begin
+                     CuBit.UI.Draw_Button_Frame (UC, AR, Th, A_Style);
+                     if AR.h > 8 then
+                        CuBit.UI.Fill_Rect (UC, (AR.x + 4, AR.y + 4, 3, AR.h - 8), Violet);
+                     end if;
+                     CuBit.UI.Draw_Emphasis_Text_Transparent
+                       (UC, SX, AR.y + (AR.h - Line_H) / 2, Agent_Approve_Text, Th.text);
+                     CuBit.UI.Keycaps.Draw_Key
+                       (UC, SX + AW + 8,
+                        AR.y + (if AR.h > Cap_H then (AR.h - Cap_H) / 2 else 0),
+                        UIK.Enter, Th, Shade => CuBit.UI.Keycaps.Accent);
+                     if consentFocused = 1 then
+                        CuBit.UI.Draw_Focus_Ring (UC, AR, Th);
+                     end if;
+                  end;
+               end if;
             end;
-            if consentFocused = 1 then
-               drawFocusRing (AR);
-            end if;
+
+            drawOSSealStrip
+              (UC,
+               (AGENT_PAD_X, AGENT_SEAL_Y, C.w - 2 * AGENT_PAD_X, GREETER_SEAL_H),
+               Desktop_Trust_Domains.OS_Verify_Available,
+               Desktop_Trust_Domains.OS_Verify_Paired,
+               greeterOSVerifyText,
+               Desktop_Trust_Domains.OS_Verify_Seconds_Left);
+            commitLayer (agentConsentLayer);
          end if;
-      end;
-      --  Live OS -> User Reverse-TOTP verification strip on Agent Consent Card.
-      drawOSSealStrip
-        ((x => C.x + AGENT_PAD_X,
-          y => C.y + AGENT_SEAL_Y,
-          w => C.w - 2 * AGENT_PAD_X,
-          h => GREETER_SEAL_H),
-         Desktop_Trust_Domains.OS_Verify_Available,
-         Desktop_Trust_Domains.OS_Verify_Paired,
-         greeterOSVerifyText,
-         Desktop_Trust_Domains.OS_Verify_Seconds_Left);
+      end if;
+      drawSoftShadow (C.x, C.y, C.w, C.h);
+      drawLayer (agentConsentLayer, C.x, C.y);
    end drawAgentConsentCard;
 
    --  The Apps menu's rows (or, with a category open, its entries) as
@@ -9059,41 +9606,51 @@ procedure main is
    end logMenuGeometry;
 
    procedure drawLaunchMenu is
-      r : constant Rect := launchMenuRect;
+      r     : constant Rect := launchMenuRect;
+      Scale : constant DG.UI_Scale := currentLayerScale;
 
       procedure drawRow
-         (item     : Rect;
-          selected : Boolean;
-          icon     : Desktop_Icons.Icon_ID;
-          label    : String;
-          fg       : Unsigned_32;
-          arrow    : Boolean;
-          open     : Boolean := False)
+        (UC       : CuBit.UI.Canvas;
+         Ox, Oy   : Natural;
+         gitem    : Rect;
+         selected : Boolean;
+         icon     : Desktop_Icons.Icon_ID;
+         label    : String;
+         fg       : Unsigned_32;
+         arrow    : Boolean;
+         open     : Boolean := False)
       is
-         --  A category whose submenu is open while the keyboard is in that
-         --  submenu: the Deskbar's active look (as the Apps button).
          D : constant DBS.Palette := deskbarColors;
          bg : constant Unsigned_32 :=
            (if selected then C_ACCENT elsif open then D.Active else C_PANEL);
-         textColor : constant Unsigned_32 :=
-           (if selected then C_WHITE elsif open then D.Active_Text else fg);
+         textColor : constant CuBit.UI.Color :=
+           CuBit.UI.Color (if selected then C_WHITE elsif open then D.Active_Text else fg);
       begin
-         if isEmpty (item) then
+         if isEmpty (gitem) or else gitem.x < Ox or else gitem.y < Oy then
             return;
          end if;
-         if selected or else open then
-            fillRect (item.x, item.y, item.w, item.h, bg);
-         end if;
-         drawIcon (icon, item.x + 8, item.y + (item.h - Desktop_Icons.ICON_SIZE) / 2, bg);
-         drawUIText (item.x + 40, item.y + (item.h - CuBit.Fonts.Line_Height) / 2, label, textColor, bg);
-         if arrow and then item.w > 24 then
-            drawUIText (item.x + item.w - 18, item.y + (item.h - CuBit.Fonts.Line_Height) / 2, ">",
-                        textColor, bg);
-         end if;
+         declare
+            item : constant CuBit.UI.Rect := (gitem.x - Ox, gitem.y - Oy, gitem.w, gitem.h);
+         begin
+            if selected or else open then
+               CuBit.UI.Fill_Rect (UC, item, CuBit.UI.Color (bg));
+            end if;
+            Desktop_Canvas_Icons.Draw
+              (UC, icon, item.x + 8, item.y + (item.h - Desktop_Icons.ICON_SIZE) / 2, CuBit.UI.Color (bg));
+            CuBit.UI.Draw_UI_Text_Transparent
+              (UC, item.x + 40, item.y + (item.h - CuBit.Fonts.Line_Height) / 2, label, textColor);
+            if arrow and then item.w > 24 then
+               CuBit.UI.Draw_Chevron_Glyph
+                 (UC, (item.x + item.w - 20, item.y, 16, item.h), CuBit.UI.Arrow_Right, textColor);
+            end if;
+         end;
       end drawRow;
    begin
       if not launchMenuOpen or else isEmpty (r) then
          loggedMenuOpen := Natural'Last;
+         releaseLayer (launchLayer);
+         releaseLayer (launchSubLayer);
+         releaseLayer (launchZoneLayer);
          return;
       end if;
       if loggedMenuOpen /= launchMenuState.Open then
@@ -9101,164 +9658,258 @@ procedure main is
          logMenuGeometry;
       end if;
 
-      drawDappledShadow (r.x, r.y, r.w, r.h);
-      fillRect (r.x, r.y, r.w, r.h, C_PANEL);
-      strokeRect (r.x, r.y, r.w, r.h, C_EDGE, C_SHADOW);
-      fillRect (r.x, r.y, 4, r.h, C_ACCENT);
+      if passSees (inflateRect (r, 8)) then
+         if not Desktop_Layer.Matches (launchLayer, r.w, r.h, Scale)
+           or else Desktop_Layer.Draw_Epoch (launchLayer) /= sceneDrawEpoch
+         then
+            declare
+               UC : CuBit.UI.Canvas;
+               OK : Boolean;
+            begin
+               Desktop_Layer.Begin_Draw (launchLayer, r.w, r.h, Scale, UC, OK);
+               if OK then
+                  CuBit.UI.Fill_Rect (UC, (0, 0, r.w, r.h), CuBit.UI.Color (C_PANEL));
+                  CuBit.UI.Stroke_Rect (UC, (0, 0, r.w, r.h), CuBit.UI.Color (C_SHADOW), CuBit.UI.Color (C_SHADOW));
+                  if r.w > 2 and then r.h > 2 then
+                     CuBit.UI.Fill_Rect
+                       (UC, (1, 1, r.w - 2, 1),
+                        CuBit.UI.Color
+                          (if appearance.Scheme = CuBit.Appearance.Alloy_Dark
+                           then blendColor (C_WHITE, C_PANEL, 16) else C_WHITE));
+                  end if;
+                  CuBit.UI.Fill_Rect (UC, (0, 0, 4, r.h), CuBit.UI.Color (C_ACCENT));
+                  Desktop_Canvas_Icons.Draw (UC, Desktop_Icons.Start, 12, 10, CuBit.UI.Color (C_PANEL));
+                  CuBit.UI.Draw_UI_Text_Transparent
+                    (UC, 44, 10 + (Desktop_Icons.ICON_SIZE - CuBit.Fonts.Line_Height) / 2,
+                     "CuBit", CuBit.UI.Color (C_TEXT));
+                  for row in 1 .. launchRows loop
+                     drawRow
+                       (UC, r.x, r.y,
+                        launchItemRect (row),
+                        launchMenuState.Row = row and then not launchMenuState.In_Submenu,
+                        categoryIcon (LM.Category_Of (launchMenu, row)),
+                        LM.Category_Name (LM.Category_Of (launchMenu, row)),
+                        C_TEXT, True, open => launchMenuState.Open = row);
+                  end loop;
+                  declare
+                     sep : constant Rect := launchSeparatorRect;
+                  begin
+                     if not isEmpty (sep) and then sep.x >= r.x and then sep.y >= r.y then
+                        CuBit.UI.Fill_Rect
+                          (UC, (sep.x - r.x, sep.y - r.y, sep.w, sep.h), CuBit.UI.Color (C_EDGE));
+                     end if;
+                  end;
+                  drawRow
+                    (UC, r.x, r.y, launchItemRect (launchRestartRow),
+                     LM.Restart_Enabled and then launchMenuState.Row = launchRestartRow
+                       and then not launchMenuState.In_Submenu,
+                     Desktop_Icons.Power, "Restart...", (if LM.Restart_Enabled then C_TEXT else C_MUTED), False);
+                  drawRow
+                    (UC, r.x, r.y, launchItemRect (launchShutDownRow),
+                     launchMenuState.Row = launchShutDownRow and then not launchMenuState.In_Submenu,
+                     Desktop_Icons.Power, "Shut Down...", C_TEXT, False);
+                  commitLayer (launchLayer);
+               end if;
+            end;
+         end if;
+         drawSoftShadow (r.x, r.y, r.w, r.h, active => True);
+         drawLayer (launchLayer, r.x, r.y);
+      end if;
 
-      drawIcon (Desktop_Icons.Start, r.x + 12, r.y + 10, C_PANEL);
-      drawUIText (r.x + 44, r.y + 10 + (Desktop_Icons.ICON_SIZE - CuBit.Fonts.Line_Height) / 2, "CuBit",
-                  C_TEXT, C_PANEL);
-      for row in 1 .. launchRows loop
-         drawRow
-           (launchItemRect (row),
-            launchMenuState.Row = row and then not launchMenuState.In_Submenu,
-            categoryIcon (LM.Category_Of (launchMenu, row)),
-            LM.Category_Name (LM.Category_Of (launchMenu, row)),
-            C_TEXT, True, open => launchMenuState.Open = row);
-      end loop;
-      declare
-         sep : constant Rect := launchSeparatorRect;
-      begin
-         fillRect (sep.x, sep.y, sep.w, sep.h, C_EDGE);
-      end;
-      --  Restart... is shown greyed (LM.Restart_Enabled): no platform reset
-      --  path yet. Shut Down... asks for one confirmation.
-      drawRow (launchItemRect (launchRestartRow),
-               LM.Restart_Enabled and then launchMenuState.Row = launchRestartRow
-                 and then not launchMenuState.In_Submenu,
-               Desktop_Icons.Power, "Restart...", (if LM.Restart_Enabled then C_TEXT else C_MUTED), False);
-      drawRow (launchItemRect (launchShutDownRow),
-               launchMenuState.Row = launchShutDownRow and then not launchMenuState.In_Submenu,
-               Desktop_Icons.Power, "Shut Down...", C_TEXT, False);
-
-      --  The open category's submenu, in the same look.
       declare
          sub : constant Rect := launchSubmenuRect;
       begin
-         if not isEmpty (sub) then
-            drawDappledShadow (sub.x, sub.y, sub.w, sub.h);
-            fillRect (sub.x, sub.y, sub.w, sub.h, C_PANEL);
-            strokeRect (sub.x, sub.y, sub.w, sub.h, C_EDGE, C_SHADOW);
-            for index in 1 .. LM.Items (launchMenu, launchMenuState.Open) loop
+         if isEmpty (sub) then
+            releaseLayer (launchSubLayer);
+         elsif passSees (inflateRect (sub, 8)) then
+            if not Desktop_Layer.Matches (launchSubLayer, sub.w, sub.h, Scale)
+              or else Desktop_Layer.Draw_Epoch (launchSubLayer) /= sceneDrawEpoch
+            then
                declare
-                  entryIndex : constant Natural := LM.Entry_Of (launchMenu, launchMenuState.Open, index);
+                  UC : CuBit.UI.Canvas;
+                  OK : Boolean;
                begin
-                  if entryIndex in 1 .. launchMenu.Count then
-                     drawRow
-                       (launchSubItemRect (index),
-                        (launchMenuState.In_Submenu and then launchMenuState.Item = index)
-                          or else (launchZoneOpen and then launchZoneSubItem = index),
-                        launchMenu.Entries (entryIndex).Icon,
-                        Desktop_Launch.Label_Of (launchMenu.Entries (entryIndex)),
-                        C_TEXT,
-                        launchZoneOpen and then launchZoneSubItem = index);
+                  Desktop_Layer.Begin_Draw (launchSubLayer, sub.w, sub.h, Scale, UC, OK);
+                  if OK then
+                     CuBit.UI.Fill_Rect (UC, (0, 0, sub.w, sub.h), CuBit.UI.Color (C_PANEL));
+                     CuBit.UI.Stroke_Rect
+                       (UC, (0, 0, sub.w, sub.h), CuBit.UI.Color (C_EDGE), CuBit.UI.Color (C_SHADOW));
+                     for index in 1 .. LM.Items (launchMenu, launchMenuState.Open) loop
+                        declare
+                           entryIndex : constant Natural := LM.Entry_Of (launchMenu, launchMenuState.Open, index);
+                        begin
+                           if entryIndex in 1 .. launchMenu.Count then
+                              drawRow
+                                (UC, sub.x, sub.y,
+                                 launchSubItemRect (index),
+                                 (launchMenuState.In_Submenu and then launchMenuState.Item = index)
+                                   or else (launchZoneOpen and then launchZoneSubItem = index),
+                                 launchMenu.Entries (entryIndex).Icon,
+                                 Desktop_Launch.Label_Of (launchMenu.Entries (entryIndex)),
+                                 C_TEXT,
+                                 launchZoneOpen and then launchZoneSubItem = index);
+                           end if;
+                        end;
+                     end loop;
+                     commitLayer (launchSubLayer);
                   end if;
                end;
-            end loop;
+            end if;
+            drawSoftShadow (sub.x, sub.y, sub.w, sub.h);
+            drawLayer (launchSubLayer, sub.x, sub.y);
          end if;
       end;
 
-      --  Right-click "Open in Zone" popup: lets the user launch any app into
-      --  any active non-System Trust Domain (Personal, Work, Web, Vault, ...).
       declare
          zm  : constant Rect := launchZoneMenuRect;
          cnt : constant Natural := Desktop_Trust_Domains.Launchable_Zone_Count;
       begin
-         if not isEmpty (zm) and then cnt > 0 then
-            drawDappledShadow (zm.x, zm.y, zm.w, zm.h);
-            fillRect (zm.x, zm.y, zm.w, zm.h, C_PANEL);
-            strokeRect (zm.x, zm.y, zm.w, zm.h, C_EDGE, C_SHADOW);
-            drawUIText
-              (zm.x + 10, zm.y + (LAUNCH_ZONE_HDR_H - CuBit.Fonts.Line_Height) / 2,
-               "Open in Zone", C_MUTED, C_PANEL);
-            fillRect (zm.x + 8, zm.y + LAUNCH_ZONE_HDR_H - 2, zm.w - 16, 1, C_EDGE);
-            for I in 1 .. cnt loop
+         if isEmpty (zm) or else cnt = 0 then
+            releaseLayer (launchZoneLayer);
+         elsif passSees (inflateRect (zm, 8)) then
+            if not Desktop_Layer.Matches (launchZoneLayer, zm.w, zm.h, Scale)
+              or else Desktop_Layer.Draw_Epoch (launchZoneLayer) /= sceneDrawEpoch
+            then
                declare
-                  zId    : Domain_Identities.Domain_Identity;
-                  zLbl   : Desktop_Trust_Domains.DCA.Label_Text;
-                  zLen   : Desktop_Trust_Domains.DCA.Label_Length;
-                  zColor : Unsigned_32;
-                  zShld  : Boolean;
-                  ir     : constant Rect := launchZoneItemRect (I);
-                  hot    : constant Boolean := launchZoneHover = I;
-                  bg     : constant Unsigned_32 := (if hot then C_ACCENT else C_PANEL);
-                  fg     : constant Unsigned_32 := (if hot then C_WHITE else C_TEXT);
+                  UC : CuBit.UI.Canvas;
+                  OK : Boolean;
                begin
-                  Desktop_Trust_Domains.Launchable_Zone_At (I, zId, zLbl, zLen, zColor, zShld);
-                  if not isEmpty (ir) and then zLen > 0 then
-                     if hot then
-                        fillRect (ir.x, ir.y, ir.w, ir.h, bg);
-                     end if;
-                     --  3D beveled Zone color badge swatch
-                     fillRect (ir.x + 6, ir.y + (ir.h - 10) / 2, 10, 10, zColor);
-                     strokeRect (ir.x + 6, ir.y + (ir.h - 10) / 2, 10, 10,
-                                 blendColor (zColor, C_WHITE, 180),
-                                 blendColor (zColor, C_SHADOW, 140));
-                     declare
-                        Base : constant String := Desktop_Trust_Domains.Label_Text (zId);
-                        Text : constant String :=
-                          (if zShld then Base & " · Shielded" else Base);
-                     begin
-                        drawUIText
-                          (ir.x + 22, ir.y + (ir.h - CuBit.Fonts.Line_Height) / 2,
-                           fitText (Text, (if ir.w > 26 then ir.w - 26 else 0)),
-                           fg, bg);
-                     end;
+                  Desktop_Layer.Begin_Draw (launchZoneLayer, zm.w, zm.h, Scale, UC, OK);
+                  if OK then
+                     CuBit.UI.Fill_Rect (UC, (0, 0, zm.w, zm.h), CuBit.UI.Color (C_PANEL));
+                     CuBit.UI.Stroke_Rect
+                       (UC, (0, 0, zm.w, zm.h), CuBit.UI.Color (C_EDGE), CuBit.UI.Color (C_SHADOW));
+                     CuBit.UI.Draw_UI_Text_Transparent
+                       (UC, 10, (LAUNCH_ZONE_HDR_H - CuBit.Fonts.Line_Height) / 2,
+                        "Open in Zone", CuBit.UI.Color (C_MUTED));
+                     CuBit.UI.Fill_Rect (UC, (8, LAUNCH_ZONE_HDR_H - 2, zm.w - 16, 1), CuBit.UI.Color (C_EDGE));
+                     for I in 1 .. cnt loop
+                        declare
+                           zId    : Domain_Identities.Domain_Identity;
+                           zLbl   : Desktop_Trust_Domains.DCA.Label_Text;
+                           zLen   : Desktop_Trust_Domains.DCA.Label_Length;
+                           zColor : Unsigned_32;
+                           zShld  : Boolean;
+                           gir    : constant Rect := launchZoneItemRect (I);
+                           hot    : constant Boolean := launchZoneHover = I;
+                           fg     : constant CuBit.UI.Color := CuBit.UI.Color (if hot then C_WHITE else C_TEXT);
+                        begin
+                           Desktop_Trust_Domains.Launchable_Zone_At (I, zId, zLbl, zLen, zColor, zShld);
+                           if not isEmpty (gir) and then zLen > 0 and then gir.x >= zm.x and then gir.y >= zm.y then
+                              declare
+                                 ir   : constant CuBit.UI.Rect := (gir.x - zm.x, gir.y - zm.y, gir.w, gir.h);
+                                 Base : constant String := Desktop_Trust_Domains.Label_Text (zId);
+                                 Text : constant String := (if zShld then Base & " · Shielded" else Base);
+                              begin
+                                 if hot then
+                                    CuBit.UI.Fill_Rect (UC, ir, CuBit.UI.Color (C_ACCENT));
+                                 end if;
+                                 CuBit.UI.Fill_Rect
+                                   (UC, (ir.x + 6, ir.y + (ir.h - 10) / 2, 10, 10), CuBit.UI.Color (zColor));
+                                 CuBit.UI.Stroke_Rect
+                                   (UC, (ir.x + 6, ir.y + (ir.h - 10) / 2, 10, 10),
+                                    CuBit.UI.Color (blendColor (zColor, C_WHITE, 180)),
+                                    CuBit.UI.Color (blendColor (zColor, C_SHADOW, 140)));
+                                 CuBit.UI.Draw_UI_Text_Transparent
+                                   (UC, ir.x + 22, ir.y + (ir.h - CuBit.Fonts.Line_Height) / 2,
+                                    fitText (Text, (if ir.w > 26 then ir.w - 26 else 0)), fg);
+                              end;
+                           end if;
+                        end;
+                     end loop;
+                     commitLayer (launchZoneLayer);
                   end if;
                end;
-            end loop;
+            end if;
+            drawSoftShadow (zm.x, zm.y, zm.w, zm.h);
+            drawLayer (launchZoneLayer, zm.x, zm.y);
          end if;
       end;
    end drawLaunchMenu;
 
    --  Apps: the CuBit logo and "Apps", then the separator before the tasks.
-   procedure drawAppsButton is
-      r : constant Rect := launchButtonRect;
+   procedure drawAppsButton (UC : CuBit.UI.Canvas; Ox, Oy : Natural) is
+      gr : constant Rect := launchButtonRect;
       C : constant DBS.Palette := deskbarColors;
       fill : constant Unsigned_32 := (if launchMenuOpen then C.Active else C.Button);
    begin
-      if isEmpty (r) then
+      if isEmpty (gr) or else gr.x < Ox or else gr.y < Oy then
          return;
       end if;
-      drawBox (r, fill, (if launchMenuOpen then C.Active_Edge else C.Button_Edge));
-      drawIconIn (Desktop_Icons.Start, r, DBS.Icon_Left, fill);
-      drawBoldText (r.x + DBS.Icon_Left + Desktop_Icons.ICON_SIZE + DBS.Icon_Label_Gap,
-                    taskbarTextY (r), "Apps", C.Active_Text, fill);
-      if deskbarFocus = Apps_Focus then
-         drawFocusRing (r);
-      end if;
-      fillRect (r.x + r.w + DBS.Separator_Margin,
-                taskbarY + (TASKBAR_H - DBS.Separator_Height) / 2,
-                1, DBS.Separator_Height, C.Separator);
+      declare
+         r : constant CuBit.UI.Rect := (gr.x - Ox, gr.y - Oy, gr.w, gr.h);
+         textY : constant Natural :=
+           r.y + (if r.h > CuBit.Fonts.Line_Height then (r.h - CuBit.Fonts.Line_Height) / 2 else 0);
+      begin
+         drawCanvasBox (UC, r, fill, (if launchMenuOpen then C.Active_Edge else C.Button_Edge));
+         drawCanvasIconIn (UC, Desktop_Icons.Start, r, DBS.Icon_Left, fill);
+         CuBit.UI.Draw_Emphasis_Text_Transparent
+           (UC, r.x + DBS.Icon_Left + Desktop_Icons.ICON_SIZE + DBS.Icon_Label_Gap,
+            textY, "Apps", CuBit.UI.Color (C.Active_Text));
+         if deskbarFocus = Apps_Focus then
+            drawCanvasFocusRing (UC, r);
+         end if;
+         CuBit.UI.Fill_Rect
+           (UC,
+            (r.x + r.w + DBS.Separator_Margin,
+             (TASKBAR_H - DBS.Separator_Height) / 2,
+             1, DBS.Separator_Height),
+            CuBit.UI.Color (C.Separator));
+      end;
    end drawAppsButton;
 
    ---------------------------------------------------------------------------
-   --  Network glyphs (square, drawn, not icons: they change with the link).
+   --  Network glyphs (square, drawn on Deskbar's CuBit.UI.Canvas).
    ---------------------------------------------------------------------------
-   procedure drawGlyphPart (x, y : Natural; P : NG.Part; ink : Unsigned_32) is
+   procedure drawGlyphPart (UC : CuBit.UI.Canvas; x, y : Natural; P : NG.Part; ink : Unsigned_32) is
    begin
       if P.Outline then
-         strokeRect (x + P.X, y + P.Y, P.W, P.H, ink, ink);
+         CuBit.UI.Stroke_Rect (UC, (x + P.X, y + P.Y, P.W, P.H), CuBit.UI.Color (ink), CuBit.UI.Color (ink));
       else
-         fillRect (x + P.X, y + P.Y, P.W, P.H, ink);
+         CuBit.UI.Fill_Rect (UC, (x + P.X, y + P.Y, P.W, P.H), CuBit.UI.Color (ink));
       end if;
    end drawGlyphPart;
 
-   --  Signal strength: four rising bars, Bars of them in Ink.
-   procedure drawSignalGlyph (x, y : Natural; Bars : DNM.Signal_Bars; Ink, Faint : Unsigned_32) is
+   procedure drawSignalGlyph (UC : CuBit.UI.Canvas; x, y : Natural; Bars : DNM.Signal_Bars; Ink, Faint : Unsigned_32) is
    begin
       for B in NG.Bar_Index loop
-         drawGlyphPart (x, y, NG.Bar (B), (if B <= Natural (Bars) then Ink else Faint));
+         drawGlyphPart (UC, x, y, NG.Bar (B), (if B <= Natural (Bars) then Ink else Faint));
       end loop;
    end drawSignalGlyph;
 
-   --  A wired port; Ink while the link is up.
-   procedure drawWiredGlyph (x, y : Natural; Up : Boolean; Ink, Faint : Unsigned_32) is
+   procedure drawWiredGlyph (UC : CuBit.UI.Canvas; x, y : Natural; Up : Boolean; Ink, Faint : Unsigned_32) is
+      Is_Dark   : constant Boolean := appearance.Scheme = CuBit.Appearance.Alloy_Dark;
+      Body_Top  : constant CuBit.UI.Color :=
+        (if Is_Dark then (if Up then 16#FF43_505D# else 16#FF33_3E49#)
+         else (if Up then 16#FFE4_E9EE# else 16#FFD8_DFE6#));
+      Body_Bot  : constant CuBit.UI.Color :=
+        (if Is_Dark then (if Up then 16#FF32_3D48# else 16#FF27_3039#)
+         else (if Up then 16#FFC8_D1DA# else 16#FFC2_CBD4#));
+      Frame     : constant CuBit.UI.Color :=
+        CuBit.UI.Color (if Up then blendColor (Ink, Unsigned_32 (Body_Bot), 145) else Faint);
+      Top_Hi    : constant CuBit.UI.Color :=
+        CuBit.UI.Color (if Is_Dark then blendColor (C_WHITE, Unsigned_32 (Body_Top), 36) else C_WHITE);
+      Cavity    : constant CuBit.UI.Color :=
+        (if Is_Dark then 16#FF12_171D# else (if Up then 16#FF22_2C36# else 16#FF5D_6975#));
+      Pin_Hi    : constant CuBit.UI.Color :=
+        (if Up then 16#FFF2_CB63# else 16#FF9A_A5B0#);
+      Pin_Lo    : constant CuBit.UI.Color :=
+        (if Up then 16#FFC4_8F26# else 16#FF74_808C#);
+      LED_Col   : constant CuBit.UI.Color :=
+        (if Up then 16#FF24_B868# else (if Is_Dark then 16#FF4A_5662# else 16#FF9A_A5B0#));
    begin
-      for P in NG.Port_Index loop
-         drawGlyphPart (x, y, NG.Port (P), (if Up then Ink else Faint));
+      CuBit.UI.Fill_Rect (UC, (x + 4, y + 5, 16, 6), Body_Top);
+      CuBit.UI.Fill_Rect (UC, (x + 4, y + 11, 16, 6), Body_Bot);
+      CuBit.UI.Stroke_Rect (UC, (x + 3, y + 4, 18, 14), Frame, Frame);
+      CuBit.UI.Fill_Rect (UC, (x + 4, y + 5, 16, 1), Top_Hi);
+      CuBit.UI.Fill_Rect (UC, (x + 8, y + 17, 8, 3), Frame);
+      CuBit.UI.Fill_Rect (UC, (x + 6, y + 8, 12, 7), Cavity);
+      CuBit.UI.Fill_Rect (UC, (x + 9, y + 15, 6, 4), Cavity);
+      for P in 0 .. 2 loop
+         CuBit.UI.Fill_Rect (UC, (x + 8 + P * 3, y + 8, 2, 1), Pin_Hi);
+         CuBit.UI.Fill_Rect (UC, (x + 8 + P * 3, y + 9, 2, 2), Pin_Lo);
       end loop;
+      CuBit.UI.Fill_Rect (UC, (x + 17, y + 6, 2, 1), LED_Col);
    end drawWiredGlyph;
 
    --  Any Ethernet interface's link is up.
@@ -9299,12 +9950,10 @@ procedure main is
         when DLB.Moderate => CuBit.UI.Activity_Moderate,
         when DLB.High     => CuBit.UI.Activity_High);
 
-   --  Render the Deskbar CPU activity grid via the native CuBit.UI toolkit widget.
-   procedure drawCPUMonitor (x : Natural; r : Rect) is
+   procedure drawCPUMonitor (UC : CuBit.UI.Canvas; x : Natural; r : CuBit.UI.Rect) is
       Count : constant Natural := cpuMonitorCount;
       cw    : constant Natural := cpuGroupWidth;
       C     : constant DBS.Palette := deskbarColors;
-      UC    : constant CuBit.UI.Canvas := desktopUICanvas;
       Th    : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       Hot   : constant Boolean := pointInRect (cursorX, cursorY, cpuMonitorRect);
    begin
@@ -9324,264 +9973,299 @@ procedure main is
                Cells (Idx) := toUITier (DLB.Tier_Of (Busy));
             end;
          end loop;
-         Settings_Controls.Draw_Activity_Grid
+         CuBit.UI.Draw_Activity_Grid
            (UC, (x => x, y => r.y, w => cw, h => r.h), Th, Cells,
-            Background => C.Status, Use_Background => True, Hot => Hot);
+            Background => CuBit.UI.Color (C.Status), Use_Background => True, Hot => Hot);
       end;
    end drawCPUMonitor;
 
-   --  Render the Deskbar RAM vertical gauge via the native CuBit.UI toolkit widget.
-   procedure drawRAMMonitor (x : Natural; r : Rect) is
+   procedure drawRAMMonitor (UC : CuBit.UI.Canvas; x : Natural; r : CuBit.UI.Rect) is
       rw  : constant Natural := ramGroupWidth;
       C   : constant DBS.Palette := deskbarColors;
-      UC  : constant CuBit.UI.Canvas := desktopUICanvas;
       Th  : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       Hot : constant Boolean := pointInRect (cursorX, cursorY, ramMonitorRect);
    begin
       if rw = 0 then
          return;
       end if;
-      Settings_Controls.Draw_Level_Meter
+      CuBit.UI.Draw_Level_Meter
         (UC, (x => x, y => r.y, w => rw, h => r.h), Th,
          Percent => memoryUsed, Tier => toUITier (DLB.Memory_Tier (memoryUsed)),
-         Background => C.Status, Use_Background => True, Hot => Hot);
+         Background => CuBit.UI.Color (C.Status), Use_Background => True, Hot => Hot);
    end drawRAMMonitor;
 
-   --  The "screen captured" mark (who is acting: the remote session took a
-   --  frame): a screen outline in the item's ink with a recording dot in
-   --  the badge colour, ICON_SIZE square like the other items.
-   procedure drawCaptureGlyph (x, y : Natural; Ink, Dot : Unsigned_32) is
+   procedure drawCaptureGlyph (UC : CuBit.UI.Canvas; x, y : Natural; Ink, Dot : Unsigned_32) is
       S : constant Natural := Desktop_Icons.ICON_SIZE;
       Inset : constant := 1;
       Screen_H : constant Natural := S * 2 / 3;
       Dot_Size : constant Natural := S / 3;
       Stand : constant Natural := S / 4;
    begin
-      fillRect (x + Inset, y + Inset, S - 2 * Inset, 1, Ink);
-      fillRect (x + Inset, y + Inset + Screen_H - 1, S - 2 * Inset, 1, Ink);
-      fillRect (x + Inset, y + Inset, 1, Screen_H, Ink);
-      fillRect (x + S - Inset - 1, y + Inset, 1, Screen_H, Ink);
-      fillRect (x + (S - Stand) / 2, y + Inset + Screen_H + 1, Stand, 2, Ink);
-      fillRect (x + (S - Dot_Size) / 2, y + Inset + (Screen_H - Dot_Size) / 2, Dot_Size, Dot_Size, Dot);
+      CuBit.UI.Fill_Rect (UC, (x + Inset, y + Inset, S - 2 * Inset, 1), CuBit.UI.Color (Ink));
+      CuBit.UI.Fill_Rect (UC, (x + Inset, y + Inset + Screen_H - 1, S - 2 * Inset, 1), CuBit.UI.Color (Ink));
+      CuBit.UI.Fill_Rect (UC, (x + Inset, y + Inset, 1, Screen_H), CuBit.UI.Color (Ink));
+      CuBit.UI.Fill_Rect (UC, (x + S - Inset - 1, y + Inset, 1, Screen_H), CuBit.UI.Color (Ink));
+      CuBit.UI.Fill_Rect (UC, (x + (S - Stand) / 2, y + Inset + Screen_H + 1, Stand, 2), CuBit.UI.Color (Ink));
+      CuBit.UI.Fill_Rect
+        (UC, (x + (S - Dot_Size) / 2, y + Inset + (Screen_H - Dot_Size) / 2, Dot_Size, Dot_Size),
+         CuBit.UI.Color (Dot));
    end drawCaptureGlyph;
 
-   --  The battery (PWR-004, Desktop_Battery_Glyph): an outline and its
-   --  terminal, filled as far as the charge goes (Track when unknown; the
-   --  alarm colour while low); a bolt cut into the fill while charging, an
-   --  exclamation mark while low. Drawn, never blinking; the item's name
-   --  says the same in words.
-   procedure drawBatteryGlyph (x, y : Natural; Ink, Faint, Alarm, Cut : Unsigned_32) is
+   procedure drawBatteryGlyph (UC : CuBit.UI.Canvas; x, y : Natural; Ink, Faint, Alarm, Cut : Unsigned_32) is
       package BG renames Desktop_Battery_Glyph;
       fill : constant Natural := Desktop_Power_Text.Fill_Width (powerSummary.Charge, BG.Fill_Width);
       low : constant Boolean := Desktop_Power_Text.Low_Mark (powerSummary);
    begin
-      strokeRect (x + BG.Body_X, y + BG.Body_Y, BG.Body_W, BG.Body_H, Ink, Ink);
-      fillRect (x + BG.Terminal_X, y + BG.Terminal_Y, BG.Terminal_W, BG.Terminal_H, Ink);
+      CuBit.UI.Stroke_Rect
+        (UC, (x + BG.Body_X, y + BG.Body_Y, BG.Body_W, BG.Body_H),
+         CuBit.UI.Color (Ink), CuBit.UI.Color (Ink));
+      CuBit.UI.Fill_Rect
+        (UC, (x + BG.Terminal_X, y + BG.Terminal_Y, BG.Terminal_W, BG.Terminal_H), CuBit.UI.Color (Ink));
       if not powerSummary.Charge.Known then
-         fillRect (x + BG.Fill_X, y + BG.Fill_Y, BG.Fill_Width, BG.Fill_H, Faint);
+         CuBit.UI.Fill_Rect
+           (UC, (x + BG.Fill_X, y + BG.Fill_Y, BG.Fill_Width, BG.Fill_H), CuBit.UI.Color (Faint));
       elsif fill > 0 then
-         fillRect (x + BG.Fill_X, y + BG.Fill_Y, fill, BG.Fill_H, (if low then Alarm else Ink));
+         CuBit.UI.Fill_Rect
+           (UC, (x + BG.Fill_X, y + BG.Fill_Y, fill, BG.Fill_H),
+            CuBit.UI.Color (if low then Alarm else Ink));
       end if;
       if Desktop_Power_Text.Mains_Mark (powerSummary) then
          for P in BG.Bolt_Index loop
-            fillRect (x + BG.Bolt (P).X, y + BG.Bolt (P).Y, BG.Bolt (P).W, BG.Bolt (P).H, Cut);
+            CuBit.UI.Fill_Rect
+              (UC, (x + BG.Bolt (P).X, y + BG.Bolt (P).Y, BG.Bolt (P).W, BG.Bolt (P).H), CuBit.UI.Color (Cut));
          end loop;
       elsif low then
-         fillRect (x + BG.Mark_X, y + BG.Mark_Y, BG.Mark_W, BG.Mark_H, Ink);
-         fillRect (x + BG.Mark_X, y + BG.Dot_Y, BG.Mark_W, BG.Dot_H, Ink);
+         CuBit.UI.Fill_Rect (UC, (x + BG.Mark_X, y + BG.Mark_Y, BG.Mark_W, BG.Mark_H), CuBit.UI.Color (Ink));
+         CuBit.UI.Fill_Rect (UC, (x + BG.Mark_X, y + BG.Dot_Y, BG.Mark_W, BG.Dot_H), CuBit.UI.Color (Ink));
       end if;
    end drawBatteryGlyph;
 
-   --  The status button: unread notifications, the load bars, the shown
-   --  status items and the clock. It opens the Deskbar panel.
-   procedure drawStatusButton is
-      r : constant Rect := statusRect;
-      C : constant DBS.Palette := deskbarColors;
-      shown : constant DSI.Presence := statusShown;
-      unread : constant Natural := Natural (DN.Unread (notifications));
-      x : Natural := r.x + DBS.Status_Padding;
-      Badge_Limit : constant := 9;
-      glyphY : constant Natural :=
-        r.y + (if r.h > Desktop_Icons.ICON_SIZE then (r.h - Desktop_Icons.ICON_SIZE) / 2 else 0);
+   procedure drawStatusDivider (UC : CuBit.UI.Canvas; x : Natural; r : CuBit.UI.Rect; C : DBS.Palette) is
+      H  : constant Natural := Natural'Min (DBS.Status_Divider_Height, (if r.h > 4 then r.h - 4 else r.h));
+      Y0 : constant Natural := r.y + (if r.h > H then (r.h - H) / 2 else 0);
    begin
-      if isEmpty (r) then
+      if H > 0 then
+         CuBit.UI.Fill_Rect (UC, (x, Y0, 1, H), CuBit.UI.Color (C.Separator));
+      end if;
+   end drawStatusDivider;
+
+   procedure drawStatusButton (UC : CuBit.UI.Canvas; Ox, Oy : Natural) is
+      gr        : constant Rect := statusRect;
+      C         : constant DBS.Palette := deskbarColors;
+      shown     : constant DSI.Presence := statusShown;
+      iconCount : constant Natural := DSI.Count (shown);
+      unread    : constant Natural := Natural (DN.Unread (notifications));
+      Badge_Limit : constant := 9;
+      drawnIcons  : Natural := 0;
+   begin
+      if isEmpty (gr) or else gr.x < Ox or else gr.y < Oy then
          return;
       end if;
-      drawBox (r, C.Status, (if deskbarPanelOpen then C.Status_Open else C.Status_Edge));
-      if unread > 0 then
-         declare
-            badge : constant Rect :=
-              (x => x, y => r.y + (r.h - DBS.Badge_Size) / 2, w => DBS.Badge_Size, h => DBS.Badge_Size);
-            text : constant String := (if unread > Badge_Limit then "9+" else countText (unread));
-         begin
-            fillRect (badge.x, badge.y, badge.w, badge.h, C.Badge);
-            drawUIText (badge.x + (if badge.w > uiTextWidth (text) then (badge.w - uiTextWidth (text)) / 2 else 0),
-                        taskbarTextY (r), text, C.Badge_Text, C.Badge);
-            x := x + DBS.Badge_Size + DBS.Status_Item_Gap;
-         end;
-      end if;
       declare
-         cw : constant Natural := cpuGroupWidth;
-         rw : constant Natural := ramGroupWidth;
+         r      : constant CuBit.UI.Rect := (gr.x - Ox, gr.y - Oy, gr.w, gr.h);
+         x      : Natural := r.x + DBS.Status_Padding;
+         glyphY : constant Natural :=
+           r.y + (if r.h > Desktop_Icons.ICON_SIZE then (r.h - Desktop_Icons.ICON_SIZE) / 2 else 0);
+         textY  : constant Natural :=
+           r.y + (if r.h > CuBit.Fonts.Line_Height then (r.h - CuBit.Fonts.Line_Height) / 2 else 0);
       begin
-         if cw > 0 then
-            drawCPUMonitor (x, r);
-            x := x + cw;
-            if rw > 0 then
-               x := x + DLB.Group_Gap;
-            else
-               x := x + DBS.Status_Item_Gap;
-            end if;
-         end if;
-         if rw > 0 then
-            drawRAMMonitor (x, r);
-            x := x + rw + DBS.Status_Item_Gap;
-         end if;
-      end;
-      for I in DSI.Item loop
-         if shown (I) then
-            case I is
-               when DSI.Wired => drawWiredGlyph (x, glyphY, wiredUp, C.Active_Text, C.Muted);
-               when DSI.Wifi  => drawSignalGlyph (x, glyphY, wifiBars, C.Active_Text, C.Track);
-               when DSI.Screen_Capture => drawCaptureGlyph (x, glyphY, C.Active_Text, C.Badge);
-               when DSI.Battery => drawBatteryGlyph (x, glyphY, C.Active_Text, C.Track, C.Badge, C.Status);
-               when others    => drawIconIn (DSI.Icon (I, masterAudio.Muted), r, x - r.x, C.Status);
-            end case;
-            x := x + Desktop_Icons.ICON_SIZE + DBS.Status_Item_Gap;
-         end if;
-      end loop;
-      drawUIText (x, taskbarTextY (r), clockText, C.Active_Text, C.Status);
-      if deskbarFocus = Status_Focus then
-         drawFocusRing (r);
-      end if;
-
-      --  Slice B: Seat chip ("Owner" / "Guest · Exit") just left of status tray,
-      --  followed to its left by the ambient cross-domain paste flash (1.8 s)
-      --  or active non-System Zone chip.
-      declare
-         seatR      : constant Rect := seatChipRect;
-         chipRightX : Natural := r.x;
-         flashTxt   : constant String := Desktop_Trust_Domains.Flash_Text (nowMonotonic);
-         focusDom   : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
-         showChip   : Boolean := False;
-         chipTxt    : String (1 .. 64) := [others => ' '];
-         chipLen    : Natural := 0;
-         chipCol    : Unsigned_32 := 16#FF5B_3FC4#;
-         chipShield : Boolean := False;
-      begin
-         if not isEmpty (seatR) then
+         drawCanvasBox (UC, r, C.Status, (if deskbarPanelOpen then C.Status_Open else C.Status_Edge));
+         if unread > 0 then
             declare
-               Th    : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-               UC    : constant CuBit.UI.Canvas := desktopUICanvas;
-               sLbl  : constant String := Desktop_Trust_Domains.Seat_Chip_Text;
-               Guest : constant Boolean := Desktop_Trust_Domains.Is_Guest_Active;
-               nCol  : constant Unsigned_32 :=
-                 (if Guest then 16#FF08_91B2# else 16#FF10_B981#); --  Cyan Guest / Emerald "safe / you"
-               St       : constant CuBit.UI.Button_Style :=
-                 (if seatButtonHover then CuBit.UI.Button_Hot else CuBit.UI.Button_Normal);
-               contentW : constant Natural :=
-                 14 + uiTextWidth (sLbl, CuBit.Fonts.Sans_Semibold);
-               ix       : constant Natural :=
-                 seatR.x + (if seatR.w > contentW then (seatR.w - contentW) / 2 else 0);
+               badge : constant CuBit.UI.Rect :=
+                 (x => x, y => r.y + (r.h - DBS.Badge_Size) / 2, w => DBS.Badge_Size, h => DBS.Badge_Size);
+               text : constant String := (if unread > Badge_Limit then "9+" else countText (unread));
+               tw   : constant Natural := CuBit.UI.UI_Text_Width (text);
             begin
-               Settings_Controls.Draw_Button_Frame
-                 (UC, (seatR.x, seatR.y, seatR.w, seatR.h), Th, St);
-               if Guest then
-                  drawDomainShield (ix, seatR.y + (seatR.h - 11) / 2, nCol);
-               else
-                  drawUserGlyph (ix, seatR.y + (seatR.h - 10) / 2, nCol);
-               end if;
-               drawUIText (ix + 14, taskbarTextY (seatR), sLbl, Th.text, Th.face, True,
-                           CuBit.Fonts.Sans_Semibold);
-               chipRightX := seatR.x;
+               CuBit.UI.Fill_Rect (UC, badge, CuBit.UI.Color (C.Badge));
+               CuBit.UI.Draw_UI_Text_Transparent
+                 (UC, badge.x + (if badge.w > tw then (badge.w - tw) / 2 else 0),
+                  textY, text, CuBit.UI.Color (C.Badge_Text));
+               x := x + DBS.Badge_Size + DBS.Status_Badge_Gap;
             end;
          end if;
          declare
-            agR : constant Rect := agentPillRect;
+            cw : constant Natural := cpuGroupWidth;
+            rw : constant Natural := ramGroupWidth;
          begin
-            if not isEmpty (agR) then
+            if cw > 0 then
+               drawCPUMonitor (UC, x, r);
+               x := x + cw;
+               if rw > 0 then
+                  x := x + DLB.Group_Gap;
+               end if;
+            end if;
+            if rw > 0 then
+               drawRAMMonitor (UC, x, r);
+               x := x + rw;
+            end if;
+            if cw > 0 or else rw > 0 then
+               if iconCount > 0 then
+                  drawStatusDivider (UC, x + DBS.Status_Divider_Before_Icons, r, C);
+                  x := x + DBS.Status_Divider_Before_Icons + 1 + DBS.Status_Divider_After_Icons;
+               else
+                  drawStatusDivider (UC, x + DBS.Status_Divider_Before_Clock_From_Load, r, C);
+                  x := x + DBS.Status_Divider_Before_Clock_From_Load + 1 + DBS.Status_Divider_After_Clock;
+               end if;
+            end if;
+         end;
+         for I in DSI.Item loop
+            if shown (I) then
+               case I is
+                  when DSI.Wired => drawWiredGlyph (UC, x, glyphY, wiredUp, C.Active_Text, C.Muted);
+                  when DSI.Wifi  => drawSignalGlyph (UC, x, glyphY, wifiBars, C.Active_Text, C.Track);
+                  when DSI.Screen_Capture => drawCaptureGlyph (UC, x, glyphY, C.Active_Text, C.Badge);
+                  when DSI.Battery => drawBatteryGlyph (UC, x, glyphY, C.Active_Text, C.Track, C.Badge, C.Status);
+                  when others    => drawCanvasIconIn (UC, DSI.Icon (I, masterAudio.Muted), r, x - r.x, C.Status);
+               end case;
+               drawnIcons := drawnIcons + 1;
+               x := x + Desktop_Icons.ICON_SIZE;
+               if drawnIcons < iconCount then
+                  x := x + DBS.Status_Item_Gap;
+               end if;
+            end if;
+         end loop;
+         if iconCount > 0 then
+            drawStatusDivider (UC, x + DBS.Status_Divider_Before_Clock_From_Icon, r, C);
+            x := x + DBS.Status_Divider_Before_Clock_From_Icon + 1 + DBS.Status_Divider_After_Clock;
+         end if;
+         declare
+            clockSlotW : constant Natural := CuBit.UI.UI_Text_Width ("00:00");
+            clockW     : constant Natural := CuBit.UI.UI_Text_Width (clockText);
+            clockX     : constant Natural :=
+              x + (if clockSlotW > clockW then (clockSlotW - clockW) / 2 else 0);
+         begin
+            CuBit.UI.Draw_UI_Text_Transparent
+              (UC, clockX, textY + 1, clockText, CuBit.UI.Color (C.Active_Text));
+         end;
+         if deskbarFocus = Status_Focus then
+            drawCanvasFocusRing (UC, r);
+         end if;
+
+         declare
+            gseatR     : constant Rect := seatChipRect;
+            chipRightX : Natural := gr.x;
+            flashTxt   : constant String := Desktop_Trust_Domains.Flash_Text (nowMonotonic);
+            focusDom   : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
+            showChip   : Boolean := False;
+            chipTxt    : String (1 .. 64) := [others => ' '];
+            chipLen    : Natural := 0;
+            chipCol    : Unsigned_32 := 16#FF5B_3FC4#;
+            chipShield : Boolean := False;
+         begin
+            if not isEmpty (gseatR) and then gseatR.x >= Ox and then gseatR.y >= Oy then
                declare
-                  Th   : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-                  UC   : constant CuBit.UI.Canvas := desktopUICanvas;
-                  aCol : constant Unsigned_32 :=
-                    (if Desktop_Agent_Consent.Pill_Paused then 16#FFD9_7706# else 16#FF7C_3AED#);
+                  Th       : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+                  seatR    : constant CuBit.UI.Rect := (gseatR.x - Ox, gseatR.y - Oy, gseatR.w, gseatR.h);
+                  sLbl     : constant String := Desktop_Trust_Domains.Seat_Chip_Text;
+                  Guest    : constant Boolean := Desktop_Trust_Domains.Is_Guest_Active;
+                  nCol     : constant Unsigned_32 :=
+                    (if Guest then 16#FF08_91B2# else 16#FF10_B981#);
                   St       : constant CuBit.UI.Button_Style :=
-                    (if agentPauseHover or else agentWipeHover then CuBit.UI.Button_Hot
-                     else CuBit.UI.Button_Normal);
-                  aLbl     : constant String :=
-                    Desktop_Agent_Consent.Pill_Text & "  |  " &
-                    (if Desktop_Agent_Consent.Pill_Paused then "Resume" else "Pause") &
-                    "  |  Wipe";
-                  contentW : constant Natural :=
-                    14 + uiTextWidth (aLbl, CuBit.Fonts.Sans_Semibold);
+                    (if seatButtonHover then CuBit.UI.Button_Hot else CuBit.UI.Button_Normal);
+                  contentW : constant Natural := 14 + CuBit.UI.Emphasis_Text_Width (sLbl);
                   ix       : constant Natural :=
-                    agR.x + (if agR.w > contentW then (agR.w - contentW) / 2 else 0);
+                    seatR.x + (if seatR.w > contentW then (seatR.w - contentW) / 2 else 0);
+                  sTextY   : constant Natural :=
+                    seatR.y + (if seatR.h > CuBit.Fonts.Line_Height then (seatR.h - CuBit.Fonts.Line_Height) / 2 else 0);
                begin
-                  Settings_Controls.Draw_Button_Frame
-                    (UC, (agR.x, agR.y, agR.w, agR.h), Th, St);
-                  drawDomainShield (ix, agR.y + (agR.h - 11) / 2, aCol);
-                  drawUIText (ix + 14, taskbarTextY (agR), aLbl,
-                              Th.text, Th.face, True, CuBit.Fonts.Sans_Semibold);
-                  chipRightX := agR.x;
+                  CuBit.UI.Draw_Button_Frame (UC, seatR, Th, St);
+                  if Guest then
+                     drawCanvasDomainShield (UC, ix, seatR.y + (seatR.h - 11) / 2, nCol);
+                  else
+                     drawCanvasUserGlyph (UC, ix, seatR.y + (seatR.h - 10) / 2, nCol);
+                  end if;
+                  CuBit.UI.Draw_Emphasis_Text_Transparent (UC, ix + 14, sTextY, sLbl, Th.text);
+                  chipRightX := gseatR.x;
                end;
             end if;
-         end;
-         if focusSurface /= 0 then
-            for i in SurfaceIndex loop
-               if store.Surfaces (i).used and then store.Surfaces (i).id = focusSurface then
-                  focusDom := store.Surfaces (i).ownerDomain;
-                  exit;
-               end if;
-            end loop;
-         end if;
-         if flashTxt'Length > 0 then
-            chipLen := Natural'Min (flashTxt'Length, chipTxt'Length);
-            chipTxt (1 .. chipLen) := flashTxt (flashTxt'First .. flashTxt'First + chipLen - 1);
-            chipCol := 16#FFD9_7706#;
-            chipShield := True;
-            showChip := True;
-         elsif Desktop_Trust_Domains.Is_Non_System (focusDom) then
             declare
-               dom : constant Domain_Identities.Domain_Identity := focusDom;
-               lbl : constant String := Desktop_Trust_Domains.Pill_Text (dom);
+               gagR : constant Rect := agentPillRect;
             begin
-               if lbl'Length > 0 then
-                  chipLen := Natural'Min (lbl'Length, chipTxt'Length);
-                  chipTxt (1 .. chipLen) := lbl (lbl'First .. lbl'First + chipLen - 1);
-                  chipCol := Desktop_Trust_Domains.Accent_Color (dom);
-                  chipShield := Desktop_Trust_Domains.Is_Shielded (dom);
-                  showChip := True;
-               end if;
-            end;
-         end if;
-         if showChip and then chipLen > 0 then
-            declare
-               shieldW  : constant Natural := (if chipShield then 13 else 0);
-               textW    : constant Natural :=
-                 uiTextWidth (chipTxt (1 .. chipLen), CuBit.Fonts.Sans_Semibold);
-               contentW : constant Natural := shieldW + textW;
-               cw       : constant Natural := contentW + 16;
-               ch       : constant Natural := 24;
-               cy       : constant Natural := r.y + (r.h - ch) / 2;
-               cbg      : constant Unsigned_32 := blendColor (chipCol, C.Status, 18);
-               cfg      : constant Unsigned_32 := blendColor (chipCol, C.Active_Text, 40);
-            begin
-               if chipRightX > primaryBounds.x + cw + 120 then
+               if not isEmpty (gagR) and then gagR.x >= Ox and then gagR.y >= Oy then
                   declare
-                     cx : constant Natural := chipRightX - cw - 8;
-                     tx : Natural := cx + (cw - contentW) / 2;
+                     Th       : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+                     agR      : constant CuBit.UI.Rect := (gagR.x - Ox, gagR.y - Oy, gagR.w, gagR.h);
+                     aCol     : constant Unsigned_32 :=
+                       (if Desktop_Agent_Consent.Pill_Paused then 16#FFD9_7706# else 16#FF7C_3AED#);
+                     St       : constant CuBit.UI.Button_Style :=
+                       (if agentPauseHover or else agentWipeHover then CuBit.UI.Button_Hot
+                        else CuBit.UI.Button_Normal);
+                     aLbl     : constant String :=
+                       Desktop_Agent_Consent.Pill_Text & "  |  " &
+                       (if Desktop_Agent_Consent.Pill_Paused then "Resume" else "Pause") &
+                       "  |  Wipe";
+                     contentW : constant Natural := 14 + CuBit.UI.Emphasis_Text_Width (aLbl);
+                     ix       : constant Natural :=
+                       agR.x + (if agR.w > contentW then (agR.w - contentW) / 2 else 0);
+                     aTextY   : constant Natural :=
+                       agR.y + (if agR.h > CuBit.Fonts.Line_Height then (agR.h - CuBit.Fonts.Line_Height) / 2 else 0);
                   begin
-                     drawDomainPillBox (cx, cy, cw, ch, cbg, chipCol);
-                     if chipShield then
-                        drawDomainShield (tx, cy + (ch - 11) / 2, chipCol);
-                        tx := tx + 13;
-                     end if;
-                     drawUIText (tx, taskbarTextY ((cx, cy, cw, ch)), chipTxt (1 .. chipLen),
-                                 cfg, cbg, True, CuBit.Fonts.Sans_Semibold);
+                     CuBit.UI.Draw_Button_Frame (UC, agR, Th, St);
+                     drawCanvasDomainShield (UC, ix, agR.y + (agR.h - 11) / 2, aCol);
+                     CuBit.UI.Draw_Emphasis_Text_Transparent (UC, ix + 14, aTextY, aLbl, Th.text);
+                     chipRightX := gagR.x;
                   end;
                end if;
             end;
-         end if;
+            if focusSurface /= 0 then
+               for i in SurfaceIndex loop
+                  if store.Surfaces (i).used and then store.Surfaces (i).id = focusSurface then
+                     focusDom := store.Surfaces (i).ownerDomain;
+                     exit;
+                  end if;
+               end loop;
+            end if;
+            if flashTxt'Length > 0 then
+               chipLen := Natural'Min (flashTxt'Length, chipTxt'Length);
+               chipTxt (1 .. chipLen) := flashTxt (flashTxt'First .. flashTxt'First + chipLen - 1);
+               chipCol := 16#FFD9_7706#;
+               chipShield := True;
+               showChip := True;
+            elsif Desktop_Trust_Domains.Is_Non_System (focusDom) then
+               declare
+                  dom : constant Domain_Identities.Domain_Identity := focusDom;
+                  lbl : constant String := Desktop_Trust_Domains.Pill_Text (dom);
+               begin
+                  if lbl'Length > 0 then
+                     chipLen := Natural'Min (lbl'Length, chipTxt'Length);
+                     chipTxt (1 .. chipLen) := lbl (lbl'First .. lbl'First + chipLen - 1);
+                     chipCol := Desktop_Trust_Domains.Accent_Color (dom);
+                     chipShield := Desktop_Trust_Domains.Is_Shielded (dom);
+                     showChip := True;
+                  end if;
+               end;
+            end if;
+            if showChip and then chipLen > 0 then
+               declare
+                  shieldW  : constant Natural := (if chipShield then 13 else 0);
+                  textW    : constant Natural :=
+                    CuBit.UI.Emphasis_Text_Width (chipTxt (1 .. chipLen));
+                  contentW : constant Natural := shieldW + textW;
+                  cw       : constant Natural := contentW + 18;
+                  ch       : constant Natural := DBS.Button_Height;
+                  cy       : constant Natural := r.y + (r.h - ch) / 2;
+                  cbg      : constant Unsigned_32 := blendColor (chipCol, C.Status, 18);
+                  cfg      : constant CuBit.UI.Color := CuBit.UI.Color (blendColor (chipCol, C.Active_Text, 40));
+               begin
+                  if chipRightX > primaryBounds.x + cw + 120 and then chipRightX >= Ox + cw + 8 then
+                     declare
+                        cx     : constant Natural := (chipRightX - Ox) - cw - 8;
+                        tx     : Natural := cx + (cw - contentW) / 2;
+                        cTextY : constant Natural :=
+                          cy + (if ch > CuBit.Fonts.Line_Height then (ch - CuBit.Fonts.Line_Height) / 2 else 0);
+                     begin
+                        drawCanvasDomainPillBox (UC, cx, cy, cw, ch, cbg, chipCol);
+                        if chipShield then
+                           drawCanvasDomainShield (UC, tx, cy + (ch - 11) / 2, chipCol);
+                           tx := tx + 13;
+                        end if;
+                        CuBit.UI.Draw_Emphasis_Text_Transparent (UC, tx, cTextY, chipTxt (1 .. chipLen), cfg);
+                     end;
+                  end if;
+               end;
+            end if;
+         end;
       end;
    end drawStatusButton;
 
@@ -9631,11 +10315,13 @@ procedure main is
        Power_Shown => batteryShown,
        Power_Row => SP.To_Row (Desktop_Power_Text.Row_Text (powerSummary))));
 
-   --  Render the panel (the toolkit's pass), reporting what the user did.
+   --  Render the panel (the toolkit's pass) at the primary output's UI density,
+   --  reporting what the user did.
    procedure renderPanel (acts : in out SP.Action_List) is
+      Scale : constant DG.UI_Scale := presentations (primaryOutput).Geometry.Scale;
    begin
       SP.Render (panelView, notifications, netLayout, netReport, wifiNetworks, wifiNetworkCount,
-                 wifiJoin, addressEditor, acts);
+                 wifiJoin, addressEditor, acts, Scale => Scale);
       panelDirty := False;
       --  Where the panel and its app replacement switch are, once per
       --  opening (the log reader, and a test's pointer, find them).
@@ -9657,7 +10343,12 @@ procedure main is
       end if;
       --  New pixels: a new source when the buffer moved or resized, else a
       --  new version of the same one.
-      if panelSurface.bufferAddr /= SP.Buffer or else panelSurface.bufferH /= SP.Buffer_Height then
+      if panelSurface.bufferAddr /= SP.Buffer
+        or else panelSurface.bufferW /= SP.Buffer_Width
+        or else panelSurface.bufferH /= SP.Buffer_Height
+        or else panelSurface.bufferLogicalW /= SP.Logical_Width
+        or else panelSurface.bufferLogicalH /= SP.Logical_Height
+      then
          if panelSurface.id /= 0 then
             Desktop_Compositor.Retire_Source (Compositor_Source_Content.Source_Key (panelSurface.id));
          end if;
@@ -9668,6 +10359,8 @@ procedure main is
          panelSurface.bufferAddr := SP.Buffer;
          panelSurface.bufferW := SP.Buffer_Width;
          panelSurface.bufferH := SP.Buffer_Height;
+         panelSurface.bufferLogicalW := SP.Logical_Width;
+         panelSurface.bufferLogicalH := SP.Logical_Height;
          panelSurface.bufferPitch := SP.Buffer_Pitch;
          panelSurface.bufferFormat := PIXEL_FORMAT_BGRA8888;
       end if;
@@ -9679,14 +10372,17 @@ procedure main is
    end renderPanel;
 
    --  The panel's layer: rendered again only when marked (input, a model
-   --  change), then composed like a client surface.
+   --  change, or a display scale change), then composed like a client surface.
    procedure drawDeskbarPanel is
       r : constant Rect := panelRect;
+      use type DG.UI_Scale;
    begin
       if not deskbarPanelOpen or else isEmpty (r) then
          return;
       end if;
-      if panelDirty or else SP.Buffer_Height < r.h then
+      if panelDirty or else SP.Logical_Height < r.h
+        or else SP.Buffer_Scale /= presentations (primaryOutput).Geometry.Scale
+      then
          declare
             ignored : SP.Action_List;
          begin
@@ -9694,8 +10390,8 @@ procedure main is
             renderPanel (ignored);
          end;
       end if;
-      drawDappledShadow (r.x, r.y, r.w, r.h);
-      if panelSurface.bufferAttached and then r.h > 0 and then SP.Buffer_Height >= r.h then
+      drawSoftShadow (r.x, r.y, r.w, r.h);
+      if panelSurface.bufferAttached and then r.h > 0 and then SP.Logical_Height >= r.h then
          drawClientBuffer (panelSurface, r.x, r.y, r.w, r.h);
       end if;
    end drawDeskbarPanel;
@@ -9707,68 +10403,115 @@ procedure main is
    function toastShown return Boolean is (toastPosition /= 0);
 
    procedure drawToast is
-      r : constant Rect := toastRect;
-      C : constant DBS.Palette := deskbarColors;
-      P : constant DN.Count := toastPosition;
+      r     : constant Rect := toastRect;
+      C     : constant DBS.Palette := deskbarColors;
+      P     : constant DN.Count := toastPosition;
+      Scale : constant DG.UI_Scale := currentLayerScale;
    begin
       if P = 0 or else isEmpty (r) then
+         releaseLayer (toastLayer);
          return;
       end if;
-      declare
-         N : constant DN.Notification := DN.Item (notifications, P);
-         textX : constant Natural := r.x + DBS.Panel_Padding + Desktop_Icons.ICON_SIZE + DBS.Icon_Label_Gap;
-         room : constant Natural := (if r.x + r.w > textX + DBS.Panel_Padding then r.x + r.w - textX - DBS.Panel_Padding else 0);
-         top : constant Natural := r.y + DBS.Panel_Stripe + DBS.Panel_Padding - 2;
-      begin
-         drawDappledShadow (r.x, r.y, r.w, r.h);
-         drawBox (r, C.Row, C.Panel_Edge);
-         fillRect (r.x, r.y, r.w, DBS.Panel_Stripe, noteAccent (N));
-         drawIcon (N.Icon, r.x + DBS.Panel_Padding, top, C.Row);
-         drawBoldText (textX, top, fitText (DN.Title_Of (N), room, CuBit.Fonts.Sans_Semibold),
-                       (if N.Level = DN.Critical then C.Badge else C.Active_Text), C.Row);
-         drawUIText (textX, top + CuBit.Fonts.Line_Height + 2, fitText (DN.Detail_Of (N), room), C.Muted, C.Row);
-      end;
+      if not passSees (inflateRect (r, 8)) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (toastLayer, r.w, r.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (toastLayer) /= sceneDrawEpoch
+      then
+         declare
+            N     : constant DN.Notification := DN.Item (notifications, P);
+            textX : constant Natural := DBS.Panel_Padding + Desktop_Icons.ICON_SIZE + DBS.Icon_Label_Gap;
+            room  : constant Natural := (if r.w > textX + DBS.Panel_Padding then r.w - textX - DBS.Panel_Padding else 0);
+            top   : constant Natural := DBS.Panel_Stripe + DBS.Panel_Padding - 2;
+            UC    : CuBit.UI.Canvas;
+            OK    : Boolean;
+         begin
+            Desktop_Layer.Begin_Draw (toastLayer, r.w, r.h, Scale, UC, OK);
+            if OK then
+               drawCanvasBox (UC, (0, 0, r.w, r.h), C.Row, C.Panel_Edge);
+               CuBit.UI.Fill_Rect (UC, (0, 0, r.w, DBS.Panel_Stripe), CuBit.UI.Color (noteAccent (N)));
+               Desktop_Canvas_Icons.Draw (UC, N.Icon, DBS.Panel_Padding, top, CuBit.UI.Color (C.Row));
+               CuBit.UI.Draw_Emphasis_Text_Transparent
+                 (UC, textX, top, fitText (DN.Title_Of (N), room, CuBit.Fonts.Sans_Semibold),
+                  CuBit.UI.Color (if N.Level = DN.Critical then C.Badge else C.Active_Text));
+               CuBit.UI.Draw_UI_Text_Transparent
+                 (UC, textX, top + CuBit.Fonts.Line_Height + 2,
+                  fitText (DN.Detail_Of (N), room), CuBit.UI.Color (C.Muted));
+               commitLayer (toastLayer);
+            end if;
+         end;
+      end if;
+      drawSoftShadow (r.x, r.y, r.w, r.h);
+      drawLayer (toastLayer, r.x, r.y);
    end drawToast;
 
    --  One app's windows, in the order they opened.
    procedure drawGroupList is
-      r : constant Rect := groupListRect;
-      C : constant DBS.Palette := deskbarColors;
-      W : constant TG.Windows := taskWindows;
+      r     : constant Rect := groupListRect;
+      C     : constant DBS.Palette := deskbarColors;
+      W     : constant TG.Windows := taskWindows;
+      Scale : constant DG.UI_Scale := currentLayerScale;
       found : Boolean;
-      slot : TG.Window_Slot;
+      slot  : TG.Window_Slot;
    begin
       if isEmpty (r) then
+         releaseLayer (groupListLayer);
          return;
       end if;
-      drawDappledShadow (r.x, r.y, r.w, r.h);
-      drawBox (r, C.Row, C.Panel_Edge);
-      for R in TG.Window_Rank loop
-         TG.Member_At (W, groupListKey, R, found, slot);
-         exit when not found;
+      if not passSees (inflateRect (r, 8)) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (groupListLayer, r.w, r.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (groupListLayer) /= sceneDrawEpoch
+      then
          declare
-            S : Surface renames store.Surfaces (SurfaceIndex (slot));
-            row : constant Rect := groupListRowRect (R);
-            selected : constant Boolean := groupListRow = R;
-            fill : constant Unsigned_32 := (if selected then C.Section else C.Row);
-            textX : constant Natural := row.x + DBS.Icon_Left + Desktop_Icons.ICON_SIZE + DBS.Icon_Label_Gap;
-            label : constant String := fitText
-              (surfaceTitle (S), (if row.x + row.w > textX + DBS.Label_Right then row.x + row.w - textX - DBS.Label_Right else 0),
-               (if S.id = focusSurface and then not S.minimized then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans));
-            textY : constant Natural := row.y + (row.h - CuBit.Fonts.Line_Height) / 2;
+            UC : CuBit.UI.Canvas;
+            OK : Boolean;
          begin
-            fillRect (row.x, row.y, row.w, row.h, fill);
-            drawIconIn (S.appIcon, row, DBS.Icon_Left, fill);
-            if S.id = focusSurface and then not S.minimized then
-               drawBoldText (textX, textY, label, C.Active_Text, fill);
-            else
-               drawUIText (textX, textY, label, (if S.minimized then C.Dimmed_Text else C.Button_Text), fill);
-            end if;
-            if selected then
-               drawFocusRing (row);
+            Desktop_Layer.Begin_Draw (groupListLayer, r.w, r.h, Scale, UC, OK);
+            if OK then
+               drawCanvasBox (UC, (0, 0, r.w, r.h), C.Row, C.Panel_Edge);
+               for Rank in TG.Window_Rank loop
+                  TG.Member_At (W, groupListKey, Rank, found, slot);
+                  exit when not found;
+                  declare
+                     S        : Surface renames store.Surfaces (SurfaceIndex (slot));
+                     grow     : constant Rect := groupListRowRect (Rank);
+                     selected : constant Boolean := groupListRow = Rank;
+                     fill     : constant Unsigned_32 := (if selected then C.Section else C.Row);
+                  begin
+                     if not isEmpty (grow) and then grow.x >= r.x and then grow.y >= r.y then
+                        declare
+                           row   : constant CuBit.UI.Rect := (grow.x - r.x, grow.y - r.y, grow.w, grow.h);
+                           textX : constant Natural := row.x + DBS.Icon_Left + Desktop_Icons.ICON_SIZE + DBS.Icon_Label_Gap;
+                           label : constant String := fitText
+                             (surfaceTitle (S),
+                              (if row.x + row.w > textX + DBS.Label_Right then row.x + row.w - textX - DBS.Label_Right else 0),
+                              (if S.id = focusSurface and then not S.minimized then CuBit.Fonts.Sans_Semibold else CuBit.Fonts.Sans));
+                           textY : constant Natural := row.y + (row.h - CuBit.Fonts.Line_Height) / 2;
+                        begin
+                           CuBit.UI.Fill_Rect (UC, row, CuBit.UI.Color (fill));
+                           drawCanvasIconIn (UC, S.appIcon, row, DBS.Icon_Left, fill);
+                           if S.id = focusSurface and then not S.minimized then
+                              CuBit.UI.Draw_Emphasis_Text_Transparent (UC, textX, textY, label, CuBit.UI.Color (C.Active_Text));
+                           else
+                              CuBit.UI.Draw_UI_Text_Transparent
+                                (UC, textX, textY, label,
+                                 CuBit.UI.Color (if S.minimized then C.Dimmed_Text else C.Button_Text));
+                           end if;
+                           if selected then
+                              drawCanvasFocusRing (UC, row);
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end loop;
+               commitLayer (groupListLayer);
             end if;
          end;
-      end loop;
+      end if;
+      drawSoftShadow (r.x, r.y, r.w, r.h);
+      drawLayer (groupListLayer, r.x, r.y);
    end drawGroupList;
 
    --  Clipboard manager geometry: a fixed-size panel centred above the
@@ -9839,9 +10582,9 @@ procedure main is
       use type Clipboard_Store.Slot_Count, Clipboard_Store.Sensitivity,
         Clipboard_Store.Entry_Phase, Clipboard_Store.Payload_Length;
       package CS renames Clipboard_Store;
-      r : constant Rect := clipboardMenuRect;
+      r     : constant Rect := clipboardMenuRect;
+      Scale : constant DG.UI_Scale := currentLayerScale;
 
-      --  Printable ASCII only; line breaks and tabs show as spaces.
       function previewText (slot : CS.Slot_Index) return String is
          length : constant CS.Payload_Length := CS.Preview_Length
            (Desktop_Clipboard.History, slot, CLIP_PREVIEW_CHARS);
@@ -9868,88 +10611,108 @@ procedure main is
       end typeName;
    begin
       if not clipboardMenuOpen or else isEmpty (r) then
+         releaseLayer (clipboardLayer);
          return;
       end if;
-      drawDappledShadow (r.x, r.y, r.w, r.h);
-      fillRect (r.x, r.y, r.w, r.h, C_PANEL);
-      strokeRect (r.x, r.y, r.w, r.h, C_EDGE, C_SHADOW);
-      fillRect (r.x, r.y, 4, r.h, C_ACCENT);
-      drawIcon (Desktop_Icons.Clipboard, r.x + 12, r.y + 7, C_PANEL);
-      drawUIText (r.x + 44, r.y + 11, "Clipboard", C_TEXT, C_PANEL);
-      if clipboardMenu.Count = 0 then
-         drawUIText (r.x + 44, r.y + CLIP_HEADER_H + 14,
-                     "Nothing copied yet. Ctrl+C copies, Ctrl+V pastes.",
-                     C_MUTED, C_PANEL);
+      if not passSees (inflateRect (r, 8)) then
+         return;
       end if;
-      for offset in 0 .. Clipboard_Menu.Visible_Rows - 1 loop
+      if not Desktop_Layer.Matches (clipboardLayer, r.w, r.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (clipboardLayer) /= sceneDrawEpoch
+      then
          declare
-            row : constant Natural := Natural (clipboardMenu.First) + offset;
+            UC : CuBit.UI.Canvas;
+            OK : Boolean;
          begin
-            exit when row > Natural (clipboardMenu.Count);
-            declare
-               slot : constant CS.Slot_Index :=
-                 clipboardMenu.Slots (Clipboard_Menu.Row_Index (row));
-               meta : constant CS.Metadata :=
-                 CS.Info (Desktop_Clipboard.History, slot);
-               item : constant Rect := clipboardRowRect (offset);
-               selected : constant Boolean :=
-                 Natural (clipboardMenu.Selected) = row;
-               bg : constant Unsigned_32 := (if selected then C_ACCENT else C_PANEL);
-               fg : constant Unsigned_32 := (if selected then C_WHITE else C_TEXT);
-               dim : constant Unsigned_32 := (if selected then C_WHITE else C_MUTED);
-               secret : constant Boolean := meta.Kind = CS.Sensitive;
-               typed : constant Boolean := meta.Shape.CCL_Length > 0;
-               hint : constant String :=
-                 (if row <= 9 then Natural'Image (row) else "");
-            begin
-               if selected then
-                  fillRect (item.x, item.y, item.w, item.h, bg);
+            Desktop_Layer.Begin_Draw (clipboardLayer, r.w, r.h, Scale, UC, OK);
+            if OK then
+               CuBit.UI.Fill_Rect (UC, (0, 0, r.w, r.h), CuBit.UI.Color (C_PANEL));
+               CuBit.UI.Stroke_Rect (UC, (0, 0, r.w, r.h), CuBit.UI.Color (C_EDGE), CuBit.UI.Color (C_SHADOW));
+               CuBit.UI.Fill_Rect (UC, (0, 0, 4, r.h), CuBit.UI.Color (C_ACCENT));
+               Desktop_Canvas_Icons.Draw (UC, Desktop_Icons.Clipboard, 12, 7, CuBit.UI.Color (C_PANEL));
+               CuBit.UI.Draw_UI_Text_Transparent (UC, 44, 11, "Clipboard", CuBit.UI.Color (C_TEXT));
+               if clipboardMenu.Count = 0 then
+                  CuBit.UI.Draw_UI_Text_Transparent
+                    (UC, 44, CLIP_HEADER_H + 14,
+                     "Nothing copied yet. Ctrl+C copies, Ctrl+V pastes.", CuBit.UI.Color (C_MUTED));
                end if;
-               declare
-                  slotDom : constant Domain_Identities.Domain_Identity :=
-                    Desktop_Clipboard.Slot_Domain (slot);
-                  domBar  : constant Unsigned_32 :=
-                    Desktop_Trust_Domains.Accent_Color (slotDom);
-                  domTag  : constant String :=
-                    "[" & Desktop_Trust_Domains.Label_Text (slotDom) & "] ";
-               begin
-                  --  4 px left domain-identity bar on every clipboard entry row.
-                  fillRect (item.x, item.y + 2, 4, item.h - 4, domBar);
-                  drawIcon ((if secret then Desktop_Icons.Clip_Mask
-                             elsif typed then Desktop_Icons.Clip_Value
-                             else Desktop_Icons.Clip_Text),
-                            item.x + 10, item.y + 10, bg);
-                  --  A secret never shows content, length or type: the mask
-                  --  and its state are all the manager knows how to say.
-                  drawUIText (item.x + 44, item.y + 5,
-                              (if secret then "Secret" else previewText (slot)),
-                              fg, bg);
-                  drawUIText
-                    (item.x + 44, item.y + 23,
-                     domTag & clipboardSourceName (meta.Source) & " - " &
-                     (if secret then
-                        (case meta.Phase is
-                           when CS.Available => "paste once (same domain only)",
-                           when CS.Consumed => "pasted, wiped",
-                           when CS.Expired => "expired, wiped",
-                           when CS.Vacant => "")
-                      elsif typed then "CCL " & typeName (slot)
-                      else "text," & meta.Shape.Text_Length'Image & " bytes"),
-                     dim, bg);
-               end;
-               if meta.Pinned then
-                  drawIcon (Desktop_Icons.Clip_Pin, item.x + item.w - 52,
-                            item.y + 10, bg);
-               end if;
-               if hint'Length > 0 then
-                  drawUIText (item.x + item.w - 22, item.y + 14, hint, dim, bg);
-               end if;
-            end;
+               for offset in 0 .. Clipboard_Menu.Visible_Rows - 1 loop
+                  declare
+                     row : constant Natural := Natural (clipboardMenu.First) + offset;
+                  begin
+                     exit when row > Natural (clipboardMenu.Count);
+                     declare
+                        slot     : constant CS.Slot_Index :=
+                          clipboardMenu.Slots (Clipboard_Menu.Row_Index (row));
+                        meta     : constant CS.Metadata :=
+                          CS.Info (Desktop_Clipboard.History, slot);
+                        gitem    : constant Rect := clipboardRowRect (offset);
+                        selected : constant Boolean := Natural (clipboardMenu.Selected) = row;
+                        fg       : constant CuBit.UI.Color := CuBit.UI.Color (if selected then C_WHITE else C_TEXT);
+                        dim      : constant CuBit.UI.Color := CuBit.UI.Color (if selected then C_WHITE else C_MUTED);
+                        secret   : constant Boolean := meta.Kind = CS.Sensitive;
+                        typed    : constant Boolean := meta.Shape.CCL_Length > 0;
+                        hint     : constant String := (if row <= 9 then Natural'Image (row) else "");
+                     begin
+                        if not isEmpty (gitem) and then gitem.x >= r.x and then gitem.y >= r.y then
+                           declare
+                              item    : constant CuBit.UI.Rect := (gitem.x - r.x, gitem.y - r.y, gitem.w, gitem.h);
+                              slotDom : constant Domain_Identities.Domain_Identity :=
+                                Desktop_Clipboard.Slot_Domain (slot);
+                              domBar  : constant CuBit.UI.Color :=
+                                CuBit.UI.Color (Desktop_Trust_Domains.Accent_Color (slotDom));
+                              domTag  : constant String :=
+                                "[" & Desktop_Trust_Domains.Label_Text (slotDom) & "] ";
+                           begin
+                              if selected then
+                                 CuBit.UI.Fill_Rect (UC, item, CuBit.UI.Color (C_ACCENT));
+                              end if;
+                              CuBit.UI.Fill_Rect (UC, (item.x, item.y + 2, 4, item.h - 4), domBar);
+                              Desktop_Canvas_Icons.Draw
+                                (UC,
+                                 (if secret then Desktop_Icons.Clip_Mask
+                                  elsif typed then Desktop_Icons.Clip_Value
+                                  else Desktop_Icons.Clip_Text),
+                                 item.x + 10, item.y + 10,
+                                 CuBit.UI.Color (if selected then C_ACCENT else C_PANEL));
+                              CuBit.UI.Draw_UI_Text_Transparent
+                                (UC, item.x + 44, item.y + 5,
+                                 (if secret then "Secret" else previewText (slot)), fg);
+                              CuBit.UI.Draw_UI_Text_Transparent
+                                (UC, item.x + 44, item.y + 23,
+                                 domTag & clipboardSourceName (meta.Source) & " - " &
+                                 (if secret then
+                                    (case meta.Phase is
+                                       when CS.Available => "paste once (same domain only)",
+                                       when CS.Consumed => "pasted, wiped",
+                                       when CS.Expired => "expired, wiped",
+                                       when CS.Vacant => "")
+                                  elsif typed then "CCL " & typeName (slot)
+                                  else "text," & meta.Shape.Text_Length'Image & " bytes"),
+                                 dim);
+                              if meta.Pinned then
+                                 Desktop_Canvas_Icons.Draw
+                                   (UC, Desktop_Icons.Clip_Pin, item.x + item.w - 52, item.y + 10,
+                                    CuBit.UI.Color (if selected then C_ACCENT else C_PANEL));
+                              end if;
+                              if hint'Length > 0 then
+                                 CuBit.UI.Draw_UI_Text_Transparent
+                                   (UC, item.x + item.w - 22, item.y + 14, hint, dim);
+                              end if;
+                           end;
+                        end if;
+                     end;
+                  end;
+               end loop;
+               CuBit.UI.Draw_UI_Text_Transparent
+                 (UC, 14, r.h - CLIP_FOOTER_H + 6,
+                  "Enter paste  1-9 quick  P pin  Del delete  Shift+Del clear", CuBit.UI.Color (C_MUTED));
+               commitLayer (clipboardLayer);
+            end if;
          end;
-      end loop;
-      drawUIText (r.x + 14, r.y + r.h - CLIP_FOOTER_H + 6,
-                  "Enter paste  1-9 quick  P pin  Del delete  Shift+Del clear",
-                  C_MUTED, C_PANEL);
+      end if;
+      drawSoftShadow (r.x, r.y, r.w, r.h);
+      drawLayer (clipboardLayer, r.x, r.y);
    end drawClipboardMenu;
 
    --  Deskbar state changes. Each adds what it changes to damage.
@@ -10037,23 +10800,130 @@ procedure main is
       damage := unionRect (damage, groupListRect);
    end toggleGroupList;
 
-   --  The Deskbar (Desktop_Deskbar_Style): flat bar, its top rule, Apps,
-   --  the task buttons and the status button.
+   --  The Deskbar (Desktop_Deskbar_Style) on its own HiDPI Desktop_Layer:
+   --  rendered with real CuBit.UI widgets and Desktop_Canvas_Icons, then
+   --  composited through drawClientBuffer.
    procedure drawDeskbar is
-      barY : constant Natural := taskbarY;
-      C    : constant DBS.Palette := deskbarColors;
+      bar   : constant Rect := taskbarRect;
+      C     : constant DBS.Palette := deskbarColors;
+      Scale : constant DG.UI_Scale := currentLayerScale;
    begin
-      --  Only damage is repainted: skip the task-button layout when the
-      --  pass (its clip, or a native output pass's damage) misses the bar.
-      if not passSees (taskbarRect) then
+      if not passSees (bar) then
          return;
       end if;
-      fillRect (primaryBounds.x, barY, primaryBounds.w, TASKBAR_H, C.Bar);
-      fillRect (primaryBounds.x, barY, primaryBounds.w, DBS.Bar_Edge, C.Bar_Edge);
-      drawAppsButton;
-      drawTaskButtons;
-      drawStatusButton;
+      if not Desktop_Layer.Matches (deskbarLayer, bar.w, bar.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (deskbarLayer) /= sceneDrawEpoch
+      then
+         declare
+            UC : CuBit.UI.Canvas;
+            OK : Boolean;
+         begin
+            Desktop_Layer.Begin_Draw (deskbarLayer, bar.w, bar.h, Scale, UC, OK);
+            if OK then
+               CuBit.UI.Fill_Rect (UC, (0, 0, bar.w, bar.h), CuBit.UI.Color (C.Bar));
+               CuBit.UI.Fill_Rect (UC, (0, 0, bar.w, DBS.Bar_Edge), CuBit.UI.Color (C.Bar_Edge));
+               CuBit.UI.Fill_Rect
+                 (UC, (0, DBS.Bar_Edge, bar.w, 1),
+                  CuBit.UI.Color
+                    (if appearance.Scheme = CuBit.Appearance.Alloy_Dark
+                     then blendColor (C_WHITE, C.Bar, 12) else blendColor (C_WHITE, C.Bar, 65)));
+               drawAppsButton (UC, bar.x, bar.y);
+               drawTaskButtons (UC, bar.x, bar.y);
+               drawStatusButton (UC, bar.x, bar.y);
+               commitLayer (deskbarLayer);
+            end if;
+         end;
+      end if;
+      drawLayer (deskbarLayer, bar.x, bar.y);
    end drawDeskbar;
+
+   function trustedModalActive return Boolean is
+     (Desktop_Shutdown.Current /= Desktop_Shutdown.Closed
+      or else Desktop_Agent_Consent.Prompt_Visible
+      or else osSealPairOpen
+      or else authorityModalOpen);
+
+   procedure placeLayerSurface (S : in out Surface) is
+      Desk_Area : constant Rect :=
+        (x => primaryBounds.x,
+         y => primaryBounds.y,
+         w => primaryBounds.w,
+         h => (if shellSurfaceVisible and then primaryBounds.h > taskbarRect.h
+               then primaryBounds.h - taskbarRect.h
+               else primaryBounds.h));
+      Base_Area : constant Rect :=
+        (if S.layerRole = CLS.Assistive_Overlay_Layer then primaryBounds
+         elsif S.layerRole = CLS.Input_Method_Layer then Desk_Area
+         else windowWorkArea (primaryBounds));
+      Bounds : constant CLS.Rect :=
+        (X => CLS.Coordinate (Natural'Min (Base_Area.x, Natural (CLS.Coordinate'Last))),
+         Y => CLS.Coordinate (Natural'Min (Base_Area.y, Natural (CLS.Coordinate'Last))),
+         W => CLS.Extent (Natural'Min (Base_Area.w, Natural (CLS.Extent'Last))),
+         H => CLS.Extent (Natural'Min (Base_Area.h, Natural (CLS.Extent'Last))));
+      Att_Rect : CLS.Rect := CLS.Empty_Rect;
+      Has_Att  : Boolean := False;
+      Placed   : CLS.Rect;
+   begin
+      if S.layerRole = CLS.Window_Layer or else S.layerAnchor = CLS.Anchor_Free then
+         return;
+      end if;
+      if S.layerAnchor = CLS.Anchor_Attach_Window and then S.layerAttachTarget /= 0 then
+         for AS of store.Surfaces loop
+            if AS.used and then AS.id = S.layerAttachTarget and then not AS.minimized then
+               Att_Rect :=
+                 (X => CLS.Coordinate (Natural'Min (AS.x, Natural (CLS.Coordinate'Last))),
+                  Y => CLS.Coordinate (Natural'Min (AS.y, Natural (CLS.Coordinate'Last))),
+                  W => CLS.Extent (Natural'Min (AS.w, Natural (CLS.Extent'Last))),
+                  H => CLS.Extent (Natural'Min (AS.h, Natural (CLS.Extent'Last))));
+               Has_Att := True;
+               exit;
+            end if;
+         end loop;
+      end if;
+      if Natural (Bounds.X) + Natural (Bounds.W) <= Natural (CLS.Coordinate'Last)
+        and then Natural (Bounds.Y) + Natural (Bounds.H) <= Natural (CLS.Coordinate'Last)
+        and then Natural (Att_Rect.X) + Natural (Att_Rect.W) <= Natural (CLS.Coordinate'Last)
+        and then Natural (Att_Rect.Y) + Natural (Att_Rect.H) <= Natural (CLS.Coordinate'Last)
+      then
+         Placed := CLS.Place_Layer
+           (Bounds       => Bounds,
+            Attached     => Att_Rect,
+            Has_Attached => Has_Att,
+            Anchor       => S.layerAnchor,
+            Margin       => S.layerMargins,
+            Req_W        => CLS.Extent (Natural'Min (S.w, Natural (CLS.Extent'Last))),
+            Req_H        => CLS.Extent (Natural'Min (S.h, Natural (CLS.Extent'Last))));
+         if not CLS.Is_Empty (Placed) then
+            S.x := Natural (Placed.X);
+            S.y := Natural (Placed.Y);
+            S.w := Natural (Placed.W);
+            S.h := Natural (Placed.H);
+         end if;
+      end if;
+   end placeLayerSurface;
+
+   procedure drawLayerRole (Role : CLS.Surface_Role) is
+   begin
+      for i in store.Surfaces'Range loop
+         if store.Surfaces (i).used
+           and then store.Surfaces (i).layerRole = Role
+           and then surfaceLayerVisible (store.Surfaces (i))
+         then
+            placeLayerSurface (store.Surfaces (i));
+            if store.Surfaces (i).bufferAttached then
+               declare
+                  r : constant Rect :=
+                    (store.Surfaces (i).x, store.Surfaces (i).y,
+                     store.Surfaces (i).w, store.Surfaces (i).h);
+               begin
+                  if not isEmpty (r) and then passSees (r) then
+                     drawClientBuffer (store.Surfaces (i), r.x, r.y, r.w, r.h);
+                  end if;
+               end;
+            end if;
+         end if;
+      end loop;
+   end drawLayerRole;
 
    procedure drawDesktopShell is
       Timed : constant Boolean := Desktop_Timing_Policy.Enabled and then nativeOutputPass;
@@ -10065,20 +10935,28 @@ procedure main is
 
       if Desktop_Trust_Domains.Is_Locked then
          drawSeatGreeter;
+         drawLayerRole (CLS.Input_Method_Layer);
+         drawLayerRole (CLS.Assistive_Overlay_Layer);
          return;
+      elsif Desktop_Layer.Ready (greeterLayer) then
+         releaseLayer (greeterLayer);
       end if;
 
-      --  First shell renderer: deliberately Win95-simple. The compositor owns
-      --  pixels for now; the shell owns policy and talks through the protocol.
-      --  Shared client buffers can replace this drawing path later without
-      --  changing the surface/session shape.
+      --  Total compositor z-order (bottom to top):
+      --  Wallpaper -> Bottom_Layer -> Window_Layer -> Deskbar (Shell) ->
+      --  App_Overlay_Layer (suppressed by trusted modals/lock/Super+Shift+O) ->
+      --  Shell popups -> Input_Method_Layer -> Trusted Modals ->
+      --  Toast/Tooltip/SuperHints -> Assistive_Overlay_Layer.
       Desktop_Path_Timing.Enter (Desktop_Path_Timing.Backdrop);
       drawWallpaper (Cull_Windows => True);
       Desktop_Path_Timing.Leave (backdropPixels);
       if Timed then noteTiming (Shell_Wallpaper, Started); Started := timingNow; end if;
 
+      drawLayerRole (CLS.Bottom_Layer);
+
       for i in store.Surfaces'Range loop
          if store.Surfaces (i).used and then
+            store.Surfaces (i).layerRole = CLS.Window_Layer and then
             not store.Surfaces (i).minimized and then
             store.Surfaces (i).id /= compositionExcludedSurface and then
             (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0 and then
@@ -10094,11 +10972,13 @@ procedure main is
       --  The Deskbar is the top layer under popups, menus and tooltips.
       Desktop_Path_Timing.Enter (Desktop_Path_Timing.Deskbar);
       drawDeskbar;
+      drawLayerRole (CLS.App_Overlay_Layer);
       drawLaunchMenu;
       drawGroupList;
       drawDeskbarPanel;
       panelShown := (if deskbarPanelOpen then panelRect else (others => 0));
       drawClipboardMenu;
+      drawLayerRole (CLS.Input_Method_Layer);
       drawShutdownDialog;
       drawAgentConsentCard;
       drawOSSealPairModal;
@@ -10106,6 +10986,7 @@ procedure main is
       drawToast;
       drawTooltip;
       drawSuperHints;
+      drawLayerRole (CLS.Assistive_Overlay_Layer);
       Desktop_Path_Timing.Leave;
       if Timed then noteTiming (Shell_Overlays, Started); end if;
    end drawDesktopShell;
@@ -10155,6 +11036,8 @@ procedure main is
          renderOutput (Output, Area);
          return;
       end if;
+      sceneDrawEpoch := sceneDrawEpoch + 1;
+      inBandedPass := True;
       while Y < Bottom loop
          declare
             H : constant Natural := Natural'Min (Band_Height, Bottom - Y);
@@ -10166,6 +11049,7 @@ procedure main is
             end if;
          end;
       end loop;
+      inBandedPass := False;
    end renderOutputBanded;
 
    procedure renderOutput (Output : Output_Index; Area : Rect; With_Cursor : Boolean := True) is
@@ -10178,6 +11062,9 @@ procedure main is
       Pixels : constant Unsigned_64 := Unsigned_64 (Area.w) * Unsigned_64 (Area.h);
    begin
       if isEmpty (Area) then return; end if;
+      if not inBandedPass then
+         sceneDrawEpoch := sceneDrawEpoch + 1;
+      end if;
       backdropPixels := Unsigned_64 (Area.w) * Unsigned_64 (Area.h);
       activeOutput := Output;
       outputDamage := (DG.Pixel_Edge (Area.x), DG.Pixel_Edge (Area.y),
@@ -11456,6 +12343,9 @@ procedure main is
       if S.id /= 0 then
          Desktop_Compositor.Retire_Source (Compositor_Source_Content.Source_Key (S.id));
       end if;
+      if S.appKind = APP_SETTINGS then
+         releaseLayer (settingsLayer);
+      end if;
    end retireSurfaceSource;
 
    procedure releaseSurfaceBuffer (S : in out Surface) is
@@ -11677,13 +12567,24 @@ procedure main is
             declare
                Zone : Time_Zones.Time_Zone;
                Known : Boolean;
+               Loc : CuBit.Locale.Locale_ID;
+               KB : CuBit.Locale.Keyboard_Layout;
+               Loc_Known : Boolean;
             begin
                Desktop_Time_Zone_Setting.Load (Zone, Known);
                if not Known then
                   debugPrint ("desktop: clock.time-zone is not in the bundled database; Settings shows UTC" & LF);
                end if;
+               Desktop_Locale_Setting.Load (Loc, KB, Loc_Known);
+               if not Loc_Known then
+                  debugPrint ("desktop: system.locale/keyboard-layout unknown; Settings shows defaults" & LF);
+               end if;
                Desktop_Settings.Open (settingsView, appearance, desktopLayout,
                  desktopLayout.Items (Natural (primaryOutput) + 1).Display, displayScale.Auto, Zone);
+               settingsView.Pending_Locale := Loc;
+               settingsView.Applied_Locale := Loc;
+               settingsView.Pending_Keyboard := KB;
+               settingsView.Applied_Keyboard := KB;
                Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
                Desktop_Settings.Set_Input (settingsView, inputPrefs);
                refreshCPUPower (Sync_Pending => True);
@@ -13434,6 +14335,434 @@ procedure main is
          ignore := reply (from, replyMsg);
          return;
       end if;
+      if request.tag.label = OP_CONFIGURE_LAYER then
+         declare
+            Decoded : constant DP.Layer_Config_Decoding :=
+              DP.Decode_Layer_Config (CuBit.Desktop_Messages.To_Wire (request));
+            function To_Role (R : DP.Layer_Role) return CLS.Surface_Role is
+              (case R is
+                  when DP.Layer_Window            => CLS.Window_Layer,
+                  when DP.Layer_Bottom            => CLS.Bottom_Layer,
+                  when DP.Layer_Shell             => CLS.Shell_Layer,
+                  when DP.Layer_App_Overlay       => CLS.App_Overlay_Layer,
+                  when DP.Layer_Shell_Popup       => CLS.Shell_Popup_Layer,
+                  when DP.Layer_Input_Method      => CLS.Input_Method_Layer,
+                  when DP.Layer_Assistive_Overlay => CLS.Assistive_Overlay_Layer);
+            function To_Anchor (A : DP.Layer_Anchor) return CLS.Anchor_Kind is
+              (case A is
+                  when DP.Anchor_Free          => CLS.Anchor_Free,
+                  when DP.Anchor_Top_Left      => CLS.Anchor_Top_Left,
+                  when DP.Anchor_Top           => CLS.Anchor_Top,
+                  when DP.Anchor_Top_Right     => CLS.Anchor_Top_Right,
+                  when DP.Anchor_Left          => CLS.Anchor_Left,
+                  when DP.Anchor_Center        => CLS.Anchor_Center,
+                  when DP.Anchor_Right         => CLS.Anchor_Right,
+                  when DP.Anchor_Bottom_Left   => CLS.Anchor_Bottom_Left,
+                  when DP.Anchor_Bottom        => CLS.Anchor_Bottom,
+                  when DP.Anchor_Bottom_Right  => CLS.Anchor_Bottom_Right,
+                  when DP.Anchor_Attach_Window => CLS.Anchor_Attach_Window);
+            function To_Edge (E : DP.Layer_Exclusive_Edge) return CLS.Exclusive_Edge is
+              (case E is
+                  when DP.Edge_None   => CLS.Edge_None,
+                  when DP.Edge_Top    => CLS.Edge_Top,
+                  when DP.Edge_Bottom => CLS.Edge_Bottom,
+                  when DP.Edge_Left   => CLS.Edge_Left,
+                  when DP.Edge_Right  => CLS.Edge_Right);
+            function To_Input (I : DP.Layer_Input_Mode) return CLS.Input_Mode is
+              (case I is
+                  when DP.Input_Interactive  => CLS.Input_Interactive,
+                  when DP.Input_Pass_Through => CLS.Input_Pass_Through,
+                  when DP.Input_Regions      => CLS.Input_Regions);
+            function To_Focus (F : DP.Layer_Focus_Policy) return CLS.Focus_Policy is
+              (case F is
+                  when DP.Focus_Normal    => CLS.Focus_Normal,
+                  when DP.Focus_Never     => CLS.Focus_Never,
+                  when DP.Focus_On_Demand => CLS.Focus_On_Demand);
+            function To_Alpha (A : DP.Layer_Alpha_Mode) return CLS.Alpha_Mode is
+              (case A is
+                  when DP.Alpha_Opaque   => CLS.Alpha_Opaque,
+                  when DP.Alpha_Straight => CLS.Alpha_Straight);
+         begin
+            if not Decoded.Valid then
+               replyMsg := CuBit.Desktop_Messages.From_Wire
+                 (DP.Encode_Layer_Config_Result ((Status => DP.Invalid_Request)));
+            else
+               declare
+                  Idx : constant Integer := findSurface (Unsigned_64 (Decoded.Value.Surface));
+               begin
+                  if Idx < 0 then
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_Layer_Config_Result ((Status => DP.Bad_Object)));
+                  elsif store.Surfaces (SurfaceIndex (Idx)).owner /= from then
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_Layer_Config_Result ((Status => DP.Denied)));
+                  else
+                     declare
+                        S : Surface renames store.Surfaces (SurfaceIndex (Idx));
+                        Role   : constant CLS.Surface_Role := To_Role (Decoded.Value.Role);
+                        Anchor : constant CLS.Anchor_Kind := To_Anchor (Decoded.Value.Anchor);
+                        Edge   : constant CLS.Exclusive_Edge := To_Edge (Decoded.Value.Exclusive_Edge);
+                        Thick  : constant CLS.Exclusive_Thickness :=
+                          CLS.Exclusive_Thickness (Decoded.Value.Exclusive_Thickness);
+                        Focus  : constant CLS.Focus_Policy := To_Focus (Decoded.Value.Focus_Policy);
+                        Att_ID : constant Unsigned_64 := Unsigned_64 (Decoded.Value.Attach_Surface);
+                        Att_OK : Boolean := True;
+                        Cfg_OK : Boolean;
+                        Decision : CLS.Admission_Decision;
+                        Old_Bounds : constant Rect := surfaceRect (S);
+                     begin
+                        if Att_ID /= 0 then
+                           declare
+                              A_Idx : constant Integer := findSurface (Att_ID);
+                           begin
+                              Att_OK := A_Idx >= 0
+                                and then store.Surfaces (SurfaceIndex (A_Idx)).used
+                                and then store.Surfaces (SurfaceIndex (A_Idx)).ownerDomain = S.ownerDomain;
+                           end;
+                        end if;
+                        Cfg_OK := Att_OK and then CLS.Valid_Config
+                          (Role => Role, Anchor => Anchor, Edge => Edge, Thickness => Thick,
+                           Focus => Focus, Has_Attach_ID => Att_ID /= 0);
+                        Decision := CLP.Evaluate
+                          (P                => layerPolicy,
+                           Role             => Role,
+                           Is_System_Domain => S.ownerDomain = Domain_Identities.System_Domain,
+                           Described        => S.described,
+                           Identity         => S.appIdentity (1 .. S.appIdentityLength),
+                           Config_Valid     => Cfg_OK);
+                        if Decision /= CLS.Admit then
+                           debugPrint ("desktop: layer request denied (role=" &
+                                       CLS.Surface_Role'Image (Role) &
+                                       " id=" & S.appIdentity (1 .. S.appIdentityLength) &
+                                       " reason=" & CLS.Admission_Decision'Image (Decision) & ")" & LF);
+                           replyMsg := CuBit.Desktop_Messages.From_Wire
+                             (DP.Encode_Layer_Config_Result
+                                (if Decision = CLS.Deny_Invalid
+                                 then (Status => DP.Invalid_Request)
+                                 else (Status => DP.Denied)));
+                        else
+                           if S.layerRole = CLS.Window_Layer and then Role /= CLS.Window_Layer then
+                              if S.w > CLIENT_INSET_X * 2 then
+                                 S.w := S.w - CLIENT_INSET_X * 2;
+                              end if;
+                              if S.h > CLIENT_INSET_TOP + CLIENT_INSET_BOTTOM then
+                                 S.h := S.h - CLIENT_INSET_TOP - CLIENT_INSET_BOTTOM;
+                              end if;
+                           elsif S.layerRole /= CLS.Window_Layer and then Role = CLS.Window_Layer then
+                              S.w := S.w + CLIENT_INSET_X * 2;
+                              S.h := S.h + CLIENT_INSET_TOP + CLIENT_INSET_BOTTOM;
+                           end if;
+                           S.layerRole := Role;
+                           S.layerAnchor := Anchor;
+                           S.layerMargins :=
+                             (CLS.Margin_Distance (Decoded.Value.Margin_Left),
+                              CLS.Margin_Distance (Decoded.Value.Margin_Top),
+                              CLS.Margin_Distance (Decoded.Value.Margin_Right),
+                              CLS.Margin_Distance (Decoded.Value.Margin_Bottom));
+                           S.layerExclusiveEdge := Edge;
+                           S.layerExclusiveThickness := Thick;
+                           S.layerInputMode := To_Input (Decoded.Value.Input_Mode);
+                           S.layerFocusPolicy := Focus;
+                           S.layerAlphaMode := To_Alpha (Decoded.Value.Alpha_Mode);
+                           S.layerAttachTarget := Att_ID;
+                           S.layerAdmitted := True;
+                           if Role /= CLS.Window_Layer and then focusSurface = S.id
+                             and then not CLS.Should_Focus_On_Click (S.layerFocusPolicy)
+                           then
+                              declare
+                                 Focus_Damage : Rect := (others => 0);
+                              begin
+                                 focusTopmostVisibleWindow (Focus_Damage);
+                                 scheduleRedrawRect (Focus_Damage);
+                              end;
+                           end if;
+                           placeLayerSurface (S);
+                           S.serial := S.serial + 1;
+                           S.dirty := True;
+                           debugPrint ("desktop: layer admitted (role=" &
+                                       CLS.Surface_Role'Image (Role) &
+                                       " id=" & S.appIdentity (1 .. S.appIdentityLength) &
+                                       " at " & Decimal (Unsigned_64 (S.x)) & "," &
+                                       Decimal (Unsigned_64 (S.y)) & " " &
+                                       Decimal (Unsigned_64 (S.w)) & "x" &
+                                       Decimal (Unsigned_64 (S.h)) & ")" & LF);
+                           replyMsg := CuBit.Desktop_Messages.From_Wire
+                             (DP.Encode_Layer_Config_Result
+                                ((Status => DP.Success,
+                                  Area   => (DP.Pixel_Coordinate (Natural'Min (S.x, Natural (DP.Pixel_Coordinate'Last))),
+                                             DP.Pixel_Coordinate (Natural'Min (S.y, Natural (DP.Pixel_Coordinate'Last))),
+                                             DP.Pixel_Extent (Natural'Min (S.w, Natural (DP.Pixel_Extent'Last))),
+                                             DP.Pixel_Extent (Natural'Min (S.h, Natural (DP.Pixel_Extent'Last)))),
+                                  Serial => S.serial)));
+                           scheduleRedrawRect (inflateRect (unionRect (Old_Bounds, surfaceRect (S)), 4));
+                        end if;
+                     end;
+                  end if;
+               end;
+            end if;
+            ignore := reply (from, replyMsg);
+            return;
+         end;
+      end if;
+      if request.tag.label = OP_SET_INPUT_REGIONS then
+         declare
+            Decoded : constant DP.Input_Region_Decoding :=
+              DP.Decode_Input_Region (CuBit.Desktop_Messages.To_Wire (request));
+         begin
+            if not Decoded.Valid then
+               replyMsg := CuBit.Desktop_Messages.From_Wire
+                 (DP.Encode_Status (DP.Set_Input_Regions, DP.Invalid_Request));
+            else
+               declare
+                  Idx : constant Integer := findSurface (Unsigned_64 (Decoded.Value.Surface));
+               begin
+                  if Idx < 0 then
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_Status (DP.Set_Input_Regions, DP.Bad_Object));
+                  elsif store.Surfaces (SurfaceIndex (Idx)).owner /= from then
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_Status (DP.Set_Input_Regions, DP.Denied));
+                  else
+                     declare
+                        S : Surface renames store.Surfaces (SurfaceIndex (Idx));
+                     begin
+                        S.layerRegionCount := CLS.Region_Count (Decoded.Value.Count);
+                        if Decoded.Value.Count = 0 then
+                           S.layerRegions := CLS.Empty_Regions;
+                        else
+                           S.layerRegions (CLS.Region_Index (Decoded.Value.Index + 1)) :=
+                             (X => CLS.Coordinate (Decoded.Value.Area.X),
+                              Y => CLS.Coordinate (Decoded.Value.Area.Y),
+                              W => CLS.Extent (Decoded.Value.Area.Width),
+                              H => CLS.Extent (Decoded.Value.Area.Height));
+                        end if;
+                        replyMsg := CuBit.Desktop_Messages.From_Wire
+                          (DP.Encode_Status (DP.Set_Input_Regions, DP.Success));
+                     end;
+                  end if;
+               end;
+            end if;
+            ignore := reply (from, replyMsg);
+            return;
+         end;
+      end if;
+      if request.tag.label = OP_REPORT_TEXT_INPUT then
+         declare
+            Decoded : constant DP.Text_Input_Report_Decoding :=
+              DP.Decode_Text_Input_Report (CuBit.Desktop_Messages.To_Wire (request));
+         begin
+            if not Decoded.Valid then
+               replyMsg := CuBit.Desktop_Messages.From_Wire
+                 (DP.Encode_Status (DP.Report_Text_Input, DP.Invalid_Request));
+            else
+               declare
+                  Idx : constant Integer := findSurface (Unsigned_64 (Decoded.Value.Surface));
+               begin
+                  if Idx < 0 then
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_Status (DP.Report_Text_Input, DP.Bad_Object));
+                  elsif store.Surfaces (SurfaceIndex (Idx)).owner /= from then
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_Status (DP.Report_Text_Input, DP.Denied));
+                  else
+                     declare
+                        S : Surface renames store.Surfaces (SurfaceIndex (Idx));
+                        CR : constant Rect := clientRect (S);
+                     begin
+                        if Decoded.Value.Hint = DP.IME_Hint_None then
+                           if imeActiveSurface = S.id then
+                              imeActiveSurface := 0;
+                              imeActiveHint := DP.IME_Hint_None;
+                              imeCaretScreen := (others => 0);
+                           end if;
+                        elsif focusSurface = S.id then
+                           imeActiveSurface := S.id;
+                           imeActiveHint := Decoded.Value.Hint;
+                           imeCaretScreen :=
+                             (x => CR.x + Natural (Decoded.Value.Caret.X),
+                              y => CR.y + Natural (Decoded.Value.Caret.Y),
+                              w => Natural (Decoded.Value.Caret.Width),
+                              h => Natural (Decoded.Value.Caret.Height));
+                        end if;
+                        replyMsg := CuBit.Desktop_Messages.From_Wire
+                          (DP.Encode_Status (DP.Report_Text_Input, DP.Success));
+                     end;
+                  end if;
+               end;
+            end if;
+            ignore := reply (from, replyMsg);
+            return;
+         end;
+      end if;
+      if request.tag.label = OP_QUERY_IME then
+         declare
+            Decoded : constant DP.Destroy_Decoding :=
+              DP.Decode_IME_Query (CuBit.Desktop_Messages.To_Wire (request));
+         begin
+            if not Decoded.Valid then
+               replyMsg := CuBit.Desktop_Messages.From_Wire
+                 (DP.Encode_IME_Query_Result ((Status => DP.Invalid_Request)));
+            else
+               declare
+                  Idx : constant Integer := findSurface (Unsigned_64 (Decoded.Value.Surface));
+               begin
+                  if Idx < 0 then
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_IME_Query_Result ((Status => DP.Bad_Object)));
+                  else
+                     declare
+                        S : Surface renames store.Surfaces (SurfaceIndex (Idx));
+                     begin
+                        if S.owner /= from
+                          or else S.layerRole /= CLS.Input_Method_Layer
+                          or else not S.layerAdmitted
+                          or else not S.described
+                          or else not CLP.Is_Input_Method_Allowed
+                                        (layerPolicy, S.appIdentity (1 .. S.appIdentityLength))
+                        then
+                           replyMsg := CuBit.Desktop_Messages.From_Wire
+                             (DP.Encode_IME_Query_Result ((Status => DP.Denied)));
+                        elsif Desktop_Trust_Domains.Is_Locked then
+                           declare
+                              PR : constant Rect := greeterPINFieldRect;
+                           begin
+                              replyMsg := CuBit.Desktop_Messages.From_Wire
+                                (DP.Encode_IME_Query_Result
+                                   ((Status => DP.Success,
+                                     Active => greeterShowPIN,
+                                     Hint   => (if greeterShowPIN then DP.IME_Hint_Password else DP.IME_Hint_None),
+                                     Caret  => (DP.Pixel_Coordinate (Natural'Min (PR.x, Natural (DP.Pixel_Coordinate'Last))),
+                                                DP.Pixel_Coordinate (Natural'Min (PR.y, Natural (DP.Pixel_Coordinate'Last))),
+                                                DP.Pixel_Extent (Natural'Min (PR.w, Natural (DP.Pixel_Extent'Last))),
+                                                DP.Pixel_Extent (Natural'Min (PR.h, Natural (DP.Pixel_Extent'Last)))))));
+                           end;
+                        else
+                           declare
+                              Live : constant Boolean :=
+                                imeActiveSurface /= 0 and then imeActiveSurface = focusSurface
+                                and then imeActiveHint /= DP.IME_Hint_None;
+                           begin
+                              replyMsg := CuBit.Desktop_Messages.From_Wire
+                                (DP.Encode_IME_Query_Result
+                                   ((Status => DP.Success,
+                                     Active => Live,
+                                     Hint   => (if Live then imeActiveHint else DP.IME_Hint_None),
+                                     Caret  => (if Live then
+                                                  (DP.Pixel_Coordinate (Natural'Min (imeCaretScreen.x, Natural (DP.Pixel_Coordinate'Last))),
+                                                   DP.Pixel_Coordinate (Natural'Min (imeCaretScreen.y, Natural (DP.Pixel_Coordinate'Last))),
+                                                   DP.Pixel_Extent (Natural'Min (imeCaretScreen.w, Natural (DP.Pixel_Extent'Last))),
+                                                   DP.Pixel_Extent (Natural'Min (imeCaretScreen.h, Natural (DP.Pixel_Extent'Last))))
+                                                else (0, 0, 0, 0)))));
+                           end;
+                        end if;
+                     end;
+                  end if;
+               end;
+            end if;
+            ignore := reply (from, replyMsg);
+            return;
+         end;
+      end if;
+      if request.tag.label = OP_INJECT_IME then
+         declare
+            Decoded : constant DP.IME_Inject_Decoding :=
+              DP.Decode_IME_Inject (CuBit.Desktop_Messages.To_Wire (request));
+         begin
+            if not Decoded.Valid then
+               replyMsg := CuBit.Desktop_Messages.From_Wire
+                 (DP.Encode_Status (DP.Inject_Input_Method, DP.Invalid_Request));
+            else
+               declare
+                  Idx : constant Integer := findSurface (Unsigned_64 (Decoded.Value.Surface));
+               begin
+                  if Idx < 0 then
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_Status (DP.Inject_Input_Method, DP.Bad_Object));
+                  else
+                     declare
+                        S : Surface renames store.Surfaces (SurfaceIndex (Idx));
+                     begin
+                        if S.owner /= from
+                          or else S.layerRole /= CLS.Input_Method_Layer
+                          or else not S.layerAdmitted
+                          or else not S.described
+                          or else not CLP.Is_Input_Method_Allowed
+                                        (layerPolicy, S.appIdentity (1 .. S.appIdentityLength))
+                        then
+                           debugPrint ("desktop: IME inject denied from id=" &
+                                       S.appIdentity (1 .. S.appIdentityLength) & LF);
+                           replyMsg := CuBit.Desktop_Messages.From_Wire
+                             (DP.Encode_Status (DP.Inject_Input_Method, DP.Denied));
+                        elsif Desktop_Trust_Domains.Is_Locked then
+                           if greeterShowPIN then
+                              ensureGreeterPIN;
+                              declare
+                                 Changed : Boolean := False;
+                              begin
+                                 if Decoded.Value.Action = DP.IME_Commit_Text
+                                   and then Decoded.Value.Codepoint in 32 .. 126
+                                 then
+                                    declare
+                                       Ch : constant String (1 .. 1) :=
+                                         [1 => Character'Val (Decoded.Value.Codepoint)];
+                                    begin
+                                       CuBit.UI.Editor.Insert (greeterPIN, Ch, Changed);
+                                    end;
+                                 elsif Decoded.Value.Action = DP.IME_Commit_Key
+                                   and then Decoded.Value.Key.Usage_Page = DP.HID_Page_Keyboard
+                                   and then Decoded.Value.Key.Usage_ID = 16#002A#
+                                 then
+                                    CuBit.UI.Editor.Backspace (greeterPIN, Changed);
+                                 end if;
+                                 if Changed then
+                                    greeterFocused := Greeter_PIN;
+                                    scheduleRedrawRect (greeterCardRect);
+                                 end if;
+                              end;
+                           end if;
+                           replyMsg := CuBit.Desktop_Messages.From_Wire
+                             (DP.Encode_Status (DP.Inject_Input_Method, DP.Success));
+                        else
+                           --  Route strictly to the focused non-IME surface (never to OSK itself).
+                           if focusSurface /= 0 and then focusSurface /= S.id then
+                              declare
+                                 T_Idx : constant Integer := findSurface (focusSurface);
+                              begin
+                                 if T_Idx >= 0
+                                   and then store.Surfaces (SurfaceIndex (T_Idx)).layerRole /= CLS.Input_Method_Layer
+                                   and then Desktop_Trust_Domains.Surface_Visible
+                                              (store.Surfaces (SurfaceIndex (T_Idx)).ownerDomain)
+                                 then
+                                    case Decoded.Value.Action is
+                                       when DP.IME_Commit_Text =>
+                                          enqueueInput
+                                            (INPUT_TEXT, focusSurface,
+                                             Unsigned_64 (Decoded.Value.Codepoint), 0);
+                                       when DP.IME_Commit_Key =>
+                                          declare
+                                             KW : constant Unsigned_64 :=
+                                               DP.Encode_Key_Payload ((Usage => Decoded.Value.Key, Reserved => 0));
+                                             MW : constant Unsigned_64 :=
+                                               DP.Encode_Modifier_Payload (Decoded.Value.Modifiers);
+                                          begin
+                                             enqueueInput (INPUT_KEY_DOWN, focusSurface, KW, MW);
+                                             enqueueInput (INPUT_KEY_UP, focusSurface, KW, MW);
+                                          end;
+                                    end case;
+                                 end if;
+                              end;
+                           end if;
+                           replyMsg := CuBit.Desktop_Messages.From_Wire
+                             (DP.Encode_Status (DP.Inject_Input_Method, DP.Success));
+                        end if;
+                     end;
+                  end if;
+               end;
+            end if;
+            ignore := reply (from, replyMsg);
+            return;
+         end;
+      end if;
       -- Snapshot the small inline payload once. The pure decoder establishes
       -- geometry bounds before any narrowing conversion or scene mutation.
       if request.tag.label = OP_SURFACE_CREATE then
@@ -14678,18 +16007,29 @@ procedure main is
       debugPrint ("desktop: appearance applied " & Text & LF);
    end Apply_Appearance;
 
-   --  Settings > Date & Time: clock.time-zone, which the clock service reads
-   --  for every snapshot (the Deskbar clock follows on its next update).
+   --  Settings > Region & Time: clock.time-zone, system.locale, and
+   --  desktop.input.keyboard-layout persisted in Config.
    procedure Apply_Time_Zone is
-      Saved : Boolean;
+      Zone_Saved, Locale_Saved : Boolean;
    begin
-      Desktop_Time_Zone_Setting.Store (settingsView.Pending_Zone, Saved);
-      if Saved then
+      Desktop_Time_Zone_Setting.Store (settingsView.Pending_Zone, Zone_Saved);
+      if Zone_Saved then
          settingsView.Applied_Zone := settingsView.Pending_Zone;
       end if;
-      settingsView.Zone_Status := (if Saved then Desktop_Settings.Saved_In_Config else Desktop_Settings.Rejected);
-      debugPrint ("desktop: time zone " & Time_Zones.Name (settingsView.Pending_Zone) &
-                  (if Saved then " saved in Config" else " refused by Config") & LF);
+      Desktop_Locale_Setting.Store
+        (settingsView.Pending_Locale, settingsView.Pending_Keyboard, Locale_Saved);
+      if Locale_Saved then
+         settingsView.Applied_Locale := settingsView.Pending_Locale;
+         settingsView.Applied_Keyboard := settingsView.Pending_Keyboard;
+      end if;
+      settingsView.Zone_Status :=
+        (if Zone_Saved and then Locale_Saved
+         then Desktop_Settings.Saved_In_Config
+         else Desktop_Settings.Rejected);
+      debugPrint ("desktop: region saved tz=" & Time_Zones.Name (settingsView.Pending_Zone) &
+                  " locale=" & CuBit.Locale.Tag (settingsView.Pending_Locale) &
+                  " kb=" & CuBit.Locale.Keyboard_Tag (settingsView.Pending_Keyboard) &
+                  (if Zone_Saved and then Locale_Saved then " (ok)" else " (refused)") & LF);
    end Apply_Time_Zone;
 
    --  Settings > Power: apply the selected CPU performance profile via power.svc
@@ -15407,6 +16747,18 @@ procedure main is
             end if;
             clockDate := stamp;
             clockDateKnown := True;
+            declare
+               Wallpaper_Clock_Changed : Boolean;
+            begin
+               Desktop_Wallpaper_Assets.Set_Clock
+                 (Desktop_Backdrop_Style.Make_Clock
+                    (stamp.UTC_Seconds, stamp.Year, stamp.Month, stamp.Day,
+                     stamp.Hour, stamp.Minute),
+                  appearance, Wallpaper_Clock_Changed);
+               if Wallpaper_Clock_Changed then
+                  scheduleRedraw;
+               end if;
+            end;
             --  Next read at the next minute, within the regular interval.
             if now < Unsigned_64'Last - Status_Interval_Ms then
                statusDueMs := Unsigned_64'Min
@@ -15865,7 +17217,7 @@ procedure main is
          if x >= left and then x < left + DBS.Badge_Size then
             return (Kind => DT.Unread_Count);
          end if;
-         left := left + DBS.Badge_Size + DBS.Status_Item_Gap;
+         left := left + DBS.Badge_Size + DBS.Status_Badge_Gap;
       end if;
       if not isEmpty (cpuMonitorRect) and then pointInRect (x, y, cpuMonitorRect) then
          return (Kind => DT.CPU_Monitor);
@@ -16077,27 +17429,46 @@ procedure main is
    --  Flat and square like the window chrome: the theme's panel, a 1-pixel
    --  edge, the text, the shortcut right-aligned and quiet.
    procedure drawTooltip is
-      r : constant Rect := tipBox;
+      r      : constant Rect := tipBox;
       colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-      T : constant DT.Target := DT.Decode (tipState.On);
+      T      : constant DT.Target := DT.Decode (tipState.On);
+      Scale  : constant DG.UI_Scale := currentLayerScale;
    begin
       if not TTP.Showing (tipState) or else isEmpty (r) then
+         releaseLayer (tooltipLayer);
          return;
       end if;
       if T.Kind = DT.Task_Button then
+         releaseLayer (tooltipLayer);
          drawTaskCard;
          return;
       end if;
-      declare
-         text : constant String := tipText (T);
-         hint : constant String := tipHint (T);
-      begin
-         drawBox (r, colors.panel, colors.edge);
-         drawUIText (r.x + DT.PADDING, r.y + DT.PADDING, text, colors.text, colors.panel);
-         if hint'Length > 0 and then r.w > DT.PADDING + uiTextWidth (hint) then
-            drawUIText (r.x + r.w - DT.PADDING - uiTextWidth (hint), r.y + DT.PADDING, hint, colors.muted, colors.panel);
-         end if;
-      end;
+      if not passSees (r) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (tooltipLayer, r.w, r.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (tooltipLayer) /= sceneDrawEpoch
+      then
+         declare
+            text  : constant String := tipText (T);
+            hint  : constant String := tipHint (T);
+            hintW : constant Natural := CuBit.UI.UI_Text_Width (hint);
+            UC    : CuBit.UI.Canvas;
+            OK    : Boolean;
+         begin
+            Desktop_Layer.Begin_Draw (tooltipLayer, r.w, r.h, Scale, UC, OK);
+            if OK then
+               drawCanvasBox (UC, (0, 0, r.w, r.h), Unsigned_32 (colors.panel), Unsigned_32 (colors.edge));
+               CuBit.UI.Draw_UI_Text_Transparent (UC, DT.PADDING, DT.PADDING, text, colors.text);
+               if hint'Length > 0 and then r.w > DT.PADDING + hintW then
+                  CuBit.UI.Draw_UI_Text_Transparent
+                    (UC, r.w - DT.PADDING - hintW, DT.PADDING, hint, colors.muted);
+               end if;
+               commitLayer (tooltipLayer);
+            end if;
+         end;
+      end if;
+      drawLayer (tooltipLayer, r.x, r.y);
    end drawTooltip;
 
    ---------------------------------------------------------------------------
@@ -16105,32 +17476,27 @@ procedure main is
    --  keymap; holding Super shows their keycaps over the controls they work
    --  (CuBit.UI.Modifier_Reveal: after the hold delay, gone on release or a
    --  chord, so a quick tap still opens the Apps menu).
-   --  Hints (CuBit.UI.Keycap_Renderer) is instantiated above next to
-   --  Settings_Controls so modals and Deskbar controls share one renderer.
+   --  Rendered via the toolkit's CuBit.UI.Keycaps onto Desktop_Layer.
    ---------------------------------------------------------------------------
 
-   --  Where each command's hint goes: centred over its control, just above
-   --  the Deskbar (empty when the control is not shown).
    function superAnchor (Item : SK.Command) return Rect is
      (if not shellSurfaceVisible then (others => 0)
       else (case Item is
                when SK.Deskbar_Panel => statusRect,
                when SK.Taskbar_Focus =>
-                 --  Over the first task button: the focus lands there.
                  (taskAreaLeft, taskbarY,
                   Natural'Min (SUPER_TASK_ANCHOR, (if taskAreaRight > taskAreaLeft then taskAreaRight - taskAreaLeft else 0)),
                   TASKBAR_H),
                when SK.Clipboard_History =>
-                 --  Its manager opens centred over the Deskbar.
                  (primaryBounds.x + primaryBounds.w / 2, taskbarY, 1, TASKBAR_H)));
 
    function superHintRect (Item : SK.Command) return Rect is
       anchor : constant Rect := superAnchor (Item);
-      chord : constant UIK.Chord := SK.Map.Hint (superKeys, Item);
-      w : constant Natural := Hints.Label_Width (SK.Caption (Item), chord);
-      h : constant Natural := Hints.Label_Height;
+      chord  : constant UIK.Chord := SK.Map.Hint (superKeys, Item);
+      w      : constant Natural := CuBit.UI.Keycaps.Label_Width (SK.Caption (Item), chord);
+      h      : constant Natural := CuBit.UI.Keycaps.Label_Height;
       centre : constant Natural := anchor.x + anchor.w / 2;
-      x : Natural := (if centre > w / 2 then centre - w / 2 else 0);
+      x      : Natural := (if centre > w / 2 then centre - w / 2 else 0);
    begin
       if isEmpty (anchor) or else not UIK.Is_Chord (chord) or else anchor.y < h + SUPER_HINT_GAP then
          return (others => 0);
@@ -16152,7 +17518,6 @@ procedure main is
       end loop;
    end damageSuperHints;
 
-   --  After a Super key event or the hold delay: show or hide the hints.
    procedure noteSuperReveal (now : Unsigned_64) is
       shown : constant Boolean := MR.Is_Revealed (superReveal, now);
    begin
@@ -16165,17 +17530,38 @@ procedure main is
 
    procedure drawSuperHints is
       colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Scale  : constant DG.UI_Scale := currentLayerScale;
    begin
       if not superShown then
+         for Item in SK.Command loop
+            releaseLayer (superHintLayers (Item));
+         end loop;
          return;
       end if;
       for Item in SK.Command loop
          declare
             r : constant Rect := superHintRect (Item);
          begin
-            if not isEmpty (r) then
-               Hints.Draw_Label (True, r.x, r.y, SK.Caption (Item), SK.Map.Hint (superKeys, Item), colors,
-                                 CuBit.UI.Keycaps.Accent);
+            if isEmpty (r) then
+               releaseLayer (superHintLayers (Item));
+            elsif passSees (r) then
+               if not Desktop_Layer.Matches (superHintLayers (Item), r.w, r.h, Scale)
+                 or else Desktop_Layer.Draw_Epoch (superHintLayers (Item)) /= sceneDrawEpoch
+               then
+                  declare
+                     UC : CuBit.UI.Canvas;
+                     OK : Boolean;
+                  begin
+                     Desktop_Layer.Begin_Draw (superHintLayers (Item), r.w, r.h, Scale, UC, OK);
+                     if OK then
+                        CuBit.UI.Keycaps.Draw_Label
+                          (UC, 0, 0, SK.Caption (Item), SK.Map.Hint (superKeys, Item),
+                           colors, CuBit.UI.Keycaps.Accent);
+                        commitLayer (superHintLayers (Item));
+                     end if;
+                  end;
+               end if;
+               drawLayer (superHintLayers (Item), r.x, r.y);
             end if;
          end;
       end loop;
@@ -16458,21 +17844,26 @@ procedure main is
       return V;
    end cardView;
 
-   --  Lay the card out for First and draw all but the thumbnail's pixels;
-   --  a new layer source when the buffer moved or its height changed.
+   --  Lay the card out for First and draw all but the thumbnail's pixels at
+   --  the primary output's UI density; a new layer source when the buffer
+   --  moved or resized.
    procedure renderCard (First : SurfaceIndex) is
       V : constant Desktop_Task_Card.View := cardView (First);
+      Scale : constant DG.UI_Scale := presentations (primaryOutput).Geometry.Scale;
       OK : Boolean;
       use type Compositor_Source_Content.Content_Version;
    begin
-      Desktop_Task_Card.Render (V, OK);
+      Desktop_Task_Card.Render (V, OK, Scale => Scale);
       cardRendered := OK;
       cardDirty := False;
       if not OK then
          return;
       end if;
       if cardSurface.bufferAddr /= Desktop_Task_Card.Buffer
+        or else cardSurface.bufferW /= Desktop_Task_Card.Buffer_Width
         or else cardSurface.bufferH /= Desktop_Task_Card.Buffer_Height
+        or else cardSurface.bufferLogicalW /= Desktop_Task_Card.Logical_Width
+        or else cardSurface.bufferLogicalH /= Desktop_Task_Card.Logical_Height
       then
          if cardSurface.id /= 0 then
             Desktop_Compositor.Retire_Source (Compositor_Source_Content.Source_Key (cardSurface.id));
@@ -16484,6 +17875,8 @@ procedure main is
          cardSurface.bufferAddr := Desktop_Task_Card.Buffer;
          cardSurface.bufferW := Desktop_Task_Card.Buffer_Width;
          cardSurface.bufferH := Desktop_Task_Card.Buffer_Height;
+         cardSurface.bufferLogicalW := Desktop_Task_Card.Logical_Width;
+         cardSurface.bufferLogicalH := Desktop_Task_Card.Logical_Height;
          cardSurface.bufferPitch := Desktop_Task_Card.Buffer_Pitch;
          cardSurface.bufferFormat := PIXEL_FORMAT_BGRA8888;
       end if;
@@ -16526,21 +17919,24 @@ procedure main is
       P := Desktop_Task_Cards.Place
         (Natural'Min (button.x, M), Natural'Min (primaryBounds.x, M),
          Natural'Min (primaryBounds.x + primaryBounds.w, M), Natural'Min (taskbarY, M),
-         Natural'Min (Desktop_Task_Card.Buffer_Height, M));
+         Natural'Min (Desktop_Task_Card.Logical_Height, M));
       if not P.Fits then
          return (others => 0);
       end if;
-      return (P.X, P.Y, Desktop_Task_Card.Buffer_Width, Desktop_Task_Card.Buffer_Height);
+      return (P.X, P.Y, Desktop_Task_Card.Logical_Width, Desktop_Task_Card.Logical_Height);
    end cardRect;
 
    --  The tip system's box for a task button: the card, laid out now when
-   --  it shows another app or its content changed.
+   --  it shows another app or its content or display scale changed.
    function cardTipBox (First : DT.Window_Slot) return Rect is
+      use type DG.UI_Scale;
    begin
       if First > surfaceLast or else not store.Surfaces (First).used then
          return (others => 0);
       end if;
-      if cardFirst /= Integer (First) or else cardDirty or else not cardRendered then
+      if cardFirst /= Integer (First) or else cardDirty or else not cardRendered
+        or else Desktop_Task_Card.Buffer_Scale /= presentations (primaryOutput).Geometry.Scale
+      then
          renderCard (First);
          cardFirst := Integer (First);
       end if;
@@ -16551,11 +17947,11 @@ procedure main is
       r : constant Rect := tipBox;
    begin
       if cardFirst < 0 or else not cardRendered or else isEmpty (r)
-        or else cardSurface.bufferH /= r.h
+        or else cardSurface.bufferLogicalH /= r.h
       then
          return;
       end if;
-      drawDappledShadow (r.x, r.y, r.w, r.h);
+      drawSoftShadow (r.x, r.y, r.w, r.h);
       drawClientBuffer (cardSurface, r.x, r.y, r.w, r.h);
    end drawTaskCard;
 
@@ -16767,6 +18163,32 @@ procedure main is
       --  before tooltips/clipboard/deskbar/apps so nothing leaks behind them.
       if Desktop_Trust_Domains.Is_Locked then
          dismissTip;
+         declare
+            imeHit : constant Integer := hitSurface (cursorX, cursorY);
+         begin
+            if imeHit >= 0
+              and then store.Surfaces (SurfaceIndex (imeHit)).layerRole = CLS.Input_Method_Layer
+            then
+               declare
+                  S_Id : constant Unsigned_64 := store.Surfaces (SurfaceIndex (imeHit)).id;
+               begin
+                  if pointerMoved then
+                     queuePointer (INPUT_POINTER_MOVE, S_Id, cursorX, cursorY, buttons);
+                  end if;
+                  if leftDown and then not leftWasDown then
+                     pointerSurfaceId := S_Id;
+                     queuePointer (INPUT_POINTER_DOWN, S_Id, cursorX, cursorY, buttons);
+                  elsif not leftDown and then leftWasDown and then pointerSurfaceId = S_Id then
+                     queuePointer (INPUT_POINTER_UP, S_Id, cursorX, cursorY, buttons);
+                     pointerSurfaceId := 0;
+                  end if;
+               end;
+               lastButtons := buttons;
+               cursorStyle := POINTER_DEFAULT;
+               scheduleCursorPresent;
+               return;
+            end if;
+         end;
          declare
             newHover : constant Natural range 0 .. 3 :=
               (if pointInRect (cursorX, cursorY, greeterOwnerButtonRect) then 1
@@ -17523,58 +18945,67 @@ procedure main is
                end if;
                dragMode := DRAG_NONE;
             else
-               focusAndRaiseSurface (SurfaceIndex (idx), damage);
-               idx := findSurface (clickedId);
-               if idx >= 0 then
-                  if dragMode = HIT_MAXIMIZE or else
-                    (titlePress and then
-                     clickKind = CuBit.Click_Sequences.Double_Press)
-                  then
-                     toggleMaximizeSurface (SurfaceIndex (idx), damage);
-                     if titlePress then
-                        tracePointer
-                          ("title-double", clickedId,
-                           Boolean'Pos (store.Surfaces (SurfaceIndex (idx)).maximized),
-                           0);
-                     end if;
-                     dragMode := DRAG_NONE;
-                  elsif titlePress and then store.Surfaces (SurfaceIndex (idx)).maximized then
-                     --  Maximized captions are still chrome, not client area.
-                     --  Single presses do not start a move; a pair restores.
-                     null;
-                  elsif dragMode = DRAG_NONE then
-                     pointerSurfaceId := clickedId;
-                     if store.Surfaces (SurfaceIndex (idx)).appKind = APP_SETTINGS then
-                        Settings_Pointer (SurfaceIndex (idx), True, True, False, damage);
-                     end if;
-                     queuePointerIfClient (INPUT_POINTER_DOWN,
-                                           clickedId,
-                                           cursorX,
-                                           cursorY,
-                                           buttons);
-                  else
-                     dragSurfaceId := clickedId;
-                     dragOffsetX := cursorX - store.Surfaces (SurfaceIndex (idx)).x;
-                     dragOffsetY := cursorY - store.Surfaces (SurfaceIndex (idx)).y;
-                     dragPreviewRect := surfaceRect (store.Surfaces (SurfaceIndex (idx)));
-                     if dragMode = DRAG_MOVE then
-                        --  The existing surface is already the first
-                        --  presented position. Moves can reuse its attached
-                        --  buffer directly; resizes retain the outline preview
-                        --  until a new client buffer is configured.
-                        dragPreviewValid := False;
-                        dragPresentedRect := dragPreviewRect;
-                        dragPresentedValid := True;
-                        prepareMoveBase (clickedId);
-                        -- No focus/z-order/menu damage and no pointer motion:
-                        -- this press only arms a possible drag/double click.
-                        if nativeScene and then not pointerMoved and then
-                          isEmpty (damage)
-                        then sceneDamage := False; end if;
+               if store.Surfaces (SurfaceIndex (idx)).layerRole /= CLS.Window_Layer
+                 and then not CLS.Should_Focus_On_Click
+                   (store.Surfaces (SurfaceIndex (idx)).layerFocusPolicy)
+               then
+                  --  Focus_Never layers (OSK, HUD controls) receive pointer
+                  --  input without stealing keyboard focus from the active app.
+                  pointerSurfaceId := clickedId;
+                  queuePointerIfClient (INPUT_POINTER_DOWN,
+                                        clickedId,
+                                        cursorX,
+                                        cursorY,
+                                        buttons);
+                  dragMode := DRAG_NONE;
+               else
+                  focusAndRaiseSurface (SurfaceIndex (idx), damage);
+                  idx := findSurface (clickedId);
+                  if idx >= 0 then
+                     if dragMode = HIT_MAXIMIZE or else
+                       (titlePress and then
+                        clickKind = CuBit.Click_Sequences.Double_Press)
+                     then
+                        toggleMaximizeSurface (SurfaceIndex (idx), damage);
+                        if titlePress then
+                           tracePointer
+                             ("title-double", clickedId,
+                              Boolean'Pos (store.Surfaces (SurfaceIndex (idx)).maximized),
+                              0);
+                        end if;
+                        dragMode := DRAG_NONE;
+                     elsif titlePress and then store.Surfaces (SurfaceIndex (idx)).maximized then
+                        --  Maximized captions are still chrome, not client area.
+                        --  Single presses do not start a move; a pair restores.
+                        null;
+                     elsif dragMode = DRAG_NONE then
+                        pointerSurfaceId := clickedId;
+                        if store.Surfaces (SurfaceIndex (idx)).appKind = APP_SETTINGS then
+                           Settings_Pointer (SurfaceIndex (idx), True, True, False, damage);
+                        end if;
+                        queuePointerIfClient (INPUT_POINTER_DOWN,
+                                              clickedId,
+                                              cursorX,
+                                              cursorY,
+                                              buttons);
                      else
-                        dragPreviewValid := dragMode /= DRAG_NONE;
-                        dragPresentedValid := False;
-                        dragBaseReady := False;
+                        dragSurfaceId := clickedId;
+                        dragOffsetX := cursorX - store.Surfaces (SurfaceIndex (idx)).x;
+                        dragOffsetY := cursorY - store.Surfaces (SurfaceIndex (idx)).y;
+                        dragPreviewRect := surfaceRect (store.Surfaces (SurfaceIndex (idx)));
+                        if dragMode = DRAG_MOVE then
+                           dragPreviewValid := False;
+                           dragPresentedRect := dragPreviewRect;
+                           dragPresentedValid := True;
+                           prepareMoveBase (clickedId);
+                           if nativeScene and then not pointerMoved and then
+                             isEmpty (damage)
+                           then sceneDamage := False; end if;
+                        else
+                           dragPreviewValid := dragMode /= DRAG_NONE;
+                           dragPresentedValid := False;
+                           dragBaseReady := False;
+                        end if;
                      end if;
                   end if;
                end if;
@@ -17973,6 +19404,11 @@ procedure main is
                      launchMenuOpen := False;
                      closeOSSealPair (Confirmed => False);
                      Desktop_Trust_Domains.Lock_Seat;
+                     for ls of store.Surfaces loop
+                        if ls.used and then ls.layerRole = CLS.Input_Method_Layer and then ls.layerAdmitted then
+                           placeLayerSurface (ls);
+                        end if;
+                     end loop;
                      Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
                      resetGreeterState;
                      pointerSurfaceId := 0;
@@ -17981,6 +19417,15 @@ procedure main is
                      setFocusSurface (0);
                      debugPrint ("desktop: seat locked via Super+L" & LF);
                      scheduleRedrawRect (primaryBounds);
+                  elsif key = UIK.O and then desktopShiftDown then
+                     overlaysSuppressed := not overlaysSuppressed;
+                     debugPrint ("desktop: app overlays " &
+                                 (if overlaysSuppressed then "suppressed" else "enabled") &
+                                 " via Super+Shift+O" & LF);
+                     scheduleRedrawRect (primaryBounds);
+                  elsif key = UIK.K and then not desktopShiftDown then
+                     debugPrint ("desktop: launching On-Screen Keyboard via Super+K" & LF);
+                     trySpawnApplication ("osk.app", "On-Screen Keyboard");
                   elsif key = UIK.P and then desktopShiftDown
                     and then Desktop_Agent_Consent.Pill_Visible
                   then
@@ -20413,6 +21858,7 @@ begin
    Load_Input_Settings;
    Load_GPU_Power;
    Load_Composition;
+   Load_Layer_Policy;
    --  GPU-014: composing on the CPU by policy is known now, before any
    --  frame: the report has Desktop's path even if Desktop dies early.
    if Desktop_Renderer_Report.Composes_On_CPU (uiComposition) then
@@ -20465,6 +21911,7 @@ begin
       answerDeferredCreates;
    end;
 
+   initDesktopLayers;
    Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Entered);
    declare Bootstrap_Ready : Boolean; begin
       --  Gather startup warnings into logstore/serial telemetry before

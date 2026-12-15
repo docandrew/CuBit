@@ -9,6 +9,7 @@ with Ada.Text_IO;
 with Interfaces;
 with Ada.Numerics.Discrete_Random;
 with CuBit.Keys;
+with CuBit.Locale;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.Boxes;
 with CuBit.UI.Text_Views;
@@ -434,9 +435,162 @@ procedure Layout_Tests is
          V.First_Line, hot => False, active => False, pageSize => TV.Visible_Lines (Box));
       Check (Same_Pixels, "drawing the shown lines only is drawing the whole text");
    end Text_View_Repaint_Tests;
+   procedure Container_Kit_Tests is
+      T : B.Tree (Capacity => 128, Text_Capacity => 4_096);
+      Shell_ID   : constant B.Widget_Id := 1;
+      Toolbar_ID : constant B.Widget_Id := 2;
+      Refresh_ID : constant B.Widget_Id := 3;
+      Badge_ID   : constant B.Widget_Id := 4;
+      Split_ID   : constant B.Widget_Id := 5;
+      Left_ID    : constant B.Widget_Id := 6;
+      Scroll_ID  : constant B.Widget_Id := 7;
+      Status_ID  : constant B.Widget_Id := 8;
+      First_Btn  : constant B.Widget_Id := 100;
+      Last_Btn   : constant B.Widget_Id := 119;
+
+      procedure Build_App (Scroll_Y, Split_Pos : Natural) is
+      begin
+         B.Clear (T);
+         B.Begin_App_Shell (T, Id => Shell_ID);
+            B.Begin_Toolbar (T, Id => Toolbar_ID);
+               B.Add_Button (T, "Refresh", Refresh_ID);
+               B.Add_Label (T, "Inspector", B.Heading_Text, Fill => True);
+               B.Add_Glue (T);
+               B.Add_Badge (T, "Read only", B.Badge_Neutral, Id => Badge_ID);
+            B.End_Box (T);
+            B.Begin_Split (T, Split_ID, Position => Split_Pos, Min_First => 180, Min_Second => 220);
+               B.Begin_Section (T, "Devices", Id => Left_ID, Height_Growth => B.Fill);
+                  B.Add_Label (T, "PCI Host", B.Body_Text);
+                  B.Add_Separator (T);
+                  B.Add_Checkbox (T, "Show hidden", True, Id => 50);
+               B.End_Box (T);
+               B.Begin_Section (T, "Details", Height_Growth => B.Fill);
+                  B.Begin_Scroll (T, Scroll_ID, Scroll_Y => Scroll_Y, Min_Height => 80);
+                     for I in 0 .. 19 loop
+                        B.Add_Key_Value (T, "Field" & Natural'Image (I), "Value" & Natural'Image (I),
+                                         Key_Width => 90);
+                        B.Add_Button (T, "Inspect" & Natural'Image (I), First_Btn + I);
+                     end loop;
+                  B.End_Box (T);
+               B.End_Box (T);
+            B.End_Box (T);
+            B.Add_Status_Bar (T, Status_ID);
+         B.End_Box (T);
+      end Build_App;
+
+      TB, SP, SB, Left_B, Left_C, View, Bar, Div : Rect;
+      Content_H, Max_S, Clamped : Natural;
+      Needs_Bar, Vert : Boolean;
+      Orig, Pos, Min_P, Max_P : Natural;
+   begin
+      --  1. Full App_Shell + Split + overflowing Scroll_Box
+      Build_App (Scroll_Y => 0, Split_Pos => 240);
+      Check (not B.Overflowed (T), "container kit tree fits capacity");
+      B.Arrange (T, (0, 0, 800, 480));
+      TB := B.Bounds (T, Toolbar_ID);
+      SP := B.Bounds (T, Split_ID);
+      SB := B.Bounds (T, Status_ID);
+      Left_B := B.Bounds (T, Left_ID);
+      Left_C := B.Content_Bounds (T, Left_ID);
+      Check (TB.y + TB.h < SP.y, "toolbar sits cleanly above split workspace");
+      Check (SP.y + SP.h < SB.y, "split workspace never overlaps status bar");
+      Check (SB.y + SB.h <= 480, "status bar stays inside window height");
+      Check (Left_C.y >= Left_B.y + CuBit.UI_Metrics.Line_Height, "section insets children below title");
+
+      --  Split_Box metrics
+      B.Split_Info (T, Split_ID, Div, Orig, Pos, Min_P, Max_P, Vert);
+      Check (Vert and Pos = 240 and Div.w = 6 and Div.x = Left_B.x + Left_B.w,
+             "split positions divider flush after left pane");
+
+      --  Scroll_Box overflow, scrollbar, and viewport hit clipping
+      B.Scroll_Info (T, Scroll_ID, View, Bar, Content_H, Max_S, Clamped, Needs_Bar);
+      Check (Needs_Bar and Max_S > 0 and Clamped = 0, "overflowing scroll pane activates scrollbar");
+      Check (Bar.w = B.Scrollbar_Track_Width and View.x + View.w <= Bar.x,
+             "scroll viewport stays clear of scrollbar track");
+      Check (B.Scroll_Target (T, View.x + 10, View.y + 10) = Scroll_ID,
+             "wheel over scroll pane targets Scroll_ID");
+      declare
+         B0 : constant Rect := B.Bounds (T, First_Btn);
+         B19 : constant Rect := B.Bounds (T, Last_Btn);
+      begin
+         Check (not Is_Empty (B0) and B.Hit (T, B0.x + 4, B0.y + 4) = First_Btn,
+                "top button visible and clickable at scroll 0");
+         Check (Is_Empty (B19), "scrolled-off bottom button is clipped out at scroll 0");
+      end;
+
+      --  Scrolled to bottom: last button becomes visible, top button clipped out
+      Build_App (Scroll_Y => Max_S + 500, Split_Pos => 9999);
+      B.Arrange (T, (0, 0, 800, 480));
+      B.Scroll_Info (T, Scroll_ID, View, Bar, Content_H, Max_S, Clamped, Needs_Bar);
+      Check (Clamped = Max_S, "excess scroll offset clamps to Max_Scroll");
+      B.Split_Info (T, Split_ID, Div, Orig, Pos, Min_P, Max_P, Vert);
+      Check (Pos = Max_P, "excess split position clamps to Max_Pos");
+      declare
+         B0 : constant Rect := B.Bounds (T, First_Btn);
+         B19 : constant Rect := B.Bounds (T, Last_Btn);
+      begin
+         Check (Is_Empty (B0), "top button clipped out at bottom scroll");
+         Check (not Is_Empty (B19) and B.Hit (T, B19.x + 4, B19.y + 4) = Last_Btn,
+                "bottom button visible and clickable at bottom scroll");
+      end;
+
+      --  Scroll_Box with enough height hides scrollbar automatically
+      B.Clear (T);
+      B.Begin_Scroll (T, Scroll_ID, Scroll_Y => 0);
+         B.Add_Label (T, "Short content");
+      B.End_Box (T);
+      B.Arrange (T, (0, 0, 400, 300));
+      B.Scroll_Info (T, Scroll_ID, View, Bar, Content_H, Max_S, Clamped, Needs_Bar);
+      Check (not Needs_Bar and Max_S = 0 and Is_Empty (Bar),
+             "non-overflowing scroll pane hides scrollbar");
+
+      --  Modal auto-sizing and clamping inside a small parent window
+      declare
+         Modal_ID : constant B.Widget_Id := 200;
+         Ok_ID    : constant B.Widget_Id := 201;
+         MBox     : Rect;
+      begin
+         B.Clear (T);
+         B.Begin_Modal (T, "Confirm action", Id => Modal_ID, Danger => True, Min_Width => 340);
+            B.Add_Wrapping_Label (T, "Are you sure you want to remove this credential permanently from the vault?");
+            B.Begin_Row (T, Width_Growth => B.Fill);
+               B.Add_Glue (T);
+               B.Add_Button (T, "Cancel", 202);
+               B.Add_Button (T, "Delete", Ok_ID, Tone => B.Button_Danger);
+            B.End_Box (T);
+         B.End_Box (T);
+         B.Arrange_Modal (T, (0, 0, 300, 200), MBox);
+         Check (MBox.w <= 300 - 2 * CuBit.UI_Metrics.Space_L and MBox.h <= 200 - 2 * CuBit.UI_Metrics.Space_L,
+                "modal clamps cleanly inside small parent window");
+         Check (B.Bounds (T, Ok_ID).y + B.Bounds (T, Ok_ID).h <= MBox.y + MBox.h,
+                "modal buttons stay inside modal bounds");
+      end;
+
+      --  RTL horizontal row mirroring (CuBit.Locale.Direction_RTL)
+      declare
+         First_ID  : constant B.Widget_Id := 301;
+         Second_ID : constant B.Widget_Id := 302;
+      begin
+         B.Clear (T);
+         B.Set_Direction (T, CuBit.Locale.Direction_RTL);
+         B.Begin_Row (T, Spacing => 8, Margin => 10, Width_Growth => B.Fill);
+            B.Add_Button (T, "First", First_ID);
+            B.Add_Button (T, "Second", Second_ID);
+         B.End_Box (T);
+         B.Arrange (T, (0, 0, 400, 60));
+         Check (B.Bounds (T, First_ID).x > B.Bounds (T, Second_ID).x,
+                "RTL Row places first child to the right of second child");
+         Check (B.Bounds (T, First_ID).x + B.Bounds (T, First_ID).w = 390,
+                "RTL Row aligns first child flush to right margin");
+         Check (B.Bounds (T, Second_ID).x + B.Bounds (T, Second_ID).w + 8 = B.Bounds (T, First_ID).x,
+                "RTL Row preserves exact inter-child spacing");
+         B.Set_Direction (T, CuBit.Locale.Direction_LTR);
+      end;
+   end Container_Kit_Tests;
 begin
    Random_Distributions;
    Boxes_Tests;
+   Container_Kit_Tests;
    Text_View_Tests;
    Text_View_Repaint_Tests;
    Ada.Text_IO.Put_Line ("PASS layout containers (UI-033):" & Checks'Image & " checks");

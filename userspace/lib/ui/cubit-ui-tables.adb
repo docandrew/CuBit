@@ -298,7 +298,8 @@ package body CuBit.UI.Tables is
        damage : CuBit.UI.Rect;
        colors : CuBit.UI.Theme;
        Layout : in out Column_Layout;
-       Scrollbar_Room : Natural := 0)
+       Scrollbar_Room : Natural := 0;
+       Right_Aligned : Column_Flags := NO_COLUMNS)
    is
       --  The columns' part of the header; the rest is plain.
       Area : constant CuBit.UI.Rect :=
@@ -375,7 +376,20 @@ package body CuBit.UI.Tables is
          end if;
       end loop;
 
-      CuBit.UI.Fill_Rect (c, bounds, colors.panel);
+      declare
+         Dark : constant Boolean := CuBit.UI.Is_Dark_Theme (colors);
+         Hdr_Top : constant CuBit.UI.Color :=
+           CuBit.UI.Blend (colors.highlight, colors.panel, (if Dark then 22 else 115));
+         Hdr_Bot : constant CuBit.UI.Color :=
+           CuBit.UI.Blend (colors.shadow, colors.panel, (if Dark then 28 else 22));
+      begin
+         CuBit.UI.Fill_Vertical_Gradient (c, bounds, Hdr_Top, Hdr_Bot);
+         if bounds.h > 2 then
+            CuBit.UI.Fill_Rect
+              (c, (bounds.x, bounds.y, bounds.w, 1),
+               CuBit.UI.Blend (colors.highlight, Hdr_Top, (if Dark then 38 else 145)));
+         end if;
+      end;
       CuBit.UI.Fill_Rect (c, (bounds.x, bounds.y + bounds.h - 1, bounds.w, 1), Edge);
       for Column in 1 .. Layout.Count loop
          declare
@@ -420,12 +434,21 @@ package body CuBit.UI.Tables is
                          (if Area.h > 4 then Area.h - 4 else 0)), colors.accent);
                end if;
             end if;
-            CuBit.UI.Draw_UI_Text_Fitted
-              (c, CuBit.UI.Content_Rect
+            declare
+               Text_Area : constant CuBit.UI.Rect := CuBit.UI.Content_Rect
                  ((Cell.x, Cell.y, (if Cell.w > Mark_Room then Cell.w - Mark_Room else 0), Cell.h),
-                  Layout.Cell_Padding, HEADER_FRAME_WIDTH),
-               Cell.x + Layout.Cell_Padding, CuBit.UI.Center_Text_Y (Label_Area), Title (Column),
-               colors.text, colors.panel);
+                  Layout.Cell_Padding, HEADER_FRAME_WIDTH);
+               Shown : constant String := CuBit.UI.Fit_UI_Text (Title (Column), Text_Area.w);
+               Shown_W : constant Natural := CuBit.UI.UI_Text_Width (Shown);
+               Text_X : constant Natural :=
+                 (if Right_Aligned (Column) and then Text_Area.w > Shown_W
+                  then Text_Area.x + Text_Area.w - Shown_W
+                  else Text_Area.x);
+            begin
+               CuBit.UI.Draw_UI_Text_Transparent
+                 (CuBit.UI.With_Clip (c, Text_Area), Text_X,
+                  CuBit.UI.Center_Text_Y (Label_Area), Shown, colors.text);
+            end;
             if Sorted and then Width > Mark_Room then
                Draw_Sort_Mark
                  (CuBit.UI.With_Clip (c, Cell), Cell.x + Cell.w - Layout.Cell_Padding,

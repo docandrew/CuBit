@@ -9,7 +9,9 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
      (Hello, Goodbye, Get_Information, Create_Surface, Destroy_Surface,
       Present_Surface, Resize_Surface, Attach_Buffer, Set_Pointer_Cursor,
       Poll_Input, Wait_Input, Set_Window_Limits, Set_Window_Title,
-      Append_Window_Title, Get_Appearance);
+      Append_Window_Title, Configure_Layer, Set_Input_Regions,
+      Report_Text_Input, Inject_Input_Method, Query_Input_Method,
+      Get_Appearance);
    for Operation use
      (Hello => 16#0800#, Goodbye => 16#0801#, Get_Information => 16#0802#,
       Create_Surface => 16#0810#, Destroy_Surface => 16#0811#,
@@ -17,7 +19,10 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Attach_Buffer => 16#0814#, Set_Pointer_Cursor => 16#0815#,
       Poll_Input => 16#0821#, Wait_Input => 16#0822#,
       Set_Window_Limits => 16#0841#, Set_Window_Title => 16#0842#,
-      Append_Window_Title => 16#0843#, Get_Appearance => 16#0850#);
+      Append_Window_Title => 16#0843#, Configure_Layer => 16#0844#,
+      Set_Input_Regions => 16#0845#, Report_Text_Input => 16#0846#,
+      Inject_Input_Method => 16#0847#, Query_Input_Method => 16#0848#,
+      Get_Appearance => 16#0850#);
    function Code (Item : Operation) return Unsigned_32 is
      (Operation'Enum_Rep (Item));
    type Operation_Decoding (Valid : Boolean := False) is record
@@ -313,7 +318,9 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
            Valid_Key_Word (Item.Payload0) and
            Valid_App_Modifier_Word (Item.Payload1, Allow_Repeat => False),
          when Text_Entered =>
-           Item.Payload0 <= 255 and Item.Payload1 in 0 | Key_Repeat_Flag,
+           Item.Payload0 <= 16#10_FFFF#
+           and then Item.Payload0 not in 16#D800# .. 16#DFFF#
+           and then Item.Payload1 in 0 | Key_Repeat_Flag,
          when Close_Requested => Item.Payload0 = 0 and Item.Payload1 = 0,
          when Surface_Configured =>
            Item.Payload0 <= Unsigned_64 (Pixel_Extent'Last) and
@@ -590,4 +597,217 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
      with Post =>
        (Surface_Access'Result = Success) =
          (Exists and Owner = Caller and Caller /= 0);
+
+   ---------------------------------------------------------------------------
+   --  Generalized compositor layer stack (Phase 2: Configure_Layer /
+   --  Set_Input_Regions). Privileged roles (Bottom, App_Overlay, Input_Method,
+   --  Assistive_Overlay) are admission-only on the compositor side.
+   ---------------------------------------------------------------------------
+   type Layer_Role is
+     (Layer_Window, Layer_Bottom, Layer_Shell, Layer_App_Overlay,
+      Layer_Shell_Popup, Layer_Input_Method, Layer_Assistive_Overlay);
+   for Layer_Role use
+     (Layer_Window => 0, Layer_Bottom => 1, Layer_Shell => 2,
+      Layer_App_Overlay => 3, Layer_Shell_Popup => 4,
+      Layer_Input_Method => 5, Layer_Assistive_Overlay => 6);
+
+   type Layer_Anchor is
+     (Anchor_Free, Anchor_Top_Left, Anchor_Top, Anchor_Top_Right,
+      Anchor_Left, Anchor_Center, Anchor_Right,
+      Anchor_Bottom_Left, Anchor_Bottom, Anchor_Bottom_Right,
+      Anchor_Attach_Window);
+   for Layer_Anchor use
+     (Anchor_Free => 0, Anchor_Top_Left => 1, Anchor_Top => 2,
+      Anchor_Top_Right => 3, Anchor_Left => 4, Anchor_Center => 5,
+      Anchor_Right => 6, Anchor_Bottom_Left => 7, Anchor_Bottom => 8,
+      Anchor_Bottom_Right => 9, Anchor_Attach_Window => 10);
+
+   type Layer_Exclusive_Edge is
+     (Edge_None, Edge_Top, Edge_Bottom, Edge_Left, Edge_Right);
+   for Layer_Exclusive_Edge use
+     (Edge_None => 0, Edge_Top => 1, Edge_Bottom => 2,
+      Edge_Left => 3, Edge_Right => 4);
+
+   type Layer_Input_Mode is
+     (Input_Interactive, Input_Pass_Through, Input_Regions);
+   for Layer_Input_Mode use
+     (Input_Interactive => 0, Input_Pass_Through => 1, Input_Regions => 2);
+
+   type Layer_Focus_Policy is
+     (Focus_Normal, Focus_Never, Focus_On_Demand);
+   for Layer_Focus_Policy use
+     (Focus_Normal => 0, Focus_Never => 1, Focus_On_Demand => 2);
+
+   type Layer_Alpha_Mode is (Alpha_Opaque, Alpha_Straight);
+   for Layer_Alpha_Mode use (Alpha_Opaque => 0, Alpha_Straight => 1);
+
+   subtype Layer_Margin is Natural range 0 .. 4_096;
+   subtype Layer_Exclusive_Thickness is Natural range 0 .. 1_024;
+
+   type Layer_Config_Request is record
+      Surface             : Live_Surface_Name := 1;
+      Role                : Layer_Role := Layer_Window;
+      Anchor              : Layer_Anchor := Anchor_Free;
+      Exclusive_Edge      : Layer_Exclusive_Edge := Edge_None;
+      Exclusive_Thickness : Layer_Exclusive_Thickness := 0;
+      Input_Mode          : Layer_Input_Mode := Input_Interactive;
+      Focus_Policy        : Layer_Focus_Policy := Focus_Normal;
+      Alpha_Mode          : Layer_Alpha_Mode := Alpha_Opaque;
+      Margin_Left         : Layer_Margin := 0;
+      Margin_Top          : Layer_Margin := 0;
+      Margin_Right        : Layer_Margin := 0;
+      Margin_Bottom       : Layer_Margin := 0;
+      Attach_Surface      : Surface_Name := 0;
+   end record;
+
+   function Valid_Layer_Config (Item : Layer_Config_Request) return Boolean is
+     ((if Item.Exclusive_Edge /= Edge_None then Item.Exclusive_Thickness > 0
+       else Item.Exclusive_Thickness = 0)
+      and then (if Item.Anchor = Anchor_Attach_Window
+                then Item.Attach_Surface /= 0
+                else Item.Attach_Surface = 0));
+
+   type Layer_Config_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True => Value : Layer_Config_Request;
+         when False => null;
+      end case;
+   end record;
+
+   function Decode_Layer_Config (Wire : Wire_Message) return Layer_Config_Decoding
+     with Post =>
+       (if Decode_Layer_Config'Result.Valid then
+          Valid_Layer_Config (Decode_Layer_Config'Result.Value));
+   function Encode_Layer_Config (Item : Layer_Config_Request) return Wire_Message
+     with Pre => Valid_Layer_Config (Item);
+
+   type Layer_Config_Result (Status : Status_Code := Invalid_Request) is record
+      case Status is
+         when Success =>
+            Area   : Rectangle;
+            Serial : Unsigned_64;
+         when others => null;
+      end case;
+   end record;
+
+   function Decode_Layer_Config_Result (Wire : Wire_Message) return Layer_Config_Result;
+   function Encode_Layer_Config_Result (Item : Layer_Config_Result) return Wire_Message;
+
+   subtype Input_Region_Index is Natural range 0 .. 7;
+   subtype Input_Region_Count is Natural range 0 .. 8;
+
+   type Input_Region_Request is record
+      Surface : Live_Surface_Name := 1;
+      Index   : Input_Region_Index := 0;
+      Count   : Input_Region_Count := 0;
+      Area    : Rectangle := (0, 0, 0, 0);
+   end record;
+
+   function Valid_Input_Region (Item : Input_Region_Request) return Boolean is
+     (if Item.Count = 0 then
+        Item.Index = 0 and then Item.Area = (0, 0, 0, 0)
+      else
+        Item.Index < Item.Count);
+
+   type Input_Region_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True => Value : Input_Region_Request;
+         when False => null;
+      end case;
+   end record;
+
+   function Decode_Input_Region (Wire : Wire_Message) return Input_Region_Decoding
+     with Post =>
+       (if Decode_Input_Region'Result.Valid then
+          Valid_Input_Region (Decode_Input_Region'Result.Value));
+   function Encode_Input_Region (Item : Input_Region_Request) return Wire_Message
+     with Pre => Valid_Input_Region (Item);
+
+   ---------------------------------------------------------------------------
+   --  Secure Input-Method (OSK / Emoji / IME) protocol (Phase 3/4).
+   --  Inject_Input_Method and Query_Input_Method are strictly gated to the
+   --  single admitted Input_Method_Layer provider; Super is never injectable.
+   ---------------------------------------------------------------------------
+   type Input_Method_Hint is
+     (IME_Hint_None, IME_Hint_Plain_Text, IME_Hint_Password, IME_Hint_Numeric,
+      IME_Hint_Search, IME_Hint_URL, IME_Hint_Email, IME_Hint_Multiline,
+      IME_Hint_Emoji);
+   for Input_Method_Hint use
+     (IME_Hint_None => 0, IME_Hint_Plain_Text => 1, IME_Hint_Password => 2,
+      IME_Hint_Numeric => 3, IME_Hint_Search => 4, IME_Hint_URL => 5,
+      IME_Hint_Email => 6, IME_Hint_Multiline => 7, IME_Hint_Emoji => 8);
+
+   type Text_Input_Report_Request is record
+      Surface : Live_Surface_Name := 1;
+      Hint    : Input_Method_Hint := IME_Hint_None;
+      Caret   : Rectangle := (0, 0, 0, 0);
+   end record;
+
+   type Text_Input_Report_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True => Value : Text_Input_Report_Request;
+         when False => null;
+      end case;
+   end record;
+
+   function Decode_Text_Input_Report (Wire : Wire_Message) return Text_Input_Report_Decoding;
+   function Encode_Text_Input_Report (Item : Text_Input_Report_Request) return Wire_Message;
+
+   type IME_Action_Kind is (IME_Commit_Text, IME_Commit_Key);
+   for IME_Action_Kind use (IME_Commit_Text => 1, IME_Commit_Key => 2);
+
+   function Valid_IME_Codepoint (CP : Unsigned_32) return Boolean is
+     (CP >= 16#0020#
+      and then CP <= 16#10FFFF#
+      and then CP /= 16#007F#
+      and then CP not in 16#D800# .. 16#DFFF#);
+
+   type IME_Inject_Request is record
+      Surface   : Live_Surface_Name := 1;
+      Action    : IME_Action_Kind := IME_Commit_Text;
+      Codepoint : Unsigned_32 := 16#0020#;
+      Key       : HID_Usage := No_HID_Usage;
+      Modifiers : Modifier_Payload := (others => <>);
+   end record;
+
+   function Valid_IME_Inject (Item : IME_Inject_Request) return Boolean is
+     (case Item.Action is
+         when IME_Commit_Text =>
+           Valid_IME_Codepoint (Item.Codepoint)
+           and then Item.Key = No_HID_Usage,
+         when IME_Commit_Key =>
+           Valid_HID_Usage (Item.Key)
+           and then not Item.Modifiers.Super
+           and then not Item.Modifiers.Repeat
+           and then Item.Modifiers.Reserved_Mods = 0
+           and then Item.Modifiers.Reserved_High = 0);
+
+   type IME_Inject_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True => Value : IME_Inject_Request;
+         when False => null;
+      end case;
+   end record;
+
+   function Decode_IME_Inject (Wire : Wire_Message) return IME_Inject_Decoding
+     with Post =>
+       (if Decode_IME_Inject'Result.Valid then
+          Valid_IME_Inject (Decode_IME_Inject'Result.Value));
+   function Encode_IME_Inject (Item : IME_Inject_Request) return Wire_Message
+     with Pre => Valid_IME_Inject (Item);
+
+   type IME_Query_Result (Status : Status_Code := Invalid_Request) is record
+      case Status is
+         when Success =>
+            Active : Boolean := False;
+            Hint   : Input_Method_Hint := IME_Hint_None;
+            Caret  : Rectangle := (0, 0, 0, 0);
+         when others => null;
+      end case;
+   end record;
+
+   function Decode_IME_Query (Wire : Wire_Message) return Destroy_Decoding;
+   function Encode_IME_Query (Surface : Live_Surface_Name) return Wire_Message;
+   function Decode_IME_Query_Result (Wire : Wire_Message) return IME_Query_Result;
+   function Encode_IME_Query_Result (Item : IME_Query_Result) return Wire_Message;
 end CuBit.Desktop_Protocol;

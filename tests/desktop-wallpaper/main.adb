@@ -57,7 +57,7 @@ procedure Main is
                    Position : Placement := Fill; Color : Solid_Color := Slate) return Style_Of.Backdrop is
      (if Asset = 0 then (Style_Of.Flat with delta Scheme => Scheme, Position => Position, Color => Color)
       else (Scheme => Scheme, Image => Asset, Width => Store.Width (Asset), Height => Store.Height (Asset),
-            Position => Position, Color => Slate));
+            Position => Position, Color => Slate, others => <>));
 
    procedure Check (Asset : Store.Image; Width, Height, Pitch : Positive) is
       IW : constant Positive := Store.Width (Asset);

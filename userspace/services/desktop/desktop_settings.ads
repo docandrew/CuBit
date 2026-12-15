@@ -1,5 +1,6 @@
 with CuBit.Appearance;
 with CuBit.Keys;
+with CuBit.Locale;
 with CuBit.UI;
 with CuBit.UI.Boxes;
 with Desktop_Backdrop_Style;
@@ -19,16 +20,16 @@ with Time_Zones;
 package Desktop_Settings is
    type Control is (None, Appearance_Tab, Displays_Tab, Input_Tab, Date_Time_Tab, Monitor_Tab, Power_Tab, Security_Tab, Snapshots_Tab,
                     Light, Dark, Slate, Ocean,
-                    Wallpaper_List, Wallpaper_Previous, Wallpaper_Next,
+                    Wallpaper_List,
                     Fill, Fit, Center, Apply, Revert, Make_Primary, Scale_Down, Scale_Up, Scale_Auto,
-                    Zone_List, Zone_Previous, Zone_Next, Mode_List, Mode_Previous, Mode_Next,
+                    Zone_List, Locale_Prev, Locale_Next, Keyboard_Prev, Keyboard_Next, Mode_List,
                     Keep_Mode, Revert_Mode, Pair_OS_Seal, Init_Builder_Key,
                     Profile_Efficiency, Profile_Balanced, Profile_Performance,
                     Mouse_Sens_Down, Mouse_Sens_Up, Scroll_Standard, Scroll_Inverted,
                     Touchpad_Sens_Down, Touchpad_Sens_Up, Two_Finger_Off, Two_Finger_On,
                     Key_Repeat_Off, Key_Repeat_On, Repeat_Delay_Down, Repeat_Delay_Up,
                     Repeat_Rate_Down, Repeat_Rate_Up,
-                    Snap_List, Snap_Previous, Snap_Next,
+                    Snap_List,
                     Snap_Keep, Snap_Revert_Try,
                     Snap_Record, Snap_Rollback, Snap_Try, Snap_Switch,
                     Snap_Star, Snap_Export, Snap_GC);
@@ -190,7 +191,7 @@ package Desktop_Settings is
    --  keys page by the rows actually visible. Zero: not placed yet; the
    --  lists then show their least row counts.
    type List_Places is record
-      Zone_Height, Mode_Height, Wallpaper_Height, Snap_Height, Status_Width : Natural := 0;
+      Zone_Height, Mode_Height, Wallpaper_Width, Wallpaper_Height, Snap_Height, Status_Width : Natural := 0;
    end record;
    type State is record
       Current_Page : Page := Appearance;
@@ -214,6 +215,8 @@ package Desktop_Settings is
       --  clock.time-zone: the chosen zone, the one in Config, and the first
       --  row the zone list shows.
       Pending_Zone, Applied_Zone, Zone_Top : Time_Zones.Time_Zone := Time_Zones.Zone_UTC;
+      Pending_Locale, Applied_Locale       : CuBit.Locale.Locale_ID := CuBit.Locale.Default_Locale;
+      Pending_Keyboard, Applied_Keyboard   : CuBit.Locale.Keyboard_Layout := CuBit.Locale.Default_Keyboard;
       Zone_Status : Save_Status := Unchanged;
       Monitor_View : Monitor_Info;
       --  The chosen row and the first row the mode list shows.
@@ -250,6 +253,14 @@ package Desktop_Settings is
       Snap_Detail_Used : Snap_Detail_Count := 0;
       Snap_Feedback : Monitor_Line;
       Pending_Snap_Action : Snapshot_Action := Snap_No_Action;
+      --  Active scrollbar hover/press/drag state for Settings' scrollable lists.
+      Scroll_Drag_List    : Control := None;
+      Scroll_Drag_Offset  : Integer := 0;
+      Scroll_Hover_List   : Control := None;
+      Scroll_Hover_Part   : CuBit.UI.Scrollbar_Part := CuBit.UI.Scrollbar_None;
+      Scroll_Pressed_List : Control := None;
+      Scroll_Pressed_Part : CuBit.UI.Scrollbar_Part := CuBit.UI.Scrollbar_None;
+      Gallery_Hover_Item  : Natural := 0;
       Places : List_Places;
    end record;
    procedure Set_Snapshots_List (View : in out State; Listing : String; Current : Natural);
@@ -336,10 +347,14 @@ package Desktop_Settings is
       with procedure Put (Line : String);
    procedure Publish_Layout (View : State; Window_Bounds : CuBit.UI.Rect);
 
-   --  The software canvas rendering; Preview is View.Pending resolved
-   --  against the catalog (Desktop_Wallpaper_Assets.Resolve) for the preview.
-   procedure Draw (View : State; C : CuBit.UI.Canvas; Window_Bounds : CuBit.UI.Rect;
-                   Preview : Desktop_Backdrop_Style.Backdrop);
+   --  The software canvas rendering onto a CuBit.UI.Canvas (including HiDPI
+   --  Desktop_Layer surfaces). Resolve_Backdrop resolves each wallpaper style
+   --  for the live preview and gallery tiles.
+   generic
+      with procedure Resolve_Backdrop
+        (Style : CuBit.Appearance.Preferences;
+         Shown : out Desktop_Backdrop_Style.Backdrop);
+   procedure Draw_Canvas (View : State; C : CuBit.UI.Canvas; Window_Bounds : CuBit.UI.Rect);
    --  The wallpaper row View.Pending selects (0: a solid colour, or none).
    function Chosen_Wallpaper (View : State) return Wallpaper_Row;
    --  Choose wallpaper Row (Pending shows it) and scroll it into view.

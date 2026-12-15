@@ -62,41 +62,104 @@ package body CuBit.UI.Trees is
        icon : Tree_Item_Icon;
        bg : CuBit.UI.Color)
    is
-      fill : CuBit.UI.Color := colors.accent;
+      pragma Unreferenced (bg);
+      dark : constant Boolean := CuBit.UI.Is_Dark_Theme (colors);
+      rim  : constant CuBit.UI.Color :=
+        (if dark then colors.darkShadow else colors.shadow);
+      hi   : constant CuBit.UI.Color :=
+        CuBit.UI.Blend (colors.highlight, colors.face, (if dark then 75 else 185));
+      fill : constant CuBit.UI.Color :=
+        CuBit.UI.Blend (colors.face, colors.panel, (if dark then 155 else 130));
+      mid  : constant CuBit.UI.Color := colors.muted;
+      acc  : constant CuBit.UI.Color := colors.accent;
    begin
       case icon is
-         when No_Icon       => return;
-         when Computer_Icon =>
-            CuBit.UI.Fill_Rect (c, (x, y, 12, 8), colors.darkShadow);
-            CuBit.UI.Fill_Rect (c, (x + 1, y + 1, 10, 6), colors.highlight);
-            CuBit.UI.Fill_Rect (c, (x + 2, y + 2, 8, 4), colors.accent);
-            CuBit.UI.Fill_Rect (c, (x + 5, y + 8, 2, 2), colors.darkShadow);
-            CuBit.UI.Fill_Rect (c, (x + 3, y + 10, 6, 1), colors.darkShadow);
+         when No_Icon =>
             return;
-         when Bus_Icon      => fill := colors.muted;
-         when Device_Icon   => fill := colors.shadow;
-         when Input_Icon    => fill := 16#866A3A#;
-         when Storage_Icon  => fill := 16#506D8A#;
-         when Network_Icon  => fill := 16#39795A#;
-         when Display_Icon  => fill := 16#694E85#;
-         when Audio_Icon    => fill := 16#94683F#;
-         when Service_Icon  => fill := 16#527782#;
-         when Warning_Icon  => fill := colors.danger;
+         when Computer_Icon =>
+            --  Machined workstation display + stand
+            CuBit.UI.Fill_Rect (c, (x, y + 1, 12, 8), rim);
+            CuBit.UI.Fill_Rect (c, (x + 1, y + 2, 10, 6), hi);
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 3, 8, 4), acc);
+            CuBit.UI.Fill_Rect (c, (x + 5, y + 9, 2, 2), rim);
+            CuBit.UI.Fill_Rect (c, (x + 3, y + 11, 6, 1), rim);
+         when Bus_Icon =>
+            --  PCI / system bus rail with 3 contact lanes
+            CuBit.UI.Fill_Rect (c, (x + 1, y + 3, 10, 6), fill);
+            CuBit.UI.Stroke_Rect (c, (x + 1, y + 3, 10, 6), rim, rim);
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 4, 8, 1), hi);
+            CuBit.UI.Fill_Rect (c, (x + 3, y + 1, 1, 2), mid);
+            CuBit.UI.Fill_Rect (c, (x + 6, y + 1, 1, 2), mid);
+            CuBit.UI.Fill_Rect (c, (x + 9, y + 1, 1, 2), mid);
+            CuBit.UI.Fill_Rect (c, (x + 3, y + 9, 1, 2), mid);
+            CuBit.UI.Fill_Rect (c, (x + 6, y + 9, 1, 2), mid);
+            CuBit.UI.Fill_Rect (c, (x + 9, y + 9, 1, 2), mid);
+         when Device_Icon =>
+            --  Silicon IC package with pins
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 2, 8, 8), fill);
+            CuBit.UI.Stroke_Rect (c, (x + 2, y + 2, 8, 8), rim, rim);
+            CuBit.UI.Fill_Rect (c, (x + 3, y + 3, 6, 1), hi);
+            CuBit.UI.Fill_Rect (c, (x + 4, y + 5, 4, 3), mid);
+            CuBit.UI.Fill_Rect (c, (x, y + 4, 2, 1), mid);
+            CuBit.UI.Fill_Rect (c, (x, y + 7, 2, 1), mid);
+            CuBit.UI.Fill_Rect (c, (x + 10, y + 4, 2, 1), mid);
+            CuBit.UI.Fill_Rect (c, (x + 10, y + 7, 2, 1), mid);
+         when Input_Icon =>
+            --  Precision input / HID pointer & deck
+            CuBit.UI.Fill_Rect (c, (x + 1, y + 3, 10, 7), fill);
+            CuBit.UI.Stroke_Rect (c, (x + 1, y + 3, 10, 7), rim, rim);
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 4, 8, 1), hi);
+            CuBit.UI.Fill_Rect (c, (x + 3, y + 6, 2, 1), acc);
+            CuBit.UI.Fill_Rect (c, (x + 6, y + 6, 3, 1), mid);
+            CuBit.UI.Fill_Rect (c, (x + 3, y + 8, 6, 1), mid);
+         when Storage_Icon =>
+            --  Machined NVMe / drive enclosure with activity LED
+            CuBit.UI.Fill_Rect (c, (x + 1, y + 2, 10, 8), fill);
+            CuBit.UI.Stroke_Rect (c, (x + 1, y + 2, 10, 8), rim, rim);
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 3, 8, 1), hi);
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 7, 8, 1), rim);
+            CuBit.UI.Fill_Rect (c, (x + 8, y + 8, 2, 1), colors.good);
+         when Network_Icon =>
+            --  Machined RJ45 / link port with emerald status LED
+            CuBit.UI.Fill_Rect (c, (x + 1, y + 2, 10, 8), fill);
+            CuBit.UI.Stroke_Rect (c, (x + 1, y + 2, 10, 8), rim, rim);
+            CuBit.UI.Fill_Rect (c, (x + 3, y + 4, 6, 4), rim);
+            CuBit.UI.Fill_Rect (c, (x + 4, y + 4, 1, 2), acc);
+            CuBit.UI.Fill_Rect (c, (x + 6, y + 4, 1, 2), acc);
+            CuBit.UI.Fill_Rect (c, (x + 8, y + 4, 1, 2), acc);
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 8, 2, 1), colors.good);
+         when Display_Icon =>
+            --  GPU / monitor panel with calibrated teal viewport
+            CuBit.UI.Fill_Rect (c, (x, y + 2, 12, 7), fill);
+            CuBit.UI.Stroke_Rect (c, (x, y + 2, 12, 7), rim, rim);
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 4, 8, 3), acc);
+            CuBit.UI.Fill_Rect (c, (x + 4, y + 9, 4, 1), rim);
+            CuBit.UI.Fill_Rect (c, (x + 3, y + 10, 6, 1), mid);
+         when Audio_Icon =>
+            --  Machined speaker cone + sound arc
+            CuBit.UI.Fill_Rect (c, (x + 1, y + 4, 3, 4), mid);
+            CuBit.UI.Fill_Rect (c, (x + 4, y + 3, 2, 6), rim);
+            CuBit.UI.Fill_Rect (c, (x + 6, y + 2, 1, 8), rim);
+            CuBit.UI.Fill_Rect (c, (x + 8, y + 4, 1, 4), acc);
+            CuBit.UI.Fill_Rect (c, (x + 10, y + 3, 1, 6), acc);
+         when Service_Icon =>
+            --  Service hub square with teal core
+            CuBit.UI.Fill_Rect (c, (x + 1, y + 1, 10, 10), fill);
+            CuBit.UI.Stroke_Rect (c, (x + 1, y + 1, 10, 10), rim, rim);
+            CuBit.UI.Fill_Rect (c, (x + 2, y + 2, 8, 1), hi);
+            CuBit.UI.Fill_Rect (c, (x + 4, y + 4, 4, 4), acc);
+         when Warning_Icon =>
+            --  High-contrast danger emblem
+            CuBit.UI.Fill_Rect (c, (x + 1, y + 1, 10, 10), colors.danger);
+            CuBit.UI.Stroke_Rect (c, (x + 1, y + 1, 10, 10), rim, rim);
+            CuBit.UI.Fill_Rect (c, (x + 5, y + 3, 2, 4), colors.selectionText);
+            CuBit.UI.Fill_Rect (c, (x + 5, y + 8, 2, 2), colors.selectionText);
          when Folder_Icon | Setting_Icon =>
             CuBit.UI.Widgets.Draw_Stock_Icon
               (c, x, y,
                (if icon = Folder_Icon then CuBit.UI.Widgets.Open_Document
                 else CuBit.UI.Widgets.Compile_Program));
-            return;
       end case;
-      --  A restrained 12 px pictogram: colored face, one-pixel outline, and
-      --  a small highlight. It remains legible without introducing an asset
-      --  dependency into the generic tree control.
-      CuBit.UI.Fill_Rect (c, (x => x, y => y, w => 12, h => 12), fill);
-      CuBit.UI.Stroke_Rect
-        (c, (x => x, y => y, w => 12, h => 12), colors.darkShadow,
-         colors.darkShadow);
-      CuBit.UI.Fill_Rect (c, (x => x + 2, y => y + 2, w => 7, h => 1), bg);
    end Draw_Item_Icon;
 
    procedure Tree_Item

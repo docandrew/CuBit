@@ -1,5 +1,6 @@
 with CuBit.Appearance;
 with CuBit.QOI;
+with Desktop_Backdrop_Style;
 --  The wallpapers the desktop offers (docs/assets.md): the catalog of the
 --  wallpaper package, Assets/cubit-wallpapers/<version>/catalog.ccl. Each
 --  line is one CCL Wallpaper (CCL.Interfaces.Wallpapers) in its canonical
@@ -71,6 +72,11 @@ package Desktop_Wallpaper_Catalog is
      with Pre => Index <= Count;
    function File (Index : Wallpaper_Index) return String
      with Pre => Index <= Count;
+   function Procedural (Index : Wallpaper_Index) return Desktop_Backdrop_Style.Procedural_Kind
+     with Pre => Index <= Count;
+   --  Prepend the built-in resolution-independent procedural & smart vector
+   --  wallpapers ahead of any on-disk QOI entries, skipping duplicate names.
+   procedure Merge_Builtins;
    --  The wallpaper called Item, or No_Wallpaper.
    function Find (Item : A.Image_Name) return Wallpaper_Count
      with Post => Find'Result <= Count;

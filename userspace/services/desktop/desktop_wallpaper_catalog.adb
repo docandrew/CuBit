@@ -19,6 +19,7 @@ package body Desktop_Wallpaper_Catalog is
       Label : String (1 .. Maximum_Label) := [others => ' '];
       File_Length : Natural range 0 .. Maximum_File := 0;
       File : String (1 .. Maximum_File) := [others => ' '];
+      Procedural : Desktop_Backdrop_Style.Procedural_Kind := Desktop_Backdrop_Style.None;
    end record;
    type Table is array (Wallpaper_Index range <>) of Wallpaper;
    package Heap is new Desktop_Heap_Objects (Wallpaper);
@@ -243,6 +244,64 @@ package body Desktop_Wallpaper_Catalog is
    begin
       return Item.File (1 .. Item.File_Length);
    end File;
+
+   function Procedural (Index : Wallpaper_Index) return Desktop_Backdrop_Style.Procedural_Kind is
+     (Element (Current_Table, Index).Procedural);
+
+   procedure Merge_Builtins is
+      package S renames Desktop_Backdrop_Style;
+      Merged : Store;
+
+      procedure Add_Procedural (Slug, Title : String; Kind : S.Procedural_Kind) is
+         Item : Wallpaper;
+         Done : Boolean;
+      begin
+         Item.Name := A.To_Image_Name (Slug);
+         Item.Label_Length := Title'Length;
+         Item.Label (1 .. Title'Length) := Title;
+         Item.File_Length := 0;
+         Item.Procedural := Kind;
+         Append (Merged, Item, Done);
+         pragma Unreferenced (Done);
+      end Add_Procedural;
+
+      function In_Merged (Key : A.Image_Name) return Boolean is
+      begin
+         for I in 1 .. Merged.Used loop
+            if Element (Merged, I).Name = Key then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end In_Merged;
+
+      Done : Boolean;
+   begin
+      Add_Procedural ("alloy-blueprint", "Alloy Blueprint", S.Alloy_Blueprint);
+      Add_Procedural ("orbital-astrolabe", "Orbital Astrolabe", S.Orbital_Astrolabe);
+      Add_Procedural ("solar-horizon", "Solar Horizon", S.Solar_Horizon);
+      Add_Procedural ("machined-topo", "Machined Topo", S.Machined_Topo);
+      Add_Procedural ("harmonic-wavefield", "Harmonic Wavefield", S.Harmonic_Wavefield);
+      Add_Procedural ("anodized-lattice", "Anodized Lattice", S.Anodized_Lattice);
+      Add_Procedural ("brushed-titanium", "Brushed Titanium", S.Brushed_Titanium);
+      Add_Procedural ("drafting-mist", "Drafting Mist", S.Drafting_Mist);
+      Add_Procedural ("drafting-topo", "Drafting Topo", S.Drafting_Topo);
+      Add_Procedural ("daylight-meridian", "Daylight Meridian", S.Daylight_Meridian);
+      for I in 1 .. Current_Table.Used loop
+         declare
+            Existing : constant Wallpaper := Element (Current_Table, I);
+         begin
+            if not In_Merged (Existing.Name) then
+               Append (Merged, Existing, Done);
+               exit when not Done;
+            end if;
+         end;
+      end loop;
+      if Merged.Used > 0 then
+         Release (Current_Table);
+         Current_Table := Merged;
+      end if;
+   end Merge_Builtins;
 
    function Find (Item : A.Image_Name) return Wallpaper_Count is
    begin

@@ -60,14 +60,25 @@ package body Text_Editors is
 
    function Palette_For (Colors : CuBit.UI.Theme; Dark : Boolean) return Palette is
       use Text_Syntax;
+      --  Derive editor chrome directly from the active Machined Alloy theme so
+      --  gutter, current line, selection, caret, and ruler harmonize cleanly.
+      Gutter_BG : constant Color := Colors.panel;
+      Line_BG   : constant Color :=
+        CuBit.UI.Blend (Colors.accent, Colors.field, (if Dark then 28 else 20));
+      Sel_BG    : constant Color :=
+        CuBit.UI.Blend (Colors.accent, Colors.field, (if Dark then 96 else 68));
+      Sel_Blur  : constant Color :=
+        CuBit.UI.Blend (Colors.muted, Colors.field, (if Dark then 58 else 38));
+      Ruler_Thumb : constant Color :=
+        CuBit.UI.Blend (Colors.edge, Colors.panel, (if Dark then 180 else 190));
    begin
       if Dark then
-         return (Background => Colors.field, Text => Colors.text, Gutter_Background => 16#1C242A#,
-                 Gutter_Text => 16#6E7C86#, Gutter_Current => Colors.text, Current_Line => 16#28323A#,
-                 Selection => 16#2F5A78#, Selection_Unfocused => 16#34444F#, Caret => 16#8CC8FF#,
-                 Match => 16#5C4E1C#, Occurrence => 16#7A8C99#, Ruler_Background => 16#1C242A#, Ruler_View => 16#34424C#,
-                 Ruler_Caret => 16#8CC8FF#, Error => 16#F07A6E#, Warning => 16#E8C15A#, Information => 16#7FB2FF#,
-                 Invalid => 16#F07A6E#,
+         return (Background => Colors.field, Text => Colors.text, Gutter_Background => Gutter_BG,
+                 Gutter_Text => Colors.muted, Gutter_Current => Colors.text, Current_Line => Line_BG,
+                 Selection => Sel_BG, Selection_Unfocused => Sel_Blur, Caret => Colors.accent,
+                 Match => 16#5C4E1C#, Occurrence => Colors.muted, Ruler_Background => Gutter_BG, Ruler_View => Ruler_Thumb,
+                 Ruler_Caret => Colors.accent, Error => Colors.danger, Warning => 16#E8C15A#, Information => Colors.accent,
+                 Invalid => Colors.danger,
                  Tokens => [Plain => Colors.text, Keyword => 16#7FB2FF#, Type_Name => 16#5FD3C8#,
                             Number => 16#D7A6F2#, String_Text => 16#A5D98F#, Character_Text => 16#A5D98F#,
                             Comment => 16#7D8B96#, Preprocessor => 16#E3A27A#, Attribute => 16#F2B166#,
@@ -75,12 +86,12 @@ package body Text_Editors is
                             Emphasis => 16#D7A6F2#, Strong => 16#FF8FA3#, Code => 16#A5D98F#, Link => 16#8CC8FF#,
                             Quote => 16#93A1AB#, List_Marker => 16#F2B166#, Escape => 16#F2B166#]);
       else
-         return (Background => Colors.field, Text => Colors.text, Gutter_Background => 16#F1F3F4#,
-                 Gutter_Text => 16#98A2A8#, Gutter_Current => Colors.text, Current_Line => 16#FFF9E0#,
-                 Selection => 16#C3DDF7#, Selection_Unfocused => 16#DDE3E8#, Caret => 16#1060C0#,
-                 Match => 16#FFE680#, Occurrence => 16#8E9AA4#, Ruler_Background => 16#EEF1F3#, Ruler_View => 16#D5DCE1#,
-                 Ruler_Caret => 16#1060C0#, Error => 16#D0302A#, Warning => 16#C98A00#, Information => 16#1A6FD0#,
-                 Invalid => 16#D0302A#,
+         return (Background => Colors.field, Text => Colors.text, Gutter_Background => Gutter_BG,
+                 Gutter_Text => Colors.muted, Gutter_Current => Colors.text, Current_Line => Line_BG,
+                 Selection => Sel_BG, Selection_Unfocused => Sel_Blur, Caret => Colors.accent,
+                 Match => 16#FFE680#, Occurrence => Colors.muted, Ruler_Background => Gutter_BG, Ruler_View => Ruler_Thumb,
+                 Ruler_Caret => Colors.accent, Error => Colors.danger, Warning => 16#C98A00#, Information => Colors.accent,
+                 Invalid => Colors.danger,
                  Tokens => [Plain => Colors.text, Keyword => 16#1D4FB8#, Type_Name => 16#0F7A72#,
                             Number => 16#9A3FB5#, String_Text => 16#2E7D32#, Character_Text => 16#2E7D32#,
                             Comment => 16#7D8790#, Preprocessor => 16#A0522D#, Attribute => 16#B85C00#,
@@ -430,8 +441,8 @@ package body Text_Editors is
          declare
             F : constant Cell_Flags := R.Flags (K);
          begin
-            H := Mix (H, Unsigned_64 (Character'Pos (R.Chars (K)))
-                         + 256 * Unsigned_64 (Text_Syntax.Token_Kind'Pos (R.Kinds (K)))
+            H := Mix (H, Unsigned_64 (R.Codes (K))
+                         + 2_097_152 * Unsigned_64 (Text_Syntax.Token_Kind'Pos (R.Kinds (K)))
                          + 65_536 * Unsigned_64 (Boolean'Pos (F.Selected) + 2 * Boolean'Pos (F.Match)
                                                  + 4 * Boolean'Pos (F.Caret) + 8 * Boolean'Pos (F.Boxed)
                                                  + 16 * F.Squiggle + 64 * Boolean'Pos (F.Occurrence)));
@@ -499,29 +510,29 @@ package body Text_Editors is
                Code : Text_UTF8.Code_Point;
                Cells : Natural;
                Valid : Boolean;
-               Shown_Char : Character;
+               Shown_Code : Unsigned_32;
                Boxed : Boolean := False;
                Selected : Boolean := False;
             begin
                if Plain_Byte then
                   Cells := 1;
-                  Shown_Char := Bytes (I);
+                  Shown_Code := Unsigned_32 (Character'Pos (Bytes (I)));
                elsif Bytes (I) = ASCII.HT then
                   Cells := E.Tab - Column mod E.Tab;
-                  Shown_Char := ' ';
+                  Shown_Code := Character'Pos (' ');
                else
                   Text_UTF8.Cluster_Face (Bytes, I, Code, Cells, Valid);
                   if not Valid then
                      Boxed := True;
-                     Shown_Char := ' ';
+                     Shown_Code := Character'Pos (' ');
                   elsif Code < 16#20# or else Code = 16#7F# then
                      Boxed := True;
-                     Shown_Char := ' ';
-                  elsif Code <= 16#FF# then
-                     Shown_Char := Character'Val (Natural (Code));
+                     Shown_Code := Character'Pos (' ');
+                  elsif Code <= 16#10_FFFF# then
+                     Shown_Code := Unsigned_32 (Code);
                   else
                      Boxed := True;
-                     Shown_Char := ' ';
+                     Shown_Code := Character'Pos (' ');
                   end if;
                end if;
                --  Its token.
@@ -548,7 +559,7 @@ package body Text_Editors is
                      declare
                         K : constant Cell_Index := Column + J - Skip + 1;
                      begin
-                        R.Chars (K) := (if J = 0 then Shown_Char else ' ');
+                        R.Codes (K) := (if J = 0 then Shown_Code else Character'Pos (' '));
                         R.Kinds (K) := Kind;
                         R.Flags (K) := (Selected => Selected, Boxed => Boxed and then J = 0, others => <>);
                         R.Cells := Natural'Max (R.Cells, K);
@@ -600,7 +611,7 @@ package body Text_Editors is
             elsif Column - Skip > R.Cells then
                --  Pad to the caret (a line shorter than the scroll).
                for K in R.Cells + 1 .. Column - Skip loop
-                  R.Chars (K) := ' ';
+                  R.Codes (K) := Character'Pos (' ');
                   R.Kinds (K) := Text_Syntax.Plain;
                   R.Flags (K) := (others => <>);
                end loop;
@@ -888,6 +899,9 @@ package body Text_Editors is
       Background : constant Color := (if R.Current and then E.Focused then P.Current_Line else P.Background);
    begin
       Fill_Rect (C, (E.Bounds.x, Y, Gutter, ROW_HEIGHT), P.Gutter_Background);
+      if Gutter > 1 then
+         Fill_Rect (C, (E.Bounds.x + Gutter - 1, Y, 1, ROW_HEIGHT), Current_Theme.edge);
+      end if;
       if R.Lead then
          Draw_Number (C, E.Bounds.x + Gutter - GUTTER_PAD / 2, Y, R.Line,
                       (if R.Current then P.Gutter_Current else P.Gutter_Text), P.Gutter_Background);
@@ -951,17 +965,40 @@ package body Text_Editors is
                   Stop := Stop + 1;
                end loop;
                declare
-                  Run : constant String := String (R.Chars (K .. Stop));
+                  Buf : String (1 .. (Stop - K + 1) * 4);
+                  Used : Natural := 0;
                   Blank : Boolean := True;
                begin
-                  for Ch of Run loop
-                     if Ch /= ' ' then
-                        Blank := False;
-                        exit;
-                     end if;
+                  for P in K .. Stop loop
+                     declare
+                        CP : constant Unsigned_32 := R.Codes (P);
+                     begin
+                        if CP /= Character'Pos (' ') then
+                           Blank := False;
+                        end if;
+                        if CP < 16#80# then
+                           Used := Used + 1;
+                           Buf (Used) := Character'Val (Natural (CP));
+                        elsif CP < 16#800# then
+                           Buf (Used + 1) := Character'Val (Natural (16#C0# or Shift_Right (CP, 6)));
+                           Buf (Used + 2) := Character'Val (Natural (16#80# or (CP and 16#3F#)));
+                           Used := Used + 2;
+                        elsif CP < 16#1_0000# then
+                           Buf (Used + 1) := Character'Val (Natural (16#E0# or Shift_Right (CP, 12)));
+                           Buf (Used + 2) := Character'Val (Natural (16#80# or (Shift_Right (CP, 6) and 16#3F#)));
+                           Buf (Used + 3) := Character'Val (Natural (16#80# or (CP and 16#3F#)));
+                           Used := Used + 3;
+                        elsif CP <= 16#10_FFFF# then
+                           Buf (Used + 1) := Character'Val (Natural (16#F0# or Shift_Right (CP, 18)));
+                           Buf (Used + 2) := Character'Val (Natural (16#80# or (Shift_Right (CP, 12) and 16#3F#)));
+                           Buf (Used + 3) := Character'Val (Natural (16#80# or (Shift_Right (CP, 6) and 16#3F#)));
+                           Buf (Used + 4) := Character'Val (Natural (16#80# or (CP and 16#3F#)));
+                           Used := Used + 4;
+                        end if;
+                     end;
                   end loop;
-                  if not Blank then
-                     Draw_Code_Text (Inner, X0 + (K - 1) * CELL_WIDTH, Y + GLYPH_TOP, Run, P.Tokens (Kind), Ground);
+                  if not Blank and then Used > 0 then
+                     Draw_Code_Text (Inner, X0 + (K - 1) * CELL_WIDTH, Y + GLYPH_TOP, Buf (1 .. Used), P.Tokens (Kind), Ground);
                   end if;
                end;
                K := Stop + 1;

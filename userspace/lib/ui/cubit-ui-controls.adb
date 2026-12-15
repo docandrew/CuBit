@@ -58,6 +58,10 @@ package body CuBit.UI.Controls is
       m.retainedCount := m.entryCount;
       m.entryCount := 0;
       m.valid := True;
+      if m.a11y /= null then
+         CuBit.UI.Accessibility.Reset
+           (m.a11y.all, m.a11y.Locale, m.a11y.Direction, m.a11y.Shielded_Domain);
+      end if;
    end Clear;
 
    function Is_Valid (m : Control_Map) return Boolean is (m.valid);
@@ -746,4 +750,58 @@ package body CuBit.UI.Controls is
    begin
       dirty := CuBit.UI.Union_Rect (dirty, Action_Damage (m, id));
    end Mark_Action_Dirty;
+
+   procedure Attach_Accessibility
+      (m : in out Control_Map; sink : Accessibility_Sink) is
+   begin
+      m.a11y := sink;
+   end Attach_Accessibility;
+
+   procedure Record_Semantic
+      (m           : in out Control_Map;
+       id          : Control_ID;
+       role        : CuBit.UI.Accessibility.Role_Kind;
+       bounds      : CuBit.UI.Rect;
+       name        : String;
+       value       : String := "";
+       state       : CuBit.UI.Accessibility.State_Flags := CuBit.UI.Accessibility.Default_State;
+       shortcut    : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+       inputHint   : CuBit.UI.Accessibility.Text_Input_Hint := CuBit.UI.Accessibility.Hint_None;
+       hasNumeric  : Boolean := False;
+       numericMin  : Integer := 0;
+       numericVal  : Integer := 0;
+       numericMax  : Integer := 0) is
+   begin
+      if m.a11y = null then
+         return;
+      end if;
+      CuBit.UI.Accessibility.Add_Node
+        (S           => m.a11y.all,
+         ID          => id,
+         Parent_ID   => 0,
+         Role        => role,
+         Bounds      => bounds,
+         Name        => name,
+         Value       => value,
+         State       => state,
+         Shortcut    => shortcut,
+         Input_Hint  => inputHint,
+         Has_Numeric => hasNumeric,
+         Numeric_Min => numericMin,
+         Numeric_Val => numericVal,
+         Numeric_Max => numericMax,
+         Direction   => m.a11y.Direction);
+   end Record_Semantic;
+
+   procedure Record_Text_Input
+      (m     : in out Control_Map;
+       id    : Control_ID;
+       hint  : CuBit.UI.Accessibility.Text_Input_Hint;
+       caret : CuBit.UI.Rect) is
+   begin
+      if m.a11y = null then
+         return;
+      end if;
+      CuBit.UI.Accessibility.Note_Text_Input (m.a11y.all, id, hint, caret);
+   end Record_Text_Input;
 end CuBit.UI.Controls;

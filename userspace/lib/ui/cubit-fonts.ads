@@ -59,6 +59,26 @@ package CuBit.Fonts is
    function Get (Font : Face; Ch : Character;
                  Size : Raster_Size := Normal; At_Phase : Phase := 0) return not null Glyph_Access;
 
+   --  Unicode scalar raster (0x20..0x7E, 0x80..0xFF Win1252/Latin-1, or any
+   --  Unicode scalar >= 0x100 present in the face, falling back to '?').
+   function Get_Code (Font : Face; Code : Interfaces.Unsigned_32;
+                      Size : Raster_Size := Normal; At_Phase : Phase := 0) return not null Glyph_Access;
+
+   --  Advance in 1/64 logical pixel at Size for any Unicode scalar.
+   function Advance_Code (Font : Face; Code : Interfaces.Unsigned_32;
+                          Size : Raster_Size := Normal) return Natural;
+
+   --  UTF-8 native layout & width across the full bundled TrueType repertoire
+   --  (ASCII + Latin-1 + Latin Ext-A/B + Greek + Cyrillic + Currency + Math).
+   function Width_UTF8 (Font : Face; Text : String; Size : Raster_Size := Normal) return Natural;
+   function Boundary_UTF8 (Font : Face; Text : String; Byte_Count : Natural) return Natural;
+   function Boundary_At_UTF8 (Font : Face; Text : String; X : Natural) return Natural
+     with Post => Boundary_At_UTF8'Result <= Text'Length;
+
+   generic
+      with procedure Visit (Index : Positive; Code : Interfaces.Unsigned_32; Pen : Glyph_Pen.Position);
+   procedure Lay_Out_UTF8 (Font : Face; Text : String; X : Glyph_Pen.Pixel; Size : Raster_Size := Normal);
+
    --  A reading slot's face: Length bytes at Bytes, unchanged and alive
    --  for the rest of the process (an embedded blob). Registered: also
    --  when these bytes already are; Refused: other bytes are, or a null,

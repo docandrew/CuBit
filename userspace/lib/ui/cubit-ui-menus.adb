@@ -408,7 +408,16 @@ package body CuBit.UI.Menus is
       Layout_Popup (State, Definition, Bar, Available, Popup_Width, Row_Height, Popup, First, Rows);
       if Is_Empty (Popup) then return; end if;
       PC := With_Clip (C, Popup);
-      Fill_Rect (PC, Popup, Colors.panel);
+      declare
+         Border_C : constant Color :=
+           (if Is_Dark_Theme (Colors) then Colors.darkShadow
+            else Blend (Colors.text, Colors.panel, 115));
+      begin
+         Draw_Machined_Box
+           (PC, Popup, Colors.panel, Colors.panel, Border_C, Border_C,
+            innerTop => Colors.highlight, hasInnerTop => True,
+            radius => 3);
+      end;
       Controls.Add_Button (Map, Base + Max_Menus + Max_Items,
                            Input_Rect (PC, Popup), Rect'(0, 0, C.width, C.height));
       Rank := 0; Offset := POPUP_PADDING;
@@ -422,46 +431,50 @@ package body CuBit.UI.Menus is
                declare
                   RC : constant Canvas := With_Clip (PC, R);
                   It : Item renames Definition.Items (I);
+                  Selected_Row : constant Boolean := State.Selected = I and then It.Enabled;
                begin
                   if It.Separator then
                      if R.w > 16 then
                         Fill_Rect (RC, (R.x + 8, R.y + R.h / 2, R.w - 16, 1),
-                                   Colors.shadow);
+                                   Colors.edge);
                      end if;
                   else
-                     Bg := (if State.Selected = I and then It.Enabled then
-                              Colors.selection else Colors.panel);
+                     Bg := (if Selected_Row then Colors.selection else Colors.panel);
                      Fg := (if not It.Enabled then Colors.muted
                             elsif State.Selected = I then Colors.selectionText
                             else Colors.text);
-                     Fill_Rect (RC, R, Bg);
+                     if Selected_Row then
+                        Draw_Machined_Box
+                          (RC, R,
+                           Scale_Color (Colors.selection, 114, 100),
+                           Scale_Color (Colors.selection, 88, 100),
+                           Scale_Color (Colors.selection, 68, 100),
+                           Scale_Color (Colors.selection, 68, 100),
+                           innerTop => Blend (Colors.highlight, Colors.selection, 55),
+                           hasInnerTop => True,
+                           radius => 2);
+                     else
+                        Fill_Rect (RC, R, Bg);
+                     end if;
                      if It.Checked then
-                        -- A small native checkmark, independent of font glyphs.
-                        for Step in 0 .. 2 loop
-                           Fill_Rect (RC, (R.x + 6 + Step, R.y + R.h / 2 + Step,
-                                          2, 2), Fg);
-                        end loop;
-                        for Step in 0 .. 5 loop
-                           if R.h / 2 + 2 >= Step then
-                              Fill_Rect (RC, (R.x + 9 + Step,
-                                R.y + R.h / 2 + 2 - Step, 2, 2), Fg);
-                           end if;
-                        end loop;
+                        Draw_Checkmark_Glyph
+                          (RC, (R.x + 3, R.y, Natural'Min (16, R.w), R.h), Fg);
                      end if;
                      declare
                         SW : constant Natural := CuBit.UI.Keycaps.Width (CuBit.UI.Keycaps.Persistent (It.Hint));
                         Caption_Width : constant Natural :=
                           (if R.w > SW + CAPTION_ROOM then R.w - SW - CAPTION_ROOM else 0);
                         Caption : constant String := Fit_UI_Text (Value (It.Caption), Caption_Width);
+                        TC : constant Canvas := With_Clip (RC, (R.x + ITEM_TEXT_LEFT, R.y, Caption_Width, R.h));
                      begin
-                        Draw_UI_Text
-                          (With_Clip (RC, (R.x + ITEM_TEXT_LEFT, R.y, Caption_Width, R.h)),
-                           R.x + ITEM_TEXT_LEFT, Center_Text_Y (R), Caption, Fg, Bg);
+                        if Selected_Row then
+                           Draw_Emphasis_Text_Transparent (TC, R.x + ITEM_TEXT_LEFT, Center_Text_Y (R), Caption, Fg);
+                        else
+                           Draw_UI_Text_Transparent (TC, R.x + ITEM_TEXT_LEFT, Center_Text_Y (R), Caption, Fg);
+                        end if;
                         if Cues_Shown (State) then
                            Underline_Mnemonic
-                             (With_Clip (RC, (R.x + ITEM_TEXT_LEFT, R.y, Caption_Width, R.h)),
-                              R.x + ITEM_TEXT_LEFT, Center_Text_Y (R), Caption,
-                              It.Mnemonic, Fg);
+                             (TC, R.x + ITEM_TEXT_LEFT, Center_Text_Y (R), Caption, It.Mnemonic, Fg);
                         end if;
                         if SW > 0 and then SW + SHORTCUT_RIGHT < R.w then
                            CuBit.UI.Keycaps.Draw
@@ -483,6 +496,5 @@ package body CuBit.UI.Menus is
             Rank := Rank + 1;
          end if;
       end loop;
-      Stroke_Rect (PC, Popup, Colors.shadow, Colors.shadow);
    end Draw;
 end CuBit.UI.Menus;

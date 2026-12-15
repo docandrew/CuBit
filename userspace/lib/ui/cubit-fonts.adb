@@ -1,3 +1,5 @@
+with Client_Text_Fold;
+
 package body CuBit.Fonts is
    use type Interfaces.Unsigned_32;
    subtype Code is Natural range 32 .. 126;
@@ -7,6 +9,10 @@ package body CuBit.Fonts is
    function Native_Glyph (Font, Size, Code, At_Phase : Interfaces.Unsigned_32)
      return Glyph_Access
      with Import, Convention => C, External_Name => "cubit_font_glyph";
+
+   function Native_Advance (Font, Code : Interfaces.Unsigned_32)
+     return Interfaces.Unsigned_32
+     with Import, Convention => C, External_Name => "cubit_font_advance";
 
    type Advances is array (Code) of Interfaces.Unsigned_32 with Convention => C;
    type Pairs is array (Code, Code) of Interfaces.Integer_16 with Convention => C;
@@ -40,6 +46,16 @@ package body CuBit.Fonts is
    begin
       return (if Result = null then Missing'Access else Result);
    end Get;
+
+   function Get_Code (Font : Face; Code : Interfaces.Unsigned_32;
+                      Size : Raster_Size := Normal; At_Phase : Phase := 0) return not null Glyph_Access
+   is
+      Result : constant Glyph_Access := Native_Glyph
+        (Face'Pos (Font), Raster_Size'Pos (Size), Code,
+         Interfaces.Unsigned_32 (At_Phase));
+   begin
+      return (if Result = null then Missing'Access else Result);
+   end Get_Code;
 
    procedure Register
      (Slot : Reading_Face; Bytes : System.Address; Length : Natural; Status : out Register_Status)
@@ -178,4 +194,154 @@ package body CuBit.Fonts is
       end if;
       return Result;
    end Boundary_At;
+   function Advance_Code (Font : Face; Code : Interfaces.Unsigned_32;
+                          Size : Raster_Size := Normal) return Natural
+   is
+      Table : constant Layout_Access :=
+        (if Font = Monospace then null else Native_Layout (Face'Pos (Font)));
+      Raw : Interfaces.Unsigned_32;
+   begin
+      if Font = Monospace then
+         return Natural'Min (Glyph_Pen.Advance_Limit, Scaled (Mono_Width * Glyph_Pen.Unit, Size));
+      elsif Table = null then
+         return 0;
+      elsif Code in 32 .. 126 then
+         Raw := Table.Advance (Natural (Code));
+      elsif Code in 16#80# .. 16#FF# then
+         Raw := Table.Extended (Natural (Code));
+      else
+         Raw := Native_Advance (Face'Pos (Font), Code);
+      end if;
+      return Natural'Min (Glyph_Pen.Advance_Limit,
+                          Scaled (Natural (Interfaces.Unsigned_32'Min (Raw, Glyph_Pen.Advance_Limit)), Size));
+   end Advance_Code;
+
+   procedure Lay_Out_UTF8 (Font : Face; Text : String; X : Glyph_Pen.Pixel; Size : Raster_Size := Normal) is
+      Table : constant Layout_Access :=
+        (if Font = Monospace then null else Native_Layout (Face'Pos (Font)));
+      Pen : Glyph_Pen.Position := Glyph_Pen.Start (X);
+      Previous : Natural := Fallback_Code;
+      Index : Positive;
+      Scalar : Natural;
+      Length : Positive;
+      Valid : Boolean;
+      Eff_Code : Interfaces.Unsigned_32;
+      Adv : Natural;
+   begin
+      if Text'Length = 0 then
+         return;
+      end if;
+      Index := Text'First;
+      loop
+         Client_Text_Fold.Decode (Text, Index, Scalar, Length, Valid);
+         if Valid and then (Scalar in 32 .. 126 or else Scalar >= 16#A0#) then
+            Eff_Code := Interfaces.Unsigned_32 (Scalar);
+         elsif not Valid and then Character'Pos (Text (Index)) in 16#80# .. 16#FF# then
+            --  Gracefully handle any legacy Windows-1252 single-byte string.
+            Eff_Code := Interfaces.Unsigned_32 (Character'Pos (Text (Index)));
+            Length := 1;
+         else
+            Eff_Code := Interfaces.Unsigned_32 (Fallback_Code);
+         end if;
+         if Table /= null and then Index > Text'First
+           and then Previous in Code and then Eff_Code in 32 .. 126
+         then
+            Pen := Glyph_Pen.Step
+              (Pen, 0, Integer'Max (-Glyph_Pen.Kerning_Limit, Integer'Min
+                 (Glyph_Pen.Kerning_Limit,
+                  Scaled_Pair (Integer (Table.Kerning (Previous, Natural (Eff_Code))), Size))));
+         end if;
+         Visit (Index, Eff_Code, Pen);
+         if Table = null then
+            Adv := Natural'Min (Glyph_Pen.Advance_Limit, Scaled (Mono_Width * Glyph_Pen.Unit, Size));
+         elsif Eff_Code in 32 .. 126 then
+            Adv := Natural'Min (Glyph_Pen.Advance_Limit, Scaled (Advance_Of (Table, Natural (Eff_Code)), Size));
+         elsif Eff_Code in 16#80# .. 16#FF# then
+            Adv := Natural'Min (Glyph_Pen.Advance_Limit, Scaled (Advance_Of (Table, Natural (Eff_Code)), Size));
+         else
+            Adv := Advance_Code (Font, Eff_Code, Size);
+         end if;
+         Pen := Glyph_Pen.Step (Pen, Adv, 0);
+         Previous := (if Eff_Code in 32 .. 126 then Natural (Eff_Code) else Fallback_Code);
+         exit when Text'Last - Index < Length;
+         Index := Index + Length;
+      end loop;
+   end Lay_Out_UTF8;
+
+   function Width_UTF8 (Font : Face; Text : String; Size : Raster_Size := Normal) return Natural is
+      Last : Glyph_Pen.Position := 0;
+      Table : constant Layout_Access :=
+        (if Font = Monospace then null else Native_Layout (Face'Pos (Font)));
+   begin
+      if Text'Length = 0 then
+         return 0;
+      elsif Font /= Monospace and then Table = null then
+         return 0;
+      end if;
+      declare
+         procedure Note (Index : Positive; CP : Interfaces.Unsigned_32; Pen : Glyph_Pen.Position) is
+            pragma Unreferenced (Index);
+         begin
+            Last := Glyph_Pen.Step (Pen, Advance_Code (Font, CP, Size), 0);
+         end Note;
+         procedure Measure is new Lay_Out_UTF8 (Note);
+      begin
+         Measure (Font, Text, 0, Size);
+      end;
+      return Glyph_Pen.Nearest (Last);
+   end Width_UTF8;
+
+   function Boundary_UTF8 (Font : Face; Text : String; Byte_Count : Natural) return Natural is
+   begin
+      if Byte_Count = 0 or else Text'Length = 0 then
+         return 0;
+      elsif Byte_Count >= Text'Length then
+         return Width_UTF8 (Font, Text);
+      end if;
+      declare
+         Target : constant Positive := Text'First + Byte_Count;
+         Result : Natural := 0;
+         Found  : Boolean := False;
+         procedure Note (Index : Positive; CP : Interfaces.Unsigned_32; Pen : Glyph_Pen.Position) is
+            pragma Unreferenced (CP);
+         begin
+            if not Found and then Index >= Target then
+               Result := Glyph_Pen.Nearest (Pen);
+               Found := True;
+            end if;
+         end Note;
+         procedure Find is new Lay_Out_UTF8 (Note);
+      begin
+         Find (Font, Text, 0);
+         return (if Found then Result else Width_UTF8 (Font, Text));
+      end;
+   end Boundary_UTF8;
+
+   function Boundary_At_UTF8 (Font : Face; Text : String; X : Natural) return Natural is
+      Result : Natural := Text'Length;
+      Found : Boolean := False;
+      Previous : Natural := 0;
+      Prev_Byte : Natural := 0;
+      procedure Note (Index : Positive; CP : Interfaces.Unsigned_32; Pen : Glyph_Pen.Position) is
+         pragma Unreferenced (CP);
+         Here : constant Natural := Glyph_Pen.Nearest (Pen);
+      begin
+         if not Found and then Index > Text'First and then X < (Previous + Here) / 2 then
+            Result := Prev_Byte;
+            Found := True;
+         end if;
+         Previous := Here;
+         Prev_Byte := Index - Text'First;
+      end Note;
+      procedure Scan is new Lay_Out_UTF8 (Note);
+   begin
+      if Text'Length = 0 then
+         return 0;
+      end if;
+      Scan (Font, Text, 0);
+      if not Found and then X < (Previous + Width_UTF8 (Font, Text)) / 2 then
+         Result := Prev_Byte;
+      end if;
+      return Result;
+   end Boundary_At_UTF8;
 end CuBit.Fonts;

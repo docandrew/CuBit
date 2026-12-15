@@ -50,7 +50,8 @@ package body Compositor_Glyph_Cache with SPARK_Mode is
       return S;
    end Open;
    function Find (S : State; K : Key) return Search_Result is
-      H : constant Search_Result := S.Hint (K.Face) (K.Code);
+      H : constant Search_Result :=
+        (if K.Code in L.Byte_Code_Point then S.Hint (K.Face) (K.Code) else 0);
    begin
       if H /= 0 and then Matches (S, H, K) then return H; end if;
       for I in Slot loop
@@ -78,7 +79,9 @@ package body Compositor_Glyph_Cache with SPARK_Mode is
          if S.Masks (I).Stage = Free then
             S.Issued := Compositor_Identity.Next (S.Issued, Last_Identity);
             S.Masks (I) := (Building, S.Issued, K, Size);
-            S.Hint (K.Face) (K.Code) := I;
+            if K.Code in L.Byte_Code_Point then
+               S.Hint (K.Face) (K.Code) := I;
+            end if;
             Changed_Bytes (Before, S.Masks, I);
             T := (I, S.Issued);
             return;

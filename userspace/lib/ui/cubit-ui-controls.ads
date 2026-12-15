@@ -7,6 +7,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Keys;
+with CuBit.UI.Accessibility;
 package CuBit.UI.Controls is
    subtype Control_ID is Natural;
    NO_CONTROL : constant Control_ID := 0;
@@ -63,6 +64,8 @@ package CuBit.UI.Controls is
 
    type Control_Entries is array (Control_Index) of Control_Entry;
 
+   type Accessibility_Sink is access all CuBit.UI.Accessibility.Snapshot;
+
    type Control_Map is record
       entries : Control_Entries := [others => (others => <>)];
       entryCount : Control_Count := 0;
@@ -71,6 +74,8 @@ package CuBit.UI.Controls is
       retainedEntries : Control_Entries := [others => (others => <>)];
       retainedCount : Control_Count := 0;
       valid : Boolean := True;
+      --  Optional per-frame semantic accessibility recorder (null = zero cost).
+      a11y : Accessibility_Sink := null;
    end record;
 
    procedure Clear (m : in out Control_Map);
@@ -202,4 +207,30 @@ package CuBit.UI.Controls is
 
    procedure Mark_Action_Dirty
       (dirty : in out CuBit.UI.Rect; m : Control_Map; id : Control_ID);
+
+   --  Phase 3: attach a semantic accessibility snapshot recorder (null disables
+   --  recording with zero per-widget overhead). Cleared automatically on Clear.
+   procedure Attach_Accessibility
+      (m : in out Control_Map; sink : Accessibility_Sink);
+
+   procedure Record_Semantic
+      (m           : in out Control_Map;
+       id          : Control_ID;
+       role        : CuBit.UI.Accessibility.Role_Kind;
+       bounds      : CuBit.UI.Rect;
+       name        : String;
+       value       : String := "";
+       state       : CuBit.UI.Accessibility.State_Flags := CuBit.UI.Accessibility.Default_State;
+       shortcut    : CuBit.Keys.Chord := CuBit.Keys.No_Chord;
+       inputHint   : CuBit.UI.Accessibility.Text_Input_Hint := CuBit.UI.Accessibility.Hint_None;
+       hasNumeric  : Boolean := False;
+       numericMin  : Integer := 0;
+       numericVal  : Integer := 0;
+       numericMax  : Integer := 0);
+
+   procedure Record_Text_Input
+      (m     : in out Control_Map;
+       id    : Control_ID;
+       hint  : CuBit.UI.Accessibility.Text_Input_Hint;
+       caret : CuBit.UI.Rect);
 end CuBit.UI.Controls;

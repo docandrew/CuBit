@@ -5,6 +5,7 @@
 ------------------------------------------------------------------------------
 with CuBit.Keys;
 with CuBit.UI_Metrics;
+with CuBit.UI.Boxes;
 with CuBit.UI.Instrument; use CuBit.UI.Instrument;
 with Debugger_Code;
 with Debugger_Locals;
@@ -34,7 +35,6 @@ package body Debugger_View is
    CHANGE_EDGE  : constant := 3;
    BUTTON_H     : constant := 28;
    --  Percentages of the window the panes take.
-   TOP_SHARE     : constant := 50;
    LEFT_SHARE    : constant := 19;
    LOCALS_SHARE  : constant := 33;
    THREADS_SHARE : constant := 36;
@@ -66,38 +66,67 @@ package body Debugger_View is
 
    ---------------------------------------------------------------------------
    procedure Arrange (V : in out View_State; Width, Height : Natural) is
-      Body_Y : constant Natural := TOOLBAR_H + GAP;
-      Body_H : constant Integer := Integer (Height) - TOOLBAR_H - TIMELINE_H - STATUS_H - 2 * GAP;
-      Top_H  : Integer;
-      Low_Y, Low_H : Integer;
-      Left_W, Right_W, Mid_W, Threads_H, Graph_W : Integer;
-      function R (X, Y, W, H : Integer) return Rect is
-        (Natural'Max (X, 0), Natural'Max (Y, 0), Natural'Max (W, 0), Natural'Max (H, 0));
+      package B renames CuBit.UI.Boxes;
+      T : B.Tree (Capacity => 32, Text_Capacity => 16);
+      ID_Toolbar  : constant B.Widget_Id := 1;
+      ID_Body     : constant B.Widget_Id := 2;
+      ID_Threads  : constant B.Widget_Id := 3;
+      ID_Stack    : constant B.Widget_Id := 4;
+      ID_Source   : constant B.Widget_Id := 5;
+      ID_Locals   : constant B.Widget_Id := 6;
+      ID_Graph    : constant B.Widget_Id := 7;
+      ID_Memory   : constant B.Widget_Id := 8;
+      ID_Timeline : constant B.Widget_Id := 9;
+      ID_Status   : constant B.Widget_Id := 10;
+      Left_W : constant Natural :=
+        Natural'Max (LEFT_MIN, Natural'Min (LEFT_MAX, Width * LEFT_SHARE / PERCENT));
    begin
       V.Width := Width;
       V.Height := Height;
-      Top_H := Integer'Max (0, Body_H * TOP_SHARE / PERCENT);
-      Low_Y := Body_Y + Top_H + GAP;
-      Low_H := Integer'Max (0, Body_H - Top_H - GAP);
-      Left_W := Integer'Max (LEFT_MIN, Integer'Min (LEFT_MAX, Integer (Width) * LEFT_SHARE / PERCENT));
-      Right_W := Integer (Width) * LOCALS_SHARE / PERCENT;
-      Mid_W := Integer (Width) - Left_W - Right_W - 2 * GAP;
-      Threads_H := Top_H * THREADS_SHARE / PERCENT;
-      Graph_W := Integer (Width) * GRAPH_SHARE / PERCENT;
-      V.Regions (Toolbar_Region) := R (0, 0, Width, TOOLBAR_H);
-      V.Panes (Threads_Pane) := R (0, Body_Y, Left_W, Threads_H);
-      V.Panes (Stack_Pane) := R (0, Body_Y + Threads_H + GAP, Left_W, Top_H - Threads_H - GAP);
-      V.Panes (Source_Pane) := R (Left_W + GAP, Body_Y, Mid_W, Top_H);
-      V.Panes (Locals_Pane) := R (Left_W + Mid_W + 2 * GAP, Body_Y, Right_W, Top_H);
-      V.Panes (Graph_Pane) := R (0, Low_Y, Graph_W, Low_H);
-      V.Panes (Memory_Pane) := R (Graph_W + GAP, Low_Y, Integer (Width) - Graph_W - GAP, Low_H);
-      V.Regions (Timeline_Region) := R (0, Low_Y + Low_H + GAP, Width, TIMELINE_H);
+      B.Clear (T);
+      B.Begin_Column (T, Spacing => GAP, Width_Growth => B.Fill, Height_Growth => B.Fill);
+         B.Add_Block (T, ID_Toolbar, B.Expand_Hint, B.Fixed_Hint (TOOLBAR_H));
+         B.Begin_Column (T, Id => ID_Body, Spacing => GAP,
+                         Width_Growth => B.Fill, Height_Growth => B.Fill);
+            B.Begin_Row (T, Spacing => GAP, Align => B.Align_Start,
+                         Width_Growth => B.Fill, Height_Growth => B.Fill);
+               B.Begin_Column (T, Spacing => GAP,
+                               Width_Growth => B.Shrink_Wrap, Height_Growth => B.Fill);
+                  B.Add_Block (T, ID_Threads, B.Fixed_Hint (Left_W),
+                               B.Expand_Hint (Stretch => THREADS_SHARE));
+                  B.Add_Block (T, ID_Stack, B.Fixed_Hint (Left_W),
+                               B.Expand_Hint (Stretch => PERCENT - THREADS_SHARE));
+               B.End_Box (T);
+               B.Add_Block (T, ID_Source,
+                            B.Expand_Hint (Stretch => PERCENT - LEFT_SHARE - LOCALS_SHARE),
+                            B.Expand_Hint);
+               B.Add_Block (T, ID_Locals, B.Expand_Hint (Stretch => LOCALS_SHARE), B.Expand_Hint);
+            B.End_Box (T);
+            B.Begin_Row (T, Spacing => GAP, Align => B.Align_Start,
+                         Width_Growth => B.Fill, Height_Growth => B.Fill);
+               B.Add_Block (T, ID_Graph, B.Expand_Hint (Stretch => GRAPH_SHARE), B.Expand_Hint);
+               B.Add_Block (T, ID_Memory, B.Expand_Hint (Stretch => PERCENT - GRAPH_SHARE), B.Expand_Hint);
+            B.End_Box (T);
+         B.End_Box (T);
+         B.Add_Block (T, ID_Timeline, B.Expand_Hint, B.Fixed_Hint (TIMELINE_H));
+         B.Add_Block (T, ID_Status, B.Expand_Hint, B.Fixed_Hint (STATUS_H));
+      B.End_Box (T);
+      B.Arrange (T, (0, 0, Width, Height));
+
+      V.Regions (Toolbar_Region)  := B.Bounds (T, ID_Toolbar);
+      V.Regions (Timeline_Region) := B.Bounds (T, ID_Timeline);
+      V.Regions (Status_Region)   := B.Bounds (T, ID_Status);
       if V.Maximized then
-         --  The focused pane alone, over the whole panes' area.
          V.Panes := [others => (others => 0)];
-         V.Panes (V.Focus) := R (0, Body_Y, Width, Low_Y + Low_H - Body_Y);
+         V.Panes (V.Focus) := B.Bounds (T, ID_Body);
+      else
+         V.Panes (Threads_Pane) := B.Bounds (T, ID_Threads);
+         V.Panes (Stack_Pane)   := B.Bounds (T, ID_Stack);
+         V.Panes (Source_Pane)  := B.Bounds (T, ID_Source);
+         V.Panes (Locals_Pane)  := B.Bounds (T, ID_Locals);
+         V.Panes (Graph_Pane)   := B.Bounds (T, ID_Graph);
+         V.Panes (Memory_Pane)  := B.Bounds (T, ID_Memory);
       end if;
-      V.Regions (Status_Region) := R (0, Integer (Height) - STATUS_H, Width, STATUS_H);
    end Arrange;
 
    function Body_Of (R : Rect) return Rect is

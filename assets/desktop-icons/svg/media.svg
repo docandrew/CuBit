@@ -1,9 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b0127a"/><stop offset="1" stop-color="#6e0a4c"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d61f92"/><stop offset="1" stop-color="#930d63"/></linearGradient><linearGradient id="g3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff8ad8"/><stop offset="1" stop-color="#e2289f"/></linearGradient></defs>
-<polygon points="3.22,36.00 24.00,48.00 24.00,43.00 3.22,31.00" fill="url(#g1)" stroke="#33001f" stroke-width="2.0" stroke-linejoin="round"/>
-<polygon points="44.78,36.00 24.00,48.00 24.00,43.00 44.78,31.00" fill="url(#g2)" stroke="#33001f" stroke-width="2.0" stroke-linejoin="round"/>
-<polygon points="24.00,19.00 44.78,31.00 24.00,43.00 3.22,31.00" fill="url(#g3)" stroke="#33001f" stroke-width="2.0" stroke-linejoin="round"/>
-<polygon points="21.40,25.50 11.01,31.50 24.87,33.50" fill="#ffffff" stroke="#33001f" stroke-width="1.2" stroke-linejoin="round"/>
-<path d="M 30 20 L 30 5 L 40 3 L 40 8 L 32 9.6 L 32 20 Z" fill="#1d1030" stroke="#1d1030" stroke-width="1.0" stroke-linejoin="round"/>
-<ellipse cx="28.40" cy="20.20" rx="3.40" ry="2.60" fill="#ffe23d" stroke="#1d1030" stroke-width="1.2"/>
+<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#222B34"/><stop offset="1" stop-color="#141A20"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#596878"/><stop offset="1" stop-color="#374350"/></linearGradient><linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#222B34"/><stop offset="1" stop-color="#141A20"/></linearGradient><linearGradient id="g4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7CE2EF"/><stop offset="1" stop-color="#18687A"/></linearGradient></defs>
+<rect x="7.00" y="11.60" width="34.00" height="28.00" rx="3.50" ry="3.50" fill="#18222C" stroke="#18222C" stroke-width="2.40" stroke-linejoin="round"/>
+<rect x="7.00" y="9.00" width="34.00" height="28.00" rx="3.50" ry="3.50" fill="#18222C" stroke="#18222C" stroke-width="2.20" stroke-linejoin="round"/>
+<polygon points="19.50,16.50 32.00,23.00 19.50,29.50" fill="#18222C" stroke="#18222C" stroke-width="1.80" stroke-linejoin="round"/>
+<rect x="7.00" y="11.60" width="34.00" height="28.00" rx="3.50" ry="3.50" fill="url(#g1)"/>
+<rect x="7.00" y="9.00" width="34.00" height="28.00" rx="3.50" ry="3.50" fill="url(#g2)"/>
+<polyline points="10.50,10.10 37.50,10.10" fill="none" stroke="#FFFFFF" stroke-width="1.10" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.667"/>
+<rect x="10.00" y="12.00" width="28.00" height="22.00" rx="2.00" ry="2.00" fill="url(#g3)"/>
+<polygon points="19.50,16.50 32.00,23.00 19.50,29.50" fill="url(#g4)"/>
 </svg>

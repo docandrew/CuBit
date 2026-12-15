@@ -551,4 +551,353 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
          return Success;
       end if;
    end Surface_Access;
+
+   function Decode_Layer_Config (Wire : Wire_Message) return Layer_Config_Decoding is
+      Flags : constant Unsigned_64 := Wire.Words (1);
+      Role_Code   : constant Unsigned_64 := Flags and 16#F#;
+      Anchor_Code : constant Unsigned_64 := Shift_Right (Flags, 4) and 16#F#;
+      Edge_Code   : constant Unsigned_64 := Shift_Right (Flags, 8) and 16#7#;
+      Input_Code  : constant Unsigned_64 := Shift_Right (Flags, 11) and 16#3#;
+      Focus_Code  : constant Unsigned_64 := Shift_Right (Flags, 13) and 16#3#;
+      Alpha_Code  : constant Unsigned_64 := Shift_Right (Flags, 15) and 16#1#;
+      Thick_Code  : constant Unsigned_64 := Shift_Right (Flags, 16) and 16#FFFF#;
+      Reserved    : constant Unsigned_64 := Shift_Right (Flags, 32);
+      Margins_W   : constant Unsigned_64 := Wire.Words (2);
+      ML          : constant Unsigned_64 := Margins_W and 16#FFFF#;
+      MT          : constant Unsigned_64 := Shift_Right (Margins_W, 16) and 16#FFFF#;
+      MR          : constant Unsigned_64 := Shift_Right (Margins_W, 32) and 16#FFFF#;
+      MB          : constant Unsigned_64 := Shift_Right (Margins_W, 48) and 16#FFFF#;
+      Role_Found, Anchor_Found, Edge_Found, Input_Found, Focus_Found, Alpha_Found : Boolean := False;
+      Item : Layer_Config_Request;
+   begin
+      if not Header (Wire, Configure_Layer) or else Wire.Words (0) = 0 or else
+        Reserved /= 0 or else
+        Thick_Code > Unsigned_64 (Layer_Exclusive_Thickness'Last) or else
+        ML > Unsigned_64 (Layer_Margin'Last) or else
+        MT > Unsigned_64 (Layer_Margin'Last) or else
+        MR > Unsigned_64 (Layer_Margin'Last) or else
+        MB > Unsigned_64 (Layer_Margin'Last)
+      then
+         return (Valid => False);
+      end if;
+      for R in Layer_Role loop
+         if Role_Code = Layer_Role'Enum_Rep (R) then
+            Item.Role := R;
+            Role_Found := True;
+            exit;
+         end if;
+      end loop;
+      for A in Layer_Anchor loop
+         if Anchor_Code = Layer_Anchor'Enum_Rep (A) then
+            Item.Anchor := A;
+            Anchor_Found := True;
+            exit;
+         end if;
+      end loop;
+      for E in Layer_Exclusive_Edge loop
+         if Edge_Code = Layer_Exclusive_Edge'Enum_Rep (E) then
+            Item.Exclusive_Edge := E;
+            Edge_Found := True;
+            exit;
+         end if;
+      end loop;
+      for I in Layer_Input_Mode loop
+         if Input_Code = Layer_Input_Mode'Enum_Rep (I) then
+            Item.Input_Mode := I;
+            Input_Found := True;
+            exit;
+         end if;
+      end loop;
+      for F in Layer_Focus_Policy loop
+         if Focus_Code = Layer_Focus_Policy'Enum_Rep (F) then
+            Item.Focus_Policy := F;
+            Focus_Found := True;
+            exit;
+         end if;
+      end loop;
+      for M in Layer_Alpha_Mode loop
+         if Alpha_Code = Layer_Alpha_Mode'Enum_Rep (M) then
+            Item.Alpha_Mode := M;
+            Alpha_Found := True;
+            exit;
+         end if;
+      end loop;
+      if not (Role_Found and Anchor_Found and Edge_Found and Input_Found and Focus_Found and Alpha_Found) then
+         return (Valid => False);
+      end if;
+      Item.Surface := Live_Surface_Name (Wire.Words (0));
+      Item.Exclusive_Thickness := Layer_Exclusive_Thickness (Thick_Code);
+      Item.Margin_Left := Layer_Margin (ML);
+      Item.Margin_Top := Layer_Margin (MT);
+      Item.Margin_Right := Layer_Margin (MR);
+      Item.Margin_Bottom := Layer_Margin (MB);
+      Item.Attach_Surface := Surface_Name (Wire.Words (3));
+      if not Valid_Layer_Config (Item) then
+         return (Valid => False);
+      end if;
+      return (True, Item);
+   end Decode_Layer_Config;
+
+   function Encode_Layer_Config (Item : Layer_Config_Request) return Wire_Message is
+      Flags : constant Unsigned_64 :=
+        Unsigned_64 (Layer_Role'Enum_Rep (Item.Role))
+        or Shift_Left (Unsigned_64 (Layer_Anchor'Enum_Rep (Item.Anchor)), 4)
+        or Shift_Left (Unsigned_64 (Layer_Exclusive_Edge'Enum_Rep (Item.Exclusive_Edge)), 8)
+        or Shift_Left (Unsigned_64 (Layer_Input_Mode'Enum_Rep (Item.Input_Mode)), 11)
+        or Shift_Left (Unsigned_64 (Layer_Focus_Policy'Enum_Rep (Item.Focus_Policy)), 13)
+        or Shift_Left (Unsigned_64 (Layer_Alpha_Mode'Enum_Rep (Item.Alpha_Mode)), 15)
+        or Shift_Left (Unsigned_64 (Item.Exclusive_Thickness), 16);
+      Margins_W : constant Unsigned_64 :=
+        Unsigned_64 (Item.Margin_Left)
+        or Shift_Left (Unsigned_64 (Item.Margin_Top), 16)
+        or Shift_Left (Unsigned_64 (Item.Margin_Right), 32)
+        or Shift_Left (Unsigned_64 (Item.Margin_Bottom), 48);
+   begin
+      return
+        (Label  => Code (Configure_Layer),
+         Length => 4,
+         Flags  => 0,
+         Reserved => 0,
+         Words  => [Unsigned_64 (Item.Surface), Flags, Margins_W, Unsigned_64 (Item.Attach_Surface)]);
+   end Encode_Layer_Config;
+
+   function Decode_Layer_Config_Result (Wire : Wire_Message) return Layer_Config_Result is
+      X : constant Unsigned_64 := Wire.Words (1) mod Word_Radix;
+      Y : constant Unsigned_64 := Wire.Words (1) / Word_Radix;
+      W : constant Unsigned_64 := Wire.Words (2) mod Word_Radix;
+      H : constant Unsigned_64 := Wire.Words (2) / Word_Radix;
+   begin
+      if not Header (Wire, Configure_Layer) or else Wire.Words (0) /= 0 or else
+        X > Unsigned_64 (Pixel_Coordinate'Last) or else
+        Y > Unsigned_64 (Pixel_Coordinate'Last) or else
+        W > Unsigned_64 (Pixel_Extent'Last) or else
+        H > Unsigned_64 (Pixel_Extent'Last)
+      then
+         return (Status => Failure (Wire, Configure_Layer));
+      end if;
+      return
+        (Status => Success,
+         Area   => (Pixel_Coordinate (X), Pixel_Coordinate (Y), Pixel_Extent (W), Pixel_Extent (H)),
+         Serial => Wire.Words (3));
+   end Decode_Layer_Config_Result;
+
+   function Encode_Layer_Config_Result (Item : Layer_Config_Result) return Wire_Message is
+   begin
+      if Item.Status = Success then
+         return
+           (Label => Code (Configure_Layer), Length => 4, Flags => 0, Reserved => 0,
+            Words =>
+              [0,
+               Unsigned_64 (Item.Area.X) + Unsigned_64 (Item.Area.Y) * Word_Radix,
+               Unsigned_64 (Item.Area.Width) + Unsigned_64 (Item.Area.Height) * Word_Radix,
+               Item.Serial]);
+      else
+         return Encode_Status (Configure_Layer, Item.Status);
+      end if;
+   end Encode_Layer_Config_Result;
+
+   function Decode_Input_Region (Wire : Wire_Message) return Input_Region_Decoding is
+      Idx : constant Unsigned_64 := Wire.Words (1) and 16#FF#;
+      Cnt : constant Unsigned_64 := Shift_Right (Wire.Words (1), 8) and 16#FF#;
+      Res : constant Unsigned_64 := Shift_Right (Wire.Words (1), 16);
+      X   : constant Unsigned_64 := Wire.Words (2) and 16#FFFF#;
+      Y   : constant Unsigned_64 := Shift_Right (Wire.Words (2), 16) and 16#FFFF#;
+      W   : constant Unsigned_64 := Shift_Right (Wire.Words (2), 32) and 16#FFFF#;
+      H   : constant Unsigned_64 := Shift_Right (Wire.Words (2), 48) and 16#FFFF#;
+      Item : Input_Region_Request;
+   begin
+      if not Header (Wire, Set_Input_Regions) or else
+        Wire.Words (0) = 0 or else Res /= 0 or else Wire.Words (3) /= 0 or else
+        Idx > Unsigned_64 (Input_Region_Index'Last) or else
+        Cnt > Unsigned_64 (Input_Region_Count'Last)
+      then
+         return (Valid => False);
+      end if;
+      Item :=
+        (Surface => Live_Surface_Name (Wire.Words (0)),
+         Index   => Input_Region_Index (Idx),
+         Count   => Input_Region_Count (Cnt),
+         Area    => (Pixel_Coordinate (X), Pixel_Coordinate (Y), Pixel_Extent (W), Pixel_Extent (H)));
+      if not Valid_Input_Region (Item) then
+         return (Valid => False);
+      end if;
+      return (True, Item);
+   end Decode_Input_Region;
+
+   function Encode_Input_Region (Item : Input_Region_Request) return Wire_Message is
+      Meta : constant Unsigned_64 :=
+        Unsigned_64 (Item.Index) or Shift_Left (Unsigned_64 (Item.Count), 8);
+      Rect_W : constant Unsigned_64 :=
+        Unsigned_64 (Item.Area.X)
+        or Shift_Left (Unsigned_64 (Item.Area.Y), 16)
+        or Shift_Left (Unsigned_64 (Item.Area.Width), 32)
+        or Shift_Left (Unsigned_64 (Item.Area.Height), 48);
+   begin
+      return
+        (Label => Code (Set_Input_Regions), Length => 4, Flags => 0, Reserved => 0,
+         Words => [Unsigned_64 (Item.Surface), Meta, Rect_W, 0]);
+   end Encode_Input_Region;
+
+   function Decode_Text_Input_Report (Wire : Wire_Message) return Text_Input_Report_Decoding is
+      Hint_Code : constant Unsigned_64 := Wire.Words (1);
+      X         : constant Unsigned_64 := Wire.Words (2) and 16#FFFF#;
+      Y         : constant Unsigned_64 := Shift_Right (Wire.Words (2), 16) and 16#FFFF#;
+      W         : constant Unsigned_64 := Shift_Right (Wire.Words (2), 32) and 16#FFFF#;
+      H         : constant Unsigned_64 := Shift_Right (Wire.Words (2), 48) and 16#FFFF#;
+      Item      : Text_Input_Report_Request;
+      Found     : Boolean := False;
+   begin
+      if not Header (Wire, Report_Text_Input) or else Wire.Words (0) = 0 or else Wire.Words (3) /= 0 then
+         return (Valid => False);
+      end if;
+      for HK in Input_Method_Hint loop
+         if Hint_Code = Input_Method_Hint'Enum_Rep (HK) then
+            Item.Hint := HK;
+            Found := True;
+            exit;
+         end if;
+      end loop;
+      if not Found then
+         return (Valid => False);
+      end if;
+      Item.Surface := Live_Surface_Name (Wire.Words (0));
+      Item.Caret := (Pixel_Coordinate (X), Pixel_Coordinate (Y), Pixel_Extent (W), Pixel_Extent (H));
+      return (True, Item);
+   end Decode_Text_Input_Report;
+
+   function Encode_Text_Input_Report (Item : Text_Input_Report_Request) return Wire_Message is
+      Rect_W : constant Unsigned_64 :=
+        Unsigned_64 (Item.Caret.X)
+        or Shift_Left (Unsigned_64 (Item.Caret.Y), 16)
+        or Shift_Left (Unsigned_64 (Item.Caret.Width), 32)
+        or Shift_Left (Unsigned_64 (Item.Caret.Height), 48);
+   begin
+      return
+        (Label => Code (Report_Text_Input), Length => 4, Flags => 0, Reserved => 0,
+         Words => [Unsigned_64 (Item.Surface),
+                   Unsigned_64 (Input_Method_Hint'Enum_Rep (Item.Hint)),
+                   Rect_W, 0]);
+   end Encode_Text_Input_Report;
+
+   function Decode_IME_Inject (Wire : Wire_Message) return IME_Inject_Decoding is
+      Act_Code : constant Unsigned_64 := Wire.Words (1);
+      Item     : IME_Inject_Request;
+   begin
+      if not Header (Wire, Inject_Input_Method) or else Wire.Words (0) = 0 then
+         return (Valid => False);
+      end if;
+      Item.Surface := Live_Surface_Name (Wire.Words (0));
+      if Act_Code = IME_Action_Kind'Enum_Rep (IME_Commit_Text) then
+         if Wire.Words (2) > Unsigned_64 (Unsigned_32'Last) or else Wire.Words (3) /= 0 then
+            return (Valid => False);
+         end if;
+         Item.Action := IME_Commit_Text;
+         Item.Codepoint := Unsigned_32 (Wire.Words (2));
+         Item.Key := No_HID_Usage;
+         Item.Modifiers := (others => <>);
+      elsif Act_Code = IME_Action_Kind'Enum_Rep (IME_Commit_Key) then
+         declare
+            KP : constant Key_Payload := Decode_Key_Payload (Wire.Words (2));
+            MP : constant Modifier_Payload := Decode_Modifier_Payload (Wire.Words (3));
+         begin
+            if KP.Reserved /= 0 then
+               return (Valid => False);
+            end if;
+            Item.Action := IME_Commit_Key;
+            Item.Codepoint := 16#0020#;
+            Item.Key := KP.Usage;
+            Item.Modifiers := MP;
+         end;
+      else
+         return (Valid => False);
+      end if;
+      if not Valid_IME_Inject (Item) then
+         return (Valid => False);
+      end if;
+      return (True, Item);
+   end Decode_IME_Inject;
+
+   function Encode_IME_Inject (Item : IME_Inject_Request) return Wire_Message is
+   begin
+      case Item.Action is
+         when IME_Commit_Text =>
+            return
+              (Label => Code (Inject_Input_Method), Length => 4, Flags => 0, Reserved => 0,
+               Words => [Unsigned_64 (Item.Surface),
+                         Unsigned_64 (IME_Action_Kind'Enum_Rep (IME_Commit_Text)),
+                         Unsigned_64 (Item.Codepoint), 0]);
+         when IME_Commit_Key =>
+            return
+              (Label => Code (Inject_Input_Method), Length => 4, Flags => 0, Reserved => 0,
+               Words => [Unsigned_64 (Item.Surface),
+                         Unsigned_64 (IME_Action_Kind'Enum_Rep (IME_Commit_Key)),
+                         Encode_Key_Payload ((Usage => Item.Key, Reserved => 0)),
+                         Encode_Modifier_Payload (Item.Modifiers)]);
+      end case;
+   end Encode_IME_Inject;
+
+   function Decode_IME_Query (Wire : Wire_Message) return Destroy_Decoding is
+     (if not Header (Wire, Query_Input_Method) or else Wire.Words (0) = 0 or else
+        Wire.Words (1) /= 0 or else Wire.Words (2) /= 0 or else Wire.Words (3) /= 0
+      then (Valid => False)
+      else (True, (Surface => Live_Surface_Name (Wire.Words (0)))));
+
+   function Encode_IME_Query (Surface : Live_Surface_Name) return Wire_Message is
+     (Label => Code (Query_Input_Method), Length => 4, Flags => 0, Reserved => 0,
+      Words => [Unsigned_64 (Surface), 0, 0, 0]);
+
+   function Decode_IME_Query_Result (Wire : Wire_Message) return IME_Query_Result is
+      Active_W : constant Unsigned_64 := Wire.Words (1) and 16#1#;
+      Hint_W   : constant Unsigned_64 := Shift_Right (Wire.Words (1), 8) and 16#FF#;
+      Res_W    : constant Unsigned_64 := Shift_Right (Wire.Words (1), 16);
+      X        : constant Unsigned_64 := Wire.Words (2) and 16#FFFF#;
+      Y        : constant Unsigned_64 := Shift_Right (Wire.Words (2), 16) and 16#FFFF#;
+      W        : constant Unsigned_64 := Shift_Right (Wire.Words (2), 32) and 16#FFFF#;
+      H        : constant Unsigned_64 := Shift_Right (Wire.Words (2), 48) and 16#FFFF#;
+      Hint     : Input_Method_Hint := IME_Hint_None;
+      Found    : Boolean := False;
+   begin
+      if not Header (Wire, Query_Input_Method) or else Wire.Words (0) /= 0 or else
+        Res_W /= 0 or else Wire.Words (3) /= 0
+      then
+         return (Status => Failure (Wire, Query_Input_Method));
+      end if;
+      for HK in Input_Method_Hint loop
+         if Hint_W = Input_Method_Hint'Enum_Rep (HK) then
+            Hint := HK;
+            Found := True;
+            exit;
+         end if;
+      end loop;
+      if not Found then
+         return (Status => Invalid_Request);
+      end if;
+      return
+        (Status => Success,
+         Active => Active_W /= 0,
+         Hint   => Hint,
+         Caret  => (Pixel_Coordinate (X), Pixel_Coordinate (Y), Pixel_Extent (W), Pixel_Extent (H)));
+   end Decode_IME_Query_Result;
+
+   function Encode_IME_Query_Result (Item : IME_Query_Result) return Wire_Message is
+   begin
+      if Item.Status = Success then
+         declare
+            Meta : constant Unsigned_64 :=
+              (if Item.Active then 1 else 0)
+              or Shift_Left (Unsigned_64 (Input_Method_Hint'Enum_Rep (Item.Hint)), 8);
+            Rect_W : constant Unsigned_64 :=
+              Unsigned_64 (Item.Caret.X)
+              or Shift_Left (Unsigned_64 (Item.Caret.Y), 16)
+              or Shift_Left (Unsigned_64 (Item.Caret.Width), 32)
+              or Shift_Left (Unsigned_64 (Item.Caret.Height), 48);
+         begin
+            return
+              (Label => Code (Query_Input_Method), Length => 4, Flags => 0, Reserved => 0,
+               Words => [0, Meta, Rect_W, 0]);
+         end;
+      else
+         return Encode_Status (Query_Input_Method, Item.Status);
+      end if;
+   end Encode_IME_Query_Result;
 end CuBit.Desktop_Protocol;

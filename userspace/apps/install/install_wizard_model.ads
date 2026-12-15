@@ -16,6 +16,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Installer_Protocol;
+with CuBit.Locale;
 
 package Install_Wizard_Model with Pure, SPARK_Mode is
 
@@ -48,9 +49,9 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
      (Standard_Boot,
       Local_Personal_CA);
 
-   --  Extensible catalogs (structured for future full TZif / keymap wiring)
-   Max_Languages : constant := 5;
-   Max_Keyboards : constant := 5;
+   --  Canonical catalogs backed directly by CuBit.Locale.
+   Max_Languages : constant := CuBit.Locale.Locale_ID'Pos (CuBit.Locale.Locale_ID'Last) + 1;
+   Max_Keyboards : constant := CuBit.Locale.Keyboard_Layout'Pos (CuBit.Locale.Keyboard_Layout'Last) + 1;
    Max_Timezones : constant := 8;
    Max_Disks     : constant := 8;
 
@@ -91,8 +92,12 @@ package Install_Wizard_Model with Pure, SPARK_Mode is
    function Step_Title (Step : Wizard_Step) return String;
    function Step_Short_Label (Step : Wizard_Step) return String;
    function Language_Name (Idx : Language_Index) return String;
+   function Locale_Tag (Idx : Language_Index) return String;
+   function Default_Keyboard_Index (Idx : Language_Index) return Keyboard_Index;
    function Keyboard_Name (Idx : Keyboard_Index) return String;
+   function Keyboard_Tag (Idx : Keyboard_Index) return String;
    function Timezone_Name (Idx : Timezone_Index) return String;
+   function Timezone_IANA (Idx : Timezone_Index) return String;
    function Mode_Name (M : Install_Mode) return String;
    function Splash_Name (M : Boot_Splash_Mode) return String;
    function Secure_Boot_Name (P : Secure_Boot_Policy) return String;

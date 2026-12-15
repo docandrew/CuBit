@@ -38,6 +38,8 @@ package Desktop_Wallpaper_Choice is
    --  What a frame draws for Requested showing wallpaper Index (Shown_Index's):
    --  the image at its decoded size, or the requested solid colour or the
    --  flat theme colour.
-   function Style_For (Requested : A.Preferences; Index : Catalog.Wallpaper_Count)
+   function Style_For
+     (Requested : A.Preferences; Index : Catalog.Wallpaper_Count;
+      Clock : Desktop_Backdrop_Style.Procedural_Clock := Desktop_Backdrop_Style.Default_Clock)
      return Desktop_Backdrop_Style.Backdrop;
 end Desktop_Wallpaper_Choice;

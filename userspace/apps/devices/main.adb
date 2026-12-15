@@ -7,6 +7,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Console_Route;
+with CuBit.Desktop_Protocol;
 with CuBit.Keys;
 with CuBit.Logging;
 with Interfaces; use Interfaces;
@@ -19,6 +20,8 @@ with CuBit.Process_Calls;
 with CuBit.System_Facts;
 with CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Boxes;
+with CuBit.UI.Boxes.Render;
 with CuBit.UI.Input;
 with CuBit.UI.Clipboard;
 with Clipboard_Chords;
@@ -26,8 +29,10 @@ with Clipboard_Text;
 with CuBit.UI.Controls;
 with CuBit.UI.Labels;
 with CuBit.UI.State;
+with CuBit.UI.Status_Lines;
 with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
+with CuBit.UI_Metrics;
 
 procedure main is
    use ASCII;
@@ -39,10 +44,21 @@ procedure main is
    --  devmgr's read-only inspection endpoint (manifest "device-manager").
    Device_Inspection : constant CuBit.Handles.Endpoint := Startup.Device_Manager;
 
-   CONTROL_REFRESH    : constant CuBit.UI.Controls.Control_ID := 1;
-   CONTROL_SPLITTER   : constant CuBit.UI.Controls.Control_ID := 2;
-   CONTROL_SCROLLBAR  : constant CuBit.UI.Controls.Control_ID := 3;
-   CONTROL_TREE_FIRST : constant CuBit.UI.Controls.Control_ID := 10;
+   package M renames CuBit.UI_Metrics;
+   package B renames CuBit.UI.Boxes;
+   package BR renames CuBit.UI.Boxes.Render;
+   package SL renames CuBit.UI.Status_Lines;
+
+   CONTROL_REFRESH       : constant CuBit.UI.Controls.Control_ID := 1;
+   CONTROL_SPLITTER      : constant CuBit.UI.Controls.Control_ID := 2;
+   CONTROL_SCROLLBAR     : constant CuBit.UI.Controls.Control_ID := 3;
+   CONTROL_COPY_DETAILS  : constant CuBit.UI.Controls.Control_ID := 4;
+   CONTROL_DETAIL_SCROLL : constant CuBit.UI.Controls.Control_ID := 5;
+   LAYOUT_TREE_AREA      : constant CuBit.UI.Boxes.Widget_Id := 6;
+   LAYOUT_STATUS_BAR     : constant CuBit.UI.Boxes.Widget_Id := 7;
+   CONTROL_TREE_FIRST    : constant CuBit.UI.Controls.Control_ID := 10;
+
+   Layout : B.Tree (Capacity => 96, Text_Capacity => 2_048);
 
    NODE_COMPUTER : constant Natural := 1;
    NODE_PLATFORM : constant Natural := 2;
@@ -107,6 +123,9 @@ procedure main is
    DETAILS_TEXT_CAPACITY : constant := 2_048;
    detailsText : Clipboard_Text.Builder (DETAILS_TEXT_CAPACITY);
    treeScroll : Natural := 0;
+   detailScroll : Natural := 0;
+   copyNoticeLen : Natural range 0 .. 40 := 0;
+   copyNotice : String (1 .. 40) := [others => ' '];
    splitPosition : Natural := 340;
    computerExpanded : Boolean := True;
    platformExpanded : Boolean := True;
@@ -502,14 +521,17 @@ procedure main is
       end if;
    end Ensure_Selected_Visible;
 
-   procedure Draw_Details
-      (c : CuBit.UI.Canvas; bounds : CuBit.UI.Rect)
-   is
-      colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
-      content : CuBit.UI.Rect;
-      y : Natural;
+   procedure Build_Details is
       index : Natural := 0;
-      badgeBounds : CuBit.UI.Rect;
+
+      procedure Heading (title : String) is
+      begin
+         B.Begin_Row (Layout, Spacing => M.Space_M, Width_Growth => B.Fill);
+            B.Add_Label (Layout, title, B.Heading_Text, Fill => True);
+            BR.Add_Button (Layout, "Copy", CONTROL_COPY_DETAILS,
+                           Shortcut => CuBit.Keys."+" (CuBit.Keys.Ctrl, CuBit.Keys.C));
+         B.End_Box (Layout);
+      end Heading;
 
       procedure Pair (key, value : String) is
       begin
@@ -517,133 +539,119 @@ procedure main is
             Clipboard_Text.Append (detailsText, [1 => ASCII.LF]);
          end if;
          Clipboard_Text.Append (detailsText, key & ": " & value);
-         if y + 22 <= content.y + content.h then
-            CuBit.UI.Widgets.Key_Value
-              (c, (x => content.x, y => y, w => content.w, h => 20),
-               colors, key, value);
-            y := y + 25;
-         end if;
+         B.Add_Key_Value (Layout, key, value);
       end Pair;
    begin
-      CuBit.UI.Widgets.Group_Box (c, bounds, colors, "Details", content, 12);
       Clipboard_Text.Clear (detailsText);
-      y := content.y;
       if selectedNode >= NODE_PCI_FIRST and then
          selectedNode < NODE_PCI_FIRST + deviceCount
       then
          index := selectedNode - NODE_PCI_FIRST + 1;
       end if;
 
-      if index > 0 then
-         CuBit.UI.Labels.Label
-           (c, (x => content.x, y => y, w => content.w, h => 24), colors,
-            Kind_Name (devices (index).kind));
-         y := y + 34;
-         badgeBounds := (x => content.x, y => y, w => 90, h => 20);
-         CuBit.UI.Widgets.Badge
-           (c, badgeBounds, colors, State_Name (devices (index).state),
-            (if devices (index).state = CuBit.Devices.Driver_Active
-             then CuBit.UI.Widgets.Badge_Good
-             elsif devices (index).state = CuBit.Devices.Driver_Failed
-             then CuBit.UI.Widgets.Badge_Danger
-             else CuBit.UI.Widgets.Badge_Neutral));
-         y := y + 34;
-         Pair ("Location", "PCI " &
-               Hex (Unsigned_64 (devices (index).bus), 2) & ":" &
-               Hex (Unsigned_64 (devices (index).slot), 2) & "." &
-               Hex (Unsigned_64 (devices (index).functionN), 1));
-         Pair ("Vendor / device",
-               Hex (Unsigned_64 (devices (index).vendorID), 4) & ":" &
-               Hex (Unsigned_64 (devices (index).deviceID), 4));
-         Pair ("Class / interface",
-               Hex (Unsigned_64 (devices (index).classCode), 4) & " / " &
-               Hex (Unsigned_64 (devices (index).progIf), 2));
-         Pair ("Driver process", (if devices (index).driverPID = 0 then
-               "None" else "PID " & Decimal (devices (index).driverPID)));
-         Pair ("Authority", "Inspection only");
-         Pair ("Interrupts",
-               (if devices (index).vectorCount = 0 then
-                  Interrupt_Name (devices (index).interrupts)
-                else
-                  Interrupt_Name (devices (index).interrupts) & " vector " &
-                  Decimal (devices (index).firstVector) &
-                  (if devices (index).vectorCount > 1 then
-                     " +" & Decimal (devices (index).vectorCount - 1) else "") &
-                  ", " & Decimal (devices (index).delivered) & " delivered"));
-         if devices (index).kind = CuBit.Devices.USB_Controller then
-            Pair ("Interrupt delivery", Interrupt_Name (diagnostic.interruptMode));
-            Pair ("HID reports", Decimal (diagnostic.decodedReports));
-            Pair ("Completion errors", Decimal
-                  (Unsigned_64 (diagnostic.completionErrors)));
+      B.Begin_Section (Layout, "Details", Padding => M.Space_L, Height_Growth => B.Fill);
+         if index > 0 then
+            Heading (Kind_Name (devices (index).kind));
+            B.Add_Badge
+              (Layout, State_Name (devices (index).state),
+               (if devices (index).state = CuBit.Devices.Driver_Active
+                then B.Badge_Good
+                elsif devices (index).state = CuBit.Devices.Driver_Failed
+                then B.Badge_Danger
+                else B.Badge_Neutral));
+         elsif selectedNode = NODE_USB_MOUSE then
+            Heading ("USB boot mouse");
+            B.Add_Badge
+              (Layout, (if diagnostic.valid then "Active" else "Waiting"),
+               (if diagnostic.valid then B.Badge_Good else B.Badge_Neutral));
+         elsif selectedNode = NODE_CPU then
+            Heading ("Processors");
+         elsif selectedNode = NODE_MEMORY then
+            Heading ("Physical memory");
+         elsif selectedNode = NODE_PS2 then
+            Heading ("Legacy input controller");
+         else
+            Heading
+              ((if selectedNode = NODE_PCI then "PCI bus"
+                elsif selectedNode = NODE_PLATFORM then "Platform"
+                elsif selectedNode = NODE_INPUT then "Input devices"
+                else "This computer"));
          end if;
-      elsif selectedNode = NODE_USB_MOUSE then
-         CuBit.UI.Labels.Label
-           (c, (x => content.x, y => y, w => content.w, h => 24), colors,
-            "USB boot mouse");
-         y := y + 34;
-         CuBit.UI.Widgets.Badge
-           (c, (x => content.x, y => y, w => 74, h => 20), colors,
-            (if diagnostic.valid then "Active" else "Waiting"),
-            (if diagnostic.valid then CuBit.UI.Widgets.Badge_Good
-             else CuBit.UI.Widgets.Badge_Neutral));
-         y := y + 34;
-         Pair ("Decoded reports", Decimal (diagnostic.decodedReports));
-         Pair ("Motion reports", Decimal (diagnostic.motionReports));
-         Pair ("Button transitions", Decimal
-               (Unsigned_64 (diagnostic.buttonTransitions)));
-         Pair ("Completion errors", Decimal
-               (Unsigned_64 (diagnostic.completionErrors)));
-         Pair ("Last report", "0x" &
-               Hex (Unsigned_64 (diagnostic.lastReport), 8));
-         Pair ("Report length", Decimal (Unsigned_64 (diagnostic.lastLength)));
-         Pair ("Completion code", Decimal
-               (Unsigned_64 (diagnostic.lastCompletion)));
-         Pair ("Interrupt delivery", Interrupt_Name (diagnostic.interruptMode));
-      elsif selectedNode = NODE_CPU then
-         CuBit.UI.Labels.Label
-           (c, (x => content.x, y => y, w => content.w, h => 24), colors,
-            "Processors");
-         y := y + 34;
-         Pair ("Logical processors", Decimal (CuBit.System_Facts.Processor_Count));
-         Pair ("Architecture", "x86-64");
-         Pair ("Authority", "Inspection only");
-      elsif selectedNode = NODE_MEMORY then
-         CuBit.UI.Labels.Label
-           (c, (x => content.x, y => y, w => content.w, h => 24), colors,
-            "Physical memory");
-         y := y + 34;
-         declare
-            Free : constant Unsigned_64 := CuBit.System_Facts.Free_Memory_Bytes;
-         begin
-            Pair ("Total", Decimal (CuBit.System_Facts.Memory_Bytes / (1024 * 1024)) & " MiB");
-            Pair ("Available",
-                  (if Free /= 0 then Decimal (Free / (1024 * 1024)) & " MiB"
-                   else "unknown"));
-         end;
-         Pair ("Authority", "Inspection only");
-      elsif selectedNode = NODE_PS2 then
-         CuBit.UI.Labels.Label
-           (c, (x => content.x, y => y, w => content.w, h => 24), colors,
-            "Legacy input controller");
-         y := y + 34;
-         Pair ("Driver", "ps2.drv");
-         Pair ("Keyboard route", "desktop session");
-         Pair ("Pointer route", "desktop session");
-         Pair ("Authority", "Inspection only");
-      else
-         CuBit.UI.Labels.Label
-           (c, (x => content.x, y => y, w => content.w, h => 24), colors,
-            (if selectedNode = NODE_PCI then "PCI bus"
-             elsif selectedNode = NODE_PLATFORM then "Platform"
-             elsif selectedNode = NODE_INPUT then "Input devices"
-             else "This computer"));
-         y := y + 34;
-         Pair ("Inventory source", "devmgr.svc");
-         Pair ("PCI functions", Decimal (Unsigned_64 (deviceCount)));
-         Pair ("Access", "Read-only snapshot");
-         Pair ("Policy", "No ambient hardware authority");
-      end if;
-   end Draw_Details;
+
+         B.Begin_Scroll (Layout, CONTROL_DETAIL_SCROLL, Scroll_Y => detailScroll,
+                         Padding => 0, Spacing => M.Space_XS);
+            if index > 0 then
+               Pair ("Location", "PCI " &
+                     Hex (Unsigned_64 (devices (index).bus), 2) & ":" &
+                     Hex (Unsigned_64 (devices (index).slot), 2) & "." &
+                     Hex (Unsigned_64 (devices (index).functionN), 1));
+               Pair ("Vendor / device",
+                     Hex (Unsigned_64 (devices (index).vendorID), 4) & ":" &
+                     Hex (Unsigned_64 (devices (index).deviceID), 4));
+               Pair ("Class / interface",
+                     Hex (Unsigned_64 (devices (index).classCode), 4) & " / " &
+                     Hex (Unsigned_64 (devices (index).progIf), 2));
+               Pair ("Driver process", (if devices (index).driverPID = 0 then
+                     "None" else "PID " & Decimal (devices (index).driverPID)));
+               Pair ("Authority", "Inspection only");
+               B.Add_Separator (Layout);
+               Pair ("Interrupts",
+                     (if devices (index).vectorCount = 0 then
+                        Interrupt_Name (devices (index).interrupts)
+                      else
+                        Interrupt_Name (devices (index).interrupts) & " vector " &
+                        Decimal (devices (index).firstVector) &
+                        (if devices (index).vectorCount > 1 then
+                           " +" & Decimal (devices (index).vectorCount - 1) else "") &
+                        ", " & Decimal (devices (index).delivered) & " delivered"));
+               if devices (index).kind = CuBit.Devices.USB_Controller then
+                  Pair ("Interrupt delivery", Interrupt_Name (diagnostic.interruptMode));
+                  Pair ("HID reports", Decimal (diagnostic.decodedReports));
+                  Pair ("Completion errors", Decimal
+                        (Unsigned_64 (diagnostic.completionErrors)));
+               end if;
+            elsif selectedNode = NODE_USB_MOUSE then
+               Pair ("Decoded reports", Decimal (diagnostic.decodedReports));
+               Pair ("Motion reports", Decimal (diagnostic.motionReports));
+               Pair ("Button transitions", Decimal
+                     (Unsigned_64 (diagnostic.buttonTransitions)));
+               Pair ("Completion errors", Decimal
+                     (Unsigned_64 (diagnostic.completionErrors)));
+               B.Add_Separator (Layout);
+               Pair ("Last report", "0x" &
+                     Hex (Unsigned_64 (diagnostic.lastReport), 8));
+               Pair ("Report length", Decimal (Unsigned_64 (diagnostic.lastLength)));
+               Pair ("Completion code", Decimal
+                     (Unsigned_64 (diagnostic.lastCompletion)));
+               Pair ("Interrupt delivery", Interrupt_Name (diagnostic.interruptMode));
+            elsif selectedNode = NODE_CPU then
+               Pair ("Logical processors", Decimal (CuBit.System_Facts.Processor_Count));
+               Pair ("Architecture", "x86-64");
+               Pair ("Authority", "Inspection only");
+            elsif selectedNode = NODE_MEMORY then
+               declare
+                  Free : constant Unsigned_64 := CuBit.System_Facts.Free_Memory_Bytes;
+               begin
+                  Pair ("Total", Decimal (CuBit.System_Facts.Memory_Bytes / (1024 * 1024)) & " MiB");
+                  Pair ("Available",
+                        (if Free /= 0 then Decimal (Free / (1024 * 1024)) & " MiB"
+                         else "unknown"));
+               end;
+               Pair ("Authority", "Inspection only");
+            elsif selectedNode = NODE_PS2 then
+               Pair ("Driver", "ps2.drv");
+               Pair ("Keyboard route", "desktop session");
+               Pair ("Pointer route", "desktop session");
+               Pair ("Authority", "Inspection only");
+            else
+               Pair ("Inventory source", "devmgr.svc");
+               Pair ("PCI functions", Decimal (Unsigned_64 (deviceCount)));
+               Pair ("Access", "Read-only snapshot");
+               Pair ("Policy", "No ambient hardware authority");
+            end if;
+         B.End_Box (Layout);
+      B.End_Box (Layout);
+   end Build_Details;
 
    procedure Render
       (win : in out CuBit.UI.App.Window; damage : CuBit.UI.Rect)
@@ -651,16 +659,13 @@ procedure main is
       colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       c : constant CuBit.UI.Canvas := CuBit.UI.App.Canvas (win, damage);
       full : constant CuBit.UI.Rect := CuBit.UI.App.Full_Rect (win);
-      toolbar : CuBit.UI.Rect;
-      status : CuBit.UI.Rect;
-      workspace : CuBit.UI.Rect;
-      treePane, detailPane : CuBit.UI.Rect;
       treeContent, frameContent : CuBit.UI.Rect;
       treeViewport, scrollBounds : CuBit.UI.Rect;
-      refreshResult, scrollResult, itemResult : CuBit.UI.Widget_Result;
+      scrollResult, itemResult : CuBit.UI.Widget_Result;
       visibleRows, maxScroll : Natural := 0;
       rowOrdinal : Natural := 0;
       drawnRows : Natural := 0;
+      Ignored_Sync : Boolean;
 
       procedure Item
          (key : Natural; label : String; depth : Natural;
@@ -687,40 +692,43 @@ procedure main is
       end Item;
    begin
       CuBit.UI.State.Begin_Frame (ui);
+      Ignored_Sync := BR.Pull_Value (controls, CONTROL_SPLITTER, splitPosition);
+      Ignored_Sync := BR.Pull_Value (controls, CONTROL_DETAIL_SCROLL, detailScroll);
       CuBit.UI.Controls.Clear (controls);
       CuBit.UI.Fill_Rect (c, full, colors.face);
-
-      toolbar := (x => 8, y => 8, w => full.w - 16, h => 40);
-      status := (x => 8, y => full.h - 30, w => full.w - 16, h => 22);
-      workspace := (x => 8, y => 54, w => full.w - 16, h => full.h - 90);
-      CuBit.UI.Widgets.Toolbar (c, toolbar, colors);
-      declare
-         Ref_Hint : constant CuBit.Keys.Chord := CuBit.Keys."+" (CuBit.Keys.F5);
-         Ref_W : constant Natural := CuBit.UI.Widgets.Button_Width ("Refresh", Ref_Hint);
-      begin
-         CuBit.UI.Widgets.Button
-            (c, ui, controls, CONTROL_REFRESH,
-            (x => toolbar.x + 7, y => toolbar.y + 6, w => Ref_W, h => 28),
-            toolbar, colors, "Refresh", refreshResult, retainedInput => True,
-            hint => Ref_Hint);
+      if full.w < 580 or else full.h < 280 then
          CuBit.UI.Labels.Label
-           (c, (x => toolbar.x + 7 + Ref_W + 12, y => toolbar.y + 9,
-                w => (if toolbar.w > Ref_W + 140 then toolbar.w - Ref_W - 140 else 40), h => 22), colors,
-            "Hardware inventory", muted => True);
-      end;
-      CuBit.UI.Widgets.Badge
-        (c, (x => toolbar.x + toolbar.w - 105, y => toolbar.y + 9,
-             w => 96, h => 22), colors, "Inspect only",
-         CuBit.UI.Widgets.Badge_Good);
+           (c, (16, 16, (if full.w > 32 then full.w - 32 else full.w), M.Default_Label_Height),
+            colors, "Enlarge this window to inspect hardware.");
+         CuBit.UI.State.Finish_Frame (ui);
+         return;
+      end if;
 
-      CuBit.UI.Widgets.Split_Pane
-        (c, ui, controls, CONTROL_SPLITTER, workspace, workspace, colors,
-         vertical => True, position => splitPosition,
-         first => treePane, second => detailPane,
-         splitterSize => 7, minFirst => 245, minSecond => 320,
-         retainedInput => True);
-      CuBit.UI.Widgets.Group_Box
-        (c, treePane, colors, "Hardware", treeContent, 8);
+      B.Clear (Layout);
+      B.Begin_App_Shell (Layout, Margin => M.Space_M, Spacing => M.Space_S + 2);
+         B.Begin_Toolbar (Layout);
+            BR.Add_Button (Layout, "Refresh", CONTROL_REFRESH,
+                           Shortcut => CuBit.Keys."+" (CuBit.Keys.F5));
+            B.Add_Label (Layout, "Hardware inventory", B.Muted_Text, Fill => True);
+            B.Add_Badge (Layout, "Inspect only", B.Badge_Neutral);
+         B.End_Box (Layout);
+
+         B.Begin_Split (Layout, CONTROL_SPLITTER, Position => splitPosition,
+                        Min_First => 245, Min_Second => 320, Divider_Size => 7);
+            B.Begin_Section (Layout, "Hardware", Padding => M.Space_M, Height_Growth => B.Fill);
+               B.Add_Block (Layout, LAYOUT_TREE_AREA, B.Expand_Hint, B.Expand_Hint, Scrolls => True);
+            B.End_Box (Layout);
+            Build_Details;
+         B.End_Box (Layout);
+
+         B.Add_Status_Bar (Layout, LAYOUT_STATUS_BAR);
+      B.End_Box (Layout);
+
+      B.Arrange (Layout, full);
+      BR.Clamp_Scroll (Layout, CONTROL_DETAIL_SCROLL, detailScroll);
+      BR.Draw (c, ui, controls, Layout, colors, full, Retained_Input => True);
+
+      treeContent := B.Bounds (Layout, LAYOUT_TREE_AREA);
       CuBit.UI.Trees.View_Frame
         (c, treeContent, colors, treeFocused, frameContent);
       lastTreeBounds := treeContent;
@@ -742,15 +750,11 @@ procedure main is
          maxScroll := visibleKeyCount - visibleRows;
       end if;
       treeScroll := Natural'Min (treeScroll, maxScroll);
-      --  Retained scrollbar input must be consumed before mapping rows to
-      --  nodes. Applying it after drawing leaves old rows in this frame;
-      --  a later row-only hover repaint then mixes two scroll positions.
       if maxScroll > 0 then
          CuBit.UI.Widgets.Vertical_Scrollbar
            (c, ui, controls, CONTROL_SCROLLBAR, scrollBounds, treeContent,
             colors, 0, visibleKeyCount - 1, treeScroll, scrollResult,
             pageSize => Positive'Max (1, visibleRows), retainedInput => True,
-            --  UI-035: the toolkit gives the wheel over the tree to it.
             wheelArea => treeContent);
       end if;
       Item (NODE_COMPUTER, "This computer", 0, True, computerExpanded,
@@ -777,12 +781,13 @@ procedure main is
                     diagnostic.valid,
                   xhciExpanded, Kind_Icon (devices (index).kind),
                   lastSibling => index = deviceCount,
-                  ancestors => 3);
+                  ancestors => 1);
                if devices (index).kind = CuBit.Devices.USB_Controller and then
                   diagnostic.valid and then xhciExpanded
                then
                   Item (NODE_USB_MOUSE, "USB boot mouse", 3, False, False,
-                        CuBit.UI.Trees.Input_Icon, True, ancestors => 3);
+                        CuBit.UI.Trees.Input_Icon, True,
+                        ancestors => (if index = deviceCount then 1 else 3));
                end if;
             end loop;
          end if;
@@ -794,12 +799,19 @@ procedure main is
          end if;
       end if;
 
-      Draw_Details (c, detailPane);
-
-      CuBit.UI.Draw_Status_Bar
-        (c, status, colors,
-         (if inventoryAvailable then "Ready" else "Hardware inventory unavailable"),
-         (if inventoryOverflow then "Truncated" else ""));
+      declare
+         Hints : SL.Line;
+         Lead : constant String :=
+           (if copyNoticeLen > 0 then copyNotice (1 .. copyNoticeLen)
+            elsif inventoryAvailable then "Ready"
+            else "Hardware inventory unavailable");
+      begin
+         SL.Clear (Hints);
+         SL.Add_Hint (Hints, CuBit.Keys."+" (CuBit.Keys.Ctrl, CuBit.Keys.C), "Copy details");
+         SL.Add_Hint (Hints, CuBit.Keys."+" (CuBit.Keys.F5), "Refresh");
+         SL.Draw (c, B.Bounds (Layout, LAYOUT_STATUS_BAR), colors, Lead, Hints,
+                  (if inventoryOverflow then "Truncated" else ""));
+      end;
       CuBit.UI.State.Finish_Frame (ui);
    end Render;
 
@@ -821,11 +833,15 @@ procedure main is
          --  Copy the selected device's details as text.
          declare
             result : CuBit.UI.Clipboard.Outcome;
+            Msg : constant String := "Copied details to clipboard";
          begin
             if detailsText.Length > 0 then
                CuBit.UI.Clipboard.Copy_Text
                  (CuBit.UI.App.Surface_ID (win), Clipboard_Text.Image (detailsText),
                   CuBit.UI.Clipboard.Ordinary, result);
+               copyNoticeLen := Msg'Length;
+               copyNotice (1 .. copyNoticeLen) := Msg;
+               dirty := CuBit.UI.App.Full_Rect (win);
                debugPrint ("devices: copy details " & CuBit.UI.Clipboard.Image (result) & ASCII.LF);
             end if;
          end;
@@ -888,6 +904,9 @@ procedure main is
             Ensure_Selected_Visible (visibleRows);
             dirty := CuBit.UI.App.Full_Rect (win);
          end if;
+      elsif event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
+         running := False;
+         return;
       elsif event.kind = CuBit.UI.App.INPUT_CONFIGURE then
          dirty := CuBit.UI.App.Full_Rect (win);
       elsif event.kind = CuBit.UI.App.INPUT_POINTER_DOWN then
@@ -904,8 +923,26 @@ procedure main is
          if hit = CONTROL_REFRESH and then
            CuBit.UI.Controls.Take_Activated (controls, hit)
          then
+            copyNoticeLen := 0;
             Load_Inventory;
             dirty := CuBit.UI.App.Full_Rect (win);
+         elsif hit = CONTROL_COPY_DETAILS and then
+           CuBit.UI.Controls.Take_Activated (controls, hit)
+         then
+            declare
+               Outcome : CuBit.UI.Clipboard.Outcome;
+               Msg : constant String := "Copied details to clipboard";
+            begin
+               if detailsText.Length > 0 then
+                  CuBit.UI.Clipboard.Copy_Text
+                    (CuBit.UI.App.Surface_ID (win),
+                     Clipboard_Text.Image (detailsText),
+                     CuBit.UI.Clipboard.Ordinary, Outcome);
+                  copyNoticeLen := Msg'Length;
+                  copyNotice (1 .. copyNoticeLen) := Msg;
+                  dirty := CuBit.UI.App.Full_Rect (win);
+               end if;
+            end;
          elsif hit >= CONTROL_TREE_FIRST and then
            CuBit.UI.Controls.Take_Activated (controls, hit)
          then
@@ -915,6 +952,10 @@ procedure main is
             begin
                Rebuild_Visible_Keys;
                if ordinal <= visibleKeyCount then
+                  if selectedNode /= visibleKeys (ordinal) then
+                     detailScroll := 0;
+                     copyNoticeLen := 0;
+                  end if;
                   selectedNode := visibleKeys (ordinal);
                   --  Leaf nodes make this a no-op; expandable nodes retain
                   --  the existing one-click selection/disclosure behavior.
@@ -946,13 +987,15 @@ begin
         CuBit.UI.App.WINDOW_FLAG_RESIZABLE or
         CuBit.UI.App.WINDOW_FLAG_MINIMIZABLE or
         CuBit.UI.App.WINDOW_FLAG_MAXIMIZABLE or
-        CuBit.UI.App.WINDOW_FLAG_CLOSEABLE;
+        CuBit.UI.App.WINDOW_FLAG_CLOSEABLE or
+        CuBit.Desktop_Protocol.Window_Feature'Enum_Rep (CuBit.Desktop_Protocol.Graceful_Close);
    begin
       declare
          Open_Outcome : CuBit.UI.App.Open_Result;
       begin
          CuBit.UI.App.Open
-           (win, INITIAL_WIDTH, INITIAL_HEIGHT, flags, Open_Outcome, title => "Devices", protected_frames => True);
+           (win, INITIAL_WIDTH, INITIAL_HEIGHT, flags, Open_Outcome, title => "Devices",
+            protected_frames => True);
          ok := Open_Outcome in CuBit.UI.App.Opened;
       end;
       if not ok then

@@ -1,7 +1,9 @@
 with Ada.Unchecked_Deallocation;
 with Interfaces;
+with System;
 with System.Storage_Elements; use System.Storage_Elements;
 with Box_Distribution;
+with Client_Canvas_Geometry;
 with Desktop_Wallpaper;
 with CuBit.UI.Window_Chrome;
 with CuBit.UI_Metrics;
@@ -43,13 +45,14 @@ package body Desktop_Settings is
    ---------------------------------------------------------------------------
    Row_Height : constant := M.Compact_Row_Height;
    List_Inset : constant := M.Text_Inset;
+   Scrollbar_Width : constant := 15;
    --  The keyboard focus inside a button or tab, and inside a list.
    Button_Focus_Inset : constant := Focus_Ring_Inset + 1;
    List_Focus_Inset : constant := Focus_Ring_Inset;
-   --  A list's width: its widest row text and the insets; it expands.
+   --  A list's width: its widest row text, insets, and vertical scrollbar; it expands.
    function List_Width (Widest : Natural) return BD.Size_Hint is
-     ((Minimum => Natural'Min (Widest + 2 * List_Inset, BD.MAXIMUM_EXTENT),
-       Preferred => Natural'Min (Widest + 2 * List_Inset, BD.MAXIMUM_EXTENT),
+     ((Minimum => Natural'Min (Widest + 2 * List_Inset + Scrollbar_Width + 2, BD.MAXIMUM_EXTENT),
+       Preferred => Natural'Min (Widest + 2 * List_Inset + Scrollbar_Width + 2, BD.MAXIMUM_EXTENT),
        Kind => BD.Expanding, Stretch => 1));
    --  The text's top in a row at Y.
    function Text_Top (Y : Natural) return Natural is
@@ -106,26 +109,82 @@ package body Desktop_Settings is
       return From;
    end Next_Starting;
 
-   --  The Appearance page's wallpaper list: Wallpaper_List_Rows rows,
-   --  scrolled by its Up/Down buttons and keys.
-   Wallpaper_List_Rows : constant := 3;
+   --  The Appearance page's scrollable wallpaper preview gallery: live 16:10
+   --  thumbnails arranged in a responsive multi-column grid with an integrated
+   --  vertical scrollbar whenever rows exceed the viewport.
+   Gallery_Pad        : constant := 6;
+   Gallery_Gap        : constant := 8;
+   Gallery_Min_Card_W : constant := 144;
+   Gallery_Thumb_H    : constant := 60;
+   Gallery_Label_H    : constant := M.Line_Height;
+   Gallery_Card_H     : constant := Gallery_Thumb_H + Gallery_Label_H + 3;
+   Gallery_Row_Pitch  : constant := Gallery_Card_H + Gallery_Gap;
+   Gallery_Min_Height : constant := Gallery_Card_H + 2 * Gallery_Pad;
+   Gallery_Pref_Height : constant := 2 * Gallery_Card_H + Gallery_Gap + 2 * Gallery_Pad;
    No_Wallpapers : constant String := "No wallpapers";
-   function Widest_Wallpaper return Natural is
-      Widest : Natural := UI_Text_Width (No_Wallpapers);
+
+   function Gallery_Cols (Box_W : Natural) return Positive is
+      Reserve : constant Natural := 2 * Gallery_Pad + Scrollbar_Width + 2;
+      Avail   : constant Natural := (if Box_W > Reserve then Box_W - Reserve else 0);
+      Fit     : constant Natural := (Avail + Gallery_Gap) / (Gallery_Min_Card_W + Gallery_Gap);
    begin
-      for Row in 1 .. Wallpaper_Rows loop
-         Widest := Natural'Max (Widest, UI_Text_Width (Wallpaper_Label (Row)));
-      end loop;
-      return Widest;
-   end Widest_Wallpaper;
+      return Positive'Max (1, Natural'Min (4, Fit));
+   end Gallery_Cols;
+
+   function Wallpaper_Cols (View : State) return Positive is
+     (if View.Places.Wallpaper_Width = 0 then 3 else Gallery_Cols (View.Places.Wallpaper_Width));
+
+   function Wallpaper_Visible_Rows (View : State) return Positive is
+     (if View.Places.Wallpaper_Height <= 2 * Gallery_Pad then 1
+      else Positive'Max (1, (View.Places.Wallpaper_Height - 2 * Gallery_Pad + Gallery_Gap) / Gallery_Row_Pitch));
+
+   function Wallpaper_Total_Rows (Cols : Positive) return Natural is
+     (if Wallpaper_Rows = 0 then 0 else (Wallpaper_Rows + Cols - 1) / Cols);
+
    function Wallpaper_Scrolled_To
-     (Top, Row : WC_Catalog.Wallpaper_Index; Page : Positive) return WC_Catalog.Wallpaper_Index is
-     (if Row < Top then Row
-      elsif Row >= Top + Page then Row - (Page - 1)
-      else Top);
+     (Top, Row : WC_Catalog.Wallpaper_Index; Cols, Visible_Rows : Positive)
+      return WC_Catalog.Wallpaper_Index
+   is
+      Top_Row  : Natural := (Top - 1) / Cols;
+      Item_Row : constant Natural := (Row - 1) / Cols;
+      Total_R  : constant Natural := Wallpaper_Total_Rows (Cols);
+      Max_Top  : constant Natural := (if Total_R > Visible_Rows then Total_R - Visible_Rows else 0);
+   begin
+      if Item_Row < Top_Row then
+         Top_Row := Item_Row;
+      elsif Item_Row >= Top_Row + Visible_Rows then
+         Top_Row := Item_Row - Visible_Rows + 1;
+      end if;
+      if Top_Row > Max_Top then
+         Top_Row := Max_Top;
+      end if;
+      return WC_Catalog.Wallpaper_Index (Natural'Min (Wallpaper_Rows, Top_Row * Cols + 1));
+   end Wallpaper_Scrolled_To;
+
    function Wallpaper_Page (View : State) return Positive is
-     (if View.Places.Wallpaper_Height = 0 then Wallpaper_List_Rows
-      else Positive'Max (1, View.Places.Wallpaper_Height / Row_Height));
+     (Wallpaper_Visible_Rows (View) * Wallpaper_Cols (View));
+
+   function Gallery_Card_Rect
+     (List : Rect; Cols : Positive; Scrolls : Boolean; Rel_Index : Natural) return Rect
+   is
+      Content_W : constant Natural :=
+        (if Scrolls and then List.w > Scrollbar_Width + 2
+         then List.w - Scrollbar_Width - 1 else List.w);
+      Inner_W : constant Natural :=
+        (if Content_W > 2 * Gallery_Pad then Content_W - 2 * Gallery_Pad else 0);
+      Card_W : constant Natural :=
+        (if Inner_W > (Cols - 1) * Gallery_Gap
+         then (Inner_W - (Cols - 1) * Gallery_Gap) / Cols else 1);
+      Col : constant Natural := Rel_Index mod Cols;
+      Row : constant Natural := Rel_Index / Cols;
+   begin
+      return
+        (x => List.x + Gallery_Pad + Col * (Card_W + Gallery_Gap),
+         y => List.y + Gallery_Pad + Row * Gallery_Row_Pitch,
+         w => Card_W,
+         h => Gallery_Card_H);
+   end Gallery_Card_Rect;
+
    function Chosen_Wallpaper (View : State) return Wallpaper_Row is
      (if View.Pending.Kind /= A.Image or else Wallpaper_Rows = 0 then 0
       elsif View.Pending.Image.Length = 0 then WC_Catalog.Default_Wallpaper
@@ -134,7 +193,8 @@ package body Desktop_Settings is
    begin
       View.Pending.Kind := A.Image;
       View.Pending.Image := WC_Catalog.Name (Row);
-      View.Wallpaper_Top := Wallpaper_Scrolled_To (View.Wallpaper_Top, Row, Wallpaper_Page (View));
+      View.Wallpaper_Top :=
+        Wallpaper_Scrolled_To (View.Wallpaper_Top, Row, Wallpaper_Cols (View), Wallpaper_Visible_Rows (View));
    end Choose_Wallpaper;
    --  The wallpaper Rows away from the chosen one (or from the first),
    --  stopping at the ends.
@@ -433,18 +493,19 @@ package body Desktop_Settings is
          Wanted := Wanted + H.Preferred;
       end loop;
       Wanted := Natural'Max (Least, Wanted);
-      return (Minimum => Natural'Min (Least + 2 * List_Inset, BD.MAXIMUM_EXTENT),
-              Preferred => Natural'Min (Wanted + 2 * List_Inset, BD.MAXIMUM_EXTENT),
+      return (Minimum => Natural'Min (Least + 2 * List_Inset + Scrollbar_Width + 2, BD.MAXIMUM_EXTENT),
+              Preferred => Natural'Min (Wanted + 2 * List_Inset + Scrollbar_Width + 2, BD.MAXIMUM_EXTENT),
               Kind => BD.Expanding, Stretch => 1);
    end Mode_List_Width;
 
-   --  The columns shared out over a mode list at List.
+   --  The columns shared out over a mode list at List (leaving room for the scrollbar).
    function Mode_Spans (View : State; List : Rect) return BD.Span_Array is
       Spans : BD.Span_Array (1 .. Mode_Columns);
       Status : BD.Fit;
+      Reserve : constant Natural := 2 * List_Inset + Scrollbar_Width + 2;
    begin
       BD.Distribute (Column_Hints (View), Natural'Min (List.x + List_Inset, BD.MAXIMUM_EXTENT),
-                     Natural'Min (List.w - Natural'Min (List.w, 2 * List_Inset), BD.MAXIMUM_EXTENT),
+                     Natural'Min (List.w - Natural'Min (List.w, Reserve), BD.MAXIMUM_EXTENT),
                      Column_Gap, Spans, Status);
       return Spans;
    end Mode_Spans;
@@ -562,14 +623,16 @@ package body Desktop_Settings is
    ---------------------------------------------------------------------------
    --  Widget ids: a control's 'Pos (None is B.No_Id), then the parts that
    --  are not controls.
-   type Part is (Sidebar_Part, Sidebar_Title_Part, Page_Part, Preview_Part, Diagram_Part, Snap_Detail_Part);
+   type Part is (Sidebar_Part, Sidebar_Title_Part, Page_Part, Page_Header_Part,
+                 Section_1_Part, Section_2_Part, Section_3_Part, Footer_Part,
+                 Preview_Part, Diagram_Part, Snap_Detail_Part);
    function Id (Item : Control) return B.Widget_Id is (Control'Pos (Item));
    function Id (Item : Part) return B.Widget_Id is (Control'Pos (Control'Last) + 1 + Part'Pos (Item));
    function Control_Of (Item : B.Widget_Id) return Control is
      (if Item in 1 .. Control'Pos (Control'Last) then Control'Val (Item) else None);
 
    --  The wallpaper preview: a 16:10 field with a miniature window.
-   Preview_Width : constant := 15 * M.Base_Em;
+   Preview_Width : constant := 12 * M.Base_Em;
    Preview_Height : constant := Preview_Width * 10 / 16;
    --  The arrangement diagram's least and natural size.
    Diagram_Minimum_Width : constant := 20 * M.Base_Em;
@@ -580,7 +643,7 @@ package body Desktop_Settings is
    --  two attached monitors is about 50 nodes) with room, and its label
    --  text (each Monitor_Line at most Monitor_Text_Length). Tests check no
    --  page overflows.
-   Layout_Nodes : constant := 128;
+   Layout_Nodes : constant := 160;
    Layout_Text : constant := 32 * Monitor_Text_Length;
    subtype Layout_Tree is B.Tree (Layout_Nodes, Layout_Text);
 
@@ -592,30 +655,28 @@ package body Desktop_Settings is
    function Label (Item : Control) return String is
      (case Item is when Appearance_Tab => "Appearance", when Displays_Tab => "Displays",
       when Input_Tab => "Input",
-      when Date_Time_Tab => "Date & Time", when Monitor_Tab => "Monitor", when Power_Tab => "Power",
+      when Date_Time_Tab => "Region & Time", when Monitor_Tab => "Monitor", when Power_Tab => "Power",
       when Security_Tab => "Security", when Snapshots_Tab => "Snapshots",
-      when Zone_Previous => "Up",
-      when Zone_Next => "Down", when Light => "Alloy Light", when Dark => "Alloy Dark",
+      when Light => "Alloy Light", when Dark => "Alloy Dark",
       when Slate => "Slate", when Ocean => "Ocean",
-      when Wallpaper_Previous => "Up", when Wallpaper_Next => "Down",
       when Fill => "Fill", when Fit => "Fit",
       when Center => "Center", when Apply => "Apply", when Revert => "Revert",
       when Make_Primary => "Make primary",
       when Scale_Down => "-", when Scale_Up => "+", when Scale_Auto => "Auto",
-      when Mode_Previous => "Up", when Mode_Next => "Down",
       when Keep_Mode => "Keep", when Revert_Mode => "Revert",
       when Profile_Efficiency => "Efficiency",
       when Profile_Balanced => "Balanced",
       when Profile_Performance => "Performance",
-      when Mouse_Sens_Down | Touchpad_Sens_Down | Repeat_Delay_Down | Repeat_Rate_Down => "-",
-      when Mouse_Sens_Up | Touchpad_Sens_Up | Repeat_Delay_Up | Repeat_Rate_Up => "+",
+      when Mouse_Sens_Down | Touchpad_Sens_Down | Repeat_Delay_Down | Repeat_Rate_Down
+         | Locale_Prev | Keyboard_Prev => "-",
+      when Mouse_Sens_Up | Touchpad_Sens_Up | Repeat_Delay_Up | Repeat_Rate_Up
+         | Locale_Next | Keyboard_Next => "+",
       when Scroll_Standard => "Standard",
       when Scroll_Inverted => "Inverted",
       when Two_Finger_Off | Key_Repeat_Off => "Off",
       when Two_Finger_On | Key_Repeat_On => "On",
       when Pair_OS_Seal => "Pair OS Seal...",
       when Init_Builder_Key => "Init Local Builder Key",
-      when Snap_Previous => "Up", when Snap_Next => "Down",
       when Snap_Keep => "Keep Permanent", when Snap_Revert_Try => "Revert Now",
       when Snap_Record => "Record Now", when Snap_Rollback => "Undo",
       when Snap_Try => "Try 60s", when Snap_Switch => "Switch Now",
@@ -627,7 +688,7 @@ package body Desktop_Settings is
      (case View.Current_Page is
         when Appearance => "Appearance", when Displays => "Displays",
         when Input => "Input",
-        when Date_Time => "Date & Time", when Monitor => "Monitor",
+        when Date_Time => "Region & Time", when Monitor => "Monitor",
         when Power => "Power & Performance",
         when Security => "Security", when Snapshots => "System Snapshots");
 
@@ -697,10 +758,17 @@ package body Desktop_Settings is
                     elsif View.Input_Status = Session_Only then "Applied / this session"
                     else "Tab to navigate; Enter to choose");
          when Date_Time =>
-            return (if View.Pending_Zone /= View.Applied_Zone then "Unapplied time zone"
-                    elsif View.Zone_Status = Saved_In_Config then "Applied / kept in Config until reboot"
-                    elsif View.Zone_Status = Rejected then "Config refused the time zone"
-                    else "Tab to navigate; Enter to choose");
+            declare
+               use type CuBit.Locale.Locale_ID, CuBit.Locale.Keyboard_Layout;
+            begin
+               return (if View.Pending_Zone /= View.Applied_Zone
+                         or else View.Pending_Locale /= View.Applied_Locale
+                         or else View.Pending_Keyboard /= View.Applied_Keyboard
+                       then "Unapplied region / time zone changes"
+                       elsif View.Zone_Status = Saved_In_Config then "Applied / kept in Config until reboot"
+                       elsif View.Zone_Status = Rejected then "Config refused the region or time zone"
+                       else "Tab to navigate; Enter to choose");
+            end;
          when Monitor =>
             if View.Trial_Open then
                return "Keep this display mode? It reverts in " & Img (View.Trial_Seconds) &
@@ -749,25 +817,16 @@ package body Desktop_Settings is
       end case;
    end Status_Text;
 
-   --  A list beside its Up and Down buttons, which span the list's height.
+   --  A full-width scrollable list with an integrated vertical scrollbar.
    --  At least Rows rows show; Grow: more when the window is taller.
    procedure Add_List
-     (T : in out Layout_Tree; List, Up, Down : Control; Width : BD.Size_Hint; Rows : Positive;
+     (T : in out Layout_Tree; List : Control; Width : BD.Size_Hint; Rows : Positive;
       Grow : Boolean; Header : Natural := 0)
    is
       Least : constant Natural := Header + Rows * Row_Height;
    begin
-      --  The row is as tall as the list; the buttons' column takes that
-      --  height and its widest button's width, the list the rest.
-      B.Begin_Row (T, Align => B.Align_Start, Height_Growth => (if Grow then B.From_Content else B.Shrink_Wrap));
       B.Add_Block (T, Id (List), Width,
                    (Least, Least, (if Grow then BD.Expanding else BD.Fixed), 1), Scrolls => True);
-      B.Begin_Column (T, Spacing => M.Space_XS, Width_Growth => B.Shrink_Wrap, Height_Growth => B.Fill);
-      B.Add_Button (T, Label (Up), Id (Up), Fill => True);
-      B.Add_Glue (T);
-      B.Add_Button (T, Label (Down), Id (Down), Fill => True);
-      B.End_Box (T);
-      B.End_Box (T);
    end Add_List;
 
    --  Monitors attached to outputs nothing drives, one row each.
@@ -789,13 +848,17 @@ package body Desktop_Settings is
       B.End_Box (T);
    end Add_Attached;
 
-   --  The status line with the page's two action buttons right of it.
+   --  The status line with the page's two action buttons right of it, anchored
+   --  inside a grounded footer strip separated from the page sections.
    procedure Add_Actions (T : in out Layout_Tree; View : State; First, Second : Control) is
    begin
+      B.Begin_Column (T, Id (Footer_Part), Spacing => M.Space_S, Margin => 0, Width_Growth => B.Fill);
+      B.Add_Gap (T, M.Space_XS);
       B.Begin_Row (T);
-      B.Add_Wrapping_Label (T, Status_Text (View));
+      B.Add_Wrapping_Label (T, Status_Text (View), B.Muted_Text);
       B.Add_Button (T, Label (First), Id (First));
       B.Add_Button (T, Label (Second), Id (Second));
+      B.End_Box (T);
       B.End_Box (T);
    end Add_Actions;
 
@@ -803,52 +866,89 @@ package body Desktop_Settings is
    begin
       B.Clear (T);
       B.Begin_Row (T, Spacing => 0, Align => B.Align_Start);
-      --  The sidebar: a title and one tab per page, as wide as the widest.
-      B.Begin_Column (T, Id (Sidebar_Part), Spacing => M.Space_XS, Margin => M.Space_M,
+      --  Flush vertical notebook sidebar: tabs attach right to the page seam
+      --  (zero right margin), so the active tab opens directly into its page.
+      B.Begin_Row (T, Id (Sidebar_Part), Spacing => 0, Margin => 0,
+                   Align => B.Align_Start, Width_Growth => B.Shrink_Wrap, Height_Growth => B.Fill);
+      B.Add_Gap (T, M.Space_S);
+      B.Begin_Column (T, Spacing => 2, Margin => 0,
                       Width_Growth => B.Shrink_Wrap, Height_Growth => B.Fill);
-      B.Add_Label (T, "Settings", Id => Id (Sidebar_Title_Part));
+      B.Add_Gap (T, M.Space_M);
+      B.Begin_Row (T, Spacing => 0, Margin => 0);
+      B.Add_Gap (T, M.Space_XS);
+      B.Add_Label (T, "Settings", B.Heading_Text, Id => Id (Sidebar_Title_Part));
+      B.Add_Gap (T, M.Space_L);
+      B.End_Box (T);
+      B.Add_Gap (T, M.Space_S);
       for Tab in Tab_Control loop
          B.Add_Tab (T, Label (Tab), Id (Tab));
       end loop;
+      B.Add_Glue (T);
       B.End_Box (T);
-      B.Begin_Column (T, Id (Page_Part), Margin => M.Space_XL,
+      B.End_Box (T);
+
+      --  Main page canvas: crisp header rule, machined section cards, footer bar.
+      B.Begin_Column (T, Id (Page_Part), Spacing => M.Space_M, Margin => M.Space_L,
                       Width_Growth => B.Fill, Height_Growth => B.Fill);
-      B.Add_Label (T, Page_Title (View));
+      B.Begin_Column (T, Id (Page_Header_Part), Spacing => M.Space_XS, Margin => 0,
+                      Width_Growth => B.Fill);
+      B.Add_Label (T, Page_Title (View), B.Heading_Text);
+      B.Add_Gap (T, M.Space_XS);
+      B.End_Box (T);
       case View.Current_Page is
          when Appearance =>
+            --  Section 1: Theme & Live Preview
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
             B.Begin_Row (T, Spacing => M.Space_XL, Align => B.Align_Start);
-            B.Begin_Column (T);
+            B.Begin_Column (T, Spacing => M.Space_XS);
             B.Add_Block (T, Id (Preview_Part), BD.Fixed_Hint (Preview_Width), BD.Fixed_Hint (Preview_Height));
-            B.Add_Label (T, "Preview", B.Muted_Text);
+            B.Add_Label (T, "Live preview", B.Muted_Text);
             B.End_Box (T);
-            B.Begin_Column (T, Width_Growth => B.Fill);
-            B.Add_Label (T, "Alloy theme");
+            B.Begin_Column (T, Spacing => M.Space_S, Width_Growth => B.Fill);
+            B.Add_Label (T, "Alloy theme", B.Heading_Text);
             B.Begin_Row (T);
             B.Add_Button (T, Label (Light), Id (Light));
             B.Add_Button (T, Label (Dark), Id (Dark));
             B.End_Box (T);
-            B.Add_Label (T, "Background");
+            B.Add_Wrapping_Label
+              (T, "Applies to desktop chrome and shared-toolkit apps immediately without restarting.",
+               B.Muted_Text);
+            B.End_Box (T);
+            B.End_Box (T);
+            B.End_Box (T);
+
+            --  Section 2: Desktop Background & Scrollable Wallpaper Gallery
+            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
             B.Begin_Row (T);
+            B.Add_Label (T, "Desktop background", B.Heading_Text);
+            B.Add_Glue (T);
+            B.Add_Label (T, "Solid fill", B.Muted_Text);
             B.Add_Button (T, Label (Slate), Id (Slate));
             B.Add_Button (T, Label (Ocean), Id (Ocean));
             B.End_Box (T);
-            Add_List (T, Wallpaper_List, Wallpaper_Previous, Wallpaper_Next,
-                      List_Width (Widest_Wallpaper), Wallpaper_List_Rows, Grow => False);
-            B.Add_Label (T, "Wallpaper placement");
+            B.Add_Block (T, Id (Wallpaper_List),
+                         (2 * Gallery_Min_Card_W + Gallery_Gap + 2 * Gallery_Pad + Scrollbar_Width + 2,
+                          3 * Gallery_Min_Card_W + 2 * Gallery_Gap + 2 * Gallery_Pad + Scrollbar_Width + 2,
+                          BD.Expanding, 1),
+                         (Gallery_Min_Height, Gallery_Pref_Height, BD.Expanding, 1),
+                         Scrolls => True);
             B.Begin_Row (T);
+            B.Add_Label (T, "Placement");
+            B.Add_Glue (T);
             B.Add_Button (T, Label (Fill), Id (Fill));
             B.Add_Button (T, Label (Fit), Id (Fit));
             B.Add_Button (T, Label (Center), Id (Center));
             B.End_Box (T);
             B.End_Box (T);
-            B.End_Box (T);
-            B.Add_Wrapping_Label
-              (T, "Changes apply to this desktop and shared-toolkit applications. " &
-                  "Apply reloads theme CCL from Config. No restart needed.", B.Muted_Text);
-            B.Add_Glue (T);
+
             Add_Actions (T, View, Apply, Revert);
          when Displays =>
-            B.Add_Wrapping_Label (T, "Arrange displays: drag a screen to match your desk.");
+            --  Section 1: Screen Arrangement Stage
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
+            B.Add_Wrapping_Label (T, "Drag a display tile to match your physical desk arrangement.");
             B.Add_Block (T, Id (Diagram_Part),
               (Diagram_Minimum_Width, Diagram_Width, BD.Expanding, 1),
               (Diagram_Minimum_Height, Diagram_Height, BD.Expanding, 1));
@@ -856,12 +956,17 @@ package body Desktop_Settings is
                declare Screen : G.Output renames View.Pending_Layout.Items (View.Selected).Geometry; begin
                   B.Add_Wrapping_Label
                     (T, "Display " & Img (View.Selected) & ": " & Img (Natural (Screen.Width)) & " x " &
-                        Img (Natural (Screen.Height)) & " pixels, position " & Signed_Img (Integer (Screen.X)) &
+                        Img (Natural (Screen.Height)) & " px  |  origin " & Signed_Img (Integer (Screen.X)) &
                         ", " & Signed_Img (Integer (Screen.Y)));
                end;
             end if;
             B.Add_Wrapping_Label
-              (T, "Edges snap together. The white bar marks the primary display.", B.Muted_Text);
+              (T, "Edges snap automatically. The top bar marks the primary display.", B.Muted_Text);
+            B.End_Box (T);
+
+            --  Section 2: Primary & Display Scale
+            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
             B.Begin_Row (T);
             B.Add_Button (T, Label (Make_Primary), Id (Make_Primary));
             B.Add_Glue (T);
@@ -877,12 +982,22 @@ package body Desktop_Settings is
             B.Add_Button (T, Label (Scale_Up), Id (Scale_Up));
             B.Add_Button (T, Label (Scale_Auto), Id (Scale_Auto));
             B.End_Box (T);
-            Add_Attached (T, View);
+            B.End_Box (T);
+
+            if View.Monitor_View.Attached_Used > 0 then
+               B.Begin_Column (T, Id (Section_3_Part), Spacing => M.Space_XS, Margin => M.Space_M,
+                               Width_Growth => B.Fill);
+               Add_Attached (T, View);
+               B.End_Box (T);
+            end if;
             Add_Actions (T, View, Apply, Revert);
          when Input =>
-            B.Add_Label (T, "Mouse");
+            --  Section 1: Mouse
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "Mouse", B.Heading_Text);
             B.Begin_Row (T);
-            B.Add_Label (T, "Mouse sensitivity");
+            B.Add_Label (T, "Sensitivity");
             B.Add_Glue (T);
             B.Add_Label (T, Img (View.Pending_Input.Mouse_Sensitivity) & "%");
             B.Add_Button (T, Label (Mouse_Sens_Down), Id (Mouse_Sens_Down));
@@ -894,9 +1009,14 @@ package body Desktop_Settings is
             B.Add_Button (T, Label (Scroll_Standard), Id (Scroll_Standard));
             B.Add_Button (T, Label (Scroll_Inverted), Id (Scroll_Inverted));
             B.End_Box (T);
-            B.Add_Label (T, "Touchpad");
+            B.End_Box (T);
+
+            --  Section 2: Touchpad
+            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "Touchpad", B.Heading_Text);
             B.Begin_Row (T);
-            B.Add_Label (T, "Touchpad sensitivity");
+            B.Add_Label (T, "Sensitivity");
             B.Add_Glue (T);
             B.Add_Label (T, Img (View.Pending_Input.Touchpad_Sensitivity) & "%");
             B.Add_Button (T, Label (Touchpad_Sens_Down), Id (Touchpad_Sens_Down));
@@ -908,7 +1028,12 @@ package body Desktop_Settings is
             B.Add_Button (T, Label (Two_Finger_Off), Id (Two_Finger_Off));
             B.Add_Button (T, Label (Two_Finger_On), Id (Two_Finger_On));
             B.End_Box (T);
-            B.Add_Label (T, "Keyboard");
+            B.End_Box (T);
+
+            --  Section 3: Keyboard
+            B.Begin_Column (T, Id (Section_3_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "Keyboard", B.Heading_Text);
             B.Begin_Row (T);
             B.Add_Label (T, "Key repeat");
             B.Add_Glue (T);
@@ -929,40 +1054,89 @@ package body Desktop_Settings is
             B.Add_Button (T, Label (Repeat_Rate_Down), Id (Repeat_Rate_Down));
             B.Add_Button (T, Label (Repeat_Rate_Up), Id (Repeat_Rate_Up));
             B.End_Box (T);
-            B.Add_Wrapping_Label
-              (T, "Inverted scroll reverses both mouse wheel and two-finger touchpad scrolling.", B.Muted_Text);
+            B.End_Box (T);
+
             B.Add_Glue (T);
             Add_Actions (T, View, Apply, Revert);
          when Date_Time =>
-            B.Add_Label (T, "Time zone (IANA time zone database)");
-            Add_List (T, Zone_List, Zone_Previous, Zone_Next, List_Width (Widest_Zone), Zone_Rows, Grow => True);
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
+            B.Add_Label (T, "Time zone (IANA database)", B.Heading_Text);
+            Add_List (T, Zone_List, List_Width (Widest_Zone), Zone_Rows, Grow => True);
             B.Add_Wrapping_Label (T, "In Config: " & TZ.Name (View.Applied_Zone));
             B.Add_Wrapping_Label (T, "Type a letter to jump; arrows, Page Up/Down, Home, End move.", B.Muted_Text);
+            B.End_Box (T);
+            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_XS, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "Language & Keyboard (system.locale)", B.Heading_Text);
+            B.Begin_Row (T, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+            B.Add_Label (T, "Locale:");
+            B.Add_Button (T, Label (Locale_Prev), Id (Locale_Prev));
+            B.Add_Label (T, CuBit.Locale.Display_Name (View.Pending_Locale)
+                         & " [" & CuBit.Locale.Tag (View.Pending_Locale) & "]");
+            B.Add_Button (T, Label (Locale_Next), Id (Locale_Next));
+            B.End_Box (T);
+            B.Begin_Row (T, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+            B.Add_Label (T, "Keyboard:");
+            B.Add_Button (T, Label (Keyboard_Prev), Id (Keyboard_Prev));
+            B.Add_Label (T, CuBit.Locale.Keyboard_Name (View.Pending_Keyboard));
+            B.Add_Button (T, Label (Keyboard_Next), Id (Keyboard_Next));
+            B.End_Box (T);
+            declare
+               use type CuBit.Locale.Writing_Direction;
+               Dir_Str : constant String :=
+                 (if CuBit.Locale.Direction (View.Pending_Locale) = CuBit.Locale.Direction_RTL
+                  then "RTL" else "LTR");
+               Clk_Str : constant String :=
+                 (if CuBit.Locale.Uses_24_Hour_Clock (View.Pending_Locale)
+                  then "24-hour" else "12-hour");
+            begin
+               B.Add_Wrapping_Label
+                 (T, "Direction: " & Dir_Str & "  |  Clock: " & Clk_Str
+                  & "  |  Saved: " & CuBit.Locale.Tag (View.Applied_Locale)
+                  & " / " & CuBit.Locale.Keyboard_Tag (View.Applied_Keyboard),
+                  B.Muted_Text);
+            end;
+            B.End_Box (T);
             Add_Actions (T, View, Apply, Revert);
          when Monitor =>
-            B.Add_Wrapping_Label (T, Text_Of (View.Monitor_View.Summary));
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
+            B.Add_Wrapping_Label (T, Text_Of (View.Monitor_View.Summary), B.Heading_Text);
             B.Add_Wrapping_Label (T, Text_Of (View.Monitor_View.Detail), B.Muted_Text);
-            Add_List (T, Mode_List, Mode_Previous, Mode_Next, Mode_List_Width (View), Mode_Rows,
+            Add_List (T, Mode_List, Mode_List_Width (View), Mode_Rows,
                       Grow => True, Header => Row_Height);
             B.Add_Wrapping_Label
               (T, (if View.Monitor_View.Identified then "Kept per monitor until reboot (EDID identity)"
                    else "No EDID identity: choices last this session"), B.Muted_Text);
-            Add_Attached (T, View);
+            B.End_Box (T);
+            if View.Monitor_View.Attached_Used > 0 then
+               B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_XS, Margin => M.Space_M,
+                               Width_Growth => B.Fill);
+               Add_Attached (T, View);
+               B.End_Box (T);
+            end if;
             if View.Trial_Open then
                Add_Actions (T, View, Keep_Mode, Revert_Mode);
             else
                Add_Actions (T, View, Apply, Revert);
             end if;
          when Power =>
-            B.Add_Label (T, "CPU performance profile");
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "CPU performance profile", B.Heading_Text);
             B.Begin_Row (T);
             B.Add_Button (T, Label (Profile_Efficiency), Id (Profile_Efficiency));
             B.Add_Button (T, Label (Profile_Balanced), Id (Profile_Balanced));
             B.Add_Button (T, Label (Profile_Performance), Id (Profile_Performance));
             B.End_Box (T);
             B.Add_Wrapping_Label (T, Profile_Description (View.Pending_Profile), B.Muted_Text);
-            B.Add_Label (T, "Processor & power status");
-            B.Begin_Grid (T, Columns => 2, Margin => M.Space_S);
+            B.End_Box (T);
+
+            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "Processor & power telemetry", B.Heading_Text);
+            B.Begin_Grid (T, Columns => 2, Margin => M.Space_XS);
             B.Add_Label (T, "Hardware P-States", B.Muted_Text);
             B.Add_Label (T, HWP_Status_Text (View.Power_View));
             B.Add_Label (T, "Turbo boost", B.Muted_Text);
@@ -976,10 +1150,14 @@ package body Desktop_Settings is
                B.Add_Label (T, Text_Of (View.Power_View.Source_Summary));
             end if;
             B.End_Box (T);
+            B.End_Box (T);
+
             B.Add_Glue (T);
             Add_Actions (T, View, Apply, Revert);
          when Security =>
-            B.Add_Label (T, "OS Verification Seal (Reverse-TOTP)");
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "OS Verification Seal (Reverse-TOTP)", B.Heading_Text);
             B.Add_Wrapping_Label
               (T, (if View.OS_Seal_Paired
                    then "Paired: Greeter and consent cards show a live 6-digit code matching your phone authenticator."
@@ -990,12 +1168,20 @@ package body Desktop_Settings is
               (T, (if View.OS_Seal_Paired then "Re-pair OS Seal..." else "Pair OS Seal..."),
                Id (Pair_OS_Seal));
             B.End_Box (T);
-            B.Add_Label (T, "Hardware Security Key");
+            B.End_Box (T);
+
+            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_XS, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "Hardware Security Key", B.Heading_Text);
             B.Add_Wrapping_Label
               (T, (if View.HWKey_Status.Length > 0 then Text_Of (View.HWKey_Status)
                    else "No security key detected"),
                (if View.HWKey_Status.Available then B.Body_Text else B.Muted_Text));
-            B.Add_Label (T, "Code Signing (SIGN-001)");
+            B.End_Box (T);
+
+            B.Begin_Column (T, Id (Section_3_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "Code Signing (SIGN-001)", B.Heading_Text);
             B.Add_Wrapping_Label
               (T, (if View.Builder_Key_Status.Length > 0 then Text_Of (View.Builder_Key_Status)
                    else "Local builder signing key not initialized"),
@@ -1006,6 +1192,7 @@ package body Desktop_Settings is
             B.Add_Wrapping_Label
               (T, "Only CuBit's System compositor can access your OS Seal secret or USB security key.",
                B.Muted_Text);
+            B.End_Box (T);
             B.Add_Glue (T);
          when Snapshots =>
             if View.Snap_Try_Active then
@@ -1017,13 +1204,19 @@ package body Desktop_Settings is
                B.Add_Button (T, Label (Snap_Revert_Try), Id (Snap_Revert_Try));
                B.End_Box (T);
             end if;
-            B.Add_Label (T, "Snapshot timeline (newest first)");
-            Add_List (T, Snap_List, Snap_Previous, Snap_Next,
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
+            B.Add_Label (T, "Snapshot timeline (newest first)", B.Heading_Text);
+            Add_List (T, Snap_List,
                       Snap_List_Width, Snap_List_Rows, Grow => True);
+            B.End_Box (T);
+
+            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
             B.Add_Label
               (T, (if View.Snap_Detail_Title.Length > 0 then Text_Of (View.Snap_Detail_Title)
                    else "Diff against active snapshot"),
-               B.Muted_Text);
+               B.Heading_Text);
             B.Add_Block
               (T, Id (Snap_Detail_Part), Snap_List_Width,
                (Snap_Detail_Min_Height, Snap_Detail_Pref_Height, BD.Expanding, 1));
@@ -1038,6 +1231,7 @@ package body Desktop_Settings is
             B.Add_Button (T, Label (Snap_Export), Id (Snap_Export));
             B.Add_Button (T, Label (Snap_GC), Id (Snap_GC));
             B.Add_Glue (T);
+            B.End_Box (T);
             B.End_Box (T);
             B.Add_Wrapping_Label (T, Status_Text (View), B.Muted_Text);
       end case;
@@ -1103,6 +1297,17 @@ package body Desktop_Settings is
       Width : constant Natural := Status_Width_Of (View, List, Box);
       Y : Natural := First_Row_Y (List, Box);
    begin
+      if List = Wallpaper_List then
+         declare
+            Cols : constant Positive := Gallery_Cols (Box.w);
+            Vis  : constant Positive :=
+              (if Box.h <= 2 * Gallery_Pad then 1
+               else Positive'Max (1, (Box.h - 2 * Gallery_Pad + Gallery_Gap) / Gallery_Row_Pitch));
+            Scrolls : constant Boolean := Wallpaper_Total_Rows (Cols) > Vis;
+         begin
+            return Gallery_Card_Rect (Box, Cols, Scrolls, Line);
+         end;
+      end if;
       for Before in 0 .. Line - 1 loop
          Y := Y + Line_Height_Of (View, List, Before, Width);
       end loop;
@@ -1115,7 +1320,9 @@ package body Desktop_Settings is
       Lay_Out (View, Window_Bounds, T);
       case View.Current_Page is
          when Date_Time => View.Places.Zone_Height := B.Bounds (T, Id (Zone_List)).h;
-         when Appearance => View.Places.Wallpaper_Height := B.Bounds (T, Id (Wallpaper_List)).h;
+         when Appearance =>
+            View.Places.Wallpaper_Width  := B.Bounds (T, Id (Wallpaper_List)).w;
+            View.Places.Wallpaper_Height := B.Bounds (T, Id (Wallpaper_List)).h;
          when Monitor =>
             View.Places.Mode_Height := B.Bounds (T, Id (Mode_List)).h;
             View.Places.Status_Width := Status_Width_Of (View, Mode_List, B.Bounds (T, Id (Mode_List)));
@@ -1131,6 +1338,99 @@ package body Desktop_Settings is
         when Mode_List => Mode_Page (View),
         when Snap_List => Snap_Page (View),
         when others => Wallpaper_Page (View));
+
+   --  Shared vertical scrollbar geometry and state mapping for all 4 Settings lists.
+   type List_Scroll_Info is record
+      Bar_Rect  : Rect := (others => 0);
+      Layout    : Vertical_Scrollbar_Layout;
+      Total     : Natural := 0;
+      Page_Size : Positive := 1;
+      Current   : Natural := 0;
+      Scrolls   : Boolean := False;
+   end record;
+
+   function Scroll_Info (View : State; Item : Control; List : Rect) return List_Scroll_Info is
+      Result  : List_Scroll_Info;
+      Bar_Top : constant Natural := First_Row_Y (Item, List) + (if Item = Mode_List then 0 else 1);
+      Bar_H   : constant Natural :=
+        (if List.y + List.h > Bar_Top + 1 then List.y + List.h - Bar_Top - 1 else 0);
+   begin
+      case Item is
+         when Zone_List =>
+            Result.Total     := TZ.Time_Zone'Pos (TZ.Time_Zone'Last) + 1;
+            Result.Page_Size := Zone_Page (View);
+            Result.Current   := TZ.Time_Zone'Pos (View.Zone_Top);
+         when Wallpaper_List =>
+            declare
+               Cols : constant Positive := Gallery_Cols (List.w);
+               Vis  : constant Positive :=
+                 (if List.h <= 2 * Gallery_Pad then 1
+                  else Positive'Max (1, (List.h - 2 * Gallery_Pad + Gallery_Gap) / Gallery_Row_Pitch));
+            begin
+               Result.Total     := Wallpaper_Total_Rows (Cols);
+               Result.Page_Size := Vis;
+               Result.Current   := (if Wallpaper_Rows > 0 then (View.Wallpaper_Top - 1) / Cols else 0);
+            end;
+         when Mode_List =>
+            Result.Total     := Last_Row (View) + 1;
+            Result.Page_Size := Mode_Page (View);
+            Result.Current   := View.Mode_Top;
+         when Snap_List =>
+            Result.Total     := View.Snap_Count;
+            Result.Page_Size := Snap_Page (View);
+            Result.Current   := (if View.Snap_Count > 0 then View.Snap_Top - 1 else 0);
+         when others =>
+            return Result;
+      end case;
+      if Result.Total > Result.Page_Size and then List.w > Scrollbar_Width + 4 and then Bar_H > 8 then
+         Result.Scrolls  := True;
+         Result.Bar_Rect := (List.x + List.w - Scrollbar_Width - 1, Bar_Top, Scrollbar_Width, Bar_H);
+         Result.Layout   := Layout_Vertical_Scrollbar
+           (Result.Bar_Rect, 0, Result.Total - 1, Result.Current, Result.Page_Size);
+      end if;
+      return Result;
+   end Scroll_Info;
+
+   procedure Set_Scroll_Top (View : in out State; Item : Control; Top_Index : Integer) is
+      function Clamped (Value, Low, High : Integer) return Integer is
+        (Integer'Max (Low, Integer'Min (High, Value)));
+   begin
+      case Item is
+         when Zone_List =>
+            declare
+               Max_Pos : constant Integer :=
+                 TZ.Time_Zone'Pos (Scrolled_To (TZ.Time_Zone'First, TZ.Time_Zone'Last, Zone_Page (View)));
+            begin
+               View.Zone_Top := TZ.Time_Zone'Val (Clamped (Top_Index, 0, Max_Pos));
+            end;
+         when Mode_List =>
+            View.Mode_Top := Mode_Row (Clamped (Top_Index, Auto_Row, Integer (Last_Mode_Top (View))));
+         when Wallpaper_List =>
+            if Wallpaper_Rows > 0 then
+               declare
+                  Cols    : constant Positive := Wallpaper_Cols (View);
+                  Vis     : constant Positive := Wallpaper_Visible_Rows (View);
+                  Total_R : constant Natural  := Wallpaper_Total_Rows (Cols);
+                  Max_R   : constant Integer  := (if Total_R > Vis then Total_R - Vis else 0);
+                  Row_Idx : constant Integer  := Clamped (Top_Index, 0, Max_R);
+               begin
+                  View.Wallpaper_Top :=
+                    WC_Catalog.Wallpaper_Index (Natural'Min (Wallpaper_Rows, Row_Idx * Cols + 1));
+               end;
+            end if;
+         when Snap_List =>
+            if View.Snap_Count > 0 then
+               declare
+                  Max_Top : constant Integer :=
+                    Snap_Scrolled_To (1, View.Snap_Count, Snap_Page (View));
+               begin
+                  View.Snap_Top := Snap_Row_Index (Clamped (Top_Index + 1, 1, Max_Top));
+               end;
+            end if;
+         when others =>
+            null;
+      end case;
+   end Set_Scroll_Top;
 
    procedure Wheel (View : in out State; Window_Bounds : Rect; X, Y : Natural; Notches : Integer) is
       T : Layout_Tree;
@@ -1149,8 +1449,12 @@ package body Desktop_Settings is
             View.Mode_Top := Mode_Row (Clamped (Integer (View.Mode_Top) + By, Auto_Row, Last_Mode_Top (View)));
          when Wallpaper_List =>
             if Wallpaper_Rows > 0 then
-               View.Wallpaper_Top := Clamped
-                 (View.Wallpaper_Top + By, 1, Wallpaper_Scrolled_To (1, Wallpaper_Rows, Wallpaper_Page (View)));
+               declare
+                  Cols : constant Positive := Wallpaper_Cols (View);
+                  Cur_Row : constant Integer := (View.Wallpaper_Top - 1) / Cols;
+               begin
+                  Set_Scroll_Top (View, Wallpaper_List, Cur_Row - Notches);
+               end;
             end if;
          when Snap_List =>
             if View.Snap_Count > 0 then
@@ -1171,12 +1475,13 @@ package body Desktop_Settings is
         when Date_Time_Tab => "DATE_TIME_TAB", when Monitor_Tab => "MONITOR_TAB", when Power_Tab => "POWER_TAB",
         when Security_Tab => "SECURITY_TAB", when Snapshots_Tab => "SNAPSHOTS_TAB", when Light => "LIGHT",
         when Dark => "DARK", when Slate => "SLATE", when Ocean => "OCEAN", when Wallpaper_List => "WALLPAPER_LIST",
-        when Wallpaper_Previous => "WALLPAPER_PREVIOUS", when Wallpaper_Next => "WALLPAPER_NEXT",
         when Fill => "FILL", when Fit => "FIT", when Center => "CENTER", when Apply => "APPLY",
         when Revert => "REVERT", when Make_Primary => "MAKE_PRIMARY", when Scale_Down => "SCALE_DOWN",
         when Scale_Up => "SCALE_UP", when Scale_Auto => "SCALE_AUTO", when Zone_List => "ZONE_LIST",
-        when Zone_Previous => "ZONE_PREVIOUS", when Zone_Next => "ZONE_NEXT", when Mode_List => "MODE_LIST",
-        when Mode_Previous => "MODE_PREVIOUS", when Mode_Next => "MODE_NEXT", when Keep_Mode => "KEEP_MODE",
+        when Locale_Prev => "LOCALE_PREV", when Locale_Next => "LOCALE_NEXT",
+        when Keyboard_Prev => "KEYBOARD_PREV", when Keyboard_Next => "KEYBOARD_NEXT",
+        when Mode_List => "MODE_LIST",
+        when Keep_Mode => "KEEP_MODE",
         when Revert_Mode => "REVERT_MODE", when Pair_OS_Seal => "PAIR_OS_SEAL",
         when Init_Builder_Key => "INIT_BUILDER_KEY",
         when Profile_Efficiency => "PROFILE_EFFICIENCY",
@@ -1196,14 +1501,17 @@ package body Desktop_Settings is
         when Repeat_Delay_Up => "REPEAT_DELAY_UP",
         when Repeat_Rate_Down => "REPEAT_RATE_DOWN",
         when Repeat_Rate_Up => "REPEAT_RATE_UP",
-        when Snap_List => "SNAP_LIST", when Snap_Previous => "SNAP_PREVIOUS", when Snap_Next => "SNAP_NEXT",
+        when Snap_List => "SNAP_LIST",
         when Snap_Keep => "SNAP_KEEP", when Snap_Revert_Try => "SNAP_REVERT_TRY",
         when Snap_Record => "SNAP_RECORD", when Snap_Rollback => "SNAP_ROLLBACK",
         when Snap_Try => "SNAP_TRY", when Snap_Switch => "SNAP_SWITCH",
         when Snap_Star => "SNAP_STAR", when Snap_Export => "SNAP_EXPORT", when Snap_GC => "SNAP_GC");
    function Part_Name (Item : Part) return String is
      (case Item is
-        when Sidebar_Part => "SIDEBAR", when Sidebar_Title_Part => "SIDEBAR_TITLE", when Page_Part => "PAGE",
+        when Sidebar_Part => "SIDEBAR", when Sidebar_Title_Part => "SIDEBAR_TITLE",
+        when Page_Part => "PAGE", when Page_Header_Part => "PAGE_HEADER",
+        when Section_1_Part => "SECTION_1", when Section_2_Part => "SECTION_2",
+        when Section_3_Part => "SECTION_3", when Footer_Part => "FOOTER",
         when Preview_Part => "PREVIEW", when Diagram_Part => "DIAGRAM",
         when Snap_Detail_Part => "SNAP_DETAIL");
 
@@ -1249,7 +1557,8 @@ package body Desktop_Settings is
                Zone_Top => Scrolled_To (TZ.Time_Zone'First, Zone, Zone_Rows),
                Selected => (if Layout.Count > 0 then 1 else 0), others => <>);
       if Chosen_Wallpaper (View) > 0 then
-         View.Wallpaper_Top := Wallpaper_Scrolled_To (1, Chosen_Wallpaper (View), Wallpaper_List_Rows);
+         View.Wallpaper_Top :=
+           Wallpaper_Scrolled_To (1, Chosen_Wallpaper (View), Wallpaper_Cols (View), Wallpaper_Visible_Rows (View));
       end if;
    end Open;
 
@@ -1335,6 +1644,13 @@ package body Desktop_Settings is
            when Snapshots  => Snapshots_Tab);
       View.Hovered := None;
       View.Pressed := None;
+      View.Scroll_Drag_List := None;
+      View.Scroll_Hover_List := None;
+      View.Scroll_Hover_Part := Scrollbar_None;
+      View.Gallery_Hover_Item := 0;
+      View.Scroll_Pressed_List := None;
+      View.Scroll_Pressed_Part := Scrollbar_None;
+      View.Gallery_Hover_Item := 0;
    end Select_Page;
 
    function Visible (View : State; Item : Control) return Boolean is
@@ -1344,12 +1660,13 @@ package body Desktop_Settings is
         and then not (View.Current_Page = Monitor and then View.Trial_Open)) or else
        (View.Current_Page = Security and then Item in Pair_OS_Seal | Init_Builder_Key) or else
        (View.Current_Page = Snapshots and then
-          (Item in Snap_List .. Snap_Next
+          (Item = Snap_List
            or else Item in Snap_Record .. Snap_GC
            or else (View.Snap_Try_Active and then Item in Snap_Keep .. Snap_Revert_Try))) or else
        (View.Current_Page = Monitor and then
-          (if View.Trial_Open then Item in Keep_Mode .. Revert_Mode else Item in Mode_List .. Mode_Next)) or else
-       (View.Current_Page = Date_Time and then Item in Zone_List .. Zone_Next) or else
+          (if View.Trial_Open then Item in Keep_Mode .. Revert_Mode else Item = Mode_List)) or else
+       (View.Current_Page = Date_Time
+        and then Item in Zone_List | Locale_Prev | Locale_Next | Keyboard_Prev | Keyboard_Next) or else
        (View.Current_Page = Displays and then Item in Make_Primary .. Scale_Auto) or else
        (View.Current_Page = Input and then Item in Mouse_Sens_Down .. Repeat_Rate_Up) or else
        (View.Current_Page = Power and then Item in Profile_Efficiency .. Profile_Performance) or else
@@ -1358,8 +1675,26 @@ package body Desktop_Settings is
    procedure Render (View : State; C : Canvas; Window_Bounds : Rect) is
       Colors : constant Theme := Current_Theme;
       Preview_Colors : constant Theme := Palette (View.Pending.Scheme);
+      Is_Dark : constant Boolean := (Interfaces.Unsigned_32 (Colors.panel) / 65536) mod 256 < 128;
+      Section_Bg : constant Color := (if Is_Dark then 16#28303B# else 16#FAFBFD#);
+      Section_Edge : constant Color := (if Is_Dark then 16#3A4656# else 16#C2CCD8#);
+      Section_Hi : constant Color := (if Is_Dark then 16#343F4E# else 16#FFFFFF#);
+      Seam_Col : constant Color := (if Is_Dark then 16#3D495A# else 16#B5C0CE#);
       T : Layout_Tree;
-      Sidebar : Rect;
+      Sidebar, S1, S2, S3, Page_Hdr, Footer : Rect;
+      function Point_In (X, Y : Natural; R : Rect) return Boolean is
+        (R.w > 0 and then R.h > 0
+         and then X >= R.x and then X < R.x + R.w
+         and then Y >= R.y and then Y < R.y + R.h);
+      procedure Draw_Section_Card (R : Rect) is
+      begin
+         if R.w < 6 or else R.h < 6 then
+            return;
+         end if;
+         Fill_Rect (C, R, Section_Bg);
+         Stroke_Rect (C, R, Section_Edge, Section_Edge);
+         Fill_Rect (C, (R.x + 1, R.y + 1, R.w - 2, 1), Section_Hi);
+      end Draw_Section_Card;
       function Selected (Item : Control) return Boolean is
         (case Item is
          when Appearance_Tab => View.Current_Page = Appearance,
@@ -1396,9 +1731,19 @@ package body Desktop_Settings is
          end if;
       end Focus_Ring;
       procedure Text (X, Y : Natural; Value : String; Style : B.Text_Style; Item : B.Widget_Id) is
-         Back : constant Color := (if Item = Id (Sidebar_Title_Part) then Colors.panel else Colors.face);
+         In_Section : constant Boolean :=
+           Point_In (X, Y, S1) or else Point_In (X, Y, S2) or else Point_In (X, Y, S3);
+         Back : constant Color :=
+           (if Item = Id (Sidebar_Title_Part) then Colors.panel
+            elsif In_Section then Section_Bg
+            else Colors.face);
+         Ink : constant Color :=
+           (if Style = B.Muted_Text then Colors.muted
+            elsif Style = B.Heading_Text and then not In_Section and then Item /= Id (Sidebar_Title_Part) then Colors.text
+            elsif Style = B.Heading_Text and then In_Section then Colors.accent
+            else Colors.text);
       begin
-         Draw_UI_Text (C, X, Y, Value, (if Style = B.Muted_Text then Colors.muted else Colors.text), Back);
+         Draw_UI_Text (C, X, Y, Value, Ink, Back);
       end Text;
       procedure Button (R : Rect; Caption : String; Item_Id : B.Widget_Id) is
          Item : constant Control := Control_Of (Item_Id);
@@ -1406,14 +1751,22 @@ package body Desktop_Settings is
          if Item in Tab_Control then
             Draw_Tab (C, R, Colors, Selected (Item), Item = View.Hovered,
                       Item = View.Pressed and then Item = View.Hovered, Caption, Orientation => Vertical);
+            if Item = View.Focused and then R.w > 10 and then R.h > 6 then
+               if Selected (Item) then
+                  --  Reinforce the left accent rail cleanly without cutting across the open right seam.
+                  Fill_Rect (C, (R.x + 3, R.y + 3, 1, R.h - 6), Colors.accent);
+               else
+                  Stroke_Rect (C, (R.x + 4, R.y + 2, R.w - 7, R.h - 4), Colors.shadow, Colors.shadow);
+               end if;
+            end if;
          else
             Draw_Button (C, R, Colors,
               (if Item = View.Pressed and Item = View.Hovered then Button_Pressed
                elsif Selected (Item) then Button_Active
                elsif Item = View.Hovered then Button_Hot else Button_Normal), Caption);
-         end if;
-         if Item = View.Focused then
-            Focus_Ring (R, Button_Focus_Inset);
+            if Item = View.Focused then
+               Focus_Ring (R, Button_Focus_Inset);
+            end if;
          end if;
       end Button;
       procedure Draw_Labels_And_Buttons is new B.Draw (Text, Button);
@@ -1429,8 +1782,104 @@ package body Desktop_Settings is
       begin
          return False;
       end Never_Muted;
-      --  A list field showing up to Rows rows, as many as fit whole;
-      --  Paint_Row draws one row's text.
+      --  Machined vertical scrollbar painted purely with the Render generic's
+      --  output-safe primitives (works identically on software & Vulkan outputs).
+      procedure Draw_List_Scrollbar (Item : Control; S : List_Scroll_Info) is
+         Track_Bg : constant Color := (if Is_Dark then 16#1B212A# else 16#DFE5EC#);
+         Btn_Top  : constant Color := (if Is_Dark then 16#313B48# else 16#F3F6FA#);
+         Btn_Bot  : constant Color := (if Is_Dark then 16#262F3A# else 16#E0E6EE#);
+         Btn_Hot  : constant Color := (if Is_Dark then 16#3B4858# else 16#FAFBFD#);
+         Btn_Prs  : constant Color := (if Is_Dark then 16#202833# else 16#CFD8E3#);
+         Can_Up   : constant Boolean := S.Current > 0;
+         Can_Down : constant Boolean := S.Current < S.Layout.maximumValue;
+         Bar_Hot  : constant Boolean := View.Scroll_Hover_List = Item;
+         Bar_Act  : constant Boolean :=
+           View.Scroll_Drag_List = Item or else View.Scroll_Pressed_List = Item;
+
+         procedure Draw_Arrow_Cap (Box : Rect; Up : Boolean; Enabled, Hot, Pressed : Boolean) is
+            CX  : constant Natural := Box.x + Box.w / 2;
+            CY  : constant Natural := Box.y + Box.h / 2 + (if Pressed then 1 else 0);
+            Ink : constant Color := (if Enabled then Colors.text else Colors.muted);
+            Rim : constant Color := (if Hot or else Pressed then Colors.accent else Section_Edge);
+         begin
+            if Box.w < 7 or else Box.h < 7 then
+               return;
+            end if;
+            if Pressed then
+               Fill_Rect (C, Box, Btn_Prs);
+            elsif Hot then
+               Fill_Vertical_Gradient (C, Box, Btn_Hot, Btn_Top);
+            else
+               Fill_Vertical_Gradient (C, Box, Btn_Top, Btn_Bot);
+            end if;
+            Stroke_Rect (C, Box, Rim, Rim);
+            if not Pressed and then Box.w > 2 and then Box.h > 2 then
+               Fill_Rect (C, (Box.x + 1, Box.y + 1, Box.w - 2, 1), Section_Hi);
+            end if;
+            --  Crisp 7x4 centered directional arrow (exact odd-width symmetry).
+            if Up then
+               Fill_Rect (C, (CX, CY - 2, 1, 1), Ink);
+               Fill_Rect (C, (CX - 1, CY - 1, 3, 1), Ink);
+               Fill_Rect (C, (CX - 2, CY, 5, 1), Ink);
+               Fill_Rect (C, (CX - 3, CY + 1, 7, 1), Ink);
+            else
+               Fill_Rect (C, (CX - 3, CY - 1, 7, 1), Ink);
+               Fill_Rect (C, (CX - 2, CY, 5, 1), Ink);
+               Fill_Rect (C, (CX - 1, CY + 1, 3, 1), Ink);
+               Fill_Rect (C, (CX, CY + 2, 1, 1), Ink);
+            end if;
+         end Draw_Arrow_Cap;
+      begin
+         if not S.Scrolls or else Is_Empty (S.Bar_Rect) then
+            return;
+         end if;
+         Fill_Rect (C, S.Bar_Rect, Track_Bg);
+         Fill_Rect (C, (S.Bar_Rect.x, S.Bar_Rect.y, 1, S.Bar_Rect.h), Section_Edge);
+         Draw_Arrow_Cap
+           (S.Layout.decrementButton, Up => True, Enabled => Can_Up,
+            Hot => Bar_Hot and then View.Scroll_Hover_Part = Scrollbar_Decrement,
+            Pressed => Can_Up and then Bar_Act and then View.Scroll_Pressed_Part = Scrollbar_Decrement);
+         Draw_Arrow_Cap
+           (S.Layout.incrementButton, Up => False, Enabled => Can_Down,
+            Hot => Bar_Hot and then View.Scroll_Hover_Part = Scrollbar_Increment,
+            Pressed => Can_Down and then Bar_Act and then View.Scroll_Pressed_Part = Scrollbar_Increment);
+         if not Is_Empty (S.Layout.thumb) then
+            declare
+               T_Hot : constant Boolean :=
+                 Bar_Hot and then View.Scroll_Hover_Part = Scrollbar_Thumb;
+               T_Act : constant Boolean :=
+                 View.Scroll_Drag_List = Item
+                 or else (Bar_Act and then View.Scroll_Pressed_Part = Scrollbar_Thumb);
+               T : constant Rect :=
+                 (if S.Layout.thumb.w > 4
+                  then (S.Layout.thumb.x + 2, S.Layout.thumb.y, S.Layout.thumb.w - 4, S.Layout.thumb.h)
+                  else S.Layout.thumb);
+               T_Top : constant Color := (if T_Act then Btn_Prs elsif T_Hot then Btn_Hot else Btn_Top);
+               T_Bot : constant Color := (if T_Act then Btn_Bot elsif T_Hot then Btn_Top else Btn_Bot);
+               T_Rim : constant Color := (if T_Hot or else T_Act then Colors.accent else Section_Edge);
+            begin
+               Fill_Vertical_Gradient (C, T, T_Top, T_Bot);
+               Stroke_Rect (C, T, T_Rim, T_Rim);
+               if T.w > 2 and then T.h > 2 then
+                  Fill_Rect (C, (T.x + 1, T.y + 1, T.w - 2, 1), Section_Hi);
+               end if;
+               if T.w >= 7 and then T.h >= 18 then
+                  declare
+                     GY : constant Natural := T.y + T.h / 2 - 3;
+                     GW : constant Natural := T.w - 4;
+                  begin
+                     Fill_Rect (C, (T.x + 2, GY, GW, 1), Colors.muted);
+                     Fill_Rect (C, (T.x + 2, GY + 3, GW, 1), Colors.muted);
+                     Fill_Rect (C, (T.x + 2, GY + 6, GW, 1), Colors.muted);
+                  end;
+               end if;
+            end;
+         end if;
+      end Draw_List_Scrollbar;
+
+      --  A scrollable list field showing up to Rows rows, as many as fit whole;
+      --  Paint_Row draws one row's text, and an integrated vertical scrollbar
+      --  appears automatically whenever total rows exceed the viewport.
       generic
          Item : Control;
          Rows : Natural;
@@ -1440,15 +1889,20 @@ package body Desktop_Settings is
          with procedure Paint_Row (Line : Natural; Row : Rect; Ink, Back : Color);
       procedure List_Field;
       procedure List_Field is
-         List : constant Rect := B.Bounds (T, Id (Item));
-         Clip : constant Canvas := With_Clip (C, List);
-         Y : Natural := First_Row_Y (Item, List);
+         List      : constant Rect := B.Bounds (T, Id (Item));
+         Scroll    : constant List_Scroll_Info := Scroll_Info (View, Item, List);
+         Content_W : constant Natural :=
+           (if Scroll.Scrolls and then List.w > Scrollbar_Width + 2
+            then List.w - Scrollbar_Width - 1 else List.w);
+         Content   : constant Rect := (List.x, List.y, Content_W, List.h);
+         Clip      : constant Canvas := With_Clip (C, Content);
+         Y         : Natural := First_Row_Y (Item, List);
       begin
          Fill_Rect (C, List, Colors.field);
          for Line in 0 .. Rows - 1 loop
             exit when Line > 0 and then Y + Height_Of (Line) > List.y + List.h;
             declare
-               Row : constant Rect := (List.x, Y, List.w, Height_Of (Line));
+               Row : constant Rect := (List.x, Y, Content_W, Height_Of (Line));
                Is_Chosen : constant Boolean := Chosen (Line);
                Back : constant Color := (if Is_Chosen then Colors.selection else Colors.field);
                Ink : constant Color :=
@@ -1459,20 +1913,54 @@ package body Desktop_Settings is
                Y := Y + Row.h;
             end;
          end loop;
+         Draw_List_Scrollbar (Item, Scroll);
          Stroke_Rect (C, List, Colors.shadow, Colors.highlight);
          if View.Focused = Item then
-            Focus_Ring (List, List_Focus_Inset);
+            Focus_Ring (Content, List_Focus_Inset);
          end if;
       end List_Field;
    begin
       Lay_Out (View, Window_Bounds, T);
       Sidebar := B.Bounds (T, Id (Sidebar_Part));
+      S1 := B.Bounds (T, Id (Section_1_Part));
+      S2 := B.Bounds (T, Id (Section_2_Part));
+      S3 := B.Bounds (T, Id (Section_3_Part));
+      Page_Hdr := B.Bounds (T, Id (Page_Header_Part));
+      Footer := B.Bounds (T, Id (Footer_Part));
+
+      --  Page canvas + recessed sidebar rail + full-height vertical notebook seam
       Fill_Rect (C, Window_Bounds, Colors.face);
       Fill_Rect (C, (Window_Bounds.x, Window_Bounds.y, Sidebar.w, Window_Bounds.h), Colors.panel);
-      if Window_Bounds.h > 2 * M.Space_M then
-         Fill_Rect (C, (Window_Bounds.x + Sidebar.w, Window_Bounds.y + M.Space_M, 1,
-                        Window_Bounds.h - 2 * M.Space_M), Colors.shadow);
+      if Sidebar.w > 0 then
+         Fill_Rect (C, (Window_Bounds.x + Sidebar.w - 1, Window_Bounds.y, 1, Window_Bounds.h), Seam_Col);
       end if;
+
+      --  Subtle header divider in the sidebar beneath "Settings"
+      declare
+         Title_R : constant Rect := B.Bounds (T, Id (Sidebar_Title_Part));
+      begin
+         if Title_R.h > 0 and then Sidebar.w > 12 then
+            Fill_Rect (C, (Window_Bounds.x + M.Space_S, Title_R.y + Title_R.h + M.Space_XS,
+                           Sidebar.w - M.Space_S - 6, 1), Section_Edge);
+         end if;
+      end;
+
+      --  Page header precision rule + accent bar
+      if Page_Hdr.w > 24 and then Page_Hdr.h > 2 then
+         Fill_Rect (C, (Page_Hdr.x, Page_Hdr.y + Page_Hdr.h - 1, Page_Hdr.w, 1), Section_Edge);
+         Fill_Rect (C, (Page_Hdr.x, Page_Hdr.y + Page_Hdr.h - 2, Natural'Min (32, Page_Hdr.w), 2), Colors.accent);
+      end if;
+
+      --  Machined section cards behind logical control groups
+      Draw_Section_Card (S1);
+      Draw_Section_Card (S2);
+      Draw_Section_Card (S3);
+
+      --  Clean footer divider rule separating actions from page content
+      if Footer.w > 16 and then Footer.h > 2 then
+         Fill_Rect (C, (Footer.x, Footer.y, Footer.w, 1), Section_Edge);
+      end if;
+
       Draw_Labels_And_Buttons (T);
       case View.Current_Page is
          when Monitor =>
@@ -1517,14 +2005,18 @@ package body Desktop_Settings is
                  (Mode_List, Last_Row (View) - View.Mode_Top + 1, Chosen, Muted, Height_Of, Paint);
             begin
                Mode_Field;
-               --  The header: each column's title over its column.
+               --  Machined satin column header bar for the mode list.
+               if List.w > 2 and then List.h > Row_Height then
+                  Fill_Vertical_Gradient (Clip, (List.x + 1, List.y + 1, List.w - 2, Row_Height - 2),
+                    (if Is_Dark then 16#2D3746# else 16#E5ECF4#),
+                    (if Is_Dark then 16#212A36# else 16#D4DFEC#));
+                  Fill_Rect (Clip, (List.x + 1, List.y + Row_Height - 1, List.w - 2, 1), Section_Edge);
+               end if;
                for Column in Mode_Column loop
                   Draw_UI_Text (Clip, Spans (Column_Index (Column)).Offset, Text_Top (List.y),
-                                Column_Title (Column), Colors.muted, Colors.field);
+                                Column_Title (Column), Colors.text,
+                                (if Is_Dark then 16#27313F# else 16#DDE6F0#));
                end loop;
-               if List.h > Row_Height then
-                  Fill_Rect (Clip, (List.x, List.y + Row_Height - 1, List.w, 1), Colors.shadow);
-               end if;
             end;
          when Date_Time =>
             declare
@@ -1549,8 +2041,9 @@ package body Desktop_Settings is
                Area : constant Rect := B.Bounds (T, Id (Diagram_Part));
                Clipped : constant Canvas := With_Clip (C, Area);
             begin
-               Fill_Rect (C, Area, Colors.shadow);
-               Stroke_Rect (C, Area, Colors.shadow, Colors.highlight);
+               --  Recessed machined arrangement stage
+               Fill_Rect (C, Area, (if Is_Dark then 16#141A22# else 16#D4DCE6#));
+               Stroke_Rect (C, Area, Section_Edge, Section_Hi);
                for I in 1 .. View.Pending_Layout.Count loop
                   declare
                      R : constant Rect := Tile (View, Area, I);
@@ -1570,33 +2063,104 @@ package body Desktop_Settings is
             end;
          when Appearance =>
             declare
-               Preview : constant Rect := B.Bounds (T, Id (Preview_Part));
+               Preview    : constant Rect := B.Bounds (T, Id (Preview_Part));
                Chosen_Row : constant Wallpaper_Row := Chosen_Wallpaper (View);
-               List : constant Rect := B.Bounds (T, Id (Wallpaper_List));
-               Clip : constant Canvas := With_Clip (C, List);
-               function Row_Of (Line : Natural) return Natural is (View.Wallpaper_Top + Line);
-               function Chosen (Line : Natural) return Boolean is (Row_Of (Line) = Chosen_Row);
-               procedure Paint (Line : Natural; Row : Rect; Ink, Back : Color) is
-               begin
-                  Draw_UI_Text (Clip, Row.x + List_Inset, Text_Top (Row.y), Wallpaper_Label (Row_Of (Line)),
-                                Ink, Back);
-               end Paint;
-               procedure Wallpaper_Field is new List_Field
-                 (Wallpaper_List,
-                  (if Wallpaper_Rows = 0 then 0 else Wallpaper_Rows - View.Wallpaper_Top + 1),
-                  Chosen, Never_Muted, One_Line, Paint);
+               List       : constant Rect := B.Bounds (T, Id (Wallpaper_List));
+               Scroll     : constant List_Scroll_Info := Scroll_Info (View, Wallpaper_List, List);
+               Content_W  : constant Natural :=
+                 (if Scroll.Scrolls and then List.w > Scrollbar_Width + 2
+                  then List.w - Scrollbar_Width - 1 else List.w);
+               Content    : constant Rect := (List.x, List.y, Content_W, List.h);
+               Clip       : constant Canvas := With_Clip (C, Content);
+               Cols       : constant Positive := Gallery_Cols (List.w);
+               Card_Bg    : constant Color := (if Is_Dark then 16#222A35# else 16#F3F6FA#);
+               Card_Hot   : constant Color := (if Is_Dark then 16#2C3644# else 16#FFFFFF#);
                package WC renames CuBit.UI.Window_Chrome;
                --  The active window chrome in miniature, the accent as app colour.
                Window : constant Rect := Miniature_Window (Preview);
                Chrome : constant WC.Palette := WC.Colors (View.Pending.Scheme);
-               Inner : constant Natural := Window.w - Natural'Min (Window.w, 2 * WC.Border_Width);
+               Inner  : constant Natural := Window.w - Natural'Min (Window.w, 2 * WC.Border_Width);
             begin
                Paint_Wallpaper (C, Preview, View.Pending);
-               Wallpaper_Field;
+
+               --  Recessed scrollable wallpaper preview gallery
+               Fill_Rect (C, List, Colors.field);
                if Wallpaper_Rows = 0 then
                   Draw_UI_Text (Clip, List.x + List_Inset, Text_Top (List.y), No_Wallpapers,
                                 Colors.muted, Colors.field);
+               else
+                  declare
+                     First_Item : constant Positive :=
+                       ((View.Wallpaper_Top - 1) / Cols) * Cols + 1;
+                     Rel : Natural := 0;
+                  begin
+                     for Idx in First_Item .. Wallpaper_Rows loop
+                        declare
+                           Card : constant Rect := Gallery_Card_Rect (List, Cols, Scroll.Scrolls, Rel);
+                        begin
+                           exit when Rel >= Cols and then Card.y + Card.h > List.y + List.h;
+                           declare
+                              Is_Chosen : constant Boolean := Idx = Chosen_Row;
+                              Is_Hot    : constant Boolean := Idx = View.Gallery_Hover_Item;
+                              Thumb     : constant Rect :=
+                                (Card.x + 2, Card.y + 2,
+                                 (if Card.w > 4 then Card.w - 4 else 0),
+                                 Gallery_Thumb_H);
+                              Foot      : constant Rect :=
+                                (Card.x + 1, Card.y + 2 + Gallery_Thumb_H,
+                                 (if Card.w > 2 then Card.w - 2 else 0),
+                                 (if Card.h > Gallery_Thumb_H + 3 then Card.h - Gallery_Thumb_H - 3 else 0));
+                              Rim       : constant Color :=
+                                (if Is_Chosen then Colors.accent
+                                 elsif Is_Hot then Colors.highlight
+                                 else Section_Edge);
+                              Foot_Bg   : constant Color :=
+                                (if Is_Chosen then Colors.selection
+                                 elsif Is_Hot then Card_Hot
+                                 else Card_Bg);
+                              Foot_Ink  : constant Color :=
+                                (if Is_Chosen then Colors.selectionText else Colors.text);
+                              Tile_Pref : constant A.Preferences :=
+                                (Scheme   => View.Pending.Scheme,
+                                 Kind     => A.Image,
+                                 Color    => View.Pending.Color,
+                                 Image    => WC_Catalog.Name (Idx),
+                                 Position => A.Fill);
+                              Lbl       : constant String := Wallpaper_Label (Idx);
+                              Lbl_W     : constant Natural := UI_Text_Width (Lbl);
+                              Lbl_X     : constant Natural :=
+                                Foot.x + (if Foot.w > Lbl_W + 8 then (Foot.w - Lbl_W) / 2 else 4);
+                              Lbl_Y     : constant Natural :=
+                                Foot.y + (if Foot.h > UI_Text_Height then (Foot.h - UI_Text_Height) / 2 else 0);
+                           begin
+                              --  Elevated machined thumbnail card
+                              Fill_Rect (Clip, Card, (if Is_Hot then Card_Hot else Card_Bg));
+                              if Thumb.w > 0 and then Thumb.h > 0 then
+                                 Paint_Wallpaper (Clip, Thumb, Tile_Pref);
+                                 Stroke_Rect (Clip, Thumb, Section_Edge, Section_Edge);
+                              end if;
+                              if Foot.w > 0 and then Foot.h > 0 then
+                                 Fill_Rect (Clip, Foot, Foot_Bg);
+                                 Draw_UI_Text (With_Clip (Clip, Foot), Lbl_X, Lbl_Y, Lbl, Foot_Ink, Foot_Bg);
+                              end if;
+                              Stroke_Rect (Clip, Card, Rim, Rim);
+                              if Is_Chosen and then Card.w > 4 and then Card.h > 4 then
+                                 --  Crisp 2px precision accent border on active wallpaper card.
+                                 Stroke_Rect (Clip, (Card.x + 1, Card.y + 1, Card.w - 2, Card.h - 2),
+                                              Colors.accent, Colors.accent);
+                              end if;
+                           end;
+                        end;
+                        Rel := Rel + 1;
+                     end loop;
+                  end;
                end if;
+               Draw_List_Scrollbar (Wallpaper_List, Scroll);
+               Stroke_Rect (C, List, Colors.shadow, Colors.highlight);
+               if View.Focused = Wallpaper_List then
+                  Focus_Ring (Content, List_Focus_Inset);
+               end if;
+
                Stroke_Rect (C, Preview, Colors.shadow, Colors.highlight);
                Fill_Rect (C, Window, Preview_Colors.face);
                Stroke_Rect (C, Window, Chrome.Active_Border, Chrome.Active_Border);
@@ -1667,34 +2231,60 @@ package body Desktop_Settings is
       end case;
    end Render;
 
-   procedure Draw (View : State; C : Canvas; Window_Bounds : Rect;
-                   Preview : Desktop_Backdrop_Style.Backdrop) is
-      --  The preview is Pending, already resolved (Preview).
-      procedure Paint_Legacy_Wallpaper
-        (C : Canvas; Bounds : Rect; Style : CuBit.Appearance.Preferences)
-      is
-         pragma Unreferenced (Style);
-         P : constant Rect := Clamp_Rect (C, Bounds);
-      begin
-         if not Is_Empty (P) then
-            Desktop_Wallpaper.Paint
-              (C.addr + Storage_Offset (Bounds.y * C.pitch + Bounds.x * 4),
-               Bounds.w, Bounds.h, C.pitch,
-               P.x - Bounds.x, P.y - Bounds.y, P.w, P.h, Preview);
-         end if;
-      end Paint_Legacy_Wallpaper;
+   procedure Draw_Canvas (View : State; C : Canvas; Window_Bounds : Rect) is
+      use type System.Address;
+      package CG renames Client_Canvas_Geometry;
 
-      procedure Draw_Legacy is new Render
-        (Fill_Rect => CuBit.UI.Fill_Rect,
-         Stroke_Rect => CuBit.UI.Stroke_Rect,
+      procedure Paint_Canvas_Wallpaper
+        (Canv : Canvas; Bounds : Rect; Style : CuBit.Appearance.Preferences)
+      is
+         P : constant Rect := Clamp_Rect (Canv, Bounds);
+         Num : constant CG.Component := Canv.densityNumerator;
+         Den : constant CG.Component := Canv.densityDenominator;
+         BX0, BY0, BX1, BY1, PX0, PY0, PX1, PY1 : Natural;
+         Shown : Desktop_Backdrop_Style.Backdrop;
+      begin
+         if Canv.addr = System.Null_Address or else Canv.pitch = 0
+           or else Is_Empty (P) or else Bounds.w = 0 or else Bounds.h = 0
+         then
+            return;
+         end if;
+         if Canv.originX > CG.Logical_Edge'Last - (Bounds.x + Bounds.w)
+           or else Canv.originY > CG.Logical_Edge'Last - (Bounds.y + Bounds.h)
+         then
+            return;
+         end if;
+         BX0 := CG.Relative (Canv.originX, Bounds.x, Num, Den);
+         BY0 := CG.Relative (Canv.originY, Bounds.y, Num, Den);
+         BX1 := CG.Relative (Canv.originX, Bounds.x + Bounds.w, Num, Den);
+         BY1 := CG.Relative (Canv.originY, Bounds.y + Bounds.h, Num, Den);
+         PX0 := CG.Relative (Canv.originX, P.x, Num, Den);
+         PY0 := CG.Relative (Canv.originY, P.y, Num, Den);
+         PX1 := CG.Relative (Canv.originX, P.x + P.w, Num, Den);
+         PY1 := CG.Relative (Canv.originY, P.y + P.h, Num, Den);
+         if BX1 <= BX0 or else BY1 <= BY0 or else PX1 <= PX0 or else PY1 <= PY0
+           or else PX0 < BX0 or else PY0 < BY0
+         then
+            return;
+         end if;
+         Resolve_Backdrop (Style, Shown);
+         Desktop_Wallpaper.Paint
+           (Canv.addr + Storage_Offset (BY0 * Canv.pitch + BX0 * 4),
+            BX1 - BX0, BY1 - BY0, Canv.pitch,
+            PX0 - BX0, PY0 - BY0, PX1 - PX0, PY1 - PY0, Shown);
+      end Paint_Canvas_Wallpaper;
+
+      procedure Render_To_Canvas is new Render
+        (Fill_Rect              => CuBit.UI.Fill_Rect,
+         Stroke_Rect            => CuBit.UI.Stroke_Rect,
          Fill_Vertical_Gradient => CuBit.UI.Fill_Vertical_Gradient,
-         Draw_UI_Text => CuBit.UI.Draw_UI_Text,
-         Draw_Button => CuBit.UI.Draw_Button,
-         Draw_Tab => CuBit.UI.Draw_Tab,
-         Paint_Wallpaper => Paint_Legacy_Wallpaper);
+         Draw_UI_Text           => CuBit.UI.Draw_UI_Text,
+         Draw_Button            => CuBit.UI.Draw_Button,
+         Draw_Tab               => CuBit.UI.Draw_Tab,
+         Paint_Wallpaper        => Paint_Canvas_Wallpaper);
    begin
-      Draw_Legacy (View, C, Window_Bounds);
-   end Draw;
+      Render_To_Canvas (View, C, Window_Bounds);
+   end Draw_Canvas;
 
 
    procedure Activate (View : in out State; Item : Control; Apply_Requested : out Boolean) is
@@ -1807,18 +2397,6 @@ package body Desktop_Settings is
                View.Pending_Snap_Action := Snap_Action_Select;
                Apply_Requested := True;
             end if;
-         when Snap_Previous =>
-            if View.Snap_Count > 0 then
-               View.Snap_Top :=
-                 (if View.Snap_Top > Snap_Page (View)
-                  then View.Snap_Top - Snap_Page (View) else 1);
-            end if;
-         when Snap_Next =>
-            if View.Snap_Count > 0 then
-               View.Snap_Top := Snap_Row_Index'Min
-                 (View.Snap_Top + Snap_Page (View),
-                  Snap_Scrolled_To (1, View.Snap_Count, Snap_Page (View)));
-            end if;
          when Snap_Keep =>
             View.Pending_Snap_Action := Snap_Action_Keep;
             Apply_Requested := True;
@@ -1846,13 +2424,53 @@ package body Desktop_Settings is
          when Snap_GC =>
             View.Pending_Snap_Action := Snap_Action_GC;
             Apply_Requested := True;
-         when Zone_Previous => Choose_Zone (View, Moved (View.Pending_Zone, -1));
-         when Zone_Next => Choose_Zone (View, Moved (View.Pending_Zone, 1));
+         when Locale_Prev =>
+            declare
+               use type CuBit.Locale.Locale_ID;
+            begin
+               if View.Pending_Locale > CuBit.Locale.Locale_ID'First then
+                  View.Pending_Locale := CuBit.Locale.Locale_ID'Pred (View.Pending_Locale);
+               else
+                  View.Pending_Locale := CuBit.Locale.Locale_ID'Last;
+               end if;
+               View.Pending_Keyboard := CuBit.Locale.Default_Keyboard_Of (View.Pending_Locale);
+               View.Zone_Status := Unchanged;
+            end;
+         when Locale_Next =>
+            declare
+               use type CuBit.Locale.Locale_ID;
+            begin
+               if View.Pending_Locale < CuBit.Locale.Locale_ID'Last then
+                  View.Pending_Locale := CuBit.Locale.Locale_ID'Succ (View.Pending_Locale);
+               else
+                  View.Pending_Locale := CuBit.Locale.Locale_ID'First;
+               end if;
+               View.Pending_Keyboard := CuBit.Locale.Default_Keyboard_Of (View.Pending_Locale);
+               View.Zone_Status := Unchanged;
+            end;
+         when Keyboard_Prev =>
+            declare
+               use type CuBit.Locale.Keyboard_Layout;
+            begin
+               if View.Pending_Keyboard > CuBit.Locale.Keyboard_Layout'First then
+                  View.Pending_Keyboard := CuBit.Locale.Keyboard_Layout'Pred (View.Pending_Keyboard);
+               else
+                  View.Pending_Keyboard := CuBit.Locale.Keyboard_Layout'Last;
+               end if;
+               View.Zone_Status := Unchanged;
+            end;
+         when Keyboard_Next =>
+            declare
+               use type CuBit.Locale.Keyboard_Layout;
+            begin
+               if View.Pending_Keyboard < CuBit.Locale.Keyboard_Layout'Last then
+                  View.Pending_Keyboard := CuBit.Locale.Keyboard_Layout'Succ (View.Pending_Keyboard);
+               else
+                  View.Pending_Keyboard := CuBit.Locale.Keyboard_Layout'First;
+               end if;
+               View.Zone_Status := Unchanged;
+            end;
          when Zone_List | Mode_List => null;
-         when Mode_Previous =>
-            View.Mode_Top := (if View.Mode_Top > Mode_Page (View) then View.Mode_Top - Mode_Page (View) else Auto_Row);
-         when Mode_Next =>
-            View.Mode_Top := Mode_Row'Min (View.Mode_Top + Mode_Page (View), Last_Mode_Top (View));
          when Keep_Mode => View.Answer := Keep_Response;
          when Revert_Mode => View.Answer := Revert_Response;
          when Light => View.Pending.Scheme := A.Alloy_Light;
@@ -1861,15 +2479,6 @@ package body Desktop_Settings is
          when Ocean => View.Pending.Kind := A.Solid; View.Pending.Color := A.Ocean;
          when Wallpaper_List =>
             if Wallpaper_Rows > 0 then Choose_Wallpaper (View, Moved_Wallpaper (View, 0)); end if;
-         when Wallpaper_Previous =>
-            View.Wallpaper_Top := (if View.Wallpaper_Top > Wallpaper_Page (View)
-                                   then View.Wallpaper_Top - Wallpaper_Page (View) else 1);
-         when Wallpaper_Next =>
-            if Wallpaper_Rows > 0 then
-               View.Wallpaper_Top := WC_Catalog.Wallpaper_Index'Min
-                 (View.Wallpaper_Top + Wallpaper_Page (View),
-                  Wallpaper_Scrolled_To (1, Wallpaper_Rows, Wallpaper_Page (View)));
-            end if;
          when Fill => View.Pending.Position := A.Fill;
          when Fit => View.Pending.Position := A.Fit;
          when Center => View.Pending.Position := A.Center;
@@ -1933,6 +2542,8 @@ package body Desktop_Settings is
          when Revert =>
             if View.Current_Page = Date_Time then
                Choose_Zone (View, View.Applied_Zone);
+               View.Pending_Locale := View.Applied_Locale;
+               View.Pending_Keyboard := View.Applied_Keyboard;
             elsif View.Current_Page = Monitor then
                Choose_Mode (View, (if View.Monitor_View.Saved_Auto then Auto_Row else View.Monitor_View.Saved_Row));
             elsif View.Current_Page = Displays then
@@ -1974,10 +2585,103 @@ package body Desktop_Settings is
          end loop;
          return Line;
       end Row_At;
+      function Handle_List_Scrollbar (Item : Control) return Boolean is
+         Box : constant Rect := B.Bounds (T, Id (Item));
+         S   : constant List_Scroll_Info := Scroll_Info (View, Item, Box);
+      begin
+         if not S.Scrolls or else not Point_In_Rect (Pointer.x, Pointer.y, S.Bar_Rect) then
+            return False;
+         end if;
+         View.Scroll_Hover_List := Item;
+         if Point_In_Rect (Pointer.x, Pointer.y, S.Layout.decrementButton) then
+            View.Scroll_Hover_Part := Scrollbar_Decrement;
+         elsif Point_In_Rect (Pointer.x, Pointer.y, S.Layout.incrementButton) then
+            View.Scroll_Hover_Part := Scrollbar_Increment;
+         elsif Point_In_Rect (Pointer.x, Pointer.y, S.Layout.thumb) then
+            View.Scroll_Hover_Part := Scrollbar_Thumb;
+         else
+            View.Scroll_Hover_Part := Scrollbar_Track;
+         end if;
+         if Pointer.pressed then
+            View.Focused := Item;
+            View.Pressed := None;
+            View.Scroll_Pressed_List := Item;
+            View.Scroll_Pressed_Part := View.Scroll_Hover_Part;
+            case View.Scroll_Hover_Part is
+               when Scrollbar_Decrement =>
+                  Set_Scroll_Top (View, Item, Integer (S.Current) - 1);
+               when Scrollbar_Increment =>
+                  Set_Scroll_Top (View, Item, Integer (S.Current) + 1);
+               when Scrollbar_Thumb =>
+                  View.Scroll_Drag_List := Item;
+                  View.Scroll_Drag_Offset := Integer (Pointer.y) - Integer (S.Layout.thumb.y);
+               when Scrollbar_Track =>
+                  if Pointer.y < S.Layout.thumb.y then
+                     Set_Scroll_Top (View, Item, Integer (S.Current) - Integer (S.Page_Size));
+                  else
+                     Set_Scroll_Top (View, Item, Integer (S.Current) + Integer (S.Page_Size));
+                  end if;
+               when Scrollbar_None =>
+                  null;
+            end case;
+         elsif Pointer.released then
+            View.Scroll_Pressed_List := None;
+            View.Scroll_Pressed_Part := Scrollbar_None;
+         end if;
+         View.Hovered := None;
+         return True;
+      end Handle_List_Scrollbar;
    begin
       Apply_Requested := False;
       Place (View, Bounds);
       Lay_Out (View, Bounds, T);
+      View.Scroll_Hover_List := None;
+      View.Scroll_Hover_Part := Scrollbar_None;
+      View.Gallery_Hover_Item := 0;
+
+      --  Active scrollbar thumb drag tracks pointer smoothly anywhere in window.
+      if View.Scroll_Drag_List /= None then
+         if Pointer.released or else not Pointer.down then
+            View.Scroll_Drag_List := None;
+            View.Scroll_Pressed_List := None;
+            View.Scroll_Pressed_Part := Scrollbar_None;
+         else
+            declare
+               Item : constant Control := View.Scroll_Drag_List;
+               Box  : constant Rect := B.Bounds (T, Id (Item));
+               S    : constant List_Scroll_Info := Scroll_Info (View, Item, Box);
+            begin
+               if S.Scrolls and then S.Layout.track.h > S.Layout.thumb.h and then S.Layout.maximumValue > 0 then
+                  declare
+                     Travel : constant Integer := Integer (S.Layout.track.h - S.Layout.thumb.h);
+                     Rel_Y  : constant Integer :=
+                       Integer'Max (0, Integer'Min (Travel,
+                         Integer (Pointer.y) - View.Scroll_Drag_Offset - Integer (S.Layout.track.y)));
+                     Target : constant Integer :=
+                       (Rel_Y * Integer (S.Layout.maximumValue) + Travel / 2) / Travel;
+                  begin
+                     Set_Scroll_Top (View, Item, Target);
+                  end;
+               end if;
+            end;
+            return;
+         end if;
+      end if;
+
+      if Pointer.released then
+         View.Scroll_Pressed_List := None;
+         View.Scroll_Pressed_Part := Scrollbar_None;
+      end if;
+
+      if View.Current_Page = Date_Time and then Handle_List_Scrollbar (Zone_List) then
+         return;
+      elsif View.Current_Page = Appearance and then Handle_List_Scrollbar (Wallpaper_List) then
+         return;
+      elsif View.Current_Page = Monitor and then not View.Trial_Open and then Handle_List_Scrollbar (Mode_List) then
+         return;
+      elsif View.Current_Page = Snapshots and then Handle_List_Scrollbar (Snap_List) then
+         return;
+      end if;
       if View.Current_Page = Date_Time and then Pointer.pressed and then Over (Zone_List) then
          declare
             Index : constant Natural := TZ.Time_Zone'Pos (View.Zone_Top) + Row_At (Zone_List);
@@ -1993,16 +2697,36 @@ package body Desktop_Settings is
             return;
          end;
       end if;
-      if View.Current_Page = Appearance and then Pointer.pressed and then Over (Wallpaper_List) then
+      if View.Current_Page = Appearance and then Over (Wallpaper_List) and then Wallpaper_Rows > 0 then
          declare
-            Row : constant Natural := View.Wallpaper_Top + Row_At (Wallpaper_List);
+            Box        : constant Rect := B.Bounds (T, Id (Wallpaper_List));
+            Scroll     : constant List_Scroll_Info := Scroll_Info (View, Wallpaper_List, Box);
+            Cols       : constant Positive := Gallery_Cols (Box.w);
+            First_Item : constant Positive := ((View.Wallpaper_Top - 1) / Cols) * Cols + 1;
+            Hit_Item   : Natural := 0;
+            Rel        : Natural := 0;
          begin
-            if Row in 1 .. Wallpaper_Rows then
-               Choose_Wallpaper (View, Row);
+            for Idx in First_Item .. Wallpaper_Rows loop
+               declare
+                  Card : constant Rect := Gallery_Card_Rect (Box, Cols, Scroll.Scrolls, Rel);
+               begin
+                  exit when Rel >= Cols and then Card.y + Card.h > Box.y + Box.h;
+                  if Point_In_Rect (Pointer.x, Pointer.y, Card) then
+                     Hit_Item := Idx;
+                     exit;
+                  end if;
+               end;
+               Rel := Rel + 1;
+            end loop;
+            View.Gallery_Hover_Item := Hit_Item;
+            if Pointer.pressed then
+               if Hit_Item in 1 .. Wallpaper_Rows then
+                  Choose_Wallpaper (View, Hit_Item);
+               end if;
+               View.Focused := Wallpaper_List;
+               View.Pressed := None;
+               return;
             end if;
-            View.Focused := Wallpaper_List;
-            View.Pressed := None;
-            return;
          end;
       end if;
       if View.Current_Page = Monitor and then not View.Trial_Open and then Pointer.pressed and then
@@ -2132,16 +2856,22 @@ package body Desktop_Settings is
               when Keys.Home => TZ.Time_Zone'First,
               when others => TZ.Time_Zone'Last));
       elsif View.Focused = Wallpaper_List and then Wallpaper_Rows > 0 and then
-        Pressed in Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key
+        Pressed in Keys.Left | Keys.Right | Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key
       then
-         Choose_Wallpaper (View,
-           (case Pressed is
-              when Keys.Up => Moved_Wallpaper (View, -1),
-              when Keys.Down => Moved_Wallpaper (View, 1),
-              when Keys.Page_Up => Moved_Wallpaper (View, -Wallpaper_Page (View)),
-              when Keys.Page_Down => Moved_Wallpaper (View, Wallpaper_Page (View)),
-              when Keys.Home => 1,
-              when others => Wallpaper_Rows));
+         declare
+            Cols : constant Positive := Wallpaper_Cols (View);
+         begin
+            Choose_Wallpaper (View,
+              (case Pressed is
+                 when Keys.Left => Moved_Wallpaper (View, -1),
+                 when Keys.Right => Moved_Wallpaper (View, 1),
+                 when Keys.Up => Moved_Wallpaper (View, -Integer (Cols)),
+                 when Keys.Down => Moved_Wallpaper (View, Integer (Cols)),
+                 when Keys.Page_Up => Moved_Wallpaper (View, -Wallpaper_Page (View)),
+                 when Keys.Page_Down => Moved_Wallpaper (View, Wallpaper_Page (View)),
+                 when Keys.Home => 1,
+                 when others => Wallpaper_Rows));
+         end;
       elsif View.Focused = Mode_List and then
         Pressed in Keys.Up | Keys.Down | Keys.Page_Up | Keys.Page_Down | Keys.Home | Keys.End_Key
       then

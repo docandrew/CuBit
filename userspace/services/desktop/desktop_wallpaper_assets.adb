@@ -19,6 +19,11 @@ package body Desktop_Wallpaper_Assets is
    use type Catalog.Load_Status;
    use type Choice.Outcome;
    use type A.Image_Name;
+   use type Desktop_Backdrop_Style.Procedural_Kind;
+   use type Desktop_Backdrop_Style.Procedural_Clock;
+
+   Current_Clock : Desktop_Backdrop_Style.Procedural_Clock :=
+     Desktop_Backdrop_Style.Default_Clock;
 
    LF : constant Character := Character'Val (10);
 
@@ -84,6 +89,10 @@ package body Desktop_Wallpaper_Assets is
               Catalog.Describe (Loaded) & LF);
          end if;
       end;
+      --  Always include the built-in resolution-independent procedural & smart
+      --  vector wallpapers ahead of any on-disk QOI entries so they work with
+      --  zero disk I/O and zero loading delay even without an asset volume.
+      Catalog.Merge_Builtins;
       if Catalog.Count > 0 then
          Store.Reserve (Catalog.Count, Reserved);
          if not Reserved then
@@ -136,9 +145,14 @@ package body Desktop_Wallpaper_Assets is
       end;
    end Load;
 
-   --  Load Asset if it has not been tried.
+   --  Load Asset if it is an on-disk QOI image that has not been tried.
    procedure Prepare_Image (Asset : Catalog.Wallpaper_Count) is
    begin
+      if Asset /= Catalog.No_Wallpaper and then Asset <= Catalog.Count and then
+        Catalog.Procedural (Asset) /= Desktop_Backdrop_Style.None
+      then
+         return;
+      end if;
       if Asset /= Catalog.No_Wallpaper and then Asset <= Store.Capacity and then
         not Store.Busy and then Store.Current (Asset) = Store.Not_Loaded
       then
@@ -160,6 +174,27 @@ package body Desktop_Wallpaper_Assets is
       end if;
    end Settle;
 
+   procedure Set_Clock
+     (Clock   : Desktop_Backdrop_Style.Procedural_Clock;
+      Active  : CuBit.Appearance.Preferences;
+      Changed : out Boolean)
+   is
+      Index : Catalog.Wallpaper_Count;
+      Result : Choice.Outcome;
+      Kind : Desktop_Backdrop_Style.Procedural_Kind := Desktop_Backdrop_Style.None;
+      Before, After : Desktop_Backdrop_Style.Procedural_Clock;
+   begin
+      Changed := False;
+      Choice.Choose (Active, Index, Result);
+      if Index /= Catalog.No_Wallpaper and then Index <= Catalog.Count then
+         Kind := Catalog.Procedural (Index);
+      end if;
+      Before := Desktop_Backdrop_Style.Effective_Clock (Kind, Current_Clock);
+      Current_Clock := Clock;
+      After := Desktop_Backdrop_Style.Effective_Clock (Kind, Current_Clock);
+      Changed := Kind /= Desktop_Backdrop_Style.None and then Before /= After;
+   end Set_Clock;
+
    procedure Prepare (Requested : CuBit.Appearance.Preferences) is
       Index : Catalog.Wallpaper_Count;
       Result : Choice.Outcome;
@@ -176,9 +211,12 @@ package body Desktop_Wallpaper_Assets is
       Choice.Choose (Requested, Index, Result);
       Prepare_Image (Index);
       --  An image that will not load falls back to the default wallpaper.
-      if Index /= Catalog.No_Wallpaper and then not Store.Ready (Index) then
+      if Index /= Catalog.No_Wallpaper and then Index <= Catalog.Count and then
+        Catalog.Procedural (Index) = Desktop_Backdrop_Style.None and then
+        not Store.Ready (Index)
+      then
          Prepare_Image (Catalog.Default_Wallpaper);
       end if;
-      Shown := Choice.Style_For (Requested, Choice.Shown_Index (Index));
+      Shown := Choice.Style_For (Requested, Choice.Shown_Index (Index), Current_Clock);
    end Resolve;
 end Desktop_Wallpaper_Assets;

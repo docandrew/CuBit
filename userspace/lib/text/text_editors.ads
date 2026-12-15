@@ -123,7 +123,7 @@ private
       Boxed : Boolean := False;       --  a character the font lacks, or an invalid byte
       Squiggle : Natural range 0 .. 3 := 0;   --  diagnostic severity + 1
    end record;
-   type Char_Array is array (Cell_Index) of Character;
+   type Code_Array is array (Cell_Index) of Unsigned_32;
    type Kind_Array is array (Cell_Index) of Text_Syntax.Token_Kind;
    type Flag_Array is array (Cell_Index) of Cell_Flags;
 
@@ -136,7 +136,7 @@ private
       Final : Boolean := True;            --  the line's last row
       Current : Boolean := False;         --  the primary cursor's line
       Cells : Natural := 0;
-      Chars : Char_Array;
+      Codes : Code_Array := [others => Character'Pos (' ')];
       Kinds : Kind_Array;
       Flags : Flag_Array;
       Caret_After : Boolean := False;     --  a caret after the last cell

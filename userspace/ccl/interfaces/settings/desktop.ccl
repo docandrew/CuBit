@@ -16,6 +16,7 @@
   (Setting "desktop.input.touchpad-sensitivity" Shape.Key Value.Text Class.Application_State "")
   (Setting "desktop.input.invert-scroll" Shape.Key Value.Text Class.Application_State "")
   (Setting "desktop.input.two-finger-scroll" Shape.Key Value.Text Class.Application_State "")
+  (Setting "desktop.input.keyboard-layout" Shape.Key Value.Text Class.Application_State "")
   (Setting "desktop.input.show-shortcut-hints" Shape.Key
     (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Input.SHORTCUT_HINTS_TYPE_SOURCE" "Shortcut_Hints"))
     Class.Application_State "CuBit.UI.Shortcut_Hint_Settings")
@@ -36,4 +37,8 @@
     Class.Declaration_Managed "Desktop_GPU_Power_Settings")
   (Setting "desktop.composition" Shape.Key
     (Value.Typed (CCL_Type "CCL.Interfaces.GPU_Power.COMPOSITION_TYPE_SOURCE" "Desktop_Composition"))
-    Class.Declaration_Managed "Desktop_Composition_Settings")])
+    Class.Declaration_Managed "Desktop_Composition_Settings")
+  # Admission-only allowlists for compositor layer roles (empty/absent = deny all).
+  (Setting "desktop.appearance.layers.overlays" Shape.Key Value.Text Class.Declaration_Managed "")
+  (Setting "desktop.appearance.layers.input-method" Shape.Key Value.Text Class.Declaration_Managed "")
+  (Setting "desktop.appearance.layers.assistive" Shape.Key Value.Text Class.Declaration_Managed "")])

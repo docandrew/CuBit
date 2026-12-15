@@ -165,10 +165,13 @@ const fn repertoire(_face: usize) -> usize {
     CHARACTERS + EXTENDED
 }
 
-/// The code a face draws for `code`: itself, or '?'.
+/// The code a face draws for `code`: printable ASCII, Windows-1252, or any
+/// valid Unicode scalar >= 0x100 (falling back to '?' at rasterize time if the
+/// font lacks the glyph).
 pub(crate) fn printable(face: usize, code: u32) -> u32 {
     if (FIRST_CODE..=LAST_CODE).contains(&code)
         || (extended(face) && (FIRST_EXTENDED..=LAST_EXTENDED).contains(&code) && char_of(code).is_some())
+        || (code >= 0x100 && char::from_u32(code).is_some())
     {
         code
     } else {
@@ -176,7 +179,8 @@ pub(crate) fn printable(face: usize, code: u32) -> u32 {
     }
 }
 
-/// The character of a printable code: ASCII, Windows-1252 above it.
+/// The character of a printable code: ASCII, Windows-1252 in 0x80..=0x9F, and
+/// direct Unicode scalars for 0xA0..=0xFF and >= 0x100.
 pub(crate) fn char_of(code: u32) -> Option<char> {
     match code {
         0x80..=0x9F => match WINDOWS_1252_HIGH[(code - 0x80) as usize] {
@@ -280,13 +284,30 @@ impl Cell {
     };
 }
 
-fn rasterize(face: usize, size: usize, code: u32, phase: u32, style: Style) -> Option<Cell> {
+/// Resolves `(effective_face, parsed_font, glyph_id)` for `ch`, falling back
+/// to the bundled `FACE_SANS` face when a secondary face (such as `FACE_MONO`,
+/// which omits Greek) lacks the glyph before falling back to `'?'`.
+pub(crate) fn resolve_glyph(face: usize, ch: char) -> Option<(usize, Face<'static>, GlyphId)> {
     let font = Face::parse(face_bytes(face)?, 0).ok()?;
+    if let Some(id) = font.glyph_index(ch) {
+        return Some((face, font, id));
+    }
+    if face != FACE_SANS as usize {
+        if let Ok(sans) = Face::parse(SANS, 0) {
+            if let Some(id) = sans.glyph_index(ch) {
+                return Some((FACE_SANS as usize, sans, id));
+            }
+        }
+    }
+    None
+}
+
+fn rasterize(face: usize, size: usize, code: u32, phase: u32, style: Style) -> Option<Cell> {
+    let (eff_face, font, id) = resolve_glyph(face, char_of(code)?)?;
     let em = BASE_EM * size_scale(size);
     let ratio = em / f32::from(font.units_per_em());
-    let id = font.glyph_index(char_of(code)?)?;
     let advance = libm::roundf(f32::from(font.glyph_hor_advance(id)?) * ratio * PEN_UNIT) as u32;
-    let (baseline, height) = line_box(face, &font, em);
+    let (baseline, height) = line_box(eff_face, &font, em);
     let mut cell = Cell { advance: advance.max(1), height, baseline: baseline as u32, ..Cell::EMPTY };
     let shift = ORIGIN as f32 + phase as f32 / PHASES as f32;
     let zones = zones(&font, ratio, style.hinted);
@@ -344,11 +365,69 @@ const fn face_base(face: usize) -> usize {
 const CACHE_ENTRIES: usize = face_base(FACES);
 static CACHE: [Entry; CACHE_ENTRIES] = [const { Entry::new() }; CACHE_ENTRIES];
 
+// Bounded lock-free open-addressed cache for Unicode scalars >= 0x100
+// (Latin Extended-A/B, Greek, Cyrillic, Currency, Math, Arrows, etc.).
+const UNICODE_SLOTS: usize = 512;
+const UNICODE_PROBE_LIMIT: usize = 32;
+struct UnicodeEntry {
+    key: core::sync::atomic::AtomicU64,
+    cell: AtomicUsize,
+}
+impl UnicodeEntry {
+    const fn new() -> Self {
+        Self {
+            key: core::sync::atomic::AtomicU64::new(0),
+            cell: AtomicUsize::new(EMPTY),
+        }
+    }
+}
+static UNICODE_CACHE: [UnicodeEntry; UNICODE_SLOTS] = [const { UnicodeEntry::new() }; UNICODE_SLOTS];
+
+fn unicode_key(face: usize, size: usize, phase: u32, code: u32) -> u64 {
+    ((face as u64) << 32) | ((size as u64) << 28) | ((phase as u64) << 24) | (code as u64) | (1u64 << 63)
+}
+
+fn lookup_unicode_glyph(face: usize, size: u32, code: u32, phase: u32) -> *const Cell {
+    let key = unicode_key(face, size as usize, phase, code);
+    let mut h = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 55) as usize;
+    for _ in 0..UNICODE_PROBE_LIMIT {
+        let slot = &UNICODE_CACHE[h & (UNICODE_SLOTS - 1)];
+        let k = slot.key.load(Ordering::Acquire);
+        if k == key {
+            loop {
+                match slot.cell.load(Ordering::Acquire) {
+                    EMPTY | BUILDING => core::hint::spin_loop(),
+                    FAILED => return fallback(face, size, code, phase),
+                    address => return address as *const Cell,
+                }
+            }
+        }
+        if k == 0 && slot.key.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            if face_bytes(face).is_none() {
+                slot.key.store(0, Ordering::Release);
+                return ptr::null();
+            }
+            slot.cell.store(BUILDING, Ordering::Release);
+            match rasterize(face, size as usize, code, phase, STYLE) {
+                Some(cell) => {
+                    let address = Box::into_raw(Box::new(cell)) as usize;
+                    slot.cell.store(address, Ordering::Release);
+                    return address as *const Cell;
+                }
+                None => {
+                    slot.cell.store(FAILED, Ordering::Release);
+                    return fallback(face, size, code, phase);
+                }
+            }
+        }
+        h = h.wrapping_add(1);
+    }
+    fallback(face, size, code, phase)
+}
+
 /// Returns a permanent, read-only cell, or null for unsupported
-/// face/size/phase or an unregistered face. Unknown characters map to '?',
-/// and so does a glyph too large for the cell (a few wide Windows-1252
-/// signs, per mille or the trade mark, at twice the em); UTF-8 shaping is
-/// separate.
+/// face/size/phase or an unregistered face. Supports ASCII, Windows-1252, and
+/// Unicode scalars >= 0x100 directly from the bundled TrueType fonts.
 #[unsafe(no_mangle)]
 pub extern "C" fn cubit_font_glyph(face: u32, size: u32, code: u32, phase: u32) -> *const Cell {
     if face as usize >= FACES || size as usize >= SIZES || phase >= PHASES {
@@ -356,6 +435,9 @@ pub extern "C" fn cubit_font_glyph(face: u32, size: u32, code: u32, phase: u32) 
     }
     let face = face as usize;
     let code = printable(face, code);
+    if code >= 0x100 {
+        return lookup_unicode_glyph(face, size, code, phase);
+    }
     let index = face_base(face) + (size as usize * PHASES as usize + phase as usize) * repertoire(face) + slot_of(code);
     let entry = &CACHE[index];
     loop {
@@ -382,6 +464,43 @@ pub extern "C" fn cubit_font_glyph(face: u32, size: u32, code: u32, phase: u32) 
             FAILED => return fallback(face, size, code, phase),
             address => return address as *const Cell,
         }
+    }
+}
+
+/// Unhinted advance of any Unicode scalar at BASE_EM in 1/64 pixel.
+/// Falls back to '?' advance if the face lacks a glyph for `code`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cubit_font_advance(face: u32, code: u32) -> u32 {
+    if face as usize >= FACES {
+        return 0;
+    }
+    let f = face as usize;
+    let code = printable(f, code);
+    if code <= LAST_EXTENDED {
+        let layout_ptr = cubit_font_layout(face);
+        if layout_ptr.is_null() {
+            return 0;
+        }
+        // SAFETY: cubit_font_layout returns a permanently published &'static Layout.
+        let layout = unsafe { &*layout_ptr };
+        return if code <= LAST_CODE {
+            layout.advance[(code - FIRST_CODE) as usize]
+        } else {
+            layout.extended_advance[(code - FIRST_EXTENDED) as usize]
+        };
+    }
+    if let Some((_, font, gid)) = char_of(code).and_then(|c| resolve_glyph(f, c)) {
+        let ratio = BASE_EM / f32::from(font.units_per_em());
+        if let Some(units) = font.glyph_hor_advance(gid) {
+            return (libm::roundf(f32::from(units) * ratio * PEN_UNIT) as u32).max(1);
+        }
+    }
+    let Some(bytes) = face_bytes(f) else { return 0 };
+    let Ok(font) = Face::parse(bytes, 0) else { return 0 };
+    let ratio = BASE_EM / f32::from(font.units_per_em());
+    match font.glyph_index('?').and_then(|gid| font.glyph_hor_advance(gid)) {
+        Some(units) => (libm::roundf(f32::from(units) * ratio * PEN_UNIT) as u32).max(1),
+        None => 0,
     }
 }
 
@@ -1026,5 +1145,45 @@ mod bundled_face_tests {
             assert_eq!(Some(face.bytes()), face_bytes(number as usize));
             assert!(Face::parse(face.bytes(), 0).is_ok());
         }
+    }
+
+    #[test]
+    fn unicode_greek_cyrillic_latin_ext_and_currency() {
+        // Bundled IBM Plex Sans/Mono natively include Latin-1, Latin Ext-A,
+        // Greek, Cyrillic, and Currency blocks.
+        let samples = ['ñ', 'é', '€', 'ł', 'č', 'Ω', 'Ж', 'Я', '₽', '→'];
+        for ch in samples {
+            let cp = ch as u32;
+            let cell = cubit_font_glyph(FACE_SANS, SIZE_NORMAL, cp, 0);
+            assert!(!cell.is_null(), "missing Sans glyph for U+{cp:04X}");
+            let c = unsafe { &*cell };
+            assert!(c.ink_width > 0 && c.advance > 0, "empty Sans glyph for U+{cp:04X}");
+            let adv = cubit_font_advance(FACE_SANS, cp);
+            assert!(adv > 0, "zero Sans advance for U+{cp:04X}");
+        }
+        // Verify HiDPI 2x density mask rasterizes Cyrillic & Greek natively.
+        for ch in ['ñ', '€', 'Ω', 'Ж'] {
+            let mut buf = [0u8; 64 * 42 * 4];
+            let req = RasterRequest {
+                face: FACE_SANS,
+                code: ch as u32,
+                em_numerator: BASE_EM_PX * 2,
+                em_denominator: 1,
+                width: 64,
+                height: 42,
+                pitch: 64,
+                capacity: buf.len() as u32,
+                phases: 4,
+            };
+            let mut m = RasterMetrics { advance: 0, height: 0 };
+            assert_eq!(unsafe { cubit_font_raster_mask(&req, buf.as_mut_ptr(), &mut m) }, 0);
+            assert!(m.advance > 0);
+            assert!(buf.iter().any(|&p| p > 0), "blank 2x mask for {ch}");
+        }
+        // Verify FACE_MONO falls back cleanly to FACE_SANS for Greek (omitted by IBM Plex Mono)
+        // rather than rendering '?'.
+        let mono_q = unsafe { &*cubit_font_glyph(FACE_MONO, SIZE_NORMAL, '?' as u32, 0) };
+        let mono_omega = unsafe { &*cubit_font_glyph(FACE_MONO, SIZE_NORMAL, 'Ω' as u32, 0) };
+        assert_ne!(mono_q.alpha, mono_omega.alpha, "FACE_MONO Ω should fall back to Sans, not '?'");
     }
 }

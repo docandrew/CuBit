@@ -9,7 +9,8 @@ project Install_Wizard_Tests is
       "cubit.ads",
       "cubit-device_identities.ads", "cubit-device_identities.adb",
       "cubit-disk_install.ads", "cubit-disk_install.adb",
-      "cubit-installer_protocol.ads", "cubit-installer_protocol.adb");
+      "cubit-installer_protocol.ads", "cubit-installer_protocol.adb",
+      "cubit-locale.ads", "cubit-locale.adb");
    for Object_Dir use "build";
    for Exec_Dir use "build";
    for Main use ("test_install_wizard.adb");

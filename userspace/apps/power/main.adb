@@ -26,12 +26,14 @@ with CuBit.Process_Calls;
 with CuBit.Settings;
 with CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Boxes;
+with CuBit.UI.Boxes.Render;
 with CuBit.UI.Clipboard;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
 with CuBit.UI.Power_Topology;
 with CuBit.UI.State;
-with CuBit.UI.Widgets;
+with CuBit.UI.Status_Lines;
 with CuBit.UI_Metrics;
 with Clipboard_Chords;
 with Clipboard_Text;
@@ -45,6 +47,10 @@ procedure Main is
    package PT    renames CuBit.UI.Power_Topology;
    package Model renames Power_App_Model;
    package Keys  renames CuBit.Keys;
+   package M     renames CuBit.UI_Metrics;
+   package B     renames CuBit.UI.Boxes;
+   package BR    renames CuBit.UI.Boxes.Render;
+   package SL    renames CuBit.UI.Status_Lines;
    use type PS.Supply, PS.Flag, PS.Freshness,
             PS.Runtime_Kind, PS.Transfer_Reason, CP.ABI.CPU_Profile, CP.Megahertz,
             CP.Reply_Status, PT.Node_Kind, CuBit.Settings.Outcome, CuBit.Settings.Change_Outcome,
@@ -61,12 +67,20 @@ procedure Main is
    CONTROL_PROF_PERF     : constant CuBit.UI.Controls.Control_ID := 4;
    CONTROL_CHK_AUTO_EFF  : constant CuBit.UI.Controls.Control_ID := 5;
    CONTROL_CHK_SHUTDOWN  : constant CuBit.UI.Controls.Control_ID := 6;
+   CONTROL_SPLIT         : constant CuBit.UI.Controls.Control_ID := 7;
+   CONTROL_DETAIL_SCROLL : constant CuBit.UI.Controls.Control_ID := 8;
+   LAYOUT_TOPO_AREA      : constant B.Widget_Id := 9;
    CONTROL_THRESH_FIRST  : constant CuBit.UI.Controls.Control_ID := 10;
    CONTROL_APPLY_POLICY  : constant CuBit.UI.Controls.Control_ID := 20;
    CONTROL_REVERT_POLICY : constant CuBit.UI.Controls.Control_ID := 21;
+   LAYOUT_STATUS_BAR     : constant B.Widget_Id := 22;
    CONTROL_EFF_FIRST     : constant CuBit.UI.Controls.Control_ID := 30;
    CONTROL_REST_FIRST    : constant CuBit.UI.Controls.Control_ID := 40;
    CONTROL_NODE_FIRST    : constant CuBit.UI.Controls.Control_ID := 100;
+
+   Layout : B.Tree (Capacity => 128, Text_Capacity => 3_072);
+   Split_Pos     : Natural := 500;
+   Detail_Scroll : Natural := 0;
 
    type Natural_List is array (Positive range <>) of Natural;
    THRESHOLDS      : constant array (1 .. 5) of Positive := [5, 10, 15, 20, 25];
@@ -546,254 +560,220 @@ procedure Main is
    ---------------------------------------------------------------------------
    --  Rendering
    ---------------------------------------------------------------------------
-   procedure Draw_Details_Pane
-     (C      : CuBit.UI.Canvas;
-      Bounds : CuBit.UI.Rect;
-      Colors : CuBit.UI.Theme)
-   is
-      Content : CuBit.UI.Rect;
-      Row_H   : constant Natural := CuBit.UI_Metrics.Compact_Row_Height;
-      Y       : Natural;
-
+   procedure Build_Details_Section is
       procedure Row (Key, Value : String; Muted : Boolean := False) is
       begin
          Clipboard_Text.Append (Details_Text, Key & ": " & Value & LF);
-         if Y + Row_H <= Content.y + Content.h then
-            CuBit.UI.Widgets.Key_Value
-              (C, (x => Content.x, y => Y, w => Content.w, h => Row_H),
-               Colors, Key, Value, mutedValue => Muted);
-            Y := Y + Row_H + 2;
-         end if;
+         B.Add_Key_Value (Layout, Key, Value, Muted => Muted);
       end Row;
    begin
       Clipboard_Text.Clear (Details_Text);
-      CuBit.UI.Widgets.Group_Box (C, Bounds, Colors, "Selected Node Details", Content, 10);
-      Y := Content.y;
-
-      if Selected_Node = 0 or else Selected_Node > Graph.Node_Total then
-         Row ("Selection", "None", Muted => True);
-         return;
-      end if;
-
-      declare
-         Node : constant PT.Topology_Node := Graph.Nodes (Selected_Node);
-      begin
-         if Node.Kind = PT.Host or else Node.Source_Index = 0
-           or else Node.Source_Index > Source_Count
-         then
-            Row ("Node", "This Machine");
-            Row ("Power supply", Model.Supply_Name (Summary.Runs_On));
-            Row ("Reported sources", Model.Format_Natural (Natural (Source_Count)));
-            if Perf_Available then
-               Row ("Active profile", Model.Profile_Label (Perf_Info.Profile));
-               Row ("Effective speed",
-                    (if Perf_Info.Effective_MHz > 0
-                     then Model.Format_Natural (Natural (Perf_Info.Effective_MHz)) & " MHz"
-                     else "--"));
-               if Perf_Info.Min_MHz > 0 and then Perf_Info.Max_MHz > 0 then
-                  Row ("Frequency range",
-                       Model.Format_Natural (Natural (Perf_Info.Min_MHz)) & " - " &
-                       Model.Format_Natural (Natural (Perf_Info.Max_MHz)) & " MHz (base " &
-                       Model.Format_Natural (Natural (Perf_Info.Base_MHz)) & ")");
-               end if;
-               Row ("Intel HWP",
-                    (if Perf_Info.HWP_Active then "Active"
-                     elsif Perf_Info.HWP_Supported then "Supported (inactive)"
-                     else "Unavailable"),
-                    Muted => not Perf_Info.HWP_Active);
-               Row ("Turbo boost",
-                    (if not Perf_Info.Turbo_Supported then "Not supported"
-                     elsif Perf_Info.Turbo_Enabled then "Enabled"
-                     else "Disabled"));
-               Row ("Online CPUs", Model.Format_Natural (Natural (Perf_Info.Online_CPUs)));
+      B.Begin_Section (Layout, "Selected Node Details", Padding => 10, Height_Growth => B.Fill);
+         B.Begin_Scroll (Layout, CONTROL_DETAIL_SCROLL, Scroll_Y => Detail_Scroll,
+                         Padding => 0, Spacing => M.Space_XS);
+            if Selected_Node = 0 or else Selected_Node > Graph.Node_Total then
+               Row ("Selection", "None", Muted => True);
             else
-               Row ("CPU telemetry", "Unavailable", Muted => True);
+               declare
+                  Node : constant PT.Topology_Node := Graph.Nodes (Selected_Node);
+               begin
+                  if Node.Kind = PT.Host or else Node.Source_Index = 0
+                    or else Node.Source_Index > Source_Count
+                  then
+                     Row ("Node", "This Machine");
+                     Row ("Power supply", Model.Supply_Name (Summary.Runs_On));
+                     Row ("Reported sources", Model.Format_Natural (Natural (Source_Count)));
+                     if Perf_Available then
+                        Row ("Active profile", Model.Profile_Label (Perf_Info.Profile));
+                        Row ("Effective speed",
+                             (if Perf_Info.Effective_MHz > 0
+                              then Model.Format_Natural (Natural (Perf_Info.Effective_MHz)) & " MHz"
+                              else "--"));
+                        if Perf_Info.Min_MHz > 0 and then Perf_Info.Max_MHz > 0 then
+                           Row ("Frequency range",
+                                Model.Format_Natural (Natural (Perf_Info.Min_MHz)) & " - " &
+                                Model.Format_Natural (Natural (Perf_Info.Max_MHz)) & " MHz (base " &
+                                Model.Format_Natural (Natural (Perf_Info.Base_MHz)) & ")");
+                        end if;
+                        Row ("Intel HWP",
+                             (if Perf_Info.HWP_Active then "Active"
+                              elsif Perf_Info.HWP_Supported then "Supported (inactive)"
+                              else "Unavailable"),
+                             Muted => not Perf_Info.HWP_Active);
+                        Row ("Turbo boost",
+                             (if not Perf_Info.Turbo_Supported then "Not supported"
+                              elsif Perf_Info.Turbo_Enabled then "Enabled"
+                              else "Disabled"));
+                        Row ("Online CPUs", Model.Format_Natural (Natural (Perf_Info.Online_CPUs)));
+                     else
+                        Row ("CPU telemetry", "Unavailable", Muted => True);
+                     end if;
+                     B.Add_Separator (Layout);
+                     Row ("Auto-Efficiency",
+                          (if Saved_Auto_Eff
+                           then "Efficiency <= " & Model.Format_Natural (Saved_Eff_Threshold) &
+                                "%, Preferred >= " & Model.Format_Natural (Saved_Restore_Threshold) & "%"
+                           else "Disabled (manual)"));
+                     Row ("Low-power guard",
+                          (if Saved_Prot_Enabled
+                           then "Enabled (shutdown at " & Model.Format_Natural (Saved_Low_Threshold) & "%)"
+                           else "Disabled"));
+                  else
+                     declare
+                        S : constant PS.Source := Sources (Node.Source_Index);
+                     begin
+                        Row ("Name", PS.Image (S.Name));
+                        Row ("Kind", Model.Source_Kind_Name (S.Kind));
+                        Row ("State", Model.Source_State_Name (S.State));
+                        if S.Charge.Known then Row ("Charge", Model.Format_Percent (S.Charge)); end if;
+                        if S.Left.Kind /= PS.Unknown then Row ("Time remaining", Model.Format_Runtime (S.Left)); end if;
+                        if S.Rate.Known then Row ("Power rate", Model.Format_Watts (S.Rate)); end if;
+                        if S.Voltage.Known then Row ("Voltage", Model.Format_Volts (S.Voltage)); end if;
+                        if S.Energy_Now.Known or else S.Energy_Full.Known then
+                           Row ("Energy",
+                                Model.Format_Watt_Hours (S.Energy_Now) & " / " &
+                                Model.Format_Watt_Hours (S.Energy_Full));
+                        end if;
+                        if S.Energy_Full.Known and then S.Energy_Design.Known then
+                           Row ("Battery health", Model.Format_Health (S.Energy_Full, S.Energy_Design));
+                        end if;
+                        if S.Load.Known then Row ("Output load", Model.Format_Percent (S.Load)); end if;
+                        if S.Input_Voltage.Known or else S.Output_Voltage.Known then
+                           Row ("Line voltage",
+                                Model.Format_Volts (S.Input_Voltage) & " -> " &
+                                Model.Format_Volts (S.Output_Voltage));
+                        end if;
+                        if S.Transfer /= PS.Unknown then Row ("Last transfer", Model.Transfer_Name (S.Transfer)); end if;
+                        Row ("Conditions", Model.Format_Conditions (S.Condition));
+                        Row ("Freshness", Model.Freshness_Name (S.Fresh), Muted => S.Fresh /= PS.Fresh);
+                     end;
+                  end if;
+               end;
             end if;
-            Row ("Auto-Efficiency",
-                 (if Saved_Auto_Eff
-                  then "Efficiency <= " & Model.Format_Natural (Saved_Eff_Threshold) &
-                       "%, Preferred >= " & Model.Format_Natural (Saved_Restore_Threshold) & "%"
-                  else "Disabled (manual)"));
-            Row ("Low-power guard",
-                 (if Saved_Prot_Enabled
-                  then "Enabled (shutdown at " & Model.Format_Natural (Saved_Low_Threshold) & "%)"
-                  else "Disabled"));
-         else
-            declare
-               S : constant PS.Source := Sources (Node.Source_Index);
-            begin
-               Row ("Name", PS.Image (S.Name));
-               Row ("Kind", Model.Source_Kind_Name (S.Kind));
-               Row ("State", Model.Source_State_Name (S.State));
-               if S.Charge.Known then
-                  Row ("Charge", Model.Format_Percent (S.Charge));
-               end if;
-               if S.Left.Kind /= PS.Unknown then
-                  Row ("Time remaining", Model.Format_Runtime (S.Left));
-               end if;
-               if S.Rate.Known then
-                  Row ("Power rate", Model.Format_Watts (S.Rate));
-               end if;
-               if S.Voltage.Known then
-                  Row ("Voltage", Model.Format_Volts (S.Voltage));
-               end if;
-               if S.Energy_Now.Known or else S.Energy_Full.Known then
-                  Row ("Energy",
-                       Model.Format_Watt_Hours (S.Energy_Now) & " / " &
-                       Model.Format_Watt_Hours (S.Energy_Full));
-               end if;
-               if S.Energy_Full.Known and then S.Energy_Design.Known then
-                  Row ("Battery health", Model.Format_Health (S.Energy_Full, S.Energy_Design));
-               end if;
-               if S.Load.Known then
-                  Row ("Output load", Model.Format_Percent (S.Load));
-               end if;
-               if S.Input_Voltage.Known or else S.Output_Voltage.Known then
-                  Row ("Line voltage",
-                       Model.Format_Volts (S.Input_Voltage) & " -> " &
-                       Model.Format_Volts (S.Output_Voltage));
-               end if;
-               if S.Transfer /= PS.Unknown then
-                  Row ("Last transfer", Model.Transfer_Name (S.Transfer));
-               end if;
-               Row ("Conditions", Model.Format_Conditions (S.Condition));
-               Row ("Freshness", Model.Freshness_Name (S.Fresh),
-                    Muted => S.Fresh /= PS.Fresh);
-            end;
-         end if;
-      end;
-   end Draw_Details_Pane;
+         B.End_Box (Layout);
+      B.End_Box (Layout);
+   end Build_Details_Section;
 
    procedure Render (Win_Arg : in out CuBit.UI.App.Window; Damage : CuBit.UI.Rect) is
       Colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       Full   : constant CuBit.UI.Rect := CuBit.UI.App.Full_Rect (Win_Arg);
       C      : constant CuBit.UI.Canvas :=
         CuBit.UI.With_Repair_Clip (CuBit.UI.App.Canvas (Win_Arg), Damage);
-
-      Pad        : constant Natural := CuBit.UI_Metrics.Space_M;
-      Toolbar_H  : constant Natural := 40;
-      Status_H   : constant Natural := CuBit.UI_Metrics.Compact_Row_Height;
-      Prof_Box_H : constant Natural := 74;
-      Prot_Box_H : constant Natural := 188;
-      Row_H      : constant Natural := CuBit.UI_Metrics.Control_Height;
-
-      Toolbar_R  : constant CuBit.UI.Rect := (x => 0, y => 0, w => Full.w, h => Toolbar_H);
-      Status_R   : constant CuBit.UI.Rect :=
-        (x => 0,
-         y => (if Full.h > Status_H then Full.h - Status_H else 0),
-         w => Full.w,
-         h => Status_H);
-
-      Body_Y     : constant Natural := Toolbar_H + Pad;
-      Body_H     : constant Natural :=
-        (if Full.h > Toolbar_H + Status_H + 2 * Pad
-         then Full.h - Toolbar_H - Status_H - 2 * Pad
-         else 0);
-      Body_W     : constant Natural := (if Full.w > 2 * Pad then Full.w - 2 * Pad else 0);
-
-      Prof_Box_R : constant CuBit.UI.Rect := (x => Pad, y => Body_Y, w => Body_W, h => Prof_Box_H);
-      Prot_Box_Y : constant Natural :=
-        (if Body_Y + Body_H > Prot_Box_H then Body_Y + Body_H - Prot_Box_H else Body_Y + Prof_Box_H + Pad);
-      Prot_Box_R : constant CuBit.UI.Rect := (x => Pad, y => Prot_Box_Y, w => Body_W, h => Prot_Box_H);
-
-      Mid_Y      : constant Natural := Prof_Box_R.y + Prof_Box_R.h + Pad;
-      Mid_H      : constant Natural :=
-        (if Prot_Box_R.y > Mid_Y + Pad then Prot_Box_R.y - Mid_Y - Pad else 120);
-      Topo_W     : constant Natural := (Body_W * 58) / 100;
-      Detail_X   : constant Natural := Pad + Topo_W + Pad;
-      Detail_W   : constant Natural :=
-        (if Body_W > Topo_W + Pad then Body_W - Topo_W - Pad else 0);
-
-      Topo_Box_R   : constant CuBit.UI.Rect := (x => Pad, y => Mid_Y, w => Topo_W, h => Mid_H);
-      Detail_Box_R : constant CuBit.UI.Rect := (x => Detail_X, y => Mid_Y, w => Detail_W, h => Mid_H);
-
-      Res        : CuBit.UI.Widget_Result;
-      Prof_In    : CuBit.UI.Rect;
-      Topo_In    : CuBit.UI.Rect;
-      Prot_In    : CuBit.UI.Rect;
-      Prev_Prof  : constant Natural := Profile_Choice;
-      Prev_Auto  : constant Boolean := Auto_Eff_On_Battery;
-      Prev_Eff   : constant Natural := Eff_Threshold_Choice;
-      Prev_Rest  : constant Natural := Restore_Threshold_Choice;
-      Prev_Prot  : constant Boolean := Protection_Enabled;
-      Prev_Low   : constant Natural := Low_Threshold_Choice;
+      Badge_Tone : constant B.Badge_Tone :=
+        (if Summary.Low = PS.Set then B.Badge_Danger
+         elsif Summary.Runs_On = PS.Mains then B.Badge_Good
+         else B.Badge_Neutral);
+      Badge_Label : constant String :=
+        (if Summary.Low = PS.Set then "Low Battery"
+         elsif Summary.Runs_On = PS.Battery then "On Battery"
+         elsif Summary.Runs_On = PS.Mains then "Plugged In"
+         elsif not Sources_Available then "Sources Unavailable"
+         else "AC Power");
+      Hint_Text : constant String :=
+        (if not Perf_Available then "Power profile unavailable"
+         elsif Perf_Info.HWP_Active then "Hardware power control active"
+         else "Preference saved");
+      Topo_In : CuBit.UI.Rect;
+      Ignored_Sync : Boolean;
    begin
+      CuBit.UI.State.Begin_Frame (UI);
+      Ignored_Sync := BR.Pull_Value (Controls, CONTROL_SPLIT, Split_Pos);
+      Ignored_Sync := BR.Pull_Value (Controls, CONTROL_DETAIL_SCROLL, Detail_Scroll);
       CuBit.UI.Controls.Clear (Controls);
       CuBit.UI.Fill_Rect (C, Full, Colors.face);
 
-      --  1. Top Toolbar: Supply badge and live CPU summary.
-      CuBit.UI.Widgets.Toolbar (C, Toolbar_R, Colors);
-      declare
-         Badge_Style : constant CuBit.UI.Widgets.Badge_Style :=
-           (if Summary.Low = PS.Set then CuBit.UI.Widgets.Badge_Danger
-            elsif Summary.Runs_On = PS.Mains then CuBit.UI.Widgets.Badge_Good
-            else CuBit.UI.Widgets.Badge_Neutral);
-         Badge_Label : constant String :=
-           (if Summary.Low = PS.Set then "Low Battery"
-            elsif Summary.Runs_On = PS.Battery then "On Battery"
-            elsif Summary.Runs_On = PS.Mains then "Plugged In"
-            elsif not Sources_Available then "Sources Unavailable"
-            else "AC Power");
-         Badge_W  : constant Natural := Natural'Max (96, CuBit.UI.UI_Text_Width (Badge_Label) + 18);
-         Banner_X : constant Natural := Pad + Badge_W + 12;
-         Banner_W : constant Natural := (if Full.w > Banner_X + Pad then Full.w - Banner_X - Pad else 0);
-      begin
-         CuBit.UI.Widgets.Badge
-           (C, (x => Pad, y => 8, w => Badge_W, h => 24), Colors, Badge_Label, Badge_Style);
-         if Banner_W > 0 then
-            CuBit.UI.Widgets.Label
-              (C, (x => Banner_X, y => 8, w => Banner_W, h => 24),
-               Colors, Model.Format_CPU_Banner (Perf_Info, Perf_Available));
-         end if;
-      end;
+      B.Clear (Layout);
+      B.Begin_App_Shell (Layout, Margin => M.Space_M, Spacing => M.Space_M);
+         --  1. Top Toolbar: Supply badge and live CPU summary.
+         B.Begin_Toolbar (Layout);
+            B.Add_Badge (Layout, Badge_Label, Badge_Tone);
+            B.Add_Label (Layout, Model.Format_CPU_Banner (Perf_Info, Perf_Available),
+                         B.Body_Text, Fill => True);
+         B.End_Box (Layout);
 
-      --  2. Preferred CPU Performance Profile Group_Box.
-      CuBit.UI.Widgets.Group_Box
-        (C, Prof_Box_R, Colors, "Preferred CPU Performance Profile", Prof_In, 10);
-      declare
-         Radio_W : constant Natural := 124;
-         RX      : Natural := Prof_In.x;
-         RY      : constant Natural := Prof_In.y + 4;
-         Info_X  : constant Natural := Prof_In.x + 3 * (Radio_W + 8) + 8;
-         Info_W  : constant Natural :=
-           (if Prof_In.x + Prof_In.w > Info_X then Prof_In.x + Prof_In.w - Info_X else 0);
-      begin
-         CuBit.UI.Widgets.Radio_Button
-           (C, UI, Controls, CONTROL_PROF_EFF,
-            (x => RX, y => RY, w => Radio_W, h => 24),
-            Prof_Box_R, Colors, "Efficiency", 0, Profile_Choice, Res);
-         RX := RX + Radio_W + 8;
-         CuBit.UI.Widgets.Radio_Button
-           (C, UI, Controls, CONTROL_PROF_BAL,
-            (x => RX, y => RY, w => Radio_W, h => 24),
-            Prof_Box_R, Colors, "Balanced", 1, Profile_Choice, Res);
-         RX := RX + Radio_W + 8;
-         CuBit.UI.Widgets.Radio_Button
-           (C, UI, Controls, CONTROL_PROF_PERF,
-            (x => RX, y => RY, w => Radio_W, h => 24),
-            Prof_Box_R, Colors, "Performance", 2, Profile_Choice, Res);
+         --  2. Preferred CPU Performance Profile Section.
+         B.Begin_Section (Layout, "Preferred CPU Performance Profile", Padding => 10);
+            B.Begin_Row (Layout, Spacing => M.Space_L, Width_Growth => B.Fill);
+               B.Add_Radio (Layout, "Efficiency", Profile_Choice = 0, CONTROL_PROF_EFF);
+               B.Add_Radio (Layout, "Balanced", Profile_Choice = 1, CONTROL_PROF_BAL);
+               B.Add_Radio (Layout, "Performance", Profile_Choice = 2, CONTROL_PROF_PERF);
+               B.Add_Glue (Layout);
+               B.Add_Label (Layout, Hint_Text, B.Muted_Text);
+            B.End_Box (Layout);
+         B.End_Box (Layout);
 
-         if Info_W > 0 then
-            declare
-               Hint_Text : constant String :=
-                 (if not Perf_Available then "Power profile unavailable"
-                  elsif Perf_Info.HWP_Active then "Hardware power control active"
-                  else "Preference saved");
-            begin
-               CuBit.UI.Widgets.Label
-                 (C, (x => Info_X, y => RY, w => Info_W, h => 24),
-                  Colors, Hint_Text, muted => True);
-            end;
-         end if;
-      end;
+         --  3. Resizable Power Topology Graph + Scrollable Node Details.
+         B.Begin_Split (Layout, CONTROL_SPLIT, Position => Split_Pos,
+                        Min_First => 260, Min_Second => 240, Divider_Size => 7);
+            B.Begin_Section (Layout, "Power Topology", Padding => 10, Height_Growth => B.Fill);
+               B.Add_Block (Layout, LAYOUT_TOPO_AREA, B.Expand_Hint (Minimum => 180),
+                            B.Expand_Hint (Minimum => 120));
+            B.End_Box (Layout);
+            Build_Details_Section;
+         B.End_Box (Layout);
 
-      --  Defer profile IPC out of Render; On_Deadline fires immediately.
-      if Profile_Choice /= Prev_Prof then
-         Pending_Profile_Apply := True;
-      end if;
+         --  4. Automatic Efficiency & Low-Power Protection Policy Panel.
+         B.Begin_Section (Layout, "Automatic Efficiency & Low-Power Protection",
+                          Padding => 10, Spacing => M.Space_XS);
+            B.Add_Checkbox (Layout,
+                            "Automatically switch to Efficiency on battery and restore when charged",
+                            Auto_Eff_On_Battery, CONTROL_CHK_AUTO_EFF);
+            B.Begin_Row (Layout, Spacing => M.Space_M, Width_Growth => B.Fill);
+               B.Add_Gap (Layout, M.Indent);
+               B.Add_Label (Layout, "Switch to Efficiency at:",
+                            (if Auto_Eff_On_Battery then B.Body_Text else B.Muted_Text));
+               for I in EFF_THRESHOLDS'Range loop
+                  B.Add_Radio
+                    (Layout, Model.Format_Natural (EFF_THRESHOLDS (I)) & "%",
+                     Eff_Threshold_Choice = EFF_THRESHOLDS (I),
+                     CONTROL_EFF_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
+                     Enabled => Auto_Eff_On_Battery);
+               end loop;
+            B.End_Box (Layout);
+            B.Begin_Row (Layout, Spacing => M.Space_M, Width_Growth => B.Fill);
+               B.Add_Gap (Layout, M.Indent);
+               B.Add_Label (Layout, "Back to preferred profile at:",
+                            (if Auto_Eff_On_Battery then B.Body_Text else B.Muted_Text));
+               for I in REST_THRESHOLDS'Range loop
+                  B.Add_Radio
+                    (Layout, Model.Format_Natural (REST_THRESHOLDS (I)) & "%",
+                     Restore_Threshold_Choice = REST_THRESHOLDS (I),
+                     CONTROL_REST_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
+                     Enabled => Auto_Eff_On_Battery);
+               end loop;
+            B.End_Box (Layout);
+            B.Add_Separator (Layout);
+            B.Add_Checkbox (Layout,
+                            "Gracefully shut down when battery / UPS drops to critical threshold",
+                            Protection_Enabled, CONTROL_CHK_SHUTDOWN);
+            B.Begin_Row (Layout, Spacing => M.Space_M, Width_Growth => B.Fill);
+               B.Add_Gap (Layout, M.Indent);
+               B.Add_Label (Layout, "Critical threshold:",
+                            (if Protection_Enabled then B.Body_Text else B.Muted_Text));
+               for I in THRESHOLDS'Range loop
+                  B.Add_Radio
+                    (Layout, Model.Format_Natural (THRESHOLDS (I)) & "%",
+                     Low_Threshold_Choice = THRESHOLDS (I),
+                     CONTROL_THRESH_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
+                     Enabled => Protection_Enabled);
+               end loop;
+               B.Add_Glue (Layout);
+               B.Add_Button (Layout, "Revert", CONTROL_REVERT_POLICY);
+               B.Add_Button (Layout, (if Policy_Dirty then "Apply Policy*" else "Apply Policy"),
+                             CONTROL_APPLY_POLICY,
+                             Tone => (if Policy_Dirty then B.Button_Accent else B.Button_Normal));
+            B.End_Box (Layout);
+         B.End_Box (Layout);
 
-      --  3. Power Topology Graph + Selected Node Details.
-      CuBit.UI.Widgets.Group_Box (C, Topo_Box_R, Colors, "Power Topology", Topo_In, 10);
+         --  5. Status Bar.
+         B.Add_Status_Bar (Layout, LAYOUT_STATUS_BAR);
+      B.End_Box (Layout);
+
+      B.Arrange (Layout, Full);
+      BR.Clamp_Scroll (Layout, CONTROL_DETAIL_SCROLL, Detail_Scroll);
+      BR.Draw (C, UI, Controls, Layout, Colors, Full, Retained_Input => True);
+
+      Topo_In := B.Bounds (Layout, LAYOUT_TOPO_AREA);
       Last_Topo_Bounds := Topo_In;
       PT.Draw
         (C, Topo_In, Colors, Graph,
@@ -803,123 +783,17 @@ procedure Main is
          Rects    => Node_Rects);
       PT.Register_Controls (Controls, CONTROL_NODE_FIRST, Topo_In, Graph, Node_Rects);
 
-      Draw_Details_Pane (C, Detail_Box_R, Colors);
-
-      --  4. Automatic Efficiency & Low-Power Protection Policy Panel.
-      CuBit.UI.Widgets.Group_Box
-        (C, Prot_Box_R, Colors, "Automatic Efficiency & Low-Power Protection", Prot_In, 10);
       declare
-         Chk_Size : constant Natural := 18;
-         Y1       : constant Natural := Prot_In.y + 2;
-         Y2       : constant Natural := Y1 + 26;
-         Y3       : constant Natural := Y2 + 26;
-         Y4       : constant Natural := Y3 + 30;
-         Y5       : constant Natural := Y4 + 26;
-         Label_X  : constant Natural := Prot_In.x + Chk_Size + 8;
-         Apply_W  : constant Natural := CuBit.UI.Widgets.Button_Width ("Apply Policy*");
-         Rev_W    : constant Natural := CuBit.UI.Widgets.Button_Width ("Revert");
-         Btn_Y    : constant Natural := Prot_In.y + (if Prot_In.h > Row_H + 2 then Prot_In.h - Row_H else 0);
-         Apply_X  : constant Natural :=
-           (if Prot_In.x + Prot_In.w > Apply_W then Prot_In.x + Prot_In.w - Apply_W else Prot_In.x);
-         Rev_X    : constant Natural := (if Apply_X > Rev_W + 8 then Apply_X - Rev_W - 8 else Prot_In.x);
+         Hints : SL.Line;
       begin
-         CuBit.UI.Widgets.Checkbox
-           (C, UI, Controls, CONTROL_CHK_AUTO_EFF,
-            (x => Prot_In.x, y => Y1, w => Prot_In.w, h => 22),
-            Prot_Box_R, Colors, Auto_Eff_On_Battery, Res,
-            label => "Automatically switch to Efficiency on battery and restore when charged");
-
-         CuBit.UI.Widgets.Label
-           (C, (x => Label_X, y => Y2, w => 186, h => 22),
-            Colors, "Switch to Efficiency at:", muted => not Auto_Eff_On_Battery);
-         declare
-            TX : Natural := Label_X + 190;
-         begin
-            for I in EFF_THRESHOLDS'Range loop
-               CuBit.UI.Widgets.Radio_Button
-                 (C, UI, Controls,
-                  CONTROL_EFF_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
-                  (x => TX, y => Y2, w => 64, h => 22),
-                  Prot_Box_R, Colors,
-                  Model.Format_Natural (EFF_THRESHOLDS (I)) & "%",
-                  EFF_THRESHOLDS (I), Eff_Threshold_Choice, Res,
-                  enabled => Auto_Eff_On_Battery);
-               TX := TX + 66;
-            end loop;
-         end;
-
-         CuBit.UI.Widgets.Label
-           (C, (x => Label_X, y => Y3, w => 186, h => 22),
-            Colors, "Back to preferred profile at:", muted => not Auto_Eff_On_Battery);
-         declare
-            TX : Natural := Label_X + 190;
-         begin
-            for I in REST_THRESHOLDS'Range loop
-               CuBit.UI.Widgets.Radio_Button
-                 (C, UI, Controls,
-                  CONTROL_REST_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
-                  (x => TX, y => Y3, w => 64, h => 22),
-                  Prot_Box_R, Colors,
-                  Model.Format_Natural (REST_THRESHOLDS (I)) & "%",
-                  REST_THRESHOLDS (I), Restore_Threshold_Choice, Res,
-                  enabled => Auto_Eff_On_Battery);
-               TX := TX + 66;
-            end loop;
-         end;
-
-         CuBit.UI.Widgets.Checkbox
-           (C, UI, Controls, CONTROL_CHK_SHUTDOWN,
-            (x => Prot_In.x, y => Y4, w => Prot_In.w, h => 22),
-            Prot_Box_R, Colors, Protection_Enabled, Res,
-            label => "Gracefully shut down when battery / UPS drops to critical threshold");
-
-         CuBit.UI.Widgets.Label
-           (C, (x => Label_X, y => Y5, w => 122, h => 22),
-            Colors, "Critical threshold:", muted => not Protection_Enabled);
-
-         declare
-            TX : Natural := Label_X + 126;
-         begin
-            for I in THRESHOLDS'Range loop
-               CuBit.UI.Widgets.Radio_Button
-                 (C, UI, Controls,
-                  CONTROL_THRESH_FIRST + CuBit.UI.Controls.Control_ID (I - 1),
-                  (x => TX, y => Y5, w => 52, h => 22),
-                  Prot_Box_R, Colors,
-                  Model.Format_Natural (THRESHOLDS (I)) & "%",
-                  THRESHOLDS (I), Low_Threshold_Choice, Res,
-                  enabled => Protection_Enabled);
-               TX := TX + 54;
-            end loop;
-         end;
-
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CONTROL_REVERT_POLICY,
-            (x => Rev_X, y => Btn_Y, w => Rev_W, h => Row_H),
-            Prot_Box_R, Colors, "Revert", Res, retainedInput => True);
-         CuBit.UI.Widgets.Button
-           (C, UI, Controls, CONTROL_APPLY_POLICY,
-            (x => Apply_X, y => Btn_Y, w => Apply_W, h => Row_H),
-            Prot_Box_R, Colors,
-            (if Policy_Dirty then "Apply Policy*" else "Apply Policy"),
-            Res, retainedInput => True);
+         SL.Clear (Hints);
+         SL.Add_Hint (Hints, Keys."+" (Keys.Ctrl, Keys.C), "Copy details");
+         SL.Add_Hint (Hints, Keys."+" (Keys.F5), "Refresh");
+         if Policy_Dirty then
+            SL.Add_Hint (Hints, Keys."+" (Keys.Enter), "Apply policy");
+         end if;
+         SL.Draw (C, B.Bounds (Layout, LAYOUT_STATUS_BAR), Colors, Status_Text, Hints, "");
       end;
-
-      if Auto_Eff_On_Battery /= Prev_Auto
-        or else Eff_Threshold_Choice /= Prev_Eff
-        or else Restore_Threshold_Choice /= Prev_Rest
-        or else Protection_Enabled /= Prev_Prot
-        or else Low_Threshold_Choice /= Prev_Low
-      then
-         Policy_Dirty := True;
-         Set_Status ("Unsaved policy changes — click Apply Policy to save.");
-      end if;
-
-      --  5. Status Bar.
-      CuBit.UI.Draw_Status_Parts
-        (C, Status_R, Colors,
-         left  => Status_Text,
-         right => "");
 
       CuBit.UI.State.Finish_Frame (UI);
    end Render;
@@ -936,7 +810,10 @@ procedure Main is
       X, Y : Natural;
       Hit  : CuBit.UI.Controls.Control_ID;
    begin
-      if Event.kind = CuBit.UI.App.INPUT_KEY_DOWN
+      if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
+         Running := False;
+         return;
+      elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN
         and then CuBit.UI.Clipboard.Command_Of (Event.payload0, Event.payload1) = Clipboard_Chords.Copy_Command
       then
          declare
@@ -1036,27 +913,56 @@ procedure Main is
          X := Natural (Event.payload0 and 16#FFFF_FFFF#);
          Y := Natural (Shift_Right (Event.payload0, 32));
          Hit := CuBit.UI.Controls.Hit (Controls, X, Y);
-         if Hit = CONTROL_APPLY_POLICY and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
-            Save_Policy;
-            Refresh_Telemetry;
+         if Hit /= CuBit.UI.Controls.NO_CONTROL and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            if Hit = CONTROL_APPLY_POLICY then
+               Save_Policy;
+               Refresh_Telemetry;
+            elsif Hit = CONTROL_REVERT_POLICY then
+               Load_Config;
+               Set_Status ("Reverted policy to saved config.svc values.");
+            elsif Hit in CONTROL_PROF_EFF .. CONTROL_PROF_PERF then
+               Profile_Choice := Natural (Hit - CONTROL_PROF_EFF);
+               Pending_Profile_Apply := True;
+            elsif Hit = CONTROL_CHK_AUTO_EFF then
+               Auto_Eff_On_Battery := not Auto_Eff_On_Battery;
+               Policy_Dirty := True;
+               Set_Status ("Unsaved policy changes — click Apply Policy to save.");
+            elsif Hit = CONTROL_CHK_SHUTDOWN then
+               Protection_Enabled := not Protection_Enabled;
+               Policy_Dirty := True;
+               Set_Status ("Unsaved policy changes — click Apply Policy to save.");
+            elsif Hit >= CONTROL_EFF_FIRST
+              and then Hit < CONTROL_EFF_FIRST + EFF_THRESHOLDS'Length
+            then
+               Eff_Threshold_Choice := EFF_THRESHOLDS (Natural (Hit - CONTROL_EFF_FIRST) + 1);
+               Policy_Dirty := True;
+               Set_Status ("Unsaved policy changes — click Apply Policy to save.");
+            elsif Hit >= CONTROL_REST_FIRST
+              and then Hit < CONTROL_REST_FIRST + REST_THRESHOLDS'Length
+            then
+               Restore_Threshold_Choice := REST_THRESHOLDS (Natural (Hit - CONTROL_REST_FIRST) + 1);
+               Policy_Dirty := True;
+               Set_Status ("Unsaved policy changes — click Apply Policy to save.");
+            elsif Hit >= CONTROL_THRESH_FIRST
+              and then Hit < CONTROL_THRESH_FIRST + THRESHOLDS'Length
+            then
+               Low_Threshold_Choice := THRESHOLDS (Natural (Hit - CONTROL_THRESH_FIRST) + 1);
+               Policy_Dirty := True;
+               Set_Status ("Unsaved policy changes — click Apply Policy to save.");
+            elsif Hit >= CONTROL_NODE_FIRST
+              and then Hit < CONTROL_NODE_FIRST + CuBit.UI.Controls.Control_ID (PT.Maximum_Nodes)
+            then
+               declare
+                  Idx : constant Natural := Natural (Hit - CONTROL_NODE_FIRST) + 1;
+               begin
+                  if Idx <= Graph.Node_Total then
+                     Selected_Node := Idx;
+                     Detail_Scroll := 0;
+                     Topology_Focused := True;
+                  end if;
+               end;
+            end if;
             Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
-         elsif Hit = CONTROL_REVERT_POLICY and then CuBit.UI.Controls.Take_Activated (Controls, Hit) then
-            Load_Config;
-            Set_Status ("Reverted policy to saved config.svc values.");
-            Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
-         elsif Hit >= CONTROL_NODE_FIRST
-           and then Hit < CONTROL_NODE_FIRST + CuBit.UI.Controls.Control_ID (PT.Maximum_Nodes)
-           and then CuBit.UI.Controls.Take_Activated (Controls, Hit)
-         then
-            declare
-               Idx : constant Natural := Natural (Hit - CONTROL_NODE_FIRST) + 1;
-            begin
-               if Idx <= Graph.Node_Total then
-                  Selected_Node := Idx;
-                  Topology_Focused := True;
-                  Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
-               end if;
-            end;
          end if;
       end if;
    end Handle_Event;

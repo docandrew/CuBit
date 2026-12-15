@@ -146,31 +146,13 @@ procedure Main is
          when M.Step_Complete   => "Installation complete.");
 
    function Short_Language (Idx : M.Language_Index) return String is
-     (case Idx is
-         when 1 => "en_US",
-         when 2 => "en_GB",
-         when 3 => "de_DE",
-         when 4 => "fr_FR",
-         when 5 => "es_ES");
+     (M.Locale_Tag (Idx));
 
    function Short_Keyboard (Idx : M.Keyboard_Index) return String is
-     (case Idx is
-         when 1 => "US QWERTY",
-         when 2 => "UK QWERTY",
-         when 3 => "US Dvorak",
-         when 4 => "US Colemak",
-         when 5 => "DE QWERTZ");
+     (M.Keyboard_Tag (Idx));
 
    function Short_Timezone (Idx : M.Timezone_Index) return String is
-     (case Idx is
-         when 1 => "America/Denver",
-         when 2 => "America/New_York",
-         when 3 => "America/Chicago",
-         when 4 => "America/Los_Angeles",
-         when 5 => "UTC",
-         when 6 => "Europe/London",
-         when 7 => "Europe/Berlin",
-         when 8 => "Asia/Tokyo");
+     (M.Timezone_IANA (Idx));
 
    function Format_Size (MiB : Unsigned_64) return String is
    begin
@@ -299,8 +281,17 @@ procedure Main is
                                 then IP.Firmware_Setup
                                 else IP.Normal_Boot),
          Length             => SOURCE_PAYLOAD'Length,
-         Source             => [others => ' ']);
+         Source             => [others => ' '],
+         Locale_Length      => M.Locale_Tag (State.Language)'Length,
+         Locale             => [others => ' '],
+         Keyboard_Length    => M.Keyboard_Tag (State.Keyboard)'Length,
+         Keyboard           => [others => ' '],
+         Timezone_Length    => M.Timezone_IANA (State.Timezone)'Length,
+         Timezone           => [others => ' ']);
       Req.Source (1 .. SOURCE_PAYLOAD'Length) := SOURCE_PAYLOAD;
+      Req.Locale (1 .. Req.Locale_Length) := M.Locale_Tag (State.Language);
+      Req.Keyboard (1 .. Req.Keyboard_Length) := M.Keyboard_Tag (State.Keyboard);
+      Req.Timezone (1 .. Req.Timezone_Length) := M.Timezone_IANA (State.Timezone);
 
       declare
          Shared : IP.Page with Import, Address => IP_Loan.Base;
@@ -507,24 +498,51 @@ procedure Main is
    begin
       CuBit.UI.Widgets.Group_Box (C, Lang_R, Colors, "System Language", In_L, 8);
       Sel := Natural (State.Language);
-      for I in M.Language_Index loop
-         CuBit.UI.Widgets.List_Item
-           (C, UI, Controls, CTRL_LANG_BASE + I,
-            (x => In_L.x, y => In_L.y + (I - 1) * 28, w => In_L.w, h => 26),
-            Damage, Colors, M.Language_Name (I), I, Sel, Res);
-      end loop;
-      if Sel in M.Language_Index then
+      declare
+         Visible_Rows : constant Positive := 5;
+         Max_Top      : constant Natural :=
+           (if M.Max_Languages > Visible_Rows then M.Max_Languages - Visible_Rows else 0);
+         Lang_Top     : constant Natural :=
+           Natural'Min (Max_Top, (if Sel > Visible_Rows then Sel - Visible_Rows else 0));
+      begin
+         for Row in 0 .. Visible_Rows - 1 loop
+            declare
+               Idx : constant Natural := Lang_Top + Row + 1;
+            begin
+               exit when Idx > M.Max_Languages;
+               CuBit.UI.Widgets.List_Item
+                 (C, UI, Controls, CTRL_LANG_BASE + Idx,
+                  (x => In_L.x, y => In_L.y + Row * 28, w => In_L.w, h => 26),
+                  Damage, Colors, M.Language_Name (M.Language_Index (Idx)), Idx, Sel, Res);
+            end;
+         end loop;
+      end;
+      if Sel in M.Language_Index and then M.Language_Index (Sel) /= State.Language then
          State.Language := M.Language_Index (Sel);
+         State.Keyboard := M.Default_Keyboard_Index (State.Language);
       end if;
 
       CuBit.UI.Widgets.Group_Box (C, Kbd_R, Colors, "Keyboard Layout", In_K, 8);
       Sel := Natural (State.Keyboard);
-      for I in M.Keyboard_Index loop
-         CuBit.UI.Widgets.List_Item
-           (C, UI, Controls, CTRL_KBD_BASE + I,
-            (x => In_K.x, y => In_K.y + (I - 1) * 28, w => In_K.w, h => 26),
-            Damage, Colors, M.Keyboard_Name (I), I, Sel, Res);
-      end loop;
+      declare
+         Visible_Rows : constant Positive := 5;
+         Max_Top      : constant Natural :=
+           (if M.Max_Keyboards > Visible_Rows then M.Max_Keyboards - Visible_Rows else 0);
+         Kbd_Top      : constant Natural :=
+           Natural'Min (Max_Top, (if Sel > Visible_Rows then Sel - Visible_Rows else 0));
+      begin
+         for Row in 0 .. Visible_Rows - 1 loop
+            declare
+               Idx : constant Natural := Kbd_Top + Row + 1;
+            begin
+               exit when Idx > M.Max_Keyboards;
+               CuBit.UI.Widgets.List_Item
+                 (C, UI, Controls, CTRL_KBD_BASE + Idx,
+                  (x => In_K.x, y => In_K.y + Row * 28, w => In_K.w, h => 26),
+                  Damage, Colors, M.Keyboard_Name (M.Keyboard_Index (Idx)), Idx, Sel, Res);
+            end;
+         end loop;
+      end;
       if Sel in M.Keyboard_Index then
          State.Keyboard := M.Keyboard_Index (Sel);
       end if;

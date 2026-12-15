@@ -1,0 +1,11 @@
+# CuBit On-Screen Keyboard & Emoji Picker (osk.app).
+# Strict least privilege: requests ONLY logstore and desktop — zero filesystem,
+# zero network, zero clipboard, zero secrets, and zero read access to other
+# windows' pixels or accessibility trees.
+(Executable_Manifest
+  identity => "com.cubit.osk"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "On-Screen Keyboard"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")])

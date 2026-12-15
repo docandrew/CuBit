@@ -10,25 +10,38 @@ with CuBit.Config_Inspection;
 with CuBit.Settings.Inspection;
 with CuBit.UI; use CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Boxes;
+with CuBit.UI.Boxes.Render;
 with CuBit.UI.Clipboard;
 with Clipboard_Chords;
 with CuBit.UI.Controls;
 with CuBit.UI.Labels;
 with CuBit.UI.State;
+with CuBit.UI.Status_Lines;
 with CuBit.UI.Trees;
 with CuBit.UI.Widgets;
+with CuBit.UI_Metrics;
 with Config_Tree;
 with Startup;
 
 procedure Main is
    package T renames Config_Tree;
    package P renames CuBit.Config_Inspection;
+   package M renames CuBit.UI_Metrics;
+   package B renames CuBit.UI.Boxes;
+   package BR renames CuBit.UI.Boxes.Render;
+   package SL renames CuBit.UI.Status_Lines;
    use type P.Status;
    Refresh_ID : constant := 1;
    Split_ID : constant := 2;
    Tree_Scroll_ID : constant := 3;
    Value_Scroll_ID : constant := 4;
+   Copy_ID : constant := 5;
+   Tree_Area_ID : constant := 6;
+   Value_Area_ID : constant := 7;
+   Status_ID : constant := 8;
    First_Row_ID : constant := 10;
+   Layout : B.Tree (Capacity => 48, Text_Capacity => 1_024);
    Win : CuBit.UI.App.Window;
    UI : CuBit.UI.State.UI_State;
    Controls : CuBit.UI.Controls.Control_Map;
@@ -47,6 +60,8 @@ procedure Main is
    Load_Status : P.Status := P.Unavailable;
    Value : P.Text;
    Value_Status : P.Status := P.OK;
+   Copy_Notice : String (1 .. 48) := [others => ' '];
+   Copy_Notice_Len : Natural range 0 .. 48 := 0;
 
    function Explain (Status : P.Status) return String is
      (case Status is
@@ -121,50 +136,88 @@ procedure Main is
       C : constant Canvas := CuBit.UI.App.Canvas (Win, Damage);
       Full : constant Rect := CuBit.UI.App.Full_Rect (Win);
       Colors : constant Theme := Current_Theme;
-      Toolbar, Workspace, Left, Right, Content, Frame, Scrollbar : Rect;
+      Frame, Scrollbar : Rect;
       Result : Widget_Result;
       Maximum : Natural;
-      procedure Text (R : Rect; S : String; Muted : Boolean := False) is
-      begin
-         CuBit.UI.Labels.Label (C, R, Colors, S, Muted);
-      end Text;
+      Is_Setting : constant Boolean := Selected in 1 .. Model.Count and then Model.Nodes (Selected).Has_Value;
+      Kind_Lbl : constant String :=
+        (if Selected = 1 then "Context"
+         elsif Value_Status = P.Secret then "Secret"
+         elsif Value_Status /= P.OK then "Error"
+         elsif Is_Setting then "Setting"
+         else "Namespace");
+      Kind_Tone : constant B.Badge_Tone :=
+        (if Value_Status = P.Secret or else Value_Status /= P.OK then B.Badge_Danger
+         elsif Is_Setting then B.Badge_Good
+         else B.Badge_Neutral);
+      Title_Str : constant String := (if Selected = 1 then "Machine context" else T.Key (Model, Selected));
+      Ignored_Split : Boolean;
    begin
       CuBit.UI.State.Begin_Frame (UI);
+      Ignored_Split := BR.Pull_Value (Controls, Split_ID, Split);
       CuBit.UI.Controls.Clear (Controls);
       Fill_Rect (C, Full, Colors.face);
       if Full.w < 600 or Full.h < 260 then
-         Text (Full, "Enlarge this window to inspect configuration.");
+         CuBit.UI.Labels.Label
+           (C, (16, 16, (if Full.w > 32 then Full.w - 32 else Full.w), M.Default_Label_Height),
+            Colors, "Enlarge this window to inspect configuration.");
          CuBit.UI.State.Finish_Frame (UI); return;
       end if;
-      Toolbar := (8, 8, Full.w - 16, 40);
-      CuBit.UI.Widgets.Toolbar (C, Toolbar, Colors);
-      declare
-         Ref_Hint : constant CuBit.Keys.Chord := CuBit.Keys."+" (CuBit.Keys.F5);
-         Ref_W : constant Natural := CuBit.UI.Widgets.Button_Width ("Refresh", Ref_Hint);
-      begin
-         CuBit.UI.Widgets.Button (C, UI, Controls, Refresh_ID, (15, 14, Ref_W, 28),
-                                  Toolbar, Colors, "Refresh", Result, retainedInput => True,
-                                  hint => Ref_Hint);
-         Text ((15 + Ref_W + 12, 16, (if Toolbar.w > Ref_W + 145 then Toolbar.w - Ref_W - 145 else 40), 22),
-               "Machine configuration", True);
-      end;
-      CuBit.UI.Widgets.Badge (C, (Full.w - 115, 17, 96, 22), Colors,
-                              "Read only", CuBit.UI.Widgets.Badge_Neutral);
-      Workspace := (8, 54, Full.w - 16, Full.h - 90);
-      CuBit.UI.Widgets.Split_Pane (C, UI, Controls, Split_ID, Workspace, Workspace,
-        Colors, True, Split, Left, Right, 7, 220, 300, retainedInput => True);
-      CuBit.UI.Widgets.Group_Box (C, Left, Colors, "Configuration", Content, 8);
-      Tree_Bounds := Content;
-      CuBit.UI.Trees.View_Frame (C, Content, Colors, Focused, Frame);
-      Tree_Viewport := (Frame.x, Frame.y, Frame.w - 16, Frame.h);
-      Scrollbar := (Frame.x + Frame.w - 14, Frame.y, 14, Frame.h);
-      Visible_Rows := Positive'Max (1, Natural'Min
-        (CuBit.UI.Controls.MAX_CONTROLS - 5, Tree_Viewport.h / CuBit.UI.Trees.TREE_ROW_HEIGHT));
+
+      B.Clear (Layout);
+      B.Begin_App_Shell (Layout, Margin => M.Space_M, Spacing => M.Space_S + 2);
+         B.Begin_Toolbar (Layout);
+            BR.Add_Button (Layout, "Refresh", Refresh_ID, Shortcut => CuBit.Keys."+" (CuBit.Keys.F5));
+            B.Add_Label (Layout, "Machine configuration", B.Muted_Text, Fill => True);
+            B.Add_Badge (Layout, "Read only", B.Badge_Neutral);
+         B.End_Box (Layout);
+
+         B.Begin_Split (Layout, Split_ID, Position => Split,
+                        Min_First => 220, Min_Second => 300, Divider_Size => 7);
+            B.Begin_Section (Layout, "Configuration", Padding => M.Space_M, Height_Growth => B.Fill);
+               B.Add_Block (Layout, Tree_Area_ID, B.Expand_Hint, B.Expand_Hint, Scrolls => True);
+            B.End_Box (Layout);
+
+            B.Begin_Section (Layout, "Selected entry", Padding => 10, Height_Growth => B.Fill);
+               B.Begin_Row (Layout, Spacing => M.Space_M, Width_Growth => B.Fill);
+                  B.Add_Label (Layout, Title_Str, B.Heading_Text, Fill => True);
+                  if Selected in 2 .. Model.Count then
+                     BR.Add_Button (Layout, "Copy", Copy_ID,
+                                    Shortcut => CuBit.Keys."+" (CuBit.Keys.Ctrl, CuBit.Keys.C));
+                  end if;
+               B.End_Box (Layout);
+               B.Begin_Row (Layout, Spacing => M.Space_S + 2, Width_Growth => B.Fill);
+                  B.Add_Badge (Layout, Kind_Lbl, Kind_Tone);
+                  B.Add_Label (Layout,
+                               (if Is_Setting then "Stored value"
+                                else "Select a setting to view its value"),
+                               B.Muted_Text, Fill => True);
+               B.End_Box (Layout);
+               B.Add_Block (Layout, Value_Area_ID, B.Expand_Hint, B.Expand_Hint, Scrolls => True);
+            B.End_Box (Layout);
+         B.End_Box (Layout);
+
+         B.Add_Status_Bar (Layout, Status_ID);
+      B.End_Box (Layout);
+
+      B.Arrange (Layout, Full);
+      BR.Draw (C, UI, Controls, Layout, Colors, Full, Retained_Input => True);
+
+      Tree_Bounds := B.Bounds (Layout, Tree_Area_ID);
+      Value_Bounds := B.Bounds (Layout, Value_Area_ID);
+      CuBit.UI.Trees.View_Frame (C, Tree_Bounds, Colors, Focused, Frame);
       Rows := T.Visible (Model);
+      Visible_Rows := Positive'Max (1, Natural'Min
+        (CuBit.UI.Controls.MAX_CONTROLS - 12, Frame.h / CuBit.UI.Trees.TREE_ROW_HEIGHT));
       Maximum := (if Rows.Count > Visible_Rows then Rows.Count - Visible_Rows else 0);
+      if Maximum > 0 and then Frame.w > 16 then
+         Tree_Viewport := (Frame.x, Frame.y, Frame.w - 16, Frame.h);
+         Scrollbar := (Frame.x + Frame.w - 14, Frame.y, 14, Frame.h);
+      else
+         Tree_Viewport := Frame;
+         Scrollbar := (others => 0);
+      end if;
       Tree_Scroll := Natural'Min (Tree_Scroll, Maximum);
-      --  Consume retained scrollbar input before mapping rows so a hover
-      --  repaint never mixes two scroll positions in the same tree.
       if Maximum > 0 then
          CuBit.UI.Widgets.Vertical_Scrollbar (C, UI, Controls, Tree_Scroll_ID, Scrollbar,
            Tree_Bounds, Colors, 0, Rows.Count - 1, Tree_Scroll, Result, Visible_Rows,
@@ -178,31 +231,41 @@ procedure Main is
             R : constant Rect := (Tree_Viewport.x,
                                   Tree_Viewport.y + (Position - 1) * CuBit.UI.Trees.TREE_ROW_HEIGHT,
                                   Tree_Viewport.w, CuBit.UI.Trees.TREE_ROW_HEIGHT);
+            Anc : Unsigned_64 := 0;
+            P_Walk : Natural := N.Parent;
          begin
+            while P_Walk in 1 .. Model.Count loop
+               if Model.Nodes (P_Walk).Depth > 0 and then Model.Nodes (P_Walk).Next /= 0 then
+                  declare
+                     Bit : constant Natural := Model.Nodes (P_Walk).Depth - 1;
+                  begin
+                     if Bit < 64 then
+                        Anc := Anc or Shift_Left (Unsigned_64'(1), Bit);
+                     end if;
+                  end;
+               end if;
+               P_Walk := Model.Nodes (P_Walk).Parent;
+            end loop;
             CuBit.UI.Trees.Tree_Item
-              (C, UI, Controls, First_Row_ID + ID, R, Tree_Bounds,
+              (C, UI, Controls, First_Row_ID + ID, R, R,
                Colors, T.Label (Model, ID), ID, Selected,
                N.Depth, N.Expanded, N.Child /= 0,
                (if ID = 1 then CuBit.UI.Trees.Computer_Icon
                 elsif N.Child /= 0 or not N.Has_Value then CuBit.UI.Trees.Folder_Icon
                 else CuBit.UI.Trees.Setting_Icon), Focused, N.Next = 0,
+               ancestorBranches => Anc,
                result => Result, retainedInput => True);
          end;
       end loop;
 
-      CuBit.UI.Widgets.Group_Box (C, Right, Colors, "Selected entry", Content, 8);
-      Text ((Content.x, Content.y, Content.w, 24),
-            (if Selected = 1 then "Machine context" else T.Key (Model, Selected)));
-      Text ((Content.x, Content.y + 26, Content.w, 22),
-        (if Model.Nodes (Selected).Has_Value then "Value"
-         else "Select a setting to view its value"), True);
-      Value_Bounds := (Content.x, Content.y + 56, Content.w, Content.h - 56);
       CuBit.UI.Draw_Table_Viewport (C, Value_Bounds, Colors);
       declare
          Interior : constant Rect := Table_Interior (Value_Bounds);
-         Text_Area : constant Rect := (Interior.x + 6, Interior.y + 6, Interior.w - 28, Interior.h - 12);
-         Columns : constant Positive := Positive'Max (1, Text_Area.w / 8);
-         Lines : constant Positive := Positive'Max (1, Text_Area.h / Code_Text_Height);
+         Char_W : constant Positive := Positive'Max (1, Code_Text_Width ("M"));
+         Line_Step : constant Positive := Code_Text_Height + 2;
+         Text_W_Base : constant Natural := (if Interior.w > 12 then Interior.w - 12 else 1);
+         Text_H_Base : constant Natural := (if Interior.h > 12 then Interior.h - 12 else 1);
+         Lines : constant Positive := Positive'Max (1, Text_H_Base / Line_Step);
          Line_Start : array (1 .. 1025) of Positive := [others => 1];
          Line_End : array (1 .. 1025) of Natural := [others => 0];
          Count : Positive := 1;
@@ -211,19 +274,49 @@ procedure Main is
             elsif not Model.Nodes (Selected).Has_Value then ""
             elsif Value.Length = 0 then "(empty value)"
             else Value.Data (1 .. Value.Length));
-      begin
-         for I in Display'Range loop
-            if Display (I) = ASCII.LF then
-               Line_End (Count) := I - 1;
-               Count := Count + 1; Line_Start (Count) := I + 1;
-            else
-               if I - Line_Start (Count) = Columns then
+         Ink : constant Color :=
+           (if Value_Status = P.Denied or else Value_Status = P.Invalid_Request or else Value_Status = P.Unavailable
+            then Colors.danger
+            elsif Value_Status /= P.OK or else Value.Length = 0
+            then Colors.muted
+            else Colors.text);
+         Columns : Positive;
+         Need_SB : Boolean;
+         Text_Area : Rect;
+
+         procedure Reflow (Cols : Positive) is
+         begin
+            Count := 1;
+            Line_Start (1) := Display'First;
+            Line_End (1) := 0;
+            for I in Display'Range loop
+               if Display (I) = ASCII.LF then
                   Line_End (Count) := I - 1;
-                  Count := Count + 1; Line_Start (Count) := I;
+                  exit when Count = Line_Start'Last;
+                  Count := Count + 1;
+                  Line_Start (Count) := I + 1;
+               else
+                  if I - Line_Start (Count) = Cols then
+                     Line_End (Count) := I - 1;
+                     exit when Count = Line_Start'Last;
+                     Count := Count + 1;
+                     Line_Start (Count) := I;
+                  end if;
+                  Line_End (Count) := I;
                end if;
-               Line_End (Count) := I;
-            end if;
-         end loop;
+            end loop;
+         end Reflow;
+      begin
+         Columns := Positive'Max (1, Text_W_Base / Char_W);
+         Reflow (Columns);
+         Need_SB := Count > Lines;
+         if Need_SB and then Interior.w > 28 then
+            Columns := Positive'Max (1, (Interior.w - 28) / Char_W);
+            Reflow (Columns);
+            Text_Area := (Interior.x + 6, Interior.y + 6, Interior.w - 28, Text_H_Base);
+         else
+            Text_Area := (Interior.x + 6, Interior.y + 6, Text_W_Base, Text_H_Base);
+         end if;
          Value_Max_Scroll := (if Count > Lines then Count - Lines else 0);
          Value_Scroll := Natural'Min (Value_Scroll, Value_Max_Scroll);
          if Value_Max_Scroll > 0 then
@@ -235,15 +328,29 @@ procedure Main is
          Value_Scroll := Natural'Min (Value_Scroll, Value_Max_Scroll);
          for Row in 1 .. Natural'Min (Lines, Count - Value_Scroll) loop
             declare N : constant Positive := Row + Value_Scroll; begin
-               Draw_Code_Text (With_Clip (C, Text_Area), Text_Area.x,
-                 Text_Area.y + (Row - 1) * Code_Text_Height,
-                 Display (Line_Start (N) .. Line_End (N)), Colors.text, Colors.field);
+               if Line_End (N) >= Line_Start (N) then
+                  Draw_Code_Text (With_Clip (C, Text_Area), Text_Area.x,
+                    Text_Area.y + (Row - 1) * Line_Step,
+                    Display (Line_Start (N) .. Line_End (N)), Ink, Colors.field);
+               end if;
             end;
          end loop;
       end;
-      Draw_Status_Bar (C, (8, Full.h - 30, Full.w - 16, 22), Colors,
-        (if Load_Status /= P.OK then Explain (Load_Status) else "Ready"),
-        (if Load_Status /= P.OK and Loaded then "Stale" else ""));
+      declare
+         Hints : SL.Line;
+         Lead : constant String :=
+           (if Copy_Notice_Len > 0 then Copy_Notice (1 .. Copy_Notice_Len)
+            elsif Load_Status /= P.OK then Explain (Load_Status)
+            else "Ready");
+      begin
+         SL.Clear (Hints);
+         SL.Add_Hint (Hints, CuBit.Keys."+" (CuBit.Keys.Ctrl, CuBit.Keys.C), "Copy value");
+         SL.Add_Hint (Hints, CuBit.Keys."+" (CuBit.Keys."+" (CuBit.Keys.Ctrl, CuBit.Keys.Shift), CuBit.Keys.C), "Copy key");
+         SL.Add_Hint (Hints, CuBit.Keys."+" (CuBit.Keys.F5), "Refresh");
+         SL.Draw (C, B.Bounds (Layout, Status_ID),
+                  Colors, Lead, Hints,
+                  (if Load_Status /= P.OK and Loaded then "Stale" else ""));
+      end;
       CuBit.UI.State.Finish_Frame (UI);
    end Render;
 
@@ -263,6 +370,13 @@ procedure Main is
         (CuBit.UI.App.Surface_ID (Win),
          (if Has_Value and then not Key_Only then Value.Data (1 .. Value.Length) else T.Key (Model, Selected)),
          CuBit.UI.Clipboard.Ordinary, Result);
+      declare
+         Msg : constant String :=
+           (if Has_Value and then not Key_Only then "Copied value to clipboard" else "Copied key to clipboard");
+      begin
+         Copy_Notice_Len := Natural'Min (Copy_Notice'Length, Msg'Length);
+         Copy_Notice (1 .. Copy_Notice_Len) := Msg (Msg'First .. Msg'First + Copy_Notice_Len - 1);
+      end;
       debugPrint ("config-inspector: copy " & CuBit.UI.Clipboard.Image (Result) & ASCII.LF);
    end Copy_Selected;
 
@@ -292,8 +406,10 @@ procedure Main is
         CuBit.UI.Clipboard.Command_Of (Event.payload0, Event.payload1) = Clipboard_Chords.Copy_Command
       then
          Copy_Selected (Win, Key_Only => Mods (Keys.Shift));
+         Dirty := CuBit.UI.App.Full_Rect (Win);
          return;
       elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         Copy_Notice_Len := 0;
          if Pressed = Keys.Escape then Running := False;
          elsif Pressed = Keys.F5 then Refresh; Changed := True;
          elsif Focused then
@@ -304,6 +420,10 @@ procedure Main is
                when Keys.Down => if Position < Rows.Count then Selected := Rows.IDs (Position + 1); end if;
                when Keys.Home => Selected := 1;
                when Keys.End_Key => Selected := Rows.IDs (Rows.Count);
+               when Keys.Enter | Keys.Space =>
+                  if Model.Nodes (Selected).Child /= 0 then
+                     Model.Nodes (Selected).Expanded := not Model.Nodes (Selected).Expanded;
+                  end if;
                when Keys.Right =>
                   if not Model.Nodes (Selected).Expanded then Model.Nodes (Selected).Expanded := True;
                   elsif Model.Nodes (Selected).Child /= 0 then Selected := Model.Nodes (Selected).Child;
@@ -325,7 +445,11 @@ procedure Main is
          X := Natural (Event.payload0 and 16#FFFF_FFFF#); Y := Natural (Shift_Right (Event.payload0, 32));
          Hit := CuBit.UI.Controls.Hit (Controls, X, Y);
          if CuBit.UI.Controls.Take_Activated (Controls, Hit) then
+            Copy_Notice_Len := 0;
             if Hit = Refresh_ID then Refresh; Changed := True;
+            elsif Hit = Copy_ID then
+               Copy_Selected (Win, Key_Only => False);
+               Changed := True;
             elsif Hit >= First_Row_ID then
                Position := Hit - First_Row_ID;
                if Position in 1 .. Model.Count then

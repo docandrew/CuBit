@@ -262,3 +262,6 @@ render-admission        | gpu      | kernel | alr exec -- gnatprove -P ../tests/
 channel-core            | runtime  | . | bash tests/channel-core/run.sh --prove
 
 acpi-root-export        | kernel   | . | bash tests/acpi-root-export/run.sh --prove
+layer-stack             | desktop  | . | bash tests/layer-stack/run.sh --prove
+a11y-ime                | desktop  | . | bash tests/a11y-ime/run.sh --prove
+i18n                    | desktop  | . | bash tests/i18n/run.sh --prove

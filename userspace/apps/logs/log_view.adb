@@ -20,19 +20,29 @@ package body Log_View is
    GAP : constant := M.Space_S + M.Space_XS;
    CONTROL_HEIGHT : constant := CB.Default_Height;
    TOOLBAR_HEIGHT : constant := CONTROL_HEIGHT + M.Space_M + 1;
+   TOOLBAR_TWO_ROW_HEIGHT : constant := 2 * CONTROL_HEIGHT + GAP + M.Space_M + 1;
+   TOOLBAR_WRAP_WIDTH : constant := 620;
    ROW_HEIGHT : constant := M.Dense_Row_Height;
    --  The selected record's detail: five lines and their padding.
    DETAIL_HEIGHT : constant := 5 * M.Line_Height + M.Space_S + 3;
    STATUS_HEIGHT : constant := CONTROL_HEIGHT;
    KEEP_WIDTH : constant := 170;
    SCROLLBAR_WIDTH : constant := 14;
-   SEARCH_MINIMUM : constant := 140;
-   SERVICE_WIDTH : constant := 170;
-   TIME_WIDTH : constant := 140;
-   LEVEL_WIDTH : constant := 150;
-   FOLLOW_WIDTH : constant := 5 * M.Base_Em;
-   CLEAR_WIDTH : constant := 4 * M.Base_Em;
-   ONLY_WIDTH : constant := 4 * M.Base_Em;
+   SEARCH_MINIMUM : constant := 104;
+   SEARCH_IDEAL : constant := 180;
+   SERVICE_MINIMUM : constant := 88;
+   SERVICE_WIDTH : constant := 165;
+   TIME_MINIMUM : constant := 84;
+   TIME_WIDTH : constant := 155;
+   LEVEL_MINIMUM : constant := 92;
+   LEVEL_WIDTH : constant := 175;
+   FOLLOW_WIDTH : constant := 72;
+   CLEAR_WIDTH : constant := 58;
+   ONLY_WIDTH : constant := 54;
+   TOOLBAR_PAD : constant := 7;
+
+   function Toolbar_Height_For (Bounds : Rect) return Natural is
+     (if Bounds.w < TOOLBAR_WRAP_WIDTH then TOOLBAR_TWO_ROW_HEIGHT else TOOLBAR_HEIGHT);
    --  The bar marking a search match at a row's left edge.
    MATCH_MARK_WIDTH : constant := 3;
    --  Rows moved by one wheel step, and the most steps one event counts.
@@ -1136,40 +1146,51 @@ package body Log_View is
       UI : in out CuBit.UI.State.UI_State; Map : in out Controls.Control_Map)
    is
       Colors : constant Theme := Current_Theme;
-      Toolbar : constant Rect := (Bounds.x + MARGIN, Bounds.y + MARGIN, Bounds.w - 2 * MARGIN, TOOLBAR_HEIGHT);
-      Control_Y : constant Natural := Toolbar.y + (TOOLBAR_HEIGHT - CONTROL_HEIGHT) / 2;
+      Wrapped_Toolbar : constant Boolean := Bounds.w < TOOLBAR_WRAP_WIDTH;
+      TB_Height : constant Natural := Toolbar_Height_For (Bounds);
+      Toolbar : constant Rect :=
+        (Bounds.x + MARGIN, Bounds.y + MARGIN,
+         (if Bounds.w > 2 * MARGIN then Bounds.w - 2 * MARGIN else 0), TB_Height);
+      Row1_Y : constant Natural := Toolbar.y + (TOOLBAR_HEIGHT - CONTROL_HEIGHT) / 2;
+      Row2_Y : constant Natural := Row1_Y + CONTROL_HEIGHT + GAP;
       KEEP_LABEL : constant String := "logstore keeps";
-      Keep_Room : constant Natural := UI_Text_Width (KEEP_LABEL) + GAP + KEEP_WIDTH;
+      Keep_W : constant Natural :=
+        (if Bounds.w < 480 then Natural'Min (KEEP_WIDTH, Bounds.w / 3) else KEEP_WIDTH);
+      Keep_Room : constant Natural := UI_Text_Width (KEEP_LABEL) + GAP + Keep_W;
       Keep_Box : constant Rect :=
-        (Bounds.x + Bounds.w - MARGIN - KEEP_WIDTH, Bounds.y + Bounds.h - MARGIN - STATUS_HEIGHT,
-         KEEP_WIDTH, CONTROL_HEIGHT);
+        ((if Bounds.x + Bounds.w > MARGIN + Keep_W then Bounds.x + Bounds.w - MARGIN - Keep_W else Bounds.x + MARGIN),
+         (if Bounds.y + Bounds.h > MARGIN + STATUS_HEIGHT then Bounds.y + Bounds.h - MARGIN - STATUS_HEIGHT else Bounds.y),
+         Keep_W, CONTROL_HEIGHT);
       Status : constant Rect :=
-        (Bounds.x + MARGIN, Bounds.y + Bounds.h - MARGIN - STATUS_HEIGHT,
+        (Bounds.x + MARGIN, Keep_Box.y,
          (if Bounds.w > 2 * MARGIN + Keep_Room + GAP then Bounds.w - 2 * MARGIN - Keep_Room - GAP else 0),
          STATUS_HEIGHT);
       Detail : constant Rect :=
-        (Bounds.x + MARGIN, Status.y - GAP - DETAIL_HEIGHT, Bounds.w - 2 * MARGIN, DETAIL_HEIGHT);
-      Table_Top : constant Natural := Toolbar.y + TOOLBAR_HEIGHT + GAP;
+        (Bounds.x + MARGIN,
+         (if Status.y > GAP + DETAIL_HEIGHT then Status.y - GAP - DETAIL_HEIGHT else Toolbar.y + TB_Height + GAP),
+         Toolbar.w, DETAIL_HEIGHT);
+      Table_Top : constant Natural := Toolbar.y + TB_Height + GAP;
       Table : constant Rect :=
-        (Bounds.x + MARGIN, Table_Top, Bounds.w - 2 * MARGIN,
+        (Bounds.x + MARGIN, Table_Top, Toolbar.w,
          (if Detail.y > Table_Top + GAP then Detail.y - GAP - Table_Top else 0));
       Regions : constant Table_Regions := Layout_Table (Table);
-      Right_Edge : constant Natural := Toolbar.x + Toolbar.w - 7;
-      Follow_Box : constant Rect := (Right_Edge - FOLLOW_WIDTH, Control_Y, FOLLOW_WIDTH, CONTROL_HEIGHT);
-      Clear_Box : constant Rect := (Follow_Box.x - GAP - CLEAR_WIDTH, Control_Y, CLEAR_WIDTH, CONTROL_HEIGHT);
-      Only_Box : constant Rect := (Clear_Box.x - GAP - ONLY_WIDTH, Control_Y, ONLY_WIDTH, CONTROL_HEIGHT);
-      Level_W : constant Natural :=
-        Natural'Min (220, CB.Preferred_Width (State.Level_Model, LEVEL_WIDTH));
-      Time_W : constant Natural :=
-        Natural'Min (180, CB.Preferred_Width (State.Time_Model, TIME_WIDTH));
-      Combos_Width : constant Natural := SERVICE_WIDTH + Time_W + Level_W + 3 * GAP;
-      Search_Width : constant Natural :=
-        (if Only_Box.x > Toolbar.x + 7 + Combos_Width + GAP + SEARCH_MINIMUM
-         then Only_Box.x - Toolbar.x - 7 - Combos_Width - GAP else SEARCH_MINIMUM);
-      Search_Box : constant Rect := (Toolbar.x + 7, Control_Y, Search_Width, CONTROL_HEIGHT);
-      Service_Box : constant Rect := (Search_Box.x + Search_Width + GAP, Control_Y, SERVICE_WIDTH, CONTROL_HEIGHT);
-      Time_Box : constant Rect := (Service_Box.x + SERVICE_WIDTH + GAP, Control_Y, Time_W, CONTROL_HEIGHT);
-      Level_Box : constant Rect := (Time_Box.x + Time_W + GAP, Control_Y, Level_W, CONTROL_HEIGHT);
+      Inner_Left : constant Natural := Toolbar.x + TOOLBAR_PAD;
+      Right_Edge : constant Natural :=
+        (if Toolbar.w > TOOLBAR_PAD then Toolbar.x + Toolbar.w - TOOLBAR_PAD else Toolbar.x);
+      Inner_W : constant Natural := (if Right_Edge > Inner_Left then Right_Edge - Inner_Left else 0);
+      Follow_Box : constant Rect :=
+        ((if Right_Edge > FOLLOW_WIDTH then Right_Edge - FOLLOW_WIDTH else Inner_Left),
+         Row1_Y, Natural'Min (FOLLOW_WIDTH, Inner_W), CONTROL_HEIGHT);
+      Clear_Box : constant Rect :=
+        ((if Follow_Box.x > GAP + CLEAR_WIDTH then Follow_Box.x - GAP - CLEAR_WIDTH else Inner_Left),
+         Row1_Y, Natural'Min (CLEAR_WIDTH, Inner_W), CONTROL_HEIGHT);
+      Only_Box : constant Rect :=
+        ((if Clear_Box.x > GAP + ONLY_WIDTH then Clear_Box.x - GAP - ONLY_WIDTH else Inner_Left),
+         Row1_Y, Natural'Min (ONLY_WIDTH, Inner_W), CONTROL_HEIGHT);
+      Search_Box  : Rect := (others => 0);
+      Service_Box : Rect := (others => 0);
+      Time_Box    : Rect := (others => 0);
+      Level_Box   : Rect := (others => 0);
       Rows : constant VP.Page_Rows := Natural'Min (VP.MAXIMUM_ROWS, Positive'Max (1, Regions.Rows.h / ROW_HEIGHT));
       Scrolls : constant Boolean := State.Position.Count > Rows;
       Row_Width : constant Natural :=
@@ -1179,6 +1200,79 @@ package body Log_View is
       function Pointer_In (Area : Rect) return Boolean is
         (UI.pointer.enabled and then Point_In_Rect (UI.pointer.x, UI.pointer.y, Area));
    begin
+      --  Responsive toolbar geometry:
+      --    * Wide / medium (>= 620px): single row with proportional smart
+      --      shrinking across Search + Service + Time + Level so Level never
+      --      clobbers Only.
+      --    * Narrow (< 620px): clean 2-row toolbar (Row 1: Search + action
+      --      buttons; Row 2: Service + Time + Level sharing full width).
+      if Wrapped_Toolbar then
+         declare
+            Row1_Search_W : constant Natural :=
+              (if Only_Box.x > Inner_Left + GAP then Only_Box.x - Inner_Left - GAP else 0);
+            Row2_Budget : constant Natural := (if Inner_W > 2 * GAP then Inner_W - 2 * GAP else 0);
+            Svc_W : constant Natural := Row2_Budget / 3;
+            Tim_W : constant Natural := (Row2_Budget - Svc_W) / 2;
+            Lvl_W : constant Natural := (if Row2_Budget > Svc_W + Tim_W then Row2_Budget - Svc_W - Tim_W else 0);
+         begin
+            Search_Box  := (Inner_Left, Row1_Y, Row1_Search_W, CONTROL_HEIGHT);
+            Service_Box := (Inner_Left, Row2_Y, Svc_W, CONTROL_HEIGHT);
+            Time_Box    := (Service_Box.x + Svc_W + GAP, Row2_Y, Tim_W, CONTROL_HEIGHT);
+            Level_Box   := (Time_Box.x + Tim_W + GAP, Row2_Y, Lvl_W, CONTROL_HEIGHT);
+         end;
+      else
+         declare
+            Ideal_Svc : constant Natural :=
+              Natural'Max (SERVICE_MINIMUM,
+                Natural'Min (SERVICE_WIDTH, CB.Preferred_Width (State.Service_Model, 130)));
+            Ideal_Tim : constant Natural :=
+              Natural'Max (TIME_MINIMUM,
+                Natural'Min (TIME_WIDTH, CB.Preferred_Width (State.Time_Model, 125)));
+            Ideal_Lvl : constant Natural :=
+              Natural'Max (LEVEL_MINIMUM,
+                Natural'Min (LEVEL_WIDTH, CB.Preferred_Width (State.Level_Model, 135)));
+            Flex_Right : constant Natural := (if Only_Box.x > GAP then Only_Box.x - GAP else Inner_Left);
+            Items_Budget : constant Natural :=
+              (if Flex_Right > Inner_Left + 3 * GAP then Flex_Right - Inner_Left - 3 * GAP else 0);
+            Min_Sum   : constant Natural := SEARCH_MINIMUM + SERVICE_MINIMUM + TIME_MINIMUM + LEVEL_MINIMUM;
+            Ideal_Sum : constant Natural := SEARCH_IDEAL + Ideal_Svc + Ideal_Tim + Ideal_Lvl;
+            Svc_W, Tim_W, Lvl_W, Srch_W : Natural;
+         begin
+            if Items_Budget >= Ideal_Sum then
+               Svc_W  := Ideal_Svc;
+               Tim_W  := Ideal_Tim;
+               Lvl_W  := Ideal_Lvl;
+               Srch_W := Items_Budget - Svc_W - Tim_W - Lvl_W;
+            elsif Items_Budget >= Min_Sum then
+               declare
+                  Surplus  : constant Natural := Items_Budget - Min_Sum;
+                  Want_Sum : constant Natural := Ideal_Sum - Min_Sum;
+               begin
+                  if Want_Sum = 0 then
+                     Svc_W := SERVICE_MINIMUM;
+                     Tim_W := TIME_MINIMUM;
+                     Lvl_W := LEVEL_MINIMUM;
+                  else
+                     Svc_W := SERVICE_MINIMUM + Surplus * (Ideal_Svc - SERVICE_MINIMUM) / Want_Sum;
+                     Tim_W := TIME_MINIMUM + Surplus * (Ideal_Tim - TIME_MINIMUM) / Want_Sum;
+                     Lvl_W := LEVEL_MINIMUM + Surplus * (Ideal_Lvl - LEVEL_MINIMUM) / Want_Sum;
+                  end if;
+                  Srch_W := Items_Budget - Svc_W - Tim_W - Lvl_W;
+               end;
+            else
+               --  Safety clamp if budget ever drops below Min_Sum.
+               Svc_W  := Items_Budget / 4;
+               Tim_W  := Items_Budget / 4;
+               Lvl_W  := Items_Budget / 4;
+               Srch_W := Items_Budget - Svc_W - Tim_W - Lvl_W;
+            end if;
+            Search_Box  := (Inner_Left, Row1_Y, Srch_W, CONTROL_HEIGHT);
+            Service_Box := (Search_Box.x + Srch_W + GAP, Row1_Y, Svc_W, CONTROL_HEIGHT);
+            Time_Box    := (Service_Box.x + Svc_W + GAP, Row1_Y, Tim_W, CONTROL_HEIGHT);
+            Level_Box   := (Time_Box.x + Tim_W + GAP, Row1_Y, Lvl_W, CONTROL_HEIGHT);
+         end;
+      end if;
+
       CuBit.UI.State.Begin_Frame (UI);
       Controls.Clear (Map);
       --  Each pixel once: the sections paint themselves; only the margins
@@ -1188,7 +1282,7 @@ package body Log_View is
       if Bounds.w > MARGIN then
          Fill_Rect (C, (Bounds.x + Bounds.w - MARGIN, Bounds.y, MARGIN, Bounds.h), Colors.face);
       end if;
-      Fill_Rect (C, (Bounds.x, Toolbar.y + TOOLBAR_HEIGHT, Bounds.w, GAP), Colors.face);
+      Fill_Rect (C, (Bounds.x, Toolbar.y + TB_Height, Bounds.w, GAP), Colors.face);
       Fill_Rect (C, (Bounds.x, Table.y + Table.h, Bounds.w,
                      (if Detail.y > Table.y + Table.h then Detail.y - Table.y - Table.h else 0)), Colors.face);
       Fill_Rect (C, (Bounds.x, Detail.y + Detail.h, Bounds.w,
@@ -1569,9 +1663,13 @@ package body Log_View is
    function Only_Matches (State : View_State) return Boolean is (State.Only);
    function Revision (State : View_State) return Unsigned_64 is (State.Revision);
    function Content_Area (Bounds : CuBit.UI.Rect) return CuBit.UI.Rect is
-     (if Bounds.h > MARGIN + TOOLBAR_HEIGHT
-      then (Bounds.x, Bounds.y + MARGIN + TOOLBAR_HEIGHT, Bounds.w, Bounds.h - MARGIN - TOOLBAR_HEIGHT)
-      else Bounds);
+      TB_H : constant Natural := Toolbar_Height_For (Bounds);
+   begin
+      return
+        (if Bounds.h > MARGIN + TB_H
+         then (Bounds.x, Bounds.y + MARGIN + TB_H, Bounds.w, Bounds.h - MARGIN - TB_H)
+         else Bounds);
+   end Content_Area;
    function Kept_Known (State : View_State) return Boolean is (State.Keep_Known);
    function Kept (State : View_State) return CuBit.Log_Records.Severity is
      (LR.Severity'Val (Natural'Max (1, CB.Selection (State.Keep)) - 1));
