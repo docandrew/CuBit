@@ -100,40 +100,60 @@ package body Fs_Server.Access_Control is
       return Slash = 0 or else Slash = Prefix'Last;
    end Is_Bare_Volume_Root;
 
-   --  Hard TCB exclusion: non-System Trust Domains may NEVER access the
-   --  at-rest secrets vault directory ("<vol>/secrets" or descendants), even
-   --  when granted read-only volume-root browsing.
-   function Is_TCB_Secrets_Path (Path : String) return Boolean is
-      function Starts_Secrets (Rel : String) return Boolean is
-      begin
-         return Rel = "secrets"
-           or else (Rel'Length >= 8
-                    and then Rel (Rel'First .. Rel'First + 7) = "secrets/")
-           or else Rel = "trust"
-           or else (Rel'Length >= 6
-                    and then Rel (Rel'First .. Rel'First + 5) = "trust/");
-      end Starts_Secrets;
+   function To_Lower (C : Character) return Character is
+     (if C in 'A' .. 'Z' then Character'Val (Character'Pos (C) + 32) else C);
+
+   --  Relative path without a volume prefix (and without leading separators),
+   --  so reserved exclusions apply to both "@volume/..." and unqualified paths.
+   function Volume_Relative_Path (Path : String) return String is
+      Start : Natural;
    begin
       if Path'Length = 0 then
-         return False;
-      end if;
-      if Path (Path'First) = '@' then
+         return "";
+      elsif Path (Path'First) = '@' then
          declare
             Slash : constant Natural := First_Slash (Path);
          begin
-            if Slash = 0 or else Slash >= Path'Last then
+            if Slash = 0 then
+               return "";
+            end if;
+            Start := Slash + 1;
+         end;
+      else
+         Start := Path'First;
+      end if;
+      while Start <= Path'Last and then Path (Start) = '/' loop
+         Start := Start + 1;
+      end loop;
+      if Start > Path'Last then
+         return "";
+      end if;
+      return Path (Start .. Path'Last);
+   end Volume_Relative_Path;
+
+   --  Hard TCB exclusion: non-System Trust Domains may NEVER access the
+   --  at-rest secrets vault or trust store ("<vol>/secrets", "<vol>/trust"
+   --  or descendants), even when granted read-only volume-root browsing.
+   function Is_TCB_Secrets_Path (Path : String) return Boolean is
+      function Starts_Secrets (Rel : String) return Boolean is
+         function Starts (Keyword : String) return Boolean is
+         begin
+            if Rel'Length < Keyword'Length then
                return False;
             end if;
-            return Starts_Secrets (Path (Slash + 1 .. Path'Last));
-         end;
-      elsif Path (Path'First) = '/' then
-         if Path'Length <= 1 then
-            return False;
-         end if;
-         return Starts_Secrets (Path (Path'First + 1 .. Path'Last));
-      else
-         return Starts_Secrets (Path);
-      end if;
+            for I in 0 .. Keyword'Length - 1 loop
+               if To_Lower (Rel (Rel'First + I)) /= Keyword (Keyword'First + I) then
+                  return False;
+               end if;
+            end loop;
+            return Rel'Length = Keyword'Length
+              or else Rel (Rel'First + Keyword'Length) = '/';
+         end Starts;
+      begin
+         return Starts ("secrets") or else Starts ("trust");
+      end Starts_Secrets;
+   begin
+      return Starts_Secrets (Volume_Relative_Path (Path));
    end Is_TCB_Secrets_Path;
 
    --  Cross-zone isolation guard: paths inside any specific Zone / legacy
@@ -143,21 +163,19 @@ package body Fs_Server.Access_Control is
    function Is_Isolated_Zone_Path (Path : String) return Boolean is
       function Has_Child_Under (Rel, Dir : String) return Boolean is
       begin
-         return Rel'Length > Dir'Length
-           and then Rel (Rel'First .. Rel'First + Dir'Length - 1) = Dir;
+         if Rel'Length <= Dir'Length then
+            return False;
+         end if;
+         for I in 0 .. Dir'Length - 1 loop
+            if To_Lower (Rel (Rel'First + I)) /= Dir (Dir'First + I) then
+               return False;
+            end if;
+         end loop;
+         return True;
       end Has_Child_Under;
-
-      Slash : Natural;
    begin
-      if Path'Length < 2 or else Path (Path'First) /= '@' then
-         return False;
-      end if;
-      Slash := First_Slash (Path);
-      if Slash = 0 or else Slash >= Path'Last then
-         return False;
-      end if;
       declare
-         Rel : constant String := Path (Slash + 1 .. Path'Last);
+         Rel : constant String := Volume_Relative_Path (Path);
       begin
          return Has_Child_Under (Rel, "zones/")
            or else Has_Child_Under (Rel, "domains/")

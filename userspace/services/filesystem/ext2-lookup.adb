@@ -293,6 +293,10 @@ package body Ext2.Lookup is
       end if;
       while first <= path'Last loop
          if path (first) = '/' then
+            if first < path'Last and then path (first + 1) = '/' then
+               status := Lookup_Malformed;
+               return;
+            end if;
             first := first + 1;
          else
             last := first;

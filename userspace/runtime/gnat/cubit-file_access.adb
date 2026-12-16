@@ -16,6 +16,15 @@ package body CuBit.File_Access with SPARK_Mode => On is
       for Index in Name'Range loop
          if Name (Index) = Character'Val (0) then
             return False;
+         elsif Index < Name'Last and then Name (Index) = '/' and then
+           Name (Index + 1) = '/'
+         then
+            return False;
+         elsif Name (Index) = '.' and then
+           (Index = Name'First or else Name (Index - 1) = '/') and then
+           (Index = Name'Last or else Name (Index + 1) = '/')
+         then
+            return False;
          elsif Name (Index) = '.' and then Index < Name'Last and then
            Name (Index + 1) = '.' and then
            (Index = Name'First or else Name (Index - 1) = '/') and then
@@ -26,6 +35,8 @@ package body CuBit.File_Access with SPARK_Mode => On is
       end loop;
       return True;
    end Valid_Path;
+
+   function Is_Separator (C : Character) return Boolean is (C = '/');
 
    function Scope_Matches (Scope, Name : String) return Boolean is
    begin
@@ -38,7 +49,7 @@ package body CuBit.File_Access with SPARK_Mode => On is
       end if;
       return Name'Length = Scope'Length or else
         Scope (Scope'Last) = '/' or else
-        Name (Name'First + Scope'Length) = '/';
+        Is_Separator (Name (Name'First + Scope'Length));
    end Scope_Matches;
 
    function Allows
