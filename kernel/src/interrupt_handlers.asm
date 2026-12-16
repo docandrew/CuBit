@@ -70,7 +70,6 @@ global deviceVectorStubs     ; device vectors, DEVICE_STUB_BYTES apart
 global deviceVectorStubsEnd
 
 global isr127   ; KERNEL PANIC
-global isr128   ; SYSCALL
 global isr249   ; Reschedule IPI
 global isr250   ; IOMMU fault event
 global isr255   ; Spurious
@@ -636,13 +635,6 @@ isr127:
     push long 0
     push long 0x7F
     jmp isrCommon
-
-; Kernel Syscall (legacy interrupt - may remove)
-isr128:
-    swapGSIfFromProcess
-	push long 0
-	push long 0x80
-	jmp isrCommon
 
 ; Reschedule IPI
 isr249:

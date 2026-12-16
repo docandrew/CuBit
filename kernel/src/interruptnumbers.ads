@@ -69,7 +69,6 @@ is
     IOMMU_FAULT                 : constant x86Interrupt := 250;
 
     -- User interrupt. Use same number as Linux for ease of porting sw
-    SYSCALL                     : constant x86Interrupt := 128;
 
     -- Spurious Vector
     SPURIOUS                    : constant x86Interrupt := 255;
