@@ -11,6 +11,7 @@ with System.Storage_Elements; use System.Storage_Elements;
 
 with BuddyAllocator;
 with Capability_ABI;
+with Debug_ABI;
 with Device_Memory_Admission;
 with Memory_Accounting;
 with Physical_Range_Map;
@@ -654,6 +655,12 @@ is
             return;
         end if;
         Bytes := Pages * Page_Bytes;
+        if Virtual < Debug_ABI.Aperture_Limit
+          and then Virtual + Bytes > Debug_ABI.Aperture_First
+        then
+            Refuse (ABI.Invalid_Request);
+            return;
+        end if;
         Pages_Of (Physical, Bytes, Request, Valid);
         if not Valid then
             Refuse (ABI.Invalid_Request);

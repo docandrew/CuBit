@@ -25,6 +25,7 @@ with Device_Memory_Publication;
 with DMA_Allocation_ABI;
 with DMA_Remapping;
 with Memory_Object_Windows;
+with Debug_ABI;
 with Modules;
 with Owned_Memory_Layout;
 with Contiguous_Memory;
@@ -53,6 +54,11 @@ use type Capabilities.Operations.OperationStatus;
 
 package body Syscall.Memory is
     use type Platform_Pool.Claim_Outcome;
+    function In_Debug_Aperture (Base, Bytes : Unsigned_64) return Boolean is
+      (Bytes > 0 and then
+        (Bytes > Unsigned_64'Last - Base
+         or else (Base < Debug_ABI.Aperture_Limit
+                  and then Base + Bytes > Debug_ABI.Aperture_First)));
     -- ALLOC_DMA's largest order is the one userspace sizes DMA by
     -- (shared/launch Contiguous_Memory, LIM-001).
     pragma Compile_Time_Error
@@ -163,6 +169,8 @@ package body Syscall.Memory is
                       or else Memory_Object_Windows.Overlaps_Pages (arg1, numPages)
                       or else Owned_Memory_Layout.Conflicts
                                 (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
+                      or else In_Debug_Aperture
+                                (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
                     then
                         -- Never over a received grant or owned memory.
                         retval := Platform_Pool_ABI.Refusal_Word (Platform_Pool_ABI.Invalid_Request);
@@ -200,6 +208,8 @@ package body Syscall.Memory is
         end if;
         if Memory_Object_Windows.Overlaps_Pages (arg1, numPages)
           or else Owned_Memory_Layout.Conflicts
+            (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
+          or else In_Debug_Aperture
             (arg1, numPages * Unsigned_64 (Virtmem.PAGE_SIZE))
         then
             return; -- only memory objects may mutate their aperture
@@ -362,6 +372,8 @@ package body Syscall.Memory is
         if Memory_Object_Windows.Overlaps_Bytes
           (arg2, (2 ** Natural (order)) * Unsigned_64 (Virtmem.PAGE_SIZE))
           or else Owned_Memory_Layout.Conflicts
+            (arg2, (2 ** Natural (order)) * Unsigned_64 (Virtmem.PAGE_SIZE))
+          or else In_Debug_Aperture
             (arg2, (2 ** Natural (order)) * Unsigned_64 (Virtmem.PAGE_SIZE))
         then
             return;
@@ -793,6 +805,8 @@ package body Syscall.Memory is
         end case;
         if Memory_Object_Windows.Overlaps_Pages (arg2, arg3)
           or else Owned_Memory_Layout.Conflicts
+            (arg2, arg3 * Unsigned_64 (Virtmem.PAGE_SIZE))
+          or else In_Debug_Aperture
             (arg2, arg3 * Unsigned_64 (Virtmem.PAGE_SIZE))
         then
             return;
