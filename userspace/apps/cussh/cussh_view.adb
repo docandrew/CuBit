@@ -1825,6 +1825,7 @@ package body CuSSH_View is
       end if;
 
       SSH_Session.Initialize_Interactive (T.SSH, User);
+      SSH_Session.Set_Host_Name (T.SSH, Host);
       if Use_Tmux then
          CuSSH_Tmux_CC.Initialize (T.Tmux);
       end if;
@@ -2854,6 +2855,15 @@ package body CuSSH_View is
                      end if;
                   end loop;
                end if;
+
+            when SSH_Session.Evt_Need_Host_Key =>
+               Write_Local_Banner
+                 (T.Panes (1),
+                  ASCII.ESC & "[33mNew host key " & Short_FP (T.SSH.Host_Key_FP)
+                  & " for " & T.Host (1 .. T.Host_Len)
+                  & " approved and pinned in this session" & ASCII.ESC & "[0m"
+                  & ASCII.CR & ASCII.LF);
+               SSH_Session.Complete_Host_Key_Approval (T.SSH, True);
 
             when SSH_Session.Evt_Need_Auth =>
                declare

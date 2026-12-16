@@ -72,6 +72,87 @@ package body SSH_Session is
       Queue_TX_Raw (S, Pkt_Out (0 .. Pkt_Len - 1));
    end Queue_Packet;
 
+   function Bytes_Equal (A, B : Bytes_32) return Boolean is
+   begin
+      for I in N32 range 0 .. 31 loop
+         if A (I) /= B (I) then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end Bytes_Equal;
+
+   procedure Set_Host_Name (S : in out Session; Host : String) is
+      N : constant Natural := Natural'Min (Host'Length, S.Host_Name'Length);
+   begin
+      S.Host_Name := [others => ' '];
+      if N > 0 then
+         S.Host_Name (1 .. N) := Host (Host'First .. Host'First + N - 1);
+      end if;
+      S.Host_Name_Len := N;
+   end Set_Host_Name;
+
+   function Current_Host_Name (S : Session) return String is
+     (if S.Host_Name_Len = 0 then ""
+      else S.Host_Name (1 .. S.Host_Name_Len));
+
+   procedure Add_Known_Host (S : in out Session; Host : String; FP : Bytes_32) is
+      N : constant Natural := Natural'Min (Host'Length, 255);
+   begin
+      if N = 0 then return; end if;
+      for I in 1 .. S.Known_Host_Count loop
+         if S.Known_Hosts (I).Host_Len = N
+           and then S.Known_Hosts (I).Host (1 .. N) = Host (Host'First .. Host'First + N - 1)
+         then
+            S.Known_Hosts (I).FP := FP;
+            return;
+         end if;
+      end loop;
+      if S.Known_Host_Count < Max_Known_Hosts then
+         S.Known_Host_Count := S.Known_Host_Count + 1;
+         S.Known_Hosts (S.Known_Host_Count) :=
+           (Host => [others => ' '], Host_Len => N, FP => FP);
+         S.Known_Hosts (S.Known_Host_Count).Host (1 .. N) :=
+           Host (Host'First .. Host'First + N - 1);
+      end if;
+   end Add_Known_Host;
+
+   procedure Activate_Client_NewKeys (S : in out Session) is
+      NK : Byte_Seq (0 .. Max_Packet_Bytes - 1) := [others => 0];
+      K_Len : constant N32 :=
+        (if S.Negotiated.Cipher_C2S = Cipher_AES256_GCM then 32 else 16);
+   begin
+      NK (0) := MSG_NEWKEYS;
+      Queue_Packet (S, NK, 1);
+      Activate_Cipher
+        (S.C2S_Cipher, S.Negotiated.Cipher_C2S,
+         S.Pending_Keys.Key_C2S (0 .. K_Len - 1),
+         S.Pending_Keys.IV_C2S);
+      S.Phase := Phase_Wait_NEWKEYS;
+   end Activate_Client_NewKeys;
+
+   procedure Complete_Host_Key_Approval (S : in out Session; Approved : Boolean) is
+   begin
+      if S.Phase /= Phase_Wait_Host_Key then
+         return;
+      end if;
+      if not Approved then
+         Set_Error (S, "SSH host key was not approved");
+         return;
+      end if;
+      if S.Host_Name_Len = 0 then
+         Set_Error (S, "SSH host key verification requires a host name");
+         return;
+      end if;
+      if S.Known_Host_Count >= Max_Known_Hosts then
+         Set_Error (S, "SSH known_hosts store is full");
+         return;
+      end if;
+      Add_Known_Host (S, S.Host_Name (1 .. S.Host_Name_Len), S.Host_Key_FP);
+      S.Host_Key_Trusted := True;
+      Activate_Client_NewKeys (S);
+   end Complete_Host_Key_Approval;
+
    procedure Initialize_Common (S : in out Session; Username : String) is
       UL : constant Natural := Natural'Min (Username'Length, Max_Username_Bytes);
    begin
@@ -83,6 +164,8 @@ package body SSH_Session is
       S.Server_KEX_Len := 0;
       S.Session_ID_Len := 0;
       S.Has_Pending_K := False;
+      S.Host_Key_Trusted := False;
+      S.Host_Key_FP := [others => 0];
       S.RX_Len := 0;
       S.TX_Len := 0;
       Clear_Cipher (S.C2S_Cipher);
@@ -678,30 +761,47 @@ package body SSH_Session is
                                 S.Pending_Keys.Exchange_Hash (0 .. S.Pending_Keys.Hash_Len - 1);
                               S.Session_ID_Len := S.Pending_Keys.Hash_Len;
                            end if;
-                           S.Host_Key_FP := S.Pending_Keys.Host_Key_SHA256;
-                           S.Has_Pending_K := True;
-
-                           --  Send our MSG_NEWKEYS and activate outbound AES-GCM immediately!
                            declare
-                              NK : Byte_Seq (0 .. Max_Packet_Bytes - 1) := [others => 0];
+                              Actual_FP : constant Bytes_32 := S.Pending_Keys.Host_Key_SHA256;
+                              Pinned    : Boolean := False;
                            begin
-                              NK (0) := MSG_NEWKEYS;
-                              Queue_Packet (S, NK, 1);
+                              S.Host_Key_FP := Actual_FP;
+                              S.Has_Pending_K := True;
+                              S.Host_Key_Trusted := False;
+                              if S.Host_Name_Len = 0 then
+                                 Set_Error (S, "SSH host key verification requires a host name");
+                                 E.Kind := Evt_Error;
+                                 return;
+                              end if;
+                              for I in 1 .. S.Known_Host_Count loop
+                                 if S.Known_Hosts (I).Host_Len = S.Host_Name_Len
+                                   and then S.Known_Hosts (I).Host (1 .. S.Host_Name_Len) =
+                                     S.Host_Name (1 .. S.Host_Name_Len)
+                                 then
+                                    if not Bytes_Equal (S.Known_Hosts (I).FP, Actual_FP) then
+                                       Set_Error (S, "SSH host key mismatch for known host");
+                                       E.Kind := Evt_Error;
+                                       return;
+                                    end if;
+                                    Pinned := True;
+                                    exit;
+                                 end if;
+                              end loop;
+                              if Pinned then
+                                 S.Host_Key_Trusted := True;
+                                 Activate_Client_NewKeys (S);
+                              else
+                                 S.Phase := Phase_Wait_Host_Key;
+                                 E.Kind := Evt_Need_Host_Key;
+                                 return;
+                              end if;
                            end;
-                           declare
-                              K_Len : constant N32 :=
-                                (if S.Negotiated.Cipher_C2S = Cipher_AES256_GCM then 32 else 16);
-                           begin
-                              Activate_Cipher
-                                (S.C2S_Cipher, S.Negotiated.Cipher_C2S,
-                                 S.Pending_Keys.Key_C2S (0 .. K_Len - 1),
-                                 S.Pending_Keys.IV_C2S);
-                           end;
-                           S.Phase := Phase_Wait_NEWKEYS;
                         end;
 
                      when Phase_Wait_NEWKEYS =>
-                        if Msg_Type /= MSG_NEWKEYS or else not S.Has_Pending_K then
+                        if not S.Host_Key_Trusted or else Msg_Type /= MSG_NEWKEYS
+                          or else not S.Has_Pending_K
+                        then
                            Set_Error (S, "Expected SSH_MSG_NEWKEYS");
                            E.Kind := Evt_Error;
                            return;

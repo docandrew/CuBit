@@ -41,6 +41,7 @@ package SSH_Session is
       Phase_Wait_Banner,
       Phase_Wait_KEXINIT,
       Phase_Wait_KEX_Reply,
+      Phase_Wait_Host_Key,
       Phase_Wait_NEWKEYS,
       Phase_Wait_Service_Accept,
       Phase_Wait_Auth_Choice,
@@ -86,6 +87,7 @@ package SSH_Session is
    type Event_Kind is
      (Evt_None,
       Evt_Connected,
+      Evt_Need_Host_Key,
       Evt_Need_Auth,
       Evt_Need_SK_Sign,
       Evt_Auth_Failed,
@@ -105,6 +107,14 @@ package SSH_Session is
    type Byte_Buf_Access is access Byte_Seq (0 .. IO_Buffer_Bytes - 1);
    type Channel_Array is array (Channel_Slot) of Channel_Record;
 
+   Max_Known_Hosts : constant := 32;
+   type Known_Host_Entry is record
+      Host     : String (1 .. 255) := [others => ' '];
+      Host_Len : Natural range 0 .. 255 := 0;
+      FP       : Bytes_32 := [others => 0];
+   end record;
+   type Known_Host_Array is array (1 .. Max_Known_Hosts) of Known_Host_Entry;
+
    type Session is limited record
       Phase          : Session_Phase := Phase_Init;
       Error_Detail   : String (1 .. 128) := [others => ' '];
@@ -123,6 +133,11 @@ package SSH_Session is
       Session_ID     : Byte_Seq (0 .. SSH_KEX.Max_Hash_Bytes - 1) := [others => 0];
       Session_ID_Len : N32 := 0;
       Host_Key_FP    : Bytes_32 := [others => 0];
+      Host_Key_Trusted : Boolean := False;
+      Host_Name      : String (1 .. 255) := [others => ' '];
+      Host_Name_Len  : Natural range 0 .. 255 := 0;
+      Known_Hosts    : Known_Host_Array;
+      Known_Host_Count : Natural range 0 .. Max_Known_Hosts := 0;
       Pending_Keys   : SSH_KEX.Session_Keys;
       Has_Pending_K  : Boolean := False;
 
@@ -212,6 +227,19 @@ package SSH_Session is
    function Server_Auth_Methods (S : Session) return String is
      (S.Auth_Methods (1 .. S.Auth_Meth_Len));
    function Server_Accepts_Method (S : Session; Method : String) return Boolean;
+
+   --  Host-key pinning: set the target host name for this connection and
+   --  load persistent known_hosts pins (host name -> SHA-256 host-key FP).
+   --  An unknown host pauses in Phase_Wait_Host_Key and raises
+   --  Evt_Need_Host_Key; Complete_Host_Key_Approval records/accepts it or
+   --  rejects it. A pinned host with a different key fails closed.
+   procedure Set_Host_Name (S : in out Session; Host : String);
+   procedure Add_Known_Host (S : in out Session; Host : String; FP : Bytes_32);
+   procedure Complete_Host_Key_Approval (S : in out Session; Approved : Boolean);
+   function Current_Host_Name (S : Session) return String;
+   function Host_Key_Authenticated (S : Session) return Boolean is
+     (S.Phase /= Phase_Wait_Host_Key and then S.Phase /= Phase_Error
+      and then S.Host_Key_Trusted);
 
    --  Start banner + KEXINIT handshake (queues initial bytes into TX_Buf).
    procedure Start (S : in out Session);
