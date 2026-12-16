@@ -371,6 +371,17 @@ procedure HWKey_Main is
       Pub_Point    : P384_Point_Bytes := [others => 0];
    end record;
    Enrolled_Keys : array (1 .. Max_Keys) of Key_Binding;
+
+   --  FIDO2 unlock credentials: enrolled credential ID, public key, monotonic
+   --  signature counter, and the single Watch Domain the claims may unlock.
+   Max_FIDO2_Bindings : constant := 8;
+   type FIDO2_Binding is record
+      Used         : Boolean := False;
+      Key          : HP.Enrolled_Key := (others => <>);
+      Watch_Domain : DI.Domain_Identity := DI.No_Domain;
+      Credential   : HWKey_FIDO2.Unlock_Credential;
+   end record;
+   FIDO2_Bindings : array (1 .. Max_FIDO2_Bindings) of FIDO2_Binding;
    TOTP_Throttle : Secrets_Vault.Unlock_Throttle := (others => <>);
 
    procedure Zeroize_String (S : in out String) is
@@ -1285,6 +1296,67 @@ procedure HWKey_Main is
                else Reply_Err (P.Err_Denied); end if;
             end;
 
+         when P.Op_Enroll_FIDO2 =>
+            declare
+               Principal  : constant DP.Principal_Id_Value := DP.Principal_Id_Value (Req.words (1));
+               Flags      : constant Unsigned_64 := Req.words (2);
+               PIN_Len_U  : constant Unsigned_64 := Req.words (3);
+               Loan_Mem   : CuBit.Handles.Memory_Objects.Memory;
+               Loan_Base  : System.Address;
+               Acquired   : Boolean;
+               PIN_Local  : String (1 .. P.Max_FIDO2_PIN_Len) := [others => ' '];
+               Credential : HWKey_FIDO2.Unlock_Credential;
+               FP_Raw     : P.Byte_32 := [others => 0];
+               FP         : HP.Fingerprint_32 := [others => 0];
+               Retries    : Unsigned_64 := 0;
+               FIDO_St    : Unsigned_64 := P.FIDO2_Transport_Err;
+               Slot_Index : Natural := 0;
+            begin
+               if not Enroll_Allowed (Principal, Flags)
+                 or else DI.From_Word (Req.words (0)) = DI.No_Domain
+                 or else PIN_Len_U < 4 or else PIN_Len_U > P.Max_FIDO2_PIN_Len
+               then
+                  Reply_Err (P.Err_Bad_Request); return;
+               end if;
+               Map_Loan (PIN_Len_U, False, Loan_Mem, Loan_Base, Acquired);
+               if not Acquired then return; end if;
+               declare
+                  In_PIN : String (1 .. Natural (PIN_Len_U)) with Import, Address => Loan_Base;
+               begin
+                  PIN_Local (1 .. Natural (PIN_Len_U)) := In_PIN;
+               end;
+               ML.Close_Mapped (Loan_Mem);
+               Refresh_Presence;
+               if not USB_FIDO2_Present or else not FIDO_Crypto_OK then
+                  Zeroize_String (PIN_Local);
+                  Reply_Msg (From, P.Reply_OK, 2, P.FIDO2_No_Key, 0);
+                  return;
+               end if;
+               HWKey_FIDO2.Enroll_Unlock_Credential
+                 (Transport_FIDO_Send'Unrestricted_Access, Transport_FIDO_Recv'Unrestricted_Access,
+                  PIN_Local (1 .. Natural (PIN_Len_U)), Credential, FP_Raw, Retries, FIDO_St);
+               Zeroize_String (PIN_Local);
+               if FIDO_St = P.FIDO2_OK then
+                  for I in 1 .. 8 loop
+                     if not FIDO2_Bindings (I).Used then Slot_Index := I; exit; end if;
+                  end loop;
+                  if Slot_Index = 0 then
+                     FIDO_St := P.FIDO2_Denied;
+                  else
+                     for I in 0 .. 31 loop
+                        FP (I + 1) := FP_Raw (I);
+                     end loop;
+                     FIDO2_Bindings (Slot_Index) :=
+                       (Used => True,
+                        Key => (Used => True, Revoked => False, Principal => Principal,
+                                Slot => HP.Slot_9A, Require_PIN => True, Fingerprint => FP),
+                        Watch_Domain => DI.From_Word (Req.words (0)),
+                        Credential => Credential);
+                  end if;
+               end if;
+               Reply_Msg (From, P.Reply_OK, 2, FIDO_St, Retries);
+            end;
+
          when P.Op_FIDO2_Unlock | P.Op_FIDO2_List_Keys | P.Op_FIDO2_Sign_SSH =>
             declare
                Is_Unlock  : constant Boolean := Req.tag.label = P.Op_FIDO2_Unlock;
@@ -1347,24 +1419,55 @@ procedure HWKey_Main is
                end if;
 
                if Is_Unlock then
-                  HWKey_FIDO2.Verify_PIN_Unlock
-                    (Transport_FIDO_Send'Unrestricted_Access, Transport_FIDO_Recv'Unrestricted_Access,
-                     PIN_Local (1 .. Natural (PIN_Len_U)), Retries, FIDO_St);
-                  Zeroize_String (PIN_Local);
-                  if FIDO_St = P.FIDO2_OK then
-                     declare
-                        Claims : constant DP.Principal_Claims :=
-                          (Authenticated => True, Principal_Id => 1, Auth => DP.Hardware_Key,
-                           Presence => DP.Local_Keyboard, Confirmed_Recently => True, Issuer => DP.Issuer_Hardware_Key);
-                     begin
-                        if not Push_Claims_To_Procmgr (DI.From_Word (Req.words (0)), Claims) then
-                           Reply_Err (P.Err_Procmgr); return;
+                  declare
+                     Target_Dom : constant DI.Domain_Identity := DI.From_Word (Req.words (0));
+                     Found      : Natural := 0;
+                     New_Count  : Unsigned_32 := 0;
+                  begin
+                     for I in FIDO2_Bindings'Range loop
+                        if FIDO2_Bindings (I).Used
+                          and then not FIDO2_Bindings (I).Key.Revoked
+                          and then FIDO2_Bindings (I).Watch_Domain = Target_Dom
+                        then
+                           Found := I; exit;
                         end if;
-                        Last_Auth_Level := Unsigned_8 (DP.Auth_Strength'Pos (Claims.Auth));
-                        Last_Status_Code := 0;
-                     end;
-                  end if;
-                  Reply_Msg (From, P.Reply_OK, 2, FIDO_St, Retries);
+                     end loop;
+                     if Found = 0 then
+                        Zeroize_String (PIN_Local);
+                        FIDO_St := P.FIDO2_No_Credentials;
+                     else
+                        HWKey_FIDO2.Verify_PIN_Unlock
+                          (Transport_FIDO_Send'Unrestricted_Access, Transport_FIDO_Recv'Unrestricted_Access,
+                           PIN_Local (1 .. Natural (PIN_Len_U)),
+                           FIDO2_Bindings (Found).Credential, New_Count, Retries, FIDO_St);
+                        Zeroize_String (PIN_Local);
+                        if FIDO_St = P.FIDO2_OK then
+                           FIDO2_Bindings (Found).Credential.Sign_Count := New_Count;
+                           declare
+                              Assertion : HP.Verified_Hardware_Assertion;
+                              Dec       : HP.Unlock_Decision;
+                           begin
+                              HP.Verify_PIV_Assertion
+                                (FIDO2_Bindings (Found).Key,
+                                 FIDO2_Bindings (Found).Key.Fingerprint,
+                                 True, True, Assertion);
+                              Dec := HP.Issue_Hardware_Claims (Assertion);
+                              Last_Status_Code := Unsigned_8 (HP.Unlock_Status'Pos (Dec.Status));
+                              if Dec.Status = HP.Granted then
+                                 if not Push_Claims_To_Procmgr
+                                   (FIDO2_Bindings (Found).Watch_Domain, Dec.Claims)
+                                 then
+                                    Reply_Err (P.Err_Procmgr); return;
+                                 end if;
+                                 Last_Auth_Level := Unsigned_8 (DP.Auth_Strength'Pos (Dec.Claims.Auth));
+                              else
+                                 FIDO_St := P.FIDO2_Denied;
+                              end if;
+                           end;
+                        end if;
+                     end if;
+                     Reply_Msg (From, P.Reply_OK, 2, FIDO_St, Retries);
+                  end;
                elsif Is_List then
                   declare
                      Keys_Out  : P.SSH_Key_Wire_List;

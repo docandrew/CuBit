@@ -26,6 +26,7 @@ is
    Op_FIDO2_Unlock        : constant Unsigned_32 := 16#5D07#;
    Op_FIDO2_List_Keys     : constant Unsigned_32 := 16#5D08#;
    Op_FIDO2_Sign_SSH      : constant Unsigned_32 := 16#5D09#;
+   Op_Enroll_FIDO2        : constant Unsigned_32 := 16#5D11#;
    --  Mutual OS -> User anti-phishing verification (Reverse-TOTP, RFC 6238).
    --  System_Domain only: apps and agents can never read the OS code or secret.
    Op_OS_Verify_Code         : constant Unsigned_32 := 16#5D0A#;
