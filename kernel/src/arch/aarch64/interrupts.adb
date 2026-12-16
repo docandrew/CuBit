@@ -23,6 +23,7 @@ with Process.Reports;
 with Process_Stops;
 with Scheduler_Alarm;
 with Serial;
+with SMMUv3;
 with TextIO; use TextIO;
 with Time;
 with Timer;
@@ -226,6 +227,10 @@ is
                end if;
             end if;
          end if;
+
+      elsif SMMUv3.Is_Fault_IRQ (IntID) then
+         SMMUv3.Service_Faults;
+         GICv3.End_Of_Interrupt (IntID);
 
       elsif GICv3.Is_MSI_SPI (IntID) then
          GICv3.End_Of_Interrupt (IntID);

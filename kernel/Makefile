@@ -3997,6 +3997,7 @@ QEMU_AARCH64_CPU ?= cortex-a72
 endif
 QEMU_AARCH64_ACCEL_ARGS := $(if $(strip $(QEMU_AARCH64_ACCEL)),-accel $(QEMU_AARCH64_ACCEL),)
 QEMU_AARCH64_DESKTOP_DEVICE ?= virtio-gpu-pci,xres=1024,yres=768
+QEMU_AARCH64_IOMMU_ARGS ?= ,iommu=smmuv3
 
 KERNEL_AARCH64_GNAT_VERSION := 15.3.0
 KERNEL_AARCH64_GNAT_TRIPLET := aarch64-unknown-linux-musl
@@ -4524,7 +4525,7 @@ boot-img-shell-aarch64: $(BOOT_IMG_SHELL_AARCH64)
 run-shell-aarch64: nvme_disk_aarch64.img $(BOOT_IMG_SHELL_AARCH64)
 	@rm -f serial_output_aarch64.log
 	qemu-system-aarch64 \
-		-M virt,gic-version=3,msi=gicv2m \
+		-M virt,gic-version=3,msi=gicv2m$(QEMU_AARCH64_IOMMU_ARGS) \
 		-accel $(QEMU_AARCH64_ACCEL) \
 		-cpu $(QEMU_AARCH64_CPU) \
 		-smp 4 \
@@ -4864,7 +4865,7 @@ desktop-disk-aarch64-reset: $(DESKTOP_PREPARED_DISK_AARCH64)
 desktop-stage-aarch64: desktop-session-content-aarch64 cubit_kernel_aarch64 nvme_disk_desktop_aarch64.img \
 		isodir-aarch64/boot/initrd.img $(BOOT_IMG_SHELL_AARCH64) desktop-disk-aarch64-reset
 
-QEMU_AARCH64_DESKTOP_ARGS = -M virt,gic-version=3,msi=gicv2m $(QEMU_AARCH64_ACCEL_ARGS) -cpu $(QEMU_AARCH64_CPU) \
+QEMU_AARCH64_DESKTOP_ARGS = -M virt,gic-version=3,msi=gicv2m$(QEMU_AARCH64_IOMMU_ARGS) $(QEMU_AARCH64_ACCEL_ARGS) -cpu $(QEMU_AARCH64_CPU) \
 	-smp 4 -m $(DESKTOP_MEMORY) \
 	-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_AARCH64_CODE) \
 	-drive file=$(BOOT_IMG_SHELL_AARCH64),if=none,id=esp,format=raw,readonly=on \
@@ -4937,7 +4938,7 @@ headless-test-aarch64: desktop-stage-aarch64 logstore-test-aarch64
 	debugfs -w -R "write isodir-aarch64/boot/logstore-test.svc logstore.svc" build-aarch64/headless_verify.img >/dev/null
 	@rm -f build-aarch64/headless_verify.log
 	timeout 30s qemu-system-aarch64 \
-		-M virt,gic-version=3,msi=gicv2m $(QEMU_AARCH64_ACCEL_ARGS) -cpu $(QEMU_AARCH64_CPU) \
+		-M virt,gic-version=3,msi=gicv2m$(QEMU_AARCH64_IOMMU_ARGS) $(QEMU_AARCH64_ACCEL_ARGS) -cpu $(QEMU_AARCH64_CPU) \
 		-smp 4 -m $(DESKTOP_MEMORY) \
 		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_AARCH64_CODE) \
 		-drive file=$(BOOT_IMG_SHELL_AARCH64),if=none,id=esp,format=raw,readonly=on \
@@ -4952,6 +4953,8 @@ headless-test-aarch64: desktop-stage-aarch64 logstore-test-aarch64
 		-serial file:build-aarch64/headless_verify.log -no-reboot || true
 	grep -q "GICv2m: base=" build-aarch64/headless_verify.log
 	grep -q "devmgr: GICv2m" build-aarch64/headless_verify.log
+	grep -q "kernel: IOMMU active, units 1 of 1 translating" build-aarch64/headless_verify.log
+	! grep -q "kernel: DMA fault" build-aarch64/headless_verify.log
 	grep -Eq "nvme.drv .* using MSI-X" build-aarch64/headless_verify.log
 	grep -q "acquired HDA period grant" build-aarch64/headless_verify.log
 	grep -q "secrets: ready" build-aarch64/headless_verify.log

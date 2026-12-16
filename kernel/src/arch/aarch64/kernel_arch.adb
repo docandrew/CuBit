@@ -6,6 +6,7 @@
 -------------------------------------------------------------------------------
 pragma Ada_2022;
 with acpi;
+with ACPI_IORT;
 with GICv3;
 with Virtmem;
 
@@ -55,6 +56,7 @@ package body Kernel_Arch with SPARK_Mode => Off is
     end Framebuffer_Overlaps_Retained;
 
     procedure Register_Arch_MMIO (Map : in out Physical_Ranges.Map) is
+        use type ACPI_IORT.IORT_Status;
         GICD_Phys  : constant Unsigned_64 := GICv3.GICD_Phys_Base;
         GICR_Phys  : constant Unsigned_64 := GICv3.GICR_Phys_Base;
         MSI_Phys   : constant Unsigned_64 := GICv3.MSI_Frame_Base;
@@ -72,6 +74,22 @@ package body Kernel_Arch with SPARK_Mode => Off is
         if MSI_Phys /= 0 then
             Physical_Ranges.Add
               (Map, MSI_Phys, MSI_Phys + 16#0FFF#, Physical_Ranges.Kernel_MMIO);
+        end if;
+        if ACPI_IORT.Status = ACPI_IORT.IORT_Accepted then
+            for U in 1 .. ACPI_IORT.Unit_Count loop
+                declare
+                    Info : constant ACPI_IORT.SMMU_Unit :=
+                      ACPI_IORT.Get_Unit (ACPI_IORT.Unit_Index (U));
+                begin
+                    if Info.Present and then Info.MMIO_Base /= 0 then
+                        Physical_Ranges.Add
+                          (Map,
+                           Info.MMIO_Base,
+                           Info.MMIO_Base + ACPI_IORT.SMMU_MMIO_Bytes - 1,
+                           Physical_Ranges.Kernel_MMIO);
+                    end if;
+                end;
+            end loop;
         end if;
     end Register_Arch_MMIO;
 

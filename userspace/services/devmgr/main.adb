@@ -4006,6 +4006,14 @@ procedure main is
          end if;
       end if;
 
+      --  Enable I/O + MMIO + bus master before Setup_Message_Interrupts so
+      --  programming the MSI-X table in BAR memory actually decodes; disable
+      --  legacy INTx output.
+      pciCmd := pciReadConfig16 (netDev.bus, netDev.slot, netDev.func,
+                                 PCI_COMMAND);
+      pciWriteConfig16 (netDev.bus, netDev.slot, netDev.func,
+                        PCI_COMMAND, pciCmd or 16#0407#);
+
       --  Do not trust the firmware's legacy interrupt-line byte as an APIC
       --  route. Use MSI-X on x86-64; allow polled fallback when legacy I/O
       --  ports / LAPIC MSI are absent (AArch64 QEMU virt).
@@ -4017,12 +4025,6 @@ procedure main is
       elsif netInterrupts.Mode /= MSIX_Mode then
          DL.Withhold (virtioNetChild, "device");
       end if;
-
-      --  Enable I/O + MMIO + bus master; disable legacy INTx output.
-      pciCmd := pciReadConfig16 (netDev.bus, netDev.slot, netDev.func,
-                                 PCI_COMMAND);
-      pciWriteConfig16 (netDev.bus, netDev.slot, netDev.func,
-                        PCI_COMMAND, pciCmd or 16#0407#);
 
       --  Allocate DMA
       dmaPhys := allocDeviceDma (virtioNetPID, DMA_ORDER, DMA_VIRT_BASE, DL.Control (virtioNetChild),
@@ -4483,6 +4485,10 @@ procedure main is
       inputModernBytes := Unsigned_64'Min (size, VIC.Maximum_Modern_Bytes);
       inputModernBytes := inputModernBytes - inputModernBytes mod 4096;
 
+      pciCmd := pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND);
+      pciWriteConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND,
+        pciCmd or MEMORY_SPACE or BUS_MASTER or INTX_DISABLE);
+
       --  MSI-X entry 0, masked until the driver has set its queue vector,
       --  or polled when no platform MSI controller is present.
       Setup_Message_Interrupts (dev, virtioInputChild, "virtio-input.drv", inputInterrupts);
@@ -4493,10 +4499,6 @@ procedure main is
       elsif inputInterrupts.Mode /= MSIX_Mode then
          DL.Withhold (virtioInputChild, "device");
       end if;
-
-      pciCmd := pciReadConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND);
-      pciWriteConfig16 (dev.bus, dev.slot, dev.func, PCI_COMMAND,
-        pciCmd or MEMORY_SPACE or BUS_MASTER or INTX_DISABLE);
 
       dmaPhys := allocDeviceDma (virtioInputPID, 0, DMA_VIRT_BASE, DL.Control (virtioInputChild),
                                  dev.bus, dev.slot, dev.func);

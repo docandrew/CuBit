@@ -5,6 +5,7 @@
 pragma Ada_2022;
 with Ada.Unchecked_Conversion;
 with System.Storage_Elements; use System.Storage_Elements;
+with ACPI_IORT;
 with Boot_Info;
 with BuddyAllocator;
 with Config;
@@ -489,6 +490,7 @@ package body acpi is
       MSI_Read_TYPER := False;
       tpm2Desc := (others => <>);
       GICC_CPU_Count  := 0;
+      ACPI_IORT.Reset;
 
       if handedRoot.Status /= Firmware_Tables.Accepted then
          println ("ACPI: UEFI RSDP root missing; using QEMU virt GICv3/SMP fallback");
@@ -608,6 +610,8 @@ package body acpi is
                         tpm2Desc := Item;
                      end if;
                   end;
+               elsif descHdr.signature = "IORT" then
+                  ACPI_IORT.Parse (tableAddr, descHdr.length);
                end if;
             end;
          end if;
@@ -631,6 +635,7 @@ package body acpi is
       DMAR_Rej          : Firmware_Tables.Remapping.Rejection;
       DMAR_Off          : Natural;
       DMAR_Data         : Firmware_Tables.Remapping.Facts;
+      IORT_Data         : ACPI_IORT.IORT_Facts;
       TPM2_Data         : Firmware_Tables.TPM2.Descriptor;
       Num_CPUs          : Natural;
       Num_IOAPICs       : Natural;
@@ -678,6 +683,7 @@ package body acpi is
          Wire.DMAR_Rej          := dmarRejection;
          Wire.DMAR_Off          := dmarOffset;
          Wire.DMAR_Data         := dmarFacts;
+         Wire.IORT_Data         := ACPI_IORT.Export_Facts;
          Wire.TPM2_Data         := tpm2Desc;
          Wire.Num_CPUs          := numCPUs;
          Wire.Num_IOAPICs       := numIOAPICs;
@@ -724,6 +730,7 @@ package body acpi is
          dmarRejection        := Wire.DMAR_Rej;
          dmarOffset           := Wire.DMAR_Off;
          dmarFacts            := Wire.DMAR_Data;
+         ACPI_IORT.Adopt_Facts (Wire.IORT_Data);
          tpm2Desc             := Wire.TPM2_Data;
          numCPUs              := Wire.Num_CPUs;
          numIOAPICs           := Wire.Num_IOAPICs;
