@@ -524,7 +524,10 @@ export function parseBlueprintCCL(text, liveZones = []) {
     const authSym = getSym('auth') || '';
     const requireHw = authSym.includes('Hardware_Key');
     const rolesText = getStr('roles') || '';
-    const hasRole = tok => rolesText.split(/\s+/).includes(tok);
+    const hasRole = tok => {
+      const toks = rolesText.split(/\s+/);
+      return toks.includes(tok) || toks.includes('*');
+    };
 
     const existing = liveZones.find(
       z => !isSystemZone(z) && String(z.label || '').toLowerCase() === label.toLowerCase()

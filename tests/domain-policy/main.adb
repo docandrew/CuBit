@@ -778,6 +778,23 @@ begin
                 and then not Hostile_Roles (Role_Device_Manager)
                 and then not Hostile_Roles (Role_Disk_Install),
                 "Zone_Config strips catalog admin & TCB roles when Allow_Admin=False");
+         declare
+            Wild_User  : constant Role_Set := Zone_Config.Parse_Role_Set ("*", Allow_Admin => False);
+            Wild_Admin : constant Role_Set := Zone_Config.Parse_Role_Set ("*", Allow_Admin => True);
+         begin
+            Check (Wild_User (Role_Desktop) and then Wild_User (Role_Filesystem)
+                   and then not Wild_User (Role_Device_Observer)
+                   and then not Wild_User (Role_Power)
+                   and then not Wild_User (Role_Device_Manager)
+                   and then not Wild_User (Role_Disk_Install),
+                   "Zone_Config '*' with Allow_Admin=False admits standard roles only");
+            Check (Wild_Admin (Role_Desktop) and then Wild_Admin (Role_Device_Observer)
+                   and then Wild_Admin (Role_Power) and then Wild_Admin (Role_Graphics_Observer)
+                   and then not Wild_Admin (Role_Device_Manager)
+                   and then not Wild_Admin (Role_Disk_Install)
+                   and then not Wild_Admin (Role_ACPI),
+                   "Zone_Config '*' with Allow_Admin=True admits admin roles, never TCB roles");
+         end;
 
          --  SSO-delegated Admin_User zone admits configured admin roles + dynamic role:98, NEVER TCB/hardware roles!
          Check (Session_Role_Admitted (Admin_User, SSO_Admin_Spec_Cfg, SSO_Admin_Policy, SL.Observation, Role_Snapshots_Control, Admin_Control, RW, False)

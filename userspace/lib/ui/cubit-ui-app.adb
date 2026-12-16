@@ -980,7 +980,8 @@ package body CuBit.UI.App is
                 when Pointer_Text => DP.Text_Cursor,
                 when Pointer_Resize_Horizontal => DP.Horizontal_Resize_Cursor,
                 when Pointer_Resize_Vertical => DP.Vertical_Resize_Cursor,
-                when Pointer_Resize_Diagonal => DP.Diagonal_Resize_Cursor))));
+                when Pointer_Resize_Diagonal => DP.Diagonal_Resize_Cursor,
+                when Pointer_Hand => DP.Hand_Cursor))));
       reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
       return DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (reply),
                                DP.Set_Pointer_Cursor) = DP.Success;

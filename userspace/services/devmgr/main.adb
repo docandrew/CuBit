@@ -1517,22 +1517,31 @@ procedure main is
       Tag := CuBit.Memory_Loans.Call_Lending
         (Filesystem_Endpoint, Request, Boot_Loan, Writable => False,
          Deadline => CuBit.Messages.Wait_Forever);
-      if Tag.label /= REPLY_OK or else Tag.length /= 2 then return 0; end if;
-      Handle := CuBit.Filesystems.File_Handle (Request.words (0));
-      Size := Request.words (1);
-      Read_Bytes := 0;
-      if Size in 1 .. Boot_Buffer_Bytes then
-         Request := CuBit.Filesystems.Read_Request (Handle, Size);
-         Tag := CuBit.Memory_Loans.Call_Lending
-           (Filesystem_Endpoint, Request, Boot_Loan, Writable => True,
-            Deadline => CuBit.Messages.Wait_Forever);
-         if Tag.label = REPLY_OK and then Tag.length >= 1 and then
-           Request.words (0) = Size
-         then Read_Bytes := Size; end if;
-      end if;
-      Request := CuBit.Filesystems.Close_Request (Handle);
-      Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
-      if Tag.label /= REPLY_OK then return 0; end if;
+      declare
+         Open_Info : CuBit.Filesystems.Open_Reply;
+         Open_OK   : Boolean;
+         Got       : Unsigned_64;
+         Read_OK   : Boolean;
+         Close_OK  : Boolean;
+      begin
+         CuBit.Filesystems.Decode_Open_Reply (Tag, Request, Open_Info, Open_OK);
+         if not Open_OK then return 0; end if;
+         Handle := Open_Info.Handle;
+         Size := Open_Info.Size_Bytes;
+         Read_Bytes := 0;
+         if Size in 1 .. Boot_Buffer_Bytes then
+            Request := CuBit.Filesystems.Read_Request (Handle, Size);
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (Filesystem_Endpoint, Request, Boot_Loan, Writable => True,
+               Deadline => CuBit.Messages.Wait_Forever);
+            CuBit.Filesystems.Decode_Transfer_Reply (Tag, Request, Size, Got, Read_OK);
+            if Read_OK and then Got = Size then Read_Bytes := Size; end if;
+         end if;
+         Request := CuBit.Filesystems.Close_Request (Handle);
+         Tag := capCall (Filesystem_Endpoint, Request, CuBit.Messages.Wait_Forever);
+         CuBit.Filesystems.Decode_OK_Reply (Tag, Request, Close_OK);
+         if not Close_OK then return 0; end if;
+      end;
       if Read_Bytes > 0 then
          declare
             Needed : constant Unsigned_64 := CuBit.Owned_Reservations.Page_Round (Read_Bytes);

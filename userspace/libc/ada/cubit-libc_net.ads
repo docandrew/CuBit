@@ -52,6 +52,8 @@ package CuBit.Libc_Net is
    --  form a datagram socket answers addresses in).
    function Socket_New (Kind, Family : int) return System.Address
    with Export, Convention => C, External_Name => "__cubit_socket_new";
+   procedure Socket_Retain (Socket : System.Address)
+   with Export, Convention => C, External_Name => "__cubit_socket_retain";
    procedure Socket_Close (Socket : System.Address)
    with Export, Convention => C, External_Name => "__cubit_socket_close";
    function Socket_Connect (Socket, Address : System.Address; Length : unsigned;

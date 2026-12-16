@@ -37,7 +37,7 @@ procedure Icon_Atlas_Tests is
       Plan : U.Plan;
       OK, Done : Boolean;
       function Reference (X, Y : Natural) return Interfaces.Unsigned_32 is
-         Rows : constant array (Desktop_Cursors.Cursor_ID) of Natural := (45, 73, 97, 115, 140);
+         Rows : constant array (Desktop_Cursors.Cursor_ID) of Natural := (45, 73, 97, 115, 140, 161);
       begin
          if Kind = P.Application then
             --  The edge column holding X, its icon row holding Y.
@@ -102,7 +102,7 @@ procedure Icon_Atlas_Tests is
 begin
    pragma Assert (A.Width (P.Application) = Desktop_Icons.ATLAS_WIDTH and
      A.Height (P.Application) = Desktop_Icons.Icon_ID'Range_Length * Desktop_Icons.MAX_EDGE);
-   pragma Assert (A.Width (P.Window_Control) = 25 and A.Height (P.Window_Control) = 161);
+   pragma Assert (A.Width (P.Window_Control) = 25 and A.Height (P.Window_Control) = 187);
    for C in Desktop_Cursors.Cursor_ID loop
       declare
          R : constant A.R.Rectangle := A.Cursor_Region (C);

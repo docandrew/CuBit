@@ -89,6 +89,16 @@ fi
 if [[ -n ${SAMEBOY_ROMS_DIR:-} ]]; then
     rom_args=(--private-rom-dir "$SAMEBOY_ROMS_DIR")
 fi
+# Auto-detect local CuBit Secure Boot PKI (~/.config/cubit/secureboot) unless
+# explicitly disabled (CUBIT_SECUREBOOT_PKI=none) so BOOTX64.EFI is signed and
+# EFI/CUBIT/KEYS/{DB,KEK,PK}.AUT + CA.FPR are staged for UEFI Setup Mode.
+sb_pki=${CUBIT_SECUREBOOT_PKI:-}
+if [[ -z $sb_pki && -f "${HOME}/.config/cubit/secureboot/DB.AUT" && -f "${HOME}/.config/cubit/secureboot/KEK.AUT" && -f "${HOME}/.config/cubit/secureboot/PK.AUT" ]]; then
+    sb_pki="${HOME}/.config/cubit/secureboot"
+fi
+if [[ -n $sb_pki && $sb_pki != none ]]; then
+    extra_inputs+=(--secureboot-pki "$sb_pki")
+fi
 # Keep named hardware checkpoints without replacing an image being tested.
 # Limit overrides to a filename in kernel/, never an arbitrary path.
 if [[ -n ${CUBIT_LIVE_OUTPUT:-} ]]; then

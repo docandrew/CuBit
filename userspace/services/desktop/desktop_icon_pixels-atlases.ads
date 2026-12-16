@@ -10,14 +10,14 @@ package Desktop_Icon_Pixels.Atlases with SPARK_Mode is
    function Width (Kind : Family) return Positive is
      (if Kind = Application then Desktop_Icons.ATLAS_WIDTH else Desktop_Cursors.MAX_WIDTH);
    function Height (Kind : Family) return Positive is
-     (if Kind = Application then Desktop_Icons.ATLAS_HEIGHT else 161);
+     (if Kind = Application then Desktop_Icons.ATLAS_HEIGHT else 187);
    -- The second atlas holds straight-alpha controls and premultiplied cursors.
    -- Blend mode belongs to each draw, not the texture. Cursor metadata/hotspots
    -- remain in Desktop_Cursors; this only selects immutable source pixels.
    function Cursor_Row (Item : Desktop_Cursors.Cursor_ID) return Natural is
      (case Item is when Desktop_Cursors.Arrow => 45, when Desktop_Cursors.Text => 73,
        when Desktop_Cursors.Horizontal_Resize => 97, when Desktop_Cursors.Vertical_Resize => 115,
-       when Desktop_Cursors.Diagonal_Resize => 140);
+       when Desktop_Cursors.Diagonal_Resize => 140, when Desktop_Cursors.Hand => 161);
    function Cursor_Region (Item : Desktop_Cursors.Cursor_ID) return R.Rectangle
      with Post => R.Valid (Cursor_Region'Result);
    function Region (Item : Asset) return R.Rectangle with Post => R.Valid (Region'Result);

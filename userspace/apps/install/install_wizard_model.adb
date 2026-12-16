@@ -135,7 +135,7 @@ package body Install_Wizard_Model with SPARK_Mode is
          when IP.Confirmation_Mismatch  => "Disk identity confirmation mismatch",
          when IP.Disk_Too_Small         => "Target disk is too small",
          when IP.Unsupported_Block_Size => "Unsupported disk sector size",
-         when IP.Source_Unreadable      => "Install payload unreadable (@cd:0/install)",
+         when IP.Source_Unreadable      => "Install payload unreadable (see installer log for path)",
          when IP.Payload_Too_Large      => "Payload exceeds partition budget",
          when IP.Files_Do_Not_Fit       => "Files do not fit on target volume",
          when IP.Device_Failed          => "Block device I/O error",

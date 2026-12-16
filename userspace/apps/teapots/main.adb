@@ -94,7 +94,7 @@ procedure Main is
               Decimal (Rate mod Tenths_Per_Unit) & " frames/s" &
               (if Paused then "   paused (Space)" else "   Space pauses");
          when GC.Unavailable =>
-            return "No GPU rendering for this launch (software start or no Intel GPU)";
+            return "No GPU rendering for this launch (software start or no supported GPU)";
          when GC.Failed =>
             return "GPU rendering failed";
          when GC.Closed =>

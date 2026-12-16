@@ -437,6 +437,7 @@ package body CuBit.Libc_Net is
       Error       : int := 0;                 --  pending SO_ERROR
       Closing     : Boolean := False;
       Write_Shut  : Boolean := False;
+      Fd_Refs     : Natural := 0;             --  open file descriptors naming this socket
       Refs        : Natural := 0;             --  the descriptor, and an OPEN or SHUT in flight
       Bit         : Integer range -1 .. Wait_Bit'Last := -1;
       Slot        : Unsigned_64 := No_Endpoint;
@@ -1024,6 +1025,7 @@ package body CuBit.Libc_Net is
             S.Kind := (if long (Kind) = SOCK_DGRAM then Datagram else Stream);
             S.Family := (if long (Family) = AF_INET6 then CuBit.Libc_Socket_Addresses.IPv6
                          else CuBit.Libc_Socket_Addresses.IPv4);
+            S.Fd_Refs := 1;
             S.Refs := 1;
             S.Bit := -1;
             S.Slot := No_Endpoint;
@@ -2524,15 +2526,39 @@ package body CuBit.Libc_Net is
       return 0;
    end Socket_Shutdown;
 
+   procedure Socket_Retain (Socket : System.Address) is
+      S : Socket_Object with Import, Address => Socket;
+   begin
+      if Socket = System.Null_Address then
+         return;
+      end if;
+      Lock (S.Lock'Access);
+      if S.Fd_Refs < Natural'Last then
+         S.Fd_Refs := S.Fd_Refs + 1;
+      end if;
+      Unlock (S.Lock'Access);
+   end Socket_Retain;
+
    procedure Socket_Close (Socket : System.Address) is
       S : Socket_Object with Import, Address => Socket;
+      Last_Fd : Boolean;
       Is_Open : Boolean;
       Arrived : Unsigned_64;
    begin
       Lock (S.Lock'Access);
-      S.Closing := True;
+      if S.Fd_Refs > 1 then
+         S.Fd_Refs := S.Fd_Refs - 1;
+         Last_Fd := False;
+      else
+         S.Fd_Refs := 0;
+         S.Closing := True;
+         Last_Fd := True;
+      end if;
       Is_Open := S.State = Open;
       Unlock (S.Lock'Access);
+      if not Last_Fd then
+         return;
+      end if;
       if S.Listening and then Is_Open then
          --  Once SHUT returns no more arrive: close those that did, and
          --  take back the offers (netstack dropped them with it).

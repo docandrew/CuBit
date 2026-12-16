@@ -46,7 +46,7 @@ procedure Reader_Tests is
             C := (token => Token, status => 0, valid => True,
                   msg => (tag => (label => 16#F000#, length => 1,
                                   protocol => 0, ipc => <>, reserved => 0), words => [others => 0]));
-            if Sent.tag.label = 1 then C.msg.words (0) := 77; C.msg.words (1) := 20480; C.msg.tag.length := 2;
+            if Sent.tag.label = 1 then C.msg.words (0) := 77; C.msg.words (1) := 20480; C.msg.tag.length := 4;
             elsif In_Read then
                Check (Sent.words (0) = 77 and Sent.words (3) = Unsigned_64 (Offset));
                Bytes := Natural'Min (20480 - Offset, Natural (Sent.words (2)));
@@ -59,7 +59,7 @@ procedure Reader_Tests is
             else Check (In_Close and Sent.words (0) = 77); end if;
             if Fault = 4 then C.valid := False; end if;
             if Fault = 11 then C.msg.tag.length := 1; end if;
-            if Fault = 5 then C.msg.tag.length := 4; end if;
+            if Fault = 5 then C.msg.tag.length := (if Sent.tag.label = 1 then 3 else 4); end if;
             if Fault = 6 then C.msg.words (3) := 1; end if;
             if Fault = 10 and In_Close then C.msg.words (0) := 1; end if;
             Before_Creates := G.Creates; Before_Submits := Submits;

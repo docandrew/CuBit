@@ -171,6 +171,9 @@ package body CCL.Service_Roles with SPARK_Mode is
       elsif Name = "usb-audio" then
          ID := 60;
          Tier := Standard_Role;
+      elsif Name = "device-observer" then
+         ID := 61;
+         Tier := Admin_Control;
       else
          Found := False;
       end if;

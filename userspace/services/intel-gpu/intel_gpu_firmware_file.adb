@@ -27,19 +27,24 @@ package body Intel_GPU_Firmware_File is
       Raw, File_Bytes : Unsigned_64;
       Handle : CuBit.Filesystems.File_Handle := CuBit.Filesystems.INVALID_FILE_HANDLE;
       Request : Message;
+      Open_Tag, Close_Tag : MessageTag := NULL_TAG;
+      Open_Info : CuBit.Filesystems.Open_Reply;
+      Transport_OK : Boolean := False;
+      Open_OK, Close_OK : Boolean := False;
       Read_Result : Intel_GPU_Firmware_Reader.Read_Status;
       Candidate : Intel_GPU_Firmware.Layout;
       Metadata_Matches : Boolean := False;
-      function Exchange
-        (Msg : in out Message; Length : Unsigned_8;
-         Lend : Boolean := False; Writable : Boolean := False) return Boolean is
+      procedure Exchange
+        (Msg : in out Message; Tag : out MessageTag; OK : out Boolean;
+         Lend : Boolean := False; Writable : Boolean := False) is
          Now, Limit : Unsigned_64;
-         Tag : MessageTag;
       begin
-         if Failed then return False; end if;
+         Tag := NULL_TAG;
+         OK := False;
+         if Failed then return; end if;
          Now := CuBit.Monotonic.Milliseconds;
          if Now < Started or else Now - Started >= 30_000 then
-            Failed := True; return False;
+            Failed := True; return;
          end if;
          Limit := (if Started > Unsigned_64'Last - 30_000 then Unsigned_64'Last else Started + 30_000);
          if Lend then
@@ -48,10 +53,9 @@ package body Intel_GPU_Firmware_File is
             Tag := capCall (Filesystem, Msg, Limit);
          end if;
          if Tag = NULL_TAG then
-            Failed := True; return False;
+            Failed := True; return;
          end if;
-         return Tag = (label => CuBit.Filesystems.REPLY_OK, length => Length,
-                       protocol => 0, ipc => <>, reserved => 0);
+         OK := True;
       end Exchange;
       procedure Read_At
         (Offset : Unsigned_64;
@@ -60,14 +64,16 @@ package body Intel_GPU_Firmware_File is
       is
          Msg : Message := CuBit.Filesystems.Read_At_Request
            (Handle, Unsigned_64 (Destination'Length), Offset);
+         Read_Tag : MessageTag;
+         Sent_OK : Boolean;
       begin
          Count := 0;
-         Success := Exchange (Msg, 1, Lend => True, Writable => True);
+         Success := False;
+         Exchange (Msg, Read_Tag, Sent_OK, Lend => True, Writable => True);
+         if not Sent_OK then return; end if;
+         CuBit.Filesystems.Decode_Transfer_Reply
+           (Read_Tag, Msg, Unsigned_64 (Destination'Length), Count, Success);
          if not Success then return; end if;
-         if Msg.words (1 .. 3) /= [0, 0, 0] or else
-           Msg.words (0) > Unsigned_64 (Destination'Length)
-         then Success := False; return; end if;
-         Count := Msg.words (0);
          declare
             Scratch : Intel_GPU_Firmware_Reader.Byte_Array (0 .. 4095)
               with Import, Address => Loan.Base;
@@ -103,11 +109,13 @@ package body Intel_GPU_Firmware_File is
       end;
       Request := CuBit.Filesystems.Open_Request (Path'Length);
       Status := Open_Failed;
-      if Exchange (Request, 2, Lend => True, Writable => False) and then Request.words (0) /= 0 and then
-        Request.words (2 .. 3) = [0, 0]
-      then
-         Handle := CuBit.Filesystems.File_Handle (Request.words (0));
-         File_Bytes := Request.words (1);
+      Exchange (Request, Open_Tag, Transport_OK, Lend => True, Writable => False);
+      if Transport_OK then
+         CuBit.Filesystems.Decode_Open_Reply (Open_Tag, Request, Open_Info, Open_OK);
+      end if;
+      if Open_OK then
+         Handle := Open_Info.Handle;
+         File_Bytes := Open_Info.Size_Bytes;
          declare
             Buffer : Intel_GPU_Firmware_Reader.Byte_Array
               (0 .. Intel_GPU_Firmware_Reader.Maximum_Blob_Bytes - 1)
@@ -127,7 +135,11 @@ package body Intel_GPU_Firmware_File is
          Status := Contents_Rejected;
          if not Failed then
             Request := CuBit.Filesystems.Close_Request (Handle);
-            if not Exchange (Request, 1) or else Request.words /= [0, 0, 0, 0] then
+            Exchange (Request, Close_Tag, Transport_OK);
+            if Transport_OK then
+               CuBit.Filesystems.Decode_OK_Reply (Close_Tag, Request, Close_OK);
+            end if;
+            if not Close_OK then
                Status := Close_Failed;
             elsif Read_Result = Intel_GPU_Firmware_Reader.Loaded then
                if Metadata_Matches then
@@ -141,9 +153,10 @@ package body Intel_GPU_Firmware_File is
          end if;
       end if;
       if Failed then Status := Transport_Failed; end if;
-      if not Failed and then
-        Request.tag = (label => CuBit.Filesystems.REPLY_ACCESS_DENIED, length => 1,
-                       protocol => 0, ipc => <>, reserved => 0) and then
+      if not Failed and then not Open_OK and then
+        Open_Tag = (label => CuBit.Filesystems.REPLY_ACCESS_DENIED,
+                    length => CuBit.Filesystems.Scalar_Reply_Words,
+                    protocol => 0, ipc => <>, reserved => 0) and then
         Request.words (1 .. 3) = [0, 0, 0] and then
         (Request.words (0) = 0 or else Request.words (0) = Unsigned_64'Last)
       then Status := Access_Denied; end if;

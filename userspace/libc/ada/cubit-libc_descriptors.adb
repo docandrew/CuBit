@@ -77,6 +77,8 @@ package body CuBit.Libc_Descriptors is
 
    function Socket_New (Kind, Family : int) return System.Address
    with Import, Convention => C, External_Name => "__cubit_socket_new";
+   procedure Socket_Retain (Socket : System.Address)
+   with Import, Convention => C, External_Name => "__cubit_socket_retain";
    procedure Socket_Close (Socket : System.Address)
    with Import, Convention => C, External_Name => "__cubit_socket_close";
    function Socket_Accept (Listener, Result, Address, Length : System.Address;
@@ -2052,12 +2054,13 @@ package body CuBit.Libc_Descriptors is
 
    --  dup: a second descriptor for the same object, at the lowest free
    --  number at or above Minimum (exactly Target when it is not negative).
-   --  Streams, pipes and socket pairs share their object; files,
-   --  directories and sockets cannot be duplicated yet (their service
-   --  handles have one owner).
+   --  Streams, pipes, socket pairs, and network sockets share their object;
+   --  files and directories cannot be duplicated yet (their service handles
+   --  have one owner).
    function Dup (Fd, Minimum, Target, Close_On_Exec : int) return long is
       To : Integer;
       Rings : array (1 .. 2) of Unsigned_64 := [0, 0];
+      Socket_Addr : Unsigned_64 := 0;
       Kind : Kinds;
       Ignore : long;
    begin
@@ -2065,7 +2068,7 @@ package body CuBit.Libc_Descriptors is
          return Error (EBADF);
       end if;
       Kind := Table (Integer (Fd)).Kind;
-      if Kind in File | Directory | Net_Socket then
+      if Kind in File | Directory then
          return Error (EOPNOTSUPP);
       elsif Target >= Maximum_Descriptors or else Minimum >= Maximum_Descriptors then
          return Error (EINVAL);
@@ -2076,6 +2079,10 @@ package body CuBit.Libc_Descriptors is
          Ignore := Close (Target);
       end if;
       Lock (Table_Lock'Access);
+      if Is_Free (Integer (Fd)) or else Table (Integer (Fd)).Kind /= Kind then
+         Unlock (Table_Lock'Access);
+         return Error (EBADF);
+      end if;
       if Target >= 0 then
          To := Integer (Target);
       else
@@ -2091,6 +2098,10 @@ package body CuBit.Libc_Descriptors is
       Table (To) := Table (Integer (Fd));
       Table (To).Close_On_Exec := Close_On_Exec /= 0;
       Rings := [Table (Integer (Fd)).Ring, (if Kind = Socket_Pair then Table (Integer (Fd)).Peer else 0)];
+      Socket_Addr := (if Kind = Net_Socket then Table (Integer (Fd)).Socket else 0);
+      if Socket_Addr /= 0 then
+         Socket_Retain (To_Address (Socket_Addr));
+      end if;
       Unlock (Table_Lock'Access);
       if Kind = Channel_Read then
          if Rings (1) /= 0 then

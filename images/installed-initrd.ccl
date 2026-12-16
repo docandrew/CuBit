@@ -29,6 +29,11 @@
   # devices are present (docs/device-matching.md).
   (file bootstrap "intel-gpu" "intel-gpu.drv")
   (file bootstrap "ufs" "ufs.drv")
+  # IdeaPad precision touchpad (SUP-001 / INPUT-001.2): devmgr binds PCI,
+  # ACPI GPIO, and PNP0C50 drivers from bootstrap devices.index.
+  (file bootstrap "gpio" "gpio.drv")
+  (file bootstrap "i2c-dw" "i2c-dw.drv")
+  (file bootstrap "hid-i2c" "hid-i2c.drv")
   # The generic launch's fixture driver: bound only to QEMU's edu device.
   (file bootstrap "generic-check" "generic-check.drv")
   (file bootstrap "config" "config.svc")

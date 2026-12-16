@@ -59,6 +59,7 @@
   (artifact "power-app" repository "kernel/isodir/boot/power.app")
   (artifact "zones-app" repository "kernel/isodir/boot/zones.app")
   (artifact "secrets-app" repository "kernel/isodir/boot/secrets.app")
+  (artifact "osk" repository "kernel/isodir/boot/osk.app")
   (artifact "config-inspector" repository "kernel/isodir/boot/config-inspector.app")
   (artifact "boot-logs" repository "kernel/isodir/boot/boot-logs.app")
   # The Debugger (DBG-001) and its Ada and Rust demo targets.
@@ -106,6 +107,7 @@
   (artifact "system-installed" repository "tests/hardware/system-installed.ccl")
   (artifact "init-laptop-install" repository "tests/hardware/init-laptop-install.ccl")
   (artifact "installer" repository "kernel/isodir/boot/installer.svc")
+  (artifact "install-app" repository "kernel/isodir/boot/install.app")
   (artifact "init-render-session" repository "tests/hardware/init-render-session.ccl")
   (artifact "init-mesa-device" repository "tests/hardware/init-mesa-device.ccl")
   (artifact "init-mesa-triangle" repository "tests/hardware/init-mesa-triangle.ccl")

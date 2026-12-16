@@ -719,11 +719,11 @@ procedure main is
 
    type Pointer_Cursor_Style is
      (POINTER_DEFAULT, POINTER_TEXT, POINTER_RESIZE_HORIZONTAL,
-      POINTER_RESIZE_VERTICAL, POINTER_RESIZE_DIAGONAL);
+      POINTER_RESIZE_VERTICAL, POINTER_RESIZE_DIAGONAL, POINTER_HAND);
    for Pointer_Cursor_Style use
      (POINTER_DEFAULT => 0, POINTER_TEXT => 1,
       POINTER_RESIZE_HORIZONTAL => 2, POINTER_RESIZE_VERTICAL => 3,
-      POINTER_RESIZE_DIAGONAL => 4);
+      POINTER_RESIZE_DIAGONAL => 4, POINTER_HAND => 5);
    for Pointer_Cursor_Style'Size use 8;
 
    --  The surface table starts at INITIAL_SURFACES and doubles whenever a
@@ -2953,6 +2953,8 @@ procedure main is
             return Desktop_Cursors.Vertical_Resize;
          when POINTER_RESIZE_DIAGONAL =>
             return Desktop_Cursors.Diagonal_Resize;
+         when POINTER_HAND =>
+            return Desktop_Cursors.Hand;
       end case;
    end cursorAsset;
 
@@ -15859,7 +15861,8 @@ procedure main is
                        when DP.Text_Cursor => Pointer_Text,
                        when DP.Horizontal_Resize_Cursor => Pointer_Resize_Horizontal,
                        when DP.Vertical_Resize_Cursor => Pointer_Resize_Vertical,
-                       when DP.Diagonal_Resize_Cursor => Pointer_Resize_Diagonal);
+                       when DP.Diagonal_Resize_Cursor => Pointer_Resize_Diagonal,
+                       when DP.Hand_Cursor => Pointer_Hand);
                   nextStyle := cursorStyleAtPointer;
                   if nextStyle /= cursorStyle then
                      cursorStyle := nextStyle;

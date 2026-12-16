@@ -1,5 +1,5 @@
 # CuBit Teapots (userspace/apps/teapots): a Vulkan teapot gallery on a GPU
-# canvas. The render session is optional: a software start (no Intel GPU,
+# canvas. The render session is optional: a software start (no supported GPU,
 # QEMU, or no approval) runs with the canvas's placeholder.
 (Executable_Manifest
   identity => "com.cubit.teapots"

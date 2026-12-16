@@ -105,6 +105,8 @@
   (service domain-control 58 read-write (client Process_Manager) (tier admin))
   # USB Audio (UAC1/UAC2 Isoch) & USB MIDI 1.0 stream gateway (usb-audio.svc).
   (service usb-audio 60 read-write)
+  # Read-only hardware inventory inspection via devmgr's untagged Device_Inspection endpoint.
+  (service device-observer 61 read-write (tier admin))
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)

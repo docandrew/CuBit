@@ -78,9 +78,8 @@ static inline int cubit_desktop_input_reply_valid(
     default:
         if ((first & 0xffffffffu) > 65535 || (first >> 32) > 65535)
             return 0;
-        if (kind == 9) return (second >> 32) <= 63ull;
         if (kind == 7) return 1; /* Signed 32-bit wheel + 32-bit buttons. */
-        return second <= 0xffffffffu;
+        return (second >> 32) <= 63ull;
     }
 }
 

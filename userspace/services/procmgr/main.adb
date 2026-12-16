@@ -363,9 +363,21 @@ procedure main is
    function imageBuf return System.Address is (elfBuf + Storage_Offset (EXCHANGE_BYTES));
 
    --  CAP_MEMORY exchange and read-window buffers for the filesystem server.
+   --  4 MiB read window (1024 pages, with 1 MiB fallback on tight RAM) cuts
+   --  IPC round-trips and peer-revocation shootdowns 4x on large ELFs.
    FS_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    FS_Window_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
    FS_Window_Ready : Boolean := False;
+   FS_Window_Bytes : Positive := 1024 * 1024;
+
+   --  Identity of the executable image currently sitting in imageBuf,
+   --  validated on every OP_OPEN by (objectTag, size, contentStamp) from
+   --  filesystem.svc (zero extra RAM, zero-copy fast path on consecutive
+   --  spawns or deferred retries of the same binary, e.g. WebContent).
+   ImageBuf_Valid     : Boolean := False;
+   ImageBuf_ObjectTag : Unsigned_64 := 0;
+   ImageBuf_Size      : Unsigned_64 := 0;
+   ImageBuf_Stamp     : Unsigned_64 := 0;
 
    --  Shared memory buffer for config service policy and setting queries.
    Config_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
@@ -1229,13 +1241,17 @@ procedure main is
    --  The whole file Name into imageBuf; its size, or 0 when it could not be
    --  read (absent, unreadable, or a request past Within_Ms: Timed_Out).
    Last_Read_Timed_Out : Boolean := False;
+
    function readFileFromFS (name : String; Within_Ms : Unsigned_64) return Unsigned_64
    is
-      msg       : Message;
-      tag       : MessageTag;
-      handle    : CuBit.Filesystems.File_Handle;
-      fileSize  : Unsigned_64;
-      Complete : Boolean := False;
+      msg          : Message;
+      tag          : MessageTag;
+      handle       : CuBit.Filesystems.File_Handle;
+      fileSize     : Unsigned_64;
+      objectTag    : Unsigned_64 := 0;
+      contentStamp : Unsigned_64 := 0;
+      Complete     : Boolean := False;
+      Cache_Hit    : Boolean := False;
 
       procedure Transfer
         (Offset : Natural; Count : Positive;
@@ -1245,10 +1261,17 @@ procedure main is
          Transferred := 0;
          Success := False;
          if not FS_Window_Ready then
-            CuBit.Memory_Loans.Create_Mapped (256, FS_Window_Buf, FS_Window_Ready);
-            if not FS_Window_Ready then
-               debugPrint ("procmgr: file window buffer failed" & LF);
-               return;
+            CuBit.Memory_Loans.Create_Mapped (1024, FS_Window_Buf, FS_Window_Ready);
+            if FS_Window_Ready then
+               FS_Window_Bytes := 4 * 1024 * 1024;
+            else
+               CuBit.Memory_Loans.Create_Mapped (256, FS_Window_Buf, FS_Window_Ready);
+               if FS_Window_Ready then
+                  FS_Window_Bytes := 1024 * 1024;
+               else
+                  debugPrint ("procmgr: file window buffer failed" & LF);
+                  return;
+               end if;
             end if;
          end if;
          msg := CuBit.Filesystems.Read_Request (handle, Unsigned_64 (Count));
@@ -1271,7 +1294,8 @@ procedure main is
          Transferred := Count;
          Success := True;
       end Transfer;
-      package Reader is new Windowed_Reads (1024 * 1024, Transfer);
+      package Reader_4M is new Windowed_Reads (4 * 1024 * 1024, Transfer);
+      package Reader_1M is new Windowed_Reads (1024 * 1024, Transfer);
    begin
       Last_Read_Timed_Out := False;
       if name'Length = 0 or else
@@ -1299,20 +1323,61 @@ procedure main is
          Deadline => Deadline_After (Within_Ms));
       Last_Read_Timed_Out := tag.label = REPLY_TIMEOUT;
 
-      if tag.label /= REPLY_OK then
-         debugPrint ("procmgr: OP_OPEN failed" & LF);
-         return 0;
+      declare
+         Open_Info : CuBit.Filesystems.Open_Reply;
+         Open_OK   : Boolean;
+      begin
+         CuBit.Filesystems.Decode_Open_Reply (tag, msg, Open_Info, Open_OK);
+         if not Open_OK then
+            debugPrint ("procmgr: OP_OPEN failed" & LF);
+            return 0;
+         end if;
+         handle       := Open_Info.Handle;
+         fileSize     := Open_Info.Size_Bytes;
+         objectTag    := Open_Info.Object_Tag;
+         contentStamp := Open_Info.Content_Stamp;
+      end;
+
+      --  Zero-copy fast path: imageBuf already holds this exact object.
+      if objectTag /= 0 and then fileSize > 0 and then ImageBuf_Valid
+        and then ImageBuf_ObjectTag = objectTag
+        and then ImageBuf_Size = fileSize
+        and then ImageBuf_Stamp = contentStamp
+      then
+         Complete := True;
+         Cache_Hit := True;
       end if;
 
-      handle   := CuBit.Filesystems.File_Handle (msg.words (0));
-      fileSize := msg.words (1);
-
-      if fileSize > 0 and then fileSize <= Unsigned_64'Last - EXCHANGE_BYTES and then
-        ensureBuffer (fileSize + EXCHANGE_BYTES)
-      then
-         --  The 1 MiB windows are page multiples; only the last is short.
-         --  A short backend read is a failure, never a partially loaded ELF.
-         Complete := Reader.Read_All (Natural (fileSize));
+      if not Cache_Hit then
+         ImageBuf_Valid := False;
+         if fileSize > 0 and then fileSize <= Unsigned_64'Last - EXCHANGE_BYTES and then
+           ensureBuffer (fileSize + EXCHANGE_BYTES)
+         then
+            if not FS_Window_Ready then
+               CuBit.Memory_Loans.Create_Mapped (1024, FS_Window_Buf, FS_Window_Ready);
+               if FS_Window_Ready then
+                  FS_Window_Bytes := 4 * 1024 * 1024;
+               else
+                  CuBit.Memory_Loans.Create_Mapped (256, FS_Window_Buf, FS_Window_Ready);
+                  if FS_Window_Ready then
+                     FS_Window_Bytes := 1024 * 1024;
+                  end if;
+               end if;
+            end if;
+            if FS_Window_Ready then
+               if FS_Window_Bytes = 4 * 1024 * 1024 then
+                  Complete := Reader_4M.Read_All (Natural (fileSize));
+               else
+                  Complete := Reader_1M.Read_All (Natural (fileSize));
+               end if;
+            end if;
+            if Complete and then objectTag /= 0 then
+               ImageBuf_Valid     := True;
+               ImageBuf_ObjectTag := objectTag;
+               ImageBuf_Size      := fileSize;
+               ImageBuf_Stamp     := contentStamp;
+            end if;
+         end if;
       end if;
 
       --  Close file handle
@@ -2442,7 +2507,8 @@ procedure main is
         or else Role = ACPI_PCI_Window_Exchange.Service_Role
         --  GPU-014: devmgr holds the renderer report.
         or else Role = CuBit.Graphics_Report.Observer_Role
-        or else Role = CuBit.Graphics_Report.Poster_Role then DRIVER_DEVMGR
+        or else Role = CuBit.Graphics_Report.Poster_Role
+        or else Role = Unsigned_64 (Domain_Policy.Role_Device_Observer) then DRIVER_DEVMGR
       --  A read-only copy of the composed frame: Desktop composes it.
       elsif Role = CuBit.Display_Capture.Service_Role then DRIVER_DESKTOP
       --  PWR-003: power.svc's requesters, and power.svc's own endpoint to
@@ -2529,6 +2595,7 @@ procedure main is
            --  Startup_Only_Denied to System startup or delegated Admin/Owner zones).
            or else Role = CuBit.Snapshot_Protocol.Observer_Role
            or else Role = CuBit.Snapshot_Protocol.Control_Role
+           or else Role = Unsigned_64 (Domain_Policy.Role_Device_Observer)
          then
             return SLK.Observation;
          elsif Role = CuBit.Audio_Control.Service_Role
@@ -4915,6 +4982,7 @@ procedure main is
             return not systemStartup;
          elsif Role = CuBit.Power_Requests.Console_Role
            or else Role = CuBit.Graphics_Report.Observer_Role
+           or else Role = Unsigned_64 (Domain_Policy.Role_Device_Observer)
          then
             return not (systemStartup
                         or else Domain_Delegates_Admin_Role (Target_Domain, Role));
@@ -14363,23 +14431,32 @@ procedure main is
          Msg := CuBit.Filesystems.Open_Request (Path'Length);
          Tag := CuBit.Memory_Loans.Call_Lending
            (PH.Filesystem, Msg, FS_Buf, Writable => False, Deadline => Deadline_After (1_000));
-         if Tag = NULL_TAG or else Tag.label /= REPLY_OK then
-            return;
-         end if;
-         Handle := CuBit.Filesystems.File_Handle (Msg.words (0));
+         declare
+            Open_Info : CuBit.Filesystems.Open_Reply;
+            Open_OK   : Boolean;
+         begin
+            CuBit.Filesystems.Decode_Open_Reply (Tag, Msg, Open_Info, Open_OK);
+            if not Open_OK then
+               return;
+            end if;
+            Handle := Open_Info.Handle;
+         end;
          while Total < Max_Sz loop
             declare
-               Want  : constant Natural := Natural'Min (4096, Max_Sz - Total);
-               Chunk : String (1 .. Want) with Import, Address => FS_Buf.Base;
+               Want    : constant Natural := Natural'Min (4096, Max_Sz - Total);
+               Chunk   : String (1 .. Want) with Import, Address => FS_Buf.Base;
+               Read_N  : Unsigned_64;
+               Read_OK : Boolean;
             begin
                Msg := CuBit.Filesystems.Read_At_Request
                  (Handle, Unsigned_64 (Want), Unsigned_64 (Total));
                Tag := CuBit.Memory_Loans.Call_Lending
                  (PH.Filesystem, Msg, FS_Buf, Writable => True, Deadline => Deadline_After (1_000));
-               exit when Tag = NULL_TAG or else Tag.label /= REPLY_OK;
+               CuBit.Filesystems.Decode_Transfer_Reply
+                 (Tag, Msg, Unsigned_64 (Want), Read_N, Read_OK);
+               exit when not Read_OK;
                declare
-                  Got : constant Natural :=
-                    Natural (Unsigned_64'Min (Msg.words (0), Unsigned_64 (Want)));
+                  Got : constant Natural := Natural (Read_N);
                begin
                   exit when Got = 0;
                   Source (Total + 1 .. Total + Got) := Chunk (1 .. Got);

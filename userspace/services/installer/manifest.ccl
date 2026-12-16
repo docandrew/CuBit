@@ -21,4 +21,6 @@
     (filesystem [File_Right.Read] "@nvme:0/install")
     (filesystem [File_Right.Read] "@mem:0/toolchain")
     (filesystem [File_Right.Read] "@mem:0/storehouse")
-    (filesystem [File_Right.Read] "@mem:0/work")])
+    (filesystem [File_Right.Read] "@mem:0/work")
+    (filesystem [File_Right.Read] "@mem:0/ladybird")
+    (filesystem [File_Right.Read] "@mem:0/ladybird-profile")])

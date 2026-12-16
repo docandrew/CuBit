@@ -143,13 +143,33 @@ is
                Stop := Stop + 1;
             end loop;
 
-            Parse_Role_Name (Text (Start .. Stop), Allow_Admin, Found, Role);
-            if Found
-              and then SR.Catalog_Tier_Of (Unsigned_32 (Role)) /= SR.TCB_Hardware
-              and then (Allow_Admin
-                        or else SR.Catalog_Tier_Of (Unsigned_32 (Role)) /= SR.Admin_Control)
-            then
-               Result (Role) := True;
+            if Text (Start .. Stop) = "*" then
+               for R in DP.Service_Role_Index range 1 .. DP.Role_Device_Observer loop
+                  pragma Loop_Invariant
+                    (for all K in DP.Service_Role_Index =>
+                       (if SR.Catalog_Tier_Of (Unsigned_32 (K)) = SR.TCB_Hardware then
+                           not Result (K)));
+                  pragma Loop_Invariant
+                    (if not Allow_Admin then
+                       (for all K in DP.Service_Role_Index =>
+                          (if SR.Catalog_Tier_Of (Unsigned_32 (K)) = SR.Admin_Control then
+                              not Result (K))));
+                  if SR.Catalog_Tier_Of (Unsigned_32 (R)) /= SR.TCB_Hardware
+                    and then (Allow_Admin
+                              or else SR.Catalog_Tier_Of (Unsigned_32 (R)) /= SR.Admin_Control)
+                  then
+                     Result (R) := True;
+                  end if;
+               end loop;
+            else
+               Parse_Role_Name (Text (Start .. Stop), Allow_Admin, Found, Role);
+               if Found
+                 and then SR.Catalog_Tier_Of (Unsigned_32 (Role)) /= SR.TCB_Hardware
+                 and then (Allow_Admin
+                           or else SR.Catalog_Tier_Of (Unsigned_32 (Role)) /= SR.Admin_Control)
+               then
+                  Result (Role) := True;
+               end if;
             end if;
 
             exit when Stop = Text'Last;
@@ -245,7 +265,8 @@ is
         or else Roles (DP.Role_Power_Sources)
         or else Roles (DP.Role_Snapshots_Observer)
         or else Roles (DP.Role_Snapshots_Control)
-        or else (for some R in 61 .. DP.Service_Role_Index'Last => Roles (R))
+        or else Roles (DP.Role_Device_Observer)
+        or else (for some R in 62 .. DP.Service_Role_Index'Last => Roles (R))
       then
          Kinds (SL.Observation) := True;
       end if;
