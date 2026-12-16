@@ -344,7 +344,7 @@ procedure Main is
    function Make_Caller_Claims
      (Is_Domain_Vault : Boolean;
       Meta            : Vault_Meta) return Secrets_Vault.Caller_Claims is
-     (Is_System          => not Is_Domain_Vault,
+     (Is_System          => (not Is_Domain_Vault),
       Domain_Permitted   => True,
       Require_Local      => Meta.Require_Local,
       Require_Step_Up    => Meta.Require_Step_Up,
@@ -352,6 +352,33 @@ procedure Main is
       Current_Auth       => Unsigned_8 (DCA.Wire_Auth_Level'Enum_Rep (Meta.Current_Auth)),
       Local_Present      => Meta.Local_Present,
       Confirmed_Recently => Meta.Confirmed_Recently);
+
+   --  Builder operations are authorized only through the kernel-badged
+   --  builder endpoint tag; ordinary System-domain secrets callers are
+   --  refused even in the System tier.
+   procedure Check_Builder_Permit
+     (Request : Message;
+      Caller  : Secrets_Vault.Caller_Claims;
+      State   : Seal_State;
+      Permit  : out Secrets_Vault.Builder_Permit)
+   is
+      Effective : Secrets_Vault.Caller_Claims := Caller;
+   begin
+      if Request.authorityTag /= S_P.Builder_Authority_Tag then
+         Effective.Is_System := False;
+      end if;
+      Secrets_Vault.Request_Builder_Permit (Effective, State.Tier, State.Locked, Permit);
+   end Check_Builder_Permit;
+
+   function Holder_For (P : Process_ID) return Unsigned_64 is
+   begin
+      for Role in Unsigned_64 range 1 .. 127 loop
+         if Registered_Driver (Role) /= No_Process and then Registered_Driver (Role) = P then
+            return Role;
+         end if;
+      end loop;
+      return To_Word (P);
+   end Holder_For;
 
    ---------------------------------------------------------------------------
    --  FIPS AES-256-GCM vault serialization & filesystem persistence
@@ -2150,7 +2177,7 @@ procedure Main is
               Make_Caller_Claims (Is_Domain_Vault, Meta);
             B_Permit : Secrets_Vault.Builder_Permit;
          begin
-            Secrets_Vault.Request_Builder_Permit (Caller, State.Tier, State.Locked, B_Permit);
+            Check_Builder_Permit (Request, Caller, State, B_Permit);
             if not Secrets_Vault.Is_Granted (B_Permit) then
                CuBit.Log.Warning
                  ("secrets: AUDIT refused builder operation from non-System caller/tier (process " &
@@ -2235,6 +2262,9 @@ procedure Main is
                      Table (Index).Value_Length := V_Len;
                      Table (Index).Stored := True;
                      Table (Index).Use_Revoked := False;
+                     if Table (Index).Holder = 0 then
+                        Table (Index).Holder := Holder_For (From);
+                     end if;
                   end;
                   Zeroize_String (Page);
                   CuBit.Memory_Loans.Close_Mapped (Loan);
@@ -2253,7 +2283,7 @@ procedure Main is
                      if Request.tag.label = S_P.Forget_Operation then
                         Wipe (Table (Index));
                      else
-                        Table (Index).Holder := 0;
+                        Table (Index).Holder := Unsigned_64'(0);
                         Table (Index).Use_Revoked := True;
                      end if;
                      if not Persist_Vault (Table, State) then
@@ -2274,7 +2304,9 @@ procedure Main is
                      Use_Permit : Secrets_Vault.Secret_Use_Permit;
                      Holder_OK  : constant Boolean :=
                        Index /= 0 and then Table (Index).Holder /= 0
-                       and then Registered_Driver (Table (Index).Holder) = From;
+                       and then (if Table (Index).Holder <= 127
+                                 then Registered_Driver (Table (Index).Holder) = From
+                                 else Table (Index).Holder = To_Word (From));
                   begin
                      Secrets_Vault.Request_Use_Permit
                        (Caller                => Caller,

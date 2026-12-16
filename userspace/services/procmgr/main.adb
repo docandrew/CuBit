@@ -4996,6 +4996,11 @@ procedure main is
          --  An ACPI client: its one client role, the observer badge.
          isACPI : constant Boolean := Role = DRIVER_ACPI;
          isDisplayCapture : constant Boolean := Role = CuBit.Display_Capture.Service_Role;
+         Builder_Secrets : constant Boolean :=
+           Role = CuBit.Secrets_Protocol.Service_Role
+           and then pkgIdLen > 0
+           and then (pkgId (1 .. pkgIdLen) = "com.cubit.desktop"
+                     or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-build");
          --  The role whose service answers this one.
          Provider_Role : constant Unsigned_64 := Provider_Role_Of (Role);
          Kept : constant H.Rights := Manifest_Rights (Unsigned_64 (R.Rights));
@@ -5226,6 +5231,9 @@ procedure main is
                   return;
                end if;
             end;
+         end if;
+         if Builder_Secrets and then Issued_Tag = 0 then
+            Issued_Tag := CuBit.Secrets_Protocol.Builder_Authority_Tag;
          end if;
          Install ((if Issued_Tag /= 0 then Badged (Service, Kept, Issued_Tag)
                    else Copy (Service, Kept)), Handle, Outcome);
