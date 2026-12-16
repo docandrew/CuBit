@@ -4500,6 +4500,15 @@ procedure main is
       return "Unknown";
    end Domain_Label_Of;
 
+   --  Verify the program bytes currently loaded in imageBuf (0 .. Bytes_Len - 1).
+   procedure verifyProgramInBuffer
+     (Bytes_Len   : Unsigned_64;
+      Is_Service  : Boolean;
+      Verdict     : out CuBit.Service_Replacement.Signature_Verdict;
+      Sig_Failure : out CuBit.Launch_Arguments.Launch_Failure;
+      Detail_Text : out String;
+      Detail_Len  : out Natural);
+
    function Spawn_Attempt
      (Force_Software : Boolean;
       Prior_Incarnation : Process_ID;
@@ -4533,6 +4542,12 @@ procedure main is
       package AHA renames CuBit.ACPI_Hardware_Authority;
       package LA renames CuBit.Launch_Arguments;
       use type SB.Mint_Outcome, ST.Capability_Kind;
+      use type CuBit.Service_Replacement.Signature_Verdict;
+      Sig_Verdict   : CuBit.Service_Replacement.Signature_Verdict :=
+        CuBit.Service_Replacement.Signature_Invalid;
+      Sig_Fail      : LA.Launch_Failure := LA.Signature_Tampered;
+      Sig_Detail    : String (1 .. 128) := [others => ' '];
+      Sig_Len       : Natural := 0;
       elfSize       : Unsigned_64;
       newPID        : Process_ID := No_Process;
       --  What SPAWN gave procmgr for the child.
@@ -6353,6 +6368,19 @@ procedure main is
       if elfSize = 0 then
          debugPrint ("procmgr: file read failed" & LF);
          Failure := LA.Executable_Not_Found;
+         return No_Process;
+      end if;
+
+      --  Verify the exact bytes just read into imageBuf, immediately before
+      --  they are parsed and spawned: no second filesystem read can replace
+      --  the verified image (U-01).
+      verifyProgramInBuffer
+        (elfSize, Is_Service => systemStartup, Verdict => Sig_Verdict,
+         Sig_Failure => Sig_Fail, Detail_Text => Sig_Detail, Detail_Len => Sig_Len);
+      if Sig_Verdict /= CuBit.Service_Replacement.Signed_Valid then
+         Warnings.Warn ("procmgr: launch of " & name & " refused by SIGN-001: " &
+                        Sig_Detail (1 .. Sig_Len));
+         Failure := Sig_Fail;
          return No_Process;
       end if;
 
@@ -8750,15 +8778,8 @@ procedure main is
    --  first, and the block is validated in procmgr's copy; arguments are
    --  data and never change what authority the child receives.
    ---------------------------------------------------------------------------
-   --  Forward declarations for SIGN-001 verification on staged launches.
+   --  Forward declaration for SIGN-001 verification on staged launches.
    procedure loadTrustList;
-   procedure verifyProgramInBuffer
-     (Bytes_Len   : Unsigned_64;
-      Is_Service  : Boolean;
-      Verdict     : out CuBit.Service_Replacement.Signature_Verdict;
-      Sig_Failure : out CuBit.Launch_Arguments.Launch_Failure;
-      Detail_Text : out String;
-      Detail_Len  : out Natural);
 
    procedure handleLaunch (sender : Process_ID; msg : Message) is
       package LA renames CuBit.Launch_Arguments;
