@@ -6,6 +6,7 @@ with Spinlocks;
 with Time;
 with TLB_Context;
 with x86;
+with VMX_Run;
 
 package body TLB_Shootdown is
     use TLB_Reclamation;
@@ -55,6 +56,7 @@ package body TLB_Shootdown is
     procedure Service (CPU : CPU_Index) is
         Required : constant Epoch := Requested (CPU);
     begin
+        VMX_Run.Service_EPT_Flush (Natural (CPU));
         if Completed (CPU) /= Required then
             -- Memory clobber on the flush keeps the acknowledgement after it.
             -- Global rounds publish Round_Base = 0 (Flush_All); targeted

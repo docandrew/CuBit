@@ -18,6 +18,7 @@ with Spinlocks;
 with SVM_Layout; use SVM_Layout;
 with TextIO; use TextIO;
 with Time;
+with TLB_Shootdown;
 with User_Page_Walk;
 with Virtmem;
 with Virtualization_Report;
@@ -138,6 +139,7 @@ package body VM_Objects with SPARK_Mode => Off is
     ---------------------------------------------------------------------------
     subtype CPU_Number is Natural range 0 .. Config.MAX_CPUS - 1;
     type CPU_Phys is array (CPU_Number) of Unsigned_64;
+    type CPU_Set is array (CPU_Number) of Boolean;
     Host_HSAVE  : CPU_Phys := [others => 0];   -- the host's VM_HSAVE_PA area
     Host_VMSAVE : CPU_Phys := [others => 0];   -- the host's VMSAVE area
     SVM_On_BSP  : Boolean := False;
@@ -392,6 +394,7 @@ package body VM_Objects with SPARK_Mode => Off is
         Has_Run      : Boolean := False;
         Busy         : Boolean := False;    -- an Add_RAM in progress
         TSC_Offset   : Unsigned_64 := 0;
+        EPT_CPUs     : CPU_Set := [others => False];  -- CPUs that ran this EPT root
     end record;
 
     type Pending_Event is record
@@ -462,6 +465,7 @@ package body VM_Objects with SPARK_Mode => Off is
     VMs   : VM_Table_Array;
     VCPUs : VCPU_Table_Array;
     Table_Lock : Spinlocks.Spinlock;
+    EPT_Flush_Lock : Spinlocks.Spinlock;
 
     function Has_Live_VMs return Boolean is
         Live : Boolean := False;
@@ -1056,8 +1060,11 @@ package body VM_Objects with SPARK_Mode => Off is
     -- and every nested table. Caller: no vCPU of V is in Run.
     procedure Teardown (V : VM_Index) is
         Root : Unsigned_64;
+        Targets : CPU_Set := [others => False];
     begin
         Spinlocks.enterCriticalSection (Table_Lock);
+        Targets := VMs (V).EPT_CPUs;
+        VMs (V).EPT_CPUs := [others => False];
         for N in 1 .. VMs (V).VCPU_Count loop
             declare
                 X : constant VCPU_Index := VMs (V).VCPUs (N);
@@ -1082,6 +1089,18 @@ package body VM_Objects with SPARK_Mode => Off is
         VMs (V).Root := 0;
         VMs (V).VCPU_Count := 0;
         Spinlocks.exitCriticalSection (Table_Lock);
+        if Root /= 0 and then Use_VMX then
+            -- Drop every stale EPT translation on CPUs that ran this root
+            -- before its frames and nested tables are released.
+            Spinlocks.enterCriticalSection (EPT_Flush_Lock);
+            for CPU in CPU_Number loop
+                if Targets (CPU) then
+                    VMX_Run.Request_EPT_Flush (CPU, Root);
+                end if;
+            end loop;
+            TLB_Shootdown.Invalidate_All;
+            Spinlocks.exitCriticalSection (EPT_Flush_Lock);
+        end if;
         if Root /= 0 then
             Free_Tree (Root, Guest_Tables.Levels);
         end if;
@@ -1509,6 +1528,9 @@ package body VM_Objects with SPARK_Mode => Off is
             VCPUs (X).Entries := VCPUs (X).Entries + 1;
             Entry_TSC := x86.rdtsc;
             if Use_VMX then
+                Spinlocks.enterCriticalSection (Table_Lock);
+                VMs (V).EPT_CPUs (CPU) := True;
+                Spinlocks.exitCriticalSection (Table_Lock);
                 -- The state page is a software copy on VMX (VMX_Run): one
                 -- entry, translated both ways, the VMCS cleared after it.
                 VMX_Run.Enter
