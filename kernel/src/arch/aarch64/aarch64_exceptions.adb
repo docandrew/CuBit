@@ -4,19 +4,20 @@
 pragma Ada_2022;
 with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with AArch64_EL0_Frames;
 with GICv3;
 with InterruptNumbers;
 with Interrupts;
+with PerCPUData;
 with PL011;
+with Process;
 with Stackframe;
 
 package body AArch64_Exceptions with SPARK_Mode => Off is
 
-   type GPR_Array is array (0 .. 30) of Unsigned_64;
-
    --  Matches 288-byte frame built in vectors.S (exc_common)
    type Exception_Frame is record
-      GPRs     : GPR_Array;
+      GPRs     : AArch64_EL0_Frames.GPR_Array;
       ELR_EL1  : Unsigned_64;
       SPSR_EL1 : Unsigned_64;
       SP_EL0   : Unsigned_64;
@@ -56,7 +57,10 @@ package body AArch64_Exceptions with SPARK_Mode => Off is
       Error_Code : Unsigned_64;
       Frame      : Exception_Frame)
    is
-      SF : aliased Stackframe.InterruptStackFrame :=
+      From_EL0 : constant Boolean := (Frame.SPSR_EL1 and 16#F#) = 0;
+      Tid      : constant Process.ThreadID :=
+        (if From_EL0 then PerCPUData.getCurrentThread else Process.NO_THREAD);
+      SF       : aliased Stackframe.InterruptStackFrame :=
         (rax             => Frame.GPRs (0),
          rbx             => Frame.GPRs (19),
          rcx             => Frame.GPRs (3),
@@ -75,12 +79,26 @@ package body AArch64_Exceptions with SPARK_Mode => Off is
          interruptNumber => Int_Num,
          errorCode       => Error_Code,
          rip             => To_Address (Integer_Address (Frame.ELR_EL1)),
-         cs              => (if (Frame.SPSR_EL1 and 16#F#) = 0 then 3 else 0),
+         cs              => (if From_EL0 then 3 else 0),
          rflags          => Frame.SPSR_EL1,
          rsp             => To_Address (Integer_Address (Frame.SP_EL0)),
          ss              => 0);
    begin
+      if From_EL0 then
+         AArch64_EL0_Frames.Save
+           (T          => Tid,
+            Gen        => Process.threadGenerationOf (Tid),
+            GPRs       => Frame.GPRs,
+            SP_EL0     => Frame.SP_EL0,
+            ELR_EL1    => Frame.ELR_EL1,
+            SPSR_EL1   => Frame.SPSR_EL1,
+            Int_Num    => Int_Num,
+            Error_Code => Error_Code);
+      end if;
       Interrupts.interruptHandler (SF'Unchecked_Access);
+      if From_EL0 then
+         AArch64_EL0_Frames.Clear (Tid);
+      end if;
    end Dispatch_Interrupt;
 
    procedure Handle_Exception

@@ -10,6 +10,7 @@ with Interfaces; use Interfaces;
 with System;
 with System.Storage_Elements; use System.Storage_Elements;
 
+with Debug_ABI;
 with Process;
 
 package Process_Arch is
@@ -39,5 +40,15 @@ package Process_Arch is
     procedure Rewind_Syscall_Entry
       (Caller      : Process.ThreadID;
        Syscall_Num : Unsigned_64);
+
+    Max_Debug_General_Words : constant := Debug_ABI.AArch64_General_Words;
+    type Debug_General_Block is array (0 .. Max_Debug_General_Words - 1) of Unsigned_64;
+
+    function Debug_General_Set return Debug_ABI.Register_Set;
+    function Debug_General_Bytes return Unsigned_64;
+
+    procedure Export_Debug_General
+      (T     : Process.ThreadID;
+       Block : out Debug_General_Block);
 
 end Process_Arch;

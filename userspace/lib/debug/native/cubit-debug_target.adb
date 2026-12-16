@@ -230,26 +230,41 @@ package body CuBit.Debug_Target is
       Result := Ok;
    end Kernel_Threads;
 
-   procedure Kernel_Registers
-     (C : Connection; Thread : Kernel_Thread; Regs : out General_Registers;
-      Result : out Register_Status)
+   procedure Kernel_Register_Block
+     (C : Connection; Thread : Kernel_Thread; Set : DA.Register_Set;
+      Dest : System.Address; Bytes : Unsigned_64; Result : out Register_Status)
    is
       R : HD.Reply;
    begin
-      Regs := [others => 0];
       if not C.Kernel then
          Result := Failed;
          return;
       end if;
       R := HD.Registers
-        (C.Handle.Session, DA.Selector (Thread.Slot, DA.General, Thread.Generation),
-         Regs'Address, DA.General_Bytes);
+        (C.Handle.Session, DA.Selector (Thread.Slot, Set, Thread.Generation), Dest, Bytes);
       Result := (if HD.Outcome_Is (R, DA.Done) then Saved
                  elsif HD.Outcome_Is (R, DA.Running) then On_CPU
                  elsif HD.Outcome_Is (R, DA.No_Such_Thread) or else HD.Outcome_Is (R, DA.Target_Gone)
                  then Gone
                  else Failed);
+   end Kernel_Register_Block;
+
+   procedure Kernel_Registers
+     (C : Connection; Thread : Kernel_Thread; Regs : out General_Registers;
+      Result : out Register_Status) is
+   begin
+      Regs := [others => 0];
+      Kernel_Register_Block (C, Thread, DA.General, Regs'Address, DA.General_Bytes, Result);
    end Kernel_Registers;
+
+   procedure Kernel_AArch64_Registers
+     (C : Connection; Thread : Kernel_Thread; Regs : out AArch64_General_Registers;
+      Result : out Register_Status) is
+   begin
+      Regs := [others => 0];
+      Kernel_Register_Block
+        (C, Thread, DA.General_AArch64, Regs'Address, DA.AArch64_General_Bytes, Result);
+   end Kernel_AArch64_Registers;
 
    procedure Connect
      (Handle : Process_Handle; Until_Time : Unsigned_64;

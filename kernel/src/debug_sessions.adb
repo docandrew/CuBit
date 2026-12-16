@@ -10,6 +10,7 @@ with Process_Identities;
 with Process_Lifetime;
 with Process.Domains;
 with Process.User_Memory;
+with Process_Arch;
 with Stackframe;
 with Spinlocks;
 with Trust_Domains;
@@ -440,69 +441,27 @@ package body Debug_Sessions is
       return Process.NO_THREAD;
    end Find_Thread;
 
-   type General_Block is array (0 .. General_Words - 1) of Unsigned_64;
-
-   function General_Of (T : Process.ThreadID) return General_Block is
-      Thr : constant Process.Thread_Table.Element_Ref := Process.threadtab (T);
-      -- The user registers saved at the thread's last entry to the kernel:
-      -- SYSCALL entry and every interrupt from ring 3 build this frame at the
-      -- top of its kernel stack, and a new thread starts from one.
-      F : Stackframe.InterruptStackFrame renames Thr.kernelStack.interruptFrame;
-      Block : General_Block := [others => 0];
-      Kind : constant Frame_Kind :=
-        (if F.errorCode = System_Call_Frame_Tag then System_Call
-         elsif F.errorCode = Initial_Frame_Tag then Not_Yet_Run
-         else Interrupt);
-   begin
-      Block (General_Register'Pos (RAX)) := F.rax;
-      Block (General_Register'Pos (RBX)) := F.rbx;
-      Block (General_Register'Pos (RCX)) := F.rcx;
-      Block (General_Register'Pos (RDX)) := F.rdx;
-      Block (General_Register'Pos (RSI)) := F.rsi;
-      Block (General_Register'Pos (RDI)) := F.rdi;
-      Block (General_Register'Pos (RBP)) := F.rbp;
-      Block (General_Register'Pos (RSP)) := Unsigned_64 (To_Integer (F.rsp));
-      Block (General_Register'Pos (R8))  := F.r8;
-      Block (General_Register'Pos (R9))  := F.r9;
-      Block (General_Register'Pos (R10)) := F.r10;
-      Block (General_Register'Pos (R11)) := F.r11;
-      Block (General_Register'Pos (R12)) := F.r12;
-      Block (General_Register'Pos (R13)) := F.r13;
-      Block (General_Register'Pos (R14)) := F.r14;
-      Block (General_Register'Pos (R15)) := F.r15;
-      Block (General_Register'Pos (RIP)) := Unsigned_64 (To_Integer (F.rip));
-      Block (General_Register'Pos (RFLAGS)) := F.rflags;
-      Block (General_Register'Pos (CS)) := F.cs;
-      Block (General_Register'Pos (SS)) := F.ss;
-      Block (General_Register'Pos (FS_Base)) := Thr.fsBase;
-      -- User GS is not supported: the switch path loads zero (threads.md).
-      Block (General_Register'Pos (GS_Base)) := 0;
-      Block (General_Register'Pos (Saved_Frame)) := Unsigned_64 (Frame_Kind'Enum_Rep (Kind));
-      Block (General_Register'Pos (Frame_Detail)) :=
-        (if Kind = Not_Yet_Run then 0 else F.interruptNumber);
-      Block (General_Register'Pos (Error_Code)) :=
-        (if Kind = Interrupt then F.errorCode else 0);
-      return Block;
-   end General_Of;
-
    procedure Do_Registers
      (Caller, Target : Process.ProcessID; Selector, Destination, Capacity : Unsigned_64;
       What : out Outcome; Written : out Unsigned_64)
    is
-      Set_Word : constant Unsigned_64 := Selector_Set_Word (Selector);
+      General_Set  : constant Register_Set := Process_Arch.Debug_General_Set;
+      General_Size : constant Unsigned_64 := Process_Arch.Debug_General_Bytes;
+      Set_Word     : constant Unsigned_64 := Selector_Set_Word (Selector);
       T : Process.ThreadID;
       Copied : Boolean := False;
-      Block : aliased General_Block;
+      Block : aliased Process_Arch.Debug_General_Block;
    begin
       Written := 0;
-      if Set_Word not in Register_Set'Enum_Rep (General) .. Register_Set'Enum_Rep (Vector)
+      if (Set_Word /= Register_Set'Enum_Rep (General_Set)
+          and then Set_Word /= Register_Set'Enum_Rep (Vector))
         or else (Selector and 16#FFFF_FFFF_FF00_0000#) /=
                 Shift_Left (Shift_Right (Selector, 32), 32)
       then
          What := Malformed;
          return;
       end if;
-      if (Set_Word = Register_Set'Enum_Rep (General) and then Capacity < General_Bytes)
+      if (Set_Word = Register_Set'Enum_Rep (General_Set) and then Capacity < General_Size)
         or else (Set_Word = Register_Set'Enum_Rep (Vector)
                  and then Capacity < Process.XSAVE_AREA_BYTES)
       then
@@ -519,18 +478,18 @@ package body Debug_Sessions is
          return;
       end if;
       -- Off every CPU (stable while Process.lock is held): its frame and
-      -- its XSAVE image are what it will resume with.
+      -- its FP/SIMD image are what it will resume with.
       if Process_Lifetime.Executing (Process.threadtab (T).lifetime) then
          Spinlocks.exitCriticalSection (Process.lock);
          What := Running;
          return;
       end if;
-      if Set_Word = Register_Set'Enum_Rep (General) then
-         Block := General_Of (T);
+      if Set_Word = Register_Set'Enum_Rep (General_Set) then
+         Process_Arch.Export_Debug_General (T, Block);
          Spinlocks.exitCriticalSection (Process.lock);
          Process.User_Memory.Copy_To_User
-           (Caller, Destination, Block'Address, General_Bytes, Copied);
-         Written := (if Copied then General_Bytes else 0);
+           (Caller, Destination, Block'Address, Storage_Count (General_Size), Copied);
+         Written := (if Copied then General_Size else 0);
       else
          Process.User_Memory.Copy_To_User
            (Caller, Destination, Process.threadtab (T).fpu,

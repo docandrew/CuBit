@@ -963,6 +963,7 @@ package body CuBit.Debug is
          declare
             Snap : Outcome;
             Saved : DT.General_Registers;
+            Saved_A64 : DT.AArch64_General_Registers;
             Got : DT.Register_Status := DT.Failed;
             use type DT.Register_Status;
             --  Debug_ABI's General order to the DWARF columns.
@@ -982,7 +983,11 @@ package body CuBit.Debug is
                return;
             end if;
             for Attempt in 1 .. Register_Retries loop
-               DT.Kernel_Registers (St.Conn.all, St.Kernel_List (Index), Saved, Got);
+               if St.Arch = CF.AArch64 then
+                  DT.Kernel_AArch64_Registers (St.Conn.all, St.Kernel_List (Index), Saved_A64, Got);
+               else
+                  DT.Kernel_Registers (St.Conn.all, St.Kernel_List (Index), Saved, Got);
+               end if;
                exit when Got /= DT.On_CPU;
             end loop;
             if Got = DT.On_CPU then
@@ -994,11 +999,18 @@ package body CuBit.Debug is
             end if;
             DT.Refresh (St.Conn.all);
             St.Epoch := St.Epoch + 1;
-            for K in Order'Range loop
-               Regs.Value (Order (K)) := Saved (K);
-               Regs.Known (Order (K)) := True;
-            end loop;
-            Low := Regs.Value (CF.RSP);
+            if St.Arch = CF.AArch64 then
+               for K in CF.Register loop
+                  Regs.Value (K) := Saved_A64 (Natural (K));
+                  Regs.Known (K) := True;
+               end loop;
+            else
+               for K in Order'Range loop
+                  Regs.Value (Order (K)) := Saved (K);
+                  Regs.Known (Order (K)) := True;
+               end loop;
+            end if;
+            Low := Regs.Value (SP_Reg);
             High := Low + Stack_Walk_Ceiling;
          end;
       else

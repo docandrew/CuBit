@@ -232,6 +232,15 @@ package body CuBit.Debug_Target is
       Result := Failed;
    end Kernel_Registers;
 
+   procedure Kernel_AArch64_Registers
+     (C : Connection; Thread : Kernel_Thread; Regs : out AArch64_General_Registers;
+      Result : out Register_Status) is
+      pragma Unreferenced (C, Thread);
+   begin
+      Regs := [others => 0];
+      Result := Failed;
+   end Kernel_AArch64_Registers;
+
    procedure Refresh (C : in out Connection) is
       pragma Unreferenced (C);
    begin

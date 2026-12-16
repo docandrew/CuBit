@@ -7,6 +7,7 @@
 pragma Ada_2022;
 with CPUID;
 with Segment;
+with Stackframe;
 with TextIO;
 with Util;
 with x86;
@@ -107,5 +108,55 @@ package body Process_Arch is
           Process.threadtab (Caller).kernelStack.interruptFrame.rip - 2;
         Process.threadtab (Caller).kernelStack.interruptFrame.rax := Syscall_Num;
     end Rewind_Syscall_Entry;
+
+    function Debug_General_Set return Debug_ABI.Register_Set is
+      (Debug_ABI.General);
+
+    function Debug_General_Bytes return Unsigned_64 is
+      (Debug_ABI.General_Bytes);
+
+    procedure Export_Debug_General
+      (T     : Process.ThreadID;
+       Block : out Debug_General_Block)
+    is
+        use Debug_ABI;
+        Thr : constant Process.Thread_Table.Element_Ref := Process.threadtab (T);
+        F : Stackframe.InterruptStackFrame renames Thr.kernelStack.interruptFrame;
+        Kind : constant Frame_Kind :=
+          (if F.errorCode = System_Call_Frame_Tag then System_Call
+           elsif F.errorCode = Initial_Frame_Tag then Not_Yet_Run
+           else Interrupt);
+    begin
+        Block := [others => 0];
+        Block (General_Register'Pos (RAX)) := F.rax;
+        Block (General_Register'Pos (RBX)) := F.rbx;
+        Block (General_Register'Pos (RCX)) := F.rcx;
+        Block (General_Register'Pos (RDX)) := F.rdx;
+        Block (General_Register'Pos (RSI)) := F.rsi;
+        Block (General_Register'Pos (RDI)) := F.rdi;
+        Block (General_Register'Pos (RBP)) := F.rbp;
+        Block (General_Register'Pos (RSP)) := Unsigned_64 (To_Integer (F.rsp));
+        Block (General_Register'Pos (R8))  := F.r8;
+        Block (General_Register'Pos (R9))  := F.r9;
+        Block (General_Register'Pos (R10)) := F.r10;
+        Block (General_Register'Pos (R11)) := F.r11;
+        Block (General_Register'Pos (R12)) := F.r12;
+        Block (General_Register'Pos (R13)) := F.r13;
+        Block (General_Register'Pos (R14)) := F.r14;
+        Block (General_Register'Pos (R15)) := F.r15;
+        Block (General_Register'Pos (RIP)) := Unsigned_64 (To_Integer (F.rip));
+        Block (General_Register'Pos (RFLAGS)) := F.rflags;
+        Block (General_Register'Pos (CS)) := F.cs;
+        Block (General_Register'Pos (SS)) := F.ss;
+        Block (General_Register'Pos (FS_Base)) := Thr.fsBase;
+        --  User GS is not supported: the switch path loads zero (threads.md).
+        Block (General_Register'Pos (GS_Base)) := 0;
+        Block (General_Register'Pos (Saved_Frame)) :=
+          Unsigned_64 (Frame_Kind'Enum_Rep (Kind));
+        Block (General_Register'Pos (Frame_Detail)) :=
+          (if Kind = Not_Yet_Run then 0 else F.interruptNumber);
+        Block (General_Register'Pos (Error_Code)) :=
+          (if Kind = Interrupt then F.errorCode else 0);
+    end Export_Debug_General;
 
 end Process_Arch;
