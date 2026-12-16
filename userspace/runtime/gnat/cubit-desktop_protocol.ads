@@ -331,9 +331,8 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
            and Item.Payload0 / 2 ** 32 <=
              Unsigned_64 (Pixel_Coordinate'Last) and
            (case Item.Kind is
-               when Pointer_Moved | Pointer_Pressed | Pointer_Released =>
-                 Item.Payload1 < 2 ** 32,
-               when Input_Resynchronized =>
+               when Pointer_Moved | Pointer_Pressed | Pointer_Released |
+                    Input_Resynchronized =>
                  Item.Payload1 / 2 ** 32 <= Maximum_App_Modifiers,
                when others => True));
    type Input_Result (Status : Status_Code := Invalid_Request) is record
@@ -371,10 +370,11 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
 
    type Cursor_Style is
      (Default_Cursor, Text_Cursor, Horizontal_Resize_Cursor,
-      Vertical_Resize_Cursor, Diagonal_Resize_Cursor);
+      Vertical_Resize_Cursor, Diagonal_Resize_Cursor, Hand_Cursor);
    for Cursor_Style use
      (Default_Cursor => 0, Text_Cursor => 1, Horizontal_Resize_Cursor => 2,
-      Vertical_Resize_Cursor => 3, Diagonal_Resize_Cursor => 4);
+      Vertical_Resize_Cursor => 3, Diagonal_Resize_Cursor => 4,
+      Hand_Cursor => 5);
    type Cursor_Request is record
       Surface : Live_Surface_Name := 1;
       Style : Cursor_Style := Default_Cursor;

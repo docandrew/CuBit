@@ -701,9 +701,7 @@ begin
                when Pointer_Moved | Pointer_Pressed | Pointer_Released | Wheel_Turned | Input_Resynchronized =>
                   Item.Payload0 := 65_535 + 65_535 * 2 ** 32;
                   Item.Payload1 := (if Kind = Wheel_Turned then Unsigned_64'Last
-                                    elsif Kind = Input_Resynchronized then
-                                      (Maximum_App_Modifiers + 1) * 2 ** 32 - 1
-                                    else 2 ** 32 - 1);
+                                    else (Maximum_App_Modifiers + 1) * 2 ** 32 - 1);
                when No_Input | Close_Requested => null;
             end case;
             pragma Assert (Valid_Input_Envelope (Item));
@@ -728,9 +726,7 @@ begin
                when No_Input | Text_Entered | Close_Requested => Wire.Words (3) := 1;
                when Key_Pressed | Key_Released => Wire.Words (3) := Maximum_App_Modifiers + 1;
                when Surface_Configured => Wire.Words (3) := 65_536;
-               when Pointer_Moved | Pointer_Pressed | Pointer_Released =>
-                  Wire.Words (3) := 2 ** 32;
-               when Input_Resynchronized =>
+               when Pointer_Moved | Pointer_Pressed | Pointer_Released | Input_Resynchronized =>
                   Wire.Words (3) := (Maximum_App_Modifiers + 1) * 2 ** 32;
                when Wheel_Turned => Wire.Words (2) := 65_536 * 2 ** 32;
             end case;

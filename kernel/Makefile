@@ -2902,7 +2902,7 @@ install-efi:
 	$(MAKE) -C ../boot all
 	@mkdir -p isodir/boot
 	cp ../boot/build/BOOTX64.EFI isodir/boot/install-bootx64.efi
-installed-initrd: $(INITRD_SERVICES) ccl-image ccl-sign ../images/installed-initrd.ccl $(CCL_IMAGE_CATALOG)
+installed-initrd: $(INITRD_SERVICES) gpio i2c-dw hid-i2c ccl-image ccl-sign ../images/installed-initrd.ccl $(CCL_IMAGE_CATALOG)
 	$(SIGN_PROGRAMS)
 	$(ALR) python3 $(CCL_IMAGE_REALIZER) ../images/installed-initrd.ccl $(IMAGE_SIGNING) \
 		--debug-dir debug --output isodir/boot/installed-initrd.img
@@ -3554,7 +3554,7 @@ preview-uefi-iso: check-image-apps usb-live-iso debug-demo debug-demo-rs vmm
 # SYS-001: the UEFI live medium that installs CuBit (installer.svc, the
 # console, and the install payload at @cd:0/install).
 .PHONY: usb-live-install-iso
-usb-live-install-iso: usb-live-iso installer install-efi installed-initrd
+usb-live-install-iso: check-image-apps usb-live-iso installer install-app install-efi installed-initrd
 	LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)" --install
 
 # SELF-002: the device-build payload, the one tree an image needs to build
@@ -3587,7 +3587,10 @@ usb-live-build-test-uefi-iso: check-image-apps usb-live-iso installer install-ef
 # Ladybird executables stay on @cd:0.
 build/laptop-live-rw.args: FORCE
 	@mkdir -p build
-	@printf '%s\n' 'LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' > $@.new
+	@{ printf '%s\n' 'LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' 'LADYBIRD_START_HTML=$(strip $(LADYBIRD_START_HTML))'; \
+	   if [ -n "$(strip $(LADYBIRD_STAGE))" ] && [ -d "$(strip $(LADYBIRD_STAGE))/ladybird" ]; then \
+	       find "$(strip $(LADYBIRD_STAGE))/ladybird" -type f -printf '%P %s %T@\n' | LC_ALL=C sort; \
+	   fi; } > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 $(LAPTOP_LIVE_RW_DISK): $(CCL_WORKSPACE_SAMPLES) ../userspace/ccl/samples Makefile build/laptop-live-rw.args ../tools/install_ladybird_stage.py
 	$(if $(strip $(LADYBIRD_STAGE)),\

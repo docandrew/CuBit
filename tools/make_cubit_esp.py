@@ -45,6 +45,7 @@ def build_esp(
     timeout: int = 0,
     fast_boot: bool = True,
     label: str = "CuBitOS (UEFI 64-bit)",
+    secureboot_keys: Path | None = None,
 ) -> None:
     if not efi.is_file():
         raise FileNotFoundError(f"cubit-boot EFI binary not found: {efi}")
@@ -136,6 +137,19 @@ def build_esp(
             ["mcopy", "-i", str(img_tmp), str(boot_ccl), "::/EFI/CUBIT/BOOT.CCL"],
             check=True,
         )
+        if secureboot_keys is not None:
+            subprocess.run(
+                ["mmd", "-i", str(img_tmp), "::/EFI/CUBIT/KEYS"],
+                check=True,
+            )
+            for fname in ("DB.AUT", "KEK.AUT", "PK.AUT", "CA.FPR"):
+                src = secureboot_keys / fname
+                if not src.is_file():
+                    raise FileNotFoundError(f"Secure Boot enrollment artifact missing: {src}")
+                subprocess.run(
+                    ["mcopy", "-i", str(img_tmp), str(src), f"::/EFI/CUBIT/KEYS/{fname}"],
+                    check=True,
+                )
 
         output.parent.mkdir(parents=True, exist_ok=True)
         staged = output.with_name(output.name + f".{os.getpid()}.tmp")
@@ -170,6 +184,12 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=0)
     parser.add_argument("--no-fast-boot", action="store_true")
     parser.add_argument("--label", default="CuBitOS (UEFI 64-bit)")
+    parser.add_argument(
+        "--secureboot-keys",
+        type=Path,
+        default=None,
+        help="Optional directory containing DB.AUT, KEK.AUT, PK.AUT, CA.FPR to stage in ::/EFI/CUBIT/KEYS.",
+    )
     parser.add_argument("--output", type=Path, help="Output FAT32 ESP image path.")
     args = parser.parse_args()
 
@@ -202,6 +222,7 @@ def main() -> int:
         timeout=args.timeout,
         fast_boot=not args.no_fast_boot,
         label=args.label,
+        secureboot_keys=args.secureboot_keys,
     )
     return 0
 

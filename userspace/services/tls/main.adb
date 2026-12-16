@@ -916,15 +916,17 @@ procedure Main is
       for Location in Roots_Location loop
          declare
             Candidate : constant String := Roots_Path (Location);
-            Path : String (1 .. Candidate'Length) with Import, Address => Loan.Base;
+            Path      : String (1 .. Candidate'Length) with Import, Address => Loan.Base;
+            Open_Info : Open_Reply;
          begin
             Path := Candidate;
             Msg := Open_Request (Candidate'Length, OPEN_READ_ONLY);
             Msg.tag := CuBit.Memory_Loans.Call_Lending
               (FS_Service, Msg, Loan, Writable => False, Deadline => CuBit.Messages.Wait_Forever);
-            if Msg.tag.label = CuBit.Filesystems.REPLY_OK then
+            Decode_Open_Reply (Msg.tag, Msg, Open_Info, OK);
+            if OK then
+               Handle := Open_Info.Handle;
                CuBit.Log.Info ("tls: trust store " & Candidate);
-               OK := True;
                exit;
             end if;
          end;
@@ -934,13 +936,18 @@ procedure Main is
          CuBit.Log.Warning ("tls: no trust store (tls/roots.der) on @nvme:0, @cd:0 or @ufs:0");
          return False;
       end if;
-      Handle := File_Handle (Msg.words (0));
-      Msg := Read_At_Request (Handle, Roots_Capacity, 0);
-      Msg.tag := CuBit.Memory_Loans.Call_Lending
-        (FS_Service, Msg, Loan, Writable => True, Deadline => CuBit.Messages.Wait_Forever);
-      if Msg.tag.label = CuBit.Filesystems.REPLY_OK and then Msg.words (0) <= Roots_Capacity then
-         Total := Natural (Msg.words (0));
-      end if;
+      declare
+         Read_N  : Unsigned_64;
+         Read_OK : Boolean;
+      begin
+         Msg := Read_At_Request (Handle, Roots_Capacity, 0);
+         Msg.tag := CuBit.Memory_Loans.Call_Lending
+           (FS_Service, Msg, Loan, Writable => True, Deadline => CuBit.Messages.Wait_Forever);
+         Decode_Transfer_Reply (Msg.tag, Msg, Roots_Capacity, Read_N, Read_OK);
+         if Read_OK then
+            Total := Natural (Read_N);
+         end if;
+      end;
       Msg := Close_Request (Handle);
       Msg.tag := capCall (FS_Service, Msg, CuBit.Messages.Wait_Forever);
       if Total = 0 or else Total = Roots_Capacity then

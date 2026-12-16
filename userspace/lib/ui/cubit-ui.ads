@@ -195,11 +195,11 @@ package CuBit.UI is
    --  than supplying compositor-specific cursor pixels.
    type Pointer_Cursor_Style is
      (Pointer_Default, Pointer_Text, Pointer_Resize_Horizontal,
-      Pointer_Resize_Vertical, Pointer_Resize_Diagonal);
+      Pointer_Resize_Vertical, Pointer_Resize_Diagonal, Pointer_Hand);
    for Pointer_Cursor_Style use
      (Pointer_Default => 0, Pointer_Text => 1,
       Pointer_Resize_Horizontal => 2, Pointer_Resize_Vertical => 3,
-      Pointer_Resize_Diagonal => 4);
+      Pointer_Resize_Diagonal => 4, Pointer_Hand => 5);
    for Pointer_Cursor_Style'Size use 8;
 
    type Pointer_State is record

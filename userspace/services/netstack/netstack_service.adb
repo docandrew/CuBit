@@ -1544,6 +1544,24 @@ package body Netstack_Service is
       CuBit.Memory_Loans.Map_Carried
         (Mem_Carried, minBytes, Writable => True, Mem => Mem, Base => Base,
          Mapped_Bytes => Mapped_Bytes, OK => OK);
+      if OK then
+         declare
+            Need_Pages : constant Unsigned_64 :=
+              (if minBytes = 0 then 1 else (minBytes + 4095) / 4096);
+            use type MO.ABI.Outcome;
+         begin
+            --  Adopt exact-sized long-lived client queues and arenas so a
+            --  client exit cannot swap netstack's mapping to a read-only zero
+            --  page before OP_RELEASE_OWNER tears the slot down.
+            if Mapped_Bytes /= Need_Pages * 4096
+              or else MO.Adopt (Mem) /= MO.ABI.Done
+            then
+               CuBit.Memory_Loans.Close_Mapped (Mem);
+               Base := System.Null_Address;
+               OK := False;
+            end if;
+         end;
+      end if;
    end takeOfferedWakerAndMemory;
 
    procedure replyWithWakerAndMemory

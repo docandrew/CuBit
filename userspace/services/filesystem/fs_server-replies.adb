@@ -135,11 +135,7 @@ package body Fs_Server.Replies is
          answerEntry (label, word0, 0);
          return;
       end if;
-      replyMsg.tag := (label  => label,
-                       length => 1,
-                       protocol  => 0, ipc => <>,
-                       reserved  => 0);
-      replyMsg.words := [0 => word0, others => 0];
+      replyMsg := Encode_Scalar_Reply (label, word0);
       ignore := reply (dest, replyMsg);
    end sendReply;
 

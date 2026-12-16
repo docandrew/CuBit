@@ -5,6 +5,9 @@
 package body CuBit.Filesystems with
    SPARK_Mode => On
 is
+   use type CuBit.Messages.Protocol_Flags;
+   use type CuBit.Messages.IPC_Flags;
+
    OPEN_ACCESS_MASK : constant Open_Options := 3;
    SUPPORTED_OPEN_OPTIONS : constant Open_Options :=
      OPEN_ACCESS_MASK or OPEN_CREATE or OPEN_TRUNCATE or OPEN_EXCLUSIVE or
@@ -242,4 +245,136 @@ is
                       2 => Unsigned_64 (newPathLength),
                       3 => 0), senderDomain => <>);
    end Rename_Request;
+
+   function Is_OK_Tag
+     (Tag : CuBit.Messages.MessageTag; Length : Unsigned_8) return Boolean is
+     (Tag.label = REPLY_OK
+      and then Tag.length = Length
+      and then Tag.protocol = 0
+      and then Tag.ipc = CuBit.Messages.No_IPC_Flags
+      and then Tag.reserved = 0);
+
+   function Encode_Open_Reply
+     (Reply : Open_Reply) return CuBit.Messages.Message
+   is
+   begin
+      return
+        (tag          => (label => REPLY_OK, length => Open_Reply_Words,
+                          protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => (0 => Unsigned_64 (Reply.Handle),
+                          1 => Reply.Size_Bytes,
+                          2 => Reply.Object_Tag,
+                          3 => Reply.Content_Stamp),
+         senderDomain => <>);
+   end Encode_Open_Reply;
+
+   procedure Decode_Open_Reply
+     (Tag   : CuBit.Messages.MessageTag;
+      Msg   : CuBit.Messages.Message;
+      Reply : out Open_Reply;
+      Valid : out Boolean)
+   is
+   begin
+      Valid := Is_OK_Tag (Tag, Open_Reply_Words)
+        and then File_Handle (Msg.words (0)) /= INVALID_FILE_HANDLE;
+      if Valid then
+         Reply :=
+           (Handle        => File_Handle (Msg.words (0)),
+            Size_Bytes    => Msg.words (1),
+            Object_Tag    => Msg.words (2),
+            Content_Stamp => Msg.words (3));
+      else
+         Reply := (others => <>);
+      end if;
+   end Decode_Open_Reply;
+
+   function Encode_Open_Directory_Reply
+     (Reply : Open_Directory_Reply) return CuBit.Messages.Message
+   is
+   begin
+      return
+        (tag          => (label => REPLY_OK, length => Open_Directory_Reply_Words,
+                          protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => (0 => Unsigned_64 (Reply.Handle),
+                          1 => Reply.Generation,
+                          2 => 0,
+                          3 => 0),
+         senderDomain => <>);
+   end Encode_Open_Directory_Reply;
+
+   procedure Decode_Open_Directory_Reply
+     (Tag   : CuBit.Messages.MessageTag;
+      Msg   : CuBit.Messages.Message;
+      Reply : out Open_Directory_Reply;
+      Valid : out Boolean)
+   is
+   begin
+      Valid := Is_OK_Tag (Tag, Open_Directory_Reply_Words)
+        and then Directory_Handle (Msg.words (0)) /= INVALID_DIRECTORY_HANDLE
+        and then Msg.words (2) = 0
+        and then Msg.words (3) = 0;
+      if Valid then
+         Reply :=
+           (Handle     => Directory_Handle (Msg.words (0)),
+            Generation => Msg.words (1));
+      else
+         Reply := (others => <>);
+      end if;
+   end Decode_Open_Directory_Reply;
+
+   function Encode_Scalar_Reply
+     (Label : Unsigned_32;
+      Value : Unsigned_64 := 0) return CuBit.Messages.Message
+   is
+   begin
+      return
+        (tag          => (label => Label, length => Scalar_Reply_Words,
+                          protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => (0 => Value, others => 0),
+         senderDomain => <>);
+   end Encode_Scalar_Reply;
+
+   procedure Decode_Scalar_Reply
+     (Tag   : CuBit.Messages.MessageTag;
+      Msg   : CuBit.Messages.Message;
+      Value : out Unsigned_64;
+      Valid : out Boolean)
+   is
+   begin
+      Valid := Is_OK_Tag (Tag, Scalar_Reply_Words)
+        and then Msg.words (1) = 0
+        and then Msg.words (2) = 0
+        and then Msg.words (3) = 0;
+      Value := (if Valid then Msg.words (0) else 0);
+   end Decode_Scalar_Reply;
+
+   procedure Decode_Transfer_Reply
+     (Tag       : CuBit.Messages.MessageTag;
+      Msg       : CuBit.Messages.Message;
+      Requested : Unsigned_64;
+      Bytes     : out Unsigned_64;
+      Valid     : out Boolean)
+   is
+      Raw : Unsigned_64;
+      OK  : Boolean;
+   begin
+      Decode_Scalar_Reply (Tag, Msg, Raw, OK);
+      Valid := OK and then Raw <= Requested;
+      Bytes := (if Valid then Raw else 0);
+   end Decode_Transfer_Reply;
+
+   procedure Decode_OK_Reply
+     (Tag   : CuBit.Messages.MessageTag;
+      Msg   : CuBit.Messages.Message;
+      Valid : out Boolean)
+   is
+      Raw : Unsigned_64;
+      OK  : Boolean;
+   begin
+      Decode_Scalar_Reply (Tag, Msg, Raw, OK);
+      Valid := OK and then Raw = 0;
+   end Decode_OK_Reply;
 end CuBit.Filesystems;

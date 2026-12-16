@@ -305,4 +305,102 @@ is
      (oldPathLength : Nonempty_Path_Byte_Count;
       newPathLength : Nonempty_Path_Byte_Count)
       return CuBit.Messages.Message;
+
+   --  Typed direct-IPC reply payloads and wire codecs. filesystem.svc encodes
+   --  direct replies through these constructors and clients decode them with
+   --  the paired decoders so wire word counts and field layouts have a single
+   --  compile-time and SPARK-verified definition site.
+
+   Open_Reply_Words           : constant Unsigned_8 := 4;
+   Open_Directory_Reply_Words : constant Unsigned_8 := 2;
+   Scalar_Reply_Words         : constant Unsigned_8 := 1;
+
+   type Open_Reply is record
+      Handle        : File_Handle := INVALID_FILE_HANDLE;
+      Size_Bytes    : Unsigned_64 := 0;
+      Object_Tag    : Unsigned_64 := 0;
+      Content_Stamp : Unsigned_64 := 0;
+   end record;
+
+   type Open_Directory_Reply is record
+      Handle     : Directory_Handle := INVALID_DIRECTORY_HANDLE;
+      Generation : Unsigned_64 := 0;
+   end record;
+
+   function Encode_Open_Reply
+     (Reply : Open_Reply) return CuBit.Messages.Message
+     with Pre  => Reply.Handle /= INVALID_FILE_HANDLE,
+          Post => Encode_Open_Reply'Result.tag.label = REPLY_OK
+                  and then Encode_Open_Reply'Result.tag.length = Open_Reply_Words
+                  and then Encode_Open_Reply'Result.words (0) = Unsigned_64 (Reply.Handle)
+                  and then Encode_Open_Reply'Result.words (1) = Reply.Size_Bytes
+                  and then Encode_Open_Reply'Result.words (2) = Reply.Object_Tag
+                  and then Encode_Open_Reply'Result.words (3) = Reply.Content_Stamp;
+
+   procedure Decode_Open_Reply
+     (Tag   : CuBit.Messages.MessageTag;
+      Msg   : CuBit.Messages.Message;
+      Reply : out Open_Reply;
+      Valid : out Boolean)
+     with Post => (if Valid then Reply.Handle /= INVALID_FILE_HANDLE
+                   else Reply.Handle = INVALID_FILE_HANDLE
+                        and then Reply.Size_Bytes = 0
+                        and then Reply.Object_Tag = 0
+                        and then Reply.Content_Stamp = 0);
+
+   function Encode_Open_Directory_Reply
+     (Reply : Open_Directory_Reply) return CuBit.Messages.Message
+     with Pre  => Reply.Handle /= INVALID_DIRECTORY_HANDLE,
+          Post => Encode_Open_Directory_Reply'Result.tag.label = REPLY_OK
+                  and then Encode_Open_Directory_Reply'Result.tag.length =
+                             Open_Directory_Reply_Words
+                  and then Encode_Open_Directory_Reply'Result.words (0) =
+                             Unsigned_64 (Reply.Handle)
+                  and then Encode_Open_Directory_Reply'Result.words (1) =
+                             Reply.Generation
+                  and then Encode_Open_Directory_Reply'Result.words (2) = 0
+                  and then Encode_Open_Directory_Reply'Result.words (3) = 0;
+
+   procedure Decode_Open_Directory_Reply
+     (Tag   : CuBit.Messages.MessageTag;
+      Msg   : CuBit.Messages.Message;
+      Reply : out Open_Directory_Reply;
+      Valid : out Boolean)
+     with Post => (if Valid then Reply.Handle /= INVALID_DIRECTORY_HANDLE
+                   else Reply.Handle = INVALID_DIRECTORY_HANDLE
+                        and then Reply.Generation = 0);
+
+   --  Single-word direct replies: transfer byte count (Read/Read_At/Write/
+   --  Write_At), seek position, child directory handle, new inode (Mkdir),
+   --  status 0 (Close/Flush/Resize/Unlink/Rmdir/Rename/Close_Directory/
+   --  Rewind_Directory), or an error label with an optional detail word.
+   function Encode_Scalar_Reply
+     (Label : Unsigned_32;
+      Value : Unsigned_64 := 0) return CuBit.Messages.Message
+     with Post => Encode_Scalar_Reply'Result.tag.label = Label
+                  and then Encode_Scalar_Reply'Result.tag.length = Scalar_Reply_Words
+                  and then Encode_Scalar_Reply'Result.words (0) = Value
+                  and then Encode_Scalar_Reply'Result.words (1) = 0
+                  and then Encode_Scalar_Reply'Result.words (2) = 0
+                  and then Encode_Scalar_Reply'Result.words (3) = 0;
+
+   procedure Decode_Scalar_Reply
+     (Tag   : CuBit.Messages.MessageTag;
+      Msg   : CuBit.Messages.Message;
+      Value : out Unsigned_64;
+      Valid : out Boolean)
+     with Post => (if not Valid then Value = 0);
+
+   procedure Decode_Transfer_Reply
+     (Tag       : CuBit.Messages.MessageTag;
+      Msg       : CuBit.Messages.Message;
+      Requested : Unsigned_64;
+      Bytes     : out Unsigned_64;
+      Valid     : out Boolean)
+     with Post => (if Valid then Bytes <= Requested else Bytes = 0);
+
+   procedure Decode_OK_Reply
+     (Tag   : CuBit.Messages.MessageTag;
+      Msg   : CuBit.Messages.Message;
+      Valid : out Boolean);
 end CuBit.Filesystems;

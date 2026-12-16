@@ -84,6 +84,11 @@
   (file optical "ccl-remote-test" "apps/ccl-remote.app")
   (file optical "ccl-build" "apps/ccl-build.app")
   (file optical "devices" "apps/devices.app")
+  (file optical "power-app" "apps/power.app")
+  (file optical "zones-app" "apps/zones.app")
+  (file optical "secrets-app" "apps/secrets.app")
+  (file optical "osk" "apps/osk.app")
+  (file optical "cussh" "apps/cussh.app")
   (file optical "config-inspector" "apps/config-inspector.app")
   (file optical "boot-logs" "apps/boot-logs.app")
   # The Debugger (DBG-001), an Apps menu entry.

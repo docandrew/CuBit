@@ -574,7 +574,27 @@ def live_root_files(files):
     return sorted(names), sorted(directories)
 
 
-def add_install_payload(files, efi, initrd, startup, live_root=False):
+def load_secureboot_keys(pki_dir):
+    """Read staged UEFI 2.10 Secure Boot enrollment bundles from pki_dir."""
+    extra_esp = {}
+    for fname in ("DB.AUT", "KEK.AUT", "PK.AUT", "CA.FPR"):
+        src = pki_dir / fname
+        if not src.is_file():
+            raise FileNotFoundError(f"Secure Boot PKI missing {src}")
+        extra_esp[f"EFI/CUBIT/KEYS/{fname}"] = src.read_bytes()
+    return extra_esp
+
+
+def sign_efi_binary(efi_path, pki_dir, out_path):
+    """Authenticode-sign a cubit-boot EFI binary using tools/cubit_secureboot.py."""
+    subprocess.run(
+        ["python3", str(ROOT / "tools/cubit_secureboot.py"),
+         "sign-efi", str(pki_dir), str(efi_path), str(out_path)],
+        check=True,
+    )
+
+
+def add_install_payload(files, efi, initrd, startup, live_root=False, extra_esp=None):
     """The payload installer.svc installs from (tools/install_payload.py),
     derived from the checked plan: the root closure is every optical file
     (minus the live medium's own boot files and private cartridges) at its
@@ -619,14 +639,15 @@ def add_install_payload(files, efi, initrd, startup, live_root=False):
                 executable.add(name)
     added = []
     for name, data in install_payload.entries(efi, kernels[0], initrd, {INSTALLED_STARTUP: startup}, on_medium,
-                                              frozenset(executable), directories, digests).items():
+                                              frozenset(executable), directories, digests,
+                                              extra_esp=extra_esp).items():
         added.append(File("OPTICAL", "CONTENT", "install-payload", INSTALL_PAYLOAD + name, data))
     return files + added
 
 
 def realize(files, report, output, audit_usb=False, debug_dir=None,
             install_efi=None, install_initrd=None, install_startup=None, install_live_root=False,
-            keep_staging=False):
+            keep_staging=False, secureboot_pki=None):
     optical_layout = report["layout"] == "OPTICAL_IMAGE"
     # Layout comes from the checked CCL plan, not the burner's preferred
     # filename. Optical images may use .img without changing their contents.
@@ -635,13 +656,24 @@ def realize(files, report, output, audit_usb=False, debug_dir=None,
         raise ValueError("output extension must match the declared layout")
     splitter = image_debug.Splitter(debug_dir or output.parent / "debug", output.name)
     files = split_debug(files, report, splitter)
+    extra_esp = load_secureboot_keys(secureboot_pki) if secureboot_pki is not None else None
     if install_efi is not None:
         if report["layout"] != "OPTICAL_IMAGE" or install_initrd is None or install_startup is None:
             raise ValueError("an install payload needs an optical image, --install-initrd and --install-startup")
-        files = add_install_payload(files, read_regular(install_efi), read_regular(install_initrd),
-                                    read_regular(install_startup), install_live_root)
+        if secureboot_pki is not None:
+            with tempfile.TemporaryDirectory(prefix="ccl-image-sb.") as sb_dir:
+                signed_install_efi = Path(sb_dir) / "BOOTX64.SIGNED.EFI"
+                sign_efi_binary(install_efi, secureboot_pki, signed_install_efi)
+                install_efi_bytes = signed_install_efi.read_bytes()
+        else:
+            install_efi_bytes = read_regular(install_efi)
+        files = add_install_payload(files, install_efi_bytes, read_regular(install_initrd),
+                                    read_regular(install_startup), install_live_root,
+                                    extra_esp=extra_esp)
         report["install_payload"] = True
         report["install_live_root"] = install_live_root
+        if secureboot_pki is not None:
+            report["secureboot_enrolled_bundle"] = True
     elif install_live_root:
         raise ValueError("--install-live-root needs --install-efi")
     # Staging is a full copy of the image (2+ GB): remove it once the image
@@ -650,7 +682,7 @@ def realize(files, report, output, audit_usb=False, debug_dir=None,
     directory = Path(tempfile.mkdtemp(prefix="cubit-ccl-image."))
     try:
         realize_staged(directory, files, report, output, optical_layout, audit_usb,
-                       splitter)
+                       splitter, secureboot_pki=secureboot_pki)
     except BaseException:
         print(f"ccl-image: build failed; staging kept at {directory}", file=sys.stderr)
         raise
@@ -661,7 +693,7 @@ def realize(files, report, output, audit_usb=False, debug_dir=None,
 
 
 def realize_staged(directory, files, report, output, optical_layout, audit_usb,
-                   splitter):
+                   splitter, secureboot_pki=None):
     bootstrap, optical = stage(files, directory)
     archive = directory / "initrd.img"
     names = sorted(p.relative_to(bootstrap).as_posix() for p in bootstrap.rglob("*"))
@@ -679,6 +711,10 @@ def realize_staged(directory, files, report, output, optical_layout, audit_usb,
         efi_bin = ROOT / "boot/build/BOOTX64.EFI"
         if not efi_bin.is_file():
             raise FileNotFoundError(f"cubit-boot EFI binary missing: {efi_bin} (run make -C boot all)")
+        if secureboot_pki is not None:
+            signed_live_efi = directory / "BOOTX64.SIGNED.EFI"
+            sign_efi_binary(efi_bin, secureboot_pki, signed_live_efi)
+            efi_bin = signed_live_efi
         esp_img = directory / "efi.img"
         esp_cmd = [
             "python3", str(ROOT / "tools/make_cubit_esp.py"),
@@ -687,6 +723,8 @@ def realize_staged(directory, files, report, output, optical_layout, audit_usb,
             "--initrd", str(target),
             "--output", str(esp_img),
         ]
+        if secureboot_pki is not None:
+            esp_cmd += ["--secureboot-keys", str(secureboot_pki)]
         boot_ccl = optical / "boot/boot.ccl"
         if boot_ccl.is_file():
             esp_cmd += ["--boot-ccl", str(boot_ccl)]
@@ -774,6 +812,9 @@ def main():
     parser.add_argument("--install-live-root", action="store_true",
                         help="the installed root also gets the live RAM root's files (live-rw.ext2, "
                              "read from @mem:0 at install time)")
+    parser.add_argument("--secureboot-pki", type=Path, default=None,
+                        help="optional CuBit Secure Boot PKI directory (Authenticode-signs BOOTX64.EFI "
+                             "and stages EFI/CUBIT/KEYS/{DB,KEK,PK}.AUT + CA.FPR onto the ESP)")
     args = parser.parse_args()
     inputs = {}
     try:
@@ -799,7 +840,8 @@ def main():
         else:
             realize(files, report, args.output, args.audit_usb, args.debug_dir,
                     args.install_efi, args.install_initrd, args.install_startup,
-                    args.install_live_root, args.keep_staging)
+                    args.install_live_root, args.keep_staging,
+                    secureboot_pki=args.secureboot_pki)
             if args.depfile is not None:
                 write_depfile(args.depfile, args.output, read)
     except (OSError, ValueError, subprocess.SubprocessError) as error:

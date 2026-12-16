@@ -526,6 +526,18 @@ int main(void)
 	check(unlink("relative") == 0 && stat("/../../tls/roots.der", &nst) == 0 &&
 	      stat("../../../tls/roots.der", &nst) == 0, "dot-dot stops at the root");
 
+	/* Network socket duplication (Tokio/mio + curl F_DUPFD_CLOEXEC):
+	 * closing one descriptor keeps the duplicated socket usable. */
+	int ns = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	int ns2 = ns >= 0 ? fcntl(ns, F_DUPFD_CLOEXEC, 3) : -1;
+	int nerr = -1;
+	socklen_t nerr_len = sizeof nerr;
+	check(ns >= 3 && ns2 >= 3 && ns2 != ns &&
+	      close(ns) == 0 &&
+	      getsockopt(ns2, SOL_SOCKET, SO_ERROR, &nerr, &nerr_len) == 0 &&
+	      nerr == 0 && close(ns2) == 0,
+	      "network socket F_DUPFD_CLOEXEC keeps socket alive across close");
+
 	say("%s\n", failures ? "LIBC: FAIL" : "LIBC: PASS");
 	return failures != 0;
 }

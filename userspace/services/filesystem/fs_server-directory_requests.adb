@@ -162,18 +162,17 @@ package body Fs_Server.Directory_Requests is
          extras (handleSlot).directoryPath, allocated);
 
       declare
-         replyMsg : Message := NULL_MESSAGE;
-         ignored : Unsigned_64;
-      begin
-         replyMsg.tag :=
-           (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
-         replyMsg.words (0) := handleId;
-         replyMsg.words (1) :=
+         Generation : constant Unsigned_64 :=
            (if filesystemKind = CPIO_ARCHIVE then 0 else
               Unsigned_64 (dirIno.generationNumber));
+         replyMsg : constant Message := Encode_Open_Directory_Reply
+           ((Handle     => Directory_Handle (handleId),
+             Generation => Generation));
+         ignored : Unsigned_64;
+      begin
          if curRoute.queue /= No_Client_Queue then
             answerEntry
-              (REPLY_OK, replyMsg.words (0), replyMsg.words (1),
+              (REPLY_OK, handleId, Generation,
                rights => (if mayCreate and then filesystemKind = EXT2_FILESYSTEM
                           then FQ.Rights_Policy_Write else 0));
          else

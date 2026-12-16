@@ -8,4 +8,4 @@
     # One "started" record (CuBit.Logging.Announce).
     (service "logstore" "logstore")
     (service "desktop" "desktop")
-    (service "device-manager" "device-manager")])
+    (service "device-observer" "device-manager")])

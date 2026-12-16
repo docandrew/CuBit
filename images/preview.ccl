@@ -64,6 +64,11 @@
   (file optical "agent" "apps/agent.app")
   (file optical "tls-roots" "apps/tls/roots.der")
   (file optical "devices" "apps/devices.app")
+  (file optical "power-app" "apps/power.app")
+  (file optical "zones-app" "apps/zones.app")
+  (file optical "secrets-app" "apps/secrets.app")
+  (file optical "osk" "apps/osk.app")
+  (file optical "cussh" "apps/cussh.app")
   (file optical "config-inspector" "apps/config-inspector.app")
   (file optical "boot-logs" "apps/boot-logs.app")
   # The Debugger (DBG-001) and two targets to attach to, Ada and Rust.

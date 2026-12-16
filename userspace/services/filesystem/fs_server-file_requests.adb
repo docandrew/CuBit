@@ -445,29 +445,55 @@ package body Fs_Server.File_Requests is
          end if;
       end if;
 
-      --  Reply with handle in words(0) and file size in words(1)
+      --  Reply with handle in words(0), file size in words(1), stable object
+      --  identity tag in words(2) (0 when open for writing by any handle), and
+      --  content epoch stamp in words(3) (0 for read-only ISO/CPIO media).
       declare
-         fsize    : Unsigned_64 := 0;
-         replyMsg : Message;
-         ignore   : Unsigned_64;
+         fsize        : Unsigned_64 := 0;
+         objectTag    : Unsigned_64 := 0;
+         contentStamp : Unsigned_64 := 0;
+         hasWriter    : Boolean := False;
+         replyMsg     : Message;
+         ignore       : Unsigned_64;
       begin
          case selectedKind is
             when ISO_FILESYSTEM =>
                fsize := Unsigned_64 (opticalFile.Bytes);
+               objectTag := Shift_Left (Unsigned_64 (1), 60) or Unsigned_64 (opticalFile.Extent);
+               contentStamp := 0;
             when CPIO_ARCHIVE =>
                fsize := cpioArchive.files (cpioIdx).dataSize;
+               objectTag := Shift_Left (Unsigned_64 (2), 60) or Unsigned_64 (cpioIdx);
+               contentStamp := 0;
             when EXT2_FILESYSTEM =>
                fsize := Ext2.fileSize (Open_Inodes.Value
                  (inodeObjects, Open_Inodes.Owner_Index (handle)));
+               declare
+                  obj : constant Open_Inodes.Link :=
+                    Open_Inodes.Object_Of (inodeObjects, (useVolume, inodeNum));
+               begin
+                  if obj /= 0 then
+                     for i in 0 .. Open_Inodes.Holding (inodeObjects, obj) - 1 loop
+                        if (files (Open_Inodes.Holder (inodeObjects, obj, i)).openRights and ACL_WRITE) /= 0 then
+                           hasWriter := True;
+                           exit;
+                        end if;
+                     end loop;
+                  end if;
+               end;
+               if not hasWriter then
+                  objectTag := Shift_Left (Unsigned_64 (3), 60)
+                    or Shift_Left (Unsigned_64 (useVolume), 32)
+                    or Unsigned_64 (inodeNum);
+                  contentStamp := versionOf ((useVolume, inodeNum));
+               end if;
          end case;
 
-         replyMsg.tag := (label  => REPLY_OK,
-                          length => 2,
-                          protocol  => 0, ipc => <>,
-                          reserved  => 0);
-         replyMsg.words := [0 => handleId,
-                            1 => fsize,
-                            others => 0];
+         replyMsg := Encode_Open_Reply
+           ((Handle        => File_Handle (handleId),
+             Size_Bytes    => fsize,
+             Object_Tag    => objectTag,
+             Content_Stamp => contentStamp));
          if curRoute.queue /= No_Client_Queue then
             answerEntry
               (REPLY_OK, handleId, fsize,

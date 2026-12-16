@@ -103,6 +103,7 @@ is
    Role_Domain_Control     : constant Service_Role_Index := 58;
    Role_Printer            : constant Service_Role_Index := 59;
    Role_USB_Audio          : constant Service_Role_Index := 60;
+   Role_Device_Observer    : constant Service_Role_Index := 61;
 
    function Roles_Covered (Child, Parent : Role_Set) return Boolean is
      (for all R in Service_Role_Index => (if Child (R) then Parent (R)));

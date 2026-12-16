@@ -569,12 +569,11 @@ package body Install_Sources is
    is
       package IP renames CuBit.Installer_Protocol;
       NL : constant Character := ASCII.LF;
-      Owner_Roles : constant String :=
-        "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer wifi netmgr clock-control mixer-control power-sources power-profile power-console printer";
+      Owner_Roles : constant String := "*";
       User_Roles : constant String :=
         "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target printer";
       Admin_Roles : constant String :=
-        "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi printer";
+        "desktop filesystem network-stack process-manager tls mixer config logstore clock lexicon secrets hwkey file-picker launcher log-observer log-control metrics metrics-observer process-observer llm debug-target debug-session snapshots-observer snapshots-control domain-control installer power-sources netmgr wifi device-observer printer";
       Agent_Roles : constant String :=
         "filesystem network-stack tls config secrets logstore clock llm log-observer process-observer";
       Guest_Roles : constant String :=
@@ -629,7 +628,7 @@ package body Install_Sources is
               "  (setting ""trust.zone.10-home""" & NL &
               "    (Trust_Zone label => ""Home"" default => true principal => Zone_Principal.Machine_Owner" & NL &
               "      color => (Zone_RGB red => 37 green => 99 blue => 235)" & NL &
-              "      storage => (Zone_Storage home => ""@system/zones/home"" rw => ""@system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"" ro => ""@system/toolchain @system/Debug"")" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/home"" rw => ""@system/Recovery @system/ladybird-profile @usb:0 @usb:1 @usb:2 @usb:3"" ro => ""@system/toolchain @system/Debug"")" & NL &
               "      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 3" & NL &
               "      roles => """ & Owner_Roles & """ categories => ""*""))" & NL &
               Templates & ")" & NL;
@@ -641,7 +640,7 @@ package body Install_Sources is
               "  (setting ""trust.zone.10-parent""" & NL &
               "    (Trust_Zone label => ""Parent"" default => true principal => Zone_Principal.Machine_Owner" & NL &
               "      color => (Zone_RGB red => 37 green => 99 blue => 235)" & NL &
-              "      storage => (Zone_Storage home => ""@system/zones/parent"" rw => ""@system/Recovery @usb:0 @usb:1 @usb:2 @usb:3"" ro => ""@system/toolchain @system/Debug"")" & NL &
+              "      storage => (Zone_Storage home => ""@system/zones/parent"" rw => ""@system/Recovery @system/ladybird-profile @usb:0 @usb:1 @usb:2 @usb:3"" ro => ""@system/toolchain @system/Debug"")" & NL &
               "      network => (Zone_Net listen_first => 1 listen_last => 65535) unlock => (Zone_Unlock auth => Zone_Auth.Password) debug => true subdomains => 3" & NL &
               "      roles => """ & Owner_Roles & """ categories => ""*""))" & NL &
               "  (setting ""trust.zone.20-member""" & NL &

@@ -75,18 +75,21 @@ package body Observatory_Archive_Reader with SPARK_Mode => Off is
             Tag := capCall (Capability, Msg, Deadline_After (2_000));
       end case;
       declare
-         Admitted : constant Boolean := Tag /= NULL_TAG and then
-           Tag.label = FS.REPLY_OK and then
-           Tag.length = (if Pending = Opening then 2 else 1) and then
-           Tag.protocol = 0 and then Tag.reserved = 0 and then
-           (for all I in 2 .. 3 => Msg.words (I) = 0) and then
-           (if Pending /= Opening then Msg.words (1) = 0) and then
-           (case Pending is
-              when Opening => Msg.words (0) /= 0,
-              when Reading => Msg.words (0) <= Requested,
-              when Closing => Msg.words (0) = 0);
+         Open_Info : FS.Open_Reply;
+         Bytes     : Unsigned_64 := 0;
+         Admitted  : Boolean := False;
       begin
-         Reply_Value := Msg.words (0);
+         case Pending is
+            when Opening =>
+               FS.Decode_Open_Reply (Tag, Msg, Open_Info, Admitted);
+               Reply_Value := Unsigned_64 (Open_Info.Handle);
+            when Reading =>
+               FS.Decode_Transfer_Reply (Tag, Msg, Requested, Bytes, Admitted);
+               Reply_Value := Bytes;
+            when Closing =>
+               FS.Decode_OK_Reply (Tag, Msg, Admitted);
+               Reply_Value := 0;
+         end case;
          L.Receive (Life, Token, Admitted);
       end;
    end Submit;
