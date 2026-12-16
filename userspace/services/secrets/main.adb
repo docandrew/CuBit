@@ -858,7 +858,10 @@ procedure Main is
       procedure Free_Blob is new Ada.Unchecked_Deallocation (Trust_Blob, Blob_Access);
       Store : Store_Access := null;
       Blob  : Blob_Access := null;
-      Prefix : constant SA.Identity_Text := (Length => 1, Data => ['*', others => ' ']);
+      Prefix : constant SA.Identity_Text :=
+        (Length => 13,
+         Data => ['l', 'o', 'c', 'a', 'l', '-', 'b', 'u', 'i', 'l', 'd', 'e', 'r',
+                  others => ' ']);
       Added, Enc_OK, Wrote, Prev_Found, Prev_OK : Boolean := False;
       Prev_Len : N32 := 0;
       Dec_Status : SATL.Decode_Status := SATL.Bad_Magic;
@@ -866,6 +869,10 @@ procedure Main is
    begin
       if not FS_Available or else CA_DER'Length not in SA.Certificate_Length then
          CuBit.Log.Warning ("secrets: skipped local builder CA enrollment (fs/cert unavailable)");
+         return;
+      end if;
+      if not SA.Certificates.Profile_Holds (CA_DER, SA.Certificates.Anchor_Role) then
+         CuBit.Log.Warning ("secrets: refused local builder CA with invalid CA certificate profile");
          return;
       end if;
       Store := new SATL.Trust_Store;
@@ -892,7 +899,7 @@ procedure Main is
       SATL.Add_Anchor
         (Store   => Store.all,
          Kind    => SA.Device_Local,
-         Ceiling => SA.Hardware_And_System,
+         Ceiling => SA.Applications_Only,
          DER     => CA_DER,
          Prefix  => Prefix,
          Added   => Added);

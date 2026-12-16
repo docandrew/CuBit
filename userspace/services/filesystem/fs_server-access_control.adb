@@ -108,7 +108,10 @@ package body Fs_Server.Access_Control is
       begin
          return Rel = "secrets"
            or else (Rel'Length >= 8
-                    and then Rel (Rel'First .. Rel'First + 7) = "secrets/");
+                    and then Rel (Rel'First .. Rel'First + 7) = "secrets/")
+           or else Rel = "trust"
+           or else (Rel'Length >= 6
+                    and then Rel (Rel'First .. Rel'First + 5) = "trust/");
       end Starts_Secrets;
    begin
       if Path'Length = 0 then

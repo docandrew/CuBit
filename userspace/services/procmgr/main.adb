@@ -41,10 +41,12 @@ with Boot_Generations;
 with System_Snapshots.Reading;
 with Storehouse.Hashing;
 with CuBit.Signed_Admission;
+with CuBit.Signed_Admission.Certificates;
 with CuBit.Signed_Admission.Decisions;
 with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signed_Admission.Trust_Lists;
 with CuBit.Service_Replacement;
+with CuBit_Gatekeeper_Policy;
 with Service_Handoff_ABI;
 with FS_Handoff_ABI;
 with Desktop_Handoff_ABI;
@@ -8778,8 +8780,13 @@ procedure main is
    --  first, and the block is validated in procmgr's copy; arguments are
    --  data and never change what authority the child receives.
    ---------------------------------------------------------------------------
-   --  Forward declaration for SIGN-001 verification on staged launches.
-   procedure loadTrustList;
+   procedure loadImageTrustList;
+   procedure loadEnrolledBuilders;
+   procedure loadTrustList is
+   begin
+      loadImageTrustList;
+      loadEnrolledBuilders;
+   end loadTrustList;
 
    procedure handleLaunch (sender : Process_ID; msg : Message) is
       package LA renames CuBit.Launch_Arguments;
@@ -10458,7 +10465,7 @@ procedure main is
    ---------------------------------------------------------------------------
    --  SIGN-001 runtime trust-list loader and verifier (SNAP-001.2 / BOOT-001.11)
    ---------------------------------------------------------------------------
-   procedure loadTrustList is
+   procedure loadImageTrustList is
       use type SATL.Decode_Status;
       Size : Unsigned_64;
       Status : SATL.Decode_Status;
@@ -10492,8 +10499,18 @@ procedure main is
       Warnings.Inform ("procmgr: SIGN-001 trust-list loaded:" &
                        Natural'Image (Trust_List.Anchor_Count) & " anchor(s)," &
                        Natural'Image (Trust_List.Prefix_Count) & " prefix(es)");
+   end loadImageTrustList;
 
-      --  Optionally merge device-local enrolled builder CAs if present on @system.
+   procedure loadEnrolledBuilders is
+      package GK renames CuBit_Gatekeeper_Policy;
+      use type SATL.Decode_Status;
+      Size : Unsigned_64;
+   begin
+      if Trust_List = null then
+         return;
+      end if;
+      --  Device-local enrolled builder CAs are optional and are added only
+      --  after init.ccl has been verified against the image trust list.
       Size := readFileFromFS (Enrolled_Trust_Path, Boot_Read_Deadline_Ms);
       if Size > 0 and then Size <= Unsigned_64 (SATL.Max_Trust_List_Bytes) then
          declare
@@ -10516,10 +10533,22 @@ procedure main is
                           and then Item.First_Prefix <= Extra.Prefix_Count
                         then Extra.Prefixes (Item.First_Prefix)
                         else (Length => 0, Data => [others => ' ']));
+                     Pfx_Str : constant String :=
+                       (if Pfx.Length > 0 then Pfx.Data (1 .. Pfx.Length) else "");
                   begin
-                     SATL.Add_Anchor
-                       (Trust_List.all, Item.Kind, Item.Ceiling,
-                        Item.DER (0 .. Item.Length - 1), Pfx, Added);
+                     --  Never trust an enrolled anchor outside its local
+                     --  application scope, and never for a reserved OS
+                     --  namespace or wildcard.
+                     if Item.Length in SA.Certificate_Length
+                       and then Pfx.Length > 0
+                       and then not GK.Is_Reserved_OS_Namespace (Pfx_Str)
+                       and then SA.Certificates.Profile_Holds
+                         (Item.DER (0 .. Item.Length - 1), SA.Certificates.Anchor_Role)
+                     then
+                        SATL.Add_Anchor
+                          (Trust_List.all, Item.Kind, SA.Applications_Only,
+                           Item.DER (0 .. Item.Length - 1), Pfx, Added);
+                     end if;
                      if Added then
                         Added_Count := Added_Count + 1;
                      end if;
@@ -10535,7 +10564,8 @@ procedure main is
             Release_Extra (Extra);
          end;
       end if;
-   end loadTrustList;
+   end loadEnrolledBuilders;
+
 
    function requestedAuthorityOf
      (View : Manifest_View; Is_Service : Boolean) return SA.Requested_Authority
@@ -15920,11 +15950,12 @@ begin
    declare
       Compiled : Boolean;
    begin
-      --  Load the image's SIGN-001 trust list first so init.ccl itself can be
-      --  cryptographically verified before applying startup approvals (BOOT-001.11).
-      loadTrustList;
+      --  Verify init.ccl strictly against the read-only image trust list;
+      --  device-local enrolled builders are merged only after that check.
+      loadImageTrustList;
       processInitCCL (Compiled);
       if Compiled then
+         loadEnrolledBuilders;
          --  The current system generation's pins, before anything starts.
          applyCurrentGeneration;
          startPlan;
