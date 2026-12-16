@@ -611,6 +611,9 @@ procedure main is
    type Bus_Map_State is (Bus_Unmapped, Bus_Mapped, Bus_Unavailable);
 
    Legacy_Ports_Present : Boolean := True;
+   GIC_ITS_Present      : Boolean := False;
+   GIC_ITS_ID           : Unsigned_32 := 0;
+   GIC_ITS_Doorbell     : Unsigned_64 := 0;
    GICv2m_Present       : Boolean := False;
    GICv2m_Doorbell      : Unsigned_64 := 0;
    GICv2m_SPI_Base      : Unsigned_32 := 0;
@@ -713,9 +716,21 @@ procedure main is
                   Entry_Len  : constant Unsigned_8 := Data (Pos + 1);
                begin
                   exit when Entry_Len < 2 or else Pos + Natural (Entry_Len) - 1 > Data'Last;
-                  --  MADT types 11 (GICC), 12 (GICD), 13 (GIC MSI Frame), 14 (GICR).
-                  if Entry_Type in 11 | 12 | 13 | 14 then
+                  --  MADT types 11 (GICC), 12 (GICD), 13 (GIC MSI Frame), 14 (GICR), 15 (GIC ITS).
+                  if Entry_Type in 11 | 12 | 13 | 14 | 15 then
                      Legacy_Ports_Present := False;
+                  end if;
+                  if Entry_Type = 15 and then Entry_Len >= 20 and then not GIC_ITS_Present then
+                     declare
+                        ITS_ID    : constant Unsigned_32 := LE32 (Pos + 4);
+                        Phys_Base : constant Unsigned_64 := LE64 (Pos + 8);
+                     begin
+                        if Phys_Base /= 0 then
+                           GIC_ITS_Present := True;
+                           GIC_ITS_ID := ITS_ID;
+                           GIC_ITS_Doorbell := Phys_Base + 16#10040#;
+                        end if;
+                     end;
                   end if;
                   if Entry_Type = 13 and then Entry_Len >= 24 and then not GICv2m_Present then
                      declare
@@ -793,6 +808,9 @@ procedure main is
    begin
       ECAM_Alloc_Count := 0;
       Legacy_Ports_Present := True;
+      GIC_ITS_Present := False;
+      GIC_ITS_ID := 0;
+      GIC_ITS_Doorbell := 0;
       GICv2m_Present := False;
       GICv2m_Doorbell := 0;
       GICv2m_SPI_Base := 0;
@@ -803,7 +821,11 @@ procedure main is
       Check_MADT;
       Load_MCFG;
 
-      if GICv2m_Present then
+      if GIC_ITS_Present then
+         debugPrint ("devmgr: GIC ITS doorbell=" &
+                     Devmgr_Bindings.Hex (GIC_ITS_Doorbell, 16) &
+                     " its_id=" & Unsigned_32'Image (GIC_ITS_ID) & LF);
+      elsif GICv2m_Present then
          debugPrint ("devmgr: GICv2m MSI frame doorbell=" &
                      Devmgr_Bindings.Hex (GICv2m_Doorbell, 16) &
                      " spi=" & Unsigned_32'Image (GICv2m_SPI_Base) &
@@ -2992,7 +3014,9 @@ procedure main is
            Natural'Image (F.Vectors.Head) &
            (if F.Vectors.Count > 1 then " +" & Natural'Image (F.Vectors.Count - 1)
             else "") &
-           (if Legacy_Ports_Present then " -> APIC" else " -> GIC/CPU") &
+           (if Legacy_Ports_Present then " -> APIC"
+            elsif GIC_ITS_Present then " -> GIC-ITS/CPU"
+            else " -> GIC/CPU") &
            Natural'Image (F.Vectors.Destination) & LF);
       end if;
    end Report;
@@ -3034,25 +3058,59 @@ procedure main is
       refused : Boolean := False;
       why     : CuBit.Handles.Refusal := CuBit.Handles.ABI.Invalid_Argument;
 
-      function GICv2m_Range_OK
-        (Alloc : CuBit.Device_Interrupts.Allocation) return Boolean
+      Requester_ID : constant Unsigned_16 :=
+        Shift_Left (Unsigned_16 (dev.bus), 8)
+        or Shift_Left (Unsigned_16 (dev.slot), 3)
+        or Unsigned_16 (dev.func);
+
+      Target_Doorbell : Unsigned_64 := 0;
+      Target_Data     : Unsigned_32 := 0;
+      Target_OK       : Boolean := False;
+
+      procedure Bind_Platform_Message_Target
+        (Alloc    : CuBit.Device_Interrupts.Allocation;
+         Doorbell : out Unsigned_64;
+         Data     : out Unsigned_32;
+         OK       : out Boolean)
       is
-        (Legacy_Ports_Present or else
-         (GICv2m_Present and then
-          Unsigned_64 (Alloc.Head - Device_Vector_ABI.First_Vector) +
-            Unsigned_64 (Alloc.Count) <= Unsigned_64 (GICv2m_SPI_Count)));
+         ITS_Res : CuBit.Device_Interrupts.MSI_Binding;
+      begin
+         Doorbell := 0;
+         Data := 0;
+         OK := False;
+         if Legacy_Ports_Present then
+            OK := True;
+         elsif GIC_ITS_Present then
+            ITS_Res := CuBit.Device_Interrupts.Bind_MSI_Device
+              (Head         => Alloc.Head,
+               Count        => Alloc.Count,
+               Requester_ID => Requester_ID,
+               CPU          => cpu,
+               Authority    => Root.Vector_Authority);
+            if ITS_Res.Bound and then ITS_Res.Doorbell /= 0 then
+               Doorbell := ITS_Res.Doorbell;
+               Data := ITS_Res.Event_Base;
+               OK := True;
+            end if;
+         elsif GICv2m_Present then
+            if Unsigned_64 (Alloc.Head - Device_Vector_ABI.First_Vector) +
+              Unsigned_64 (Alloc.Count) <= Unsigned_64 (GICv2m_SPI_Count)
+            then
+               Doorbell := GICv2m_Doorbell;
+               Data := GICv2m_SPI_Base + Unsigned_32 (Alloc.Head - Device_Vector_ABI.First_Vector);
+               OK := True;
+            end if;
+         end if;
+      end Bind_Platform_Message_Target;
 
       function Doorbell_Low return Unsigned_32 is
-        (Unsigned_32 (GICv2m_Doorbell and 16#FFFF_FFFF#));
+        (Unsigned_32 (Target_Doorbell and 16#FFFF_FFFF#));
 
       function Doorbell_High return Unsigned_32 is
-        (Unsigned_32 (Shift_Right (GICv2m_Doorbell, 32)));
-
-      function GICv2m_Data_Base (Head : Device_Vector_ABI.Device_Vector) return Unsigned_32 is
-        (GICv2m_SPI_Base + Unsigned_32 (Head - Device_Vector_ABI.First_Vector));
+        (Unsigned_32 (Shift_Right (Target_Doorbell, 32)));
    begin
       F := (Device => dev, Owner => owner, others => <>);
-      if not Legacy_Ports_Present and then not GICv2m_Present then
+      if not Legacy_Ports_Present and then not GIC_ITS_Present and then not GICv2m_Present then
          debugPrint ("devmgr: " & name & " using polled mode (no platform MSI controller)" & LF);
          return;
       end if;
@@ -3102,30 +3160,33 @@ procedure main is
                   if not F.Vectors.Valid then
                      refused := True;
                      why := F.Vectors.Why;
-                  elsif not GICv2m_Range_OK (F.Vectors) then
-                     declare
-                        Ignore_Rel : constant Boolean :=
-                          CuBit.Device_Interrupts.Release (F.Vectors.Head, Root.Vector_Authority);
-                     begin
-                        null;
-                     end;
-                     F.Vectors := (others => <>);
-                     refused := True;
                   else
-                     Bind_Vectors (F);
-                     F.Mode := MSIX_Mode;
-                     F.Capability := msix;
-                     F.Table := window + table mod PAGE_BYTES;
-                     current := F;
-                     if Legacy_Ports_Present then
-                        Message_Functions.Program_MSIX
-                          (F.Vectors.Head, F.Vectors.Count, F.Vectors.Destination);
+                     Bind_Platform_Message_Target
+                       (F.Vectors, Target_Doorbell, Target_Data, Target_OK);
+                     if not Target_OK then
+                        declare
+                           Ignore_Rel : constant Boolean :=
+                             CuBit.Device_Interrupts.Release (F.Vectors.Head, Root.Vector_Authority);
+                        begin
+                           null;
+                        end;
+                        F.Vectors := (others => <>);
+                        refused := True;
                      else
-                        Message_Functions.Program_MSIX_At
-                          (Doorbell_Low, Doorbell_High,
-                           GICv2m_Data_Base (F.Vectors.Head), F.Vectors.Count);
+                        Bind_Vectors (F);
+                        F.Mode := MSIX_Mode;
+                        F.Capability := msix;
+                        F.Table := window + table mod PAGE_BYTES;
+                        current := F;
+                        if Legacy_Ports_Present then
+                           Message_Functions.Program_MSIX
+                             (F.Vectors.Head, F.Vectors.Count, F.Vectors.Destination);
+                        else
+                           Message_Functions.Program_MSIX_At
+                             (Doorbell_Low, Doorbell_High, Target_Data, F.Vectors.Count);
+                        end if;
+                        Disable_INTx (dev);
                      end if;
-                     Disable_INTx (dev);
                   end if;
                end if;
             end if;
@@ -3138,35 +3199,39 @@ procedure main is
          if not F.Vectors.Valid then
             refused := True;
             why := F.Vectors.Why;
-         elsif not GICv2m_Range_OK (F.Vectors) then
-            declare
-               Ignore_Rel : constant Boolean :=
-                 CuBit.Device_Interrupts.Release (F.Vectors.Head, Root.Vector_Authority);
-            begin
-               null;
-            end;
-            F.Vectors := (others => <>);
-            refused := True;
          else
-            Bind_Vectors (F);
-            F.Mode := MSI_Mode;
-            F.Capability := msi;
-            current := F;
-            if Legacy_Ports_Present then
-               if Enable_MSI then
-                  Message_Functions.Program_MSI (F.Vectors.Head, F.Vectors.Destination);
-                  Disable_INTx (dev);
-               else
-                  Message_Functions.Prepare_MSI (F.Vectors.Head, F.Vectors.Destination);
-               end if;
+            Bind_Platform_Message_Target
+              (F.Vectors, Target_Doorbell, Target_Data, Target_OK);
+            if not Target_OK then
+               declare
+                  Ignore_Rel : constant Boolean :=
+                    CuBit.Device_Interrupts.Release (F.Vectors.Head, Root.Vector_Authority);
+               begin
+                  null;
+               end;
+               F.Vectors := (others => <>);
+               refused := True;
             else
-               if Enable_MSI then
-                  Message_Functions.Program_MSI_At
-                    (Doorbell_Low, Doorbell_High, GICv2m_Data_Base (F.Vectors.Head));
-                  Disable_INTx (dev);
+               Bind_Vectors (F);
+               F.Mode := MSI_Mode;
+               F.Capability := msi;
+               current := F;
+               if Legacy_Ports_Present then
+                  if Enable_MSI then
+                     Message_Functions.Program_MSI (F.Vectors.Head, F.Vectors.Destination);
+                     Disable_INTx (dev);
+                  else
+                     Message_Functions.Prepare_MSI (F.Vectors.Head, F.Vectors.Destination);
+                  end if;
                else
-                  Message_Functions.Prepare_MSI_At
-                    (Doorbell_Low, Doorbell_High, GICv2m_Data_Base (F.Vectors.Head));
+                  if Enable_MSI then
+                     Message_Functions.Program_MSI_At
+                       (Doorbell_Low, Doorbell_High, Target_Data);
+                     Disable_INTx (dev);
+                  else
+                     Message_Functions.Prepare_MSI_At
+                       (Doorbell_Low, Doorbell_High, Target_Data);
+                  end if;
                end if;
             end if;
          end if;

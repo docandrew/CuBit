@@ -7,7 +7,9 @@
 pragma Ada_2022;
 with acpi;
 with ACPI_IORT;
+with Acpi_Its;
 with GICv3;
+with GICv3_ITS;
 with Virtmem;
 
 package body Kernel_Arch with SPARK_Mode => Off is
@@ -91,6 +93,17 @@ package body Kernel_Arch with SPARK_Mode => Off is
                 end;
             end loop;
         end if;
+        for I in 0 .. Acpi_Its.ITS_Count - 1 loop
+            declare
+                ITS_Phys : constant Unsigned_64 := Acpi_Its.ITS_Phys_Base (I);
+            begin
+                if ITS_Phys /= 0 then
+                    Physical_Ranges.Add
+                      (Map, ITS_Phys, ITS_Phys + Acpi_Its.ITS_MMIO_Bytes - 1,
+                       Physical_Ranges.Kernel_MMIO);
+                end if;
+            end;
+        end loop;
     end Register_Arch_MMIO;
 
     procedure Enable_Device_Vector
@@ -100,6 +113,9 @@ package body Kernel_Arch with SPARK_Mode => Off is
         SPI   : Unsigned_32;
         Valid : Boolean;
     begin
+        if GICv3_ITS.Is_Enabled then
+            return;
+        end if;
         GICv3.Device_Vector_To_SPI (Vector, SPI, Valid);
         if Valid then
             GICv3.Enable_IRQ (SPI, Target_CPU, Level_Triggered => False);
@@ -112,10 +128,43 @@ package body Kernel_Arch with SPARK_Mode => Off is
         SPI   : Unsigned_32;
         Valid : Boolean;
     begin
+        if GICv3_ITS.Is_Enabled then
+            GICv3_ITS.Disable_Vector (Vector);
+            return;
+        end if;
         GICv3.Device_Vector_To_SPI (Vector, SPI, Valid);
         if Valid then
             GICv3.Disable_IRQ (SPI);
         end if;
     end Disable_Device_Vector;
+
+    procedure Bind_Device_MSI
+      (Head          : Device_Vector_ABI.Device_Vector;
+       Count         : Device_Vector_ABI.Block_Size;
+       Requester_ID  : Unsigned_16;
+       Target_CPU    : Natural;
+       Doorbell_Phys : out Unsigned_64;
+       Event_Base    : out Unsigned_32;
+       Needs_Custom  : out Boolean;
+       Success       : out Boolean)
+    is
+    begin
+        if GICv3_ITS.Is_Enabled then
+            Needs_Custom := True;
+            GICv3_ITS.Bind_Device_Vectors
+              (Head          => Head,
+               Count         => Count,
+               Requester_ID  => Requester_ID,
+               Target_CPU    => Target_CPU,
+               Doorbell_Phys => Doorbell_Phys,
+               Event_Base    => Event_Base,
+               Success       => Success);
+        else
+            Doorbell_Phys := 0;
+            Event_Base := 0;
+            Needs_Custom := False;
+            Success := True;
+        end if;
+    end Bind_Device_MSI;
 
 end Kernel_Arch;

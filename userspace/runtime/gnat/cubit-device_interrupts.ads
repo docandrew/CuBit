@@ -109,6 +109,17 @@ package CuBit.Device_Interrupts is
      (Vector : Device_Vector; Field : Read_Field; Authority : CuBit.Handles.Interrupt)
       return Unsigned_64;
 
+   type MSI_Binding is record
+      Bound        : Boolean := False;
+      Needs_Custom : Boolean := False;
+      Doorbell     : Unsigned_64 := 0;
+      Event_Base   : Unsigned_32 := 0;
+   end record;
+
+   function Bind_MSI_Device
+     (Head : Device_Vector; Count : Block_Size; Requester_ID : Unsigned_16;
+      CPU : Natural; Authority : CuBit.Handles.Interrupt) return MSI_Binding;
+
 private
    type Receiver is record
       Wait : CuBit.Handles.Notifications.Waitable :=

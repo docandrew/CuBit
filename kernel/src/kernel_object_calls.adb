@@ -59,13 +59,13 @@ package body Kernel_Object_Calls is
                senderDomain => <>);
         end Answer;
         procedure Answer_Words (W0 : Unsigned_64; W1 : Unsigned_64 := 0;
-                                W2 : Unsigned_64 := 0) is
+                                W2 : Unsigned_64 := 0; W3 : Unsigned_64 := 0) is
         begin
             Reply :=
               (tag          => (label => Request.tag.label, length => 4, protocol => 0,
                                 ipc => Capability_ABI.No_IPC_Flags, reserved => 0),
                authorityTag => 0,
-               words        => [W0, W1, W2, 0],
+               words        => [W0, W1, W2, W3],
                senderDomain => <>);
         end Answer_Words;
     begin
@@ -108,6 +108,17 @@ package body Kernel_Object_Calls is
                     Syscall.Admin.handleReadDeviceVector
                       (Caller, Request.words (0), Request.words (1), Handle, Value);
                     Answer_Words (Value);
+                end;
+                return;
+            when IB.Bind_MSI_Device_Label =>
+                declare
+                    Doorbell, Ev_Base, Needs_Custom, Status : Unsigned_64;
+                begin
+                    Syscall.Admin.handleBindMSIDevice
+                      (Caller, Request.words (0), Request.words (1),
+                       Request.words (2), Request.words (3), Handle,
+                       Doorbell, Ev_Base, Needs_Custom, Status);
+                    Answer_Words (Status, Doorbell, Ev_Base, Needs_Custom);
                 end;
                 return;
             when others =>

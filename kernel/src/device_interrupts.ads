@@ -62,6 +62,18 @@ is
                        owner    : out Unsigned_64;
                        released : out Boolean);
 
+    -- Bind an allocated vector block starting at head to a PCI device
+    -- Requester_ID (for platforms with programmable MSI translation such as
+    -- ARM GICv3 ITS).
+    procedure bindMSIDevice (head         : Vector;
+                             count        : Block_Size;
+                             requesterID  : Unsigned_16;
+                             cpu          : Natural;
+                             doorbellPhys : out Unsigned_64;
+                             eventBase    : out Unsigned_32;
+                             needsCustom  : out Boolean;
+                             boundOK      : out Boolean);
+
     -- A process is being reclaimed: no more interrupts reach it.
     procedure retireProcess (pid : Process.ProcessID);
 

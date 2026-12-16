@@ -44,4 +44,14 @@ package Kernel_Arch with SPARK_Mode => On is
     procedure Disable_Device_Vector
       (Vector : Device_Vector_ABI.Device_Vector);
 
+    procedure Bind_Device_MSI
+      (Head          : Device_Vector_ABI.Device_Vector;
+       Count         : Device_Vector_ABI.Block_Size;
+       Requester_ID  : Unsigned_16;
+       Target_CPU    : Natural;
+       Doorbell_Phys : out Unsigned_64;
+       Event_Base    : out Unsigned_32;
+       Needs_Custom  : out Boolean;
+       Success       : out Boolean);
+
 end Kernel_Arch;

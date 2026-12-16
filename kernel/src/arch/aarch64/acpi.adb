@@ -6,6 +6,7 @@ pragma Ada_2022;
 with Ada.Unchecked_Conversion;
 with System.Storage_Elements; use System.Storage_Elements;
 with ACPI_IORT;
+with Acpi_Its;
 with Boot_Info;
 with BuddyAllocator;
 with Config;
@@ -31,6 +32,7 @@ package body acpi is
    MADT_GICD          : constant Unsigned_8 := 12;
    MADT_GIC_MSI_FRAME : constant Unsigned_8 := 13;
    MADT_GICR          : constant Unsigned_8 := 14;
+   MADT_GIC_ITS       : constant Unsigned_8 := 15;
 
    GICD_Phys_Found      : Unsigned_64 := 0;
    GICR_Phys_Found      : Unsigned_64 := 0;
@@ -403,6 +405,16 @@ package body acpi is
                   GICR_Phys_Found := Read_U64 (entries_i + 4);
                end if;
 
+            when MADT_GIC_ITS =>
+               if entryLen >= 20 then
+                  declare
+                     ITS_ID   : constant Unsigned_32 := Read_U32 (entries_i + 4);
+                     ITS_Phys : constant Unsigned_64 := Read_U64 (entries_i + 8);
+                  begin
+                     Acpi_Its.Record_MADT_ITS (ITS_ID, ITS_Phys);
+                  end;
+               end if;
+
             when others =>
                null;
          end case;
@@ -456,7 +468,18 @@ package body acpi is
 
       numCPUs := Natural (CPU_Topology.Count (CPU_Topology.Boot.CPUs));
       print ("GICv3: GICD="); println (lapicAddr);
-      if GICv3.MSI_Frame_Base /= 0 then
+      if Acpi_Its.Present then
+         for I in 0 .. Acpi_Its.ITS_Count - 1 loop
+            print ("GICv3-ITS: base=");
+            print (Virtmem.PhysAddress (Acpi_Its.ITS_Phys_Base (I)));
+            print (" id=");
+            println (Natural (Acpi_Its.ITS_ID (I)));
+         end loop;
+         if Acpi_Its.IORT_Present then
+            print ("GICv3-ITS: IORT RC mappings=");
+            println (Acpi_Its.RC_Mapping_Count);
+         end if;
+      elsif GICv3.MSI_Frame_Base /= 0 then
          print ("GICv2m: base=");
          print (Virtmem.PhysAddress (GICv3.MSI_Frame_Base));
          print (" spi=");
@@ -482,6 +505,7 @@ package body acpi is
          return False;
       end if;
       Firmware_Tables.Catalog.Reset (Source_Inventory);
+      Acpi_Its.Reset;
       GICD_Phys_Found := 0;
       GICR_Phys_Found := 0;
       MSI_Frame_Phys_Found := 0;
@@ -611,6 +635,9 @@ package body acpi is
                      end if;
                   end;
                elsif descHdr.signature = "IORT" then
+                  if descHdr.length >= 48 then
+                     Acpi_Its.Parse_IORT (tableAddr, descHdr.length);
+                  end if;
                   ACPI_IORT.Parse (tableAddr, descHdr.length);
                end if;
             end;

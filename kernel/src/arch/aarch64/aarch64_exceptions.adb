@@ -29,7 +29,7 @@ package body AArch64_Exceptions with SPARK_Mode => Off is
    Vector_Curr_SPx_IRQ   : constant Unsigned_64 := 5;
    Vector_Lower_A64_Sync : constant Unsigned_64 := 8;
    Vector_Lower_A64_IRQ  : constant Unsigned_64 := 9;
-   Sync_Exception_Flag   : constant Unsigned_64 := 16#0001_0000#;
+   Sync_Exception_Flag   : constant Unsigned_64 := 16#8000_0000#;
    User_Addr_Limit       : constant Unsigned_64 := 16#0000_8000_0000_0000#;
 
    function Try_User_Access_Fixup (ELR : Unsigned_64) return Unsigned_64
@@ -113,7 +113,7 @@ package body AArch64_Exceptions with SPARK_Mode => Off is
          declare
             IntID : constant Unsigned_32 := GICv3.Acknowledge;
          begin
-            if IntID >= 1020 then
+            if IntID in 1020 .. 8191 then
                return;
             end if;
             Dispatch_Interrupt

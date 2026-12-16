@@ -12,9 +12,11 @@ with Config;
 with CPU_Parking;
 with CPU_Power;
 with Device_Interrupts;
+with Device_Vector_ABI;
 with Device_Memory_Diagnostics;
 with Device_Memory_Publication;
 with GICv3;
+with GICv3_ITS;
 with Interrupt_Lines;
 with InterruptNumbers; use InterruptNumbers;
 with IPC_Labels;
@@ -110,9 +112,9 @@ is
    with SPARK_Mode => Off
    is
       Is_Sync   : constant Boolean :=
-        (frame.interruptNumber and 16#0001_0000#) /= 0;
+        (frame.interruptNumber and 16#8000_0000#) /= 0;
       IntID     : constant Unsigned_32 :=
-        Unsigned_32 (frame.interruptNumber and 16#FFFF#);
+        Unsigned_32 (frame.interruptNumber and 16#00FF_FFFF#);
       User_Mode : constant Boolean := (frame.cs and 3) /= 0;
    begin
       if Is_Sync then
@@ -232,7 +234,19 @@ is
          SMMUv3.Service_Faults;
          GICv3.End_Of_Interrupt (IntID);
 
-      elsif GICv3.Is_MSI_SPI (IntID) then
+      elsif GICv3_ITS.Is_LPI (IntID) then
+         GICv3.End_Of_Interrupt (IntID);
+         declare
+            Vec   : Device_Vector_ABI.Device_Vector;
+            Valid : Boolean;
+         begin
+            GICv3_ITS.LPI_To_Device_Vector (IntID, Vec, Valid);
+            if Valid then
+               Device_Interrupts.deliver (Vec);
+            end if;
+         end;
+
+      elsif not GICv3_ITS.Is_Enabled and then GICv3.Is_MSI_SPI (IntID) then
          GICv3.End_Of_Interrupt (IntID);
          Device_Interrupts.deliver (GICv3.SPI_To_Device_Vector (IntID));
 

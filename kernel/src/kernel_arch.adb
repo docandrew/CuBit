@@ -87,4 +87,22 @@ package body Kernel_Arch with SPARK_Mode => Off is
         null;
     end Disable_Device_Vector;
 
+    procedure Bind_Device_MSI
+      (Head          : Device_Vector_ABI.Device_Vector;
+       Count         : Device_Vector_ABI.Block_Size;
+       Requester_ID  : Unsigned_16;
+       Target_CPU    : Natural;
+       Doorbell_Phys : out Unsigned_64;
+       Event_Base    : out Unsigned_32;
+       Needs_Custom  : out Boolean;
+       Success       : out Boolean)
+    is
+        pragma Unreferenced (Head, Count, Requester_ID, Target_CPU);
+    begin
+        Doorbell_Phys := 0;
+        Event_Base := 0;
+        Needs_Custom := False;
+        Success := True;
+    end Bind_Device_MSI;
+
 end Kernel_Arch;

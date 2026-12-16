@@ -36,6 +36,7 @@ is
    Allocate_Vectors_Label  : constant := 16#1204#;
    Release_Vectors_Label   : constant := 16#1205#;
    Read_Vector_Label       : constant := 16#1206#;
+   Bind_MSI_Device_Label   : constant := 16#1207#;
 
    type Outcome is
      (Ok,

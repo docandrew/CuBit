@@ -7,10 +7,12 @@ with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with ACPI_IORT;
+with Acpi_Its;
 with BuddyAllocator;
 with Device_Memory_Diagnostics;
 with Device_Memory_Publication;
 with GICv3;
+with GICv3_ITS;
 with IO_Page_Tables; use IO_Page_Tables;
 with IOMMU_Domains;
 with Mem_mgr;
@@ -776,7 +778,8 @@ package body SMMUv3 with SPARK_Mode => Off is
             println ("SMMUv3: no frame for domain page-table root");
             return;
          end if;
-         --  ARM64 MSI writes (GICv2m) traverse the SMMUv3 Stage-1 table.
+         --  ARM64 MSI writes (GICv2m and/or GICv3 ITS GITS_TRANSLATER) traverse
+         --  the SMMUv3 Stage-1 table.
          if GICv3.MSI_Frame_Base /= 0 then
             declare
                MSI_Page : constant Unsigned_64 :=
@@ -791,6 +794,44 @@ package body SMMUv3 with SPARK_Mode => Off is
                   println ("SMMUv3: failed to map MSI doorbell page");
                   return;
                end if;
+            end;
+         end if;
+         if GICv3_ITS.Is_Enabled then
+            declare
+               MSI_Page : constant Unsigned_64 :=
+                 (if GICv3.MSI_Frame_Base /= 0
+                  then GICv3.MSI_Frame_Base and S1_Addr_Mask
+                  else 0);
+            begin
+               for I in 0 .. Acpi_Its.ITS_Count - 1 loop
+                  declare
+                     ITS_Base      : constant Unsigned_64 := Acpi_Its.ITS_Phys_Base (I);
+                     Doorbell_Page : constant Unsigned_64 :=
+                       (ITS_Base + GICv3_ITS.GITS_TRANSLATER_Offset) and S1_Addr_Mask;
+                     Duplicate     : Boolean :=
+                       (MSI_Page /= 0 and then Doorbell_Page = MSI_Page);
+                     ITS_OK        : Boolean;
+                  begin
+                     for J in 0 .. I - 1 loop
+                        if ((Acpi_Its.ITS_Phys_Base (J) + GICv3_ITS.GITS_TRANSLATER_Offset)
+                            and S1_Addr_Mask) = Doorbell_Page
+                        then
+                           Duplicate := True;
+                           exit;
+                        end if;
+                     end loop;
+                     if ITS_Base /= 0 and then not Duplicate then
+                        Map_Page_S1
+                          (Domain_Roots (D), Doorbell_Page, Doorbell_Page,
+                           Writable => True, Coherent => Units (U).Coherent,
+                           Success => ITS_OK, Device_MMIO => True);
+                        if not ITS_OK then
+                           println ("SMMUv3: failed to map ITS doorbell page");
+                           return;
+                        end if;
+                     end if;
+                  end;
+               end loop;
             end;
          end if;
       end if;

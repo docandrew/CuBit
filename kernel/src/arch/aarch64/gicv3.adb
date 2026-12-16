@@ -4,6 +4,7 @@
 pragma Ada_2022;
 with System;
 with System.Machine_Code; use System.Machine_Code;
+with GICv3_ITS;
 
 package body GICv3 with SPARK_Mode => Off is
 
@@ -435,6 +436,9 @@ package body GICv3 with SPARK_Mode => Off is
       Asm ("msr icc_igrpen1_el1, %0" & ASCII.LF & ASCII.HT & "isb",
            Inputs   => Unsigned_64'Asm_Input ("r", Val),
            Volatile => True);
+
+      --  4. Enable GICR LPIs and register this CPU's ITS collection (MAPC)
+      GICv3_ITS.Init_CPU (CPU, RD_Base);
    end Init_CPU;
 
    procedure Initialize is
@@ -470,7 +474,10 @@ package body GICv3 with SPARK_Mode => Off is
          Ctlr or GICD_CTLR_EnableGrp1 or GICD_CTLR_ARE_NS);
       Wait_GICD_RWP;
 
-      --  2. Initialize BSP (CPU 0) Redistributor and CPU Interface
+      --  2. Initialize GICv3 ITS (if MADT Type 15 is present) before CPU 0
+      GICv3_ITS.Initialize (Base);
+
+      --  3. Initialize BSP (CPU 0) Redistributor and CPU Interface
       Init_CPU (CPU => 0);
    end Initialize;
 
