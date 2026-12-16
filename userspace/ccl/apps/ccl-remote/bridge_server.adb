@@ -66,6 +66,8 @@ package body Bridge_Server is
    end record;
    Enrolled : array (1 .. Max_Enrolled) of Enrolled_Session;
    Next_Enrolled : Positive := 1;
+   Last_Enroll_Attempt_Ms : Unsigned_64 := 0;
+   Enroll_Min_Interval_Ms : constant := 1_000;
 
    --  Track recently started build jobs so GET /api/jobs lists them cleanly.
    Max_Tracked_Jobs : constant := 8;
@@ -1044,14 +1046,36 @@ package body Bridge_Server is
                   Consent  : Boolean := False;
                   Rnd      : CuBit.Hardware_Random.Byte_Array (1 .. 32);
                   Rnd_OK   : Boolean := False;
+                  Now_Ms   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+                  Peer_Id_OK : Boolean := False;
                begin
                   Extract_JSON_Field (Body_Buf (1 .. Body_Len), "name", Name_Buf, Name_Len, Name_OK);
                   Extract_JSON_Field (Body_Buf (1 .. Body_Len), "fp", FP_Buf, FP_Len, FP_Found);
                   if Name_OK and then Name_Len > 0 and then FP_Found and then FP_Len = 64 then
                      Parse_Hex_FP (FP_Buf, FP_Bytes, FP_Valid);
                   end if;
-                  if not FP_Valid then
-                     Send_JSON_Error ("400 Bad Request", "enroll requires name and 64-hex SHA-256 public key fingerprint",
+                  --  Proof-of-possession: enrollment is accepted only from an
+                  --  authenticated TLS 1.3 client certificate whose verified
+                  --  fingerprint and subject name match the request.
+                  if Remote_TLS.Peer_Authenticated then
+                     declare
+                        Peer_Name_S : constant String := Remote_TLS.Peer_Name;
+                     begin
+                        Peer_Id_OK := FP_Valid
+                          and then FP_Bytes = Remote_TLS.Peer_Fingerprint
+                          and then Name_Len = Peer_Name_S'Length
+                          and then Name_Buf (1 .. Name_Len) = Peer_Name_S;
+                     end;
+                  end if;
+                  if not Peer_Id_OK then
+                     Send_JSON_Error ("403 Forbidden",
+                                      "enroll requires an authenticated TLS client certificate matching name and fp",
+                                      Req.Keep_Alive, Send_OK);
+                  elsif Last_Enroll_Attempt_Ms /= 0
+                    and then Now_Ms >= Last_Enroll_Attempt_Ms
+                    and then Now_Ms - Last_Enroll_Attempt_Ms < Enroll_Min_Interval_Ms
+                  then
+                     Send_JSON_Error ("429 Too Many Requests", "enrollment attempts are rate limited",
                                       Req.Keep_Alive, Send_OK);
                   elsif BT.Is_FP_Revoked (FP_Buf (1 .. 16)) then
                      BT.Record_Activity
@@ -1061,6 +1085,7 @@ package body Bridge_Server is
                      Send_JSON_Error ("403 Forbidden", "Peer fingerprint has been revoked",
                                       Req.Keep_Alive, Send_OK);
                   else
+                     Last_Enroll_Attempt_Ms := Now_Ms;
                      Remote_Consent.Authorize_Peer
                        (Name_Buf (1 .. Name_Len), FP_Bytes, Requested_Scopes_For (Grants),
                         Wait_Ms         => 60_000,
