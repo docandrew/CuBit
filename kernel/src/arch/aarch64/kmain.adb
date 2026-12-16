@@ -28,6 +28,7 @@ with Config;
 with CPU_Power;
 with CPU_Topology;
 with CPU_Topology.Boot;
+with CuBit_Boot_Info;
 with GICv3;
 with Interrupt_Lines;
 with Interrupts;
@@ -37,6 +38,7 @@ with Kernel_Crypto;
 with Kernel_Log_Mapping;
 with Kernel_Note;
 pragma Unreferenced (Kernel_Note);
+with Kernel_Upgrade;
 with Kernel_Window;
 with Lapic;
 with Last_Chance_Handler;
@@ -57,6 +59,7 @@ with Process_Launch;
 with Process_Pool;
 with PSCI;
 with Scheduler;
+with Scheduler_Alarm;
 with Serial;
 with Services.Idle;
 with Spinlocks;
@@ -615,9 +618,11 @@ package body kmain is
    procedure kmain (magic            : Unsigned_64;
                     bootInfoPhysical : Unsigned_64)
    is
-      ssPtr        : System.Secondary_Stack.SS_Stack_Ptr;
-      memAreaCount : Natural := 0;
+      ssPtr            : System.Secondary_Stack.SS_Stack_Ptr;
+      memAreaCount     : Natural := 0;
       Has_Init_Process : Boolean := False;
+      resumeMode       : Kernel_Upgrade.Resume_Mode := Kernel_Upgrade.Resume_None;
+      use type Kernel_Upgrade.Resume_Mode;
       package BT renames Boot_Timeline_Layout;
    begin
       Boot_Timeline.Initialize (x86.rdtsc);
@@ -631,7 +636,20 @@ package body kmain is
          println (Build.VERSION);
       end if;
 
-      Boot_Info.Read_Information (magic, bootInfoPhysical);
+      if magic = CuBit_Boot_Info.Hot_Swap_Magic then
+         Kernel_Upgrade.Resume_From_Capsule
+           (Capsule_Phys => Virtmem.PhysAddress (bootInfoPhysical),
+            Mode         => resumeMode);
+         if resumeMode = Kernel_Upgrade.Resume_None then
+            loop
+               x86.cli;
+               x86.halt;
+            end loop;
+         end if;
+      else
+         Boot_Info.Read_Information (magic, bootInfoPhysical);
+      end if;
+
       Kernel_Crypto.Enroll_From_Boot_Info
         (Secure_Boot_On   => Boot_Info.Secure_Boot_Enabled,
          Has_Anchor       => Boot_Info.Has_Trust_Anchor,
@@ -642,6 +660,20 @@ package body kmain is
          PreBoot_DMA_Prot => Boot_Info.PreBoot_DMA_Protected,
          Has_Next_Anchor  => Boot_Info.Has_Next_Trust_Anchor,
          Next_Anchor_Rec  => Boot_Info.Next_Trust_Anchor);
+      if Kernel_Crypto.Signing_Required then
+         Kernel_Crypto.Advance_Min_SVN (Build.SECURITY_VERSION);
+      end if;
+      if Kernel_Crypto.Has_Trust_Anchor then
+         print ("Boot trust anchor enrolled: Ed25519 key_id=");
+         print (Kernel_Crypto.Current_Anchor.Key_ID);
+         print (if Boot_Info.Trust_Anchor_Embedded then " embedded=true" else " embedded=false");
+         print (if Boot_Info.Secure_Boot_Enabled then " SecureBoot=on" else " SecureBoot=off");
+         if Kernel_Crypto.Min_Security_Version > 0 then
+            print (" min_svn=");
+            printd (Kernel_Crypto.Min_Security_Version);
+         end if;
+         println (if Kernel_Crypto.Is_Boot_Locked then " (LOCKED)" else "");
+      end if;
 
       CPU_Topology.Initialize (CPU_Topology.Boot.CPUs, 0);
 
@@ -658,6 +690,24 @@ package body kmain is
       Interrupts.setup;
       User_Wait.Setup_This_CPU (Boot_CPU => True);
 
+      if resumeMode = Kernel_Upgrade.Resume_Live_System then
+         Boot_Info.getMemoryAreas
+           (bootMemoryAreas, memAreaCount, Preserve_Live_Memory => True);
+         TextIO.disableVideo;
+         Kernel_Upgrade.Complete_Live_Takeover
+           (Areas      => bootMemoryAreas (1 .. memAreaCount),
+            Idle_Entry => Services.Idle.start'Address);
+         CPU_Power.Init_BSP (Interfaces.Unsigned_64 (Time.tscFrequencyHz));
+         VM_Objects.Setup_This_CPU;
+         TLB_Shootdown.Register_CPU (0);
+         if Build.OneShot_Scheduling then
+            Scheduler_Alarm.Request_Earlier (1_000);
+         end if;
+         Kernel_Upgrade.Release_AP_Schedulers;
+         println ("HOT-SWAP: entering Scheduler on CPU 0 -> resuming live userspace!");
+         Scheduler.schedule (PerCPUData.allCPUData (0));
+      end if;
+
       Boot_Info.getMemoryAreas (bootMemoryAreas, memAreaCount);
       MemoryAreas.Allocation_Map (bootMemoryAreas (1 .. memAreaCount),
                                   bootAllocationMap (1 .. memAreaCount));
@@ -669,7 +719,13 @@ package body kmain is
       TLB_Context.Setup_This_CPU (Boot_CPU => True);
 
       BuddyAllocator.setup (bootAllocationMap (1 .. memAreaCount));
-      Kernel_Log_Mapping.Setup;
+      if resumeMode = Kernel_Upgrade.Resume_Early_Boot
+        and then Kernel_Upgrade.Has_Adopted_Log
+      then
+         Kernel_Upgrade.Adopt_Kernel_Log;
+      else
+         Kernel_Log_Mapping.Setup;
+      end if;
       Boot_Timeline.Setup_Publication;
       Boot_Reclaim.Retire_Boot_Allocator;
       Boot_Reclaim.Release_Loader_Metadata;
@@ -677,6 +733,7 @@ package body kmain is
       Kernel_Window.Setup;
       Process_Pool.Setup;
       Process.setup;
+      Kernel_Upgrade.Run_Boot_Probe_If_Present;
       Boot_Timeline.Mark_Stage (BT.Memory_Ready);
 
       if Boot_Info.Has_Graphics then
@@ -797,6 +854,7 @@ package body kmain is
             homeCPU   => 0);
       else
          println ("AArch64: initrd/devmgr admitted; entering userspace scheduler");
+         Kernel_Upgrade.Start_Live_Swap_Probe_If_Present;
       end if;
 
       Boot_Timeline.Mark_Stage (BT.Scheduler_Started);
@@ -862,16 +920,59 @@ package body kmain is
       Scheduler.schedule (PerCPUData.allCPUData (cpuIdx));
    end apEnter;
 
+   procedure Mark_AP_Resumed
+     (Tramp_Data_Linear : System.Address;
+      CPU_Num           : Unsigned_64)
+     with Import, Convention => C, External_Name => "hotswap_mark_ap_resumed";
+
    procedure apHotSwapResume
      (cpuNum        : in Unsigned_32;
       trampDataVirt : in System.Address)
    is
-      pragma Unreferenced (cpuNum, trampDataVirt);
+      cpuIdx : constant Natural := Natural (cpuNum);
+      ssPtr  : System.Secondary_Stack.SS_Stack_Ptr;
    begin
-      loop
-         x86.cli;
-         x86.halt;
-      end loop;
+      PerCPUData.setup (cpuIdx,
+                        PerCPUData.allCPUData (cpuIdx),
+                        PerCPUData.allCPUData (cpuIdx)'Address,
+                        PerCPUData.allCPUData (cpuIdx).gdt'Address,
+                        PerCPUData.allCPUData (cpuIdx).gdtPointer'Address,
+                        PerCPUData.allCPUData (cpuIdx).tss'Address);
+
+      ssPtr := PerCPUData.getSecondaryStack;
+      System.Secondary_Stack.SS_Init (ssPtr);
+
+      Interrupts.loadIDT;
+      User_Wait.Setup_This_CPU (Boot_CPU => False);
+
+      Mem_mgr.switchAddressSpace;
+      TLB_Context.Setup_This_CPU (Boot_CPU => False);
+
+      VM_Objects.Setup_This_CPU;
+      CPU_Power.Init_AP (cpuIdx);
+
+      declare
+         package apLapic is new Lapic (Interrupts.lapicAddr);
+      begin
+         apLapic.setTimerInterval (Interrupts.getLAPICTimerInterval);
+         apLapic.setupLAPIC_AP;
+      end;
+      Enable_EL0_Timer_Access;
+
+      TLB_Shootdown.Register_CPU (cpuIdx);
+
+      if Build.OneShot_Scheduling then
+         Scheduler_Alarm.Request_Earlier (1_000);
+      end if;
+
+      Mark_AP_Resumed
+        (Virtmem.P2Va (Virtmem.PhysAddress (To_Integer (trampDataVirt))),
+         Unsigned_64 (cpuIdx));
+
+      Kernel_Upgrade.Wait_For_AP_Scheduler_Gate;
+
+      x86.sti;
+      Scheduler.schedule (PerCPUData.allCPUData (cpuIdx));
    end apHotSwapResume;
 
 end kmain;

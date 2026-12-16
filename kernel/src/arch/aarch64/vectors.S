@@ -86,6 +86,54 @@ exc_common:
     stp     x10, x11, [sp, #256]
     stp     x12, x13, [sp, #272]
 
+    // For Lower-EL AArch64 traps/IRQs (Vector_Kind 8..11), also stash a full
+    // 31-GPR + ELR/SPSR/SP_EL0 snapshot at kernelStackBase + 16 (Tag = 2) so
+    // live hot-swap can resume IRQ-preempted EL0 threads without register loss.
+    cmp     x0, #8
+    b.lo    .L_exc_call
+    cmp     x0, #11
+    b.hi    .L_exc_call
+
+    add     x14, sp, #288           // kernelStackTop
+    sub     x14, x14, #2, lsl #12   // kernelStackBase
+    add     x14, x14, #16           // kernelStackBase + 16
+    ldp     x15, x16, [sp, #0]
+    stp     x15, x16, [x14, #0]
+    ldp     x15, x16, [sp, #16]
+    stp     x15, x16, [x14, #16]
+    ldp     x15, x16, [sp, #32]
+    stp     x15, x16, [x14, #32]
+    ldp     x15, x16, [sp, #48]
+    stp     x15, x16, [x14, #48]
+    ldp     x15, x16, [sp, #64]
+    stp     x15, x16, [x14, #64]
+    ldp     x15, x16, [sp, #80]
+    stp     x15, x16, [x14, #80]
+    ldp     x15, x16, [sp, #96]
+    stp     x15, x16, [x14, #96]
+    ldp     x15, x16, [sp, #112]
+    stp     x15, x16, [x14, #112]
+    ldp     x15, x16, [sp, #128]
+    stp     x15, x16, [x14, #128]
+    ldp     x15, x16, [sp, #144]
+    stp     x15, x16, [x14, #144]
+    ldp     x15, x16, [sp, #160]
+    stp     x15, x16, [x14, #160]
+    ldp     x15, x16, [sp, #176]
+    stp     x15, x16, [x14, #176]
+    ldp     x15, x16, [sp, #192]
+    stp     x15, x16, [x14, #192]
+    ldp     x15, x16, [sp, #208]
+    stp     x15, x16, [x14, #208]
+    ldp     x15, x16, [sp, #224]
+    stp     x15, x16, [x14, #224]
+    str     x30, [x14, #240]
+    str     x9,  [x14, #248]        // ELR_EL1
+    stp     x10, x11, [x14, #256]   // SPSR_EL1, SP_EL0
+    mov     x15, #2
+    str     x15, [x14, #272]        // Tag = 2 (exc_common EL0)
+
+.L_exc_call:
     // x0 already holds Vector_Kind; pass Frame pointer in x1
     mov     x1, sp
     mov     x29, xzr
@@ -93,6 +141,13 @@ exc_common:
 
     msr     daifset, #15
     ldp     x10, x11, [sp, #256]
+    tst     x10, #0xF
+    b.ne    .L_exc_restore
+    add     x14, sp, #288
+    sub     x14, x14, #2, lsl #12
+    add     x14, x14, #16
+    str     xzr, [x14, #272]        // Clear EL0 extra-regs Tag before eret
+.L_exc_restore:
     ldp     x30, x9,  [sp, #240]
     msr     spsr_el1, x10
     msr     elr_el1,  x9
@@ -198,6 +253,19 @@ interruptReturn:
     eret
 
 .L_return_el0_regs:
+    // x9 = kernelStackBase + 16
+    add     x9, sp, #176
+    sub     x9, x9, #2, lsl #12
+    add     x9, x9, #16
+
+    // Check ss: 1 = rewound syscall, 2 = IRQ/sync-preempted EL0 frame, 0 = normal
+    ldr     x10, [sp, #168]
+    cmp     x10, #1
+    b.eq    .L_el0_restore_rewound
+    cmp     x10, #2
+    b.eq    .L_el0_restore_exc
+
+    // ss == 0: normal continuation return (Resume_Call/Receive/Wait/Sleep/Ready)
     ldr     x0,  [sp, #0]
     ldr     x1,  [sp, #48]
     ldr     x2,  [sp, #40]
@@ -206,6 +274,30 @@ interruptReturn:
     ldr     x5,  [sp, #64]
     ldr     x6,  [sp, #72]
     ldr     x7,  [sp, #88]
+
+    ldr     x10, [x9, #272]
+    cmp     x10, #1
+    b.ne    .L_el0_no_extra
+
+    // Blocked at syscallEntry: restore x8..x30 intact without losing x24..x28/x30
+    str     xzr, [x9, #272]
+    ldr     x8,       [x9, #64]
+    ldp     x10, x11, [x9, #80]
+    ldp     x12, x13, [x9, #96]
+    ldp     x14, x15, [x9, #112]
+    ldp     x16, x17, [x9, #128]
+    ldp     x18, x19, [x9, #144]
+    ldp     x20, x21, [x9, #160]
+    ldp     x22, x23, [x9, #176]
+    ldp     x24, x25, [x9, #192]
+    ldp     x26, x27, [x9, #208]
+    ldp     x28, x29, [x9, #224]
+    ldr     x30,      [x9, #240]
+    ldr     x9,       [x9, #72]
+    add     sp, sp, #176
+    eret
+
+.L_el0_no_extra:
     ldr     x19, [sp, #8]
     ldr     x20, [sp, #80]
     ldr     x21, [sp, #96]
@@ -229,6 +321,52 @@ interruptReturn:
     mov     x27, xzr
     mov     x28, xzr
     mov     x30, xzr
+    add     sp, sp, #176
+    eret
+
+.L_el0_restore_rewound:
+    // Rewound syscall (ss == 1): preserve ALL args x0..x6, x7, and x8 (= intNum)
+    str     xzr, [x9, #272]
+    ldp     x0,  x1,  [x9, #0]
+    ldp     x2,  x3,  [x9, #16]
+    ldp     x4,  x5,  [x9, #32]
+    ldp     x6,  x7,  [x9, #48]
+    ldr     x8,       [sp, #120]
+    ldp     x10, x11, [x9, #80]
+    ldp     x12, x13, [x9, #96]
+    ldp     x14, x15, [x9, #112]
+    ldp     x16, x17, [x9, #128]
+    ldp     x18, x19, [x9, #144]
+    ldp     x20, x21, [x9, #160]
+    ldp     x22, x23, [x9, #176]
+    ldp     x24, x25, [x9, #192]
+    ldp     x26, x27, [x9, #208]
+    ldp     x28, x29, [x9, #224]
+    ldr     x30,      [x9, #240]
+    ldr     x9,       [x9, #72]
+    add     sp, sp, #176
+    eret
+
+.L_el0_restore_exc:
+    // IRQ/sync-preempted EL0 frame (ss == 2): restore all 31 GPRs x0..x30
+    str     xzr, [x9, #272]
+    ldp     x0,  x1,  [x9, #0]
+    ldp     x2,  x3,  [x9, #16]
+    ldp     x4,  x5,  [x9, #32]
+    ldp     x6,  x7,  [x9, #48]
+    ldr     x8,       [x9, #64]
+    ldp     x10, x11, [x9, #80]
+    ldp     x12, x13, [x9, #96]
+    ldp     x14, x15, [x9, #112]
+    ldp     x16, x17, [x9, #128]
+    ldp     x18, x19, [x9, #144]
+    ldp     x20, x21, [x9, #160]
+    ldp     x22, x23, [x9, #176]
+    ldp     x24, x25, [x9, #192]
+    ldp     x26, x27, [x9, #208]
+    ldp     x28, x29, [x9, #224]
+    ldr     x30,      [x9, #240]
+    ldr     x9,       [x9, #72]
     add     sp, sp, #176
     eret
 .size interruptReturn, . - interruptReturn

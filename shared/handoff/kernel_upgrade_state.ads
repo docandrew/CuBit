@@ -39,6 +39,7 @@ package Kernel_Upgrade_State with SPARK_Mode, Pure is
       Phase                 : Upgrade_Phase := Idle;
       Swap_Generation       : Unsigned_64   := 0;
       --  Candidate image staged for the next Commit
+      Staged_Link_Phys      : Unsigned_64   := Link_Phys_Base;
       Staged_Phys_Base      : Unsigned_64   := 0;
       Staged_Bytes          : Unsigned_64   := 0;
       Staged_Entry_Virt     : Unsigned_64   := 0;
@@ -51,8 +52,12 @@ package Kernel_Upgrade_State with SPARK_Mode, Pure is
       Return_To_Confirm     : Boolean       := False;
    end record;
 
-   function Valid_Span (Phys_Base, Size_Bytes : Unsigned_64) return Boolean is
-     (Phys_Base >= Link_Phys_Base
+   function Valid_Span
+     (Phys_Base  : Unsigned_64;
+      Size_Bytes : Unsigned_64;
+      Min_Base   : Unsigned_64 := Link_Phys_Base) return Boolean
+   is
+     (Phys_Base >= Min_Base
       and then (Phys_Base mod Page_Bytes) = 0
       and then Size_Bytes > 0
       and then (Size_Bytes mod Page_Bytes) = 0
@@ -60,10 +65,13 @@ package Kernel_Upgrade_State with SPARK_Mode, Pure is
 
    function Invariant (M : Machine) return Boolean is
      ((if M.Phase in Staged | Quiescing | Committing
-       then Valid_Span (M.Staged_Phys_Base, M.Staged_Bytes)
-            and then M.Staged_Phys_Delta = M.Staged_Phys_Base - Link_Phys_Base
+       then M.Staged_Link_Phys >= Link_Phys_Base
+            and then (M.Staged_Link_Phys mod Page_Bytes) = 0
+            and then Valid_Span (M.Staged_Phys_Base, M.Staged_Bytes, M.Staged_Link_Phys)
+            and then M.Staged_Phys_Delta = M.Staged_Phys_Base - M.Staged_Link_Phys
             and then M.Staged_Entry_Virt /= 0
-       else M.Staged_Phys_Base = 0
+       else M.Staged_Link_Phys = Link_Phys_Base
+            and then M.Staged_Phys_Base = 0
             and then M.Staged_Bytes = 0
             and then M.Staged_Entry_Virt = 0
             and then M.Staged_Phys_Delta = 0)
@@ -92,14 +100,16 @@ package Kernel_Upgrade_State with SPARK_Mode, Pure is
       Phys_Base  : Unsigned_64;
       Size_Bytes : Unsigned_64;
       Entry_Virt : Unsigned_64;
-      Outcome    : out Transition_Outcome)
+      Outcome    : out Transition_Outcome;
+      Link_Phys  : Unsigned_64 := Link_Phys_Base)
    with Pre  => Invariant (M),
         Post => Invariant (M)
                 and then (if Outcome = OK
                           then M.Phase = Staged
+                               and then M.Staged_Link_Phys = Link_Phys
                                and then M.Staged_Phys_Base = Phys_Base
                                and then M.Staged_Bytes = Size_Bytes
-                               and then M.Staged_Phys_Delta = Phys_Base - Link_Phys_Base
+                               and then M.Staged_Phys_Delta = Phys_Base - Link_Phys
                           else M = M'Old);
 
    --  Cancel a staged image and release its physical span.

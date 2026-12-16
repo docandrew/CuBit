@@ -6,6 +6,7 @@ with System;
 with System.Machine_Code; use System.Machine_Code;
 with Interfaces; use Interfaces;
 with IPI;
+with VM_Objects;
 
 package body CPU_Parking is
     use type System.Address;
@@ -20,6 +21,12 @@ package body CPU_Parking is
     parkedSeen    : Natural := 0 with Volatile;
     hotswapEntry  : System.Address := System.Null_Address with Volatile;
     hotswapData   : System.Address := System.Null_Address with Volatile;
+
+    procedure Call_AP_Park
+      (AP_Park_Virt    : System.Address;
+       Tramp_Data_Virt : System.Address;
+       CPU_Num         : Unsigned_64)
+      with Import, Convention => C, External_Name => "hotswap_call_ap_park";
 
     function compareAndSwap (Ptr : System.Address; Expected, Desired : Unsigned_64)
       return Unsigned_64
@@ -59,6 +66,8 @@ package body CPU_Parking is
       (Self           : CPU_Index;
        Current_Thread : Unsigned_64 := 0)
     is
+        Entry_Virt : constant System.Address := hotswapEntry;
+        Data_Virt  : constant System.Address := hotswapData;
     begin
         if not requestedFlag or else owner = Unsigned_64 (Self) + 1 then
             return;
@@ -66,6 +75,11 @@ package body CPU_Parking is
         parkedThreads (Self) := Current_Thread;
         parked (Self) := True;
         Asm ("dmb ishst", Clobber => "memory", Volatile => True);
+        if Entry_Virt /= System.Null_Address then
+            VM_Objects.Teardown_This_CPU;
+            Call_AP_Park (Entry_Virt, Data_Virt, Unsigned_64 (Self));
+            VM_Objects.Setup_This_CPU;
+        end if;
         while requestedFlag loop
             pause;
         end loop;

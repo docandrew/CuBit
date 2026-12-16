@@ -80,6 +80,18 @@ package body Process_Arch is
         Thr.context                   := Thr.kernelStack.context'Address;
     end Setup_Initial_Switch_Context;
 
+    procedure Setup_Continuation_Switch_Context
+      (Thr                : in out Process.Thread;
+       Target_Addr        : System.Address;
+       Interrupt_Ret_Addr : System.Address)
+    is
+    begin
+        Thr.kernelStack.canary        := Process.KSTACK_CANARY;
+        Thr.kernelStack.context       := (rip => Target_Addr, others => 0);
+        Thr.kernelStack.returnAddress := Interrupt_Ret_Addr;
+        Thr.context                   := Thr.kernelStack.context'Address;
+    end Setup_Continuation_Switch_Context;
+
     initBinaryStart : Util.Symbol with
       Import => True, External_Name => "_binary_build_init_bin_start";
 

@@ -7,6 +7,7 @@ with Ada.Unchecked_Conversion;
 with System.Storage_Elements; use System.Storage_Elements;
 with ACPI_IORT;
 with Acpi_Its;
+with Acpi_Gtdt;
 with Boot_Info;
 with BuddyAllocator;
 with Config;
@@ -16,6 +17,7 @@ with CuBit_Boot_Info;
 with Firmware_Tables;
 with Firmware_Tables.Provisioning;
 with GICv3;
+with GICv3_ITS;
 with TextIO; use TextIO;
 
 package body acpi is
@@ -488,6 +490,14 @@ package body acpi is
          println (Natural (GICv3.MSI_SPI_Count));
       end if;
       print ("GICv3: CPUs="); println (numCPUs);
+      if Acpi_Gtdt.Watchdog.Valid then
+         print ("GTDT: SBSA watchdog refresh=");
+         print (Virtmem.PhysAddress (Acpi_Gtdt.Watchdog.Refresh_Base));
+         print (" control=");
+         print (Virtmem.PhysAddress (Acpi_Gtdt.Watchdog.Control_Base));
+         print (" gsiv=");
+         println (Natural (Acpi_Gtdt.Watchdog.GSIV));
+      end if;
    end Apply_Platform_Defaults;
 
    function setup return Boolean is
@@ -506,6 +516,7 @@ package body acpi is
       end if;
       Firmware_Tables.Catalog.Reset (Source_Inventory);
       Acpi_Its.Reset;
+      Acpi_Gtdt.Reset;
       GICD_Phys_Found := 0;
       GICR_Phys_Found := 0;
       MSI_Frame_Phys_Found := 0;
@@ -620,6 +631,8 @@ package body acpi is
                   begin
                      pcieConfig := mcfg.entries;
                   end;
+               elsif descHdr.signature = "GTDT" and then descHdr.length >= 96 then
+                  Acpi_Gtdt.Parse (tableAddr, descHdr.length);
                elsif descHdr.signature = "TPM2" then
                   declare
                      Data : Firmware_Tables.Bytes (1 .. Natural (descHdr.length))
@@ -650,6 +663,8 @@ package body acpi is
       return True;
    end setup;
 
+   type MPIDR_Wire_Array is array (0 .. Config.MAX_SMP_CPUS - 1) of Unsigned_64;
+
    type ACPI_Wire_State is record
       Lapic_Addr        : Unsigned_64;
       Ioapic_Addr       : Unsigned_64;
@@ -678,6 +693,15 @@ package body acpi is
       Snapshot_Phys     : Unsigned_64;
       Snapshot_Cap      : Unsigned_64;
       Capture_Tried     : Boolean;
+      GICD_Phys         : Unsigned_64;
+      GICR_Phys         : Unsigned_64;
+      MSI_Frame_Phys    : Unsigned_64;
+      MSI_SPI_Base      : Unsigned_32;
+      MSI_SPI_Count     : Unsigned_32;
+      CPU_MPIDRs        : MPIDR_Wire_Array;
+      Watchdog          : Acpi_Gtdt.Watchdog_Descriptor;
+      ITS_Data          : Acpi_Its.ITS_Facts;
+      GICv3_ITS_Data    : GICv3_ITS.Hot_Swap_State;
    end record;
 
    function Addr_To_Snap is new Ada.Unchecked_Conversion (System.Address, Snapshot_Access);
@@ -710,7 +734,7 @@ package body acpi is
          Wire.DMAR_Rej          := dmarRejection;
          Wire.DMAR_Off          := dmarOffset;
          Wire.DMAR_Data         := dmarFacts;
-         Wire.IORT_Data         := ACPI_IORT.Export_Facts;
+         ACPI_IORT.Export_Facts (Wire.IORT_Data);
          Wire.TPM2_Data         := tpm2Desc;
          Wire.Num_CPUs          := numCPUs;
          Wire.Num_IOAPICs       := numIOAPICs;
@@ -729,6 +753,17 @@ package body acpi is
             else 0);
          Wire.Snapshot_Cap      := Unsigned_64 (Snapshot_Pool.Capacity);
          Wire.Capture_Tried     := Capture_Attempted;
+         Wire.GICD_Phys         := GICv3.GICD_Phys_Base;
+         Wire.GICR_Phys         := GICv3.GICR_Phys_Base;
+         Wire.MSI_Frame_Phys    := GICv3.MSI_Frame_Base;
+         Wire.MSI_SPI_Base      := GICv3.MSI_SPI_Base;
+         Wire.MSI_SPI_Count     := GICv3.MSI_SPI_Count;
+         for C in MPIDR_Wire_Array'Range loop
+            Wire.CPU_MPIDRs (C) := GICv3.Get_CPU_MPIDR (C);
+         end loop;
+         Wire.Watchdog          := Acpi_Gtdt.Watchdog;
+         Acpi_Its.Export_Facts (Wire.ITS_Data);
+         GICv3_ITS.Export_Hot_Swap_State (Wire.GICv3_ITS_Data);
       end;
       Written := Need;
    end Export_Hot_Swap_State;
@@ -782,6 +817,18 @@ package body acpi is
             Snapshot_Pool.Consumed := False;
             Boot_Snapshot          := null;
          end if;
+         GICv3.Configure (Wire.GICD_Phys, Wire.GICR_Phys);
+         if Wire.MSI_Frame_Phys /= 0 then
+            GICv3.Configure_MSI_Frame
+              (Wire.MSI_Frame_Phys, Wire.MSI_SPI_Base, Wire.MSI_SPI_Count,
+               Read_TYPER => False);
+         end if;
+         for C in MPIDR_Wire_Array'Range loop
+            GICv3.Register_CPU_MPIDR (C, Wire.CPU_MPIDRs (C));
+         end loop;
+         Acpi_Gtdt.Adopt (Wire.Watchdog);
+         Acpi_Its.Adopt_Facts (Wire.ITS_Data);
+         GICv3_ITS.Adopt_Hot_Swap_State (Wire.GICv3_ITS_Data);
       end;
       OK := True;
    end Adopt_Hot_Swap_State;

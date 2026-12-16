@@ -33,6 +33,11 @@ package Process_Arch is
        Start_Addr         : System.Address;
        Interrupt_Ret_Addr : System.Address);
 
+    procedure Setup_Continuation_Switch_Context
+      (Thr                : in out Process.Thread;
+       Target_Addr        : System.Address;
+       Interrupt_Ret_Addr : System.Address);
+
     procedure Get_First_Process_Image
       (Addr : out System.Address;
        Size : out Storage_Count);

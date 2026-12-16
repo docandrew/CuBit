@@ -11,43 +11,16 @@ package body Acpi_Its with SPARK_Mode => Off is
    IORT_Node_Root_Complex : constant Unsigned_8 := 2;
    IORT_ID_Single_Mapping : constant Unsigned_32 := 16#0000_0001#;
 
-   Max_IORT_Nodes    : constant := 32;
-   Max_IORT_Mappings : constant := 128;
+   ITS_List      : ITS_Entry_Array    := [others => <>];
+   Num_ITS       : Natural            := 0;
 
-   type ITS_Entry is record
-      Valid     : Boolean     := False;
-      ITS_ID    : Unsigned_32 := 0;
-      Phys_Base : Unsigned_64 := 0;
-   end record;
-
-   type IORT_Node is record
-      Valid       : Boolean     := False;
-      Offset      : Unsigned_32 := 0;
-      Node_Type   : Unsigned_8  := 0;
-      Segment     : Unsigned_32 := 0;
-      ITS_ID      : Unsigned_32 := 0;
-      First_Map   : Natural     := 1;
-      Map_Count   : Natural     := 0;
-   end record;
-
-   type IORT_Mapping is record
-      Input_Base     : Unsigned_32 := 0;
-      ID_Count       : Unsigned_32 := 0;
-      Output_Base    : Unsigned_32 := 0;
-      Output_Ref     : Unsigned_32 := 0;
-      Single_Mapping : Boolean     := False;
-   end record;
-
-   ITS_List    : array (0 .. Max_ITS_Controllers - 1) of ITS_Entry := [others => <>];
-   Num_ITS     : Natural := 0;
-
-   IORT_Loaded   : Boolean := False;
-   IORT_Valid    : Boolean := False;
-   Nodes         : array (1 .. Max_IORT_Nodes) of IORT_Node := [others => <>];
-   Num_Nodes_Rec : Natural := 0;
-   Mappings      : array (1 .. Max_IORT_Mappings) of IORT_Mapping := [others => <>];
-   Num_Maps_Rec  : Natural := 0;
-   RC_Map_Total  : Natural := 0;
+   IORT_Loaded   : Boolean            := False;
+   IORT_Valid    : Boolean            := False;
+   Nodes         : IORT_Node_Array    := [others => <>];
+   Num_Nodes_Rec : Natural            := 0;
+   Mappings      : IORT_Mapping_Array := [others => <>];
+   Num_Maps_Rec  : Natural            := 0;
+   RC_Map_Total  : Natural            := 0;
 
    function Read_U8 (Addr : Integer_Address) return Unsigned_8 is
       B : Unsigned_8 with Import, Address => To_Address (Addr);
@@ -384,5 +357,31 @@ package body Acpi_Its with SPARK_Mode => Off is
          end;
       end loop;
    end Map_PCI_Requester;
+
+   procedure Export_Facts (Dest : out ITS_Facts) is
+   begin
+      Dest.ITS_List      := ITS_List;
+      Dest.Num_ITS       := Num_ITS;
+      Dest.IORT_Loaded   := IORT_Loaded;
+      Dest.IORT_Valid    := IORT_Valid;
+      Dest.Nodes         := Nodes;
+      Dest.Num_Nodes_Rec := Num_Nodes_Rec;
+      Dest.Mappings      := Mappings;
+      Dest.Num_Maps_Rec  := Num_Maps_Rec;
+      Dest.RC_Map_Total  := RC_Map_Total;
+   end Export_Facts;
+
+   procedure Adopt_Facts (Saved : ITS_Facts) is
+   begin
+      ITS_List      := Saved.ITS_List;
+      Num_ITS       := Saved.Num_ITS;
+      IORT_Loaded   := Saved.IORT_Loaded;
+      IORT_Valid    := Saved.IORT_Valid;
+      Nodes         := Saved.Nodes;
+      Num_Nodes_Rec := Saved.Num_Nodes_Rec;
+      Mappings      := Saved.Mappings;
+      Num_Maps_Rec  := Saved.Num_Maps_Rec;
+      RC_Map_Total  := Saved.RC_Map_Total;
+   end Adopt_Facts;
 
 end Acpi_Its;

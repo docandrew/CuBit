@@ -1,13 +1,23 @@
 //------------------------------------------------------------------------------
 // CuBitOS — AArch64 Kernel Bootstrap Entry (BSP & PSCI Secondary APs)
 //
-// BSP entry contract from cubit-boot (AAPCS64, EL1h, MMU ON, DAIF masked):
-//   x0 = CuBit_Boot_Info.Boot_Magic (0x4355424954423031)
-//   x1 = Boot_Info_Phys (physical address of CuBit_Boot_Info.Raw_Block)
+// BSP entry contract (AAPCS64, EL1h, MMU ON, DAIF masked):
+//   Cold boot from cubit-boot:
+//     x0 = CuBit_Boot_Info.Boot_Magic (0x4355424954423031)
+//     x1 = Boot_Info_Phys (physical address of CuBit_Boot_Info.Raw_Block)
+//   Hot-swap resume from hotswap_trampoline_start:
+//     x0 = CuBit_Boot_Info.Hot_Swap_Magic (0x4355424954483031)
+//     x1 = Capsule_Phys (physical address of CuBit_Kernel_State capsule)
+//     x2 = Kernel_Phys_Delta (New_Phys_Base - 0x4020_0000, 4 KiB aligned)
 //
 // AP entry contract from PSCI CPU_ON (physical PC, MMU OFF, DAIF masked):
 //   x0 = Context_ID (logical CPU index 1 .. MAX_SMP_CPUS - 1)
 //------------------------------------------------------------------------------
+
+.equ CUBIT_HOTSWAP_MAGIC_LO, 0x3031
+.equ CUBIT_HOTSWAP_MAGIC_1,  0x5448
+.equ CUBIT_HOTSWAP_MAGIC_2,  0x4249
+.equ CUBIT_HOTSWAP_MAGIC_HI, 0x4355
 
 .section .data
 .balign 8
@@ -53,6 +63,32 @@ start:
     msr     cpacr_el1, x9
     isb
 
+    // Check for CUBITH01 hot-swap resume vs cold boot and publish
+    // cubit_kernel_phys_delta BEFORE adainit so Mem_mgr elaboration computes
+    // relocated K2P/P2K addresses accurately.
+    movz    x9, #CUBIT_HOTSWAP_MAGIC_LO
+    movk    x9, #CUBIT_HOTSWAP_MAGIC_1, lsl #16
+    movk    x9, #CUBIT_HOTSWAP_MAGIC_2, lsl #32
+    movk    x9, #CUBIT_HOTSWAP_MAGIC_HI, lsl #48
+    cmp     x0, x9
+    b.ne    .L_cold_boot
+
+    cbz     x1, .L_hang
+    tst     x1, #7
+    b.ne    .L_hang
+    tst     x2, #0xFFF
+    b.ne    .L_hang
+    adrp    x9, cubit_kernel_phys_delta
+    add     x9, x9, :lo12:cubit_kernel_phys_delta
+    str     x2, [x9]
+    b       .L_args_saved
+
+.L_cold_boot:
+    adrp    x9, cubit_kernel_phys_delta
+    add     x9, x9, :lo12:cubit_kernel_phys_delta
+    str     xzr, [x9]
+
+.L_args_saved:
     // Preserve boot arguments in callee-saved registers across adainit
     mov     x19, x0
     mov     x20, x1

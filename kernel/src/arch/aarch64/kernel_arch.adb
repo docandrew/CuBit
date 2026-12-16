@@ -8,6 +8,7 @@ pragma Ada_2022;
 with acpi;
 with ACPI_IORT;
 with Acpi_Its;
+with Acpi_Gtdt;
 with GICv3;
 with GICv3_ITS;
 with Virtmem;
@@ -21,12 +22,22 @@ package body Kernel_Arch with SPARK_Mode => Off is
     function Overlaps_Retained_Kernel
       (Base, Length : Integer_Address) return Boolean
     is
-        Kernel_Start : constant Integer_Address :=
+        Size_Bytes   : constant Integer_Address :=
+          To_Integer (Virtmem.KERNEL_END_VIRT'Address) -
+          To_Integer (Virtmem.KERNEL_START_VIRT'Address);
+        Cold_Start   : constant Integer_Address := Integer_Address (Virtmem.KERNEL_PHYS);
+        Cold_End     : constant Integer_Address := Cold_Start + Size_Bytes;
+        Cold_Overlap : constant Boolean :=
+          Base < Cold_End and then Base + Length > Cold_Start;
+        Reloc_Start  : constant Integer_Address :=
           Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address));
-        Kernel_End   : constant Integer_Address :=
+        Reloc_End    : constant Integer_Address :=
           Virtmem.K2P (To_Integer (Virtmem.KERNEL_END_VIRT'Address));
+        Reloc_Overlap : constant Boolean :=
+          Virtmem.Kernel_Phys_Delta /= 0 and then
+          Base < Reloc_End and then Base + Length > Reloc_Start;
     begin
-        return Base < Kernel_End and then Base + Length > Kernel_Start;
+        return Cold_Overlap or else Reloc_Overlap;
     end Overlaps_Retained_Kernel;
 
     function Boot_Info_Address (Physical : Unsigned_64) return System.Address is
@@ -39,9 +50,12 @@ package body Kernel_Arch with SPARK_Mode => Off is
        Last                    : out Integer_Address;
        Clamp_Usable_Below_Last : out Boolean)
     is
+        Size_Bytes : constant Integer_Address :=
+          To_Integer (Virtmem.KERNEL_END_VIRT'Address) -
+          To_Integer (Virtmem.KERNEL_START_VIRT'Address);
     begin
-        First := Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address));
-        Last  := Virtmem.K2P (To_Integer (Virtmem.KERNEL_END_VIRT'Address));
+        First := Integer_Address (Virtmem.KERNEL_PHYS);
+        Last  := First + Size_Bytes;
         Clamp_Usable_Below_Last := False;
     end Retained_Kernel_Bounds;
 
@@ -62,6 +76,7 @@ package body Kernel_Arch with SPARK_Mode => Off is
         GICD_Phys  : constant Unsigned_64 := GICv3.GICD_Phys_Base;
         GICR_Phys  : constant Unsigned_64 := GICv3.GICR_Phys_Base;
         MSI_Phys   : constant Unsigned_64 := GICv3.MSI_Frame_Base;
+        WDT_Desc   : constant Acpi_Gtdt.Watchdog_Descriptor := Acpi_Gtdt.Watchdog;
         Redist_Cnt : constant Unsigned_64 := Unsigned_64 (Natural'Max (acpi.numCPUs, 1));
     begin
         if GICD_Phys /= 0 then
@@ -104,6 +119,14 @@ package body Kernel_Arch with SPARK_Mode => Off is
                 end if;
             end;
         end loop;
+        if WDT_Desc.Valid then
+            Physical_Ranges.Add
+              (Map, WDT_Desc.Refresh_Base, WDT_Desc.Refresh_Base + 16#0FFF#,
+               Physical_Ranges.Kernel_MMIO);
+            Physical_Ranges.Add
+              (Map, WDT_Desc.Control_Base, WDT_Desc.Control_Base + 16#0FFF#,
+               Physical_Ranges.Kernel_MMIO);
+        end if;
     end Register_Arch_MMIO;
 
     procedure Enable_Device_Vector

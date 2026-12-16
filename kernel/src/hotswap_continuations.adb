@@ -21,6 +21,7 @@ with PerCPUData;
 with Process.Created_Endpoints;
 with Process.User_Memory;
 with Process.Wait_Timers;
+with Process_Arch;
 with Process_Capabilities;
 with Process_Identities;
 with Process_Launch;
@@ -462,10 +463,10 @@ package body Hotswap_Continuations with SPARK_Mode => Off is
             Target_RIP := Resume_Ready'Address;
       end case;
 
-      Thr.kernelStack.canary        := Process.KSTACK_CANARY;
-      Thr.kernelStack.context       := (rip => Target_RIP, others => 0);
-      Thr.kernelStack.returnAddress := Interrupt_Return_Sym'Address;
-      Thr.context                   := Thr.kernelStack.context'Address;
+      Process_Arch.Setup_Continuation_Switch_Context
+        (Thr                => Thr,
+         Target_Addr        => Target_RIP,
+         Interrupt_Ret_Addr => Interrupt_Return_Sym'Address);
    end Wire_User_Thread;
 
 end Hotswap_Continuations;

@@ -16,6 +16,14 @@ KERNEL_BASE = 0xFFFFFFFF80000000;
 KERNEL_VIRT = KERNEL_BASE + (KERNEL_PHYS - RAM_BASE);
 VMA_TO_LMA  = KERNEL_BASE - RAM_BASE;
 
+PHDRS
+{
+    text   PT_LOAD FLAGS(5); /* PF_R | PF_X */
+    rodata PT_LOAD FLAGS(4); /* PF_R */
+    data   PT_LOAD FLAGS(6); /* PF_R | PF_W */
+    note   PT_NOTE FLAGS(4); /* PF_R */
+}
+
 SECTIONS
 {
     . = KERNEL_VIRT;
@@ -30,7 +38,7 @@ SECTIONS
         stext_ap = .;
         *(.text_ap_entry)
         etext_ap = .;
-    }
+    } :text
 
     . = ALIGN(4K);
     etext = .;
@@ -40,17 +48,17 @@ SECTIONS
         srodata = .;
         *(.rodata .rodata.*)
         *(.data.rel.ro .data.rel.ro.*)
-    }
+    } :rodata
 
     .note.gnu.build-id : AT(ADDR(.note.gnu.build-id) - VMA_TO_LMA)
     {
         KEEP(*(.note.gnu.build-id))
-    }
+    } :rodata :note
 
     .note.cubit.hotswap : AT(ADDR(.note.cubit.hotswap) - VMA_TO_LMA) ALIGN(4) SUBALIGN(4)
     {
         KEEP(*(.note.cubit.hotswap))
-    }
+    } :rodata :note
 
     . = ALIGN(4K);
     erodata = .;
@@ -60,7 +68,7 @@ SECTIONS
         sdata = .;
         *(.data .data.*)
         *(.got .got.*)
-    }
+    } :data
 
     . = ALIGN(4K);
     edata = .;
@@ -81,7 +89,7 @@ SECTIONS
         . = ALIGN(16);
         boot_stack_top = .;
         ebss = .;
-    }
+    } :data
 
     . = ALIGN(4K);
     KERNEL_END_VIRT = .;

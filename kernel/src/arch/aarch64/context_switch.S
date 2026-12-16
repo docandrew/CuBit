@@ -56,6 +56,21 @@ aarch64_forkret:
     b       interruptReturn
 .size aarch64_forkret, . - aarch64_forkret
 
+//------------------------------------------------------------------------------
+// aarch64_hotswap_cont_ret
+//
+// Initial return target for hot-swap resumed user threads on AArch64.
+// Entered from asm_switch_to with x19 = continuation Ada procedure address
+// and SP pointing to thr.kernelStack.interruptFrame (176 bytes).
+//------------------------------------------------------------------------------
+.global aarch64_hotswap_cont_ret
+.type aarch64_hotswap_cont_ret, %function
+aarch64_hotswap_cont_ret:
+    mov     x29, xzr
+    blr     x19
+    b       interruptReturn
+.size aarch64_hotswap_cont_ret, . - aarch64_hotswap_cont_ret
+
 .global aarch64_fpu_save
 .type aarch64_fpu_save, %function
 aarch64_fpu_save:

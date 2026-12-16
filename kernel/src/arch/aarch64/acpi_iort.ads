@@ -76,7 +76,7 @@ package ACPI_IORT with SPARK_Mode => Off is
       Found     : out Boolean);
 
    -- Snapshot / restore for live kernel hot-swap.
-   function Export_Facts return IORT_Facts;
+   procedure Export_Facts (Dest : out IORT_Facts);
    procedure Adopt_Facts (Saved : IORT_Facts);
 
 end ACPI_IORT;

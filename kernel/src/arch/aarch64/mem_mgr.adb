@@ -161,6 +161,9 @@ package body Mem_mgr is
             Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address));
         kernelEndPhys   : constant Virtmem.PhysAddress :=
             Virtmem.K2P (To_Integer (Virtmem.KERNEL_END_VIRT'Address));
+        coldStartPhys   : constant Virtmem.PhysAddress := Virtmem.KERNEL_PHYS;
+        coldEndPhys     : constant Virtmem.PhysAddress :=
+            coldStartPhys + (kernelEndPhys - kernelStartPhys);
     begin
         curFrame := Virtmem.addrToPFN (area.startAddr);
 
@@ -171,7 +174,9 @@ package body Mem_mgr is
                area.endAddr - curAddr >= (Virtmem.BIG_FRAME_SIZE - 1) and then
                curAddr >= Virtmem.V2P (Virtmem.STACK_TOP) and then
                (curAddr + Virtmem.BIG_FRAME_SIZE - 1 < kernelStartPhys or else
-                curAddr >= kernelEndPhys)
+                curAddr >= kernelEndPhys) and then
+               (curAddr + Virtmem.BIG_FRAME_SIZE - 1 < coldStartPhys or else
+                curAddr >= coldEndPhys)
             then
                 mapBigFrame (Virtmem.addrToBigPFN (curAddr));
                 curFrame := curFrame + 512;

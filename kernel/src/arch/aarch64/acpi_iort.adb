@@ -321,7 +321,10 @@ package body ACPI_IORT with SPARK_Mode => Off is
       end loop;
    end Resolve_Stream_ID;
 
-   function Export_Facts return IORT_Facts is (Facts);
+   procedure Export_Facts (Dest : out IORT_Facts) is
+   begin
+      Dest := Facts;
+   end Export_Facts;
 
    procedure Adopt_Facts (Saved : IORT_Facts) is
    begin

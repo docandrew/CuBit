@@ -4070,7 +4070,8 @@ runtime_aarch64/adalib/libgnat-kernel.a: runtime_aarch64/kernel_runtime_aarch64.
 	$(KERNEL_AARCH64_GPRBUILD) -p -Pruntime_aarch64/kernel_runtime_aarch64.gpr
 
 KERNEL_AARCH64_ASM_OBJECTS := build-aarch64/boot.o build-aarch64/vectors.o \
-	build-aarch64/syscall_entry.o build-aarch64/context_switch.o
+	build-aarch64/syscall_entry.o build-aarch64/context_switch.o \
+	build-aarch64/hotswap_trampoline.o
 $(KERNEL_AARCH64_ASM_OBJECTS): build-aarch64/%.o: src/arch/aarch64/%.S
 	$(check_kernel_aarch64_gnat)
 	@mkdir -p build-aarch64

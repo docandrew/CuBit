@@ -101,6 +101,7 @@ package body GICv3_ITS with SPARK_Mode => Off is
       Cmd_Write_Off    : Unsigned_64 := 0;
       Dev_Indirect     : Boolean     := False;
       Dev_L1_Virt      : System.Address := System.Null_Address;
+      Dev_L1_Phys      : Unsigned_64 := 0;
       Dev_Page_Bytes   : Unsigned_64 := 4096;
       Dev_Page_Order   : BuddyAllocator.Order := 0;
       Dev_Entry_Bytes  : Natural     := 8;
@@ -109,36 +110,20 @@ package body GICv3_ITS with SPARK_Mode => Off is
       Dev_Max_IDs      : Unsigned_64 := 0;
    end record;
 
-   type Mapped_Device_Rec is record
-      Valid      : Boolean     := False;
-      ITS_Idx    : Natural     := 0;
-      Device_ID  : Unsigned_32 := 0;
-      ITT_Phys   : Unsigned_64 := 0;
-      Event_Bits : Natural     := 6;
-   end record;
+   ITS_Enabled     : Boolean := False with Atomic;
+   LPI_ID_Bits     : Natural := LPI_ID_Bits_Target;
+   Prop_Virt       : System.Address := System.Null_Address;
+   Prop_Phys       : Unsigned_64 := 0;
 
-   type Vector_Binding_Rec is record
-      Active    : Boolean     := False;
-      ITS_Idx   : Natural     := 0;
-      Device_ID : Unsigned_32 := 0;
-      Event_ID  : Unsigned_32 := 0;
-      CPU       : Natural     := 0;
-   end record;
+   Units           : array (0 .. Acpi_Its.Max_ITS_Controllers - 1) of ITS_Unit := [others => <>];
+   Unit_Count      : Natural := 0;
 
-   ITS_Enabled    : Boolean := False with Atomic;
-   LPI_ID_Bits    : Natural := LPI_ID_Bits_Target;
-   Prop_Virt      : System.Address := System.Null_Address;
-   Prop_Phys      : Unsigned_64 := 0;
+   CPU_Pend_Virt   : array (0 .. Max_CPUs - 1) of System.Address := [others => System.Null_Address];
+   CPU_RD_Virt     : array (0 .. Max_CPUs - 1) of Unsigned_64 := [others => 0];
+   CPU_Proc_Num    : array (0 .. Max_CPUs - 1) of Unsigned_16 := [others => 0];
 
-   Units          : array (0 .. Acpi_Its.Max_ITS_Controllers - 1) of ITS_Unit := [others => <>];
-   Unit_Count     : Natural := 0;
-
-   CPU_Pend_Virt  : array (0 .. Max_CPUs - 1) of System.Address := [others => System.Null_Address];
-   CPU_RD_Virt    : array (0 .. Max_CPUs - 1) of Unsigned_64 := [others => 0];
-   CPU_Proc_Num   : array (0 .. Max_CPUs - 1) of Unsigned_16 := [others => 0];
-
-   Mapped_Devices : array (1 .. Max_Mapped_Devices) of Mapped_Device_Rec := [others => <>];
-   Vector_Bindings : array (Device_Vector_ABI.Device_Vector) of Vector_Binding_Rec := [others => <>];
+   Mapped_Devices  : Mapped_Dev_Array := [others => <>];
+   Vector_Bindings : Vector_Bind_Array := [others => <>];
 
    ITS_Spinlock   : aliased Unsigned_32 := 0 with Atomic;
 
@@ -511,6 +496,7 @@ package body GICv3_ITS with SPARK_Mode => Off is
                   if (RB and BASER_INDIRECT) /= 0 then
                      U.Dev_Indirect   := True;
                      U.Dev_L1_Virt    := L1_Virt;
+                     U.Dev_L1_Phys    := L1_Phys;
                      U.Dev_L1_Entries := Page_Bytes / 8;
                      U.Dev_L2_Entries := Page_Bytes / Unsigned_64 (Entry_Sz);
                      U.Dev_Max_IDs    := U.Dev_L1_Entries * U.Dev_L2_Entries;
@@ -979,5 +965,107 @@ package body GICv3_ITS with SPARK_Mode => Off is
       end if;
       Release_ITS_Lock (Saved_DAIF);
    end Disable_Vector;
+
+   procedure Export_Hot_Swap_State (Dest : out Hot_Swap_State) is
+   begin
+      Dest.Enabled         := ITS_Enabled;
+      Dest.LPI_ID_Bits     := LPI_ID_Bits;
+      Dest.Prop_Phys       := Prop_Phys;
+      Dest.Unit_Count      := Unit_Count;
+      Dest.Mapped_Devices  := Mapped_Devices;
+      Dest.Vector_Bindings := Vector_Bindings;
+      for I in Units'Range loop
+         Dest.Units (I) :=
+           (Active          => Units (I).Active,
+            ITS_ID          => Units (I).ITS_ID,
+            Phys_Base       => Units (I).Phys_Base,
+            PTA             => Units (I).PTA,
+            ITT_Entry_Bytes => Units (I).ITT_Entry_Bytes,
+            EventID_Bits    => Units (I).EventID_Bits,
+            DeviceID_Bits   => Units (I).DeviceID_Bits,
+            Cmd_Phys        => Units (I).Cmd_Phys,
+            Cmd_Write_Off   => Units (I).Cmd_Write_Off,
+            Dev_Indirect    => Units (I).Dev_Indirect,
+            Dev_L1_Phys     => Units (I).Dev_L1_Phys,
+            Dev_Page_Bytes  => Units (I).Dev_Page_Bytes,
+            Dev_Page_Order  => Units (I).Dev_Page_Order,
+            Dev_Entry_Bytes => Units (I).Dev_Entry_Bytes,
+            Dev_L1_Entries  => Units (I).Dev_L1_Entries,
+            Dev_L2_Entries  => Units (I).Dev_L2_Entries,
+            Dev_Max_IDs     => Units (I).Dev_Max_IDs);
+      end loop;
+      for C in 0 .. Max_CPUs - 1 loop
+         if CPU_Pend_Virt (C) /= System.Null_Address then
+            Dest.CPU_Pend_Phys (C) := Unsigned_64 (Virtmem.V2P (CPU_Pend_Virt (C)));
+         else
+            Dest.CPU_Pend_Phys (C) := 0;
+         end if;
+         if CPU_RD_Virt (C) /= 0 then
+            Dest.CPU_RD_Phys (C) := CPU_RD_Virt (C) - Linear_Base;
+         else
+            Dest.CPU_RD_Phys (C) := 0;
+         end if;
+         Dest.CPU_Proc_Num (C) := CPU_Proc_Num (C);
+      end loop;
+   end Export_Hot_Swap_State;
+
+   procedure Adopt_Hot_Swap_State (Saved : Hot_Swap_State) is
+   begin
+      ITS_Enabled     := Saved.Enabled;
+      LPI_ID_Bits     := Saved.LPI_ID_Bits;
+      Prop_Phys       := Saved.Prop_Phys;
+      Prop_Virt       :=
+        (if Saved.Prop_Phys /= 0
+         then Virtmem.P2Va (Virtmem.PhysAddress (Saved.Prop_Phys))
+         else System.Null_Address);
+      Unit_Count      := Saved.Unit_Count;
+      Mapped_Devices  := Saved.Mapped_Devices;
+      Vector_Bindings := Saved.Vector_Bindings;
+      for I in Units'Range loop
+         declare
+            W : ITS_Unit_Wire renames Saved.Units (I);
+         begin
+            Units (I) :=
+              (Active          => W.Active,
+               ITS_ID          => W.ITS_ID,
+               Phys_Base       => W.Phys_Base,
+               Virt_Base       =>
+                 (if W.Phys_Base /= 0 then Linear_Base + W.Phys_Base else 0),
+               PTA             => W.PTA,
+               ITT_Entry_Bytes => W.ITT_Entry_Bytes,
+               EventID_Bits    => W.EventID_Bits,
+               DeviceID_Bits   => W.DeviceID_Bits,
+               Cmd_Virt        =>
+                 (if W.Cmd_Phys /= 0
+                  then Virtmem.P2Va (Virtmem.PhysAddress (W.Cmd_Phys))
+                  else System.Null_Address),
+               Cmd_Phys        => W.Cmd_Phys,
+               Cmd_Write_Off   => W.Cmd_Write_Off,
+               Dev_Indirect    => W.Dev_Indirect,
+               Dev_L1_Virt     =>
+                 (if W.Dev_L1_Phys /= 0
+                  then Virtmem.P2Va (Virtmem.PhysAddress (W.Dev_L1_Phys))
+                  else System.Null_Address),
+               Dev_L1_Phys     => W.Dev_L1_Phys,
+               Dev_Page_Bytes  => W.Dev_Page_Bytes,
+               Dev_Page_Order  => W.Dev_Page_Order,
+               Dev_Entry_Bytes => W.Dev_Entry_Bytes,
+               Dev_L1_Entries  => W.Dev_L1_Entries,
+               Dev_L2_Entries  => W.Dev_L2_Entries,
+               Dev_Max_IDs     => W.Dev_Max_IDs);
+         end;
+      end loop;
+      for C in 0 .. Max_CPUs - 1 loop
+         CPU_Pend_Virt (C) :=
+           (if Saved.CPU_Pend_Phys (C) /= 0
+            then Virtmem.P2Va (Virtmem.PhysAddress (Saved.CPU_Pend_Phys (C)))
+            else System.Null_Address);
+         CPU_RD_Virt (C) :=
+           (if Saved.CPU_RD_Phys (C) /= 0
+            then Linear_Base + Saved.CPU_RD_Phys (C)
+            else 0);
+         CPU_Proc_Num (C) := Saved.CPU_Proc_Num (C);
+      end loop;
+   end Adopt_Hot_Swap_State;
 
 end GICv3_ITS;
