@@ -3,14 +3,14 @@
 # Selected with `ccl-build --params build-params-aarch64.ccl --catalog build-catalog-aarch64.ccl --build-dir build-aarch64`.
 (Parameters
   toolchains => [
-    # On Linux: placeholder AArch64 cross-toolchain pin; supply the host's
-    # hash and --import when building AArch64 natively on Linux.
+    # On Linux (x86_64-linux): GCC/GNAT 15.3 AArch64 cross-compiler and
+    # binutils 2.46 from nixpkgs (CUBIT_AARCH64_GNAT, CUBIT_AARCH64_BINUTILS).
     (Host_Toolchains Build_Host.Linux
       (Toolchain "gnat-15.3.0-aarch64-linux-musl"
-        "0000000000000000000000000000000000000000000000000000000000000000"
+        "90c614383d75ed3df7af592592bf7aea83167deb2689b1705cb26ccb73b9779d"
         prefix => "aarch64-unknown-linux-musl-")
       (Toolchain "binutils-2.46-aarch64"
-        "0000000000000000000000000000000000000000000000000000000000000000" prefix => "")
+        "54ffb281f2d22c4e34dbd1f4048535992cbce43ffcb6ca7d3fe5a8835cfb6c33" prefix => "")
       (Manifest_Tool.Checkout "userspace/ccl/build/manifest/ccl-manifest"))
     # On Darwin (aarch64-darwin): GCC/GNAT 15.3 AArch64 cross-compiler and
     # binutils 2.46 from nixpkgs (CUBIT_AARCH64_GNAT, CUBIT_AARCH64_BINUTILS).

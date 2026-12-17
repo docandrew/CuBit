@@ -112,7 +112,13 @@ package body Timer with SPARK_Mode => Off is
    end Set_One_Shot;
 
    procedure Arm_Tval (Ticks : Unsigned_64) is
-      Tval : constant Unsigned_64 := (if Ticks = 0 then 1 else Ticks);
+      --  CNTV_TVAL_EL0 is a signed 32-bit down-counter; values > 0x7FFF_FFFF
+      --  are interpreted as negative and fire immediately.
+      Max_Tval : constant Unsigned_64 := 16#7FFF_FFFF#;
+      Tval : constant Unsigned_64 :=
+        (if Ticks = 0 then 1
+         elsif Ticks > Max_Tval then Max_Tval
+         else Ticks);
    begin
       Write_CNTV_TVAL_EL0 (Tval);
       Write_CNTV_CTL_EL0 (1); -- ENABLE=1, IMASK=0

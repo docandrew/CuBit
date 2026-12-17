@@ -73,6 +73,7 @@ package body CPU_Parking is
             return;
         end if;
         parkedThreads (Self) := Current_Thread;
+        Asm ("dmb ish", Clobber => "memory", Volatile => True);
         parked (Self) := True;
         Asm ("dmb ishst", Clobber => "memory", Volatile => True);
         if Entry_Virt /= System.Null_Address then
@@ -116,6 +117,7 @@ package body CPU_Parking is
 
     procedure Release is
     begin
+        Asm ("dmb ish", Clobber => "memory", Volatile => True);
         requestedFlag := False;
         Asm ("dmb ishst", Clobber => "memory", Volatile => True);
         owner := No_Owner;

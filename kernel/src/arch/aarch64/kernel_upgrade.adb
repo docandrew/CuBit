@@ -822,7 +822,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
       Trans_PT_Count   : out Natural;
       Tramp_PT_Frames  : out Tramp_PT_Array;
       Tramp_PT_Count   : out Natural;
-      OK               : out Boolean)
+      OK               : out Boolean;
+      Fresh_Linear_L1  : Boolean := False)
    is
       T_Start : constant Integer_Address := To_Integer (Tramp_Start'Address);
       T_End   : constant Integer_Address := To_Integer (Tramp_End'Address);
@@ -892,14 +893,44 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
 
       --  Copy higher-half linear map entries (256..509) into Trans_P4 so Kernel B
       --  can reach all physical memory via LINEAR_BASE before building its own P4.
+      --  When Fresh_Linear_L1 is set (early-boot takeover), build an independent
+      --  L1 block table in BuddyAllocator RAM rather than aliasing Kernel A's
+      --  BootAllocator P3 at RAM_BASE (0x4000_0000), which Kernel B's own
+      --  BootAllocator immediately reuses and zeroes.
       --  Entry 511 (KERNEL_BASE) is mapped strictly W^X to Kernel B ONLY.
-      declare
-         T_P4 : Virtmem.P4 with Import, Address => Virtmem.P2Va (Trans_P4_Phys);
-      begin
-         for I in Virtmem.PageTableIndex (256) .. Virtmem.PageTableIndex (509) loop
-            T_P4 (I) := Cur_P4 (I);
-         end loop;
-      end;
+      if Fresh_Linear_L1 then
+         declare
+            Lin_P3_Phys : Virtmem.PhysAddress := 0;
+            T_P4 : Virtmem.P4 with Import, Address => Virtmem.P2Va (Trans_P4_Phys);
+            GiB : constant Unsigned_64 := 16#4000_0000#;
+            Block_Device_Bits : constant Unsigned_64 := 16#0060_0000_0000_0401#;
+            Block_Normal_NX   : constant Unsigned_64 := 16#0060_0000_0000_0705#;
+         begin
+            Alloc_Zeroed_Frame (Lin_P3_Phys, Tok);
+            if not Tok or else Trans_PT_Count >= Max_Trans_PT_Frames then
+               goto Cleanup;
+            end if;
+            Trans_PT_Count := Trans_PT_Count + 1;
+            Trans_PT_Frames (Trans_PT_Count) := Lin_P3_Phys;
+            declare
+               L1_Base : constant System.Address := Virtmem.P2Va (Lin_P3_Phys);
+            begin
+               Set_U64_At (L1_Base, 0, Block_Device_Bits);
+               for G in Unsigned_64 range 1 .. 15 loop
+                  Set_U64_At (L1_Base, Storage_Offset (G * 8), (G * GiB) or Block_Normal_NX);
+               end loop;
+            end;
+            T_P4 (256) := Virtmem.makeTablePTE (Virtmem.addrToPFN (Lin_P3_Phys));
+         end;
+      else
+         declare
+            T_P4 : Virtmem.P4 with Import, Address => Virtmem.P2Va (Trans_P4_Phys);
+         begin
+            for I in Virtmem.PageTableIndex (256) .. Virtmem.PageTableIndex (509) loop
+               T_P4 (I) := Cur_P4 (I);
+            end loop;
+         end;
+      end if;
 
       for Pg in 0 .. Staged_Pages - 1 loop
          declare
@@ -1099,7 +1130,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
          Trans_PT_Count   => Trans_PT_Count,
          Tramp_PT_Frames  => Tramp_PT_Frames,
          Tramp_PT_Count   => Tramp_PT_Count,
-         OK               => Tramp_OK);
+         OK               => Tramp_OK,
+         Fresh_Linear_L1  => Early_Boot_Takeover);
 
       if not Tramp_OK then
          Free_Kernel_Span (Cap_Phys_U64, Cap_Bytes);
@@ -1364,7 +1396,8 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
          Trans_PT_Count   => Trans_PT_Count,
          Tramp_PT_Frames  => Tramp_PT_Frames,
          Tramp_PT_Count   => Tramp_PT_Count,
-         OK               => Tramp_OK);
+         OK               => Tramp_OK,
+         Fresh_Linear_L1  => False);
 
       if not Tramp_OK then
          Free_Kernel_Span (Cap_Phys_U64, Max_Cap_Bytes);
@@ -2359,14 +2392,18 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
          x86.cleanDCachePoC (TD, Page_Bytes);
 
          declare
-            Deadline : constant Unsigned_64 := Timer.Read_Counter + Timer.Get_Frequency * 3;
-            Resumed  : Unsigned_64 := 0;
+            Deadline    : constant Unsigned_64 := Timer.Read_Counter + Timer.Get_Frequency * 3;
+            Resumed     : Unsigned_64 := 0;
+            All_Resumed : Boolean := False;
          begin
             loop
                Resumed := Get_U64_At (TD, TD_AP_Resumed_Mask);
-               exit when (Resumed and Pending_AP_Mask) = Pending_AP_Mask;
+               if (Resumed and Pending_AP_Mask) = Pending_AP_Mask then
+                  All_Resumed := True;
+                  exit;
+               end if;
                if Timer.Read_Counter >= Deadline then
-                  println ("HOT-SWAP: warning: AP resume rendezvous timeout");
+                  println ("HOT-SWAP: warning: AP resume rendezvous timeout; retaining trampoline frames");
                   exit;
                end if;
                x86.pause;
@@ -2374,27 +2411,29 @@ package body Kernel_Upgrade with SPARK_Mode => Off is
             print ("HOT-SWAP: SMP AP transition complete (mask=");
             print (Resumed);
             println (")");
-         end;
 
-         for I in 1 .. Pending_Tramp_PT_Count loop
-            if Pending_Tramp_PT_Frames (I) /= 0 then
-               BuddyAllocator.freeFrame (Pending_Tramp_PT_Frames (I));
+            if All_Resumed then
+               for I in 1 .. Pending_Tramp_PT_Count loop
+                  if Pending_Tramp_PT_Frames (I) /= 0 then
+                     BuddyAllocator.freeFrame (Pending_Tramp_PT_Frames (I));
+                  end if;
+               end loop;
+               if Pending_Tramp_TTBR0_Phys /= 0 then
+                  BuddyAllocator.freeFrame (Pending_Tramp_TTBR0_Phys);
+               end if;
+               if Pending_Tramp_Data_Phys /= 0 then
+                  BuddyAllocator.freeFrame (Pending_Tramp_Data_Phys);
+               end if;
+               if Pending_Tramp_Code_Phys /= 0 then
+                  BuddyAllocator.freeFrame (Pending_Tramp_Code_Phys);
+               end if;
             end if;
-         end loop;
-         Pending_Tramp_PT_Count := 0;
-         if Pending_Tramp_TTBR0_Phys /= 0 then
-            BuddyAllocator.freeFrame (Pending_Tramp_TTBR0_Phys);
+            Pending_Tramp_PT_Count := 0;
             Pending_Tramp_TTBR0_Phys := 0;
-         end if;
-         if Pending_Tramp_Data_Phys /= 0 then
-            BuddyAllocator.freeFrame (Pending_Tramp_Data_Phys);
             Pending_Tramp_Data_Phys := 0;
-         end if;
-         if Pending_Tramp_Code_Phys /= 0 then
-            BuddyAllocator.freeFrame (Pending_Tramp_Code_Phys);
             Pending_Tramp_Code_Phys := 0;
-         end if;
-         Pending_AP_Mask := 0;
+            Pending_AP_Mask := 0;
+         end;
       end if;
 
       AP_Schedule_Gate_Open := True;

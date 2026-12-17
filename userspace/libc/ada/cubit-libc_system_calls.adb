@@ -837,8 +837,10 @@ package body CuBit.Libc_System_Calls is
    end Uname;
 
    type Sysinfo_Loads is array (1 .. 3) of unsigned_long with Convention => C;
-   type Sysinfo_Reserved is array (1 .. 256) of Interfaces.C.char with Convention => C;
-
+   --  Linux 64-bit UAPI struct sysinfo (112 bytes: 108 bytes + 4-byte tail pad).
+   --  Do NOT include musl's 256-byte internal reserved tail here: callers
+   --  passing the kernel UAPI struct (e.g., Rust libc::sysinfo) only allocate
+   --  112 bytes on the stack.
    type Linux_Sysinfo is record
       Uptime    : unsigned_long;
       Loads     : Sysinfo_Loads;
@@ -853,7 +855,7 @@ package body CuBit.Libc_System_Calls is
       Totalhigh : unsigned_long;
       Freehigh  : unsigned_long;
       Mem_Unit  : Interfaces.C.unsigned;
-      Reserved  : Sysinfo_Reserved;
+      Tail_Pad  : Interfaces.C.unsigned;
    end record with Convention => C;
 
    function Sysinfo (Where : System.Address) return long;

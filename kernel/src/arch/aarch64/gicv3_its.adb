@@ -1010,6 +1010,7 @@ package body GICv3_ITS with SPARK_Mode => Off is
    end Export_Hot_Swap_State;
 
    procedure Adopt_Hot_Swap_State (Saved : Hot_Swap_State) is
+      function Map_IO_Frame is new Mem_mgr.mapIOFrame (BuddyAllocator.allocFrame);
    begin
       ITS_Enabled     := Saved.Enabled;
       LPI_ID_Bits     := Saved.LPI_ID_Bits;
@@ -1025,6 +1026,19 @@ package body GICv3_ITS with SPARK_Mode => Off is
          declare
             W : ITS_Unit_Wire renames Saved.Units (I);
          begin
+            if W.Active and then W.Phys_Base >= 16#4000_0000# - (Acpi_Its.ITS_MMIO_Bytes - 1) then
+               for Pg in 0 .. Natural (Acpi_Its.ITS_MMIO_Bytes / 4096) - 1 loop
+                  declare
+                     Mapped : constant Boolean :=
+                       Map_IO_Frame
+                         (Virtmem.PhysAddress (W.Phys_Base + Unsigned_64 (Pg) * 4096),
+                          Virtmem.PG_IO);
+                     pragma Unreferenced (Mapped);
+                  begin
+                     null;
+                  end;
+               end loop;
+            end if;
             Units (I) :=
               (Active          => W.Active,
                ITS_ID          => W.ITS_ID,

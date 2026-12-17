@@ -32,6 +32,24 @@ package body VMX_Run with SPARK_Mode => Off is
         null;
     end Prepare_VMCS;
 
+    procedure INVEPT (EPTP : Unsigned_64; All_Contexts : Boolean := False) is
+        pragma Unreferenced (EPTP, All_Contexts);
+    begin
+        null;
+    end INVEPT;
+
+    procedure Request_EPT_Flush (CPU : Natural; EPTP : Unsigned_64) is
+        pragma Unreferenced (CPU, EPTP);
+    begin
+        null;
+    end Request_EPT_Flush;
+
+    procedure Service_EPT_Flush (CPU : Natural) is
+        pragma Unreferenced (CPU);
+    begin
+        null;
+    end Service_EPT_Flush;
+
     procedure Enter
       (State       : System.Address;
        VMCS        : System.Address;

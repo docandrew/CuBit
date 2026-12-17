@@ -132,6 +132,16 @@ trampoline_start:
 
     mov  x9, #(1 << 31)         /* HCR_EL2.RW = 1 (EL1 is AArch64) */
     msr  hcr_el2, x9
+    msr  cptr_el2, xzr          /* do not trap FP/SIMD/CPACR from EL1 to EL2 */
+    mrs  x9, id_aa64pfr0_el1
+    ubfx x9, x9, #24, #4        /* GIC CPU interface system registers present? */
+    cbz  x9, .L_no_gic_sre_el2
+    mrs  x9, S3_4_C12_C9_5      /* ICC_SRE_EL2 */
+    orr  x9, x9, #1             /* SRE (bit 0) */
+    orr  x9, x9, #8             /* Enable (bit 3) */
+    msr  S3_4_C12_C9_5, x9
+    isb
+.L_no_gic_sre_el2:
     mov  x9, #3                 /* CNTHCTL_EL2: EL1PCTEN | EL1PCEN */
     msr  cnthctl_el2, x9
     msr  cntvoff_el2, xzr       /* CNTVOFF_EL2 = 0 */
@@ -170,7 +180,7 @@ trampoline_start:
 
     ldr  x9, [x19, #0x040]      /* TCR_EL1 base */
     mrs  x10, id_aa64mmfr0_el1
-    and  x10, x10, #0x7         /* PARange [2:0] */
+    and  x10, x10, #0xF         /* PARange [3:0] */
     cmp  x10, #5
     b.le 1f
     mov  x10, #5                /* cap IPS at 48-bit (0b101) */

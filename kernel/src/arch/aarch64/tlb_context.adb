@@ -139,9 +139,12 @@ package body TLB_Context is
     end This_CPU;
 
     procedure Write_TTBR0_Tracked
-      (CPU       : CPU_Index;
-       TTBR0_Val : Unsigned_64;
-       Root      : Unsigned_64)
+      (CPU          : CPU_Index;
+       TTBR0_Val    : Unsigned_64;
+       Root         : Unsigned_64;
+       Flush_All_TLB : Boolean := False;
+       Flush_ASID    : Boolean := False;
+       ASID          : Unsigned_64 := 0)
     is
         Was_Enabled : constant Boolean := x86.getFlags.interrupt;
     begin
@@ -150,6 +153,11 @@ package body TLB_Context is
         end if;
         Pending_Root (CPU) := Root;
         Write_TTBR0 (TTBR0_Val);
+        if Flush_All_TLB then
+            Flush_Local_All;
+        elsif Flush_ASID then
+            Flush_ASID_Local (ASID);
+        end if;
         Active_Root (CPU) := Root;
         Pending_Root (CPU) := 0;
         Loaded_TTBR0 (CPU) := TTBR0_Val;
@@ -217,8 +225,7 @@ package body TLB_Context is
         CPU  : constant CPU_Index := This_CPU;
         Root : constant Unsigned_64 := CR3 and ROOT_MASK_48;
     begin
-        Write_TTBR0_Tracked (CPU, Root, Root);
-        Flush_Local_All;
+        Write_TTBR0_Tracked (CPU, Root, Root, Flush_All_TLB => True);
     end Load_Raw;
 
     procedure Load_Process (Root : Unsigned_64; T : Slot_Tag) is
@@ -234,8 +241,7 @@ package body TLB_Context is
                 if Keep and then Loaded_TTBR0 (CPU) = Clean_Rt then
                     return;
                 end if;
-                Write_TTBR0_Tracked (CPU, Clean_Rt, Clean_Rt);
-                Flush_Local_All;
+                Write_TTBR0_Tracked (CPU, Clean_Rt, Clean_Rt, Flush_All_TLB => True);
             end;
             return;
         end if;
@@ -257,10 +263,10 @@ package body TLB_Context is
             if Keep and then Loaded_TTBR0 (CPU) = Target then
                 return;
             end if;
-            Write_TTBR0_Tracked (CPU, Target, Clean_Rt);
-            if not Keep then
-                Flush_ASID_Local (Unsigned_64 (T));
-            end if;
+            Write_TTBR0_Tracked
+              (CPU, Target, Clean_Rt,
+               Flush_ASID => not Keep,
+               ASID       => Unsigned_64 (T));
         end;
     end Load_Process;
 

@@ -545,23 +545,27 @@ package body kmain is
             Handled : Boolean := False;
          begin
             Req.tag.label := Process_Event_ABI.Take_Next_Report_Label;
-            for I in 1 .. 4 loop
-               Process.Reports.Call (Parent_PID, Found_Parent.Cap, Req, Reply, Handled);
-               exit when not Handled or else Reply.tag.label = 0;
-               if Reply.tag.label = IPC_Labels.EVENT_CHILD_EXIT then
-                  Reports_Read := Reports_Read + 1;
-                  if Reply.words (0) = Srv_ID and then
-                     Reply.words (1) = Process_Launch.Termination_Kind'Enum_Rep (Process_Launch.Exited) and then
-                     Reply.words (2) = 0
-                  then
-                     Srv_Exited_OK := True;
-                  elsif Reply.words (0) = Cli_ID and then
+            for Poll in 1 .. 100 loop
+               for I in 1 .. 4 loop
+                  Process.Reports.Call (Parent_PID, Found_Parent.Cap, Req, Reply, Handled);
+                  exit when not Handled or else Reply.tag.label = 0;
+                  if Reply.tag.label = IPC_Labels.EVENT_CHILD_EXIT then
+                     Reports_Read := Reports_Read + 1;
+                     if Reply.words (0) = Srv_ID and then
                         Reply.words (1) = Process_Launch.Termination_Kind'Enum_Rep (Process_Launch.Exited) and then
                         Reply.words (2) = 0
-                  then
-                     Cli_Exited_OK := True;
+                     then
+                        Srv_Exited_OK := True;
+                     elsif Reply.words (0) = Cli_ID and then
+                           Reply.words (1) = Process_Launch.Termination_Kind'Enum_Rep (Process_Launch.Exited) and then
+                           Reply.words (2) = 0
+                     then
+                        Cli_Exited_OK := True;
+                     end if;
                   end if;
-               end if;
+               end loop;
+               exit when Reports_Read >= 2 and then Srv_Exited_OK and then Cli_Exited_OK;
+               Process.sleep (10 * Time.Milliseconds);
             end loop;
          end;
 

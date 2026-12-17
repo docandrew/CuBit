@@ -214,6 +214,7 @@ package body ACPI_IORT with SPARK_Mode => Off is
                declare
                   Segment : constant Unsigned_32 := Read_U32 (Node_Base + 28);
                begin
+                  if Num_Maps > 0 then
                   for M in 0 .. Num_Maps - 1 loop
                      exit when M >= Unsigned_32 (Maximum_RC_Mappings);
                      declare
@@ -246,6 +247,7 @@ package body ACPI_IORT with SPARK_Mode => Off is
                         end if;
                      end;
                   end loop;
+                  end if;
                end;
             end if;
 
@@ -304,16 +306,23 @@ package body ACPI_IORT with SPARK_Mode => Off is
                   In_Last  : constant Unsigned_64 :=
                     In_First + Unsigned_64 (M.Num_IDs);
                begin
-                  if Req32 >= In_First and then Req32 <= In_Last then
+                  if M.Single_Mapping then
                      Unit := M.Unit;
-                     if M.Single_Mapping then
-                        Stream_ID := M.Output_Base;
-                     else
-                        Stream_ID := Unsigned_32
-                          (Unsigned_64 (M.Output_Base) + (Req32 - In_First));
-                     end if;
+                     Stream_ID := M.Output_Base;
                      Found := True;
                      return;
+                  elsif Req32 >= In_First and then Req32 <= In_Last then
+                     declare
+                        Mapped : constant Unsigned_64 :=
+                          Unsigned_64 (M.Output_Base) + (Req32 - In_First);
+                     begin
+                        if Mapped <= Unsigned_64 (Unsigned_32'Last) then
+                           Unit := M.Unit;
+                           Stream_ID := Unsigned_32 (Mapped);
+                           Found := True;
+                           return;
+                        end if;
+                     end;
                   end if;
                end;
             end if;
