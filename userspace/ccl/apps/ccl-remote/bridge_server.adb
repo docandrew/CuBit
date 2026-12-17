@@ -43,6 +43,7 @@ package body Bridge_Server is
    package ML  renames CuBit.Memory_Loans;
    package W   renames Remote_Wire;
 
+   use type Auth_TOTP.Byte_Array;
    use type BH.Method_Kind;
    use type BH.Route_Kind;
    use type BP.Visibility_Mode;

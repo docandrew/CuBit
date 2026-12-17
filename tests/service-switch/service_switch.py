@@ -53,13 +53,20 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "cubit-remote"))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "cubit-remote"))
+sys.path.insert(0, str(ROOT / "tools"))
 import cubit_remote as cr  # noqa: E402
+import image_debug  # noqa: E402
+
+CCL_SIGN = ROOT / "userspace" / "ccl" / "build" / "sign" / "ccl-sign"
+SIGNING_DIR = Path(os.environ.get("CUBIT_SIGNING") or (Path.home() / ".config" / "cubit" / "signing"))
 
 AFTER_REBOOT = len(sys.argv) > 1 and sys.argv[1] == "--after-reboot"
 if AFTER_REBOOT:
@@ -232,15 +239,44 @@ def entry_file_offset(image):
     raise SystemExit("service-switch: no loadable entry point")
 
 
+def unsigned_payload(data):
+    """Strip any existing SIGN-001 signature envelope before mutating."""
+    payload = image_debug.signed_payload(data)
+    return payload if payload is not None else data
+
+
+def sign_bytes(data):
+    """Sign synthetic test fixture bytes with the host's ccl-sign key."""
+    with tempfile.NamedTemporaryFile(prefix="cubit-switch-sign-", delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = Path(tmp.name)
+    try:
+        subprocess.run(
+            [str(CCL_SIGN), "sign", "--signing", str(SIGNING_DIR), str(tmp_path), str(tmp_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return tmp_path.read_bytes()
+    finally:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+
+
 def fixtures(work):
-    lexicon = lexicon_svc.read_bytes()
-    clock = clock_svc.read_bytes()
-    crash = bytearray(lexicon)
-    at = entry_file_offset(lexicon)
+    lexicon_raw = unsigned_payload(lexicon_svc.read_bytes())
+    clock_raw = unsigned_payload(clock_svc.read_bytes())
+    clock_signed = clock_svc.read_bytes()
+    crash = bytearray(lexicon_raw)
+    at = entry_file_offset(lexicon_raw)
     crash[at:at + 2] = b"\x0f\x0b"   # ud2: an invalid-opcode fault at once
     paths = {}
-    for name, data in (("lexicon-good.svc", lexicon + b"service-switch-1"), ("lexicon-crash.svc", bytes(crash)),
-                       ("clock-good.svc", clock + b"service-switch-1"), ("clock.svc", clock),
+    for name, data in (("lexicon-good.svc", sign_bytes(lexicon_raw + b"service-switch-1")),
+                       ("lexicon-crash.svc", sign_bytes(bytes(crash))),
+                       ("clock-good.svc", sign_bytes(clock_raw + b"service-switch-1")),
+                       ("clock.svc", clock_signed),
                        ("logstore-good.svc", logstore_good())):
         path = os.path.join(work, name)
         Path(path).write_bytes(data)
@@ -249,8 +285,8 @@ def fixtures(work):
 
 
 def logstore_good():
-    """logstore.svc with 16 bytes appended: another SHA-256, the same manifest."""
-    return logstore_svc.read_bytes() + b"service-switch-1"
+    """logstore.svc with 16 bytes appended and re-signed: another SHA-256, the same manifest."""
+    return sign_bytes(unsigned_payload(logstore_svc.read_bytes()) + b"service-switch-1")
 
 
 def activate(host, service, product, grace=STOP_GRACE_MS):

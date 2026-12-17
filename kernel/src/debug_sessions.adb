@@ -26,7 +26,6 @@ package body Debug_Sessions is
    use type Process.ProcessMode;
    use type Debug_View_Walk.Verdict;
    use type Trust_Domains.Domain_Slot_Or_None;
-   use type Unsigned_64;
 
    ---------------------------------------------------------------------------
    -- The session table (Table_Lock)

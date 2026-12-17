@@ -137,6 +137,7 @@ package body SSH_Session is
          return;
       end if;
       if not Approved then
+         SSH_KEX.Sanitize (S.Pending_Keys);
          Set_Error (S, "SSH host key was not approved");
          return;
       end if;
@@ -568,7 +569,7 @@ package body SSH_Session is
    procedure Poll_Event (S : in out Session; E : out Event) is
    begin
       E := (others => <>);
-      if S.Phase in Phase_Init | Phase_Closed | Phase_Error then
+      if S.Phase in Phase_Init | Phase_Wait_Host_Key | Phase_Closed | Phase_Error then
          return;
       end if;
 

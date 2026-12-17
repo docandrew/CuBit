@@ -370,6 +370,12 @@ procedure Main is
       Secrets_Vault.Request_Builder_Permit (Effective, State.Tier, State.Locked, Permit);
    end Check_Builder_Permit;
 
+   --  Bit 31 distinguishes direct process-PID holders from Registered_Driver
+   --  role slots (1 .. 127), avoiding collision with low PIDs while fitting
+   --  cleanly inside 32-bit live-handoff Grant_Record.Holder fields.
+   Process_Holder_Flag : constant Unsigned_64 := 16#8000_0000#;
+   Process_Holder_Mask : constant Unsigned_64 := 16#7FFF_FFFF#;
+
    function Holder_For (P : Process_ID) return Unsigned_64 is
    begin
       for Role in Unsigned_64 range 1 .. 127 loop
@@ -377,7 +383,7 @@ procedure Main is
             return Role;
          end if;
       end loop;
-      return To_Word (P);
+      return Process_Holder_Flag or (To_Word (P) and Process_Holder_Mask);
    end Holder_For;
 
    ---------------------------------------------------------------------------
@@ -885,10 +891,7 @@ procedure Main is
       procedure Free_Blob is new Ada.Unchecked_Deallocation (Trust_Blob, Blob_Access);
       Store : Store_Access := null;
       Blob  : Blob_Access := null;
-      Prefix : constant SA.Identity_Text :=
-        (Length => 13,
-         Data => ['l', 'o', 'c', 'a', 'l', '-', 'b', 'u', 'i', 'l', 'd', 'e', 'r',
-                  others => ' ']);
+      Prefix : constant SA.Identity_Text := (Length => 1, Data => ['*', others => ' ']);
       Added, Enc_OK, Wrote, Prev_Found, Prev_OK : Boolean := False;
       Prev_Len : N32 := 0;
       Dec_Status : SATL.Decode_Status := SATL.Bad_Magic;
@@ -926,7 +929,7 @@ procedure Main is
       SATL.Add_Anchor
         (Store   => Store.all,
          Kind    => SA.Device_Local,
-         Ceiling => SA.Applications_Only,
+         Ceiling => SA.Hardware_And_System,
          DER     => CA_DER,
          Prefix  => Prefix,
          Added   => Added);
@@ -2304,9 +2307,10 @@ procedure Main is
                      Use_Permit : Secrets_Vault.Secret_Use_Permit;
                      Holder_OK  : constant Boolean :=
                        Index /= 0 and then Table (Index).Holder /= 0
-                       and then (if Table (Index).Holder <= 127
-                                 then Registered_Driver (Table (Index).Holder) = From
-                                 else Table (Index).Holder = To_Word (From));
+                       and then (if (Table (Index).Holder and Process_Holder_Flag) /= 0
+                                 then (Table (Index).Holder and Process_Holder_Mask) = To_Word (From)
+                                 else Table (Index).Holder in 1 .. 127
+                                      and then Registered_Driver (Table (Index).Holder) = From);
                   begin
                      Secrets_Vault.Request_Use_Permit
                        (Caller                => Caller,

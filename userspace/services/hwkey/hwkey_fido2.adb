@@ -25,7 +25,6 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
    use type FIDO2.Index;
    use type FIDO2.Status;
    use type FIDO2.CTAP2.Option_State;
-   use type Interfaces.Unsigned_32;
 
    Crypto_Inited : Boolean := False;
 
@@ -495,14 +494,6 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
    function Is_SSH_RP (RP : String) return Boolean is
      (RP'Length >= 4 and then RP (RP'First .. RP'First + 3) = "ssh:");
 
-   procedure Bytes_Copy (Src : FIDO2.Bytes; Dst : in out FIDO2.Bytes) is
-      N : constant Natural := Natural'Min (Src'Length, Dst'Length);
-   begin
-      for I in 0 .. N - 1 loop
-         Dst (Dst'First + FIDO2.Index (I)) := Src (Src'First + FIDO2.Index (I));
-      end loop;
-   end Bytes_Copy;
-
    function Bytes_Equal (A, B : FIDO2.Bytes) return Boolean is
    begin
       if A'Length /= B'Length then
@@ -548,23 +539,37 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
       if S_Len = 0 or else S_Start + S_Len /= Sig_Len then
          return;
       end if;
+      --  DER positive integer: reject negative (MSB set on first byte) and
+      --  non-minimal leading zero padding, then strip at most one 0x00 sign pad.
+      if Sig (FIDO2.Index (R_Start)) >= 16#80# then
+         return;
+      end if;
       First := R_Start;
-      while First < R_Start + R_Len - 1 and then Sig (FIDO2.Index (First)) = 0 loop
+      if Sig (FIDO2.Index (First)) = 0 and then R_Len > 1 then
+         if Sig (FIDO2.Index (First + 1)) < 16#80# then
+            return;
+         end if;
          First := First + 1;
-      end loop;
+      end if;
       Total := R_Start + R_Len - First;
-      if Total > 32 or else Sig (FIDO2.Index (First)) >= 16#80# then
+      if Total = 0 or else Total > 32 then
          return;
       end if;
       for I in 0 .. Total - 1 loop
          R (N32 (32 - Total + I)) := Byte (Sig (FIDO2.Index (First + I)));
       end loop;
+      if Sig (FIDO2.Index (S_Start)) >= 16#80# then
+         return;
+      end if;
       First := S_Start;
-      while First < S_Start + S_Len - 1 and then Sig (FIDO2.Index (First)) = 0 loop
+      if Sig (FIDO2.Index (First)) = 0 and then S_Len > 1 then
+         if Sig (FIDO2.Index (First + 1)) < 16#80# then
+            return;
+         end if;
          First := First + 1;
-      end loop;
+      end if;
       Total := S_Start + S_Len - First;
-      if Total > 32 or else Sig (FIDO2.Index (First)) >= 16#80# then
+      if Total = 0 or else Total > 32 then
          return;
       end if;
       for I in 0 .. Total - 1 loop
@@ -813,7 +818,8 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
       if Resp.Signature_Len = 0
         or else (Unsigned_8 (Resp.Auth.Flags.Raw) and 16#05#) /= 16#05#
         or else Resp.Auth.Has_Attested or else Resp.Auth.Has_Ext
-        or else Resp.Auth.Sign_Count <= Credential.Sign_Count
+        or else ((Resp.Auth.Sign_Count > 0 or else Credential.Sign_Count > 0)
+                 and then Resp.Auth.Sign_Count <= Credential.Sign_Count)
         or else not Bytes_Equal (Resp.Auth.RP_ID_Hash, RP_Hash)
       then
          FIDO2.CTAP2.Wipe_Assertion_Secrets (Resp);
@@ -835,15 +841,15 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
          end loop;
       end if;
       for I in 0 .. 31 loop
-         Signed (FIDO2.Index (I)) := Byte (Resp.Auth.RP_ID_Hash (FIDO2.Index (I)));
+         Signed (FIDO2.Index (I)) := Resp.Auth.RP_ID_Hash (FIDO2.Index (I));
       end loop;
-      Signed (32) := Byte (Resp.Auth.Flags.Raw);
-      Signed (33) := Byte (Shift_Right (Resp.Auth.Sign_Count, 24) and 16#FF#);
-      Signed (34) := Byte (Shift_Right (Resp.Auth.Sign_Count, 16) and 16#FF#);
-      Signed (35) := Byte (Shift_Right (Resp.Auth.Sign_Count, 8) and 16#FF#);
-      Signed (36) := Byte (Resp.Auth.Sign_Count and 16#FF#);
+      Signed (32) := Resp.Auth.Flags.Raw;
+      Signed (33) := FIDO2.Byte (Shift_Right (Resp.Auth.Sign_Count, 24) and 16#FF#);
+      Signed (34) := FIDO2.Byte (Shift_Right (Resp.Auth.Sign_Count, 16) and 16#FF#);
+      Signed (35) := FIDO2.Byte (Shift_Right (Resp.Auth.Sign_Count, 8) and 16#FF#);
+      Signed (36) := FIDO2.Byte (Resp.Auth.Sign_Count and 16#FF#);
       for I in 0 .. 31 loop
-         Signed (FIDO2.Index (37 + I)) := Byte (Challenge (FIDO2.Index (I)));
+         Signed (FIDO2.Index (37 + I)) := Challenge (FIDO2.Index (I));
       end loop;
       Verify_Assertion_Signature
         (Credential.Public_Key, Signed, Resp.Signature,
