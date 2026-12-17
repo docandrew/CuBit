@@ -44,6 +44,7 @@ package body Process.Memory_Objects is
     use type MO.Revoke_Result;
     use type MA.Outcome;
     use type Capability_ABI.Refusal;
+    use type MO.Holder_Id;
 
     Max_Objects : constant := 32768;
     subtype Object_Id is Natural range 0 .. Max_Objects;
@@ -1559,8 +1560,10 @@ package body Process.Memory_Objects is
 
     procedure doDescribe (caller : ProcessID; cap : Capabilities.Capability;
                           request : Message; reply : out Message) is
-        pragma Unreferenced (caller);
         view : constant Unsigned_64 := request.words (MA.View_Word);
+        holder : constant Holder_PID := Holder_PID (caller);
+        capObj : constant Object_Id :=
+          (if cap.object.ref in 1 .. Max_Objects then Object_Id (cap.object.ref) else No_Object);
         O : MO.Object;
         same : Boolean;
         mapVA, mapBits : Unsigned_64 := 0;
@@ -1587,7 +1590,12 @@ package body Process.Memory_Objects is
                     MR : constant Map_Table.Element_Ref := mapRecord (Mapping_Id (mSlot));
                 begin
                     if not Map_Table.Is_Absent (MR)
+                      and then MR.E.Holder = holder
+                      and then MR.E.M.Holder = MO.Holder_Id (caller)
+                      and then MR.E.M.Gen = cap.gen
+                      and then MR.E.Life /= 0
                       and then MR.E.State in Mapped | Rehomed
+                      and then (MR.E.State = Rehomed or else MR.E.Object = capObj)
                     then
                         mapVA := MR.E.Base_VA;
                         mapBits :=
@@ -1923,7 +1931,7 @@ package body Process.Memory_Objects is
                 -- detached/marked; claim leftover PT_Unbound once.
                 declare
                     stillLive : Boolean := False;
-                    wasMarked, wasDetached : Boolean := False;
+                    wasMarked, wasDetached, wasRehomed : Boolean := False;
                     leftover : Unsigned_64 := 0;
                 begin
                     Spinlocks.enterCriticalSection (ER.Lock);
@@ -1932,6 +1940,8 @@ package body Process.Memory_Objects is
                         stillLive := (MR.M.Phase = MO.Live_Mapping);
                         wasMarked := MR.M.Marked;
                         wasDetached := MR.M.Detached;
+                    elsif MR.Life = life and then MR.State = Rehomed then
+                        wasRehomed := True;
                     end if;
                     Spinlocks.exitCriticalSection (ER.Lock);
 
@@ -1951,9 +1961,26 @@ package body Process.Memory_Objects is
                         answer (reply, MA.Done, baseVA);
                     else
                         -- Concurrent Unmap/Close/Revoke raced during install.
+                        -- A Rehomed record has already been detached from its
+                        -- object; clear the handle before retiring it so no
+                        -- stale mapping slot survives reuse.
+                        if wasRehomed then
+                            Spinlocks.enterCriticalSection (tableLock (caller));
+                            found := Process_Capabilities.Find_Any
+                              (proctab (caller).caps, handle);
+                            if found.OK and then found.Cap.capType = Caps.CAP_MEMORY
+                              and then MO.Mapping_Of (found.Cap) = MO.Mapping_Slot (mid)
+                              and then found.Cap.object.ref = Unsigned_64 (id)
+                              and then MR.Life = life and then MR.State = Rehomed
+                            then
+                                In_Place.Unmap (proctab (caller).caps, found.Handle);
+                            end if;
+                            Spinlocks.exitCriticalSection (tableLock (caller));
+                        end if;
                         retireMapping (mid, life, Holder_PID (caller),
-                                       deliverClear => (not wasMarked) or else wasDetached,
-                                       deliverMark  => wasMarked,
+                                       deliverClear => wasRehomed or else
+                                         (not wasMarked) or else wasDetached,
+                                       deliverMark  => (not wasRehomed) and then wasMarked,
                                        target => (For_Reaper => False,
                                                   Pending_Owner => List_Owner_PID (caller)),
                                        deferred => ignoreDef);
@@ -1995,30 +2022,57 @@ package body Process.Memory_Objects is
         declare
             MR : constant Map_Table.Element_Ref := mapRecord (mid);
             objId : constant Object_Id :=
-              (if not Map_Table.Is_Absent (MR) then MR.E.Object else No_Object);
+              (if found.Cap.object.ref in 1 .. Max_Objects then
+                  Object_Id (found.Cap.object.ref) else No_Object);
+            holder : constant Holder_PID := Holder_PID (caller);
+            owns : constant Boolean :=
+              not Map_Table.Is_Absent (MR)
+              and then objId /= No_Object
+              and then MR.E.Holder = holder
+              and then MR.E.M.Holder = MO.Holder_Id (caller)
+              and then MR.E.M.Gen = found.Cap.gen
+              and then MR.E.Life /= 0
+              and then MR.E.Life =
+                Unsigned_32 (Map_Table.Generation_Of (Map_Table.Id (mid))) + 1
+              and then (MR.E.State = Rehomed or else MR.E.Object = objId);
         begin
-            if not Map_Table.Is_Absent (MR) and then objId /= No_Object then
+            if owns and then MR.E.State = Mapped then
                 declare
                     ER : constant Table.Element_Ref := recordOf (objId);
                 begin
                     if not Table.Is_Absent (ER) then
                         Spinlocks.enterCriticalSection (ER.E.Lock);
                         -- W11(a): clear handle slot and Detach in ONE hold!
-                        In_Place.Unmap (proctab (caller).caps, found.Handle);
-                        life := MR.E.Life;
-                        if MR.E.State = Mapped then
+                        if MR.E.Holder = holder and then MR.E.Object = objId
+                          and then MR.E.M.Holder = MO.Holder_Id (caller)
+                          and then MR.E.M.Gen = found.Cap.gen
+                          and then MR.E.Life /= 0 and then MR.E.State = Mapped
+                        then
+                            In_Place.Unmap (proctab (caller).caps, found.Handle);
+                            life := MR.E.Life;
                             MO.Detach (MR.E.M, Closed => False);
+                            doRetire := True;
+                        elsif MR.E.Holder = holder
+                          and then MR.E.M.Holder = MO.Holder_Id (caller)
+                          and then MR.E.M.Gen = found.Cap.gen
+                          and then MR.E.Life /= 0 and then MR.E.State = Rehomed
+                        then
+                            -- Concurrent doRevoke rehomed the mapping before we took ER.E.Lock.
+                            In_Place.Unmap (proctab (caller).caps, found.Handle);
+                            life := MR.E.Life;
+                            doRetire := True;
+                        else
+                            In_Place.Unmap (proctab (caller).caps, found.Handle);
                         end if;
-                        doRetire := MR.E.State in Mapped | Rehomed;
                         Spinlocks.exitCriticalSection (ER.E.Lock);
                     else
                         In_Place.Unmap (proctab (caller).caps, found.Handle);
                     end if;
                 end;
-            elsif not Map_Table.Is_Absent (MR) then
+            elsif owns and then MR.E.State = Rehomed then
                 In_Place.Unmap (proctab (caller).caps, found.Handle);
                 life := MR.E.Life;
-                doRetire := MR.E.State = Rehomed;
+                doRetire := True;
             else
                 In_Place.Unmap (proctab (caller).caps, found.Handle);
             end if;
@@ -2084,11 +2138,22 @@ package body Process.Memory_Objects is
                         if not beganEnding and then ownSlot /= MO.No_Mapping_Slot
                           and then Natural (ownSlot) <= Max_Mappings
                         then
-                            ownMid := Mapping_Id (ownSlot);
                             declare
-                                MR : constant Map_Table.Element_Ref := mapRecord (ownMid);
+                                candidate : constant Mapping_Id := Mapping_Id (ownSlot);
+                                MR : constant Map_Table.Element_Ref := mapRecord (candidate);
                             begin
-                                if not Map_Table.Is_Absent (MR) and then MR.E.State = Mapped then
+                                if not Map_Table.Is_Absent (MR)
+                                  and then MR.E.Holder = Holder_PID (caller)
+                                  and then MR.E.Object = id
+                                  and then MR.E.M.Holder = MO.Holder_Id (caller)
+                                  and then MR.E.M.Gen = found.Cap.gen
+                                  and then MR.E.Life /= 0
+                                  and then MR.E.Life =
+                                    Unsigned_32 (Map_Table.Generation_Of
+                                      (Map_Table.Id (candidate))) + 1
+                                  and then MR.E.State = Mapped
+                                then
+                                    ownMid := candidate;
                                     MO.Restamp_Own (ER.E.Obj, MR.E.M);
                                 end if;
                             end;
@@ -2427,16 +2492,35 @@ package body Process.Memory_Objects is
         -- Detach any mapping bound to this handle.
         if mSlot /= MO.No_Mapping_Slot and then Natural (mSlot) <= Max_Mappings then
             declare
-                MR : constant Map_Table.Element_Ref := mapRecord (Mapping_Id (mSlot));
+                mid : constant Mapping_Id := Mapping_Id (mSlot);
+                MR : constant Map_Table.Element_Ref := mapRecord (mid);
+                objId : constant Object_Id :=
+                  (if cap.object.ref in 1 .. Max_Objects then
+                      Object_Id (cap.object.ref) else No_Object);
             begin
-                if not Map_Table.Is_Absent (MR) and then MR.E.Holder = Holder_PID (pid) then
-                    if MR.E.State = Mapped and then MR.E.Object /= No_Object then
+                if not Map_Table.Is_Absent (MR)
+                  and then MR.E.Holder = Holder_PID (pid)
+                  and then MR.E.M.Holder = MO.Holder_Id (pid)
+                  and then MR.E.M.Gen = cap.gen
+                  and then MR.E.Life /= 0
+                  and then MR.E.Life =
+                    Unsigned_32 (Map_Table.Generation_Of (Map_Table.Id (mid))) + 1
+                  and then (MR.E.State = Rehomed
+                            or else (objId /= No_Object and then MR.E.Object = objId))
+                then
+                    if MR.E.State = Mapped and then objId /= No_Object then
                         declare
-                            ER : constant Table.Element_Ref := recordOf (MR.E.Object);
+                            ER : constant Table.Element_Ref := recordOf (objId);
                         begin
                             if not Table.Is_Absent (ER) then
                                 Spinlocks.enterCriticalSection (ER.E.Lock);
-                                if MR.E.State = Mapped then
+                                if MR.E.Holder = Holder_PID (pid)
+                                  and then MR.E.Object = objId
+                                  and then MR.E.M.Holder = MO.Holder_Id (pid)
+                                  and then MR.E.M.Gen = cap.gen
+                                  and then MR.E.Life /= 0
+                                  and then MR.E.State = Mapped
+                                then
                                     MO.Detach (MR.E.M, Closed => True);
                                 end if;
                                 Spinlocks.exitCriticalSection (ER.E.Lock);

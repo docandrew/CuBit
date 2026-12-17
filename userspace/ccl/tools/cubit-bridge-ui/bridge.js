@@ -21,7 +21,6 @@ const TOKEN_KEY = 'cubit_bridge_bearer';
 const DVR_CAPACITY = 300;
 
 let bearerToken = sessionStorage.getItem(TOKEN_KEY) || '';
-let browserFP = '';
 let pollTimer = null;
 let pipTimer = null;
 let logTailTimer = null;
@@ -122,32 +121,8 @@ function formatSas(hex) {
   return (clean.match(/.{1,4}/g) || [clean]).join('-');
 }
 
-async function generateBrowserIdentity() {
-  const sasEl = document.getElementById('enroll-sas');
-  const btn = document.getElementById('enroll-btn');
-  try {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['sign', 'verify']
-    );
-    const spki = await crypto.subtle.exportKey('spki', keyPair.publicKey);
-    const digest = await crypto.subtle.digest('SHA-256', spki);
-    browserFP = Array.from(new Uint8Array(digest))
-      .map(b => b.toString(16).padStart(2, '0'))
-      .join('');
-    sasEl.textContent = formatSas(browserFP);
-    btn.disabled = false;
-  } catch {
-    const rnd = new Uint8Array(32);
-    crypto.getRandomValues(rnd);
-    browserFP = Array.from(rnd).map(b => b.toString(16).padStart(2, '0')).join('');
-    sasEl.textContent = formatSas(browserFP);
-    btn.disabled = false;
-  }
-}
-
 async function checkAuthAndBoot() {
+  const statusEl = document.getElementById('enroll-status');
   try {
     const { data } = await apiJSON('/api/auth/status');
     document.getElementById('auth-desktop-badge').textContent =
@@ -159,11 +134,15 @@ async function checkAuthAndBoot() {
       startLiveSession();
     } else {
       document.getElementById('auth-gate').classList.remove('hidden');
-      if (!browserFP) await generateBrowserIdentity();
+      if (statusEl) {
+        statusEl.textContent = 'No verified TLS 1.3 client certificate presented.';
+      }
     }
   } catch {
     document.getElementById('auth-gate').classList.remove('hidden');
-    if (!browserFP) await generateBrowserIdentity();
+    if (statusEl) {
+      statusEl.textContent = 'Unable to verify mTLS session. Import your client certificate and retry.';
+    }
   }
 }
 
@@ -175,30 +154,13 @@ function updateAuthHeader(info) {
   authPill.title = `${mode} · ${peer} (${formatSas(info.fp)})`;
 }
 
-async function enrollBrowser() {
+async function retryMtlsAuth() {
   const btn = document.getElementById('enroll-btn');
   const statusEl = document.getElementById('enroll-status');
-  const name = document.getElementById('enroll-name').value.trim() || 'Bridge-Browser';
   btn.disabled = true;
-  statusEl.textContent = 'Approve the Remote Access Request on CuBit Desktop…';
+  statusEl.textContent = 'Checking TLS 1.3 client certificate…';
   try {
-    const { ok, data } = await apiJSON('/api/enroll', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, fp: browserFP }),
-    });
-    if (ok && data.ok && data.token) {
-      bearerToken = data.token;
-      sessionStorage.setItem(TOKEN_KEY, bearerToken);
-      statusEl.textContent = 'Approved! Loading Architectural Blueprint…';
-      document.getElementById('auth-gate').classList.add('hidden');
-      updateAuthHeader({ auth: 'enrolled', peer: data.peer, fp: data.fp });
-      startLiveSession();
-    } else {
-      statusEl.textContent = data.error || 'Access denied on CuBit Desktop.';
-    }
-  } catch (err) {
-    statusEl.textContent = String(err);
+    await checkAuthAndBoot();
   } finally {
     btn.disabled = false;
   }
@@ -2561,7 +2523,7 @@ function initUI() {
   });
 
   // Auth / PiP / Lock
-  document.getElementById('enroll-btn').addEventListener('click', enrollBrowser);
+  document.getElementById('enroll-btn').addEventListener('click', retryMtlsAuth);
   document.getElementById('btn-lock').addEventListener('click', handleUnauthorized);
   document.getElementById('btn-toggle-pip').addEventListener('click', () => {
     const pip = document.getElementById('screen-pip');

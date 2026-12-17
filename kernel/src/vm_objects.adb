@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with System; use System;
+with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with BuddyAllocator;
 with Capability_ABI;
@@ -18,6 +19,7 @@ with Spinlocks;
 with SVM_Layout; use SVM_Layout;
 with TextIO; use TextIO;
 with Time;
+with TLB_Shootdown;
 with User_Page_Walk;
 with Virtmem;
 with Virtualization_Report;
@@ -138,6 +140,7 @@ package body VM_Objects with SPARK_Mode => Off is
     ---------------------------------------------------------------------------
     subtype CPU_Number is Natural range 0 .. Config.MAX_CPUS - 1;
     type CPU_Phys is array (CPU_Number) of Unsigned_64;
+    type CPU_Set is array (CPU_Number) of Boolean;
     Host_HSAVE  : CPU_Phys := [others => 0];   -- the host's VM_HSAVE_PA area
     Host_VMSAVE : CPU_Phys := [others => 0];   -- the host's VMSAVE area
     SVM_On_BSP  : Boolean := False;
@@ -392,6 +395,9 @@ package body VM_Objects with SPARK_Mode => Off is
         Has_Run      : Boolean := False;
         Busy         : Boolean := False;    -- an Add_RAM in progress
         TSC_Offset   : Unsigned_64 := 0;
+        EPT_CPUs     : CPU_Set := [others => False];  -- CPUs that ran this EPT root
+        Active_Ops   : Natural := 0;
+        Teardown_Running : Boolean := False;
     end record;
 
     type Pending_Event is record
@@ -424,6 +430,7 @@ package body VM_Objects with SPARK_Mode => Off is
         ASID        : Unsigned_32 := 0;
         Last_CPU    : Integer := -1;
         Tag_Stale   : Boolean := True;
+        In_Use      : Boolean := False;    -- State/Run operation holds it
         Runner      : Process.ThreadID := Process.NO_THREAD;
         Running_CPU : Integer := -1;       -- in the guest right now
         Halted      : Process.ThreadID := Process.NO_THREAD;
@@ -462,6 +469,7 @@ package body VM_Objects with SPARK_Mode => Off is
     VMs   : VM_Table_Array;
     VCPUs : VCPU_Table_Array;
     Table_Lock : Spinlocks.Spinlock;
+    EPT_Flush_Lock : Spinlocks.Spinlock;
 
     function Has_Live_VMs return Boolean is
         Live : Boolean := False;
@@ -796,6 +804,8 @@ package body VM_Objects with SPARK_Mode => Off is
                 VMs (V).VCPU_Count := 0;
                 VMs (V).Has_Run := False;
                 VMs (V).Busy := False;
+                VMs (V).Active_Ops := 0;
+                VMs (V).Teardown_Running := False;
                 -- The guest's TSC starts near zero, one offset for all its
                 -- vCPUs (docs/hypervisor.md 4.8 rule 2).
                 VMs (V).TSC_Offset := (not x86.rdtsc) + 1;
@@ -847,7 +857,11 @@ package body VM_Objects with SPARK_Mode => Off is
             return;
         end if;
         Spinlocks.enterCriticalSection (Table_Lock);
-        if VMs (V).Has_Run or else VMs (V).Busy then
+        if VMs (V).Phase /= Live then
+            Spinlocks.exitCriticalSection (Table_Lock);
+            Answer (Reply, VM_ABI.Refused);
+            return;
+        elsif VMs (V).Has_Run or else VMs (V).Busy then
             Spinlocks.exitCriticalSection (Table_Lock);
             Answer (Reply, VM_ABI.Busy);
             return;
@@ -982,6 +996,14 @@ package body VM_Objects with SPARK_Mode => Off is
           (if Use_VMX then Max_ASIDs   -- VPIDs: 16 bits, this kernel uses 4095
            else Natural'Min (Natural (Virtualization_Report.SVM_ASIDs), Max_ASIDs));
     begin
+        Spinlocks.enterCriticalSection (Table_Lock);
+        if VMs (V).Phase = Live then
+            Spinlocks.exitCriticalSection (Table_Lock);
+        else
+            Spinlocks.exitCriticalSection (Table_Lock);
+            Answer (Reply, VM_ABI.Refused);
+            return;
+        end if;
         Charged_Metadata_Pages.Allocate (VMs (V).Account, VMCB, OK1);
         Charged_Metadata_Pages.Allocate (VMs (V).Account, FPU, OK2);
         if Use_VMX and then OK1 and then OK2 then
@@ -1002,7 +1024,7 @@ package body VM_Objects with SPARK_Mode => Off is
         end if;
         Zero_Page (FPU);   -- the XSAVE image of the initial (reset) state
         Spinlocks.enterCriticalSection (Table_Lock);
-        if VMs (V).VCPU_Count < VM_ABI.VCPU_Ceiling then
+        if VMs (V).Phase = Live and then VMs (V).VCPU_Count < VM_ABI.VCPU_Ceiling then
             for A in 1 .. Limit - 1 loop
                 if not ASID_Used (A) then
                     ASID := A;
@@ -1025,7 +1047,8 @@ package body VM_Objects with SPARK_Mode => Off is
                VMCB => VMCB, VMCB_Phys => Unsigned_64 (Virtmem.V2P (VMCB)), FPU => FPU,
                VMCS => VMCS, Lists => Lists,
                GPRs => [others => 0], ASID => Unsigned_32 (ASID), Last_CPU => -1,
-               Tag_Stale => True, Runner => Process.NO_THREAD, Running_CPU => -1,
+               Tag_Stale => True, In_Use => False, Runner => Process.NO_THREAD,
+               Running_CPU => -1,
                Halted => Process.NO_THREAD, Halt_Deadline => VM_ABI.Forever,
                Pending => (others => <>), Kicked => False, Next_RIP => 0,
                Have_Next_RIP => False, Entries => 0, Flushes => 0, Forwarded => 0,
@@ -1056,8 +1079,11 @@ package body VM_Objects with SPARK_Mode => Off is
     -- and every nested table. Caller: no vCPU of V is in Run.
     procedure Teardown (V : VM_Index) is
         Root : Unsigned_64;
+        Targets : CPU_Set := [others => False];
     begin
         Spinlocks.enterCriticalSection (Table_Lock);
+        Targets := VMs (V).EPT_CPUs;
+        VMs (V).EPT_CPUs := [others => False];
         for N in 1 .. VMs (V).VCPU_Count loop
             declare
                 X : constant VCPU_Index := VMs (V).VCPUs (N);
@@ -1082,6 +1108,18 @@ package body VM_Objects with SPARK_Mode => Off is
         VMs (V).Root := 0;
         VMs (V).VCPU_Count := 0;
         Spinlocks.exitCriticalSection (Table_Lock);
+        if Root /= 0 and then Use_VMX then
+            -- Drop every stale EPT translation on CPUs that ran this root
+            -- before its frames and nested tables are released.
+            Spinlocks.enterCriticalSection (EPT_Flush_Lock);
+            for CPU in CPU_Number loop
+                if Targets (CPU) then
+                    VMX_Run.Request_EPT_Flush (CPU, Root);
+                end if;
+            end loop;
+            TLB_Shootdown.Invalidate_All;
+            Spinlocks.exitCriticalSection (EPT_Flush_Lock);
+        end if;
         if Root /= 0 then
             Free_Tree (Root, Guest_Tables.Levels);
         end if;
@@ -1091,6 +1129,8 @@ package body VM_Objects with SPARK_Mode => Off is
         VMs (V).Monitor := Process.NO_PROCESS;
         VMs (V).Run_Count := 0;
         VMs (V).Pages := 0;
+        VMs (V).Active_Ops := 0;
+        VMs (V).Teardown_Running := False;
         Spinlocks.exitCriticalSection (Table_Lock);
         print ("vm: VM "); printd (Unsigned_32 (V)); println (" destroyed; every pin and table released");
     end Teardown;
@@ -1103,19 +1143,16 @@ package body VM_Objects with SPARK_Mode => Off is
     procedure Kick_Running (X : VCPU_Index);
 
     procedure Destroy (V : VM_Index; Reply : out Process.Message) is
-        Now : Boolean;
     begin
         Spinlocks.enterCriticalSection (Table_Lock);
-        VMs (V).Phase := Closing;
-        Now := not Any_Runner (V);
+        if VMs (V).Phase = Live then
+            VMs (V).Phase := Closing;
+        end if;
         Spinlocks.exitCriticalSection (Table_Lock);
         for N in 1 .. VMs (V).VCPU_Count loop
             Wake_Halted (VMs (V).VCPUs (N));
             Kick_Running (VMs (V).VCPUs (N));
         end loop;
-        if Now then
-            Teardown (V);
-        end if;
         Answer (Reply, VM_ABI.Ok);
     end Destroy;
 
@@ -1435,7 +1472,7 @@ package body VM_Objects with SPARK_Mode => Off is
 
     procedure Run (X : VCPU_Index; Request : Process.Message; Reply : out Process.Message) is
         Me : constant Process.ThreadID := PerCPUData.getCurrentThread;
-        V  : constant VM_Index := VCPUs (X).VM;
+        V  : VM_Index := VM_Index'First;
         B  : constant System.Address := VCPUs (X).VMCB;
         Deadline : constant Unsigned_64 := Request.words (0);
         Flags    : constant Unsigned_64 := Request.words (1);
@@ -1447,11 +1484,16 @@ package body VM_Objects with SPARK_Mode => Off is
         Entry_TSC : Unsigned_64;
     begin
         Spinlocks.enterCriticalSection (Table_Lock);
-        if VCPUs (X).Runner /= Process.NO_THREAD then
+        if not VCPUs (X).Used or else VCPUs (X).VM not in VM_Index
+          or else VCPUs (X).Runner /= Process.NO_THREAD
+          or else VMs (VM_Index (VCPUs (X).VM)).Phase /= Live
+          or else VMs (VM_Index (VCPUs (X).VM)).Busy
+        then
             Spinlocks.exitCriticalSection (Table_Lock);
             Run_Reply (Reply, VM_ABI.Run_Refused);
             return;
         end if;
+        V := VM_Index (VCPUs (X).VM);
         VCPUs (X).Runner := Me;
         VCPUs (X).Kicked := False;
         VMs (V).Has_Run := True;
@@ -1504,6 +1546,11 @@ package body VM_Objects with SPARK_Mode => Off is
             VCPUs (X).Spec_Ctrl.Host := Host_Spec_Ctrl (CPU);
             VCPUs (X).Spec_Ctrl.Mode := Unsigned_64 (Spec.Switch'Enum_Rep
               (Spec.Switch_Mode (Spec_Mask, Spec_By_VMRUN, VCPUs (X).Spec_Writes_Passed)));
+            if Use_VMX and then not VMs (V).EPT_CPUs (CPU) then
+                Spinlocks.enterCriticalSection (Table_Lock);
+                VMs (V).EPT_CPUs (CPU) := True;
+                Spinlocks.exitCriticalSection (Table_Lock);
+            end if;
             x86.xrstor (VCPUs (X).FPU);
             VCPUs (X).Running_CPU := CPU;
             VCPUs (X).Entries := VCPUs (X).Entries + 1;
@@ -1529,7 +1576,11 @@ package body VM_Objects with SPARK_Mode => Off is
             Process.restoreUserCPUState (Me);
             -- Host interrupts and NMIs that caused the exit are taken here
             -- (K1, K2); a reschedule may switch this thread away and back.
+            -- On x86, STI inhibits maskable interrupts through the end of
+            -- the immediately following instruction, so an explicit NOP is
+            -- required before CLI to actually open the interrupt window.
             x86.sti;
+            System.Machine_Code.Asm ("nop", Volatile => True, Clobber => "memory");
             x86.cli;
 
             Code   := Get64 (B, Exit_Code);
@@ -1584,14 +1635,7 @@ package body VM_Objects with SPARK_Mode => Off is
 
         Spinlocks.enterCriticalSection (Table_Lock);
         VCPUs (X).Runner := Process.NO_THREAD;
-        declare
-            Last_Out : constant Boolean := VMs (V).Phase = Closing and then not Any_Runner (V);
-        begin
-            Spinlocks.exitCriticalSection (Table_Lock);
-            if Last_Out then
-                Teardown (V);
-            end if;
-        end;
+        Spinlocks.exitCriticalSection (Table_Lock);
         if Status /= VM_ABI.Exited then
             Run_Reply (Reply, Status);
         end if;
@@ -1616,7 +1660,8 @@ package body VM_Objects with SPARK_Mode => Off is
 
     procedure State (Caller : Process.ProcessID; X : VCPU_Index; Set_It : Boolean;
                      Request : Process.Message; Reply : out Process.Message) is
-        B : constant System.Address := VCPUs (X).VMCB;
+        B : System.Address;
+        Runner_Busy : Boolean;
         Set_Word : constant Unsigned_64 := Request.words (0);
         Buffer   : constant Unsigned_64 := Request.words (1);
         Bytes    : constant Unsigned_64 := Request.words (2);
@@ -1639,7 +1684,11 @@ package body VM_Objects with SPARK_Mode => Off is
                 when 3 => VM_ABI.Control, when 4 => VM_ABI.Machine_Registers,
                 when others => VM_ABI.Events);
         Length := VM_ABI.Bytes_Of (S);
-        if Bytes < Length or else VCPUs (X).Runner /= Process.NO_THREAD then
+        Spinlocks.enterCriticalSection (Table_Lock);
+        B := VCPUs (X).VMCB;
+        Runner_Busy := VCPUs (X).Runner /= Process.NO_THREAD;
+        Spinlocks.exitCriticalSection (Table_Lock);
+        if Bytes < Length or else Runner_Busy then
             Answer (Reply, (if Bytes < Length then VM_ABI.Bad_Range else VM_ABI.Busy));
             return;
         end if;
@@ -1814,8 +1863,47 @@ package body VM_Objects with SPARK_Mode => Off is
                     Reply   : out Process.Message)
     is
         Label : constant Unsigned_64 := Unsigned_64 (Request.tag.label);
-        V : Natural;
-        X : Natural;
+        V : Natural := 0;
+        X : Natural := 0;
+        Hold_VM : Boolean := False;
+        Hold_VCPU : Boolean := False;
+
+        procedure Release_Op is
+            Do_Teardown : Boolean := False;
+        begin
+            if Hold_VM or Hold_VCPU then
+                Spinlocks.enterCriticalSection (Table_Lock);
+                if Hold_VCPU then
+                    VCPUs (VCPU_Index (X)).In_Use := False;
+                    Hold_VCPU := False;
+                end if;
+                if Hold_VM then
+                    if V in VM_Index then
+                        declare
+                            VI : constant VM_Index := VM_Index (V);
+                        begin
+                            if VMs (VI).Active_Ops > 0 then
+                                VMs (VI).Active_Ops := VMs (VI).Active_Ops - 1;
+                            end if;
+                            if VMs (VI).Phase = Closing
+                              and then VMs (VI).Active_Ops = 0
+                              and then not VMs (VI).Busy
+                              and then not VMs (VI).Teardown_Running
+                              and then not Any_Runner (VI)
+                            then
+                                VMs (VI).Teardown_Running := True;
+                                Do_Teardown := True;
+                            end if;
+                        end;
+                    end if;
+                    Hold_VM := False;
+                end if;
+                Spinlocks.exitCriticalSection (Table_Lock);
+                if Do_Teardown then
+                    Teardown (VM_Index (V));
+                end if;
+            end if;
+        end Release_Op;
     begin
         Reply := Process.NULL_MESSAGE;
         if Cap.capType = Caps.CAP_VM_CREATE then
@@ -1825,54 +1913,85 @@ package body VM_Objects with SPARK_Mode => Off is
                 Answer (Reply, VM_ABI.Refused);
             end if;
         elsif Cap.capType = Caps.CAP_VM then
+            Spinlocks.enterCriticalSection (Table_Lock);
             V := VM_Of (Caller, Cap);
-            if V = 0 or else not Cap.rights (Caps.RIGHT_WRITE) then
+            if V /= 0 and then Cap.rights (Caps.RIGHT_WRITE)
+              and then VMs (VM_Index (V)).Phase = Live
+            then
+                VMs (VM_Index (V)).Active_Ops := VMs (VM_Index (V)).Active_Ops + 1;
+                Hold_VM := True;
+            else
+                V := 0;
+            end if;
+            Spinlocks.exitCriticalSection (Table_Lock);
+            if not Hold_VM then
                 Answer (Reply, VM_ABI.Refused);
             else
-            case Label is
-                when VM_ABI.Add_RAM_Label     => Add_RAM (Caller, V, Request, Reply);
-                when VM_ABI.Create_VCPU_Label => Create_VCPU (Caller, V, Reply);
-                when VM_ABI.Describe_Label    =>
-                    Answer (Reply, VM_ABI.Ok, W1 => VMs (V).Pages,
-                            W2 => Unsigned_64 (VMs (V).VCPU_Count),
-                            W3 => Digest (V));
-                when VM_ABI.Destroy_Label     => Destroy (V, Reply);
-                when others                   => Answer (Reply, VM_ABI.Refused);
-            end case;
+                case Label is
+                    when VM_ABI.Add_RAM_Label     => Add_RAM (Caller, VM_Index (V), Request, Reply);
+                    when VM_ABI.Create_VCPU_Label => Create_VCPU (Caller, VM_Index (V), Reply);
+                    when VM_ABI.Describe_Label    =>
+                        Answer (Reply, VM_ABI.Ok, W1 => VMs (V).Pages,
+                                W2 => Unsigned_64 (VMs (V).VCPU_Count),
+                                W3 => Digest (VM_Index (V)));
+                    when VM_ABI.Destroy_Label     => Destroy (VM_Index (V), Reply);
+                    when others                   => Answer (Reply, VM_ABI.Refused);
+                end case;
             end if;
         elsif Cap.capType = Caps.CAP_VCPU then
-            X := VCPU_Of (Caller, Cap);
-            if X = 0 or else not Cap.rights (Caps.RIGHT_WRITE) then
+            declare
+                Exclusive_Op : constant Boolean :=
+                  Label in VM_ABI.Run_Label | VM_ABI.Get_State_Label | VM_ABI.Set_State_Label;
+            begin
+                Spinlocks.enterCriticalSection (Table_Lock);
+                X := VCPU_Of (Caller, Cap);
+                if X /= 0 and then Cap.rights (Caps.RIGHT_WRITE)
+                  and then VCPUs (VCPU_Index (X)).VM in VM_Index
+                  and then (not Exclusive_Op or else not VCPUs (VCPU_Index (X)).In_Use)
+                then
+                    V := VCPUs (VCPU_Index (X)).VM;
+                    VMs (VM_Index (V)).Active_Ops := VMs (VM_Index (V)).Active_Ops + 1;
+                    Hold_VM := True;
+                    if Exclusive_Op then
+                        VCPUs (VCPU_Index (X)).In_Use := True;
+                        Hold_VCPU := True;
+                    end if;
+                else
+                    X := 0;
+                end if;
+                Spinlocks.exitCriticalSection (Table_Lock);
+            end;
+            if not Hold_VM then
                 if Label = VM_ABI.Run_Label then
                     Run_Reply (Reply, VM_ABI.Run_Refused);
                 else
                     Answer (Reply, VM_ABI.Refused);
                 end if;
             else
-            case Label is
-                when VM_ABI.Run_Label       => Run (X, Request, Reply);
-                when VM_ABI.Get_State_Label => State (Caller, X, False, Request, Reply);
-                when VM_ABI.Set_State_Label => State (Caller, X, True, Request, Reply);
-                when VM_ABI.Inject_Label    => Inject (X, Request, Reply);
-                when VM_ABI.Statistics_Label =>
-                    Answer (Reply, VM_ABI.Ok, W1 => VCPUs (X).Entries,
-                            W2 => VCPUs (X).Flushes, W3 => VCPUs (X).Forwarded);
-                when VM_ABI.Speculation_Label =>
-                    Answer (Reply, VM_ABI.Ok,
-                            W1 => (if Spec.Present (Spec_Mask)
-                                   then x86.rdmsr (Spec.IA32_SPEC_CTRL) else 0),
-                            W2 => Spec_Mask,
-                            W3 => (if Spec.Present (Spec_Mask) then VM_ABI.Speculation_Present else 0)
-                                  or (if Spec_By_VMRUN then VM_ABI.Speculation_CPU_Switched else 0)
-                                  or (if VCPUs (X).Spec_Writes_Passed
-                                      then VM_ABI.Speculation_Writes_Passed else 0));
-                when VM_ABI.Kick_Label      =>
-                    VCPUs (X).Kicked := True;
-                    Wake_Halted (X);
-                    Kick_Running (X);
-                    Answer (Reply, VM_ABI.Ok);
-                when others                 => Answer (Reply, VM_ABI.Refused);
-            end case;
+                case Label is
+                    when VM_ABI.Run_Label       => Run (VCPU_Index (X), Request, Reply);
+                    when VM_ABI.Get_State_Label => State (Caller, VCPU_Index (X), False, Request, Reply);
+                    when VM_ABI.Set_State_Label => State (Caller, VCPU_Index (X), True, Request, Reply);
+                    when VM_ABI.Inject_Label    => Inject (VCPU_Index (X), Request, Reply);
+                    when VM_ABI.Statistics_Label =>
+                        Answer (Reply, VM_ABI.Ok, W1 => VCPUs (X).Entries,
+                                W2 => VCPUs (X).Flushes, W3 => VCPUs (X).Forwarded);
+                    when VM_ABI.Speculation_Label =>
+                        Answer (Reply, VM_ABI.Ok,
+                                W1 => (if Spec.Present (Spec_Mask)
+                                       then x86.rdmsr (Spec.IA32_SPEC_CTRL) else 0),
+                                W2 => Spec_Mask,
+                                W3 => (if Spec.Present (Spec_Mask) then VM_ABI.Speculation_Present else 0)
+                                      or (if Spec_By_VMRUN then VM_ABI.Speculation_CPU_Switched else 0)
+                                      or (if VCPUs (X).Spec_Writes_Passed
+                                          then VM_ABI.Speculation_Writes_Passed else 0));
+                    when VM_ABI.Kick_Label      =>
+                        VCPUs (X).Kicked := True;
+                        Wake_Halted (VCPU_Index (X));
+                        Kick_Running (VCPU_Index (X));
+                        Answer (Reply, VM_ABI.Ok);
+                    when others                 => Answer (Reply, VM_ABI.Refused);
+                end case;
             end if;
         else
             Answer (Reply, VM_ABI.Refused);
@@ -1882,6 +2001,7 @@ package body VM_Objects with SPARK_Mode => Off is
         if Label /= VM_ABI.Run_Label then
             Reply.tag.label := Request.tag.label;
         end if;
+        Release_Op;
     end Call;
 
     procedure Kick_All_VCPUs is
@@ -1924,7 +2044,12 @@ package body VM_Objects with SPARK_Mode => Off is
             Wire.W_VMs       := VMs;
             Wire.W_VCPUs     := VCPUs;
             Wire.W_ASID_Used := ASID_Used;
+            for VI in VM_Index loop
+                Wire.W_VMs (VI).Active_Ops       := 0;
+                Wire.W_VMs (VI).Teardown_Running := False;
+            end loop;
             for X in VCPU_Index loop
+                Wire.W_VCPUs (X).In_Use := False;
                 if Wire.W_VCPUs (X).Used then
                     if Wire.W_VCPUs (X).VMCB /= System.Null_Address then
                         Wire.W_VCPUs (X).VMCB :=
@@ -1972,7 +2097,12 @@ package body VM_Objects with SPARK_Mode => Off is
             VMs       := Wire.W_VMs;
             VCPUs     := Wire.W_VCPUs;
             ASID_Used := Wire.W_ASID_Used;
+            for VI in VM_Index loop
+                VMs (VI).Active_Ops       := 0;
+                VMs (VI).Teardown_Running := False;
+            end loop;
             for X in VCPU_Index loop
+                VCPUs (X).In_Use := False;
                 if VCPUs (X).Used then
                     if VCPUs (X).VMCB /= System.Null_Address then
                         VCPUs (X).VMCB :=

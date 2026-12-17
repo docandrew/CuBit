@@ -44,6 +44,16 @@ package VMX_Run with SPARK_Mode => Off is
     -- A fresh VMCS page: the revision identifier, launch state clear.
     procedure Prepare_VMCS (VMCS : System.Address);
 
+    -- Invalidate EPT translations for EPTP on this CPU, or all EPT contexts
+    -- when All_Contexts is True.
+    procedure INVEPT (EPTP : Unsigned_64; All_Contexts : Boolean := False);
+
+    -- Request and service an EPT invalidation of the current VM's EPT root
+    -- on a CPU. Service is called from the shootdown/interrupt path before
+    -- the CPU acknowledges an IPI round.
+    procedure Request_EPT_Flush (CPU : Natural; EPTP : Unsigned_64);
+    procedure Service_EPT_Flush (CPU : Natural);
+
     -- Run the guest once on this CPU (interrupts disabled throughout).
     procedure Enter
       (State       : System.Address;    -- the SVM-layout state page

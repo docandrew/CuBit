@@ -1075,6 +1075,10 @@ package body Fat32 is
       end if;
       while First <= Path'Last loop
          if Path (First) = '/' then
+            if First < Path'Last and then Path (First + 1) = '/' then
+               S := Malformed;
+               return;
+            end if;
             First := First + 1;
          else
             Last := First;

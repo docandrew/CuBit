@@ -225,7 +225,9 @@ private
                             isTrap : in Boolean;
                             gdtSelector : in segment.GDTOffset;
                             dpl : in x86.PrivilegeLevel;
-                            ist : in IST_Slot := 0) return IDTEntry;
+                            ist : in IST_Slot := 0) return IDTEntry
+        with Pre => not (x86.PrivilegeLevel'Pos (dpl) =
+                         x86.PrivilegeLevel'Pos (x86.DPL_USER) and then isTrap);
 
     ---------------------------------------------------------------------------
     -- Put our interrupt vectors into the IDT array
@@ -285,9 +287,6 @@ private
     -- CuBit-specific
     -- Kernel Panic interrupt
     isr127  : Symbol with Import, Convention => C;
-
-    -- Syscall software interrupt
-    isr128  : Symbol with Import, Convention => C;
 
     -- Reschedule IPI
     isr249  : Symbol with Import, Convention => C;

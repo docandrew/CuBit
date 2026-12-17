@@ -36,13 +36,20 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "cubit-remote"))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "cubit-remote"))
+sys.path.insert(0, str(ROOT / "tools"))
 import cubit_remote as cr  # noqa: E402
+import image_debug  # noqa: E402
+
+CCL_SIGN = ROOT / "userspace" / "ccl" / "build" / "sign" / "ccl-sign"
+SIGNING_DIR = Path(os.environ.get("CUBIT_SIGNING") or (Path.home() / ".config" / "cubit" / "signing"))
 
 serial, qmp_socket, timeout, port, desktop_svc, timesync_svc, boot_dir = (
     sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), Path(sys.argv[5]), Path(sys.argv[6]),
@@ -212,14 +219,40 @@ def entry_file_offset(image):
     raise SystemExit("desktop-live-replace: no loadable entry point")
 
 
+def unsigned_payload(data):
+    """Strip any existing SIGN-001 signature envelope before mutating."""
+    payload = image_debug.signed_payload(data)
+    return payload if payload is not None else data
+
+
+def sign_bytes(data):
+    """Sign synthetic test fixture bytes with the host's ccl-sign key."""
+    with tempfile.NamedTemporaryFile(prefix="cubit-desktop-sign-", delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = Path(tmp.name)
+    try:
+        subprocess.run(
+            [str(CCL_SIGN), "sign", "--signing", str(SIGNING_DIR), str(tmp_path), str(tmp_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return tmp_path.read_bytes()
+    finally:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+
+
 def fixtures(work):
-    desktop = desktop_svc.read_bytes()
-    at = entry_file_offset(desktop)
-    crash = bytearray(desktop)
+    desktop_raw = unsigned_payload(desktop_svc.read_bytes())
+    at = entry_file_offset(desktop_raw)
+    crash = bytearray(desktop_raw)
     crash[at:at + 2] = b"\x0f\x0b"   # ud2: an invalid-opcode fault at once
     paths = {}
-    for name, data in (("desktop-good.svc", desktop + b"desk-live-repl-1"),
-                       ("desktop-crash.svc", bytes(crash))):
+    for name, data in (("desktop-good.svc", sign_bytes(desktop_raw + b"desk-live-repl-1")),
+                       ("desktop-crash.svc", sign_bytes(bytes(crash)))):
         path = os.path.join(work, name)
         Path(path).write_bytes(data)
         paths[name] = (path, hashlib.sha256(data).hexdigest())
@@ -352,8 +385,9 @@ def main():
     work = tempfile.mkdtemp(prefix="cubit-desktop-live-replace-")
     paths = fixtures(work)
     timesync_good = os.path.join(work, "timesync-good.svc")
-    Path(timesync_good).write_bytes(timesync_svc.read_bytes() + b"time-live-repl-1")
-    paths["timesync-good.svc"] = (timesync_good, hashlib.sha256(Path(timesync_good).read_bytes()).hexdigest())
+    timesync_signed = sign_bytes(unsigned_payload(timesync_svc.read_bytes()) + b"time-live-repl-1")
+    Path(timesync_good).write_bytes(timesync_signed)
+    paths["timesync-good.svc"] = (timesync_good, hashlib.sha256(timesync_signed).hexdigest())
     for name, (path, _) in paths.items():
         cr.put_file(host, "workspace", path, "desktop/" + name)
     cr.put_file(host, "workspace", str(boot_dir / "metricsview.app"), METRICSVIEW_PRODUCT)

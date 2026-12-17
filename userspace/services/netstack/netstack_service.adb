@@ -245,6 +245,7 @@ package body Netstack_Service is
    package NL renames CuBit.Net_Link;
    package NM renames CuBit.Net_Management;
    use type NL.Interface_Handle, NL.Link_Condition, NL.Link_Kind;
+   use type Network_Channel_Handles.Handle;
    use type NL.Operation, NM.Operation, NL.Address_Outcome;
    use type Link_Tracker.Transition, Link_Tracker.Outcome;
    PACKET_BUF_PAGES : constant := Frames.Grant_Pages;
@@ -765,8 +766,124 @@ package body Netstack_Service is
    procedure releaseConnection (Index : TCP_Slots.Connection_Index);
    procedure discardConnection (Index : TCP_Slots.Connection_Index);
 
+   ---------------------------------------------------------------------------
+   --  Control queues (Layout, "Control queues"): OPEN and SHUT as entries
+   --  in a queue pair a process lent (CuBit.Net_Control_Queues). A queue
+   --  acts with the authority tag of the QUEUE request that set it up.
+   --  A request's answer goes back the way the request came: a reply
+   --  capability, or its queue with the request's token.
+   ---------------------------------------------------------------------------
+   package Control renames CuBit.Net_Control_Queues.Queues;
+   MAX_QUEUES : constant := 16;
+   subtype Queue_Count is Natural range 0 .. MAX_QUEUES;
+   subtype Queue_Index is Queue_Count range 1 .. MAX_QUEUES;
+   No_Queue : constant Queue_Count := 0;
+
+   type Reply_Route is record
+      queue : Queue_Count := No_Queue;
+      token : Control.Token := 0;
+   end record;
+
+   type ControlQueue is record
+      owner       : Process_ID := No_Process;
+      ownerDomain : DI.Domain_Identity := DI.No_Domain;
+      tag         : Unsigned_64 := 0;
+      mem    : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+      base   : System.Address := System.Null_Address;
+      server : Control.Server;
+      waker  : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
+   end record;
+   queues : array (Queue_Index) of ControlQueue;
+   queueEpoch : Unsigned_32 := 0;
+
+   --  The request being handled came from this queue entry (only while a
+   --  queue entry is dispatched): immediate replies go to it.
+   curRoute : Reply_Route;
+   curAsyncArena : Boolean := False;
+
+   --  Answer on a queue; the owner's WAIT completes (defined below).
+   procedure answerQueue (route : Reply_Route; ok : Boolean; value : Unsigned_64);
+
+   --  Pending request queue (deferred reply for blocking ops)
+   type PendingKind is (PENDING_NONE, PENDING_RESOLVE,
+                        PENDING_CONNECT,
+                        PENDING_OPEN, PENDING_PING,
+                        PENDING_WAIT);
+   DNS_ATTEMPTS : constant := Layout.Resolve_Attempts;
+   subtype DNS_Attempt is Natural range 0 .. DNS_ATTEMPTS;
+
+   type PendingRequest is record
+      kind        : PendingKind := PENDING_NONE;
+      sender      : Process_ID := No_Process;
+      ownerDomain : DI.Domain_Identity := DI.No_Domain;
+      connIdx     : Integer := -1;
+      channelIdx : Integer := -1;
+      channelHandle : Network_Channel_Handles.Handle := Network_Channel_Handles.No_Handle;
+      bufAddr    : System.Address := System.Null_Address;
+      bufOff     : Natural := 0;
+      maxLen     : Natural := 0;
+      txid       : Unsigned_16 := 0;
+      dstPort    : Unsigned_16 := 0;
+      replySlot  : Reply_Target := Current_Request;
+      --  PENDING_RESOLVE / PENDING_OPEN: the query's random source port and
+      --  a keyed hash of the question name it asked.
+      queryPort  : Unsigned_16 := 0;
+      nameHash   : Unsigned_64 := 0;
+      --  When an unanswered query gives up.
+      queryDeadline : Unsigned_64 := Unsigned_64'Last;
+      --  The question, for retransmission: attempts so far, and when the
+      --  next goes out (to the other server when there are two).
+      question    : DNS_Name.Wire := [others => 0];
+      questionLen : DNS_Name.Wire_Length := 0;
+      attempts    : DNS_Attempt := 0;
+      nextSend    : Unsigned_64 := Unsigned_64'Last;
+      --  PENDING_WAIT: when it completes with no ready channel, and the
+      --  wait bits of the channels it is for.
+      waitDeadline : Unsigned_64 := Unsigned_64'Last;
+      waitMask     : Unsigned_64 := 0;
+      --  Where the answer goes: replySlot, or a control queue, or async arena.
+      route        : Reply_Route;
+      asyncArena   : Boolean := False;
+      --  A queued RESOLVE: the arena buffer it claimed, which its answers
+      --  go into (Layout, "RESOLVE").
+      resolveClaimed : Boolean := False;
+      resolveArena   : Channel_Arenas.Arena_Index := Channel_Arenas.Arena_Index'First;
+      resolveSlot    : Channel_Arenas.Buffer_Index := 0;
+      --  When the latest attempt went out (the provenance's asked-at and
+      --  round trip).
+      lastSent       : Unsigned_64 := 0;
+      --  OP_NET_RESOLVE's lent pages (bufAddr maps them), closed when
+      --  the answer is written.
+      resolveLent    : Boolean := False;
+      resolveLoan    : CuBit.Handles.Memory_Objects.Memory :=
+        CuBit.Handles.Memory_Objects.No_Memory;
+   end record;
+
+   --  How long a resolver query waits for its answer, in all. Within it,
+   --  a query is sent up to DNS_ATTEMPTS times, alternating servers, the
+   --  wait doubling from DNS_FIRST_WAIT_MS (1 s, then 2 s: RFC 1536 3).
+   DNS_TIMEOUT_MS    : constant Unsigned_64 := Layout.Resolve_Deadline_Ms;
+   DNS_FIRST_WAIT_MS : constant Unsigned_64 := Layout.Resolve_First_Wait_Ms;
+
+   --  Deferred replies are saved in capability slots 16 .. 16 + MAX_PENDING - 1.
+   MAX_PENDING : constant := 32;
+   pendingReqs : array (0 .. MAX_PENDING - 1) of PendingRequest;
+
    procedure releaseChannel (Index : Network_Channel_Handles.Channel_Index) is
    begin
+      --  Cancel every pending completion that names this channel before its
+      --  slot can be reused or its arena buffer returned to the client.
+      for I in pendingReqs'Range loop
+         if pendingReqs (I).kind in PENDING_CONNECT | PENDING_OPEN
+           and then pendingReqs (I).channelIdx = Integer (Index)
+           and then (pendingReqs (I).channelHandle = Network_Channel_Handles.No_Handle
+                     or else pendingReqs (I).channelHandle =
+                       Network_Channel_Handles.Value (channelHandles, Index))
+         then
+            pendingReqs (I).kind := PENDING_NONE;
+         end if;
+      end loop;
       --  A listener takes the connections nobody took with it.
       if channels (Index).kind = CHANNEL_LISTENER then
          declare
@@ -929,108 +1046,16 @@ package body Netstack_Service is
       return OK;
    end claimBuffer;
 
-   ---------------------------------------------------------------------------
-   --  Control queues (Layout, "Control queues"): OPEN and SHUT as entries
-   --  in a queue pair a process lent (CuBit.Net_Control_Queues). A queue
-   --  acts with the authority tag of the QUEUE request that set it up.
-   --  A request's answer goes back the way the request came: a reply
-   --  capability, or its queue with the request's token.
-   ---------------------------------------------------------------------------
-   package Control renames CuBit.Net_Control_Queues.Queues;
-   MAX_QUEUES : constant := 16;
-   subtype Queue_Count is Natural range 0 .. MAX_QUEUES;
-   subtype Queue_Index is Queue_Count range 1 .. MAX_QUEUES;
-   No_Queue : constant Queue_Count := 0;
 
-   type Reply_Route is record
-      queue : Queue_Count := No_Queue;
-      token : Control.Token := 0;
-   end record;
-
-   type ControlQueue is record
-      owner       : Process_ID := No_Process;
-      ownerDomain : DI.Domain_Identity := DI.No_Domain;
-      tag         : Unsigned_64 := 0;
-      mem    : CuBit.Handles.Memory_Objects.Memory :=
-        CuBit.Handles.Memory_Objects.No_Memory;
-      base   : System.Address := System.Null_Address;
-      server : Control.Server;
-      waker  : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
-   end record;
-   queues : array (Queue_Index) of ControlQueue;
-   queueEpoch : Unsigned_32 := 0;
-
-   --  The request being handled came from this queue entry (only while a
-   --  queue entry is dispatched): immediate replies go to it.
-   curRoute : Reply_Route;
-   curAsyncArena : Boolean := False;
-
-   --  Answer on a queue; the owner's WAIT completes (defined below).
-   procedure answerQueue (route : Reply_Route; ok : Boolean; value : Unsigned_64);
-
-   --  Pending request queue (deferred reply for blocking ops)
-   type PendingKind is (PENDING_NONE, PENDING_RESOLVE,
-                        PENDING_CONNECT,
-                        PENDING_OPEN, PENDING_PING,
-                        PENDING_WAIT);
-   DNS_ATTEMPTS : constant := Layout.Resolve_Attempts;
-   subtype DNS_Attempt is Natural range 0 .. DNS_ATTEMPTS;
-
-   type PendingRequest is record
-      kind        : PendingKind := PENDING_NONE;
-      sender      : Process_ID := No_Process;
-      ownerDomain : DI.Domain_Identity := DI.No_Domain;
-      connIdx     : Integer := -1;
-      channelIdx : Integer := -1;
-      bufAddr    : System.Address := System.Null_Address;
-      bufOff     : Natural := 0;
-      maxLen     : Natural := 0;
-      txid       : Unsigned_16 := 0;
-      dstPort    : Unsigned_16 := 0;
-      replySlot  : Reply_Target := Current_Request;
-      --  PENDING_RESOLVE / PENDING_OPEN: the query's random source port and
-      --  a keyed hash of the question name it asked.
-      queryPort  : Unsigned_16 := 0;
-      nameHash   : Unsigned_64 := 0;
-      --  When an unanswered query gives up.
-      queryDeadline : Unsigned_64 := Unsigned_64'Last;
-      --  The question, for retransmission: attempts so far, and when the
-      --  next goes out (to the other server when there are two).
-      question    : DNS_Name.Wire := [others => 0];
-      questionLen : DNS_Name.Wire_Length := 0;
-      attempts    : DNS_Attempt := 0;
-      nextSend    : Unsigned_64 := Unsigned_64'Last;
-      --  PENDING_WAIT: when it completes with no ready channel, and the
-      --  wait bits of the channels it is for.
-      waitDeadline : Unsigned_64 := Unsigned_64'Last;
-      waitMask     : Unsigned_64 := 0;
-      --  Where the answer goes: replySlot, or a control queue, or async arena.
-      route        : Reply_Route;
-      asyncArena   : Boolean := False;
-      --  A queued RESOLVE: the arena buffer it claimed, which its answers
-      --  go into (Layout, "RESOLVE").
-      resolveClaimed : Boolean := False;
-      resolveArena   : Channel_Arenas.Arena_Index := Channel_Arenas.Arena_Index'First;
-      resolveSlot    : Channel_Arenas.Buffer_Index := 0;
-      --  When the latest attempt went out (the provenance's asked-at and
-      --  round trip).
-      lastSent       : Unsigned_64 := 0;
-      --  OP_NET_RESOLVE's lent pages (bufAddr maps them), closed when
-      --  the answer is written.
-      resolveLent    : Boolean := False;
-      resolveLoan    : CuBit.Handles.Memory_Objects.Memory :=
-        CuBit.Handles.Memory_Objects.No_Memory;
-   end record;
-
-   --  How long a resolver query waits for its answer, in all. Within it,
-   --  a query is sent up to DNS_ATTEMPTS times, alternating servers, the
-   --  wait doubling from DNS_FIRST_WAIT_MS (1 s, then 2 s: RFC 1536 3).
-   DNS_TIMEOUT_MS    : constant Unsigned_64 := Layout.Resolve_Deadline_Ms;
-   DNS_FIRST_WAIT_MS : constant Unsigned_64 := Layout.Resolve_First_Wait_Ms;
-
-   --  Deferred replies are saved in capability slots 16 .. 16 + MAX_PENDING - 1.
-   MAX_PENDING : constant := 32;
-   pendingReqs : array (0 .. MAX_PENDING - 1) of PendingRequest;
+   --  A pending channel request is valid only while the current channel slot
+   --  still carries the generation-tagged handle captured at OPEN time.
+   function pendingChannelValid (P : PendingRequest) return Boolean is
+     (P.channelIdx in channels'Range
+      and then P.channelHandle /= Network_Channel_Handles.No_Handle
+      and then Network_Channel_Handles.Value
+        (channelHandles, Network_Channel_Handles.Channel_Index (P.channelIdx)) = P.channelHandle
+      and then channels (P.channelIdx).kind /= CHANNEL_NONE
+      and then channels (P.channelIdx).pid = P.sender);
 
    --  A deferred request's answer, the way it came (defined below).
    procedure answerError (P : PendingRequest; why : Unsigned_64 := 0);
@@ -2272,6 +2297,10 @@ package body Netstack_Service is
       --  PENDING_CONNECT so completePendingConnect picks it up)
       for i in pendingReqs'Range loop
          if i = match and then pendingReqs (i).kind = PENDING_OPEN then
+            if not pendingChannelValid (pendingReqs (i)) then
+               pendingReqs (i).kind := PENDING_NONE;
+               exit;
+            end if;
             declare
                chIdx   : constant Integer := pendingReqs (i).channelIdx;
                connIdx : Integer;
@@ -2709,6 +2738,14 @@ package body Netstack_Service is
    --  Caller has detached the backlog/channel before discarding the TCP slot.
    procedure discardConnection (Index : TCP_Slots.Connection_Index) is
    begin
+      --  No completion may act on this discarded connection or its channel.
+      for I in pendingReqs'Range loop
+         if pendingReqs (I).kind in PENDING_CONNECT | PENDING_OPEN
+           and then pendingReqs (I).connIdx = Integer (Index)
+         then
+            pendingReqs (I).kind := PENDING_NONE;
+         end if;
+      end loop;
       if tcpConns (Index).inUse and then tcpState (Index) in TCP_Connection.Synchronized_State then
          sendTCPSegment (tcpConns (Index), TCP_Wire.Flag_RST or TCP_Wire.Flag_ACK,
                          Unsigned_32 (tcpFlows (Index).E.C.Snd_Nxt),
@@ -2939,6 +2976,12 @@ package body Netstack_Service is
          if pendingReqs (i).kind = PENDING_CONNECT and
             pendingReqs (i).connIdx = connIdx
          then
+            if pendingReqs (i).channelIdx >= 0
+              and then not pendingChannelValid (pendingReqs (i))
+            then
+               pendingReqs (i).kind := PENDING_NONE;
+               exit;
+            end if;
             if pendingReqs (i).channelIdx >= 0 then
                --  Channel API: reply with channel handle
                answerOK (pendingReqs (i),
@@ -2960,9 +3003,11 @@ package body Netstack_Service is
             pendingReqs (i).connIdx = connIdx and
             pendingReqs (i).channelIdx >= 0
          then
-            answerOK (pendingReqs (i),
-                      Unsigned_64 (Network_Channel_Handles.Value
-                        (channelHandles, pendingReqs (i).channelIdx)));
+            if pendingChannelValid (pendingReqs (i)) then
+               answerOK (pendingReqs (i),
+                         Unsigned_64 (Network_Channel_Handles.Value
+                           (channelHandles, pendingReqs (i).channelIdx)));
+            end if;
             pendingReqs (i).kind := PENDING_NONE;
             exit;
          end if;
@@ -3018,15 +3063,21 @@ package body Netstack_Service is
              pendingReqs (i).kind = PENDING_OPEN) and
             pendingReqs (i).connIdx = connIdx
          then
-            answerError (pendingReqs (i));
-            --  A failed OPEN never delivered its handle. Return its buffer
-            --  acquisition and reservation here; the caller cannot SHUT it.
-            if pendingReqs (i).kind in PENDING_CONNECT | PENDING_OPEN and then
-              pendingReqs (i).channelIdx in channels'Range
+            if pendingReqs (i).channelIdx >= 0
+              and then not pendingChannelValid (pendingReqs (i))
             then
-               releaseChannel (pendingReqs (i).channelIdx);
+               pendingReqs (i).kind := PENDING_NONE;
+            else
+               answerError (pendingReqs (i));
+               --  A failed OPEN never delivered its handle. Return its buffer
+               --  acquisition and reservation here; the caller cannot SHUT it.
+               if pendingReqs (i).kind in PENDING_CONNECT | PENDING_OPEN and then
+                 pendingReqs (i).channelIdx in channels'Range
+               then
+                  releaseChannel (pendingReqs (i).channelIdx);
+               end if;
+               pendingReqs (i).kind := PENDING_NONE;
             end if;
-            pendingReqs (i).kind := PENDING_NONE;
          end if;
       end loop;
    end completePendingError;
@@ -4747,17 +4798,23 @@ package body Netstack_Service is
    --  addPending - store a pending request in the first free slot
    ---------------------------------------------------------------------------
    function addPending (req : PendingRequest) return Boolean is
+      Handle : constant Network_Channel_Handles.Handle :=
+        (if req.channelIdx in channels'Range
+         then Network_Channel_Handles.Value (channelHandles, Network_Channel_Handles.Channel_Index (req.channelIdx))
+         else Network_Channel_Handles.No_Handle);
    begin
       for i in pendingReqs'Range loop
          if pendingReqs (i).kind = PENDING_NONE and then curRoute.queue /= No_Queue then
             --  A queue entry: its answer goes to the queue, not a capability.
             pendingReqs (i) := req;
+            pendingReqs (i).channelHandle := Handle;
             pendingReqs (i).route := curRoute;
             return True;
          elsif pendingReqs (i).kind = PENDING_NONE and then curAsyncArena then
             --  Non-blocking OP_NET_OPEN: caller already received the handle;
             --  completion writes Status_At in the arena buffer and wakes.
             pendingReqs (i) := req;
+            pendingReqs (i).channelHandle := Handle;
             pendingReqs (i).asyncArena := True;
             return True;
          elsif pendingReqs (i).kind = PENDING_NONE then
@@ -4770,6 +4827,7 @@ package body Netstack_Service is
                   return False;
                end if;
                pendingReqs (i) := req;
+               pendingReqs (i).channelHandle := Handle;
                pendingReqs (i).replySlot := (Saved => True, Handle => Saved.Handle);
             end;
             return True;

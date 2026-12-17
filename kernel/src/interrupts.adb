@@ -42,7 +42,7 @@ package body Interrupts with
     --         isr10, isr11, isr12, isr13, isr14, isr16, isr17, isr18, isr19, 
     --         isr32, isr33, isr34, isr35, isr36, isr37, isr38, isr39, isr40,
     --         isr41, isr42, isr43, isr44, isr45, isr46, isr47,
-    --         isr127, isr128, isr255),
+    --         isr127, isr255),
     --         IDTState => (idt, idtp))
 is
 
@@ -420,9 +420,6 @@ is
                   (System.Null_Address, "panic interrupt RIP " & hex64 (Unsigned_64 (Util.addrToNum (frame.rip))));
                 printRegs (frame);
                 x86.halt;
-
-            when SYSCALL =>
-                print ("SYSCALL");
 
             when others =>
                 -- A user fault's addresses and registers are for the console
@@ -835,9 +832,6 @@ is
 
         -- Kernel Panic - don't want interrupts to happen here, because we're crashed.
         idt(127) := createIDTEntry(addrToNum(isr127'Address), False, GDT_OFFSET_KERNEL_CODE, DPL_KERNEL);
-
-        -- Syscall (old school, we use the actual syscall/sysret instructions in CuBit)
-        idt(128) := createIDTEntry(addrToNum(isr128'Address), True, GDT_OFFSET_KERNEL_CODE, DPL_USER);
 
         -- Reschedule IPI
         idt(249) := createIDTEntry(addrToNum(isr249'Address), False, GDT_OFFSET_KERNEL_CODE, DPL_KERNEL);

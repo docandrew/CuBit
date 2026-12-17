@@ -17,14 +17,38 @@ package HWKey_FIDO2 with SPARK_Mode => Off is
    --  Initialize FIPS 140-3 SPARKTLS.RBG self-tests.
    procedure Init_Crypto (OK : out Boolean);
 
-   --  Verify the user's FIDO2 PIN on the attached hardware security key
-   --  (CTAPHID.Init -> GetInfo -> ClientPIN v2/v1 -> immediate token wipe).
-   procedure Verify_PIN_Unlock
+   --  Enrolled FIDO2 unlock credential (credential ID, public key and the
+   --  last accepted signature counter) bound to a Watch Domain by hwkey_main.
+   type Unlock_Credential is record
+      Cred_ID      : P.Byte_256 := [others => 0];
+      Cred_ID_Len  : Natural range 0 .. P.Max_FIDO2_Cred_ID := 0;
+      Public_Key   : FIDO2.COSE_Key := FIDO2.Empty_COSE_Key;
+      Sign_Count   : Unsigned_32 := 0;
+   end record;
+
+   --  Enroll the first resident credential under RP_ID "cubit-os" after PIN
+   --  verification through CredentialManagement.  The returned SHA-256
+   --  fingerprint commits to the credential ID for policy binding.
+   procedure Enroll_Unlock_Credential
      (Send         : FIDO2.CTAPHID.Send_Report_Fn;
       Recv         : FIDO2.CTAPHID.Recv_Report_Fn;
       PIN          : String;
+      Credential   : out Unlock_Credential;
+      Fingerprint  : out P.Byte_32;
       Retries_Left : out Unsigned_64;
       Status_Code  : out Unsigned_64);
+
+   --  Verify the user's FIDO2 PIN and a fresh GetAssertion challenge against
+   --  the enrolled credential (UP+UV, rpIdHash, monotonic signCount and
+   --  signature), wiping the PIN token immediately.
+   procedure Verify_PIN_Unlock
+     (Send           : FIDO2.CTAPHID.Send_Report_Fn;
+      Recv           : FIDO2.CTAPHID.Recv_Report_Fn;
+      PIN            : String;
+      Credential     : Unlock_Credential;
+      New_Sign_Count : out Unsigned_32;
+      Retries_Left   : out Unsigned_64;
+      Status_Code    : out Unsigned_64);
 
    --  Enumerate discoverable/resident OpenSSH Ed25519 keys under RP_ID "ssh:".
    procedure List_SSH_Keys

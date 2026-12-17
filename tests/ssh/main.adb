@@ -492,6 +492,7 @@ procedure Main is
       Connect_Socket (Sock, Addr);
       Create_Selector (Selector);
 
+      SSH_Session.Set_Host_Name (S, Host);
       SSH_Session.Start (S);
       Flush_TX;
 
@@ -516,6 +517,9 @@ procedure Main is
             exit when Evt.Kind = SSH_Session.Evt_None;
 
             case Evt.Kind is
+               when SSH_Session.Evt_Need_Host_Key =>
+                  SSH_Session.Complete_Host_Key_Approval (S, True);
+
                when SSH_Session.Evt_Connected =>
                   Put_Line
                     ("  [SSH] Connected! KEX=" & S.Negotiated.KEX'Image &

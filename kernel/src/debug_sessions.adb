@@ -30,6 +30,9 @@ package body Debug_Sessions is
    ---------------------------------------------------------------------------
    -- The session table (Table_Lock)
    ---------------------------------------------------------------------------
+   View_Bitmap_Words : constant := View_Page_Ceiling / 64;
+   type Page_Bitmap is array (0 .. View_Bitmap_Words - 1) of Unsigned_64;
+
    type Session_State is record
       Live            : Boolean := False;
       -- A slot whose generation reached its last value is never reused, so
@@ -43,6 +46,8 @@ package body Debug_Sessions is
       Viewer_Identity : Unsigned_64 := 0;
       -- Pages of the slice that may hold a view (a bound for sweeps).
       View_High       : Natural range 0 .. View_Page_Ceiling := 0;
+      -- Pages actually mapped by Map_View in this session.
+      Mapped          : Page_Bitmap := [others => 0];
    end record;
 
    -- The frame tags are the kernel's (Stackframe) and the ABI's alike.
@@ -58,6 +63,35 @@ package body Debug_Sessions is
    -- the TLB round (Table_Lock serializes every user of this buffer).
    Retiring : array (0 .. Map_Pages_Ceiling - 1) of Virtmem.PhysAddress :=
      [others => 0];
+
+   function Page_Bit (Page : Natural) return Unsigned_64 is
+     (Shift_Left (Unsigned_64'(1), Page mod 64));
+
+   procedure Mark_View_Page (S : Session_Index; Page : Natural) is
+   begin
+      Sessions (S).Mapped (Page / 64) :=
+        Sessions (S).Mapped (Page / 64) or Page_Bit (Page);
+   end Mark_View_Page;
+
+   procedure Clear_View_Page (S : Session_Index; Page : Natural) is
+   begin
+      Sessions (S).Mapped (Page / 64) :=
+        Sessions (S).Mapped (Page / 64) and not Page_Bit (Page);
+   end Clear_View_Page;
+
+   function View_Page_Mapped (S : Session_Index; Page : Natural) return Boolean is
+     ((Sessions (S).Mapped (Page / 64) and Page_Bit (Page)) /= 0);
+
+   procedure Release_View_Pins (Count : Natural) is
+      OK : Boolean;
+   begin
+      for I in 0 .. Count - 1 loop
+         BuddyAllocator.unpinFrame (Retiring (I), OK);
+         if not OK then
+            raise Program_Error with "Debug view lost its pin";
+         end if;
+      end loop;
+   end Release_View_Pins;
 
    function Cap_Type (K : Debug_Kind) return Caps.CapabilityType is
      (case K is
@@ -194,28 +228,36 @@ package body Debug_Sessions is
    -- Remove Viewer's view pages in [First, First + Pages * Page_Bytes)
    -- (Pages <= Map_Pages_Ceiling): clear them, one TLB round, then unpin.
    procedure Remove_Batch
-     (Viewer : Process.ProcessID; First : Unsigned_64; Pages : Natural;
-      Removed : out Natural)
+     (Viewer : Process.ProcessID; S : Session_Index; First : Unsigned_64;
+      Pages : Natural; Removed : out Natural)
    is
       Physical : Virtmem.PhysAddress;
       OK : Boolean;
+      Base_Page : constant Natural :=
+        Natural ((First - Slice_Base (S)) / Page_Bytes);
    begin
       Removed := 0;
       Process.lockAddressSpace (Viewer);
       for Page in 0 .. Pages - 1 loop
          declare
+            Page_Index : constant Natural := Base_Page + Page;
             View : constant Unsigned_64 := First + Unsigned_64 (Page) * Page_Bytes;
          begin
-            Physical := Mapped_At (Viewer, View);
-            if Physical /= 0 then
-               Virtmem.unmapPage
-                 (Integer_Address (View),
-                  Process.addrtab (Process.proctab (Viewer).pgTable), OK);
-               if not OK then
-                  raise Program_Error with "Debug view could not be removed";
+            if Page_Index < View_Page_Ceiling
+              and then View_Page_Mapped (S, Page_Index)
+            then
+               Physical := Mapped_At (Viewer, View);
+               Clear_View_Page (S, Page_Index);
+               if Physical /= 0 then
+                  Virtmem.unmapPage
+                    (Integer_Address (View),
+                     Process.addrtab (Process.proctab (Viewer).pgTable), OK);
+                  if not OK then
+                     raise Program_Error with "Debug view could not be removed";
+                  end if;
+                  Retiring (Removed) := Physical;
+                  Removed := Removed + 1;
                end if;
-               Retiring (Removed) := Physical;
-               Removed := Removed + 1;
             end if;
          end;
       end loop;
@@ -224,12 +266,7 @@ package body Debug_Sessions is
          -- No pin release (hence no allocator reuse) before every CPU,
          -- including the viewer's other threads, dropped the entries.
          TLB_Shootdown.Invalidate_All;
-         for I in 0 .. Removed - 1 loop
-            BuddyAllocator.unpinFrame (Retiring (I), OK);
-            if not OK then
-               raise Program_Error with "Debug view lost its pin";
-            end if;
-         end loop;
+         Release_View_Pins (Removed);
       end if;
    end Remove_Batch;
 
@@ -255,7 +292,7 @@ package body Debug_Sessions is
                     Natural'Min (Map_Pages_Ceiling, Session.View_High - Done_Pages);
                begin
                   Remove_Batch
-                    (Session.Viewer,
+                    (Session.Viewer, S,
                      Slice_Base (S) + Unsigned_64 (Done_Pages) * Page_Bytes,
                      Batch, Removed);
                   Done_Pages := Done_Pages + Batch;
@@ -269,6 +306,7 @@ package body Debug_Sessions is
       Session.Viewer := Process.NO_PROCESS;
       Session.Viewer_Identity := 0;
       Session.View_High := 0;
+      Session.Mapped := [others => 0];
       if Session.Generation = Caps.Generation'Last then
          Session.Exhausted := True;
       else
@@ -589,6 +627,7 @@ package body Debug_Sessions is
                   Sessions (S).Viewer := Process.NO_PROCESS;
                   Sessions (S).Viewer_Identity := 0;
                   Sessions (S).View_High := 0;
+                  Sessions (S).Mapped := [others => 0];
                   Slot := S;
                   Generation := Sessions (S).Generation;
                   exit;
@@ -724,7 +763,7 @@ package body Debug_Sessions is
                            declare
                               Removed : Natural;
                            begin
-                              Remove_Batch (Caller, First_View, Natural (Pages), Removed);
+                              Remove_Batch (Caller, S, First_View, Natural (Pages), Removed);
                               W1 := Unsigned_64 (Removed);
                            end;
                         end if;
@@ -750,6 +789,7 @@ package body Debug_Sessions is
                                 (Caller, Session.Target, Request.words (0) + I * Page_Bytes,
                                  First_View + I * Page_Bytes, Refusal, Occupied_Page);
                               exit when Refusal /= None or else Occupied_Page;
+                              Mark_View_Page (S, Base_Page + Natural (I));
                               W1 := W1 + 1;
                            end loop;
                            W2 := Unsigned_64 (Map_Refusal'Enum_Rep (Refusal));

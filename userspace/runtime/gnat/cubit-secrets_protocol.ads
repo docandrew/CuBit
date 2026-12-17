@@ -57,6 +57,11 @@ package CuBit.Secrets_Protocol with Pure, SPARK_Mode is
    Init_Builder_Key_Operation  : constant Unsigned_32 := 16#0D28#;
    Get_Builder_Certs_Operation : constant Unsigned_32 := 16#0D29#;
    Sign_Program_Operation      : constant Unsigned_32 := 16#0D2A#;
+   --  Kernel-badged authority tag for the builder administration endpoint.
+   --  procmgr badges only the trusted local signing callers (desktop.svc and
+   --  ccl-build) with this tag; an ordinary secrets endpoint cannot invoke
+   --  Init/Get/Sign/Enroll builder operations.
+   Builder_Authority_Tag       : constant Unsigned_64 := 16#5343_4252#;
 
    --  CTX-002.2 3-tier Safe Deposit Box inspection & multi-keyslot management:
    Vault_Info_Operation    : constant Unsigned_32 := 16#0D2B#;

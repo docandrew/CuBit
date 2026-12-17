@@ -114,13 +114,8 @@ is
             highBits   : constant Unsigned_64 := Shift_Right (tssAddrNum, 32);
             lowBits    : Segment.Descriptor;
         begin
-            -- not sure if this is true for 64-bit TSS, but in 32-bit TSS,
-            -- 0x67 is the minimum limit
-            if Segment.TaskSwitchSegment'Size > 16#67# then
-                lowBits.limit_0_15 := Segment.TaskSwitchSegment'Size / 8;
-            else
-                lowBits.limit_0_15 := 16#67#;
-            end if;
+            -- Limit is the last valid byte offset (size in bytes - 1).
+            lowBits.limit_0_15 := (Segment.TaskSwitchSegment'Size / 8) - 1;
 
             lowBits.base_0_15   :=
                 Unsigned_16(tssAddrNum and 16#FFFF#);
@@ -132,7 +127,7 @@ is
             -- This just happens to have the same type (9) as 64-bit TSS
             lowBits.typeField   := Segment.CODE_EXECUTE_ONLY_ACCESSED;
 
-            lowBits.dpl         := x86.DPL_USER;
+            lowBits.dpl         := x86.DPL_KERNEL;
             lowBits.present     := True;
 
             cpuData.gdt(GDT_SEGMENT_TSS_0)  := lowBits;
@@ -142,7 +137,7 @@ is
         cpuData.gdt(GDT_SEGMENT_UNUSED) := toSegmentDescriptor(0);
 
         cpuData.gdtPointer.base     := Util.addrToNum(gdtAddr);
-        cpuData.gdtPointer.limit    := (cpuData'Size / 8) - 1;
+        cpuData.gdtPointer.limit    := (cpuData.gdt'Size / 8) - 1;
 
         -- Set this GDT active for this CPU
         x86.lgdt (gdtPointerAddr);
@@ -179,8 +174,9 @@ is
         -- renderers until the CPU has switched to the kernel direct mapping.
         x86.wrmsr (x86.MSRs.LSTAR, Util.addrToNum(syscallEntryPoint'Address));
 
-        -- Compatibility-mode not supported (CSTAR), but we'll load it anyway
-        x86.wrmsr (x86.MSRs.CSTAR, Util.addrToNum(syscallEntryPoint'Address));
+        -- Compatibility-mode and legacy SYSENTER are not supported.
+        x86.wrmsr (x86.MSRs.CSTAR, 0);
+        x86.wrmsr (x86.MSRs.SYSENTER_CS, 0);
 
         x86.wrmsr (x86.MSRs.FMASK, x86.SYSCALL_ENTRY_FLAGS_MASK);
 

@@ -81,6 +81,24 @@ package body VMX_Run with SPARK_Mode => Off is
              Clobber => "cc, memory", Volatile => True);
     end INVVPID;
 
+    type INVEPT_Descriptor is record
+        EPT_Pointer : Unsigned_64 := 0;
+        Reserved    : Unsigned_64 := 0;
+    end record;
+    Single_Context_EPT : constant Unsigned_64 := 1;
+    All_Context_EPT    : constant Unsigned_64 := 2;
+
+    procedure INVEPT (EPTP : Unsigned_64; All_Contexts : Boolean := False) is
+        D : aliased constant INVEPT_Descriptor := (EPT_Pointer => EPTP, Reserved => 0);
+        Kind : constant Unsigned_64 :=
+          (if All_Contexts or else EPTP = 0 then All_Context_EPT else Single_Context_EPT);
+    begin
+        Asm ("invept %1, %0",
+             Inputs => [Unsigned_64'Asm_Input ("r", Kind),
+                        INVEPT_Descriptor'Asm_Input ("m", D)],
+             Clobber => "cc, memory", Volatile => True);
+    end INVEPT;
+
     function cubitVmxRun (Unused : Unsigned_64; GPRs, RAX_Slot, Spec_Ctrl : System.Address)
       return Unsigned_64
       with Import, Convention => C, External_Name => "cubitVmxRun";
@@ -205,6 +223,39 @@ package body VMX_Run with SPARK_Mode => Off is
     ---------------------------------------------------------------------------
     subtype CPU_Number is Natural range 0 .. Config.MAX_CPUS - 1;
     VMXON_Regions : array (CPU_Number) of Virtmem.PhysAddress := [others => 0];
+    type CPU_U64_Array is array (CPU_Number) of Unsigned_64 with Atomic_Components;
+    EPT_Flush_Requested : CPU_U64_Array := [others => 0];
+    EPT_Flush_Completed : CPU_U64_Array := [others => 0];
+    EPT_Flush_Target    : CPU_U64_Array := [others => 0];
+
+    procedure Request_EPT_Flush (CPU : Natural; EPTP : Unsigned_64) is
+        Target : constant Unsigned_64 :=
+          (if EPTP /= 0 and then (EPTP and 16#FFF#) = 0
+           then EPTP or EPTP_Write_Back_Walk_4
+           else EPTP);
+    begin
+        if CPU > CPU_Number'Last then
+            return;
+        end if;
+        EPT_Flush_Target (CPU) := Target;
+        Asm ("mfence", Volatile => True, Clobber => "memory");
+        EPT_Flush_Requested (CPU) := EPT_Flush_Requested (CPU) + 1;
+    end Request_EPT_Flush;
+
+    procedure Service_EPT_Flush (CPU : Natural) is
+        Required : Unsigned_64;
+    begin
+        if CPU > CPU_Number'Last then
+            return;
+        end if;
+        Required := EPT_Flush_Requested (CPU);
+        if EPT_Flush_Completed (CPU) /= Required then
+            if VMXON_Regions (CPU) /= 0 then
+                INVEPT (EPT_Flush_Target (CPU), All_Contexts => False);
+            end if;
+            EPT_Flush_Completed (CPU) := Required;
+        end if;
+    end Service_EPT_Flush;
     IO_A, IO_B, MSR_Map, MSR_Map_Pass : Unsigned_64 := 0;
     Revision : Unsigned_32 := 0;
 
@@ -269,10 +320,11 @@ package body VMX_Run with SPARK_Mode => Off is
         if CPU > CPU_Number'Last or else VMXON_Regions (CPU) = 0 then
             return;
         end if;
-        VMXOFF;
-        x86.setCR4 (Read_CR (4) and not CR4_VMXE);
         Region_Phys := VMXON_Regions (CPU);
         VMXON_Regions (CPU) := 0;
+        Asm ("mfence", Volatile => True, Clobber => "memory");
+        VMXOFF;
+        x86.setCR4 (Read_CR (4) and not CR4_VMXE);
     end Disable_This_CPU;
 
     function VMXON_Region (CPU : Natural) return Virtmem.PhysAddress is

@@ -41,6 +41,7 @@ with Boot_Generations;
 with System_Snapshots.Reading;
 with Storehouse.Hashing;
 with CuBit.Signed_Admission;
+with CuBit.Signed_Admission.Certificates;
 with CuBit.Signed_Admission.Decisions;
 with CuBit.Signed_Admission.Envelopes;
 with CuBit.Signed_Admission.Trust_Lists;
@@ -405,6 +406,11 @@ procedure main is
    --  (docs/ccl-launch-parameters.md), as written; empty for every other
    --  launch (OP_LAUNCH), which cannot give typed parameters.
    pendingParameters : CCL.Configurations.Value_Text;
+   --  U-01: When launching a boot-pinned or live-switched service program,
+   --  Spawn_Attempt verifies the exact SHA-256 digest of the final imageBuf
+   --  bytes read from disk (closing manifest-fingerprint / pin-hash TOCTOU).
+   hasPendingExpectedDigest : Boolean := False;
+   pendingExpectedDigest    : Storehouse.Digest := [others => 0];
    package CMOS_Wire renames ACPI_CMOS_Handover_Protocol;
    package CMOS_Windows renames ACPI_CMOS_Manifest_Windows;
    use type CMOS_Windows.Selection_Status, CMOS_Windows.Window_Kind;
@@ -4567,6 +4573,15 @@ procedure main is
       return "Unknown";
    end Domain_Label_Of;
 
+   --  Verify the program bytes currently loaded in imageBuf (0 .. Bytes_Len - 1).
+   procedure verifyProgramInBuffer
+     (Bytes_Len   : Unsigned_64;
+      Is_Service  : Boolean;
+      Verdict     : out CuBit.Service_Replacement.Signature_Verdict;
+      Sig_Failure : out CuBit.Launch_Arguments.Launch_Failure;
+      Detail_Text : out String;
+      Detail_Len  : out Natural);
+
    function Spawn_Attempt
      (Force_Software : Boolean;
       Prior_Incarnation : Process_ID;
@@ -4600,6 +4615,12 @@ procedure main is
       package AHA renames CuBit.ACPI_Hardware_Authority;
       package LA renames CuBit.Launch_Arguments;
       use type SB.Mint_Outcome, ST.Capability_Kind;
+      use type CuBit.Service_Replacement.Signature_Verdict;
+      Sig_Verdict   : CuBit.Service_Replacement.Signature_Verdict :=
+        CuBit.Service_Replacement.Signature_Invalid;
+      Sig_Fail      : LA.Launch_Failure := LA.Signature_Tampered;
+      Sig_Detail    : String (1 .. 128) := [others => ' '];
+      Sig_Len       : Natural := 0;
       elfSize       : Unsigned_64;
       newPID        : Process_ID := No_Process;
       --  What SPAWN gave procmgr for the child.
@@ -5047,6 +5068,11 @@ procedure main is
          --  An ACPI client: its one client role, the observer badge.
          isACPI : constant Boolean := Role = DRIVER_ACPI;
          isDisplayCapture : constant Boolean := Role = CuBit.Display_Capture.Service_Role;
+         Builder_Secrets : constant Boolean :=
+           Role = CuBit.Secrets_Protocol.Service_Role
+           and then pkgIdLen > 0
+           and then (pkgId (1 .. pkgIdLen) = "com.cubit.desktop"
+                     or else pkgId (1 .. pkgIdLen) = "com.cubit.ccl-build");
          --  The role whose service answers this one.
          Provider_Role : constant Unsigned_64 := Provider_Role_Of (Role);
          Kept : constant H.Rights := Manifest_Rights (Unsigned_64 (R.Rights));
@@ -5277,6 +5303,9 @@ procedure main is
                   return;
                end if;
             end;
+         end if;
+         if Builder_Secrets and then Issued_Tag = 0 then
+            Issued_Tag := CuBit.Secrets_Protocol.Builder_Authority_Tag;
          end if;
          Install ((if Issued_Tag /= 0 then Badged (Service, Kept, Issued_Tag)
                    else Copy (Service, Kept)), Handle, Outcome);
@@ -6422,6 +6451,41 @@ procedure main is
          debugPrint ("procmgr: file read failed" & LF);
          Failure := LA.Executable_Not_Found;
          return No_Process;
+      end if;
+
+      --  Verify the exact bytes just read into imageBuf, immediately before
+      --  they are parsed and spawned: no second filesystem read can replace
+      --  the verified image (U-01).
+      verifyProgramInBuffer
+        (elfSize, Is_Service => systemStartup, Verdict => Sig_Verdict,
+         Sig_Failure => Sig_Fail, Detail_Text => Sig_Detail, Detail_Len => Sig_Len);
+      if Sig_Verdict /= CuBit.Service_Replacement.Signed_Valid then
+         if Sig_Fail in LA.Startup_Table_Missing | LA.Startup_Table_Invalid | LA.Manifest_Refused then
+            Warnings.Warn ("procmgr: launch of " & name & " refused: unreadable capability manifest (" &
+                           Sig_Detail (1 .. Sig_Len) & ")");
+         else
+            Warnings.Warn ("procmgr: launch of " & name & " refused by SIGN-001: " &
+                           Sig_Detail (1 .. Sig_Len));
+         end if;
+         Failure := Sig_Fail;
+         return No_Process;
+      end if;
+
+      if hasPendingExpectedDigest then
+         declare
+            use type Storehouse.Digest;
+            Bytes : constant Storehouse.Byte_Array (1 .. Natural (elfSize))
+              with Import, Address => imageBuf;
+         begin
+            if elfSize > Unsigned_64 (Natural'Last / 4)
+              or else Storehouse.Hashing.Of_Bytes (Bytes) /= pendingExpectedDigest
+            then
+               Warnings.Warn ("procmgr: launch of " & name &
+                              " refused: image digest changed since admission (TOCTOU)");
+               Failure := LA.Signature_Tampered;
+               return No_Process;
+            end if;
+         end;
       end if;
 
       debugPrint ("procmgr: read ");
@@ -8818,15 +8882,13 @@ procedure main is
    --  first, and the block is validated in procmgr's copy; arguments are
    --  data and never change what authority the child receives.
    ---------------------------------------------------------------------------
-   --  Forward declarations for SIGN-001 verification on staged launches.
-   procedure loadTrustList;
-   procedure verifyProgramInBuffer
-     (Bytes_Len   : Unsigned_64;
-      Is_Service  : Boolean;
-      Verdict     : out CuBit.Service_Replacement.Signature_Verdict;
-      Sig_Failure : out CuBit.Launch_Arguments.Launch_Failure;
-      Detail_Text : out String;
-      Detail_Len  : out Natural);
+   procedure loadImageTrustList;
+   procedure loadEnrolledBuilders;
+   procedure loadTrustList is
+   begin
+      loadImageTrustList;
+      loadEnrolledBuilders;
+   end loadTrustList;
 
    procedure handleLaunch (sender : Process_ID; msg : Message) is
       package LA renames CuBit.Launch_Arguments;
@@ -9610,8 +9672,10 @@ procedure main is
    --  and the one switch in progress.
    Maximum_Program_Bytes : constant := CuBit.Service_Replacement.Maximum_Program_Bytes;
    type Program_Text is record
-      Length : Natural range 0 .. Maximum_Program_Bytes := 0;
-      Data   : String (1 .. Maximum_Program_Bytes) := [others => ' '];
+      Length     : Natural range 0 .. Maximum_Program_Bytes := 0;
+      Data       : String (1 .. Maximum_Program_Bytes) := [others => ' '];
+      Has_Digest : Boolean := False;
+      Digest     : Storehouse.Digest := [others => 0];
    end record;
    Plan_Programs : array (Plan_Entry) of Program_Text;
    Switch : Service_Switches.Switch;
@@ -9661,7 +9725,12 @@ procedure main is
    --  the program to start for it (empty: the entry's current one, its
    --  switched program or else its image's).
    procedure launchPlanEntry
-     (Number : Positive; mayWait : Boolean; Waits : out Awaited_Access; Program : String := "")
+     (Number          : Positive;
+      mayWait         : Boolean;
+      Waits           : out Awaited_Access;
+      Program         : String := "";
+      Has_Expected    : Boolean := False;
+      Expected_Digest : Storehouse.Digest := [others => 0])
    is
       use CCL.Configurations;
       Item : Launch_Entry renames Startup_Plan.Plan.Launches (Number);
@@ -9681,6 +9750,16 @@ procedure main is
       printDec (Unsigned_32 (Number));
       debugPrint ("/" & Unsigned_32'Image (Unsigned_32 (Startup_Plan.Plan.Launch_Count)) & ": " & Name & LF);
       pendingParameters := Item.Arguments;
+      if Program'Length > 0 then
+         hasPendingExpectedDigest := Has_Expected;
+         pendingExpectedDigest    := Expected_Digest;
+      elsif Plan_Programs (Number).Length > 0 and then Plan_Programs (Number).Has_Digest then
+         hasPendingExpectedDigest := True;
+         pendingExpectedDigest    := Plan_Programs (Number).Digest;
+      else
+         hasPendingExpectedDigest := False;
+         pendingExpectedDigest    := [others => 0];
+      end if;
       PID := spawnByName
         (Name, systemStartup => True, startupRole => Item.Role,
          approveRender => Render_Granted (Item, Name),
@@ -9700,6 +9779,8 @@ procedure main is
          mayWait => mayWait, Waits => Waits,
          Failure => Failure);
       pendingParameters := (others => <>);
+      hasPendingExpectedDigest := False;
+      pendingExpectedDigest    := [others => 0];
       if Waits /= null then
          debugPrint ("procmgr: init launch waits: " & Name & LF);
       elsif PID = No_Process then
@@ -10242,13 +10323,15 @@ procedure main is
          end if;
       end End_Process;
 
-      procedure Start (Program : String) is
+      procedure Start (Target : Program_Text) is
          Waits : Awaited_Access;
          Role : Service_Role;
          pragma Warnings (Off, Role);   --  only whether it has one matters here
          Must : Boolean;
       begin
-         launchPlanEntry (Number, False, Waits, Program);
+         launchPlanEntry
+           (Number, False, Waits, Program_Or_Image (Target),
+            Has_Expected => Target.Has_Digest, Expected_Digest => Target.Digest);
          if Waits /= null then
             Free (Waits);
          end if;
@@ -10381,11 +10464,11 @@ procedure main is
                Warnings.Inform ("procmgr: switch " & Entry_Name & ": starting " &
                                 Program_Or_Image (Switch_Program) & " as the entry; health window" &
                                 Unsigned_64'Image (Switch.Health) & " ms");
-               Start (Program_Or_Image (Switch_Program));
+               Start (Switch_Program);
             when SS.Start_Previous =>
                Warnings.Warn ("procmgr: switch " & Entry_Name & ": " & Failure_Text (Switch.Failure) &
                               "; starting the program before again: " & Program_Or_Image (Switch_Previous));
-               Start (Program_Or_Image (Switch_Previous));
+               Start (Switch_Previous);
             when SS.Answer =>
                declare
                   Reply : Message := NULL_MESSAGE;
@@ -10505,7 +10588,7 @@ procedure main is
    ---------------------------------------------------------------------------
    --  SIGN-001 runtime trust-list loader and verifier (SNAP-001.2 / BOOT-001.11)
    ---------------------------------------------------------------------------
-   procedure loadTrustList is
+   procedure loadImageTrustList is
       use type SATL.Decode_Status;
       Size : Unsigned_64;
       Status : SATL.Decode_Status;
@@ -10539,8 +10622,19 @@ procedure main is
       Warnings.Inform ("procmgr: SIGN-001 trust-list loaded:" &
                        Natural'Image (Trust_List.Anchor_Count) & " anchor(s)," &
                        Natural'Image (Trust_List.Prefix_Count) & " prefix(es)");
+   end loadImageTrustList;
 
-      --  Optionally merge device-local enrolled builder CAs if present on @system.
+   procedure loadEnrolledBuilders is
+      use type SATL.Decode_Status;
+      Size : Unsigned_64;
+   begin
+      if Trust_List = null then
+         return;
+      end if;
+      --  Enrolled trust anchors on @system/trust are merged only after
+      --  init.ccl has been verified strictly against the read-only image
+      --  trust list, and use the exact same Trust_Store admission path as
+      --  image anchors once their CA certificate profile is validated.
       Size := readFileFromFS (Enrolled_Trust_Path, Boot_Read_Deadline_Ms);
       if Size > 0 and then Size <= Unsigned_64 (SATL.Max_Trust_List_Bytes) then
          declare
@@ -10564,15 +10658,21 @@ procedure main is
                         then Extra.Prefixes (Item.First_Prefix)
                         else (Length => 0, Data => [others => ' ']));
                   begin
-                     SATL.Add_Anchor
-                       (Trust_List.all, Item.Kind, Item.Ceiling,
-                        Item.DER (0 .. Item.Length - 1), Pfx, Added);
+                     if Item.Length in SA.Certificate_Length
+                       and then Pfx.Length > 0
+                       and then SA.Certificates.Profile_Holds
+                         (Item.DER (0 .. Item.Length - 1), SA.Certificates.Anchor_Role)
+                     then
+                        SATL.Add_Anchor
+                          (Trust_List.all, Item.Kind, Item.Ceiling,
+                           Item.DER (0 .. Item.Length - 1), Pfx, Added);
+                     end if;
                      if Added then
                         Added_Count := Added_Count + 1;
                      end if;
                   end;
                end loop;
-               Warnings.Inform ("procmgr: SIGN-001 enrolled builders merged:" &
+               Warnings.Inform ("procmgr: SIGN-001 enrolled trust anchors merged:" &
                                 Natural'Image (Added_Count) & " anchor(s)");
             else
                Warnings.Warn ("procmgr: ignoring invalid enrolled trust-list at " &
@@ -10582,7 +10682,8 @@ procedure main is
             Release_Extra (Extra);
          end;
       end if;
-   end loadTrustList;
+   end loadEnrolledBuilders;
+
 
    function requestedAuthorityOf
      (View : Manifest_View; Is_Service : Boolean) return SA.Requested_Authority
@@ -10706,12 +10807,22 @@ procedure main is
             begin
                parseIdSection (Bytes_Len, Pkg_Id, Pkg_Len, App_Name, App_Len);
                readManifest (Bytes_Len, View, Reading);
-               if Reading in Manifest_Malformed
-                 or else Pkg_Len = 0
-                 or else Pkg_Len > SA.Max_Identity_Length
-               then
+               if Reading in Manifest_Malformed then
                   Verdict := SR.Signature_Invalid;
-                  Set_Detail ("manifest identity/caps invalid after signature verify");
+                  Sig_Failure :=
+                    (case Reading is
+                       when Startup_Table_Missing =>
+                         CuBit.Launch_Arguments.Startup_Table_Missing,
+                       when Startup_Table_Invalid | Requests_Disagree =>
+                         CuBit.Launch_Arguments.Startup_Table_Invalid,
+                       when others =>
+                         CuBit.Launch_Arguments.Manifest_Refused);
+                  Set_Detail (Manifest_Reading'Image (Reading));
+                  return;
+               end if;
+               if Pkg_Len = 0 or else Pkg_Len > SA.Max_Identity_Length then
+                  Verdict := SR.Signature_Invalid;
+                  Set_Detail ("manifest identity missing/invalid after signature verify");
                   return;
                end if;
                Id_Text.Length := Pkg_Len;
@@ -12366,6 +12477,8 @@ procedure main is
             Program_Readable : Boolean := False;
             Sig_Detail : String (1 .. 128) := [others => ' '];
             Sig_Detail_Len : Natural := 0;
+            Has_Switch_Digest : Boolean := False;
+            Switch_Digest : Storehouse.Digest := [others => 0];
             Pre_OK : constant Boolean :=
               Facts.Entry_Known
               and then (Stage or else Facts.Entry_Replaceable)
@@ -12401,10 +12514,14 @@ procedure main is
                     (1 .. Manifest_Fingerprints.Maximum_Fingerprint_Bytes);
                   declare
                      use type Manifest_Fingerprints.Reading;
+                     Bytes : constant Storehouse.Byte_Array (1 .. Natural (Target_Size))
+                       with Import, Address => imageBuf;
                      Elf : Manifest_Fingerprints.Bytes (1 .. Natural (Target_Size))
                        with Import, Address => imageBuf;
                      MF_Res : Manifest_Fingerprints.Reading;
                   begin
+                     Switch_Digest := Storehouse.Hashing.Of_Bytes (Bytes);
+                     Has_Switch_Digest := True;
                      Manifest_Fingerprints.Fingerprint (Elf, Program_Print.all, Program_Length, MF_Res);
                      Program_Readable := MF_Res = Manifest_Fingerprints.Read;
                   end;
@@ -12471,6 +12588,8 @@ procedure main is
                Switch_Program := (others => <>);
                Switch_Program.Length := Program'Length;
                Switch_Program.Data (1 .. Program'Length) := Program;
+               Switch_Program.Has_Digest := Has_Switch_Digest;
+               Switch_Program.Digest := Switch_Digest;
                Switch_Previous := Plan_Programs (Number);
                Warnings.Inform ("procmgr: switch " & Service & " to " &
                                 (if Program'Length = 0 then "its image's program" else Program) &
@@ -12653,6 +12772,8 @@ procedure main is
                Plan_Programs (Number_Of_Entry) := (others => <>);
                Plan_Programs (Number_Of_Entry).Length := Program'Length;
                Plan_Programs (Number_Of_Entry).Data (1 .. Program'Length) := Program;
+               Plan_Programs (Number_Of_Entry).Has_Digest := True;
+               Plan_Programs (Number_Of_Entry).Digest := Storehouse.Digest (G.Pins (P).Program);
                Warnings.Inform ("procmgr: " & Generation_Text & ": " & Service & " runs " & Program &
                                 " (pinned; manifest and SIGN-001 verified)");
                debugPrint ("procmgr: generation pin applied: " & Service & LF);
@@ -15976,11 +16097,12 @@ begin
    declare
       Compiled : Boolean;
    begin
-      --  Load the image's SIGN-001 trust list first so init.ccl itself can be
-      --  cryptographically verified before applying startup approvals (BOOT-001.11).
-      loadTrustList;
+      --  Verify init.ccl strictly against the read-only image trust list;
+      --  device-local enrolled builders are merged only after that check.
+      loadImageTrustList;
       processInitCCL (Compiled);
       if Compiled then
+         loadEnrolledBuilders;
          --  The current system generation's pins, before anything starts.
          applyCurrentGeneration;
          startPlan;

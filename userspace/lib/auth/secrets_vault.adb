@@ -953,10 +953,8 @@ package body Secrets_Vault with SPARK_Mode => On is
            and then Stored
            and then not Use_Revoked
            and then Claims_Satisfied (Caller)
-           and then (if Caller.Is_System then
-                        Holder_Role /= 0 and then Caller_Matches_Holder
-                     else
-                        Holder_Role = 0 or else Caller_Matches_Holder));
+           and then Holder_Role /= 0
+           and then Caller_Matches_Holder);
    end Request_Use_Permit;
 
 end Secrets_Vault;

@@ -277,9 +277,18 @@ package body Desktop_Agent_Consent with SPARK_Mode => Off is
                   end if;
                end;
 
-               if not (State in ACP.Active | ACP.Paused_Frozen and then Cert_FP = In_FP
-                       and then not Is_Expired (Now_Ms))
-               then
+               if State in ACP.Active | ACP.Paused_Frozen then
+                  --  An active session belongs to one certified (FP, name)
+                  --  pair. Matching both resumes it; any other request is
+                  --  refused without wiping the active session.
+                  if not (Cert_FP = In_FP and then In_Len = Name_Len
+                          and then In_Name (1 .. In_Len) = Name_Buf (1 .. Name_Len)
+                          and then not Is_Expired (Now_Ms))
+                  then
+                     Desktop_Logs.Write ("desktop: refused agent consent request: active session belongs to another peer" & ASCII.LF);
+                     Reply := Err_Reply; return;
+                  end if;
+               else
                   if Minted_Domain /= DI.No_Domain then Wipe; end if;
                   Session_Counter := Session_Counter + 1;
                   Current_Session := Session_Counter;

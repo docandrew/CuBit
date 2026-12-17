@@ -20,7 +20,7 @@ package body Process.Owned_Memory is
    -- the upper part of a decommit's middle cut. Quarantined: a page-table
    -- retirement failed part way; the run keeps its frames (and the frame
    -- list keeps them for process exit) and is never retried piecemeal.
-   type Phase is (Empty, Building, Live, Quarantined);
+   type Phase is (Empty, Building, Live, Releasing, Quarantined);
    -- A Region is reserved address space (no RAM). A Run is a committed,
    -- page-backed part of one region: Count pages from Base, whose frames
    -- are consecutive in the owner's frame list, the highest page first
@@ -35,6 +35,7 @@ package body Process.Owned_Memory is
       Parent : Natural range 0 .. Slot'Last := 0;    -- a run's region
       Owner : ProcessID := NO_PROCESS;
       Generation : Capabilities.Generation := 0;
+      Region_ID : Unsigned_64 := 0;
       Base, Bytes : Unsigned_64 := 0;                -- a run's Bytes: Count pages
       Count : Natural := 0;
       First_Node, Last_Node : FrameLists.NodePtr := null;
@@ -51,6 +52,12 @@ package body Process.Owned_Memory is
    function Entries (PID : ProcessID; Index : Slot) return Records.Reference is
      (Records.Get (Tables(PID), Index));
    Registry_Lock : Spinlocks.Spinlock;
+   Next_Region_ID : Unsigned_64 := 0;
+   function New_Region_ID return Unsigned_64 is
+   begin
+      Next_Region_ID := Next_Region_ID + 1;
+      return Next_Region_ID;
+   end New_Region_ID;
    procedure Lock is
    begin Spinlocks.enterCriticalSection (Registry_Lock); end Lock;
    procedure Unlock is
@@ -150,7 +157,9 @@ package body Process.Owned_Memory is
       procedure Unmap (Page_Index : Natural; OK : out Boolean) is
       begin
          if Unmapped then
-            OK := True;
+            OK := Virtmem.tableWalk
+              (Integer_Address (Drop_Base) + Integer_Address (Page_Index) * 4096,
+               addrtab(proctab(PID).pgTable)) = 0;
             return;
          end if;
          Virtmem.unmapPage (Integer_Address (Drop_Base) + Integer_Address (Page_Index) * 4096,
@@ -213,7 +222,7 @@ package body Process.Owned_Memory is
          if Cut.Upper > 0 then
             Entries(PID, Spare).Value.all :=
               (Status => Live, Kind => Run, Parent => Item.Parent, Owner => Item.Owner,
-               Generation => Item.Generation, Base => Upper_Base,
+               Generation => Item.Generation, Region_ID => New_Region_ID, Base => Upper_Base,
                Bytes => Bytes_Of (Cut.Upper), Count => Cut.Upper,
                First_Node => Highest, Last_Node => Upper_Last);
          end if;
@@ -304,8 +313,8 @@ package body Process.Owned_Memory is
          if Candidate /= 0 then
             Records.Insert (Tables(PID), Candidate,
               (Status => Live, Kind => Region, Owner => PID,
-               Generation => generationOf (PID), Base => Candidate, Bytes => Bytes,
-               others => <>), Index);
+               Generation => generationOf (PID), Region_ID => New_Region_ID,
+               Base => Candidate, Bytes => Bytes, others => <>), Index);
             if Index /= 0 then Base := Candidate; end if;
          end if;
       end if;
@@ -429,7 +438,8 @@ package body Process.Owned_Memory is
       if not Extending then
          Records.Insert (Tables(PID), Address,
            (Status => Building, Kind => Run, Parent => Region_Index, Owner => PID,
-            Generation => generationOf (PID), Base => Address, others => <>), Index);
+            Generation => generationOf (PID), Region_ID => New_Region_ID,
+            Base => Address, others => <>), Index);
          if Index = 0 then
             Last_Refusal := No_Run_Record;
             return;
@@ -494,7 +504,8 @@ package body Process.Owned_Memory is
       if Middle_Base /= 0 then
          Records.Insert (Tables(PID), Middle_Base,
            (Status => Building, Kind => Run, Parent => Region_Index, Owner => PID,
-            Generation => generationOf (PID), Base => Middle_Base, others => <>), Spare);
+            Generation => generationOf (PID), Region_ID => New_Region_ID,
+            Base => Middle_Base, others => <>), Spare);
          if Spare = 0 then
             Last_Refusal := No_Run_Record;
             return;
@@ -1010,15 +1021,18 @@ package body Process.Owned_Memory is
    procedure Release_Region (PID : ProcessID; Base, Bytes : Unsigned_64; Success : out Boolean;
                              Why : out Owned_Memory_ABI.Refusal) is
       Region_Index : Natural := 0;
+      Region_Serial : Unsigned_64 := 0;
       Reclaimed : Boolean;
 
-      -- Region_Index still names this release's quarantined region (another
-      -- thread of PID may have finished releasing it while no lock was held).
+      -- Region_Index still names this release's exclusive transition while
+      -- no lock was held.
       function Still_Ours return Boolean is
-        (Entries(PID, Region_Index).Status = Quarantined
+        (Records.Present (Tables(PID), Region_Index)
+         and then Entries(PID, Region_Index).Status = Releasing
          and then Entries(PID, Region_Index).Kind = Region
          and then Entries(PID, Region_Index).Owner = PID
          and then Entries(PID, Region_Index).Generation = generationOf (PID)
+         and then Entries(PID, Region_Index).Region_ID = Region_Serial
          and then Entries(PID, Region_Index).Base = Base
          and then Entries(PID, Region_Index).Bytes = Bytes);
 
@@ -1074,6 +1088,7 @@ package body Process.Owned_Memory is
                                addrtab(proctab(PID).pgTable), OK);
             if not OK then
                Entries(PID, Child).Status := Quarantined;
+               Entries(PID, Region_Index).Status := Quarantined;
                Failed := True;
                return;
             end if;
@@ -1113,6 +1128,7 @@ package body Process.Owned_Memory is
             Drop (PID, Child, (Lower => Count - Taken, Dropped => Taken, Upper => 0), 0, Reclaimed,
                   Unmapped => True);
             Failed := not Reclaimed;
+            if Failed then Entries(PID, Region_Index).Status := Quarantined; end if;
          end;
       end Free_Step;
 
@@ -1147,12 +1163,13 @@ package body Process.Owned_Memory is
       -- one per step); then free its frames in bounded steps.
       Take_Locks;
       for I of Records.Iterate (Tables(PID)'Access) loop
-         if Entries(PID, I).Status in Live | Quarantined and then Entries(PID, I).Kind = Region
+         if Entries(PID, I).Status = Live and then Entries(PID, I).Kind = Region
            and then Entries(PID, I).Owner = PID and then
            Entries(PID, I).Generation = generationOf (PID) and then
            Entries(PID, I).Base = Base and then Entries(PID, I).Bytes = Bytes
          then
-            Entries(PID, I).Status := Quarantined;
+            Entries(PID, I).Status := Releasing;
+            Region_Serial := Entries(PID, I).Region_ID;
             Region_Index := I;
             exit;
          end if;
@@ -1298,8 +1315,8 @@ package body Process.Owned_Memory is
                   -- A middle cut: the upper part becomes a region of its own.
                   Records.Insert (Tables(PID), Upper_Base,
                     (Status => Live, Kind => Region, Owner => PID,
-                     Generation => generationOf (PID), Base => Upper_Base,
-                     Bytes => Cut.Upper * Page, others => <>), Spare);
+                     Generation => generationOf (PID), Region_ID => New_Region_ID,
+                     Base => Upper_Base, Bytes => Cut.Upper * Page, others => <>), Spare);
                   if Spare = 0 then
                      Drop_Locks;
                      Why := Owned_Memory_ABI.No_Record;
@@ -1376,7 +1393,7 @@ package body Process.Owned_Memory is
    begin
       Lock;
       for I of Records.Iterate (Tables(PID)'Access) loop
-         if Entries(PID, I).Status in Live | Quarantined and then Entries(PID, I).Kind = Region
+         if Entries(PID, I).Status = Live and then Entries(PID, I).Kind = Region
            and then Entries(PID, I).Owner = PID
            and then Entries(PID, I).Base = Base and then Entries(PID, I).Bytes = Bytes
          then

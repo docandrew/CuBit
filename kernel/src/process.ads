@@ -49,6 +49,7 @@ with Process_Identities;
 with Private_Futexes;
 with LinkedLists;
 with Memory_Object_Windows;
+with Debug_ABI;
 with Object_Table;
 with Object_Charges;
 with Retained_Record_Blocks;
@@ -118,6 +119,13 @@ package Process is
     pragma Compile_Time_Error
       (Owned_Memory_Layout.Limit > Memory_Object_Windows.Range_First,
        "owned memory must lie below the memory-object windows");
+    pragma Compile_Time_Error
+      (Debug_ABI.Aperture_Limit > Process_Layout.Device_Mapping_First,
+       "the debug view aperture must lie below the device-mapping arena (Process_Layout)");
+    pragma Compile_Time_Error
+      (Owned_Memory_Layout.Limit > Debug_ABI.Aperture_First
+       or else Memory_Object_Windows.Range_Limit > Debug_ABI.Aperture_First,
+       "the debug view aperture must be disjoint from owned memory and memory-object windows");
     pragma Compile_Time_Error
       (Clock_Publication.Page_Address + Clock_Publication.Page_Bytes >
          Process_Layout.Device_Mapping_First,

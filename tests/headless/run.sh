@@ -2779,23 +2779,32 @@ if [ -n "$INIT_PROFILE" ]; then
     fi
     if [ "$TEST_NAME" = "launch-failure" ]; then
         # A deliberately broken program: Files without its startup table,
-        # as a binary linked before CAP-002 is. procmgr must refuse it and
-        # Desktop must say why.
+        # properly signed under the dev builder key (U-01: unsigned binaries
+        # are refused by SIGN-001 before manifest parsing). procmgr must
+        # verify SIGN-001, then refuse the missing startup table, and Desktop
+        # must say why.
         BROKEN_IMAGE="$(mktemp "${TMPDIR:-/tmp}/cubit-launch-failure.XXXXXX")"
+        BROKEN_SIGNED="$(mktemp "${TMPDIR:-/tmp}/cubit-launch-failure-signed.XXXXXX")"
         if ! objcopy --remove-section .cubit.startup \
           "$KERNEL_DIR/isodir/boot/files.app" "$BROKEN_IMAGE"; then
-            rm -f "$BROKEN_IMAGE"
+            rm -f "$BROKEN_IMAGE" "$BROKEN_SIGNED"
             echo "headless: failed to make the broken Files image" >&2
             exit 1
         fi
+        if ! "$KERNEL_DIR/../userspace/ccl/build/sign/ccl-sign" sign \
+          --signing "$CUBIT_SIGNING" "$BROKEN_IMAGE" "$BROKEN_SIGNED"; then
+            rm -f "$BROKEN_IMAGE" "$BROKEN_SIGNED"
+            echo "headless: failed to sign the broken Files image" >&2
+            exit 1
+        fi
         debugfs -w -R "rm files.app" "$TEMP_DISK" >/dev/null 2>&1
-        if ! debugfs -w -R "write $BROKEN_IMAGE files.app" \
+        if ! debugfs -w -R "write $BROKEN_SIGNED files.app" \
           "$TEMP_DISK" >/dev/null 2>&1; then
-            rm -f "$BROKEN_IMAGE"
+            rm -f "$BROKEN_IMAGE" "$BROKEN_SIGNED"
             echo "headless: failed to install the broken files.app" >&2
             exit 1
         fi
-        rm -f "$BROKEN_IMAGE"
+        rm -f "$BROKEN_IMAGE" "$BROKEN_SIGNED"
     fi
     if [ "$TEST_NAME" = "text" ]; then
         TEXT_TEST_IMAGE="$KERNEL_DIR/isodir/boot/text.app"

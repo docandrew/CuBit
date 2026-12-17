@@ -555,6 +555,7 @@ procedure Main is
       else
          SSH_Session.Initialize_Password (S, User, Secret);
       end if;
+      SSH_Session.Set_Host_Name (S, Host);
 
       NC.Create_Arena (Arena, Net_EP, Ring_Size, Ring_Size, 1, Arena_OK);
       if not Arena_OK then
@@ -589,6 +590,10 @@ procedure Main is
             exit when Evt.Kind = SSH_Session.Evt_None;
 
             case Evt.Kind is
+               when SSH_Session.Evt_Need_Host_Key =>
+                  Say ("NEW HOST KEY " & Host & " fingerprint accepted on first use");
+                  SSH_Session.Complete_Host_Key_Approval (S, True);
+
                when SSH_Session.Evt_Connected =>
                   Say ("CONNECTED kex=" & KEX_Name (S.Negotiated.KEX)
                        & " hk=" & HK_Name (S.Negotiated.Host_Key)

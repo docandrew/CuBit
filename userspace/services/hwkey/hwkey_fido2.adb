@@ -17,8 +17,11 @@ with SPARKTLSCrypto.Hashing.SHA256;
 with SPARKTLSCrypto.HKDF;
 with SPARKTLSCrypto.MAC;
 with SPARKTLSCrypto.P256.Point;
+with SPARKTLSCrypto.P256.ECDSA;
+with SPARKTLSCrypto.Ed25519;
 
 package body HWKey_FIDO2 with SPARK_Mode => Off is
+   RP_Name : constant String := "cubit-os";
    use type FIDO2.Index;
    use type FIDO2.Status;
    use type FIDO2.CTAP2.Option_State;
@@ -491,24 +494,373 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
    function Is_SSH_RP (RP : String) return Boolean is
      (RP'Length >= 4 and then RP (RP'First .. RP'First + 3) = "ssh:");
 
-   procedure Verify_PIN_Unlock
+   function Bytes_Equal (A, B : FIDO2.Bytes) return Boolean is
+   begin
+      if A'Length /= B'Length then
+         return False;
+      end if;
+      for I in 0 .. A'Length - 1 loop
+         if A (A'First + FIDO2.Index (I)) /= B (B'First + FIDO2.Index (I)) then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end Bytes_Equal;
+
+   procedure Decode_DER_ECDSA
+     (Sig : FIDO2.Bytes; Sig_Len : Natural;
+      R, S : out SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half; OK : out Boolean)
+   is
+      Pos : Natural := 0;
+      Len : Natural;
+      R_Start, R_Len, S_Start, S_Len : Natural;
+      Total : Natural;
+      First : Natural;
+   begin
+      R := [others => 0]; S := [others => 0]; OK := False;
+      if Sig_Len < 8 or else Sig_Len > Natural (Sig'Length) or else Sig (0) /= 16#30# then
+         return;
+      end if;
+      Len := Natural (Sig (1));
+      if Len + 2 /= Sig_Len or else Sig (2) /= 16#02# then
+         return;
+      end if;
+      R_Len := Natural (Sig (3));
+      if R_Len = 0 or else 4 + R_Len + 2 > Sig_Len then
+         return;
+      end if;
+      R_Start := 4;
+      Pos := 4 + R_Len;
+      if Sig (FIDO2.Index (Pos)) /= 16#02# then
+         return;
+      end if;
+      S_Len := Natural (Sig (FIDO2.Index (Pos + 1)));
+      S_Start := Pos + 2;
+      if S_Len = 0 or else S_Start + S_Len /= Sig_Len then
+         return;
+      end if;
+      --  DER positive integer: reject negative (MSB set on first byte) and
+      --  non-minimal leading zero padding, then strip at most one 0x00 sign pad.
+      if Sig (FIDO2.Index (R_Start)) >= 16#80# then
+         return;
+      end if;
+      First := R_Start;
+      if Sig (FIDO2.Index (First)) = 0 and then R_Len > 1 then
+         if Sig (FIDO2.Index (First + 1)) < 16#80# then
+            return;
+         end if;
+         First := First + 1;
+      end if;
+      Total := R_Start + R_Len - First;
+      if Total = 0 or else Total > 32 then
+         return;
+      end if;
+      for I in 0 .. Total - 1 loop
+         R (N32 (32 - Total + I)) := Byte (Sig (FIDO2.Index (First + I)));
+      end loop;
+      if Sig (FIDO2.Index (S_Start)) >= 16#80# then
+         return;
+      end if;
+      First := S_Start;
+      if Sig (FIDO2.Index (First)) = 0 and then S_Len > 1 then
+         if Sig (FIDO2.Index (First + 1)) < 16#80# then
+            return;
+         end if;
+         First := First + 1;
+      end if;
+      Total := S_Start + S_Len - First;
+      if Total = 0 or else Total > 32 then
+         return;
+      end if;
+      for I in 0 .. Total - 1 loop
+         S (N32 (32 - Total + I)) := Byte (Sig (FIDO2.Index (First + I)));
+      end loop;
+      OK := True;
+   end Decode_DER_ECDSA;
+
+   procedure Verify_Assertion_Signature
+     (Key : FIDO2.COSE_Key; Signed : FIDO2.Bytes;
+      Sig : FIDO2.Bytes; Sig_Len : Natural; Verified : out Boolean)
+   is
+   begin
+      Verified := False;
+      if Sig_Len = 0 or else Sig_Len > Natural (Sig'Length) then
+         return;
+      end if;
+      if FIDO2.Valid_Ed25519_Key (Key) then
+         if Sig_Len /= 64 then
+            return;
+         end if;
+         declare
+            SM : Byte_Seq (0 .. N32 (64 + Signed'Length) - 1) := [others => 0];
+            M  : Byte_Seq (0 .. N32 (Signed'Length) - 1) := [others => 0];
+            PK : SPARKNaCl.Bytes_32 := [others => 0];
+            Valid : Boolean := False;
+            Msg_Len : SPARKNaCl.I32 := 0;
+         begin
+            for I in 0 .. 63 loop
+               SM (N32 (I)) := Byte (Sig (Sig'First + FIDO2.Index (I)));
+            end loop;
+            for I in 0 .. Signed'Length - 1 loop
+               SM (N32 (64 + I)) := Byte (Signed (Signed'First + FIDO2.Index (I)));
+            end loop;
+            for I in 0 .. 31 loop
+               PK (PK'First + SPARKNaCl.N32 (I)) := Byte (Key.X (FIDO2.Index (I)));
+            end loop;
+            SPARKTLSCrypto.Ed25519.Open (M, Valid, Msg_Len, SM, PK);
+            Verified := Valid and then Msg_Len = SPARKNaCl.I32 (Signed'Length);
+         end;
+      elsif FIDO2.Valid_P256_Key (Key) then
+         if Sig_Len < 8 then
+            return;
+         end if;
+         declare
+            R, S : SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half := [others => 0];
+            Qx, Qy : SPARKTLSCrypto.P256.ECDSA.ECDSA_Sig_Half := [others => 0];
+            Digest : FIDO2.Bytes_32 := [others => 0];
+            Hash : SPARKNaCl.Bytes_32 := [others => 0];
+            OK, Hash_OK : Boolean := False;
+         begin
+            Decode_DER_ECDSA (Sig, Sig_Len, R, S, OK);
+            if not OK then
+               return;
+            end if;
+            CB_SHA256 (Signed, Digest, Hash_OK);
+            if not Hash_OK then
+               return;
+            end if;
+            for I in 0 .. 31 loop
+               Hash (Hash'First + SPARKNaCl.N32 (I)) := Byte (Digest (FIDO2.Index (I)));
+               Qx (Qx'First + SPARKNaCl.N32 (I)) := Byte (Key.X (FIDO2.Index (I)));
+               Qy (Qy'First + SPARKNaCl.N32 (I)) := Byte (Key.Y (FIDO2.Index (I)));
+            end loop;
+            Verified := SPARKTLSCrypto.P256.ECDSA.Verify (Hash, Qx, Qy, R, S);
+         end;
+      end if;
+   end Verify_Assertion_Signature;
+
+   procedure Enroll_Unlock_Credential
      (Send         : FIDO2.CTAPHID.Send_Report_Fn;
       Recv         : FIDO2.CTAPHID.Recv_Report_Fn;
       PIN          : String;
+      Credential   : out Unlock_Credential;
+      Fingerprint  : out P.Byte_32;
       Retries_Left : out Unsigned_64;
       Status_Code  : out Unsigned_64)
    is
-      Ops   : constant FIDO2.CTAP2.Crypto_Ops := Make_Crypto_Ops;
-      Ch    : FIDO2.CTAPHID.Channel;
-      Info  : FIDO2.CTAP2.Authenticator_Info;
-      Token : FIDO2.CTAP2.PIN_Token;
+      Ops         : constant FIDO2.CTAP2.Crypto_Ops := Make_Crypto_Ops;
+      Ch          : FIDO2.CTAPHID.Channel;
+      Info        : FIDO2.CTAP2.Authenticator_Info;
+      Token       : FIDO2.CTAP2.PIN_Token;
+      St          : FIDO2.Status;
+      Use_Preview : Boolean;
+      RP          : FIDO2.CTAP2.RP_Entry;
+      Cred        : FIDO2.CTAP2.Credential_Entry;
+      Found_RP    : Boolean := False;
+      RP_Hash     : FIDO2.Bytes_32 := [others => 0];
+      Digest      : FIDO2.Bytes_32 := [others => 0];
+      OK          : Boolean := False;
    begin
+      Credential := (others => <>);
+      Fingerprint := [others => 0];
+      Open_And_Auth
+        (Send, Recv, Ops, PIN, FIDO2.CTAP2.Perm_CM, "",
+         Require_PIN => True, Require_CM => True,
+         Ch => Ch, Info => Info, Token => Token,
+         Retries_Left => Retries_Left, Status_Code => Status_Code);
+      if Status_Code /= P.FIDO2_OK then
+         return;
+      end if;
+      Use_Preview := FIDO2.CTAP2.Use_Cred_Mgmt_Preview (Info);
+      FIDO2.CTAP2.Enumerate_RPs_Begin (Ch, Ops, Token, Use_Preview, RP, St);
+      if St = FIDO2.Success then
+         for RP_Idx in 1 .. Natural'Min (Natural (RP.Total_RPs), 64) loop
+            if RP_Idx > 1 then
+               FIDO2.CTAP2.Enumerate_RPs_Next (Ch, Use_Preview, RP, St);
+               exit when St /= FIDO2.Success;
+            end if;
+            if RP.RP_ID_Len = 8 then
+               declare
+                  Match : Boolean := True;
+               begin
+                  for I in 0 .. 7 loop
+                     if RP.RP_ID (FIDO2.Index (I)) /=
+                       FIDO2.Byte (Character'Pos (RP_Name (I + 1)))
+                     then
+                        Match := False;
+                     end if;
+                  end loop;
+                  if Match then
+                     Found_RP := True;
+                     RP_Hash := RP.RP_ID_Hash;
+                     exit;
+                  end if;
+               end;
+            end if;
+         end loop;
+      end if;
+      if Found_RP then
+         FIDO2.CTAP2.Enumerate_Credentials_Begin
+           (Ch, Ops, Token, Use_Preview, RP_Hash, Cred, St);
+         if St = FIDO2.Success then
+            for C_Idx in 1 .. Natural'Min (Natural (Cred.Total_Credentials), 32) loop
+               if C_Idx > 1 then
+                  FIDO2.CTAP2.Enumerate_Credentials_Next (Ch, Use_Preview, Cred, St);
+                  exit when St /= FIDO2.Success;
+               end if;
+               if (FIDO2.Valid_Ed25519_Key (Cred.Public_Key)
+                   or else FIDO2.Valid_P256_Key (Cred.Public_Key))
+                 and then Cred.Cred_ID_Len in 1 .. P.Max_FIDO2_Cred_ID
+               then
+                  Credential.Cred_ID_Len := Natural (Cred.Cred_ID_Len);
+                  for I in 0 .. Credential.Cred_ID_Len - 1 loop
+                     Credential.Cred_ID (I) := Unsigned_8 (Cred.Cred_ID (FIDO2.Index (I)));
+                  end loop;
+                  Credential.Public_Key := Cred.Public_Key;
+                  Credential.Sign_Count := 0;
+                  exit;
+               end if;
+            end loop;
+         end if;
+      end if;
+      FIDO2.CTAP2.Wipe_PIN_Token (Token);
+      if Credential.Cred_ID_Len = 0 then
+         Status_Code := P.FIDO2_No_Credentials;
+         return;
+      end if;
+      declare
+         Data : FIDO2.Bytes (0 .. FIDO2.Index (Credential.Cred_ID_Len - 1));
+      begin
+         for I in 0 .. Credential.Cred_ID_Len - 1 loop
+            Data (FIDO2.Index (I)) := FIDO2.Byte (Credential.Cred_ID (I));
+         end loop;
+         CB_SHA256 (Data, Digest, OK);
+      end;
+      if OK then
+         for I in 0 .. 31 loop
+            Fingerprint (I) := Unsigned_8 (Digest (FIDO2.Index (I)));
+         end loop;
+      end if;
+      Status_Code := P.FIDO2_OK;
+   end Enroll_Unlock_Credential;
+
+   procedure Verify_PIN_Unlock
+     (Send           : FIDO2.CTAPHID.Send_Report_Fn;
+      Recv           : FIDO2.CTAPHID.Recv_Report_Fn;
+      PIN            : String;
+      Credential     : Unlock_Credential;
+      New_Sign_Count : out Unsigned_32;
+      Retries_Left   : out Unsigned_64;
+      Status_Code    : out Unsigned_64)
+   is
+      Ops      : constant FIDO2.CTAP2.Crypto_Ops := Make_Crypto_Ops;
+      Ch       : FIDO2.CTAPHID.Channel;
+      Info     : FIDO2.CTAP2.Authenticator_Info;
+      Token    : FIDO2.CTAP2.PIN_Token;
+      Params   : FIDO2.CTAP2.Get_Assertion_Params;
+      Resp     : FIDO2.CTAP2.Get_Assertion_Response;
+      St       : FIDO2.Status;
+      Challenge : FIDO2.Bytes_32 := [others => 0];
+      RP_Data  : FIDO2.Bytes (0 .. 7) := [others => 0];
+      RP_Hash  : FIDO2.Bytes_32 := [others => 0];
+      Signed   : FIDO2.Bytes (0 .. 68) := [others => 0];
+      Rand_OK  : Boolean := False;
+      RP_OK    : Boolean := False;
+      Sig_OK   : Boolean := False;
+   begin
+      New_Sign_Count := 0;
+      Retries_Left := 0;
+      Status_Code := P.FIDO2_Denied;
+      if Credential.Cred_ID_Len not in 1 .. P.Max_FIDO2_Cred_ID then
+         Status_Code := P.FIDO2_No_Credentials;
+         return;
+      end if;
       Open_And_Auth
         (Send, Recv, Ops, PIN, FIDO2.CTAP2.Perm_GA, "cubit-os",
          Require_PIN => True, Require_CM => False,
          Ch => Ch, Info => Info, Token => Token,
          Retries_Left => Retries_Left, Status_Code => Status_Code);
+      if Status_Code /= P.FIDO2_OK then
+         return;
+      end if;
+      CB_Random_Bytes (Challenge, Rand_OK);
+      if not Rand_OK then
+         FIDO2.CTAP2.Wipe_PIN_Token (Token);
+         Status_Code := P.FIDO2_Denied;
+         return;
+      end if;
+      for I in 0 .. 7 loop
+         RP_Data (FIDO2.Index (I)) := FIDO2.Byte (Character'Pos (RP_Name (I + 1)));
+      end loop;
+      CB_SHA256 (RP_Data, RP_Hash, RP_OK);
+      if not RP_OK then
+         FIDO2.CTAP2.Wipe_PIN_Token (Token);
+         Status_Code := P.FIDO2_Denied;
+         return;
+      end if;
+      Copy_Str_To_FIDO ("cubit-os", Params.RP_ID);
+      Params.RP_ID_Len := 8;
+      Params.Client_Data_Hash := Challenge;
+      Params.Has_Allow_Cred := True;
+      Params.Allow_Cred_ID_Len := FIDO2.Index (Credential.Cred_ID_Len);
+      for I in 0 .. Credential.Cred_ID_Len - 1 loop
+         Params.Allow_Cred_ID (FIDO2.Index (I)) := FIDO2.Byte (Credential.Cred_ID (I));
+      end loop;
+      Params.User_Presence := True;
+      Params.User_Verification := False;
+      FIDO2.CTAP2.Get_Assertion (Ch, Ops, Params, Token, Resp, St);
       FIDO2.CTAP2.Wipe_PIN_Token (Token);
+      if St /= FIDO2.Success then
+         FIDO2.CTAP2.Wipe_Assertion_Secrets (Resp);
+         Status_Code := Map_Status (St);
+         return;
+      end if;
+      if Resp.Signature_Len = 0
+        or else (Unsigned_8 (Resp.Auth.Flags.Raw) and 16#05#) /= 16#05#
+        or else Resp.Auth.Has_Attested or else Resp.Auth.Has_Ext
+        or else ((Resp.Auth.Sign_Count > 0 or else Credential.Sign_Count > 0)
+                 and then Resp.Auth.Sign_Count <= Credential.Sign_Count)
+        or else not Bytes_Equal (Resp.Auth.RP_ID_Hash, RP_Hash)
+      then
+         FIDO2.CTAP2.Wipe_Assertion_Secrets (Resp);
+         Status_Code := P.FIDO2_Denied;
+         return;
+      end if;
+      if Resp.Has_Cred_ID then
+         if Resp.Cred_ID_Len /= FIDO2.Index (Credential.Cred_ID_Len) then
+            FIDO2.CTAP2.Wipe_Assertion_Secrets (Resp);
+            Status_Code := P.FIDO2_Denied;
+            return;
+         end if;
+         for I in 0 .. Credential.Cred_ID_Len - 1 loop
+            if Resp.Cred_ID (FIDO2.Index (I)) /= FIDO2.Byte (Credential.Cred_ID (I)) then
+               FIDO2.CTAP2.Wipe_Assertion_Secrets (Resp);
+               Status_Code := P.FIDO2_Denied;
+               return;
+            end if;
+         end loop;
+      end if;
+      for I in 0 .. 31 loop
+         Signed (FIDO2.Index (I)) := Resp.Auth.RP_ID_Hash (FIDO2.Index (I));
+      end loop;
+      Signed (32) := Resp.Auth.Flags.Raw;
+      Signed (33) := FIDO2.Byte (Shift_Right (Resp.Auth.Sign_Count, 24) and 16#FF#);
+      Signed (34) := FIDO2.Byte (Shift_Right (Resp.Auth.Sign_Count, 16) and 16#FF#);
+      Signed (35) := FIDO2.Byte (Shift_Right (Resp.Auth.Sign_Count, 8) and 16#FF#);
+      Signed (36) := FIDO2.Byte (Resp.Auth.Sign_Count and 16#FF#);
+      for I in 0 .. 31 loop
+         Signed (FIDO2.Index (37 + I)) := Challenge (FIDO2.Index (I));
+      end loop;
+      Verify_Assertion_Signature
+        (Credential.Public_Key, Signed, Resp.Signature,
+         Natural (Resp.Signature_Len), Sig_OK);
+      FIDO2.CTAP2.Wipe_Assertion_Secrets (Resp);
+      if not Sig_OK then
+         Status_Code := P.FIDO2_Denied;
+         return;
+      end if;
+      New_Sign_Count := Unsigned_32 (Resp.Auth.Sign_Count);
+      Status_Code := P.FIDO2_OK;
    end Verify_PIN_Unlock;
 
    procedure List_SSH_Keys
