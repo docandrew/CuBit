@@ -1,0 +1,37 @@
+library project Kernel_Runtime_AArch64 is
+    for Source_Dirs use ("../runtime/gnat");
+
+    for Object_Dir use "../build-aarch64/rt";
+
+    for Runtime ("Ada") use ".";
+
+    package Builder is
+        for Default_Switches ("Ada") use
+        (
+            "-g",
+            "-gnatpgn",
+            "-gnatyM120",
+            "-gnatwa",
+            "-gnatw.X",
+            "-nostdlib",
+            "-s",
+            "-v",
+            "-x"
+        );
+    end Builder;
+
+    package Compiler is
+        for Default_Switches ("Ada") use
+        (
+            "-O2",
+            "-mgeneral-regs-only",
+            "-mcmodel=small",
+            "-fno-pic",
+            "-I-"
+        );
+    end Compiler;
+
+    for Library_Kind use "static";
+    for Library_Name use "gnat-kernel";
+    for Library_Dir use "adalib";
+end Kernel_Runtime_AArch64;

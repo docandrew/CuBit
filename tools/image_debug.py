@@ -39,7 +39,14 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
+
+try:
+    from host_toolchain import binutils_tool
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from host_toolchain import binutils_tool
 
 ELF_MAGIC = b"\x7fELF"
 ELFCLASS64 = 2
@@ -212,9 +219,10 @@ class Splitter:
             # The debug file keeps the allocated build-id note, so objcopy
             # warns that it cannot place it in its (now empty) segment; that
             # is expected, and only a failure is reported.
-            run(["objcopy", "--only-keep-debug", "--compress-debug-sections=zlib", full, debug])
-            run(["objcopy", "--strip-all", full])
-            run(["objcopy", f"--add-gnu-debuglink={debug}", full])
+            objcopy = binutils_tool("objcopy")
+            run([objcopy, "--only-keep-debug", "--compress-debug-sections=zlib", full, debug])
+            run([objcopy, "--strip-all", full])
+            run([objcopy, f"--add-gnu-debuglink={debug}", full])
             stripped = full.read_bytes()
             separate = debug.read_bytes()
         if build_id(stripped) != identity:

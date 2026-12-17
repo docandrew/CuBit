@@ -7,7 +7,7 @@
 //! sockets, processes, polling) return E_NOT_IMPLEMENTED.
 
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::RtVdsoVtable;
 use crate::error::{E_NOT_IMPLEMENTED, E_OK, ErrorCode};
@@ -104,6 +104,7 @@ const PRIVATE_WORD: u64 = 2;
 const FUTEX_TIMED_OUT: u64 = 2;
 const FOREVER: u64 = u64::MAX;
 
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 unsafe fn syscall(n: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
     let r;
@@ -112,6 +113,26 @@ unsafe fn syscall(n: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
              inlateout("rax") n => r,
              in("rdi") a0, in("rsi") a1, in("rdx") a2, in("r10") a3, in("r8") a4,
              lateout("rcx") _, lateout("r11") _,
+             options(nostack));
+    }
+    r
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn syscall(n: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
+    let r;
+    unsafe {
+        asm!("svc #0",
+             in("x8") n,
+             inlateout("x0") a0 => r,
+             inlateout("x1") a1 => _,
+             inlateout("x2") a2 => _,
+             inlateout("x3") a3 => _,
+             inlateout("x4") a4 => _,
+             inlateout("x5") 0u64 => _,
+             inlateout("x6") 0u64 => _,
+             lateout("x7") _,
              options(nostack));
     }
     r
@@ -168,7 +189,9 @@ fn futex_wake_raw(word: *const AtomicU32, count: u64) -> u64 {
 // Both are weak defaults: a program whose Rust library is hosted by Ada
 // (the Turso probe and the Config storage worker) defines its own
 // __cubit_language_start, and has no Rust `main` for motor_start to name.
+#[cfg(target_arch = "x86_64")]
 global_asm!(include_str!("../../../../runtime/start/cubit_start.S"));
+#[cfg(target_arch = "x86_64")]
 global_asm!(
     ".weak __cubit_language_start",
     "__cubit_language_start:",
@@ -178,6 +201,18 @@ global_asm!(
     ".weak main",
     "main:",
     "    ud2",
+);
+
+#[cfg(target_arch = "aarch64")]
+global_asm!(include_str!("../../../../runtime/start/cubit_start_aarch64.S"));
+#[cfg(target_arch = "aarch64")]
+global_asm!(
+    ".weak __cubit_language_start",
+    "__cubit_language_start:",
+    "    b motor_start",
+    ".weak main",
+    "main:",
+    "    brk #0",
 );
 
 // --- a futex mutex for the runtime's own state ------------------------------
@@ -403,9 +438,16 @@ extern "C" fn rt_futex_wake_all(futex: *const AtomicU32) {
 
 const MAX_KEYS: usize = 256;
 
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 struct TlsBlock {
     this: *mut TlsBlock,
+    values: [*mut u8; MAX_KEYS],
+}
+
+#[cfg(target_arch = "aarch64")]
+#[repr(C)]
+struct TlsKeys {
     values: [*mut u8; MAX_KEYS],
 }
 
@@ -413,7 +455,7 @@ static NEXT_KEY: AtomicUsize = AtomicUsize::new(1); // key 0 is never handed out
 static DTORS: [AtomicU64; MAX_KEYS] = [const { AtomicU64::new(0) }; MAX_KEYS];
 
 /// The static TLS segment, from the linker script (userspace/c/link.ld):
-/// its image, the image's bytes, and the block the linker lays out below
+/// its image, the image's bytes, and the block the linker lays out for
 /// the thread pointer (the segment's bytes rounded up to its alignment).
 struct StaticTls {
     image: *const u8,
@@ -426,25 +468,47 @@ fn static_tls() -> StaticTls {
     let (image, image_bytes, bytes, align): (usize, usize, usize, usize);
     // Absolute symbols: their addresses are the values. Read through asm so
     // the compiler assumes nothing of an address that may be zero.
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("lea {}, [rip + __cubit_tls_start]", out(reg) image, options(nostack, nomem));
         asm!("lea {}, [rip + __cubit_tls_image_bytes]", out(reg) image_bytes, options(nostack, nomem));
         asm!("lea {}, [rip + __cubit_tls_bytes]", out(reg) bytes, options(nostack, nomem));
         asm!("lea {}, [rip + __cubit_tls_align]", out(reg) align, options(nostack, nomem));
     }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("ldr {}, =__cubit_tls_start", out(reg) image, options(nostack, nomem));
+        asm!("ldr {}, =__cubit_tls_image_bytes", out(reg) image_bytes, options(nostack, nomem));
+        asm!("ldr {}, =__cubit_tls_bytes", out(reg) bytes, options(nostack, nomem));
+        asm!("ldr {}, =__cubit_tls_align", out(reg) align, options(nostack, nomem));
+    }
+    #[cfg(target_arch = "x86_64")]
     let align = align.max(align_of::<TlsBlock>());
+    #[cfg(target_arch = "aarch64")]
+    let align = align.max(16).max(align_of::<TlsKeys>());
     StaticTls { image: image as *const u8, image_bytes, block_bytes: bytes.next_multiple_of(align), align }
 }
 
-fn tls_block() -> *mut TlsBlock {
+#[cfg(target_arch = "x86_64")]
+fn tls_values() -> *mut [*mut u8; MAX_KEYS] {
     let block: *mut TlsBlock;
     unsafe { asm!("mov {}, fs:[0]", out(reg) block, options(nostack, readonly, preserves_flags)) };
-    block
+    unsafe { &raw mut (*block).values }
 }
 
-/// A new block with a copy of the static TLS image below it (the rest of
-/// the TLS block zero, as heap_alloc returns it).
-fn new_tls_block() -> *mut TlsBlock {
+#[cfg(target_arch = "aarch64")]
+fn tls_values() -> *mut [*mut u8; MAX_KEYS] {
+    let tp: *mut u8;
+    unsafe { asm!("mrs {}, tpidr_el0", out(reg) tp, options(nostack, readonly, preserves_flags)) };
+    let keys = unsafe { (tp as *mut TlsKeys).sub(1) };
+    unsafe { &raw mut (*keys).values }
+}
+
+/// A new thread-pointer block with a copy of the static TLS image (Variant II
+/// below TP on x86-64; Variant I above the 16-byte TCB on AArch64, with
+/// `TlsKeys` placed immediately below TP so it never collides with `.tdata`).
+#[cfg(target_arch = "x86_64")]
+fn new_tls_block() -> *mut u8 {
     let tls = static_tls();
     let base = heap_alloc(tls.block_bytes + size_of::<TlsBlock>(), tls.align);
     if base.is_null() {
@@ -455,13 +519,43 @@ fn new_tls_block() -> *mut TlsBlock {
         base.add(tls.block_bytes) as *mut TlsBlock
     };
     unsafe { (*block).this = block };
-    block
+    block as *mut u8
 }
 
-fn free_tls_block(block: *mut TlsBlock) {
+#[cfg(target_arch = "aarch64")]
+fn new_tls_block() -> *mut u8 {
     let tls = static_tls();
-    heap_free(unsafe { (block as *mut u8).sub(tls.block_bytes) },
+    let keys_prefix = size_of::<TlsKeys>().next_multiple_of(tls.align);
+    let tls_offset = 16usize.max(tls.align);
+    let base = heap_alloc(keys_prefix + tls_offset + tls.block_bytes, tls.align);
+    if base.is_null() {
+        return core::ptr::null_mut();
+    }
+    let tp = unsafe { base.add(keys_prefix) };
+    unsafe {
+        (tp as *mut u64).write(tp as u64);
+        (tp as *mut u64).add(1).write(0);
+        if tls.image_bytes > 0 {
+            core::ptr::copy_nonoverlapping(tls.image, tp.add(tls_offset), tls.image_bytes);
+        }
+    }
+    tp
+}
+
+#[cfg(target_arch = "x86_64")]
+fn free_tls_block(tp: *mut u8) {
+    let tls = static_tls();
+    heap_free(unsafe { tp.sub(tls.block_bytes) },
               tls.block_bytes + size_of::<TlsBlock>(), tls.align);
+}
+
+#[cfg(target_arch = "aarch64")]
+fn free_tls_block(tp: *mut u8) {
+    let tls = static_tls();
+    let keys_prefix = size_of::<TlsKeys>().next_multiple_of(tls.align);
+    let tls_offset = 16usize.max(tls.align);
+    heap_free(unsafe { tp.sub(keys_prefix) },
+              keys_prefix + tls_offset + tls.block_bytes, tls.align);
 }
 
 /// Leave this thread's CuAlloc heap for adoption, if the program has CuAlloc.
@@ -489,11 +583,11 @@ extern "C" fn rt_tls_create(dtor: u64) -> usize {
 }
 
 extern "C" fn rt_tls_set(key: usize, value: *mut u8) {
-    unsafe { (*tls_block()).values[key] = value };
+    unsafe { (*tls_values())[key] = value };
 }
 
 extern "C" fn rt_tls_get(key: usize) -> *mut u8 {
-    unsafe { (*tls_block()).values[key] }
+    unsafe { (*tls_values())[key] }
 }
 
 extern "C" fn rt_tls_destroy(key: usize) {
@@ -503,14 +597,14 @@ extern "C" fn rt_tls_destroy(key: usize) {
 /// Run destructors for this thread's values, as POSIX does (a few passes,
 /// since a destructor may set other keys).
 fn run_tls_dtors() {
-    let block = tls_block();
+    let values = tls_values();
     for _ in 0..4 {
         let mut ran = false;
         for key in 1..NEXT_KEY.load(Ordering::Relaxed).min(MAX_KEYS) {
-            let value = unsafe { (*block).values[key] };
+            let value = unsafe { (*values)[key] };
             let dtor = DTORS[key].load(Ordering::Acquire);
             if !value.is_null() && dtor != 0 {
-                unsafe { (*block).values[key] = core::ptr::null_mut() };
+                unsafe { (*values)[key] = core::ptr::null_mut() };
                 let f: unsafe extern "C" fn(*mut u8) = unsafe { core::mem::transmute(dtor as usize) };
                 unsafe { f(value) };
                 ran = true;
@@ -532,7 +626,7 @@ struct ThreadRecord {
     arg: u64,
     stack: *mut u8,
     stack_size: usize,
-    tls: *mut TlsBlock,
+    tls: *mut u8,
 }
 
 const MIN_STACK: usize = 256 * 1024;
@@ -566,10 +660,14 @@ extern "C" fn rt_thread_spawn(thread_fn: extern "C" fn(u64), stack_size: usize, 
             tls,
         });
     }
+    #[cfg(target_arch = "x86_64")]
     // A SysV function expects RSP + 8 to be 16-byte aligned at entry.
-    let rsp = (stack as u64 + stack_size as u64) - 8;
+    let sp = (stack as u64 + stack_size as u64) - 8;
+    #[cfg(target_arch = "aarch64")]
+    // AAPCS64 expects SP to be 16-byte aligned at entry.
+    let sp = stack as u64 + stack_size as u64;
     let tid = unsafe {
-        syscall(SYS_THREAD_CREATE, thread_entry as *const () as u64, rsp, record as u64,
+        syscall(SYS_THREAD_CREATE, thread_entry as *const () as u64, sp, record as u64,
                 tls as u64, &(*record).exit_word as *const AtomicU32 as u64)
     };
     if tid == u64::MAX {
@@ -652,6 +750,19 @@ extern "C" fn rt_fs_is_terminal(_: i32) -> i32 {
 
 // --- utilities ------------------------------------------------------------------
 
+#[cfg(target_arch = "x86_64")]
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[path = "aarch64_drbg.rs"]
+mod aarch64_drbg;
+
 extern "C" fn rt_fill_random_bytes(ptr: *mut u8, len: usize) {
     if let Some(random) = unsafe { cubit_std_random } {
         if unsafe { random(ptr, len) } {
@@ -660,23 +771,24 @@ extern "C" fn rt_fill_random_bytes(ptr: *mut u8, len: usize) {
         debug_write(b"cubit-rt: CuBit random source unavailable\n");
         exit_process(103);
     }
-    // RDRAND where available, else the TSC mixed through splitmix64. Enough
-    // for HashMap keys; not a cryptographic source.
-    let mut state: u64 = unsafe { core::arch::x86_64::_rdtsc() };
-    for i in 0..len {
-        if i % 8 == 0 {
-            let mut r: u64 = 0;
-            let ok: u8;
-            unsafe { asm!("rdrand {r}", "setc {ok}", r = out(reg) r, ok = out(reg_byte) ok) };
-            state = if ok != 0 { r } else {
-                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                let mut z = state;
-                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                z ^ (z >> 31)
-            };
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut state: u64 = unsafe { core::arch::x86_64::_rdtsc() };
+        let mut word: u64 = 0;
+        for i in 0..len {
+            if i % 8 == 0 {
+                let mut r: u64 = 0;
+                let ok: u8;
+                unsafe { asm!("rdrand {r}", "setc {ok}", r = out(reg) r, ok = out(reg_byte) ok) };
+                word = if ok != 0 { r } else { splitmix64_next(&mut state) };
+            }
+            unsafe { *ptr.add(i) = (word >> ((i % 8) * 8)) as u8 };
         }
-        unsafe { *ptr.add(i) = (state >> ((i % 8) * 8)) as u8 };
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let dest = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
+        aarch64_drbg::fill(dest);
     }
 }
 
@@ -770,8 +882,9 @@ fn install() {
     set(&v.num_cpus, rt_num_cpus as *const ());
 
     // The main thread's thread-local block. Threads this runtime creates
-    // get their own at THREAD_CREATE; nothing else on CuBit sets FS in a
-    // Rust program.
+    // get their own at THREAD_CREATE; nothing else on CuBit sets the thread
+    // pointer in a Rust program.
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         let current: u64;
         asm!("rdfsbase {}", out(reg) current, options(nostack));
@@ -782,6 +895,19 @@ fn install() {
                 exit_process(101);
             }
             asm!("wrfsbase {}", in(reg) block as u64, options(nostack));
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let current: u64;
+        asm!("mrs {}, tpidr_el0", out(reg) current, options(nostack));
+        if current == 0 {
+            let block = new_tls_block();
+            if block.is_null() {
+                debug_write(b"cubit-rt: no thread-local block for the main thread\n");
+                exit_process(101);
+            }
+            asm!("msr tpidr_el0, {}", in(reg) block as u64, options(nostack));
         }
     }
 }

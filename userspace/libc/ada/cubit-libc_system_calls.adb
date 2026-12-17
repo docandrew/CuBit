@@ -6,7 +6,6 @@ pragma Ada_2022;
 with Notification_ABI;
 with Interfaces; use Interfaces;
 with Ada.Unchecked_Conversion;
-with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with CuBit.Published_Clock;
 with CuBit.Hardware_Random;
@@ -17,6 +16,7 @@ with CuBit.System_Facts;
 with CuBit.Process_IDs;
 with CuBit.Libc_Process;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
+with CuBit.Libc_Arch;
 with CuBit.Libc_Time; use CuBit.Libc_Time;
 with CuBit.Libc_Select;
 with CuBit.Libc_Reports;
@@ -798,18 +798,15 @@ package body CuBit.Libc_System_Calls is
    ---------------------------------------------------------------------------
    --  The thread's id as clone/set_tid_address gave it to musl: musl's
    --  struct pthread, at the thread pointer.
+   function Pthread_Self return System.Address
+   with Import, Convention => C, External_Name => "pthread_self";
+
    function Thread_Id return long;
    function Thread_Id return long is
-      Self : Unsigned_64;
+      Self : constant System.Address := Pthread_Self;
+      Tid  : constant int with Import, Address => Self + Pthread_Tid_Offset;
    begin
-      Asm ("mov %%fs:0, %0", Outputs => Unsigned_64'Asm_Output ("=r", Self),
-           Volatile => True);
-      declare
-         Tid : constant int with Import,
-           Address => To_Address (Integer_Address (Self)) + Pthread_Tid_Offset;
-      begin
-         return long (Tid);
-      end;
+      return long (Tid);
    end Thread_Id;
 
    --  Thread names (PR_SET_NAME/PR_GET_NAME), kept per thread in the
@@ -835,9 +832,52 @@ package body CuBit.Libc_System_Calls is
       Put_Name (Where + Utsname_Field_Bytes, "cubit");             --  nodename
       Put_Name (Where + 2 * Utsname_Field_Bytes, "0.1");           --  release
       Put_Name (Where + 3 * Utsname_Field_Bytes, "0.1");           --  version
-      Put_Name (Where + 4 * Utsname_Field_Bytes, "x86_64");        --  machine
+      Put_Name (Where + 4 * Utsname_Field_Bytes, CuBit.Libc_Arch.Machine_Name); --  machine
       return 0;
    end Uname;
+
+   type Sysinfo_Loads is array (1 .. 3) of unsigned_long with Convention => C;
+   --  Linux 64-bit UAPI struct sysinfo (112 bytes: 108 bytes + 4-byte tail pad).
+   --  Do NOT include musl's 256-byte internal reserved tail here: callers
+   --  passing the kernel UAPI struct (e.g., Rust libc::sysinfo) only allocate
+   --  112 bytes on the stack.
+   type Linux_Sysinfo is record
+      Uptime    : unsigned_long;
+      Loads     : Sysinfo_Loads;
+      Totalram  : unsigned_long;
+      Freeram   : unsigned_long;
+      Sharedram : unsigned_long;
+      Bufferram : unsigned_long;
+      Totalswap : unsigned_long;
+      Freeswap  : unsigned_long;
+      Procs     : Interfaces.C.unsigned_short;
+      Pad       : Interfaces.C.unsigned_short;
+      Totalhigh : unsigned_long;
+      Freehigh  : unsigned_long;
+      Mem_Unit  : Interfaces.C.unsigned;
+      Tail_Pad  : Interfaces.C.unsigned;
+   end record with Convention => C;
+
+   function Sysinfo (Where : System.Address) return long;
+   function Sysinfo (Where : System.Address) return long is
+      Total : constant Unsigned_64 := CuBit.System_Facts.Memory_Bytes;
+      Free  : constant Unsigned_64 := CuBit.System_Facts.Free_Memory_Bytes;
+   begin
+      if Where = System.Null_Address then
+         return Error (EFAULT);
+      end if;
+      Zero (Where, Linux_Sysinfo'Size / 8);
+      declare
+         Info : Linux_Sysinfo with Import, Address => Where;
+      begin
+         Info.Uptime   := unsigned_long (Now_Milliseconds / 1_000);
+         Info.Totalram := unsigned_long (Total);
+         Info.Freeram  := unsigned_long (if Free /= 0 then Free else Total);
+         Info.Procs    := 1;
+         Info.Mem_Unit := 1;
+      end;
+      return 0;
+   end Sysinfo;
 
    ---------------------------------------------------------------------------
    --  Files and descriptors.
@@ -1577,6 +1617,8 @@ package body CuBit.Libc_System_Calls is
             return 0;
          when SYS_uname =>
             return Uname (Address_Of (A));
+         when SYS_sysinfo =>
+            return Sysinfo (Address_Of (A));
          when SYS_prlimit64 =>
             if D /= 0 then
                declare

@@ -142,4 +142,19 @@ package body CuBit.Device_Interrupts is
      (CuBit.Handles.Control.Read_Vector
         (Unsigned_64 (Vector), Unsigned_64 (Read_Field'Enum_Rep (Field)), Authority));
 
+   function Bind_MSI_Device
+     (Head : Device_Vector; Count : Block_Size; Requester_ID : Unsigned_16;
+      CPU : Natural; Authority : CuBit.Handles.Interrupt) return MSI_Binding
+   is
+      Res : constant CuBit.Handles.Control.MSI_Device_Binding :=
+        CuBit.Handles.Control.Bind_MSI_Device
+          (Unsigned_64 (Head), Unsigned_64 (Count), Requester_ID,
+           Unsigned_64 (CPU), Authority);
+   begin
+      return (Bound        => Res.Bound,
+              Needs_Custom => Res.Needs_Custom,
+              Doorbell     => Res.Doorbell,
+              Event_Base   => Res.Event_Base);
+   end Bind_MSI_Device;
+
 end CuBit.Device_Interrupts;

@@ -8,14 +8,17 @@ with Interfaces; use Interfaces;
 package body ELF2PE.Converter with SPARK_Mode is
 
    --  ELF constants
-   ET_DYN        : constant Unsigned_16 := 3;
-   EM_X86_64     : constant Unsigned_16 := 62;
-   PT_LOAD       : constant Unsigned_32 := 1;
-   PF_X          : constant Unsigned_32 := 1;
-   PF_W          : constant Unsigned_32 := 2;
-   SHT_RELA      : constant Unsigned_32 := 4;
-   R_X86_64_NONE : constant Unsigned_32 := 0;
-   R_X86_64_REL  : constant Unsigned_32 := 8;
+   ET_DYN             : constant Unsigned_16 := 3;
+   EM_X86_64          : constant Unsigned_16 := 62;
+   EM_AARCH64         : constant Unsigned_16 := 183;
+   PT_LOAD            : constant Unsigned_32 := 1;
+   PF_X               : constant Unsigned_32 := 1;
+   PF_W               : constant Unsigned_32 := 2;
+   SHT_RELA           : constant Unsigned_32 := 4;
+   R_X86_64_NONE      : constant Unsigned_32 := 0;
+   R_X86_64_REL       : constant Unsigned_32 := 8;
+   R_AARCH64_NONE     : constant Unsigned_32 := 0;
+   R_AARCH64_RELATIVE : constant Unsigned_32 := 1027;
 
    --  PE32+ constants
    PE_Header_Offset           : constant := 16#40#;
@@ -23,6 +26,7 @@ package body ELF2PE.Converter with SPARK_Mode is
    Optional_Header_Size       : constant := 240;
    Section_Header_Size        : constant := 40;
    IMAGE_FILE_MACHINE_AMD64   : constant Unsigned_16 := 16#8664#;
+   IMAGE_FILE_MACHINE_ARM64   : constant Unsigned_16 := 16#AA64#;
    IMAGE_FILE_EXECUTABLE      : constant Unsigned_16 := 16#0002#;
    IMAGE_FILE_LARGE_ADDR      : constant Unsigned_16 := 16#0020#;
    PE32_PLUS_MAGIC            : constant Unsigned_16 := 16#020B#;
@@ -313,15 +317,21 @@ package body ELF2PE.Converter with SPARK_Mode is
 
    procedure Parse_Relocs
      (Input       : Byte_Array;
+      E_Machine   : Unsigned_16;
       E_Shoff     : Unsigned_64;
       E_Shentsize : Unsigned_16;
       E_Shnum     : Unsigned_16;
       Relocs      : out Reloc_Array;
       Reloc_Count : out Natural;
       Result      : out Status)
-   with Pre  => Input'First = 0 and then Input'Length <= Max_ELF_Bytes,
+   with Pre  => Input'First = 0 and then Input'Length <= Max_ELF_Bytes
+                and then (E_Machine = EM_X86_64 or else E_Machine = EM_AARCH64),
         Post => Reloc_Count <= Max_Relocations
    is
+      Rel_Type  : constant Unsigned_32 :=
+        (if E_Machine = EM_AARCH64 then R_AARCH64_RELATIVE else R_X86_64_REL);
+      None_Type : constant Unsigned_32 :=
+        (if E_Machine = EM_AARCH64 then R_AARCH64_NONE else R_X86_64_NONE);
    begin
       Relocs := [others => <>];
       Reloc_Count := 0;
@@ -340,8 +350,9 @@ package body ELF2PE.Converter with SPARK_Mode is
 
       declare
          Sh_Base : constant Bounded_Size := Natural (E_Shoff);
-         Sh_Ent  : constant Positive := Natural (E_Shentsize);
-         Sh_Cnt  : constant Positive := Natural (E_Shnum);
+         Sh_Ent  : constant Positive range 64 .. Positive (Unsigned_16'Last) :=
+           Natural (E_Shentsize);
+         Sh_Cnt  : constant Positive range 1 .. 256 := Natural (E_Shnum);
       begin
          if Sh_Cnt * Sh_Ent > Input'Length - Sh_Base then
             Result := Bad_Section_Headers;
@@ -390,7 +401,7 @@ package body ELF2PE.Converter with SPARK_Mode is
                            R_Addend : constant Unsigned_64 := Read_64 (Input, R_Pos + 16);
                            R_Type   : constant Unsigned_32 := Unsigned_32 (R_Info and 16#FFFF_FFFF#);
                         begin
-                           if R_Type = R_X86_64_REL then
+                           if R_Type = Rel_Type then
                               if R_Offset > Unsigned_64 (Max_PE_Bytes) then
                                  Result := Bad_Relocation_Offset;
                                  return;
@@ -402,7 +413,7 @@ package body ELF2PE.Converter with SPARK_Mode is
                               Reloc_Count := Reloc_Count + 1;
                               Relocs (Reloc_Count) :=
                                 (Offset => Natural (R_Offset), Addend => R_Addend);
-                           elsif R_Type /= R_X86_64_NONE then
+                           elsif R_Type /= None_Type then
                               Result := Unsupported_Relocation;
                               return;
                            end if;
@@ -583,6 +594,7 @@ package body ELF2PE.Converter with SPARK_Mode is
    procedure Emit_PE_Headers
      (Segments    : Segment_Array;
       Seg_Count   : Positive;
+      PE_Machine  : Unsigned_16;
       E_Entry     : Unsigned_32;
       Base_Code   : Unsigned_32;
       Size_Code   : Unsigned_32;
@@ -612,7 +624,7 @@ package body ELF2PE.Converter with SPARK_Mode is
       Output (PE_Header_Offset + 2) := 0;
       Output (PE_Header_Offset + 3) := 0;
 
-      Write_16 (Output, Coff + 0, IMAGE_FILE_MACHINE_AMD64);
+      Write_16 (Output, Coff + 0, PE_Machine);
       Write_16 (Output, Coff + 2, Unsigned_16 (Seg_Count + 1));
       Write_32 (Output, Coff + 4, 0);
       Write_32 (Output, Coff + 8, 0);
@@ -731,7 +743,9 @@ package body ELF2PE.Converter with SPARK_Mode is
       E_Shentsize := Read_16 (Input, 58);
       E_Shnum     := Read_16 (Input, 60);
 
-      if E_Type /= ET_DYN or else E_Machine /= EM_X86_64 then
+      if E_Type /= ET_DYN
+        or else (E_Machine /= EM_X86_64 and then E_Machine /= EM_AARCH64)
+      then
          Result := Unsupported_Machine;
          return;
       end if;
@@ -751,8 +765,9 @@ package body ELF2PE.Converter with SPARK_Mode is
       declare
          Entry_Addr : constant Bounded_Size := Natural (E_Entry);
          Ph_Off     : constant Bounded_Size := Natural (E_Phoff);
-         Ph_Ent     : constant Positive := Natural (E_Phentsize);
-         Ph_Cnt     : constant Positive := Natural (E_Phnum);
+         Ph_Ent     : constant Positive range 56 .. Positive (Unsigned_16'Last) :=
+           Natural (E_Phentsize);
+         Ph_Cnt     : constant Positive range 1 .. 64 := Natural (E_Phnum);
       begin
          if Ph_Off > Input'Length or else Ph_Cnt * Ph_Ent > Input'Length - Ph_Off then
             Result := Bad_Program_Headers;
@@ -767,7 +782,8 @@ package body ELF2PE.Converter with SPARK_Mode is
          end if;
       end;
 
-      Parse_Relocs (Input, E_Shoff, E_Shentsize, E_Shnum, Relocs, Reloc_Count, Result);
+      Parse_Relocs
+        (Input, E_Machine, E_Shoff, E_Shentsize, E_Shnum, Relocs, Reloc_Count, Result);
       if Result /= Success then
          return;
       end if;
@@ -806,9 +822,16 @@ package body ELF2PE.Converter with SPARK_Mode is
          return;
       end if;
 
-      Emit_PE_Headers
-        (Segments, Seg_Count, Unsigned_32 (E_Entry), Base_Code, Size_Code, Size_Init,
-         Reloc_RVA, Reloc_Raw, Reloc_Bytes, Reloc_Align, Image_Size, Output);
+      declare
+         PE_Machine : constant Unsigned_16 :=
+           (if E_Machine = EM_AARCH64
+            then IMAGE_FILE_MACHINE_ARM64
+            else IMAGE_FILE_MACHINE_AMD64);
+      begin
+         Emit_PE_Headers
+           (Segments, Seg_Count, PE_Machine, Unsigned_32 (E_Entry), Base_Code, Size_Code, Size_Init,
+            Reloc_RVA, Reloc_Raw, Reloc_Bytes, Reloc_Align, Image_Size, Output);
+      end;
 
       Out_Length := Reloc_Raw + Reloc_Align;
       Result := Success;

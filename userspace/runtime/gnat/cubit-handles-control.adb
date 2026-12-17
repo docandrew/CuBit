@@ -771,6 +771,30 @@ package body CuBit.Handles.Control is
       return Msg.words (0);
    end Read_Vector;
 
+   function Bind_MSI_Device
+     (Head, Count : Unsigned_64; Requester_ID : Unsigned_16; CPU : Unsigned_64;
+      Authority : Interrupt) return MSI_Device_Binding
+   is
+      package IB renames Interrupt_Binding_ABI;
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := IB.Bind_MSI_Device_Label;
+      Msg.tag.length := 4;
+      Msg.words := [Head, Count, Unsigned_64 (Requester_ID), CPU];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      if Result = 0 or else Result = Unsigned_64'Last
+        or else Msg.tag.label /= IB.Bind_MSI_Device_Label
+        or else Msg.words (0) /= 0
+      then
+         return (others => <>);
+      end if;
+      return (Bound        => True,
+              Needs_Custom => Msg.words (3) /= 0,
+              Doorbell     => Msg.words (1),
+              Event_Base   => Unsigned_32 (Msg.words (2) and 16#FFFF_FFFF#));
+   end Bind_MSI_Device;
+
    procedure Probe_Request (Text : String) is
       Self_Word : constant Unsigned_64 := Self_Process_Word;
       Msg       : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;

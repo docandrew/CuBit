@@ -24,4 +24,4 @@
     # it reserves it Input_Wakes_Only, so its USB disks' traffic never
     # spends it (Latency_Contract_ABI).
     (scheduling "urgency" 1000 10000)]
-  optional => ["logstore" "urgency"])
+  optional => ["events" "logstore" "urgency"])

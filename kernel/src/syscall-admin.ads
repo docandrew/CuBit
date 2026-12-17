@@ -78,6 +78,14 @@ is
        arg0, arg1, arg2 : Unsigned_64;
        retval     : out Unsigned_64);
 
+    procedure handleBindMSIDevice
+      (callerPID      : Process.ProcessID;
+       arg0, arg1, arg2, arg3, arg4 : Unsigned_64;
+       doorbellPhys   : out Unsigned_64;
+       eventBase      : out Unsigned_64;
+       needsCustom    : out Unsigned_64;
+       retval         : out Unsigned_64);
+
     -- RESUME: arg0 = target identity, arg1 = a process handle with
     -- RIGHT_EXECUTE for it, arg2 = most frames (0: unlimited), arg3 = CPU
     -- quota (low 32 bits, µs) and period (high 32 bits; 0: unlimited),

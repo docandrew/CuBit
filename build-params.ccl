@@ -14,6 +14,15 @@
       (Toolchain "binutils-2.46"
         "12b0a97cfd6fccff837ffc7a521a6716bffb9da7e339ace12900b9131301b037" prefix => "")
       (Manifest_Tool.Checkout "userspace/ccl/build/manifest/ccl-manifest"))
+    # On Darwin (aarch64-darwin): GCC/GNAT 15.3 cross compiler and binutils 2.46
+    # from nixpkgs (CUBIT_GNAT, CUBIT_BINUTILS).
+    (Host_Toolchains Build_Host.Darwin
+      (Toolchain "gnat-15.3.0-x86_64-linux-musl"
+        "f064f18955961ad8d35731041f2cd68e6419106778b9f52253daedbc242b45f9"
+        prefix => "x86_64-unknown-linux-musl-")
+      (Toolchain "binutils-2.46"
+        "c668c1da255b53349d2a7e0be549843b572e558b5f463110f95267e6a1b2f66f" prefix => "")
+      (Manifest_Tool.Checkout "userspace/ccl/build/manifest/ccl-manifest"))
     # On CuBit: the same GCC 15.3 built for CuBit (userspace/ports/gcc),
     # installed at @system/toolchain with binutils 2.46's as and ld
     # (userspace/ports/binutils): one tree for both. The manifest tool is

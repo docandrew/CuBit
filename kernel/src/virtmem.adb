@@ -633,6 +633,24 @@ is
     end deleteP4;
 
     ---------------------------------------------------------------------------
+    -- clearPresent / makeTablePTE / makePTE
+    ---------------------------------------------------------------------------
+    procedure clearPresent (E : in out PageTableEntry)
+        with SPARK_Mode => On
+    is
+    begin
+        E.present := False;
+    end clearPresent;
+
+    function makeTablePTE (tableFrame : in PFN)
+        return PageTableEntry
+        with SPARK_Mode => On
+    is
+    begin
+        return makePTE (tableFrame, PG_PRESENT + PG_WRITABLE + PG_USER);
+    end makeTablePTE;
+
+    ---------------------------------------------------------------------------
     -- makePTE
     -- return a P1 Page Table Entry with the PFN and flags set
     ---------------------------------------------------------------------------

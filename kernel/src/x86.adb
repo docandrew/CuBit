@@ -764,4 +764,67 @@ is
             Inputs => System.Address'Asm_Input("r", saveArea),
             Volatile => True);
     end fxrstor;
+
+    procedure pause is
+    begin
+        Asm("pause", Volatile => True);
+    end pause;
+
+    procedure memoryFence is
+    begin
+        Asm("mfence", Volatile => True, Clobber => "memory");
+    end memoryFence;
+
+    procedure storeFence is
+    begin
+        Asm("sfence", Volatile => True, Clobber => "memory");
+    end storeFence;
+
+    procedure releaseFence is
+    begin
+        Asm("", Volatile => True, Clobber => "memory");
+    end releaseFence;
+
+    function activePageTableRoot return Unsigned_64 is
+    begin
+        return Unsigned_64(getCR3) and 16#000F_FFFF_FFFF_F000#;
+    end activePageTableRoot;
+
+    function kernelPerCPUBase return Unsigned_64 is
+        Value : Unsigned_64;
+    begin
+        Asm("rdgsbase %0",
+            Outputs  => Unsigned_64'Asm_Output("=r", Value),
+            Volatile => True);
+        return Value;
+    end kernelPerCPUBase;
+
+    function saveFlagsAndDisable return Unsigned_64 is
+        Flags : Unsigned_64;
+    begin
+        Asm("pushfq; popq %0; cli",
+            Outputs  => Unsigned_64'Asm_Output("=r", Flags),
+            Volatile => True,
+            Clobber  => "memory");
+        return Flags;
+    end saveFlagsAndDisable;
+
+    procedure restoreFlags (Flags : Unsigned_64) is
+    begin
+        Asm("pushq %0; popfq",
+            Inputs   => Unsigned_64'Asm_Input("r", Flags),
+            Volatile => True,
+            Clobber  => "memory,cc");
+    end restoreFlags;
+
+    procedure cleanDCachePoC (Addr : System.Address; Len : Unsigned_64) is
+        pragma Unreferenced(Addr, Len);
+    begin
+        null;
+    end cleanDCachePoC;
+
+    procedure invalidateICacheAllIS is
+    begin
+        null;
+    end invalidateICacheAllIS;
 end x86;

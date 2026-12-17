@@ -32,12 +32,15 @@ package Build_Ada_Programs is
    --  pinned one; otherwise Step_Error names both and nothing is stored.
    procedure Fetch_Tree (Store : Build_Store.Store; T : Build_Declarations.Fetched_Tree; Ran : out Boolean);
 
+   Default_Build_Directory : constant String := "build";
+
    --  Builds Program from the tree at Source_Root with Profile's runtime and
    --  manifest tools, the compiler tree Compiler and the binutils tree
    --  Binutils (both already in Store). Each step is logged as it finishes.
    procedure Build
      (Store : Build_Store.Store; Source_Root : String;
       Profile : Build_Declarations.Parameters; Program : Build_Declarations.Ada_Program;
-      Compiler, Binutils : Digest; Result : out Report; Jobs : Positive := 1);
+      Compiler, Binutils : Digest; Result : out Report; Jobs : Positive := 1;
+      Build_Dir : String := Default_Build_Directory);
 
 end Build_Ada_Programs;

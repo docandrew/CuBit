@@ -13,8 +13,10 @@ pub mod startup;
 
 // The shared program entry (CAP-003), for programs without the std runtime
 // (whose moto-rt carries it instead): see the `start` feature.
-#[cfg(feature = "start")]
+#[cfg(all(feature = "start", target_arch = "x86_64"))]
 core::arch::global_asm!(include_str!("../../../runtime/start/cubit_start.S"));
+#[cfg(all(feature = "start", target_arch = "aarch64"))]
+core::arch::global_asm!(include_str!("../../../runtime/start/cubit_start_aarch64.S"));
 pub mod sync;
 #[cfg(feature = "alloc")]
 pub mod thread;
@@ -55,6 +57,7 @@ const CALL_FOREVER: u64 = u64::MAX;
 ///
 /// Safety: the caller must satisfy the selected syscall's pointer/lifetime
 /// requirements. Do not mark this asm `nomem`, `readonly`, or `preserves_flags`.
+#[cfg(target_arch = "x86_64")]
 unsafe fn syscall2(number: Syscall, arg0: u64, arg1: u64) -> u64 {
     let result;
     unsafe {
@@ -68,6 +71,7 @@ unsafe fn syscall2(number: Syscall, arg0: u64, arg1: u64) -> u64 {
 }
 
 /// Three-argument raw machine boundary; same contract as `syscall2`.
+#[cfg(target_arch = "x86_64")]
 #[allow(dead_code)]
 unsafe fn syscall3(number: Syscall, arg0: u64, arg1: u64, arg2: u64) -> u64 {
     let result;
@@ -83,6 +87,7 @@ unsafe fn syscall3(number: Syscall, arg0: u64, arg1: u64, arg2: u64) -> u64 {
 
 /// Five-argument raw machine boundary (R10 carries the fourth argument);
 /// same contract as `syscall2`.
+#[cfg(target_arch = "x86_64")]
 #[allow(dead_code)]
 unsafe fn syscall5(number: Syscall, arg0: u64, arg1: u64, arg2: u64, arg3: u64,
                    arg4: u64) -> u64 {
@@ -96,6 +101,64 @@ unsafe fn syscall5(number: Syscall, arg0: u64, arg1: u64, arg2: u64, arg3: u64,
             options(nostack));
     }
     result
+}
+
+/// Raw AArch64 `svc #0` machine boundary (`x8` = number, `x0..x6` = args, `x0` = return).
+///
+/// Safety: same contract as `syscall2`.
+#[cfg(target_arch = "aarch64")]
+unsafe fn syscall_raw(
+    number: Syscall,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+    arg5: u64,
+    arg6: u64,
+) -> u64 {
+    let result;
+    unsafe {
+        asm!("svc #0",
+            in("x8") number as u64,
+            inlateout("x0") arg0 => result,
+            inlateout("x1") arg1 => _,
+            inlateout("x2") arg2 => _,
+            inlateout("x3") arg3 => _,
+            inlateout("x4") arg4 => _,
+            inlateout("x5") arg5 => _,
+            inlateout("x6") arg6 => _,
+            lateout("x7") _,
+            options(nostack));
+    }
+    result
+}
+
+/// Two-argument raw machine boundary for native operations.
+#[cfg(target_arch = "aarch64")]
+unsafe fn syscall2(number: Syscall, arg0: u64, arg1: u64) -> u64 {
+    unsafe { syscall_raw(number, arg0, arg1, 0, 0, 0, 0, 0) }
+}
+
+/// Three-argument raw machine boundary; same contract as `syscall2`.
+#[cfg(target_arch = "aarch64")]
+#[allow(dead_code)]
+unsafe fn syscall3(number: Syscall, arg0: u64, arg1: u64, arg2: u64) -> u64 {
+    unsafe { syscall_raw(number, arg0, arg1, arg2, 0, 0, 0, 0) }
+}
+
+/// Five-argument raw machine boundary; same contract as `syscall2`.
+#[cfg(target_arch = "aarch64")]
+#[allow(dead_code)]
+unsafe fn syscall5(
+    number: Syscall,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+) -> u64 {
+    unsafe { syscall_raw(number, arg0, arg1, arg2, arg3, arg4, 0, 0) }
 }
 
 /// The tag's flag byte (Capability_ABI): the protocol's own four flags in

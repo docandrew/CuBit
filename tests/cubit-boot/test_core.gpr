@@ -14,6 +14,8 @@ project Test_Core is
       "../../userspace/lib/storehouse",
       Crates & "sparknacl/src",
       Crates & "sparktlscrypto/src",
+      Crates & "sparktlscrypto/src/arch/portable",
+      Crates & "sparktlscrypto/src/u128/native",
       Crates & "sparktlscrypto/src/tiers/disabled");
    for Source_Files use
      ("test_core.adb",
@@ -57,13 +59,15 @@ project Test_Core is
       "sparknacl-hashing-sha512.ads", "sparknacl-hashing-sha512.adb",
       "sparktlscrypto.ads",
       "sparktlscrypto-tier_config.ads",
+      "sparktlscrypto-u128.ads", "sparktlscrypto-u128.adb",
       "sparktlscrypto-cpu.ads", "sparktlscrypto-cpu.adb",
       "sparktlscrypto-fiat_25519.ads", "sparktlscrypto-fiat_25519.adb",
       "sparktlscrypto-ed25519_base_scan.ads", "sparktlscrypto-ed25519_base_scan.adb",
       "sparktlscrypto-ed25519_base_table.ads", "sparktlscrypto-ed25519_base_table.adb",
       "sparktlscrypto-ed25519.ads", "sparktlscrypto-ed25519.adb",
       "sparktlscrypto-hashing.ads",
-      "sparktlscrypto-hashing-sha256.ads", "sparktlscrypto-hashing-sha256.adb");
+      "sparktlscrypto-hashing-sha256.ads", "sparktlscrypto-hashing-sha256.adb",
+      "sparktlscrypto-hashing-sha256-ni.ads", "sparktlscrypto-hashing-sha256-ni.adb");
    for Object_Dir use "build";
    for Exec_Dir use "build";
    for Main use ("test_core.adb");
@@ -76,11 +80,13 @@ project Test_Core is
       for Switches ("sparknacl-hashing-sha384.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparknacl-hashing-sha512.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto.ads") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto-u128.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-cpu.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-fiat_25519.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-ed25519_base_scan.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-ed25519_base_table.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-ed25519.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
       for Switches ("sparktlscrypto-hashing-sha256.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
+      for Switches ("sparktlscrypto-hashing-sha256-ni.adb") use ("-gnat2022", "-O2", "-fno-tree-vrp", "-gnatws");
    end Compiler;
 end Test_Core;

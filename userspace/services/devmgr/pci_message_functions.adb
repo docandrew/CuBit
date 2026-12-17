@@ -26,16 +26,26 @@ package body PCI_Message_Functions with SPARK_Mode => On is
       end loop;
    end Execute;
 
-   procedure Program_MSIX
-     (Head : Device_Vector; Count : Block_Size; Destination : Destination_ID)
+   procedure Program_MSIX_At
+     (Doorbell_Low, Doorbell_High, Data_Base : Unsigned_32; Count : Block_Size)
    is
       Control : constant Unsigned_16 := Read_Config_16 (MSIX_CONTROL_OFFSET);
    begin
       --  Function masked first: no entry can send while any is half-written.
       Write_Config_16 (MSIX_CONTROL_OFFSET, MSIX_Enabled_Masked (Control));
       for I in 0 .. Count - 1 loop
-         Execute (I, Program_Entry (Destination, Head + I, Unmask => False));
+         Execute (I, Program_Entry_At
+                       (Doorbell_Low, Doorbell_High,
+                        Data_Base + Unsigned_32 (I), Unmask => False));
       end loop;
+   end Program_MSIX_At;
+
+   procedure Program_MSIX
+     (Head : Device_Vector; Count : Block_Size; Destination : Destination_ID)
+   is
+   begin
+      Program_MSIX_At
+        (Message_Address (Destination), 0, Message_Data (Head), Count);
    end Program_MSIX;
 
    procedure Open_MSIX (Count : Block_Size) is
@@ -57,11 +67,23 @@ package body PCI_Message_Functions with SPARK_Mode => On is
       end loop;
    end Close_MSIX;
 
+   procedure Program_MSI_At (Doorbell_Low, Doorbell_High, Data : Unsigned_32) is
+   begin
+      Execute (PCI_Message_Interrupts.Program_MSI_At
+                 (Read_Config_16 (MSI_CONTROL_OFFSET), Doorbell_Low, Doorbell_High, Data));
+   end Program_MSI_At;
+
    procedure Program_MSI (Vector : Device_Vector; Destination : Destination_ID) is
    begin
       Execute (PCI_Message_Interrupts.Program_MSI
                  (Read_Config_16 (MSI_CONTROL_OFFSET), Destination, Vector));
    end Program_MSI;
+
+   procedure Prepare_MSI_At (Doorbell_Low, Doorbell_High, Data : Unsigned_32) is
+   begin
+      Execute (PCI_Message_Interrupts.Prepare_MSI_At
+                 (Read_Config_16 (MSI_CONTROL_OFFSET), Doorbell_Low, Doorbell_High, Data));
+   end Prepare_MSI_At;
 
    procedure Prepare_MSI (Vector : Device_Vector; Destination : Destination_ID) is
    begin

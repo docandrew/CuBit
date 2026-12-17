@@ -10,9 +10,9 @@
         "name": "English"
       },
       "url": "https://ebible.org/Scriptures/eng-kjv_usfm.zip",
-      "sha256": "9d37aa78180ceefd5e4aeeaedceccf16f21484e5eb17d5662e8beff31bc3d8a5",
-      "retrieved": "2026-11-23",
-      "publisher": "eBible.org and the CrossWire Bible Society (archive dated 2026-11-15)",
+      "sha256": "2d88d0a00a0af0862457416c15656f617cfa64fe4c52b68cd8c4127302385508",
+      "retrieved": "2026-12-15",
+      "publisher": "eBible.org and the CrossWire Bible Society (source files dated 2026-11-15, archive dated 2026-12-08)",
       "licence": "Public Domain. The King James Version of 1611, Oxford standard text of 1769, with the Apocrypha. Outside the United Kingdom it is in the public domain; in the United Kingdom the rights are vested in the Crown under letters patent (the Queen's/King's Printer's patent), so printing it there or importing printed copies needs permission. eBible.org: \"You may copy the King James Version of the Holy Bible freely.\""
     },
     {
@@ -24,9 +24,9 @@
         "name": "English"
       },
       "url": "https://ebible.org/Scriptures/engbsb_usfm.zip",
-      "sha256": "75ca91d5a5c69ca4cbdeabdb03ea1a458db20cf3966abe15d86df086acf7fbc4",
-      "retrieved": "2026-11-06",
-      "publisher": "BSB Publishing, LLC, through eBible.org (archive dated 2026-10-30)",
+      "sha256": "6afa872ce853160e8ef3b7c8f7a18fcaf37ee1de97ec1dd1fab272275e860564",
+      "retrieved": "2026-12-15",
+      "publisher": "BSB Publishing, LLC, through eBible.org (source files dated 2026-12-07, archive dated 2026-12-08)",
       "licence": "Public Domain. The Berean Standard Bible was dedicated to the public domain by BSB Publishing on 30 April 2023 (berean.bible/terms.htm): it may be freely copied, distributed, published and translated."
     },
     {
@@ -38,9 +38,9 @@
         "name": "English"
       },
       "url": "https://ebible.org/Scriptures/eng-web_usfm.zip",
-      "sha256": "9d0fc1372e34140da9fad77175fd3da69adee997f5f6c21b5db3e74811625966",
-      "retrieved": "2026-11-24",
-      "publisher": "eBible.org (Michael Paul Johnson; 2020 stable text, source files dated 2026-11-24)",
+      "sha256": "984d0b408d89bad316f591e10f333b6f8184462fba6e57cd9de557970c7c5fc1",
+      "retrieved": "2026-12-15",
+      "publisher": "eBible.org (Michael Paul Johnson; 2020 stable text, source files dated 2026-12-07, archive dated 2026-12-08)",
       "licence": "Public Domain. \"The World English Bible is in the Public Domain. That means that it is not copyrighted. However, 'World English Bible' is a Trademark of eBible.org. ... All we ask is that if you CHANGE the actual text of the World English Bible in any way, you not call the result the World English Bible any more.\" CuBit does not change the text: footnotes, cross-references and Strong's numbers are left out, and the words are unchanged."
     },
     {
@@ -52,9 +52,9 @@
         "name": "Latin"
       },
       "url": "https://ebible.org/Scriptures/latVUC_usfm.zip",
-      "sha256": "5d73ce3473e40b70cfcc976b967e0f259cbb031d6c0cd4f9798fbabf9f5b4e6c",
-      "retrieved": "2026-11-07",
-      "publisher": "eBible.org (latVUC, \"Bibbia Vulgata Clementina na 1598\": the Clementine Vulgate, Sixto-Clementine text of 1598, with the Glossa Ordinaria of the Migne edition of 1880 in its footnotes; source files dated 2025-12-12, archive dated 2026-10-30)",
+      "sha256": "ae12bacfab45884bde5a5583a6da07d2403b85d5d5ae22277150e332003af907",
+      "retrieved": "2026-12-15",
+      "publisher": "eBible.org (latVUC, \"Bibbia Vulgata Clementina na 1598\": the Clementine Vulgate, Sixto-Clementine text of 1598, with the Glossa Ordinaria of the Migne edition of 1880 in its footnotes; source files dated 2025-12-12, archive dated 2026-12-08)",
       "licence": "Public Domain. The Clementine Vulgate, Saint Jerome's Latin Bible in the edition issued under Pope Clement VIII (1592; this text of 1598), is in the public domain. eBible.org (copr.htm): \"Public Domain ... Translation by: Jerome\". It is not the Stuttgart Biblia Sacra Vulgata, which is copyrighted. CuBit leaves out the footnotes (the Glossa Ordinaria) and keeps the words, including the edition's square brackets around quoted speech and psalms. Its appendix (3 and 4 Esdras, the Prayer of Manasseh) is not in this source."
     }
   ],

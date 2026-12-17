@@ -9,6 +9,7 @@ with Config;
 with CPU_Topology;
 with CPU_Topology.Boot;
 with Device_Vectors;
+with Kernel_Arch;
 with PerCPUData;
 with Process_Identities;
 with Spinlocks;
@@ -82,6 +83,12 @@ is
         end if;
         leave;
 
+        if status = Device_Vectors.Allocated then
+            for offset in 0 .. count - 1 loop
+                Kernel_Arch.Enable_Device_Vector (head + offset, cpu);
+            end loop;
+        end if;
+
         outcome := (if status = Device_Vectors.Allocated then Allocated
                     else Vectors_Exhausted);
     end allocate;
@@ -108,11 +115,63 @@ is
         end if;
         leave;
         released := status = Device_Vectors.Released;
-        if not released then
+        if released then
+            for offset in 0 .. count - 1 loop
+                Kernel_Arch.Disable_Device_Vector (head + offset);
+            end loop;
+        else
             count := 1;
             owner := 0;
         end if;
     end release;
+
+    ---------------------------------------------------------------------------
+    -- bindMSIDevice
+    ---------------------------------------------------------------------------
+    procedure bindMSIDevice (head         : Vector;
+                             count        : Block_Size;
+                             requesterID  : Unsigned_16;
+                             cpu          : Natural;
+                             doorbellPhys : out Unsigned_64;
+                             eventBase    : out Unsigned_32;
+                             needsCustom  : out Boolean;
+                             boundOK      : out Boolean)
+    is
+        validBlock : Boolean := False;
+    begin
+        doorbellPhys := 0;
+        eventBase := 0;
+        needsCustom := False;
+        boundOK := False;
+
+        if cpu >= acpi.numCPUs or else
+           cpu >= CPU_Topology.Count (CPU_Topology.Boot.CPUs)
+        then
+            return;
+        end if;
+
+        enter;
+        validBlock :=
+          table (head).State = Device_Vectors.Bound
+          and then table (head).Head = head
+          and then table (head).Count = count
+          and then count - 1 <= Vector'Last - head;
+        leave;
+
+        if not validBlock then
+            return;
+        end if;
+
+        Kernel_Arch.Bind_Device_MSI
+          (Head          => head,
+           Count         => count,
+           Requester_ID  => requesterID,
+           Target_CPU    => cpu,
+           Doorbell_Phys => doorbellPhys,
+           Event_Base    => eventBase,
+           Needs_Custom  => needsCustom,
+           Success       => boundOK);
+    end bindMSIDevice;
 
     ---------------------------------------------------------------------------
     -- retireProcess

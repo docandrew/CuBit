@@ -13,14 +13,19 @@ package body Kernel_Upgrade_State with SPARK_Mode is
       Phys_Base  : Unsigned_64;
       Size_Bytes : Unsigned_64;
       Entry_Virt : Unsigned_64;
-      Outcome    : out Transition_Outcome)
+      Outcome    : out Transition_Outcome;
+      Link_Phys  : Unsigned_64 := Link_Phys_Base)
    is
    begin
       if M.Phase not in Idle | Awaiting_Confirm then
          Outcome := Invalid_Phase;
          return;
       end if;
-      if not Valid_Span (Phys_Base, Size_Bytes) or else Entry_Virt = 0 then
+      if Link_Phys < Link_Phys_Base
+        or else (Link_Phys mod Page_Bytes) /= 0
+        or else not Valid_Span (Phys_Base, Size_Bytes, Link_Phys)
+        or else Entry_Virt = 0
+      then
          Outcome := Invalid_Layout;
          return;
       end if;
@@ -31,10 +36,11 @@ package body Kernel_Upgrade_State with SPARK_Mode is
 
       M.Return_To_Confirm := (M.Phase = Awaiting_Confirm);
       M.Phase             := Staged;
+      M.Staged_Link_Phys  := Link_Phys;
       M.Staged_Phys_Base  := Phys_Base;
       M.Staged_Bytes      := Size_Bytes;
       M.Staged_Entry_Virt := Entry_Virt;
-      M.Staged_Phys_Delta := Phys_Base - Link_Phys_Base;
+      M.Staged_Phys_Delta := Phys_Base - Link_Phys;
       Outcome             := OK;
    end Stage;
 
@@ -54,6 +60,7 @@ package body Kernel_Upgrade_State with SPARK_Mode is
 
       Released_Base       := M.Staged_Phys_Base;
       Released_Size       := M.Staged_Bytes;
+      M.Staged_Link_Phys  := Link_Phys_Base;
       M.Staged_Phys_Base  := 0;
       M.Staged_Bytes      := 0;
       M.Staged_Entry_Virt := 0;

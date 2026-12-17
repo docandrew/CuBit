@@ -42,8 +42,8 @@ package body Build_Ada_Programs is
    --  The runtime's search path files (GNAT's --RTS layout).
    Source_Path_File : constant String := "ada_source_path";
    Object_Path_File : constant String := "ada_object_path";
-   Object_Directory : constant String := "build";
    Program_Directory : constant String := "bin";
+   AArch64_Prefix : constant String := "aarch64-";
    Compiler_Name : constant String := "gcc";
    Binder_Name : constant String := "gnatbind";
    --  gnatbind's list of the objects to link, in b__main.adb.
@@ -284,12 +284,16 @@ package body Build_Ada_Programs is
    procedure Build
      (Store : Build_Store.Store; Source_Root : String;
       Profile : Parameters; Program : Ada_Program;
-      Compiler, Binutils : Digest; Result : out Report; Jobs : Positive := 1)
+      Compiler, Binutils : Digest; Result : out Report; Jobs : Positive := 1;
+      Build_Dir : String := Default_Build_Directory)
    is
       Directory : constant String := To_String (Program.Directory);
-      Objects : constant String := Directory / Object_Directory;
+      Objects : constant String := Directory / Build_Dir;
       Runtime : constant String := To_String (Profile.Runtime);
       Prefix : constant String := To_String (Profile.Compiler_Tools.Prefix);
+      Is_AArch64 : constant Boolean :=
+        Prefix'Length >= AArch64_Prefix'Length
+        and then Prefix (Prefix'First .. Prefix'First + AArch64_Prefix'Length - 1) = AArch64_Prefix;
       Generated : constant String := Objects / Generated_Directory;
 
       --  The libraries' archives, in the program's library order.
@@ -632,6 +636,11 @@ package body Build_Ada_Programs is
       end Write_Embedded;
    begin
       Result := (others => <>);
+      if not Storehouse.Paths.Is_Relative (Build_Dir)
+        or else Ada.Strings.Fixed.Index (Build_Dir, "/") /= 0
+      then
+         raise Step_Error with "build-dir """ & Build_Dir & """ is not a single relative directory name";
+      end if;
       --  Fetched trees first: their files are sources like the tree's.
       for T of Program.Trees loop
          declare
@@ -706,9 +715,9 @@ package body Build_Ada_Programs is
                   Literal (S, "-I");
                   Literal (S, "binary");
                   Literal (S, "-O");
-                  Literal (S, "elf64-x86-64");
+                  Literal (S, (if Is_AArch64 then "elf64-littleaarch64" else "elf64-x86-64"));
                   Literal (S, "-B");
-                  Literal (S, "i386:x86-64");
+                  Literal (S, (if Is_AArch64 then "aarch64" else "i386:x86-64"));
                   Literal (S, "--rename-section");
                   Literal (S, ".data=.rodata,alloc,load,readonly,data,contents");
                   for Suffix of Blob_Symbol_Suffixes loop

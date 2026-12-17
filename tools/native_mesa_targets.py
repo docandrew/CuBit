@@ -6,6 +6,14 @@ GALLIUM = {
     'src/gallium/auxiliary/libgallium.a',
     'src/gallium/winsys/sw/null/libws_null.a',
 }
+SOFTPIPE_REQUIRED = GALLIUM | {
+    'src/compiler/nir/libnir.a',
+    'src/compiler/libcompiler.a',
+    'src/util/libmesa_util.a',
+    'src/util/blake3/libblake3.a',
+    'src/util/libmesa_util_simd.a',
+    'src/c11/impl/libmesa_util_c11.a',
+}
 REQUIRED = GALLIUM | {
     'src/intel/vulkan/libvulkan_intel.a',
     'src/mesa/libmesa.a',
@@ -13,9 +21,11 @@ REQUIRED = GALLIUM | {
     'src/mesa/glapi/shared-glapi/libglapi.a',
 }
 
-def archives(targets, build):
+def archives(targets, build, vulkan_drivers=('intel',)):
     build = Path(build).resolve()
     selected = set()
+    has_vulkan = bool(vulkan_drivers)
+    required = REQUIRED if has_vulkan else SOFTPIPE_REQUIRED
     for target in targets:
         if target['type'] != 'static library':
             continue
@@ -24,11 +34,16 @@ def archives(targets, build):
             if not path.is_relative_to(build) or path.suffix != '.a':
                 raise ValueError('invalid native static archive target')
             relative = path.relative_to(build).as_posix()
-            if relative in GALLIUM or relative.startswith((
-                'src/intel/', 'src/vulkan/', 'src/mesa/', 'src/compiler/',
-                'src/util/', 'src/c11/')):
+            if has_vulkan:
+                include = relative in GALLIUM or relative.startswith((
+                    'src/intel/', 'src/vulkan/', 'src/mesa/', 'src/compiler/',
+                    'src/util/', 'src/c11/'))
+            else:
+                include = relative in SOFTPIPE_REQUIRED or relative.startswith(
+                    'src/util/libmesa_util_clflush')
+            if include:
                 selected.add(path)
-    missing = REQUIRED - {p.relative_to(build).as_posix() for p in selected}
+    missing = required - {p.relative_to(build).as_posix() for p in selected}
     if missing:
         raise ValueError('missing required combined engine archives: ' + repr(sorted(missing)))
     return sorted(selected)

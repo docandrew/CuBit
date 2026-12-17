@@ -13,7 +13,7 @@ with "../lib/tls/sparktls_host.gpr";
 --           manifest_tool), installed at @system/tools. The same sources,
 --           so the same step products, byte for byte, on both hosts.
 project CCL_Manifest is
-   type Tool_Targets is ("linux", "cubit");
+   type Tool_Targets is ("linux", "darwin", "cubit");
    Tool_Target : Tool_Targets := external ("CCL_TOOL_TARGET", "linux");
    for Languages use ("Ada");
    for Source_Dirs use ("src", "tools/ccl-manifest");
@@ -32,7 +32,7 @@ project CCL_Manifest is
    Target_Compiler := ();
    Target_Linker := ();
    case Tool_Target is
-      when "linux" =>
+      when "linux" | "darwin" =>
          for Object_Dir use "build/manifest";
          for Exec_Dir use "build/manifest";
          Executable := "ccl-manifest";

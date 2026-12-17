@@ -14,6 +14,10 @@ import os
 from pathlib import Path
 import subprocess
 import shlex
+import sys
+from host_toolchain import alr_prefix, binutils_tool
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ensure_native_mesa import c_compiler_prefix, gprbuild_config
 
 
 def software_recipe(build, bundle, mesa_source, link_flags):
@@ -65,15 +69,16 @@ def software_recipe(build, bundle, mesa_source, link_flags):
     return filtered, cwd, (metadata, commands)
 
 
-def verify_runtime(source, bundle, link_flags):
+def verify_runtime(source, bundle, link_flags, arch='x86_64'):
     """Require the Ada compile runtime to equal the bundle's linked runtime.
 
     Bundle verification establishes recorded hashes; this binds the separate
     compositor source snapshot to those exact inputs before any compilation.
     """
     inventory = json.loads((bundle / 'inputs.json').read_text())['inputs_sha256']
+    runtime_rel = 'userspace/runtime-aarch64' if arch == 'aarch64' else 'userspace/runtime'
     candidates = [Path(flag).resolve() for flag in link_flags
-                  if str(flag).endswith('/userspace/runtime/adalib/libgnat-user.a')]
+                  if str(flag).endswith(f'/{runtime_rel}/adalib/libgnat-user.a')]
     if len(candidates) != 1:
         raise ValueError('Expected exactly one recorded Mesa link runtime')
     archive = candidates[0]
@@ -88,7 +93,7 @@ def verify_runtime(source, bundle, link_flags):
             continue  # Build intermediates are not consumed by Desktop's runtime.
         if path != archive and path.suffix not in ('.ads', '.adb', '.ali'):
             continue
-        copied = source / 'userspace/runtime' / relative
+        copied = source / runtime_rel / relative
         if not copied.is_file() or hashlib.sha256(copied.read_bytes()).hexdigest() != expected:
             raise ValueError('Compositor/Mesa runtime input mismatch: ' + str(relative))
         checked[str(relative)] = expected
@@ -104,6 +109,8 @@ def main():
     for name in ('source-root', 'toolchain-root', 'bundle', 'mesa-source',
                  'manifest-compiler', 'schema', 'catalog', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--arch', choices=('x86_64', 'aarch64'),
+                        default=os.environ.get('CUBIT_ARCH', 'x86_64'))
     parser.add_argument("--input-overlay", choices=("off", "on"), default="off")
     parser.add_argument("--timing", choices=("off", "on"), default="off")
     parser.add_argument('--software-mesa-build', type=Path, help='verified combined softpipe/ANV native build')
@@ -112,6 +119,10 @@ def main():
     args = parser.parse_args()
     if not os.environ.get('IN_NIX_SHELL'):
         parser.error('Run in the pinned Nix development environment')
+    arch = args.arch
+    is_aarch64 = arch == 'aarch64'
+    if is_aarch64 and os.environ.get('CUBIT_AARCH64_BINUTILS'):
+        os.environ['CUBIT_BINUTILS'] = os.environ['CUBIT_AARCH64_BINUTILS']
     source, toolchain, bundle, mesa, compiler, schema, catalog, out = (
         getattr(args, name).resolve() for name in
         ('source_root', 'toolchain_root', 'bundle', 'mesa_source', 'manifest_compiler',
@@ -123,10 +134,8 @@ def main():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     prefix, flags = module.verify(bundle)
-    if len(prefix) != 3 or prefix[0] != 'bash' or prefix[2] not in ('c', 'cpp'):
-        raise ValueError('Unsupported native bundle compiler prefix')
-    runtime_inputs = verify_runtime(source, bundle, flags)
-    c_prefix = [prefix[0], prefix[1], 'c']
+    c_prefix = c_compiler_prefix(prefix)
+    runtime_inputs = verify_runtime(source, bundle, flags, arch=arch)
     software = software_recipe(args.software_mesa_build, bundle, mesa, flags) if args.software_mesa_build else None
     if (source / 'userspace/services/desktop/desktop_mesa_software_renderer.ads').exists() and software is None:
         raise ValueError('Unified Mesa source requires --software-mesa-build')
@@ -194,7 +203,10 @@ def main():
         for path in sorted((source / 'userspace/lib/time/build/generated').rglob('*')):
             if path.is_file():
                 copy(path, path.relative_to(source))
-        for directory in ('userspace/runtime/gnat', 'userspace/runtime/adalib',
+        runtime_rel = 'userspace/runtime-aarch64' if is_aarch64 else 'userspace/runtime'
+        fonts_rel = ('userspace/rust/build-aarch64/font-native/libcubit_fonts.a'
+                     if is_aarch64 else 'userspace/rust/build/font-native/libcubit_fonts.a')
+        for directory in (f'{runtime_rel}/gnat', f'{runtime_rel}/adalib',
                           # The runtime's ada_source_path names these.
                           'shared/time', 'shared/interrupts', 'shared/launch',
                           'shared/publications', 'shared/capabilities', 'shared/boot',
@@ -202,13 +214,14 @@ def main():
             for path in sorted((source / directory).rglob('*')):
                 if path.is_file():
                     copy(path, path.relative_to(source))
-        for relative in ('userspace/runtime/ada_source_path', 'userspace/runtime/ada_object_path',
-                         'userspace/runtime/runtime.xml', 'userspace/runtime/target_properties',
+        for relative in (f'{runtime_rel}/ada_source_path', f'{runtime_rel}/ada_object_path',
+                         f'{runtime_rel}/runtime.xml', f'{runtime_rel}/target_properties',
                          'userspace/mesa/mesa_service.ads', 'userspace/mesa/mesa_service.adb',
                          'userspace/mesa/service-device.h',
                          'userspace/c/cubit_handles.h', 'userspace/services/desktop/manifest.ccl',
+                         'userspace/cubit_arch.gpr',
                          'userspace/lib/tls/sparktls_cubit.gpr',
-                         'userspace/rust/build/font-native/libcubit_fonts.a'):
+                         fonts_rel):
             copy(source / relative, Path(relative))
         # anv/cubit_handles.h is a link to the C ABI header: copy its target.
         copy(source / 'userspace/c/cubit_handles.h', Path('userspace/mesa/anv/cubit_handles.h'))
@@ -217,7 +230,7 @@ def main():
         desktop = out / 'userspace/services/desktop'
         if 'Configure_Renderer' not in (out / 'userspace/services/desktop/backend-vulkan/desktop_compositor.ads').read_text():
             raise ValueError('Selected source lacks runtime backend dispatch')
-        metadata = desktop / 'build'
+        metadata = desktop / ('build-aarch64' if is_aarch64 else 'build')
         generated = metadata / 'generated'
         generated.mkdir(parents=True, exist_ok=True)
         selected_manifest = desktop / 'manifest.ccl'
@@ -225,8 +238,9 @@ def main():
             run([compiler, catalog, selected_manifest, '--schema', schema,
                  '--startup-output', generated / 'startup.ads'], stdout=assembly)
         run([*c_prefix, '-c', metadata / 'manifest.S', '-o', metadata / 'manifest.o'])
-        run(['alr', 'exec', '--', 'gprbuild', *os.environ['CUBIT_NATIVE_GPRBUILD_CONFIG'].split(), '-q', '-p', '-c', '-b', '-P',
-             desktop / 'desktop.gpr', '-XCUBIT_COMPOSITOR=vulkan'], toolchain / 'kernel')
+        run([*alr_prefix(), 'gprbuild', *gprbuild_config(toolchain, arch, out / runtime_rel, out),
+             '-q', '-p', '-c', '-b', '-P', desktop / 'desktop.gpr',
+             '-XCUBIT_COMPOSITOR=vulkan', f'-XCUBIT_ARCH={arch}'], toolchain / 'kernel')
         shader_out = out / 'generated'
         run(['python3', out / shader_script, shader_out])
         # All C bridge objects are rebuilt, not inherited from a previous test.
@@ -244,17 +258,19 @@ def main():
             obj = out / 'softpipe.o'
             run([*software[0], *fault_flags, '-c', out / 'userspace/lib/compositor/softpipe.c', '-o', obj], software[1])
             objects.append(obj)
-        directory = desktop / ('build-vulkan' + ('-input-overlay' if args.input_overlay == 'on' else '') + ('-timing' if args.timing == 'on' else '') + ('-fault-exit-once' if desktop_fault == 'exit-once' else ''))
+        build_base = 'build-aarch64' if is_aarch64 else 'build'
+        directory = desktop / (build_base + '-vulkan' + ('-input-overlay' if args.input_overlay == 'on' else '') + ('-timing' if args.timing == 'on' else '') + ('-fault-exit-once' if desktop_fault == 'exit-once' else ''))
         exchange = (directory / 'main.bexch').read_text()
         bound = exchange.split('[BOUND OBJECT FILES]\n', 1)[1].split('\n[', 1)[0].splitlines()
         binary = out / 'desktop-vulkan-compositor.svc'
         run([*prefix, '--manifest', metadata / 'manifest.o', directory / 'b__main.o',
              *bound, *objects,
-             out / 'userspace/rust/build/font-native/libcubit_fonts.a', *flags, '-o', binary])
-        if subprocess.check_output(['nm', '-u', str(binary)], text=True).strip():
+             out / fonts_rel, *flags, '-o', binary])
+        nm_tool = binutils_tool('nm')
+        if subprocess.check_output([nm_tool, '-u', str(binary)], text=True).strip():
             raise ValueError('Linked Desktop contains unresolved symbols')
         if software:
-            defined = {line.split()[-1] for line in subprocess.check_output(['nm', '--defined-only', str(binary)], text=True).splitlines() if line.split()}
+            defined = {line.split()[-1] for line in subprocess.check_output([nm_tool, '--defined-only', str(binary)], text=True).splitlines() if line.split()}
             if not {'cubit_mesa_create', 'cubit_mesa_fill', 'cubit_mesa_draw', 'softpipe_create_screen'}.issubset(defined):
                 raise ValueError('Unified compositor lacks software Mesa symbols')
         module.verify(bundle)

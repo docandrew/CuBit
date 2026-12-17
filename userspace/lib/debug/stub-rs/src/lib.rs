@@ -143,17 +143,19 @@ mod sys {
     /// Readiness_Publication.Identity_Address: this process's identity word.
     pub const IDENTITY_ADDRESS: usize = 0x0000_5B00_0000_0000 + 6 * 4096 + 40;
 
-    /// One system call (RAX number; RDI, RSI, RDX, R10, R8, R9 arguments).
+    /// One system call (RAX/x8 number; RDI..R12 / x0..x6 arguments).
     /// Safety: pointers passed must satisfy the call's contract.
     pub unsafe fn call(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
         // SAFETY: the caller's contract, with the last two arguments 0.
         unsafe { call7(number, a0, a1, a2, a3, a4, 0, 0) }
     }
 
-    /// The same with all seven arguments (RDI, RSI, RDX, R10, R8, R9, R12;
+    /// The same with all seven arguments (RDI, RSI, RDX, R10, R8, R9, R12 on
+    /// x86_64; x0..x6 with syscall number in x8 on aarch64;
     /// CuBit.Kernel_Calls.Call).
     /// Safety: pointers passed must satisfy the call's contract.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(target_arch = "x86_64")]
     pub unsafe fn call7(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
                         a5: u64, a6: u64) -> u64 {
         let result: u64;
@@ -164,6 +166,27 @@ mod sys {
                  inlateout("r10") a3 => _, inlateout("r8") a4 => _,
                  inlateout("r9") a5 => _, inlateout("r12") a6 => _,
                  lateout("rcx") _, lateout("r11") _,
+                 options(nostack));
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(target_arch = "aarch64")]
+    pub unsafe fn call7(number: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64,
+                        a5: u64, a6: u64) -> u64 {
+        let result: u64;
+        unsafe {
+            asm!("svc #0",
+                 in("x8") number,
+                 inlateout("x0") a0 => result,
+                 inlateout("x1") a1 => _,
+                 inlateout("x2") a2 => _,
+                 inlateout("x3") a3 => _,
+                 inlateout("x4") a4 => _,
+                 inlateout("x5") a5 => _,
+                 inlateout("x6") a6 => _,
+                 lateout("x7") _,
                  options(nostack));
         }
         result
@@ -333,9 +356,10 @@ pub fn spawn<F: FnOnce() + Send + 'static>(name: &'static str, body: F) -> bool 
 #[inline(never)]
 pub fn checkpoint() {
     let mut regs = [0u64; 8];
-    // One capture point: the unwinder starts at this RIP with these
+    // One capture point: the unwinder starts at this PC with these
     // registers, and this function's CFI says where its caller's are.
     // SAFETY: stores eight words into `regs`, which lives across the asm.
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         asm!("lea rax, [rip]",
              "mov [{p}], rax",
@@ -348,6 +372,23 @@ pub fn checkpoint() {
              "mov [{p} + 56], r15",
              p = in(reg) regs.as_mut_ptr(),
              out("rax") _,
+             options(nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("adr x9, .",
+             "mov x10, sp",
+             "str x9, [{p}]",
+             "str x10, [{p}, #8]",
+             "str x29, [{p}, #16]",
+             "str x30, [{p}, #24]",
+             "str x19, [{p}, #32]",
+             "str x20, [{p}, #40]",
+             "str x21, [{p}, #48]",
+             "str x22, [{p}, #56]",
+             p = in(reg) regs.as_mut_ptr(),
+             out("x9") _,
+             out("x10") _,
              options(nostack, preserves_flags));
     }
     let rsp = regs[1];

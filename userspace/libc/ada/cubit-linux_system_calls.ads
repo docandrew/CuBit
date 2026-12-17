@@ -76,6 +76,7 @@ package CuBit.Linux_System_Calls with Pure, SPARK_Mode is
    SYS_rmdir               : constant Number := 84;
    SYS_unlink              : constant Number := 87;
    SYS_readlink            : constant Number := 89;
+   SYS_sysinfo             : constant Number := 99;
    SYS_getuid              : constant Number := 102;
    SYS_getgid              : constant Number := 104;
    SYS_geteuid             : constant Number := 107;

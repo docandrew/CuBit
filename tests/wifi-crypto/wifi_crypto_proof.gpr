@@ -9,7 +9,10 @@ project Wifi_Crypto_Proof is
    for Languages use ("Ada");
    for Source_Dirs use
      ("../../userspace/lib/wifi/crypto",
-      Crates & "sparktlscrypto/src", Crates & "sparktlscrypto/src/tiers/disabled",
+      Crates & "sparktlscrypto/src",
+      Crates & "sparktlscrypto/src/arch/portable",
+      Crates & "sparktlscrypto/src/u128/native",
+      Crates & "sparktlscrypto/src/tiers/disabled",
       Crates & "sparknacl/src");
    for Excluded_Source_Files use
      ("sparknacl-debug.ads", "sparknacl-debug.adb",

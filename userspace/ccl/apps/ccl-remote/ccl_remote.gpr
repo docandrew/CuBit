@@ -1,36 +1,36 @@
+with "../../../cubit_arch.gpr";
 with "../../../lib/ui/fonts_native.gpr";
 with "../../../lib/ui/toolkit_flags.gpr";
 with "../../../lib/tls/sparktls_cubit.gpr";
 project CCL_Remote is
    for Languages use ("Ada");
    for Source_Dirs use
-     (".", "build/generated", "../../src", "../../native", "../../remote",
+     (".", CuBit_Arch.Build_Subdir & "/generated", "../../src", "../../native", "../../remote",
       "../../../lib/system-snapshots",
       "../../../lib/system-snapshots/client",
       "../../../lib/ui", "../../../lib/input", "../../../lib/theme", "../../../lib/config", "../../../lib/compositor",
       "../../../lib/display", "../../../lib/auth", "../../../lib/time", "../../../lib/tls/cubit", "../../../allocator/src");
-   for Object_Dir use "build";
+   for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("main.adb");
-   for Runtime ("Ada") use "../../../runtime";
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    package Builder is
       for Executable ("main.adb") use "ccl-remote.app";
       for Default_Switches ("Ada") use ("-nostdlib");
    end Builder;
    package Compiler extends Toolkit_Flags.Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-gnatwa", "-gnatw.X", "-fstack-usage",
-         "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic");
+        ("-O2", "-gnat2022", "-gnatwa", "-gnatw.X", "-fstack-usage") &
+        CuBit_Arch.Compiler_Switches;
       --  Proved (make -C kernel prove-ccl-remote-wire): no run-time checks.
       for Switches ("remote_wire.adb") use
-        ("-O3", "-gnatp", "-gnat2022", "-gnatwa", "-fstack-usage",
-         "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+        ("-O3", "-gnatp", "-gnat2022", "-gnatwa", "-fstack-usage", "-fno-tree-vrp") &
+        CuBit_Arch.Compiler_Switches;
    end Compiler;
    package Binder is
       for Default_Switches ("Ada") use ("-d_C");
    end Binder;
    package Linker is
       for Default_Switches ("Ada") use
-        ("-nostdlib", "-static", "-no-pie", "-Wl,-z,stack-size=16777216",
-         "-lgnat-user", "-T", "../../../c/link.ld", "../../../c/build/crt0.o", "build/manifest.o");
+        CuBit_Arch.Base_Linker_Switches & (CuBit_Arch.Build_Subdir & "/manifest.o");
    end Linker;
 end CCL_Remote;

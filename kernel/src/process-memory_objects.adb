@@ -1,7 +1,7 @@
 pragma Ada_2022;
 pragma Unevaluated_Use_Of_Old (Allow);
 with System;
-with System.Machine_Code;
+with x86;
 with BuddyAllocator;
 with Capability_ABI;
 with Grant_Windows;
@@ -580,7 +580,7 @@ package body Process.Memory_Objects is
 
     procedure memoryFence with Inline is
     begin
-        System.Machine_Code.Asm ("mfence", Volatile => True, Clobber => "memory");
+        x86.memoryFence;
     end memoryFence;
 
     ---------------------------------------------------------------------------
@@ -686,30 +686,28 @@ package body Process.Memory_Objects is
         vaddr : constant Virtmem.VirtAddress := Virtmem.VirtAddress (va);
         p4Idx : constant Virtmem.PageTableIndex := Virtmem.getP4Index (vaddr);
         p3Idx : constant Virtmem.PageTableIndex := Virtmem.getP3Index (vaddr);
-        dirFlags : constant Unsigned_64 :=
-          Virtmem.PG_PRESENT + Virtmem.PG_WRITABLE + Virtmem.PG_USER;
         p3Phys, p2Phys : Virtmem.PhysAddress;
     begin
-        if p4 (p4Idx).present then
+        if Virtmem.isTable (p4 (p4Idx)) then
             p3Phys := Virtmem.PFNToAddr (p4 (p4Idx).pgNum);
         else
             p3Phys := freshPT (M);
             if p3Phys = 0 then
                 return 0;
             end if;
-            p4 (p4Idx) := Virtmem.makePTE (Virtmem.addrToPFN (p3Phys), dirFlags);
+            p4 (p4Idx) := Virtmem.makeTablePTE (Virtmem.addrToPFN (p3Phys));
         end if;
         declare
             p3 : Virtmem.P3 with Import, Address => Virtmem.P2Va (p3Phys);
         begin
-            if p3 (p3Idx).present then
+            if Virtmem.isTable (p3 (p3Idx)) then
                 p2Phys := Virtmem.PFNToAddr (p3 (p3Idx).pgNum);
             else
                 p2Phys := freshPT (M);
                 if p2Phys = 0 then
                     return 0;
                 end if;
-                p3 (p3Idx) := Virtmem.makePTE (Virtmem.addrToPFN (p2Phys), dirFlags);
+                p3 (p3Idx) := Virtmem.makeTablePTE (Virtmem.addrToPFN (p2Phys));
             end if;
         end;
         return p2Phys;
@@ -722,13 +720,13 @@ package body Process.Memory_Objects is
         p3Idx : constant Virtmem.PageTableIndex := Virtmem.getP3Index (vaddr);
         p2Idx : constant Virtmem.PageTableIndex := Virtmem.getP2Index (vaddr);
     begin
-        if not p4 (p4Idx).present then
+        if not Virtmem.isTable (p4 (p4Idx)) then
             return;
         end if;
         declare
             p3 : Virtmem.P3 with Import, Address => Virtmem.P2Va (Virtmem.PFNToAddr (p4 (p4Idx).pgNum));
         begin
-            if not p3 (p3Idx).present or else p3 (p3Idx).size then
+            if not Virtmem.isTable (p3 (p3Idx)) then
                 return;
             end if;
             declare
@@ -1884,9 +1882,8 @@ package body Process.Memory_Objects is
                                     end loop;
                                     setEntry (MR.Roster, chunkIdx, p1Phys);
                                     p2 (p2Idx) :=
-                                      Virtmem.makePTE
-                                        (Virtmem.addrToPFN (p1Phys),
-                                         Virtmem.PG_PRESENT + Virtmem.PG_WRITABLE + Virtmem.PG_USER);
+                                      Virtmem.makeTablePTE
+                                        (Virtmem.addrToPFN (p1Phys));
                                     MO.Install_Chunk (MR.P, k, outFirst, outCount, stopped);
                                 end;
                             end if;

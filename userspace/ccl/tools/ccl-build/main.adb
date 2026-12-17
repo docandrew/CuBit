@@ -21,14 +21,17 @@ with Build_Timing;
 with Build_Store;
 with Storehouse;
 with Storehouse.Hex;
+with Storehouse.Paths;
 with Storehouse.Profiles;
 
 --  ccl-build, hosted on Linux (docs/ccl-build.md):
 --
 --    ccl-build build --store DIR --source-root DIR [--import NAME=PATH]...
 --                    [--out DIR] [--profile NAME] [--timings] [--signing DIR]
---                    [--inputs FILE] DIR/component.ccl...
---                    (with build-params.ccl and build-catalog.ccl; NAME is a
+--                    [--inputs FILE] [--params PATH] [--catalog PATH]
+--                    [--build-dir NAME] DIR/component.ccl...
+--                    (with build-params.ccl and build-catalog.ccl by default;
+--                    NAME is a
 --                    toolchain's, or a fetched library's to seed its tree
 --                    without network; --profile makes the components'
 --                    outputs the profile's next generation and switches to
@@ -39,7 +42,7 @@ with Storehouse.Profiles;
 --                    --inputs writes FILE, every file and directory in the
 --                    source root the build read, one relative name a line,
 --                    so make knows when to ask again: BLD-001)
---    ccl-build check --source-root DIR DIR/component.ccl...   (type-check only)
+--    ccl-build check --source-root DIR [--params PATH] [--catalog PATH] DIR/component.ccl...   (type-check only)
 --    ccl-build verify --store DIR
 --    ccl-build import --store DIR TREE   (copy a tree in, print its identity)
 --    ccl-build hash-tree DIR
@@ -57,10 +60,10 @@ procedure Main is
    use type Build_Store.Byte_Count;
    use Storehouse.Profiles;
 
-   --  The build schema's and the build parameters' places in the tree.
+   --  The build schema's and default parameters/catalog places in the tree.
    Schema_Path : constant String := "userspace/ccl/interfaces/build.ccl";
-   Parameters_Path : constant String := "build-params.ccl";
-   Catalog_Path : constant String := "build-catalog.ccl";
+   Default_Parameters_Path : constant String := "build-params.ccl";
+   Default_Catalog_Path : constant String := "build-catalog.ccl";
    Writable_File : constant := 8#644#;
    Writable_Executable : constant := 8#755#;
    Actions_Directory : constant String := "actions";
@@ -87,14 +90,16 @@ procedure Main is
 
    type Option is (Store_Option, Source_Root_Option, Import_Option, Out_Option, Profile_Option,
                    Keep_Generations_Option, Dry_Run_Option, Timings_Option, Signing_Option, Inputs_Option,
-                   Jobs_Option);
+                   Jobs_Option, Params_Option, Catalog_Option, Build_Dir_Option);
    function Option_Name (O : Option) return String is
      (case O is
         when Store_Option => "--store", when Source_Root_Option => "--source-root",
         when Import_Option => "--import", when Out_Option => "--out", when Profile_Option => "--profile",
         when Keep_Generations_Option => "--keep-generations", when Dry_Run_Option => "--dry-run",
         when Timings_Option => "--timings", when Signing_Option => "--signing",
-        when Inputs_Option => "--inputs", when Jobs_Option => "--jobs");
+        when Inputs_Option => "--inputs", when Jobs_Option => "--jobs",
+        when Params_Option => "--params", when Catalog_Option => "--catalog",
+        when Build_Dir_Option => "--build-dir");
    --  Options that take no value.
    function Is_Flag (O : Option) return Boolean is (O in Dry_Run_Option | Timings_Option);
    --  Options that may be given more than once.
@@ -105,9 +110,10 @@ procedure Main is
      (case C is
         when Build_Command =>
           [Store_Option | Source_Root_Option | Import_Option | Out_Option | Profile_Option | Timings_Option
-           | Signing_Option | Inputs_Option | Jobs_Option => True,
+           | Signing_Option | Inputs_Option | Jobs_Option | Params_Option | Catalog_Option | Build_Dir_Option => True,
            others => False],
-        when Check_Command => [Source_Root_Option => True, others => False],
+        when Check_Command =>
+          [Source_Root_Option | Params_Option | Catalog_Option => True, others => False],
         when Verify_Command | Import_Command => [Store_Option => True, others => False],
         when Hash_Tree_Command => [others => False],
         when Generations_Command | Switch_Command | Rollback_Command | Diff_Command =>
@@ -406,6 +412,30 @@ procedure Main is
       Build_Platform.Rename_Replace (Pending, Name);
    end Write_Inputs;
 
+   --  Resolves --params / --catalog (or their default under Source_Root):
+   --  accepts paths relative to the current directory (e.g. ../build-params-aarch64.ccl),
+   --  relative to Source_Root, or absolute.
+   function Resolve_Config_Path (Source_Root, Default_Name : String; Opt : Option) return String is
+   begin
+      if not Given (Opt) then
+         return Source_Root / Default_Name;
+      end if;
+      declare
+         Raw : constant String := Value_Of (Opt);
+      begin
+         if Raw'Length = 0 then
+            raise Usage_Error with Option_Name (Opt) & " requires a non-empty path";
+         end if;
+         if Ada.Directories.Exists (Raw) then
+            return Ada.Directories.Full_Name (Raw);
+         elsif Raw (Raw'First) /= '/' and then Ada.Directories.Exists (Source_Root / Raw) then
+            return Ada.Directories.Full_Name (Source_Root / Raw);
+         else
+            return Raw;
+         end if;
+      end;
+   end Resolve_Config_Path;
+
    --  The location of the component being read, for diagnostics.
    Current_Declaration : Unbounded_String;
 
@@ -418,9 +448,21 @@ procedure Main is
    end Open_For_Build;
 
    procedure Build is
+      Build_Dir : constant String :=
+        (if Given (Build_Dir_Option) then Value_Of (Build_Dir_Option)
+         else Build_Ada_Programs.Default_Build_Directory);
+   begin
+      if not Storehouse.Paths.Is_Relative (Build_Dir)
+        or else Ada.Strings.Fixed.Index (Build_Dir, "/") /= 0
+      then
+         raise Usage_Error with "build-dir """ & Build_Dir & """ is not a single relative directory name";
+      end if;
+      declare
       Store : constant Build_Store.Store := Open_For_Build;
       Source_Root : constant String := Required (Source_Root_Option);
       Checkout : constant String := Ada.Directories.Full_Name (Source_Root);
+      Params_File : constant String := Resolve_Config_Path (Source_Root, Default_Parameters_Path, Params_Option);
+      Catalog_File : constant String := Resolve_Config_Path (Source_Root, Default_Catalog_Path, Catalog_Option);
       Schema : constant String := Read_File (Source_Root / Schema_Path);
       Profile : Build_Declarations.Parameters;
       Known : Build_Declarations.Build_Catalog;
@@ -435,11 +477,20 @@ procedure Main is
             Generation.Parameters.Append (Build_Generations.Item'(To_Unbounded_String (Name), Kind, Identity));
          end if;
       end Parameter;
-      procedure Declaration (Path : String) is
+      function Parameter_Name (File : String) return String is
+         Root : constant String := Checkout & "/";
+         Full : constant String := Ada.Directories.Full_Name (File);
+      begin
+         if Full'Length > Root'Length and then Full (Full'First .. Full'First + Root'Length - 1) = Root then
+            return Full (Full'First + Root'Length .. Full'Last);
+         end if;
+         return Ada.Directories.Simple_Name (Full);
+      end Parameter_Name;
+      procedure Declaration (File : String) is
          Identity : Storehouse.Digest;
       begin
-         Store.Put_File (Source_Root / Path, Storehouse.Regular_File, Identity);
-         Parameter (Path, Storehouse.Regular_File, Identity);
+         Store.Put_File (File, Storehouse.Regular_File, Identity);
+         Parameter (Parameter_Name (File), Storehouse.Regular_File, Identity);
       end Declaration;
       Default_Jobs : constant Positive := 4;
       Jobs : Positive := Default_Jobs;
@@ -467,10 +518,10 @@ procedure Main is
          Timed : Build_Timing.Scope (Build_Timing.Declarations);
          pragma Unreferenced (Timed);
       begin
-         Current_Declaration := To_Unbounded_String (Source_Root / Parameters_Path);
-         Build_Declarations.Read_Parameters (Read_File (Source_Root / Parameters_Path), Schema, Profile);
-         Current_Declaration := To_Unbounded_String (Source_Root / Catalog_Path);
-         Build_Declarations.Read_Catalog (Read_File (Source_Root / Catalog_Path), Schema, Known);
+         Current_Declaration := To_Unbounded_String (Params_File);
+         Build_Declarations.Read_Parameters (Read_File (Params_File), Schema, Profile);
+         Current_Declaration := To_Unbounded_String (Catalog_File);
+         Build_Declarations.Read_Catalog (Read_File (Catalog_File), Schema, Known);
       end;
       declare
          Timed : Build_Timing.Scope (Build_Timing.Import);
@@ -480,9 +531,9 @@ procedure Main is
          Binutils := Toolchain (Store, Profile.Binutils);
       end;
       if Given (Profile_Option) then
-         Declaration (Parameters_Path);
-         Declaration (Catalog_Path);
-         Declaration (Schema_Path);
+         Declaration (Params_File);
+         Declaration (Catalog_File);
+         Declaration (Source_Root / Schema_Path);
          Parameter (To_String (Profile.Compiler_Tools.Name), Storehouse.Tree, Compiler);
          Parameter (To_String (Profile.Binutils.Name), Storehouse.Tree, Binutils);
       end if;
@@ -508,7 +559,9 @@ procedure Main is
                Import (Store, To_String (T.Name), T.Tree, Toolchain => False);
                Pins.Append (Build_Generations.Item'(T.Name, Storehouse.Tree, T.Tree));
             end loop;
-            Build_Ada_Programs.Build (Store, Source_Root, Profile, Program, Compiler, Binutils, Result, Jobs => Jobs);
+            Build_Ada_Programs.Build
+              (Store, Source_Root, Profile, Program, Compiler, Binutils, Result,
+               Jobs => Jobs, Build_Dir => Build_Dir);
             if Given (Signing_Option) then
                Sign (Store, Value_Of (Signing_Option), Result);
             elsif Ada.Environment_Variables.Exists ("CUBIT_SIGNING")
@@ -516,8 +569,15 @@ procedure Main is
             then
                Sign (Store, Ada.Environment_Variables.Value ("CUBIT_SIGNING"), Result);
             end if;
-            Store.Put_Root (Checkout, To_String (Program.Executable),
-                            Build_Generations.Encode_Root (Items (Result.Products), Pins));
+            declare
+               Root_Name : constant String :=
+                 (if Build_Dir = Build_Ada_Programs.Default_Build_Directory
+                  then To_String (Program.Executable)
+                  else To_String (Program.Executable) & "+" & Build_Dir);
+            begin
+               Store.Put_Root (Checkout, Root_Name,
+                               Build_Generations.Encode_Root (Items (Result.Products), Pins));
+            end;
             Inputs := Build_Store.Reads;
             if Given (Out_Option) then
                declare
@@ -532,7 +592,7 @@ procedure Main is
                        else ""));
             Failed := Failed or else Result.Not_Reproducible > 0;
             if Given (Profile_Option) then
-               Declaration (Relative_Path (Source_Root, File));
+               Declaration (File);
                for T of Program.Trees loop
                   Parameter (To_String (T.Name), Storehouse.Tree, T.Tree);
                end loop;
@@ -557,18 +617,23 @@ procedure Main is
                       else " unchanged at generation ") & Image (Number));
          end;
       end if;
+      end;
    end Build;
 
-   --  Type-check build-params.ccl and the given declarations, building nothing.
+   --  Type-check build-params and the given declarations, building nothing.
    procedure Check is
       Source_Root : constant String := Required (Source_Root_Option);
+      Params_File : constant String := Resolve_Config_Path (Source_Root, Default_Parameters_Path, Params_Option);
+      Catalog_File : constant String := Resolve_Config_Path (Source_Root, Default_Catalog_Path, Catalog_Option);
       Schema : constant String := Read_File (Source_Root / Schema_Path);
       Profile : Build_Declarations.Parameters;
       Known : Build_Declarations.Build_Catalog;
       Program : Build_Declarations.Ada_Program;
    begin
-      Build_Declarations.Read_Parameters (Read_File (Source_Root / Parameters_Path), Schema, Profile);
-      Build_Declarations.Read_Catalog (Read_File (Source_Root / Catalog_Path), Schema, Known);
+      Current_Declaration := To_Unbounded_String (Params_File);
+      Build_Declarations.Read_Parameters (Read_File (Params_File), Schema, Profile);
+      Current_Declaration := To_Unbounded_String (Catalog_File);
+      Build_Declarations.Read_Catalog (Read_File (Catalog_File), Schema, Known);
       for File of Operands loop
          begin
             Build_Declarations.Read_Component
@@ -806,8 +871,8 @@ exception
       Put_Line (Standard_Error, "ccl-build: " & Ada.Exceptions.Exception_Message (E));
       Put_Line (Standard_Error,
         "usage: ccl-build build --store DIR --source-root DIR [--import NAME=PATH]... [--out DIR] [--profile NAME]" &
-        " [--signing DIR] DIR/component.ccl..." &
-        ASCII.LF & "       ccl-build check --source-root DIR DIR/component.ccl..." &
+        " [--signing DIR] [--params PATH] [--catalog PATH] [--build-dir NAME] DIR/component.ccl..." &
+        ASCII.LF & "       ccl-build check --source-root DIR [--params PATH] [--catalog PATH] DIR/component.ccl..." &
         ASCII.LF & "       ccl-build verify --store DIR" & ASCII.LF & "       ccl-build import --store DIR TREE" &
         ASCII.LF & "       ccl-build hash-tree DIR" &
         ASCII.LF & "       ccl-build generations --store DIR --profile NAME" &

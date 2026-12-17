@@ -8,10 +8,9 @@
 --  Full multi-word IPC wrappers matching kernel Process.IPC.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System;
 with System.Storage_Elements;
-with System.Machine_Code; use System.Machine_Code;
-with CuBit.Call_Census;
+with CuBit.Kernel_ABI;
+with CuBit.Kernel_Calls;
 with CuBit.Published_Clock;
 with CuBit.Bootstrap_Client;
 with CuBit.Waits;
@@ -29,51 +28,14 @@ with CuBit.Handles.Notifications;
 
 package body CuBit.Messages is
 
-   --  syscall
-   --  Ada interface to syscall instruction (x86_64)
-   --
-   --  Note: The syscall instruction clobbers RCX (return address) and
-   --  R11 (RFLAGS). The kernel entry moves R10 -> RCX for arg3, so arg3
-   --  must go into R10 from userspace.
-   --  CuBit's kernel preserves all other general-purpose registers, including
-   --  RDI/RSI/RDX (input-only operands below). R10/R8/R9 are clobbers here
-   --  because this wrapper itself loads them before entering the kernel.
-
    function syscall
      (call : Unsigned_64; arg0 : Unsigned_64 := 0; arg1 : Unsigned_64 := 0;
       arg2 : Unsigned_64 := 0; arg3 : Unsigned_64 := 0;
       arg4 : Unsigned_64 := 0; arg5 : Unsigned_64 := 0) return Unsigned_64
    is
-      use ASCII;
-
-      ret : Unsigned_64;
-   begin
-      CuBit.Call_Census.Note (call);
-      --  Use proper register constraints so the compiler places call in rax,
-      --  arg0 in rdi, arg1 in rsi, arg2 in rdx.  For r10/r8/r9, which lack
-      --  single-letter constraints, we use explicit mov from "rm" operands.
-      --  The "=a" output captures the return value from rax in the same asm
-      --  block, avoiding the split-block bug where rax could be clobbered
-      --  between two separate Asm statements.
-      Asm
-        ("mov %5, %%r10" & LF &
-         "mov %6, %%r8" & LF &
-         "mov %7, %%r9" & LF &
-         "syscall",
-         Outputs => (Unsigned_64'Asm_Output ("=a", ret)),
-         Inputs =>
-           (Unsigned_64'Asm_Input ("a", call),
-            Unsigned_64'Asm_Input ("D", arg0),
-            Unsigned_64'Asm_Input ("S", arg1),
-            Unsigned_64'Asm_Input ("d", arg2),
-            Unsigned_64'Asm_Input ("rm", arg3),
-            Unsigned_64'Asm_Input ("rm", arg4),
-            Unsigned_64'Asm_Input ("rm", arg5)),
-         Clobber => "r10, rcx, r8, r9, r11, memory",
-         Volatile => True);
-
-      return ret;
-   end syscall;
+     (CuBit.Kernel_Calls.Call
+        (CuBit.Kernel_ABI.System_Call (call),
+         arg0, arg1, arg2, arg3, arg4, arg5));
 
    --  The kernel's results (Notification_ABI.Activity_*).
    Activity_Deadline : constant Unsigned_64 := Notification_ABI.Activity_Deadline;

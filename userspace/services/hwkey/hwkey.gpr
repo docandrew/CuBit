@@ -1,3 +1,4 @@
+with "../../cubit_arch.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
 
 project HWKey is
@@ -5,14 +6,14 @@ project HWKey is
    HWKey_Test_Mock : Test_Mock_Mode := external ("HWKEY_TEST_MOCK", "off");
 
    Mode_Dir := "prod_mode";
-   Obj_Dir  := "build";
+   Obj_Dir  := CuBit_Arch.Build_Subdir;
    case HWKey_Test_Mock is
       when "on" =>
          Mode_Dir := "test_mode";
-         Obj_Dir  := "build-test";
+         Obj_Dir  := CuBit_Arch.Build_Subdir & "-test";
       when "off" =>
          Mode_Dir := "prod_mode";
-         Obj_Dir  := "build";
+         Obj_Dir  := CuBit_Arch.Build_Subdir;
    end case;
 
    for Languages use ("Ada");
@@ -22,7 +23,7 @@ project HWKey is
       "../../lib/auth",
       "../../lib/piv",
       "../procmgr",
-      "build/generated");
+      CuBit_Arch.Build_Subdir & "/generated");
    for Source_Files use
      ("hwkey_main.adb",
       "hwkey_fido2.ads",
@@ -50,7 +51,7 @@ project HWKey is
       "session_launch.adb");
    for Object_Dir use Obj_Dir;
    for Main use ("hwkey_main.adb");
-   for Runtime ("Ada") use "../../runtime";
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    for Library_Dir use "";
 
    package Builder is
@@ -61,8 +62,8 @@ project HWKey is
 
    package Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer",
-         "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+        ("-O2", "-gnat2022", "-fstack-usage") &
+        CuBit_Arch.Compiler_Switches & ("-fno-tree-vrp");
    end Compiler;
 
    package Binder is
@@ -71,9 +72,6 @@ project HWKey is
 
    package Linker is
       for Default_Switches ("Ada") use
-        ("-nostdlib", "-static", "-no-pie",
-         "-Wl,-z,stack-size=16777216", "-lgnat-user",
-         "-T", "../../c/link.ld", "../../c/build/crt0.o",
-         "build/manifest.o");
+        CuBit_Arch.Base_Linker_Switches & (CuBit_Arch.Build_Subdir & "/manifest.o");
    end Linker;
 end HWKey;

@@ -6,11 +6,11 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with System.Address_To_Access_Conversions;
 with Thread_ABI;
 with CuBit.Debug_Protocol;
+with CuBit.Debug_Stub.Capture;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Kernel_ABI;
@@ -33,9 +33,9 @@ package body CuBit.Debug_Stub is
 
    Stack_Bytes : constant := 256 * 1024;
    Server_Stack_Bytes : constant := 64 * 1024;
-   --  A SysV function expects RSP + 8 to be 16-byte aligned at entry.
+   --  A SysV x86-64 function expects RSP + 8 to be 16-byte aligned at entry;
+   --  AArch64 expects SP to be 16-byte aligned (Entry_Stack_Offset = 0).
    Stack_Alignment : constant := 16;
-   Return_Address_Bytes : constant := 8;
    --  A parked thread rechecks the request this often, so a lost wake
    --  costs at most this long.
    Park_Recheck_Ms : constant := 100;
@@ -389,7 +389,7 @@ package body CuBit.Debug_Stub is
       High := Stack + Bytes;
       Created := CuBit.Process_Calls.Create_Thread
         (Unsigned_64 (To_Integer (Code.all'Address)),
-         ((Stack + Bytes) and not (Stack_Alignment - 1)) - Return_Address_Bytes,
+         ((Stack + Bytes) and not (Stack_Alignment - 1)) - Capture.Entry_Stack_Offset,
          Argument, Area, Unsigned_64 (To_Integer (Exit_Word)));
       if Created = Thread_ABI.Refused or else not Thread_ABI.Is_Created (Created) then
          CuBit.Thread_Areas.Discard (Area);
@@ -468,39 +468,14 @@ package body CuBit.Debug_Stub is
    ---------------------------------------------------------------------------
    --  Checkpoint
    ---------------------------------------------------------------------------
-   type Register_Capture is record
-      RIP, RSP, RBP, RBX, R12, R13, R14, R15 : Unsigned_64 := 0;
-   end record;
-
    procedure Checkpoint is
-      use System.Machine_Code;
-      Regs : Register_Capture;
+      Regs : Capture.Register_Capture;
       Found : Natural := 0;
       Base : Natural;
       Seen : Word32;
       Ignore : Unsigned_64;
    begin
-      --  One capture point: the unwinder starts at this RIP with these
-      --  registers, and this procedure's CFI says where its caller's are.
-      Asm ("lea 0(%%rip), %%rax" & ASCII.LF & ASCII.HT &
-           "movq %%rax, %0" & ASCII.LF & ASCII.HT &
-           "movq %%rsp, %1" & ASCII.LF & ASCII.HT &
-           "movq %%rbp, %2" & ASCII.LF & ASCII.HT &
-           "movq %%rbx, %3" & ASCII.LF & ASCII.HT &
-           "movq %%r12, %4" & ASCII.LF & ASCII.HT &
-           "movq %%r13, %5" & ASCII.LF & ASCII.HT &
-           "movq %%r14, %6" & ASCII.LF & ASCII.HT &
-           "movq %%r15, %7",
-           Outputs => [Unsigned_64'Asm_Output ("=m", Regs.RIP),
-                       Unsigned_64'Asm_Output ("=m", Regs.RSP),
-                       Unsigned_64'Asm_Output ("=m", Regs.RBP),
-                       Unsigned_64'Asm_Output ("=m", Regs.RBX),
-                       Unsigned_64'Asm_Output ("=m", Regs.R12),
-                       Unsigned_64'Asm_Output ("=m", Regs.R13),
-                       Unsigned_64'Asm_Output ("=m", Regs.R14),
-                       Unsigned_64'Asm_Output ("=m", Regs.R15)],
-           Clobber => "rax",
-           Volatile => True);
+      Capture.Capture_Registers (Regs);
       if not State_Ready then
          return;
       end if;

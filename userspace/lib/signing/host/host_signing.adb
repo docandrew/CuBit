@@ -81,11 +81,8 @@ package body Host_Signing is
       end;
    end Read_File;
 
-   O_WRONLY : constant := 8#1#;
-   O_CREAT  : constant := 8#100#;
-   O_EXCL   : constant := 8#200#;
-   function c_open (Path : C.Strings.chars_ptr; Flags : C.int; Mode : C.unsigned) return C.int
-     with Import, Convention => C_Variadic_2, External_Name => "open";
+   function c_open_exclusive (Path : C.Strings.chars_ptr; Mode : C.unsigned) return C.int
+     with Import, Convention => C, External_Name => "cubit_host_open_exclusive";
    function c_write (FD : C.int; Buffer : System.Address; Count : C.size_t) return C.long
      with Import, Convention => C, External_Name => "write";
    function c_fsync (FD : C.int) return C.int
@@ -95,7 +92,7 @@ package body Host_Signing is
    function c_rename (From, To : C.Strings.chars_ptr) return C.int
      with Import, Convention => C, External_Name => "rename";
    function c_mkdir (Path : C.Strings.chars_ptr; Mode : C.unsigned) return C.int
-     with Import, Convention => C, External_Name => "mkdir";
+     with Import, Convention => C, External_Name => "cubit_host_mkdir";
    function c_getpid return C.int
      with Import, Convention => C, External_Name => "getpid";
 
@@ -107,7 +104,7 @@ package body Host_Signing is
       Temporary : constant String := Path & ".tmp" & Pid (Pid'First + 1 .. Pid'Last);
       Name : C.Strings.chars_ptr := C.Strings.New_String (Temporary);
       Target : C.Strings.chars_ptr := C.Strings.New_String (Path);
-      FD : constant C.int := c_open (Name, O_WRONLY + O_CREAT + O_EXCL, C.unsigned (Mode));
+      FD : constant C.int := c_open_exclusive (Name, C.unsigned (Mode));
 
       procedure Put (B : SPARKNaCl.Byte_Seq) is
          At_Index : N32 := B'First;

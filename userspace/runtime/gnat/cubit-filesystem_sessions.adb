@@ -1,6 +1,6 @@
 pragma Ada_2022;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 with CuBit.Busy_Poll;
 with CuBit.Channel_Protocol;
 with CuBit.Messages;
@@ -11,13 +11,9 @@ package body CuBit.Filesystem_Sessions is
 
    use type Q.Token;
 
-   --  The compiler keeps ring writes before the index stores that publish
-   --  them (x86 keeps the order in hardware).
-   procedure Barrier;
-   procedure Barrier is
-   begin
-      System.Machine_Code.Asm ("", Volatile => True, Clobber => "memory");
-   end Barrier;
+   procedure Read_Barrier renames CuBit.Barriers.Read_Barrier;
+   procedure Write_Barrier renames CuBit.Barriers.Write_Barrier;
+   procedure Full_Barrier renames CuBit.Barriers.Full_Barrier;
 
    function Client_Word (S : Session; Offset : Natural) return System.Address is
      (To_Address (Integer_Address (S.Queue.Own_Base)) + Storage_Offset (Offset));
@@ -127,9 +123,9 @@ package body CuBit.Filesystem_Sessions is
       S.Next_Tag := S.Next_Tag + 1;
       Tag := S.Next_Tag;
       Q.Submit (S.Client, Requests, Tag, Item);
-      Barrier;
+      Write_Barrier;
       Submitted := Unsigned_32 (S.Client.Requests.Produced);
-      Barrier;
+      Full_Barrier;
       --  The count before the wake word: kick only a service that sleeps,
       --  once per arming.
       Armed := Wake;
@@ -168,9 +164,9 @@ package body CuBit.Filesystem_Sessions is
          Reaped : Unsigned_32 with Import, Volatile,
            Address => Client_Word (S, FQ.Client_Reaped_At);
       begin
-         Barrier;
+         Read_Barrier;
          Q.Reap (S.Client, Answers, Item, Got);
-         Barrier;
+         Read_Barrier;
          Reaped := Unsigned_32 (S.Client.Answers.Consumed);
       end;
    end Reap;

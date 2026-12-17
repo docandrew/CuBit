@@ -3360,7 +3360,8 @@ if [ -n "$INIT_PROFILE" ]; then
           "$TEMP_DISK" >/dev/null 2>&1
         rm -f "$DEBUG_FILE"
         for DEBUG_SOURCE in "$ROOT_DIR"/userspace/apps/debug-demo/*.ad[sb] \
-          "$ROOT_DIR"/userspace/lib/debug/stub/*.ad[sb]; do
+          "$ROOT_DIR"/userspace/lib/debug/stub/*.ad[sb] \
+          "$ROOT_DIR"/userspace/lib/debug/stub/x86_64/*.ad[sb]; do
             debugfs -w -R "write $DEBUG_SOURCE Debug/Source/$DEBUG_ID/${DEBUG_SOURCE##*/}" \
               "$TEMP_DISK" >/dev/null 2>&1
         done

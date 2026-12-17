@@ -19,4 +19,4 @@
     # Urgency (SCHED-001): 1 ms every 10 ms pays for the urgent turns its
     # report signals lend Desktop (Input_Wakes_Only, Latency_Contract_ABI).
     (scheduling "urgency" 1000 10000)]
-  optional => ["logstore" "urgency"])
+  optional => ["device" "logstore" "urgency"])

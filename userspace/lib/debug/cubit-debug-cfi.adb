@@ -53,6 +53,7 @@ package body CuBit.Debug.Cfi is
    CFA_Val_Offset         : constant := 16#14#;
    CFA_Val_Offset_SF      : constant := 16#15#;
    CFA_Val_Expression     : constant := 16#16#;
+   CFA_AArch64_Negate_RA_State : constant := 16#2D#;
    CFA_GNU_Args_Size      : constant := 16#2E#;
    CFA_GNU_Negative_Offset_Extended : constant := 16#2F#;
 
@@ -62,13 +63,30 @@ package body CuBit.Debug.Cfi is
    Instruction_Ceiling : constant := 4096;
    Augmentation_Ceiling : constant := 8;
 
-   function Register_Name (R : Register) return String is
-     (case R is
-         when 0 => "rax", when 1 => "rdx", when 2 => "rcx", when 3 => "rbx",
-         when 4 => "rsi", when 5 => "rdi", when 6 => "rbp", when 7 => "rsp",
-         when 8 => "r8", when 9 => "r9", when 10 => "r10", when 11 => "r11",
-         when 12 => "r12", when 13 => "r13", when 14 => "r14", when 15 => "r15",
-         when 16 => "rip");
+   function Register_Name (R : Register; Arch : Arch_Kind := X86_64) return String is
+   begin
+      if Arch = AArch64 then
+         return
+           (case R is
+               when 0  => "x0",  when 1  => "x1",  when 2  => "x2",  when 3  => "x3",
+               when 4  => "x4",  when 5  => "x5",  when 6  => "x6",  when 7  => "x7",
+               when 8  => "x8",  when 9  => "x9",  when 10 => "x10", when 11 => "x11",
+               when 12 => "x12", when 13 => "x13", when 14 => "x14", when 15 => "x15",
+               when 16 => "x16", when 17 => "x17", when 18 => "x18", when 19 => "x19",
+               when 20 => "x20", when 21 => "x21", when 22 => "x22", when 23 => "x23",
+               when 24 => "x24", when 25 => "x25", when 26 => "x26", when 27 => "x27",
+               when 28 => "x28", when 29 => "x29", when 30 => "x30", when 31 => "sp",
+               when 32 => "pc");
+      else
+         return
+           (case R is
+               when 0 => "rax", when 1 => "rdx", when 2 => "rcx", when 3 => "rbx",
+               when 4 => "rsi", when 5 => "rdi", when 6 => "rbp", when 7 => "rsp",
+               when 8 => "r8", when 9 => "r9", when 10 => "r10", when 11 => "r11",
+               when 12 => "r12", when 13 => "r13", when 14 => "r14", when 15 => "r15",
+               when 16 => "rip", when 17 .. 32 => "");
+      end if;
+   end Register_Name;
 
    --  An encoded pointer at C (Field_At: its offset, for pcrel).
    procedure Read_Pointer
@@ -169,7 +187,12 @@ package body CuBit.Debug.Cfi is
         and then Info.RA_Column < Register_Columns;
    end Read_CIE;
 
-   procedure Build (Data : B.Buffer_Access; Address : Unsigned_64; T : out Table_Access) is
+   procedure Build
+     (Data    : B.Buffer_Access;
+      Address : Unsigned_64;
+      T       : out Table_Access;
+      Arch    : Arch_Kind := X86_64)
+   is
       Size : constant B.Offset := B.Offset (Data'Length);
       C : B.Cursor;
       Length, Id : Unsigned_64;
@@ -177,7 +200,7 @@ package body CuBit.Debug.Cfi is
       Info : CIE_Info;
       Low, Range_V : Unsigned_64;
    begin
-      T := new Table'(Data => Data, Address => Address,
+      T := new Table'(Arch => Arch, Data => Data, Address => Address,
                       FDEs => new FDE_Array (0 .. Natural (B.Offset'Min (Size / 16 + 1, FDE_Ceiling)) - 1),
                       Count => 0);
       while Entry_At + 8 <= Size loop
@@ -264,12 +287,16 @@ package body CuBit.Debug.Cfi is
       CFA_Ok : Boolean := False;
    end record;
 
-   function Default_Row return Row_State is
+   function Default_Row (Arch : Arch_Kind) return Row_State is
       R : Row_State;
    begin
+      R.CFA_Register := SP_Register (Arch);
       for Reg in Register loop
          R.Rules (Reg) :=
-           (Kind => (if Reg in RBX | RBP | R12 | R13 | R14 | R15 then Same_Value else Undefined),
+           (Kind =>
+              (if Arch = AArch64
+               then (if Reg in AArch64_X19 .. AArch64_LR then Same_Value else Undefined)
+               else (if Reg in RBX | RBP | R12 | R13 | R14 | R15 then Same_Value else Undefined)),
             others => <>);
       end loop;
       return R;
@@ -288,8 +315,15 @@ package body CuBit.Debug.Cfi is
       Saved : array (1 .. Remember_Ceiling) of Row_State;
       Saved_Count : Natural := 0;
 
+      procedure Set_Rule (V : Unsigned_64; R : Rule) is
+      begin
+         if V < Register_Columns then
+            State.Rules (Register (V)) := R;
+         end if;
+      end Set_Rule;
+
       function Reg_Of (V : Unsigned_64) return Register is
-        (if V < Register_Columns then Register (V) else Return_Address);
+        (if V < Register_Columns then Register (V) else PC_Register (T.Arch));
       procedure Advance (By : Unsigned_64; Stop : out Boolean) is
       begin
          Loc := Loc + By * Info.Code_Align;
@@ -326,8 +360,8 @@ package body CuBit.Debug.Cfi is
                   when CFA_Offset_Extended =>
                      B.ULEB (Data, C, Reg_V);
                      B.ULEB (Data, C, Off_V);
-                     State.Rules (Reg_Of (Reg_V)) :=
-                       (Kind => Saved_At, Offset => B.To_Signed (Off_V) * Info.Data_Align, others => <>);
+                     Set_Rule (Reg_V,
+                       (Kind => Saved_At, Offset => B.To_Signed (Off_V) * Info.Data_Align, others => <>));
                   when CFA_Offset_Extended_SF | CFA_GNU_Negative_Offset_Extended =>
                      B.ULEB (Data, C, Reg_V);
                      if Op = CFA_Offset_Extended_SF then
@@ -337,20 +371,25 @@ package body CuBit.Debug.Cfi is
                         B.ULEB (Data, C, Off_V);
                         S := -(B.To_Signed (Off_V) * Info.Data_Align);
                      end if;
-                     State.Rules (Reg_Of (Reg_V)) := (Kind => Saved_At, Offset => S, others => <>);
+                     Set_Rule (Reg_V, (Kind => Saved_At, Offset => S, others => <>));
                   when CFA_Restore_Extended =>
                      B.ULEB (Data, C, Reg_V);
-                     State.Rules (Reg_Of (Reg_V)) := Initial.Rules (Reg_Of (Reg_V));
+                     if Reg_V < Register_Columns then
+                        State.Rules (Register (Reg_V)) := Initial.Rules (Register (Reg_V));
+                     end if;
                   when CFA_Undefined =>
                      B.ULEB (Data, C, Reg_V);
-                     State.Rules (Reg_Of (Reg_V)) := (Kind => Undefined, others => <>);
+                     Set_Rule (Reg_V, (Kind => Undefined, others => <>));
                   when CFA_Same_Value =>
                      B.ULEB (Data, C, Reg_V);
-                     State.Rules (Reg_Of (Reg_V)) := (Kind => Same_Value, others => <>);
+                     Set_Rule (Reg_V, (Kind => Same_Value, others => <>));
                   when CFA_Register =>
                      B.ULEB (Data, C, Reg_V);
                      B.ULEB (Data, C, Off_V);
-                     State.Rules (Reg_Of (Reg_V)) := (Kind => In_Register, Other => Reg_Of (Off_V), others => <>);
+                     Set_Rule (Reg_V,
+                       (if Off_V < Register_Columns
+                        then (Kind => In_Register, Other => Register (Off_V), others => <>)
+                        else (Kind => Unsupported, others => <>)));
                   when CFA_Remember_State =>
                      if Saved_Count = Remember_Ceiling then
                         Ok := False;
@@ -396,17 +435,18 @@ package body CuBit.Debug.Cfi is
                      B.ULEB (Data, C, Reg_V);
                      B.ULEB (Data, C, Off_V);
                      B.Skip (C, Off_V);
-                     State.Rules (Reg_Of (Reg_V)) := (Kind => Unsupported, others => <>);
+                     Set_Rule (Reg_V, (Kind => Unsupported, others => <>));
                   when CFA_Val_Offset =>
                      B.ULEB (Data, C, Reg_V);
                      B.ULEB (Data, C, Off_V);
-                     State.Rules (Reg_Of (Reg_V)) :=
-                       (Kind => Value_At, Offset => B.To_Signed (Off_V) * Info.Data_Align, others => <>);
+                     Set_Rule (Reg_V,
+                       (Kind => Value_At, Offset => B.To_Signed (Off_V) * Info.Data_Align, others => <>));
                   when CFA_Val_Offset_SF =>
                      B.ULEB (Data, C, Reg_V);
                      B.SLEB (Data, C, S);
-                     State.Rules (Reg_Of (Reg_V)) :=
-                       (Kind => Value_At, Offset => S * Info.Data_Align, others => <>);
+                     Set_Rule (Reg_V,
+                       (Kind => Value_At, Offset => S * Info.Data_Align, others => <>));
+                  when CFA_AArch64_Negate_RA_State => null;
                   when CFA_GNU_Args_Size =>
                      B.ULEB (Data, C, Off_V);
                   when others =>
@@ -424,10 +464,13 @@ package body CuBit.Debug.Cfi is
       Read : not null access procedure (Address : Unsigned_64; Value : out Unsigned_64; Ok : out Boolean);
       Caller : out Register_Set; CFA : out Unsigned_64; Ok : out Boolean)
    is
-      PC : constant Unsigned_64 := Callee.Value (Return_Address);
+      PC_Reg : constant Register := PC_Register (T.Arch);
+      SP_Reg : constant Register := SP_Register (T.Arch);
+      PC : constant Unsigned_64 := Callee.Value (PC_Reg);
       Lookup : constant Unsigned_64 := (if Innermost or else PC = 0 then PC else PC - 1);
       Index : Integer;
       Info : CIE_Info;
+      Base : constant Row_State := Default_Row (T.Arch);
       Initial, State : Row_State;
       Data : B.Byte_Buffer renames T.Data.all;
       C : B.Cursor;
@@ -440,7 +483,7 @@ package body CuBit.Debug.Cfi is
       Caller := (others => <>);
       CFA := 0;
       Ok := False;
-      if not Callee.Known (Return_Address) then
+      if not Callee.Known (PC_Reg) then
          return;
       end if;
       Index := Find_FDE (T, Lookup);
@@ -467,9 +510,9 @@ package body CuBit.Debug.Cfi is
       end if;
       Instr_At := C.At_Byte;
       Ok := True;
-      Initial := Default_Row;
+      Initial := Base;
       Execute (T, Info, Info.Instructions_At, Info.Instructions_End, Start_Loc,
-               Unsigned_64'Last, Default_Row, Initial, Ok);
+               Unsigned_64'Last, Base, Initial, Ok);
       State := Initial;
       Execute (T, Info, Instr_At, Instr_End, Start_Loc, Lookup, Initial, State, Ok);
       if not Ok or else not State.CFA_Ok or else not Callee.Known (State.CFA_Register) then
@@ -501,12 +544,12 @@ package body CuBit.Debug.Cfi is
          end;
       end loop;
       --  The return address column gives the caller's PC; the CFA is its SP.
-      if Natural (Info.RA_Column) /= Natural (Return_Address) then
-         Caller.Value (Return_Address) := Caller.Value (Register (Info.RA_Column));
-         Caller.Known (Return_Address) := Caller.Known (Register (Info.RA_Column));
+      if Natural (Info.RA_Column) /= Natural (PC_Reg) then
+         Caller.Value (PC_Reg) := Caller.Value (Register (Info.RA_Column));
+         Caller.Known (PC_Reg) := Caller.Known (Register (Info.RA_Column));
       end if;
-      Caller.Value (RSP) := CFA;
-      Caller.Known (RSP) := True;
-      Ok := Caller.Known (Return_Address) and then Caller.Value (Return_Address) /= 0;
+      Caller.Value (SP_Reg) := CFA;
+      Caller.Known (SP_Reg) := True;
+      Ok := Caller.Known (PC_Reg) and then Caller.Value (PC_Reg) /= 0;
    end Step;
 end CuBit.Debug.Cfi;

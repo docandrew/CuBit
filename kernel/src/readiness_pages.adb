@@ -1,11 +1,14 @@
 pragma Ada_2022;
 with System;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with BuddyAllocator;
 with Util;
 
 package body Readiness_Pages is
+
+    function Fetch_Add_64 (Ptr : System.Address; Val : Unsigned_64) return Unsigned_64
+      with Import, Convention => Intrinsic,
+           External_Name => "__sync_fetch_and_add_8";
 
     procedure Create (Root     : in out Virtmem.P4;
                       Identity : Unsigned_64;
@@ -97,19 +100,16 @@ package body Readiness_Pages is
     end Set_Shared;
 
     procedure Note_Drop (Frame : Virtmem.PhysAddress) is
+        Ignore : Unsigned_64;
+        pragma Unreferenced (Ignore);
     begin
         if Frame = No_Frame then
             return;
         end if;
         declare
             Page : RP.Readiness_Page with Import, Address => Virtmem.P2Va (Frame);
-            One : RP.Count := 1;
         begin
-            System.Machine_Code.Asm
-              ("lock xaddq %0, %1",
-               Outputs => [RP.Count'Asm_Output ("+r", One),
-                           RP.Count'Asm_Output ("+m", Page.Event_Drops)],
-               Clobber => "memory, cc", Volatile => True);
+            Ignore := Fetch_Add_64 (Page.Event_Drops'Address, 1);
         end;
     end Note_Drop;
 
@@ -117,19 +117,16 @@ package body Readiness_Pages is
     -- under a mailbox lock, and grant notices under grantLock), so the
     -- increment itself is atomic. 2**64 entries are never reached.
     procedure Note (Frame : Virtmem.PhysAddress; Class : RP.Queue_Class) is
+        Ignore : Unsigned_64;
+        pragma Unreferenced (Ignore);
     begin
         if Frame = No_Frame then
             return;
         end if;
         declare
             Page : RP.Readiness_Page with Import, Address => Virtmem.P2Va (Frame);
-            One : RP.Count := 1;
         begin
-            System.Machine_Code.Asm
-              ("lock xaddq %0, %1",
-               Outputs => [RP.Count'Asm_Output ("+r", One),
-                           RP.Count'Asm_Output ("+m", Page.Produced (Class))],
-               Clobber => "memory, cc", Volatile => True);
+            Ignore := Fetch_Add_64 (Page.Produced (Class)'Address, 1);
         end;
     end Note;
 

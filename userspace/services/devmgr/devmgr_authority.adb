@@ -197,6 +197,27 @@ package body Devmgr_Authority is
    function Covered (Physical, Bytes : Unsigned_64) return Boolean is
      (H.Valid (Covering_Root (Physical, Bytes)));
 
+   function ECAM_Root (Physical, Bytes : Unsigned_64) return H.Device_Memory is
+   begin
+      if Bytes = 0 or else Physical > Unsigned_64'Last - Bytes then
+         return H.No_Device_Memory;
+      end if;
+      for R in 1 .. Extent_Store.Length (Extents) loop
+         declare
+            E : constant Extent := Extent_Store.Element_At (Extents, R);
+         begin
+            if E.Bytes /= 0
+              and then Physical >= E.First
+              and then Physical - E.First <= E.Bytes
+              and then Bytes <= E.Bytes - (Physical - E.First)
+            then
+               return E.Memory;
+            end if;
+         end;
+      end loop;
+      return H.No_Device_Memory;
+   end ECAM_Root;
+
    function Device_Region (Physical, Bytes : Unsigned_64) return H.Device_Memory is
       Root : constant H.Device_Memory := Covering_Root (Physical, Bytes);
       Result : MC.Claim_Result;

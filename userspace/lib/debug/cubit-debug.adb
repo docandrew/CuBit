@@ -26,6 +26,8 @@ package body CuBit.Debug is
    use type DT.Connection_Access;
    use type DW.Image_Access;
    use type CF.Table_Access;
+   use type CF.Arch_Kind;
+   use type EL.Target_Arch;
    use type DW.Load_Result;
    use type DW.Value_Class;
    use type DT.Buffer_Access;
@@ -80,8 +82,9 @@ package body CuBit.Debug is
    Leaf_Depth_Ceiling : constant := 8;
    --  GNAT's main subprogram's link name: the program's own sources are
    --  the units in its directory (the binder's and generated units aside).
-   Main_Link_Name   : constant String := "_ada_main";
-   Generated_Directory : constant String := "/build/";
+   Main_Link_Name              : constant String := "_ada_main";
+   Generated_Directory         : constant String := "/build/";
+   Generated_Directory_AArch64 : constant String := "/build-aarch64/";
 
    ---------------------------------------------------------------------------
    --  Texts
@@ -229,6 +232,7 @@ package body CuBit.Debug is
    type State_Record is record
       Conn    : DT.Connection_Access;
       Img     : DW.Image_Access;
+      Arch    : CF.Arch_Kind := CF.X86_64;
       Unwind  : CF.Table_Access;
       Info    : Program_Info;
       Epoch   : Stop_Epoch := 0;
@@ -658,6 +662,7 @@ package body CuBit.Debug is
       end;
       --  Unwind tables: the file's .eh_frame, or the target's own copy of it
       --  when the debug file keeps only its header (NOBITS).
+      St.Arch := (if EL.Read_Arch (St.Img.Data.all) = EL.AArch64 then CF.AArch64 else CF.X86_64);
       declare
          EH : constant EL.Section := St.Img.Sections (EL.Eh_Frame);
          Bytes : DT.Buffer_Access;
@@ -670,7 +675,7 @@ package body CuBit.Debug is
             else
                DT.Read (St.Conn.all, EH.Address, Bytes.all, Got);
             end if;
-            CF.Build (Bytes, EH.Address, St.Unwind);
+            CF.Build (Bytes, EH.Address, St.Unwind, St.Arch);
          end if;
       end;
       --  The program's own directory, from its main subprogram's unit.
@@ -927,6 +932,9 @@ package body CuBit.Debug is
    --  What CuBit.Debug_Stub.Checkpoint records.
    Captured : constant array (1 .. 8) of CF.Register :=
      [CF.Return_Address, CF.RSP, CF.RBP, CF.RBX, CF.R12, CF.R13, CF.R14, CF.R15];
+   Captured_AArch64 : constant array (1 .. 8) of CF.Register :=
+     [CF.AArch64_PC, CF.AArch64_SP, CF.AArch64_FP, CF.AArch64_LR,
+      CF.AArch64_X19, CF.AArch64_X20, CF.AArch64_X21, CF.AArch64_X22];
 
    procedure Frames
      (S : Session; Thread : Thread_Id; List : out Frame_List; R : out Outcome)
@@ -935,6 +943,7 @@ package body CuBit.Debug is
       Page : DT.State_Page;
       Index : Natural := 0;
       Base : Natural;
+      PC_Reg, SP_Reg : CF.Register;
       Regs, Caller : CF.Register_Set;
       CFA : Unsigned_64;
       Stepped : Boolean;
@@ -946,12 +955,15 @@ package body CuBit.Debug is
          R := Not_Attached;
          return;
       end if;
+      PC_Reg := CF.PC_Register (St.Arch);
+      SP_Reg := CF.SP_Register (St.Arch);
       if DT.Through_Kernel (St.Conn.all) then
          --  The registers the kernel saved (all of them, at its entry), a
          --  new epoch, and memory as it is now.
          declare
             Snap : Outcome;
             Saved : DT.General_Registers;
+            Saved_A64 : DT.AArch64_General_Registers;
             Got : DT.Register_Status := DT.Failed;
             use type DT.Register_Status;
             --  Debug_ABI's General order to the DWARF columns.
@@ -971,7 +983,11 @@ package body CuBit.Debug is
                return;
             end if;
             for Attempt in 1 .. Register_Retries loop
-               DT.Kernel_Registers (St.Conn.all, St.Kernel_List (Index), Saved, Got);
+               if St.Arch = CF.AArch64 then
+                  DT.Kernel_AArch64_Registers (St.Conn.all, St.Kernel_List (Index), Saved_A64, Got);
+               else
+                  DT.Kernel_Registers (St.Conn.all, St.Kernel_List (Index), Saved, Got);
+               end if;
                exit when Got /= DT.On_CPU;
             end loop;
             if Got = DT.On_CPU then
@@ -983,11 +999,18 @@ package body CuBit.Debug is
             end if;
             DT.Refresh (St.Conn.all);
             St.Epoch := St.Epoch + 1;
-            for K in Order'Range loop
-               Regs.Value (Order (K)) := Saved (K);
-               Regs.Known (Order (K)) := True;
-            end loop;
-            Low := Regs.Value (CF.RSP);
+            if St.Arch = CF.AArch64 then
+               for K in CF.Register loop
+                  Regs.Value (K) := Saved_A64 (Natural (K));
+                  Regs.Known (K) := True;
+               end loop;
+            else
+               for K in Order'Range loop
+                  Regs.Value (Order (K)) := Saved (K);
+                  Regs.Known (Order (K)) := True;
+               end loop;
+            end if;
+            Low := Regs.Value (SP_Reg);
             High := Low + Stack_Walk_Ceiling;
          end;
       else
@@ -1014,17 +1037,31 @@ package body CuBit.Debug is
       end if;
       Low := Page_U64 (Page, Base + P.T_Stack_Low_At);
       High := Page_U64 (Page, Base + P.T_Stack_High_At);
-      Regs.Value (CF.Return_Address) := Page_U64 (Page, Base + P.T_RIP_At);
-      Regs.Value (CF.RSP) := Page_U64 (Page, Base + P.T_RSP_At);
-      Regs.Value (CF.RBP) := Page_U64 (Page, Base + P.T_RBP_At);
-      Regs.Value (CF.RBX) := Page_U64 (Page, Base + P.T_RBX_At);
-      Regs.Value (CF.R12) := Page_U64 (Page, Base + P.T_R12_At);
-      Regs.Value (CF.R13) := Page_U64 (Page, Base + P.T_R13_At);
-      Regs.Value (CF.R14) := Page_U64 (Page, Base + P.T_R14_At);
-      Regs.Value (CF.R15) := Page_U64 (Page, Base + P.T_R15_At);
-      for Reg of Captured loop
-         Regs.Known (Reg) := True;
-      end loop;
+      if St.Arch = CF.AArch64 then
+         Regs.Value (CF.AArch64_PC)  := Page_U64 (Page, Base + P.T_RIP_At);
+         Regs.Value (CF.AArch64_SP)  := Page_U64 (Page, Base + P.T_RSP_At);
+         Regs.Value (CF.AArch64_FP)  := Page_U64 (Page, Base + P.T_RBP_At);
+         Regs.Value (CF.AArch64_LR)  := Page_U64 (Page, Base + P.T_RBX_At);
+         Regs.Value (CF.AArch64_X19) := Page_U64 (Page, Base + P.T_R12_At);
+         Regs.Value (CF.AArch64_X20) := Page_U64 (Page, Base + P.T_R13_At);
+         Regs.Value (CF.AArch64_X21) := Page_U64 (Page, Base + P.T_R14_At);
+         Regs.Value (CF.AArch64_X22) := Page_U64 (Page, Base + P.T_R15_At);
+         for Reg of Captured_AArch64 loop
+            Regs.Known (Reg) := True;
+         end loop;
+      else
+         Regs.Value (CF.Return_Address) := Page_U64 (Page, Base + P.T_RIP_At);
+         Regs.Value (CF.RSP) := Page_U64 (Page, Base + P.T_RSP_At);
+         Regs.Value (CF.RBP) := Page_U64 (Page, Base + P.T_RBP_At);
+         Regs.Value (CF.RBX) := Page_U64 (Page, Base + P.T_RBX_At);
+         Regs.Value (CF.R12) := Page_U64 (Page, Base + P.T_R12_At);
+         Regs.Value (CF.R13) := Page_U64 (Page, Base + P.T_R13_At);
+         Regs.Value (CF.R14) := Page_U64 (Page, Base + P.T_R14_At);
+         Regs.Value (CF.R15) := Page_U64 (Page, Base + P.T_R15_At);
+         for Reg of Captured loop
+            Regs.Known (Reg) := True;
+         end loop;
+      end if;
       end if;
 
       declare
@@ -1038,7 +1075,7 @@ package body CuBit.Debug is
          loop
             exit when List.Count = Frame_Ceiling;
             declare
-               PC : constant Unsigned_64 := Regs.Value (CF.Return_Address);
+               PC : constant Unsigned_64 := Regs.Value (PC_Reg);
                Innermost : constant Boolean := List.Count = 0;
                Lookup_PC : constant Unsigned_64 := (if Innermost then PC else PC - 1);
                F : Frame;
@@ -1072,8 +1109,8 @@ package body CuBit.Debug is
                TF.Count := List.Count;
                exit when not Stepped;
                --  The caller must be further up the same stack.
-               exit when Caller.Value (CF.RSP) <= Regs.Value (CF.RSP)
-                 or else Caller.Value (CF.RSP) > High or else Caller.Value (CF.RSP) < Low;
+               exit when Caller.Value (SP_Reg) <= Regs.Value (SP_Reg)
+                 or else Caller.Value (SP_Reg) > High or else Caller.Value (SP_Reg) < Low;
                Regs := Caller;
             end;
          end loop;
@@ -2871,7 +2908,7 @@ package body CuBit.Debug is
       Ctx.Regs := TF.Regs (Index);
       Ctx.CFA := Unsigned_64 (TF.CFAs (Index));
       Ctx.Has_CFA := TF.CFAs (Index) /= 0;
-      Lookup_PC := TF.Regs (Index).Value (CF.Return_Address);
+      Lookup_PC := TF.Regs (Index).Value (CF.PC_Register (St.Arch));
       if Index > 0 then
          Lookup_PC := Lookup_PC - 1;
       end if;
@@ -2955,7 +2992,7 @@ package body CuBit.Debug is
             return;
          end if;
          Frame_Context (St, TF, Index + 1, Caller_Ctx, Caller_Fn, Caller_PC, Good);
-         if not Good or else not Call_Site_Of (St, Caller_Fn, TF.Regs (Index + 1).Value (CF.Return_Address), Site)
+         if not Good or else not Call_Site_Of (St, Caller_Fn, TF.Regs (Index + 1).Value (CF.PC_Register (St.Arch)), Site)
            or else not Site.Children
          then
             return;
@@ -3178,7 +3215,9 @@ package body CuBit.Debug is
                        and then (Own'Length = 0 or else
                                  (Starts_With (Source, Own)
                                   and then not Starts_With (Source (Source'First + Own'Length - 1 .. Source'Last),
-                                                            Generated_Directory)));
+                                                            Generated_Directory)
+                                  and then not Starts_With (Source (Source'First + Own'Length - 1 .. Source'Last),
+                                                            Generated_Directory_AArch64)));
                   end;
                end if;
                if Wanted then

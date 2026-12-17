@@ -25,6 +25,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, help='new build directory; never overwritten')
     parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--arch', choices=('x86_64', 'aarch64'),
+                        default=os.environ.get('CUBIT_ARCH', 'x86_64'))
     parser.add_argument('--inside-host-shell', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -35,10 +37,13 @@ def main():
         if out.exists():
             parser.error('output already exists; preserve it and choose a new directory')
         command = [sys.executable, str(Path(__file__).resolve()), str(out),
-                   '--jobs', str(args.jobs), '--inside-host-shell']
+                   '--jobs', str(args.jobs), '--arch', args.arch, '--inside-host-shell']
         subprocess.run(['nix-shell', str(root / 'tests/mesa-anv/host-shell.nix'),
                         '--run', shlex.join(command)], cwd=root, check=True)
         return
+
+    if args.arch == 'aarch64' and os.environ.get('CUBIT_AARCH64_BINUTILS'):
+        os.environ['CUBIT_BINUTILS'] = os.environ['CUBIT_AARCH64_BINUTILS']
 
     # Directory creation is exclusive even if another caller raced the outer check.
     out.mkdir(parents=False, exist_ok=False)
@@ -47,16 +52,19 @@ def main():
         for path in sorted((root / directory).iterdir()):
             if path.is_file() and path.suffix in ('.py', '.sh', '.nix', '.ini', '.patch', '.c', '.h', '.ads', '.adb', '.ld'):
                 inputs[str(path)] = sha(path)
+    runtime_lib = ('userspace/runtime-aarch64/adalib/libgnat-user.a'
+                   if args.arch == 'aarch64' else 'userspace/runtime/adalib/libgnat-user.a')
+    libc_lib = ('userspace/libc/build-aarch64/sysroot/lib/libc.a'
+                if args.arch == 'aarch64' else 'userspace/libc/build/sysroot/lib/libc.a')
     for name in ('tests/mesa-software/prepare-cubit-source.sh',
                  'tests/mesa-software/cubit-platform.patch',
                  'tools/build_native_mesa.py', 'tools/build_mesa_service_bundle.py',
                  'tools/native_mesa_targets.py',
                  'tools/verify_mesa_service_bundle.py',
-                 'userspace/runtime/adalib/libgnat-user.a',
-                 'userspace/libc/build/sysroot/lib/libc.a'):
+                 runtime_lib, libc_lib):
         path = root / name
         inputs[str(path)] = sha(path)
-    record = {'status': 'BUILDING', 'inputs_sha256': inputs, 'commands': [],
+    record = {'status': 'BUILDING', 'arch': args.arch, 'inputs_sha256': inputs, 'commands': [],
               'scope': 'Fresh combined native ANV/softpipe archives and link check; no GPU execution'}
     manifest = out / 'build.json'
 
@@ -79,18 +87,21 @@ def main():
         run(['ninja', '-C', host, '-j', args.jobs,
              'src/compiler/clc/mesa_clc', 'src/compiler/spirv/vtn_bindgen2'])
         run(['bash', root / 'tests/mesa-anv/prepare-cubit-source.sh', pristine, source])
-        run(['bash', root / 'tests/mesa-anv/configure-cubit.sh', source, native, host, 'softpipe'])
+        run(['bash', root / 'tests/mesa-anv/configure-cubit.sh', '--arch', args.arch, source, native, host, 'softpipe'])
         commands = json.loads((native / 'compile_commands.json').read_text())
         if sum(item['file'].endswith('/st_manager.c') for item in commands) != 1:
             raise RuntimeError('missing unique Gallium frontend ABI compile recipe')
+        options = {item['name']: item['value'] for item in json.loads(
+            (native / 'meson-info/intro-buildoptions.json').read_text())}
         targets = json.loads((native / 'meson-info/intro-targets.json').read_text())
-        archives = select_archives(targets, native)
+        archives = select_archives(targets, native, vulkan_drivers=options.get('vulkan-drivers', []))
         record['selected_archives'] = [str(p.relative_to(native)) for p in archives]
         if not archives or any(not p.is_relative_to(native) or p.suffix != '.a' for p in archives):
             raise RuntimeError('invalid native static archive targets')
         run(['ninja', '-C', native, '-j', args.jobs,
              *(str(p.relative_to(native)) for p in archives)])
-        run([sys.executable, root / 'tools/build_mesa_service_bundle.py', native, out / 'bundle', '--root', root])
+        run([sys.executable, root / 'tools/build_mesa_service_bundle.py', native, out / 'bundle',
+             '--root', root, '--arch', args.arch])
         run([sys.executable, root / 'tools/verify_mesa_service_bundle.py', out / 'bundle'])
         for name, expected in inputs.items():
             if sha(Path(name)) != expected:

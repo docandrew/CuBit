@@ -286,7 +286,7 @@ package body Modules with SPARK_Mode => Off is
             declare
                 Upper : PageTableEntry with Import, Address => Item;
             begin
-                if not Upper.present or else Upper.size then
+                if not isTable (Upper) then
                     return System.Null_Address;
                 end if;
                 Table := PFNToAddr (Upper.pgNum);
@@ -333,8 +333,9 @@ package body Modules with SPARK_Mode => Off is
                         Leaf : Virtmem.PageTableEntry with Import, Address => Item;
                     begin
                         imagePage (Unsigned_64 (Virtmem.PFNToAddr (Leaf.pgNum)), Page, Inside);
-                        Valid := Leaf.present and then Leaf.user and then
-                          not Leaf.writable and then Inside;
+                        Valid := Virtmem.isPage (Leaf) and then
+                          Virtmem.isUser (Leaf) and then
+                          not Virtmem.isWritable (Leaf) and then Inside;
                         if Valid then
                             declare
                                 refs : BML.Reference_Table (0 .. initrdPages - 1)
@@ -360,7 +361,7 @@ package body Modules with SPARK_Mode => Off is
                 Leaf : Virtmem.PageTableEntry with Import,
                   Address => leafEntry (Holder, Virtual + I * PAGE_BYTES);
             begin
-                Leaf.present := False;
+                Virtmem.clearPresent (Leaf);
             end;
         end loop;
         TLB_Shootdown.Invalidate_All;
@@ -399,24 +400,24 @@ package body Modules with SPARK_Mode => Off is
                     Page : BML.Page_Offset;
                     Inside : Boolean;
                 begin
-                    if Item.present and then not Item.size then
-                        if Level > 1 then
+                    if Level > 1 then
+                        if isTable (Item) then
                             walk (PFNToAddr (Item.pgNum), Level - 1, TABLE_ENTRIES);
-                        else
-                            imagePage (Unsigned_64 (PFNToAddr (Item.pgNum)), Page, Inside);
-                            if Inside then
-                                declare
-                                    refs : BML.Reference_Table (0 .. initrdPages - 1)
-                                      with Import, Address => tableAddr;
-                                begin
-                                    -- A released page in a dead process's
-                                    -- tables is an ordinary frame it owned.
-                                    if refs (Page) > 0 then
-                                        dropPage (Unsigned_64 (PFNToAddr (Item.pgNum)), Run);
-                                        Remaining := Remaining - 1;
-                                    end if;
-                                end;
-                            end if;
+                        end if;
+                    elsif isPage (Item) then
+                        imagePage (Unsigned_64 (PFNToAddr (Item.pgNum)), Page, Inside);
+                        if Inside then
+                            declare
+                                refs : BML.Reference_Table (0 .. initrdPages - 1)
+                                  with Import, Address => tableAddr;
+                            begin
+                                -- A released page in a dead process's
+                                -- tables is an ordinary frame it owned.
+                                if refs (Page) > 0 then
+                                    dropPage (Unsigned_64 (PFNToAddr (Item.pgNum)), Run);
+                                    Remaining := Remaining - 1;
+                                end if;
+                            end;
                         end if;
                     end if;
                 end;

@@ -7,9 +7,9 @@
 --  Reference: eXtensible Host Controller Interface for USB, revision 1.2
 --  (sections cited where used), and USB 2.0 chapters 7 and 9.
 ------------------------------------------------------------------------------
+with CuBit.Barriers;
 with CuBit.Waits;
 with System; use System;
-with System.Address_To_Access_Conversions;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Monotonic;
@@ -257,26 +257,20 @@ package body XHCI is
    ---------------------------------------------------------------------------
    --  MMIO and DMA access
    ---------------------------------------------------------------------------
-   --  Volatile_Full_Access on the pointed-to type gives both the compiler
-   --  barrier and the indivisible access width xHCI registers require; the
-   --  same accessors order TRB stores (control dword, with the cycle bit,
+   --  Single-register, non-writeback MMIO accesses (required on AArch64
+   --  under HVF) and ordered TRB stores (control dword, with the cycle bit,
    --  last).
-   type MMIO_Byte is mod 2 ** 8 with Size => 8, Volatile_Full_Access;
-   type MMIO_DWord is mod 2 ** 32 with Size => 32, Volatile_Full_Access;
-   package Byte_Access is new System.Address_To_Access_Conversions (MMIO_Byte);
-   package DWord_Access is new System.Address_To_Access_Conversions (MMIO_DWord);
-
    function Read8 (base : System.Address; offset : Storage_Offset) return Unsigned_8 is
-     (Unsigned_8 (Byte_Access.To_Pointer (base + offset).all));
+     (CuBit.Barriers.MMIO_Read8 (base + offset));
    function Read32 (base : System.Address; offset : Storage_Offset) return Unsigned_32 is
-     (Unsigned_32 (DWord_Access.To_Pointer (base + offset).all));
+     (CuBit.Barriers.MMIO_Read32 (base + offset));
    procedure Write8 (base : System.Address; offset : Storage_Offset; value : Unsigned_8) is
    begin
-      Byte_Access.To_Pointer (base + offset).all := MMIO_Byte (value);
+      CuBit.Barriers.MMIO_Write8 (base + offset, value);
    end Write8;
    procedure Write32 (base : System.Address; offset : Storage_Offset; value : Unsigned_32) is
    begin
-      DWord_Access.To_Pointer (base + offset).all := MMIO_DWord (value);
+      CuBit.Barriers.MMIO_Write32 (base + offset, value);
    end Write32;
    procedure Write64 (base : System.Address; offset : Storage_Offset; value : Unsigned_64) is
    begin

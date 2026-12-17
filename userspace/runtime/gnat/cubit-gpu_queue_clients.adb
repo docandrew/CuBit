@@ -1,6 +1,6 @@
 pragma Ada_2022;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 
 package body CuBit.GPU_Queue_Clients is
 
@@ -11,11 +11,9 @@ package body CuBit.GPU_Queue_Clients is
    --  colliding with the writer this many times reports failure.
    Status_Tries : constant := 64;
 
-   procedure Barrier;
-   procedure Barrier is
-   begin
-      System.Machine_Code.Asm ("", Volatile => True, Clobber => "memory");
-   end Barrier;
+   procedure Read_Barrier renames CuBit.Barriers.Read_Barrier;
+   procedure Write_Barrier renames CuBit.Barriers.Write_Barrier;
+   procedure Full_Barrier renames CuBit.Barriers.Full_Barrier;
 
    function Own_Word (C : Client; Offset : Natural) return System.Address;
    function Driver_Word (C : Client; Offset : Natural) return System.Address;
@@ -38,9 +36,9 @@ package body CuBit.GPU_Queue_Clients is
       end if;
       for Try in 1 .. Status_Tries loop
          Before := Lines (Context).Version;
-         Barrier;
+         Read_Barrier;
          Line := Lines (Context);
-         Barrier;
+         Read_Barrier;
          After := Lines (Context).Version;
          if Before mod 2 = 0 and then Before = After then
             OK := True;
@@ -163,9 +161,9 @@ package body CuBit.GPU_Queue_Clients is
          Tag := C.Next_Tag;
          Signal := C.Next (Item.Context);
          Q.Submit (C.Ring, Descriptors, Tag, Item_Wire);
-         Barrier;
+         Write_Barrier;
          Produced := Unsigned_32 (C.Ring.Requests.Produced);
-         Barrier;
+         Full_Barrier;
          C.Next (Item.Context) := C.Next (Item.Context) + 1;
          Submitted := True;
          --  The count before the wake word: kick only a driver that
@@ -207,9 +205,9 @@ package body CuBit.GPU_Queue_Clients is
          Reaped : Unsigned_32 with Import, Volatile,
            Address => Own_Word (C, GQ.Client_Reaped_At);
       begin
-         Barrier;
+         Read_Barrier;
          Q.Reap (C.Ring, Records, Item, Got);
-         Barrier;
+         Read_Barrier;
          Reaped := Unsigned_32 (C.Ring.Answers.Consumed);
       end;
    end Reap;

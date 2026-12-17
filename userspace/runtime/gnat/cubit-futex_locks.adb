@@ -4,7 +4,6 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Notification_ABI;
-with System.Machine_Code; use System.Machine_Code;
 with System;
 with System.Storage_Elements;
 with CuBit.Kernel_ABI;
@@ -22,6 +21,23 @@ package body CuBit.Futex_Locks is
    Wake_All : constant Unsigned_64 := Unsigned_64'Last;
    Wake_One : constant Unsigned_64 := 1;
 
+   SEQ_CST : constant := 5;
+
+   function Atomic_CAS_4
+     (Ptr : System.Address; Expected, Desired : Unsigned_32) return Unsigned_32
+   with Import, Convention => Intrinsic,
+        External_Name => "__sync_val_compare_and_swap_4";
+
+   function Atomic_Exchange_4
+     (Ptr : System.Address; Value : Unsigned_32; Model : Integer) return Unsigned_32
+   with Import, Convention => Intrinsic,
+        External_Name => "__atomic_exchange_4";
+
+   function Atomic_Fetch_Add_4
+     (Ptr : System.Address; Value : Unsigned_32; Model : Integer) return Unsigned_32
+   with Import, Convention => Intrinsic,
+        External_Name => "__atomic_fetch_add_4";
+
    --  The word's own address (a Word parameter would be a copy).
    function Address_Word (Where : System.Address) return Unsigned_64 is
      (Unsigned_64 (System.Storage_Elements.To_Integer (Where)));
@@ -30,27 +46,11 @@ package body CuBit.Futex_Locks is
    --  atomic operation would act on the copy.
    function CAS (W : access Word; Expected, Desired : Unsigned_32) return Unsigned_32;
    function CAS (W : access Word; Expected, Desired : Unsigned_32) return Unsigned_32 is
-      Previous : Unsigned_32;
-   begin
-      Asm ("lock cmpxchgl %2, %1",
-           Outputs => (Unsigned_32'Asm_Output ("=a", Previous),
-                       Word'Asm_Output ("+m", W.all)),
-           Inputs  => (Unsigned_32'Asm_Input ("r", Desired),
-                       Unsigned_32'Asm_Input ("a", Expected)),
-           Clobber => "memory, cc", Volatile => True);
-      return Previous;
-   end CAS;
+     (Atomic_CAS_4 (W.all'Address, Expected, Desired));
 
    function Exchange (W : access Word; Value : Unsigned_32) return Unsigned_32;
    function Exchange (W : access Word; Value : Unsigned_32) return Unsigned_32 is
-      Previous : Unsigned_32 := Value;
-   begin
-      Asm ("xchgl %0, %1",
-           Outputs => (Unsigned_32'Asm_Output ("+r", Previous),
-                       Word'Asm_Output ("+m", W.all)),
-           Clobber => "memory", Volatile => True);
-      return Previous;
-   end Exchange;
+     (Atomic_Exchange_4 (W.all'Address, Value, SEQ_CST));
 
    procedure Futex_Wait
      (Where : System.Address; Expected : Unsigned_32; Deadline : Unsigned_64; Timed_Out : out Boolean);
@@ -114,12 +114,9 @@ package body CuBit.Futex_Locks is
    end Wait;
 
    procedure Signal (E : in out Event) is
-      Previous : Unsigned_32 := 1;
+      Ignore : constant Unsigned_32 :=
+        Atomic_Fetch_Add_4 (E.Generation'Address, 1, SEQ_CST);
    begin
-      Asm ("lock xaddl %0, %1",
-           Outputs => (Unsigned_32'Asm_Output ("+r", Previous),
-                       Word'Asm_Output ("+m", E.Generation)),
-           Clobber => "memory, cc", Volatile => True);
       Futex_Wake (E.Generation'Address, Wake_All);
    end Signal;
 

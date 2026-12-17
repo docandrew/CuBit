@@ -23,6 +23,7 @@ SECTIONS
   {
     __fips_text_start = .;
     */lib/tls/build/*.o(.text .text.*)
+    */lib/tls/build-aarch64/*.o(.text .text.*)
     __fips_text_end = .;
   }
 }
@@ -34,6 +35,7 @@ SECTIONS
   {
     __fips_rodata_start = .;
     */lib/tls/build/*.o(.rodata .rodata.*)
+    */lib/tls/build-aarch64/*.o(.rodata .rodata.*)
     __fips_rodata_end = .;
   }
 }

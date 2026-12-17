@@ -33,7 +33,7 @@
     flake = false;
   };
   inputs.sparktlscrypto = {
-    url = "github:docandrew/sparktlscrypto/e0ca4e9ed98fe953f0c65ba10a8e10a24a828f2f";
+    url = "github:docandrew/sparktlscrypto/908b91e72df7f35bd4219baaee535d4c5cb60312";
     flake = false;
   };
   inputs.sparkx509 = {
@@ -65,7 +65,7 @@
               sparktls, sparktlscrypto, sparkx509, sparkentropy, sparkmlkem,
               sparkfido2, sparknacl, libkeccak }:
     let
-      supportedSystems = [ "x86_64-linux" ];
+      supportedSystems = [ "x86_64-linux" "aarch64-darwin" ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
     in {
       devShells = forAllSystems (system:
@@ -74,11 +74,12 @@
             inherit system;
             overlays = [ rust-overlay.overlays.default ];
           };
+          isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
           # The overlay revision in flake.lock pins this stable toolchain and
           # its prebuilt freestanding core/alloc. No rustup or Linux libc in
           # native CuBit executables; host tools still use the Linux target.
           cubitRust = pkgs.rust-bin.stable.latest.default.override {
-            targets = [ "x86_64-unknown-none" ];
+            targets = [ "x86_64-unknown-none" "aarch64-unknown-none" ];
             # Native std/Turso bring-up builds the pinned library sources;
             # existing no_std apps continue using prebuilt core/alloc.
             extensions = [ "rust-src" ];
@@ -127,20 +128,221 @@
           '';
           # Freestanding math library: no Linux TLS canary or fortified libc
           # dependency. Native CuBit supplies process isolation/ELF runtime.
-          sameboyMath = pkgs.openlibm.overrideAttrs (previous: {
-            hardeningDisable = (previous.hardeningDisable or []) ++
-              [ "stackprotector" "fortify" ];
-            postInstall = (previous.postInstall or "") + ''
-              mkdir -p $out/share/licenses/openlibm
-              cp LICENSE.md $out/share/licenses/openlibm/
-              # Preserve the individual BSD/ISC copyright notices too.
-              find src amd64 bsdsrc -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) \
-                -exec cp --parents {} $out/share/licenses/openlibm/ \;
+          sameboyMath =
+            if isDarwin then
+              pkgs.pkgsCross.musl64.openlibm.overrideAttrs (previous: {
+                hardeningDisable = (previous.hardeningDisable or []) ++
+                  [ "stackprotector" "fortify" ];
+                nativeBuildInputs = (previous.nativeBuildInputs or []) ++
+                  [ pkgs.coreutils ];
+                makeFlags = (previous.makeFlags or []) ++ [
+                  "OS=Linux"
+                  "AR=${pkgs.pkgsCross.musl64.stdenv.cc.targetPrefix}ar"
+                ];
+                postInstall = (previous.postInstall or "") + ''
+                  mkdir -p $out/share/licenses/openlibm
+                  cp LICENSE.md $out/share/licenses/openlibm/
+                  # Preserve the individual BSD/ISC copyright notices too.
+                  find src amd64 bsdsrc -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) \
+                    -exec cp --parents {} $out/share/licenses/openlibm/ \;
+                '';
+              })
+            else
+              pkgs.openlibm.overrideAttrs (previous: {
+                hardeningDisable = (previous.hardeningDisable or []) ++
+                  [ "stackprotector" "fortify" ];
+                postInstall = (previous.postInstall or "") + ''
+                  mkdir -p $out/share/licenses/openlibm
+                  cp LICENSE.md $out/share/licenses/openlibm/
+                  # Preserve the individual BSD/ISC copyright notices too.
+                  find src amd64 bsdsrc -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) \
+                    -exec cp --parents {} $out/share/licenses/openlibm/ \;
+                '';
+              });
+          sameboyMathAarch64 =
+            pkgs.pkgsCross.aarch64-multiplatform-musl.openlibm.overrideAttrs (previous: {
+              hardeningDisable = (previous.hardeningDisable or []) ++
+                [ "stackprotector" "fortify" ];
+              nativeBuildInputs = (previous.nativeBuildInputs or []) ++
+                [ pkgs.coreutils ];
+              makeFlags = (previous.makeFlags or []) ++ [
+                "OS=Linux"
+                "AR=${pkgs.pkgsCross.aarch64-multiplatform-musl.stdenv.cc.targetPrefix}ar"
+              ];
+              postInstall = (previous.postInstall or "") + ''
+                mkdir -p $out/share/licenses/openlibm
+                cp LICENSE.md $out/share/licenses/openlibm/
+                # Preserve the individual BSD/ISC copyright notices too.
+                find src aarch64 bsdsrc -type f \( -name '*.c' -o -name '*.h' -o -name '*.S' \) \
+                  -exec cp --parents {} $out/share/licenses/openlibm/ \;
+              '';
+            });
+          # Native CuBit Ada: GCC/GNAT 15.3 cross-compiler targeting musl64.
+          # On Darwin, nixpkgs' gnat15 gen_il-main crashes with CONSTRAINT_ERROR
+          # on macOS 27.2, so bootstrap cross-gnat15 with darwinGnat wrapped for
+          # the Nix sandbox (Apple SDK 15 sysroot, cctools bintools, and zlib).
+          darwinGnatSandbox = pkgs.runCommand "gnat-darwin-sandbox" { } ''
+            mkdir -p $out/bin
+            for tool in ${darwinGnat}/bin/*; do
+              name=$(basename "$tool")
+              case "$name" in
+                gcc|g++|c++|aarch64-apple-darwin*-gcc|aarch64-apple-darwin*-g++|aarch64-apple-darwin*-c++)
+                  cat > "$out/bin/$name" <<EOF
+            #!${pkgs.bash}/bin/bash
+            TOOL="$tool"
+            SDK="${pkgs.apple-sdk_15}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+            BINTOOLS="${pkgs.stdenv.cc.bintools}/bin"
+            ZLIB_INC="${pkgs.zlib.dev}/include"
+            ZLIB_LIB="${pkgs.zlib.out}/lib"
+            EOF
+                  cat >> "$out/bin/$name" <<'WRAP'
+            link=1
+            for a in "$@"; do
+              case "$a" in
+                -c|-S|-E|-M|-MM) link=0 ;;
+              esac
+            done
+            extra=()
+            if [ "$link" = 1 ]; then
+              extra=(-L"$ZLIB_LIB" -Wl,-rpath,"$ZLIB_LIB")
+            fi
+            exec "$TOOL" --sysroot="$SDK" -mmacosx-version-min=15.0 -B"$BINTOOLS" -isystem "$ZLIB_INC" "''${extra[@]}" "$@"
+            WRAP
+                  chmod +x "$out/bin/$name"
+                  ;;
+                *)
+                  ln -s "$tool" "$out/bin/$name"
+                  ;;
+              esac
+            done
+          '';
+          wrapDarwinCrossGnat = pkg:
+            if isDarwin then
+              pkg.overrideAttrs (previous: {
+                hardeningDisable = [ "all" ];
+                preConfigure = (previous.preConfigure or "") + ''
+                  export PATH="${darwinGnatSandbox}/bin:$PATH"
+                  export CC="${darwinGnatSandbox}/bin/gcc"
+                  export CXX="${darwinGnatSandbox}/bin/g++"
+                  export CC_FOR_BUILD="${darwinGnatSandbox}/bin/gcc"
+                  export CXX_FOR_BUILD="${darwinGnatSandbox}/bin/g++"
+                  export GNATMAKE="${darwinGnatSandbox}/bin/gnatmake"
+                  export GNATBIND="${darwinGnatSandbox}/bin/gnatbind"
+                '';
+              })
+            else
+              pkg;
+          cubitGnat =
+            wrapDarwinCrossGnat pkgs.pkgsCross.musl64.buildPackages.gnat15.cc;
+          cubitAarch64Gnat =
+            wrapDarwinCrossGnat
+              pkgs.pkgsCross.aarch64-multiplatform-musl.buildPackages.gnat15.cc;
+          # Cross binutils for CUBIT_BINUTILS: unprefixed ELF tools on Darwin
+          # (kept out of PATH so Apple cctools handles host Mach-O builds).
+          cubitBinutils =
+            if isDarwin then
+              pkgs.runCommand "cubit-binutils" { } ''
+                mkdir -p $out/bin
+                for tool in ${pkgs.pkgsCross.musl64.buildPackages.binutils-unwrapped}/bin/x86_64-unknown-linux-musl-*; do
+                  base=$(basename "$tool")
+                  short=''${base#x86_64-unknown-linux-musl-}
+                  ln -s "$tool" "$out/bin/$short"
+                  ln -s "$tool" "$out/bin/$base"
+                done
+              ''
+            else
+              pkgs.binutils-unwrapped;
+          # Cross binutils for CUBIT_AARCH64_BINUTILS: unprefixed and prefixed
+          # AArch64 ELF tools on both Linux and Darwin (kept out of PATH).
+          cubitAarch64Binutils =
+            pkgs.runCommand "cubit-aarch64-binutils" { } ''
+              mkdir -p $out/bin
+              for tool in ${pkgs.pkgsCross.aarch64-multiplatform-musl.buildPackages.binutils-unwrapped}/bin/aarch64-unknown-linux-musl-*; do
+                base=$(basename "$tool")
+                short=''${base#aarch64-unknown-linux-musl-}
+                ln -s "$tool" "$out/bin/$short"
+                ln -s "$tool" "$out/bin/$base"
+              done
             '';
-          });
+          # Upstream GNAT-FSF-builds binaries for aarch64-darwin (nixpkgs'
+          # gprbuild/alire/gnatprove are broken on Darwin, and gprbuild's
+          # canonical target is aarch64-darwin rather than nixpkgs' arm64-apple-darwin).
+          darwinGprbuild = pkgs.stdenv.mkDerivation {
+            pname = "gprbuild";
+            version = "26.0.0-1";
+            src = pkgs.fetchurl {
+              url = "https://github.com/alire-project/GNAT-FSF-builds/releases/download/gprbuild-26.0.0-1/gprbuild-aarch64-darwin-26.0.0-1.tar.gz";
+              sha256 = "6bf7d80c8a9702d851c5b992d7c72a07a9dbf13e8de9947b80927ea2667b6be8";
+            };
+            dontConfigure = true;
+            dontBuild = true;
+            dontFixup = true;
+            installPhase = ''
+              mkdir -p $out
+              cp -R bin libexec share $out/
+            '';
+          };
+          darwinGnat = pkgs.stdenv.mkDerivation {
+            pname = "gnat-darwin";
+            version = "15.3.0-1";
+            src = pkgs.fetchurl {
+              url = "https://github.com/alire-project/GNAT-FSF-builds/releases/download/gnat-15.3.0-1/gnat-aarch64-darwin-15.3.0-1.tar.gz";
+              sha256 = "36dc731443de2b8fb00aa0a40edcb06369c6e677912ad3f045f98e1121276627";
+            };
+            dontConfigure = true;
+            dontBuild = true;
+            dontFixup = true;
+            installPhase = ''
+              mkdir -p $out
+              cp -R * $out/
+            '';
+          };
         in {
           default = pkgs.mkShell {
-            packages = with pkgs; [
+            packages = with pkgs; (if isDarwin then [
+              darwinGnat
+              darwinGprbuild
+              # The test PKI (tests/tls/make-pki.sh) needs OpenSSL >= 3.4
+              # (x509 -not_before/-not_after); pin it here, not the host's.
+              openssl
+              coreutils
+              gnused
+              gnugrep
+              findutils
+              cvc5
+              cpio
+              cubitRust
+              e2fsprogs
+              expat
+              freedoom
+              gperf
+              # Host tools required by the default Vulkan Desktop build.
+              glslang
+              spirv-tools
+              gnumake
+              mtools # UEFI FAT32 ESP image for cubit-boot
+              ibm-plex
+              jemalloc
+              jq
+              mimalloc
+              gperftools
+              libjpeg_turbo
+              libpng
+              librsvg
+              nodejs
+              sameboyMath
+              perl
+              pkg-config
+              python3Packages.pillow
+              python3Packages.mpmath # the calculator's independent reference (tests/calculator)
+              qemu
+              rgbds
+              SDL2
+              xorriso
+              yasm
+              zlib
+              z3
+            ] else [
               alire
               # The test PKI (tests/tls/make-pki.sh) needs OpenSSL >= 3.4
               # (x509 -not_before/-not_after); pin it here, not the host's.
@@ -181,14 +383,14 @@
               yasm
               zlib
               z3
-            ];
+            ]);
 
             shellHook = ''
               export CUBIT_RUST_VENDOR="${cubitRustVendor}"
               # Hosted allocator references only, never native CuBit linkage.
-              export CUBIT_BENCH_MIMALLOC="${pkgs.mimalloc}/lib/libmimalloc.so"
-              export CUBIT_BENCH_JEMALLOC="${pkgs.jemalloc}/lib/libjemalloc.so"
-              export CUBIT_BENCH_TCMALLOC="${pkgs.gperftools}/lib/libtcmalloc.so"
+              export CUBIT_BENCH_MIMALLOC="${pkgs.mimalloc}/lib/libmimalloc${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+              export CUBIT_BENCH_JEMALLOC="${pkgs.jemalloc}/lib/libjemalloc${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
+              export CUBIT_BENCH_TCMALLOC="${pkgs.gperftools}/lib/libtcmalloc${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}"
               export PYTHONTZPATH="${pkgs.tzdata}/share/zoneinfo"
               export DOOMGENERIC_SRC="${doomgeneric}"
               export DOOM_WAD="${pkgs.freedoom}/share/games/doom/freedoom1.wad"
@@ -196,12 +398,15 @@
               export SAMEBOY_SRC="${sameboy}"
               export SAMEBOY_LIBM="${sameboyMath}/lib/libopenlibm.a"
               export SAMEBOY_LIBM_NOTICES="${sameboyMath}/share/licenses/openlibm"
+              export SAMEBOY_AARCH64_LIBM="${sameboyMathAarch64}/lib/libopenlibm.a"
               export CBOR_ADA_SRC="${cbor_ada}"
               export CUBIT_SPARK_CRATES="${sparkCrates}/"
               # Native CuBit Ada: GCC/GNAT 15.3, the compiler that also runs
               # on CuBit (userspace/toolchain/gnat-15.cgpr, docs/ccl-build.md).
-              export CUBIT_GNAT="${pkgs.pkgsCross.musl64.buildPackages.gnat15.cc}"
-              export CUBIT_BINUTILS="${pkgs.binutils-unwrapped}"
+              export CUBIT_GNAT="${cubitGnat}"
+              export CUBIT_BINUTILS="${cubitBinutils}"
+              export CUBIT_AARCH64_GNAT="${cubitAarch64Gnat}"
+              export CUBIT_AARCH64_BINUTILS="${cubitAarch64Binutils}"
               # tls.svc's trust store (cubitCaCerts, tools/pem_bundle_to_der.py).
               export CUBIT_CA_BUNDLE="${cubitCaCerts}/etc/ssl/certs/ca-bundle.crt"
               # Lexicon sources (tools/build_lexicon.py, docs/lexicon.md):
@@ -215,7 +420,8 @@
               # automatically consume Nix's compiler and linker flags.
               export C_INCLUDE_PATH="${pkgs.SDL2.dev}/include''${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}"
               export LIBRARY_PATH="${pkgs.SDL2}/lib''${LIBRARY_PATH:+:$LIBRARY_PATH}"
-              export LD_LIBRARY_PATH="${pkgs.SDL2}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              export LD_LIBRARY_PATH="${pkgs.SDL2}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"${pkgs.lib.optionalString (!isDarwin) ''
+
               # NixOS has no /usr/lib, so Alire's prebuilt GNAT (gnat_native,
               # pinned in kernel/alire.toml) finds no C library to link with
               # ("cannot find Scrt1.o", "-lc"). Point it at Nix's glibc: start
@@ -226,11 +432,17 @@
               if [ -e /etc/NIXOS ]; then
                 export LIBRARY_PATH="${pkgs.glibc.out}/lib:${pkgs.glibc.static}/lib''${LIBRARY_PATH:+:$LIBRARY_PATH}"
                 export C_INCLUDE_PATH="''${C_INCLUDE_PATH:+$C_INCLUDE_PATH:}${pkgs.glibc.dev}/include"
-              fi
+              fi''}
               echo "CuBit development shell"
               echo "  Build:  make -C kernel world"
               echo "  Test:   tests/headless/run.sh --test desktop-display"
               echo "  Run:    make -C kernel run-desktop"
+            '' + pkgs.lib.optionalString isDarwin ''
+              export CUBIT_NO_ALIRE=1
+              export MACOSX_DEPLOYMENT_TARGET="15.0"
+              export SDKROOT="${pkgs.apple-sdk_15}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+              export DYLD_LIBRARY_PATH="${pkgs.SDL2}/lib''${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+              echo "  Note:   gnatprove (SPARK proofs) is Linux-only on this platform"
             '';
           };
         });

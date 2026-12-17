@@ -1,0 +1,101 @@
+-- CuBit AArch64 Kernel Project (extends shared cubit.gpr, overriding x86-64
+-- implementations with src/arch/aarch64 and portable SPARKTLSCrypto bodies).
+--
+-- Overridden x86-64 files in src/arch/aarch64/ (41 units + 6 AArch64-only):
+--   arm-arch-core (19 .adb + last_chance_handler.ads):
+--     boot_timer_diagnostics.adb, cpu_parking.adb, cpu_performance_report.adb,
+--     cpu_power.adb, cpuid.adb, dma_remapping.adb, hotswap_watchdog.adb,
+--     kernel_arch.adb, kernel_upgrade.adb, last_chance_handler.adb,
+--     last_chance_handler.ads, percpudata.adb, platform_power.adb,
+--     process_arch.adb, serial.adb, spinlocks.adb, tsc_sync.adb, util.adb,
+--     vm_objects.adb, vmx_run.adb, x86.adb
+--   arm-mm (12 units):
+--     boot_modules.ads, kernel_window.adb, mem_mgr.adb, region_pte.adb,
+--     region_pte.ads, tlb_context.adb, tlb_shootdown.adb, user_page_walk.adb,
+--     user_page_walk.ads, virtmem-regions.adb, virtmem.adb, virtmem.ads
+--   arm-irq-time (11 .adb + gicv3/psci/timer):
+--     acpi.adb, interrupt_windows.adb, interrupts.adb, ioapic.adb, ipi.adb,
+--     lapic.adb, pic.adb, platform_monotonic.adb, scheduler_alarm.adb,
+--     time.adb, timer_pit.adb
+--   arm-proc-sched (1 .adb + aarch64_exceptions):
+--     kmain.adb
+--   Shared via Kernel_Arch / Process_Arch / x86 / Virtmem (now compiled from src/):
+--     boot_diagnostics.adb, boot_info.adb, hotswap_quiesce.adb, kernel_log.adb,
+--     modules.adb, object_table.adb, process-loader.adb, process-memory_objects.adb,
+--     process-user_memory.adb, process.adb, readiness_pages.adb,
+--     syscall_census.adb, textio.adb
+--   Portable crypto overrides:
+--     src/arch/portable via Crates
+
+project CuBit_AArch64 extends "cubit.gpr" is
+    Crates := external ("CUBIT_SPARK_CRATES", "");
+
+    for Languages use ("Ada");
+
+    for Object_Dir use "build-aarch64/obj";
+
+    for Source_Dirs use ("src/arch/aarch64", Crates & "sparktlscrypto/src/arch/portable");
+
+    for Main use ("kmain.adb");
+
+    for Runtime ("Ada") use "runtime_aarch64";
+
+    package Builder is
+        for Global_Configuration_Pragmas use "gnat.adc";
+
+        for Default_Switches ("Ada") use
+        (
+            "-g",
+            "-gnatp",
+            "-gnatwa",
+            "-gnatw.X",
+            "-s",
+            "-v",
+            "-z",
+            "-nostdlib"
+        );
+    end Builder;
+
+    Base_Switches :=
+        (
+            "-gnat2022",
+            "-fstack-usage",
+            "-O2",
+            "-mgeneral-regs-only",
+            "-mno-outline-atomics",
+            "-fno-pic",
+            "-mcmodel=small",
+            "-gnatn",
+            "-I-"
+        );
+
+    Upstream_Switches := Base_Switches & ("-gnatws");
+
+    package Compiler is
+        for Default_Switches ("Ada") use Base_Switches;
+
+        for Switches ("sparknacl.adb") use Upstream_Switches;
+        for Switches ("sparknacl-car.adb") use Upstream_Switches;
+        for Switches ("sparknacl-hashing-sha2_common.adb") use Upstream_Switches;
+        for Switches ("sparknacl-hashing-sha384.adb") use Upstream_Switches;
+        for Switches ("sparknacl-hashing-sha512.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto.ads") use Upstream_Switches;
+        for Switches ("sparktlscrypto-cpu.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-fiat_25519.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-fiat_p256.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-ed25519_base_scan.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-ed25519_base_table.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-ed25519.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-hashing-sha256.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-hashing-sha256-ni.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-u128.adb") use Upstream_Switches;
+    end Compiler;
+
+    package Binder is
+        for Default_Switches ("Ada") use
+        (
+            "-n",
+            "-d_C"
+        );
+    end Binder;
+end CuBit_AArch64;

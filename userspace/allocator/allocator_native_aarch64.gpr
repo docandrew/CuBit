@@ -1,0 +1,25 @@
+--  CuAlloc for CuBit AArch64: standalone project (not extending
+--  allocator_native.gpr) so all units compile into native-objects-aarch64
+--  for AArch64 even when x86-64 native-objects already exist.
+with "../cubit_arch.gpr";
+
+library project Allocator_Native_AArch64 is
+   for Source_Dirs use ("../runtime-aarch64/allocator", "src", "process");
+   for Excluded_Source_Files use ("cualloc_arch.adb");
+   for Object_Dir use "build/native-objects-aarch64";
+   for Library_Dir use "build/native-lib-aarch64";
+   for Library_Name use "cubit_allocator";
+   for Library_Kind use "static";
+   for Runtime ("Ada") use CuBit_Arch.Userspace_Root & "runtime-aarch64";
+   package Naming is
+      for Body ("CuAlloc_Arch") use "cualloc_arch.aarch64.adb";
+   end Naming;
+   package Builder is
+      for Global_Configuration_Pragmas use "../libc/libc-ada.adc";
+   end Builder;
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022", "-gnatp", "-gnatn2", "-O2", "-g", "-gno-record-gcc-switches",
+         "-mno-outline-atomics", "-fno-pic", "-ffunction-sections", "-I-");
+   end Compiler;
+end Allocator_Native_AArch64;

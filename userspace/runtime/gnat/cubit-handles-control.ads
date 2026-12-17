@@ -231,6 +231,17 @@ package CuBit.Handles.Control is
    function Read_Vector (Vector, Field : Unsigned_64; Authority : Interrupt)
      return Unsigned_64;
 
+   type MSI_Device_Binding is record
+      Bound        : Boolean := False;
+      Needs_Custom : Boolean := False;
+      Doorbell     : Unsigned_64 := 0;
+      Event_Base   : Unsigned_32 := 0;
+   end record;
+
+   function Bind_MSI_Device
+     (Head, Count : Unsigned_64; Requester_ID : Unsigned_16; CPU : Unsigned_64;
+      Authority : Interrupt) return MSI_Device_Binding;
+
    --  Probe-kernel-only request (S4b.3; unknown on normal kernels).
    procedure Probe_Request (Text : String);
 

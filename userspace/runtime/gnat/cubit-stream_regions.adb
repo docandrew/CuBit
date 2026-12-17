@@ -3,8 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 with CuBit.Datagram_Rings;
 
 package body CuBit.Stream_Regions is
@@ -37,13 +37,8 @@ package body CuBit.Stream_Regions is
       Target := Value;
    end Set_Word;
 
-   --  Stores and loads stay in program order on x86-64; the compiler must
-   --  keep them so too.
-   procedure Fence;
-   procedure Fence is
-   begin
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
-   end Fence;
+   procedure Read_Barrier renames CuBit.Barriers.Read_Barrier;
+   procedure Write_Barrier renames CuBit.Barriers.Write_Barrier;
 
    procedure Initialize (Base : Unsigned_64; Element : Unsigned_16) is
    begin
@@ -84,12 +79,12 @@ package body CuBit.Stream_Regions is
             return False;
          end if;
          Set_Word (Base, SR.OLDEST_OFFSET, Rings.Consumed (Writer));
-         Fence;
+         Write_Barrier;
          DR.Put (Writer, Ring, Source, Put);
          if Put /= DR.Put then
             return False;
          end if;
-         Fence;
+         Write_Barrier;
          Set_Word (Base, SR.PRODUCED_OFFSET, Writer.Produced);
          return True;
       end;
@@ -112,17 +107,17 @@ package body CuBit.Stream_Regions is
             Now : constant Rings.Index := Word (Base, SR.PRODUCED_OFFSET);
             Oldest : Rings.Index;
          begin
-            Fence;
+            Read_Barrier;
             Oldest := Word (Base, SR.OLDEST_OFFSET);
-            SR.Read (Cursor, Size, Ring, Now, Oldest, Into, Length, Ignore_Truncated, Lost,
-                     Result);
+            SR.Read (Cursor, Size, Ring, Now, Oldest, Into, Length,
+                     Ignore_Truncated, Lost, Result);
             if Result /= SR.Taken then
                if Result = SR.Malformed then
                   Cursor := Word (Base, SR.PRODUCED_OFFSET);   --  start over
                end if;
                return 0;
             end if;
-            Fence;
+            Read_Barrier;
             if SR.Intact ((if Lost then Oldest else Start),
                           Word (Base, SR.PRODUCED_OFFSET), Word (Base, SR.OLDEST_OFFSET))
             then

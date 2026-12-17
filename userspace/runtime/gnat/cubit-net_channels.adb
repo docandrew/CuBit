@@ -3,8 +3,8 @@
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 with CuBit.Datagram_Rings;
 with CuBit.Handles.IPC;
 with CuBit.Messages; use CuBit.Messages;
@@ -21,24 +21,14 @@ package body CuBit.Net_Channels is
    REPLY_OK      : constant Unsigned_32 := 16#F000#;
    Page_Bytes    : constant := 4_096;
 
-   procedure Full_Fence with Inline;
-   procedure Compiler_Fence with Inline;
+   procedure Full_Fence renames CuBit.Barriers.Full_Barrier;
+   procedure Read_Fence renames CuBit.Barriers.Read_Barrier;
+   procedure Write_Fence renames CuBit.Barriers.Write_Barrier;
    function Word (S : Stream; Offset : Natural) return Unsigned_32;
    procedure Set_Word (S : Stream; Offset : Natural; Value : Unsigned_32);
    procedure Kick (S : Stream; Slot : CuBit.Handles.Endpoint);
    function Accept_Receive (S : in out Stream) return Boolean;
    function Accept_Send (S : in out Stream) return Boolean;
-
-   procedure Full_Fence is
-   begin
-      System.Machine_Code.Asm
-        ("mfence", Clobber => "memory", Volatile => True);
-   end Full_Fence;
-
-   procedure Compiler_Fence is
-   begin
-      System.Machine_Code.Asm ("", Clobber => "memory", Volatile => True);
-   end Compiler_Fence;
 
    function Word (S : Stream; Offset : Natural) return Unsigned_32 is
       Value : Unsigned_32 with Import, Volatile,
@@ -264,7 +254,7 @@ package body CuBit.Net_Channels is
       end if;
       Rings.Accept_Produced
         (S.Rx, Rings.Index (Word (S, Layout.Rx_Produced_At)), OK);
-      Compiler_Fence;
+      Read_Fence;
       S.Broken := not OK;
       return OK;
    end Accept_Receive;
@@ -301,7 +291,7 @@ package body CuBit.Net_Channels is
          return;
       end if;
       Rings.Consume (S.Rx, Count);
-      Compiler_Fence;
+      Read_Fence;
       Set_Word (S, Layout.Rx_Consumed_At, Unsigned_32 (S.Rx.Consumed));
       Full_Fence;
       if (Word (S, Layout.Kick_Wanted_At) and Layout.Kick_On_Receive) /= 0
@@ -366,7 +356,7 @@ package body CuBit.Net_Channels is
          return;
       end if;
       Rings.Commit (S.Tx, Count);
-      Compiler_Fence;
+      Write_Fence;
       Set_Word (S, Layout.Tx_Produced_At, Unsigned_32 (S.Tx.Produced));
       Full_Fence;
       if (Word (S, Layout.Kick_Wanted_At) and Layout.Kick_On_Send) /= 0 then
@@ -426,7 +416,7 @@ package body CuBit.Net_Channels is
       end if;
       Datagram_Rings.Put (S.Tx, Ring, Data, Result);
       if Result = Datagram_Rings.Put then
-         Compiler_Fence;
+         Write_Fence;
          Set_Word (S, Layout.Tx_Produced_At, Unsigned_32 (S.Tx.Produced));
          Full_Fence;
          if (Word (S, Layout.Kick_Wanted_At) and Layout.Kick_On_Send) /= 0
@@ -457,7 +447,7 @@ package body CuBit.Net_Channels is
       if Result = Datagram_Rings.Malformed then
          S.Broken := True;
       elsif Result = Datagram_Rings.Taken then
-         Compiler_Fence;
+         Read_Fence;
          Set_Word (S, Layout.Rx_Consumed_At, Unsigned_32 (S.Rx.Consumed));
          Found := True;
       end if;

@@ -4,58 +4,37 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  AVX2 (32 bytes/iter) + scalar tail printable-ASCII run scanner.
---  Note: The AVX2 inline asm runs in SPARK_Mode => Off behind the proved
---  VT_Scanner specification; a pure-SPARK reference version is cross-checked
---  in tests/terminal/.
+--  Portable 8-byte SWAR + scalar tail printable-ASCII run scanner.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
-with System;
-with System.Machine_Code; use System.Machine_Code;
+with Ada.Unchecked_Conversion;
 
 package body VT_Scanner with SPARK_Mode => Off is
 
-   Lo_Vec  : constant array (0 .. 31) of Unsigned_8 := [others => 16#1F#]
-     with Alignment => 32;
-   Del_Vec : constant array (0 .. 31) of Unsigned_8 := [others => 16#7F#]
-     with Alignment => 32;
+   subtype Octet is Byte_Array (0 .. 7);
+   function To_U64 is new Ada.Unchecked_Conversion (Octet, Unsigned_64);
+
+   Hi_Bits  : constant Unsigned_64 := 16#8080_8080_8080_8080#;
+   Mask_7F  : constant Unsigned_64 := 16#7F7F_7F7F_7F7F_7F7F#;
+   Add_01   : constant Unsigned_64 := 16#0101_0101_0101_0101#;
+   Add_60   : constant Unsigned_64 := 16#6060_6060_6060_6060#;
 
    function Scan_Printable_ASCII
      (Data : Byte_Array;
       From : Natural) return Natural
    is
-      Pos       : Natural := From;
-      Last_Idx  : constant Natural := Data'Last;
-      Mask      : Unsigned_32;
-      Count     : Unsigned_32;
-      Ptr       : System.Address;
+      Pos      : Natural := From;
+      Last_Idx : constant Natural := Data'Last;
+      W, Lo, Bad : Unsigned_64;
    begin
-      while Last_Idx - Pos + 1 >= 32 loop
-         Ptr := Data (Pos)'Address;
-         Asm
-           ("vmovdqu (%1), %%ymm0" & ASCII.LF &
-            "vpcmpgtb %2, %%ymm0, %%ymm1" & ASCII.LF &
-            "vpcmpeqb %3, %%ymm0, %%ymm2" & ASCII.LF &
-            "vpandn %%ymm1, %%ymm2, %%ymm0" & ASCII.LF &
-            "vpmovmskb %%ymm0, %0",
-            Outputs  => Unsigned_32'Asm_Output ("=r", Mask),
-            Inputs   => [System.Address'Asm_Input ("r", Ptr),
-                         Unsigned_8'Asm_Input ("m", Lo_Vec (0)),
-                         Unsigned_8'Asm_Input ("m", Del_Vec (0))],
-            Clobber  => "ymm0,ymm1,ymm2",
-            Volatile => False);
-         if Mask = 16#FFFF_FFFF# then
-            Pos := Pos + 32;
-         else
-            Mask := not Mask;
-            Asm
-              ("tzcntl %1, %0",
-               Outputs  => Unsigned_32'Asm_Output ("=r", Count),
-               Inputs   => Unsigned_32'Asm_Input ("r", Mask),
-               Clobber  => "cc",
-               Volatile => False);
-            return (Pos - From) + Natural (Count);
-         end if;
+      while Last_Idx - Pos + 1 >= 8 loop
+         W := To_U64 (Data (Pos .. Pos + 7));
+         Lo := W and Mask_7F;
+         --  Per-byte non-printable test without inter-byte borrows/carries:
+         --  bit 7 set if b >= 0x80, or (b & 0x7F) = 0x7F, or (b & 0x7F) < 0x20.
+         Bad := (W or (Lo + Add_01) or (not (Lo + Add_60))) and Hi_Bits;
+         exit when Bad /= 0;
+         Pos := Pos + 8;
       end loop;
 
       while Pos <= Last_Idx and then Data (Pos) in 16#20# .. 16#7E# loop

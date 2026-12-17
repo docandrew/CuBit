@@ -160,6 +160,19 @@ is
               and then (for all K in J + 1 .. I - 1 =>
                           P.Writes (K).Register /= Vector_Control))));
 
+   function Program_Entry_At
+     (Addr_Low, Addr_High, Msg_Data : Unsigned_32; Unmask : Boolean)
+      return Entry_Plan
+   with Post =>
+     Masked_While_Writing (Program_Entry_At'Result)
+     and then Program_Entry_At'Result.Length = (if Unmask then 5 else 4)
+     and then Masks (Program_Entry_At'Result.Writes (1))
+     and then Program_Entry_At'Result.Writes (2) = (Address_Low, Addr_Low)
+     and then Program_Entry_At'Result.Writes (3) = (Address_High, Addr_High)
+     and then Program_Entry_At'Result.Writes (4) = (Data, Msg_Data)
+     and then (if Unmask then
+                 Program_Entry_At'Result.Writes (5) = (Vector_Control, VECTOR_UNMASKED));
+
    --  Point entry at Vector on Destination: mask, address, data, and
    --  unmask only when Unmask (devmgr keeps the function mask meanwhile).
    function Program_Entry
@@ -219,6 +232,24 @@ is
               and then (for all K in J + 1 .. I - 1 =>
                           P.Writes (K).Register /= Control))));
 
+   function Program_MSI_At
+     (Message_Control : Unsigned_16;
+      Addr_Low, Addr_High, Msg_Data : Unsigned_32)
+      return Config_Plan
+   with Post =>
+     Disabled_While_Writing (Program_MSI_At'Result)
+     and then Program_MSI_At'Result.Length = (if Is_64_Bit (Message_Control) then 5 else 4)
+     and then Disables (Program_MSI_At'Result.Writes (1))
+     and then Program_MSI_At'Result.Writes (2)
+                = (Address_Low, MSI_ADDRESS_LOW_OFFSET, Word_32, Addr_Low)
+     and then Program_MSI_At'Result.Writes (Program_MSI_At'Result.Length)
+                = (Control, MSI_CONTROL_OFFSET, Word_16,
+                   Unsigned_32 (MSI_Enabled_Single (Message_Control)))
+     and then Program_MSI_At'Result.Writes (Program_MSI_At'Result.Length - 1)
+                = (Data, (if Is_64_Bit (Message_Control) then MSI_DATA_64_OFFSET
+                          else MSI_DATA_32_OFFSET), Word_16,
+                   Msg_Data and 16#FFFF#);
+
    --  Point the single MSI message at Vector on Destination, then enable it.
    function Program_MSI
      (Message_Control : Unsigned_16; Destination : Destination_ID; Vector : Device_Vector)
@@ -237,6 +268,17 @@ is
                 = (Data, (if Is_64_Bit (Message_Control) then MSI_DATA_64_OFFSET
                           else MSI_DATA_32_OFFSET), Word_16,
                    Message_Data (Vector));
+
+   function Prepare_MSI_At
+     (Message_Control : Unsigned_16;
+      Addr_Low, Addr_High, Msg_Data : Unsigned_32)
+      return Config_Plan
+   with Post =>
+     Disabled_While_Writing (Prepare_MSI_At'Result)
+     and then Prepare_MSI_At'Result.Length = (if Is_64_Bit (Message_Control) then 4 else 3)
+     and then Disables (Prepare_MSI_At'Result.Writes (1))
+     and then (for all I in 2 .. Prepare_MSI_At'Result.Length =>
+                 Prepare_MSI_At'Result.Writes (I).Register /= Control);
 
    --  Program_MSI without the final enable: MSI stays off until its driver
    --  has the device's own interrupt sources ready (intel-gpu).

@@ -1183,4 +1183,53 @@ package body Syscall.Admin is
         end if;
     end handleReadDeviceVector;
 
+    ---------------------------------------------------------------------------
+    -- handleBindMSIDevice
+    ---------------------------------------------------------------------------
+    procedure handleBindMSIDevice
+      (callerPID      : Process.ProcessID;
+       arg0, arg1, arg2, arg3, arg4 : Unsigned_64;
+       doorbellPhys   : out Unsigned_64;
+       eventBase      : out Unsigned_64;
+       needsCustom    : out Unsigned_64;
+       retval         : out Unsigned_64) with
+        SPARK_Mode => Off
+    is
+        use Device_Vector_ABI;
+        evBase     : Unsigned_32 := 0;
+        customFlag : Boolean := False;
+        ok         : Boolean := False;
+    begin
+        doorbellPhys := 0;
+        eventBase := 0;
+        needsCustom := 0;
+        retval := reterr;
+
+        if not hasVectorAuthority (callerPID, arg4, Capabilities.RIGHT_GRANT) then
+            println ("BIND_MSI_DEVICE: denied, no vector authority");
+            return;
+        elsif arg0 not in First_Vector .. Last_Vector
+          or else arg1 not in 1 .. Max_Block_Vectors
+          or else arg2 > 16#FFFF#
+          or else arg3 > Unsigned_64 (Natural'Last)
+        then
+            return;
+        end if;
+
+        Device_Interrupts.bindMSIDevice
+          (head         => Device_Vector (arg0),
+           count        => Block_Size (arg1),
+           requesterID  => Unsigned_16 (arg2),
+           cpu          => Natural (arg3),
+           doorbellPhys => doorbellPhys,
+           eventBase    => evBase,
+           needsCustom  => customFlag,
+           boundOK      => ok);
+        if ok then
+            eventBase := Unsigned_64 (evBase);
+            needsCustom := (if customFlag then 1 else 0);
+            retval := 0;
+        end if;
+    end handleBindMSIDevice;
+
 end Syscall.Admin;

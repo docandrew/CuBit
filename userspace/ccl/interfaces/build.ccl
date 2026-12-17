@@ -79,7 +79,7 @@
 # its binutils (ld, objcopy). ccl-build uses the entry for the host it runs
 # on (one per host): nixpkgs' trees on Linux; on CuBit the GCC port's tree
 # (userspace/ports/gcc), which holds its binutils too.
-(type Build_Host (enum Linux CuBit))
+(type Build_Host (enum Linux Darwin CuBit))
 # The manifest step's tool (ccl-manifest) a build host runs: a program in
 # the source tree, run as the step's input (Linux: the tree's own build), or
 # one installed on the host at an absolute name, run where it is and named

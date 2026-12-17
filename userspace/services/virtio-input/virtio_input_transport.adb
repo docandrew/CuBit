@@ -5,6 +5,7 @@ pragma Ada_2022;
 ------------------------------------------------------------------------------
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Barriers;
 with CuBit.Virtio_Input_Control;
 
 package body Virtio_Input_Transport is
@@ -52,34 +53,28 @@ package body Virtio_Input_Transport is
    function A (Offset : Integer_Address) return Address is (To_Address (Base + Offset));
 
    function R8 (Offset : Integer_Address) return Unsigned_8 is
-      V : Unsigned_8 with Volatile, Import, Address => A (Offset);
    begin
-      return V;
+      return CuBit.Barriers.MMIO_Read8 (A (Offset));
    end R8;
    procedure W8 (Offset : Integer_Address; Value : Unsigned_8) is
-      V : Unsigned_8 with Volatile, Import, Address => A (Offset);
    begin
-      V := Value;
+      CuBit.Barriers.MMIO_Write8 (A (Offset), Value);
    end W8;
    function R16 (Offset : Integer_Address) return Unsigned_16 is
-      V : Unsigned_16 with Volatile, Import, Address => A (Offset);
    begin
-      return V;
+      return CuBit.Barriers.MMIO_Read16 (A (Offset));
    end R16;
    procedure W16 (Offset : Integer_Address; Value : Unsigned_16) is
-      V : Unsigned_16 with Volatile, Import, Address => A (Offset);
    begin
-      V := Value;
+      CuBit.Barriers.MMIO_Write16 (A (Offset), Value);
    end W16;
    function R32 (Offset : Integer_Address) return Unsigned_32 is
-      V : Unsigned_32 with Volatile, Import, Address => A (Offset);
    begin
-      return V;
+      return CuBit.Barriers.MMIO_Read32 (A (Offset));
    end R32;
    procedure W32 (Offset : Integer_Address; Value : Unsigned_32) is
-      V : Unsigned_32 with Volatile, Import, Address => A (Offset);
    begin
-      V := Value;
+      CuBit.Barriers.MMIO_Write32 (A (Offset), Value);
    end W32;
    --  64-bit fields as two 32-bit writes, low first (virtio 1.0 4.1.3.1).
    procedure W64 (Offset : Integer_Address; Value : Unsigned_64) is
@@ -163,7 +158,7 @@ package body Virtio_Input_Transport is
       end if;
       W16 (Common_At + QUEUE_SIZE_REG, Size);
       W16 (Common_At + QUEUE_MSIX_VECTOR, Vector);
-      if R16 (Common_At + QUEUE_MSIX_VECTOR) /= Vector then
+      if Vector /= NO_VECTOR and then R16 (Common_At + QUEUE_MSIX_VECTOR) /= Vector then
          return;
       end if;
       W64 (Common_At + QUEUE_DESC, Desc);
@@ -185,7 +180,11 @@ package body Virtio_Input_Transport is
    procedure Set_Config_Vector (Vector : Unsigned_16; OK : out Boolean) is
    begin
       W16 (Common_At + MSIX_CONFIG, Vector);
-      OK := R16 (Common_At + MSIX_CONFIG) = Vector;
+      if Vector = NO_VECTOR then
+         OK := True;
+      else
+         OK := R16 (Common_At + MSIX_CONFIG) = Vector;
+      end if;
    end Set_Config_Vector;
 
    procedure Start is
@@ -201,6 +200,7 @@ package body Virtio_Input_Transport is
    procedure Notify (Index : Unsigned_16) is
    begin
       if Index <= Notify_Address'Last and then Notify_Ready (Index) then
+         CuBit.Barriers.Write_Barrier;
          W16 (Notify_Address (Index), Index);
       end if;
    end Notify;

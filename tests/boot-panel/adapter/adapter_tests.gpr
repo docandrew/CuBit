@@ -1,6 +1,6 @@
 project Adapter_Tests is
    for Source_Dirs use (".", "../../../kernel/src");
-   for Source_Files use ("main.adb", "spinlocks.ads", "spinlocks.adb",
+   for Source_Files use ("main.adb", "x86.ads", "x86.adb", "spinlocks.ads", "spinlocks.adb",
       "virtmem.ads", "publication_pages.ads",
       "boot_diagnostics.ads", "boot_diagnostics.adb",
       "boot_output.ads", "boot_output.adb",

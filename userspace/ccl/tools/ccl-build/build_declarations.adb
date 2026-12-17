@@ -501,8 +501,9 @@ package body Build_Declarations is
         when AVX512 => [AVX512F'Access, AVX512DQ'Access, AVX512BW'Access, AVX512VL'Access,
                         AVX512IFMA'Access, VAES'Access, VPCLMULQDQ'Access]);
 
-   function Switches_For (Debug : Boolean; Code : Ada_Code; Target : String_Vectors.Vector)
-     return String_Vectors.Vector
+   function Switches_For
+     (Debug : Boolean; Code : Ada_Code; Target : String_Vectors.Vector;
+      Include_X86_Extensions : Boolean := True) return String_Vectors.Vector
    is
       Result : String_Vectors.Vector;
    begin
@@ -516,13 +517,15 @@ package body Build_Declarations is
       if Code.Frames = Omitted then Result.Append (Omit_Frame_Pointer); end if;
       Result.Append (Target);
       if not Code.Value_Range_Propagation then Result.Append (No_Value_Range_Propagation); end if;
-      for Set in Instruction_Set loop
-         if Code.Instructions (Set) then
-            for S of Instruction_Switches (Set) loop
-               Result.Append (S.all);
-            end loop;
-         end if;
-      end loop;
+      if Include_X86_Extensions then
+         for Set in Instruction_Set loop
+            if Code.Instructions (Set) then
+               for S of Instruction_Switches (Set) loop
+                  Result.Append (S.all);
+               end loop;
+            end if;
+         end loop;
+      end if;
       return Result;
    end Switches_For;
 
@@ -539,6 +542,12 @@ package body Build_Declarations is
    --  transport, makes the bytes trustworthy.
    HTTP_Scheme : constant String := "http://";
    HTTPS_Scheme : constant String := "https://";
+
+   AArch64_Prefix : constant String := "aarch64-";
+
+   function Is_AArch64_Prefix (Prefix : String) return Boolean is
+     (Prefix'Length >= AArch64_Prefix'Length
+      and then Prefix (Prefix'First .. Prefix'First + AArch64_Prefix'Length - 1) = AArch64_Prefix);
 
    function Starts_With (Text, Prefix : String) return Boolean is
      (Text'Length > Prefix'Length and then Text (Text'First .. Text'First + Prefix'Length - 1) = Prefix);
@@ -596,6 +605,7 @@ package body Build_Declarations is
       Program : out Ada_Program)
    is
       Declared : Declared_Component;
+      Include_X86 : constant Boolean := not Is_AArch64_Prefix (To_String (Profile.Compiler_Tools.Prefix));
 
       function Known_Names (Libraries : Boolean) return String is
          Result : Unbounded_String;
@@ -628,7 +638,8 @@ package body Build_Declarations is
          for U of Units loop
             Program.Units.Append
               (Unit_Switches'(Files => U.Files,
-                Switches => Switches_For (Declared.Debug_Info, Code_Named (To_String (U.Profile)), Profile.Target),
+                Switches => Switches_For
+                  (Declared.Debug_Info, Code_Named (To_String (U.Profile)), Profile.Target, Include_X86),
                 Directory => <>));
          end loop;
       end Add_Units;
@@ -682,7 +693,7 @@ package body Build_Declarations is
            when Process_Manager => Process_Manager,
            when Device_Manager => Device_Manager,
            when Kernel => No_Manifest);
-      Program.Compiler := Switches_For (Declared.Debug_Info, Declared.Code, Profile.Target);
+      Program.Compiler := Switches_For (Declared.Debug_Info, Declared.Code, Profile.Target, Include_X86);
       --  The binder unit: the program's switches without GNAT's own (as
       --  gprbuild compiles it from the main unit's recorded switches).
       for S of Program.Compiler loop
@@ -717,8 +728,8 @@ package body Build_Declarations is
                      for D of Placed (L, L.Sources) loop
                         Program.Directory_Code.Append
                           (Unit_Switches'(Files => <>, Directory => To_Unbounded_String (D),
-                            Switches => Switches_For (Declared.Debug_Info, Code_Named (To_String (L.Profile)),
-                                                      Profile.Target)));
+                            Switches => Switches_For
+                              (Declared.Debug_Info, Code_Named (To_String (L.Profile)), Profile.Target, Include_X86)));
                      end loop;
                   end if;
                   Program.Archives.Append (Placed (L, L.Archives));

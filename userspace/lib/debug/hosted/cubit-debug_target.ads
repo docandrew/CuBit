@@ -92,10 +92,16 @@ package CuBit.Debug_Target is
    --  bases, how they were saved, the call number or vector, the error code.
    General_Register_Words : constant := 32;
    type General_Registers is array (0 .. General_Register_Words - 1) of Unsigned_64;
+   AArch64_General_Register_Words : constant := 40;
+   type AArch64_General_Registers is array (0 .. AArch64_General_Register_Words - 1) of Unsigned_64;
    type Register_Status is (Saved, On_CPU, Gone, Failed);
 
    procedure Kernel_Registers
      (C : Connection; Thread : Kernel_Thread; Regs : out General_Registers;
+      Result : out Register_Status);
+
+   procedure Kernel_AArch64_Registers
+     (C : Connection; Thread : Kernel_Thread; Regs : out AArch64_General_Registers;
       Result : out Register_Status);
 
    --  The target's identity word (0 for a cooperative connection).

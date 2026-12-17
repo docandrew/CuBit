@@ -191,7 +191,9 @@ memcmp:
 
 ; Hardware-safe COM1 (0x3F8) output for serial logging when GOP owns the display.
 ; Returns immediately if no 16550 UART is present (LSR=0xFF on modern laptops).
+global serial_putc
 global com1_putc
+serial_putc:
 com1_putc:
     mov dx, 0x3FD           ; Line Status Register
     in al, dx

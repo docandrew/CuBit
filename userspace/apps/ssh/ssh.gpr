@@ -1,10 +1,11 @@
+with "../../cubit_arch.gpr";
 with "../../lib/tls/sparktls_cubit.gpr";
 
 project SSH_CLI is
    for Languages use ("Ada");
    for Source_Dirs use
      (".",
-      "build/generated",
+      CuBit_Arch.Build_Subdir & "/generated",
       "../../lib/ssh",
       "../../allocator/src");
    for Source_Files use
@@ -14,9 +15,9 @@ project SSH_CLI is
       "ssh_kex.ads", "ssh_kex.adb",
       "ssh_sftp.ads", "ssh_sftp.adb",
       "ssh_session.ads", "ssh_session.adb");
-   for Object_Dir use "build";
+   for Object_Dir use CuBit_Arch.Build_Subdir;
    for Main use ("main.adb");
-   for Runtime ("Ada") use "../../runtime";
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    for Library_Dir use "";
 
    package Builder is
@@ -27,8 +28,8 @@ project SSH_CLI is
 
    package Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-march=x86-64-v3", "-gnat2022", "-fstack-usage",
-         "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+        ("-O2") & CuBit_Arch.X86_V3_Switches &
+        ("-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches & ("-fno-tree-vrp");
    end Compiler;
 
    package Binder is
@@ -37,9 +38,6 @@ project SSH_CLI is
 
    package Linker is
       for Default_Switches ("Ada") use
-        ("-nostdlib", "-static", "-no-pie",
-         "-Wl,-z,stack-size=16777216", "-lgnat-user",
-         "-T", "../../c/link.ld", "../../c/build/crt0.o",
-         "build/manifest.o");
+        CuBit_Arch.Base_Linker_Switches & (CuBit_Arch.Build_Subdir & "/manifest.o");
    end Linker;
 end SSH_CLI;

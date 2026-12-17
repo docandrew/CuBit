@@ -23,12 +23,12 @@
 --  transition.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
+with CuBit.Barriers;
 with CuBit.Console_Route;
 with CuBit.Waits;
 with Interfaces; use Interfaces;
 with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
-with System.Machine_Code;
 
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Readiness;
@@ -163,9 +163,11 @@ procedure main is
    --  Device drops (the device's own lost events).
    Dropped : Unsigned_64 := 0;
 
+   Has_IRQ : Boolean := False;
+
    procedure Barrier is
    begin
-      System.Machine_Code.Asm ("mfence", Clobber => "memory", Volatile => True);
+      CuBit.Barriers.Full_Barrier;
    end Barrier;
 
    procedure printDec (Value : Unsigned_64) is
@@ -317,12 +319,9 @@ begin
             Mapped     => Low (Config_Message.words (2)),
             OK         => Valid);
       end if;
-      --  devmgr programmed MSI-X entry MSIX_ENTRY for the vector in the
-      --  manifest's device slot (docs/msi-interrupts.md); without it there
-      --  is no interrupt path.
-      if not Valid or else
-        not CuBit.Device_Interrupts.Block_Of (Startup.Device).Valid
-      then
+      Has_IRQ := Startup.Device.Present and then
+        CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Valid;
+      if not Valid then
          Ignore := reply (Config_Sender,
            (tag => (label => REPLY_ERR, length => 0, protocol => 0, ipc => <>, reserved => 0),
             authorityTag => 0, words => [others => 0], senderDomain => <>));
@@ -418,7 +417,7 @@ begin
          Desc   => DMA_Phys + Unsigned_64 (DESC_OFF),
          Driver => DMA_Phys + Unsigned_64 (AVAIL_OFF),
          Device => DMA_Phys + Unsigned_64 (USED_OFF),
-         Vector => MSIX_ENTRY, OK => OK);
+         Vector => (if Has_IRQ then MSIX_ENTRY else VT.NO_VECTOR), OK => OK);
       if OK then
          --  Configuration changes need no interrupt for a pointer.
          VT.Set_Config_Vector (VT.NO_VECTOR, OK);
@@ -436,17 +435,23 @@ begin
       authorityTag => 0, words => [others => 0], senderDomain => <>));
    debugPrint ("virtio-input: tablet ready; queue ");
    printDec (Unsigned_64 (Queue_Size));
-   debugPrint (" vector ");
-   printDec (Unsigned_64
-     (CuBit.Device_Interrupts.Block_Of (Startup.Device).Head));
+   if Has_IRQ then
+      debugPrint (" vector ");
+      printDec (Unsigned_64
+        (CuBit.Device_Interrupts.Block_Of (Startup.Device.Value).Head));
+   else
+      debugPrint (" polled");
+   end if;
    debugPrint (LF & "");
 
    declare
-      IRQ_Receiver : constant CuBit.Device_Interrupts.Receiver :=
-        CuBit.Device_Interrupts.Open (Startup.Device);
+      IRQ_Receiver : CuBit.Device_Interrupts.Receiver;
       Input_Ready  : CuBit.Readiness.Tracker;
       Ignore_IRQ   : Unsigned_64;
    begin
+      if Has_IRQ then
+         IRQ_Receiver := CuBit.Device_Interrupts.Open (Startup.Device.Value);
+      end if;
       Ignore_Tag := capSend (Startup.Ready,
         (tag => (label => OP_READY, length => 0, protocol => 0, ipc => <>, reserved => 0),
          authorityTag => 0, words => [others => 0], senderDomain => <>), CuBit.Messages.Wait_Forever);
@@ -458,7 +463,13 @@ begin
             Progress : Boolean;
             --  A source without a ring looks for Desktop again by then;
             --  Desktop wakes one waiting for room.
-            Deadline : constant Unsigned_64 := Pointers.Next_Deadline (Source);
+            Now_Ms : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+            Base_Deadline : constant Unsigned_64 := Pointers.Next_Deadline (Source);
+            Deadline : constant Unsigned_64 :=
+              (if Has_IRQ then Base_Deadline
+               elsif Now_Ms /= Unsigned_64'Last and then Now_Ms <= Unsigned_64'Last - 10
+               then Unsigned_64'Min (Base_Deadline, Now_Ms + 10)
+               else Base_Deadline);
             Ended : Boolean;
          begin
             if CuBit.Readiness.Pending (Input_Ready, CuBit.Readiness.Events) then
@@ -477,7 +488,9 @@ begin
                   end if;
                end loop;
             end if;
-            Ignore_IRQ := CuBit.Device_Interrupts.Poll (IRQ_Receiver);
+            if Has_IRQ then
+               Ignore_IRQ := CuBit.Device_Interrupts.Poll (IRQ_Receiver);
+            end if;
             Pointers.Service (Source, Startup.Ready);
             loop
                Drain (Progress);

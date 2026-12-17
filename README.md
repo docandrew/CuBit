@@ -94,6 +94,71 @@ works:
 
     make -C kernel run-desktop QEMU_ACCEL=
 
+macOS (Apple Silicon / `aarch64-darwin`)
+----------------------------------------
+`nix develop` supports `aarch64-darwin` natively using Determinate Nix (or Nix
+with flakes enabled), providing the `x86_64-unknown-linux-musl` cross toolchain
+and building `cubit-boot`, the kernel, userspace, and Mesa natively on macOS.
+Inside `nix develop`, the same workflow applies:
+
+    make -C kernel signing-key
+    export CUBIT_SIGNING=~/.config/cubit/signing
+    make -C kernel world
+    make -C kernel run          # or: make -C kernel run-desktop
+
+On Apple Silicon macOS, `run` and `run-desktop` default to QEMU's Cocoa display
+(`cocoa`), CoreAudio (`coreaudio`), and multi-threaded TCG software emulation
+(`tcg,thread=multi`, without `+invtsc`), so guest execution is slower than
+native x86-64 KVM. `gnatprove` (`make -C kernel prove` / SPARK proofs) remains
+Linux-only.
+
+AArch64 (ARM64) on Apple Silicon HVF / QEMU `virt`
+--------------------------------------------------
+`nix develop` also provides the `aarch64-unknown-linux-musl` cross toolchain
+for building native AArch64 CuBit. On Apple Silicon macOS, AArch64 targets run
+hardware-accelerated under Apple's Hypervisor Framework (`-accel hvf -cpu host`);
+on Linux they default to multi-threaded TCG (`cortex-a72`):
+
+    make -C kernel signing-key
+    export CUBIT_SIGNING=~/.config/cubit/signing
+    make -C kernel run-shell-aarch64      # AArch64 microkernel + EL0 shell
+    make -C kernel run-desktop-aarch64    # Full AArch64 graphical desktop + ports
+
+`run-desktop-aarch64` boots a 4-CPU `virt,gic-version=3,msi=gicv2m,iommu=smmuv3`
+machine (or `its=on` under TCG/KVM/hardware ITS, plus optional `-device sbsa-gwdt`
+for live hot-swap watchdog) with `virtio-gpu-pci`, `virtio-tablet-pci`,
+`virtio-keyboard-pci`, NVMe, `virtio-net-pci`, and HDA audio, writing serial
+output to `kernel/serial_aarch64_output.log`. Use `make -C kernel run-desktop-fast-aarch64`
+to relaunch without rebuilding. Automated AArch64 boot, SMMUv3/MSI, and live
+kernel hot-swap checks run via `make -C kernel headless-test-aarch64`,
+`tests/kernel-handoff/run_qemu_probe_aarch64.sh`, and
+`tests/kernel-handoff/run_qemu_live_swap_aarch64.sh`.
+
+AArch64 caveats
+~~~~~~~~~~~~~~~
+* **No hardware VM hypervisor (`CAP_VM` / `ccl-vm`):** `kernel/src/arch/aarch64/vm_objects.adb`
+  and `vmx_run.adb` are stubs because the CuBit AArch64 kernel boots at EL1 (not
+  EL2) and Apple HVF guests do not expose nested EL2 virtualization.
+* **Software-rendered graphics:** desktop compositing and Vulkan apps
+  (`teapots.app`, `neon-blast.app`) run on Mesa `softpipe` (CPU rendering)
+  rather than hardware GPU acceleration.
+* **Portable scalar crypto and counter-jitter entropy:** `sparktlscrypto` uses
+  its portable scalar tier (FIPS 140-3 approved algorithms, without ARMv8
+  Crypto Extensions AES/SHA2/PMULL acceleration yet). Userspace entropy uses
+  FIPS 140-3 `HMAC_DRBG(SHA-256)` seeded from `cntvct_el0` timing jitter rather
+  than ARMv8.5 `RNDR` (`FEAT_RNG` is not exposed by Apple HVF / QEMU `virt`).
+* **Virtual-only verification and HVF GICv2m vs. GICv3 ITS split:** verified on
+  QEMU under Apple Silicon HVF (`gicv2m` + `smmuv3` + `sbsa-gwdt`) and QEMU TCG
+  (`its=on` + `smmuv3`), not yet on bare-metal ARM64 boards/servers (where SoC
+  UARTs, PCIe/ACPI quirks, or DeviceTree-only firmware may differ). Apple HVF's
+  hardware vGICv3 rejects GICv3 ITS, so HVF automatically falls back to GICv2m
+  while GICv3 ITS LPIs are used on platforms exposing MADT ITS + IORT.
+* **SPARK `gnatprove` proofs:** `gnatprove` in `flake.nix` is `x86_64-linux`-only;
+  on Apple Silicon macOS it can be run locally via Determinate Nix's built-in
+  `x86_64-linux` external builder (as well as Colima with Rosetta 2 +
+  `nixos/nix`, or Linux CI). Under `x86_64` emulation, prover calls run slower
+  than on native `x86_64`, so tight `--timeout` limits may need to be raised.
+
 Other ways to run it
 --------------------
 
@@ -103,6 +168,8 @@ Other ways to run it
 | `make -C kernel run-desktop-fast` | Boot the desktop again without rebuilding |
 | `make -C kernel run-desktop-dual` | Desktop across two virtual monitors |
 | `make -C kernel run` | Boot to the NVMe profile with a 128 MiB guest |
+| `make -C kernel run-shell-aarch64` | Build and boot AArch64 kernel + EL0 shell (`QEMU virt`) |
+| `make -C kernel run-desktop-aarch64` | Build and boot the AArch64 graphical desktop (`QEMU virt`) |
 | `make -C kernel usb-live-uefi-iso` | Build the UEFI live image used on real hardware (`kernel/cubit_live_uefi.img`) |
 
 Automated tests

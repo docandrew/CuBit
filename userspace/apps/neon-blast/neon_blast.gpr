@@ -1,16 +1,17 @@
 --  CuBit Neon Blast (native). Compiled and bound by gprbuild; linked by
 --  tools/build_neon_blast.py against libc and the verified Mesa (ANV)
 --  bundle, like Teapots.
+with "../../cubit_arch.gpr";
 with "../../lib/ui/fonts_native.gpr";
 with "../../lib/ui/toolkit_flags.gpr";
 project Neon_Blast is
    for Languages use ("Ada");
-   for Object_Dir use "build";
-   for Source_Dirs use (".", "build/generated", "../../lib/ui", "../../lib/input", "../../lib/ui/gpu-native",
-                        "../../lib/theme", "../../lib/compositor", "../../lib/display",
-                        "../../mesa", "../../allocator/src");
+   for Object_Dir use CuBit_Arch.Build_Subdir;
+   for Source_Dirs use (".", CuBit_Arch.Build_Subdir & "/generated", "../../lib/ui", "../../lib/input",
+                        "../../lib/ui/gpu-native", "../../lib/theme", "../../lib/compositor",
+                        "../../lib/display", "../../mesa", "../../allocator/src");
    for Main use ("main.adb");
-   for Runtime ("Ada") use "../../runtime";
+   for Runtime ("Ada") use CuBit_Arch.Runtime_Dir;
    for Library_Dir use "";
 
    package Builder is
@@ -20,13 +21,13 @@ project Neon_Blast is
 
    package Compiler extends Toolkit_Flags.Compiler is
       for Default_Switches ("Ada") use
-        ("-O2", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer", "-mno-red-zone", "-fno-pic");
+        ("-O2", "-gnat2022", "-fstack-usage") & CuBit_Arch.Compiler_Switches;
       --  The game's portable units: no fused multiply-add, so a replay's
       --  frame and audio hashes match the Linux-hosted run
       --  (tests/neon-blast); -O3 for the renderer's and synthesizer's
       --  loops. Run-time checks stay on until the units are proved.
-      Game := ("-O3", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer", "-mno-red-zone",
-               "-fno-pic", "-fno-tree-vrp", "-ffp-contract=off");
+      Game := ("-O3", "-gnat2022", "-fstack-usage", "-fno-tree-vrp", "-ffp-contract=off")
+        & CuBit_Arch.Compiler_Switches;
       for Switches ("neon_math.adb") use Game;
       for Switches ("neon_random.adb") use Game;
       for Switches ("neon_composer.adb") use Game;
@@ -41,8 +42,8 @@ project Neon_Blast is
       for Switches ("neon_replay.adb") use Game;
       for Switches ("neon_present.adb") use Game;
       --  Proved (tests/gpu-canvas/run.sh --prove, level 2): no run-time checks.
-      Proved := ("-O3", "-gnatp", "-gnat2022", "-fstack-usage", "-fomit-frame-pointer",
-                 "-mno-red-zone", "-fno-pic", "-fno-tree-vrp");
+      Proved := ("-O3", "-gnatp", "-gnat2022", "-fstack-usage", "-fno-tree-vrp")
+        & CuBit_Arch.Compiler_Switches;
       for Switches ("gpu_canvas_slots.adb") use Proved;
       --  Proved at level 2 (tests/neon-blast/prove.sh): the game's float
       --  flags without run-time checks.
@@ -54,7 +55,7 @@ project Neon_Blast is
       --  are integer-only and target x86-64-v3, CuBit's minimum CPU (AVX2
       --  gathers: a third of the time of SSE2's scalar widening at 4K).
       for Switches ("neon_resolution.adb") use Game & ("-gnatp");
-      for Switches ("neon_upscale.adb") use Game & ("-gnatp", "-march=x86-64-v3");
+      for Switches ("neon_upscale.adb") use Game & ("-gnatp") & CuBit_Arch.X86_V3_Switches;
    end Compiler;
 
    package Binder is

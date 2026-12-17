@@ -12,6 +12,8 @@ project CuBit is
                          "../shared/capabilities", "../shared/tpm2",
                          Crates & "sparknacl/src",
                          Crates & "sparktlscrypto/src",
+                         Crates & "sparktlscrypto/src/arch/portable",
+                         Crates & "sparktlscrypto/src/u128/native",
                          Crates & "sparktlscrypto/src/tiers/disabled");
     
     for Main use ("kmain.adb");
@@ -78,6 +80,8 @@ project CuBit is
         for Switches ("sparktlscrypto-ed25519_base_table.adb") use Upstream_Switches;
         for Switches ("sparktlscrypto-ed25519.adb") use Upstream_Switches;
         for Switches ("sparktlscrypto-hashing-sha256.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-hashing-sha256-ni.adb") use Upstream_Switches;
+        for Switches ("sparktlscrypto-u128.adb") use Upstream_Switches;
     end Compiler;
 
     -- For binder

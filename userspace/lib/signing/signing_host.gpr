@@ -8,14 +8,16 @@
 with "../tls/sparktls_host.gpr";
 with "../../ccl/cubit_shared.gpr";
 project Signing_Host is
-   for Languages use ("Ada");
    for Source_Dirs use (".", "host");
-   type Tool_Targets is ("linux", "cubit");
+   type Tool_Targets is ("linux", "darwin", "cubit");
    Tool_Target : Tool_Targets := external ("CCL_TOOL_TARGET", "linux");
    Target := ();
    case Tool_Target is
-      when "linux" => for Object_Dir use "build/host";
+      when "linux" | "darwin" =>
+         for Languages use ("Ada", "C");
+         for Object_Dir use "build/host";
       when "cubit" =>
+         for Languages use ("Ada");
          for Object_Dir use "build/host-cubit";
          Target := ("-mno-red-zone");   --  native code has no red zone
    end case;
@@ -25,6 +27,7 @@ project Signing_Host is
    --  with GNAT 15 (SPARKX509 e63397b: SHA-256 digests wrong at -O2/-O3).
    package Compiler is
       for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatp", "-fno-tree-vrp", "-gnatQ", "-gnatws") & Target;
+      for Default_Switches ("C") use ("-O2", "-Wall", "-Wextra", "-Werror");
       for Switches ("host_signing.adb") use ("-O2", "-gnat2022", "-gnata", "-fno-tree-vrp", "-gnatwa", "-gnatwe") & Target;
    end Compiler;
 end Signing_Host;

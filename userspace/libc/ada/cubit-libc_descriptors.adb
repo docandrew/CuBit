@@ -15,6 +15,7 @@ with CuBit.Parameter_Sections;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
 with CuBit.Libc_ABI; use CuBit.Libc_ABI;
+with CuBit.Libc_Arch;
 with CuBit.Libc_Imports;
 with CuBit.Libc_Rings; use CuBit.Libc_Rings;
 with CuBit.Libc_Startup;
@@ -509,19 +510,8 @@ package body CuBit.Libc_Descriptors is
       Object : Unsigned_64 := 0;
    end record with Convention => C;
 
-   --  struct stat (musl, x86-64; tests/libc-ada checks the field order).
-   type Unused_Words is array (1 .. 3) of Integer_64;
-   type Stat_Record is record
-      Device, Inode, Links : Unsigned_64;
-      Mode, Owner, Group, Padding : Unsigned_32;
-      Special_Device : Unsigned_64;
-      Size, Block_Size, Blocks : Integer_64;
-      Accessed, Modified, Changed : Timespec;
-      Unused : Unused_Words;
-   end record with Convention => C;
-   Stat_Bytes : constant := 144;
-   pragma Compile_Time_Error (Stat_Record'Size /= Stat_Bytes * 8, "struct stat");
-   Default_Block_Size : constant := 4_096;
+   subtype Stat_Record is CuBit.Libc_Arch.Stat_Record;
+   function Empty_Stat return Stat_Record renames CuBit.Libc_Arch.Empty_Stat;
    Volume_Shift : constant := 32;    --  an inspection's object: volume << 32 | inode
 
    function To_Long is new Ada.Unchecked_Conversion (Unsigned_64, long);
@@ -1534,7 +1524,7 @@ package body CuBit.Libc_Descriptors is
          S.Mode := I.Mode;
       end if;
       if (I.Valid and INSPECTED_LINKS) /= 0 then
-         S.Links := Unsigned_64 (I.Links);
+         S.Links := CuBit.Libc_Arch.Link_Count (I.Links);
       end if;
       if (I.Valid and INSPECTED_OWNER) /= 0 then
          S.Owner := I.Owner;
@@ -1545,12 +1535,6 @@ package body CuBit.Libc_Descriptors is
          S.Inode := I.Object and 16#FFFF_FFFF#;
       end if;
    end Fill_From;
-
-   function Empty_Stat return Stat_Record is
-     ((Device | Inode | Special_Device => 0, Links => 1,
-       Mode | Owner | Group | Padding => 0,
-       Size | Blocks => 0, Block_Size => Default_Block_Size,
-       Accessed | Modified | Changed => (0, 0), Unused => [others => 0]));
 
    function Path_Stat (Path, Status : System.Address) return long is
       Handle, Size : aliased Unsigned_64 := 0;

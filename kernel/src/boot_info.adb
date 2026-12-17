@@ -13,6 +13,7 @@ with Virtmem;
 with CuBit_Boot_Info.Reclaim;
 with CPUID;
 with Boot_Font;
+with Kernel_Arch;
 
 package body Boot_Info with SPARK_Mode => On is
     use type Boot_Framebuffer.Status;
@@ -27,18 +28,8 @@ package body Boot_Info with SPARK_Mode => On is
     function Overlaps_Kernel (Base, Length : Integer_Address) return Boolean
       with SPARK_Mode => Off
     is
-        Low_Overlap : constant Boolean :=
-          Base < Virtmem.V2P (To_Address (Virtmem.STACK_TOP)) and then
-          Base + Length > Config.MIN_PHYS_ALLOC;
-        Reloc_Start : constant Integer_Address :=
-          Virtmem.K2P (To_Integer (Virtmem.KERNEL_START_VIRT'Address));
-        Reloc_End   : constant Integer_Address :=
-          Virtmem.K2P (To_Integer (Virtmem.KERNEL_END_VIRT'Address));
-        Reloc_Overlap : constant Boolean :=
-          Virtmem.Kernel_Phys_Delta /= 0 and then
-          Base < Reloc_End and then Base + Length > Reloc_Start;
     begin
-        return Low_Overlap or else Reloc_Overlap;
+        return Kernel_Arch.Overlaps_Retained_Kernel (Base, Length);
     end Overlaps_Kernel;
 
     --  Single-threaded early-boot workspace (kernel-owned static storage).
@@ -423,7 +414,7 @@ package body Boot_Info with SPARK_Mode => On is
         Parsed : Boolean;
     begin
         CuBit_Boot_Info.Admit_Address
-          (Magic, Physical, CuBit_Boot_Info.Bootstrap_Limit, Status);
+          (Magic, Physical, Unsigned_64 (Virtmem.BOOTSTRAP_PHYSICAL_LIMIT), Status);
         if Status /= CuBit_Boot_Info.Success then
             raise MemoryAreas.InvalidMemoryMap with "Invalid CuBit boot info address/magic";
         end if;
@@ -433,7 +424,7 @@ package body Boot_Info with SPARK_Mode => On is
 
         declare
             Raw : CuBit_Boot_Info.Raw_Block
-              with Import, Address => To_Address (Integer_Address (Physical));
+              with Import, Address => Kernel_Arch.Boot_Info_Address (Physical);
         begin
             Parse_Raw_Block (Raw, Parsed);
             if not Parsed then
@@ -458,10 +449,11 @@ package body Boot_Info with SPARK_Mode => On is
            CuBit_Boot_Info.ACPI_Reclaim => MemoryAreas.ACPI,
            CuBit_Boot_Info.ACPI_NVS     => MemoryAreas.HIBERNATE,
            CuBit_Boot_Info.Defective    => MemoryAreas.BAD];
-        Count     : constant Natural := bootMapCount;
-        kernelEnd : constant Integer_Address :=
-          Virtmem.V2P (To_Address (Virtmem.STACK_TOP));
-        Next      : Natural;
+        Count               : constant Natural := bootMapCount;
+        kernelStart         : Integer_Address;
+        kernelEnd           : Integer_Address;
+        clampUsableBelowEnd : Boolean;
+        Next                : Natural;
 
         procedure Require_Source_RAM (Base, Length : Integer_Address) is
         begin
@@ -499,6 +491,8 @@ package body Boot_Info with SPARK_Mode => On is
         if Count = 0 then
             raise MemoryAreas.InvalidMemoryMap with "Missing UEFI memory map";
         end if;
+
+        Kernel_Arch.Retained_Kernel_Bounds (kernelStart, kernelEnd, clampUsableBelowEnd);
 
         if bootInfoPhysical /= 0 then
             Require_Source_RAM
@@ -555,7 +549,9 @@ package body Boot_Info with SPARK_Mode => On is
                 Areas (I) := (kind      => Kinds (bootMapSnapshot (I).Kind),
                               startAddr => Integer_Address (bootMapSnapshot (I).First),
                               endAddr   => Integer_Address (bootMapSnapshot (I).Last));
-                if bootMapSnapshot (I).Kind = CuBit_Boot_Info.Usable then
+                if clampUsableBelowEnd and then
+                   bootMapSnapshot (I).Kind = CuBit_Boot_Info.Usable
+                then
                     if Areas (I).endAddr < kernelEnd then
                         Areas (I).kind := MemoryAreas.RESERVED;
                     elsif Areas (I).startAddr < kernelEnd then
@@ -566,7 +562,7 @@ package body Boot_Info with SPARK_Mode => On is
         end loop;
 
         Areas (Count + 1) :=
-          (kind => MemoryAreas.RESERVED, startAddr => Config.MIN_PHYS_ALLOC,
+          (kind => MemoryAreas.RESERVED, startAddr => kernelStart,
            endAddr => kernelEnd - 1);
 
         Next := Count + Boot_Records;
@@ -599,7 +595,9 @@ package body Boot_Info with SPARK_Mode => On is
             declare
                 Item : constant Boot_Framebuffer.Description := bootFramebuffer.Value;
             begin
-                if Item.Map_First < Boot_Framebuffer.Address (kernelEnd) then
+                if Kernel_Arch.Framebuffer_Overlaps_Retained
+                  (Item, kernelStart, kernelEnd)
+                then
                     raise MemoryAreas.InvalidMemoryMap with
                       "Boot framebuffer overlaps retained boot memory";
                 end if;

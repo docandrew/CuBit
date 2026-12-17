@@ -8,9 +8,34 @@ set -euo pipefail
 # canary at %fs:0x28) exists; CuBit programs are static and non-PIE.
 export NIX_HARDENING_ENABLE=""
 here=$(cd "$(dirname "$0")" && pwd)
-sysroot=$here/build/sysroot
-cross=$(cat "$here/build/cross-gcc")
-gxx=$cross/bin/x86_64-unknown-linux-musl-g++
+arch=${CUBIT_ARCH:-${ARCH:-x86_64}}
+case "$arch" in
+    x86_64)
+        build_dir=$here/build
+        triple=x86_64-unknown-linux-musl
+        binutils_env=${CUBIT_BINUTILS:-}
+        arch_flags=(-mno-red-zone)
+        link_flags=()
+        ;;
+    aarch64)
+        build_dir=$here/build-aarch64
+        triple=aarch64-unknown-linux-musl
+        binutils_env=${CUBIT_AARCH64_BINUTILS:-}
+        arch_flags=()
+        link_flags=(-Wl,-z,max-page-size=4096)
+        ;;
+    *)
+        echo "Unsupported CUBIT_ARCH: $arch (expected x86_64 or aarch64)" >&2
+        exit 1
+        ;;
+esac
+sysroot=$build_dir/sysroot
+cross=$(cat "$build_dir/cross-gcc")
+gxx=$cross/bin/${triple}-g++
+driver_flags=()
+if [ "$arch" = aarch64 ] && [ -n "$binutils_env" ]; then
+    driver_flags=(-B"$binutils_env/bin/")
+fi
 manifest=()
 args=()
 while [ $# -gt 0 ]; do
@@ -22,15 +47,15 @@ done
 link=1
 for a in "${args[@]}"; do case $a in -c|-S|-E) link=0 ;; esac; done
 # The CuBit headers (<cubit/...>) after the cross toolchain's own.
-common=(-fno-pie -no-pie -mno-red-zone -fno-stack-protector
+common=(-fno-pie -no-pie "${arch_flags[@]}" -fno-stack-protector
         -idirafter "$sysroot/include")
 if [ $link = 0 ]; then
-    exec "$gxx" "${common[@]}" "${args[@]}"
+    exec "$gxx" "${driver_flags[@]}" "${common[@]}" "${args[@]}"
 fi
 lib() { "$gxx" -print-file-name="$1"; }
-exec "$gxx" "${common[@]}" -nostdlib -static \
+exec "$gxx" "${driver_flags[@]}" "${common[@]}" -nostdlib -static \
     -Wl,-T,"$sysroot/lib/cubit.ld" -Wl,-z,stack-size="${CUBIT_STACK_SIZE:-1048576}" \
-    -Wl,-z,noexecstack -Wl,-z,noseparate-code -Wl,--build-id=sha1 \
+    -Wl,-z,noexecstack -Wl,-z,noseparate-code -Wl,--build-id=sha1 "${link_flags[@]}" \
     "$sysroot/lib/cubit-crt1.o" "$sysroot/lib/crti.o" "$(lib crtbeginT.o)" \
     "${args[@]}" "${manifest[@]}" \
     -Wl,--start-group "$(lib libstdc++.a)" "$(lib libsupc++.a)" "$sysroot/lib/libc.a" \

@@ -36,7 +36,8 @@
 --                each), (2) = the target's live threads.
 --    Registers   (0) = Thread_Selector (slot, generation, Register_Set),
 --                (1) = destination, (2) = capacity; reply (1) = bytes
---                written. General: General_Bytes; Vector: the XSAVE image.
+--                written. General: General_Bytes; General_AArch64:
+--                AArch64_General_Bytes; Vector: the XSAVE/FP image.
 --    Map_View    (0) = target address, (1) = view address in this session's
 --                slice, (2) = pages (1 .. Map_Pages_Ceiling); reply
 --                (1) = pages mapped, (2) = Map_Refusal of the next page
@@ -205,8 +206,8 @@ package Debug_ABI with Pure, SPARK_Mode is
    ---------------------------------------------------------------------------
    --  Registers.
    ---------------------------------------------------------------------------
-   type Register_Set is (General, Vector);
-   for Register_Set use (General => 1, Vector => 2);
+   type Register_Set is (General, Vector, General_AArch64);
+   for Register_Set use (General => 1, Vector => 2, General_AArch64 => 3);
 
    --  Thread_Selector: slot in bits 0 .. 15, Register_Set in bits 16 .. 23,
    --  the thread's generation in bits 32 .. 63.
@@ -229,6 +230,14 @@ package Debug_ABI with Pure, SPARK_Mode is
       RIP, RFLAGS, CS, SS, FS_Base, GS_Base, Saved_Frame, Frame_Detail, Error_Code);
    General_Words : constant := 32;
    General_Bytes : constant := General_Words * 8;
+
+   --  AArch64 General block: AArch64_General_Words 64-bit words, in this order.
+   type AArch64_General_Register is
+     (X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15,
+      X16, X17, X18, X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29, X30,
+      SP, PC, PSTATE, TPIDR_EL0, Saved_Frame, Frame_Detail, Error_Code);
+   AArch64_General_Words : constant := 40;
+   AArch64_General_Bytes : constant := AArch64_General_Words * 8;
 
    --  Where the registers were saved, in the General block's Saved_Frame word.
    --  A system call's RAX is its call number until the call returns; its

@@ -1,6 +1,17 @@
 library project Worker_Host is
+   type Arch_Type is ("x86_64", "aarch64");
+   CUBIT_ARCH : Arch_Type := external ("CUBIT_ARCH", "x86_64");
+
+   Build_Dir := "build";
+   case CUBIT_ARCH is
+      when "x86_64" =>
+         Build_Dir := "build";
+      when "aarch64" =>
+         Build_Dir := "build-aarch64";
+   end case;
+
    CBOR_Source := external ("CBOR_ADA_SRC");
-   for Source_Dirs use (".", "build/generated", "../../lib/config", "../../ccl/src",
+   for Source_Dirs use (".", Build_Dir & "/generated", "../../lib/config", "../../ccl/src",
       "../../ccl/persistence", "../../lib/storage", "../../lib/storage/native", CBOR_Source & "/src");
    for Source_Files use
      ("ccl-types-correspondence.ads", "ccl-types-correspondence.adb") &
@@ -25,16 +36,27 @@ library project Worker_Host is
       "config_worker_protocol.ads", "config_worker_protocol.adb",
       "ccl.ads", "ccl-types.ads", "ccl-types.adb", "ccl-growing_tables.ads", "ccl-growing_tables.adb", "ccl-objects.ads", "ccl-objects.adb",
       "ccl-bounded_stacks.ads", "ccl-bounded_stacks.adb");
-   for Object_Dir use "build/ada";
-   for Library_Dir use "build/ada-lib";
+   for Object_Dir use Build_Dir & "/ada";
+   for Library_Dir use Build_Dir & "/ada-lib";
    for Library_Name use "config_storage_host";
    for Library_Kind use "static";
    for Library_Interface use ("worker_host", "native_storage");
    for Library_Standalone use "standard";
    for Library_Auto_Init use "false";
-   for Runtime ("Ada") use "../../runtime";
+   case CUBIT_ARCH is
+      when "x86_64" =>
+         for Runtime ("Ada") use "../../runtime";
+      when "aarch64" =>
+         for Runtime ("Ada") use "../../runtime-aarch64";
+   end case;
    package Compiler is
-      for Default_Switches ("Ada") use
-        ("-gnat2022", "-O2", "-g", "-mno-red-zone", "-fno-pic");
+      case CUBIT_ARCH is
+         when "x86_64" =>
+            for Default_Switches ("Ada") use
+              ("-gnat2022", "-O2", "-g", "-mno-red-zone", "-fno-pic");
+         when "aarch64" =>
+            for Default_Switches ("Ada") use
+              ("-gnat2022", "-O2", "-g", "-fno-pic", "-mno-outline-atomics");
+      end case;
    end Compiler;
 end Worker_Host;

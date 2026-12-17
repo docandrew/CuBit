@@ -123,9 +123,11 @@ where
 {
     let packet = Arc::new(Packet { exit_word: AtomicU32::new(1), result: UnsafeCell::new(None) });
     let mut stack = Vec::<u8>::with_capacity(stack_size.max(16 * 1024));
-    // A SysV function expects RSP + 8 to be 16-byte aligned at entry.
     let top = (stack.as_mut_ptr() as usize + stack.capacity()) & !15;
-    let rsp = top - 8;
+    #[cfg(target_arch = "x86_64")]
+    let sp = top - 8; // A SysV function expects RSP + 8 to be 16-byte aligned at entry.
+    #[cfg(target_arch = "aarch64")]
+    let sp = top; // AAPCS64 expects SP to be 16-byte aligned at entry.
     let start = Box::into_raw(Box::new(Start { main: Box::new(f), packet: packet.clone() }));
     let exit_word = packet.exit_word.as_ptr() as u64;
     // SAFETY: the entry, stack and start block stay valid for the thread's
@@ -134,7 +136,7 @@ where
         crate::syscall5(
             crate::Syscall::ThreadCreate,
             thread_start::<T> as *const () as usize as u64,
-            rsp as u64,
+            sp as u64,
             start as u64,
             0,
             exit_word,

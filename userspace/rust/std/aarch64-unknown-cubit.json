@@ -1,0 +1,32 @@
+{
+  "arch": "aarch64",
+  "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32",
+  "llvm-target": "aarch64-unknown-none-elf",
+  "os": "cubit",
+  "vendor": "unknown",
+  "target-pointer-width": 64,
+  "max-atomic-width": 128,
+  "code-model": "small",
+  "relocation-model": "static",
+  "position-independent-executables": false,
+  "static-position-independent-executables": false,
+  "disable-redzone": true,
+  "features": "+v8a,+neon",
+  "linker": "rust-lld",
+  "linker-flavor": "gnu-lld",
+  "pre-link-args": {
+    "gnu-lld": ["-z", "max-page-size=4096", "-z", "norelro"]
+  },
+  "crt-objects-fallback": "false",
+  "executables": true,
+  "dynamic-linking": false,
+  "has-thread-local": false,
+  "panic-strategy": "abort",
+  "stack-probes": { "kind": "inline" },
+  "metadata": {
+    "description": "CuBit userspace (docs/rust-std.md)",
+    "host_tools": false,
+    "std": true,
+    "tier": 3
+  }
+}

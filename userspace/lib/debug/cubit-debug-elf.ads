@@ -30,6 +30,9 @@ package CuBit.Debug.Elf is
    type Section_Table is array (Section_Name) of Section;
 
    type Image_Result is (Opened, Not_Elf, Truncated);
+   type Target_Arch is (X86_64, AArch64);
+
+   function Read_Arch (Data : B.Byte_Buffer) return Target_Arch;
 
    procedure Read_Sections
      (Data : B.Byte_Buffer; Table : out Section_Table; Result : out Image_Result);

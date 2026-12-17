@@ -1,6 +1,6 @@
 pragma Ada_2022;
+with CuAlloc_Arch;
 with System;
-with System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with Heap_Bitmap;
 with Heap_Classes;
@@ -448,8 +448,7 @@ is
    procedure Try_Take_Fallback (Taken : out Boolean) with Inline, Global => (In_Out => Fallback_Word);
    procedure Give_Back_Fallback with Inline, Global => (In_Out => Fallback_Word);
    procedure Pause with
-     Import, Convention => Intrinsic, External_Name => "__builtin_ia32_pause", Global => null,
-     Always_Terminates;
+     Inline, Global => null, Always_Terminates;
 
    procedure Provider_Reserve (Bytes, Alignment : Unsigned_64; Base : out Unsigned_64) with
      SPARK_Mode => Off
@@ -587,10 +586,14 @@ is
       Words (1) := Unsigned_64 (Used) or Shift_Left (Unsigned_64 (Room), 32);
    end Node_Seal;
 
+   procedure Pause with SPARK_Mode => Off is
+   begin
+      CuAlloc_Arch.Pause;
+   end Pause;
+
    procedure Get_Token (Me : out Unsigned_64) with SPARK_Mode => Off is
    begin
-      System.Machine_Code.Asm
-        ("rdfsbase %0", Outputs => Unsigned_64'Asm_Output ("=r", Me), Volatile => True);
+      CuAlloc_Arch.Get_Token (Me);
    end Get_Token;
 
    procedure Get_Thread_Heap (Base : out Unsigned_64) with SPARK_Mode => Off is

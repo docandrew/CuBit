@@ -1,7 +1,6 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with System;
-with System.Machine_Code; use System.Machine_Code;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Memory_Loans;
 with CuBit.Desktop_Messages;
@@ -12,19 +11,18 @@ package body Client_Input_Channel with SPARK_Mode => Off is
    package W renames Cache.W;
    use type Policy.Phase;
    use type Cache.DP.Status_Code;
+   SEQ_CST : constant := 5;
+   function Atomic_Exchange_4
+     (Ptr : System.Address; Value : Unsigned_32; Model : Integer) return Unsigned_32
+   with Import, Convention => Intrinsic,
+        External_Name => "__atomic_exchange_4";
    Control : Policy.State;
    Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-   Guard : Unsigned_32 := 0 with Atomic;
+   Guard : aliased Unsigned_32 := 0 with Atomic;
    Disabled : Boolean := False with Atomic;
    function Is_Disabled return Boolean is (Disabled);
    function Exchange (Value : Unsigned_32) return Unsigned_32 is
-      Previous : Unsigned_32 := Value;
-   begin
-      Asm ("xchgl %0, %1",
-        Outputs => [Unsigned_32'Asm_Output ("+r", Previous), Unsigned_32'Asm_Output ("+m", Guard)],
-        Clobber => "memory", Volatile => True);
-      return Previous;
-   end Exchange;
+     (Atomic_Exchange_4 (Guard'Address, Value, SEQ_CST));
    procedure Fetch
      (S : in out Cache.State; Surface : W.Identity;
       After : W.Word; Loaded : out Boolean)
