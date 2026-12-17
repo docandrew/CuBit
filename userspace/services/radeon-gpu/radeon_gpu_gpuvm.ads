@@ -127,10 +127,23 @@ package Radeon_GPU_GPUVM with SPARK_Mode, Pure is
      with Pre => GART_Base <= Unsigned_64'Last - GART_Aperture_Bytes
                  and then GART_Base mod 4_096 = 0;
 
+   subtype PTE_Fragment_Log2 is Natural range 0 .. 31;
+   PTE_Fragment_Shift  : constant := 7;
+   PTE_Fragment_Mask   : constant Unsigned_64 := 16#0000_0000_0000_0F80#;
+
+   --  Return the largest GFX10.3 GPUVM PTE fragment size (log2 pages) valid for
+   --  a contiguous run starting at (VA, PA) with Contig_Pages remaining:
+   --    9 = 2 MiB (512 pages), 6 = 256 KiB (64 pages, L2 BigK), 4 = 64 KiB (16 pages), 0 = 4 KiB.
+   function Max_Fragment_Log2
+     (VA           : Unsigned_64;
+      PA           : Unsigned_64;
+      Contig_Pages : Unsigned_64) return PTE_Fragment_Log2;
+
    function Encode_GART_PTE
      (Sysmem_Phys : Unsigned_64;
       Writeable   : Boolean := True;
-      Snooped     : Boolean := True) return Unsigned_64
+      Snooped     : Boolean := True;
+      Fragment    : PTE_Fragment_Log2 := 0) return Unsigned_64
      with Pre  => (Sysmem_Phys and not 16#0000_FFFF_FFFF_F000#) = 0,
           Post => (Encode_GART_PTE'Result and 16#0000_FFFF_FFFF_F000#) = Sysmem_Phys
                   and then (Encode_GART_PTE'Result and 16#0000_0000_0000_0003#) = 3;
@@ -223,7 +236,8 @@ package Radeon_GPU_GPUVM with SPARK_Mode, Pure is
       Executable : Boolean := False;
       Snooped    : Boolean := True;
       MTYPE      : Memory_Type := MTYPE_NC;
-      Huge_2MiB  : Boolean := False) return Unsigned_64
+      Huge_2MiB  : Boolean := False;
+      Fragment   : PTE_Fragment_Log2 := 0) return Unsigned_64
      with Pre  => (Phys_Addr and not Page_Addr_Mask) = 0
                   and then (if Huge_2MiB then Phys_Addr mod Big_Page_Bytes = 0),
           Post => Decode_Phys_Addr (Encode_Sysmem_PTE'Result) = Phys_Addr
@@ -237,7 +251,8 @@ package Radeon_GPU_GPUVM with SPARK_Mode, Pure is
       Writeable  : Boolean;
       Executable : Boolean := False;
       MTYPE      : Memory_Type := MTYPE_NC;
-      Huge_2MiB  : Boolean := False) return Unsigned_64
+      Huge_2MiB  : Boolean := False;
+      Fragment   : PTE_Fragment_Log2 := 0) return Unsigned_64
      with Pre  => (VRAM_PA and not Page_Addr_Mask) = 0
                   and then (if Huge_2MiB then VRAM_PA mod Big_Page_Bytes = 0),
           Post => Decode_Phys_Addr (Encode_VRAM_PTE'Result) = VRAM_PA

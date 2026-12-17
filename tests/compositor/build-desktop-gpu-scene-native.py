@@ -75,7 +75,7 @@ try:
         copy(source, source.relative_to(root))
     for source in sorted((root / 'userspace/lib/compositor').glob('*.h')):
         copy(source, source.relative_to(root))
-    for name in ['vulkan_affine.vert', 'vulkan_affine.frag', 'vulkan_checker.frag']:
+    for name in ['vulkan_affine.vert', 'vulkan_affine.frag', 'vulkan_blit.comp', 'vulkan_checker.frag']:
         source = root / 'userspace/lib/compositor' / name
         copy(source, source.relative_to(root))
     for name in ['userspace/mesa/service-device.h', 'tests/compositor/build-vulkan-affine-shaders.py',

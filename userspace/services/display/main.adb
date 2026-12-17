@@ -121,8 +121,10 @@ procedure main is
 
    OP_GPU_CLEAR         : constant Unsigned_32 := 16#0A03#;
    OP_GPU_GET_STATUS    : constant Unsigned_32 := 16#0A04#;
-   OP_GPU_MAP_FRAMEBUFFER : constant Unsigned_32 := 16#0A05#;
-   OP_GPU_PRESENT_BUFFER : constant Unsigned_32 := 16#0A07#;
+   OP_GPU_MAP_FRAMEBUFFER   : constant Unsigned_32 := 16#0A05#;
+   OP_GPU_PRESENT_BUFFER    : constant Unsigned_32 := 16#0A07#;
+   OP_GPU_GET_SCANOUT_TOKEN : constant Unsigned_32 := 16#0A0E#;
+   GPU_PRESENT_ZERO_COPY    : constant Unsigned_64 := 1;
 
    DISPLAY_OK              : constant Unsigned_64 := 0;
    DISPLAY_ERR_DENIED      : constant Unsigned_64 := 1;
@@ -1442,7 +1444,10 @@ procedure main is
    --  buffer of its slot (and repaired what it missed); nothing to copy.
    --  The slot is the target (never the one on screen) and the frame's area
    --  is what the backend uploads (virtio-gpu) or flushes (Intel).
-   function prepareLentRect (damage : Rect; Slot : Pool_Wire.Buffer_Slot) return Message is
+   function prepareLentRect
+     (damage    : Rect;
+      Slot      : Pool_Wire.Buffer_Slot;
+      Zero_Copy : Boolean := False) return Message is
       r : constant Rect := clampGpuRect (damage);
       accepted : Boolean;
    begin
@@ -1459,7 +1464,9 @@ procedure main is
               authorityTag => 0,
               words => [Unsigned_64 (Slot - 1),
                         Unsigned_64 (r.x) or Shift_Left (Unsigned_64 (r.y), 32),
-                        Unsigned_64 (r.w) or Shift_Left (Unsigned_64 (r.h), 32), 0], senderDomain => <>);
+                        Unsigned_64 (r.w) or Shift_Left (Unsigned_64 (r.h), 32),
+                        (if Zero_Copy then GPU_PRESENT_ZERO_COPY else 0)],
+              senderDomain => <>);
    end prepareLentRect;
 
    --  A published flip made Target the active buffer with Damage new:
@@ -2484,6 +2491,7 @@ procedure main is
       decoded : DSP.Frame_Decoding;
       Pool_Decoded : Pool_Wire.Frame_Decoding;
       Slot : Natural range 0 .. 3 := 0;
+      Zero_Copy : Boolean := False;
       Source_Mem : MO.Memory;
       State : Output_State renames outputStates (selectedOutput);
       result : DSP.Frame_Result;
@@ -2506,6 +2514,7 @@ procedure main is
          Pool_Decoded := Pool_Wire.Decode_Frame (CuBit.Desktop_Messages.To_Wire (request));
          if not Pool_Decoded.Valid then return; end if;
          Slot := Pool_Decoded.Value.Buffer;
+         Zero_Copy := Pool_Decoded.Value.Zero_Copy;
          decoded := (True, Pool_Decoded.Value.Request);
       else
          decoded := DSP.Decode_Frame (CuBit.Desktop_Messages.To_Wire (request));
@@ -2595,7 +2604,8 @@ procedure main is
       elsif State.backend.Kind = Native_GPU then
          backendRequest :=
            (if Slot /= 0 and then State.lentPool
-            then prepareLentRect (r, Pool_Wire.Buffer_Slot (Slot)) else prepareGpuRect (r));
+            then prepareLentRect (r, Pool_Wire.Buffer_Slot (Slot), Zero_Copy)
+            else prepareGpuRect (r));
          if backendRequest.tag.length /= 0 then
             Compositor_Requests.Allocate (backendSequence, token);
             State.backendTarget := BT.Target (State.Targets);
@@ -3317,6 +3327,35 @@ procedure main is
                         if Pool_Registry.Count (State.Pool) = 0 then endLoans (State); end if;
                         CuBit.Memory_Loans.Close_Mapped (Slot_Mem);
                      end if;
+                  end if;
+               end if;
+            end;
+
+         when Pool_Wire.Get_Scanout_Token =>
+            replyMsg.tag := (label => request.tag.label, length => 4,
+                             protocol => 0, ipc => <>, reserved => 0);
+            replyMsg.words := [DISPLAY_ERR_BAD_STATE, 0, 0, 0];
+            declare
+               State : Output_State renames outputStates (selectedOutput);
+               GPU_Reply : Message;
+            begin
+               if not ownsDisplay (from) then
+                  replyMsg.words (0) := DISPLAY_ERR_DENIED;
+               elsif State.backend.Kind = Native_GPU and then State.lentPool
+                 and then not State.presentationFault
+               then
+                  GPU_Reply := callGpu (OP_GPU_GET_SCANOUT_TOKEN, 0, 0, 0, 0);
+                  if GPU_Reply.tag.label = OP_GPU_GET_SCANOUT_TOKEN
+                    and then GPU_Reply.tag.length = 4
+                    and then GPU_Reply.words (0) = 0
+                    and then (GPU_Reply.words (1) /= 0 or else GPU_Reply.words (2) /= 0)
+                    and then GPU_Reply.words (3) = Unsigned_64 (State.fbPitch)
+                  then
+                     replyMsg.words :=
+                       [DISPLAY_OK,
+                        GPU_Reply.words (1),
+                        GPU_Reply.words (2),
+                        GPU_Reply.words (3)];
                   end if;
                end if;
             end;

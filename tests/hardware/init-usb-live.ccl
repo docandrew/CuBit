@@ -14,7 +14,7 @@
   # next instance polls again); it exits on Stop between polls.
   (start "timesync.svc" (network approve-declared) (replace transparent))
   (start "config-storage.svc" (role config-storage))
-  (start "display.svc")
+  (start "display.svc" (replace graceful))
   # ACPI (ACPI-ONE-001): the one acpi.svc holds the hardware grant (FADT
   # fixed blocks, FACS/NVS memory), the platform-register pool through
   # its firmware-data endpoint and the read-only PCI configuration
@@ -92,6 +92,6 @@
   # named in (hello) and its start log line). A release strips that block.
   (start "ccl-remote.app" (network approve-declared) (display-capture approve-declared)
     (arguments (Remote_Parameters listen => Remote_Listen.Off
-      display => Pairing_Display.Window work => "@mem:0/work"
+      display => Pairing_Display.Window work => "@system/work"
       files => true builds => true mail => false)))
 )

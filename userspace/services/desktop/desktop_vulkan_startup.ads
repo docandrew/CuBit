@@ -53,6 +53,22 @@ package Desktop_Vulkan_Startup with SPARK_Mode,
          (if Can_Prepare_Targets'Old then
             Configured_Limit = Byte_Limit and Charged_Bytes <= Byte_Limit
           else Configured_Limit = Configured_Limit'Old);
+   -- Attempt zero-copy linear VRAM scanout target binding using the display
+   -- lease's 128-bit scanout token. On clean rejection, resets target state
+   -- so the caller can immediately fall back to Configure_Targets + readback.
+   procedure Configure_Scanout_Targets
+     (Width, Height, Pitch : Interfaces.Unsigned_32;
+      Secret_Lo, Secret_Hi : Interfaces.Unsigned_64;
+      Epoch : Vulkan_Owned_Targets.P.Live_ID; Byte_Limit : Natural;
+      Ready : out Boolean)
+     with Global => (In_Out => Engine), Pre => Valid,
+       Post => Valid and
+         (if Can_Prepare_Targets'Old then
+            Configured_Limit = Byte_Limit and Charged_Bytes <= Byte_Limit
+          else Configured_Limit = Configured_Limit'Old);
+   function Zero_Copy_Scanout return Boolean with Global => (Input => Engine);
+   procedure Retire_Zero_Copy_Ready (Accepted : out Boolean)
+     with Global => (In_Out => Engine), Pre => Valid, Post => Valid;
    function Target_Phase return Vulkan_Owned_Targets.Phase
      with Global => (Input => Engine);
    function Charged_Bytes return Natural with Global => (Input => Engine);
@@ -259,7 +275,8 @@ package Desktop_Vulkan_Startup with SPARK_Mode,
    -- Reserve target history before capturing commands; uploads may still use
    -- the idle submission while this CPU-only reservation is held.
    procedure Reserve_Capture (Screen : Vulkan_Scene.A.G.Output;
-      Ticket : out Vulkan_Owned_Targets.P.Ticket)
+      Ticket : out Vulkan_Owned_Targets.P.Ticket;
+      Preferred : Vulkan_Owned_Targets.P.Slot := 0)
      with Global => (In_Out => Engine), Pre => Valid, Post => Valid;
    procedure Capture_Repaint (Ticket : Vulkan_Owned_Targets.P.Ticket;
       Plan : out Compositor_Damage.State; Accepted : out Boolean)

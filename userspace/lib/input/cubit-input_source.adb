@@ -14,6 +14,7 @@ package body CuBit.Input_Source is
 
    package IR renames CuBit.Input_Rings;
    use type CuBit.Channels.Open_Result;
+   use type CuBit.Channels.Signal_Result;
    use type CuBit.Input.Device_Class;
 
    function Delivery return CuBit.Input.Delivery_Class is
@@ -44,10 +45,18 @@ package body CuBit.Input_Source is
    --  The one place a source wakes Desktop (IPC-010 swaps this for a
    --  shared futex). An input wake: a driver holding input urgency lends
    --  Desktop an urgent turn with it (SCHED-001, Latency_Contract_ABI).
-   procedure Wake_Desktop (S : Source) is
-      Ignore : CuBit.Channels.Signal_Result;
+   --  If Desktop exited or revoked its waker (Signal -> Ended), drop the dead
+   --  ring right away so Service re-establishes with the replacement Desktop.
+   procedure End_Ring (S : in out Source);
+
+   procedure Wake_Desktop (S : in out Source) is
+      Result : CuBit.Channels.Signal_Result;
    begin
-      CuBit.Channels.Signal (S.Channel, Sync => False, Result => Ignore, Urgent => True);
+      CuBit.Channels.Signal (S.Channel, Sync => False, Result => Result, Urgent => True);
+      if Result = CuBit.Channels.Ended then
+         End_Ring (S);
+         S.Retry_At := Now;
+      end if;
    end Wake_Desktop;
 
    procedure Forget_Desktop (S : in out Source) is
@@ -135,6 +144,11 @@ package body CuBit.Input_Source is
          IR.Channels.Push (S.Ring, Words, Pushed, Ring);
          Rung := Rung or else Ring;
          if not Pushed then
+            if CuBit.Channels.Peer_Gone (S.Channel) then
+               End_Ring (S);
+               S.Retry_At := Now;
+               return;
+            end if;
             --  Back pressure: Desktop rings back when it takes. Room that
             --  appeared while arming is used at once.
             S.Room_Armed := IR.Channels.Arm_For_Room (S.Ring);
@@ -175,6 +189,10 @@ package body CuBit.Input_Source is
 
    procedure Service (S : in out Source; Manager : CuBit.Handles.Endpoint) is
    begin
+      if S.Open and then CuBit.Channels.Peer_Gone (S.Channel) then
+         End_Ring (S);
+         S.Retry_At := Now;
+      end if;
       if not S.Open then
          if Now >= S.Retry_At then
             Establish (S, Manager);
@@ -189,7 +207,9 @@ package body CuBit.Input_Source is
    end Service;
 
    function Next_Deadline (S : Source) return Unsigned_64 is
-     (if not S.Open then S.Retry_At else Unsigned_64'Last);
+     (if not S.Open then S.Retry_At
+      elsif S.Room_Armed then Later (Now, Establish_Retry_Ms)
+      else Unsigned_64'Last);
 
    procedure Withdraw (S : in out Source) is
    begin

@@ -365,6 +365,7 @@ procedure main is
    inputDev  : PCIDeviceInfo;
    intelDev : PCIDeviceInfo;
    radeonDev : PCIDeviceInfo;
+   Radeon_Child : DL.Child := DL.No_Child;
    Radeon_PID : Process_ID := No_Process;
    Radeon_Control : CuBit.Handles.Process := CuBit.Handles.No_Process;
    Radeon_Mailbox : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
@@ -9081,6 +9082,147 @@ procedure main is
    end Pump_ACPI;
 
 
+   --  Shared Radeon GPU driver bring-up for both cold boot (Use_ELF = False) and
+   --  live hot-swap (Use_ELF = True, spawning verified signed ELF from CAP_MEMORY).
+   procedure Launch_Radeon_Driver
+     (Use_ELF  : Boolean;
+      ELF_Addr : System.Address;
+      ELF_Size : Unsigned_64;
+      Launched : out Boolean)
+   is
+      package H   renames CuBit.Handles;
+      package HC  renames CuBit.Handles.Control;
+      package IPC renames CuBit.Handles.IPC;
+      package RB  renames Radeon_GPU_Boot;
+      BAR0_Lo : constant Unsigned_32 :=
+        pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#10#);
+      BAR0_Hi : constant Unsigned_32 :=
+        pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#14#);
+      BAR2_Lo : constant Unsigned_32 :=
+        pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#18#);
+      BAR2_Hi : constant Unsigned_32 :=
+        pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#1C#);
+      BAR5_Lo : constant Unsigned_32 :=
+        pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#24#);
+      BAR0_Base : constant Unsigned_64 :=
+        Unsigned_64 (BAR0_Lo and 16#FFFF_FFF0#) or Shift_Left (Unsigned_64 (BAR0_Hi), 32);
+      BAR2_Base : constant Unsigned_64 :=
+        Unsigned_64 (BAR2_Lo and 16#FFFF_FFF0#) or Shift_Left (Unsigned_64 (BAR2_Hi), 32);
+      BAR5_Base : constant Unsigned_64 := Unsigned_64 (BAR5_Lo and 16#FFFF_FFF0#);
+      Dev_ID    : constant Unsigned_16 :=
+        pciReadConfig16 (radeonDev.bus, radeonDev.slot, radeonDev.func, PCI_DEVICE_ID);
+      Rev_ID    : constant Unsigned_8 :=
+        pciReadConfig8 (radeonDev.bus, radeonDev.slot, radeonDev.func, PCI_REVISION_ID);
+      Command   : constant Unsigned_16 :=
+        pciReadConfig16 (radeonDev.bus, radeonDev.slot, radeonDev.func, PCI_COMMAND);
+      Child        : DL.Child := DL.No_Child;
+      IH_DMA_Phys  : Unsigned_64 := 0;
+      Request      : Message := NULL_MESSAGE;
+      Cfg_Words    : RB.Config_Words;
+      Submitted    : Boolean := False;
+   begin
+      Launched := False;
+      if not radeonDev.found then
+         return;
+      end if;
+      Warnings.Inform ("devmgr: radeon-gpu " & Location_Text (radeonDev) &
+        " dev=1002:" & Hex (Unsigned_64 (Dev_ID)) & " rev=" & Hex (Unsigned_64 (Rev_ID)) &
+        " cmd=" & Hex (Unsigned_64 (Command)) &
+        " bar0=" & Hex (BAR0_Base) & " bar2=" & Hex (BAR2_Base) & " bar5=" & Hex (BAR5_Base));
+      if BAR0_Base = 0 or else BAR5_Base = 0 then
+         Warnings.Warn ("devmgr: Radeon GPU BAR0/BAR5 unassigned; not launched");
+         return;
+      end if;
+
+      if Use_ELF then
+         Child := DL.Spawn ("radeon-gpu.drv", ELF_Addr, ELF_Size);
+         if Child /= DL.No_Child then
+            declare
+               Driver : constant CCL.Device_Index.Driver_Count :=
+                 Devmgr_Bindings.Driver_Named ("radeon-gpu.drv");
+               Own    : constant CCL.Device_Sections.Match_Table := DL.Devices_Of (Child);
+            begin
+               if (if Driver = 0 then Own.Count > 0
+                   else not Devmgr_Bindings.Agrees (Driver, Own))
+               then
+                  Warnings.Warn ("devmgr: hot-swap radeon-gpu.drv .cubit.devices mismatch; refused");
+                  DL.Abandon (Child);
+                  return;
+               end if;
+            end;
+            Sources.Started (DL.PID (Child), "", "radeon-gpu.drv");
+         end if;
+      else
+         Child := spawnFromBootStorage ("radeon-gpu.drv");
+      end if;
+
+      if Child = DL.No_Child then
+         Warnings.Warn ("devmgr: radeon-gpu.drv not spawned; UEFI GOP retained");
+         return;
+      end if;
+
+      Radeon_Child   := Child;
+      Radeon_PID     := DL.PID (Radeon_Child);
+      DL.Set_Power_Tail (Radeon_Child);
+      Radeon_Control := DL.Control (Radeon_Child);
+      Radeon_Mailbox := DL.Mailbox (Radeon_Child);
+      Radeon_Broker  := HC.Derive
+        (H.Badged (Radeon_Mailbox, H.Read_Write, RB.Broker_Tag));
+      Await_XHCI_Bring_Ups;
+      Grant_Radeon_Firmware (Radeon_Child);
+      if virtioGpuPID /= No_Process or else Intel_Inspection_PID /= No_Process then
+         DL.Withhold (Radeon_Child, "registration");
+      else
+         DL.Provide (Unsigned_32 (DRIVER_GPU), Radeon_Mailbox);
+      end if;
+      DL.Give (Radeon_Child, "device-manager",
+        H.Badged (Root.Self_Grantable, H.Read_Write, RB.Ready_Tag));
+      Give_Registers (Radeon_Child, "radeon-gpu.drv", BAR0_Base, RB.VRAM_Aperture_Bytes,
+                      H.Read_Write, Name => "vram");
+      if BAR2_Base /= 0 then
+         Give_Registers (Radeon_Child, "radeon-gpu.drv", BAR2_Base, RB.Doorbell_BAR_Bytes,
+                         H.Read_Write, Name => "doorbell");
+      end if;
+      Give_Registers (Radeon_Child, "radeon-gpu.drv", BAR5_Base, RB.MMIO_BAR_Bytes,
+                      H.Read_Write, Name => "mmio");
+      Give_Logstore (Radeon_Child, Radeon_Log_Issuance);
+      --  Allocate 64 KiB retained DMA for the IH 5.2.1 interrupt ring.
+      IH_DMA_Phys := HC.Allocate_DMA
+        (Radeon_PID, Radeon_Control, RB.IH_DMA_Order,
+         RB.IH_DMA_Virtual, DMA_Mode_Retained, RB.IH_DMA_Ceiling);
+      if IH_DMA_Phys = reterr then
+         IH_DMA_Phys := 0;
+         Warnings.Warn ("devmgr: radeon-gpu.drv IH DMA allocation failed; poll fallback");
+      end if;
+      --  Prepare MSI vector (Enable_MSI => False until driver arms IH ring).
+      Setup_Message_Interrupts
+        (radeonDev, Radeon_Child, "radeon-gpu.drv", radeonInterrupts,
+         Enable_MSI => False);
+      Cfg_Words := RB.Encode_Config
+        (BAR0_Base, BAR2_Base, BAR5_Base, IH_DMA_Phys, Dev_ID, Rev_ID);
+      Request.tag := (label => RB.Configure_Label, length => 4,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Request.words := [Cfg_Words (0), Cfg_Words (1), Cfg_Words (2), Cfg_Words (3)];
+      if DL.Start (Radeon_Child) then
+         Submitted := IPC."="
+           (IPC.Send_One_Way (Radeon_Broker, Request, Deadline_After (5_000)), IPC.Taken);
+      else
+         Submitted := False;
+         DL.Abandon (Radeon_Child);
+         Radeon_Child := DL.No_Child;
+         Radeon_PID := No_Process;
+      end if;
+      if Submitted then
+         Launched := True;
+         Warnings.Inform ("devmgr: radeon-gpu.drv launched pid=" &
+           Decimal (Natural (To_Word (Radeon_PID) and 16#FFFF_FFFF#)) &
+           " (ih_dma=" & Hex (IH_DMA_Phys) &
+           (if Use_ELF then ", live hot-swap)" else ")"));
+      else
+         Warnings.Warn ("devmgr: radeon-gpu.drv launch/bootstrap failed; UEFI GOP retained");
+      end if;
+   end Launch_Radeon_Driver;
+
    ---------------------------------------------------------------------------
    -- Main entry point
    ---------------------------------------------------------------------------
@@ -10157,102 +10299,12 @@ begin
 
    if radeonDev.found then
       declare
-         package H   renames CuBit.Handles;
-         package HC  renames CuBit.Handles.Control;
-         package IPC renames CuBit.Handles.IPC;
-         package RB  renames Radeon_GPU_Boot;
-         BAR0_Lo : constant Unsigned_32 :=
-           pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#10#);
-         BAR0_Hi : constant Unsigned_32 :=
-           pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#14#);
-         BAR2_Lo : constant Unsigned_32 :=
-           pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#18#);
-         BAR2_Hi : constant Unsigned_32 :=
-           pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#1C#);
-         BAR5_Lo : constant Unsigned_32 :=
-           pciReadConfig32 (radeonDev.bus, radeonDev.slot, radeonDev.func, 16#24#);
-         BAR0_Base : constant Unsigned_64 :=
-           Unsigned_64 (BAR0_Lo and 16#FFFF_FFF0#) or Shift_Left (Unsigned_64 (BAR0_Hi), 32);
-         BAR2_Base : constant Unsigned_64 :=
-           Unsigned_64 (BAR2_Lo and 16#FFFF_FFF0#) or Shift_Left (Unsigned_64 (BAR2_Hi), 32);
-         BAR5_Base : constant Unsigned_64 := Unsigned_64 (BAR5_Lo and 16#FFFF_FFF0#);
-         Dev_ID    : constant Unsigned_16 :=
-           pciReadConfig16 (radeonDev.bus, radeonDev.slot, radeonDev.func, PCI_DEVICE_ID);
-         Rev_ID    : constant Unsigned_8 :=
-           pciReadConfig8 (radeonDev.bus, radeonDev.slot, radeonDev.func, PCI_REVISION_ID);
-         Command   : constant Unsigned_16 :=
-           pciReadConfig16 (radeonDev.bus, radeonDev.slot, radeonDev.func, PCI_COMMAND);
-         Radeon_Child : DL.Child;
-         IH_DMA_Phys  : Unsigned_64 := 0;
-         Request      : Message := NULL_MESSAGE;
-         Cfg_Words    : RB.Config_Words;
-         Submitted    : Boolean := False;
+         Launched : Boolean;
       begin
-         Warnings.Inform ("devmgr: radeon-gpu " & Location_Text (radeonDev) &
-           " dev=1002:" & Hex (Unsigned_64 (Dev_ID)) & " rev=" & Hex (Unsigned_64 (Rev_ID)) &
-           " cmd=" & Hex (Unsigned_64 (Command)) &
-           " bar0=" & Hex (BAR0_Base) & " bar2=" & Hex (BAR2_Base) & " bar5=" & Hex (BAR5_Base));
-         if BAR0_Base /= 0 and then BAR5_Base /= 0 then
-            Radeon_Child := spawnFromBootStorage ("radeon-gpu.drv");
-            if Radeon_Child /= DL.No_Child then
-               Radeon_PID := DL.PID (Radeon_Child);
-               DL.Set_Power_Tail (Radeon_Child);
-               Radeon_Control := DL.Control (Radeon_Child);
-               Radeon_Mailbox := DL.Mailbox (Radeon_Child);
-               Radeon_Broker := HC.Derive
-                 (H.Badged (Radeon_Mailbox, H.Read_Write, RB.Broker_Tag));
-               Await_XHCI_Bring_Ups;
-               Grant_Radeon_Firmware (Radeon_Child);
-               if virtioGpuPID /= No_Process or else Intel_Inspection_PID /= No_Process then
-                  DL.Withhold (Radeon_Child, "registration");
-               else
-                  DL.Provide (Unsigned_32 (DRIVER_GPU), Radeon_Mailbox);
-               end if;
-               DL.Give (Radeon_Child, "device-manager",
-                 H.Badged (Root.Self_Grantable, H.Read_Write, RB.Ready_Tag));
-               Give_Registers (Radeon_Child, "radeon-gpu.drv", BAR0_Base, RB.VRAM_Aperture_Bytes,
-                               H.Read_Write, Name => "vram");
-               if BAR2_Base /= 0 then
-                  Give_Registers (Radeon_Child, "radeon-gpu.drv", BAR2_Base, RB.Doorbell_BAR_Bytes,
-                                  H.Read_Write, Name => "doorbell");
-               end if;
-               Give_Registers (Radeon_Child, "radeon-gpu.drv", BAR5_Base, RB.MMIO_BAR_Bytes,
-                               H.Read_Write, Name => "mmio");
-               Give_Logstore (Radeon_Child, Radeon_Log_Issuance);
-               --  Allocate 64 KiB retained DMA for the IH 5.2.1 interrupt ring.
-               IH_DMA_Phys := HC.Allocate_DMA
-                 (Radeon_PID, Radeon_Control, RB.IH_DMA_Order,
-                  RB.IH_DMA_Virtual, DMA_Mode_Retained, RB.IH_DMA_Ceiling);
-               if IH_DMA_Phys = reterr then
-                  IH_DMA_Phys := 0;
-                  Warnings.Warn ("devmgr: radeon-gpu.drv IH DMA allocation failed; poll fallback");
-               end if;
-               --  Prepare MSI vector (Enable_MSI => False until driver arms IH ring).
-               Setup_Message_Interrupts
-                 (radeonDev, Radeon_Child, "radeon-gpu.drv", radeonInterrupts,
-                  Enable_MSI => False);
-               Cfg_Words := RB.Encode_Config
-                 (BAR0_Base, BAR2_Base, BAR5_Base, IH_DMA_Phys, Dev_ID, Rev_ID);
-               Request.tag := (label => RB.Configure_Label, length => 4,
-                               protocol => 0, ipc => <>, reserved => 0);
-               Request.words := [Cfg_Words (0), Cfg_Words (1), Cfg_Words (2), Cfg_Words (3)];
-               if DL.Start (Radeon_Child) then
-                  Submitted := IPC."="
-                    (IPC.Send_One_Way (Radeon_Broker, Request, Deadline_After (5_000)), IPC.Taken);
-               else
-                  Submitted := False;
-                  Radeon_PID := No_Process;
-               end if;
-               if Submitted then
-                  Warnings.Inform ("devmgr: radeon-gpu.drv launched (ih_dma=" & Hex (IH_DMA_Phys) & ")");
-               else
-                  Warnings.Warn ("devmgr: radeon-gpu.drv launch/bootstrap failed; UEFI GOP retained");
-               end if;
-            else
-               Warnings.Warn ("devmgr: radeon-gpu.drv not spawned; UEFI GOP retained");
-            end if;
-         else
-            Warnings.Warn ("devmgr: Radeon GPU BAR0/BAR5 unassigned; not launched");
+         Launch_Radeon_Driver (Use_ELF => False, ELF_Addr => System.Null_Address, ELF_Size => 0,
+                               Launched => Launched);
+         if not Launched then
+            null;
          end if;
       end;
    end if;
@@ -12593,6 +12645,163 @@ begin
                           length => 3, protocol => 0, ipc => <>, reserved => 0),
                   authorityTag => 0,
                   words => [0 => W0, 1 => W1, 2 => Stage, others => 0],
+                  senderDomain => <>);
+            begin
+               if Saved_Rep.Saved then
+                  declare
+                     Answered_OK : constant Boolean := IPC.Answer (Saved_Rep.Handle, Ans);
+                     pragma Unreferenced (Answered_OK);
+                  begin
+                     null;
+                  end;
+               else
+                  ret := reply (from, Ans);
+               end if;
+            end;
+         end;
+      elsif msg.tag.label = CuBit.Service_Replacement.Handoff_Swap_Radeon_GPU_Operation then
+         --  Live radeon-gpu.drv hot-swap (System-domain procmgr-only):
+         --  words(0) = ELF byte length (0 => respawn boot storage binary for rollback);
+         --  when words(0) > 0, carries 1 read-only CAP_MEMORY handle with the
+         --  SIGN-001-verified candidate ELF64. Returns immediately after DL.Start +
+         --  Configure so devmgr's main loop serves Enable_MSI / Alloc_Slab cleanly.
+         declare
+            package MO renames CuBit.Handles.Memory_Objects;
+            use type Memory_Object_ABI.Outcome;
+            ELF_Bytes    : constant Unsigned_64 := msg.words (0);
+            Saved_Rep    : constant IPC.Saved_Reply := IPC.Save_Reply;
+            Taken        : constant IPC.Received_Handles :=
+              (if ELF_Bytes > 0 then IPC.Take_Offered (from, 1)
+               else (Count => 0, others => <>));
+            ELF_Mem      : MO.Memory := MO.No_Memory;
+            ELF_Addr     : System.Address := System.Null_Address;
+            ELF_Mapped   : Boolean := False;
+            Launched     : Boolean := False;
+            Old_PID      : constant Process_ID := Radeon_PID;
+            Ignore_MO    : Memory_Object_ABI.Outcome;
+            Ignore_Close : Boolean;
+            Ignore_Sleep : Unsigned_64;
+            pragma Unreferenced (Ignore_MO, Ignore_Close, Ignore_Sleep);
+         begin
+            if procmgrPID /= No_Process and then from = procmgrPID
+              and then msg.senderDomain = Domain_Identities.System_Domain
+              and then radeonDev.found
+            then
+               --  SYSCALL_SPAWN refuses addresses inside Memory_Object_Windows
+               --  (Process.User_Memory.Admitted), so copy the lent ELF into
+               --  devmgr's private Boot_Spawn_Base owned reservation first.
+               if ELF_Bytes > 0 and then ELF_Bytes <= Boot_Buffer_Bytes and then Taken.Count = 1 then
+                  declare
+                     Acc    : constant IPC.Accepted_Memory :=
+                       IPC.Accept_Memory (IPC.Carried_At (Taken, 1));
+                     Needed : constant Unsigned_64 := CuBit.Owned_Reservations.Page_Round (ELF_Bytes);
+                  begin
+                     if Acc.OK and then Needed > 0 and then Needed <= Boot_Buffer_Bytes then
+                        ELF_Mem := Acc.Value;
+                        if MO.Map (ELF_Mem, Writable => False, Address => ELF_Addr) = Memory_Object_ABI.Done
+                          and then ELF_Addr /= System.Null_Address
+                        then
+                           if Boot_Spawn_Base = 0 then
+                              Boot_Spawn_Base := CuBit.Owned_Reservations.Reserve (Boot_Buffer_Bytes);
+                           end if;
+                           if Boot_Spawn_Base /= 0 then
+                              if Needed <= Boot_Spawn_Committed
+                                or else CuBit.Owned_Reservations.Change
+                                  (Boot_Spawn_Base + Boot_Spawn_Committed,
+                                   Needed - Boot_Spawn_Committed,
+                                   CuBit.Owned_Reservations.Commit)
+                              then
+                                 if Needed > Boot_Spawn_Committed then
+                                    Boot_Spawn_Committed := Needed;
+                                 end if;
+                                 declare
+                                    type Byte_Buf is array (1 .. Natural (ELF_Bytes)) of Unsigned_8;
+                                    Src : Byte_Buf with Import, Address => ELF_Addr;
+                                    Dst : Byte_Buf with Import, Address => To_Address (Integer_Address (Boot_Spawn_Base));
+                                 begin
+                                    Dst := Src;
+                                 end;
+                                 ELF_Mapped := True;
+                              end if;
+                           end if;
+                           Ignore_MO := MO.Unmap (ELF_Mem);
+                        end if;
+                        Ignore_Close := MO.Close (ELF_Mem);
+                        ELF_Mem := MO.No_Memory;
+                     end if;
+                  end;
+               end if;
+
+               if ELF_Bytes = 0 or else ELF_Mapped then
+                  --  1. Gracefully quiesce & retire the live radeon-gpu.drv instance.
+                  if Old_PID /= No_Process and then H.Valid (Radeon_Broker) then
+                     declare
+                        Stop_Req : Message :=
+                          (tag => (label => Radeon_GPU_Boot.Stop_Label, length => 0,
+                                   protocol => 0, ipc => <>, reserved => 0),
+                           authorityTag => 0, words => [others => 0], senderDomain => <>);
+                        Stop_Tag : MessageTag;
+                        pragma Unreferenced (Stop_Tag);
+                     begin
+                        Stop_Tag := capCall (Radeon_Broker, Stop_Req, CuBit.Monotonic.Milliseconds + 2_000);
+                     end;
+                     for Wait_Try in 1 .. 150 loop
+                        exit when Registered_Driver (DRIVER_GPU) /= Old_PID;
+                        Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                     end loop;
+                  end if;
+                  if H.Valid (Radeon_Broker) then
+                     declare
+                        Ignore_Ep : constant IPC.Close_Result := IPC.Close (Radeon_Broker);
+                        pragma Unreferenced (Ignore_Ep);
+                     begin
+                        Radeon_Broker := H.No_Endpoint;
+                     end;
+                  end if;
+                  if Radeon_Child /= DL.No_Child then
+                     DL.Abandon (Radeon_Child);
+                     Radeon_Child := DL.No_Child;
+                  end if;
+                  Close_Message_Interrupts (radeonInterrupts);
+                  Radeon_PID := No_Process;
+                  Radeon_Control := H.No_Process;
+                  Radeon_Mailbox := H.No_Endpoint;
+                  Radeon_MSI_Enabled := False;
+                  Radeon_Slab_Phys := [others => 0];
+                  if CuBit.Handles.Notifications.Valid (Intel_Control_Waker) then
+                     declare
+                        Ignore_W : constant Boolean :=
+                          CuBit.Handles.Notifications.Close (Intel_Control_Waker);
+                        pragma Unreferenced (Ignore_W);
+                     begin
+                        null;
+                     end;
+                     Intel_Control_Waker := CuBit.Handles.Notifications.No_Waker;
+                  end if;
+                  Intel_Control_Tokens := [others => 0];
+                  Intel_Control_Cursor := 1;
+                  Ignore_Sleep := CuBit.Waits.Sleep_For (25);
+
+                  --  2. Spawn successor radeon-gpu.drv with identical PCI BAR/DMA/MSI grants.
+                  Launch_Radeon_Driver
+                    (Use_ELF  => ELF_Bytes > 0,
+                     ELF_Addr => (if ELF_Bytes > 0 then To_Address (Integer_Address (Boot_Spawn_Base))
+                                  else System.Null_Address),
+                     ELF_Size => ELF_Bytes,
+                     Launched => Launched);
+               end if;
+            end if;
+
+            if MO.Valid (ELF_Mem) then
+               Ignore_Close := MO.Close (ELF_Mem);
+            end if;
+
+            declare
+               Ans : constant Message :=
+                 (tag => (label => (if Launched then REPLY_OK else CuBit.Devices.REPLY_ERROR),
+                          length => 2, protocol => 0, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [0 => To_Word (Radeon_PID), 1 => To_Word (Old_PID), others => 0],
                   senderDomain => <>);
             begin
                if Saved_Rep.Saved then

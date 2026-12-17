@@ -427,5 +427,11 @@ private
       --  (opened, configured or resynchronized, or a publication refused).
       configStale : Boolean := True;
       sentBye : Boolean := False;
+      --  HOTSWAP-001.4: Saved open metadata for transparent desktop.svc reconnect.
+      savedMinW, savedMinH : Unsigned_64 := 0;
+      savedWidth, savedHeight : Natural := 0;
+      savedPreferredSize : Boolean := False;
+      savedTitle : String (1 .. CuBit.Desktop_Protocol.Maximum_Window_Title) := [others => ' '];
+      savedTitleLen : Natural range 0 .. CuBit.Desktop_Protocol.Maximum_Window_Title := 0;
    end record;
 end CuBit.UI.App;

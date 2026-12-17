@@ -82,8 +82,10 @@ uint32_t cubit_vulkan_checker_record(const struct cubit_vulkan_checker *e,
         .area={r->left,r->top,r->right,r->bottom},.origin={r->origin_x,r->origin_y},
         .scale={r->numerator,r->denominator},.output={r->width,r->height,r->rotation,0},
         .tint={((r->rgb>>16)&255)/255.0f,((r->rgb>>8)&255)/255.0f,(r->rgb&255)/255.0f,1.0f}};
-    const VkViewport viewport={0,0,(float)r->width,(float)r->height,0,1};
+    const VkViewport viewport={(float)r->clip_x,(float)r->clip_y,(float)r->clip_w,(float)r->clip_h,0,1};
     const VkRect2D clip={{(int32_t)r->clip_x,(int32_t)r->clip_y},{r->clip_w,r->clip_h}};
+    if(cubit_vulkan_cmd_ensure_render_pass)cubit_vulkan_cmd_ensure_render_pass(command);
+    if(cubit_vulkan_cmd_state_reset)cubit_vulkan_cmd_state_reset(command);
     e->bind(command,VK_PIPELINE_BIND_POINT_GRAPHICS,e->pipeline);
     e->viewport(command,0,1,&viewport);e->scissor(command,0,1,&clip);
     e->constants(command,e->layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);

@@ -148,13 +148,15 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
       end loop;
       for I in BO_Slot loop
          if S.BOs (I).In_Use and then S.BOs (I).Owner_Tag = Tag then
-            if S.BOs (I).VRAM_Allocated then
+            if S.BOs (I).VRAM_Allocated and then S.BOs (I).Scanout_Slot = 0 then
                Free_VRAM_Range (S, S.BOs (I).VRAM_First, S.BOs (I).VRAM_Chunks);
             end if;
-            if S.Total_Charged >= S.BOs (I).Bytes then
-               S.Total_Charged := S.Total_Charged - S.BOs (I).Bytes;
-            else
-               S.Total_Charged := 0;
+            if S.BOs (I).Scanout_Slot = 0 then
+               if S.Total_Charged >= S.BOs (I).Bytes then
+                  S.Total_Charged := S.Total_Charged - S.BOs (I).Bytes;
+               else
+                  S.Total_Charged := 0;
+               end if;
             end if;
             if S.BO_Count > 0 then
                S.BO_Count := S.BO_Count - 1;
@@ -486,6 +488,7 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
            (if VRAM_OK
             then FQ.BO_Heap_VRAM_Offset + Unsigned_64 (VRAM_First) * VRAM_Chunk_Bytes
             else 0),
+         Scanout_Slot   => 0,
          Map_Count      => 0);
       S.Sessions (Sess).Charged_Bytes := S.Sessions (Sess).Charged_Bytes + Bytes;
       S.Total_Charged                 := S.Total_Charged + Bytes;
@@ -493,6 +496,75 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
       Slot_Idx := Free;
       Status   := Status_OK;
    end Create_BO;
+
+   procedure Create_Scanout_BO
+     (S             : in out Service_State;
+      Session_Tag   : Unsigned_64;
+      Scanout_Index : FQ.Buffer_Index;
+      Bytes         : Unsigned_64;
+      Slot_Idx      : out Natural;
+      Handle        : out Unsigned_32;
+      Status        : out Unsigned_64)
+   is
+      Sess : constant Natural := Find_Active_Session (S, Session_Tag);
+      Free : Natural := 0;
+   begin
+      Slot_Idx := 0;
+      Handle   := 0;
+      if Sess = 0 then
+         Status := Status_Denied;
+         return;
+      end if;
+      if not S.Info.Ready then
+         Status := Status_Unavailable;
+         return;
+      end if;
+      if Bytes = 0 or else Bytes mod Page_Bytes /= 0
+        or else Bytes > FQ.Slot_Stride_Bytes
+        or else Bytes > Max_BO_Bytes
+      then
+         Status := Status_Bad_Request;
+         return;
+      end if;
+      if S.BO_Count = Max_BOs then
+         Status := Status_Unavailable;
+         return;
+      end if;
+      for I in BO_Slot loop
+         if not S.BOs (I).In_Use then
+            Free := I;
+            exit;
+         end if;
+      end loop;
+      if Free = 0 then
+         Status := Status_Unavailable;
+         return;
+      end if;
+      if S.Next_BO_Handle = 0 then
+         S.Next_BO_Handle := 1;
+      end if;
+      Handle := S.Next_BO_Handle;
+      if S.Next_BO_Handle < Unsigned_32'Last then
+         S.Next_BO_Handle := S.Next_BO_Handle + 1;
+      else
+         S.Next_BO_Handle := 1;
+      end if;
+
+      S.BOs (Free) :=
+        (In_Use         => True,
+         Handle         => Handle,
+         Owner_Tag      => Session_Tag,
+         Bytes          => Bytes,
+         VRAM_Allocated => True,
+         VRAM_First     => 0,
+         VRAM_Chunks    => 0,
+         VRAM_Offset    => FQ.Slot_VRAM_Offset (Scanout_Index),
+         Scanout_Slot   => Natural (Scanout_Index) + 1,
+         Map_Count      => 0);
+      S.BO_Count := S.BO_Count + 1;
+      Slot_Idx   := Free;
+      Status     := Status_OK;
+   end Create_Scanout_BO;
 
    procedure Close_BO
      (S           : in out Service_State;
@@ -534,18 +606,20 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
                   end if;
                end if;
             end loop;
-            if S.BOs (I).VRAM_Allocated then
+            if S.BOs (I).VRAM_Allocated and then S.BOs (I).Scanout_Slot = 0 then
                Free_VRAM_Range (S, S.BOs (I).VRAM_First, S.BOs (I).VRAM_Chunks);
             end if;
-            if S.Sessions (Sess).Charged_Bytes >= S.BOs (I).Bytes then
-               S.Sessions (Sess).Charged_Bytes := S.Sessions (Sess).Charged_Bytes - S.BOs (I).Bytes;
-            else
-               S.Sessions (Sess).Charged_Bytes := 0;
-            end if;
-            if S.Total_Charged >= S.BOs (I).Bytes then
-               S.Total_Charged := S.Total_Charged - S.BOs (I).Bytes;
-            else
-               S.Total_Charged := 0;
+            if S.BOs (I).Scanout_Slot = 0 then
+               if S.Sessions (Sess).Charged_Bytes >= S.BOs (I).Bytes then
+                  S.Sessions (Sess).Charged_Bytes := S.Sessions (Sess).Charged_Bytes - S.BOs (I).Bytes;
+               else
+                  S.Sessions (Sess).Charged_Bytes := 0;
+               end if;
+               if S.Total_Charged >= S.BOs (I).Bytes then
+                  S.Total_Charged := S.Total_Charged - S.BOs (I).Bytes;
+               else
+                  S.Total_Charged := 0;
+               end if;
             end if;
             if S.BO_Count > 0 then
                S.BO_Count := S.BO_Count - 1;
@@ -590,6 +664,10 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
          if S.BOs (I).In_Use and then S.BOs (I).Owner_Tag = Session_Tag
            and then S.BOs (I).Handle = Handle
          then
+            if S.BOs (I).Scanout_Slot /= 0 then
+               Status := Status_Denied;
+               return;
+            end if;
             if Offset + Bytes > S.BOs (I).Bytes then
                Status := Status_Bad_Request;
                return;

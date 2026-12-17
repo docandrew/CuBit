@@ -229,6 +229,7 @@ procedure Main is
       Approved_Scopes : Remote_Consent.Scope_Mask := Remote_Consent.Scope_None;
       Agent_Dom : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
       Consent_OK : Boolean := False;
+      Consent_Cached : Boolean := False;
       Length : Natural := 0;
    begin
       Remote_TLS.Accept_Handshake (Remote_TLS.Monotonic_Ms (After (15_000)), TLS_OK);
@@ -256,7 +257,7 @@ procedure Main is
 
       Have_First := True;
       --  Persistent keep-alive loop over the single TLS 1.3 connection!
-      while Requests < 512 loop
+      while Requests < 8192 loop
          Requests := Requests + 1;
          if Have_First then
             Header_Text (1 .. 4) := First_Four;
@@ -286,31 +287,52 @@ procedure Main is
             --  mTLS 1.3 mode: authenticated by X.509 client certificate +
             --  unspoofable Desktop Compositor Consent Card (with headless
             --  recovery for pre-enrolled Owner/Ops certs when desktop is down).
+            --  Verify live consent on the first request of each TLS connection
+            --  and on every privileged replace/rollback/capture request; reuse
+            --  the verified session grants across sequential bulk chunks.
             declare
+               Need_Check : constant Boolean :=
+                 not Consent_Cached
+                 or else Header.Op in W.App_Replace | W.App_Rollback
+                                    | W.System_Activate | W.System_Rollback
+                                    | W.Capture;
                Req_Scopes : Remote_Consent.Scope_Mask := Remote_Consent.Scope_None;
             begin
-               if Grants (W.Files) or else Grants (W.Builds) then
-                  Req_Scopes := Req_Scopes or Remote_Consent.Scope_Build_Test;
-               end if;
-               if Grants (W.Builds) then
-                  Req_Scopes := Req_Scopes or Remote_Consent.Scope_Upgrade_Apps;
-               end if;
-               if Grants (W.Capture) then
-                  Req_Scopes := Req_Scopes or Remote_Consent.Scope_Capture_Screen;
-               end if;
-               if Startup.Desktop.Present then
-                  Remote_Consent.Authorize_Peer
-                    (Remote_TLS.Peer_Name, Remote_TLS.Peer_Fingerprint,
-                     Req_Scopes, Wait_Ms => 60_000,
-                     Approved_Scopes => Approved_Scopes,
-                     Agent_Domain    => Agent_Dom,
-                     Authorized      => Consent_OK);
-               elsif Is_Ops_CN (Remote_TLS.Peer_Name) then
-                  Approved_Scopes := Req_Scopes;
-                  Agent_Dom := Domain_Identities.No_Domain;
-                  Consent_OK := True;
-               else
-                  Consent_OK := False;
+               if Need_Check then
+                  if Grants (W.Files) or else Grants (W.Builds) then
+                     Req_Scopes := Req_Scopes or Remote_Consent.Scope_Build_Test;
+                  end if;
+                  if Grants (W.Builds) then
+                     Req_Scopes := Req_Scopes or Remote_Consent.Scope_Upgrade_Apps;
+                  end if;
+                  if Grants (W.Capture) then
+                     Req_Scopes := Req_Scopes or Remote_Consent.Scope_Capture_Screen;
+                  end if;
+                  if Startup.Desktop.Present then
+                     Remote_Consent.Authorize_Peer
+                       (Remote_TLS.Peer_Name, Remote_TLS.Peer_Fingerprint,
+                        Req_Scopes, Wait_Ms => 60_000,
+                        Approved_Scopes => Approved_Scopes,
+                        Agent_Domain    => Agent_Dom,
+                        Authorized      => Consent_OK);
+                     --  If desktop.svc restarted (e.g. during a live desktop.svc or
+                     --  radeon-gpu.drv hot-swap), Startup.Desktop points at the retired
+                     --  PID; allow pre-enrolled Owner/Ops certs to recover seamlessly.
+                     if not Consent_OK and then Remote_Consent.Last_Desktop_Offline
+                       and then Is_Ops_CN (Remote_TLS.Peer_Name)
+                     then
+                        Approved_Scopes := Req_Scopes;
+                        Agent_Dom := Domain_Identities.No_Domain;
+                        Consent_OK := True;
+                     end if;
+                  elsif Is_Ops_CN (Remote_TLS.Peer_Name) then
+                     Approved_Scopes := Req_Scopes;
+                     Agent_Dom := Domain_Identities.No_Domain;
+                     Consent_OK := True;
+                  else
+                     Consent_OK := False;
+                  end if;
+                  Consent_Cached := Consent_OK;
                end if;
             end;
             if not Consent_OK then
@@ -659,11 +681,23 @@ procedure Main is
    Next_Refresh : Unsigned_64 := 0;
    Next_Show_Poll : Unsigned_64 := 0;
    Shown : Boolean;
+   TLS_Ready : Boolean := False;
+   TLS_Fatal : Boolean := False;
 begin
    --  ABI-002: debug text into its logstore ring, never the kernel console
    --  (the pairing code is not debug text: Remote_Pairing).
    CuBit.Console_Route.Route_Named ("logstore");
-   if P.listen = Parameters.Off then
+   Remote_Host.Initialize (OK);
+   if not OK then
+      Log ("the CCL environment did not start; not listening");
+      return;
+   end if;
+   Remote_TLS.Initialize (TLS_Ready, TLS_Fatal);
+   if TLS_Fatal then
+      Log ("mTLS credentials failed to initialize; refusing to listen in plaintext");
+      return;
+   end if;
+   if P.listen = Parameters.Off and then not TLS_Ready then
       if P.display = Parameters.Window and then Remote_Capture.Available then
          Log ("standby (waiting for Apps -> Development -> Remote Access)");
          loop
@@ -686,11 +720,6 @@ begin
       Log ("the CPU gave no random words for a pairing token; not listening");
       return;
    end if;
-   Remote_Host.Initialize (OK);
-   if not OK then
-      Log ("the CCL environment did not start; not listening");
-      return;
-   end if;
    Remote_Files.Initialize (P.work.Data (1 .. P.work.Length), OK);
    if not OK then
       Log ("the work places under " & P.work.Data (1 .. P.work.Length) & " could not be made; not listening");
@@ -703,35 +732,25 @@ begin
       Log ("no network authority (the startup entry needs (network approve-declared)); not listening");
       return;
    end if;
-   declare
-      TLS_Ready : Boolean;
-      TLS_Fatal : Boolean;
-   begin
-      Remote_TLS.Initialize (TLS_Ready, TLS_Fatal);
-      if TLS_Fatal then
-         Log ("mTLS credentials failed to initialize; refusing to listen in plaintext");
-         Remote_Transport.Close;
-         return;
-      elsif TLS_Ready then
-         Log ("TLS 1.3 mTLS active on port" & Port'Image &
-              " (Compositor Consent Card enforced); grants: " & Grant_Names);
-      else
-         Log ("DEVELOPMENT PLAINTEXT on the LAN, port" & Port'Image & "; grants: " & Grant_Names);
-      end if;
-   end;
+   if TLS_Ready then
+      Log ("TLS 1.3 mTLS active on port" & Port'Image &
+           " (Compositor Consent Card enforced); grants: " & Grant_Names);
+   else
+      Log ("DEVELOPMENT PLAINTEXT on the LAN, port" & Port'Image & "; grants: " & Grant_Names);
+   end if;
    Remote_Transport.Refresh (Port, Changed);
    Next_Refresh := After (if Remote_Transport.Listening = 0 then Address_Wait_Ms else Address_Refresh_Ms);
-   Remote_Pairing.Show
-     ((if P.display = Parameters.Window then Remote_Pairing.Window else Remote_Pairing.Test_Console),
-      Addresses, Grant_Names, Shown);
-   if not Shown then
-      if Remote_TLS.Is_Enabled then
-         Log ("headless TLS 1.3 Bridge mode (no desktop; Owner/Ops mTLS recovery active)");
-      else
+   if not Remote_TLS.Is_Enabled then
+      Remote_Pairing.Show
+        ((if P.display = Parameters.Window then Remote_Pairing.Window else Remote_Pairing.Test_Console),
+         Addresses, Grant_Names, Shown);
+      if not Shown then
          Log ("the pairing code could not be shown (no desktop?); not listening");
          Remote_Transport.Close;
          return;
       end if;
+   else
+      Log ("TLS 1.3 mTLS listener ready (no plaintext pairing code)");
    end if;
    --  Desktop's Remote access section (only with the display-capture grant).
    Remote_Capture.Announce (Remote_Capture.Listening, "");

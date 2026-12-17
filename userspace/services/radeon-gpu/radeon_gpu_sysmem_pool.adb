@@ -32,6 +32,54 @@ package body Radeon_GPU_Sysmem_Pool with SPARK_Mode is
       Run_Start : Natural := 0;
       Run_Len   : Natural := 0;
       W_Idx     : Natural := 0;
+      procedure Find_Word_Aligned
+        (Step_Words : Positive;
+         Found      : out Boolean;
+         Found_Start : out Page_Index)
+        with Pre  => Step_Words in 1 | 8,
+             Post => (if Found then Found_Start <= Total_Pages - Count)
+      is
+         Full_Words : constant Natural := Count / 64;
+         Rem_Bits   : constant Natural := Count mod 64;
+         Rem_Mask   : constant Unsigned_64 :=
+           (if Rem_Bits = 0 then 0 else Shift_Left (Unsigned_64'(1), Rem_Bits) - 1);
+         Need_Words : constant Natural := Full_Words + (if Rem_Bits > 0 then 1 else 0);
+         Base_W     : Natural := 0;
+      begin
+         Found       := False;
+         Found_Start := 0;
+         if Need_Words > Bitmap_Words then
+            return;
+         end if;
+         while Base_W <= Bitmap_Words - Need_Words loop
+            pragma Loop_Invariant (Base_W <= Bitmap_Words - Need_Words);
+            declare
+               OK_Here : Boolean := True;
+            begin
+               for Off_W in 0 .. Full_Words - 1 loop
+                  if P.Used_Bits (Base_W + Off_W) /= 0 then
+                     OK_Here := False;
+                     exit;
+                  end if;
+               end loop;
+               if OK_Here and then Rem_Bits > 0 then
+                  if (P.Used_Bits (Base_W + Full_Words) and Rem_Mask) /= 0 then
+                     OK_Here := False;
+                  end if;
+               end if;
+               if OK_Here and then Base_W * 64 <= Total_Pages - Count then
+                  Found       := True;
+                  Found_Start := Base_W * 64;
+                  return;
+               end if;
+            end;
+            exit when Base_W > Bitmap_Words - Need_Words - Step_Words;
+            Base_W := Base_W + Step_Words;
+         end loop;
+      end Find_Word_Aligned;
+
+      Aligned_Found : Boolean := False;
+      Aligned_Start : Page_Index := 0;
    begin
       Start_Page := 0;
       First_Slab := 0;
@@ -42,50 +90,63 @@ package body Radeon_GPU_Sysmem_Pool with SPARK_Mode is
          return;
       end if;
 
-      --  Fast 64-page word scan: skip completely full 64-bit words in O(1),
-      --  and accumulate completely empty 64-bit words in O(1).
-      while W_Idx < Bitmap_Words loop
-         pragma Loop_Invariant (Run_Start <= W_Idx * 64);
-         pragma Loop_Invariant (Run_Len <= W_Idx * 64 - Run_Start);
-         pragma Loop_Invariant (Run_Len < Count);
-         declare
-            Word : constant Unsigned_64 := P.Used_Bits (W_Idx);
-         begin
-            if Word = 16#FFFF_FFFF_FFFF_FFFF# then
-               Run_Len   := 0;
-               Run_Start := (W_Idx + 1) * 64;
-            elsif Word = 0 then
-               if Run_Len = 0 then
-                  Run_Start := W_Idx * 64;
-               end if;
-               if 64 >= Count - Run_Len then
-                  Run_Len := Count;
-                  exit;
-               end if;
-               Run_Len := Run_Len + 64;
-            else
-               for Bit in 0 .. 63 loop
-                  pragma Loop_Invariant (Run_Start <= W_Idx * 64 + Bit);
-                  pragma Loop_Invariant (Run_Len <= W_Idx * 64 + Bit - Run_Start);
-                  pragma Loop_Invariant (Run_Len < Count);
-                  if (Word and Shift_Left (Unsigned_64'(1), Bit)) = 0 then
-                     if Run_Len = 0 then
-                        Run_Start := W_Idx * 64 + Bit;
-                     end if;
-                     Run_Len := Run_Len + 1;
-                     if Run_Len = Count then
-                        exit;
-                     end if;
-                  else
-                     Run_Len   := 0;
-                     Run_Start := W_Idx * 64 + Bit + 1;
+      --  Prefer 2 MiB slab alignment for >= 2 MiB BOs and 256 KiB alignment for
+      --  >= 256 KiB BOs so GMC 10.3.6 GPUVM can use BigK/2 MiB PTE fragments.
+      if Count >= Slab_Pages then
+         Find_Word_Aligned (8, Aligned_Found, Aligned_Start);
+      end if;
+      if not Aligned_Found and then Count >= 64 then
+         Find_Word_Aligned (1, Aligned_Found, Aligned_Start);
+      end if;
+      if Aligned_Found then
+         Run_Start := Aligned_Start;
+         Run_Len   := Count;
+      else
+         --  Fast 64-page word scan: skip completely full 64-bit words in O(1),
+         --  and accumulate completely empty 64-bit words in O(1).
+         while W_Idx < Bitmap_Words loop
+            pragma Loop_Invariant (Run_Start <= W_Idx * 64);
+            pragma Loop_Invariant (Run_Len <= W_Idx * 64 - Run_Start);
+            pragma Loop_Invariant (Run_Len < Count);
+            declare
+               Word : constant Unsigned_64 := P.Used_Bits (W_Idx);
+            begin
+               if Word = 16#FFFF_FFFF_FFFF_FFFF# then
+                  Run_Len   := 0;
+                  Run_Start := (W_Idx + 1) * 64;
+               elsif Word = 0 then
+                  if Run_Len = 0 then
+                     Run_Start := W_Idx * 64;
                   end if;
-               end loop;
-               exit when Run_Len = Count;
-            end if;
-         end;
-         W_Idx := W_Idx + 1;
-      end loop;
+                  if 64 >= Count - Run_Len then
+                     Run_Len := Count;
+                     exit;
+                  end if;
+                  Run_Len := Run_Len + 64;
+               else
+                  for Bit in 0 .. 63 loop
+                     pragma Loop_Invariant (Run_Start <= W_Idx * 64 + Bit);
+                     pragma Loop_Invariant (Run_Len <= W_Idx * 64 + Bit - Run_Start);
+                     pragma Loop_Invariant (Run_Len < Count);
+                     if (Word and Shift_Left (Unsigned_64'(1), Bit)) = 0 then
+                        if Run_Len = 0 then
+                           Run_Start := W_Idx * 64 + Bit;
+                        end if;
+                        Run_Len := Run_Len + 1;
+                        if Run_Len = Count then
+                           exit;
+                        end if;
+                     else
+                        Run_Len   := 0;
+                        Run_Start := W_Idx * 64 + Bit + 1;
+                     end if;
+                  end loop;
+                  exit when Run_Len = Count;
+               end if;
+            end;
+            W_Idx := W_Idx + 1;
+         end loop;
+      end if;
 
       if Run_Len < Count or else Run_Start > Total_Pages - Count then
          return;

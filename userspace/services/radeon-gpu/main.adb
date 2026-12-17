@@ -136,17 +136,19 @@ procedure Main is
    Half_Word  : constant Unsigned_64 := 2 ** 32;
 
    --  CuBit native GPU scanout IPC opcodes (matching display.svc & intel-gpu).
-   OP_GPU_Clear           : constant Unsigned_32 := 16#0A03#;
-   OP_GPU_Get_Status      : constant Unsigned_32 := 16#0A04#;
-   OP_GPU_Map_Framebuffer : constant Unsigned_32 := 16#0A05#;
-   OP_GPU_Present_Buffer  : constant Unsigned_32 := 16#0A07#;
+   OP_GPU_Clear             : constant Unsigned_32 := 16#0A03#;
+   OP_GPU_Get_Status        : constant Unsigned_32 := 16#0A04#;
+   OP_GPU_Map_Framebuffer   : constant Unsigned_32 := 16#0A05#;
+   OP_GPU_Present_Buffer    : constant Unsigned_32 := 16#0A07#;
+   OP_GPU_Get_Scanout_Token : constant Unsigned_32 := 16#0A0E#;
 
-   GPU_Status_OK          : constant Unsigned_64 := 0;
-   GPU_Error_Bad_State    : constant Unsigned_64 := 3;
-   GPU_Error_Unsupported  : constant Unsigned_64 := 5;
-   GPU_Status_Superseded  : constant Unsigned_64 := 6;
-   GPU_Status_Stalled     : constant Unsigned_64 := 7;
-   Map_Forwardable        : constant Unsigned_64 := 1;
+   GPU_Status_OK            : constant Unsigned_64 := 0;
+   GPU_Error_Bad_State      : constant Unsigned_64 := 3;
+   GPU_Error_Unsupported    : constant Unsigned_64 := 5;
+   GPU_Status_Superseded    : constant Unsigned_64 := 6;
+   GPU_Status_Stalled       : constant Unsigned_64 := 7;
+   Map_Forwardable          : constant Unsigned_64 := 1;
+   GPU_Present_Zero_Copy    : constant Unsigned_64 := 1;
 
    DRIVER_GPU             : constant Unsigned_64 := 17;
 
@@ -239,6 +241,16 @@ procedure Main is
    Scanout_SDMA_Subwin : Boolean         := False;
    Scanout_ZC_Tried    : Boolean         := False;
    FreeSync_Active     : Boolean         := False;
+   --  Zero-copy Vulkan VRAM scanout authorization & per-slot binding state.
+   Scanout_Secret_Lo   : Unsigned_64     := 0;
+   Scanout_Secret_Hi   : Unsigned_64     := 0;
+   Scanout_Secret_Gen  : Unsigned_64     := 0;
+   Scanout_ZC_Session  : Natural         := 0;
+   Scanout_ZC_Bound    : array (FQ.Buffer_Index) of Boolean := [others => False];
+   Scanout_ZC_Tiled    : array (FQ.Buffer_Index) of Boolean := [others => False];
+   Scanout_ZC_Used     : array (FQ.Buffer_Index) of Boolean := [others => False];
+   Active_Scanout_Tiled : Boolean        := False;
+   Zero_Copy_Flips     : Unsigned_64     := 0;
    Scanout_Start_Page : array (FQ.Buffer_Index) of SP.Page_Index := [others => 0];
    Scanout_Page_Cnt   : array (FQ.Buffer_Index) of Natural := [others => 0];
    Screen_Width  : Positive        := 1;
@@ -320,24 +332,53 @@ procedure Main is
    Mode_Plans         : array (1 .. Mode_Cap) of MS.Mode_Plan;
    Live_Mode_Idx      : Natural := 0;
    Live_Clock_10kHz   : Natural := 0;
+   Active_ODM_Segments : MS.ODM_Count := 1;
+   Active_Transport    : MS.Link_Transport := MS.HDMI_TMDS;
+   FRL_TB_Pkt_Reset    : Unsigned_32 := 0;
+   FRL_AVI_VIC         : Unsigned_8  := 0;
+   Cursor_Shown_Pipe1  : Boolean := False;
+   Cursor_Last_X       : Integer := 0;
+   Cursor_Last_Y       : Integer := 0;
+   Cursor_Last_Enable  : Boolean := False;
    Modeset_State      : MS.Modeset_Tracker;
 
    type Link_Snapshot is record
-      Valid             : Boolean     := False;
-      Pipe              : Regs.Pipe_Index := 0;
-      PixClk_10kHz      : Unsigned_32 := 0;
-      High_Rate         : Boolean     := False;
-      DIG0_FE_Cntl      : Unsigned_32 := 0;
-      DIG0_BE_Cntl      : Unsigned_32 := 0;
-      DIG0_Clk_Pattern  : Unsigned_32 := 0;
-      HDMI0_Control     : Unsigned_32 := 0;
-      HDMI0_VBI_Cntl    : Unsigned_32 := 0;
-      HDMI0_GC          : Unsigned_32 := 0;
-      OTG0_Pix_Rate     : Unsigned_32 := 0;
-      PHYPLLA_Resync    : Unsigned_32 := 0;
-      SCDC_Valid        : Boolean     := False;
-      SCDC_TMDS_Config  : Unsigned_8  := 0;
-      SCDC_Config_1     : Unsigned_8  := 0;
+      Valid              : Boolean         := False;
+      Pipe               : Regs.Pipe_Index := 0;
+      Transport          : MS.Link_Transport := MS.HDMI_TMDS;
+      ODM_Segments       : MS.ODM_Count    := 1;
+      PixClk_10kHz       : Unsigned_32     := 0;
+      High_Rate          : Boolean         := False;
+      DIG0_FE_Cntl       : Unsigned_32     := 0;
+      DIG0_BE_Cntl       : Unsigned_32     := 0;
+      DIG0_Clk_Pattern   : Unsigned_32     := 0;
+      HDMI0_Control      : Unsigned_32     := 0;
+      HDMI0_VBI_Cntl     : Unsigned_32     := 0;
+      HDMI0_GC           : Unsigned_32     := 0;
+      DIO_LinkA_Cntl     : Unsigned_32     := 0;
+      OTG0_Pix_Rate      : Unsigned_32     := 0;
+      PHYPLLA_Resync     : Unsigned_32     := 0;
+      HDMICHARCLK0_Cntl  : Unsigned_32     := 0;
+      HDMISTREAMCLK_Cntl : Unsigned_32     := 0;
+      PHYASYMCLK_Cntl    : Unsigned_32     := 0;
+      ODM_Data_Src       : Unsigned_32     := 0;
+      ODM_Width          : Unsigned_32     := 0;
+      ODM_Mem_Cfg        : Unsigned_32     := 0;
+      ODM_Mem_Pwr        : Unsigned_32     := 0;
+      ODM_Mem_Pwr3       : Unsigned_32     := 0;
+      OTG0_Control       : Unsigned_32     := 0;
+      OTG_H_Timing_Cntl  : Unsigned_32     := 0;
+      DSCL0_Recout_Size  : Unsigned_32     := 0;
+      DSCL0_MPC_Size     : Unsigned_32     := 0;
+      OPPBUF0_Cntl       : Unsigned_32     := 0;
+      DET0_Cntl          : Unsigned_32     := 0;
+      DET1_Cntl          : Unsigned_32     := 0;
+      DRAM_State_Cntl    : Unsigned_32     := 0;
+      HUBP0_Cntl         : Unsigned_32     := 0;
+      MPC_OUT0_Mux       : Unsigned_32     := 0;
+      SCDC_Valid         : Boolean         := False;
+      SCDC_TMDS_Config   : Unsigned_8      := 0;
+      SCDC_Config_1      : Unsigned_8      := 0;
    end record;
 
    DMCUB_Inbox1       : DMC.Inbox1_Ring;
@@ -385,10 +426,13 @@ procedure Main is
    WB_Off_KIQ_WPTR    : constant Unsigned_64 := 512;
    WB_Off_KIQ_Fence   : constant Unsigned_64 := 576;
 
-   --  3D Render Service state (0x0A20..0x0A32 + CuBit.GPU_Queues).
+   --  3D Render Service state (0x0A20..0x0A33 + CuBit.GPU_Queues).
    Render_Svc         : RS.Service_State;
    Render_Ctrl_Armed  : Boolean := False;
+   Last_Ctrl_Poll_Ms  : Unsigned_64 := 0;
+   SMU_Max_Set        : Boolean := False;
    Sysmem             : SP.Pool_State;
+   Legacy_VRAM_BOs    : Natural := 0;
    BO_Mem             : array (RS.BO_Slot) of MO.Memory := [others => MO.No_Memory];
    BO_VA              : array (RS.BO_Slot) of Unsigned_64 := [others => 0];
    BO_Sysmem          : array (RS.BO_Slot) of Boolean := [others => False];
@@ -415,14 +459,32 @@ procedure Main is
    end record;
 
    Queue_Links        : array (RS.Session_Slot) of Session_Queue_Link;
+   Queue_Wake_Epoch   : Unsigned_32 := 0;
    Wake_Owed          : Boolean := False;
    Wake_Reply         : H.Reply := H.No_Reply;
    Wake_Session       : Natural := 0;
    Wake_Context       : GQ.Context_Index := 0;
    Wake_Target        : Unsigned_64 := 0;
 
-   --  Non-blocking in-flight GC 10.3.6 GFX IB state (completed via CP EOP
-   --  IH 5.2.1 MSI IRQ without busy-spinning or stalling cursor/flips).
+   --  Pipelined non-blocking in-flight GC 10.3.6 GFX IB burst FIFO (completed
+   --  via CP EOP IH 5.2.1 MSI IRQ without busy-spinning or stalling cursor/flips).
+   --  Each FIFO entry chains up to Max_Burst_IBs consecutive IBs from the same
+   --  session/context (e.g. RADV preamble_cs + main_cs) into ONE 256-dword ring
+   --  commit and ONE EOP interrupt, eliminating inter-IB CPU/IRQ bubbles.
+   Max_GFX_In_Flight  : constant := 8;
+   Max_Burst_IBs      : constant := 8;
+   subtype GFX_Flight_Index is Natural range 0 .. Max_GFX_In_Flight - 1;
+   subtype Burst_Item_Index is Positive range 1 .. Max_Burst_IBs;
+
+   type GFX_Burst_Item is record
+      BO_Idx      : RS.BO_Slot := 1;
+      GPU_VA      : Unsigned_64 := 0;
+      Batch_Bytes : Unsigned_64 := 0;
+      Signal_Val  : Unsigned_64 := 0;
+      Sub_Tag     : GQ.Queues.Token := 0;
+   end record;
+   type GFX_Burst_Array is array (Burst_Item_Index) of GFX_Burst_Item;
+
    type In_Flight_GFX_State is record
       Active         : Boolean := False;
       Orphaned       : Boolean := False;
@@ -430,18 +492,25 @@ procedure Main is
       Ctx            : GQ.Context_Index := 0;
       VMID           : VM.User_VMID := 1;
       Tag            : Unsigned_64 := 0;
-      GPU_VA         : Unsigned_64 := 0;
-      Batch_Bytes    : Unsigned_64 := 0;
-      Signal_Val     : Unsigned_64 := 0;
-      Sub_Tag        : GQ.Queues.Token := 0;
+      Item_Count     : Natural range 0 .. Max_Burst_IBs := 0;
+      Items          : GFX_Burst_Array := [others => <>];
       Doorbell_W     : Unsigned_64 := 0;
       Fence_Val      : Unsigned_64 := 0;
+      Submitted_Us   : Unsigned_64 := 0;
       Deadline_Ms    : Unsigned_64 := 0;
       Defer_Readback : Boolean := False;
       Post_To_Queue  : Boolean := True;
-      Last_Done_OK   : Boolean := False;
    end record;
-   In_Flight_GFX : In_Flight_GFX_State := (others => <>);
+
+   GFX_Flights        : array (GFX_Flight_Index) of In_Flight_GFX_State := [others => <>];
+   GFX_Flight_Head    : GFX_Flight_Index := 0;
+   GFX_Flight_Tail    : GFX_Flight_Index := 0;
+   GFX_Flight_Count   : Natural range 0 .. Max_GFX_In_Flight := 0;
+   GFX_Last_Done_OK   : Boolean := False;
+   GFX_Win_Count      : Unsigned_64 := 0;
+   GFX_Win_Total_Us   : Unsigned_64 := 0;
+   GFX_Win_Max_Us     : Unsigned_64 := 0;
+   Last_IH_Saw_MSI    : Boolean := False;
 
    ---------------------------------------------------------------------------
    --  DCN 3.1.5 pipe register readout & programming helpers
@@ -499,8 +568,13 @@ procedure Main is
      ((MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_FLIP_CONTROL))
        and Regs.FLIP_PENDING_Bit) /= 0);
 
-   --  Arm an atomic VSync primary surface flip on Active_Pipe to MC_Addr.
-   procedure Arm_HUBP_Flip (Pipe : Regs.Pipe_Index; MC_Addr : Unsigned_64) is
+   --  Arm an atomic VSync primary surface flip on Pipe (and Pipe 1 under ODM 2:1),
+   --  switching HUBP tiling atomically between LINEAR and SW_64KB_R_X when needed.
+   procedure Arm_HUBP_Flip
+     (Pipe    : Regs.Pipe_Index;
+      MC_Addr : Unsigned_64;
+      Tiled   : Boolean := False)
+   is
       Flip_Ctl_Reg : constant Unsigned_32 := Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_FLIP_CONTROL);
       Addr_Hi_Reg  : constant Unsigned_32 := Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_PRIMARY_SURF_ADDR_HI);
       Addr_Lo_Reg  : constant Unsigned_32 := Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_PRIMARY_SURF_ADDR);
@@ -509,13 +583,66 @@ procedure Main is
       Unlocked     : constant Unsigned_32 :=
         Ctl and not (Regs.FLIP_UPDATE_LOCK_Bit or 16#0000_0002#);
       Locked       : constant Unsigned_32 := Unlocked or Regs.FLIP_UPDATE_LOCK_Bit;
+      Addr_Hi      : constant Unsigned_32 := Unsigned_32 (Shift_Right (MC_Addr, 32) and 16#FFFF#);
+      Addr_Lo      : constant Unsigned_32 := Unsigned_32 (MC_Addr and 16#FFFF_FFFF#);
+      Need_Tile_Upd : constant Boolean := (Tiled /= Active_Scanout_Tiled);
+
+      procedure Write_Pipe_Tiling (P : Regs.Pipe_Index) is
+         Req_Reg : constant Unsigned_32 := Regs.HUBP_Reg (P, VM.HUBP0_DCHUBP_REQ_SIZE_CONFIG);
+         Req_Val : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, Req_Reg);
+         Swath   : constant Unsigned_32 :=
+           (if Tiled then Regs.HUBP_Swath_Height_64KB_R_X else Regs.HUBP_Swath_Height_Linear);
+      begin
+         MMIO.Write_Reg
+           (DMU_Base_2, Regs.HUBP_Reg (P, Regs.HUBP0_DCSURF_ADDR_CONFIG),
+            (if Tiled then Regs.HUBP_Addr_Config_GFX1036 else Regs.HUBP_Addr_Config_Linear));
+         MMIO.Write_Reg
+           (DMU_Base_2, Regs.HUBP_Reg (P, Regs.HUBP0_DCSURF_TILING_CONFIG),
+            (if Tiled then Regs.HUBP_Tiling_64KB_R_X else Regs.HUBP_Tiling_Linear));
+         MMIO.Write_Reg
+           (DMU_Base_2, Req_Reg, (Req_Val and not Regs.HUBP_Swath_Height_Mask) or Swath);
+      end Write_Pipe_Tiling;
    begin
-      MMIO.Write_Reg (DMU_Base_2, Flip_Ctl_Reg, Locked);
-      MMIO.Write_Reg (DMU_Base_2, Addr_Hi_Reg,
-                      Unsigned_32 (Shift_Right (MC_Addr, 32) and 16#FFFF#));
-      MMIO.Write_Reg (DMU_Base_2, Addr_Lo_Reg,
-                      Unsigned_32 (MC_Addr and 16#FFFF_FFFF#));
-      MMIO.Write_Reg (DMU_Base_2, Flip_Ctl_Reg, Unlocked);
+      if Active_ODM_Segments = 2 and then Pipe = 0 then
+         declare
+            Lock_Reg      : constant Unsigned_32 := Regs.OTG_Reg (0, MS.Reg_OTG0_MASTER_UPDATE_LOCK);
+            Flip_Ctl_Reg1 : constant Unsigned_32 := Regs.HUBP_Reg (1, Regs.HUBPREQ0_FLIP_CONTROL);
+            Addr_Hi_Reg1  : constant Unsigned_32 := Regs.HUBP_Reg (1, Regs.HUBPREQ0_PRIMARY_SURF_ADDR_HI);
+            Addr_Lo_Reg1  : constant Unsigned_32 := Regs.HUBP_Reg (1, Regs.HUBPREQ0_PRIMARY_SURF_ADDR);
+            Ctl1          : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, Flip_Ctl_Reg1);
+            Unlocked1     : constant Unsigned_32 :=
+              Ctl1 and not (Regs.FLIP_UPDATE_LOCK_Bit or 16#0000_0002#);
+            Locked1       : constant Unsigned_32 := Unlocked1 or Regs.FLIP_UPDATE_LOCK_Bit;
+         begin
+            MMIO.Write_Reg (DMU_Base_2, Lock_Reg, MS.OTG_LOCK_BIT);
+            MMIO.Write_Reg (DMU_Base_2, Flip_Ctl_Reg, Locked);
+            MMIO.Write_Reg (DMU_Base_2, Flip_Ctl_Reg1, Locked1);
+            if Need_Tile_Upd then
+               Write_Pipe_Tiling (0);
+               Write_Pipe_Tiling (1);
+            end if;
+            MMIO.Write_Reg (DMU_Base_2, Addr_Hi_Reg, Addr_Hi);
+            MMIO.Write_Reg (DMU_Base_2, Addr_Lo_Reg, Addr_Lo);
+            MMIO.Write_Reg (DMU_Base_2, Addr_Hi_Reg1, Addr_Hi);
+            MMIO.Write_Reg (DMU_Base_2, Addr_Lo_Reg1, Addr_Lo);
+            MMIO.Write_Reg (DMU_Base_2, Flip_Ctl_Reg, Unlocked);
+            MMIO.Write_Reg (DMU_Base_2, Flip_Ctl_Reg1, Unlocked1);
+            MMIO.Write_Reg (DMU_Base_2, Lock_Reg, 0);
+         end;
+      else
+         MMIO.Write_Reg (DMU_Base_2, Flip_Ctl_Reg, Locked);
+         if Need_Tile_Upd then
+            Write_Pipe_Tiling (Pipe);
+         end if;
+         MMIO.Write_Reg (DMU_Base_2, Addr_Hi_Reg, Addr_Hi);
+         MMIO.Write_Reg (DMU_Base_2, Addr_Lo_Reg, Addr_Lo);
+         MMIO.Write_Reg (DMU_Base_2, Flip_Ctl_Reg, Unlocked);
+      end if;
+      if Need_Tile_Upd then
+         Active_Scanout_Tiled := Tiled;
+         Log ("radeon-gpu: DCN HUBP scanout tiling -> " &
+              (if Tiled then "SW_64KB_R_X (tiled)" else "LINEAR"));
+      end if;
    end Arm_HUBP_Flip;
 
    procedure Ack_DCN_Flip_Interrupt (Pipe : Regs.Pipe_Index) is
@@ -535,43 +662,112 @@ procedure Main is
    ---------------------------------------------------------------------------
    --  Hardware cursor helpers (DCN 3.1.5 HUBP + DPP CNVC, 256x256 ARGB8888)
    ---------------------------------------------------------------------------
-   procedure Program_Cursor_Attributes is
+   procedure Program_Cursor_Attributes_On_Pipe (Pipe : Regs.Pipe_Index) is
       MC_Addr : constant Unsigned_64 := FQ.Cursor_MC_Address (FB_MC_Base);
    begin
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_SURFACE_ADDR_HI),
+      --  Ensure the pipe's cursor CROB SRAM is powered on (especially Pipe 1
+      --  when ODM 2:1 combine powers up a pipe UEFI GOP left idle).
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.CURSOR0_0_MEM_PWR_CTRL), 0);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.CURSOR0_0_SURFACE_ADDR_HI),
                       Unsigned_32 (Shift_Right (MC_Addr, 32) and 16#FFFF#));
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_SURFACE_ADDR),
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.CURSOR0_0_SURFACE_ADDR),
                       Unsigned_32 (MC_Addr and 16#FFFF_FFFF#));
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_SIZE),
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.CURSOR0_0_SIZE),
                       Regs.Cursor_Size_Word);
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.HUBPREQ0_CURSOR_SETTINGS),
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_CURSOR_SETTINGS),
                       Regs.Cursor_Settings_Word);
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_CONTROL),
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.CURSOR0_0_CONTROL),
                       Regs.Encode_HUBP_Cursor_Control (Enable => False));
-      MMIO.Write_Reg (DMU_Base_2, Regs.CNVC_Cur_Reg (Active_Pipe),
+      MMIO.Write_Reg (DMU_Base_2, Regs.CNVC_Cur_Reg (Pipe),
                       Regs.Encode_CNVC_Cursor_Control (Enable => False));
+   end Program_Cursor_Attributes_On_Pipe;
+
+   procedure Program_Cursor_Attributes is
+   begin
+      Program_Cursor_Attributes_On_Pipe (Active_Pipe);
    end Program_Cursor_Attributes;
 
    procedure Set_Cursor_Position (X, Y : Integer; Enable : Boolean) is
-      Calc : constant Regs.Cursor_Regs :=
-        (if Enable then Regs.Compute_Cursor_Regs (X, Y, Screen_Width, Screen_Height)
-         else (Visible => False, others => 0));
    begin
+      Cursor_Last_X      := X;
+      Cursor_Last_Y      := Y;
+      Cursor_Last_Enable := Enable;
       if not Cursor_Ready then
          return;
       end if;
-      if Calc.Visible then
-         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_POSITION), Calc.Pos_Word);
-         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_HOT_SPOT), Calc.Hot_Word);
-         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_DST_OFFSET), Calc.Dst_Word);
+
+      if Active_ODM_Segments = 2 and then Active_Pipe = 0 and then Screen_Width >= 2 then
+         declare
+            Half_W  : constant Positive := Screen_Width / 2;
+            Right_W : constant Positive := Screen_Width - Half_W;
+            Pix_kHz : constant Positive :=
+              (if Live_Clock_10kHz > 0 and then Live_Clock_10kHz <= 400_000
+               then Live_Clock_10kHz * 10
+               else 1_188_000);
+            C0      : constant Regs.Cursor_Regs :=
+              (if Enable then Regs.Compute_Cursor_Regs_For_Viewport
+                                (X, Y, Viewport_X => 0, Viewport_W => Half_W,
+                                 Screen_Height => Screen_Height, Pixel_Clk_kHz => Pix_kHz)
+               else (Visible => False, others => 0));
+            C1      : constant Regs.Cursor_Regs :=
+              (if Enable then Regs.Compute_Cursor_Regs_For_Viewport
+                                (X, Y, Viewport_X => Half_W, Viewport_W => Right_W,
+                                 Screen_Height => Screen_Height, Pixel_Clk_kHz => Pix_kHz)
+               else (Visible => False, others => 0));
+         begin
+            if C0.Visible then
+               MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.CURSOR0_0_POSITION), C0.Pos_Word);
+               MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.CURSOR0_0_HOT_SPOT), C0.Hot_Word);
+               MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.CURSOR0_0_DST_OFFSET), C0.Dst_Word);
+            end if;
+            if C0.Visible /= Cursor_Shown then
+               MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.CURSOR0_0_CONTROL),
+                               Regs.Encode_HUBP_Cursor_Control (Enable => C0.Visible));
+               MMIO.Write_Reg (DMU_Base_2, Regs.CNVC_Cur_Reg (0),
+                               Regs.Encode_CNVC_Cursor_Control (Enable => C0.Visible));
+               Cursor_Shown := C0.Visible;
+            end if;
+
+            if C1.Visible then
+               MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.CURSOR0_0_POSITION), C1.Pos_Word);
+               MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.CURSOR0_0_HOT_SPOT), C1.Hot_Word);
+               MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.CURSOR0_0_DST_OFFSET), C1.Dst_Word);
+            end if;
+            if C1.Visible /= Cursor_Shown_Pipe1 then
+               MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.CURSOR0_0_CONTROL),
+                               Regs.Encode_HUBP_Cursor_Control (Enable => C1.Visible));
+               MMIO.Write_Reg (DMU_Base_2, Regs.CNVC_Cur_Reg (1),
+                               Regs.Encode_CNVC_Cursor_Control (Enable => C1.Visible));
+               Cursor_Shown_Pipe1 := C1.Visible;
+            end if;
+         end;
+         return;
       end if;
-      if Calc.Visible /= Cursor_Shown then
-         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_CONTROL),
-                         Regs.Encode_HUBP_Cursor_Control (Enable => Calc.Visible));
-         MMIO.Write_Reg (DMU_Base_2, Regs.CNVC_Cur_Reg (Active_Pipe),
-                         Regs.Encode_CNVC_Cursor_Control (Enable => Calc.Visible));
-         Cursor_Shown := Calc.Visible;
-      end if;
+
+      declare
+         Pix_kHz : constant Positive :=
+           (if Live_Clock_10kHz > 0 and then Live_Clock_10kHz <= 400_000
+            then Live_Clock_10kHz * 10
+            else 297_000);
+         Calc    : constant Regs.Cursor_Regs :=
+           (if Enable then Regs.Compute_Cursor_Regs_For_Viewport
+                             (X, Y, Viewport_X => 0, Viewport_W => Screen_Width,
+                              Screen_Height => Screen_Height, Pixel_Clk_kHz => Pix_kHz)
+            else (Visible => False, others => 0));
+      begin
+         if Calc.Visible then
+            MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_POSITION), Calc.Pos_Word);
+            MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_HOT_SPOT), Calc.Hot_Word);
+            MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_DST_OFFSET), Calc.Dst_Word);
+         end if;
+         if Calc.Visible /= Cursor_Shown then
+            MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.CURSOR0_0_CONTROL),
+                            Regs.Encode_HUBP_Cursor_Control (Enable => Calc.Visible));
+            MMIO.Write_Reg (DMU_Base_2, Regs.CNVC_Cur_Reg (Active_Pipe),
+                            Regs.Encode_CNVC_Cursor_Control (Enable => Calc.Visible));
+            Cursor_Shown := Calc.Visible;
+         end if;
+      end;
    end Set_Cursor_Position;
 
    ---------------------------------------------------------------------------
@@ -784,12 +980,18 @@ procedure Main is
       end loop;
 
       if Pipe_Found then
+         Active_Scanout_Tiled :=
+           (MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.HUBP0_DCSURF_TILING_CONFIG))
+            and 16#1F#) /= 0;
          Log ("radeon-gpu: [stage 2] SELECTED firmware pipe " & Img (Active_Pipe) &
               " " & Img (Screen_Width) & "x" & Img (Screen_Height) &
               " pitch=" & Img (Screen_Pitch) &
               " frame_bytes=" & Img64 (Frame_Bytes) &
               " fb_mc_base=" & Hex (FB_MC_Base) &
-              " gop_vram_off=" & Hex (GOP_MC - FB_MC_Base));
+              " gop_vram_off=" & Hex (GOP_MC - FB_MC_Base) &
+              " addr_cfg=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, 16#05E6#))), 8) &
+              " tile_cfg=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, 16#05E7#))), 8) &
+              " req_sz=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, VM.HUBP0_DCHUBP_REQ_SIZE_CONFIG))), 8));
       else
          Log ("radeon-gpu: [stage 2] no active DCN 3.1.5 firmware pipe found; retaining UEFI GOP",
               CuBit.Log_Records.Warning);
@@ -920,6 +1122,33 @@ procedure Main is
            " (PCI MSI enable deferred to devmgr loop)");
    end Init_Stage_3_IH_And_MSI;
 
+   procedure Rotate_Scanout_Secret is
+      function Mix64 (X : Unsigned_64) return Unsigned_64 is
+         Z : Unsigned_64 := X + 16#9E37_79B9_7F4A_7C15#;
+      begin
+         Z := (Z xor Shift_Right (Z, 30)) * 16#BF58_476D_1CE4_E5B9#;
+         Z := (Z xor Shift_Right (Z, 27)) * 16#94D0_49BB_1331_11EB#;
+         return Z xor Shift_Right (Z, 31);
+      end Mix64;
+      Seed : Unsigned_64;
+   begin
+      Scanout_Secret_Gen := Scanout_Secret_Gen + 1;
+      Seed := Now_Us xor FB_MC_Base xor FB_VRAM_Offset xor Shift_Left (Scanout_Secret_Gen, 32)
+              xor Unsigned_64 (Screen_Width) xor Shift_Left (Unsigned_64 (Screen_Height), 16);
+      Scanout_Secret_Lo := Mix64 (Seed);
+      Scanout_Secret_Hi := Mix64 (Scanout_Secret_Lo xor 16#D1B5_4A32_D192_ED03#);
+      if Scanout_Secret_Lo = 0 then
+         Scanout_Secret_Lo := 16#517C_C1B7_2722_0A95#;
+      end if;
+      if Scanout_Secret_Hi = 0 then
+         Scanout_Secret_Hi := 16#2545_F491_4F6C_DD1D#;
+      end if;
+      Scanout_ZC_Session := 0;
+      Scanout_ZC_Bound   := [others => False];
+      Scanout_ZC_Tiled   := [others => False];
+      Scanout_ZC_Used    := [others => False];
+   end Rotate_Scanout_Secret;
+
    procedure Init_Stage_4_Scanout_And_Cursor is
       All_Buffers_OK : Boolean := True;
       Mapped_Addr    : System.Address;
@@ -971,6 +1200,7 @@ procedure Main is
             Slot_Dirty_Y1 (I) := Screen_Height - 1;
          end loop;
          FQ.Activate (Flip_State);
+         Rotate_Scanout_Secret;
          Log ("radeon-gpu: [stage 4] triple-buffered DCN 3.1.5 takeover READY on pipe " &
               Img (Active_Pipe) & " (" & Img (Screen_Width) & "x" & Img (Screen_Height) & ")");
       end if;
@@ -1032,10 +1262,20 @@ procedure Main is
       MMIO.Write_Reg (0, DDC.DDC_Setup_Reg (DMU_Base_2, Engine),
                       DDC.Encode_DDC_Setup (Enable => True));
 
-      --  Reset SW status and select DDC engine + transaction count.
-      MMIO.Write_Reg (0, Ctrl_Reg,
-                      DDC.Encode_I2C_Control (Engine, Plan.Tx_Count, Go => False,
-                                              SW_Status_Reset => True));
+      --  Reset SW status (and pulse I2C soft-reset if controller was left stuck
+      --  after a hot-unplug mid-transaction) and select DDC engine + count.
+      if DDC.Decode_SW_Status (MMIO.Read_Reg (0, Stat_Reg)) = DDC.Busy then
+         MMIO.Write_Reg (0, Ctrl_Reg,
+                         DDC.Encode_I2C_Control (Engine, Plan.Tx_Count, Go => False,
+                                                 Soft_Reset => True, SW_Status_Reset => True));
+         MMIO.Write_Reg (0, Ctrl_Reg,
+                         DDC.Encode_I2C_Control (Engine, Plan.Tx_Count, Go => False,
+                                                 Soft_Reset => False, SW_Status_Reset => True));
+      else
+         MMIO.Write_Reg (0, Ctrl_Reg,
+                         DDC.Encode_I2C_Control (Engine, Plan.Tx_Count, Go => False,
+                                                 SW_Status_Reset => True));
+      end if;
 
       for T in 0 .. Plan.Tx_Count - 1 loop
          MMIO.Write_Reg (0, DDC.Transaction_Reg (DMU_Base_2, T), Plan.Transactions (T));
@@ -1146,30 +1386,46 @@ procedure Main is
       Live_Clock_10kHz := 0;
 
       --  Prefer the DDC engine whose corresponding HPD pin reports Connected,
-      --  then scan remaining DDC1..DDC5 engines as fallback.
-      for Pass in 0 .. 1 loop
-         exit when Found_Engine;
-         for E in DDC.DDC_Index loop
-            declare
-               HPD_Stat  : constant Unsigned_32 :=
-                 MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, E));
-               Connected : constant Boolean := DDC.HPD_Connected (HPD_Stat);
-               Candidate : Cat.Block;
-            begin
-               if (Pass = 0 and then Connected) or else (Pass = 1 and then not Connected) then
-                  if Read_EDID_Block (E, 0, Candidate) then
-                     EDID_Base    := Candidate;
-                     Active_DDC   := E;
-                     Found_Engine := True;
-                     exit;
+      --  then scan remaining DDC1..DDC5 engines as fallback (retry once after
+      --  100 ms in case the monitor just woke up from a hotplug/cable swap).
+      for Retry in 0 .. 1 loop
+         for Pass in 0 .. 1 loop
+            exit when Found_Engine;
+            for E in DDC.DDC_Index loop
+               declare
+                  HPD_Stat  : constant Unsigned_32 :=
+                    MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, E));
+                  Connected : constant Boolean := DDC.HPD_Connected (HPD_Stat);
+                  Candidate : Cat.Block;
+               begin
+                  if (Pass = 0 and then Connected) or else (Pass = 1 and then not Connected) then
+                     if Read_EDID_Block (E, 0, Candidate) then
+                        EDID_Base    := Candidate;
+                        Active_DDC   := E;
+                        Found_Engine := True;
+                        exit;
+                     end if;
                   end if;
-               end if;
-            end;
+               end;
+            end loop;
          end loop;
+         exit when Found_Engine;
+         if Retry = 0 then
+            declare
+               Wait_End : constant Unsigned_64 := Now_Us + 100_000;
+            begin
+               while Now_Us < Wait_End loop
+                  null;
+               end loop;
+            end;
+         end if;
       end loop;
 
       if not Found_Engine then
-         Log ("radeon-gpu: [stage 5] no EDID responded on DDC1..DDC5 (keeping firmware mode)");
+         Log ("radeon-gpu: [stage 5] no EDID responded on DDC1..DDC5 (arb=" &
+              Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, DDC.Reg_DC_I2C_ARBITRATION)), 8) &
+              " st=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, DDC.Reg_DC_I2C_SW_STATUS)), 8) &
+              " keeping firmware mode)");
          return;
       end if;
 
@@ -1224,7 +1480,7 @@ procedure Main is
          DIG0_BE_Live      : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_CNTL);
          HDMI0_Live        : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_CONTROL);
          Live_Is_TMDS      : constant Boolean :=
-           (Shift_Right (DIG0_BE_Live, 16) and 16#7#) = 2;
+           (Shift_Right (DIG0_BE_Live, 16) and 16#7#) in 2 | 3;
          --  HDMI 1.4 TMDS (scrambling off) caps at 340 MHz (4K@30Hz = 297 MHz);
          --  HDMI 2.0b TMDS (scrambling on) caps at 600 MHz (4K@60Hz = 594 MHz).
          Live_TMDS_Max_10k : constant Natural :=
@@ -1361,6 +1617,52 @@ procedure Main is
       end loop;
    end Arm_HPD_Interrupts;
 
+   procedure Write_VPG5_InfoFrame
+     (Packet_Index : Natural;
+      Pkt          : MS.HDMI_InfoFrame_Words;
+      Line_Num     : Unsigned_32 := 2)
+   is
+      Ctl0     : Unsigned_32;
+      LReg     : Unsigned_32;
+      Deadline : Unsigned_64;
+   begin
+      if Packet_Index > 7 then
+         return;
+      end if;
+      --  Power on VPG5 GSP memory (VPG_GSP_MEM_LIGHT_SLEEP_DIS = 1, FORCE = 0)
+      --  and wait for VPG_GSP_MEM_PWR_STATE (bit 8) to clear.
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_VPG5_MEM_PWR, 16#0000_0001#);
+      Deadline := Now_Ms + 2;
+      while (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_VPG5_MEM_PWR) and DMC.VPG_Mem_Pwr_State_Bit) /= 0
+        and then Now_Ms < Deadline
+      loop
+         null;
+      end loop;
+      --  Clear any GSP conflict status (bit 4 = VPG_GENERIC_CONFLICT_CLR) & select packet_index * 9.
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_VPG5_GENERIC_STATUS, DMC.VPG_Generic_Conflict_Clr_Bit);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_VPG5_GENERIC_ACCESS_CTRL, Unsigned_32 (Packet_Index * 9));
+      for W in Pkt'Range loop
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_VPG5_GENERIC_PACKET_DATA, Pkt (W));
+      end loop;
+      --  Immediate update for Packet_Index.
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_VPG5_GSP_IMM_UPDATE_CTRL,
+                      Shift_Left (Unsigned_32'(1), Packet_Index));
+      --  Enable continuous + send on HDMI_TB_ENC_GENERIC_PACKET_CONTROL0 (4 bits/slot).
+      Ctl0 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT_CTRL0);
+      Ctl0 := Ctl0 or Shift_Left (Unsigned_32'(16#03#), Packet_Index * 4);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT_CTRL0, Ctl0);
+      --  Program transmit VBI line (slots 0/1 in PKT01_LINE, slots 2/3 in PKT23_LINE).
+      if Packet_Index = 0 then
+         LReg := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT01_LINE);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT01_LINE,
+                         (LReg and 16#FFFF_0000#) or (Line_Num and 16#7FFF#));
+      elsif Packet_Index = 3 then
+         LReg := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT23_LINE);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT23_LINE,
+                         (LReg and 16#0000_FFFF#) or Shift_Left (Line_Num and 16#7FFF#, 16));
+      end if;
+   end Write_VPG5_InfoFrame;
+
    procedure Activate_Live_FreeSync is
       OTG_Lock_Reg : constant Unsigned_32 := Regs.OTG_Reg (Active_Pipe, MS.Reg_OTG0_MASTER_UPDATE_LOCK);
       VMin_Reg     : constant Unsigned_32 := Regs.OTG_Reg (Active_Pipe, MS.Reg_OTG0_V_TOTAL_MIN);
@@ -1388,8 +1690,9 @@ procedure Main is
             return;
          end if;
 
-         --  1. Program VPG0 Generic InfoFrame slot 0 with AMD FreeSync v1 SPD
-         --     InfoFrame (OUI 0x00001A, Supported|Enabled|Active, Min..Max Hz).
+         --  1. Program Generic InfoFrame with AMD FreeSync v1 SPD InfoFrame
+         --     (OUI 0x00001A, Supported|Enabled|Active, Min..Max Hz):
+         --     VPG5 slot 3 on HDMI 2.1 FRL, VPG0 slot 0 on HDMI TMDS.
          declare
             Pkt : constant MS.HDMI_InfoFrame_Words :=
               MS.Build_FreeSync_SPD_InfoFrame
@@ -1397,32 +1700,39 @@ procedure Main is
                  Supported => True, Enabled => True, Active => True);
             Ctl0 : Unsigned_32;
          begin
-            --  Clear any prior GSP conflict status, select slot 0 (index 0).
-            MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_STATUS, 16#0000_0002#);
-            MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_ACCESS_CTRL, 0);
-            for W in Pkt'Range loop
-               MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_PACKET_DATA, Pkt (W));
-            end loop;
-            --  Immediate double-buffer update for GENERIC0 + continuous HDMI send.
-            MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GSP_IMM_UPDATE_CTRL, 16#0000_0001#);
-            Ctl0 := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DIG0_HDMI_GEN_PKT_CTRL0);
-            MMIO.Write_Reg (DMU_Base_2, MS.Reg_DIG0_HDMI_GEN_PKT_CTRL0, Ctl0 or 16#0000_0003#);
+            if Active_Transport = MS.HDMI_FRL then
+               Write_VPG5_InfoFrame (Packet_Index => 3, Pkt => Pkt, Line_Num => 3);
+            else
+               --  Clear any prior GSP conflict status, select slot 0 (index 0).
+               MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_STATUS, 16#0000_0002#);
+               MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_ACCESS_CTRL, 0);
+               for W in Pkt'Range loop
+                  MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_PACKET_DATA, Pkt (W));
+               end loop;
+               --  Immediate double-buffer update for GENERIC0 + continuous HDMI send.
+               MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GSP_IMM_UPDATE_CTRL, 16#0000_0001#);
+               Ctl0 := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DIG0_HDMI_GEN_PKT_CTRL0);
+               MMIO.Write_Reg (DMU_Base_2, MS.Reg_DIG0_HDMI_GEN_PKT_CTRL0, Ctl0 or 16#0000_0003#);
+            end if;
          end;
 
-         --  2. Atomically program OTG V_TOTAL_MIN / V_TOTAL_MAX / V_TOTAL_CONTROL
-         --     under OTG_MASTER_UPDATE_LOCK (non-disruptive, zero blanking).
+         --  2. Keep OTG V_TOTAL locked cleanly at nominal refresh (V_TOTAL_CONTROL=0)
+         --     while advertising the FreeSync SPD InfoFrame: setting OTG_FORCE_LOCK_ON_EVENT
+         --     without TRIG_A DRR pacing causes random VTotal jitter (16666->16721 us) and
+         --     HDMI 2.0 6G sync dropouts on LG UltraGear+ FreeSync Extended.
          MMIO.Write_Reg (DMU_Base_2, OTG_Lock_Reg, MS.OTG_LOCK_BIT);
          MMIO.Write_Reg (DMU_Base_2, VMin_Reg, VRR.V_Total_Min_Reg);
-         MMIO.Write_Reg (DMU_Base_2, VMax_Reg, VRR.V_Total_Max_Reg);
-         MMIO.Write_Reg (DMU_Base_2, VCtl_Reg, VRR.V_Total_Control_Reg);
+         MMIO.Write_Reg (DMU_Base_2, VMax_Reg, VRR.V_Total_Min_Reg);
+         MMIO.Write_Reg (DMU_Base_2, VCtl_Reg, 0);
          MMIO.Write_Reg (DMU_Base_2, OTG_Lock_Reg, 0);
 
          FreeSync_Active := True;
          Log ("radeon-gpu: [stage 5] AMD FreeSync ACTIVE " &
               Img (VRR.Min_Hz) & ".." & Img (VRR.Max_Hz) & "Hz" &
-              " vt=" & Img (Natural (VRR.V_Total_Min_Reg)) & ".." &
-              Img (Natural (VRR.V_Total_Max_Reg)) &
-              " (VPG0 SPD OUI 0x00001A)");
+              " vt=" & Img (Natural (VRR.V_Total_Min_Reg)) & " (fixed-lock)" &
+              (if Active_Transport = MS.HDMI_FRL
+               then " (VPG5 SPD OUI 0x00001A)"
+               else " (VPG0 SPD OUI 0x00001A)"));
       end;
    end Activate_Live_FreeSync;
 
@@ -1499,27 +1809,65 @@ procedure Main is
       return False;
    end Send_SMU_Msg;
 
-   --  DCN 3.1.5 VBIOS/DAL SMU 13.0.5 display-clock mailbox (dcn315_smu.c):
-   --  MSG=MP1_SMN_C2PMSG_3, PARAM=MP1_SMN_C2PMSG_37, RESP=MP1_SMN_C2PMSG_38.
+   --  DCN 3.1.5 VBIOS/DAL SMU 13.0.5 display-clock mailbox (dcn315_smu.c:132-175):
+   --  MSG=MP1_SMN_C2PMSG_3 (with 5-retry read-back verify), PARAM=MP1_SMN_C2PMSG_37,
+   --  RESP=MP1_SMN_C2PMSG_38.
    function Send_VBIOS_SMU_Msg
      (Msg_ID : Unsigned_32;
       Param  : Unsigned_32;
       Result : out Unsigned_32) return Boolean
    is
-      Resp : Unsigned_32 := 0;
+      Pre_Resp  : Unsigned_32 := 0;
+      Post_Resp : Unsigned_32 := 0;
+      Deadline  : Unsigned_64;
    begin
       Result := 0;
+      --  Wait for any prior DMCUB/VBIOS SMU mailbox command to finish before issuing ours.
+      Deadline := Now_Ms + 200;
+      loop
+         Pre_Resp := MMIO.Read_SMN (PSP.MP1_SMN_C2PMSG_38_Addr);
+         exit when (Pre_Resp /= 0 and then Pre_Resp /= 16#FFFF_FFFF#) or else Now_Ms >= Deadline;
+      end loop;
+      if Pre_Resp = 0 then
+         --  Attempt one VBIOSSMC_MSG_TestMessage (0x01) poke to clear a stale 0 response.
+         MMIO.Write_SMN (PSP.MP1_SMN_C2PMSG_37_Addr, 0);
+         MMIO.Write_SMN (PSP.MP1_SMN_C2PMSG_3_Addr, 16#01#);
+         Deadline := Now_Ms + 50;
+         loop
+            Pre_Resp := MMIO.Read_SMN (PSP.MP1_SMN_C2PMSG_38_Addr);
+            exit when (Pre_Resp /= 0 and then Pre_Resp /= 16#FFFF_FFFF#) or else Now_Ms >= Deadline;
+         end loop;
+      end if;
+      if Pre_Resp = 0 or else Pre_Resp = 16#FFFF_FFFF# then
+         Log ("radeon-gpu: VBIOS SMU msg=" & Hex (Unsigned_64 (Msg_ID), 2) &
+              " param=" & Img64 (Unsigned_64 (Param)) &
+              " busy pre=" & Hex (Unsigned_64 (Pre_Resp), 8),
+              CuBit.Log_Records.Warning);
+         return False;
+      end if;
+
       MMIO.Write_SMN (PSP.MP1_SMN_C2PMSG_38_Addr, 0);
       MMIO.Write_SMN (PSP.MP1_SMN_C2PMSG_37_Addr, Param);
-      MMIO.Write_SMN (PSP.MP1_SMN_C2PMSG_3_Addr, Msg_ID);
-      for Poll in 1 .. 50_000 loop
-         Resp := MMIO.Read_SMN (PSP.MP1_SMN_C2PMSG_38_Addr);
-         exit when Resp /= 0 and then Resp /= 16#FFFF_FFFF#;
+      --  Linux dcn315_smu.c:155-165: retry MP1_C2PMSG_3 trigger write until read-back matches.
+      for Retry in 1 .. 5 loop
+         MMIO.Write_SMN (PSP.MP1_SMN_C2PMSG_3_Addr, Msg_ID);
+         exit when MMIO.Read_SMN (PSP.MP1_SMN_C2PMSG_3_Addr) = Msg_ID;
       end loop;
-      if Resp = PSP.PPSMC_Result_OK then
+
+      Deadline := Now_Ms + 200;
+      loop
+         Post_Resp := MMIO.Read_SMN (PSP.MP1_SMN_C2PMSG_38_Addr);
+         exit when (Post_Resp /= 0 and then Post_Resp /= 16#FFFF_FFFF#) or else Now_Ms >= Deadline;
+      end loop;
+      if Post_Resp = PSP.PPSMC_Result_OK then
          Result := MMIO.Read_SMN (PSP.MP1_SMN_C2PMSG_37_Addr);
          return True;
       end if;
+      Log ("radeon-gpu: VBIOS SMU msg=" & Hex (Unsigned_64 (Msg_ID), 2) &
+           " param=" & Img64 (Unsigned_64 (Param)) &
+           " failed pre=" & Hex (Unsigned_64 (Pre_Resp), 8) &
+           " post=" & Hex (Unsigned_64 (Post_Resp), 8),
+           CuBit.Log_Records.Warning);
       return False;
    end Send_VBIOS_SMU_Msg;
 
@@ -1545,9 +1893,10 @@ procedure Main is
          Ignored_OK := Send_SMU_Msg (PSP.PPSMC_MSG_Disallow_GfxOff, 0, Hard_Val);
       end if;
       if Act.Send_Set_Hard_Min then
-         if Target >= PSP.Boosted_GfxClk_MHz then
-            Max_OK   := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Soft_Max_GfxClk, Target, Max_Val);
-            Max_Resp := SMU_Last_Raw_Resp;
+         if Target >= PSP.Boosted_GfxClk_MHz and then not SMU_Max_Set then
+            Max_OK      := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Soft_Max_GfxClk, Target, Max_Val);
+            Max_Resp    := SMU_Last_Raw_Resp;
+            SMU_Max_Set := Max_OK;
          end if;
          Hard_OK   := Send_SMU_Msg (PSP.PPSMC_MSG_Set_Hard_Min_GfxClk, Target, Hard_Val);
          Hard_Resp := SMU_Last_Raw_Resp;
@@ -2467,6 +2816,7 @@ procedure Main is
       Sysmem_Page0    : SP.Page_Index := 0)
    is
       Pages   : constant Unsigned_64 := Bytes / Page_Bytes;
+      Done    : Unsigned_64 := 0;
       Cur_VA  : Unsigned_64 := GPU_VA;
       Cur_Off : Unsigned_64 := Target_VRAM_Off;
 
@@ -2514,59 +2864,96 @@ procedure Main is
          return;
       end if;
 
-      for P in 1 .. Pages loop
+      while Done < Pages loop
          declare
-            Idx      : constant VM.VA_Indices := VM.Split_VA (Cur_VA);
-            PDB2_Off : constant Unsigned_64 := PT_Page_VRAM_Offset (Session_PDB2_Page (Slot));
-            PDB1_Off : Unsigned_64;
-            PDB0_Off : Unsigned_64;
-            PTB_Off  : Unsigned_64;
-            PTE_Val  : Unsigned_64 := 0;
+            Idx          : constant VM.VA_Indices := VM.Split_VA (Cur_VA);
+            PDB2_Off     : constant Unsigned_64 := PT_Page_VRAM_Offset (Session_PDB2_Page (Slot));
+            PDB1_Off     : Unsigned_64;
+            PDB0_Off     : Unsigned_64;
+            PTB_Off      : Unsigned_64;
+            Rem_Total    : constant Unsigned_64 := Pages - Done;
+            Rem_PTB      : constant Unsigned_64 := 512 - Unsigned_64 (Idx.PTB);
+            Step_Pages   : Unsigned_64 := Unsigned_64'Min (Rem_Total, Rem_PTB);
+            Frag         : VM.PTE_Fragment_Log2 := 0;
+            Base_PA      : Unsigned_64 := 0;
+            Have_Base_PA : Boolean := False;
          begin
+            if not Unmap then
+               if Use_Sysmem then
+                  declare
+                     Pg_Idx : constant Unsigned_64 := Unsigned_64 (Sysmem_Page0) + Done;
+                     Rem_Slab : constant Unsigned_64 :=
+                       Unsigned_64 (SP.Slab_Pages) - (Pg_Idx mod Unsigned_64 (SP.Slab_Pages));
+                  begin
+                     Step_Pages := Unsigned_64'Min (Step_Pages, Rem_Slab);
+                     if Pg_Idx < Unsigned_64 (SP.Total_Pages) then
+                        Base_PA := SP.Resolve_Page_Phys (Sysmem, SP.Page_Index (Pg_Idx));
+                        if Base_PA /= 0 and then (Base_PA and not VM.Page_Addr_Mask) = 0 then
+                           Have_Base_PA := True;
+                           Frag := VM.Max_Fragment_Log2 (Cur_VA, Base_PA, Step_Pages);
+                           Step_Pages := Shift_Left (Unsigned_64'(1), Frag);
+                        else
+                           Step_Pages := 1;
+                        end if;
+                     else
+                        Step_Pages := 1;
+                     end if;
+                  end;
+               elsif Cur_Off < Boot.VRAM_Aperture_Bytes then
+                  declare
+                     Rem_VRAM : constant Unsigned_64 := (Boot.VRAM_Aperture_Bytes - Cur_Off) / Page_Bytes;
+                  begin
+                     Step_Pages := Unsigned_64'Min (Step_Pages, Rem_VRAM);
+                     Base_PA := (FB_VRAM_Offset + Cur_Off) and VM.Page_Addr_Mask;
+                     Have_Base_PA := True;
+                     Frag := VM.Max_Fragment_Log2 (Cur_VA, Base_PA, Step_Pages);
+                     Step_Pages := Shift_Left (Unsigned_64'(1), Frag);
+                  end;
+               else
+                  Step_Pages := 1;
+               end if;
+            end if;
+
             if Descend_Or_Alloc (PDB2_Off, Idx.PDB2, not Unmap, PDB1_Off)
               and then Descend_Or_Alloc (PDB1_Off, Idx.PDB1, not Unmap, PDB0_Off)
               and then Descend_Or_Alloc (PDB0_Off, Idx.PDB0, not Unmap, PTB_Off)
             then
-               if not Unmap then
-                  if Use_Sysmem then
-                     declare
-                        Pg_Idx : constant Unsigned_64 := Unsigned_64 (Sysmem_Page0) + (P - 1);
-                     begin
-                        if Pg_Idx < Unsigned_64 (SP.Total_Pages) then
-                           declare
-                              Page_PA : constant Unsigned_64 :=
-                                SP.Resolve_Page_Phys (Sysmem, SP.Page_Index (Pg_Idx));
-                           begin
-                              if Page_PA /= 0 and then (Page_PA and not VM.Page_Addr_Mask) = 0 then
-                                 PTE_Val := VM.Encode_Sysmem_PTE
-                                   (Phys_Addr  => Page_PA,
-                                    Readable   => True,
-                                    Writeable  => True,
-                                    Executable => True,
-                                    Snooped    => True,
-                                    MTYPE      => VM.MTYPE_NC);
-                              end if;
-                           end;
-                        end if;
-                     end;
-                  elsif Cur_Off < Boot.VRAM_Aperture_Bytes then
-                     declare
-                        Page_PA : constant Unsigned_64 :=
-                          (FB_VRAM_Offset + Cur_Off) and VM.Page_Addr_Mask;
-                     begin
-                        PTE_Val := VM.Encode_VRAM_PTE
-                          (VRAM_PA    => Page_PA,
-                           Readable   => True,
-                           Writeable  => True,
-                           Executable => True);
-                     end;
-                  end if;
-               end if;
-               MMIO.Write_VRAM_U64 (PTB_Off + Unsigned_64 (Idx.PTB) * 8, PTE_Val);
+               for K in 0 .. Step_Pages - 1 loop
+                  declare
+                     PTE_Val : Unsigned_64 := 0;
+                  begin
+                     if not Unmap and then Have_Base_PA then
+                        declare
+                           Page_PA : constant Unsigned_64 := Base_PA + K * Page_Bytes;
+                        begin
+                           if Use_Sysmem then
+                              PTE_Val := VM.Encode_Sysmem_PTE
+                                (Phys_Addr  => Page_PA,
+                                 Readable   => True,
+                                 Writeable  => True,
+                                 Executable => True,
+                                 Snooped    => True,
+                                 MTYPE      => VM.MTYPE_NC,
+                                 Fragment   => Frag);
+                           else
+                              PTE_Val := VM.Encode_VRAM_PTE
+                                (VRAM_PA    => Page_PA,
+                                 Readable   => True,
+                                 Writeable  => True,
+                                 Executable => True,
+                                 Fragment   => Frag);
+                           end if;
+                        end;
+                     end if;
+                     MMIO.Write_VRAM_U64 (PTB_Off + (Unsigned_64 (Idx.PTB) + K) * 8, PTE_Val);
+                  end;
+               end loop;
             end if;
+
+            Done    := Done + Step_Pages;
+            Cur_VA  := Cur_VA + Step_Pages * Page_Bytes;
+            Cur_Off := Cur_Off + Step_Pages * Page_Bytes;
          end;
-         Cur_VA  := Cur_VA + Page_Bytes;
-         Cur_Off := Cur_Off + Page_Bytes;
       end loop;
       Flush_HDP_Write;
       if Session_VMID (Slot) in VM.User_VMID then
@@ -3154,7 +3541,18 @@ procedure Main is
          end loop;
          MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 0);
 
-         --  Disable legacy CP_RB0/RB1 so only KIQ-mapped Async GFX HQD runs.
+         --  Disable legacy CP_RB0/RB1 and cleanly deactivate any live warm-handoff
+         --  GFX/KIQ HQDs while ME/PFP/CE and MEC1 are halted before reprogramming.
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_MEC_CNTL, 16#5000_0000#);
+         Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_ME_CNTL);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_ME_CNTL, Tmp or 16#1500_0000#);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_ACTIVE, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_MAPPED, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_RPTR, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_WPTR, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_WPTR_HI, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_RB_DOORBELL_CNTL, 0);
          MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_RB_ACTIVE, 0);
          MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_RB1_ACTIVE, 0);
          MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_RB_WPTR_DELAY, 0);
@@ -3172,6 +3570,10 @@ procedure Main is
                          (Tmp and 16#FFFF_FF00#) or 16#0000_00A0#); -- enable | me=1<<5 | pipe=0 | q=0
 
          MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 16#0000_0004#); -- MEID=1 (MEC1), PIPE=0, Q=0
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_HQD_ACTIVE, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_HQD_PQ_RPTR, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_HQD_PQ_WPTR_LO, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_HQD_PQ_WPTR_HI, 0);
          Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_PQ_WPTR_POLL_CNTL);
          MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_PQ_WPTR_POLL_CNTL, Tmp and not Unsigned_32'(1));
          MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_HQD_PQ_DOORBELL, 0);
@@ -3464,8 +3866,21 @@ procedure Main is
       end if;
 
       --  2. Enable GFXHUB 2.1 BEFORE PSP AUTOLOAD_RLC (Linux gmc -> psp -> gfx/sdma).
+      --     On warm live hot-swap of radeon-gpu.drv, PSP/RLC already autoloaded all
+      --     GC/SDMA/DMCUB firmware into VRAM TMR; skip PSP reload and adopt live DAL DMCUB.
       Init_GFXHUB_2_1;
-      Init_PSP_Firmware;
+      declare
+         Warm_RLC_Boot : constant Unsigned_32 :=
+           MMIO.Read_Reg (GC_Base_1, PM4.GC_Reg_RLC_BOOTLOAD_STATUS);
+      begin
+         if (Warm_RLC_Boot and 16#8000_0000#) /= 0 then
+            PSP_FW_Ready := True;
+            Log ("radeon-gpu: [stage 6] warm GPU handoff (PSP/RLC already autoloaded=" &
+                 Hex (Unsigned_64 (Warm_RLC_Boot), 8) & ")");
+         else
+            Init_PSP_Firmware;
+         end if;
+      end;
       Init_SDMA0_And_GFX_Rings;
 
       --  Boost GFXCLK after PSP autoload has booted RLC/GFX DPM.
@@ -3484,7 +3899,36 @@ procedure Main is
            " mmhub1=" & Hex (Unsigned_64 (MMHUB_Base_1), 8));
       --  Boot authenticated DAL dcn_3_1_5_dmcub.bin (CW3..CW6, REGION5,
       --  INBOX1/OUTBOX1/OUTBOX0, reset_release) per Linux dmub_dcn31.c / dmub_srv.c.
-      if PSP_State.Loaded (PSP.FW_DMCUB) and then VRAM_Mapped and then FB_MC_Base /= 0 then
+      --  On warm hot-swap where DAL DMCUB is already running on CW4 Inbox1, adopt its
+      --  live ring pointers without halting or blanking the active display link.
+      if VRAM_Mapped and then FB_MC_Base /= 0 then
+         declare
+            CW4_MC    : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, FQ.DMCUB_CW4_Off);
+            Live_Cntl : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DMCUB_CNTL);
+            Live_Scr0 : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DMCUB_SCRATCH0);
+            Live_St   : constant DMC.DMCUB_Boot_Status := DMC.Decode_Boot_Status (Live_Cntl, Live_Scr0);
+            Live_Base : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DMCUB_INBOX1_BASE_ADDR);
+            Live_Size : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DMCUB_INBOX1_SIZE);
+            Live_Rptr : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DMCUB_INBOX1_RPTR);
+            Live_Wptr : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DMCUB_INBOX1_WPTR);
+         begin
+            if not PSP_State.Loaded (PSP.FW_DMCUB)
+              and then DMC.Inbox_Usable (Live_St)
+              and then Live_Base = DMC.DMUB_CW4_Base
+              and then Live_Size = DMC.DMUB_RB_Size
+              and then Live_Rptr < Live_Size
+              and then Live_Wptr < Live_Size
+              and then Live_Rptr mod Unsigned_32 (DMC.DMUB_Cmd_Bytes) = 0
+              and then Live_Wptr mod Unsigned_32 (DMC.DMUB_Cmd_Bytes) = 0
+            then
+               DMC.Init_Inbox1 (DMCUB_Inbox1, CW4_MC, DMC.DMUB_RB_Size, Live_Rptr, Live_Wptr);
+               DMCUB_DAL_Ready := True;
+               Log ("radeon-gpu: [stage 6] warm DAL DMCUB adopted rw=" &
+                    Hex (Unsigned_64 (Live_Rptr), 4) & "/" & Hex (Unsigned_64 (Live_Wptr), 4));
+            end if;
+         end;
+      end if;
+      if not DMCUB_DAL_Ready and then PSP_State.Loaded (PSP.FW_DMCUB) and then VRAM_Mapped and then FB_MC_Base /= 0 then
          declare
             CW4_MC   : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, FQ.DMCUB_CW4_Off);
             CW5_MC   : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, FQ.DMCUB_CW5_Off);
@@ -3734,50 +4178,660 @@ procedure Main is
       return Outcome = DDC.Done_OK;
    end Write_SCDC_Byte;
 
-   function Execute_SCDC_FRL_Training
-     (Engine : DDC.DDC_Index;
-      Rate   : Cat.FRL_Rate) return Boolean
+   function Read_SCDC_Err_Word
+     (Engine   : DDC.DDC_Index;
+      Reg_Low  : Unsigned_8;
+      Reg_High : Unsigned_8) return Unsigned_16
    is
-      St         : MS.FRL_Train_State;
-      Deadline   : constant Unsigned_64 := Now_Ms + 200;
-      Status0    : Unsigned_8 := 0;
-      Update0    : Unsigned_8 := 0;
-      Write_Cfg1 : Boolean;
-      Clear_Upd0 : Boolean;
-      OK_W       : Boolean;
-      pragma Unreferenced (OK_W);
+      Lo : Unsigned_8 := 0;
+      Hi : Unsigned_8 := 0;
+      OK : Boolean;
+      pragma Unreferenced (OK);
+   begin
+      OK := Read_SCDC_Byte (Engine, Reg_Low, Lo);
+      OK := Read_SCDC_Byte (Engine, Reg_High, Hi);
+      return Unsigned_16 (Lo) or Shift_Left (Unsigned_16 (Hi), 8);
+   end Read_SCDC_Err_Word;
+
+   procedure Unblank_HPO_FRL_Stream is
+      F0       : Unsigned_32;
+      TB       : Unsigned_32;
+      Deadline : Unsigned_64;
+   begin
+      --  Linux hpo_enc3_unblank (dcn30_hpo_frl_stream_encoder.c:89-119):
+      F0 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0,
+                      F0 and not DMC.HDMI_FIFO_Enable_Bit);
+
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0,
+                      (F0 and not DMC.HDMI_FIFO_Enable_Bit) or DMC.HDMI_FIFO_Reset_Bit);
+      Deadline := Now_Ms + 10;
+      while (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0)
+             and DMC.HDMI_FIFO_Reset_Done_Bit) = 0
+        and then Now_Ms < Deadline
+      loop
+         null;
+      end loop;
+
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0,
+                      (F0 and not (DMC.HDMI_FIFO_Enable_Bit or DMC.HDMI_FIFO_Reset_Bit)));
+      Deadline := Now_Ms + 10;
+      while (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0)
+             and DMC.HDMI_FIFO_Reset_Done_Bit) /= 0
+        and then Now_Ms < Deadline
+      loop
+         null;
+      end loop;
+
+      TB := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL, TB or DMC.HDMI_TB_Enc_En_Bit);
+
+      F0 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0, F0 or DMC.HDMI_FIFO_Enable_Bit);
+
+      --  Re-write VPG5 AVI InfoFrame (slot 0) on live HDMISTREAMCLK + enabled TB encoder
+      --  so the double-buffered immediate update latches cleanly on the next frame.
+      Write_VPG5_InfoFrame
+        (Packet_Index => 0,
+         Pkt          => MS.Build_HDMI_AVI_InfoFrame (FRL_AVI_VIC),
+         Line_Num     => 2);
+
+      --  Enable TB CRC briefly, reset FRL meter-buffer max level, clear stale OPTC underflow,
+      --  wait ~45 ms (~5.4 frames at 120Hz), and log full HPO FRL / ODM / CRC / SCDC status.
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_INPUT_GLOBAL_CNTL, MS.OPTC_Underflow_Clear_Bit);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_METER_STATUS, 16#8000_0000#);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CRC_CNTL, 16#0000_0003#);
+      Deadline := Now_Ms + 45;
+      while Now_Ms < Deadline loop
+         null;
+      end loop;
+      declare
+         CRC0   : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CRC_RESULT_0);
+         CRC1   : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CRC_RESULT_1);
+         S_Stat : Unsigned_8 := 0;
+         S_Upd  : Unsigned_8 := 0;
+         CED0   : Unsigned_16;
+         CED1   : Unsigned_16;
+         CED2   : Unsigned_16;
+         CED3   : Unsigned_16;
+         RSED   : Unsigned_16;
+         OK_S   : Boolean;
+         pragma Unreferenced (OK_S);
+      begin
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CRC_CNTL, 0);
+         OK_S := Read_SCDC_Byte (Active_DDC, MS.SCDC_Status_Flags_0_Reg, S_Stat);
+         OK_S := Read_SCDC_Byte (Active_DDC, MS.SCDC_Update_0_Reg, S_Upd);
+         CED0 := Read_SCDC_Err_Word (Active_DDC, MS.SCDC_Err_Det_0_L_Reg, MS.SCDC_Err_Det_0_H_Reg);
+         CED1 := Read_SCDC_Err_Word (Active_DDC, MS.SCDC_Err_Det_1_L_Reg, MS.SCDC_Err_Det_1_H_Reg);
+         CED2 := Read_SCDC_Err_Word (Active_DDC, MS.SCDC_Err_Det_2_L_Reg, MS.SCDC_Err_Det_2_H_Reg);
+         CED3 := Read_SCDC_Err_Word (Active_DDC, MS.SCDC_Err_Det_3_L_Reg, MS.SCDC_Err_Det_3_H_Reg);
+         RSED := Read_SCDC_Err_Word (Active_DDC, MS.SCDC_RS_Corr_Cnt_L_Reg, MS.SCDC_RS_Corr_Cnt_H_Reg);
+         Log ("radeon-gpu: HPO FRL stream LIVE" &
+              " otg_ctl=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, Regs.OTG0_CONTROL)), 8) &
+              " fifo0=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0)), 8) &
+              " tb=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL)), 8) &
+              " sclk=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_CLK_CNTL)), 4) &
+              " lclk=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CLK_CTRL)), 2) &
+              " h0e=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.HUBPREQ0_EARLIEST_INUSE_HI))), 4) &
+              " h1e=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_EARLIEST_INUSE_HI))), 4) &
+              " mp1=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_STATUS))), 4) &
+              " optc=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, MS.Reg_OPTC0_INPUT_GLOBAL_CNTL)), 8));
+         Log ("radeon-gpu: HPO FRL diag" &
+              " crc=" & Hex (Unsigned_64 (CRC0), 8) & "/" & Hex (Unsigned_64 (CRC1), 4) &
+              " mem=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_MEM_CTRL)), 3) &
+              "/" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_MEM_CTRL)), 3) &
+              "/" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_VPG5_MEM_PWR)), 3) &
+              " f2=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG2)), 8) &
+              " mb=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_METER_STATUS)), 4) &
+              " fc12=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL1)), 8) &
+              "/" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL2)), 4) &
+              " pkt=" & Hex (Unsigned_64 (FRL_TB_Pkt_Reset), 4) & "/" &
+              Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_PACKET_CONTROL)), 4) &
+              " mode=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_MODE)), 4) &
+              " vpg=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_VPG5_GSP_IMM_UPDATE_CTRL)), 2) &
+              "/" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT_CTRL0)), 4) &
+              "/" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_VPG5_GENERIC_STATUS)), 2) &
+              " tberr=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_INPUT_FIFO_ST)), 2));
+         Log ("radeon-gpu: HPO FRL scdc s0=" & Hex (Unsigned_64 (S_Stat), 2) &
+              " u0=" & Hex (Unsigned_64 (S_Upd), 2) &
+              " ced=" & Hex (Unsigned_64 (CED0), 4) & "/" & Hex (Unsigned_64 (CED1), 4) &
+              "/" & Hex (Unsigned_64 (CED2), 4) & "/" & Hex (Unsigned_64 (CED3), 4) &
+              " rsed=" & Hex (Unsigned_64 (RSED), 4));
+      end;
+   end Unblank_HPO_FRL_Stream;
+
+   procedure Disable_HDMI_FRL_And_Restore_DIO is
+      F0      : Unsigned_32;
+      TB      : Unsigned_32;
+      DIO_Reg : Unsigned_32;
+      OTG_Ctl : Unsigned_32;
+      Rate_R  : Unsigned_32;
+      Ignored : Boolean;
+      pragma Unreferenced (Ignored);
+   begin
+      --  1. Blank HPO HDMI stream/TB encoder (hpo_enc3_blank) and route OTG0 back to DIO.
+      F0 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0,
+                      F0 and not (DMC.HDMI_FIFO_Enable_Bit or 16#0000_3000#));
+      TB := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL, TB and not DMC.HDMI_TB_Enc_En_Bit);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_CLK_CNTL, 0);
+      OTG_Ctl := MMIO.Read_Reg (DMU_Base_2, Regs.OTG0_CONTROL);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG0_CONTROL,
+                      (OTG_Ctl and not MS.OTG_OUT_MUX_Mask) or MS.OTG_OUT_MUX_DIO);
+
+      --  2. Disable HPO FRL link encoder (hpo_frl_link_enc3_disable).
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG, 16#0000_0002#);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CONTROL, 0);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CLK_CTRL, 0);
+      declare
+         F2 : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG2);
+      begin
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG2,
+                         F2 and not DMC.HDMI_FRL_RC_Compress_Dis_Bit);
+      end;
+
+      --  3. Return HDMISTREAMCLK to REFCLK, disable HDMICHARCLK0 & PHYASYMCLK force,
+      --     disable DTBCLK DTO0, and switch DIO_LINKA back to DIG (TMDS).
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_HDMISTREAMCLK_CNTL, DMC.HDMISTREAMCLK0_DTO_Bypass_Bit);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_HDMICHARCLK0_CLOCK_CNTL, 0);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_PHYASYMCLK_CLOCK_CNTL, 0);
+      Rate_R := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL);
+      MMIO.Write_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL,
+                      Rate_R and not (DMC.OTG0_DTBCLK_DTO_En_Bit or DMC.OTG0_Pipe_DTO_Src_Sel_Mask));
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DTBCLK_DTO0_MODULO, 0);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DTBCLK_DTO0_PHASE, 0);
+      DIO_Reg := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIO_LINKA_CNTL);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIO_LINKA_CNTL,
+                      (DIO_Reg and not DMC.DIO_Link_Enc_Type_Mask) or DMC.DIO_Link_Enc_Type_DIG);
+
+      --  4. Clear SCDC[0x31] FRL_RATE=0 so sink exits FRL cleanly back to TMDS, and gate DTBCLK.
+      Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_Config_1_Reg, 0);
+      declare
+         Dtb_Off : Unsigned_32 := 0;
+         pragma Unreferenced (Dtb_Off);
+      begin
+         Ignored := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dtbclk, 0, Dtb_Off);
+      end;
+      Active_Transport := MS.HDMI_TMDS;
+   end Disable_HDMI_FRL_And_Restore_DIO;
+
+   procedure Power_On_Pipe1_Domains is
+      Orig_IP  : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DC_IP_REQUEST_CNTL);
+      Deadline : Unsigned_64;
+      Dom1     : Unsigned_32;
+   begin
+      if (Orig_IP and 1) = 0 then
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DC_IP_REQUEST_CNTL, 1);
+      end if;
+
+      --  On DCN 3.1.5 (dcn31_hwseq.c:462-496), each pipe shares one combined HUBP+DPP
+      --  power domain: DOMAIN0 = Pipe 0, DOMAIN1 = Pipe 1 (HUBP1 + DPP1), DOMAIN2 = Pipe 2,
+      --  DOMAIN3 = Pipe 3. Power on DOMAIN1 and wait for PGFSM_PWR_STATUS = 0 (ON).
+      Dom1 := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DOMAIN1_PG_CONFIG);
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_DOMAIN1_PG_CONFIG,
+                      (Dom1 and not MS.Domain_Power_Gate_Bit) or MS.Domain_Power_ForceOn_Bit);
+      Deadline := Now_Ms + 10;
+      while (MMIO.Read_Reg (DMU_Base_2, MS.Reg_DOMAIN1_PG_STATUS) and MS.Domain_PGFSM_Status_Mask) /= 0
+        and then Now_Ms < Deadline
+      loop
+         null;
+      end loop;
+
+      if (Orig_IP and 1) = 0 then
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DC_IP_REQUEST_CNTL, 0);
+      end if;
+   end Power_On_Pipe1_Domains;
+
+   procedure Clone_Pipe0_Config_To_Pipe1 is
+      procedure Copy_Range (Base_Seg : Unsigned_32; Lo, Hi, Stride : Unsigned_32) is
+         Off : Unsigned_32 := Lo;
+      begin
+         while Off <= Hi loop
+            MMIO.Write_Reg (Base_Seg, Off + Stride, MMIO.Read_Reg (Base_Seg, Off));
+            Off := Off + 1;
+         end loop;
+      end Copy_Range;
+      HUBP0_Ctl : Unsigned_32;
+      HUBP0_Clk : Unsigned_32;
+      DPP0_Ctl  : Unsigned_32;
+      OPP0_Ctl  : Unsigned_32;
+      Flip0_Ctl : Unsigned_32;
+   begin
+      --  1. Enable DPPCLK1 (match DPPCLK0) and Pipe 1 block clocks.
+      MMIO.Write_Reg (DMU_Base_1, DMC.Reg_DPPCLK1_DTO_PARAM,
+                      MMIO.Read_Reg (DMU_Base_1, DMC.Reg_DPPCLK0_DTO_PARAM));
+      declare
+         DTO_Ctl : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_DPPCLK_DTO_CTRL);
+      begin
+         if (DTO_Ctl and DMC.DPPCLK0_DTO_En_Bit) /= 0 then
+            MMIO.Write_Reg (DMU_Base_1, DMC.Reg_DPPCLK_DTO_CTRL, DTO_Ctl or DMC.DPPCLK1_DTO_En_Bit);
+         end if;
+      end;
+
+      HUBP0_Clk := MMIO.Read_Reg (DMU_Base_2, MS.Reg_HUBP0_CLK_CNTL);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBP0_CLK_CNTL),
+                      HUBP0_Clk or MS.HUBP_Clock_Enable_Bit);
+      DPP0_Ctl := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DPP_TOP0_CONTROL);
+      MMIO.Write_Reg (DMU_Base_2, MS.DPP_Reg (1, MS.Reg_DPP_TOP0_CONTROL),
+                      DPP0_Ctl or MS.DPP_Clock_Enable_Bit);
+      OPP0_Ctl := MMIO.Read_Reg (DMU_Base_2, MS.Reg_OPP_PIPE0_CONTROL);
+      MMIO.Write_Reg (DMU_Base_2, MS.OPP_Reg (1, MS.Reg_OPP_PIPE0_CONTROL),
+                      OPP0_Ctl or MS.OPP_Pipe_Clock_En_Bit);
+
+      --  2. Clone pure configuration registers from HUBP0 -> HUBP1, DPP0 -> DPP1, OPP0 -> OPP1.
+      --  Ensure HUBP1 request/return memories are powered on before writing state.
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBPREQ0_MEM_PWR_CTRL), 0);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBPRET0_MEM_PWR_CTRL), 0);
+      Copy_Range (DMU_Base_2, 16#05E5#, 16#05F2#, Regs.HUBP_Stride);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, 16#05F5#), MMIO.Read_Reg (DMU_Base_2, 16#05F5#));
+      Copy_Range (DMU_Base_2, 16#0607#, 16#061A#, Regs.HUBP_Stride);
+      Copy_Range (DMU_Base_2, 16#0629#, 16#0636#, Regs.HUBP_Stride);
+      Copy_Range (DMU_Base_2, 16#0643#, 16#065E#, Regs.HUBP_Stride);
+      Copy_Range (DMU_Base_2, 16#0663#, 16#0668#, Regs.HUBP_Stride);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, 16#066C#), MMIO.Read_Reg (DMU_Base_2, 16#066C#));
+
+      --  Keep Pipe 1 flip IRQ masked (Pipe 0 remains sole VSync flip IRQ source).
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_SURFACE_FLIP_INT), 0);
+      Flip0_Ctl := MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.HUBPREQ0_FLIP_CONTROL));
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_FLIP_CONTROL),
+                      Flip0_Ctl and not (Regs.FLIP_UPDATE_LOCK_Bit or 16#0000_0002#));
+
+      --  Keep HUBP1 blanked until Program_ODM_Combine_2 writes address + MPCC1 + OPTC0
+      --  under OTG0_MASTER_UPDATE_LOCK (dcn20_hwseq.c:1919-1922); bind VTG_SEL = 0 (OTG0).
+      HUBP0_Ctl := MMIO.Read_Reg (DMU_Base_2, Regs.HUBP0_DCHUBP_CNTL);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBP0_DCHUBP_CNTL),
+                      (HUBP0_Ctl and not (16#0000_0004# or MS.HUBP_VTG_Sel_Mask or MS.HUBP_Unbounded_Req_Bit))
+                      or Regs.HUBP_BLANK_EN_Bit);
+
+      Copy_Range (DMU_Base_2, 16#0CCF#, 16#0CEE#, Regs.CNVC_CUR_Stride);
+      Copy_Range (DMU_Base_2, 16#0CFB#, 16#0D15#, Regs.CNVC_CUR_Stride);
+      MMIO.Write_Reg (DMU_Base_2, MS.DPP_Reg (1, 16#0D19#), MMIO.Read_Reg (DMU_Base_2, 16#0D19#));
+      Copy_Range (DMU_Base_2, 16#0D20#, 16#0D24#, Regs.CNVC_CUR_Stride);
+
+      --  Clone FMT0 (0x183C..0x1849), ensure DPG1 is in video mode (0), and clone OPPBUF0.
+      Copy_Range (DMU_Base_2, 16#183C#, 16#1849#, MS.OPP_Stride);
+      MMIO.Write_Reg (DMU_Base_2, MS.OPP_Reg (1, MS.Reg_DPG0_CONTROL), 0);
+      Copy_Range (DMU_Base_2, 16#1884#, 16#1886#, MS.OPP_Stride);
+      MMIO.Write_Reg (DMU_Base_2, MS.OPP_Reg (1, 16#1889#), MMIO.Read_Reg (DMU_Base_2, 16#1889#));
+   end Clone_Pipe0_Config_To_Pipe1;
+
+   procedure Program_ODM_Combine_2
+     (Width      : Positive;
+      Height     : Positive;
+      HUBP_Pitch : Unsigned_32;
+      OTG        : MS.OTG_Timing_Regs)
+   is
+      ODM       : constant MS.ODM_Combine_2_Plan := MS.Build_ODM_Combine_2_Plan (Width, Height);
+      Lock_Reg  : constant Unsigned_32 := Regs.OTG_Reg (0, MS.Reg_OTG0_MASTER_UPDATE_LOCK);
+      HUBP0_Ctl : Unsigned_32;
+      OPP0_Buf  : Unsigned_32;
+      OPP1_Buf  : Unsigned_32;
+      MPCC0_Ctl : Unsigned_32;
+      Live_MC   : constant Unsigned_64 :=
+        (if Flip_State.Ready and then Flip_State.Has_Shown
+         then FQ.Slot_MC_Address (FB_MC_Base, Flip_State.Shown)
+         else Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, Regs.HUBPREQ0_PRIMARY_SURF_ADDR))
+              or Shift_Left (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, Regs.HUBPREQ0_PRIMARY_SURF_ADDR_HI) and 16#FFFF#), 32));
+   begin
+      Power_On_Pipe1_Domains;
+
+      --  Ensure OPTC ODM combine memories are powered on (dcn31_hwseq.c:88).
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_ODM_MEM_PWR_CTRL, 0);
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_ODM_MEM_PWR_CTRL3, 0);
+
+      --  Split DCN 3.1.5 384 KiB (6-segment) DET evenly: shrink DET0 to 3 segments
+      --  and wait for DET0_SIZE_CURRENT to drop to 3 BEFORE growing DET1 to 3
+      --  (dcn31_hubbub.c:84-121: DET0 + DET1 must never exceed 6 segments).
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_DET0_CTRL, 3);
+      declare
+         DET_Deadline : constant Unsigned_64 := Now_Ms + 30;
+      begin
+         while Shift_Right
+           (MMIO.Read_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_DET0_CTRL) and MS.DET_Size_Current_Mask,
+            MS.DET_Size_Current_Shift) /= 3
+           and then Now_Ms < DET_Deadline
+         loop
+            null;
+         end loop;
+      end;
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_DET1_CTRL, 3);
+
+      Clone_Pipe0_Config_To_Pipe1;
+      Program_Cursor_Attributes_On_Pipe (1);
+      Cursor_Shown_Pipe1 := False;
+
+      --  Atomically switch OTG0 + HUBP0/1 + DSCL0/1 + MPCC0/1 + OPP0/1 + OPTC0 to ODM 2:1.
+      MMIO.Write_Reg (DMU_Base_2, Lock_Reg, MS.OTG_LOCK_BIT);
+
+      HUBP0_Ctl := MMIO.Read_Reg (DMU_Base_2, Regs.HUBP0_DCHUBP_CNTL);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP0_DCHUBP_CNTL,
+                      HUBP0_Ctl and not (Regs.HUBP_BLANK_EN_Bit or MS.HUBP_Unbounded_Req_Bit));
+
+      --  HUBP0 (left half 0..Half-1) & HUBP1 (right half Half..Width-1) share the same VRAM buffer.
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.HUBPREQ0_SURFACE_PITCH), HUBP_Pitch);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, MS.Reg_HUBP0_PRI_VIEWPORT_START), ODM.HUBP0_Start);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, MS.Reg_HUBP0_PRI_VIEWPORT_DIM), ODM.HUBP0_Dim);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_SURFACE_PITCH), HUBP_Pitch);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBP0_PRI_VIEWPORT_START), ODM.HUBP1_Start);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBP0_PRI_VIEWPORT_DIM), ODM.HUBP1_Dim);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_PRIMARY_SURF_ADDR_HI),
+                      Unsigned_32 (Shift_Right (Live_MC, 32) and 16#FFFF#));
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_PRIMARY_SURF_ADDR),
+                      Unsigned_32 (Live_MC and 16#FFFF_FFFF#));
+      --  Unblank HUBP1 after writing its surface address (dcn20_hwseq.c:1919-1922) with VTG_SEL = 0.
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBP0_DCHUBP_CNTL),
+                      HUBP0_Ctl and not (Regs.HUBP_BLANK_EN_Bit or 16#0000_0004#
+                                         or MS.HUBP_VTG_Sel_Mask or MS.HUBP_Unbounded_Req_Bit));
+
+      --  DSCL0 & DSCL1 manual half-width output (dcn10_dpp_dscl.c:637-656).
+      for P in Regs.Pipe_Index range 0 .. 1 loop
+         MMIO.Write_Reg (DMU_Base_2, MS.DPP_Reg (P, MS.Reg_DSCL0_AUTOCAL), 0);
+         MMIO.Write_Reg (DMU_Base_2, MS.DPP_Reg (P, MS.Reg_DSCL0_CONTROL), 0);
+         MMIO.Write_Reg (DMU_Base_2, MS.DPP_Reg (P, MS.Reg_DSCL0_RECOUT_START), 0);
+         MMIO.Write_Reg (DMU_Base_2, MS.DPP_Reg (P, MS.Reg_DSCL0_RECOUT_SIZE), ODM.DSCL_Recout_Size);
+         MMIO.Write_Reg (DMU_Base_2, MS.DPP_Reg (P, MS.Reg_DSCL0_MPC_SIZE), ODM.DSCL_MPC_Size);
+      end loop;
+
+      --  OPPBUF0 & OPPBUF1 active width = Half_Width.
+      OPP0_Buf := MMIO.Read_Reg (DMU_Base_2, MS.OPP_Reg (0, MS.Reg_OPPBUF0_CONTROL));
+      MMIO.Write_Reg (DMU_Base_2, MS.OPP_Reg (0, MS.Reg_OPPBUF0_CONTROL),
+                      (OPP0_Buf and not MS.OPPBUF_Active_Width_Mask) or Unsigned_32 (ODM.Half_Width));
+      OPP1_Buf := MMIO.Read_Reg (DMU_Base_2, MS.OPP_Reg (1, MS.Reg_OPPBUF0_CONTROL));
+      MMIO.Write_Reg (DMU_Base_2, MS.OPP_Reg (1, MS.Reg_OPPBUF0_CONTROL),
+                      (OPP1_Buf and not MS.OPPBUF_Active_Width_Mask) or Unsigned_32 (ODM.Half_Width));
+
+      --  MPCC0 -> OPP0 and MPCC1 -> OPP1 (dcn10_mpc.c:218-228, dcn20_mpc.c:64-66, dcn30_mpc.c:124-126).
+      --  MPCC_UPDATE_LOCK_SEL must match tree->opp_id (0 / 1) and MPCC1 gains must be cloned
+      --  from MPCC0 (otherwise MPCC1 never latches or multiplies pixels by 0).
+      MPCC0_Ctl := MMIO.Read_Reg (DMU_Base_3, MS.MPCC_Reg (0, MS.Reg_MPCC0_CONTROL));
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (0, MS.Reg_MPCC0_TOP_SEL), 0);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (0, MS.Reg_MPCC0_BOT_SEL), 16#0000_000F#);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (0, MS.Reg_MPCC0_OPP_ID), 0);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (0, MS.Reg_MPCC0_UPDATE_LOCK_SEL), 0);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_MEM_PWR_CTRL), 0);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_TOP_SEL), 1);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_BOT_SEL), 16#0000_000F#);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_OPP_ID), 1);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_CONTROL), MPCC0_Ctl);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_SM_CONTROL),
+                      MMIO.Read_Reg (DMU_Base_3, MS.Reg_MPCC0_SM_CONTROL));
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_TOP_GAIN),
+                      MMIO.Read_Reg (DMU_Base_3, MS.Reg_MPCC0_TOP_GAIN));
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_BOT_GAIN_INSIDE),
+                      MMIO.Read_Reg (DMU_Base_3, MS.Reg_MPCC0_BOT_GAIN_INSIDE));
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_BOT_GAIN_OUTSIDE),
+                      MMIO.Read_Reg (DMU_Base_3, MS.Reg_MPCC0_BOT_GAIN_OUTSIDE));
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_UPDATE_LOCK_SEL), 1);
+      MMIO.Write_Reg (DMU_Base_3, MS.Reg_MPC_OUT0_MUX, ODM.MPC_Out0_Mux);
+      MMIO.Write_Reg (DMU_Base_3, MS.Reg_MPC_OUT1_MUX, ODM.MPC_Out1_Mux);
+
+      --  Propagate DCHUBBUB watermarks to newly powered HUBP1 (hubbub1_wm_change_req_wa).
+      declare
+         WM_Ctl : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_WM_CHG_CNTL);
+      begin
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_WM_CHG_CNTL,
+                         WM_Ctl and not MS.WM_Change_Request_Bit);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_WM_CHG_CNTL,
+                         WM_Ctl or MS.WM_Change_Request_Bit);
+      end;
+
+      --  OPTC0 ODM 2:1 combine + 2px/clk H timing divide (optc3_set_odm_combine).
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_MEMORY_CONFIG, ODM.OPTC_Mem_Sel);
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_DATA_SOURCE_SELECT, ODM.OPTC_Data_Src);
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_WIDTH_CONTROL, ODM.OPTC_Width_Ctrl);
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_OTG0_H_TIMING_CNTL, ODM.OTG_H_Timing_Div);
+
+      --  OTG0 timings (120Hz raster).
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, Regs.OTG0_H_TOTAL), OTG.H_Total);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, Regs.OTG0_H_BLANK_START_END), OTG.H_Blank);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, MS.Reg_OTG0_H_SYNC_A), OTG.H_Sync);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, MS.Reg_OTG0_H_SYNC_A_CNTL), OTG.H_Sync_Cntl);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, Regs.OTG0_V_TOTAL), OTG.V_Total);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, MS.Reg_OTG0_V_TOTAL_MIN), OTG.V_Total_Min);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, MS.Reg_OTG0_V_TOTAL_MAX), OTG.V_Total_Max);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, MS.Reg_OTG0_V_TOTAL_CONTROL), 0);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, Regs.OTG0_V_BLANK_START_END), OTG.V_Blank);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, MS.Reg_OTG0_V_SYNC_A), OTG.V_Sync);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (0, MS.Reg_OTG0_V_SYNC_A_CNTL), OTG.V_Sync_Cntl);
+
+      MMIO.Write_Reg (DMU_Base_2, Lock_Reg, 0);
+      Active_ODM_Segments := 2;
+      if Cursor_Ready then
+         Set_Cursor_Position (Cursor_Last_X, Cursor_Last_Y, Cursor_Last_Enable);
+      end if;
+   end Program_ODM_Combine_2;
+
+   procedure Teardown_ODM_Combine_2 (Snap : Link_Snapshot) is
+      Lock_Reg : constant Unsigned_32 := Regs.OTG_Reg (0, MS.Reg_OTG0_MASTER_UPDATE_LOCK);
+   begin
+      if Active_ODM_Segments = 1 then
+         return;
+      end if;
+
+      --  Disable Pipe 1 cursor and blank HUBP1.
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.CURSOR0_0_CONTROL),
+                      Regs.Encode_HUBP_Cursor_Control (Enable => False));
+      MMIO.Write_Reg (DMU_Base_2, Regs.CNVC_Cur_Reg (1),
+                      Regs.Encode_CNVC_Cursor_Control (Enable => False));
+      Cursor_Shown_Pipe1 := False;
+
+      MMIO.Write_Reg (DMU_Base_2, Lock_Reg, MS.OTG_LOCK_BIT);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBP0_DCHUBP_CNTL),
+                      MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBP0_DCHUBP_CNTL))
+                      or Regs.HUBP_BLANK_EN_Bit);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_TOP_SEL), 16#0000_000F#);
+      MMIO.Write_Reg (DMU_Base_3, MS.MPCC_Reg (1, MS.Reg_MPCC0_OPP_ID), 16#0000_000F#);
+      MMIO.Write_Reg (DMU_Base_3, MS.Reg_MPC_OUT1_MUX, 16#0000_000F#);
+      if Snap.Valid then
+         MMIO.Write_Reg (DMU_Base_3, MS.Reg_MPC_OUT0_MUX, Snap.MPC_OUT0_Mux);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_DATA_SOURCE_SELECT, Snap.ODM_Data_Src);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_WIDTH_CONTROL, Snap.ODM_Width);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_MEMORY_CONFIG, Snap.ODM_Mem_Cfg);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_ODM_MEM_PWR_CTRL, Snap.ODM_Mem_Pwr);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_ODM_MEM_PWR_CTRL3, Snap.ODM_Mem_Pwr3);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_OTG0_H_TIMING_CNTL, Snap.OTG_H_Timing_Cntl);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DSCL0_RECOUT_SIZE, Snap.DSCL0_Recout_Size);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DSCL0_MPC_SIZE, Snap.DSCL0_MPC_Size);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPPBUF0_CONTROL, Snap.OPPBUF0_Cntl);
+         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP0_DCHUBP_CNTL, Snap.HUBP0_Cntl);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_DET1_CTRL, Snap.DET1_Cntl);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_DET0_CTRL, Snap.DET0_Cntl);
+      else
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_DATA_SOURCE_SELECT, 16#FFF0_0000#);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_MEMORY_CONFIG, 0);
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_OTG0_H_TIMING_CNTL, 0);
+      end if;
+      MMIO.Write_Reg (DMU_Base_2, Lock_Reg, 0);
+      Active_ODM_Segments := 1;
+      if Cursor_Ready then
+         Set_Cursor_Position (Cursor_Last_X, Cursor_Last_Y, Cursor_Last_Enable);
+      end if;
+   end Teardown_ODM_Combine_2;
+
+   function Submit_DMCUB_Cmd (Cmd : DMC.DMUB_Cmd_Words) return Boolean;
+
+   function Execute_SCDC_FRL_Training
+     (Engine     : DDC.DDC_Index;
+      Rate       : Cat.FRL_Rate;
+      Four_Lanes : Boolean;
+      Lane_Gbps  : Natural) return Boolean
+   is
+      Max_FFE     : constant Unsigned_8 := 3;
+      Sink_Ver    : Unsigned_8 := 0;
+      Cfg1_Prev   : Unsigned_8 := 0;
+      Status0     : Unsigned_8 := 0;
+      Update0     : Unsigned_8 := 0;
+      Req01       : Unsigned_8 := 0;
+      Req23       : Unsigned_8 := 0;
+      Current_FFE : Unsigned_8 := 0;
+      Last_LTP0   : DMC.FRL_LTP_Code := 0;
+      Last_LTP1   : DMC.FRL_LTP_Code := 0;
+      Last_LTP2   : DMC.FRL_LTP_Code := 0;
+      Last_LTP3   : DMC.FRL_LTP_Code := 0;
+      FLT_Ready   : Boolean := False;
+      Trained     : Boolean := False;
+      FRL_Started : Boolean := False;
+      OK_IO       : Boolean;
+      Deadline    : Unsigned_64;
+      Wait_End    : Unsigned_64;
+      Dec         : MS.FRL_LTP_Decoded;
+      pragma Unreferenced (OK_IO);
    begin
       if Rate = 0 then
          return False;
       end if;
-      MS.Begin_FRL_Training (St, Rate);
+
+      --  LTS:1 — Clear any previous FRL_RATE, read SCDC sink version, set source version = 1.
+      if Read_SCDC_Byte (Engine, MS.SCDC_Config_1_Reg, Cfg1_Prev) and then (Cfg1_Prev and 16#0F#) /= 0 then
+         OK_IO := Write_SCDC_Byte (Engine, MS.SCDC_Config_1_Reg, 0);
+      end if;
+      if not Read_SCDC_Byte (Engine, MS.SCDC_Sink_Version_Reg, Sink_Ver) or else Sink_Ver = 0 then
+         Log ("radeon-gpu: SCDC FRL" & Img (Rate) & " abort: sink_ver=" & Hex (Unsigned_64 (Sink_Ver), 2),
+              CuBit.Log_Records.Warning);
+         return False;
+      end if;
+      OK_IO := Write_SCDC_Byte (Engine, MS.SCDC_Source_Version_Reg, 1);
+
+      --  LTS:2 — Poll FLT_READY (SCDC[0x40] bit 6) up to 200 ms.
+      Deadline := Now_Ms + 200;
       loop
-         if not Read_SCDC_Byte (Engine, MS.SCDC_Status_Flags_0_Reg, Status0) then
-            Status0 := 0;
+         if Read_SCDC_Byte (Engine, MS.SCDC_Status_Flags_0_Reg, Status0)
+           and then (Status0 and MS.SCDC_Status_FLT_Ready_Bit) /= 0
+         then
+            FLT_Ready := True;
+            exit;
          end if;
-         if not Read_SCDC_Byte (Engine, MS.SCDC_Update_0_Reg, Update0) then
-            Update0 := 0;
-         end if;
-         MS.Step_FRL_Training
-           (St, Status0, Update0, Timed_Out => Now_Ms >= Deadline,
-            Write_Cfg1 => Write_Cfg1, Clear_Upd0 => Clear_Upd0);
-         if Write_Cfg1 then
-            OK_W := Write_SCDC_Byte (Engine, MS.SCDC_Config_1_Reg, MS.Encode_SCDC_Config_1 (Rate));
-         end if;
-         if Clear_Upd0 then
-            OK_W := Write_SCDC_Byte
-              (Engine, MS.SCDC_Update_0_Reg,
-               Update0 and (MS.SCDC_Update_FLT_Update_Bit or MS.SCDC_Update_FRL_Start_Bit));
-         end if;
-         exit when St.Phase in MS.FRL_Trained | MS.FRL_Failed;
+         exit when Now_Ms >= Deadline;
+         Wait_End := Now_Us + 2_000;
+         while Now_Us < Wait_End loop
+            null;
+         end loop;
       end loop;
-      Log ("radeon-gpu: SCDC FRL" & Img (Rate) & " training phase=" &
-           MS.FRL_Train_Phase'Image (St.Phase) &
+
+      if not FLT_Ready then
+         Log ("radeon-gpu: SCDC FRL" & Img (Rate) & " timeout waiting FLT_READY status0=" &
+              Hex (Unsigned_64 (Status0), 2), CuBit.Log_Records.Warning);
+         return False;
+      end if;
+
+      --  Clear any stale FLT_UPDATE flag. Keep ComboPHY UNIPHYA's VBIOS-calibrated
+      --  HDMI 2.1 FRL TX drive from ATOM_TX_Action_Enable (do not clobber it with
+      --  Setup_VSEMPH(0) before training); only step TxFFE if sink requests LTP_Next_FFE.
+      if Read_SCDC_Byte (Engine, MS.SCDC_Update_0_Reg, Update0)
+        and then (Update0 and MS.SCDC_Update_FLT_Update_Bit) /= 0
+      then
+         OK_IO := Write_SCDC_Byte (Engine, MS.SCDC_Update_0_Reg, MS.SCDC_Update_FLT_Update_Bit);
+      end if;
+
+      --  Write SCDC[0x31] CONFIG_1 = FRL_RATE | (Max_FFE << 4) to start LTS:3.
+      OK_IO := Write_SCDC_Byte
+        (Engine, MS.SCDC_Config_1_Reg, MS.Encode_SCDC_Config_1 (Rate, Natural (Max_FFE)));
+
+      --  LTS:3 — Poll FLT_UPDATE up to 250 ms; service LTP_REQ (SCDC[0x41..0x42]) & TxFFE.
+      Deadline := Now_Ms + 250;
+      loop
+         if Read_SCDC_Byte (Engine, MS.SCDC_Update_0_Reg, Update0)
+           and then (Update0 and MS.SCDC_Update_FLT_Update_Bit) /= 0
+         then
+            OK_IO := Read_SCDC_Byte (Engine, MS.SCDC_LTP_Req_01_Reg, Req01);
+            OK_IO := Read_SCDC_Byte (Engine, MS.SCDC_LTP_Req_23_Reg, Req23);
+            OK_IO := Write_SCDC_Byte (Engine, MS.SCDC_Update_0_Reg, MS.SCDC_Update_FLT_Update_Bit);
+
+            Dec := MS.Decode_FRL_LTP_Requests (Req01, Req23, Four_Lanes);
+            case Dec.Action is
+               when MS.LTP_Passed =>
+                  Trained := True;
+                  exit;
+               when MS.LTP_Lower_Rate =>
+                  Log ("radeon-gpu: SCDC FRL" & Img (Rate) & " sink requested lower rate ltp=" &
+                       Hex (Unsigned_64 (Req01), 2) & "/" & Hex (Unsigned_64 (Req23), 2),
+                       CuBit.Log_Records.Warning);
+                  exit;
+               when MS.LTP_Next_FFE =>
+                  Current_FFE := (if Current_FFE < Max_FFE then Current_FFE + 1 else 0);
+                  OK_IO := Submit_DMCUB_Cmd
+                    (DMC.Build_DIG_Transmitter_Cmd
+                       (Action => DMC.ATOM_TX_Action_Setup_VSEMPH, Transmitter => 0,
+                        Lane_Count => (if Four_Lanes then 4 else 3), Link_Gbps => Lane_Gbps,
+                        FRL_Mode => True, HPD_Sel => 1, DIG_FE_Mask => 0,
+                        TxFFE_Level => Current_FFE));
+                  MMIO.Write_Reg
+                    (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG,
+                     DMC.Encode_HDMI_FRL_Enc_Config
+                       (Four_Lanes, Training_En => True,
+                        LTP0 => Last_LTP0, LTP1 => Last_LTP1,
+                        LTP2 => Last_LTP2, LTP3 => Last_LTP3));
+               when MS.LTP_Update_Pattern =>
+                  Last_LTP0 := Dec.HW_LTP0;
+                  Last_LTP1 := Dec.HW_LTP1;
+                  Last_LTP2 := Dec.HW_LTP2;
+                  Last_LTP3 := Dec.HW_LTP3;
+                  MMIO.Write_Reg
+                    (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG,
+                     DMC.Encode_HDMI_FRL_Enc_Config
+                       (Four_Lanes, Training_En => True,
+                        LTP0 => Last_LTP0, LTP1 => Last_LTP1,
+                        LTP2 => Last_LTP2, LTP3 => Last_LTP3));
+               when MS.LTP_No_Change =>
+                  null;
+            end case;
+         end if;
+         exit when Now_Ms >= Deadline;
+         Wait_End := Now_Us + 2_000;
+         while Now_Us < Wait_End loop
+            null;
+         end loop;
+      end loop;
+
+      if not Trained then
+         OK_IO := Write_SCDC_Byte (Engine, MS.SCDC_Config_1_Reg, 0);
+         Log ("radeon-gpu: SCDC FRL" & Img (Rate) & " training FAILED status0=" &
+              Hex (Unsigned_64 (Status0), 2) & " upd0=" & Hex (Unsigned_64 (Update0), 2) &
+              " ltp=" & Hex (Unsigned_64 (Req01), 2) & "/" & Hex (Unsigned_64 (Req23), 2) &
+              " ffe=" & Img (Natural (Current_FFE)), CuBit.Log_Records.Warning);
+         return False;
+      end if;
+
+      --  LTS:P — Switch HPO FRL link encoder from training patterns to active FRL packets,
+      --  keeping RC compression enabled (Linux default; apply_vsdb_rcc_wa is only for
+      --  quirked sinks), then poll SCDC[0x10] FRL_START (bit 4) up to 200 ms and clear it.
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG,
+                      DMC.Encode_HDMI_FRL_Enc_Config (Four_Lanes, Training_En => False));
+      declare
+         F2 : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG2);
+      begin
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG2,
+                         F2 and not DMC.HDMI_FRL_RC_Compress_Dis_Bit);
+      end;
+
+      Deadline := Now_Ms + 200;
+      loop
+         if Read_SCDC_Byte (Engine, MS.SCDC_Update_0_Reg, Update0) then
+            if (Update0 and MS.SCDC_Update_FRL_Start_Bit) /= 0 then
+               OK_IO := Write_SCDC_Byte (Engine, MS.SCDC_Update_0_Reg, MS.SCDC_Update_FRL_Start_Bit);
+               FRL_Started := True;
+               exit;
+            elsif (Update0 and MS.SCDC_Update_FLT_Update_Bit) /= 0 then
+               OK_IO := Write_SCDC_Byte (Engine, MS.SCDC_Update_0_Reg, MS.SCDC_Update_FLT_Update_Bit);
+               exit;
+            end if;
+         end if;
+         exit when Now_Ms >= Deadline;
+         Wait_End := Now_Us + 2_000;
+         while Now_Us < Wait_End loop
+            null;
+         end loop;
+      end loop;
+
+      OK_IO := Read_SCDC_Byte (Engine, MS.SCDC_Status_Flags_0_Reg, Status0);
+      Log ("radeon-gpu: SCDC FRL" & Img (Rate) & " training PASSED frl_start=" &
+           Boolean'Image (FRL_Started) &
+           " ffe=" & Img (Natural (Current_FFE)) &
            " status0=" & Hex (Unsigned_64 (Status0), 2) &
-           " update0=" & Hex (Unsigned_64 (Update0), 2));
-      return St.Phase = MS.FRL_Trained;
+           " upd0=" & Hex (Unsigned_64 (Update0), 2));
+      return True;
    end Execute_SCDC_FRL_Training;
-   pragma Unreferenced (Execute_SCDC_FRL_Training);
 
    function Submit_DMCUB_Cmd (Cmd : DMC.DMUB_Cmd_Words) return Boolean is
       Write_Off : Unsigned_32;
@@ -3814,6 +4868,267 @@ procedure Main is
       return False;
    end Submit_DMCUB_Cmd;
 
+   function Program_HDMI_FRL_Link
+     (Pipe : Regs.Pipe_Index;
+      Plan : MS.Mode_Plan;
+      T    : EDID.Timing) return Boolean
+   is
+      FRL_Plan    : constant DMC.HPO_FRL_Link_Plan :=
+        DMC.Build_HPO_FRL_Plan (Plan.FRL_Rate, Pipe);
+      Disp_MHz    : Unsigned_32 := 0;
+      Dpp_MHz     : Unsigned_32 := 0;
+      Dtb_Resp    : Unsigned_32 := 0;
+      Dtb_OK      : Boolean := False;
+      SMU_OK      : Boolean := False;
+      OK          : Boolean := True;
+      Trained     : Boolean := False;
+      Ref_DTB_kHz : Unsigned_32 := MS.Ref_DTBClk_kHz;
+      Req_DTB_kHz : Unsigned_32;
+      DTO_Div     : Unsigned_32;
+      DTO_Mod     : Unsigned_32;
+      DTO_Phase   : Unsigned_32;
+      Borrow_Mode : Unsigned_32;
+      FIFO_ODM    : Unsigned_32;
+      AVI_VIC     : Unsigned_8 := 0;
+      Reg_Val     : Unsigned_32;
+      Deadline    : Unsigned_64;
+      pragma Unreferenced (SMU_OK);
+   begin
+      if not DMCUB_DAL_Ready or else not FRL_Plan.Valid or else Plan.Use_DSC then
+         return False;
+      end if;
+
+      --  1. Raise DISPCLK & DPPCLK to >= 600 MHz and enable DTBCLK via VBIOS SMU.
+      declare
+         Per_Pipe_MHz : constant Unsigned_32 :=
+           ((Plan.PixClk_kHz / Unsigned_32 (Plan.ODM_Segments)) + 999) / 1_000;
+         Clk_MHz      : constant Unsigned_32 :=
+           Unsigned_32'Max (Per_Pipe_MHz + 60, 660);
+         Dcf_MHz      : Unsigned_32 := 0;
+      begin
+         --  Lock memory/fabric P-state (Linux dcn315_clk_mgr.c UNSUPPORTED_DCFCLK = 10000 MHz)
+         --  and force-disallow DRAM Self-Refresh/Stutter + P-State change in DCHUBBUB so
+         --  GOP's 30Hz watermarks never underflow HUBP0 at 4K@120Hz.
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_DRAM_STATE_CNTL, 16#0000_0022#);
+         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Hard_Min_Dcfclk, 10_000, Dcf_MHz);
+         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dispclk_Freq, Clk_MHz, Disp_MHz);
+         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dppclk_Freq, Clk_MHz, Dpp_MHz);
+         Dtb_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dtbclk, 1, Dtb_Resp);
+         if Dtb_OK and then Dtb_Resp >= 200 and then Dtb_Resp <= 1_200 then
+            Ref_DTB_kHz := Dtb_Resp * 1_000;
+         end if;
+      end;
+
+      --  2. Disable old ComboPHY UNIPHYA output & clear legacy TMDS SCDC[0x20].
+      OK := Submit_DMCUB_Cmd
+        (DMC.Build_DIG_Transmitter_Cmd
+           (Action => DMC.ATOM_TX_Action_Disable, Transmitter => 0,
+            Lane_Count => 4, Link_Gbps => 0, FRL_Mode => False,
+            SymClk_10kHz => 0, HPD_Sel => 1, DIG_FE_Mask => 0));
+      declare
+         Ignored : Boolean;
+         pragma Unreferenced (Ignored);
+      begin
+         Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, 0);
+      end;
+
+      --  3. Ungate HPO top clocks, enable HPO IO, and route DIO_LINKA -> HPO HDMI0.
+      Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HPO_TOP_CLOCK_CONTROL);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HPO_TOP_CLOCK_CONTROL,
+                      Reg_Val or DMC.HPO_Clock_HDMI_Ungate_Mask);
+      Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HPO_TOP_HW_CONTROL);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HPO_TOP_HW_CONTROL, Reg_Val or DMC.HPO_IO_Enable_Bit);
+
+      Reg_Val := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIO_LINKA_CNTL);
+      Reg_Val := (Reg_Val and not (DMC.DIO_Link_Enc_Type_Mask or DMC.DIO_Link_HPO_HDMI_Sel_Mask))
+                 or DMC.DIO_Link_Enc_Type_HDMI_FRL;
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIO_LINKA_CNTL, Reg_Val);
+
+      --  4. Enable ComboPHY UNIPHYA in HDMI 2.1 FRL mode (digmode=4, symclk=char/10, HPO=0).
+      OK := OK and then Submit_DMCUB_Cmd
+        (DMC.Build_DIG_Transmitter_Cmd
+           (Action => DMC.ATOM_TX_Action_Enable, Transmitter => 0,
+            Lane_Count => (if FRL_Plan.Four_Lanes then 4 else 3),
+            Link_Gbps => FRL_Plan.Lane_Gbps, FRL_Mode => True,
+            SymClk_10kHz => FRL_Plan.Char_Clock_kHz / 10,
+            HPD_Sel => 1, DIG_FE_Mask => 1, HPO_Instance => 0));
+      if not OK then
+         Log ("radeon-gpu: FRL" & Img (Plan.FRL_Rate) & " DMCUB PHY enable failed",
+              CuBit.Log_Records.Warning);
+         return False;
+      end if;
+
+      --  5. Enable HDMICHARCLK0 (source = PHYPLLA) and PHYASYMCLK force (PHYD18CLK);
+      --     keep HDMISTREAMCLK on REFCLK during FRL training (Linux link_dpms.c:2006-2036).
+      Reg_Val := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_DCCG_GATE_DISABLE_CNTL4);
+      MMIO.Write_Reg (DMU_Base_1, DMC.Reg_DCCG_GATE_DISABLE_CNTL4,
+                      Reg_Val or DMC.DCCG4_HDMICHARCLK0_Root_Dis);
+      Reg_Val := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_DCCG_GATE_DISABLE_CNTL2);
+      MMIO.Write_Reg (DMU_Base_1, DMC.Reg_DCCG_GATE_DISABLE_CNTL2,
+                      Reg_Val or DMC.DCCG2_HDMICHARCLK0_Gate_Dis);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_HDMICHARCLK0_CLOCK_CNTL, DMC.HDMICHARCLK0_En_Bit);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_PHYASYMCLK_CLOCK_CNTL,
+                      DMC.PHYASYMCLK_Force_En_Bit or DMC.PHYASYMCLK_Src_PHYD18CLK);
+      Reg_Val := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DCCG_GATE_DISABLE_CNTL3);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DCCG_GATE_DISABLE_CNTL3,
+                      Reg_Val or DMC.DCCG3_HDMISTREAMCLK0_Gate_Dis);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_HDMISTREAMCLK_CNTL, DMC.HDMISTREAMCLK0_DTO_Bypass_Bit);
+
+      --  6. Setup HPO HDMI FRL link encoder (hpo_frl_link_enc3_setup_link_encoder).
+      --     Explicitly clear METERBUFFER_MEM_PWR_FORCE (bits 2:1) while setting MEM_PWR_DIS=1
+      --     so the FRL meter-buffer SRAM actually powers up out of GOP deep-sleep/shutdown.
+      Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_MEM_CTRL);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_MEM_CTRL,
+                      (Reg_Val and not DMC.HDMI_FRL_Mem_Pwr_Force_Mask)
+                      or DMC.HDMI_FRL_Mem_Pwr_Dis_Bit);
+      Deadline := Now_Ms + 5;
+      while (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_MEM_CTRL)
+             and DMC.HDMI_FRL_Mem_Pwr_State_Mask) /= 0
+        and then Now_Ms < Deadline
+      loop
+         null;
+      end loop;
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CLK_CTRL, DMC.HDMI_Link_Enc_Clk_En_Bit);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG,
+                      DMC.Encode_HDMI_FRL_Enc_Config (FRL_Plan.Four_Lanes, Training_En => True));
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CONTROL, DMC.HDMI_Link_Enc_Reset_Bit);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CONTROL, 0);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CONTROL, DMC.HDMI_Link_Enc_Enable_Bit);
+
+      --  7. Run full HDMI 2.1 SCDC FRL link training (LTS:1 -> LTS:2 -> LTS:3 -> LTS:P)
+      --     with up to 2 attempts.
+      for Attempt in 1 .. 2 loop
+         Trained := Execute_SCDC_FRL_Training
+           (Active_DDC, Plan.FRL_Rate, FRL_Plan.Four_Lanes, FRL_Plan.Lane_Gbps);
+         exit when Trained;
+      end loop;
+      if not Trained then
+         return False;
+      end if;
+
+      --  8. Program DTBCLK DTO0, switch OTG0 pixel clock source to DTBCLK DTO0, switch
+      --     HDMISTREAMCLK from REFCLK -> DTBCLK0 bypass (exact Linux link_dpms.c:2031-2036),
+      --     and route OTG0 output mux from DIO -> HPO HDMI FRL (OUT_MUX_HPO_FRL = 1).
+      DTO_Div := (if Plan.ODM_Segments = 4 then 2 elsif Plan.ODM_Segments = 2 then 4 else 8);
+      Req_DTB_kHz := Plan.PixClk_kHz / Unsigned_32 (Plan.ODM_Segments);
+      if Req_DTB_kHz > Ref_DTB_kHz then
+         Req_DTB_kHz := Ref_DTB_kHz;
+      end if;
+      DTO_Mod := Ref_DTB_kHz * 1_000;
+      DTO_Phase := Unsigned_32
+        ((Unsigned_64 (DTO_Mod) * Unsigned_64 (Req_DTB_kHz) + Unsigned_64 (Ref_DTB_kHz) - 1)
+         / Unsigned_64 (Ref_DTB_kHz));
+
+      Reg_Val := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL);
+      Reg_Val := (Reg_Val and not DMC.OTG0_DTBCLK_DTO_Div_Mask) or Shift_Left (DTO_Div, 28);
+      MMIO.Write_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL, Reg_Val);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DTBCLK_DTO0_MODULO, DTO_Mod);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DTBCLK_DTO0_PHASE, DTO_Phase);
+      MMIO.Write_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL, Reg_Val or DMC.OTG0_DTBCLK_DTO_En_Bit);
+      Deadline := Now_Ms + 10;
+      while (MMIO.Read_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL)
+             and DMC.OTG0_DTBCLK_DTO_Stat_Bit) = 0
+        and then Now_Ms < Deadline
+      loop
+         null;
+      end loop;
+
+      Reg_Val := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL);
+      MMIO.Write_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL,
+                      Reg_Val or DMC.OTG0_Pipe_DTO_Src_Sel_Mask);
+
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_HDMISTREAMCLK_CNTL,
+                      DMC.HDMISTREAMCLK0_Src_DTBCLK0 or DMC.HDMISTREAMCLK0_DTO_Bypass_Bit);
+
+      Reg_Val := MMIO.Read_Reg (DMU_Base_2, Regs.OTG0_CONTROL);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG0_CONTROL,
+                      (Reg_Val and not MS.OTG_OUT_MUX_Mask) or MS.OTG_OUT_MUX_HPO_FRL);
+
+      --  9. Enable & configure HPO HDMI Stream + Tri-Byte Encoder (hpo_enc3_enable +
+      --     hpo_enc3_set_hdmi_stream_attribute). Unblank runs right after OTG/ODM commit.
+      --     Explicitly clear BORROWBUFFER_MEM_PWR_FORCE (bits 2:1) while setting MEM_PWR_DIS=1.
+      Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_MEM_CTRL);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_MEM_CTRL,
+                      (Reg_Val and not DMC.HDMI_TB_Mem_Pwr_Force_Mask)
+                      or DMC.HDMI_TB_Mem_Pwr_Dis_Bit);
+      Deadline := Now_Ms + 5;
+      while (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_MEM_CTRL)
+             and DMC.HDMI_TB_Mem_Pwr_State_Mask) /= 0
+        and then Now_Ms < Deadline
+      loop
+         null;
+      end loop;
+
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_CLK_CNTL, DMC.HDMI_Stream_Enc_Clk_En_Bit);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL, DMC.HDMI_TB_Reset_Bit);
+      Deadline := Now_Ms + 5;
+      while (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL)
+             and DMC.HDMI_TB_Reset_Done_Bit) = 0
+        and then Now_Ms < Deadline
+      loop
+         null;
+      end loop;
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL, 0);
+
+      Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL2);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL2,
+                      Reg_Val or DMC.HDMI_FIFO_DB_Disable_Bit);
+      Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_DB_CONTROL);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_DB_CONTROL,
+                      Reg_Val or DMC.HDMI_TB_DB_Disable_Bit);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_MUX_CNTL, FRL_Plan.Stream_Mux_Reg);
+
+      --  8bpc RGB 4:4:4 uncompressed + FIFO ODM combine mode (0=1seg, 1=2seg, 3=4seg).
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_PIXEL_FORMAT, 0);
+      FIFO_ODM := (if Plan.ODM_Segments = 4 then 3 elsif Plan.ODM_Segments = 2 then 1 else 0);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0,
+                      Shift_Left (FIFO_ODM, DMC.HDMI_FIFO_ODM_Shift));
+
+      Borrow_Mode := DMC.Compute_FRL_Borrow_Mode (Plan.PixClk_kHz, Plan.FRL_Rate);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_H_ACTIVE_BLANK,
+                      Unsigned_32 (T.Width) or Shift_Left (Unsigned_32 (T.Horizontal_Blank), 16));
+      --  REG_UPDATE HDMI_TB_ENC_MODE.HDMI_BORROW_MODE preserving upper reset bits (e.g. SKIP_FIRST_HBLANK).
+      Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_MODE);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_MODE,
+                      (Reg_Val and not DMC.HDMI_TB_Borrow_Mode_Mask)
+                      or (Borrow_Mode and DMC.HDMI_TB_Borrow_Mode_Mask));
+      --  REG_UPDATE HDMI_TB_ENC_PACKET_CONTROL.HDMI_MAX_PACKETS_PER_LINE = 1 (matching Linux
+      --  dcn30_hpo_frl_stream_encoder.c:274 + dml1_frl_cap_chk.c for 4K@120Hz), preserving
+      --  hardware reset MAX_ISLANDS_PER_LINE (forcing >= 1 only if reset was 0).
+      FRL_TB_Pkt_Reset := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_PACKET_CONTROL);
+      Reg_Val := (FRL_TB_Pkt_Reset and not DMC.HDMI_TB_Max_Pkts_Per_Line_Mask) or 1;
+      if (Reg_Val and DMC.HDMI_TB_Max_Islands_Mask) = 0 then
+         Reg_Val := Reg_Val or DMC.HDMI_TB_Max_Islands_One;
+      end if;
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_PACKET_CONTROL, Reg_Val);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_HC_ACTIVE_BLNK, 0);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_VBI_PKT_CTRL1, DMC.HDMI_TB_VBI_GC_Send_Cont_Mask);
+      MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GC_CONTROL, 0);
+
+      --  Send CTA-861 AVI InfoFrame (slot 0) via VPG5 (VIC=118 for 4K@120Hz 16:9).
+      if T.Width = 3_840 and then T.Height = 2_160 and then Plan.Refresh_mHz in 118_000 .. 122_000 then
+         AVI_VIC := 118;
+      elsif T.Width = 3_840 and then T.Height = 2_160 and then Plan.Refresh_mHz in 59_000 .. 61_000 then
+         AVI_VIC := 97;
+      end if;
+      FRL_AVI_VIC := AVI_VIC;
+      Write_VPG5_InfoFrame (Packet_Index => 0, Pkt => MS.Build_HDMI_AVI_InfoFrame (AVI_VIC), Line_Num => 2);
+
+      Log ("radeon-gpu: HPO FRL" & Img (Plan.FRL_Rate) & " link READY" &
+           " disp/dpp/dtb=" & Img64 (Unsigned_64 (Disp_MHz)) & "/" &
+           Img64 (Unsigned_64 (Dpp_MHz)) & "/" & Img64 (Unsigned_64 (Ref_DTB_kHz / 1_000)) & "MHz" &
+           " dtb_smu=" & Boolean'Image (Dtb_OK) & "/" & Img64 (Unsigned_64 (Dtb_Resp)) &
+           " odm=" & Img (Plan.ODM_Segments) &
+           " borrow=" & Img64 (Unsigned_64 (Borrow_Mode)) &
+           " dto=" & Img64 (Unsigned_64 (DTO_Phase / 1_000_000)) & "/" &
+           Img64 (Unsigned_64 (DTO_Mod / 1_000_000)) & "MHz" &
+           " dio=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIO_LINKA_CNTL)), 8) &
+           " frl_cfg=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG)), 8) &
+           " rate=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL)), 8));
+      Active_Transport := MS.HDMI_FRL;
+      return True;
+   end Program_HDMI_FRL_Link;
+
    function Program_HDMI_TMDS_PHY
      (Pipe         : Regs.Pipe_Index;
       PixClk_10kHz : Unsigned_32;
@@ -3821,9 +5136,10 @@ procedure Main is
    is
       OK        : Boolean := True;
       Req_MHz   : constant Unsigned_32 := (PixClk_10kHz + 99) / 100;
-      Clk_MHz   : constant Unsigned_32 := (if Req_MHz > 600 then Req_MHz else 600);
+      Clk_MHz   : constant Unsigned_32 := Unsigned_32'Max (Req_MHz + 60, 660);
       Disp_MHz  : Unsigned_32 := 0;
       Dpp_MHz   : Unsigned_32 := 0;
+      Dcf_MHz   : Unsigned_32 := 0;
       SMU_OK    : Boolean := False;
       SCDC_Cfg  : constant Unsigned_8 := (if High_Rate then 16#03# else 16#00#);
       SCDC_OK   : Boolean := False;
@@ -3843,20 +5159,31 @@ procedure Main is
          return False;
       end if;
 
-      --  1. Disable ComboPHY UNIPHYA transmitter (Linux dcn10_link_encoder_disable_output:
+      --  1. Lock memory/fabric P-state (Linux dcn315_clk_mgr.c UNSUPPORTED_DCFCLK = 10000 MHz),
+      --     force-disallow DRAM Self-Refresh/Stutter + P-state change in DCHUBBUB so GOP's
+      --     30Hz watermarks never underflow HUBP0 at 594 MHz (4K@60Hz), and raise DISPCLK &
+      --     DPPCLK with headroom BEFORE sending DMCUB PHY commands.
+      if PixClk_10kHz > 30_000 then
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_DRAM_STATE_CNTL, 16#0000_0022#);
+         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Hard_Min_Dcfclk, 10_000, Dcf_MHz);
+         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dispclk_Freq, Clk_MHz, Disp_MHz);
+         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dppclk_Freq, Clk_MHz, Dpp_MHz);
+      else
+         if Boot_Link_Snap.Valid then
+            MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_DRAM_STATE_CNTL, Boot_Link_Snap.DRAM_State_Cntl);
+         else
+            MMIO.Write_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_DRAM_STATE_CNTL, 0);
+         end if;
+         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Hard_Min_Dcfclk, 400, Dcf_MHz);
+      end if;
+
+      --  2. Disable ComboPHY UNIPHYA transmitter (Linux dcn10_link_encoder_disable_output:
       --     TRANSMITTER_CONTROL_DISABLE = 0, digfe_sel = 0).
       OK := Submit_DMCUB_Cmd
         (DMC.Build_DIG_Transmitter_Cmd
            (Action => DMC.ATOM_TX_Action_Disable, Transmitter => 0,
             Lane_Count => 4, Link_Gbps => 0, FRL_Mode => False,
             SymClk_10kHz => 0, HPD_Sel => 1, DIG_FE_Mask => 0));
-
-      --  2. Raise DISPCLK & DPPCLK via DCN 3.1.5 VBIOS SMU mailbox so 594 MHz
-      --     HDMI 2.0b modes never underflow a 300 MHz UEFI GOP clock floor.
-      if PixClk_10kHz > 30_000 then
-         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dispclk_Freq, Clk_MHz, Disp_MHz);
-         SMU_OK := Send_VBIOS_SMU_Msg (PSP.VBIOSSMC_Msg_Set_Dppclk_Freq, Clk_MHz, Dpp_MHz);
-      end if;
 
       --  3. Program monitor SCDC[0x20] TMDS_CONFIG (scrambling + 1/40x clock for >340 MHz;
       --     clear to 0x00 for <=340 MHz) per Linux enable_link_hdmi.
@@ -3965,16 +5292,34 @@ procedure Main is
       GC_Reg := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC);
       MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC, GC_Reg and not DMC.HDMI_GC_AVMute_Bit);
 
-      --  8. Give sink 20 ms to lock HDMI 2.0b clock/lanes, then log live DIO/SCDC telemetry.
-      Wait_End := Now_Us + 20_000;
-      while Now_Us < Wait_End loop
-         null;
-      end loop;
-      SCDC_OK := Read_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, SCDC_20);
-      SCDC_OK := Read_SCDC_Byte (Active_DDC, MS.SCDC_Status_Flags_0_Reg, SCDC_40);
+      --  8. Poll sink SCDC[0x40] up to 150 ms for Clock + Ch0..Ch2 lock (0x0F),
+      --     re-writing SCDC[0x20] once at 50 ms if lanes haven't locked yet, clear
+      --     OPTC underflow status, and log live DIO/DCHUBBUB/SCDC telemetry.
+      declare
+         Retried_SCDC : Boolean := False;
+         T_Start      : constant Unsigned_64 := Now_Us;
+      begin
+         loop
+            Wait_End := Now_Us + 15_000;
+            while Now_Us < Wait_End loop
+               null;
+            end loop;
+            SCDC_OK := Read_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, SCDC_20);
+            SCDC_OK := Read_SCDC_Byte (Active_DDC, MS.SCDC_Status_Flags_0_Reg, SCDC_40);
+            exit when (SCDC_40 and 16#0F#) = 16#0F#;
+            if High_Rate and then not Retried_SCDC and then Now_Us >= T_Start + 45_000 then
+               Retried_SCDC := True;
+               SCDC_OK := Write_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, SCDC_Cfg);
+            end if;
+            exit when Now_Us >= T_Start + 150_000;
+         end loop;
+      end;
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_OPTC0_INPUT_GLOBAL_CNTL, MS.OPTC_Underflow_Clear_Bit);
       Log ("radeon-gpu: TMDS PHY ok=" & Boolean'Image (OK) &
            " clk10k=" & Img64 (Unsigned_64 (PixClk_10kHz)) &
-           " disp/dpp=" & Img64 (Unsigned_64 (Disp_MHz)) & "/" & Img64 (Unsigned_64 (Dpp_MHz)) & "MHz" &
+           " disp/dpp/dcf=" & Img64 (Unsigned_64 (Disp_MHz)) & "/" &
+           Img64 (Unsigned_64 (Dpp_MHz)) & "/" & Img64 (Unsigned_64 (Dcf_MHz)) & "MHz" &
+           " dram=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_DRAM_STATE_CNTL)), 4) &
            " fe=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_FE_CNTL)), 8) &
            " be=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_CNTL)), 8) &
            " be_en=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_EN_CNTL)), 4) &
@@ -3991,23 +5336,44 @@ procedure Main is
       Cfg1       : Unsigned_8 := 0;
       OK_1, OK_2 : Boolean;
    begin
-      Snap.Valid            := True;
-      Snap.Pipe             := Pipe;
-      Snap.PixClk_10kHz     := Unsigned_32 (Live_Clock_10kHz);
-      Snap.High_Rate        := Live_Clock_10kHz > 34_000;
-      Snap.DIG0_FE_Cntl     := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_FE_CNTL);
-      Snap.DIG0_BE_Cntl     := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_CNTL);
-      Snap.DIG0_Clk_Pattern := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_DIG_CLOCK_PATTERN);
-      Snap.HDMI0_Control    := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_CONTROL);
-      Snap.HDMI0_VBI_Cntl   := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_VBI_PACKET_CNTL);
-      Snap.HDMI0_GC         := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC);
-      Snap.OTG0_Pix_Rate    := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL);
-      Snap.PHYPLLA_Resync   := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_PHYPLLA_PIXCLK_RESYNC_CNTL);
+      Snap.Valid              := True;
+      Snap.Pipe               := Pipe;
+      Snap.Transport          := Active_Transport;
+      Snap.ODM_Segments       := Active_ODM_Segments;
+      Snap.PixClk_10kHz       := Unsigned_32 (Live_Clock_10kHz);
+      Snap.High_Rate          := Live_Clock_10kHz > 34_000;
+      Snap.DIG0_FE_Cntl       := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_FE_CNTL);
+      Snap.DIG0_BE_Cntl       := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_CNTL);
+      Snap.DIG0_Clk_Pattern   := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_DIG_CLOCK_PATTERN);
+      Snap.HDMI0_Control      := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_CONTROL);
+      Snap.HDMI0_VBI_Cntl     := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_VBI_PACKET_CNTL);
+      Snap.HDMI0_GC           := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC);
+      Snap.DIO_LinkA_Cntl     := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIO_LINKA_CNTL);
+      Snap.OTG0_Pix_Rate      := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL);
+      Snap.PHYPLLA_Resync     := MMIO.Read_Reg (DMU_Base_1, DMC.Reg_PHYPLLA_PIXCLK_RESYNC_CNTL);
+      Snap.HDMICHARCLK0_Cntl  := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_HDMICHARCLK0_CLOCK_CNTL);
+      Snap.HDMISTREAMCLK_Cntl := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_HDMISTREAMCLK_CNTL);
+      Snap.PHYASYMCLK_Cntl    := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_PHYASYMCLK_CLOCK_CNTL);
+      Snap.ODM_Data_Src       := MMIO.Read_Reg (DMU_Base_2, MS.Reg_OPTC0_DATA_SOURCE_SELECT);
+      Snap.ODM_Width          := MMIO.Read_Reg (DMU_Base_2, MS.Reg_OPTC0_WIDTH_CONTROL);
+      Snap.ODM_Mem_Cfg        := MMIO.Read_Reg (DMU_Base_2, MS.Reg_OPTC0_MEMORY_CONFIG);
+      Snap.ODM_Mem_Pwr        := MMIO.Read_Reg (DMU_Base_2, MS.Reg_ODM_MEM_PWR_CTRL);
+      Snap.ODM_Mem_Pwr3       := MMIO.Read_Reg (DMU_Base_2, MS.Reg_ODM_MEM_PWR_CTRL3);
+      Snap.OTG0_Control       := MMIO.Read_Reg (DMU_Base_2, Regs.OTG0_CONTROL);
+      Snap.OTG_H_Timing_Cntl  := MMIO.Read_Reg (DMU_Base_2, MS.Reg_OTG0_H_TIMING_CNTL);
+      Snap.DSCL0_Recout_Size  := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DSCL0_RECOUT_SIZE);
+      Snap.DSCL0_MPC_Size     := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DSCL0_MPC_SIZE);
+      Snap.OPPBUF0_Cntl       := MMIO.Read_Reg (DMU_Base_2, MS.Reg_OPPBUF0_CONTROL);
+      Snap.DET0_Cntl          := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_DET0_CTRL);
+      Snap.DET1_Cntl          := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_DET1_CTRL);
+      Snap.DRAM_State_Cntl    := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DCHUBBUB_ARB_DRAM_STATE_CNTL);
+      Snap.HUBP0_Cntl         := MMIO.Read_Reg (DMU_Base_2, Regs.HUBP0_DCHUBP_CNTL);
+      Snap.MPC_OUT0_Mux       := MMIO.Read_Reg (DMU_Base_3, MS.Reg_MPC_OUT0_MUX);
       OK_1 := Read_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, TMDS_Cfg);
       OK_2 := Read_SCDC_Byte (Active_DDC, MS.SCDC_Config_1_Reg, Cfg1);
-      Snap.SCDC_Valid       := OK_1 or else OK_2;
-      Snap.SCDC_TMDS_Config := TMDS_Cfg;
-      Snap.SCDC_Config_1    := Cfg1;
+      Snap.SCDC_Valid         := OK_1 or else OK_2;
+      Snap.SCDC_TMDS_Config   := TMDS_Cfg;
+      Snap.SCDC_Config_1      := Cfg1;
       return Snap;
    end Capture_Link_Snapshot;
 
@@ -4018,10 +5384,24 @@ procedure Main is
       if not Snap.Valid then
          return;
       end if;
+      --  Tear down any active ODM 2:1 combine & HPO HDMI FRL TX cleanly first.
+      if Active_ODM_Segments = 2 and then Snap.ODM_Segments = 1 then
+         Teardown_ODM_Combine_2 (Snap);
+      end if;
+      if Active_Transport = MS.HDMI_FRL or else Snap.Transport = MS.HDMI_TMDS then
+         Disable_HDMI_FRL_And_Restore_DIO;
+      end if;
       if DMCUB_DAL_Ready and then Snap.PixClk_10kHz > 0 then
          Ignored := Program_HDMI_TMDS_PHY (Snap.Pipe, Snap.PixClk_10kHz, Snap.High_Rate);
       end if;
-      --  Restore exact captured DIG0 / HDMI0 / DCCG / SCDC registers.
+      --  Restore exact captured DIG0 / HDMI0 / DIO / DCCG / SCDC registers.
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIO_LINKA_CNTL, Snap.DIO_LinkA_Cntl);
+      MMIO.Write_Reg (DMU_Base_2, Regs.OTG0_CONTROL,
+                      (MMIO.Read_Reg (DMU_Base_2, Regs.OTG0_CONTROL) and not MS.OTG_OUT_MUX_Mask)
+                      or (Snap.OTG0_Control and MS.OTG_OUT_MUX_Mask));
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_HDMICHARCLK0_CLOCK_CNTL, Snap.HDMICHARCLK0_Cntl);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_HDMISTREAMCLK_CNTL, Snap.HDMISTREAMCLK_Cntl);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_PHYASYMCLK_CLOCK_CNTL, Snap.PHYASYMCLK_Cntl);
       MMIO.Write_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL, Snap.OTG0_Pix_Rate);
       MMIO.Write_Reg (DMU_Base_1, DMC.Reg_PHYPLLA_PIXCLK_RESYNC_CNTL, Snap.PHYPLLA_Resync);
       MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_DIG_CLOCK_PATTERN, Snap.DIG0_Clk_Pattern);
@@ -4031,23 +5411,31 @@ procedure Main is
       MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_VBI_PACKET_CNTL, Snap.HDMI0_VBI_Cntl);
       MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC, Snap.HDMI0_GC);
       if Snap.SCDC_Valid then
+         Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_Config_1_Reg, Snap.SCDC_Config_1);
          Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, Snap.SCDC_TMDS_Config);
       end if;
+      Active_Transport := Snap.Transport;
    end Restore_Link_Snapshot;
 
    procedure Program_DCCG_And_Link
      (Pipe    : Regs.Pipe_Index;
       Plan    : MS.Mode_Plan;
+      T       : EDID.Timing;
       Link_OK : out Boolean)
    is
    begin
       Link_OK := False;
 
-      --  HDMI 2.0b TMDS uses ComboPHY PLL + DIG0 stream/link encoder (never DTBCLK
-      --  or HPO FRL registers). HDMI 2.1 FRL modes are rejected earlier in Try_Set_Mode
-      --  until HPO HDMI FRL link training is brought up.
       if Plan.Transport = MS.HDMI_FRL then
+         if DMCUB_DAL_Ready and then not Plan.Use_DSC then
+            Link_OK := Program_HDMI_FRL_Link (Pipe, Plan, T);
+         end if;
          return;
+      end if;
+
+      --  Switching from HDMI 2.1 FRL back to HDMI 2.0b TMDS: cleanly disable HPO FRL first.
+      if Active_Transport = MS.HDMI_FRL then
+         Disable_HDMI_FRL_And_Restore_DIO;
       end if;
 
       declare
@@ -4055,6 +5443,9 @@ procedure Main is
       begin
          if DMCUB_DAL_Ready and then PixClk_10k > 0 then
             Link_OK := Program_HDMI_TMDS_PHY (Pipe, PixClk_10k, Plan.TMDS_Scrambling);
+            if Link_OK then
+               Active_Transport := MS.HDMI_TMDS;
+            end if;
          end if;
       end;
    end Program_DCCG_And_Link;
@@ -4126,14 +5517,19 @@ procedure Main is
             Boot_Link_Snap     := Link_Snap;
          end if;
 
-         --  Refuse HDMI 2.1 FRL modes before touching any register until DCN 3.1.5
-         --  DMCUB PHY PLL + HPO HDMI FRL link-encoder TX is implemented, so SCDC
-         --  FRL negotiation cannot leave the monitor blank without an FRL signal.
-         if Plan.Transport = MS.HDMI_FRL then
+         --  DSC 1.2a modes (e.g. 4K@240Hz) are not yet wired; uncompressed HDMI 2.1
+         --  FRL (e.g. 4K@120Hz FRL5 + ODM 2:1 combine) is supported end-to-end.
+         if Plan.Use_DSC or else Plan.ODM_Segments > 2 then
             Log ("radeon-gpu: Set_Mode " & Img (Natural (T.Width)) & "x" &
                  Img (Natural (T.Height)) & "@" & Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) &
-                 "Hz refused: requires DCN 3.1.5 DMCUB PHY + HPO FRL" & Img (Plan.FRL_Rate) &
-                 " TX (keeping live mode)",
+                 "Hz refused: requires DCN 3.1.5 DSC 1.2a (keeping live mode)",
+                 CuBit.Log_Records.Warning);
+            Status := DP.Unsupported;
+            return;
+         end if;
+
+         if Plan.ODM_Segments = 2 and then (Active_Pipe /= 0 or else Natural (T.Width) mod 2 /= 0) then
+            Log ("radeon-gpu: Set_Mode refused: ODM 2:1 combine requires pipe 0 & even width",
                  CuBit.Log_Records.Warning);
             Status := DP.Unsupported;
             return;
@@ -4180,7 +5576,9 @@ procedure Main is
             return;
          end if;
 
-         if Plan.Requires_PHY_Link then
+         if Plan.Requires_PHY_Link or else Plan.Transport /= Active_Transport
+           or else Plan.ODM_Segments /= Active_ODM_Segments
+         then
             if not DMCUB_DAL_Ready then
                Log ("radeon-gpu: Set_Mode " & Img (Natural (T.Width)) & "x" &
                     Img (Natural (T.Height)) & "@" & Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) &
@@ -4189,12 +5587,20 @@ procedure Main is
                Status := DP.Unsupported;
                return;
             end if;
+            --  If leaving ODM 2:1 back to 1-pipe TMDS, tear down Pipe 1 before link switch.
+            if Active_ODM_Segments = 2 and then Plan.ODM_Segments = 1 then
+               Teardown_ODM_Combine_2 (Boot_Link_Snap);
+            end if;
             Log ("radeon-gpu: Set_Mode " & Img (Natural (T.Width)) & "x" &
                  Img (Natural (T.Height)) & "@" & Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) &
-                 "Hz programming TMDS odm=" & Img (Plan.ODM_Segments) &
+                 "Hz programming " &
+                 (if Plan.Transport = MS.HDMI_FRL
+                  then "FRL" & Img (Plan.FRL_Rate)
+                  else "TMDS") &
+                 " odm=" & Img (Plan.ODM_Segments) &
                  " clk_khz=" & Img64 (Unsigned_64 (Plan.PixClk_kHz)) &
                  " scram=" & Boolean'Image (Plan.TMDS_Scrambling));
-            Program_DCCG_And_Link (Active_Pipe, Plan, Link_OK);
+            Program_DCCG_And_Link (Active_Pipe, Plan, T, Link_OK);
             if not Link_OK then
                Log ("radeon-gpu: Set_Mode link training failed; restoring live pipe & link",
                     CuBit.Log_Records.Warning);
@@ -4207,13 +5613,21 @@ procedure Main is
             end if;
          end if;
 
-         --  Atomic double-buffered timing update with snapshot & automatic latch rollback.
+         --  Atomic double-buffered timing (+ ODM 2:1 combine) update with automatic latch rollback.
          MS.Begin_Modeset
            (Modeset_State, Snap,
             MMIO.Read_Reg (DMU_Base_2, Regs.OTG_Reg (Active_Pipe, Regs.OTG0_STATUS_FRAME_COUNT)));
-         Write_OTG_And_HUBP
-           (Active_Pipe, Plan.OTG, Plan.HUBP.Pitch_Reg,
-            Plan.HUBP.Viewport_Start, Plan.HUBP.Viewport_Dim);
+         if Plan.ODM_Segments = 2 then
+            Program_ODM_Combine_2
+              (Width      => Positive (T.Width),
+               Height     => Positive (T.Height),
+               HUBP_Pitch => Plan.HUBP.Pitch_Reg,
+               OTG        => Plan.OTG);
+         else
+            Write_OTG_And_HUBP
+              (Active_Pipe, Plan.OTG, Plan.HUBP.Pitch_Reg,
+               Plan.HUBP.Viewport_Start, Plan.HUBP.Viewport_Dim);
+         end if;
          MS.Enter_Verify (Modeset_State);
 
          declare
@@ -4248,11 +5662,26 @@ procedure Main is
                   Last_Period_Us    := Nominal_Period_Us;
                   Last_Latch_Us     := 0;
                end if;
-               Screen_Width     := Natural (T.Width);
-               Screen_Height    := Natural (T.Height);
-               Screen_Pitch     := Plan.HUBP.Pitch_Bytes;
-               Frame_Bytes      := Plan.HUBP.Frame_Bytes;
-               Frame_Pages      := (Frame_Bytes + Page_Bytes - 1) / Page_Bytes;
+               declare
+                  Geom_Changed : constant Boolean :=
+                    Screen_Width /= Natural (T.Width)
+                    or else Screen_Height /= Natural (T.Height)
+                    or else Screen_Pitch /= Plan.HUBP.Pitch_Bytes;
+               begin
+                  Screen_Width     := Natural (T.Width);
+                  Screen_Height    := Natural (T.Height);
+                  Screen_Pitch     := Plan.HUBP.Pitch_Bytes;
+                  Frame_Bytes      := Plan.HUBP.Frame_Bytes;
+                  Frame_Pages      := (Frame_Bytes + Page_Bytes - 1) / Page_Bytes;
+                  if Geom_Changed then
+                     Rotate_Scanout_Secret;
+                  end if;
+               end;
+               if Plan.Transport = MS.HDMI_FRL then
+                  --  Now that OTG0 has latched ODM 2:1 + 120Hz timings with OTG_OUT_MUX=HPO_FRL,
+                  --  reset and enable the HPO Clock Ramp Adjuster FIFO + Tri-Byte Encoder cleanly.
+                  Unblank_HPO_FRL_Stream;
+               end if;
                Activate_Live_FreeSync;
                Log ("radeon-gpu: Set_Mode committed " & Img (Screen_Width) & "x" &
                     Img (Screen_Height) & "@" & Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) & "Hz" &
@@ -4262,6 +5691,66 @@ procedure Main is
          end;
       end;
    end Try_Set_Mode;
+
+   --  Automatically promote the UEFI GOP boot timing (e.g. 3840x2160@30Hz) to
+   --  the highest admitted refresh rate at the same native resolution supported
+   --  by the live TX path (4K@60Hz + FreeSync today; 4K@120Hz once HPO FRL5 TX
+   --  is online). Runs after Stage 6 brings up DMCUB and before DRIVER_GPU
+   --  registration so display.svc and desktop.svc start at full refresh with
+   --  zero app disruption; automatic rollback preserves the GOP mode on fault.
+   procedure Promote_Boot_Refresh_Rate is
+      Cur_mHz  : Unsigned_32 := 0;
+      Best_Idx : Natural     := 0;
+      Best_mHz : Unsigned_32 := 0;
+      Status   : DP.Status_Code;
+   begin
+      if not Pipe_Found or else not EDID_Valid or else not Flip_State.Ready
+        or else not DMCUB_DAL_Ready or else Mode_List.Count = 0
+      then
+         return;
+      end if;
+
+      if Live_Mode_Idx in 1 .. Mode_List.Count then
+         Cur_mHz := Mode_Plans (Live_Mode_Idx).Refresh_mHz;
+      end if;
+
+      for I in 1 .. Mode_List.Count loop
+         declare
+            T : EDID.Timing  renames Mode_List.Items (I).Timing;
+            P : MS.Mode_Plan renames Mode_Plans (I);
+         begin
+            if P.Verdict = MS.Admitted
+              and then not P.Use_DSC
+              and then P.ODM_Segments <= 2
+              and then Natural (T.Width) = Screen_Width
+              and then Natural (T.Height) = Screen_Height
+              and then P.Refresh_mHz > Cur_mHz
+              and then P.Refresh_mHz > Best_mHz
+            then
+               Best_Idx := I;
+               Best_mHz := P.Refresh_mHz;
+            end if;
+         end;
+      end loop;
+
+      if Best_Idx = 0 or else Best_Idx = Live_Mode_Idx then
+         return;
+      end if;
+
+      Log ("radeon-gpu: [boot-mode] promoting " & Img (Screen_Width) & "x" &
+           Img (Screen_Height) & " from " & Img64 (Unsigned_64 (Cur_mHz / 1_000)) &
+           "Hz to " & Img64 (Unsigned_64 (Best_mHz / 1_000)) & "Hz");
+      Try_Set_Mode
+        ((Size    => (OD.Extent (Screen_Width), OD.Extent (Screen_Height)),
+          Rate    => OM.Exact_Rate,
+          Refresh => Best_mHz),
+         Status);
+      if Status /= DP.Success then
+         Log ("radeon-gpu: [boot-mode] promotion failed (status=" &
+              DP.Status_Code'Image (Status) & "); keeping GOP timing",
+              CuBit.Log_Records.Warning);
+      end if;
+   end Promote_Boot_Refresh_Rate;
 
    procedure Notify_Watchers is
       Resp    : constant DP.Wire_Message := OM.Encode_Watch (OD.GPU_Backend, Output_Rev);
@@ -4372,12 +5861,14 @@ procedure Main is
       end if;
 
       --  Acknowledge CuBit MSI notification if pending.
+      Last_IH_Saw_MSI := False;
       if CuBit.Device_Interrupts.Is_Open (Device_IRQ) then
          declare
             Bits : constant Unsigned_64 := CuBit.Device_Interrupts.Poll (Device_IRQ);
          begin
             if Bits /= 0 then
                MSI_Notifs := MSI_Notifs + 1;
+               Last_IH_Saw_MSI := True;
             end if;
          end;
       end if;
@@ -4800,16 +6291,35 @@ procedure Main is
                then MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Active_Pipe, Regs.HUBPREQ0_SURFACE_FLIP_INT))
                else 0);
          begin
-            Log ("radeon-gpu: stats flips=" & Img64 (Flip_State.Total_Flips) &
-                 " irq=" & Img64 (Flip_State.IRQ_Completions) &
-                 " poll=" & Img64 (Flip_State.Poll_Completions) &
-                 " msi=" & Img64 (MSI_Notifs) &
-                 " copy_us=" & Img64 (Last_Copy_Us) & "/" & Img64 (Max_Copy_Us) &
-                 " cursor=" & Img64 (Cursor_Moves) &
-                 " ih_ivs=" & Img64 (IH_Total_IVs) &
-                 " eop=" & Img64 (IH_GFX_EOP_IVs) &
-                 " wptr=" & Hex (Unsigned_64 (Wptr_MMIO), 4) & "/" & Hex (Unsigned_64 (Wptr_WB), 4) &
-                 " fint=" & Hex (Unsigned_64 (Flip_Int), 6));
+            declare
+               GFX_Avg_Us : constant Unsigned_64 :=
+                 (if GFX_Win_Count > 0 then GFX_Win_Total_Us / GFX_Win_Count else 0);
+            begin
+               Log ("radeon-gpu: stats flips=" & Img64 (Flip_State.Total_Flips) &
+                    " zc=" & Img64 (Zero_Copy_Flips) &
+                    " irq=" & Img64 (Flip_State.IRQ_Completions) &
+                    " poll=" & Img64 (Flip_State.Poll_Completions) &
+                    " msi=" & Img64 (MSI_Notifs) &
+                    " copy_us=" & Img64 (Last_Copy_Us) & "/" & Img64 (Max_Copy_Us) &
+                    " gfx_us=" & Img64 (GFX_Avg_Us) & "/" & Img64 (GFX_Win_Max_Us) &
+                    " cursor=" & Img64 (Cursor_Moves) &
+                    " ih_ivs=" & Img64 (IH_Total_IVs) &
+                    " eop=" & Img64 (IH_GFX_EOP_IVs) &
+                    " wptr=" & Hex (Unsigned_64 (Wptr_MMIO), 4) & "/" & Hex (Unsigned_64 (Wptr_WB), 4) &
+                    " fint=" & Hex (Unsigned_64 (Flip_Int), 6));
+               GFX_Win_Count    := 0;
+               GFX_Win_Total_Us := 0;
+               GFX_Win_Max_Us   := 0;
+               --  Pure MMIO link health only: never run blocking DDC/I2C SCDC
+               --  reads on the hot loop (12 I2C transactions stall ~20 ms).
+               if Active_Transport = MS.HDMI_FRL then
+                  Log ("radeon-gpu: HPO FRL live" &
+                       " f2=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG2)), 8) &
+                       " mb=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_METER_STATUS)), 4) &
+                       " optc=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, MS.Reg_OPTC0_INPUT_GLOBAL_CNTL)), 8) &
+                       " tberr=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_INPUT_FIFO_ST)), 2));
+               end if;
+            end;
          end;
       end if;
    end Maybe_Log_Stats;
@@ -4868,6 +6378,9 @@ procedure Main is
       then
          SP.Free_Run (Sysmem, BO_Start_Page (BO_Idx), BO_Page_Count (BO_Idx));
       end if;
+      if not BO_Sysmem (BO_Idx) and then BO_VA (BO_Idx) /= 0 and then Legacy_VRAM_BOs > 0 then
+         Legacy_VRAM_BOs := Legacy_VRAM_BOs - 1;
+      end if;
       BO_VA (BO_Idx) := 0;
       BO_Sysmem (BO_Idx) := False;
       BO_Start_Page (BO_Idx) := 0;
@@ -4924,11 +6437,18 @@ procedure Main is
    procedure Cleanup_Session_Runtime (Slot : RS.Session_Slot) is
       Tag : constant Unsigned_64 := Render_Svc.Sessions (Slot).Tag;
    begin
-      if In_Flight_GFX.Active and then In_Flight_GFX.Slot = Slot then
-         In_Flight_GFX.Orphaned := True;
-      end if;
+      for K in GFX_Flight_Index loop
+         if GFX_Flights (K).Active and then GFX_Flights (K).Slot = Slot then
+            GFX_Flights (K).Orphaned := True;
+         end if;
+      end loop;
       if Wake_Owed and then Wake_Session = Slot then
          Answer_Held_Wake (GQ.No_Queue);
+      end if;
+      if Scanout_ZC_Session = Slot then
+         Scanout_ZC_Session := 0;
+         Scanout_ZC_Bound   := [others => False];
+         Scanout_ZC_Tiled   := [others => False];
       end if;
       if Queue_Links (Slot).Chan.Active then
          Ch.Close (Queue_Links (Slot).Chan);
@@ -4951,31 +6471,43 @@ procedure Main is
       end loop;
    end Cleanup_Session_Runtime;
 
-   function Start_GFX_Batch_Async
+   function Context_Has_In_Flight
+     (Slot : RS.Session_Slot;
+      Ctx  : GQ.Context_Index) return Boolean
+   is
+      Idx : GFX_Flight_Index := GFX_Flight_Head;
+   begin
+      for N in 1 .. GFX_Flight_Count loop
+         if GFX_Flights (Idx).Active
+           and then GFX_Flights (Idx).Slot = Slot
+           and then GFX_Flights (Idx).Ctx = Ctx
+         then
+            return True;
+         end if;
+         Idx := (Idx + 1) mod Max_GFX_In_Flight;
+      end loop;
+      return False;
+   end Context_Has_In_Flight;
+
+   function Start_GFX_Burst_Async
      (Slot           : RS.Session_Slot;
       Ctx            : GQ.Context_Index;
-      BO_Idx         : RS.BO_Slot;
-      GPU_VA         : Unsigned_64;
-      Offset_In_BO   : Unsigned_64;
-      Batch_Bytes    : Unsigned_64;
-      Signal_Val     : Unsigned_64;
-      Sub_Tag        : GQ.Queues.Token;
+      Item_Count     : Burst_Item_Index;
+      Items          : GFX_Burst_Array;
       Defer_Readback : Boolean := False;
       Post_To_Queue  : Boolean := True) return Boolean
    is
       Tag        : constant Unsigned_64 := Render_Svc.Sessions (Slot).Tag;
       Act        : PSP.Power_Action;
-      BO         : RS.BO_Record renames Render_Svc.BOs (BO_Idx);
-      IB_Dwords  : Unsigned_64;
       Res        : VM.Acquire_Result;
       Root_MC    : Unsigned_64;
       Fence_MC   : Unsigned_64;
       Start_W    : Unsigned_64;
       Doorbell_W : Unsigned_64;
       Fence_Val  : Unsigned_64;
+      Now        : Unsigned_64;
    begin
-      pragma Unreferenced (BO, Offset_In_BO);
-      if In_Flight_GFX.Active then
+      if GFX_Flight_Count = Max_GFX_In_Flight then
          return False;
       end if;
       if SMU_Online then
@@ -4984,8 +6516,9 @@ procedure Main is
       end if;
 
       --  Synchronize any legacy VRAM-backed BOs from WB RAM to BAR0 VRAM.
-      --  Coherent sysmem BOs (BO_Sysmem = True) are zero-copy via PTE_System|PTE_Snooped!
-      if VRAM_Mapped then
+      --  Coherent sysmem BOs (BO_Sysmem = True) and zero-copy scanout VRAM
+      --  slots (BO_VA = 0) need zero CPU copies (O(1) skip when Legacy_VRAM_BOs = 0).
+      if VRAM_Mapped and then Legacy_VRAM_BOs > 0 then
          declare
             Copied_Any : Boolean := False;
          begin
@@ -4996,8 +6529,7 @@ procedure Main is
                  and then Render_Svc.BOs (B).VRAM_Allocated
                  and then BO_VA (B) /= 0
                  and then (Render_Svc.BOs (B).Map_Count > 0
-                           or else BO_VRAM_Dirty (B)
-                           or else B = BO_Idx)
+                           or else BO_VRAM_Dirty (B))
                then
                   MMIO.Copy_Bytes_To_WC
                     (Src_Base   => BO_VA (B),
@@ -5009,19 +6541,27 @@ procedure Main is
                   end if;
                end if;
             end loop;
-            MMIO.Write_Fence;
             if Copied_Any then
+               MMIO.Write_Fence;
                Flush_HDP_Write;
             end if;
          end;
       end if;
 
-      --  Submit real PM4 CONTEXT_CONTROL + ACQUIRE_MEM + PFP_SYNC_ME +
-      --  INDIRECT_BUFFER (hardware VMID 1..15) + RELEASE_MEM(Trigger_IRQ=True)
-      --  + SWITCH_BUFFER and return immediately without busy-spinning!
+      --  Validate every IB in the burst before reserving GFX ring space.
+      for K in 1 .. Item_Count loop
+         if Items (K).Batch_Bytes < 4
+           or else Items (K).Batch_Bytes mod 4 /= 0
+           or else Items (K).Batch_Bytes > 4 * 1_024 * 1_024
+         then
+            return False;
+         end if;
+      end loop;
+
+      --  Submit ONE PM4 CONTEXT_CONTROL + ACQUIRE_MEM + PFP_SYNC_ME +
+      --  [1..8 chained INDIRECT_BUFFER packets] + ONE RELEASE_MEM(Trigger_IRQ=True)
+      --  + SWITCH_BUFFER into a single 256-dword commit with ONE doorbell kick.
       if GFX_Online and then Doorbell_Mapped and then VRAM_Mapped
-        and then Batch_Bytes >= 4 and then Batch_Bytes mod 4 = 0
-        and then Batch_Bytes <= 4 * 1_024 * 1_024
         and then Ensure_Session_PDB2 (Slot)
       then
          Root_MC := FB_VRAM_Offset + PT_Page_VRAM_Offset (Session_PDB2_Page (Slot));
@@ -5034,22 +6574,16 @@ procedure Main is
             Program_VMID_Context (Res.VMID, Root_MC);
          end if;
 
-         IB_Dwords := Batch_Bytes / 4;
          declare
             Ctx_Pkt   : constant PM4.PM4_Context_Control :=
               PM4.Build_PM4_Context_Control (Has_Ctx_Switch => Res.Needs_Flush);
             Acq_Pkt   : constant PM4.PM4_Acquire_Mem := PM4.Build_PM4_Acquire_Mem_Full;
             Sync_Pkt  : constant PM4.PM4_PFP_Sync_ME := PM4.Build_PM4_PFP_Sync_ME;
-            IB_Pkt    : constant PM4.PM4_IB_Packet :=
-              PM4.Build_PM4_Indirect_Buffer
-                (IB_GPU_Addr => GPU_VA,
-                 IB_Dwords   => Positive (IB_Dwords),
-                 VMID        => Res.VMID);
             Rel_Pkt   : PM4.PM4_Release_Mem_64;
             Sw_Pkt    : constant PM4.PM4_Switch_Buffer := PM4.Build_PM4_Switch_Buffer;
             Used_DW   : constant Positive :=
               Ctx_Pkt'Length + Acq_Pkt'Length + Sync_Pkt'Length
-              + IB_Pkt'Length + Rel_Pkt'Length + Sw_Pkt'Length;
+              + Item_Count * 4 + Rel_Pkt'Length + Sw_Pkt'Length;
             Commit_DW : constant Positive := 256;
             NOP_Word  : constant Unsigned_32 := PM4.Build_PM4_NOP;
             Cur_W     : Unsigned_64;
@@ -5058,8 +6592,9 @@ procedure Main is
                VM.Complete_Job (VMID_Pool, Res.VMID);
                return False;
             end if;
+            Now := Now_Us;
             Fence_MC := FQ.VRAM_MC_Address (FB_MC_Base, FQ.WB_VRAM_Offset + WB_Off_GFX_Fence);
-            PM4.Reserve_Submit (GFX_Ring, Commit_DW, Now_Us, Start_W, Doorbell_W, Fence_Val);
+            PM4.Reserve_Submit (GFX_Ring, Commit_DW, Now, Start_W, Doorbell_W, Fence_Val);
             Rel_Pkt := PM4.Build_PM4_Release_Mem_64 (Fence_MC, Fence_Val, Trigger_IRQ => True);
             Cur_W := Start_W;
             Write_Ring_Dwords (FQ.GFX_Ring_VRAM_Offset, Cur_W, Ctx_Pkt);
@@ -5068,8 +6603,18 @@ procedure Main is
             Cur_W := Cur_W + Acq_Pkt'Length;
             Write_Ring_Dwords (FQ.GFX_Ring_VRAM_Offset, Cur_W, Sync_Pkt);
             Cur_W := Cur_W + Sync_Pkt'Length;
-            Write_Ring_Dwords (FQ.GFX_Ring_VRAM_Offset, Cur_W, IB_Pkt);
-            Cur_W := Cur_W + IB_Pkt'Length;
+            for K in 1 .. Item_Count loop
+               declare
+                  IB_Pkt : constant PM4.PM4_IB_Packet :=
+                    PM4.Build_PM4_Indirect_Buffer
+                      (IB_GPU_Addr => Items (K).GPU_VA,
+                       IB_Dwords   => Positive (Items (K).Batch_Bytes / 4),
+                       VMID        => Res.VMID);
+               begin
+                  Write_Ring_Dwords (FQ.GFX_Ring_VRAM_Offset, Cur_W, IB_Pkt);
+                  Cur_W := Cur_W + IB_Pkt'Length;
+               end;
+            end loop;
             Write_Ring_Dwords (FQ.GFX_Ring_VRAM_Offset, Cur_W, Rel_Pkt);
             Cur_W := Cur_W + Rel_Pkt'Length;
             Write_Ring_Dwords (FQ.GFX_Ring_VRAM_Offset, Cur_W, Sw_Pkt);
@@ -5080,121 +6625,146 @@ procedure Main is
             end loop;
             Kick_GFX_Ring (Doorbell_W);
 
-            In_Flight_GFX :=
+            GFX_Flights (GFX_Flight_Tail) :=
               (Active         => True,
                Orphaned       => False,
                Slot           => Slot,
                Ctx            => Ctx,
                VMID           => Res.VMID,
                Tag            => Tag,
-               GPU_VA         => GPU_VA,
-               Batch_Bytes    => Batch_Bytes,
-               Signal_Val     => Signal_Val,
-               Sub_Tag        => Sub_Tag,
+               Item_Count     => Item_Count,
+               Items          => Items,
                Doorbell_W     => Doorbell_W,
                Fence_Val      => Fence_Val,
-               Deadline_Ms    => Now_Ms + 200,
+               Submitted_Us   => Now,
+               Deadline_Ms    => Now_Ms + 250,
                Defer_Readback => Defer_Readback,
-               Post_To_Queue  => Post_To_Queue,
-               Last_Done_OK   => False);
+               Post_To_Queue  => Post_To_Queue);
+            GFX_Flight_Tail  := (GFX_Flight_Tail + 1) mod Max_GFX_In_Flight;
+            GFX_Flight_Count := GFX_Flight_Count + 1;
             return True;
          end;
       end if;
 
       return False;
-   end Start_GFX_Batch_Async;
+   end Start_GFX_Burst_Async;
 
    procedure Service_In_Flight_GFX is
-      Done_OK   : Boolean := False;
-      Timed_Out : Boolean := False;
+      Obs_Fence : Unsigned_64;
+      Now       : Unsigned_64;
       Sig_R     : Ch.Signal_Result;
    begin
-      if not In_Flight_GFX.Active then
+      if GFX_Flight_Count = 0 then
          return;
       end if;
 
       Invalidate_HDP_Read;
-      if MMIO.Read_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_GFX_Fence) >= In_Flight_GFX.Fence_Val then
-         PM4.Observe_Progress (GFX_Ring, In_Flight_GFX.Fence_Val, In_Flight_GFX.Doorbell_W, Now_Us);
-         Done_OK := True;
-      elsif Now_Ms >= In_Flight_GFX.Deadline_Ms then
-         Timed_Out := True;
-      else
-         return;
-      end if;
+      Obs_Fence := MMIO.Read_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_GFX_Fence);
+      Now       := Now_Us;
 
-      declare
-         Job : constant In_Flight_GFX_State := In_Flight_GFX;
-      begin
-         In_Flight_GFX.Active       := False;
-         In_Flight_GFX.Last_Done_OK := Done_OK;
-         VM.Complete_Job (VMID_Pool, Job.VMID);
+      while GFX_Flight_Count > 0 loop
+         declare
+            Job       : constant In_Flight_GFX_State := GFX_Flights (GFX_Flight_Head);
+            Done_OK   : Boolean := False;
+            Timed_Out : Boolean := False;
+         begin
+            if Obs_Fence >= Job.Fence_Val then
+               PM4.Observe_Progress (GFX_Ring, Obs_Fence, Job.Doorbell_W, Now);
+               Done_OK := True;
+            elsif Now_Ms >= Job.Deadline_Ms then
+               Timed_Out := True;
+            else
+               exit;
+            end if;
 
-         if not Done_OK then
-            declare
-               F_Stat : constant Unsigned_32 :=
-                 MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Status);
-               F_Lo   : constant Unsigned_32 :=
-                 MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Lo);
-               F_Hi   : constant Unsigned_32 :=
-                 MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Hi);
-               F_Addr : constant Unsigned_64 :=
-                 Shift_Left (Unsigned_64 (F_Hi), 44) or Shift_Left (Unsigned_64 (F_Lo), 12);
-            begin
-               Log ("radeon-gpu: GFX IB timeout vm=" & Img (Job.VMID) &
-                    " va=" & Hex (Job.GPU_VA) & " bytes=" & Img64 (Job.Batch_Bytes) &
-                    " hqd_rptr=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_RPTR)), 8) &
-                    " cp_stat=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_STAT)), 8) &
-                    " grbm=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_STATUS)), 8) &
-                    " vm_fault=" & Hex (Unsigned_64 (F_Stat), 8) &
-                    " fault_va=" & Hex (F_Addr),
-                    CuBit.Log_Records.Warning);
-            end;
-         else
-            MMIO.Read_Fence;
-            declare
-               RB_Start : constant Unsigned_64 := Now_Us;
-               RB_Us    : Unsigned_64;
-               Need_HDP : Boolean := True;
-            begin
-               for B in RS.BO_Slot loop
-                  if Render_Svc.BOs (B).In_Use
-                    and then Render_Svc.BOs (B).Owner_Tag = Job.Tag
-                  then
-                     BO_GPU_Written (B) := True;
-                     if not BO_Sysmem (B)
-                       and then Render_Svc.BOs (B).VRAM_Allocated
-                       and then not Job.Defer_Readback
-                       and then Render_Svc.BOs (B).Map_Count > 0
-                       and then BO_VA (B) /= 0
-                     then
-                        if Need_HDP then
-                           Invalidate_HDP_Read;
-                           Need_HDP := False;
-                        end if;
-                        MMIO.Copy_From_WC
-                          (Src_Base   => Boot.VRAM_Virtual + Render_Svc.BOs (B).VRAM_Offset,
-                           Dst_Base   => BO_VA (B),
-                           Byte_Count => Render_Svc.BOs (B).Bytes);
-                     end if;
+            GFX_Flights (GFX_Flight_Head).Active := False;
+            GFX_Flight_Head  := (GFX_Flight_Head + 1) mod Max_GFX_In_Flight;
+            GFX_Flight_Count := GFX_Flight_Count - 1;
+            GFX_Last_Done_OK := Done_OK;
+            VM.Complete_Job (VMID_Pool, Job.VMID);
+
+            if not Done_OK then
+               declare
+                  F_Stat : constant Unsigned_32 :=
+                    MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Status);
+                  F_Lo   : constant Unsigned_32 :=
+                    MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Lo);
+                  F_Hi   : constant Unsigned_32 :=
+                    MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Hi);
+                  F_Addr : constant Unsigned_64 :=
+                    Shift_Left (Unsigned_64 (F_Hi), 44) or Shift_Left (Unsigned_64 (F_Lo), 12);
+               begin
+                  Log ("radeon-gpu: GFX IB timeout vm=" & Img (Job.VMID) &
+                       " ibs=" & Img (Job.Item_Count) &
+                       " va=" & Hex (Job.Items (1).GPU_VA) &
+                       " bytes=" & Img64 (Job.Items (1).Batch_Bytes) &
+                       " hqd_rptr=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_RPTR)), 8) &
+                       " cp_stat=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_STAT)), 8) &
+                       " grbm=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_STATUS)), 8) &
+                       " vm_fault=" & Hex (Unsigned_64 (F_Stat), 8) &
+                       " fault_va=" & Hex (F_Addr),
+                       CuBit.Log_Records.Warning);
+               end;
+            else
+               MMIO.Read_Fence;
+               declare
+                  Exec_Us : constant Unsigned_64 :=
+                    (if Now >= Job.Submitted_Us then Now - Job.Submitted_Us else 0);
+               begin
+                  GFX_Win_Count    := GFX_Win_Count + 1;
+                  GFX_Win_Total_Us := GFX_Win_Total_Us + Exec_Us;
+                  if Exec_Us > GFX_Win_Max_Us then
+                     GFX_Win_Max_Us := Exec_Us;
                   end if;
-               end loop;
-               RB_Us := Now_Us - RB_Start;
+               end;
+
+               if Legacy_VRAM_BOs > 0 then
+                  declare
+                     Need_HDP : Boolean := True;
+                  begin
+                     for B in RS.BO_Slot loop
+                        if Render_Svc.BOs (B).In_Use
+                          and then Render_Svc.BOs (B).Owner_Tag = Job.Tag
+                        then
+                           BO_GPU_Written (B) := True;
+                           if not BO_Sysmem (B)
+                             and then Render_Svc.BOs (B).VRAM_Allocated
+                             and then not Job.Defer_Readback
+                             and then Render_Svc.BOs (B).Map_Count > 0
+                             and then BO_VA (B) /= 0
+                           then
+                              if Need_HDP then
+                                 Invalidate_HDP_Read;
+                                 Need_HDP := False;
+                              end if;
+                              MMIO.Copy_From_WC
+                                (Src_Base   => Boot.VRAM_Virtual + Render_Svc.BOs (B).VRAM_Offset,
+                                 Dst_Base   => BO_VA (B),
+                                 Byte_Count => Render_Svc.BOs (B).Bytes);
+                           end if;
+                        end if;
+                     end loop;
+                  end;
+               end if;
+
                GFX_Batches := GFX_Batches + 1;
                if GFX_Batches <= 3 then
                   declare
-                     F_Stat : constant Unsigned_32 :=
+                     Exec_Us : constant Unsigned_64 :=
+                       (if Now >= Job.Submitted_Us then Now - Job.Submitted_Us else 0);
+                     F_Stat  : constant Unsigned_32 :=
                        MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Status);
-                     F_Lo   : constant Unsigned_32 :=
+                     F_Lo    : constant Unsigned_32 :=
                        MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Lo);
-                     F_Hi   : constant Unsigned_32 :=
+                     F_Hi    : constant Unsigned_32 :=
                        MMIO.Read_Reg (GC_Base_0, VM.GC_Reg_VM_L2_Fault_Addr_Hi);
-                     F_Addr : constant Unsigned_64 :=
+                     F_Addr  : constant Unsigned_64 :=
                        Shift_Left (Unsigned_64 (F_Hi), 44) or Shift_Left (Unsigned_64 (F_Lo), 12);
                   begin
-                     Log ("radeon-gpu: GFX IB #" & Img64 (GFX_Batches) & " completed vm=" &
-                          Img (Job.VMID) & " va=" & Hex (Job.GPU_VA) & " bytes=" & Img64 (Job.Batch_Bytes) &
-                          " rb_us=" & Img64 (RB_Us) &
+                     Log ("radeon-gpu: GFX burst #" & Img64 (GFX_Batches) & " completed vm=" &
+                          Img (Job.VMID) & " ibs=" & Img (Job.Item_Count) &
+                          " va=" & Hex (Job.Items (1).GPU_VA) &
+                          " exec_us=" & Img64 (Exec_Us) &
                           " flt=" & Hex (Unsigned_64 (F_Stat), 8) &
                           " fva=" & Hex (F_Addr));
                      if F_Stat /= 0 then
@@ -5207,53 +6777,63 @@ procedure Main is
                      end if;
                   end;
                end if;
-            end;
-         end if;
+            end if;
 
-         if Job.Post_To_Queue
-           and then not Job.Orphaned
-           and then Queue_Links (Job.Slot).Chan.Active
-           and then Queue_Links (Job.Slot).Chan.Own_Base /= 0
-         then
-            declare
-               Link     : Session_Queue_Link renames Queue_Links (Job.Slot);
-               Comp_Out : Unsigned_32 with Import, Volatile,
-                 Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completed_At));
-               type Cmp_Array is array (0 .. GQ.Slots - 1) of GQ.Queues.Completion;
-               Cmps     : Cmp_Array with Import, Volatile,
-                 Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completions_At));
-               Cmp_Idx  : constant Natural := Natural (Link.Completed mod Unsigned_32 (GQ.Slots));
-               Ans      : GQ.Answer := (others => <>);
-            begin
-               Ans.Context := Unsigned_32 (Job.Ctx);
-               Ans.Value   := Job.Signal_Val;
-               if Done_OK then
-                  Link.Completed_Val (Job.Ctx) := Job.Signal_Val;
-                  Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Completed);
-               else
-                  Link.Faulted (Job.Ctx) := True;
-                  Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Device_Lost);
-                  Ans.Detail := GQ.Fault_Reason'Enum_Rep (GQ.Hang);
-               end if;
-               Write_Queue_Status_Line (Job.Slot, Job.Ctx);
-               Cmps (Cmp_Idx) := (Tag => Job.Sub_Tag, Answer => Ans);
-               MMIO.Write_Fence;
-               Link.Completed := Link.Completed + 1;
-               Comp_Out       := Link.Completed;
-               Ch.Signal (Link.Chan, Sync => False, Result => Sig_R);
-               if Sig_R = Ch.Ended then
-                  Cleanup_Session_Runtime (Job.Slot);
-               elsif Wake_Owed and then Wake_Session = Job.Slot then
-                  if Link.Faulted (Wake_Context)
-                    or else Link.Completed_Val (Wake_Context) >= Wake_Target
-                  then
-                     Answer_Held_Wake (GQ.Woken);
+            if Job.Post_To_Queue
+              and then not Job.Orphaned
+              and then Job.Item_Count in Burst_Item_Index
+              and then Queue_Links (Job.Slot).Chan.Active
+              and then Queue_Links (Job.Slot).Chan.Own_Base /= 0
+            then
+               declare
+                  Link     : Session_Queue_Link renames Queue_Links (Job.Slot);
+                  Comp_Out : Unsigned_32 with Import, Volatile,
+                    Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completed_At));
+                  type Cmp_Array is array (0 .. GQ.Slots - 1) of GQ.Queues.Completion;
+                  Cmps     : Cmp_Array with Import, Volatile,
+                    Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completions_At));
+               begin
+                  if Done_OK then
+                     Link.Completed_Val (Job.Ctx) := Job.Items (Job.Item_Count).Signal_Val;
+                  else
+                     Link.Faulted (Job.Ctx) := True;
                   end if;
-               end if;
-            end;
-         end if;
-      end;
-      pragma Unreferenced (Timed_Out);
+                  Write_Queue_Status_Line (Job.Slot, Job.Ctx);
+                  for K in 1 .. Job.Item_Count loop
+                     declare
+                        Cmp_Idx : constant Natural :=
+                          Natural ((Link.Completed + Unsigned_32 (K - 1)) mod Unsigned_32 (GQ.Slots));
+                        Ans     : GQ.Answer := (others => <>);
+                     begin
+                        Ans.Context := Unsigned_32 (Job.Ctx);
+                        Ans.Value   := Job.Items (K).Signal_Val;
+                        if Done_OK then
+                           Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Completed);
+                        else
+                           Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Device_Lost);
+                           Ans.Detail := GQ.Fault_Reason'Enum_Rep (GQ.Hang);
+                        end if;
+                        Cmps (Cmp_Idx) := (Tag => Job.Items (K).Sub_Tag, Answer => Ans);
+                     end;
+                  end loop;
+                  MMIO.Write_Fence;
+                  Link.Completed := Link.Completed + Unsigned_32 (Job.Item_Count);
+                  Comp_Out       := Link.Completed;
+                  Ch.Signal (Link.Chan, Sync => False, Result => Sig_R);
+                  if Sig_R = Ch.Ended then
+                     Cleanup_Session_Runtime (Job.Slot);
+                  elsif Wake_Owed and then Wake_Session = Job.Slot then
+                     if Link.Faulted (Wake_Context)
+                       or else Link.Completed_Val (Wake_Context) >= Wake_Target
+                     then
+                        Answer_Held_Wake (GQ.Woken);
+                     end if;
+                  end if;
+               end;
+            end if;
+            pragma Unreferenced (Timed_Out);
+         end;
+      end loop;
    end Service_In_Flight_GFX;
 
    function Execute_GFX_Batch_Sync
@@ -5264,33 +6844,37 @@ procedure Main is
       Batch_Bytes  : Unsigned_64) return Boolean
    is
       Deadline : constant Unsigned_64 := Now_Ms + 250;
+      Burst    : GFX_Burst_Array := [others => <>];
+      pragma Unreferenced (Offset_In_BO);
    begin
-      while In_Flight_GFX.Active and then Now_Ms < Deadline loop
+      while GFX_Flight_Count > 0 and then Now_Ms < Deadline loop
          Service_Flips;
          Service_In_Flight_GFX;
       end loop;
-      if In_Flight_GFX.Active then
+      if GFX_Flight_Count > 0 then
          return False;
       end if;
-      if not Start_GFX_Batch_Async
+      Burst (1) :=
+        (BO_Idx      => BO_Idx,
+         GPU_VA      => GPU_VA,
+         Batch_Bytes => Batch_Bytes,
+         Signal_Val  => 0,
+         Sub_Tag     => 0);
+      if not Start_GFX_Burst_Async
         (Slot           => Slot,
          Ctx            => 0,
-         BO_Idx         => BO_Idx,
-         GPU_VA         => GPU_VA,
-         Offset_In_BO   => Offset_In_BO,
-         Batch_Bytes    => Batch_Bytes,
-         Signal_Val     => 0,
-         Sub_Tag        => 0,
+         Item_Count     => 1,
+         Items          => Burst,
          Defer_Readback => False,
          Post_To_Queue  => False)
       then
          return False;
       end if;
-      while In_Flight_GFX.Active and then Now_Ms < Deadline loop
+      while GFX_Flight_Count > 0 and then Now_Ms < Deadline loop
          Service_Flips;
          Service_In_Flight_GFX;
       end loop;
-      return (not In_Flight_GFX.Active) and then In_Flight_GFX.Last_Done_OK;
+      return GFX_Flight_Count = 0 and then GFX_Last_Done_OK;
    end Execute_GFX_Batch_Sync;
 
    procedure Arm_Render_Control_Watch is
@@ -5357,6 +6941,34 @@ procedure Main is
       end loop;
    end Service_Render_Control;
 
+   function Arm_Queue_Wake_Words return Boolean is
+      Found : Boolean := False;
+   begin
+      Queue_Wake_Epoch :=
+        (if Queue_Wake_Epoch = Unsigned_32'Last then 1 else Queue_Wake_Epoch + 1);
+      for S in RS.Session_Slot loop
+         declare
+            Link : Session_Queue_Link renames Queue_Links (S);
+         begin
+            if Link.Chan.Active and then Link.Chan.Own_Base /= 0 and then Link.Chan.Peer_Base /= 0 then
+               declare
+                  Wake_Out  : Unsigned_32 with Import, Volatile,
+                    Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Wake_At));
+                  Submitted : constant Unsigned_32 with Import, Volatile,
+                    Address => To_Address (Integer_Address (Link.Chan.Peer_Base + GQ.Client_Submitted_At));
+               begin
+                  Wake_Out := Queue_Wake_Epoch;
+                  MMIO.Read_Fence; -- mfence: publish wake epoch before checking Submitted
+                  if Submitted /= Link.Taken then
+                     Found := True;
+                  end if;
+               end;
+            end if;
+         end;
+      end loop;
+      return Found;
+   end Arm_Queue_Wake_Words;
+
    procedure Service_GPU_Queues is
       Event : CuBit.Control_Events.Event;
       Got_E : Boolean;
@@ -5404,14 +7016,19 @@ procedure Main is
                            Item        : constant GQ.Queues.Submission := Subs (Sub_Idx);
                            D           : GQ.Descriptor renames Item.Item;
                            Ans         : GQ.Answer := (others => <>);
-                           Async_Armed : Boolean := False;
+                           Burst_Used  : Natural := 0;
                         begin
-                           --  Keep strict per-context ordering and single-IB
-                           --  non-blocking dispatch while a GFX IB is in flight.
-                           if In_Flight_GFX.Active
-                             and then (D.Operation = GQ.Opcode'Enum_Rep (GQ.Execute)
-                                       or else (In_Flight_GFX.Slot = S
-                                                and then D.Context = Unsigned_8 (In_Flight_GFX.Ctx)))
+                           --  Do not emit a Signal completion ahead of an
+                           --  in-flight Execute on the same (session, context).
+                           if D.Operation = GQ.Opcode'Enum_Rep (GQ.Signal)
+                             and then D.Context <= GQ.Context_Index'Last
+                             and then Context_Has_In_Flight (S, GQ.Context_Index (D.Context))
+                           then
+                              exit;
+                           end if;
+
+                           if D.Operation = GQ.Opcode'Enum_Rep (GQ.Execute)
+                             and then GFX_Flight_Count = Max_GFX_In_Flight
                            then
                               exit;
                            end if;
@@ -5434,15 +7051,46 @@ procedure Main is
                                     Link.Completed_Val (Ctx) := D.Signal_Value;
                                     Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Completed);
                                  elsif D.Operation = GQ.Opcode'Enum_Rep (GQ.Execute) then
+                                    --  Coalesce up to Max_Burst_IBs consecutive
+                                    --  Execute descriptors on (S, Ctx) (e.g. RADV
+                                    --  preamble_cs + main_cs) into ONE GFX ring
+                                    --  commit and ONE EOP interrupt.
                                     declare
-                                       BO_Idx  : Natural;
-                                       BO_Off  : Unsigned_64;
-                                       Started : Boolean := False;
+                                       Burst    : GFX_Burst_Array := [others => <>];
+                                       Count    : Natural := 0;
+                                       Scan_T   : Unsigned_32 := Link.Taken;
+                                       Exp_Sig  : Unsigned_64 := Link.Accepted_Val (Ctx) + 1;
+                                       BO_Idx   : Natural := 0;
+                                       BO_Off   : Unsigned_64 := 0;
+                                       Started  : Boolean := False;
                                     begin
-                                       RS.Lookup_Bound_Batch
-                                         (Render_Svc, Render_Svc.Sessions (S).Tag,
-                                          D.Batch_GPU, Unsigned_64 (D.Batch_Bytes), BO_Idx, BO_Off);
-                                       if BO_Idx = 0 then
+                                       while Scan_T /= Submitted and then Count < Max_Burst_IBs loop
+                                          declare
+                                             S_Item : constant GQ.Queues.Submission :=
+                                               Subs (Natural (Scan_T mod Unsigned_32 (GQ.Slots)));
+                                             SD     : GQ.Descriptor renames S_Item.Item;
+                                          begin
+                                             exit when SD.Operation /= GQ.Opcode'Enum_Rep (GQ.Execute)
+                                               or else SD.Context /= D.Context
+                                               or else SD.Signal_Value /= Exp_Sig;
+                                             RS.Lookup_Bound_Batch
+                                               (Render_Svc, Render_Svc.Sessions (S).Tag,
+                                                SD.Batch_GPU, Unsigned_64 (SD.Batch_Bytes),
+                                                BO_Idx, BO_Off);
+                                             exit when BO_Idx = 0;
+                                             Count := Count + 1;
+                                             Burst (Count) :=
+                                               (BO_Idx      => RS.BO_Slot (BO_Idx),
+                                                GPU_VA      => SD.Batch_GPU,
+                                                Batch_Bytes => Unsigned_64 (SD.Batch_Bytes),
+                                                Signal_Val  => SD.Signal_Value,
+                                                Sub_Tag     => S_Item.Tag);
+                                             Scan_T  := Scan_T + 1;
+                                             Exp_Sig := Exp_Sig + 1;
+                                          end;
+                                       end loop;
+
+                                       if Count = 0 then
                                           Link.Faulted (Ctx) := True;
                                           Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Rejected);
                                           Ans.Detail := GQ.Fault_Reason'Enum_Rep (GQ.Batch_Not_Mapped);
@@ -5450,19 +7098,15 @@ procedure Main is
                                                Hex (D.Batch_GPU) & " bytes=" & Img64 (Unsigned_64 (D.Batch_Bytes)),
                                                CuBit.Log_Records.Warning);
                                        else
-                                          Link.Accepted_Val (Ctx) := D.Signal_Value;
-                                          Started := Start_GFX_Batch_Async
+                                          Started := Start_GFX_Burst_Async
                                             (Slot           => S,
                                              Ctx            => Ctx,
-                                             BO_Idx         => BO_Idx,
-                                             GPU_VA         => D.Batch_GPU,
-                                             Offset_In_BO   => BO_Off,
-                                             Batch_Bytes    => Unsigned_64 (D.Batch_Bytes),
-                                             Signal_Val     => D.Signal_Value,
-                                             Sub_Tag        => Item.Tag,
-                                             Defer_Readback => (Link.Taken + 1 /= Submitted));
+                                             Item_Count     => Burst_Item_Index (Count),
+                                             Items          => Burst,
+                                             Defer_Readback => (Scan_T /= Submitted));
                                           if Started then
-                                             Async_Armed := True;
+                                             Link.Accepted_Val (Ctx) := Burst (Count).Signal_Val;
+                                             Burst_Used := Count;
                                           else
                                              Link.Faulted (Ctx) := True;
                                              Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Device_Lost);
@@ -5482,20 +7126,20 @@ procedure Main is
                               Ans.Detail := GQ.Fault_Reason'Enum_Rep (GQ.Bad_Context);
                            end if;
 
-                           if Async_Armed then
+                           if Burst_Used > 0 then
                               MMIO.Write_Fence;
-                              Link.Taken := Link.Taken + 1;
+                              Link.Taken := Link.Taken + Unsigned_32 (Burst_Used);
                               Taken_Out  := Link.Taken;
-                              exit;
+                              exit when GFX_Flight_Count = Max_GFX_In_Flight;
+                           else
+                              Cmps (Cmp_Idx) := (Tag => Item.Tag, Answer => Ans);
+                              MMIO.Write_Fence;
+                              Link.Taken     := Link.Taken + 1;
+                              Link.Completed := Link.Completed + 1;
+                              Taken_Out      := Link.Taken;
+                              Comp_Out       := Link.Completed;
+                              Processed      := Processed + 1;
                            end if;
-
-                           Cmps (Cmp_Idx) := (Tag => Item.Tag, Answer => Ans);
-                           MMIO.Write_Fence;
-                           Link.Taken     := Link.Taken + 1;
-                           Link.Completed := Link.Completed + 1;
-                           Taken_Out      := Link.Taken;
-                           Comp_Out       := Link.Completed;
-                           Processed      := Processed + 1;
                         end;
                      end loop;
 
@@ -5583,8 +7227,60 @@ procedure Main is
                      First_S    : SP.Slab_Index := 0;
                      Last_S     : SP.Slab_Index := 0;
                      Sys_OK     : Boolean := False;
+                     VRAM_Fast  : Boolean := False;
                      Wrap_VA    : Unsigned_64 := 0;
                   begin
+                     --  Place large GPU-resident textures (>= 16 MiB, e.g. 4K wallpaper)
+                     --  directly in non-snooped carved-out VRAM (PTE_System=0) to avoid
+                     --  Infinity Fabric CPU cache snoop probes across Zen 5 CCDs.
+                     if Val >= 16 * 1_024 * 1_024 and then Val mod Page_Bytes = 0
+                       and then VRAM_Mapped and then SDMA_Online
+                     then
+                        RS.Create_BO (Render_Svc, Tag, Val, Slot_Idx, Handle, Status,
+                                      Use_Sysmem => False);
+                        if Status = RS.Status_OK and then Slot_Idx in RS.BO_Slot
+                          and then Render_Svc.BOs (Slot_Idx).VRAM_Allocated
+                        then
+                           if SDMA_Const_Fill_VRAM
+                                (Render_Svc.BOs (Slot_Idx).VRAM_Offset, Val, 0)
+                           then
+                              VRAM_Fast := True;
+                              BO_Mem (Slot_Idx)         := MO.No_Memory;
+                              BO_VA (Slot_Idx)          := 0;
+                              BO_Sysmem (Slot_Idx)      := False;
+                              BO_Start_Page (Slot_Idx)  := 0;
+                              BO_Page_Count (Slot_Idx)  := 0;
+                              BO_VRAM_Dirty (Slot_Idx)  := False;
+                              BO_GPU_Written (Slot_Idx) := False;
+                              Log ("radeon-gpu: GPU-local VRAM BO handle=" &
+                                   Img64 (Unsigned_64 (Handle)) &
+                                   " bytes=" & Img64 (Val) &
+                                   " vram_off=" & Hex (Render_Svc.BOs (Slot_Idx).VRAM_Offset));
+                           else
+                              declare
+                                 Ignore_Slot : Natural;
+                                 Ignore_St   : Unsigned_64;
+                              begin
+                                 RS.Close_BO (Render_Svc, Tag, Handle, Ignore_Slot, Ignore_St);
+                              end;
+                              Slot_Idx := 0;
+                              Handle   := 0;
+                              Status   := RS.Status_Bad_Request;
+                           end if;
+                        elsif Status = RS.Status_OK and then Slot_Idx in RS.BO_Slot then
+                           declare
+                              Ignore_Slot : Natural;
+                              Ignore_St   : Unsigned_64;
+                           begin
+                              RS.Close_BO (Render_Svc, Tag, Handle, Ignore_Slot, Ignore_St);
+                           end;
+                           Slot_Idx := 0;
+                           Handle   := 0;
+                           Status   := RS.Status_Bad_Request;
+                        end if;
+                     end if;
+
+                     if not VRAM_Fast then
                      --  Prefer zero-copy coherent WB DDR5 sysmem arena backed by
                      --  devmgr 2 MiB pinned DMA slabs (PTE_System | PTE_Snooped).
                      if Val >= Page_Bytes and then Val mod Page_Bytes = 0
@@ -5645,10 +7341,12 @@ procedure Main is
                               BO_Sysmem (Slot_Idx)      := False;
                               BO_VRAM_Dirty (Slot_Idx)  := True;
                               BO_GPU_Written (Slot_Idx) := False;
+                              Legacy_VRAM_BOs           := Legacy_VRAM_BOs + 1;
                            end if;
                         end if;
                      elsif Sys_OK then
                         SP.Free_Run (Sysmem, Run_Page, SP.Alloc_Pages (Need_Pages));
+                     end if;
                      end if;
                   end;
                   Reply_4Words
@@ -5658,15 +7356,88 @@ procedure Main is
                       (if Status = RS.Status_OK then Val else 0)]);
                   return True;
                elsif Op = 1 and then Val in 1 .. Unsigned_64 (Unsigned_32'Last) then
-                  RS.Close_BO (Render_Svc, Tag, Unsigned_32 (Val), Slot_Idx, Status);
-                  if Status = RS.Status_OK and then Slot_Idx in RS.BO_Slot then
-                     Release_BO_Backing (Slot_Idx);
-                  end if;
+                  declare
+                     Closing_Scanout : Natural := 0;
+                  begin
+                     for B in RS.BO_Slot loop
+                        if Render_Svc.BOs (B).In_Use
+                          and then Render_Svc.BOs (B).Owner_Tag = Tag
+                          and then Render_Svc.BOs (B).Handle = Unsigned_32 (Val)
+                        then
+                           Closing_Scanout := Render_Svc.BOs (B).Scanout_Slot;
+                           exit;
+                        end if;
+                     end loop;
+                     RS.Close_BO (Render_Svc, Tag, Unsigned_32 (Val), Slot_Idx, Status);
+                     if Status = RS.Status_OK and then Slot_Idx in RS.BO_Slot then
+                        Release_BO_Backing (Slot_Idx);
+                        if Closing_Scanout in 1 .. 3 then
+                           Scanout_ZC_Bound (FQ.Buffer_Index (Closing_Scanout - 1)) := False;
+                           Scanout_ZC_Tiled (FQ.Buffer_Index (Closing_Scanout - 1)) := False;
+                        end if;
+                     end if;
+                  end;
                   Reply_4Words (Sender, Label, [Status, 1, 0, 0]);
                   return True;
                end if;
             end if;
             Reply_4Words (Sender, Label, [RS.Status_Bad_Request, 1, 0, 0]);
+         end;
+         return True;
+      elsif Label = RS.Op_Import_Scanout then
+         declare
+            Ver       : constant Unsigned_64 := Req_W (0);
+            Slot_Word : constant Unsigned_64 := Req_W (1);
+            Sec_Lo    : constant Unsigned_64 := Req_W (2);
+            Sec_Hi    : constant Unsigned_64 := Req_W (3);
+            Sess      : constant Natural := RS.Find_Active_Session (Render_Svc, Tag);
+            BO_Idx    : Natural := 0;
+            Handle    : Unsigned_32 := 0;
+            Status    : Unsigned_64 := RS.Status_Denied;
+         begin
+            if Request.tag.length /= 4 or else Ver /= 1
+              or else Slot_Word > Unsigned_64 (FQ.Buffer_Index'Last)
+            then
+               Status := RS.Status_Bad_Request;
+            elsif Sess not in RS.Session_Slot
+              or else not Flip_State.Ready or else not VRAM_Mapped
+              or else Scanout_Secret_Lo = 0 or else Scanout_Secret_Hi = 0
+              or else Sec_Lo /= Scanout_Secret_Lo
+              or else (Sec_Hi /= Scanout_Secret_Hi and then Sec_Hi /= (Scanout_Secret_Hi xor 1))
+              or else (Scanout_ZC_Session /= 0 and then Scanout_ZC_Session /= Sess)
+            then
+               Status := RS.Status_Denied;
+            else
+               declare
+                  S_Idx    : constant FQ.Buffer_Index := FQ.Buffer_Index (Slot_Word);
+                  Is_Tiled : constant Boolean := (Sec_Hi = (Scanout_Secret_Hi xor 1));
+               begin
+                  RS.Create_Scanout_BO
+                    (Render_Svc, Tag, S_Idx, FQ.Slot_Stride_Bytes, BO_Idx, Handle, Status);
+                  if Status = RS.Status_OK and then BO_Idx in RS.BO_Slot then
+                     BO_Mem (BO_Idx)         := MO.No_Memory;
+                     BO_VA (BO_Idx)          := 0;
+                     BO_Sysmem (BO_Idx)      := False;
+                     BO_Start_Page (BO_Idx)  := 0;
+                     BO_Page_Count (BO_Idx)  := 0;
+                     BO_VRAM_Dirty (BO_Idx)  := False;
+                     BO_GPU_Written (BO_Idx) := False;
+                     Scanout_ZC_Session      := Sess;
+                     Scanout_ZC_Bound (S_Idx) := True;
+                     Scanout_ZC_Tiled (S_Idx) := Is_Tiled;
+                     Log ("radeon-gpu: zero-copy VRAM scanout slot " & Img (Natural (S_Idx)) &
+                          " bound to session=" & Img (Sess) &
+                          " handle=" & Img64 (Unsigned_64 (Handle)) &
+                          " tiled=" & (if Is_Tiled then "SW_64KB_R_X" else "LINEAR") &
+                          " vram_off=" & Hex (FQ.Slot_VRAM_Offset (S_Idx)));
+                  end if;
+               end;
+            end if;
+            Reply_4Words
+              (Sender, Label,
+               [Status, 1,
+                (if Status = RS.Status_OK then Unsigned_64 (Handle) else 0),
+                (if Status = RS.Status_OK then FQ.Slot_Stride_Bytes else 0)]);
          end;
          return True;
       elsif Label = RS.Op_Buffer_Map then
@@ -5706,6 +7477,39 @@ procedure Main is
                            Reply_4Words (Sender, Label, [RS.Status_Unavailable, 1, 0, 0]);
                            return True;
                         end if;
+                     elsif not BO_Sysmem (BO_Idx) and then not MO.Valid (BO_Mem (BO_Idx))
+                       and then Render_Svc.BOs (BO_Idx).VRAM_Allocated
+                       and then Render_Svc.BOs (BO_Idx).Scanout_Slot = 0
+                       and then Render_Svc.BOs (BO_Idx).Bytes >= Page_Bytes
+                     then
+                        --  Lazy CPU shadow allocation if a GPU-local VRAM BO is ever CPU-mapped.
+                        declare
+                           Map_Addr : System.Address;
+                        begin
+                           if MO.Create (MO.Own_Process, Render_Svc.BOs (BO_Idx).Bytes / Page_Bytes,
+                                         Writable => True, Item => BO_Mem (BO_Idx), Grant => True) /= MO_A.Done
+                             or else MO.Map (BO_Mem (BO_Idx), Writable => True, Address => Map_Addr) /= MO_A.Done
+                           then
+                              if MO.Valid (BO_Mem (BO_Idx)) then
+                                 declare
+                                    Ignore_Close : Boolean := MO.Close (BO_Mem (BO_Idx));
+                                    pragma Unreferenced (Ignore_Close);
+                                 begin
+                                    BO_Mem (BO_Idx) := MO.No_Memory;
+                                 end;
+                              end if;
+                              declare
+                                 Ignore_St : Unsigned_64;
+                              begin
+                                 RS.Retire_Map (Render_Svc, Tag, Token, Ignore_St);
+                              end;
+                              Reply_4Words (Sender, Label, [RS.Status_Unavailable, 1, 0, 0]);
+                              return True;
+                           end if;
+                           BO_VA (BO_Idx) := Unsigned_64 (To_Integer (Map_Addr));
+                           BO_GPU_Written (BO_Idx) := True;
+                           Legacy_VRAM_BOs := Legacy_VRAM_BOs + 1;
+                        end;
                      end if;
                   end if;
                   if Status = RS.Status_OK and then BO_Idx in RS.BO_Slot
@@ -6287,10 +8091,26 @@ procedure Main is
          end;
          Reply_Status (Sender, OP_GPU_Clear, GPU_Status_OK);
          return;
+      elsif Label = OP_GPU_Get_Scanout_Token then
+         if not Flip_State.Ready or else not VRAM_Mapped
+           or else Scanout_Secret_Lo = 0 or else Scanout_Secret_Hi = 0
+         then
+            Reply_Status (Sender, OP_GPU_Get_Scanout_Token, GPU_Error_Bad_State);
+            return;
+         end if;
+         Msg.tag := (label => OP_GPU_Get_Scanout_Token, length => 4,
+                     protocol => 0, ipc => <>, reserved => 0);
+         Msg.words :=
+           [GPU_Status_OK,
+            Scanout_Secret_Lo,
+            Scanout_Secret_Hi,
+            Unsigned_64 (Screen_Pitch)];
+         Ignored := HIPC.Answer_Current (Sender, Msg);
+         return;
       elsif Label = OP_GPU_Present_Buffer then
          if not Flip_State.Ready or else Request.tag.length /= 4
            or else Request.words (0) > Unsigned_64 (FQ.Buffer_Index'Last)
-           or else Request.words (3) /= 0
+           or else Request.words (3) not in 0 | GPU_Present_Zero_Copy
          then
             Reply_Status (Sender, OP_GPU_Present_Buffer, GPU_Error_Unsupported);
             return;
@@ -6299,6 +8119,7 @@ procedure Main is
             Idx        : constant FQ.Buffer_Index := FQ.Buffer_Index (Request.words (0));
             XY         : constant Unsigned_64 := Request.words (1);
             WH         : constant Unsigned_64 := Request.words (2);
+            Zero_Copy  : constant Boolean     := Request.words (3) = GPU_Present_Zero_Copy;
             X          : constant Unsigned_64 := XY mod Half_Word;
             Y          : constant Unsigned_64 := XY / Half_Word;
             W          : constant Unsigned_64 := WH mod Half_Word;
@@ -6315,6 +8136,10 @@ procedure Main is
                Reply_Status (Sender, OP_GPU_Present_Buffer, GPU_Error_Unsupported);
                return;
             end if;
+            if Zero_Copy and then not Scanout_ZC_Bound (Idx) then
+               Reply_Status (Sender, OP_GPU_Present_Buffer, GPU_Error_Bad_State);
+               return;
+            end if;
 
             --  Drain any completed vblank latch before validating/copying so
             --  we never overwrite the live scanout buffer or falsely supersede
@@ -6325,109 +8150,131 @@ procedure Main is
                return;
             end if;
 
-            declare
-               Req_X0  : constant Natural := Natural (X);
-               Req_W   : constant Natural :=
-                 Natural (Unsigned_64'Min (W, Unsigned_64 (Screen_Width) - X));
-               Req_X1  : constant Natural := Req_X0 + Req_W - 1;
-               Req_Y0  : constant Natural := Natural (Y);
-               Req_Len : constant Natural :=
-                 Natural (Unsigned_64'Min (H_Rows, Unsigned_64 (Screen_Height) - Y));
-               Req_Y1  : constant Natural := Req_Y0 + Req_Len - 1;
-               Copy_X0 : Natural := Req_X0;
-               Copy_Y0 : Natural := Req_Y0;
-               Copy_X1 : Natural := Req_X1;
-               Copy_Y1 : Natural := Req_Y1;
-               Used_SDMA : Boolean := False;
-            begin
-               if Slot_Dirty (Idx) then
-                  Copy_X0 := Natural'Min (Copy_X0, Slot_Dirty_X0 (Idx));
-                  Copy_Y0 := Natural'Min (Copy_Y0, Slot_Dirty_Y0 (Idx));
-                  Copy_X1 := Natural'Max (Copy_X1, Natural'Min (Slot_Dirty_X1 (Idx), Screen_Width - 1));
-                  Copy_Y1 := Natural'Max (Copy_Y1, Natural'Min (Slot_Dirty_Y1 (Idx), Screen_Height - 1));
+            if Zero_Copy then
+               --  Zero-copy Vulkan VRAM scanout: pixels were rendered directly
+               --  by GC 10.3.6 into BAR0 VRAM flip slot Idx and flushed out of
+               --  GL2 by RELEASE_MEM EOP. Zero SDMA blit, zero CPU copy!
+               if GFX_Flight_Count > 0 then
+                  Service_In_Flight_GFX;
                end if;
-               Slot_Dirty (Idx) := False;
-               for Other in FQ.Buffer_Index loop
-                  if Other /= Idx then
-                     if Slot_Dirty (Other) then
-                        Slot_Dirty_X0 (Other) := Natural'Min (Slot_Dirty_X0 (Other), Req_X0);
-                        Slot_Dirty_Y0 (Other) := Natural'Min (Slot_Dirty_Y0 (Other), Req_Y0);
-                        Slot_Dirty_X1 (Other) := Natural'Max (Slot_Dirty_X1 (Other), Req_X1);
-                        Slot_Dirty_Y1 (Other) := Natural'Max (Slot_Dirty_Y1 (Other), Req_Y1);
-                     else
-                        Slot_Dirty (Other)    := True;
-                        Slot_Dirty_X0 (Other) := Req_X0;
-                        Slot_Dirty_Y0 (Other) := Req_Y0;
-                        Slot_Dirty_X1 (Other) := Req_X1;
-                        Slot_Dirty_Y1 (Other) := Req_Y1;
-                     end if;
-                  end if;
-               end loop;
-
+               Slot_Dirty (Idx)      := False;
+               Scanout_ZC_Used (Idx) := True;
+               Zero_Copy_Flips       := Zero_Copy_Flips + 1;
                T0 := Now_Us;
-               if Scanout_SDMA_Copy and then SDMA_Online and then GART_Start_MC /= 0 then
-                  declare
-                     Copy_W     : constant Positive := Copy_X1 - Copy_X0 + 1;
-                     Copy_H     : constant Positive := Copy_Y1 - Copy_Y0 + 1;
-                     Pitch_Px   : constant Positive := Screen_Pitch / 4;
-                     Slice_Px   : constant Positive := Pitch_Px * Screen_Height;
-                     Slot_GART  : constant Unsigned_64 :=
-                       GART_Start_MC + Unsigned_64 (Idx) * FQ.Slot_Stride_Bytes;
-                  begin
-                     MMIO.Write_Fence;
-                     if Scanout_SDMA_Subwin and then Copy_W < Pitch_Px then
-                        Used_SDMA :=
-                          SDMA_Copy_Subwin_GART_To_VRAM
-                            (Src_Base_MC  => Slot_GART,
-                             Dst_Base_MC  => FQ.Slot_MC_Address (FB_MC_Base, Idx),
-                             Pitch_Pixels => Pitch_Px,
-                             Slice_Pixels => Slice_Px,
-                             X            => Copy_X0,
-                             Y            => Copy_Y0,
-                             Width        => Copy_W,
-                             Height       => Copy_H);
-                     elsif Copy_W < Pitch_Px
-                       and then Copy_H <= 1_024
-                       and then Copy_W * 4 < (Screen_Pitch * 3) / 4
-                     then
-                        Used_SDMA :=
-                          SDMA_Copy_Rect_Rows_GART_To_VRAM
-                            (Src_Base_MC  => Slot_GART,
-                             Dst_VRAM_Off => FQ.Slot_VRAM_Offset (Idx),
-                             Pitch_Bytes  => Screen_Pitch,
-                             X            => Copy_X0,
-                             Y            => Copy_Y0,
-                             Width        => Copy_W,
-                             Height       => Copy_H);
-                     else
-                        declare
-                           Row_Byte_Off : constant Unsigned_64 :=
-                             Unsigned_64 (Copy_Y0) * Unsigned_64 (Screen_Pitch);
-                           Row_Bytes    : constant Unsigned_64 :=
-                             Unsigned_64 (Copy_H) * Unsigned_64 (Screen_Pitch);
-                        begin
-                           Used_SDMA :=
-                             SDMA_Copy_GART_To_VRAM
-                               (Src_GART_MC  => Slot_GART + Row_Byte_Off,
-                                Dst_VRAM_Off => FQ.Slot_VRAM_Offset (Idx) + Row_Byte_Off,
-                                Byte_Count   => Row_Bytes);
-                        end;
+               T1 := T0;
+            else
+               declare
+                  Req_X0  : constant Natural := Natural (X);
+                  Req_W   : constant Natural :=
+                    Natural (Unsigned_64'Min (W, Unsigned_64 (Screen_Width) - X));
+                  Req_X1  : constant Natural := Req_X0 + Req_W - 1;
+                  Req_Y0  : constant Natural := Natural (Y);
+                  Req_Len : constant Natural :=
+                    Natural (Unsigned_64'Min (H_Rows, Unsigned_64 (Screen_Height) - Y));
+                  Req_Y1  : constant Natural := Req_Y0 + Req_Len - 1;
+                  Copy_X0 : Natural := Req_X0;
+                  Copy_Y0 : Natural := Req_Y0;
+                  Copy_X1 : Natural := Req_X1;
+                  Copy_Y1 : Natural := Req_Y1;
+                  Used_SDMA : Boolean := False;
+               begin
+                  if Scanout_ZC_Used (Idx) then
+                     --  Transitioning back from zero-copy VRAM to CPU/sysmem:
+                     --  refresh the entire slot from sysmem.
+                     Scanout_ZC_Used (Idx) := False;
+                     Copy_X0 := 0;
+                     Copy_Y0 := 0;
+                     Copy_X1 := Screen_Width - 1;
+                     Copy_Y1 := Screen_Height - 1;
+                  elsif Slot_Dirty (Idx) then
+                     Copy_X0 := Natural'Min (Copy_X0, Slot_Dirty_X0 (Idx));
+                     Copy_Y0 := Natural'Min (Copy_Y0, Slot_Dirty_Y0 (Idx));
+                     Copy_X1 := Natural'Max (Copy_X1, Natural'Min (Slot_Dirty_X1 (Idx), Screen_Width - 1));
+                     Copy_Y1 := Natural'Max (Copy_Y1, Natural'Min (Slot_Dirty_Y1 (Idx), Screen_Height - 1));
+                  end if;
+                  Slot_Dirty (Idx) := False;
+                  for Other in FQ.Buffer_Index loop
+                     if Other /= Idx then
+                        if Slot_Dirty (Other) then
+                           Slot_Dirty_X0 (Other) := Natural'Min (Slot_Dirty_X0 (Other), Req_X0);
+                           Slot_Dirty_Y0 (Other) := Natural'Min (Slot_Dirty_Y0 (Other), Req_Y0);
+                           Slot_Dirty_X1 (Other) := Natural'Max (Slot_Dirty_X1 (Other), Req_X1);
+                           Slot_Dirty_Y1 (Other) := Natural'Max (Slot_Dirty_Y1 (Other), Req_Y1);
+                        else
+                           Slot_Dirty (Other)    := True;
+                           Slot_Dirty_X0 (Other) := Req_X0;
+                           Slot_Dirty_Y0 (Other) := Req_Y0;
+                           Slot_Dirty_X1 (Other) := Req_X1;
+                           Slot_Dirty_Y1 (Other) := Req_Y1;
+                        end if;
                      end if;
-                  end;
-               end if;
-               if not Used_SDMA then
-                  MMIO.Copy_Rect_To_WC
-                    (Src_Base    => Scanout_VA (Idx),
-                     Dst_Base    => Boot.VRAM_Virtual + FQ.Slot_VRAM_Offset (Idx),
-                     Pitch_Bytes => Screen_Pitch,
-                     Start_X     => Copy_X0,
-                     Start_Y     => Copy_Y0,
-                     Width_Px    => Copy_X1 - Copy_X0 + 1,
-                     Row_Count   => Copy_Y1 - Copy_Y0 + 1);
-                  Flush_HDP_Write;
-               end if;
-               T1 := Now_Us;
-            end;
+                  end loop;
+
+                  T0 := Now_Us;
+                  if Scanout_SDMA_Copy and then SDMA_Online and then GART_Start_MC /= 0 then
+                     declare
+                        Copy_W     : constant Positive := Copy_X1 - Copy_X0 + 1;
+                        Copy_H     : constant Positive := Copy_Y1 - Copy_Y0 + 1;
+                        Pitch_Px   : constant Positive := Screen_Pitch / 4;
+                        Slice_Px   : constant Positive := Pitch_Px * Screen_Height;
+                        Slot_GART  : constant Unsigned_64 :=
+                          GART_Start_MC + Unsigned_64 (Idx) * FQ.Slot_Stride_Bytes;
+                     begin
+                        MMIO.Write_Fence;
+                        if Scanout_SDMA_Subwin and then Copy_W < Pitch_Px then
+                           Used_SDMA :=
+                             SDMA_Copy_Subwin_GART_To_VRAM
+                               (Src_Base_MC  => Slot_GART,
+                                Dst_Base_MC  => FQ.Slot_MC_Address (FB_MC_Base, Idx),
+                                Pitch_Pixels => Pitch_Px,
+                                Slice_Pixels => Slice_Px,
+                                X            => Copy_X0,
+                                Y            => Copy_Y0,
+                                Width        => Copy_W,
+                                Height       => Copy_H);
+                        elsif Copy_W < Pitch_Px
+                          and then Copy_H <= 1_024
+                          and then Copy_W * 4 < (Screen_Pitch * 3) / 4
+                        then
+                           Used_SDMA :=
+                             SDMA_Copy_Rect_Rows_GART_To_VRAM
+                               (Src_Base_MC  => Slot_GART,
+                                Dst_VRAM_Off => FQ.Slot_VRAM_Offset (Idx),
+                                Pitch_Bytes  => Screen_Pitch,
+                                X            => Copy_X0,
+                                Y            => Copy_Y0,
+                                Width        => Copy_W,
+                                Height       => Copy_H);
+                        else
+                           declare
+                              Row_Byte_Off : constant Unsigned_64 :=
+                                Unsigned_64 (Copy_Y0) * Unsigned_64 (Screen_Pitch);
+                              Row_Bytes    : constant Unsigned_64 :=
+                                Unsigned_64 (Copy_H) * Unsigned_64 (Screen_Pitch);
+                           begin
+                              Used_SDMA :=
+                                SDMA_Copy_GART_To_VRAM
+                                  (Src_GART_MC  => Slot_GART + Row_Byte_Off,
+                                   Dst_VRAM_Off => FQ.Slot_VRAM_Offset (Idx) + Row_Byte_Off,
+                                   Byte_Count   => Row_Bytes);
+                           end;
+                        end if;
+                     end;
+                  end if;
+                  if not Used_SDMA then
+                     MMIO.Copy_Rect_To_WC
+                       (Src_Base    => Scanout_VA (Idx),
+                        Dst_Base    => Boot.VRAM_Virtual + FQ.Slot_VRAM_Offset (Idx),
+                        Pitch_Bytes => Screen_Pitch,
+                        Start_X     => Copy_X0,
+                        Start_Y     => Copy_Y0,
+                        Width_Px    => Copy_X1 - Copy_X0 + 1,
+                        Row_Count   => Copy_Y1 - Copy_Y0 + 1);
+                     Flush_HDP_Write;
+                  end if;
+                  T1 := Now_Us;
+               end;
+            end if;
             if T1 >= T0 then
                Last_Copy_Us := T1 - T0;
                if Last_Copy_Us > Max_Copy_Us then
@@ -6449,8 +8296,11 @@ procedure Main is
                Answer_Present (GPU_Status_Superseded);
             end if;
 
-            --  Program atomic DCN 3.1.5 HUBP primary flip.
-            Arm_HUBP_Flip (Active_Pipe, Slot_Scanout_MC (Idx));
+            --  Program atomic DCN 3.1.5 HUBP primary flip (LINEAR or SW_64KB_R_X).
+            Arm_HUBP_Flip
+              (Active_Pipe,
+               Slot_Scanout_MC (Idx),
+               Tiled => Zero_Copy and then Scanout_ZC_Tiled (Idx));
 
             Saved := HIPC.Save_Reply;
             if Saved.Saved then
@@ -6582,6 +8432,61 @@ procedure Main is
       end;
    end Handle_Request;
 
+   procedure Quiesce_For_Live_Swap is
+      Tmp : Unsigned_32;
+   begin
+      Log ("radeon-gpu: quiescing for live driver hot-swap");
+      if MMIO_Mapped then
+         if Active_Transport = MS.HDMI_FRL and then Boot_Snap_Captured and then Boot_Link_Snap.Valid then
+            Restore_Link_Snapshot (Boot_Link_Snap);
+            if Boot_Pipe_Snap.Valid then
+               Write_OTG_And_HUBP
+                 (Boot_Pipe_Snap.Pipe, Boot_Pipe_Snap.OTG, Boot_Pipe_Snap.HUBP_Pitch,
+                  Boot_Pipe_Snap.HUBP_Start, Boot_Pipe_Snap.HUBP_Dim,
+                  Boot_Pipe_Snap.V_Total_Control);
+            end if;
+         else
+            if Active_ODM_Segments = 2 then
+               Teardown_ODM_Combine_2 (Boot_Link_Snap);
+            end if;
+            if Active_Transport = MS.HDMI_FRL then
+               Disable_HDMI_FRL_And_Restore_DIO;
+            end if;
+         end if;
+         --  Stop IH 5.2.1 DMA writes before devmgr releases IH_DMA pages.
+         if IH_Armed then
+            MMIO.Write_Reg
+              (OSS_Base_0, Regs.IH_Reg_RB_CNTL,
+               Regs.Encode_IH_RB_CNTL
+                 (Enable_Ring => False, Enable_Intr => False,
+                  Enable_MSI_Rearm => False, Clear_Overflow => False,
+                  Use_VRAM => IH_In_VRAM));
+            IH_Armed := False;
+         end if;
+         --  Halt SDMA0 RB, MEC1, and ME/PFP/CE cleanly so zero GPU DMA is in flight
+         --  while devmgr reclaims old Sysmem GTT slabs and launches the successor.
+         if SDMA_Online then
+            Tmp := MMIO.Read_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_RB_CNTL);
+            MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_RB_CNTL,
+                            Tmp and not Unsigned_32'(16#0000_0001#));
+            SDMA_Online := False;
+         end if;
+         if GFX_Online then
+            MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_MEC_CNTL, 16#5000_0000#);
+            Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_ME_CNTL);
+            MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_ME_CNTL, Tmp or 16#1500_0000#);
+            MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 0);
+            MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_ACTIVE, 0);
+            MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_MAPPED, 0);
+            MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 16#0000_0004#);
+            MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_HQD_ACTIVE, 0);
+            MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 0);
+            GFX_Online := False;
+         end if;
+         Flush_HDP_Write;
+      end if;
+   end Quiesce_For_Live_Swap;
+
    ---------------------------------------------------------------------------
    --  Main driver lifecycle
    ---------------------------------------------------------------------------
@@ -6620,6 +8525,7 @@ begin
          Init_Stage_4_Scanout_And_Cursor;
          Init_Stage_5_DDC_HPD_And_Modes;
          Init_Stage_6_Firmware_SMU_And_Queues;
+         Promote_Boot_Refresh_Rate;
          Arm_Render_Control_Watch;
       end if;
    else
@@ -6639,27 +8545,51 @@ begin
       Log ("radeon-gpu: registration capability absent (another GPU owns DRIVER_GPU)");
    end if;
 
-   --  Main event loop: short 1 ms wake cadence while a flip is in flight (so
-   --  both IH MSI wakeups and poll fallback stay sub-millisecond), and 25 ms
-   --  idle cadence otherwise.
+   --  Main event loop: arm GPU queue Server_Wake_At before sleeping so clients
+   --  send OP_KICK with <10 us wakeup latency, rely on bound Device_IRQ MSIs
+   --  for immediate flip & CP EOP completion, and only poll devmgr render
+   --  control on non-MSI thread notifications or 50 ms periodic safety ticks.
    loop
       declare
-         Wait_Ms : constant Unsigned_64 :=
-           (if Flip_State.Owed or else In_Flight_GFX.Active then 1 else 25);
+         Has_Pending_GPU : constant Boolean :=
+           (GFX_Flight_Count < Max_GFX_In_Flight) and then Arm_Queue_Wake_Words;
+         Wait_Ms         : constant Unsigned_64 :=
+           (if Has_Pending_GPU then 0
+            elsif Flip_State.Owed or else GFX_Flight_Count > 0 then 2
+            else 25);
+         Deadline        : constant Unsigned_64 :=
+           (if Wait_Ms = 0 then 0 else Deadline_After (Wait_Ms));
+         Now             : Unsigned_64;
       begin
-         Sender_W := HIPC.Receive_Request (Incoming, Deadline_After (Wait_Ms));
+         Sender_W := HIPC.Receive_Request (Incoming, Deadline);
+
+         if Endpoint_ABI.Received (Sender_W) and then Sender_W /= 0 then
+            if Incoming.authorityTag = Boot.Broker_Tag
+              and then Incoming.tag.label = Boot.Stop_Label
+            then
+               Quiesce_For_Live_Swap;
+               Reply_Status (From_Word (Sender_W), 16#F000#, 0);
+               exit;
+            end if;
+            Handle_Request (From_Word (Sender_W), Incoming);
+         end if;
+
+         Service_MSI_Bringup;
+         Service_Flips;
+         Service_GPU_Queues;
+
+         Now := Now_Ms;
+         if not Render_Ctrl_Armed
+           or else (Endpoint_ABI.Received (Sender_W) and then Sender_W = 0 and then not Last_IH_Saw_MSI)
+           or else Now >= Last_Ctrl_Poll_Ms + 50
+         then
+            Last_Ctrl_Poll_Ms := Now;
+            Service_Render_Control;
+         end if;
+
+         Service_Power_Policy;
+         Service_Hotplug;
+         Maybe_Log_Stats;
       end;
-
-      if Endpoint_ABI.Received (Sender_W) and then Sender_W /= 0 then
-         Handle_Request (From_Word (Sender_W), Incoming);
-      end if;
-
-      Service_MSI_Bringup;
-      Service_Flips;
-      Service_Render_Control;
-      Service_GPU_Queues;
-      Service_Power_Policy;
-      Service_Hotplug;
-      Maybe_Log_Stats;
    end loop;
 end Main;

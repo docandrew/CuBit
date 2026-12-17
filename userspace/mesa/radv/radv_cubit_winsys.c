@@ -704,12 +704,75 @@ radv_cubit_buffer_destroy(struct radeon_winsys *rws, struct radeon_winsys_bo *rb
    free(bo);
 }
 
+#define CUBIT_SCANOUT_IMPORT_MAGIC 0x4355425453434E31ull
+
+struct cubit_scanout_import_desc {
+   uint64_t magic;
+   uint64_t slot;
+   uint64_t secret_lo;
+   uint64_t secret_hi;
+   uint64_t pitch;
+};
+
 static VkResult
 radv_cubit_buffer_from_ptr(struct radeon_winsys *rws, void *pointer, uint64_t size,
                            unsigned priority, struct radeon_winsys_bo **out_bo)
 {
-   (void)rws; (void)pointer; (void)size; (void)priority; (void)out_bo;
-   return VK_ERROR_FEATURE_NOT_PRESENT;
+   (void)priority;
+   struct radv_cubit_winsys *ws = radv_cubit_ws(rws);
+   if (!ws || !pointer || !out_bo || size == 0)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   *out_bo = NULL;
+
+   const struct cubit_scanout_import_desc *desc =
+      (const struct cubit_scanout_import_desc *)pointer;
+   if (desc->magic != CUBIT_SCANOUT_IMPORT_MAGIC || desc->slot > 2)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+   const uint64_t aligned_size = align64(size, 4096u);
+   struct radv_cubit_bo *bo = calloc(1, sizeof(*bo));
+   if (!bo)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   simple_mtx_lock(&ws->lock);
+   uint32_t handle = 0;
+   uint64_t bo_bytes = 0;
+   if (cubit_intel_import_scanout(ws->endpoint, (uint32_t)desc->slot,
+                                  desc->secret_lo, desc->secret_hi,
+                                  &handle, &bo_bytes) != 0 ||
+       handle == 0 || bo_bytes < aligned_size) {
+      if (handle != 0)
+         (void)cubit_intel_close_buffer(ws->endpoint, handle);
+      simple_mtx_unlock(&ws->lock);
+      free(bo);
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }
+
+   const uint64_t align_va = 256u * 1024u;
+   const uint64_t va = align64(ws->next_va, align_va);
+   ws->next_va = va + align64(aligned_size, 65536ull);
+
+   bo->handle = handle;
+   bo->base.va = va;
+   bo->base.size = aligned_size;
+   bo->base.is_local = true;
+   bo->base.use_global_list = true;
+   bo->base.initial_domain = RADEON_DOMAIN_VRAM;
+   bo->base.obj_id = ++ws->next_obj_id;
+
+   VkResult bind_res = radv_cubit_bind_bo_locked(ws, bo, false);
+   if (bind_res != VK_SUCCESS) {
+      (void)cubit_intel_close_buffer(ws->endpoint, handle);
+      simple_mtx_unlock(&ws->lock);
+      free(bo);
+      return bind_res;
+   }
+   bo->bound = true;
+   ws->allocated_bytes += aligned_size;
+
+   simple_mtx_unlock(&ws->lock);
+   *out_bo = &bo->base;
+   return VK_SUCCESS;
 }
 
 static VkResult

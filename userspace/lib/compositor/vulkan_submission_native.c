@@ -24,6 +24,120 @@ static struct { uint64_t seen_ns; uint32_t kinds; struct job_amounts amounts; } 
 static struct { uint64_t jobs,seen_total_ns,seen_max_ns; struct job_amounts amounts; } job_stats[JOB_KINDS];
 /* The Mesa glue's tag for the next vkQueueSubmit (absent without it). */
 extern void cubit_gpu_tag_next_submit(uint32_t kinds) __attribute__((weak));
+struct fast_fill_state {
+    VkDevice device;
+    VkRenderPass pass;
+    VkPipelineLayout layout;
+    VkPipeline pipeline;
+    PFN_vkCmdBindPipeline bind_pipeline;
+    PFN_vkCmdSetViewport viewport;
+    PFN_vkCmdSetScissor scissor;
+    PFN_vkCmdPushConstants constants;
+    PFN_vkCmdDraw draw;
+};
+struct cmd_bind_state {
+    const struct cubit_vulkan_submission *sub;
+    VkCommandBuffer command;
+    VkRenderPass pass;
+    VkRenderPassBeginInfo begin;
+    VkClearValue clear;
+    VkImage target_image;
+    VkImageView target_view;
+    uint32_t storage_ready;
+    VkPipeline pipeline;
+    VkDescriptorSet descriptor;
+    int in_scene;
+    int rp_active;
+    int compute_active;
+    int fill_rgb_valid;
+    uint32_t fill_rgb;
+};
+static struct fast_fill_state fast_fill;
+static struct cmd_bind_state cmd_state;
+static void transition_target(VkCommandBuffer command,PFN_vkCmdPipelineBarrier barrier,
+    VkImage image,VkImageLayout old_l,VkImageLayout new_l,
+    VkPipelineStageFlags src_s,VkPipelineStageFlags dst_s,
+    VkAccessFlags src_a,VkAccessFlags dst_a)
+{
+    const VkImageMemoryBarrier b={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask=src_a,.dstAccessMask=dst_a,
+        .oldLayout=old_l,.newLayout=new_l,
+        .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+        .image=image,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
+    barrier(command,src_s,dst_s,0,0,NULL,0,NULL,1,&b);
+}
+void cubit_vulkan_cmd_ensure_render_pass(VkCommandBuffer command)
+{
+    if(!cmd_state.in_scene || cmd_state.command!=command || cmd_state.rp_active || !cmd_state.sub)return;
+    if(cmd_state.compute_active && cmd_state.sub->barrier && cmd_state.target_image){
+        transition_target(command,cmd_state.sub->barrier,cmd_state.target_image,
+            VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        cmd_state.compute_active=0;
+    }
+    cmd_state.sub->begin_scene(command,&cmd_state.begin,VK_SUBPASS_CONTENTS_INLINE);
+    cmd_state.rp_active=1;
+    cmd_state.pipeline=VK_NULL_HANDLE;
+    cmd_state.descriptor=VK_NULL_HANDLE;
+    cmd_state.fill_rgb_valid=0;
+}
+VkImageView cubit_vulkan_cmd_try_begin_compute(VkCommandBuffer command)
+{
+    if(!cmd_state.in_scene || cmd_state.command!=command || cmd_state.rp_active ||
+       !cmd_state.storage_ready || !cmd_state.target_image || !cmd_state.target_view ||
+       !cmd_state.sub || !cmd_state.sub->barrier)return VK_NULL_HANDLE;
+    if(!cmd_state.compute_active){
+        transition_target(command,cmd_state.sub->barrier,cmd_state.target_image,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_GENERAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,VK_ACCESS_SHADER_WRITE_BIT);
+        cmd_state.compute_active=1;
+    }
+    return cmd_state.target_view;
+}
+void cubit_vulkan_submission_register_fill(VkDevice device,VkRenderPass pass,
+    VkPipelineLayout layout,VkPipeline pipeline,
+    PFN_vkCmdBindPipeline bind_pipeline,PFN_vkCmdSetViewport viewport,
+    PFN_vkCmdSetScissor scissor,PFN_vkCmdPushConstants constants,
+    PFN_vkCmdDraw draw)
+{
+    cmd_state=(struct cmd_bind_state){0};
+    if(pipeline==VK_NULL_HANDLE){
+        if(fast_fill.device==device)fast_fill=(struct fast_fill_state){0};
+        return;
+    }
+    fast_fill=(struct fast_fill_state){
+        .device=device,.pass=pass,.layout=layout,.pipeline=pipeline,
+        .bind_pipeline=bind_pipeline,.viewport=viewport,.scissor=scissor,
+        .constants=constants,.draw=draw};
+}
+void cubit_vulkan_cmd_state_reset(VkCommandBuffer command)
+{
+    if(command!=VK_NULL_HANDLE && cmd_state.in_scene && cmd_state.command==command){
+        cmd_state.pipeline=VK_NULL_HANDLE;
+        cmd_state.descriptor=VK_NULL_HANDLE;
+        cmd_state.fill_rgb_valid=0;
+        return;
+    }
+    cmd_state=(struct cmd_bind_state){0};
+}
+int cubit_vulkan_cmd_bind_pipeline_cached(VkCommandBuffer command,VkPipeline pipeline)
+{
+    if(!cmd_state.in_scene || cmd_state.command!=command)return 1;
+    if(cmd_state.pipeline==pipeline)return 0;
+    cmd_state.pipeline=pipeline;
+    cmd_state.fill_rgb_valid=0;
+    if(pipeline==fast_fill.pipeline)cmd_state.descriptor=VK_NULL_HANDLE;
+    return 1;
+}
+int cubit_vulkan_cmd_bind_descriptor_cached(VkCommandBuffer command,VkDescriptorSet set)
+{
+    if(!cmd_state.in_scene || cmd_state.command!=command)return 1;
+    if(cmd_state.descriptor==set)return 0;
+    cmd_state.descriptor=set;
+    return 1;
+}
 static uint64_t job_now_ns(void)
 {
     struct timespec t;
@@ -134,6 +248,8 @@ uint32_t cubit_vulkan_submission_init(struct cubit_vulkan_submission *s,
     LOAD(end,EndCommandBuffer);LOAD(submit,QueueSubmit);LOAD(status,GetFenceStatus);
     LOAD(begin_scene,CmdBeginRenderPass);LOAD(end_scene,CmdEndRenderPass);LOAD(fill,CmdClearAttachments);
 #undef LOAD
+    s->barrier=(PFN_vkCmdPipelineBarrier)proc(d,"vkCmdPipelineBarrier");
+    s->orig_fill=s->fill;
     return 0;
 }
 uint32_t cubit_vulkan_submission_start(void *borrowed)
@@ -143,6 +259,7 @@ uint32_t cubit_vulkan_submission_start(void *borrowed)
     if(s->reset_fences(s->device,1,&s->fence)!=VK_SUCCESS)return 2;
     if(s->reset_command(s->command,0)!=VK_SUCCESS)return 2;
     recording_kinds=0;recording=(struct job_amounts){0};
+    cmd_state=(struct cmd_bind_state){0};
     const VkCommandBufferBeginInfo info={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     return s->begin(s->command,&info)==VK_SUCCESS?0:2;
 }
@@ -156,6 +273,7 @@ uint32_t cubit_vulkan_submission_submit(void *borrowed)
     const struct cubit_vulkan_submission *s=borrowed;
     if(!s||!s->command||!s->queue||!s->fence||!s->submit)return 2;
     const VkSubmitInfo info={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&s->command};
+    cmd_state=(struct cmd_bind_state){0};
     if(cubit_gpu_tag_next_submit)cubit_gpu_tag_next_submit(recording_kinds);
     job_submitted(s);
     return s->submit(s->queue,1,&info,s->fence)==VK_SUCCESS?0:2;
@@ -171,6 +289,7 @@ uint32_t cubit_vulkan_submission_poll(void *borrowed)
 uint32_t cubit_vulkan_submission_cancel(void *borrowed)
 {
     const struct cubit_vulkan_submission *s=borrowed;
+    cmd_state=(struct cmd_bind_state){0};
     return s&&s->command&&s->reset_command&&s->reset_command(s->command,0)==VK_SUCCESS?0:2;
 }
 
@@ -184,7 +303,18 @@ uint32_t cubit_vulkan_submission_begin_scene(void *borrowed,void *pass,uint32_t 
        p->begin.renderArea.offset.x||p->begin.renderArea.offset.y||
        p->begin.renderArea.extent.width!=width||p->begin.renderArea.extent.height!=height||
        p->begin.clearValueCount>1||(p->begin.clearValueCount&&!p->begin.pClearValues))return 2;
-    s->begin_scene(s->command,&p->begin,VK_SUBPASS_CONTENTS_INLINE);
+    cmd_state=(struct cmd_bind_state){
+        .sub=s,.command=s->command,.pass=p->begin.renderPass,
+        .begin=p->begin,.target_image=p->target_image,.target_view=p->target_view,
+        .storage_ready=p->storage_ready,.in_scene=1};
+    if(p->begin.clearValueCount && p->begin.pClearValues){
+        cmd_state.clear=*p->begin.pClearValues;
+        cmd_state.begin.pClearValues=&cmd_state.clear;
+    }
+    if(!p->storage_ready || !p->target_image || !p->target_view || !s->barrier){
+        s->begin_scene(s->command,&cmd_state.begin,VK_SUBPASS_CONTENTS_INLINE);
+        cmd_state.rp_active=1;
+    }
     cubit_vulkan_job_note(CUBIT_VULKAN_JOB_RENDER,(uint64_t)width*height);
     return 0;
 }
@@ -192,7 +322,23 @@ uint32_t cubit_vulkan_submission_end_scene(void *borrowed)
 {
     const struct cubit_vulkan_submission *s=borrowed;
     if(!s||!s->command||!s->end_scene)return 2;
-    s->end_scene(s->command);return 0;
+    if(cmd_state.in_scene && cmd_state.command==s->command){
+        if(cmd_state.rp_active){
+            s->end_scene(s->command);
+        } else if(cmd_state.compute_active && s->barrier && cmd_state.target_image){
+            transition_target(s->command,s->barrier,cmd_state.target_image,
+                VK_IMAGE_LAYOUT_GENERAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
+        } else if(s->begin_scene){
+            s->begin_scene(s->command,&cmd_state.begin,VK_SUBPASS_CONTENTS_INLINE);
+            s->end_scene(s->command);
+        }
+    } else {
+        s->end_scene(s->command);
+    }
+    cmd_state=(struct cmd_bind_state){0};
+    return 0;
 }
 
 uint32_t cubit_vulkan_submission_fill(void *borrowed,uint32_t width,uint32_t height,
@@ -201,10 +347,31 @@ uint32_t cubit_vulkan_submission_fill(void *borrowed,uint32_t width,uint32_t hei
     const struct cubit_vulkan_submission *s=borrowed;
     if(!s||!s->command||!s->fill||!width||width>65535||!height||height>65535||
        left>=right||top>=bottom||right>width||bottom>height)return 2;
-    const VkClearAttachment clear={.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT,.colorAttachment=0,
-        .clearValue={.color={{((rgb>>16)&255)/255.0f,((rgb>>8)&255)/255.0f,(rgb&255)/255.0f,1}}}};
-    const VkClearRect rect={.rect={{(int32_t)left,(int32_t)top},{right-left,bottom-top}},.baseArrayLayer=0,.layerCount=1};
-    s->fill(s->command,1,&clear,1,&rect);
+    cubit_vulkan_cmd_ensure_render_pass(s->command);
+    if(s->fill==s->orig_fill && fast_fill.pipeline!=VK_NULL_HANDLE
+       && fast_fill.device==s->device
+       && cmd_state.in_scene && cmd_state.command==s->command
+       && cmd_state.pass==fast_fill.pass){
+        const VkViewport viewport={(float)left,(float)top,(float)(right-left),(float)(bottom-top),0.0f,1.0f};
+        const VkRect2D clip={{(int32_t)left,(int32_t)top},{right-left,bottom-top}};
+        if(cubit_vulkan_cmd_bind_pipeline_cached(s->command,fast_fill.pipeline))
+            fast_fill.bind_pipeline(s->command,VK_PIPELINE_BIND_POINT_GRAPHICS,fast_fill.pipeline);
+        fast_fill.viewport(s->command,0,1,&viewport);
+        fast_fill.scissor(s->command,0,1,&clip);
+        if(!cmd_state.fill_rgb_valid || cmd_state.fill_rgb!=rgb){
+            const float rgba[4]={((rgb>>16)&255)/255.0f,((rgb>>8)&255)/255.0f,(rgb&255)/255.0f,1.0f};
+            fast_fill.constants(s->command,fast_fill.layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof rgba,rgba);
+            cmd_state.fill_rgb=rgb;
+            cmd_state.fill_rgb_valid=1;
+        }
+        fast_fill.draw(s->command,6,1,0,0);
+    } else {
+        const VkClearAttachment clear={.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT,.colorAttachment=0,
+            .clearValue={.color={{((rgb>>16)&255)/255.0f,((rgb>>8)&255)/255.0f,(rgb&255)/255.0f,1}}}};
+        const VkClearRect rect={.rect={{(int32_t)left,(int32_t)top},{right-left,bottom-top}},.baseArrayLayer=0,.layerCount=1};
+        s->fill(s->command,1,&clear,1,&rect);
+        cubit_vulkan_cmd_state_reset(s->command);
+    }
     cubit_vulkan_job_note_draw(CUBIT_VULKAN_DRAW_FILL,(uint64_t)(right-left)*(bottom-top));
     return 0;
 }

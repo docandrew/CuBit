@@ -255,7 +255,8 @@ def fixtures(work):
                        ("desktop-crash.svc", sign_bytes(bytes(crash)))):
         path = os.path.join(work, name)
         Path(path).write_bytes(data)
-        paths[name] = (path, hashlib.sha256(data).hexdigest())
+        maybe_sign(path)
+        paths[name] = (path, hashlib.sha256(Path(path).read_bytes()).hexdigest())
     return paths
 
 
@@ -431,6 +432,20 @@ def main():
     check(wait_for_serial(b"procmgr: switch desktop.svc switched; it runs " + good_program),
           "procmgr runs desktop from the storehouse by content address")
     check(wait_for_serial(PRESENTED, 30, presented), "the new Desktop presents: the display came back")
+    check(wait_for_serial(b"shell=preserved", 10),
+          "HOTSWAP-001.4: new Desktop adopted SHA-384 capsule with deskbar shell preserved")
+    check(wait_for_serial(b"desktop: reattached surface", 15),
+          "HOTSWAP-001.4: running CuBit.UI app automatically reconnected and reattached to its preserved window")
+    monitor = Monitor()
+    try:
+        panel_marker = b"desktop: status panel open at "
+        before_panels = serial_bytes().count(panel_marker)
+        monitor.hmp("sendkey meta_l-n")
+        check(wait_for_serial(panel_marker, 10, before_panels + 1),
+              "HOTSWAP-001.4: input driver reconnected and deskbar status panel responds after live Desktop swap")
+        monitor.hmp("sendkey esc")
+    finally:
+        monitor.close()
     # An app swapped once the Desktop itself was replaced live (procmgr
     # keeps the switch's state; the new Desktop reads it).
     replace_apps(host, "after the live Desktop replace")

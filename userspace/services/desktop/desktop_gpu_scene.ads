@@ -47,7 +47,9 @@ package Desktop_GPU_Scene with SPARK_Mode is
      with Global => (In_Out => D.Engine), Pre => Valid (S) and D.Valid,
        Post => Valid (S) and D.Valid;
    procedure Begin_Frame (S : in out State; Screen : V.A.G.Output;
-      Background : V.A.Word; Accepted : out Boolean)
+      Background : V.A.Word; Accepted : out Boolean;
+      Preferred_Slot : Compositor_Pool.Slot := 0;
+      Clear_Background : Boolean := True)
      with Global => (In_Out => D.Engine), Pre => Valid (S) and D.Valid,
        Post => Valid (S) and D.Valid and (if Accepted then Current (S) = Capturing);
    -- Solid, clip, texture and backdrop layers reuse the production scene

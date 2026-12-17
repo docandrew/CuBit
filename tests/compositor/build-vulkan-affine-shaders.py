@@ -17,12 +17,14 @@ defines = ["-DCUBIT_VULKAN_TEST_FORCE_DIVIDE=1"] if "--force-divide" in sys.argv
 hashes["test_defines"] = defines
 if defines:
     header.append("#define CUBIT_VULKAN_DISABLE_FAST_BLIT 1")
-for suffix, name, extra in (
-    ("vert", "vertex", defines),
-    ("frag", "fragment", defines),
-    ("frag", "fast_fragment", ["-DCUBIT_VULKAN_FAST_BLIT=1"]),
+for stem, suffix, name, extra in (
+    ("vulkan_affine", "vert", "vertex", defines),
+    ("vulkan_affine", "frag", "fragment", defines),
+    ("vulkan_affine", "frag", "fast_fragment", ["-DCUBIT_VULKAN_FAST_BLIT=1"]),
+    ("vulkan_affine", "frag", "fill_fragment", ["-DCUBIT_VULKAN_SOLID_FILL=1"]),
+    ("vulkan_blit", "comp", "blit_compute", []),
 ):
-    source = root / ("vulkan_affine." + suffix)
+    source = root / (stem + "." + suffix)
     binary = out / ("vulkan_affine_" + name + ".spv")
     subprocess.run(["glslangValidator", "-V", "--target-env", "vulkan1.0",
                     *extra, str(source), "-o", str(binary)], check=True)

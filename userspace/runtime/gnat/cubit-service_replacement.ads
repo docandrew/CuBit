@@ -87,6 +87,7 @@ package CuBit.Service_Replacement with SPARK_Mode, Pure is
    Handoff_Verify_Netmgr_Operation       : constant := 16#0F5D#;
    Handoff_Verify_Procmgr_Operation      : constant := 16#0F5E#;
    Handoff_Swap_Devmgr_Service_Operation : constant := 16#0F5F#;
+   Handoff_Swap_Radeon_GPU_Operation     : constant := 16#0F60#;
    Request_Words               : constant := 4;
 
    --  The startup plan's executable names (CCL.Configurations.Executable_Text).

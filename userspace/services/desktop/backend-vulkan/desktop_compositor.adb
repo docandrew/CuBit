@@ -281,7 +281,10 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
          end;
          Cells_Prepared := True;
       end if;
-      G.Begin_Frame (Scene, Screen, 0, OK);
+      G.Begin_Frame
+        (Scene, Screen, 0, OK,
+         Preferred_Slot => (if D.Zero_Copy_Scanout then Writer.Buffer else 0),
+         Clear_Background => False);
       if not OK then return; end if;
       G.Capture_Repaint (Scene, Repaint, OK);
       if not OK then return; end if;
@@ -654,6 +657,10 @@ function Full_Output return Boolean is
 begin
 if Use_GPU then return GPU.Full_Output; else return CPU.Full_Output; end if;
 end Full_Output;
+function Zero_Copy_Output return Boolean is
+begin
+return Use_GPU and then Desktop_Vulkan_Startup.Zero_Copy_Scanout;
+end Zero_Copy_Output;
 function Matches_Output (Width, Height : Natural) return Boolean is
 begin
 if Use_GPU then return Desktop_Vulkan_Startup.Readback_Layout_Matches (Width, Height);

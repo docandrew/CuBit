@@ -32,6 +32,9 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
    Op_Memory_Budget      : constant Unsigned_32 := 16#0A2E#;
    Op_Session_Status     : constant Unsigned_32 := 16#0A2F#;
    Op_Session_Accounting : constant Unsigned_32 := 16#0A30#;
+   --  0x0A31 is CuBit.GPU_Queues.OP_GPU_WAKE and 0x0A32 is OP_GPU_BOOST;
+   --  keep Op_Import_Scanout disjoint at 0x0A33 so event-driven GPU wakes work.
+   Op_Import_Scanout     : constant Unsigned_32 := 16#0A33#;
 
    --  devmgr inverted-pull render control labels (matching Intel_GPU_Render_Control).
    Watch_Control_Label   : constant Unsigned_32 := 16#0A25#;
@@ -104,6 +107,7 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
       VRAM_First      : Natural range 0 .. VRAM_Chunk_Count := 0;
       VRAM_Chunks     : Natural range 0 .. VRAM_Chunk_Count := 0;
       VRAM_Offset     : Unsigned_64 := 0; -- byte offset inside BAR0 VRAM
+      Scanout_Slot    : Natural range 0 .. 3 := 0; -- 1..3 when backed by DCN VRAM flip slot 0..2
       Map_Count       : Natural     := 0;
    end record;
 
@@ -227,6 +231,24 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
                   and then (if Status = Status_OK then
                               Slot_Idx in BO_Slot and then Handle /= 0
                               and then S.BOs (Slot_Idx).In_Use);
+
+   --  Import a pre-reserved DCN VRAM scanout flip slot (0..2) into an
+   --  authorized compositor render session for zero-copy Vulkan scanout
+   --  (0x0A33). Uses no VRAM heap chunks and does not charge the sysmem budget.
+   procedure Create_Scanout_BO
+     (S             : in out Service_State;
+      Session_Tag   : Unsigned_64;
+      Scanout_Index : FQ.Buffer_Index;
+      Bytes         : Unsigned_64;
+      Slot_Idx      : out Natural;
+      Handle        : out Unsigned_32;
+      Status        : out Unsigned_64)
+     with Post => Slot_Idx in 0 .. Max_BOs
+                  and then (if Status = Status_OK then
+                              Slot_Idx in BO_Slot and then Handle /= 0
+                              and then S.BOs (Slot_Idx).In_Use
+                              and then S.BOs (Slot_Idx).VRAM_Allocated
+                              and then S.BOs (Slot_Idx).Scanout_Slot = Natural (Scanout_Index) + 1);
 
    procedure Close_BO
      (S           : in out Service_State;

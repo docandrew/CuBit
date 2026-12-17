@@ -3588,7 +3588,7 @@ CCL_WORKSPACE_SAMPLES := $(sort $(wildcard ../userspace/ccl/samples/*.ccl))
 .PHONY: usb-live-iso run-usb-live
 usb-live-iso: cubit-boot ccl-image ccl-sign ../images/laptop-usb.ccl $(CCL_IMAGE_CATALOG) cubit_kernel $(LAPTOP_LIVE_STAGE1) $(LAPTOP_LIVE_STAGE2) intel-gpu radeon-gpu config-storage teapots calculator lexicon dictionary bible debugger $(LAPTOP_LIVE_RW_DISK) $(DESKTOP_ASSETS)
 	$(SIGN_PROGRAMS)
-	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
+	CUBIT_SIGNING=$(CUBIT_SIGNING) LADYBIRD_STAGE="$(LADYBIRD_STAGE)" CUBIT_DEV_MTLS_DIR="$(CUBIT_DEV_MTLS_DIR)" bash ../tests/usb-optical/build-live.sh "$(DOOM_WAD)"
 
 run-usb-live:
 	@test -f cubit_live_uefi.img || (echo "missing cubit_live_uefi.img; run make -C kernel usb-live-iso first" && false)
@@ -3643,24 +3643,30 @@ usb-live-build-test-uefi-iso: check-image-apps usb-live-iso installer install-ef
 # Ladybird executables stay on @cd:0.
 build/laptop-live-rw.args: FORCE
 	@mkdir -p build
-	@{ printf '%s\n' 'LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' 'LADYBIRD_START_HTML=$(strip $(LADYBIRD_START_HTML))'; \
+	@{ printf '%s\n' 'LADYBIRD_STAGE=$(strip $(LADYBIRD_STAGE))' 'LADYBIRD_START_HTML=$(strip $(LADYBIRD_START_HTML))' 'CUBIT_DEV_MTLS_DIR=$(strip $(CUBIT_DEV_MTLS_DIR))'; \
 	   if [ -n "$(strip $(LADYBIRD_STAGE))" ] && [ -d "$(strip $(LADYBIRD_STAGE))/ladybird" ]; then \
 	       find "$(strip $(LADYBIRD_STAGE))/ladybird" -type f -printf '%P %s %T@\n' | LC_ALL=C sort; \
 	   fi; } > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 $(LAPTOP_LIVE_RW_DISK): $(CCL_WORKSPACE_SAMPLES) ../userspace/ccl/samples Makefile build/laptop-live-rw.args ../tools/install_ladybird_stage.py
 	$(if $(strip $(LADYBIRD_STAGE)),\
-		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=128 && \
+		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=256 && \
 		mke2fs -t ext2 -b 4096 -F -m 0 $(LAPTOP_LIVE_RW_DISK),\
-		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=8 && \
+		dd if=/dev/zero of=$(LAPTOP_LIVE_RW_DISK) bs=1M count=16 && \
 		mke2fs -t ext2 -F -m 0 $(LAPTOP_LIVE_RW_DISK))
 	debugfs -w -R "mkdir work" $(LAPTOP_LIVE_RW_DISK)
 	debugfs -w -R "mkdir tmp" $(LAPTOP_LIVE_RW_DISK)
+	debugfs -w -R "mkdir storehouse" $(LAPTOP_LIVE_RW_DISK)
 	for sample in $(CCL_WORKSPACE_SAMPLES); do \
 		debugfs -w -R "write $$sample /work/$${sample##*/}" $(LAPTOP_LIVE_RW_DISK); \
 	done
+	$(if $(strip $(CUBIT_DEV_MTLS_DIR)),\
+		debugfs -w -R "mkdir tls" $(LAPTOP_LIVE_RW_DISK) && \
+		debugfs -w -R "write $(CUBIT_DEV_MTLS_DIR)/remote-ca.der /tls/remote-ca.der" $(LAPTOP_LIVE_RW_DISK) && \
+		debugfs -w -R "write $(CUBIT_DEV_MTLS_DIR)/remote-server.der /tls/remote-server.der" $(LAPTOP_LIVE_RW_DISK) && \
+		debugfs -w -R "write $(CUBIT_DEV_MTLS_DIR)/remote-server.key /tls/remote-server.key" $(LAPTOP_LIVE_RW_DISK))
 	$(if $(strip $(LADYBIRD_STAGE)),python3 ../tools/install_ladybird_stage.py \
-		"$(LADYBIRD_STAGE)" $(LAPTOP_LIVE_RW_DISK) --data-only --min-size-mib 128 --start-html "$(LADYBIRD_START_HTML)")
+		"$(LADYBIRD_STAGE)" $(LAPTOP_LIVE_RW_DISK) --data-only --min-size-mib 160 --start-html "$(LADYBIRD_START_HTML)")
 
 test-ccl-images: $(LAPTOP_LIVE_RW_DISK)
 

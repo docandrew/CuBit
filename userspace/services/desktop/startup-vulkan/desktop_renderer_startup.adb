@@ -2,9 +2,10 @@ with Vulkan_Device_Pipeline_FFI;
 with Vulkan_Device_Owner;
 with CuBit.Handles;
 with Desktop_Endpoints;
+with Desktop_Scanout_Token;
 with Desktop_Breadcrumbs;
 package body Desktop_Renderer_Startup with SPARK_Mode,
-  Refined_State => (Observed => (Admission, Device_Created, Mode_Width, Mode_Height, Composing)) is
+  Refined_State => (Observed => (Admission, Device_Created, Zero_Copy_Ready, Mode_Width, Mode_Height, Composing)) is
    use Interfaces;
    --  The longest one GPU-service reply may take before Desktop gives up the
    --  GPU path for software (IPC-004). A legitimate operation is far below it;
@@ -20,6 +21,7 @@ package body Desktop_Renderer_Startup with SPARK_Mode,
    type Slot_Admission is (Admitted, Empty_Slot, Unknown_Slot);
    Admission : Slot_Admission := Unknown_Slot;
    Device_Created : Boolean := False;
+   Zero_Copy_Ready : Boolean := False;
    -- The mode Run was asked for (its frame and GPU budget derive from it).
    Mode_Width, Mode_Height : Unsigned_64 := 0;
    -- The composition policy Run was asked for.
@@ -39,6 +41,7 @@ package body Desktop_Renderer_Startup with SPARK_Mode,
       Evidence := (others => False);
       Diagnostic := (others => <>);
       Admission := Unknown_Slot;
+      Zero_Copy_Ready := False;
       Mode_Width := Width;
       Mode_Height := Height;
       Composing := Policy;
@@ -63,9 +66,24 @@ package body Desktop_Renderer_Startup with SPARK_Mode,
         Policy = Compositor_Backend_Selection.GPU_Composition
       then
          Step.Enter (Desktop_Breadcrumbs.Targets_Before);
-      GPU.Configure_Targets (Unsigned_32 (Width), Unsigned_32 (Height),
-           Epoch, Desktop_Startup_Layout.GPU_Budget_Bytes (Width, Height), Evidence.Targets);
-      Step.Enter (Desktop_Breadcrumbs.Targets_After);
+         declare
+            Sec_Lo : constant Unsigned_64 := Desktop_Scanout_Token.Secret_Lo;
+            Sec_Hi : constant Unsigned_64 := Desktop_Scanout_Token.Secret_Hi;
+            Pitch  : constant Unsigned_32 := Desktop_Scanout_Token.Pitch;
+            Budget : constant Natural := Desktop_Startup_Layout.GPU_Budget_Bytes (Width, Height);
+         begin
+            if (Sec_Lo /= 0 or else Sec_Hi /= 0) and then Pitch >= Unsigned_32 (Width) * 4 then
+               GPU.Configure_Scanout_Targets
+                 (Unsigned_32 (Width), Unsigned_32 (Height), Pitch, Sec_Lo, Sec_Hi,
+                  Epoch, Budget, Evidence.Targets);
+            end if;
+            if not Evidence.Targets then
+               GPU.Configure_Targets (Unsigned_32 (Width), Unsigned_32 (Height),
+                 Epoch, Budget, Evidence.Targets);
+            end if;
+         end;
+         Zero_Copy_Ready := Evidence.Targets and then GPU.Zero_Copy_Scanout;
+         Step.Enter (Desktop_Breadcrumbs.Targets_After);
          if Evidence.Targets then Step.Enter (Desktop_Breadcrumbs.Pipeline_Before);
       GPU.Prepare_Pipeline (Evidence.Pipeline);
       if not Evidence.Pipeline then
@@ -93,7 +111,13 @@ package body Desktop_Renderer_Startup with SPARK_Mode,
             -- and avoid another allocation before software recovery.
             if Evidence.Upload then
                Step.Enter (Desktop_Breadcrumbs.Readback_Before);
-               GPU.Configure_Readback (Bytes, Evidence.Readback);
+               if Zero_Copy_Ready then
+                  -- Zero-copy VRAM scanout renders directly into the display
+                  -- flip slots; no 32 MiB readback staging buffer is needed.
+                  Evidence.Readback := True;
+               else
+                  GPU.Configure_Readback (Bytes, Evidence.Readback);
+               end if;
                Step.Enter (Desktop_Breadcrumbs.Readback_After);
             end if;
          end if;
@@ -162,6 +186,11 @@ package body Desktop_Renderer_Startup with SPARK_Mode,
          debugPrint ("DESKTOP-VULKAN: setup unavailable stage=upload" & ASCII.LF);
       elsif not Evidence.Readback then
          debugPrint ("DESKTOP-VULKAN: setup unavailable stage=readback" & ASCII.LF);
+      elsif Zero_Copy_Ready then
+         debugPrint ("DESKTOP-VULKAN: zero-copy VRAM scanout ACTIVE (readback=0B, sdma_copy=0B)" & ASCII.LF);
+      else
+         debugPrint ("DESKTOP-VULKAN: zero-copy VRAM scanout inactive (using readback staging; token_pitch=" &
+           Desktop_Scanout_Token.Pitch'Image & ")" & ASCII.LF);
       end if;
       Report_Timeouts;
    end Report;

@@ -12,20 +12,30 @@
 struct cubit_vulkan_affine_engine {
     VkDevice device;
     VkDescriptorSetLayout descriptors;
+    VkDescriptorSetLayout target_descriptors;
+    VkDescriptorPool target_pool;
+    VkDescriptorSet target_sets[3];
     VkPipelineLayout layout;
+    VkPipelineLayout fill_layout;
+    VkPipelineLayout compute_layout;
     VkPipeline pipeline[3];
     VkPipeline fast_pipeline[3];
+    VkPipeline fill_pipeline;
+    VkPipeline compute_pipeline;
     VkSampler sampler;
     PFN_vkDestroyDescriptorSetLayout destroy_descriptors;
+    PFN_vkDestroyDescriptorPool destroy_pool;
     PFN_vkDestroyPipelineLayout destroy_layout;
     PFN_vkDestroyPipeline destroy_pipeline;
     PFN_vkDestroySampler destroy_sampler;
+    PFN_vkUpdateDescriptorSets update_descriptors;
     PFN_vkCmdBindPipeline bind_pipeline;
     PFN_vkCmdBindDescriptorSets bind_descriptors;
     PFN_vkCmdSetViewport viewport;
     PFN_vkCmdSetScissor scissor;
     PFN_vkCmdPushConstants constants;
     PFN_vkCmdDraw draw;
+    PFN_vkCmdDispatch dispatch;
 };
 VkResult cubit_vulkan_affine_create(struct cubit_vulkan_affine_engine *fresh,
     VkDevice device, PFN_vkGetDeviceProcAddr proc, VkRenderPass compatible_pass);

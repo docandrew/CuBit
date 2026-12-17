@@ -139,7 +139,6 @@ procedure Main is
          (if Warning then CuBit.Log_Records.Warning else CuBit.Log_Records.Information));
       Submitted : Boolean;
    begin
-      debugPrint ("igc: " & Text & ASCII.LF);
       if Made.Success then
          CuBit.Logging.Emit (Log, Made.Value, Submitted);
       end if;

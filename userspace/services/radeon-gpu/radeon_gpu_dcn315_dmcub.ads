@@ -96,8 +96,43 @@ package Radeon_GPU_DCN315_DMCUB with SPARK_Mode, Pure is
 
    --  DCCG / DENTIST registers in DMU segment 1 (BASE_IDX = 1, dcn_3_1_5_offset.h).
    Reg_PHYPLLA_PIXCLK_RESYNC_CNTL : constant Unsigned_32 := 16#0040#;
+   Reg_DCCG_GATE_DISABLE_CNTL4    : constant Unsigned_32 := 16#0049#;
    Reg_DENTIST_DISPCLK_CNTL       : constant Unsigned_32 := 16#0064#;
+   Reg_DCCG_GATE_DISABLE_CNTL2    : constant Unsigned_32 := 16#007C#;
    Reg_OTG0_PIXEL_RATE_CNTL       : constant Unsigned_32 := 16#0080#;
+   Reg_DPPCLK0_DTO_PARAM          : constant Unsigned_32 := 16#0099#;
+   Reg_DPPCLK1_DTO_PARAM          : constant Unsigned_32 := 16#009A#;
+   Reg_DPPCLK_DTO_CTRL            : constant Unsigned_32 := 16#00B6#;
+
+   --  DCCG HDMI FRL / DTBCLK registers in DMU segment 2 (BASE_IDX = 2, dcn_3_1_5_offset.h).
+   Reg_DTBCLK_DTO0_PHASE          : constant Unsigned_32 := 16#0018#;
+   Reg_DTBCLK_DTO0_MODULO         : constant Unsigned_32 := 16#001F#;
+   Reg_HDMICHARCLK0_CLOCK_CNTL    : constant Unsigned_32 := 16#004A#;
+   Reg_PHYASYMCLK_CLOCK_CNTL      : constant Unsigned_32 := 16#0052#;
+   Reg_HDMISTREAMCLK_CNTL         : constant Unsigned_32 := 16#0059#;
+   Reg_DCCG_GATE_DISABLE_CNTL3    : constant Unsigned_32 := 16#005A#;
+   Reg_HDMISTREAMCLK0_DTO_PARAM   : constant Unsigned_32 := 16#005B#;
+
+   --  DIO_LINKA_CNTL & DCCG HDMI FRL bitfields (dcn_3_1_5_sh_mask.h, link_encoder.h).
+   DIO_Link_Enc_Type_Mask         : constant Unsigned_32 := 16#0000_0003#;
+   DIO_Link_Enc_Type_DIG          : constant Unsigned_32 := 16#0000_0000#;
+   DIO_Link_Enc_Type_HDMI_FRL     : constant Unsigned_32 := 16#0000_0001#;
+   DIO_Link_HPO_HDMI_Sel_Mask     : constant Unsigned_32 := 16#0000_0070#;
+   DCCG4_HDMICHARCLK0_Root_Dis    : constant Unsigned_32 := 16#0002_0000#;
+   DCCG2_HDMICHARCLK0_Gate_Dis    : constant Unsigned_32 := 16#0000_0100#;
+   DCCG3_HDMISTREAMCLK0_Gate_Dis  : constant Unsigned_32 := 16#0000_0001#;
+   HDMICHARCLK0_En_Bit            : constant Unsigned_32 := 16#0000_0001#;
+   HDMICHARCLK0_Src_Sel_Mask      : constant Unsigned_32 := 16#0000_0070#;
+   PHYASYMCLK_Force_En_Bit        : constant Unsigned_32 := 16#0000_0001#;
+   PHYASYMCLK_Force_Src_Mask      : constant Unsigned_32 := 16#0000_0030#;
+   PHYASYMCLK_Src_PHYD18CLK       : constant Unsigned_32 := 16#0000_0010#; -- 1 = 18-bit FRL
+   HDMISTREAMCLK0_Src_DTBCLK0     : constant Unsigned_32 := 16#0000_0001#;
+   HDMISTREAMCLK0_DTO_Bypass_Bit  : constant Unsigned_32 := 16#0001_0000#;
+   OTG0_DTBCLK_DTO_En_Bit         : constant Unsigned_32 := 16#0000_0008#;
+   OTG0_DTBCLK_DTO_Stat_Bit       : constant Unsigned_32 := 16#0000_0040#;
+   OTG0_DTBCLK_DTO_Div_Mask       : constant Unsigned_32 := 16#F000_0000#;
+   DPPCLK0_DTO_En_Bit             : constant Unsigned_32 := 16#0000_0001#;
+   DPPCLK1_DTO_En_Bit             : constant Unsigned_32 := 16#0000_0010#;
 
    --  DMCUB_CNTL / CNTL2 / MMHUBBUB / DIG0 / DCCG bitfields (dcn_3_1_5_sh_mask.h).
    DMCUB_CNTL_Enable_Bit      : constant Unsigned_32 := 16#0001_0000#;
@@ -201,9 +236,9 @@ package Radeon_GPU_DCN315_DMCUB with SPARK_Mode, Pure is
    ATOM_Conn_Obj_HDMI_Type_A     : constant Unsigned_8 := 16#0C#;
    ATOM_Panel_8BPC               : constant Unsigned_8 := 2;
 
-   --  ATOM encoder modes.
+   --  ATOM encoder modes (command_table_helper2_dce112.c: SIGNAL_TYPE_HDMI_FRL => 4).
    ATOM_Mode_HDMI_TMDS : constant Unsigned_8 := 3;
-   ATOM_Mode_HDMI_FRL  : constant Unsigned_8 := 5;
+   ATOM_Mode_HDMI_FRL  : constant Unsigned_8 := 4;
 
    function Encode_DMUB_Header
      (Cmd_Type      : Unsigned_8;
@@ -235,10 +270,22 @@ package Radeon_GPU_DCN315_DMCUB with SPARK_Mode, Pure is
                  and then Lane_Count <= 4
                  and then Link_Gbps <= 12;
 
+   --  18-bit FRL character clock in kHz (dcn30_hpo_frl_link_encoder.c:148-166).
+   function FRL_Char_Clock_kHz (Rate : Cat.FRL_Rate) return Unsigned_32 is
+     (case Rate is
+         when 0      => 0,
+         when 1      => 166_667, -- 3 Gbps / 18
+         when 2 | 3  => 333_333, -- 6 Gbps / 18
+         when 4      => 444_444, -- 8 Gbps / 18
+         when 5      => 555_555, -- 10 Gbps / 18
+         when 6      => 666_667); -- 12 Gbps / 18
+
    --  Build 64-byte DMUB_CMD__VBIOS_DIG1_TRANSMITTER_CONTROL command
    --  (exact struct dmub_dig_transmitter_control_data_v1_7 layout, dmub_cmd.h).
    --  For TMDS (FRL_Mode = False), SymClk_10kHz carries TMDS symbol clock in 10 kHz;
-   --  for FRL (FRL_Mode = True), Link_Gbps carries per-lane rate (3..12 Gbps).
+   --  for FRL (FRL_Mode = True), SymClk_10kHz (or FRL char clock / 10 from Link_Gbps)
+   --  matches Linux dcn30_hpo_frl_link_encoder.c + command_table2.c:369.
+   --  For ATOM_TX_Action_Setup_VSEMPH, TxFFE_Level is encoded in mode_laneset.txffe.
    function Build_DIG_Transmitter_Cmd
      (Action       : Unsigned_8;
       Transmitter  : Unsigned_8;
@@ -247,7 +294,9 @@ package Radeon_GPU_DCN315_DMCUB with SPARK_Mode, Pure is
       FRL_Mode     : Boolean;
       SymClk_10kHz : Unsigned_32 := 0;
       HPD_Sel      : Unsigned_8  := 1;
-      DIG_FE_Mask  : Unsigned_8  := 0) return DMUB_Cmd_Words
+      DIG_FE_Mask  : Unsigned_8  := 0;
+      HPO_Instance : Unsigned_8  := 0;
+      TxFFE_Level  : Unsigned_8  := 0) return DMUB_Cmd_Words
      with Pre => Lane_Count <= 4 and then Link_Gbps <= 12;
 
    --  Pure-SPARK DMCUB Inbox1 ring tracker (byte-offset RPTR/WPTR per hardware).
@@ -319,30 +368,86 @@ package Radeon_GPU_DCN315_DMCUB with SPARK_Mode, Pure is
           Post => Valid_Ring_Geometry (R);
 
    ---------------------------------------------------------------------------
-   --  DCN 3.1.5 HPO HDMI 2.1 FRL Stream & Link Encoder (DMU segment 3!)
+   --  DCN 3.1.5 HPO HDMI 2.1 FRL Stream, Tri-Byte, VPG5 & Link Encoder (DMU seg 3)
    ---------------------------------------------------------------------------
    --  Exact dword offsets from dcn_3_1_5_offset.h (BASE_IDX = 3):
-   Reg_HDMI_STREAM_ENC_CLK_CNTL : constant Unsigned_32 := 16#08D3#;
-   Reg_HDMI_STREAM_ENC_MUX_CNTL : constant Unsigned_32 := 16#08D5#;
-   Reg_HDMI_LINK_ENC_CONTROL    : constant Unsigned_32 := 16#095B#;
-   Reg_HDMI_LINK_ENC_CLK_CTRL   : constant Unsigned_32 := 16#095C#;
-   Reg_HDMI_FRL_ENC_CONFIG      : constant Unsigned_32 := 16#0965#;
-   Reg_HDMI_FRL_ENC_CONFIG2     : constant Unsigned_32 := 16#0966#;
-   Reg_HPO_TOP_CLOCK_CONTROL    : constant Unsigned_32 := 16#0E43#;
-   Reg_HPO_TOP_HW_CONTROL       : constant Unsigned_32 := 16#0E4A#;
+   Reg_HDMI_STREAM_ENC_CLK_CNTL   : constant Unsigned_32 := 16#08D3#;
+   Reg_HDMI_STREAM_ENC_MUX_CNTL   : constant Unsigned_32 := 16#08D5#;
+   Reg_HDMI_STREAM_ENC_FIFO_CTRL0 : constant Unsigned_32 := 16#08D6#;
+   Reg_HDMI_STREAM_ENC_FIFO_CTRL1 : constant Unsigned_32 := 16#08D7#;
+   Reg_HDMI_STREAM_ENC_FIFO_CTRL2 : constant Unsigned_32 := 16#08D8#;
+   Reg_HDMI_TB_ENC_CONTROL        : constant Unsigned_32 := 16#08DF#;
+   Reg_HDMI_TB_ENC_PIXEL_FORMAT   : constant Unsigned_32 := 16#08E0#;
+   Reg_HDMI_TB_ENC_PACKET_CONTROL : constant Unsigned_32 := 16#08E1#;
+   Reg_HDMI_TB_ENC_VBI_PKT_CTRL1  : constant Unsigned_32 := 16#08E3#;
+   Reg_HDMI_TB_ENC_GC_CONTROL     : constant Unsigned_32 := 16#08E5#;
+   Reg_HDMI_TB_ENC_GEN_PKT_CTRL0  : constant Unsigned_32 := 16#08E6#;
+   Reg_HDMI_TB_ENC_GEN_PKT01_LINE : constant Unsigned_32 := 16#08E9#;
+   Reg_HDMI_TB_ENC_GEN_PKT23_LINE : constant Unsigned_32 := 16#08EA#;
+   Reg_HDMI_TB_ENC_DB_CONTROL     : constant Unsigned_32 := 16#08F1#;
+   Reg_HDMI_TB_ENC_MEM_CTRL       : constant Unsigned_32 := 16#08FE#;
+   Reg_HDMI_TB_ENC_H_ACTIVE_BLANK : constant Unsigned_32 := 16#0900#;
+   Reg_HDMI_TB_ENC_HC_ACTIVE_BLNK : constant Unsigned_32 := 16#0901#;
+   Reg_HDMI_TB_ENC_CRC_CNTL       : constant Unsigned_32 := 16#0903#;
+   Reg_HDMI_TB_ENC_CRC_RESULT_0   : constant Unsigned_32 := 16#0904#;
+   Reg_HDMI_TB_ENC_MODE           : constant Unsigned_32 := 16#0908#;
+   Reg_HDMI_TB_ENC_INPUT_FIFO_ST  : constant Unsigned_32 := 16#0909#;
+   Reg_HDMI_TB_ENC_CRC_RESULT_1   : constant Unsigned_32 := 16#090A#;
+   Reg_VPG5_GENERIC_ACCESS_CTRL   : constant Unsigned_32 := 16#0931#;
+   Reg_VPG5_GENERIC_PACKET_DATA   : constant Unsigned_32 := 16#0932#;
+   Reg_VPG5_GSP_IMM_UPDATE_CTRL   : constant Unsigned_32 := 16#0934#;
+   Reg_VPG5_GENERIC_STATUS        : constant Unsigned_32 := 16#0935#;
+   Reg_VPG5_MEM_PWR               : constant Unsigned_32 := 16#0936#;
+   Reg_HDMI_LINK_ENC_CONTROL      : constant Unsigned_32 := 16#095B#;
+   Reg_HDMI_LINK_ENC_CLK_CTRL     : constant Unsigned_32 := 16#095C#;
+   Reg_HDMI_FRL_ENC_CONFIG        : constant Unsigned_32 := 16#0965#;
+   Reg_HDMI_FRL_ENC_CONFIG2       : constant Unsigned_32 := 16#0966#;
+   Reg_HDMI_FRL_ENC_METER_STATUS  : constant Unsigned_32 := 16#0967#;
+   Reg_HDMI_FRL_ENC_MEM_CTRL      : constant Unsigned_32 := 16#0968#;
+   Reg_HPO_TOP_CLOCK_CONTROL      : constant Unsigned_32 := 16#0E43#;
+   Reg_HPO_TOP_HW_CONTROL         : constant Unsigned_32 := 16#0E4A#;
 
-   --  HPO_TOP_CLOCK_CONTROL & HPO_TOP_HW_CONTROL bits (dcn_3_1_5_sh_mask.h):
-   HPO_Clock_HDMI_Ungate_Mask : constant Unsigned_32 := 16#0000_3300#;
-   HPO_IO_Enable_Bit          : constant Unsigned_32 := 16#0000_0001#;
-   HDMI_Link_Enc_Enable_Bit   : constant Unsigned_32 := 16#0000_0001#;
-   HDMI_Link_Enc_Reset_Bit    : constant Unsigned_32 := 16#0000_0010#;
+   --  HPO_TOP / Stream / TB / Link encoder bitfields (dcn_3_1_5_sh_mask.h):
+   HPO_Clock_HDMI_Ungate_Mask     : constant Unsigned_32 := 16#0000_3300#;
+   HPO_IO_Enable_Bit              : constant Unsigned_32 := 16#0000_0001#;
+   HDMI_Stream_Enc_Clk_En_Bit     : constant Unsigned_32 := 16#0000_0001#;
+   HDMI_FIFO_Enable_Bit           : constant Unsigned_32 := 16#0000_0001#;
+   HDMI_FIFO_Reset_Bit            : constant Unsigned_32 := 16#0000_0010#;
+   HDMI_FIFO_Reset_Done_Bit       : constant Unsigned_32 := 16#0010_0000#;
+   HDMI_FIFO_ODM_Shift            : constant := 12; -- 0=1seg, 1=2seg, 3=4seg
+   HDMI_FIFO_DB_Disable_Bit       : constant Unsigned_32 := 16#0000_1000#;
+   HDMI_TB_Enc_En_Bit             : constant Unsigned_32 := 16#0000_0001#;
+   HDMI_TB_Reset_Bit              : constant Unsigned_32 := 16#0000_0010#;
+   HDMI_TB_Reset_Done_Bit         : constant Unsigned_32 := 16#0000_0100#;
+   HDMI_TB_DB_Disable_Bit         : constant Unsigned_32 := 16#0000_1000#;
+   HDMI_TB_Mem_Pwr_Dis_Bit        : constant Unsigned_32 := 16#0000_0001#;
+   HDMI_TB_Mem_Pwr_Force_Mask     : constant Unsigned_32 := 16#0000_0006#;
+   HDMI_TB_Mem_Pwr_State_Mask     : constant Unsigned_32 := 16#0000_0030#;
+   --  HDMI_TB_ENC_PACKET_CONTROL / HDMI_TB_ENC_MODE / HDMI_FRL_ENC_CONFIG2 bitfields
+   --  (dcn_3_1_5_sh_mask.h, dcn30_hpo_frl_stream_encoder.c:271-276, dcn30_hpo_frl_link_encoder.c:255).
+   HDMI_TB_Max_Pkts_Per_Line_Mask : constant Unsigned_32 := 16#0000_001F#;
+   HDMI_TB_Max_Islands_Mask       : constant Unsigned_32 := 16#0000_0300#;
+   HDMI_TB_Max_Islands_One        : constant Unsigned_32 := 16#0000_0100#;
+   HDMI_TB_Pkt_Ctrl_Default       : constant Unsigned_32 := 16#0000_0101#;
+   HDMI_TB_Borrow_Mode_Mask       : constant Unsigned_32 := 16#0000_0003#;
+   HDMI_FRL_RC_Compress_Dis_Bit   : constant Unsigned_32 := 16#0200_0000#;
+   HDMI_TB_VBI_GC_Send_Cont_Mask  : constant Unsigned_32 := 16#0000_0003#; -- GC_SEND | GC_CONT
+   VPG_Generic_Conflict_Clr_Bit   : constant Unsigned_32 := 16#0000_0010#;
+   VPG_Mem_Pwr_State_Bit          : constant Unsigned_32 := 16#0000_0100#;
+   HDMI_Link_Enc_Enable_Bit       : constant Unsigned_32 := 16#0000_0001#;
+   HDMI_Link_Enc_Reset_Bit        : constant Unsigned_32 := 16#0000_0010#;
+   HDMI_Link_Enc_Clk_En_Bit       : constant Unsigned_32 := 16#0000_0001#;
+   HDMI_FRL_Mem_Pwr_Dis_Bit       : constant Unsigned_32 := 16#0000_0001#;
+   HDMI_FRL_Mem_Pwr_Force_Mask    : constant Unsigned_32 := 16#0000_0006#;
+   HDMI_FRL_Mem_Pwr_State_Mask    : constant Unsigned_32 := 16#0000_0030#;
 
-   subtype FRL_LTP_Code is Natural range 0 .. 8;
+   --  Hardware LTP code stored in HDMI_FRL_ENC_CONFIG (0..7 = HDMI LTP1..LTP8 = req - 1).
+   subtype FRL_LTP_Code is Natural range 0 .. 7;
 
    --  Encode regHDMI_FRL_ENC_CONFIG (0x0965, DMU seg 3):
    --  bit 0 = 4-lane mode (1 for FRL3..6, 0 for 3-lane FRL1..2),
    --  bit 1 = training enable, bit 2 = scrambler disable (0 = scrambler on),
-   --  bits [31:16] = per-lane LTP pattern codes (4 bits x 4 lanes).
+   --  bits [31:16] = per-lane LTP pattern codes (0..7 = LTP1..LTP8, 4 bits x 4 lanes).
    function Encode_HDMI_FRL_Enc_Config
      (Four_Lanes   : Boolean;
       Training_En  : Boolean;
@@ -350,6 +455,15 @@ package Radeon_GPU_DCN315_DMCUB with SPARK_Mode, Pure is
       LTP1         : FRL_LTP_Code := 0;
       LTP2         : FRL_LTP_Code := 0;
       LTP3         : FRL_LTP_Code := 0) return Unsigned_32;
+
+   --  Pure-SPARK HDMI 2.1 FRL Tri-Byte borrow-mode calculation (uncompressed 8bpc RGB,
+   --  integer equivalent of Linux dml1_frl_cap_chk_uncompressed):
+   --  returns 0 (FRL_BORROW_MODE_NONE) when active time >= active min, else 1 (FROM_BLANK).
+   function Compute_FRL_Borrow_Mode
+     (PixClk_kHz : Unsigned_32;
+      Rate       : Cat.FRL_Rate) return Unsigned_32
+     with Pre  => PixClk_kHz > 0 and then PixClk_kHz <= 4_000_000 and then Rate in 1 .. 6,
+          Post => Compute_FRL_Borrow_Mode'Result in 0 .. 1;
 
    type HPO_FRL_Link_Plan is record
       Valid               : Boolean        := False;

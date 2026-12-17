@@ -15,6 +15,8 @@ package CuBit.Display_Pool_Protocol with Pure, SPARK_Mode is
    -- driver, made for the requester) and layout, and whether that buffer
    -- is the one on screen now (never a frame's first target).
    Lend_Buffer : constant := 16#0913#;
+   --  0914/0915 belong to CuBit.Output_Modes (Watch / Set_Mode).
+   Get_Scanout_Token : constant := 16#0916#;
    -- Fixed three-slot registration, immutable throughout a presentation session.
    -- Flags carry the pool-local slot; Reserved retains Display output routing.
    -- Decode only normalized output-zero messages, as the existing protocol does.
@@ -54,6 +56,7 @@ package CuBit.Display_Pool_Protocol with Pure, SPARK_Mode is
    type Frame is record
       Buffer : Buffer_Slot;
       Request : D.Frame_Request;
+      Zero_Copy : Boolean := False;
    end record;
    type Frame_Decoding (Valid : Boolean := False) is record
       case Valid is

@@ -48,6 +48,9 @@ package body Client_Surface_Ring is
 
    function Is_Open (C : Connection) return Boolean is (C.Open);
 
+   function Peer_Gone (C : Connection) return Boolean is
+     (C.Open and then CuBit.Channels.Peer_Gone (C.Channel));
+
    procedure Close (C : in out Connection) is
    begin
       if not C.Open then
@@ -147,10 +150,15 @@ package body Client_Surface_Ring is
    end Input_Generation;
 
    procedure Flush (C : in out Connection) is
-      Ignore : CuBit.Channels.Signal_Result;
+      use type CuBit.Channels.Signal_Result;
+      Res : CuBit.Channels.Signal_Result;
    begin
       if C.Open and then C.Wake_Owed then
-         CuBit.Channels.Signal (C.Channel, Sync => False, Result => Ignore);
+         CuBit.Channels.Signal (C.Channel, Sync => False, Result => Res);
+         if Res = CuBit.Channels.Ended then
+            Close (C);
+            return;
+         end if;
          C.Wake_Skipped := False;
       end if;
       C.Wake_Owed := False;

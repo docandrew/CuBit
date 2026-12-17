@@ -254,10 +254,11 @@ package Radeon_GPU_PSP_SMU with SPARK_Mode, Pure is
    MP1_SMN_C2PMSG_34_Addr    : constant Unsigned_32 := 16#03B1_0988#; -- PARAM (driver)
    MP1_SMN_C2PMSG_37_Addr    : constant Unsigned_32 := 16#03B1_0994#; -- PARAM (VBIOS/DAL)
    MP1_SMN_C2PMSG_38_Addr    : constant Unsigned_32 := 16#03B1_0998#; -- RESP (VBIOS/DAL)
-   --  VBIOS/DAL SMU 13.0.5 display-clock messages (dcn315_smu.c).
-   VBIOSSMC_Msg_Set_Dispclk_Freq   : constant Unsigned_32 := 16#04#;
-   VBIOSSMC_Msg_Set_Dppclk_Freq    : constant Unsigned_32 := 16#06#;
+   --  VBIOS/DAL SMU 13.0.5 display-clock messages (dcn31_smu.c / dcn315_smu.c).
+   VBIOSSMC_Msg_Set_Dispclk_Freq    : constant Unsigned_32 := 16#04#;
+   VBIOSSMC_Msg_Set_Dppclk_Freq     : constant Unsigned_32 := 16#06#;
    VBIOSSMC_Msg_Set_Hard_Min_Dcfclk : constant Unsigned_32 := 16#07#;
+   VBIOSSMC_Msg_Set_Dtbclk          : constant Unsigned_32 := 16#17#;
    --  Direct BAR5 fallback offsets relative to MP1 base[0] (0x0001_6000)
    --  (mp_13_0_5_offset.h: C2PMSG_66 = MSG, C2PMSG_82 = PARAM, C2PMSG_90 = RESP).
    MP1_Reg_C2PMSG_66_Rel     : constant Unsigned_32 := 16#0282#;
@@ -288,11 +289,12 @@ package Radeon_GPU_PSP_SMU with SPARK_Mode, Pure is
    PPSMC_MSG_Disallow_GfxOff     : constant Unsigned_32 := 23;
 
    --  Waitboost & GFXOFF latency policy (RADEON-001.6, matches CuBit.GPU_Queues.OP_GPU_BOOST):
-   --    - 50 ms hold after GPU job submission
+   --    - 1000 ms hold after GPU job submission (keeps GFXCLK hot across 5..240 Hz
+   --      cadences instead of dropping to 400 MHz between frames)
    --    - 1000 ms hold after interactive input hint (keypress / pointer)
    --    - HardMinGfxClk = 2200 MHz boosted (Granite Ridge peak iGPU clock), 400 MHz idle
    --    - GFXOFF disallowed while display/render active to eliminate 2-5 ms wake latency
-   Work_Hold_Ms       : constant Unsigned_64 := 50;
+   Work_Hold_Ms       : constant Unsigned_64 := 1_000;
    Input_Hold_Ms      : constant Unsigned_64 := 1_000;
    Idle_GfxClk_MHz    : constant Unsigned_32 := 400;
    Boosted_GfxClk_MHz : constant Unsigned_32 := 2_200;

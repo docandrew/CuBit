@@ -44,6 +44,8 @@ package Client_Surface_Ring is
       Result : out CuBit.Channels.Open_Result;
       Refusal : out CuBit.Channel_Protocol.Open_Refusal);
    function Is_Open (C : Connection) return Boolean;
+   --  True when the channel is open and the compositor peer has exited.
+   function Peer_Gone (C : Connection) return Boolean;
    procedure Close (C : in out Connection);
 
    --  Requests of Kind outstanding now, and how many the window may have.

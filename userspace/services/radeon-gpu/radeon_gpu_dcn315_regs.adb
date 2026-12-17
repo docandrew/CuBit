@@ -91,4 +91,68 @@ package body Radeon_GPU_DCN315_Regs with SPARK_Mode is
          Hot_Word => Shift_Left (Unsigned_32 (Hot_X), 16) or Unsigned_32 (Hot_Y),
          Dst_Word => Unsigned_32 (Pos_X));
    end Compute_Cursor_Regs;
+
+   function Compute_Cursor_Regs_For_Viewport
+     (X, Y          : Integer;
+      Viewport_X    : Natural;
+      Viewport_W    : Positive;
+      Screen_Height : Positive;
+      Pixel_Clk_kHz : Positive) return Cursor_Regs
+   is
+      Pos_X, Pos_Y : Natural range 0 .. 16_383;
+      Hot_X, Hot_Y : Natural range 0 .. 255;
+      Src_X_Offset : Integer;
+      Src_Y_Offset : Integer;
+      Dst_X_64     : Unsigned_64;
+   begin
+      if X <= -Cursor_Dim or else Y <= -Cursor_Dim
+        or else X >= Viewport_X + Viewport_W
+        or else Y >= Screen_Height
+      then
+         return (Visible => False, others => 0);
+      end if;
+
+      if X < 0 then
+         Pos_X := 0;
+         Hot_X := -X;
+      else
+         Pos_X := X;
+         Hot_X := 0;
+      end if;
+
+      if Y < 0 then
+         Pos_Y := 0;
+         Hot_Y := -Y;
+      else
+         Pos_Y := Y;
+         Hot_Y := 0;
+      end if;
+
+      Src_X_Offset := Integer (Pos_X) - Integer (Hot_X) - Integer (Viewport_X);
+      Src_Y_Offset := Integer (Pos_Y) - Integer (Hot_Y);
+
+      if Src_X_Offset >= Integer (Viewport_W)
+        or else Src_X_Offset + Cursor_Dim <= 0
+        or else Src_Y_Offset >= Integer (Screen_Height)
+        or else Src_Y_Offset + Cursor_Dim <= 0
+      then
+         return (Visible => False, others => 0);
+      end if;
+
+      if Src_X_Offset > 0 then
+         Dst_X_64 := (Unsigned_64 (Src_X_Offset) * Unsigned_64 (DCHUB_Ref_Clk_kHz))
+                       / Unsigned_64 (Pixel_Clk_kHz);
+         if Dst_X_64 > 16#1FFF# then
+            Dst_X_64 := 16#1FFF#;
+         end if;
+      else
+         Dst_X_64 := 0;
+      end if;
+
+      return
+        (Visible  => True,
+         Pos_Word => Shift_Left (Unsigned_32 (Pos_X), 16) or Unsigned_32 (Pos_Y),
+         Hot_Word => Shift_Left (Unsigned_32 (Hot_X), 16) or Unsigned_32 (Hot_Y),
+         Dst_Word => Unsigned_32 (Dst_X_64));
+   end Compute_Cursor_Regs_For_Viewport;
 end Radeon_GPU_DCN315_Regs;

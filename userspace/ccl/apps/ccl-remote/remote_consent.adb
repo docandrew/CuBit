@@ -18,8 +18,12 @@ package body Remote_Consent is
    use type ACP.Consent_State;
    use type DCA.Monotonic_Ms;
 
-   Loan      : ML.Buffer := ML.Empty_Buffer;
-   Loan_Init : Boolean := False;
+   Loan                  : ML.Buffer := ML.Empty_Buffer;
+   Loan_Init             : Boolean := False;
+   Desktop_Was_Off       : Boolean := False;
+   Desktop_Endpoint_Dead : Boolean := False;
+
+   function Last_Desktop_Offline return Boolean is (Desktop_Was_Off);
 
    procedure Ensure_Loan is
       OK : Boolean;
@@ -40,7 +44,9 @@ package body Remote_Consent is
       Authorized       : out Boolean)
    is
       Msg        : Message := NULL_MESSAGE;
+      Reply_Msg  : Message := NULL_MESSAGE;
       Tag        : MessageTag;
+      Call_OK    : Boolean := False;
       Session_Id : ACP.Agent_Session_Id := ACP.No_Session;
       Deadline   : constant Monotonic_Ms :=
         Monotonic_Ms (CuBit.Monotonic.Milliseconds) + Wait_Ms;
@@ -49,9 +55,16 @@ package body Remote_Consent is
       Approved_Scopes := Scope_None;
       Agent_Domain := DI.No_Domain;
       Authorized := False;
+      Desktop_Was_Off := False;
 
-      if not Startup.Desktop.Present or else not CuBit.Handles.Valid (Startup.Desktop.Value) then
-         Remote_Log.Note ("ccl-remote: mTLS consent denied (desktop.svc unavailable)");
+      if Desktop_Endpoint_Dead
+        or else not Startup.Desktop.Present
+        or else not CuBit.Handles.Valid (Startup.Desktop.Value)
+      then
+         Desktop_Was_Off := True;
+         if not Desktop_Endpoint_Dead then
+            Remote_Log.Note ("ccl-remote: mTLS consent denied (desktop.svc unavailable)");
+         end if;
          return;
       end if;
       if Name_Len = 0 then
@@ -82,13 +95,22 @@ package body Remote_Consent is
                     1 => Unsigned_64 (Requested_Scopes),
                     2 => Unsigned_64 (ACP.Lifetime_Kind'Enum_Rep (ACP.TTL_1_Hour)),
                     3 => 0];
-      Tag := ML.Call_Lending
-        (Startup.Desktop.Value, Msg, Loan, Writable => False,
+      ML.Call_Lending
+        (Target   => Startup.Desktop.Value,
+         Item     => Loan,
+         Writable => False,
+         Request  => Msg,
+         Reply    => Reply_Msg,
+         OK       => Call_OK,
          Deadline => Deadline_After (2_000));
-      if Tag = NULL_TAG or else Tag.label /= ACP.Reply_OK then
+      if not Call_OK then
+         Desktop_Was_Off := True;
+         Desktop_Endpoint_Dead := True;
+         return;
+      elsif Reply_Msg.tag.label /= ACP.Reply_OK then
          return;
       end if;
-      Session_Id := ACP.Agent_Session_Id (Msg.words (0));
+      Session_Id := ACP.Agent_Session_Id (Reply_Msg.words (0));
 
       loop
          Msg := NULL_MESSAGE;
@@ -96,7 +118,11 @@ package body Remote_Consent is
                      protocol => 0, ipc => <>, reserved => 0);
          Msg.words (0) := Unsigned_64 (Session_Id);
          Tag := capCall (Startup.Desktop.Value, Msg, Deadline_After (1_000));
-         if Tag = NULL_TAG or else Tag.label /= ACP.Reply_OK then
+         if Tag = NULL_TAG or else Tag.label = 0 then
+            Desktop_Was_Off := True;
+            Desktop_Endpoint_Dead := True;
+            return;
+         elsif Tag.label /= ACP.Reply_OK then
             return;
          end if;
          declare

@@ -23,6 +23,7 @@ struct cubit_vulkan_target_request {
     VkRenderPass pass;
     VkImage images[CUBIT_VULKAN_TARGET_COUNT];
     uint32_t width,height;
+    uint32_t storage_ready;
     VkClearValue clear;
 };
 /* 0 published all three; 1 rejected/known-clean rollback; 2 uncertain, retain

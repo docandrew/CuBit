@@ -1,4 +1,9 @@
 #version 450
+#ifdef CUBIT_VULKAN_SOLID_FILL
+layout(push_constant) uniform Fill { vec4 rgba; } fill;
+layout(location=0) out vec4 color;
+void main() { color = fill.rgba; }
+#else
 layout(set=0,binding=0) uniform sampler2D source_image;
 layout(push_constant) uniform Draw {
     uvec2 u0;
@@ -23,7 +28,17 @@ uint texel32(int base, ivec2 step_xy, uint denom_half, uint size, ivec2 centre) 
     uint denom = 2u * denom_half;
     uint unum = uint(num);
     if (unum >= denom) return size - 1u;
-    return (unum * size) / denom;
+    uint prod = unum * size;
+    // Scalar-hoisted reciprocal + exact integer certification avoids RDNA2's
+    // software udiv lowering while remaining 100% bit-exact for all fast-path
+    // inputs (denom <= 65534, size <= 65535 -> prod < 2^32, abs error < 0.03).
+    uint q = min(uint(float(prod) * (1.0 / float(denom))), size - 1u);
+    if (q * denom > prod) {
+        q -= 1u;
+    } else if (q + 1u < size && (q + 1u) * denom <= prod) {
+        q += 1u;
+    }
+    return q;
 }
 void main() {
     uvec2 size = uvec2(textureSize(source_image, 0));
@@ -40,6 +55,11 @@ void main() {
         int nx = 2 * int(draw.u0.x) + draw.steps.x * centre.x + draw.steps.y * centre.y;
         int ny = 2 * int(draw.v0.x) + draw.steps.z * centre.x + draw.steps.w * centre.y;
         pixel = clamp(ivec2(nx >> 1, ny >> 1), ivec2(0), ivec2(size) - ivec2(1));
+    } else if (draw.ud.x == (size.x << 1) && draw.vd.x == (size.y << 1)) {
+        // Exact 2x HiDPI integer blit at any rotation: single shift, zero divisions.
+        int nx = 2 * int(draw.u0.x) + draw.steps.x * centre.x + draw.steps.y * centre.y;
+        int ny = 2 * int(draw.v0.x) + draw.steps.z * centre.x + draw.steps.w * centre.y;
+        pixel = clamp(ivec2(nx >> 2, ny >> 2), ivec2(0), ivec2(size) - ivec2(1));
     } else {
         // Exact 32-bit fractional DPI scaling at any rotation.
         pixel = ivec2(texel32(int(draw.u0.x), draw.steps.xy, draw.ud.x, size.x, centre),
@@ -316,4 +336,5 @@ void main() {
     vec4 sample_color=texelFetch(source_image,pixel+ivec2(origin),0);
     color=draw.mask!=0u?glyph_coverage(sample_color.r)*draw.tint:sample_color;
 }
+#endif
 #endif

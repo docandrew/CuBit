@@ -421,8 +421,8 @@ procedure Radeon_GPU_Tests is
              "4K@60Hz planned via HDMI 2.0 TMDS+SCDC matching live link");
       Check (P_1440_240.Verdict = MS.Admitted and then P_1440_240.Transport = MS.HDMI_FRL
              and then P_1440_240.FRL_Rate = 4 and then not P_1440_240.Use_DSC
-             and then P_1440_240.ODM_Segments = 1,
-             "1440p@240Hz planned via FRL4 uncompressed");
+             and then P_1440_240.ODM_Segments = 2,
+             "1440p@240Hz planned via FRL4 uncompressed + ODM 2:1 (>600MHz DTBCLK)");
       Check (P_4K240_No.Verdict = MS.Needs_DSC,
              "4K@240Hz rejected with Needs_DSC when monitor lacks DSC 1.2a");
       Check (P_4K240.Verdict = MS.Admitted and then P_4K240.Transport = MS.HDMI_FRL
@@ -573,24 +573,26 @@ procedure Radeon_GPU_Tests is
       PSP.Finalize_Autoload (S);
       Check (S.Phase = PSP.PSP_Firmware_Ready, "PSP autoload completes when all core FW loaded");
 
-      --  SMU 13.0.5 waitboost 50ms work / 1000ms input holds + GFXOFF disallow.
+      --  SMU 13.0.5 waitboost 1000ms work / 1000ms input holds + GFXOFF disallow.
       PSP.Note_Work_Boost (WB, Now_Ms => 100, Action => Act);
       Check (Act.Send_GfxOff_Disallow and then Act.Send_Set_Hard_Min
              and then Act.Hard_Min_MHz = PSP.Boosted_GfxClk_MHz,
              "work boost disallows GFXOFF and raises HardMinGfxClk");
-      PSP.Tick_Power (WB, Now_Ms => 149, Action => Act);
+      PSP.Tick_Power (WB, Now_Ms => 1_099, Action => Act);
       Check (WB.Boost_Active and then not Act.Send_Set_Hard_Min,
-             "work boost still active at 49ms");
-      PSP.Tick_Power (WB, Now_Ms => 150, Action => Act);
+             "work boost still active at 999ms");
+      PSP.Tick_Power (WB, Now_Ms => 1_100, Action => Act);
       Check (not WB.Boost_Active and then Act.Send_Set_Hard_Min
              and then Act.Hard_Min_MHz = PSP.Idle_GfxClk_MHz,
-             "work boost expires cleanly at 50ms");
-      PSP.Note_Input_Boost (WB, Now_Ms => 200, Action => Act);
-      Check (WB.Hold_Until_Ms = 1_200 and then Act.Hard_Min_MHz = PSP.Boosted_GfxClk_MHz,
+             "work boost expires cleanly at 1000ms");
+      PSP.Note_Input_Boost (WB, Now_Ms => 1_200, Action => Act);
+      Check (WB.Hold_Until_Ms = 2_200 and then Act.Hard_Min_MHz = PSP.Boosted_GfxClk_MHz,
              "input boost holds 1000ms");
-      PSP.Set_Policy (WB, Enabled => False, Now_Ms => 250, Action => Act);
+      PSP.Set_Policy (WB, Enabled => False, Now_Ms => 1_250, Action => Act);
       Check (not WB.Boost_Active and then Act.Hard_Min_MHz = PSP.Idle_GfxClk_MHz,
              "Boost_Policy_Off drops immediately to idle clock");
+      Check (RS.Op_Import_Scanout /= 16#0A31# and then RS.Op_Import_Scanout /= 16#0A32#,
+             "Op_Import_Scanout does not collide with OP_GPU_WAKE/OP_GPU_BOOST");
    end Test_PSP_And_SMU;
 
    procedure Test_GMC_GPUVM is
@@ -869,23 +871,61 @@ procedure Radeon_GPU_Tests is
       Check ((Enc (0) and 16#FFFF#) = 16#0080# and then Enc (2) = 118_800
              and then Enc (3) = Unsigned_32 (DMC.ATOM_Panel_8BPC),
              "DMUB VBIOS DIGX_ENCODER_CONTROL header, 10kHz clock & 8bpc payload accurate");
-      Check ((Tx (0) and 16#FFFF#) = 16#0180# and then Tx (2) = 1_000_000
+      Check ((Tx (0) and 16#FFFF#) = 16#0180# and then Tx (2) = 55_555
              and then (Tx (1) and 16#FF#) = 1
+             and then ((Tx (1) / 65_536) and 16#FF#) = 4
              and then (Tx (3) and 16#FF00#) = 0,
-             "DMUB VBIOS DIG1_TRANSMITTER_CONTROL v1_7 phyid, digfe_sel=0 & FRL5 10G clock accurate");
+             "DMUB VBIOS DIG1_TRANSMITTER_CONTROL v1_7 phyid, digmode=4 (HDMI FRL) & FRL5 55555x10kHz accurate");
       Check (DMC.Encode_HDMI_Control (16#0001_0011#, High_Rate => True) = 16#0001_001F#
              and then DMC.Encode_HDMI_Control (16#0001_001F#, High_Rate => False) = 16#0001_0019#,
              "DIG0_HDMI_CONTROL sets keepout/ver/no-extra-null and toggles scramble + 1/40x clock");
 
       Check (FRL5.Valid and then FRL5.Four_Lanes and then FRL5.Lane_Gbps = 10
              and then FRL5.Char_Clock_kHz = 555_555
-             and then FRL5.FRL_Train_Config = 16#8765_0003#
+             and then FRL5.FRL_Train_Config = 16#7654_0003#
              and then FRL5.FRL_Active_Config = 16#0000_0001#,
              "HPO FRL5 (4x10G) train/active config & 555.555MHz char clock accurate");
       Check (FRL6.Valid and then FRL6.Four_Lanes and then FRL6.Lane_Gbps = 12
-             and then FRL6.Char_Clock_kHz = 666_666 and then FRL6.Stream_Mux_Reg = 1,
+             and then FRL6.Char_Clock_kHz = 666_667 and then FRL6.Stream_Mux_Reg = 1,
              "HPO FRL6 (4x12G) char clock & pipe 1 stream mux accurate");
       Check (not FRL0.Valid, "HPO FRL rate 0 cleanly returns invalid plan");
+
+      --  Verify FRL5 4K@120Hz borrow mode, SCDC LTP decoder, AVI InfoFrame & ODM 2:1 plan.
+      Check (DMC.Compute_FRL_Borrow_Mode (1_188_000, 5) = 0
+             and then DMC.Compute_FRL_Borrow_Mode (1_500_000, 5) = 1,
+             "FRL5 borrow mode is NONE for 4K@120Hz (1188MHz) and FROM_BLANK near ceiling");
+      declare
+         use type MS.FRL_LTP_Action;
+         D_Pass : constant MS.FRL_LTP_Decoded := MS.Decode_FRL_LTP_Requests (16#00#, 16#00#, True);
+         D_Pat  : constant MS.FRL_LTP_Decoded := MS.Decode_FRL_LTP_Requests (16#65#, 16#87#, True);
+         D_FFE  : constant MS.FRL_LTP_Decoded := MS.Decode_FRL_LTP_Requests (16#E5#, 16#76#, True);
+         D_Low  : constant MS.FRL_LTP_Decoded := MS.Decode_FRL_LTP_Requests (16#F0#, 16#00#, True);
+         AVI    : constant MS.HDMI_InfoFrame_Words := MS.Build_HDMI_AVI_InfoFrame (VIC => 117);
+         Sum    : Unsigned_8 := 0;
+         ODM    : constant MS.ODM_Combine_2_Plan := MS.Build_ODM_Combine_2_Plan (3_840, 2_160);
+      begin
+         Check (D_Pass.Action = MS.LTP_Passed, "SCDC LTP 0/0/0/0 decodes as LTP_Passed");
+         Check (D_Pat.Action = MS.LTP_Update_Pattern
+                and then D_Pat.HW_LTP0 = 4 and then D_Pat.HW_LTP1 = 5
+                and then D_Pat.HW_LTP2 = 6 and then D_Pat.HW_LTP3 = 7,
+                "SCDC LTP5..8 maps cleanly to hardware LTP codes 4..7 (req - 1)");
+         Check (D_FFE.Action = MS.LTP_Next_FFE and then D_Low.Action = MS.LTP_Lower_Rate,
+                "SCDC LTP 0xE triggers next FFE and 0xF triggers lower rate");
+         for W in 0 .. 2 loop
+            Sum := Sum + Unsigned_8 (AVI (W) and 16#FF#)
+              + Unsigned_8 (Shift_Right (AVI (W), 8) and 16#FF#)
+              + Unsigned_8 (Shift_Right (AVI (W), 16#10#) and 16#FF#)
+              + Unsigned_8 (Shift_Right (AVI (W), 24) and 16#FF#);
+         end loop;
+         Check (AVI (0) = 16#000D_0282# and then (AVI (2) and 16#FF#) = 117 and then Sum = 0,
+                "CTA-861 AVI InfoFrame encodes 8bpc RGB full-range VIC=117 with exact checksum");
+         Check (ODM.Half_Width = 1_920 and then ODM.HUBP0_Start = 0
+                and then ODM.HUBP1_Start = 1_920 and then ODM.OPTC_Mem_Sel = 16#0000_0005#
+                and then ODM.OPTC_Data_Src = 16#FF10_0001# and then ODM.OPTC_Width_Ctrl = 1_920
+                and then ODM.OTG_H_Timing_Div = 1
+                and then ODM.MPC_Out0_Mux = 16#0000_0100# and then ODM.MPC_Out1_Mux = 16#0000_0101#,
+                "ODM 2:1 combine plan splits 3840x2160 into 2x 1920x2160 with OPTC mem=0x5, div=1, MPC rate-dis");
+      end;
    end Test_DMCUB_And_HPO_FRL;
 
    procedure Test_GFX10_Clear_State_Buffer is
@@ -924,12 +964,21 @@ procedure Radeon_GPU_Tests is
       SP.Register_Slab (Pool, 1, 16#0000_0002_0020_0000#);
       Check (SP.Resolve_Page_Phys (Pool, 5) = 16#0000_0001_0000_5000#,
              "Sysmem pool resolves slab 0 page 5 physical address");
-      --  Cross-slab 600-page (~2.34 MiB) run spanning slab 0 into slab 1.
+      --  Cross-slab 600-page (~2.34 MiB) run aligns to slab 1 (2 MiB) for GPUVM BigK fragments.
       SP.Alloc_Run (Pool, 600, P2, S0, S1, OK);
-      Check (OK and then P2 = 16 and then S0 = 0 and then S1 = 1 and then Pool.Used_Pages = 616,
-             "Sysmem pool allocates multi-slab 600-page run across slabs 0..1");
+      Check (OK and then P2 = 512 and then S0 = 1 and then S1 = 2 and then Pool.Used_Pages = 616,
+             "Sysmem pool aligns >=2 MiB 600-page run to slab 1..2");
       Check (SP.Resolve_Page_Phys (Pool, 512) = 16#0000_0002_0020_0000#,
              "Sysmem pool resolves slab 1 page 0 physical address across non-contiguous slabs");
+      Check (VM.Max_Fragment_Log2 (16#0000_0001_0000_0000#, 16#0000_0002_0020_0000#, 512) = 9,
+             "GPUVM selects 2 MiB fragment (9) for 2 MiB aligned 512-page run");
+      Check (VM.Max_Fragment_Log2 (16#0000_0001_0004_0000#, 16#0000_0002_0024_0000#, 64) = 6,
+             "GPUVM selects 256 KiB BigK fragment (6) for 256 KiB aligned 64-page run");
+      Check (VM.Max_Fragment_Log2 (16#0000_0001_0001_0000#, 16#0000_0002_0021_0000#, 16) = 4,
+             "GPUVM selects 64 KiB fragment (4) for 64 KiB aligned 16-page run");
+      Check ((VM.Encode_VRAM_PTE (16#0000_0020_0200_0000#, True, True, Fragment => 9)
+              and VM.PTE_Fragment_Mask) = Shift_Left (Unsigned_64'(9), VM.PTE_Fragment_Shift),
+             "Encode_VRAM_PTE stamps PTE_FRAGMENT bits [11:7]");
       SP.Free_Run (Pool, P1, 16);
       Check (Pool.Used_Pages = 600 and then not SP.Page_Is_Used (Pool, 0),
              "Sysmem pool frees first run cleanly");

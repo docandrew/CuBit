@@ -196,7 +196,7 @@ def main():
                           'userspace/ccl/src', 'userspace/allocator/src',
                           'userspace/services/display/production'):
             for path in sorted((source / directory).rglob('*')):
-                if (path.is_file() and path.suffix in ('.ads', '.adb', '.gpr', '.c', '.h', '.vert', '.frag')
+                if (path.is_file() and path.suffix in ('.ads', '.adb', '.gpr', '.c', '.h', '.vert', '.frag', '.comp')
                         and not any(p.startswith('build') for p in path.relative_to(source / directory).parts)):
                     copy(path, path.relative_to(source))
         # Generated time-zone tables (kernel/Makefile time-zones; desktop.gpr).

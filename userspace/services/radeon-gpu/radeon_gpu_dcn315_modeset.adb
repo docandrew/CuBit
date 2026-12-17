@@ -174,8 +174,10 @@ package body Radeon_GPU_DCN315_Modeset with SPARK_Mode is
             end if;
 
             Plan.Transport    := HDMI_FRL;
+            --  DCN 3.1.5 DTBCLK is capped at 600 MHz (Ref_DTBClk_kHz), so any
+            --  HDMI 2.1 FRL mode above 600 MHz requires ODM 2:1 combine (2 pipes).
             Plan.ODM_Segments :=
-              (if Plan.PixClk_kHz > Max_Single_Pipe_kHz then 2 else 1);
+              (if Plan.PixClk_kHz > Ref_DTBClk_kHz then 2 else 1);
 
             if Rate_Raw > 0 then
                --  Fits uncompressed HDMI 2.1 FRL (e.g. 1440p@240Hz on FRL4, 4K@144Hz on FRL5).
@@ -420,6 +422,104 @@ package body Radeon_GPU_DCN315_Modeset with SPARK_Mode is
       W (3) := Unsigned_32 (SB8);
       return W;
    end Build_FreeSync_SPD_InfoFrame;
+
+   function Decode_FRL_LTP_Requests
+     (Req01      : Unsigned_8;
+      Req23      : Unsigned_8;
+      Four_Lanes : Boolean) return FRL_LTP_Decoded
+   is
+      L0 : constant Unsigned_8 := Req01 and 16#0F#;
+      L1 : constant Unsigned_8 := Shift_Right (Req01, 4) and 16#0F#;
+      L2 : constant Unsigned_8 := Req23 and 16#0F#;
+      L3 : constant Unsigned_8 := (if Four_Lanes then Shift_Right (Req23, 4) and 16#0F# else 0);
+
+      function Clamp_HW (R : Unsigned_8) return Natural is
+        (if R in 1 .. 8 then Natural (R) - 1 else 0);
+   begin
+      --  HDMI 2.1 Section 6.4.3 / Linux link_hdmi_frl.c:694-762:
+      if L0 = 16#03# or else L1 = 16#03# or else L2 = 16#03#
+        or else (Four_Lanes and then L3 = 16#03#)
+      then
+         return (Action => LTP_No_Change, others => 0);
+      end if;
+
+      if L0 = 0 and then L1 = 0 and then L2 = 0 and then (not Four_Lanes or else L3 = 0) then
+         return (Action => LTP_Passed, others => 0);
+      end if;
+
+      if L0 = 16#0F# or else L1 = 16#0F# or else L2 = 16#0F#
+        or else (Four_Lanes and then L3 = 16#0F#)
+      then
+         return (Action => LTP_Lower_Rate, others => 0);
+      end if;
+
+      if L0 = 16#0E# or else L1 = 16#0E# or else L2 = 16#0E#
+        or else (Four_Lanes and then L3 = 16#0E#)
+      then
+         return (Action => LTP_Next_FFE, others => 0);
+      end if;
+
+      return
+        (Action  => LTP_Update_Pattern,
+         HW_LTP0 => Clamp_HW (L0),
+         HW_LTP1 => Clamp_HW (L1),
+         HW_LTP2 => Clamp_HW (L2),
+         HW_LTP3 => Clamp_HW (L3));
+   end Decode_FRL_LTP_Requests;
+
+   function Build_HDMI_AVI_InfoFrame (VIC : Unsigned_8 := 0) return HDMI_InfoFrame_Words is
+      HB0 : constant Unsigned_8 := 16#82#; -- AVI InfoFrame
+      HB1 : constant Unsigned_8 := 16#02#; -- Version 2
+      HB2 : constant Unsigned_8 := 16#0D#; -- Length = 13 bytes
+      --  PB1: RGB (Y=00), Active Format valid (A0=1 -> 0x10), Underscan (S=10 -> 0x02) => 0x12
+      PB1 : constant Unsigned_8 := 16#12#;
+      --  PB2: No Colorimetry (C=00), 16:9 Picture Aspect (M=10 -> 0x20), Same as Picture (R=1000 -> 0x08) => 0x28
+      PB2 : constant Unsigned_8 := 16#28#;
+      --  PB3: Full-range RGB quantization (Q=10 -> 0x08), IT content (ITC=1 -> 0x80) => 0x88
+      PB3 : constant Unsigned_8 := 16#88#;
+      PB4 : constant Unsigned_8 := VIC;
+      Sum : constant Unsigned_8 := HB0 + HB1 + HB2 + PB1 + PB2 + PB3 + PB4;
+      SB0 : constant Unsigned_8 := 0 - Sum;
+      W   : HDMI_InfoFrame_Words := [others => 0];
+   begin
+      W (0) := Unsigned_32 (HB0)
+        or Shift_Left (Unsigned_32 (HB1), 8)
+        or Shift_Left (Unsigned_32 (HB2), 16);
+      --  SB0=checksum, SB1=PB1, SB2=PB2, SB3=PB3
+      W (1) := Unsigned_32 (SB0)
+        or Shift_Left (Unsigned_32 (PB1), 8)
+        or Shift_Left (Unsigned_32 (PB2), 16)
+        or Shift_Left (Unsigned_32 (PB3), 24);
+      --  SB4=PB4 (VIC), SB5..SB7=0
+      W (2) := Unsigned_32 (PB4);
+      return W;
+   end Build_HDMI_AVI_InfoFrame;
+
+   function Build_ODM_Combine_2_Plan (Width, Height : Positive) return ODM_Combine_2_Plan is
+      Half : constant Positive := Width / 2;
+      Dim  : constant Unsigned_32 :=
+        Unsigned_32 (Half) or Shift_Left (Unsigned_32 (Height), 16);
+   begin
+      return
+        (Half_Width       => Half,
+         HUBP0_Start      => 0,
+         HUBP0_Dim        => Dim,
+         HUBP1_Start      => Unsigned_32 (Half),
+         HUBP1_Dim        => Dim,
+         DSCL_Recout_Size => Dim,
+         DSCL_MPC_Size    => Dim,
+         --  DCN 3.1.5 optc31_set_odm_combine (dcn31_optc.c:49,59-62):
+         --  mem_count_per_opp = ceil(segment_width / 2560): 1 -> 0x05, 2 -> 0x0F.
+         OPTC_Mem_Sel     => (if Half <= 2_560 then 16#0000_0005# else 16#0000_000F#),
+         --  NUM_INPUT_SEG=1 (2 segments), SEG0=0, SEG1=1, SEG2=0xF, SEG3=0xF.
+         OPTC_Data_Src    => 16#FF10_0001#,
+         OPTC_Width_Ctrl  => Unsigned_32 (Half),
+         OTG_H_Timing_Div => 1, -- 2 pixels/clock
+         --  DCN 3.x mpc3_set_out_rate_control (dcn30_mpc.c:124-126):
+         --  always disable MPC output rate/flow control (bit 8 = 1, bit 9 = 0).
+         MPC_Out0_Mux     => 0 or MPC_Out_Rate_Disable_Bit,
+         MPC_Out1_Mux     => 1 or MPC_Out_Rate_Disable_Bit);
+   end Build_ODM_Combine_2_Plan;
 
    procedure Step_FRL_Training
      (State      : in out FRL_Train_State;

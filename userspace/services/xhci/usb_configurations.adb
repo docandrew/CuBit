@@ -1,6 +1,6 @@
 package body USB_Configurations with SPARK_Mode => On is
    type Interface_Kind is
-     (Other_Interface, Boot_Mouse, Boot_Keyboard, USB2_Hub, Bulk_Storage,
+     (Other_Interface, Boot_Mouse, Boot_Keyboard, USB_Hub, Bulk_Storage,
       Smart_Card_CCID, FIDO_HID, MIDI_Streaming, Audio_Control, Audio_Streaming);
    type Candidate is record
       Kind : Interface_Kind := Other_Interface;
@@ -34,7 +34,7 @@ package body USB_Configurations with SPARK_Mode => On is
             if not Value.Keyboard.Present and then Item.Input.Address /= 0 then
                Value.Keyboard := (True, Item.Number, Item.Input);
             end if;
-         when USB2_Hub =>
+         when USB_Hub =>
             if not Value.Hub.Present and then Item.Expected_Endpoints = 1
               and then Item.Input.Address /= 0
             then
@@ -182,9 +182,9 @@ package body USB_Configurations with SPARK_Mode => On is
                         Item.Kind := Boot_Keyboard;
                      elsif Frame (Position + 5) = 9 and then
                         Frame (Position + 6) = 0 and then
-                        Frame (Position + 7) <= 2
+                        Frame (Position + 7) <= 3
                      then
-                        Item.Kind := USB2_Hub;
+                        Item.Kind := USB_Hub;
                         Item.Protocol := Frame (Position + 7);
                      elsif Frame (Position + 5) = 8 and then
                         Frame (Position + 6) = 6 and then
@@ -309,11 +309,13 @@ package body USB_Configurations with SPARK_Mode => On is
                                     Item.Input := EP;
                                  end if;
                               end if;
-                           when Boot_Keyboard | USB2_Hub =>
-                              if Attributes = 3 and then
+                           when Boot_Keyboard | USB_Hub =>
+                              --  USB 3.2 Table 10-7 SuperSpeed hub interrupt endpoints use
+                              --  bmAttributes = 0x13 (Interrupt + Notification usage type).
+                              if (Attributes and 3) = 3 and then
                                  (Address and 128) /= 0 and then
                                  Packet <= 64 and then
-                                 (Item.Kind = USB2_Hub or else Packet >= 8)
+                                 (Item.Kind = USB_Hub or else Packet >= 8)
                               then
                                  if Item.Input.Address /= 0 or else EP.Interval = 0 then
                                     Item.Invalid := True;

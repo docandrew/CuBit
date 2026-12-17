@@ -31,6 +31,7 @@ package Desktop_Compositor with SPARK_Mode, Abstract_State => Engine is
    -- Deferred GPU output owns command capture and readback. This flag routes
    -- drawing through the renderer; Begin_Output returns required repaint regions.
    function Full_Output return Boolean with Global => null;
+   function Zero_Copy_Output return Boolean with Global => null;
    function Matches_Output (Width, Height : Natural) return Boolean with Global => null;
    function Software_Text return Boolean with Global => (Input => Engine);
    type Output_Start is (Started, Deferred, Start_Unsafe);

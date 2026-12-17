@@ -1,8 +1,9 @@
 package body Compositor_Capture_Reservation with SPARK_Mode is
    procedure Reserve
-     (Pool : in out P.State; Damage : in out D.State; Ticket : out P.Ticket; Replace_Ready : Boolean := False) is
+     (Pool : in out P.State; Damage : in out D.State; Ticket : out P.Ticket;
+      Replace_Ready : Boolean := False; Preferred : P.Slot := 0) is
    begin
-      P.Acquire (Pool, Ticket, Replace_Ready);
+      P.Acquire (Pool, Ticket, Replace_Ready, Preferred);
       if Ticket /= P.None then
          D.Begin_Paint (Damage, Ticket.Buffer);
       end if;

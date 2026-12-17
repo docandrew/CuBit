@@ -20,6 +20,7 @@ uint32_t cubit_vulkan_owned_targets_bind(void *description,void *a,void *b,void 
             if(s[n]==s[m]||s[n]->image==s[m]->image||s[n]->memory==s[m]->memory)return 2;
     }
     for(unsigned n=0;n<3;n++)r->images[n]=s[n]->image;
+    r->storage_ready=(s[0]->storage_ready&&s[1]->storage_ready&&s[2]->storage_ready)?1u:0u;
     return 0;
 }
 

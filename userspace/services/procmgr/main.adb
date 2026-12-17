@@ -791,6 +791,11 @@ procedure main is
       --  Effective Trust Domain bound for this process (CTX-002.6).
       Domain         : Domain_Identities.Domain_Identity := Domain_Identities.System_Domain;
       Domain_Counted : Boolean := False;
+      --  HOTSWAP-001.4: Process was granted an untagged DRIVER_DESKTOP
+      --  endpoint at launch, so it may call LI.Refresh_Desktop_Request over
+      --  its introducer endpoint after a desktop.svc or GPU hot-swap.
+      Desktop_Client : Boolean := False;
+      Desktop_Rights : Unsigned_64 := 0;
    end record;
    Empty_Process_Record : constant Process_Record := (others => <>);
    package Records is new CuBit.Identity_Tables
@@ -937,7 +942,9 @@ procedure main is
                              Stage => CuBit.Child_Specs.Apps, Metric_Outlet => False,
                              Session_Child => False, Stream_Mask => 0,
                              Domain => Domain_Identities.System_Domain,
-                             Domain_Counted => False);
+                             Domain_Counted => False,
+                             Desktop_Client => False,
+                             Desktop_Rights => 0);
       if Next_Launch_Sequence < Unsigned_64'Last then
          Next_Launch_Sequence := Next_Launch_Sequence + 1;
       end if;
@@ -3570,6 +3577,57 @@ procedure main is
       end if;
    end Ensure_System_Broker_Endpoint;
 
+   --  HOTSWAP-001.4: A running GUI client whose desktop.svc died during a
+   --  hot-swap asks over its badged introducer endpoint for the current
+   --  DRIVER_DESKTOP endpoint. Only processes granted an untagged
+   --  DRIVER_DESKTOP endpoint at launch are admitted; while a replacement
+   --  desktop.svc is still starting or adopting its capsule, procmgr answers
+   --  LI.Withdrawn so the client retries cleanly.
+   procedure handleRefreshDesktop (Sender : Process_ID; Request : Message) is
+      use type HIPC.Reply_Outcome;
+      Known     : constant Records.Index := Records.Find (Sender);
+      Service   : CuBit.Handles.Endpoint;
+      Broker_OK : Boolean := True;
+      Ignore    : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if Request.tag.length /= LI.Refresh_Desktop_Words
+        or else Sender = No_Process
+        or else Known = 0
+        or else not Records.Values (Known).Valid
+        or else not Records.Values (Known).Desktop_Client
+      then
+         Ignore := reply (Sender, lateAnswer (LI.Not_Declared));
+         return;
+      end if;
+      Service := providerFor (DRIVER_DESKTOP);
+      if Registered_Driver (DRIVER_DESKTOP) = No_Process
+        or else not Valid (Service)
+        or else Introduce_When_Registered (DRIVER_DESKTOP)
+      then
+         Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         return;
+      end if;
+      if Domain_Identities."/=" (Records.Values (Known).Domain, Domain_Identities.System_Domain)
+        and then H.Valid (PH.Domain_Authority)
+      then
+         Ensure_System_Broker_Endpoint (Service, "desktop refresh", Broker_OK);
+         if not Broker_OK then
+            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+            return;
+         end if;
+      end if;
+      declare
+         Kept : constant H.Rights := Manifest_Rights (Records.Values (Known).Desktop_Rights);
+         Sent : constant HIPC.Reply_Result :=
+           HIPC.Reply_With (Sender, lateAnswer (LI.Introduced), [HIPC.Copied (Copy (Service, Kept))]);
+      begin
+         if Sent.Outcome = HIPC.Refused then
+            Ignore := reply (Sender, lateAnswer (LI.Withdrawn));
+         end if;
+      end;
+   end handleRefreshDesktop;
+
    --  Resolve logical "@zone" / "@zone/<subpath>" manifest scopes against the
    --  target Trust Domain's canonical home root. Only System_Domain maps @zone
    --  to @system; any non-System domain with an empty home fails closed (""),
@@ -4663,6 +4721,10 @@ procedure main is
       --  A decision kept for late introduction: the child gets the
       --  introducer endpoint (CuBit.Late_Introduction).
       Late_Kept : Boolean := False;
+      --  HOTSWAP-001.4: Child was granted an untagged DRIVER_DESKTOP endpoint
+      --  so it also gets the introducer endpoint for live desktop reconnect.
+      Desktop_Client_Granted : Boolean := False;
+      Desktop_Client_Rights  : Unsigned_64 := 0;
       --  Declared requests a launched child does not get: optional ones its
       --  launcher does not hold (Launch_Attenuation.Withheld).
       Withheld : array (ST.Entry_Index) of Boolean := [others => False];
@@ -5316,6 +5378,10 @@ procedure main is
             CAP_TYPE_ENDPOINT, True, Outcome = SB.Granted, Mask (Kept), Provider_Role, Issued_Tag);
          if Outcome = SB.Granted then
             noteService (newPID, R.Param0, Mask (Kept));
+            if Provider_Role = DRIVER_DESKTOP and then Issued_Tag = 0 then
+               Desktop_Client_Granted := True;
+               Desktop_Client_Rights  := Unsigned_64 (R.Rights);
+            end if;
             if Supervisor_Badged then
                debugPrint ("procmgr: " & name & ": " & String (Item.Label.Text (1 .. Item.Label.Length)) &
                            " badged by its supervisor's binding" & LF);
@@ -7445,13 +7511,20 @@ procedure main is
          --  badged, when a decision was kept for a late introduction. Its
          --  name is never a declared one; without room it is left out (the
          --  program runs without the optional services, as before).
-         if Late_Kept then
+         if Late_Kept or else Desktop_Client_Granted then
             declare
-               Label : constant ST.Name := ST.To_Name (LI.Binding);
-               Handle : Unsigned_64;
-               Outcome : SB.Mint_Outcome;
+               Label    : constant ST.Name := ST.To_Name (LI.Binding);
+               Handle   : Unsigned_64;
+               Outcome  : SB.Mint_Outcome;
+               Intro_OK : Boolean := True;
             begin
-               if Built.Count < ST.Maximum_Entries and then ST.Find (Built, Label) = 0 then
+               if Target_Domain /= DI.System_Domain and then H.Valid (PH.Domain_Authority) then
+                  Ensure_System_Broker_Endpoint
+                    (PH.Self_Grantable, "introducer for " & name, Intro_OK);
+               end if;
+               if Intro_OK and then Built.Count < ST.Maximum_Entries
+                 and then ST.Find (Built, Label) = 0
+               then
                   Install (Badged (PH.Self_Grantable, H.Read_Write, LI.Introducer_Tag), Handle, Outcome);
                   if Outcome = SB.Granted then
                      Built.Count := Built.Count + 1;
@@ -7461,9 +7534,11 @@ procedure main is
                   end if;
                end if;
                if Built.Count = 0 or else ST.Find (Built, Label) = 0 then
-                  Warnings.Warn ("procmgr: " & name & ": no room for its introducer; " &
-                                 "its optional services stay absent");
-                  forgetLate (newPID);
+                  if Late_Kept then
+                     Warnings.Warn ("procmgr: " & name & ": no room for its introducer; " &
+                                    "its optional services stay absent");
+                     forgetLate (newPID);
+                  end if;
                end if;
             end;
          end if;
@@ -7719,6 +7794,8 @@ procedure main is
       begin
          if Known /= 0 then
             Records.Values (Known).Domain := Eff_Domain;
+            Records.Values (Known).Desktop_Client := Desktop_Client_Granted;
+            Records.Values (Known).Desktop_Rights := Desktop_Client_Rights;
             if not pendingHold then
                Records.Values (Known).Resumed := True;
             end if;
@@ -10569,6 +10646,15 @@ procedure main is
                Release_Switch_Handoff_Capsule;
             end;
          end if;
+         --  Deliver the new desktop.svc endpoint to devmgr (for input sources)
+         --  and open Refresh_Desktop_Request only AFTER capsule adoption so
+         --  reconnecting GUI apps always reclaim their preserved window slots.
+         if Registered and then Role = DRIVER_DESKTOP
+           and then Introduce_When_Registered (DRIVER_DESKTOP)
+         then
+            Introduce_When_Registered (DRIVER_DESKTOP) := False;
+            introduceAll (DRIVER_DESKTOP, providerFor (DRIVER_DESKTOP));
+         end if;
       end if;
       if SS.Active (Switch) then
          SS.Tick (Switch, Unsigned_64'Min (CuBit.Monotonic.Milliseconds, SS.Latest_Time), Registered, Next);
@@ -12434,6 +12520,376 @@ procedure main is
                K_Reply.words (1) := SR.Health_Failure'Enum_Rep (SR.Healthy);
                K_Reply.words (2) := 0;
                Ignore_U := reply (sender, K_Reply);
+               return;
+            end;
+         elsif Service = "radeon-gpu.drv" then
+            if Stage then
+               Refuse (SR.Not_Replaceable, "radeon-gpu.drv uses live hot-swap, not boot staging");
+               return;
+            end if;
+            declare
+               use type SR.Signature_Verdict;
+               package MO renames CuBit.Handles.Memory_Objects;
+               Req_Stages : constant Boolean :=
+                 admitLaunch (Launcher, Staging_Probe) in Staged | Staged_Switch_Off
+                 and then (Program'Length = 0 or else launcherReads (Launcher, Program));
+               Allow_Switch : constant Boolean :=
+                 Staged_Launches_Allowed or else Launcher.Signed_Staged_Without_Switch;
+               Sig_Verdict : SR.Signature_Verdict := SR.Unsigned;
+               Sig_Detail  : String (1 .. 128) := [others => ' '];
+               Sig_Det_Len : Natural := 0;
+               ELF_Bytes   : Unsigned_64 := 0;
+               ELF_Buf     : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+               ELF_OK      : Boolean := False;
+               Desktop_Num : Natural := 0;
+               Display_Num : Natural := 0;
+               New_GPU_PID : Process_ID := No_Process;
+               GPU_Ready   : Boolean := False;
+               Rolled_Back : Boolean := False;
+               R_Reply     : Message := NULL_MESSAGE;
+               Ignore_U    : Unsigned_64;
+               pragma Unreferenced (Ignore_U);
+
+               procedure Stop_Entry_Sync (Num : Natural; Role : Service_Role) is
+                  PID   : Process_ID;
+                  Known : Records.Index;
+                  Dead  : Unsigned_64;
+               begin
+                  if Num = 0 then
+                     return;
+                  end if;
+                  PID := Plan_PIDs (Num);
+                  if PID = No_Process then
+                     return;
+                  end if;
+                  Ignore_U := HC.Send_Control
+                    (PID, CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
+                     PH.Process_Root);
+                  Dead := CuBit.Monotonic.Milliseconds + Unsigned_64'Max (Grace, 1_000);
+                  while CuBit.Monotonic.Milliseconds < Dead loop
+                     exit when Registered_Driver (Role) /= PID;
+                     Ignore_U := CuBit.Waits.Sleep_For (10);
+                  end loop;
+                  if Registered_Driver (Role) = PID then
+                     Known := Records.Find (PID);
+                     if Known /= 0 and then Records.Values (Known).Valid then
+                        Ignore_U := killProcess (PID, Records.Values (Known).Control);
+                     end if;
+                     Dead := CuBit.Monotonic.Milliseconds + 1_000;
+                     while CuBit.Monotonic.Milliseconds < Dead loop
+                        exit when Registered_Driver (Role) /= PID;
+                        Ignore_U := CuBit.Waits.Sleep_For (10);
+                     end loop;
+                  end if;
+                  Plan_PIDs (Num) := No_Process;
+               end Stop_Entry_Sync;
+
+               procedure Pump_Swap_IPC is
+                  P_Sender   : Process_ID := No_Process;
+                  P_Msg      : Message := NULL_MESSAGE;
+                  P_Received : Boolean := False;
+                  P_Route    : HA.Route;
+                  Ignore_R   : Unsigned_64;
+                  pragma Unreferenced (Ignore_R);
+               begin
+                  for Iter in 1 .. 16 loop
+                     Poll_Service_Request (P_Sender, P_Msg, P_Received);
+                     exit when not P_Received;
+                     P_Route := HA.Route_Of (P_Msg.authorityTag, P_Msg.tag.label);
+                     if P_Route /= HA.Ordinary then
+                        if LH.Is_Operation_Label (P_Msg.tag.label)
+                          or else P_Msg.tag.label = LH.Session_Debug_Operation
+                        then
+                           answerHandle (P_Sender, LH.Not_A_Handle);
+                        else
+                           sendReply (P_Sender, REPLY_ERR, 0);
+                        end if;
+                     else
+                        case P_Msg.tag.label is
+                           when CuBit.Service_Publication_Catalog.Offer_Operation =>
+                              handleOfferPublication (P_Sender, P_Msg);
+                           when CuBit.Process_Observer.List_Label =>
+                              handleProcessList (P_Sender, P_Msg);
+                           when CuBit.App_Names.Describe_Operation =>
+                              handleAppDescribe (P_Sender, P_Msg);
+                           when CuBit.Program_Descriptions.Description_Operation =>
+                              handleProgramDescription (P_Sender, P_Msg);
+                           when CuBit.Result_Signatures.Signatures_Operation =>
+                              handleProgramSignatures (P_Sender, P_Msg);
+                           when LI.Await_Request =>
+                              if P_Msg.authorityTag = LI.Introducer_Tag then
+                                 handleAwaitIntroduction (P_Sender, P_Msg);
+                              else
+                                 sendReply (P_Sender, REPLY_ERR, 0);
+                              end if;
+                           when LI.Refresh_Desktop_Request =>
+                              if P_Msg.authorityTag = LI.Introducer_Tag then
+                                 Ignore_R := reply (P_Sender, lateAnswer (LI.Withdrawn));
+                              else
+                                 sendReply (P_Sender, REPLY_ERR, 0);
+                              end if;
+                           when others =>
+                              sendReply (P_Sender, REPLY_ERR, 0);
+                        end case;
+                     end if;
+                  end loop;
+               end Pump_Swap_IPC;
+
+               procedure Restart_Entry (Num : Natural; Wait_Role : Service_Role; Wait_Ms : Unsigned_64) is
+                  Waits : Awaited_Access;
+                  Dead  : Unsigned_64;
+               begin
+                  if Num = 0 then
+                     return;
+                  end if;
+                  launchPlanEntry (Num, False, Waits);
+                  if Waits /= null then
+                     Free (Waits);
+                  end if;
+                  if Wait_Ms > 0 and then Plan_PIDs (Num) /= No_Process then
+                     Dead := CuBit.Monotonic.Milliseconds + Wait_Ms;
+                     while CuBit.Monotonic.Milliseconds < Dead loop
+                        Pump_Swap_IPC;
+                        exit when Registered_Driver (Wait_Role) = Plan_PIDs (Num);
+                        Ignore_U := CuBit.Waits.Sleep_For (10);
+                     end loop;
+                     Pump_Swap_IPC;
+                  end if;
+               end Restart_Entry;
+            begin
+               if not H.Valid (PH.Device_Manager) then
+                  Refuse (SR.Not_Granted, "devmgr endpoint unavailable");
+                  return;
+               end if;
+               if not Req_Stages then
+                  Refuse (SR.Not_Granted, "radeon-gpu.drv -> " & Program);
+                  return;
+               end if;
+               if not Allow_Switch then
+                  Refuse (SR.Switch_Off, "radeon-gpu.drv (turn on Allow app replacement in Desktop)");
+                  return;
+               end if;
+               if SS.Active (Switch) or else Plan_Running then
+                  Refuse (SR.Busy, "radeon-gpu.drv");
+                  return;
+               end if;
+
+               if Program'Length > 0 then
+                  loadTrustList;
+                  ELF_Bytes := readFileFromFS (Program, File_Request_Deadline_Ms);
+                  if ELF_Bytes < 64 or else ELF_Bytes > Unsigned_64 (Natural'Last / 4) then
+                     Refuse (SR.Program_Unreadable, "radeon-gpu.drv -> " & Program);
+                     return;
+                  end if;
+                  declare
+                     Sig_Fail : CuBit.Launch_Arguments.Launch_Failure;
+                     pragma Unreferenced (Sig_Fail);
+                  begin
+                     verifyProgramInBuffer
+                       (ELF_Bytes, Is_Service => True, Verdict => Sig_Verdict,
+                        Sig_Failure => Sig_Fail,
+                        Detail_Text => Sig_Detail, Detail_Len => Sig_Det_Len);
+                  end;
+                  if Sig_Verdict /= SR.Signed_Valid then
+                     Refuse (SR.Unsigned_Refused,
+                             "radeon-gpu.drv (SIGN-001: " & Sig_Detail (1 .. Sig_Det_Len) & ")");
+                     return;
+                  end if;
+                  CuBit.Memory_Loans.Create_Mapped ((ELF_Bytes + 4095) / 4096, ELF_Buf, ELF_OK);
+                  if not ELF_OK then
+                     Refuse (SR.Busy, "out of memory staging radeon-gpu.drv ELF");
+                     return;
+                  end if;
+                  declare
+                     type Byte_Arr is array (1 .. Natural (ELF_Bytes)) of Unsigned_8;
+                     Src : Byte_Arr with Import, Address => imageBuf;
+                     Dst : Byte_Arr with Import, Address => ELF_Buf.Base;
+                  begin
+                     Dst := Src;
+                  end;
+               end if;
+
+               for N in 1 .. Startup_Plan.Plan.Launch_Count loop
+                  declare
+                     E : CCL.Configurations.Executable_Text renames Startup_Plan.Plan.Launches (N).Executable;
+                  begin
+                     if E.Data (1 .. E.Length) = "desktop.svc" then
+                        Desktop_Num := N;
+                     elsif E.Data (1 .. E.Length) = "display.svc" then
+                        Display_Num := N;
+                     end if;
+                  end;
+               end loop;
+
+               Warnings.Inform ("procmgr: live hot-swap radeon-gpu.drv -> " &
+                                (if Program'Length = 0 then "boot image" else Program) &
+                                " (exporting desktop.svc capsule, stopping desktop.svc + display.svc)");
+               --  HOTSWAP-001.4: Export desktop.svc's SHA-384 compositor capsule
+               --  (window positions, geometry, z-order, workspaces) before stop so
+               --  the restarted desktop.svc adopts it seamlessly after GPU swap.
+               if Desktop_Num /= 0 and then Plan_PIDs (Desktop_Num) /= No_Process then
+                  declare
+                     package SHA renames Service_Handoff_ABI;
+                     use type Memory_Object_ABI.Outcome;
+                     Svc_Ep     : constant H.Endpoint := mailboxOf (Plan_PIDs (Desktop_Num));
+                     No_Handles : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+                     Exp_Req    : Message := NULL_MESSAGE;
+                     Exp_Res    : HIPC.Call_Result;
+                     Acc        : HIPC.Accepted_Memory;
+                  begin
+                     Release_Switch_Handoff_Capsule;
+                     if H.Valid (Svc_Ep) then
+                        Exp_Req.tag := (label => SHA.Op_Handoff_Export, length => 1,
+                                        protocol => 0, ipc => <>, reserved => 0);
+                        Exp_Req.words (0) := 1;
+                        Exp_Res := HIPC.Call_With
+                          (Svc_Ep, Exp_Req, CuBit.Monotonic.Milliseconds + 5_000, No_Handles, 1);
+                        if Exp_Res.Answered and then Exp_Res.Tag.label = REPLY_OK
+                          and then Exp_Res.Received.Count = 1
+                        then
+                           Acc := HIPC.Accept_Memory (HIPC.Carried_At (Exp_Res.Received, 1));
+                           if Acc.OK then
+                              if MO.Adopt (Acc.Value) = Memory_Object_ABI.Done then
+                                 Switch_Handoff_Capsule   := Acc.Value;
+                                 Switch_Handoff_Cap_Bytes := Exp_Req.words (0);
+                                 Switch_Handoff_Role      := DRIVER_DESKTOP;
+                                 Warnings.Inform
+                                   ("procmgr: radeon-gpu swap: exported desktop.svc SHA-384 capsule (" &
+                                    Unsigned_64'Image (Switch_Handoff_Cap_Bytes) & " B, windows=" &
+                                    Unsigned_64'Image (Exp_Req.words (1)) & ")");
+                              else
+                                 declare
+                                    Ignore_C : constant Boolean := MO.Close (Acc.Value);
+                                    pragma Unreferenced (Ignore_C);
+                                 begin
+                                    null;
+                                 end;
+                              end if;
+                           end if;
+                        end if;
+                     end if;
+                  end;
+               end if;
+               Stop_Entry_Sync (Desktop_Num, DRIVER_DESKTOP);
+               Stop_Entry_Sync (Display_Num, DRIVER_DISPLAY);
+
+               declare
+                  Swap_Req   : Message := NULL_MESSAGE;
+                  No_Handles : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+                  Res        : HIPC.Call_Result;
+               begin
+                  Swap_Req.tag := (label => SR.Handoff_Swap_Radeon_GPU_Operation,
+                                   length => 2, protocol => 0, ipc => <>, reserved => 0);
+                  Swap_Req.words (0) := ELF_Bytes;
+                  Swap_Req.words (1) := Grace;
+                  if ELF_OK then
+                     Res := HIPC.Call_With
+                       (PH.Device_Manager, Swap_Req, CuBit.Monotonic.Milliseconds + 15_000,
+                        [1 => HIPC.Copied (MO.Copy (ELF_Buf.Mem, H.Read_Only))], 0);
+                     CuBit.Memory_Loans.Close (ELF_Buf);
+                  else
+                     Res := HIPC.Call_With
+                       (PH.Device_Manager, Swap_Req, CuBit.Monotonic.Milliseconds + 15_000,
+                        No_Handles, 0);
+                  end if;
+                  if Res.Answered and then Res.Tag.label = REPLY_OK then
+                     New_GPU_PID := From_Word (Swap_Req.words (0));
+                  end if;
+               end;
+
+               if New_GPU_PID /= No_Process then
+                  declare
+                     Dead : constant Unsigned_64 := CuBit.Monotonic.Milliseconds + Health;
+                  begin
+                     while CuBit.Monotonic.Milliseconds < Dead loop
+                        if Registered_Driver (DRIVER_GPU) = New_GPU_PID then
+                           GPU_Ready := True;
+                           exit;
+                        end if;
+                        Ignore_U := CuBit.Waits.Sleep_For (15);
+                     end loop;
+                  end;
+               end if;
+
+               if not GPU_Ready and then Program'Length > 0 then
+                  Warnings.Warn ("procmgr: live radeon-gpu.drv failed health window; rolling back to boot image");
+                  Rolled_Back := True;
+                  declare
+                     RB_Req     : Message := NULL_MESSAGE;
+                     No_Handles : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
+                     RB_Res     : HIPC.Call_Result;
+                     RB_PID     : Process_ID := No_Process;
+                     Dead       : Unsigned_64;
+                  begin
+                     RB_Req.tag := (label => SR.Handoff_Swap_Radeon_GPU_Operation,
+                                    length => 2, protocol => 0, ipc => <>, reserved => 0);
+                     RB_Req.words (0) := 0;
+                     RB_Req.words (1) := Grace;
+                     RB_Res := HIPC.Call_With
+                       (PH.Device_Manager, RB_Req, CuBit.Monotonic.Milliseconds + 15_000,
+                        No_Handles, 0);
+                     if RB_Res.Answered and then RB_Res.Tag.label = REPLY_OK then
+                        RB_PID := From_Word (RB_Req.words (0));
+                        Dead := CuBit.Monotonic.Milliseconds + 8_000;
+                        while RB_PID /= No_Process and then CuBit.Monotonic.Milliseconds < Dead loop
+                           exit when Registered_Driver (DRIVER_GPU) = RB_PID;
+                           Ignore_U := CuBit.Waits.Sleep_For (15);
+                        end loop;
+                     end if;
+                  end;
+               end if;
+
+               Restart_Entry (Display_Num, DRIVER_DISPLAY, 5_000);
+               Restart_Entry (Desktop_Num, DRIVER_DESKTOP, 5_000);
+               if Desktop_Num /= 0 and then Plan_PIDs (Desktop_Num) /= No_Process
+                 and then Registered_Driver (DRIVER_DESKTOP) = Plan_PIDs (Desktop_Num)
+                 and then Switch_Handoff_Role = DRIVER_DESKTOP
+                 and then MO.Valid (Switch_Handoff_Capsule)
+               then
+                  declare
+                     package SHA renames Service_Handoff_ABI;
+                     Svc_Ep  : constant H.Endpoint := mailboxOf (Plan_PIDs (Desktop_Num));
+                     Adp_Req : Message := NULL_MESSAGE;
+                     Adp_Res : HIPC.Call_Result;
+                  begin
+                     if H.Valid (Svc_Ep) then
+                        Adp_Req.tag := (label => SHA.Op_Handoff_Adopt, length => 1,
+                                        protocol => 0, ipc => <>, reserved => 0);
+                        Adp_Req.words (0) := Switch_Handoff_Cap_Bytes;
+                        Adp_Res := HIPC.Call_With
+                          (Svc_Ep, Adp_Req, CuBit.Monotonic.Milliseconds + 5_000,
+                           [1 => HIPC.Copied (MO.Copy (Switch_Handoff_Capsule, H.Read_Only))], 0);
+                        if Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK then
+                           Warnings.Inform
+                             ("procmgr: radeon-gpu swap: desktop.svc adopted SHA-384 capsule (windows=" &
+                              Unsigned_64'Image (Adp_Req.words (0)) & ")");
+                        end if;
+                     end if;
+                  end;
+               end if;
+               Release_Switch_Handoff_Capsule;
+               --  Deliver the new desktop.svc endpoint to devmgr (so input
+               --  drivers reconnect immediately) and allow GUI clients to
+               --  refresh their desktop handle now that capsule adopt is done.
+               if Desktop_Num /= 0 and then Plan_PIDs (Desktop_Num) /= No_Process
+                 and then Registered_Driver (DRIVER_DESKTOP) = Plan_PIDs (Desktop_Num)
+               then
+                  Introduce_When_Registered (DRIVER_DESKTOP) := False;
+                  introduceAll (DRIVER_DESKTOP, providerFor (DRIVER_DESKTOP));
+               end if;
+               Warnings.Inform ("procmgr: live radeon-gpu.drv swap " &
+                                (if GPU_Ready then "COMPLETE pid=" & Image (New_GPU_PID)
+                                 else "ROLLED BACK"));
+
+               R_Reply.tag := (label => REPLY_OK, length => 3, protocol => 0, ipc => <>, reserved => 0);
+               R_Reply.words (0) := SR.Outcome'Enum_Rep
+                 (if GPU_Ready then SR.Switched
+                  elsif Rolled_Back then SR.Rolled_Back
+                  else SR.Rollback_Failed);
+               R_Reply.words (1) := SR.Health_Failure'Enum_Rep
+                 (if GPU_Ready then SR.Healthy else SR.Not_Registered);
+               R_Reply.words (2) := 0;
+               Ignore_U := reply (sender, R_Reply);
                return;
             end;
          end if;
@@ -16356,6 +16812,12 @@ begin
             when LI.Await_Request =>
                if msg.authorityTag = LI.Introducer_Tag then
                   handleAwaitIntroduction (sender, msg);
+               else
+                  sendReply (sender, REPLY_ERR, 0);
+               end if;
+            when LI.Refresh_Desktop_Request =>
+               if msg.authorityTag = LI.Introducer_Tag then
+                  handleRefreshDesktop (sender, msg);
                else
                   sendReply (sender, REPLY_ERR, 0);
                end if;

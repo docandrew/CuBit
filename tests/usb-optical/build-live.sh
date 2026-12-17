@@ -131,7 +131,7 @@ case "$profile" in
 esac
 # This wrapper supplies local build inputs, not image membership or shell code
 # from CCL. The checked image profile owns every bootstrap/optical placement.
-make LADYBIRD_STAGE="${LADYBIRD_STAGE:-}" logstore boot-logs logs ccl-console laptop_live_rw.img
+make LADYBIRD_STAGE="${LADYBIRD_STAGE:-}" CUBIT_DEV_MTLS_DIR="${CUBIT_DEV_MTLS_DIR:-}" logstore boot-logs logs ccl-console laptop_live_rw.img
 # SIGN-001: the programs just rebuilt must be signed again, or the image
 # trust list refuses them (ccl-console.app: NOT_SIGNED).
 make sign-programs

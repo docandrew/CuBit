@@ -24,15 +24,29 @@ static struct cubit_vulkan_targets targets;
 static struct cubit_vulkan_target_request target_request;
 static unsigned targets_prepared;
 static uint32_t target_allowed_types;
-uint32_t cubit_vulkan_device_targets_prepare(uint32_t width, uint32_t height,
-                                           struct cubit_vulkan_device_targets *out)
+static uint32_t prepare_targets_common(uint32_t width, uint32_t height,
+                                       uint32_t scanout_pitch,
+                                       uint64_t secret_lo, uint64_t secret_hi,
+                                       struct cubit_vulkan_device_targets *out)
 {
     if (!out) return 1;
     *out = (struct cubit_vulkan_device_targets){0};
-    if (targets_prepared || !prepared || !context.live ||
+    if (targets_prepared) {
+        /* Allow clean fallback from a rejected scanout attempt only when no
+         * target backing or view is live or uncertain. */
+        for (unsigned n = 0; n < 3; ++n) {
+            if ((images[n].stage != 0 && images[n].stage != 3) ||
+                images[n].image || images[n].memory ||
+                targets.views[n] || targets.framebuffers[n])
+                return 1;
+        }
+        targets_prepared = 0;
+    }
+    if (!prepared || !context.live ||
         !width || !height || width > 16384 || height > 16384 ||
         !device.instance_proc || !device.instance || !device.physical ||
         !device.device || context.device != device.device || !context.pass) return 1;
+    const int use_scanout = (scanout_pitch >= width * 4 && (secret_lo != 0 || secret_hi != 0));
     PFN_vkGetDeviceProcAddr proc = (PFN_vkGetDeviceProcAddr)
         device.instance_proc(device.instance, "vkGetDeviceProcAddr");
     PFN_vkGetPhysicalDeviceMemoryProperties properties =
@@ -55,16 +69,35 @@ uint32_t cubit_vulkan_device_targets_prepare(uint32_t width, uint32_t height,
             .instance_proc=device.instance_proc, .instance=device.instance,
             .proc=proc, .width=width, .height=height,
             .format=VK_FORMAT_B8G8R8A8_UNORM,
-            .usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+            .usage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            .scanout_slot=use_scanout ? (n + 1u) : 0u,
+            .scanout_pitch=use_scanout ? scanout_pitch : 0u,
+            .scanout_secret_lo=use_scanout ? secret_lo : 0u,
+            .scanout_secret_hi=use_scanout ? secret_hi : 0u};
         out->images[n] = &images[n];
     }
     target_request = (struct cubit_vulkan_target_request){
         .fresh=&targets, .device=device.device, .proc=proc, .pass=context.pass,
-        .width=width, .height=height};
+        .width=width, .height=height, .storage_ready=0};
     out->description = &target_request;
     out->allowed_types = allowed;
     target_allowed_types = allowed;
     return 0;
+}
+
+uint32_t cubit_vulkan_device_targets_prepare(uint32_t width, uint32_t height,
+                                           struct cubit_vulkan_device_targets *out)
+{
+    return prepare_targets_common(width, height, 0, 0, 0, out);
+}
+
+uint32_t cubit_vulkan_device_targets_prepare_scanout(uint32_t width, uint32_t height,
+                                                   uint32_t pitch,
+                                                   uint64_t secret_lo, uint64_t secret_hi,
+                                                   struct cubit_vulkan_device_targets *out)
+{
+    if (pitch < width * 4 || (secret_lo == 0 && secret_hi == 0)) return 1;
+    return prepare_targets_common(width, height, pitch, secret_lo, secret_hi, out);
 }
 
 /* Existing affine shader engine + descriptor provider, one process lifetime.

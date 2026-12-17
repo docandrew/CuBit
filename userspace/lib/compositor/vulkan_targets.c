@@ -44,6 +44,8 @@ uint32_t cubit_vulkan_targets_create(void *description,void **a,void **b,void **
         if(!framebuffer)return 2;
         s->framebuffers[i]=framebuffer;
         s->scenes[i]=(struct cubit_vulkan_scene){.device=r->device,
+            .target_image=r->images[i],.target_view=view,
+            .storage_ready=r->storage_ready,
             .begin={.sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,.renderPass=r->pass,
                 .framebuffer=framebuffer,.renderArea={{0,0},{r->width,r->height}},
                 .clearValueCount=1,.pClearValues=&s->clear}};

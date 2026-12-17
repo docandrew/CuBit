@@ -60,17 +60,31 @@ package Radeon_GPU_DCN315_Modeset with SPARK_Mode, Pure is
    Reg_DIG0_DIG_BE_CNTL         : constant Unsigned_32 := 16#20B0#;
    Reg_DIG0_TMDS_CNTL           : constant Unsigned_32 := 16#20D7#;
 
-   --  DCCG DTBCLK DTO registers (DMU segment 0 relative to DMU_Base_0 = 0x12).
+   --  DCCG DTBCLK DTO registers (DMU segment 2 relative to DMU_Base_2 = 0x34C0).
    Reg_DTBCLK_DTO0_PHASE        : constant Unsigned_32 := 16#0018#; -- +1 per OTG
    Reg_DTBCLK_DTO0_MODULO       : constant Unsigned_32 := 16#001F#; -- +1 per OTG
    Reg_HDMISTREAMCLK0_DTO_PARAM : constant Unsigned_32 := 16#005B#;
 
    --  SCDC (I2C 0x54) register addresses & flags (HDMI 2.0/2.1 specification).
+   SCDC_Sink_Version_Reg   : constant Unsigned_8 := 16#01#;
+   SCDC_Source_Version_Reg : constant Unsigned_8 := 16#02#;
    SCDC_Update_0_Reg       : constant Unsigned_8 := 16#10#; -- bit 5 = FLT_update, bit 4 = FRL_start
    SCDC_TMDS_Config_Reg    : constant Unsigned_8 := 16#20#;
    SCDC_Config_1_Reg       : constant Unsigned_8 := 16#31#; -- FRL_Rate[3:0] | FFE_Levels[7:4]
    SCDC_Status_Flags_0_Reg : constant Unsigned_8 := 16#40#; -- bit 6 = FLT_ready, bits 4:1 = LN3..0_lock
-   SCDC_Status_Flags_1_Reg : constant Unsigned_8 := 16#41#;
+   SCDC_Status_Flags_1_Reg : constant Unsigned_8 := 16#41#; -- LN0_LTP_REQ[3:0] | LN1_LTP_REQ[7:4]
+   SCDC_LTP_Req_01_Reg     : constant Unsigned_8 := 16#41#;
+   SCDC_LTP_Req_23_Reg     : constant Unsigned_8 := 16#42#; -- LN2_LTP_REQ[3:0] | LN3_LTP_REQ[7:4]
+   SCDC_Err_Det_0_L_Reg    : constant Unsigned_8 := 16#50#;
+   SCDC_Err_Det_0_H_Reg    : constant Unsigned_8 := 16#51#;
+   SCDC_Err_Det_1_L_Reg    : constant Unsigned_8 := 16#52#;
+   SCDC_Err_Det_1_H_Reg    : constant Unsigned_8 := 16#53#;
+   SCDC_Err_Det_2_L_Reg    : constant Unsigned_8 := 16#54#;
+   SCDC_Err_Det_2_H_Reg    : constant Unsigned_8 := 16#55#;
+   SCDC_Err_Det_3_L_Reg    : constant Unsigned_8 := 16#57#;
+   SCDC_Err_Det_3_H_Reg    : constant Unsigned_8 := 16#58#;
+   SCDC_RS_Corr_Cnt_L_Reg  : constant Unsigned_8 := 16#59#;
+   SCDC_RS_Corr_Cnt_H_Reg  : constant Unsigned_8 := 16#5A#;
 
    SCDC_Update_FRL_Start_Bit  : constant Unsigned_8 := 16#10#;
    SCDC_Update_FLT_Update_Bit : constant Unsigned_8 := 16#20#;
@@ -80,10 +94,112 @@ package Radeon_GPU_DCN315_Modeset with SPARK_Mode, Pure is
    SCDC_Status_LN2_Lock_Bit   : constant Unsigned_8 := 16#08#;
    SCDC_Status_LN3_Lock_Bit   : constant Unsigned_8 := 16#10#;
 
-   --  OPTC ODM combine control (DCN 3.1.5, relative to DMU base[2] = 0x34C0).
-   Reg_OPTC0_DATA_SOURCE_SELECT : constant Unsigned_32 := 16#1B07#;
-   Reg_OPTC0_WIDTH_CONTROL      : constant Unsigned_32 := 16#1B16#;
-   Reg_HDMI_FRL_CONTROL         : constant Unsigned_32 := 16#2110#;
+   --  DCN 3.1.5 Power Gating, CRB/DET, Pipe 1 DPP/OPP, and OPTC ODM combine
+   --  registers (DMU segment 2 relative to DMU_Base_2 = 0x34C0; verified in dcn_3_1_5_offset.h).
+   Reg_DOMAIN0_PG_CONFIG        : constant Unsigned_32 := 16#0080#; -- Pipe 0 (HUBP0 + DPP0)
+   Reg_DOMAIN0_PG_STATUS        : constant Unsigned_32 := 16#0081#;
+   Reg_DOMAIN1_PG_CONFIG        : constant Unsigned_32 := 16#0082#; -- Pipe 1 (HUBP1 + DPP1)
+   Reg_DOMAIN1_PG_STATUS        : constant Unsigned_32 := 16#0083#;
+   Reg_DOMAIN2_PG_CONFIG        : constant Unsigned_32 := 16#0084#; -- Pipe 2 (HUBP2 + DPP2)
+   Reg_DOMAIN2_PG_STATUS        : constant Unsigned_32 := 16#0085#;
+   Reg_DOMAIN3_PG_CONFIG        : constant Unsigned_32 := 16#0086#; -- Pipe 3 (HUBP3 + DPP3)
+   Reg_DOMAIN3_PG_STATUS        : constant Unsigned_32 := 16#0087#;
+   Reg_OPTC0_INPUT_GLOBAL_CNTL  : constant Unsigned_32 := 16#1ACA#;
+   Reg_DC_IP_REQUEST_CNTL       : constant Unsigned_32 := 16#0093#;
+   Reg_DCHUBBUB_DET0_CTRL          : constant Unsigned_32 := 16#04CC#;
+   Reg_DCHUBBUB_DET1_CTRL          : constant Unsigned_32 := 16#04CD#;
+   Reg_DCHUBBUB_ARB_DRAM_STATE_CNTL : constant Unsigned_32 := 16#0508#;
+   Reg_DCHUBBUB_ARB_WM_CHG_CNTL    : constant Unsigned_32 := 16#0522#;
+   Reg_HUBP0_CLK_CNTL           : constant Unsigned_32 := 16#05F4#;
+   Reg_HUBPREQ0_MEM_PWR_CTRL    : constant Unsigned_32 := 16#065F#;
+   Reg_HUBPRET0_MEM_PWR_CTRL    : constant Unsigned_32 := 16#066D#;
+   Reg_DPP_TOP0_CONTROL         : constant Unsigned_32 := 16#0CC5#; -- stride Regs.CNVC_CUR_Stride = 0x16B
+   Reg_DSCL0_CONTROL            : constant Unsigned_32 := 16#0CFD#;
+   Reg_DSCL0_AUTOCAL            : constant Unsigned_32 := 16#0D0C#;
+   Reg_DSCL0_RECOUT_START       : constant Unsigned_32 := 16#0D11#;
+   Reg_DSCL0_RECOUT_SIZE        : constant Unsigned_32 := 16#0D12#;
+   Reg_DSCL0_MPC_SIZE           : constant Unsigned_32 := 16#0D13#;
+   Reg_FMT0_CONTROL             : constant Unsigned_32 := 16#1840#; -- stride OPP_Stride = 0x5A
+   Reg_DPG0_CONTROL             : constant Unsigned_32 := 16#1854#;
+   Reg_OPPBUF0_CONTROL          : constant Unsigned_32 := 16#1884#;
+   Reg_OPP_PIPE0_CONTROL        : constant Unsigned_32 := 16#188C#;
+   OPP_Stride                   : constant Unsigned_32 := 16#005A#;
+   Reg_OPTC0_DATA_SOURCE_SELECT : constant Unsigned_32 := 16#1ACB#;
+   Reg_OPTC0_DATA_FORMAT_CNTL   : constant Unsigned_32 := 16#1ACC#;
+   Reg_OPTC0_WIDTH_CONTROL      : constant Unsigned_32 := 16#1ACE#;
+   Reg_OPTC0_MEMORY_CONFIG      : constant Unsigned_32 := 16#1AD0#;
+   Reg_OTG0_H_TIMING_CNTL       : constant Unsigned_32 := 16#1B2E#;
+   Reg_ODM_MEM_PWR_CTRL         : constant Unsigned_32 := 16#1E2D#;
+   Reg_ODM_MEM_PWR_CTRL3        : constant Unsigned_32 := 16#1E2F#;
+   OTG_OUT_MUX_Mask             : constant Unsigned_32 := 16#0030_0000#;
+   OTG_OUT_MUX_DIO              : constant Unsigned_32 := 16#0000_0000#;
+   OTG_OUT_MUX_HPO_FRL          : constant Unsigned_32 := 16#0010_0000#;
+   DET_Size_Current_Mask        : constant Unsigned_32 := 16#0000_0700#;
+   DET_Size_Current_Shift       : constant Natural     := 8;
+
+   --  DCN 3.1.5 MPC / MPCC registers (DMU segment 3, BASE_IDX = 3).
+   Reg_MPCC0_TOP_SEL            : constant Unsigned_32 := 16#0000#; -- stride MPCC_Stride = 0x20
+   Reg_MPCC0_BOT_SEL            : constant Unsigned_32 := 16#0001#;
+   Reg_MPCC0_OPP_ID             : constant Unsigned_32 := 16#0002#;
+   Reg_MPCC0_CONTROL            : constant Unsigned_32 := 16#0003#;
+   Reg_MPCC0_SM_CONTROL         : constant Unsigned_32 := 16#0004#;
+   Reg_MPCC0_UPDATE_LOCK_SEL    : constant Unsigned_32 := 16#0005#;
+   Reg_MPCC0_TOP_GAIN           : constant Unsigned_32 := 16#0006#;
+   Reg_MPCC0_BOT_GAIN_INSIDE    : constant Unsigned_32 := 16#0007#;
+   Reg_MPCC0_BOT_GAIN_OUTSIDE   : constant Unsigned_32 := 16#0008#;
+   Reg_MPCC0_MEM_PWR_CTRL       : constant Unsigned_32 := 16#000C#;
+   Reg_MPCC0_STATUS             : constant Unsigned_32 := 16#000D#;
+   MPCC_Stride                  : constant Unsigned_32 := 16#0020#;
+   Reg_MPC_OUT0_MUX             : constant Unsigned_32 := 16#0580#;
+   Reg_MPC_OUT1_MUX             : constant Unsigned_32 := 16#0584#;
+
+   --  Power-gating & pipe-clock bitfields (dcn_3_1_5_sh_mask.h).
+   Domain_Power_ForceOn_Bit     : constant Unsigned_32 := 16#0000_0001#;
+   Domain_Power_Gate_Bit        : constant Unsigned_32 := 16#0000_0100#;
+   Domain_PGFSM_Status_Mask     : constant Unsigned_32 := 16#C000_0000#;
+   WM_Change_Request_Bit        : constant Unsigned_32 := 16#0000_0100#;
+   HUBP_VTG_Sel_Mask            : constant Unsigned_32 := 16#0000_00F0#;
+   HUBP_Unbounded_Req_Bit       : constant Unsigned_32 := 16#0000_0400#;
+   HUBP_Clock_Enable_Bit        : constant Unsigned_32 := 16#0000_0001#;
+   DPP_Clock_Enable_Bit         : constant Unsigned_32 := 16#0000_0010#;
+   OPP_Pipe_Clock_En_Bit        : constant Unsigned_32 := 16#0000_0001#;
+   OPPBUF_Active_Width_Mask     : constant Unsigned_32 := 16#0000_3FFF#;
+   OPTC_Underflow_Clear_Bit     : constant Unsigned_32 := 16#0000_1000#;
+   --  DCN 3.x (dcn30_mpc.c:124-126): always disable MPC output rate & flow control.
+   MPC_Out_Rate_Disable_Bit     : constant Unsigned_32 := 16#0000_0100#;
+
+   function DPP_Reg (Pipe : Regs.Pipe_Index; Reg0 : Unsigned_32) return Unsigned_32 is
+     (Reg0 + Unsigned_32 (Pipe) * Regs.CNVC_CUR_Stride)
+     with Pre => Reg0 <= Unsigned_32'Last - 3 * Regs.CNVC_CUR_Stride;
+
+   function OPP_Reg (Pipe : Regs.Pipe_Index; Reg0 : Unsigned_32) return Unsigned_32 is
+     (Reg0 + Unsigned_32 (Pipe) * OPP_Stride)
+     with Pre => Reg0 <= Unsigned_32'Last - 3 * OPP_Stride;
+
+   function MPCC_Reg (Inst : Regs.Pipe_Index; Reg0 : Unsigned_32) return Unsigned_32 is
+     (Reg0 + Unsigned_32 (Inst) * MPCC_Stride)
+     with Pre => Reg0 <= Unsigned_32'Last - 3 * MPCC_Stride;
+
+   --  HDMI 2.1 SCDC LTP request decoder (link_hdmi_frl.c:674-762).
+   type FRL_LTP_Action is
+     (LTP_Passed,
+      LTP_Update_Pattern,
+      LTP_Next_FFE,
+      LTP_Lower_Rate,
+      LTP_No_Change);
+
+   type FRL_LTP_Decoded is record
+      Action : FRL_LTP_Action := LTP_No_Change;
+      HW_LTP0 : Natural range 0 .. 7 := 0;
+      HW_LTP1 : Natural range 0 .. 7 := 0;
+      HW_LTP2 : Natural range 0 .. 7 := 0;
+      HW_LTP3 : Natural range 0 .. 7 := 0;
+   end record;
+
+   function Decode_FRL_LTP_Requests
+     (Req01      : Unsigned_8;
+      Req23      : Unsigned_8;
+      Four_Lanes : Boolean) return FRL_LTP_Decoded;
 
    function Encode_SCDC_Config_1 (Rate : Cat.FRL_Rate; Max_FFE : Natural := 0) return Unsigned_8 is
      (Unsigned_8 (Rate) or Shift_Left (Unsigned_8 (Natural'Min (Max_FFE, 3)), 4));
@@ -355,6 +471,38 @@ package Radeon_GPU_DCN315_Modeset with SPARK_Mode, Pure is
       Active    : Boolean := True) return HDMI_InfoFrame_Words
      with Pre  => Min_Hz <= 255 and then Max_Hz <= 255,
           Post => (Build_FreeSync_SPD_InfoFrame'Result (0) and 16#00FF_FFFF#) = 16#0008_0183#;
+
+   --  Build standard CTA-861 AVI InfoFrame (HB0=0x82, HB1=0x02, HB2=0x0D) for
+   --  8bpc full-range RGB HDMI 2.1 FRL modes (e.g. VIC=117 for 3840x2160@120Hz).
+   function Build_HDMI_AVI_InfoFrame (VIC : Unsigned_8 := 0) return HDMI_InfoFrame_Words
+     with Post => (Build_HDMI_AVI_InfoFrame'Result (0) and 16#00FF_FFFF#) = 16#000D_0282#;
+
+   --  Pure-SPARK DCN 3.1.5 ODM 2:1 Combine register synthesis (optc3_set_odm_combine).
+   type ODM_Combine_2_Plan is record
+      Half_Width       : Positive    := 1;
+      HUBP0_Start      : Unsigned_32 := 0;
+      HUBP0_Dim        : Unsigned_32 := 0;
+      HUBP1_Start      : Unsigned_32 := 0;
+      HUBP1_Dim        : Unsigned_32 := 0;
+      DSCL_Recout_Size : Unsigned_32 := 0;
+      DSCL_MPC_Size    : Unsigned_32 := 0;
+      OPTC_Mem_Sel     : Unsigned_32 := 0;
+      OPTC_Data_Src    : Unsigned_32 := 0;
+      OPTC_Width_Ctrl  : Unsigned_32 := 0;
+      OTG_H_Timing_Div : Unsigned_32 := 1;
+      MPC_Out0_Mux     : Unsigned_32 := 0;
+      MPC_Out1_Mux     : Unsigned_32 := 0;
+   end record;
+
+   function Build_ODM_Combine_2_Plan (Width, Height : Positive) return ODM_Combine_2_Plan
+     with Pre  => Width >= 2 and then Width <= Max_Width_Px
+                  and then Width mod 2 = 0 and then Height <= Max_Height_Px,
+          Post => Build_ODM_Combine_2_Plan'Result.Half_Width = Width / 2
+                  and then Build_ODM_Combine_2_Plan'Result.OPTC_Mem_Sel =
+                    (if Width / 2 <= 2_560 then 16#0000_0005# else 16#0000_000F#)
+                  and then Build_ODM_Combine_2_Plan'Result.OTG_H_Timing_Div = 1
+                  and then Build_ODM_Combine_2_Plan'Result.MPC_Out0_Mux = 16#0000_0100#
+                  and then Build_ODM_Combine_2_Plan'Result.MPC_Out1_Mux = 16#0000_0101#;
 
    ---------------------------------------------------------------------------
    --  Live Pipe Snapshot & Modeset Rollback State Machine

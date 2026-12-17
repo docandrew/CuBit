@@ -32,10 +32,12 @@ uint32_t cubit_vulkan_record_backdrop(void *borrowed,
     uint32_t *pairs[]={push.origin_x,push.origin_y,push.width,push.height};
     for(unsigned i=0;i<4;i++){pairs[i][0]=(uint32_t)values[i];pairs[i][1]=(uint32_t)(values[i]>>32);}
     push.source_size[0]=(int32_t)d->source_w;push.source_size[1]=(int32_t)d->source_h;
-    const VkViewport viewport={0,0,(float)width,(float)height,0,1};
+    const VkViewport viewport={(float)d->clip_x,(float)d->clip_y,(float)d->clip_w,(float)d->clip_h,0,1};
     const VkRect2D clip={{(int32_t)d->clip_x,(int32_t)d->clip_y},{d->clip_w,d->clip_h}};
-    e->bind_pipeline(b->command,VK_PIPELINE_BIND_POINT_GRAPHICS,e->pipeline[0]);
-    e->bind_descriptors(b->command,VK_PIPELINE_BIND_POINT_GRAPHICS,e->layout,0,1,&b->source,0,NULL);
+    if(!cubit_vulkan_cmd_bind_pipeline_cached || cubit_vulkan_cmd_bind_pipeline_cached(b->command,e->pipeline[0]))
+        e->bind_pipeline(b->command,VK_PIPELINE_BIND_POINT_GRAPHICS,e->pipeline[0]);
+    if(!cubit_vulkan_cmd_bind_descriptor_cached || cubit_vulkan_cmd_bind_descriptor_cached(b->command,b->source))
+        e->bind_descriptors(b->command,VK_PIPELINE_BIND_POINT_GRAPHICS,e->layout,0,1,&b->source,0,NULL);
     e->viewport(b->command,0,1,&viewport);e->scissor(b->command,0,1,&clip);
     e->constants(b->command,e->layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);
     e->draw(b->command,6,1,0,0);

@@ -21,6 +21,7 @@ package Radeon_GPU_Boot with SPARK_Mode, Pure is
    Configure_Label  : constant Unsigned_32 := 16#0240#;
    Enable_MSI_Label : constant Unsigned_32 := 16#0241#;
    Alloc_Slab_Label : constant Unsigned_32 := 16#0242#;
+   Stop_Label       : constant Unsigned_32 := 16#0243#;
    Protocol_Version : constant Unsigned_64 := 1;
 
    --  Fixed virtual addresses inside radeon-gpu.drv for device & DMA mappings.

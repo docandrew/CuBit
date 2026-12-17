@@ -15,6 +15,7 @@ package body Desktop_Compositor with SPARK_Mode,
       Writer_Retired, Repaint_Queued : Boolean; Result : out Recovery_Result) renames Renderer.Recover_Renderer;
    function Selected return Boolean renames Renderer.Selected;
    function Full_Output return Boolean renames Renderer.Full_Output;
+   function Zero_Copy_Output return Boolean is (False);
    function Matches_Output (Width, Height : Natural) return Boolean is
       pragma Unreferenced (Width, Height);
    begin

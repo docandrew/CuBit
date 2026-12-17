@@ -1,0 +1,73 @@
+#version 450
+// Bit-exact 2D opaque compute blit (bypasses single-RB graphics fillrate cap
+// on 1-RB APUs like Granite Ridge while matching vulkan_affine.frag bit-for-bit).
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D source_image;
+layout(set = 1, binding = 0, rgba8) uniform writeonly image2D target_image;
+
+layout(push_constant) uniform Blit {
+    uint dst_x, dst_y, dst_w, dst_h;
+    int  u0, v0;
+    uint ud, vd;
+    uint reg_x, reg_y, reg_w, reg_h;
+} b;
+
+uint texel32(int base, uint denom_half, uint size, int centre) {
+    int num = 2 * base + centre;
+    if (num < 0) return 0u;
+    uint denom = 2u * denom_half;
+    uint unum = uint(num);
+    if (unum >= denom) return size - 1u;
+    uint prod = unum * size;
+    uint q = min(uint(float(prod) * (1.0 / float(denom))), size - 1u);
+    if (q * denom > prod) {
+        q -= 1u;
+    } else if (q + 1u < size && (q + 1u) * denom <= prod) {
+        q += 1u;
+    }
+    return q;
+}
+
+void main() {
+    uint lx = gl_GlobalInvocationID.x * 2u;
+    uint ly = gl_GlobalInvocationID.y;
+    if (ly >= b.dst_h || lx >= b.dst_w) return;
+
+    uvec2 ssz = uvec2(textureSize(source_image, 0));
+    uvec2 org = uvec2(0u);
+    if (b.reg_w != 0u) {
+        org = uvec2(b.reg_x, b.reg_y);
+        if (any(greaterThanEqual(org, ssz)) || any(greaterThan(uvec2(b.reg_w, b.reg_h), ssz - org)))
+            return;
+        ssz = uvec2(b.reg_w, b.reg_h);
+    }
+
+    int py = int(b.dst_y + ly);
+    int px0 = int(b.dst_x + lx);
+    int cy = 2 * py + 1;
+    int cx0 = 2 * px0 + 1;
+    int sy;
+    int sx0, sx1;
+
+    if (b.ud == ssz.x && b.vd == ssz.y) {
+        // Exact 1:1 unrotated blit: zero divisions.
+        sy  = clamp((2 * b.v0 + cy) >> 1, 0, int(ssz.y) - 1);
+        sx0 = clamp((2 * b.u0 + cx0) >> 1, 0, int(ssz.x) - 1);
+        sx1 = clamp((2 * b.u0 + cx0 + 2) >> 1, 0, int(ssz.x) - 1);
+    } else if (b.ud == (ssz.x << 1) && b.vd == (ssz.y << 1)) {
+        // Exact 2x HiDPI unrotated blit: single shift, zero divisions.
+        sy  = clamp((2 * b.v0 + cy) >> 2, 0, int(ssz.y) - 1);
+        sx0 = clamp((2 * b.u0 + cx0) >> 2, 0, int(ssz.x) - 1);
+        sx1 = clamp((2 * b.u0 + cx0 + 2) >> 2, 0, int(ssz.x) - 1);
+    } else {
+        sy  = int(texel32(b.v0, b.vd, ssz.y, cy));
+        sx0 = int(texel32(b.u0, b.ud, ssz.x, cx0));
+        sx1 = int(texel32(b.u0, b.ud, ssz.x, cx0 + 2));
+    }
+
+    int oy = sy + int(org.y);
+    imageStore(target_image, ivec2(px0, py), texelFetch(source_image, ivec2(sx0 + int(org.x), oy), 0));
+    if (lx + 1u < b.dst_w) {
+        imageStore(target_image, ivec2(px0 + 1, py), texelFetch(source_image, ivec2(sx1 + int(org.x), oy), 0));
+    }
+}

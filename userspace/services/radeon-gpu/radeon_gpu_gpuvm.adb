@@ -10,10 +10,31 @@
 pragma Ada_2022;
 
 package body Radeon_GPU_GPUVM with SPARK_Mode is
+   function Max_Fragment_Log2
+     (VA           : Unsigned_64;
+      PA           : Unsigned_64;
+      Contig_Pages : Unsigned_64) return PTE_Fragment_Log2
+   is
+      Mask_2MiB   : constant Unsigned_64 := 2 * 1_024 * 1_024 - 1;
+      Mask_256KiB : constant Unsigned_64 := 256 * 1_024 - 1;
+      Mask_64KiB  : constant Unsigned_64 := 64 * 1_024 - 1;
+   begin
+      if Contig_Pages >= 512 and then ((VA or PA) and Mask_2MiB) = 0 then
+         return 9;
+      elsif Contig_Pages >= 64 and then ((VA or PA) and Mask_256KiB) = 0 then
+         return 6;
+      elsif Contig_Pages >= 16 and then ((VA or PA) and Mask_64KiB) = 0 then
+         return 4;
+      else
+         return 0;
+      end if;
+   end Max_Fragment_Log2;
+
    function Encode_GART_PTE
      (Sysmem_Phys : Unsigned_64;
       Writeable   : Boolean := True;
-      Snooped     : Boolean := True) return Unsigned_64
+      Snooped     : Boolean := True;
+      Fragment    : PTE_Fragment_Log2 := 0) return Unsigned_64
    is
    begin
       --  Match Linux gmc_v10_0.c gart_pte_flags (MTYPE_UC + SNOOPED) so DCN
@@ -25,7 +46,8 @@ package body Radeon_GPU_GPUVM with SPARK_Mode is
          Executable => False,
          Snooped    => Snooped,
          MTYPE      => MTYPE_UC,
-         Huge_2MiB  => False);
+         Huge_2MiB  => False,
+         Fragment   => Fragment);
    end Encode_GART_PTE;
 
    function Split_VA (VA : Unsigned_64) return VA_Indices is
@@ -45,9 +67,11 @@ package body Radeon_GPU_GPUVM with SPARK_Mode is
       Executable : Boolean := False;
       Snooped    : Boolean := True;
       MTYPE      : Memory_Type := MTYPE_NC;
-      Huge_2MiB  : Boolean := False) return Unsigned_64
+      Huge_2MiB  : Boolean := False;
+      Fragment   : PTE_Fragment_Log2 := 0) return Unsigned_64
    is
-      W : Unsigned_64 := Phys_Addr or PTE_Valid_Bit or PTE_System_Bit or Encode_MTYPE (MTYPE);
+      W : Unsigned_64 := Phys_Addr or PTE_Valid_Bit or PTE_System_Bit or Encode_MTYPE (MTYPE)
+        or Shift_Left (Unsigned_64 (Fragment), PTE_Fragment_Shift);
    begin
       if Snooped then
          W := W or PTE_Snooped_Bit;
@@ -73,9 +97,11 @@ package body Radeon_GPU_GPUVM with SPARK_Mode is
       Writeable  : Boolean;
       Executable : Boolean := False;
       MTYPE      : Memory_Type := MTYPE_NC;
-      Huge_2MiB  : Boolean := False) return Unsigned_64
+      Huge_2MiB  : Boolean := False;
+      Fragment   : PTE_Fragment_Log2 := 0) return Unsigned_64
    is
-      W : Unsigned_64 := VRAM_PA or PTE_Valid_Bit or Encode_MTYPE (MTYPE);
+      W : Unsigned_64 := VRAM_PA or PTE_Valid_Bit or Encode_MTYPE (MTYPE)
+        or Shift_Left (Unsigned_64 (Fragment), PTE_Fragment_Shift);
    begin
       if Readable then
          W := W or PTE_Readable_Bit;

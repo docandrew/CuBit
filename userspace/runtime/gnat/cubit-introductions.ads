@@ -48,4 +48,8 @@ package CuBit.Introductions is
    type Arrival is access procedure (Value : Endpoint);
    procedure In_Background (Label : String; Arrived : not null Arrival; Started : out Boolean);
 
+   --  HOTSWAP-001.4: Ask procmgr (via the introducer endpoint) for the current
+   --  live Desktop endpoint after a compositor or GPU driver hot-swap.
+   function Refresh_Desktop (Timeout_Ms : Natural := 2_000) return Result;
+
 end CuBit.Introductions;

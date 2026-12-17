@@ -162,8 +162,21 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
 
    --  HUBP0 / HUBPREQ0 / CURSOR0_0 base dword offsets (relative to DMU base[2]):
    HUBP0_SURFACE_CONFIG          : constant Unsigned_32 := 16#05E5#;
+   HUBP0_DCSURF_ADDR_CONFIG      : constant Unsigned_32 := 16#05E6#;
+   HUBP0_DCSURF_TILING_CONFIG    : constant Unsigned_32 := 16#05E7#;
    HUBP0_PRI_VIEWPORT_DIMENSION  : constant Unsigned_32 := 16#05EA#;
    HUBP0_DCHUBP_CNTL             : constant Unsigned_32 := 16#05F3#;
+
+   --  DCN 3.1.5 HUBP tiling values matching GC 10.3.6 GB_ADDR_CONFIG=0x00000042
+   --  (4 tile pipes, 256B interleave, 2 max compressed frags, 1 packer) and
+   --  RADV GFX10.3 preferred 2D 32bpp optimal mode ADDR_SW_64KB_R_X (27).
+   HUBP_Addr_Config_Linear       : constant Unsigned_32 := 16#0000_0000#;
+   HUBP_Addr_Config_GFX1036      : constant Unsigned_32 := 16#0000_1002#;
+   HUBP_Tiling_Linear            : constant Unsigned_32 := 16#0000_0080#; -- DIM_TYPE=2D, SW_MODE=0
+   HUBP_Tiling_64KB_R_X          : constant Unsigned_32 := 16#0000_009B#; -- DIM_TYPE=2D, SW_MODE=27
+   HUBP_Swath_Height_Mask        : constant Unsigned_32 := 16#0000_0007#;
+   HUBP_Swath_Height_Linear      : constant Unsigned_32 := 0; -- 1 line
+   HUBP_Swath_Height_64KB_R_X    : constant Unsigned_32 := 3; -- 8 lines (32bpp 8x8 blk256)
    HUBPREQ0_SURFACE_PITCH        : constant Unsigned_32 := 16#0607#;
    HUBPREQ0_PRIMARY_SURF_ADDR    : constant Unsigned_32 := 16#060A#;
    HUBPREQ0_PRIMARY_SURF_ADDR_HI : constant Unsigned_32 := 16#060B#;
@@ -182,6 +195,7 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
    CURSOR0_0_POSITION            : constant Unsigned_32 := 16#067C#;
    CURSOR0_0_HOT_SPOT            : constant Unsigned_32 := 16#067D#;
    CURSOR0_0_DST_OFFSET          : constant Unsigned_32 := 16#067F#;
+   CURSOR0_0_MEM_PWR_CTRL        : constant Unsigned_32 := 16#0680#;
 
    --  DPP CNVC cursor control (relative to DMU base[2]):
    CNVC_CUR0_CURSOR0_CONTROL     : constant Unsigned_32 := 16#0CF1#;
@@ -334,4 +348,25 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
    function Compute_Cursor_Regs
      (X, Y : Integer; Screen_Width, Screen_Height : Positive) return Cursor_Regs
      with Pre => Screen_Width <= 16_383 and then Screen_Height <= 16_383;
+
+   --  DCN 3.1.5 hardware cursor calculation matching Linux hubp2_cursor_set_position:
+   --    - CURSOR_POSITION carries GLOBAL surface coordinates (pos->x, pos->y),
+   --      which HUBP compares against DCSURF_PRI_VIEWPORT_START (e.g. 1920 on
+   --      ODM 2:1 Pipe 1).
+   --    - CURSOR_DST_X_OFFSET carries pipe-local prefetch delay in DCHUB 48 MHz
+   --      refclk cycles: max(0, X - Viewport_X) * 48_000 / Pixel_Clk_kHz.
+   --      Writing raw pixels here stalls cursor fetch past HTotal at 1188 MHz.
+   DCHUB_Ref_Clk_kHz : constant := 48_000;
+
+   function Compute_Cursor_Regs_For_Viewport
+     (X, Y          : Integer;
+      Viewport_X    : Natural;
+      Viewport_W    : Positive;
+      Screen_Height : Positive;
+      Pixel_Clk_kHz : Positive) return Cursor_Regs
+     with Pre => Viewport_X <= 16_383
+                 and then Viewport_W <= 16_383
+                 and then Viewport_X + Viewport_W <= 16_383
+                 and then Screen_Height <= 16_383
+                 and then Pixel_Clk_kHz <= 4_000_000;
 end Radeon_GPU_DCN315_Regs;

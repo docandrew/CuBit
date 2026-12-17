@@ -7,7 +7,8 @@ package Compositor_Capture_Reservation with SPARK_Mode, Pure is
    package D renames Compositor_Target_Damage;
    use type P.Ticket, P.State, D.State, D.D.State;
    procedure Reserve
-     (Pool : in out P.State; Damage : in out D.State; Ticket : out P.Ticket; Replace_Ready : Boolean := False)
+     (Pool : in out P.State; Damage : in out D.State; Ticket : out P.Ticket;
+      Replace_Ready : Boolean := False; Preferred : P.Slot := 0)
    with Pre => P.Valid (Pool) and D.Valid (Damage) and
       not D.Faulted (Damage) and D.Active (Damage) = 0,
      Post => P.Valid (Pool) and D.Valid (Damage) and

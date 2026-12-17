@@ -10,7 +10,7 @@ with Vulkan_Scene_Recording;
 with Vulkan_Device_Targets_FFI;
 with Vulkan_Context_Owner;
 package body Desktop_Vulkan_Startup with SPARK_Mode,
-  Refined_State => (Engine => (Device, Context, Submission, Targets, Budget, Pool, Damage, Configured, Stopping, Pipeline, Pipeline_Ticket, Backings, Upload, Readback_Storage, Readback_Operation, Coverage, Extents, Writer, Active_Write, Write_Plan, Write_Discard, Batch, Batch_Used, Glyph_Sources, Source_Readers, Reader_Sequence, Transfers, Allocations, Allocated_By, Released_By)) is
+  Refined_State => (Engine => (Device, Context, Submission, Targets, Budget, Pool, Damage, Configured, Stopping, Zero_Copy, Pipeline, Pipeline_Ticket, Backings, Upload, Readback_Storage, Readback_Operation, Coverage, Extents, Writer, Active_Write, Write_Plan, Write_Discard, Batch, Batch_Used, Glyph_Sources, Source_Readers, Reader_Sequence, Transfers, Allocations, Allocated_By, Released_By)) is
    package CP renames Upload_Progress;
    package GS renames Vulkan_Glyph_Sources;
    Glyph_Sources : GS.State;
@@ -76,7 +76,7 @@ package body Desktop_Vulkan_Startup with SPARK_Mode,
    Allocated_By, Released_By : Class_Counts := [others => 0];
    use type Interfaces.Unsigned_64;
    Damage : TD.State := TD.Open (1, 1);
-   Configured, Stopping : Boolean := False;
+   Configured, Stopping, Zero_Copy : Boolean := False;
    use type V.Phase, V.Source_Slot, F.Admission, F.Completion,
      Vulkan_Scene_Recording.Outcome, Interfaces.Unsigned_32;
    Targets : O.State;
@@ -154,6 +154,7 @@ package body Desktop_Vulkan_Startup with SPARK_Mode,
    begin
       Ready := False;
       if not Can_Prepare_Targets then return; end if;
+      Zero_Copy := False;
       Vulkan_Device_Targets_FFI.Prepare (Width, Height, Description, Requests, Allowed);
       Prepare_Targets (Requests, Description, Epoch, Byte_Limit, Allowed, Ready);
       if Ready and then Width in 1 .. 65535 and then Height in 1 .. 65535 then
@@ -161,6 +162,47 @@ package body Desktop_Vulkan_Startup with SPARK_Mode,
          Configured := True;
       end if;
    end Configure_Targets;
+   procedure Configure_Scanout_Targets
+     (Width, Height, Pitch : Interfaces.Unsigned_32;
+      Secret_Lo, Secret_Hi : Interfaces.Unsigned_64;
+      Epoch : O.P.Live_ID; Byte_Limit : Natural; Ready : out Boolean) is
+      Description : System.Address;
+      Requests : Vulkan_Frame.Targets;
+      Allowed : Interfaces.Unsigned_32;
+   begin
+      Ready := False;
+      if not Can_Prepare_Targets then return; end if;
+      Zero_Copy := False;
+      Vulkan_Device_Targets_FFI.Prepare_Scanout
+        (Width, Height, Pitch, Secret_Lo, Secret_Hi, Description, Requests, Allowed);
+      Prepare_Targets (Requests, Description, Epoch, Byte_Limit, Allowed, Ready);
+      if Ready and then Width in 1 .. 65535 and then Height in 1 .. 65535 then
+         Damage := TD.Open (TD.Extent (Width), TD.Extent (Height));
+         Configured := True;
+         Zero_Copy := True;
+      elsif O.Current (Targets) = O.Closed then
+         -- Clean scanout refusal: reset target owner so caller can fall back
+         -- to private OPTIMAL targets + readback without losing the device.
+         declare
+            Fresh : O.State;
+         begin
+            Targets := Fresh;
+         end;
+      end if;
+   end Configure_Scanout_Targets;
+   function Zero_Copy_Scanout return Boolean is (Zero_Copy and Configured and O.Ready (Targets));
+   procedure Retire_Zero_Copy_Ready (Accepted : out Boolean) is
+   begin
+      Accepted := False;
+      if not Zero_Copy or else Stopping or else D.Current (Device) /= D.Ready
+        or else not O.Ready (Targets) or else P.Faulted (Pool)
+        or else P.Ready (Pool) = P.None
+      then
+         return;
+      end if;
+      P.Discard_Ready (Pool, P.Ready (Pool));
+      Accepted := not P.Faulted (Pool) and P.Ready (Pool) = P.None;
+   end Retire_Zero_Copy_Ready;
    function Pipeline_Ready return Boolean is (Pipeline = Live);
    procedure Prepare_Pipeline (Ready : out Boolean) is
       Result : Interfaces.Unsigned_32;
@@ -717,12 +759,25 @@ package body Desktop_Vulkan_Startup with SPARK_Mode,
       return Capture_Allowed;
    end Admit_Capture;
    procedure Reserve_Capture (Screen : Vulkan_Scene.A.G.Output;
-      Ticket : out Vulkan_Owned_Targets.P.Ticket) is
+      Ticket : out Vulkan_Owned_Targets.P.Ticket;
+      Preferred : Vulkan_Owned_Targets.P.Slot := 0) is
    begin
       Ticket := P.None;
       if Admit_Capture (Screen) /= Capture_Allowed or else
         TD.Faulted (Damage) or else TD.Active (Damage) /= 0 then return; end if;
-      Compositor_Capture_Reservation.Reserve (Pool, Damage, Ticket, Replace_Ready => True);
+      Compositor_Capture_Reservation.Reserve
+        (Pool, Damage, Ticket, Replace_Ready => True, Preferred => Preferred);
+      if Ticket /= P.None and then Zero_Copy and then Preferred in P.Live_Slot
+        and then Ticket.Buffer /= Preferred
+      then
+         declare
+            Cancelled : Boolean;
+         begin
+            Compositor_Capture_Reservation.Cancel (Pool, Damage, Ticket, Cancelled);
+            pragma Unreferenced (Cancelled);
+            Ticket := P.None;
+         end;
+      end if;
    end Reserve_Capture;
    procedure Capture_Repaint (Ticket : Vulkan_Owned_Targets.P.Ticket;
       Plan : out Compositor_Damage.State; Accepted : out Boolean) is

@@ -50,14 +50,17 @@ package body Desktop_GPU_Scene with SPARK_Mode is
       if S.Status = Idle then R.Prepare_Cells (S.Cache, Scale, Prepared); end if;
    end Prepare_Glyph_Cells;
    procedure Begin_Frame (S : in out State; Screen : V.A.G.Output;
-      Background : V.A.Word; Accepted : out Boolean) is
+      Background : V.A.Word; Accepted : out Boolean;
+      Preferred_Slot : Compositor_Pool.Slot := 0;
+      Clear_Background : Boolean := True) is
    begin
       Accepted := S.Status = Idle and then D.Admit_Capture (Screen) = D.Capture_Allowed;
       if not Accepted then return; end if;
-      D.Reserve_Capture (Screen, S.Reservation);
+      D.Reserve_Capture (Screen, S.Reservation, Preferred => Preferred_Slot);
       Accepted := S.Reservation /= Compositor_Pool.None;
       if not Accepted then return; end if;
-      V.Reset (S.Scene, Screen, Background); S.Status := Capturing;
+      V.Reset (S.Scene, Screen, Background, Clear_Background => Clear_Background);
+      S.Status := Capturing;
       S.Cold := False; S.Invalid := False;
    end Begin_Frame;
    procedure Pin_Image (S : in out State; Source : Vulkan_Submission.Source_Ticket; Accepted : out Boolean) is

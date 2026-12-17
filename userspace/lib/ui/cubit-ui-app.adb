@@ -24,6 +24,7 @@ with CuBit.Log;
 with CuBit.Handles;
 with CuBit.Handles.Notifications;
 with CuBit.Monotonic;
+with CuBit.Waits;
 
 package body CuBit.UI.App is
    use ASCII;
@@ -477,6 +478,16 @@ package body CuBit.UI.App is
 
       win.maximumW := maxW;
       win.maximumH := maxH;
+      win.savedMinW := minW;
+      win.savedMinH := minH;
+      win.savedWidth := width;
+      win.savedHeight := height;
+      win.savedPreferredSize := preferred_size;
+      win.savedTitleLen := Natural'Min (title'Length, DP.Maximum_Window_Title);
+      if win.savedTitleLen > 0 then
+         win.savedTitle (1 .. win.savedTitleLen) :=
+           title (title'First .. title'First + win.savedTitleLen - 1);
+      end if;
       limits.Surface := creation.Surface;
       limits.Bounds :=
         (DP.Pixel_Extent (minW), DP.Pixel_Extent (minH),
@@ -533,6 +544,174 @@ package body CuBit.UI.App is
 
       Result := Opened;
    end Open;
+
+   --  HOTSWAP-001.4: Transparently reconnect an open window to a restarted
+   --  desktop.svc (or after a GPU hot-swap). Asks procmgr over the badged
+   --  introducer for the new desktop endpoint, re-runs Hello / Get_Information /
+   --  Create_Surface (reclaiming the SHA-384 capsule's preserved window slot),
+   --  re-attaches frame buffers, and reopens the surface ring.
+   procedure Reconnect_Window (win : in out Window; Reconnected : out Boolean) is
+      RECONNECT_DEADLINE_MS : constant := 15_000;
+      Old_Surface_Id : constant Unsigned_64 := win.surfaceId;
+      Req_W : constant Natural := Natural'Max (1, (if win.width > 0 then win.width else win.savedWidth));
+      Req_H : constant Natural := Natural'Max (1, (if win.height > 0 then win.height else win.savedHeight));
+      Chrome_W : constant Natural := Horizontal_Chrome (win);
+      Chrome_H : constant Natural := Vertical_Chrome (win);
+      Initial_W : constant Unsigned_64 := Unsigned_64 (Req_W + Chrome_W);
+      Initial_H : constant Unsigned_64 := Unsigned_64 (Req_H + Chrome_H);
+      Deadline : constant Unsigned_64 := CuBit.Published_Clock.Milliseconds + RECONNECT_DEADLINE_MS;
+      Fresh_Provenance : IP.State;
+      Frames_Ready : Boolean := not win.protectedFrames;
+      Got_Endpoint : Boolean := False;
+      Ignore_Sleep : Unsigned_64;
+      pragma Unreferenced (Ignore_Sleep);
+   begin
+      Reconnected := False;
+      if win.sentBye or else Old_Surface_Id = 0 then
+         return;
+      end if;
+      Cancel_Paint (win);
+      Ring.Close (win.ring);
+      win.ringCount := 0;
+      win.ringNext := 0;
+      win.ringMore := False;
+      win.ringAcked := 0;
+      win.inputGeneration := 0;
+      win.inputRequested := False;
+      win.lastEvent := 0;
+      win.inputMayRemain := False;
+      win.inputStopped := False;
+      win.presentBacklog := (others => 0);
+      win.deferredDamage := (others => 0);
+      win.configStale := True;
+      win.firstManagedFrame := False;
+      win.provenance := Fresh_Provenance;
+      win.provenanceHealthy := True;
+      if not win.protectedFrames and then win.bufferPages /= 0 then
+         CuBit.Memory_Loans.Close (win.bufferLoan);
+         win.bufferPages := 0;
+         win.bufferAddr := System.Null_Address;
+      end if;
+
+      while CuBit.Published_Clock.Milliseconds < Deadline loop
+         if win.protectedFrames and then not Frames_Ready then
+            declare
+               Released : Boolean := False;
+            begin
+               FP.Close (win.frames, Released);
+               if Released then
+                  FP.Reset (win.frames, Frames_Ready);
+               end if;
+            end;
+            if not Frames_Ready then
+               Ignore_Sleep := CuBit.Waits.Sleep_For (50);
+               goto Next_Attempt;
+            end if;
+         end if;
+
+         if not Got_Endpoint then
+            UI_Desktop_Service.Reconnect (Got_Endpoint);
+            if not Got_Endpoint then
+               Ignore_Sleep := CuBit.Waits.Sleep_For (100);
+               goto Next_Attempt;
+            end if;
+         end if;
+
+         declare
+            hello : Message := CuBit.Desktop_Messages.From_Wire (DP.Encode_Hello (DP.Current_Revision));
+            info  : Message := CuBit.Desktop_Messages.From_Wire (DP.Encode_Empty_Request (DP.Get_Information));
+            created : Message;
+            creation : DP.Creation_Result;
+            limits : DP.Limits_Request;
+            reply  : Message;
+            attached : Boolean := False;
+            Open_Res : CuBit.Channels.Open_Result;
+            Refusal  : CuBit.Channel_Protocol.Open_Refusal;
+            Content_W, Content_H : Natural;
+         begin
+            hello.tag := capCall (UI_Desktop_Service.Endpoint, hello, CuBit.Messages.Deadline_After (2_000));
+            if hello.tag.label = CuBit.Messages.REPLY_TIMEOUT
+              or else DP.Decode_Hello_Result (CuBit.Desktop_Messages.To_Wire (hello)).Status /= DP.Success
+            then
+               Got_Endpoint := False;
+               Ignore_Sleep := CuBit.Waits.Sleep_For (100);
+               goto Next_Attempt;
+            end if;
+
+            Refresh_Theme;
+            info.tag := capCall (UI_Desktop_Service.Endpoint, info, CuBit.Messages.Deadline_After (2_000));
+            if info.tag.label = CuBit.Messages.REPLY_TIMEOUT
+              or else DP.Decode_Information_Result (CuBit.Desktop_Messages.To_Wire (info)).Status /= DP.Success
+            then
+               Got_Endpoint := False;
+               Ignore_Sleep := CuBit.Waits.Sleep_For (100);
+               goto Next_Attempt;
+            end if;
+
+            created := CuBit.Desktop_Messages.From_Wire
+              (DP.Encode_Create ((DP.Pixel_Extent (Initial_W), DP.Pixel_Extent (Initial_H),
+                                  DP.Window_Surface,
+                                  (if win.savedPreferredSize then DP.Preferred_Size else DP.Desktop_Sized))));
+            created.tag := capCall (UI_Desktop_Service.Endpoint, created, CuBit.Messages.Deadline_After (5_000));
+            if created.tag.label = CuBit.Messages.REPLY_TIMEOUT then
+               Got_Endpoint := False;
+               Ignore_Sleep := CuBit.Waits.Sleep_For (100);
+               goto Next_Attempt;
+            end if;
+            creation := DP.Decode_Creation_Result (CuBit.Desktop_Messages.To_Wire (created));
+            if creation.Status /= DP.Success then
+               Ignore_Sleep := CuBit.Waits.Sleep_For (150);
+               goto Next_Attempt;
+            end if;
+
+            win.surfaceId := Unsigned_64 (creation.Surface);
+            Content_W := Content_Size_From_Surface (win, Unsigned_64 (creation.Width), True);
+            Content_H := Content_Size_From_Surface (win, Unsigned_64 (creation.Height), False);
+
+            limits.Surface := creation.Surface;
+            limits.Bounds :=
+              (DP.Pixel_Extent (Unsigned_64'Max (1, win.savedMinW)),
+               DP.Pixel_Extent (Unsigned_64'Max (1, win.savedMinH)),
+               DP.Pixel_Extent (win.maximumW),
+               DP.Pixel_Extent (win.maximumH));
+            for feature in DP.Window_Feature loop
+               limits.Features (feature) :=
+                 (win.flags and DP.Window_Feature'Enum_Rep (feature)) /= 0;
+            end loop;
+            reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Limits (limits));
+            reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (2_000));
+
+            if win.surfaceId /= Old_Surface_Id and then win.savedTitleLen > 0 then
+               Set_Title (win, win.savedTitle (1 .. win.savedTitleLen));
+            end if;
+
+            Ensure_Buffer (win, Content_W, Content_H, attached);
+            if not attached then
+               Ignore_Sleep := CuBit.Waits.Sleep_For (150);
+               goto Next_Attempt;
+            end if;
+
+            Ring.Open (win.ring, UI_Desktop_Service.Endpoint,
+                       CuBit.Deadlines.At_Monotonic
+                         (CuBit.Published_Clock.Milliseconds + RING_OPEN_LIMIT_MS),
+                       attached, Open_Res, Refusal);
+            if not attached then
+               Ring.Close (win.ring);
+               Ignore_Sleep := CuBit.Waits.Sleep_For (150);
+               goto Next_Attempt;
+            end if;
+
+            win.width := Content_W;
+            win.height := Content_H;
+            CuBit.Log.Warning ("ui-app: reconnected to desktop.svc (surface=" &
+              Unsigned_64'Image (win.surfaceId) & ")");
+            Reconnected := True;
+            return;
+         end;
+
+         <<Next_Attempt>>
+      end loop;
+   end Reconnect_Window;
 
    procedure Request_Size
       (win : in out Window;
@@ -934,13 +1113,32 @@ package body CuBit.UI.App is
        found : out Boolean)
    is
       Woke : Wake_Result;
+      PEER_POLL_MS : constant := 500;
    begin
       loop
          Poll_Input (win, event, found);
-         exit when found or else win.surfaceId = 0 or else win.inputStopped or else
-           not Ring.Is_Open (win.ring);
+         exit when found or else win.surfaceId = 0 or else win.inputStopped;
+         if not Ring.Is_Open (win.ring) or else Ring.Peer_Gone (win.ring) then
+            declare
+               Reconnected : Boolean;
+            begin
+               Reconnect_Window (win, Reconnected);
+               if Reconnected then
+                  event := (kind => INPUT_RESYNC, others => <>);
+                  found := True;
+                  exit;
+               end if;
+               exit;
+            end;
+         end if;
          exit when deadline /= 0 and then CuBit.Published_Clock.Milliseconds >= deadline;
-         Sleep_For_Activity (win, (if deadline = 0 then Wait_Forever else deadline), Woke);
+         declare
+            Health_At : constant Unsigned_64 := CuBit.Published_Clock.Milliseconds + PEER_POLL_MS;
+            Wait_At   : constant Unsigned_64 :=
+              (if deadline = 0 then Health_At else Unsigned_64'Min (deadline, Health_At));
+         begin
+            Sleep_For_Activity (win, Wait_At, Woke);
+         end;
          if Woke = Unavailable then
             Report_Stop (win, Activity_Unavailable);
             exit;
@@ -1511,10 +1709,19 @@ package body CuBit.UI.App is
       while running and then not win.inputStopped loop
          Take_Stop;
          exit when not running;
-         if not Ring.Is_Open (win.ring) then
-            Report_Stop (win, Ring_Ended);
-            abnormal := True;
-            exit;
+         if not Ring.Is_Open (win.ring) or else Ring.Peer_Gone (win.ring) then
+            declare
+               Reconnected : Boolean;
+            begin
+               Reconnect_Window (win, Reconnected);
+               if Reconnected then
+                  Paint (Full_Rect (win));
+               else
+                  Report_Stop (win, Ring_Ended);
+                  abnormal := True;
+                  exit;
+               end if;
+            end;
          end if;
          declare
             dirty : CuBit.UI.Rect := (others => 0);
@@ -1629,16 +1836,30 @@ package body CuBit.UI.App is
                      On_Deadline (win, timerDirty, running);
                   else
                      Request_Ring_Input (win);
-                     Sleep_For_Activity (win, (if deadline = 0 then Wait_Forever else deadline), woke,
-                                         Need_Frames => blocked);
+                     declare
+                        Health_At : constant Unsigned_64 := now + 500;
+                        Sleep_At  : constant Unsigned_64 :=
+                          (if deadline = 0 then Health_At else Unsigned_64'Min (deadline, Health_At));
+                     begin
+                        Sleep_For_Activity (win, Sleep_At, woke, Need_Frames => blocked);
+                     end;
                      if woke = Unavailable then
                         Report_Stop (win, Activity_Unavailable);
                         abnormal := True;
                         running := False;
-                     elsif not Ring.Is_Open (win.ring) then
-                        Report_Stop (win, Ring_Ended);
-                        abnormal := True;
-                        running := False;
+                     elsif not Ring.Is_Open (win.ring) or else Ring.Peer_Gone (win.ring) then
+                        declare
+                           Reconnected : Boolean;
+                        begin
+                           Reconnect_Window (win, Reconnected);
+                           if Reconnected then
+                              timerDirty := Full_Rect (win);
+                           else
+                              Report_Stop (win, Ring_Ended);
+                              abnormal := True;
+                              running := False;
+                           end if;
+                        end;
                      end if;
                      if Activity_Wait and then running and then woke = Work_Available then
                         if not blocked then

@@ -339,4 +339,39 @@ package body Native_GPU_Buffers is
       if Handle = 0 then return 4; end if;
       return Execute (Endpoint, 1, Unsigned_64 (Handle), Unused);
    end Close;
+   function Import_Scanout
+     (Endpoint : Native_GPU_Calls.C_Endpoint; Slot : Unsigned_32;
+      Secret_Lo, Secret_Hi : Unsigned_64;
+      Handle : access Unsigned_32; Bytes : access Unsigned_64) return Unsigned_32
+   is
+      Import_Tag : constant MessageTag :=
+        (label => 16#0A33#, length => 4, protocol => 0, ipc => (others => False), reserved => 0);
+      Msg : Message := NULL_MESSAGE;
+      Returned : MessageTag;
+   begin
+      if Handle = null or else Bytes = null then return 4; end if;
+      Handle.all := 0;
+      Bytes.all := 0;
+      if Slot > 2 or else (Secret_Lo = 0 and then Secret_Hi = 0) then return 2; end if;
+      if not Native_GPU_Calls.Present (Endpoint) then return 4; end if;
+      Msg.tag := Import_Tag;
+      Msg.words := [1, Unsigned_64 (Slot), Secret_Lo, Secret_Hi];
+      Returned := Native_GPU_Calls.Call (Native_GPU_Calls.Target_Of (Endpoint), Msg);
+      if Returned /= Import_Tag or else Msg.tag /= Import_Tag
+        or else Msg.words (0) > 3 or else Msg.words (1) /= 1
+      then
+         return 4;
+      end if;
+      if Msg.words (0) /= 0 then
+         return Unsigned_32 (Msg.words (0));
+      end if;
+      if Msg.words (2) = 0 or else Msg.words (2) > Unsigned_64 (Unsigned_32'Last)
+        or else Msg.words (3) = 0 or else Msg.words (3) mod 4096 /= 0
+      then
+         return 4;
+      end if;
+      Handle.all := Unsigned_32 (Msg.words (2));
+      Bytes.all := Msg.words (3);
+      return 0;
+   end Import_Scanout;
 end Native_GPU_Buffers;

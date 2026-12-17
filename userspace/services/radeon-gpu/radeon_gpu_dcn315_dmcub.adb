@@ -87,23 +87,39 @@ package body Radeon_GPU_DCN315_DMCUB with SPARK_Mode is
       FRL_Mode     : Boolean;
       SymClk_10kHz : Unsigned_32 := 0;
       HPD_Sel      : Unsigned_8  := 1;
-      DIG_FE_Mask  : Unsigned_8  := 0) return DMUB_Cmd_Words
+      DIG_FE_Mask  : Unsigned_8  := 0;
+      HPO_Instance : Unsigned_8  := 0;
+      TxFFE_Level  : Unsigned_8  := 0) return DMUB_Cmd_Words
    is
       W         : DMUB_Cmd_Words := [others => 0];
       Mode_Byte : constant Unsigned_8 :=
-        (if FRL_Mode then ATOM_Mode_HDMI_FRL else ATOM_Mode_HDMI_TMDS);
+        (if Action = ATOM_TX_Action_Setup_VSEMPH then
+           TxFFE_Level
+         elsif FRL_Mode then
+           ATOM_Mode_HDMI_FRL
+         else
+           ATOM_Mode_HDMI_TMDS);
+      FRL_Char_kHz : constant Unsigned_32 :=
+        (case Link_Gbps is
+            when 3      => 166_667,
+            when 6      => 333_333,
+            when 8      => 444_444,
+            when 10     => 555_555,
+            when 12     => 666_667,
+            when others => (Unsigned_32 (Link_Gbps) * 1_000_000) / 18);
       Sym_Word  : constant Unsigned_32 :=
-        (if FRL_Mode then
-           (if Link_Gbps <= 4 then Unsigned_32 (Link_Gbps) * 1_000_000_000
-            else Unsigned_32 (Link_Gbps) * 100_000) -- bounded 32-bit for FRL char/10kHz
-         elsif SymClk_10kHz > 0 then
+        (if SymClk_10kHz > 0 then
            SymClk_10kHz
+         elsif FRL_Mode then
+           --  Linux dcn30_hpo_frl_link_encoder.c + command_table2.c:369:
+           --  symclk_10khz = char_clock_khz / 10 (55_555 for FRL5, 66_666 for FRL6).
+           FRL_Char_kHz / 10
          else
            Unsigned_32 (Link_Gbps) * 100_000);
    begin
       --  dmub_rb_cmd_dig1_transmitter_control (dmub_dig_transmitter_control_data_v1_7, 60B payload)
       W (0) := Encode_DMUB_Header (DMUB_CMD_VBIOS, DMUB_VBIOS_DIG1_TRANSMITTER_CNTL, 60);
-      --  phyid | action<<8 | digmode<<16 | lanenum<<24
+      --  phyid | action<<8 | digmode/txffe<<16 | lanenum<<24
       W (1) := Unsigned_32 (Transmitter)
         or Shift_Left (Unsigned_32 (Action), 8)
         or Shift_Left (Unsigned_32 (Mode_Byte), 16)
@@ -112,7 +128,8 @@ package body Radeon_GPU_DCN315_DMCUB with SPARK_Mode is
       --  hpdsel | digfe_sel<<8 | connobj_id<<16 | HPO_instance<<24
       W (3) := Unsigned_32 (HPD_Sel)
         or Shift_Left (Unsigned_32 (DIG_FE_Mask), 8)
-        or Shift_Left (Unsigned_32 (ATOM_Conn_Obj_HDMI_Type_A), 16);
+        or Shift_Left (Unsigned_32 (ATOM_Conn_Obj_HDMI_Type_A), 16)
+        or Shift_Left (Unsigned_32 (HPO_Instance), 24);
       return W;
    end Build_DIG_Transmitter_Cmd;
 
@@ -187,6 +204,26 @@ package body Radeon_GPU_DCN315_DMCUB with SPARK_Mode is
       return W;
    end Encode_HDMI_FRL_Enc_Config;
 
+   function Compute_FRL_Borrow_Mode
+     (PixClk_kHz : Unsigned_32;
+      Rate       : Cat.FRL_Rate) return Unsigned_32
+   is
+      Lanes        : constant Unsigned_64 := (if Rate >= 3 then 4 else 3);
+      Char_kHz     : constant Unsigned_64 := Unsigned_64 (FRL_Char_Clock_kHz (Rate));
+      --  Effective FRL character capacity after ~2.2% max overhead (978/1000).
+      --  Uncompressed 8bpc RGB needs 1.5 FRL characters per pixel (= 3/2 * PixClk_kHz).
+      --  t_active_ref >= t_active_min  <=>  Lanes * Char_kHz * 978 / 1000 >= 3 * PixClk_kHz / 2
+      --  <=>  2 * Lanes * Char_kHz * 978 >= 3000 * PixClk_kHz.
+      Cap_Scaled   : constant Unsigned_64 := 2 * Lanes * Char_kHz * 978;
+      Req_Scaled   : constant Unsigned_64 := 3_000 * Unsigned_64 (PixClk_kHz);
+   begin
+      if Cap_Scaled >= Req_Scaled then
+         return 0; -- FRL_BORROW_MODE_NONE
+      else
+         return 1; -- FRL_BORROW_MODE_FROM_BLANK
+      end if;
+   end Compute_FRL_Borrow_Mode;
+
    function Build_HPO_FRL_Plan
      (Rate : Cat.FRL_Rate;
       Pipe : Regs.Pipe_Index) return HPO_FRL_Link_Plan
@@ -211,8 +248,7 @@ package body Radeon_GPU_DCN315_DMCUB with SPARK_Mode is
          when 6 => Gbps := 12;
       end case;
 
-      --  18-bit FRL character clock in kHz = (Gbps * 1_000_000) / 18.
-      Char_kHz := (Unsigned_32 (Gbps) * 1_000_000) / 18;
+      Char_kHz := FRL_Char_Clock_kHz (Rate);
 
       Plan :=
         (Valid             => True,
@@ -224,9 +260,10 @@ package body Radeon_GPU_DCN315_DMCUB with SPARK_Mode is
          HPO_Top_HW_Reg    => HPO_IO_Enable_Bit,
          Stream_Mux_Reg    => Unsigned_32 (Pipe),
          Link_Enc_Control  => HDMI_Link_Enc_Enable_Bit,
+         --  Initial training config: LTP5..LTP8 = HW codes 4..7 (req - 1).
          FRL_Train_Config  =>
            Encode_HDMI_FRL_Enc_Config (Four_Lanes, Training_En => True,
-                                       LTP0 => 5, LTP1 => 6, LTP2 => 7, LTP3 => 8),
+                                       LTP0 => 4, LTP1 => 5, LTP2 => 6, LTP3 => 7),
          FRL_Active_Config =>
            Encode_HDMI_FRL_Enc_Config (Four_Lanes, Training_En => False));
       return Plan;
