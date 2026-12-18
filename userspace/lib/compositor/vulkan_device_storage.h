@@ -16,6 +16,10 @@ struct cubit_vulkan_device_targets {
 void *cubit_vulkan_device_context_request(const struct cubit_mesa_service_device *);
 uint32_t cubit_vulkan_device_targets_prepare(uint32_t width, uint32_t height,
                                            struct cubit_vulkan_device_targets *out);
+uint32_t cubit_vulkan_device_targets_prepare_scanout(uint32_t width, uint32_t height,
+                                                   uint32_t pitch,
+                                                   uint64_t secret_lo, uint64_t secret_hi,
+                                                   struct cubit_vulkan_device_targets *out);
 /* Only the SPARK context-child owner may invoke these. Creation returns
  * 0 live, 1 known-clean rejection, 2 repeated/uncertain. Close requires all
  * source tickets and GPU work retired, and returns 0 only on confirmed release. */

@@ -2,7 +2,7 @@
 #define CUBIT_VULKAN_UPLOAD_BUFFER_H
 #include <vulkan/vulkan.h>
 #include <stdint.h>
-#define CUBIT_VULKAN_UPLOAD_MAX_BYTES (16u*1024u*1024u)
+#define CUBIT_VULKAN_UPLOAD_MAX_BYTES (64u*1024u*1024u)
 /* Private, serialized record on an already-admitted matching device. No external
  * import/export. Charge actual requirements before Bind. A mapped producer may
  * write only Capacity bytes and only before submission/after known completion.

@@ -9,4 +9,10 @@ package Vulkan_Device_Targets_FFI with SPARK_Mode is
       Description : out System.Address; Requests : out Vulkan_Frame.Targets;
       Allowed_Types : out Interfaces.Unsigned_32)
      with Global => null;
+   procedure Prepare_Scanout
+     (Width, Height, Pitch : Interfaces.Unsigned_32;
+      Secret_Lo, Secret_Hi : Interfaces.Unsigned_64;
+      Description : out System.Address; Requests : out Vulkan_Frame.Targets;
+      Allowed_Types : out Interfaces.Unsigned_32)
+     with Global => null;
 end Vulkan_Device_Targets_FFI;

@@ -67,8 +67,7 @@ for adaptation in device-platform.patch device-topology.patch device-build.patch
   native-build-id.patch native-device-trace.patch native-state-table.patch; do
   patch --batch --fuzz=0 -d "$destination" -p1 < "$root/tests/mesa-anv/$adaptation"
 done
-# Keep the upstream adaptation reproducible from our owned transport sources.
-# These compile into ANV, but do not select or advertise a usable backend.
+# Copy owned CuBit ANV transport sources.
 for transport in cubit_handles.h anv_cubit_memory.c anv_cubit_memory.h anv_cubit_sync.c anv_cubit_sync.h \
   anv_cubit_sync_types.c anv_backend_sync.h anv_cubit_physical.c anv_cubit_physical.h \
   native_gpu_mapping.c native_gpu_mapping.h native_gpu_buffers.h native_gpu_memory.h native_gpu_query.h \
@@ -78,4 +77,31 @@ for transport in cubit_handles.h anv_cubit_memory.c anv_cubit_memory.h anv_cubit
   cubit-topology.c cubit-topology.h cubit-adln-devices.h cubit-memory-info.c cubit-memory-info.h; do
   cp "$root/userspace/mesa/anv/$transport" "$destination/src/intel/vulkan/$transport"
 done
-echo "Prepared complete CuBit ANV source: $destination (native backend still incomplete)"
+
+# Apply CuBit RADV (AMD ACO) adaptation and copy native RADV winsys sources.
+chmod u+w "$destination" "$destination/meson.build" \
+  "$destination/src/amd/common" \
+  "$destination/src/amd/common/meson.build" \
+  "$destination/src/amd/common/ac_surface.c" \
+  "$destination/src/amd/common/ac_drm_fourcc.h" \
+  "$destination/src/amd/common/ac_gpu_info.c" \
+  "$destination/src/amd/common/ac_linux_drm.h" \
+  "$destination/src/amd/common/ac_debug.c" \
+  "$destination/src/amd/vulkan" \
+  "$destination/src/amd/vulkan/meson.build" \
+  "$destination/src/amd/vulkan/radv_instance.h" \
+  "$destination/src/amd/vulkan/radv_physical_device.h" \
+  "$destination/src/amd/vulkan/radv_physical_device.c" \
+  "$destination/src/amd/vulkan/radv_device.c" \
+  "$destination/src/amd/vulkan/tools" \
+  "$destination/src/amd/vulkan/tools/radv_rmv.c" \
+  "$destination/src/amd/vulkan/tools/radv_debug_hang.c"
+patch --batch --fuzz=0 -d "$destination" -p1 < "$root/tests/mesa-anv/cubit-radv.patch"
+for radv_src in radv_cubit_winsys.c radv_cubit_winsys.h; do
+  cp "$root/userspace/mesa/radv/$radv_src" "$destination/src/amd/vulkan/$radv_src"
+done
+for shared_hdr in cubit_handles.h native_gpu_buffers.h native_gpu_memory.h native_gpu_query.h \
+  native_gpu_queue.h native_gpu_timeline.h; do
+  cp "$root/userspace/mesa/anv/$shared_hdr" "$destination/src/amd/vulkan/$shared_hdr"
+done
+echo "Prepared complete CuBit ANV + RADV source: $destination"

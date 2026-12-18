@@ -22,6 +22,10 @@ package body Compositor_Damage with SPARK_Mode is
       for I in 1 .. Frame.Used loop
          Add (Pending, Frame.Region (I));
          pragma Loop_Invariant (Valid (Pending) and Valid (Frame) and Frame = Frame'Loop_Entry);
+         pragma Loop_Invariant (Count (Pending) > 0);
+         pragma Loop_Invariant
+           (if Count (Old_Pending) = 0 then Contains (Bounds (Frame), Bounds (Pending))
+            else Contains (Envelope (Bounds (Old_Pending), Bounds (Frame)), Bounds (Pending)));
          pragma Loop_Invariant
            (for all J in 1 .. Count (Old_Pending) => Covers (Pending, Item (Old_Pending, J)));
          pragma Loop_Invariant

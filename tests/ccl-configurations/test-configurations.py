@@ -517,28 +517,12 @@ class Configurations(unittest.TestCase):
         self.reject(policy.replace('(launch per-device) (approve-device))',
                                    '(launch per-device) (approve-device) (restart on-failure))'),
                     'INVALID_LAUNCH_MODE')
-        # (replace CONTRACT): the restart contract, a per-service exception
-        # in the trusted plan; procmgr's own entries only; once
-        # (CuBit.Service_Replacement).
-        for contract in ("transparent", "graceful"):
-            replace = policy.replace('(start "logstore.svc")',
-                                     '(start "logstore.svc" (replace %s))' % contract)
-            result = self.compile(replace)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(result.stdout.startswith('logstore.svc replace=%s\n' % contract), result.stdout)
-            self.assertEqual(self.compile(policy.replace(
-                '(start "logstore.svc")',
-                '(start "logstore.svc" (replace reboot))')).stdout, result.stdout.replace(
-                    ' replace=%s' % contract, ''))
-        for bad, diagnostic in [
-                ('(replace staged)', 'INVALID_LAUNCH_MODE'),
-                ('(replace graceful) (replace reboot)', 'DUPLICATE_FIELD')]:
-            with self.subTest(bad=bad):
+        # (replace ...) is retired: every startup-plan service is
+        # live-replaceable by default without an opt-in schema clause.
+        for clause in ('(replace transparent)', '(replace graceful)', '(replace reboot)', '(replace staged)'):
+            with self.subTest(clause=clause):
                 self.reject(policy.replace('(start "logstore.svc")',
-                                           '(start "logstore.svc" ' + bad + ')'), diagnostic)
-        self.reject(policy.replace('(launch per-device) (approve-device))',
-                                   '(launch per-device) (approve-device) (replace transparent))'),
-                    'INVALID_LAUNCH_MODE')
+                                           '(start "logstore.svc" ' + clause + ')'), 'UNKNOWN_DECLARATION')
         twice = policy.replace('(start "logstore.svc")',
                                '(start "logstore.svc") (start "logstore.svc")')
         self.reject(twice, 'INVALID_DEPENDENCY')

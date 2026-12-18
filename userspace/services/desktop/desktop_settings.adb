@@ -663,7 +663,7 @@ package body Desktop_Settings is
       when Center => "Center", when Apply => "Apply", when Revert => "Revert",
       when Make_Primary => "Make primary",
       when Scale_Down => "-", when Scale_Up => "+", when Scale_Auto => "Auto",
-      when Keep_Mode => "Keep", when Revert_Mode => "Revert",
+      when Keep_Mode => "Keep these settings", when Revert_Mode => "Revert",
       when Profile_Efficiency => "Efficiency",
       when Profile_Balanced => "Balanced",
       when Profile_Performance => "Performance",
@@ -772,13 +772,13 @@ package body Desktop_Settings is
             end;
          when Monitor =>
             if View.Trial_Open then
-               return "Keep this display mode? It reverts in " & Img (View.Trial_Seconds) &
+               return "Keep these settings? Reverting in " & Img (View.Trial_Seconds) &
                  (if View.Trial_Seconds = 1 then " second." else " seconds.");
             end if;
             return (case View.Monitor_Status is
                       when Mode_Ready =>
                         (if View.Monitor_View.Modes = null then "This output lists no modes"
-                         else "Choose a mode and Apply; refused modes show why"),
+                         else "Choose a mode and Try (reverts in 10s unless kept); refused modes show why"),
                       when Mode_Switching => "Switching the display mode...",
                       when Mode_Refused => "The display driver refused that mode",
                       when Mode_Kept =>
@@ -852,12 +852,14 @@ package body Desktop_Settings is
    --  The status line with the page's two action buttons right of it, anchored
    --  inside a grounded footer strip separated from the page sections.
    procedure Add_Actions (T : in out Layout_Tree; View : State; First, Second : Control) is
+      First_Label : constant String :=
+        (if View.Current_Page = Monitor and then First = Apply then "Try" else Label (First));
    begin
       B.Begin_Column (T, Id (Footer_Part), Spacing => M.Space_S, Margin => 0, Width_Growth => B.Fill);
       B.Add_Gap (T, M.Space_XS);
       B.Begin_Row (T);
       B.Add_Wrapping_Label (T, Status_Text (View), B.Muted_Text);
-      B.Add_Button (T, Label (First), Id (First));
+      B.Add_Button (T, First_Label, Id (First));
       B.Add_Button (T, Label (Second), Id (Second));
       B.End_Box (T);
       B.End_Box (T);
@@ -2859,9 +2861,16 @@ package body Desktop_Settings is
       Apply_Requested : out Boolean) is
    begin
       Apply_Requested := False;
-      if Pressed = Keys.Escape and then View.Dragging then
+      if Pressed = Keys.Escape and then View.Current_Page = Monitor and then View.Trial_Open then
+         View.Answer := Revert_Response;
+      elsif Pressed = Keys.Escape and then View.Dragging then
          View.Pending_Layout := View.Drag_Original;
          View.Dragging := False;
+      elsif View.Current_Page = Monitor and then View.Trial_Open
+        and then View.Focused in Keep_Mode .. Revert_Mode
+        and then Pressed in Keys.Left | Keys.Right
+      then
+         View.Focused := (if Pressed = Keys.Left then Keep_Mode else Revert_Mode);
       elsif View.Focused in Tab_Control and then Pressed in Keys.Up | Keys.Down then
          View.Focused :=
            (if Pressed = Keys.Up

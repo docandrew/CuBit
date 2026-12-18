@@ -45,6 +45,16 @@ package USB_Configurations with SPARK_Mode => On is
       Number : Unsigned_8 := 0;
       Input, Output : Endpoint;
    end record;
+   --  Non-boot HID interface (bInterfaceClass = 0x03, subclass 0, protocol 0)
+   --  carrying an Interrupt IN endpoint (1..64 bytes) and optional HID
+   --  descriptor wDescriptorLength. Classified at runtime as HID Power Device
+   --  only when its HID Report Descriptor declares Usage Page 0x84 or 0x85.
+   type HID_Raw_Interface is record
+      Present           : Boolean := False;
+      Number            : Unsigned_8 := 0;
+      Report_Desc_Bytes : Natural range 0 .. Maximum_Descriptor_Bytes := 0;
+      Input             : Endpoint;
+   end record;
    --  USB Audio Class MIDIStreaming interface (bInterfaceClass = 0x01,
    --  subclass = 0x03), or a known vendor-specific USB-MIDI 1.0 quirk
    --  (e.g. Roland Juno-G 0582:00A6): Bulk/Interrupt IN and/or OUT.
@@ -82,6 +92,7 @@ package USB_Configurations with SPARK_Mode => On is
       Storage : Storage_Interface;
       CCID : CCID_Interface;
       FIDO : FIDO_Interface;
+      HID_Raw : HID_Raw_Interface;
       MIDI : MIDI_Interface;
       Audio : Audio_Interface;
    end record;
@@ -95,4 +106,7 @@ package USB_Configurations with SPARK_Mode => On is
    --  True when a HID Report Descriptor declares Usage Page 0xF1D0 (FIDO
    --  Alliance CTAPHID: global item 0x06 0xD0 0xF1).
    function Is_FIDO_Report_Descriptor (Data : Bytes) return Boolean;
+   --  True when a HID Report Descriptor declares Usage Page 0x84 (Power Device)
+   --  or 0x85 (Battery System): global item 0x05 0x84/0x85 or 0x06 0x84/0x85 0x00.
+   function Is_HID_Power_Report_Descriptor (Data : Bytes) return Boolean;
 end USB_Configurations;

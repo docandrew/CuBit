@@ -5,7 +5,7 @@ generations (LIVE-002), as the laptop's live and installed plans allow.
 
 Usage: desktop_live_replace.py SERIAL_LOG QMP_SOCKET TIMEOUT_SECONDS PORT DESKTOP_SVC TIMESYNC_SVC BOOT_DIR
 
-The guest runs desktop.svc with (restart on-failure) (replace graceful)
+The guest runs desktop.svc with (restart on-failure)
 (tests/desktop-live-replace/init.ccl). Like a LAN host this pairs with the
 code on the guest's console and, with tools/cubit-remote:
   - puts programs made from the built desktop.svc into the workspace:
@@ -13,7 +13,6 @@ code on the guest's console and, with tools/cubit-remote:
                          stamp, so another content address)
       desktop-crash.svc  its entry instruction ud2: it faults at once
   - the person turns "Allow app replacement" on (a click);
-  - no stop grace: refused (a graceful entry needs one);
   - desktop-good: Stop sent; Desktop hands its output leases and buffers
     back to Display and exits 0; procmgr starts desktop-good from the
     storehouse as the same entry; it registers and presents a frame again
@@ -22,7 +21,7 @@ code on the guest's console and, with tools/cubit-remote:
     desktop-good runs again and presents again;
   - system rollback until the image's generation (0) is current; the
     image's desktop presents again.
-  - timesync (replace transparent): timesync-good activated; the running
+  - timesync: timesync-good activated; the running
     timesync read Stop and exited 0 (procmgr did not have to end it); then
     rolled back to the image's program the same way.
 Then, over the whole run: every Desktop that exited on its own exited 0,
@@ -255,7 +254,8 @@ def fixtures(work):
                        ("desktop-crash.svc", sign_bytes(bytes(crash)))):
         path = os.path.join(work, name)
         Path(path).write_bytes(data)
-        paths[name] = (path, hashlib.sha256(data).hexdigest())
+        maybe_sign(path)
+        paths[name] = (path, hashlib.sha256(Path(path).read_bytes()).hexdigest())
     return paths
 
 
@@ -409,10 +409,6 @@ def main():
     # An app swapped on a fresh boot (the image's Desktop).
     replace_apps(host, "fresh boot")
 
-    report = activate(host, "desktop/desktop-good.svc", grace=0)
-    check(report["refused"] == "Refused" and report["detail"] == 1 and report["current"] == 0,
-          "desktop.svc is (replace graceful): an activation with no stop grace is refused")
-
     # Ready: Stop obeyed, the display handed back, exit 0; the new program
     # takes the display and presents.
     started = time.monotonic()
@@ -431,6 +427,20 @@ def main():
     check(wait_for_serial(b"procmgr: switch desktop.svc switched; it runs " + good_program),
           "procmgr runs desktop from the storehouse by content address")
     check(wait_for_serial(PRESENTED, 30, presented), "the new Desktop presents: the display came back")
+    check(wait_for_serial(b"shell=preserved", 10),
+          "HOTSWAP-001.4: new Desktop adopted SHA-384 capsule with deskbar shell preserved")
+    check(wait_for_serial(b"desktop: reattached surface", 15),
+          "HOTSWAP-001.4: running CuBit.UI app automatically reconnected and reattached to its preserved window")
+    monitor = Monitor()
+    try:
+        panel_marker = b"desktop: status panel open at "
+        before_panels = serial_bytes().count(panel_marker)
+        monitor.hmp("sendkey meta_l-n")
+        check(wait_for_serial(panel_marker, 10, before_panels + 1),
+              "HOTSWAP-001.4: input driver reconnected and deskbar status panel responds after live Desktop swap")
+        monitor.hmp("sendkey esc")
+    finally:
+        monitor.close()
     # An app swapped once the Desktop itself was replaced live (procmgr
     # keeps the switch's state; the new Desktop reads it).
     replace_apps(host, "after the live Desktop replace")
@@ -463,7 +473,7 @@ def main():
     check(wait_for_serial(PRESENTED, 30, presented), "the image's Desktop presents again")
     time.sleep(2)
 
-    # timesync (replace transparent): Stop read between polls, exit 0.
+    # timesync: Stop read between polls, exit 0.
     timesync_exits = serial_bytes().count(b"timesync: stop requested; exiting")
     report = activate(host, "desktop/timesync-good.svc", service="timesync.svc")
     check(report["refused"] is None and report["result_name"] == "Activated"

@@ -77,8 +77,9 @@ is
     FILEPATH_MAX_LENGTH : constant := 4096;
 
     -- Per-CPU idle processes use PIDs 1..MAX_SMP_CPUS (reserved range).
-    -- CPU 0 = PID 1, CPU 1 = PID 2, etc.
-    MAX_SMP_CPUS : constant := 8;
+    -- CPU 0 = PID 1, CPU 1 = PID 2, etc. Bounded by
+    -- CPU_Times_Publication.Maximum_Processors (63).
+    MAX_SMP_CPUS : constant := 32;
     IDLE_PID_BASE : constant := 1;
 
     -- Process IDs for CuBit services (above idle PID range)

@@ -54,7 +54,7 @@ begin
    Check (SR.Authorize (Good).Admitted, "authorize: every fact allows it");
    Check (Refused ((Good with delta Entry_Known => False), SR.Unknown_Service), "authorize: an unknown entry");
    Check (Refused ((Good with delta Entry_Replaceable => False), SR.Not_Replaceable),
-          "authorize: an entry whose restart contract is reboot");
+          "authorize: an entry not live-switchable by procmgr (e.g. Per_Device)");
    Check (Refused ((Good with delta Requester_Stages => False), SR.Not_Granted),
           "authorize: a requester that does not stage the program");
    Check (Refused ((Good with delta Switch_On => False), SR.Switch_Off),
@@ -89,7 +89,7 @@ begin
    --  The machine
    ---------------------------------------------------------------------------
    --  Healthy switch, the old instance ended at once (grace 0).
-   SS.Begin_Switch (S, Old_Pid, False, 0, Health, T0, Next);
+   SS.Begin_Switch (S, Old_Pid, 0, Health, T0, Next);
    Check (S.State = SS.Ending_Old and then Next = SS.End_Old, "switch: grace 0 ends the old instance at once");
    SS.Exited (S, 16#999#, True, Next);
    Check (Next = SS.Nothing and then S.State = SS.Ending_Old, "switch: another process's exit is ignored");
@@ -106,20 +106,18 @@ begin
    SS.Answered (S);
    Check (not SS.Active (S), "switch: idle after the answer");
 
-   --  With a grace: Stop first, ended at the grace deadline.
-   SS.Begin_Switch (S, Old_Pid, False, Grace, Health, T0, Next);
-   Check (S.State = SS.Stopping_Old and then Next = SS.Ask_Stop, "switch: a grace asks Stop first");
-   SS.Tick (S, T0 + Grace - 1, False, Next);
-   Check (Next = SS.Nothing, "switch: before the grace deadline nothing happens");
-   SS.Tick (S, T0 + Grace, False, Next);
-   Check (S.State = SS.Ending_Old and then Next = SS.End_Old, "switch: at the grace deadline it is ended");
-   SS.Tick (S, T0 + Grace + SR.End_Deadline_Ms, False, Next);
+   --  Grace 0, stuck old instance: Stop_Failed at End_Deadline_Ms.
+   SS.Begin_Switch (S, Old_Pid, 0, Health, T0, Next);
+   Check (S.State = SS.Ending_Old and then Next = SS.End_Old, "switch: grace 0 enters Ending_Old");
+   SS.Tick (S, T0 + SR.End_Deadline_Ms - 1, False, Next);
+   Check (Next = SS.Nothing, "switch: before End_Deadline_Ms nothing happens");
+   SS.Tick (S, T0 + SR.End_Deadline_Ms, False, Next);
    Check (S.State = SS.Finished and then Next = SS.Answer and then S.Result = SR.Stop_Failed,
-          "switch: an instance that never ends: Stop_Failed, nothing started");
+          "switch: an ended instance that never disappears: Stop_Failed, nothing started");
    SS.Answered (S);
 
    --  The program ends inside its window: rolled back.
-   SS.Begin_Switch (S, Old_Pid, False, 0, Health, T0, Next);
+   SS.Begin_Switch (S, Old_Pid, 0, Health, T0, Next);
    SS.Exited (S, Old_Pid, True, Next);
    SS.Started (S, New_Pid, True, T0, Next);
    SS.Exited (S, New_Pid, True, Next);
@@ -131,7 +129,7 @@ begin
    SS.Answered (S);
 
    --  The program never registers: ended at the window's end, rolled back.
-   SS.Begin_Switch (S, Old_Pid, False, 0, Health, T0, Next);
+   SS.Begin_Switch (S, Old_Pid, 0, Health, T0, Next);
    SS.Exited (S, Old_Pid, True, Next);
    SS.Started (S, New_Pid, True, T0, Next);
    SS.Tick (S, T0 + Health, False, Next);
@@ -145,7 +143,7 @@ begin
    SS.Answered (S);
 
    --  A role-less program: alive at the end suffices.
-   SS.Begin_Switch (S, SS.No_Process, False, 0, Health, T0, Next);
+   SS.Begin_Switch (S, SS.No_Process, 0, Health, T0, Next);
    Check (S.State = SS.Starting and then Next = SS.Start_Program, "switch: nothing running, start at once");
    SS.Started (S, New_Pid, False, T0, Next);
    SS.Tick (S, T0 + Health, False, Next);
@@ -153,7 +151,7 @@ begin
    SS.Answered (S);
 
    --  The program does not start.
-   SS.Begin_Switch (S, Old_Pid, False, 0, Health, T0, Next);
+   SS.Begin_Switch (S, Old_Pid, 0, Health, T0, Next);
    SS.Exited (S, Old_Pid, True, Next);
    SS.Started (S, SS.No_Process, True, T0, Next);
    Check (S.State = SS.Restoring and then Next = SS.Start_Previous and then S.Failure = SR.Start_Refused,
@@ -163,7 +161,7 @@ begin
    SS.Answered (S);
 
    --  A stuck new instance.
-   SS.Begin_Switch (S, Old_Pid, False, 0, Health, T0, Next);
+   SS.Begin_Switch (S, Old_Pid, 0, Health, T0, Next);
    SS.Exited (S, Old_Pid, True, Next);
    SS.Started (S, New_Pid, True, T0, Next);
    SS.Tick (S, T0 + Health, False, Next);
@@ -172,20 +170,22 @@ begin
           "rollback: a failed program that does not end: Rollback_Failed, answered");
    SS.Answered (S);
 
-   --  Graceful contract: an instance that quiesces (exits 0) in its grace.
-   SS.Begin_Switch (S, Old_Pid, True, Grace, Health, T0, Next);
+   --  Graceful stop (Grace > 0): an instance that quiesces (exits 0) in its grace.
+   SS.Begin_Switch (S, Old_Pid, Grace, Health, T0, Next);
    Check (S.State = SS.Stopping_Old and then Next = SS.Ask_Stop, "graceful: Stop first");
+   SS.Tick (S, T0 + Grace - 1, False, Next);
+   Check (Next = SS.Nothing, "graceful: before the grace deadline nothing happens");
    SS.Exited (S, Old_Pid, True, Next);
    Check (S.State = SS.Starting and then Next = SS.Start_Program, "graceful: exited cleanly, start");
    S := (others => <>);
    --  One that does not quiesce in time is never ended: it keeps running.
-   SS.Begin_Switch (S, Old_Pid, True, Grace, Health, T0, Next);
+   SS.Begin_Switch (S, Old_Pid, Grace, Health, T0, Next);
    SS.Tick (S, T0 + Grace, False, Next);
    Check (S.State = SS.Finished and then Next = SS.Answer and then S.Result = SR.Stop_Failed,
           "graceful: no clean exit in the grace: refused, never ended, nothing starts");
    SS.Answered (S);
    --  One that exits failing: the program before is started, not the new one.
-   SS.Begin_Switch (S, Old_Pid, True, Grace, Health, T0, Next);
+   SS.Begin_Switch (S, Old_Pid, Grace, Health, T0, Next);
    SS.Exited (S, Old_Pid, False, Next);
    Check (S.State = SS.Restoring and then Next = SS.Start_Previous and then S.Old_Unclean,
           "graceful: an unclean exit does not start the new program");
@@ -194,7 +194,7 @@ begin
           "graceful: the program before runs again: Stop_Failed");
    SS.Answered (S);
    --  A new instance that fails its window is asked to Stop first.
-   SS.Begin_Switch (S, Old_Pid, True, Grace, Health, T0, Next);
+   SS.Begin_Switch (S, Old_Pid, Grace, Health, T0, Next);
    SS.Exited (S, Old_Pid, True, Next);
    SS.Started (S, New_Pid, True, T0, Next);
    SS.Tick (S, T0 + Health, False, Next);
@@ -206,10 +206,10 @@ begin
    SS.Started (S, Back_Pid, True, T0, Next);
    Check (S.Result = SR.Rolled_Back, "graceful: rolled back");
    SS.Answered (S);
-   --  Transparent: an unclean exit of the old one is fine (it was ended).
-   SS.Begin_Switch (S, Old_Pid, False, 0, Health, T0, Next);
+   --  Grace = 0: an unclean exit of the old one is fine (it was ended).
+   SS.Begin_Switch (S, Old_Pid, 0, Health, T0, Next);
    SS.Exited (S, Old_Pid, False, Next);
-   Check (S.State = SS.Starting, "transparent: an ended instance makes way");
+   Check (S.State = SS.Starting, "immediate: an ended instance makes way");
    S := (others => <>);
 
    ---------------------------------------------------------------------------
@@ -294,7 +294,7 @@ begin
       function Staged (F : SR.Authority_Facts) return Boolean is (SR.Authorize_For_Boot (F).Admitted);
    begin
       Check (Staged ((Good with delta Entry_Replaceable => False)),
-             "boot staging: a (replace reboot) entry's program is admitted for the next boot");
+             "boot staging: a non-live-switchable entry's program is admitted for the next boot");
       Check (Staged ((Good with delta In_Progress => True)),
              "boot staging: a switch in progress does not stop staging for the next boot");
       Check (not Staged ((Good with delta Switch_On => False))

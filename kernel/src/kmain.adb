@@ -477,6 +477,9 @@ begin
         if Time.Try_CPU_TSC then
             println ("BOOT-CLOCK: CPUID.15 TSC; PIT interrupts not required");
             showBootStage ("CPU-reported TSC frequency accepted; PIT bypassed");
+        elsif Time.Try_HPET_TSC then
+            println ("BOOT-CLOCK: HPET-calibrated TSC; PIT interrupts not required");
+            showBootStage ("HPET-calibrated TSC frequency accepted; PIT bypassed");
         else
         -- Enable PIT for now just so we have a clock to calibrate the APIC with.
         println("Setting up PIT and enabling timer interrupts", LT_BLUE, BLACK);

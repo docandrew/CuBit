@@ -36,8 +36,10 @@
     # PWR-004: the AC adapter's and batteries' cached samples, their
     # identities and the power-source watch, as any ACPI observer has them
     # (ACPI_Protocol.Observer_Tag).
-    (service "acpi" "acpi-observer")]
-  optional => ["logstore" "acpi" "acpi-observer"]
+    (service "acpi" "acpi-observer")
+    # USB HID Power Device (UPS) discovery via devmgr -> thin xhci.drv transport.
+    (service "device-manager" "devmgr")]
+  optional => ["logstore" "acpi" "acpi-observer" "devmgr"]
   scopes => [
     (config [File_Right.Read] "power.")]
   parameters => (Parameter_Signature.Declared "Power_Parameters"))

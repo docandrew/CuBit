@@ -32,6 +32,7 @@
   (file bootstrap "xhci" "xhci.drv")
   (file bootstrap "virtio-input" "virtio-input.drv")
   (file bootstrap "intel-gpu" "intel-gpu.drv")
+  (file bootstrap "radeon-gpu" "radeon-gpu.drv")
   (file bootstrap "ufs" "ufs.drv")
   (file bootstrap "config" "config.svc")
   (file bootstrap "netmgr" "netmgr.svc")

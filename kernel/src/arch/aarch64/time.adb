@@ -78,6 +78,11 @@ is
       return True;
    end Try_CPU_TSC;
 
+   function Try_HPET_TSC return Boolean with SPARK_Mode => Off is
+   begin
+      return False;
+   end Try_HPET_TSC;
+
    procedure bootCalibrationSleep (ms : in Unsigned_64)
      with SPARK_Mode => Off
    is

@@ -111,10 +111,10 @@ int main(void)
          bad == 0 ? CUBIT_NO_ENDPOINT : TEST_ENDPOINT(7),
          bad == 7 ? CUBIT_NO_ENDPOINT : TEST_ENDPOINT(12), bad == 1 ? 0 : 3,
          bad == 8 ? 0 : 15,
-         bad == 2 ? UINT64_MAX : bad == 12 ? 16*1024*1024 : 4096,
+         bad == 2 ? UINT64_MAX : bad == 12 ? 64*1024*1024 : 4096,
          bad == 3 ? 0 : bad == 9 ? 65536 : 4,
          bad == 4 ? 65536 : bad == 10 ? 0 : bad == 11 ? 65535 : 2,
-         bad == 5 ? 15 : bad == 6 ? UINT32_MAX : bad == 11 ? 512 : 16) == 5);
+         bad == 5 ? 15 : bad == 6 ? UINT32_MAX : bad == 11 ? 2048 : 16) == 5);
       /* Case 11 needs to exceed the mapped byte limit rather than only
        * checking height, which is independently legal at 65535. */
       assert(maps == before);

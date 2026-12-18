@@ -27,7 +27,7 @@ package body Desktop_Renderer_Report with SPARK_Mode is
          Stale => False);
    begin
       if Item.Full_Output then
-         return (Base with delta Path => GR.Hardware, Why => GR.None, Device => GR.To_Name ("intel-gpu"));
+         return (Base with delta Path => GR.Hardware, Why => GR.None, Device => GR.To_Name ("gpu"));
       elsif Item.CPU_Policy then
          return (Base with delta Why => GR.Policy, Detail => GR.Policy_Setting'Pos (GR.Composition_CPU));
       elsif Item.Abandoned then

@@ -1,0 +1,8 @@
+# igc.drv: Intel I225/I226 (2.5GbE) pure-Ada/SPARK wired Ethernet driver.
+# Zero firmware blobs required; attaches to netstack via CuBit.Net_Link.
+(Component name => "igc" kind => Kind.Driver
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/services/igc/spark"]
+    language => Ada_Language.Ada_2022
+    optimization => Optimization.Maximum
+    checks => Checks.Suppressed)))

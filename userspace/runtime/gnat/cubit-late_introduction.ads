@@ -46,6 +46,14 @@ package CuBit.Late_Introduction with Pure, SPARK_Mode is
    Await_Words   : constant := 1;
    Index_Word    : constant := 0;
 
+   --  HOTSWAP-001.4: Refresh a previously granted Desktop endpoint after
+   --  desktop.svc restarts or hot-swaps. procmgr checks the caller's launch
+   --  record (fail-closed: only processes granted DRIVER_DESKTOP at launch)
+   --  and replies Introduced with the live endpoint, or Withdrawn while
+   --  desktop.svc is mid-restart.
+   Refresh_Desktop_Request : constant Unsigned_32 := 16#0264#;
+   Refresh_Desktop_Words   : constant := 0;
+
    --  The answers. Introduced carries the endpoint.
    Introduced   : constant Unsigned_32 := 16#F000#;
    --  procmgr kept no decision for this caller and index.

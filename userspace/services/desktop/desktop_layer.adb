@@ -5,9 +5,11 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Client_Canvas_Geometry;
+with System.Storage_Elements;
 
 package body Desktop_Layer is
    package CCG renames Client_Canvas_Geometry;
+   use System.Storage_Elements;
    use type DG.UI_Scale, CSC.Content_Version;
 
    Bytes_Per_Pixel : constant := 4;
@@ -77,14 +79,46 @@ package body Desktop_Layer is
             others             => <>);
    end Begin_Draw;
 
+   function Content_Hash (Base : System.Address; Phys_W, Phys_H : Natural) return Unsigned_64 is
+      FNV_Offset : constant Unsigned_64 := 16#CBF2_9CE4_8422_2325#;
+      FNV_Prime  : constant Unsigned_64 := 16#0000_0100_0000_01B3#;
+      Pixels     : constant Natural := Phys_W * Phys_H;
+      Pairs      : constant Natural := Pixels / 2;
+      H          : Unsigned_64 :=
+        FNV_Offset xor (Shift_Left (Unsigned_64 (Phys_W), 32) or Unsigned_64 (Phys_H));
+   begin
+      if Pairs > 0 then
+         declare
+            type Word64_Array is array (0 .. Pairs - 1) of Unsigned_64;
+            Words : Word64_Array with Address => Base, Import;
+         begin
+            for W of Words loop
+               H := (H xor W) * FNV_Prime;
+            end loop;
+         end;
+      end if;
+      if Pixels mod 2 = 1 then
+         declare
+            Tail : Unsigned_32
+              with Address => Base + Storage_Offset (Pairs * 8), Import;
+         begin
+            H := (H xor Unsigned_64 (Tail)) * FNV_Prime;
+         end;
+      end if;
+      return H;
+   end Content_Hash;
+
    procedure Commit
      (L           : in out Layer;
       Key_Changed : out Boolean;
-      Old_Key     : out CSC.Source_Key)
+      Old_Key     : out CSC.Source_Key;
+      Changed     : out Boolean)
    is
+      Hash : Unsigned_64;
    begin
       Key_Changed := False;
       Old_Key := 0;
+      Changed := False;
       if not Ready (L) then
          return;
       end if;
@@ -107,7 +141,12 @@ package body Desktop_Layer is
          L.Bound_Log_H := L.Log_H;
          Key_Changed := True;
       end if;
-      L.Ver := L.Ver + 1;
+      Hash := Content_Hash (L.Store, L.Phys_W, L.Phys_H);
+      if Key_Changed or else L.Ver = CSC.No_Version or else Hash /= L.Last_Hash then
+         L.Last_Hash := Hash;
+         L.Ver := L.Ver + 1;
+         Changed := True;
+      end if;
    end Commit;
 
    procedure Release (L : in out Layer; Old_Key : out CSC.Source_Key) is
@@ -119,6 +158,8 @@ package body Desktop_Layer is
       end if;
       L.Store_Bytes := 0;
       L.ID := 0;
+      L.Ver := CSC.No_Version;
+      L.Last_Hash := 0;
       L.Log_W := 0;
       L.Log_H := 0;
       L.Phys_W := 0;

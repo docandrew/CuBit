@@ -68,14 +68,13 @@ by its SHA-256, a new generation pins the service (its startup-plan name,
 "acpi.svc") to it, and activating it makes procmgr stop the service and
 start the pinned program as the same startup entry; a program that ends
 or has not registered its service by the end of the health window is
-rolled back to the one before, and the current generation stays. The
-service's startup entry must declare a live restart contract, (replace
-transparent) or (replace graceful), and the person at
+rolled back to the one before, and the current generation stays. Every
+startup-plan service in CuBit is live-replaceable by default; the person at
 the device must turn on "Allow app replacement". Both deadlines are
-explicit (milliseconds): --health-ms and --stop-grace-ms (0: the service
-reads no Stop, so procmgr ends it at once). The generations live in the
-device's storehouse; on the live USB that is RAM, so a reboot returns to
-the image's programs.
+explicit (milliseconds): --health-ms and --stop-grace-ms (> 0: graceful
+stop via Stop control event; 0: procmgr ends it at once). The generations
+live in the device's storehouse; on the live USB that is RAM, so a reboot
+returns to the image's programs.
 
 system replace is the upload and the activation in one command: it puts
 LOCAL into the workspace as system/SERVICE and runs system activate on it.
@@ -208,15 +207,14 @@ PRODUCT_SUFFIX = ".app"
 # and Health_Failure (the detail byte).
 GENERATION_RESULTS = ["Activated", "Rolled_Back", "Refused", "Stop_Failed", "Rollback_Failed",
                       "Unchanged", "No_Previous", "Too_Many_Changes", "Pending_Boot"]
-# Pending_Boot: a (replace reboot) service's pin, admitted by procmgr and
+# Pending_Boot: a pin not switched live, admitted by procmgr and
 # made current; it runs from the next boot.
 GENERATION_DONE = (0, 5, 8)
 SWITCH_REFUSALS = {
     1: ("Malformed", "procmgr found the request malformed"),
     2: ("Grant_Unavailable", "procmgr could not read the request"),
     3: ("Unknown_Service", "no startup-plan entry runs that service"),
-    4: ("Not_Replaceable", "the service's restart contract is reboot (its startup entry says "
-                           "(replace reboot) or nothing): it is not switched live"),
+    4: ("Not_Replaceable", "the entry is not live-switchable by procmgr (e.g. a per-device driver)"),
     5: ("Not_Granted", "ccl-remote may not stage that program"),
     6: ("Switch_Off", "app replacement is off on the device: the person there turns on "
                       "Allow app replacement (Deskbar, Remote access)"),
@@ -945,7 +943,7 @@ def generation_image(report):
     elif name == "Unchanged":
         text = "generation %d current; nothing to switch" % report["current"]
     elif name == "Pending_Boot":
-        text = ("generation %d current; its restart contract is reboot, so it runs from the next boot"
+        text = ("generation %d current; staged for the next boot"
                 % report["current"])
     elif name == "Rolled_Back":
         text = ("generation %d failed: %s; rolled back, generation %d stays"

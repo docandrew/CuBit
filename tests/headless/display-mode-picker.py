@@ -23,7 +23,7 @@ from PIL import Image
 serial, monitor, out = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 out.mkdir(parents=True, exist_ok=True)
 # Desktop_Mode_Trial.Confirmation_Window, with room for the outputs to reopen.
-CONFIRMATION_SECONDS = 15
+CONFIRMATION_SECONDS = 10
 LAUNCH_WAIT = 3.0
 
 
@@ -100,7 +100,7 @@ shot("4-reverted")
 # list focused and the saved row (Auto) chosen: choose again.
 keys("end", "shift-tab", "shift-tab", "ret")
 wait_for(r"desktop: keep this display mode\?", count=2)
-keys("ret")  # Keep is focused when the question opens.
+keys("shift-tab", "ret")  # Revert is focused by default; Shift+Tab moves to Keep these settings.
 saved = wait_for(r"desktop: display mode (desktop\.display\.mode\.\S+) (.+) (saved|refused by Config)")
 print(f"display-mode-picker: {saved}", flush=True)
 time.sleep(2)

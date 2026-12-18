@@ -1,0 +1,20 @@
+# igc.drv's authority (docs/ccl-driver-manifests.md, docs/net-link.md).
+# devmgr binds it via generic PCI launch to an Intel I225/I226 2.5GbE
+# controller (8086:125B..125C, 8086:15F2..15F3) and provides BAR0 (128 KiB
+# MMIO registers), one MSI-X (or MSI) vector, a 512 KiB contiguous DMA region
+# for RX/TX rings and packet buffers, netstack's badged driver endpoint,
+# devmgr's readiness endpoint, and logstore.
+(Executable_Manifest
+  identity => "com.cubit.driver.igc"
+  version => "0.1.0"
+  drives => [
+    (Device_Match.PCI_IDs (PCI_IDs 0x8086 0x125B 0x125C))
+    (Device_Match.PCI_IDs (PCI_IDs 0x8086 0x15F2 0x15F3))]
+  requests => [
+    (device-memory "registers" 0 131072 Access.Read_Write)
+    (interrupt "device" Interrupt_Mode.MSI_X 1)
+    (dma "rings" 524288)
+    (service "network-stack" "netstack")
+    (service "device-manager" "device-manager")
+    (service "logstore" "logstore")]
+  optional => ["device" "logstore" "netstack"])

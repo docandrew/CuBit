@@ -84,6 +84,7 @@ package XHCI is
    function Has_MIDI return Boolean;
    function Has_Audio_In return Boolean;
    function Has_Audio_Out return Boolean;
+   function Has_HID_Power return Boolean;
 
    ---------------------------------------------------------------------------
    --  USB CCID Smart Card / Hardware Security Key (Slice C, Class 0x0B)
@@ -138,6 +139,43 @@ package XHCI is
      (MIDI_Pushed     : out Boolean;
       Audio_In_Pushed : out Boolean;
       Progressed      : out Boolean);
+
+   ---------------------------------------------------------------------------
+   --  USB HID Power Device Raw Transport (HID Class 0x03, Usage Page 0x84/0x85)
+   --  Thin transport only: zero HID Report Descriptor item parsing or UPS
+   --  policy inside xhci.drv. Served to System-only usb-ups.svc via
+   --  HID_Power_Service (USB_HID_Raw_Protocol.HID_Power_Badge).
+   ---------------------------------------------------------------------------
+   function HID_Power_Generation return Unsigned_64;
+   function HID_Power_Device_Info_Word return Unsigned_64;
+   function HID_Power_Report_Desc_Bytes return Natural;
+   function HID_Power_Has_Intr_In return Boolean;
+   function HID_Power_Busy return Boolean;
+   function HID_Power_Ctrl_Buffer return System.Address;
+   procedure Start_HID_Power_Get_Report_Desc
+     (Max_Length : Natural;
+      Accepted   : out Boolean);
+   procedure Start_HID_Power_Get_Report
+     (Report_Type : Unsigned_8;
+      Report_ID   : Unsigned_8;
+      Max_Length  : Natural;
+      Accepted    : out Boolean);
+   procedure Poll_HID_Power_Ctrl
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean);
+   procedure Release_HID_Power_Ctrl;
+   procedure Poll_HID_Power_Intr
+     (Intr_Arrived : out Boolean;
+      Gen_Changed  : out Boolean;
+      Progressed   : out Boolean);
+   procedure Take_HID_Power_Intr
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural;
+      Remaining  : out Natural;
+      Dropped    : out Unsigned_64);
 
    --  Boot: every mass-storage unit, the boot medium first (Probe_Optical:
    --  the first unit whose medium holds ISO 9660 at sector 16 is the

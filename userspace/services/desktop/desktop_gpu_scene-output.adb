@@ -20,6 +20,11 @@ package body Desktop_GPU_Scene.Output with SPARK_Mode is
          when R.Idle =>
             Complete_Output (Scene, Poll_Only, Capture_Accepted, Finished);
             if Finished /= Output_Complete then Result := Finished; return; end if;
+            if D.Zero_Copy_Scanout then
+               D.Retire_Zero_Copy_Ready (OK);
+               if OK then Result := Output_Complete; end if;
+               return;
+            end if;
             R.Begin_Region_Transfer (Copy, Writer, Target.Pixels,
               R.G.Pixel_Edge (Target.Width), R.G.Pixel_Edge (Target.Height),
               Natural (Bytes), Natural (Target.Pitch), Repair, OK);
@@ -30,7 +35,12 @@ package body Desktop_GPU_Scene.Output with SPARK_Mode is
                return;
             end if;
          when R.Transferring =>
-            if Poll_Only then R.Poll_Transfer (Copy, Writer); end if;
+            if Poll_Only then
+               R.Poll_Transfer (Copy, Writer);
+               if R.Current (Copy) = R.Copying then
+                  R.Advance (Copy, Writer, Byte_Budget, OK);
+               end if;
+            end if;
          when R.Copying =>
             if Poll_Only then R.Advance (Copy, Writer, Byte_Budget, OK); end if;
          when R.Complete | R.Repaint => null;

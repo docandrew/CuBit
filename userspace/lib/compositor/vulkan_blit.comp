@@ -1,0 +1,115 @@
+#version 450
+// Bit-exact 2D opaque compute blit (bypasses single-RB graphics fillrate cap
+// on 1-RB APUs like Granite Ridge while matching vulkan_affine.frag bit-for-bit).
+// Wave32-coalesced 32x8 tile (local_size_x=32 -> 128B full TCC cache lines,
+// 4 rows/thread with hoisted loads to hide DDR5 latency and align to SW_64KB_R_X).
+layout(local_size_x = 32, local_size_y = 2) in;
+layout(set = 0, binding = 0) uniform sampler2D source_image;
+layout(set = 1, binding = 0, rgba8) uniform writeonly image2D target_image;
+
+layout(push_constant) uniform Blit {
+    uint dst_x, dst_y, dst_w, dst_h;
+    int  u0, v0;
+    uint ud, vd;
+    uint reg_x, reg_y, reg_w, reg_h;
+} b;
+
+uint texel32(int base, uint denom_half, uint size, int centre) {
+    int num = 2 * base + centre;
+    if (num < 0) return 0u;
+    uint denom = 2u * denom_half;
+    uint unum = uint(num);
+    if (unum >= denom) return size - 1u;
+    uint prod = unum * size;
+    uint q = min(uint(float(prod) * (1.0 / float(denom))), size - 1u);
+    if (q * denom > prod) {
+        q -= 1u;
+    } else if (q + 1u < size && (q + 1u) * denom <= prod) {
+        q += 1u;
+    }
+    return q;
+}
+
+void main() {
+    uint lx = gl_GlobalInvocationID.x;
+    uint ly0 = gl_GlobalInvocationID.y * 4u;
+    if (lx >= b.dst_w || ly0 >= b.dst_h) return;
+
+    uvec2 ssz = uvec2(textureSize(source_image, 0));
+    uvec2 org = uvec2(0u);
+    if (b.reg_w != 0u) {
+        org = uvec2(b.reg_x, b.reg_y);
+        if (any(greaterThanEqual(org, ssz)) || any(greaterThan(uvec2(b.reg_w, b.reg_h), ssz - org)))
+            return;
+        ssz = uvec2(b.reg_w, b.reg_h);
+    }
+
+    int px = int(b.dst_x + lx);
+    int py0 = int(b.dst_y + ly0);
+    int max_x = int(ssz.x) - 1;
+    int max_y = int(ssz.y) - 1;
+    int ox = int(org.x);
+    int oy = int(org.y);
+    uint rem = b.dst_h - ly0;
+
+    if (b.ud == ssz.x && b.vd == ssz.y) {
+        // Exact 1:1 unrotated blit: zero divisions, 4 hoisted coalesced loads.
+        int sx = clamp(b.u0 + px, 0, max_x) + ox;
+        int sy0 = clamp(b.v0 + py0,     0, max_y) + oy;
+        if (rem >= 4u) {
+            int sy1 = clamp(b.v0 + py0 + 1, 0, max_y) + oy;
+            int sy2 = clamp(b.v0 + py0 + 2, 0, max_y) + oy;
+            int sy3 = clamp(b.v0 + py0 + 3, 0, max_y) + oy;
+            vec4 c0 = texelFetch(source_image, ivec2(sx, sy0), 0);
+            vec4 c1 = texelFetch(source_image, ivec2(sx, sy1), 0);
+            vec4 c2 = texelFetch(source_image, ivec2(sx, sy2), 0);
+            vec4 c3 = texelFetch(source_image, ivec2(sx, sy3), 0);
+            imageStore(target_image, ivec2(px, py0),     c0);
+            imageStore(target_image, ivec2(px, py0 + 1), c1);
+            imageStore(target_image, ivec2(px, py0 + 2), c2);
+            imageStore(target_image, ivec2(px, py0 + 3), c3);
+        } else {
+            for (uint r = 0u; r < rem; r++) {
+                int sy = clamp(b.v0 + py0 + int(r), 0, max_y) + oy;
+                imageStore(target_image, ivec2(px, py0 + int(r)),
+                           texelFetch(source_image, ivec2(sx, sy), 0));
+            }
+        }
+        return;
+    }
+
+    int cx = 2 * px + 1;
+    if (b.ud == (ssz.x << 1) && b.vd == (ssz.y << 1)) {
+        // Exact 2x HiDPI unrotated blit: single shift, zero divisions.
+        int sx = clamp((2 * b.u0 + cx) >> 2, 0, max_x) + ox;
+        if (rem >= 4u) {
+            int sy0 = clamp((2 * b.v0 + 2 * (py0    ) + 1) >> 2, 0, max_y) + oy;
+            int sy1 = clamp((2 * b.v0 + 2 * (py0 + 1) + 1) >> 2, 0, max_y) + oy;
+            int sy2 = clamp((2 * b.v0 + 2 * (py0 + 2) + 1) >> 2, 0, max_y) + oy;
+            int sy3 = clamp((2 * b.v0 + 2 * (py0 + 3) + 1) >> 2, 0, max_y) + oy;
+            vec4 c0 = texelFetch(source_image, ivec2(sx, sy0), 0);
+            vec4 c1 = texelFetch(source_image, ivec2(sx, sy1), 0);
+            vec4 c2 = texelFetch(source_image, ivec2(sx, sy2), 0);
+            vec4 c3 = texelFetch(source_image, ivec2(sx, sy3), 0);
+            imageStore(target_image, ivec2(px, py0),     c0);
+            imageStore(target_image, ivec2(px, py0 + 1), c1);
+            imageStore(target_image, ivec2(px, py0 + 2), c2);
+            imageStore(target_image, ivec2(px, py0 + 3), c3);
+        } else {
+            for (uint r = 0u; r < rem; r++) {
+                int sy = clamp((2 * b.v0 + 2 * (py0 + int(r)) + 1) >> 2, 0, max_y) + oy;
+                imageStore(target_image, ivec2(px, py0 + int(r)),
+                           texelFetch(source_image, ivec2(sx, sy), 0));
+            }
+        }
+        return;
+    }
+
+    int sx = int(texel32(b.u0, b.ud, ssz.x, cx)) + ox;
+    uint rows = min(rem, 4u);
+    for (uint r = 0u; r < rows; r++) {
+        int sy = int(texel32(b.v0, b.vd, ssz.y, 2 * (py0 + int(r)) + 1)) + oy;
+        imageStore(target_image, ivec2(px, py0 + int(r)),
+                   texelFetch(source_image, ivec2(sx, sy), 0));
+    }
+}

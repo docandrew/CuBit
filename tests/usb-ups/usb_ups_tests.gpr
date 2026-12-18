@@ -1,0 +1,29 @@
+project USB_UPS_Tests is
+   for Source_Dirs use
+     (".",
+      "../../userspace/lib/usb-ups",
+      "../../userspace/services/xhci",
+      "../../userspace/services/power",
+      "../../userspace/services/desktop",
+      "../../userspace/ccl/runtime-shared",
+      "../../shared/capabilities");
+   for Source_Files use
+     ("usb_ups_tests.adb",
+      "cubit.ads",
+      "cubit-power_sources.ads", "cubit-power_sources.adb",
+      "platform_power_abi.ads",
+      "usb_hid_raw_protocol.ads",
+      "usb_ups_hid.ads", "usb_ups_hid.adb",
+      "usb_configurations.ads", "usb_configurations.adb",
+      "usb_device_roles.ads",
+      "power_acpi_facts.ads", "power_acpi_facts.adb",
+      "power_source_mapping.ads", "power_source_mapping.adb",
+      "power_protection_policy.ads", "power_protection_policy.adb",
+      "desktop_power_text.ads", "desktop_power_text.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("usb_ups_tests.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata", "-gnatwa", "-g", "-O1");
+   end Compiler;
+end USB_UPS_Tests;

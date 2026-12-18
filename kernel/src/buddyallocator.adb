@@ -214,35 +214,124 @@ is
     end getBuddy;
 
     ---------------------------------------------------------------------------
-    -- allocBitmap - Allocate and initialize the buddy-pair XOR bitmap
-    -- from the boot allocator. Must be called before any free/alloc ops.
+    -- allocMetaFrames - Carve contiguous metadata frames from the high-RAM
+    -- reservation when present (128+ GiB systems where metadata exceeds the
+    -- 1 GiB BootAllocator window), otherwise fall back to BootAllocator.
     ---------------------------------------------------------------------------
-    procedure allocBitmap with
+    procedure allocMetaFrames
+      (Pages       : Unsigned_64;
+       Meta_Cursor : in out Unsigned_64;
+       Meta_Limit  : Unsigned_64;
+       Phys        : out Virtmem.PhysAddress) with SPARK_Mode => Off
+    is
+    begin
+        if Meta_Cursor < Meta_Limit then
+            if Pages = 0 or else Pages > Meta_Limit - Meta_Cursor then
+                raise BootAllocator.OutOfMemoryException
+                  with "Buddy metadata high-RAM reservation exhausted";
+            end if;
+            Phys := Virtmem.PFNToAddr (Virtmem.PFN (Meta_Cursor));
+            Meta_Cursor := Meta_Cursor + Pages;
+        else
+            if Pages = 0 or else Pages > Unsigned_64 (BootAllocator.AllocSize'Last) then
+                raise BootAllocator.OutOfMemoryException
+                  with "Buddy metadata exceeds boot allocation capacity";
+            end if;
+            BootAllocator.allocFrames (BootAllocator.AllocSize (Pages), Phys);
+        end if;
+    end allocMetaFrames;
+
+    ---------------------------------------------------------------------------
+    -- reserveHighMetadata - Locate a single contiguous firmware-admitted span
+    -- strictly above BootAllocator.MAX_BOOT_PFN (already linearly mapped in
+    -- kernelP4 by Mem_mgr.setup) large enough for all buddy metadata tables.
+    -- Leaves First_PFN = Limit_PFN = 0 if no high-RAM span fits (small VMs).
+    ---------------------------------------------------------------------------
+    procedure reserveHighMetadata
+      (Map        : Firmware_Frames.Region_Array;
+       Need_Pages : Unsigned_64;
+       First_PFN  : out Unsigned_64;
+       Limit_PFN  : out Unsigned_64) with SPARK_Mode => Off
+    is
+        package FF renames Firmware_Frames;
+        use type FF.Count;
+        use type FF.Region_Kind;
+        use type FF.Decision;
+        High_Floor : constant FF.Boundary :=
+          FF.Boundary (BootAllocator.MAX_BOOT_PFN) + 1;
+    begin
+        First_PFN := 0;
+        Limit_PFN := 0;
+        if Need_Pages = 0 then
+            return;
+        end if;
+        for Owner in Map'Range loop
+            if Map (Owner).Kind = FF.Usable then
+                declare
+                    Cursor    : FF.Boundary := FF.Boundary'Max
+                      (FF.First (Map (Owner).Pages), High_Floor);
+                    Limit     : constant FF.Boundary := FF.Limit (Map (Owner).Pages);
+                    Run_Start : FF.Boundary := Cursor;
+                    Run_Len   : Unsigned_64 := 0;
+                begin
+                    while Cursor < Limit loop
+                        declare
+                            Ord    : Order := Order (FF.Largest_Block
+                              (Cursor, Limit - 1, FF.Block_Order (Order'Last)));
+                            Pages  : FF.Count := FF.Block_Pages (FF.Block_Order (Ord));
+                            Action : FF.Decision;
+                        begin
+                            loop
+                                Action := FF.Classify
+                                  (Map, Owner, Cursor, Cursor + Pages - 1);
+                                exit when Action /= FF.Split;
+                                Ord := Ord - 1;
+                                Pages := Pages / 2;
+                            end loop;
+                            if Action = FF.Admit then
+                                if Run_Len = 0 then
+                                    Run_Start := Cursor;
+                                end if;
+                                Run_Len := Run_Len + Unsigned_64 (Pages);
+                                if Run_Len >= Need_Pages then
+                                    First_PFN := Unsigned_64 (Run_Start);
+                                    Limit_PFN := First_PFN + Need_Pages;
+                                    return;
+                                end if;
+                            else
+                                Run_Len := 0;
+                            end if;
+                            Cursor := Cursor + Pages;
+                        end;
+                    end loop;
+                end;
+            end if;
+        end loop;
+    end reserveHighMetadata;
+
+    ---------------------------------------------------------------------------
+    -- allocBitmap - Allocate and initialize the buddy-pair XOR bitmap.
+    -- Must be called before any free/alloc ops.
+    ---------------------------------------------------------------------------
+    procedure allocBitmap
+      (Meta_Cursor : in out Unsigned_64;
+       Meta_Limit  : Unsigned_64) with
         SPARK_Mode => Off
     is
-        maxPFN     : constant Unsigned_64 :=
-            Unsigned_64(Virtmem.MAX_PHYS_USABLE) /
-            Unsigned_64(Virtmem.FRAME_SIZE);
         totalBytes : Storage_Count;
-        numFrames  : Positive;
+        numFrames  : Unsigned_64;
         physAddr   : Virtmem.PhysAddress;
     begin
-        -- Firmware supplies an inclusive maximum, not a count of frames.
-        if maxPFN > Unsigned_64 (Buddy_Bitmap.Frame_Number'Last) then
-            raise AllocatorException with "Physical frame number exceeds x86-64 format";
-        end if;
-        bitmapLayout := Buddy_Bitmap.Make
-          (Buddy_Bitmap.Frame_Number (maxPFN), bitmapLayout.Last_Order);
         totalBytes := Storage_Count (Buddy_Bitmap.Word_Count (bitmapLayout)) * 8;
 
         if totalBytes < Virtmem.FRAME_SIZE then
             numFrames := 1;
         else
-            numFrames := Natural(
-                (totalBytes + Virtmem.FRAME_SIZE - 1) / Virtmem.FRAME_SIZE);
+            numFrames := Unsigned_64
+              ((totalBytes + Virtmem.FRAME_SIZE - 1) / Virtmem.FRAME_SIZE);
         end if;
 
-        BootAllocator.allocFrames(numFrames, physAddr);
+        allocMetaFrames (numFrames, Meta_Cursor, Meta_Limit, physAddr);
 
         bitmapBase   := Virtmem.P2Va(physAddr);
 
@@ -257,11 +346,12 @@ is
         println(" bytes");
     end allocBitmap;
 
-    procedure allocPinState with
+    procedure allocPinState
+      (Meta_Cursor : in out Unsigned_64;
+       Meta_Limit  : Unsigned_64) with
         SPARK_Mode => Off
     is
-        use type Buddy_Metadata.Byte_Count;
-        -- allocBitmap already admitted the firmware maximum into a bounded
+        -- setup already admitted the firmware maximum into a bounded
         -- frame type. All metadata tables must use that same inclusive extent.
         highest : constant Buddy_Metadata.Frame := Buddy_Metadata.Frame
           (Buddy_Bitmap.Highest_Frame (bitmapLayout));
@@ -285,26 +375,17 @@ is
         blockPhys  : Virtmem.PhysAddress;
         ignore     : System.Address;
     begin
-        -- Firmware determines the metadata extent. Validate before narrowing
-        -- into AllocSize: kernel builds intentionally omit subtype checks.
-        if statePages > Buddy_Metadata.Byte_Count (BootAllocator.AllocSize'Last)
-          or else ownerPages > Buddy_Metadata.Byte_Count (BootAllocator.AllocSize'Last)
-          or else blockPages > Buddy_Metadata.Byte_Count (BootAllocator.AllocSize'Last)
-          or else linkPages > Buddy_Metadata.Byte_Count (BootAllocator.AllocSize'Last)
-        then
-            raise BootAllocator.OutOfMemoryException with "Buddy metadata exceeds boot allocation capacity";
-        end if;
         -- Links name frames in 32 bits (Free_Link_Codes): 16 TiB, the
         -- linear map's own limit.
         if Unsigned_64 (highest) > Free_Link_Codes.Frame_Number'Last then
             raise AllocatorException with "Physical memory beyond free-list link range";
         end if;
-        BootAllocator.allocFrames (BootAllocator.AllocSize (statePages), pinPhys);
-        BootAllocator.allocFrames (BootAllocator.AllocSize (ownerPages), ownerPhys);
-        BootAllocator.allocFrames (BootAllocator.AllocSize (blockPages), blockPhys);
+        allocMetaFrames (Unsigned_64 (statePages), Meta_Cursor, Meta_Limit, pinPhys);
+        allocMetaFrames (Unsigned_64 (ownerPages), Meta_Cursor, Meta_Limit, ownerPhys);
+        allocMetaFrames (Unsigned_64 (blockPages), Meta_Cursor, Meta_Limit, blockPhys);
         -- Not cleared: an entry means something only while its frame heads
         -- a listed block, and listing writes both links.
-        BootAllocator.allocFrames (BootAllocator.AllocSize (linkPages), linkPhys);
+        allocMetaFrames (Unsigned_64 (linkPages), Meta_Cursor, Meta_Limit, linkPhys);
         pinStateBase := Virtmem.P2Va (pinPhys);
         linkBase := Virtmem.P2Va (linkPhys);
         -- One process-pool record per 2 MiB region (KERN-014).
@@ -316,10 +397,7 @@ is
               (poolBytes + Unsigned_64 (Virtmem.FRAME_SIZE) - 1) / Unsigned_64 (Virtmem.FRAME_SIZE);
             poolPhys : Virtmem.PhysAddress;
         begin
-            if poolPages > Unsigned_64 (BootAllocator.AllocSize'Last) then
-                raise BootAllocator.OutOfMemoryException with "Process pool records exceed boot allocation capacity";
-            end if;
-            BootAllocator.allocFrames (BootAllocator.AllocSize (poolPages), poolPhys);
+            allocMetaFrames (poolPages, Meta_Cursor, Meta_Limit, poolPhys);
             poolBase := Virtmem.P2Va (poolPhys);
             for r in 0 .. maxRegion loop
                 declare
@@ -762,6 +840,9 @@ is
         use type FF.Region_Kind;
         use type FF.Decision;
         use type Buddy_Boot_Admission.Admission_Source;
+        Meta_First  : Unsigned_64 := 0;
+        Meta_Limit  : Unsigned_64 := 0;
+        Meta_Cursor : Unsigned_64 := 0;
     begin
         Spinlocks.Initialize (lock, lockName'Access);
         -- make freeLists self-referential and empty to start
@@ -772,14 +853,73 @@ is
             freeLists(ord).numFreeBlocks := 0;
         end loop;
 
+        -- Compute metadata geometry first and reserve a single contiguous span
+        -- above 1 GiB (already linearly mapped by Mem_mgr.setup) when available,
+        -- so high-RAM machines (e.g. 128 GiB) never exhaust BootAllocator.
+        declare
+            maxPFN : constant Unsigned_64 :=
+              Unsigned_64 (Virtmem.MAX_PHYS_USABLE) /
+              Unsigned_64 (Virtmem.FRAME_SIZE);
+            bitmapBytes : Storage_Count;
+            bitmapPages : Unsigned_64;
+            highest     : Buddy_Metadata.Frame;
+            statePages  : Buddy_Metadata.Table_Size;
+            ownerPages  : Buddy_Metadata.Table_Size;
+            blockPages  : Buddy_Metadata.Table_Size;
+            linkPages   : Buddy_Metadata.Table_Size;
+            regions     : Unsigned_64;
+            poolBytes   : Unsigned_64;
+            poolPages   : Unsigned_64;
+            totalPages  : Unsigned_64;
+        begin
+            if maxPFN > Unsigned_64 (Buddy_Bitmap.Frame_Number'Last) then
+                raise AllocatorException with "Physical frame number exceeds x86-64 format";
+            end if;
+            bitmapLayout := Buddy_Bitmap.Make
+              (Buddy_Bitmap.Frame_Number (maxPFN), bitmapLayout.Last_Order);
+            bitmapBytes := Storage_Count (Buddy_Bitmap.Word_Count (bitmapLayout)) * 8;
+            if bitmapBytes < Virtmem.FRAME_SIZE then
+                bitmapPages := 1;
+            else
+                bitmapPages := Unsigned_64
+                  ((bitmapBytes + Virtmem.FRAME_SIZE - 1) / Virtmem.FRAME_SIZE);
+            end if;
+            highest := Buddy_Metadata.Frame (Buddy_Bitmap.Highest_Frame (bitmapLayout));
+            statePages := Buddy_Metadata.Pages
+              (highest, Buddy_Metadata.Pin_State, Buddy_Metadata.Page_Size (Virtmem.FRAME_SIZE));
+            ownerPages := Buddy_Metadata.Pages
+              (highest, Buddy_Metadata.Frame_Owners, Buddy_Metadata.Page_Size (Virtmem.FRAME_SIZE));
+            blockPages := Buddy_Metadata.Pages
+              (highest, Buddy_Metadata.Block_State, Buddy_Metadata.Page_Size (Virtmem.FRAME_SIZE));
+            linkPages := Buddy_Metadata.Pages
+              (highest, Buddy_Metadata.Free_Links, Buddy_Metadata.Page_Size (Virtmem.FRAME_SIZE));
+            regions := Unsigned_64 (highest) / Region_Frames;
+            poolBytes := (regions + 1) * Unsigned_64 (Pool_Record'Size / System.Storage_Unit);
+            poolPages := (poolBytes + Unsigned_64 (Virtmem.FRAME_SIZE) - 1) /
+              Unsigned_64 (Virtmem.FRAME_SIZE);
+            totalPages := bitmapPages + Unsigned_64 (statePages) +
+              Unsigned_64 (ownerPages) + Unsigned_64 (blockPages) +
+              Unsigned_64 (linkPages) + poolPages;
+            reserveHighMetadata (Map, totalPages, Meta_First, Meta_Limit);
+            Meta_Cursor := Meta_First;
+            if Meta_First < Meta_Limit then
+                print ("Buddy metadata (high RAM): ");
+                print (Virtmem.PFNToAddr (Virtmem.PFN (Meta_First)));
+                print (" (");
+                print (Natural ((Meta_Limit - Meta_First) * 4));
+                println (" KiB)");
+            end if;
+        end;
+
         -- Allocate XOR bitmap for safe buddy-pair coalesce checks.
-        allocBitmap;
+        allocBitmap (Meta_Cursor, Meta_Limit);
         -- Allocate lifetime metadata before releasing boot-managed frames to
         -- the buddy lists, so the metadata can never itself be allocated.
-        allocPinState;
+        allocPinState (Meta_Cursor, Meta_Limit);
 
         -- Tile each usable span with aligned blocks; split only where a
-        -- reservation/earlier owner or the boot bitmap requires finer detail.
+        -- reservation/earlier owner, the high-RAM metadata span, or the boot
+        -- bitmap requires finer detail.
         -- No discarded aligned edges and no second admission of duplicate RAM.
         for Owner in Map'Range loop
             if Map (Owner).Kind = FF.Usable then
@@ -805,24 +945,39 @@ is
                             loop
                                 Action := FF.Classify
                                   (Map, Owner, Cursor, Cursor + Pages - 1);
-                                if Action = FF.Reject then
-                                    exit;
-                                elsif Action = FF.Split or else
-                                  (Ord > 0 and then Boot_Checked)
-                                then
-                                    -- Split is impossible for a singleton by
-                                    -- Classify's proved contract.
-                                    Ord := Ord - 1;
-                                    Pages := Pages / 2;
-                                else
-                                    if not Boot_Checked
-                                      or else BootAllocator.isFree (Virtmem.PFN (Cursor))
+                                declare
+                                    Block_First : constant Unsigned_64 := Unsigned_64 (Cursor);
+                                    Block_Limit : constant Unsigned_64 := Unsigned_64 (Cursor + Pages);
+                                    In_Meta     : constant Boolean :=
+                                      Meta_First < Meta_Limit
+                                      and then Block_First >= Meta_First
+                                      and then Block_Limit <= Meta_Limit;
+                                    Splits_Meta : constant Boolean :=
+                                      Meta_First < Meta_Limit
+                                      and then not In_Meta
+                                      and then Block_First < Meta_Limit
+                                      and then Block_Limit > Meta_First;
+                                begin
+                                    if Action = FF.Reject or else In_Meta then
+                                        exit;
+                                    elsif Action = FF.Split or else Splits_Meta or else
+                                      (Ord > 0 and then Boot_Checked)
                                     then
-                                        admitBootBlock (Ord, Virtmem.P2Va
-                                          (Virtmem.PFNToAddr (Virtmem.PFN (Cursor))));
+                                        -- Split is impossible for a singleton by
+                                        -- Classify's proved contract and because a
+                                        -- 1-frame block cannot straddle Meta.
+                                        Ord := Ord - 1;
+                                        Pages := Pages / 2;
+                                    else
+                                        if not Boot_Checked
+                                          or else BootAllocator.isFree (Virtmem.PFN (Cursor))
+                                        then
+                                            admitBootBlock (Ord, Virtmem.P2Va
+                                              (Virtmem.PFNToAddr (Virtmem.PFN (Cursor))));
+                                        end if;
+                                        exit;
                                     end if;
-                                    exit;
-                                end if;
+                                end;
                             end loop;
                             Cursor := Cursor + Pages;
                         end;

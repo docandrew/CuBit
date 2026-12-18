@@ -16,16 +16,34 @@ SOFTPIPE_REQUIRED = GALLIUM | {
 }
 REQUIRED = GALLIUM | {
     'src/intel/vulkan/libvulkan_intel.a',
+    'src/amd/vulkan/libvulkan_radeon.a',
     'src/mesa/libmesa.a',
     'src/mesa/glapi/glapi/libglapi_bridge.a',
     'src/mesa/glapi/shared-glapi/libglapi.a',
 }
 
-def archives(targets, build, vulkan_drivers=('intel',)):
+def archives(targets, build, vulkan_drivers=('intel', 'amd')):
     build = Path(build).resolve()
     selected = set()
-    has_vulkan = bool(vulkan_drivers)
-    required = REQUIRED if has_vulkan else SOFTPIPE_REQUIRED
+    vulkan_set = set(vulkan_drivers)
+    has_vulkan = bool(vulkan_set)
+    if has_vulkan:
+        required = GALLIUM | {
+            'src/mesa/libmesa.a',
+            'src/mesa/glapi/glapi/libglapi_bridge.a',
+            'src/mesa/glapi/shared-glapi/libglapi.a',
+        }
+        if 'intel' in vulkan_set:
+            required.add('src/intel/vulkan/libvulkan_intel.a')
+        if 'amd' in vulkan_set:
+            required.add('src/amd/vulkan/libvulkan_radeon.a')
+    else:
+        required = SOFTPIPE_REQUIRED
+    vulkan_prefixes = ('src/vulkan/', 'src/mesa/', 'src/compiler/', 'src/util/', 'src/c11/')
+    if 'intel' in vulkan_set:
+        vulkan_prefixes = ('src/intel/',) + vulkan_prefixes
+    if 'amd' in vulkan_set:
+        vulkan_prefixes = ('src/amd/',) + vulkan_prefixes
     for target in targets:
         if target['type'] != 'static library':
             continue
@@ -35,9 +53,7 @@ def archives(targets, build, vulkan_drivers=('intel',)):
                 raise ValueError('invalid native static archive target')
             relative = path.relative_to(build).as_posix()
             if has_vulkan:
-                include = relative in GALLIUM or relative.startswith((
-                    'src/intel/', 'src/vulkan/', 'src/mesa/', 'src/compiler/',
-                    'src/util/', 'src/c11/'))
+                include = relative in GALLIUM or relative.startswith(vulkan_prefixes)
             else:
                 include = relative in SOFTPIPE_REQUIRED or relative.startswith(
                     'src/util/libmesa_util_clflush')

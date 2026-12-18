@@ -122,7 +122,7 @@ procedure Forget_Source (Pixels : System.Address; Result : out Source_Release)
   with Global => (In_Out => State, Proof_In => Desktop_Vulkan_Startup.Engine),
     Pre => Valid and Desktop_Vulkan_Startup.Valid,
     Post => Valid;
-procedure Forget_Targets (Result : out Target_Release)
+procedure Forget_Targets (Result : out Target_Release; Keep_Alive : Boolean := False)
   with Pre => Valid and Desktop_Vulkan_Startup.Valid,
     Post => Valid and Desktop_Vulkan_Startup.Valid;
    procedure Draw_Preview
@@ -281,7 +281,10 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
          end;
          Cells_Prepared := True;
       end if;
-      G.Begin_Frame (Scene, Screen, 0, OK);
+      G.Begin_Frame
+        (Scene, Screen, 0, OK,
+         Preferred_Slot => (if D.Zero_Copy_Scanout then Writer.Buffer else 0),
+         Clear_Background => False);
       if not OK then return; end if;
       G.Capture_Repaint (Scene, Repaint, OK);
       if not OK then return; end if;
@@ -481,7 +484,7 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       G.Images.Complete (Scene, Sources, Copy, Destination, Capacity, Writer,
         Poll and not (not Captured and G.Current (Scene) = G.Capturing
                       and not R.Upload_Work (Sources)),
-        Captured, 256 * 1024, Finished, Copy_Repair);
+        Captured, 8 * 1024 * 1024, Finished, Copy_Repair);
       Result := (case Finished is when G.Output_Complete => Complete,
         when G.Output_Repaint => Retry, when G.Output_Pending => Pending, when G.Output_Unsafe => Unsafe);
       if Finished in G.Output_Complete | G.Output_Repaint then
@@ -514,7 +517,7 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       if Safe then Result := Source_Retired;
       elsif R.Faulted (Sources) then Result := Source_Unsafe; end if;
    end Forget_Source;
-   procedure Forget_Targets (Result : out Target_Release) is
+   procedure Forget_Targets (Result : out Target_Release; Keep_Alive : Boolean := False) is
       Safe : Boolean;
       Completion : Render_Completion;
    begin
@@ -536,6 +539,12 @@ package body GPU with Refined_State => (State => (Scene, Sources, Backdrops, Las
       if Desktop_Readback_Output.Current (Copy) /= Desktop_Readback_Output.Idle or else
          D.Readback_Pending /= D.No_Presentation then
          Result := Targets_Unsafe; return;
+      end if;
+      --  Mode switch / display reopen with same target geometry: once the active
+      --  frame and readback have drained, GPU holds zero references to the lent
+      --  display scanout buffers, so keep Vulkan targets/sources/glyphs live.
+      if Keep_Alive then
+         Result := Targets_Retired; return;
       end if;
       R.Close (Sources, True, Safe);
       if not Safe then
@@ -648,6 +657,16 @@ function Full_Output return Boolean is
 begin
 if Use_GPU then return GPU.Full_Output; else return CPU.Full_Output; end if;
 end Full_Output;
+function Zero_Copy_Output return Boolean is
+begin
+return Use_GPU and then Desktop_Vulkan_Startup.Zero_Copy_Scanout;
+end Zero_Copy_Output;
+function Matches_Output (Width, Height : Natural) return Boolean is
+begin
+if Use_GPU then return Desktop_Vulkan_Startup.Readback_Layout_Matches (Width, Height);
+else return True;
+end if;
+end Matches_Output;
 function Software_Text return Boolean is
 begin
 if Use_GPU then return GPU.Software_Text; else return CPU.Software_Text; end if;
@@ -789,9 +808,9 @@ procedure Forget_Source (Pixels : System.Address; Result : out Source_Release) i
 begin
 if Use_GPU then GPU.Forget_Source (Pixels, Result); else CPU.Forget_Source (Pixels, Result); end if;
 end Forget_Source;
-procedure Forget_Targets (Result : out Target_Release) is
+procedure Forget_Targets (Result : out Target_Release; Keep_Alive : Boolean := False) is
 begin
-if Use_GPU then GPU.Forget_Targets (Result); else CPU.Forget_Targets (Result); end if;
+if Use_GPU then GPU.Forget_Targets (Result, Keep_Alive); else CPU.Forget_Targets (Result); end if;
 end Forget_Targets;
    procedure Draw_Preview
      (Target : Compositor_Formats.Image; Target_Bytes : Compositor_Formats.Byte_Count;

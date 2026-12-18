@@ -42,6 +42,10 @@ package Remote_Consent is
       Agent_Domain     : out DI.Domain_Identity;
       Authorized       : out Boolean);
 
+   --  True when the most recent Authorize_Peer call could not reach desktop.svc
+   --  (e.g. during a live desktop.svc or radeon-gpu.drv hot-swap).
+   function Last_Desktop_Offline return Boolean;
+
    --  Intersects ccl-remote's static parameter grants with the user's live
    --  checked boxes from the Consent Card.
    function Intersect_Grants

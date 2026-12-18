@@ -43,7 +43,7 @@ package CCL.Resource_Sections with Pure, SPARK_Mode => On is
    --  bootstrap payload's ceiling (GPIO_Bootstrap_Payload.Max_Spans; devmgr
    --  checks the two are equal when it is compiled).
    MAX_ACPI_SPANS : constant := 16;
-   MAX_DEVICE_MEMORY_BYTES : constant := 256 * 1_024 * 1_024;
+   MAX_DEVICE_MEMORY_BYTES : constant := 2 * 1_024 * 1_024 * 1_024;
    --  The kernel's largest contiguous block (shared/launch Contiguous_Memory:
    --  2 ** 13 pages); devmgr checks the two are equal when it is compiled.
    MAX_DMA_BYTES : constant := 32 * 1_024 * 1_024;

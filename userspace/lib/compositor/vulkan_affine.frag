@@ -1,4 +1,11 @@
 #version 450
+#ifdef CUBIT_VULKAN_SOLID_FILL
+layout(push_constant) uniform Fill { vec4 rgba; } fill;
+layout(location=0) out vec4 color;
+void main() { color = fill.rgba; }
+#elif defined(CUBIT_VULKAN_COPY_11)
+// Dedicated 4-instruction, 4-VGPR, zero-discard, zero-branch unrotated nearest
+// sampler blit (100% bit-exact for exact 1:1 and 2x integer DPI).
 layout(set=0,binding=0) uniform sampler2D source_image;
 layout(push_constant) uniform Draw {
     uvec2 u0;
@@ -13,6 +20,87 @@ layout(push_constant) uniform Draw {
     layout(offset=80) uvec4 region;
 } draw;
 layout(location=0) out vec4 color;
+void main() {
+    vec2 inv = vec2(1.0 / float(draw.ud.x), 1.0 / float(draw.vd.x));
+    vec2 uv = (gl_FragCoord.xy + vec2(int(draw.u0.x), int(draw.v0.x))) * inv;
+    color = texture(source_image, uv);
+}
+#else
+layout(set=0,binding=0) uniform sampler2D source_image;
+layout(push_constant) uniform Draw {
+    uvec2 u0;
+    uvec2 v0;
+    uvec2 ud;
+    uvec2 vd;
+    ivec4 steps;
+    vec4 tint;
+    uint mask;
+    layout(offset=68) uint preview_width;
+    layout(offset=72) uint preview_height;
+    layout(offset=80) uvec4 region;
+} draw;
+layout(location=0) out vec4 color;
+#ifdef CUBIT_VULKAN_FAST_BLIT
+// Dedicated fast path for plain textured quads (mask == 0, non-preview,
+// bounded 32-bit exact rational coordinates). Compiles without the 4 KiB
+// glyph_gamma LUT, backdrop/preview paths, or 64-bit software division loops.
+uint texel32(int base, ivec2 step_xy, uint denom_half, uint size, ivec2 centre) {
+    int num = 2 * base + step_xy.x * centre.x + step_xy.y * centre.y;
+    if (num < 0) return 0u;
+    uint denom = 2u * denom_half;
+    uint unum = uint(num);
+    if (unum >= denom) return size - 1u;
+    uint prod = unum * size;
+    // Scalar-hoisted reciprocal + exact integer certification avoids RDNA2's
+    // software udiv lowering while remaining 100% bit-exact for all fast-path
+    // inputs (denom <= 65534, size <= 65535 -> prod < 2^32, abs error < 0.03).
+    uint q = min(uint(float(prod) * (1.0 / float(denom))), size - 1u);
+    if (q * denom > prod) {
+        q -= 1u;
+    } else if (q + 1u < size && (q + 1u) * denom <= prod) {
+        q += 1u;
+    }
+    return q;
+}
+void main() {
+    uvec2 size = uvec2(textureSize(source_image, 0));
+    uvec2 origin = uvec2(0u);
+    if (draw.region.z != 0u) {
+        origin = draw.region.xy;
+        if (any(greaterThanEqual(origin, size)) || any(greaterThan(draw.region.zw, size - origin))) discard;
+        size = draw.region.zw;
+    }
+    if (draw.ud.x == size.x && draw.vd.x == size.y && draw.steps == ivec4(1, 0, 0, 1)) {
+        // Ultra-lean unrotated 1:1 blit: uniform SALU guard + minimal VALU ops.
+        ivec2 frag = ivec2(gl_FragCoord.xy);
+        if (draw.u0.x == 0u && draw.v0.x == 0u && draw.region.z == 0u) {
+            color = texelFetch(source_image, min(frag, ivec2(size) - ivec2(1)), 0);
+        } else {
+            ivec2 p = clamp(frag + ivec2(int(draw.u0.x), int(draw.v0.x)), ivec2(0), ivec2(size) - ivec2(1));
+            color = texelFetch(source_image, p + ivec2(origin), 0);
+        }
+        return;
+    }
+    ivec2 centre = 2 * ivec2(gl_FragCoord.xy) + ivec2(1);
+    ivec2 pixel;
+    if (draw.ud.x == size.x && draw.vd.x == size.y) {
+        // Exact 1:1 blit at any rotation (90, 180, 270 deg): zero divisions.
+        int nx = 2 * int(draw.u0.x) + draw.steps.x * centre.x + draw.steps.y * centre.y;
+        int ny = 2 * int(draw.v0.x) + draw.steps.z * centre.x + draw.steps.w * centre.y;
+        pixel = clamp(ivec2(nx >> 1, ny >> 1), ivec2(0), ivec2(size) - ivec2(1));
+    } else if (draw.ud.x == (size.x << 1) && draw.vd.x == (size.y << 1)) {
+        // Exact 2x HiDPI integer blit at any rotation: single shift, zero divisions.
+        int nx = 2 * int(draw.u0.x) + draw.steps.x * centre.x + draw.steps.y * centre.y;
+        int ny = 2 * int(draw.v0.x) + draw.steps.z * centre.x + draw.steps.w * centre.y;
+        pixel = clamp(ivec2(nx >> 2, ny >> 2), ivec2(0), ivec2(size) - ivec2(1));
+    } else {
+        // Exact 32-bit fractional DPI scaling at any rotation.
+        pixel = ivec2(texel32(int(draw.u0.x), draw.steps.xy, draw.ud.x, size.x, centre),
+                      texel32(int(draw.v0.x), draw.steps.zw, draw.vd.x, size.y, centre));
+    }
+    color = texelFetch(source_image, pixel + ivec2(origin), 0);
+}
+#else
 // Exact 64-bit integer arithmetic using Vulkan 1.0 core 32-bit operations.
 // No shaderInt64 feature and no floating interpolation of texture coordinates.
 uvec2 twice(uvec2 x) { return uvec2(x.x<<1,(x.y<<1)|(x.x>>31)); }
@@ -281,3 +369,5 @@ void main() {
     vec4 sample_color=texelFetch(source_image,pixel+ivec2(origin),0);
     color=draw.mask!=0u?glyph_coverage(sample_color.r)*draw.tint:sample_color;
 }
+#endif
+#endif

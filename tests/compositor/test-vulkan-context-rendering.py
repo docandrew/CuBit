@@ -17,7 +17,7 @@ for name in names+extra:
  matches=[root/d/name for d in ('tests/compositor','userspace/lib/compositor','userspace/lib/display','userspace/runtime/gnat') if (root/d/name).is_file()]
  assert len(matches)==1,(name,matches)
  copy(matches[0])
-for rel in ('userspace/mesa/service-device.h','userspace/lib/compositor/vulkan_affine.vert','userspace/lib/compositor/vulkan_affine.frag','userspace/lib/compositor/vulkan_checker.frag','tests/compositor/build-vulkan-affine-shaders.py'):
+for rel in ('userspace/mesa/service-device.h','userspace/lib/compositor/vulkan_affine.vert','userspace/lib/compositor/vulkan_affine.frag','userspace/lib/compositor/vulkan_blit.comp','userspace/lib/compositor/vulkan_checker.frag','tests/compositor/build-vulkan-affine-shaders.py'):
  copy(root/rel)
 copy(gpr)
 p=out/'tests/compositor/vulkan_submission.gpr';s=p.read_text();s=s.replace('for Source_Files use (','for Source_Files use ('+','.join('"'+n+'"' for n in extra)+',',1)

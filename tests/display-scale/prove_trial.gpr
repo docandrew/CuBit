@@ -8,7 +8,7 @@ project Prove_Trial is
      ("desktop_mode_trial.ads", "desktop_mode_trial.adb",
       "cubit.ads", "cubit-output_modes.ads", "cubit-output_modes.adb",
       "cubit-output_discovery.ads", "cubit-output_discovery.adb",
-      "cubit-desktop_protocol.ads", "cubit-desktop_protocol.adb", "cubit-grant_references.ads");
+      "cubit-desktop_protocol.ads", "cubit-desktop_protocol.adb");
    for Object_Dir use "build/prove-trial";
    package Compiler is
       for Default_Switches ("Ada") use ("-gnat2022");

@@ -8,30 +8,30 @@ with CuBit.Service_Replacement;
 --  (an exit and whether it was clean, a start, the time and the service's
 --  registration).
 --
---    Stopping_Old  Stop sent; waiting for the old instance to end until
---                  the grace deadline
---    Ending_Old    ended by procmgr (Transparent only); waiting until
+--    Stopping_Old  Stop sent (Grace > 0); waiting for the old instance to
+--                  exit cleanly until the grace deadline
+--    Ending_Old    ended by procmgr (Grace = 0); waiting until
 --                  End_Deadline_Ms
 --    Starting      the program is being started (procmgr reports at once)
 --    Checking      the program runs; the health window is open
---    Stopping_New  it failed; Stop sent (Graceful), waiting until the grace
+--    Stopping_New  it failed; Stop sent (Grace > 0), waiting until the grace
 --    Ending_New    it failed; ended by procmgr, waiting for its end
 --    Restoring     the program the entry ran before is being started
 --    Finished      Result (and Failure) is the answer
 --
---  The entry's restart contract (CCL.Configurations.Restart_Contract)
---  decides how an instance is stopped:
---    Transparent  it may be ended: Stop, then ended after the grace (or at
---                 once with no grace);
---    Graceful     it is never ended to make way: Stop, and the old instance
---                 must exit cleanly (code 0: quiesced, its resources
---                 released) within the grace. One that does not exit in
---                 time keeps running and nothing starts (Stop_Failed); one
---                 that exits failing is not trusted to have released what
---                 it held, so the program before is started again in its
---                 place (Stop_Failed) rather than the new one. A new
---                 instance that fails its window is asked to Stop too, and
---                 ended only after the grace.
+--  The caller's stop grace (SR.Stop_Grace_Ms) decides how an instance is
+--  stopped:
+--    Grace = 0  immediate termination: the old instance is ended at once
+--               (Ending_Old), and any exit makes way for the new program.
+--    Grace > 0  graceful stop: Stop is sent (Stopping_Old), and the old
+--               instance must exit cleanly (code 0: quiesced, its resources
+--               released) within the grace. One that does not exit in time
+--               keeps running and nothing starts (Stop_Failed); one that
+--               exits failing is not trusted to have released what it held,
+--               so the program before is started again in its place
+--               (Stop_Failed) rather than the new one. A new instance that
+--               fails its window is asked to Stop first, and ended only
+--               after the grace.
 --  Two instances of an entry never run at once: the next starts only after
 --  the kernel reported the previous one's exit.
 --
@@ -68,14 +68,13 @@ package Service_Switches with SPARK_Mode is
 
    type Switch is record
       State    : Phase := Idle;
-      Graceful : Boolean := False;
       Old_Process, New_Process : Process_Word := No_Process;
       Deadline : Unsigned_64 := 0;
       Grace    : SR.Stop_Grace_Ms := 0;
       Health   : SR.Health_Window_Ms := SR.Minimum_Health_Window_Ms;
       --  The new instance provides a service role it must register.
       Must_Register : Boolean := False;
-      --  Graceful: the old instance exited failing (not quiesced).
+      --  Graceful stop (Grace > 0): the old instance exited failing (not quiesced).
       Old_Unclean : Boolean := False;
       Result   : SR.Outcome := SR.Switched;
       Failure  : SR.Health_Failure := SR.Healthy;
@@ -89,16 +88,16 @@ package Service_Switches with SPARK_Mode is
    function Active (S : Switch) return Boolean is (S.State /= Idle);
 
    --  Take an admitted switch. Old: the entry's running instance (none:
-   --  it is not running, so the program starts at once). A Graceful entry
-   --  needs a grace.
+   --  it is not running, so the program starts at once). Grace > 0 performs
+   --  a graceful stop; Grace = 0 ends Old immediately.
    procedure Begin_Switch
-     (S : in out Switch; Old : Process_Word; Graceful : Boolean; Grace : SR.Stop_Grace_Ms;
+     (S : in out Switch; Old : Process_Word; Grace : SR.Stop_Grace_Ms;
       Health : SR.Health_Window_Ms; Now : Time; Next : out Action)
-   with Pre  => S.State = Idle and then (if Graceful then Grace > 0),
+   with Pre  => S.State = Idle,
         Post => (if Old = No_Process then S.State = Starting and Next = Start_Program
                  elsif Grace = 0 then S.State = Ending_Old and Next = End_Old
                  else S.State = Stopping_Old and Next = Ask_Stop)
-                and S.Old_Process = Old and S.Health = Health and S.Graceful = Graceful
+                and S.Old_Process = Old and S.Grace = Grace and S.Health = Health
                 and (if Waiting (S.State) then S.Deadline >= Now);
 
    --  A process ended (any process: those the switch does not watch are
@@ -106,11 +105,11 @@ package Service_Switches with SPARK_Mode is
    procedure Exited (S : in out Switch; Process : Process_Word; Clean : Boolean; Next : out Action)
    with Pre  => Process /= No_Process,
         Post => (if Next /= Nothing then Rank (S.State) > Rank (S.State'Old))
-                and (if S.State'Old in Stopping_Old | Ending_Old and Process = S.Old_Process'Old
-                       and (Clean or not S.Graceful'Old)
+                and (if S.State'Old = Ending_Old and Process = S.Old_Process'Old
                      then S.State = Starting and Next = Start_Program)
-                and (if S.State'Old in Stopping_Old | Ending_Old and Process = S.Old_Process'Old
-                       and S.Graceful'Old and not Clean
+                and (if S.State'Old = Stopping_Old and Process = S.Old_Process'Old and Clean
+                     then S.State = Starting and Next = Start_Program)
+                and (if S.State'Old = Stopping_Old and Process = S.Old_Process'Old and not Clean
                      then S.State = Restoring and Next = Start_Previous and S.Old_Unclean)
                 and (if S.State'Old = Checking and Process = S.New_Process'Old
                      then S.State = Restoring and Next = Start_Previous
@@ -140,7 +139,7 @@ package Service_Switches with SPARK_Mode is
    with Post => (if Waiting (S.State'Old) and then Now >= S.Deadline'Old
                  then Rank (S.State) > Rank (S.State'Old) and Next /= Nothing)
                 and (if Next = Nothing then S = S'Old)
-                and (if S.State'Old = Stopping_Old and then Now >= S.Deadline'Old and then S.Graceful
+                and (if S.State'Old in Stopping_Old | Ending_Old and then Now >= S.Deadline'Old
                      then S.State = Finished and Next = Answer and S.Result = SR.Stop_Failed)
                 and (if S.State'Old = Checking and then Now >= S.Deadline'Old
                        and then (Registered or else not S.Must_Register'Old)

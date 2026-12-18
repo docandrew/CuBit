@@ -103,7 +103,8 @@ procedure Main is
      (case Source is
         when OD.Boot_Framebuffer => "BOOT_FRAMEBUFFER",
         when OD.Virtio_GPU => "VIRTIO_GPU",
-        when OD.Intel_Display => "INTEL_DISPLAY");
+        when OD.Intel_Display => "INTEL_DISPLAY",
+        when OD.Radeon_Display => "RADEON_DISPLAY");
    function Role_Name (Role : OD.Output_Role) return String is
      (case Role is
         when OD.Detected_Only => "DETECTED_ONLY",
@@ -451,7 +452,7 @@ procedure Main is
                             Outcome : Frame_Outcome; Disposition : Buffer_Disposition;
                             Area : DP.Rectangle := (0, 0, 32, 32)) is
          Msg : Message := From_Wire
-           (P.Encode (P.Frame'(Slot, (Session, ID, Area))));
+           (P.Encode (P.Frame'(Slot, (Session, ID, Area), Zero_Copy => False)));
          Tag : MessageTag;
          --  The frame's damage record after its one page of rows (LAT-002).
          Record_Words : CuBit.Display_Frame_Damage.Word_Array
@@ -627,7 +628,7 @@ procedure Main is
             Next := (if Front = 3 then 1 else Front + 1);
             declare
                Msg : Message := From_Wire
-                 (P.Encode (P.Frame'(Next, (Session, Unsigned_64 (ID), (0, 0, 32, 32)))));
+                 (P.Encode (P.Frame'(Next, (Session, Unsigned_64 (ID), (0, 0, 32, 32)), Zero_Copy => False)));
                Tag : MessageTag;
                R : P.Completion_Decoding;
             begin
@@ -810,7 +811,7 @@ procedure Main is
             if not Passed then return; end if;
             declare
                Msg : Message := From_Wire (PP.Encode (PP.Plan_Frame'
-                 ((1, (Session, 1, (0, 0, 32, 32))), Epoch)));
+                 ((1, (Session, 1, (0, 0, 32, 32)), Zero_Copy => False), Epoch)));
                Tag : constant MessageTag := capCall (Display_Service, Msg, Deadline_After (5_000));
                R : constant P.Completion_Decoding := P.Decode_Completion (To_Wire (Msg));
             begin

@@ -85,6 +85,40 @@ package body CuBit.Introductions is
               else (Kind => Failed));
    end Await;
 
+   function Refresh_Desktop (Timeout_Ms : Natural := 2_000) return Result is
+      Via : constant CuBit.Handles.Startup.Optional_Endpoint := Introducer;
+      Request : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Received : HIPC.Carried;
+      Tag : CuBit.Messages.MessageTag;
+   begin
+      if not Via.Present then
+         return (Kind => No_Introducer);
+      end if;
+      Request.tag := (label => LI.Refresh_Desktop_Request, length => LI.Refresh_Desktop_Words,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Tag := HIPC.Call_Accepting
+        (Via.Value, Request, CuBit.Messages.Deadline_After (Unsigned_64 (Timeout_Ms)), Received);
+      if Tag.label = LI.Introduced then
+         declare
+            Taken : constant HIPC.Accepted_Endpoint := HIPC.Accept_Endpoint (Received);
+         begin
+            if Taken.OK then
+               return (Kind => Introduced, Value => Taken.Value);
+            end if;
+         end;
+         return (Kind => Failed);
+      end if;
+      declare
+         Ignore : constant HIPC.Close_Result := HIPC.Close (Received);
+         pragma Unreferenced (Ignore);
+      begin
+         null;
+      end;
+      return (if Tag.label = LI.Not_Declared then (Kind => Not_Declared)
+              elsif Tag.label = LI.Withdrawn then (Kind => Withdrawn)
+              else (Kind => Failed));
+   end Refresh_Desktop;
+
    ---------------------------------------------------------------------------
    --  Background waits: one thread each, on a primary stack of its own
    --  (owned memory, guard page at the bottom) and a thread area. The

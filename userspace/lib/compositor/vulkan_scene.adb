@@ -16,12 +16,19 @@ package body Vulkan_Scene with SPARK_Mode is
      (R.Left = 0 and R.Top = 0 and
       R.Right in 1 .. A.G.Logical_Coordinate (A.G.Pixel_Edge'Last) and
       R.Bottom in 1 .. A.G.Logical_Coordinate (A.G.Pixel_Edge'Last));
-   function Open (Screen : A.G.Output; Background : A.Word := 0) return State is
+   function Open (Screen : A.G.Output; Background : A.Word := 0;
+      Clear_Background : Boolean := True) return State is
       S : State;
    begin
-      S.Screen := Screen; S.Background := Background;
+      S.Screen := Screen; S.Background := Background; S.Clear_Background := Clear_Background;
       return S;
    end Open;
+   procedure Reset (S : in out State; Screen : A.G.Output; Background : A.Word := 0;
+      Clear_Background : Boolean := True) is
+   begin
+      S.Status := Collecting; S.Used := 0; S.Screen := Screen;
+      S.Background := Background; S.Clear_Background := Clear_Background;
+   end Reset;
    procedure Append (S : in out State; Value : Layer; Accepted : out Boolean) is
    begin
       Accepted := False;
@@ -186,24 +193,26 @@ package body Vulkan_Scene with SPARK_Mode is
       if not Sources_Ready (S, Submission) then
          V.Reject_Frame (Submission); return;
       end if;
-      declare
-         Plan : constant Compositor_Damage.State := D.Painting (Damage);
-         Area : Compositor_Damage.Box;
-      begin
-         for I in 1 .. Compositor_Damage.Count (Plan) loop
-            Area := Compositor_Damage.Item (Plan, I);
-            if Area.Left > Natural (S.Screen.Width) or Area.Right > Natural (S.Screen.Width) or
-              Area.Top > Natural (S.Screen.Height) or Area.Bottom > Natural (S.Screen.Height)
-            then V.Reject_Frame (Submission); return; end if;
-            V.Fill_Output (Submission,
-              (A.G.Pixel_Edge (Area.Left), A.G.Pixel_Edge (Area.Top), A.G.Pixel_Edge (Area.Right), A.G.Pixel_Edge (Area.Bottom)),
-              S.Background, Accepted);
-            if not Accepted then return; end if;
-            pragma Loop_Invariant (V.Current (Submission) = V.Recording and V.Pass_Active (Submission));
-            pragma Loop_Invariant (V.Complete_Frame (Submission));
-            pragma Loop_Invariant (V.Same_Sources (Submission, Submission'Loop_Entry));
-         end loop;
-      end;
+      if S.Clear_Background then
+         declare
+            Plan : constant Compositor_Damage.State := D.Painting (Damage);
+            Area : Compositor_Damage.Box;
+         begin
+            for I in 1 .. Compositor_Damage.Count (Plan) loop
+               Area := Compositor_Damage.Item (Plan, I);
+               if Area.Left > Natural (S.Screen.Width) or Area.Right > Natural (S.Screen.Width) or
+                 Area.Top > Natural (S.Screen.Height) or Area.Bottom > Natural (S.Screen.Height)
+               then V.Reject_Frame (Submission); return; end if;
+               V.Fill_Output (Submission,
+                 (A.G.Pixel_Edge (Area.Left), A.G.Pixel_Edge (Area.Top), A.G.Pixel_Edge (Area.Right), A.G.Pixel_Edge (Area.Bottom)),
+                 S.Background, Accepted);
+               if not Accepted then return; end if;
+               pragma Loop_Invariant (V.Current (Submission) = V.Recording and V.Pass_Active (Submission));
+               pragma Loop_Invariant (V.Complete_Frame (Submission));
+               pragma Loop_Invariant (V.Same_Sources (Submission, Submission'Loop_Entry));
+            end loop;
+         end;
+      end if;
       for I in 1 .. S.Used loop
          if S.Entries (I).Kind = Set_Clip then
             Clip := A.G.Damage (S.Screen, S.Entries (I).Surface);

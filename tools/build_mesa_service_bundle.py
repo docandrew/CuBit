@@ -34,16 +34,25 @@ def compiler_command(entry):
     return result
 
 
+def archive_members(path):
+    """Return resolved member paths for a thin archive (empty set for non-thin)."""
+    path = Path(path).resolve()
+    with path.open('rb') as stream:
+        if stream.read(8) != b'!<thin>\n':
+            return set()
+    result = set()
+    for name in subprocess.check_output([binutils_tool('ar'), 't', str(path)], text=True).splitlines():
+        member = Path(name)
+        result.add((member if member.is_absolute() else path.parent / member).resolve())
+    return result
+
+
 def track_archive(path, track):
     """A thin archive's identity includes its externally stored members."""
     path = Path(path).resolve()
     track(path)
-    with path.open('rb') as stream:
-        thin = stream.read(8) == b'!<thin>\n'
-    if thin:
-        for name in subprocess.check_output([binutils_tool('ar'), 't', str(path)], text=True).splitlines():
-            member = Path(name)
-            track(member if member.is_absolute() else path.parent / member)
+    for member in sorted(archive_members(path)):
+        track(member)
 
 
 def main():
@@ -86,9 +95,9 @@ def main():
     vulkan_drivers = options.get('vulkan-drivers', [])
     if gallium not in ([], ['softpipe']):
         raise SystemExit('Expected ANV-only, softpipe-only, or combined ANV/softpipe configuration')
-    if vulkan_drivers not in ([], ['intel']):
-        raise SystemExit('Expected Intel ANV or no Vulkan driver configuration')
-    has_vulkan = vulkan_drivers == ['intel']
+    if not set(vulkan_drivers).issubset({'intel', 'amd'}) or (vulkan_drivers and 'intel' not in vulkan_drivers):
+        raise SystemExit('Expected Intel ANV (optionally with AMD RADV) or no Vulkan driver configuration')
+    has_vulkan = 'intel' in vulkan_drivers
     combined = gallium == ['softpipe']
     if not has_vulkan and not combined:
         raise SystemExit('Expected at least softpipe or Intel ANV driver')
@@ -96,16 +105,30 @@ def main():
     libraries = sorted({Path(name).resolve() for target in targets
                         if target['type'] == 'static library' for name in target['filename']})
     aggregate = build / 'src/intel/vulkan/libvulkan_intel.a' if has_vulkan else None
+    radv_aggregate = build / 'src/amd/vulkan/libvulkan_radeon.a' if 'amd' in vulkan_drivers else None
     if combined or not has_vulkan:
         libraries = select_archives(targets, build, vulkan_drivers=vulkan_drivers)
-    if (aggregate is not None and aggregate not in libraries) or any(
+    if (aggregate is not None and aggregate not in libraries) or (
+            radv_aggregate is not None and radv_aggregate not in libraries) or any(
             not p.is_relative_to(build) or p.suffix != '.a' for p in libraries):
         raise SystemExit('Invalid native static archive inventory')
+    has_radv = radv_aggregate is not None and radv_aggregate in libraries
     for path in libraries:
         track_archive(path, track)
     native = root / 'userspace/mesa/anv'
+    radv_native = root / 'userspace/mesa/radv'
     if has_vulkan:
         prepared = source / 'src/intel/vulkan'
+        radv_prepared = source / 'src/amd/vulkan'
+        if has_radv and radv_native.is_dir():
+            for owned in sorted(radv_native.iterdir()):
+                if owned.suffix in ('.c', '.h'):
+                    track(owned)
+                    copied = radv_prepared / owned.name
+                    if copied.is_file():
+                        track(copied)
+                        if tracked[str(owned.resolve())] != tracked[str(copied.resolve())]:
+                            raise SystemExit('Stale prepared RADV transport: ' + owned.name)
         for name in ('anv_cubit_memory.c', 'anv_cubit_memory.h', 'anv_cubit_physical.c',
                      'anv_cubit_physical.h', 'native_gpu_mapping.c', 'native_gpu_mapping.h'):
             track(prepared / name)
@@ -161,7 +184,18 @@ def main():
     objects = []
     if has_vulkan:
         obj = out / 'service-device.o'
-        run(compiler_command(entry) + ['-I' + str(native), '-c', service / 'service-device.c', '-o', obj],
+        extra_inc = ['-I' + str(native)]
+        if has_radv:
+            extra_inc += [
+                '-DCUBIT_MESA_HAS_RADV=1',
+                '-I' + str(radv_native),
+                '-I' + str(source / 'src/amd'),
+                '-I' + str(source / 'src/amd/common'),
+                '-I' + str(source / 'src/amd/vulkan'),
+                '-I' + str(build / 'src/amd/common'),
+                '-I' + str(build / 'src/amd/vulkan'),
+            ]
+        run(compiler_command(entry) + extra_inc + ['-c', service / 'service-device.c', '-o', obj],
             Path(entry['directory']))
         objects.append(obj)
         for name in ('native_build_id', 'native_build_id_link'):
@@ -203,10 +237,27 @@ def main():
         if combined:
             symbols += ['softpipe_create_screen', 'util_make_vertex_passthrough_shader',
                         'util_make_fragment_tex_shader']
+        if has_radv:
+            symbols += ['radv_CreateInstance', 'radv_cubit_install_discovery',
+                        'radv_cubit_winsys_create']
         dispatch = ['vk_common_' + name for name in ('GetPhysicalDeviceProperties2', 'CreateFramebuffer',
                     'DestroyFramebuffer', 'CreatePipelineLayout', 'DestroyPipelineLayout',
                     'QueueSubmit', 'CmdCopyImageToBuffer')]
-        link_args = [*map(str, objects), *('-Wl,--undefined=' + name for name in symbols),
+        radv_only_objects = []
+        if has_radv:
+            dispatch += ['radv_' + name for name in ('CmdCopyImageToBuffer2',
+                         'CmdCopyBufferToImage2', 'CmdCopyImage2', 'CmdBlitImage2',
+                         'CreateDescriptorPool', 'DestroyDescriptorPool')]
+            # Both static ICD archives bundle the same libvulkan_runtime/libvulkan_wsi
+            # objects, so libvulkan_radeon.a cannot simply sit next to libvulkan_intel.a
+            # inside --whole-archive. Passing the non-overlapping RADV-only .o members
+            # directly ensures GNU ld pulls in every weak radv_* entrypoint referenced
+            # by radv_entrypoints.c (e.g. radv_CmdCopyImageToBuffer2) with zero clashes.
+            radv_only_objects = sorted(archive_members(radv_aggregate) - archive_members(aggregate))
+            if not radv_only_objects:
+                raise SystemExit('Expected non-overlapping RADV objects in libvulkan_radeon.a')
+        link_args = [*map(str, objects), *map(str, radv_only_objects),
+                     *('-Wl,--undefined=' + name for name in symbols),
                      '-Wl,--build-id=sha1', '-Wl,--start-group', '-Wl,--whole-archive', str(aggregate),
                      '-Wl,--no-whole-archive', *(str(p) for p in libraries if p != aggregate),
                      str(runtime), '-Wl,--end-group']

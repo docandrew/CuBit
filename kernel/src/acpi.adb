@@ -397,7 +397,8 @@ package body acpi is
                 if entryHeader.length < 2 or else
                   Integer_Address (entryHeader.length) > endMADT - entries_i or else
                   (entryHeader.apicType = LOCAL_APIC and entryHeader.length < 8) or else
-                  (entryHeader.apicType = IO_APIC and entryHeader.length < 12)
+                  (entryHeader.apicType = IO_APIC and entryHeader.length < 12) or else
+                  (entryHeader.apicType = LOCAL_X2APIC and entryHeader.length < 16)
                 then
                     raise Constraint_Error with "ACPI: invalid MADT entry extent";
                 end if;
@@ -488,6 +489,27 @@ package body acpi is
                         println(" Found Local S-APIC");
                     when PLATFORM_INTERRUPT =>
                         println(" Found APIC Platform Interrupt");
+                    when LOCAL_X2APIC =>
+                        ThisX2APIC : declare
+                            x2 : LocalX2APICRecord with Import, Volatile,
+                                Address => To_Address (entries_i);
+                        begin
+                            print(" Found Local x2APIC:");
+                            if (x2.flags and LAPIC_ENABLED) /= 0 then
+                                if x2.x2apicID <= Unsigned_32 (CPU_Topology.APIC_ID'Last) then
+                                    CPU_Topology.Include_CPU
+                                      (CPU_Topology.Boot.CPUs,
+                                       CPU_Topology.APIC_ID (x2.x2apicID));
+                                    numCPUs := Natural (CPU_Topology.Count (CPU_Topology.Boot.CPUs));
+                                else
+                                    println(" WARNING: x2APIC ID exceeds 8-bit xAPIC destination range (skipped)");
+                                end if;
+                            end if;
+                            print(" x2APIC ID: ");
+                            print(x2.x2apicID);
+                            print(", ACPI UID: ");
+                            println(x2.acpiUID);
+                        end ThisX2APIC;
                     when others =>
                         println(" WARNING: Found unrecognized APIC record");
                 end case;
@@ -612,6 +634,43 @@ package body acpi is
             end if;
         end;
     end parseDMAR;
+
+    procedure parseIVRS (ivrsAddr : System.Address; length : Natural) is
+        package IV renames Firmware_Tables.IVRS;
+        use type IV.Parse_Status;
+        Data : Firmware_Tables.Bytes (1 .. length) with Import, Address => ivrsAddr;
+    begin
+        if ivrsStatus /= IVRS_Absent then
+            println ("ACPI: second IVRS ignored");
+            return;
+        end if;
+        ivrsFacts := IV.Parse (Data);
+        if ivrsFacts.Status = IV.Accepted then
+            ivrsStatus := IVRS_Accepted;
+            print ("ACPI: IVRS accepted: units ");
+            print (Integer (ivrsFacts.Unit_Total));
+            print (", ivmd regions ");
+            print (Integer (ivrsFacts.Region_Total));
+            print (", va=");
+            print (Integer (ivrsFacts.VA_Bits));
+            print (" pa=");
+            println (Integer (ivrsFacts.PA_Bits));
+        else
+            ivrsStatus := IVRS_Rejected;
+            case ivrsFacts.Status is
+                when IV.Invalid_Header =>
+                    println ("ACPI: IVRS rejected: invalid header");
+                when IV.Truncated_Block =>
+                    println ("ACPI: IVRS rejected: truncated block");
+                when IV.Malformed_Block =>
+                    println ("ACPI: IVRS rejected: malformed block");
+                when IV.No_IVHD_Units =>
+                    println ("ACPI: IVRS rejected: no IVHD units");
+                when IV.Accepted =>
+                    null;
+            end case;
+        end if;
+    end parseIVRS;
 
     ---------------------------------------------------------------------------
     -- setup
@@ -882,6 +941,8 @@ package body acpi is
                             println ("ACPI: unsupported or duplicate TPM2 descriptor ignored");
                         end if;
                     end;
+                elsif descHdr.signature = "IVRS" then
+                    parseIVRS (descHdr'Address, Natural (descHdr.length));
                 elsif descHdr.signature = "SSDT" then
                     println(" SSDT present, not supported.");
                 else

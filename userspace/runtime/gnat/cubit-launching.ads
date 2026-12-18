@@ -276,9 +276,9 @@ package CuBit.Launching is
                and then Program'Length <= CuBit.Service_Replacement.Maximum_Program_Bytes;
 
    --  Ask procmgr to admit Program for Service at the next boot
-   --  (CuBit.Service_Replacement.Boot_Stage_Operation: a (replace reboot)
-   --  entry's pin). Answered: admitted (nothing was stopped or started);
-   --  Refused_Switch: Why says why; Timed_Out: no answer within
+   --  (CuBit.Service_Replacement.Boot_Stage_Operation: for an entry not
+   --  live-switched by procmgr). Answered: admitted (nothing was stopped
+   --  or started); Refused_Switch: Why says why; Timed_Out: no answer within
    --  Stage_Deadline_Ms.
    Stage_Deadline_Ms : constant := 10_000;
    procedure Stage_Service_For_Boot

@@ -16,11 +16,13 @@ with CuBit.Display_Plane_Protocol;
 with CuBit.Startup_Tables;
 with CuBit.Threads;
 with CuBit.Newest_Wins;
+with Desktop_Pointer_Scaling;
 
 package body Desktop_Pointer_Plane is
-   package PP renames CuBit.Display_Plane_Protocol;
+   package PP  renames CuBit.Display_Plane_Protocol;
    package DSP renames CuBit.Display_Protocol;
-   package N renames CuBit.Handles.Notifications;
+   package DPS renames Desktop_Pointer_Scaling;
+   package N   renames CuBit.Handles.Notifications;
    use type N.ABI.Outcome;
    use type DPL.Plane_Count;
    use type DSP.DP.Status_Code;
@@ -45,6 +47,8 @@ package body Desktop_Pointer_Plane is
    --  Pointer position: newest wins, one move in flight (proved rule).
    Moves : NW.State;
    Exact_Outputs : Boolean := True;
+   Output_Scale_Num : DPS.Scale_Part := 1;
+   Output_Scale_Den : DPS.Scale_Part := 1;
    --  Input mode wanted by the desktop, and the mode the live request has.
    Absolute_Wanted, Absolute_Created : Boolean := False;
    Scanout_Cursors, Host_Cursors : DPL.Plane_Count := 0;
@@ -292,24 +296,56 @@ package body Desktop_Pointer_Plane is
       NW.Completed (Moves);
       NW.Resend (Moves);
       Exact_Outputs := True;
+      Output_Scale_Num := 1;
+      Output_Scale_Den := 1;
       Forget_Shape;
       Sent_Gen := Pending_Gen;
       Resume_Worker;
    end Reset;
 
-   procedure Place (Output : Natural; X, Y : Integer; Exact : Boolean) is
+   procedure Place
+     (Output    : Natural;
+      X, Y      : Integer;
+      Exact     : Boolean;
+      Scale_Num : Positive := 1;
+      Scale_Den : Positive := 1)
+   is
       Was : constant Boolean := Hardware;
+      Valid_Scale : constant Boolean :=
+        Exact and then
+        Scale_Num in DPS.Scale_Part and then
+        Scale_Den in DPS.Scale_Part and then
+        DPS.Is_Upscale (Scale_Num, Scale_Den);
+      Phys_X, Phys_Y : Integer;
    begin
       if not Enabled then return; end if;
       Quiesce_Worker;
-      if Output = 0 then Exact_Outputs := Exact;
-      else Exact_Outputs := Exact_Outputs and then Exact;
+      if Output = 0 then
+         if Valid_Scale then
+            Exact_Outputs := True;
+            Output_Scale_Num := Scale_Num;
+            Output_Scale_Den := Scale_Den;
+         else
+            Exact_Outputs := False;
+            Output_Scale_Num := 1;
+            Output_Scale_Den := 1;
+         end if;
+      else
+         Exact_Outputs := Exact_Outputs and then Valid_Scale and then
+           DPS.Same_Scale (Output_Scale_Num, Output_Scale_Den, Scale_Num, Scale_Den);
+      end if;
+      if X in -1_000_000 .. 1_000_000 and then Y in -1_000_000 .. 1_000_000 then
+         Phys_X := DPS.Scale_Coord (X, Output_Scale_Num, Output_Scale_Den);
+         Phys_Y := DPS.Scale_Coord (Y, Output_Scale_Num, Output_Scale_Den);
+      else
+         Phys_X := X;
+         Phys_Y := Y;
       end if;
       if Output <= Natural (DSP.Output_Number'Last) and then
-        abs X <= DPL.Space_Limit and then abs Y <= DPL.Space_Limit
+        abs Phys_X <= DPL.Space_Limit and then abs Phys_Y <= DPL.Space_Limit
       then
          Observe (PP.Place_Output, Call (DSP.With_Output (PP.Encode
-           (PP.Origin'(DPL.Space_Coordinate (X), DPL.Space_Coordinate (Y))),
+           (PP.Origin'(DPL.Space_Coordinate (Phys_X), DPL.Space_Coordinate (Phys_Y))),
             DSP.Output_Number (Output))));
       end if;
       Changed := Changed or else Hardware /= Was;
@@ -319,7 +355,7 @@ package body Desktop_Pointer_Plane is
    --  Shape requests: the newest wanted image (copied at Set_Shape) and
    --  visibility, sent one at a time. Staging is rewritten only while no
    --  image request is in flight, since display reads it until the reply.
-   Wanted : Pixel_Array := [others => 0];
+   Wanted : DPS.Pixel_Buffer (0 .. Staging_Pixels - 1) := [others => 0];
    Wanted_Width, Wanted_Height, Wanted_Hot_X, Wanted_Hot_Y : Natural := 0;
    Image_Wanted : Boolean := False;
    Visible_Wanted, Visible_Sent : Boolean := False;
@@ -375,13 +411,16 @@ package body Desktop_Pointer_Plane is
       Sequence : in out Unsigned_64)
    is
       Was : constant Boolean := Hardware;
+      Limit_W : constant Natural := Natural'Min (Max_Width, DPL.Cursor_Extent_Limit);
+      Limit_H : constant Natural := Natural'Min (Max_Height, DPL.Cursor_Extent_Limit);
+      Dst_W, Dst_H : Natural;
    begin
       if not Enabled then return; end if;
       Quiesce_Worker;
       if Width not in 1 .. DPL.Cursor_Extent_Limit or else
         Height not in 1 .. DPL.Cursor_Extent_Limit or else
         Hot_X >= Width or else Hot_Y >= Height or else
-        Width > Max_Width or else Height > Max_Height
+        Limit_W = 0 or else Limit_H = 0
       then
          --  Too large for any plane here: keep it composited.
          Image_Wanted := False;
@@ -392,18 +431,40 @@ package body Desktop_Pointer_Plane is
          Resume_Worker;
          return;
       end if;
-      declare
-         Source : array (0 .. Width * Height - 1) of Unsigned_32
-           with Import, Address => Pixels;
-      begin
-         for I in Source'Range loop
-            Wanted (I) := Source (I);
-         end loop;
-      end;
-      Wanted_Width := Width;
-      Wanted_Height := Height;
-      Wanted_Hot_X := Hot_X;
-      Wanted_Hot_Y := Hot_Y;
+      Dst_W := DPS.Scaled_Dim (Width, Output_Scale_Num, Output_Scale_Den, Limit_W);
+      Dst_H := DPS.Scaled_Dim (Height, Output_Scale_Num, Output_Scale_Den, Limit_H);
+      if Dst_W = 0 or else Dst_H = 0 then
+         Image_Wanted := False;
+         Visible_Wanted := False;
+         Shaped := False;
+         Changed := Changed or else Was;
+         Pump_Shape (Sequence);
+         Resume_Worker;
+         return;
+      end if;
+      if Dst_W = Width and then Dst_H = Height then
+         declare
+            Source : array (0 .. Width * Height - 1) of Unsigned_32
+              with Import, Address => Pixels;
+         begin
+            for I in Source'Range loop
+               Wanted (I) := Source (I);
+            end loop;
+         end;
+         Wanted_Hot_X := Hot_X;
+         Wanted_Hot_Y := Hot_Y;
+      else
+         declare
+            Source : DPS.Pixel_Buffer (0 .. Width * Height - 1)
+              with Import, Address => Pixels;
+         begin
+            DPS.Scale_Sprite (Source, Width, Height, Wanted, Dst_W, Dst_H);
+         end;
+         Wanted_Hot_X := DPS.Scaled_Hotspot (Hot_X, Width, Dst_W);
+         Wanted_Hot_Y := DPS.Scaled_Hotspot (Hot_Y, Height, Dst_H);
+      end if;
+      Wanted_Width := Dst_W;
+      Wanted_Height := Dst_H;
       Image_Wanted := True;
       Pump_Shape (Sequence);
       Resume_Worker;
@@ -470,24 +531,37 @@ package body Desktop_Pointer_Plane is
    end Set_Absolute;
 
    procedure Move (X, Y : Integer; Sequence : in out Unsigned_64) is
+      PX, PY : Integer;
    begin
-      if not Enabled or else abs X > DPL.Space_Limit or else
-        abs Y > DPL.Space_Limit
+      if not Enabled or else X not in -1_000_000 .. 1_000_000
+        or else Y not in -1_000_000 .. 1_000_000
       then
          return;
       end if;
-      NW.Want (Moves, (X, Y));
+      PX := DPS.Scale_Coord (X, Output_Scale_Num, Output_Scale_Den);
+      PY := DPS.Scale_Coord (Y, Output_Scale_Num, Output_Scale_Den);
+      if abs PX > DPL.Space_Limit or else abs PY > DPL.Space_Limit then
+         return;
+      end if;
+      NW.Want (Moves, (PX, PY));
       Send (Sequence);
    end Move;
 
    procedure Preview_Move (X, Y : Integer) is
+      PX, PY : Integer;
    begin
       if not Enabled or else not Worker_Ready or else not Hardware
-        or else abs X > DPL.Space_Limit or else abs Y > DPL.Space_Limit
+        or else X not in -1_000_000 .. 1_000_000
+        or else Y not in -1_000_000 .. 1_000_000
       then
          return;
       end if;
-      Post_Worker_Move (X, Y);
+      PX := DPS.Scale_Coord (X, Output_Scale_Num, Output_Scale_Den);
+      PY := DPS.Scale_Coord (Y, Output_Scale_Num, Output_Scale_Den);
+      if abs PX > DPL.Space_Limit or else abs PY > DPL.Space_Limit then
+         return;
+      end if;
+      Post_Worker_Move (PX, PY);
    end Preview_Move;
 
    procedure Retry (Sequence : in out Unsigned_64) is

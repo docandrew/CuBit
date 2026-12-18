@@ -58,6 +58,18 @@ package Compositor_Repaint with SPARK_Mode, Pure is
      with Pre => Valid (S), Post => Valid (S) and Bounds (S) = Bounds (S'Old) and
        D.Covers (Pending (S, B), Bounds (S)) and
        (for all J in Slot => (if J /= B then Pending (S, J) = Pending (S'Old, J)));
+   -- Restore previously taken repair boxes after an aborted capture that
+   -- never touched buffer B (for example, a cold GPU asset upload), preserving
+   -- partial damage instead of forcing a full-screen repaint.
+   procedure Restore (S : in out State; B : Slot; Areas : D.State)
+     with Pre => Valid (S) and D.Valid (Areas) and
+       (D.Count (Areas) = 0 or else D.Contains (Bounds (S), D.Bounds (Areas))),
+       Post => Valid (S) and Bounds (S) = Bounds (S'Old) and
+         (for all I in 1 .. D.Count (Areas) =>
+            D.Covers (Pending (S, B), D.Item (Areas, I))) and
+         (for all I in 1 .. D.Count (Pending (S'Old, B)) =>
+            D.Covers (Pending (S, B), D.Item (Pending (S'Old, B), I))) and
+         (for all J in Slot => (if J /= B then Pending (S, J) = Pending (S'Old, J)));
 private
    function Intersection (A, B : D.Box) return D.Box is
      (if D.Valid (A) and then D.Valid (B) and then D.Overlaps (A, B)

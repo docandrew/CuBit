@@ -1,0 +1,23 @@
+# radeon-gpu.drv's startup capabilities (docs/ccl-driver-manifests.md,
+# docs/capability-handles.md). devmgr launches the driver on supported AMD
+# AM5 integrated Radeon GPUs (Granite Ridge 1002:13C0, Raphael 1002:164E)
+# and fills its startup table before first run:
+#   - BAR0 (vram, 256 MiB, mapped WC with 2 MiB big pages)
+#   - BAR2 (doorbell, 2 MiB, mapped WC with 2 MiB big page)
+#   - BAR5 (mmio, 512 KiB, mapped UC)
+#   - device MSI interrupt block (enabled via devmgr once IH 5.2.1 is armed)
+#   - scoped read-only firmware filesystem endpoint (firmware/amdgpu/)
+(Executable_Manifest
+  identity => "com.cubit.driver.radeon-gpu"
+  version => "0.1.0"
+  drives => [(Device_Match.PCI_IDs (PCI_IDs 0x1002 0x13C0 0x164E))]
+  requests => [
+    (device-memory "vram" 0 268435456 Access.Read_Write)
+    (device-memory "doorbell" 2 2097152 Access.Read_Write)
+    (device-memory "mmio" 5 524288 Access.Read_Write)
+    (interrupt "device" Interrupt_Mode.MSI 1)
+    (service "device-manager" "device-manager")
+    (service "filesystem" "firmware")
+    (notification "gpu" Notify_Access.Manage "registration")
+    (service "logstore" "logstore")]
+  optional => ["registration" "firmware" "device" "logstore"])

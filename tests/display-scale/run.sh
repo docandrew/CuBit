@@ -16,7 +16,7 @@ case "${1:-}" in
     alr exec -- gnatprove -P "$here/prove.gpr" --mode=all -u desktop_auto_scale.adb
     mkdir -p "$here/build/protocol"
     cp "$root"/userspace/runtime/gnat/cubit-desktop_protocol.ad? \
-       "$root"/userspace/runtime/gnat/cubit-grant_references.ads "$here/build/protocol/"
+       "$here/build/protocol/"
     alr exec -- gnatprove -P "$here/prove_trial.gpr" --mode=all -u desktop_mode_trial.adb ;;
   *)
     alr exec -- gprbuild -p -q -P "$here/tests.gpr"
@@ -24,7 +24,7 @@ case "${1:-}" in
     mkdir -p "$here/build/protocol"
     cp \
        "$root"/userspace/runtime/gnat/cubit-desktop_protocol.ad? \
-       "$root"/userspace/runtime/gnat/cubit-grant_references.ads "$here/build/protocol/"
+       "$here/build/protocol/"
     alr exec -- gprbuild -p -q -j8 -P "$here/settings.gpr" \
       --relocate-build-tree="$here/build/tree" --root-dir="$root"
     "$here/build/tree/tests/display-scale/build/settings/settings_tests"

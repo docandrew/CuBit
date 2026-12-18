@@ -101,4 +101,9 @@ package Native_GPU_Buffers is
    function Retire_Map
      (Endpoint : Native_GPU_Calls.C_Endpoint; Mapping : Unsigned_32) return Unsigned_32
      with Export, Convention => C, External_Name => "cubit_intel_retire_mapping";
+   function Import_Scanout
+     (Endpoint : Native_GPU_Calls.C_Endpoint; Slot : Unsigned_32;
+      Secret_Lo, Secret_Hi : Unsigned_64;
+      Handle : access Unsigned_32; Bytes : access Unsigned_64) return Unsigned_32
+     with Export, Convention => C, External_Name => "cubit_intel_import_scanout";
 end Native_GPU_Buffers;

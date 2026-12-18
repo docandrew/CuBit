@@ -53,7 +53,8 @@ package Compositor_Pool with SPARK_Mode, Pure is
    -- If all slots are held, reclaim the quiescent ready frame, never front or
    -- pending. Ordinary eager writer acquisition must leave this False.
    procedure Acquire
-     (S : in out State; T : out Ticket; Replace_Ready : Boolean := False)
+     (S : in out State; T : out Ticket; Replace_Ready : Boolean := False;
+      Preferred : Slot := 0)
      with Pre => Valid (S), Post => Valid (S) and
        Readback (S) = Readback (S'Old) and
        (T /= None) = (not Faulted (S'Old) and Writer (S'Old) = None and

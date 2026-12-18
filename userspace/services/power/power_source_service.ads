@@ -46,9 +46,17 @@ with CuBit.Power_Sources;
 package Power_Source_Service is
    --  Observer: acpi.svc's observer endpoint (absent when acpi.svc did not
    --  run at power.svc's start: introduced later when it starts, or never
-   --  on profiles without acpi.svc). Maximum_Age_Ms: how old a sample may
-   --  be and still be Fresh (Power_Parameters.reading_age_ms).
-   procedure Start (Observer : CuBit.Handles.Startup.Optional_Endpoint; Maximum_Age_Ms : Unsigned_64);
+   --  on profiles without acpi.svc). Devmgr: optional device-manager endpoint
+   --  for discovering xhci.drv HID Power Device (UPS) raw transport endpoints.
+   --  Maximum_Age_Ms: how old a sample may be and still be Fresh
+   --  (Power_Parameters.reading_age_ms).
+   procedure Start
+     (Observer       : CuBit.Handles.Startup.Optional_Endpoint;
+      Devmgr         : CuBit.Handles.Startup.Optional_Endpoint;
+      Maximum_Age_Ms : Unsigned_64);
+
+   --  Signal background source watchers to exit cleanly on service stop.
+   procedure Stop;
 
    --  When Advance must run (monotonic milliseconds; 0: never). Advance takes
    --  an endpoint procmgr introduced late and drains watcher events.

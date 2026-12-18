@@ -30,8 +30,13 @@ package Compositor_Pacing with SPARK_Mode, Pure is
    subtype Time_Us is Unsigned_64;
 
    --  Kept before the latch for what the cost estimate misses (scheduling,
-   --  the millisecond wakeup of Desktop's wait).
-   Margin_Us : constant := 2_500;
+   --  the millisecond wakeup of Desktop's wait) at <= 60 Hz. High-refresh
+   --  outputs (120..240+ Hz) scale the margin down to Period_Us / Margin_Divisor
+   --  (floored at Minimum_Margin_Us) so 240 Hz (4167 us) keeps sub-millisecond
+   --  composition lead instead of losing 60% of the refresh to a 60 Hz constant.
+   Margin_Us         : constant := 2_500;
+   Minimum_Margin_Us : constant := 350;
+   Margin_Divisor    : constant := 6;
    --  A latch older than this many refreshes no longer predicts the grid.
    Stale_Periods : constant := 4;
    --  Periods the grid is believed for (refresh rates down to ~4 Hz).
@@ -40,6 +45,11 @@ package Compositor_Pacing with SPARK_Mode, Pure is
    Maximum_Cost_Us : constant := 100_000;
    --  The cost estimate decays by 1/Decay_Divisor of itself per frame.
    Decay_Divisor : constant := 16;
+
+   function Effective_Margin (Period_Us : Time_Us) return Time_Us is
+     (if Period_Us = 0 or else Period_Us > Maximum_Period_Us then Margin_Us
+      else Time_Us'Min (Margin_Us, Time_Us'Max (Minimum_Margin_Us, Period_Us / Margin_Divisor)))
+     with Post => Effective_Margin'Result in Minimum_Margin_Us .. Margin_Us;
 
    type State is record
       Latch_Us : Time_Us := 0;        --  the last latch seen; 0: none
@@ -65,5 +75,5 @@ package Compositor_Pacing with SPARK_Mode, Pure is
      with Post => Compose_At'Result >= Now and then
        (if Compose_At'Result > Now then
           S.Period_Us in 1 .. Maximum_Period_Us and then
-          Compose_At'Result + S.Cost_Us + Margin_Us = Next_Latch (S, Now));
+          Compose_At'Result + S.Cost_Us + Effective_Margin (S.Period_Us) = Next_Latch (S, Now));
 end Compositor_Pacing;

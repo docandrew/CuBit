@@ -242,6 +242,7 @@ with CuBit.Handles.Startup;
 with CuBit.Startup_Tables;
 with Startup;
 with Desktop_Endpoints;
+with Desktop_Scanout_Token;
 with CuBit.Graphics_Metrics;
 with CuBit.Graphics_Metrics_IO;
 with Presentation_Test_Policy;
@@ -503,6 +504,15 @@ procedure main is
    subtype Output_Index is DSP.Output_Number range 0 .. 1;
    --  DESKTOP-FIRST-SCENE was printed for the output.
    firstSceneReported : array (Output_Index) of Boolean := [others => False];
+   --  Incremented once per top-level frame (never on a Vulkan cold-upload
+   --  recapture of the same frame) so Desktop_Layers render at most once per
+   --  frame and never invalidate an upload they just submitted.
+   sceneDrawEpoch     : Unsigned_64 := 1;
+   sceneEpochRetrying : array (Output_Index) of Boolean := [others => False];
+   Layer_Wallpaper_Base : constant Unsigned_64 := 16#4C59_0080_0000_0000#;
+   wallpaperGPUKey    : array (Output_Index) of Compositor_Source_Content.Source_Key := [others => 0];
+   wallpaperGPUVer    : array (Output_Index) of Unsigned_64 := [others => 0];
+   inBandedPass       : Boolean := False;
    type Target_Storage is record
       Slot_Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
       Address : System.Address := System.Null_Address;
@@ -655,6 +665,51 @@ procedure main is
         (DG.Logical_Coordinate (Area.x), DG.Logical_Coordinate (Area.y),
          DG.Logical_Coordinate (Area.x + Area.w),
          DG.Logical_Coordinate (Area.y + Area.h)), outputDamage));
+
+   --  Whether this frame's genuine scene damage (before Full_Output repair
+   --  expansion) intersects Area. Used to avoid needlessly re-rasterizing
+   --  large retained CPU layers (Deskbar, Settings) when an unrelated region
+   --  of the screen changed.
+   function frameDamageIntersects (Area : Rect) return Boolean is
+      O    : Output_Presentation renames presentations (activeOutput);
+      Phys : DG.Physical_Rectangle;
+      L, T, R, B_Edge : Natural;
+   begin
+      if not nativeOutputPass or else Area.w = 0 or else Area.h = 0 then
+         return True;
+      end if;
+      if Compositor_Damage.Count (O.Frame_Damage) = 0 then
+         return True;
+      end if;
+      Phys := Compositor_Text.Clip
+        (O.Geometry,
+         (DG.Logical_Coordinate (Area.x), DG.Logical_Coordinate (Area.y),
+          DG.Logical_Coordinate (Area.x + Area.w),
+          DG.Logical_Coordinate (Area.y + Area.h)),
+         (0, 0, DG.Pixel_Edge (O.Geometry.Width), DG.Pixel_Edge (O.Geometry.Height)));
+      if Phys.Left >= Phys.Right or else Phys.Top >= Phys.Bottom then
+         return False;
+      end if;
+      L := Natural (Phys.Left);
+      T := Natural (Phys.Top);
+      R := Natural (Phys.Right);
+      B_Edge := Natural (Phys.Bottom);
+      for I in 1 .. Compositor_Damage.Count (O.Frame_Damage) loop
+         declare
+            Box : constant Compositor_Damage.Box := Compositor_Damage.Item (O.Frame_Damage, I);
+         begin
+            if Compositor_Damage.Valid (Box)
+              and then Box.Left < R and then L < Box.Right
+              and then Box.Top < B_Edge and then T < Box.Bottom
+            then
+               return True;
+            end if;
+         end;
+      end loop;
+      return False;
+   end frameDamageIntersects;
+
+   dragMoveSuppressSettingsRedraw : Boolean := False;
 
    desktopLayout : DL.Layout;
    --  Desktop preference, not a property of the display/GPU service. Config
@@ -873,6 +928,10 @@ procedure main is
       layerRegions            : CLS.Input_Region_Array := CLS.Empty_Regions;
       layerRegionCount        : CLS.Region_Count := 0;
       layerAdmitted           : Boolean := True;
+      --  HOTSWAP-001.4: Restored from a SHA-384 handoff capsule and waiting
+      --  for its live client process to reconnect via OP_SURFACE_CREATE.
+      awaitingReattach        : Boolean := False;
+      reattachDeadline        : Unsigned_64 := 0;
    end record;
 
    package Focus_Policy renames Compositor_Focus;
@@ -4162,6 +4221,7 @@ procedure main is
    function surfaceLayerVisible (S : Surface) return Boolean is
      (S.used
       and then not S.minimized
+      and then not S.awaitingReattach
       and then S.id /= compositionExcludedSurface
       and then ((S.layerRole in CLS.Input_Method_Layer | CLS.Assistive_Overlay_Layer
                  and then S.layerAdmitted)
@@ -4636,8 +4696,10 @@ procedure main is
                         --  For renderers in other processes (a virtual GPU's
                         --  fence too, with no period: they then start at once).
                         if Timing.Source /= CuBit.Present_Timing.None then
-                           Desktop_Display_Timing.Latched (Natural (P.Trace_Output), Timing.Latched_Us, Timing.Period,
-                                                           P.Pacing.Cost_Us + Compositor_Pacing.Margin_Us);
+                           Desktop_Display_Timing.Latched
+                             (Natural (P.Trace_Output), Timing.Latched_Us, Timing.Period,
+                              P.Pacing.Cost_Us +
+                              Compositor_Pacing.Effective_Margin (P.Pacing.Period_Us));
                         end if;
                      end;
                   end if;
@@ -4775,9 +4837,12 @@ procedure main is
       declare
          use type CuBit.Display_Planes.Plan_Epoch;
          Item : constant PW.Frame :=
-           (Held.Buffer, (CP.Session (P.Transfer), CP.Token (P.Transfer),
+           (Held.Buffer,
+            (CP.Session (P.Transfer), CP.Token (P.Transfer),
              (DP.Pixel_Coordinate (r.x), DP.Pixel_Coordinate (r.y),
-              DP.Pixel_Extent (r.w), DP.Pixel_Extent (r.h))));
+              DP.Pixel_Extent (r.w), DP.Pixel_Extent (r.h))),
+            Zero_Copy => (not Bootstrap_CPU and then Output = 0 and then P.Lent
+                          and then Desktop_Compositor.Zero_Copy_Output));
          Epoch : constant CuBit.Display_Planes.Plan_Epoch :=
            Desktop_Pointer_Plane.Frame_Epoch;
       begin
@@ -4982,6 +5047,32 @@ procedure main is
          -- Retain the output writer's history independently of GPU target repair.
          Writer_Repair := RP.Pending (P.Repaint, BP.Writer (P.Pool).Buffer);
          if nativeScene and then not Bootstrap_CPU then
+            --  If a display mode change altered output dimensions so the live
+            --  Vulkan target/readback layout no longer matches, fall back
+            --  cleanly via Renderer_Recovery instead of exiting Desktop.
+            if Output = 0 and then Desktop_Compositor.Full_Output
+              and then not Desktop_Compositor.Matches_Output
+                (Natural (P.Geometry.Width), Natural (P.Geometry.Height))
+            then
+               declare
+                  Held : constant BP.Ticket := BP.Writer (P.Pool);
+                  Next_Writer : BP.Ticket;
+               begin
+                  debugPrint ("desktop: output geometry changed under GPU renderer; " &
+                    "draining cleanly to software to preserve windows" & LF);
+                  Renderer_Recovery := True;
+                  Renderer_Recovery_Key :=
+                    (Unsigned_64 (Output), Held.Epoch, Held.Serial, Unsigned_64 (Held.Buffer));
+                  BP.Start_Render (P.Pool, Held);
+                  BP.Finish_Render (P.Pool, Held, BP.Failed_Quiescent);
+                  if BP.Faulted (P.Pool) then exitCompositor (1); end if;
+                  BP.Acquire (P.Pool, Next_Writer);
+                  if Next_Writer = BP.None then exitCompositor (1); end if;
+                  P.Buffer := (if P.Staged then P.Composed else P.Targets (Next_Writer.Buffer).Address);
+                  if directOutput then backBufferAddr := P.Buffer; cursorSaveValid := False; end if;
+                  return;
+               end;
+            end if;
             declare
                Started : Desktop_Compositor.Output_Start;
             begin
@@ -5018,6 +5109,10 @@ procedure main is
             P.Raw_Pixels := 0;
          end;
          latencyCompose (Output, P.Frame_Damage);
+         if not sceneEpochRetrying (Output) then
+            sceneDrawEpoch := sceneDrawEpoch + 1;
+         end if;
+         sceneEpochRetrying (Output) := False;
          if Bootstrap_CPU then
             renderOutput (Output, (0, 0, Natural (P.Geometry.Width), Natural (P.Geometry.Height)));
          elsif not directOutput then
@@ -5098,9 +5193,11 @@ procedure main is
             -- Preserve fresh damage and mark this possibly partial target for
             -- full repair before reusing it; never send it to Display.
             if not nativeScene then exitCompositor (1); end if;
+            sceneEpochRetrying (Output) := True;
             Held := BP.Writer (P.Pool);
             if Held = BP.None then exitCompositor (1); end if;
             declare
+               use type Desktop_Compositor.Retry_Cause;
                Cause : constant Desktop_Compositor.Retry_Cause := Desktop_Compositor.Last_Retry_Cause;
                Stalled : Boolean;
             begin
@@ -5114,10 +5211,23 @@ procedure main is
                   Renderer_Recovery := True;
                   Renderer_Recovery_Key := (Unsigned_64 (Output), Held.Epoch, Held.Serial, Unsigned_64 (Held.Buffer));
                end if;
+               BP.Finish_Render (P.Pool, Held, BP.Failed_Quiescent);
+               if BP.Faulted (P.Pool) then exitCompositor (1); end if;
+               if P.Lent and then Desktop_Compositor.Full_Output
+                 and then Cause = Desktop_Compositor.Cold_Upload
+                 and then not Renderer_Recovery
+                 and then (Compositor_Damage.Count (P.Frame_Damage) = 0
+                           or else Compositor_Damage.Contains
+                             (RP.Bounds (P.Repaint), Compositor_Damage.Bounds (P.Frame_Damage)))
+               then
+                  --  Cold_Upload aborts during scene capture before submitting
+                  --  any GPU draw or readback to Held.Buffer: preserve partial
+                  --  repair instead of blowing the next frame up to full 4K.
+                  RP.Restore (P.Repaint, Held.Buffer, P.Frame_Damage);
+               else
+                  RP.Failed_Render (P.Repaint, Held.Buffer);
+               end if;
             end;
-            BP.Finish_Render (P.Pool, Held, BP.Failed_Quiescent);
-            if BP.Faulted (P.Pool) then exitCompositor (1); end if;
-            RP.Failed_Render (P.Repaint, Held.Buffer);
             Compositor_Damage.Restore (P.Damage, P.Frame_Damage);
             BP.Acquire (P.Pool, Next_Writer);
             if Next_Writer = BP.None then exitCompositor (1); end if;
@@ -5158,7 +5268,7 @@ procedure main is
       envelopeBytes := Unsigned_64 (r.w) * Unsigned_64 (r.h) * 4;
       --  Staged lending: the frame's boxes (its damage and the buffer-age
       --  repair) from the private buffer to the lent scanout buffer.
-      if P.Staged then
+      if P.Staged and then not (not Bootstrap_CPU and then Output = 0 and then Desktop_Compositor.Zero_Copy_Output) then
          declare
             Started_Us : constant Unsigned_64 := CuBit.Monotonic.Microseconds;
             Done_Us : Unsigned_64;
@@ -5433,64 +5543,189 @@ procedure main is
                end if;
             end loop;
          end if;
-         declare P : Output_Presentation renames presentations (activeOutput); begin
-            declare Drawn, Must_Restart : Boolean; begin
-               Desktop_Compositor.Draw_Backdrop
-                 ((P.Buffer, Unsigned_32 (P.Geometry.Width),
-                   Unsigned_32 (P.Geometry.Height), Unsigned_32 (P.Pitch), 1),
-                  Unsigned_64 (P.Pitch) * Unsigned_64 (P.Geometry.Height),
-                  outputDamage, shown, activeOutput = 1, Drawn, Must_Restart);
-               if Must_Restart then exitCompositor (1); end if;
-               if Drawn then return; end if;
-            end;
-            --  Occlusion: window bodies are filled opaquely afterwards, so the
-            --  wallpaper is painted only outside the largest body in this
-            --  damage (at most four strips, Compositor_Repaint.Before_Draw).
-            --  A window repaint used to copy every wallpaper row under it
-            --  first, then overwrite them.
-            declare
-               Damage_Box : constant Compositor_Damage.Box :=
-                 (Natural (outputDamage.Left), Natural (outputDamage.Top),
-                  Natural (outputDamage.Right), Natural (outputDamage.Bottom));
-               Covered : Compositor_Damage.Box := (0, 0, 0, 0);
-               Best : Unsigned_64 := 0;
-            begin
-               if Cull_Windows and then not clipEnabled and then not repaintChecking then
-                  for I in store.Surfaces'Range loop
-                     if store.Surfaces (I).used and then not store.Surfaces (I).minimized and then
-                       store.Surfaces (I).id /= compositionExcludedSurface and then
-                       (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0
-                     then
+         declare
+            P : Output_Presentation renames presentations (activeOutput);
+            Damage_Box : constant Compositor_Damage.Box :=
+              (Natural (outputDamage.Left), Natural (outputDamage.Top),
+               Natural (outputDamage.Right), Natural (outputDamage.Bottom));
+            Max_Strips : constant := 24;
+            subtype Strip_Range is Positive range 1 .. Max_Strips;
+            type Strip_Array is array (Strip_Range) of Compositor_Damage.Box;
+            Strips : Strip_Array := [others => (0, 0, 0, 0)];
+            Strip_Count : Natural range 0 .. Max_Strips := 0;
+            use type Compositor_Source_Content.Source_Key;
+         begin
+            if not Compositor_Damage.Valid (Damage_Box) then
+               return;
+            end if;
+            Strips (1) := Damage_Box;
+            Strip_Count := 1;
+            --  Multi-window & Deskbar occlusion: the Deskbar and window bodies
+            --  are filled opaquely afterwards, so subtract them from the
+            --  wallpaper strip set (bounded to Max_Strips, zero allocation).
+            if Cull_Windows and then not clipEnabled and then not repaintChecking then
+               declare
+                  procedure Subtract_Opaque (Area : Rect) is
+                     Clamped     : constant Rect := clampRect (Area);
+                     Seen        : constant DG.Physical_Rectangle :=
+                       (if isEmpty (Clamped) then DG.Empty else physicalClip (Clamped));
+                     Occ_Box     : Compositor_Damage.Box;
+                     Next_Strips : Strip_Array := [others => (0, 0, 0, 0)];
+                     Next_Count  : Natural range 0 .. Max_Strips := 0;
+                     Overflow    : Boolean := False;
+                  begin
+                     if Strip_Count = 0 or else Seen.Left >= Seen.Right or else Seen.Top >= Seen.Bottom then
+                        return;
+                     end if;
+                     Occ_Box := (Natural (Seen.Left), Natural (Seen.Top),
+                                 Natural (Seen.Right), Natural (Seen.Bottom));
+                     for S_Idx in 1 .. Strip_Count loop
                         declare
-                           Body_Area : constant Rect := clampRect
-                             ((store.Surfaces (I).x, store.Surfaces (I).y,
-                               store.Surfaces (I).w, store.Surfaces (I).h));
-                           Seen : constant DG.Physical_Rectangle :=
-                             (if isEmpty (Body_Area) then DG.Empty else physicalClip (Body_Area));
+                           Sub : constant RP.Repair_Plan :=
+                             RP.Before_Draw (Strips (S_Idx), Occ_Box, (0, 0, 0, 0), True);
                         begin
-                           if Seen.Left < Seen.Right and then Seen.Top < Seen.Bottom and then
-                             Unsigned_64 (Seen.Right - Seen.Left) * Unsigned_64 (Seen.Bottom - Seen.Top) > Best
-                           then
-                              Best := Unsigned_64 (Seen.Right - Seen.Left) * Unsigned_64 (Seen.Bottom - Seen.Top);
-                              Covered := (Natural (Seen.Left), Natural (Seen.Top),
-                                          Natural (Seen.Right), Natural (Seen.Bottom));
-                           end if;
+                           for Piece of Sub loop
+                              if Compositor_Damage.Valid (Piece) then
+                                 if Next_Count < Max_Strips then
+                                    Next_Count := Next_Count + 1;
+                                    Next_Strips (Next_Count) := Piece;
+                                 else
+                                    Overflow := True;
+                                    exit;
+                                 end if;
+                              end if;
+                           end loop;
                         end;
+                        exit when Overflow;
+                     end loop;
+                     if not Overflow then
+                        Strips := Next_Strips;
+                        Strip_Count := Next_Count;
+                     end if;
+                  end Subtract_Opaque;
+               begin
+                  Subtract_Opaque (taskbarRect);
+                  for I in store.Surfaces'Range loop
+                     exit when Strip_Count = 0;
+                     if store.Surfaces (I).used and then not store.Surfaces (I).minimized and then
+                       not store.Surfaces (I).awaitingReattach and then
+                       store.Surfaces (I).id /= compositionExcludedSurface and then
+                       (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0 and then
+                       Desktop_Trust_Domains.Surface_Visible (store.Surfaces (I).ownerDomain)
+                     then
+                        Subtract_Opaque
+                          ((store.Surfaces (I).x, store.Surfaces (I).y,
+                            store.Surfaces (I).w, store.Surfaces (I).h));
                      end if;
                   end loop;
-               end if;
-               if Compositor_Damage.Valid (Damage_Box) then
-                  for Region of RP.Before_Draw (Damage_Box, Covered, (0, 0, 0, 0), Best > 0) loop
-                     if Compositor_Damage.Valid (Region) then
-                        Desktop_Wallpaper_Layers.Paint
-                          (Natural (activeOutput),
-                           P.Buffer, Natural (P.Geometry.Width), Natural (P.Geometry.Height),
-                           P.Pitch, Region.Left, Region.Top,
-                           Region.Right - Region.Left, Region.Bottom - Region.Top, shown);
+               end;
+            end if;
+            if Strip_Count = 0 then
+               return;
+            end if;
+            if Desktop_Compositor.Full_Output and then not Bootstrap_CPU
+              and then Desktop_Backdrop_Style.Has_Procedural (shown)
+            then
+               declare
+                  W_Addr   : System.Address;
+                  W_Serial : Unsigned_64;
+                  W_Ver    : Unsigned_64;
+                  W_Ready  : Boolean;
+                  W_W      : constant Natural := Natural (P.Geometry.Width);
+                  W_H      : constant Natural := Natural (P.Geometry.Height);
+                  W_Pitch  : constant Natural := W_W * 4;
+                  New_Key  : Compositor_Source_Content.Source_Key;
+                  Bounds   : constant Rect := logicalBounds (P.Geometry);
+                  Surf_B   : constant DG.Logical_Rectangle :=
+                    (DG.Logical_Coordinate (Bounds.x), DG.Logical_Coordinate (Bounds.y),
+                     DG.Logical_Coordinate (Bounds.x + Bounds.w),
+                     DG.Logical_Coordinate (Bounds.y + Bounds.h));
+                  Drawn, Must_Restart : Boolean := False;
+                  Any_Drawn : Boolean := False;
+               begin
+                  Desktop_Wallpaper_Layers.Acquire
+                    (Desktop_Wallpaper_Layers.Layer_Index (activeOutput),
+                     W_W, W_H, shown, W_Addr, W_Serial, W_Ver, W_Ready);
+                  if W_Ready then
+                     New_Key := Compositor_Source_Content.Source_Key
+                       (Layer_Wallpaper_Base + Unsigned_64 (activeOutput) * 16#10000# + W_Serial);
+                     if wallpaperGPUKey (activeOutput) /= New_Key then
+                        if wallpaperGPUKey (activeOutput) /= 0 then
+                           Desktop_Compositor.Retire_Source (wallpaperGPUKey (activeOutput));
+                        end if;
+                        wallpaperGPUKey (activeOutput) := New_Key;
+                        wallpaperGPUVer (activeOutput) := 0;
                      end if;
-                  end loop;
+                     if wallpaperGPUVer (activeOutput) /= W_Ver then
+                        wallpaperGPUVer (activeOutput) := W_Ver;
+                        Desktop_Compositor.Note_Source_Change
+                          (New_Key, Compositor_Source_Content.Whole
+                             (Natural'Min (W_H, Compositor_Source_Content.Maximum_Rows)));
+                     end if;
+                     for S_Idx in 1 .. Strip_Count loop
+                        declare
+                           Region    : constant Compositor_Damage.Box := Strips (S_Idx);
+                           Strip_Dmg : constant DG.Physical_Rectangle :=
+                             (DG.Pixel_Edge (Region.Left), DG.Pixel_Edge (Region.Top),
+                              DG.Pixel_Edge (Region.Right), DG.Pixel_Edge (Region.Bottom));
+                        begin
+                           Desktop_Compositor.Draw_Output
+                             ((P.Buffer, Unsigned_32 (W_W), Unsigned_32 (W_H), Unsigned_32 (P.Pitch), 1),
+                              (W_Addr, Unsigned_32 (W_W), Unsigned_32 (W_H), Unsigned_32 (W_Pitch), 0),
+                              Unsigned_64 (P.Pitch) * Unsigned_64 (W_H),
+                              Unsigned_64 (W_Pitch) * Unsigned_64 (W_H),
+                              P.Geometry, Surf_B, Strip_Dmg,
+                              New_Key, Compositor_Source_Content.Content_Version (W_Ver),
+                              activeOutput = 1, Drawn, Must_Restart);
+                           if Must_Restart then exitCompositor (1); end if;
+                           if Drawn then Any_Drawn := True; end if;
+                        end;
+                     end loop;
+                     if Any_Drawn then
+                        return;
+                     end if;
+                  end if;
+               end;
+            elsif wallpaperGPUKey (activeOutput) /= 0 then
+               Desktop_Compositor.Retire_Source (wallpaperGPUKey (activeOutput));
+               wallpaperGPUKey (activeOutput) := 0;
+               wallpaperGPUVer (activeOutput) := 0;
+            end if;
+            declare
+               Drawn, Must_Restart : Boolean := False;
+               Any_Drawn : Boolean := False;
+            begin
+               for S_Idx in 1 .. Strip_Count loop
+                  declare
+                     Region    : constant Compositor_Damage.Box := Strips (S_Idx);
+                     Strip_Dmg : constant DG.Physical_Rectangle :=
+                       (DG.Pixel_Edge (Region.Left), DG.Pixel_Edge (Region.Top),
+                        DG.Pixel_Edge (Region.Right), DG.Pixel_Edge (Region.Bottom));
+                  begin
+                     Desktop_Compositor.Draw_Backdrop
+                       ((P.Buffer, Unsigned_32 (P.Geometry.Width),
+                         Unsigned_32 (P.Geometry.Height), Unsigned_32 (P.Pitch), 1),
+                        Unsigned_64 (P.Pitch) * Unsigned_64 (P.Geometry.Height),
+                        Strip_Dmg, shown, activeOutput = 1, Drawn, Must_Restart);
+                     if Must_Restart then exitCompositor (1); end if;
+                     if Drawn then Any_Drawn := True; end if;
+                  end;
+               end loop;
+               if Any_Drawn then
+                  return;
                end if;
             end;
+            for S_Idx in 1 .. Strip_Count loop
+               declare
+                  Region : constant Compositor_Damage.Box := Strips (S_Idx);
+               begin
+                  Desktop_Wallpaper_Layers.Paint
+                    (Natural (activeOutput),
+                     P.Buffer, Natural (P.Geometry.Width), Natural (P.Geometry.Height),
+                     P.Pitch, Region.Left, Region.Top,
+                     Region.Right - Region.Left, Region.Bottom - Region.Top, shown);
+               end;
+            end loop;
          end;
          return;
       end if;
@@ -6661,12 +6896,6 @@ procedure main is
    gatekeeperLayer   : Desktop_Layer.Layer;
    superHintLayers   : array (SK.Command) of Desktop_Layer.Layer;
 
-   --  Incremented once per top-level frame (shared across all 256px bands
-   --  within a single renderOutputBanded call) so each Desktop_Layer renders
-   --  at most once per frame when damaged.
-   sceneDrawEpoch : Unsigned_64 := 1;
-   inBandedPass   : Boolean := False;
-
    procedure initDesktopLayers is
    begin
       Desktop_Layer.Initialize (settingsLayer, Layer_Settings_Base);
@@ -6698,16 +6927,19 @@ procedure main is
       use type Compositor_Source_Content.Source_Key;
       Key_Changed : Boolean;
       Old_Key     : Compositor_Source_Content.Source_Key;
+      Changed     : Boolean;
    begin
-      Desktop_Layer.Commit (L, Key_Changed, Old_Key);
+      Desktop_Layer.Commit (L, Key_Changed, Old_Key, Changed);
       if Key_Changed and then Old_Key /= 0 then
          Desktop_Compositor.Retire_Source (Old_Key);
       end if;
       if Desktop_Layer.Ready (L) then
-         Desktop_Compositor.Note_Source_Change
-           (Compositor_Source_Content.Source_Key (Desktop_Layer.Source_ID (L)),
-            Compositor_Source_Content.Whole
-              (Natural'Min (Desktop_Layer.Buffer_Height (L), Compositor_Source_Content.Maximum_Rows)));
+         if Changed then
+            Desktop_Compositor.Note_Source_Change
+              (Compositor_Source_Content.Source_Key (Desktop_Layer.Source_ID (L)),
+               Compositor_Source_Content.Whole
+                 (Natural'Min (Desktop_Layer.Buffer_Height (L), Compositor_Source_Content.Maximum_Rows)));
+         end if;
          Desktop_Layer.Set_Draw_Epoch (L, sceneDrawEpoch);
       end if;
    end commitLayer;
@@ -6981,9 +7213,9 @@ procedure main is
    end flushPointerPlane;
 
    --  Declare every output's place in pointer space (logical coordinates;
-   --  only unscaled, unrotated outputs can show a hardware pointer).
+   --  unrotated outputs sharing a uniform scale show a hardware pointer).
    procedure syncPointerPlane is
-      use type DG.Scale_Component, DG.Orientation;
+      use type DG.Orientation;
    begin
       Desktop_Pointer_Plane.Start;
       for I in 1 .. desktopLayout.Count loop
@@ -6992,10 +7224,11 @@ procedure main is
          begin
             Desktop_Pointer_Plane.Place
               (I - 1, Integer (G.X), Integer (G.Y),
-               G.Scale.Numerator = G.Scale.Denominator and then
-               G.Rotation = DG.Unrotated);
+               G.Rotation = DG.Unrotated,
+               Positive (G.Scale.Numerator), Positive (G.Scale.Denominator));
          end;
       end loop;
+      pointerShapeSent := False;
       updatePointerPlane;
    end syncPointerPlane;
 
@@ -7374,7 +7607,10 @@ procedure main is
                   return;
                end if;
                if not Desktop_Layer.Matches (settingsLayer, bounds.w, bounds.h, Scale)
-                 or else Desktop_Layer.Draw_Epoch (settingsLayer) /= sceneDrawEpoch
+                 or else (dragMode /= DRAG_MOVE
+                          and then not dragMoveSuppressSettingsRedraw
+                          and then Desktop_Layer.Draw_Epoch (settingsLayer) /= sceneDrawEpoch
+                          and then frameDamageIntersects (bounds))
                then
                   Desktop_Layer.Begin_Draw (settingsLayer, bounds.w, bounds.h, Scale, C, OK);
                   if OK then
@@ -10977,7 +11213,9 @@ procedure main is
          return;
       end if;
       if not Desktop_Layer.Matches (deskbarLayer, bar.w, bar.h, Scale)
-        or else Desktop_Layer.Draw_Epoch (deskbarLayer) /= sceneDrawEpoch
+        or else (dragMode /= DRAG_MOVE
+                 and then Desktop_Layer.Draw_Epoch (deskbarLayer) /= sceneDrawEpoch
+                 and then frameDamageIntersects (bar))
       then
          declare
             UC : CuBit.UI.Canvas;
@@ -11123,6 +11361,7 @@ procedure main is
          if store.Surfaces (i).used and then
             store.Surfaces (i).layerRole = CLS.Window_Layer and then
             not store.Surfaces (i).minimized and then
+            not store.Surfaces (i).awaitingReattach and then
             store.Surfaces (i).id /= compositionExcludedSurface and then
             (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0 and then
             Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
@@ -11155,6 +11394,7 @@ procedure main is
       drawLayerRole (CLS.Assistive_Overlay_Layer);
       Desktop_Path_Timing.Leave;
       if Timed then noteTiming (Shell_Overlays, Started); end if;
+      dragMoveSuppressSettingsRedraw := False;
    end drawDesktopShell;
 
    procedure drawCurrentScene is
@@ -11196,13 +11436,13 @@ procedure main is
       Bottom      : constant Natural := Area.y + Area.h;
    begin
       if Area.h <= Band_Height or else repaintChecking
+        or else Desktop_Compositor.Full_Output
         or else not Desktop_Pointer_Plane.Hardware
         or else dragMode /= DRAG_NONE or else lastButtons /= 0
       then
          renderOutput (Output, Area);
          return;
       end if;
-      sceneDrawEpoch := sceneDrawEpoch + 1;
       inBandedPass := True;
       while Y < Bottom loop
          declare
@@ -11228,9 +11468,6 @@ procedure main is
       Pixels : constant Unsigned_64 := Unsigned_64 (Area.w) * Unsigned_64 (Area.h);
    begin
       if isEmpty (Area) then return; end if;
-      if not inBandedPass then
-         sceneDrawEpoch := sceneDrawEpoch + 1;
-      end if;
       backdropPixels := Unsigned_64 (Area.w) * Unsigned_64 (Area.h);
       activeOutput := Output;
       outputDamage := (DG.Pixel_Edge (Area.x), DG.Pixel_Edge (Area.y),
@@ -11897,6 +12134,9 @@ procedure main is
       dragPreviewValid := False;
       dragPresentedValid := False;
       dragBaseReady := False;
+      if dragMode = DRAG_MOVE then
+         dragMoveSuppressSettingsRedraw := True;
+      end if;
       dragMode := DRAG_NONE;
       dragSurfaceId := 0;
    end endDrag;
@@ -12615,7 +12855,10 @@ procedure main is
       for i in store.Surfaces'Range loop
          if store.Surfaces (i).used and then
             store.Surfaces (i).owner /= No_Process and then
-            not listed (store.Surfaces (i).owner, Listed_Count)
+            (not listed (store.Surfaces (i).owner, Listed_Count)
+             or else (store.Surfaces (i).awaitingReattach
+                      and then store.Surfaces (i).reattachDeadline /= 0
+                      and then nowMs >= store.Surfaces (i).reattachDeadline))
          then
             -- The acquisition keeps mappings alive across owner exit. Reaping
             -- releases it; processAlive is no longer the memory-safety fence.
@@ -13924,16 +14167,32 @@ procedure main is
                  DP.Clip (Value.Area, client.w, client.h);
                bufferH : constant Natural := store.Surfaces (SurfaceIndex (idx)).bufferH;
             begin
-               -- Client-local damage rows are buffer rows only at 1:1.
-               noteContentChange (store.Surfaces (SurfaceIndex (idx)),
-                 (if DP.Mode (Value) = DP.Whole_Surface or else bufferH /= client.h
-                  then bufferRows (bufferH)
-                  else Compositor_Source_Content.Clip
-                    (Compositor_Source_Content.Band
-                       (Natural'Min (Natural (damage.Y), Compositor_Source_Content.Maximum_Rows),
-                        Natural'Min (Natural (damage.Y) + Natural (damage.Height),
-                          Compositor_Source_Content.Maximum_Rows)),
-                     Natural'Min (bufferH, Compositor_Source_Content.Maximum_Rows))));
+                -- Scale client-local damage rows into source buffer rows so HiDPI
+                -- (e.g. 2x 4K) partial presents upload only changed rows instead
+                -- of re-uploading the entire client buffer.
+                declare
+                   Max_R : constant Natural :=
+                     Natural'Min (bufferH, Compositor_Source_Content.Maximum_Rows);
+                   Row_Band : Compositor_Source_Content.Row_Band;
+                begin
+                   if DP.Mode (Value) = DP.Whole_Surface or else client.h = 0 or else bufferH = 0 then
+                      Row_Band := bufferRows (bufferH);
+                   else
+                      declare
+                         Top_U : constant Unsigned_64 :=
+                           (Unsigned_64 (damage.Y) * Unsigned_64 (bufferH)) / Unsigned_64 (client.h);
+                         Bot_U : constant Unsigned_64 :=
+                           ((Unsigned_64 (damage.Y) + Unsigned_64 (damage.Height)) * Unsigned_64 (bufferH)
+                            + Unsigned_64 (client.h) - 1) / Unsigned_64 (client.h);
+                         Top_R : constant Natural := Natural (Unsigned_64'Min (Top_U, Unsigned_64 (Max_R)));
+                         Bot_R : constant Natural := Natural (Unsigned_64'Min (Bot_U, Unsigned_64 (Max_R)));
+                      begin
+                         Row_Band := Compositor_Source_Content.Clip
+                           (Compositor_Source_Content.Band (Top_R, Bot_R), Max_R);
+                      end;
+                   end if;
+                   noteContentChange (store.Surfaces (SurfaceIndex (idx)), Row_Band);
+                end;
                if DP.Mode (Value) = DP.Whole_Surface then
                   scheduleRedrawRect (client);
                else
@@ -14274,7 +14533,11 @@ procedure main is
 
             if store /= null then
                for I in store.Surfaces'Range loop
-                  if store.Surfaces (I).used and then Win_Count < DHA.Max_Windows then
+                  if store.Surfaces (I).used
+                    and then store.Surfaces (I).id /= internalShellSurface
+                    and then (store.Surfaces (I).flags and SURFACE_FLAG_SHELL) = 0
+                    and then Win_Count < DHA.Max_Windows
+                  then
                      Win_Count := Win_Count + 1;
                      if Z_Count < DHA.Max_Windows then
                         Z_Count := Z_Count + 1;
@@ -14343,19 +14606,37 @@ procedure main is
                if Desktop_Trust_Domains.OS_Verify_Available then
                   Sec_Flags := Sec_Flags or DHA.Sec_Flag_Trusted_Path_Active;
                end if;
-               Meta :=
-                 (Next_Surface_Id  => nextSurfaceId,
-                  Focus_Surface_Id => focusSurface,
-                  Shell_Surface_Id => internalShellSurface,
-                  Screen_Width     => Unsigned_32 (Natural'Max (1, primaryBounds.w)),
-                  Screen_Height    => Unsigned_32 (Natural'Max (1, primaryBounds.h)),
-                  Scale_Percent    => 100,
-                  Theme_Mode       => 0,
-                  Pointer_X        => Unsigned_32 (cursorX),
-                  Pointer_Y        => Unsigned_32 (cursorY),
-                  Window_Count     => Unsigned_32 (Win_Count),
-                  ZOrder_Count     => Unsigned_32 (Z_Count),
-                  Security_Flags   => Sec_Flags);
+               declare
+                  Export_Focus : Unsigned_64 := 0;
+               begin
+                  if store /= null and then focusSurface /= 0
+                    and then focusSurface /= internalShellSurface
+                  then
+                     for I in store.Surfaces'Range loop
+                        if store.Surfaces (I).used
+                          and then store.Surfaces (I).id = focusSurface
+                          and then (store.Surfaces (I).flags and SURFACE_FLAG_SHELL) = 0
+                          and then not store.Surfaces (I).minimized
+                        then
+                           Export_Focus := focusSurface;
+                           exit;
+                        end if;
+                     end loop;
+                  end if;
+                  Meta :=
+                    (Next_Surface_Id  => nextSurfaceId,
+                     Focus_Surface_Id => Export_Focus,
+                     Shell_Surface_Id => internalShellSurface,
+                     Screen_Width     => Unsigned_32 (Natural'Max (1, primaryBounds.w)),
+                     Screen_Height    => Unsigned_32 (Natural'Max (1, primaryBounds.h)),
+                     Scale_Percent    => 100,
+                     Theme_Mode       => 0,
+                     Pointer_X        => Unsigned_32 (cursorX),
+                     Pointer_Y        => Unsigned_32 (cursorY),
+                     Window_Count     => Unsigned_32 (Win_Count),
+                     ZOrder_Count     => Unsigned_32 (Z_Count),
+                     Security_Flags   => Sec_Flags);
+               end;
 
                --  Section directory: Display, Windows, ZOrder.
                SHA.Encode_Section_Entry
@@ -14379,7 +14660,10 @@ procedure main is
                      declare
                         S : Surface renames store.Surfaces (I);
                      begin
-                        if S.used then
+                        if S.used
+                          and then S.id /= internalShellSurface
+                          and then (S.flags and SURFACE_FLAG_SHELL) = 0
+                        then
                            declare
                               W : DHA.Window_Record :=
                                 (Surface_Id      => S.id,
@@ -14573,13 +14857,32 @@ procedure main is
                         Free_Seq (Copy);
 
                         if Valid_Tree then
-                           --  Grow surface table if needed, then restore full window tree & focus.
+                           --  Grow surface table if needed, preserve the live
+                           --  internalShellSurface (deskbar), then restore the
+                           --  capsule window tree & focus for reattaching apps.
                            declare
-                              Grown : Boolean := True;
+                              Grown       : Boolean := True;
+                              Has_Shell   : Boolean := False;
+                              Saved_Shell : Surface;
+                              Saved_Chan  : SurfaceInputChannel;
+                              Need_Slots  : constant Natural := Natural'Min (MAX_SURFACES, Win_Cnt + 1);
                            begin
-                              if store = null or else store.Last + 1 < Win_Cnt then
-                                 if Win_Cnt > 0 and then Win_Cnt <= MAX_SURFACES then
-                                    resizeSurfaceTables (Win_Cnt, Grown);
+                              if store /= null and then internalShellSurface /= 0 then
+                                 for I in store.Surfaces'Range loop
+                                    if store.Surfaces (I).used
+                                      and then (store.Surfaces (I).id = internalShellSurface
+                                                or else (store.Surfaces (I).flags and SURFACE_FLAG_SHELL) /= 0)
+                                    then
+                                       Has_Shell   := True;
+                                       Saved_Shell := store.Surfaces (I);
+                                       Saved_Chan  := store.Channels (I);
+                                       exit;
+                                    end if;
+                                 end loop;
+                              end if;
+                              if store = null or else store.Last + 1 < Need_Slots then
+                                 if Need_Slots > 0 and then Need_Slots <= MAX_SURFACES then
+                                    resizeSurfaceTables (Need_Slots, Grown);
                                  end if;
                               end if;
                               if Grown and then store /= null then
@@ -14587,22 +14890,34 @@ procedure main is
                                     store.Surfaces (I) := (others => <>);
                                     store.Channels (I) := (others => <>);
                                  end loop;
-                                 nextSurfaceId        := Unsigned_64'Max (nextSurfaceId, Meta.Next_Surface_Id);
-                                 focusSurface         := Meta.Focus_Surface_Id;
-                                 internalShellSurface := Meta.Shell_Surface_Id;
+                                 if Has_Shell then
+                                    store.Surfaces (0) := Saved_Shell;
+                                    store.Channels (0) := Saved_Chan;
+                                    internalShellSurface := Saved_Shell.id;
+                                 end if;
+                                 nextSurfaceId := Unsigned_64'Max (nextSurfaceId, Meta.Next_Surface_Id);
+                                 if Has_Shell and then nextSurfaceId <= internalShellSurface then
+                                    nextSurfaceId := internalShellSurface + 1;
+                                 end if;
+                                 focusSurface := 0;
                                  if Meta.Pointer_X < Unsigned_32 (Natural'Max (1, primaryBounds.w)) then
                                     cursorX := Natural (Meta.Pointer_X);
                                  end if;
                                  if Meta.Pointer_Y < Unsigned_32 (Natural'Max (1, primaryBounds.h)) then
                                     cursorY := Natural (Meta.Pointer_Y);
                                  end if;
-                                 --  Place windows back-to-front in capsule Z-order.
+                                 --  Place windows back-to-front in capsule Z-order,
+                                 --  never clobbering the live internalShellSurface.
                                  declare
-                                    Slot_Pos : Natural := 0;
+                                    Slot_Pos : Natural := (if Has_Shell then 1 else 0);
                                  begin
                                     for Z_I in 1 .. Z_Cnt loop
                                        for W_I in 1 .. Win_Cnt loop
-                                          if Wins (W_I).Surface_Id = Z_Ids (Z_I) and then Slot_Pos <= store.Last then
+                                          if Wins (W_I).Surface_Id = Z_Ids (Z_I)
+                                            and then Wins (W_I).Surface_Id /= Meta.Shell_Surface_Id
+                                            and then (not Has_Shell or else Wins (W_I).Surface_Id /= internalShellSurface)
+                                            and then Slot_Pos <= store.Last
+                                          then
                                              declare
                                                 W : DHA.Window_Record renames Wins (W_I);
                                                 S : Surface renames store.Surfaces (SurfaceIndex (Slot_Pos));
@@ -14628,15 +14943,27 @@ procedure main is
                                                 S.maximized    := (W.State_Flags and DHA.Win_Flag_Maximized) /= 0;
                                                 S.flags        := SURFACE_FLAG_WINDOW;
                                                 S.windowFlags  := W.Window_Flags;
-                                                S.serial       := W.Serial;
+                                                S.serial       := Unsigned_64'Max (1, W.Serial);
                                                 S.taskOrder    := W.Task_Order;
                                                 S.bufferW      := Natural (W.Buffer_W);
                                                 S.bufferH      := Natural (W.Buffer_H);
                                                 S.bufferPitch  := Natural (W.Buffer_Pitch);
                                                 S.bufferFormat := Unsigned_64 (W.Buffer_Format);
+                                                if Natural (W.App_Kind) <= App_Kind'Pos (App_Kind'Last) then
+                                                   S.appKind := App_Kind'Val (Natural (W.App_Kind));
+                                                else
+                                                   S.appKind := APP_CLIENT;
+                                                end if;
                                                 S.titleLen     := Natural'Min (W.Title_Length, DP.Maximum_Window_Title);
                                                 if S.titleLen > 0 then
                                                    S.titleBytes (1 .. S.titleLen) := W.Title (1 .. S.titleLen);
+                                                end if;
+                                                assignApp (S, From_Word (W.Owner_PID));
+                                                if W.Task_Order /= 0 then
+                                                   S.taskOrder := W.Task_Order;
+                                                   if nextTaskOrder <= W.Task_Order then
+                                                      nextTaskOrder := W.Task_Order + 1;
+                                                   end if;
                                                 end if;
                                                 S.appIdentityLength :=
                                                   Natural'Min (W.Identity_Length, CuBit.App_Names.Maximum_Identity_Bytes);
@@ -14644,12 +14971,16 @@ procedure main is
                                                    S.appIdentity (1 .. S.appIdentityLength) :=
                                                      W.App_Identity (1 .. S.appIdentityLength);
                                                 end if;
-                                                S.dirty          := True;
-                                                S.describeWanted := True;
-                                                S.described      := False;
-                                                refreshStripe (S);
+                                                S.dirty := True;
+                                                if S.owner /= No_Process then
+                                                   S.awaitingReattach := True;
+                                                   S.reattachDeadline := nowMs + 15_000;
+                                                   S.bufferAttached   := False;
+                                                end if;
                                                 C.target := S.id;
-                                                queueConfigure (S.id, Unsigned_64 (S.w), Unsigned_64 (S.h));
+                                                if Meta.Focus_Surface_Id = S.id and then not S.minimized then
+                                                   focusSurface := S.id;
+                                                end if;
                                                 Slot_Pos := Slot_Pos + 1;
                                                 Win_Restored := Win_Restored + 1;
                                              end;
@@ -14664,7 +14995,8 @@ procedure main is
                                  Adopted := True;
                                  Desktop_Logs.Write
                                    ("desktop: HOTSWAP-001.4 adopted SHA-384 compositor capsule (windows=" &
-                                    Decimal (Win_Restored) & ")" & LF);
+                                    Decimal (Win_Restored) & ", shell=" &
+                                    (if Has_Shell then "preserved" else "pending") & ")" & LF);
                               end if;
                            end;
                         end if;
@@ -15655,6 +15987,7 @@ procedure main is
            else
             declare
                slot : Integer := -1;
+               reattachSlot : Integer := -1;
                reqW : Natural := Natural (creation.Value.Width);
                reqH : Natural := Natural (creation.Value.Height);
                surfX : Natural := 0;
@@ -15665,6 +15998,52 @@ procedure main is
                   setupDisplayBuffer (displayReady);
                end if;
 
+               --  HOTSWAP-001.4: If a live client is reconnecting after a
+               --  desktop.svc or GPU hot-swap, reattach it to its preserved
+               --  capsule window slot (exact x, y, w, h, z-order, focus).
+               if displayReady and then store /= null
+                 and then request.senderDomain /= Domain_Identities.No_Domain
+                 and then (request.words (2) and SURFACE_FLAG_WINDOW) /= 0
+               then
+                  for I in store.Surfaces'Range loop
+                     if store.Surfaces (I).used
+                       and then store.Surfaces (I).awaitingReattach
+                       and then store.Surfaces (I).owner = from
+                       and then store.Surfaces (I).ownerDomain = request.senderDomain
+                     then
+                        reattachSlot := Integer (I);
+                        exit;
+                     end if;
+                  end loop;
+               end if;
+
+               if reattachSlot >= 0 then
+                  declare
+                     S : Surface renames store.Surfaces (SurfaceIndex (reattachSlot));
+                     RetW : constant Natural := Natural'Max (1, Natural'Min (S.w, Natural (DP.Positive_Extent'Last)));
+                     RetH : constant Natural := Natural'Max (1, Natural'Min (S.h, Natural (DP.Positive_Extent'Last)));
+                  begin
+                     S.awaitingReattach := False;
+                     S.reattachDeadline := 0;
+                     S.flags            := request.words (2);
+                     S.dirty            := True;
+                     S.serial           := (if S.serial < Unsigned_64'Last then S.serial + 1 else 1);
+                     assignApp (S, from);
+                     if Desktop_Trust_Domains.Is_Non_System (S.ownerDomain) then
+                        Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+                     end if;
+                     scheduleRedrawRect (inflateRect (surfaceRect (S), 8));
+                     scheduleRedrawRect (inflateRect (taskbarRect, 2));
+                     debugPrint ("desktop: reattached surface" &
+                       Natural'Image (Natural (S.id mod 2 ** 31)) &
+                       " at" & Natural'Image (S.x) & "," & Natural'Image (S.y) &
+                       " size" & Natural'Image (RetW) & " x" & Natural'Image (RetH) & LF);
+                     replyMsg := CuBit.Desktop_Messages.From_Wire
+                       (DP.Encode_Creation_Result
+                          ((DP.Success, DP.Live_Surface_Name (S.id),
+                            DP.Positive_Extent (RetW), DP.Positive_Extent (RetH), S.serial)));
+                  end;
+               else
                if displayReady then
                   freeSurfaceSlot (slot);
                end if;
@@ -15787,6 +16166,7 @@ procedure main is
                   Desktop_Launch_Notice.Window_Opened (launchWatch, from);
                   claimInput;
                   scheduleRedraw;
+               end if;
                end if;
             end;
            end if;
@@ -19203,6 +19583,11 @@ procedure main is
                   consentPressing := 0;
                   damage := unionRect (damage, primaryBounds);
                elsif newHover = 3 then
+                  if (Unsigned_32 (Desktop_Agent_Consent.Checked_Scopes)
+                      and Unsigned_32 (Desktop_Agent_Consent.Scope_Upgrade_Apps)) /= 0
+                  then
+                     Desktop_Status_Refresh.Set_Replacement (True, requestSequence);
+                  end if;
                   Desktop_Agent_Consent.Approve (nowMonotonic);
                   consentPressing := 0;
                   damage := unionRect (damage, primaryBounds);
@@ -20464,6 +20849,11 @@ procedure main is
                   consentFocused := 1 - consentFocused;
                elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
                   if consentFocused = 1 then
+                     if (Unsigned_32 (Desktop_Agent_Consent.Checked_Scopes)
+                         and Unsigned_32 (Desktop_Agent_Consent.Scope_Upgrade_Apps)) /= 0
+                     then
+                        Desktop_Status_Refresh.Set_Replacement (True, requestSequence);
+                     end if;
                      Desktop_Agent_Consent.Approve (nowMonotonic);
                   else
                      Desktop_Agent_Consent.Deny;
@@ -21078,8 +21468,15 @@ procedure main is
       R : Output_Retirement.State renames outputRetirement (Output);
       Grants : Output_Retirement.Grant_Set;
       Renderer : Desktop_Compositor.Target_Release;
+      use type Compositor_Source_Content.Source_Key;
    begin
       lastPresented (Output) := 0;
+      sceneEpochRetrying (Output) := False;
+      if wallpaperGPUKey (Output) /= 0 then
+         Desktop_Compositor.Retire_Source (wallpaperGPUKey (Output));
+         wallpaperGPUKey (Output) := 0;
+         wallpaperGPUVer (Output) := 0;
+      end if;
       Desktop_Wallpaper_Layers.Release (Natural (Output));
       if CP.Current (P.Transfer) = CP.Prepared then
          -- No successful publication occurred. Retire only this local hold;
@@ -21095,7 +21492,7 @@ procedure main is
          declare Empty : LR.State; begin outputLeaseRequests (Output) := Empty; end;
       end if;
       if Output_Retirement.Status (R) = Output_Retirement.Renderer_Pending then
-         Desktop_Compositor.Forget_Targets (Renderer);
+         Desktop_Compositor.Forget_Targets (Renderer, Keep_Alive => not shutdownRequested);
          Output_Retirement.Observe_Renderer
            (R, (case Renderer is
               when Desktop_Compositor.Targets_Retired => Output_Retirement.Retired,
@@ -21424,6 +21821,29 @@ procedure main is
       P.Pool := BP.Open (Response.words (1));
       --  The lent buffer on screen now is the front until a frame latches.
       if P.Lent and then On_Screen /= 0 then BP.Seed_Front (P.Pool, On_Screen); end if;
+      if Output = 0 then
+         Desktop_Scanout_Token.Set (0, 0, 0);
+         if P.Lent then
+            declare
+               Tok_Reply : constant Message :=
+                 callDisplay (PW.Get_Scanout_Token, Output => Output);
+            begin
+               if Tok_Reply.tag.label = PW.Get_Scanout_Token
+                 and then Tok_Reply.tag.length = 4
+                 and then Tok_Reply.words (0) = 0
+                 and then (Tok_Reply.words (1) /= 0 or else Tok_Reply.words (2) /= 0)
+                 and then Tok_Reply.words (3) = Unsigned_64 (P.Pitch)
+               then
+                  Desktop_Scanout_Token.Set
+                    (Tok_Reply.words (1), Tok_Reply.words (2), Unsigned_32 (Tok_Reply.words (3)));
+               else
+                  debugPrint ("desktop: zero-copy scanout token unavailable label=" &
+                    Tok_Reply.tag.label'Image & " st=" & Tok_Reply.words (0)'Image &
+                    " pitch=" & Tok_Reply.words (3)'Image & LF);
+               end if;
+            end;
+         end if;
+      end if;
       debugPrint ("desktop: output" & Output'Image &
         (if P.Lent then " composes into the lent scanout buffers (no GPU endpoint held)"
          else " copies frames to Display") &
@@ -21855,7 +22275,7 @@ procedure main is
          declare
             D : constant OD.Description := Item.Value.Item;
          begin
-            if (D.Source = OD.Virtio_GPU or else D.Source = OD.Intel_Display)
+            if (D.Source = OD.Virtio_GPU or else OD.Native_GPU_Display (D.Source))
               and then D.Role /= OD.Detected_Only and then
               D.Native_Number <= Natural (Output_Index'Last) and then
               presentations (Output_Index (D.Native_Number)).Enabled
@@ -21878,12 +22298,12 @@ procedure main is
                      debugPrint ("desktop: output" & Output'Image & " saved mode " &
                        Request_Text (wantedModes (Output).Mode) & LF);
                   elsif (firstOutputPass and then D.Source = OD.Virtio_GPU) or else
-                    (D.Source = OD.Intel_Display and then not displayModeset)
+                    (OD.Native_GPU_Display (D.Source) and then not displayModeset)
                   then
                      --  At startup a virtio-gpu host preference is only
                      --  recorded; it is followed when the host changes it.
-                     --  An Intel output's best mode (advertised) waits for
-                     --  desktop.display.modeset.
+                     --  A native GPU output's best mode (advertised) waits
+                     --  for desktop.display.modeset.
                      actedPreference (Output) := Preferred;
                   elsif Preferred /= actedPreference (Output) and then Preferred /= Current then
                      actedPreference (Output) := Preferred;
@@ -22001,7 +22421,7 @@ procedure main is
                   end if;
                   Info.Detail := Desktop_Settings.Line_Of
                     ("Best mode " & Img (D.Advertised_Width) & " x " & Img (D.Advertised_Height) &
-                     (if D.Source = OD.Intel_Display
+                     (if OD.Native_GPU_Display (D.Source)
                       then (if displayModeset then "; Auto applies it at startup (desktop.display.modeset on)"
                             else "; Auto keeps the firmware mode at startup (desktop.display.modeset off)")
                       else ""));
@@ -22069,6 +22489,7 @@ procedure main is
      (for some S of store.Surfaces => S.used and then S.appKind = APP_SETTINGS);
    procedure damageSettings is
    begin
+      dragMoveSuppressSettingsRedraw := False;
       for S of store.Surfaces loop
          if S.used and then S.appKind = APP_SETTINGS then
             scheduleRedrawRect (surfaceRect (S));
@@ -22222,7 +22643,9 @@ procedure main is
                settingsView.Trial_Open := True;
                settingsView.Trial_Seconds := Desktop_Mode_Trial.Seconds_Left (modeTrial, Now);
                trialSecondsShown := settingsView.Trial_Seconds;
-               settingsView.Focused := Desktop_Settings.Keep_Mode;
+               --  Focus Revert by default so Enter/Space/Escape on a blank
+               --  screen recovers immediately rather than keeping a bad mode.
+               settingsView.Focused := Desktop_Settings.Revert_Mode;
                settingsView.Monitor_Status := Desktop_Settings.Mode_Ready;
                debugPrint ("desktop: keep this display mode? (" & Request_Text (modeSwitch.Trial) & ")" & LF);
             else
@@ -23291,6 +23714,19 @@ begin
                      if activity = Unavailable then running := False; end if;
                      if renderingPending and then Desktop_Compositor.Full_Output then
                         Desktop_GPU_Wake.Woke (gpuWaitMode, now, nowMs);
+                        --  Retire any already-in-flight GPU frame immediately on wakeup
+                        --  before looping through unrelated IPC/status housekeeping.
+                        if running and then backBufferReady and then not outputDrainRequested
+                          and then not outputReopenPending and then not Renderer_Recovery
+                        then
+                           for Output in Output_Index loop
+                              if presentations (Output).Enabled
+                                and then BP.Rendering (presentations (Output).Pool)
+                              then
+                                 pumpOutput (Output);
+                              end if;
+                           end loop;
+                        end if;
                      end if;
                   end if;
                end;

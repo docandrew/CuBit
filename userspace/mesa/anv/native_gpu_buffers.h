@@ -77,3 +77,8 @@ uint32_t cubit_intel_retire_mapping(cubit_endpoint endpoint, uint32_t mapping);
  * statuses and no-retry rule. Ordinary map_buffer never enables forwarding. */
 uint32_t cubit_intel_map_presentation(cubit_endpoint endpoint, uint32_t handle,
    uint64_t offset, uint64_t bytes, uint32_t *mapping, uint64_t *reference);
+/* Import a pre-reserved DCN/display scanout VRAM slot (0..2) into the active
+ * compositor render session using the 128-bit scanout token issued by display.
+ * 0 success; 1 denied; 2 bad request; 3 unavailable; 4 invalid transport/reply. */
+uint32_t cubit_intel_import_scanout(cubit_endpoint endpoint, uint32_t slot,
+   uint64_t secret_lo, uint64_t secret_hi, uint32_t *handle, uint64_t *bytes);

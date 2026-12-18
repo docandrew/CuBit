@@ -94,5 +94,28 @@ begin
    Event (GPU (True, True));
    Check (Changed and then Broker.Count = Output_Count'Last and then
           Broker.Items (Broker.Count) = HDMI_Monitor, "full");
+   --  Radeon_Display participates as a native GPU display source independently
+   --  of Intel_Display.
+   Check (Native_GPU_Display (Intel_Display) and then Native_GPU_Display (Radeon_Display) and then
+          not Native_GPU_Display (Boot_Framebuffer) and then not Native_GPU_Display (Virtio_GPU),
+          "native gpu display predicate");
+   declare
+      Radeon_Lit : constant Description :=
+        (Selected_For_Desktop, Radeon_Display, 0, 3840, 2160, 697, 392, Lit, HDMI, 3840, 2160);
+      Radeon_DP : constant Description :=
+        (Detected_Only, Radeon_Display, 1, 2560, 1440, 597, 336, Connected_Not_Lit, DisplayPort);
+      Radeon_Fresh : Catalog;
+   begin
+      Broker.Count := 1;
+      Broker.Items (1) := Radeon_Lit;
+      Radeon_Fresh.Count := 2;
+      Radeon_Fresh.Items (1) := (Backend_Ready, Radeon_Display, 0, 3840, 2160, 697, 392, Lit, HDMI,
+                                 3840, 2160);
+      Radeon_Fresh.Items (2) := Radeon_DP;
+      Detected.Replace (Broker, Radeon_Display, Radeon_Fresh, Changed);
+      Check (Changed and then Broker.Count = 2 and then
+             Detected.Find (Broker, Radeon_Display, 1) = 2 and then
+             Detected.Find (Broker, Intel_Display, 1) = 0, "radeon detected output");
+   end;
    Put_Line ("PASS detected outputs:" & Checks'Image & " checks");
 end Detected_Tests;

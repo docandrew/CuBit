@@ -86,7 +86,7 @@ package body CuBit.Output_Discovery with SPARK_Mode is
    begin
       if not Header (Service, Get_Description, Wire) or else
         Wire.Words (0) = 0 or else Index not in 1 .. 17 or else
-        Source not in 1 .. 3 or else Native > 15 or else Role > 2 or else
+        Source not in 1 .. 4 or else Native > 15 or else Role > 2 or else
         Connection > Connection_State'Enum_Rep (Connection_State'Last) or else
         Connector > Connector_Kind'Enum_Rep (Connector_Kind'Last) or else
         Shift_Right (M, Reserved_Shift) /= 0 or else
@@ -111,8 +111,11 @@ package body CuBit.Output_Discovery with SPARK_Mode is
                Current_Height => Extent (Shift_Right (Wire.Words (3), 16)),
                others => <>);
       end if;
-      D.Source := (case Source is when 1 => Boot_Framebuffer, when 2 => Virtio_GPU,
-                   when others => Intel_Display);
+      D.Source := (case Source is
+                     when 1 => Boot_Framebuffer,
+                     when 2 => Virtio_GPU,
+                     when 3 => Intel_Display,
+                     when others => Radeon_Display);
       D.Width_MM := Millimetres (Shift_Right (Wire.Words (2), Size_Shift) and 16#FFFF#);
       D.Height_MM := Millimetres (Shift_Right (Wire.Words (2), Size_Shift + 16));
       D.Native_Number := Native_Output_Number (Native);

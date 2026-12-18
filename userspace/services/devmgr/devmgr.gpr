@@ -7,16 +7,17 @@ project Devmgr is
 
     for Object_Dir use CuBit_Arch.Build_Subdir;
 
-    for Source_Dirs use (".", "../filesystem", "../xhci", "../intel-gpu", "../../ccl/src", "../../lib/time", "../../mesa/anv", "../../lib/display", "../../lib/logging", "../../../shared/acpi", "../../../shared/firmware",
+    for Source_Dirs use (".", "../filesystem", "../xhci", "../intel-gpu", "../radeon-gpu", "../../ccl/src", "../../lib/time", "../../mesa/anv", "../../lib/display", "../../lib/logging", "../../../shared/acpi", "../../../shared/firmware",
        "platform_quirks", "../../../shared/platform", "../../lib/i2c-admission", "../../lib/gpio-admission",
        --  acpi.svc's host-bridge snapshot codec (PCI-BAR-001), read-only.
        "../../lib/acpi-windows",
        "../../lib/acpi",
        --  gpio.drv's admin wire (OP_GPIO_ADMIT_SINK), used read-only.
        "../gpio/lib",
-       --  USB CCID & USB Audio/MIDI System-only IPC protocols.
+       --  USB CCID, USB Audio/MIDI & USB HID Power System-only IPC protocols.
        "../../lib/auth",
        "../../lib/audio-vst",
+       "../../lib/usb-ups",
        --  HOTSWAP-001.3 stateful service handoff ABI.
        "../../../shared/handoff");
 
@@ -34,6 +35,7 @@ project Devmgr is
        "devmgr_graphics_report.ads", "devmgr_graphics_report.adb",
        "usb_ccid_protocol.ads",
        "usb_music_protocol.ads",
+       "usb_hid_raw_protocol.ads",
        "service_handoff_abi.ads", "service_handoff_abi.adb",
        "root_handoff_abi.ads", "root_handoff_abi.adb",
        --  The root stop's driver stage (PWR-003).
@@ -152,6 +154,7 @@ project Devmgr is
        "intel_gpu_buffer_reply.ads", "intel_gpu_buffer_reply.adb",
        "intel_gpu_display_claim.ads", "intel_gpu_display_claim.adb",
        "intel_gpu_boot.ads", "intel_gpu_boot.adb",
+       "radeon_gpu_boot.ads",
        "intel_gpu_pci_power.ads", "intel_gpu_pci_power.adb",
        "intel_gpu_pci_interrupts.ads", "intel_gpu_pci_interrupts.adb",
        "intel_gpu_pci_irq_disable.ads", "intel_gpu_pci_irq_disable.adb",

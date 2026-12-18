@@ -19,7 +19,6 @@
   (start "acpi.svc" (arguments (ACPI_Firmware_Profile kind => ACPI_Profile.Known_Windows))
     (firmware-snapshot approve-declared) (acpi-hardware approve-declared) (platform-power approve-declared)
     (acpi-firmware-data approve-declared) (acpi-pci-config approve-declared)
-    (replace graceful)
     (stop-stage power-tail))
   # PWR-003/PWR-004: power.svc, the power manager, after acpi.svc and before
   # Desktop so requester badges and battery telemetry resolve at launch.

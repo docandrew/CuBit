@@ -19,6 +19,7 @@ with Boot_Log;
 with Startup;
 with USB_Configurations;
 with USB_Device_Roles;
+with USB_HID_Raw_Protocol;
 with USB_MIDI_Ring;
 with USB_Music_Protocol;
 with USB_PCM_Decode;
@@ -103,12 +104,14 @@ package body XHCI is
    ADD_EP0  : constant Unsigned_32 := 2 ** 1;
    --  Slot context (6.2.2).
    SLOT_SPEED_SHIFT   : constant := 20;
+   SLOT_MTT           : constant Unsigned_32 := 2 ** 25;
    SLOT_HUB           : constant Unsigned_32 := 2 ** 26;
    SLOT_ENTRIES_SHIFT : constant := 27;
    SLOT_ENTRIES_MASK  : constant Unsigned_32 := 16#F800_0000#;
    SLOT_ROOT_PORT_SHIFT : constant := 16;
    SLOT_PORTS_SHIFT   : constant := 24;
    SLOT_TT_THINK_SHIFT : constant := 16;
+   SLOT_TT_THINK_MASK  : constant Unsigned_32 := 16#0003_0000#;
    LOW_24_BITS        : constant Unsigned_32 := 16#00FF_FFFF#;
    LOW_16_BITS        : constant Unsigned_32 := 16#0000_FFFF#;
    --  Endpoint context (6.2.3).
@@ -141,6 +144,7 @@ package body XHCI is
    TYPE_CLASS_INTERFACE_OUT : constant Unsigned_8 := 16#21#;
    TYPE_CLASS_ENDPOINT_OUT  : constant Unsigned_8 := 16#22#;
    TYPE_CLASS_INTERFACE_IN  : constant Unsigned_8 := 16#A1#;
+   TYPE_CLASS_DEVICE_OUT : constant Unsigned_8 := 16#20#;
    TYPE_CLASS_DEVICE_IN : constant Unsigned_8 := 16#A0#;
    TYPE_CLASS_OTHER_IN  : constant Unsigned_8 := 16#A3#;
    TYPE_CLASS_OTHER_OUT : constant Unsigned_8 := 16#23#;
@@ -151,8 +155,10 @@ package body XHCI is
    REQUEST_GET_DESCRIPTOR : constant Unsigned_8 := 6;
    REQUEST_SET_CONFIGURATION : constant Unsigned_8 := 9;
    REQUEST_SET_INTERFACE  : constant Unsigned_8 := 11;
+   HUB_REQUEST_SET_DEPTH  : constant Unsigned_8 := 12;
    UAC_SET_CUR            : constant Unsigned_8 := 16#01#;
    UAC_SAM_FREQ_VALUE     : constant Unsigned_16 := 16#0100#;
+   HID_GET_REPORT         : constant Unsigned_8 := 16#01#;
    HID_SET_REPORT         : constant Unsigned_8 := 16#09#;
    HID_SET_PROTOCOL       : constant Unsigned_8 := 16#0B#;
    BOT_GET_MAX_LUN        : constant Unsigned_8 := 16#FE#;
@@ -160,10 +166,11 @@ package body XHCI is
    DESCRIPTOR_CONFIGURATION : constant Unsigned_16 := 16#0200#;
    DESCRIPTOR_HID_REPORT    : constant Unsigned_16 := 16#2200#;
    DESCRIPTOR_HUB           : constant Unsigned_16 := 16#2900#;
+   DESCRIPTOR_SS_HUB        : constant Unsigned_16 := 16#2A00#;
    FEATURE_ENDPOINT_HALT : constant Unsigned_16 := 0;
    HUB_PORT_RESET        : constant Unsigned_16 := 4;
    HUB_PORT_POWER        : constant Unsigned_16 := 8;
-   HUB_C_PORT_RESET      : constant Unsigned_16 := 20;
+   HUB_BH_PORT_RESET     : constant Unsigned_16 := 28;
    HID_BOOT_PROTOCOL     : constant Unsigned_16 := 0;
    HID_REPORT_PROTOCOL   : constant Unsigned_16 := 1;
    HID_REPORT_OUTPUT_0   : constant Unsigned_16 := 16#0200#;
@@ -175,6 +182,8 @@ package body XHCI is
    HUB_PORT_STATUS_BYTES   : constant := 4;
    HUB_DESCRIPTOR_MINIMUM  : constant := 8;
    HUB_DESCRIPTOR_MAXIMUM  : constant := 71;
+   SS_HUB_DESCRIPTOR_BYTES : constant := 12;
+   HUB_MAX_SS_DEPTH        : constant := 4;
    HUB_PROTOCOL_MULTI_TT   : constant Unsigned_8 := 2;
    USB_ENDPOINT_NUMBER_MASK : constant Unsigned_8 := 16#0F#;
    BOOT_MOUSE_MINIMUM_REPORT : constant := 3;
@@ -620,7 +629,7 @@ package body XHCI is
    ---------------------------------------------------------------------------
    type Command_Owner is
      (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner,
-      Storage_Owner, CCID_Owner, FIDO_Owner, Release_Owner, Orphan_Owner);
+      Storage_Owner, CCID_Owner, FIDO_Owner, HID_Power_Owner, Release_Owner, Orphan_Owner);
    type Command_State is record
       Busy, Done : Boolean := False;
       Owner : Command_Owner := No_Owner;
@@ -2582,6 +2591,477 @@ package body XHCI is
    end Release_FIDO;
 
    ---------------------------------------------------------------------------
+   --  USB HID Power Device Raw Transport (HID Class 0x03, Usage Page 0x84/0x85)
+   --  Uses the HID Power slot's existing HID_RING_OFFSET (Interrupt IN ring),
+   --  HID_REPORT_OFFSET (Interrupt IN DMA buffer), and DESCRIPTOR_OFFSET
+   --  (EP0 control DMA buffer for GET_DESCRIPTOR(HID_REPORT) and GET_REPORT).
+   ---------------------------------------------------------------------------
+   HID_POWER_QUEUE_CAP : constant := 16;
+   type HID_Power_Packet_Bytes is array (0 .. 63) of Unsigned_8;
+   type HID_Power_Packet is record
+      Length : Natural range 0 .. 64 := 0;
+      Data   : HID_Power_Packet_Bytes := [others => 0];
+   end record;
+   type HID_Power_Queue_Array is array (0 .. HID_POWER_QUEUE_CAP - 1) of HID_Power_Packet;
+
+   type HID_Power_Ctrl_Phase is
+     (HP_Idle, HP_Running, HP_Recover_Reset, HP_Recover_Dequeue, HP_Finished, HP_Faulted);
+
+   hidPowerSlot            : Slot_Or_None := 0;
+   hidPowerGeneration      : Unsigned_64 := 0;
+   hidPowerGenDirty        : Boolean := False;
+   hidPowerVID             : Unsigned_16 := 0;
+   hidPowerPID             : Unsigned_16 := 0;
+   hidPowerIf              : Unsigned_8 := 0;
+   hidPowerInDCI           : Natural range 0 .. MAX_DCI := 0;
+   hidPowerPacketBytes     : Natural range 0 .. 64 := 0;
+   hidPowerReportDescBytes : Natural range 0 .. 4096 := 0;
+   hidPowerIntrRing        : R.Producer := R.Fresh_Producer;
+   hidPowerIntrArmed       : Boolean := False;
+   hidPowerQueue           : HID_Power_Queue_Array;
+   hidPowerQHead           : Natural range 0 .. HID_POWER_QUEUE_CAP - 1 := 0;
+   hidPowerQTail           : Natural range 0 .. HID_POWER_QUEUE_CAP - 1 := 0;
+   hidPowerQCount          : Natural range 0 .. HID_POWER_QUEUE_CAP := 0;
+   hidPowerQDropped        : Unsigned_64 := 0;
+
+   hidPowerCtrlPhase       : HID_Power_Ctrl_Phase := HP_Idle;
+   hidPowerCtrl            : Control_Transfer;
+   hidPowerCtrlActual      : Natural := 0;
+   hidPowerRecoverIssued   : Boolean := False;
+   hidPowerCtrlDeadline    : Unsigned_64 := 0;
+
+   function Has_HID_Power return Boolean is (hidPowerSlot /= 0);
+   function HID_Power_Generation return Unsigned_64 is (hidPowerGeneration);
+   function HID_Power_Report_Desc_Bytes return Natural is (hidPowerReportDescBytes);
+   function HID_Power_Has_Intr_In return Boolean is (hidPowerSlot /= 0 and then hidPowerInDCI /= 0);
+   function HID_Power_Busy return Boolean is (hidPowerCtrlPhase /= HP_Idle);
+
+   function HID_Power_Device_Info_Word return Unsigned_64 is
+     (if hidPowerSlot = 0 then 0
+      else USB_HID_Raw_Protocol.Pack_Device_Info
+        (hidPowerVID, hidPowerPID, hidPowerIf, Unsigned_8 (hidPowerPacketBytes)));
+
+   function HID_Power_Ctrl_Buffer return System.Address is
+     (if hidPowerSlot = 0 then System.Null_Address
+      else To_Address
+        (Integer_Address (DMA_VIRT_BASE + Descriptor_Buffer (hidPowerSlot))));
+
+   function HID_Power_Deadline return Unsigned_64 is
+     (if hidPowerCtrlPhase = HP_Running and then hidPowerCtrl.Active
+      then hidPowerCtrl.Deadline
+      elsif hidPowerCtrlPhase in HP_Recover_Reset | HP_Recover_Dequeue
+      then hidPowerCtrlDeadline
+      else Unsigned_64'Last);
+
+   procedure Arm_HID_Power_Intr is
+      Buf_Phys : Unsigned_64;
+      Ignored  : Unsigned_64;
+   begin
+      if hidPowerSlot = 0 or else hidPowerInDCI = 0
+        or else hidPowerPacketBytes = 0 or else hidPowerIntrArmed
+      then
+         return;
+      end if;
+      Buf_Phys := Phys (Device_Offset (hidPowerSlot, HID_REPORT_OFFSET));
+      Enqueue
+        (Device_Offset (hidPowerSlot, HID_RING_OFFSET),
+         hidPowerIntrRing,
+         (ParameterLo => Low (Buf_Phys),
+          ParameterHi => High (Buf_Phys),
+          Status      => Unsigned_32 (hidPowerPacketBytes),
+          Control     => Type_Field (TRB_NORMAL) or TRB_IOC or TRB_ISP),
+         Ignored);
+      hidPowerIntrArmed := True;
+      Ring_Doorbell (hidPowerSlot, Unsigned_32 (hidPowerInDCI));
+   end Arm_HID_Power_Intr;
+
+   procedure Start_HID_Power_Get_Report_Desc
+     (Max_Length : Natural;
+      Accepted   : out Boolean)
+   is
+      Req_Len : Natural;
+   begin
+      Accepted := False;
+      if hidPowerSlot = 0 or else hidPowerCtrlPhase /= HP_Idle
+        or else Max_Length not in 1 .. 4096
+        or else ep0State (hidPowerSlot).Busy or else ep0State (hidPowerSlot).Failed
+      then
+         return;
+      end if;
+      Req_Len :=
+        (if hidPowerReportDescBytes > 0
+         then Natural'Min (hidPowerReportDescBytes, Max_Length)
+         else Max_Length);
+      if Req_Len = 0 then
+         return;
+      end if;
+      Start_Control
+        (hidPowerCtrl, hidPowerSlot,
+         TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+         Unsigned_16 (hidPowerIf), Req_Len, Descriptor_Buffer (hidPowerSlot));
+      if not hidPowerCtrl.Active then
+         return;
+      end if;
+      hidPowerCtrlActual := 0;
+      hidPowerCtrlPhase := HP_Running;
+      Accepted := True;
+   end Start_HID_Power_Get_Report_Desc;
+
+   procedure Start_HID_Power_Get_Report
+     (Report_Type : Unsigned_8;
+      Report_ID   : Unsigned_8;
+      Max_Length  : Natural;
+      Accepted    : out Boolean)
+   is
+      W_Value : constant Unsigned_16 :=
+        Shift_Left (Unsigned_16 (Report_Type), 8) or Unsigned_16 (Report_ID);
+   begin
+      Accepted := False;
+      if hidPowerSlot = 0 or else hidPowerCtrlPhase /= HP_Idle
+        or else Max_Length not in 1 .. USB_HID_Raw_Protocol.Max_Report_Bytes
+        or else ep0State (hidPowerSlot).Busy or else ep0State (hidPowerSlot).Failed
+      then
+         return;
+      end if;
+      Start_Control
+        (hidPowerCtrl, hidPowerSlot,
+         TYPE_CLASS_INTERFACE_IN, HID_GET_REPORT, W_Value,
+         Unsigned_16 (hidPowerIf), Max_Length, Descriptor_Buffer (hidPowerSlot));
+      if not hidPowerCtrl.Active then
+         return;
+      end if;
+      hidPowerCtrlActual := 0;
+      hidPowerCtrlPhase := HP_Running;
+      Accepted := True;
+   end Start_HID_Power_Get_Report;
+
+   procedure Pump_HID_Power_Ctrl (Progressed : out Boolean) is
+   begin
+      Progressed := False;
+      if hidPowerCtrlPhase in HP_Recover_Reset | HP_Recover_Dequeue then
+         if hidPowerSlot = 0 then
+            if command.Busy and then command.Owner = HID_Power_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            hidPowerRecoverIssued := False;
+            hidPowerCtrlPhase := HP_Faulted;
+            Progressed := True;
+            return;
+         end if;
+         if not hidPowerRecoverIssued then
+            if Command_Free then
+               if hidPowerCtrlPhase = HP_Recover_Reset then
+                  Issue_Command
+                    (Command_TRB (TRB_RESET_ENDPOINT, hidPowerSlot,
+                                  Extra => Endpoint_Field (EP0_DCI)),
+                     HID_Power_Owner);
+               else
+                  Issue_Command
+                    (Command_TRB (TRB_SET_TR_DEQUEUE, hidPowerSlot,
+                                  R.Restart_Pointer
+                                    (Phys (Device_Offset (hidPowerSlot, EP0_RING_OFFSET)),
+                                     ep0State (hidPowerSlot).Ring),
+                                  Endpoint_Field (EP0_DCI)),
+                     HID_Power_Owner);
+               end if;
+               hidPowerRecoverIssued := True;
+               Progressed := True;
+            elsif Now_Ms >= hidPowerCtrlDeadline then
+               hidPowerCtrlPhase := HP_Faulted;
+               Progressed := True;
+            end if;
+         elsif Command_Done_For (HID_Power_Owner) then
+            declare
+               Code : constant Completion_Code := command.Code;
+            begin
+               Release_Command;
+               hidPowerRecoverIssued := False;
+               if hidPowerCtrlPhase = HP_Recover_Reset
+                 and then (Code = CC_SUCCESS or else Code = CC_CONTEXT_STATE_ERROR)
+               then
+                  hidPowerCtrlPhase := HP_Recover_Dequeue;
+                  hidPowerCtrlDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+               else
+                  if hidPowerCtrlPhase = HP_Recover_Dequeue and then Code = CC_SUCCESS then
+                     ep0State (hidPowerSlot).Failed := False;
+                  end if;
+                  hidPowerCtrlPhase := HP_Faulted;
+               end if;
+               Progressed := True;
+            end;
+         elsif Now_Ms >= hidPowerCtrlDeadline then
+            if command.Busy and then command.Owner = HID_Power_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            hidPowerRecoverIssued := False;
+            hidPowerCtrlPhase := HP_Faulted;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+
+      if hidPowerCtrlPhase /= HP_Running then
+         return;
+      end if;
+      if hidPowerSlot = 0 then
+         hidPowerCtrl.Active := False;
+         hidPowerCtrlPhase := HP_Faulted;
+         Progressed := True;
+         return;
+      end if;
+      Poll_Control (hidPowerCtrl);
+      if hidPowerCtrl.Active then
+         return;
+      end if;
+      Progressed := True;
+      if hidPowerCtrl.Result = Control_OK then
+         hidPowerCtrlActual := hidPowerCtrl.Actual;
+         hidPowerCtrlPhase := HP_Finished;
+      elsif ep0State (hidPowerSlot).Failed then
+         --  Recover EP0 after STALL/error so subsequent GET_REPORT calls succeed.
+         hidPowerRecoverIssued := False;
+         hidPowerCtrlDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+         hidPowerCtrlPhase := HP_Recover_Reset;
+      else
+         hidPowerCtrlPhase := HP_Faulted;
+      end if;
+   end Pump_HID_Power_Ctrl;
+
+   procedure Poll_HID_Power_Ctrl
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean)
+   is
+   begin
+      Pump_HID_Power_Ctrl (Progressed);
+      Done := hidPowerCtrlPhase in HP_Finished | HP_Faulted;
+      OK := hidPowerCtrlPhase = HP_Finished;
+      Actual := (if OK then hidPowerCtrlActual else 0);
+   end Poll_HID_Power_Ctrl;
+
+   procedure Release_HID_Power_Ctrl is
+   begin
+      if hidPowerCtrlPhase in HP_Finished | HP_Faulted then
+         hidPowerCtrlPhase := HP_Idle;
+      end if;
+   end Release_HID_Power_Ctrl;
+
+   procedure Poll_HID_Power_Intr
+     (Intr_Arrived : out Boolean;
+      Gen_Changed  : out Boolean;
+      Progressed   : out Boolean)
+   is
+      Item     : TRB;
+      Found    : Boolean;
+      Code     : Completion_Code;
+      Residual : Unsigned_32;
+      Actual   : Natural;
+   begin
+      Intr_Arrived := False;
+      Gen_Changed := hidPowerGenDirty;
+      if hidPowerGenDirty then
+         hidPowerGenDirty := False;
+      end if;
+      Progressed := Gen_Changed;
+      if hidPowerSlot = 0 or else hidPowerInDCI = 0 then
+         return;
+      end if;
+      loop
+         XHCI_Completions.Take (mailboxStore.all, hidPowerSlot, hidPowerInDCI, Item, Found);
+         exit when not Found;
+         Progressed := True;
+         hidPowerIntrArmed := False;
+         Code := Code_Of (Item.Status);
+         Residual := Residual_Of (Item.Status);
+         if (Code = CC_SUCCESS or else Code = CC_SHORT_PACKET)
+           and then Natural (Residual) <= hidPowerPacketBytes
+         then
+            Actual := hidPowerPacketBytes - Natural (Residual);
+            if Actual > 0 and then Actual <= 64 then
+               if hidPowerQCount = HID_POWER_QUEUE_CAP then
+                  hidPowerQHead := (hidPowerQHead + 1) mod HID_POWER_QUEUE_CAP;
+                  hidPowerQCount := hidPowerQCount - 1;
+                  hidPowerQDropped := hidPowerQDropped + 1;
+               end if;
+               hidPowerQueue (hidPowerQTail).Length := Actual;
+               declare
+                  Buf_Off : constant Unsigned_64 := Device_Offset (hidPowerSlot, HID_REPORT_OFFSET);
+               begin
+                  for I in 0 .. Actual - 1 loop
+                     hidPowerQueue (hidPowerQTail).Data (I) := Read8 (DMA (Buf_Off), Storage_Offset (I));
+                  end loop;
+               end;
+               hidPowerQTail := (hidPowerQTail + 1) mod HID_POWER_QUEUE_CAP;
+               hidPowerQCount := hidPowerQCount + 1;
+               Intr_Arrived := True;
+            end if;
+         end if;
+         Arm_HID_Power_Intr;
+      end loop;
+   end Poll_HID_Power_Intr;
+
+   procedure Take_HID_Power_Intr
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural;
+      Remaining  : out Natural;
+      Dropped    : out Unsigned_64)
+   is
+   begin
+      Actual := 0;
+      Dropped := hidPowerQDropped;
+      if hidPowerQCount = 0 or else System."=" (Dest, System.Null_Address) or else Max_Length = 0 then
+         Remaining := hidPowerQCount;
+         return;
+      end if;
+      declare
+         Pkt : HID_Power_Packet renames hidPowerQueue (hidPowerQHead);
+         Copy_Len : constant Natural := Natural'Min (Pkt.Length, Max_Length);
+         Out_Bytes : array (0 .. Copy_Len - 1) of Unsigned_8 with Import, Address => Dest;
+      begin
+         for I in 0 .. Copy_Len - 1 loop
+            Out_Bytes (I) := Pkt.Data (I);
+         end loop;
+         Actual := Copy_Len;
+      end;
+      hidPowerQHead := (hidPowerQHead + 1) mod HID_POWER_QUEUE_CAP;
+      hidPowerQCount := hidPowerQCount - 1;
+      Remaining := hidPowerQCount;
+   end Take_HID_Power_Intr;
+
+   function Build_HID_Power_Configure
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Configuration : USB_Configurations.Configuration) return Boolean
+   is
+      Raw : USB_Configurations.HID_Raw_Interface renames Configuration.HID_Raw;
+      DCI : Natural;
+      Base : Natural;
+      Ring : Unsigned_64;
+      Exponent : Unsigned_32;
+      Packet : Natural;
+   begin
+      if not Raw.Present or else Raw.Input.Address = 0
+        or else Raw.Input.Packet_Bytes not in 1 .. 64
+      then
+         return False;
+      end if;
+      DCI := Natural (Raw.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      if DCI not in 2 .. MAX_DCI then
+         return False;
+      end if;
+      Packet := Raw.Input.Packet_Bytes;
+      Begin_Configure (Slot, Shift_Left (1, DCI), DCI);
+      Init_Ring (Device_Offset (Slot, HID_RING_OFFSET));
+      Base := (DCI + 1) * contextStride;
+      Ring := Phys (Device_Offset (Slot, HID_RING_OFFSET));
+      Exponent := Interrupt_Interval (S, (if Raw.Input.Interval = 0 then 10 else Raw.Input.Interval));
+      deviceDMA (Slot).inputContext (Base) := Shift_Left (Exponent, EP_INTERVAL_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 1) :=
+        Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT)
+        or Shift_Left (EP_TYPE_INTERRUPT_IN, EP_TYPE_SHIFT)
+        or Shift_Left (Unsigned_32 (Packet), EP_PACKET_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+      deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+      deviceDMA (Slot).inputContext (Base + 4) :=
+        Unsigned_32 (Packet) or Shift_Left (Unsigned_32 (Packet), EP_ESIT_SHIFT);
+      return True;
+   end Build_HID_Power_Configure;
+
+   procedure Commit_HID_Power
+     (Slot          : Device_Index;
+      Vendor_ID     : Unsigned_16;
+      Product_ID    : Unsigned_16;
+      Configuration : USB_Configurations.Configuration)
+   is
+      Raw : USB_Configurations.HID_Raw_Interface renames Configuration.HID_Raw;
+   begin
+      hidPowerSlot := Slot;
+      hidPowerVID := Vendor_ID;
+      hidPowerPID := Product_ID;
+      hidPowerIf := Raw.Number;
+      hidPowerInDCI := Natural (Raw.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      hidPowerPacketBytes := Raw.Input.Packet_Bytes;
+      hidPowerReportDescBytes := Raw.Report_Desc_Bytes;
+      hidPowerIntrRing := R.Fresh_Producer;
+      hidPowerIntrArmed := False;
+      hidPowerQHead := 0;
+      hidPowerQTail := 0;
+      hidPowerQCount := 0;
+      hidPowerQDropped := 0;
+      hidPowerCtrlPhase := HP_Idle;
+      hidPowerGeneration := hidPowerGeneration + 1;
+      hidPowerGenDirty := True;
+      Log ("slot " & D (Natural (Slot)) & " hid-power ok id=" &
+           H16 (Vendor_ID) & ":" & H16 (Product_ID) & " if=" & D (Natural (Raw.Number)) &
+           " in=0x" & H8 (Raw.Input.Address) & " pkt=" & D (hidPowerPacketBytes) &
+           " rdesc=" & D (hidPowerReportDescBytes));
+      Arm_HID_Power_Intr;
+   end Commit_HID_Power;
+
+   procedure Configure_HID_Power
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Vendor_ID     : Unsigned_16;
+      Product_ID    : Unsigned_16;
+      Configuration : USB_Configurations.Configuration;
+      Result        : out Init_Result)
+   is
+      Actual : Natural;
+      OK : Boolean;
+      Code : Completion_Code;
+      Ignore_Slot : Natural;
+      Done : Boolean;
+      Is_Power : Boolean := False;
+   begin
+      Control_Request (Slot, TYPE_DEVICE_OUT, REQUEST_SET_CONFIGURATION,
+                       Unsigned_16 (Configuration.Value), 0, 0, 0, Actual, OK);
+      if not OK then
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      Control_Request
+        (Slot, TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+         Unsigned_16 (Configuration.HID_Raw.Number), 64, Descriptor_Buffer (Slot), Actual, OK);
+      if OK and then Actual >= 2 then
+         declare
+            Desc : USB_Configurations.Bytes (1 .. Actual);
+         begin
+            for I in Desc'Range loop
+               Desc (I) := deviceDMA (Slot).descriptorBytes (I - 1);
+            end loop;
+            Is_Power := USB_Configurations.Is_HID_Power_Report_Descriptor (Desc);
+         end;
+      else
+         declare
+            Recovered : constant Boolean := Recover_Control_Stall (Slot);
+            pragma Unreferenced (Recovered);
+         begin
+            null;
+         end;
+      end if;
+      if not Is_Power then
+         Log ("slot " & D (Natural (Slot)) & " hid if=" & D (Natural (Configuration.HID_Raw.Number)) &
+              " not HID Power Device Usage Page 0x84/0x85; skipping");
+         Result := INIT_NOT_BOOT_MOUSE;
+         return;
+      end if;
+      if not Build_HID_Power_Configure (Slot, S, Configuration) then
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
+      if not Done or else Code /= CC_SUCCESS then
+         Log ("slot " & D (Natural (Slot)) & " hid-power configure-ep fail cc=" & Code_Name (Code), True);
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      Commit_HID_Power (Slot, Vendor_ID, Product_ID, Configuration);
+      Result := INIT_OK;
+   end Configure_HID_Power;
+
+   ---------------------------------------------------------------------------
    --  Slot release (hotplug detach): Disable Slot (4.6.4) then forget it.
    ---------------------------------------------------------------------------
    disablingSlot : Slot_Or_None := 0;
@@ -2638,10 +3118,202 @@ package body XHCI is
    audioOutBlockPos    : Natural range 0 .. VST_Audio_Ring.Block_Frames := VST_Audio_Ring.Block_Frames;
    audioBlockSeq       : Unsigned_64 := 0;
 
+   ---------------------------------------------------------------------------
+   --  Hubs (USB 2.0 and USB 3.0 SuperSpeed): runtime status-change tracking
+   ---------------------------------------------------------------------------
+   Max_Tracked_Hubs : constant := 16;
+   MAX_HUB_PORTS    : constant := 16;
+   subtype Hub_Index is Positive range 1 .. Max_Tracked_Hubs;
+   subtype Hub_Or_None is Natural range 0 .. Max_Tracked_Hubs;
+   subtype Hub_Port_Slot_Index is Positive range 1 .. MAX_HUB_PORTS;
+   type Hub_Child_Slots is array (Hub_Port_Slot_Index) of Slot_Or_None;
+
+   type Hub_State is record
+      Active         : Boolean := False;
+      Slot           : Slot_Or_None := 0;
+      Path           : XHCI_Topology.Path;
+      Kind           : USB_Hubs.Hub_Kind := USB_Hubs.USB2_Hub;
+      Ports          : Natural range 0 .. 255 := 0;
+      Power_Delay_MS : Natural range 0 .. 510 := 0;
+      Intr_DCI       : Natural range 0 .. MAX_DCI := 0;
+      Intr_Packet    : Natural range 0 .. HID_REPORT_STRIDE := 0;
+      Intr_Ring      : R.Producer := R.Fresh_Producer;
+      Intr_Armed     : Boolean := False;
+      Pending_Ports  : Unsigned_32 := 0;
+      Child_Slot     : Hub_Child_Slots := [others => 0];
+   end record;
+   hubs : array (Hub_Index) of Hub_State;
+
+   type Hub_Work_Step is
+     (Hub_Work_Idle,
+      Hub_Work_Status,
+      Hub_Work_Clear,
+      Hub_Work_Debounce,
+      Hub_Work_Power,
+      Hub_Work_Power_Wait,
+      Hub_Work_Reset,
+      Hub_Work_Reset_Wait,
+      Hub_Work_Recovery_Wait);
+   type Hub_Work_State is record
+      Step            : Hub_Work_Step := Hub_Work_Idle;
+      Hub             : Hub_Or_None := 0;
+      Port            : Natural range 0 .. MAX_HUB_PORTS := 0;
+      Issued          : Boolean := False;
+      Status          : Unsigned_16 := 0;
+      Change          : Unsigned_16 := 0;
+      Clear_Mask      : Unsigned_16 := 0;
+      Clear_Feature   : Unsigned_16 := 0;
+      Reset_Feature   : Unsigned_16 := HUB_PORT_RESET;
+      Polls           : Natural := 0;
+      Debounced       : Boolean := False;
+      Powered_Once    : Boolean := False;
+      Reset_Done      : Boolean := False;
+      Warm_Reset_Done : Boolean := False;
+      Wait_Until      : Unsigned_64 := 0;
+      Control         : Control_Transfer;
+   end record;
+   hubWork : Hub_Work_State;
+
+   function Build_Hub_Configure
+     (Slot : Device_Index; Path : XHCI_Topology.Path;
+      Hub  : USB_Hubs.Descriptor; Item : USB_Configurations.Hub_Interface)
+     return Boolean
+   is
+      S : constant XHCI_Topology.Speed := XHCI_Topology.Device_Speed (Path);
+      Intr_DCI : constant Natural :=
+        Natural (Item.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      Packet : constant Natural :=
+        Natural'Min (Item.Input.Packet_Bytes, HID_REPORT_STRIDE);
+      Stride : constant Natural := contextStride;
+      Base : Natural;
+      Ring : Unsigned_64;
+      Exponent : Unsigned_32;
+   begin
+      if Intr_DCI not in 2 .. MAX_DCI or else Packet = 0 then
+         return False;
+      end if;
+      Begin_Configure (Slot, Shift_Left (1, Intr_DCI), Intr_DCI);
+      --  xHCI 6.2.2: Hub = 1, Number of Ports = bNbrPorts; MTT = 0 and TTT = 0
+      --  for SuperSpeed hubs (no Transaction Translators).
+      deviceDMA (Slot).inputContext (Stride) :=
+        (deviceDMA (Slot).inputContext (Stride) and not SLOT_MTT) or SLOT_HUB;
+      deviceDMA (Slot).inputContext (Stride + 1) :=
+        (deviceDMA (Slot).inputContext (Stride + 1) and LOW_24_BITS) or
+        Shift_Left (Unsigned_32 (Hub.Ports), SLOT_PORTS_SHIFT);
+      if S = XHCI_Topology.High_Speed then
+         deviceDMA (Slot).inputContext (Stride + 2) :=
+           (deviceDMA (Slot).inputContext (Stride + 2) and not SLOT_TT_THINK_MASK) or
+           Shift_Left (Unsigned_32 (Hub.TT_Think_Time), SLOT_TT_THINK_SHIFT);
+      elsif S = XHCI_Topology.Super_Speed then
+         deviceDMA (Slot).inputContext (Stride + 2) :=
+           deviceDMA (Slot).inputContext (Stride + 2) and not SLOT_TT_THINK_MASK;
+      end if;
+      --  Configure the hub's status-change Interrupt IN endpoint (6.2.3).
+      Init_Ring (Device_Offset (Slot, HID_RING_OFFSET));
+      Base := (Intr_DCI + 1) * Stride;
+      Ring := Phys (Device_Offset (Slot, HID_RING_OFFSET));
+      Exponent := Interrupt_Interval (S, Item.Input.Interval);
+      deviceDMA (Slot).inputContext (Base) := Shift_Left (Exponent, EP_INTERVAL_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 1) :=
+        Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT) or
+        Shift_Left (EP_TYPE_INTERRUPT_IN, EP_TYPE_SHIFT) or
+        Shift_Left (Unsigned_32 (Packet), EP_PACKET_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+      deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+      deviceDMA (Slot).inputContext (Base + 4) :=
+        Unsigned_32 (Packet) or Shift_Left (Unsigned_32 (Packet), EP_ESIT_SHIFT);
+      return True;
+   end Build_Hub_Configure;
+
+   procedure Register_Hub
+     (Slot : Device_Index; Path : XHCI_Topology.Path;
+      Hub  : USB_Hubs.Descriptor; Item : USB_Configurations.Hub_Interface;
+      Idx  : out Hub_Or_None)
+   is
+      Intr_DCI : constant Natural :=
+        Natural (Item.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      Packet : constant Natural :=
+        Natural'Min (Item.Input.Packet_Bytes, HID_REPORT_STRIDE);
+   begin
+      Idx := 0;
+      for I in Hub_Index loop
+         if not hubs (I).Active then
+            hubs (I) :=
+              (Active         => True,
+               Slot           => Slot,
+               Path           => Path,
+               Kind           => Hub.Kind,
+               Ports          => Hub.Ports,
+               Power_Delay_MS => Hub.Power_Delay_MS,
+               Intr_DCI       => Intr_DCI,
+               Intr_Packet    => Packet,
+               Intr_Ring      => R.Fresh_Producer,
+               Intr_Armed     => False,
+               Pending_Ports  => 0,
+               Child_Slot     => [others => 0]);
+            Idx := I;
+            return;
+         end if;
+      end loop;
+   end Register_Hub;
+
+   procedure Queue_Hub_Interrupt (I : Hub_Index) is
+      H : Hub_State renames hubs (I);
+      Index : constant R.Enqueue_Index := H.Intr_Ring.Tail;
+      Buffer : constant Unsigned_64 :=
+        Device_Offset (H.Slot, HID_REPORT_OFFSET) + Unsigned_64 (Index) * HID_REPORT_STRIDE;
+      Ignore_Pointer : Unsigned_64;
+   begin
+      if not H.Active or else H.Slot = 0 or else H.Intr_DCI = 0 or else H.Intr_Packet = 0 then
+         return;
+      end if;
+      for B in 0 .. HID_REPORT_STRIDE - 1 loop
+         Write8 (DMA (Buffer), Storage_Offset (B), 0);
+      end loop;
+      Enqueue (Device_Offset (H.Slot, HID_RING_OFFSET), H.Intr_Ring,
+        (ParameterLo => Low (Phys (Buffer)), ParameterHi => High (Phys (Buffer)),
+         Status => Unsigned_32 (H.Intr_Packet),
+         Control => Type_Field (TRB_NORMAL) or TRB_IOC or TRB_ISP), Ignore_Pointer);
+      Ring_Doorbell (H.Slot, Unsigned_32 (H.Intr_DCI));
+   end Queue_Hub_Interrupt;
+
+   procedure Arm_Hub_Interrupt (I : Hub_Index) is
+   begin
+      if hubs (I).Active and then not hubs (I).Intr_Armed then
+         hubs (I).Intr_Armed := True;
+         Queue_Hub_Interrupt (I);
+      end if;
+   end Arm_Hub_Interrupt;
+
    procedure Retire_Slot (Slot : Device_Index) is
    begin
       slotRetired (Slot) := True;
       XHCI_Completions.Clear_Slot (mailboxStore.all, Slot);
+      for I in Hub_Index loop
+         if hubs (I).Active then
+            if hubs (I).Slot = Slot then
+               declare
+                  Children : constant Hub_Child_Slots := hubs (I).Child_Slot;
+               begin
+                  if hubWork.Step /= Hub_Work_Idle and then hubWork.Hub = I then
+                     hubWork := (others => <>);
+                  end if;
+                  hubs (I) := (others => <>);
+                  for P in Children'Range loop
+                     if Children (P) /= 0 and then not slotRetired (Children (P)) then
+                        Retire_Slot (Children (P));
+                     end if;
+                  end loop;
+               end;
+            else
+               for P in Hub_Port_Slot_Index loop
+                  if hubs (I).Child_Slot (P) = Slot then
+                     hubs (I).Child_Slot (P) := 0;
+                  end if;
+               end loop;
+            end if;
+         end if;
+      end loop;
       for K in Pipe_Kind loop
          if pipes (K).Slot = Slot then
             if command.Busy and then command.Owner = Owner_Of (K) then
@@ -2727,6 +3399,30 @@ package body XHCI is
          audioGeneration := audioGeneration + 1;
          Log ("slot " & D (Natural (Slot)) & " usb-audio detached");
       end if;
+      if hidPowerSlot = Slot then
+         if command.Busy and then command.Owner = HID_Power_Owner then
+            command.Owner := Orphan_Owner;
+         end if;
+         hidPowerRecoverIssued := False;
+         hidPowerSlot := 0;
+         hidPowerVID := 0;
+         hidPowerPID := 0;
+         hidPowerIf := 0;
+         hidPowerInDCI := 0;
+         hidPowerPacketBytes := 0;
+         hidPowerReportDescBytes := 0;
+         hidPowerIntrArmed := False;
+         hidPowerQHead := 0;
+         hidPowerQTail := 0;
+         hidPowerQCount := 0;
+         hidPowerGeneration := hidPowerGeneration + 1;
+         hidPowerGenDirty := True;
+         if hidPowerCtrlPhase in HP_Running | HP_Recover_Reset | HP_Recover_Dequeue then
+            hidPowerCtrl.Active := False;
+            hidPowerCtrlPhase := HP_Faulted;
+         end if;
+         Log ("slot " & D (Natural (Slot)) & " hid-power detached");
+      end if;
    end Retire_Slot;
 
    procedure Free_Slot (Slot : Device_Index) is
@@ -2764,20 +3460,27 @@ package body XHCI is
       Free_Slot (Slot);
    end Disable_Slot_Now;
 
-   procedure Enumerate_Device (Path : XHCI_Topology.Path; Result : out Init_Result);
+   procedure Enumerate_Device
+     (Path : XHCI_Topology.Path; Result : out Init_Result;
+      Allocated_Slot : out Slot_Or_None);
 
-   --  Configure a hub at Slot and enumerate its connected children (boot).
+   --  Configure a USB 2.0 or USB 3.0 SuperSpeed hub at Slot and enumerate its
+   --  connected children (boot).
    procedure Enumerate_Hub
      (Slot : Device_Index; Path : XHCI_Topology.Path;
       Configuration : USB_Configurations.Configuration; Result : out Init_Result)
    is
       use type USB_Hubs.Decode_Result;
+      use type USB_Hubs.Hub_Kind;
       use type USB_Hubs.Power_Mode;
       use type USB_Hubs.Port_Action;
       use type XHCI_Topology.Attach_Result;
+      Is_SS : constant Boolean :=
+        XHCI_Topology.Device_Speed (Path) = XHCI_Topology.Super_Speed;
       Hub : USB_Hubs.Descriptor;
       Decoded : USB_Hubs.Decode_Result;
       Status : Unsigned_16 := 0;
+      Change : Unsigned_16 := 0;
       Actual : Natural;
       OK : Boolean;
       Code : Completion_Code;
@@ -2786,8 +3489,10 @@ package body XHCI is
       Child_Path : XHCI_Topology.Path;
       Attached : XHCI_Topology.Attach_Result;
       Child_Result : Init_Result;
+      Child_Slot : Slot_Or_None;
+      Hub_Idx : Hub_Or_None := 0;
       Ignore : Unsigned_64;
-      Stride : constant Natural := contextStride;
+
       function Read_Hub_Port (Port : Positive) return Boolean is
       begin
          Control_Request (Slot, TYPE_CLASS_OTHER_IN, REQUEST_GET_STATUS, 0, Unsigned_16 (Port),
@@ -2795,15 +3500,55 @@ package body XHCI is
          if not OK or else Actual /= HUB_PORT_STATUS_BYTES then return False; end if;
          Status := Unsigned_16 (deviceDMA (Slot).descriptorBytes (0)) or
            Shift_Left (Unsigned_16 (deviceDMA (Slot).descriptorBytes (1)), 8);
+         Change := Unsigned_16 (deviceDMA (Slot).descriptorBytes (2)) or
+           Shift_Left (Unsigned_16 (deviceDMA (Slot).descriptorBytes (3)), 8);
          return True;
       end Read_Hub_Port;
+
+      procedure Clear_Port_Changes (Port : Positive; Clear_OK : out Boolean) is
+         Mask : Unsigned_16 := Change;
+         Feature : Unsigned_16;
+         Found : Boolean;
+      begin
+         Clear_OK := True;
+         loop
+            USB_Hubs.Next_Change_Feature (Mask, Hub.Kind, Feature, Found);
+            exit when not Found;
+            Control_Request (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_CLEAR_FEATURE, Feature,
+                             Unsigned_16 (Port), 0, 0, Actual, OK);
+            if not OK then
+               Clear_OK := False;
+               return;
+            end if;
+         end loop;
+      end Clear_Port_Changes;
+
+      procedure Poll_Reset_Done (Port : Positive; Stop_Action : USB_Hubs.Port_Action;
+                                 Read_OK : out Boolean) is
+      begin
+         Read_OK := True;
+         for Attempt in 1 .. Hub_Reset_Polls loop
+            Ignore := CuBit.Waits.Sleep_For (Hub_Reset_Poll_Ms);
+            if not Read_Hub_Port (Port) then
+               Read_OK := False;
+               return;
+            end if;
+            exit when USB_Hubs.Action (Status, Hub.Kind) /= USB_Hubs.Resetting
+              and then USB_Hubs.Action (Status, Hub.Kind) /= Stop_Action;
+         end loop;
+      end Poll_Reset_Done;
    begin
       Control_Request (Slot, TYPE_DEVICE_OUT, REQUEST_SET_CONFIGURATION,
                        Unsigned_16 (Configuration.Value), 0, 0, 0, Actual, OK);
       if not OK then Result := INIT_CONFIGURE_FAILED; return; end if;
-      Control_Request (Slot, TYPE_CLASS_DEVICE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HUB, 0,
-                       HUB_DESCRIPTOR_MAXIMUM, Descriptor_Buffer (Slot), Actual, OK);
+      Control_Request
+        (Slot, TYPE_CLASS_DEVICE_IN, REQUEST_GET_DESCRIPTOR,
+         (if Is_SS then DESCRIPTOR_SS_HUB else DESCRIPTOR_HUB), 0,
+         (if Is_SS then SS_HUB_DESCRIPTOR_BYTES else HUB_DESCRIPTOR_MAXIMUM),
+         Descriptor_Buffer (Slot), Actual, OK);
       if not OK or else Actual not in HUB_DESCRIPTOR_MINIMUM .. HUB_DESCRIPTOR_MAXIMUM then
+         Log ("slot " & D (Natural (Slot)) & " hub fail get-desc cc=" &
+              Code_Name (lastControlCode) & " bytes=" & D (Actual), True);
          Result := INIT_DESCRIPTOR_FAILED; return;
       end if;
       declare
@@ -2814,26 +3559,45 @@ package body XHCI is
          end loop;
          USB_Hubs.Decode (Data, Hub, Decoded);
       end;
-      if Decoded /= USB_Hubs.Decoded or else Configuration.Hub.Protocol = HUB_PROTOCOL_MULTI_TT then
+      if Decoded /= USB_Hubs.Decoded
+        or else (Hub.Kind = USB_Hubs.SuperSpeed_Hub) /= Is_SS
+        or else (not Is_SS and then Configuration.Hub.Protocol = HUB_PROTOCOL_MULTI_TT)
+      then
          Log ("slot " & D (Natural (Slot)) & " hub fail unsupported descriptor bytes=" & D (Actual) &
               " protocol=" & D (Natural (Configuration.Hub.Protocol)), True);
          Result := INIT_DESCRIPTOR_FAILED; return;
       end if;
-      --  Tell the controller this slot routes downstream traffic (6.2.2).
-      Begin_Configure (Slot, 0, 0);
-      deviceDMA (Slot).inputContext (1) := ADD_SLOT;
-      deviceDMA (Slot).inputContext (Stride) := deviceDMA (Slot).deviceContext (0) or SLOT_HUB;
-      deviceDMA (Slot).inputContext (Stride + 1) :=
-        (deviceDMA (Slot).deviceContext (1) and LOW_24_BITS) or
-        Shift_Left (Unsigned_32 (Hub.Ports), SLOT_PORTS_SHIFT);
-      if XHCI_Topology.Device_Speed (Path) = XHCI_Topology.High_Speed then
-         deviceDMA (Slot).inputContext (Stride + 2) := deviceDMA (Slot).deviceContext (2) or
-           Shift_Left (Unsigned_32 (Hub.TT_Think_Time), SLOT_TT_THINK_SHIFT);
+      if Is_SS then
+         if XHCI_Topology.Depth (Path) > HUB_MAX_SS_DEPTH then
+            Log ("slot " & D (Natural (Slot)) & " hub fail depth=" &
+                 D (Natural (XHCI_Topology.Depth (Path))), True);
+            Result := INIT_CONFIGURE_FAILED; return;
+         end if;
+         --  USB 3.2 10.16.2.9: SET_HUB_DEPTH before powering/resetting downstream ports.
+         Control_Request (Slot, TYPE_CLASS_DEVICE_OUT, HUB_REQUEST_SET_DEPTH,
+                          Unsigned_16 (XHCI_Topology.Depth (Path)), 0, 0, 0, Actual, OK);
+         if not OK then
+            Log ("slot " & D (Natural (Slot)) & " hub fail set-depth cc=" &
+                 Code_Name (lastControlCode), True);
+            Result := INIT_CONFIGURE_FAILED; return;
+         end if;
+      end if;
+      --  Tell the controller this slot routes downstream traffic (6.2.2) and
+      --  configure its status-change interrupt endpoint (6.2.3).
+      if not Build_Hub_Configure (Slot, Path, Hub, Configuration.Hub) then
+         Result := INIT_CONFIGURE_FAILED; return;
       end if;
       Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
-      if not Done or else Code /= CC_SUCCESS then Result := INIT_CONFIGURE_FAILED; return; end if;
-      Log ("slot " & D (Natural (Slot)) & " hub ok ports=" & D (Hub.Ports));
-      if Hub.Power /= USB_Hubs.Always_On then
+      if not Done or else Code /= CC_SUCCESS then
+         Log ("slot " & D (Natural (Slot)) & " hub configure-ep fail cc=" & Code_Name (Code), True);
+         Result := INIT_CONFIGURE_FAILED; return;
+      end if;
+      Log ("slot " & D (Natural (Slot)) & " hub ok kind=" &
+           (if Is_SS then "ss" else "usb2") & " ports=" & D (Hub.Ports) &
+           " depth=" & D (Natural (XHCI_Topology.Depth (Path))) &
+           " ep=0x" & H8 (Configuration.Hub.Input.Address) &
+           " mps=" & D (Configuration.Hub.Input.Packet_Bytes));
+      if Hub.Power /= USB_Hubs.Always_On or else Is_SS then
          for Port in 1 .. Hub.Ports loop
             Control_Request (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_SET_FEATURE, HUB_PORT_POWER,
                              Unsigned_16 (Port), 0, 0, Actual, OK);
@@ -2841,35 +3605,59 @@ package body XHCI is
          end loop;
       end if;
       Ignore := CuBit.Waits.Sleep_For (Unsigned_64 (Natural'Max (Hub.Power_Delay_MS, Hub_Power_Good_Ms)));
+      Register_Hub (Slot, Path, Hub, Configuration.Hub, Hub_Idx);
       for Port in 1 .. Hub.Ports loop
          if not Read_Hub_Port (Port) then Result := INIT_DESCRIPTOR_FAILED; return; end if;
-         if USB_Hubs.Action (Status) = USB_Hubs.Reset_Required then
+         if USB_Hubs.Action (Status, Hub.Kind) = USB_Hubs.Resetting then
+            --  SuperSpeed links may still be finishing Polling/Recovery right after PORT_POWER.
+            Poll_Reset_Done (Port, USB_Hubs.Resetting, OK);
+            if not OK then Result := INIT_DESCRIPTOR_FAILED; return; end if;
+         end if;
+         if USB_Hubs.Action (Status, Hub.Kind) = USB_Hubs.Warm_Reset_Required then
+            Control_Request (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_SET_FEATURE, HUB_BH_PORT_RESET,
+                             Unsigned_16 (Port), 0, 0, Actual, OK);
+            if not OK then Result := INIT_CONFIGURE_FAILED; return; end if;
+            Poll_Reset_Done (Port, USB_Hubs.Warm_Reset_Required, OK);
+            if not OK then Result := INIT_DESCRIPTOR_FAILED; return; end if;
+         elsif USB_Hubs.Action (Status, Hub.Kind) = USB_Hubs.Reset_Required then
             Control_Request (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_SET_FEATURE, HUB_PORT_RESET,
                              Unsigned_16 (Port), 0, 0, Actual, OK);
             if not OK then Result := INIT_CONFIGURE_FAILED; return; end if;
-            for Attempt in 1 .. Hub_Reset_Polls loop
-               Ignore := CuBit.Waits.Sleep_For (Hub_Reset_Poll_Ms);
-               if not Read_Hub_Port (Port) then Result := INIT_DESCRIPTOR_FAILED; return; end if;
-               exit when USB_Hubs.Action (Status) not in USB_Hubs.Resetting | USB_Hubs.Reset_Required;
-            end loop;
-         end if;
-         if USB_Hubs.Action (Status) /= USB_Hubs.Disconnected then
-            Log ("slot " & D (Natural (Slot)) & " hub port " & D (Port) & " status=0x" &
-                 H16 (Status) & " " & "action=" & D (Natural (USB_Hubs.Port_Action'Pos (USB_Hubs.Action (Status)))));
-         end if;
-         if USB_Hubs.Action (Status) = USB_Hubs.Ready then
-            Control_Request (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_CLEAR_FEATURE, HUB_C_PORT_RESET,
-                             Unsigned_16 (Port), 0, 0, Actual, OK);
-            if not OK then Result := INIT_CONFIGURE_FAILED; return; end if;
-            Ignore := CuBit.Waits.Sleep_For (PM.Reset_Recovery_Ms);
-            XHCI_Topology.Child (Path, Slot, Port, USB_Hubs.Rate (Status), Child_Path, Attached);
-            if Attached /= XHCI_Topology.Attached then
-               Result := INIT_ADDRESS_FAILED; return;
+            Poll_Reset_Done (Port, USB_Hubs.Reset_Required, OK);
+            if not OK then Result := INIT_DESCRIPTOR_FAILED; return; end if;
+            if Is_SS and then USB_Hubs.Action (Status, Hub.Kind) = USB_Hubs.Warm_Reset_Required then
+               Control_Request (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_SET_FEATURE, HUB_BH_PORT_RESET,
+                                Unsigned_16 (Port), 0, 0, Actual, OK);
+               if not OK then Result := INIT_CONFIGURE_FAILED; return; end if;
+               Poll_Reset_Done (Port, USB_Hubs.Warm_Reset_Required, OK);
+               if not OK then Result := INIT_DESCRIPTOR_FAILED; return; end if;
             end if;
-            --  Address this child before resetting any sibling.
-            Enumerate_Device (Child_Path, Child_Result);
-            if Child_Result in INIT_COMMAND_TIMEOUT | INIT_COMMAND_FAILED then
-               Result := Child_Result; return;
+         end if;
+         Clear_Port_Changes (Port, OK);
+         if not OK then Result := INIT_CONFIGURE_FAILED; return; end if;
+         if USB_Hubs.Action (Status, Hub.Kind) /= USB_Hubs.Disconnected then
+            Log ("slot " & D (Natural (Slot)) & " hub port " & D (Port) & " status=0x" &
+                 H16 (Status) & " change=0x" & H16 (Change) & " action=" &
+                 D (Natural (USB_Hubs.Port_Action'Pos (USB_Hubs.Action (Status, Hub.Kind)))));
+         end if;
+         if USB_Hubs.Action (Status, Hub.Kind) = USB_Hubs.Ready then
+            Ignore := CuBit.Waits.Sleep_For (PM.Reset_Recovery_Ms);
+            XHCI_Topology.Child
+              (Path, Slot, Port, USB_Hubs.Rate (Status, Hub.Kind), Child_Path, Attached);
+            if Attached /= XHCI_Topology.Attached then
+               Log ("slot " & D (Natural (Slot)) & " hub port " & D (Port) &
+                    " skip child topology-err", True);
+            else
+               --  Address this child before resetting any sibling.
+               Enumerate_Device (Child_Path, Child_Result, Child_Slot);
+               if Child_Result = INIT_OK and then Child_Slot /= 0
+                 and then Hub_Idx /= 0 and then Port <= MAX_HUB_PORTS
+               then
+                  hubs (Hub_Idx).Child_Slot (Port) := Child_Slot;
+               end if;
+               if Child_Result in INIT_COMMAND_TIMEOUT | INIT_COMMAND_FAILED then
+                  Result := Child_Result; return;
+               end if;
             end if;
          end if;
       end loop;
@@ -3830,7 +4618,9 @@ package body XHCI is
       Result := INIT_OK;
    end Configure_HID;
 
-   procedure Enumerate_Device (Path : XHCI_Topology.Path; Result : out Init_Result) is
+   procedure Enumerate_Device
+     (Path : XHCI_Topology.Path; Result : out Init_Result;
+      Allocated_Slot : out Slot_Or_None) is
       Code : Completion_Code;
       Slot_Id : Natural;
       Done : Boolean;
@@ -3850,6 +4640,7 @@ package body XHCI is
          Result := Why;
       end Fail;
    begin
+      Allocated_Slot := 0;
       Submit_Command (Command_TRB (TRB_ENABLE_SLOT, 0), Code, Slot_Id, Done);
       if not Done then
          Stage ("enable-slot", False, "timeout usbsts=" & H32 (Read32 (operational, OP_USBSTS)) &
@@ -3965,13 +4756,15 @@ package body XHCI is
         (Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
          Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
          CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0,
-         Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0);
+         Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0,
+         HID_Power_Free => hidPowerSlot = 0);
       Log ("slot " & D (Natural (Slot)) & " config ok len=" & D (Total) & " mouse-if=" &
            (if Configuration.Mouse.Present then "1" else "0") & " keyboard-if=" &
            (if Configuration.Keyboard.Present then "1" else "0") & " storage-if=" &
            (if Configuration.Storage.Present then "1" else "0") & " ccid-if=" &
            (if Configuration.CCID.Present then "1" else "0") & " fido-if=" &
-           (if Configuration.FIDO.Present then "1" else "0") & " audio-if=" &
+           (if Configuration.FIDO.Present then "1" else "0") & " hid-raw-if=" &
+           (if Configuration.HID_Raw.Present then "1" else "0") & " audio-if=" &
            (if Configuration.Audio.Present then "1" else "0") & " midi-if=" &
            (if Configuration.MIDI.Present then "1" else "0") & " hub=" &
            (if Configuration.Hub.Present then "1" else "0") & " role=" &
@@ -3987,6 +4780,8 @@ package body XHCI is
             Configure_Audio_MIDI (Slot, S, Configuration, Roles, Result);
          when USB_Device_Roles.HID_Role =>
             Configure_HID (Slot, S, Configuration, Roles, Result);
+         when USB_Device_Roles.HID_Power_Role =>
+            Configure_HID_Power (Slot, S, Vendor_ID, Product_ID, Configuration, Result);
          when USB_Device_Roles.Unsupported =>
             Result := INIT_NOT_BOOT_MOUSE;
       end case;
@@ -3997,6 +4792,8 @@ package body XHCI is
             end if;
          end loop;
          Disable_Slot_Now (Slot);
+      elsif Result = INIT_OK then
+         Allocated_Slot := Slot;
       end if;
    end Enumerate_Device;
 
@@ -4288,7 +5085,11 @@ package body XHCI is
             Result := INIT_ADDRESS_FAILED;
             return;
       end case;
-      Enumerate_Device (Path, Result);
+      declare
+         Ignore_Slot : Slot_Or_None;
+      begin
+         Enumerate_Device (Path, Result, Ignore_Slot);
+      end;
    end Enumerate_Root_Port;
 
    procedure Initialize
@@ -4575,12 +5376,15 @@ package body XHCI is
    type Engine_Step is
      (Engine_Idle, Engine_Enable, Engine_Address, Engine_Address_Recovery,
       Engine_Device8, Engine_Evaluate, Engine_Device18, Engine_Config9,
-      Engine_Config_Full, Engine_Set_Config, Engine_FIDO_Report,
-      Engine_Configure, Engine_Audio_Alt_In, Engine_Audio_Alt_Out, Engine_Audio_Rate,
+      Engine_Config_Full, Engine_Set_Config, Engine_Hub_Desc, Engine_Hub_Depth,
+      Engine_FIDO_Report, Engine_HID_Power_Report, Engine_Configure, Engine_Hub_Power, Engine_Hub_Wait,
+      Engine_Audio_Alt_In, Engine_Audio_Alt_Out, Engine_Audio_Rate,
       Engine_Mouse_Report_Desc, Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
    type Engine_State is record
       Step      : Engine_Step := Engine_Idle;
       Port      : Port_Or_None := 0;
+      Parent_Hub : Hub_Or_None := 0;
+      Parent_Port : Natural range 0 .. MAX_HUB_PORTS := 0;
       Slot      : Slot_Or_None := 0;
       Path      : XHCI_Topology.Path;
       Issued    : Boolean := False;
@@ -4590,6 +5394,8 @@ package body XHCI is
       Vendor_ID, Product_ID : Unsigned_16 := 0;
       Packet0   : Unsigned_32 := 0;
       Configuration : USB_Configurations.Configuration;
+      Hub       : USB_Hubs.Descriptor;
+      Hub_Port  : Natural range 0 .. 255 := 0;
       Roles     : USB_Device_Roles.Selection;
       Control   : Control_Transfer;
    end record;
@@ -4694,7 +5500,21 @@ package body XHCI is
          end if;
       end if;
       engine.Step := Engine_Idle;
-      if Port /= 0 then
+      if engine.Parent_Hub /= 0 then
+         if Success and then hubs (engine.Parent_Hub).Active
+           and then engine.Parent_Port in Hub_Port_Slot_Index
+         then
+            hubs (engine.Parent_Hub).Child_Slot (engine.Parent_Port) := engine.Slot;
+            health.Attaches := health.Attaches + 1;
+            Log ("hub slot " & D (Natural (hubs (engine.Parent_Hub).Slot)) &
+                 " port " & D (Natural (engine.Parent_Port)) & " attached slot=" &
+                 D (Natural (engine.Slot)) & " ms=" &
+                 D (PM.Since (Now_Ms, engine.Started_At)) & " " & Text);
+         end if;
+         if Port /= 0 and then ports (Port).Current = PM.Releasing then
+            Try_Complete_Release (Port);
+         end if;
+      elsif Port /= 0 then
          if ports (Port).Current = PM.Enumerating then
             PM.Finished (ports (Port), Success);
             if Success then
@@ -4778,14 +5598,20 @@ package body XHCI is
          end if;
       end if;
 
-      --  A detach while enumerating: finish the outstanding operation, then
-      --  give the slot back.
+      --  A detach while enumerating (root port or parent hub): finish the
+      --  outstanding operation, then give the slot back.
+      if engine.Step /= Engine_Idle and then engine.Parent_Hub /= 0
+        and then not hubs (engine.Parent_Hub).Active
+      then
+         engine.Cancelled := True;
+      end if;
       if engine.Cancelled then
          if engine.Issued and then
            ((engine.Step in Engine_Enable | Engine_Address | Engine_Evaluate | Engine_Configure
              and then not Engine_Command_Finished)
             or else (engine.Step in Engine_Device8 | Engine_Device18 | Engine_Config9 |
-                       Engine_Config_Full | Engine_Set_Config | Engine_FIDO_Report |
+                       Engine_Config_Full | Engine_Set_Config | Engine_Hub_Desc |
+                       Engine_Hub_Depth | Engine_Hub_Power | Engine_FIDO_Report |
                        Engine_Audio_Alt_In | Engine_Audio_Alt_Out | Engine_Audio_Rate |
                        Engine_Mouse_Report_Desc | Engine_Protocol_Mouse |
                        Engine_Protocol_Keyboard and then engine.Control.Active))
@@ -4946,25 +5772,29 @@ package body XHCI is
                   Engine_Done (False, "config fail malformed");
                   return;
                end if;
-               --  Hubs are boot-time devices for now.
                engine.Roles := USB_Device_Roles.Select_Roles
                  (engine.Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
                   Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
                   CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0,
-                  Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0);
+                  Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0,
+                  HID_Power_Free => hidPowerSlot = 0);
                Log ("slot " & D (Natural (engine.Slot)) & " config ok len=" & D (engine.Total) &
                     " mouse-if=" & (if engine.Configuration.Mouse.Present then "1" else "0") &
                     " keyboard-if=" & (if engine.Configuration.Keyboard.Present then "1" else "0") &
+                    " storage-if=" & (if engine.Configuration.Storage.Present then "1" else "0") &
                     " ccid-if=" & (if engine.Configuration.CCID.Present then "1" else "0") &
                     " fido-if=" & (if engine.Configuration.FIDO.Present then "1" else "0") &
+                    " hid-raw-if=" & (if engine.Configuration.HID_Raw.Present then "1" else "0") &
                     " audio-if=" & (if engine.Configuration.Audio.Present then "1" else "0") &
                     " midi-if=" & (if engine.Configuration.MIDI.Present then "1" else "0") &
+                    " hub=" & (if engine.Configuration.Hub.Present then "1" else "0") &
                     " role=" & USB_Device_Roles.Role_Name (engine.Roles.Kind));
                if engine.Roles.Kind not in
-                 USB_Device_Roles.HID_Role | USB_Device_Roles.Storage_Role
-                 | USB_Device_Roles.CCID_Role | USB_Device_Roles.Audio_MIDI_Role
+                 USB_Device_Roles.Hub_Role | USB_Device_Roles.HID_Role |
+                 USB_Device_Roles.Storage_Role | USB_Device_Roles.CCID_Role |
+                 USB_Device_Roles.Audio_MIDI_Role | USB_Device_Roles.HID_Power_Role
                then
-                  Engine_Done (False, "config fail unsupported on hotplug (hub or no free role)");
+                  Engine_Done (False, "config fail unsupported on hotplug (no free role)");
                   return;
                end if;
                Engine_Next (Engine_Set_Config);
@@ -4976,6 +5806,32 @@ package body XHCI is
             if Engine_Control_Finished then
                if not Engine_Control_OK then
                   Engine_Done (False, "set-config fail cc=" & Code_Name (engine.Control.Code));
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.Hub_Role then
+                  Engine_Next (Engine_Hub_Desc);
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.Hub_Role then
+                  declare
+                     use type USB_Hubs.Hub_Kind;
+                     use type USB_Hubs.Power_Mode;
+                     Is_SS : constant Boolean := engine.Hub.Kind = USB_Hubs.SuperSpeed_Hub;
+                  begin
+                     Log ("slot " & D (Natural (engine.Slot)) & " hub ok kind=" &
+                          (if Is_SS then "ss" else "usb2") & " ports=" & D (engine.Hub.Ports) &
+                          " depth=" & D (Natural (XHCI_Topology.Depth (engine.Path))) &
+                          " ep=0x" & H8 (engine.Configuration.Hub.Input.Address) &
+                          " mps=" & D (engine.Configuration.Hub.Input.Packet_Bytes));
+                     if engine.Hub.Power /= USB_Hubs.Always_On or else Is_SS then
+                        engine.Hub_Port := 1;
+                        Engine_Next (Engine_Hub_Power);
+                     else
+                        engine.Wait_Until := PM.Plus
+                          (Now, Unsigned_64 (Natural'Max (engine.Hub.Power_Delay_MS, Hub_Power_Good_Ms)));
+                        Engine_Next (Engine_Hub_Wait);
+                     end if;
+                  end;
                   return;
                end if;
                if engine.Roles.Kind = USB_Device_Roles.Storage_Role then
@@ -5014,6 +5870,10 @@ package body XHCI is
                   Engine_Next (Engine_Configure);
                   return;
                end if;
+               if engine.Roles.Kind = USB_Device_Roles.HID_Power_Role then
+                  Engine_Next (Engine_HID_Power_Report);
+                  return;
+               end if;
                if engine.Roles.Mouse then
                   Assign_Pipe (Mouse_Pipe, engine.Slot, engine.Configuration.Mouse, Primary_Area);
                end if;
@@ -5022,6 +5882,73 @@ package body XHCI is
                                (if engine.Roles.Mouse then Secondary_Area else Primary_Area));
                end if;
                Build_Pipe_Configure (engine.Slot, XHCI_Topology.Device_Speed (engine.Path));
+               Engine_Next (Engine_Configure);
+            end if;
+
+         when Engine_Hub_Desc =>
+            declare
+               use type USB_Hubs.Decode_Result;
+               use type USB_Hubs.Hub_Kind;
+               Is_SS : constant Boolean :=
+                 XHCI_Topology.Device_Speed (engine.Path) = XHCI_Topology.Super_Speed;
+               Hub_Decoded : USB_Hubs.Decode_Result;
+            begin
+               Engine_Control
+                 (TYPE_CLASS_DEVICE_IN, REQUEST_GET_DESCRIPTOR,
+                  (if Is_SS then DESCRIPTOR_SS_HUB else DESCRIPTOR_HUB), 0,
+                  (if Is_SS then SS_HUB_DESCRIPTOR_BYTES else HUB_DESCRIPTOR_MAXIMUM), Desc);
+               if Engine_Control_Finished then
+                  if not Engine_Control_OK
+                    or else engine.Control.Actual not in HUB_DESCRIPTOR_MINIMUM .. HUB_DESCRIPTOR_MAXIMUM
+                  then
+                     Engine_Done (False, "hub desc fail cc=" & Code_Name (engine.Control.Code));
+                     return;
+                  end if;
+                  declare
+                     Data : USB_Hubs.Bytes (1 .. engine.Control.Actual);
+                  begin
+                     for I in Data'Range loop
+                        Data (I) := deviceDMA (engine.Slot).descriptorBytes (I - 1);
+                     end loop;
+                     USB_Hubs.Decode (Data, engine.Hub, Hub_Decoded);
+                  end;
+                  if Hub_Decoded /= USB_Hubs.Decoded
+                    or else (engine.Hub.Kind = USB_Hubs.SuperSpeed_Hub) /= Is_SS
+                    or else (not Is_SS and then engine.Configuration.Hub.Protocol = HUB_PROTOCOL_MULTI_TT)
+                    or else (Is_SS and then XHCI_Topology.Depth (engine.Path) > HUB_MAX_SS_DEPTH)
+                  then
+                     Engine_Done (False, "hub desc unsupported");
+                     return;
+                  end if;
+                  if Is_SS then
+                     Engine_Next (Engine_Hub_Depth);
+                  else
+                     if not Build_Hub_Configure
+                       (engine.Slot, engine.Path, engine.Hub, engine.Configuration.Hub)
+                     then
+                        Engine_Done (False, "hub configure build fail");
+                        return;
+                     end if;
+                     Engine_Next (Engine_Configure);
+                  end if;
+               end if;
+            end;
+
+         when Engine_Hub_Depth =>
+            Engine_Control
+              (TYPE_CLASS_DEVICE_OUT, HUB_REQUEST_SET_DEPTH,
+               Unsigned_16 (XHCI_Topology.Depth (engine.Path)), 0, 0, 0);
+            if Engine_Control_Finished then
+               if not Engine_Control_OK then
+                  Engine_Done (False, "hub set-depth fail cc=" & Code_Name (engine.Control.Code));
+                  return;
+               end if;
+               if not Build_Hub_Configure
+                 (engine.Slot, engine.Path, engine.Hub, engine.Configuration.Hub)
+               then
+                  Engine_Done (False, "hub configure build fail");
+                  return;
+               end if;
                Engine_Next (Engine_Configure);
             end if;
 
@@ -5057,6 +5984,40 @@ package body XHCI is
                Engine_Next (Engine_Configure);
             end if;
 
+         when Engine_HID_Power_Report =>
+            Engine_Control
+              (TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+               Unsigned_16 (engine.Configuration.HID_Raw.Number), 64,
+               Descriptor_Buffer (engine.Slot));
+            if Engine_Control_Finished then
+               declare
+                  Is_Power : Boolean := False;
+               begin
+                  if Engine_Control_OK and then engine.Control.Actual >= 2 then
+                     declare
+                        Desc : USB_Configurations.Bytes (1 .. engine.Control.Actual);
+                     begin
+                        for I in Desc'Range loop
+                           Desc (I) := deviceDMA (engine.Slot).descriptorBytes (I - 1);
+                        end loop;
+                        Is_Power := USB_Configurations.Is_HID_Power_Report_Descriptor (Desc);
+                     end;
+                  end if;
+                  if not Is_Power then
+                     Engine_Done (False, "hid interface not HID Power Device Usage Page 0x84/0x85");
+                     return;
+                  end if;
+               end;
+               if not Build_HID_Power_Configure
+                 (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
+                  engine.Configuration)
+               then
+                  Engine_Done (False, "hid-power fail unsupported endpoint");
+                  return;
+               end if;
+               Engine_Next (Engine_Configure);
+            end if;
+
          when Engine_Configure =>
             Engine_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, engine.Slot));
             if Engine_Command_Finished then
@@ -5064,6 +6025,28 @@ package body XHCI is
                Release_Command;
                if Code /= CC_SUCCESS then
                   Engine_Done (False, "configure-ep fail cc=" & Code_Name (Code));
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.Hub_Role then
+                  declare
+                     use type USB_Hubs.Hub_Kind;
+                     use type USB_Hubs.Power_Mode;
+                     Is_SS : constant Boolean := engine.Hub.Kind = USB_Hubs.SuperSpeed_Hub;
+                  begin
+                     Log ("slot " & D (Natural (engine.Slot)) & " hub ok kind=" &
+                          (if Is_SS then "ss" else "usb2") & " ports=" & D (engine.Hub.Ports) &
+                          " depth=" & D (Natural (XHCI_Topology.Depth (engine.Path))) &
+                          " ep=0x" & H8 (engine.Configuration.Hub.Input.Address) &
+                          " mps=" & D (engine.Configuration.Hub.Input.Packet_Bytes));
+                     if engine.Hub.Power /= USB_Hubs.Always_On or else Is_SS then
+                        engine.Hub_Port := 1;
+                        Engine_Next (Engine_Hub_Power);
+                     else
+                        engine.Wait_Until := PM.Plus
+                          (Now, Unsigned_64 (Natural'Max (engine.Hub.Power_Delay_MS, Hub_Power_Good_Ms)));
+                        Engine_Next (Engine_Hub_Wait);
+                     end if;
+                  end;
                   return;
                end if;
                if engine.Roles.Kind = USB_Device_Roles.Storage_Role then
@@ -5096,7 +6079,51 @@ package body XHCI is
                   end if;
                   return;
                end if;
+               if engine.Roles.Kind = USB_Device_Roles.HID_Power_Role then
+                  Commit_HID_Power
+                    (engine.Slot, engine.Vendor_ID, engine.Product_ID, engine.Configuration);
+                  Engine_Done (True, "role=hid-power");
+                  return;
+               end if;
                Engine_Next (if engine.Roles.Mouse then Engine_Mouse_Report_Desc else Engine_Protocol_Keyboard);
+            end if;
+
+         when Engine_Hub_Power =>
+            Engine_Control
+              (TYPE_CLASS_OTHER_OUT, REQUEST_SET_FEATURE, HUB_PORT_POWER,
+               Unsigned_16 (engine.Hub_Port), 0, 0);
+            if Engine_Control_Finished then
+               if not Engine_Control_OK then
+                  Engine_Done (False, "hub power fail cc=" & Code_Name (engine.Control.Code));
+                  return;
+               end if;
+               if engine.Hub_Port < engine.Hub.Ports then
+                  engine.Hub_Port := engine.Hub_Port + 1;
+                  engine.Issued := False;
+               else
+                  engine.Wait_Until := PM.Plus
+                    (Now, Unsigned_64 (Natural'Max (engine.Hub.Power_Delay_MS, Hub_Power_Good_Ms)));
+                  Engine_Next (Engine_Hub_Wait);
+               end if;
+            end if;
+
+         when Engine_Hub_Wait =>
+            if Now >= engine.Wait_Until then
+               declare
+                  Hub_Idx : Hub_Or_None;
+                  Limit : constant Natural := Natural'Min (engine.Hub.Ports, MAX_HUB_PORTS);
+               begin
+                  Register_Hub
+                    (engine.Slot, engine.Path, engine.Hub, engine.Configuration.Hub, Hub_Idx);
+                  if Hub_Idx /= 0 then
+                     Arm_Hub_Interrupt (Hub_Idx);
+                     for P in 1 .. Limit loop
+                        hubs (Hub_Idx).Pending_Ports :=
+                          hubs (Hub_Idx).Pending_Ports or Shift_Left (Unsigned_32 (1), P);
+                     end loop;
+                  end if;
+               end;
+               Engine_Done (True, "role=hub");
             end if;
 
          when Engine_Audio_Alt_In =>
@@ -5214,6 +6241,315 @@ package body XHCI is
             end;
       end case;
    end Run_Engine;
+
+   ---------------------------------------------------------------------------
+   --  Runtime hub status-change interrupt polling and non-blocking port worker
+   ---------------------------------------------------------------------------
+   procedure Poll_Hub_Interrupts (Progressed : out Boolean) is
+      Item : TRB;
+      Found : Boolean;
+      Code : Completion_Code;
+      Base, Pointer, Buffer : Unsigned_64;
+      Residual, Actual : Natural;
+      Limit, Byte_Idx, Bit_Idx : Natural;
+   begin
+      Progressed := False;
+      for I in Hub_Index loop
+         if hubs (I).Active and then hubs (I).Intr_Armed and then Live_Slot (hubs (I).Slot) then
+            loop
+               XHCI_Completions.Take (mailboxStore.all, hubs (I).Slot, hubs (I).Intr_DCI, Item, Found);
+               exit when not Found;
+               Progressed := True;
+               Code := Code_Of (Item.Status);
+               Base := Phys (Device_Offset (hubs (I).Slot, HID_RING_OFFSET));
+               Pointer := (Unsigned_64 (Item.ParameterLo) or Shift_Left (Unsigned_64 (Item.ParameterHi), 32))
+                 and not Unsigned_64 (R.TRB_Bytes - 1);
+               if Code in CC_SUCCESS | CC_SHORT_PACKET and then R.Names_TRB (Base, Pointer) then
+                  Buffer := Device_Offset (hubs (I).Slot, HID_REPORT_OFFSET) +
+                    Unsigned_64 (R.Index_Of (Base, Pointer)) * HID_REPORT_STRIDE;
+                  Residual := Natural (Residual_Of (Item.Status));
+                  Actual := (if Residual <= hubs (I).Intr_Packet then hubs (I).Intr_Packet - Residual else 0);
+                  Limit := Natural'Min (hubs (I).Ports, MAX_HUB_PORTS);
+                  for P in 1 .. Limit loop
+                     Byte_Idx := P / 8;
+                     Bit_Idx := P mod 8;
+                     if Byte_Idx < Actual and then
+                       (Read8 (DMA (Buffer), Storage_Offset (Byte_Idx)) and Shift_Left (Unsigned_8 (1), Bit_Idx)) /= 0
+                     then
+                        hubs (I).Pending_Ports :=
+                          hubs (I).Pending_Ports or Shift_Left (Unsigned_32 (1), P);
+                     end if;
+                  end loop;
+                  Queue_Hub_Interrupt (I);
+               elsif State_Of (deviceDMA (hubs (I).Slot).deviceContext
+                                 (hubs (I).Intr_DCI * contextStride)) = EP_HALTED
+               then
+                  hubs (I).Intr_Armed := False;
+                  Log ("slot " & D (Natural (hubs (I).Slot)) & " hub intr halted cc=" &
+                       Code_Name (Code), True);
+                  exit;
+               else
+                  Count_Error (Code);
+                  Queue_Hub_Interrupt (I);
+               end if;
+            end loop;
+         end if;
+      end loop;
+   end Poll_Hub_Interrupts;
+
+   procedure Run_Hub_Work (Progressed : out Boolean) is
+      use type USB_Hubs.Port_Action;
+      use type XHCI_Topology.Attach_Result;
+      Now : constant Unsigned_64 := Now_Ms;
+
+      procedure Hub_Control
+        (Slot : Device_Index; Request_Type, Request : Unsigned_8;
+         Value, Index : Unsigned_16; Length : Natural; Buffer : Unsigned_64)
+      is
+      begin
+         if not hubWork.Issued then
+            if not ep0State (Slot).Busy then
+               Start_Control (hubWork.Control, Slot, Request_Type, Request, Value, Index,
+                              Length, Buffer);
+               hubWork.Issued := True;
+            end if;
+         else
+            Poll_Control (hubWork.Control);
+         end if;
+      end Hub_Control;
+
+      procedure Evaluate_Hub_Port (H : in out Hub_State) is
+         P : constant Hub_Port_Slot_Index := hubWork.Port;
+         Act : constant USB_Hubs.Port_Action := USB_Hubs.Action (hubWork.Status, H.Kind);
+      begin
+         if H.Child_Slot (P) /= 0
+           and then ((hubWork.Change and 16#0001#) /= 0 or else Act /= USB_Hubs.Ready)
+         then
+            declare
+               Child : constant Device_Index := H.Child_Slot (P);
+            begin
+               H.Child_Slot (P) := 0;
+               if not slotRetired (Child) then
+                  Retire_Slot (Child);
+               end if;
+               health.Detaches := health.Detaches + 1;
+               Log ("hub slot " & D (Natural (H.Slot)) & " port " & D (Natural (P)) &
+                    " detach slot=" & D (Natural (Child)));
+            end;
+         end if;
+
+         case Act is
+            when USB_Hubs.Disconnected | USB_Hubs.Overcurrent | USB_Hubs.Invalid_Status =>
+               hubWork := (others => <>);
+            when USB_Hubs.Power_Required =>
+               if not hubWork.Powered_Once then
+                  hubWork.Powered_Once := True;
+                  hubWork.Step := Hub_Work_Power;
+                  hubWork.Issued := False;
+               else
+                  hubWork := (others => <>);
+               end if;
+            when USB_Hubs.Resetting =>
+               if hubWork.Polls < Hub_Reset_Polls then
+                  hubWork.Polls := hubWork.Polls + 1;
+                  hubWork.Wait_Until := PM.Plus (Now, Hub_Reset_Poll_Ms);
+                  hubWork.Step := Hub_Work_Reset_Wait;
+                  hubWork.Issued := False;
+               else
+                  Log ("hub slot " & D (Natural (H.Slot)) & " port " & D (Natural (P)) &
+                       " reset timeout status=0x" & H16 (hubWork.Status), True);
+                  hubWork := (others => <>);
+               end if;
+            when USB_Hubs.Warm_Reset_Required =>
+               if not hubWork.Warm_Reset_Done then
+                  hubWork.Warm_Reset_Done := True;
+                  hubWork.Reset_Feature := HUB_BH_PORT_RESET;
+                  hubWork.Polls := 0;
+                  hubWork.Step := Hub_Work_Reset;
+                  hubWork.Issued := False;
+               else
+                  hubWork := (others => <>);
+               end if;
+            when USB_Hubs.Reset_Required =>
+               if not hubWork.Debounced and then (hubWork.Change and 16#0001#) /= 0 then
+                  hubWork.Debounced := True;
+                  hubWork.Wait_Until := PM.Plus (Now, PM.Debounce_Stable_Ms);
+                  hubWork.Step := Hub_Work_Debounce;
+                  hubWork.Issued := False;
+               elsif not hubWork.Reset_Done then
+                  hubWork.Reset_Done := True;
+                  hubWork.Reset_Feature := HUB_PORT_RESET;
+                  hubWork.Polls := 0;
+                  hubWork.Step := Hub_Work_Reset;
+                  hubWork.Issued := False;
+               else
+                  hubWork := (others => <>);
+               end if;
+            when USB_Hubs.Ready =>
+               if H.Child_Slot (P) /= 0 then
+                  hubWork := (others => <>);
+               else
+                  hubWork.Wait_Until := PM.Plus (Now, PM.Reset_Recovery_Ms);
+                  hubWork.Step := Hub_Work_Recovery_Wait;
+                  hubWork.Issued := False;
+               end if;
+         end case;
+      end Evaluate_Hub_Port;
+
+   begin
+      Progressed := False;
+      if hubWork.Step = Hub_Work_Idle then
+         if engine.Step /= Engine_Idle then
+            return;
+         end if;
+         for I in Hub_Index loop
+            if hubs (I).Active and then hubs (I).Pending_Ports /= 0 then
+               declare
+                  Limit : constant Natural := Natural'Min (hubs (I).Ports, MAX_HUB_PORTS);
+               begin
+                  for P in 1 .. Limit loop
+                     if (hubs (I).Pending_Ports and Shift_Left (Unsigned_32 (1), P)) /= 0 then
+                        hubs (I).Pending_Ports :=
+                          hubs (I).Pending_Ports and not Shift_Left (Unsigned_32 (1), P);
+                        hubWork := (Step => Hub_Work_Status, Hub => I, Port => P, others => <>);
+                        Progressed := True;
+                        exit;
+                     end if;
+                  end loop;
+               end;
+               exit when hubWork.Step /= Hub_Work_Idle;
+               hubs (I).Pending_Ports := 0;
+            end if;
+         end loop;
+         if hubWork.Step = Hub_Work_Idle then
+            return;
+         end if;
+      end if;
+
+      if hubWork.Hub = 0 or else not hubs (hubWork.Hub).Active
+        or else not Live_Slot (hubs (hubWork.Hub).Slot)
+      then
+         hubWork := (others => <>);
+         return;
+      end if;
+
+      declare
+         H : Hub_State renames hubs (hubWork.Hub);
+         Slot : constant Device_Index := H.Slot;
+         Found : Boolean;
+         Child_Path : XHCI_Topology.Path;
+         Attached : XHCI_Topology.Attach_Result;
+      begin
+         case hubWork.Step is
+            when Hub_Work_Idle => null;
+
+            when Hub_Work_Status =>
+               Hub_Control (Slot, TYPE_CLASS_OTHER_IN, REQUEST_GET_STATUS, 0,
+                            Unsigned_16 (hubWork.Port), HUB_PORT_STATUS_BYTES,
+                            Descriptor_Buffer (Slot));
+               if hubWork.Issued and then not hubWork.Control.Active then
+                  Progressed := True;
+                  if hubWork.Control.Result /= Control_OK
+                    or else hubWork.Control.Actual /= HUB_PORT_STATUS_BYTES
+                  then
+                     Log ("hub slot " & D (Natural (Slot)) & " port " & D (Natural (hubWork.Port)) &
+                          " get-status fail cc=" & Code_Name (hubWork.Control.Code), True);
+                     hubWork := (others => <>);
+                     return;
+                  end if;
+                  hubWork.Status := Unsigned_16 (deviceDMA (Slot).descriptorBytes (0)) or
+                    Shift_Left (Unsigned_16 (deviceDMA (Slot).descriptorBytes (1)), 8);
+                  hubWork.Change := Unsigned_16 (deviceDMA (Slot).descriptorBytes (2)) or
+                    Shift_Left (Unsigned_16 (deviceDMA (Slot).descriptorBytes (3)), 8);
+                  hubWork.Clear_Mask := hubWork.Change;
+                  USB_Hubs.Next_Change_Feature (hubWork.Clear_Mask, H.Kind, hubWork.Clear_Feature, Found);
+                  if Found then
+                     hubWork.Step := Hub_Work_Clear;
+                     hubWork.Issued := False;
+                  else
+                     Evaluate_Hub_Port (H);
+                  end if;
+               end if;
+
+            when Hub_Work_Clear =>
+               Hub_Control (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_CLEAR_FEATURE,
+                            hubWork.Clear_Feature, Unsigned_16 (hubWork.Port), 0, 0);
+               if hubWork.Issued and then not hubWork.Control.Active then
+                  Progressed := True;
+                  if hubWork.Control.Result /= Control_OK then
+                     hubWork := (others => <>);
+                     return;
+                  end if;
+                  USB_Hubs.Next_Change_Feature (hubWork.Clear_Mask, H.Kind, hubWork.Clear_Feature, Found);
+                  if Found then
+                     hubWork.Issued := False;
+                  else
+                     Evaluate_Hub_Port (H);
+                  end if;
+               end if;
+
+            when Hub_Work_Debounce | Hub_Work_Power_Wait | Hub_Work_Reset_Wait =>
+               if Now >= hubWork.Wait_Until then
+                  Progressed := True;
+                  hubWork.Step := Hub_Work_Status;
+                  hubWork.Issued := False;
+               end if;
+
+            when Hub_Work_Power =>
+               Hub_Control (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_SET_FEATURE,
+                            HUB_PORT_POWER, Unsigned_16 (hubWork.Port), 0, 0);
+               if hubWork.Issued and then not hubWork.Control.Active then
+                  Progressed := True;
+                  if hubWork.Control.Result /= Control_OK then
+                     hubWork := (others => <>);
+                     return;
+                  end if;
+                  hubWork.Wait_Until := PM.Plus
+                    (Now, Unsigned_64 (Natural'Max (H.Power_Delay_MS, Hub_Power_Good_Ms)));
+                  hubWork.Step := Hub_Work_Power_Wait;
+                  hubWork.Issued := False;
+               end if;
+
+            when Hub_Work_Reset =>
+               Hub_Control (Slot, TYPE_CLASS_OTHER_OUT, REQUEST_SET_FEATURE,
+                            hubWork.Reset_Feature, Unsigned_16 (hubWork.Port), 0, 0);
+               if hubWork.Issued and then not hubWork.Control.Active then
+                  Progressed := True;
+                  if hubWork.Control.Result /= Control_OK then
+                     hubWork := (others => <>);
+                     return;
+                  end if;
+                  hubWork.Wait_Until := PM.Plus (Now, Hub_Reset_Poll_Ms);
+                  hubWork.Step := Hub_Work_Reset_Wait;
+                  hubWork.Issued := False;
+               end if;
+
+            when Hub_Work_Recovery_Wait =>
+               if Now >= hubWork.Wait_Until and then engine.Step = Engine_Idle then
+                  Progressed := True;
+                  if USB_Hubs.Action (hubWork.Status, H.Kind) = USB_Hubs.Ready then
+                     XHCI_Topology.Child
+                       (H.Path, Slot, hubWork.Port, USB_Hubs.Rate (hubWork.Status, H.Kind),
+                        Child_Path, Attached);
+                     if Attached = XHCI_Topology.Attached then
+                        engine :=
+                          (Step        => Engine_Enable,
+                           Port        => XHCI_Topology.Root_Port (Child_Path),
+                           Parent_Hub  => hubWork.Hub,
+                           Parent_Port => hubWork.Port,
+                           Path        => Child_Path,
+                           Started_At  => Now,
+                           others      => <>);
+                        Log ("hub slot " & D (Natural (Slot)) & " port " &
+                             D (Natural (hubWork.Port)) & " enumerate start route=" &
+                             H32 (XHCI_Topology.Route_String (Child_Path)));
+                     end if;
+                  end if;
+                  hubWork := (others => <>);
+               end if;
+         end case;
+      end;
+   end Run_Hub_Work;
 
    --  Disable retired slots, one command at a time.
    procedure Run_Releases is
@@ -5335,6 +6671,11 @@ package body XHCI is
          end;
       end loop;
       hotplugArmed := True;
+      for I in Hub_Index loop
+         if hubs (I).Active then
+            Arm_Hub_Interrupt (I);
+         end if;
+      end loop;
       healthDue := PM.Plus (Now, Health_Interval_Ms);
       healthWindowStart := Now;
       tickDue := PM.Plus (Now, Tick_Interval_Ms);
@@ -5395,6 +6736,9 @@ package body XHCI is
       Storage_Progress : Boolean := False;
       CCID_Progress : Boolean := False;
       FIDO_Progress : Boolean := False;
+      HID_Power_Progress : Boolean := False;
+      Hub_Intr_Progress : Boolean := False;
+      Hub_Work_Progress : Boolean := False;
       Consumed : Natural;
       Interrupted : constant Boolean := ehbPending;
       Before : constant Unsigned_64 := health.Events;
@@ -5441,10 +6785,13 @@ package body XHCI is
          Run_Recovery (K);
       end loop;
       Run_Port_Recovery;
+      Poll_Hub_Interrupts (Hub_Intr_Progress);
+      Run_Hub_Work (Hub_Work_Progress);
       Run_Engine;
       Run_Storage (Storage_Progress);
       Pump_CCID (CCID_Progress);
       Pump_FIDO (FIDO_Progress);
+      Pump_HID_Power_Ctrl (HID_Power_Progress);
       for Port in 1 .. maxPorts loop
          if PM.Next_Deadline (ports (Port)) <= Now then
             Port_Step (Port, False);
@@ -5458,7 +6805,9 @@ package body XHCI is
          healthDue := PM.Plus (Now, Health_Interval_Ms);
       end if;
       Progressed := Consumed > 0 or else health.Events /= Before
-        or else Storage_Progress or else CCID_Progress or else FIDO_Progress;
+        or else Storage_Progress or else CCID_Progress or else FIDO_Progress
+        or else HID_Power_Progress
+        or else Hub_Intr_Progress or else Hub_Work_Progress;
    end Service;
 
    function Interrupts_Trusted return Boolean is (interruptsTrusted);
@@ -5481,11 +6830,27 @@ package body XHCI is
       Deadline := Unsigned_64'Min (Deadline, Storage_Deadline);
       Deadline := Unsigned_64'Min (Deadline, CCID_Deadline);
       Deadline := Unsigned_64'Min (Deadline, FIDO_Deadline);
-      if engine.Step = Engine_Address_Recovery then
+      Deadline := Unsigned_64'Min (Deadline, HID_Power_Deadline);
+      if engine.Step in Engine_Address_Recovery | Engine_Hub_Wait then
          Deadline := Unsigned_64'Min (Deadline, engine.Wait_Until);
       end if;
       if engine.Control.Active then
          Deadline := Unsigned_64'Min (Deadline, engine.Control.Deadline);
+      end if;
+      if hubWork.Step in Hub_Work_Debounce | Hub_Work_Power_Wait | Hub_Work_Reset_Wait | Hub_Work_Recovery_Wait then
+         Deadline := Unsigned_64'Min (Deadline, hubWork.Wait_Until);
+      elsif hubWork.Control.Active then
+         Deadline := Unsigned_64'Min (Deadline, hubWork.Control.Deadline);
+      elsif hubWork.Step /= Hub_Work_Idle and then not hubWork.Issued then
+         Deadline := Unsigned_64'Min (Deadline, Soon);
+      end if;
+      if hubWork.Step = Hub_Work_Idle and then engine.Step = Engine_Idle then
+         for I in Hub_Index loop
+            if hubs (I).Active and then hubs (I).Pending_Ports /= 0 then
+               Deadline := Unsigned_64'Min (Deadline, Soon);
+               exit;
+            end if;
+         end loop;
       end if;
       if (engine.Step /= Engine_Idle and then not engine.Issued) or else
         (disablingSlot = 0 and then (for some S in 1 .. enabledSlots => slotRetired (S)))

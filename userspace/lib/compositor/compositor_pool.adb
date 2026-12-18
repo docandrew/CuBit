@@ -2,7 +2,8 @@ package body Compositor_Pool with SPARK_Mode is
    function Open (New_Epoch : Live_ID) return State is
      ((Generation => New_Epoch, others => <>));
    procedure Acquire
-     (S : in out State; T : out Ticket; Replace_Ready : Boolean := False) is
+     (S : in out State; T : out Ticket; Replace_Ready : Boolean := False;
+      Preferred : Slot := 0) is
       B : Live_Slot;
    begin
       T := None;
@@ -11,7 +12,8 @@ package body Compositor_Pool with SPARK_Mode is
          S.Failed := True;
          return;
       end if;
-      if Free (S, 1) then B := 1;
+      if Preferred in Live_Slot and then Free (S, Preferred) then B := Preferred;
+      elsif Free (S, 1) then B := 1;
       elsif Free (S, 2) then B := 2;
       elsif Free (S, 3) then B := 3;
       elsif Replace_Ready and S.R /= None then

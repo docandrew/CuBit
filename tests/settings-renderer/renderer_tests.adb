@@ -382,14 +382,17 @@ begin
       View.Focused := S.Revert;
       S.Key (View, Scan_Enter, False, Apply);
       pragma Assert (View.Mode_Choice = 7, "Revert returns to the saved mode");
-      --  The question: only Keep and Revert (and the tabs) take input.
+      --  The question: only Keep these settings and Revert (and the tabs) take input.
       View.Trial_Open := True;
-      View.Trial_Seconds := 15;
-      View.Focused := S.Keep_Mode;
-      Check_Page (Window, "Monitor, keep this mode?");
+      View.Trial_Seconds := 10;
+      View.Focused := S.Revert_Mode;
+      Check_Page (Window, "Monitor, keep these settings?");
       Render_Controls (View, C, Window);
       S.Pointer (View, Window, Row (2), Apply);
       pragma Assert (View.Mode_Choice = 7, "the list is frozen while asking");
+      S.Key (View, CuBit.Keys.Escape, False, Apply);
+      pragma Assert (View.Answer = S.Revert_Response, "Escape reverts during trial");
+      View.Answer := S.No_Response;
       View.Focused := S.Keep_Mode;
       S.Key (View, Scan_Enter, False, Apply);
       pragma Assert (View.Answer = S.Keep_Response and not Apply);

@@ -67,7 +67,7 @@ is
         Rate : Boot_Timer_Rates.Frequency;
     begin
         -- The direct-frequency path requires Intel's architectural leaf and
-        -- an invariant TSC. Other CPUs keep the bounded reference fallback.
+        -- an invariant TSC. Other CPUs keep the HPET/PIT reference fallback.
         if CPUID.cpuVendor /= "GenuineIntel" or else not CPUID.hasInvariantTSC
           or else CPUID.getMaxStandardFunction < 16#15#
         then
@@ -81,6 +81,75 @@ is
         tscCalibrated := True;
         return True;
     end Try_CPU_TSC;
+
+    function Try_HPET_TSC return Boolean with SPARK_Mode => Off is
+        Sample_Us   : constant Unsigned_64 := 20_000;  -- 20 ms calibration window
+        Max_Polls   : constant Positive := 200_000_000;
+        Initial_Us  : Unsigned_64 := 0;
+        Start_Us    : Unsigned_64 := 0;
+        End_Us      : Unsigned_64 := 0;
+        Ok          : Boolean := False;
+        Start_TSC   : TSCTicks := 0;
+        End_TSC     : TSCTicks := 0;
+        Delta_Us    : Unsigned_64;
+        Delta_TSC   : Unsigned_64;
+        Quot        : Unsigned_64;
+        Rem_Part    : Unsigned_64;
+        Rate        : Unsigned_64;
+    begin
+        Platform_Monotonic.Read (Initial_Us, Ok);
+        if not Ok then
+            return False;
+        end if;
+
+        -- Align to a microsecond boundary to minimize truncation error.
+        Start_Us := Initial_Us;
+        for I in 1 .. Max_Polls loop
+            Platform_Monotonic.Read (Start_Us, Ok);
+            if not Ok then
+                return False;
+            end if;
+            exit when Start_Us > Initial_Us;
+        end loop;
+        if Start_Us <= Initial_Us then
+            return False;
+        end if;
+
+        Start_TSC := x86.readOrderedTSC;
+        End_Us := Start_Us;
+        for I in 1 .. Max_Polls loop
+            Platform_Monotonic.Read (End_Us, Ok);
+            if not Ok then
+                return False;
+            end if;
+            exit when End_Us >= Start_Us + Sample_Us;
+        end loop;
+        End_TSC := x86.readOrderedTSC;
+
+        if End_Us <= Start_Us or else End_Us - Start_Us < Sample_Us
+          or else End_TSC <= Start_TSC
+        then
+            return False;
+        end if;
+
+        Delta_Us := End_Us - Start_Us;
+        Delta_TSC := End_TSC - Start_TSC;
+        -- Overflow-safe (Delta_TSC * 1_000_000) / Delta_Us.
+        Quot := Delta_TSC / Delta_Us;
+        Rem_Part := Delta_TSC mod Delta_Us;
+        if Quot > Unsigned_64'Last / 1_000_000 then
+            return False;
+        end if;
+        Rate := Quot * 1_000_000 + (Rem_Part * 1_000_000) / Delta_Us;
+        if Rate not in Boot_Timer_Rates.Valid_Frequency then
+            return False;
+        end if;
+
+        tscFrequencyHz := Rate;
+        tscPerDuration := Rate / 1_000_000;
+        tscCalibrated := True;
+        return True;
+    end Try_HPET_TSC;
 
     ---------------------------------------------------------------------------
     -- bootCalibrationSleep - busy wait until tick difference matches up
