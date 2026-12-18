@@ -88,6 +88,7 @@ package CuBit.Linux_System_Calls with Pure, SPARK_Mode is
    SYS_sysinfo             : constant Number := 179;
    SYS_tkill               : constant Number := 130;
    SYS_futex               : constant Number := 98;
+   SYS_sched_setaffinity   : constant Number := 122;
    SYS_sched_getaffinity   : constant Number := 123;
    SYS_getdents64          : constant Number := 61;
    SYS_set_tid_address     : constant Number := 96;

@@ -4553,7 +4553,7 @@ isodir-aarch64/boot/initrd.img: ../system.ccl $(CCL_IMAGE_REALIZER) ../tools/ima
 nvme_disk_aarch64.img: isodir-aarch64/boot/logstore.svc isodir-aarch64/boot/display.svc isodir-aarch64/boot/shell.app ../userspace/motd.txt ../tools/build_development_disk.py | ccl-sign
 	$(check_kernel_aarch64_gnat)
 	@mkdir -p build-aarch64
-	printf '%s\n' '(startup v1' '  (start "logstore.svc" (replace graceful))' '  (start "display.svc" (replace graceful))' '  (start "shell.app")' ')' > build-aarch64/init.ccl
+	printf '%s\n' '(startup v1' '  (start "logstore.svc")' '  (start "display.svc")' '  (start "shell.app")' ')' > build-aarch64/init.ccl
 	$(SIGN_PROGRAMS_AARCH64)
 	CUBIT_BINUTILS=$(CUBIT_AARCH64_BINUTILS) $(ALR) python3 ../tools/build_development_disk.py $@ \
 		--debug-dir debug-aarch64 \
