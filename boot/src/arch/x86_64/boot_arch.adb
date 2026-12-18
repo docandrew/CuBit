@@ -24,11 +24,21 @@ package body Boot_Arch is
       Slot := Value;
    end Write_U64_Raw;
 
+   procedure Configure_Serial (RSDP : CuBit_Boot_Info.RSDP_Info) is
+      pragma Unreferenced (RSDP);
+   begin
+      null;
+   end Configure_Serial;
+
    --  Build a 3-page 64-bit bootstrap page table hierarchy at PT_Phys:
    --    Page 0 (PML4): maps [0] identity, [256] linear, [511] kernel higher-half
    --    Page 1 (PDPT): maps [0] and [510] -> Page 2
    --    Page 2 (PD):   512 x 2 MiB huge pages (0..1 GiB, Present|Writable|PS, NX=0)
-   procedure Build_Bootstrap_Page_Tables (PT_Phys : Unsigned_64) is
+   procedure Build_Bootstrap_Page_Tables
+     (PT_Phys   : Unsigned_64;
+      Boot_Info : CuBit_Boot_Info.Raw_Block)
+   is
+      pragma Unreferenced (Boot_Info);
       P4_Base : constant System.Address := To_Address (Integer_Address (PT_Phys));
       P3_Phys : constant Unsigned_64 := PT_Phys + 4096;
       P2_Phys : constant Unsigned_64 := PT_Phys + 8192;

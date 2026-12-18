@@ -219,16 +219,13 @@ package body Boot_Main is
          begin
             Alloc_OK := False;
             loop
-               UEFI.Allocate_Low_Pages
+               UEFI.Allocate_Range_Pages
                  (Pages    => (Cap_Bytes + 4095) / 4096,
+                  Min_Addr => Min_Staging_Addr,
                   Max_Addr => Max_Staging_Addr,
                   Addr     => Out_Addr,
                   OK       => Alloc_OK);
-               exit when Alloc_OK and then Out_Addr >= Min_Staging_Addr;
-               if Alloc_OK then
-                  UEFI.Free_Pages (Out_Addr, (Cap_Bytes + 4095) / 4096);
-                  Alloc_OK := False;
-               end if;
+               exit when Alloc_OK;
                exit when Cap_Bytes <= Min_Cap;
                if Cap_Bytes > Step_Down + Min_Cap then
                   Cap_Bytes := Cap_Bytes - Step_Down;
@@ -237,7 +234,7 @@ package body Boot_Main is
                end if;
             end loop;
 
-            if not Alloc_OK or else Out_Addr < Min_Staging_Addr then
+            if not Alloc_OK then
                UEFI.Put ("cubit-boot: ERROR unable to allocate staging pages for inflating ");
                UEFI.Put_Line (Tag);
                return;
@@ -318,6 +315,61 @@ package body Boot_Main is
       end if;
    end Measure_Artifact;
 
+   procedure Fail_Boot
+     (GOP       : UEFI.GOP_Info;
+      Self_Test : Boolean;
+      Detail    : String)
+   is
+      Key     : UEFI.Input_Key;
+      Got_Key : Boolean := False;
+   begin
+      UEFI.Put ("cubit-boot: ERROR ");
+      UEFI.Put_Line (Detail);
+      if GOP.Present and then GOP.Framebuffer_Base /= 0 then
+         Boot_Picker.Show_Error
+           (GOP    => GOP,
+            Title  => "CuBitOS Boot Error",
+            Detail => Detail,
+            Hint   => "Press R to reboot, or any other key to return to UEFI firmware.");
+         if not Self_Test then
+            --  Drain any buffered keypress before waiting so the error stays readable.
+            for I in 1 .. 16 loop
+               pragma Unreferenced (I);
+               UEFI.Read_Key (Key, Got_Key);
+               exit when not Got_Key;
+            end loop;
+            loop
+               UEFI.Read_Key (Key, Got_Key);
+               if Got_Key then
+                  if Key.Unicode_Char = Character'Pos ('r')
+                    or else Key.Unicode_Char = Character'Pos ('R')
+                  then
+                     UEFI.Warm_Reboot;
+                  end if;
+                  exit;
+               end if;
+               UEFI.Stall_Ms (50);
+            end loop;
+         end if;
+      end if;
+   end Fail_Boot;
+
+   procedure Fail_Boot_UEFI
+     (GOP       : UEFI.GOP_Info;
+      Self_Test : Boolean;
+      Prefix    : String)
+   is
+      Err_Buf : String (1 .. 160);
+      Err_Len : Natural := 0;
+   begin
+      UEFI.Get_Last_Error (Err_Buf, Err_Len);
+      if Err_Len > 0 then
+         Fail_Boot (GOP, Self_Test, Prefix & " (" & Err_Buf (1 .. Err_Len) & ")");
+      else
+         Fail_Boot (GOP, Self_Test, Prefix);
+      end if;
+   end Fail_Boot_UEFI;
+
    --  (Bootstrap page tables moved to Boot_Arch)
 
    procedure Launch_Kernel
@@ -386,7 +438,7 @@ package body Boot_Main is
          Unsigned_64 (ELF_Loader.Max_Kernel_Bytes), Kernel_Addr, Kernel_Size, OK,
          On_Chunk => Boot_Picker.Tick_Progress'Access);
       if not OK then
-         UEFI.Put_Line ("cubit-boot: ERROR failed to load kernel from ESP");
+         Fail_Boot_UEFI (GOP, Self_Test_Verify, "failed to load kernel " & Kernel_Path);
          return;
       end if;
 
@@ -396,6 +448,7 @@ package body Boot_Main is
          Require_Digests, Has_Kernel_Hash, Kernel_Hash_Hex,
          Has_Kernel_Raw_Hash, Kernel_Raw_Hash_Hex, Self_Test_Verify, OK);
       if not OK then
+         Fail_Boot_UEFI (GOP, Self_Test_Verify, "kernel verification or inflate failed");
          return;
       end if;
       Boot_Picker.Tick_Progress;
@@ -409,7 +462,7 @@ package body Boot_Main is
             Max_Initrd_Bytes, Extra_Addr, Extra_Size, OK,
             On_Chunk => Boot_Picker.Tick_Progress'Access);
          if not OK then
-            UEFI.Put_Line ("cubit-boot: ERROR failed to load extra module from ESP");
+            Fail_Boot_UEFI (GOP, Self_Test_Verify, "failed to load extra module " & Extra_Mod_Path);
             return;
          end if;
          if Has_Extra_Hash or else Require_Digests then
@@ -419,6 +472,7 @@ package body Boot_Main is
                False, [others => '0'],
                Self_Test_Verify or else Secure_Boot_On or else Trust_Anchor_Emb, OK);
             if not OK then
+               Fail_Boot_UEFI (GOP, Self_Test_Verify, "extra module verification or inflate failed");
                return;
             end if;
          end if;
@@ -441,7 +495,7 @@ package body Boot_Main is
             Max_Initrd_Bytes, Initrd_Addr, Initrd_Size, OK,
             On_Chunk => Boot_Picker.Tick_Progress'Access);
          if not OK then
-            UEFI.Put_Line ("cubit-boot: ERROR failed to load initrd from ESP");
+            Fail_Boot_UEFI (GOP, Self_Test_Verify, "failed to load initrd " & Initrd_Path);
             return;
          end if;
          Boot_Picker.Tick_Progress;
@@ -451,6 +505,7 @@ package body Boot_Main is
             Has_Initrd_Raw_Hash, Initrd_Raw_Hash_Hex, Self_Test_Verify, OK);
          Boot_Picker.Tick_Progress;
          if not OK then
+            Fail_Boot_UEFI (GOP, Self_Test_Verify, "initrd verification or inflate failed");
             return;
          end if;
          Measure_Artifact (Initrd_Addr, Initrd_Size, "cubit-initrd");
@@ -505,8 +560,9 @@ package body Boot_Main is
            (Hdr_View, Kernel_Size, Plan, ELF_St, Arch => Boot_Arch.ELF_Target);
       end;
       if ELF_St /= ELF_Loader.Valid then
-         UEFI.Put ("cubit-boot: ERROR invalid kernel ELF: ");
-         UEFI.Put_Line (ELF_Loader.Status_Image (ELF_St));
+         Fail_Boot
+           (GOP, Self_Test_Verify,
+            "invalid kernel ELF: " & ELF_Loader.Status_Image (ELF_St));
          return;
       end if;
 
@@ -522,29 +578,31 @@ package body Boot_Main is
 
       --  Allocate CuBit_Boot_Info block, bootstrap page tables,
       --  RX trampoline code, and RW trampoline data in the arch staging window.
-      UEFI.Allocate_Low_Pages
-        (Unsigned_64 (CuBit_Boot_Info.Raw_Block_Pages), Max_Staging_Addr, Boot_Info_Addr, OK);
-      if not OK or else Boot_Info_Addr < Min_Staging_Addr then
-         UEFI.Put_Line ("cubit-boot: ERROR allocating CuBit_Boot_Info buffer");
+      UEFI.Allocate_Range_Pages
+        (Unsigned_64 (CuBit_Boot_Info.Raw_Block_Pages),
+         Min_Staging_Addr, Max_Staging_Addr, Boot_Info_Addr, OK);
+      if not OK then
+         Fail_Boot_UEFI (GOP, Self_Test_Verify, "allocating CuBit_Boot_Info buffer failed");
          return;
       end if;
 
-      UEFI.Allocate_Low_Pages
-        (Boot_Arch.Bootstrap_Page_Table_Pages, Max_Staging_Addr, PT_Addr, OK);
-      if not OK or else PT_Addr < Min_Staging_Addr then
-         UEFI.Put_Line ("cubit-boot: ERROR allocating bootstrap page tables");
+      UEFI.Allocate_Range_Pages
+        (Boot_Arch.Bootstrap_Page_Table_Pages,
+         Min_Staging_Addr, Max_Staging_Addr, PT_Addr, OK);
+      if not OK then
+         Fail_Boot_UEFI (GOP, Self_Test_Verify, "allocating bootstrap page tables failed");
          return;
       end if;
 
-      UEFI.Allocate_Low_Code_Pages (1, Max_Staging_Addr, Tramp_Code, OK);
-      if not OK or else Tramp_Code < Min_Staging_Addr then
-         UEFI.Put_Line ("cubit-boot: ERROR allocating executable trampoline page");
+      UEFI.Allocate_Range_Code_Pages (1, Min_Staging_Addr, Max_Staging_Addr, Tramp_Code, OK);
+      if not OK then
+         Fail_Boot_UEFI (GOP, Self_Test_Verify, "allocating executable trampoline page failed");
          return;
       end if;
 
-      UEFI.Allocate_Low_Pages (1, Max_Staging_Addr, Tramp_Data, OK);
-      if not OK or else Tramp_Data < Min_Staging_Addr then
-         UEFI.Put_Line ("cubit-boot: ERROR allocating trampoline data page");
+      UEFI.Allocate_Range_Pages (1, Min_Staging_Addr, Max_Staging_Addr, Tramp_Data, OK);
+      if not OK then
+         Fail_Boot_UEFI (GOP, Self_Test_Verify, "allocating trampoline data page failed");
          return;
       end if;
 
@@ -558,11 +616,9 @@ package body Boot_Main is
         or else Range_Overlaps_Plan (Tramp_Code, 4096, Plan)
         or else Range_Overlaps_Plan (Tramp_Data, 4096, Plan)
       then
-         UEFI.Put_Line ("cubit-boot: ERROR staging allocation overlaps kernel PT_LOAD target");
+         Fail_Boot (GOP, Self_Test_Verify, "staging allocation overlaps kernel PT_LOAD target");
          return;
       end if;
-
-      Boot_Arch.Build_Bootstrap_Page_Tables (PT_Addr);
 
       --  Copy trampoline machine code into the EfiLoaderCode page
       declare
@@ -574,7 +630,7 @@ package body Boot_Main is
            with Import, Address => To_Address (Integer_Address (Tramp_Code));
       begin
          if Code_Len = 0 or else Code_Len > 4096 then
-            UEFI.Put_Line ("cubit-boot: ERROR trampoline code exceeds 4096 bytes");
+            Fail_Boot (GOP, Self_Test_Verify, "trampoline code exceeds 4096 bytes");
             return;
          end if;
          for I in Src'Range loop
@@ -603,7 +659,7 @@ package body Boot_Main is
             CuBit_Boot_Info.Add_Module
               (Boot_Info, Extra_Addr, Extra_Addr + Extra_Size, Extra_Mod_Name, OK);
             if not OK then
-               UEFI.Put_Line ("cubit-boot: ERROR recording extra module");
+               Fail_Boot (GOP, Self_Test_Verify, "recording extra module failed");
                return;
             end if;
          end if;
@@ -612,7 +668,7 @@ package body Boot_Main is
             CuBit_Boot_Info.Add_Module
               (Boot_Info, Initrd_Addr, Initrd_Addr + Initrd_Size, "init.img", OK);
             if not OK then
-               UEFI.Put_Line ("cubit-boot: ERROR recording initrd module");
+               Fail_Boot (GOP, Self_Test_Verify, "recording initrd module failed");
                return;
             end if;
          end if;
@@ -620,26 +676,30 @@ package body Boot_Main is
          if GOP.Present and then GOP.Framebuffer_Base /= 0
            and then GOP.Width > 0 and then GOP.Height > 0
          then
-            CuBit_Boot_Info.Set_Framebuffer
-              (Block          => Boot_Info,
-               Base           => GOP.Framebuffer_Base,
-               Pitch          => GOP.Pixels_Per_Scan * 4,
-               Width          => GOP.Width,
-               Height         => GOP.Height,
-               Depth          => 32,
-               Red_Position   => 16,
-               Red_Size       => 8,
-               Green_Position => 8,
-               Green_Size     => 8,
-               Blue_Position  => 0,
-               Blue_Size      => 8);
+            declare
+               Is_RGBX : constant Boolean := GOP.Pixel_Format = 0;
+            begin
+               CuBit_Boot_Info.Set_Framebuffer
+                 (Block          => Boot_Info,
+                  Base           => GOP.Framebuffer_Base,
+                  Pitch          => GOP.Pixels_Per_Scan * 4,
+                  Width          => GOP.Width,
+                  Height         => GOP.Height,
+                  Depth          => 32,
+                  Red_Position   => (if Is_RGBX then 0 else 16),
+                  Red_Size       => 8,
+                  Green_Position => 8,
+                  Green_Size     => 8,
+                  Blue_Position  => (if Is_RGBX then 16 else 0),
+                  Blue_Size      => 8);
+            end;
          else
             UEFI.Put_Line ("cubit-boot: headless mode (no GOP); no framebuffer passed");
          end if;
 
          CuBit_Boot_Info.Set_ACPI_RSDP (Boot_Info, G_RSDP, OK);
          if not OK then
-            UEFI.Put_Line ("cubit-boot: ERROR recording ACPI RSDP");
+            Fail_Boot (GOP, Self_Test_Verify, "recording ACPI RSDP failed");
             return;
          end if;
 
@@ -651,7 +711,7 @@ package body Boot_Main is
                Manifest_Signed => Manifest_Signed,
                OK              => OK);
             if not OK then
-               UEFI.Put_Line ("cubit-boot: ERROR recording boot trust anchor");
+               Fail_Boot (GOP, Self_Test_Verify, "recording boot trust anchor failed");
                return;
             end if;
             if Has_Next_Anchor then
@@ -660,7 +720,7 @@ package body Boot_Main is
                   Anchor => Next_Trust_Anchor,
                   OK     => OK);
                if not OK then
-                  UEFI.Put_Line ("cubit-boot: ERROR recording next rotation trust anchor");
+                  Fail_Boot (GOP, Self_Test_Verify, "recording next trust anchor failed");
                   return;
                end if;
             end if;
@@ -684,6 +744,11 @@ package body Boot_Main is
 
          UEFI.Exit_Boot_Services_And_Capture (Boot_Info, OK);
          if not OK then
+            Boot_Picker.Show_Error
+              (GOP    => GOP,
+               Title  => "CuBitOS Boot Error",
+               Detail => "ExitBootServices or memory map capture failed",
+               Hint   => "Power cycle the machine.");
             loop
                null;
             end loop;
@@ -698,7 +763,14 @@ package body Boot_Main is
             Min_Security_Version  => Min_Security_Version,
             PreBoot_DMA_Protected => IOMMU_OK,
             OK                    => OK);
+
+         Boot_Arch.Build_Bootstrap_Page_Tables (PT_Addr, Boot_Info);
          if not OK then
+            Boot_Picker.Show_Error
+              (GOP    => GOP,
+               Title  => "CuBitOS Boot Error",
+               Detail => "CuBit_Boot_Info.Finalize failed",
+               Hint   => "Power cycle the machine.");
             loop
                null;
             end loop;
@@ -1115,6 +1187,7 @@ package body Boot_Main is
       end if;
 
       UEFI.Find_ACPI_RSDP (G_RSDP);
+      Boot_Arch.Configure_Serial (G_RSDP);
       UEFI.Query_BGRT (G_RSDP, BGRT);
 
       UEFI.Put_Line ("============================================================");

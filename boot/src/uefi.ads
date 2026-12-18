@@ -93,6 +93,12 @@ package UEFI is
      (RSDP : CuBit_Boot_Info.RSDP_Info;
       Info : out BGRT_Info);
 
+   --  ACPI Serial Port Console Redirection (SPCR) PL011 / SBSA UART discovery.
+   procedure Query_SPCR_PL011
+     (RSDP      : CuBit_Boot_Info.RSDP_Info;
+      Phys_Base : out Unsigned_64;
+      Found     : out Boolean);
+
    --  BOOT-001.12 Part 2: Discover Intel VT-d DRHD remapping units from ACPI
    --  DMAR via SPARK-proved Boot_Policy.Extract_PreBoot_DRHDs, check whether
    --  firmware exposes EDKII_IOMMU_PROTOCOL, and engage pre-boot deny-all VT-d
@@ -117,12 +123,35 @@ package UEFI is
       Addr     : out Unsigned_64;
       OK       : out Boolean);
 
+   --  Allocate page-aligned EfiLoaderData RAM within [Min_Addr, Max_Addr].
+   --  Tries AllocateMaxAddress first and falls back to scanning GetMemoryMap
+   --  for an EfiConventionalMemory run in range (using AllocateAddress).
+   procedure Allocate_Range_Pages
+     (Pages    : Unsigned_64;
+      Min_Addr : Unsigned_64;
+      Max_Addr : Unsigned_64;
+      Addr     : out Unsigned_64;
+      OK       : out Boolean);
+
    --  Allocate page-aligned executable EfiLoaderCode RAM strictly below Max_Addr.
    procedure Allocate_Low_Code_Pages
      (Pages    : Unsigned_64;
       Max_Addr : Unsigned_64;
       Addr     : out Unsigned_64;
       OK       : out Boolean);
+
+   --  Allocate page-aligned executable EfiLoaderCode RAM within [Min_Addr, Max_Addr].
+   procedure Allocate_Range_Code_Pages
+     (Pages    : Unsigned_64;
+      Min_Addr : Unsigned_64;
+      Max_Addr : Unsigned_64;
+      Addr     : out Unsigned_64;
+      OK       : out Boolean);
+
+   --  Copy the most recent UEFI allocation / ESP file error detail into Buf.
+   procedure Get_Last_Error
+     (Buf : out String;
+      Len : out Natural);
 
    --  Allocate page-aligned EfiReservedMemoryType RAM strictly below Max_Addr
    --  (retained across ExitBootServices so pre-boot VT-d root/context tables

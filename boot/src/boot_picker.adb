@@ -1051,17 +1051,31 @@ package body Boot_Picker is
       end;
    end Show_Status;
 
-   procedure Show_Error (GOP : UEFI.GOP_Info; Title : String; Detail : String) is
+   procedure Show_Error
+     (GOP    : UEFI.GOP_Info;
+      Title  : String;
+      Detail : String;
+      Hint   : String :=
+        "Boot was refused to protect system integrity. Check EFI/CUBIT/BOOT.CCL or power cycle.")
+   is
    begin
       if not Has_Valid_GOP (GOP) then
          return;
       end if;
       declare
-         Title_H : constant Natural := 42;
-         MW      : constant Natural := Natural'Min (700, Natural (GOP.Width) - 80);
-         MH      : constant Natural := 148;
-         MX      : constant Natural := (Natural (GOP.Width) - MW) / 2;
-         MY      : constant Natural := (Natural (GOP.Height) - MH) / 2;
+         Title_H  : constant Natural := 42;
+         Need_W   : constant Natural :=
+           Natural'Max
+             (Natural'Max
+                (Text_Width (Boot_Plex_Font.Regular_15, Detail),
+                 Text_Width (Boot_Plex_Font.Small_13, Hint)) + 48,
+              700);
+         Max_W    : constant Natural :=
+           (if Natural (GOP.Width) > 64 then Natural (GOP.Width) - 64 else Natural (GOP.Width));
+         MW       : constant Natural := Natural'Min (Natural'Min (Need_W, 1120), Max_W);
+         MH       : constant Natural := 152;
+         MX       : constant Natural := (Natural (GOP.Width) - MW) / 2;
+         MY       : constant Natural := (Natural (GOP.Height) - MH) / 2;
       begin
          G_Splash_Active := False;
          G_Status_Active := False;
@@ -1071,9 +1085,7 @@ package body Boot_Picker is
          end if;
          Draw_Modal_Frame (GOP, MX, MY, MW, MH, Title_H, Title, "Halted", Col_Accent_Red);
          Draw_Text (GOP, Boot_Plex_Font.Regular_15, MX + 22, MY + Title_H + 22, Detail, Col_Accent_Amber);
-         Draw_Text (GOP, Boot_Plex_Font.Small_13, MX + 22, MY + Title_H + 56,
-                    "Boot was refused to protect system integrity. Check EFI/CUBIT/BOOT.CCL or power cycle.",
-                    Col_Text_Muted);
+         Draw_Text (GOP, Boot_Plex_Font.Small_13, MX + 22, MY + Title_H + 58, Hint, Col_Text_Muted);
       end;
    end Show_Error;
 

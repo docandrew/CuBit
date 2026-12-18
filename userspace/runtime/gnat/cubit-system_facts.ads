@@ -49,10 +49,20 @@ package CuBit.System_Facts is
       --  What a service publishes through the kernel (PUBLISH).
       type Published_Value is (Wall_Clock_Offset, Boot_Display_Native);
       for Published_Value use (Wall_Clock_Offset => 1, Boot_Display_Native => 2);
+
+      --  Running kernel CPU architecture (decoded from Facts_Page ELF machine).
+      type Architecture_Kind is (Unknown, X86_64, AArch64);
    end SP;
 
    --  Logical processors the kernel found (ACPI MADT).
    function Processor_Count return Unsigned_64;
+
+   --  Running kernel CPU architecture (standard ELF e_machine code, e.g.
+   --  62 = x86-64, 183 = AArch64; 0 if unpublished).
+   function Arch_ELF_Machine return Unsigned_64;
+
+   --  Running kernel CPU architecture as a typed enum (no secondary stack).
+   function Architecture return SP.Architecture_Kind;
 
    --  RAM the kernel manages, in bytes.
    function Memory_Bytes return Unsigned_64;

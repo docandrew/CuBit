@@ -24,6 +24,7 @@ with Device_Memory_Diagnostics;
 with Device_Memory_Publication;
 with DMA_Allocation_ABI;
 with DMA_Remapping;
+with Kernel_Window;
 with Memory_Object_Windows;
 with Debug_ABI;
 with Modules;
@@ -293,17 +294,18 @@ package body Syscall.Memory is
     -- Extracted to its own procedure to avoid inflating syscallHandler's
     -- stack frame with mapPage generic instantiation + locals.
     ---------------------------------------------------------------------------
-    procedure allocateDma (callerPID : Process.ProcessID;
-                              authority : Unsigned_64;
-                              arg0      : Unsigned_64;
-                              arg1      : Unsigned_64;
-                              arg2      : Unsigned_64;
-                              retain    : Boolean;
-                              largePage : Boolean;
-                              ceiling   : Unsigned_64;
-                              forDevice : Boolean;
-                              requester : DMA_Allocation_ABI.Requester_ID;
-                              retval    : out Unsigned_64) with
+    procedure allocateDma (callerPID   : Process.ProcessID;
+                           authority   : Unsigned_64;
+                           arg0        : Unsigned_64;
+                           arg1        : Unsigned_64;
+                           arg2        : Unsigned_64;
+                           retain      : Boolean;
+                           largePage   : Boolean;
+                           nonCoherent : Boolean;
+                           ceiling     : Unsigned_64;
+                           forDevice   : Boolean;
+                           requester   : DMA_Allocation_ABI.Requester_ID;
+                           retval      : out Unsigned_64) with
         SPARK_Mode => Off   -- generic instantiation
     is
         use type Process.ProcessState;
@@ -507,7 +509,29 @@ package body Syscall.Memory is
                 end;
             end if;
 
+            if nonCoherent then
+                -- Flush any residual write-back cache lines from zeroing/laundering
+                -- to PoC before exposing the frames as Normal Non-Cacheable / WC.
+                declare
+                    winAddr : System.Address;
+                begin
+                    for i in 0 .. numPages - 1 loop
+                        Kernel_Window.Open
+                          (Process_Frames.Make
+                             (Unsigned_64 (dmaPhys) +
+                              Unsigned_64 (i) * Unsigned_64 (Virtmem.PAGE_SIZE)),
+                           winAddr);
+                        x86.cleanDCachePoC (winAddr, Unsigned_64 (Virtmem.PAGE_SIZE));
+                        Kernel_Window.Close;
+                    end loop;
+                end;
+            end if;
+
             Process.lockAddressSpace (targetPID);
+            declare
+                mapFlags : constant Unsigned_64 :=
+                  (if nonCoherent then Virtmem.PG_USERIO_WC else Virtmem.PG_USERDATA);
+            begin
             for i in 0 .. numMappings - 1 loop
                 -- mapPage permits replacement for privileged callers. DMA
                 -- allocation must not replace an existing target mapping.
@@ -517,7 +541,7 @@ package body Syscall.Memory is
                 if ok then
                   if largePage then
                     mapBigPage
-                      (dmaPhys, virtBase, Virtmem.PG_USERDATA,
+                      (dmaPhys, virtBase, mapFlags,
                        Process.addrtab (targetPID), ok);
                   else
                     mapPage (
@@ -525,7 +549,7 @@ package body Syscall.Memory is
                         Virtmem.PhysAddress (i * Virtmem.PAGE_SIZE),
                     virt    => virtBase +
                         Virtmem.VirtAddress (i * Virtmem.PAGE_SIZE),
-                    flags   => Virtmem.PG_USERDATA,
+                    flags   => mapFlags,
                     myP4    => Process.addrtab (targetPID),
                     success => ok);
                   end if;
@@ -576,6 +600,7 @@ package body Syscall.Memory is
                 end if;
                 mappedPages := mappedPages + 1;
             end loop;
+            end;
 
             -- Publication cannot allocate metadata: reservation preceded DMA.
             Process.DMA.Commit (tracking, Unsigned_64 (dmaPhys), domain);
@@ -624,7 +649,8 @@ package body Syscall.Memory is
             end;
         end if;
         if mode = ABI.Mode_Ordinary then
-            allocateDma (callerPID, authority, arg0, arg1, arg2, False, False, arg4,
+            allocateDma (callerPID, authority, arg0, arg1, arg2, False, False,
+                         ABI.Is_Non_Coherent (arg3), arg4,
                          forDevice, requester, retval);
             return;
         elsif (mode /= ABI.Mode_Retained and then mode /= ABI.Mode_Retained_Large)
@@ -636,7 +662,8 @@ package body Syscall.Memory is
         -- The common ledger reserves global and owner budgets together after
         -- authorization. Bound charges refund only at actual physical free.
         allocateDma (callerPID, authority, arg0, arg1, arg2, True,
-                     mode = ABI.Mode_Retained_Large, arg4, forDevice, requester, retval);
+                     mode = ABI.Mode_Retained_Large, ABI.Is_Non_Coherent (arg3),
+                     arg4, forDevice, requester, retval);
     end allocateDmaRequest;
 
     procedure handleAllocDma

@@ -10,6 +10,7 @@
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Monotonic;
+with CuBit.System_Facts;
 with Parameters;
 with Process_Result;
 
@@ -26,7 +27,11 @@ procedure Main is
 begin
    Process_Result.Return_Value
      ((os        => Process_Result.To_Text ("CuBit"),
-       arch      => Process_Result.To_Text ("x86_64"),
+       arch      => Process_Result.To_Text
+         (case CuBit.System_Facts.Architecture is
+            when CuBit.System_Facts.SP.X86_64  => "x86_64",
+            when CuBit.System_Facts.SP.AArch64 => "aarch64",
+            when CuBit.System_Facts.SP.Unknown => "unknown"),
        uptime_ms => Ms,
        uptime_s  => Secs,
        clock_ok  => Reading.Available,

@@ -626,7 +626,11 @@ procedure main is
                Pair ("Interrupt delivery", Interrupt_Name (diagnostic.interruptMode));
             elsif selectedNode = NODE_CPU then
                Pair ("Logical processors", Decimal (CuBit.System_Facts.Processor_Count));
-               Pair ("Architecture", "x86-64");
+               Pair ("Architecture",
+                     (case CuBit.System_Facts.Architecture is
+                        when CuBit.System_Facts.SP.X86_64  => "x86-64",
+                        when CuBit.System_Facts.SP.AArch64 => "AArch64",
+                        when CuBit.System_Facts.SP.Unknown => "Unknown"));
                Pair ("Authority", "Inspection only");
             elsif selectedNode = NODE_MEMORY then
                declare

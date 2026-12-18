@@ -321,14 +321,20 @@ procedure main is
       left.func = right.func);
 
    type Inventory_Device is record
-      location  : PCIDeviceInfo;
-      vendorID  : Unsigned_16 := 0;
-      deviceID  : Unsigned_16 := 0;
-      classCode : Unsigned_16 := 0;
-      progIf    : Unsigned_8 := 0;
-      kind      : CuBit.Devices.Device_Kind := CuBit.Devices.Other_Device;
+      location       : PCIDeviceInfo;
+      vendorID       : Unsigned_16 := 0;
+      deviceID       : Unsigned_16 := 0;
+      classCode      : Unsigned_16 := 0;
+      progIf         : Unsigned_8 := 0;
+      kind           : CuBit.Devices.Device_Kind := CuBit.Devices.Other_Device;
       --  Its MSI and MSI-X capabilities (the capability walk at scan time).
-      interrupts : PCI_Capabilities.Interrupt_Facts;
+      interrupts     : PCI_Capabilities.Interrupt_Facts;
+      --  ACPI platform MMIO devices (e.g. Raspberry Pi 5 RP1 PNP0D10 xHCI)
+      --  that do not live behind PCI config space.
+      isPlatformMMIO : Boolean := False;
+      platformPhys   : Unsigned_64 := 0;
+      platformSize   : Unsigned_64 := 0;
+      dmaNonCoherent : Boolean := False;
    end record;
    subtype Inventory_Index is
      Positive range 1 .. CuBit.Devices.MAX_PCI_DEVICES;
@@ -1671,7 +1677,8 @@ procedure main is
                classCode => classCode,
                progIf    => progIf,
                kind      => observedKind,
-               interrupts => Interrupt_Facts_Of (location));
+               interrupts => Interrupt_Facts_Of (location),
+               others    => <>);
          else
             inventoryOverflow := True;
          end if;
@@ -1748,6 +1755,334 @@ procedure main is
       end loop;
       Claim_Display_Memory;
    end scanPCI;
+
+   ---------------------------------------------------------------------------
+   --  Discover ACPI platform xHCI controllers (HID = "PNP0D10") from DSDT.
+   --  Supports both:
+   --    1) Raspberry Pi 5 RP1 bridge (Device RP1B with firmware-patched PBAR
+   --       and _CCA, containing XHC0/XHC1 PNP0D10 children at PBAR + offset),
+   --    2) Generic static ACPI PNP0D10 QWordMemory / Memory32Fixed devices.
+   ---------------------------------------------------------------------------
+   procedure Discover_ACPI_Platform_XHCI is
+      package WT renames CuBit.Firmware_Snapshot.Whole_Tables;
+      use type WT.Read_Status;
+      use type Devmgr_Memory_Claims.Claim_Result;
+
+      Tables : constant CuBit.Firmware_Snapshot.Authority :=
+        CuBit.Firmware_Snapshot.Held (Root.Firmware_Snapshot_Root);
+      Table  : CuBit.Firmware_Snapshot.Table_ID;
+      Bytes  : WT.Table_Bytes;
+      Status : WT.Read_Status;
+      PAGE_BYTES            : constant Unsigned_64 := 4096;
+      XHCI_Manifest_Reg_Max : constant Unsigned_64 := 65536;
+      RP1_Unpatched_PBAR    : constant Unsigned_64 := 16#ABCD_EF01_2345_6789#;
+      Platform_Bus          : constant Unsigned_8 := 16#FE#;
+   begin
+      WT.Find (Tables, "DSDT", Table, Bytes, Status);
+      if Status /= WT.Found or else Bytes < 40 then
+         return;
+      end if;
+
+      declare
+         Data : WT.Byte_Array (1 .. Bytes);
+
+         function LE32 (I : Positive) return Unsigned_32 is
+           (Unsigned_32 (Data (I))
+            or Shift_Left (Unsigned_32 (Data (I + 1)), 8)
+            or Shift_Left (Unsigned_32 (Data (I + 2)), 16)
+            or Shift_Left (Unsigned_32 (Data (I + 3)), 24));
+
+         function LE64 (I : Positive) return Unsigned_64 is
+           (Unsigned_64 (LE32 (I)) or Shift_Left (Unsigned_64 (LE32 (I + 4)), 32));
+
+         function Match_Bytes (Pos : Positive; Pat : WT.Byte_Array) return Boolean is
+         begin
+            if Pos + Pat'Length - 1 > Data'Last then
+               return False;
+            end if;
+            for K in 0 .. Pat'Length - 1 loop
+               if Data (Pos + K) /= Pat (Pat'First + K) then
+                  return False;
+               end if;
+            end loop;
+            return True;
+         end Match_Bytes;
+
+         function Find_Pattern (From, Limit : Positive; Pat : WT.Byte_Array) return Natural is
+         begin
+            if Limit < From or else Limit - From + 1 < Pat'Length then
+               return 0;
+            end if;
+            for P in From .. Limit - Pat'Length + 1 loop
+               if Match_Bytes (P, Pat) then
+                  return P;
+               end if;
+            end loop;
+            return 0;
+         end Find_Pattern;
+
+         function Decode_Device_Bounds
+           (Dev_Pos : Positive;
+            Name_At : out Positive;
+            End_At  : out Positive) return Boolean
+         is
+            B0    : Unsigned_8;
+            Extra : Natural;
+            PLen  : Natural;
+         begin
+            Name_At := Dev_Pos;
+            End_At  := Dev_Pos;
+            if Dev_Pos + 6 > Data'Last
+              or else Data (Dev_Pos) /= 16#5B#
+              or else Data (Dev_Pos + 1) /= 16#82#
+            then
+               return False;
+            end if;
+            B0 := Data (Dev_Pos + 2);
+            Extra := Natural (Shift_Right (B0, 6));
+            if Dev_Pos + 2 + Extra + 4 > Data'Last then
+               return False;
+            end if;
+            if Extra = 0 then
+               PLen := Natural (B0 and 16#3F#);
+            else
+               PLen := Natural (B0 and 16#0F#);
+               for K in 1 .. Extra loop
+                  PLen := PLen + Natural (Data (Dev_Pos + 2 + K)) * (2 ** (4 + 8 * (K - 1)));
+               end loop;
+            end if;
+            if PLen < 5 + Extra then
+               return False;
+            end if;
+            Name_At := Dev_Pos + 3 + Extra;
+            End_At  := Natural'Min (Data'Last, Dev_Pos + 1 + PLen);
+            return Name_At + 3 <= End_At;
+         end Decode_Device_Bounds;
+
+         procedure Register_Platform_XHCI
+           (Base_Phys   : Unsigned_64;
+            Region_Len  : Unsigned_64;
+            UID         : Unsigned_8;
+            Coherent    : Boolean;
+            Vendor_ID   : Unsigned_16;
+            Device_ID   : Unsigned_16)
+         is
+            Clamped  : constant Unsigned_64 :=
+              Unsigned_64'Min (Unsigned_64'Max (Region_Len, PAGE_BYTES), XHCI_Manifest_Reg_Max);
+            Pages    : constant Unsigned_64 := (Clamped + PAGE_BYTES - 1) / PAGE_BYTES;
+            First_Pg : constant Unsigned_64 := Base_Phys / PAGE_BYTES;
+            End_Pg   : constant Unsigned_64 := First_Pg + Pages;
+            Claim_R  : Devmgr_Memory_Claims.Claim_Result;
+            Report   : Ledgers.Capacity_Report;
+            Loc      : constant PCIDeviceInfo :=
+              (found => True, bus => Platform_Bus, slot => 0, func => UID and 16#07#);
+         begin
+            if Base_Phys = 0 or else (Base_Phys mod PAGE_BYTES) /= 0
+              or else Pages = 0
+              or else End_Pg > Devmgr_Memory_Claims.Page_Limit
+            then
+               return;
+            end if;
+            --  Skip duplicates if already registered
+            for K in 1 .. inventoryCount loop
+               if inventory (K).isPlatformMMIO and then inventory (K).platformPhys = Base_Phys then
+                  return;
+               end if;
+            end loop;
+            if inventoryCount = inventory'Length then
+               inventoryOverflow := True;
+               return;
+            end if;
+
+            Devmgr_Authority.Claim_Device_Pages (First_Pg, End_Pg, Claim_R, Report);
+            if Claim_R /= Devmgr_Memory_Claims.Granted then
+               debugPrint ("devmgr: ACPI PNP0D10 xHCI claim refused at " &
+                           Devmgr_Bindings.Hex (Base_Phys, 16) & LF);
+               return;
+            end if;
+            PCI_Extents_Claimed := PCI_Extents_Claimed + 1;
+
+            inventoryCount := inventoryCount + 1;
+            inventory (inventoryCount) :=
+              (location       => Loc,
+               vendorID       => Vendor_ID,
+               deviceID       => Device_ID,
+               classCode      => 16#0C03#,
+               progIf         => 16#30#,
+               kind           => CuBit.Devices.USB_Controller,
+               interrupts     => (others => <>),
+               isPlatformMMIO => True,
+               platformPhys   => Base_Phys,
+               platformSize   => Pages * PAGE_BYTES,
+               dmaNonCoherent => not Coherent);
+            debugPrint ("devmgr: ACPI PNP0D10 xHCI uid=" & Unsigned_8'Image (UID) &
+                        " base=" & Devmgr_Bindings.Hex (Base_Phys, 16) &
+                        " size=" & Devmgr_Bindings.Hex (Pages * PAGE_BYTES, 8) &
+                        (if Coherent then " cca=1" else " cca=0 (non-coherent)") & LF);
+         end Register_Platform_XHCI;
+
+         --  AML byte patterns (ASCII / ACPI 6.5)
+         Pat_RP1B    : constant WT.Byte_Array (1 .. 4) := [16#52#, 16#50#, 16#31#, 16#42#]; --  "RP1B"
+         Pat_PBAR    : constant WT.Byte_Array (1 .. 6) := [16#08#, 16#50#, 16#42#, 16#41#, 16#52#, 16#0E#];
+         Pat_CCA     : constant WT.Byte_Array (1 .. 5) := [16#08#, 16#5F#, 16#43#, 16#43#, 16#41#];
+         Pat_HID_XHC : constant WT.Byte_Array (1 .. 14) :=
+           [16#08#, 16#5F#, 16#48#, 16#49#, 16#44#, 16#0D#,
+            16#50#, 16#4E#, 16#50#, 16#30#, 16#44#, 16#31#, 16#30#, 16#00#]; --  Name(_HID, "PNP0D10")
+         Pat_UID     : constant WT.Byte_Array (1 .. 5) := [16#08#, 16#5F#, 16#55#, 16#49#, 16#44#];
+         Pat_Add_PB  : constant WT.Byte_Array (1 .. 6) := [16#72#, 16#50#, 16#42#, 16#41#, 16#52#, 16#0C#];
+         Pat_LE00    : constant WT.Byte_Array (1 .. 4) := [16#4C#, 16#45#, 16#30#, 16#30#];
+         Pat_QWord   : constant WT.Byte_Array (1 .. 3) := [16#8A#, 16#2B#, 16#00#];
+         Pat_Mem32   : constant WT.Byte_Array (1 .. 3) := [16#86#, 16#09#, 16#00#];
+
+         RP1_First : Natural := 0;
+         RP1_Last  : Natural := 0;
+         Pos       : Positive := 37;
+         Next_UID  : Unsigned_8 := 0;
+      begin
+         WT.Copy (Tables, Table, Data, Status);
+         if Status /= WT.Found then
+            return;
+         end if;
+
+         while Pos + 6 <= Data'Last loop
+            if Data (Pos) = 16#5B# and then Data (Pos + 1) = 16#82# then
+               declare
+                  Name_At, End_At : Positive;
+               begin
+                  if Decode_Device_Bounds (Pos, Name_At, End_At) then
+                     if Match_Bytes (Name_At, Pat_RP1B) then
+                        --  Raspberry Pi 5 RP1 bridge container
+                        RP1_First := Pos;
+                        RP1_Last  := End_At;
+                        declare
+                           PB_Pos   : constant Natural := Find_Pattern (Name_At + 4, End_At, Pat_PBAR);
+                           CCA_Pos  : constant Natural := Find_Pattern (Name_At + 4, End_At, Pat_CCA);
+                           PBAR     : Unsigned_64 := 0;
+                           Coherent : Boolean := False;
+                           Sub_Pos  : Positive := Name_At + 4;
+                        begin
+                           if PB_Pos > 0 and then PB_Pos + 13 <= End_At then
+                              PBAR := LE64 (PB_Pos + 6);
+                           end if;
+                           if CCA_Pos > 0 and then CCA_Pos + 5 <= End_At then
+                              Coherent := Data (CCA_Pos + 5) = 16#01#;
+                           end if;
+                           if PBAR /= 0 and then PBAR /= RP1_Unpatched_PBAR
+                             and then (PBAR mod PAGE_BYTES) = 0
+                           then
+                              debugPrint ("devmgr: ACPI RP1B bridge PBAR=" &
+                                          Devmgr_Bindings.Hex (PBAR, 16) &
+                                          (if Coherent then " cca=1" else " cca=0") & LF);
+                              while Sub_Pos + 6 <= End_At loop
+                                 if Data (Sub_Pos) = 16#5B# and then Data (Sub_Pos + 1) = 16#82# then
+                                    declare
+                                       C_Name, C_End : Positive;
+                                    begin
+                                       if Decode_Device_Bounds (Sub_Pos, C_Name, C_End)
+                                         and then C_End <= End_At
+                                       then
+                                          if Find_Pattern (C_Name + 4, C_End, Pat_HID_XHC) > 0 then
+                                             declare
+                                                UID_Pos : constant Natural :=
+                                                  Find_Pattern (C_Name + 4, C_End, Pat_UID);
+                                                Add_Pos : constant Natural :=
+                                                  Find_Pattern (C_Name + 4, C_End, Pat_Add_PB);
+                                                LE_Pos  : constant Natural :=
+                                                  Find_Pattern (C_Name + 4, C_End, Pat_LE00);
+                                                UID_Val : Unsigned_8 := Next_UID;
+                                                Offset  : Unsigned_64 := 0;
+                                                Reg_Len : Unsigned_64 := XHCI_Manifest_Reg_Max;
+                                             begin
+                                                if UID_Pos > 0 and then UID_Pos + 5 <= C_End then
+                                                   if Data (UID_Pos + 5) = 16#00# then
+                                                      UID_Val := 0;
+                                                   elsif Data (UID_Pos + 5) = 16#01# then
+                                                      UID_Val := 1;
+                                                   elsif Data (UID_Pos + 5) = 16#0A#
+                                                     and then UID_Pos + 6 <= C_End
+                                                   then
+                                                      UID_Val := Data (UID_Pos + 6);
+                                                   end if;
+                                                end if;
+                                                if Add_Pos > 0 and then Add_Pos + 9 <= C_End then
+                                                   Offset := Unsigned_64 (LE32 (Add_Pos + 6));
+                                                end if;
+                                                if LE_Pos >= 6 and then Data (LE_Pos - 6) = 16#70#
+                                                  and then Data (LE_Pos - 5) = 16#0C#
+                                                then
+                                                   Reg_Len := Unsigned_64 (LE32 (LE_Pos - 4));
+                                                end if;
+                                                if Offset /= 0 then
+                                                   Register_Platform_XHCI
+                                                     (Base_Phys  => PBAR + Offset,
+                                                      Region_Len => Reg_Len,
+                                                      UID        => UID_Val,
+                                                      Coherent   => Coherent,
+                                                      Vendor_ID  => 16#1DE4#,
+                                                      Device_ID  => 16#0001#);
+                                                   Next_UID := Next_UID + 1;
+                                                end if;
+                                             end;
+                                          end if;
+                                          Sub_Pos := C_End + 1;
+                                       else
+                                          Sub_Pos := Sub_Pos + 1;
+                                       end if;
+                                    end;
+                                 else
+                                    Sub_Pos := Sub_Pos + 1;
+                                 end if;
+                              end loop;
+                           end if;
+                        end;
+                        Pos := End_At + 1;
+                     elsif (RP1_First = 0 or else Pos < RP1_First or else Pos > RP1_Last)
+                       and then Find_Pattern (Name_At + 4, End_At, Pat_HID_XHC) > 0
+                     then
+                        --  Generic static ACPI PNP0D10 controller (non-RP1 ARM64 platforms)
+                        declare
+                           QW_Pos   : constant Natural := Find_Pattern (Name_At + 4, End_At, Pat_QWord);
+                           M32_Pos  : constant Natural := Find_Pattern (Name_At + 4, End_At, Pat_Mem32);
+                           CCA_Pos  : constant Natural := Find_Pattern (Name_At + 4, End_At, Pat_CCA);
+                           Coherent : Boolean := True;
+                           Base_P   : Unsigned_64 := 0;
+                           Len_P    : Unsigned_64 := 0;
+                        begin
+                           if CCA_Pos > 0 and then CCA_Pos + 5 <= End_At then
+                              Coherent := Data (CCA_Pos + 5) /= 16#00#;
+                           end if;
+                           if QW_Pos > 0 and then QW_Pos + 45 <= End_At then
+                              Base_P := LE64 (QW_Pos + 14);
+                              Len_P  := LE64 (QW_Pos + 38);
+                           elsif M32_Pos > 0 and then M32_Pos + 11 <= End_At then
+                              Base_P := Unsigned_64 (LE32 (M32_Pos + 4));
+                              Len_P  := Unsigned_64 (LE32 (M32_Pos + 8));
+                           end if;
+                           if Base_P /= 0 and then Len_P >= PAGE_BYTES then
+                              Register_Platform_XHCI
+                                (Base_Phys  => Base_P,
+                                 Region_Len => Len_P,
+                                 UID        => Next_UID,
+                                 Coherent   => Coherent,
+                                 Vendor_ID  => 16#0000#,
+                                 Device_ID  => 16#0000#);
+                              Next_UID := Next_UID + 1;
+                           end if;
+                        end;
+                        Pos := End_At + 1;
+                     else
+                        Pos := Name_At + 4;
+                     end if;
+                  else
+                     Pos := Pos + 1;
+                  end if;
+               end;
+            else
+               Pos := Pos + 1;
+            end if;
+         end loop;
+      end;
+   end Discover_ACPI_Platform_XHCI;
 
    ---------------------------------------------------------------------------
    -- Spawn a service from the CPIO initrd.
@@ -3769,7 +4104,9 @@ procedure main is
       end loop;
       for B in Unsigned_8 loop
          exit when Total = Most;
-         if (for some I in 1 .. inventoryCount => inventory (I).location.bus = B) then
+         if (for some I in 1 .. inventoryCount =>
+                not inventory (I).isPlatformMMIO and then inventory (I).location.bus = B)
+         then
             Devmgr_PCI_Broker.Root_Of_Bus (Root.Firmware_Snapshot_Root, B, W.Memory, Found);
             if Found then
                declare
@@ -5163,27 +5500,34 @@ procedure main is
       --  message check (tests/xhci-bringup sees a few milliseconds).
       XHCI_Configure_Answer_Ms : constant := 1_000;
       Asked, Answered : Unsigned_64;
+      isPlatform : constant Boolean := inventory (I).isPlatformMMIO;
    begin
       if instances (I).PID = No_Process then
          return;
       end if;
 
-      bar0Lo := pciReadConfig32
-        (dev.bus, dev.slot, dev.func, PCI_BASEADDR_0);
-      bar0Hi := pciReadConfig32
-        (dev.bus, dev.slot, dev.func, PCI_BASEADDR_1);
-
-      if (bar0Lo and 1) /= 0 then
-         debugPrint ("devmgr: xHCI BAR0 is not MMIO" & LF);
-         return;
-      elsif (bar0Lo and 16#6#) = 16#4# then
-         bar0Phys := Shift_Left (Unsigned_64 (bar0Hi), 32) or
-                     Unsigned_64 (bar0Lo and 16#FFFF_FFF0#);
+      if isPlatform then
+         bar0Phys := inventory (I).platformPhys;
+         barSize  := inventory (I).platformSize;
       else
-         bar0Phys := Unsigned_64 (bar0Lo and 16#FFFF_FFF0#);
+         bar0Lo := pciReadConfig32
+           (dev.bus, dev.slot, dev.func, PCI_BASEADDR_0);
+         bar0Hi := pciReadConfig32
+           (dev.bus, dev.slot, dev.func, PCI_BASEADDR_1);
+
+         if (bar0Lo and 1) /= 0 then
+            debugPrint ("devmgr: xHCI BAR0 is not MMIO" & LF);
+            return;
+         elsif (bar0Lo and 16#6#) = 16#4# then
+            bar0Phys := Shift_Left (Unsigned_64 (bar0Hi), 32) or
+                        Unsigned_64 (bar0Lo and 16#FFFF_FFF0#);
+         else
+            bar0Phys := Unsigned_64 (bar0Lo and 16#FFFF_FFF0#);
+         end if;
+
+         barSize := probeMemoryBARSize (dev, PCI_BASEADDR_0);
       end if;
 
-      barSize := probeMemoryBARSize (dev, PCI_BASEADDR_0);
       if bar0Phys = 0 or else bar0Phys mod 4096 /= 0 or else
          barSize < 4096 or else barSize > 256 * 4096 then
          debugPrint ("devmgr: xHCI BAR probe failed" & LF);
@@ -5191,23 +5535,30 @@ procedure main is
       end if;
       barPages := (barSize + 4095) / 4096;
 
-      pciCmd := pciReadConfig16
-        (dev.bus, dev.slot, dev.func, PCI_COMMAND);
-      pciWriteConfig16
-        (dev.bus, dev.slot, dev.func,
-         PCI_COMMAND, pciCmd or PCI_COMMAND_MEMORY_BUS_MASTER);
+      if not isPlatform then
+         pciCmd := pciReadConfig16
+           (dev.bus, dev.slot, dev.func, PCI_COMMAND);
+         pciWriteConfig16
+           (dev.bus, dev.slot, dev.func,
+            PCI_COMMAND, pciCmd or PCI_COMMAND_MEMORY_BUS_MASTER);
+      end if;
 
       --  xHCI is a latency-sensitive producer: an allocated vector lets its
       --  driver block on event-ring changes instead of polling on the
       --  millisecond tick. MSI-X (QEMU's controller) stays masked until the
       --  driver has enabled its interrupter.
       steerInterrupts (child, "xhci.drv");
-      Setup_Message_Interrupts (dev, child, Name, instances (I).Interrupts);
-      interruptMode :=
-        (case instances (I).Interrupts.Mode is
-            when MSIX_Mode => XHCI_INTERRUPT_MSIX,
-            when MSI_Mode  => XHCI_INTERRUPT_MSI,
-            when Polled    => XHCI_INTERRUPT_POLLING);
+      if not isPlatform then
+         Setup_Message_Interrupts (dev, child, Name, instances (I).Interrupts);
+         interruptMode :=
+           (case instances (I).Interrupts.Mode is
+               when MSIX_Mode => XHCI_INTERRUPT_MSIX,
+               when MSI_Mode  => XHCI_INTERRUPT_MSI,
+               when Polled    => XHCI_INTERRUPT_POLLING);
+      else
+         DL.Withhold (child, "events");
+         interruptMode := XHCI_INTERRUPT_POLLING;
+      end if;
 
       if interruptMode = XHCI_INTERRUPT_POLLING then
          debugPrint ("devmgr: xHCI using queued polling fallback" & LF);
@@ -5258,8 +5609,21 @@ procedure main is
       --  Before the first grant: the grant ends the controller's
       --  pass-through (Early_XHCI_Handoff).
       Early_XHCI_Handoff (I, bar0Phys, barPages, Name);
-      dmaPhys := allocDeviceDma (instances (I).PID, Unsigned_64 (dmaLayout.Order), DMA_VIRT_BASE,
-                           DL.Control (child), dev.bus, dev.slot, dev.func);
+      if isPlatform then
+         declare
+            DMA_Mode : constant Unsigned_64 :=
+              (if inventory (I).dmaNonCoherent
+               then DMA_Allocation_ABI.Mode_Ordinary or DMA_Allocation_ABI.Non_Coherent_Flag
+               else DMA_Allocation_ABI.Mode_Ordinary);
+         begin
+            dmaPhys := HC.Allocate_DMA
+              (instances (I).PID, DL.Control (child), Unsigned_64 (dmaLayout.Order),
+               DMA_VIRT_BASE, DMA_Mode, 0);
+         end;
+      else
+         dmaPhys := allocDeviceDma (instances (I).PID, Unsigned_64 (dmaLayout.Order), DMA_VIRT_BASE,
+                                    DL.Control (child), dev.bus, dev.slot, dev.func);
+      end if;
       if dmaPhys = reterr then
          debugPrint ("devmgr: xHCI DMA allocation failed" & LF);
          return;
@@ -5307,7 +5671,8 @@ procedure main is
               (Unsigned_8 (XHCI_Interrupt_Mode'Enum_Rep (interruptMode)),
                (Vendor   => inventory (I).vendorID,
                 Device   => inventory (I).deviceID,
-                Revision => pciReadConfig8 (dev.bus, dev.slot, dev.func, PCI_REVISION_ID)))], senderDomain => <>);
+                Revision => (if isPlatform then 0
+                             else pciReadConfig8 (dev.bus, dev.slot, dev.func, PCI_REVISION_ID))))], senderDomain => <>);
       --  The driver answers once it has checked the message; its bring-up
       --  follows, and its outcome is its report (XHCI_Report). devmgr never
       --  waits on the hardware: the driver's threads call devmgr (its
@@ -8817,6 +9182,7 @@ begin
    --  scan PCI bus for devices, then bind each to its driver.
    Initialize_Platform_PCI;
    scanPCI;
+   Discover_ACPI_Platform_XHCI;
    Warnings.Inform ("devmgr: PCI memory claimed for devices:" & Natural'Image (PCI_Extents_Claimed) &
                     " BAR extents and bridge windows");
    Build_Platform_Pool;

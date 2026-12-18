@@ -62,13 +62,20 @@ is
 
     function transmitReady (port : SerialPort) return Boolean is
         pragma Unreferenced (port);
+        Base : constant Unsigned_64 := PL011.Virt_Base;
     begin
-        return (Read32 (PL011.UART0_Base + UARTFR_Offset) and UARTFR_TXFF) = 0;
+        if Base = 0 then
+            return True;
+        end if;
+        return (Read32 (Base + UARTFR_Offset) and UARTFR_TXFF) = 0;
     end transmitReady;
 
     procedure sendBytes (port : SerialPort; Addr : System.Address; Count : Natural) is
         pragma Unreferenced (port);
     begin
+        if not PL011.Is_Enabled then
+            return;
+        end if;
         for I in 0 .. Count - 1 loop
             declare
                 B : Unsigned_8 with Import, Address => Addr + Storage_Offset (I);
@@ -80,15 +87,23 @@ is
 
     function hasData (port : in SerialPort) return Boolean is
         pragma Unreferenced (port);
+        Base : constant Unsigned_64 := PL011.Virt_Base;
     begin
-        return (Read32 (PL011.UART0_Base + UARTFR_Offset) and UARTFR_RXFE) = 0;
+        if Base = 0 then
+            return False;
+        end if;
+        return (Read32 (Base + UARTFR_Offset) and UARTFR_RXFE) = 0;
     end hasData;
 
     function recv (port : in SerialPort) return Character is
         pragma Unreferenced (port);
-        Val : Unsigned_32;
+        Base : constant Unsigned_64 := PL011.Virt_Base;
+        Val  : Unsigned_32;
     begin
-        Val := Read32 (PL011.UART0_Base + UARTDR_Offset);
+        if Base = 0 then
+            return ASCII.NUL;
+        end if;
+        Val := Read32 (Base + UARTDR_Offset);
         return Character'Val (Val and 16#FF#);
     end recv;
 

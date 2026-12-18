@@ -10,6 +10,7 @@ package Build with SPARK_MODE => On, Pure
 is
     -- Diagnostic demand accounting only; never changes scheduling policy.
     Observe_Scheduling_Budgets : constant Boolean := SED_SHADOW_SCHEDULING;
+    Verbose_Boot_Screen : constant Boolean := SED_VERBOSE_BOOT_SCREEN;
     Test_Deadline_Timer : constant Boolean := SED_DEADLINE_TIMER_TEST;
     Test_Latency_Trace : constant Boolean := SED_LATENCY_TRACE;
     Wakeup_Scheduling : constant Boolean := SED_WAKEUP_SCHEDULING;

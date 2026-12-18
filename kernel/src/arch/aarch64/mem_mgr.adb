@@ -9,6 +9,7 @@ with System.Machine_Code; use System.Machine_Code;
 
 with BootAllocator;
 with BuddyAllocator;
+with PL011;
 with TLB_Context;
 with TLB_Shootdown;
 
@@ -45,7 +46,6 @@ package body Mem_mgr is
         ok           : Boolean;
         fromPhys     : constant Virtmem.PhysAddress := Virtmem.PFNToAddr (frame);
         toVirtLinear : constant Virtmem.VirtAddress := Virtmem.P2V (fromPhys);
-        toVirtKernel : constant Virtmem.VirtAddress := Virtmem.P2K (fromPhys);
     begin
         if frame in kernelTextPages then
             mapPage (fromPhys,
@@ -58,7 +58,7 @@ package body Mem_mgr is
             end if;
 
             mapPage (fromPhys,
-                     toVirtKernel,
+                     Virtmem.P2K (fromPhys),
                      Virtmem.PG_KERNELCODE,
                      kernelP4,
                      ok);
@@ -74,7 +74,7 @@ package body Mem_mgr is
             end if;
 
             mapPage (fromPhys,
-                     toVirtKernel,
+                     Virtmem.P2K (fromPhys),
                      Virtmem.PG_KERNELDATARO,
                      kernelP4,
                      ok);
@@ -90,7 +90,7 @@ package body Mem_mgr is
             end if;
 
             mapPage (fromPhys,
-                     toVirtKernel,
+                     Virtmem.P2K (fromPhys),
                      Virtmem.PG_KERNELDATA,
                      kernelP4,
                      ok);
@@ -288,7 +288,8 @@ package body Mem_mgr is
         procedure mapBigFrame is new Mem_mgr.mapBigFrame (allocate);
         procedure mapPage is new Virtmem.mapPage (allocate);
 
-        videoArea : MemoryAreas.MemoryArea := MemoryAreas.Empty_Area;
+        videoArea   : MemoryAreas.MemoryArea := MemoryAreas.Empty_Area;
+        hasLowRAM   : Boolean := False;
 
         procedure mapDeviceLowGiB is
             bfStart, bfEnd : Virtmem.PhysAddress;
@@ -350,6 +351,10 @@ package body Mem_mgr is
                     raise RemapException with "Multiple boot framebuffer regions";
                 end if;
                 videoArea := area;
+            elsif area.kind in MemoryAreas.USABLE | MemoryAreas.ACPI | MemoryAreas.HIBERNATE
+              and then area.startAddr < Virtmem.RAM_BASE
+            then
+                hasLowRAM := True;
             end if;
         end loop;
 
@@ -357,15 +362,22 @@ package body Mem_mgr is
             kernelP4 (i) := Virtmem.EMPTY_PTE;
         end loop;
 
-        -- Lower 1 GiB physical space is all device MMIO on QEMU virt.
-        mapDeviceLowGiB;
+        if not hasLowRAM then
+            -- Lower 1 GiB physical space is device MMIO on platforms whose DRAM
+            -- starts at 0x4000_0000 (e.g. QEMU virt).
+            mapDeviceLowGiB;
+        end if;
 
-        -- Map RAM and video regions above RAM_BASE.
+        -- Map RAM, firmware, and video regions. Platforms with DRAM at 0x0
+        -- (e.g. Raspberry Pi 5) map all low RAM normally instead of clamping
+        -- to RAM_BASE; SoC MMIO is mapped on demand via mapIOFrame.
         for area of areas loop
             if area.kind in MemoryAreas.BAD | MemoryAreas.BOOT_RESERVED then
                 null;
             elsif area.kind = MemoryAreas.VIDEO then
                 mapIOArea (area, Virtmem.PG_IO_WC);
+            elsif hasLowRAM then
+                mapOutsideVideo (area);
             elsif area.endAddr >= Virtmem.RAM_BASE then
                 declare
                     clamped : MemoryAreas.MemoryArea := area;
@@ -377,6 +389,26 @@ package body Mem_mgr is
                 end;
             end if;
         end loop;
+
+        -- Preserve runtime-configured early PL011/SBSA UART across page-table switch
+        -- (required when UART lives in high MMIO, e.g. Raspberry Pi 5 0x10_7D00_1000).
+        if PL011.Phys_Base /= 0 then
+            declare
+                procedure splitBlock is new splitBlockForFrame (allocate);
+                UART_Page : constant Virtmem.PhysAddress :=
+                    Virtmem.PhysAddress (PL011.Phys_Base and not Unsigned_64'(16#FFF#));
+                splitOK, ok : Boolean;
+            begin
+                splitBlock (UART_Page, splitOK);
+                if not splitOK then
+                    raise RemapException with "Unable to split block for PL011 UART page";
+                end if;
+                mapPage (UART_Page, Virtmem.P2V (UART_Page), Virtmem.PG_IO, kernelP4, ok);
+                if not ok then
+                    raise RemapException with "Unable to map PL011 UART page";
+                end if;
+            end;
+        end if;
     end setupKernelP4;
 
     procedure setup (areas : in MemoryAreas.MemoryAreaArray)

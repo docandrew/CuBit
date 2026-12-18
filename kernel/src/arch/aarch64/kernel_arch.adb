@@ -11,6 +11,7 @@ with Acpi_Its;
 with Acpi_Gtdt;
 with GICv3;
 with GICv3_ITS;
+with PL011;
 with Virtmem;
 
 package body Kernel_Arch with SPARK_Mode => Off is
@@ -73,24 +74,46 @@ package body Kernel_Arch with SPARK_Mode => Off is
 
     procedure Register_Arch_MMIO (Map : in out Physical_Ranges.Map) is
         use type ACPI_IORT.IORT_Status;
+        use type GICv3.GIC_Mode;
         GICD_Phys  : constant Unsigned_64 := GICv3.GICD_Phys_Base;
         GICR_Phys  : constant Unsigned_64 := GICv3.GICR_Phys_Base;
+        GICC_Phys  : constant Unsigned_64 := GICv3.GICC_Phys_Base;
         MSI_Phys   : constant Unsigned_64 := GICv3.MSI_Frame_Base;
+        UART_Phys  : constant Unsigned_64 := PL011.Phys_Base;
         WDT_Desc   : constant Acpi_Gtdt.Watchdog_Descriptor := Acpi_Gtdt.Watchdog;
         Redist_Cnt : constant Unsigned_64 := Unsigned_64 (Natural'Max (acpi.numCPUs, 1));
     begin
-        if GICD_Phys /= 0 then
-            Physical_Ranges.Add
-              (Map, GICD_Phys, GICD_Phys + 16#FFFF#, Physical_Ranges.Kernel_MMIO);
+        if GICv3.Active_Mode = GICv3.Mode_GICv2 then
+            if GICD_Phys /= 0 then
+                Physical_Ranges.Add
+                  (Map, GICD_Phys, GICD_Phys + 16#0FFF#, Physical_Ranges.Kernel_MMIO);
+            end if;
+            if GICC_Phys /= 0 then
+                Physical_Ranges.Add
+                  (Map, GICC_Phys, GICC_Phys + 16#1FFF#, Physical_Ranges.Kernel_MMIO);
+            end if;
+        else
+            if GICD_Phys /= 0 then
+                Physical_Ranges.Add
+                  (Map, GICD_Phys, GICD_Phys + 16#FFFF#, Physical_Ranges.Kernel_MMIO);
+            end if;
+            if GICR_Phys /= 0 then
+                Physical_Ranges.Add
+                  (Map, GICR_Phys, GICR_Phys + Redist_Cnt * 16#0002_0000# - 1,
+                   Physical_Ranges.Kernel_MMIO);
+            end if;
+            if MSI_Phys /= 0 then
+                Physical_Ranges.Add
+                  (Map, MSI_Phys, MSI_Phys + 16#0FFF#, Physical_Ranges.Kernel_MMIO);
+            end if;
         end if;
-        if GICR_Phys /= 0 then
-            Physical_Ranges.Add
-              (Map, GICR_Phys, GICR_Phys + Redist_Cnt * 16#0002_0000# - 1,
-               Physical_Ranges.Kernel_MMIO);
-        end if;
-        if MSI_Phys /= 0 then
-            Physical_Ranges.Add
-              (Map, MSI_Phys, MSI_Phys + 16#0FFF#, Physical_Ranges.Kernel_MMIO);
+        if UART_Phys /= 0 then
+            declare
+                UART_Page : constant Unsigned_64 := UART_Phys and not Unsigned_64'(16#FFF#);
+            begin
+                Physical_Ranges.Add
+                  (Map, UART_Page, UART_Page + 16#0FFF#, Physical_Ranges.Kernel_MMIO);
+            end;
         end if;
         if ACPI_IORT.Status = ACPI_IORT.IORT_Accepted then
             for U in 1 .. ACPI_IORT.Unit_Count loop

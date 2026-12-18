@@ -140,7 +140,15 @@ ap_entry:
 
     mov     x9, #(1 << 31)          // HCR_EL2.RW = 1 (EL1 is AArch64)
     msr     hcr_el2, x9
-    msr     cptr_el2, xzr           // do not trap FP/SIMD from EL1 to EL2
+    msr     hstr_el2, xzr           // do not trap CP15/sysregs from EL1
+    msr     mdcr_el2, xzr           // do not trap debug/PMU from EL1
+    msr     vttbr_el2, xzr          // stage-2 disabled
+    mrs     x9, midr_el1
+    msr     vpidr_el2, x9           // expose real MIDR_EL1 to EL1
+    mrs     x9, mpidr_el1
+    msr     vmpidr_el2, x9          // expose real MPIDR_EL1 to EL1
+    movz    x9, #0x33FF             // CPTR_EL2 RES1 + TZ=1, TFP=0 (no FP/SVE trap)
+    msr     cptr_el2, x9
     mrs     x9, id_aa64pfr0_el1
     ubfx    x9, x9, #24, #4         // GIC CPU interface sysregs present?
     cbz     x9, .L_ap_no_gic_sre_el2

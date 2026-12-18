@@ -20,7 +20,11 @@ package Boot_Arch is
    function Max_Staging_Addr return Unsigned_64 is (16#3FFF_F000#);
    function Bootstrap_Page_Table_Pages return Unsigned_64 is (3);
 
-   procedure Build_Bootstrap_Page_Tables (PT_Phys : Unsigned_64);
+   procedure Configure_Serial (RSDP : CuBit_Boot_Info.RSDP_Info);
+
+   procedure Build_Bootstrap_Page_Tables
+     (PT_Phys   : Unsigned_64;
+      Boot_Info : CuBit_Boot_Info.Raw_Block);
 
    procedure Prepare_Trampoline
      (Tramp_Code      : Unsigned_64;

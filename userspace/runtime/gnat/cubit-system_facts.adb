@@ -45,6 +45,21 @@ package body CuBit.System_Facts is
    function Processor_Count return Unsigned_64 is
      (if Facts_Published then Facts.Processor_Count else 0);
 
+   function Arch_ELF_Machine return Unsigned_64 is
+     (if Facts_Published then Facts.Arch_ELF_Machine else Pages.Arch_Unknown);
+
+   function Architecture return SP.Architecture_Kind is
+      Machine : constant Unsigned_64 := Arch_ELF_Machine;
+   begin
+      if Machine = Pages.Arch_X86_64 then
+         return SP.X86_64;
+      elsif Machine = Pages.Arch_AArch64 then
+         return SP.AArch64;
+      else
+         return SP.Unknown;
+      end if;
+   end Architecture;
+
    function Memory_Bytes return Unsigned_64 is
      (if Facts_Published then Facts.Memory_Bytes else 0);
 

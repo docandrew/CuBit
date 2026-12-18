@@ -51,7 +51,12 @@ package Boot_Picker is
    procedure Show_Status (GOP : UEFI.GOP_Info; Message : String);
 
    --  Draw a centered high-contrast security/error alert card on the GOP display.
-   procedure Show_Error (GOP : UEFI.GOP_Info; Title : String; Detail : String);
+   procedure Show_Error
+     (GOP    : UEFI.GOP_Info;
+      Title  : String;
+      Detail : String;
+      Hint   : String :=
+        "Boot was refused to protect system integrity. Check EFI/CUBIT/BOOT.CCL or power cycle.");
 
    --  Draw a centered green confirmation card on the GOP display.
    procedure Show_Success (GOP : UEFI.GOP_Info; Title : String; Detail : String);
