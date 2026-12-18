@@ -47,6 +47,7 @@ with Domain_Identities;
 with GGUF_Loader;
 with Llm_Client;
 with Models;
+with Models.Adapter;
 with Models.Broker;
 with Models.Builtin_Weights;
 with Models.Catalog;
@@ -57,6 +58,7 @@ with Models.Transformer_Core;
 with Startup;
 
 procedure Main is
+   package Ad   renames Models.Adapter;
    package B    renames Models.Broker;
    package Cat  renames Models.Catalog;
    package G    renames Models.GGUF;
@@ -68,6 +70,7 @@ procedure Main is
    package TC   renames Models.Transformer_Core;
    package Tok  renames Models.Tokenizer;
 
+   use type Ad.Projection_Kind;
    use type B.Artifact_Status;
    use type Cat.Pin_Check_Result;
    use type CuBit.Settings.Change_Outcome;
@@ -76,6 +79,7 @@ procedure Main is
    use type Llm_Client.Exchange_Status;
    use type Models.Classification_Status;
    use type Models.Provider_Index;
+   use type P.Admission_Verdict;
 
    REPLY_OK  : constant Unsigned_32 := 16#F000#;
    REPLY_ERR : constant Unsigned_32 := 16#F001#;
@@ -88,6 +92,7 @@ procedure Main is
 
    type Service_State is limited record
       Broker         : B.Broker_State;
+      Adapters       : Ad.Adapter_Registry;
       Prov_Lin_Std   : Models.Provider_Index := Models.No_Provider;
       Prov_TrQ8_Std  : Models.Provider_Index := Models.No_Provider;
       Prov_TrQ4_Shld : Models.Provider_Index := Models.No_Provider;
@@ -320,6 +325,206 @@ procedure Main is
       end;
    end Run_Ext_Generate;
 
+   --  Generic recipe-driven executor for any LLM_Adapted Model_Adapter recipe
+   --  (both Constrained_Enum K-row scoring and Bounded_Text generation, across
+   --  local GGUF and cloud llm.svc backends).
+   procedure Execute_Adapted_Recipe
+     (State         : in out Service_State;
+      Recipe        : Ad.Adapter_Recipe;
+      Fields        : Ad.Field_Binding_Array;
+      Field_Count   : Ad.Field_Count_T;
+      Mode_Shielded : Boolean;
+      Mode_Cloud    : Boolean;
+      Caller        : P.Caller_Envelope;
+      Reply         : out CCL.IPC.Wire.Reply_Envelope)
+   is
+      Rendered_Buf : String (1 .. Ad.Max_Rendered_Len);
+      Rendered_Len : Natural := 0;
+      Sys_Prompt   : constant String := Recipe.System_Prompt (1 .. Recipe.System_Len);
+      Hint_S       : constant String := Recipe.Model_Hint (1 .. Recipe.Model_Hint_Len);
+   begin
+      Ad.Render_Template (Recipe, Fields, Field_Count, Rendered_Buf, Rendered_Len);
+
+      declare
+         User_Text : constant String := Rendered_Buf (1 .. Rendered_Len);
+      begin
+         if Mode_Cloud then
+            declare
+               Cloud_Prov : constant P.Provider_Spec :=
+                 (Active            => True,
+                  Id                => 9,
+                  Loc               => P.Remote_Cloud,
+                  Input_Key         => Recipe.Input_Key,
+                  Output_Key        => Recipe.Output_Key,
+                  Channel           => Recipe.Channel,
+                  Ram_MiB           => 0,
+                  Est_Cost_Nano_Usd => 10_000,
+                  Artifact_Digest   => Models.Zero_Digest);
+               Verd : constant P.Admission_Verdict :=
+                 P.Admit_Invocation
+                   (Caller, Recipe.Input_Key, Recipe.Output_Key,
+                    Cloud_Prov, For_Agent_Tool => False);
+            begin
+               if Verd /= P.Admitted then
+                  Reply := CCL.IPC.Wire.Ok_Text_Reply
+                    ("denied status=STATUS_POLICY_DENIED reason=" &
+                     P.Admission_Verdict'Image (Verd));
+                  return;
+               end if;
+               if not Startup.Llm.Present then
+                  Reply := CCL.IPC.Wire.Ok_Text_Reply ("cloud_admitted llm_svc=not_running");
+                  return;
+               end if;
+
+               declare
+                  Ex : Llm_Client.Exchange_Result;
+               begin
+                  Llm_Client.Ask_And_Stream
+                    (Endpoint     => Startup.Llm.Value,
+                     Model_Name   => "claude-sonnet-4-6",
+                     System_Text  => Sys_Prompt,
+                     User_Prompt  => User_Text,
+                     Max_Tokens   => Recipe.Max_Output_Tokens,
+                     Cost_Ceiling => Caller.Cost_Ceiling,
+                     Result       => Ex);
+                  if Ex.Status /= Llm_Client.Exchange_Ok then
+                     Reply := CCL.IPC.Wire.Ok_Text_Reply
+                       ("err: cloud llm failed (" & Ex.Detail (1 .. Ex.Detail_Len) & ")");
+                     return;
+                  end if;
+
+                  declare
+                     Raw : constant String := Ex.Text (1 .. Ex.Text_Len);
+                  begin
+                     if Recipe.Projection = Ad.Proj_Constrained_Enum then
+                        declare
+                           Match_Idx : constant Ad.Variant_Count_T :=
+                             Ad.Validate_Cloud_Enum_Output (Recipe, Raw);
+                        begin
+                           if Match_Idx = 0 then
+                              Reply := CCL.IPC.Wire.Ok_Text_Reply
+                                ("denied status=STATUS_BAD_OUTPUT reason=NON_ENUM_REMOTE_OUTPUT");
+                           else
+                              declare
+                                 V : Ad.Enum_Variant_Spec renames Recipe.Variants (Match_Idx);
+                              begin
+                                 Reply := CCL.IPC.Wire.Ok_Text_Reply
+                                   ("verdict=" & V.Label (1 .. V.Label_Len) &
+                                    " confidence=95% mode=LLM_Adapted adapter=" & Hint_S &
+                                    " provider=cloud.llm-flagship");
+                              end;
+                           end if;
+                        end;
+                     else
+                        Reply := CCL.IPC.Wire.Ok_Text_Reply
+                          ("summary[cloud,mode=LLM_Adapted,adapter=" & Hint_S & "]: " & Raw);
+                     end if;
+                  end;
+               end;
+               return;
+            end;
+         end if;
+
+         --  Local GGUF execution path
+         if not State.Ext_Loaded then
+            Reply := CCL.IPC.Wire.Ok_Text_Reply
+              ("err: slot bound to external GGUF but none loaded (call models.load-gguf first)");
+            return;
+         end if;
+
+         if Recipe.Projection = Ad.Proj_Constrained_Enum then
+            --  Generic K-row exact LM-head scoring for ANY declared enum adapter!
+            declare
+               K       : constant Positive := Recipe.Variant_Count;
+               Choices : TC.Token_Id_Array (0 .. K - 1);
+               Probs   : TC.Float_Array (0 .. K - 1);
+               P_Ids   : Tok.Int_Array (0 .. 191);
+               P_Cnt   : Natural := 0;
+               T0, T1  : Unsigned_64;
+               Best_I  : Natural := 0;
+               Best_P  : Float := -1.0;
+            begin
+               for I in 1 .. K loop
+                  declare
+                     V : Ad.Enum_Variant_Spec renames Recipe.Variants (I);
+                     Tid : Natural := Tok.Find_Exact
+                       (State.Ext_Tok, V.Primary_Tok (1 .. V.Primary_Len));
+                  begin
+                     if Tid = Natural'Last and then V.Fallback_Len > 0 then
+                        Tid := Tok.Find_Exact
+                          (State.Ext_Tok, V.Fallback_Tok (1 .. V.Fallback_Len));
+                     end if;
+                     if Tid = Natural'Last then
+                        Tid := I;
+                     end if;
+                     Choices (I - 1) := Tid;
+                  end;
+               end loop;
+
+               Tok.Encode (State.Ext_Tok, User_Text, P_Ids, P_Cnt);
+               if P_Cnt = 0 then
+                  P_Ids (0) := State.Ext_Model.BOS_Id;
+                  P_Cnt := 1;
+               end if;
+               if P_Cnt >= State.Ext_Model.Max_Ctx then
+                  P_Cnt := State.Ext_Model.Max_Ctx - 1;
+               end if;
+
+               T0 := CuBit.Monotonic.Milliseconds;
+               Cubit_MatVec_Pool.Begin_Burst;
+               for I in 0 .. P_Cnt - 1 loop
+                  TC.Forward_Token (State.Ext_Model, State.Ext_Sess, P_Ids (I), I, False);
+               end loop;
+               TC.Score_Token_Choices (State.Ext_Model, State.Ext_Sess, Choices, Probs);
+               Cubit_MatVec_Pool.End_Burst;
+               T1 := CuBit.Monotonic.Milliseconds;
+
+               if Mode_Shielded then
+                  TC.Zeroize_Session (State.Ext_Sess);
+               end if;
+
+               for I in 0 .. K - 1 loop
+                  if Probs (I) > Best_P then
+                     Best_P := Probs (I);
+                     Best_I := I;
+                  end if;
+               end loop;
+
+               declare
+                  Win  : Ad.Enum_Variant_Spec renames Recipe.Variants (Best_I + 1);
+                  Conf : constant Natural := Natural (Float'Rounding (Best_P * 100.0));
+                  Prov : constant String :=
+                    (if Mode_Shielded then "gguf.local-shielded"
+                     elsif State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
+                     else "gguf.local");
+               begin
+                  Reply := CCL.IPC.Wire.Ok_Text_Reply
+                    ("verdict=" & Win.Label (1 .. Win.Label_Len) &
+                     " confidence=" & Trim_Img (Conf) & "%" &
+                     " mode=LLM_Adapted adapter=" & Hint_S &
+                     " provider=" & Prov &
+                     " rows=" & Trim_Img (K) & "/" & Trim_Img (State.Ext_Model.Vocab_Size) &
+                     " ms=" & Trim_Img (Natural (Unsigned_64'Max (1, T1 - T0))) &
+                     " domain_slot=" & Trim_Img (Natural (Caller.Domain)) &
+                     " zeroized=" & (if Mode_Shielded then "true" else "false"));
+               end;
+            end;
+         else
+            declare
+               Out_Line : String (1 .. 480);
+               Out_Len  : Natural;
+            begin
+               Run_Ext_Generate
+                 (State, Sys_Prompt, User_Text, Recipe.Max_Output_Tokens,
+                  Mode_Shielded, Out_Line, Out_Len);
+               CuBit.Log.Info ("models: adapted " & Out_Line (1 .. Out_Len));
+               Reply := CCL.IPC.Wire.Ok_Text_Reply
+                 ("mode=LLM_Adapted|adapter=" & Hint_S & "|" & Out_Line (1 .. Out_Len));
+            end;
+         end if;
+      end;
+   end Execute_Adapted_Recipe;
+
    procedure Apply_Slot_Binding
      (State     : in out Service_State;
       Slot_S    : String;
@@ -426,15 +631,17 @@ procedure Main is
             declare
                Ext_Info : constant String :=
                  (if State.Ext_Loaded
-                  then " 4) " & State.Ext_Name (1 .. State.Ext_Name_Len) & " [Local_GGUF, RO]"
+                  then " 4) " & State.Ext_Name (1 .. State.Ext_Name_Len) & " [LLM_Adapted, RO]"
                   else "");
+               Spam_Mode : constant String :=
+                 (if State.Spam_Backend = Spam_Builtin then "Direct_Native" else "LLM_Adapted");
                Line : constant String :=
-                 "1) ada.linear.spam-f32 [Local_Standard, F32, 1MiB] " &
-                 "2) ada.transformer.spam-q8 [Local_Standard, Q8_0 2L-GQA, 4MiB] " &
-                 "3) ada.transformer.spam-q4-shld [Local_Shielded, Q4_0 2L-GQA, 2MiB]" &
+                 "1) ada.linear.spam-f32 [Direct_Native, F32] " &
+                 "2) ada.transformer.spam-q8 [Direct_Native, Q8_0] " &
+                 "3) ada.transformer.spam-q4-shld [Direct_Native, Shielded]" &
                  Ext_Info &
-                 " | bound(mail.spam_triage)=" & Active_Spam_Label (State.all) &
-                 " bound(text.summarize)=" & Active_Summ_Label (State.all);
+                 " | spam=" & Active_Spam_Label (State.all) & "(" & Spam_Mode & ")" &
+                 " summ=" & Active_Summ_Label (State.all) & "(LLM_Adapted)";
             begin
                Reply := CCL.IPC.Wire.Ok_Text_Reply (Line);
             end;
@@ -488,151 +695,46 @@ procedure Main is
                   return;
                end if;
 
-               if State.Spam_Backend in Spam_Ext_GGUF | Spam_Ext_GGUF_Shielded then
-                  if not State.Ext_Loaded then
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply
-                       ("err: slot bound to external GGUF but none loaded");
-                     return;
-                  end if;
-                  --  2-row constrained-enum scoring on the loaded real GGUF LLM!
+               if State.Spam_Backend in Spam_Ext_GGUF | Spam_Ext_GGUF_Shielded | Spam_Cloud_Llm then
+                  --  LLM_Adapted path: resolve declarative Model_Adapter recipe
+                  --  (picks model-specific override if present, else universal "*").
                   declare
-                     Is_Shld  : constant Boolean := (State.Spam_Backend = Spam_Ext_GGUF_Shielded);
-                     Subj_S   : constant String := Sample.Subject (1 .. Sample.Subject_Len);
-                     From_S   : constant String :=
+                     Model_Key : constant String :=
+                       (if State.Spam_Backend = Spam_Cloud_Llm then "cloud.llm-flagship"
+                        elsif State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
+                        else "*");
+                     Rec_Found : Boolean;
+                     Rec_Idx   : Ad.Adapter_Index;
+                     Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
+                     From_S    : constant String :=
                        Sample.Sender.Local (1 .. Sample.Sender.Local_Len) & "@" &
                        Sample.Sender.Domain (1 .. Sample.Sender.Domain_Len);
-                     Body_S   : constant String := Sample.Body_Text (1 .. Sample.Body_Len);
-                     Prompt_S : constant String :=
-                       "Classify this email as Spam or Ham." & ASCII.LF &
-                       "From: " & From_S & ASCII.LF &
-                       "Subject: " & Subj_S & ASCII.LF &
-                       "Body: " & Body_S & ASCII.LF &
-                       "Label:";
-                     Tok_Spam : Natural := Tok.Find_Exact (State.Ext_Tok, "Spam");
-                     Tok_Ham  : Natural := Tok.Find_Exact (State.Ext_Tok, "Ham");
-                     P_Ids    : Tok.Int_Array (0 .. 191);
-                     P_Cnt    : Natural := 0;
-                     Probs    : TC.Float_Array (0 .. 1);
-                     T0, T1   : Unsigned_64;
-                     Verdict  : Models.Spam_Verdict;
-                     Conf     : Natural;
                   begin
-                     if Tok_Spam = Natural'Last then
-                        Tok_Spam := Tok.Find_Exact (State.Ext_Tok, "Yes");
-                     end if;
-                     if Tok_Ham = Natural'Last then
-                        Tok_Ham := Tok.Find_Exact (State.Ext_Tok, "No");
-                     end if;
-                     if Tok_Spam = Natural'Last or else Tok_Ham = Natural'Last then
-                        Tok_Spam := 1;
-                        Tok_Ham  := 2;
-                     end if;
-
-                     Tok.Encode (State.Ext_Tok, Prompt_S, P_Ids, P_Cnt);
-                     if P_Cnt = 0 then
-                        P_Ids (0) := State.Ext_Model.BOS_Id;
-                        P_Cnt := 1;
-                     end if;
-                     if P_Cnt >= State.Ext_Model.Max_Ctx then
-                        P_Cnt := State.Ext_Model.Max_Ctx - 1;
-                     end if;
-
-                     T0 := CuBit.Monotonic.Milliseconds;
-                     Cubit_MatVec_Pool.Begin_Burst;
-                     for I in 0 .. P_Cnt - 1 loop
-                        TC.Forward_Token (State.Ext_Model, State.Ext_Sess, P_Ids (I), I, False);
-                     end loop;
-                     TC.Score_Token_Choices (State.Ext_Model, State.Ext_Sess, [Tok_Spam, Tok_Ham], Probs);
-                     Cubit_MatVec_Pool.End_Burst;
-                     T1 := CuBit.Monotonic.Milliseconds;
-
-                     if Is_Shld then
-                        TC.Zeroize_Session (State.Ext_Sess);
-                     end if;
-
-                     if Probs (0) >= Probs (1) then
-                        Verdict := Models.Probably_Spam;
-                        Conf    := Natural (Float'Rounding (Probs (0) * 100.0));
-                     else
-                        Verdict := Models.Probably_Not_Spam;
-                        Conf    := Natural (Float'Rounding (Probs (1) * 100.0));
-                     end if;
-
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply
-                       ("verdict=" & Models.Spam_Verdict'Image (Verdict) &
-                        " confidence=" & Trim_Img (Conf) & "%" &
-                        " provider=" & Active_Spam_Label (State.all) &
-                        " rows=2/" & Trim_Img (State.Ext_Model.Vocab_Size) &
-                        " ms=" & Trim_Img (Natural (Unsigned_64'Max (1, T1 - T0))) &
-                        " domain_slot=" & Trim_Img (Natural (Caller.Domain)) &
-                        " zeroized=" & (if Is_Shld then "true" else "false"));
-                  end;
-                  return;
-
-               elsif State.Spam_Backend = Spam_Cloud_Llm then
-                  declare
-                     Cloud_Prov : constant P.Provider_Spec :=
-                       (Active            => True,
-                        Id                => 9,
-                        Loc               => P.Remote_Cloud,
-                        Input_Key         => Models.Email_Sample_Key,
-                        Output_Key        => Models.Spam_Verdict_Key,
-                        Channel           => P.Closed_Narrow,
-                        Ram_MiB           => 0,
-                        Est_Cost_Nano_Usd => 10_000,
-                        Artifact_Digest   => Models.Zero_Digest);
-                     Verd : constant P.Admission_Verdict :=
-                       P.Admit_Invocation
-                         (Caller, Models.Email_Sample_Key, Models.Spam_Verdict_Key,
-                          Cloud_Prov, For_Agent_Tool => False);
-                     use type P.Admission_Verdict;
-                  begin
-                     if Verd /= P.Admitted then
+                     Ad.Resolve_Adapter
+                       (State.Adapters, Cat.Slot_Email_Spam_Contract, Model_Key,
+                        Rec_Found, Rec_Idx);
+                     if not Rec_Found then
                         Reply := CCL.IPC.Wire.Ok_Text_Reply
-                          ("denied status=STATUS_POLICY_DENIED reason=" &
-                           P.Admission_Verdict'Image (Verd));
+                          ("err: no Model_Adapter recipe registered for email-spam-classifier@1");
                         return;
                      end if;
-                     if not Startup.Llm.Present then
-                        Reply := CCL.IPC.Wire.Ok_Text_Reply ("err: llm.svc not running");
-                        return;
-                     end if;
-                     declare
-                        Ex : Llm_Client.Exchange_Result;
-                     begin
-                        Llm_Client.Ask_And_Stream
-                          (Endpoint     => Startup.Llm.Value,
-                           Model_Name   => "claude-sonnet-4-6",
-                           System_Text  => "Reply ONLY with Probably_Spam or Probably_Not_Spam.",
-                           User_Prompt  => Arg_Text,
-                           Max_Tokens   => 12,
-                           Cost_Ceiling => Caller.Cost_Ceiling,
-                           Result       => Ex);
-                        if Ex.Status /= Llm_Client.Exchange_Ok then
-                           Reply := CCL.IPC.Wire.Ok_Text_Reply
-                             ("err: cloud llm failed (" & Ex.Detail (1 .. Ex.Detail_Len) & ")");
-                           return;
-                        end if;
-                        declare
-                           Raw : constant String := Ex.Text (1 .. Ex.Text_Len);
-                        begin
-                           --  Strict CCL enum boundary guard: reject non-enum output!
-                           if Raw = "Probably_Spam" then
-                              Reply := CCL.IPC.Wire.Ok_Text_Reply
-                                ("verdict=PROBABLY_SPAM confidence=95% provider=cloud.llm-flagship");
-                           elsif Raw = "Probably_Not_Spam" then
-                              Reply := CCL.IPC.Wire.Ok_Text_Reply
-                                ("verdict=PROBABLY_NOT_SPAM confidence=95% provider=cloud.llm-flagship");
-                           else
-                              Reply := CCL.IPC.Wire.Ok_Text_Reply
-                                ("denied status=STATUS_BAD_OUTPUT reason=NON_ENUM_REMOTE_OUTPUT");
-                           end if;
-                        end;
-                     end;
+                     Fields (1) := Ad.Make_Field ("sender", From_S);
+                     Fields (2) := Ad.Make_Field ("subject", Sample.Subject (1 .. Sample.Subject_Len));
+                     Fields (3) := Ad.Make_Field ("body", Sample.Body_Text (1 .. Sample.Body_Len));
+                     Execute_Adapted_Recipe
+                       (State         => State.all,
+                        Recipe        => State.Adapters.Items (Rec_Idx),
+                        Fields        => Fields,
+                        Field_Count   => 3,
+                        Mode_Shielded => (State.Spam_Backend = Spam_Ext_GGUF_Shielded),
+                        Mode_Cloud    => (State.Spam_Backend = Spam_Cloud_Llm),
+                        Caller        => Caller,
+                        Reply         => Reply);
                   end;
                   return;
                end if;
 
+               --  Direct_Native path: classical / task-specific model (zero prompt wrapper).
                B.Classify_Email
                  (State          => State.Broker,
                   Caller         => Caller,
@@ -646,6 +748,7 @@ procedure Main is
                   Reply := CCL.IPC.Wire.Ok_Text_Reply
                     ("verdict=" & Models.Spam_Verdict'Image (Res.Verdict) &
                      " confidence=" & Trim_Img (Res.Confidence) & "%" &
+                     " mode=Direct_Native" &
                      " provider=" & B.Provider_Name (State.Broker, Res.Used_Provider) &
                      " domain_slot=" & Trim_Img (Natural (Caller.Domain)) &
                      " zeroized=" & (if Res.Worker_Zeroed then "true" else "false"));
@@ -849,7 +952,6 @@ procedure Main is
                              Req_Output_Key => Models.Agent_Stream_Key,
                              Provider       => Cloud_Prov,
                              For_Agent_Tool => False);
-                        use type P.Admission_Verdict;
                      begin
                         if Verd /= P.Admitted then
                            Reply := CCL.IPC.Wire.Ok_Text_Reply
@@ -908,80 +1010,93 @@ procedure Main is
             end;
 
          when 8 =>
-            --  summarize (Text 512) -> Text(512) (com.cubit-os.model.text-summarizer@1)
-            if State.Summ_Backend = Text_Cloud_Llm then
-               declare
-                  Caller : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
-                  Cloud_Prov : constant P.Provider_Spec :=
-                    (Active            => True,
-                     Id                => 9,
-                     Loc               => P.Remote_Cloud,
-                     Input_Key         => Models.Agent_Prompt_Key,
-                     Output_Key        => Models.Agent_Stream_Key,
-                     Channel           => P.Open_Text,
-                     Ram_MiB           => 0,
-                     Est_Cost_Nano_Usd => 10_000,
-                     Artifact_Digest   => Models.Zero_Digest);
-                  Verd : constant P.Admission_Verdict :=
-                    P.Admit_Invocation
-                      (Caller, Models.Agent_Prompt_Key, Models.Agent_Stream_Key,
-                       Cloud_Prov, For_Agent_Tool => False);
-                  use type P.Admission_Verdict;
-               begin
-                  if Verd /= P.Admitted then
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply
-                       ("denied summarize cloud reason=" & P.Admission_Verdict'Image (Verd));
-                     return;
-                  end if;
-                  if not Startup.Llm.Present then
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply ("cloud_admitted llm_svc=not_running");
-                     return;
-                  end if;
-                  declare
-                     Ex : Llm_Client.Exchange_Result;
-                  begin
-                     Llm_Client.Ask_And_Stream
-                       (Endpoint     => Startup.Llm.Value,
-                        Model_Name   => "claude-sonnet-4-6",
-                        System_Text  => "Summarize the following text in one short sentence.",
-                        User_Prompt  => Arg_Text,
-                        Max_Tokens   => 48,
-                        Cost_Ceiling => Caller.Cost_Ceiling,
-                        Result       => Ex);
-                     if Ex.Status = Llm_Client.Exchange_Ok then
-                        Reply := CCL.IPC.Wire.Ok_Text_Reply
-                          ("summary[cloud]: " & Ex.Text (1 .. Ex.Text_Len));
-                     else
-                        Reply := CCL.IPC.Wire.Ok_Text_Reply
-                          ("cloud_err: " & Ex.Detail (1 .. Ex.Detail_Len));
-                     end if;
-                  end;
-                  return;
-               end;
-            end if;
-
-            if not State.Ext_Loaded then
-               Reply := CCL.IPC.Wire.Ok_Text_Reply
-                 ("err: no external GGUF loaded (call models.load-gguf first)");
-               return;
-            end if;
-
+            --  summarize (Text 512) -> Text(512) via Model_Adapter recipe
             declare
-               Is_Shld  : constant Boolean := (State.Summ_Backend = Text_Ext_GGUF_Shielded);
-               Out_Line : String (1 .. 480);
-               Out_Len  : Natural;
+               Caller    : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
+               Model_Key : constant String :=
+                 (if State.Summ_Backend = Text_Cloud_Llm then "cloud.llm-flagship"
+                  elsif State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
+                  else "*");
+               Rec_Found : Boolean;
+               Rec_Idx   : Ad.Adapter_Index;
+               Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
             begin
-               Run_Ext_Generate
-                 (State.all,
-                  "Summarize the text in one concise sentence.",
-                  "Summarize: " & Arg_Text, 24, Is_Shld, Out_Line, Out_Len);
-               CuBit.Log.Info ("models: summary " & Out_Line (1 .. Out_Len));
-               Reply := CCL.IPC.Wire.Ok_Text_Reply ("summary|" & Out_Line (1 .. Out_Len));
+               Ad.Resolve_Adapter
+                 (State.Adapters, Cat.Slot_Summarize_Contract, Model_Key, Rec_Found, Rec_Idx);
+               if not Rec_Found then
+                  Reply := CCL.IPC.Wire.Ok_Text_Reply
+                    ("err: no Model_Adapter recipe for text-summarizer@1");
+                  return;
+               end if;
+               Fields (1) := Ad.Make_Field ("text", Arg_Text);
+               Execute_Adapted_Recipe
+                 (State         => State.all,
+                  Recipe        => State.Adapters.Items (Rec_Idx),
+                  Fields        => Fields,
+                  Field_Count   => 1,
+                  Mode_Shielded => (State.Summ_Backend = Text_Ext_GGUF_Shielded),
+                  Mode_Cloud    => (State.Summ_Backend = Text_Cloud_Llm),
+                  Caller        => Caller,
+                  Reply         => Reply);
             end;
 
          when 9 =>
             --  catalog () -> Text(512)
             Reply := CCL.IPC.Wire.Ok_Text_Reply (Cat.Catalog_Summary);
+
+         when 10 =>
+            --  adapters () -> Text(512): list registered declarative Model_Adapter recipes
+            Reply := CCL.IPC.Wire.Ok_Text_Reply (Ad.Registry_Summary (State.Adapters));
+
+         when 11 =>
+            --  invoke-adapted ("<interface>|<k=v;k=v>") -> Text(512)
+            --  Runs ANY registered Constrained_Enum or Bounded_Text Model_Adapter
+            --  recipe on the loaded GGUF without interface-specific Ada code.
+            declare
+               Sep : Natural := 0;
+            begin
+               for I in Arg_Text'Range loop
+                  if Arg_Text (I) = '|' then
+                     Sep := I;
+                     exit;
+                  end if;
+               end loop;
+               if Sep <= Arg_Text'First or else Sep >= Arg_Text'Last then
+                  Reply := CCL.IPC.Wire.Ok_Text_Reply
+                    ("err: expected 'interface|key=val;key=val'");
+                  return;
+               end if;
+               declare
+                  Iface_S   : constant String := Arg_Text (Arg_Text'First .. Sep - 1);
+                  Args_S    : constant String := Arg_Text (Sep + 1 .. Arg_Text'Last);
+                  Model_Key : constant String :=
+                    (if State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
+                     else "*");
+                  Rec_Found : Boolean;
+                  Rec_Idx   : Ad.Adapter_Index;
+                  Fields    : Ad.Field_Binding_Array;
+                  F_Count   : Ad.Field_Count_T;
+                  Caller    : constant P.Caller_Envelope :=
+                    Envelope_For_Caller (State.Caller_Domain);
+               begin
+                  Ad.Resolve_Adapter (State.Adapters, Iface_S, Model_Key, Rec_Found, Rec_Idx);
+                  if not Rec_Found then
+                     Reply := CCL.IPC.Wire.Ok_Text_Reply
+                       ("err: no Model_Adapter recipe for '" & Iface_S & "'");
+                     return;
+                  end if;
+                  Ad.Parse_Field_Args (Args_S, Fields, F_Count);
+                  Execute_Adapted_Recipe
+                    (State         => State.all,
+                     Recipe        => State.Adapters.Items (Rec_Idx),
+                     Fields        => Fields,
+                     Field_Count   => F_Count,
+                     Mode_Shielded => False,
+                     Mode_Cloud    => False,
+                     Caller        => Caller,
+                     Reply         => Reply);
+               end;
+            end;
 
          when others =>
             Reply := CCL.IPC.Wire.Unsupported_Op_Reply;
@@ -1139,6 +1254,7 @@ begin
    CuBit.Log.Info ("models: starting (SPARK-proved policy + GGUF + pure-Ada engine)");
 
    Svc := new Service_State;
+   Ad.Init_Default_Registry (Svc.Adapters);
    Cubit_MatVec_Pool.Init (4);
    Init_Builtin_Models;
 
@@ -1210,6 +1326,20 @@ begin
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
+          Result_Binding => <>), Op_Ord, Added);
+      --  10: adapters () -> Text(512)
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Role_Id,
+         (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
+          Result_Binding => <>), Op_Ord, Added);
+      --  11: invoke-adapted (Text 512) -> Text(512)
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Role_Id,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
+          Arg_Text_Limit => 512, Arg_Binding => <>,
           Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
           Result_Binding => <>), Op_Ord, Added);
       pragma Unreferenced (Op_Ord);

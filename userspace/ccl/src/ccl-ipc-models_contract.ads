@@ -18,7 +18,8 @@ is
 
    MODELS_TYPES : constant String :=
      "(type Spam_Verdict (enum Probably_Spam Probably_Not_Spam)) " &
-     "(type Model_Locality (enum Local_Shielded Local_Standard Remote_LAN Remote_Cloud))";
+     "(type Model_Locality (enum Local_Shielded Local_Standard Remote_LAN Remote_Cloud)) " &
+     "(type Binding_Mode (enum Direct_Native LLM_Adapted))";
 
    MODELS_DESCRIPTOR : constant String :=
      MODELS_TYPES & " " &
@@ -34,6 +35,8 @@ is
      "    (Op ""load-gguf"" (Value_Spec.Text 128) (Value_Spec.Text 256)) " &
      "    (Op ""generate"" (Value_Spec.Text 256) (Value_Spec.Text 512)) " &
      "    (Op ""summarize"" (Value_Spec.Text 512) (Value_Spec.Text 512)) " &
-     "    (Op ""catalog"" Value_Spec.Unit (Value_Spec.Text 512))])";
+     "    (Op ""catalog"" Value_Spec.Unit (Value_Spec.Text 512)) " &
+     "    (Op ""adapters"" Value_Spec.Unit (Value_Spec.Text 512)) " &
+     "    (Op ""invoke-adapted"" (Value_Spec.Text 512) (Value_Spec.Text 512))])";
 
 end CCL.IPC.Models_Contract;

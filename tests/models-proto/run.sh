@@ -10,9 +10,9 @@ gprbuild -p -q -s -P "$here/models_proto.gpr"
 
 if [[ ${1:-} == --prove ]]; then
     echo ""
-    echo "[SPARK] Running gnatprove --level=2 on Models.Policy, Models.Catalog, and Models.GGUF..."
+    echo "[SPARK] Running gnatprove --level=2 on Models.Policy, Models.Catalog, Models.Adapter, and Models.GGUF..."
     gnatprove -P "$here/models_proto.gpr" \
-        -u models.ads -u models-policy.adb -u models-catalog.adb -u models-gguf.adb \
+        -u models.ads -u models-policy.adb -u models-catalog.adb -u models-adapter.adb -u models-gguf.adb \
         --level=2 -j4 --checks-as-errors=on --report=fail
     grep -E "^(Summary|Total|Run-time|Assertions|Functional)" \
         "$here/build/gnatprove/gnatprove.out" || true

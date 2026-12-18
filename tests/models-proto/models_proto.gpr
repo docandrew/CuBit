@@ -21,6 +21,8 @@ project Models_Proto is
       "models-policy.adb",
       "models-catalog.ads",
       "models-catalog.adb",
+      "models-adapter.ads",
+      "models-adapter.adb",
       "models-gguf.ads",
       "models-gguf.adb",
       "models-math.ads",
