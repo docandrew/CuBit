@@ -7416,14 +7416,15 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
                 '(models.policy-probe (Policy_Probe_Request shielded => true network_allowed => false for_agent_tool => false target_locality => Model_Locality.Remote_Cloud open_text => false))' \
                 '(models.policy-probe (Policy_Probe_Request shielded => false network_allowed => false for_agent_tool => true target_locality => Model_Locality.Local_Standard open_text => true))' \
                 '(models.catalog)' \
-                '(models.adapters)'; do
+                '(models.adapters)' \
+                '(length (models.list))'; do
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" "$entry" 0.02
                 sleep 0.6
             done
-            models_wait "adapters="
+            models_wait "Adapter_Info"
             if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.load-gguf "smollm2-135m-q8_0.gguf")' 0.02
-                models_wait "pin=verified ro=true threads=4"
+                models_wait "5a1395716f791374"
                 sleep 0.5
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.bind (Slot_Binding slot => "com.cubit-os.model.email-spam-classifier@1" provider => "gguf.local"))' 0.02
                 models_wait "Binding_Mode.LLM_Adapted"
@@ -7438,7 +7439,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
                 models_wait "gguf.local-shielded"
                 sleep 0.4
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.summarize "CuBit is a capability microkernel OS written in SPARK Ada with Trust Domains and pure-Ada GGUF inference.")' 0.02
-                models_wait "mode=LLM_Adapted|adapter=*|gen["
+                models_wait "models: summary["
                 sleep 0.4
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate (Generate_Request locality => Model_Locality.Local_Standard prompt => "What is a capability microkernel?"))' 0.02
                 models_wait "models: gen["
@@ -12953,8 +12954,10 @@ ccl-console: REPL completed: Image: (Image 320 120
         required_markers="
 models: ready (role 61, verified GGUFs=3)
 ccl-console: first frame presented
-ccl-console: REPL completed: String: models.svc ready | gguf_verified=3 | mail.spam_triage=ada.transformer.spam-q8
-ccl-console: REPL completed: String: 1) ada.linear.spam-f32 [Direct_Native, F32]
+Model_Status: (Model_Status true 3
+Model_Info
+Catalog_Entry
+Adapter_Info
 Spam_Verdict.Probably_Spam
 Spam_Verdict.Probably_Not_Spam
 Binding_Mode.Direct_Native
@@ -12962,19 +12965,15 @@ ada.linear.spam-f32
 ada.transformer.spam-q4-shld
 Admission.Deny_Shielded_Local
 Admission.Deny_Open_Text_Blocked
-ccl-console: REPL completed: String: catalog[6]: 1)ada.linear.spam-f32
-ccl-console: REPL completed: String: adapters= 4 | com.cubit-os.model.email-spam-classifier@1
 "
         if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
             required_markers="$required_markers
-ccl-console: REPL completed: String: loaded smollm2-135m-q8_0.gguf bytes=144811360 arch=llama layers=30 dim=576 vocab=49152 sha256=5a1395716f791374 pin=verified ro=true threads=4
+Load_Result: (Load_Result true \"smollm2-135m-q8_0.gguf\" 144811360 \"llama\" 30 576 49152 \"5a1395716f791374\" true true 4
 Binding_Mode.LLM_Adapted
 Urgency_Level.Urgent
-49152
-ccl-console: REPL completed: String: mode=LLM_Adapted|adapter=*|gen[
-/zeroized=true]:
-ccl-console: REPL completed: String: gen[
-ccl-console: REPL completed: String: denied cloud provider reason=DENY_LOCALITY_EXCEEDS_CEILING
+Text_Result: (Text_Result true Binding_Mode.LLM_Adapted \"*\"
+Text_Result: (Text_Result true Binding_Mode.LLM_Adapted \"direct\"
+DENY_LOCALITY_EXCEEDS_CEILING
 "
         fi
         ;;

@@ -4,9 +4,9 @@
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Binds every nominal CCL record/enum in CCL.IPC.Models_Contract to its
---  deterministic FIPS 140-3 SHA-256 Schema_Key (Canonical_Schema_Key) and
---  provides zero-string-parsing decoders and encoders over CCL.Objects.Image.
+--  Binds every nominal CCL record, enum, and List<T> in CCL.IPC.Models_Contract
+--  to its deterministic FIPS 140-3 SHA-256 Schema_Key (Canonical_Schema_Key)
+--  and provides zero-string-parsing decoders and encoders over CCL.Objects.Image.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CCL.Objects;
@@ -27,13 +27,16 @@ package Models_IPC_Codec is
       Generate_Req_Bind   : CCL.Objects.Binding;
       Policy_Probe_Bind   : CCL.Objects.Binding;
       Admission_Verd_Bind : CCL.Objects.Binding;
+      Model_Status_Bind   : CCL.Objects.Binding;
+      List_Models_Bind    : CCL.Objects.Binding;
+      List_Catalog_Bind   : CCL.Objects.Binding;
+      List_Adapters_Bind  : CCL.Objects.Binding;
+      Load_Result_Bind    : CCL.Objects.Binding;
+      Text_Result_Bind    : CCL.Objects.Binding;
    end record;
 
-   --  Declare CCL.IPC.Models_Contract.MODELS_TYPES and compute canonical
-   --  FIPS 140-3 SHA-256 Schema_Keys matching CCL.IPC.Descriptors.
    procedure Init_Bindings (B : out Type_Bindings; Ok : out Boolean);
 
-   --  Decode Email_Sample (subject, Email_Address(local, domain), body).
    procedure Decode_Email_Sample
      (B      : Type_Bindings;
       Snap   : in out CCL.Objects.Views.Snapshot;
@@ -41,7 +44,6 @@ package Models_IPC_Codec is
       Sample : out Models.Email_Sample;
       Valid  : out Boolean);
 
-   --  Decode Slot_Binding (slot, provider).
    procedure Decode_Slot_Binding
      (B        : Type_Bindings;
       Snap     : in out CCL.Objects.Views.Snapshot;
@@ -52,7 +54,6 @@ package Models_IPC_Codec is
       Prov_Len : out Natural;
       Valid    : out Boolean);
 
-   --  Decode Generate_Request (Model_Locality, prompt).
    procedure Decode_Generate_Request
      (B          : Type_Bindings;
       Snap       : in out CCL.Objects.Views.Snapshot;
@@ -62,8 +63,6 @@ package Models_IPC_Codec is
       Prompt_Len : out Natural;
       Valid      : out Boolean);
 
-   --  Decode Policy_Probe_Request (shielded, network_allowed, for_agent_tool,
-   --  target_locality, open_text).
    procedure Decode_Policy_Probe
      (B          : Type_Bindings;
       Snap       : in out CCL.Objects.Views.Snapshot;
@@ -75,7 +74,6 @@ package Models_IPC_Codec is
       Open_Text  : out Boolean;
       Valid      : out Boolean);
 
-   --  Encode strongly-typed Spam_Result record.
    procedure Encode_Spam_Result
      (B           : Type_Bindings;
       Verdict     : Models.Spam_Verdict;
@@ -91,7 +89,6 @@ package Models_IPC_Codec is
       Img         : out CCL.Objects.Image;
       Ok          : out Boolean);
 
-   --  Encode strongly-typed Urgency_Result record (Urgency_Idx: 1=Urgent, 2=Normal, 3=Low_Priority).
    procedure Encode_Urgency_Result
      (B           : Type_Bindings;
       Urgency_Idx : Positive;
@@ -107,7 +104,6 @@ package Models_IPC_Codec is
       Img         : out CCL.Objects.Image;
       Ok          : out Boolean);
 
-   --  Encode strongly-typed Bind_Result record.
    procedure Encode_Bind_Result
      (B         : Type_Bindings;
       Bound     : Boolean;
@@ -119,11 +115,76 @@ package Models_IPC_Codec is
       Img       : out CCL.Objects.Image;
       Ok        : out Boolean);
 
-   --  Encode strongly-typed Admission_Verdict enum.
    procedure Encode_Admission_Verdict
      (B       : Type_Bindings;
       Verdict : Models.Policy.Admission_Verdict;
       Img     : out CCL.Objects.Image;
       Ok      : out Boolean);
+
+   procedure Encode_Model_Status
+     (B              : Type_Bindings;
+      Ready          : Boolean;
+      Verified_GGUFs : Natural;
+      Spam_Provider  : String;
+      Spam_Mode      : Models.Adapter.Binding_Mode;
+      Summ_Provider  : String;
+      Ext_Loaded     : Boolean;
+      Ext_Model      : String;
+      Pool_Hits      : Natural;
+      Pool_Misses    : Natural;
+      Zeroizes       : Natural;
+      Denials        : Natural;
+      Img            : out CCL.Objects.Image;
+      Ok             : out Boolean);
+
+   procedure Encode_Model_List
+     (B          : Type_Bindings;
+      Ext_Loaded : Boolean;
+      Ext_Name   : String;
+      Ext_MiB    : Natural;
+      Img        : out CCL.Objects.Image;
+      Ok         : out Boolean);
+
+   procedure Encode_Catalog_List
+     (B   : Type_Bindings;
+      Img : out CCL.Objects.Image;
+      Ok  : out Boolean);
+
+   procedure Encode_Adapter_List
+     (B   : Type_Bindings;
+      Reg : Models.Adapter.Adapter_Registry;
+      Img : out CCL.Objects.Image;
+      Ok  : out Boolean);
+
+   procedure Encode_Load_Result
+     (B            : Type_Bindings;
+      Loaded       : Boolean;
+      Name         : String;
+      Bytes        : Natural;
+      Arch         : String;
+      Layers       : Natural;
+      Dim          : Natural;
+      Vocab        : Natural;
+      Sha256       : String;
+      Pin_Verified : Boolean;
+      Read_Only    : Boolean;
+      Threads      : Natural;
+      Elapsed_Ms   : Natural;
+      Detail       : String;
+      Img          : out CCL.Objects.Image;
+      Ok           : out Boolean);
+
+   procedure Encode_Text_Result
+     (B          : Type_Bindings;
+      Succeeded  : Boolean;
+      Mode       : Models.Adapter.Binding_Mode;
+      Adapter    : String;
+      Tokens     : Natural;
+      Elapsed_Ms : Natural;
+      Zeroized   : Boolean;
+      Text       : String;
+      Detail     : String;
+      Img        : out CCL.Objects.Image;
+      Ok         : out Boolean);
 
 end Models_IPC_Codec;

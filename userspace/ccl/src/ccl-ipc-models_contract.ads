@@ -5,9 +5,9 @@
 --
 --  @summary
 --  Pre-baked pure-CCL self-describing endpoint contract for models.svc
---  (role 61, com.cubit.models). Every multi-field input and structured output
---  uses a strongly-typed CCL record or enum (Value_Spec.Object) verified by
---  content-addressed FIPS 140-3 SHA-256 Schema_Keys — zero delimited strings.
+--  (role 61, com.cubit.models). Every operation input and output uses strongly
+--  typed nominal CCL records, enums, or Lists verified by content-addressed
+--  FIPS 140-3 SHA-256 Schema_Keys — zero stringly-typed payloads.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 
@@ -41,7 +41,25 @@ is
      "  (slot String) (provider String) (mode Binding_Mode) (detail String))) " &
      "(type Generate_Request (record (locality Model_Locality) (prompt String))) " &
      "(type Policy_Probe_Request (record (shielded Boolean) (network_allowed Boolean) " &
-     "  (for_agent_tool Boolean) (target_locality Model_Locality) (open_text Boolean)))";
+     "  (for_agent_tool Boolean) (target_locality Model_Locality) (open_text Boolean))) " &
+     "(type Model_Status (record (ready Boolean) (verified_ggufs Integer) " &
+     "  (spam_provider String) (spam_mode Binding_Mode) (summ_provider String) " &
+     "  (ext_loaded Boolean) (ext_model String) (pool_hits Integer) " &
+     "  (pool_misses Integer) (zeroizes Integer) (denials Integer))) " &
+     "(type Model_Info (record (name String) (mode Binding_Mode) " &
+     "  (locality Model_Locality) (quant String) (ram_mib Integer) (read_only Boolean))) " &
+     "(type Catalog_Entry (record (id String) (mode Binding_Mode) " &
+     "  (locality Model_Locality) (quant String) (size_mib Integer) " &
+     "  (ram_mib Integer) (pin String))) " &
+     "(type Adapter_Info (record (iface String) (model_hint String) " &
+     "  (constrained_enum Boolean) (variants Integer) (closed_narrow Boolean))) " &
+     "(type Load_Result (record (loaded Boolean) (name String) (bytes Integer) " &
+     "  (arch String) (layers Integer) (dim Integer) (vocab Integer) " &
+     "  (sha256 String) (pin_verified Boolean) (read_only Boolean) " &
+     "  (threads Integer) (elapsed_ms Integer) (detail String))) " &
+     "(type Text_Result (record (ok Boolean) (mode Binding_Mode) (adapter String) " &
+     "  (tokens Integer) (elapsed_ms Integer) (zeroized Boolean) " &
+     "  (text String) (detail String)))";
 
    MODELS_DESCRIPTOR : constant String :=
      MODELS_TYPES & " " &
@@ -49,16 +67,16 @@ is
      "  name => ""com.cubit-os.models"" " &
      "  tier => Role_Tier.Standard " &
      "  ops => [" &
-     "    (Op ""status"" Value_Spec.Unit (Value_Spec.Text 256)) " &
-     "    (Op ""list"" Value_Spec.Unit (Value_Spec.Text 512)) " &
+     "    (Op ""status"" Value_Spec.Unit (Value_Spec.Object ""Model_Status"")) " &
+     "    (Op ""list"" Value_Spec.Unit (Value_Spec.Object ""List<Model_Info>"")) " &
      "    (Op ""bind"" (Value_Spec.Object ""Slot_Binding"") (Value_Spec.Object ""Bind_Result"")) " &
      "    (Op ""classify-email"" (Value_Spec.Object ""Email_Sample"") (Value_Spec.Object ""Spam_Result"")) " &
      "    (Op ""policy-probe"" (Value_Spec.Object ""Policy_Probe_Request"") (Value_Spec.Object ""Admission"")) " &
-     "    (Op ""load-gguf"" (Value_Spec.Text 128) (Value_Spec.Text 256)) " &
-     "    (Op ""generate"" (Value_Spec.Object ""Generate_Request"") (Value_Spec.Text 512)) " &
-     "    (Op ""summarize"" (Value_Spec.Text 512) (Value_Spec.Text 512)) " &
-     "    (Op ""catalog"" Value_Spec.Unit (Value_Spec.Text 512)) " &
-     "    (Op ""adapters"" Value_Spec.Unit (Value_Spec.Text 512)) " &
+     "    (Op ""load-gguf"" (Value_Spec.Text 128) (Value_Spec.Object ""Load_Result"")) " &
+     "    (Op ""generate"" (Value_Spec.Object ""Generate_Request"") (Value_Spec.Object ""Text_Result"")) " &
+     "    (Op ""summarize"" (Value_Spec.Text 512) (Value_Spec.Object ""Text_Result"")) " &
+     "    (Op ""catalog"" Value_Spec.Unit (Value_Spec.Object ""List<Catalog_Entry>"")) " &
+     "    (Op ""adapters"" Value_Spec.Unit (Value_Spec.Object ""List<Adapter_Info>"")) " &
      "    (Op ""classify-urgency"" (Value_Spec.Object ""Email_Sample"") (Value_Spec.Object ""Urgency_Result""))])";
 
 end CCL.IPC.Models_Contract;

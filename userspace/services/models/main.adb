@@ -172,7 +172,9 @@ procedure Main is
       Raw_Prompt    : String;
       Max_New       : Positive;
       Mode_Shielded : Boolean;
-      Out_Line      : out String;
+      Gen_Tokens    : out Natural;
+      Elapsed_Ms    : out Natural;
+      Out_Text      : out String;
       Out_Len       : out Natural)
    is
       Im_Start   : constant Natural := Tok.Find_Exact (State.Ext_Tok, "<|im_start|>");
@@ -185,15 +187,16 @@ procedure Main is
          else Raw_Prompt);
       Prompt_Ids : Tok.Int_Array (0 .. 191);
       P_Count    : Natural := 0;
-      Out_Buf    : String (1 .. 360) := [others => ' '];
       Buf_Len    : Natural := 0;
       Next_Tok   : Natural := 0;
       Pos        : Natural := 0;
       Gen_Count  : Natural := 0;
       T0, T1     : Unsigned_64;
    begin
-      Out_Line := [others => ' '];
-      Out_Len  := 0;
+      Gen_Tokens := 0;
+      Elapsed_Ms := 1;
+      Out_Text   := [others => ' '];
+      Out_Len    := 0;
 
       Tok.Encode (State.Ext_Tok, Prompt_S, Prompt_Ids, P_Count);
       if P_Count = 0 then
@@ -226,9 +229,9 @@ procedure Main is
             Piece : constant String := Tok.Decode_Token (State.Ext_Tok, Next_Tok);
          begin
             for C of Piece loop
-               exit when Buf_Len >= Out_Buf'Last;
+               exit when Buf_Len >= Out_Text'Length;
                Buf_Len := Buf_Len + 1;
-               Out_Buf (Buf_Len) := (if C in ' ' .. '~' then C else ' ');
+               Out_Text (Out_Text'First + Buf_Len - 1) := (if C in ' ' .. '~' then C else ' ');
             end loop;
          end;
          exit when Step = Max_New or else Pos >= State.Ext_Model.Max_Ctx - 1;
@@ -244,18 +247,9 @@ procedure Main is
          TC.Zeroize_Session (State.Ext_Sess);
       end if;
 
-      declare
-         Elapsed : constant Natural := Natural (Unsigned_64'Max (1, T1 - T0));
-         Line    : constant String :=
-           "gen[" & Trim_Img (Gen_Count) & "tok/" & Trim_Img (Elapsed) & "ms" &
-           (if Mode_Shielded then "/zeroized=true" else "") &
-           "]: " & Out_Buf (1 .. Buf_Len);
-         Keep    : constant Natural := Natural'Min (Line'Length, Out_Line'Length);
-      begin
-         Out_Line (Out_Line'First .. Out_Line'First + Keep - 1) :=
-           Line (Line'First .. Line'First + Keep - 1);
-         Out_Len := Keep;
-      end;
+      Gen_Tokens := Gen_Count;
+      Elapsed_Ms := Natural (Unsigned_64'Max (1, T1 - T0));
+      Out_Len    := Buf_Len;
    end Run_Ext_Generate;
 
    --  Generic Constrained_Enum recipe runner for ANY K-way typed enum slot
@@ -535,38 +529,59 @@ procedure Main is
    begin
       case Ordinal is
          when 1 =>
-            --  status () -> Text(256)
+            --  status () -> Model_Status
             declare
-               M : constant B.Broker_Metrics := B.Get_Metrics (State.Broker);
-               Line : constant String :=
-                 "models.svc ready | gguf_verified=" & Trim_Img (State.Artifacts_Ok) &
-                 " | mail.spam_triage=" & Active_Spam_Label (State.all) &
-                 " | pool(hits=" & Trim_Img (M.Pool_Hits) &
-                 " misses=" & Trim_Img (M.Pool_Misses) &
-                 ") zeroizes=" & Trim_Img (M.Zeroize_Count) &
-                 " denials=" & Trim_Img (M.Policy_Denials);
+               M         : constant B.Broker_Metrics := B.Get_Metrics (State.Broker);
+               Spam_Mode : constant Ad.Binding_Mode :=
+                 (if State.Spam_Backend = Spam_Builtin then Ad.Direct_Native else Ad.LLM_Adapted);
+               Ext_Str   : constant String :=
+                 (if State.Ext_Loaded then State.Ext_Name (1 .. State.Ext_Name_Len) else "");
+               Enc_Ok    : Boolean := False;
             begin
-               Reply := CCL.IPC.Wire.Ok_Text_Reply (Line);
+               Codec.Encode_Model_Status
+                 (B              => State.IPC_Bindings,
+                  Ready          => True,
+                  Verified_GGUFs => State.Artifacts_Ok,
+                  Spam_Provider  => Active_Spam_Label (State.all),
+                  Spam_Mode      => Spam_Mode,
+                  Summ_Provider  => Active_Summ_Label (State.all),
+                  Ext_Loaded     => State.Ext_Loaded,
+                  Ext_Model      => Ext_Str,
+                  Pool_Hits      => M.Pool_Hits,
+                  Pool_Misses    => M.Pool_Misses,
+                  Zeroizes       => M.Zeroize_Count,
+                  Denials        => M.Policy_Denials,
+                  Img            => State.Reply_Img,
+                  Ok             => Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img,
+                     CCL.Objects.Identity (State.IPC_Bindings.Model_Status_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Model_Status failed");
+               end if;
             end;
 
          when 2 =>
-            --  list () -> Text(512)
+            --  list () -> List<Model_Info>
             declare
-               Ext_Info : constant String :=
-                 (if State.Ext_Loaded
-                  then " 4) " & State.Ext_Name (1 .. State.Ext_Name_Len) & " [LLM_Adapted, RO]"
-                  else "");
-               Spam_Mode : constant String :=
-                 (if State.Spam_Backend = Spam_Builtin then "Direct_Native" else "LLM_Adapted");
-               Line : constant String :=
-                 "1) ada.linear.spam-f32 [Direct_Native, F32] " &
-                 "2) ada.transformer.spam-q8 [Direct_Native, Q8_0] " &
-                 "3) ada.transformer.spam-q4-shld [Direct_Native, Shielded]" &
-                 Ext_Info &
-                 " | spam=" & Active_Spam_Label (State.all) & "(" & Spam_Mode & ")" &
-                 " summ=" & Active_Summ_Label (State.all) & "(LLM_Adapted)";
+               Ext_Str : constant String :=
+                 (if State.Ext_Loaded then State.Ext_Name (1 .. State.Ext_Name_Len) else "");
+               Ext_MiB : constant Natural :=
+                 (if State.Ext_Loaded then Natural'Max (1, State.Ext_GGUF.Byte_Len / (1024 * 1024))
+                  else 0);
+               Enc_Ok  : Boolean := False;
             begin
-               Reply := CCL.IPC.Wire.Ok_Text_Reply (Line);
+               Codec.Encode_Model_List
+                 (State.IPC_Bindings, State.Ext_Loaded, Ext_Str, Ext_MiB,
+                  State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img,
+                     CCL.Objects.Identity (State.IPC_Bindings.List_Models_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Model_Info> failed");
+               end if;
             end;
 
          when 3 =>
@@ -770,13 +785,28 @@ procedure Main is
             end;
 
          when 6 =>
-            --  load-gguf (Text 128) -> Text(256)
+            --  load-gguf (Text 128) -> Load_Result
             declare
                St        : GGUF_Loader.Load_Status;
                Comp_Ok   : Boolean := False;
                Tok_Ok    : Boolean := False;
+               Enc_Ok    : Boolean := False;
                Name_Copy : constant String := Arg_Text;
                Keep_N    : constant Natural := Natural'Min (Name_Copy'Length, State.Ext_Name'Length);
+
+               procedure Reply_Load_Err (Msg : String) is
+               begin
+                  Codec.Encode_Load_Result
+                    (State.IPC_Bindings, False, Name_Copy, 0, "", 0, 0, 0, "",
+                     False, False, 0, 0, Msg, State.Reply_Img, Enc_Ok);
+                  if Enc_Ok then
+                     Reply := CCL.IPC.Wire.Ok_Object_Reply
+                       (State.Reply_Img,
+                        CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
+                  else
+                     Reply := CCL.IPC.Wire.Invalid_Request_Reply (Msg);
+                  end if;
+               end Reply_Load_Err;
             begin
                if State.Ext_Loaded then
                   TC.Destroy_Session (State.Ext_Sess);
@@ -789,8 +819,7 @@ procedure Main is
                CuBit.Log.Info ("models: loading external GGUF '" & Name_Copy & "'");
                GGUF_Loader.Load_From_FS (Name_Copy, 60_000, State.Ext_GGUF, St);
                if St /= GGUF_Loader.Load_Ok then
-                  Reply := CCL.IPC.Wire.Ok_Text_Reply
-                    ("err: load-gguf failed status=" & GGUF_Loader.Load_Status'Image (St));
+                  Reply_Load_Err ("load-gguf failed: " & GGUF_Loader.Load_Status'Image (St));
                   return;
                end if;
 
@@ -800,8 +829,7 @@ procedure Main is
                begin
                   if Pin_St = Cat.Pin_Mismatch then
                      GGUF_Loader.Release (State.Ext_GGUF);
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply
-                       ("err: catalog sha256 pin mismatch for '" & Name_Copy & "'");
+                     Reply_Load_Err ("catalog sha256 pin mismatch");
                      return;
                   end if;
 
@@ -814,7 +842,7 @@ procedure Main is
                      Ok           => Comp_Ok);
                   if not Comp_Ok then
                      GGUF_Loader.Release (State.Ext_GGUF);
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply ("err: transformer compile failed");
+                     Reply_Load_Err ("transformer compile failed");
                      return;
                   end if;
 
@@ -827,7 +855,7 @@ procedure Main is
                   if not Tok_Ok then
                      TC.Free_Model (State.Ext_Model);
                      GGUF_Loader.Release (State.Ext_GGUF);
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply ("err: BPE tokenizer load failed");
+                     Reply_Load_Err ("BPE tokenizer load failed");
                      return;
                   end if;
 
@@ -842,36 +870,75 @@ procedure Main is
                   State.Artifacts_Ok := State.Artifacts_Ok + 1;
 
                   declare
-                     Arch : constant String :=
-                       State.Ext_GGUF.Parsed.Meta.Arch
-                         (1 .. State.Ext_GGUF.Parsed.Meta.Arch_Len);
-                     Pin_Tag : constant String :=
-                       (if Pin_St = Cat.Pin_Verified then "verified" else "uncataloged");
-                     Msg_Line : constant String :=
-                       "loaded " & State.Ext_Name (1 .. State.Ext_Name_Len) &
-                       " bytes=" & Trim_Img (State.Ext_GGUF.Byte_Len) &
-                       " arch=" & Arch &
-                       " layers=" & Trim_Img (State.Ext_Model.N_Layers) &
-                       " dim=" & Trim_Img (State.Ext_Model.Dim) &
-                       " vocab=" & Trim_Img (State.Ext_Model.Vocab_Size) &
-                       " sha256=" & GGUF_Loader.Digest_Prefix_Hex (State.Ext_GGUF.Digest) &
-                       " pin=" & Pin_Tag &
-                       " ro=true threads=" & Trim_Img (Cubit_MatVec_Pool.Thread_Count) &
-                       " ms=" & Trim_Img (Natural (State.Ext_GGUF.Elapsed_Ms));
+                     Arch   : constant String :=
+                       State.Ext_GGUF.Parsed.Meta.Arch (1 .. State.Ext_GGUF.Parsed.Meta.Arch_Len);
+                     Sha_S  : constant String := GGUF_Loader.Digest_Prefix_Hex (State.Ext_GGUF.Digest);
+                     Pin_Ok : constant Boolean := (Pin_St = Cat.Pin_Verified);
                   begin
-                     CuBit.Log.Info ("models: " & Msg_Line);
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply (Msg_Line);
+                     CuBit.Log.Info
+                       ("models: loaded " & State.Ext_Name (1 .. State.Ext_Name_Len) &
+                        " bytes=" & Trim_Img (State.Ext_GGUF.Byte_Len) &
+                        " sha256=" & Sha_S &
+                        " pin=" & (if Pin_Ok then "verified" else "uncataloged") &
+                        " ro=true threads=" & Trim_Img (Cubit_MatVec_Pool.Thread_Count) &
+                        " ms=" & Trim_Img (Natural (State.Ext_GGUF.Elapsed_Ms)));
+                     Codec.Encode_Load_Result
+                       (B            => State.IPC_Bindings,
+                        Loaded       => True,
+                        Name         => State.Ext_Name (1 .. State.Ext_Name_Len),
+                        Bytes        => State.Ext_GGUF.Byte_Len,
+                        Arch         => Arch,
+                        Layers       => State.Ext_Model.N_Layers,
+                        Dim          => State.Ext_Model.Dim,
+                        Vocab        => State.Ext_Model.Vocab_Size,
+                        Sha256       => Sha_S,
+                        Pin_Verified => Pin_Ok,
+                        Read_Only    => True,
+                        Threads      => Cubit_MatVec_Pool.Thread_Count,
+                        Elapsed_Ms   => Natural (State.Ext_GGUF.Elapsed_Ms),
+                        Detail       => "ok",
+                        Img          => State.Reply_Img,
+                        Ok           => Enc_Ok);
+                     if Enc_Ok then
+                        Reply := CCL.IPC.Wire.Ok_Object_Reply
+                          (State.Reply_Img,
+                           CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
+                     else
+                        Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Load_Result failed");
+                     end if;
                   end;
                end;
             end;
 
          when 7 =>
-            --  generate (Generate_Request) -> Text(512)
+            --  generate (Generate_Request) -> Text_Result
             declare
                Loc        : P.Locality := P.Local_Standard;
                Prompt_Buf : String (1 .. 384);
                Prompt_Len : Natural := 0;
                Valid      : Boolean := False;
+               Enc_Ok     : Boolean := False;
+
+               procedure Reply_Gen
+                 (Ok_B   : Boolean;
+                  Toks   : Natural;
+                  Ms     : Natural;
+                  Zeroed : Boolean;
+                  Txt    : String;
+                  Det    : String)
+               is
+               begin
+                  Codec.Encode_Text_Result
+                    (State.IPC_Bindings, Ok_B, Ad.LLM_Adapted, "direct",
+                     Toks, Ms, Zeroed, Txt, Det, State.Reply_Img, Enc_Ok);
+                  if Enc_Ok then
+                     Reply := CCL.IPC.Wire.Ok_Object_Reply
+                       (State.Reply_Img,
+                        CCL.Objects.Identity (State.IPC_Bindings.Text_Result_Bind));
+                  else
+                     Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Text_Result failed");
+                  end if;
+               end Reply_Gen;
             begin
                Codec.Decode_Generate_Request
                  (State.IPC_Bindings, State.View_Snap, Request.Object_Arg,
@@ -904,12 +971,11 @@ procedure Main is
                              Cloud_Prov, For_Agent_Tool => False);
                      begin
                         if Verd /= P.Admitted then
-                           Reply := CCL.IPC.Wire.Ok_Text_Reply
-                             ("denied cloud provider reason=" & P.Admission_Verdict'Image (Verd));
+                           Reply_Gen (False, 0, 0, False, "", P.Admission_Verdict'Image (Verd));
                            return;
                         end if;
                         if not Startup.Llm.Present then
-                           Reply := CCL.IPC.Wire.Ok_Text_Reply ("cloud_admitted llm_svc=not_running");
+                           Reply_Gen (False, 0, 0, False, "", "llm_svc=not_running");
                            return;
                         end if;
                         declare
@@ -924,12 +990,10 @@ procedure Main is
                               Cost_Ceiling => Caller.Cost_Ceiling,
                               Result       => Ex);
                            if Ex.Status = Llm_Client.Exchange_Ok then
-                              Reply := CCL.IPC.Wire.Ok_Text_Reply
-                                ("cloud[" & Trim_Img (Ex.Output_Tokens) & "tok]: " &
-                                 Ex.Text (1 .. Ex.Text_Len));
+                              Reply_Gen (True, Ex.Output_Tokens, 1, False,
+                                         Ex.Text (1 .. Ex.Text_Len), "cloud.llm-flagship");
                            else
-                              Reply := CCL.IPC.Wire.Ok_Text_Reply
-                                ("cloud_err: " & Ex.Detail (1 .. Ex.Detail_Len));
+                              Reply_Gen (False, 0, 0, False, "", Ex.Detail (1 .. Ex.Detail_Len));
                            end if;
                         end;
                         return;
@@ -937,27 +1001,28 @@ procedure Main is
                   end if;
 
                   if not State.Ext_Loaded then
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply
-                       ("err: no external GGUF loaded (call models.load-gguf first)");
+                     Reply_Gen (False, 0, 0, False, "", "no external GGUF loaded");
                      return;
                   end if;
 
                   declare
-                     Out_Line : String (1 .. 480);
-                     Out_Len  : Natural;
+                     Out_Text : String (1 .. 360);
+                     Out_Len, Toks, Ms : Natural;
+                     Is_Shld  : constant Boolean := (Loc = P.Local_Shielded);
                   begin
                      Run_Ext_Generate
-                       (State.all,
-                        "Answer concisely in one sentence.",
-                        Raw_Prompt, 24, (Loc = P.Local_Shielded), Out_Line, Out_Len);
-                     CuBit.Log.Info ("models: " & Out_Line (1 .. Out_Len));
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply (Out_Line (1 .. Out_Len));
+                       (State.all, "Answer concisely in one sentence.",
+                        Raw_Prompt, 24, Is_Shld, Toks, Ms, Out_Text, Out_Len);
+                     CuBit.Log.Info
+                       ("models: gen[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
+                        Out_Text (1 .. Out_Len));
+                     Reply_Gen (True, Toks, Ms, Is_Shld, Out_Text (1 .. Out_Len), "ok");
                   end;
                end;
             end;
 
          when 8 =>
-            --  summarize (Text 512) -> Text(512) via Model_Adapter recipe
+            --  summarize (Text 512) -> Text_Result via Model_Adapter recipe
             declare
                Caller    : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
                Model_Key : constant String :=
@@ -969,12 +1034,34 @@ procedure Main is
                Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
                Rendered  : String (1 .. Ad.Max_Rendered_Len);
                Rend_Len  : Natural := 0;
+               Enc_Ok    : Boolean := False;
+
+               procedure Reply_Summ
+                 (Ok_B   : Boolean;
+                  Hint_S : String;
+                  Toks   : Natural;
+                  Ms     : Natural;
+                  Zeroed : Boolean;
+                  Txt    : String;
+                  Det    : String)
+               is
+               begin
+                  Codec.Encode_Text_Result
+                    (State.IPC_Bindings, Ok_B, Ad.LLM_Adapted, Hint_S,
+                     Toks, Ms, Zeroed, Txt, Det, State.Reply_Img, Enc_Ok);
+                  if Enc_Ok then
+                     Reply := CCL.IPC.Wire.Ok_Object_Reply
+                       (State.Reply_Img,
+                        CCL.Objects.Identity (State.IPC_Bindings.Text_Result_Bind));
+                  else
+                     Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Text_Result failed");
+                  end if;
+               end Reply_Summ;
             begin
                Ad.Resolve_Adapter
                  (State.Adapters, Cat.Slot_Summarize_Contract, Model_Key, Rec_Found, Rec_Idx);
                if not Rec_Found then
-                  Reply := CCL.IPC.Wire.Ok_Text_Reply
-                    ("err: no Model_Adapter recipe for text-summarizer@1");
+                  Reply_Summ (False, "", 0, 0, False, "", "no Model_Adapter recipe");
                   return;
                end if;
                Fields (1) := Ad.Make_Field ("text", Arg_Text);
@@ -1001,12 +1088,12 @@ procedure Main is
                             (Caller, Rec.Input_Key, Rec.Output_Key, Cloud_Prov, False);
                      begin
                         if Verd /= P.Admitted then
-                           Reply := CCL.IPC.Wire.Ok_Text_Reply
-                             ("denied cloud summarize reason=" & P.Admission_Verdict'Image (Verd));
+                           Reply_Summ (False, Hint_S, 0, 0, False, "",
+                                       P.Admission_Verdict'Image (Verd));
                            return;
                         end if;
                         if not Startup.Llm.Present then
-                           Reply := CCL.IPC.Wire.Ok_Text_Reply ("cloud_admitted llm_svc=not_running");
+                           Reply_Summ (False, Hint_S, 0, 0, False, "", "llm_svc=not_running");
                            return;
                         end if;
                         declare
@@ -1021,12 +1108,11 @@ procedure Main is
                               Cost_Ceiling => Caller.Cost_Ceiling,
                               Result       => Ex);
                            if Ex.Status = Llm_Client.Exchange_Ok then
-                              Reply := CCL.IPC.Wire.Ok_Text_Reply
-                                ("mode=LLM_Adapted|adapter=" & Hint_S & "|cloud: " &
-                                 Ex.Text (1 .. Ex.Text_Len));
+                              Reply_Summ (True, Hint_S, Ex.Output_Tokens, 1, False,
+                                          Ex.Text (1 .. Ex.Text_Len), "cloud.llm-flagship");
                            else
-                              Reply := CCL.IPC.Wire.Ok_Text_Reply
-                                ("cloud_err: " & Ex.Detail (1 .. Ex.Detail_Len));
+                              Reply_Summ (False, Hint_S, 0, 0, False, "",
+                                          Ex.Detail (1 .. Ex.Detail_Len));
                            end if;
                         end;
                         return;
@@ -1034,31 +1120,55 @@ procedure Main is
                   end if;
 
                   if not State.Ext_Loaded then
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply
-                       ("err: no external GGUF loaded (call models.load-gguf first)");
+                     Reply_Summ (False, Hint_S, 0, 0, False, "", "no external GGUF loaded");
                      return;
                   end if;
                   declare
-                     Out_Line : String (1 .. 480);
-                     Out_Len  : Natural;
+                     Out_Text : String (1 .. 360);
+                     Out_Len, Toks, Ms : Natural;
+                     Is_Shld  : constant Boolean := (State.Summ_Backend = Text_Ext_GGUF_Shielded);
                   begin
                      Run_Ext_Generate
                        (State.all, Sys_S, Rendered (1 .. Rend_Len), Rec.Max_Output_Tokens,
-                        (State.Summ_Backend = Text_Ext_GGUF_Shielded), Out_Line, Out_Len);
-                     CuBit.Log.Info ("models: adapted " & Out_Line (1 .. Out_Len));
-                     Reply := CCL.IPC.Wire.Ok_Text_Reply
-                       ("mode=LLM_Adapted|adapter=" & Hint_S & "|" & Out_Line (1 .. Out_Len));
+                        Is_Shld, Toks, Ms, Out_Text, Out_Len);
+                     CuBit.Log.Info
+                       ("models: summary[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
+                        Out_Text (1 .. Out_Len));
+                     Reply_Summ (True, Hint_S, Toks, Ms, Is_Shld, Out_Text (1 .. Out_Len), "ok");
                   end;
                end;
             end;
 
          when 9 =>
-            --  catalog () -> Text(512)
-            Reply := CCL.IPC.Wire.Ok_Text_Reply (Cat.Catalog_Summary);
+            --  catalog () -> List<Catalog_Entry>
+            declare
+               Enc_Ok : Boolean := False;
+            begin
+               Codec.Encode_Catalog_List (State.IPC_Bindings, State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img,
+                     CCL.Objects.Identity (State.IPC_Bindings.List_Catalog_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Catalog_Entry> failed");
+               end if;
+            end;
 
          when 10 =>
-            --  adapters () -> Text(512)
-            Reply := CCL.IPC.Wire.Ok_Text_Reply (Ad.Registry_Summary (State.Adapters));
+            --  adapters () -> List<Adapter_Info>
+            declare
+               Enc_Ok : Boolean := False;
+            begin
+               Codec.Encode_Adapter_List
+                 (State.IPC_Bindings, State.Adapters, State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img,
+                     CCL.Objects.Identity (State.IPC_Bindings.List_Adapters_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Adapter_Info> failed");
+               end if;
+            end;
 
          when 11 =>
             --  classify-urgency (Email_Sample) -> Urgency_Result
@@ -1307,20 +1417,20 @@ begin
      (CCL_Srv.all, MC.MODELS_ROLE_BADGE, CCL.IPC.Standard,
       MC.MODELS_DESCRIPTOR, Role_Id, Added);
    if Added then
-      --  1: status () -> Text(256)
+      --  1: status () -> Model_Status
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
-          Result_Binding => <>), Op_Ord, Added);
-      --  2: list () -> Text(512)
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Model_Status_Bind), Op_Ord, Added);
+      --  2: list () -> List<Model_Info>
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
-          Result_Binding => <>), Op_Ord, Added);
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.List_Models_Bind), Op_Ord, Added);
       --  3: bind (Slot_Binding) -> Bind_Result
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
@@ -1335,48 +1445,48 @@ begin
           Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Email_Sample_Bind,
           Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
           Result_Binding => Svc.IPC_Bindings.Spam_Result_Bind), Op_Ord, Added);
-      --  5: policy-probe (Policy_Probe_Request) -> Admission_Verdict
+      --  5: policy-probe (Policy_Probe_Request) -> Admission
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
           Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Policy_Probe_Bind,
           Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
           Result_Binding => Svc.IPC_Bindings.Admission_Verd_Bind), Op_Ord, Added);
-      --  6: load-gguf (Text 128) -> Text(256)
+      --  6: load-gguf (Text 128) -> Load_Result
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
           Arg_Text_Limit => 128, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 256,
-          Result_Binding => <>), Op_Ord, Added);
-      --  7: generate (Generate_Request) -> Text(512)
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Load_Result_Bind), Op_Ord, Added);
+      --  7: generate (Generate_Request) -> Text_Result
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
           Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Generate_Req_Bind,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
-          Result_Binding => <>), Op_Ord, Added);
-      --  8: summarize (Text 512) -> Text(512)
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Text_Result_Bind), Op_Ord, Added);
+      --  8: summarize (Text 512) -> Text_Result
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
           Arg_Text_Limit => 512, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
-          Result_Binding => <>), Op_Ord, Added);
-      --  9: catalog () -> Text(512)
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Text_Result_Bind), Op_Ord, Added);
+      --  9: catalog () -> List<Catalog_Entry>
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
-          Result_Binding => <>), Op_Ord, Added);
-      --  10: adapters () -> Text(512)
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.List_Catalog_Bind), Op_Ord, Added);
+      --  10: adapters () -> List<Adapter_Info>
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Text_Payload, Result_Text_Limit => 512,
-          Result_Binding => <>), Op_Ord, Added);
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.List_Adapters_Bind), Op_Ord, Added);
       --  11: classify-urgency (Email_Sample) -> Urgency_Result
       CCL.IPC.Server.Add_Operation
         (CCL_Srv.all, Role_Id,

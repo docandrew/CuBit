@@ -912,16 +912,14 @@ package body IPC_Tests is
                Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid
                       and then Mod_Ep.Valid
                       and then Mod_Ep.Op_Total = 11
+                      and then (for all K in CCL.IPC.Op_Ordinal range 1 .. 11 =>
+                                  Mod_Ep.Operations (K).Result_Kind = CCL.IPC.Wire.Object_Payload)
                       and then Mod_Ep.Operations (3).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (3).Result_Kind = CCL.IPC.Wire.Object_Payload
                       and then Mod_Ep.Operations (4).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (4).Result_Kind = CCL.IPC.Wire.Object_Payload
                       and then Mod_Ep.Operations (5).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (5).Result_Kind = CCL.IPC.Wire.Object_Payload
                       and then Mod_Ep.Operations (7).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (11).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (11).Result_Kind = CCL.IPC.Wire.Object_Payload,
-                      "strongly-typed Models_Contract MODELS_DESCRIPTOR parses with Object_Payload ops");
+                      and then Mod_Ep.Operations (11).Arg_Kind = CCL.IPC.Wire.Object_Payload,
+                      "100% strongly-typed Models_Contract: all 11 ops return Object_Payload");
             end;
          end;
 

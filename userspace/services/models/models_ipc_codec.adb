@@ -15,18 +15,20 @@ package body Models_IPC_Codec is
    use type CCL.Objects.Build_Result;
    use type CCL.Objects.Schema_Key;
    use type CCL.Types.Type_Reference;
+   use type Models.Adapter.Projection_Kind;
+   use type Models.Policy.Output_Channel;
 
-   procedure Bind_Named
-     (Types   : CCL.Types.Registry;
-      Name    : String;
+   procedure Bind_Spec
+     (Types   : in out CCL.Types.Registry;
+      Spec    : String;
       Binding : out CCL.Objects.Binding;
       Ok      : out Boolean)
    is
-      Ref : constant CCL.Types.Type_Reference :=
-        CCL.Interface_Sources.Named_Type (Types, Name);
+      Ref : CCL.Types.Type_Reference;
       Key : CCL.Objects.Schema_Key;
    begin
       Ok := False;
+      CCL.IPC.Descriptors.Resolve_Type_Spec (Types, Spec, Ref);
       if Ref = CCL.Types.Invalid_Type then
          return;
       end if;
@@ -35,7 +37,7 @@ package body Models_IPC_Codec is
          return;
       end if;
       CCL.Objects.Bind (Types, Ref, Key, Binding, Ok);
-   end Bind_Named;
+   end Bind_Spec;
 
    procedure Init_Bindings (B : out Type_Bindings; Ok : out Boolean) is
       Types : CCL.Types.Registry;
@@ -50,21 +52,33 @@ package body Models_IPC_Codec is
          return;
       end if;
 
-      Bind_Named (Types, "Email_Sample", B.Email_Sample_Bind, Step);
+      Bind_Spec (Types, "Email_Sample", B.Email_Sample_Bind, Step);
       if not Step then return; end if;
-      Bind_Named (Types, "Spam_Result", B.Spam_Result_Bind, Step);
+      Bind_Spec (Types, "Spam_Result", B.Spam_Result_Bind, Step);
       if not Step then return; end if;
-      Bind_Named (Types, "Urgency_Result", B.Urgency_Result_Bind, Step);
+      Bind_Spec (Types, "Urgency_Result", B.Urgency_Result_Bind, Step);
       if not Step then return; end if;
-      Bind_Named (Types, "Slot_Binding", B.Slot_Binding_Bind, Step);
+      Bind_Spec (Types, "Slot_Binding", B.Slot_Binding_Bind, Step);
       if not Step then return; end if;
-      Bind_Named (Types, "Bind_Result", B.Bind_Result_Bind, Step);
+      Bind_Spec (Types, "Bind_Result", B.Bind_Result_Bind, Step);
       if not Step then return; end if;
-      Bind_Named (Types, "Generate_Request", B.Generate_Req_Bind, Step);
+      Bind_Spec (Types, "Generate_Request", B.Generate_Req_Bind, Step);
       if not Step then return; end if;
-      Bind_Named (Types, "Policy_Probe_Request", B.Policy_Probe_Bind, Step);
+      Bind_Spec (Types, "Policy_Probe_Request", B.Policy_Probe_Bind, Step);
       if not Step then return; end if;
-      Bind_Named (Types, "Admission", B.Admission_Verd_Bind, Step);
+      Bind_Spec (Types, "Admission", B.Admission_Verd_Bind, Step);
+      if not Step then return; end if;
+      Bind_Spec (Types, "Model_Status", B.Model_Status_Bind, Step);
+      if not Step then return; end if;
+      Bind_Spec (Types, "List<Model_Info>", B.List_Models_Bind, Step);
+      if not Step then return; end if;
+      Bind_Spec (Types, "List<Catalog_Entry>", B.List_Catalog_Bind, Step);
+      if not Step then return; end if;
+      Bind_Spec (Types, "List<Adapter_Info>", B.List_Adapters_Bind, Step);
+      if not Step then return; end if;
+      Bind_Spec (Types, "Load_Result", B.Load_Result_Bind, Step);
+      if not Step then return; end if;
+      Bind_Spec (Types, "Text_Result", B.Text_Result_Bind, Step);
       if not Step then return; end if;
 
       B.Ready := True;
@@ -336,6 +350,35 @@ package body Models_IPC_Codec is
       end if;
    end Append_Bool;
 
+   procedure Append_Prod
+     (Img    : in out CCL.Objects.Image;
+      Fields : CCL.Types.Component_Count;
+      Step   : in out CCL.Objects.Build_Result)
+   is
+   begin
+      if Step = CCL.Objects.Added then
+         CCL.Objects.Append (Img, CCL.Objects.Product_Cell (Fields), Step);
+      end if;
+   end Append_Prod;
+
+   procedure Append_Mode
+     (Img  : in out CCL.Objects.Image;
+      Mode : Models.Adapter.Binding_Mode;
+      Step : in out CCL.Objects.Build_Result)
+   is
+   begin
+      Append_Enum (Img, CCL.Types.Component_Index (Models.Adapter.Binding_Mode'Pos (Mode) + 1), Step);
+   end Append_Mode;
+
+   procedure Append_Locality
+     (Img  : in out CCL.Objects.Image;
+      Loc  : Models.Policy.Locality;
+      Step : in out CCL.Objects.Build_Result)
+   is
+   begin
+      Append_Enum (Img, CCL.Types.Component_Index (Models.Policy.Locality'Pos (Loc) + 1), Step);
+   end Append_Locality;
+
    procedure Encode_Spam_Result
      (B           : Type_Bindings;
       Verdict     : Models.Spam_Verdict;
@@ -354,10 +397,10 @@ package body Models_IPC_Codec is
       Step : CCL.Objects.Build_Result := CCL.Objects.Added;
    begin
       Img := CCL.Objects.Empty (B.Spam_Result_Bind);
-      CCL.Objects.Append (Img, CCL.Objects.Product_Cell (10), Step);
+      Append_Prod (Img, 10, Step);
       Append_Enum (Img, CCL.Types.Component_Index (Models.Spam_Verdict'Pos (Verdict) + 1), Step);
       Append_Int (Img, Confidence, Step);
-      Append_Enum (Img, CCL.Types.Component_Index (Models.Adapter.Binding_Mode'Pos (Mode) + 1), Step);
+      Append_Mode (Img, Mode, Step);
       Append_Str (Img, Provider, Step);
       Append_Str (Img, Adapter, Step);
       Append_Int (Img, Rows_Scored, Step);
@@ -388,10 +431,10 @@ package body Models_IPC_Codec is
         (if Urgency_Idx in 1 .. 3 then CCL.Types.Component_Index (Urgency_Idx) else 2);
    begin
       Img := CCL.Objects.Empty (B.Urgency_Result_Bind);
-      CCL.Objects.Append (Img, CCL.Objects.Product_Cell (10), Step);
+      Append_Prod (Img, 10, Step);
       Append_Enum (Img, Clamped, Step);
       Append_Int (Img, Confidence, Step);
-      Append_Enum (Img, CCL.Types.Component_Index (Models.Adapter.Binding_Mode'Pos (Mode) + 1), Step);
+      Append_Mode (Img, Mode, Step);
       Append_Str (Img, Provider, Step);
       Append_Str (Img, Adapter, Step);
       Append_Int (Img, Rows_Scored, Step);
@@ -416,12 +459,12 @@ package body Models_IPC_Codec is
       Step : CCL.Objects.Build_Result := CCL.Objects.Added;
    begin
       Img := CCL.Objects.Empty (B.Bind_Result_Bind);
-      CCL.Objects.Append (Img, CCL.Objects.Product_Cell (6), Step);
+      Append_Prod (Img, 6, Step);
       Append_Bool (Img, Bound, Step);
       Append_Bool (Img, Persisted, Step);
       Append_Str (Img, Slot, Step);
       Append_Str (Img, Provider, Step);
-      Append_Enum (Img, CCL.Types.Component_Index (Models.Adapter.Binding_Mode'Pos (Mode) + 1), Step);
+      Append_Mode (Img, Mode, Step);
       Append_Str (Img, Detail, Step);
       Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Bind_Result_Bind);
    end Encode_Bind_Result;
@@ -438,5 +481,218 @@ package body Models_IPC_Codec is
       Append_Enum (Img, CCL.Types.Component_Index (Models.Policy.Admission_Verdict'Pos (Verdict) + 1), Step);
       Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Admission_Verd_Bind);
    end Encode_Admission_Verdict;
+
+   procedure Encode_Model_Status
+     (B              : Type_Bindings;
+      Ready          : Boolean;
+      Verified_GGUFs : Natural;
+      Spam_Provider  : String;
+      Spam_Mode      : Models.Adapter.Binding_Mode;
+      Summ_Provider  : String;
+      Ext_Loaded     : Boolean;
+      Ext_Model      : String;
+      Pool_Hits      : Natural;
+      Pool_Misses    : Natural;
+      Zeroizes       : Natural;
+      Denials        : Natural;
+      Img            : out CCL.Objects.Image;
+      Ok             : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Img := CCL.Objects.Empty (B.Model_Status_Bind);
+      Append_Prod (Img, 11, Step);
+      Append_Bool (Img, Ready, Step);
+      Append_Int (Img, Verified_GGUFs, Step);
+      Append_Str (Img, Spam_Provider, Step);
+      Append_Mode (Img, Spam_Mode, Step);
+      Append_Str (Img, Summ_Provider, Step);
+      Append_Bool (Img, Ext_Loaded, Step);
+      Append_Str (Img, Ext_Model, Step);
+      Append_Int (Img, Pool_Hits, Step);
+      Append_Int (Img, Pool_Misses, Step);
+      Append_Int (Img, Zeroizes, Step);
+      Append_Int (Img, Denials, Step);
+      Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Model_Status_Bind);
+   end Encode_Model_Status;
+
+   procedure Encode_Model_List
+     (B          : Type_Bindings;
+      Ext_Loaded : Boolean;
+      Ext_Name   : String;
+      Ext_MiB    : Natural;
+      Img        : out CCL.Objects.Image;
+      Ok         : out Boolean)
+   is
+      Step  : CCL.Objects.Build_Result := CCL.Objects.Added;
+      Count : constant Natural := (if Ext_Loaded then 4 else 3);
+
+      procedure Emit_Item
+        (Name      : String;
+         Mode      : Models.Adapter.Binding_Mode;
+         Loc       : Models.Policy.Locality;
+         Quant     : String;
+         Ram_MiB   : Natural;
+         Read_Only : Boolean)
+      is
+      begin
+         Append_Prod (Img, 6, Step);
+         Append_Str (Img, Name, Step);
+         Append_Mode (Img, Mode, Step);
+         Append_Locality (Img, Loc, Step);
+         Append_Str (Img, Quant, Step);
+         Append_Int (Img, Ram_MiB, Step);
+         Append_Bool (Img, Read_Only, Step);
+      end Emit_Item;
+   begin
+      Img := CCL.Objects.Empty (B.List_Models_Bind);
+      CCL.Objects.Append (Img, CCL.Objects.Sequence_Cell (Count), Step);
+      Emit_Item ("ada.linear.spam-f32", Models.Adapter.Direct_Native,
+                 Models.Policy.Local_Standard, "F32", 1, True);
+      Emit_Item ("ada.transformer.spam-q8", Models.Adapter.Direct_Native,
+                 Models.Policy.Local_Standard, "Q8_0", 4, True);
+      Emit_Item ("ada.transformer.spam-q4-shld", Models.Adapter.Direct_Native,
+                 Models.Policy.Local_Shielded, "Q4_0", 2, True);
+      if Ext_Loaded then
+         Emit_Item (Ext_Name, Models.Adapter.LLM_Adapted,
+                    Models.Policy.Local_Standard, "GGUF", Ext_MiB, True);
+      end if;
+      Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.List_Models_Bind);
+   end Encode_Model_List;
+
+   procedure Encode_Catalog_List
+     (B   : Type_Bindings;
+      Img : out CCL.Objects.Image;
+      Ok  : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+
+      procedure Emit_Entry
+        (Id       : String;
+         Mode     : Models.Adapter.Binding_Mode;
+         Loc      : Models.Policy.Locality;
+         Quant    : String;
+         Size_MiB : Natural;
+         Ram_MiB  : Natural;
+         Pin      : String)
+      is
+      begin
+         Append_Prod (Img, 7, Step);
+         Append_Str (Img, Id, Step);
+         Append_Mode (Img, Mode, Step);
+         Append_Locality (Img, Loc, Step);
+         Append_Str (Img, Quant, Step);
+         Append_Int (Img, Size_MiB, Step);
+         Append_Int (Img, Ram_MiB, Step);
+         Append_Str (Img, Pin, Step);
+      end Emit_Entry;
+   begin
+      Img := CCL.Objects.Empty (B.List_Catalog_Bind);
+      CCL.Objects.Append (Img, CCL.Objects.Sequence_Cell (6), Step);
+      Emit_Entry ("ada.linear.spam-f32", Models.Adapter.Direct_Native,
+                  Models.Policy.Local_Standard, "F32", 1, 1, "builtin");
+      Emit_Entry ("ada.transformer.spam-q8", Models.Adapter.Direct_Native,
+                  Models.Policy.Local_Standard, "Q8_0", 1, 4, "builtin");
+      Emit_Entry ("ada.transformer.spam-q4-shld", Models.Adapter.Direct_Native,
+                  Models.Policy.Local_Shielded, "Q4_0", 1, 2, "builtin");
+      Emit_Entry ("smollm2-135m-q8_0.gguf", Models.Adapter.LLM_Adapted,
+                  Models.Policy.Local_Standard, "Q8_0", 138, 320, "5a1395716f791374");
+      Emit_Entry ("qwen2.5-1.5b-instruct-q4_k_m.gguf", Models.Adapter.LLM_Adapted,
+                  Models.Policy.Local_Standard, "Q4_K_M", 1066, 1536, "6a1a2eb6d15622bf");
+      Emit_Entry ("cloud.llm-flagship", Models.Adapter.LLM_Adapted,
+                  Models.Policy.Remote_Cloud, "Cloud", 0, 0, "llm.svc");
+      Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.List_Catalog_Bind);
+   end Encode_Catalog_List;
+
+   procedure Encode_Adapter_List
+     (B   : Type_Bindings;
+      Reg : Models.Adapter.Adapter_Registry;
+      Img : out CCL.Objects.Image;
+      Ok  : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Img := CCL.Objects.Empty (B.List_Adapters_Bind);
+      CCL.Objects.Append (Img, CCL.Objects.Sequence_Cell (Reg.Count), Step);
+      for I in 1 .. Reg.Count loop
+         declare
+            R : Models.Adapter.Adapter_Recipe renames Reg.Items (I);
+         begin
+            Append_Prod (Img, 5, Step);
+            Append_Str (Img, R.Interface_Name (1 .. R.Interface_Len), Step);
+            Append_Str (Img, R.Model_Hint (1 .. R.Model_Hint_Len), Step);
+            Append_Bool (Img, R.Projection = Models.Adapter.Proj_Constrained_Enum, Step);
+            Append_Int (Img, R.Variant_Count, Step);
+            Append_Bool (Img, R.Channel = Models.Policy.Closed_Narrow, Step);
+         end;
+      end loop;
+      Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.List_Adapters_Bind);
+   end Encode_Adapter_List;
+
+   procedure Encode_Load_Result
+     (B            : Type_Bindings;
+      Loaded       : Boolean;
+      Name         : String;
+      Bytes        : Natural;
+      Arch         : String;
+      Layers       : Natural;
+      Dim          : Natural;
+      Vocab        : Natural;
+      Sha256       : String;
+      Pin_Verified : Boolean;
+      Read_Only    : Boolean;
+      Threads      : Natural;
+      Elapsed_Ms   : Natural;
+      Detail       : String;
+      Img          : out CCL.Objects.Image;
+      Ok           : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Img := CCL.Objects.Empty (B.Load_Result_Bind);
+      Append_Prod (Img, 13, Step);
+      Append_Bool (Img, Loaded, Step);
+      Append_Str (Img, Name, Step);
+      Append_Int (Img, Bytes, Step);
+      Append_Str (Img, Arch, Step);
+      Append_Int (Img, Layers, Step);
+      Append_Int (Img, Dim, Step);
+      Append_Int (Img, Vocab, Step);
+      Append_Str (Img, Sha256, Step);
+      Append_Bool (Img, Pin_Verified, Step);
+      Append_Bool (Img, Read_Only, Step);
+      Append_Int (Img, Threads, Step);
+      Append_Int (Img, Elapsed_Ms, Step);
+      Append_Str (Img, Detail, Step);
+      Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Load_Result_Bind);
+   end Encode_Load_Result;
+
+   procedure Encode_Text_Result
+     (B          : Type_Bindings;
+      Succeeded  : Boolean;
+      Mode       : Models.Adapter.Binding_Mode;
+      Adapter    : String;
+      Tokens     : Natural;
+      Elapsed_Ms : Natural;
+      Zeroized   : Boolean;
+      Text       : String;
+      Detail     : String;
+      Img        : out CCL.Objects.Image;
+      Ok         : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Img := CCL.Objects.Empty (B.Text_Result_Bind);
+      Append_Prod (Img, 8, Step);
+      Append_Bool (Img, Succeeded, Step);
+      Append_Mode (Img, Mode, Step);
+      Append_Str (Img, Adapter, Step);
+      Append_Int (Img, Tokens, Step);
+      Append_Int (Img, Elapsed_Ms, Step);
+      Append_Bool (Img, Zeroized, Step);
+      Append_Str (Img, Text, Step);
+      Append_Str (Img, Detail, Step);
+      Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Text_Result_Bind);
+   end Encode_Text_Result;
 
 end Models_IPC_Codec;
