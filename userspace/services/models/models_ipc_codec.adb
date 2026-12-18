@@ -47,7 +47,7 @@ package body Models_IPC_Codec is
       Ok      := False;
 
       CCL.Interface_Sources.Declare_Types
-        (CCL.IPC.Models_Contract.MODELS_TYPES, Types, Step);
+        (CCL.IPC.Models_Contract.ALL_TYPES, Types, Step);
       if not Step then
          return;
       end if;
@@ -75,6 +75,10 @@ package body Models_IPC_Codec is
       Bind_Spec (Types, "List<Catalog_Entry>", B.List_Catalog_Bind, Step);
       if not Step then return; end if;
       Bind_Spec (Types, "List<Adapter_Info>", B.List_Adapters_Bind, Step);
+      if not Step then return; end if;
+      Bind_Spec (Types, "List<Active_Binding>", B.List_Bindings_Bind, Step);
+      if not Step then return; end if;
+      Bind_Spec (Types, "Open_Result", B.Open_Result_Bind, Step);
       if not Step then return; end if;
       Bind_Spec (Types, "Load_Result", B.Load_Result_Bind, Step);
       if not Step then return; end if;
@@ -628,6 +632,71 @@ package body Models_IPC_Codec is
       end loop;
       Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.List_Adapters_Bind);
    end Encode_Adapter_List;
+
+   procedure Encode_Bindings_List
+     (B               : Type_Bindings;
+      Spam_Provider   : String;
+      Spam_Mode       : Models.Adapter.Binding_Mode;
+      Spam_Loc        : Models.Policy.Locality;
+      Spam_Persisted  : Boolean;
+      Urg_Provider    : String;
+      Summ_Provider   : String;
+      Summ_Loc        : Models.Policy.Locality;
+      Summ_Persisted  : Boolean;
+      Gen_Provider    : String;
+      Img             : out CCL.Objects.Image;
+      Ok              : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+
+      procedure Emit_Row
+        (Iface : String;
+         Prov  : String;
+         Mode  : Models.Adapter.Binding_Mode;
+         Loc   : Models.Policy.Locality;
+         Pers  : Boolean)
+      is
+      begin
+         Append_Prod (Img, 5, Step);
+         Append_Str (Img, Iface, Step);
+         Append_Str (Img, Prov, Step);
+         Append_Mode (Img, Mode, Step);
+         Append_Locality (Img, Loc, Step);
+         Append_Bool (Img, Pers, Step);
+      end Emit_Row;
+   begin
+      Img := CCL.Objects.Empty (B.List_Bindings_Bind);
+      CCL.Objects.Append (Img, CCL.Objects.Sequence_Cell (4), Step);
+      Emit_Row ("com.cubit-os.model.email-spam-classifier@1",
+                Spam_Provider, Spam_Mode, Spam_Loc, Spam_Persisted);
+      Emit_Row ("com.cubit-os.model.email-urgency@1",
+                Urg_Provider, Models.Adapter.LLM_Adapted, Models.Policy.Local_Standard, False);
+      Emit_Row ("com.cubit-os.model.text-summarizer@1",
+                Summ_Provider, Models.Adapter.LLM_Adapted, Summ_Loc, Summ_Persisted);
+      Emit_Row ("com.cubit-os.model.generate@1",
+                Gen_Provider, Models.Adapter.LLM_Adapted, Models.Policy.Local_Standard, False);
+      Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.List_Bindings_Bind);
+   end Encode_Bindings_List;
+
+   procedure Encode_Open_Result
+     (B      : Type_Bindings;
+      Opened : Boolean;
+      Alias  : String;
+      Iface  : String;
+      Detail : String;
+      Img    : out CCL.Objects.Image;
+      Ok     : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Img := CCL.Objects.Empty (B.Open_Result_Bind);
+      Append_Prod (Img, 4, Step);
+      Append_Bool (Img, Opened, Step);
+      Append_Str (Img, Alias, Step);
+      Append_Str (Img, Iface, Step);
+      Append_Str (Img, Detail, Step);
+      Ok := Step = CCL.Objects.Added and then CCL.Objects.Validate (Img, B.Open_Result_Bind);
+   end Encode_Open_Result;
 
    procedure Encode_Load_Result
      (B            : Type_Bindings;

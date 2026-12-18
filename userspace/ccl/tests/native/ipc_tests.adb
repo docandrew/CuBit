@@ -904,22 +904,39 @@ package body IPC_Tests is
             Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid and then Pub_Ep.Valid,
                    "live PUBLISHER_DESCRIPTOR parses and coexists with static logs.*");
             declare
-               Mod_Ep : CCL.IPC.Descriptors.Parsed_Endpoint;
+               Mod_Ep, Spam_Ep, Urg_Ep, Summ_Ep, Gen_Ep : CCL.IPC.Descriptors.Parsed_Endpoint;
                use type CCL.IPC.Wire.Payload_Kind;
             begin
                CCL.IPC.Descriptors.Parse_And_Publish
                  (CCL.IPC.Models_Contract.MODELS_DESCRIPTOR, Live_Cat, Mod_Ep, P_Stat);
                Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid
                       and then Mod_Ep.Valid
-                      and then Mod_Ep.Op_Total = 11
-                      and then (for all K in CCL.IPC.Op_Ordinal range 1 .. 11 =>
-                                  Mod_Ep.Operations (K).Result_Kind = CCL.IPC.Wire.Object_Payload)
-                      and then Mod_Ep.Operations (3).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (4).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (5).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (7).Arg_Kind = CCL.IPC.Wire.Object_Payload
-                      and then Mod_Ep.Operations (11).Arg_Kind = CCL.IPC.Wire.Object_Payload,
-                      "100% strongly-typed Models_Contract: all 11 ops return Object_Payload");
+                      and then Mod_Ep.Op_Total = 9
+                      and then (for all K in CCL.IPC.Op_Ordinal range 1 .. 9 =>
+                                  Mod_Ep.Operations (K).Result_Kind = CCL.IPC.Wire.Object_Payload),
+                      "Models_Contract Role 0 (control plane) parses with 9 Object_Payload ops");
+               CCL.IPC.Descriptors.Parse_And_Publish
+                 (CCL.IPC.Models_Contract.SPAM_DESCRIPTOR, Live_Cat, Spam_Ep, P_Stat);
+               Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid
+                      and then Spam_Ep.Valid and then Spam_Ep.Op_Total = 1
+                      and then Spam_Ep.Operations (1).Arg_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Spam_Ep.Operations (1).Result_Kind = CCL.IPC.Wire.Object_Payload,
+                      "Models_Contract Role 1 (email-spam-classifier) parses and coexists");
+               CCL.IPC.Descriptors.Parse_And_Publish
+                 (CCL.IPC.Models_Contract.URGENCY_DESCRIPTOR, Live_Cat, Urg_Ep, P_Stat);
+               Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid
+                      and then Urg_Ep.Valid and then Urg_Ep.Op_Total = 1,
+                      "Models_Contract Role 2 (email-urgency) parses and coexists");
+               CCL.IPC.Descriptors.Parse_And_Publish
+                 (CCL.IPC.Models_Contract.SUMMARIZE_DESCRIPTOR, Live_Cat, Summ_Ep, P_Stat);
+               Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid
+                      and then Summ_Ep.Valid and then Summ_Ep.Op_Total = 1,
+                      "Models_Contract Role 3 (text-summarizer) parses and coexists");
+               CCL.IPC.Descriptors.Parse_And_Publish
+                 (CCL.IPC.Models_Contract.GENERATE_DESCRIPTOR, Live_Cat, Gen_Ep, P_Stat);
+               Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid
+                      and then Gen_Ep.Valid and then Gen_Ep.Op_Total = 1,
+                      "Models_Contract Role 4 (generate) parses and coexists");
             end;
          end;
 

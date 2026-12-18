@@ -2,6 +2,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Failures;
 with CuBit.Handles;
+with CuBit.Handles.IPC;
 with CuBit.Handles.Services;
 with CuBit.Launching;
 with CuBit.Memory_Loans;
@@ -11,6 +12,7 @@ with CuBit.Process_IDs;
 with CuBit.Protocols;
 with CuBit.Protocols.Stream_Connections;
 with CCL.Interfaces.Processes;
+with CCL.IPC.Models_Contract;
 with CCL.IPC.Patchbay;
 with CCL.IPC.Wire;
 with CCL.Objects;
@@ -20,10 +22,13 @@ with VST_Introducer;
 
 package body CCL_IPC_Bindings is
    package Proc_Iface renames CCL.Interfaces.Processes;
+   package MC         renames CCL.IPC.Models_Contract;
    use type CCL.Catalog.Catalog_Error;
    use type CCL.Catalog.Grant_Result;
+   use type CCL.Host_Values.Value_Kind;
    use type CCL.IPC.Client.Attach_Status;
    use type CCL.IPC.Wire.Reply_Status;
+   use type CuBit.Handles.IPC.Carried_Kind;
 
    CALL_TIMEOUT_MS : constant Unsigned_64 := 5_000;
 
@@ -43,6 +48,20 @@ package body CCL_IPC_Bindings is
    end record;
 
    Spawned_List      : array (Start_Index) of Spawned_Child := [others => <>];
+
+   MAX_MODEL_IFACES : constant := 6;
+   subtype Model_Iface_Index is Natural range 1 .. MAX_MODEL_IFACES;
+
+   type Opened_Model_Iface is record
+      Active    : Boolean := False;
+      Id        : Unsigned_64 := 0;
+      Alias     : String (1 .. 32) := [others => ' '];
+      Alias_Len : Natural range 0 .. 32 := 0;
+      EP        : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+      Describe  : CCL.IPC.Wire.Reply_Envelope;
+   end record;
+
+   Model_Ifaces      : array (Model_Iface_Index) of Opened_Model_Iface := [others => <>];
    Pending_Refresh   : Boolean := False;
    Next_Splice_Gen   : Unsigned_64 := 1;
    Proc_Contracts    : Proc_Iface.Contracts;
@@ -368,6 +387,23 @@ package body CCL_IPC_Bindings is
                Override_Name => Spawned_List (I).Name (1 .. Spawned_List (I).Name_Len));
             if Status = CCL.IPC.Client.Attached then
                Endpoints (Slot) := Spawned_List (I).EP;
+            end if;
+         end if;
+      end loop;
+
+      --  Re-attach all dynamically opened scoped model interface handles.
+      for I in Model_Iface_Index loop
+         if Model_Ifaces (I).Active and then CuBit.Handles.Valid (Model_Ifaces (I).EP) then
+            CCL.IPC.Client.Attach_From_Describe
+              (Registry,
+               Model_Ifaces (I).Describe,
+               Catalog,
+               Grants,
+               Slot,
+               Status,
+               Override_Name => Model_Ifaces (I).Alias (1 .. Model_Ifaces (I).Alias_Len));
+            if Status = CCL.IPC.Client.Attached then
+               Endpoints (Slot) := Model_Ifaces (I).EP;
             end if;
          end if;
       end loop;
@@ -720,6 +756,84 @@ package body CCL_IPC_Bindings is
       end if;
    end Handle_Process_Attached;
 
+   procedure Attach_Model_Interface
+     (Models_EP : CuBit.Handles.Endpoint;
+      Name      : String)
+   is
+      Id       : constant Unsigned_64 := MC.Resolve_Interface_Id (Name);
+      Alias    : constant String := MC.Interface_Alias (Id);
+      Slot_Idx : Natural := 0;
+      Msg      : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Carried  : CuBit.Handles.IPC.Carried;
+      Tag      : CuBit.Messages.MessageTag;
+      Now_Ms   : Unsigned_64;
+      Desc_Rep : CCL.IPC.Wire.Reply_Envelope;
+   begin
+      if Id = 0 or else Alias'Length = 0 or else not CuBit.Handles.Valid (Models_EP) then
+         return;
+      end if;
+      for I in Model_Iface_Index loop
+         if Model_Ifaces (I).Active and then Model_Ifaces (I).Id = Id then
+            return;
+         elsif not Model_Ifaces (I).Active and then Slot_Idx = 0 then
+            Slot_Idx := I;
+         end if;
+      end loop;
+      if Slot_Idx = 0 then
+         return;
+      end if;
+
+      Msg.tag :=
+        (label    => MC.MODELS_OPEN_INTERFACE_LABEL,
+         length   => 1,
+         protocol => 0,
+         ipc      => <>,
+         reserved => 0);
+      Msg.words (0) := Id;
+      Now_Ms := CuBit.Monotonic.Milliseconds;
+      Tag := CuBit.Handles.IPC.Call_Accepting
+        (Target   => Models_EP,
+         Msg      => Msg,
+         Deadline => (if Now_Ms <= Unsigned_64'Last - CALL_TIMEOUT_MS
+                      then Now_Ms + CALL_TIMEOUT_MS else Unsigned_64'Last),
+         Received => Carried);
+      if Tag.label /= 16#F000# or else Carried.Kind /= CuBit.Handles.IPC.Present then
+         return;
+      end if;
+
+      declare
+         Acc : constant CuBit.Handles.IPC.Accepted_Endpoint :=
+           CuBit.Handles.IPC.Accept_Endpoint (Carried);
+      begin
+         if not Acc.OK or else not CuBit.Handles.Valid (Acc.Value) then
+            declare
+               Ignore_C : constant CuBit.Handles.IPC.Close_Result :=
+                 CuBit.Handles.IPC.Close (Carried);
+               pragma Unreferenced (Ignore_C);
+            begin
+               return;
+            end;
+         end if;
+         Round_Trip (Acc.Value, CCL.IPC.Wire.Describe_Request, Desc_Rep);
+         if Desc_Rep.Status = CCL.IPC.Wire.Reply_Ok then
+            Model_Ifaces (Slot_Idx).Active := True;
+            Model_Ifaces (Slot_Idx).Id     := Id;
+            Copy_Str (Model_Ifaces (Slot_Idx).Alias, Model_Ifaces (Slot_Idx).Alias_Len, Alias);
+            Model_Ifaces (Slot_Idx).EP       := Acc.Value;
+            Model_Ifaces (Slot_Idx).Describe := Desc_Rep;
+            Pending_Refresh := True;
+         else
+            declare
+               Ignore_C : constant CuBit.Handles.IPC.Close_Result :=
+                 CuBit.Handles.IPC.Close (Acc.Value);
+               pragma Unreferenced (Ignore_C);
+            begin
+               null;
+            end;
+         end if;
+      end;
+   end Attach_Model_Interface;
+
    procedure Invoke
      (Binding  : Interfaces.Unsigned_32;
       Argument : CCL.Host_Values.Value;
@@ -739,6 +853,26 @@ package body CCL_IPC_Bindings is
          Handle_Process_Attached (Reply);
       else
          Dispatch_Native (Registry, Ctx, Binding, Argument, Reply);
+         if Reply.Success
+           and then CCL.IPC.Client.Handles (Binding)
+           and then not CCL.IPC.Client.Is_Port_Binding (Binding)
+           and then Argument.Kind = CCL.Host_Values.Text_Value
+         then
+            declare
+               Slot : constant CCL.IPC.Client.Endpoint_Slot :=
+                 CCL.IPC.Client.Slot_Of (Binding);
+               Ord  : constant CCL.IPC.Op_Ordinal :=
+                 CCL.IPC.Client.Ordinal_Of (Binding);
+            begin
+               if Registry.Slots (Slot).Active
+                 and then CCL.IPC.Image (Registry.Slots (Slot).Endpoint.Name) = "models"
+                 and then CCL.Types.Image (Registry.Slots (Slot).Endpoint.Operations (Ord).Name) = "open"
+               then
+                  Attach_Model_Interface
+                    (Endpoints (Slot), Argument.Content.Data (1 .. Argument.Content.Length));
+               end if;
+            end;
+         end if;
       end if;
    end Invoke;
 

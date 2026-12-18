@@ -7401,27 +7401,29 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
                 echo "headless: did not see: $1" >&2
                 exit 1
             }
-            models_wait "models: ready (role 61, verified GGUFs=3)"
+            models_wait "models: ready (role 61, 5 scoped roles, verified GGUFs=3)"
             models_wait "ccl-console: first frame presented"
             sleep 0.5
             for entry in \
                 '(models.status)' \
                 '(models.list)' \
-                '(models.classify-email (Email_Sample subject => "URGENT | verify bank password" sender => (Email_Address local => "phish" domain => "evil.org") body => "Click | now | to claim prize money"))' \
-                '(models.classify-email (Email_Sample subject => "Re: Kernel review" sender => (Email_Address local => "alice" domain => "cubit.org") body => "Please review the Ada SPARK proof patch"))' \
-                '(models.bind (Slot_Binding slot => "mail.spam_triage" provider => "ada.linear.spam-f32"))' \
-                '(models.classify-email (Email_Sample subject => "URGENT | verify bank password" sender => (Email_Address local => "phish" domain => "evil.org") body => "Click now"))' \
-                '(models.bind (Slot_Binding slot => "mail.spam_triage" provider => "ada.transformer.spam-q4-shld"))' \
-                '(models.classify-email (Email_Sample subject => "URGENT verify bank password" sender => (Email_Address local => "phish" domain => "evil.org") body => "Click now"))' \
-                '(models.policy-probe (Policy_Probe_Request shielded => true network_allowed => false for_agent_tool => false target_locality => Model_Locality.Remote_Cloud open_text => false))' \
-                '(models.policy-probe (Policy_Probe_Request shielded => false network_allowed => false for_agent_tool => true target_locality => Model_Locality.Local_Standard open_text => true))' \
                 '(models.catalog)' \
                 '(models.adapters)' \
-                '(length (models.list))'; do
+                '(models.bindings)' \
+                '(length (models.list))' \
+                '(models.open "email-spam-classifier")' \
+                '(email-spam-classifier.classify (Email_Sample subject => "URGENT | verify bank password" sender => (Email_Address local => "phish" domain => "evil.org") body => "Click | now | to claim prize money"))' \
+                '(email-spam-classifier.classify (Email_Sample subject => "Re: Kernel review" sender => (Email_Address local => "alice" domain => "cubit.org") body => "Please review the Ada SPARK proof patch"))' \
+                '(models.bind (Slot_Binding slot => "mail.spam_triage" provider => "ada.linear.spam-f32"))' \
+                '(email-spam-classifier.classify (Email_Sample subject => "URGENT | verify bank password" sender => (Email_Address local => "phish" domain => "evil.org") body => "Click now"))' \
+                '(models.bind (Slot_Binding slot => "mail.spam_triage" provider => "ada.transformer.spam-q4-shld"))' \
+                '(email-spam-classifier.classify (Email_Sample subject => "URGENT verify bank password" sender => (Email_Address local => "phish" domain => "evil.org") body => "Click now"))' \
+                '(models.policy-probe (Policy_Probe_Request shielded => true network_allowed => false for_agent_tool => false target_locality => Model_Locality.Remote_Cloud open_text => false))' \
+                '(models.policy-probe (Policy_Probe_Request shielded => false network_allowed => false for_agent_tool => true target_locality => Model_Locality.Local_Standard open_text => true))'; do
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" "$entry" 0.02
-                sleep 0.6
+                sleep 0.7
             done
-            models_wait "Adapter_Info"
+            models_wait "Admission.Deny_Open_Text_Blocked"
             if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.load-gguf "smollm2-135m-q8_0.gguf")' 0.02
                 models_wait "5a1395716f791374"
@@ -7429,22 +7431,31 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.bind (Slot_Binding slot => "com.cubit-os.model.email-spam-classifier@1" provider => "gguf.local"))' 0.02
                 models_wait "Binding_Mode.LLM_Adapted"
                 sleep 0.4
-                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.classify-email (Email_Sample subject => "URGENT | verify bank password" sender => (Email_Address local => "phish" domain => "evil.org") body => "Click | now to claim prize"))' 0.02
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(email-spam-classifier.classify (Email_Sample subject => "URGENT | verify bank password" sender => (Email_Address local => "phish" domain => "evil.org") body => "Click | now to claim prize"))' 0.02
                 models_wait "49152"
                 sleep 0.4
-                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.classify-urgency (Email_Sample subject => "Prod DB down" sender => (Email_Address local => "ops" domain => "cubit.org") body => "Primary database unreachable"))' 0.02
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.open "email-urgency")' 0.02
+                models_wait "com.cubit-os.model.email-urgency@1"
+                sleep 0.5
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(email-urgency.classify (Email_Sample subject => "Prod DB down" sender => (Email_Address local => "ops" domain => "cubit.org") body => "Primary database unreachable"))' 0.02
                 models_wait "Urgency_Result"
                 sleep 0.4
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.bind (Slot_Binding slot => "com.cubit-os.model.text-summarizer@1" provider => "gguf.local-shielded"))' 0.02
                 models_wait "gguf.local-shielded"
                 sleep 0.4
-                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.summarize "CuBit is a capability microkernel OS written in SPARK Ada with Trust Domains and pure-Ada GGUF inference.")' 0.02
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.open "text-summarizer")' 0.02
+                models_wait "com.cubit-os.model.text-summarizer@1"
+                sleep 0.5
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(text-summarizer.summarize "CuBit is a capability microkernel OS written in SPARK Ada with Trust Domains and pure-Ada GGUF inference.")' 0.02
                 models_wait "models: summary["
                 sleep 0.4
-                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate (Generate_Request locality => Model_Locality.Local_Standard prompt => "What is a capability microkernel?"))' 0.02
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.open "generate")' 0.02
+                models_wait "com.cubit-os.model.generate@1"
+                sleep 0.5
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(generate.generate (Generate_Request locality => Model_Locality.Local_Standard prompt => "What is a capability microkernel?"))' 0.02
                 models_wait "models: gen["
                 sleep 0.4
-                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate (Generate_Request locality => Model_Locality.Remote_Cloud prompt => "Hello flagship"))' 0.02
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(generate.generate (Generate_Request locality => Model_Locality.Remote_Cloud prompt => "Hello flagship"))' 0.02
                 models_wait "DENY_LOCALITY_EXCEEDS_CEILING"
             fi
             sleep 0.5
@@ -12952,12 +12963,14 @@ ccl-console: REPL completed: Image: (Image 320 120
         ;;
     models)
         required_markers="
-models: ready (role 61, verified GGUFs=3)
+models: ready (role 61, 5 scoped roles, verified GGUFs=3)
 ccl-console: first frame presented
 Model_Status: (Model_Status true 3
 Model_Info
 Catalog_Entry
 Adapter_Info
+Active_Binding
+Open_Result: (Open_Result true \"email-spam-classifier\"
 Spam_Verdict.Probably_Spam
 Spam_Verdict.Probably_Not_Spam
 Binding_Mode.Direct_Native

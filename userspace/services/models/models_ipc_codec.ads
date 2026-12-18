@@ -31,6 +31,8 @@ package Models_IPC_Codec is
       List_Models_Bind    : CCL.Objects.Binding;
       List_Catalog_Bind   : CCL.Objects.Binding;
       List_Adapters_Bind  : CCL.Objects.Binding;
+      List_Bindings_Bind  : CCL.Objects.Binding;
+      Open_Result_Bind    : CCL.Objects.Binding;
       Load_Result_Bind    : CCL.Objects.Binding;
       Text_Result_Bind    : CCL.Objects.Binding;
    end record;
@@ -155,6 +157,29 @@ package Models_IPC_Codec is
       Reg : Models.Adapter.Adapter_Registry;
       Img : out CCL.Objects.Image;
       Ok  : out Boolean);
+
+   procedure Encode_Bindings_List
+     (B               : Type_Bindings;
+      Spam_Provider   : String;
+      Spam_Mode       : Models.Adapter.Binding_Mode;
+      Spam_Loc        : Models.Policy.Locality;
+      Spam_Persisted  : Boolean;
+      Urg_Provider    : String;
+      Summ_Provider   : String;
+      Summ_Loc        : Models.Policy.Locality;
+      Summ_Persisted  : Boolean;
+      Gen_Provider    : String;
+      Img             : out CCL.Objects.Image;
+      Ok              : out Boolean);
+
+   procedure Encode_Open_Result
+     (B      : Type_Bindings;
+      Opened : Boolean;
+      Alias  : String;
+      Iface  : String;
+      Detail : String;
+      Img    : out CCL.Objects.Image;
+      Ok     : out Boolean);
 
    procedure Encode_Load_Result
      (B            : Type_Bindings;

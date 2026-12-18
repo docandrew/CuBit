@@ -5,12 +5,16 @@
 --
 --  @summary
 --  Live CuBit typed model broker & pure-Ada inference service behind a
---  self-describing, strongly-typed CCL.IPC.Server endpoint.
+--  multi-role, least-privilege, strongly-typed CCL.IPC.Server endpoint:
+--    - Role 0 (MODELS_ROLE_BADGE):    com.cubit-os.models (Control Plane ONLY)
+--    - Role 1 (SPAM_ROLE_BADGE):      com.cubit-os.model.email-spam-classifier
+--    - Role 2 (URGENCY_ROLE_BADGE):   com.cubit-os.model.email-urgency
+--    - Role 3 (SUMMARIZE_ROLE_BADGE): com.cubit-os.model.text-summarizer
+--    - Role 4 (GENERATE_ROLE_BADGE):  com.cubit-os.model.generate
 --
---  @description
---  Every multi-field input and structured output uses a nominal CCL record or
---  enum (CCL.Objects.Image) validated by FIPS 140-3 SHA-256 Schema_Keys — zero
---  stringly-typed delimiter parsing on the wire.
+--  Control-plane holders mint kernel-badged send capabilities for Roles 1..4
+--  via MODELS_OPEN_INTERFACE_LABEL (`models.open "<interface>"`), so consumers
+--  like mail.app receive ONLY their scoped model interface capability.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
@@ -23,6 +27,7 @@ with CCL.Objects;
 with CCL.Objects.Views;
 with CuBit.Console_Route;
 with CuBit.Handles;
+with CuBit.Handles.Endpoint_Objects;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Memory_Objects;
 with CuBit.Log;
@@ -34,6 +39,7 @@ with CuBit.Settings;
 with CuBit.Waits;
 with Cubit_MatVec_Pool;
 with Domain_Identities;
+with Endpoint_ABI;
 with GGUF_Loader;
 with Llm_Client;
 with Models;
@@ -53,7 +59,9 @@ procedure Main is
    package B     renames Models.Broker;
    package Cat   renames Models.Catalog;
    package Codec renames Models_IPC_Codec;
+   package EO    renames CuBit.Handles.Endpoint_Objects;
    package G     renames Models.GGUF;
+   package H     renames CuBit.Handles;
    package HIPC  renames CuBit.Handles.IPC;
    package MC    renames CCL.IPC.Models_Contract;
    package MO    renames CuBit.Handles.Memory_Objects;
@@ -66,7 +74,9 @@ procedure Main is
    use type Cat.Pin_Check_Result;
    use type CuBit.Settings.Change_Outcome;
    use type CuBit.Settings.Outcome;
+   use type Endpoint_ABI.Outcome;
    use type GGUF_Loader.Load_Status;
+   use type HIPC.Reply_Outcome;
    use type Llm_Client.Exchange_Status;
    use type Models.Classification_Status;
    use type Models.Provider_Index;
@@ -88,12 +98,19 @@ procedure Main is
       IPC_Bindings   : Codec.Type_Bindings;
       View_Snap      : CCL.Objects.Views.Snapshot;
       Reply_Img      : CCL.Objects.Image;
+      Role_Control   : CCL.IPC.Role_Index := 0;
+      Role_Spam      : CCL.IPC.Role_Index := 1;
+      Role_Urgency   : CCL.IPC.Role_Index := 2;
+      Role_Summarize : CCL.IPC.Role_Index := 3;
+      Role_Generate  : CCL.IPC.Role_Index := 4;
       Prov_Lin_Std   : Models.Provider_Index := Models.No_Provider;
       Prov_TrQ8_Std  : Models.Provider_Index := Models.No_Provider;
       Prov_TrQ4_Shld : Models.Provider_Index := Models.No_Provider;
       Active_Spam    : Models.Provider_Index := Models.No_Provider;
       Spam_Backend   : Spam_Backend_Kind := Spam_Builtin;
+      Spam_Persisted : Boolean := False;
       Summ_Backend   : Text_Backend_Kind := Text_Ext_GGUF;
+      Summ_Persisted : Boolean := False;
       Artifacts_Ok   : Natural := 0;
       Caller_Domain  : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain;
       --  External real GGUF LLM loaded from read-only @system/models/ into a
@@ -122,7 +139,6 @@ procedure Main is
               then S (S'First + 1 .. S'Last) else S);
    end Trim_Img;
 
-   --  Build a Models.Policy.Caller_Envelope from the kernel-delivered Domain_Identity.
    function Envelope_For_Caller
      (Caller_Dom : Domain_Identities.Domain_Identity) return P.Caller_Envelope
    is
@@ -154,6 +170,18 @@ procedure Main is
       end case;
    end Active_Spam_Label;
 
+   function Active_Spam_Locality (State : Service_State) return P.Locality is
+   begin
+      case State.Spam_Backend is
+         when Spam_Builtin =>
+            return (if State.Active_Spam = State.Prov_TrQ4_Shld
+                    then P.Local_Shielded else P.Local_Standard);
+         when Spam_Ext_GGUF          => return P.Local_Standard;
+         when Spam_Ext_GGUF_Shielded => return P.Local_Shielded;
+         when Spam_Cloud_Llm         => return P.Remote_Cloud;
+      end case;
+   end Active_Spam_Locality;
+
    function Active_Summ_Label (State : Service_State) return String is
    begin
       case State.Summ_Backend is
@@ -165,6 +193,15 @@ procedure Main is
          when Text_Cloud_Llm         => return "cloud.llm-flagship";
       end case;
    end Active_Summ_Label;
+
+   function Active_Summ_Locality (State : Service_State) return P.Locality is
+   begin
+      case State.Summ_Backend is
+         when Text_Ext_GGUF          => return P.Local_Standard;
+         when Text_Ext_GGUF_Shielded => return P.Local_Shielded;
+         when Text_Cloud_Llm         => return P.Remote_Cloud;
+      end case;
+   end Active_Summ_Locality;
 
    procedure Run_Ext_Generate
      (State         : in out Service_State;
@@ -252,8 +289,6 @@ procedure Main is
       Out_Len    := Buf_Len;
    end Run_Ext_Generate;
 
-   --  Generic Constrained_Enum recipe runner for ANY K-way typed enum slot
-   --  (local GGUF K-row exact LM-head scoring or cloud llm.svc + strict enum guard).
    procedure Run_Constrained_Enum_Recipe
      (State         : in out Service_State;
       Recipe        : Ad.Adapter_Recipe;
@@ -366,7 +401,6 @@ procedure Main is
             return;
          end if;
 
-         --  Local GGUF K-row exact LM-head scoring.
          declare
             K       : constant Positive := Recipe.Variant_Count;
             Choices : TC.Token_Id_Array (0 .. K - 1);
@@ -489,6 +523,7 @@ procedure Main is
             Startup.Settings.Models_Slot.Write
               ("mail.spam_triage", CuBit.Settings.To_Text (Prov_S), Save_St);
             Persisted := (Save_St = CuBit.Settings.Done);
+            State.Spam_Persisted := Persisted;
          end if;
 
       elsif Cat.Is_Summarize_Slot_Name (Slot_S) then
@@ -510,18 +545,17 @@ procedure Main is
             Startup.Settings.Models_Slot.Write
               ("text.summarize", CuBit.Settings.To_Text (Prov_S), Save_St);
             Persisted := (Save_St = CuBit.Settings.Done);
+            State.Summ_Persisted := Persisted;
          end if;
       end if;
    end Apply_Slot_Binding;
 
-   procedure Execute_Op
-     (State   : in out Service_State_Access;
-      Role    : CCL.IPC.Role_Index;
+   procedure Execute_Control_Op
+     (State   : Service_State_Access;
       Ordinal : CCL.IPC.Op_Ordinal;
       Request : CCL.IPC.Wire.Request_Envelope;
       Reply   : out CCL.IPC.Wire.Reply_Envelope)
    is
-      pragma Unreferenced (Role);
       Arg_Text : constant String :=
         (if Request.Text_Length > 0
          then Request.Text_Arg (1 .. Natural (Request.Text_Length))
@@ -539,24 +573,14 @@ procedure Main is
                Enc_Ok    : Boolean := False;
             begin
                Codec.Encode_Model_Status
-                 (B              => State.IPC_Bindings,
-                  Ready          => True,
-                  Verified_GGUFs => State.Artifacts_Ok,
-                  Spam_Provider  => Active_Spam_Label (State.all),
-                  Spam_Mode      => Spam_Mode,
-                  Summ_Provider  => Active_Summ_Label (State.all),
-                  Ext_Loaded     => State.Ext_Loaded,
-                  Ext_Model      => Ext_Str,
-                  Pool_Hits      => M.Pool_Hits,
-                  Pool_Misses    => M.Pool_Misses,
-                  Zeroizes       => M.Zeroize_Count,
-                  Denials        => M.Policy_Denials,
-                  Img            => State.Reply_Img,
-                  Ok             => Enc_Ok);
+                 (State.IPC_Bindings, True, State.Artifacts_Ok,
+                  Active_Spam_Label (State.all), Spam_Mode,
+                  Active_Summ_Label (State.all), State.Ext_Loaded, Ext_Str,
+                  M.Pool_Hits, M.Pool_Misses, M.Zeroize_Count, M.Policy_Denials,
+                  State.Reply_Img, Enc_Ok);
                if Enc_Ok then
                   Reply := CCL.IPC.Wire.Ok_Object_Reply
-                    (State.Reply_Img,
-                     CCL.Objects.Identity (State.IPC_Bindings.Model_Status_Bind));
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Model_Status_Bind));
                else
                   Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Model_Status failed");
                end if;
@@ -577,14 +601,73 @@ procedure Main is
                   State.Reply_Img, Enc_Ok);
                if Enc_Ok then
                   Reply := CCL.IPC.Wire.Ok_Object_Reply
-                    (State.Reply_Img,
-                     CCL.Objects.Identity (State.IPC_Bindings.List_Models_Bind));
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.List_Models_Bind));
                else
                   Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Model_Info> failed");
                end if;
             end;
 
          when 3 =>
+            --  catalog () -> List<Catalog_Entry>
+            declare
+               Enc_Ok : Boolean := False;
+            begin
+               Codec.Encode_Catalog_List (State.IPC_Bindings, State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.List_Catalog_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Catalog_Entry> failed");
+               end if;
+            end;
+
+         when 4 =>
+            --  adapters () -> List<Adapter_Info>
+            declare
+               Enc_Ok : Boolean := False;
+            begin
+               Codec.Encode_Adapter_List
+                 (State.IPC_Bindings, State.Adapters, State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.List_Adapters_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Adapter_Info> failed");
+               end if;
+            end;
+
+         when 5 =>
+            --  bindings () -> List<Active_Binding>
+            declare
+               Spam_Mode : constant Ad.Binding_Mode :=
+                 (if State.Spam_Backend = Spam_Builtin then Ad.Direct_Native else Ad.LLM_Adapted);
+               Ext_Or_Def : constant String :=
+                 (if State.Ext_Loaded then State.Ext_Name (1 .. State.Ext_Name_Len)
+                  else "gguf.local");
+               Enc_Ok : Boolean := False;
+            begin
+               Codec.Encode_Bindings_List
+                 (B              => State.IPC_Bindings,
+                  Spam_Provider  => Active_Spam_Label (State.all),
+                  Spam_Mode      => Spam_Mode,
+                  Spam_Loc       => Active_Spam_Locality (State.all),
+                  Spam_Persisted => State.Spam_Persisted,
+                  Urg_Provider   => Ext_Or_Def,
+                  Summ_Provider  => Active_Summ_Label (State.all),
+                  Summ_Loc       => Active_Summ_Locality (State.all),
+                  Summ_Persisted => State.Summ_Persisted,
+                  Gen_Provider   => Ext_Or_Def,
+                  Img            => State.Reply_Img,
+                  Ok             => Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.List_Bindings_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Active_Binding> failed");
+               end if;
+            end;
+
+         when 6 =>
             --  bind (Slot_Binding) -> Bind_Result
             declare
                Slot_Buf  : String (1 .. 96);
@@ -616,175 +699,14 @@ procedure Main is
                      State.Reply_Img, Enc_Ok);
                   if Enc_Ok then
                      Reply := CCL.IPC.Wire.Ok_Object_Reply
-                       (State.Reply_Img,
-                        CCL.Objects.Identity (State.IPC_Bindings.Bind_Result_Bind));
+                       (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Bind_Result_Bind));
                   else
-                     Reply := CCL.IPC.Wire.Invalid_Request_Reply ("could not encode Bind_Result");
+                     Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Bind_Result failed");
                   end if;
                end;
             end;
 
-         when 4 =>
-            --  classify-email (Email_Sample) -> Spam_Result
-            declare
-               Sample : Models.Email_Sample;
-               Valid  : Boolean := False;
-               Caller : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
-               Enc_Ok : Boolean := False;
-            begin
-               Codec.Decode_Email_Sample
-                 (State.IPC_Bindings, State.View_Snap, Request.Object_Arg, Sample, Valid);
-               if not Valid then
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply
-                    ("invalid Email_Sample or Email_Address");
-                  return;
-               end if;
-
-               if State.Spam_Backend in Spam_Ext_GGUF | Spam_Ext_GGUF_Shielded | Spam_Cloud_Llm then
-                  --  LLM_Adapted path: resolve declarative Model_Adapter recipe.
-                  declare
-                     Model_Key : constant String :=
-                       (if State.Spam_Backend = Spam_Cloud_Llm then "cloud.llm-flagship"
-                        elsif State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
-                        else "*");
-                     Rec_Found : Boolean;
-                     Rec_Idx   : Ad.Adapter_Index;
-                     Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
-                     From_S    : constant String :=
-                       Sample.Sender.Local (1 .. Sample.Sender.Local_Len) & "@" &
-                       Sample.Sender.Domain (1 .. Sample.Sender.Domain_Len);
-                     Is_Shld   : constant Boolean := (State.Spam_Backend = Spam_Ext_GGUF_Shielded);
-                     Is_Cloud  : constant Boolean := (State.Spam_Backend = Spam_Cloud_Llm);
-                     Run_Ok    : Boolean;
-                     Var_Idx   : Positive;
-                     Conf, Rows_S, Vocab_S, Ms_S : Natural;
-                     Err_Buf   : String (1 .. 160);
-                     Err_Len   : Natural;
-                  begin
-                     Ad.Resolve_Adapter
-                       (State.Adapters, Cat.Slot_Email_Spam_Contract, Model_Key,
-                        Rec_Found, Rec_Idx);
-                     if not Rec_Found then
-                        Reply := CCL.IPC.Wire.Invalid_Request_Reply
-                          ("no Model_Adapter recipe for email-spam-classifier@1");
-                        return;
-                     end if;
-                     Fields (1) := Ad.Make_Field ("sender", From_S);
-                     Fields (2) := Ad.Make_Field ("subject", Sample.Subject (1 .. Sample.Subject_Len));
-                     Fields (3) := Ad.Make_Field ("body", Sample.Body_Text (1 .. Sample.Body_Len));
-                     Run_Constrained_Enum_Recipe
-                       (State.all, State.Adapters.Items (Rec_Idx), Fields, 3,
-                        Is_Shld, Is_Cloud, Caller,
-                        Run_Ok, Var_Idx, Conf, Rows_S, Vocab_S, Ms_S, Err_Buf, Err_Len);
-                     if not Run_Ok then
-                        Reply := CCL.IPC.Wire.Invalid_Request_Reply (Err_Buf (1 .. Err_Len));
-                        return;
-                     end if;
-                     declare
-                        Rec    : Ad.Adapter_Recipe renames State.Adapters.Items (Rec_Idx);
-                        Hint_S : constant String := Rec.Model_Hint (1 .. Rec.Model_Hint_Len);
-                        Verd   : constant Models.Spam_Verdict :=
-                          (if Var_Idx = 1 then Models.Probably_Spam else Models.Probably_Not_Spam);
-                     begin
-                        Codec.Encode_Spam_Result
-                          (State.IPC_Bindings, Verd, Conf, Ad.LLM_Adapted,
-                           Active_Spam_Label (State.all), Hint_S,
-                           Rows_S, Vocab_S, Ms_S, Natural (Caller.Domain), Is_Shld,
-                           State.Reply_Img, Enc_Ok);
-                        if Enc_Ok then
-                           Reply := CCL.IPC.Wire.Ok_Object_Reply
-                             (State.Reply_Img,
-                              CCL.Objects.Identity (State.IPC_Bindings.Spam_Result_Bind));
-                        else
-                           Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Spam_Result failed");
-                        end if;
-                     end;
-                  end;
-                  return;
-               end if;
-
-               --  Direct_Native path: classical / task-specific model (zero prompt wrapper).
-               declare
-                  Res : Models.Spam_Result;
-                  Adm : P.Admission_Verdict;
-               begin
-                  B.Classify_Email
-                    (State          => State.Broker,
-                     Caller         => Caller,
-                     Slot_Name      => "mail.spam_triage",
-                     Sample         => Sample,
-                     For_Agent_Tool => False,
-                     Result         => Res,
-                     Admission      => Adm);
-                  if Res.Status /= Models.Status_Ok then
-                     Reply := CCL.IPC.Wire.Access_Denied_Reply
-                       ("policy denied: " & P.Admission_Verdict'Image (Adm));
-                     return;
-                  end if;
-                  Codec.Encode_Spam_Result
-                    (State.IPC_Bindings, Res.Verdict, Res.Confidence, Ad.Direct_Native,
-                     B.Provider_Name (State.Broker, Res.Used_Provider), "none",
-                     0, 0, 1, Natural (Caller.Domain), Res.Worker_Zeroed,
-                     State.Reply_Img, Enc_Ok);
-                  if Enc_Ok then
-                     Reply := CCL.IPC.Wire.Ok_Object_Reply
-                       (State.Reply_Img,
-                        CCL.Objects.Identity (State.IPC_Bindings.Spam_Result_Bind));
-                  else
-                     Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Spam_Result failed");
-                  end if;
-               end;
-            end;
-
-         when 5 =>
-            --  policy-probe (Policy_Probe_Request) -> Admission_Verdict
-            declare
-               Shielded, Net_Ok, For_Tool, Open_Text, Valid : Boolean;
-               Target_Loc : P.Locality;
-               Caller     : P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
-               Prov       : P.Provider_Spec :=
-                 (Active            => True,
-                  Id                => 1,
-                  Loc               => P.Local_Shielded,
-                  Input_Key         => Models.Email_Sample_Key,
-                  Output_Key        => Models.Spam_Verdict_Key,
-                  Channel           => P.Closed_Narrow,
-                  Ram_MiB           => 4,
-                  Est_Cost_Nano_Usd => 0,
-                  Artifact_Digest   => Models.Zero_Digest);
-               Verd   : P.Admission_Verdict;
-               Enc_Ok : Boolean := False;
-            begin
-               Codec.Decode_Policy_Probe
-                 (State.IPC_Bindings, State.View_Snap, Request.Object_Arg,
-                  Shielded, Net_Ok, For_Tool, Target_Loc, Open_Text, Valid);
-               if not Valid then
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("invalid Policy_Probe_Request");
-                  return;
-               end if;
-               Caller.Shielded        := Shielded;
-               Caller.Network_Allowed := Net_Ok;
-               Caller.Max_Locality    :=
-                 (if Shielded then P.Local_Shielded
-                  elsif Net_Ok then P.Remote_Cloud
-                  else P.Local_Standard);
-               Caller.Allow_Open_Text_To_Agent := False;
-               Prov.Loc     := Target_Loc;
-               Prov.Channel := (if Open_Text then P.Open_Text else P.Closed_Narrow);
-
-               Verd := P.Admit_Invocation
-                 (Caller, Models.Email_Sample_Key, Models.Spam_Verdict_Key, Prov, For_Tool);
-               Codec.Encode_Admission_Verdict (State.IPC_Bindings, Verd, State.Reply_Img, Enc_Ok);
-               if Enc_Ok then
-                  Reply := CCL.IPC.Wire.Ok_Object_Reply
-                    (State.Reply_Img,
-                     CCL.Objects.Identity (State.IPC_Bindings.Admission_Verd_Bind));
-               else
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Admission_Verdict failed");
-               end if;
-            end;
-
-         when 6 =>
+         when 7 =>
             --  load-gguf (Text 128) -> Load_Result
             declare
                St        : GGUF_Loader.Load_Status;
@@ -801,8 +723,7 @@ procedure Main is
                      False, False, 0, 0, Msg, State.Reply_Img, Enc_Ok);
                   if Enc_Ok then
                      Reply := CCL.IPC.Wire.Ok_Object_Reply
-                       (State.Reply_Img,
-                        CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
+                       (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
                   else
                      Reply := CCL.IPC.Wire.Invalid_Request_Reply (Msg);
                   end if;
@@ -883,26 +804,14 @@ procedure Main is
                         " ro=true threads=" & Trim_Img (Cubit_MatVec_Pool.Thread_Count) &
                         " ms=" & Trim_Img (Natural (State.Ext_GGUF.Elapsed_Ms)));
                      Codec.Encode_Load_Result
-                       (B            => State.IPC_Bindings,
-                        Loaded       => True,
-                        Name         => State.Ext_Name (1 .. State.Ext_Name_Len),
-                        Bytes        => State.Ext_GGUF.Byte_Len,
-                        Arch         => Arch,
-                        Layers       => State.Ext_Model.N_Layers,
-                        Dim          => State.Ext_Model.Dim,
-                        Vocab        => State.Ext_Model.Vocab_Size,
-                        Sha256       => Sha_S,
-                        Pin_Verified => Pin_Ok,
-                        Read_Only    => True,
-                        Threads      => Cubit_MatVec_Pool.Thread_Count,
-                        Elapsed_Ms   => Natural (State.Ext_GGUF.Elapsed_Ms),
-                        Detail       => "ok",
-                        Img          => State.Reply_Img,
-                        Ok           => Enc_Ok);
+                       (State.IPC_Bindings, True, State.Ext_Name (1 .. State.Ext_Name_Len),
+                        State.Ext_GGUF.Byte_Len, Arch, State.Ext_Model.N_Layers,
+                        State.Ext_Model.Dim, State.Ext_Model.Vocab_Size, Sha_S,
+                        Pin_Ok, True, Cubit_MatVec_Pool.Thread_Count,
+                        Natural (State.Ext_GGUF.Elapsed_Ms), "ok", State.Reply_Img, Enc_Ok);
                      if Enc_Ok then
                         Reply := CCL.IPC.Wire.Ok_Object_Reply
-                          (State.Reply_Img,
-                           CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
+                          (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Load_Result_Bind));
                      else
                         Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Load_Result failed");
                      end if;
@@ -910,342 +819,500 @@ procedure Main is
                end;
             end;
 
-         when 7 =>
-            --  generate (Generate_Request) -> Text_Result
-            declare
-               Loc        : P.Locality := P.Local_Standard;
-               Prompt_Buf : String (1 .. 384);
-               Prompt_Len : Natural := 0;
-               Valid      : Boolean := False;
-               Enc_Ok     : Boolean := False;
-
-               procedure Reply_Gen
-                 (Ok_B   : Boolean;
-                  Toks   : Natural;
-                  Ms     : Natural;
-                  Zeroed : Boolean;
-                  Txt    : String;
-                  Det    : String)
-               is
-               begin
-                  Codec.Encode_Text_Result
-                    (State.IPC_Bindings, Ok_B, Ad.LLM_Adapted, "direct",
-                     Toks, Ms, Zeroed, Txt, Det, State.Reply_Img, Enc_Ok);
-                  if Enc_Ok then
-                     Reply := CCL.IPC.Wire.Ok_Object_Reply
-                       (State.Reply_Img,
-                        CCL.Objects.Identity (State.IPC_Bindings.Text_Result_Bind));
-                  else
-                     Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Text_Result failed");
-                  end if;
-               end Reply_Gen;
-            begin
-               Codec.Decode_Generate_Request
-                 (State.IPC_Bindings, State.View_Snap, Request.Object_Arg,
-                  Loc, Prompt_Buf, Prompt_Len, Valid);
-               if not Valid then
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("invalid Generate_Request");
-                  return;
-               end if;
-
-               declare
-                  Raw_Prompt : constant String :=
-                    (if Prompt_Len > 0 then Prompt_Buf (1 .. Prompt_Len) else "Hello");
-                  Caller : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
-               begin
-                  if Loc in P.Remote_Cloud | P.Remote_LAN then
-                     declare
-                        Cloud_Prov : constant P.Provider_Spec :=
-                          (Active            => True,
-                           Id                => 9,
-                           Loc               => Loc,
-                           Input_Key         => Models.Agent_Prompt_Key,
-                           Output_Key        => Models.Agent_Stream_Key,
-                           Channel           => P.Open_Text,
-                           Ram_MiB           => 0,
-                           Est_Cost_Nano_Usd => 10_000,
-                           Artifact_Digest   => Models.Zero_Digest);
-                        Verd : constant P.Admission_Verdict :=
-                          P.Admit_Invocation
-                            (Caller, Models.Agent_Prompt_Key, Models.Agent_Stream_Key,
-                             Cloud_Prov, For_Agent_Tool => False);
-                     begin
-                        if Verd /= P.Admitted then
-                           Reply_Gen (False, 0, 0, False, "", P.Admission_Verdict'Image (Verd));
-                           return;
-                        end if;
-                        if not Startup.Llm.Present then
-                           Reply_Gen (False, 0, 0, False, "", "llm_svc=not_running");
-                           return;
-                        end if;
-                        declare
-                           Ex : Llm_Client.Exchange_Result;
-                        begin
-                           Llm_Client.Ask_And_Stream
-                             (Endpoint     => Startup.Llm.Value,
-                              Model_Name   => "claude-sonnet-4-6",
-                              System_Text  => "Answer concisely in one sentence.",
-                              User_Prompt  => Raw_Prompt,
-                              Max_Tokens   => 64,
-                              Cost_Ceiling => Caller.Cost_Ceiling,
-                              Result       => Ex);
-                           if Ex.Status = Llm_Client.Exchange_Ok then
-                              Reply_Gen (True, Ex.Output_Tokens, 1, False,
-                                         Ex.Text (1 .. Ex.Text_Len), "cloud.llm-flagship");
-                           else
-                              Reply_Gen (False, 0, 0, False, "", Ex.Detail (1 .. Ex.Detail_Len));
-                           end if;
-                        end;
-                        return;
-                     end;
-                  end if;
-
-                  if not State.Ext_Loaded then
-                     Reply_Gen (False, 0, 0, False, "", "no external GGUF loaded");
-                     return;
-                  end if;
-
-                  declare
-                     Out_Text : String (1 .. 360);
-                     Out_Len, Toks, Ms : Natural;
-                     Is_Shld  : constant Boolean := (Loc = P.Local_Shielded);
-                  begin
-                     Run_Ext_Generate
-                       (State.all, "Answer concisely in one sentence.",
-                        Raw_Prompt, 24, Is_Shld, Toks, Ms, Out_Text, Out_Len);
-                     CuBit.Log.Info
-                       ("models: gen[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
-                        Out_Text (1 .. Out_Len));
-                     Reply_Gen (True, Toks, Ms, Is_Shld, Out_Text (1 .. Out_Len), "ok");
-                  end;
-               end;
-            end;
-
          when 8 =>
-            --  summarize (Text 512) -> Text_Result via Model_Adapter recipe
+            --  policy-probe (Policy_Probe_Request) -> Admission
             declare
-               Caller    : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
-               Model_Key : constant String :=
-                 (if State.Summ_Backend = Text_Cloud_Llm then "cloud.llm-flagship"
-                  elsif State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
-                  else "*");
-               Rec_Found : Boolean;
-               Rec_Idx   : Ad.Adapter_Index;
-               Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
-               Rendered  : String (1 .. Ad.Max_Rendered_Len);
-               Rend_Len  : Natural := 0;
-               Enc_Ok    : Boolean := False;
-
-               procedure Reply_Summ
-                 (Ok_B   : Boolean;
-                  Hint_S : String;
-                  Toks   : Natural;
-                  Ms     : Natural;
-                  Zeroed : Boolean;
-                  Txt    : String;
-                  Det    : String)
-               is
-               begin
-                  Codec.Encode_Text_Result
-                    (State.IPC_Bindings, Ok_B, Ad.LLM_Adapted, Hint_S,
-                     Toks, Ms, Zeroed, Txt, Det, State.Reply_Img, Enc_Ok);
-                  if Enc_Ok then
-                     Reply := CCL.IPC.Wire.Ok_Object_Reply
-                       (State.Reply_Img,
-                        CCL.Objects.Identity (State.IPC_Bindings.Text_Result_Bind));
-                  else
-                     Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Text_Result failed");
-                  end if;
-               end Reply_Summ;
+               Shielded, Net_Ok, For_Tool, Open_Text, Valid : Boolean;
+               Target_Loc : P.Locality;
+               Caller     : P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
+               Prov       : P.Provider_Spec :=
+                 (Active            => True,
+                  Id                => 1,
+                  Loc               => P.Local_Shielded,
+                  Input_Key         => Models.Email_Sample_Key,
+                  Output_Key        => Models.Spam_Verdict_Key,
+                  Channel           => P.Closed_Narrow,
+                  Ram_MiB           => 4,
+                  Est_Cost_Nano_Usd => 0,
+                  Artifact_Digest   => Models.Zero_Digest);
+               Verd   : P.Admission_Verdict;
+               Enc_Ok : Boolean := False;
             begin
-               Ad.Resolve_Adapter
-                 (State.Adapters, Cat.Slot_Summarize_Contract, Model_Key, Rec_Found, Rec_Idx);
-               if not Rec_Found then
-                  Reply_Summ (False, "", 0, 0, False, "", "no Model_Adapter recipe");
+               Codec.Decode_Policy_Probe
+                 (State.IPC_Bindings, State.View_Snap, Request.Object_Arg,
+                  Shielded, Net_Ok, For_Tool, Target_Loc, Open_Text, Valid);
+               if not Valid then
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("invalid Policy_Probe_Request");
                   return;
                end if;
-               Fields (1) := Ad.Make_Field ("text", Arg_Text);
-               declare
-                  Rec    : Ad.Adapter_Recipe renames State.Adapters.Items (Rec_Idx);
-                  Sys_S  : constant String := Rec.System_Prompt (1 .. Rec.System_Len);
-                  Hint_S : constant String := Rec.Model_Hint (1 .. Rec.Model_Hint_Len);
-               begin
-                  Ad.Render_Template (Rec, Fields, 1, Rendered, Rend_Len);
-                  if State.Summ_Backend = Text_Cloud_Llm then
-                     declare
-                        Cloud_Prov : constant P.Provider_Spec :=
-                          (Active            => True,
-                           Id                => 9,
-                           Loc               => P.Remote_Cloud,
-                           Input_Key         => Rec.Input_Key,
-                           Output_Key        => Rec.Output_Key,
-                           Channel           => Rec.Channel,
-                           Ram_MiB           => 0,
-                           Est_Cost_Nano_Usd => 10_000,
-                           Artifact_Digest   => Models.Zero_Digest);
-                        Verd : constant P.Admission_Verdict :=
-                          P.Admit_Invocation
-                            (Caller, Rec.Input_Key, Rec.Output_Key, Cloud_Prov, False);
-                     begin
-                        if Verd /= P.Admitted then
-                           Reply_Summ (False, Hint_S, 0, 0, False, "",
-                                       P.Admission_Verdict'Image (Verd));
-                           return;
-                        end if;
-                        if not Startup.Llm.Present then
-                           Reply_Summ (False, Hint_S, 0, 0, False, "", "llm_svc=not_running");
-                           return;
-                        end if;
-                        declare
-                           Ex : Llm_Client.Exchange_Result;
-                        begin
-                           Llm_Client.Ask_And_Stream
-                             (Endpoint     => Startup.Llm.Value,
-                              Model_Name   => "claude-sonnet-4-6",
-                              System_Text  => Sys_S,
-                              User_Prompt  => Rendered (1 .. Rend_Len),
-                              Max_Tokens   => Rec.Max_Output_Tokens,
-                              Cost_Ceiling => Caller.Cost_Ceiling,
-                              Result       => Ex);
-                           if Ex.Status = Llm_Client.Exchange_Ok then
-                              Reply_Summ (True, Hint_S, Ex.Output_Tokens, 1, False,
-                                          Ex.Text (1 .. Ex.Text_Len), "cloud.llm-flagship");
-                           else
-                              Reply_Summ (False, Hint_S, 0, 0, False, "",
-                                          Ex.Detail (1 .. Ex.Detail_Len));
-                           end if;
-                        end;
-                        return;
-                     end;
-                  end if;
+               Caller.Shielded        := Shielded;
+               Caller.Network_Allowed := Net_Ok;
+               Caller.Max_Locality    :=
+                 (if Shielded then P.Local_Shielded
+                  elsif Net_Ok then P.Remote_Cloud
+                  else P.Local_Standard);
+               Caller.Allow_Open_Text_To_Agent := False;
+               Prov.Loc     := Target_Loc;
+               Prov.Channel := (if Open_Text then P.Open_Text else P.Closed_Narrow);
 
-                  if not State.Ext_Loaded then
-                     Reply_Summ (False, Hint_S, 0, 0, False, "", "no external GGUF loaded");
-                     return;
-                  end if;
-                  declare
-                     Out_Text : String (1 .. 360);
-                     Out_Len, Toks, Ms : Natural;
-                     Is_Shld  : constant Boolean := (State.Summ_Backend = Text_Ext_GGUF_Shielded);
-                  begin
-                     Run_Ext_Generate
-                       (State.all, Sys_S, Rendered (1 .. Rend_Len), Rec.Max_Output_Tokens,
-                        Is_Shld, Toks, Ms, Out_Text, Out_Len);
-                     CuBit.Log.Info
-                       ("models: summary[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
-                        Out_Text (1 .. Out_Len));
-                     Reply_Summ (True, Hint_S, Toks, Ms, Is_Shld, Out_Text (1 .. Out_Len), "ok");
-                  end;
-               end;
+               Verd := P.Admit_Invocation
+                 (Caller, Models.Email_Sample_Key, Models.Spam_Verdict_Key, Prov, For_Tool);
+               Codec.Encode_Admission_Verdict (State.IPC_Bindings, Verd, State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Admission_Verd_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Admission failed");
+               end if;
             end;
 
          when 9 =>
-            --  catalog () -> List<Catalog_Entry>
+            --  open (Text 96) -> Open_Result (validates interface name; client
+            --  mints kernel-badged send handle via MODELS_OPEN_INTERFACE_LABEL)
             declare
+               Id     : constant Unsigned_64 := MC.Resolve_Interface_Id (Arg_Text);
                Enc_Ok : Boolean := False;
             begin
-               Codec.Encode_Catalog_List (State.IPC_Bindings, State.Reply_Img, Enc_Ok);
-               if Enc_Ok then
-                  Reply := CCL.IPC.Wire.Ok_Object_Reply
-                    (State.Reply_Img,
-                     CCL.Objects.Identity (State.IPC_Bindings.List_Catalog_Bind));
-               else
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Catalog_Entry> failed");
-               end if;
-            end;
-
-         when 10 =>
-            --  adapters () -> List<Adapter_Info>
-            declare
-               Enc_Ok : Boolean := False;
-            begin
-               Codec.Encode_Adapter_List
-                 (State.IPC_Bindings, State.Adapters, State.Reply_Img, Enc_Ok);
-               if Enc_Ok then
-                  Reply := CCL.IPC.Wire.Ok_Object_Reply
-                    (State.Reply_Img,
-                     CCL.Objects.Identity (State.IPC_Bindings.List_Adapters_Bind));
-               else
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode List<Adapter_Info> failed");
-               end if;
-            end;
-
-         when 11 =>
-            --  classify-urgency (Email_Sample) -> Urgency_Result
-            --  Executes declarative 3-way com.cubit-os.model.email-urgency@1
-            --  Model_Adapter recipe with zero string parsing!
-            declare
-               Sample    : Models.Email_Sample;
-               Valid     : Boolean := False;
-               Caller    : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
-               Model_Key : constant String :=
-                 (if State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
-                  else "*");
-               Rec_Found : Boolean;
-               Rec_Idx   : Ad.Adapter_Index;
-               Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
-               Run_Ok    : Boolean;
-               Var_Idx   : Positive;
-               Conf, Rows_S, Vocab_S, Ms_S : Natural;
-               Err_Buf   : String (1 .. 160);
-               Err_Len   : Natural;
-               Enc_Ok    : Boolean := False;
-            begin
-               Codec.Decode_Email_Sample
-                 (State.IPC_Bindings, State.View_Snap, Request.Object_Arg, Sample, Valid);
-               if not Valid then
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply
-                    ("invalid Email_Sample or Email_Address");
-                  return;
-               end if;
-               Ad.Resolve_Adapter
-                 (State.Adapters, Ad.Slot_Urgency_Contract, Model_Key, Rec_Found, Rec_Idx);
-               if not Rec_Found then
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply
-                    ("no Model_Adapter recipe for email-urgency@1");
-                  return;
-               end if;
-               declare
-                  From_S : constant String :=
-                    Sample.Sender.Local (1 .. Sample.Sender.Local_Len) & "@" &
-                    Sample.Sender.Domain (1 .. Sample.Sender.Domain_Len);
-               begin
-                  Fields (1) := Ad.Make_Field ("sender", From_S);
-                  Fields (2) := Ad.Make_Field ("subject", Sample.Subject (1 .. Sample.Subject_Len));
-                  Fields (3) := Ad.Make_Field ("body", Sample.Body_Text (1 .. Sample.Body_Len));
-               end;
-               Run_Constrained_Enum_Recipe
-                 (State.all, State.Adapters.Items (Rec_Idx), Fields, 3,
-                  False, False, Caller,
-                  Run_Ok, Var_Idx, Conf, Rows_S, Vocab_S, Ms_S, Err_Buf, Err_Len);
-               if not Run_Ok then
-                  Reply := CCL.IPC.Wire.Invalid_Request_Reply (Err_Buf (1 .. Err_Len));
-                  return;
-               end if;
-               declare
-                  Rec    : Ad.Adapter_Recipe renames State.Adapters.Items (Rec_Idx);
-                  Hint_S : constant String := Rec.Model_Hint (1 .. Rec.Model_Hint_Len);
-               begin
-                  Codec.Encode_Urgency_Result
-                    (State.IPC_Bindings, Var_Idx, Conf, Ad.LLM_Adapted,
-                     (if State.Ext_Name_Len > 0
-                      then State.Ext_Name (1 .. State.Ext_Name_Len)
-                      else "gguf.local"),
-                     Hint_S, Rows_S, Vocab_S, Ms_S, Natural (Caller.Domain), False,
+               if Id = 0 then
+                  Codec.Encode_Open_Result
+                    (State.IPC_Bindings, False, "", "",
+                     "unknown model interface '" & Arg_Text & "'",
                      State.Reply_Img, Enc_Ok);
-                  if Enc_Ok then
-                     Reply := CCL.IPC.Wire.Ok_Object_Reply
-                       (State.Reply_Img,
-                        CCL.Objects.Identity (State.IPC_Bindings.Urgency_Result_Bind));
-                  else
-                     Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Urgency_Result failed");
-                  end if;
-               end;
+               else
+                  Codec.Encode_Open_Result
+                    (State.IPC_Bindings, True, MC.Interface_Alias (Id),
+                     MC.Interface_FQN (Id), "ok", State.Reply_Img, Enc_Ok);
+               end if;
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Open_Result_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Open_Result failed");
+               end if;
             end;
 
          when others =>
             Reply := CCL.IPC.Wire.Unsupported_Op_Reply;
       end case;
+   end Execute_Control_Op;
+
+   procedure Execute_Op
+     (State   : in out Service_State_Access;
+      Role    : CCL.IPC.Role_Index;
+      Ordinal : CCL.IPC.Op_Ordinal;
+      Request : CCL.IPC.Wire.Request_Envelope;
+      Reply   : out CCL.IPC.Wire.Reply_Envelope)
+   is
+      Arg_Text : constant String :=
+        (if Request.Text_Length > 0
+         then Request.Text_Arg (1 .. Natural (Request.Text_Length))
+         else "");
+   begin
+      if Role = State.Role_Control then
+         Execute_Control_Op (State, Ordinal, Request, Reply);
+
+      elsif Role = State.Role_Spam and then Ordinal = 1 then
+         --  com.cubit-os.model.email-spam-classifier.classify (Email_Sample) -> Spam_Result
+         declare
+            Sample : Models.Email_Sample;
+            Valid  : Boolean := False;
+            Caller : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
+            Enc_Ok : Boolean := False;
+         begin
+            Codec.Decode_Email_Sample
+              (State.IPC_Bindings, State.View_Snap, Request.Object_Arg, Sample, Valid);
+            if not Valid then
+               Reply := CCL.IPC.Wire.Invalid_Request_Reply
+                 ("invalid Email_Sample or Email_Address");
+               return;
+            end if;
+
+            if State.Spam_Backend in Spam_Ext_GGUF | Spam_Ext_GGUF_Shielded | Spam_Cloud_Llm then
+               declare
+                  Model_Key : constant String :=
+                    (if State.Spam_Backend = Spam_Cloud_Llm then "cloud.llm-flagship"
+                     elsif State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
+                     else "*");
+                  Rec_Found : Boolean;
+                  Rec_Idx   : Ad.Adapter_Index;
+                  Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
+                  From_S    : constant String :=
+                    Sample.Sender.Local (1 .. Sample.Sender.Local_Len) & "@" &
+                    Sample.Sender.Domain (1 .. Sample.Sender.Domain_Len);
+                  Is_Shld   : constant Boolean := (State.Spam_Backend = Spam_Ext_GGUF_Shielded);
+                  Is_Cloud  : constant Boolean := (State.Spam_Backend = Spam_Cloud_Llm);
+                  Run_Ok    : Boolean;
+                  Var_Idx   : Positive;
+                  Conf, Rows_S, Vocab_S, Ms_S : Natural;
+                  Err_Buf   : String (1 .. 160);
+                  Err_Len   : Natural;
+               begin
+                  Ad.Resolve_Adapter
+                    (State.Adapters, Cat.Slot_Email_Spam_Contract, Model_Key,
+                     Rec_Found, Rec_Idx);
+                  if not Rec_Found then
+                     Reply := CCL.IPC.Wire.Invalid_Request_Reply
+                       ("no Model_Adapter recipe for email-spam-classifier@1");
+                     return;
+                  end if;
+                  Fields (1) := Ad.Make_Field ("sender", From_S);
+                  Fields (2) := Ad.Make_Field ("subject", Sample.Subject (1 .. Sample.Subject_Len));
+                  Fields (3) := Ad.Make_Field ("body", Sample.Body_Text (1 .. Sample.Body_Len));
+                  Run_Constrained_Enum_Recipe
+                    (State.all, State.Adapters.Items (Rec_Idx), Fields, 3,
+                     Is_Shld, Is_Cloud, Caller,
+                     Run_Ok, Var_Idx, Conf, Rows_S, Vocab_S, Ms_S, Err_Buf, Err_Len);
+                  if not Run_Ok then
+                     Reply := CCL.IPC.Wire.Invalid_Request_Reply (Err_Buf (1 .. Err_Len));
+                     return;
+                  end if;
+                  declare
+                     Rec    : Ad.Adapter_Recipe renames State.Adapters.Items (Rec_Idx);
+                     Hint_S : constant String := Rec.Model_Hint (1 .. Rec.Model_Hint_Len);
+                     Verd   : constant Models.Spam_Verdict :=
+                       (if Var_Idx = 1 then Models.Probably_Spam else Models.Probably_Not_Spam);
+                  begin
+                     Codec.Encode_Spam_Result
+                       (State.IPC_Bindings, Verd, Conf, Ad.LLM_Adapted,
+                        Active_Spam_Label (State.all), Hint_S,
+                        Rows_S, Vocab_S, Ms_S, Natural (Caller.Domain), Is_Shld,
+                        State.Reply_Img, Enc_Ok);
+                     if Enc_Ok then
+                        Reply := CCL.IPC.Wire.Ok_Object_Reply
+                          (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Spam_Result_Bind));
+                     else
+                        Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Spam_Result failed");
+                     end if;
+                  end;
+               end;
+               return;
+            end if;
+
+            declare
+               Res : Models.Spam_Result;
+               Adm : P.Admission_Verdict;
+            begin
+               B.Classify_Email
+                 (State.Broker, Caller, "mail.spam_triage", Sample, False, Res, Adm);
+               if Res.Status /= Models.Status_Ok then
+                  Reply := CCL.IPC.Wire.Access_Denied_Reply
+                    ("policy denied: " & P.Admission_Verdict'Image (Adm));
+                  return;
+               end if;
+               Codec.Encode_Spam_Result
+                 (State.IPC_Bindings, Res.Verdict, Res.Confidence, Ad.Direct_Native,
+                  B.Provider_Name (State.Broker, Res.Used_Provider), "none",
+                  0, 0, 1, Natural (Caller.Domain), Res.Worker_Zeroed,
+                  State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Spam_Result_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Spam_Result failed");
+               end if;
+            end;
+         end;
+
+      elsif Role = State.Role_Urgency and then Ordinal = 1 then
+         --  com.cubit-os.model.email-urgency.classify (Email_Sample) -> Urgency_Result
+         declare
+            Sample    : Models.Email_Sample;
+            Valid     : Boolean := False;
+            Caller    : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
+            Model_Key : constant String :=
+              (if State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
+               else "*");
+            Rec_Found : Boolean;
+            Rec_Idx   : Ad.Adapter_Index;
+            Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
+            Run_Ok    : Boolean;
+            Var_Idx   : Positive;
+            Conf, Rows_S, Vocab_S, Ms_S : Natural;
+            Err_Buf   : String (1 .. 160);
+            Err_Len   : Natural;
+            Enc_Ok    : Boolean := False;
+         begin
+            Codec.Decode_Email_Sample
+              (State.IPC_Bindings, State.View_Snap, Request.Object_Arg, Sample, Valid);
+            if not Valid then
+               Reply := CCL.IPC.Wire.Invalid_Request_Reply
+                 ("invalid Email_Sample or Email_Address");
+               return;
+            end if;
+            Ad.Resolve_Adapter
+              (State.Adapters, Ad.Slot_Urgency_Contract, Model_Key, Rec_Found, Rec_Idx);
+            if not Rec_Found then
+               Reply := CCL.IPC.Wire.Invalid_Request_Reply
+                 ("no Model_Adapter recipe for email-urgency@1");
+               return;
+            end if;
+            declare
+               From_S : constant String :=
+                 Sample.Sender.Local (1 .. Sample.Sender.Local_Len) & "@" &
+                 Sample.Sender.Domain (1 .. Sample.Sender.Domain_Len);
+            begin
+               Fields (1) := Ad.Make_Field ("sender", From_S);
+               Fields (2) := Ad.Make_Field ("subject", Sample.Subject (1 .. Sample.Subject_Len));
+               Fields (3) := Ad.Make_Field ("body", Sample.Body_Text (1 .. Sample.Body_Len));
+            end;
+            Run_Constrained_Enum_Recipe
+              (State.all, State.Adapters.Items (Rec_Idx), Fields, 3,
+               False, False, Caller,
+               Run_Ok, Var_Idx, Conf, Rows_S, Vocab_S, Ms_S, Err_Buf, Err_Len);
+            if not Run_Ok then
+               Reply := CCL.IPC.Wire.Invalid_Request_Reply (Err_Buf (1 .. Err_Len));
+               return;
+            end if;
+            declare
+               Rec    : Ad.Adapter_Recipe renames State.Adapters.Items (Rec_Idx);
+               Hint_S : constant String := Rec.Model_Hint (1 .. Rec.Model_Hint_Len);
+            begin
+               Codec.Encode_Urgency_Result
+                 (State.IPC_Bindings, Var_Idx, Conf, Ad.LLM_Adapted,
+                  (if State.Ext_Name_Len > 0
+                   then State.Ext_Name (1 .. State.Ext_Name_Len)
+                   else "gguf.local"),
+                  Hint_S, Rows_S, Vocab_S, Ms_S, Natural (Caller.Domain), False,
+                  State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Urgency_Result_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Urgency_Result failed");
+               end if;
+            end;
+         end;
+
+      elsif Role = State.Role_Summarize and then Ordinal = 1 then
+         --  com.cubit-os.model.text-summarizer.summarize (Text 512) -> Text_Result
+         declare
+            Caller    : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
+            Model_Key : constant String :=
+              (if State.Summ_Backend = Text_Cloud_Llm then "cloud.llm-flagship"
+               elsif State.Ext_Name_Len > 0 then State.Ext_Name (1 .. State.Ext_Name_Len)
+               else "*");
+            Rec_Found : Boolean;
+            Rec_Idx   : Ad.Adapter_Index;
+            Fields    : Ad.Field_Binding_Array := [others => (others => <>)];
+            Rendered  : String (1 .. Ad.Max_Rendered_Len);
+            Rend_Len  : Natural := 0;
+            Enc_Ok    : Boolean := False;
+
+            procedure Reply_Summ
+              (Ok_B   : Boolean;
+               Hint_S : String;
+               Toks   : Natural;
+               Ms     : Natural;
+               Zeroed : Boolean;
+               Txt    : String;
+               Det    : String)
+            is
+            begin
+               Codec.Encode_Text_Result
+                 (State.IPC_Bindings, Ok_B, Ad.LLM_Adapted, Hint_S,
+                  Toks, Ms, Zeroed, Txt, Det, State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Text_Result_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Text_Result failed");
+               end if;
+            end Reply_Summ;
+         begin
+            Ad.Resolve_Adapter
+              (State.Adapters, Cat.Slot_Summarize_Contract, Model_Key, Rec_Found, Rec_Idx);
+            if not Rec_Found then
+               Reply_Summ (False, "", 0, 0, False, "", "no Model_Adapter recipe");
+               return;
+            end if;
+            Fields (1) := Ad.Make_Field ("text", Arg_Text);
+            declare
+               Rec    : Ad.Adapter_Recipe renames State.Adapters.Items (Rec_Idx);
+               Sys_S  : constant String := Rec.System_Prompt (1 .. Rec.System_Len);
+               Hint_S : constant String := Rec.Model_Hint (1 .. Rec.Model_Hint_Len);
+            begin
+               Ad.Render_Template (Rec, Fields, 1, Rendered, Rend_Len);
+               if State.Summ_Backend = Text_Cloud_Llm then
+                  declare
+                     Cloud_Prov : constant P.Provider_Spec :=
+                       (Active            => True,
+                        Id                => 9,
+                        Loc               => P.Remote_Cloud,
+                        Input_Key         => Rec.Input_Key,
+                        Output_Key        => Rec.Output_Key,
+                        Channel           => Rec.Channel,
+                        Ram_MiB           => 0,
+                        Est_Cost_Nano_Usd => 10_000,
+                        Artifact_Digest   => Models.Zero_Digest);
+                     Verd : constant P.Admission_Verdict :=
+                       P.Admit_Invocation
+                         (Caller, Rec.Input_Key, Rec.Output_Key, Cloud_Prov, False);
+                  begin
+                     if Verd /= P.Admitted then
+                        Reply_Summ (False, Hint_S, 0, 0, False, "",
+                                    P.Admission_Verdict'Image (Verd));
+                        return;
+                     end if;
+                     if not Startup.Llm.Present then
+                        Reply_Summ (False, Hint_S, 0, 0, False, "", "llm_svc=not_running");
+                        return;
+                     end if;
+                     declare
+                        Ex : Llm_Client.Exchange_Result;
+                     begin
+                        Llm_Client.Ask_And_Stream
+                          (Endpoint     => Startup.Llm.Value,
+                           Model_Name   => "claude-sonnet-4-6",
+                           System_Text  => Sys_S,
+                           User_Prompt  => Rendered (1 .. Rend_Len),
+                           Max_Tokens   => Rec.Max_Output_Tokens,
+                           Cost_Ceiling => Caller.Cost_Ceiling,
+                           Result       => Ex);
+                        if Ex.Status = Llm_Client.Exchange_Ok then
+                           Reply_Summ (True, Hint_S, Ex.Output_Tokens, 1, False,
+                                       Ex.Text (1 .. Ex.Text_Len), "cloud.llm-flagship");
+                        else
+                           Reply_Summ (False, Hint_S, 0, 0, False, "",
+                                       Ex.Detail (1 .. Ex.Detail_Len));
+                        end if;
+                     end;
+                     return;
+                  end;
+               end if;
+
+               if not State.Ext_Loaded then
+                  Reply_Summ (False, Hint_S, 0, 0, False, "", "no external GGUF loaded");
+                  return;
+               end if;
+               declare
+                  Out_Text : String (1 .. 360);
+                  Out_Len, Toks, Ms : Natural;
+                  Is_Shld  : constant Boolean := (State.Summ_Backend = Text_Ext_GGUF_Shielded);
+               begin
+                  Run_Ext_Generate
+                    (State.all, Sys_S, Rendered (1 .. Rend_Len), Rec.Max_Output_Tokens,
+                     Is_Shld, Toks, Ms, Out_Text, Out_Len);
+                  CuBit.Log.Info
+                    ("models: summary[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
+                     Out_Text (1 .. Out_Len));
+                  Reply_Summ (True, Hint_S, Toks, Ms, Is_Shld, Out_Text (1 .. Out_Len), "ok");
+               end;
+            end;
+         end;
+
+      elsif Role = State.Role_Generate and then Ordinal = 1 then
+         --  com.cubit-os.model.generate.generate (Generate_Request) -> Text_Result
+         declare
+            Loc        : P.Locality := P.Local_Standard;
+            Prompt_Buf : String (1 .. 384);
+            Prompt_Len : Natural := 0;
+            Valid      : Boolean := False;
+            Enc_Ok     : Boolean := False;
+
+            procedure Reply_Gen
+              (Ok_B   : Boolean;
+               Toks   : Natural;
+               Ms     : Natural;
+               Zeroed : Boolean;
+               Txt    : String;
+               Det    : String)
+            is
+            begin
+               Codec.Encode_Text_Result
+                 (State.IPC_Bindings, Ok_B, Ad.LLM_Adapted, "direct",
+                  Toks, Ms, Zeroed, Txt, Det, State.Reply_Img, Enc_Ok);
+               if Enc_Ok then
+                  Reply := CCL.IPC.Wire.Ok_Object_Reply
+                    (State.Reply_Img, CCL.Objects.Identity (State.IPC_Bindings.Text_Result_Bind));
+               else
+                  Reply := CCL.IPC.Wire.Invalid_Request_Reply ("encode Text_Result failed");
+               end if;
+            end Reply_Gen;
+         begin
+            Codec.Decode_Generate_Request
+              (State.IPC_Bindings, State.View_Snap, Request.Object_Arg,
+               Loc, Prompt_Buf, Prompt_Len, Valid);
+            if not Valid then
+               Reply := CCL.IPC.Wire.Invalid_Request_Reply ("invalid Generate_Request");
+               return;
+            end if;
+
+            declare
+               Raw_Prompt : constant String :=
+                 (if Prompt_Len > 0 then Prompt_Buf (1 .. Prompt_Len) else "Hello");
+               Caller : constant P.Caller_Envelope := Envelope_For_Caller (State.Caller_Domain);
+            begin
+               if Loc in P.Remote_Cloud | P.Remote_LAN then
+                  declare
+                     Cloud_Prov : constant P.Provider_Spec :=
+                       (Active            => True,
+                        Id                => 9,
+                        Loc               => Loc,
+                        Input_Key         => Models.Agent_Prompt_Key,
+                        Output_Key        => Models.Agent_Stream_Key,
+                        Channel           => P.Open_Text,
+                        Ram_MiB           => 0,
+                        Est_Cost_Nano_Usd => 10_000,
+                        Artifact_Digest   => Models.Zero_Digest);
+                     Verd : constant P.Admission_Verdict :=
+                       P.Admit_Invocation
+                         (Caller, Models.Agent_Prompt_Key, Models.Agent_Stream_Key,
+                          Cloud_Prov, For_Agent_Tool => False);
+                  begin
+                     if Verd /= P.Admitted then
+                        Reply_Gen (False, 0, 0, False, "", P.Admission_Verdict'Image (Verd));
+                        return;
+                     end if;
+                     if not Startup.Llm.Present then
+                        Reply_Gen (False, 0, 0, False, "", "llm_svc=not_running");
+                        return;
+                     end if;
+                     declare
+                        Ex : Llm_Client.Exchange_Result;
+                     begin
+                        Llm_Client.Ask_And_Stream
+                          (Endpoint     => Startup.Llm.Value,
+                           Model_Name   => "claude-sonnet-4-6",
+                           System_Text  => "Answer concisely in one sentence.",
+                           User_Prompt  => Raw_Prompt,
+                           Max_Tokens   => 64,
+                           Cost_Ceiling => Caller.Cost_Ceiling,
+                           Result       => Ex);
+                        if Ex.Status = Llm_Client.Exchange_Ok then
+                           Reply_Gen (True, Ex.Output_Tokens, 1, False,
+                                      Ex.Text (1 .. Ex.Text_Len), "cloud.llm-flagship");
+                        else
+                           Reply_Gen (False, 0, 0, False, "", Ex.Detail (1 .. Ex.Detail_Len));
+                        end if;
+                     end;
+                     return;
+                  end;
+               end if;
+
+               if not State.Ext_Loaded then
+                  Reply_Gen (False, 0, 0, False, "", "no external GGUF loaded");
+                  return;
+               end if;
+
+               declare
+                  Out_Text : String (1 .. 360);
+                  Out_Len, Toks, Ms : Natural;
+                  Is_Shld  : constant Boolean := (Loc = P.Local_Shielded);
+               begin
+                  Run_Ext_Generate
+                    (State.all, "Answer concisely in one sentence.",
+                     Raw_Prompt, 24, Is_Shld, Toks, Ms, Out_Text, Out_Len);
+                  CuBit.Log.Info
+                    ("models: gen[" & Trim_Img (Toks) & "tok/" & Trim_Img (Ms) & "ms]: " &
+                     Out_Text (1 .. Out_Len));
+                  Reply_Gen (True, Toks, Ms, Is_Shld, Out_Text (1 .. Out_Len), "ok");
+               end;
+            end;
+         end;
+
+      else
+         Reply := CCL.IPC.Wire.Unsupported_Op_Reply;
+      end if;
    end Execute_Op;
 
    procedure Handle_CCL_IPC is new CCL.IPC.Server.Handle_Request
@@ -1263,6 +1330,44 @@ procedure Main is
       Ignore := HIPC.Answer_Current (From, Msg);
       pragma Unreferenced (Ignore);
    end Answer_Simple;
+
+   procedure Handle_Open_Interface (From : Process_ID; Msg : Message) is
+      Iface_Id  : constant Unsigned_64 := Msg.words (0);
+      Badge     : constant Unsigned_64 := MC.Role_Badge_For (Iface_Id);
+      Scoped_EP : H.Endpoint := H.No_Endpoint;
+      M_Out     : Endpoint_ABI.Outcome := Endpoint_ABI.Refused_Call;
+      Rep_Msg   : constant Message :=
+        (tag          => (label => REPLY_OK, length => 1, protocol => 0, ipc => <>, reserved => 0),
+         authorityTag => 0,
+         words        => [0 => Iface_Id, others => 0],
+         senderDomain => <>);
+      Given     : HIPC.Reply_Result;
+   begin
+      --  Only holders of the models control-plane badge may mint scoped role handles!
+      if Msg.authorityTag = MC.MODELS_ROLE_BADGE and then Badge /= 0 then
+         M_Out := EO.Mint_Send
+           (Item   => EO.Own_Receive_Right,
+            Badge  => Badge,
+            Grant  => False,
+            Result => Scoped_EP);
+      end if;
+
+      if M_Out = Endpoint_ABI.Ok and then H.Valid (Scoped_EP) then
+         Given := HIPC.Reply_With (From, Rep_Msg, [1 => HIPC.Moved (Scoped_EP)]);
+         if Given.Outcome /= HIPC.Transferred then
+            declare
+               Ignore_C : constant HIPC.Close_Result := HIPC.Close (Scoped_EP);
+               pragma Unreferenced (Ignore_C);
+            begin
+               if Given.Outcome = HIPC.Refused then
+                  Answer_Simple (From, REPLY_ERR);
+               end if;
+            end;
+         end if;
+      else
+         Answer_Simple (From, REPLY_ERR);
+      end if;
+   end Handle_Open_Interface;
 
    procedure Handle_Message (From : Process_ID; Msg : Message) is
    begin
@@ -1311,12 +1416,13 @@ procedure Main is
                Answer_Simple (From, REPLY_ERR);
             end if;
          end;
+      elsif Msg.tag.label = MC.MODELS_OPEN_INTERFACE_LABEL then
+         Handle_Open_Interface (From, Msg);
       else
          Answer_Simple (From, REPLY_ERR);
       end if;
    end Handle_Message;
 
-   Role_Id   : CCL.IPC.Role_Index;
    Op_Ord    : CCL.IPC.Op_Ordinal;
    Added     : Boolean;
    Bind_Ok   : Boolean;
@@ -1372,7 +1478,6 @@ procedure Main is
          end if;
       end if;
 
-      --  Restore any persisted slot bindings from CuBit's config service.
       declare
          Saved_Spam : constant Startup.Settings.Models_Slot.Reading :=
            Startup.Settings.Models_Slot.Read ("mail.spam_triage");
@@ -1385,20 +1490,22 @@ procedure Main is
             Apply_Slot_Binding
               (Svc.all, "mail.spam_triage", CuBit.Settings.Image (Saved_Spam.Item),
                False, Ok_B, Ok_P, Dummy_Mode);
+            Svc.Spam_Persisted := Ok_B;
          end if;
          if Saved_Summ.Kind = CuBit.Settings.Present and then Saved_Summ.Item.Length > 0 then
             Apply_Slot_Binding
               (Svc.all, "text.summarize", CuBit.Settings.Image (Saved_Summ.Item),
                False, Ok_B, Ok_P, Dummy_Mode);
+            Svc.Summ_Persisted := Ok_B;
          end if;
-         pragma Unreferenced (Ok_B, Ok_P, Dummy_Mode);
+         pragma Unreferenced (Ok_P, Dummy_Mode);
       end;
    end Init_Builtin_Models;
 
 begin
    CuBit.Console_Route.Route_Named ("logstore");
    CuBit.Messages.Exit_On_Stop;
-   CuBit.Log.Info ("models: starting (SPARK-proved policy + GGUF + strongly-typed CCL.Objects)");
+   CuBit.Log.Info ("models: starting (multi-role least-privilege CCL.IPC + pure-Ada engine)");
 
    Svc := new Service_State;
    Ad.Init_Default_Registry (Svc.Adapters);
@@ -1410,92 +1517,132 @@ begin
    Cubit_MatVec_Pool.Init (4);
    Init_Builtin_Models;
 
-   --  1. Initialize self-describing strongly-typed CCL.IPC.Server endpoint (Role 61).
+   --  1. Initialize multi-role self-describing CCL.IPC.Server (Role 61).
    CCL_Srv := new CCL.IPC.Server.Instance;
    CCL.IPC.Server.Initialize (CCL_Srv.all);
+
+   --  Role 0: com.cubit-os.models (Control Plane ONLY)
    CCL.IPC.Server.Add_Role
      (CCL_Srv.all, MC.MODELS_ROLE_BADGE, CCL.IPC.Standard,
-      MC.MODELS_DESCRIPTOR, Role_Id, Added);
+      MC.MODELS_DESCRIPTOR, Svc.Role_Control, Added);
    if Added then
       --  1: status () -> Model_Status
       CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
+        (CCL_Srv.all, Svc.Role_Control,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
           Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
           Result_Binding => Svc.IPC_Bindings.Model_Status_Bind), Op_Ord, Added);
       --  2: list () -> List<Model_Info>
       CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
+        (CCL_Srv.all, Svc.Role_Control,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
           Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
           Result_Binding => Svc.IPC_Bindings.List_Models_Bind), Op_Ord, Added);
-      --  3: bind (Slot_Binding) -> Bind_Result
+      --  3: catalog () -> List<Catalog_Entry>
       CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Slot_Binding_Bind,
-          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
-          Result_Binding => Svc.IPC_Bindings.Bind_Result_Bind), Op_Ord, Added);
-      --  4: classify-email (Email_Sample) -> Spam_Result
-      CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Email_Sample_Bind,
-          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
-          Result_Binding => Svc.IPC_Bindings.Spam_Result_Bind), Op_Ord, Added);
-      --  5: policy-probe (Policy_Probe_Request) -> Admission
-      CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Policy_Probe_Bind,
-          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
-          Result_Binding => Svc.IPC_Bindings.Admission_Verd_Bind), Op_Ord, Added);
-      --  6: load-gguf (Text 128) -> Load_Result
-      CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
-          Arg_Text_Limit => 128, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
-          Result_Binding => Svc.IPC_Bindings.Load_Result_Bind), Op_Ord, Added);
-      --  7: generate (Generate_Request) -> Text_Result
-      CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
-          Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Generate_Req_Bind,
-          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
-          Result_Binding => Svc.IPC_Bindings.Text_Result_Bind), Op_Ord, Added);
-      --  8: summarize (Text 512) -> Text_Result
-      CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
-         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
-          Arg_Text_Limit => 512, Arg_Binding => <>,
-          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
-          Result_Binding => Svc.IPC_Bindings.Text_Result_Bind), Op_Ord, Added);
-      --  9: catalog () -> List<Catalog_Entry>
-      CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
+        (CCL_Srv.all, Svc.Role_Control,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
           Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
           Result_Binding => Svc.IPC_Bindings.List_Catalog_Bind), Op_Ord, Added);
-      --  10: adapters () -> List<Adapter_Info>
+      --  4: adapters () -> List<Adapter_Info>
       CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
+        (CCL_Srv.all, Svc.Role_Control,
          (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
           Arg_Text_Limit => 0, Arg_Binding => <>,
           Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
           Result_Binding => Svc.IPC_Bindings.List_Adapters_Bind), Op_Ord, Added);
-      --  11: classify-urgency (Email_Sample) -> Urgency_Result
+      --  5: bindings () -> List<Active_Binding>
       CCL.IPC.Server.Add_Operation
-        (CCL_Srv.all, Role_Id,
+        (CCL_Srv.all, Svc.Role_Control,
+         (Defined => True, Has_Param => False, Arg_Kind => CCL.IPC.Wire.None_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.List_Bindings_Bind), Op_Ord, Added);
+      --  6: bind (Slot_Binding) -> Bind_Result
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Svc.Role_Control,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Slot_Binding_Bind,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Bind_Result_Bind), Op_Ord, Added);
+      --  7: load-gguf (Text 128) -> Load_Result
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Svc.Role_Control,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
+          Arg_Text_Limit => 128, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Load_Result_Bind), Op_Ord, Added);
+      --  8: policy-probe (Policy_Probe_Request) -> Admission
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Svc.Role_Control,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Policy_Probe_Bind,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Admission_Verd_Bind), Op_Ord, Added);
+      --  9: open (Text 96) -> Open_Result
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Svc.Role_Control,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
+          Arg_Text_Limit => 96, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Open_Result_Bind), Op_Ord, Added);
+   end if;
+
+   --  Role 1: com.cubit-os.model.email-spam-classifier
+   CCL.IPC.Server.Add_Role
+     (CCL_Srv.all, MC.SPAM_ROLE_BADGE, CCL.IPC.Standard,
+      MC.SPAM_DESCRIPTOR, Svc.Role_Spam, Added);
+   if Added then
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Svc.Role_Spam,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Email_Sample_Bind,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Spam_Result_Bind), Op_Ord, Added);
+   end if;
+
+   --  Role 2: com.cubit-os.model.email-urgency
+   CCL.IPC.Server.Add_Role
+     (CCL_Srv.all, MC.URGENCY_ROLE_BADGE, CCL.IPC.Standard,
+      MC.URGENCY_DESCRIPTOR, Svc.Role_Urgency, Added);
+   if Added then
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Svc.Role_Urgency,
          (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
           Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Email_Sample_Bind,
           Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
           Result_Binding => Svc.IPC_Bindings.Urgency_Result_Bind), Op_Ord, Added);
-      pragma Unreferenced (Op_Ord);
    end if;
+
+   --  Role 3: com.cubit-os.model.text-summarizer
+   CCL.IPC.Server.Add_Role
+     (CCL_Srv.all, MC.SUMMARIZE_ROLE_BADGE, CCL.IPC.Standard,
+      MC.SUMMARIZE_DESCRIPTOR, Svc.Role_Summarize, Added);
+   if Added then
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Svc.Role_Summarize,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Text_Payload,
+          Arg_Text_Limit => 512, Arg_Binding => <>,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Text_Result_Bind), Op_Ord, Added);
+   end if;
+
+   --  Role 4: com.cubit-os.model.generate
+   CCL.IPC.Server.Add_Role
+     (CCL_Srv.all, MC.GENERATE_ROLE_BADGE, CCL.IPC.Standard,
+      MC.GENERATE_DESCRIPTOR, Svc.Role_Generate, Added);
+   if Added then
+      CCL.IPC.Server.Add_Operation
+        (CCL_Srv.all, Svc.Role_Generate,
+         (Defined => True, Has_Param => True, Arg_Kind => CCL.IPC.Wire.Object_Payload,
+          Arg_Text_Limit => 0, Arg_Binding => Svc.IPC_Bindings.Generate_Req_Bind,
+          Result_Kind => CCL.IPC.Wire.Object_Payload, Result_Text_Limit => 0,
+          Result_Binding => Svc.IPC_Bindings.Text_Result_Bind), Op_Ord, Added);
+   end if;
+   pragma Unreferenced (Op_Ord);
 
    --  2. Register service role 61 ("models") with procmgr.
    Reg_Res := registerDriver (MC.MODELS_SERVICE_ROLE, Startup.Registration);
@@ -1504,7 +1651,7 @@ begin
       return;
    end if;
    HIPC.Accept_Handles (4);
-   CuBit.Log.Info ("models: ready (role 61, verified GGUFs=" & Trim_Img (Svc.Artifacts_Ok) & ")");
+   CuBit.Log.Info ("models: ready (role 61, 5 scoped roles, verified GGUFs=" & Trim_Img (Svc.Artifacts_Ok) & ")");
 
    --  3. Main IPC service loop.
    loop
