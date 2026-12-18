@@ -13,6 +13,7 @@ with CCL.IPC.Audio_Contract;
 with CCL.IPC.Client;
 with CCL.IPC.Descriptors;
 with CCL.IPC.Logstore_Contract;
+with CCL.IPC.Models_Contract;
 with CCL.IPC.Patchbay;
 with CCL.IPC.Server;
 with CCL.IPC.Wire;
@@ -902,6 +903,26 @@ package body IPC_Tests is
               (CCL.IPC.Logstore_Contract.PUBLISHER_DESCRIPTOR, Live_Cat, Pub_Ep, P_Stat);
             Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid and then Pub_Ep.Valid,
                    "live PUBLISHER_DESCRIPTOR parses and coexists with static logs.*");
+            declare
+               Mod_Ep : CCL.IPC.Descriptors.Parsed_Endpoint;
+               use type CCL.IPC.Wire.Payload_Kind;
+            begin
+               CCL.IPC.Descriptors.Parse_And_Publish
+                 (CCL.IPC.Models_Contract.MODELS_DESCRIPTOR, Live_Cat, Mod_Ep, P_Stat);
+               Check (P_Stat = CCL.IPC.Descriptors.Descriptor_Valid
+                      and then Mod_Ep.Valid
+                      and then Mod_Ep.Op_Total = 11
+                      and then Mod_Ep.Operations (3).Arg_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Mod_Ep.Operations (3).Result_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Mod_Ep.Operations (4).Arg_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Mod_Ep.Operations (4).Result_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Mod_Ep.Operations (5).Arg_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Mod_Ep.Operations (5).Result_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Mod_Ep.Operations (7).Arg_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Mod_Ep.Operations (11).Arg_Kind = CCL.IPC.Wire.Object_Payload
+                      and then Mod_Ep.Operations (11).Result_Kind = CCL.IPC.Wire.Object_Payload,
+                      "strongly-typed Models_Contract MODELS_DESCRIPTOR parses with Object_Payload ops");
+            end;
          end;
 
          --  ==================================================================
