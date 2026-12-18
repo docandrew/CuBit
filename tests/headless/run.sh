@@ -7414,21 +7414,31 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
                 '(models.bind "mail.spam_triage|ada.transformer.spam-q4-shld")' \
                 '(models.classify-email "URGENT verify bank password|phish@evil.org|Click now")' \
                 '(models.policy-probe "shielded|remote-cloud")' \
-                '(models.policy-probe "agent-tool|open-text")'; do
+                '(models.policy-probe "agent-tool|open-text")' \
+                '(models.catalog)'; do
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" "$entry" 0.03
                 sleep 0.6
             done
-            models_wait "DENY_OPEN_TEXT_BLOCKED"
+            models_wait "catalog[6]:"
             if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.load-gguf "smollm2-135m-q8_0.gguf")' 0.03
-                models_wait "loaded smollm2-135m-q8_0.gguf"
+                models_wait "pin=verified ro=true threads=4"
                 sleep 0.5
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.bind "com.cubit-os.model.email-spam-classifier@1|gguf.local")' 0.03
+                models_wait "bound com.cubit-os.model.email-spam-classifier@1 -> gguf.local"
+                sleep 0.4
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.classify-email "URGENT verify bank password|phish@evil.org|Click now to claim prize")' 0.03
+                models_wait "rows=2/49152"
+                sleep 0.4
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.bind "com.cubit-os.model.text-summarizer@1|gguf.local-shielded")' 0.03
+                models_wait "bound com.cubit-os.model.text-summarizer@1 -> gguf.local-shielded"
+                sleep 0.4
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.summarize "CuBit is a capability microkernel OS written in SPARK Ada with Trust Domains and pure-Ada GGUF inference.")' 0.03
+                models_wait "summary|gen["
+                sleep 0.4
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate "What is a capability microkernel?")' 0.03
                 models_wait "models: gen["
-                sleep 0.5
-                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate "shielded|What is 2 plus 2?")' 0.03
-                models_wait "/zeroized=true]:"
-                sleep 0.5
+                sleep 0.4
                 python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate "cloud|Hello flagship")' 0.03
                 models_wait "DENY_LOCALITY_EXCEEDS_CEILING"
             fi
@@ -12949,12 +12959,17 @@ ccl-console: REPL completed: String: bound mail.spam_triage -> ada.transformer.s
 ccl-console: REPL completed: String: verdict=PROBABLY_SPAM confidence=81% provider=ada.transformer.spam-q4-shld domain_slot=1 zeroized=true
 ccl-console: REPL completed: String: probe=shielded|remote-cloud -> DENY_SHIELDED_REQUIRES_LOCAL
 ccl-console: REPL completed: String: probe=agent-tool|open-text -> DENY_OPEN_TEXT_BLOCKED
+ccl-console: REPL completed: String: catalog[6]: 1)ada.linear.spam-f32
 "
         if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
             required_markers="$required_markers
-ccl-console: REPL completed: String: loaded smollm2-135m-q8_0.gguf bytes=144811360 arch=llama layers=30 dim=576 vocab=49152 sha256=5a1395716f791374 ro=true threads=4
-ccl-console: REPL completed: String: gen[
+ccl-console: REPL completed: String: loaded smollm2-135m-q8_0.gguf bytes=144811360 arch=llama layers=30 dim=576 vocab=49152 sha256=5a1395716f791374 pin=verified ro=true threads=4
+ccl-console: REPL completed: String: bound com.cubit-os.model.email-spam-classifier@1 -> gguf.local (persisted)
+rows=2/49152
+ccl-console: REPL completed: String: bound com.cubit-os.model.text-summarizer@1 -> gguf.local-shielded (persisted)
+ccl-console: REPL completed: String: summary|gen[
 /zeroized=true]:
+ccl-console: REPL completed: String: gen[
 ccl-console: REPL completed: String: denied cloud provider reason=DENY_LOCALITY_EXCEEDS_CEILING
 "
         fi

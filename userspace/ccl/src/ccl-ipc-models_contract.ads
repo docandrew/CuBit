@@ -28,10 +28,12 @@ is
      "  ops => [" &
      "    (Op ""status"" Value_Spec.Unit (Value_Spec.Text 256)) " &
      "    (Op ""list"" Value_Spec.Unit (Value_Spec.Text 512)) " &
-     "    (Op ""bind"" (Value_Spec.Text 96) (Value_Spec.Text 160)) " &
+     "    (Op ""bind"" (Value_Spec.Text 128) (Value_Spec.Text 192)) " &
      "    (Op ""classify-email"" (Value_Spec.Text 512) (Value_Spec.Text 256)) " &
      "    (Op ""policy-probe"" (Value_Spec.Text 64) (Value_Spec.Text 192)) " &
      "    (Op ""load-gguf"" (Value_Spec.Text 128) (Value_Spec.Text 256)) " &
-     "    (Op ""generate"" (Value_Spec.Text 256) (Value_Spec.Text 512))])";
+     "    (Op ""generate"" (Value_Spec.Text 256) (Value_Spec.Text 512)) " &
+     "    (Op ""summarize"" (Value_Spec.Text 512) (Value_Spec.Text 512)) " &
+     "    (Op ""catalog"" Value_Spec.Unit (Value_Spec.Text 512))])";
 
 end CCL.IPC.Models_Contract;
