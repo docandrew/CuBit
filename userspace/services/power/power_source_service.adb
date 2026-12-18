@@ -11,6 +11,7 @@ with Power_ACPI_Facts;
 with Power_ACPI_Sources;
 with Power_ACPI_Watch;
 with Power_Source_Mapping;
+with Power_USB_UPS;
 
 package body Power_Source_Service is
    use CuBit.Messages;
@@ -18,7 +19,8 @@ package body Power_Source_Service is
    package AF renames Power_ACPI_Facts;
    package PW renames Power_ACPI_Watch;
    package PM renames Power_Source_Mapping;
-   use type PS.Generation, PS.Source_Array, PS.Summary_Mode, PS.Runtime_Kind, PW.Step;
+   use type PS.Generation, PS.Source_Array, PS.Summary_Mode, PS.Runtime_Kind,
+            PS.Source_Kind, PS.Freshness, PW.Step;
 
    --  Each request to acpi.svc: cached observer pages answer at once; a
    --  Demand read may trigger an EC/AML battery pass (~60ms on laptop ECs).
@@ -73,7 +75,15 @@ package body Power_Source_Service is
    Wake_Main : CuBit.Handles.Notifications.Waker := CuBit.Handles.Notifications.No_Waker;
 
    Age_Us : AF.Word := 0;
+   Max_Age_Ms : Unsigned_64 := 60_000;
    Current : PS.Generation := PS.No_Generation;
+   ACPI_Sources : PS.Source_Array := [others => (others => <>)];
+   ACPI_Count : PS.Source_Count := 0;
+
+   UPS_Present        : Boolean := False;
+   UPS_Source         : PS.Source;
+   UPS_Last_Update_Ms : Unsigned_64 := 0;
+
    Sources : PS.Source_Array := [others => (others => <>)];
    Count : PS.Source_Count := 0;
    Summary : PS.Summary;
@@ -157,6 +167,14 @@ package body Power_Source_Service is
             (if S.Left.Kind = PS.Unknown then "" else " " & Image (Unsigned_64 (S.Left.Seconds)) & " s") &
             " energy " & Quantity_Image (S.Energy_Now, "mWh") & " of " & Quantity_Image (S.Energy_Full, "mWh") &
             " rate " & Quantity_Image (S.Rate, "mW") & " low " & PS.Flag'Image (S.Condition.Low)
+          elsif S.Kind = PS.UPS then
+            " charge " & (if S.Charge.Known then Image (Unsigned_64 (S.Charge.Value)) & "/1000" else "unknown") &
+            " left " & PS.Runtime_Kind'Image (S.Left.Kind) &
+            (if S.Left.Kind = PS.Unknown then "" else " " & Image (Unsigned_64 (S.Left.Seconds)) & " s") &
+            " load " & (if S.Load.Known then Image (Unsigned_64 (S.Load.Value)) & "/1000" else "unknown") &
+            " batt " & Quantity_Image (S.Voltage, "mV") &
+            " in " & Quantity_Image (S.Input_Voltage, "mV") &
+            " low " & PS.Flag'Image (S.Condition.Low)
           else "") &
          " " & PS.Freshness'Image (S.Fresh));
    end Log_Source;
@@ -224,6 +242,23 @@ package body Power_Source_Service is
       end if;
    end Publish;
 
+   --  Combine ACPI_Sources and active USB HID UPS source into one snapshot
+   --  and publish if anything changed.
+   procedure Merge_And_Publish (Why : String; Requests : Natural) is
+      Combined : PS.Source_Array := [others => (others => <>)];
+      Combined_Count : PS.Source_Count := 0;
+   begin
+      for I in 1 .. ACPI_Count loop
+         Combined_Count := Combined_Count + 1;
+         Combined (Combined_Count) := ACPI_Sources (I);
+      end loop;
+      if UPS_Present and then Combined_Count < PS.Maximum_Sources then
+         Combined_Count := Combined_Count + 1;
+         Combined (Combined_Count) := UPS_Source;
+      end if;
+      Publish (Combined, Combined_Count, Why, Requests);
+   end Merge_And_Publish;
+
    --  One reading (after the demand read): acpi.svc answers each page at
    --  once. One it did not answer in full keeps the snapshot, marked Stale.
    procedure Read_Sources (Why : String) is
@@ -234,7 +269,9 @@ package body Power_Source_Service is
       --  as its last Notify left it: current, whatever its age.
       Reader.Read (Age_Us, Reading, AC_Maximum_Age => (if Serving then AF.Any_Age else 0));
       if Unanswered = 0 then
-         Publish (Reading.Sources, Reading.Count, Why, Reading.Requests);
+         ACPI_Sources := Reading.Sources;
+         ACPI_Count := Reading.Count;
+         Merge_And_Publish (Why, Reading.Requests);
       else
          CuBit.Log.Warning ("power: acpi.svc did not answer" & Natural'Image (Unanswered) &
                             " of its sources' requests (first: " & Call_Ending'Image (First_Fail_Ending) &
@@ -242,7 +279,8 @@ package body Power_Source_Service is
                             " label=" & Image (Unsigned_64 (First_Fail_Label)) &
                             " len=" & Image (Unsigned_64 (First_Fail_Length)) &
                             "); the last reading is kept, as Stale");
-         Publish (PM.Aged (Sources), Count, Why & ", incomplete", Reading.Requests);
+         ACPI_Sources := PM.Aged (ACPI_Sources);
+         Merge_And_Publish (Why & ", incomplete", Reading.Requests);
       end if;
    end Read_Sources;
 
@@ -252,7 +290,8 @@ package body Power_Source_Service is
       Serving := False;
       CuBit.Log.Warning ("power: acpi.svc's power-source watch ended (" & Why &
                          "); the last reading is kept, as Stale");
-      Publish (PM.Aged (Sources), Count, "watch ended", 0);
+      ACPI_Sources := PM.Aged (ACPI_Sources);
+      Merge_And_Publish ("watch ended", 0);
    end Lose_Sources;
 
    --  Synchronous demand read (acpi.svc's battery inventory within Age_Us).
@@ -449,10 +488,21 @@ package body Power_Source_Service is
    function Current_Generation return PS.Generation is (Current);
    function Current_Summary return PS.Summary is (Summary);
 
-   function Next_Due return Unsigned_64 is (0);
+   function Next_Due return Unsigned_64 is
+   begin
+      if UPS_Present and then UPS_Source.Fresh = PS.Fresh then
+         return (if UPS_Last_Update_Ms > Unsigned_64'Last - Max_Age_Ms
+                 then Unsigned_64'Last
+                 else UPS_Last_Update_Ms + Max_Age_Ms);
+      end if;
+      return 0;
+   end Next_Due;
 
    procedure Advance (Now : Unsigned_64) is
-      pragma Unreferenced (Now);
+      UPS_Changed : Boolean := False;
+      New_Present : Boolean := False;
+      New_Source  : PS.Source;
+      New_Ts      : Unsigned_64 := 0;
    begin
       if Arrived_Late and then not ACPI.Present then
          ACPI := (Present => True, Value => Introduced);
@@ -486,6 +536,20 @@ package body Power_Source_Service is
          Lose_Sources (if Watch_Lost_Answered then PW.Name (Watch_Lost_Why)
                        else "not delivered, status " & Image (Watch_Lost_Code));
       end if;
+      Power_USB_UPS.Take_Update (UPS_Changed, New_Present, New_Source, New_Ts);
+      if UPS_Changed then
+         UPS_Present := New_Present;
+         UPS_Source := New_Source;
+         UPS_Last_Update_Ms := New_Ts;
+         Merge_And_Publish ((if New_Present then "usb-ups" else "usb-ups detached"), 0);
+      elsif UPS_Present
+        and then UPS_Source.Fresh = PS.Fresh
+        and then Now >= UPS_Last_Update_Ms
+        and then Now - UPS_Last_Update_Ms >= Max_Age_Ms
+      then
+         UPS_Source.Fresh := PS.Stale;
+         Merge_And_Publish ("usb-ups stale", 0);
+      end if;
    end Advance;
 
    --  On the introduction thread: keep the endpoint and wake the main
@@ -497,13 +561,18 @@ package body Power_Source_Service is
       Wake_Main_Thread;
    end Arrived;
 
-   procedure Start (Observer : CuBit.Handles.Startup.Optional_Endpoint; Maximum_Age_Ms : Unsigned_64) is
+   procedure Start
+     (Observer       : CuBit.Handles.Startup.Optional_Endpoint;
+      Devmgr         : CuBit.Handles.Startup.Optional_Endpoint;
+      Maximum_Age_Ms : Unsigned_64)
+   is
       package N renames CuBit.Handles.Notifications;
       Waits : Boolean := False;
       Outcome : N.ABI.Outcome;
       pragma Unreferenced (Outcome);
    begin
       ACPI := Observer;
+      Max_Age_Ms := (if Maximum_Age_Ms > 0 then Maximum_Age_Ms else 60_000);
       Age_Us := AF.Word'Min (AF.Any_Age, Maximum_Age_Ms * Microseconds_Per_Millisecond);
       Outcome := N.Mint_Thread_Waker (N.Self_Root_Badge, Grant => False, Result => Wake_Main);
       --  The snapshot before anything is read: no sources yet.
@@ -518,7 +587,13 @@ package body Power_Source_Service is
                                        "when procmgr introduces it"
                          else "power: no acpi.svc observer endpoint: no ACPI power sources");
       end if;
+      Power_USB_UPS.Start (Devmgr, Wake_Main);
    end Start;
+
+   procedure Stop is
+   begin
+      Power_USB_UPS.Stop;
+   end Stop;
 
    function Handles (Label : Unsigned_32) return Boolean is
      (Label in PS.Summary_Label | PS.Source_Label);

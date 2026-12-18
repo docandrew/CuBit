@@ -29,6 +29,9 @@ package Radeon_GPU_Flip_Queue with SPARK_Mode, Pure is
    Slot_Stride_Bytes     : constant Unsigned_64 := 32 * 1_024 * 1_024; -- 32 MiB
    Cursor_VRAM_Offset    : constant Unsigned_64 := 128 * 1_024 * 1_024;
    Cursor_VRAM_Bytes     : constant Unsigned_64 := 256 * 1_024;
+   --  Per-slot DCN 3.1.5 Display DCC metadata surfaces (256 KiB each, 128.25..129 MiB).
+   Slot_DCC_Stride_Bytes : constant Unsigned_64 := 256 * 1_024;
+   Slot_DCC_VRAM_Base    : constant Unsigned_64 := Cursor_VRAM_Offset + Cursor_VRAM_Bytes;
    Max_Frame_Bytes       : constant Unsigned_64 := Slot_Stride_Bytes;
 
    --  OSSSYS 5.2.1 IH Ring 0 in BAR0 VRAM (MC_SPACE=4, required on AMD APUs).
@@ -86,10 +89,10 @@ package Radeon_GPU_Flip_Queue with SPARK_Mode, Pure is
    DMCUB_CW6_Off         : constant Unsigned_64 := DMCUB_VRAM_Offset + 16#18000#;
    DMCUB_CW3_Fallback    : constant Unsigned_64 := DMCUB_VRAM_Offset + 16#28000#;
 
-   --  95 MiB fallback VRAM BO heap (render BOs now default to zero-copy sysmem).
-   BO_Heap_VRAM_Offset   : constant Unsigned_64 := 161 * 1_024 * 1_024;
+   --  94 MiB fallback VRAM BO heap (2 MiB aligned for Fragment=9 GPUVM pages).
+   BO_Heap_VRAM_Offset   : constant Unsigned_64 := 162 * 1_024 * 1_024;
    BO_Heap_VRAM_Bytes    : constant Unsigned_64 :=
-     Radeon_GPU_Boot.VRAM_Aperture_Bytes - BO_Heap_VRAM_Offset; -- 95 MiB
+     Radeon_GPU_Boot.VRAM_Aperture_Bytes - BO_Heap_VRAM_Offset; -- 94 MiB
 
    function VRAM_MC_Address (FB_MC_Base, Offset : Unsigned_64) return Unsigned_64 is
      (FB_MC_Base + Offset)
@@ -104,6 +107,15 @@ package Radeon_GPU_Flip_Queue with SPARK_Mode, Pure is
 
    function Slot_MC_Address (FB_MC_Base : Unsigned_64; Item : Buffer_Index) return Unsigned_64 is
      (FB_MC_Base + Slot_VRAM_Offset (Item))
+     with Pre => FB_MC_Base <= Unsigned_64'Last - Radeon_GPU_Boot.VRAM_Aperture_Bytes;
+
+   function Slot_DCC_VRAM_Offset (Item : Buffer_Index) return Unsigned_64 is
+     (Slot_DCC_VRAM_Base + Slot_DCC_Stride_Bytes * Unsigned_64 (Item))
+     with Post => Slot_DCC_VRAM_Offset'Result >= Slot_DCC_VRAM_Base and then
+                  Slot_DCC_VRAM_Offset'Result + Slot_DCC_Stride_Bytes <= IH_VRAM_Offset;
+
+   function Slot_DCC_MC_Address (FB_MC_Base : Unsigned_64; Item : Buffer_Index) return Unsigned_64 is
+     (FB_MC_Base + Slot_DCC_VRAM_Offset (Item))
      with Pre => FB_MC_Base <= Unsigned_64'Last - Radeon_GPU_Boot.VRAM_Aperture_Bytes;
 
    function Cursor_MC_Address (FB_MC_Base : Unsigned_64) return Unsigned_64 is

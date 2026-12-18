@@ -10556,10 +10556,11 @@ procedure main is
                   elsif Switch.Result = SR.Rolled_Back then
                      Plan_Programs (Number) := Switch_Previous;
                   end if;
-                  --  Graceful and not ended in its grace: it was sent Stop
-                  --  and still runs; if it ends later, it runs again.
+                  --  Graceful stop (Grace > 0) and not ended in its grace: it
+                  --  was sent Stop and still runs; if it ends later, it runs
+                  --  again.
                   if Switch.Result = SR.Stop_Failed and then not Switch.Old_Unclean
-                    and then Switch.Graceful and then Plan_PIDs (Number) /= No_Process
+                    and then Switch.Grace > 0 and then Plan_PIDs (Number) /= No_Process
                     and then To_Word (Plan_PIDs (Number)) = Switch.Old_Process
                   then
                      Late_Stop (Number) := Plan_PIDs (Number);
@@ -10959,8 +10960,9 @@ procedure main is
    --  SR.Switch_Operation: switch a plan entry to a program (or back to its
    --  image's). Refused at once, typed; admitted, the reply is saved and
    --  given when the switch ends.
-   --  SR.Boot_Stage_Operation (Stage): the same admission, without the
-   --  restart contract, for the next boot; nothing is stopped or started.
+   --  SR.Boot_Stage_Operation (Stage): the same admission, without
+   --  Entry_Replaceable or In_Progress, for the next boot; nothing is
+   --  stopped or started.
    ---------------------------------------------------------------------------
    --  HOTSWAP-001.3: Stateful filesystem.svc Handoff Live Verification
    ---------------------------------------------------------------------------
@@ -12904,10 +12906,10 @@ procedure main is
             end;
          end loop;
          Facts.Entry_Known := Number /= 0;
-         --  Its restart contract: reboot means never live.
-         Facts.Entry_Replaceable := Number /= 0 and then CCL.Configurations."/="
-           (Startup_Plan.Plan.Launches (Positive'Max (1, Number)).Replacement,
-            CCL.Configurations.Reboot_To_Replace);
+         --  Every startup-plan service (At_Startup, non-Per_Device) is live-replaceable.
+         Facts.Entry_Replaceable := Number /= 0 and then CCL.Configurations."="
+           (Startup_Plan.Plan.Launches (Positive'Max (1, Number)).Mode,
+            CCL.Configurations.At_Startup);
          --  The requester stages the program (as for a staged app); a switch
          --  back to the image needs a staging directory of its own.
          Facts.Requester_Stages :=
@@ -12985,14 +12987,6 @@ procedure main is
             end if;
 
             Verdict := (if Stage then SR.Authorize_For_Boot (Facts) else SR.Authorize (Facts));
-            if not Stage and then Verdict.Admitted and then Grace = 0 and then CCL.Configurations."="
-              (Startup_Plan.Plan.Launches (Number).Replacement, CCL.Configurations.Graceful)
-            then
-               if Program_Print /= null then Release (Program_Print); end if;
-               --  A graceful stop needs time to quiesce: the caller must give it.
-               Refuse (SR.Malformed, Service & " is (replace graceful): give a stop grace");
-               return;
-            end if;
             if not Verdict.Admitted then
                if Program_Print /= null then Release (Program_Print); end if;
                Refuse (Verdict.Why, Service & " -> " & (if Program'Length = 0 then "its image" else Program) &
@@ -13053,10 +13047,7 @@ procedure main is
                                 " ms, health window" & Unsigned_64'Image (Health) &
                                 " ms; SIGN-001 verified: '" & Sig_Detail (1 .. Sig_Detail_Len) & "')");
                SS.Begin_Switch
-                 (Switch, To_Word (Plan_PIDs (Number)),
-                  CCL.Configurations."=" (Startup_Plan.Plan.Launches (Number).Replacement,
-                                          CCL.Configurations.Graceful),
-                  Grace, Health,
+                 (Switch, To_Word (Plan_PIDs (Number)), Grace, Health,
                   Unsigned_64'Min (CuBit.Monotonic.Milliseconds, SS.Latest_Time), Next);
                driveSwitch (Next);
             end;

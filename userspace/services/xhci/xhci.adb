@@ -19,6 +19,7 @@ with Boot_Log;
 with Startup;
 with USB_Configurations;
 with USB_Device_Roles;
+with USB_HID_Raw_Protocol;
 with USB_MIDI_Ring;
 with USB_Music_Protocol;
 with USB_PCM_Decode;
@@ -157,6 +158,7 @@ package body XHCI is
    HUB_REQUEST_SET_DEPTH  : constant Unsigned_8 := 12;
    UAC_SET_CUR            : constant Unsigned_8 := 16#01#;
    UAC_SAM_FREQ_VALUE     : constant Unsigned_16 := 16#0100#;
+   HID_GET_REPORT         : constant Unsigned_8 := 16#01#;
    HID_SET_REPORT         : constant Unsigned_8 := 16#09#;
    HID_SET_PROTOCOL       : constant Unsigned_8 := 16#0B#;
    BOT_GET_MAX_LUN        : constant Unsigned_8 := 16#FE#;
@@ -627,7 +629,7 @@ package body XHCI is
    ---------------------------------------------------------------------------
    type Command_Owner is
      (No_Owner, Boot_Owner, Engine_Owner, Mouse_Owner, Keyboard_Owner,
-      Storage_Owner, CCID_Owner, FIDO_Owner, Release_Owner, Orphan_Owner);
+      Storage_Owner, CCID_Owner, FIDO_Owner, HID_Power_Owner, Release_Owner, Orphan_Owner);
    type Command_State is record
       Busy, Done : Boolean := False;
       Owner : Command_Owner := No_Owner;
@@ -2589,6 +2591,477 @@ package body XHCI is
    end Release_FIDO;
 
    ---------------------------------------------------------------------------
+   --  USB HID Power Device Raw Transport (HID Class 0x03, Usage Page 0x84/0x85)
+   --  Uses the HID Power slot's existing HID_RING_OFFSET (Interrupt IN ring),
+   --  HID_REPORT_OFFSET (Interrupt IN DMA buffer), and DESCRIPTOR_OFFSET
+   --  (EP0 control DMA buffer for GET_DESCRIPTOR(HID_REPORT) and GET_REPORT).
+   ---------------------------------------------------------------------------
+   HID_POWER_QUEUE_CAP : constant := 16;
+   type HID_Power_Packet_Bytes is array (0 .. 63) of Unsigned_8;
+   type HID_Power_Packet is record
+      Length : Natural range 0 .. 64 := 0;
+      Data   : HID_Power_Packet_Bytes := [others => 0];
+   end record;
+   type HID_Power_Queue_Array is array (0 .. HID_POWER_QUEUE_CAP - 1) of HID_Power_Packet;
+
+   type HID_Power_Ctrl_Phase is
+     (HP_Idle, HP_Running, HP_Recover_Reset, HP_Recover_Dequeue, HP_Finished, HP_Faulted);
+
+   hidPowerSlot            : Slot_Or_None := 0;
+   hidPowerGeneration      : Unsigned_64 := 0;
+   hidPowerGenDirty        : Boolean := False;
+   hidPowerVID             : Unsigned_16 := 0;
+   hidPowerPID             : Unsigned_16 := 0;
+   hidPowerIf              : Unsigned_8 := 0;
+   hidPowerInDCI           : Natural range 0 .. MAX_DCI := 0;
+   hidPowerPacketBytes     : Natural range 0 .. 64 := 0;
+   hidPowerReportDescBytes : Natural range 0 .. 4096 := 0;
+   hidPowerIntrRing        : R.Producer := R.Fresh_Producer;
+   hidPowerIntrArmed       : Boolean := False;
+   hidPowerQueue           : HID_Power_Queue_Array;
+   hidPowerQHead           : Natural range 0 .. HID_POWER_QUEUE_CAP - 1 := 0;
+   hidPowerQTail           : Natural range 0 .. HID_POWER_QUEUE_CAP - 1 := 0;
+   hidPowerQCount          : Natural range 0 .. HID_POWER_QUEUE_CAP := 0;
+   hidPowerQDropped        : Unsigned_64 := 0;
+
+   hidPowerCtrlPhase       : HID_Power_Ctrl_Phase := HP_Idle;
+   hidPowerCtrl            : Control_Transfer;
+   hidPowerCtrlActual      : Natural := 0;
+   hidPowerRecoverIssued   : Boolean := False;
+   hidPowerCtrlDeadline    : Unsigned_64 := 0;
+
+   function Has_HID_Power return Boolean is (hidPowerSlot /= 0);
+   function HID_Power_Generation return Unsigned_64 is (hidPowerGeneration);
+   function HID_Power_Report_Desc_Bytes return Natural is (hidPowerReportDescBytes);
+   function HID_Power_Has_Intr_In return Boolean is (hidPowerSlot /= 0 and then hidPowerInDCI /= 0);
+   function HID_Power_Busy return Boolean is (hidPowerCtrlPhase /= HP_Idle);
+
+   function HID_Power_Device_Info_Word return Unsigned_64 is
+     (if hidPowerSlot = 0 then 0
+      else USB_HID_Raw_Protocol.Pack_Device_Info
+        (hidPowerVID, hidPowerPID, hidPowerIf, Unsigned_8 (hidPowerPacketBytes)));
+
+   function HID_Power_Ctrl_Buffer return System.Address is
+     (if hidPowerSlot = 0 then System.Null_Address
+      else To_Address
+        (Integer_Address (DMA_VIRT_BASE + Descriptor_Buffer (hidPowerSlot))));
+
+   function HID_Power_Deadline return Unsigned_64 is
+     (if hidPowerCtrlPhase = HP_Running and then hidPowerCtrl.Active
+      then hidPowerCtrl.Deadline
+      elsif hidPowerCtrlPhase in HP_Recover_Reset | HP_Recover_Dequeue
+      then hidPowerCtrlDeadline
+      else Unsigned_64'Last);
+
+   procedure Arm_HID_Power_Intr is
+      Buf_Phys : Unsigned_64;
+      Ignored  : Unsigned_64;
+   begin
+      if hidPowerSlot = 0 or else hidPowerInDCI = 0
+        or else hidPowerPacketBytes = 0 or else hidPowerIntrArmed
+      then
+         return;
+      end if;
+      Buf_Phys := Phys (Device_Offset (hidPowerSlot, HID_REPORT_OFFSET));
+      Enqueue
+        (Device_Offset (hidPowerSlot, HID_RING_OFFSET),
+         hidPowerIntrRing,
+         (ParameterLo => Low (Buf_Phys),
+          ParameterHi => High (Buf_Phys),
+          Status      => Unsigned_32 (hidPowerPacketBytes),
+          Control     => Type_Field (TRB_NORMAL) or TRB_IOC or TRB_ISP),
+         Ignored);
+      hidPowerIntrArmed := True;
+      Ring_Doorbell (hidPowerSlot, Unsigned_32 (hidPowerInDCI));
+   end Arm_HID_Power_Intr;
+
+   procedure Start_HID_Power_Get_Report_Desc
+     (Max_Length : Natural;
+      Accepted   : out Boolean)
+   is
+      Req_Len : Natural;
+   begin
+      Accepted := False;
+      if hidPowerSlot = 0 or else hidPowerCtrlPhase /= HP_Idle
+        or else Max_Length not in 1 .. 4096
+        or else ep0State (hidPowerSlot).Busy or else ep0State (hidPowerSlot).Failed
+      then
+         return;
+      end if;
+      Req_Len :=
+        (if hidPowerReportDescBytes > 0
+         then Natural'Min (hidPowerReportDescBytes, Max_Length)
+         else Max_Length);
+      if Req_Len = 0 then
+         return;
+      end if;
+      Start_Control
+        (hidPowerCtrl, hidPowerSlot,
+         TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+         Unsigned_16 (hidPowerIf), Req_Len, Descriptor_Buffer (hidPowerSlot));
+      if not hidPowerCtrl.Active then
+         return;
+      end if;
+      hidPowerCtrlActual := 0;
+      hidPowerCtrlPhase := HP_Running;
+      Accepted := True;
+   end Start_HID_Power_Get_Report_Desc;
+
+   procedure Start_HID_Power_Get_Report
+     (Report_Type : Unsigned_8;
+      Report_ID   : Unsigned_8;
+      Max_Length  : Natural;
+      Accepted    : out Boolean)
+   is
+      W_Value : constant Unsigned_16 :=
+        Shift_Left (Unsigned_16 (Report_Type), 8) or Unsigned_16 (Report_ID);
+   begin
+      Accepted := False;
+      if hidPowerSlot = 0 or else hidPowerCtrlPhase /= HP_Idle
+        or else Max_Length not in 1 .. USB_HID_Raw_Protocol.Max_Report_Bytes
+        or else ep0State (hidPowerSlot).Busy or else ep0State (hidPowerSlot).Failed
+      then
+         return;
+      end if;
+      Start_Control
+        (hidPowerCtrl, hidPowerSlot,
+         TYPE_CLASS_INTERFACE_IN, HID_GET_REPORT, W_Value,
+         Unsigned_16 (hidPowerIf), Max_Length, Descriptor_Buffer (hidPowerSlot));
+      if not hidPowerCtrl.Active then
+         return;
+      end if;
+      hidPowerCtrlActual := 0;
+      hidPowerCtrlPhase := HP_Running;
+      Accepted := True;
+   end Start_HID_Power_Get_Report;
+
+   procedure Pump_HID_Power_Ctrl (Progressed : out Boolean) is
+   begin
+      Progressed := False;
+      if hidPowerCtrlPhase in HP_Recover_Reset | HP_Recover_Dequeue then
+         if hidPowerSlot = 0 then
+            if command.Busy and then command.Owner = HID_Power_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            hidPowerRecoverIssued := False;
+            hidPowerCtrlPhase := HP_Faulted;
+            Progressed := True;
+            return;
+         end if;
+         if not hidPowerRecoverIssued then
+            if Command_Free then
+               if hidPowerCtrlPhase = HP_Recover_Reset then
+                  Issue_Command
+                    (Command_TRB (TRB_RESET_ENDPOINT, hidPowerSlot,
+                                  Extra => Endpoint_Field (EP0_DCI)),
+                     HID_Power_Owner);
+               else
+                  Issue_Command
+                    (Command_TRB (TRB_SET_TR_DEQUEUE, hidPowerSlot,
+                                  R.Restart_Pointer
+                                    (Phys (Device_Offset (hidPowerSlot, EP0_RING_OFFSET)),
+                                     ep0State (hidPowerSlot).Ring),
+                                  Endpoint_Field (EP0_DCI)),
+                     HID_Power_Owner);
+               end if;
+               hidPowerRecoverIssued := True;
+               Progressed := True;
+            elsif Now_Ms >= hidPowerCtrlDeadline then
+               hidPowerCtrlPhase := HP_Faulted;
+               Progressed := True;
+            end if;
+         elsif Command_Done_For (HID_Power_Owner) then
+            declare
+               Code : constant Completion_Code := command.Code;
+            begin
+               Release_Command;
+               hidPowerRecoverIssued := False;
+               if hidPowerCtrlPhase = HP_Recover_Reset
+                 and then (Code = CC_SUCCESS or else Code = CC_CONTEXT_STATE_ERROR)
+               then
+                  hidPowerCtrlPhase := HP_Recover_Dequeue;
+                  hidPowerCtrlDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+               else
+                  if hidPowerCtrlPhase = HP_Recover_Dequeue and then Code = CC_SUCCESS then
+                     ep0State (hidPowerSlot).Failed := False;
+                  end if;
+                  hidPowerCtrlPhase := HP_Faulted;
+               end if;
+               Progressed := True;
+            end;
+         elsif Now_Ms >= hidPowerCtrlDeadline then
+            if command.Busy and then command.Owner = HID_Power_Owner then
+               command.Owner := Orphan_Owner;
+            end if;
+            hidPowerRecoverIssued := False;
+            hidPowerCtrlPhase := HP_Faulted;
+            Progressed := True;
+         end if;
+         return;
+      end if;
+
+      if hidPowerCtrlPhase /= HP_Running then
+         return;
+      end if;
+      if hidPowerSlot = 0 then
+         hidPowerCtrl.Active := False;
+         hidPowerCtrlPhase := HP_Faulted;
+         Progressed := True;
+         return;
+      end if;
+      Poll_Control (hidPowerCtrl);
+      if hidPowerCtrl.Active then
+         return;
+      end if;
+      Progressed := True;
+      if hidPowerCtrl.Result = Control_OK then
+         hidPowerCtrlActual := hidPowerCtrl.Actual;
+         hidPowerCtrlPhase := HP_Finished;
+      elsif ep0State (hidPowerSlot).Failed then
+         --  Recover EP0 after STALL/error so subsequent GET_REPORT calls succeed.
+         hidPowerRecoverIssued := False;
+         hidPowerCtrlDeadline := PM.Plus (Now_Ms, Command_Timeout_Ms);
+         hidPowerCtrlPhase := HP_Recover_Reset;
+      else
+         hidPowerCtrlPhase := HP_Faulted;
+      end if;
+   end Pump_HID_Power_Ctrl;
+
+   procedure Poll_HID_Power_Ctrl
+     (Done       : out Boolean;
+      OK         : out Boolean;
+      Actual     : out Natural;
+      Progressed : out Boolean)
+   is
+   begin
+      Pump_HID_Power_Ctrl (Progressed);
+      Done := hidPowerCtrlPhase in HP_Finished | HP_Faulted;
+      OK := hidPowerCtrlPhase = HP_Finished;
+      Actual := (if OK then hidPowerCtrlActual else 0);
+   end Poll_HID_Power_Ctrl;
+
+   procedure Release_HID_Power_Ctrl is
+   begin
+      if hidPowerCtrlPhase in HP_Finished | HP_Faulted then
+         hidPowerCtrlPhase := HP_Idle;
+      end if;
+   end Release_HID_Power_Ctrl;
+
+   procedure Poll_HID_Power_Intr
+     (Intr_Arrived : out Boolean;
+      Gen_Changed  : out Boolean;
+      Progressed   : out Boolean)
+   is
+      Item     : TRB;
+      Found    : Boolean;
+      Code     : Completion_Code;
+      Residual : Unsigned_32;
+      Actual   : Natural;
+   begin
+      Intr_Arrived := False;
+      Gen_Changed := hidPowerGenDirty;
+      if hidPowerGenDirty then
+         hidPowerGenDirty := False;
+      end if;
+      Progressed := Gen_Changed;
+      if hidPowerSlot = 0 or else hidPowerInDCI = 0 then
+         return;
+      end if;
+      loop
+         XHCI_Completions.Take (mailboxStore.all, hidPowerSlot, hidPowerInDCI, Item, Found);
+         exit when not Found;
+         Progressed := True;
+         hidPowerIntrArmed := False;
+         Code := Code_Of (Item.Status);
+         Residual := Residual_Of (Item.Status);
+         if (Code = CC_SUCCESS or else Code = CC_SHORT_PACKET)
+           and then Natural (Residual) <= hidPowerPacketBytes
+         then
+            Actual := hidPowerPacketBytes - Natural (Residual);
+            if Actual > 0 and then Actual <= 64 then
+               if hidPowerQCount = HID_POWER_QUEUE_CAP then
+                  hidPowerQHead := (hidPowerQHead + 1) mod HID_POWER_QUEUE_CAP;
+                  hidPowerQCount := hidPowerQCount - 1;
+                  hidPowerQDropped := hidPowerQDropped + 1;
+               end if;
+               hidPowerQueue (hidPowerQTail).Length := Actual;
+               declare
+                  Buf_Off : constant Unsigned_64 := Device_Offset (hidPowerSlot, HID_REPORT_OFFSET);
+               begin
+                  for I in 0 .. Actual - 1 loop
+                     hidPowerQueue (hidPowerQTail).Data (I) := Read8 (DMA (Buf_Off), Storage_Offset (I));
+                  end loop;
+               end;
+               hidPowerQTail := (hidPowerQTail + 1) mod HID_POWER_QUEUE_CAP;
+               hidPowerQCount := hidPowerQCount + 1;
+               Intr_Arrived := True;
+            end if;
+         end if;
+         Arm_HID_Power_Intr;
+      end loop;
+   end Poll_HID_Power_Intr;
+
+   procedure Take_HID_Power_Intr
+     (Dest       : System.Address;
+      Max_Length : Natural;
+      Actual     : out Natural;
+      Remaining  : out Natural;
+      Dropped    : out Unsigned_64)
+   is
+   begin
+      Actual := 0;
+      Dropped := hidPowerQDropped;
+      if hidPowerQCount = 0 or else System."=" (Dest, System.Null_Address) or else Max_Length = 0 then
+         Remaining := hidPowerQCount;
+         return;
+      end if;
+      declare
+         Pkt : HID_Power_Packet renames hidPowerQueue (hidPowerQHead);
+         Copy_Len : constant Natural := Natural'Min (Pkt.Length, Max_Length);
+         Out_Bytes : array (0 .. Copy_Len - 1) of Unsigned_8 with Import, Address => Dest;
+      begin
+         for I in 0 .. Copy_Len - 1 loop
+            Out_Bytes (I) := Pkt.Data (I);
+         end loop;
+         Actual := Copy_Len;
+      end;
+      hidPowerQHead := (hidPowerQHead + 1) mod HID_POWER_QUEUE_CAP;
+      hidPowerQCount := hidPowerQCount - 1;
+      Remaining := hidPowerQCount;
+   end Take_HID_Power_Intr;
+
+   function Build_HID_Power_Configure
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Configuration : USB_Configurations.Configuration) return Boolean
+   is
+      Raw : USB_Configurations.HID_Raw_Interface renames Configuration.HID_Raw;
+      DCI : Natural;
+      Base : Natural;
+      Ring : Unsigned_64;
+      Exponent : Unsigned_32;
+      Packet : Natural;
+   begin
+      if not Raw.Present or else Raw.Input.Address = 0
+        or else Raw.Input.Packet_Bytes not in 1 .. 64
+      then
+         return False;
+      end if;
+      DCI := Natural (Raw.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      if DCI not in 2 .. MAX_DCI then
+         return False;
+      end if;
+      Packet := Raw.Input.Packet_Bytes;
+      Begin_Configure (Slot, Shift_Left (1, DCI), DCI);
+      Init_Ring (Device_Offset (Slot, HID_RING_OFFSET));
+      Base := (DCI + 1) * contextStride;
+      Ring := Phys (Device_Offset (Slot, HID_RING_OFFSET));
+      Exponent := Interrupt_Interval (S, (if Raw.Input.Interval = 0 then 10 else Raw.Input.Interval));
+      deviceDMA (Slot).inputContext (Base) := Shift_Left (Exponent, EP_INTERVAL_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 1) :=
+        Shift_Left (EP_CERR_RETRIES, EP_CERR_SHIFT)
+        or Shift_Left (EP_TYPE_INTERRUPT_IN, EP_TYPE_SHIFT)
+        or Shift_Left (Unsigned_32 (Packet), EP_PACKET_SHIFT);
+      deviceDMA (Slot).inputContext (Base + 2) := Low (Ring) or TRB_CYCLE;
+      deviceDMA (Slot).inputContext (Base + 3) := High (Ring);
+      deviceDMA (Slot).inputContext (Base + 4) :=
+        Unsigned_32 (Packet) or Shift_Left (Unsigned_32 (Packet), EP_ESIT_SHIFT);
+      return True;
+   end Build_HID_Power_Configure;
+
+   procedure Commit_HID_Power
+     (Slot          : Device_Index;
+      Vendor_ID     : Unsigned_16;
+      Product_ID    : Unsigned_16;
+      Configuration : USB_Configurations.Configuration)
+   is
+      Raw : USB_Configurations.HID_Raw_Interface renames Configuration.HID_Raw;
+   begin
+      hidPowerSlot := Slot;
+      hidPowerVID := Vendor_ID;
+      hidPowerPID := Product_ID;
+      hidPowerIf := Raw.Number;
+      hidPowerInDCI := Natural (Raw.Input.Address and USB_ENDPOINT_NUMBER_MASK) * 2 + 1;
+      hidPowerPacketBytes := Raw.Input.Packet_Bytes;
+      hidPowerReportDescBytes := Raw.Report_Desc_Bytes;
+      hidPowerIntrRing := R.Fresh_Producer;
+      hidPowerIntrArmed := False;
+      hidPowerQHead := 0;
+      hidPowerQTail := 0;
+      hidPowerQCount := 0;
+      hidPowerQDropped := 0;
+      hidPowerCtrlPhase := HP_Idle;
+      hidPowerGeneration := hidPowerGeneration + 1;
+      hidPowerGenDirty := True;
+      Log ("slot " & D (Natural (Slot)) & " hid-power ok id=" &
+           H16 (Vendor_ID) & ":" & H16 (Product_ID) & " if=" & D (Natural (Raw.Number)) &
+           " in=0x" & H8 (Raw.Input.Address) & " pkt=" & D (hidPowerPacketBytes) &
+           " rdesc=" & D (hidPowerReportDescBytes));
+      Arm_HID_Power_Intr;
+   end Commit_HID_Power;
+
+   procedure Configure_HID_Power
+     (Slot          : Device_Index;
+      S             : XHCI_Topology.Speed;
+      Vendor_ID     : Unsigned_16;
+      Product_ID    : Unsigned_16;
+      Configuration : USB_Configurations.Configuration;
+      Result        : out Init_Result)
+   is
+      Actual : Natural;
+      OK : Boolean;
+      Code : Completion_Code;
+      Ignore_Slot : Natural;
+      Done : Boolean;
+      Is_Power : Boolean := False;
+   begin
+      Control_Request (Slot, TYPE_DEVICE_OUT, REQUEST_SET_CONFIGURATION,
+                       Unsigned_16 (Configuration.Value), 0, 0, 0, Actual, OK);
+      if not OK then
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      Control_Request
+        (Slot, TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+         Unsigned_16 (Configuration.HID_Raw.Number), 64, Descriptor_Buffer (Slot), Actual, OK);
+      if OK and then Actual >= 2 then
+         declare
+            Desc : USB_Configurations.Bytes (1 .. Actual);
+         begin
+            for I in Desc'Range loop
+               Desc (I) := deviceDMA (Slot).descriptorBytes (I - 1);
+            end loop;
+            Is_Power := USB_Configurations.Is_HID_Power_Report_Descriptor (Desc);
+         end;
+      else
+         declare
+            Recovered : constant Boolean := Recover_Control_Stall (Slot);
+            pragma Unreferenced (Recovered);
+         begin
+            null;
+         end;
+      end if;
+      if not Is_Power then
+         Log ("slot " & D (Natural (Slot)) & " hid if=" & D (Natural (Configuration.HID_Raw.Number)) &
+              " not HID Power Device Usage Page 0x84/0x85; skipping");
+         Result := INIT_NOT_BOOT_MOUSE;
+         return;
+      end if;
+      if not Build_HID_Power_Configure (Slot, S, Configuration) then
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      Submit_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, Slot), Code, Ignore_Slot, Done);
+      if not Done or else Code /= CC_SUCCESS then
+         Log ("slot " & D (Natural (Slot)) & " hid-power configure-ep fail cc=" & Code_Name (Code), True);
+         Result := INIT_CONFIGURE_FAILED;
+         return;
+      end if;
+      Commit_HID_Power (Slot, Vendor_ID, Product_ID, Configuration);
+      Result := INIT_OK;
+   end Configure_HID_Power;
+
+   ---------------------------------------------------------------------------
    --  Slot release (hotplug detach): Disable Slot (4.6.4) then forget it.
    ---------------------------------------------------------------------------
    disablingSlot : Slot_Or_None := 0;
@@ -2925,6 +3398,30 @@ package body XHCI is
          audioAccumPos := 0;
          audioGeneration := audioGeneration + 1;
          Log ("slot " & D (Natural (Slot)) & " usb-audio detached");
+      end if;
+      if hidPowerSlot = Slot then
+         if command.Busy and then command.Owner = HID_Power_Owner then
+            command.Owner := Orphan_Owner;
+         end if;
+         hidPowerRecoverIssued := False;
+         hidPowerSlot := 0;
+         hidPowerVID := 0;
+         hidPowerPID := 0;
+         hidPowerIf := 0;
+         hidPowerInDCI := 0;
+         hidPowerPacketBytes := 0;
+         hidPowerReportDescBytes := 0;
+         hidPowerIntrArmed := False;
+         hidPowerQHead := 0;
+         hidPowerQTail := 0;
+         hidPowerQCount := 0;
+         hidPowerGeneration := hidPowerGeneration + 1;
+         hidPowerGenDirty := True;
+         if hidPowerCtrlPhase in HP_Running | HP_Recover_Reset | HP_Recover_Dequeue then
+            hidPowerCtrl.Active := False;
+            hidPowerCtrlPhase := HP_Faulted;
+         end if;
+         Log ("slot " & D (Natural (Slot)) & " hid-power detached");
       end if;
    end Retire_Slot;
 
@@ -4259,13 +4756,15 @@ package body XHCI is
         (Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
          Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
          CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0,
-         Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0);
+         Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0,
+         HID_Power_Free => hidPowerSlot = 0);
       Log ("slot " & D (Natural (Slot)) & " config ok len=" & D (Total) & " mouse-if=" &
            (if Configuration.Mouse.Present then "1" else "0") & " keyboard-if=" &
            (if Configuration.Keyboard.Present then "1" else "0") & " storage-if=" &
            (if Configuration.Storage.Present then "1" else "0") & " ccid-if=" &
            (if Configuration.CCID.Present then "1" else "0") & " fido-if=" &
-           (if Configuration.FIDO.Present then "1" else "0") & " audio-if=" &
+           (if Configuration.FIDO.Present then "1" else "0") & " hid-raw-if=" &
+           (if Configuration.HID_Raw.Present then "1" else "0") & " audio-if=" &
            (if Configuration.Audio.Present then "1" else "0") & " midi-if=" &
            (if Configuration.MIDI.Present then "1" else "0") & " hub=" &
            (if Configuration.Hub.Present then "1" else "0") & " role=" &
@@ -4281,6 +4780,8 @@ package body XHCI is
             Configure_Audio_MIDI (Slot, S, Configuration, Roles, Result);
          when USB_Device_Roles.HID_Role =>
             Configure_HID (Slot, S, Configuration, Roles, Result);
+         when USB_Device_Roles.HID_Power_Role =>
+            Configure_HID_Power (Slot, S, Vendor_ID, Product_ID, Configuration, Result);
          when USB_Device_Roles.Unsupported =>
             Result := INIT_NOT_BOOT_MOUSE;
       end case;
@@ -4876,7 +5377,7 @@ package body XHCI is
      (Engine_Idle, Engine_Enable, Engine_Address, Engine_Address_Recovery,
       Engine_Device8, Engine_Evaluate, Engine_Device18, Engine_Config9,
       Engine_Config_Full, Engine_Set_Config, Engine_Hub_Desc, Engine_Hub_Depth,
-      Engine_FIDO_Report, Engine_Configure, Engine_Hub_Power, Engine_Hub_Wait,
+      Engine_FIDO_Report, Engine_HID_Power_Report, Engine_Configure, Engine_Hub_Power, Engine_Hub_Wait,
       Engine_Audio_Alt_In, Engine_Audio_Alt_Out, Engine_Audio_Rate,
       Engine_Mouse_Report_Desc, Engine_Protocol_Mouse, Engine_Protocol_Keyboard);
    type Engine_State is record
@@ -5275,13 +5776,15 @@ package body XHCI is
                  (engine.Configuration, Mouse_Free => pipes (Mouse_Pipe).Slot = 0,
                   Keyboard_Free => pipes (Keyboard_Pipe).Slot = 0, Storage_Free => True,
                   CCID_Free => ccidSlot = 0, FIDO_Free => fidoSlot = 0,
-                  Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0);
+                  Audio_Free => audioSlot = 0, MIDI_Free => midiSlot = 0,
+                  HID_Power_Free => hidPowerSlot = 0);
                Log ("slot " & D (Natural (engine.Slot)) & " config ok len=" & D (engine.Total) &
                     " mouse-if=" & (if engine.Configuration.Mouse.Present then "1" else "0") &
                     " keyboard-if=" & (if engine.Configuration.Keyboard.Present then "1" else "0") &
                     " storage-if=" & (if engine.Configuration.Storage.Present then "1" else "0") &
                     " ccid-if=" & (if engine.Configuration.CCID.Present then "1" else "0") &
                     " fido-if=" & (if engine.Configuration.FIDO.Present then "1" else "0") &
+                    " hid-raw-if=" & (if engine.Configuration.HID_Raw.Present then "1" else "0") &
                     " audio-if=" & (if engine.Configuration.Audio.Present then "1" else "0") &
                     " midi-if=" & (if engine.Configuration.MIDI.Present then "1" else "0") &
                     " hub=" & (if engine.Configuration.Hub.Present then "1" else "0") &
@@ -5289,7 +5792,7 @@ package body XHCI is
                if engine.Roles.Kind not in
                  USB_Device_Roles.Hub_Role | USB_Device_Roles.HID_Role |
                  USB_Device_Roles.Storage_Role | USB_Device_Roles.CCID_Role |
-                 USB_Device_Roles.Audio_MIDI_Role
+                 USB_Device_Roles.Audio_MIDI_Role | USB_Device_Roles.HID_Power_Role
                then
                   Engine_Done (False, "config fail unsupported on hotplug (no free role)");
                   return;
@@ -5365,6 +5868,10 @@ package body XHCI is
                      return;
                   end if;
                   Engine_Next (Engine_Configure);
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.HID_Power_Role then
+                  Engine_Next (Engine_HID_Power_Report);
                   return;
                end if;
                if engine.Roles.Mouse then
@@ -5477,6 +5984,40 @@ package body XHCI is
                Engine_Next (Engine_Configure);
             end if;
 
+         when Engine_HID_Power_Report =>
+            Engine_Control
+              (TYPE_INTERFACE_IN, REQUEST_GET_DESCRIPTOR, DESCRIPTOR_HID_REPORT,
+               Unsigned_16 (engine.Configuration.HID_Raw.Number), 64,
+               Descriptor_Buffer (engine.Slot));
+            if Engine_Control_Finished then
+               declare
+                  Is_Power : Boolean := False;
+               begin
+                  if Engine_Control_OK and then engine.Control.Actual >= 2 then
+                     declare
+                        Desc : USB_Configurations.Bytes (1 .. engine.Control.Actual);
+                     begin
+                        for I in Desc'Range loop
+                           Desc (I) := deviceDMA (engine.Slot).descriptorBytes (I - 1);
+                        end loop;
+                        Is_Power := USB_Configurations.Is_HID_Power_Report_Descriptor (Desc);
+                     end;
+                  end if;
+                  if not Is_Power then
+                     Engine_Done (False, "hid interface not HID Power Device Usage Page 0x84/0x85");
+                     return;
+                  end if;
+               end;
+               if not Build_HID_Power_Configure
+                 (engine.Slot, XHCI_Topology.Device_Speed (engine.Path),
+                  engine.Configuration)
+               then
+                  Engine_Done (False, "hid-power fail unsupported endpoint");
+                  return;
+               end if;
+               Engine_Next (Engine_Configure);
+            end if;
+
          when Engine_Configure =>
             Engine_Command (Input_Command (TRB_CONFIGURE_ENDPOINT, engine.Slot));
             if Engine_Command_Finished then
@@ -5536,6 +6077,12 @@ package body XHCI is
                      Commit_Audio_MIDI (engine.Slot, engine.Configuration, False, engine.Roles.MIDI);
                      Engine_Done (True, "role=audio-midi");
                   end if;
+                  return;
+               end if;
+               if engine.Roles.Kind = USB_Device_Roles.HID_Power_Role then
+                  Commit_HID_Power
+                    (engine.Slot, engine.Vendor_ID, engine.Product_ID, engine.Configuration);
+                  Engine_Done (True, "role=hid-power");
                   return;
                end if;
                Engine_Next (if engine.Roles.Mouse then Engine_Mouse_Report_Desc else Engine_Protocol_Keyboard);
@@ -6189,6 +6736,7 @@ package body XHCI is
       Storage_Progress : Boolean := False;
       CCID_Progress : Boolean := False;
       FIDO_Progress : Boolean := False;
+      HID_Power_Progress : Boolean := False;
       Hub_Intr_Progress : Boolean := False;
       Hub_Work_Progress : Boolean := False;
       Consumed : Natural;
@@ -6243,6 +6791,7 @@ package body XHCI is
       Run_Storage (Storage_Progress);
       Pump_CCID (CCID_Progress);
       Pump_FIDO (FIDO_Progress);
+      Pump_HID_Power_Ctrl (HID_Power_Progress);
       for Port in 1 .. maxPorts loop
          if PM.Next_Deadline (ports (Port)) <= Now then
             Port_Step (Port, False);
@@ -6257,6 +6806,7 @@ package body XHCI is
       end if;
       Progressed := Consumed > 0 or else health.Events /= Before
         or else Storage_Progress or else CCID_Progress or else FIDO_Progress
+        or else HID_Power_Progress
         or else Hub_Intr_Progress or else Hub_Work_Progress;
    end Service;
 
@@ -6280,6 +6830,7 @@ package body XHCI is
       Deadline := Unsigned_64'Min (Deadline, Storage_Deadline);
       Deadline := Unsigned_64'Min (Deadline, CCID_Deadline);
       Deadline := Unsigned_64'Min (Deadline, FIDO_Deadline);
+      Deadline := Unsigned_64'Min (Deadline, HID_Power_Deadline);
       if engine.Step in Engine_Address_Recovery | Engine_Hub_Wait then
          Deadline := Unsigned_64'Min (Deadline, engine.Wait_Until);
       end if;

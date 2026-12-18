@@ -1,7 +1,7 @@
 package body USB_Configurations with SPARK_Mode => On is
    type Interface_Kind is
      (Other_Interface, Boot_Mouse, Boot_Keyboard, USB_Hub, Bulk_Storage,
-      Smart_Card_CCID, FIDO_HID, MIDI_Streaming, Audio_Control, Audio_Streaming);
+      Smart_Card_CCID, Non_Boot_HID, MIDI_Streaming, Audio_Control, Audio_Streaming);
    type Candidate is record
       Kind : Interface_Kind := Other_Interface;
       Number : Unsigned_8 := 0;
@@ -11,6 +11,7 @@ package body USB_Configurations with SPARK_Mode => On is
       Channels : Unsigned_8 := 0;
       Subslot_Bytes : Unsigned_8 := 0;
       Bit_Resolution : Unsigned_8 := 0;
+      Report_Desc_Bytes : Natural range 0 .. Maximum_Descriptor_Bytes := 0;
       Expected_Endpoints : Unsigned_8 := 0;
       Seen_Endpoints : Natural range 0 .. Maximum_Descriptor_Bytes := 0;
       Input_Interrupt : Boolean := False;
@@ -54,12 +55,19 @@ package body USB_Configurations with SPARK_Mode => On is
             then
                Value.CCID := (True, Item.Number, Item.Input, Item.Output, Item.Notify);
             end if;
-         when FIDO_HID =>
+         when Non_Boot_HID =>
             if not Value.FIDO.Present and then
                Item.Expected_Endpoints = 2 and then
-               Item.Input.Address /= 0 and then Item.Output.Address /= 0
+               Item.Input.Address /= 0 and then Item.Output.Address /= 0 and then
+               Item.Input.Packet_Bytes = 64 and then Item.Output.Packet_Bytes = 64
             then
                Value.FIDO := (True, Item.Number, Item.Input, Item.Output);
+            end if;
+            if not Value.HID_Raw.Present and then
+               Item.Expected_Endpoints in 1 .. 2 and then
+               Item.Input.Address /= 0 and then Item.Input.Packet_Bytes in 1 .. 64
+            then
+               Value.HID_Raw := (True, Item.Number, Item.Report_Desc_Bytes, Item.Input);
             end if;
          when MIDI_Streaming =>
             if not Value.MIDI.Present and then
@@ -200,7 +208,7 @@ package body USB_Configurations with SPARK_Mode => On is
                         Frame (Position + 6) = 0 and then
                         Frame (Position + 7) = 0
                      then
-                        Item.Kind := FIDO_HID;
+                        Item.Kind := Non_Boot_HID;
                      elsif Frame (Position + 5) = 1 and then
                         Frame (Position + 6) = 3
                      then
@@ -233,6 +241,22 @@ package body USB_Configurations with SPARK_Mode => On is
                      --  carrying active Isochronous IN/OUT PCM endpoints.
                      Item.Kind := Audio_Streaming;
                      Item.Protocol := Frame (Position + 7);
+                  end if;
+               when 16#21# =>
+                  --  USB HID Class Descriptor (HID 1.11 Section 6.2.1):
+                  --  bLength(0), bDescriptorType=0x21(1), bcdHID(2..3),
+                  --  bCountryCode(4), bNumDescriptors(5),
+                  --  bDescriptorType(6)=0x22 (Report), wDescriptorLength(7..8).
+                  if Item.Kind = Non_Boot_HID and then Length >= 9
+                    and then Frame (Position + 6) = 16#22#
+                    and then Item.Report_Desc_Bytes = 0
+                  then
+                     declare
+                        Raw_Len : constant Natural :=
+                          Natural (Frame (Position + 7)) + 256 * Natural (Frame (Position + 8));
+                     begin
+                        Item.Report_Desc_Bytes := Natural'Min (Raw_Len, Maximum_Descriptor_Bytes);
+                     end;
                   end if;
                when 16#24# =>
                   --  Class-specific CS_INTERFACE descriptors for UAC1/UAC2.
@@ -363,8 +387,8 @@ package body USB_Configurations with SPARK_Mode => On is
                               else
                                  Item.Invalid := True;
                               end if;
-                           when FIDO_HID =>
-                              if (Attributes and 3) = 3 and then Packet = 64 and then EP.Interval /= 0 then
+                           when Non_Boot_HID =>
+                              if (Attributes and 3) = 3 and then Packet in 1 .. 64 and then EP.Interval /= 0 then
                                  if (Address and 128) /= 0 then
                                     if Item.Input.Address /= 0 then
                                        Item.Invalid := True;
@@ -450,4 +474,35 @@ package body USB_Configurations with SPARK_Mode => On is
       end;
       return False;
    end Is_FIDO_Report_Descriptor;
+
+   function Is_HID_Power_Report_Descriptor (Data : Bytes) return Boolean is
+   begin
+      if Data'Length < 2 then
+         return False;
+      end if;
+      declare
+         Limit : constant Positive :=
+           (if Data'Length > 32 then Data'First + 31 else Data'Last);
+      begin
+         for I in Data'First .. Limit - 1 loop
+            --  Short 1-byte Global Usage Page item: 0x05 0x84 (Power Device)
+            --  or 0x05 0x85 (Battery System).
+            if Data (I) = 16#05#
+              and then (Data (I + 1) = 16#84# or else Data (I + 1) = 16#85#)
+            then
+               return True;
+            end if;
+            --  2-byte Global Usage Page item: 0x06 0x84/0x85 0x00.
+            if Limit >= 2
+              and then I <= Limit - 2
+              and then Data (I) = 16#06#
+              and then (Data (I + 1) = 16#84# or else Data (I + 1) = 16#85#)
+              and then Data (I + 2) = 16#00#
+            then
+               return True;
+            end if;
+         end loop;
+      end;
+      return False;
+   end Is_HID_Power_Report_Descriptor;
 end USB_Configurations;

@@ -312,7 +312,7 @@ radv_cubit_query_info(const struct radv_cubit_provider *provider,
    info->max_tcc_blocks = 2;
    info->tcc_cache_line_size = 128;
    info->max_alignment = 256 * 1024;
-   info->pte_fragment_size = 4096;
+   info->pte_fragment_size = 256 * 1024;
    info->gart_page_size = 4096;
 
    info->address32_hi = 0;
@@ -393,7 +393,7 @@ radv_cubit_query_info(const struct radv_cubit_provider *provider,
    info->mec_fw_version = 26;
    info->gfx_ib_pad_with_type2 = false;
    info->cp_sdma_ge_use_system_memory_scope = true;
-   info->use_display_dcc_unaligned = false;
+   info->use_display_dcc_unaligned = true;
    info->use_display_dcc_with_retile_blit = false;
 
    /* Populate compiler & bug info using upstream Mesa 26.2.3 helpers. */
@@ -549,7 +549,9 @@ radv_cubit_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alig
    *out_bo = NULL;
 
    const uint64_t aligned_size = align64(size, 4096u);
-   const uint64_t align_va = MAX2((uint64_t)alignment, 65536ull);
+   const uint64_t min_va_align = (aligned_size >= 2ull * 1024ull * 1024ull)
+      ? (2ull * 1024ull * 1024ull) : 65536ull;
+   const uint64_t align_va = MAX2((uint64_t)alignment, min_va_align);
 
    struct radv_cubit_bo *bo = calloc(1, sizeof(*bo));
    if (!bo)
@@ -748,7 +750,8 @@ radv_cubit_buffer_from_ptr(struct radeon_winsys *rws, void *pointer, uint64_t si
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
    }
 
-   const uint64_t align_va = 256u * 1024u;
+   const uint64_t align_va = (aligned_size >= 2ull * 1024ull * 1024ull)
+      ? (2ull * 1024ull * 1024ull) : (256u * 1024u);
    const uint64_t va = align64(ws->next_va, align_va);
    ws->next_va = va + align64(aligned_size, 65536ull);
 

@@ -3,10 +3,10 @@ pragma Ada_2022;
 package body Service_Switches with SPARK_Mode is
 
    procedure Begin_Switch
-     (S : in out Switch; Old : Process_Word; Graceful : Boolean; Grace : SR.Stop_Grace_Ms;
+     (S : in out Switch; Old : Process_Word; Grace : SR.Stop_Grace_Ms;
       Health : SR.Health_Window_Ms; Now : Time; Next : out Action) is
    begin
-      S := (State => Idle, Graceful => Graceful, Old_Process => Old, New_Process => No_Process,
+      S := (State => Idle, Old_Process => Old, New_Process => No_Process,
             Deadline => Now, Grace => Grace, Health => Health, Must_Register => False,
             Old_Unclean => False, Result => SR.Switched, Failure => SR.Healthy);
       if Old = No_Process then
@@ -27,9 +27,9 @@ package body Service_Switches with SPARK_Mode is
    begin
       Next := Nothing;
       case S.State is
-         when Stopping_Old | Ending_Old =>
+         when Stopping_Old =>
             if Process = S.Old_Process then
-               if S.Graceful and then not Clean then
+               if not Clean then
                   --  Not quiesced: never start the new one after it.
                   S.Old_Unclean := True;
                   S.State := Restoring;
@@ -38,6 +38,11 @@ package body Service_Switches with SPARK_Mode is
                   S.State := Starting;
                   Next := Start_Program;
                end if;
+            end if;
+         when Ending_Old =>
+            if Process = S.Old_Process then
+               S.State := Starting;
+               Next := Start_Program;
             end if;
          when Checking =>
             if Process = S.New_Process then
@@ -87,18 +92,10 @@ package body Service_Switches with SPARK_Mode is
          return;
       end if;
       case S.State is
-         when Stopping_Old =>
-            if S.Graceful then
-               --  It did not quiesce in time: it keeps running; nothing starts.
-               S.Result := SR.Stop_Failed;
-               S.State := Finished;
-               Next := Answer;
-            else
-               S.State := Ending_Old;
-               S.Deadline := Now + SR.End_Deadline_Ms;
-               Next := End_Old;
-            end if;
-         when Ending_Old =>
+         when Stopping_Old | Ending_Old =>
+            --  In Stopping_Old (Grace > 0): it did not quiesce in time; it
+            --  keeps running and nothing starts. In Ending_Old (Grace = 0):
+            --  the ended instance did not disappear within End_Deadline_Ms.
             S.Result := SR.Stop_Failed;
             S.State := Finished;
             Next := Answer;
@@ -109,7 +106,7 @@ package body Service_Switches with SPARK_Mode is
                Next := Answer;
             else
                S.Failure := SR.Not_Registered;
-               if S.Graceful and then S.Grace > 0 then
+               if S.Grace > 0 then
                   S.State := Stopping_New;
                   S.Deadline := Now + S.Grace;
                   Next := Ask_Stop_New;

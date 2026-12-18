@@ -11,31 +11,28 @@
 --  A system generation pins programs by content address in the storehouse
 --  (@system/storehouse/executables/<sha256>). Activating a generation
 --  whose pin for a service changed asks procmgr to run that service from
---  the new program: procmgr's Switch_Operation below. procmgr stops the
---  running instance (Stop, then ends it after the caller's grace), starts
---  the program as the same startup-plan entry (the same identity,
---  approvals, parameters and supervision), and watches it for
---  the caller's health window. A program that does not start, ends, or
---  has not registered its service role when the window closes is ended
---  and the program the entry ran before is started again (Rolled_Back).
---  Every request ends: at most Answer_Bound_Ms after procmgr took it.
---
---  v1 is a cold switch: no state is handed over (LIVE-001's typed handover
---  comes later), so the service's clients see its endpoint end (their
---  calls end with Ended) and connect again to the new registration.
+--  the new program: procmgr's Switch_Operation below. Every startup-plan
+--  service (At_Startup, non-Per_Device) is live-replaceable by default.
+--  procmgr stops the running instance (graceful Stop when Stop_Grace_Ms > 0,
+--  or immediate end when Stop_Grace_Ms = 0), starts the program as the same
+--  startup-plan entry (the same identity, approvals, parameters and
+--  supervision), and watches it for the caller's health window. A program
+--  that does not start, ends, or has not registered its service role when
+--  the window closes is ended and the program the entry ran before is
+--  started again (Rolled_Back). Every request ends: at most Answer_Bound_Ms
+--  after procmgr took it.
 --
 --  Who may: procmgr admits a switch only when all of these hold
 --  (Authorize, proved below):
---    - the startup plan entry's restart contract is not reboot: (replace
---      transparent) or (replace graceful), a per-service policy exception
---      written in the trusted plan (REMOTE-001; CCL.Configurations);
+--    - the startup plan entry is a live-replaceable startup service
+--      (At_Startup, not a Per_Device driver managed by devmgr);
 --    - the requester stages programs (its launch table has the staging
 --      directory, "@system/work/generations/", as for a staged app launch)
 --      and holds a read scope covering the program it names (ccl-remote's
 --      covers the storehouse, where generations pin programs);
 --    - the device owner's "Allow app replacement" switch is on (Desktop);
---    - the program is admitted by signature policy (Signature_Admits): the
---      seam for AUTH-001's owner-signed generations, unsigned today;
+--    - the program is admitted by signature policy (Signature_Admits,
+--      SIGN-001);
 --    - no other switch is in progress (one at a time);
 --  and the program's manifest is byte for byte the image program's (every
 --  .cubit.* section): same identity, requests, scopes and parameters, so
@@ -50,21 +47,20 @@
 --    words (2) the program's name length: 0 for the image's own program,
 --              else 1 .. Maximum_Program_Bytes
 --    words (3) the deadlines (Deadlines_Word): the stop grace
---              (Stop_Grace_Ms, low 32 bits): how long the running instance
---              has to obey Stop before procmgr ends it, 0 ends it at once
---              (a service that reads no control events); the health window
---              (Health_Window_Ms, high 32 bits)
---  A Graceful entry needs a nonzero grace (Malformed otherwise).
+--              (Stop_Grace_Ms, low 32 bits): when > 0, graceful stop (Stop
+--              sent; old instance must exit cleanly within grace or switch
+--              aborts Stop_Failed without ending it); when 0, ends the old
+--              instance at once; the health window (Health_Window_Ms, high
+--              32 bits)
 --  Reply OK: words (0) Outcome'Enum_Rep, words (1) Health_Failure'Enum_Rep,
 --  words (2) the identity of the process the entry runs now (0: none).
 --  Reply ERR: words (0) Refusal'Enum_Rep; nothing was stopped or started.
 --
 --  At next boot (Boot_Stage_Operation, the same request words; the
---  deadlines word is not used and must be 0): a generation whose changed
---  pin names an entry with (replace reboot), acpi.svc's, is not switched
---  live. Its activator asks procmgr to admit the program for the next boot
---  instead: every check above except the restart contract and the switch
---  in progress (Authorize_For_Boot), and the same manifest check. Reply OK
+--  deadlines word is not used and must be 0): an entry that cannot be
+--  switched live by procmgr (e.g. a per-device driver) may be admitted for
+--  the next boot instead: every check above except Entry_Replaceable and
+--  In_Progress (Authorize_For_Boot), and the same manifest check. Reply OK
 --  (words (0) = 0): admitted; the activator then makes the generation
 --  current and procmgr takes the pin when it next starts the plan
 --  (procmgr's Boot_Generations re-checks it then). Nothing is stopped or
@@ -123,7 +119,7 @@ package CuBit.Service_Replacement with SPARK_Mode, Pure is
      (Malformed,            --  the request's shape, lengths or deadlines
       Grant_Unavailable,    --  the names could not be read
       Unknown_Service,      --  no startup-plan entry runs that executable
-      Not_Replaceable,      --  the entry's restart contract is reboot
+      Not_Replaceable,      --  the entry is not live-switchable by procmgr (e.g. Per_Device)
       Not_Granted,          --  the requester does not stage that program
       Switch_Off,           --  "Allow app replacement" is off
       Unsigned_Refused,     --  signature policy refused the program (AUTH-001)
@@ -216,7 +212,7 @@ package CuBit.Service_Replacement with SPARK_Mode, Pure is
    ---------------------------------------------------------------------------
    type Authority_Facts is record
       Entry_Known       : Boolean := False;   --  a plan entry runs that executable
-      Entry_Replaceable : Boolean := False;   --  its restart contract is not reboot
+      Entry_Replaceable : Boolean := False;   --  startup-plan service (At_Startup, not Per_Device)
       Requester_Stages  : Boolean := False;   --  its launch table stages the program
       Switch_On         : Boolean := False;   --  "Allow app replacement"
       Signature         : Signature_Verdict := Unsigned;
@@ -254,7 +250,7 @@ package CuBit.Service_Replacement with SPARK_Mode, Pure is
       and then Deadlines = 0);
 
    --  Admitted for the next boot exactly when Authorize would admit it but
-   --  for the restart contract and a switch in progress: those decide only
+   --  for Entry_Replaceable and a switch in progress: those decide only
    --  how a program is taken live, never whether it may run.
    function Authorize_For_Boot (Facts : Authority_Facts) return Decision
    with Post => Authorize_For_Boot'Result.Admitted =

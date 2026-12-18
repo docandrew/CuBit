@@ -72,7 +72,7 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
 
    --  Fallback VRAM BO heap: 95 MiB split into 1,520 x 64 KiB chunks.
    VRAM_Chunk_Bytes : constant Unsigned_64 := 65_536;
-   VRAM_Chunk_Count : constant := 1_520;
+   VRAM_Chunk_Count : constant := 1_504;
    subtype VRAM_Chunk_Index is Natural range 0 .. VRAM_Chunk_Count - 1;
 
    subtype Session_Slot is Positive range 1 .. Max_Sessions;

@@ -20,6 +20,7 @@ struct cubit_vulkan_affine_engine {
     VkPipelineLayout compute_layout;
     VkPipeline pipeline[3];
     VkPipeline fast_pipeline[3];
+    VkPipeline copy11_pipeline[3];
     VkPipeline fill_pipeline;
     VkPipeline compute_pipeline;
     VkSampler sampler;

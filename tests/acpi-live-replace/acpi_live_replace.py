@@ -5,9 +5,9 @@ generations, with its hardware grants retired and granted again.
 
 Usage: acpi_live_replace.py SERIAL_LOG QMP_SOCKET TIMEOUT_SECONDS PORT ACPI_SVC
 
-The guest runs acpi.svc with (replace graceful) and the laptop plans'
-approvals (tests/acpi-live-replace/init.ccl). Like a LAN host this pairs
-with the code on the guest's console and, with tools/cubit-remote:
+The guest runs acpi.svc with the laptop plans' approvals
+(tests/acpi-live-replace/init.ccl). Like a LAN host this pairs with the
+code on the guest's console and, with tools/cubit-remote:
   - puts programs made from the built acpi.svc into the workspace (no
     source change is needed for another content address):
       acpi-good.svc   acpi.svc with 16 bytes appended (another build stamp)
@@ -17,7 +17,6 @@ with the code on the guest's console and, with tools/cubit-remote:
                       Stop
       acpi-late.svc   acpi.svc with other 16 bytes appended
   - the person turns "Allow app replacement" on (a click);
-  - no stop grace: refused (a graceful entry needs one);
   - acpi-good: Stop sent, acpi.svc stops serving (STOP_REQUESTED), retires
     (QUIESCENT) and exits; procmgr starts acpi-good from the storehouse as
     the same entry and it registers again: Activated;
@@ -311,10 +310,6 @@ def main():
     stops = 0
 
     allow_app_replacement()
-
-    report = activate(host, "acpi/acpi-good.svc", grace=0)
-    check(report["refused"] == "Refused" and report["detail"] == 1 and report["current"] == 0,
-          "acpi.svc is (replace graceful): an activation with no stop grace is refused")
 
     # Stop obeyed, retired, exited 0; the new program reaches local runtime.
     started = time.monotonic()

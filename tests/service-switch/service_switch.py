@@ -5,10 +5,10 @@ service-switch): system generations switch running services and roll back.
 Usage: service_switch.py SERIAL_LOG QMP_SOCKET TIMEOUT_SECONDS PORT LEXICON_SVC CLOCK_SVC LOGSTORE_SVC
        service_switch.py --after-reboot SERIAL_LOG QMP_SOCKET TIMEOUT_SECONDS LOGSTORE_SVC
 
-The guest runs lexicon.svc with (replace transparent), clock.svc with
-(replace graceful), and ccl-remote with builds granted. Like a LAN host
-this pairs with the code on the guest's console and, with tools/cubit-remote's
-system operations:
+The guest runs lexicon.svc, clock.svc, logstore.svc, and ccl-remote with
+builds granted (every startup-plan service is live-replaceable by default).
+Like a LAN host this pairs with the code on the guest's console and, with
+tools/cubit-remote's system operations:
   - puts programs into the workspace, made here from the image's programs
     (no source change needed to get another content address):
       lexicon-good.svc   lexicon.svc with 16 bytes appended: another SHA-256
@@ -20,28 +20,24 @@ system operations:
   - with "Allow app replacement" off (as at boot): refused (Switch_Off);
     lexicon keeps running;
   - the person turns the switch on (Super+N, a click on it);
-  - an entry whose restart contract is reboot (logstore.svc) pinned to a
-    program with another manifest (lexicon-good): refused at staging for the
-    next boot (Manifest_Changed);
+  - logstore.svc pinned to a program with another manifest (lexicon-good):
+    refused (Manifest_Changed);
   - lexicon pinned to clock.svc: Manifest_Changed;
-  - lexicon pinned to lexicon-good: Activated; procmgr runs it from the
-    storehouse (@system/storehouse/executables/<sha256>), it registered
+  - lexicon pinned to lexicon-good (grace 0): Activated; procmgr runs it from
+    the storehouse (@system/storehouse/executables/<sha256>), it registered
     again (the health check), (proc.list) shows it;
   - lexicon pinned to lexicon-crash: Rolled_Back (it ended inside its health
     window), lexicon-good runs again, the current generation stays;
-  - clock pinned to clock-good with no stop grace: refused (a graceful
-    entry needs one); with a grace: Stop sent, clock ends on it (PWR-003,
-    Exit_On_Stop), so clock-good runs from the storehouse and registered;
-    procmgr never ended clock itself;
-  - system rollback twice (with clock's grace): each activates the current
-    generation's previous: lexicon-good's (clock's image program again),
-    then the image's (0: lexicon's image program again);
+  - clock pinned to clock-good with a stop grace: Stop sent, clock ends on it
+    (PWR-003, Exit_On_Stop), so clock-good runs from the storehouse and
+    registered; procmgr never ended clock itself;
+  - system rollback twice: each activates the current generation's previous:
+    lexicon-good's (clock's image program again, with clock's grace), then
+    the image's (0: lexicon's image program again, with grace 0);
   - system generations lists the records (typed CCL values) and current 0;
-  - at next boot: logstore.svc (restart contract reboot, never switched
-    live) pinned to logstore-good.svc (logstore with 16 bytes appended: the
-    same manifest): procmgr admits it for the next boot, the generation
-    becomes current (Pending_Boot) and logstore keeps running its image
-    program now.
+  - logstore.svc pinned to logstore-good.svc (logstore with 16 bytes appended:
+    the same manifest) with a stop grace: live-switched (Activated) and the
+    generation becomes current, so the pin also persists across reboot.
 Then quits QEMU. --after-reboot checks the next boot of the same disk:
 procmgr applied the current generation's pin before the plan ran, so
 logstore runs from the storehouse (its SHA-256 the pinned one), and it
@@ -328,8 +324,7 @@ def main():
 
     report = activate(host, "logstore.svc", "switch/lexicon-good.svc")
     check(report["refused"] == "Refused" and report["detail"] == 11 and report["current"] == 0,
-          "a (replace reboot) entry pinned to another program's manifest is refused for the next boot too"
-          " (Manifest_Changed); generation 0 stays")
+          "logstore pinned to another program's manifest is refused (Manifest_Changed); generation 0 stays")
     report = activate(host, SERVICE, "switch/clock.svc")
     check(report["refused"] == "Refused" and report["detail"] == 11,
           "a program with another manifest is refused (Manifest_Changed)")
@@ -363,24 +358,21 @@ def main():
           "procmgr rolled back to lexicon-good (the program before)")
     check(wait_for_serial(READY, 10, count=3), "lexicon-good registered again")
 
-    # Graceful: clock must quiesce on Stop; it ends on Stop (PWR-003,
-    # dac8a666c: clock.svc declares Exit_On_Stop).
-    report = activate(host, "clock.svc", "switch/clock-good.svc", grace=0)
-    check(report["refused"] == "Refused" and report["detail"] == 1,
-          "a graceful entry with no stop grace is refused")
+    # Graceful stop (grace > 0): clock must quiesce on Stop; it ends on Stop
+    # (PWR-003, dac8a666c: clock.svc declares Exit_On_Stop).
     clock_hash = paths["clock-good.svc"][1]
     report = activate(host, "clock.svc", "switch/clock-good.svc", grace=CLOCK_GRACE_MS)
     check(report["refused"] is None and report["result_name"] == "Activated"
           and report["current"] > good_generation and report["pin_sha256"] == clock_hash
           and report["running"] != 0,
-          "clock (graceful) ended on Stop in its grace: switched to clock-good")
+          "clock ended on Stop in its grace: switched to clock-good")
     check(wait_for_serial(b"procmgr: switch clock.svc switched; it runs " + (STOREHOUSE + clock_hash).encode()),
           "procmgr runs clock-good from the storehouse by content address")
     check(b"procmgr: switch clock.svc: ending" not in serial_bytes(), "procmgr never ended clock (it ended on Stop)")
 
     # A system rollback activates the current generation's previous: first
-    # lexicon-good's (clock's image program again; clock needs its grace),
-    # then the image's (0: lexicon's image program again).
+    # lexicon-good's (clock's image program again; clock stops gracefully),
+    # then the image's (0: lexicon's image program again, grace 0).
     report = cr.system_rollback(host, HEALTH_MS, CLOCK_GRACE_MS)
     print("service-switch: rollback: %s (%s)" % (report, cr.generation_image(report)), flush=True)
     check(report["result_name"] == "Activated" and report["current"] == good_generation
@@ -388,7 +380,7 @@ def main():
           "system rollback: generation %d (lexicon-good, clock's image) is current again" % good_generation)
     check(wait_for_serial(b"procmgr: switch clock.svc switched; it runs clock.svc pid"),
           "procmgr runs clock's image program again")
-    report = cr.system_rollback(host, HEALTH_MS, CLOCK_GRACE_MS)
+    report = cr.system_rollback(host, HEALTH_MS, 0)
     print("service-switch: rollback: %s (%s)" % (report, cr.generation_image(report)), flush=True)
     check(report["result_name"] == "Activated" and report["current"] == 0 and report["running"] != 0,
           "system rollback: the image's generation (0) is current again")
@@ -404,18 +396,19 @@ def main():
                    b"ccl-remote: host app system rollback"):
         check(wait_for_serial(marker), "the device shows the activity line %r" % marker.decode())
 
-    # At next boot: logstore's restart contract is reboot (no (replace ..)).
+    # Every startup-plan service is live-replaceable by default: logstore.svc
+    # switches live with a graceful stop, and its current generation pin also
+    # persists across reboot (--after-reboot).
     logstore_hash = paths["logstore-good.svc"][1]
-    report = activate(host, "logstore.svc", "switch/logstore-good.svc")
+    report = activate(host, "logstore.svc", "switch/logstore-good.svc", grace=CLOCK_GRACE_MS)
     next_boot = report["current"]
-    check(report["refused"] is None and report["result_name"] == "Pending_Boot" and next_boot > 0
-          and report["pin_sha256"] == logstore_hash,
-          "logstore pinned to logstore-good: admitted for the next boot, generation %d current (Pending_Boot)"
+    check(report["refused"] is None and report["result_name"] == "Activated" and next_boot > 0
+          and report["pin_sha256"] == logstore_hash and report["running"] != 0,
+          "logstore pinned to logstore-good: switched live, generation %d current (Activated)"
           % next_boot)
-    check(wait_for_serial(b"procmgr: logstore.svc -> " + (STOREHOUSE + logstore_hash).encode()
-                          + b" admitted for the next boot"),
-          "procmgr admitted the pinned program for the next boot (manifest checked)")
-    check(b"procmgr: switch logstore.svc" not in serial_bytes(), "logstore was not switched live")
+    check(wait_for_serial(b"procmgr: switch logstore.svc switched; it runs "
+                          + (STOREHOUSE + logstore_hash).encode()),
+          "procmgr runs logstore-good from the storehouse by content address")
     lines, current = cr.system_generations(host)
     check(current == next_boot and any(logstore_hash in line for line in lines),
           "system generations: generation %d (logstore's pin) is current" % next_boot)

@@ -21,6 +21,7 @@ for stem, suffix, name, extra in (
     ("vulkan_affine", "vert", "vertex", defines),
     ("vulkan_affine", "frag", "fragment", defines),
     ("vulkan_affine", "frag", "fast_fragment", ["-DCUBIT_VULKAN_FAST_BLIT=1"]),
+    ("vulkan_affine", "frag", "copy11_fragment", ["-DCUBIT_VULKAN_COPY_11=1"]),
     ("vulkan_affine", "frag", "fill_fragment", ["-DCUBIT_VULKAN_SOLID_FILL=1"]),
     ("vulkan_blit", "comp", "blit_compute", []),
 ):

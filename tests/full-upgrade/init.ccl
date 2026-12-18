@@ -1,15 +1,15 @@
 # Full-System Rebootless Upgrade E2E Startup Plan
 (startup v1
-  (start "logstore.svc" (test-console approve-declared) (replace graceful))
-  (start "metrics.svc" (replace transparent))
-  (start "clock.svc" (replace transparent))
-  (start "tls.svc" (network approve-declared) (replace transparent))
-  (start "display.svc" (replace graceful))
-  (start "desktop.svc" (restart on-failure) (replace graceful))
-  (start "lexicon.svc" (replace transparent))
-  (start "secrets.svc" (replace graceful)
+  (start "logstore.svc" (test-console approve-declared))
+  (start "metrics.svc")
+  (start "clock.svc")
+  (start "tls.svc" (network approve-declared))
+  (start "display.svc")
+  (start "desktop.svc" (restart on-failure))
+  (start "lexicon.svc")
+  (start "secrets.svc"
     (arguments (Secrets_Parameters
       grant => (Secret_Grant secret => "anthropic-api-key" holder => Secret_Holder.Llm_Service))))
-  (start "snapshots.svc" (replace graceful))
+  (start "snapshots.svc")
   (start "upgrade-driver.app" (test-console approve-declared))
 )

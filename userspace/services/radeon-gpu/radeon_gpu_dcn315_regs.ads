@@ -180,7 +180,14 @@ package Radeon_GPU_DCN315_Regs with SPARK_Mode, Pure is
    HUBPREQ0_SURFACE_PITCH        : constant Unsigned_32 := 16#0607#;
    HUBPREQ0_PRIMARY_SURF_ADDR    : constant Unsigned_32 := 16#060A#;
    HUBPREQ0_PRIMARY_SURF_ADDR_HI : constant Unsigned_32 := 16#060B#;
+   HUBPREQ0_PRIMARY_META_ADDR    : constant Unsigned_32 := 16#0612#;
+   HUBPREQ0_PRIMARY_META_ADDR_HI : constant Unsigned_32 := 16#0613#;
    HUBPREQ0_SURFACE_CONTROL      : constant Unsigned_32 := 16#061A#;
+   --  DCN 3.1.5 DCSURF_SURFACE_CONTROL for GFX10.3 Display DCC:
+   --    PRIMARY_SURFACE_DCC_EN=1 (bit 1), PRIMARY_SURFACE_DCC_IND_BLK=3 (64b_no_128bcl, bits 3:2)
+   --    SECONDARY_SURFACE_DCC_EN=1 (bit 9), SECONDARY_SURFACE_DCC_IND_BLK=3 (bits 11:10).
+   HUBP_Surface_Control_No_DCC   : constant Unsigned_32 := 16#0000_0000#;
+   HUBP_Surface_Control_DCC_64B  : constant Unsigned_32 := 16#0000_0E0E#;
    HUBPREQ0_FLIP_CONTROL         : constant Unsigned_32 := 16#061B#;
    HUBPREQ0_SURFACE_FLIP_INT     : constant Unsigned_32 := 16#0620#;
    HUBPREQ0_SURFACE_INUSE        : constant Unsigned_32 := 16#0621#;

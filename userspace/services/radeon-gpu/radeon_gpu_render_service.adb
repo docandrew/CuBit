@@ -520,7 +520,7 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
          return;
       end if;
       if Bytes = 0 or else Bytes mod Page_Bytes /= 0
-        or else Bytes > FQ.Slot_Stride_Bytes
+        or else Bytes > FQ.Slot_Stride_Bytes + FQ.Slot_DCC_Stride_Bytes
         or else Bytes > Max_BO_Bytes
       then
          Status := Status_Bad_Request;

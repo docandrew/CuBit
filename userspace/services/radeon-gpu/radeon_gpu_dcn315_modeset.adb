@@ -164,9 +164,20 @@ package body Radeon_GPU_DCN315_Modeset with SPARK_Mode is
          Plan.Verdict          := Admitted;
       else
          --  Exceeds 600 MHz TMDS ceiling: requires HDMI 2.1 FRL (+ DSC if > FRL6).
+         --  HDMI 2.1 FRL compresses horizontal blanking into Tri-Bytes (borrowing
+         --  from blanking when needed), so active video payload scales by
+         --  (HActive + HBlank_Packet_Overhead) / HTotal rather than total PixClk.
+         --  This admits 4K@120Hz 8bpc RGB (25.3 Gbps active+overhead) on FRL4
+         --  (4x8 Gbps = 32 Gbps, 27.2 Gbps usable), reducing lane frequency 20%
+         --  versus FRL5 for much stronger signal integrity.
          declare
-            Max_R    : constant Cat.FRL_Rate := HDMI.Max_FRL_Rate;
-            Rate_Raw : constant Cat.FRL_Rate := Find_Min_FRL_Rate (Plan.Raw_Link_Mbps, Max_R);
+            HTot         : constant Unsigned_64 := Unsigned_64 (Horizontal_Total (T));
+            Eff_H_Pixels : constant Unsigned_64 :=
+              Unsigned_64'Min (Unsigned_64 (T.Width) + 64, HTot);
+            FRL_Mbps_24  : constant Unsigned_32 := Unsigned_32
+              ((Unsigned_64 (Plan.Raw_Link_Mbps) * Eff_H_Pixels + HTot - 1) / HTot);
+            Max_R        : constant Cat.FRL_Rate := HDMI.Max_FRL_Rate;
+            Rate_Raw     : constant Cat.FRL_Rate := Find_Min_FRL_Rate (FRL_Mbps_24, Max_R);
          begin
             if Max_R = 0 then
                Plan.Verdict := Needs_FRL_Or_DSC;

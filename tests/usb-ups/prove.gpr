@@ -1,0 +1,23 @@
+--  GNATprove (level 2) over the USB HID Power Device (UPS) parser/normalizer
+--  running inside power.svc (USB_UPS_HID, USB_HID_Raw_Protocol) and the thin
+--  xHCI descriptor classifier (USB_Configurations, USB_Device_Roles).
+project Prove is
+   for Source_Dirs use
+     ("../../userspace/lib/usb-ups",
+      "../../userspace/services/xhci",
+      "../../userspace/ccl/runtime-shared");
+   for Source_Files use
+     ("cubit.ads",
+      "cubit-power_sources.ads", "cubit-power_sources.adb",
+      "usb_hid_raw_protocol.ads",
+      "usb_ups_hid.ads", "usb_ups_hid.adb",
+      "usb_configurations.ads", "usb_configurations.adb",
+      "usb_device_roles.ads");
+   for Object_Dir use "build/prove";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("--level=2", "--checks-as-errors=on");
+   end Prove;
+end Prove;

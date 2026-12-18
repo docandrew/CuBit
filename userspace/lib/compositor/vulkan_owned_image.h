@@ -42,6 +42,7 @@ struct cubit_vulkan_owned_image {
     PFN_vkAllocateMemory allocate;
     PFN_vkBindImageMemory bind;
     uint32_t storage_ready; /* 1 when VK_IMAGE_USAGE_STORAGE_BIT was enabled */
+    uint32_t scanout_dcc;   /* 1 when unaligned Display DCC was enabled on scanout */
     uint32_t stage; /* 0 fresh, 1 prepared, 2 live, 3 closed, 4 uncertain */
 };
 /* Result 0 success, 1 clean rejection, 2 uncertain (retain accounting).

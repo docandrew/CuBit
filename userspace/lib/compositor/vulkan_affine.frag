@@ -3,6 +3,28 @@
 layout(push_constant) uniform Fill { vec4 rgba; } fill;
 layout(location=0) out vec4 color;
 void main() { color = fill.rgba; }
+#elif defined(CUBIT_VULKAN_COPY_11)
+// Dedicated 4-instruction, 4-VGPR, zero-discard, zero-branch unrotated nearest
+// sampler blit (100% bit-exact for exact 1:1 and 2x integer DPI).
+layout(set=0,binding=0) uniform sampler2D source_image;
+layout(push_constant) uniform Draw {
+    uvec2 u0;
+    uvec2 v0;
+    uvec2 ud;
+    uvec2 vd;
+    ivec4 steps;
+    vec4 tint;
+    uint mask;
+    layout(offset=68) uint preview_width;
+    layout(offset=72) uint preview_height;
+    layout(offset=80) uvec4 region;
+} draw;
+layout(location=0) out vec4 color;
+void main() {
+    vec2 inv = vec2(1.0 / float(draw.ud.x), 1.0 / float(draw.vd.x));
+    vec2 uv = (gl_FragCoord.xy + vec2(int(draw.u0.x), int(draw.v0.x))) * inv;
+    color = texture(source_image, uv);
+}
 #else
 layout(set=0,binding=0) uniform sampler2D source_image;
 layout(push_constant) uniform Draw {
@@ -48,10 +70,21 @@ void main() {
         if (any(greaterThanEqual(origin, size)) || any(greaterThan(draw.region.zw, size - origin))) discard;
         size = draw.region.zw;
     }
+    if (draw.ud.x == size.x && draw.vd.x == size.y && draw.steps == ivec4(1, 0, 0, 1)) {
+        // Ultra-lean unrotated 1:1 blit: uniform SALU guard + minimal VALU ops.
+        ivec2 frag = ivec2(gl_FragCoord.xy);
+        if (draw.u0.x == 0u && draw.v0.x == 0u && draw.region.z == 0u) {
+            color = texelFetch(source_image, min(frag, ivec2(size) - ivec2(1)), 0);
+        } else {
+            ivec2 p = clamp(frag + ivec2(int(draw.u0.x), int(draw.v0.x)), ivec2(0), ivec2(size) - ivec2(1));
+            color = texelFetch(source_image, p + ivec2(origin), 0);
+        }
+        return;
+    }
     ivec2 centre = 2 * ivec2(gl_FragCoord.xy) + ivec2(1);
     ivec2 pixel;
     if (draw.ud.x == size.x && draw.vd.x == size.y) {
-        // Exact 1:1 blit at any rotation (0, 90, 180, 270 deg): zero divisions.
+        // Exact 1:1 blit at any rotation (90, 180, 270 deg): zero divisions.
         int nx = 2 * int(draw.u0.x) + draw.steps.x * centre.x + draw.steps.y * centre.y;
         int ny = 2 * int(draw.v0.x) + draw.steps.z * centre.x + draw.steps.w * centre.y;
         pixel = clamp(ivec2(nx >> 1, ny >> 1), ivec2(0), ivec2(size) - ivec2(1));

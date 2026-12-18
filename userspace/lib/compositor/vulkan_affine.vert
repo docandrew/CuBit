@@ -1,6 +1,7 @@
 #version 450
 void main() {
-    const int indices[6] = int[6](0,1,2,0,2,3);
-    const vec2 positions[4] = vec2[4](vec2(-1,-1),vec2(1,-1),vec2(1,1),vec2(-1,1));
-    gl_Position=vec4(positions[indices[gl_VertexIndex]],0,1);
+    // Single fullscreen triangle (verts 0..2) eliminates diagonal helper-quad
+    // overdraw across 4K; verts 3..5 degenerate-clip for legacy 6-vert callers.
+    const vec2 positions[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));
+    gl_Position = (gl_VertexIndex < 3) ? vec4(positions[gl_VertexIndex], 0, 1) : vec4(0, 0, 2, 1);
 }

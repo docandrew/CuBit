@@ -670,7 +670,7 @@ class SystemCommands(AppCommands):
 
     def test_refusals_say_why(self):
         self.device.files[(1, "p.svc")] = b"x"
-        for detail, words in ((6, "Allow app replacement"), (4, "restart contract is reboot"), (11, "manifest differs")):
+        for detail, words in ((6, "Allow app replacement"), (4, "not live-switchable"), (11, "manifest differs")):
             self.device.generation_result = (2, detail)
             code, _, err = self.err("system", "activate", "acpi.svc", "p.svc", "--health-ms", "5000",
                                     "--stop-grace-ms", "0")

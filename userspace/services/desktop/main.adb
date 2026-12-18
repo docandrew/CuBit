@@ -666,6 +666,51 @@ procedure main is
          DG.Logical_Coordinate (Area.x + Area.w),
          DG.Logical_Coordinate (Area.y + Area.h)), outputDamage));
 
+   --  Whether this frame's genuine scene damage (before Full_Output repair
+   --  expansion) intersects Area. Used to avoid needlessly re-rasterizing
+   --  large retained CPU layers (Deskbar, Settings) when an unrelated region
+   --  of the screen changed.
+   function frameDamageIntersects (Area : Rect) return Boolean is
+      O    : Output_Presentation renames presentations (activeOutput);
+      Phys : DG.Physical_Rectangle;
+      L, T, R, B_Edge : Natural;
+   begin
+      if not nativeOutputPass or else Area.w = 0 or else Area.h = 0 then
+         return True;
+      end if;
+      if Compositor_Damage.Count (O.Frame_Damage) = 0 then
+         return True;
+      end if;
+      Phys := Compositor_Text.Clip
+        (O.Geometry,
+         (DG.Logical_Coordinate (Area.x), DG.Logical_Coordinate (Area.y),
+          DG.Logical_Coordinate (Area.x + Area.w),
+          DG.Logical_Coordinate (Area.y + Area.h)),
+         (0, 0, DG.Pixel_Edge (O.Geometry.Width), DG.Pixel_Edge (O.Geometry.Height)));
+      if Phys.Left >= Phys.Right or else Phys.Top >= Phys.Bottom then
+         return False;
+      end if;
+      L := Natural (Phys.Left);
+      T := Natural (Phys.Top);
+      R := Natural (Phys.Right);
+      B_Edge := Natural (Phys.Bottom);
+      for I in 1 .. Compositor_Damage.Count (O.Frame_Damage) loop
+         declare
+            Box : constant Compositor_Damage.Box := Compositor_Damage.Item (O.Frame_Damage, I);
+         begin
+            if Compositor_Damage.Valid (Box)
+              and then Box.Left < R and then L < Box.Right
+              and then Box.Top < B_Edge and then T < Box.Bottom
+            then
+               return True;
+            end if;
+         end;
+      end loop;
+      return False;
+   end frameDamageIntersects;
+
+   dragMoveSuppressSettingsRedraw : Boolean := False;
+
    desktopLayout : DL.Layout;
    --  Desktop preference, not a property of the display/GPU service. Config
    --  publication and named-monitor matching will replace this initial value.
@@ -5515,59 +5560,65 @@ procedure main is
             end if;
             Strips (1) := Damage_Box;
             Strip_Count := 1;
-            --  Multi-window occlusion: window bodies are filled opaquely
-            --  afterwards, so subtract ALL visible opaque window bodies from
-            --  the wallpaper strip set (bounded to Max_Strips, zero allocation).
+            --  Multi-window & Deskbar occlusion: the Deskbar and window bodies
+            --  are filled opaquely afterwards, so subtract them from the
+            --  wallpaper strip set (bounded to Max_Strips, zero allocation).
             if Cull_Windows and then not clipEnabled and then not repaintChecking then
-               for I in store.Surfaces'Range loop
-                  if store.Surfaces (I).used and then not store.Surfaces (I).minimized and then
-                    not store.Surfaces (I).awaitingReattach and then
-                    store.Surfaces (I).id /= compositionExcludedSurface and then
-                    (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0 and then
-                    Desktop_Trust_Domains.Surface_Visible (store.Surfaces (I).ownerDomain)
-                  then
-                     declare
-                        Body_Area : constant Rect := clampRect
+               declare
+                  procedure Subtract_Opaque (Area : Rect) is
+                     Clamped     : constant Rect := clampRect (Area);
+                     Seen        : constant DG.Physical_Rectangle :=
+                       (if isEmpty (Clamped) then DG.Empty else physicalClip (Clamped));
+                     Occ_Box     : Compositor_Damage.Box;
+                     Next_Strips : Strip_Array := [others => (0, 0, 0, 0)];
+                     Next_Count  : Natural range 0 .. Max_Strips := 0;
+                     Overflow    : Boolean := False;
+                  begin
+                     if Strip_Count = 0 or else Seen.Left >= Seen.Right or else Seen.Top >= Seen.Bottom then
+                        return;
+                     end if;
+                     Occ_Box := (Natural (Seen.Left), Natural (Seen.Top),
+                                 Natural (Seen.Right), Natural (Seen.Bottom));
+                     for S_Idx in 1 .. Strip_Count loop
+                        declare
+                           Sub : constant RP.Repair_Plan :=
+                             RP.Before_Draw (Strips (S_Idx), Occ_Box, (0, 0, 0, 0), True);
+                        begin
+                           for Piece of Sub loop
+                              if Compositor_Damage.Valid (Piece) then
+                                 if Next_Count < Max_Strips then
+                                    Next_Count := Next_Count + 1;
+                                    Next_Strips (Next_Count) := Piece;
+                                 else
+                                    Overflow := True;
+                                    exit;
+                                 end if;
+                              end if;
+                           end loop;
+                        end;
+                        exit when Overflow;
+                     end loop;
+                     if not Overflow then
+                        Strips := Next_Strips;
+                        Strip_Count := Next_Count;
+                     end if;
+                  end Subtract_Opaque;
+               begin
+                  Subtract_Opaque (taskbarRect);
+                  for I in store.Surfaces'Range loop
+                     exit when Strip_Count = 0;
+                     if store.Surfaces (I).used and then not store.Surfaces (I).minimized and then
+                       not store.Surfaces (I).awaitingReattach and then
+                       store.Surfaces (I).id /= compositionExcludedSurface and then
+                       (store.Surfaces (I).flags and SURFACE_FLAG_WINDOW) /= 0 and then
+                       Desktop_Trust_Domains.Surface_Visible (store.Surfaces (I).ownerDomain)
+                     then
+                        Subtract_Opaque
                           ((store.Surfaces (I).x, store.Surfaces (I).y,
                             store.Surfaces (I).w, store.Surfaces (I).h));
-                        Seen : constant DG.Physical_Rectangle :=
-                          (if isEmpty (Body_Area) then DG.Empty else physicalClip (Body_Area));
-                        Win_Box : Compositor_Damage.Box;
-                        Next_Strips : Strip_Array := [others => (0, 0, 0, 0)];
-                        Next_Count  : Natural range 0 .. Max_Strips := 0;
-                        Overflow    : Boolean := False;
-                     begin
-                        if Seen.Left < Seen.Right and then Seen.Top < Seen.Bottom then
-                           Win_Box := (Natural (Seen.Left), Natural (Seen.Top),
-                                       Natural (Seen.Right), Natural (Seen.Bottom));
-                           for S_Idx in 1 .. Strip_Count loop
-                              declare
-                                 Sub : constant RP.Repair_Plan :=
-                                   RP.Before_Draw (Strips (S_Idx), Win_Box, (0, 0, 0, 0), True);
-                              begin
-                                 for Piece of Sub loop
-                                    if Compositor_Damage.Valid (Piece) then
-                                       if Next_Count < Max_Strips then
-                                          Next_Count := Next_Count + 1;
-                                          Next_Strips (Next_Count) := Piece;
-                                       else
-                                          Overflow := True;
-                                          exit;
-                                       end if;
-                                    end if;
-                                 end loop;
-                              end;
-                              exit when Overflow;
-                           end loop;
-                           if not Overflow then
-                              Strips := Next_Strips;
-                              Strip_Count := Next_Count;
-                              exit when Strip_Count = 0;
-                           end if;
-                        end if;
-                     end;
-                  end if;
-               end loop;
+                     end if;
+                  end loop;
+               end;
             end if;
             if Strip_Count = 0 then
                return;
@@ -7557,7 +7608,9 @@ procedure main is
                end if;
                if not Desktop_Layer.Matches (settingsLayer, bounds.w, bounds.h, Scale)
                  or else (dragMode /= DRAG_MOVE
-                          and then Desktop_Layer.Draw_Epoch (settingsLayer) /= sceneDrawEpoch)
+                          and then not dragMoveSuppressSettingsRedraw
+                          and then Desktop_Layer.Draw_Epoch (settingsLayer) /= sceneDrawEpoch
+                          and then frameDamageIntersects (bounds))
                then
                   Desktop_Layer.Begin_Draw (settingsLayer, bounds.w, bounds.h, Scale, C, OK);
                   if OK then
@@ -11161,7 +11214,8 @@ procedure main is
       end if;
       if not Desktop_Layer.Matches (deskbarLayer, bar.w, bar.h, Scale)
         or else (dragMode /= DRAG_MOVE
-                 and then Desktop_Layer.Draw_Epoch (deskbarLayer) /= sceneDrawEpoch)
+                 and then Desktop_Layer.Draw_Epoch (deskbarLayer) /= sceneDrawEpoch
+                 and then frameDamageIntersects (bar))
       then
          declare
             UC : CuBit.UI.Canvas;
@@ -11340,6 +11394,7 @@ procedure main is
       drawLayerRole (CLS.Assistive_Overlay_Layer);
       Desktop_Path_Timing.Leave;
       if Timed then noteTiming (Shell_Overlays, Started); end if;
+      dragMoveSuppressSettingsRedraw := False;
    end drawDesktopShell;
 
    procedure drawCurrentScene is
@@ -12079,6 +12134,9 @@ procedure main is
       dragPreviewValid := False;
       dragPresentedValid := False;
       dragBaseReady := False;
+      if dragMode = DRAG_MOVE then
+         dragMoveSuppressSettingsRedraw := True;
+      end if;
       dragMode := DRAG_NONE;
       dragSurfaceId := 0;
    end endDrag;
@@ -22431,6 +22489,7 @@ procedure main is
      (for some S of store.Surfaces => S.used and then S.appKind = APP_SETTINGS);
    procedure damageSettings is
    begin
+      dragMoveSuppressSettingsRedraw := False;
       for S of store.Surfaces loop
          if S.used and then S.appKind = APP_SETTINGS then
             scheduleRedrawRect (surfaceRect (S));
@@ -23655,6 +23714,19 @@ begin
                      if activity = Unavailable then running := False; end if;
                      if renderingPending and then Desktop_Compositor.Full_Output then
                         Desktop_GPU_Wake.Woke (gpuWaitMode, now, nowMs);
+                        --  Retire any already-in-flight GPU frame immediately on wakeup
+                        --  before looping through unrelated IPC/status housekeeping.
+                        if running and then backBufferReady and then not outputDrainRequested
+                          and then not outputReopenPending and then not Renderer_Recovery
+                        then
+                           for Output in Output_Index loop
+                              if presentations (Output).Enabled
+                                and then BP.Rendering (presentations (Output).Pool)
+                              then
+                                 pumpOutput (Output);
+                              end if;
+                           end loop;
+                        end if;
                      end if;
                   end if;
                end;

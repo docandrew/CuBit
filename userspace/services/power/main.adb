@@ -575,9 +575,9 @@ begin
    Watch;
    --  Load persisted CPU profile and protection policy from config.svc.
    Load_Persisted_Policy (Apply_Now => True);
-   --  The sources: acpi.svc's power-source watch, started now (or when
-   --  procmgr introduces acpi.svc); read when it answers.
-   Power_Source_Service.Start (Startup.Acpi_Observer, Unsigned_64 (P.reading_age_ms));
+   --  The sources: acpi.svc's power-source watch and USB HID UPS watcher,
+   --  started now (or when procmgr introduces acpi.svc); read when they answer.
+   Power_Source_Service.Start (Startup.Acpi_Observer, Startup.Devmgr, Unsigned_64 (P.reading_age_ms));
    CuBit.Log.Info ("power: ready");
    loop
       Activity := Wait_For_Activity_Until (Earliest (0, Power_Source_Service.Next_Due));
@@ -621,6 +621,7 @@ begin
          end if;
       end loop;
    end loop;
+   Power_Source_Service.Stop;
    if Stop_Requested then
       CuBit.Log.Info ("power: stop requested; exiting cleanly");
    else

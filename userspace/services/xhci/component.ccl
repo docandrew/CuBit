@@ -1,4 +1,4 @@
 (Component name => "xhci" kind => Kind.Driver
   source => (Source.Ada (Ada_Source
-    sources => ["userspace/lib/input" "userspace/lib/scsi" "userspace/lib/logging" "userspace/lib/auth" "userspace/lib/audio-vst"]
+    sources => ["userspace/lib/input" "userspace/lib/scsi" "userspace/lib/logging" "userspace/lib/auth" "userspace/lib/audio-vst" "userspace/lib/usb-ups"]
     language => Ada_Language.Ada_2022)))

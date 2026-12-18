@@ -8,9 +8,11 @@ with CuBit.Block_Unit_Badges;
 with CuBit.Block_Requests;
 with Domain_Identities;
 with USB_CCID_Protocol;
+with USB_HID_Raw_Protocol;
 with USB_Music_Protocol;
 with CCID_Service;
 with FIDO_Service;
+with HID_Power_Service;
 with USB_Music_Service;
 with Optical_Service;
 with USB_Disk_Service;
@@ -27,7 +29,7 @@ package body Storage_Requests is
    end Refuse;
 
    procedure Poll (Progressed : out Boolean) is
-      Optical_Progress, Disk_Progress, CCID_Progress, FIDO_Progress, Music_Progress, Found : Boolean;
+      Optical_Progress, Disk_Progress, CCID_Progress, FIDO_Progress, HID_Power_Progress, Music_Progress, Found : Boolean;
       Sender : Process_ID;
       Request : Message;
       Owner : Process_ID;
@@ -36,11 +38,14 @@ package body Storage_Requests is
       USB_Disk_Service.Complete (Disk_Progress);
       CCID_Service.Complete (CCID_Progress);
       FIDO_Service.Complete (FIDO_Progress);
+      HID_Power_Service.Complete (HID_Power_Progress);
       USB_Music_Service.Poll (Music_Progress);
       Progressed := Optical_Progress or else Disk_Progress
-        or else CCID_Progress or else FIDO_Progress or else Music_Progress;
+        or else CCID_Progress or else FIDO_Progress
+        or else HID_Power_Progress or else Music_Progress;
       if Optical_Service.Busy or else USB_Disk_Service.Busy
         or else CCID_Service.Busy or else FIDO_Service.Busy
+        or else HID_Power_Service.Busy
         or else XHCI.Storage_Busy
       then
          return;
@@ -50,6 +55,12 @@ package body Storage_Requests is
          return;
       end if;
       Progressed := True;
+      if Request.authorityTag = USB_HID_Raw_Protocol.HID_Power_Badge
+        and then Request.senderDomain = DI.System_Domain
+      then
+         HID_Power_Service.Serve (Sender, Request);
+         return;
+      end if;
       if Request.authorityTag = USB_Music_Protocol.Music_Badge
         and then Request.senderDomain = DI.System_Domain
       then

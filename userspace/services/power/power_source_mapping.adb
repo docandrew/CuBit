@@ -158,6 +158,11 @@ package body Power_Source_Mapping with SPARK_Mode is
       Result : PS.Summary := (Sources => Count, others => <>);
       Batteries : PS.Source_Count := 0;
       Only : PS.Source_Index := 1;
+      UPS_Count : PS.Source_Count := 0;
+      Only_UPS : PS.Source_Index := 1;
+      UPS_On_Battery, UPS_Online, UPS_Unknown : Boolean := False;
+      UPS_Any_Low : Boolean := False;
+      UPS_All_Clear : Boolean;
       Charging, Discharging, Unknown_State : Boolean := False;
       All_Full : Boolean;
       Any_Low : Boolean := False;
@@ -171,9 +176,14 @@ package body Power_Source_Mapping with SPARK_Mode is
       All_Full := True;
       All_Clear := True;
       All_Offline := True;
+      UPS_All_Clear := True;
       for I in 1 .. Count loop
          pragma Loop_Invariant
            (Batteries <= I - 1
+            and then UPS_Count <= I - 1
+            and then Batteries + UPS_Count <= I - 1
+            and then Only in 1 .. Count
+            and then Only_UPS in 1 .. Count
             and then Now_Sum <= Unsigned_64 (I - 1) * Maximum
             and then Full_Sum <= Unsigned_64 (I - 1) * Maximum
             and then Missing_Sum <= Unsigned_64 (I - 1) * Maximum
@@ -234,6 +244,23 @@ package body Power_Source_Mapping with SPARK_Mode is
                if S.State not in PS.Offline | PS.On_Battery then
                   All_Offline := False;
                end if;
+               if S.Kind = PS.UPS then
+                  UPS_Count := UPS_Count + 1;
+                  Only_UPS := I;
+                  if S.State = PS.On_Battery then
+                     UPS_On_Battery := True;
+                  elsif S.State = PS.Online then
+                     UPS_Online := True;
+                  else
+                     UPS_Unknown := True;
+                  end if;
+                  if S.Condition.Low = PS.Set then
+                     UPS_Any_Low := True;
+                  end if;
+                  if S.Condition.Low /= PS.Clear then
+                     UPS_All_Clear := False;
+                  end if;
+               end if;
             end if;
          end;
       end loop;
@@ -245,6 +272,32 @@ package body Power_Source_Mapping with SPARK_Mode is
          elsif Discharging or else (Adapters and then All_Offline) then PS.Battery
          else PS.Unknown);
       if Batteries = 0 then
+         --  A machine with a UPS and no internal/external battery (e.g. a
+         --  desktop workstation) summarizes the UPS's backup battery so the
+         --  Deskbar indicator and low-battery protection policy work cleanly.
+         if UPS_Count > 0 then
+            Result.Batteries := UPS_Count;
+            Result.Low :=
+              (if UPS_Any_Low then PS.Set elsif UPS_All_Clear then PS.Clear else PS.Unknown);
+            if UPS_Count = 1 then
+               Result.Charge := Sources (Only_UPS).Charge;
+               Result.Left   := Sources (Only_UPS).Left;
+            end if;
+            if UPS_On_Battery then
+               Result.State := PS.Discharging;
+            elsif UPS_Online then
+               if UPS_Count = 1 and then Sources (Only_UPS).Charge.Known then
+                  Result.State :=
+                    (if Sources (Only_UPS).Charge.Value = PS.Whole then PS.Full else PS.Charging);
+               else
+                  Result.State := PS.Online;
+               end if;
+            elsif UPS_Unknown then
+               Result.State := PS.Unknown;
+            else
+               Result.State := PS.Unknown;
+            end if;
+         end if;
          return Result;
       end if;
       Result.State :=

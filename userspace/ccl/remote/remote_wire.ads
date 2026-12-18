@@ -301,9 +301,9 @@ package Remote_Wire with SPARK_Mode is
    --    No_Previous     a rollback from the image's generation (0)
    --    Too_Many_Changes  the generations differ in more pins than one
    --                    activation switches (Remote_Generations)
-   --  Pending_Boot: the changed pin's entry is (replace reboot); procmgr
-   --  admitted the program for the next boot and the generation is current:
-   --  the entry runs it from the next boot (procmgr's Boot_Generations).
+   --  Pending_Boot: the changed pin's entry is not live-switchable by procmgr
+   --  (e.g. a per-device driver); procmgr admitted the program for the next
+   --  boot and the generation is current (procmgr's Boot_Generations).
    type Generation_Result is
      (Activated, Rolled_Back_Generation, Refused, Stop_Failed_Generation,
       Rollback_Failed, Unchanged, No_Previous_Generation, Too_Many_Changes, Pending_Boot);

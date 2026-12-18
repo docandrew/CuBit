@@ -578,17 +578,18 @@ procedure Radeon_GPU_Tests is
       Check (Act.Send_GfxOff_Disallow and then Act.Send_Set_Hard_Min
              and then Act.Hard_Min_MHz = PSP.Boosted_GfxClk_MHz,
              "work boost disallows GFXOFF and raises HardMinGfxClk");
-      PSP.Tick_Power (WB, Now_Ms => 1_099, Action => Act);
+      PSP.Tick_Power (WB, Now_Ms => 100 + PSP.Work_Hold_Ms - 1, Action => Act);
       Check (WB.Boost_Active and then not Act.Send_Set_Hard_Min,
-             "work boost still active at 999ms");
-      PSP.Tick_Power (WB, Now_Ms => 1_100, Action => Act);
+             "work boost still active before Work_Hold_Ms");
+      PSP.Tick_Power (WB, Now_Ms => 100 + PSP.Work_Hold_Ms, Action => Act);
       Check (not WB.Boost_Active and then Act.Send_Set_Hard_Min
              and then Act.Hard_Min_MHz = PSP.Idle_GfxClk_MHz,
-             "work boost expires cleanly at 1000ms");
-      PSP.Note_Input_Boost (WB, Now_Ms => 1_200, Action => Act);
-      Check (WB.Hold_Until_Ms = 2_200 and then Act.Hard_Min_MHz = PSP.Boosted_GfxClk_MHz,
-             "input boost holds 1000ms");
-      PSP.Set_Policy (WB, Enabled => False, Now_Ms => 1_250, Action => Act);
+             "work boost expires cleanly at Work_Hold_Ms");
+      PSP.Note_Input_Boost (WB, Now_Ms => 100 + PSP.Work_Hold_Ms + 100, Action => Act);
+      Check (WB.Hold_Until_Ms = 100 + PSP.Work_Hold_Ms + 100 + PSP.Input_Hold_Ms
+             and then Act.Hard_Min_MHz = PSP.Boosted_GfxClk_MHz,
+             "input boost holds Input_Hold_Ms");
+      PSP.Set_Policy (WB, Enabled => False, Now_Ms => 100 + PSP.Work_Hold_Ms + 150, Action => Act);
       Check (not WB.Boost_Active and then Act.Hard_Min_MHz = PSP.Idle_GfxClk_MHz,
              "Boost_Policy_Off drops immediately to idle clock");
       Check (RS.Op_Import_Scanout /= 16#0A31# and then RS.Op_Import_Scanout /= 16#0A32#,
@@ -890,10 +891,11 @@ procedure Radeon_GPU_Tests is
              "HPO FRL6 (4x12G) char clock & pipe 1 stream mux accurate");
       Check (not FRL0.Valid, "HPO FRL rate 0 cleanly returns invalid plan");
 
-      --  Verify FRL5 4K@120Hz borrow mode, SCDC LTP decoder, AVI InfoFrame & ODM 2:1 plan.
-      Check (DMC.Compute_FRL_Borrow_Mode (1_188_000, 5) = 0
+      --  Verify FRL4/FRL5 4K@120Hz borrow mode, SCDC LTP decoder, AVI InfoFrame & ODM 2:1 plan.
+      Check (DMC.Compute_FRL_Borrow_Mode (1_188_000, 4) = 1
+             and then DMC.Compute_FRL_Borrow_Mode (1_188_000, 5) = 0
              and then DMC.Compute_FRL_Borrow_Mode (1_500_000, 5) = 1,
-             "FRL5 borrow mode is NONE for 4K@120Hz (1188MHz) and FROM_BLANK near ceiling");
+             "FRL4 uses FROM_BLANK and FRL5 uses NONE for 4K@120Hz (1188MHz)");
       declare
          use type MS.FRL_LTP_Action;
          D_Pass : constant MS.FRL_LTP_Decoded := MS.Decode_FRL_LTP_Requests (16#00#, 16#00#, True);

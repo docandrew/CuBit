@@ -4,10 +4,9 @@ pragma Ada_2022;
 --  startup plan runs, procmgr reads @system/storehouse/profiles/system/
 --  current and the generation record it names, and starts each pinned
 --  startup-plan entry from its pinned program (executables/<sha256>)
---  instead of the image's. This is how a pin whose restart contract is
---  (replace reboot), acpi.svc's, takes effect: activated "at next boot",
---  it is taken here. Pins of live-switchable entries are taken here too,
---  so a switch made live survives the reboot.
+--  instead of the image's. Pins of live-switched entries are taken here so
+--  every live replacement survives reboot, and any pin staged for the next
+--  boot takes effect here too.
 --
 --  A pin is taken only when every check below holds; otherwise the entry
 --  runs its image's program, procmgr logs why (to logstore, which keeps

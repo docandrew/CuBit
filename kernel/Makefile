@@ -3577,7 +3577,7 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
 	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
-LAPTOP_LIVE_STAGE2 := logstore clock display desktop ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app files config-inspector boot-logs \
+LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app files config-inspector boot-logs \
 	storage-check doom sameboy tls timesync secrets hwkey usb-audio vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression

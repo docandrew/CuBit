@@ -294,7 +294,7 @@ package Radeon_GPU_PSP_SMU with SPARK_Mode, Pure is
    --    - 1000 ms hold after interactive input hint (keypress / pointer)
    --    - HardMinGfxClk = 2200 MHz boosted (Granite Ridge peak iGPU clock), 400 MHz idle
    --    - GFXOFF disallowed while display/render active to eliminate 2-5 ms wake latency
-   Work_Hold_Ms       : constant Unsigned_64 := 1_000;
+   Work_Hold_Ms       : constant Unsigned_64 := 3_000;
    Input_Hold_Ms      : constant Unsigned_64 := 1_000;
    Idle_GfxClk_MHz    : constant Unsigned_32 := 400;
    Boosted_GfxClk_MHz : constant Unsigned_32 := 2_200;
