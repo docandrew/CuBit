@@ -18,9 +18,14 @@ package GICv3 with SPARK_Mode => Off is
    Max_CPUs : constant := 128;
    type MPIDR_Array is array (0 .. Max_CPUs - 1) of Unsigned_64;
 
+   type GIC_Mode is (Mode_GICv3, Mode_GICv2);
+
    procedure Configure (GICD_Phys, GICR_Phys : Unsigned_64);
+   procedure Configure_GICv2 (GICD_Phys, GICC_Phys : Unsigned_64);
+   function Active_Mode return GIC_Mode;
    function GICD_Phys_Base return Unsigned_64;
    function GICR_Phys_Base return Unsigned_64;
+   function GICC_Phys_Base return Unsigned_64;
 
    procedure Configure_MSI_Frame
      (Phys_Base : Unsigned_64;

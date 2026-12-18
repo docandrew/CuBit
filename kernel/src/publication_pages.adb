@@ -11,6 +11,8 @@ with BuddyAllocator;
 with Boot_Info;
 with Build;
 with CuBit_Kernel_State_ABI;
+with ELF;
+with Kernel_Arch;
 with Kernel_Crypto;
 with Kernel_Identity_ABI;
 with Platform_Monotonic;
@@ -70,6 +72,8 @@ is
                Timer_After  => Platform_Monotonic.Diagnostic (5));
             Facts.User_Wait_Cycles := User_Wait.Published_Cycles;
             Facts.Free_Memory_Bytes := Unsigned_64 (BuddyAllocator.getFreeBytes);
+            Facts.Arch_ELF_Machine :=
+              Unsigned_64 (ELF.MachineType'Enum_Rep (Kernel_Arch.Expected_ELF_Machine));
             Facts.Version := SP.Layout_Version;
             Registry.Version := SP.Layout_Version;
             Wall.Version := SP.Layout_Version;

@@ -82,6 +82,7 @@ package body UEFI is
    BS_LocateProtocol_Off   : constant Storage_Offset := 320;
 
    Allocate_Max_Address : constant Unsigned_64 := 1;
+   Allocate_Address     : constant Unsigned_64 := 2;
    Efi_Loader_Code      : constant Unsigned_64 := 1;
    Efi_Loader_Data      : constant Unsigned_64 := 2;
 
@@ -186,6 +187,54 @@ package body UEFI is
    Mem_Map_Bytes : constant := 65536;
    type Mem_Map_Buffer is array (0 .. Mem_Map_Bytes - 1) of Unsigned_8 with Alignment => 16;
    G_Mem_Map : aliased Mem_Map_Buffer := [others => 0];
+
+   --  Last diagnostic error message from file/allocation helpers
+   G_Last_Err     : String (1 .. 160) := [others => ' '];
+   G_Last_Err_Len : Natural := 0;
+
+   procedure Reset_Last_Error is
+   begin
+      G_Last_Err_Len := 0;
+   end Reset_Last_Error;
+
+   procedure Append_Err (S : String) is
+   begin
+      for C of S loop
+         exit when G_Last_Err_Len >= G_Last_Err'Last;
+         G_Last_Err_Len := G_Last_Err_Len + 1;
+         G_Last_Err (G_Last_Err_Len) := C;
+      end loop;
+   end Append_Err;
+
+   procedure Append_Err_Hex (Value : Unsigned_64) is
+      Hex : constant String (1 .. 16) := "0123456789abcdef";
+      Buf : String (1 .. 16);
+      V   : Unsigned_64 := Value;
+      First : Natural := 16;
+   begin
+      for I in reverse 1 .. 16 loop
+         Buf (I) := Hex (Natural (V and 16#F#) + 1);
+         if (V and 16#F#) /= 0 then
+            First := I;
+         end if;
+         V := Shift_Right (V, 4);
+      end loop;
+      Append_Err ("0x");
+      Append_Err (Buf (First .. 16));
+   end Append_Err_Hex;
+
+   procedure Get_Last_Error
+     (Buf : out String;
+      Len : out Natural)
+   is
+      N : constant Natural := Natural'Min (G_Last_Err_Len, Buf'Length);
+   begin
+      Buf := [others => ' '];
+      for I in 1 .. N loop
+         Buf (Buf'First + I - 1) := G_Last_Err (I);
+      end loop;
+      Len := N;
+   end Get_Last_Error;
 
    function GUID_Equal (Addr : System.Address; Target : EFI_GUID) return Boolean is
    begin
@@ -698,6 +747,93 @@ package body UEFI is
       end;
    end Query_BGRT;
 
+   procedure Query_SPCR_PL011
+     (RSDP      : CuBit_Boot_Info.RSDP_Info;
+      Phys_Base : out Unsigned_64;
+      Found     : out Boolean)
+   is
+      SPCR_Sig   : constant Unsigned_32 := 16#5243_5053#; --  "SPCR" little-endian
+      Table_Addr : Unsigned_64 := 0;
+      Entry_Size : Unsigned_64 := 4;
+
+      function Read_RSDP_U32 (Off : Natural) return Unsigned_32 is
+        (Unsigned_32 (RSDP.Data (Off))
+         or Shift_Left (Unsigned_32 (RSDP.Data (Off + 1)), 8)
+         or Shift_Left (Unsigned_32 (RSDP.Data (Off + 2)), 16)
+         or Shift_Left (Unsigned_32 (RSDP.Data (Off + 3)), 24));
+
+      function Read_RSDP_U64 (Off : Natural) return Unsigned_64 is
+        (Unsigned_64 (Read_RSDP_U32 (Off))
+         or Shift_Left (Unsigned_64 (Read_RSDP_U32 (Off + 4)), 32));
+   begin
+      Phys_Base := 0;
+      Found     := False;
+      if not RSDP.Present then
+         return;
+      end if;
+
+      if RSDP.Is_V2 and then RSDP.Length >= 32 then
+         Table_Addr := Read_RSDP_U64 (24); --  XsdtAddress
+         Entry_Size := 8;
+      elsif RSDP.Length >= 20 then
+         Table_Addr := Unsigned_64 (Read_RSDP_U32 (16)); --  RsdtAddress
+         Entry_Size := 4;
+      end if;
+
+      if Table_Addr = 0 then
+         return;
+      end if;
+
+      declare
+         SDT_Base : constant System.Address := U64_To_Addr (Table_Addr);
+         SDT_Len  : constant Unsigned_32 := Read_U32 (SDT_Base, 4);
+         Offset   : Unsigned_64 := 36;
+      begin
+         if SDT_Len < 36 or else SDT_Len > 65536 then
+            return;
+         end if;
+         while Offset + Entry_Size <= Unsigned_64 (SDT_Len) loop
+            declare
+               Ptr : constant Unsigned_64 :=
+                 (if Entry_Size = 8
+                  then Read_U64 (SDT_Base, Storage_Offset (Offset))
+                  else Unsigned_64 (Read_U32 (SDT_Base, Storage_Offset (Offset))));
+            begin
+               if Ptr /= 0 then
+                  declare
+                     TBase : constant System.Address := U64_To_Addr (Ptr);
+                     Sig   : constant Unsigned_32 := Read_U32 (TBase, 0);
+                     TLen  : constant Unsigned_32 := Read_U32 (TBase, 4);
+                  begin
+                     if Sig = SPCR_Sig and then TLen >= 52 then
+                        declare
+                           If_Type  : constant Unsigned_8  := Read_U8  (TBase, 36);
+                           Space_ID : constant Unsigned_8  := Read_U8  (TBase, 40);
+                           --  BaseAddress.Address is at offset 44 (4-byte aligned,
+                           --  assemble from two 32-bit reads to stay alignment-safe).
+                           Addr_Lo  : constant Unsigned_32 := Read_U32 (TBase, 44);
+                           Addr_Hi  : constant Unsigned_32 := Read_U32 (TBase, 48);
+                           Addr     : constant Unsigned_64 :=
+                             Unsigned_64 (Addr_Lo) or Shift_Left (Unsigned_64 (Addr_Hi), 32);
+                        begin
+                           --  0x03 = ARM PL011, 0x0D = SBSA 32-bit, 0x0E = SBSA Generic
+                           if Space_ID = 0 and then Addr /= 0
+                             and then If_Type in 16#03# | 16#0D# | 16#0E#
+                           then
+                              Phys_Base := Addr;
+                              Found     := True;
+                              return;
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end if;
+            end;
+            Offset := Offset + Entry_Size;
+         end loop;
+      end;
+   end Query_SPCR_PL011;
+
    --  EDKII_IOMMU_PROTOCOL GUID: 4E939DE9-D948-4B0F-88ED-E6E1CE517C1E
    EDKII_IOMMU_GUID : aliased constant EFI_GUID :=
      (Data1 => 16#4E93_9DE9#,
@@ -1016,6 +1152,170 @@ package body UEFI is
       Allocate_Low_Pages_Kind (Efi_Loader_Data, Pages, Max_Addr, Addr, OK);
    end Allocate_Low_Pages;
 
+   procedure Allocate_Range_Pages_Kind
+     (Mem_Kind : Unsigned_64;
+      Pages    : Unsigned_64;
+      Min_Addr : Unsigned_64;
+      Max_Addr : Unsigned_64;
+      Addr     : out Unsigned_64;
+      OK       : out Boolean)
+   is
+      Bytes      : Unsigned_64;
+      Max_End    : Unsigned_64;
+      Alloc_Fn   : System.Address;
+      Get_MM_Fn  : System.Address;
+      Target     : aliased Unsigned_64 := Max_Addr;
+      St         : EFI_Status := 1;
+      First_St   : EFI_Status := 0;
+      First_Addr : Unsigned_64 := 0;
+      Map_Size   : aliased Unsigned_64 := Mem_Map_Bytes;
+      Map_Key    : aliased Unsigned_64 := 0;
+      Desc_Size  : aliased Unsigned_64 := 0;
+      Desc_Ver   : aliased Unsigned_32 := 0;
+      Lo_Conv    : Unsigned_64 := Unsigned_64'Last;
+      Hi_Conv    : Unsigned_64 := 0;
+      Best_Addr  : Unsigned_64 := 0;
+      Found_Best : Boolean := False;
+   begin
+      Addr := 0;
+      OK := False;
+      Reset_Last_Error;
+      if G_BS = System.Null_Address or else Pages = 0
+        or else Pages > Unsigned_64'Last / 4096
+        or else Max_Addr < Min_Addr
+      then
+         Append_Err ("alloc-range: invalid args");
+         return;
+      end if;
+
+      Bytes := Pages * 4096;
+      Max_End := (if Max_Addr <= Unsigned_64'Last - 4096 then Max_Addr + 4096 else Unsigned_64'Last);
+      Alloc_Fn := Read_Ptr (G_BS, BS_AllocatePages_Off);
+
+      --  Fast path: AllocateMaxAddress(Max_Addr)
+      St := EFI_Call4
+        (Alloc_Fn,
+         Allocate_Max_Address,
+         Mem_Kind,
+         Pages,
+         Addr_To_U64 (Target'Address));
+      First_St := St;
+      if St = EFI_Success then
+         First_Addr := Target;
+         if Target >= Min_Addr and then Target <= Max_End - Bytes then
+            Addr := Target;
+            OK := True;
+            return;
+         end if;
+         Free_Pages (Target, Pages);
+      end if;
+
+      --  Fallback: inspect GetMemoryMap for an EfiConventionalMemory run
+      --  overlapping [Min_Addr, Max_End) and allocate it with AllocateAddress.
+      Get_MM_Fn := Read_Ptr (G_BS, BS_GetMemoryMap_Off);
+      Map_Size := Mem_Map_Bytes;
+      St := EFI_Call5
+        (Get_MM_Fn,
+         Addr_To_U64 (Map_Size'Address),
+         Addr_To_U64 (G_Mem_Map'Address),
+         Addr_To_U64 (Map_Key'Address),
+         Addr_To_U64 (Desc_Size'Address),
+         Addr_To_U64 (Desc_Ver'Address));
+
+      if St = EFI_Success and then Desc_Size >= 40 and then Desc_Size <= Map_Size then
+         declare
+            Offset : Unsigned_64 := 0;
+            Base   : constant System.Address := G_Mem_Map'Address;
+         begin
+            while Offset + Desc_Size <= Map_Size loop
+               declare
+                  M_Type : constant Unsigned_32 := Read_U32 (Base, Storage_Offset (Offset));
+                  Phys   : constant Unsigned_64 := Read_U64 (Base, Storage_Offset (Offset + 8));
+                  N_Page : constant Unsigned_64 := Read_U64 (Base, Storage_Offset (Offset + 24));
+               begin
+                  if M_Type = Efi_Conventional_Memory and then N_Page > 0
+                    and then N_Page <= (Unsigned_64'Last - Phys) / 4096
+                  then
+                     declare
+                        Reg_End : constant Unsigned_64 := Phys + N_Page * 4096;
+                        Cl_Lo   : Unsigned_64 := Unsigned_64'Max (Phys, Min_Addr);
+                        Cl_Hi   : constant Unsigned_64 := Unsigned_64'Min (Reg_End, Max_End);
+                     begin
+                        if Phys < Lo_Conv then
+                           Lo_Conv := Phys;
+                        end if;
+                        if Reg_End > Hi_Conv then
+                           Hi_Conv := Reg_End;
+                        end if;
+                        --  Round Cl_Lo up to 4 KiB page boundary
+                        if (Cl_Lo and 16#FFF#) /= 0 then
+                           if Cl_Lo <= Unsigned_64'Last - 4096 then
+                              Cl_Lo := (Cl_Lo + 4095) and (not Unsigned_64'(16#FFF#));
+                           else
+                              Cl_Lo := Cl_Hi;
+                           end if;
+                        end if;
+                        if Cl_Hi > Cl_Lo and then Cl_Hi - Cl_Lo >= Bytes then
+                           declare
+                              Cand : constant Unsigned_64 :=
+                                (Cl_Hi - Bytes) and (not Unsigned_64'(16#FFF#));
+                           begin
+                              if Cand >= Cl_Lo and then (not Found_Best or else Cand > Best_Addr) then
+                                 Best_Addr := Cand;
+                                 Found_Best := True;
+                              end if;
+                           end;
+                        end if;
+                     end;
+                  end if;
+               end;
+               Offset := Offset + Desc_Size;
+            end loop;
+         end;
+
+         if Found_Best then
+            Target := Best_Addr;
+            St := EFI_Call4
+              (Alloc_Fn,
+               Allocate_Address,
+               Mem_Kind,
+               Pages,
+               Addr_To_U64 (Target'Address));
+            if St = EFI_Success then
+               Addr := Target;
+               OK := True;
+               return;
+            end if;
+         end if;
+      end if;
+
+      Append_Err ("alloc pages=");
+      Append_Err_Hex (Pages);
+      Append_Err (" st1=");
+      Append_Err_Hex (First_St);
+      Append_Err (" a1=");
+      Append_Err_Hex (First_Addr);
+      Append_Err (" st2=");
+      Append_Err_Hex (St);
+      if Hi_Conv > 0 then
+         Append_Err (" conv=");
+         Append_Err_Hex (Lo_Conv);
+         Append_Err ("..");
+         Append_Err_Hex (Hi_Conv);
+      end if;
+   end Allocate_Range_Pages_Kind;
+
+   procedure Allocate_Range_Pages
+     (Pages    : Unsigned_64;
+      Min_Addr : Unsigned_64;
+      Max_Addr : Unsigned_64;
+      Addr     : out Unsigned_64;
+      OK       : out Boolean)
+   is
+   begin
+      Allocate_Range_Pages_Kind (Efi_Loader_Data, Pages, Min_Addr, Max_Addr, Addr, OK);
+   end Allocate_Range_Pages;
+
    procedure Allocate_Low_Code_Pages
      (Pages    : Unsigned_64;
       Max_Addr : Unsigned_64;
@@ -1025,6 +1325,17 @@ package body UEFI is
    begin
       Allocate_Low_Pages_Kind (Efi_Loader_Code, Pages, Max_Addr, Addr, OK);
    end Allocate_Low_Code_Pages;
+
+   procedure Allocate_Range_Code_Pages
+     (Pages    : Unsigned_64;
+      Min_Addr : Unsigned_64;
+      Max_Addr : Unsigned_64;
+      Addr     : out Unsigned_64;
+      OK       : out Boolean)
+   is
+   begin
+      Allocate_Range_Pages_Kind (Efi_Loader_Code, Pages, Min_Addr, Max_Addr, Addr, OK);
+   end Allocate_Range_Code_Pages;
 
    procedure Allocate_Low_Reserved_Pages
      (Pages    : Unsigned_64;
@@ -1632,12 +1943,15 @@ package body UEFI is
       Addr := 0;
       Size := 0;
       OK := False;
+      Reset_Last_Error;
       if Path'Length = 0 or else Path'Length > 250 then
+         Append_Err ("bad path length");
          return;
       end if;
 
       Open_ESP_Root (Root_Dir, Root_OK);
       if not Root_OK then
+         Append_Err ("Open_ESP_Root failed");
          return;
       end if;
 
@@ -1654,6 +1968,8 @@ package body UEFI is
          EFI_File_Mode_Read,
          0);
       if St /= EFI_Success or else File_Handle = System.Null_Address then
+         Append_Err ("File_Open failed st=");
+         Append_Err_Hex (St);
          Close_File (Root_Dir);
          return;
       end if;
@@ -1665,6 +1981,8 @@ package body UEFI is
          Addr_To_U64 (Info_Size'Address),
          Addr_To_U64 (FInfo'Address));
       if St /= EFI_Success then
+         Append_Err ("File_GetInfo failed st=");
+         Append_Err_Hex (St);
          Close_File (File_Handle);
          Close_File (Root_Dir);
          return;
@@ -1672,16 +1990,16 @@ package body UEFI is
 
       File_Size := Read_U64 (FInfo'Address, 8);
       if File_Size = 0 or else File_Size > Max_Size then
+         Append_Err ("File_Size out of range: ");
+         Append_Err_Hex (File_Size);
          Close_File (File_Handle);
          Close_File (Root_Dir);
          return;
       end if;
 
       Pages := (File_Size + 4095) / 4096;
-      Allocate_Low_Pages (Pages, Max_Addr, Alloc_Addr, Alloc_OK);
-      if not Alloc_OK or else Alloc_Addr < Min_Addr
-        or else Alloc_Addr + Pages * 4096 > Max_Addr + 4096
-      then
+      Allocate_Range_Pages (Pages, Min_Addr, Max_Addr, Alloc_Addr, Alloc_OK);
+      if not Alloc_OK then
          Close_File (File_Handle);
          Close_File (Root_Dir);
          return;
@@ -1689,7 +2007,7 @@ package body UEFI is
 
       while Done < File_Size loop
          declare
-            Chunk : aliased Unsigned_64 := Unsigned_64'Min (1024 * 1024, File_Size - Done);
+            Chunk : aliased Unsigned_64 := Unsigned_64'Min (64 * 1024, File_Size - Done);
          begin
             St := EFI_Call3
               (Read_Ptr (File_Handle, File_Read_Off),
@@ -1697,6 +2015,11 @@ package body UEFI is
                Addr_To_U64 (Chunk'Address),
                Addr_To_U64 (U64_To_Addr (Alloc_Addr + Done)));
             if St /= EFI_Success or else Chunk = 0 then
+               Append_Err ("File_Read failed st=");
+               Append_Err_Hex (St);
+               Append_Err (" done=");
+               Append_Err_Hex (Done);
+               Free_Pages (Alloc_Addr, Pages);
                Close_File (File_Handle);
                Close_File (Root_Dir);
                return;
@@ -1774,11 +2097,18 @@ package body UEFI is
                N_Page : constant Unsigned_64 := Read_U64 (Base, Storage_Offset (Offset + 24));
                Len    : constant Unsigned_64 := N_Page * 4096;
             begin
-               CuBit_Boot_Info.Add_Region
-                 (Block, Phys, Len,
-                  CuBit_Boot_Info.UEFI_To_Region_Kind (M_Type), Add_OK);
-               if not Add_OK then
-                  return;
+               --  Skip EfiMemoryMappedIO (11) and EfiMemoryMappedIOPortSpace (12):
+               --  they are MMIO apertures for UEFI runtime services (never called by
+               --  CuBit), not RAM. Including them as Wire_Kind_Reserved would map
+               --  high SoC MMIO (e.g. Raspberry Pi 5 0x10_7xxx_xxxx) as cacheable RAM
+               --  and inflate MAX_PHYS_ADDRESSABLE past actual DRAM.
+               if M_Type /= 11 and then M_Type /= 12 then
+                  CuBit_Boot_Info.Add_Region
+                    (Block, Phys, Len,
+                     CuBit_Boot_Info.UEFI_To_Region_Kind (M_Type), Add_OK);
+                  if not Add_OK then
+                     return;
+                  end if;
                end if;
             end;
             Offset := Offset + Desc_Size;

@@ -39,14 +39,17 @@ package DMA_Allocation_ABI with SPARK_Mode, Pure is
    --  Retained, mapped as one 2 MiB page (order 9 only).
    Mode_Retained_Large : constant Unsigned_64 := 3;
 
-   Device_Flag     : constant Unsigned_64 := 16#100#;
-   Requester_Shift : constant := 16;
-   Requester_Mask  : constant Unsigned_64 := 16#FFFF#;
+   Device_Flag       : constant Unsigned_64 := 16#100#;
+   --  Non-cacheable / write-combining CPU mapping (for ACPI _CCA=0 DMA masters).
+   Non_Coherent_Flag : constant Unsigned_64 := 16#200#;
+   Requester_Shift   : constant := 16;
+   Requester_Mask    : constant Unsigned_64 := 16#FFFF#;
 
    --  Bits that must be zero.
-   Reserved_Bits : constant Unsigned_64 := 16#FFFF_FFFF_0000_FE00#;
+   Reserved_Bits : constant Unsigned_64 := 16#FFFF_FFFF_0000_FC00#;
    pragma Compile_Time_Error
-     (Reserved_Bits /= not (Mode_Mask or Device_Flag or Requester_Mask * 2 ** Requester_Shift),
+     (Reserved_Bits /= not (Mode_Mask or Device_Flag or Non_Coherent_Flag
+                            or Requester_Mask * 2 ** Requester_Shift),
       "reserved bits are the rest of the mode word");
 
    subtype Requester_ID is Unsigned_16;
@@ -66,6 +69,8 @@ package DMA_Allocation_ABI with SPARK_Mode, Pure is
    function Mode_Of (Word : Unsigned_64) return Unsigned_64 is (Word and Mode_Mask);
    function Is_Device (Word : Unsigned_64) return Boolean is
      ((Word and Device_Flag) /= 0);
+   function Is_Non_Coherent (Word : Unsigned_64) return Boolean is
+     ((Word and Non_Coherent_Flag) /= 0);
    function Requester_Of (Word : Unsigned_64) return Requester_ID is
      (Requester_ID (Shift_Right (Word, Requester_Shift) and Requester_Mask));
    function Well_Formed (Word : Unsigned_64) return Boolean is

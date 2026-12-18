@@ -6,9 +6,34 @@ with System.Machine_Code; use System.Machine_Code;
 
 package body PL011 with SPARK_Mode => Off is
 
+   Linear_Base   : constant Unsigned_64 := 16#FFFF_8000_0000_0000#;
    UARTDR_Offset : constant Unsigned_64 := 16#00#;
    UARTFR_Offset : constant Unsigned_64 := 16#18#;
    UARTFR_TXFF   : constant Unsigned_32 := 16#20#;
+
+   UART_Phys : Unsigned_64 := 0 with Atomic;
+   UART_Virt : Unsigned_64 := 0 with Atomic;
+
+   procedure Configure (Phys_Base : Unsigned_64) is
+   begin
+      if Phys_Base = 0 then
+         UART_Virt := 0;
+         UART_Phys := 0;
+      else
+         UART_Phys := Phys_Base;
+         UART_Virt := Linear_Base + Phys_Base;
+      end if;
+   end Configure;
+
+   procedure Disable is
+   begin
+      UART_Virt := 0;
+      UART_Phys := 0;
+   end Disable;
+
+   function Phys_Base return Unsigned_64 is (UART_Phys);
+   function Virt_Base return Unsigned_64 is (UART_Virt);
+   function Is_Enabled return Boolean is (UART_Virt /= 0);
 
    function Read32 (Addr : Unsigned_64) return Unsigned_32 with Inline is
       Val : Unsigned_32;
@@ -31,13 +56,17 @@ package body PL011 with SPARK_Mode => Off is
    end Write32;
 
    procedure Put_Raw (Ch : Character) is
+      Base  : constant Unsigned_64 := UART_Virt;
       Spins : Natural := 0;
    begin
-      while (Read32 (UART0_Base + UARTFR_Offset) and UARTFR_TXFF) /= 0 loop
+      if Base = 0 then
+         return;
+      end if;
+      while (Read32 (Base + UARTFR_Offset) and UARTFR_TXFF) /= 0 loop
          Spins := Spins + 1;
          exit when Spins >= 1_000_000;
       end loop;
-      Write32 (UART0_Base + UARTDR_Offset, Unsigned_32 (Character'Pos (Ch)));
+      Write32 (Base + UARTDR_Offset, Unsigned_32 (Character'Pos (Ch)));
    end Put_Raw;
 
    procedure Put (Ch : Character) is

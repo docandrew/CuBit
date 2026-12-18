@@ -19,8 +19,6 @@ package body Platform_Power is
     package Pol renames Platform_Power_Policy;
     use type ABI.Power_State, CPU_Parking.Outcome;
 
-    PSCI_SYSTEM_RESET : constant Unsigned_64 := 16#8400_0009#;
-
     Decimal_Digits : constant := 10;
     Radix          : constant := 10;
 
@@ -77,12 +75,7 @@ package body Platform_Power is
 
     procedure PSCI_Reset is
     begin
-        System.Machine_Code.Asm
-          ("mov x0, %0" & ASCII.LF & ASCII.HT &
-           "hvc #0",
-           Inputs   => Unsigned_64'Asm_Input ("r", PSCI_SYSTEM_RESET),
-           Clobber  => "x0,x1,x2,x3,memory",
-           Volatile => True);
+        PSCI.System_Reset;
     end PSCI_Reset;
 
     procedure Perform (Item : Pol.Request; Why : out ABI.Refusal) is

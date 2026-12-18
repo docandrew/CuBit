@@ -128,6 +128,11 @@ package System_Publications with Pure, SPARK_Mode is
       Active_Min_SVN      at 160 range 0 .. 63;
    end record;
 
+   --  CPU architecture reported on Facts_Page (standard ELF e_machine values).
+   Arch_Unknown : constant Unsigned_64 := 0;
+   Arch_X86_64  : constant Unsigned_64 := 62;   --  ELF EM_X86_64
+   Arch_AArch64 : constant Unsigned_64 := 183;  --  ELF EM_AARCH64
+
    type Facts_Page is record
       Version             : Unsigned_64 := Unpublished;
       Processor_Count     : Unsigned_64 := 0;
@@ -162,6 +167,9 @@ package System_Publications with Pure, SPARK_Mode is
       --  Live running com.cubit-os.kernel version, swap generation, physical
       --  base, git commit, and source digest (refreshed in place on hot-swap).
       Kernel : Kernel_Identity_Facts;
+      --  Running kernel CPU architecture (standard ELF e_machine value, e.g.
+      --  Arch_X86_64 = 62, Arch_AArch64 = 183).
+      Arch_ELF_Machine : Unsigned_64 := Arch_Unknown;
    end record;
    for Facts_Page use record
       Version             at 0 range 0 .. 63;
@@ -176,6 +184,7 @@ package System_Publications with Pure, SPARK_Mode is
       User_Wait_Cycles      at 136 range 0 .. 63;
       Free_Memory_Bytes     at 144 range 0 .. 63;
       Kernel                at 152 range 0 .. 168 * 8 - 1;
+      Arch_ELF_Machine      at 320 range 0 .. 63;
    end record;
    for Framebuffer_Geometry use record
       Width          at 0 range 0 .. 63;

@@ -5,6 +5,7 @@ pragma Ada_2022;
 with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with AArch64_EL0_Frames;
+with Boot_Diagnostics;
 with GICv3;
 with InterruptNumbers;
 with Interrupts;
@@ -164,6 +165,27 @@ package body AArch64_Exceptions with SPARK_Mode => Off is
       PL011.Put (" FAR=");
       PL011.Put_Hex64 (Frame.FAR_EL1);
       PL011.Put_Line ("");
+
+      declare
+         Hex : constant String := "0123456789ABCDEF";
+         function H64 (V : Unsigned_64) return String is
+            Buf : String (1 .. 18) := "0x0000000000000000";
+            Tmp : Unsigned_64 := V;
+         begin
+            for I in reverse 3 .. 18 loop
+               Buf (I) := Hex (Natural (Tmp and 16#F#) + 1);
+               Tmp := Shift_Right (Tmp, 4);
+            end loop;
+            return Buf;
+         end H64;
+      begin
+         Boot_Diagnostics.Emergency
+           (System.Null_Address,
+            "AArch64 exc " & H64 (Vector_Kind) &
+            " ELR=" & H64 (Frame.ELR_EL1) &
+            " ESR=" & H64 (Frame.ESR_EL1) &
+            " FAR=" & H64 (Frame.FAR_EL1));
+      end;
 
       loop
          Asm ("msr daifset, #15" & ASCII.LF & ASCII.HT & "wfi",

@@ -4,6 +4,7 @@
 pragma Ada_2022;
 with System;
 with System.Machine_Code; use System.Machine_Code;
+with GICv2;
 with GICv3_ITS;
 
 package body GICv3 with SPARK_Mode => Off is
@@ -50,10 +51,12 @@ package body GICv3 with SPARK_Mode => Off is
    PPI_Virtual_Timer_Bit : constant Unsigned_32 := Shift_Left (1, 27);
    SGI_All_Mask          : constant Unsigned_32 := 16#0000_FFFF#;
 
-   GICD_Virt : Unsigned_64 := GICD_Base with Atomic;
-   GICR_Virt : Unsigned_64 := GICR_Base with Atomic;
+   Current_Mode      : GIC_Mode    := Mode_GICv3 with Atomic;
+   GICD_Virt         : Unsigned_64 := GICD_Base with Atomic;
+   GICR_Virt         : Unsigned_64 := GICR_Base with Atomic;
    GICD_Phys_Val     : Unsigned_64 := 16#0800_0000# with Atomic;
    GICR_Phys_Val     : Unsigned_64 := 16#080A_0000# with Atomic;
+   GICC_Phys_Val     : Unsigned_64 := 0 with Atomic;
    MSI_Phys_Val      : Unsigned_64 := 0 with Atomic;
    MSI_SPI_Base_Val  : Unsigned_32 := 0 with Atomic;
    MSI_SPI_Count_Val : Unsigned_32 := 0 with Atomic;
@@ -179,6 +182,8 @@ package body GICv3 with SPARK_Mode => Off is
 
    procedure Configure (GICD_Phys, GICR_Phys : Unsigned_64) is
    begin
+      Current_Mode  := Mode_GICv3;
+      GICC_Phys_Val := 0;
       if GICD_Phys /= 0 then
          GICD_Phys_Val := GICD_Phys;
          GICD_Virt := Linear_Base + GICD_Phys;
@@ -189,8 +194,21 @@ package body GICv3 with SPARK_Mode => Off is
       end if;
    end Configure;
 
+   procedure Configure_GICv2 (GICD_Phys, GICC_Phys : Unsigned_64) is
+   begin
+      Current_Mode  := Mode_GICv2;
+      GICD_Phys_Val := GICD_Phys;
+      GICR_Phys_Val := 0;
+      GICC_Phys_Val := GICC_Phys;
+      GICD_Virt     := (if GICD_Phys /= 0 then Linear_Base + GICD_Phys else 0);
+      GICR_Virt     := 0;
+      GICv2.Configure (GICD_Phys, GICC_Phys);
+   end Configure_GICv2;
+
+   function Active_Mode return GIC_Mode is (Current_Mode);
    function GICD_Phys_Base return Unsigned_64 is (GICD_Phys_Val);
    function GICR_Phys_Base return Unsigned_64 is (GICR_Phys_Val);
+   function GICC_Phys_Base return Unsigned_64 is (GICC_Phys_Val);
 
    procedure Configure_MSI_Frame
      (Phys_Base  : Unsigned_64;
@@ -352,133 +370,161 @@ package body GICv3 with SPARK_Mode => Off is
    end Max_IRQ_Lines;
 
    function Max_SPIs return Natural is
-      Total : constant Natural := Max_IRQ_Lines;
    begin
-      if Total > 32 then
-         return Total - 32;
+      if Current_Mode = Mode_GICv2 then
+         return GICv2.Max_SPIs;
       end if;
-      return 0;
+      declare
+         Total : constant Natural := Max_IRQ_Lines;
+      begin
+         if Total > 32 then
+            return Total - 32;
+         end if;
+         return 0;
+      end;
    end Max_SPIs;
 
    procedure Init_CPU (CPU : Natural := 0) is
-      RD_Base  : constant Unsigned_64 := Find_Current_Redistributor;
-      SGI_Base : constant Unsigned_64 := RD_Base + GICR_SGI_Offset;
-      Waker    : Unsigned_32;
-      Prio     : Unsigned_32;
-      Val      : Unsigned_64;
-      Spins    : Natural := 0;
-      MPIDR    : constant Unsigned_64 := Read_MPIDR_EL1 and 16#FF_00FF_FFFF#;
    begin
-      if CPU < Max_CPUs then
-         CPU_MPIDRs (CPU) := MPIDR;
-         CPU_GICRs (CPU)  := RD_Base;
+      if Current_Mode = Mode_GICv2 then
+         declare
+            MPIDR : constant Unsigned_64 := Read_MPIDR_EL1 and 16#FF_00FF_FFFF#;
+         begin
+            if CPU < Max_CPUs then
+               CPU_MPIDRs (CPU) := MPIDR;
+            end if;
+         end;
+         GICv2.Init_CPU (CPU);
+         return;
       end if;
+      declare
+         RD_Base  : constant Unsigned_64 := Find_Current_Redistributor;
+         SGI_Base : constant Unsigned_64 := RD_Base + GICR_SGI_Offset;
+         Waker    : Unsigned_32;
+         Prio     : Unsigned_32;
+         Val      : Unsigned_64;
+         Spins    : Natural := 0;
+         MPIDR    : constant Unsigned_64 := Read_MPIDR_EL1 and 16#FF_00FF_FFFF#;
+      begin
+         if CPU < Max_CPUs then
+            CPU_MPIDRs (CPU) := MPIDR;
+            CPU_GICRs (CPU)  := RD_Base;
+         end if;
 
-      --  1. Wake this CPU's Redistributor (clear ProcessorSleep, wait ChildrenAsleep = 0)
-      Waker := Read32 (RD_Base + GICR_WAKER_Off);
-      Waker := Waker and (not GICR_WAKER_ProcSleep);
-      Write32 (RD_Base + GICR_WAKER_Off, Waker);
-      while (Read32 (RD_Base + GICR_WAKER_Off) and GICR_WAKER_ChildAslp) /= 0 loop
-         Spins := Spins + 1;
-         exit when Spins >= 1_000_000;
-      end loop;
+         --  1. Wake this CPU's Redistributor (clear ProcessorSleep, wait ChildrenAsleep = 0)
+         Waker := Read32 (RD_Base + GICR_WAKER_Off);
+         Waker := Waker and (not GICR_WAKER_ProcSleep);
+         Write32 (RD_Base + GICR_WAKER_Off, Waker);
+         while (Read32 (RD_Base + GICR_WAKER_Off) and GICR_WAKER_ChildAslp) /= 0 loop
+            Spins := Spins + 1;
+            exit when Spins >= 1_000_000;
+         end loop;
 
-      --  2. Configure SGIs 0..15 and PPI 27 (Virtual Timer) in Group 1 NS
-      Write32
-        (SGI_Base + GICR_IGROUPR0_Off,
-         Read32 (SGI_Base + GICR_IGROUPR0_Off) or SGI_All_Mask or PPI_Virtual_Timer_Bit);
-      Write32
-        (SGI_Base + GICR_IGRPMODR0_Off,
-         Read32 (SGI_Base + GICR_IGRPMODR0_Off) and (not (SGI_All_Mask or PPI_Virtual_Timer_Bit)));
+         --  2. Configure SGIs 0..15 and PPI 27 (Virtual Timer) in Group 1 NS
+         Write32
+           (SGI_Base + GICR_IGROUPR0_Off,
+            Read32 (SGI_Base + GICR_IGROUPR0_Off) or SGI_All_Mask or PPI_Virtual_Timer_Bit);
+         Write32
+           (SGI_Base + GICR_IGRPMODR0_Off,
+            Read32 (SGI_Base + GICR_IGRPMODR0_Off) and (not (SGI_All_Mask or PPI_Virtual_Timer_Bit)));
 
-      --  Set priority 0x80 for SGIs 0..15
-      for Reg_Idx in Unsigned_64 range 0 .. 3 loop
-         Write32 (SGI_Base + GICR_IPRIORITYR0_Off + Reg_Idx * 4, 16#8080_8080#);
-      end loop;
+         --  Set priority 0x80 for SGIs 0..15
+         for Reg_Idx in Unsigned_64 range 0 .. 3 loop
+            Write32 (SGI_Base + GICR_IPRIORITYR0_Off + Reg_Idx * 4, 16#8080_8080#);
+         end loop;
 
-      --  Set priority 0x80 for PPI 27 (byte 3 of IPRIORITYR6)
-      Prio := Read32 (SGI_Base + GICR_IPRIORITYR6_Off);
-      Prio := (Prio and 16#00FF_FFFF#) or 16#8000_0000#;
-      Write32 (SGI_Base + GICR_IPRIORITYR6_Off, Prio);
+         --  Set priority 0x80 for PPI 27 (byte 3 of IPRIORITYR6)
+         Prio := Read32 (SGI_Base + GICR_IPRIORITYR6_Off);
+         Prio := (Prio and 16#00FF_FFFF#) or 16#8000_0000#;
+         Write32 (SGI_Base + GICR_IPRIORITYR6_Off, Prio);
 
-      --  Enable SGIs 0..15 and PPI 27
-      Write32 (SGI_Base + GICR_ISENABLER0_Off, SGI_All_Mask or PPI_Virtual_Timer_Bit);
-      Wait_GICR_RWP (RD_Base);
+         --  Enable SGIs 0..15 and PPI 27
+         Write32 (SGI_Base + GICR_ISENABLER0_Off, SGI_All_Mask or PPI_Virtual_Timer_Bit);
+         Wait_GICR_RWP (RD_Base);
 
-      --  3. Enable CPU System Register Interface (ICC_*_EL1)
-      Asm ("mrs %0, icc_sre_el1",
-           Outputs  => Unsigned_64'Asm_Output ("=r", Val),
-           Volatile => True);
-      Val := Val or 16#1#;
-      Asm ("msr icc_sre_el1, %0" & ASCII.LF & ASCII.HT & "isb",
-           Inputs   => Unsigned_64'Asm_Input ("r", Val),
-           Volatile => True);
+         --  3. Enable CPU System Register Interface (ICC_*_EL1)
+         Asm ("mrs %0, icc_sre_el1",
+              Outputs  => Unsigned_64'Asm_Output ("=r", Val),
+              Volatile => True);
+         Val := Val or 16#1#;
+         Asm ("msr icc_sre_el1, %0" & ASCII.LF & ASCII.HT & "isb",
+              Inputs   => Unsigned_64'Asm_Input ("r", Val),
+              Volatile => True);
 
-      --  EOImode = 0 so writing ICC_EOIR1_EL1 drops priority and deactivates
-      Val := 0;
-      Asm ("msr icc_ctlr_el1, %0" & ASCII.LF & ASCII.HT & "isb",
-           Inputs   => Unsigned_64'Asm_Input ("r", Val),
-           Volatile => True);
+         --  EOImode = 0 so writing ICC_EOIR1_EL1 drops priority and deactivates
+         Val := 0;
+         Asm ("msr icc_ctlr_el1, %0" & ASCII.LF & ASCII.HT & "isb",
+              Inputs   => Unsigned_64'Asm_Input ("r", Val),
+              Volatile => True);
 
-      --  Unmask all interrupt priorities (PMR = 0xFF) and reset binary point
-      Val := 16#FF#;
-      Asm ("msr icc_pmr_el1, %0",
-           Inputs   => Unsigned_64'Asm_Input ("r", Val),
-           Volatile => True);
+         --  Unmask all interrupt priorities (PMR = 0xFF) and reset binary point
+         Val := 16#FF#;
+         Asm ("msr icc_pmr_el1, %0",
+              Inputs   => Unsigned_64'Asm_Input ("r", Val),
+              Volatile => True);
 
-      Val := 0;
-      Asm ("msr icc_bpr1_el1, %0",
-           Inputs   => Unsigned_64'Asm_Input ("r", Val),
-           Volatile => True);
+         Val := 0;
+         Asm ("msr icc_bpr1_el1, %0",
+              Inputs   => Unsigned_64'Asm_Input ("r", Val),
+              Volatile => True);
 
-      --  Enable Group 1 interrupts at the CPU interface
-      Val := 1;
-      Asm ("msr icc_igrpen1_el1, %0" & ASCII.LF & ASCII.HT & "isb",
-           Inputs   => Unsigned_64'Asm_Input ("r", Val),
-           Volatile => True);
+         --  Enable Group 1 interrupts at the CPU interface
+         Val := 1;
+         Asm ("msr icc_igrpen1_el1, %0" & ASCII.LF & ASCII.HT & "isb",
+              Inputs   => Unsigned_64'Asm_Input ("r", Val),
+              Volatile => True);
 
-      --  4. Enable GICR LPIs and register this CPU's ITS collection (MAPC)
-      GICv3_ITS.Init_CPU (CPU, RD_Base);
+         --  4. Enable GICR LPIs and register this CPU's ITS collection (MAPC)
+         GICv3_ITS.Init_CPU (CPU, RD_Base);
+      end;
    end Init_CPU;
 
    procedure Initialize is
-      Base    : constant Unsigned_64 := GICD_Virt;
-      Ctlr    : Unsigned_32;
-      Max_IRQ : constant Natural := Max_IRQ_Lines;
-      Banks   : constant Natural := (Max_IRQ + 31) / 32;
    begin
-      --  1. Configure GICD: set ARE_NS first, wait RWP, then EnableGrp1NS + ARE_NS
-      Wait_GICD_RWP;
-      Ctlr := Read32 (Base + GICD_CTLR_Off);
-      Write32 (Base + GICD_CTLR_Off, (Ctlr and 16#0000_0040#) or GICD_CTLR_ARE_NS);
-      Wait_GICD_RWP;
+      if Current_Mode = Mode_GICv2 then
+         CPU_MPIDRs (0) := Read_MPIDR_EL1 and 16#FF_00FF_FFFF#;
+         GICv2.Initialize;
+         return;
+      end if;
+      declare
+         Base    : constant Unsigned_64 := GICD_Virt;
+         Ctlr    : Unsigned_32;
+         Max_IRQ : constant Natural := Max_IRQ_Lines;
+         Banks   : constant Natural := (Max_IRQ + 31) / 32;
+      begin
+         --  1. Configure GICD: set ARE_NS first, wait RWP, then EnableGrp1NS + ARE_NS
+         Wait_GICD_RWP;
+         Ctlr := Read32 (Base + GICD_CTLR_Off);
+         Write32 (Base + GICD_CTLR_Off, (Ctlr and 16#0000_0040#) or GICD_CTLR_ARE_NS);
+         Wait_GICD_RWP;
 
-      --  Put all SPIs (bank >= 1, IntID >= 32) in Group 1 NS and disable initially
-      for Bank in 1 .. Banks - 1 loop
-         declare
-            Off : constant Unsigned_64 := Unsigned_64 (Bank) * 4;
-         begin
-            Write32 (Base + GICD_ICENABLER_Off + Off, 16#FFFF_FFFF#);
-            Write32 (Base + GICD_IGROUPR_Off + Off, 16#FFFF_FFFF#);
-            Write32 (Base + GICD_IGRPMODR_Off + Off, 0);
-         end;
-      end loop;
+         --  Put all SPIs (bank >= 1, IntID >= 32) in Group 1 NS and disable initially
+         for Bank in 1 .. Banks - 1 loop
+            declare
+               Off : constant Unsigned_64 := Unsigned_64 (Bank) * 4;
+            begin
+               Write32 (Base + GICD_ICENABLER_Off + Off, 16#FFFF_FFFF#);
+               Write32 (Base + GICD_IGROUPR_Off + Off, 16#FFFF_FFFF#);
+               Write32 (Base + GICD_IGRPMODR_Off + Off, 0);
+            end;
+         end loop;
 
-      for Prio_Idx in 8 .. (Max_IRQ / 4) - 1 loop
-         Write32 (Base + GICD_IPRIORITYR_Off + Unsigned_64 (Prio_Idx) * 4, 16#A0A0_A0A0#);
-      end loop;
+         for Prio_Idx in 8 .. (Max_IRQ / 4) - 1 loop
+            Write32 (Base + GICD_IPRIORITYR_Off + Unsigned_64 (Prio_Idx) * 4, 16#A0A0_A0A0#);
+         end loop;
 
-      Ctlr := Read32 (Base + GICD_CTLR_Off);
-      Write32
-        (Base + GICD_CTLR_Off,
-         Ctlr or GICD_CTLR_EnableGrp1 or GICD_CTLR_ARE_NS);
-      Wait_GICD_RWP;
+         Ctlr := Read32 (Base + GICD_CTLR_Off);
+         Write32
+           (Base + GICD_CTLR_Off,
+            Ctlr or GICD_CTLR_EnableGrp1 or GICD_CTLR_ARE_NS);
+         Wait_GICD_RWP;
 
-      --  2. Initialize GICv3 ITS (if MADT Type 15 is present) before CPU 0
-      GICv3_ITS.Initialize (Base);
+         --  2. Initialize GICv3 ITS (if MADT Type 15 is present) before CPU 0
+         GICv3_ITS.Initialize (Base);
 
-      --  3. Initialize BSP (CPU 0) Redistributor and CPU Interface
-      Init_CPU (CPU => 0);
+         --  3. Initialize BSP (CPU 0) Redistributor and CPU Interface
+         Init_CPU (CPU => 0);
+      end;
    end Initialize;
 
    procedure Send_SGI (Target_CPU : Natural; SGI_ID : Unsigned_32) is
@@ -491,6 +537,10 @@ package body GICv3 with SPARK_Mode => Off is
       Target_Bit : Unsigned_64;
       Val        : Unsigned_64;
    begin
+      if Current_Mode = Mode_GICv2 then
+         GICv2.Send_SGI (Target_CPU, SGI_ID);
+         return;
+      end if;
       if Target_CPU < Max_CPUs then
          MPIDR := CPU_MPIDRs (Target_CPU);
          if MPIDR = 0 and then Target_CPU /= 0 then
@@ -523,23 +573,34 @@ package body GICv3 with SPARK_Mode => Off is
    end Send_SGI;
 
    procedure Broadcast_SGI (SGI_ID : Unsigned_32) is
-      --  IRM = 1 (bit 40): route to all PEs except self
-      Val : constant Unsigned_64 :=
-        Shift_Left (Unsigned_64 (SGI_ID and 16#0F#), 24)
-        or Shift_Left (Unsigned_64'(1), 40);
    begin
-      Asm ("dsb ishst" & ASCII.LF & ASCII.HT &
-           "msr icc_sgi1r_el1, %0" & ASCII.LF & ASCII.HT &
-           "isb",
-           Inputs   => Unsigned_64'Asm_Input ("r", Val),
-           Clobber  => "memory",
-           Volatile => True);
+      if Current_Mode = Mode_GICv2 then
+         GICv2.Broadcast_SGI (SGI_ID);
+         return;
+      end if;
+      --  IRM = 1 (bit 40): route to all PEs except self
+      declare
+         Val : constant Unsigned_64 :=
+           Shift_Left (Unsigned_64 (SGI_ID and 16#0F#), 24)
+           or Shift_Left (Unsigned_64'(1), 40);
+      begin
+         Asm ("dsb ishst" & ASCII.LF & ASCII.HT &
+              "msr icc_sgi1r_el1, %0" & ASCII.LF & ASCII.HT &
+              "isb",
+              Inputs   => Unsigned_64'Asm_Input ("r", Val),
+              Clobber  => "memory",
+              Volatile => True);
+      end;
    end Broadcast_SGI;
 
    procedure Set_IRQ_Affinity (IntID : Unsigned_32; Target_CPU : Natural) is
       Router_Val : Unsigned_64;
       MPIDR      : Unsigned_64;
    begin
+      if Current_Mode = Mode_GICv2 then
+         GICv2.Set_IRQ_Affinity (IntID, Target_CPU);
+         return;
+      end if;
       if IntID < 32 or else IntID >= 1020 then
          return;
       end if;
@@ -560,6 +621,10 @@ package body GICv3 with SPARK_Mode => Off is
       Bank       : constant Unsigned_64 := Unsigned_64 (IntID / 32);
       Bit        : constant Unsigned_32 := Shift_Left (1, Natural (IntID mod 32));
    begin
+      if Current_Mode = Mode_GICv2 then
+         GICv2.Enable_IRQ (IntID, Target_CPU, Level_Triggered);
+         return;
+      end if;
       if IntID >= 1020 then
          return;
       end if;
@@ -617,6 +682,10 @@ package body GICv3 with SPARK_Mode => Off is
       Bank : constant Unsigned_64 := Unsigned_64 (IntID / 32);
       Bit  : constant Unsigned_32 := Shift_Left (1, Natural (IntID mod 32));
    begin
+      if Current_Mode = Mode_GICv2 then
+         GICv2.Disable_IRQ (IntID);
+         return;
+      end if;
       if IntID >= 1020 then
          return;
       end if;
@@ -639,6 +708,9 @@ package body GICv3 with SPARK_Mode => Off is
    function Acknowledge return Unsigned_32 is
       Raw : Unsigned_64;
    begin
+      if Current_Mode = Mode_GICv2 then
+         return GICv2.Acknowledge;
+      end if;
       Asm ("mrs %0, icc_iar1_el1",
            Outputs  => Unsigned_64'Asm_Output ("=r", Raw),
            Volatile => True);
@@ -648,6 +720,10 @@ package body GICv3 with SPARK_Mode => Off is
    procedure End_Of_Interrupt (IntID : Unsigned_32) is
       Val : constant Unsigned_64 := Unsigned_64 (IntID);
    begin
+      if Current_Mode = Mode_GICv2 then
+         GICv2.End_Of_Interrupt (IntID);
+         return;
+      end if;
       Asm ("msr icc_eoir1_el1, %0" & ASCII.LF & ASCII.HT & "isb",
            Inputs   => Unsigned_64'Asm_Input ("r", Val),
            Clobber  => "memory",

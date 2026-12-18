@@ -1,12 +1,15 @@
 ------------------------------------------------------------------------------
 --  CuBitOS — ARM PSCI (Power State Coordination Interface)
 --
---  QEMU virt uses HVC as the PSCI conduit.
+--  Supports both HVC (QEMU virt / hypervisor) and SMC (TF-A EL3 bare-metal,
+--  e.g. Raspberry Pi 5), selected at boot from ACPI FADT ARM_BOOT_ARCH.
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 
 package PSCI with SPARK_Mode => Off is
+
+   type Conduit_Kind is (Conduit_HVC, Conduit_SMC);
 
    PSCI_Success            : constant Integer_64 := 0;
    PSCI_Not_Supported      : constant Integer_64 := -1;
@@ -15,6 +18,9 @@ package PSCI with SPARK_Mode => Off is
    PSCI_Already_On         : constant Integer_64 := -4;
    PSCI_On_Pending         : constant Integer_64 := -5;
    PSCI_Internal_Failure   : constant Integer_64 := -6;
+
+   procedure Configure (Conduit : Conduit_Kind);
+   function Active_Conduit return Conduit_Kind;
 
    function CPU_On
      (Target_MPIDR : Unsigned_64;

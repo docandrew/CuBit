@@ -46,8 +46,10 @@ pragma Unreferenced (Last_Chance_Handler);
 with Mem_mgr;
 with MemoryAreas;
 with Firmware_Frames;
+with Firmware_Tables;
 with Modules;
 with PerCPUData;
+with PL011;
 with Process;
 with Process.Domains;
 with Process.Reports;
@@ -213,6 +215,13 @@ package body kmain is
    begin
       TextIO.stopAsynchronous;
       println ("AARCH64-MILESTONE-2: FAIL (" & Reason & ")");
+      Boot_Diagnostics.Emergency (System.Null_Address, "M2 FAIL: " & Reason);
+      if Build.Verbose_Boot_Screen and then Boot_Info.Has_Graphics then
+         loop
+            x86.cli;
+            x86.halt;
+         end loop;
+      end if;
       PSCI.System_Off;
    end Fail_M2;
 
@@ -578,14 +587,188 @@ package body kmain is
       end;
 
       println ("AARCH64-MILESTONE-2: PASS");
+      Boot_Diagnostics.Complete_Step ("AARCH64-MILESTONE-2: PASS (all 5 checks OK)");
+      if Build.Verbose_Boot_Screen and then Boot_Info.Has_Graphics then
+         Boot_Diagnostics.Begin_Step ("PASS - holding display (green heartbeat = IRQs live)");
+         loop
+            Process.sleep (1_000 * Time.Milliseconds);
+         end loop;
+      end if;
       PSCI.System_Off;
    end Milestone2_Self_Test;
+
+   ---------------------------------------------------------------------------
+   --  Early ACPI SPCR PL011 discovery (safe before Mem_mgr.setup / acpi.setup;
+   --  avoids ever touching 0x0900_0000 on platforms where low 1 GiB is DRAM).
+   ---------------------------------------------------------------------------
+   procedure Configure_Early_Serial is
+      use type Firmware_Tables.Admission;
+      use type Firmware_Tables.Root_Kind;
+
+      function Read_U8 (Addr : Integer_Address) return Unsigned_8 is
+         V : Unsigned_8 with Import, Address => To_Address (Addr);
+      begin
+         return V;
+      end Read_U8;
+
+      function Read_U32 (Addr : Integer_Address) return Unsigned_32 is
+      begin
+         return Unsigned_32 (Read_U8 (Addr))
+           or Shift_Left (Unsigned_32 (Read_U8 (Addr + 1)), 8)
+           or Shift_Left (Unsigned_32 (Read_U8 (Addr + 2)), 16)
+           or Shift_Left (Unsigned_32 (Read_U8 (Addr + 3)), 24);
+      end Read_U32;
+
+      function Read_U64 (Addr : Integer_Address) return Unsigned_64 is
+      begin
+         return Unsigned_64 (Read_U32 (Addr))
+           or Shift_Left (Unsigned_64 (Read_U32 (Addr + 4)), 32);
+      end Read_U64;
+
+      function In_Firmware_Region
+        (Raw  : CuBit_Boot_Info.Raw_Block;
+         Phys : Unsigned_64;
+         Len  : Unsigned_64) return Boolean
+      is
+         Count : constant Natural :=
+           Natural'Min (Natural (Raw.Head.Region_Count), CuBit_Boot_Info.Max_Regions);
+      begin
+         if Phys = 0 or else Len = 0
+           or else Phys >= Unsigned_64 (Virtmem.LINEAR_PHYSICAL_LIMIT)
+           or else Len > Unsigned_64 (Virtmem.LINEAR_PHYSICAL_LIMIT) - Phys
+         then
+            return False;
+         end if;
+         for I in 1 .. Count loop
+            declare
+               Reg : CuBit_Boot_Info.Region_Record renames Raw.Regions (I);
+            begin
+               if Reg.Length > 0
+                 and then Reg.Kind in CuBit_Boot_Info.Wire_Kind_Reserved
+                                    | CuBit_Boot_Info.Wire_Kind_ACPI_Reclaim
+                                    | CuBit_Boot_Info.Wire_Kind_ACPI_NVS
+                 and then Phys >= Reg.Base
+                 and then Phys - Reg.Base <= Reg.Length
+                 and then Len <= Reg.Length - (Phys - Reg.Base)
+               then
+                  return True;
+               end if;
+            end;
+         end loop;
+         return False;
+      end In_Firmware_Region;
+
+      Root      : Firmware_Tables.Root_Result := (Status => Firmware_Tables.Truncated);
+      Raw_Copy  : CuBit_Boot_Info.Raw_Block;
+      Raw_Ready : Boolean := False;
+      Low_RAM   : Boolean := False;
+   begin
+      Boot_Info.Copy_Raw_Block (Raw_Copy, Raw_Ready);
+      if Raw_Ready
+        and then (Raw_Copy.Head.Flags and CuBit_Boot_Info.Flag_Has_ACPI_RSDP) /= 0
+        and then Raw_Copy.Head.RSDP_Length >= 20
+        and then Raw_Copy.Head.RSDP_Length <= Unsigned_32 (CuBit_Boot_Info.Max_RSDP_Bytes)
+      then
+         declare
+            Len      : constant Natural := Natural (Raw_Copy.Head.RSDP_Length);
+            RSDP_Buf : Firmware_Tables.Bytes (0 .. Len - 1);
+         begin
+            for I in 0 .. Len - 1 loop
+               RSDP_Buf (I) := Raw_Copy.RSDP (I);
+            end loop;
+            Root := Firmware_Tables.Read_Root (RSDP_Buf);
+         end;
+      end if;
+
+      if Raw_Ready and then Root.Status = Firmware_Tables.Accepted
+        and then In_Firmware_Region (Raw_Copy, Root.Address, 36)
+      then
+         declare
+            Ptr_Size : constant Unsigned_32 :=
+              (if Root.Kind = Firmware_Tables.XSDT then 8 else 4);
+            SDT_Int  : constant Integer_Address :=
+              Virtmem.P2V (Integer_Address (Root.Address));
+            SDT_Len  : constant Unsigned_32 := Read_U32 (SDT_Int + 4);
+            Count    : Unsigned_32;
+         begin
+            if SDT_Len >= 36 and then SDT_Len <= 65536
+              and then (SDT_Len - 36) mod Ptr_Size = 0
+              and then In_Firmware_Region (Raw_Copy, Root.Address, Unsigned_64 (SDT_Len))
+            then
+               Count := (SDT_Len - 36) / Ptr_Size;
+               for I in 0 .. Count - 1 loop
+                  declare
+                     Slot : constant Integer_Address :=
+                       SDT_Int + 36 + Integer_Address (I * Ptr_Size);
+                     Phys : constant Unsigned_64 :=
+                       (if Ptr_Size = 8 then Read_U64 (Slot)
+                        else Unsigned_64 (Read_U32 (Slot)));
+                  begin
+                     if Phys /= 0 and then In_Firmware_Region (Raw_Copy, Phys, 52) then
+                        declare
+                           TInt : constant Integer_Address :=
+                             Virtmem.P2V (Integer_Address (Phys));
+                           Sig  : constant Unsigned_32 := Read_U32 (TInt);
+                           TLen : constant Unsigned_32 := Read_U32 (TInt + 4);
+                        begin
+                           --  "SPCR" little-endian = 0x5243_5053
+                           if Sig = 16#5243_5053# and then TLen >= 52 then
+                              declare
+                                 If_Type  : constant Unsigned_8  := Read_U8 (TInt + 36);
+                                 Space_ID : constant Unsigned_8  := Read_U8 (TInt + 40);
+                                 Addr     : constant Unsigned_64 := Read_U64 (TInt + 44);
+                              begin
+                                 if Space_ID = 0 and then Addr /= 0
+                                   and then If_Type in 16#03# | 16#0D# | 16#0E#
+                                 then
+                                    PL011.Configure (Addr);
+                                    return;
+                                 end if;
+                              end;
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end loop;
+            end if;
+         end;
+      end if;
+
+      if Raw_Ready then
+         for I in 1 .. Natural'Min (Natural (Raw_Copy.Head.Region_Count),
+                                    CuBit_Boot_Info.Max_Regions)
+         loop
+            declare
+               Reg : CuBit_Boot_Info.Region_Record renames Raw_Copy.Regions (I);
+            begin
+               if Reg.Length > 0
+                 and then Reg.Kind in CuBit_Boot_Info.Wire_Kind_Usable
+                                    | CuBit_Boot_Info.Wire_Kind_ACPI_Reclaim
+                                    | CuBit_Boot_Info.Wire_Kind_ACPI_NVS
+                 and then Reg.Base < Unsigned_64 (Virtmem.RAM_BASE)
+               then
+                  Low_RAM := True;
+                  exit;
+               end if;
+            end;
+         end loop;
+      end if;
+
+      if not Low_RAM then
+         PL011.Configure (PL011.QEMU_Virt_UART_Phys);
+      else
+         PL011.Disable;
+      end if;
+   end Configure_Early_Serial;
 
    ---------------------------------------------------------------------------
    --  Build temporary 2-page 4 KiB-granule identity table in TTBR0_EL1 for
    --  PSCI secondary CPU startup (covers 0..5 GiB before AP switches to kernel).
    ---------------------------------------------------------------------------
-   procedure Build_AP_Identity_TTBR0 (L0_Phys, L1_Phys : out Virtmem.PhysAddress) is
+   procedure Build_AP_Identity_TTBR0
+     (L0_Phys, L1_Phys : out Virtmem.PhysAddress;
+      Has_Low_RAM      : Boolean)
+   is
       Block_Device : constant Unsigned_64 := 16#0060_0000_0000_0401#;
       Block_Normal : constant Unsigned_64 := 16#0040_0000_0000_0705#;
       GiB          : constant Unsigned_64 := 16#4000_0000#;
@@ -606,7 +789,7 @@ package body kmain is
          L1 : Raw_Table with Import, Address => Virtmem.P2Va (L1_Phys);
       begin
          L0 (0) := Unsigned_64 (L1_Phys) or 16#3#;
-         L1 (0) := Block_Device;
+         L1 (0) := (if Has_Low_RAM then Block_Normal else Block_Device);
          for G in 1 .. 4 loop
             L1 (G) := (Unsigned_64 (G) * GiB) or Block_Normal;
          end loop;
@@ -625,20 +808,12 @@ package body kmain is
       ssPtr            : System.Secondary_Stack.SS_Stack_Ptr;
       memAreaCount     : Natural := 0;
       Has_Init_Process : Boolean := False;
+      Has_Low_RAM      : Boolean := False;
       resumeMode       : Kernel_Upgrade.Resume_Mode := Kernel_Upgrade.Resume_None;
       use type Kernel_Upgrade.Resume_Mode;
       package BT renames Boot_Timeline_Layout;
    begin
       Boot_Timeline.Initialize (x86.rdtsc);
-
-      if Config.serialMirror then
-         Serial.init (Config.serialMirrorPort);
-         TextIO.enableSerial;
-         print ("CuBit AArch64 ");
-         print (Build.PACKAGE_ID);
-         print (" ");
-         println (Build.VERSION);
-      end if;
 
       if magic = CuBit_Boot_Info.Hot_Swap_Magic then
          Kernel_Upgrade.Resume_From_Capsule
@@ -652,6 +827,16 @@ package body kmain is
          end if;
       else
          Boot_Info.Read_Information (magic, bootInfoPhysical);
+      end if;
+
+      Configure_Early_Serial;
+      if Config.serialMirror then
+         Serial.init (Config.serialMirrorPort);
+         TextIO.enableSerial;
+         print ("CuBit AArch64 ");
+         print (Build.PACKAGE_ID);
+         print (" ");
+         println (Build.VERSION);
       end if;
 
       Kernel_Crypto.Enroll_From_Boot_Info
@@ -713,6 +898,16 @@ package body kmain is
       end if;
 
       Boot_Info.getMemoryAreas (bootMemoryAreas, memAreaCount);
+      for I in 1 .. memAreaCount loop
+         if bootMemoryAreas (I).kind in MemoryAreas.USABLE
+                                      | MemoryAreas.ACPI
+                                      | MemoryAreas.HIBERNATE
+           and then bootMemoryAreas (I).startAddr < Virtmem.RAM_BASE
+         then
+            Has_Low_RAM := True;
+            exit;
+         end if;
+      end loop;
       MemoryAreas.Allocation_Map (bootMemoryAreas (1 .. memAreaCount),
                                   bootAllocationMap (1 .. memAreaCount));
 
@@ -746,10 +941,13 @@ package body kmain is
       Boot_Timeline.Mark_Stage (BT.Framebuffer_Ready);
       TextIO.disableVideo;
 
+      Boot_Diagnostics.Begin_Step ("ACPI / GIC / PSCI discovery");
       if not acpi.setup then
-         raise NoACPIException with "ACPI/GICv3 platform discovery failed";
+         raise NoACPIException with "ACPI/GIC platform discovery failed";
       end if;
+      Boot_Diagnostics.Complete_Step ("ACPI / GIC / PSCI discovery");
       Boot_Timeline.Mark_Stage (BT.Firmware_Tables_Ready);
+      Boot_Diagnostics.Begin_Step ("Interrupt controller & timer");
       Boot_Timer_Setup.Take_Over;
       Enable_EL0_Timer_Access;
       Boot_Timeline.Mark_Stage (BT.Firmware_Timers_Owned);
@@ -777,14 +975,18 @@ package body kmain is
       Boot_Timeline.Set_Frequency (Unsigned_64 (Time.tscFrequencyHz));
       Boot_Timeline.Mark_Stage (BT.Scheduling_Clock_Started);
       Boot_Timeline.Mark_Stage (BT.Interrupt_Routing_Ready);
+      Boot_Diagnostics.Complete_Step ("Interrupt controller & timer");
 
+      Boot_Diagnostics.Begin_Step ("Boot modules & initrd");
       Modules.setup;
+      Boot_Diagnostics.Complete_Step ("Boot modules & initrd");
       Has_Init_Process := (for some P in Process.ProcessID => Process.proctab (P).admitted);
       TLB_Shootdown.Register_CPU (0);
       Process.Domains.Refresh_SMT_Topology;
 
       Expected_SMP_CPUs := Natural'Min (acpi.numCPUs, Config.MAX_SMP_CPUS);
       if Expected_SMP_CPUs > 1 then
+         Boot_Diagnostics.Begin_Step ("SMP secondary CPUs (PSCI)");
          declare
             L0_Phys    : Virtmem.PhysAddress := 0;
             L1_Phys    : Virtmem.PhysAddress := 0;
@@ -795,7 +997,7 @@ package body kmain is
             Freq       : constant Unsigned_64 := Timer.Get_Frequency;
             Deadline   : Unsigned_64;
          begin
-            Build_AP_Identity_TTBR0 (L0_Phys, L1_Phys);
+            Build_AP_Identity_TTBR0 (L0_Phys, L1_Phys, Has_Low_RAM);
             AP_TTBR0_Phys := Unsigned_64 (L0_Phys);
             AP_TTBR1_Phys := Read_TTBR1_EL1;
             AP_MAIR_Val   := Read_MAIR_EL1;
@@ -837,8 +1039,10 @@ package body kmain is
             BuddyAllocator.freeFrame (L1_Phys);
             BuddyAllocator.freeFrame (L0_Phys);
          end;
+         Boot_Diagnostics.Complete_Step ("SMP secondary CPUs (PSCI)");
       end if;
       Boot_Timeline.Mark_Stage (BT.Secondary_CPUs_Ready);
+      Boot_Diagnostics.Begin_Step ("Entering scheduler");
 
       Process.startKernelThread
         (procStart => Services.Idle.start'Address,

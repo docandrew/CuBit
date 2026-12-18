@@ -4,6 +4,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Ada.Unchecked_Conversion;
+with System.Machine_Code; use System.Machine_Code;
 with System.Storage_Elements; use System.Storage_Elements;
 with ACPI_IORT;
 with Acpi_Its;
@@ -18,6 +19,9 @@ with Firmware_Tables;
 with Firmware_Tables.Provisioning;
 with GICv3;
 with GICv3_ITS;
+with Mem_mgr;
+with PL011;
+with PSCI;
 with TextIO; use TextIO;
 
 package body acpi is
@@ -38,12 +42,55 @@ package body acpi is
 
    GICD_Phys_Found      : Unsigned_64 := 0;
    GICR_Phys_Found      : Unsigned_64 := 0;
+   GICC_Phys_Found      : Unsigned_64 := 0;
+   GIC_Version_Found    : Unsigned_8  := 0;
    MSI_Frame_Phys_Found : Unsigned_64 := 0;
    MSI_SPI_Base_Found   : Unsigned_32 := 0;
    MSI_SPI_Count_Found  : Unsigned_32 := 0;
    MSI_Read_TYPER       : Boolean     := False;
+   PSCI_Conduit_Found   : Boolean     := False;
+   PSCI_Use_HVC_Found   : Boolean     := True;
+   SPCR_UART_Phys_Found : Unsigned_64 := 0;
    GICC_CPU_Count       : Natural     := 0;
+   MADT_CPU_MPIDRs      : GICv3.MPIDR_Array := [others => 0];
    Discovered_MPIDRs    : GICv3.MPIDR_Array := [others => 0];
+
+   function Read_MPIDR_EL1_Aff return Unsigned_64 is
+      Raw : Unsigned_64;
+   begin
+      Asm ("mrs %0, mpidr_el1",
+           Outputs  => Unsigned_64'Asm_Output ("=r", Raw),
+           Volatile => True);
+      return Raw and 16#FF_00FF_FFFF#;
+   end Read_MPIDR_EL1_Aff;
+
+   procedure Map_MMIO_Range (Phys_Base : Unsigned_64; Byte_Length : Unsigned_64) is
+      function Map_Page is new Mem_mgr.mapIOFrame (BuddyAllocator.allocFrame);
+      Page_Mask  : constant Unsigned_64 := not Unsigned_64'(16#FFF#);
+      First_Page : Unsigned_64;
+      Last_Page  : Unsigned_64;
+      Cur        : Unsigned_64;
+      OK         : Boolean;
+   begin
+      if Phys_Base = 0 or else Byte_Length = 0 then
+         return;
+      end if;
+      First_Page := Phys_Base and Page_Mask;
+      Last_Page  := (Phys_Base + Byte_Length - 1) and Page_Mask;
+      if Last_Page > Unsigned_64 (Virtmem.PhysAddress'Last) then
+         return;
+      end if;
+      Cur := First_Page;
+      loop
+         OK := Map_Page (Virtmem.PhysAddress (Cur), Virtmem.PG_IO);
+         if not OK then
+            println ("ACPI: WARNING failed to map MMIO page");
+            return;
+         end if;
+         exit when Cur = Last_Page;
+         Cur := Cur + 4096;
+      end loop;
+   end Map_MMIO_Range;
 
    function Read_U8 (Addr : Integer_Address) return Unsigned_8 is
       B : Unsigned_8 with Import, Address => To_Address (Addr);
@@ -356,22 +403,19 @@ package body acpi is
                if entryLen >= 76 then
                   declare
                      Flags        : constant Unsigned_32 := Read_U32 (entries_i + 12);
+                     GICC_Base    : constant Unsigned_64 := Read_U64 (entries_i + 32);
                      Per_CPU_GICR : constant Unsigned_64 := Read_U64 (entries_i + 60);
                      MPIDR        : constant Unsigned_64 := Read_U64 (entries_i + 68);
                   begin
+                     if GICC_Phys_Found = 0 and then GICC_Base /= 0 then
+                        GICC_Phys_Found := GICC_Base;
+                     end if;
                      --  Bit 0 = Enabled, Bit 3 = Online Capable (ACPI 6.3+)
                      if (Flags and 16#09#) /= 0 and then
                         GICC_CPU_Count < Config.MAX_SMP_CPUS and then
                         GICC_CPU_Count < 255
                      then
-                        if GICC_CPU_Count = 0 then
-                           CPU_Topology.Initialize (CPU_Topology.Boot.CPUs, 0);
-                        else
-                           CPU_Topology.Include_CPU
-                             (CPU_Topology.Boot.CPUs,
-                              CPU_Topology.APIC_ID (GICC_CPU_Count));
-                        end if;
-                        GICv3.Register_CPU_MPIDR (GICC_CPU_Count, MPIDR);
+                        MADT_CPU_MPIDRs (GICC_CPU_Count) := MPIDR and 16#FF_00FF_FFFF#;
                         if GICR_Phys_Found = 0 and then Per_CPU_GICR /= 0 then
                            GICR_Phys_Found := Per_CPU_GICR;
                         end if;
@@ -382,7 +426,8 @@ package body acpi is
 
             when MADT_GICD =>
                if entryLen >= 24 then
-                  GICD_Phys_Found := Read_U64 (entries_i + 8);
+                  GICD_Phys_Found   := Read_U64 (entries_i + 8);
+                  GIC_Version_Found := Read_U8 (entries_i + 20);
                end if;
 
             when MADT_GIC_MSI_FRAME =>
@@ -426,25 +471,85 @@ package body acpi is
    end parseMADT;
 
    procedure Apply_Platform_Defaults is
+      use type GICv3.GIC_Mode;
+      use type PSCI.Conduit_Kind;
       Discovered_Count : Natural := 0;
       Count            : Natural;
+      Use_GICv2        : Boolean := False;
+      BSP_MPIDR        : constant Unsigned_64 := Read_MPIDR_EL1_Aff;
    begin
+      if PSCI_Conduit_Found then
+         if PSCI_Use_HVC_Found then
+            PSCI.Configure (PSCI.Conduit_HVC);
+         else
+            PSCI.Configure (PSCI.Conduit_SMC);
+         end if;
+      end if;
+
+      if SPCR_UART_Phys_Found /= 0 then
+         Map_MMIO_Range (SPCR_UART_Phys_Found, 4096);
+         PL011.Configure (SPCR_UART_Phys_Found);
+      end if;
+
+      if GIC_Version_Found in 3 | 4 or else GICR_Phys_Found /= 0 then
+         Use_GICv2 := False;
+      elsif GIC_Version_Found in 1 | 2 or else GICC_Phys_Found /= 0 then
+         Use_GICv2 := True;
+      else
+         Use_GICv2 := False;
+      end if;
+
       if GICD_Phys_Found = 0 then
          GICD_Phys_Found := QEMU_Virt_GICD_Phys;
       end if;
-      if GICR_Phys_Found = 0 then
-         GICR_Phys_Found := QEMU_Virt_GICR_Phys;
+
+      if Use_GICv2 then
+         Map_MMIO_Range (GICD_Phys_Found, 16#1000#);
+         Map_MMIO_Range (GICC_Phys_Found, 16#2000#);
+         GICv3.Configure_GICv2 (GICD_Phys_Found, GICC_Phys_Found);
+      else
+         if GICR_Phys_Found = 0 then
+            GICR_Phys_Found := QEMU_Virt_GICR_Phys;
+         end if;
+         declare
+            Redist_Cnt : constant Unsigned_64 :=
+              Unsigned_64 (Natural'Max (GICC_CPU_Count, QEMU_Virt_Fallback_CPUs));
+         begin
+            Map_MMIO_Range (GICD_Phys_Found, 16#1_0000#);
+            Map_MMIO_Range (GICR_Phys_Found, Redist_Cnt * 16#0002_0000#);
+         end;
+         GICv3.Configure (GICD_Phys_Found, GICR_Phys_Found);
       end if;
 
-      GICv3.Configure (GICD_Phys_Found, GICR_Phys_Found);
       lapicAddr := Virtmem.PhysAddress (GICD_Phys_Found);
-      if MSI_Frame_Phys_Found /= 0 then
+      if not Use_GICv2 and then MSI_Frame_Phys_Found /= 0 then
+         Map_MMIO_Range (MSI_Frame_Phys_Found, 16#1000#);
          GICv3.Configure_MSI_Frame
            (MSI_Frame_Phys_Found, MSI_SPI_Base_Found, MSI_SPI_Count_Found,
             Read_TYPER => MSI_Read_TYPER);
       end if;
 
-      if GICC_CPU_Count = 0 then
+      if GICC_CPU_Count > 0 then
+         --  Ensure logical CPU 0 always maps to the running BSP MPIDR.
+         for I in 1 .. GICC_CPU_Count - 1 loop
+            if MADT_CPU_MPIDRs (I) = BSP_MPIDR then
+               declare
+                  Tmp : constant Unsigned_64 := MADT_CPU_MPIDRs (0);
+               begin
+                  MADT_CPU_MPIDRs (0) := MADT_CPU_MPIDRs (I);
+                  MADT_CPU_MPIDRs (I) := Tmp;
+               end;
+               exit;
+            end if;
+         end loop;
+         CPU_Topology.Initialize (CPU_Topology.Boot.CPUs, 0);
+         GICv3.Register_CPU_MPIDR (0, MADT_CPU_MPIDRs (0));
+         for C in 1 .. GICC_CPU_Count - 1 loop
+            CPU_Topology.Include_CPU
+              (CPU_Topology.Boot.CPUs, CPU_Topology.APIC_ID (C));
+            GICv3.Register_CPU_MPIDR (C, MADT_CPU_MPIDRs (C));
+         end loop;
+      elsif not Use_GICv2 then
          GICv3.Discover_Redistributors (Discovered_MPIDRs, Discovered_Count);
          if Discovered_Count > 0 then
             Count := Natural'Min (Discovered_Count, Config.MAX_SMP_CPUS);
@@ -466,30 +571,49 @@ package body acpi is
             end loop;
             GICC_CPU_Count := QEMU_Virt_Fallback_CPUs;
          end if;
+      else
+         CPU_Topology.Initialize (CPU_Topology.Boot.CPUs, 0);
+         GICv3.Register_CPU_MPIDR (0, BSP_MPIDR);
+         GICC_CPU_Count := 1;
       end if;
 
       numCPUs := Natural (CPU_Topology.Count (CPU_Topology.Boot.CPUs));
-      print ("GICv3: GICD="); println (lapicAddr);
-      if Acpi_Its.Present then
-         for I in 0 .. Acpi_Its.ITS_Count - 1 loop
-            print ("GICv3-ITS: base=");
-            print (Virtmem.PhysAddress (Acpi_Its.ITS_Phys_Base (I)));
-            print (" id=");
-            println (Natural (Acpi_Its.ITS_ID (I)));
-         end loop;
-         if Acpi_Its.IORT_Present then
-            print ("GICv3-ITS: IORT RC mappings=");
-            println (Acpi_Its.RC_Mapping_Count);
+      if GICv3.Active_Mode = GICv3.Mode_GICv2 then
+         print ("GICv2: GICD=");
+         print (lapicAddr);
+         print (" GICC=");
+         println (Virtmem.PhysAddress (GICv3.GICC_Phys_Base));
+         print ("GICv2: CPUs=");
+         println (numCPUs);
+      else
+         print ("GICv3: GICD="); println (lapicAddr);
+         if Acpi_Its.Present then
+            for I in 0 .. Acpi_Its.ITS_Count - 1 loop
+               print ("GICv3-ITS: base=");
+               print (Virtmem.PhysAddress (Acpi_Its.ITS_Phys_Base (I)));
+               print (" id=");
+               println (Natural (Acpi_Its.ITS_ID (I)));
+            end loop;
+            if Acpi_Its.IORT_Present then
+               print ("GICv3-ITS: IORT RC mappings=");
+               println (Acpi_Its.RC_Mapping_Count);
+            end if;
+         elsif GICv3.MSI_Frame_Base /= 0 then
+            print ("GICv2m: base=");
+            print (Virtmem.PhysAddress (GICv3.MSI_Frame_Base));
+            print (" spi=");
+            print (Natural (GICv3.MSI_SPI_Base));
+            print (" count=");
+            println (Natural (GICv3.MSI_SPI_Count));
          end if;
-      elsif GICv3.MSI_Frame_Base /= 0 then
-         print ("GICv2m: base=");
-         print (Virtmem.PhysAddress (GICv3.MSI_Frame_Base));
-         print (" spi=");
-         print (Natural (GICv3.MSI_SPI_Base));
-         print (" count=");
-         println (Natural (GICv3.MSI_SPI_Count));
+         print ("GICv3: CPUs="); println (numCPUs);
       end if;
-      print ("GICv3: CPUs="); println (numCPUs);
+      print ("PSCI: conduit=");
+      println (if PSCI.Active_Conduit = PSCI.Conduit_SMC then "SMC" else "HVC");
+      if PL011.Is_Enabled then
+         print ("PL011: base=");
+         println (Virtmem.PhysAddress (PL011.Phys_Base));
+      end if;
       if Acpi_Gtdt.Watchdog.Valid then
          print ("GTDT: SBSA watchdog refresh=");
          print (Virtmem.PhysAddress (Acpi_Gtdt.Watchdog.Refresh_Base));
@@ -517,12 +641,18 @@ package body acpi is
       Firmware_Tables.Catalog.Reset (Source_Inventory);
       Acpi_Its.Reset;
       Acpi_Gtdt.Reset;
-      GICD_Phys_Found := 0;
-      GICR_Phys_Found := 0;
+      GICD_Phys_Found      := 0;
+      GICR_Phys_Found      := 0;
+      GICC_Phys_Found      := 0;
+      GIC_Version_Found    := 0;
       MSI_Frame_Phys_Found := 0;
-      MSI_SPI_Base_Found := 0;
-      MSI_SPI_Count_Found := 0;
-      MSI_Read_TYPER := False;
+      MSI_SPI_Base_Found   := 0;
+      MSI_SPI_Count_Found  := 0;
+      MSI_Read_TYPER       := False;
+      PSCI_Conduit_Found   := False;
+      PSCI_Use_HVC_Found   := True;
+      SPCR_UART_Phys_Found := 0;
+      MADT_CPU_MPIDRs      := [others => 0];
       tpm2Desc := (others => <>);
       GICC_CPU_Count  := 0;
       ACPI_IORT.Reset;
@@ -624,6 +754,33 @@ package body acpi is
                            Retain_Source (dsdtPhysical);
                         end if;
                      end if;
+                     --  ACPI 5.1+ FADT ARM_BOOT_ARCH (offset 129, 2 bytes):
+                     --    bit 0 = PSCI_COMPLIANT, bit 1 = PSCI_USE_HVC (0 => SMC).
+                     if tableLength >= 131 then
+                        declare
+                           ARM_Boot : constant Unsigned_16 :=
+                             Read_U16 (To_Integer (tableAddr) + 129);
+                        begin
+                           if (ARM_Boot and 16#0001#) /= 0 then
+                              PSCI_Conduit_Found := True;
+                              PSCI_Use_HVC_Found := (ARM_Boot and 16#0002#) /= 0;
+                           end if;
+                        end;
+                     end if;
+                  end;
+               elsif descHdr.signature = "SPCR" and then descHdr.length >= 52 then
+                  declare
+                     Base_Int : constant Integer_Address := To_Integer (tableAddr);
+                     If_Type  : constant Unsigned_8  := Read_U8 (Base_Int + 36);
+                     Space_ID : constant Unsigned_8  := Read_U8 (Base_Int + 40);
+                     Addr     : constant Unsigned_64 := Read_U64 (Base_Int + 44);
+                  begin
+                     --  0x03 = ARM PL011, 0x0D = SBSA 32-bit, 0x0E = SBSA Generic
+                     if Space_ID = 0 and then Addr /= 0
+                       and then If_Type in 16#03# | 16#0D# | 16#0E#
+                     then
+                        SPCR_UART_Phys_Found := Addr;
+                     end if;
                   end;
                elsif descHdr.signature = "MCFG" and then descHdr.length >= 60 then
                   declare
@@ -695,6 +852,10 @@ package body acpi is
       Capture_Tried     : Boolean;
       GICD_Phys         : Unsigned_64;
       GICR_Phys         : Unsigned_64;
+      GICC_Phys         : Unsigned_64;
+      GIC_Is_V2         : Boolean;
+      PSCI_Use_SMC      : Boolean;
+      PL011_Phys        : Unsigned_64;
       MSI_Frame_Phys    : Unsigned_64;
       MSI_SPI_Base      : Unsigned_32;
       MSI_SPI_Count     : Unsigned_32;
@@ -755,6 +916,12 @@ package body acpi is
          Wire.Capture_Tried     := Capture_Attempted;
          Wire.GICD_Phys         := GICv3.GICD_Phys_Base;
          Wire.GICR_Phys         := GICv3.GICR_Phys_Base;
+         Wire.GICC_Phys         := GICv3.GICC_Phys_Base;
+         Wire.GIC_Is_V2         :=
+           GICv3."=" (GICv3.Active_Mode, GICv3.Mode_GICv2);
+         Wire.PSCI_Use_SMC      :=
+           PSCI."=" (PSCI.Active_Conduit, PSCI.Conduit_SMC);
+         Wire.PL011_Phys        := PL011.Phys_Base;
          Wire.MSI_Frame_Phys    := GICv3.MSI_Frame_Base;
          Wire.MSI_SPI_Base      := GICv3.MSI_SPI_Base;
          Wire.MSI_SPI_Count     := GICv3.MSI_SPI_Count;
@@ -817,8 +984,28 @@ package body acpi is
             Snapshot_Pool.Consumed := False;
             Boot_Snapshot          := null;
          end if;
-         GICv3.Configure (Wire.GICD_Phys, Wire.GICR_Phys);
-         if Wire.MSI_Frame_Phys /= 0 then
+         if Wire.PSCI_Use_SMC then
+            PSCI.Configure (PSCI.Conduit_SMC);
+         else
+            PSCI.Configure (PSCI.Conduit_HVC);
+         end if;
+         if Wire.PL011_Phys /= 0 then
+            Map_MMIO_Range (Wire.PL011_Phys, 4096);
+            PL011.Configure (Wire.PL011_Phys);
+         end if;
+         if Wire.GIC_Is_V2 then
+            Map_MMIO_Range (Wire.GICD_Phys, 16#1000#);
+            Map_MMIO_Range (Wire.GICC_Phys, 16#2000#);
+            GICv3.Configure_GICv2 (Wire.GICD_Phys, Wire.GICC_Phys);
+         else
+            Map_MMIO_Range (Wire.GICD_Phys, 16#1_0000#);
+            Map_MMIO_Range
+              (Wire.GICR_Phys,
+               Unsigned_64 (Natural'Max (Wire.Num_CPUs, 1)) * 16#0002_0000#);
+            GICv3.Configure (Wire.GICD_Phys, Wire.GICR_Phys);
+         end if;
+         if not Wire.GIC_Is_V2 and then Wire.MSI_Frame_Phys /= 0 then
+            Map_MMIO_Range (Wire.MSI_Frame_Phys, 16#1000#);
             GICv3.Configure_MSI_Frame
               (Wire.MSI_Frame_Phys, Wire.MSI_SPI_Base, Wire.MSI_SPI_Count,
                Read_TYPER => False);

@@ -4,6 +4,10 @@ GIT_HASH := $(shell git rev-parse HEAD)
 # same sources build the same kernel (KERN-012).
 BUILD_DATE = $(shell date -u -d @$(BUILD_EPOCH))
 SHADOW_SCHEDULING ?= 0
+VERBOSE_BOOT ?= 0
+ifneq ($(filter $(VERBOSE_BOOT),0 1),$(VERBOSE_BOOT))
+$(error VERBOSE_BOOT must be 0 or 1)
+endif
 DEADLINE_TIMER_TEST ?= 0
 LATENCY_TRACE ?= 0
 ifneq ($(filter $(LATENCY_TRACE),0 1),$(LATENCY_TRACE))
@@ -255,6 +259,7 @@ build/libcubit.a:
 		-e 's/SED_KERNEL_SECURITY_VERSION/$(if $(KERNEL_SECURITY_VERSION),$(KERNEL_SECURITY_VERSION),0)/' \
 		-e 's/SED_BUILD_DATE/$(BUILD_DATE)/' \
 		-e 's/SED_SHADOW_SCHEDULING/$(if $(filter 1,$(SHADOW_SCHEDULING)),True,False)/' \
+		-e 's/SED_VERBOSE_BOOT_SCREEN/$(if $(filter 1,$(VERBOSE_BOOT)),True,False)/' \
 		-e 's/SED_DEADLINE_TIMER_TEST/$(if $(filter 1,$(DEADLINE_TIMER_TEST)),True,False)/' \
 		-e 's/SED_LATENCY_TRACE/$(if $(filter 1,$(LATENCY_TRACE)),True,False)/' \
 		-e 's/SED_WAKEUP_SCHEDULING/$(if $(filter 1,$(WAKEUP_SCHEDULING)),True,False)/' \
@@ -4027,7 +4032,12 @@ if [ "$$idents" != "$(KERNEL_AARCH64_GNAT_IDENT)" ]; then \
   echo "$$idents" >&2; echo "(objects from an earlier compiler: make -C kernel clean-aarch64)" >&2; rm -f $(1); exit 1; fi
 endef
 
-build-aarch64/build_ads.stamp: src/build.pre
+build-aarch64/build_ads.args: FORCE
+	@mkdir -p build-aarch64
+	@printf 'VERBOSE_BOOT=%s SHADOW=%s ONESHOT=%s\n' '$(VERBOSE_BOOT)' '$(SHADOW_SCHEDULING)' '$(ONESHOT_SCHEDULING)' > $@.new
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
+
+build-aarch64/build_ads.stamp: src/build.pre build-aarch64/build_ads.args
 	@mkdir -p build-aarch64
 	$(eval A64_SRC_HASH = $(shell find src/ -type f ! -path src/build.ads -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum))
 	$(eval KERNEL_VERSION ?= 0.1.0)
@@ -4046,6 +4056,7 @@ build-aarch64/build_ads.stamp: src/build.pre
 		-e 's/SED_KERNEL_SECURITY_VERSION/$(if $(KERNEL_SECURITY_VERSION),$(KERNEL_SECURITY_VERSION),0)/' \
 		-e 's/SED_BUILD_DATE/$(BUILD_DATE)/' \
 		-e 's/SED_SHADOW_SCHEDULING/$(if $(filter 1,$(SHADOW_SCHEDULING)),True,False)/' \
+		-e 's/SED_VERBOSE_BOOT_SCREEN/$(if $(filter 1,$(VERBOSE_BOOT)),True,False)/' \
 		-e 's/SED_DEADLINE_TIMER_TEST/$(if $(filter 1,$(DEADLINE_TIMER_TEST)),True,False)/' \
 		-e 's/SED_LATENCY_TRACE/$(if $(filter 1,$(LATENCY_TRACE)),True,False)/' \
 		-e 's/SED_WAKEUP_SCHEDULING/$(if $(filter 1,$(WAKEUP_SCHEDULING)),True,False)/' \
@@ -4094,7 +4105,7 @@ cubit_kernel_aarch64: build-aarch64/build_ads.stamp runtime_aarch64/adalib/libgn
 BOOT_IMG_AARCH64 := cubit_boot_aarch64.img
 OVMF_AARCH64_CODE = $(shell python3 ../tools/make_cubit_esp.py --arch aarch64 --print-ovmf)
 
-.PHONY : cubit-boot-aarch64 boot-img-aarch64 run-aarch64 clean-aarch64
+.PHONY : cubit-boot-aarch64 boot-img-aarch64 run-aarch64 run-aarch64-gicv2 rpi5-boot-img clean-aarch64
 cubit-boot-aarch64:
 	$(MAKE) -C ../boot ARCH=aarch64 all
 
@@ -4124,6 +4135,33 @@ run-aarch64: $(BOOT_IMG_AARCH64)
 		-display none \
 		-serial file:serial_output_aarch64.log \
 		-no-reboot
+
+run-aarch64-gicv2: $(BOOT_IMG_AARCH64)
+	@rm -f serial_output_aarch64_gicv2.log
+	qemu-system-aarch64 \
+		-M virt,gic-version=2 \
+		-accel tcg \
+		-cpu cortex-a76 \
+		-smp 4 \
+		-m 2G \
+		-drive if=pflash,format=raw,unit=0,readonly=on,file=$(OVMF_AARCH64_CODE) \
+		-drive file=$(BOOT_IMG_AARCH64),if=none,id=esp,format=raw,readonly=on \
+		-device virtio-blk-pci,drive=esp,bootindex=0 \
+		-display none \
+		-serial file:serial_output_aarch64_gicv2.log \
+		-no-reboot
+
+RPI5_BOOT_IMG ?= cubit_rpi5_boot.img
+RPI5_UEFI_DIR ?=
+RPI5_LIVE_DISK ?=
+rpi5-boot-img: cubit_kernel_aarch64 ../boot/build-aarch64/BOOTAA64.EFI
+	python3 ../tools/make_rpi5_image.py \
+		--efi ../boot/build-aarch64/BOOTAA64.EFI \
+		--kernel cubit_kernel_aarch64 \
+		$(if $(RPI5_INITRD),--initrd $(RPI5_INITRD),) \
+		$(if $(RPI5_LIVE_DISK),--live-disk $(RPI5_LIVE_DISK),) \
+		$(if $(RPI5_UEFI_DIR),--uefi-dir $(RPI5_UEFI_DIR),) \
+		--output $(RPI5_BOOT_IMG)
 
 # ==============================================================================
 # AArch64 Milestone 3 Userspace Runtime, Libc, Initrd Services, Shell, & Disk
@@ -4229,7 +4267,7 @@ build-aarch64/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../user
 	$(USER_AARCH64_GPRBUILD) -p -P ../userspace/allocator/allocator_native_aarch64.gpr
 	cp ../userspace/runtime-aarch64/adalib/libgnat-user.a ../userspace/runtime-aarch64/adalib/libgnat-user.a.new
 	$(USER_AARCH64_AR) rcs ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/allocator/build/native-objects-aarch64/*.o
-	$(USER_AARCH64_CC) -c -O2 -g -fno-pic -fexceptions \
+	C_INCLUDE_PATH= $(USER_AARCH64_CC) -c -O2 -g -fno-pic -fexceptions \
 	  -ffile-prefix-map=$(abspath ..)=. -DIN_RTS -DSTANDALONE -DGXX_EH_INTEROP=0 \
 	  -Dabort=__cubit_unwind_abort -I../userspace/runtime-aarch64/gnat -I../userspace/runtime/gnat \
 	  ../userspace/runtime/gnat/raise-gcc.c -o ../userspace/runtime-aarch64/build/unwinder/raise-gcc.o

@@ -7,6 +7,12 @@
  * Ed25519 trust anchor slots.
  *----------------------------------------------------------------------------*/
 
+.section .bss
+.balign 16
+boot_stack_bottom:
+    .space 262144           /* 256 KiB private stack (some UEFI firmwares have small stacks) */
+boot_stack_top:
+
 .section .text.entry, "ax", %progbits
 .global efi_entry
 .type efi_entry, %function
@@ -18,12 +24,19 @@ efi_entry:
      *   x0 = EFI_HANDLE ImageHandle
      *   x1 = EFI_SYSTEM_TABLE *SystemTable
      */
-    stp x29, x30, [sp, #-32]!
+    stp x29, x30, [sp, #-48]!
     mov x29, sp
     stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
 
     mov x19, x0             /* preserve ImageHandle across adainit */
     mov x20, x1             /* preserve SystemTable across adainit */
+    mov x21, sp             /* preserve firmware SP */
+
+    adrp x9, boot_stack_top
+    add  x9, x9, :lo12:boot_stack_top
+    mov  sp, x9
+    mov  x29, xzr
 
     bl  adainit
 
@@ -31,8 +44,10 @@ efi_entry:
     mov x1, x20             /* arg2 = SystemTable */
     bl  cubit_boot_main
 
+    mov sp, x21             /* restore firmware SP */
+    ldr x21, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
+    ldp x29, x30, [sp], #48
     ret
 
 .section .text, "ax", %progbits
@@ -100,14 +115,25 @@ efi_call6:
     br  x9
 
 /*------------------------------------------------------------------------------
- * QEMU virt PL011 UART0 (0x0900_0000) output for serial logging when GOP owns
- * the display. Waits while UARTFR.TXFF (bit 5, +0x18) is set, then writes
- * byte to UARTDR (+0x00). Bounded spin avoids hangs if UART is absent.
+ * Runtime-configured PL011 / SBSA UART output for serial logging when GOP owns
+ * the display. Base address is populated from ACPI SPCR (0 = disabled, safe
+ * no-op on platforms where 0x0900_0000 is DRAM, e.g. Raspberry Pi 5).
+ * Waits while UARTFR.TXFF (bit 5, +0x18) is set, then writes byte to UARTDR.
  *----------------------------------------------------------------------------*/
+.section .data, "aw", %progbits
+.balign 8
+.global cubit_boot_pl011_base
+cubit_boot_pl011_base:
+    .quad 0
+
+.section .text, "ax", %progbits
 .global serial_putc
 .type serial_putc, %function
 serial_putc:
-    movz x1, #0x0900, lsl #16
+    adrp x1, cubit_boot_pl011_base
+    add  x1, x1, :lo12:cubit_boot_pl011_base
+    ldr  x1, [x1]
+    cbz  x1, 3f                 /* UART disabled until discovered via ACPI SPCR */
     movz w3, #0x0001, lsl #16   /* 65536 poll iterations */
 1:
     ldr  w2, [x1, #0x18]        /* UARTFR */
@@ -119,6 +145,7 @@ serial_putc:
 2:
     and  w0, w0, #0xFF
     str  w0, [x1, #0x00]        /* UARTDR */
+3:
     ret
 
 /*------------------------------------------------------------------------------
