@@ -32,9 +32,11 @@ package body Models_Client is
 
    CALL_TIMEOUT_MS : constant Unsigned_64 := 60_000;
 
-   Loan_Buf : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-   Req_Env  : Wire.Request_Envelope;
-   Rep_Env  : Wire.Reply_Envelope;
+   Loan_Buf    : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Req_Env     : Wire.Request_Envelope;
+   Rep_Env     : Wire.Reply_Envelope;
+   Pre_Req_Env : Wire.Request_Envelope;
+   Pre_Rep_Env : Wire.Reply_Envelope;
 
    procedure Set_Str (Dst : out Bounded_Str; Src : String) is
       N : constant Natural := Natural'Min (Src'Length, Max_Str);
@@ -77,10 +79,16 @@ package body Models_Client is
       CCL.Objects.Bind (Types, Ref, Key, Binding, Ok);
    end Bind_Spec;
 
+   procedure Clear_Req (Op : Positive; Kind : Wire.Payload_Kind) is
+   begin
+      Req_Env.Op          := Unsigned_16 (Op);
+      Req_Env.Arg_Kind    := Kind;
+      Req_Env.Text_Length := 0;
+      Req_Env.Arg_Schema  := CCL.Objects.No_Schema;
+   end Clear_Req;
+
    procedure Round_Trip
      (Target : H.Endpoint;
-      Req    : Wire.Request_Envelope;
-      Rep    : out Wire.Reply_Envelope;
       Ok     : out Boolean)
    is
       Msg     : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
@@ -89,8 +97,10 @@ package body Models_Client is
       Call_Ok : Boolean := False;
       Now_Ms  : Unsigned_64;
    begin
-      Rep := (others => <>);
-      Ok  := False;
+      Rep_Env.Status      := Wire.Reply_Status'Last;
+      Rep_Env.Result_Kind := Wire.None_Payload;
+      Rep_Env.Text_Length := 0;
+      Ok                  := False;
       if not H.Valid (Target) then
          return;
       end if;
@@ -105,7 +115,7 @@ package body Models_Client is
       declare
          Req_View : Wire.Request_Envelope with Import, Address => Loan_Buf.Base;
       begin
-         Req_View := Req;
+         Req_View := Req_Env;
       end;
 
       Msg.tag :=
@@ -132,9 +142,9 @@ package body Models_Client is
       declare
          Rep_View : Wire.Reply_Envelope with Import, Address => Loan_Buf.Base;
       begin
-         Rep := Rep_View;
+         Rep_Env := Rep_View;
       end;
-      Ok := (Rep.Status = Wire.Reply_Ok);
+      Ok := (Rep_Env.Status = Wire.Reply_Ok);
    end Round_Trip;
 
    procedure Ensure_Scoped_Endpoint
@@ -264,8 +274,8 @@ package body Models_Client is
       if not C.Ready or else not H.Valid (C.Control_EP) then
          return;
       end if;
-      Req_Env := (Op => 1, Arg_Kind => Wire.None_Payload, others => <>);
-      Round_Trip (C.Control_EP, Req_Env, Rep_Env, Ok);
+      Clear_Req (1, Wire.None_Payload);
+      Round_Trip (C.Control_EP, Ok);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then
          return;
       end if;
@@ -295,8 +305,8 @@ package body Models_Client is
       Items := [others => (others => <>)];
       Count := 0;
       if not C.Ready or else not H.Valid (C.Control_EP) then return; end if;
-      Req_Env := (Op => 2, Arg_Kind => Wire.None_Payload, others => <>);
-      Round_Trip (C.Control_EP, Req_Env, Rep_Env, Ok);
+      Clear_Req (2, Wire.None_Payload);
+      Round_Trip (C.Control_EP, Ok);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then return; end if;
       Views.Capture (C.Snap, C.List_Models_Bind, Rep_Env.Object_Result, Cap_Ok);
       if not Cap_Ok then return; end if;
@@ -321,8 +331,8 @@ package body Models_Client is
       Items := [others => (others => <>)];
       Count := 0;
       if not C.Ready or else not H.Valid (C.Control_EP) then return; end if;
-      Req_Env := (Op => 3, Arg_Kind => Wire.None_Payload, others => <>);
-      Round_Trip (C.Control_EP, Req_Env, Rep_Env, Ok);
+      Clear_Req (3, Wire.None_Payload);
+      Round_Trip (C.Control_EP, Ok);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then return; end if;
       Views.Capture (C.Snap, C.List_Catalog_Bind, Rep_Env.Object_Result, Cap_Ok);
       if not Cap_Ok then return; end if;
@@ -348,8 +358,8 @@ package body Models_Client is
       Items := [others => (others => <>)];
       Count := 0;
       if not C.Ready or else not H.Valid (C.Control_EP) then return; end if;
-      Req_Env := (Op => 4, Arg_Kind => Wire.None_Payload, others => <>);
-      Round_Trip (C.Control_EP, Req_Env, Rep_Env, Ok);
+      Clear_Req (4, Wire.None_Payload);
+      Round_Trip (C.Control_EP, Ok);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then return; end if;
       Views.Capture (C.Snap, C.List_Adapters_Bind, Rep_Env.Object_Result, Cap_Ok);
       if not Cap_Ok then return; end if;
@@ -373,8 +383,8 @@ package body Models_Client is
       Items := [others => (others => <>)];
       Count := 0;
       if not C.Ready or else not H.Valid (C.Control_EP) then return; end if;
-      Req_Env := (Op => 5, Arg_Kind => Wire.None_Payload, others => <>);
-      Round_Trip (C.Control_EP, Req_Env, Rep_Env, Ok);
+      Clear_Req (5, Wire.None_Payload);
+      Round_Trip (C.Control_EP, Ok);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then return; end if;
       Views.Capture (C.Snap, C.List_Bindings_Bind, Rep_Env.Object_Result, Cap_Ok);
       if not Cap_Ok then return; end if;
@@ -412,10 +422,10 @@ package body Models_Client is
          return;
       end if;
 
-      Req_Env := (Op => 6, Arg_Kind => Wire.Object_Payload,
-                  Arg_Schema => CCL.Objects.Identity (C.Slot_Binding_Bind),
-                  Object_Arg => C.Work_Img, others => <>);
-      Round_Trip (C.Control_EP, Req_Env, Rep_Env, Ok);
+      Clear_Req (6, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Slot_Binding_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Round_Trip (C.Control_EP, Ok);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then return; end if;
       Views.Capture (C.Snap, C.Bind_Result_Bind, Rep_Env.Object_Result, Cap_Ok);
       if not Cap_Ok then return; end if;
@@ -442,9 +452,10 @@ package body Models_Client is
       Res := (others => <>);
       if not C.Ready or else not H.Valid (C.Control_EP) or else N = 0 then return; end if;
 
-      Req_Env := (Op => 7, Arg_Kind => Wire.Text_Payload, Text_Length => N, others => <>);
+      Clear_Req (7, Wire.Text_Payload);
+      Req_Env.Text_Length := N;
       Req_Env.Text_Arg (1 .. N) := Filename (Filename'First .. Filename'First + N - 1);
-      Round_Trip (C.Control_EP, Req_Env, Rep_Env, Ok);
+      Round_Trip (C.Control_EP, Ok);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then
          Set_Str (Res.Detail, "IPC call failed");
          return;
@@ -498,10 +509,10 @@ package body Models_Client is
          return;
       end if;
 
-      Req_Env := (Op => 8, Arg_Kind => Wire.Object_Payload,
-                  Arg_Schema => CCL.Objects.Identity (C.Policy_Probe_Bind),
-                  Object_Arg => C.Work_Img, others => <>);
-      Round_Trip (C.Control_EP, Req_Env, Rep_Env, Ok);
+      Clear_Req (8, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Policy_Probe_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Round_Trip (C.Control_EP, Ok);
       if not Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then Ok := False; return; end if;
       Views.Capture (C.Snap, C.Admission_Bind, Rep_Env.Object_Result, Cap_Ok);
       if not Cap_Ok then Ok := False; return; end if;
@@ -555,10 +566,10 @@ package body Models_Client is
       Build_Email_Image (C, Subject, Local, Domain, Body_S, Build_Ok);
       if not Build_Ok then return; end if;
 
-      Req_Env := (Op => 1, Arg_Kind => Wire.Object_Payload,
-                  Arg_Schema => CCL.Objects.Identity (C.Email_Sample_Bind),
-                  Object_Arg => C.Work_Img, others => <>);
-      Round_Trip (C.Spam_EP, Req_Env, Rep_Env, Call_Ok);
+      Clear_Req (1, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Email_Sample_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Round_Trip (C.Spam_EP, Call_Ok);
       if not Call_Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then
          if Rep_Env.Text_Length > 0 then
             Set_Str (Res.Detail, Rep_Env.Text_Result (1 .. Rep_Env.Text_Length));
@@ -607,10 +618,10 @@ package body Models_Client is
       Build_Email_Image (C, Subject, Local, Domain, Body_S, Build_Ok);
       if not Build_Ok then return; end if;
 
-      Req_Env := (Op => 1, Arg_Kind => Wire.Object_Payload,
-                  Arg_Schema => CCL.Objects.Identity (C.Email_Sample_Bind),
-                  Object_Arg => C.Work_Img, others => <>);
-      Round_Trip (C.Urgency_EP, Req_Env, Rep_Env, Call_Ok);
+      Clear_Req (1, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Email_Sample_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Round_Trip (C.Urgency_EP, Call_Ok);
       if not Call_Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then
          if Rep_Env.Text_Length > 0 then
             Set_Str (Res.Detail, Rep_Env.Text_Result (1 .. Rep_Env.Text_Length));
@@ -671,9 +682,10 @@ package body Models_Client is
          Set_Str (Res.Detail, "could not mint text-summarizer capability");
          return;
       end if;
-      Req_Env := (Op => 1, Arg_Kind => Wire.Text_Payload, Text_Length => N, others => <>);
+      Clear_Req (1, Wire.Text_Payload);
+      Req_Env.Text_Length := N;
       Req_Env.Text_Arg (1 .. N) := Text (Text'First .. Text'First + N - 1);
-      Round_Trip (C.Summarize_EP, Req_Env, Rep_Env, Call_Ok);
+      Round_Trip (C.Summarize_EP, Call_Ok);
       if Call_Ok and then Rep_Env.Result_Kind = Wire.Object_Payload then
          Decode_Text_Reply (C, Res);
       else
@@ -706,15 +718,436 @@ package body Models_Client is
          return;
       end if;
 
-      Req_Env := (Op => 1, Arg_Kind => Wire.Object_Payload,
-                  Arg_Schema => CCL.Objects.Identity (C.Generate_Req_Bind),
-                  Object_Arg => C.Work_Img, others => <>);
-      Round_Trip (C.Generate_EP, Req_Env, Rep_Env, Call_Ok);
+      Clear_Req (1, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Generate_Req_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Round_Trip (C.Generate_EP, Call_Ok);
       if Call_Ok and then Rep_Env.Result_Kind = Wire.Object_Payload then
          Decode_Text_Reply (C, Res);
       else
          Set_Str (Res.Detail, "generate failed");
       end if;
    end Generate_Text;
+
+   procedure Round_Trip_Pair
+     (Target : H.Endpoint;
+      Req    : Wire.Request_Envelope;
+      Rep    : out Wire.Reply_Envelope;
+      Ok     : out Boolean);
+   pragma Unreferenced (Round_Trip_Pair);
+
+   procedure Round_Trip_Pair
+     (Target : H.Endpoint;
+      Req    : Wire.Request_Envelope;
+      Rep    : out Wire.Reply_Envelope;
+      Ok     : out Boolean)
+   is
+   begin
+      pragma Unreferenced (Target, Req);
+      Rep.Status := Wire.Reply_Status'Last;
+      Ok := False;
+   end Round_Trip_Pair;
+
+   procedure Round_Trip_Pre (Target : H.Endpoint; Ok : out Boolean) is
+      Msg     : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Rep_Msg : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Loan_Ok : Boolean := True;
+      Call_Ok : Boolean := False;
+      Now_Ms  : Unsigned_64;
+   begin
+      Pre_Rep_Env.Status      := Wire.Reply_Status'Last;
+      Pre_Rep_Env.Result_Kind := Wire.None_Payload;
+      Pre_Rep_Env.Text_Length := 0;
+      Ok                      := False;
+      if not H.Valid (Target) then return; end if;
+
+      if not CuBit.Memory_Loans.Ready (Loan_Buf) then
+         CuBit.Memory_Loans.Create_Mapped (Wire.Loan_Pages, Loan_Buf, Loan_Ok);
+      end if;
+      if not Loan_Ok then return; end if;
+
+      declare
+         Req_View : Wire.Request_Envelope with Import, Address => Loan_Buf.Base;
+      begin
+         Req_View := Pre_Req_Env;
+      end;
+
+      Msg.tag :=
+        (label => CuBit.Protocols.CCL_IPC_LABEL, length => 1,
+         protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := CuBit.Protocols.CCL_IPC_VERSION;
+
+      Now_Ms := CuBit.Monotonic.Milliseconds;
+      CuBit.Memory_Loans.Call_Lending
+        (Target   => Target,
+         Item     => Loan_Buf,
+         Writable => True,
+         Request  => Msg,
+         Reply    => Rep_Msg,
+         OK       => Call_Ok,
+         Deadline => (if Now_Ms <= Unsigned_64'Last - CALL_TIMEOUT_MS
+                      then Now_Ms + CALL_TIMEOUT_MS else Unsigned_64'Last));
+      CuBit.Memory_Loans.Revoke_Peers (Loan_Buf);
+
+      if not Call_Ok or else Rep_Msg.tag.label /= 16#F000# then return; end if;
+
+      declare
+         Rep_View : Wire.Reply_Envelope with Import, Address => Loan_Buf.Base;
+      begin
+         Pre_Rep_Env := Rep_View;
+      end;
+      Ok := (Pre_Rep_Env.Status = Wire.Reply_Ok);
+   end Round_Trip_Pre;
+
+   procedure Prepare_Pre_Load_GGUF (Filename : String) is
+      N : constant Natural := Natural'Min (Filename'Length, 128);
+   begin
+      Pre_Req_Env.Op          := 7;
+      Pre_Req_Env.Arg_Kind    := Wire.Text_Payload;
+      Pre_Req_Env.Text_Length := N;
+      Pre_Req_Env.Arg_Schema  := CCL.Objects.No_Schema;
+      if N > 0 then
+         Pre_Req_Env.Text_Arg (1 .. N) := Filename (Filename'First .. Filename'First + N - 1);
+      end if;
+   end Prepare_Pre_Load_GGUF;
+
+   procedure Prepare_Bind
+     (C        : in out Client_State;
+      Slot     : String;
+      Provider : String;
+      Target   : out CuBit.Handles.Endpoint;
+      Ok       : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Target := C.Control_EP;
+      Ok := False;
+      if not C.Ready or else not H.Valid (C.Control_EP) then return; end if;
+      C.Work_Img := CCL.Objects.Empty (C.Slot_Binding_Bind);
+      CCL.Objects.Append (C.Work_Img, CCL.Objects.Product_Cell (2), Step);
+      if Step = CCL.Objects.Added then CCL.Objects.Append_Text (C.Work_Img, Slot, Step); end if;
+      if Step = CCL.Objects.Added then CCL.Objects.Append_Text (C.Work_Img, Provider, Step); end if;
+      if Step /= CCL.Objects.Added or else not CCL.Objects.Validate (C.Work_Img, C.Slot_Binding_Bind) then
+         return;
+      end if;
+      Clear_Req (6, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Slot_Binding_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Ok := True;
+   end Prepare_Bind;
+
+   procedure Prepare_Load_GGUF
+     (C        : in out Client_State;
+      Filename : String;
+      Target   : out CuBit.Handles.Endpoint;
+      Ok       : out Boolean)
+   is
+      N : constant Natural := Natural'Min (Filename'Length, 128);
+   begin
+      Target := C.Control_EP;
+      Ok := False;
+      if not C.Ready or else not H.Valid (C.Control_EP) or else N = 0 then return; end if;
+      Clear_Req (7, Wire.Text_Payload);
+      Req_Env.Text_Length := N;
+      Req_Env.Text_Arg (1 .. N) := Filename (Filename'First .. Filename'First + N - 1);
+      Ok := True;
+   end Prepare_Load_GGUF;
+
+   procedure Prepare_Probe_Policy
+     (C          : in out Client_State;
+      Shielded   : Boolean;
+      Net_Ok     : Boolean;
+      For_Tool   : Boolean;
+      Target_Loc : Models.Policy.Locality;
+      Open_Text  : Boolean;
+      Target     : out CuBit.Handles.Endpoint;
+      Ok         : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Target := C.Control_EP;
+      Ok := False;
+      if not C.Ready or else not H.Valid (C.Control_EP) then return; end if;
+      C.Work_Img := CCL.Objects.Empty (C.Policy_Probe_Bind);
+      CCL.Objects.Append (C.Work_Img, CCL.Objects.Product_Cell (5), Step);
+      if Step = CCL.Objects.Added then CCL.Objects.Append (C.Work_Img, CCL.Objects.Boolean_Cell (Shielded), Step); end if;
+      if Step = CCL.Objects.Added then CCL.Objects.Append (C.Work_Img, CCL.Objects.Boolean_Cell (Net_Ok), Step); end if;
+      if Step = CCL.Objects.Added then CCL.Objects.Append (C.Work_Img, CCL.Objects.Boolean_Cell (For_Tool), Step); end if;
+      Append_Enum (C.Work_Img, CCL.Types.Component_Index (Models.Policy.Locality'Pos (Target_Loc) + 1), Step);
+      if Step = CCL.Objects.Added then CCL.Objects.Append (C.Work_Img, CCL.Objects.Boolean_Cell (Open_Text), Step); end if;
+      if Step /= CCL.Objects.Added or else not CCL.Objects.Validate (C.Work_Img, C.Policy_Probe_Bind) then
+         return;
+      end if;
+      Clear_Req (8, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Policy_Probe_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Ok := True;
+   end Prepare_Probe_Policy;
+
+   procedure Prepare_Classify_Email
+     (C       : in out Client_State;
+      Subject : String;
+      Local   : String;
+      Domain  : String;
+      Body_S  : String;
+      Target  : out CuBit.Handles.Endpoint;
+      Ok      : out Boolean)
+   is
+      Build_Ok : Boolean := False;
+   begin
+      Target := H.No_Endpoint;
+      Ok := False;
+      if not C.Ready then return; end if;
+      Ensure_Scoped_Endpoint (C.Control_EP, MC.IFACE_EMAIL_SPAM, C.Spam_EP);
+      if not H.Valid (C.Spam_EP) then return; end if;
+      Build_Email_Image (C, Subject, Local, Domain, Body_S, Build_Ok);
+      if not Build_Ok then return; end if;
+      Clear_Req (1, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Email_Sample_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Target := C.Spam_EP;
+      Ok := True;
+   end Prepare_Classify_Email;
+
+   procedure Prepare_Classify_Urgency
+     (C       : in out Client_State;
+      Subject : String;
+      Local   : String;
+      Domain  : String;
+      Body_S  : String;
+      Target  : out CuBit.Handles.Endpoint;
+      Ok      : out Boolean)
+   is
+      Build_Ok : Boolean := False;
+   begin
+      Target := H.No_Endpoint;
+      Ok := False;
+      if not C.Ready then return; end if;
+      Ensure_Scoped_Endpoint (C.Control_EP, MC.IFACE_EMAIL_URGENCY, C.Urgency_EP);
+      if not H.Valid (C.Urgency_EP) then return; end if;
+      Build_Email_Image (C, Subject, Local, Domain, Body_S, Build_Ok);
+      if not Build_Ok then return; end if;
+      Clear_Req (1, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Email_Sample_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Target := C.Urgency_EP;
+      Ok := True;
+   end Prepare_Classify_Urgency;
+
+   procedure Prepare_Summarize
+     (C      : in out Client_State;
+      Text   : String;
+      Target : out CuBit.Handles.Endpoint;
+      Ok     : out Boolean)
+   is
+      N : constant Natural := Natural'Min (Text'Length, 512);
+   begin
+      Target := H.No_Endpoint;
+      Ok := False;
+      if not C.Ready or else N = 0 then return; end if;
+      Ensure_Scoped_Endpoint (C.Control_EP, MC.IFACE_TEXT_SUMMARIZER, C.Summarize_EP);
+      if not H.Valid (C.Summarize_EP) then return; end if;
+      Clear_Req (1, Wire.Text_Payload);
+      Req_Env.Text_Length := N;
+      Req_Env.Text_Arg (1 .. N) := Text (Text'First .. Text'First + N - 1);
+      Target := C.Summarize_EP;
+      Ok := True;
+   end Prepare_Summarize;
+
+   procedure Prepare_Generate
+     (C      : in out Client_State;
+      Loc    : Models.Policy.Locality;
+      Prompt : String;
+      Target : out CuBit.Handles.Endpoint;
+      Ok     : out Boolean)
+   is
+      Step : CCL.Objects.Build_Result := CCL.Objects.Added;
+   begin
+      Target := H.No_Endpoint;
+      Ok := False;
+      if not C.Ready then return; end if;
+      Ensure_Scoped_Endpoint (C.Control_EP, MC.IFACE_GENERATE, C.Generate_EP);
+      if not H.Valid (C.Generate_EP) then return; end if;
+      C.Work_Img := CCL.Objects.Empty (C.Generate_Req_Bind);
+      CCL.Objects.Append (C.Work_Img, CCL.Objects.Product_Cell (2), Step);
+      Append_Enum (C.Work_Img, CCL.Types.Component_Index (Models.Policy.Locality'Pos (Loc) + 1), Step);
+      if Step = CCL.Objects.Added then CCL.Objects.Append_Text (C.Work_Img, Prompt, Step); end if;
+      if Step /= CCL.Objects.Added or else not CCL.Objects.Validate (C.Work_Img, C.Generate_Req_Bind) then
+         return;
+      end if;
+      Clear_Req (1, Wire.Object_Payload);
+      Req_Env.Arg_Schema := CCL.Objects.Identity (C.Generate_Req_Bind);
+      Req_Env.Object_Arg := C.Work_Img;
+      Target := C.Generate_EP;
+      Ok := True;
+   end Prepare_Generate;
+
+   procedure Execute_Prepared_IPC
+     (Control_EP : CuBit.Handles.Endpoint;
+      Run_Pre    : Boolean;
+      Target     : CuBit.Handles.Endpoint;
+      Pre_Ok     : out Boolean;
+      Main_Ok    : out Boolean)
+   is
+   begin
+      Pre_Ok := False;
+      if Run_Pre then
+         Round_Trip_Pre (Control_EP, Pre_Ok);
+      end if;
+      Round_Trip (Target, Main_Ok);
+   end Execute_Prepared_IPC;
+
+   procedure Decode_Load_From
+     (C       : in out Client_State;
+      Env     : Wire.Reply_Envelope;
+      Call_Ok : Boolean;
+      Res     : out Load_Reply)
+   is
+      Cap_Ok : Boolean := False;
+      R      : Views.Cursor;
+   begin
+      Res := (others => <>);
+      if not Call_Ok or else Env.Result_Kind /= Wire.Object_Payload then
+         Set_Str (Res.Detail, "IPC call failed");
+         return;
+      end if;
+      Views.Capture (C.Snap, C.Load_Result_Bind, Env.Object_Result, Cap_Ok);
+      if not Cap_Ok then return; end if;
+      R := Views.Root (C.Snap);
+      Res.Ok           := True;
+      Res.Loaded       := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 1)).First /= 0;
+      Set_Str (Res.Name, Views.Text (C.Snap, Views.Field (C.Snap, R, 2)));
+      Res.Bytes        := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 3)).First);
+      Set_Str (Res.Arch, Views.Text (C.Snap, Views.Field (C.Snap, R, 4)));
+      Res.Layers       := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 5)).First);
+      Res.Dim          := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 6)).First);
+      Res.Vocab        := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 7)).First);
+      Set_Str (Res.Sha256, Views.Text (C.Snap, Views.Field (C.Snap, R, 8)));
+      Res.Pin_Verified := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 9)).First /= 0;
+      Res.Read_Only    := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 10)).First /= 0;
+      Res.Threads      := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 11)).First);
+      Res.Elapsed_Ms   := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 12)).First);
+      Set_Str (Res.Detail, Views.Text (C.Snap, Views.Field (C.Snap, R, 13)));
+   end Decode_Load_From;
+
+   procedure Finish_Pre_Load (C : in out Client_State; Call_Ok : Boolean; Res : out Load_Reply) is
+   begin
+      Decode_Load_From (C, Pre_Rep_Env, Call_Ok, Res);
+   end Finish_Pre_Load;
+
+   procedure Finish_Load_GGUF (C : in out Client_State; Call_Ok : Boolean; Res : out Load_Reply) is
+   begin
+      Decode_Load_From (C, Rep_Env, Call_Ok, Res);
+   end Finish_Load_GGUF;
+
+   procedure Finish_Bind (C : in out Client_State; Call_Ok : Boolean; Res : out Bind_Reply) is
+      Cap_Ok : Boolean := False;
+      R      : Views.Cursor;
+   begin
+      Res := (others => <>);
+      if not Call_Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then return; end if;
+      Views.Capture (C.Snap, C.Bind_Result_Bind, Rep_Env.Object_Result, Cap_Ok);
+      if not Cap_Ok then return; end if;
+      R := Views.Root (C.Snap);
+      Res.Ok        := True;
+      Res.Bound     := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 1)).First /= 0;
+      Res.Persisted := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 2)).First /= 0;
+      Set_Str (Res.Slot, Views.Text (C.Snap, Views.Field (C.Snap, R, 3)));
+      Set_Str (Res.Provider, Views.Text (C.Snap, Views.Field (C.Snap, R, 4)));
+      Res.Mode      := Decode_Mode (Views.Alternative (C.Snap, Views.Field (C.Snap, R, 5)));
+      Set_Str (Res.Detail, Views.Text (C.Snap, Views.Field (C.Snap, R, 6)));
+   end Finish_Bind;
+
+   procedure Finish_Probe_Policy
+     (C       : in out Client_State;
+      Call_Ok : Boolean;
+      Ok      : out Boolean;
+      Verdict : out Models.Policy.Admission_Verdict)
+   is
+      Cap_Ok : Boolean := False;
+      Alt    : CCL.Types.Component_Count;
+   begin
+      Ok := False;
+      Verdict := Models.Policy.Deny_Inactive_Provider;
+      if not Call_Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then return; end if;
+      Views.Capture (C.Snap, C.Admission_Bind, Rep_Env.Object_Result, Cap_Ok);
+      if not Cap_Ok then return; end if;
+      Alt := Views.Alternative (C.Snap, Views.Root (C.Snap));
+      if Alt in 1 .. Models.Policy.Admission_Verdict'Pos (Models.Policy.Admission_Verdict'Last) + 1 then
+         Verdict := Models.Policy.Admission_Verdict'Val (Alt - 1);
+         Ok := True;
+      end if;
+   end Finish_Probe_Policy;
+
+   procedure Finish_Classify_Email (C : in out Client_State; Call_Ok : Boolean; Res : out Spam_Reply) is
+      Cap_Ok : Boolean := False;
+      R      : Views.Cursor;
+   begin
+      Res := (others => <>);
+      if not Call_Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then
+         if Rep_Env.Text_Length > 0 then
+            Set_Str (Res.Detail, Rep_Env.Text_Result (1 .. Rep_Env.Text_Length));
+         else
+            Set_Str (Res.Detail, "classify failed");
+         end if;
+         return;
+      end if;
+      Views.Capture (C.Snap, C.Spam_Result_Bind, Rep_Env.Object_Result, Cap_Ok);
+      if not Cap_Ok then return; end if;
+      R := Views.Root (C.Snap);
+      Res.Ok          := True;
+      Res.Verdict     := (if Views.Alternative (C.Snap, Views.Field (C.Snap, R, 1)) = 1
+                          then Models.Probably_Spam else Models.Probably_Not_Spam);
+      Res.Confidence  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 2)).First);
+      Res.Mode        := Decode_Mode (Views.Alternative (C.Snap, Views.Field (C.Snap, R, 3)));
+      Set_Str (Res.Provider, Views.Text (C.Snap, Views.Field (C.Snap, R, 4)));
+      Set_Str (Res.Adapter, Views.Text (C.Snap, Views.Field (C.Snap, R, 5)));
+      Res.Rows_Scored := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 6)).First);
+      Res.Vocab_Size  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 7)).First);
+      Res.Elapsed_Ms  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 8)).First);
+      Res.Domain_Slot := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 9)).First);
+      Res.Zeroized    := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 10)).First /= 0;
+   end Finish_Classify_Email;
+
+   procedure Finish_Classify_Urgency (C : in out Client_State; Call_Ok : Boolean; Res : out Urgency_Reply) is
+      Cap_Ok : Boolean := False;
+      R      : Views.Cursor;
+      Alt    : CCL.Types.Component_Count;
+   begin
+      Res := (others => <>);
+      if not Call_Ok or else Rep_Env.Result_Kind /= Wire.Object_Payload then
+         if Rep_Env.Text_Length > 0 then
+            Set_Str (Res.Detail, Rep_Env.Text_Result (1 .. Rep_Env.Text_Length));
+         else
+            Set_Str (Res.Detail, "urgency failed");
+         end if;
+         return;
+      end if;
+      Views.Capture (C.Snap, C.Urgency_Result_Bind, Rep_Env.Object_Result, Cap_Ok);
+      if not Cap_Ok then return; end if;
+      R := Views.Root (C.Snap);
+      Alt := Views.Alternative (C.Snap, Views.Field (C.Snap, R, 1));
+      Res.Ok          := True;
+      Res.Urgency_Idx := (if Alt in 1 .. 3 then Positive (Alt) else 2);
+      Res.Confidence  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 2)).First);
+      Res.Mode        := Decode_Mode (Views.Alternative (C.Snap, Views.Field (C.Snap, R, 3)));
+      Set_Str (Res.Provider, Views.Text (C.Snap, Views.Field (C.Snap, R, 4)));
+      Set_Str (Res.Adapter, Views.Text (C.Snap, Views.Field (C.Snap, R, 5)));
+      Res.Rows_Scored := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 6)).First);
+      Res.Vocab_Size  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 7)).First);
+      Res.Elapsed_Ms  := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 8)).First);
+      Res.Domain_Slot := Natural (Views.Scalar (C.Snap, Views.Field (C.Snap, R, 9)).First);
+      Res.Zeroized    := Views.Scalar (C.Snap, Views.Field (C.Snap, R, 10)).First /= 0;
+   end Finish_Classify_Urgency;
+
+   procedure Finish_Text_Reply (C : in out Client_State; Call_Ok : Boolean; Res : out Text_Reply) is
+   begin
+      Res := (others => <>);
+      if Call_Ok and then Rep_Env.Result_Kind = Wire.Object_Payload then
+         Decode_Text_Reply (C, Res);
+      else
+         Set_Str (Res.Detail, "model request failed");
+      end if;
+   end Finish_Text_Reply;
 
 end Models_Client;
