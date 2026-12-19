@@ -58,9 +58,9 @@ package body Mail_CCL is
    begin
       return
         "(mail-events" &
-        " (unread " & Trim (Natural'Image (MM.Total_Unread (M))) & ")" &
-        " (quarantine " & Trim (Natural'Image (MM.Mailbox_Count (M, MM.Box_Quarantine))) & ")" &
-        " (contacts " & Trim (Natural'Image (M.Contact_Count)) & ")" &
+        " (unread " & Trim (MM.Email_Count'Image (MM.Total_Unread (M))) & ")" &
+        " (quarantine " & Trim (MM.Email_Count'Image (MM.Mailbox_Count (M, MM.Box_Quarantine))) & ")" &
+        " (contacts " & Trim (MM.Contact_Count_Type'Image (M.Contact_Count)) & ")" &
         " (alerts " & (if M.Alerts_Enabled then "true" else "false") & ")" &
         " (vault-aes256gcm " & (if M.Vault_Sealed then "sealed" else "unsealed") & ")" &
         " (may-launch none))";
@@ -96,14 +96,16 @@ package body Mail_CCL is
          begin
             App ("(inbox");
             for I in 1 .. M.Visible_Count loop
-               declare
-                  T : MM.Thread_Item renames M.Threads (M.Visible_IDs (I));
-               begin
-                  App (" (" & Trim (Natural'Image (T.ID)) & " """ &
-                       T.Parsed.From_Name (1 .. T.Parsed.From_Name_Len) & """ """ &
-                       T.Parsed.Subject (1 .. T.Parsed.Subject_Len) & """ " &
-                       CM.Verdict_Label (T.Parsed.Verdict) & ")");
-               end;
+               if M.Visible_IDs (I) in 1 .. M.Thread_Count then
+                  declare
+                     T : MM.Thread_Item renames M.Threads (M.Visible_IDs (I));
+                  begin
+                     App (" (" & Trim (MM.Email_Index'Image (T.ID)) & " """ &
+                          T.Parsed.From_Name (1 .. T.Parsed.From_Name_Len) & """ """ &
+                          T.Parsed.Subject (1 .. T.Parsed.Subject_Len) & """ " &
+                          CM.Verdict_Label (T.Parsed.Verdict) & ")");
+                  end;
+               end if;
             end loop;
             App (")");
             Put_Resp (Response, Resp_Len, Buf (1 .. Len));
@@ -114,7 +116,7 @@ package body Mail_CCL is
          MM.Set_Search (M, Trim (Req (Req'First + 12 .. Req'Last)));
          Changed := True;
          Put_Resp (Response, Resp_Len,
-                   "(ok matches " & Trim (Natural'Image (M.Visible_Count)) & ")");
+                   "(ok matches " & Trim (MM.Visible_Count_Type'Image (M.Visible_Count)) & ")");
          return;
 
       elsif Starts_With (Req, "mail.read ") then
@@ -123,17 +125,21 @@ package body Mail_CCL is
             OK  : Boolean := False;
          begin
             Parse_Nat (Trim (Req (Req'First + 10 .. Req'Last)), Idx, OK);
-            if OK and then Idx in 1 .. M.Thread_Count then
-               MM.Select_Thread (M, Idx);
-               Changed := True;
+            if OK and then Idx in 1 .. Natural (M.Thread_Count) then
                declare
-                  T : MM.Thread_Item renames M.Threads (Idx);
+                  E_Idx : constant MM.Email_Index := MM.Email_Index (Idx);
                begin
-                  Put_Resp (Response, Resp_Len,
-                            "(thread """ & T.Parsed.Subject (1 .. T.Parsed.Subject_Len) &
-                            """ verdict=""" & CM.Verdict_Label (T.Parsed.Verdict) &
-                            """ trackers-blocked=" & Trim (Natural'Image (T.Parsed.Blocked_Trackers)) &
-                            " links=" & Trim (Natural'Image (T.Parsed.Link_Count)) & ")");
+                  MM.Select_Thread (M, E_Idx);
+                  Changed := True;
+                  declare
+                     T : MM.Thread_Item renames M.Threads (E_Idx);
+                  begin
+                     Put_Resp (Response, Resp_Len,
+                               "(thread """ & T.Parsed.Subject (1 .. T.Parsed.Subject_Len) &
+                               """ verdict=""" & CM.Verdict_Label (T.Parsed.Verdict) &
+                               """ trackers-blocked=" & Trim (Natural'Image (T.Parsed.Blocked_Trackers)) &
+                               " links=" & Trim (Natural'Image (T.Parsed.Link_Count)) & ")");
+                  end;
                end;
             else
                Put_Resp (Response, Resp_Len, "(err invalid-thread)");
@@ -256,7 +262,7 @@ package body Mail_CCL is
                   Cat      : CM.Triage_Category := CM.Cat_Primary;
                begin
                   Parse_Nat (Trim (Args (Args'First .. P1 - 1)), Idx, OK_Idx);
-                  if not OK_Idx or else Idx not in 1 .. M.Thread_Count then
+                  if not OK_Idx or else Idx not in 1 .. Natural (M.Thread_Count) then
                      Put_Resp (Response, Resp_Len, "(err invalid-classify-args)");
                      return;
                   end if;
@@ -266,7 +272,7 @@ package body Mail_CCL is
                   elsif Cat_Name = "newsletter" then Cat := CM.Cat_Newsletter;
                   elsif Cat_Name = "phish" then Cat := CM.Cat_Phishing_Risk;
                   end if;
-                  MM.Apply_Local_Classification (M, Idx, Cat, Note);
+                  MM.Apply_Local_Classification (M, MM.Email_Index (Idx), Cat, Note);
                   Changed := True;
                   Put_Resp (Response, Resp_Len, "(ok classified " & CM.Category_Label (Cat) & ")");
                end;

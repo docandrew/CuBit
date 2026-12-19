@@ -138,8 +138,46 @@ package body CuBit.Mail is
    end Hex_Val;
 
    ---------------------------------------------------------------------------
-   --  RFC 2045 Base64 & Quoted-Printable decoders
+   --  RFC 2045 Base64 & Quoted-Printable codecs
    ---------------------------------------------------------------------------
+   procedure Encode_Base64
+     (Input   : String;
+      Output  : out String;
+      Out_Len : out Natural)
+   is
+      Alphabet : constant String (1 .. 64) :=
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      I : Natural := Input'First;
+   begin
+      Output := [others => ' '];
+      Out_Len := 0;
+      while I <= Input'Last loop
+         declare
+            Rem_N : constant Natural := Input'Last - I + 1;
+            B0    : constant Unsigned_32 := Unsigned_32 (Character'Pos (Input (I)));
+            B1    : constant Unsigned_32 :=
+              (if Rem_N >= 2 then Unsigned_32 (Character'Pos (Input (I + 1))) else 0);
+            B2    : constant Unsigned_32 :=
+              (if Rem_N >= 3 then Unsigned_32 (Character'Pos (Input (I + 2))) else 0);
+            T     : constant Unsigned_32 := Shift_Left (B0, 16) or Shift_Left (B1, 8) or B2;
+         begin
+            Append_Char (Output, Out_Len, Alphabet (Natural (Shift_Right (T, 18) and 16#3F#) + 1));
+            Append_Char (Output, Out_Len, Alphabet (Natural (Shift_Right (T, 12) and 16#3F#) + 1));
+            if Rem_N >= 2 then
+               Append_Char (Output, Out_Len, Alphabet (Natural (Shift_Right (T, 6) and 16#3F#) + 1));
+            else
+               Append_Char (Output, Out_Len, '=');
+            end if;
+            if Rem_N >= 3 then
+               Append_Char (Output, Out_Len, Alphabet (Natural (T and 16#3F#) + 1));
+            else
+               Append_Char (Output, Out_Len, '=');
+            end if;
+         end;
+         I := I + 3;
+      end loop;
+   end Encode_Base64;
+
    procedure Decode_Base64
      (Input   : String;
       Output  : out String;
@@ -1197,6 +1235,23 @@ package body CuBit.Mail is
    ---------------------------------------------------------------------------
    --  IMAP4rev1 / SMTP / JMAP Wire Codec Helpers (for SPARKTLS / tls.svc)
    ---------------------------------------------------------------------------
+   function Quote_IMAP_String (Value : String) return String is
+      Buf : String (1 .. Value'Length * 2 + 2) := [others => ' '];
+      Len : Natural := 0;
+   begin
+      Append_Char (Buf, Len, '"');
+      for C of Value loop
+         if C not in ASCII.CR | ASCII.LF | ASCII.NUL then
+            if C = '"' or else C = '\' then
+               Append_Char (Buf, Len, '\');
+            end if;
+            Append_Char (Buf, Len, C);
+         end if;
+      end loop;
+      Append_Char (Buf, Len, '"');
+      return Buf (1 .. Len);
+   end Quote_IMAP_String;
+
    function Format_IMAP_Command (Tag, Verb, Args : String) return String is
      (if Args'Length > 0
       then Tag & " " & Verb & " " & Args & ASCII.CR & ASCII.LF
@@ -1228,6 +1283,305 @@ package body CuBit.Mail is
 
    function Parse_IMAP_Tagged_OK (Line, Tag : String) return Boolean is
      (Starts_With_CI (Trim (Line), Tag & " OK"));
+
+   function Parse_IMAP_Tagged_Done (Line, Tag : String) return Boolean is
+      T : constant String := Trim (Line);
+   begin
+      return Starts_With_CI (T, Tag & " OK")
+        or else Starts_With_CI (T, Tag & " NO")
+        or else Starts_With_CI (T, Tag & " BAD");
+   end Parse_IMAP_Tagged_Done;
+
+   function Parse_IMAP_Exists (Response : String) return Natural is
+      Pos : Natural := Response'First;
+   begin
+      while Pos <= Response'Last loop
+         declare
+            EOL : Natural := Pos;
+         begin
+            while EOL <= Response'Last and then Response (EOL) /= ASCII.LF loop
+               EOL := EOL + 1;
+            end loop;
+            declare
+               Line : constant String := Trim (Response (Pos .. EOL - 1));
+            begin
+               if Starts_With_CI (Line, "* ") and then Contains_CI (Line, " EXISTS") then
+                  declare
+                     I   : Natural := Line'First + 2;
+                     Val : Natural := 0;
+                  begin
+                     while I <= Line'Last and then Line (I) = ' ' loop
+                        I := I + 1;
+                     end loop;
+                     while I <= Line'Last and then Line (I) in '0' .. '9' loop
+                        if Val < 100_000_000 then
+                           Val := Val * 10 + (Character'Pos (Line (I)) - Character'Pos ('0'));
+                        end if;
+                        I := I + 1;
+                     end loop;
+                     if Val > 0 then
+                        return Val;
+                     end if;
+                  end;
+               end if;
+            end;
+            exit when EOL >= Response'Last;
+            Pos := EOL + 1;
+         end;
+      end loop;
+      return 0;
+   end Parse_IMAP_Exists;
+
+   procedure Parse_IMAP_Search_UIDs
+     (Response : String;
+      UIDs     : out UID_Array;
+      Count    : out Natural)
+   is
+      Pos : Natural := Response'First;
+   begin
+      UIDs := [others => 1];
+      Count := 0;
+      while Pos <= Response'Last loop
+         declare
+            EOL : Natural := Pos;
+         begin
+            while EOL <= Response'Last and then Response (EOL) /= ASCII.LF loop
+               EOL := EOL + 1;
+            end loop;
+            declare
+               Line : constant String := Trim (Response (Pos .. EOL - 1));
+            begin
+               if Starts_With_CI (Line, "* SEARCH") then
+                  declare
+                     I   : Natural := Line'First + 8;
+                     Val : Natural;
+                  begin
+                     while I <= Line'Last and then Count < Max_Search_UIDs loop
+                        while I <= Line'Last and then Line (I) not in '0' .. '9' loop
+                           I := I + 1;
+                        end loop;
+                        exit when I > Line'Last;
+                        Val := 0;
+                        while I <= Line'Last and then Line (I) in '0' .. '9' loop
+                           if Val < 100_000_000 then
+                              Val := Val * 10 + (Character'Pos (Line (I)) - Character'Pos ('0'));
+                           end if;
+                           I := I + 1;
+                        end loop;
+                        if Val > 0 then
+                           Count := Count + 1;
+                           UIDs (Count) := Val;
+                        end if;
+                     end loop;
+                  end;
+               end if;
+            end;
+            exit when EOL >= Response'Last;
+            Pos := EOL + 1;
+         end;
+      end loop;
+   end Parse_IMAP_Search_UIDs;
+
+   procedure Parse_IMAP_Fetch_Response
+     (Response  : String;
+      UID       : out Natural;
+      Seen      : out Boolean;
+      Raw_Start : out Natural;
+      Raw_Last  : out Natural;
+      Found     : out Boolean)
+   is
+      Fetch_Pos : constant Natural := Find_CI (Response, "FETCH (", Response'First);
+      Brace_L   : Natural := 0;
+      Brace_R   : Natural := 0;
+      Lit_Len   : Natural := 0;
+      UID_Pos   : Natural := 0;
+      Fl_Pos    : Natural := 0;
+   begin
+      UID := 0;
+      Seen := False;
+      Raw_Start := 0;
+      Raw_Last := 0;
+      Found := False;
+      if Fetch_Pos = 0 then
+         return;
+      end if;
+
+      --  Locate literal size "{NNN}\r\n"
+      for I in Fetch_Pos .. Response'Last loop
+         if Response (I) = '{' then
+            Brace_L := I;
+         elsif Response (I) = '}' and then Brace_L > 0 then
+            Brace_R := I;
+            exit;
+         elsif Response (I) = ASCII.LF then
+            exit;
+         end if;
+      end loop;
+      if Brace_L = 0 or else Brace_R <= Brace_L + 1 then
+         return;
+      end if;
+
+      --  Parse literal byte length
+      for I in Brace_L + 1 .. Brace_R - 1 loop
+         if Response (I) not in '0' .. '9' then
+            return;
+         end if;
+         if Lit_Len < 1_000_000 then
+            Lit_Len := Lit_Len * 10 + (Character'Pos (Response (I)) - Character'Pos ('0'));
+         end if;
+      end loop;
+
+      --  Parse UID & FLAGS in the header before '{'
+      declare
+         Hdr : constant String := Response (Fetch_Pos .. Brace_L - 1);
+      begin
+         UID_Pos := Find_CI (Hdr, "UID ", Hdr'First);
+         if UID_Pos > 0 then
+            declare
+               K : Natural := UID_Pos + 4;
+               V : Natural := 0;
+            begin
+               while K <= Hdr'Last and then Hdr (K) = ' ' loop
+                  K := K + 1;
+               end loop;
+               while K <= Hdr'Last and then Hdr (K) in '0' .. '9' loop
+                  if V < 100_000_000 then
+                     V := V * 10 + (Character'Pos (Hdr (K)) - Character'Pos ('0'));
+                  end if;
+                  K := K + 1;
+               end loop;
+               UID := V;
+            end;
+         end if;
+         Fl_Pos := Find_CI (Hdr, "FLAGS (", Hdr'First);
+         if Fl_Pos > 0 then
+            declare
+               Close_P : Natural := Fl_Pos + 7;
+            begin
+               while Close_P <= Hdr'Last and then Hdr (Close_P) /= ')' loop
+                  Close_P := Close_P + 1;
+               end loop;
+               if Close_P <= Hdr'Last then
+                  Seen := Contains_CI (Hdr (Fl_Pos + 7 .. Close_P - 1), "\Seen");
+               end if;
+            end;
+         end if;
+      end;
+
+      declare
+         Data_First : Natural := Brace_R + 1;
+      begin
+         if Data_First <= Response'Last and then Response (Data_First) = ASCII.CR then
+            Data_First := Data_First + 1;
+         end if;
+         if Data_First <= Response'Last and then Response (Data_First) = ASCII.LF then
+            Data_First := Data_First + 1;
+         end if;
+         if Data_First <= Response'Last and then Lit_Len > 0 then
+            Raw_Start := Data_First;
+            Raw_Last := Natural'Min (Response'Last, Data_First + Lit_Len - 1);
+            Found := Raw_Last >= Raw_Start;
+         end if;
+      end;
+   end Parse_IMAP_Fetch_Response;
+
+   procedure Format_SMTP_Auth_Plain
+     (Username : String;
+      Password : String;
+      Output   : out String;
+      Out_Len  : out Natural)
+   is
+      Raw_Auth : constant String := ASCII.NUL & Username & ASCII.NUL & Password;
+      B64_Buf  : String (1 .. ((Raw_Auth'Length + 2) / 3) * 4 + 4) := [others => ' '];
+      B64_Len  : Natural := 0;
+   begin
+      Output := [others => ' '];
+      Out_Len := 0;
+      Encode_Base64 (Raw_Auth, B64_Buf, B64_Len);
+      Append_Text (Output, Out_Len, "AUTH PLAIN ");
+      Append_Text (Output, Out_Len, B64_Buf (1 .. B64_Len));
+      Append_Text (Output, Out_Len, ASCII.CR & ASCII.LF);
+   end Format_SMTP_Auth_Plain;
+
+   procedure Format_RFC5322_Outgoing
+     (From_Name : String;
+      From_Addr : String;
+      To_Addr   : String;
+      Subject   : String;
+      Body_Text : String;
+      Output    : out String;
+      Out_Len   : out Natural)
+   is
+      CRLF       : constant String := ASCII.CR & ASCII.LF;
+      Clean_From : constant String := Trim (From_Addr);
+      Clean_Name : constant String := Trim (From_Name);
+      Clean_To   : constant String := Trim (To_Addr);
+      Clean_Subj : constant String := Trim (Subject);
+      At_Line_Start : Boolean := True;
+      I : Natural := Body_Text'First;
+   begin
+      Output := [others => ' '];
+      Out_Len := 0;
+      if Clean_Name'Length > 0 then
+         Append_Text (Output, Out_Len, "From: " & Clean_Name & " <" & Clean_From & ">" & CRLF);
+      else
+         Append_Text (Output, Out_Len, "From: " & Clean_From & CRLF);
+      end if;
+      Append_Text (Output, Out_Len, "To: " & Clean_To & CRLF);
+      Append_Text (Output, Out_Len, "Subject: " & Clean_Subj & CRLF);
+      Append_Text (Output, Out_Len, "MIME-Version: 1.0" & CRLF);
+      Append_Text (Output, Out_Len, "Content-Type: text/plain; charset=utf-8" & CRLF);
+      Append_Text (Output, Out_Len, "User-Agent: CuBit-Mail/1.0" & CRLF);
+      Append_Text (Output, Out_Len, CRLF);
+
+      --  Normalize line endings to CRLF and RFC 5321 dot-stuff leading '.'
+      while I <= Body_Text'Last loop
+         if Body_Text (I) = ASCII.CR then
+            if I < Body_Text'Last and then Body_Text (I + 1) = ASCII.LF then
+               I := I + 1;
+            end if;
+            Append_Text (Output, Out_Len, CRLF);
+            At_Line_Start := True;
+         elsif Body_Text (I) = ASCII.LF then
+            Append_Text (Output, Out_Len, CRLF);
+            At_Line_Start := True;
+         else
+            if At_Line_Start and then Body_Text (I) = '.' then
+               Append_Char (Output, Out_Len, '.');
+            end if;
+            Append_Char (Output, Out_Len, Body_Text (I));
+            At_Line_Start := False;
+         end if;
+         I := I + 1;
+      end loop;
+      if not At_Line_Start or else Body_Text'Length = 0 then
+         Append_Text (Output, Out_Len, CRLF);
+      end if;
+   end Format_RFC5322_Outgoing;
+
+   function SMTP_Reply_Code (Line : String) return Natural is
+      T : constant String := Trim (Line);
+   begin
+      if T'Length >= 3
+        and then T (T'First) in '0' .. '9'
+        and then T (T'First + 1) in '0' .. '9'
+        and then T (T'First + 2) in '0' .. '9'
+      then
+         return (Character'Pos (T (T'First)) - Character'Pos ('0')) * 100
+              + (Character'Pos (T (T'First + 1)) - Character'Pos ('0')) * 10
+              + (Character'Pos (T (T'First + 2)) - Character'Pos ('0'));
+      end if;
+      return 0;
+   end SMTP_Reply_Code;
+
+   function SMTP_Reply_Is_Final (Line : String) return Boolean is
+      T : constant String := Trim (Line);
+   begin
+      if SMTP_Reply_Code (T) = 0 then
+         return False;
+      end if;
+      return T'Length = 3 or else T (T'First + 3) /= '-';
+   end SMTP_Reply_Is_Final;
 
    ---------------------------------------------------------------------------
    --  FIPS 140-3 Approved AES-256-GCM Local Mail Vault (SPARKTLSCrypto)

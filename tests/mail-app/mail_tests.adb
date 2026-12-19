@@ -17,6 +17,8 @@ with CuBit.Keys;
 with CuBit.Mail;
 with CuBit.UI;
 with CuBit.UI.Controls;
+with CuBit.UI.Icons;
+with CuBit.UI.Menus;
 with CuBit.UI.State;
 with Mail_CCL;
 with Mail_Model;
@@ -28,7 +30,10 @@ procedure Mail_Tests is
    package MV renames Mail_View;
    package UI renames CuBit.UI;
    use type CM.Security_Verdict, CM.Link_Risk, CM.Triage_Category, CM.Octet_Array;
-   use type MM.Mailbox_Kind, MM.View_Mode, MV.Host_Action, MV.Focus_Field;
+   use type MM.Mailbox_Kind, MM.View_Mode, MM.Email_Count, MM.Visible_Count_Type,
+            MM.Account_Count_Type, MM.Contact_Count_Type, MM.Link_Count_Type,
+            MM.Port_Number, MM.IMAP_UID,
+            MV.Host_Action, MV.Focus_Field, MV.Modal_Kind;
 
    Passed : Natural := 0;
    Failed : Natural := 0;
@@ -109,17 +114,59 @@ procedure Mail_Tests is
 begin
    Put_Line ("=== CuBit Mail & Contacts (mail.app, APP-010.16) Hosted Tests ===");
 
-   --  1. Base64 & Quoted-Printable codecs
+   --  1. Base64 & Quoted-Printable codecs + IMAP/SMTP wire framing
    declare
       Out_B64 : String (1 .. 64);
       B_Len   : Natural;
+      Enc_B64 : String (1 .. 64);
+      E_Len   : Natural;
       Out_QP  : String (1 .. 64);
       Q_Len   : Natural;
+      Auth_S  : String (1 .. 128);
+      A_Len   : Natural;
+      Out_Msg : String (1 .. 512);
+      M_Len   : Natural;
+      UIDs    : CM.UID_Array;
+      UCnt    : Natural;
+      F_UID   : Natural;
+      F_Seen  : Boolean;
+      R1, R2  : Natural;
+      F_Found : Boolean;
+      CRLF    : constant String := ASCII.CR & ASCII.LF;
    begin
       CM.Decode_Base64 ("Q3VCaXQgTWFpbA==", Out_B64, B_Len);
       Assert (Out_B64 (1 .. B_Len) = "CuBit Mail", "RFC 2045 Base64 decode verified");
+      CM.Encode_Base64 ("CuBit Mail", Enc_B64, E_Len);
+      Assert (Enc_B64 (1 .. E_Len) = "Q3VCaXQgTWFpbA==", "RFC 2045 Base64 encode round-trip verified");
       CM.Decode_Quoted_Printable ("Hello=20CuBit=21=" & ASCII.LF & "OK", Out_QP, Q_Len);
       Assert (Out_QP (1 .. Q_Len) = "Hello CuBit!OK", "RFC 2045 Quoted-Printable decode verified");
+
+      CM.Format_SMTP_Auth_Plain ("u", "p", Auth_S, A_Len);
+      Assert (Auth_S (1 .. A_Len) = "AUTH PLAIN AHUAcA==" & CRLF,
+              "SMTP AUTH PLAIN RFC 4616 Base64 wire frame verified");
+      Assert (CM.Quote_IMAP_String ("a""b\c" & ASCII.CR & ASCII.LF) = """a\""b\\c""",
+              "IMAP quoted-string escapes quotes/backslashes and strips CRLF injection");
+      CM.Format_RFC5322_Outgoing ("Doc", "doc@test.local", "maya@test.local", "Subj", "Hi" & ASCII.LF & ".dot", Out_Msg, M_Len);
+      Assert (M_Len > 40 and then Out_Msg (M_Len - 6 .. M_Len) = "..dot" & CRLF,
+              "RFC 5321 outgoing formatter normalizes CRLF and dot-stuffs leading '.'");
+      Assert (CM.SMTP_Reply_Code ("250-AUTH PLAIN") = 250 and then not CM.SMTP_Reply_Is_Final ("250-AUTH PLAIN")
+              and then CM.SMTP_Reply_Is_Final ("250 OK"),
+              "SMTP multiline vs final reply parser verified");
+
+      CM.Parse_IMAP_Search_UIDs ("* SEARCH 101 102 105" & CRLF & "A003 OK SEARCH completed" & CRLF, UIDs, UCnt);
+      Assert (UCnt = 3 and then UIDs (1) = 101 and then UIDs (3) = 105,
+              "IMAP UID SEARCH response parser extracts UIDs cleanly");
+      declare
+         Sample_Fetch : constant String :=
+           "* 1 FETCH (UID 101 FLAGS (\Seen) BODY[] {20}" & CRLF &
+           "Subject: Hello" & CRLF & CRLF & "Hi)" & CRLF &
+           "A004 OK UID FETCH completed" & CRLF;
+      begin
+         CM.Parse_IMAP_Fetch_Response (Sample_Fetch, F_UID, F_Seen, R1, R2, F_Found);
+         Assert (F_Found and then F_UID = 101 and then F_Seen
+                 and then Sample_Fetch (R1 .. R2) = "Subject: Hello" & CRLF & CRLF & "Hi",
+                 "IMAP UID FETCH literal parser extracts UID, \\Seen flag, and exact RFC 5322 slice");
+      end;
    end;
 
    --  2. Phishing & homograph link analyzer
@@ -275,20 +322,27 @@ begin
            "Hostile phishing email caught: <script> stripped, mismatch + Punycode links flagged");
 
    --  7. Render Alloy fixture screenshots BEFORE mutating state!
+   MM.Select_Thread (V.Model, 1);
+   Render_Shot (V, "build/mail-inbox.ppm", "normal inbox message");
 
-   --  Select hostile phishing thread (#2) for Phishing Guard screenshot
+   --  Switch to Details tab to verify structured auth + raw source view
+   V.Model.Show_Source := True;
+   Render_Shot (V, "build/mail-details.ppm", "message details & auth tab");
+   V.Model.Show_Source := False;
+
+   --  Select hostile phishing thread (#2) for Phishing Guard / Embedded Links table screenshot
    MM.Select_Thread (V.Model, 2);
-   Render_Shot (V, "build/mail-phishing-guard.ppm");
+   Render_Shot (V, "build/mail-phishing-guard.ppm", "phishing links table");
 
    --  Switch to Contacts vCard directory for Contacts screenshot
    V.Model.Active_Mode := MM.Mode_Contacts;
-   Render_Shot (V, "build/mail-contacts.ppm");
+   Render_Shot (V, "build/mail-contacts.ppm", "contacts directory");
    V.Model.Active_Mode := MM.Mode_Mail;
    MM.Select_Thread (V.Model, 1);
 
    --  8. Desktop Notification gating (fires for normal mail, NEVER for Phishing or Alerts: Off)
    declare
-      Idx   : Natural;
+      Idx   : MM.Email_Count;
       Alert : MM.Pending_Alert;
       CRLF  : constant String := ASCII.CR & ASCII.LF;
    begin
@@ -359,6 +413,196 @@ begin
    Mail_CCL.Dispatch (V.Model, "mail.search from:Maya", Resp, RLen, Chg);
    Assert (V.Model.Visible_Count = 1, "RPC mail.search from:Maya filters threads instantaneously");
    Mail_CCL.Dispatch (V.Model, "mail.search ", Resp, RLen, Chg);
+
+   --  9b. Account Setup modal, no-plaintext-password config, multi-line compose,
+   --      Contacts CRUD, UID deduplication, and encrypted AES-256-GCM cache blob
+   declare
+      M_Fresh  : MM.App_State;
+      M_Reload : MM.App_State;
+      Slot     : MM.Account_Count_Type := MM.No_Account;
+      OK       : Boolean := False;
+      Added_N  : Boolean := False;
+      Cfg_Buf  : String (1 .. 1024);
+      Cfg_Len  : Natural := 0;
+      Blob     : CM.Octet_Array (1 .. 16_384);
+      Blob_Len : Natural := 0;
+      Key      : constant CM.Vault_Key := MM.Derive_Zone_Vault_Key ("unit-test-seed");
+      Nonce    : constant CM.Vault_Nonce := MM.Make_Nonce (123456, 7);
+      Out_Q    : MM.Pending_Send_Item;
+      Sent_OK  : Boolean := False;
+      Hand     : Boolean := False;
+      Act      : MV.Host_Action := MV.Action_None;
+   begin
+      MM.Initialize (M_Fresh, Seed_Demo => False);
+      MM.Add_Or_Update_Account
+        (M => M_Fresh, Edit_Idx => 0, Display_Name => "Doc", Address => "doc@cubit-test.local",
+         Username => "doc@cubit-test.local", IMAP_Host => "mail-test.cubit.internal", IMAP_Port => 1993,
+         SMTP_Host => "mail-test.cubit.internal", SMTP_Port => 1465,
+         Password => "super-secret-app-pw", Slot_Out => Slot, OK => OK);
+      Assert (OK and then Slot = 1 and then M_Fresh.Account_Count = 1,
+              "Add_Or_Update_Account creates real IMAPS/SMTPS account");
+
+      MM.Format_Accounts_Config (M_Fresh, Cfg_Buf, Cfg_Len);
+      Assert (Cfg_Len > 30 and then Cfg_Buf (1 .. Cfg_Len)'Length > 0,
+              "Accounts config serializes non-secret fields");
+      declare
+         Has_Pass : Boolean := False;
+         Needle   : constant String := "super-secret-app-pw";
+      begin
+         for I in 1 .. Cfg_Len - Needle'Length + 1 loop
+            if Cfg_Buf (I .. I + Needle'Length - 1) = Needle then
+               Has_Pass := True;
+            end if;
+         end loop;
+         Assert (not Has_Pass, "accounts.cfg NEVER writes plaintext passwords to disk");
+      end;
+
+      MM.Initialize (M_Reload, Seed_Demo => False);
+      MM.Parse_Accounts_Config (M_Reload, Cfg_Buf (1 .. Cfg_Len));
+      Assert (M_Reload.Account_Count = 1 and then M_Reload.Accounts (1).IMAP_Port = 1993
+              and then M_Reload.Accounts (1).SMTP_Port = 1465,
+              "Parse_Accounts_Config round-trips account host/port metadata");
+
+      --  UID deduplication + AES-256-GCM encrypted cache blob round-trip + tamper reject
+      MM.Ingest_Synced_Message
+        (M_Fresh, 1, MM.Box_Inbox, 101, True,
+         "From: Maya <maya@cubit-test.local>" & ASCII.CR & ASCII.LF &
+         "Subject: Synced 1" & ASCII.CR & ASCII.LF & ASCII.CR & ASCII.LF & "Body 1",
+         Added_N);
+      Assert (Added_N and then M_Fresh.Thread_Count = 1, "Ingest_Synced_Message adds new UID 101");
+      MM.Ingest_Synced_Message
+        (M_Fresh, 1, MM.Box_Inbox, 101, False,
+         "From: Maya <maya@cubit-test.local>" & ASCII.CR & ASCII.LF &
+         "Subject: Synced 1" & ASCII.CR & ASCII.LF & ASCII.CR & ASCII.LF & "Body 1",
+         Added_N);
+      Assert (not Added_N and then M_Fresh.Thread_Count = 1 and then not M_Fresh.Threads (1).Unread,
+              "Ingest_Synced_Message deduplicates UID 101 and updates Unread flag");
+
+      MM.Seal_Cache_Blob (M_Fresh, Key, Nonce, Blob, Blob_Len, OK);
+      Assert (OK and then Blob_Len > 40, "Seal_Cache_Blob encrypts mail cache with AES-256-GCM");
+      MM.Open_Cache_Blob (M_Reload, Key, Blob (1 .. Blob_Len), OK);
+      Assert (OK and then M_Reload.Thread_Count = 1 and then M_Reload.Threads (1).Server_UID = 101,
+              "Open_Cache_Blob decrypts and restores cached threads & Server_UID");
+      Blob (Blob_Len - 2) := Blob (Blob_Len - 2) xor 16#55#;
+      MM.Open_Cache_Blob (M_Reload, Key, Blob (1 .. Blob_Len), OK);
+      Assert (not OK, "Open_Cache_Blob rejects tampered cache blob fail-closed");
+
+      --  Live SMTP outbound queue
+      MM.Send_Composed (M_Fresh, "maya@cubit-test.local", "Hello", "Line 1" & ASCII.LF & "Line 2", Sent_OK);
+      MM.Consume_Pending_Send (M_Fresh, Out_Q);
+      Assert (Sent_OK and then Out_Q.Ready and then Out_Q.To_Addr (1 .. Out_Q.To_Len) = "maya@cubit-test.local",
+              "Send_Composed queues live SMTPS delivery when account credentials are present");
+
+      --  Trash vs Quarantine separation + CVIF icon pack loading verification
+      Assert (UI.Icons.Is_Loaded (V.Ico_Compose) and then UI.Icons.Is_Loaded (V.Ico_Reply)
+              and then UI.Icons.Is_Loaded (V.Ico_Reply_All) and then UI.Icons.Is_Loaded (V.Ico_Forward)
+              and then UI.Icons.Is_Loaded (V.Ico_Archive) and then UI.Icons.Is_Loaded (V.Ico_Delete)
+              and then UI.Icons.Is_Loaded (V.Ico_Alerts) and then UI.Icons.Is_Loaded (V.Ico_Alerts_Off)
+              and then UI.Icons.Is_Loaded (V.Ico_Contacts) and then UI.Icons.Is_Loaded (V.Ico_Sync),
+              "All 10 full-color Mail CVIF pack icons loaded cleanly");
+      declare
+         Before_Q : constant MM.Email_Count := MM.Mailbox_Count (M_Fresh, MM.Box_Quarantine);
+         Before_N : constant MM.Email_Count := M_Fresh.Thread_Count;
+      begin
+         MM.Select_Mailbox (M_Fresh, MM.Box_Inbox);
+         MM.Delete_Selected (M_Fresh);
+         Assert (MM.Mailbox_Count (M_Fresh, MM.Box_Trash) = 1
+                 and then MM.Mailbox_Count (M_Fresh, MM.Box_Quarantine) = Before_Q,
+                 "Delete moves message to Trash (never Quarantine)");
+         MM.Select_Mailbox (M_Fresh, MM.Box_Trash);
+         MM.Delete_Selected (M_Fresh);
+         Assert (MM.Mailbox_Count (M_Fresh, MM.Box_Trash) = 0
+                 and then M_Fresh.Thread_Count = Before_N - 1,
+                 "Deleting a message already in Trash removes it permanently");
+      end;
+
+      --  Contacts CRUD
+      MM.Add_Contact (M_Fresh, "Grace Hopper", "grace@navy.example", "USN", "COBOL", True, Added_N);
+      Assert (Added_N and then M_Fresh.Contact_Count = 1 and then M_Fresh.Contacts (1).Is_VIP,
+              "Contacts CRUD adds VIP contact");
+      MM.Delete_Selected_Contact (M_Fresh);
+      Assert (M_Fresh.Contact_Count = 0, "Contacts CRUD deletes selected contact");
+
+      --  Short_Date RFC 5322 normalization (prevents thread-list sender/date collision)
+      Assert (MM.Short_Date ("Sat, 14 Nov 2026 15:04:36 +0000 (UTC)") = "14 Nov",
+              "Short_Date compresses RFC 5322 timestamps to compact '14 Nov'");
+      Assert (MM.Short_Date ("2:14 PM") = "2:14 PM",
+              "Short_Date preserves already-compact time strings");
+
+      --  Click first thread row (ID 300), first account row (ID 220), first contact (ID 400),
+      --  and Embedded Links spreadsheet rows (ID 540 / 541)
+      --  Regression for Positive(0)+1 Constraint_Error in Handle_Pointer!
+      declare
+         Ctrls_P : UI.Controls.Control_Map;
+         P_Hand  : Boolean := False;
+         P_Act   : MV.Host_Action := MV.Action_None;
+      begin
+         MV.Handle_Pointer (V, Ctrls_P, 300, UI.Controls.Pointer_Press, 300, 120, P_Hand, P_Act);
+         Assert (P_Hand and then V.Model.Selected_Thread > 0,
+                 "Clicking first thread row (ID 300) selects cleanly without Constraint_Error");
+         MM.Select_Thread (V.Model, 2);
+         MV.Handle_Pointer (V, Ctrls_P, 540, UI.Controls.Pointer_Press, 600, 600, P_Hand, P_Act);
+         Assert (P_Hand and then V.Model.Selected_Link = 1,
+                 "Clicking first link row (ID 540) selects link 1 cleanly");
+         MV.Handle_Pointer (V, Ctrls_P, 541, UI.Controls.Pointer_Press, 600, 622, P_Hand, P_Act);
+         Assert (P_Hand and then V.Model.Selected_Link = 2,
+                 "Clicking second link row (ID 541) selects link 2 cleanly");
+         V.Model.Show_Source := False;
+         MV.Handle_Pointer (V, Ctrls_P, 503, UI.Controls.Pointer_Press, 800, 120, P_Hand, P_Act);
+         Assert (P_Hand and then V.Model.Show_Source,
+                 "Clicking SPF + DKIM Verified switches to Details tab");
+         V.Model.Show_Source := False;
+
+         --  Menubar hover-off regression: moving off "View" (ID 702) clears Hot_Title & repaints
+         MV.Handle_Pointer (V, Ctrls_P, 702, UI.Controls.Pointer_Move, 140, 10, P_Hand, P_Act);
+         Assert (UI.Menus.Hot_Title (V.Menu_State) = 3,
+                 "Hovering View menu title highlights Hot_Title = 3");
+         MV.Handle_Pointer (V, Ctrls_P, UI.Controls.NO_CONTROL, UI.Controls.Pointer_Move, 300, 200, P_Hand, P_Act);
+         Assert (P_Hand and then UI.Menus.Hot_Title (V.Menu_State) = 0,
+                 "Moving pointer off View menu title clears Hot_Title to 0 and triggers repaint");
+         MV.Handle_Pointer (V, Ctrls_P, 400, UI.Controls.Pointer_Press, 300, 120, P_Hand, P_Act);
+         Assert (P_Hand and then V.Model.Selected_Contact = 1,
+                 "Clicking first contact row (ID 400) selects cleanly without Constraint_Error");
+         MV.Handle_Pointer (V, Ctrls_P, 220, UI.Controls.Pointer_Press, 100, 300, P_Hand, P_Act);
+         Assert (P_Hand and then V.Active_Modal = MV.Modal_Account,
+                 "Clicking first account row (ID 220) opens Account modal cleanly");
+         MV.Handle_Key (V, CuBit.Keys.Escape, CuBit.Keys.No_Modifiers, P_Hand, P_Act);
+      end;
+
+      --  Reply / Reply All / Forward compose prefill verification
+      MM.Select_Thread (V.Model, 1);
+      MV.Open_Reply_Compose (V, Reply_All => True);
+      Assert (V.Model.Active_Mode = MM.Mode_Compose
+              and then MV.Field_Edits.Content (V.Comp_Subj) = "Re: Q4 Architecture Review & Invite"
+              and then MV.Field_Edits.Content (V.Comp_To_Edit) = "maya@cubit-os.com",
+              "Reply All pre-fills Re: subject and excludes active account self-address");
+      MV.Open_Forward_Compose (V);
+      Assert (V.Model.Active_Mode = MM.Mode_Compose
+              and then MV.Field_Edits.Content (V.Comp_To_Edit) = ""
+              and then MV.Field_Edits.Content (V.Comp_Subj) = "Fwd: Q4 Architecture Review & Invite"
+              and then V.Focus = MV.Focus_Compose_To,
+              "Forward opens Compose with Fwd: subject, forwarded body, and focus on To:");
+      V.Model.Active_Mode := MM.Mode_Mail;
+      V.Focus := MV.Focus_None;
+
+      --  UI Account Setup modal + multi-line compose Enter newline check
+      MV.Open_Account_Modal (V, MM.No_Account);
+      Render_Shot (V, "build/mail-account-modal.ppm", "account setup modal");
+      MV.Handle_Key (V, CuBit.Keys.Escape, CuBit.Keys.No_Modifiers, Hand, Act);
+      Assert (V.Active_Modal = MV.Modal_None, "Escape closes Account Setup modal cleanly");
+
+      V.Model.Active_Mode := MM.Mode_Compose;
+      V.Focus := MV.Focus_Compose_Body;
+      V.Comp_Body_Len := 0;
+      V.Comp_Body_Cursor := 0;
+      MV.Handle_Text (V, 'A', Hand);
+      MV.Handle_Key (V, CuBit.Keys.Enter, CuBit.Keys.No_Modifiers, Hand, Act);
+      MV.Handle_Text (V, 'B', Hand);
+      Assert (V.Comp_Body_Buf (1 .. V.Comp_Body_Len) = "A" & ASCII.LF & "B",
+              "Multi-line Compose body accepts Enter newline and text cleanly");
+      V.Model.Active_Mode := MM.Mode_Mail;
+      V.Focus := MV.Focus_None;
+   end;
 
    --  10. Render latency benchmark (10 frames at 1200x740)
    declare

@@ -64,11 +64,11 @@
   (setting "desktop.launch.46-ladybird"
     (Launch_Entry label => "Ladybird" action => (Launch_Action.Program "ladybird-browser.app") icon => (Launch_Icon "Category_Web") category => App_Category.Web
       color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219))))
+  (setting "desktop.launch.47-mail"
+    (Launch_Entry label => "Mail" action => (Launch_Action.Program "mail.app") icon => (Launch_Icon "Mail") category => App_Category.Web single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 47 green => 94 blue => 168))))
   # Hidden from Apps menu until ready (binaries & source remain in-tree):
-  # - Mail (mail.app, APP-010.16), Signal (signal.app, APP-010.15), Daily Brief (feeds.app, APP-010.17)
-  #   (setting "desktop.launch.47-mail"
-  #     (Launch_Entry label => "Mail" action => (Launch_Action.Program "mail.app") icon => (Launch_Icon "Mail") category => App_Category.Web single_instance => true
-  #       color => (App_Color.RGB (RGB_Color red => 47 green => 94 blue => 168))))
+  # - Signal (signal.app, APP-010.15), Daily Brief (feeds.app, APP-010.17)
   #   (setting "desktop.launch.48-signal"
   #     (Launch_Entry label => "Signal" action => (Launch_Action.Program "signal.app") icon => (Launch_Icon "Signal") category => App_Category.Web single_instance => true
   #       color => (App_Color.RGB (RGB_Color red => 58 green => 118 blue => 240))))

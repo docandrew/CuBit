@@ -143,7 +143,12 @@ package CuBit.Mail is
       Is_VIP    : Boolean := False;
    end record;
 
-   --  RFC 2045 Base64 and Quoted-Printable decoders (bounded, hostile-safe).
+   --  RFC 2045 Base64 and Quoted-Printable codecs (bounded, hostile-safe).
+   procedure Encode_Base64
+     (Input   : String;
+      Output  : out String;
+      Out_Len : out Natural);
+
    procedure Decode_Base64
      (Input   : String;
       Output  : out String;
@@ -191,10 +196,49 @@ package CuBit.Mail is
    function Format_VCard (Item : Contact_Record) return String;
 
    --  IMAP4rev1 / SMTP / JMAP wire-frame helpers (ready for tls.svc / SPARKTLS).
+   Max_Search_UIDs : constant := 64;
+   type UID_Array is array (1 .. Max_Search_UIDs) of Positive;
+
+   function Quote_IMAP_String (Value : String) return String;
    function Format_IMAP_Command (Tag, Verb, Args : String) return String;
    function Format_SMTP_Envelope (From_Addr, To_Addr, Subject, Body_Text : String) return String;
    function Format_JMAP_Query (Account_ID, Mailbox_ID : String; Limit : Positive := 50) return String;
    function Parse_IMAP_Tagged_OK (Line, Tag : String) return Boolean;
+   function Parse_IMAP_Tagged_Done (Line, Tag : String) return Boolean;
+   function Parse_IMAP_Exists (Response : String) return Natural;
+
+   procedure Parse_IMAP_Search_UIDs
+     (Response : String;
+      UIDs     : out UID_Array;
+      Count    : out Natural);
+
+   --  Extract UID, \Seen flag, and raw RFC 5322 slice from a single IMAP
+   --  UID FETCH (UID FLAGS BODY[]) response buffer.
+   procedure Parse_IMAP_Fetch_Response
+     (Response  : String;
+      UID       : out Natural;
+      Seen      : out Boolean;
+      Raw_Start : out Natural;
+      Raw_Last  : out Natural;
+      Found     : out Boolean);
+
+   procedure Format_SMTP_Auth_Plain
+     (Username : String;
+      Password : String;
+      Output   : out String;
+      Out_Len  : out Natural);
+
+   procedure Format_RFC5322_Outgoing
+     (From_Name : String;
+      From_Addr : String;
+      To_Addr   : String;
+      Subject   : String;
+      Body_Text : String;
+      Output    : out String;
+      Out_Len   : out Natural);
+
+   function SMTP_Reply_Code (Line : String) return Natural;
+   function SMTP_Reply_Is_Final (Line : String) return Boolean;
 
    --  FIPS 140-3 approved AES-256-GCM local cache vault (via SPARKTLSCrypto).
    --  Seals Plaintext into Ciphertext (same length) + 16-byte Tag using AAD.

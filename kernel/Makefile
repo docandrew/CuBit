@@ -2692,6 +2692,9 @@ build/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../userspace/al
 	    ../userspace/runtime/build/unwinder/$$object ../userspace/runtime/build/unwinder/cubit-$$object || exit 1; \
 	done
 	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new $(addprefix ../userspace/runtime/build/unwinder/cubit-,$(UNWINDER_OBJECTS))
+	# GCC stack scrubbing (__strub_enter/__strub_update/__strub_leave) for SPARKTLS / ML-DSA.
+	cd ../userspace/runtime/build/unwinder && $(CUBIT_BINUTILS)/bin/ar x $$($(KERNEL_GCC) -print-file-name=libgcc.a) strub.o
+	$(CUBIT_BINUTILS)/bin/ar rcs ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/build/unwinder/strub.o
 	if cmp -s ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/adalib/libgnat-user.a; then \
 	  rm ../userspace/runtime/adalib/libgnat-user.a.new; else \
 	  mv ../userspace/runtime/adalib/libgnat-user.a.new ../userspace/runtime/adalib/libgnat-user.a; fi
@@ -4395,8 +4398,8 @@ build-aarch64/gate/user_runtime.stamp: $(shell find ../userspace/runtime ../user
 	cd ../userspace/runtime-aarch64/build/unwinder && \
 	  libgcc=$$($(USER_AARCH64_CC) -print-libgcc-file-name) && \
 	  atomic_objs=$$($(USER_AARCH64_AR) t "$$libgcc" | grep -E '$(LIBGCC_AARCH64_ATOMIC_PATTERN)') && \
-	  $(USER_AARCH64_AR) x "$$libgcc" $$atomic_objs && \
-	  $(USER_AARCH64_AR) rcs ../../adalib/libgnat-user.a.new $$atomic_objs
+	  $(USER_AARCH64_AR) x "$$libgcc" $$atomic_objs strub.o && \
+	  $(USER_AARCH64_AR) rcs ../../adalib/libgnat-user.a.new $$atomic_objs strub.o
 	if cmp -s ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/adalib/libgnat-user.a; then \
 	  rm ../userspace/runtime-aarch64/adalib/libgnat-user.a.new; else \
 	  mv ../userspace/runtime-aarch64/adalib/libgnat-user.a.new ../userspace/runtime-aarch64/adalib/libgnat-user.a; fi
