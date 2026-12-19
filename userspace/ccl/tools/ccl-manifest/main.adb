@@ -15,6 +15,7 @@ with CCL.Manifests;
 with CCL.Manifests.Keywords;
 with CCL.Manifests.Model;
 with CuBit.Failures;
+with CuBit.Launch_Authority;
 with CuBit.Startup_Tables;
 with CCL.Language;
 with Setting_Catalogs;
@@ -463,6 +464,16 @@ procedure Main is
       for Index in 1 .. Item.Length loop
          Put_Line (".byte 0x" & Hex (Natural (Item.Data (Index) / 16) + 1)
                    & Hex (Natural (Item.Data (Index) mod 16) + 1));
+      end loop;
+   end Emit;
+
+   procedure Emit (Name : String; Item : CuBit.Launch_Authority.Table_Bytes) is
+   begin
+      if Item'Length = 0 then return; end if;
+      Put_Line (".section " & Name & ","""",@progbits");
+      for Byte of Item loop
+         Put_Line (".byte 0x" & Hex (Natural (Byte / 16) + 1)
+                   & Hex (Natural (Byte mod 16) + 1));
       end loop;
    end Emit;
 
@@ -1585,10 +1596,13 @@ begin
       Emit (".cubit.resources", Result.Resources);
       Emit (".cubit.devices", Result.Devices);
       Emit (".cubit.network", Result.Network);
-      Emit (".cubit.launch", Result.Launch);
+      if CCL.Manifests."/=" (Result.Launch, null) then
+         Emit (".cubit.launch", Result.Launch.all);
+      end if;
       Emit (".cubit.description", Result.Description);
       Emit (".cubit.startup", Result.Startup);
       Emit (".cubit.channels", Result.Channels);
+      Emit (".cubit.interfaces", Result.Interfaces);
       Emit (".cubit.parameters", Parameters_Section);
       Emit (".cubit.result", Result_Section);
       Put_Line (".section .note.GNU-stack,"""",@progbits");

@@ -1,0 +1,32 @@
+# CCL RPC interface for CuBit Daily Brief & Feeds (com.cubit-os.feeds, APP-010.17).
+(interface "com.cubit-os.feeds"
+  (version "1.0")
+  (operations
+    (op "feeds.brief"        "Return the ranked Morning Briefing headlines & At-a-Glance bullets")
+    (op "feeds.list"         "List items in the active view/filter")
+    (op "feeds.search"       "Filter across RSS, Podcasts, Mail, Signal, and Notes items")
+    (op "feeds.subscribe"    "Subscribe to a new RSS/Atom/Podcast URL (title|url)")
+    (op "feeds.rate"         "Train private interest engine (id|interesting|less)")
+    (op "feeds.import-opml"  "Import an OPML 2.0 subscription list")
+    (op "feeds.export-opml"  "Export current subscriptions as OPML 2.0 XML")
+    (op "feeds.export-pdf"   "Generate printable US-Letter Morning Edition PDF 1.4 for docs.app")
+    (op "feeds.play"         "Toggle podcast playback or switch speed (toggle|1.0x|1.25x|1.5x|2.0x)")
+    (op "feeds.alerts"       "Toggle VIP desktop alerts (vip|off)")
+    (op "feeds.set-briefing" "Local LLM (ML-001) hook: supply synthesized At-a-Glance bullets")
+    (op "feeds.status"       "Return unread counts, active outlets, affinities, and sandbox state"))
+  (outlets
+    (outlet "com.cubit-os.feeds.updates" "Briefing updates, interest changes, and PDF export events")
+    (outlet "com.cubit-os.notes.todos"   "One-click Save-to-Notes items pushed to notes.app"))
+  (model_slots
+    (slot "briefing_rank"
+      (signature "com.cubit-os.ml.text-embed@1.0")
+      (input     "(Record (title String) (source String) (body String))")
+      (output    "(List Float32)")
+      (fallback  "builtin.pure-ada.topic-affinity")
+      (summary   "Hot-swappable relevance/embedding ranker trained strictly on local Interesting/Less feedback"))
+    (slot "briefing_summary"
+      (signature "com.cubit-os.ml.daily-brief@1.0")
+      (input     "(List (Record (source String) (title String) (excerpt String)))")
+      (output    "(Record (bullet_1 String) (bullet_2 String) (bullet_3 String))")
+      (fallback  "builtin.pure-ada.extractive-digest")
+      (summary   "Pure typed Morning Executive Briefing synthesizer feeding feeds.set-briefing"))))

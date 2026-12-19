@@ -1,0 +1,30 @@
+[package]
+name = "cubit-signal-core"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "Official Signal Protocol (libsignal-protocol v0.99.4: PQXDH ML-KEM-1024 + Double Ratchet + SPQR + 60-digit Safety Numbers) staticlib for CuBit signal.app"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+# Official Signal Protocol implementation by Signal Messenger, LLC (AGPL-3.0-only).
+libsignal-protocol = { git = "https://github.com/signalapp/libsignal", tag = "v0.99.4" }
+signal-crypto = { git = "https://github.com/signalapp/libsignal", tag = "v0.99.4" }
+rand = "=0.9.5"
+rand_chacha = "=0.9.0"
+uuid = { version = "1", features = ["v4"] }
+
+# Enable RDRAND backend on getrandom 0.2 for x86_64-unknown-cubit native builds.
+getrandom02 = { package = "getrandom", version = "0.2", features = ["rdrand"] }
+
+[features]
+default = []
+# Native x86_64-unknown-cubit build routes Rust std allocations through CuAlloc.
+native = ["dep:cubit-allocator"]
+
+[dependencies.cubit-allocator]
+path = "../allocator"
+optional = true

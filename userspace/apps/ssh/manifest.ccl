@@ -9,4 +9,4 @@
     (service "filesystem" "filesystem")]
   optional => ["logstore" "filesystem"]
   scopes => [
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/Documents/")])
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Documents/")])

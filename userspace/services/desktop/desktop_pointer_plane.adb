@@ -1,13 +1,15 @@
 pragma Ada_2022;
+with Ada.Exceptions;
 with Desktop_Endpoints;
 with Startup;
 with Interfaces; use Interfaces;
+with CuBit.Atomics;
+with CuBit.Deadlines.Clock;
+with CuBit.Futex_Locks;
 with CuBit.Handles;
 with CuBit.Handles.Devices;
 with CuBit.Handles.Notifications;
 with CuBit.Handles.Startup;
-with CuBit.Kernel_ABI;
-with CuBit.Kernel_Calls;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Memory_Loans;
 with CuBit.Desktop_Messages;
@@ -55,23 +57,84 @@ package body Desktop_Pointer_Plane is
 
    --  Asynchronous Band-0 hardware-cursor worker: offloads Move_Request IPCs
    --  off Desktop's main loop and allows mid-repaint visual cursor preview.
-   Cursor_Budget_Us : constant := 500;
-   Cursor_Period_Us : constant := 10_000;
+   Cursor_Budget_Us   : constant := 500;
+   Cursor_Period_Us   : constant := 10_000;
+   Quiesce_Timeout_Ms : constant := 5;
+
+   --  Packed 64-bit atomic cursor state (zero locks and zero tearing in RT):
+   --    bits  0..17 : signed X (-131_072 .. 131_071)
+   --    bits 18..35 : signed Y (-131_072 .. 131_071)
+   --    bits 36..43 : Style (Unsigned_8)
+   --    bits 44..63 : Gen (20-bit wrapping counter)
+   Coord_Span : constant Integer := 2 ** 18;
+   Coord_Min  : constant Integer := -(2 ** 17);
+   Coord_Max  : constant Integer := (2 ** 17) - 1;
+   Coord_Mask : constant Unsigned_64 := Unsigned_64 (Coord_Span - 1);
+   Gen_Mask   : constant Unsigned_64 := (2 ** 20) - 1;
+
    Work_Notif         : N.Waitable := N.No_Waitable;
    Work_Waker         : N.Waker := N.No_Waker;
+   Worker_Handle      : CuBit.Threads.Thread_Handle := CuBit.Threads.No_Thread;
    Worker_Ready       : Boolean := False;
-   Stop_Flag          : Boolean := False with Atomic;
-   Pause_Requested    : Boolean := False with Atomic;
-   Worker_Busy        : Boolean := False with Atomic;
-   Pending_X          : Integer := 0 with Atomic;
-   Pending_Y          : Integer := 0 with Atomic;
-   Pending_Gen        : Unsigned_64 := 0 with Atomic;
-   Sent_Gen           : Unsigned_64 := 0 with Atomic;
+
+   Pending_Packed     : aliased Unsigned_64 := 0;
+   Sent_Gen_Word      : aliased Unsigned_32 := 0;
+   Stop_Flag_Word     : aliased Unsigned_32 := 0;
+   Pause_Req_Word     : aliased Unsigned_32 := 0;
+   Worker_Busy_Word   : aliased Unsigned_32 := 0;
+
+   Quiesce_Lock       : CuBit.Futex_Locks.Mutex;
+   Quiesced_CV        : CuBit.Futex_Locks.Condvar;
+   Pause_Requested    : Boolean := False;
+   Worker_Busy        : Boolean := False;
+   Stop_Flag          : Boolean := False;
+
+   Reply_Lock         : CuBit.Futex_Locks.Mutex;
+   Last_Worker_Reply  : DSP.Wire_Message := (others => <>);
+   Worker_Reply_Fresh : Boolean := False;
+   Reply_Fresh_Word   : aliased Unsigned_32 := 0;
+
    Last_Posted_Valid  : Boolean := False;
    Last_Posted_X      : Integer := 0;
    Last_Posted_Y      : Integer := 0;
-   Last_Worker_Reply  : DSP.Wire_Message := (others => <>);
-   Worker_Reply_Fresh : Boolean := False with Atomic;
+
+   function Pack_State
+     (X, Y  : Integer;
+      Style : Unsigned_8;
+      Gen   : Unsigned_64) return Unsigned_64
+   is
+      CX : constant Integer := Integer'Max (Coord_Min, Integer'Min (Coord_Max, X));
+      CY : constant Integer := Integer'Max (Coord_Min, Integer'Min (Coord_Max, Y));
+      UX : constant Unsigned_64 :=
+        (if CX >= 0 then Unsigned_64 (CX) else Unsigned_64 (Coord_Span + CX)) and Coord_Mask;
+      UY : constant Unsigned_64 :=
+        (if CY >= 0 then Unsigned_64 (CY) else Unsigned_64 (Coord_Span + CY)) and Coord_Mask;
+   begin
+      return UX
+        or Shift_Left (UY, 18)
+        or Shift_Left (Unsigned_64 (Style), 36)
+        or Shift_Left (Gen and Gen_Mask, 44);
+   end Pack_State;
+
+   procedure Unpack_State
+     (Word  : Unsigned_64;
+      X     : out Integer;
+      Y     : out Integer;
+      Style : out Unsigned_8;
+      Gen   : out Unsigned_64)
+   is
+      Raw_X : constant Unsigned_64 := Word and Coord_Mask;
+      Raw_Y : constant Unsigned_64 := Shift_Right (Word, 18) and Coord_Mask;
+      Sign_Bit : constant Unsigned_64 := 2 ** 17;
+   begin
+      X := (if (Raw_X and Sign_Bit) /= 0 then Integer (Raw_X) - Coord_Span else Integer (Raw_X));
+      Y := (if (Raw_Y and Sign_Bit) /= 0 then Integer (Raw_Y) - Coord_Span else Integer (Raw_Y));
+      Style := Unsigned_8 (Shift_Right (Word, 36) and 16#FF#);
+      Gen := Shift_Right (Word, 44) and Gen_Mask;
+   end Unpack_State;
+
+   function Unpack_Gen (Word : Unsigned_64) return Unsigned_64 is
+     (Shift_Right (Word, 44) and Gen_Mask);
 
    function Call (Request : DSP.Wire_Message) return DSP.Wire_Message is
       Msg : Message := CuBit.Desktop_Messages.From_Wire (Request);
@@ -93,34 +156,79 @@ package body Desktop_Pointer_Plane is
       end if;
       loop
          Ignored := N.Wait (Work_Notif, N.Forever);
-         exit when Stop_Flag;
-         while not Pause_Requested and then not Stop_Flag loop
+         exit when CuBit.Atomics.Load_Acquire_32 (Stop_Flag_Word'Address) /= 0;
+         while CuBit.Atomics.Load_Acquire_32 (Pause_Req_Word'Address) = 0
+           and then CuBit.Atomics.Load_Acquire_32 (Stop_Flag_Word'Address) = 0
+         loop
             declare
-               G : constant Unsigned_64 := Pending_Gen;
-               X : constant Integer := Pending_X;
-               Y : constant Integer := Pending_Y;
+               Packed : constant Unsigned_64 :=
+                 CuBit.Atomics.Load_Acquire_64 (Pending_Packed'Address);
+               X, Y  : Integer;
+               Style : Unsigned_8;
+               Gen   : Unsigned_64;
+               Sent_G : constant Unsigned_64 :=
+                 Unsigned_64 (CuBit.Atomics.Load_Acquire_32 (Sent_Gen_Word'Address));
+               Paused_Now : Boolean := False;
+               pragma Warnings (Off, Style);
             begin
-               exit when G = Sent_Gen;
-               Worker_Busy := True;
+               Unpack_State (Packed, X, Y, Style, Gen);
+               exit when Gen = Sent_G;
+
+               CuBit.Futex_Locks.Lock (Quiesce_Lock);
                if Pause_Requested or else Stop_Flag then
                   Worker_Busy := False;
-                  exit;
+                  CuBit.Atomics.Store_Release_32 (Worker_Busy_Word'Address, 0);
+                  CuBit.Futex_Locks.Broadcast (Quiesced_CV);
+                  Paused_Now := True;
+               else
+                  Worker_Busy := True;
+                  CuBit.Atomics.Store_Release_32 (Worker_Busy_Word'Address, 1);
                end if;
+               CuBit.Futex_Locks.Unlock (Quiesce_Lock);
+
+               exit when Paused_Now;
+
                if abs X <= DPL.Space_Limit and then abs Y <= DPL.Space_Limit then
                   declare
                      Reply : constant DSP.Wire_Message :=
                        Call (PP.Encode (PP.Move'
                          (Pointer, DPL.Space_Coordinate (X), DPL.Space_Coordinate (Y))));
                   begin
+                     CuBit.Futex_Locks.Lock (Reply_Lock);
                      Last_Worker_Reply := Reply;
                      Worker_Reply_Fresh := True;
+                     CuBit.Atomics.Store_Release_32 (Reply_Fresh_Word'Address, 1);
+                     CuBit.Futex_Locks.Unlock (Reply_Lock);
                   end;
                end if;
-               Sent_Gen := G;
+
+               CuBit.Atomics.Store_Release_32 (Sent_Gen_Word'Address, Unsigned_32 (Gen));
+
+               CuBit.Futex_Locks.Lock (Quiesce_Lock);
                Worker_Busy := False;
+               CuBit.Atomics.Store_Release_32 (Worker_Busy_Word'Address, 0);
+               if Pause_Requested or else Stop_Flag then
+                  CuBit.Futex_Locks.Broadcast (Quiesced_CV);
+               end if;
+               CuBit.Futex_Locks.Unlock (Quiesce_Lock);
             end;
          end loop;
       end loop;
+   exception
+      when E : others =>
+         begin
+            CuBit.Futex_Locks.Lock (Quiesce_Lock);
+            Worker_Busy := False;
+            CuBit.Atomics.Store_Release_32 (Worker_Busy_Word'Address, 0);
+            CuBit.Futex_Locks.Broadcast (Quiesced_CV);
+            CuBit.Futex_Locks.Unlock (Quiesce_Lock);
+            debugPrint
+              ("desktop: pointer plane worker exception: " &
+               Ada.Exceptions.Exception_Information (E) & ASCII.LF);
+         exception
+            when others =>
+               null;
+         end;
    end Worker_Loop;
 
    procedure Ensure_Worker is
@@ -136,28 +244,54 @@ package body Desktop_Pointer_Plane is
       then
          return;
       end if;
+      CuBit.Futex_Locks.Lock (Quiesce_Lock);
       Stop_Flag := False;
       Pause_Requested := False;
-      CuBit.Threads.Start (Worker_Loop'Access, 0, OK);
+      Worker_Busy := False;
+      CuBit.Atomics.Store_Release_32 (Stop_Flag_Word'Address, 0);
+      CuBit.Atomics.Store_Release_32 (Pause_Req_Word'Address, 0);
+      CuBit.Atomics.Store_Release_32 (Worker_Busy_Word'Address, 0);
+      CuBit.Futex_Locks.Unlock (Quiesce_Lock);
+
+      CuBit.Threads.Start_Managed
+        (Worker_Loop'Access, 0, Worker_Handle, OK, Isolate_Exceptions => True);
       Worker_Ready := OK;
    end Ensure_Worker;
 
    procedure Observe (Kind : PP.Operation; Wire : DSP.Wire_Message);
 
    procedure Quiesce_Worker is
-      Ignored : Unsigned_64;
-      pragma Unreferenced (Ignored);
+      Deadline : CuBit.Deadlines.Deadline;
+      Woken    : Boolean;
+      Has_Reply : Boolean := False;
+      Reply_Copy : DSP.Wire_Message;
    begin
       if not Worker_Ready then
          return;
       end if;
+      CuBit.Futex_Locks.Lock (Quiesce_Lock);
       Pause_Requested := True;
-      while Worker_Busy loop
-         Ignored := CuBit.Kernel_Calls.Call (CuBit.Kernel_ABI.Yield);
-      end loop;
+      CuBit.Atomics.Store_Release_32 (Pause_Req_Word'Address, 1);
+      if Worker_Busy then
+         Deadline := CuBit.Deadlines.Clock.After (Quiesce_Timeout_Ms);
+         while Worker_Busy loop
+            CuBit.Futex_Locks.Timed_Wait (Quiesced_CV, Quiesce_Lock, Deadline, Woken);
+            exit when not Woken;
+         end loop;
+      end if;
+      CuBit.Futex_Locks.Unlock (Quiesce_Lock);
+
+      CuBit.Futex_Locks.Lock (Reply_Lock);
       if Worker_Reply_Fresh then
          Worker_Reply_Fresh := False;
-         Observe (PP.Move_Request, Last_Worker_Reply);
+         CuBit.Atomics.Store_Release_32 (Reply_Fresh_Word'Address, 0);
+         Reply_Copy := Last_Worker_Reply;
+         Has_Reply := True;
+      end if;
+      CuBit.Futex_Locks.Unlock (Reply_Lock);
+
+      if Has_Reply then
+         Observe (PP.Move_Request, Reply_Copy);
       end if;
       Last_Posted_Valid := False;
    end Quiesce_Worker;
@@ -165,19 +299,38 @@ package body Desktop_Pointer_Plane is
    procedure Resume_Worker is
       Ignored : Unsigned_64;
       pragma Unreferenced (Ignored);
+      Packed : Unsigned_64;
+      Gen, Sent_G : Unsigned_64;
    begin
       if not Worker_Ready then
          return;
       end if;
+      CuBit.Futex_Locks.Lock (Quiesce_Lock);
       Pause_Requested := False;
-      if Pending_Gen /= Sent_Gen then
+      CuBit.Atomics.Store_Release_32 (Pause_Req_Word'Address, 0);
+      CuBit.Futex_Locks.Unlock (Quiesce_Lock);
+
+      Packed := CuBit.Atomics.Load_Acquire_64 (Pending_Packed'Address);
+      Gen := Unpack_Gen (Packed);
+      Sent_G := Unsigned_64 (CuBit.Atomics.Load_Acquire_32 (Sent_Gen_Word'Address));
+      if Gen /= Sent_G then
          Ignored := N.Wake (Work_Waker);
       end if;
    end Resume_Worker;
 
-   procedure Post_Worker_Move (X, Y : Integer) is
+   procedure Sync_Pending_Gen_To_Sent is
+      Packed : constant Unsigned_64 :=
+        CuBit.Atomics.Load_Acquire_64 (Pending_Packed'Address);
+      Gen : constant Unsigned_64 := Unpack_Gen (Packed);
+   begin
+      CuBit.Atomics.Store_Release_32 (Sent_Gen_Word'Address, Unsigned_32 (Gen));
+   end Sync_Pending_Gen_To_Sent;
+
+   procedure Post_Worker_Move (X, Y : Integer; Style : Unsigned_8 := 0) is
       Ignored : Unsigned_64;
       pragma Unreferenced (Ignored);
+      Expected, Desired : Unsigned_64;
+      Old_Gen : Unsigned_64;
    begin
       if Last_Posted_Valid and then X = Last_Posted_X and then Y = Last_Posted_Y then
          return;
@@ -185,9 +338,15 @@ package body Desktop_Pointer_Plane is
       Last_Posted_X := X;
       Last_Posted_Y := Y;
       Last_Posted_Valid := True;
-      Pending_X := X;
-      Pending_Y := Y;
-      Pending_Gen := Pending_Gen + 1;
+
+      Expected := CuBit.Atomics.Load_Acquire_64 (Pending_Packed'Address);
+      loop
+         Old_Gen := Unpack_Gen (Expected);
+         Desired := Pack_State (X, Y, Style, (Old_Gen + 1) and Gen_Mask);
+         exit when CuBit.Atomics.Compare_Exchange_64
+           (Pending_Packed'Address, Expected, Desired,
+            CuBit.Atomics.Release, CuBit.Atomics.Acquire);
+      end loop;
       Ignored := N.Wake (Work_Waker);
    end Post_Worker_Move;
 
@@ -299,7 +458,7 @@ package body Desktop_Pointer_Plane is
       Output_Scale_Num := 1;
       Output_Scale_Den := 1;
       Forget_Shape;
-      Sent_Gen := Pending_Gen;
+      Sync_Pending_Gen_To_Sent;
       Resume_Worker;
    end Reset;
 
@@ -473,21 +632,26 @@ package body Desktop_Pointer_Plane is
    procedure Send (Sequence : in out Unsigned_64) is
       pragma Unreferenced (Sequence);
       Reply : DSP.Wire_Message;
+      WX, WY : Integer;
    begin
       if not Enabled or else not NW.Due (Moves) then
          return;
       end if;
-      if Worker_Ready and then Hardware then
+      WX := NW.Wanted (Moves).X;
+      WY := NW.Wanted (Moves).Y;
+      if Worker_Ready and then Hardware
+        and then WX in Coord_Min .. Coord_Max
+        and then WY in Coord_Min .. Coord_Max
+      then
          NW.Submitted (Moves);
          NW.Completed (Moves);
-         Post_Worker_Move (NW.Wanted (Moves).X, NW.Wanted (Moves).Y);
+         Post_Worker_Move (WX, WY);
          return;
       end if;
       Quiesce_Worker;
       NW.Submitted (Moves);
       Reply := Call (PP.Encode (PP.Move'
-        (Pointer, DPL.Space_Coordinate (NW.Wanted (Moves).X),
-         DPL.Space_Coordinate (NW.Wanted (Moves).Y))));
+        (Pointer, DPL.Space_Coordinate (WX), DPL.Space_Coordinate (WY))));
       NW.Completed (Moves);
       Observe (PP.Move_Request, Reply);
       Resume_Worker;
@@ -519,7 +683,7 @@ package body Desktop_Pointer_Plane is
       Changed := Changed or else Hardware /= Was;
       Announce_Mode;
       Pump_Shape (Sequence);
-      Sent_Gen := Pending_Gen;
+      Sync_Pending_Gen_To_Sent;
       Resume_Worker;
       Send (Sequence);
    end Apply_Mode;
@@ -565,10 +729,24 @@ package body Desktop_Pointer_Plane is
    end Preview_Move;
 
    procedure Retry (Sequence : in out Unsigned_64) is
+      Has_Reply  : Boolean := False;
+      Reply_Copy : DSP.Wire_Message;
    begin
-      if Worker_Ready and then not Worker_Busy and then Worker_Reply_Fresh then
-         Worker_Reply_Fresh := False;
-         Observe (PP.Move_Request, Last_Worker_Reply);
+      if Worker_Ready
+        and then CuBit.Atomics.Load_Acquire_32 (Worker_Busy_Word'Address) = 0
+        and then CuBit.Atomics.Load_Acquire_32 (Reply_Fresh_Word'Address) /= 0
+      then
+         CuBit.Futex_Locks.Lock (Reply_Lock);
+         if Worker_Reply_Fresh then
+            Worker_Reply_Fresh := False;
+            CuBit.Atomics.Store_Release_32 (Reply_Fresh_Word'Address, 0);
+            Reply_Copy := Last_Worker_Reply;
+            Has_Reply := True;
+         end if;
+         CuBit.Futex_Locks.Unlock (Reply_Lock);
+         if Has_Reply then
+            Observe (PP.Move_Request, Reply_Copy);
+         end if;
       end if;
       Send (Sequence);
    end Retry;
@@ -576,14 +754,25 @@ package body Desktop_Pointer_Plane is
    procedure Stop is
       Ignored : Unsigned_64;
       pragma Unreferenced (Ignored);
+      Exited  : Boolean := False;
    begin
       if not Worker_Ready then
          return;
       end if;
+      CuBit.Futex_Locks.Lock (Quiesce_Lock);
       Stop_Flag := True;
       Pause_Requested := True;
+      CuBit.Atomics.Store_Release_32 (Stop_Flag_Word'Address, 1);
+      CuBit.Atomics.Store_Release_32 (Pause_Req_Word'Address, 1);
+      CuBit.Futex_Locks.Broadcast (Quiesced_CV);
+      CuBit.Futex_Locks.Unlock (Quiesce_Lock);
+
       if N.Valid (Work_Waker) then
          Ignored := N.Wake (Work_Waker);
+      end if;
+      CuBit.Threads.Join (Worker_Handle, CuBit.Deadlines.Clock.After (100), Exited);
+      if not Exited then
+         CuBit.Threads.Detach (Worker_Handle);
       end if;
       Worker_Ready := False;
    end Stop;

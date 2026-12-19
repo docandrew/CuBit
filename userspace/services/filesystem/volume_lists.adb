@@ -14,7 +14,7 @@ package body Volume_Lists with SPARK_Mode is
       Result := Invalid_Name;
       if Name'Length = 0 or else Name'Length > Maximum_Name_Bytes
         or else Name = Boot_Archive_Name or else Name = Optical_Name
-        or else Name = System_Name
+        or else Name = System_Name or else Name = Home_Name
       then
          return;
       end if;

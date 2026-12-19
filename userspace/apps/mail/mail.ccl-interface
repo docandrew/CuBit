@@ -1,0 +1,25 @@
+# CCL RPC interface for CuBit Mail & Contacts (com.cubit-os.mail, APP-010.16).
+(interface "com.cubit-os.mail"
+  (version "1.0")
+  (operations
+    (op "mail.inbox"        "List threads in the active mailbox")
+    (op "mail.search"       "Search threads (from:, unread, attachment, or text)")
+    (op "mail.read"         "Read a thread by index with security verdict & sanitized links")
+    (op "mail.send"         "Send a reply or new message (to|subject|body)")
+    (op "mail.archive"      "Archive the selected thread")
+    (op "mail.quarantine"   "Move the selected thread to Quarantine")
+    (op "mail.inspect-link" "Inspect any URL for Punycode, lookalike, or domain mismatch")
+    (op "mail.contacts"     "List or search vCard 4.0 contacts")
+    (op "mail.alerts"       "Toggle desktop notifications on or off (never fires for Phishing)")
+    (op "mail.classify"     "Apply local LLM/ML triage category & note to a thread (ML-001 hook)")
+    (op "mail.status"       "Emit mailbox counts, vault AES-256-GCM state, and sandbox status"))
+  (outlets
+    (outlet "com.cubit-os.mail.events"  "Incoming mail, security verdicts, and sync telemetry")
+    (outlet "com.cubit-os.notes.todos"  "One-click mail-to-ToDo items pushed to notes.app"))
+  (model_slots
+    (slot "spam_triage"
+      (signature "com.cubit-os.ml.email-spam@1.0")
+      (input     "(Record (subject String) (sender String) (body String))")
+      (output    "(Record (verdict (Enum Probably_Spam Probably_Legitimate Phishing Needs_Review)) (confidence_pct Integer))")
+      (fallback  "builtin.pure-ada.phishing-guard")
+      (summary   "Hot-swappable pure spam & phishing classifier (zero side effects; swap cosine/GBDT vs. local LLM in Model Catalog)"))))

@@ -46,6 +46,7 @@ package Desktop_Launch_Notice with SPARK_Mode is
    type Cause is
      (Refused,          --  procmgr refused it (Failure says why)
       Ended_Early,      --  it ended before it opened a window (Ending)
+      Crashed,          --  it crashed or exited nonzero after opening a window
       Still_Starting,   --  the launch before it (Other) has no answer yet
       Not_Sent,         --  Desktop could not send the request
       Unanswered,       --  no answer within Desktop_Launch_Request.Answer_Limit_Ms
@@ -86,15 +87,17 @@ package Desktop_Launch_Notice with SPARK_Mode is
    --  The reason in plain words.
    function Detail (N : Notice) return String;
 
-   Watch_Capacity : constant := 8;
+   Watch_Capacity : constant := 32;
    type Watch_Count is range 0 .. Watch_Capacity;
    subtype Watch_Index is Watch_Count range 1 .. Watch_Capacity;
 
    type Watched is record
-      Used    : Boolean := False;
-      Process : CuBit.Process_IDs.Process_ID := CuBit.Process_IDs.No_Process;
-      Name    : Name_Text := [others => ' '];
-      Length  : Name_Length := 0;
+      Used        : Boolean := False;
+      Window_Seen : Boolean := False;
+      Force_Quit  : Boolean := False;
+      Process     : CuBit.Process_IDs.Process_ID := CuBit.Process_IDs.No_Process;
+      Name        : Name_Text := [others => ' '];
+      Length      : Name_Length := 0;
    end record;
    type Watch_Slots is array (Watch_Index) of Watched;
 
@@ -109,16 +112,22 @@ package Desktop_Launch_Notice with SPARK_Mode is
       Name : String)
      with Pre => Process /= CuBit.Process_IDs.No_Process;
 
-   --  Process opened a window: it started.
+   --  Process opened a window: keep watching it so a runtime crash is surfaced.
    procedure Window_Opened
      (T : in out Watch_Table; Process : CuBit.Process_IDs.Process_ID);
 
+   --  User explicitly Force-Quit Process: suppress the unexpected-crash notice
+   --  when its exit report arrives.
+   procedure Mark_Force_Quit
+     (T : in out Watch_Table; Process : CuBit.Process_IDs.Process_ID);
+
    --  The kernel reported Ending. Shown is True when it was a watched child
-   --  that failed to start; N then describes it. Its watch ends either way.
+   --  that failed to start or crashed while running (unless Force-Quit); N then
+   --  describes it. Its watch ends either way.
    procedure Ended
      (T : in out Watch_Table; N : in out Notice;
       Ending : CuBit.Child_Exits.Report; Shown : out Boolean)
-     with Post => (if Shown then N.Why = Ended_Early);
+     with Post => (if Shown then N.Why in Ended_Early | Crashed);
 
    --  Whether Ending is a failure to start (not a clean exit with code 0).
    function Failed (Ending : CuBit.Child_Exits.Report) return Boolean is

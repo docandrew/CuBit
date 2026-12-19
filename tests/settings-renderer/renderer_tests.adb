@@ -1,11 +1,15 @@
+with Ada.Streams.Stream_IO;
 with Ada.Text_IO;
+with Interfaces;
 with System;
 with CuBit.UI; use CuBit.UI;
 with CuBit.Keys;
+with CuBit.Location;
 with CuBit.UI.Boxes;
 with CuBit.UI.Trust_Chain_View;
 with CuBit.Appearance;
 with CuBit.Display_Layouts;
+with Desktop_Backdrop_Style;
 with Desktop_Settings;
 with Desktop_Wallpaper_Catalog;
 with Time_Zones;
@@ -247,6 +251,93 @@ begin
       View.Focused := S.Revert;
       S.Key (View, Scan_Enter, False, Apply);
       pragma Assert (View.Pending_Zone = Time_Zones.Zone_UTC, "Revert returns to the zone in Config");
+
+      --  Location ZIP typing + Auto Time Zone update + Geo-IP request + real pixel screenshot
+      S.Set_Location (View, CuBit.Location.Default_Location, Auto_TZ => True);
+      View.Focused := S.Location_Input;
+      --  Clear "80202" and type "98101" then Enter -> Seattle, WA + America/Los_Angeles!
+      for K in 1 .. 6 loop
+         S.Key (View, CuBit.Keys.Backspace, False, Apply);
+      end loop;
+      S.Key (View, CuBit.Keys.Digit_9, False, Apply);
+      S.Key (View, CuBit.Keys.Digit_8, False, Apply);
+      S.Key (View, CuBit.Keys.Digit_1, False, Apply);
+      S.Key (View, CuBit.Keys.Digit_0, False, Apply);
+      S.Key (View, CuBit.Keys.Digit_1, False, Apply);
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (CuBit.Location.Name_Text (View.Pending_Location) = "Seattle, WA",
+                     "ZIP 98101 resolves inside Settings > Region & Time");
+      pragma Assert (Time_Zones.Name (View.Pending_Zone) = "America/Los_Angeles",
+                     "Auto TZ updates Pending_Zone to America/Los_Angeles");
+
+      --  Render real software screenshot of Settings > Region & Time for visual inspection!
+      declare
+         use Interfaces;
+         use type Ada.Streams.Stream_Element_Offset;
+         SW : constant Positive := Natural'Max (1, Window.w);
+         SH : constant Positive := Natural'Max (1, Window.h);
+         type Pix_Buf is array (0 .. SW * SH - 1) of Unsigned_32;
+         type Pix_Ptr is access Pix_Buf;
+         FB : constant Pix_Ptr := new Pix_Buf'(others => 16#FF00_0000#);
+         C  : constant Canvas :=
+           (addr => FB.all (0)'Address, width => SW, height => SH, pitch => SW * 4,
+            clipEnabled => False, clip => (0, 0, SW, SH), others => <>);
+         procedure Null_Backdrop
+           (Style : A.Preferences; Shown : out Desktop_Backdrop_Style.Backdrop) is
+            pragma Unreferenced (Style);
+         begin
+            Shown := (others => <>);
+         end Null_Backdrop;
+         procedure Draw_Real is new S.Draw_Canvas (Null_Backdrop);
+         F   : Ada.Streams.Stream_IO.File_Type;
+         Hdr : constant String := "P6" & ASCII.LF & Positive'Image (SW) & Positive'Image (SH)
+                                  & ASCII.LF & "255" & ASCII.LF;
+         Row : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (SW * 3));
+      begin
+         Draw_Real (View, C, (0, 0, SW, SH));
+         Ada.Streams.Stream_IO.Create (F, Ada.Streams.Stream_IO.Out_File,
+                                       "tests/settings-renderer/build/settings-region-time.ppm");
+         for Ch of Hdr loop
+            Ada.Streams.Stream_Element'Write
+              (Ada.Streams.Stream_IO.Stream (F), Ada.Streams.Stream_Element (Character'Pos (Ch)));
+         end loop;
+         for Y in 0 .. SH - 1 loop
+            declare
+               O : Ada.Streams.Stream_Element_Offset := 1;
+            begin
+               for X in 0 .. SW - 1 loop
+                  declare
+                     P : constant Unsigned_32 := FB (Y * SW + X);
+                  begin
+                     Row (O)     := Ada.Streams.Stream_Element (Shift_Right (P, 16) and 16#FF#);
+                     Row (O + 1) := Ada.Streams.Stream_Element (Shift_Right (P, 8) and 16#FF#);
+                     Row (O + 2) := Ada.Streams.Stream_Element (P and 16#FF#);
+                     O := O + 3;
+                  end;
+               end loop;
+               Ada.Streams.Stream_IO.Write (F, Row);
+            end;
+         end loop;
+         Ada.Streams.Stream_IO.Close (F);
+      end;
+
+      --  Turn Auto TZ off -> changing ZIP to 10001 updates location without touching time zone
+      View.Focused := S.Auto_TZ_Off;
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (not View.Pending_Auto_TZ);
+      View.Focused := S.Location_Input;
+      for K in 1 .. 6 loop
+         S.Key (View, CuBit.Keys.Backspace, False, Apply);
+      end loop;
+      S.Key (View, CuBit.Keys.Digit_1, False, Apply);
+      S.Key (View, CuBit.Keys.Digit_0, False, Apply);
+      S.Key (View, CuBit.Keys.Digit_0, False, Apply);
+      S.Key (View, CuBit.Keys.Digit_0, False, Apply);
+      S.Key (View, CuBit.Keys.Digit_1, False, Apply);
+      S.Key (View, Scan_Enter, False, Apply);
+      pragma Assert (CuBit.Location.Name_Text (View.Pending_Location) = "New York, NY"
+                     and then Time_Zones.Name (View.Pending_Zone) = "America/Los_Angeles",
+                     "Auto TZ off keeps existing time zone intact");
       Cases := Cases + 1;
    end;
    --  Monitor (DISP-016): the sorted mode list under its Auto row, chosen

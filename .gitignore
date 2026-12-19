@@ -80,6 +80,7 @@ src/build.ads
 /userspace/c/sameboy_build/
 /tests/mesa-software/target/
 /tests/mesa-anv/target/
+/userspace/rust/target/
 
 # --- Private inputs: never committed ---
 # Cartridges are build inputs, never source artifacts.

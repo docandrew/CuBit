@@ -61,6 +61,7 @@ package body Desktop_Settings is
    --  The time-zone list: Zone_Rows rows.
    package TZ renames Time_Zones;
    use type TZ.Time_Zone;
+   use type CuBit.Location.Location_Record;
    Zone_Rows : constant := 9;
    --  The widest zone name, measured once (the bundled database is fixed).
    Zone_Widest : Natural := 0;
@@ -673,8 +674,9 @@ package body Desktop_Settings is
          | Locale_Next | Keyboard_Next => "+",
       when Scroll_Standard => "Standard",
       when Scroll_Inverted => "Inverted",
-      when Two_Finger_Off | Key_Repeat_Off => "Off",
-      when Two_Finger_On | Key_Repeat_On => "On",
+      when Two_Finger_Off | Key_Repeat_Off | Auto_TZ_Off => "Off",
+      when Two_Finger_On | Key_Repeat_On | Auto_TZ_On => "On",
+      when Location_Set => "Set",
       when Pair_OS_Seal => "Pair OS Seal...",
       when Init_Builder_Key => "Init Local Builder Key",
       when Toggle_Trust_Details => "Technical Details",
@@ -683,7 +685,7 @@ package body Desktop_Settings is
       when Snap_Try => "Try 60s", when Snap_Switch => "Switch Now",
       when Snap_Star => "Star", when Snap_Export => "Export CCL",
       when Snap_GC => "Prune Old",
-      when None | Zone_List | Mode_List | Wallpaper_List | Snap_List => "");
+      when None | Zone_List | Location_Input | Mode_List | Wallpaper_List | Snap_List => "");
 
    function Page_Title (View : State) return String is
      (case View.Current_Page is
@@ -763,11 +765,13 @@ package body Desktop_Settings is
                use type CuBit.Locale.Locale_ID, CuBit.Locale.Keyboard_Layout;
             begin
                return (if View.Pending_Zone /= View.Applied_Zone
+                         or else View.Pending_Location /= View.Applied_Location
+                         or else View.Pending_Auto_TZ /= View.Applied_Auto_TZ
                          or else View.Pending_Locale /= View.Applied_Locale
                          or else View.Pending_Keyboard /= View.Applied_Keyboard
-                       then "Unapplied region / time zone changes"
+                       then "Unapplied location / region / time zone changes"
                        elsif View.Zone_Status = Saved_In_Config then "Applied / kept in Config until reboot"
-                       elsif View.Zone_Status = Rejected then "Config refused the region or time zone"
+                       elsif View.Zone_Status = Rejected then "Config refused the region or location"
                        else "Tab to navigate; Enter to choose");
             end;
          when Monitor =>
@@ -1062,18 +1066,39 @@ package body Desktop_Settings is
             B.Add_Glue (T);
             Add_Actions (T, View, Apply, Revert);
          when Date_Time =>
-            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
-                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
-            B.Add_Label (T, "Time zone (IANA database)", B.Heading_Text);
-            Add_List (T, Zone_List, List_Width (Widest_Zone), Zone_Rows, Grow => True);
-            B.Add_Wrapping_Label (T, "In Config: " & TZ.Name (View.Applied_Zone));
-            B.Add_Wrapping_Label (T, "Type a letter to jump; arrows, Page Up/Down, Home, End move.", B.Muted_Text);
-            B.End_Box (T);
-            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_XS, Margin => M.Space_M,
+            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_XS, Margin => M.Space_S,
                             Width_Growth => B.Fill);
-            B.Add_Label (T, "Language & Keyboard (system.locale)", B.Heading_Text);
+            B.Add_Label (T, "Current Location (Weather & Travel Time Zone)", B.Heading_Text);
             B.Begin_Row (T, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
-            B.Add_Label (T, "Locale:");
+            B.Add_Label (T, "ZIP / City:");
+            B.Add_Block
+              (T, Id (Location_Input),
+               Width  => (90, 140, BD.Expanding, 1),
+               Height => (Row_Height, Row_Height, BD.Fixed, 1));
+            B.Add_Button (T, Label (Location_Set), Id (Location_Set));
+            B.Add_Label (T, "Auto TZ:");
+            B.Add_Button (T, Label (Auto_TZ_Off), Id (Auto_TZ_Off));
+            B.Add_Button (T, Label (Auto_TZ_On), Id (Auto_TZ_On));
+            B.End_Box (T);
+            if View.Location_Feedback.Length > 0 then
+               B.Add_Wrapping_Label (T, Text_Of (View.Location_Feedback), B.Muted_Text);
+            else
+               B.Add_Wrapping_Label
+                 (T, "Active: " & CuBit.Location.Summary (View.Pending_Location), B.Muted_Text);
+            end if;
+            B.End_Box (T);
+
+            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_XS, Margin => M.Space_S,
+                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
+            B.Add_Label (T, "Time zone (Config: " & TZ.Name (View.Applied_Zone) & ")", B.Heading_Text);
+            Add_List (T, Zone_List, List_Width (Widest_Zone), Zone_Rows, Grow => True);
+            B.End_Box (T);
+
+            B.Begin_Column (T, Id (Section_3_Part), Spacing => M.Space_XS, Margin => M.Space_S,
+                            Width_Growth => B.Fill);
+            B.Add_Label (T, "Home Locale & Keyboard (Language, Formatting & Holidays)", B.Heading_Text);
+            B.Begin_Row (T, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+            B.Add_Label (T, "Home Locale:");
             B.Add_Button (T, Label (Locale_Prev), Id (Locale_Prev));
             B.Add_Label (T, CuBit.Locale.Display_Name (View.Pending_Locale)
                          & " [" & CuBit.Locale.Tag (View.Pending_Locale) & "]");
@@ -1085,21 +1110,6 @@ package body Desktop_Settings is
             B.Add_Label (T, CuBit.Locale.Keyboard_Name (View.Pending_Keyboard));
             B.Add_Button (T, Label (Keyboard_Next), Id (Keyboard_Next));
             B.End_Box (T);
-            declare
-               use type CuBit.Locale.Writing_Direction;
-               Dir_Str : constant String :=
-                 (if CuBit.Locale.Direction (View.Pending_Locale) = CuBit.Locale.Direction_RTL
-                  then "RTL" else "LTR");
-               Clk_Str : constant String :=
-                 (if CuBit.Locale.Uses_24_Hour_Clock (View.Pending_Locale)
-                  then "24-hour" else "12-hour");
-            begin
-               B.Add_Wrapping_Label
-                 (T, "Direction: " & Dir_Str & "  |  Clock: " & Clk_Str
-                  & "  |  Saved: " & CuBit.Locale.Tag (View.Applied_Locale)
-                  & " / " & CuBit.Locale.Keyboard_Tag (View.Applied_Keyboard),
-                  B.Muted_Text);
-            end;
             B.End_Box (T);
             Add_Actions (T, View, Apply, Revert);
          when Monitor =>
@@ -1497,6 +1507,9 @@ package body Desktop_Settings is
         when Fill => "FILL", when Fit => "FIT", when Center => "CENTER", when Apply => "APPLY",
         when Revert => "REVERT", when Make_Primary => "MAKE_PRIMARY", when Scale_Down => "SCALE_DOWN",
         when Scale_Up => "SCALE_UP", when Scale_Auto => "SCALE_AUTO", when Zone_List => "ZONE_LIST",
+        when Location_Input => "LOCATION_INPUT", when Location_Set => "LOCATION_SET",
+        when Auto_TZ_Off => "AUTO_TZ_OFF",
+        when Auto_TZ_On => "AUTO_TZ_ON",
         when Locale_Prev => "LOCALE_PREV", when Locale_Next => "LOCALE_NEXT",
         when Keyboard_Prev => "KEYBOARD_PREV", when Keyboard_Next => "KEYBOARD_NEXT",
         when Mode_List => "MODE_LIST",
@@ -1687,7 +1700,9 @@ package body Desktop_Settings is
        (View.Current_Page = Monitor and then
           (if View.Trial_Open then Item in Keep_Mode .. Revert_Mode else Item = Mode_List)) or else
        (View.Current_Page = Date_Time
-        and then Item in Zone_List | Locale_Prev | Locale_Next | Keyboard_Prev | Keyboard_Next) or else
+        and then Item in Zone_List | Location_Input | Location_Set
+                       | Auto_TZ_Off | Auto_TZ_On
+                       | Locale_Prev | Locale_Next | Keyboard_Prev | Keyboard_Next) or else
        (View.Current_Page = Displays and then Item in Make_Primary .. Scale_Auto) or else
        (View.Current_Page = Input and then Item in Mouse_Sens_Down .. Repeat_Rate_Up) or else
        (View.Current_Page = Power and then Item in Profile_Efficiency .. Profile_Performance) or else
@@ -1735,6 +1750,8 @@ package body Desktop_Settings is
          when Two_Finger_On => View.Pending_Input.Two_Finger_Scroll,
          when Key_Repeat_Off => not View.Pending_Input.Key_Repeat_Enabled,
          when Key_Repeat_On => View.Pending_Input.Key_Repeat_Enabled,
+         when Auto_TZ_Off => not View.Pending_Auto_TZ,
+         when Auto_TZ_On => View.Pending_Auto_TZ,
          when Light => View.Pending.Scheme = A.Alloy_Light,
          when Dark => View.Pending.Scheme = A.Alloy_Dark,
          when Slate => View.Pending.Kind = A.Solid and then View.Pending.Color = A.Slate,
@@ -2041,6 +2058,7 @@ package body Desktop_Settings is
             end;
          when Date_Time =>
             declare
+               Inp  : constant Rect := B.Bounds (T, Id (Location_Input));
                List : constant Rect := B.Bounds (T, Id (Zone_List));
                Clip : constant Canvas := With_Clip (C, List);
                function Zone_Of (Line : Natural) return TZ.Time_Zone is
@@ -2055,6 +2073,29 @@ package body Desktop_Settings is
                   TZ.Time_Zone'Pos (TZ.Time_Zone'Last) - TZ.Time_Zone'Pos (View.Zone_Top) + 1,
                   Chosen, Never_Muted, One_Line, Paint);
             begin
+               --  Recessed 3D text field for ZIP code or city name
+               if Inp.w > 8 and then Inp.h > 8 then
+                  declare
+                     IClip : constant Canvas := With_Clip (C, Inp);
+                     Shown : constant String :=
+                       (if View.Location_Query_Len > 0
+                        then View.Location_Query (1 .. View.Location_Query_Len)
+                             & (if View.Focused = Location_Input then "|" else "")
+                        elsif View.Focused = Location_Input then "|"
+                        else "e.g. 80202 or Seattle");
+                     Ink : constant Color :=
+                       (if View.Location_Query_Len > 0 or else View.Focused = Location_Input
+                        then Colors.text else Colors.muted);
+                  begin
+                     Fill_Rect (C, Inp, Colors.field);
+                     Stroke_Rect (C, Inp, Colors.shadow, Colors.highlight);
+                     if View.Focused = Location_Input then
+                        Stroke_Rect (C, (Inp.x + 1, Inp.y + 1, Inp.w - 2, Inp.h - 2),
+                                     Colors.accent, Colors.accent);
+                     end if;
+                     Draw_UI_Text (IClip, Inp.x + List_Inset, Text_Top (Inp.y), Shown, Ink, Colors.field);
+                  end;
+               end if;
                Zone_Field;
             end;
          when Displays =>
@@ -2467,6 +2508,25 @@ package body Desktop_Settings is
          when Snap_GC =>
             View.Pending_Snap_Action := Snap_Action_GC;
             Apply_Requested := True;
+         when Location_Input =>
+            null;
+         when Location_Set =>
+            Resolve_Pending_Location_Input (View);
+         when Auto_TZ_Off =>
+            View.Pending_Auto_TZ := False;
+            View.Zone_Status := Unchanged;
+         when Auto_TZ_On =>
+            View.Pending_Auto_TZ := True;
+            View.Zone_Status := Unchanged;
+            declare
+               Matched : TZ.Time_Zone;
+               Found   : Boolean := False;
+            begin
+               TZ.Find (CuBit.Location.TZ_Text (View.Pending_Location), Matched, Found);
+               if Found then
+                  Choose_Zone (View, Matched);
+               end if;
+            end;
          when Locale_Prev =>
             declare
                use type CuBit.Locale.Locale_ID;
@@ -2585,8 +2645,24 @@ package body Desktop_Settings is
          when Revert =>
             if View.Current_Page = Date_Time then
                Choose_Zone (View, View.Applied_Zone);
+               View.Pending_Location := View.Applied_Location;
+               View.Pending_Auto_TZ := View.Applied_Auto_TZ;
                View.Pending_Locale := View.Applied_Locale;
                View.Pending_Keyboard := View.Applied_Keyboard;
+               View.Location_Feedback := Line_Of ("");
+               declare
+                  Seed : constant String :=
+                    (if View.Applied_Location.Postal_Len > 0
+                     then CuBit.Location.Postal_Text (View.Applied_Location)
+                     else CuBit.Location.Name_Text (View.Applied_Location));
+                  N : constant Natural := Natural'Min (Seed'Length, View.Location_Query'Length);
+               begin
+                  View.Location_Query := [others => ' '];
+                  if N > 0 then
+                     View.Location_Query (1 .. N) := Seed (Seed'First .. Seed'First + N - 1);
+                  end if;
+                  View.Location_Query_Len := N;
+               end;
             elsif View.Current_Page = Monitor then
                Choose_Mode (View, (if View.Monitor_View.Saved_Auto then Auto_Row else View.Monitor_View.Saved_Row));
             elsif View.Current_Page = Displays then
@@ -2946,6 +3022,51 @@ package body Desktop_Settings is
               when others => View.Snap_Count));
          View.Pending_Snap_Action := Snap_Action_Select;
          Apply_Requested := True;
+      elsif View.Current_Page = Date_Time and then View.Focused = Location_Input then
+         declare
+            procedure Append_Char (Ch : Character) is
+            begin
+               if View.Location_Query_Len < View.Location_Query'Length then
+                  View.Location_Query_Len := View.Location_Query_Len + 1;
+                  View.Location_Query (View.Location_Query_Len) := Ch;
+               end if;
+            end Append_Char;
+         begin
+            if Pressed = Keys.Backspace then
+               if View.Location_Query_Len > 0 then
+                  View.Location_Query (View.Location_Query_Len) := ' ';
+                  View.Location_Query_Len := View.Location_Query_Len - 1;
+               end if;
+            elsif Pressed in Keys.Enter | Keys.Keypad_Enter then
+               Resolve_Pending_Location_Input (View);
+            elsif Pressed = Keys.Tab then
+               for Attempt in Control range Appearance_Tab .. Control'Last loop
+                  View.Focused :=
+                    (if Backwards then (if View.Focused = Appearance_Tab then Control'Last else Control'Pred (View.Focused))
+                     else (if View.Focused = Control'Last then Appearance_Tab else Control'Succ (View.Focused)));
+                  exit when Visible (View, View.Focused);
+               end loop;
+            elsif Pressed in Keys.Digit_Key then
+               Append_Char (Character'Val (Character'Pos ('0') + (Keys.Key'Pos (Pressed) - Keys.Key'Pos (Keys.Digit_0))));
+            elsif Pressed in Keys.Keypad_0 .. Keys.Keypad_9 then
+               Append_Char (Character'Val (Character'Pos ('0') + (Keys.Key'Pos (Pressed) - Keys.Key'Pos (Keys.Keypad_0))));
+            elsif Pressed in Keys.Letter_Key then
+               declare
+                  Ch : Character := Keys.Letter_Of (Pressed);
+               begin
+                  if Backwards then
+                     Ch := Character'Val (Character'Pos (Ch) - 32);
+                  end if;
+                  Append_Char (Ch);
+               end;
+            elsif Pressed = Keys.Space then
+               Append_Char (' ');
+            elsif Pressed = Keys.Comma then
+               Append_Char (',');
+            elsif Pressed = Keys.Minus then
+               Append_Char ('-');
+            end if;
+         end;
       elsif View.Current_Page = Date_Time and then Pressed in Keys.Letter_Key then
          Choose_Zone (View, Next_Starting (View.Pending_Zone, Keys.Letter_Of (Pressed)));
          View.Focused := Zone_List;
@@ -2960,4 +3081,81 @@ package body Desktop_Settings is
          Activate (View, View.Focused, Apply_Requested);
       end if;
    end Key;
+
+   procedure Set_Location
+     (View    : in out State;
+      Loc     : CuBit.Location.Location_Record;
+      Auto_TZ : Boolean)
+   is
+      Seed : constant String :=
+        (if Loc.Postal_Len > 0 then CuBit.Location.Postal_Text (Loc)
+         else CuBit.Location.Name_Text (Loc));
+      N    : constant Natural := Natural'Min (Seed'Length, View.Location_Query'Length);
+   begin
+      View.Pending_Location := Loc;
+      View.Applied_Location := Loc;
+      View.Pending_Auto_TZ := Auto_TZ;
+      View.Applied_Auto_TZ := Auto_TZ;
+      View.Location_Query := [others => ' '];
+      if N > 0 then
+         View.Location_Query (1 .. N) := Seed (Seed'First .. Seed'First + N - 1);
+      end if;
+      View.Location_Query_Len := N;
+      View.Location_Feedback := Line_Of ("");
+   end Set_Location;
+
+   procedure Apply_Detected_Location
+     (View : in out State;
+      Loc  : CuBit.Location.Location_Record)
+   is
+      Seed    : constant String :=
+        (if Loc.Postal_Len > 0 then CuBit.Location.Postal_Text (Loc)
+         else CuBit.Location.Name_Text (Loc));
+      N       : constant Natural := Natural'Min (Seed'Length, View.Location_Query'Length);
+      Matched : TZ.Time_Zone;
+      Found   : Boolean := False;
+   begin
+      View.Pending_Location := Loc;
+      View.Location_Query := [others => ' '];
+      if N > 0 then
+         View.Location_Query (1 .. N) := Seed (Seed'First .. Seed'First + N - 1);
+      end if;
+      View.Location_Query_Len := N;
+      if View.Pending_Auto_TZ then
+         TZ.Find (CuBit.Location.TZ_Text (Loc), Matched, Found);
+         if Found then
+            Choose_Zone (View, Matched);
+         end if;
+      end if;
+      View.Location_Feedback :=
+        Line_Of ("Detected via Geo-IP: " & CuBit.Location.Summary (Loc), Available => True);
+      View.Zone_Status := Unchanged;
+   end Apply_Detected_Location;
+
+   procedure Resolve_Pending_Location_Input (View : in out State) is
+      Q       : constant String := View.Location_Query (1 .. View.Location_Query_Len);
+      Loc     : CuBit.Location.Location_Record;
+      OK      : Boolean := False;
+      Matched : TZ.Time_Zone;
+      Found   : Boolean := False;
+   begin
+      CuBit.Location.Resolve_Query (Q, Loc, OK);
+      if not OK then
+         View.Location_Feedback :=
+           Line_Of ("Unknown ZIP/city '" & Q & "' - enter a 5-digit US ZIP or city name");
+         return;
+      end if;
+      View.Pending_Location := Loc;
+      if View.Pending_Auto_TZ then
+         TZ.Find (CuBit.Location.TZ_Text (Loc), Matched, Found);
+         if Found then
+            Choose_Zone (View, Matched);
+         end if;
+      end if;
+      View.Location_Feedback :=
+        Line_Of ("Resolved: " & CuBit.Location.Summary (Loc)
+                 & (if View.Pending_Auto_TZ and then Found then " (time zone updated)" else ""),
+                 Available => True);
+      View.Zone_Status := Unchanged;
+   end Resolve_Pending_Location_Input;
 end Desktop_Settings;

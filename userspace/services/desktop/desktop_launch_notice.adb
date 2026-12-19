@@ -52,6 +52,7 @@ package body Desktop_Launch_Notice with SPARK_Mode is
       (case N.Why is
          when Refused | Not_Sent    => " could not start",
          when Ended_Early           => " stopped while starting",
+         when Crashed               => " quit unexpectedly",
          when Still_Starting        => " did not start",
          when Unanswered | Unreadable => " may not have started"));
 
@@ -66,6 +67,13 @@ package body Desktop_Launch_Notice with SPARK_Mode is
              when CuBit.Child_Exits.Exited =>
                "It exited with code" & N.Ending.Code'Image &
                " before it opened a window."),
+        when Crashed =>
+          (case N.Ending.Kind is
+             when CuBit.Child_Exits.Stopped =>
+               "It crashed or was stopped by the kernel. Check Logs for details.",
+             when CuBit.Child_Exits.Exited =>
+               "It exited unexpectedly with code" & N.Ending.Code'Image &
+               ". Check Logs for details."),
         when Still_Starting =>
           (if N.Other_Length = 0 then "Another app is" else N.Other (1 .. N.Other_Length) & " is") &
           " still starting. Try again in a moment.",
@@ -90,6 +98,8 @@ package body Desktop_Launch_Notice with SPARK_Mode is
          end if;
       end loop;
       T.Slots (Slot).Used := True;
+      T.Slots (Slot).Window_Seen := False;
+      T.Slots (Slot).Force_Quit := False;
       T.Slots (Slot).Process := Process;
       Copy_Name (Name, T.Slots (Slot).Name, T.Slots (Slot).Length);
       T.Next := (if T.Next = Watch_Index'Last then Watch_Index'First else T.Next + 1);
@@ -100,10 +110,20 @@ package body Desktop_Launch_Notice with SPARK_Mode is
    begin
       for Item of T.Slots loop
          if Item.Used and then Item.Process = Process then
-            Item := (others => <>);
+            Item.Window_Seen := True;
          end if;
       end loop;
    end Window_Opened;
+
+   procedure Mark_Force_Quit
+     (T : in out Watch_Table; Process : CuBit.Process_IDs.Process_ID) is
+   begin
+      for Item of T.Slots loop
+         if Item.Used and then Item.Process = Process then
+            Item.Force_Quit := True;
+         end if;
+      end loop;
+   end Mark_Force_Quit;
 
    procedure Ended
      (T : in out Watch_Table; N : in out Notice;
@@ -113,9 +133,10 @@ package body Desktop_Launch_Notice with SPARK_Mode is
       Shown := False;
       for Item of T.Slots loop
          if Item.Used and then Item.Process = Ending.Process then
-            if Failed (Ending) then
+            if not Item.Force_Quit and then Failed (Ending) then
                N := (Name => Item.Name, Length => Item.Length,
-                     Why => Ended_Early, Ending => Ending, others => <>);
+                     Why => (if Item.Window_Seen then Crashed else Ended_Early),
+                     Ending => Ending, others => <>);
                Shown := True;
             end if;
             Item := (others => <>);

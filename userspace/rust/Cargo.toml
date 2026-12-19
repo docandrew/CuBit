@@ -1,5 +1,5 @@
 [workspace]
-members = ["cubit", "allocator", "probe", "fonts"]
+members = ["cubit", "allocator", "probe", "fonts", "video", "signal", "audio"]
 resolver = "2"
 
 [profile.release]
@@ -16,6 +16,15 @@ inherits = "release"
 opt-level = 3
 codegen-units = 1
 lto = "fat"
+
+# Video codecs (rav1d AV1 + rusty_h264): full optimization, LTO, and no
+# per-pixel overflow-check branches in tight macroblock/transform/YUV loops.
+[profile.video]
+inherits = "release"
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+overflow-checks = false
 
 [profile.dev]
 panic = "abort"

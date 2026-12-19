@@ -855,6 +855,433 @@ def secrets():
     return i
 
 
+def tasks():
+    """Machined Task Manager telemetry chassis with utilization bars & live pulse."""
+    i = Icon("tasks")
+    s, t, e, b, c = PAL["slate"], PAL["teal"], PAL["emerald"], PAL["brass"], PAL["cobalt"]
+    i.machined_slab(5.5, 6.5, 37.0, 33.5, 3.6, "alloy", depth=2.6)
+    # Recessed dark telemetry viewport
+    i.rrect(8.5, 9.5, 31.0, 27.5, 2.2, s[1], s[3], "v", silhouette=False)
+    # Subtle horizontal grid lines
+    for gy in (16.0, 22.5, 29.0):
+        i.line([(10.0, gy), (38.0, gy)], s[0], 0.8, alpha=90)
+    # Live ECG / CPU activity trace across upper half
+    pulse = [
+        (10.0, 17.5), (15.0, 17.5), (17.5, 12.2), (20.2, 20.8),
+        (22.8, 14.5), (25.5, 17.5), (31.5, 17.5), (34.0, 13.5), (37.5, 17.5),
+    ]
+    i.line(pulse, t[0], 2.0)
+    # Three vertical utilization gauges (CPU / Mem / I/O) along lower half
+    i.rrect(11.0, 25.0, 6.5, 9.8, 1.2, e[0], e[2], "v", silhouette=False)
+    i.rrect(20.8, 22.0, 6.5, 12.8, 1.2, c[0], c[2], "v", silhouette=False)
+    i.rrect(30.5, 26.8, 6.5, 8.0, 1.2, b[0], b[2], "v", silhouette=False)
+    return i
+
+
+def notes():
+    """Machined top-bound notebook with brass binding & checked To-Do items."""
+    i = Icon("notes")
+    p, b, e, s = PAL["paper"], PAL["brass"], PAL["emerald"], PAL["slate"]
+    # Stacked bottom pages depth
+    i.rrect(9.0, 10.0, 30.0, 33.0, 2.6, p[2], p[3], "v", sil_w=2.4)
+    # Main crisp cream/paper pad
+    i.rrect(9.0, 8.0, 30.0, 32.5, 2.6, p[0], p[1], "v", sil_w=2.3)
+    # Warm satin brass top binding header
+    i.rrect(9.0, 6.5, 30.0, 8.2, 2.4, b[0], b[2], "v", sil_w=2.2)
+    i.line([(11.5, 7.6), (36.5, 7.6)], "#FFFFFF", 1.1, alpha=170)
+    # Machined spiral punch holes along header
+    for rx in (14.5, 21.0, 27.5, 34.0):
+        i.circle(rx, 10.5, 1.6, s[2], s[3], silhouette=False)
+    # Checked emerald To-Do row + two note lines
+    i.rrect(12.5, 18.5, 5.2, 5.2, 1.0, e[0], e[2], "v", silhouette=False)
+    i.line([(13.6, 21.2), (14.8, 22.4), (16.9, 19.7)], "#FFFFFF", 1.4)
+    i.line([(20.2, 21.0), (34.5, 21.0)], s[1], 2.0)
+    # Second To-Do checkbox (open) + line
+    i.rrect(12.5, 26.5, 5.2, 5.2, 1.0, p[2], p[2], "v", silhouette=False)
+    i.rrect(13.5, 27.5, 3.2, 3.2, 0.6, p[0], p[0], "v", silhouette=False)
+    i.line([(20.2, 29.0), (32.5, 29.0)], s[0], 1.8)
+    # Third line
+    i.line([(13.0, 35.5), (28.0, 35.5)], p[3], 1.8)
+    return i
+
+
+def clock():
+    """Precision workstation chronometer with alloy bezel & slate dial."""
+    i = Icon("clock")
+    a, s, b, c = PAL["alloy"], PAL["slate"], PAL["brass"], PAL["crimson"]
+    # Subtle bottom bezel depth
+    i.circle(24.0, 25.5, 18.2, a[2], a[3], "v", sil_w=2.6)
+    # Brushed alloy outer case
+    i.circle(24.0, 23.8, 18.2, a[0], a[2], "d", sil_w=2.6)
+    # Deep anodized slate watch face
+    i.circle(24.0, 23.8, 14.4, s[1], s[3], "d", silhouette=False)
+    # Cardinal hour indices (12, 3, 6, 9) in satin brass
+    i.line([(24.0, 11.4), (24.0, 14.2)], b[0], 2.0)
+    i.line([(36.4, 23.8), (33.6, 23.8)], b[0], 2.0)
+    i.line([(24.0, 36.2), (24.0, 33.4)], b[0], 2.0)
+    i.line([(11.6, 23.8), (14.4, 23.8)], b[0], 2.0)
+    # Crisp 10:10 hour and minute hands
+    i.line([(24.0, 23.8), (17.2, 19.2)], "#FFFFFF", 2.6)
+    i.line([(24.0, 23.8), (32.2, 17.6)], "#FFFFFF", 2.1)
+    # Crimson sweep seconds hand + center jewel
+    i.line([(24.0, 23.8), (27.8, 31.8)], c[0], 1.4)
+    i.circle(24.0, 23.8, 2.2, b[0], b[2], "d", silhouette=False)
+    return i
+
+
+def weather():
+    """Golden sun rising behind a sculpted 3D cumulus cloud."""
+    i = Icon("weather")
+    b, a, c = PAL["brass"], PAL["alloy"], PAL["cobalt"]
+    # Radiant sun disc (upper-right)
+    i.circle(31.2, 16.5, 8.6, b[0], b[2], "d", sil_w=2.4)
+    # Clean sun rays (short, crisp ticks)
+    for deg in (-90, -45, 0, -135, 45):
+        rad = math.radians(deg)
+        i.line(
+            [(31.2 + 10.6 * math.cos(rad), 16.5 + 10.6 * math.sin(rad)),
+             (31.2 + 13.0 * math.cos(rad), 16.5 + 13.0 * math.sin(rad))],
+            b[0], 2.1, silhouette=True, sil_w=4.0,
+        )
+    # Sculpted 3D cloud base (lower-left foreground)
+    i.circle(16.0, 27.2, 8.2, a[0], a[2], "v", sil_w=2.4)
+    i.circle(25.2, 24.5, 9.4, a[0], a[1], "v", sil_w=2.4)
+    i.circle(33.2, 28.6, 6.8, a[0], a[2], "v", sil_w=2.4)
+    i.rrect(11.0, 26.5, 27.2, 9.4, 4.5, a[0], a[2], "v", sil_w=2.2)
+    # Clean cloud interior fill to unify lobes
+    i.circle(16.2, 27.2, 7.6, "#FFFFFF", a[1], "v", silhouette=False)
+    i.circle(25.2, 24.5, 8.8, "#FFFFFF", a[1], "v", silhouette=False)
+    i.circle(33.0, 28.6, 6.2, a[0], a[1], "v", silhouette=False)
+    i.rrect(11.5, 26.8, 26.2, 8.5, 4.0, a[0], a[2], "v", silhouette=False)
+    # Three crisp cobalt rain streaks beneath cloud
+    for rx in (16.5, 23.5, 30.5):
+        i.line([(rx, 38.2), (rx - 2.0, 42.2)], c[0], 2.4, silhouette=True, sil_w=4.4)
+    return i
+
+
+def calendar():
+    """Machined desk calendar with crimson header, binder rings & highlighted day."""
+    i = Icon("calendar")
+    p, r, a, c, s = PAL["paper"], PAL["crimson"], PAL["alloy"], PAL["cobalt"], PAL["slate"]
+    # Lower 3D slab depth
+    i.rrect(7.0, 12.2, 34.0, 31.2, 3.2, p[2], p[3], "v", sil_w=2.5)
+    # Paper body
+    i.rrect(7.0, 10.0, 34.0, 31.2, 3.2, p[0], p[1], "v", sil_w=2.4)
+    # Crimson header band
+    i.rrect(7.0, 10.0, 34.0, 10.2, 3.0, r[0], r[2], "v", sil_w=2.2)
+    i.rrect(7.0, 16.0, 34.0, 4.4, 0.5, r[1], r[2], "v", silhouette=False)
+    # Twin machined alloy ring clips at top
+    i.rrect(13.5, 5.5, 4.2, 8.2, 1.8, a[0], a[2], "h", sil_w=2.0)
+    i.rrect(30.3, 5.5, 4.2, 8.2, 1.8, a[0], a[2], "h", sil_w=2.0)
+    # 3x3 calendar day grid with cobalt 'Today' highlight
+    for row in range(3):
+        for col in range(3):
+            gx = 11.2 + col * 9.0
+            gy = 23.2 + row * 5.6
+            if row == 1 and col == 1:
+                i.rrect(gx - 0.8, gy - 0.6, 7.2, 4.6, 1.2, c[0], c[2], "v", silhouette=False)
+            else:
+                i.rrect(gx, gy, 5.6, 3.4, 0.8, s[0], s[1], "v", alpha=160, silhouette=False)
+    return i
+
+
+def screenshot():
+    """Precision viewfinder crop brackets with central capture lens & markup accent."""
+    i = Icon("screenshot")
+    s, t, b, a = PAL["slate"], PAL["teal"], PAL["brass"], PAL["alloy"]
+    # Recessed dark viewfinder canvas
+    i.rrect(8.5, 8.5, 31.0, 31.0, 2.5, s[1], s[3], "d", sil_w=2.4)
+    # Subtle rule-of-thirds reticle crosshairs
+    i.line([(18.8, 10.5), (18.8, 37.5)], s[0], 0.9, alpha=110)
+    i.line([(29.2, 10.5), (29.2, 37.5)], s[0], 0.9, alpha=110)
+    i.line([(10.5, 18.8), (37.5, 18.8)], s[0], 0.9, alpha=110)
+    i.line([(10.5, 29.2), (37.5, 29.2)], s[0], 0.9, alpha=110)
+    # Central machined capture target aperture
+    i.circle(24.0, 24.0, 7.6, a[0], a[2], "d", sil_w=2.0)
+    i.circle(24.0, 24.0, 4.6, t[0], t[2], "d", silhouette=False)
+    i.circle(22.5, 22.5, 1.4, "#FFFFFF", "#FFFFFF", alpha=220, silhouette=False)
+    # Four bold bright teal crop-corner L-brackets
+    corners = [
+        [(6.0, 15.0), (6.0, 6.0), (15.0, 6.0)],
+        [(33.0, 6.0), (42.0, 6.0), (42.0, 15.0)],
+        [(6.0, 33.0), (6.0, 42.0), (15.0, 42.0)],
+        [(33.0, 42.0), (42.0, 42.0), (42.0, 33.0)],
+    ]
+    for pts in corners:
+        i.line(pts, b[0], 3.4, silhouette=True, sil_w=5.8)
+    return i
+
+
+def photos():
+    """Machined alloy photo print framing an alpine mountain vista."""
+    i = Icon("photos")
+    a, c, e, t, b = PAL["alloy"], PAL["cobalt"], PAL["emerald"], PAL["teal"], PAL["brass"]
+    # Rear tilted print peek for gallery depth
+    rear = [(10.5, 6.5), (42.0, 10.2), (38.8, 37.5), (7.3, 33.8)]
+    i.poly(rear, a[1], a[3], "v", sil_w=2.4)
+    # Front crisp alloy photo frame
+    i.machined_slab(6.0, 10.5, 34.0, 29.0, 2.8, "alloy", depth=2.4)
+    # Sky backdrop
+    i.rrect(9.0, 13.5, 28.0, 21.5, 1.4, c[0], c[2], "v", silhouette=False)
+    # Golden sun in upper-left sky
+    i.circle(15.2, 18.8, 3.1, b[0], b[1], "d", silhouette=False)
+    # Rear alpine ridge (teal)
+    i.poly([(9.0, 35.0), (19.5, 22.0), (28.5, 35.0)], t[0], t[2], "v", silhouette=False)
+    # Foreground mountain peak (emerald) with snow cap
+    i.poly([(17.0, 35.0), (28.2, 19.2), (37.0, 35.0)], e[0], e[2], "v", silhouette=False)
+    i.poly([(24.8, 24.0), (28.2, 19.2), (31.2, 24.2), (28.2, 22.6)], "#FFFFFF", a[0], "v", silhouette=False)
+    return i
+
+
+def music():
+    """CuBit Amp: dark machined audio deck with neon EQ bars & brass eighth-note."""
+    i = Icon("music")
+    s, t, e, b, v = PAL["slate"], PAL["teal"], PAL["emerald"], PAL["brass"], PAL["violet"]
+    # Brushed slate WinAmp-inspired chassis
+    i.machined_slab(5.5, 7.5, 37.0, 32.0, 3.6, "slate", depth=2.6)
+    # Recessed black LCD display
+    i.rrect(8.5, 10.5, 31.0, 15.5, 1.8, "#0F161E", "#1A2530", "v", silhouette=False)
+    # Glowing equalizer spectrum bars inside LCD
+    eq_bars = [
+        (10.8, 7.5, e), (15.0, 11.5, t), (19.2, 9.0, t),
+        (23.4, 12.2, b), (27.6, 8.2, e), (31.8, 10.4, v),
+    ]
+    for bx, bh, fam in eq_bars:
+        i.rrect(bx, 24.2 - bh, 3.0, bh, 0.8, fam[0], fam[1], "v", silhouette=False)
+    # Metallic transport bar on lower half
+    i.rrect(9.0, 29.0, 16.5, 7.2, 1.6, PAL["alloy"][0], PAL["alloy"][2], "v", silhouette=False)
+    # Play triangle inside transport bar
+    i.poly([(15.0, 30.6), (20.2, 32.6), (15.0, 34.6)], s[2], s[3], "v", silhouette=False)
+    # Gleaming brass music note emblem at bottom-right
+    i.circle(32.5, 34.6, 2.8, b[0], b[2], "d", sil_w=1.8)
+    i.line([(34.8, 34.0), (34.8, 27.0), (38.8, 26.0)], b[0], 2.2, silhouette=True, sil_w=4.0)
+    return i
+
+
+def audio_mixer():
+    """Studio Recorder & Mixer: 3-channel vertical fader console + REC indicator."""
+    i = Icon("audio-mixer")
+    a, s, t, b, r = PAL["alloy"], PAL["slate"], PAL["teal"], PAL["brass"], PAL["crimson"]
+    i.machined_slab(6.0, 6.0, 36.0, 35.0, 3.6, "alloy", depth=2.6)
+    # Top dark meter strip with glowing crimson REC jewel
+    i.rrect(9.0, 9.0, 30.0, 6.2, 1.6, s[1], s[3], "v", silhouette=False)
+    i.circle(13.2, 12.1, 2.1, r[0], r[2], "d", silhouette=False)
+    # Mini level meter bars
+    i.rrect(18.0, 10.9, 12.0, 2.4, 1.0, PAL["emerald"][0], PAL["emerald"][1], "h", silhouette=False)
+    i.rrect(31.0, 10.9, 5.5, 2.4, 1.0, b[0], b[1], "h", silhouette=False)
+    # Three vertical fader slots + colorful 3D fader caps
+    faders = [(14.0, 22.0, t), (24.0, 29.5, b), (34.0, 24.5, r)]
+    for fx, cap_y, fam in faders:
+        i.rrect(fx - 1.4, 18.2, 2.8, 19.5, 1.2, s[2], s[3], "v", silhouette=False)
+        i.rrect(fx - 4.2, cap_y - 2.6, 8.4, 5.6, 1.4, fam[0], fam[2], "v", sil_w=1.8)
+        i.line([(fx - 2.8, cap_y), (fx + 2.8, cap_y)], "#FFFFFF", 1.1, alpha=210)
+    return i
+
+
+def storage():
+    """Isometric machined NVMe/storage chassis with layered snapshot base."""
+    i = Icon("storage")
+    a, s, t, e = PAL["alloy"], PAL["slate"], PAL["teal"], PAL["emerald"]
+    # Lower immutable snapshot slab (emerald edge)
+    i.iso_box(-9.0, -9.0, -9.5, 18.0, 18.0, 4.8, (e[0], e[1]), (e[1], e[2]), (e[2], e[3]), oy=27.5, s=1.02)
+    # Upper primary machined alloy drive enclosure
+    i.iso_box(-9.5, -9.5, -2.5, 19.0, 19.0, 6.2, (a[0], a[1]), (a[1], a[2]), (a[2], a[3]), oy=25.5, s=1.02)
+    # Glowing teal capacity status bar on left front bezel
+    bar = [
+        iso(-7.2, 9.6, -1.0, 24.0, 25.5, 1.02),
+        iso(2.5, 9.6, -1.0, 24.0, 25.5, 1.02),
+        iso(2.5, 9.6, 1.6, 24.0, 25.5, 1.02),
+        iso(-7.2, 9.6, 1.6, 24.0, 25.5, 1.02),
+    ]
+    i.poly(bar, t[0], t[1], "h", silhouette=False)
+    # Recessed dark platter center disc on top face
+    platter = [
+        iso(5.2 * math.cos(math.radians(a_deg)), 5.2 * math.sin(math.radians(a_deg)), 3.9, 24.0, 25.5, 1.02)
+        for a_deg in range(0, 360, 30)
+    ]
+    i.poly(platter, s[1], s[3], "d", silhouette=False)
+    hub = [
+        iso(2.0 * math.cos(math.radians(a_deg)), 2.0 * math.sin(math.radians(a_deg)), 4.0, 24.0, 25.5, 1.02)
+        for a_deg in range(0, 360, 45)
+    ]
+    i.poly(hub, t[0], t[1], "d", silhouette=False)
+    return i
+
+
+def docs():
+    """Crisp PDF document page with folded corner, crimson ribbon & brass seal."""
+    i = Icon("docs")
+    p, r, b, s = PAL["paper"], PAL["crimson"], PAL["brass"], PAL["slate"]
+    # Main folded-corner document polygon
+    page = [(10.0, 6.0), (29.5, 6.0), (38.0, 14.5), (38.0, 42.0), (10.0, 42.0)]
+    i.poly(page, p[0], p[2], "v", sil_w=2.5)
+    # Folded dog-ear corner flap
+    fold = [(29.5, 6.0), (38.0, 14.5), (29.5, 14.5)]
+    i.poly(fold, p[2], p[3], "d", silhouette=False)
+    # Bold crimson PDF banner ribbon across left/mid page
+    i.rrect(7.0, 15.5, 25.5, 9.2, 2.0, r[0], r[2], "v", sil_w=2.2)
+    i.line([(10.0, 20.1), (29.0, 20.1)], "#FFFFFF", 2.2, alpha=230)
+    # Clean body text lines
+    for ly, lx2 in ((29.0, 33.0), (33.5, 27.5), (37.8, 24.0)):
+        i.line([(13.5, ly), (lx2, ly)], s[0], 1.8, alpha=175)
+    # Small brass verification seal bottom-right
+    i.circle(32.5, 35.5, 4.4, b[0], b[2], "d", sil_w=2.0)
+    i.circle(32.5, 35.5, 2.0, "#FFFFFF", b[0], "d", silhouette=False)
+    return i
+
+
+def video():
+    """Machined cinema clapperboard viewport with glowing cobalt play emblem."""
+    i = Icon("video")
+    s, c, a, t = PAL["slate"], PAL["cobalt"], PAL["alloy"], PAL["teal"]
+    # Main dark cinema chassis
+    i.machined_slab(6.0, 8.0, 36.0, 32.0, 3.4, "slate", depth=2.6)
+    # Top clapper bar in machined alloy with diagonal cobalt stripes
+    i.rrect(6.0, 8.0, 36.0, 8.5, 2.8, a[0], a[2], "v", sil_w=2.0)
+    for sx in (11.0, 20.5, 30.0):
+        stripe = [(sx, 8.2), (sx + 4.8, 8.2), (sx + 1.8, 16.4), (sx - 3.0, 16.4)]
+        i.poly(stripe, c[1], c[2], "v", silhouette=False)
+    # Recessed widescreen viewport
+    i.rrect(9.0, 19.0, 30.0, 18.2, 1.8, "#101720", "#1E2936", "d", silhouette=False)
+    # Crisp glowing cobalt/teal play triangle
+    play = [(19.8, 22.2), (31.2, 28.1), (19.8, 34.0)]
+    i.poly(play, t[0], c[1], "d", sil_w=2.0)
+    return i
+
+
+def signal():
+    """Deep cobalt encrypted speech bubble with precision dashed outer ring."""
+    i = Icon("signal")
+    c, a, t = PAL["cobalt"], PAL["alloy"], PAL["teal"]
+    # Outer precision dashed security halo (6 crisp alloy arc segments)
+    for start in range(-20, 340, 60):
+        if 110 <= start <= 160:
+            continue  # leave clean space for bubble tail
+        arc = [
+            (24.0 + 18.8 * math.cos(math.radians(d)), 23.0 + 18.8 * math.sin(math.radians(d)))
+            for d in range(start, start + 36, 12)
+        ]
+        i.line(arc, a[0], 2.5, silhouette=True, sil_w=4.8)
+    # Solid cobalt speech bubble body + bottom-left tail
+    tail = [(11.5, 31.0), (8.2, 40.2), (19.2, 36.2)]
+    i.poly(tail, c[1], c[2], "d", sil_w=2.5)
+    i.circle(24.0, 23.0, 14.2, c[0], c[2], "d", sil_w=2.6)
+    # Unify tail fill cleanly inside bubble
+    i.poly([(13.0, 29.8), (9.8, 38.0), (19.0, 34.4)], c[1], c[2], "d", silhouette=False)
+    # Crisp white/teal encrypted message bars inside bubble
+    i.line([(16.5, 20.2), (31.5, 20.2)], "#FFFFFF", 2.6, alpha=235)
+    i.line([(16.5, 25.8), (27.0, 25.8)], t[0], 2.6, alpha=235)
+    return i
+
+
+def mail():
+    """Machined crisp envelope with sculpted V-flap and emerald shield seal."""
+    i = Icon("mail")
+    p, c, e, a = PAL["paper"], PAL["cobalt"], PAL["emerald"], PAL["alloy"]
+    # Envelope 3D extrusion + body
+    i.rrect(5.5, 13.0, 37.0, 25.5, 3.0, p[2], p[3], "v", sil_w=2.5)
+    i.rrect(5.5, 10.8, 37.0, 25.2, 3.0, p[0], p[1], "v", sil_w=2.4)
+    # Subtle lower envelope fold creases
+    i.line([(7.2, 34.2), (19.5, 23.8)], p[3], 1.5, alpha=170)
+    i.line([(40.8, 34.2), (28.5, 23.8)], p[3], 1.5, alpha=170)
+    # Cobalt-tinted upper triangular flap
+    flap = [(6.4, 11.6), (41.6, 11.6), (24.0, 26.2)]
+    i.poly(flap, c[0], c[2], "v", sil_w=2.0)
+    i.line([(8.0, 12.2), (40.0, 12.2)], "#FFFFFF", 1.2, alpha=185)
+    # Emerald security seal at flap apex
+    i.circle(24.0, 25.5, 4.4, e[0], e[2], "d", sil_w=2.0)
+    i.line([(22.2, 25.6), (23.5, 27.0), (26.0, 24.0)], "#FFFFFF", 1.5)
+    return i
+
+
+def feeds():
+    """Folded broadsheet Daily Brief newspaper with masthead & photo block."""
+    i = Icon("feeds")
+    p, s, c, b = PAL["paper"], PAL["slate"], PAL["cobalt"], PAL["brass"]
+    # Rear folded page tab on right
+    i.rrect(32.5, 12.0, 9.5, 29.0, 2.2, p[2], p[3], "h", sil_w=2.3)
+    # Front broadsheet slab
+    i.rrect(6.0, 7.5, 31.0, 34.0, 2.6, p[0], p[1], "v", sil_w=2.5)
+    # Bold dark newspaper masthead banner
+    i.rrect(9.0, 10.5, 25.0, 5.2, 1.2, s[1], s[3], "v", silhouette=False)
+    i.line([(12.0, 13.1), (31.0, 13.1)], b[0], 1.6)
+    # Cobalt feature photo block (left column)
+    i.rrect(9.0, 18.2, 12.5, 10.5, 1.2, c[0], c[2], "d", silhouette=False)
+    # Right-column headline & body copy
+    for ly in (19.6, 23.0, 26.4):
+        i.line([(23.8, ly), (33.6, ly)], s[1], 1.8)
+    # Bottom wide article lines
+    for ly, lx2 in ((32.2, 33.6), (36.2, 28.0)):
+        i.line([(9.2, ly), (lx2, ly)], s[0], 1.8, alpha=180)
+    return i
+
+
+def osk():
+    """Machined alloy on-screen keyboard slab with sculpted 3D keycaps."""
+    i = Icon("osk")
+    a, s, t = PAL["alloy"], PAL["slate"], PAL["teal"]
+    i.machined_slab(4.5, 11.5, 39.0, 25.0, 3.2, "alloy", depth=2.6)
+    # Recessed key well
+    i.rrect(7.2, 14.2, 33.6, 19.6, 1.8, s[2], s[3], "v", silhouette=False)
+    # Row 1: 6 crisp keycaps
+    for col in range(6):
+        kx = 8.6 + col * 5.2
+        i.rrect(kx, 15.6, 4.2, 4.2, 0.9, a[0], a[2], "v", silhouette=False)
+    # Row 2: 5 offset keycaps
+    for col in range(5):
+        kx = 10.6 + col * 5.4
+        i.rrect(kx, 21.4, 4.4, 4.2, 0.9, a[0], a[2], "v", silhouette=False)
+    # Row 3: side modifiers + luminous teal spacebar
+    i.rrect(8.6, 27.2, 5.8, 4.4, 0.9, a[1], a[2], "v", silhouette=False)
+    i.rrect(15.8, 27.2, 16.4, 4.4, 1.0, t[0], t[2], "v", silhouette=False)
+    i.rrect(33.6, 27.2, 5.8, 4.4, 0.9, a[1], a[2], "v", silhouette=False)
+    return i
+
+
+def cussh():
+    """Anodized dark SSH terminal slab with emerald prompt & brass lock badge."""
+    i = Icon("cussh")
+    s, e, b, a = PAL["slate"], PAL["emerald"], PAL["brass"], PAL["alloy"]
+    i.machined_slab(5.0, 7.5, 36.0, 29.0, 3.4, "slate", depth=2.6)
+    # Subtle window title bar strip
+    i.rrect(7.5, 10.0, 31.0, 4.2, 1.2, s[0], s[1], "v", silhouette=False)
+    # Emerald ">_" shell prompt
+    i.line([(10.5, 18.8), (16.5, 22.8), (10.5, 26.8)], e[0], 2.8)
+    i.line([(18.8, 26.8), (24.5, 26.8)], e[0], 2.6)
+    # Docked satin-brass security padlock badge at bottom-right
+    shackle = [
+        (31.2, 29.0), (31.2, 25.5), (33.0, 23.8), (36.0, 23.8), (37.8, 25.5), (37.8, 29.0),
+    ]
+    i.line(shackle, a[0], 2.6, silhouette=True, sil_w=5.0)
+    i.rrect(28.0, 28.2, 13.0, 11.8, 2.2, b[0], b[2], "d", sil_w=2.2)
+    i.circle(34.5, 33.8, 1.7, s[3], s[3], silhouette=False)
+    return i
+
+
+def neon_blast():
+    """Vaporwave arcade arena starfighter over a glowing synth-grid horizon."""
+    i = Icon("neon-blast")
+    s, v, r, t, b = PAL["slate"], PAL["violet"], PAL["crimson"], PAL["teal"], PAL["brass"]
+    # Deep midnight arcade bezel
+    i.machined_slab(5.5, 5.5, 37.0, 37.0, 4.0, "slate", depth=2.4)
+    # Retro sunset glow behind horizon
+    i.circle(24.0, 24.0, 11.5, r[0], v[1], "v", silhouette=False)
+    # Dark lower synth-grid plane
+    i.rrect(7.8, 26.8, 32.4, 13.4, 1.8, "#161128", "#231742", "v", silhouette=False)
+    # Glowing teal perspective grid lines
+    i.line([(8.0, 27.0), (40.0, 27.0)], t[0], 1.4)
+    i.line([(8.0, 32.5), (40.0, 32.5)], v[0], 1.0, alpha=180)
+    for gx in (13.0, 24.0, 35.0):
+        i.line([(24.0 + (gx - 24.0) * 0.45, 27.0), (gx, 39.8)], t[0], 1.1, alpha=200)
+    # Crisp angular delta starfighter in center-top
+    ship = [(24.0, 10.5), (34.5, 28.5), (24.0, 24.2), (13.5, 28.5)]
+    i.poly(ship, "#FFFFFF", t[0], "v", sil_w=2.2)
+    i.poly([(24.0, 10.5), (34.5, 28.5), (24.0, 24.2)], v[0], v[2], "v", alpha=165, silhouette=False)
+    # Laser thruster flare
+    i.line([(24.0, 25.5), (24.0, 32.5)], b[0], 2.4)
+    return i
+
+
 BUILDERS = [
     cubit_logo, workbench, console, logs, trace, doom, devices, files,
     gameboy, settings, inspector, mesa, boot, power, system, development,
@@ -862,6 +1289,9 @@ BUILDERS = [
     clip_pin, text, teapots, calculator, dictionary, thesaurus, agent,
     archive, wifi, battery, volume, volume_muted, bible, reference,
     zones, secrets,
+    tasks, notes, clock, weather, calendar, screenshot, photos, music,
+    audio_mixer, storage, docs, video, signal, mail, feeds, osk, cussh,
+    neon_blast,
 ]
 
 
@@ -878,7 +1308,7 @@ def emit_cvif_ada(icons, target_path):
         "--  Generated by assets/desktop-icons/make.py; do not edit by hand.",
         "--",
         "--  @summary",
-        "--  Native CVIF vector icon programs for all 40 Precision Workstation icons",
+        f"--  Native CVIF vector icon programs for all {len(icons)} Precision Workstation icons",
         "------------------------------------------------------------------------------",
         "with CuBit.UI.Vector_Icons; use CuBit.UI.Vector_Icons;",
         "",

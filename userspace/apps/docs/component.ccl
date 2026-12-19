@@ -1,0 +1,6 @@
+# Document & PDF Viewer (docs.app, APP-010.13).
+(Component name => "docs" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/document" "userspace/lib/archive" "userspace/lib/compress"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

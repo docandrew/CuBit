@@ -1,0 +1,21 @@
+with "../../userspace/allocator/allocator_runtime_host.gpr";
+with "../../userspace/lib/ui/fonts_host.gpr";
+project Music_App_Tests is
+   for Source_Dirs use (".", "build/source", "../../userspace/apps/music",
+                        "../../userspace/lib/audio",
+                        "../../userspace/lib/input", "../../userspace/lib/ui",
+                        "../../userspace/lib/theme", "../../userspace/lib/compositor",
+                        "../../userspace/lib/display");
+   for Excluded_Source_Files use ("main.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("music_app_tests.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-gnatwJ");
+      for Switches ("client_glyph_blend.adb") use ("-O2", "-gnat2022", "-gnatwa");
+      for Switches ("client_raster.adb") use ("-O2", "-gnat2022", "-gnatwa");
+   end Compiler;
+   package Linker is
+      for Default_Switches ("Ada") use ("../../userspace/rust/build/audio-host/libcubit_audio_codecs.a");
+   end Linker;
+end Music_App_Tests;

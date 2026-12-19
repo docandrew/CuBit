@@ -1,0 +1,19 @@
+# CuBit Archive Manager (archives.app) CCL RPC Contract (APP-010.8)
+
+(Interface
+  name => "com.cubit-os.archives"
+  version => "1.0"
+  summary => "Hardened TAR, TAR.GZ, ZIP, and TAR.ZST archive inspection, verification, safe extraction, and creation"
+  operations => [
+    (Operation name => "list"    summary => "List entries, sizes, methods, and Confined safety status")
+    (Operation name => "inspect" summary => "Inspect archive summary (format, counts, ratio, blocked paths)")
+    (Operation name => "test"    summary => "Run full integrity & path-confinement verification pass")
+    (Operation name => "extract" summary => "Safely extract confined entries to a destination directory (never extracts blocked paths)")
+    (Operation name => "create"  summary => "Create a new TAR, TAR.GZ, ZIP, or TAR.ZST archive")
+    (Operation name => "add"     summary => "Append a text/config entry into the open archive")
+    (Operation name => "filter"  summary => "Filter visible archive entries by substring")
+    (Operation name => "status"  summary => "Return current progress, archive name, and safety counters")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.archives.progress" summary => "Live verification and extraction progress telemetry")
+  ])

@@ -1,4 +1,27 @@
+------------------------------------------------------------------------------
+--  CuBit userspace runtime: protected objects without entries.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Interfaces;
+with System.Machine_Code;
+with CuBit.Atomics;
+with CuBit.Futex_Locks;
+
 package body System.Tasking.Protected_Objects is
+   use type Interfaces.Unsigned_64;
+
+   No_Owner : constant Interfaces.Unsigned_64 := 0;
+
+   function Current_Thread_Id return Interfaces.Unsigned_64;
+   function Current_Thread_Id return Interfaces.Unsigned_64 is
+      FS : Interfaces.Unsigned_64;
+   begin
+      System.Machine_Code.Asm
+        ("rdfsbase %0",
+         Outputs  => Interfaces.Unsigned_64'Asm_Output ("=r", FS),
+         Volatile => True);
+      return (if FS = No_Owner then 1 else FS);
+   end Current_Thread_Id;
 
    function Get_Ceiling
      (Object : Protection_Access) return System.Any_Priority is
@@ -13,15 +36,31 @@ package body System.Tasking.Protected_Objects is
       Object.Ceiling :=
         (if Ceiling_Priority in System.Any_Priority
          then Ceiling_Priority else System.Any_Priority'Last);
-      Object.Locked := False;
+      CuBit.Atomics.Store_32
+        (Object.Lock_State'Address, 0, CuBit.Atomics.Relaxed);
+      CuBit.Atomics.Store_64
+        (Object.Owner_Thread'Address, No_Owner, CuBit.Atomics.Relaxed);
    end Initialize_Protection;
 
-   procedure Lock (Object : Protection_Access) is
+   procedure Finalize_Protection (Object : in out Protection) is
    begin
-      if Object.Locked then
+      CuBit.Atomics.Store_32
+        (Object.Lock_State'Address, 0, CuBit.Atomics.Relaxed);
+      CuBit.Atomics.Store_64
+        (Object.Owner_Thread'Address, No_Owner, CuBit.Atomics.Relaxed);
+   end Finalize_Protection;
+
+   procedure Lock (Object : Protection_Access) is
+      Me : constant Interfaces.Unsigned_64 := Current_Thread_Id;
+   begin
+      if CuBit.Atomics.Load_64
+           (Object.Owner_Thread'Address, CuBit.Atomics.Relaxed) = Me
+      then
          raise Program_Error;
       end if;
-      Object.Locked := True;
+      CuBit.Futex_Locks.Lock_Word (Object.Lock_State'Address);
+      CuBit.Atomics.Store_64
+        (Object.Owner_Thread'Address, Me, CuBit.Atomics.Relaxed);
    end Lock;
 
    procedure Lock_Read_Only (Object : Protection_Access) is
@@ -38,7 +77,9 @@ package body System.Tasking.Protected_Objects is
 
    procedure Unlock (Object : Protection_Access) is
    begin
-      Object.Locked := False;
+      CuBit.Atomics.Store_64
+        (Object.Owner_Thread'Address, No_Owner, CuBit.Atomics.Relaxed);
+      CuBit.Futex_Locks.Unlock_Word (Object.Lock_State'Address);
    end Unlock;
 
 end System.Tasking.Protected_Objects;

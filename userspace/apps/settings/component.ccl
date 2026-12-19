@@ -1,0 +1,15 @@
+# System Settings (settings.app): standalone Settings application with
+# Appearance, Display Scale, Input, Region & Time (+ async Geo-IP), Power,
+# and System Snapshots / Security.
+(Component name => "settings" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/apps/settings/native"
+                "userspace/lib/desktop-settings"
+                "userspace/lib/display"
+                "userspace/lib/input"
+                "userspace/lib/time"
+                "userspace/lib/time/build/generated"
+                "userspace/lib/system-snapshots/client"
+                "userspace/ccl/src"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

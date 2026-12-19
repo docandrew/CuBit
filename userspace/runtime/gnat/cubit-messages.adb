@@ -11,6 +11,7 @@ pragma Ada_2022;
 with System.Storage_Elements;
 with CuBit.Kernel_ABI;
 with CuBit.Kernel_Calls;
+with CuBit.Futex_Locks;
 with CuBit.Published_Clock;
 with CuBit.Bootstrap_Client;
 with CuBit.Waits;
@@ -97,17 +98,33 @@ package body CuBit.Messages is
    --  Bound-notification root badges from Wait_For_Activity_Or_Event let
    --  subsystems (launch notices, display GPU watch) poll their leaf
    --  notification only when its badge actually fired.
+   Event_State_Lock     : CuBit.Futex_Locks.Mutex;
    Drain_Kernel_Events  : Boolean := False;
    Last_Events_Produced : CuBit.Readiness.Count := 0;
    Pending_Wake_Badges  : Unsigned_64 := 0;
    Unclassified_Wake    : Boolean := False;
 
-   function Take_Wake_Badge (Mask : Unsigned_64) return Boolean is
-      Hit : constant Boolean := (Pending_Wake_Badges and Mask) /= 0;
+   procedure Lock_Event_State;
+   procedure Lock_Event_State is
    begin
+      CuBit.Futex_Locks.Lock (Event_State_Lock);
+   end Lock_Event_State;
+
+   procedure Unlock_Event_State;
+   procedure Unlock_Event_State is
+   begin
+      CuBit.Futex_Locks.Unlock (Event_State_Lock);
+   end Unlock_Event_State;
+
+   function Take_Wake_Badge (Mask : Unsigned_64) return Boolean is
+      Hit : Boolean;
+   begin
+      Lock_Event_State;
+      Hit := (Pending_Wake_Badges and Mask) /= 0;
       if Hit then
          Pending_Wake_Badges := Pending_Wake_Badges and (not Mask);
       end if;
+      Unlock_Event_State;
       return Hit;
    end Take_Wake_Badge;
 
@@ -117,16 +134,19 @@ package body CuBit.Messages is
       Now_Produced : constant CuBit.Readiness.Count :=
         CuBit.Readiness.Produced (CuBit.Readiness.Events);
    begin
+      Lock_Event_State;
       if Now_Produced /= Last_Events_Produced then
          Last_Events_Produced := Now_Produced;
          Drain_Kernel_Events := True;
       end if;
+      Unlock_Event_State;
    end Refresh_Process_Events;
 
    function Should_Poll_Exit_Notices (From_Wake : out Boolean) return Boolean;
    function Should_Poll_Exit_Notices (From_Wake : out Boolean) return Boolean is
       package Ctl renames CuBit.Handles.Control;
       package N renames CuBit.Handles.Notifications;
+      Take_Unclassified : Boolean := False;
    begin
       From_Wake := False;
       if Ctl.Launch_Notices_Deferred or else not Ctl.Has_Launch_Notices then
@@ -142,26 +162,36 @@ package body CuBit.Messages is
       if Ctl.Launch_Notice_Drain_Pending then
          return True;
       end if;
+      Lock_Event_State;
       if Unclassified_Wake then
          Unclassified_Wake := False;
-         return True;
+         Take_Unclassified := True;
       end if;
-      return False;
+      Unlock_Event_State;
+      return Take_Unclassified;
    end Should_Poll_Exit_Notices;
 
    procedure Take_Process_Event (Msg : out Message; Found : out Boolean);
    procedure Take_Process_Event (Msg : out Message; Found : out Boolean) is
-      Kind   : Unsigned_64;
-      Sender : Process_ID;
-      Label  : Unsigned_32;
-      Length : Unsigned_8;
-      Tag    : Unsigned_64;
+      use type CuBit.Readiness.Count;
+      Kind          : Unsigned_64;
+      Sender        : Process_ID;
+      Label         : Unsigned_32;
+      Length        : Unsigned_8;
+      Tag           : Unsigned_64;
       W0, W1, W2, W3 : Unsigned_64;
-      From_Wake : Boolean;
+      From_Wake     : Boolean;
+      Do_Drain      : Boolean;
+      Seen_Produced : CuBit.Readiness.Count;
    begin
       Msg := NULL_MESSAGE;
       Found := False;
-      if Drain_Kernel_Events then
+      Lock_Event_State;
+      Do_Drain := Drain_Kernel_Events;
+      Seen_Produced := Last_Events_Produced;
+      Unlock_Event_State;
+
+      if Do_Drain then
          CuBit.Handles.Control.Take_Control (Kind, Sender, Found);
          if Found then
             Msg.tag := (label => Control_Event_Label, length => Control_Event_Length,
@@ -176,7 +206,11 @@ package body CuBit.Messages is
             Msg.words := [W0, W1, W2, W3];
             return;
          end if;
-         Drain_Kernel_Events := False;
+         Lock_Event_State;
+         if Last_Events_Produced = Seen_Produced then
+            Drain_Kernel_Events := False;
+         end if;
+         Unlock_Event_State;
       end if;
       if Should_Poll_Exit_Notices (From_Wake) then
          CuBit.Handles.Control.Take_Exit_Notice
@@ -197,7 +231,9 @@ package body CuBit.Messages is
       PE_Found : Boolean;
    begin
       if From = No_Process and then Msg.tag.label = Channel_Wake_ABI.Wake_Label then
+         Lock_Event_State;
          Pending_Wake_Badges := Pending_Wake_Badges or Msg.words (0);
+         Unlock_Event_State;
          Refresh_Process_Events;
          Take_Process_Event (PE_Msg, PE_Found);
          if PE_Found then
@@ -218,7 +254,9 @@ package body CuBit.Messages is
       Took_By_Wait (Result);
       case Result is
          when Activity_Work =>
+            Lock_Event_State;
             Unclassified_Wake := True;
+            Unlock_Event_State;
             return Work_Available;
          when Activity_Deadline => return Deadline_Reached;
          when others => return Unavailable;
@@ -267,9 +305,14 @@ package body CuBit.Messages is
      (if Endpoint_ABI.Received (Result) then From_Word (Result) else No_Process);
 
    procedure receive (from : out Process_ID; msg : out Message) is
-      Found : Boolean;
+      Found     : Boolean;
+      Do_Drain  : Boolean;
    begin
-      if Drain_Kernel_Events or else CuBit.Handles.Control.Launch_Notice_Drain_Pending then
+      Lock_Event_State;
+      Do_Drain := Drain_Kernel_Events;
+      Unlock_Event_State;
+
+      if Do_Drain or else CuBit.Handles.Control.Launch_Notice_Drain_Pending then
          Take_Process_Event (msg, Found);
          if Found then
             from := No_Process;
@@ -282,7 +325,9 @@ package body CuBit.Messages is
       begin
          if result = Endpoint_ABI.Notification_Woken then
             from := No_Process;
+            Lock_Event_State;
             Unclassified_Wake := True;
+            Unlock_Event_State;
             Refresh_Process_Events;
             Take_Process_Event (msg, Found);
             if Found then
@@ -312,9 +357,14 @@ package body CuBit.Messages is
       msg        : out Message;
       received   : out Boolean)
    is
-      Found : Boolean;
+      Found    : Boolean;
+      Do_Drain : Boolean;
    begin
-      if Drain_Kernel_Events or else CuBit.Handles.Control.Launch_Notice_Drain_Pending then
+      Lock_Event_State;
+      Do_Drain := Drain_Kernel_Events;
+      Unlock_Event_State;
+
+      if Do_Drain or else CuBit.Handles.Control.Launch_Notice_Drain_Pending then
          Take_Process_Event (msg, Found);
          if Found then
             from := No_Process;
@@ -330,7 +380,9 @@ package body CuBit.Messages is
          if result = Endpoint_ABI.Notification_Woken then
             from := No_Process;
             received := True;
+            Lock_Event_State;
             Unclassified_Wake := True;
+            Unlock_Event_State;
             Refresh_Process_Events;
             Take_Process_Event (msg, Found);
             if Found then
@@ -374,7 +426,9 @@ package body CuBit.Messages is
    begin
       if result = Endpoint_ABI.Notification_Woken then
          from := No_Process;
+         Lock_Event_State;
          Unclassified_Wake := True;
+         Unlock_Event_State;
          Refresh_Process_Events;
          Take_Process_Event (msg, Found);
          if Found then

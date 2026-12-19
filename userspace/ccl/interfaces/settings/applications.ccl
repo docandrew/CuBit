@@ -8,4 +8,16 @@
   (Setting "bible.reading-face" Shape.Key Value.Text Class.Application_State "")
   (Setting "bible.translation" Shape.Key Value.Text Class.Application_State "")
   (Setting "bible.red-letters" Shape.Key Value.Text Class.Application_State "")
+  # Clock app preferences (APP-010.1).
+  (Setting "clock-app.use-24h" Shape.Key Value.Text Class.Application_State "")
+  # Weather app preferences (APP-010.3).
+  (Setting "weather-app.units" Shape.Key Value.Text Class.Application_State "")
+  (Setting "weather-app.city" Shape.Key Value.Text Class.Application_State "")
+  (Setting "weather-app.forecast-cache" Shape.Key Value.Text Class.Application_State "")
+  # Notes app live To-Do cache for Calendar cross-app sync (APP-010.2 -> APP-010.4).
+  (Setting "notes-app.todos-cache" Shape.Key Value.Text Class.Application_State "")
+  # Calendar holiday calendar selection ("auto" -> Home Locale, or US/CA/UK/JP/INTL/none).
+  (Setting "calendar-app.holidays" Shape.Key Value.Text Class.Application_State "")
+  # CuBit Amp persisted Internet Radio station list (CCL text, seeded from Assets/cubit-radio/1/stations.ccl).
+  (Setting "music-app.stations" Shape.Key Value.Text Class.Application_State "")
   (Setting "com.cubit.ccl-workbench.demo." Shape.Family Value.Collection Class.Application_State "")])

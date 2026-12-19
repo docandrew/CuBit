@@ -7,6 +7,7 @@
 --  Tree table over a caller's items (CuBit.UI.Tree_Tables)
 ------------------------------------------------------------------------------
 with Interfaces;
+with CuBit.Keys;
 with CuBit.UI.Instrument;
 
 generic
@@ -34,6 +35,8 @@ package CuBit.UI.Tree_Tables.Rows is
    --  steps into the children; Left collapses or steps to the parent;
    --  Enter and Space toggle (on a pager: Next_Page). Item: the wish's item.
    procedure Key (V : in out View; M : Model; Area : Rect; Code : Interfaces.Unsigned_64;
+                  Result : out Wish; Item : out Item_Index);
+   procedure Key (V : in out View; M : Model; Area : Rect; Pressed : CuBit.Keys.Key;
                   Result : out Wish; Item : out Item_Index);
    --  A click selects (Moved); on a disclosure triangle it toggles.
    procedure Click (V : in out View; M : Model; Area : Rect; X, Y : Natural; Result : out Wish; Item : out Item_Index);

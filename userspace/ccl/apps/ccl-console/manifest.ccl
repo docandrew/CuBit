@@ -80,7 +80,7 @@
     # Every series, read only.
     (Scope.Metrics Scope_Place.Everything)
     # :files, :save and :load; active Zone workspace plus system dev work tree.
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/work")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@mem:0/work")
     # Read-only exploration of attached system volumes (intersected with Zone ceiling).

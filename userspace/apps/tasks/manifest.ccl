@@ -1,0 +1,23 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Task Manager (tasks.app, APP-001.11): live process, service, Trust Zone,
+# CPU, Power, and stdmetric latency monitor with authority-gated controls
+# and CCL snapshot/metric outlets.
+(Executable_Manifest
+  identity => "com.cubit-os.tasks"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Task Manager"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "process-observer" "process-observer")
+    (service "domain-control" "domain-control")
+    (service "process-manager" "procmgr")
+    (service "power-sources" "power-sources")
+    (service "metrics-observer" "series")
+    (Request.Publication "cpu-times")]
+  optional => ["process-observer" "domain-control" "procmgr" "power-sources" "series" "cpu-times"]
+  scopes => [
+    (Scope.Metrics Scope_Place.Everything)]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
+    (Outlet "com.cubit-os.tasks.snapshot" Element.Text pages => 4)])

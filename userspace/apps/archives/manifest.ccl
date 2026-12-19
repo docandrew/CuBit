@@ -1,0 +1,26 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Archive Manager (archives.app, APP-010.8).
+(Executable_Manifest
+  identity => "com.cubit-os.archives"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation
+    name => "Archive Manager"
+    provides => [
+      (Interface_Offer
+        interface => "com.cubit-os.archives.inspect@1"
+        activation => Activation_Mode.Per_Caller
+        purity => Purity_Class.Pure_Worker
+        ram_ceiling_mb => 24
+        max_clients => 1)]))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "process-manager" "procmgr")
+    (service "filesystem" "filesystem")]
+  optional => ["desktop" "procmgr" "filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read] "@home/")
+    (filesystem [File_Right.Write File_Right.Create] "@home/Downloads/")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
+    (Outlet "com.cubit-os.archives.progress" Element.Text pages => 4)])

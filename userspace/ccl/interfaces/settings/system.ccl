@@ -3,4 +3,9 @@
 (Setting_Catalog settings => [
   (Setting "system.assets.root" Shape.Key Value.Text Class.Declaration_Managed "")
   # Default BCP-47 locale (e.g. "en-US", "es-ES", "de-DE", "el-GR", "ru-RU", "ar-SA").
-  (Setting "system.locale" Shape.Key Value.Text Class.Application_State "")])
+  (Setting "system.locale" Shape.Key Value.Text Class.Application_State "")
+  # Shared system location ("Name|Postal|Lat_E2|Lon_E2|ICAO|IANA_TZ|Source")
+  # used by Settings > Region & Time, weather.app, and calendar.app.
+  (Setting "system.location" Shape.Key Value.Text Class.Application_State "")
+  # Automatically update clock.time-zone whenever system.location changes ("true"/"false").
+  (Setting "system.location.auto-tz" Shape.Key Value.Text Class.Application_State "")])

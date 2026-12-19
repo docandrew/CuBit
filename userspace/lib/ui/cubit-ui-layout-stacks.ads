@@ -83,6 +83,16 @@ is
       Post => Remaining_V'Result.Y = S.Cursor_Y
               and then Remaining_V'Result.Y + Remaining_V'Result.H = S.Bottom_Y;
 
+   --  Remaining vertical strip with the stack's gap applied when one or more
+   --  items were already taken (prevents flush/cluttered edges).
+   function Fill_V (S : VStack) return Box
+   with
+      Pre  => Valid_VStack (S),
+      Post => Fill_V'Result.X = S.Origin_X
+              and then Fill_V'Result.W = S.Width
+              and then Fill_V'Result.Y >= S.Cursor_Y
+              and then Fill_V'Result.Y + Fill_V'Result.H = S.Bottom_Y;
+
    --  Horizontal stack cursor: allocates slots left-to-right or right-to-left.
    type HStack is record
       Left_X   : Layout_Coord := 0;
@@ -131,6 +141,16 @@ is
       Pre  => Valid_HStack (S),
       Post => Remaining_H'Result.X = S.Left_X
               and then Remaining_H'Result.X + Remaining_H'Result.W = S.Right_X;
+
+   --  Remaining horizontal strip with symmetric gaps applied on any side that
+   --  already had items taken via Take_Left / Take_Right.
+   function Fill_H (S : HStack) return Box
+   with
+      Pre  => Valid_HStack (S),
+      Post => Fill_H'Result.Y = S.Origin_Y
+              and then Fill_H'Result.H = S.Height
+              and then Fill_H'Result.X >= S.Left_X
+              and then Fill_H'Result.X + Fill_H'Result.W <= S.Right_X;
 
    --  Split a horizontal row into aligned label + control boxes.
    procedure Split_Form_Row

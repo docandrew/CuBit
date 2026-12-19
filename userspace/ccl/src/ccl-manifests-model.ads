@@ -11,10 +11,10 @@ with CuBit.Platform_Power_Authority;
 with CuBit.Trace_Authority;
 with CuBit.Test_Console_Authority;
 with CuBit.VM_Create_Authority;
-with CuBit.Launch_Authority;
 with CuBit.Program_Descriptions;
 with CuBit.Startup_Tables;
 with CuBit.Channel_Limits;
+with CuBit.Interface_Declarations;
 
 --  The checked content of an executable manifest and of a service catalog,
 --  whatever notation it was read from. CCL.Manifests.Encoding writes the
@@ -37,7 +37,8 @@ package CCL.Manifests.Model with SPARK_Mode => On is
      (Framebuffer_Request, Service_Request, Notification_Request, Network_Request,
       Render_Request, Firmware_Snapshot_Request, ACPI_Hardware_Request, Publication_Request,
       Offerable_Self_Request, Device_Memory_Request, IO_Port_Request, Interrupt_Request, DMA_Request, Scheduling_Request,
-      Platform_Power_Request, Trace_Request, Test_Console_Request, VM_Create_Request);
+      Platform_Power_Request, Trace_Request, Test_Console_Request, VM_Create_Request,
+      Interface_Request);
    package Sections renames CCL.Resource_Sections;
    for Request_Kind use
      (Framebuffer_Request => 1, Service_Request => 2, Notification_Request => 7,
@@ -55,7 +56,8 @@ package CCL.Manifests.Model with SPARK_Mode => On is
       Platform_Power_Request => CuBit.Platform_Power_Authority.Manifest_Request,
       Trace_Request => CuBit.Trace_Authority.Manifest_Request,
       Test_Console_Request => CuBit.Test_Console_Authority.Manifest_Request,
-      VM_Create_Request => CuBit.VM_Create_Authority.Manifest_Request);
+      VM_Create_Request => CuBit.VM_Create_Authority.Manifest_Request,
+      Interface_Request => CuBit.Interface_Declarations.Manifest_Request);
    subtype Resource_Request is Request_Kind
      range Device_Memory_Request .. Scheduling_Request;
    subtype Device_Request is Request_Kind
@@ -98,6 +100,8 @@ package CCL.Manifests.Model with SPARK_Mode => On is
       Client : Service_Client := Plain;
       --  Effective role sensitivity tier (max of catalog and manifest tier).
       Tier   : Role_Tier := Standard_Role;
+      --  Interface contract name for Interface_Request entries (COMP-001.1).
+      Interface_Contract : Binding_Name;
    end record;
    type Request_Array is array (Positive range 1 .. MAX_REQUESTS) of Request;
    subtype Metadata_Text is Binding_Name;
@@ -142,11 +146,6 @@ package CCL.Manifests.Model with SPARK_Mode => On is
    subtype Request_Count is Natural range 0 .. MAX_REQUESTS;
    subtype Scope_Count_Type is Natural range 0 .. MAX_SCOPES;
 
-   --  The programs an executable may start by name (may_launch).
-   MAX_LAUNCHES : constant := CuBit.Launch_Authority.Maximum_Names;
-   subtype Launch_Count_Type is Natural range 0 .. MAX_LAUNCHES;
-   type Launch_Array is array (Positive range 1 .. MAX_LAUNCHES) of Metadata_Text;
-
    --  A server's limits on one contract's channels (Channel_Servers): opens
    --  past an At_Most Per_Client from one client, or past an At_Most Total,
    --  are refused; Server_Limit is the server's own live capacity, spelled
@@ -183,8 +182,6 @@ package CCL.Manifests.Model with SPARK_Mode => On is
       Explicit_No_Requests : Boolean := False;
       Drives : Devices.Match_Table;
       Basis : Sections.Basis_Info;
-      Launches : Launch_Array := [others => (others => <>)];
-      Launch_Count : Launch_Count_Type := 0;
       --  The program's description: typed parameters and how they render
       --  into argv, its ports and its descriptor map; no section when it
       --  declares none of these.
@@ -193,6 +190,8 @@ package CCL.Manifests.Model with SPARK_Mode => On is
       Handles : CuBit.Startup_Tables.Handle_Limit;
       Channels : Channel_Offer_Array := [others => (others => <>)];
       Channel_Count : Channel_Offer_Count := 0;
+      --  Exported interface offers and interface needs (COMP-001.1).
+      Interfaces : CuBit.Interface_Declarations.Table;
    end record;
 
    --  The build's service catalog: names, service roles and offered rights.

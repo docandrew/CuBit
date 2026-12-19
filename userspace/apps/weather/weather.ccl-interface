@@ -1,0 +1,35 @@
+# Weather (weather.app, APP-010.3) CCL RPC interface and typed outlets.
+#
+# Exposes current conditions, 7-day forecast, 24-hour curve, NOAA AWC
+# aviation weather (METAR/TAF/flight category), city switching, and unit
+# controls to CCL Console, CLI tools, and calendar.app (via com.cubit-os.weather.forecast).
+
+(Interface
+  name => "com.cubit-os.weather"
+  version => "1.0.0"
+  operations => [
+    (Operation name => "weather.current"
+      summary => "Return current conditions, atmosphere metrics, and aviation flight category for the active city")
+    (Operation name => "weather.forecast"
+      summary => "Return the 7-day daily forecast (structured lines, matching com.cubit-os.weather.forecast)")
+    (Operation name => "weather.hourly"
+      summary => "Return the next 24 hours of temperature, precipitation probability, and wind")
+    (Operation name => "weather.aviation"
+      summary => "Return decoded NOAA AWC METAR/TAF, flight category (VFR/MVFR/IFR/LIFR), ceiling, visibility, altimeter, and density altitude")
+    (Operation name => "weather.locations"
+      summary => "List saved cities with ICAO stations and active marker")
+    (Operation name => "weather.add-location"
+      summary => "Add and select a city by name, ICAO station code (e.g. KORD, EGLL), or 'Name|lat|lon|ICAO'")
+    (Operation name => "weather.set-location"
+      summary => "Switch active city by 1-based index, name substring, or ICAO station code")
+    (Operation name => "weather.set-units"
+      summary => "Switch unit system ('imperial' for F/mph or 'metric' for C/kmh)")
+    (Operation name => "weather.refresh"
+      summary => "Request a non-blocking live Open-Meteo + NOAA AWC refresh over tls.svc")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.weather.forecast"
+      summary => "Typed 7-day daily forecast and aviation flight category feed consumed by calendar.app")
+    (Outlet name => "com.cubit-os.weather.events"
+      summary => "Concise structured weather state/refresh event stream")
+  ])

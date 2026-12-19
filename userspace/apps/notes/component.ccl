@@ -1,0 +1,7 @@
+# Notes (notes.app, APP-010.2): calm direct-edit Markdown notebook with
+# automatic cross-note To-Do extraction and CCL RPC/outlet integration.
+(Component name => "notes" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/time" "userspace/lib/time/build/generated"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

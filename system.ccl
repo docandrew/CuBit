@@ -14,6 +14,11 @@
   (setting "desktop.launch.12-console"
     (Launch_Entry label => "CCL Console" action => (Launch_Action.Program "ccl-console.app") icon => (Launch_Icon "Console") category => App_Category.Development
       color => (App_Color.RGB (RGB_Color red => 43 green => 122 blue => 70))))
+  # The in-CuBit agent (AGENT-002): Diagnose missions through llm.svc; the
+  # API key goes into secrets.svc from its masked entry.
+  (setting "desktop.launch.13-agent"
+    (Launch_Entry label => "Agent" action => (Launch_Action.Program "agent.app") icon => (Launch_Icon "Agent") category => App_Category.Development
+      color => (App_Color.RGB (RGB_Color red => 122 green => 72 blue => 196))))
   (setting "desktop.launch.14-logs"
     (Launch_Entry label => "Logs" action => (Launch_Action.Program "logs.app") icon => (Launch_Icon "Logs") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 133 green => 147 blue => 170))))
@@ -21,21 +26,25 @@
   (setting "desktop.launch.15-metrics"
     (Launch_Entry label => "Metrics" action => (Launch_Action.Program "metricsview.app") icon => (Launch_Icon "Trace") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 57 green => 135 blue => 229))))
+  # Task Manager (APP-001.11): live process, Trust Zone, CPU, Power & latency monitor.
+  (setting "desktop.launch.15b-tasks"
+    (Launch_Entry label => "Task Manager" action => (Launch_Action.Program "tasks.app") icon => (Launch_Icon "Tasks") category => App_Category.System single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 45 green => 138 blue => 152))))
+  # Hidden from Apps menu until ready (binaries & source remain in-tree):
+  # - Storage & Snapshots (storage.app, APP-010.12)
+  #   (setting "desktop.launch.15c-storage"
+  #     (Launch_Entry label => "Storage & Snapshots" action => (Launch_Action.Program "storage.app") icon => (Launch_Icon "Storage") category => App_Category.System single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 29 green => 111 blue => 125))))
   # Debugger (DBG-001 preview): cooperative attach to a debug-target.
   (setting "desktop.launch.16-debugger"
     (Launch_Entry label => "Debugger" action => (Launch_Action.Program "debugger.app") icon => (Launch_Icon "Inspector") category => App_Category.Development
       color => (App_Color.RGB (RGB_Color red => 38 green => 166 blue => 214))))
-  # The in-CuBit agent (AGENT-002): Diagnose missions through llm.svc; the
-  # API key goes into secrets.svc from its masked entry.
-  (setting "desktop.launch.13-agent"
-    (Launch_Entry label => "Agent" action => (Launch_Action.Program "agent.app") icon => (Launch_Icon "Console") category => App_Category.Development
-      color => (App_Color.RGB (RGB_Color red => 122 green => 72 blue => 196))))
   (setting "desktop.launch.20-doom"
     (Launch_Entry label => "DOOM" action => (Launch_Action.Program "doom.elf") icon => (Launch_Icon "Doom") category => App_Category.Games single_instance => true
       color => (App_Color.RGB (RGB_Color red => 179 green => 38 blue => 26))))
   # Neon Blast (APP-008): musical vaporwave arena shooter.
   (setting "desktop.launch.22-neon-blast"
-    (Launch_Entry label => "Neon Blast" action => (Launch_Action.Program "neon-blast.app") icon => (Launch_Icon "Category_Games") category => App_Category.Games single_instance => true
+    (Launch_Entry label => "Neon Blast" action => (Launch_Action.Program "neon-blast.app") icon => (Launch_Icon "Neon_Blast") category => App_Category.Games single_instance => true
       color => (App_Color.RGB (RGB_Color red => 255 green => 43 blue => 214))))
   (setting "desktop.launch.30-devices"
     (Launch_Entry label => "Devices" action => (Launch_Action.Program "devices.app") icon => (Launch_Icon "Devices") category => App_Category.System
@@ -52,21 +61,59 @@
   (setting "desktop.launch.46-ladybird"
     (Launch_Entry label => "Ladybird" action => (Launch_Action.Program "ladybird-browser.app") icon => (Launch_Icon "Category_Web") category => App_Category.Web
       color => (App_Color.RGB (RGB_Color red => 106 green => 57 blue => 219))))
+  # Hidden from Apps menu until ready (binaries & source remain in-tree):
+  # - Mail (mail.app, APP-010.16), Signal (signal.app, APP-010.15), Daily Brief (feeds.app, APP-010.17)
+  #   (setting "desktop.launch.47-mail"
+  #     (Launch_Entry label => "Mail" action => (Launch_Action.Program "mail.app") icon => (Launch_Icon "Mail") category => App_Category.Web single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 47 green => 94 blue => 168))))
+  #   (setting "desktop.launch.48-signal"
+  #     (Launch_Entry label => "Signal" action => (Launch_Action.Program "signal.app") icon => (Launch_Icon "Signal") category => App_Category.Web single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 58 green => 118 blue => 240))))
+  #   (setting "desktop.launch.49-feeds"
+  #     (Launch_Entry label => "Daily Brief" action => (Launch_Action.Program "feeds.app") icon => (Launch_Icon "Feeds") category => App_Category.Web single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 64 green => 112 blue => 164))))
   (setting "desktop.launch.50-files"
     (Launch_Entry label => "Files" action => (Launch_Action.Program "files.app") icon => (Launch_Icon "Files") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 224 green => 162 blue => 31))))
+  # Notes (APP-010.2): calm direct-edit Markdown notebook & live To-Do sync.
+  (setting "desktop.launch.51-notes"
+    (Launch_Entry label => "Notes" action => (Launch_Action.Program "notes.app") icon => (Launch_Icon "Notes") category => App_Category.Tools single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 64 green => 152 blue => 126))))
+  # Calendar (APP-010.4): Month/Week/Agenda Calendar with Weather & Note To-Dos sync.
+  (setting "desktop.launch.51b-calendar"
+    (Launch_Entry label => "Calendar" action => (Launch_Action.Program "calendar.app") icon => (Launch_Icon "Calendar") category => App_Category.Tools single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 37 green => 110 blue => 128))))
+  # Weather (APP-010.3): Live Forecast, Hourly Charts & Aviation Weather (METAR/TAF).
+  (setting "desktop.launch.51c-weather"
+    (Launch_Entry label => "Weather" action => (Launch_Action.Program "weather.app") icon => (Launch_Icon "Weather") category => App_Category.Tools single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 42 green => 120 blue => 214))))
+  # Clock (APP-010.1): World Clock, Timers, Stopwatch & Alarms.
+  (setting "desktop.launch.51d-clock"
+    (Launch_Entry label => "Clock" action => (Launch_Action.Program "clock.app") icon => (Launch_Icon "Clock") category => App_Category.Tools single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 44 green => 135 blue => 156))))
   (setting "desktop.launch.52-text"
     (Launch_Entry label => "Text" action => (Launch_Action.Program "text.app") icon => (Launch_Icon "Text") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 217 green => 130 blue => 43))))
   (setting "desktop.launch.53-cussh"
-    (Launch_Entry label => "CuSSH" action => (Launch_Action.Program "cussh.app") icon => (Launch_Icon "Category_Tools") category => App_Category.Tools
+    (Launch_Entry label => "CuSSH" action => (Launch_Action.Program "cussh.app") icon => (Launch_Icon "CuSSH") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 52 green => 148 blue => 210))))
   (setting "desktop.launch.54-calculator"
     (Launch_Entry label => "Calculator" action => (Launch_Action.Program "calculator.app") icon => (Launch_Icon "Calculator") category => App_Category.Tools
       color => (App_Color.RGB (RGB_Color red => 18 green => 165 blue => 143))))
+  # Hidden from Apps menu until ready (binaries & source remain in-tree;
+  # archives.app and docs.app remain active on-demand Per_Caller CCL providers):
+  #   (setting "desktop.launch.54b-screenshot"
+  #     (Launch_Entry label => "Screenshot & Markup" action => (Launch_Action.Program "screenshot.app") icon => (Launch_Icon "Screenshot") category => App_Category.Tools single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 45 green => 116 blue => 136))))
+  #   (setting "desktop.launch.54c-archives"
+  #     (Launch_Entry label => "Archive Manager" action => (Launch_Action.Program "archives.app") icon => (Launch_Icon "Archive") category => App_Category.Tools single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 176 green => 122 blue => 42))))
   (setting "desktop.launch.55-osk"
-    (Launch_Entry label => "On-Screen Keyboard" action => (Launch_Action.Program "osk.app") icon => (Launch_Icon "Category_Tools") category => App_Category.Tools single_instance => true
+    (Launch_Entry label => "On-Screen Keyboard" action => (Launch_Action.Program "osk.app") icon => (Launch_Icon "OSK") category => App_Category.Tools single_instance => true
       color => (App_Color.RGB (RGB_Color red => 58 green => 136 blue => 176))))
+  #   (setting "desktop.launch.55b-docs"
+  #     (Launch_Entry label => "Document & PDF Viewer" action => (Launch_Action.Program "docs.app") icon => (Launch_Icon "Docs") category => App_Category.Reference single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 185 green => 48 blue => 48))))
   (setting "desktop.launch.56-dictionary"
     (Launch_Entry label => "Dictionary" action => (Launch_Action.Program "dictionary.app") icon => (Launch_Icon "Dictionary") category => App_Category.Reference
       color => (App_Color.RGB (RGB_Color red => 196 green => 40 blue => 62))))
@@ -78,11 +125,25 @@
     (Launch_Entry label => "SameBoy" action => (Launch_Action.Program "sameboy.app") icon => (Launch_Icon "Gameboy") category => App_Category.Games
       color => (App_Color.RGB (RGB_Color red => 116 green => 116 blue => 154))))
   (setting "desktop.launch.70-settings"
-    (Launch_Entry label => "Settings" action => Launch_Action.Settings icon => (Launch_Icon "Settings") category => App_Category.System
+    (Launch_Entry label => "Settings" action => (Launch_Action.Program "settings.app") icon => (Launch_Icon "Settings") category => App_Category.System single_instance => true
       color => (App_Color.RGB (RGB_Color red => 61 green => 124 blue => 201))))
   (setting "desktop.launch.80-config-inspector"
     (Launch_Entry label => "Config Inspector" action => (Launch_Action.Program "config-inspector.app") icon => (Launch_Icon "Inspector") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 123 green => 63 blue => 214))))
+  # Hidden from Apps menu until ready (binaries & source remain in-tree;
+  # video.app remains an active on-demand Per_Caller CCL provider):
+  #   (setting "desktop.launch.85-photos"
+  #     (Launch_Entry label => "Photos" action => (Launch_Action.Program "photos.app") icon => (Launch_Icon "Photos") category => App_Category.Media single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 38 green => 112 blue => 148))))
+  #   (setting "desktop.launch.86-music"
+  #     (Launch_Entry label => "CuBit Amp" action => (Launch_Action.Program "music.app") icon => (Launch_Icon "Music") category => App_Category.Media single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 34 green => 122 blue => 110))))
+  #   (setting "desktop.launch.87-video"
+  #     (Launch_Entry label => "Video Player" action => (Launch_Action.Program "video.app") icon => (Launch_Icon "Video") category => App_Category.Media single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 52 green => 92 blue => 148))))
+  #   (setting "desktop.launch.88-audio-mixer"
+  #     (Launch_Entry label => "Studio Recorder & Mixer" action => (Launch_Action.Program "audio-mixer.app") icon => (Launch_Icon "Audio_Mixer") category => App_Category.Media single_instance => true
+  #       color => (App_Color.RGB (RGB_Color red => 182 green => 56 blue => 56))))
   (setting "desktop.launch.90-teapots"
     (Launch_Entry label => "Teapots" action => (Launch_Action.Program "teapots.app") icon => (Launch_Icon "Teapots") category => App_Category.Media
       color => (App_Color.RGB (RGB_Color red => 207 green => 76 blue => 156))))
@@ -94,6 +155,8 @@
   (setting "desktop.input.key-repeat"
     (Key_Repeat enabled => true delay_ms => 500 rate_hz => 30))
   (setting "system.locale" "en-US")
+  (setting "system.location" "Denver, CO|80202|3974|-10499|KDEN|America/Denver|manual")
+  (setting "system.location.auto-tz" "true")
   (setting "desktop.input.keyboard-layout" "us-qwerty")
   (setting "clock.time-zone" "UTC")
   (setting "cubit.config.storage.database" "@system/system-config.sqlite")

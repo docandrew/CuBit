@@ -1,0 +1,8 @@
+# CuBit Signal Messenger (signal.app, APP-010.15).
+# Links official signalapp/libsignal v0.99.4 (AGPL-3.0-only) via cubit-signal-core.
+(Component name => "signal" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/signal"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022
+    link_extra => [(Link_Argument.File "userspace/rust/build/signal-native/libcubit_signal_core.a")])))

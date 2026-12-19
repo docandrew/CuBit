@@ -27,7 +27,7 @@ package Desktop_Launch_Menus is
    subtype Row_Count is Natural range 0 .. MAXIMUM_ROWS + POWER_ROWS;
    --  Restart uses power.svc's PR.Restart -> Platform_Power_ABI.Reset path.
    Restart_Enabled : constant Boolean := True;
-   subtype Item_Count is Natural range 0 .. Desktop_Launch.Maximum_Entries;
+   subtype Item_Count is Natural;
 
    type Menu_State is record
       --  The selected top row (Rows + 1 Restart, Rows + 2 Shut Down), the open category's

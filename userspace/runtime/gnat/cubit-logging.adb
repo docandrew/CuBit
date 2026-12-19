@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with CuBit.Waits;
+with CuBit.Futex_Locks;
 with CuBit.Messages;
 with CuBit.Channel_Protocol;
 with CuBit.Published_Clock;
@@ -22,23 +23,81 @@ package body CuBit.Logging is
    procedure Drop (Item : in out Publisher);
    function Valid_Minimum (Value : Message) return Boolean;
 
+   --  Lock order DAG: Announcer_Lock -> Route_State_Lock (leaf).
+   --  Route_State_Lock is never held across Routed_* callbacks or IPC.
+   Route_State_Lock : CuBit.Futex_Locks.Mutex;
+   Announcer_Lock   : CuBit.Futex_Locks.Mutex;
+
    --  The publisher Publish_Now and Announce use: one per process, its
    --  channel open to logstore for the process's life.
    Announcer : Publisher;
 
    --  Set once the program routes (CuBit.Console_Route).
-   Routed_Emit : Route_Emit := null;
-   Routed_Flush : Route_Flush := null;
+   Routed_Emit    : Route_Emit := null;
+   Routed_Flush   : Route_Flush := null;
    Routed_Minimum : Route_Minimum := null;
    --  The endpoint the route's publisher is bound to: publishers bound to it
    --  are the same publisher to logstore (a publisher bound to another
    --  logstore authority keeps its own channel).
    Route_Slot : CuBit.Handles.Endpoint := CuBit.Handles.No_Endpoint;
+
+   function Get_Routed_Emit (Item : Publisher) return Route_Emit;
+   function Get_Routed_Emit (Item : Publisher) return Route_Emit is
+      Result : Route_Emit := null;
+   begin
+      if Item.Route_Own then
+         return null;
+      end if;
+      CuBit.Futex_Locks.Lock (Route_State_Lock);
+      if Routed_Emit /= null
+        and then CuBit.Handles.Valid (Route_Slot)
+        and then CuBit.Handles."=" (Item.Slot, Route_Slot)
+      then
+         Result := Routed_Emit;
+      end if;
+      CuBit.Futex_Locks.Unlock (Route_State_Lock);
+      return Result;
+   end Get_Routed_Emit;
+
+   function Get_Routed_Flush (Item : Publisher) return Route_Flush;
+   function Get_Routed_Flush (Item : Publisher) return Route_Flush is
+      Result : Route_Flush := null;
+   begin
+      if Item.Route_Own then
+         return null;
+      end if;
+      CuBit.Futex_Locks.Lock (Route_State_Lock);
+      if Routed_Flush /= null
+        and then CuBit.Handles.Valid (Route_Slot)
+        and then CuBit.Handles."=" (Item.Slot, Route_Slot)
+      then
+         Result := Routed_Flush;
+      end if;
+      CuBit.Futex_Locks.Unlock (Route_State_Lock);
+      return Result;
+   end Get_Routed_Flush;
+
+   function Get_Routed_Minimum (Item : Publisher) return Route_Minimum;
+   function Get_Routed_Minimum (Item : Publisher) return Route_Minimum is
+      Result : Route_Minimum := null;
+   begin
+      if Item.Route_Own then
+         return null;
+      end if;
+      CuBit.Futex_Locks.Lock (Route_State_Lock);
+      if Routed_Minimum /= null
+        and then CuBit.Handles.Valid (Route_Slot)
+        and then CuBit.Handles."=" (Item.Slot, Route_Slot)
+      then
+         Result := Routed_Minimum;
+      end if;
+      CuBit.Futex_Locks.Unlock (Route_State_Lock);
+      return Result;
+   end Get_Routed_Minimum;
+
    --  Item's records go through the route (not the route's own publisher).
    function Delegated (Item : Publisher) return Boolean is
-     (Routed_Emit /= null and then not Item.Route_Own
-      and then CuBit.Handles.Valid (Route_Slot)
-      and then CuBit.Handles."=" (Item.Slot, Route_Slot));
+     (Get_Routed_Emit (Item) /= null);
 
    --  Last words (CuBit.Last_Words, LOG-004): the logstore endpoint of the
    --  first channel this process opened, kept as a value, so the
@@ -59,8 +118,9 @@ package body CuBit.Logging is
      (Item : in out Publisher;
       Deadline : Unsigned_64 := CuBit.Messages.Wait_Forever)
    is
-      Result : Channels.Open_Result;
+      Result         : Channels.Open_Result;
       Ignore_Refusal : CuBit.Channel_Protocol.Open_Refusal;
+      Register_LW    : Boolean := False;
    begin
       if not CuBit.Handles.Valid (Item.Slot) then
          Item.State := Disabled;
@@ -69,17 +129,27 @@ package body CuBit.Logging is
       Channels.Open (Item.Slot, Publish_Rings.CONTRACT, Channels.Producing, Item.Link, Result,
                      Ignore_Refusal, Deadline => Deadline);
       Item.State := (if Result = Channels.Opened then Ready else Disabled);
-      if Item.State = Ready and then not CuBit.Handles.Valid (Last_Words_Slot) then
-         Last_Words_Slot := Item.Slot;
-         CuBit.Last_Words.Register (Last_Words'Access);
+      if Item.State = Ready then
+         CuBit.Futex_Locks.Lock (Route_State_Lock);
+         if not CuBit.Handles.Valid (Last_Words_Slot) then
+            Last_Words_Slot := Item.Slot;
+            Register_LW := True;
+         end if;
+         CuBit.Futex_Locks.Unlock (Route_State_Lock);
+         if Register_LW then
+            CuBit.Last_Words.Register (Last_Words'Access);
+         end if;
       end if;
    end Open_Channel;
 
    --  "unhandled exception at main.adb:14" as an Error, with its line as a
    --  field, through the Announcer (opened now if it never was).
    procedure Last_Words (Text : String; Line : Natural) is
-      Made : Logs.Decoded := Logs.Make (Text, Logs.Error);
+      Made               : Logs.Decoded := Logs.Make (Text, Logs.Error);
       Submitted, Drained : Boolean;
+      LW_Slot            : CuBit.Handles.Endpoint;
+      Hook               : Route_Emit := null;
+      Flush_Hook         : Route_Flush := null;
    begin
       if not Made.Success then
          return;
@@ -95,16 +165,33 @@ package body CuBit.Logging is
             end if;
          end;
       end if;
-      if Announcer.State = Uninitialized and then not Delegated (Announcer) then
-         if not CuBit.Handles.Valid (Announcer.Slot) then
-            Announcer.Slot := Last_Words_Slot;
+
+      CuBit.Futex_Locks.Lock (Route_State_Lock);
+      LW_Slot := Last_Words_Slot;
+      CuBit.Futex_Locks.Unlock (Route_State_Lock);
+
+      CuBit.Futex_Locks.Lock (Announcer_Lock);
+      if not CuBit.Handles.Valid (Announcer.Slot) then
+         Announcer.Slot := LW_Slot;
+      end if;
+      Hook := Get_Routed_Emit (Announcer);
+      if Hook /= null then
+         Flush_Hook := Get_Routed_Flush (Announcer);
+         CuBit.Futex_Locks.Unlock (Announcer_Lock);
+         Hook (Made.Value, Submitted);
+         if Submitted and then Flush_Hook /= null then
+            Flush_Hook (Drained);
          end if;
+         return;
+      end if;
+      if Announcer.State = Uninitialized then
          Open_Channel (Announcer, CuBit.Messages.Deadline_After (Last_Words_Wait_Ms));
       end if;
       Emit (Announcer, Made.Value, Submitted);
       if Submitted then
          Flush (Announcer, Drained, Wait_Ms => Last_Words_Wait_Ms);
       end if;
+      CuBit.Futex_Locks.Unlock (Announcer_Lock);
    end Last_Words;
 
    function Bound_To (Target : Logstore_Handles.Endpoint) return Publisher is
@@ -134,9 +221,11 @@ package body CuBit.Logging is
    procedure Set_Route
      (Emit : not null Route_Emit; Flush : not null Route_Flush; Minimum : not null Route_Minimum) is
    begin
+      CuBit.Futex_Locks.Lock (Route_State_Lock);
       Routed_Emit := Emit;
       Routed_Flush := Flush;
       Routed_Minimum := Minimum;
+      CuBit.Futex_Locks.Unlock (Route_State_Lock);
    end Set_Route;
 
    procedure Mark_Route (Item : in out Publisher) is
@@ -149,18 +238,47 @@ package body CuBit.Logging is
       Target : Logstore_Handles.Endpoint)
    is
       Submitted, Drained : Boolean;
+      Hook               : Route_Emit := null;
+      Flush_Hook         : Route_Flush := null;
+      Min_Hook           : Route_Minimum := null;
    begin
+      Result := Unavailable;
+      Kept_From := Logs.Trace;
+      CuBit.Futex_Locks.Lock (Announcer_Lock);
       if not CuBit.Handles.Valid (Announcer.Slot) then
          Announcer.Slot := Logstore_Handles.Handle (Target);
       end if;
-      Result := Unavailable;
-      Kept_From := Logs.Trace;
+      Hook := Get_Routed_Emit (Announcer);
+      if Hook /= null then
+         Flush_Hook := Get_Routed_Flush (Announcer);
+         Min_Hook := Get_Routed_Minimum (Announcer);
+         CuBit.Futex_Locks.Unlock (Announcer_Lock);
+         Hook (Value, Submitted);
+         if not Submitted then
+            return;
+         end if;
+         if Flush_Hook /= null then
+            Flush_Hook (Drained);
+         else
+            Drained := False;
+         end if;
+         if Min_Hook /= null then
+            Kept_From := Min_Hook.all;
+         end if;
+         if Drained then
+            Result := (if Logs."<=" (Kept_From, Logs.Level (Value)) then OK else Below_Minimum);
+         end if;
+         return;
+      end if;
+
       Emit (Announcer, Value, Submitted);
       if not Submitted then
+         CuBit.Futex_Locks.Unlock (Announcer_Lock);
          return;
       end if;
       Flush (Announcer, Drained);
       Kept_From := Minimum (Announcer);
+      CuBit.Futex_Locks.Unlock (Announcer_Lock);
       if Drained then
          Result := (if Logs."<=" (Kept_From, Logs.Level (Value)) then OK else Below_Minimum);
       end if;
@@ -209,12 +327,19 @@ package body CuBit.Logging is
    end Drop;
    function Dropped (Item : Publisher) return Unsigned_64 is (Item.Loss);
    function Minimum (Item : Publisher) return Logs.Severity is
-     (if Delegated (Item) then Routed_Minimum.all
+      Min_Hook : constant Route_Minimum := Get_Routed_Minimum (Item);
+   begin
+      if Min_Hook /= null then
+         return Min_Hook.all;
       elsif Item.State = Ready
         and then Channels.Consumer_Word (Item.Link, Publish_Rings.Minimum_Word)
                    <= Logs.Severity'Pos (Logs.Severity'Last)
-      then Logs.Severity'Val (Channels.Consumer_Word (Item.Link, Publish_Rings.Minimum_Word))
-      else Logs.Trace);
+      then
+         return Logs.Severity'Val (Channels.Consumer_Word (Item.Link, Publish_Rings.Minimum_Word));
+      else
+         return Logs.Trace;
+      end if;
+   end Minimum;
    function Wanted (Item : Publisher; Level : Logs.Severity) return Boolean is
      (Logs."<=" (Minimum (Item), Level));
 
@@ -266,17 +391,19 @@ package body CuBit.Logging is
      (Item : in out Publisher; Value : Logs.Log_Record;
       Submitted : out Boolean)
    is
-      Bytes : Logs.Wire_Buffer;
-      Used : Logs.Wire_Count;
+      Bytes  : Logs.Wire_Buffer;
+      Used   : Logs.Wire_Count;
       Result : Channels.Put_Result;
+      Hook   : Route_Emit;
    begin
       Submitted := False;
       if Item.Pending or else Item.Disconnecting or else Item.State = Disabled then
          Drop (Item);
          return;
       end if;
-      if Delegated (Item) then
-         Routed_Emit (Value, Submitted);
+      Hook := Get_Routed_Emit (Item);
+      if Hook /= null then
+         Hook (Value, Submitted);
          if not Submitted then
             Drop (Item);
          end if;
@@ -322,7 +449,9 @@ package body CuBit.Logging is
    procedure Retarget (Item : in out Publisher; Target : Logstore_Handles.Endpoint) is
    begin
       if Item.Route_Own then
+         CuBit.Futex_Locks.Lock (Route_State_Lock);
          Route_Slot := Logstore_Handles.Handle (Target);
+         CuBit.Futex_Locks.Unlock (Route_State_Lock);
       end if;
       if Item.State /= Ready and then not Item.Disconnecting then
          Item.Slot := Logstore_Handles.Handle (Target);
@@ -332,11 +461,13 @@ package body CuBit.Logging is
    end Retarget;
 
    procedure Flush (Item : in out Publisher; Drained : out Boolean; Wait_Ms : Natural := 200) is
-      Waited : Natural := 0;
-      Ignore : Unsigned_64;
+      Waited     : Natural := 0;
+      Ignore     : Unsigned_64;
+      Flush_Hook : Route_Flush;
    begin
-      if Delegated (Item) then
-         Routed_Flush (Drained);
+      Flush_Hook := Get_Routed_Flush (Item);
+      if Flush_Hook /= null then
+         Flush_Hook (Drained);
          return;
       end if;
       if Item.State /= Ready then

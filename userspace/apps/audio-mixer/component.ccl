@@ -1,0 +1,6 @@
+# Studio Recorder & Live Audio Mixer (audio-mixer.app, APP-010.9).
+(Component name => "audio-mixer" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/audio"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

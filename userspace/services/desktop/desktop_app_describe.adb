@@ -13,9 +13,10 @@ with Desktop_Endpoints;
 package body Desktop_App_Describe is
    package CR renames Compositor_Requests;
 
-   Flight : CR.State;
-   Loan : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-   Attempted, Initialized : Boolean := False;
+   Flight      : CR.State;
+   Loan        : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Attempted   : Boolean := False;
+   Initialized : Boolean := False;
 
    procedure Quarantine is
    begin
@@ -26,7 +27,9 @@ package body Desktop_App_Describe is
    procedure Initialize is
       OK : Boolean;
    begin
-      if Attempted then return; end if;
+      if Attempted then
+         return;
+      end if;
       Attempted := True;
       CuBit.Memory_Loans.Create_Mapped (1, Loan, OK);
       Initialized := OK;
@@ -40,25 +43,35 @@ package body Desktop_App_Describe is
      ((Attempted and then not Initialized) or else CR.Faulted (Flight));
 
    procedure Describe (Owner : CuBit.Process_IDs.Process_ID; Result : out Answer) is
-      Msg : Message := NULL_MESSAGE;
-      Tag : MessageTag;
-      Envelope, Answered : Boolean;
+      Msg      : Message := NULL_MESSAGE;
+      Tag      : MessageTag;
+      Envelope : Boolean;
+      Answered : Boolean := False;
    begin
       Result := (Owner => Owner, others => <>);
-      if not Ready or else Owner = CuBit.Process_IDs.No_Process then return; end if;
-      Msg.tag := (label => AN.Describe_Operation, length => AN.Request_Words,
-                  protocol => 0, ipc => <>, reserved => 0);
-      Msg.words (AN.Grant_Word) := 1;
-      Msg.words (AN.Process_Word) := CuBit.Process_IDs.To_Word (Owner);
-      Tag := CuBit.Memory_Loans.Call_Lending
-        (Desktop_Endpoints.Process_Manager, Msg, Loan, Writable => True,
-         Deadline => Deadline_After (2_000));
-      Envelope := Tag /= NULL_TAG and then
-        Tag.length = 1 and then Tag.protocol = 0 and then Tag.reserved = 0;
-      Answered := Envelope and then
-        Tag.label in AN.Status'Enum_Rep (AN.OK) | AN.Status'Enum_Rep (AN.Denied)
-                   | AN.Status'Enum_Rep (AN.Invalid_Request) | AN.Status'Enum_Rep (AN.Unknown)
-        and then Msg.words (0) = Unsigned_64 (Tag.label);
+      if not Ready or else Owner = CuBit.Process_IDs.No_Process then
+         return;
+      end if;
+
+      begin
+         Msg.tag := (label => AN.Describe_Operation, length => AN.Request_Words,
+                     protocol => 0, ipc => <>, reserved => 0);
+         Msg.words (AN.Grant_Word) := 1;
+         Msg.words (AN.Process_Word) := CuBit.Process_IDs.To_Word (Owner);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (Desktop_Endpoints.Process_Manager, Msg, Loan, Writable => True,
+            Deadline => Deadline_After (2_000));
+         Envelope := Tag /= NULL_TAG and then
+           Tag.length = 1 and then Tag.protocol = 0 and then Tag.reserved = 0;
+         Answered := Envelope and then
+           Tag.label in AN.Status'Enum_Rep (AN.OK) | AN.Status'Enum_Rep (AN.Denied)
+                      | AN.Status'Enum_Rep (AN.Invalid_Request) | AN.Status'Enum_Rep (AN.Unknown)
+           and then Msg.words (0) = Unsigned_64 (Tag.label);
+      exception
+         when others =>
+            Answered := False;
+      end;
+
       if not Answered then
          Quarantine;
          return;

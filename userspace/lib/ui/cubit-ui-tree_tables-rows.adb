@@ -134,7 +134,7 @@ package body CuBit.UI.Tree_Tables.Rows is
       end loop;
    end Draw;
 
-   procedure Key (V : in out View; M : Model; Area : Rect; Code : Interfaces.Unsigned_64;
+   procedure Key (V : in out View; M : Model; Area : Rect; Pressed : CuBit.Keys.Key;
                   Result : out Wish; Item : out Item_Index) is
       package Keys renames CuBit.Keys;
       K : constant Natural := Position (V, V.Selected);
@@ -145,7 +145,7 @@ package body CuBit.UI.Tree_Tables.Rows is
       if K = 0 then
          return;
       end if;
-      case Keys.Key_Of (Code) is
+      case Pressed is
          when Keys.Up => if K > 1 then V.Selected := V.Visible (K - 1); Result := Moved; end if;
          when Keys.Down => if K < V.Visible_Total then V.Selected := V.Visible (K + 1); Result := Moved; end if;
          when Keys.Home => V.Selected := V.Visible (1); Result := Moved;
@@ -180,6 +180,12 @@ package body CuBit.UI.Tree_Tables.Rows is
          Ensure_Visible (V, Rows_In (Area));
       end if;
       Item := V.Selected;
+   end Key;
+
+   procedure Key (V : in out View; M : Model; Area : Rect; Code : Interfaces.Unsigned_64;
+                  Result : out Wish; Item : out Item_Index) is
+   begin
+      Key (V, M, Area, CuBit.Keys.Key_Of (Code), Result, Item);
    end Key;
 
    procedure Click (V : in out View; M : Model; Area : Rect; X, Y : Natural; Result : out Wish; Item : out Item_Index) is

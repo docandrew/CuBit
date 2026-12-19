@@ -36,8 +36,9 @@ package body CuBit.UI.App is
    use type DP.Operation;
    use type DP.Input_Event_Kind;
 
-   WINDOW_CHROME_W : constant Natural := 8;
-   WINDOW_CHROME_H : constant Natural := CuBit.UI.Window_Chrome.Client_Top;
+   WINDOW_CHROME_W : constant Natural := 2 * CuBit.UI.Window_Chrome.Border_Width;
+   WINDOW_CHROME_H : constant Natural :=
+     CuBit.UI.Window_Chrome.Client_Top + CuBit.UI.Window_Chrome.Border_Width;
 
    package Ring renames Client_Surface_Ring;
    package Wire renames Compositor_Surface_Wire;
@@ -45,6 +46,9 @@ package body CuBit.UI.App is
    use type Ring.Submit_Result;
    --  Opening a window's ring is one call to Desktop, at most this long.
    RING_OPEN_LIMIT_MS : constant := 2_000;
+   --  Bounded deadline for runtime Desktop control RPCs so a busy or restarting
+   --  compositor never permanently hangs a client application.
+   CALL_TIMEOUT_MS : constant := 2_000;
    --  How long Open waits for each of Desktop's answers. A window asked for
    --  while Desktop is still starting is answered when its start is done
    --  (LOG-011): the wait is for that answer, not a retry.
@@ -251,7 +255,7 @@ package body CuBit.UI.App is
            (DP.Positive_Extent (width), DP.Positive_Extent (height), width * 4))));
       request.tag := CuBit.Memory_Loans.Call_Lending
         (UI_Desktop_Service.Endpoint, request, candidateLoan, Writable => False,
-         Deadline => CuBit.Messages.Wait_Forever);
+         Deadline => CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
       ok := DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (request), DP.Attach_Buffer) = DP.Success;
       if ok then
          if replacing and win.bufferPages /= 0 then CuBit.Memory_Loans.Close (win.bufferLoan); end if;
@@ -341,8 +345,17 @@ package body CuBit.UI.App is
       clipped := CuBit.UI.Clamp_Rect (Canvas (win), changed);
       win.deferredDamage := CuBit.UI.Union_Rect (win.deferredDamage, clipped);
       Ring_Pump (win);
-      Ensure_Buffer (win, win.width, win.height, ready);
-      if not ready then return; end if;
+      declare
+         Was_Stale : constant Boolean := win.configStale;
+         Old_W     : constant Natural := win.width;
+         Old_H     : constant Natural := win.height;
+      begin
+         Ensure_Buffer (win, win.width, win.height, ready);
+         if not ready then return; end if;
+         if Was_Stale or else win.width /= Old_W or else win.height /= Old_H then
+            win.deferredDamage := Full_Rect (win);
+         end if;
+      end;
       clipped := CuBit.UI.Clamp_Rect (Canvas (win), win.deferredDamage);
       changedDebt := (if CuBit.UI.Is_Empty (clipped) then FP.Debt.Empty else
         (clipped.x, clipped.y, clipped.x + clipped.w, clipped.y + clipped.h));
@@ -476,6 +489,12 @@ package body CuBit.UI.App is
       end if;
       win.surfaceId := Unsigned_64 (creation.Surface);
 
+      if minW > Unsigned_64 (creation.Width) then
+         minW := Unsigned_64 (creation.Width);
+      end if;
+      if minH > Unsigned_64 (creation.Height) then
+         minH := Unsigned_64 (creation.Height);
+      end if;
       win.maximumW := maxW;
       win.maximumH := maxH;
       win.savedMinW := minW;
@@ -508,7 +527,14 @@ package body CuBit.UI.App is
 
       Set_Title (win, title);
 
-      Ensure_Buffer (win, width, height, attached);
+      declare
+         actualW : constant Natural :=
+           Content_Size_From_Surface (win, Unsigned_64 (creation.Width), True);
+         actualH : constant Natural :=
+           Content_Size_From_Surface (win, Unsigned_64 (creation.Height), False);
+      begin
+         Ensure_Buffer (win, actualW, actualH, attached);
+      end;
       if not attached then
          Close (win);
          Fail (Buffer_Not_Attached);
@@ -744,9 +770,10 @@ package body CuBit.UI.App is
            (win.flags and DP.Window_Feature'Enum_Rep (feature)) /= 0;
       end loop;
       reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Limits (limits));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
-      if DP.Decode_Limits_Result
-        (CuBit.Desktop_Messages.To_Wire (reply)).Status /= DP.Success
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if reply.tag.label = CuBit.Messages.REPLY_TIMEOUT or else
+        DP.Decode_Limits_Result
+          (CuBit.Desktop_Messages.To_Wire (reply)).Status /= DP.Success
       then
          debugPrint ("ui-app: window limits failed" & LF);
          return;
@@ -754,9 +781,16 @@ package body CuBit.UI.App is
       reply := CuBit.Desktop_Messages.From_Wire
         (DP.Encode_Resize ((DP.Live_Surface_Name (win.surfaceId),
                             DP.Pixel_Extent (width + chromeW), DP.Pixel_Extent (height + chromeH))));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if reply.tag.label = CuBit.Messages.REPLY_TIMEOUT then
+         debugPrint ("ui-app: window resize timed out" & LF);
+         return;
+      end if;
       resized := DP.Decode_Resize_Result (CuBit.Desktop_Messages.To_Wire (reply));
       ok := resized.Status = DP.Success;
+      if ok then
+         win.configStale := True;
+      end if;
    end Request_Size;
 
    procedure Set_Title (win : Window; title : String) is
@@ -773,9 +807,10 @@ package body CuBit.UI.App is
         (DP.Encode_Title
            ((DP.Live_Surface_Name (win.surfaceId),
              DP.Make_Title (if Chunk > 0 then title (title'First .. title'First + Chunk - 1) else ""))));
-      request.tag := capCall (UI_Desktop_Service.Endpoint, request, CuBit.Messages.Wait_Forever);
-      if DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (request),
-                           DP.Set_Window_Title) /= DP.Success
+      request.tag := capCall (UI_Desktop_Service.Endpoint, request, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if request.tag.label = CuBit.Messages.REPLY_TIMEOUT or else
+        DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (request),
+                          DP.Set_Window_Title) /= DP.Success
       then
          debugPrint ("ui-app: window title request failed" & LF);
          return;
@@ -787,9 +822,10 @@ package body CuBit.UI.App is
            (DP.Encode_Title_Append
               ((DP.Live_Surface_Name (win.surfaceId),
                 DP.Make_Title (title (title'First + Offset .. title'First + Offset + Chunk - 1)))));
-         request.tag := capCall (UI_Desktop_Service.Endpoint, request, CuBit.Messages.Wait_Forever);
-         if DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (request),
-                              DP.Append_Window_Title) /= DP.Success
+         request.tag := capCall (UI_Desktop_Service.Endpoint, request, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+         if request.tag.label = CuBit.Messages.REPLY_TIMEOUT or else
+           DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (request),
+                             DP.Append_Window_Title) /= DP.Success
          then
             debugPrint ("ui-app: window title append failed" & LF);
             return;
@@ -797,6 +833,22 @@ package body CuBit.UI.App is
          Offset := Offset + Chunk;
       end loop;
    end Set_Title;
+
+   procedure Post_Notification
+     (Title  : String;
+      Detail : String := "";
+      Level  : CuBit.Desktop_Protocol.Notification_Urgency := CuBit.Desktop_Protocol.Notify_Normal)
+   is
+      request : Message;
+   begin
+      if not CuBit.Handles.Valid (UI_Desktop_Service.Endpoint) then
+         return;
+      end if;
+      request := CuBit.Desktop_Messages.From_Wire
+        (DP.Encode_Notification (DP.Make_Notification (Title, Detail, Level)));
+      request.tag := capCall (UI_Desktop_Service.Endpoint, request, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      pragma Unreferenced (request);
+   end Post_Notification;
 
    procedure Refresh_Theme is
       Response : Message;
@@ -809,7 +861,7 @@ package body CuBit.UI.App is
          Response.tag := (label => DP.Code (DP.Get_Appearance), length => 1,
                           protocol => 0, ipc => <>, reserved => 0);
          Response.words (0) := Unsigned_64 (Index);
-         Response.tag := capCall (UI_Desktop_Service.Endpoint, Response, CuBit.Messages.Wait_Forever);
+         Response.tag := capCall (UI_Desktop_Service.Endpoint, Response, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
          if Response.tag.label /= DP.Code (DP.Get_Appearance) or else
            Response.tag.length /= 4 or else Response.tag.protocol /= 0 or else
            Response.tag.reserved /= 0 or else Response.words (0) = 0
@@ -953,7 +1005,10 @@ package body CuBit.UI.App is
                FP.Note_Answer (win.frames, win.ring, Tag, Answer, Matched, Refused);
                if Refused then
                   --  Perhaps a configuration this window has not seen yet.
+                  --  Re-queue full damage so the refused frame is never dropped.
                   win.configStale := True;
+                  win.deferredDamage :=
+                    CuBit.UI.Union_Rect (win.deferredDamage, Full_Rect (win));
                end if;
          end case;
       end loop;
@@ -1180,7 +1235,10 @@ package body CuBit.UI.App is
                 when Pointer_Resize_Vertical => DP.Vertical_Resize_Cursor,
                 when Pointer_Resize_Diagonal => DP.Diagonal_Resize_Cursor,
                 when Pointer_Hand => DP.Hand_Cursor))));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if reply.tag.label = CuBit.Messages.REPLY_TIMEOUT then
+         return False;
+      end if;
       return DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (reply),
                                DP.Set_Pointer_Cursor) = DP.Success;
    end Request_Pointer_Cursor;
@@ -1235,7 +1293,10 @@ package body CuBit.UI.App is
          return;
       end if;
       reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Layer_Config (req));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if reply.tag.label = CuBit.Messages.REPLY_TIMEOUT then
+         return;
+      end if;
       res := DP.Decode_Layer_Config_Result (CuBit.Desktop_Messages.To_Wire (reply));
       admitted := res.Status = DP.Success;
    end Configure_Layer;
@@ -1266,7 +1327,10 @@ package body CuBit.UI.App is
          return;
       end if;
       reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Input_Region (req));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if reply.tag.label = CuBit.Messages.REPLY_TIMEOUT then
+         return;
+      end if;
       accepted := DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (reply),
                                     DP.Set_Input_Regions) = DP.Success;
    end Set_Input_Region;
@@ -1292,7 +1356,7 @@ package body CuBit.UI.App is
       reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_Text_Input_Report (req));
       declare
          Ignored : constant MessageTag :=
-           capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+           capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
          pragma Unreferenced (Ignored);
       begin
          null;
@@ -1318,7 +1382,10 @@ package body CuBit.UI.App is
          Key       => DP.No_HID_Usage,
          Modifiers => (others => <>));
       reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_IME_Inject (req));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if reply.tag.label = CuBit.Messages.REPLY_TIMEOUT then
+         return;
+      end if;
       accepted := DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (reply),
                                     DP.Inject_Input_Method) = DP.Success;
    end Inject_IME_Text;
@@ -1346,7 +1413,10 @@ package body CuBit.UI.App is
          return;
       end if;
       reply := CuBit.Desktop_Messages.From_Wire (DP.Encode_IME_Inject (req));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if reply.tag.label = CuBit.Messages.REPLY_TIMEOUT then
+         return;
+      end if;
       accepted := DP.Decode_Status (CuBit.Desktop_Messages.To_Wire (reply),
                                     DP.Inject_Input_Method) = DP.Success;
    end Inject_IME_Key;
@@ -1363,7 +1433,11 @@ package body CuBit.UI.App is
       end if;
       reply := CuBit.Desktop_Messages.From_Wire
         (DP.Encode_IME_Query (DP.Live_Surface_Name (win.surfaceId)));
-      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Wait_Forever);
+      reply.tag := capCall (UI_Desktop_Service.Endpoint, reply, CuBit.Messages.Deadline_After (CALL_TIMEOUT_MS));
+      if reply.tag.label = CuBit.Messages.REPLY_TIMEOUT then
+         result := (Status => DP.Bad_State);
+         return;
+      end if;
       result := DP.Decode_IME_Query_Result (CuBit.Desktop_Messages.To_Wire (reply));
    end Query_IME_State;
 
@@ -1389,7 +1463,11 @@ package body CuBit.UI.App is
                               Unsigned_64 (r.w) * Unsigned_64 (r.h), accepted);
          end if;
          IP.End_Paint (win.provenance, accepted, Watermark);
-         if accepted and then not win.firstManagedFrame then
+         if not accepted then
+            win.configStale := True;
+            win.deferredDamage :=
+              CuBit.UI.Union_Rect (win.deferredDamage, Full_Rect (win));
+         elsif not win.firstManagedFrame then
             win.firstManagedFrame := True;
             debugPrint ("ui-app: protected frame published" & LF);
          end if;
@@ -1488,8 +1566,17 @@ package body CuBit.UI.App is
 
       if not CuBit.UI.Controls.Is_Valid (controls) then
          if interaction.controlsValid then
-            debugPrint
-              ("ui-app: invalid control map; input disabled" & LF);
+            declare
+               Diag : constant String :=
+                 "ui-app: invalid control map (conflict_id="
+                 & CuBit.UI.Controls.Control_ID'Image (CuBit.UI.Controls.Conflict_ID (controls))
+                 & ", overflow="
+                 & Boolean'Image (CuBit.UI.Controls.Overflowed (controls))
+                 & "); input disabled";
+            begin
+               debugPrint (Diag & LF);
+               CuBit.Log.Warning (Diag);
+            end;
          end if;
          interaction.controlsValid := False;
          interaction.captured := CuBit.UI.Controls.NO_CONTROL;
@@ -1762,6 +1849,9 @@ package body CuBit.UI.App is
                   end if;
 
                   Begin_Input_Event (win, event);
+                  if event.kind = INPUT_CONFIGURE or else event.kind = INPUT_RESYNC then
+                     dirty := Full_Rect (win);
+                  end if;
                   Apply_Pointer_Event
                     (pointer, ui, controls, win, event, dirty,
                      pointerRepaint);

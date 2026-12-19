@@ -1,0 +1,39 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# System Settings (settings.app): standalone Settings application holding
+# strictly-scoped Geo-IP detection (get.geojs.io:443) so the desktop compositor
+# requires zero outbound network or TLS capability.
+(Executable_Manifest
+  identity => "com.cubit-os.settings"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Settings"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "config" "config")
+    (service "clock" "clock")
+    (service "power-sources" "power-sources")
+    (service "power-profile" "power-profile")
+    (service "snapshots-observer" "snapshots-observer")
+    (service "snapshots-control" "snapshots-control")
+    (service "secrets" "secrets")
+    (service "process-manager" "procmgr")
+    # Strictly-scoped Geo-IP lookup on Region & Time (get.geojs.io:443 only).
+    (service "tls" "tls")]
+  optional => ["clock" "power-sources" "power-profile" "snapshots-observer" "snapshots-control" "secrets" "procmgr" "tls"]
+  scopes => [
+    (config [File_Right.Read File_Right.Write] "desktop.appearance.v2")
+    (config [File_Right.Read File_Right.Write] "desktop.display.scale")
+    (config [File_Right.Read File_Right.Write] "desktop.input.key-repeat")
+    (config [File_Right.Read File_Right.Write] "desktop.input.mouse-sensitivity")
+    (config [File_Right.Read File_Right.Write] "desktop.input.touchpad-sensitivity")
+    (config [File_Right.Read File_Right.Write] "desktop.input.invert-scroll")
+    (config [File_Right.Read File_Right.Write] "desktop.input.two-finger-scroll")
+    (config [File_Right.Read File_Right.Write] "desktop.input.keyboard-layout")
+    (config [File_Right.Read File_Right.Write] "clock.time-zone")
+    (config [File_Right.Read File_Right.Write] "system.location")
+    (config [File_Right.Read File_Right.Write] "system.location.auto-tz")
+    (config [File_Right.Read File_Right.Write] "system.locale")
+    (config [File_Right.Read File_Right.Write] "power.profile")
+    (tls "get.geojs.io:443")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)])

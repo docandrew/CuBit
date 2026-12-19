@@ -23,6 +23,18 @@ private package Fs_Server.Access_Control is
       path : String;
       rights : Unsigned_8) return Boolean;
 
+   --  CTX-003.1: Canonicalize a leading "@home" / "@home/..." alias against
+   --  sender's active Trust Domain home root BEFORE checkAccess / Select_Path.
+   --  Non-"@home" paths pass through unchanged. Zero-storage or frozen domains
+   --  and traversal attempts fail closed (OK = False).
+   procedure Canonicalize_Path
+     (sender   : Process_ID;
+      Raw_Path : String;
+      Out_Buf  : out String;
+      Out_Len  : out Natural;
+      OK       : out Boolean)
+     with Pre => Out_Buf'First = 1;
+
    --  path is one of sender's scope places or a directory above one
    --  (CuBit.File_Access.Encloses_Scope), either spelling of the system
    --  volume.

@@ -1,0 +1,7 @@
+# Clock (clock.app, APP-010.1): World Clock, Timers, Stopwatch, and Alarms
+# built strictly with CuBit.UI 3D-beveled widgets and CCL RPC/event outlets.
+(Component name => "clock" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/time" "userspace/lib/time/build/generated"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

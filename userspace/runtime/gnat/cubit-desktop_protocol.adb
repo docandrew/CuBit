@@ -900,4 +900,86 @@ package body CuBit.Desktop_Protocol with SPARK_Mode is
          return Encode_Status (Query_Input_Method, Item.Status);
       end if;
    end Encode_IME_Query_Result;
+
+   function Make_Notification
+     (Title  : String;
+      Detail : String := "";
+      Level  : Notification_Urgency := Notify_Normal) return Notification_Request
+   is
+      R  : Notification_Request := (Level => Level, others => <>);
+      TL : constant Natural := Natural'Min (Title'Length, Notification_Title_Len'Last);
+      DL : constant Natural := Natural'Min (Detail'Length, Notification_Detail_Len'Last);
+   begin
+      if TL = 0 then
+         R.Title_Len := 1;
+         R.Text (1) := '!';
+      else
+         R.Title_Len := TL;
+         for I in 1 .. TL loop
+            R.Text (I) := Title (Title'First + I - 1);
+         end loop;
+      end if;
+      R.Detail_Len := DL;
+      for I in 1 .. DL loop
+         R.Text (R.Title_Len + I) := Detail (Detail'First + I - 1);
+      end loop;
+      return R;
+   end Make_Notification;
+
+   function Encode_Notification (Item : Notification_Request) return Wire_Message is
+      W     : Payload := [others => 0];
+      Total : constant Natural := Item.Title_Len + Item.Detail_Len;
+   begin
+      W (0) := Notification_Urgency'Enum_Rep (Item.Level)
+        or Shift_Left (Unsigned_64 (Item.Title_Len), 8)
+        or Shift_Left (Unsigned_64 (Item.Detail_Len), 16);
+      for I in 1 .. Total loop
+         declare
+            Byte_Idx : constant Natural := I + 2;
+            Word_Idx : constant Natural := Byte_Idx / 8;
+            Shift    : constant Natural := (Byte_Idx mod 8) * 8;
+         begin
+            W (Word_Idx) := W (Word_Idx) or Shift_Left (Unsigned_64 (Character'Pos (Item.Text (I))), Shift);
+         end;
+      end loop;
+      return (Label => Code (Post_Notification), Length => 4, Flags => 0, Reserved => 0, Words => W);
+   end Encode_Notification;
+
+   function Decode_Notification (Wire : Wire_Message) return Notification_Decoding is
+      U_Raw : Unsigned_64;
+      T_Raw : Unsigned_64;
+      D_Raw : Unsigned_64;
+      R     : Notification_Request;
+   begin
+      if not Header (Wire, Post_Notification, 4) then
+         return (Valid => False);
+      end if;
+      U_Raw := Wire.Words (0) and 16#FF#;
+      T_Raw := Shift_Right (Wire.Words (0), 8) and 16#FF#;
+      D_Raw := Shift_Right (Wire.Words (0), 16) and 16#FF#;
+      if U_Raw > 2 or else T_Raw < 1 or else T_Raw > 14 or else D_Raw > 15 then
+         return (Valid => False);
+      end if;
+      R.Level := (case U_Raw is
+                     when 0 => Notify_Low,
+                     when 1 => Notify_Normal,
+                     when others => Notify_Critical);
+      R.Title_Len := Notification_Title_Len (T_Raw);
+      R.Detail_Len := Notification_Detail_Len (D_Raw);
+      for I in 1 .. R.Title_Len + R.Detail_Len loop
+         declare
+            Byte_Idx : constant Natural := I + 2;
+            Word_Idx : constant Natural := Byte_Idx / 8;
+            Shift    : constant Natural := (Byte_Idx mod 8) * 8;
+            B        : constant Unsigned_64 := Shift_Right (Wire.Words (Word_Idx), Shift) and 16#FF#;
+         begin
+            if B < 32 or else B > 126 then
+               R.Text (I) := ' ';
+            else
+               R.Text (I) := Character'Val (Natural (B));
+            end if;
+         end;
+      end loop;
+      return (Valid => True, Value => R);
+   end Decode_Notification;
 end CuBit.Desktop_Protocol;

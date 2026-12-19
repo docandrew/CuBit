@@ -4058,7 +4058,7 @@ package body Files_View is
          if Well.w > 2 and then Well.h > 2 then
             Stroke_Rect (Inner, (Well.x + 1, Well.y + 1, Well.w - 2, Well.h - 2), Colors.darkShadow, Colors.edge);
          end if;
-         Draw_UI_Text_Transparent (Inner, Well.x + 10, Row_Y, "@zone", Colors.accent);
+         Draw_UI_Text_Transparent (Inner, Well.x + 10, Row_Y, "@home", Colors.accent);
          Draw_UI_Text_Transparent (Inner, Well.x + 100, Row_Y, "->  " & Zone_Target, Colors.text);
          Row_Y := Row_Y + Line_H;
          Draw_UI_Text_Transparent (Inner, Well.x + 10, Row_Y, "@system", Colors.accent);

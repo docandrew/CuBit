@@ -11,7 +11,7 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Poll_Input, Wait_Input, Set_Window_Limits, Set_Window_Title,
       Append_Window_Title, Configure_Layer, Set_Input_Regions,
       Report_Text_Input, Inject_Input_Method, Query_Input_Method,
-      Get_Appearance);
+      Get_Appearance, Post_Notification);
    for Operation use
      (Hello => 16#0800#, Goodbye => 16#0801#, Get_Information => 16#0802#,
       Create_Surface => 16#0810#, Destroy_Surface => 16#0811#,
@@ -22,7 +22,7 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
       Append_Window_Title => 16#0843#, Configure_Layer => 16#0844#,
       Set_Input_Regions => 16#0845#, Report_Text_Input => 16#0846#,
       Inject_Input_Method => 16#0847#, Query_Input_Method => 16#0848#,
-      Get_Appearance => 16#0850#);
+      Get_Appearance => 16#0850#, Post_Notification => 16#0851#);
    function Code (Item : Operation) return Unsigned_32 is
      (Operation'Enum_Rep (Item));
    type Operation_Decoding (Valid : Boolean := False) is record
@@ -810,4 +810,29 @@ package CuBit.Desktop_Protocol with SPARK_Mode, Pure is
    function Encode_IME_Query (Surface : Live_Surface_Name) return Wire_Message;
    function Decode_IME_Query_Result (Wire : Wire_Message) return IME_Query_Result;
    function Encode_IME_Query_Result (Item : IME_Query_Result) return Wire_Message;
+
+   --  Application -> Deskbar toast/notification posting (single atomic IPC call,
+   --  up to 29 bytes split between Title [1..14] and Detail [0..15]).
+   type Notification_Urgency is (Notify_Low, Notify_Normal, Notify_Critical);
+   for Notification_Urgency use (Notify_Low => 0, Notify_Normal => 1, Notify_Critical => 2);
+   subtype Notification_Title_Len is Natural range 1 .. 14;
+   subtype Notification_Detail_Len is Natural range 0 .. 15;
+   type Notification_Request is record
+      Level      : Notification_Urgency := Notify_Normal;
+      Title_Len  : Notification_Title_Len := 1;
+      Detail_Len : Notification_Detail_Len := 0;
+      Text       : String (1 .. 29) := [others => ' '];
+   end record;
+   type Notification_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True  => Value : Notification_Request;
+         when False => null;
+      end case;
+   end record;
+   function Make_Notification
+     (Title  : String;
+      Detail : String := "";
+      Level  : Notification_Urgency := Notify_Normal) return Notification_Request;
+   function Encode_Notification (Item : Notification_Request) return Wire_Message;
+   function Decode_Notification (Wire : Wire_Message) return Notification_Decoding;
 end CuBit.Desktop_Protocol;

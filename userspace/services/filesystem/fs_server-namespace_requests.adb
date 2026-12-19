@@ -23,6 +23,12 @@ package body Fs_Server.Namespace_Requests is
       returned   : Boolean := False;
       pathBuffer : String
         (1 .. 2 * Natural (MAXIMUM_PATH_BYTES));
+      oldCanonBuf : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+      newCanonBuf : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+      oldCanonLen : Natural := 0;
+      newCanonLen : Natural := 0;
+      oldCanonOk  : Boolean := False;
+      newCanonOk  : Boolean := False;
    begin
       if msg.tag.length /= 4 or else
          oldPathLen = 0 or else newPathLen = 0 or else
@@ -57,10 +63,24 @@ package body Fs_Server.Namespace_Requests is
          totalLen : constant Natural :=
            Natural (oldPathLen + newPathLen);
          bothPaths : String renames pathBuffer (1 .. totalLen);
-         oldPath : String renames
-           bothPaths (1 .. Natural (oldPathLen));
-         newPath : String renames
-           bothPaths (Natural (oldPathLen) + 1 .. totalLen);
+      begin
+         Canonicalize_Path
+           (sender, bothPaths (1 .. Natural (oldPathLen)),
+            oldCanonBuf, oldCanonLen, oldCanonOk);
+         Canonicalize_Path
+           (sender, bothPaths (Natural (oldPathLen) + 1 .. totalLen),
+            newCanonBuf, newCanonLen, newCanonOk);
+         if not oldCanonOk or else not newCanonOk
+           or else oldCanonLen = 0 or else newCanonLen = 0
+         then
+            sendReply (sender, REPLY_ACCESS_DENIED, 0);
+            return;
+         end if;
+      end;
+
+      declare
+         oldPath : String renames oldCanonBuf (1 .. oldCanonLen);
+         newPath : String renames newCanonBuf (1 .. newCanonLen);
 
          oldSelection, newSelection : Path_Selection;
          oldVolume, newVolume : Volume_Reference;
@@ -258,6 +278,22 @@ package body Fs_Server.Namespace_Requests is
          sendReply (sender, REPLY_ERR, 0);
          return;
       end if;
+      declare
+         canonBuf : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+         canonLen : Natural := 0;
+         canonOk  : Boolean := False;
+      begin
+         Canonicalize_Path
+           (sender, pathBuffer (pathBuffer'First .. pathBuffer'First + pathLen - 1),
+            canonBuf, canonLen, canonOk);
+         if not canonOk or else canonLen = 0 or else canonLen > pathBuffer'Length then
+            sendReply (sender, REPLY_ACCESS_DENIED, 0);
+            return;
+         end if;
+         pathBuffer (pathBuffer'First .. pathBuffer'First + canonLen - 1) :=
+           canonBuf (1 .. canonLen);
+         pathLen := canonLen;
+      end;
       declare
          path : String renames
            pathBuffer (pathBuffer'First .. pathBuffer'First + pathLen - 1);

@@ -432,6 +432,19 @@ package body Fs_Server.Storage is
          Last := Last - 1;
       end if;
       declare
+         canonBuf : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+         canonLen : Natural := 0;
+         canonOk  : Boolean := False;
+      begin
+         Canonicalize_Path (owner, pathBuffer (1 .. Last), canonBuf, canonLen, canonOk);
+         if not canonOk or else canonLen = 0 then
+            Answer_With ((Result => VE.Access_Denied, Open => 0));
+            return;
+         end if;
+         pathBuffer (1 .. canonLen) := canonBuf (1 .. canonLen);
+         Last := canonLen;
+      end;
+      declare
          path : String renames pathBuffer (1 .. Last);
       begin
          if path (path'First) /= '@' or else Fs_Path_Checks.Has_Traversal (path) then
@@ -544,16 +557,28 @@ package body Fs_Server.Storage is
          pathBuffer (1 .. Natural (pathLength)) := source;   --  copy, then validate
       end;
       declare
-         path : String renames pathBuffer (1 .. Natural (pathLength));
+         canonBuf : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+         canonLen : Natural := 0;
+         canonOk  : Boolean := False;
       begin
-         if Fs_Path_Checks.Has_Traversal (path) then
-            sendReply (owner, REPLY_ERR, 0);
-            return;
-         elsif not checkAccess (owner, path, ACL_READ) then
+         Canonicalize_Path
+           (owner, pathBuffer (1 .. Natural (pathLength)), canonBuf, canonLen, canonOk);
+         if not canonOk or else canonLen = 0 then
             sendReply (owner, REPLY_ACCESS_DENIED, 0);
             return;
          end if;
-         Select_Path (Volumes, path, selection, reference, relStart);
+         declare
+            path : String renames canonBuf (1 .. canonLen);
+         begin
+            if Fs_Path_Checks.Has_Traversal (path) then
+               sendReply (owner, REPLY_ERR, 0);
+               return;
+            elsif not checkAccess (owner, path, ACL_READ) then
+               sendReply (owner, REPLY_ACCESS_DENIED, 0);
+               return;
+            end if;
+            Select_Path (Volumes, path, selection, reference, relStart);
+         end;
       end;
       if selection = Unqualified then
          reference := Default_Write_Volume;

@@ -58,13 +58,40 @@ package body CuBit.UI.Controls is
       m.retainedCount := m.entryCount;
       m.entryCount := 0;
       m.valid := True;
+      m.conflictId := NO_CONTROL;
+      m.overflowed := False;
       if m.a11y /= null then
          CuBit.UI.Accessibility.Reset
            (m.a11y.all, m.a11y.Locale, m.a11y.Direction, m.a11y.Shielded_Domain);
       end if;
    end Clear;
 
+   procedure Reset_Cursor (C : out ID_Cursor; Start : Positive := 1) is
+   begin
+      C.Next := Control_ID (Start);
+   end Reset_Cursor;
+
+   procedure Allocate_ID (C : in out ID_Cursor; ID : out Control_ID) is
+   begin
+      ID := C.Next;
+      if C.Next < Control_ID'Last then
+         C.Next := C.Next + 1;
+      end if;
+   end Allocate_ID;
+
+   procedure Reserve_IDs (C : in out ID_Cursor; Count : Positive; Base : out Control_ID) is
+   begin
+      Base := C.Next;
+      if C.Next <= Control_ID'Last - Control_ID (Count) then
+         C.Next := C.Next + Control_ID (Count);
+      else
+         C.Next := Control_ID'Last;
+      end if;
+   end Reserve_IDs;
+
    function Is_Valid (m : Control_Map) return Boolean is (m.valid);
+   function Conflict_ID (m : Control_Map) return Control_ID is (m.conflictId);
+   function Overflowed (m : Control_Map) return Boolean is (m.overflowed);
 
    procedure Add
       (m : in out Control_Map;
@@ -93,11 +120,14 @@ package body CuBit.UI.Controls is
       end if;
 
       --  Duplicate IDs make capture, cursor, and damage ownership ambiguous.
-      --  Do not silently replace the earlier control.
-      if Find (m.entries, m.entryCount, id) >= 0 or else
-        m.entryCount = MAX_CONTROLS
-      then
+      --  Do not silently replace the earlier control; record exact reason.
+      if Find (m.entries, m.entryCount, id) >= 0 then
          m.valid := False;
+         m.conflictId := id;
+         return;
+      elsif m.entryCount = MAX_CONTROLS then
+         m.valid := False;
+         m.overflowed := True;
          return;
       end if;
 

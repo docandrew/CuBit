@@ -65,6 +65,22 @@ package CuBit.UI.Widgets is
        label : String;
        style : Badge_Style := Badge_Neutral);
 
+   --  Flat, non-clickable metadata readout (optional 6 px status dot + label)
+   --  for headers and status bars where bordered Badges could be mistaken for
+   --  clickable buttons.
+   function Metadata_Width
+      (label    : String;
+       with_dot : Boolean := False) return Natural;
+
+   procedure Metadata_Item
+      (c         : CuBit.UI.Canvas;
+       bounds    : CuBit.UI.Rect;
+       colors    : CuBit.UI.Theme;
+       label     : String;
+       dot_color : CuBit.UI.Color := 0;
+       with_dot  : Boolean := False;
+       muted     : Boolean := True);
+
    procedure Key_Value
       (c : CuBit.UI.Canvas;
        bounds : CuBit.UI.Rect;
@@ -177,6 +193,24 @@ package CuBit.UI.Widgets is
    --  standard keys, never text), and the width that shows both whole.
    HINT_GAP : constant := CuBit.UI_Metrics.Space_S;
    function Button_Width (label : String; hint : CuBit.Keys.Chord := CuBit.Keys.No_Chord) return Natural;
+
+   --  3D-beveled toggle button with an illuminated LED status dot (e.g., EQ,
+   --  Playlist, Shuffle, Repeat, or toolbar mode toggles). Automatically
+   --  requests a follow-up render on activation.
+   function Toggle_Button_Width (label : String) return Natural;
+
+   procedure Toggle_Button
+      (c        : CuBit.UI.Canvas;
+       st       : in out CuBit.UI.State.UI_State;
+       controls : in out CuBit.UI.Controls.Control_Map;
+       id       : CuBit.UI.Controls.Control_ID;
+       bounds   : CuBit.UI.Rect;
+       damage   : CuBit.UI.Rect;
+       colors   : CuBit.UI.Theme;
+       label    : String;
+       active   : Boolean;
+       result   : out CuBit.UI.Widget_Result;
+       hint     : CuBit.Keys.Chord := CuBit.Keys.No_Chord);
 
    type Navigation_Icon is (Navigate_Back, Navigate_Forward, Navigate_Reload);
    procedure Navigation_Button
@@ -350,6 +384,19 @@ package CuBit.UI.Widgets is
        minValue, maxValue : Natural;
        value : in out Natural;
        result : out CuBit.UI.Widget_Result);
+
+   procedure Vertical_Slider
+      (c : CuBit.UI.Canvas;
+       st : in out CuBit.UI.State.UI_State;
+       controls : in out CuBit.UI.Controls.Control_Map;
+       id : CuBit.UI.Controls.Control_ID;
+       bounds : CuBit.UI.Rect;
+       damage : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       minValue, maxValue : Natural;
+       value : in out Natural;
+       result : out CuBit.UI.Widget_Result;
+       transparentBg : Boolean := False);
 
    procedure Vertical_Scrollbar
       (c : CuBit.UI.Canvas;

@@ -1,10 +1,9 @@
 with Interfaces;
-with CuBit.Failures;
 with CuBit.Channel_Declarations;
+with CuBit.Interface_Declarations;
 with CuBit.Network_Authority;
 with CuBit.Network_Sections;
 with CuBit.Net_Address;
-with CuBit.Launch_Authority;
 with CuBit.Program_Descriptions;
 with CuBit.Startup_Tables;
 
@@ -41,6 +40,7 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
          when Trace_Request          => ST.Trace,
          when Test_Console_Request   => ST.Test_Console,
          when VM_Create_Request      => ST.VM_Create,
+         when Interface_Request      => ST.Endpoint,
          when Device_Memory_Request => ST.Device_Memory,
          when IO_Port_Request       => ST.IO_Ports,
          when Interrupt_Request     => ST.Interrupt,
@@ -63,6 +63,7 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
       Failed : Boolean := False;
       Resource_Count, Capability_Count : Request_Count := 0;
       Network_Count : Request_Count := 0;
+      Interface_Need_Count : Request_Count := 0;
 
       procedure Fail (Code : Diagnostic_Code; At_Position : Natural) is
       begin
@@ -145,6 +146,11 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
             Append (Result.Capabilities, Unsigned_64 (Network_Count), 4);
             Append (Result.Capabilities, CuBit.Network_Authority.Descriptor (Item.Network), 8);
             Network_Count := Network_Count + 1;
+         elsif Item.Kind = Interface_Request then
+            --  Its ordinal into .cubit.interfaces needs (below).
+            Append (Result.Capabilities, Unsigned_64 (Interface_Need_Count), 4);
+            Append (Result.Capabilities, 0, 8);
+            Interface_Need_Count := Interface_Need_Count + 1;
          else
             Append (Result.Capabilities, Unsigned_64 (Item.Service), 4);
             Append (Result.Capabilities, 0, 8);
@@ -369,6 +375,35 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
                Result.Channels.Length := Raw_Length;
             end if;
          end;
+         --  .cubit.interfaces: declared interface offers and interface needs
+         --  (CuBit.Interface_Declarations, COMP-001.1), emitted only when non-empty.
+         declare
+            package ID renames CuBit.Interface_Declarations;
+            Raw           : ID.Bytes (1 .. ID.Maximum_Table_Bytes);
+            Raw_Length    : ID.Table_Length;
+            Check_Table   : ID.Table;
+            Check_Outcome : ID.Decode_Result;
+            use type ID.Decode_Result;
+         begin
+            Result.Interface_Table := Decl.Interfaces;
+            Result.Interfaces.Length := 0;
+            if Decl.Interfaces.Offer_Total > 0 or else Decl.Interfaces.Need_Total > 0 then
+               if not ID.Valid_Table (Decl.Interfaces) then
+                  Fail (Invalid_Interface_Offer, Cursor);
+                  return;
+               end if;
+               ID.Encode (Decl.Interfaces, Raw, Raw_Length);
+               ID.Decode (Raw (1 .. Raw_Length), Check_Table, Check_Outcome);
+               if Check_Outcome /= ID.Decoded then
+                  Fail (Invalid_Interface_Offer, Cursor);
+                  return;
+               end if;
+               for I in 1 .. Raw_Length loop
+                  Result.Interfaces.Data (I) := Raw (I);
+               end loop;
+               Result.Interfaces.Length := Raw_Length;
+            end if;
+         end;
       end;
       Result.Binding_Count := Count;
       for Index in 1 .. Count loop
@@ -378,40 +413,6 @@ package body CCL.Manifests.Encoding with SPARK_Mode => On is
                                      Client => Requests (Index).Client);
       end loop;
       Result.Success := True;
-      --  .cubit.launch: "LNCH", version, count, then each name as a length
-      --  byte and its bytes; emitted only when it is one procmgr accepts.
-      if Decl.Launch_Count > 0 then
-         Append (Result.Launch, Unsigned_64 (CuBit.Launch_Authority.Magic), 4);
-         Append (Result.Launch, CuBit.Launch_Authority.Table_Version, 2);
-         Append (Result.Launch, Unsigned_64 (Decl.Launch_Count), 2);
-         for Name of Decl.Launches (1 .. Decl.Launch_Count) loop
-            Append (Result.Launch, Unsigned_64 (Name.Length), 1);
-            Write_Text (Result.Launch, Name.Data (1 .. Name.Length));
-         end loop;
-         --  The table's own named ceiling first: a longer one is refused,
-         --  never cut to fit.
-         if Result.Launch.Length > CuBit.Launch_Authority.Maximum_Table_Bytes then
-            Result.Success := False;
-            Result.Diagnostic := Invalid_Launch;
-            Result.Why := CuBit.Failures.Failed
-              (CuBit.Failures.Exhausted,
-               "may_launch: its names take" & Natural'Image (Result.Launch.Length) & " bytes, over the" &
-               Natural'Image (CuBit.Launch_Authority.Maximum_Table_Bytes) & " a launch table holds",
-               "list fewer or shorter program names");
-            Result.Launch := (others => <>);
-         else
-            declare
-               Bytes : CuBit.Launch_Authority.Table_Bytes (1 .. Result.Launch.Length);
-            begin
-               for I in Bytes'Range loop Bytes (I) := Result.Launch.Data (I); end loop;
-               if not CuBit.Launch_Authority.Valid (Bytes) then
-                  Result.Success := False;
-                  Result.Diagnostic := Invalid_Launch;
-                  Result.Launch := (others => <>);
-               end if;
-            end;
-         end if;
-      end if;
       --  .cubit.description: the descriptor CuBit.Program_Descriptions decodes;
       --  emitted only when it decodes.
       if Decl.Description.Parameter_Total > 0 or else Decl.Description.Piece_Total > 0

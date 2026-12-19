@@ -352,6 +352,9 @@ if [ -z "$TIMEOUT_SECONDS" ]; then
         desktop-launch)
             # Five launches and three closes; the driver quits when done.
             TIMEOUT_SECONDS=300 ;;
+        user-flows)
+            # Layer 2/3 live QEMU user-story suite; the driver quits when done.
+            TIMEOUT_SECONDS=360 ;;
         shutdown|acpi-shutdown|ccl-remote-mtls)
             TIMEOUT_SECONDS=$SHUTDOWN_TIMEOUT_SECONDS ;;
         network-authority)
@@ -407,7 +410,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|user-flows|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -512,6 +515,11 @@ DESKTOP_SESSION_LAUNCH=0
 if [ "$TEST_NAME" = "desktop-launch" ]; then
     TEST_NAME=desktop-session
     DESKTOP_SESSION_LAUNCH=1
+fi
+USER_FLOWS=0
+if [ "$TEST_NAME" = "user-flows" ]; then
+    TEST_NAME=desktop-session
+    USER_FLOWS=1
 fi
 # screen-settle (BUG-007): the files test's boot and Files, then one key at
 # a time with no further input; each result must reach the screen (QEMU's
@@ -2375,7 +2383,7 @@ if [ -n "$INIT_PROFILE" ]; then
             BIBLE_ITEMS="cubit-bible/1/kjv.bible cubit-bible/1/bsb.bible cubit-bible/1/web.bible cubit-bible/1/vul.bible cubit-bible/1/BIBLE-NOTICE"
         fi
         for ASSET_ITEM in $WALLPAPER_ITEMS \
-          cubit-icons/7/applications.qoi cubit-lexicon/1/english.lexicon cubit-lexicon/1/LEXICON-NOTICE \
+          cubit-icons/8/applications.qoi cubit-lexicon/1/english.lexicon cubit-lexicon/1/LEXICON-NOTICE \
           $BIBLE_ITEMS; do
             ASSET_PACKAGE="Assets/${ASSET_ITEM%/*}"
             debugfs -w -R "mkdir ${ASSET_PACKAGE%/*}" "$TEMP_DISK" >/dev/null 2>&1
@@ -7856,6 +7864,22 @@ if [ "$TEST_NAME" = "desktop-session" ] && [ "$DESKTOP_SESSION_LAUNCH" = 1 ]; th
     INPUT_INJECTOR_PID=$!
 fi
 
+if [ "$TEST_NAME" = "desktop-session" ] && [ "$USER_FLOWS" = 1 ]; then
+    # Drive end-to-end user stories via QMP with screendump pixel checks and
+    # always-on structural oracles (tests/headless/user_flows/stories.py).
+    QMP_SOCKET="$(qemu_socket qmp)"
+    rm -f "$QMP_SOCKET"
+    QMP_ARGS=(-qmp "unix:$QMP_SOCKET,server=on,wait=off")
+    USER_FLOWS_RESULT="${SERIAL_LOG%.log}-user-flows.txt"
+    USER_FLOWS_GALLERY="${USER_FLOWS_GALLERY:-$ROOT_DIR/tests/headless/build/user-flows-gallery}"
+    rm -f "$USER_FLOWS_RESULT"
+    rm -rf "$USER_FLOWS_GALLERY"
+    mkdir -p "$USER_FLOWS_GALLERY"
+    python3 -I "$ROOT_DIR/tests/headless/user_flows/stories.py" \
+        "$SERIAL_LOG" "$QMP_SOCKET" "$TIMEOUT_SECONDS" "$USER_FLOWS_RESULT" "$USER_FLOWS_GALLERY" &
+    INPUT_INJECTOR_PID=$!
+fi
+
 if [ "$TEST_NAME" = "usb-eject" ]; then
     # Plug and pull the sticks on the guest's markers, then quit (drive.py).
     QMP_SOCKET="$(qemu_socket qmp)"
@@ -13101,7 +13125,7 @@ display: session copies frames
 desktop: output 0 copies frames to Display
 desktop: wallpaper catalog @system/Assets/cubit-wallpapers/2/catalog.ccl loaded 4 wallpaper(s)
 desktop: wallpaper uses retained scene layers
-desktop: icons loaded @system/Assets/cubit-icons/7/applications.qoi
+desktop: icons loaded @system/Assets/cubit-icons/8/applications.qoi
 desktop: active outputs= 1 primary= 0
 desktop: internal shell active
 shell: cwd=@nvme:0/
@@ -14122,6 +14146,17 @@ if [ "$TEST_NAME" = "desktop-session" ] && [ "$DESKTOP_SESSION_LAUNCH" = 1 ]; th
         exit 1
     fi
     echo "headless: desktop-launch: $(grep -c '^launched' "$DESKTOP_LAUNCH_RESULT") launches, $(grep -c '^closed' "$DESKTOP_LAUNCH_RESULT") closes"
+fi
+if [ "$TEST_NAME" = "desktop-session" ] && [ "$USER_FLOWS" = 1 ]; then
+    if ! grep -qx 'done' "$USER_FLOWS_RESULT" 2>/dev/null; then
+        echo "headless: user-flows steps:" >&2
+        sed 's/^/headless:   /' "$USER_FLOWS_RESULT" >&2 2>/dev/null || true
+        echo "headless: gallery: $USER_FLOWS_GALLERY" >&2
+        echo "headless: serial log: $SERIAL_LOG" >&2
+        exit 1
+    fi
+    grep '^PASS story ' "$USER_FLOWS_RESULT" | sed 's/^/headless:   /'
+    echo "headless: user-flows: $(grep -c '^PASS story ' "$USER_FLOWS_RESULT") stories passed (gallery: $USER_FLOWS_GALLERY)"
 fi
 if [ "$TEST_NAME" = "usb-eject" ]; then
     if [ -n "${CUBIT_USB_EJECT_KEEP:-}" ]; then

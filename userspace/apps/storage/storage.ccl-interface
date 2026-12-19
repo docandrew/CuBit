@@ -1,0 +1,20 @@
+# CuBit Storage, Snapshots & Storehouse (storage.app) CCL RPC Contract (APP-010.12)
+
+(Interface
+  name => "com.cubit-os.storage"
+  version => "1.0"
+  summary => "Disk usage analyzer, System Snapshots (diff/try-it/rollback/GitOps export), and Storehouse package & GC manager"
+  operations => [
+    (Operation name => "usage"              summary => "Return volume allocation breakdown and free space")
+    (Operation name => "scan"               summary => "Run incremental directory usage scan")
+    (Operation name => "snapshots"          summary => "List System Snapshots with pin counts, origin, and starred state")
+    (Operation name => "diff"               summary => "Return structured System_Snapshots.Diff between active and selected snapshot")
+    (Operation name => "record"             summary => "Record a new System Snapshot with optional label")
+    (Operation name => "rollback-plan"      summary => "Preview rollback diff to target snapshot number without applying")
+    (Operation name => "storehouse"         summary => "List content-addressed Storehouse packages, SHA-256 pins, and GC state")
+    (Operation name => "gc"                 summary => "Run Storehouse garbage collection over unreferenced objects")
+    (Operation name => "export-declarative" summary => "Export secret-free Declarative_System GitOps CCL for active snapshot")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.storage.usage" summary => "Live disk usage, snapshot state, and Storehouse GC telemetry")
+  ])

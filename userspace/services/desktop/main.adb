@@ -147,8 +147,11 @@ with Icon_Edge_Choice;
 with Desktop_Wallpaper_Layers;
 with Desktop_Window_Placement;
 with Desktop_Settings;
+with Desktop_Config_Sync;
 with Desktop_Snapshots;
 with Desktop_Locale_Setting;
+with CuBit.Location;
+with Desktop_Location_Setting;
 with Desktop_Time_Zone_Setting;
 with CuBit.Locale;
 with Time_Zones;
@@ -164,11 +167,13 @@ with Desktop_Deskbar_Layout;
 with Desktop_Deskbar_Style;
 with Desktop_Status_Items;
 with Desktop_Launch_Refresh;
+with Desktop_Async_Worker;
 with Desktop_Procmgr_Worker;
 with CuBit.Child_Exits;
 with CuBit.Control_Events;
 with CuBit.Launch_Arguments;
 with CuBit.Launch_Grants;
+with CuBit.Launching;
 with Desktop_Status_Refresh;
 with Desktop_Network_Refresh;
 with Desktop_Power_Refresh;
@@ -405,27 +410,60 @@ procedure main is
    dragBaseReady : Boolean := False;
    dragCacheAnnounced : Boolean := False;
    compositionExcludedSurface : Unsigned_64 := 0;
-   spawnLoan      : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-   spawnGrantReady : Boolean := False;
-   launchRequest : CR.State;
-   launchName : String (1 .. 255) := [others => ' '];
-   launchNameLength : Natural range 0 .. 255 := 0;
-   --  The menu label of the pending launch: what a launch notice names.
-   launchLabel : Desktop_Launch_Notice.Name_Text := [others => ' '];
-   launchLabelLength : Desktop_Launch_Notice.Name_Length := 0;
+   Max_Pending_Launches : constant := Desktop_Procmgr_Worker.Launch_Capacity;
+   type Pending_Launch_Slot is record
+      Active          : Boolean := False;
+      Token           : Unsigned_64 := 0;
+      Name            : String (1 .. 255) := [others => ' '];
+      Name_Length     : Natural range 0 .. 255 := 0;
+      Label           : Desktop_Launch_Notice.Name_Text := [others => ' '];
+      Label_Length    : Desktop_Launch_Notice.Name_Length := 0;
+      Submitted_Ms    : Unsigned_64 := 0;
+      Input_Announced : Boolean := False;
+   end record;
+   pendingLaunches : array (1 .. Max_Pending_Launches) of Pending_Launch_Slot := [others => <>];
    --  The launched children not yet showing a window (Desktop_Launch_Notice);
    --  a failure to start is posted to the Deskbar's notification centre.
    launchWatch : Desktop_Launch_Notice.Watch_Table;
-   launchInputAnnounced : Boolean := False;
-   --  When the pending launch was submitted (monotonic ms), and the
-   --  launches Desktop stopped waiting for (Desktop_Launch_Request).
-   launchSubmittedMs : Unsigned_64 := 0;
-   launchStale : Desktop_Launch_Request.Stale_Tokens;
    --  procmgr may park a launch up to a provider's ready deadline: Desktop
    --  must wait longer than that before it stops waiting.
    pragma Compile_Time_Error
      (Desktop_Launch_Request.Answer_Limit_Ms <= CCL.Configurations.MAX_READY_DEADLINE_MS,
       "Desktop_Launch_Request.Answer_Limit_Ms must exceed procmgr's longest park");
+
+   function anyLaunchBusy return Boolean is
+     (for some S of pendingLaunches => S.Active);
+
+   function earliestLaunchDue return Unsigned_64 is
+      Min_Due : Unsigned_64 := 0;
+      D       : Unsigned_64;
+   begin
+      for S of pendingLaunches loop
+         if S.Active then
+            D := Desktop_Launch_Request.Due (S.Submitted_Ms);
+            if Min_Due = 0 or else D < Min_Due then
+               Min_Due := D;
+            end if;
+         end if;
+      end loop;
+      return Min_Due;
+   end earliestLaunchDue;
+
+   function oldestLaunchLabel return String is
+      Best_Idx : Natural := 0;
+      Best_Ms  : Unsigned_64 := Unsigned_64'Last;
+   begin
+      for I in pendingLaunches'Range loop
+         if pendingLaunches (I).Active and then pendingLaunches (I).Submitted_Ms <= Best_Ms then
+            Best_Ms := pendingLaunches (I).Submitted_Ms;
+            Best_Idx := I;
+         end if;
+      end loop;
+      if Best_Idx /= 0 then
+         return pendingLaunches (Best_Idx).Label (1 .. pendingLaunches (Best_Idx).Label_Length);
+      end if;
+      return "";
+   end oldestLaunchLabel;
    doomPid : Process_ID := No_Process;
    psBufAddr : System.Address := System.Null_Address;
 
@@ -651,7 +689,11 @@ procedure main is
    activeOutput : Output_Index := 0;
    outputDamage : DG.Physical_Rectangle := (others => 0);
    function nativeScene return Boolean is (Desktop_Compositor.Selected);
-   procedure renderOutput (Output : Output_Index; Area : Rect; With_Cursor : Boolean := True);
+   procedure renderOutput
+     (Output          : Output_Index;
+      Area            : Rect;
+      With_Cursor     : Boolean := True;
+      Exclude_Surface : Unsigned_64 := 0);
    procedure previewHardwareCursor;
    procedure renderOutputBanded (Output : Output_Index; Area : Rect);
    --  The frame's area, which the backdrop covers (per-path attribution).
@@ -859,6 +901,10 @@ procedure main is
       windowFlags : Unsigned_64 := WINDOW_FLAGS_DEFAULT;
       titleLen   : Natural range 0 .. DP.Maximum_Window_Title := 0;
       titleBytes : String (1 .. DP.Maximum_Window_Title) := [others => ' '];
+      --  Responsiveness & graceful-close tracking for third-party crash/hang handling.
+      closeRequestedMs : Unsigned_64 := 0;
+      unackedSinceMs   : Unsigned_64 := 0;
+      notResponding    : Boolean := False;
       -- Configuration is independent of the currently visible source. Merely
       -- querying it never attaches or withdraws a buffer.
       publicationMode : Boolean := False;
@@ -1399,12 +1445,44 @@ procedure main is
    --  then Power, which is always last.
    launchMenu : Desktop_Launch.Menu := Desktop_Launch.Defaults;
    LAUNCH_NONE  : constant := 0;
-   LAUNCH_POWER : constant := Desktop_Launch.Maximum_Entries + 1;
-   subtype Launch_Action is Natural range LAUNCH_NONE .. LAUNCH_POWER;
+   subtype Launch_Action is Natural;
 
-   type Launch_PID_Array is array (1 .. Desktop_Launch.Maximum_Entries) of Process_ID;
-   launchPids : Launch_PID_Array :=
-     [others => No_Process];
+   type Launch_PID_Array is array (Positive range <>) of Process_ID;
+   type Launch_PID_Array_Access is access Launch_PID_Array;
+   procedure Free_Launch_PIDs is new Ada.Unchecked_Deallocation
+     (Launch_PID_Array, Launch_PID_Array_Access);
+   launchPids : Launch_PID_Array_Access := null;
+
+   function launchPidOf (Index : Positive) return Process_ID is
+     (if launchPids /= null and then Index in launchPids'Range
+      then launchPids (Index) else No_Process);
+
+   procedure setLaunchPid (Index : Positive; Pid : Process_ID) is
+   begin
+      if launchPids = null or else Index > launchPids'Last then
+         declare
+            Next_Cap : constant Positive :=
+              Positive'Max (Index, Positive'Max (launchMenu.Count, 16));
+            Grown : constant Launch_PID_Array_Access :=
+              new Launch_PID_Array'(1 .. Next_Cap => No_Process);
+         begin
+            if launchPids /= null then
+               Grown (launchPids'Range) := launchPids.all;
+               Free_Launch_PIDs (launchPids);
+            end if;
+            launchPids := Grown;
+         end;
+      end if;
+      launchPids (Index) := Pid;
+   end setLaunchPid;
+
+   procedure resetLaunchPids (Count : Natural) is
+   begin
+      Free_Launch_PIDs (launchPids);
+      if Count > 0 then
+         launchPids := new Launch_PID_Array'(1 .. Count => No_Process);
+      end if;
+   end resetLaunchPids;
 
    --  The menu's two levels (UI-013): category rows, then Power; a
    --  category's submenu lists its entries (Desktop_Launch_Menus).
@@ -1519,7 +1597,7 @@ procedure main is
    begin
       for I in 1 .. launchMenu.Count loop
          if (Kind = APP_SETTINGS and then launchMenu.Entries (I).Kind = Desktop_Launch.Internal_Settings)
-           or else (Owner /= No_Process and then launchPids (I) = Owner)
+           or else (Owner /= No_Process and then launchPidOf (I) = Owner)
          then
             return I;
          end if;
@@ -1670,13 +1748,28 @@ procedure main is
          Text   : String (1 .. MAX_KEY) := [others => ' '];
          Length : Natural range 0 .. MAX_KEY := 0;
       end record;
-      Names : array (1 .. Desktop_Launch.Maximum_Entries) of Key_Text;
+      type Key_Text_Array is array (Positive range <>) of Key_Text;
+      type Key_Text_Array_Access is access Key_Text_Array;
+      procedure Free_Keys is new Ada.Unchecked_Deallocation
+        (Key_Text_Array, Key_Text_Array_Access);
+      Names : Key_Text_Array_Access := null;
       Named : Natural := 0;
       Listed : CuBit.Settings.Outcome;
-      --  Keep at most Maximum_Entries members.
+      --  Record every desktop.launch.* member, growing Names on demand.
       procedure Note (Member : String) is
+         Next_Cap : Positive;
+         Grown    : Key_Text_Array_Access;
       begin
-         if Named < Names'Last and then Member'Length in 1 .. MAX_KEY then
+         if Member'Length in 1 .. MAX_KEY then
+            if Names = null then
+               Names := new Key_Text_Array (1 .. 16);
+            elsif Named >= Names'Last then
+               Next_Cap := Names'Length * 2;
+               Grown := new Key_Text_Array (1 .. Next_Cap);
+               Grown (1 .. Named) := Names (1 .. Named);
+               Free_Keys (Names);
+               Names := Grown;
+            end if;
             Named := Named + 1;
             Names (Named).Text (1 .. Member'Length) := Member;
             Names (Named).Length := Member'Length;
@@ -1686,11 +1779,12 @@ procedure main is
    begin
       List_Entries (Listed);
       if Listed /= Present or else Named = 0 then
+         Free_Keys (Names);
          debugPrint ("desktop: launch menu not listed " & CuBit.Settings.Outcome'Image (Listed) &
                      " entries=" & Natural'Image (Named) & LF);
          return;
       end if;
-      --  Key order (insertion sort; at most Maximum_Entries names).
+      --  Key order (insertion sort over all discovered desktop.launch.* names).
       for I in 2 .. Named loop
          declare
             Item : constant Key_Text := Names (I);
@@ -1718,8 +1812,12 @@ procedure main is
             end if;
          end;
       end loop;
+      Free_Keys (Names);
       if Loaded.Count > 0 then
-         launchMenu := Loaded;
+         Desktop_Launch.Replace (launchMenu, Loaded);
+         resetLaunchPids (launchMenu.Count);
+      else
+         Desktop_Launch.Clear (Loaded);
       end if;
       debugPrint ("desktop: launch menu entries=" & Natural'Image (launchMenu.Count) & LF);
    end Load_Launch_Menu;
@@ -4487,52 +4585,44 @@ procedure main is
       postLaunchNotice (Problem, No_Process);
    end postLaunchProblem;
 
-   --  Stop waiting for the launch request (BUG-008): procmgr's hold on the
-   --  request's grant is revoked and that page is never written again (the
-   --  next launch makes a new one, ensureSpawnGrant), and when an answer
-   --  can still come (Answerable), its token is remembered so the answer is
-   --  dropped. Released is False only when too many unanswered launches
-   --  are remembered already; the request then stays as it is.
-   procedure abandonLaunch (Answerable : Boolean; Released : out Boolean) is
-      package LQ renames Desktop_Launch_Request;
-      Token : constant Unsigned_64 := CR.Token (launchRequest);
-      Fresh : CR.State;
+   --  Stop waiting for an overdue launch slot: Desktop_Procmgr_Worker marks
+   --  the slot detached so Launch_Worker closes its own slot loan and releases
+   --  any returned child handle without touching main-thread state.
+   procedure abandonLaunchSlot (Slot_Idx : Positive) is
+      Token : constant Unsigned_64 := pendingLaunches (Slot_Idx).Token;
+      Found : Boolean := False;
    begin
-      if Answerable and then Token /= 0 then
-         if LQ.Full (launchStale) then
-            debugPrint ("desktop: launch token=" & Decimal (Token) &
-              " kept: too many unanswered launches" & LF);
-            Released := False;
-            return;
-         end if;
-         LQ.Remember (launchStale, Token);
+      if not pendingLaunches (Slot_Idx).Active then
+         return;
       end if;
-      if spawnGrantReady then
-         CuBit.Memory_Loans.Close (spawnLoan);
-         spawnGrantReady := False;
+      if Token /= 0 then
+         Desktop_Procmgr_Worker.Abandon_Launch (Token, Found);
       end if;
-      launchRequest := Fresh;
-      launchSubmittedMs := 0;
+      pendingLaunches (Slot_Idx) := (others => <>);
       debugPrint ("desktop: launch token=" & Decimal (Token) &
-        " released; grant revoked=pending" & LF);
-      Released := True;
-   end abandonLaunch;
+        " abandoned (worker_found=" & (if Found then "true" else "false") & ")" & LF);
+   end abandonLaunchSlot;
 
-   --  The pending launch had no answer within its bound: release it and
-   --  say so. Called when a launch is asked for and from the main loop.
+   --  Any pending launch without an answer within its bound is abandoned on
+   --  the worker and surfaced cleanly to the user.
    procedure checkLaunchDeadline is
-      Released : Boolean;
    begin
-      if CR.Busy (launchRequest) and then
-        Desktop_Launch_Request.Overdue (launchSubmittedMs, nowMs)
-      then
-         debugPrint ("desktop: launch unanswered token=" & Decimal (CR.Token (launchRequest)) &
-           " after" & Natural'Image (Desktop_Launch_Request.Answer_Limit_Ms) & " ms" & LF);
-         abandonLaunch (Answerable => True, Released => Released);
-         if Released then
-            postLaunchProblem (launchLabel (1 .. launchLabelLength), Desktop_Launch_Notice.Unanswered);
+      for I in pendingLaunches'Range loop
+         if pendingLaunches (I).Active and then
+           Desktop_Launch_Request.Overdue (pendingLaunches (I).Submitted_Ms, nowMs)
+         then
+            declare
+               Token : constant Unsigned_64 := pendingLaunches (I).Token;
+               Lbl   : constant String :=
+                 pendingLaunches (I).Label (1 .. pendingLaunches (I).Label_Length);
+            begin
+               debugPrint ("desktop: launch unanswered token=" & Decimal (Token) &
+                 " after" & Natural'Image (Desktop_Launch_Request.Answer_Limit_Ms) & " ms" & LF);
+               abandonLaunchSlot (I);
+               postLaunchProblem (Lbl, Desktop_Launch_Notice.Unanswered);
+            end;
          end if;
-      end if;
+      end loop;
    end checkLaunchDeadline;
 
    procedure scheduleRedrawRect (dirty : Rect);
@@ -4541,93 +4631,193 @@ procedure main is
    gatekeeperSnapSurface : SurfaceIndex := 0;
    gatekeeperSnapAction  : Desktop_Settings.Snapshot_Action := Desktop_Settings.Snap_No_Action;
 
-   procedure collectLaunch (Token : Unsigned_64; Delivered : Boolean; M : Message) is
-      package LQ renames Desktop_Launch_Request;
-      use type LQ.Reply_Kind;
-      Kind : constant LQ.Reply_Kind :=
-        LQ.Classify
-          (Delivered => Delivered and then
-                        M.tag.protocol = 0 and then M.tag.reserved = 0,
-           Label => M.tag.label, Length => M.tag.length,
-           Words => [M.words (0), M.words (1), M.words (2), M.words (3)]);
-      Released : Boolean;
+   --  Live launched child handles (CAP-012): Desktop holds Stop/Observe only
+   --  for children it launched through procmgr, enabling Force Quit on hung
+   --  apps and clean orphan cleanup without arbitrary process authority.
+   type Launched_Child_Slot is record
+      Used                  : Boolean := False;
+      Process               : Process_ID := No_Process;
+      Handle                : CuBit.Launching.Child := (others => <>);
+      Closing_Orphan_Due_Ms : Unsigned_64 := 0;
+   end record;
+   MAX_LAUNCHED_CHILDREN : constant := 32;
+   launchedChildren : array (1 .. MAX_LAUNCHED_CHILDREN) of Launched_Child_Slot := [others => <>];
+   lastHangCheckMs  : Unsigned_64 := 0;
+
+   procedure rememberLaunchedChild (Started : CuBit.Launching.Child) is
+      Slot : Natural := 0;
    begin
-      CR.Complete (launchRequest, Token, Kind /= LQ.Unreadable);
-      if Kind = LQ.Unreadable then
-         --  It may have started; nothing of this request is reused.
-         debugPrint ("desktop: launch reply unreadable token=" & Decimal (Token) &
-           " label=" & Decimal (Unsigned_64 (M.tag.label)) &
-           " length=" & Decimal (Unsigned_64 (M.tag.length)) & LF);
-         abandonLaunch (Answerable => False, Released => Released);
-         postLaunchProblem (launchLabel (1 .. launchLabelLength), Desktop_Launch_Notice.Unreadable);
+      if Started.Process = No_Process or else not CuBit.Handles.Valid (Started.Handle) then
          return;
       end if;
-      launchSubmittedMs := 0;
-      if Kind = LQ.Started then
-         for I in 1 .. launchMenu.Count loop
-            if Desktop_Launch.Program_Of (launchMenu.Entries (I)) = launchName (1 .. launchNameLength) then
-               launchPids (I) := From_Word (M.words (0));
-            end if;
-         end loop;
-         if launchName (1 .. launchNameLength) = "doom.elf" then doomPid := From_Word (M.words (0)); end if;
-         Desktop_Launch_Notice.Watch
-           (launchWatch, From_Word (M.words (0)), launchLabel (1 .. launchLabelLength));
-         debugPrint ("desktop: launch complete token=" & Decimal (Token) &
-           " pid=" & Decimal (M.words (0)) & LF);
-      else
-         debugPrint ("desktop: launch rejected token=" & Decimal (Token) & LF);
-         declare
-            Fail    : constant CuBit.Launch_Arguments.Launch_Failure :=
-              CuBit.Launch_Arguments.Failure_Of (M.words (0));
-            Refusal : Desktop_Launch_Notice.Notice;
-            use type CuBit.Launch_Arguments.Launch_Failure;
-         begin
-            Desktop_Launch_Notice.Show_Refusal
-              (Refusal, launchLabel (1 .. launchLabelLength), Fail);
-            postLaunchNotice (Refusal, No_Process);
-            --  TRUST-001.4: surface the compositor-owned Gatekeeper modal on
-            --  structured SIGN-001 signature refusals from procmgr so the user
-            --  gets a genuine hard-block (Tampered/Revoked) or graduated
-            --  approval options (Unknown Publisher / Unsigned Dev Build).
-            if Fail in CuBit.Launch_Arguments.Signature_Tampered
-                     | CuBit.Launch_Arguments.Signature_Revoked
-                     | CuBit.Launch_Arguments.Signature_Untrusted_Signer
-                     | CuBit.Launch_Arguments.Signature_Unsigned
-            then
-               declare
-                  App_T : constant String := launchLabel (1 .. launchLabelLength);
-                  App_N : constant String := launchName (1 .. launchNameLength);
-                  GK_F  : constant CuBit_Gatekeeper_Policy.Verification_Failure :=
-                    (case Fail is
-                       when CuBit.Launch_Arguments.Signature_Tampered =>
-                         CuBit_Gatekeeper_Policy.Fail_Tampered,
-                       when CuBit.Launch_Arguments.Signature_Revoked =>
-                         CuBit_Gatekeeper_Policy.Fail_Revoked,
-                       when CuBit.Launch_Arguments.Signature_Unsigned =>
-                         CuBit_Gatekeeper_Policy.Fail_Unsigned,
-                       when others =>
-                         CuBit_Gatekeeper_Policy.Fail_Unknown_Signer);
-                  Pub_Lbl : constant String :=
-                    (case Fail is
-                       when CuBit.Launch_Arguments.Signature_Unsigned => "",
-                       when CuBit.Launch_Arguments.Signature_Revoked => "Revoked Signer",
-                       when CuBit.Launch_Arguments.Signature_Tampered => "Unverified / Tampered Signer",
-                       when others => "Unknown Publisher");
-               begin
-                  Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
-                  Desktop_Gatekeeper.Open_App_Gatekeeper
-                    (S              => gatekeeperModal,
-                     Failure        => GK_F,
-                     App_Title      => App_T,
-                     App_ID         => App_N,
-                     Publisher_Name => Pub_Lbl,
-                     Technical      => "procmgr SIGN-001: " &
-                                       CuBit.Launch_Arguments.Launch_Failure'Image (Fail));
-                  scheduleRedrawRect (primaryBounds);
-               end;
-            end if;
-         end;
+      for I in launchedChildren'Range loop
+         if launchedChildren (I).Used and then launchedChildren (I).Process = Started.Process then
+            Desktop_Procmgr_Worker.Request_Release_Child (launchedChildren (I).Handle);
+            launchedChildren (I) := (Used => True, Process => Started.Process, Handle => Started,
+                                     Closing_Orphan_Due_Ms => 0);
+            return;
+         elsif not launchedChildren (I).Used and then Slot = 0 then
+            Slot := I;
+         end if;
+      end loop;
+      if Slot = 0 then
+         Slot := 1;
+         Desktop_Procmgr_Worker.Request_Release_Child (launchedChildren (Slot).Handle);
       end if;
+      launchedChildren (Slot) :=
+        (Used => True, Process => Started.Process, Handle => Started, Closing_Orphan_Due_Ms => 0);
+   end rememberLaunchedChild;
+
+   procedure takeLaunchedChild
+     (Owner : Process_ID;
+      Found : out Boolean;
+      Child : out CuBit.Launching.Child)
+   is
+   begin
+      Found := False;
+      Child := (others => <>);
+      if Owner = No_Process then
+         return;
+      end if;
+      for I in launchedChildren'Range loop
+         if launchedChildren (I).Used and then launchedChildren (I).Process = Owner then
+            Found := True;
+            Child := launchedChildren (I).Handle;
+            launchedChildren (I) := (others => <>);
+            return;
+         end if;
+      end loop;
+   end takeLaunchedChild;
+
+   procedure sendStopToLaunchedChild (Owner : Process_ID) is
+   begin
+      if Owner = No_Process then
+         return;
+      end if;
+      for I in launchedChildren'Range loop
+         if launchedChildren (I).Used and then launchedChildren (I).Process = Owner then
+            Desktop_Procmgr_Worker.Request_Stop_Child (launchedChildren (I).Handle);
+            if launchedChildren (I).Closing_Orphan_Due_Ms = 0 then
+               launchedChildren (I).Closing_Orphan_Due_Ms := nowMs + 1_500;
+            end if;
+            return;
+         end if;
+      end loop;
+   end sendStopToLaunchedChild;
+
+   procedure collectLaunch
+     (Token     : Unsigned_64;
+      Delivered : Boolean;
+      M         : Message;
+      Started   : CuBit.Launching.Child := (others => <>))
+   is
+      package LQ renames Desktop_Launch_Request;
+      use type LQ.Reply_Kind;
+      Slot_Idx : Natural := 0;
+   begin
+      for I in pendingLaunches'Range loop
+         if pendingLaunches (I).Active and then pendingLaunches (I).Token = Token then
+            Slot_Idx := I;
+            exit;
+         end if;
+      end loop;
+      if Slot_Idx = 0 then
+         if CuBit.Handles.Valid (Started.Handle) then
+            Desktop_Procmgr_Worker.Request_Release_Child (Started);
+         end if;
+         return;
+      end if;
+
+      declare
+         App_Name  : constant String :=
+           pendingLaunches (Slot_Idx).Name (1 .. pendingLaunches (Slot_Idx).Name_Length);
+         App_Label : constant String :=
+           pendingLaunches (Slot_Idx).Label (1 .. pendingLaunches (Slot_Idx).Label_Length);
+         Kind : constant LQ.Reply_Kind :=
+           LQ.Classify
+             (Delivered => Delivered and then
+                           M.tag.protocol = 0 and then M.tag.reserved = 0,
+              Label => M.tag.label, Length => M.tag.length,
+              Words => [M.words (0), M.words (1), M.words (2), M.words (3)]);
+      begin
+         pendingLaunches (Slot_Idx) := (others => <>);
+         if Kind = LQ.Unreadable then
+            debugPrint ("desktop: launch reply unreadable token=" & Decimal (Token) &
+              " label=" & Decimal (Unsigned_64 (M.tag.label)) &
+              " length=" & Decimal (Unsigned_64 (M.tag.length)) & LF);
+            if CuBit.Handles.Valid (Started.Handle) then
+               Desktop_Procmgr_Worker.Request_Release_Child (Started);
+            end if;
+            postLaunchProblem (App_Label, Desktop_Launch_Notice.Unreadable);
+            return;
+         end if;
+         if Kind = LQ.Started then
+            for I in 1 .. launchMenu.Count loop
+               if Desktop_Launch.Program_Of (launchMenu.Entries (I)) = App_Name then
+                  setLaunchPid (I, From_Word (M.words (0)));
+               end if;
+            end loop;
+            if App_Name = "doom.elf" then doomPid := From_Word (M.words (0)); end if;
+            Desktop_Launch_Notice.Watch
+              (launchWatch, From_Word (M.words (0)), App_Label);
+            rememberLaunchedChild (Started);
+            debugPrint ("desktop: launch complete token=" & Decimal (Token) &
+              " pid=" & Decimal (M.words (0)) & LF);
+         else
+            if CuBit.Handles.Valid (Started.Handle) then
+               Desktop_Procmgr_Worker.Request_Release_Child (Started);
+            end if;
+            debugPrint ("desktop: launch rejected token=" & Decimal (Token) & LF);
+            declare
+               Fail    : constant CuBit.Launch_Arguments.Launch_Failure :=
+                 CuBit.Launch_Arguments.Failure_Of (M.words (0));
+               Refusal : Desktop_Launch_Notice.Notice;
+               use type CuBit.Launch_Arguments.Launch_Failure;
+            begin
+               Desktop_Launch_Notice.Show_Refusal (Refusal, App_Label, Fail);
+               postLaunchNotice (Refusal, No_Process);
+               --  TRUST-001.4: surface the compositor-owned Gatekeeper modal on
+               --  structured SIGN-001 signature refusals from procmgr so the user
+               --  gets a genuine hard-block (Tampered/Revoked) or graduated
+               --  approval options (Unknown Publisher / Unsigned Dev Build).
+               if Fail in CuBit.Launch_Arguments.Signature_Tampered
+                        | CuBit.Launch_Arguments.Signature_Revoked
+                        | CuBit.Launch_Arguments.Signature_Untrusted_Signer
+                        | CuBit.Launch_Arguments.Signature_Unsigned
+               then
+                  declare
+                     GK_F  : constant CuBit_Gatekeeper_Policy.Verification_Failure :=
+                       (case Fail is
+                          when CuBit.Launch_Arguments.Signature_Tampered =>
+                            CuBit_Gatekeeper_Policy.Fail_Tampered,
+                          when CuBit.Launch_Arguments.Signature_Revoked =>
+                            CuBit_Gatekeeper_Policy.Fail_Revoked,
+                          when CuBit.Launch_Arguments.Signature_Unsigned =>
+                            CuBit_Gatekeeper_Policy.Fail_Unsigned,
+                          when others =>
+                            CuBit_Gatekeeper_Policy.Fail_Unknown_Signer);
+                     Pub_Lbl : constant String :=
+                       (case Fail is
+                          when CuBit.Launch_Arguments.Signature_Unsigned => "",
+                          when CuBit.Launch_Arguments.Signature_Revoked => "Revoked Signer",
+                          when CuBit.Launch_Arguments.Signature_Tampered => "Unverified / Tampered Signer",
+                          when others => "Unknown Publisher");
+                  begin
+                     Desktop_Trust_Domains.Refresh_OS_Verify (nowMonotonic, Force => True);
+                     Desktop_Gatekeeper.Open_App_Gatekeeper
+                       (S              => gatekeeperModal,
+                        Failure        => GK_F,
+                        App_Title      => App_Label,
+                        App_ID         => App_Name,
+                        Publisher_Name => Pub_Lbl,
+                        Technical      => "procmgr SIGN-001: " &
+                                          CuBit.Launch_Arguments.Launch_Failure'Image (Fail));
+                     scheduleRedrawRect (primaryBounds);
+                  end;
+               end if;
+            end;
+         end if;
+      end;
    end collectLaunch;
 
    procedure collectPresentations is
@@ -6552,11 +6742,15 @@ procedure main is
 
    --  What a window is called (title bar and task button).
    function surfaceTitle (s : Surface) return String is
-     (case s.appKind is
-         when APP_DOOM     => "DOOM",
-         when APP_SETTINGS => "Settings",
-         when others       =>
-           (if s.titleLen > 0 then surfaceRawTitle (s) else "Application"));
+      Base : constant String :=
+        (case s.appKind is
+            when APP_DOOM     => "DOOM",
+            when APP_SETTINGS => "Settings",
+            when others       =>
+              (if s.titleLen > 0 then surfaceRawTitle (s) else "Application"));
+   begin
+      return (if s.notResponding then Base & " (Not Responding)" else Base);
+   end surfaceTitle;
 
    procedure noteClientDraw (S : Surface) is
       Output : Output_Index;
@@ -6876,6 +7070,7 @@ procedure main is
    Layer_Authority_Base    : constant Unsigned_64 := 16#4C59_0D00_0000_0000#;
    Layer_Consent_Base      : constant Unsigned_64 := 16#4C59_0E00_0000_0000#;
    Layer_Gatekeeper_Base   : constant Unsigned_64 := 16#4C59_0F00_0000_0000#;
+   Layer_Force_Quit_Base   : constant Unsigned_64 := 16#4C59_0F80_0000_0000#;
    Layer_Super_Hint_Base   : constant Unsigned_64 := 16#4C59_1000_0000_0000#;
    Layer_Super_Hint_Stride : constant Unsigned_64 := 16#0000_0100_0000_0000#;
 
@@ -6894,6 +7089,7 @@ procedure main is
    authorityLayer    : Desktop_Layer.Layer;
    agentConsentLayer : Desktop_Layer.Layer;
    gatekeeperLayer   : Desktop_Layer.Layer;
+   forceQuitLayer    : Desktop_Layer.Layer;
    superHintLayers   : array (SK.Command) of Desktop_Layer.Layer;
 
    procedure initDesktopLayers is
@@ -6913,6 +7109,7 @@ procedure main is
       Desktop_Layer.Initialize (authorityLayer, Layer_Authority_Base);
       Desktop_Layer.Initialize (agentConsentLayer, Layer_Consent_Base);
       Desktop_Layer.Initialize (gatekeeperLayer, Layer_Gatekeeper_Base);
+      Desktop_Layer.Initialize (forceQuitLayer, Layer_Force_Quit_Base);
       for Cmd in SK.Command loop
          Desktop_Layer.Initialize
            (superHintLayers (Cmd),
@@ -7263,8 +7460,22 @@ procedure main is
          return False;
       end if;
 
+      --  Never let a lower Window_Layer overwrite an admitted overlay / IME /
+      --  assistive layer (e.g. osk.app on Input_Method_Layer).
+      for k in store.Surfaces'Range loop
+         if store.Surfaces (k).used
+           and then store.Surfaces (k).layerRole /= CLS.Window_Layer
+           and then store.Surfaces (k).layerRole /= CLS.Bottom_Layer
+           and then surfaceLayerVisible (store.Surfaces (k))
+           and then rectIntersects (r, surfaceRect (store.Surfaces (k)))
+         then
+            return False;
+         end if;
+      end loop;
+
       for i in store.Surfaces'Range loop
          if store.Surfaces (i).used and then
+            store.Surfaces (i).layerRole = CLS.Window_Layer and then
             not store.Surfaces (i).minimized and then
             store.Surfaces (i).bufferAttached and then
             store.Surfaces (i).bufferAddr /= System.Null_Address and then
@@ -8160,6 +8371,177 @@ procedure main is
    end drawShutdownDialog;
 
    ---------------------------------------------------------------------------
+   --  Hung-app "Not Responding" -> [Wait] / [Force Quit] 3D modal dialog
+   ---------------------------------------------------------------------------
+   forceQuitOpen      : Boolean := False;
+   forceQuitSurfaceId : Unsigned_64 := 0;
+   forceQuitOwner     : Process_ID := No_Process;
+   forceQuitName      : String (1 .. 64) := [others => ' '];
+   forceQuitNameLen   : Natural range 0 .. 64 := 0;
+   forceQuitFocused   : Natural range 0 .. 1 := 1; --  0=Wait, 1=Force Quit
+   forceQuitHover     : Natural range 0 .. 2 := 0; --  0=none, 1=Wait, 2=Force Quit
+   forceQuitPressing  : Natural range 0 .. 2 := 0;
+
+   function forceQuitTitleText return String is
+     ("""" & forceQuitName (1 .. forceQuitNameLen) & """ is not responding");
+
+   function forceQuitBodyText return String is
+     ("This application has stopped responding. You can wait for it or force it to quit.");
+
+   function forceQuitButtonWidth (default : Boolean) return Natural is
+      Label : constant String := (if default then "Force Quit" else "Wait");
+      Key_W : constant Natural :=
+        CuBit.UI.Keycaps.Key_Width (if default then UIK.Enter else UIK.Escape);
+      Min_W : constant Natural := (if default then 136 else 104);
+   begin
+      return Natural'Max
+        (Min_W, uiTextWidth (Label, CuBit.Fonts.Sans_Semibold) + 8 + Key_W + 28);
+   end forceQuitButtonWidth;
+
+   function forceQuitDialogRect return Rect is
+      B       : constant Rect := primaryBounds;
+      Line_H  : constant Natural := CuBit.Fonts.Line_Height;
+      Title_W : constant Natural :=
+        34 + uiTextWidth (forceQuitTitleText, CuBit.Fonts.Sans_Semibold) + SHUTDOWN_PAD_X;
+      Body_W  : constant Natural :=
+        2 * SHUTDOWN_PAD_X + uiTextWidth (forceQuitBodyText, CuBit.Fonts.Sans);
+      Btns_W  : constant Natural :=
+        2 * SHUTDOWN_PAD_X + forceQuitButtonWidth (False) + SHUTDOWN_BTN_GAP +
+        forceQuitButtonWidth (True);
+      Need_W  : constant Natural :=
+        Natural'Max (400, Natural'Max (Natural'Max (Title_W, Body_W), Btns_W));
+      Need_H  : constant Natural :=
+        SHUTDOWN_BODY_Y + Line_H + 30 + SHUTDOWN_BTN_H + 18;
+      W, H    : Natural;
+   begin
+      if not forceQuitOpen or else B.w <= 64 or else B.h <= 64 then
+         return (others => 0);
+      end if;
+      W := Natural'Min (B.w - 32, Need_W);
+      H := Natural'Min (B.h - 32, Need_H);
+      return clampRect
+        ((x => B.x + (B.w - W) / 2,
+          y => B.y + (B.h - H) / 3,
+          w => W,
+          h => H));
+   end forceQuitDialogRect;
+
+   function forceQuitButtonRect (default : Boolean) return Rect is
+      D  : constant Rect := forceQuitDialogRect;
+      BW : constant Natural := forceQuitButtonWidth (default);
+      DW : constant Natural := forceQuitButtonWidth (True);
+      BX : Natural;
+   begin
+      if isEmpty (D) then
+         return (others => 0);
+      end if;
+      if default then
+         if D.w <= SHUTDOWN_PAD_X + BW then
+            return (others => 0);
+         end if;
+         BX := D.x + D.w - SHUTDOWN_PAD_X - BW;
+      else
+         if D.w <= SHUTDOWN_PAD_X + DW + SHUTDOWN_BTN_GAP + BW then
+            return (others => 0);
+         end if;
+         BX := D.x + D.w - SHUTDOWN_PAD_X - DW - SHUTDOWN_BTN_GAP - BW;
+      end if;
+      if D.h <= 18 + SHUTDOWN_BTN_H then
+         return (others => 0);
+      end if;
+      return clampRect
+        ((x => BX,
+          y => D.y + D.h - 18 - SHUTDOWN_BTN_H,
+          w => BW,
+          h => SHUTDOWN_BTN_H));
+   end forceQuitButtonRect;
+
+   procedure drawForceQuitDialog is
+      D      : constant Rect := forceQuitDialogRect;
+      Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Line_H : constant Natural := CuBit.Fonts.Line_Height;
+      Cap_H  : constant Natural := CuBit.UI.Keycaps.Cap_Height;
+      Scale  : constant DG.UI_Scale := currentLayerScale;
+      UC     : CuBit.UI.Canvas;
+      OK     : Boolean;
+
+      procedure Draw_Dialog_Button
+        (Default  : Boolean;
+         Index    : Positive;
+         Label    : String;
+         Key_Hint : UIK.Key)
+      is
+         GR         : constant Rect := forceQuitButtonRect (Default);
+         Is_Focused : constant Boolean := forceQuitFocused = (if Default then 1 else 0);
+         Is_Pressed : constant Boolean := forceQuitPressing = Index;
+         Is_Hot     : constant Boolean := forceQuitHover = Index or else Is_Focused;
+         Style      : constant CuBit.UI.Button_Style :=
+           (if Is_Pressed then CuBit.UI.Button_Pressed
+            elsif Is_Hot then CuBit.UI.Button_Hot
+            else CuBit.UI.Button_Normal);
+         Shift      : constant Natural := (if Is_Pressed then 1 else 0);
+         LW         : constant Natural := CuBit.UI.Emphasis_Text_Width (Label);
+         Cap_W      : constant Natural := CuBit.UI.Keycaps.Key_Width (Key_Hint);
+         Tot_W      : constant Natural := LW + 8 + Cap_W;
+         LR         : CuBit.UI.Rect;
+         SX         : Natural;
+      begin
+         if isEmpty (GR) or else GR.x < D.x or else GR.y < D.y then
+            return;
+         end if;
+         LR := (GR.x - D.x, GR.y - D.y, GR.w, GR.h);
+         SX := LR.x + (if LR.w > Tot_W then (LR.w - Tot_W) / 2 else 8) + Shift;
+         CuBit.UI.Draw_Button_Frame (UC, LR, Th, Style);
+         CuBit.UI.Draw_Emphasis_Text_Transparent
+           (UC, SX, LR.y + (LR.h - Line_H) / 2 + Shift, Label,
+            (if Default then Th.danger else Th.text));
+         CuBit.UI.Keycaps.Draw_Key
+           (UC, SX + LW + 8,
+            LR.y + (if LR.h > Cap_H then (LR.h - Cap_H) / 2 else 0) + Shift,
+            Key_Hint, Th,
+            Shade => (if Is_Focused then CuBit.UI.Keycaps.Accent else CuBit.UI.Keycaps.Neutral));
+         if Is_Focused and then not Is_Pressed then
+            CuBit.UI.Draw_Focus_Ring (UC, LR, Th);
+         end if;
+      end Draw_Dialog_Button;
+   begin
+      if isEmpty (D) then
+         releaseLayer (forceQuitLayer);
+         return;
+      end if;
+      if not passSees (inflateRect (D, 8)) then
+         return;
+      end if;
+      if not Desktop_Layer.Matches (forceQuitLayer, D.w, D.h, Scale)
+        or else Desktop_Layer.Draw_Epoch (forceQuitLayer) /= sceneDrawEpoch
+      then
+         Desktop_Layer.Begin_Draw (forceQuitLayer, D.w, D.h, Scale, UC, OK);
+         if OK then
+            drawCanvasRaisedPanel (UC, (0, 0, D.w, D.h), Th);
+            CuBit.UI.Fill_Vertical_Gradient
+              (UC, (2, 2, D.w - 4, SHUTDOWN_TITLE_H - 2),
+               CuBit.UI.Blend (Th.danger, Th.activeTitleTop, 165),
+               CuBit.UI.Blend (Th.danger, Th.activeTitleBottom, 130));
+            --  Crisp warning exclamation badge in dialog title bar
+            CuBit.UI.Fill_Rect (UC, (14, (SHUTDOWN_TITLE_H - 12) / 2, 12, 12), Th.selectionText);
+            CuBit.UI.Fill_Rect (UC, (19, (SHUTDOWN_TITLE_H - 12) / 2 + 2, 2, 5), Th.danger);
+            CuBit.UI.Fill_Rect (UC, (19, (SHUTDOWN_TITLE_H - 12) / 2 + 8, 2, 2), Th.danger);
+            CuBit.UI.Draw_Emphasis_Text_Transparent
+              (UC, 32, (SHUTDOWN_TITLE_H - Line_H) / 2, forceQuitTitleText, Th.selectionText);
+            CuBit.UI.Draw_UI_Text_Transparent
+              (UC, SHUTDOWN_PAD_X, SHUTDOWN_BODY_Y,
+               CuBit.UI.Fit_UI_Text (forceQuitBodyText, (if D.w > 2 * SHUTDOWN_PAD_X then D.w - 2 * SHUTDOWN_PAD_X else 0)),
+               Th.text);
+            Draw_Dialog_Button (False, 1, "Wait", UIK.Escape);
+            Draw_Dialog_Button (True, 2, "Force Quit", UIK.Enter);
+            commitLayer (forceQuitLayer);
+         end if;
+      end if;
+      drawSoftShadow (D.x, D.y, D.w, D.h);
+      drawLayer (forceQuitLayer, D.x, D.y);
+   end drawForceQuitDialog;
+
+   ---------------------------------------------------------------------------
    --  Slice B/C: Deskbar Seat button & unspoofable compositor-owned Greeter/Lock
    ---------------------------------------------------------------------------
    type Greeter_Button_Kind is (Greeter_Owner, Greeter_Guest);
@@ -8172,6 +8554,8 @@ procedure main is
    greeterPINNote     : String (1 .. 96) := [others => ' '];
    greeterPINNoteLen  : Natural := 0;
    greeterPINNoteWarn : Boolean := False;
+   greeterUnlockPending : Boolean := False;
+   greeterGuestPending  : Boolean := False;
 
    procedure setGreeterNote (Text : String; Warn : Boolean) is
       N : constant Natural := Natural'Min (Text'Length, greeterPINNote'Length);
@@ -8203,6 +8587,8 @@ procedure main is
    begin
       wipeGreeterPIN;
       setGreeterNote ("", False);
+      greeterUnlockPending := False;
+      greeterGuestPending := False;
       greeterHover := 0;
       greeterPressing := 0;
       greeterFocused :=
@@ -8689,15 +9075,18 @@ procedure main is
    ---------------------------------------------------------------------------
    --  Compositor-Owned "Pair OS Verification Seal" Modal (System_Domain only)
    ---------------------------------------------------------------------------
-   osSealPairOpen     : Boolean := False;
-   osSealPairUseSHA1  : Boolean := False; --  Default False = FIPS 140-3 HMAC-SHA256
-   osSealPairSeed     : String (1 .. 64) := [others => ' '];
-   osSealPairSeedLen  : Natural := 0;
-   osSealPairQR       : Auth_QR.Module_Matrix := Auth_QR.Empty_Matrix;
-   osSealPairQROK     : Boolean := False;
-   osSealPairFocused  : Natural range 0 .. 1 := 1; --  0=Cancel, 1=Confirm Match
-   osSealPairHover    : Natural range 0 .. 3 := 0; --  0=none, 1=Algo, 2=Cancel, 3=Confirm
-   osSealPairPressing : Natural range 0 .. 3 := 0;
+   osSealPairOpen           : Boolean := False;
+   osSealPairUseSHA1        : Boolean := False; --  Default False = FIPS 140-3 HMAC-SHA256
+   osSealPairUseSHA1Pending : Boolean := False;
+   osSealPairBeginPending   : Boolean := False;
+   osSealPairConfirmPending : Boolean := False;
+   osSealPairSeed           : String (1 .. 64) := [others => ' '];
+   osSealPairSeedLen        : Natural := 0;
+   osSealPairQR             : Auth_QR.Module_Matrix := Auth_QR.Empty_Matrix;
+   osSealPairQROK           : Boolean := False;
+   osSealPairFocused        : Natural range 0 .. 1 := 1; --  0=Cancel, 1=Confirm Match
+   osSealPairHover          : Natural range 0 .. 3 := 0; --  0=none, 1=Algo, 2=Cancel, 3=Confirm
+   osSealPairPressing       : Natural range 0 .. 3 := 0;
 
    procedure wipeOSSealPairSecrets is
    begin
@@ -8710,27 +9099,15 @@ procedure main is
    end wipeOSSealPairSecrets;
 
    procedure regenerateOSSealPair (Use_SHA1 : Boolean) is
-      OK : Boolean := False;
    begin
-      osSealPairUseSHA1 := Use_SHA1;
-      wipeOSSealPairSecrets;
-      Desktop_Trust_Domains.Begin_OS_Seal_Pair
-        (Use_SHA1    => Use_SHA1,
-         Base32_Seed => osSealPairSeed,
-         Seed_Len    => osSealPairSeedLen,
-         OK          => OK);
-      if OK and then osSealPairSeedLen > 0 then
-         declare
-            Algo_Str : constant String := (if Use_SHA1 then "SHA1" else "SHA256");
-            URI      : constant String :=
-              "otpauth://totp/CuBit:OS?secret="
-              & osSealPairSeed (1 .. osSealPairSeedLen)
-              & "&issuer=CuBit&algorithm=" & Algo_Str
-              & "&digits=6&period=30";
-         begin
-            Auth_QR.Encode (URI, osSealPairQR, osSealPairQROK);
-         end;
+      if osSealPairConfirmPending then
+         return;
       end if;
+      osSealPairUseSHA1 := Use_SHA1;
+      osSealPairUseSHA1Pending := Use_SHA1;
+      wipeOSSealPairSecrets;
+      osSealPairBeginPending := True;
+      Desktop_Trust_Domains.Request_Begin_OS_Seal_Pair (Use_SHA1 => Use_SHA1);
    end regenerateOSSealPair;
 
    procedure openOSSealPair is
@@ -8741,6 +9118,7 @@ procedure main is
          return;
       end if;
       osSealPairOpen := True;
+      osSealPairConfirmPending := False;
       osSealPairFocused := 1;
       osSealPairHover := 0;
       osSealPairPressing := 0;
@@ -8749,20 +9127,22 @@ procedure main is
    end openOSSealPair;
 
    procedure closeOSSealPair (Confirmed : Boolean) is
-      OK : Boolean := False;
    begin
       if not osSealPairOpen then
          return;
       end if;
       if Confirmed then
-         Desktop_Trust_Domains.Confirm_OS_Seal_Pair (nowMonotonic, OK);
-         if OK then
-            debugPrint ("desktop: OS Verification Seal paired" & LF);
+         if osSealPairConfirmPending or else osSealPairBeginPending then
+            return;
          end if;
-      else
-         Desktop_Trust_Domains.Cancel_OS_Seal_Pair;
-         debugPrint ("desktop: OS Verification Seal pairing cancelled" & LF);
+         osSealPairConfirmPending := True;
+         Desktop_Trust_Domains.Request_Confirm_OS_Seal_Pair (nowMonotonic);
+         return;
       end if;
+      osSealPairBeginPending := False;
+      osSealPairConfirmPending := False;
+      Desktop_Trust_Domains.Cancel_OS_Seal_Pair;
+      debugPrint ("desktop: OS Verification Seal pairing cancelled" & LF);
       wipeOSSealPairSecrets;
       osSealPairOpen := False;
       osSealPairHover := 0;
@@ -9092,9 +9472,8 @@ procedure main is
 
    procedure refreshAuthorityModal is
    begin
-      Desktop_Trust_Domains.Query_Authority
-        (To_Word (authorityModalPID), authorityModalDomain,
-         authorityModalSnap, authorityModalOK);
+      Desktop_Trust_Domains.Request_Query_Authority
+        (To_Word (authorityModalPID), authorityModalDomain);
    end refreshAuthorityModal;
 
    procedure openAuthorityModal
@@ -9104,6 +9483,8 @@ procedure main is
    begin
       authorityModalPID := PID;
       authorityModalDomain := Domain;
+      authorityModalOK := False;
+      authorityModalSnap := (others => <>);
       refreshAuthorityModal;
       authorityModalOpen := True;
       authorityModalHover := 0;
@@ -11384,6 +11765,7 @@ procedure main is
       drawClipboardMenu;
       drawLayerRole (CLS.Input_Method_Layer);
       drawShutdownDialog;
+      drawForceQuitDialog;
       drawAgentConsentCard;
       drawGatekeeperModal;
       drawOSSealPairModal;
@@ -11458,7 +11840,12 @@ procedure main is
       inBandedPass := False;
    end renderOutputBanded;
 
-   procedure renderOutput (Output : Output_Index; Area : Rect; With_Cursor : Boolean := True) is
+   procedure renderOutput
+     (Output          : Output_Index;
+      Area            : Rect;
+      With_Cursor     : Boolean := True;
+      Exclude_Surface : Unsigned_64 := 0)
+   is
       Saved_Clip : constant Rect := clipRect;
       Saved_Backdrop : constant Unsigned_64 := backdropPixels;
       Saved_Enabled : constant Boolean := clipEnabled;
@@ -11474,7 +11861,7 @@ procedure main is
         DG.Pixel_Edge (Area.x + Area.w), DG.Pixel_Edge (Area.y + Area.h));
       nativeOutputPass := True;
       clipEnabled := False;
-      compositionExcludedSurface := 0;
+      compositionExcludedSurface := Exclude_Surface;
       if Bootstrap_CPU then
          drawCurrentScene;
       else
@@ -12031,6 +12418,7 @@ procedure main is
      (Notice : Desktop_Launch_Notice.Notice; Process : Process_ID)
    is
       package LN renames Desktop_Launch_Notice;
+      use type LN.Cause;
       Icon : Desktop_Icons.Icon_ID := Desktop_Icons.Start;
       Accent : DN.Accent_Color := (Declared => False);
    begin
@@ -12047,7 +12435,8 @@ procedure main is
       end loop;
       postNotification
         (DN.Make (Kind => DN.Application, Process => To_Word (Process), Name => LN.Name_Of (Notice),
-                  Level => DN.Normal, Icon => Icon, Accent => Accent, Now_Ms => nowMs,
+                  Level => (if Notice.Why = LN.Crashed then DN.Critical else DN.Normal),
+                  Icon => Icon, Accent => Accent, Now_Ms => nowMs,
                   At_Wall => wallNow, Title => LN.Title (Notice), Detail => LN.Detail (Notice)));
    end postLaunchNotice;
 
@@ -12663,8 +13052,14 @@ procedure main is
          return;
       end if;
       --  Park the mapping (no system call) once the renderer has let go of
-      --  it, while the surface is open and a parking entry is free.
+      --  it, while the surface is open, its page size still matches the
+      --  current publication configuration, and a parking entry is free.
+      --  Never park an obsolete-size buffer after a resize: retire and unmap
+      --  its loan immediately so the client's Release sees O.Handles = 1.
       if S.ringFrames and then S.publicationBuffers (I).Acquired and then not S.publicationPolicy.Closing and then
+        S.publicationConfiguration.Status = DP.Success and then
+        (DP.Byte_Length (S.publicationBuffers (I).Configuration.Layout) + 4095) / 4096 =
+          (DP.Byte_Length (S.publicationConfiguration.Value.Layout) + 4095) / 4096 and then
         Source_Loans.Current (loans.Policy, S.publicationBuffers (I).Loan) = Source_Loans.Attached
       then
          for P of S.parkedLoans loop
@@ -12680,7 +13075,8 @@ procedure main is
                         P := (Used => True, Loan => S.publicationBuffers (I).Loan,
                               Buffer_Id => S.publicationBuffers (I).Buffer_Id,
                               Address => S.publicationBuffers (I).Address,
-                              Bytes => DP.Byte_Length (S.publicationBuffers (I).Configuration.Layout));
+                              Bytes => ((DP.Byte_Length (S.publicationBuffers (I).Configuration.Layout) + 4095)
+                                        / 4096) * 4096);
                         Surface_Policy.Retire (S.publicationPolicy, I, Ticket, True);
                         S.publicationBuffers (I).Acquired := False;
                         S.publicationBuffers (I).Loan := Source_Loans.No_Ticket;
@@ -12794,23 +13190,71 @@ procedure main is
            when Client_Ended => "its process ended") & LF);
    end noteSurfaceEnded;
 
-   procedure closeSurface (idx : SurfaceIndex; damage : in out Rect) is
+   procedure clearLaunchPidIfIdle (Owner : Process_ID) is
+   begin
+      if Owner = No_Process or else launchPids = null then
+         return;
+      end if;
+      for k in store.Surfaces'Range loop
+         if store.Surfaces (k).used and then store.Surfaces (k).owner = Owner then
+            return;
+         end if;
+      end loop;
+      for I in launchPids'Range loop
+         if launchPids (I) = Owner then
+            launchPids (I) := No_Process;
+         end if;
+      end loop;
+      if Desktop_Procmgr_Worker.Ready then
+         Desktop_Procmgr_Worker.Request_List;
+      end if;
+   end clearLaunchPidIfIdle;
+
+   procedure openForceQuitModal (idx : SurfaceIndex) is
+      Raw : constant String :=
+        (if store.Surfaces (idx).titleLen > 0
+         then surfaceRawTitle (store.Surfaces (idx))
+         else "Application");
+      Len : constant Natural := Natural'Min (Raw'Length, forceQuitName'Length);
+   begin
+      forceQuitOpen := True;
+      forceQuitSurfaceId := store.Surfaces (idx).id;
+      forceQuitOwner := store.Surfaces (idx).owner;
+      forceQuitName := [others => ' '];
+      forceQuitNameLen := Len;
+      if Len > 0 then
+         forceQuitName (1 .. Len) := Raw (Raw'First .. Raw'First + Len - 1);
+      end if;
+      forceQuitFocused := 1;
+      forceQuitHover := 0;
+      forceQuitPressing := 0;
+      scheduleRedrawRect (inflateRect (forceQuitDialogRect, DROP_SHADOW_DEPTH + 4));
+   end openForceQuitModal;
+
+   procedure dismissForceQuitModal (damage : in out Rect) is
+      oldR : constant Rect := forceQuitDialogRect;
+      idx  : constant Integer := findSurface (forceQuitSurfaceId);
+   begin
+      if idx >= 0 and then store.Surfaces (SurfaceIndex (idx)).used then
+         store.Surfaces (SurfaceIndex (idx)).closeRequestedMs := 0;
+         store.Surfaces (SurfaceIndex (idx)).unackedSinceMs := nowMs;
+      end if;
+      forceQuitOpen := False;
+      forceQuitSurfaceId := 0;
+      forceQuitOwner := No_Process;
+      forceQuitHover := 0;
+      forceQuitPressing := 0;
+      if not isEmpty (oldR) then
+         damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
+      end if;
+   end dismissForceQuitModal;
+
+   procedure forceTearDownSurface (idx : SurfaceIndex; damage : in out Rect; Reason : Surface_End_Reason) is
       oldBounds : constant Rect := surfaceRect (store.Surfaces (idx));
       oldId     : constant Unsigned_64 := store.Surfaces (idx).id;
       oldOwner  : constant Process_ID := store.Surfaces (idx).owner;
       button    : constant Rect := taskButtonRect (idx);
-      ignore    : Unsigned_64;
    begin
-      if oldOwner /= No_Process and then
-        (store.Surfaces (idx).windowFlags and DP.Window_Feature'Enum_Rep (DP.Graceful_Close)) /= 0
-      then
-         -- The client owns the decision and closes only this surface through
-         -- Destroy_Surface. Keep its buffer and siblings alive until then.
-         requestClose (oldId);
-         return;
-      end if;
-      -- Internal windows close immediately; non-opted-in clients retain their
-      -- existing process-termination behavior.
       if pointerSurfaceId = oldId then
          pointerSurfaceId := 0;
       end if;
@@ -12818,27 +13262,93 @@ procedure main is
          endDrag;
       end if;
       clearInputForTarget (oldId);
-
-      noteSurfaceEnded (store.Surfaces (idx), User_Closed);
+      noteSurfaceEnded (store.Surfaces (idx), Reason);
       releaseSurfaceBuffer (store.Surfaces (idx));
       retireSurfaceSource (store.Surfaces (idx));
       store.Surfaces (idx) := (others => <>);
-
+      clearLaunchPidIfIdle (oldOwner);
       if focusSurface = oldId then
          setFocusSurface (0, emitToOld => False);
       end if;
-
       damage := unionRect (damage, inflateRect (oldBounds, 4));
       damage := unionRect (damage, inflateRect (button, 4));
-
       if focusSurface = 0 then
          focusTopmostVisibleWindow (damage);
       end if;
+      damage := unionRect (damage, inflateRect (taskbarRect, 2));
+   end forceTearDownSurface;
 
-      --  Desktop holds no process authority over its clients: closing a
-      --  window does not stop its owner (the kernel refused the old kill
-      --  too). Stopping the owner belongs to its launcher (procmgr).
-      null;
+   procedure confirmForceQuitModal (damage : in out Rect) is
+      Target_Owner : constant Process_ID := forceQuitOwner;
+      oldR         : constant Rect := forceQuitDialogRect;
+      Found        : Boolean;
+      Child        : CuBit.Launching.Child;
+   begin
+      forceQuitOpen := False;
+      forceQuitSurfaceId := 0;
+      forceQuitOwner := No_Process;
+      forceQuitHover := 0;
+      forceQuitPressing := 0;
+      if not isEmpty (oldR) then
+         damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
+      end if;
+      if Target_Owner /= No_Process then
+         Desktop_Launch_Notice.Mark_Force_Quit (launchWatch, Target_Owner);
+         takeLaunchedChild (Target_Owner, Found, Child);
+         if Found then
+            debugPrint ("desktop: force-quitting pid=" & Decimal (To_Word (Target_Owner)) & LF);
+            Desktop_Procmgr_Worker.Request_End_Child (Child);
+         end if;
+         for i in store.Surfaces'Range loop
+            if store.Surfaces (i).used and then store.Surfaces (i).owner = Target_Owner then
+               forceTearDownSurface (i, damage, User_Closed);
+            end if;
+         end loop;
+      end if;
+   end confirmForceQuitModal;
+
+   procedure closeSurface (idx : SurfaceIndex; damage : in out Rect) is
+      oldId     : constant Unsigned_64 := store.Surfaces (idx).id;
+      oldOwner  : constant Process_ID := store.Surfaces (idx).owner;
+      Other_Win : Boolean := False;
+   begin
+      if oldOwner /= No_Process and then
+        (store.Surfaces (idx).windowFlags and DP.Window_Feature'Enum_Rep (DP.Graceful_Close)) /= 0
+      then
+         --  If already unresponsive or the user clicks Close a second time,
+         --  offer Force Quit immediately instead of hanging forever.
+         if store.Surfaces (idx).notResponding or else store.Surfaces (idx).closeRequestedMs /= 0 then
+            openForceQuitModal (idx);
+            return;
+         end if;
+         store.Surfaces (idx).closeRequestedMs := nowMs;
+         requestClose (oldId);
+         return;
+      end if;
+
+      --  If a visibly hung window has Close clicked, offer Force Quit so the
+      --  user can terminate the stuck process cleanly via procmgr.
+      if oldOwner /= No_Process and then store.Surfaces (idx).notResponding then
+         openForceQuitModal (idx);
+         return;
+      end if;
+
+      forceTearDownSurface (idx, damage, User_Closed);
+
+      --  If this was the owner's last window, send polite Stop (with orphan
+      --  escalation) if Desktop holds its launch handle so a silently hung
+      --  single-instance app cannot stay wedged in the background.
+      if oldOwner /= No_Process then
+         for i in store.Surfaces'Range loop
+            if store.Surfaces (i).used and then store.Surfaces (i).owner = oldOwner then
+               Other_Win := True;
+               exit;
+            end if;
+         end loop;
+         if not Other_Win then
+            sendStopToLaunchedChild (oldOwner);
+         end if;
+      end if;
    end closeSurface;
 
    procedure reapDeadClientSurfacesWithList
@@ -12879,8 +13389,13 @@ procedure main is
                releaseSurfaceBuffer (store.Surfaces (i));
                debugPrint ("desktop: dead client buffer retirement requested" & LF);
             end if;
-            retireSurfaceSource (store.Surfaces (i));
-            store.Surfaces (i) := (others => <>);
+            declare
+               deadOwner : constant Process_ID := store.Surfaces (i).owner;
+            begin
+               retireSurfaceSource (store.Surfaces (i));
+               store.Surfaces (i) := (others => <>);
+               clearLaunchPidIfIdle (deadOwner);
+            end;
             damage := unionRect (damage, inflateRect (oldBounds, 4));
             damage := unionRect (damage, inflateRect (oldTask, 4));
             changed := True;
@@ -12979,6 +13494,9 @@ procedure main is
                Loc : CuBit.Locale.Locale_ID;
                KB : CuBit.Locale.Keyboard_Layout;
                Loc_Known : Boolean;
+               Sys_Loc : CuBit.Location.Location_Record;
+               Auto_TZ : Boolean;
+               Sys_Loc_Known : Boolean;
             begin
                Desktop_Time_Zone_Setting.Load (Zone, Known);
                if not Known then
@@ -12988,8 +13506,13 @@ procedure main is
                if not Loc_Known then
                   debugPrint ("desktop: system.locale/keyboard-layout unknown; Settings shows defaults" & LF);
                end if;
+               Desktop_Location_Setting.Load (Sys_Loc, Auto_TZ, Sys_Loc_Known);
+               if not Sys_Loc_Known then
+                  debugPrint ("desktop: system.location unavailable; Settings shows default" & LF);
+               end if;
                Desktop_Settings.Open (settingsView, appearance, desktopLayout,
                  desktopLayout.Items (Natural (primaryOutput) + 1).Display, displayScale.Auto, Zone);
+               Desktop_Settings.Set_Location (settingsView, Sys_Loc, Auto_TZ);
                settingsView.Pending_Locale := Loc;
                settingsView.Applied_Locale := Loc;
                settingsView.Pending_Keyboard := KB;
@@ -13235,8 +13758,14 @@ procedure main is
       completeInputWaiter (target);
    end requestClose;
 
+   procedure refreshSurfacePublication (surfaceId : Unsigned_64);
+
    procedure queueConfigure (surfaceId, w, h : Unsigned_64) is
    begin
+      --  Advance publication configuration before enqueueing INPUT_CONFIGURE so
+      --  clients querying publication geometry on resize/maximize/drag never
+      --  observe a stale epoch or old surface dimensions.
+      refreshSurfacePublication (surfaceId);
       enqueueInput (INPUT_CONFIGURE, surfaceId, w, h);
    end queueConfigure;
 
@@ -13314,6 +13843,19 @@ procedure main is
          end case;
       end;
 
+      if kind in INPUT_POINTER_DOWN | INPUT_POINTER_UP | INPUT_KEY_DOWN | INPUT_KEY_UP then
+         declare
+            sidx : constant Integer := findSurface (target);
+         begin
+            if sidx >= 0 and then store.Surfaces (SurfaceIndex (sidx)).used
+              and then store.Surfaces (SurfaceIndex (sidx)).owner /= No_Process
+              and then store.Surfaces (SurfaceIndex (sidx)).unackedSinceMs = 0
+            then
+               store.Surfaces (SurfaceIndex (sidx)).unackedSinceMs := nowMs;
+            end if;
+         end;
+      end if;
+
       completeInputWaiter (target);
    end enqueueInput;
 
@@ -13348,6 +13890,19 @@ procedure main is
       if found then
          Compositor_Latency.Delivered
            (latencyLedger, target, event.serial, CuBit.Monotonic.Microseconds);
+      end if;
+      if found or else afterSerial > 0 then
+         declare
+            sidx : constant Integer := findSurface (target);
+         begin
+            if sidx >= 0 and then store.Surfaces (SurfaceIndex (sidx)).used then
+               store.Surfaces (SurfaceIndex (sidx)).unackedSinceMs := 0;
+               if store.Surfaces (SurfaceIndex (sidx)).notResponding then
+                  store.Surfaces (SurfaceIndex (sidx)).notResponding := False;
+                  scheduleRedrawRect (surfaceRect (store.Surfaces (SurfaceIndex (sidx))));
+               end if;
+            end if;
+         end;
       end if;
       if found and then Trace_Enabled then
          -- Removal from the queue precedes the IPC reply. This timestamp is
@@ -13602,6 +14157,22 @@ procedure main is
       Desktop_Frame_Ring.Take_Event (Event, Returned);
       if Returned then
          return True;
+      end if;
+      --  A client resizing/reallocating its protected frame pair revokes its
+      --  peer grants (Client_Frame_Buffer.Release -> Revoke_Peers). Drop any
+      --  parked loans for that peer immediately so its release completes.
+      if Event.Kind = CuBit.Control_Events.Grant_Revoked then
+         for S of store.Surfaces loop
+            if S.used and then S.owner = Event.Peer then
+               for P of S.parkedLoans loop
+                  if P.Used then
+                     returnParkedLoans (S, True);
+                     Returned := True;
+                     exit;
+                  end if;
+               end loop;
+            end if;
+         end loop;
       end if;
       return Returned;
    end ringNotice;
@@ -14018,7 +14589,9 @@ procedure main is
    procedure releaseDisplayBuffer;
    procedure activateInternalSession (ok : out Boolean);
 
-   function currentPublicationConfiguration (S : in out Surface)
+   function currentPublicationConfiguration
+     (S              : in out Surface;
+      Emit_Configure : Boolean := True)
       return Publication.Configuration_Result
    is
       package Density renames Compositor_Density;
@@ -14035,7 +14608,7 @@ procedure main is
       Chosen : Selection.Output_Index;
       Accepted : Boolean;
    begin
-      if (S.flags and SURFACE_FLAG_WINDOW) /= 0 then
+      if S.layerRole = CLS.Window_Layer and then (S.flags and SURFACE_FLAG_WINDOW) /= 0 then
          if W <= CLIENT_INSET_X * 2 or else
            H <= CLIENT_INSET_TOP + CLIENT_INSET_BOTTOM
          then
@@ -14100,7 +14673,7 @@ procedure main is
                   returnParkedLoans (S, True);
                end if;
                S.publicationConfiguration := (DP.Success, Candidate);
-               if Had_Configuration and then S.owner /= No_Process then
+               if Emit_Configure and then Had_Configuration and then S.owner /= No_Process then
                   --  A density change can keep the same logical extent. Wake
                   --  an idle producer so it queries the new configuration;
                   --  its old immutable publication remains owned meanwhile.
@@ -14111,6 +14684,24 @@ procedure main is
       end;
       return S.publicationConfiguration;
    end currentPublicationConfiguration;
+
+   procedure refreshSurfacePublication (surfaceId : Unsigned_64) is
+      idx : constant Integer := findSurface (surfaceId);
+   begin
+      if idx >= 0 and then store.Surfaces (SurfaceIndex (idx)).used
+        and then store.Surfaces (SurfaceIndex (idx)).publicationMode
+        and then store.Surfaces (SurfaceIndex (idx)).owner /= No_Process
+      then
+         declare
+            Configuration : constant Publication.Configuration_Result :=
+              currentPublicationConfiguration
+                (store.Surfaces (SurfaceIndex (idx)), Emit_Configure => False);
+            pragma Unreferenced (Configuration);
+         begin
+            null;
+         end;
+      end if;
+   end refreshSurfacePublication;
 
    procedure refreshPublicationConfigurations is
    begin
@@ -14266,9 +14857,11 @@ procedure main is
                                       Natural (Decoded.Value.Area.Y) + Natural (Decoded.Value.Area.Height))),
                                  Natural (B.Configuration.Layout.Height)));
                            Origin_X : constant Natural := S.x +
-                             (if (S.flags and SURFACE_FLAG_WINDOW) /= 0 then CLIENT_INSET_X else 0);
+                             (if S.layerRole = CLS.Window_Layer and then (S.flags and SURFACE_FLAG_WINDOW) /= 0
+                              then CLIENT_INSET_X else 0);
                            Origin_Y : constant Natural := S.y +
-                             (if (S.flags and SURFACE_FLAG_WINDOW) /= 0 then CLIENT_INSET_TOP else 0);
+                             (if S.layerRole = CLS.Window_Layer and then (S.flags and SURFACE_FLAG_WINDOW) /= 0
+                              then CLIENT_INSET_TOP else 0);
                         begin
                            Surface_Policy.Present (S.publicationPolicy, I,
                              Surface_Policy.Generation (Decoded.Value.Epoch),
@@ -15199,7 +15792,111 @@ procedure main is
                   end if;
                end;
             end loop;
-            Desktop_Capture.Handle (from, request, Frames, nowMs, replyMsg, Changed, Masks);
+            --  Local interactive screenshot capture strictly for the signed
+            --  com.cubit-os.screenshot app (authorityTag = 0); remote
+            --  display-capture callers still go through Authority_Tag + policy.
+            declare
+               Local_Caller_Surf : Unsigned_64 := 0;
+               Is_Local_Shot     : Boolean := False;
+               Req_Mode          : constant Unsigned_64 := request.words (0);
+               Area_Ov           : CuBit.Display_Capture.Area := CuBit.Display_Capture.Whole_Output;
+               Use_Ov            : Boolean := False;
+            begin
+               if request.tag.label = CuBit.Display_Capture.Capture_Label
+                 and then request.authorityTag = 0
+               then
+                  for S_Idx in store.Surfaces'Range loop
+                     declare
+                        S : Surface renames store.Surfaces (S_Idx);
+                     begin
+                        if S.used and then S.owner = from and then S.described
+                          and then S.appIdentity (1 .. S.appIdentityLength) = "com.cubit-os.screenshot"
+                        then
+                           Local_Caller_Surf := S.id;
+                           Is_Local_Shot := True;
+                           exit;
+                        end if;
+                     end;
+                  end loop;
+               end if;
+
+               if Is_Local_Shot then
+                  --  Mode 2 = Active Window: pick topmost visible Window_Layer
+                  --  surface other than screenshot.app itself.
+                  if Req_Mode = 2 then
+                     for S_Idx in reverse store.Surfaces'Range loop
+                        declare
+                           S : Surface renames store.Surfaces (S_Idx);
+                        begin
+                           if S.used and then S.owner /= from and then not S.minimized
+                             and then S.layerRole = CLS.Window_Layer
+                             and then (S.flags and SURFACE_FLAG_WINDOW) /= 0
+                             and then Desktop_Trust_Domains.Surface_Visible (S.ownerDomain)
+                           then
+                              declare
+                                 WR : constant Rect := surfaceRect (S);
+                              begin
+                                 if WR.w > 0 and then WR.h > 0
+                                   and then Frames (0).Width > 0 and then Frames (0).Height > 0
+                                 then
+                                    declare
+                                       CX : constant Natural := Natural'Min (WR.x, Frames (0).Width - 1);
+                                       CY : constant Natural := Natural'Min (WR.y, Frames (0).Height - 1);
+                                       CW : constant Natural := Natural'Min (WR.w, Frames (0).Width - CX);
+                                       CH : constant Natural := Natural'Min (WR.h, Frames (0).Height - CY);
+                                    begin
+                                       if CW > 0 and then CH > 0 then
+                                          Area_Ov := (X => CX, Y => CY, Width => CW, Height => CH);
+                                          Use_Ov := True;
+                                       end if;
+                                    end;
+                                 end if;
+                              end;
+                              exit;
+                           end if;
+                        end;
+                     end loop;
+                  end if;
+
+                  --  Modes 1 & 2: render clean off-screen desktop frame
+                  --  excluding screenshot.app's own surface (zero flicker).
+                  if Req_Mode in 1 | 2 and then presentations (0).Enabled
+                    and then not Desktop_Compositor.Full_Output
+                    and then presentations (0).Pitch >= Natural (presentations (0).Geometry.Width) * 4
+                  then
+                     declare
+                        P         : Output_Presentation renames presentations (0);
+                        Width     : constant Natural := Natural (P.Geometry.Width);
+                        Height    : constant Natural := Natural (P.Geometry.Height);
+                        Row_Words : constant Natural := P.Pitch / 4;
+                        Saved_Buf : constant System.Address := P.Buffer;
+                        Saved_RC  : constant Boolean := repaintChecking;
+                     begin
+                        if Width > 0 and then Height > 0 then
+                           if repaintScratch = null or else repaintScratch'Length < Row_Words * Height then
+                              repaintScratch := new Pixel_Words (0 .. Row_Words * Height - 1);
+                           end if;
+                           repaintChecking := True;
+                           P.Buffer := repaintScratch.all'Address;
+                           renderOutput
+                             (0, (0, 0, Width, Height),
+                              With_Cursor => False, Exclude_Surface => Local_Caller_Surf);
+                           P.Buffer := Saved_Buf;
+                           repaintChecking := Saved_RC;
+                           Frames (0) :=
+                             (Present => True, Address => repaintScratch.all'Address,
+                              Width => Width, Height => Height, Pitch => P.Pitch);
+                        end if;
+                     end;
+                  end if;
+
+                  Changed := False;
+                  Desktop_Capture.Handle_Local
+                    (from, request, Frames, Area_Ov, Use_Ov, replyMsg, Masks);
+               else
+                  Desktop_Capture.Handle (from, request, Frames, nowMs, replyMsg, Changed, Masks);
+               end if;
+            end;
             ignore := reply (from, replyMsg);
             if Changed then
                scheduleRedrawRect (unionRect (oldTray, rightTrayRect));
@@ -15359,6 +16056,43 @@ procedure main is
          ignore := reply (from, replyMsg);
          return;
       end if;
+      if request.tag.label = DP.Code (DP.Post_Notification) then
+         declare
+            Decoded : constant DP.Notification_Decoding :=
+              DP.Decode_Notification (CuBit.Desktop_Messages.To_Wire (request));
+         begin
+            if Decoded.Valid then
+               declare
+                  V     : DP.Notification_Request renames Decoded.Value;
+                  Title : constant String := V.Text (1 .. V.Title_Len);
+                  Detail : constant String :=
+                    (if V.Detail_Len > 0
+                     then V.Text (V.Title_Len + 1 .. V.Title_Len + V.Detail_Len)
+                     else "");
+                  Lvl : constant DN.Urgency :=
+                    (case V.Level is
+                        when DP.Notify_Low      => DN.Low,
+                        when DP.Notify_Normal   => DN.Normal,
+                        when DP.Notify_Critical => DN.Critical);
+               begin
+                  postNotification
+                    (DN.Make
+                       (Kind => DN.Application, Process => To_Word (from),
+                        Name => "Application", Level => Lvl,
+                        Icon => Desktop_Icons.Start, Accent => (Declared => False),
+                        Now_Ms => nowMs, At_Wall => wallNow,
+                        Title => Title, Detail => Detail));
+                  replyMsg := CuBit.Desktop_Messages.From_Wire
+                    (DP.Encode_Status (DP.Post_Notification, DP.Success));
+               end;
+            else
+               replyMsg := CuBit.Desktop_Messages.From_Wire
+                 (DP.Encode_Status (DP.Post_Notification, DP.Invalid_Request));
+            end if;
+            ignore := reply (from, replyMsg);
+            return;
+         end;
+      end if;
       if request.tag.label = OP_CONFIGURE_LAYER then
          declare
             Decoded : constant DP.Layer_Config_Decoding :=
@@ -15503,6 +16237,7 @@ procedure main is
                            placeLayerSurface (S);
                            S.serial := S.serial + 1;
                            S.dirty := True;
+                           refreshPublicationConfigurations;
                            debugPrint ("desktop: layer admitted (role=" &
                                        CLS.Surface_Role'Image (Role) &
                                        " id=" & S.appIdentity (1 .. S.appIdentityLength) &
@@ -16207,6 +16942,7 @@ procedure main is
                   store.Surfaces (SurfaceIndex (idx)).serial :=
                      store.Surfaces (SurfaceIndex (idx)).serial + 1;
                   store.Surfaces (SurfaceIndex (idx)).dirty := True;
+                  refreshPublicationConfigurations;
                   newBounds := surfaceRect (store.Surfaces (SurfaceIndex (idx)));
 
                   replyMsg := CuBit.Desktop_Messages.From_Wire
@@ -16309,6 +17045,7 @@ procedure main is
                   store.Surfaces (SurfaceIndex (idx)).serial :=
                      store.Surfaces (SurfaceIndex (idx)).serial + 1;
                   store.Surfaces (SurfaceIndex (idx)).dirty := True;
+                  refreshPublicationConfigurations;
                   newBounds := surfaceRect (store.Surfaces (SurfaceIndex (idx)));
                   --  Where its close button is, for tests that close it
                   --  with the pointer (tests/desktop-launch).
@@ -16486,6 +17223,7 @@ procedure main is
                   releaseSurfaceBuffer (store.Surfaces (SurfaceIndex (idx)));
                   retireSurfaceSource (store.Surfaces (SurfaceIndex (idx)));
                   store.Surfaces (SurfaceIndex (idx)) := (others => <>);
+                  clearLaunchPidIfIdle (from);
                   if focusSurface = target then
                      -- Select after removal, before accepting more input.
                      -- The full redraw below includes old/new titlebar state.
@@ -16575,6 +17313,7 @@ procedure main is
                   store.Surfaces (i) := (others => <>);
                end if;
             end loop;
+            clearLaunchPidIfIdle (from);
             if focusSurface /= 0 and then findSurface (focusSurface) < 0 then
                declare Focus_Damage : Rect := (others => 0); begin
                   focusTopmostVisibleWindow (Focus_Damage);
@@ -16755,71 +17494,42 @@ procedure main is
       return Character'Val (pos);
    end keyChar;
 
-   procedure ensureSpawnGrant is
-      grantOk : Boolean;
-   begin
-      if spawnGrantReady then
-         return;
-      end if;
-
-      CuBit.Handles.Control.Bind_Launch_Notices
-        (Desktop_Endpoints.Process_Manager, With_Wake => True);
-      CuBit.Memory_Loans.Create_Mapped (1, spawnLoan, grantOk);
-
-      if grantOk then
-         spawnGrantReady := True;
-      else
-         debugPrint ("desktop: spawn loan buffer failed" & LF);
-      end if;
-   end ensureSpawnGrant;
-
    procedure trySpawnApplication
      (name         : String;
       label        : String;
       targetDomain : Domain_Identities.Domain_Identity := Domain_Identities.No_Domain)
    is
-      msg : Message := NULL_MESSAGE;
+      msg       : Message := NULL_MESSAGE;
       New_Token : Unsigned_64;
-      Accepted, Released : Boolean;
-      len : constant Natural := name'Length;
+      Free_Slot : Natural := 0;
+      Enqueued  : Boolean := False;
+      len       : constant Natural := name'Length;
    begin
       --  Every launch that does not go out says why (BUG-008).
+      --  All OP_LAUNCH IPC runs asynchronously on Desktop_Procmgr_Worker;
+      --  the compositor main thread never falls back to synchronous IPC.
       checkLaunchDeadline;
-      if CR.Faulted (launchRequest) then
-         abandonLaunch (Answerable => True, Released => Released);
-      end if;
-      if CR.Busy (launchRequest) then
-         debugPrint ("desktop: launch of " & name & " not sent: token=" &
-           Decimal (CR.Token (launchRequest)) & " has no answer yet" & LF);
-         postLaunchProblem (label, Desktop_Launch_Notice.Still_Starting,
-                            launchLabel (1 .. launchLabelLength));
-         return;
-      elsif not CR.Available (launchRequest) then
-         debugPrint ("desktop: launch of " & name & " not sent: no request free" & LF);
-         postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
-         return;
-      end if;
       if len = 0 or else len > 255 then
          debugPrint ("desktop: launch not sent: program name length" & Natural'Image (len) & LF);
          postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
          return;
       end if;
-
-      ensureSpawnGrant;
-      if not spawnGrantReady then
+      if not Desktop_Procmgr_Worker.Ready then
+         debugPrint ("desktop: launch of " & name & " not sent: procmgr worker not ready" & LF);
          postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
          return;
       end if;
-
-      declare
-         buf : array (0 .. 4095) of Unsigned_8 with
-            Import, Address => spawnLoan.Base;
-      begin
-         for i in 0 .. len - 1 loop
-            buf (i) := Unsigned_8
-              (Character'Pos (name (name'First + i)));
-         end loop;
-      end;
+      for I in pendingLaunches'Range loop
+         if not pendingLaunches (I).Active then
+            Free_Slot := I;
+            exit;
+         end if;
+      end loop;
+      if Free_Slot = 0 or else Desktop_Procmgr_Worker.Launch_Queue_Full then
+         debugPrint ("desktop: launch of " & name & " not sent: launch queue full" & LF);
+         postLaunchProblem (label, Desktop_Launch_Notice.Still_Starting, oldestLaunchLabel);
+         return;
+      end if;
 
       msg.tag := (label  => CuBit.Launch_Arguments.Launch_Operation,
                   length => CuBit.Launch_Arguments.Launch_Request_Words,
@@ -16832,40 +17542,47 @@ procedure main is
       msg.words (1) := Unsigned_64 (len);
       msg.words (2) := 0;
       msg.words (3) := CuBit.Launch_Grants.Request_Word (0);
+
       CR.Allocate (requestSequence, New_Token);
-      CR.Begin_Request (launchRequest, New_Token, Accepted);
-      if not Accepted then
+      if New_Token = 0 or else New_Token = Unsigned_64'Last then
          debugPrint ("desktop: launch identifiers exhausted" & LF);
          postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
          return;
       end if;
-      launchName (1 .. len) := name;
-      launchNameLength := len;
-      launchLabelLength := Natural'Min (label'Length, Desktop_Launch_Notice.Maximum_Name);
-      launchLabel (1 .. launchLabelLength) :=
-        label (label'First .. label'First + launchLabelLength - 1);
-      launchInputAnnounced := False;
-      launchSubmittedMs := nowMs;
+
+      Desktop_Procmgr_Worker.Try_Enqueue_Launch (New_Token, name, msg, Enqueued);
+      if not Enqueued then
+         if Desktop_Procmgr_Worker.Launch_Queue_Full then
+            debugPrint ("desktop: launch of " & name & " not sent: launch queue full" & LF);
+            postLaunchProblem (label, Desktop_Launch_Notice.Still_Starting, oldestLaunchLabel);
+         else
+            debugPrint ("desktop: launch of " & name & " not sent: enqueue refused" & LF);
+            postLaunchProblem (label, Desktop_Launch_Notice.Not_Sent);
+         end if;
+         return;
+      end if;
+
+      declare
+         Lbl_Len : constant Desktop_Launch_Notice.Name_Length :=
+           Natural'Min (label'Length, Desktop_Launch_Notice.Maximum_Name);
+      begin
+         pendingLaunches (Free_Slot) :=
+           (Active          => True,
+            Token           => New_Token,
+            Name            => [others => ' '],
+            Name_Length     => len,
+            Label           => [others => ' '],
+            Label_Length    => Lbl_Len,
+            Submitted_Ms    => nowMs,
+            Input_Announced => False);
+         pendingLaunches (Free_Slot).Name (1 .. len) := name;
+         if Lbl_Len > 0 then
+            pendingLaunches (Free_Slot).Label (1 .. Lbl_Len) :=
+              label (label'First .. label'First + Lbl_Len - 1);
+         end if;
+      end;
       debugPrint ("desktop: launch submitted token=" & Decimal (New_Token) &
         " program=" & name & LF);
-      if Desktop_Procmgr_Worker.Ready and then not Desktop_Procmgr_Worker.Launch_Busy then
-         declare
-            Submitted : Boolean;
-         begin
-            Desktop_Procmgr_Worker.Request_Launch (New_Token, name, msg, Submitted);
-            if Submitted then
-               return;
-            end if;
-         end;
-      end if;
-      declare
-         Tag : constant MessageTag :=
-           CuBit.Memory_Loans.Call_Lending
-             (Desktop_Endpoints.Launch, msg, spawnLoan, Writable => False,
-              Deadline => Deadline_After (5_000));
-      begin
-         collectLaunch (New_Token, Tag /= NULL_TAG, msg);
-      end;
    end trySpawnApplication;
 
    procedure Apply_Arrangement (damage : in out Rect) is
@@ -17083,14 +17800,34 @@ procedure main is
       debugPrint ("desktop: appearance applied " & Text & LF);
    end Apply_Appearance;
 
-   --  Settings > Region & Time: clock.time-zone, system.locale, and
-   --  desktop.input.keyboard-layout persisted in Config.
+   --  Settings > Region & Time: system.location, system.location.auto-tz,
+   --  clock.time-zone, system.locale, and desktop.input.keyboard-layout.
    procedure Apply_Time_Zone is
-      Zone_Saved, Locale_Saved : Boolean;
+      Zone_Saved, Locale_Saved, Loc_Saved : Boolean;
    begin
+      --  If user typed a new ZIP/city and pressed Apply directly, resolve it first!
+      declare
+         Typed : constant String :=
+           settingsView.Location_Query (1 .. settingsView.Location_Query_Len);
+         Cur_P : constant String :=
+           (if settingsView.Pending_Location.Postal_Len > 0
+            then CuBit.Location.Postal_Text (settingsView.Pending_Location)
+            else CuBit.Location.Name_Text (settingsView.Pending_Location));
+      begin
+         if Typed'Length > 0 and then Typed /= Cur_P then
+            Desktop_Settings.Resolve_Pending_Location_Input (settingsView);
+         end if;
+      end;
+
       Desktop_Time_Zone_Setting.Store (settingsView.Pending_Zone, Zone_Saved);
       if Zone_Saved then
          settingsView.Applied_Zone := settingsView.Pending_Zone;
+      end if;
+      Desktop_Location_Setting.Store
+        (settingsView.Pending_Location, settingsView.Pending_Auto_TZ, Loc_Saved);
+      if Loc_Saved then
+         settingsView.Applied_Location := settingsView.Pending_Location;
+         settingsView.Applied_Auto_TZ := settingsView.Pending_Auto_TZ;
       end if;
       Desktop_Locale_Setting.Store
         (settingsView.Pending_Locale, settingsView.Pending_Keyboard, Locale_Saved);
@@ -17099,13 +17836,15 @@ procedure main is
          settingsView.Applied_Keyboard := settingsView.Pending_Keyboard;
       end if;
       settingsView.Zone_Status :=
-        (if Zone_Saved and then Locale_Saved
+        (if Zone_Saved and then Locale_Saved and then Loc_Saved
          then Desktop_Settings.Saved_In_Config
          else Desktop_Settings.Rejected);
-      debugPrint ("desktop: region saved tz=" & Time_Zones.Name (settingsView.Pending_Zone) &
+      debugPrint ("desktop: region saved loc=" & CuBit.Location.Summary (settingsView.Pending_Location) &
+                  " auto_tz=" & (if settingsView.Pending_Auto_TZ then "true" else "false") &
+                  " tz=" & Time_Zones.Name (settingsView.Pending_Zone) &
                   " locale=" & CuBit.Locale.Tag (settingsView.Pending_Locale) &
                   " kb=" & CuBit.Locale.Keyboard_Tag (settingsView.Pending_Keyboard) &
-                  (if Zone_Saved and then Locale_Saved then " (ok)" else " (refused)") & LF);
+                  (if Zone_Saved and then Locale_Saved and then Loc_Saved then " (ok)" else " (refused)") & LF);
    end Apply_Time_Zone;
 
    --  Settings > Power: apply the selected CPU performance profile via power.svc
@@ -17379,8 +18118,8 @@ procedure main is
                --  explicit "Open in Zone" override starts a fresh instance in
                --  the requested Trust Domain.
                if overrideDomain = Domain_Identities.No_Domain
-                 and then item.Single_Instance and then launchPids (action) /= No_Process
-                 and then processAlive (launchPids (action))
+                 and then item.Single_Instance and then launchPidOf (action) /= No_Process
+                 and then processAlive (launchPidOf (action))
                then
                   debugPrint ("desktop: " & Desktop_Launch.Label_Of (item) &
                               " is already running" & LF);
@@ -17901,6 +18640,9 @@ procedure main is
                       then now + Status_Interval_Ms else Unsigned_64'Last - 1);
       Desktop_Status_Refresh.Request_Clock (requestSequence);
       Desktop_Status_Refresh.Request_Audio (requestSequence);
+      if CuBit.Handles.Valid (Desktop_Endpoints.Config_Service) then
+         Desktop_Config_Sync.Request_Poll;
+      end if;
    end refreshStatus;
 
    procedure setMasterAudio (level : CuBit.Audio_Control.Percent; muted : Boolean) is
@@ -18096,6 +18838,10 @@ procedure main is
                   debugPrint ("desktop: Allow app replacement switched " &
                               (if A.Flag then "on" else "off") & " (asking procmgr)" & LF);
                   Desktop_Status_Refresh.Set_Replacement (A.Flag, requestSequence);
+               when SP.Launch_Screenshot =>
+                  closeDeskbarPanel (damage);
+                  debugPrint ("desktop: launching Screenshot & Markup from Deskbar panel" & LF);
+                  trySpawnApplication ("screenshot.app", "Screenshot & Markup");
             end case;
          end;
       end loop;
@@ -18707,83 +19453,52 @@ procedure main is
    end logTaskButtons;
 
    --  Ask procmgr about the next window owner not yet asked about, one
-   --  request at a time (Desktop_App_Describe); never waits for it.
+   --  request at a time (Desktop_Procmgr_Worker); bounded iterative loop with
+   --  zero recursion and zero main-thread synchronous fallback.
    procedure pumpDescribe is
+      Step : Natural := 0;
    begin
-      if Desktop_Procmgr_Worker.Ready and then Desktop_Procmgr_Worker.Describe_Ready then
-         declare
-            Answer : Desktop_App_Describe.Answer;
-         begin
-            Desktop_Procmgr_Worker.Take_Describe (Answer);
-            applyDescribe (Answer);
-         end;
-      end if;
-      if not describePending then
+      if not Desktop_Procmgr_Worker.Ready then
          return;
       end if;
-      if Desktop_Procmgr_Worker.Ready then
-         if Desktop_Procmgr_Worker.Describe_Busy then
-            return;
-         end if;
-         describePending := False;
-         for I in store.Surfaces'Range loop
-            if store.Surfaces (I).used and then store.Surfaces (I).describeWanted then
-               declare
-                  owner : constant Process_ID := store.Surfaces (I).owner;
-               begin
-                  for J in store.Surfaces'Range loop
-                     if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
-                        store.Surfaces (J).describeWanted := False;
-                     end if;
-                  end loop;
-                  Desktop_Procmgr_Worker.Request_Describe (owner);
-                  for J in store.Surfaces'Range loop
-                     if store.Surfaces (J).used and then store.Surfaces (J).describeWanted then
-                        describePending := True;
-                     end if;
-                  end loop;
-                  return;
-               end;
-            end if;
-         end loop;
-         return;
-      end if;
-      Desktop_App_Describe.Initialize;
-      if not Desktop_App_Describe.Ready and then not Desktop_App_Describe.Unavailable then
-         return;
-      end if;
-      describePending := False;
-      for I in store.Surfaces'Range loop
-         if store.Surfaces (I).used and then store.Surfaces (I).describeWanted then
+      while Step < MAX_SURFACES loop
+         Step := Step + 1;
+         if Desktop_Procmgr_Worker.Describe_Ready then
             declare
-               owner : constant Process_ID := store.Surfaces (I).owner;
                Answer : Desktop_App_Describe.Answer;
             begin
-               for J in store.Surfaces'Range loop
-                  if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
-                     store.Surfaces (J).describeWanted := False;
-                  end if;
-               end loop;
-               if Desktop_App_Describe.Ready then
-                  Desktop_App_Describe.Describe (owner, Answer);
-                  applyDescribe (Answer);
-               else
-                  for J in store.Surfaces'Range loop
-                     if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
-                        store.Surfaces (J).described := True;
-                        store.Surfaces (J).labelsMeasured := False;
-                     end if;
-                  end loop;
-                  scheduleRedrawRect (taskbarRect);
-               end if;
-               for J in store.Surfaces'Range loop
-                  if store.Surfaces (J).used and then store.Surfaces (J).describeWanted then
-                     describePending := True;
-                  end if;
-               end loop;
-               return;
+               Desktop_Procmgr_Worker.Take_Describe (Answer);
+               applyDescribe (Answer);
             end;
          end if;
+         exit when not describePending or else Desktop_Procmgr_Worker.Describe_Busy;
+
+         declare
+            Submitted : Boolean := False;
+         begin
+            describePending := False;
+            for I in store.Surfaces'Range loop
+               if store.Surfaces (I).used and then store.Surfaces (I).describeWanted then
+                  declare
+                     owner : constant Process_ID := store.Surfaces (I).owner;
+                  begin
+                     if not Submitted then
+                        for J in store.Surfaces'Range loop
+                           if store.Surfaces (J).used and then store.Surfaces (J).owner = owner then
+                              store.Surfaces (J).describeWanted := False;
+                           end if;
+                        end loop;
+                        Desktop_Procmgr_Worker.Request_Describe (owner);
+                        Submitted := True;
+                     else
+                        describePending := True;
+                        exit;
+                     end if;
+                  end;
+               end if;
+            end loop;
+            exit when not Submitted or else not Desktop_Procmgr_Worker.Describe_Ready;
+         end;
       end loop;
    end pumpDescribe;
 
@@ -18822,7 +19537,6 @@ procedure main is
          cardContentChanged;
          logTaskButtons;
       end if;
-      pumpDescribe;
    end applyDescribe;
 
    --  The hover card's layer (Desktop_Task_Card), composed like the Deskbar
@@ -19165,6 +19879,109 @@ procedure main is
       end if;
    end updateChromeHover;
 
+   procedure focusTopVisibleSurface is
+      topId : Unsigned_64 := 0;
+   begin
+      for i in reverse store.Surfaces'Range loop
+         if store.Surfaces (i).used and then not store.Surfaces (i).minimized
+           and then (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0
+           and then Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
+         then
+            topId := store.Surfaces (i).id;
+            exit;
+         end if;
+      end loop;
+      setFocusSurface (topId);
+   end focusTopVisibleSurface;
+
+   procedure applyGreeterUnlockResult
+     (Outcome : Desktop_Trust_Domains.PIN_Unlock_Outcome;
+      Retries : Natural)
+   is
+   begin
+      greeterUnlockPending := False;
+      case Outcome is
+         when Desktop_Trust_Domains.PIN_Unlocked_HWKey =>
+            setGreeterNote ("", False);
+            focusTopVisibleSurface;
+            debugPrint ("desktop: seat unlocked via Hardware Security Key" & LF);
+            scheduleRedrawRect (primaryBounds);
+         when Desktop_Trust_Domains.PIN_Unlocked_Local_Fallback =>
+            setGreeterNote ("", False);
+            focusTopVisibleSurface;
+            debugPrint ("desktop: seat unlocked (Local Owner)" & LF);
+            scheduleRedrawRect (primaryBounds);
+         when Desktop_Trust_Domains.PIN_Denied_Bad_PIN =>
+            if Retries > 0 then
+               declare
+                  R_Img : constant String := Natural'Image (Retries);
+               begin
+                  setGreeterNote
+                    ("Incorrect PIN (" & R_Img (R_Img'First + 1 .. R_Img'Last)
+                     & " tries left) — try again", True);
+               end;
+            else
+               setGreeterNote ("Incorrect PIN — try again", True);
+            end if;
+            greeterFocused := Greeter_PIN;
+            scheduleRedrawRect (primaryBounds);
+         when Desktop_Trust_Domains.PIN_Denied_Blocked =>
+            setGreeterNote ("Security key PIN blocked — replug key", True);
+            greeterFocused := Greeter_PIN;
+            scheduleRedrawRect (primaryBounds);
+         when Desktop_Trust_Domains.PIN_Not_Set =>
+            setGreeterNote ("No FIDO2 PIN set on key — leave PIN blank for local Owner", True);
+            greeterFocused := Greeter_PIN;
+            scheduleRedrawRect (primaryBounds);
+         when Desktop_Trust_Domains.PIN_Denied_Not_Enrolled =>
+            setGreeterNote ("Key not enrolled yet — leave PIN blank for local Owner", True);
+            greeterFocused := Greeter_PIN;
+            scheduleRedrawRect (primaryBounds);
+         when Desktop_Trust_Domains.PIN_Error =>
+            setGreeterNote ("Security key error — try again or unlock locally", True);
+            greeterFocused := Greeter_PIN;
+            scheduleRedrawRect (primaryBounds);
+      end case;
+   end applyGreeterUnlockResult;
+
+   procedure requestGreeterOwnerUnlock is
+   begin
+      if greeterUnlockPending or else greeterGuestPending then
+         return;
+      end if;
+      ensureGreeterPIN;
+      if greeterShowPIN or else Desktop_Trust_Domains.HWKey_Enrolled_Count > 0 then
+         if not Desktop_Trust_Domains.HWKey_Detected then
+            wipeGreeterPIN;
+            setGreeterNote ("Insert your enrolled USB security key to unlock", True);
+            greeterFocused := Greeter_PIN;
+            scheduleRedrawRect (primaryBounds);
+            return;
+         end if;
+         greeterUnlockPending := True;
+         Desktop_Trust_Domains.Request_Unlock_Owner_With_PIN
+           (nowMonotonic, CuBit.UI.Editor.Content (greeterPIN));
+         wipeGreeterPIN;
+      else
+         wipeGreeterPIN;
+         setGreeterNote ("", False);
+         Desktop_Trust_Domains.Unlock_Owner (nowMonotonic);
+         focusTopVisibleSurface;
+         debugPrint ("desktop: seat unlocked (Local Owner)" & LF);
+         scheduleRedrawRect (primaryBounds);
+      end if;
+   end requestGreeterOwnerUnlock;
+
+   procedure requestGreeterGuestEnter is
+   begin
+      if greeterUnlockPending or else greeterGuestPending then
+         return;
+      end if;
+      wipeGreeterPIN;
+      greeterGuestPending := True;
+      Desktop_Trust_Domains.Request_Enter_Guest (nowMonotonic);
+   end requestGreeterGuestEnter;
+
    procedure handleMouseMotion
       (buttons : Unsigned_64;
        Motion  : Pointer_Motion;
@@ -19279,88 +20096,6 @@ procedure main is
                elsif pointInRect (cursorX, cursorY, greeterGuestButtonRect) then 2
                elsif pointInRect (cursorX, cursorY, greeterPINFieldRect) then 3
                else 0);
-            procedure Focus_Top_Visible is
-               topId : Unsigned_64 := 0;
-            begin
-               for i in reverse store.Surfaces'Range loop
-                  if store.Surfaces (i).used and then not store.Surfaces (i).minimized
-                    and then (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0
-                    and then Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
-                  then
-                     topId := store.Surfaces (i).id;
-                     exit;
-                  end if;
-               end loop;
-               setFocusSurface (topId);
-            end Focus_Top_Visible;
-
-            procedure Submit_Owner_Unlock is
-               Outcome : Desktop_Trust_Domains.PIN_Unlock_Outcome;
-               Retries : Natural := 0;
-            begin
-               ensureGreeterPIN;
-               if greeterShowPIN or else Desktop_Trust_Domains.HWKey_Enrolled_Count > 0 then
-                  if not Desktop_Trust_Domains.HWKey_Detected then
-                     wipeGreeterPIN;
-                     setGreeterNote ("Insert your enrolled USB security key to unlock", True);
-                     greeterFocused := Greeter_PIN;
-                     damage := unionRect (damage, primaryBounds);
-                     return;
-                  end if;
-                  Desktop_Trust_Domains.Unlock_Owner_With_PIN
-                    (nowMonotonic, CuBit.UI.Editor.Content (greeterPIN), Outcome, Retries);
-                  wipeGreeterPIN;
-                  case Outcome is
-                     when Desktop_Trust_Domains.PIN_Unlocked_HWKey =>
-                        setGreeterNote ("", False);
-                        Focus_Top_Visible;
-                        debugPrint ("desktop: seat unlocked via Hardware Security Key" & LF);
-                        damage := unionRect (damage, primaryBounds);
-                     when Desktop_Trust_Domains.PIN_Unlocked_Local_Fallback =>
-                        setGreeterNote ("", False);
-                        Focus_Top_Visible;
-                        debugPrint ("desktop: seat unlocked (Local Owner)" & LF);
-                        damage := unionRect (damage, primaryBounds);
-                     when Desktop_Trust_Domains.PIN_Denied_Bad_PIN =>
-                        if Retries > 0 then
-                           declare
-                              R_Img : constant String := Natural'Image (Retries);
-                           begin
-                              setGreeterNote
-                                ("Incorrect PIN (" & R_Img (R_Img'First + 1 .. R_Img'Last)
-                                 & " tries left) — try again", True);
-                           end;
-                        else
-                           setGreeterNote ("Incorrect PIN — try again", True);
-                        end if;
-                        greeterFocused := Greeter_PIN;
-                        damage := unionRect (damage, primaryBounds);
-                     when Desktop_Trust_Domains.PIN_Denied_Blocked =>
-                        setGreeterNote ("Security key PIN blocked — replug key", True);
-                        greeterFocused := Greeter_PIN;
-                        damage := unionRect (damage, primaryBounds);
-                     when Desktop_Trust_Domains.PIN_Not_Set =>
-                        setGreeterNote ("No FIDO2 PIN set on key — leave PIN blank for local Owner", True);
-                        greeterFocused := Greeter_PIN;
-                        damage := unionRect (damage, primaryBounds);
-                     when Desktop_Trust_Domains.PIN_Denied_Not_Enrolled =>
-                        setGreeterNote ("Key not enrolled yet — leave PIN blank for local Owner", True);
-                        greeterFocused := Greeter_PIN;
-                        damage := unionRect (damage, primaryBounds);
-                     when Desktop_Trust_Domains.PIN_Error =>
-                        setGreeterNote ("Security key error — try again or unlock locally", True);
-                        greeterFocused := Greeter_PIN;
-                        damage := unionRect (damage, primaryBounds);
-                  end case;
-               else
-                  wipeGreeterPIN;
-                  setGreeterNote ("", False);
-                  Desktop_Trust_Domains.Unlock_Owner (nowMonotonic);
-                  Focus_Top_Visible;
-                  debugPrint ("desktop: seat unlocked (Local Owner)" & LF);
-                  damage := unionRect (damage, primaryBounds);
-               end if;
-            end Submit_Owner_Unlock;
          begin
             if newHover /= greeterHover then
                greeterHover := newHover;
@@ -19386,21 +20121,9 @@ procedure main is
                begin
                   greeterPressing := 0;
                   if Hit = 1 then
-                     Submit_Owner_Unlock;
+                     requestGreeterOwnerUnlock;
                   elsif Hit = 2 then
-                     declare
-                        guestOK : Boolean := False;
-                     begin
-                        wipeGreeterPIN;
-                        Desktop_Trust_Domains.Enter_Guest (nowMonotonic, guestOK);
-                        if guestOK then
-                           Focus_Top_Visible;
-                           debugPrint ("desktop: seat switched to Ephemeral Guest Zone" & LF);
-                           damage := unionRect (damage, primaryBounds);
-                        else
-                           damage := unionRect (damage, inflateRect (greeterCardRect, 4));
-                        end if;
-                     end;
+                     requestGreeterGuestEnter;
                   else
                      damage := unionRect (damage, inflateRect (greeterCardRect, 4));
                   end if;
@@ -19604,6 +20327,52 @@ procedure main is
          return;
       end if;
 
+      if forceQuitOpen then
+         dismissTip;
+         declare
+            oldR     : constant Rect := forceQuitDialogRect;
+            newHover : constant Natural range 0 .. 2 :=
+              (if pointInRect (cursorX, cursorY, forceQuitButtonRect (False)) then 1
+               elsif pointInRect (cursorX, cursorY, forceQuitButtonRect (True)) then 2
+               else 0);
+         begin
+            if newHover /= forceQuitHover then
+               forceQuitHover := newHover;
+               if newHover = 1 then
+                  forceQuitFocused := 0;
+               elsif newHover = 2 then
+                  forceQuitFocused := 1;
+               end if;
+               damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
+            end if;
+            if leftDown and then not leftWasDown then
+               forceQuitPressing := newHover;
+               if newHover /= 0 then
+                  damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
+               end if;
+            elsif not leftDown and then leftWasDown then
+               declare
+                  Hit : constant Natural range 0 .. 2 :=
+                    (if forceQuitPressing /= 0 and then forceQuitPressing = newHover
+                     then forceQuitPressing else 0);
+               begin
+                  forceQuitPressing := 0;
+                  damage := unionRect (damage, inflateRect (oldR, DROP_SHADOW_DEPTH + 4));
+                  if Hit = 2 then
+                     confirmForceQuitModal (damage);
+                  elsif Hit = 1 then
+                     dismissForceQuitModal (damage);
+                  end if;
+               end;
+            end if;
+         end;
+         scheduleRedrawRect (damage);
+         lastButtons := buttons;
+         cursorStyle := POINTER_DEFAULT;
+         scheduleCursorPresent;
+         return;
+      end if;
+
       if Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused then
          dismissTip;
          declare
@@ -19771,30 +20540,57 @@ procedure main is
             queuePointerWheel
               (pointerSurfaceId, cursorX, cursorY, buttons, dz);
          end if;
-      elsif focusSurface /= 0 then
+      else
          if deliverMove then
             declare
-               fidx : constant Integer := findSurface (focusSurface);
-               inside : constant Boolean :=
-                 fidx >= 0 and then pointInRect (cursorX, cursorY, clientRect (store.Surfaces (SurfaceIndex (fidx))));
-               oldIdx : constant Integer := (if hoverInsideId = 0 then -1 else findSurface (hoverInsideId));
+               hitIdx : constant Integer := hitSurface (cursorX, cursorY);
+               moveTarget : Unsigned_64 := focusSurface;
             begin
-               if oldIdx >= 0 and then (hoverInsideId /= focusSurface or else not inside) then
+               if hitIdx >= 0
+                 and then store.Surfaces (SurfaceIndex (hitIdx)).layerRole /= CLS.Window_Layer
+                 and then not CLS.Should_Focus_On_Click
+                   (store.Surfaces (SurfaceIndex (hitIdx)).layerFocusPolicy)
+               then
+                  moveTarget := store.Surfaces (SurfaceIndex (hitIdx)).id;
+               end if;
+               if moveTarget /= 0 then
                   declare
-                     c : constant Rect := clientRect (store.Surfaces (SurfaceIndex (oldIdx)));
+                     fidx : constant Integer := findSurface (moveTarget);
+                     inside : constant Boolean :=
+                       fidx >= 0 and then pointInRect (cursorX, cursorY, clientRect (store.Surfaces (SurfaceIndex (fidx))));
+                     oldIdx : constant Integer := (if hoverInsideId = 0 then -1 else findSurface (hoverInsideId));
                   begin
-                     queuePointer (INPUT_POINTER_MOVE, hoverInsideId, c.x + c.w, c.y, buttons);
+                     if oldIdx >= 0 and then (hoverInsideId /= moveTarget or else not inside) then
+                        declare
+                           c : constant Rect := clientRect (store.Surfaces (SurfaceIndex (oldIdx)));
+                        begin
+                           queuePointer (INPUT_POINTER_MOVE, hoverInsideId, c.x + c.w, c.y, buttons);
+                        end;
+                     end if;
+                     hoverInsideId := (if inside then moveTarget else 0);
+                  end;
+                  queuePointerIfClient (INPUT_POINTER_MOVE,
+                                        moveTarget,
+                                        cursorX,
+                                        cursorY,
+                                        buttons);
+               elsif hoverInsideId /= 0 then
+                  declare
+                     oldIdx : constant Integer := findSurface (hoverInsideId);
+                  begin
+                     if oldIdx >= 0 then
+                        declare
+                           c : constant Rect := clientRect (store.Surfaces (SurfaceIndex (oldIdx)));
+                        begin
+                           queuePointer (INPUT_POINTER_MOVE, hoverInsideId, c.x + c.w, c.y, buttons);
+                        end;
+                     end if;
+                     hoverInsideId := 0;
                   end;
                end if;
-               hoverInsideId := (if inside then focusSurface else 0);
             end;
-            queuePointerIfClient (INPUT_POINTER_MOVE,
-                                  focusSurface,
-                                  cursorX,
-                                  cursorY,
-                                  buttons);
          end if;
-         if dz /= 0 then
+         if focusSurface /= 0 and then dz /= 0 then
             wheelIdx := hitSurface (cursorX, cursorY);
             if wheelIdx >= 0 and then store.Surfaces (SurfaceIndex (wheelIdx)).owner = No_Process
               and then store.Surfaces (SurfaceIndex (wheelIdx)).appKind = APP_SETTINGS
@@ -20371,7 +21167,7 @@ procedure main is
          return KR.Apps_Menu;
       elsif key in UIK.Left_Super | UIK.Right_Super then
          return KR.Super_Key;
-      elsif desktopSuperDown then
+      elsif desktopSuperDown or else (key = UIK.Print_Screen and then shellSurfaceVisible) then
          return KR.Super_Chord;
       elsif deskbarPanelOpen or else groupListOpen or else deskbarFocus /= No_Focus then
          return KR.Deskbar;
@@ -20433,6 +21229,9 @@ procedure main is
                      launchMenuOpen := False;
                      damage := unionRect
                        (damage, inflateRect (unionRect (launchButtonRect, launchMenuArea), 4));
+                  end if;
+                  if forceQuitOpen then
+                     dismissForceQuitModal (damage);
                   end if;
                   if Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused then
                      damage := unionRect (damage, inflateRect (shutdownDialogRect, DROP_SHADOW_DEPTH + 4));
@@ -20496,83 +21295,97 @@ procedure main is
                scheduleRedrawRect (inflateRect (damage, 2));
             end if;
          when KR.Super_Chord =>
-            --  A Super chord belongs to the desktop, press and release:
-            --  the focused app never sees half of it.
+            --  A Super chord (or global Print_Screen/Snip key) belongs to the
+            --  desktop, press and release: the focused app never sees half of it.
             if not release then
-               desktopSuperChord := True;
-               --  A chord hides the hints until Super is released.
-               MR.Key_Event (superReveal, key, True, SUPER_ONLY, nowMs);
-               noteSuperReveal (nowMs);
-               declare
-                  chord : constant UIK.Chord :=
-                    (Modifiers => [UIK.Super => True,
-                                   UIK.Shift => desktopShiftDown,
-                                   UIK.Ctrl => desktopCtrlDown,
-                                   UIK.Alt => desktopAltDown],
-                     Pressed => key);
-                  found : Boolean;
-                  item : SK.Command;
-               begin
-                  SK.Map.Find (superKeys, chord, found, item);
-                  if key = UIK.L and then shellSurfaceVisible then
-                     releaseHeldSurfaceKeys;
-                     Desktop_Clipboard.Revoke_Gestures;
-                     closeClipboardMenu (damage);
-                     closeDeskbarPanel (damage);
-                     closeGroupList (damage);
-                     leaveTaskbarFocus (damage);
-                     launchMenuOpen := False;
-                     closeOSSealPair (Confirmed => False);
-                     Desktop_Trust_Domains.Lock_Seat;
-                     for ls of store.Surfaces loop
-                        if ls.used and then ls.layerRole = CLS.Input_Method_Layer and then ls.layerAdmitted then
-                           placeLayerSurface (ls);
-                        end if;
-                     end loop;
-                     Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
-                     resetGreeterState;
-                     pointerSurfaceId := 0;
-                     dragMode := DRAG_NONE;
-                     deskbarPointerCapture := False;
-                     setFocusSurface (0);
-                     debugPrint ("desktop: seat locked via Super+L" & LF);
-                     scheduleRedrawRect (primaryBounds);
-                  elsif key = UIK.O and then desktopShiftDown then
-                     overlaysSuppressed := not overlaysSuppressed;
-                     debugPrint ("desktop: app overlays " &
-                                 (if overlaysSuppressed then "suppressed" else "enabled") &
-                                 " via Super+Shift+O" & LF);
-                     scheduleRedrawRect (primaryBounds);
-                  elsif key = UIK.K and then not desktopShiftDown then
-                     debugPrint ("desktop: launching On-Screen Keyboard via Super+K" & LF);
-                     trySpawnApplication ("osk.app", "On-Screen Keyboard");
-                  elsif key = UIK.P and then desktopShiftDown
-                    and then Desktop_Agent_Consent.Pill_Visible
-                  then
-                     Desktop_Agent_Consent.Toggle_Pause (nowMonotonic);
-                     damage := unionRect (damage, taskbarRect);
-                     scheduleRedrawRect (inflateRect (damage, 2));
-                  elsif key = UIK.W and then desktopShiftDown
-                    and then Desktop_Agent_Consent.Pill_Visible
-                  then
-                     Desktop_Agent_Consent.Wipe;
-                     damage := unionRect (damage, taskbarRect);
-                     scheduleRedrawRect (inflateRect (damage, 2));
-                  elsif found and then shellSurfaceVisible then
-                     case item is
-                        when SK.Clipboard_History =>
-                           toggleClipboardMenu (damage);
-                        when SK.Deskbar_Panel =>
-                           closeClipboardMenu (damage);
-                           leaveTaskbarFocus (damage);
-                           toggleDeskbarPanel (damage);
-                        when SK.Taskbar_Focus =>
-                           closeClipboardMenu (damage);
-                           enterTaskbarFocus (damage);
-                     end case;
-                     scheduleRedrawRect (inflateRect (damage, 2));
-                  end if;
-               end;
+               if desktopSuperDown then
+                  desktopSuperChord := True;
+                  --  A chord hides the hints until Super is released.
+                  MR.Key_Event (superReveal, key, True, SUPER_ONLY, nowMs);
+                  noteSuperReveal (nowMs);
+               end if;
+               if key = UIK.Print_Screen and then shellSurfaceVisible then
+                  debugPrint ("desktop: launching Screenshot & Markup via Print_Screen" & LF);
+                  trySpawnApplication ("screenshot.app", "Screenshot & Markup");
+               else
+                  declare
+                     chord : constant UIK.Chord :=
+                       (Modifiers => [UIK.Super => True,
+                                      UIK.Shift => desktopShiftDown,
+                                      UIK.Ctrl => desktopCtrlDown,
+                                      UIK.Alt => desktopAltDown],
+                        Pressed => key);
+                     found : Boolean;
+                     item : SK.Command;
+                  begin
+                     SK.Map.Find (superKeys, chord, found, item);
+                     if key = UIK.L and then shellSurfaceVisible then
+                        releaseHeldSurfaceKeys;
+                        Desktop_Clipboard.Revoke_Gestures;
+                        closeClipboardMenu (damage);
+                        closeDeskbarPanel (damage);
+                        closeGroupList (damage);
+                        leaveTaskbarFocus (damage);
+                        launchMenuOpen := False;
+                        closeOSSealPair (Confirmed => False);
+                        Desktop_Trust_Domains.Lock_Seat;
+                        for ls of store.Surfaces loop
+                           if ls.used and then ls.layerRole = CLS.Input_Method_Layer and then ls.layerAdmitted then
+                              placeLayerSurface (ls);
+                           end if;
+                        end loop;
+                        Desktop_Trust_Domains.Refresh (nowMonotonic, Force => True);
+                        resetGreeterState;
+                        pointerSurfaceId := 0;
+                        dragMode := DRAG_NONE;
+                        deskbarPointerCapture := False;
+                        setFocusSurface (0);
+                        debugPrint ("desktop: seat locked via Super+L" & LF);
+                        scheduleRedrawRect (primaryBounds);
+                     elsif key = UIK.O and then desktopShiftDown then
+                        overlaysSuppressed := not overlaysSuppressed;
+                        debugPrint ("desktop: app overlays " &
+                                    (if overlaysSuppressed then "suppressed" else "enabled") &
+                                    " via Super+Shift+O" & LF);
+                        scheduleRedrawRect (primaryBounds);
+                     elsif key = UIK.K and then not desktopShiftDown then
+                        debugPrint ("desktop: launching On-Screen Keyboard via Super+K" & LF);
+                        trySpawnApplication ("osk.app", "On-Screen Keyboard");
+                     elsif (key = UIK.Digit_4 or else key = UIK.S)
+                       and then desktopShiftDown
+                       and then shellSurfaceVisible
+                     then
+                        debugPrint ("desktop: launching Screenshot & Markup via Super+Shift+"
+                                    & (if key = UIK.Digit_4 then "4" else "S") & LF);
+                        trySpawnApplication ("screenshot.app", "Screenshot & Markup");
+                     elsif key = UIK.P and then desktopShiftDown
+                       and then Desktop_Agent_Consent.Pill_Visible
+                     then
+                        Desktop_Agent_Consent.Toggle_Pause (nowMonotonic);
+                        damage := unionRect (damage, taskbarRect);
+                        scheduleRedrawRect (inflateRect (damage, 2));
+                     elsif key = UIK.W and then desktopShiftDown
+                       and then Desktop_Agent_Consent.Pill_Visible
+                     then
+                        Desktop_Agent_Consent.Wipe;
+                        damage := unionRect (damage, taskbarRect);
+                        scheduleRedrawRect (inflateRect (damage, 2));
+                     elsif found and then shellSurfaceVisible then
+                        case item is
+                           when SK.Clipboard_History =>
+                              toggleClipboardMenu (damage);
+                           when SK.Deskbar_Panel =>
+                              closeClipboardMenu (damage);
+                              leaveTaskbarFocus (damage);
+                              toggleDeskbarPanel (damage);
+                           when SK.Taskbar_Focus =>
+                              closeClipboardMenu (damage);
+                              enterTaskbarFocus (damage);
+                        end case;
+                        scheduleRedrawRect (inflateRect (damage, 2));
+                     end if;
+                  end;
+               end if;
             end if;
          when KR.Clipboard_Manager =>
             --  The manager owns the keyboard while open (both edges).
@@ -20586,99 +21399,14 @@ procedure main is
             --  client cannot observe half of a key transition.
             if not release and then Desktop_Trust_Domains.Is_Locked then
                declare
-                  procedure Focus_Top_Visible is
-                     topId : Unsigned_64 := 0;
-                  begin
-                     for i in reverse store.Surfaces'Range loop
-                        if store.Surfaces (i).used and then not store.Surfaces (i).minimized
-                          and then (store.Surfaces (i).flags and SURFACE_FLAG_WINDOW) /= 0
-                          and then Desktop_Trust_Domains.Surface_Visible (store.Surfaces (i).ownerDomain)
-                        then
-                           topId := store.Surfaces (i).id;
-                           exit;
-                        end if;
-                     end loop;
-                     setFocusSurface (topId);
-                  end Focus_Top_Visible;
-
                   procedure Activate_Guest is
-                     guestOK : Boolean := False;
                   begin
-                     wipeGreeterPIN;
-                     Desktop_Trust_Domains.Enter_Guest (nowMonotonic, guestOK);
-                     if guestOK then
-                        Focus_Top_Visible;
-                        debugPrint ("desktop: seat switched to Ephemeral Guest Zone" & LF);
-                        scheduleRedrawRect (primaryBounds);
-                     end if;
+                     requestGreeterGuestEnter;
                   end Activate_Guest;
 
                   procedure Activate_Owner_Key is
-                     Outcome : Desktop_Trust_Domains.PIN_Unlock_Outcome;
-                     Retries : Natural := 0;
                   begin
-                     ensureGreeterPIN;
-                     if greeterShowPIN or else Desktop_Trust_Domains.HWKey_Enrolled_Count > 0 then
-                        if not Desktop_Trust_Domains.HWKey_Detected then
-                           wipeGreeterPIN;
-                           setGreeterNote ("Insert your enrolled USB security key to unlock", True);
-                           greeterFocused := Greeter_PIN;
-                           scheduleRedrawRect (primaryBounds);
-                           return;
-                        end if;
-                        Desktop_Trust_Domains.Unlock_Owner_With_PIN
-                          (nowMonotonic, CuBit.UI.Editor.Content (greeterPIN), Outcome, Retries);
-                        wipeGreeterPIN;
-                        case Outcome is
-                           when Desktop_Trust_Domains.PIN_Unlocked_HWKey =>
-                              setGreeterNote ("", False);
-                              Focus_Top_Visible;
-                              debugPrint ("desktop: seat unlocked via Hardware Security Key" & LF);
-                              scheduleRedrawRect (primaryBounds);
-                           when Desktop_Trust_Domains.PIN_Unlocked_Local_Fallback =>
-                              setGreeterNote ("", False);
-                              Focus_Top_Visible;
-                              debugPrint ("desktop: seat unlocked via keyboard (Local Owner)" & LF);
-                              scheduleRedrawRect (primaryBounds);
-                           when Desktop_Trust_Domains.PIN_Denied_Bad_PIN =>
-                              if Retries > 0 then
-                                 declare
-                                    R_Img : constant String := Natural'Image (Retries);
-                                 begin
-                                    setGreeterNote
-                                      ("Incorrect PIN (" & R_Img (R_Img'First + 1 .. R_Img'Last)
-                                       & " tries left) — try again", True);
-                                 end;
-                              else
-                                 setGreeterNote ("Incorrect PIN — try again", True);
-                              end if;
-                              greeterFocused := Greeter_PIN;
-                              scheduleRedrawRect (primaryBounds);
-                           when Desktop_Trust_Domains.PIN_Denied_Blocked =>
-                              setGreeterNote ("Security key PIN blocked — replug key", True);
-                              greeterFocused := Greeter_PIN;
-                              scheduleRedrawRect (primaryBounds);
-                           when Desktop_Trust_Domains.PIN_Not_Set =>
-                              setGreeterNote ("No FIDO2 PIN set on key — leave PIN blank for local Owner", True);
-                              greeterFocused := Greeter_PIN;
-                              scheduleRedrawRect (primaryBounds);
-                           when Desktop_Trust_Domains.PIN_Denied_Not_Enrolled =>
-                              setGreeterNote ("Key not enrolled yet — leave PIN blank for local Owner", True);
-                              greeterFocused := Greeter_PIN;
-                              scheduleRedrawRect (primaryBounds);
-                           when Desktop_Trust_Domains.PIN_Error =>
-                              setGreeterNote ("Security key error — try again or unlock locally", True);
-                              greeterFocused := Greeter_PIN;
-                              scheduleRedrawRect (primaryBounds);
-                        end case;
-                     else
-                        wipeGreeterPIN;
-                        setGreeterNote ("", False);
-                        Desktop_Trust_Domains.Unlock_Owner (nowMonotonic);
-                        Focus_Top_Visible;
-                        debugPrint ("desktop: seat unlocked via keyboard (Local Owner)" & LF);
-                        scheduleRedrawRect (primaryBounds);
-                     end if;
+                     requestGreeterOwnerUnlock;
                   end Activate_Owner_Key;
 
                   Show_PIN : constant Boolean := greeterShowPIN;
@@ -20757,6 +21485,20 @@ procedure main is
                      Activate_Guest;
                   end if;
                end;
+            elsif not release and then forceQuitOpen then
+               damage := unionRect (damage, inflateRect (forceQuitDialogRect, DROP_SHADOW_DEPTH + 4));
+               if key in UIK.Left | UIK.Right | UIK.Up | UIK.Down | UIK.Tab then
+                  forceQuitFocused := 1 - forceQuitFocused;
+               elsif key in UIK.Enter | UIK.Keypad_Enter | UIK.Space then
+                  if forceQuitFocused = 1 then
+                     confirmForceQuitModal (damage);
+                  else
+                     dismissForceQuitModal (damage);
+                  end if;
+               elsif key = UIK.Escape then
+                  dismissForceQuitModal (damage);
+               end if;
+               scheduleRedrawRect (inflateRect (damage, 2));
             elsif not release and then
               Desktop_Shutdown.Current in Desktop_Shutdown.Confirming | Desktop_Shutdown.Refused
             then
@@ -21008,12 +21750,33 @@ procedure main is
             declare
                Ending : constant CuBit.Child_Exits.Report :=
                  CuBit.Child_Exits.Decode (eventMsg.words (0), eventMsg.words (1), eventMsg.words (2));
-               Ended_Early : Desktop_Launch_Notice.Notice;
+               Ended_Notice : Desktop_Launch_Notice.Notice;
                Shown : Boolean;
+               Child_Found : Boolean;
+               Child_Obj   : CuBit.Launching.Child;
+               Reap_Damage : Rect := (others => 0);
             begin
-               Desktop_Launch_Notice.Ended (launchWatch, Ended_Early, Ending, Shown);
+               --  Immediately tear down any remaining windows for the exited child.
+               for i in store.Surfaces'Range loop
+                  if store.Surfaces (i).used and then store.Surfaces (i).owner = Ending.Process then
+                     forceTearDownSurface (i, Reap_Damage, Client_Ended);
+                  end if;
+               end loop;
+               if forceQuitOpen and then forceQuitOwner = Ending.Process then
+                  dismissForceQuitModal (Reap_Damage);
+               end if;
+               if not isEmpty (Reap_Damage) then
+                  scheduleRedrawRect (Reap_Damage);
+               end if;
+               --  Release the held procmgr launch handle cleanly.
+               takeLaunchedChild (Ending.Process, Child_Found, Child_Obj);
+               if Child_Found then
+                  Desktop_Procmgr_Worker.Request_Release_Child (Child_Obj);
+               end if;
+               --  Surface startup failures and unexpected runtime crashes!
+               Desktop_Launch_Notice.Ended (launchWatch, Ended_Notice, Ending, Shown);
                if Shown then
-                  postLaunchNotice (Ended_Early, Ending.Process);
+                  postLaunchNotice (Ended_Notice, Ending.Process);
                end if;
             end;
          end if;
@@ -23100,7 +23863,11 @@ begin
       Start_Renderer (Allow_GPU => Bootstrap_Ready);
    end;
    Desktop_Breadcrumbs.Mark (Desktop_Breadcrumbs.Selected);
-   ensureSpawnGrant;
+   CuBit.Handles.Control.Bind_Launch_Notices
+     (Desktop_Endpoints.Process_Manager, With_Wake => True);
+   Desktop_Async_Worker.Start;
+   Desktop_Config_Sync.Start;
+   Desktop_Trust_Domains.Start_Worker;
    Desktop_Procmgr_Worker.Start
      (CuBit.Handles.Startup.Process_Named (CuBit.Startup_Tables.Self_Process_Text),
       Startup.Process_Observer);
@@ -23109,6 +23876,17 @@ begin
       Desktop_Procmgr_Worker.Request_List;
       Desktop_Procmgr_Worker.Request_Exit_Notice;
    end if;
+
+   declare
+      function anyWorkerReady return Boolean is
+        ((if not launchMenuOpen then Desktop_Async_Worker.Has_Ready
+          else Desktop_Procmgr_Worker.Has_Ready
+            or else Desktop_Power_Refresh.Has_Ready
+            or else Desktop_Network_Refresh.Has_Ready
+            or else Desktop_Snapshots.Has_Ready
+            or else Desktop_Trust_Domains.Has_Ready
+            or else Desktop_Config_Sync.Has_Ready));
+   begin
 
    while running or else not shutdownRequested or else outputDrainRequested or else sourceRetirementPending loop
       declare
@@ -23137,11 +23915,13 @@ begin
                --  empty poll.
                CuBit.Readiness.Took (deskReady, CuBit.Readiness.Events);
                DB.Charge_Input (inputBatch);
-               if Desktop_Timing_Policy.Enabled and then CR.Busy (launchRequest) and then
-                 not launchInputAnnounced
-               then
-                  launchInputAnnounced := True;
-                  debugPrint ("desktop: input during launch token=" & Decimal (CR.Token (launchRequest)) & LF);
+               if Desktop_Timing_Policy.Enabled then
+                  for S of pendingLaunches loop
+                     if S.Active and then not S.Input_Announced then
+                        S.Input_Announced := True;
+                        debugPrint ("desktop: input during launch token=" & Decimal (S.Token) & LF);
+                     end if;
+                  end loop;
                end if;
                if Presentation_Test_Policy.Enabled and then
                  CP.Current (presentations (primaryOutput).Transfer) = CP.In_Flight
@@ -23214,7 +23994,9 @@ begin
             end if;
          end;
          if CuBit.Messages.Take_Wake_Badge
-           (CuBit.Handles.Notifications.Self_Root_Badge)
+           (CuBit.Handles.Notifications.Self_Root_Badge
+            or Desktop_Async_Worker.Worker_Wake_Badge
+            or Desktop_Renderer_Worker.Worker_Wake_Badge)
          then
             null;
          end if;
@@ -23235,28 +24017,265 @@ begin
                end if;
             end;
          end if;
-         if Desktop_Procmgr_Worker.Launch_Ready then
+         while Desktop_Procmgr_Worker.Launch_Ready loop
             declare
                Done_Token : Unsigned_64;
                Done_OK    : Boolean;
                Done_Reply : Message;
+               Done_Child : CuBit.Launching.Child;
             begin
-               Desktop_Procmgr_Worker.Take_Launch (Done_Token, Done_OK, Done_Reply);
-               collectLaunch (Done_Token, Done_OK, Done_Reply);
+               Desktop_Procmgr_Worker.Take_Launch (Done_Token, Done_OK, Done_Reply, Done_Child);
+               exit when Done_Token = 0;
+               collectLaunch (Done_Token, Done_OK, Done_Reply, Done_Child);
             end;
+         end loop;
+         --  Periodic hung-app & orphan-close check (every 250 ms).
+         if nowMs >= lastHangCheckMs + 250 then
+            lastHangCheckMs := nowMs;
+            for i in store.Surfaces'Range loop
+               if store.Surfaces (i).used and then store.Surfaces (i).owner /= No_Process then
+                  if not forceQuitOpen
+                    and then store.Surfaces (i).closeRequestedMs /= 0
+                    and then nowMs >= store.Surfaces (i).closeRequestedMs + 2_000
+                  then
+                     openForceQuitModal (i);
+                  elsif not store.Surfaces (i).notResponding
+                    and then store.Surfaces (i).unackedSinceMs /= 0
+                    and then nowMs >= store.Surfaces (i).unackedSinceMs + 5_000
+                  then
+                     store.Surfaces (i).notResponding := True;
+                     scheduleRedrawRect (surfaceRect (store.Surfaces (i)));
+                  end if;
+               end if;
+            end loop;
+            for Slot of launchedChildren loop
+               if Slot.Used and then Slot.Closing_Orphan_Due_Ms /= 0
+                 and then nowMs >= Slot.Closing_Orphan_Due_Ms
+               then
+                  declare
+                     Child_Obj : constant CuBit.Launching.Child := Slot.Handle;
+                  begin
+                     Desktop_Launch_Notice.Mark_Force_Quit (launchWatch, Slot.Process);
+                     Slot := (others => <>);
+                     debugPrint ("desktop: orphan app hung after close; ending pid=" &
+                       Decimal (To_Word (Child_Obj.Process)) & LF);
+                     Desktop_Procmgr_Worker.Request_End_Child (Child_Obj);
+                  end;
+               end if;
+            end loop;
          end if;
-         if Desktop_Procmgr_Worker.List_Ready and then ensureProcessListBuffer then
+         if Desktop_Procmgr_Worker.List_Ready then
             declare
                Listed_Count : Unsigned_64;
                dead : Rect := (others => 0);
             begin
-               Desktop_Procmgr_Worker.Take_List (psBufAddr, PS_BUF_SIZE, Listed_Count);
-               cachedPsCount := Listed_Count;
-               reapDeadClientSurfacesWithList (Listed_Count, dead);
-               if not isEmpty (dead) then
-                  scheduleRedrawRect (dead);
+               if ensureProcessListBuffer then
+                  Desktop_Procmgr_Worker.Take_List (psBufAddr, PS_BUF_SIZE, Listed_Count);
+                  cachedPsCount := Listed_Count;
+                  reapDeadClientSurfacesWithList (Listed_Count, dead);
+                  if not isEmpty (dead) then
+                     scheduleRedrawRect (dead);
+                  end if;
+               else
+                  Desktop_Procmgr_Worker.Take_List (System.Null_Address, 0, Listed_Count);
                end if;
             end;
+         end if;
+         if Desktop_Snapshots.Has_Ready then
+            declare
+               Snap_Changed : Boolean := False;
+            begin
+               Desktop_Snapshots.Apply_Ready (settingsView, Snap_Changed);
+               if Snap_Changed and then settingsOpen then
+                  damageSettings;
+               end if;
+            end;
+         end if;
+         if Desktop_Trust_Domains.Query_Authority_Ready then
+            declare
+               Snap : Desktop_Trust_Domains.DCA.Authority_Snapshot;
+               OK   : Boolean;
+            begin
+               Desktop_Trust_Domains.Take_Authority (Snap, OK);
+               if authorityModalOpen then
+                  authorityModalSnap := Snap;
+                  authorityModalOK := OK;
+                  scheduleRedrawRect (inflateRect (authorityModalCardRect, 8));
+               end if;
+            end;
+         end if;
+         if Desktop_Trust_Domains.Unlock_Owner_Ready then
+            declare
+               Outcome : Desktop_Trust_Domains.PIN_Unlock_Outcome;
+               Retries : Natural := 0;
+            begin
+               Desktop_Trust_Domains.Take_Unlock_Owner (Outcome, Retries);
+               applyGreeterUnlockResult (Outcome, Retries);
+            end;
+         end if;
+         if Desktop_Trust_Domains.Enter_Guest_Ready then
+            declare
+               guestOK : Boolean := False;
+            begin
+               Desktop_Trust_Domains.Take_Enter_Guest (guestOK);
+               greeterGuestPending := False;
+               if guestOK then
+                  focusTopVisibleSurface;
+                  debugPrint ("desktop: seat switched to Ephemeral Guest Zone" & LF);
+                  scheduleRedrawRect (primaryBounds);
+               else
+                  scheduleRedrawRect (inflateRect (greeterCardRect, 4));
+               end if;
+            end;
+         end if;
+         if Desktop_Trust_Domains.Begin_OS_Seal_Pair_Ready then
+            declare
+               Seed_Buf : String (1 .. 64) := [others => ' '];
+               Seed_Len : Natural := 0;
+               OK       : Boolean := False;
+            begin
+               Desktop_Trust_Domains.Take_Begin_OS_Seal_Pair (Seed_Buf, Seed_Len, OK);
+               osSealPairBeginPending := False;
+               if osSealPairOpen then
+                  wipeOSSealPairSecrets;
+                  if OK and then Seed_Len > 0 then
+                     declare
+                        Len      : constant Natural := Natural'Min (Seed_Len, osSealPairSeed'Length);
+                        Algo_Str : constant String :=
+                          (if osSealPairUseSHA1Pending then "SHA1" else "SHA256");
+                        URI      : constant String :=
+                          "otpauth://totp/CuBit:OS?secret="
+                          & Seed_Buf (1 .. Len)
+                          & "&issuer=CuBit&algorithm=" & Algo_Str
+                          & "&digits=6&period=30";
+                     begin
+                        osSealPairSeed (1 .. Len) := Seed_Buf (1 .. Len);
+                        osSealPairSeedLen := Len;
+                        Auth_QR.Encode (URI, osSealPairQR, osSealPairQROK);
+                     end;
+                  end if;
+                  scheduleRedrawRect (inflateRect (osSealPairCardRect, 8));
+               end if;
+               Seed_Buf := [others => ' '];
+               pragma Inspection_Point (Seed_Buf);
+            end;
+         end if;
+         if Desktop_Trust_Domains.Confirm_OS_Seal_Pair_Ready then
+            declare
+               OK : Boolean := False;
+            begin
+               Desktop_Trust_Domains.Take_Confirm_OS_Seal_Pair (OK);
+               osSealPairConfirmPending := False;
+               if osSealPairOpen then
+                  if OK then
+                     debugPrint ("desktop: OS Verification Seal paired" & LF);
+                  end if;
+                  wipeOSSealPairSecrets;
+                  osSealPairOpen := False;
+                  osSealPairHover := 0;
+                  osSealPairPressing := 0;
+                  settingsView.OS_Seal_Paired := Desktop_Trust_Domains.OS_Verify_Paired;
+                  settingsView.HWKey_Status :=
+                    Desktop_Settings.Line_Of
+                      (Desktop_Trust_Domains.HWKey_Status_Text, Desktop_Trust_Domains.HWKey_Detected);
+                  if settingsOpen then
+                     damageSettings;
+                  end if;
+                  scheduleRedrawRect (primaryBounds);
+               end if;
+            end;
+         end if;
+         if Desktop_Config_Sync.Has_Ready then
+            declare
+               Synced : Desktop_Config_Sync.Snapshot;
+               Ready  : Boolean := False;
+               Sync_Damage : Rect := (others => 0);
+               use type CuBit.Appearance.Preferences,
+                        Desktop_Settings.Input_Preferences,
+                        Desktop_Display_Scale_Settings.Preference;
+            begin
+               Desktop_Config_Sync.Take (Synced, Ready);
+               if Ready and then not settingsOpen then
+                  if Synced.Has_Appearance and then Synced.Appearance /= appearance then
+                     if themeRevision < Unsigned_64'Last then
+                        appearance := Synced.Appearance;
+                        Load_Theme;
+                        themeRevision := themeRevision + 1;
+                        dragBaseReady := False;
+                        scheduleRedraw;
+                        for S of store.Surfaces loop
+                           if S.used and then S.owner /= No_Process then
+                              queueConfigure (S.id, Unsigned_64 (S.w), Unsigned_64 (S.h));
+                           end if;
+                        end loop;
+                        debugPrint ("desktop: synced appearance " &
+                                    Desktop_Appearance_Settings.Encode (appearance) & LF);
+                     end if;
+                  end if;
+                  if Synced.Has_Input and then Synced.Input /= inputPrefs then
+                     inputPrefs := Synced.Input;
+                     mouseRemX := 0;
+                     mouseRemY := 0;
+                     touchpadRemX := 0;
+                     touchpadRemY := 0;
+                     keyRepeatSettings :=
+                       (Enabled       => inputPrefs.Key_Repeat_Enabled,
+                        Initial_Delay => KR.Delay_Ms (inputPrefs.Key_Repeat_Delay_Ms),
+                        Rate          => KR.Rate_Hz (inputPrefs.Key_Repeat_Rate_Hz));
+                     if not keyRepeatSettings.Enabled then
+                        KR.Cancel (keyRepeat);
+                     end if;
+                     debugPrint ("desktop: synced input settings" & LF);
+                  end if;
+                  if Synced.Has_Scale and then Synced.Scale /= displayScale
+                    and then backBufferReady and then desktopLayout.Count > 0
+                  then
+                     declare
+                        Candidate : DL.Layout := desktopLayout;
+                     begin
+                        for I in 1 .. Candidate.Count loop
+                           if not Synced.Scale.Auto then
+                              Candidate.Items (I).Geometry.Scale := Synced.Scale.Scale;
+                           else
+                              Candidate.Items (I).Geometry.Scale := (1, 1);
+                           end if;
+                        end loop;
+                        settingsView.Pending_Layout := Candidate;
+                        settingsView.Pending_Primary :=
+                          desktopLayout.Items (Natural (primaryOutput) + 1).Display;
+                        settingsView.Pending_Auto := Synced.Scale.Auto;
+                        Apply_Arrangement (Sync_Damage);
+                        if not isEmpty (Sync_Damage) then
+                           scheduleRedrawRect (Sync_Damage);
+                        end if;
+                     end;
+                  end if;
+               end if;
+            end;
+         end if;
+         if Desktop_Trust_Domains.Take_Update then
+            if settingsOpen then
+               settingsView.OS_Seal_Paired := Desktop_Trust_Domains.OS_Verify_Paired;
+               settingsView.HWKey_Status :=
+                 Desktop_Settings.Line_Of
+                   (Desktop_Trust_Domains.HWKey_Status_Text, Desktop_Trust_Domains.HWKey_Detected);
+               damageSettings;
+            end if;
+            if Desktop_Trust_Domains.Is_Locked
+              or else osSealPairOpen
+              or else Desktop_Agent_Consent.Prompt_Visible
+              or else Desktop_Gatekeeper.Is_Open (gatekeeperModal)
+              or else launchMenuOpen
+            then
+               scheduleRedrawRect (primaryBounds);
+            else
+               scheduleRedrawRect (taskbarRect);
+               for S of store.Surfaces loop
+                  if S.used and then Desktop_Trust_Domains.Is_Non_System (S.ownerDomain) then
+                     scheduleRedrawRect (surfaceRect (S));
+                  end if;
+               end loop;
+            end if;
          end if;
          phaseMark (Phase_Events);
          collectPresentations;
@@ -23273,24 +24292,31 @@ begin
          armOutputWatch;
          if Desktop_Launch_Refresh.Can_Take (launchMenuOpen) then
             declare
-               Fresh : Desktop_Launch.Menu;
-               Updated : Boolean;
-               Previous : constant Desktop_Launch.Menu := launchMenu;
-               Old_Pids : constant Launch_PID_Array := launchPids;
+               Fresh    : Desktop_Launch.Menu;
+               Updated  : Boolean;
+               New_Pids : Launch_PID_Array_Access := null;
             begin
                Desktop_Launch_Refresh.Take (launchMenuOpen, Fresh, Updated);
                if Updated then
-                  launchPids := [others => No_Process];
-                  for I in 1 .. Fresh.Count loop
-                     for J in 1 .. Previous.Count loop
-                        if Desktop_Launch.Program_Of (Fresh.Entries (I)) =
-                          Desktop_Launch.Program_Of (Previous.Entries (J))
-                        then launchPids (I) := Old_Pids (J); exit;
-                        end if;
+                  if Fresh.Count > 0 then
+                     New_Pids := new Launch_PID_Array'(1 .. Fresh.Count => No_Process);
+                     for I in 1 .. Fresh.Count loop
+                        for J in 1 .. launchMenu.Count loop
+                           if Desktop_Launch.Program_Of (Fresh.Entries (I)) =
+                             Desktop_Launch.Program_Of (launchMenu.Entries (J))
+                           then
+                              New_Pids (I) := launchPidOf (J);
+                              exit;
+                           end if;
+                        end loop;
                      end loop;
-                  end loop;
-                  launchMenu := Fresh;
+                  end if;
+                  Free_Launch_PIDs (launchPids);
+                  launchPids := New_Pids;
+                  Desktop_Launch.Replace (launchMenu, Fresh);
                   LM.Reset (launchMenuState);
+               else
+                  Desktop_Launch.Clear (Fresh);
                end if;
             end;
          end if;
@@ -23545,7 +24571,7 @@ begin
                null;
             elsif not framePending and then not cursorPresentPending and then
               nextInputDeadline = 0 and then statusDueMs = 0 and then ringlessReapDueMs = 0 and then
-              not CR.Busy (launchRequest) and then
+              not anyLaunchBusy and then
               Desktop_Clipboard.Next_Deadline (Unsigned_64'Last) = Unsigned_64'Last and then
               Unsigned_64 (Desktop_Agent_Consent.Next_Expiry_Ms) = Unsigned_64'Last and then
               Unsigned_64 (Desktop_Trust_Domains.Flash_Deadline) = 0 and then
@@ -23569,10 +24595,7 @@ begin
                --  The readiness page shows unconsumed work: no wait (and
                --  no ring armed, so no producer rings a Desktop awake).
                if not CuBit.Readiness.Any_Pending (deskReady) and then
-                 not Desktop_Procmgr_Worker.List_Ready and then
-                 not Desktop_Procmgr_Worker.Describe_Ready and then
-                 not Desktop_Procmgr_Worker.Launch_Ready and then
-                 not Desktop_Procmgr_Worker.Exit_Notice_Ready and then
+                 not anyWorkerReady and then
                  Rings.Quiet and then Inputs.Quiet and then Desktop_Frame_Ring.Quiet
                then
                   activity := waitForActivity (Unsigned_64'Last, running);
@@ -23595,9 +24618,13 @@ begin
                     (nextDueMs = 0 or else ringlessReapDueMs < nextDueMs)
                   then nextDueMs := ringlessReapDueMs; end if;
                   --  A launch's answer is waited for only so long.
-                  if CR.Busy (launchRequest) and then
-                    (nextDueMs = 0 or else Desktop_Launch_Request.Due (launchSubmittedMs) < nextDueMs)
-                  then nextDueMs := Desktop_Launch_Request.Due (launchSubmittedMs); end if;
+                  declare
+                     launchDue : constant Unsigned_64 := earliestLaunchDue;
+                  begin
+                     if launchDue /= 0 and then (nextDueMs = 0 or else launchDue < nextDueMs) then
+                        nextDueMs := launchDue;
+                     end if;
+                  end;
                   --  The memory bar, the open panel's scan refresh and a
                   --  join's address wait (refreshNetwork).
                   if trayDueMs /= 0 and then
@@ -23702,10 +24729,7 @@ begin
                   end if;
                   if mayWait and then nextDueMs /= 0 and then
                     not CuBit.Readiness.Any_Pending (deskReady) and then
-                    not Desktop_Procmgr_Worker.List_Ready and then
-                    not Desktop_Procmgr_Worker.Describe_Ready and then
-                    not Desktop_Procmgr_Worker.Launch_Ready and then
-                    not Desktop_Procmgr_Worker.Exit_Notice_Ready and then
+                    not anyWorkerReady and then
                     Rings.Quiet and then Inputs.Quiet and then Desktop_Frame_Ring.Quiet
                   then
                      activity := waitForActivity (nextDueMs, running);
@@ -23734,6 +24758,7 @@ begin
          end if;
       end;
    end loop;
+   end;
 
    if fbBpp = 32 then
       declare
@@ -23747,7 +24772,14 @@ begin
    end if;
 
    Desktop_Pointer_Plane.Stop;
+   Desktop_Trust_Domains.Stop_Worker;
+   Desktop_Launch_Refresh.Stop;
+   Desktop_Power_Refresh.Stop;
+   Desktop_Network_Refresh.Stop;
+   Desktop_Snapshots.Stop;
+   Desktop_Config_Sync.Stop;
    Desktop_Procmgr_Worker.Stop;
+   Desktop_Async_Worker.Stop;
    Desktop_Logs.Write ("desktop: stopped; display released, exiting 0" & LF);
    Desktop_Log_IO.Flush;
    if syscall (SYSCALL_EXIT, 0) = Unsigned_64'Last then

@@ -1,4 +1,5 @@
 pragma Ada_2022;
+with CuBit.Atomics;
 with CuBit.Benchmark_Clock;
 with CuBit.Monotonic;
 with CuBit.Waits;
@@ -27,32 +28,35 @@ package body Wake_Latency is
       Seen : Unsigned_32 := 0;
       Now  : Unsigned_64;
    begin
-      Ready := 1;
+      CuBit.Atomics.Store_32 (Ready'Address, 1, CuBit.Atomics.Release);
       Futex_Wake (Ready'Access);
       for R in Round_Index loop
-         while Unsigned_32 (Go) = Seen loop
+         while CuBit.Atomics.Load_32 (Go'Address, CuBit.Atomics.Acquire) = Seen loop
             Waiter_Wait (Go'Access, Seen);
          end loop;
          Now := TSC;
          Cycles (R) := Now - Sent;
-         Seen := Unsigned_32 (Go);
-         Ack := Word (Seen);
+         Seen := CuBit.Atomics.Load_32 (Go'Address, CuBit.Atomics.Acquire);
+         CuBit.Atomics.Store_32 (Ack'Address, Seen, CuBit.Atomics.Release);
          Futex_Wake (Ack'Access);
       end loop;
       CuBit.Process_Calls.Exit_Thread;
    end Waiter;
 
    procedure Drive is
+      Seen_Ack : Unsigned_32;
    begin
       for R in Round_Index loop
          --  Let the waiter block before each wake.
          CuBit.Waits.Sleep_Until
            (CuBit.Waits.Microseconds (CuBit.Monotonic.Microseconds + 200));
          Sent := TSC;
-         Go := Word (R);
+         CuBit.Atomics.Store_32 (Go'Address, Unsigned_32 (R), CuBit.Atomics.Release);
          Futex_Wake (Go'Access);
-         while Unsigned_32 (Ack) /= Unsigned_32 (R) loop
-            Futex_Wait (Ack'Access, Unsigned_32 (Ack));
+         loop
+            Seen_Ack := CuBit.Atomics.Load_32 (Ack'Address, CuBit.Atomics.Acquire);
+            exit when Seen_Ack = Unsigned_32 (R);
+            Futex_Wait (Ack'Access, Seen_Ack);
          end loop;
       end loop;
    end Drive;

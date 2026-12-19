@@ -1782,7 +1782,7 @@ procedure Main is
                   B.Add_Label (Modal_Tree,
                                (if Z.FS_Summary_Len > 0 then Z.FS_Summary (1 .. Z.FS_Summary_Len)
                                 else "Standard zone ceiling"), B.Code_Text, Fill => True);
-                  B.Add_Label (Modal_Tree, "Aliases: @zone=" & Root_Str & "  @system=boot volume",
+                  B.Add_Label (Modal_Tree, "Aliases: @home=" & Root_Str & "  @system=boot volume",
                                B.Code_Text, Fill => True);
                   B.Add_Label (Modal_Tree,
                                (if Policy_Len > 0 then Policy_Text (1 .. Policy_Len) else "Policy: Default")

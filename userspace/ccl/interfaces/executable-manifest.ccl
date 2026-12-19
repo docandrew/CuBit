@@ -10,7 +10,7 @@
 # - Standard: ordinary user-session service
 # - Admin_Control: delegatable admin control (policy-gated Owner/Admin zones)
 # - TCB_Hardware: irreducible TCB / hardware driver role (System only)
-(type Role_Tier (enum Standard Admin_Control TCB_Hardware))
+(type Role_Tier (enum Standard Admin_Control TCB_Hardware Interface))
 (type Service_Request (record (service String) (binding String) (access Access Access.Read_Write)
   (tier Role_Tier Role_Tier.Standard)))
 (type Notification_Request (record (notification String) (access Notify_Access) (binding String)
@@ -146,14 +146,42 @@
 #   the launching Zone (no LAN, no inbound listen, no admin/secrets/debug,
 #   storage narrowed to <parent>/.apps/<slug> + <parent>/Downloads).
 # - Shielded_Offline: same as Shielded_Web, plus completely offline.
+# On-demand capability component interface offers (COMP-001.1,
+# docs/on-demand-components.md): how this binary is activated when another
+# component binds one of its exported CCL interfaces, its 4-tier purity class,
+# and its bounded RAM/client ceilings.
+(type Activation_Mode (variant (Eager) (On_Demand Integer) (Per_Caller)))
+(type Purity_Class (enum Pure_Worker Domain_Local Read_Only_Feed Parameterized_Proxy))
+(type Interface_Offer (record
+  (interface String)
+  (activation Activation_Mode)
+  (purity Purity_Class)
+  (ram_ceiling_mb Integer 32)
+  (max_clients Integer 8)))
+# Tier 1 Pure Typed Model Function offer (COMP-001.6 / docs/typed-models-and-agents.md):
+# compiles onto the exact same .cubit.interfaces wire table with Purity_Class.Pure_Worker
+# unconditionally enforced and zero side-effecting capabilities permitted.
+(type Model_Function_Offer (record
+  (signature String)
+  (activation Activation_Mode)
+  (ram_ceiling_mb Integer 32)
+  (max_clients Integer 1)))
 (type Zone_Isolation (enum None Shielded_Web Shielded_Offline))
-(type App_Presentation (record (name String) (isolation Zone_Isolation Zone_Isolation.None)))
-(type App_Declaration (variant (Undeclared) (Declared App_Presentation)))
+(type App_Presentation (record
+  (name String)
+  (isolation Zone_Isolation Zone_Isolation.None)
+  (provides (List Interface_Offer) [])))
+(type App_Declaration (variant
+  (Undeclared)
+  (Declared App_Presentation)
+  (Headless (List Interface_Offer))
+  (Model_Function (List Model_Function_Offer))))
 (type Executable_Manifest (record
   (identity String) (version String)
   (requests (List Request) []) (scopes (List Scope) [])
   (optional (List String) []) (handles Handle_Limit Handle_Limit.Standard_Limit)
-  (channels (List Channel_Offer) []) (app App_Declaration App_Declaration.Undeclared)
+  (channels (List Channel_Offer) [])
+  (app App_Declaration App_Declaration.Undeclared)
   (drives (List Device_Match) [])
   (may_launch (List Launch) [])
   (parameters Parameter_Signature Parameter_Signature.None)

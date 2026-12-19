@@ -63,6 +63,14 @@ is
    function Remaining_V (S : VStack) return Box is
      ((X => S.Origin_X, Y => S.Cursor_Y, W => S.Width, H => S.Bottom_Y - S.Cursor_Y));
 
+   function Fill_V (S : VStack) return Box is
+      Avail   : constant Layout_Coord := S.Bottom_Y - S.Cursor_Y;
+      Gap_Use : constant Layout_Coord := (if S.Count > 0 then Natural'Min (S.Gap, Avail) else 0);
+      Start_Y : constant Layout_Coord := S.Cursor_Y + Gap_Use;
+   begin
+      return (X => S.Origin_X, Y => Start_Y, W => S.Width, H => S.Bottom_Y - Start_Y);
+   end Fill_V;
+
    function Make_HStack (Bounds : Box; Gap : Layout_Coord := 6) return HStack is
      ((Left_X    => Bounds.X,
        Right_X   => Bounds.X + Bounds.W,
@@ -108,6 +116,16 @@ is
 
    function Remaining_H (S : HStack) return Box is
      ((X => S.Left_X, Y => S.Origin_Y, W => S.Right_X - S.Left_X, H => S.Height));
+
+   function Fill_H (S : HStack) return Box is
+      Avail_L : constant Layout_Coord := S.Right_X - S.Left_X;
+      Gap_L   : constant Layout_Coord := (if S.Has_Left then Natural'Min (S.Gap, Avail_L) else 0);
+      Start_X : constant Layout_Coord := S.Left_X + Gap_L;
+      Avail_R : constant Layout_Coord := S.Right_X - Start_X;
+      Gap_R   : constant Layout_Coord := (if S.Has_Right then Natural'Min (S.Gap, Avail_R) else 0);
+   begin
+      return (X => Start_X, Y => S.Origin_Y, W => Avail_R - Gap_R, H => S.Height);
+   end Fill_H;
 
    procedure Split_Form_Row
      (Row         : Box;

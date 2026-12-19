@@ -3,6 +3,7 @@ with CuBit.Handles.Memory_Objects;
 with Memory_Object_ABI;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Desktop_Messages;
+with CuBit.Log;
 with UI_Desktop_Service;
 package body Client_Frame_Buffer is
    package P renames Client_Frame_State;
@@ -188,7 +189,7 @@ package body Client_Frame_Buffer is
       --  subsequent frame runs zero-syscall through the surface ring.
       if B.Registered_Surface /= Surface then
          Present (B, Surface, Epoch, Area, Accepted, Input_After);
-         if Accepted then
+         if Accepted or else B.Policy.Mode = P.Held then
             Request_Retirement (B, Ring);
          end if;
          return;
@@ -230,6 +231,10 @@ package body Client_Frame_Buffer is
             P.Borrow (B.Policy, P.Identity (Answer.Epoch), P.Identity (Answer.Ticket));
             Request_Retirement (B, Ring);
          elsif Answer.Status = DP.Success then
+            CuBit.Log.Warning
+              ("ui-frames: quarantined on Publish epoch/mode mismatch (got="
+               & Unsigned_64'Image (Answer.Epoch)
+               & " want=" & Unsigned_64'Image (B.Publish_Epoch) & ")");
             P.Quarantine (B.Policy);
          else
             B.Registered_Surface := 0;
@@ -244,9 +249,13 @@ package body Client_Frame_Buffer is
             then
                P.Retire (B.Policy, P.Identity (Answer.Epoch), P.Identity (Answer.Ticket), True);
             else
+               CuBit.Log.Warning ("ui-frames: quarantined on Await_Retirement mismatch");
                P.Quarantine (B.Policy);
             end if;
          elsif Answer.Status in DP.Bad_Object | DP.Denied | DP.Invalid_Request then
+            CuBit.Log.Warning
+              ("ui-frames: quarantined on Await_Retirement status="
+               & DP.Status_Code'Image (Answer.Status));
             P.Quarantine (B.Policy);
          end if;
       end if;
@@ -273,10 +282,17 @@ package body Client_Frame_Buffer is
       if Retired then
          CuBit.Memory_Loans.Close (B.Loan);
          Released := True;
+         P.Release (B.Policy, True, True);
       else
          Released := False;
+         --  A Writable (already retired) buffer whose peer handle is still
+         --  draining asynchronously in Desktop's loan retirement path must
+         --  not be permanently quarantined into Uncertain: keep it Writable
+         --  so resize retries Release cleanly on the next wakeup.
+         if B.Policy.Mode /= P.Writable then
+            P.Release (B.Policy, False, False);
+         end if;
       end if;
-      P.Release (B.Policy, Retired, Released);
       if Released then
          B.Bytes := 0;
          B.Registered_Surface := 0;

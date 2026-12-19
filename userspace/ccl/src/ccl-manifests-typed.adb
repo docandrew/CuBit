@@ -1,4 +1,7 @@
+with Ada.Unchecked_Deallocation;
 with CuBit.Channel_Limits;
+with CuBit.Interface_Declarations;
+with CuBit.Launch_Authority;
 with CCL.Evaluation;
 with CCL.Catalog;
 with CCL.Host_Values;
@@ -147,6 +150,9 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
       Value : CCL.Language.Object_Interpretation_Result;
       Object : Views.Snapshot;
       Failed : Boolean := False;
+      Launch_Data : Launch_Section_Access := null;
+      procedure Free_Launch is new Ada.Unchecked_Deallocation
+        (CuBit.Launch_Authority.Table_Bytes, Launch_Section_Access);
 
       --  The entry being read, for messages: "requests entry 2".
       Where : String (1 .. 32) := [others => ' '];
@@ -341,19 +347,63 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
          Number_Value : Integer_64;
       begin
          if Kind = "Service" then
-               Item.Kind := Service_Request;
-               Catalogued (Text (Named (Body_Cursor, "service")), Service_Request, Item,
-                           Rights_Of (Alt (Named (Body_Cursor, "access"))));
-               declare
-                  Decl_Tier : constant String := Alt (Named (Body_Cursor, "tier"));
-                  M_Tier    : constant Role_Tier :=
-                    (if Decl_Tier = "TCB_Hardware" then TCB_Hardware
-                     elsif Decl_Tier = "Admin_Control" then Admin_Control
-                     else Standard_Role);
-               begin
-                  Item.Tier := Role_Tier'Max (Item.Tier, M_Tier);
-               end;
-               Binding (Named (Body_Cursor, "binding"), Item);
+               if Alt (Named (Body_Cursor, "tier")) = "Interface" then
+                  declare
+                     package ID renames CuBit.Interface_Declarations;
+                     Contract   : constant String := Text (Named (Body_Cursor, "service"));
+                     Parsed     : ID.Interface_Name;
+                     Need_Total : Natural := 0;
+                  begin
+                     if Contract'Length not in 1 .. ID.Maximum_Name_Bytes then
+                        Fail (Invalid_Interface_Request,
+                              "interface """ & Contract & """ is not 1 to 64 characters");
+                        return;
+                     end if;
+                     Parsed := ID.From_String (Contract);
+                     if not ID.Valid_Interface_Name (Parsed) then
+                        Fail (Invalid_Interface_Request,
+                              "interface """ & Contract & """ contains invalid characters",
+                              "use 1 to 64 letters, digits, '.', '-', '_' or '@'");
+                        return;
+                     end if;
+                     for Existing of Decl.Requests (1 .. Decl.Count) loop
+                        if Existing.Kind = Interface_Request then
+                           Need_Total := Need_Total + 1;
+                           if Existing.Interface_Contract.Data
+                             (1 .. Existing.Interface_Contract.Length) = Contract
+                           then
+                              Fail (Invalid_Interface_Request,
+                                    "interface """ & Contract & """ is requested twice");
+                              return;
+                           end if;
+                        end if;
+                     end loop;
+                     if Need_Total >= ID.Maximum_Needs then
+                        Fail (Invalid_Interface_Request,
+                              "at most" & Natural'Image (ID.Maximum_Needs) &
+                              " interface requests may be declared");
+                        return;
+                     end if;
+                     Item.Kind := Interface_Request;
+                     Item.Rights := Rights_Of (Alt (Named (Body_Cursor, "access")));
+                     Set_Text (Item.Interface_Contract, Contract);
+                     Binding (Named (Body_Cursor, "binding"), Item);
+                  end;
+               else
+                  Item.Kind := Service_Request;
+                  Catalogued (Text (Named (Body_Cursor, "service")), Service_Request, Item,
+                              Rights_Of (Alt (Named (Body_Cursor, "access"))));
+                  declare
+                     Decl_Tier : constant String := Alt (Named (Body_Cursor, "tier"));
+                     M_Tier    : constant Role_Tier :=
+                       (if Decl_Tier = "TCB_Hardware" then TCB_Hardware
+                        elsif Decl_Tier = "Admin_Control" then Admin_Control
+                        else Standard_Role);
+                  begin
+                     Item.Tier := Role_Tier'Max (Item.Tier, M_Tier);
+                  end;
+                  Binding (Named (Body_Cursor, "binding"), Item);
+               end if;
          elsif Kind = "Notification" then
                Item.Kind := Notification_Request;
                Catalogued (Text (Named (Body_Cursor, "notification")), Notification_Request, Item,
@@ -784,6 +834,187 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
             end;
          end loop;
 
+         Decl.Interfaces := (others => <>);
+         declare
+            package ID renames CuBit.Interface_Declarations;
+            App_Cur      : constant Views.Cursor := Named (Root, "app");
+            App_Alt      : constant String := Alt (App_Cur);
+            Is_Model_Fn  : constant Boolean := App_Alt = "Model_Function";
+            Has_Provides : constant Boolean :=
+              App_Alt = "Declared" or else App_Alt = "Headless" or else Is_Model_Fn;
+            Provides     : constant Views.Cursor :=
+              (if App_Alt = "Declared"
+               then Named (Views.Payload (Object, App_Cur), "provides")
+               elsif App_Alt = "Headless" or else Is_Model_Fn
+               then Views.Payload (Object, App_Cur)
+               else App_Cur);
+         begin
+            if Is_Model_Fn then
+               if Views.Length (Object, Provides) = 0 then
+                  Fail (Invalid_Interface_Offer,
+                        "App_Declaration.Model_Function must declare at least one Model_Function_Offer");
+                  return;
+               end if;
+               if Views.Length (Object, Named (Root, "scopes")) > 0 then
+                  Fail (Invalid_Interface_Offer,
+                        "Tier 1 Model_Function cannot declare filesystem, config, or TLS scopes");
+                  return;
+               end if;
+               if Views.Length (Object, Named (Root, "may_launch")) > 0 then
+                  Fail (Invalid_Interface_Offer,
+                        "Tier 1 Model_Function cannot declare may_launch authority");
+                  return;
+               end if;
+               for Req_Idx in 1 .. Decl.Count loop
+                  if Decl.Requests (Req_Idx).Kind /= Service_Request
+                    or else Decl.Requests (Req_Idx).Client not in Process_Manager | Logstore
+                  then
+                     Fail (Invalid_Interface_Offer,
+                           "Tier 1 Model_Function may only request logstore or process-manager",
+                           "remove side-effecting service/network/device request """ &
+                           Decl.Requests (Req_Idx).Name.Data (1 .. Decl.Requests (Req_Idx).Name.Length) & """");
+                     return;
+                  end if;
+               end loop;
+            end if;
+
+            for Index in 1 .. (if Has_Provides then Views.Length (Object, Provides) else 0) loop
+               Locate (Entry_Text ("provides", Index));
+               declare
+                  Offer_Cur : constant Views.Cursor := Views.Element (Object, Provides, Index);
+                  Contract  : constant String :=
+                    Text (Named (Offer_Cur, (if Is_Model_Fn then "signature" else "interface")));
+                  Act_Cur   : constant Views.Cursor := Named (Offer_Cur, "activation");
+                  Act_Alt   : constant String := Alt (Act_Cur);
+                  Pur_Alt   : constant String :=
+                    (if Is_Model_Fn then "Pure_Worker" else Alt (Named (Offer_Cur, "purity")));
+                  RAM_Val   : constant Integer_64 := Number (Named (Offer_Cur, "ram_ceiling_mb"));
+                  Cli_Val   : constant Integer_64 := Number (Named (Offer_Cur, "max_clients"));
+                  Item      : ID.Offer := (others => <>);
+               begin
+                  if Contract'Length not in 1 .. ID.Maximum_Name_Bytes then
+                     Fail (Invalid_Interface_Offer,
+                           "interface """ & Contract & """ is not 1 to 64 characters");
+                     return;
+                  end if;
+                  Item.Contract := ID.From_String (Contract);
+                  if not ID.Valid_Interface_Name (Item.Contract) then
+                     Fail (Invalid_Interface_Offer,
+                           "interface """ & Contract & """ contains invalid characters",
+                           "use 1 to 64 letters, digits, '.', '-', '_' or '@'");
+                     return;
+                  end if;
+
+                  if Act_Alt = "Eager" then
+                     if Is_Model_Fn then
+                        Fail (Invalid_Interface_Offer,
+                              "Tier 1 Model_Function """ & Contract &
+                              """ must use On_Demand or Per_Caller activation (never Eager)");
+                        return;
+                     end if;
+                     Item.Activation := ID.Eager;
+                     Item.Idle_Seconds := 0;
+                  elsif Act_Alt = "On_Demand" then
+                     declare
+                        Idle_Val : constant Integer_64 := Number (Views.Payload (Object, Act_Cur));
+                     begin
+                        if not In_Range (Idle_Val, 1, ID.Maximum_Idle_Seconds) then
+                           Fail (Invalid_Interface_Offer,
+                                 "On_Demand idle_s" & Integer_64'Image (Idle_Val) &
+                                 " is not 1 to" & Natural'Image (ID.Maximum_Idle_Seconds));
+                           return;
+                        end if;
+                        Item.Activation := ID.On_Demand;
+                        Item.Idle_Seconds := ID.Idle_Seconds_Count (Idle_Val);
+                     end;
+                  elsif Act_Alt = "Per_Caller" then
+                     Item.Activation := ID.Per_Caller;
+                     Item.Idle_Seconds := 0;
+                  else
+                     Fail (Invalid_Interface_Offer, "unknown activation mode """ & Act_Alt & """");
+                     return;
+                  end if;
+
+                  if Pur_Alt = "Pure_Worker" then
+                     Item.Purity := ID.Pure_Worker;
+                  elsif Pur_Alt = "Domain_Local" then
+                     Item.Purity := ID.Domain_Local;
+                  elsif Pur_Alt = "Read_Only_Feed" then
+                     Item.Purity := ID.Read_Only_Feed;
+                  elsif Pur_Alt = "Parameterized_Proxy" then
+                     Item.Purity := ID.Parameterized_Proxy;
+                  else
+                     Fail (Invalid_Interface_Offer, "unknown purity class """ & Pur_Alt & """");
+                     return;
+                  end if;
+
+                  if not In_Range (RAM_Val, 1, ID.Maximum_RAM_Ceiling_MB) then
+                     Fail (Invalid_Interface_Offer,
+                           "ram_ceiling_mb" & Integer_64'Image (RAM_Val) &
+                           " is not 1 to" & Natural'Image (ID.Maximum_RAM_Ceiling_MB));
+                     return;
+                  end if;
+                  if not In_Range (Cli_Val, 1, ID.Maximum_Clients) then
+                     Fail (Invalid_Interface_Offer,
+                           "max_clients" & Integer_64'Image (Cli_Val) &
+                           " is not 1 to" & Natural'Image (ID.Maximum_Clients));
+                     return;
+                  end if;
+                  Item.RAM_Ceiling_MB := ID.RAM_Ceiling_Count (RAM_Val);
+                  Item.Max_Clients    := ID.Client_Limit_Count (Cli_Val);
+                  if not ID.Consistent_Offer (Item) then
+                     Fail (Invalid_Interface_Offer,
+                           "Per_Caller interface """ & Contract & """ must declare max_clients => 1");
+                     return;
+                  end if;
+
+                  for Prev in 1 .. Decl.Interfaces.Offer_Total loop
+                     if ID."=" (Decl.Interfaces.Offers (Prev).Contract, Item.Contract) then
+                        Fail (Invalid_Interface_Offer,
+                              "interface """ & Contract & """ is offered twice");
+                        return;
+                     end if;
+                  end loop;
+                  if Decl.Interfaces.Offer_Total = ID.Maximum_Offers then
+                     Fail (Invalid_Interface_Offer,
+                           "at most" & Natural'Image (ID.Maximum_Offers) &
+                           " interfaces may be offered");
+                     return;
+                  end if;
+                  Decl.Interfaces.Offer_Total := Decl.Interfaces.Offer_Total + 1;
+                  Decl.Interfaces.Offers (Decl.Interfaces.Offer_Total) := Item;
+               end;
+            end loop;
+
+            --  Populate interface needs with their resolved optionality and
+            --  reject direct self-dependencies (offering and requesting the same contract).
+            for Req_Idx in 1 .. Decl.Count loop
+               if Decl.Requests (Req_Idx).Kind = Interface_Request then
+                  declare
+                     Req : Request renames Decl.Requests (Req_Idx);
+                     C   : constant ID.Interface_Name :=
+                       ID.From_String (Req.Interface_Contract.Data (1 .. Req.Interface_Contract.Length));
+                     B   : constant ID.Interface_Name :=
+                       ID.From_String (Req.Name.Data (1 .. Req.Name.Length));
+                  begin
+                     for Off in 1 .. Decl.Interfaces.Offer_Total loop
+                        if ID."=" (Decl.Interfaces.Offers (Off).Contract, C) then
+                           Fail (Invalid_Interface_Request,
+                                 "manifest both provides and requests interface """ &
+                                 Req.Interface_Contract.Data (1 .. Req.Interface_Contract.Length) & """");
+                           return;
+                        end if;
+                     end loop;
+                     Decl.Interfaces.Need_Total := Decl.Interfaces.Need_Total + 1;
+                     Decl.Interfaces.Needs (Decl.Interfaces.Need_Total) :=
+                       (Contract => C,
+                        Binding  => B,
+                        Optional => Req.Requirement = ST.Optional);
+                  end;
+               end if;
+            end loop;
+         end;
+
       end Add_Startup;
 
       procedure Add_Scope (At_Cursor : Views.Cursor) is
@@ -1052,34 +1283,88 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
          end loop;
       end Add_Connectors;
 
-      --  A program this executable may start: its exact name, as the
-      --  launch table (CuBit.Launch_Authority) holds it.
-      procedure Add_Launch (At_Cursor : Views.Cursor) is
-         Program : constant String := Text (Named (At_Cursor, "program"));
-         Name : Metadata_Text;
+      --  The programs this executable may start: exact names, encoded
+      --  directly into a dynamically sized CuBit.Launch_Authority table
+      --  with no fixed program-count or byte-size ceiling.
+      procedure Encode_Launches (Launches : Views.Cursor) is
+         package LA renames CuBit.Launch_Authority;
+         Total : constant Natural := Views.Length (Object, Launches);
+         Total_Bytes : Natural := LA.Header_Bytes;
+         Pos : Positive := 1;
+
+         procedure Put_U16 (Value : Unsigned_16) is
+         begin
+            Launch_Data (Pos) := Unsigned_8 (Value and 16#FF#);
+            Launch_Data (Pos + 1) := Unsigned_8 (Shift_Right (Value, 8) and 16#FF#);
+            Pos := Pos + 2;
+         end Put_U16;
+
+         procedure Put_U32 (Value : Unsigned_32) is
+         begin
+            Launch_Data (Pos) := Unsigned_8 (Value and 16#FF#);
+            Launch_Data (Pos + 1) := Unsigned_8 (Shift_Right (Value, 8) and 16#FF#);
+            Launch_Data (Pos + 2) := Unsigned_8 (Shift_Right (Value, 16) and 16#FF#);
+            Launch_Data (Pos + 3) := Unsigned_8 (Shift_Right (Value, 24) and 16#FF#);
+            Pos := Pos + 4;
+         end Put_U32;
       begin
-         if Views.Length (Object, Named (At_Cursor, "invoked_as")) > 0 then
-            Fail (Invalid_Launch, "invoked_as aliases need the next launch table version",
-                  "name the program as procmgr launches it, without aliases");
+         if Total = 0 then
             return;
          end if;
-         if Program'Length not in 1 .. MAX_NAME_TEXT or else
-           (for some C of Program => C not in '!' .. '~')
-         then
-            Fail (Invalid_Launch, "program """ & Program & """ is not 1 to 64 printable characters without spaces");
+         if Total > LA.Name_Count'Last then
+            Locate ("may_launch");
+            Fail (Invalid_Launch,
+                  "at most" & Natural'Image (LA.Name_Count'Last) & " programs fit the u16 header");
             return;
          end if;
-         Set_Text (Name, Program);
-         for Existing of Decl.Launches (1 .. Decl.Launch_Count) loop
-            if Existing = Name then Fail (Invalid_Launch, "program """ & Program & """ is listed twice"); return; end if;
+         for Index in 1 .. Total loop
+            Locate (Entry_Text ("may_launch", Index));
+            declare
+               At_Cursor : constant Views.Cursor := Views.Element (Object, Launches, Index);
+               Program : constant String := Text (Named (At_Cursor, "program"));
+            begin
+               if Views.Length (Object, Named (At_Cursor, "invoked_as")) > 0 then
+                  Fail (Invalid_Launch, "invoked_as aliases need the next launch table version",
+                        "name the program as procmgr launches it, without aliases");
+                  return;
+               end if;
+               if Program'Length not in 1 .. MAX_NAME_TEXT or else
+                 (for some C of Program => C not in '!' .. '~')
+               then
+                  Fail (Invalid_Launch, "program """ & Program & """ is not 1 to 64 printable characters without spaces");
+                  return;
+               end if;
+               for Prior in 1 .. Index - 1 loop
+                  if Text (Named (Views.Element (Object, Launches, Prior), "program")) = Program then
+                     Fail (Invalid_Launch, "program """ & Program & """ is listed twice");
+                     return;
+                  end if;
+               end loop;
+               Total_Bytes := Total_Bytes + 1 + Program'Length;
+            end;
          end loop;
-         if Decl.Launch_Count = MAX_LAUNCHES then
-            Fail (Invalid_Launch, "at most" & Natural'Image (MAX_LAUNCHES) & " programs may be listed");
-            return;
+         Launch_Data := new LA.Table_Bytes (1 .. Total_Bytes);
+         Put_U32 (LA.Magic);
+         Put_U16 (Unsigned_16 (LA.Table_Version));
+         Put_U16 (Unsigned_16 (Total));
+         for Index in 1 .. Total loop
+            declare
+               Program : constant String := Text (Named (Views.Element (Object, Launches, Index), "program"));
+            begin
+               Launch_Data (Pos) := Unsigned_8 (Program'Length);
+               Pos := Pos + 1;
+               for C of Program loop
+                  Launch_Data (Pos) := Character'Pos (C);
+                  Pos := Pos + 1;
+               end loop;
+            end;
+         end loop;
+         if not LA.Valid (Launch_Data.all) then
+            Free_Launch (Launch_Data);
+            Locate ("may_launch");
+            Fail (Invalid_Launch, "encoded launch table failed validation");
          end if;
-         Decl.Launch_Count := Decl.Launch_Count + 1;
-         Decl.Launches (Decl.Launch_Count) := Name;
-      end Add_Launch;
+      end Encode_Launches;
 
       --  A ported tool's argv parameters and the argv they render into
       --  (CuBit.Program_Descriptions). Every parameter must be rendered by
@@ -1663,15 +1948,9 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
             Add_Startup (Root);
          end if;
          Decl.Explicit_No_Requests := False;
-         declare
-            Launches : constant Views.Cursor := Named (Root, "may_launch");
-         begin
-            for Index in 1 .. Views.Length (Object, Launches) loop
-               exit when Failed;
-               Locate (Entry_Text ("may_launch", Index));
-               Add_Launch (Views.Element (Object, Launches, Index));
-            end loop;
-         end;
+         if not Failed then
+            Encode_Launches (Named (Root, "may_launch"));
+         end if;
          if not Failed then
             declare
                --  (Argv.Mapped (Argv_Mapping parameters => [...] pieces => [...])),
@@ -1694,7 +1973,10 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
             Add_Typed_Result (Named (Root, "result"));
          end if;
       end;
-      if Failed then return; end if;
+      if Failed then
+         Free_Launch (Launch_Data);
+         return;
+      end if;
       declare
          --  Encoding starts the result afresh; the signatures are kept apart.
          Root_Name : constant Binding_Name := Result.Parameter_Root;
@@ -1704,12 +1986,15 @@ package body CCL.Manifests.Typed with SPARK_Mode => On is
       begin
          Encoding.Encode (Decl, 0, Result);
          if Result.Success then
+            Result.Launch := Launch_Data;
             Result.Parameter_Root := Root_Name;
             Result.Parameter_Signature (1 .. Signature'Length) := Signature;
             Result.Parameter_Signature_Length := Signature'Length;
             Result.Result_Root := Res_Root_Name;
             Result.Result_Signature (1 .. Res_Signature'Length) := Res_Signature;
             Result.Result_Signature_Length := Res_Signature'Length;
+         else
+            Free_Launch (Launch_Data);
          end if;
       end;
    end Compile_Checked;

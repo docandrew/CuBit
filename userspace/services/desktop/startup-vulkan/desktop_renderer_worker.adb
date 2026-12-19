@@ -1,9 +1,13 @@
 pragma Ada_2022;
 with System;
 with Interfaces.C;
+with CuBit.Futex_Locks;
+with CuBit.Handles.Notifications;
+with CuBit.Messages;
 package body Desktop_Renderer_Worker with SPARK_Mode => Off is
    use Interfaces;
    use type Interfaces.C.int;
+   package N renames CuBit.Handles.Notifications;
 
    --  Mesa compiles shaders on this thread: give it the main thread's stack
    --  (desktop.gpr links with stack-size=16777216), not libc's default.
@@ -33,25 +37,45 @@ package body Desktop_Renderer_Worker with SPARK_Mode => Off is
      Compositor_Backend_Selection.CPU_Composition;
    In_Width, In_Height : Unsigned_64 := 0;
    In_Epoch : Compositor_Pool.ID := 0;
-   --  Written by the worker before Done; read by the main thread after it.
-   Out_Evidence : Compositor_Backend_Selection.Readiness := (others => False)
-     with Volatile;
-   Out_Diagnostic : Desktop_Renderer_Startup.Pipeline_Diagnostic := (others => <>)
-     with Volatile;
-   Done : Unsigned_8 := 0 with Atomic, Volatile;
+   Main_Waker : N.Waker := N.No_Waker;
+
+   --  Guarded by Result_Lock; no logging or secondary-stack use inside Worker.
+   Result_Lock : CuBit.Futex_Locks.Mutex;
+   Out_Evidence : Compositor_Backend_Selection.Readiness := (others => False);
+   Out_Diagnostic : Desktop_Renderer_Startup.Pipeline_Diagnostic := (others => <>);
+   Done : Unsigned_8 := 0;
+
+   procedure Wake_Main is
+      Ignored : Unsigned_64;
+      pragma Unreferenced (Ignored);
+   begin
+      if N.Valid (Main_Waker) then
+         Ignored := N.Wake (Main_Waker);
+      end if;
+   end Wake_Main;
 
    function Worker (Argument : System.Address) return System.Address
      with Convention => C;
    function Worker (Argument : System.Address) return System.Address is
       pragma Unreferenced (Argument);
-      Evidence : Compositor_Backend_Selection.Readiness;
-      Diagnostic : Desktop_Renderer_Startup.Pipeline_Diagnostic;
+      Evidence : Compositor_Backend_Selection.Readiness := (others => False);
+      Diagnostic : Desktop_Renderer_Startup.Pipeline_Diagnostic := (others => <>);
    begin
-      Desktop_Renderer_Startup.Run
-        (In_Configuration, In_Policy, In_Width, In_Height, In_Epoch, Evidence, Diagnostic);
+      begin
+         Desktop_Renderer_Startup.Run
+           (In_Configuration, In_Policy, In_Width, In_Height, In_Epoch, Evidence, Diagnostic);
+      exception
+         when others =>
+            Evidence := (others => False);
+            Diagnostic := (Stage => 0, Index => 0, Result => -1, Valid => True);
+            CuBit.Messages.debugPrint ("desktop: renderer worker exception" & ASCII.LF);
+      end;
+      CuBit.Futex_Locks.Lock (Result_Lock);
       Out_Evidence := Evidence;
       Out_Diagnostic := Diagnostic;
       Done := 1;
+      CuBit.Futex_Locks.Unlock (Result_Lock);
+      Wake_Main;
       return System.Null_Address;
    end Worker;
 
@@ -63,8 +87,21 @@ package body Desktop_Renderer_Worker with SPARK_Mode => Off is
       Attributes : aliased Attribute_Storage := [others => 0];
       Thread : aliased Thread_Handle := 0;
       Ignore : C.int;
+      Wake_Outcome : N.ABI.Outcome;
+      pragma Unreferenced (Wake_Outcome);
    begin
       Started := False;
+      CuBit.Futex_Locks.Lock (Result_Lock);
+      Done := 0;
+      Out_Evidence := (others => False);
+      Out_Diagnostic := (others => <>);
+      CuBit.Futex_Locks.Unlock (Result_Lock);
+
+      if not N.Valid (Main_Waker) then
+         Wake_Outcome := N.Mint_Thread_Waker
+           (Worker_Wake_Badge, Grant => False, Result => Main_Waker);
+      end if;
+
       In_Configuration := Configuration;
       In_Policy := Policy;
       In_Width := Width;
@@ -83,13 +120,22 @@ package body Desktop_Renderer_Worker with SPARK_Mode => Off is
       end if;
    end Start;
 
-   function Finished return Boolean is (Done /= 0);
+   function Finished return Boolean is
+      Result : Boolean;
+   begin
+      CuBit.Futex_Locks.Lock (Result_Lock);
+      Result := Done /= 0;
+      CuBit.Futex_Locks.Unlock (Result_Lock);
+      return Result;
+   end Finished;
 
    procedure Take
      (Evidence : out Compositor_Backend_Selection.Readiness;
       Diagnostic : out Desktop_Renderer_Startup.Pipeline_Diagnostic) is
    begin
+      CuBit.Futex_Locks.Lock (Result_Lock);
       Evidence := Out_Evidence;
       Diagnostic := Out_Diagnostic;
+      CuBit.Futex_Locks.Unlock (Result_Lock);
    end Take;
 end Desktop_Renderer_Worker;

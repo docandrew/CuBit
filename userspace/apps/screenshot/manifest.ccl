@@ -1,0 +1,18 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Screenshot, Preview & Quick Markup (screenshot.app, APP-010.5):
+# Instant desktop capture, non-destructive vector markup, irreversible redact,
+# Tier-A smart background cutout, lossless QOI RGBA export, and CCL RPC.
+(Executable_Manifest
+  identity => "com.cubit-os.screenshot"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Screenshot & Markup"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "filesystem" "filesystem")]
+  optional => ["filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Screenshots/")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
+    (Outlet "com.cubit-os.screenshot.latest" Element.Text pages => 4)])

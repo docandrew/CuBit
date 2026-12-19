@@ -1,0 +1,233 @@
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--  SPDX-License-Identifier: GPL-3.0-or-later
+--
+--  Hosted regression suite for standalone System Settings (settings.app):
+--  model logic, typed config codecs, ZIP/city/Geo-IP HTTP parsing, time-zone
+--  filtering, snapshot parsing, keyboard navigation, and 3D-beveled view render.
+------------------------------------------------------------------------------
+pragma Ada_2022;
+with Ada.Text_IO; use Ada.Text_IO;
+with Interfaces; use Interfaces;
+with CuBit.Appearance;
+with CuBit.Keys;
+with CuBit.Location;
+with CuBit.UI;
+with CuBit.UI.Controls;
+with CuBit.UI.State;
+with Desktop_Appearance_Settings;
+with Desktop_Display_Scale_Settings;
+with Desktop_Key_Repeat_Settings;
+with Key_Repeat;
+with Settings_Model;
+with Settings_View;
+with Time_Zones;
+
+procedure Settings_App_Tests is
+   package M renames Settings_Model;
+   package V renames Settings_View;
+   package K renames CuBit.Keys;
+   use type M.Page_Kind, M.Scale_Preset, M.Power_Profile,
+            CuBit.Appearance.Color_Scheme, CuBit.Appearance.Backdrop_Kind,
+            CuBit.Appearance.Solid_Color, CuBit.Appearance.Preferences,
+            V.Host_Action, V.Text_Focus_Kind;
+
+   Passed : Natural := 0;
+   Failed : Natural := 0;
+
+   procedure Check (Cond : Boolean; Label : String) is
+   begin
+      if Cond then
+         Passed := Passed + 1;
+      else
+         Failed := Failed + 1;
+         Put_Line ("FAIL: " & Label);
+      end if;
+   end Check;
+
+   State : M.Model_State;
+   View  : V.View_State;
+   OK    : Boolean;
+begin
+   --  1. Initial state & dirty tracking
+   M.Init (State);
+   Check (State.Active_Page = M.Page_Appearance, "initial page is Appearance");
+   Check (not M.Any_Dirty (State), "clean on init");
+
+   --  2. Appearance + codec round-trip
+   State.Pending_Appearance.Scheme := CuBit.Appearance.Alloy_Dark;
+   M.Select_Wallpaper (State, 3);
+   Check (M.Page_Dirty (State, M.Page_Appearance), "Appearance dirty after change");
+   Check (M.Selected_Wallpaper_Index (State) = 3, "selected wallpaper index 3");
+   declare
+      Enc     : constant String := Desktop_Appearance_Settings.Encode (State.Pending_Appearance);
+      Decoded : CuBit.Appearance.Preferences;
+   begin
+      Desktop_Appearance_Settings.Decode (Enc, Decoded, OK);
+      Check (OK and then Decoded = State.Pending_Appearance, "desktop.appearance.v2 codec round-trip");
+   end;
+   M.Select_Solid (State, CuBit.Appearance.Ocean);
+   Check (State.Pending_Appearance.Kind = CuBit.Appearance.Solid
+          and then State.Pending_Appearance.Color = CuBit.Appearance.Ocean,
+          "solid Ocean backdrop selection");
+   M.Revert_Page (State, M.Page_Appearance);
+   Check (not M.Page_Dirty (State, M.Page_Appearance), "Appearance clean after revert");
+
+   --  3. Display scale presets + codec round-trip
+   for Preset in M.Scale_Preset loop
+      declare
+         Pref    : constant Desktop_Display_Scale_Settings.Preference := M.To_Scale_Pref (Preset);
+         Enc     : constant String := Desktop_Display_Scale_Settings.Encode (Pref);
+         Decoded : Desktop_Display_Scale_Settings.Preference;
+      begin
+         Desktop_Display_Scale_Settings.Decode (Enc, Decoded, OK);
+         Check (OK and then M.From_Scale_Pref (Decoded) = Preset,
+                "display scale round-trip " & M.Scale_Label (Preset));
+      end;
+   end loop;
+
+   --  4. Input prefs + Key_Repeat codec round-trip
+   Check (M.Parse_Sensitivity ("175", 100) = 175, "parse valid sensitivity");
+   Check (M.Parse_Sensitivity ("9999", 100) = 100, "clamp out-of-range sensitivity");
+   Check (M.Parse_Sensitivity ("abc", 125) = 125, "reject invalid sensitivity");
+   State.Pending_Input.Key_Repeat_Enabled := False;
+   State.Pending_Input.Key_Repeat_Delay_Ms := 350;
+   State.Pending_Input.Key_Repeat_Rate_Hz := 45;
+   declare
+      KR  : constant Key_Repeat.Settings := M.To_Key_Repeat (State.Pending_Input);
+      Enc : constant String := Desktop_Key_Repeat_Settings.Encode (KR);
+      Dec : Key_Repeat.Settings;
+   begin
+      Desktop_Key_Repeat_Settings.Decode (Enc, Dec, OK);
+      Check (OK and then not Dec.Enabled
+             and then Natural (Dec.Initial_Delay) = 350
+             and then Natural (Dec.Rate) = 45,
+             "desktop.input.key-repeat codec round-trip");
+   end;
+
+   --  5. Region & Time: ZIP resolution & Auto-TZ
+   State.Location_Query (1 .. 5) := "10001";
+   State.Location_Q_Len := 5;
+   M.Resolve_Location_Query (State, OK);
+   Check (OK, "resolve ZIP 10001");
+   Check (Time_Zones.Name (State.Pending_Zone) = "America/New_York",
+          "Auto-TZ updates time zone to America/New_York for 10001");
+
+   M.Set_Auto_TZ (State, False);
+   State.Location_Query (1 .. 5) := "98101";
+   State.Location_Q_Len := 5;
+   M.Resolve_Location_Query (State, OK);
+   Check (OK, "resolve ZIP 98101");
+   Check (Time_Zones.Name (State.Pending_Zone) = "America/New_York",
+          "Auto-TZ off preserves manually chosen time zone");
+   M.Set_Auto_TZ (State, True);
+   Check (Time_Zones.Name (State.Pending_Zone) = "America/Los_Angeles",
+          "re-enabling Auto-TZ syncs zone to America/Los_Angeles");
+
+   --  6. Geo-IP HTTP response parsing (get.geojs.io:443 format)
+   declare
+      HTTP_OK : constant String :=
+        "HTTP/1.1 200 OK" & ASCII.CR & ASCII.LF
+        & "Content-Type: application/json" & ASCII.CR & ASCII.LF
+        & ASCII.CR & ASCII.LF
+        & "{""city"":""Austin"",""region"":""Texas"",""country_code"":""US"","
+        & """latitude"":""30.2672"",""longitude"":""-97.7431"","
+        & """timezone"":""America/Chicago""}";
+      Loc : CuBit.Location.Location_Record;
+   begin
+      M.Parse_GeoIP_HTTP_Response (HTTP_OK, Loc, OK);
+      Check (OK, "Geo-IP HTTP 200 JSON parses cleanly");
+      Check (CuBit.Location.TZ_Text (Loc) = "America/Chicago", "Geo-IP timezone parsed");
+      M.Apply_GeoIP_Result (State, Loc, OK);
+      Check (not State.GeoIP_Busy, "GeoIP_Busy cleared after result");
+      Check (Time_Zones.Name (State.Pending_Zone) = "America/Chicago",
+             "Geo-IP updates pending zone when Auto-TZ is enabled");
+   end;
+
+   declare
+      Loc : CuBit.Location.Location_Record;
+   begin
+      M.Parse_GeoIP_HTTP_Response ("HTTP/1.1 503 Service Unavailable", Loc, OK);
+      Check (not OK, "Geo-IP without CRLFCRLF body rejected cleanly");
+      M.Parse_GeoIP_HTTP_Response ("HTTP/1.1 200 OK" & ASCII.CR & ASCII.LF & ASCII.CR & ASCII.LF & "not json", Loc, OK);
+      Check (not OK, "Geo-IP malformed JSON rejected cleanly");
+      M.Apply_GeoIP_Result (State, Loc, False);
+      Check (State.Status_Is_Error, "offline Geo-IP sets clear error status");
+   end;
+
+   --  7. Time Zone filter
+   State.Zone_Filter (1 .. 6) := "denver";
+   State.Zone_Filter_Len := 6;
+   Check (M.Filtered_Zone_Count (State) >= 1, "case-insensitive zone filter matches Denver");
+   Check (Time_Zones.Name (M.Filtered_Zone_At (State, 1)) = "America/Denver",
+          "filtered zone #1 is America/Denver");
+   State.Zone_Filter_Len := 0;
+
+   --  8. Power profile & Snapshot listing parser
+   Check (M.Parse_Profile ("efficiency") = M.Profile_Efficiency, "parse efficiency profile");
+   Check (M.Parse_Profile ("performance") = M.Profile_Performance, "parse performance profile");
+   Check (M.Parse_Profile ("anything-else") = M.Profile_Balanced, "fallback balanced profile");
+
+   M.Set_Snapshots_Listing
+     (State,
+      "#12 * [ACTIVE] ""baseline""" & ASCII.LF & "#11   ""before-update""" & ASCII.LF,
+      Current => 12);
+   Check (State.Snap_Total = 2, "parsed 2 snapshot rows");
+   Check (M.Selected_Snapshot_Number (State) = 12, "selected snapshot #12");
+
+   --  9. View keyboard navigation & headless software canvas render of all 6 pages
+   V.Initialize (View);
+   declare
+      Handled : Boolean;
+      Act     : V.Host_Action;
+      Ctrl    : constant K.Modifier_Set := [K.Ctrl => True, others => False];
+      None    : constant K.Modifier_Set := [others => False];
+   begin
+      V.Handle_Key (View, K.Digit_4, Ctrl, Handled, Act);
+      Check (Handled and then View.Model.Active_Page = M.Page_Region, "Ctrl+4 opens Region & Time");
+      V.Handle_Key (View, K.S, Ctrl, Handled, Act);
+      Check (Handled and then Act = V.Action_Apply_Page, "Ctrl+S triggers Apply");
+      V.Handle_Key (View, K.Q, Ctrl, Handled, Act);
+      Check (Handled and then Act = V.Action_Close, "Ctrl+Q triggers Close");
+
+      View.Text_Focus := V.Focus_Zone_Filter;
+      V.Handle_Text (View, 'u', Handled);
+      V.Handle_Text (View, 't', Handled);
+      V.Handle_Text (View, 'c', Handled);
+      Check (Handled and then View.Model.Zone_Filter_Len = 3, "text typing updates Zone_Filter");
+      V.Handle_Key (View, K.Backspace, None, Handled, Act);
+      Check (Handled and then View.Model.Zone_Filter_Len = 2, "Backspace deletes filter char");
+      V.Handle_Key (View, K.Escape, None, Handled, Act);
+      Check (Handled and then View.Text_Focus = V.Focus_None, "Escape clears text focus");
+   end;
+
+   --  Render every page onto an offscreen canvas to verify zero Constraint_Error / clipping crash
+   declare
+      W      : constant Positive := 920;
+      H      : constant Positive := 640;
+      FB     : array (0 .. W * H - 1) of Unsigned_32 := [others => 16#FF000000#];
+      C      : constant CuBit.UI.Canvas :=
+        (addr => FB'Address, width => W, height => H, pitch => W * 4,
+         clip => (0, 0, W, H), others => <>);
+      UI_St  : CuBit.UI.State.UI_State;
+      Map    : CuBit.UI.Controls.Control_Map;
+      Colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
+      Act    : V.Host_Action;
+   begin
+      for P in M.Page_Kind loop
+         View.Model.Active_Page := P;
+         CuBit.UI.State.Begin_Frame (UI_St);
+         CuBit.UI.Controls.Clear (Map);
+         V.Render (View, C, UI_St, Map, (0, 0, W, H), (0, 0, W, H), Colors, Act);
+         CuBit.UI.State.Finish_Frame (UI_St);
+         Check (True, "rendered page " & M.Page_Title (P));
+      end loop;
+   end;
+
+   Put_Line ("settings-app tests:" & Natural'Image (Passed) & " passed,"
+             & Natural'Image (Failed) & " failed");
+   if Failed > 0 then
+      raise Program_Error with "settings-app tests failed";
+   end if;
+end Settings_App_Tests;

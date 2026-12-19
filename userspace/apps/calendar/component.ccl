@@ -1,0 +1,7 @@
+# Calendar (calendar.app, APP-010.4): Month/Week/Agenda calendar with live
+# weather.app forecast, notes.app To-Dos, RFC 5545 .ics, and CCL RPC.
+(Component name => "calendar" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/time" "userspace/lib/time/build/generated"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

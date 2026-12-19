@@ -1,0 +1,17 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Photos & Media Folder Viewer (photos.app, APP-010.7) built on
+# userspace/lib/image (APP-010.6).
+(Executable_Manifest
+  identity => "com.cubit-os.photos"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Photos"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "filesystem" "filesystem")]
+  optional => ["filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Pictures/")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
+    (Outlet "com.cubit-os.photos.selection" Element.Text pages => 4)])

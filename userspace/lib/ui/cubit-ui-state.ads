@@ -150,6 +150,13 @@ package CuBit.UI.State is
        minValue, maxValue : Natural;
        widgetID : Widget_ID := NO_ITEM) return CuBit.UI.Widget_Result;
 
+   function Vertical_Slider
+      (st : in out UI_State;
+       bounds : CuBit.UI.Rect;
+       value : in out Natural;
+       minValue, maxValue : Natural;
+       widgetID : Widget_ID := NO_ITEM) return CuBit.UI.Widget_Result;
+
    function Vertical_Scrollbar
       (st : in out UI_State;
        bounds : CuBit.UI.Rect;

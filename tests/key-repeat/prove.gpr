@@ -1,6 +1,6 @@
 --  SPARK proof of the desktop typematic state machine (level 2).
 project Prove is
-   Src := External ("KEY_REPEAT_SRC", "../../userspace/services/desktop");
+   Src := External ("KEY_REPEAT_SRC", "../../userspace/lib/desktop-settings");
    for Source_Dirs use (Src, "../../userspace/ccl/src");
    for Source_Files use
      ("key_repeat.ads", "key_repeat.adb",

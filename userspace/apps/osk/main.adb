@@ -11,6 +11,7 @@ pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Console_Route;
 with CuBit.Desktop_Protocol;
+with CuBit.Keys;
 with CuBit.Logging;
 with CuBit.Monotonic;
 with CuBit.UI;
@@ -167,7 +168,7 @@ procedure Main is
      (ID_Key_Base + (Row - 1) * L.Max_Cols + (Col - 1));
 
    procedure Render (W : in out CuBit.UI.App.Window; Damage : CuBit.UI.Rect) is
-      C      : constant CuBit.UI.Canvas := CuBit.UI.App.Canvas (W);
+      C      : constant CuBit.UI.Canvas := CuBit.UI.App.Canvas (W, Damage);
       Th     : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       WW     : constant Natural := CuBit.UI.App.Width (W);
       WH     : constant Natural := CuBit.UI.App.Height (W);
@@ -180,6 +181,7 @@ procedure Main is
       Tab_H  : constant Natural := Header_H - 8;
       Tab_Y  : constant Natural := 4;
    begin
+      CuBit.UI.State.Begin_Frame (UI);
       CuBit.UI.Controls.Clear (Controls);
       CuBit.UI.Fill_Rect (C, Full, Th.panel);
       CuBit.UI.Stroke_Rect (C, Full, Th.highlight, Th.darkShadow);
@@ -196,7 +198,7 @@ procedure Main is
             St : CuBit.UI.Button_Style;
          begin
             if Enabled then
-               CuBit.UI.Controls.Add_Button (Controls, ID, R, Damage);
+               CuBit.UI.Controls.Add_Button (Controls, ID, R, Full);
                Res :=
                  (hot       => UI.pointer.enabled and then CuBit.UI.Point_In_Rect (UI.pointer.x, UI.pointer.y, R),
                   active    => CuBit.UI.Controls.Is_Active (Controls, ID),
@@ -251,7 +253,7 @@ procedure Main is
             Close_R : constant CuBit.UI.Rect := (WW - 68 - Pad, Tab_Y, 68, Tab_H);
          begin
             CuBit.UI.Widgets.Button
-              (C, UI, Controls, ID_Btn_Close, Close_R, Damage, Th, "Hide", Res, retainedInput => True);
+              (C, UI, Controls, ID_Btn_Close, Close_R, Full, Th, "Hide", Res, retainedInput => True);
          end;
       end if;
 
@@ -302,7 +304,7 @@ procedure Main is
                               Act : Boolean;
                               St  : CuBit.UI.Button_Style;
                            begin
-                              CuBit.UI.Controls.Add_Button (Controls, KID, KR, Damage);
+                              CuBit.UI.Controls.Add_Button (Controls, KID, KR, Full);
                               Hot := UI.pointer.enabled and then CuBit.UI.Point_In_Rect (UI.pointer.x, UI.pointer.y, KR);
                               Act := CuBit.UI.Controls.Is_Active (Controls, KID)
                                 or else (K.Kind = L.Key_Shift and then Eff_Sh);
@@ -332,6 +334,7 @@ procedure Main is
             end;
          end loop;
       end;
+      CuBit.UI.State.Finish_Frame (UI);
    end Render;
 
    procedure Handle_Event
@@ -347,6 +350,11 @@ procedure Main is
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
          return;
+      elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         if CuBit.Keys."=" (CuBit.UI.Input.Chord_Of (Event).Pressed, CuBit.Keys.Escape) then
+            Running := False;
+            return;
+         end if;
       end if;
 
       if CuBit.UI.Controls.Take_Activated (Controls, ID_Tab_ABC) then

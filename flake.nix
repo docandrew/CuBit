@@ -115,6 +115,10 @@
           # pinned sources too. A crate in both is the same name and version.
           cubitRustVendorWorkspace = pkgs.rustPlatform.importCargoLock {
             lockFile = ./userspace/rust/Cargo.lock;
+            outputHashes = {
+              "libsignal-core-0.1.0" = "sha256-27bfxFAxE1PvnS7aJgaAYwEYL1jLdpoLWbRfX/iktCc=";
+              "spqr-1.5.3" = "sha256-7uLf2e8ImUZ0z2nzA+JYmoeODtOYyhuHtRHQAb2/FsA=";
+            };
           };
           cubitRustVendorSysroot = pkgs.rustPlatform.importCargoLock {
             lockFile = "${cubitRust}/lib/rustlib/src/rust/library/Cargo.lock";
@@ -374,6 +378,7 @@
               sameboyMath
               perl
               pkg-config
+              protobuf
               python3Packages.pillow
               python3Packages.mpmath # the calculator's independent reference (tests/calculator)
               qemu

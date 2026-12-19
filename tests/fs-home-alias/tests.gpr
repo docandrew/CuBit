@@ -1,0 +1,17 @@
+project Tests is
+   for Source_Dirs use (".", "build/links");
+   for Source_Files use
+     ("fs_path_checks.ads",
+      "fs_path_checks.adb",
+      "fs_home_alias.ads",
+      "fs_home_alias.adb",
+      "volume_lists.ads",
+      "volume_lists.adb",
+      "fs_home_alias_tests.adb");
+   for Main use ("fs_home_alias_tests.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnata");
+   end Compiler;
+end Tests;

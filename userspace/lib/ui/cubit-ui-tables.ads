@@ -91,6 +91,10 @@ package CuBit.UI.Tables is
      with Pre => Column <= Layout.Count;
    function Column_Width (Layout : Column_Layout; Column : Column_Index; Width : Natural) return Natural
      with Pre => Column <= Layout.Count;
+   --  Exact clipped screen rectangle of Column within Row_Bounds.
+   function Cell_Rect
+     (Layout : Column_Layout; Column : Column_Index; Row_Bounds : CuBit.UI.Rect) return CuBit.UI.Rect
+     with Pre => Column <= Layout.Count;
 
    procedure Toggle_Sort (Layout : in out Column_Layout; Column : Column_Index)
      with Pre => Column <= Layout.Count;
@@ -105,6 +109,7 @@ package CuBit.UI.Tables is
    --  Columns whose text sits against the cell's right padding (numbers).
    type Column_Flags is array (Column_Index) of Boolean;
    NO_COLUMNS : constant Column_Flags := [others => False];
+   NO_INDENTS : constant Column_Widths := [others => 0];
 
    --  The header's columns are laid out over bounds.w - Scrollbar_Room, in
    --  line with rows that leave that room for a vertical scrollbar; the
@@ -125,8 +130,9 @@ package CuBit.UI.Tables is
 
    --  One row: Cell gives each column's text, Ink its color given the
    --  row's ordinary text color (selected rows pass the selection text).
-   --  Right_Aligned columns end their text at the right padding; the first
-   --  column's text starts First_Indent further right (room for an icon).
+   --  Right_Aligned columns end their text at the right padding; First_Indent
+   --  or per-column Column_Indents reserve leading space inside a cell (e.g.
+   --  for an icon) without whitespace hacks.
    generic
       with function Cell (Column : Column_Index) return String;
       with function Ink (Column : Column_Index; Default : CuBit.UI.Color) return CuBit.UI.Color;
@@ -139,5 +145,27 @@ package CuBit.UI.Tables is
        textStyle : CuBit.UI.Table_Text_Style := CuBit.UI.Table_Interface_Text;
        Right_Aligned : Column_Flags := NO_COLUMNS;
        First_Indent : Natural := 0;
-       Tips : access CuBit.UI.Tooltips.Tip_Table := null);
+       Tips : access CuBit.UI.Tooltips.Tip_Table := null;
+       Column_Indents : Column_Widths := NO_INDENTS);
+
+   --  Rich row variant: invokes Draw_Accessory for each visible column with a
+   --  canvas already clipped to that column's exact Cell_Rect so icons, meters,
+   --  and custom cell visuals track column resizing cleanly and can never bleed
+   --  into neighboring columns.
+   generic
+      with function Cell (Column : Column_Index) return String;
+      with function Ink (Column : Column_Index; Default : CuBit.UI.Color) return CuBit.UI.Color;
+      with procedure Draw_Accessory
+        (Column : Column_Index; Cell_C : CuBit.UI.Canvas; Cell_Box : CuBit.UI.Rect; Selected : Boolean);
+   procedure Draw_Columns_Row_Rich
+      (c : CuBit.UI.Canvas;
+       bounds : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       Layout : Column_Layout;
+       selected, hot : Boolean;
+       textStyle : CuBit.UI.Table_Text_Style := CuBit.UI.Table_Interface_Text;
+       Right_Aligned : Column_Flags := NO_COLUMNS;
+       First_Indent : Natural := 0;
+       Tips : access CuBit.UI.Tooltips.Tip_Table := null;
+       Column_Indents : Column_Widths := NO_INDENTS);
 end CuBit.UI.Tables;
