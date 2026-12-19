@@ -33,8 +33,12 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
    Op_Session_Status     : constant Unsigned_32 := 16#0A2F#;
    Op_Session_Accounting : constant Unsigned_32 := 16#0A30#;
    --  0x0A31 is CuBit.GPU_Queues.OP_GPU_WAKE and 0x0A32 is OP_GPU_BOOST;
-   --  keep Op_Import_Scanout disjoint at 0x0A33 so event-driven GPU wakes work.
+   --  keep Op_Import_Scanout disjoint at 0x0A33 and cross-session zero-copy
+   --  Vulkan client surface sharing at 0x0A34..0x0A36.
    Op_Import_Scanout     : constant Unsigned_32 := 16#0A33#;
+   Op_Export_Surface     : constant Unsigned_32 := 16#0A34#;
+   Op_Import_Surface     : constant Unsigned_32 := 16#0A35#;
+   Op_Release_Export     : constant Unsigned_32 := 16#0A36#;
 
    --  devmgr inverted-pull render control labels (matching Intel_GPU_Render_Control).
    Watch_Control_Label   : constant Unsigned_32 := 16#0A25#;
@@ -64,6 +68,7 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
    Max_BOs              : constant := 2_048;
    Max_Bindings         : constant := 4_096;
    Max_Maps             : constant := 2_048;
+   Max_Exports          : constant := 64;
    Page_Bytes           : constant Unsigned_64 := 4_096;
    Max_BO_Bytes         : constant Unsigned_64 := 64 * 1_024 * 1_024;  -- 64 MiB (supports 4K swapchain BOs)
    Session_Memory_Limit : constant Unsigned_64 := 512 * 1_024 * 1_024; -- 512 MiB/session (fits 4K Vulkan compositor)
@@ -79,6 +84,11 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
    subtype BO_Slot      is Positive range 1 .. Max_BOs;
    subtype Bind_Slot    is Positive range 1 .. Max_Bindings;
    subtype Map_Slot     is Positive range 1 .. Max_Maps;
+   subtype Export_Slot  is Positive range 1 .. Max_Exports;
+
+   Surface_Tiling_Linear      : constant Unsigned_8 := 0;
+   Surface_Tiling_64KB_R_X    : constant Unsigned_8 := 1;
+   Surface_Tiling_64KB_R_X_DCC : constant Unsigned_8 := 2;
 
    type Words is array (0 .. 3) of Unsigned_64;
 
@@ -108,7 +118,36 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
       VRAM_Chunks     : Natural range 0 .. VRAM_Chunk_Count := 0;
       VRAM_Offset     : Unsigned_64 := 0; -- byte offset inside BAR0 VRAM
       Scanout_Slot    : Natural range 0 .. 3 := 0; -- 1..3 when backed by DCN VRAM flip slot 0..2
+      Exported_Slot   : Natural range 0 .. Max_Exports := 0; -- 1..Max_Exports when exported
+      Imported_Slot   : Natural range 0 .. Max_Exports := 0; -- 1..Max_Exports when imported alias
       Map_Count       : Natural     := 0;
+   end record;
+
+   --  Cross-session zero-copy Vulkan client surface export entry.
+   --  Authenticated by an unforgeable 128-bit capability token (Token_Lo/Hi);
+   --  backing pages stay pinned until Exporter_Alive = False and Active_Imports = 0.
+   type Export_Record is record
+      In_Use          : Boolean     := False;
+      Export_ID       : Unsigned_32 := 0;
+      Owner_Tag       : Unsigned_64 := 0;
+      Source_BO_Handle : Unsigned_32 := 0;
+      Token_Lo        : Unsigned_64 := 0;
+      Token_Hi        : Unsigned_64 := 0;
+      Bytes           : Unsigned_64 := 0;
+      Width           : Unsigned_16 := 0;
+      Height          : Unsigned_16 := 0;
+      Pitch_Bytes     : Unsigned_32 := 0;
+      Format_Code     : Unsigned_16 := 0;
+      Tiling          : Unsigned_8  := Surface_Tiling_Linear;
+      Signal_Fence    : Unsigned_64 := 0;
+      VRAM_Backed     : Boolean     := False;
+      VRAM_First      : Natural range 0 .. VRAM_Chunk_Count := 0;
+      VRAM_Chunks     : Natural range 0 .. VRAM_Chunk_Count := 0;
+      VRAM_Offset     : Unsigned_64 := 0;
+      Sysmem_Start    : Natural     := 0;
+      Sysmem_Pages    : Natural     := 0;
+      Active_Imports  : Natural     := 0;
+      Exporter_Alive  : Boolean     := False;
    end record;
 
    type Binding_Record is record
@@ -132,6 +171,7 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
    type BO_Table        is array (BO_Slot) of BO_Record;
    type Binding_Table   is array (Bind_Slot) of Binding_Record;
    type Map_Table       is array (Map_Slot) of Map_Record;
+   type Export_Table    is array (Export_Slot) of Export_Record;
    type VRAM_Chunk_Used is array (VRAM_Chunk_Index) of Boolean;
 
    type Device_Info is record
@@ -150,10 +190,12 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
       BOs               : BO_Table        := [others => <>];
       Bindings          : Binding_Table   := [others => <>];
       Maps              : Map_Table       := [others => <>];
+      Exports           : Export_Table    := [others => <>];
       VRAM_Used         : VRAM_Chunk_Used := [others => False];
       Next_Tag          : Unsigned_64     := Tag_Base + 1;
       Next_BO_Handle    : Unsigned_32     := 1;
       Next_Map_Token    : Unsigned_32     := 1;
+      Next_Export_ID    : Unsigned_32     := 1;
       Total_Charged     : Unsigned_64     := 0;
       BO_Count          : Natural range 0 .. Max_BOs := 0;
       Active_Sessions   : Natural range 0 .. Max_Sessions := 0;
@@ -310,4 +352,97 @@ package Radeon_GPU_Render_Service with SPARK_Mode, Pure is
       BO_Idx      : out Natural;
       Offset_In_BO : out Unsigned_64)
      with Post => BO_Idx in 0 .. Max_BOs;
+
+   ---------------------------------------------------------------------------
+   --  Cross-Session Zero-Copy Vulkan Client Surface Export / Import (0x0A34..0x0A36)
+   ---------------------------------------------------------------------------
+   function Pack_Surface_Geometry
+     (Width, Height : Unsigned_16;
+      Pitch_Bytes   : Unsigned_32) return Unsigned_64 is
+     (Unsigned_64 (Width)
+      or Shift_Left (Unsigned_64 (Height), 16)
+      or Shift_Left (Unsigned_64 (Pitch_Bytes), 32));
+
+   function Pack_Surface_Meta
+     (Format_Code : Unsigned_16;
+      Tiling      : Unsigned_8;
+      Reserved    : Unsigned_8 := 0) return Unsigned_64 is
+     (Unsigned_64 (Format_Code)
+      or Shift_Left (Unsigned_64 (Tiling), 16)
+      or Shift_Left (Unsigned_64 (Reserved), 24));
+
+   --  Export an owned BO from an active client render session for zero-copy
+   --  GPU sampling by desktop.svc. Caller supplies a freshly minted 128-bit
+   --  unforgeable token (Token_Lo, Token_Hi) and the BO's backing coordinates.
+   procedure Export_Surface
+     (S            : in out Service_State;
+      Session_Tag  : Unsigned_64;
+      BO_Handle    : Unsigned_32;
+      Width        : Unsigned_16;
+      Height       : Unsigned_16;
+      Pitch_Bytes  : Unsigned_32;
+      Format_Code  : Unsigned_16;
+      Tiling       : Unsigned_8;
+      Signal_Fence : Unsigned_64;
+      Token_Lo     : Unsigned_64;
+      Token_Hi     : Unsigned_64;
+      Sysmem_Start : Natural;
+      Sysmem_Pages : Natural;
+      Exp_Slot     : out Natural;
+      Export_ID    : out Unsigned_32;
+      Status       : out Unsigned_64)
+     with Post => Exp_Slot in 0 .. Max_Exports
+                  and then (if Status = Status_OK then
+                              Exp_Slot in Export_Slot and then Export_ID /= 0
+                              and then S.Exports (Exp_Slot).In_Use
+                              and then S.Exports (Exp_Slot).Exporter_Alive);
+
+   --  Import an exported client surface into an authorized compositor session
+   --  after verifying the 128-bit capability token (Token_Lo, Token_Hi).
+   --  Creates a read-only aliased BO referencing the same backing pages with
+   --  zero extra allocation and increments Active_Imports on the export entry.
+   procedure Import_Surface
+     (S            : in out Service_State;
+      Session_Tag  : Unsigned_64;
+      Export_ID    : Unsigned_32;
+      Token_Lo     : Unsigned_64;
+      Token_Hi     : Unsigned_64;
+      BO_Idx       : out Natural;
+      Exp_Slot     : out Natural;
+      Handle       : out Unsigned_32;
+      Bytes        : out Unsigned_64;
+      Status       : out Unsigned_64)
+     with Post => BO_Idx in 0 .. Max_BOs
+                  and then Exp_Slot in 0 .. Max_Exports
+                  and then (if Status = Status_OK then
+                              BO_Idx in BO_Slot and then Exp_Slot in Export_Slot
+                              and then Handle /= 0 and then S.BOs (BO_Idx).In_Use
+                              and then S.BOs (BO_Idx).Imported_Slot = Exp_Slot
+                              and then S.Exports (Exp_Slot).Active_Imports >= 1);
+
+   --  Explicitly revoke an export token so no new importers may attach.
+   --  Existing imported aliases remain valid until closed.
+   procedure Release_Export
+     (S           : in out Service_State;
+      Session_Tag : Unsigned_64;
+      Export_ID   : Unsigned_32;
+      Status      : out Unsigned_64);
+
+   --  Ref-counted backing reclamation result returned by Close_BO_Refcounted.
+   type Reclaim_Info is record
+      Free_Backing      : Boolean := False;
+      Free_Sysmem_Start : Natural := 0;
+      Free_Sysmem_Pages : Natural := 0;
+   end record;
+
+   --  Close a BO while preserving shared export backing pages until both the
+   --  exporter and all imported aliases have closed.
+   procedure Close_BO_Refcounted
+     (S           : in out Service_State;
+      Session_Tag : Unsigned_64;
+      Handle      : Unsigned_32;
+      Slot_Idx    : out Natural;
+      Reclaim     : out Reclaim_Info;
+      Status      : out Unsigned_64)
+     with Post => Slot_Idx in 0 .. Max_BOs;
 end Radeon_GPU_Render_Service;

@@ -65,6 +65,9 @@ package Intel_GPU_Extent_Directory is
    -- Object is explicitly supplied, never dereferenced from a caller pointer.
    -- A view covers only its published prefix, even when Object grows later.
    procedure Quarantine (Object : in out Directory);
+   --  Trusted supervisor hot-swap boundary only: reset after the previous
+   --  driver incarnation and all borrowed views/metadata reservations have ended.
+   procedure Reset (Object : in out Directory);
 private
    type Extent_Entry is record
       DMA : Unsigned_64;

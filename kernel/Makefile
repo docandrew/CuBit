@@ -1403,7 +1403,7 @@ test-ccl-web-preview:
 	cd ../userspace/ccl/tools/ccl-observatory && npm test
 
 .PHONY : ccl-ui-preview
-.PHONY: ui-fonts-host ui-fonts-native video-codecs-native signal-core-native
+.PHONY: ui-fonts-host ui-fonts-native video-codecs-native signal-core-native audio-codecs-native
 .PHONY: test-ui-fonts
 .PHONY: test-procmgr-reads
 .PHONY: prepare-display-geometry test-display-geometry prove-display-geometry
@@ -2812,7 +2812,7 @@ $(eval $(call ccl_program,../userspace/apps/screenshot,screenshot.app,ui-fonts-n
 photos-app: isodir/boot/photos.app
 $(eval $(call ccl_program,../userspace/apps/photos,photos.app,ui-fonts-native))
 music-app: isodir/boot/music.app
-$(eval $(call ccl_program,../userspace/apps/music,music.app,ui-fonts-native))
+$(eval $(call ccl_program,../userspace/apps/music,music.app,ui-fonts-native audio-codecs-native))
 audio-mixer-app: isodir/boot/audio-mixer.app
 $(eval $(call ccl_program,../userspace/apps/audio-mixer,audio-mixer.app,ui-fonts-native))
 archives-app: isodir/boot/archives.app

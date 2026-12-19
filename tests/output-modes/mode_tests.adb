@@ -9,6 +9,7 @@ with CuBit.Desktop_Protocol;
 with CuBit.Output_Discovery;
 with CuBit.Output_Modes;
 with CuBit.Display_Layouts;
+with CuBit.Display_Scenes;
 with Compositor_Layout_Resize;
 
 procedure Mode_Tests is
@@ -294,8 +295,193 @@ procedure Mode_Tests is
       Check (not OM.Names ((OM.Exact_Rate, (3840, 2160), 60_000), Item (1, 2)), "exact names one rate");
       Check (OM.Names ((OM.Best_Rate, (3840, 2160)), Item (1, 2)), "best names any rate of its size");
    end Ordering;
+   procedure Power_Codecs is
+      use type OM.Power_Request_Decoding, OM.Power_Result_Decoding;
+      W, Bad : DP.Wire_Message;
+      Requests : constant array (1 .. 7) of OM.Power_Request :=
+        [(With_Mode => False, Action => OM.Power_Off),
+         (With_Mode => False, Action => OM.Power_On),
+         (With_Mode => False, Action => OM.Power_Retrain),
+         (With_Mode => False, Action => OM.Power_Mirror),
+         (With_Mode => False, Action => OM.Power_Extend),
+         (With_Mode => True, Action => OM.Power_On,
+          Target => (OM.Best_Rate, (3_840, 2_160))),
+         (With_Mode => True, Action => OM.Power_Retrain,
+          Target => (OM.Exact_Rate, (3_840, 2_160), 120_000))];
+      Results : constant array (1 .. 3) of OM.Power_Result :=
+        [(DP.Success, OD.Lit, (3_840, 2_160)),
+         (DP.Unsupported, OD.Connected_Not_Lit, (1_920, 1_080)),
+         (DP.Bad_State, OD.Disconnected, (1, 1))];
+   begin
+      for Service in OD.Provider loop
+         for Req of Requests loop
+            W := OM.Encode_Set_Power (Service, Req);
+            Check (OM.Decode_Set_Power (Service, W) = (True, Req), "set_power request round trip");
+            for Word in W.Words'Range loop
+               for Bit in 0 .. 63 loop
+                  Bad := W;
+                  Bad.Words (Word) := Bad.Words (Word) xor Shift_Left (1, Bit);
+                  declare
+                     D : constant OM.Power_Request_Decoding := OM.Decode_Set_Power (Service, Bad);
+                  begin
+                     Check (not D.Valid or else OM.Encode_Set_Power (Service, D.Value) = Bad,
+                            "set_power request canonical");
+                  end;
+               end loop;
+            end loop;
+         end loop;
+         for Res of Results loop
+            W := OM.Encode_Power_Result (Service, Res);
+            Check (OM.Decode_Power_Result (Service, W) = (True, Res), "set_power result round trip");
+            for Word in W.Words'Range loop
+               for Bit in 0 .. 63 loop
+                  Bad := W;
+                  Bad.Words (Word) := Bad.Words (Word) xor Shift_Left (1, Bit);
+                  declare
+                     D : constant OM.Power_Result_Decoding := OM.Decode_Power_Result (Service, Bad);
+                  begin
+                     Check (not D.Valid or else OM.Encode_Power_Result (Service, D.Value) = Bad,
+                            "set_power result canonical");
+                  end;
+               end loop;
+            end loop;
+         end loop;
+         --  Reject mode words when With_Mode = False and invalid action / connection values.
+         Bad := OM.Encode_Set_Power (Service, Requests (2));
+         Bad.Words (1) := 1_920;
+         Check (not OM.Decode_Set_Power (Service, Bad).Valid, "set_power rejects stray width when With_Mode=False");
+         Bad := OM.Encode_Set_Power (Service, Requests (2));
+         Bad.Words (0) := 5;
+         Check (not OM.Decode_Set_Power (Service, Bad).Valid, "set_power rejects out-of-range action");
+         Bad := OM.Encode_Power_Result (Service, Results (1));
+         Bad.Words (1) := 3;
+         Check (not OM.Decode_Power_Result (Service, Bad).Valid, "set_power result rejects invalid connection");
+      end loop;
+   end Power_Codecs;
+
+   procedure Display_Scenes_Tests is
+      package DS renames CuBit.Display_Scenes;
+      use type DS.Topology_Kind, DS.Scene;
+      Panel_ID : constant OM.Monitor_Identity :=
+        (Vendor => "BOE", Product => 16#0A2F#, Serial => 0, Name_Last => 0, Name => [others => ' ']);
+      LG_ID : constant OM.Monitor_Identity :=
+        (Vendor => "GSM", Product => 16#5C4F#, Serial => 16#0001_2345#, Name_Last => 0, Name => [others => ' ']);
+      K_Panel : constant DS.Monitor_Key := DS.Make_Monitor_Key (Panel_ID);
+      K_LG    : constant DS.Monitor_Key := DS.Make_Monitor_Key (LG_ID);
+      S_Key_1 : constant DS.Scene_Key := DS.Make_Scene_Key ([K_Panel, K_LG, DS.Unknown_Monitor, DS.Unknown_Monitor], 2);
+      S_Key_2 : constant DS.Scene_Key := DS.Make_Scene_Key ([K_LG, K_Panel, DS.Unknown_Monitor, DS.Unknown_Monitor], 2);
+      Scene_In : DS.Scene := (Topology => DS.Extend, Count => 2, Outputs => [others => <>]);
+      Scene_Out : DS.Scene;
+      Buf : DS.Encoded_Buffer;
+      Last : Natural;
+      OK : Boolean;
+      Store : DS.Scene_Store;
+      Found : Boolean;
+      Home : DS.Window_Home;
+   begin
+      Check (K_Panel = "BOE-0A2F-00000000", "monitor key panel");
+      Check (K_LG = "GSM-5C4F-00012345", "monitor key LG");
+      Check (DS.Same_Key (S_Key_1, S_Key_2), "scene key order independent");
+      Check (DS.Key_Text (S_Key_1) = "BOE-0A2F-00000000+GSM-5C4F-00012345", "scene key sorted text");
+
+      Scene_In.Outputs (1) := (Key => K_Panel, X => 0, Y => 0, Primary => True, Scale_Num => 1, Scale_Den => 1);
+      Scene_In.Outputs (2) := (Key => K_LG, X => 1920, Y => -120, Primary => False, Scale_Num => 3, Scale_Den => 2);
+      DS.Encode (Scene_In, Buf, Last);
+      DS.Decode (Buf (1 .. Last), Scene_Out, OK);
+      Check (OK and then Scene_Out = Scene_In, "scene encode/decode extend round-trip");
+
+      Scene_In.Topology := DS.Mirror;
+      DS.Encode (Scene_In, Buf, Last);
+      DS.Decode (Buf (1 .. Last), Scene_Out, OK);
+      Check (OK and then Scene_Out = Scene_In, "scene encode/decode mirror round-trip");
+
+      DS.Decode ("v2 extend 1 BOE-0A2F-00000000,0,0,1,1/1", Scene_Out, OK);
+      Check (not OK, "scene decode rejects wrong version");
+      DS.Decode ("v1 extend 1 BOE-0A2F-00000000,0,0,1,9/1", Scene_Out, OK);
+      Check (not OK, "scene decode rejects out-of-range scale");
+
+      DS.Save (Store, S_Key_1, Scene_In);
+      DS.Lookup (Store, S_Key_2, Scene_Out, Found);
+      Check (Found and then Scene_Out = Scene_In, "scene store save/lookup");
+      DS.Delete (Store, S_Key_2);
+      DS.Lookup (Store, S_Key_1, Scene_Out, Found);
+      Check (not Found and then Store.Count = 0, "scene store delete");
+
+      --  KVM-safe window home recall: original home preserved across secondary
+      --  fallbacks, restored on monitor return, cleared on explicit user move.
+      DS.Note_Displaced (Home, K_LG, 2, 140, 80, False);
+      Check (Home.Displaced and then Home.Home_Key = K_LG and then Home.Local_X = 140, "note displaced");
+      DS.Note_Displaced (Home, K_Panel, 1, 10, 10, True);
+      Check (Home.Home_Key = K_LG and then Home.Local_X = 140 and then not Home.Was_Maximized,
+             "second displacement never overwrites original home");
+      Check (DS.Should_Restore (Home, K_LG, 2), "should restore when LG returns");
+      Check (not DS.Should_Restore (Home, K_Panel, 1), "does not restore to wrong monitor");
+      DS.Mark_Restored (Home);
+      Check (not Home.Displaced, "mark restored clears displaced");
+      DS.Note_Displaced (Home, K_LG, 2, 200, 100, False);
+      DS.Note_User_Moved (Home);
+      Check (not DS.Should_Restore (Home, K_LG, 2), "user move cancels auto-restore");
+
+      --  Declarative display state reconciliation (Desired vs Observed -> Action).
+      declare
+         use type DS.Reconcile_Action, DS.Secondary_Action;
+         D : DS.Desired_State;
+         O : DS.Observed_State;
+      begin
+         O := (Key => S_Key_1, Busy => True, Secondary_Connected => True, others => False);
+         Check (DS.Reconcile (D, O) = DS.Wait_Until_Ready, "reconcile waits while busy");
+
+         O.Busy := False;
+         Check (DS.Reconcile (D, O) = DS.Load_Scene, "reconcile loads scene on new monitor set");
+
+         D := (Has_Scene => True, Key => S_Key_1, Topology => DS.Mirror, Modified => False);
+         O := (Key => S_Key_1, Secondary_Connected => True, Secondary_Active => True,
+               Compositor_Has_Two => True, others => False);
+         Check (DS.Reconcile (D, O) = DS.Switch_To_Mirror, "reconcile switches extend -> mirror");
+
+         D.Topology := DS.Extend;
+         O := (Key => S_Key_1, Secondary_Connected => True, Secondary_Mirrored => True,
+               others => False);
+         Check (DS.Reconcile (D, O) = DS.Switch_To_Extend, "reconcile switches mirror -> extend");
+
+         O.Secondary_Powered_Off := True;
+         Check (DS.Reconcile (D, O) = DS.Converged, "reconcile respects explicit external power off");
+
+         O := (Key => S_Key_1, Secondary_Connected => True, Secondary_Active => True,
+               Compositor_Has_Two => False, others => False);
+         Check (DS.Reconcile (D, O) = DS.Reload_Outputs, "reconcile reloads compositor when output count drifts");
+
+         O.Compositor_Has_Two := True;
+         Check (DS.Reconcile (D, O) = DS.Converged, "reconcile converges when observed matches desired");
+
+         O.Mode_Change_Pending := True;
+         Check (DS.Reconcile (D, O) = DS.Reload_Outputs, "reconcile reloads on mode change");
+
+         --  display.svc secondary output reconciler.
+         Check (DS.Reconcile_Secondary ((Lit => False, Width => 0, Height => 0),
+                                        (Ready => False, Faulted => False, Width => 0, Height => 0)) = DS.No_Change,
+                "secondary no_change when unlit and not ready");
+         Check (DS.Reconcile_Secondary ((Lit => True, Width => 1920, Height => 1080),
+                                        (Ready => False, Faulted => False, Width => 0, Height => 0)) = DS.Bring_Up,
+                "secondary bring_up on cold boot or replug");
+         Check (DS.Reconcile_Secondary ((Lit => False, Width => 0, Height => 0),
+                                        (Ready => True, Faulted => False, Width => 1920, Height => 1080)) = DS.Teardown,
+                "secondary teardown on unplug or mirror");
+         Check (DS.Reconcile_Secondary ((Lit => True, Width => 2560, Height => 1440),
+                                        (Ready => True, Faulted => False, Width => 1920, Height => 1080)) = DS.Rebuild,
+                "secondary rebuild on mode change");
+         Check (DS.Reconcile_Secondary ((Lit => True, Width => 1920, Height => 1080),
+                                        (Ready => True, Faulted => True, Width => 1920, Height => 1080)) = DS.Rebuild,
+                "secondary rebuild heals faulted output");
+         Check (DS.Reconcile_Secondary ((Lit => True, Width => 1920, Height => 1080),
+                                        (Ready => True, Faulted => False, Width => 1920, Height => 1080)) = DS.No_Change,
+                "secondary converged when matching");
+      end;
+   end Display_Scenes_Tests;
 begin
    Codecs;
+   Power_Codecs;
+   Display_Scenes_Tests;
    Identities;
    Ordering;
    Fitting;

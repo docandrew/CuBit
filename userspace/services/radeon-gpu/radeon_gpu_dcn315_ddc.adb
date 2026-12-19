@@ -196,16 +196,42 @@ package body Radeon_GPU_DCN315_DDC with SPARK_Mode is
       end if;
    end Decode_HPD_IRQ;
 
+   procedure Init_HPD_Pin
+     (State             : out HPD_Pin_State;
+      Initial_Connected : Boolean)
+   is
+   begin
+      State :=
+        (Connected            => Initial_Connected,
+         Raw_Connected        => Initial_Connected,
+         Pending_Settle       => False,
+         Saw_Disconnect_Pulse => False,
+         Last_Edge_Ms         => 0,
+         Masked               => False,
+         Masked_At_Ms         => 0,
+         Window_Start         => 0,
+         Window_Events        => 0,
+         Total_Events         => 0);
+   end Init_HPD_Pin;
+
    procedure Note_HPD_Event
      (State         : in out HPD_Pin_State;
       Now_Connected : Boolean;
       Now_Ms        : Unsigned_64;
       Result        : out HPD_Filter_Result)
    is
+      Prev_Raw : constant Boolean := State.Raw_Connected;
    begin
       Result := (Changed => False, Storm_Mask => False);
       if State.Total_Events < Unsigned_64'Last then
          State.Total_Events := State.Total_Events + 1;
+      end if;
+
+      State.Raw_Connected := Now_Connected;
+      State.Last_Edge_Ms  := Now_Ms;
+      State.Pending_Settle := True;
+      if not Now_Connected and then State.Connected then
+         State.Saw_Disconnect_Pulse := True;
       end if;
 
       if State.Window_Events = 0
@@ -219,14 +245,204 @@ package body Radeon_GPU_DCN315_DDC with SPARK_Mode is
       end if;
 
       if State.Window_Events > Storm_Burst_Limit then
-         State.Masked := True;
-         Result.Storm_Mask := True;
+         State.Masked       := True;
+         State.Masked_At_Ms := Now_Ms;
+         Result.Storm_Mask  := True;
          return;
       end if;
 
-      if Now_Connected /= State.Connected then
-         State.Connected := Now_Connected;
+      if Now_Connected /= Prev_Raw or else Now_Connected /= State.Connected then
          Result.Changed := True;
       end if;
    end Note_HPD_Event;
+
+   procedure Poll_HPD_Pin
+     (State         : in out HPD_Pin_State;
+      Now_Connected : Boolean;
+      Now_Ms        : Unsigned_64;
+      Unmask_IRQ    : out Boolean;
+      Rearm_IRQ     : out Boolean;
+      Action        : out HPD_Settled_Action)
+   is
+      Required_Settle : Unsigned_64;
+   begin
+      Unmask_IRQ := False;
+      Rearm_IRQ  := False;
+      Action     := HPD_None;
+
+      if State.Masked
+        and then Now_Ms >= State.Masked_At_Ms
+        and then Now_Ms - State.Masked_At_Ms >= Storm_Reenable_Ms
+      then
+         State.Masked        := False;
+         State.Window_Events := 0;
+         Unmask_IRQ          := True;
+         Rearm_IRQ           := True;
+      end if;
+
+      if Now_Connected /= State.Raw_Connected then
+         State.Raw_Connected  := Now_Connected;
+         State.Last_Edge_Ms   := Now_Ms;
+         State.Pending_Settle := True;
+         Rearm_IRQ            := True;
+         if not Now_Connected and then State.Connected then
+            State.Saw_Disconnect_Pulse := True;
+         end if;
+      elsif Now_Connected /= State.Connected and then not State.Pending_Settle then
+         State.Last_Edge_Ms   := Now_Ms;
+         State.Pending_Settle := True;
+      end if;
+
+      if State.Pending_Settle then
+         Required_Settle :=
+           (if State.Raw_Connected then Settle_Connect_Ms else Settle_Disconnect_Ms);
+         if Now_Ms >= State.Last_Edge_Ms
+           and then Now_Ms - State.Last_Edge_Ms >= Required_Settle
+         then
+            State.Pending_Settle := False;
+            if not State.Raw_Connected then
+               if State.Connected then
+                  State.Connected            := False;
+                  State.Saw_Disconnect_Pulse := False;
+                  Action                     := HPD_Disconnected;
+               else
+                  State.Saw_Disconnect_Pulse := False;
+               end if;
+            else
+               if not State.Connected then
+                  State.Connected            := True;
+                  State.Saw_Disconnect_Pulse := False;
+                  Action                     := HPD_Connected;
+               elsif State.Saw_Disconnect_Pulse then
+                  State.Saw_Disconnect_Pulse := False;
+                  Action                     := HPD_Reconnected_Pulse;
+               end if;
+            end if;
+         end if;
+      end if;
+   end Poll_HPD_Pin;
+
+   procedure Enter_DPMS_Off (State : in out Link_Recovery_State) is
+   begin
+      State.DPMS_Blanked     := True;
+      State.Phase            := Link_DPMS_Off;
+      State.Retries_Used     := 0;
+      State.Next_Attempt_Ms  := 0;
+      State.SCDC_Loss_Streak := 0;
+      if State.DPMS_Cycle_Count < Unsigned_64'Last then
+         State.DPMS_Cycle_Count := State.DPMS_Cycle_Count + 1;
+      end if;
+   end Enter_DPMS_Off;
+
+   procedure Exit_DPMS_Off
+     (State     : in out Link_Recovery_State;
+      Connected : Boolean;
+      Now_Ms    : Unsigned_64)
+   is
+   begin
+      State.DPMS_Blanked     := False;
+      State.Retries_Used     := 0;
+      State.SCDC_Loss_Streak := 0;
+      if Connected then
+         State.Phase           := Link_Awaiting_Lightup;
+         State.Next_Attempt_Ms := Now_Ms;
+      else
+         State.Phase           := Link_Disconnected;
+         State.Next_Attempt_Ms := 0;
+      end if;
+   end Exit_DPMS_Off;
+
+   procedure Note_Link_Disconnect (State : in out Link_Recovery_State) is
+   begin
+      State.Phase            := (if State.DPMS_Blanked then Link_DPMS_Off else Link_Disconnected);
+      State.Retries_Used     := 0;
+      State.Next_Attempt_Ms  := 0;
+      State.SCDC_Loss_Streak := 0;
+      if State.Disconnect_Count < Unsigned_64'Last then
+         State.Disconnect_Count := State.Disconnect_Count + 1;
+      end if;
+   end Note_Link_Disconnect;
+
+   procedure Schedule_Lightup
+     (State  : in out Link_Recovery_State;
+      Now_Ms : Unsigned_64)
+   is
+   begin
+      State.Retries_Used     := 0;
+      State.SCDC_Loss_Streak := 0;
+      if State.DPMS_Blanked then
+         State.Phase           := Link_DPMS_Off;
+         State.Next_Attempt_Ms := 0;
+      else
+         State.Phase           := Link_Awaiting_Lightup;
+         State.Next_Attempt_Ms := Now_Ms;
+      end if;
+   end Schedule_Lightup;
+
+   procedure Record_Lightup_Result
+     (State     : in out Link_Recovery_State;
+      Succeeded : Boolean;
+      Now_Ms    : Unsigned_64;
+      Exhausted : out Boolean)
+   is
+   begin
+      if Succeeded then
+         State.Phase            := Link_Lit;
+         State.Retries_Used     := 0;
+         State.Next_Attempt_Ms  := 0;
+         State.SCDC_Loss_Streak := 0;
+         if State.Lightup_Successes < Unsigned_64'Last then
+            State.Lightup_Successes := State.Lightup_Successes + 1;
+         end if;
+         Exhausted := False;
+         return;
+      end if;
+
+      if State.Lightup_Failures < Unsigned_64'Last then
+         State.Lightup_Failures := State.Lightup_Failures + 1;
+      end if;
+
+      if State.Retries_Used < Max_Lightup_Retries then
+         State.Retries_Used := State.Retries_Used + 1;
+         State.Phase        := Link_Awaiting_Lightup;
+         if Now_Ms <= Unsigned_64'Last - Lightup_Retry_Delay_Ms then
+            State.Next_Attempt_Ms := Now_Ms + Lightup_Retry_Delay_Ms;
+         else
+            State.Next_Attempt_Ms := Unsigned_64'Last;
+         end if;
+         Exhausted := False;
+      else
+         State.Phase           := Link_Failed;
+         State.Next_Attempt_Ms := 0;
+         Exhausted             := True;
+      end if;
+   end Record_Lightup_Result;
+
+   procedure Note_SCDC_Link_Health
+     (State           : in out Link_Recovery_State;
+      Link_Healthy    : Boolean;
+      Now_Ms          : Unsigned_64;
+      Trigger_Retrain : out Boolean)
+   is
+   begin
+      Trigger_Retrain := False;
+      if State.Phase /= Link_Lit then
+         State.SCDC_Loss_Streak := 0;
+         return;
+      end if;
+
+      if Link_Healthy then
+         State.SCDC_Loss_Streak := 0;
+         return;
+      end if;
+
+      if State.SCDC_Loss_Streak < 4 then
+         State.SCDC_Loss_Streak := State.SCDC_Loss_Streak + 1;
+      end if;
+
+      if State.SCDC_Loss_Streak >= 2 then
+         Schedule_Lightup (State, Now_Ms);
+         Trigger_Retrain := True;
+      end if;
+   end Note_SCDC_Link_Health;
 end Radeon_GPU_DCN315_DDC;

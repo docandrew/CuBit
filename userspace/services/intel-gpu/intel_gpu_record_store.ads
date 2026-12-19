@@ -15,6 +15,9 @@ package Intel_GPU_Record_Store is
    -- operation. Base is immutable, extension <=64KiB, old records never move.
    procedure Extend
      (Object : in out Store; Base, Bytes : Unsigned_64; Accepted : out Boolean);
+   --  Reset store back to empty inline capacity after all callers and backing
+   --  reservations have been retired (live driver hot-swap).
+   procedure Reset (Object : in out Store);
 private
    type Inline_Items is array (Positive range 1 .. Bootstrap_Count) of Element;
    type Store is limited record

@@ -7764,6 +7764,7 @@ procedure Main is
    --  PWR-003: the supervisor's Stop, read here; the main loop ends by
    --  Intel_GPU_Stop_Policy.Decide (no display register is touched).
    Stopping : Intel_GPU_Stop_Policy.State;
+   Hot_Swap_Exit : Boolean := False;
    pragma Compile_Time_Error
      (Intel_GPU_Stop_Policy.Control_Label /= CuBit.Control_Events.Control_Label
       or else Intel_GPU_Stop_Policy.Control_Length /= CuBit.Control_Events.Control_Words
@@ -7907,6 +7908,15 @@ procedure Main is
       if not CuBit.Handles.Devices.Map_Device
            (Region, Plan.Physical_Base + 16#A000#, Write_Base, 1, Read_Only => False)
       then return "write " & Intel_GPU_Map_Report.Denied (Plan.Physical_Base + 16#A000#, 4096); end if;
+      --  On live hot-swap, the previous intel-gpu.drv incarnation held bit-0
+      --  forcewake across its lifetime (Intel_GPU_ADLN_Reset keeps forcewake
+      --  held). Clear any stale bit-0 request on every ADL-N domain before
+      --  FW.Acquire verifies ack bit 0 starts clear.
+      for D in Intel_GPU_ADLN_Inventory.Domain loop
+         if (Read_Ack (Intel_GPU_ADLN_Inventory.Ack_Register (D)) and 1) /= 0 then
+            Write_Request (Intel_GPU_ADLN_Inventory.Request_Register (D), 16#10000#);
+         end if;
+      end loop;
       FW.Acquire (Object, 100, Status);
       if Status /= FW.Ready then return "acquire-" & Describe (Status); end if;
       -- Fuse register lies in the existing read-only mapping. Hold GT awake
@@ -8298,6 +8308,38 @@ procedure Main is
            " (policy from session" & Unsigned_64'Image (Session) & ")");
       end if;
    end Handle_Boost_Request;
+   procedure Handle_Hot_Swap_Stop (Sender : Process_ID; Request : Message) is
+      Response : Message := NULL_MESSAGE;
+      Delivered : Unsigned_64;
+      Deadline : Unsigned_64;
+      Activity : Activity_Result;
+      pragma Unreferenced (Delivered, Activity);
+   begin
+      if Broker_Process = No_Process or else Sender /= Broker_Process
+        or else Request.authorityTag /= Intel_GPU_Boot.Broker_Tag
+      then
+         Response.tag := (label => 16#F001#, length => 0, protocol => 0, ipc => <>, reserved => 0);
+         Delivered := Replies.Respond (Sender, Response);
+         return;
+      end if;
+      Publish_Snapshot
+        ("intel-gpu: live hot-swap stop received; draining GPU queues and quiescing display");
+      Queue_Service.Set_Quiesce (Queue_State, True);
+      Deadline := CuBit.Monotonic.Milliseconds + 500;
+      while not Queue_Service.Idle (Queue_State)
+        and then CuBit.Monotonic.Milliseconds < Deadline
+      loop
+         Queue_Service.Turn (Queue_State);
+         Service_Context_Events;
+         Activity := Wait_For_Activity_Until (CuBit.Monotonic.Milliseconds + 1);
+      end loop;
+      Display_Executor.Prepare_Hot_Swap;
+      Device_Interrupts_Enabled := False;
+      Response.tag := (label => 16#F000#, length => 0, protocol => 0, ipc => <>, reserved => 0);
+      Delivered := Replies.Respond (Sender, Response);
+      Hot_Swap_Exit := True;
+   end Handle_Hot_Swap_Stop;
+
    procedure Dispatch_Request
      (Sender : Process_ID; Request : Message; May_Defer : Boolean; Deferred : out Boolean)
    is
@@ -8305,7 +8347,9 @@ procedure Main is
       pragma Unreferenced (Unused);
    begin
       Deferred := False;
-      if Display_Executor.Owns_Label (Request.tag.label) then
+      if Request.tag.label = Intel_GPU_Boot.Stop_Label then
+         Handle_Hot_Swap_Stop (Sender, Request);
+      elsif Display_Executor.Owns_Label (Request.tag.label) then
          Display_Executor.Handle (Sender, Request);
       elsif Request.tag.label = Intel_GPU_Budget_Protocol.Label then
          Handle_Budget_Query (Sender, Request);
@@ -10031,6 +10075,39 @@ begin
       else
          Display_Executor.Setup_Scanout (Runtime_Ledger, [others => (Ready => False)]);
       end if;
+      --  Output 1 (external Pipe B) independent scanout + cursor backings so
+      --  display.svc and desktop.svc can drive an extended desktop on Pipe B.
+      declare
+         Ext_Pages : constant Natural := Display_Executor.External_Scanout_Pages;
+         Ext_Backings : Display_Executor.Scanout_Backings := [others => (Ready => False)];
+         Ext_Cursor_Backing : Intel_GPU_Buffer_Reply.Backing := (Ready => False);
+         Ticket : Application_Buffers.Ticket;
+         Consumed : Boolean;
+      begin
+         if Ext_Pages > 0 then
+            Application_Buffers.Reserve_Private
+              (Application_Buffer_State, 0, Ticket, Pages => Display_Executor.Cursor_Pages);
+            if Ticket /= 0 then
+               Ext_Cursor_Backing := Buffer_Memory.Acquire
+                 (Buffer_Pool, Application_Buffers.Ticket_Slot (Ticket), Display_Executor.Cursor_Pages);
+               Application_Buffers.Finish_Private (Application_Buffer_State, Ticket, Consumed);
+               if not Consumed then Ext_Cursor_Backing := (Ready => False); end if;
+            end if;
+            for Item in Ext_Backings'Range loop
+               Application_Buffers.Reserve_Private
+                 (Application_Buffer_State, 0, Ticket,
+                  Pages => Intel_GPU_Buffer_Backing.Page_Count (Ext_Pages));
+               if Ticket /= 0 then
+                  Ext_Backings (Item) := Buffer_Memory.Acquire
+                    (Buffer_Pool, Application_Buffers.Ticket_Slot (Ticket),
+                     Intel_GPU_Buffer_Backing.Page_Count (Ext_Pages));
+                  Application_Buffers.Finish_Private (Application_Buffer_State, Ticket, Consumed);
+                  if not Consumed then Ext_Backings (Item) := (Ready => False); end if;
+               end if;
+            end loop;
+         end if;
+         Display_Executor.Setup_External_Scanout (Runtime_Ledger, Ext_Backings, Ext_Cursor_Backing);
+      end;
    end if;
    Setup_Hotplug_Interrupts;
    --  IPC rev 2: register thread waker with devmgr so devmgr can wake intel-gpu
@@ -10124,7 +10201,12 @@ begin
                Defer := False;
                Poll_Service_Request (Sender, Request, Found);
                exit when not Found;
-               if Display_Executor.Owns_Label (Request.tag.label) then
+               if Request.tag.label = Intel_GPU_Boot.Stop_Label then
+                  Handle_Hot_Swap_Stop (Sender, Request);
+                  if Hot_Swap_Exit then
+                     return;
+                  end if;
+               elsif Display_Executor.Owns_Label (Request.tag.label) then
                   Dispatch_Started := DC_Now_Us;
                   Display_Executor.Handle (Sender, Request);
                   Note_Request_Time (Request.tag.label, Dispatch_Started);
@@ -10281,7 +10363,13 @@ begin
                   -- anything else is set aside until it opens, and
                   -- receiving goes on (its reply capability is saved).
                   Poll_Service_Request (Sender, Request, Found);
-                  if Found and then Request.tag.label = GQ.OP_GPU_BOOST then
+                  if Found and then Request.tag.label = Intel_GPU_Boot.Stop_Label then
+                     Handle_Hot_Swap_Stop (Sender, Request);
+                     if Hot_Swap_Exit then
+                        return;
+                     end if;
+                     Found := False;
+                  elsif Found and then Request.tag.label = GQ.OP_GPU_BOOST then
                      Handle_Boost_Request (Sender, Request);
                      Found := False;
                   elsif Found and then not Display_Executor.Owns_Label (Request.tag.label) then
@@ -10297,6 +10385,9 @@ begin
                   Dispatch_Started := DC_Now_Us;
                   Dispatch_Request (Sender, Request, False, Defer);
                   Dispatching_Waiter := False;
+                  if Hot_Swap_Exit then
+                     return;
+                  end if;
                   -- A set-aside request's reply its handler left: answered
                   -- as failed, never dropped.
                   Replies.Settle (NULL_MESSAGE);

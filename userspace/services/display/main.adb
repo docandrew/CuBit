@@ -40,6 +40,7 @@ with CuBit.Display_Pool_Registry;
 with CuBit.Display_Outputs;
 with CuBit.Output_Discovery;
 with CuBit.Output_Modes;
+with CuBit.Display_Scenes;
 with CuBit.Detected_Outputs;
 with CuBit.Graphics_Metrics;
 with CuBit.Graphics_Metrics_IO;
@@ -76,6 +77,7 @@ procedure main is
    package Outputs renames CuBit.Display_Outputs.Registry;
    package OD renames CuBit.Output_Discovery;
    package OM renames CuBit.Output_Modes;
+   package DS renames CuBit.Display_Scenes;
    package Detected renames CuBit.Detected_Outputs;
    use type OM.Mode, OM.DP.Status_Code, OM.Rate_Choice, OM.DP.Wire_Message;
    package GM renames CuBit.Graphics_Metrics;
@@ -696,19 +698,20 @@ procedure main is
               " detected-output walk failed at" & Index'Image & LF);
             return;
          end if;
-         if Detected.Not_Lit (Item.Value.Item) and then Item.Value.Item.Source = Source then
+         if Detected.Is_Passive (Item.Value.Item) and then Item.Value.Item.Source = Source then
             Fresh.Count := Fresh.Count + 1;
             Fresh.Items (Fresh.Count) := Item.Value.Item;
          end if;
       end loop;
       Detected.Replace (Into, Source, Fresh, Changed);
       for Index in 1 .. Into.Count loop
-         if Detected.Not_Lit (Into.Items (Index)) then
+         if Detected.Is_Passive (Into.Items (Index)) then
             declare
                D : OD.Description renames Into.Items (Index);
             begin
                debugPrint ("display: " & sourceLabel (Source) & " output" & D.Native_Number'Image & " " &
-                 connectorName (D.Connector) & " connected (not in use)" &
+                 connectorName (D.Connector) &
+                 (if Detected.Is_Mirrored (D) then " mirrored" else " connected (not in use)") &
                  D.Width_MM'Image & " x" & D.Height_MM'Image & " mm, best mode" &
                  D.Advertised_Width'Image & " x" & D.Advertised_Height'Image & LF);
             end;
@@ -769,13 +772,38 @@ procedure main is
                then
                   catalogRevision := 2;
                end if;
+               --  Output 1: a lit native GPU secondary output (e.g. Intel Pipe B
+               --  external HDMI) with independent scanout buffers.
+               for Index in 2 .. Summary.Value.Count loop
+                  declare
+                     Sec_Resp : constant Message :=
+                       callGpu (OD.Code (OD.GPU_Backend, OD.Get_Description),
+                                Summary.Value.Revision, Unsigned_64 (Index));
+                     Sec_Item : constant OD.Description_Decoding :=
+                       OD.Decode_Description (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Sec_Resp));
+                  begin
+                     if Sec_Item.Valid
+                       and then Sec_Item.Value.Requested = (Summary.Value.Revision, Index)
+                       and then Sec_Item.Value.Item.Source = takeoverSource
+                       and then Sec_Item.Value.Item.Role = OD.Backend_Ready
+                       and then Sec_Item.Value.Item.Native_Number = 1
+                       and then Candidate.Count < OD.Output_Count'Last
+                     then
+                        Candidate.Count := Candidate.Count + 1;
+                        Candidate.Items (Candidate.Count) := Sec_Item.Value.Item;
+                        debugPrint ("display: " & sourceLabel (takeoverSource) &
+                          " second lit output" & Sec_Item.Value.Item.Current_Width'Image &
+                          " x" & Sec_Item.Value.Item.Current_Height'Image & LF);
+                     end if;
+                  end;
+               end loop;
                --  DISP-009/010: monitors attached to ports no pipe drives.
                gpuRevision := Summary.Value.Revision;
                declare
                   Changed : Boolean;
                begin
                   readDetected (takeoverSource, Summary.Value, Candidate, Changed);
-                  if not Changed then
+                  if not Changed and then Candidate.Count = 1 then
                      debugPrint ("display: " & sourceLabel (takeoverSource) &
                        " output catalog: no monitor attached beyond the lit one" & LF);
                   end if;
@@ -1869,6 +1897,9 @@ procedure main is
                   Ignore_C := HIPC.Close (Carried);
                end if;
                if Acquired then
+                  if MO.Valid (planeBuffers (Output, Plane).Mem) then
+                     CuBit.Memory_Loans.Close_Mapped (planeBuffers (Output, Plane).Mem);
+                  end if;
                   planeBuffers (Output, Plane) :=
                     (Mem => Plane_Mem, Mapped => Mapped, Width => Mapping.Value.Width,
                      Height => Mapping.Value.Height, others => <>);
@@ -1878,6 +1909,9 @@ procedure main is
                     (Item.Planes (Plane).Max_Height, Mapping.Value.Height);
                   Cursor_Planes := Cursor_Planes + 1;
                else
+                  debugPrint ("display: output" & Output'Image & " plane" & Plane'Image &
+                    " map failed valid=" & Boolean'Image (Mapping.Valid) &
+                    " carried=" & Boolean'Image (Has_Carried) & LF);
                   Item.Planes (Plane).Kinds (DPL.Cursor) := False;
                end if;
             end;
@@ -2841,20 +2875,244 @@ procedure main is
       end if;
    end refreshAdvertised;
 
+   procedure teardownSecondaryOutput is
+      State   : Output_State renames outputStates (1);
+      Ret_Res : Outputs.Mutation_Result;
+      Saved   : constant Output_Index := selectedOutput;
+   begin
+      drainAsyncFlip (500);
+      selectedOutput := 1;
+      detachOwnerBuffer;
+      State.displayOwner := No_Process;
+      for B in 0 .. BT.Count (State.Targets) - 1 loop
+         if State.lendParentLive (B) then
+            CuBit.Memory_Loans.Close_Mapped (State.lendParent (B));
+            State.lendParentLive (B) := False;
+         end if;
+         if State.gpuScanoutAddr (B) /= System.Null_Address then
+            CuBit.Memory_Loans.Close_Mapped (State.gpuScanoutMem (B));
+            State.gpuScanoutAddr (B) := System.Null_Address;
+         end if;
+      end loop;
+      if Outputs.Live (outputRegistry, State.currentOutput) then
+         Outputs.Retire (outputRegistry, State.currentOutput, Ret_Res);
+      end if;
+      State.currentOutput := Outputs.No_Output;
+      State.presentationFault := False;
+      for P in DPL.Plane_Number loop
+         if MO.Valid (planeBuffers (1, P).Mem) then
+            CuBit.Memory_Loans.Close_Mapped (planeBuffers (1, P).Mem);
+         end if;
+         planeBuffers (1, P) := (others => <>);
+      end loop;
+      planeOutputs (Output_Of (1)) := (others => <>);
+      readyOutputs (1) := False;
+      replan;
+      selectedOutput := Saved;
+   end teardownSecondaryOutput;
+
+   procedure bringUpSecondaryOutput
+     (Width    : Natural;
+      Height   : Natural;
+      Pitch    : Natural;
+      Discover : Boolean;
+      Ready_OK : out Boolean)
+   is
+      State         : Output_State renames outputStates (1);
+      Saved         : constant Output_Index := selectedOutput;
+      Fresh_Targets : BT.State;
+      Fresh_Frame   : PS.State;
+      Fresh_Pool    : Pool_Registry.State;
+   begin
+      Ready_OK := False;
+      selectedOutput := 1;
+      for B in 0 .. BT.Count (State.Targets) - 1 loop
+         if State.gpuScanoutAddr (B) /= System.Null_Address then
+            CuBit.Memory_Loans.Close_Mapped (State.gpuScanoutMem (B));
+            State.gpuScanoutAddr (B) := System.Null_Address;
+         end if;
+         if State.lendParentLive (B) then
+            CuBit.Memory_Loans.Close_Mapped (State.lendParent (B));
+            State.lendParentLive (B) := False;
+         end if;
+      end loop;
+      State.fbWidth := Width;
+      State.fbHeight := Height;
+      State.fbPitch := Pitch;
+      State.backend := (Kind => Native_GPU);
+      State.presentationFault := False;
+      State.displayOwner := No_Process;
+      State.backendToken := 0;
+      State.frameState := Fresh_Frame;
+      State.Pool := Fresh_Pool;
+      State.Pool_Slot := 0;
+      State.gpuStale := [others => (others => 0)];
+      BT.Set_Count (Fresh_Targets, BT.Maximum_Buffers);
+      State.Targets := Fresh_Targets;
+      if ensureGpuScanout and then clearOutput (16#0013_1518#) and then registerOutput then
+         readyOutputs (1) := True;
+         if Discover then
+            discoverPlanes (1);
+            replan;
+         end if;
+         Ready_OK := True;
+      end if;
+      selectedOutput := Saved;
+   end bringUpSecondaryOutput;
+
+   procedure reconcileSecondaryOutput
+     (Sec_Found : Boolean;
+      Sec_Desc  : OD.Description;
+      Changed   : in out Boolean)
+   is
+      use type OD.Description;
+      Sec_Cat : OD.Output_Count := 0;
+      Desired : constant DS.Secondary_Desired :=
+        (Lit    => Sec_Found,
+         Width  => (if Sec_Found then Sec_Desc.Current_Width else 0),
+         Height => (if Sec_Found then Sec_Desc.Current_Height else 0));
+      Observed : constant DS.Secondary_Observed :=
+        (Ready   => readyOutputs (1),
+         Faulted => outputStates (1).presentationFault,
+         Width   => outputStates (1).fbWidth,
+         Height  => outputStates (1).fbHeight);
+      Action : constant DS.Secondary_Action := DS.Reconcile_Secondary (Desired, Observed);
+      OK : Boolean := False;
+   begin
+      for Index in 1 .. outputCatalog.Count loop
+         if outputCatalog.Items (Index).Source = takeoverSource
+           and then outputCatalog.Items (Index).Role /= OD.Detected_Only
+           and then outputCatalog.Items (Index).Native_Number = 1
+         then
+            Sec_Cat := Index;
+            exit;
+         end if;
+      end loop;
+
+      case Action is
+         when DS.Teardown =>
+            teardownSecondaryOutput;
+            debugPrint ("display: second output detached (hot plug)" & LF);
+            Changed := True;
+         when DS.Bring_Up =>
+            bringUpSecondaryOutput (Sec_Desc.Current_Width, Sec_Desc.Current_Height, 0, True, OK);
+            if OK then
+               Changed := True;
+               debugPrint ("display: second output ready (hot plug) " &
+                 Dimensions (Sec_Desc.Current_Width, Sec_Desc.Current_Height) & LF);
+            end if;
+         when DS.Rebuild =>
+            teardownSecondaryOutput;
+            bringUpSecondaryOutput (Sec_Desc.Current_Width, Sec_Desc.Current_Height, 0, True, OK);
+            Changed := True;
+            if OK then
+               debugPrint ("display: second output rebuilt (hot plug) " &
+                 Dimensions (Sec_Desc.Current_Width, Sec_Desc.Current_Height) & LF);
+            end if;
+         when DS.No_Change =>
+            null;
+      end case;
+
+      if readyOutputs (1) and then Sec_Found then
+         if Sec_Cat /= 0 then
+            if outputCatalog.Items (Sec_Cat) /= Sec_Desc then
+               outputCatalog.Items (Sec_Cat) := Sec_Desc;
+               Changed := True;
+            end if;
+         elsif outputCatalog.Count < OD.Output_Count'Last then
+            outputCatalog.Count := outputCatalog.Count + 1;
+            outputCatalog.Items (outputCatalog.Count) := Sec_Desc;
+            Changed := True;
+         end if;
+      elsif not readyOutputs (1) and then Sec_Cat /= 0 then
+         for K in Sec_Cat .. outputCatalog.Count - 1 loop
+            outputCatalog.Items (K) := outputCatalog.Items (K + 1);
+         end loop;
+         outputCatalog.Count := outputCatalog.Count - 1;
+         Changed := True;
+      end if;
+   end reconcileSecondaryOutput;
+
    procedure handleGpuWatchRevision (New_Rev : OM.Revision) is
    begin
       gpuRevision := New_Rev;
       if intelTakeover then
          declare
-            Saved : constant Output_Index := selectedOutput;
-            Summary : OD.Summary_Decoding;
-            Changed : Boolean := False;
+            use type OD.Description;
+            Saved       : constant Output_Index := selectedOutput;
+            Summary     : OD.Summary_Decoding;
+            Primary     : OD.Description_Decoding;
+            Updated     : OD.Description;
+            Changed     : Boolean := False;
+            Det_Changed : Boolean := False;
          begin
             selectedOutput := 0;
             Summary := OD.Decode_Summary (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire
               (callGpu (OD.Code (OD.GPU_Backend, OD.Get_Catalog))));
             if Summary.Valid and then Summary.Value.Count >= 1 then
-               readDetected (takeoverSource, Summary.Value, outputCatalog, Changed);
+               --  Refresh the primary output's EDID metadata (monitor size,
+               --  connector, advertised mode) on disconnect/reconnect as well
+               --  as any attached-but-unlit secondary outputs.
+               if outputCatalog.Count >= 1 and then
+                 outputCatalog.Items (1).Role = OD.Selected_For_Desktop
+               then
+                  Primary := OD.Decode_Description (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire
+                    (callGpu (OD.Code (OD.GPU_Backend, OD.Get_Description),
+                              Summary.Value.Revision, 1)));
+                  if Primary.Valid and then
+                    Primary.Value.Requested = (Summary.Value.Revision, 1) and then
+                    OD.Native_GPU_Display (Primary.Value.Item.Source) and then
+                    Primary.Value.Item.Role = OD.Backend_Ready
+                  then
+                     Updated :=
+                       (OD.Selected_For_Desktop, takeoverSource, 0,
+                        Primary.Value.Item.Advertised_Width,
+                        Primary.Value.Item.Advertised_Height,
+                        Primary.Value.Item.Width_MM,
+                        Primary.Value.Item.Height_MM,
+                        OD.Lit, Primary.Value.Item.Connector,
+                        outputCatalog.Items (1).Current_Width,
+                        outputCatalog.Items (1).Current_Height);
+                     if Updated /= outputCatalog.Items (1) then
+                        outputCatalog.Items (1) := Updated;
+                        Changed := True;
+                        debugPrint ("display: " & sourceLabel (takeoverSource) &
+                          " primary output updated (hot plug)" &
+                          Updated.Width_MM'Image & " x" & Updated.Height_MM'Image & " mm" & LF);
+                     end if;
+                  end if;
+               end if;
+               --  Dynamic Output 1 hotplug / Mirror-Extend sync: inspect GPU
+               --  catalog entries 2 .. Count for an active secondary output.
+               declare
+                  Sec_Found : Boolean := False;
+                  Sec_Desc  : OD.Description;
+               begin
+                  for Index in 2 .. Summary.Value.Count loop
+                     declare
+                        Sec_Resp : constant Message :=
+                          callGpu (OD.Code (OD.GPU_Backend, OD.Get_Description),
+                                   Summary.Value.Revision, Unsigned_64 (Index));
+                        Sec_Item : constant OD.Description_Decoding :=
+                          OD.Decode_Description (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Sec_Resp));
+                     begin
+                        if Sec_Item.Valid
+                          and then Sec_Item.Value.Requested = (Summary.Value.Revision, Index)
+                          and then Sec_Item.Value.Item.Source = takeoverSource
+                          and then Sec_Item.Value.Item.Role = OD.Backend_Ready
+                          and then Sec_Item.Value.Item.Native_Number = 1
+                        then
+                           Sec_Found := True;
+                           Sec_Desc  := Sec_Item.Value.Item;
+                           exit;
+                        end if;
+                     end;
+                  end loop;
+
+                  reconcileSecondaryOutput (Sec_Found, Sec_Desc, Changed);
+               end;
+               readDetected (takeoverSource, Summary.Value, outputCatalog, Det_Changed);
+               Changed := Changed or else Det_Changed;
             end if;
             selectedOutput := Saved;
             if Changed then
@@ -3101,6 +3359,49 @@ procedure main is
          return;
       end if;
 
+      --  Standard GPU output power / light-up / retrain (Set_Power): routes to
+      --  either a lit native GPU output or an attached-but-unlit external port.
+      if request.tag.label = OM.Code (OD.Display_Broker, OM.Set_Power) then
+         declare
+            Wire   : constant CuBit.Display_Protocol.Wire_Message :=
+              DSP.Without_Output (CuBit.Desktop_Messages.To_Wire (request));
+            Output : constant DSP.Output_Number :=
+              DSP.Output_Of (CuBit.Desktop_Messages.To_Wire (request));
+            Wanted : constant OM.Power_Request_Decoding :=
+              OM.Decode_Set_Power (OD.Display_Broker, Wire);
+            Call   : Message;
+            Answer : OM.Power_Result_Decoding;
+            Result : OM.Power_Result :=
+              (Status => DSP.DP.Unsupported, Connection => OD.Disconnected, Current => (1, 1));
+         begin
+            if not Wanted.Valid then
+               Result.Status := DSP.DP.Invalid_Request;
+            elsif (Output in Output_Index and then readyOutputs (Output) and then
+                   outputStates (Output).backend.Kind = Native_GPU) or else
+                  (catalogReady and then
+                   (Detected.Find (outputCatalog, OD.Intel_Display, OD.Native_Output_Number (Output)) /= 0
+                    or else Detected.Find (outputCatalog, OD.Radeon_Display, OD.Native_Output_Number (Output)) /= 0))
+            then
+               Call := CuBit.Desktop_Messages.From_Wire
+                 (DSP.With_Output (OM.Encode_Set_Power (OD.GPU_Backend, Wanted.Value), Output));
+               Call.tag := capCall (GPU_Service, Call,
+                                    CuBit.Messages.Deadline_After (GPU_Call_Deadline_Ms));
+               Answer := OM.Decode_Power_Result (OD.GPU_Backend, CuBit.Desktop_Messages.To_Wire (Call));
+               if Answer.Valid then
+                  Result := Answer.Value;
+                  if Result.Status = DSP.DP.Success then
+                     pollGpuWatch;
+                  end if;
+               else
+                  Result.Status := DSP.DP.Unsupported;
+               end if;
+            end if;
+            replyMsg := CuBit.Desktop_Messages.From_Wire
+              (OM.Encode_Power_Result (OD.Display_Broker, Result));
+         end;
+         return;
+      end if;
+
       if request.tag.label = OM.Code (OD.Display_Broker, OM.Watch) then
          declare
             package HIPC renames CuBit.Handles.IPC;
@@ -3165,6 +3466,23 @@ procedure main is
         request.tag.reserved > Unsigned_16 (Output_Index'Last) or else
         not readyOutputs (Output_Index (request.tag.reserved))
       then
+         --  When Output 1 just detached (hotplug unplug or switch to Mirror),
+         --  desktop.svc may still have an in-flight frame, cursor update, or
+         --  OP_DISPLAY_RELEASE while processing catalogChanged. Answering those
+         --  as benignly completed prevents false presentation quarantine;
+         --  OP_DISPLAY_GET_INFO continues returning DISPLAY_ERR_BAD_OBJECT.
+         if request.tag.reserved = 1 and then
+           (request.tag.label = OP_DISPLAY_RELEASE or else
+            request.tag.label = OP_SUBMIT_FRAME or else
+            request.tag.label = Pool_Wire.Submit_Frame or else
+            request.tag.label = PP.Submit_Plan_Frame or else
+            PP.Decode_Operation (request.tag.label).Valid)
+         then
+            replyMsg.tag := (label => request.tag.label, length => 1,
+                             protocol => 0, ipc => <>, reserved => 0);
+            replyMsg.words := [DISPLAY_OK, 0, 0, 0];
+            return;
+         end if;
          replyMsg.tag := (label => request.tag.label, length => 1,
                           protocol => 0, ipc => <>, reserved => 0);
          replyMsg.words (0) := DISPLAY_ERR_BAD_OBJECT;
@@ -3944,20 +4262,29 @@ begin
    --  Firmware-only and independently detected PCI outputs keep their existing
    --  behavior. Logical arrangement and the primary role belong to Desktop.
    if outputStates (0).backend.Kind = Native_GPU and then catalogReady then
-      for Item of outputCatalog.Items loop
-         if Item.Source = OD.Virtio_GPU and then Item.Native_Number = 1 and then
-           Item.Role = OD.Backend_Ready
-         then
-            selectedOutput := 1;
-            outputStates (1).fbWidth := Item.Current_Width;
-            outputStates (1).fbHeight := Item.Current_Height;
-            outputStates (1).fbPitch := Item.Current_Width * 4;
-            outputStates (1).backend := (Kind => Native_GPU);
-            if ensureGpuScanout and then clearOutput (16#0013_1518#) and then registerOutput then
-               readyOutputs (1) := True;
-               debugPrint ("display: second output ready" & LF);
+      for Idx in 1 .. outputCatalog.Count loop
+         declare
+            Item : OD.Description renames outputCatalog.Items (Idx);
+         begin
+            if (Item.Source = OD.Virtio_GPU or else OD.Native_GPU_Display (Item.Source))
+              and then Item.Native_Number = 1
+              and then Item.Role = OD.Backend_Ready
+            then
+               declare
+                  Ready_OK : Boolean;
+               begin
+                  bringUpSecondaryOutput
+                    (Width    => Item.Current_Width,
+                     Height   => Item.Current_Height,
+                     Pitch    => (if Item.Source = OD.Virtio_GPU then Item.Current_Width * 4 else 0),
+                     Discover => False,
+                     Ready_OK => Ready_OK);
+                  if Ready_OK then
+                     debugPrint ("display: second output ready" & LF);
+                  end if;
+               end;
             end if;
-         end if;
+         end;
       end loop;
       selectedOutput := 0;
    end if;

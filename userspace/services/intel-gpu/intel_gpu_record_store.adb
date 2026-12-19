@@ -44,4 +44,11 @@ package body Intel_GPU_Record_Store is
       Object.Available := Bootstrap_Count + Natural (Records);
       Accepted := True;
    end Extend;
+   procedure Reset (Object : in out Store) is
+   begin
+      Object.Inline := [others => Empty_Element];
+      Object.Available := Bootstrap_Count;
+      Object.Base := 0;
+      Object.Bytes := 0;
+   end Reset;
 end Intel_GPU_Record_Store;

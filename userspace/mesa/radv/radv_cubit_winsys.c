@@ -707,6 +707,7 @@ radv_cubit_buffer_destroy(struct radeon_winsys *rws, struct radeon_winsys_bo *rb
 }
 
 #define CUBIT_SCANOUT_IMPORT_MAGIC 0x4355425453434E31ull
+#define CUBIT_SURFACE_IMPORT_MAGIC 0x4355425453524631ull
 
 struct cubit_scanout_import_desc {
    uint64_t magic;
@@ -714,6 +715,15 @@ struct cubit_scanout_import_desc {
    uint64_t secret_lo;
    uint64_t secret_hi;
    uint64_t pitch;
+};
+
+struct cubit_surface_import_desc {
+   uint64_t magic;
+   uint64_t export_id;
+   uint64_t token_lo;
+   uint64_t token_hi;
+   uint64_t width_height_pitch;
+   uint64_t format_tiling;
 };
 
 static VkResult
@@ -726,9 +736,10 @@ radv_cubit_buffer_from_ptr(struct radeon_winsys *rws, void *pointer, uint64_t si
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
    *out_bo = NULL;
 
-   const struct cubit_scanout_import_desc *desc =
-      (const struct cubit_scanout_import_desc *)pointer;
-   if (desc->magic != CUBIT_SCANOUT_IMPORT_MAGIC || desc->slot > 2)
+   const uint64_t magic = *(const uint64_t *)pointer;
+   const bool is_scanout = (magic == CUBIT_SCANOUT_IMPORT_MAGIC);
+   const bool is_surface = (magic == CUBIT_SURFACE_IMPORT_MAGIC);
+   if (!is_scanout && !is_surface)
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
 
    const uint64_t aligned_size = align64(size, 4096u);
@@ -739,15 +750,38 @@ radv_cubit_buffer_from_ptr(struct radeon_winsys *rws, void *pointer, uint64_t si
    simple_mtx_lock(&ws->lock);
    uint32_t handle = 0;
    uint64_t bo_bytes = 0;
-   if (cubit_intel_import_scanout(ws->endpoint, (uint32_t)desc->slot,
-                                  desc->secret_lo, desc->secret_hi,
-                                  &handle, &bo_bytes) != 0 ||
-       handle == 0 || bo_bytes < aligned_size) {
-      if (handle != 0)
-         (void)cubit_intel_close_buffer(ws->endpoint, handle);
-      simple_mtx_unlock(&ws->lock);
-      free(bo);
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   uint64_t meta = 0;
+   if (is_scanout) {
+      const struct cubit_scanout_import_desc *desc =
+         (const struct cubit_scanout_import_desc *)pointer;
+      if (desc->slot > 2 ||
+          cubit_intel_import_scanout(ws->endpoint, (uint32_t)desc->slot,
+                                     desc->secret_lo, desc->secret_hi,
+                                     &handle, &bo_bytes) != 0 ||
+          handle == 0 || bo_bytes < aligned_size) {
+         if (handle != 0)
+            (void)cubit_intel_close_buffer(ws->endpoint, handle);
+         simple_mtx_unlock(&ws->lock);
+         free(bo);
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      }
+      bo->base.initial_domain = RADEON_DOMAIN_VRAM;
+   } else {
+      const struct cubit_surface_import_desc *sdesc =
+         (const struct cubit_surface_import_desc *)pointer;
+      if (sdesc->export_id == 0 || sdesc->export_id > UINT32_MAX ||
+          cubit_radeon_import_surface(ws->endpoint, (uint32_t)sdesc->export_id,
+                                      sdesc->token_lo, sdesc->token_hi,
+                                      &handle, &bo_bytes, &meta) != 0 ||
+          handle == 0 || bo_bytes < aligned_size) {
+         if (handle != 0)
+            (void)cubit_intel_close_buffer(ws->endpoint, handle);
+         simple_mtx_unlock(&ws->lock);
+         free(bo);
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      }
+      (void)meta;
+      bo->base.initial_domain = RADEON_DOMAIN_VRAM | RADEON_DOMAIN_GTT;
    }
 
    const uint64_t align_va = (aligned_size >= 2ull * 1024ull * 1024ull)
@@ -758,9 +792,8 @@ radv_cubit_buffer_from_ptr(struct radeon_winsys *rws, void *pointer, uint64_t si
    bo->handle = handle;
    bo->base.va = va;
    bo->base.size = aligned_size;
-   bo->base.is_local = true;
+   bo->base.is_local = is_scanout;
    bo->base.use_global_list = true;
-   bo->base.initial_domain = RADEON_DOMAIN_VRAM;
    bo->base.obj_id = ++ws->next_obj_id;
 
    VkResult bind_res = radv_cubit_bind_bo_locked(ws, bo, false);

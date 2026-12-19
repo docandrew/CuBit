@@ -164,7 +164,9 @@ with Intel_GPU_ADS_Backing;
 with Intel_GPU_Buffer_Backing;
 with Intel_GPU_Extent_Allocator;
 with Intel_GPU_Metadata_Platform;
+with Intel_GPU_Metadata_Release;
 with Intel_GPU_Record_Growth;
+with Intel_GPU_Record_Growth.Releasing;
 with Intel_GPU_Extent_Growth;
 with Intel_GPU_Allocation_Growth;
 with Intel_GPU_Physical_Extents;
@@ -178,6 +180,7 @@ with Intel_GPU_Broker_Request;
 with Intel_Render_Admission;
 with Intel_Render_Broker;
 with CuBit.Handles.Notifications;
+with CuBit.Control_Events;
 with CuBit.System_Stops;
 with Devmgr_Driver_Stops;
 with CuBit.Monotonic;
@@ -575,6 +578,12 @@ procedure main is
      (Intel_Record_Growth, Context_Allocation_Ready, Save_Intel_Allocation_Reply,
       Acquire_Intel_Buffer, Reply_Intel_Allocation);
    Intel_Allocations : Intel_Allocation_Growth.Dispatcher;
+   package Intel_Record_Release is new Intel_Record_Growth.Releasing
+     (Intel_GPU_Metadata_Release.Releasing.Release);
+   procedure Reset_Intel_Allocations is new Intel_Allocation_Growth.Reset
+     (Intel_Record_Release.Release);
+   procedure Reset_Intel_Extent_Growth is new Intel_Extent_Growth.Reset
+     (Intel_GPU_Metadata_Release.Releasing.Release);
    gpuIsPrimary : Boolean := False;
 
    --  Service PIDs
@@ -8011,6 +8020,10 @@ procedure main is
       return Result (1 .. Length);
    end Canonical_Path_Text;
 
+   function Retire_GPIO_Sink
+     (Item : HID_Offer; Old_Driver : Process_ID; Who : String) return Boolean;
+   function GPIO_Provider (K : Natural) return Unsigned_64;
+
    procedure HID_Driver_Exited (Child : Process_ID) is
    begin
       if Child = No_Process then
@@ -8019,25 +8032,39 @@ procedure main is
       for K in 1 .. HID_Offer_Store.Length (HID_Offers) loop
          declare
             Item : HID_Offer := HID_Offer_Store.Element_At (HID_Offers, K);
+            Who : constant String := "devmgr: hid offer " & Canonical_Path_Text (Item.Offer.Device_Path) &
+                                     " (request" & Unsigned_64'Image (Item.Request) & ")";
+            Retired : Boolean := True;
          begin
             if Item.State = Offer_Started and then Item.Driver = Child then
-               if Item.Restarts < HID_Max_Restarts then
+               if Item.Admitted then
+                  Retired := Retire_GPIO_Sink (Item, Child, Who);
+               end if;
+               Item.Driver := No_Process;
+               Item.Waiting := False;
+               Item.Admitted := False;
+               if Item.Restarts < HID_Max_Restarts
+                 and then (Retired or else GPIO_Provider (Item.GPIO) = HO.No_Process_Word)
+               then
                   Item.State := Offer_Waiting;
                   Item.Step := HO.Await_GPIO_Driver;
-                  Item.Driver := No_Process;
-                  Item.Waiting := False;
-                  Item.Admitted := False;
                   Item.Restarts := Item.Restarts + 1;
-                  HID_Offer_Store.Set_At (HID_Offers, K, Item);
                   Warnings.Warn ("devmgr: hid driver for " &
                                  Canonical_Path_Text (Item.Offer.Device_Path) &
                                  " exited; scheduling restart" & Natural'Image (Item.Restarts) &
                                  "/" & Natural'Image (HID_Max_Restarts));
-               else
+               elsif Item.Restarts >= HID_Max_Restarts then
+                  Item.State := Offer_Refused;
                   Warnings.Warn ("devmgr: hid driver for " &
                                  Canonical_Path_Text (Item.Offer.Device_Path) &
                                  " exceeded restart limit; leaving stopped");
+               else
+                  Item.State := Offer_Refused;
+                  Warnings.Warn ("devmgr: hid driver for " &
+                                 Canonical_Path_Text (Item.Offer.Device_Path) &
+                                 " exited and GPIO sink retirement failed; leaving stopped");
                end if;
+               HID_Offer_Store.Set_At (HID_Offers, K, Item);
             end if;
          end;
       end loop;
@@ -8498,6 +8525,70 @@ procedure main is
       end;
    end Admit_GPIO_Sink;
 
+   --  Retire a previously admitted HID driver's GPIO sink at the GPIO driver
+   --  (OP_GPIO_RETIRE_SINK: [badge, owner], zero offered capabilities) so the
+   --  pin is masked/parked and the slot is freed before any restart.
+   function Retire_GPIO_Sink
+     (Item : HID_Offer; Old_Driver : Process_ID; Who : String) return Boolean
+   is
+      package GA renames GPIO_Admin_Wire;
+      use type GA.Decode_Status;
+      use type GPIO_Control_Wire.Completion_Status;
+      GPIO_Driver : constant Process_ID := From_Word (GPIO_Provider (Item.GPIO));
+      Target : constant H.Endpoint := Provider_Mailbox (GPIO_Driver);
+      Request : Message := NULL_MESSAGE;
+      Tag : MessageTag;
+      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+   begin
+      if Old_Driver = No_Process then
+         return True;
+      end if;
+      if not H.Valid (Target) then
+         Warnings.Warn (Who & ": GPIO sink not retired: the GPIO driver no longer serves");
+         return False;
+      end if;
+      Request.tag := (label => GA.OP_GPIO_RETIRE_SINK, length => GA.Retire_Word_Count,
+                      protocol => Protocol_Flags (GA.Protocol_Version), ipc => <>, reserved => 0);
+      Request.words (0) := Item.GPIO_Badge;
+      Request.words (1) := To_Word (Old_Driver);
+      Tag := IPC.Call (Target, Request, Now + HID_Sink_Admission_Ms);
+      if Natural (Tag.length) > Request.words'Length then
+         Warnings.Warn (Who & ": GPIO sink not retired: reply length" &
+                        Natural'Image (Natural (Tag.length)) &
+                        " label " & Hex (Unsigned_64 (Tag.label)));
+         return False;
+      end if;
+      declare
+         Words : GPIO_Control_Wire.Message_Words (0 .. Natural (Tag.length) - 1);
+      begin
+         for K in Words'Range loop
+            Words (K) := Request.words (K);
+         end loop;
+         declare
+            Reply : constant GA.Reply_Decoding :=
+              GA.Decode_Reply (Tag.label, Unsigned_64 (Tag.protocol), Words);
+         begin
+            if Reply.Status = GA.Decoded and then Reply.Value = GPIO_Control_Wire.Completed then
+               Warnings.Inform (Who & ": GPIO input " & Hex (Item.GPIO_Badge) &
+                                " retired for pid " & Hex (To_Word (Old_Driver)) &
+                                " at the GPIO driver (pid " & Hex (To_Word (GPIO_Driver)) & ")");
+               return True;
+            elsif Reply.Status = GA.Decoded and then Reply.Value = GPIO_Control_Wire.Invalid_Channel then
+               Warnings.Inform (Who & ": GPIO input " & Hex (Item.GPIO_Badge) &
+                                " for pid " & Hex (To_Word (Old_Driver)) &
+                                " was not bound at the GPIO driver");
+               return True;
+            end if;
+            Warnings.Warn (Who & ": GPIO sink not retired: " &
+                           (if Reply.Status = GA.Decoded
+                            then GPIO_Control_Wire.Completion_Status'Image (Reply.Value)
+                            else "reply " & GA.Decode_Status'Image (Reply.Status) &
+                                 " label " & Hex (Unsigned_64 (Tag.label))));
+            return False;
+         end;
+      end;
+   end Retire_GPIO_Sink;
+
    --  procmgr's receipt for a HID start or release (delivered via inverted pull).
    procedure HID_Start_Receipt
      (Token : Unsigned_64; Label : Unsigned_32; Word0, Word1 : Unsigned_64;
@@ -8534,11 +8625,24 @@ procedure main is
                Warnings.Inform (Who & ": hid driver pid " & Hex (To_Word (Item.Driver)) &
                                 " released by procmgr; it runs with its GPIO input live");
             else
-               Item.State := Offer_Refused;
-               Item.Waiting := False;
-               Warnings.Warn (Who & ": hid driver pid " & Hex (To_Word (Item.Driver)) &
-                              (if Item.Admitted then " not released: " & CST.Image (Answer)
-                               else " withdrawn (" & CST.Image (Answer) & ")"));
+               declare
+                  Was_Admitted : constant Boolean := Item.Admitted;
+               begin
+                  if Was_Admitted then
+                     declare
+                        Retired : constant Boolean := Retire_GPIO_Sink (Item, Item.Driver, Who);
+                        pragma Unreferenced (Retired);
+                     begin
+                        null;
+                     end;
+                     Item.Admitted := False;
+                  end if;
+                  Item.State := Offer_Refused;
+                  Item.Waiting := False;
+                  Warnings.Warn (Who & ": hid driver pid " & Hex (To_Word (Item.Driver)) &
+                                 (if Was_Admitted then " not released: " & CST.Image (Answer)
+                                  else " withdrawn (" & CST.Image (Answer) & ")"));
+               end;
             end if;
             HID_Offer_Store.Set_At (HID_Offers, K, Item);
             return;
@@ -8609,6 +8713,15 @@ procedure main is
                   --  receipt reaches devmgr (HID_Report matches it).
                   Item.Waiting := Item.Admitted;
                else
+                  if Item.Admitted then
+                     declare
+                        Retired : constant Boolean := Retire_GPIO_Sink (Item, Answer.Child, Who);
+                        pragma Unreferenced (Retired);
+                     begin
+                        null;
+                     end;
+                     Item.Admitted := False;
+                  end if;
                   HID_Start_Outstanding := False;
                   Item.State := Offer_Refused;
                   Warnings.Warn (Who & ": " & Name & " held, but its release could not be sent to procmgr");
@@ -9082,6 +9195,206 @@ procedure main is
       end if;
    end Pump_ACPI;
 
+
+   --  Shared Intel GPU driver bring-up for both cold boot (Use_ELF = False) and
+   --  live hot-swap (Use_ELF = True, spawning verified signed ELF from CAP_MEMORY).
+   procedure Launch_Intel_Driver
+     (Use_ELF  : Boolean;
+      ELF_Addr : System.Address;
+      ELF_Size : Unsigned_64;
+      Hot_Swap : Boolean;
+      Launched : out Boolean)
+   is
+      package H   renames CuBit.Handles;
+      package HC  renames CuBit.Handles.Control;
+      package IPC renames CuBit.Handles.IPC;
+      --  GMADR, the graphics aperture (64-bit BAR at 18h/1Ch): logged
+      --  with GTTMMADR, as above-4-GiB placements differ by machine.
+      PCI_BAR2_Low  : constant Unsigned_8 := 16#18#;
+      PCI_BAR2_High : constant Unsigned_8 := 16#1C#;
+      Low : constant Unsigned_32 := pciReadConfig32
+        (intelDev.bus, intelDev.slot, intelDev.func, 16#10#);
+      High : constant Unsigned_32 := pciReadConfig32
+        (intelDev.bus, intelDev.slot, intelDev.func, 16#14#);
+      Command : constant Unsigned_16 := pciReadConfig16
+        (intelDev.bus, intelDev.slot, intelDev.func, PCI_COMMAND);
+      Plan : constant Intel_GPU_Resources.Mapping_Plan :=
+        Intel_GPU_Resources.Plan_ADLN_Registers
+          (Intel_GPU_Probe.Alder_Lake_N, Command, Low, High, 0, 16#20_0000#);
+      Child : DL.Child := DL.No_Child;
+      Child_PID : Process_ID;
+      Request : Message := NULL_MESSAGE;
+      Submitted : Boolean := False;
+      use type Intel_GPU_Resources.Admission_Status;
+      use type Intel_GPU_PCI_Power.Power_Status;
+      Config : Intel_GPU_PCI_Power.Configuration;
+      Power : Intel_GPU_PCI_Power.Power_Status;
+      IRQ_State : Intel_GPU_PCI_Interrupts.Snapshot;
+   begin
+      Launched := False;
+      if not intelDev.found then
+         return;
+      end if;
+      for Byte in Config'Range loop
+         Config (Byte) := pciReadConfig8
+           (intelDev.bus, intelDev.slot, intelDev.func, Unsigned_8 (Byte));
+      end loop;
+      Power := Intel_GPU_PCI_Power.Decode (Config);
+      IRQ_State := Intel_GPU_PCI_Interrupts.Decode (Config);
+      Warnings.Inform ("devmgr: intel-gpu pci irq-snapshot valid=" &
+        Boolean'Image (IRQ_State.Valid) & " intx-disabled=" &
+        Boolean'Image (IRQ_State.INTx_Disabled));
+      Warnings.Inform ("devmgr: intel-gpu pci msi present/enabled=" &
+        Boolean'Image (IRQ_State.MSI_Present) & "/" &
+        Boolean'Image (IRQ_State.MSI_Enabled) & " MSI-X present/enabled/masked=" &
+        Boolean'Image (IRQ_State.MSIX_Present) & "/" &
+        Boolean'Image (IRQ_State.MSIX_Enabled) & "/" &
+        Boolean'Image (IRQ_State.MSIX_Masked));
+      Warnings.Inform ("devmgr: intel-gpu pci power=" & Intel_GPU_PCI_Power.Name (Power) &
+        " registers=" & Intel_GPU_Resources.Name (Plan.Status) &
+        " bar0=" & Hex (Shift_Left (Unsigned_64 (High), 32) or Unsigned_64 (Low)) &
+        " bar2=" & Hex (Shift_Left (Unsigned_64 (pciReadConfig32
+           (intelDev.bus, intelDev.slot, intelDev.func, PCI_BAR2_High)), 32) or
+           Unsigned_64 (pciReadConfig32
+           (intelDev.bus, intelDev.slot, intelDev.func, PCI_BAR2_Low))) &
+        " command=" & Hex (Unsigned_64 (Command)));
+      if Plan.Status /= Intel_GPU_Resources.Admitted or else
+        Power /= Intel_GPU_PCI_Power.D0
+      then
+         Warnings.Warn ("devmgr: Intel GPU " & Hex (Unsigned_64 (pciReadConfig32
+           (intelDev.bus, intelDev.slot, intelDev.func, 0))) & " not launched: registers " &
+           Intel_GPU_Resources.Name (Plan.Status) & ", power " &
+           Intel_GPU_PCI_Power.Name (Power));
+         return;
+      end if;
+
+      if Use_ELF then
+         Child := DL.Spawn ("intel-gpu.drv", ELF_Addr, ELF_Size);
+         if Child /= DL.No_Child then
+            declare
+               Driver : constant CCL.Device_Index.Driver_Count :=
+                 Devmgr_Bindings.Driver_Named ("intel-gpu.drv");
+               Own    : constant CCL.Device_Sections.Match_Table := DL.Devices_Of (Child);
+            begin
+               if (if Driver = 0 then Own.Count > 0
+                   else not Devmgr_Bindings.Agrees (Driver, Own))
+               then
+                  Warnings.Warn ("devmgr: hot-swap intel-gpu.drv .cubit.devices mismatch; refused");
+                  DL.Abandon (Child);
+                  return;
+               end if;
+            end;
+            Sources.Started (DL.PID (Child), "", "intel-gpu.drv");
+         end if;
+      else
+         Child := spawnFromBootStorage ("intel-gpu.drv");
+      end if;
+
+      if Child = DL.No_Child then
+         Warnings.Warn ("devmgr: intel-gpu.drv not spawned; software rendering");
+         return;
+      end if;
+
+      Intel_Child := Child;
+      Child_PID := DL.PID (Intel_Child);
+      Intel_Inspection_PID := Child_PID;
+      --  PWR-003: it scans out the visible screen, from buffers
+      --  that end with it (and under the IOMMU its mappings go
+      --  too), so a power-off keeps it to the firmware's last step:
+      --  the screen holds its last frame until S5. A reboot or a
+      --  halt stops it (it then touches no display register).
+      DL.Set_Power_Tail (Intel_Child);
+      Intel_Control := DL.Control (Intel_Child);
+      Intel_Mailbox := DL.Mailbox (Intel_Child);
+      --  devmgr's own endpoint to it, badged as the broker: the
+      --  driver recognizes configuration and admission by it.
+      Intel_Broker := HC.Derive
+        (H.Badged (Intel_Mailbox, H.Read_Write, Intel_GPU_Boot.Broker_Tag));
+      --  Its firmware may be on USB storage (the live images' @cd:0).
+      Await_XHCI_Bring_Ups;
+      Grant_Intel_Firmware (Intel_Child);
+      --  The display executor registers as the GPU service so
+      --  display.svc's (request-service gpu) reaches it, unless
+      --  virtio-gpu already is. Never two GPU services. procmgr
+      --  asks devmgr for the role's provider (Service_Exchange):
+      --  intel-gpu's untagged endpoint, as virtio-gpu's.
+      if virtioGpuPID /= No_Process then
+         DL.Withhold (Intel_Child, "registration");
+      else
+         DL.Provide (Unsigned_32 (DRIVER_GPU), Intel_Mailbox);
+      end if;
+      --  Its endpoint to devmgr ("device-manager", read by
+      --  Intel_GPU_Supervisor), badged so its runtime requests
+      --  are recognized, and its register window (read only).
+      DL.Give (Intel_Child, "device-manager",
+        H.Badged (Root.Self_Grantable, H.Read_Write, Intel_Ready_Tag));
+      Give_Registers (Intel_Child, "intel-gpu.drv", Plan.Physical_Base, Plan.Bytes,
+                      H.Read_Only, Name => "registers");
+      --  Its diagnostic lines, once procmgr offers logstore.
+      Give_Logstore (Intel_Child, Intel_Log_Issuance);
+      --  Optional boot diagnostic, created suspended on cold boot only.
+      if not Hot_Swap then
+         GPU_Viewer_Child := spawnFromBootStorage ("gpu-viewer.app");
+         if GPU_Viewer_Child /= DL.No_Child then
+            GPU_Viewer_PID := DL.PID (GPU_Viewer_Child);
+            DL.Give (GPU_Viewer_Child, "gpu-probe",
+              H.Badged (Intel_Mailbox, H.Read_Write, GP.Viewer_Tag));
+            DL.Give (GPU_Viewer_Child, "device-manager",
+              H.Badged (Root.Self_Grantable, H.Read_Write, GP.Viewer_Tag));
+            GPU_Viewer_Ready := DL.Install (GPU_Viewer_Child);
+            if not GPU_Viewer_Ready then
+               DL.Abandon (GPU_Viewer_Child);
+            end if;
+         end if;
+      end if;
+      Request.tag := (label => Intel_GPU_Boot.Configure_Label, length => 4,
+                      protocol => 0, ipc => <>, reserved => 0);
+      Request.words (0) := Unsigned_64 (Low) or Shift_Left (Unsigned_64 (High), 32);
+      Request.words (1) := Unsigned_64 (pciReadConfig32
+        (intelDev.bus, intelDev.slot, intelDev.func, 0)) or
+        Shift_Left (Unsigned_64 (pciReadConfig8
+          (intelDev.bus, intelDev.slot, intelDev.func, 8)), 32) or
+        Shift_Left (Unsigned_64'(3), 40);
+      Request.words (2) := Unsigned_64 (Command) or 16#10000#;
+      Request.words (3) := Intel_GPU_Boot.Protocol_Version or
+        Shift_Left (Unsigned_64 (Intel_GPU_PCI_Interrupts.Pack (IRQ_State)), 32) or
+        Shift_Left (Unsigned_64 (pciReadConfig16
+          (intelDev.bus, intelDev.slot, intelDev.func, 16#50#)), 16);
+      Intel_Claim_Base := Plan.Physical_Base;
+      Intel_Claim_Identity := Unsigned_32 (Request.words (1) and 16#FFFF_FFFF#);
+      --  One MSI vector for the whole device, GT and display alike
+      --  (docs/msi-interrupts.md): address and data programmed
+      --  now, while configuration writes are still allowed, with
+      --  MSI Enable left clear. Enabling it is the next step
+      --  (DISP-000-irq / GPU-001 step 6), once intel-gpu has its
+      --  interrupt sources masked and a handler ready.
+      Setup_Message_Interrupts
+        (intelDev, Intel_Child, "intel-gpu.drv", intelInterrupts,
+         Enable_MSI => False);
+      Intel_Config_Frozen := True;
+      if DL.Start (Intel_Child) then
+         Submitted := IPC."=" (IPC.Send_One_Way (Intel_Broker, Request, Deadline_After (5_000)), IPC.Taken);
+      else
+         Submitted := False;
+         DL.Abandon (Intel_Child);
+         Intel_Child := DL.No_Child;
+         Intel_Inspection_PID := No_Process;
+      end if;
+      if not Hot_Swap and then GPU_Viewer_Ready and then not Submitted then
+         DL.Abandon (GPU_Viewer_Child);
+         GPU_Viewer_Ready := False;
+      end if;
+      if Submitted then
+         Launched := True;
+         Warnings.Inform ("devmgr: intel-gpu.drv launched pid=" &
+           Decimal (Natural (To_Word (Intel_Inspection_PID) and 16#FFFF_FFFF#)) &
+           (if Use_ELF then " (live hot-swap)" else " (firmware display retained)"));
+      elsif Intel_Inspection_PID = No_Process then
+         Warnings.Warn ("devmgr: intel-gpu.drv not started; software rendering");
+      else
+         Warnings.Warn ("devmgr: intel-gpu.drv bootstrap submission failed");
+      end if;
+   end Launch_Intel_Driver;
 
    --  Shared Radeon GPU driver bring-up for both cold boot (Use_ELF = False) and
    --  live hot-swap (Use_ELF = True, spawning verified signed ELF from CAP_MEMORY).
@@ -10143,157 +10456,12 @@ begin
 
    if intelDev.found then
       declare
-         --  GMADR, the graphics aperture (64-bit BAR at 18h/1Ch): logged
-         --  with GTTMMADR, as above-4-GiB placements differ by machine.
-         PCI_BAR2_Low  : constant Unsigned_8 := 16#18#;
-         PCI_BAR2_High : constant Unsigned_8 := 16#1C#;
-         Low : constant Unsigned_32 := pciReadConfig32
-           (intelDev.bus, intelDev.slot, intelDev.func, 16#10#);
-         High : constant Unsigned_32 := pciReadConfig32
-           (intelDev.bus, intelDev.slot, intelDev.func, 16#14#);
-         Command : constant Unsigned_16 := pciReadConfig16
-           (intelDev.bus, intelDev.slot, intelDev.func, PCI_COMMAND);
-         Plan : constant Intel_GPU_Resources.Mapping_Plan :=
-           Intel_GPU_Resources.Plan_ADLN_Registers
-             (Intel_GPU_Probe.Alder_Lake_N, Command, Low, High, 0, 16#20_0000#);
-         Child : Process_ID;
-         Request : Message := NULL_MESSAGE;
-         Submitted : Boolean;
-         use type Intel_GPU_Resources.Admission_Status;
-         use type Intel_GPU_PCI_Power.Power_Status;
-         Config : Intel_GPU_PCI_Power.Configuration;
-         Power : Intel_GPU_PCI_Power.Power_Status;
-         IRQ_State : Intel_GPU_PCI_Interrupts.Snapshot;
+         Launched : Boolean;
       begin
-         for Byte in Config'Range loop
-            Config (Byte) := pciReadConfig8
-              (intelDev.bus, intelDev.slot, intelDev.func, Unsigned_8 (Byte));
-         end loop;
-         Power := Intel_GPU_PCI_Power.Decode (Config);
-         IRQ_State := Intel_GPU_PCI_Interrupts.Decode (Config);
-         Warnings.Inform ("devmgr: intel-gpu pci irq-snapshot valid=" &
-           Boolean'Image (IRQ_State.Valid) & " intx-disabled=" &
-           Boolean'Image (IRQ_State.INTx_Disabled));
-         Warnings.Inform ("devmgr: intel-gpu pci msi present/enabled=" &
-           Boolean'Image (IRQ_State.MSI_Present) & "/" &
-           Boolean'Image (IRQ_State.MSI_Enabled) & " MSI-X present/enabled/masked=" &
-           Boolean'Image (IRQ_State.MSIX_Present) & "/" &
-           Boolean'Image (IRQ_State.MSIX_Enabled) & "/" &
-           Boolean'Image (IRQ_State.MSIX_Masked));
-         Warnings.Inform ("devmgr: intel-gpu pci power=" & Intel_GPU_PCI_Power.Name (Power) &
-           " registers=" & Intel_GPU_Resources.Name (Plan.Status) &
-           " bar0=" & Hex (Shift_Left (Unsigned_64 (High), 32) or Unsigned_64 (Low)) &
-           " bar2=" & Hex (Shift_Left (Unsigned_64 (pciReadConfig32
-              (intelDev.bus, intelDev.slot, intelDev.func, PCI_BAR2_High)), 32) or
-              Unsigned_64 (pciReadConfig32
-              (intelDev.bus, intelDev.slot, intelDev.func, PCI_BAR2_Low))) &
-           " command=" & Hex (Unsigned_64 (Command)));
-         if Plan.Status = Intel_GPU_Resources.Admitted and then
-           Power = Intel_GPU_PCI_Power.D0
-         then
-            Intel_Child := spawnFromBootStorage ("intel-gpu.drv");
-            if Intel_Child /= DL.No_Child then
-               Child := DL.PID (Intel_Child);
-               Intel_Inspection_PID := Child;
-               --  PWR-003: it scans out the visible screen, from buffers
-               --  that end with it (and under the IOMMU its mappings go
-               --  too), so a power-off keeps it to the firmware's last step:
-               --  the screen holds its last frame until S5. A reboot or a
-               --  halt stops it (it then touches no display register).
-               DL.Set_Power_Tail (Intel_Child);
-               Intel_Control := DL.Control (Intel_Child);
-               Intel_Mailbox := DL.Mailbox (Intel_Child);
-               --  devmgr's own endpoint to it, badged as the broker: the
-               --  driver recognizes configuration and admission by it.
-               Intel_Broker := HC.Derive
-                 (H.Badged (Intel_Mailbox, H.Read_Write, Intel_GPU_Boot.Broker_Tag));
-               --  Its firmware may be on USB storage (the live images' @cd:0).
-               Await_XHCI_Bring_Ups;
-               Grant_Intel_Firmware (Intel_Child);
-               --  The display executor registers as the GPU service so
-               --  display.svc's (request-service gpu) reaches it, unless
-               --  virtio-gpu already is. Never two GPU services. procmgr
-               --  asks devmgr for the role's provider (Service_Exchange):
-               --  intel-gpu's untagged endpoint, as virtio-gpu's.
-               if virtioGpuPID /= No_Process then
-                  DL.Withhold (Intel_Child, "registration");
-               else
-                  DL.Provide (Unsigned_32 (DRIVER_GPU), Intel_Mailbox);
-               end if;
-               --  Its endpoint to devmgr ("device-manager", read by
-               --  Intel_GPU_Supervisor), badged so its runtime requests
-               --  are recognized, and its register window (read only).
-               DL.Give (Intel_Child, "device-manager",
-                 H.Badged (Root.Self_Grantable, H.Read_Write, Intel_Ready_Tag));
-               Give_Registers (Intel_Child, "intel-gpu.drv", Plan.Physical_Base, Plan.Bytes,
-                               H.Read_Only, Name => "registers");
-               --  Its diagnostic lines, once procmgr offers logstore.
-               Give_Logstore (Intel_Child, Intel_Log_Issuance);
-               -- Optional boot diagnostic, created suspended. It reaches the
-               -- driver and devmgr only through endpoints badged with the
-               -- viewer tag; the desktop endpoint comes later by request.
-               GPU_Viewer_Child := spawnFromBootStorage ("gpu-viewer.app");
-               if GPU_Viewer_Child /= DL.No_Child then
-                  GPU_Viewer_PID := DL.PID (GPU_Viewer_Child);
-                  DL.Give (GPU_Viewer_Child, "gpu-probe",
-                    H.Badged (Intel_Mailbox, H.Read_Write, GP.Viewer_Tag));
-                  DL.Give (GPU_Viewer_Child, "device-manager",
-                    H.Badged (Root.Self_Grantable, H.Read_Write, GP.Viewer_Tag));
-                  GPU_Viewer_Ready := DL.Install (GPU_Viewer_Child);
-                  if not GPU_Viewer_Ready then
-                     DL.Abandon (GPU_Viewer_Child);
-                  end if;
-               end if;
-               Request.tag := (label => Intel_GPU_Boot.Configure_Label, length => 4,
-                               protocol => 0, ipc => <>, reserved => 0);
-               Request.words (0) := Unsigned_64 (Low) or Shift_Left (Unsigned_64 (High), 32);
-               Request.words (1) := Unsigned_64 (pciReadConfig32
-                 (intelDev.bus, intelDev.slot, intelDev.func, 0)) or
-                 Shift_Left (Unsigned_64 (pciReadConfig8
-                   (intelDev.bus, intelDev.slot, intelDev.func, 8)), 32) or
-                 Shift_Left (Unsigned_64'(3), 40);
-               Request.words (2) := Unsigned_64 (Command) or 16#10000#;
-               Request.words (3) := Intel_GPU_Boot.Protocol_Version or
-                 Shift_Left (Unsigned_64 (Intel_GPU_PCI_Interrupts.Pack (IRQ_State)), 32) or
-                 Shift_Left (Unsigned_64 (pciReadConfig16
-                   (intelDev.bus, intelDev.slot, intelDev.func, 16#50#)), 16);
-               Intel_Claim_Base := Plan.Physical_Base;
-               Intel_Claim_Identity := Unsigned_32 (Request.words (1) and 16#FFFF_FFFF#);
-               --  One MSI vector for the whole device, GT and display alike
-               --  (docs/msi-interrupts.md): address and data programmed
-               --  now, while configuration writes are still allowed, with
-               --  MSI Enable left clear. Enabling it is the next step
-               --  (DISP-000-irq / GPU-001 step 6), once intel-gpu has its
-               --  interrupt sources masked and a handler ready.
-               Setup_Message_Interrupts
-                 (intelDev, Intel_Child, "intel-gpu.drv", intelInterrupts,
-                  Enable_MSI => False);
-               Intel_Config_Frozen := True;
-               if DL.Start (Intel_Child) then
-                  Submitted := IPC."=" (IPC.Send_One_Way (Intel_Broker, Request, Deadline_After (5_000)), IPC.Taken);
-               else
-                  Submitted := False;
-                  Intel_Inspection_PID := No_Process;
-               end if;
-               if GPU_Viewer_Ready and then not Submitted then
-                  DL.Abandon (GPU_Viewer_Child);
-               end if;
-               GPU_Viewer_Ready := GPU_Viewer_Ready and then Submitted;
-               if Submitted then
-                  debugPrint ("devmgr: Intel inspection launched; firmware display retained" & LF);
-               elsif Intel_Inspection_PID = No_Process then
-                  Warnings.Warn ("devmgr: intel-gpu.drv not started; software rendering");
-               else
-                  Warnings.Warn ("devmgr: intel-gpu.drv bootstrap submission failed");
-               end if;
-            else
-               Warnings.Warn ("devmgr: intel-gpu.drv not spawned; software rendering");
-            end if;
-         else
-            Warnings.Warn ("devmgr: Intel GPU " & Hex (Unsigned_64 (pciReadConfig32
-              (intelDev.bus, intelDev.slot, intelDev.func, 0))) & " not launched: registers " &
-              Intel_GPU_Resources.Name (Plan.Status) & ", power " &
-              Intel_GPU_PCI_Power.Name (Power));
+         Launch_Intel_Driver (Use_ELF => False, ELF_Addr => System.Null_Address, ELF_Size => 0,
+                              Hot_Swap => False, Launched => Launched);
+         if not Launched then
+            debugPrint ("devmgr: Intel GPU cold-boot launch skipped or failed" & LF);
          end if;
       end;
    end if;
@@ -10305,7 +10473,7 @@ begin
          Launch_Radeon_Driver (Use_ELF => False, ELF_Addr => System.Null_Address, ELF_Size => 0,
                                Launched => Launched);
          if not Launched then
-            null;
+            debugPrint ("devmgr: Radeon GPU cold-boot launch skipped or failed" & LF);
          end if;
       end;
    end if;
@@ -12850,6 +13018,226 @@ begin
                           length => 2, protocol => 0, ipc => <>, reserved => 0),
                   authorityTag => 0,
                   words => [0 => To_Word (Radeon_PID), 1 => To_Word (Old_PID), others => 0],
+                  senderDomain => <>);
+            begin
+               if Saved_Rep.Saved then
+                  declare
+                     Answered_OK : constant Boolean := IPC.Answer (Saved_Rep.Handle, Ans);
+                     pragma Unreferenced (Answered_OK);
+                  begin
+                     null;
+                  end;
+               else
+                  ret := reply (from, Ans);
+               end if;
+            end;
+         end;
+      elsif msg.tag.label = CuBit.Service_Replacement.Handoff_Swap_Intel_GPU_Operation then
+         --  Live intel-gpu.drv hot-swap (System-domain procmgr-only):
+         --  words(0) = ELF byte length (0 => respawn boot storage binary for rollback);
+         --  when words(0) > 0, carries 1 read-only CAP_MEMORY handle with the
+         --  SIGN-001-verified candidate ELF64. Returns immediately after DL.Start +
+         --  Configure so devmgr's main loop serves forcewake/display/GGTT/DMA/MSI cleanly.
+         declare
+            package MO renames CuBit.Handles.Memory_Objects;
+            use type Memory_Object_ABI.Outcome;
+            ELF_Bytes    : constant Unsigned_64 := msg.words (0);
+            Saved_Rep    : constant IPC.Saved_Reply := IPC.Save_Reply;
+            Taken        : constant IPC.Received_Handles :=
+              (if ELF_Bytes > 0 then IPC.Take_Offered (from, 1)
+               else (Count => 0, others => <>));
+            ELF_Mem      : MO.Memory := MO.No_Memory;
+            ELF_Addr     : System.Address := System.Null_Address;
+            ELF_Mapped   : Boolean := False;
+            Launched     : Boolean := False;
+            Old_PID      : constant Process_ID := Intel_Inspection_PID;
+            Rel_Ext_OK   : Boolean := False;
+            Rel_Alloc_OK : Boolean := False;
+            Cfg_OK       : Boolean := False;
+            Ignore_MO    : Memory_Object_ABI.Outcome;
+            Ignore_Close : Boolean;
+            Ignore_Sleep : Unsigned_64;
+            pragma Unreferenced (Ignore_MO, Ignore_Close, Ignore_Sleep);
+         begin
+            if procmgrPID /= No_Process and then from = procmgrPID
+              and then msg.senderDomain = Domain_Identities.System_Domain
+              and then intelDev.found
+            then
+               if ELF_Bytes > 0 and then ELF_Bytes <= Boot_Buffer_Bytes and then Taken.Count = 1 then
+                  declare
+                     Acc    : constant IPC.Accepted_Memory :=
+                       IPC.Accept_Memory (IPC.Carried_At (Taken, 1));
+                     Needed : constant Unsigned_64 := CuBit.Owned_Reservations.Page_Round (ELF_Bytes);
+                  begin
+                     if Acc.OK and then Needed > 0 and then Needed <= Boot_Buffer_Bytes then
+                        ELF_Mem := Acc.Value;
+                        if MO.Map (ELF_Mem, Writable => False, Address => ELF_Addr) = Memory_Object_ABI.Done
+                          and then ELF_Addr /= System.Null_Address
+                        then
+                           if Boot_Spawn_Base = 0 then
+                              Boot_Spawn_Base := CuBit.Owned_Reservations.Reserve (Boot_Buffer_Bytes);
+                           end if;
+                           if Boot_Spawn_Base /= 0 then
+                              if Needed <= Boot_Spawn_Committed
+                                or else CuBit.Owned_Reservations.Change
+                                  (Boot_Spawn_Base + Boot_Spawn_Committed,
+                                   Needed - Boot_Spawn_Committed,
+                                   CuBit.Owned_Reservations.Commit)
+                              then
+                                 if Needed > Boot_Spawn_Committed then
+                                    Boot_Spawn_Committed := Needed;
+                                 end if;
+                                 declare
+                                    type Byte_Buf is array (1 .. Natural (ELF_Bytes)) of Unsigned_8;
+                                    Src : Byte_Buf with Import, Address => ELF_Addr;
+                                    Dst : Byte_Buf with Import, Address => To_Address (Integer_Address (Boot_Spawn_Base));
+                                 begin
+                                    Dst := Src;
+                                 end;
+                                 ELF_Mapped := True;
+                              end if;
+                           end if;
+                           Ignore_MO := MO.Unmap (ELF_Mem);
+                        end if;
+                        Ignore_Close := MO.Close (ELF_Mem);
+                        ELF_Mem := MO.No_Memory;
+                     end if;
+                  end;
+               end if;
+
+               if ELF_Bytes = 0 or else ELF_Mapped then
+                  --  1. Gracefully quiesce & retire the live intel-gpu.drv instance.
+                  if Old_PID /= No_Process and then H.Valid (Intel_Broker) then
+                     declare
+                        Stop_Req : Message :=
+                          (tag => (label => Intel_GPU_Boot.Stop_Label, length => 0,
+                                   protocol => 0, ipc => <>, reserved => 0),
+                           authorityTag => 0, words => [others => 0], senderDomain => <>);
+                        Stop_Tag : MessageTag;
+                        pragma Unreferenced (Stop_Tag);
+                     begin
+                        Stop_Tag := capCall (Intel_Broker, Stop_Req, CuBit.Monotonic.Milliseconds + 2_500);
+                     end;
+                     for Wait_Try in 1 .. 150 loop
+                        exit when Registered_Driver (DRIVER_GPU) /= Old_PID;
+                        Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                     end loop;
+                     if Registered_Driver (DRIVER_GPU) = Old_PID and then H.Valid (Intel_Control) then
+                        Ignore_Sleep := HC.Send_Control
+                          (Old_PID,
+                           CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
+                           Intel_Control);
+                        for Wait_Try in 1 .. 50 loop
+                           exit when Registered_Driver (DRIVER_GPU) /= Old_PID;
+                           Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                        end loop;
+                     end if;
+                  end if;
+                  if H.Valid (Intel_Broker) then
+                     declare
+                        Ignore_Ep : constant IPC.Close_Result := IPC.Close (Intel_Broker);
+                        pragma Unreferenced (Ignore_Ep);
+                     begin
+                        Intel_Broker := H.No_Endpoint;
+                     end;
+                  end if;
+                  if Intel_Child /= DL.No_Child then
+                     DL.Abandon (Intel_Child);
+                     Intel_Child := DL.No_Child;
+                  end if;
+                  Intel_Inspection_PID := No_Process;
+                  Intel_Control := H.No_Process;
+                  Intel_Mailbox := H.No_Endpoint;
+                  if Intel_Allocation_Growth.Pending (Intel_Allocations) then
+                     Intel_Allocation_Growth.Step (Intel_Allocations);
+                  end if;
+                  if H.Valid (Intel_Allocation_Reply) then
+                     declare
+                        Err_Msg : constant Message :=
+                          (tag => (label => 16#F001#, length => 0,
+                                   protocol => 0, ipc => <>, reserved => 0),
+                           authorityTag => 0, words => [others => 0], senderDomain => <>);
+                        Ignore_A : constant Boolean := IPC.Answer (Intel_Allocation_Reply, Err_Msg);
+                        pragma Unreferenced (Ignore_A);
+                     begin
+                        Intel_Allocation_Reply := H.No_Reply;
+                     end;
+                  end if;
+                  --  Unfreeze PCI config BEFORE Close_Message_Interrupts so Close_MSI
+                  --  can clear PCI MSI Enable cleanly.
+                  Intel_Config_Frozen := False;
+                  Close_Message_Interrupts (intelInterrupts);
+                  Intel_GPU_Display_Claim.Reset (Intel_Display_Ownership);
+                  Intel_IRQ_Disable.Reset;
+                  Intel_IRQ_Active := False;
+                  Intel_IRQ_Plan_Ready := False;
+                  Intel_MSI_Enable_Attempted := False;
+                  Intel_Claim_Base := 0;
+                  Intel_Claim_Identity := 0;
+                  Intel_Forcewake_Granted := False;
+                  Intel_Reset_Granted := [others => False];
+                  Intel_Reset_Authorized := False;
+                  Intel_Display_Granted := [others => False];
+                  Intel_PHY_Granted := [others => False];
+                  Intel_Pipe_Granted := [others => False];
+                  Intel_Modeset_Granted := [others => False];
+                  Intel_GGTT_Granted := False;
+                  Intel_GGTT_BAR := 0;
+                  Intel_GGTT_Bytes := 0;
+                  Intel_GGTT_Write_Attempted := False;
+                  Intel_Buffer_Attempted := False;
+                  Intel_Buffer_Physical := 0;
+                  Intel_ADS_Attempted := False;
+                  Intel_ADS_Physical := 0;
+                  Intel_Buffer_Arena_Granted := False;
+                  Intel_Heap_Configured := False;
+                  Intel_Requested_Bytes := 0;
+                  Buffer_Allocations.Reset (Intel_Buffer_Pool);
+                  Reset_Intel_Extent_Growth (Rel_Ext_OK);
+                  Reset_Intel_Allocations (Intel_Allocations, Rel_Alloc_OK);
+                  Intel_Allocation_Growth.Configure
+                    (Intel_Allocations, Intel_Metadata_Quota, Intel_Record_Quota, Cfg_OK);
+                  if not (Rel_Ext_OK and then Rel_Alloc_OK and then Cfg_OK) then
+                     Warnings.Warn ("devmgr: intel-gpu hot-swap allocator reset incomplete" &
+                       " ext=" & Boolean'Image (Rel_Ext_OK) &
+                       " alloc=" & Boolean'Image (Rel_Alloc_OK) &
+                       " cfg=" & Boolean'Image (Cfg_OK));
+                  end if;
+                  if CuBit.Handles.Notifications.Valid (Intel_Control_Waker) then
+                     declare
+                        Ignore_W : constant Boolean :=
+                          CuBit.Handles.Notifications.Close (Intel_Control_Waker);
+                        pragma Unreferenced (Ignore_W);
+                     begin
+                        null;
+                     end;
+                     Intel_Control_Waker := CuBit.Handles.Notifications.No_Waker;
+                  end if;
+                  Intel_Control_Tokens := [others => 0];
+                  Intel_Control_Cursor := 1;
+                  Ignore_Sleep := CuBit.Waits.Sleep_For (25);
+
+                  --  2. Spawn successor intel-gpu.drv with identical PCI/register/MSI grants.
+                  Launch_Intel_Driver
+                    (Use_ELF  => ELF_Bytes > 0,
+                     ELF_Addr => (if ELF_Bytes > 0 then To_Address (Integer_Address (Boot_Spawn_Base))
+                                  else System.Null_Address),
+                     ELF_Size => ELF_Bytes,
+                     Hot_Swap => True,
+                     Launched => Launched);
+               end if;
+            end if;
+
+            if MO.Valid (ELF_Mem) then
+               Ignore_Close := MO.Close (ELF_Mem);
+            end if;
+
+            declare
+               Ans : constant Message :=
+                 (tag => (label => (if Launched then REPLY_OK else CuBit.Devices.REPLY_ERROR),
+                          length => 2, protocol => 0, ipc => <>, reserved => 0),
+                  authorityTag => 0,
+                  words => [0 => To_Word (Intel_Inspection_PID), 1 => To_Word (Old_PID), others => 0],
                   senderDomain => <>);
             begin
                if Saved_Rep.Saved then

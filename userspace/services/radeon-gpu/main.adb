@@ -64,8 +64,10 @@ with CuBit.Process_Events;
 with Radeon_GPU_Boot;
 with Radeon_GPU_DCN315_DDC;
 with Radeon_GPU_DCN315_DMCUB;
+with Radeon_GPU_DCN315_DSC_HDR;
 with Radeon_GPU_DCN315_Modeset;
 with Radeon_GPU_DCN315_Regs;
+with Radeon_GPU_Family;
 with Radeon_GPU_Flip_Queue;
 with Radeon_GPU_GPUVM;
 with Radeon_GPU_IP_Discovery;
@@ -98,7 +100,9 @@ procedure Main is
    package DDC  renames Radeon_GPU_DCN315_DDC;
    package DMC  renames Radeon_GPU_DCN315_DMCUB;
    package MS   renames Radeon_GPU_DCN315_Modeset;
+   package DSC_HDR renames Radeon_GPU_DCN315_DSC_HDR;
    package IPD  renames Radeon_GPU_IP_Discovery;
+   package Fam  renames Radeon_GPU_Family;
    package Regs renames Radeon_GPU_DCN315_Regs;
    package FQ   renames Radeon_GPU_Flip_Queue;
    package VM   renames Radeon_GPU_GPUVM;
@@ -121,12 +125,15 @@ procedure Main is
    use type DPL.Plane_Number;
    use type IPD.Parse_Status;
    use type DDC.I2C_Outcome;
+   use type DDC.HPD_Settled_Action;
+   use type DDC.Output_Link_Phase;
    use type MS.Admission_Verdict;
    use type MS.FRL_Train_Phase;
    use type MS.Link_Transport;
    use type MS.Modeset_Phase;
    use type FQ.Submit_Outcome;
    use type OM.Rate_Choice;
+   use type PM4.Recovery_Action;
    use type PSP.PSP_Phase;
    use type PT.Latch_Source;
    use type RS.Words;
@@ -323,25 +330,46 @@ procedure Main is
    Watch_Waker        : N.Waker             := N.No_Waker;
 
    --  Phase 2b (RADEON-001.5): DDC/I2C EDID + DisplayID, HPD, and Modeset.
-   Max_Ext_Blocks     : constant := 3; -- 4 blocks = 512 bytes (EDID + CTA-861 + DisplayID)
-   Mode_Cap           : constant Positive := Cat.Capacity (Max_Ext_Blocks);
-   Active_DDC         : DDC.DDC_Index := 0;
-   HPD_States         : array (DDC.HPD_Index) of DDC.HPD_Pin_State := [others => <>];
-   HPD_Reprobe_Due    : Boolean := False;
-   HPD_IRQs           : Unsigned_64 := 0;
-   EDID_Valid         : Boolean := False;
-   EDID_Base          : Cat.Block := [others => 0];
-   EDID_Exts          : Cat.Block_Array (1 .. Max_Ext_Blocks) := [others => [others => 0]];
-   EDID_Ext_Count     : Natural range 0 .. Max_Ext_Blocks := 0;
-   Monitor_ID         : Cat.Identity;
-   Monitor_Size       : Cat.Physical_Size;
-   Monitor_HDMI       : Cat.Sink_Limits;
-   Mode_List          : Cat.Mode_List (Capacity => Mode_Cap);
-   Mode_Plans         : array (1 .. Mode_Cap) of MS.Mode_Plan;
-   Live_Mode_Idx      : Natural := 0;
-   Live_Clock_10kHz   : Natural := 0;
+   Max_Ext_Blocks      : constant := 3; -- 4 blocks = 512 bytes (EDID + CTA-861 + DisplayID)
+   Mode_Cap            : constant Positive := Cat.Capacity (Max_Ext_Blocks);
+   Active_DDC          : DDC.DDC_Index := 0;
+   Active_HPD          : DDC.HPD_Index := 0;
+   HPD_States          : array (DDC.HPD_Index) of DDC.HPD_Pin_State := [others => <>];
+   HPD_Initialized     : Boolean := False;
+   HPD_Reprobe_Due     : Boolean := False;
+   HPD_IRQs            : Unsigned_64 := 0;
+   HPD_Fallback_Logged : Boolean := False;
+   Last_HPD_Poll_Ms    : Unsigned_64 := 0;
+   Last_Link_Health_Ms : Unsigned_64 := 0;
+   Link_Recovery       : DDC.Link_Recovery_State;
+
+   type Secondary_Port_Info is record
+      Connected  : Boolean           := False;
+      EDID_Valid : Boolean           := False;
+      Width_MM   : OD.Millimetres    := 0;
+      Height_MM  : OD.Millimetres    := 0;
+      Best_W     : OD.Extent         := 1920;
+      Best_H     : OD.Extent         := 1080;
+      Connector  : OD.Connector_Kind := OD.HDMI;
+   end record;
+   Secondary_Ports     : array (DDC.HPD_Index) of Secondary_Port_Info := [others => <>];
+   EDID_Valid          : Boolean := False;
+   EDID_Base           : Cat.Block := [others => 0];
+   EDID_Exts           : Cat.Block_Array (1 .. Max_Ext_Blocks) := [others => [others => 0]];
+   EDID_Ext_Count      : Natural range 0 .. Max_Ext_Blocks := 0;
+   Monitor_ID          : Cat.Identity;
+   Monitor_Size        : Cat.Physical_Size;
+   Monitor_HDMI        : Cat.Sink_Limits;
+   Mode_List           : Cat.Mode_List (Capacity => Mode_Cap);
+   Mode_Plans          : array (1 .. Mode_Cap) of MS.Mode_Plan;
+   Live_Mode_Idx       : Natural := 0;
+   Live_Clock_10kHz    : Natural := 0;
+   Desired_Width       : Natural := 0;
+   Desired_Height      : Natural := 0;
+   Desired_Refresh_mHz : Unsigned_32 := 0;
    Active_ODM_Segments : MS.ODM_Count := 1;
    Active_Transport    : MS.Link_Transport := MS.HDMI_TMDS;
+   Active_FRL_Lanes    : Natural := 4;
    FRL_TB_Pkt_Reset    : Unsigned_32 := 0;
    FRL_AVI_VIC         : Unsigned_8  := 0;
    Cursor_Shown_Pipe1  : Boolean := False;
@@ -396,10 +424,12 @@ procedure Main is
    GOP_CW3_Off_Lo     : Unsigned_32 := 0;
    GOP_CW3_Off_Hi     : Unsigned_32 := 0;
 
-   Boot_Snap_Captured : Boolean := False;
-   Boot_Mode_Idx      : Natural := 0;
-   Boot_Pipe_Snap     : MS.Pipe_Snapshot;
-   Boot_Link_Snap     : Link_Snapshot;
+   Boot_Snap_Captured    : Boolean := False;
+   Boot_Mode_Width       : Natural := 0;
+   Boot_Mode_Height      : Natural := 0;
+   Boot_Mode_Clock_10kHz : Natural := 0;
+   Boot_Pipe_Snap        : MS.Pipe_Snapshot;
+   Boot_Link_Snap        : Link_Snapshot;
 
    --  Phase 3 (RADEON-001.6): PSP 13.0.5 firmware, SMU 13.0.5 waitboost/GFXOFF,
    --  GMC 10.3.6 GPUVM page tables & VMID allocator, GC/SDMA PM4 rings, and
@@ -418,6 +448,8 @@ procedure Main is
    SDMA_Ring          : PM4.Ring_State;
    GFX_Online         : Boolean := False;
    SDMA_Online        : Boolean := False;
+   GFX_Recovery       : PM4.Hang_Recovery_State;
+   SDMA_Recovery      : PM4.Hang_Recovery_State;
    SDMA_Fills         : Unsigned_64 := 0;
    GFX_Batches        : Unsigned_64 := 0;
    Last_Power_Tick_Ms : Unsigned_64 := 0;
@@ -932,6 +964,23 @@ procedure Main is
          end if;
       end if;
 
+      --  Classify GPU architecture, DCN generation, and ReBAR vs 256 MiB VRAM
+      --  aperture plan from PCI IDs + parsed IP Discovery table.
+      declare
+         Prof : constant Fam.GPU_Profile :=
+           Fam.Identify_GPU (Boot.AMD_Vendor_ID, Config.Device_ID, IP_Table);
+         Aper : constant Fam.VRAM_Aperture_Plan :=
+           Fam.Plan_VRAM_Aperture (Memsize_MiB, Boot.VRAM_Aperture_Bytes);
+      begin
+         Log ("radeon-gpu: [stage 1] family arch=" & Fam.GPU_Architecture'Image (Prof.Arch) &
+              " dgpu=" & Boolean'Image (Prof.Is_Discrete) &
+              " dcn=" & Fam.DCN_Generation'Image (Prof.DCN.Gen) &
+              " pipes=" & Img (Prof.DCN.Max_Pipes) &
+              " rebar=" & Boolean'Image (Aper.Has_Full_ReBAR) &
+              " vis_mib=" & Img64 (Aper.CPU_Visible_VRAM_Bytes / 1_048_576) &
+              " invis_mib=" & Img64 (Aper.Invisible_VRAM_Bytes / 1_048_576));
+      end;
+
       --  Dump every key IP block for first-boot verification and capture bases.
       declare
          Key_HWIDs : constant array (1 .. 10) of Unsigned_16 :=
@@ -1433,11 +1482,12 @@ procedure Main is
       return Res;
    end To_OM_Identity;
 
-   procedure Refresh_EDID_Catalog is
+   procedure Refresh_EDID_Catalog (Allow_Retry_Wait : Boolean := True) is
       Found_Engine : Boolean := False;
       Admitted_Cnt : Natural := 0;
       Best_Idx     : Natural := 0;
       Best_mHz     : Unsigned_32 := 0;
+      Max_Retry    : constant Natural := (if Allow_Retry_Wait then 1 else 0);
    begin
       EDID_Valid     := False;
       EDID_Ext_Count := 0;
@@ -1446,9 +1496,9 @@ procedure Main is
       Live_Clock_10kHz := 0;
 
       --  Prefer the DDC engine whose corresponding HPD pin reports Connected,
-      --  then scan remaining DDC1..DDC5 engines as fallback (retry once after
-      --  100 ms in case the monitor just woke up from a hotplug/cable swap).
-      for Retry in 0 .. 1 loop
+      --  then scan remaining DDC1..DDC5 engines as fallback (during boot retry
+      --  once after 100 ms; live hotplug uses non-blocking Link_Recovery retries).
+      for Retry in 0 .. Max_Retry loop
          for Pass in 0 .. 1 loop
             exit when Found_Engine;
             for E in DDC.DDC_Index loop
@@ -1470,7 +1520,7 @@ procedure Main is
             end loop;
          end loop;
          exit when Found_Engine;
-         if Retry = 0 then
+         if Retry = 0 and then Allow_Retry_Wait then
             declare
                Wait_End : constant Unsigned_64 := Now_Us + 100_000;
             begin
@@ -1487,6 +1537,19 @@ procedure Main is
               " st=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_2, DDC.Reg_DC_I2C_SW_STATUS)), 8) &
               " keeping firmware mode)");
          return;
+      end if;
+
+      --  Bind Active_HPD to the connected HPD pin matching Active_DDC (or first
+      --  connected HPD pin if the board maps DDC/HPD indices differently).
+      if DDC.HPD_Connected (MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Active_DDC))) then
+         Active_HPD := Active_DDC;
+      else
+         for Pin in DDC.HPD_Index loop
+            if DDC.HPD_Connected (MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Pin))) then
+               Active_HPD := Pin;
+               exit;
+            end if;
+         end loop;
       end if;
 
       declare
@@ -1655,26 +1718,97 @@ procedure Main is
       end if;
    end Refresh_EDID_Catalog;
 
+   procedure Program_HPD_Pin_IRQ (Pin : DDC.HPD_Index; Currently_Connected : Boolean) is
+   begin
+      MMIO.Write_Reg
+        (0, DDC.HPD_Int_Control_Reg (DMU_Base_2, Pin),
+         DDC.Encode_HPD_Int_Control
+           (Currently_Connected => Currently_Connected,
+            Enable_IRQ          => IH_Armed and then MSI_Enabled and then not HPD_States (Pin).Masked,
+            Ack                 => True));
+   end Program_HPD_Pin_IRQ;
+
+   procedure Probe_Secondary_Port
+     (Pin       : DDC.HPD_Index;
+      Connected : Boolean)
+   is
+      Blk        : Cat.Block := [others => 0];
+      Empty_Exts : constant Cat.Block_Array (1 .. 0) := [others => [others => 0]];
+      Sec_List   : Cat.Mode_List (Capacity => Cat.Capacity (0));
+      Sz         : Cat.Physical_Size;
+      Best_Area  : Unsigned_64 := 0;
+      Info       : Secondary_Port_Info := (Connected => False, others => <>);
+   begin
+      if Pin = Active_HPD or else not Connected then
+         Secondary_Ports (Pin) := Info;
+         return;
+      end if;
+
+      Info.Connected := True;
+      Info.Connector := OD.Unknown_Connector;
+      if Read_EDID_Block (Pin, 0, Blk) then
+         Sz := Cat.Size_Of (Blk);
+         Cat.Collect (Blk, Empty_Exts, Sec_List);
+         Info.EDID_Valid := True;
+         Info.Width_MM   := OD.Millimetres (Sz.Width_MM);
+         Info.Height_MM  := OD.Millimetres (Sz.Height_MM);
+         Info.Connector  := OD.HDMI;
+         for I in 1 .. Sec_List.Count loop
+            declare
+               T    : EDID.Timing renames Sec_List.Items (I).Timing;
+               Area : constant Unsigned_64 := Unsigned_64 (T.Width) * Unsigned_64 (T.Height);
+            begin
+               if Natural (T.Width) in OD.Extent and then Natural (T.Height) in OD.Extent then
+                  if Sec_List.Items (I).Preferred or else Area > Best_Area then
+                     Info.Best_W := OD.Extent (T.Width);
+                     Info.Best_H := OD.Extent (T.Height);
+                     Best_Area   := Area;
+                     exit when Sec_List.Items (I).Preferred;
+                  end if;
+               end if;
+            end;
+         end loop;
+      end if;
+      Secondary_Ports (Pin) := Info;
+   end Probe_Secondary_Port;
+
    procedure Arm_HPD_Interrupts is
+      Now : constant Unsigned_64 := Now_Ms;
    begin
       for Pin in DDC.HPD_Index loop
          declare
             Stat : constant Unsigned_32 :=
               MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Pin));
             Conn : constant Boolean := DDC.HPD_Connected (Stat);
+            Unmask_IRQ : Boolean;
+            Rearm_IRQ  : Boolean;
+            Action     : DDC.HPD_Settled_Action;
          begin
-            HPD_States (Pin).Connected := Conn;
+            if not HPD_Initialized then
+               DDC.Init_HPD_Pin (HPD_States (Pin), Conn);
+               if Pin /= Active_HPD then
+                  Probe_Secondary_Port (Pin, Conn);
+               else
+                  Secondary_Ports (Pin) := (Connected => False, others => <>);
+               end if;
+            elsif Conn /= HPD_States (Pin).Raw_Connected then
+               --  Do not swallow an edge that occurred between Stage 5 and MSI enable.
+               DDC.Poll_HPD_Pin (HPD_States (Pin), Conn, Now, Unmask_IRQ, Rearm_IRQ, Action);
+               HPD_Reprobe_Due := True;
+            end if;
             MMIO.Write_Reg (0, DDC.HPD_Control_Reg (DMU_Base_2, Pin), DDC.HPD_Control_Default);
-            MMIO.Write_Reg (0, DDC.HPD_Int_Control_Reg (DMU_Base_2, Pin),
-                            DDC.Encode_HPD_Int_Control
-                              (Currently_Connected => Conn,
-                               Enable_IRQ          => IH_Armed and then MSI_Enabled,
-                               Ack                 => True));
-            if Conn then
-               Log ("radeon-gpu: [stage 5] HPD" & Img (Pin) & " connected (sense=1)");
+            Program_HPD_Pin_IRQ (Pin, Conn);
+            if Conn and then not HPD_Initialized then
+               Log ("radeon-gpu: [stage 5] HPD" & Img (Pin) & " connected (sense=1)" &
+                    (if Pin = Active_HPD then " [primary]"
+                     elsif Secondary_Ports (Pin).EDID_Valid
+                     then " [secondary " & Img (Natural (Secondary_Ports (Pin).Best_W)) &
+                          "x" & Img (Natural (Secondary_Ports (Pin).Best_H)) & "]"
+                     else " [secondary]"));
             end if;
          end;
       end loop;
+      HPD_Initialized := True;
    end Arm_HPD_Interrupts;
 
    procedure Write_VPG5_InfoFrame
@@ -1716,12 +1850,64 @@ procedure Main is
          LReg := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT01_LINE);
          MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT01_LINE,
                          (LReg and 16#FFFF_0000#) or (Line_Num and 16#7FFF#));
+      elsif Packet_Index = 1 then
+         LReg := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT01_LINE);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT01_LINE,
+                         (LReg and 16#0000_FFFF#) or Shift_Left (Line_Num and 16#7FFF#, 16));
+      elsif Packet_Index = 2 then
+         LReg := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT23_LINE);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT23_LINE,
+                         (LReg and 16#FFFF_0000#) or (Line_Num and 16#7FFF#));
       elsif Packet_Index = 3 then
          LReg := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT23_LINE);
          MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_GEN_PKT23_LINE,
                          (LReg and 16#0000_FFFF#) or Shift_Left (Line_Num and 16#7FFF#, 16));
       end if;
    end Write_VPG5_InfoFrame;
+
+   procedure Write_VPG0_InfoFrame
+     (Packet_Index : Natural;
+      Pkt          : MS.HDMI_InfoFrame_Words)
+   is
+      Ctl0 : Unsigned_32;
+   begin
+      if Packet_Index > 3 then
+         return;
+      end if;
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_STATUS, 16#0000_0002#);
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_ACCESS_CTRL, Unsigned_32 (Packet_Index * 9));
+      for W in Pkt'Range loop
+         MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GENERIC_PACKET_DATA, Pkt (W));
+      end loop;
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_VPG0_GSP_IMM_UPDATE_CTRL,
+                      Shift_Left (Unsigned_32'(1), Packet_Index));
+      Ctl0 := MMIO.Read_Reg (DMU_Base_2, MS.Reg_DIG0_HDMI_GEN_PKT_CTRL0);
+      MMIO.Write_Reg (DMU_Base_2, MS.Reg_DIG0_HDMI_GEN_PKT_CTRL0,
+                      Ctl0 or Shift_Left (Unsigned_32'(16#03#), Packet_Index * 4));
+   end Write_VPG0_InfoFrame;
+
+   --  Transmit CTA-861.3 HDR Static Metadata (DRM InfoFrame 0x87) + matching
+   --  BT.2020 or BT.709 AVI InfoFrame on the active HDMI link (VPG5 for FRL,
+   --  VPG0 for TMDS). Ready for 10-bpc / HDR compositor surfaces.
+   procedure Send_HDR_Metadata_InfoFrames
+     (HDR_Active : Boolean;
+      Meta       : DSC_HDR.HDR_Static_Metadata;
+      AVI_VIC    : Unsigned_8)
+   is
+      AVI_Pkt : constant MS.HDMI_InfoFrame_Words :=
+        DSC_HDR.Build_HDMI_AVI_InfoFrame_Ex (VIC => AVI_VIC, BT2020_RGB => HDR_Active);
+      DRM_Pkt : constant MS.HDMI_InfoFrame_Words :=
+        DSC_HDR.Build_HDMI_DRM_InfoFrame (Meta);
+   begin
+      if Active_Transport = MS.HDMI_FRL then
+         Write_VPG5_InfoFrame (Packet_Index => 0, Pkt => AVI_Pkt, Line_Num => 2);
+         Write_VPG5_InfoFrame (Packet_Index => 2, Pkt => DRM_Pkt, Line_Num => 4);
+      else
+         Write_VPG0_InfoFrame (Packet_Index => 0, Pkt => AVI_Pkt);
+         Write_VPG0_InfoFrame (Packet_Index => 2, Pkt => DRM_Pkt);
+      end if;
+   end Send_HDR_Metadata_InfoFrames;
+   pragma Unreferenced (Send_HDR_Metadata_InfoFrames);
 
    procedure Activate_Live_FreeSync is
       OTG_Lock_Reg : constant Unsigned_32 := Regs.OTG_Reg (Active_Pipe, MS.Reg_OTG0_MASTER_UPDATE_LOCK);
@@ -1821,8 +2007,21 @@ procedure Main is
            " rw=" & Hex (Unsigned_64 (DMC_Rptr), 4) & "/" & Hex (Unsigned_64 (DMC_Wptr), 4) &
            " cw4=" & Hex (Unsigned_64 (CW4_Base), 8) & "@" & Hex (CW4_Off));
       Refresh_EDID_Catalog;
+      if Live_Mode_Idx in 1 .. Mode_List.Count then
+         Desired_Width       := Natural (Mode_List.Items (Live_Mode_Idx).Timing.Width);
+         Desired_Height      := Natural (Mode_List.Items (Live_Mode_Idx).Timing.Height);
+         Desired_Refresh_mHz := Mode_Plans (Live_Mode_Idx).Refresh_mHz;
+      elsif Pipe_Found then
+         Desired_Width  := Screen_Width;
+         Desired_Height := Screen_Height;
+      end if;
       Activate_Live_FreeSync;
       Arm_HPD_Interrupts;
+      if Pipe_Found and then not HPD_States (Active_HPD).Connected and then not EDID_Valid then
+         DDC.Note_Link_Disconnect (Link_Recovery);
+         Log ("radeon-gpu: [stage 5] primary HPD" & Img (Active_HPD) &
+              " disconnected at boot; awaiting monitor connect");
+      end if;
    end Init_Stage_5_DDC_HPD_And_Modes;
 
    ---------------------------------------------------------------------------
@@ -3075,6 +3274,8 @@ procedure Main is
                       Unsigned_32 (Shift_Right (Doorbell_W, 32) and 16#FFFF_FFFF#));
    end Kick_GFX_Ring;
 
+   procedure Recover_SDMA0_Hang (Reason : String);
+
    function SDMA_Const_Fill_VRAM
      (Dst_VRAM_Off : Unsigned_64;
       Byte_Count   : Unsigned_64;
@@ -3137,7 +3338,7 @@ procedure Main is
          end;
          exit when Now_Ms >= Deadline;
       end loop;
-      SDMA_Online := False;
+      Recover_SDMA0_Hang ("const_fill");
       return False;
    end SDMA_Const_Fill_VRAM;
 
@@ -3211,7 +3412,7 @@ procedure Main is
          end;
          exit when Now_Ms >= Deadline;
       end loop;
-      SDMA_Online := False;
+      Recover_SDMA0_Hang ("copy_gart_to_vram");
       return False;
    end SDMA_Copy_GART_To_VRAM;
 
@@ -3276,7 +3477,7 @@ procedure Main is
          end;
          exit when Now_Ms >= Deadline;
       end loop;
-      SDMA_Online := False;
+      Recover_SDMA0_Hang ("copy_subwin");
       return False;
    end SDMA_Copy_Subwin_GART_To_VRAM;
 
@@ -3361,77 +3562,54 @@ procedure Main is
          end;
          exit when Now_Ms >= Deadline;
       end loop;
-      SDMA_Online := False;
+      Recover_SDMA0_Hang ("copy_rect_rows");
       return False;
    end SDMA_Copy_Rect_Rows_GART_To_VRAM;
 
-   procedure Init_SDMA0_And_GFX_Rings is
-      SDMA_Ring_MC : Unsigned_64;
-      GFX_Ring_MC  : Unsigned_64;
-      WB_MC        : Unsigned_64;
+   procedure Bringup_SDMA0_Engine (Preserved_Fence : Unsigned_64) is
+      SDMA_Ring_MC : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, FQ.SDMA_Ring_VRAM_Offset);
+      WB_MC        : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, FQ.WB_VRAM_Offset);
       Start_W      : Unsigned_64;
       Doorbell_W   : Unsigned_64;
       Fence_Val    : Unsigned_64;
       Deadline     : Unsigned_64;
-      DB_Aper      : Unsigned_32;
-      RLC_Val      : Unsigned_32;
       Tmp          : Unsigned_32;
    begin
       SDMA_Online := False;
-      GFX_Online  := False;
-      PM4.Init_Ring (GFX_Ring, PM4.Engine_GFX);
-      PM4.Init_Ring (SDMA_Ring, PM4.Engine_SDMA0);
+      MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_RB_CNTL,
+                      PM4.Encode_SDMA_RB_CNTL (Log2_Dwords => 12, Enable => False));
 
-      if not VRAM_Mapped or else not Doorbell_Mapped or else FB_MC_Base = 0
-        or else FB_MC_Base > Unsigned_64'Last - Boot.VRAM_Aperture_Bytes
-      then
-         return;
-      end if;
+      --  Soft-reset SDMA0 (sdma_v5_2_soft_reset) then program SDMA 5.2.6 Ring 0.
+      Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
+      MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET, Tmp or PM4.GRBM_Soft_Reset_SDMA0_Bit);
+      Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
+      Deadline := Now_Us + 60;
+      while Now_Us < Deadline loop
+         null;
+      end loop;
+      MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET, Tmp and not PM4.GRBM_Soft_Reset_SDMA0_Bit);
+      Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
+      Deadline := Now_Us + 60;
+      while Now_Us < Deadline loop
+         null;
+      end loop;
 
-      --  1. Enable NBIO 7.3.0 BAR2 Doorbell Aperture (nbio_v7_2_enable_doorbell_aperture).
-      DB_Aper := MMIO.Read_Reg (NBIO_Base_2, PM4.NBIO_Reg_Doorbell_Aper_En);
-      if (DB_Aper and 1) = 0 then
-         MMIO.Write_Reg (NBIO_Base_2, PM4.NBIO_Reg_Doorbell_Aper_En, DB_Aper or 1);
-         DB_Aper := MMIO.Read_Reg (NBIO_Base_2, PM4.NBIO_Reg_Doorbell_Aper_En);
-      end if;
+      --  Clear any prior L2 fault status before SDMA0 self-test.
+      Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GCVM_L2_FAULT_CNTL);
+      MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GCVM_L2_FAULT_CNTL, Tmp or PM4.GCVM_L2_Fault_Clear_Bit);
 
-      --  2. Ensure RLC is running (RLC_CNTL lives in GC segment 1 = 0xA000).
-      RLC_Val := MMIO.Read_Reg (GC_Base_1, PM4.GC_Reg_RLC_CNTL);
-      if (RLC_Val and 1) = 0 then
-         MMIO.Write_Reg (GC_Base_1, PM4.GC_Reg_RLC_CNTL, RLC_Val or 1);
-         RLC_Val := MMIO.Read_Reg (GC_Base_1, PM4.GC_Reg_RLC_CNTL);
-      end if;
-
-      --  Zero GFX ring, SDMA ring, writeback page, and scratch buffer in VRAM.
-      MMIO.Fill_32 (Boot.VRAM_Virtual + FQ.GFX_Ring_VRAM_Offset, FQ.GFX_Ring_Bytes, 0);
       MMIO.Fill_32 (Boot.VRAM_Virtual + FQ.SDMA_Ring_VRAM_Offset, FQ.SDMA_Ring_Bytes, 0);
-      MMIO.Fill_32 (Boot.VRAM_Virtual + FQ.WB_VRAM_Offset, FQ.WB_VRAM_Bytes, 0);
-      MMIO.Fill_32 (Boot.VRAM_Virtual + FQ.Scratch_VRAM_Offset, 8_192, 0);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_SDMA_WPTR, 0);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_SDMA_RPTR, 0);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_SDMA_Fence, Preserved_Fence);
+      MMIO.Write_VRAM_U32 (FQ.Scratch_VRAM_Offset, 0);
       Flush_HDP_Write;
 
-      SDMA_Ring_MC := FQ.VRAM_MC_Address (FB_MC_Base, FQ.SDMA_Ring_VRAM_Offset);
-      GFX_Ring_MC  := FQ.VRAM_MC_Address (FB_MC_Base, FQ.GFX_Ring_VRAM_Offset);
-      WB_MC        := FQ.VRAM_MC_Address (FB_MC_Base, FQ.WB_VRAM_Offset);
-
-      --  4. Soft-reset SDMA0 (sdma_v5_2_soft_reset) then program SDMA 5.2.6 Ring 0
-      --     (16 KiB = 4096 dwords = 2^12 dwords) per sdma_v5_2_gfx_resume_instance.
-      Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
-      MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET, Tmp or 16#0080_0000#);
-      Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
-      Deadline := Now_Us + 60;
-      while Now_Us < Deadline loop
-         null;
-      end loop;
-      MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET, Tmp and not Unsigned_32'(16#0080_0000#));
-      Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
-      Deadline := Now_Us + 60;
-      while Now_Us < Deadline loop
-         null;
-      end loop;
-
-      --  Clear any prior L2 fault status before SDMA0/GFX ring self-tests.
-      Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GCVM_L2_FAULT_CNTL);
-      MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GCVM_L2_FAULT_CNTL, Tmp or 1);
+      if Preserved_Fence = 0 then
+         PM4.Init_Ring (SDMA_Ring, PM4.Engine_SDMA0);
+      else
+         PM4.Reset_Ring_After_Hang (SDMA_Ring, Preserved_Fence);
+      end if;
 
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_SEM_WAIT_TIMER, 0);
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_RB_CNTL,
@@ -3445,7 +3623,7 @@ procedure Main is
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_WPTR_POLL_HI,
                       Unsigned_32 (Shift_Right (WB_MC + WB_Off_SDMA_WPTR, 32) and 16#FFFF_FFFF#));
       Tmp := MMIO.Read_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_WPTR_POLL_CNTL);
-      MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_WPTR_POLL_CNTL, Tmp or 4); -- F32_POLL_ENABLE
+      MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_WPTR_POLL_CNTL, Tmp or 4);
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_RPTR_ADDR_HI,
                       Unsigned_32 (Shift_Right (WB_MC + WB_Off_SDMA_RPTR, 32) and 16#FFFF_FFFF#));
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_RPTR_ADDR_LO,
@@ -3462,28 +3640,22 @@ procedure Main is
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_DOORBELL_OFFSET,
                       PM4.Encode_SDMA_Doorbell_Offset (PM4.Doorbell_Qword_Index (PM4.Engine_SDMA0)));
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_MINOR_PTR_UPDATE, 0);
-      --  SDMA0_CNTL: TRAP_ENABLE=1 (bit 0), UTC_L1_ENABLE=1 (bit 1),
-      --  MIDCMD_PREEMPT_ENABLE=1 (bit 5), AUTO_CTXSW_ENABLE=0 (bit 18).
       Tmp := MMIO.Read_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_CNTL);
       Tmp := (Tmp and not Unsigned_32'(16#0004_0000#)) or 16#0000_0023#;
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_CNTL, Tmp);
-      --  SDMA0_UTCL1_CNTL: RESP_MODE=3 (bits 11:9), REDO_DELAY=9 (bits 5:1).
       Tmp := MMIO.Read_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_UTCL1_CNTL);
       Tmp := (Tmp and not Unsigned_32'(16#0000_0E3E#)) or 16#0000_0612#;
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_UTCL1_CNTL, Tmp);
-      --  SDMA0_UTCL1_PAGE: default L2 read/write policy + LLC_NOALLOC (bit 24).
       Tmp := MMIO.Read_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_UTCL1_PAGE);
       Tmp := (Tmp and 16#00FF_0FFF#) or 16#0100_0000#;
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_UTCL1_PAGE, Tmp);
-      --  Unhalt F32, enable DMA RB (with RB_PRIV=1) and IB.
       Tmp := MMIO.Read_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_F32_CNTL);
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_F32_CNTL, Tmp and not Unsigned_32'(1));
       MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_RB_CNTL,
                       PM4.Encode_SDMA_RB_CNTL (Log2_Dwords => 12, Enable => True));
       Tmp := MMIO.Read_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_IB_CNTL);
-      MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_IB_CNTL, Tmp or 1); -- IB_ENABLE
+      MMIO.Write_Reg (SDMA0_Base_0, PM4.GC_Reg_SDMA0_IB_CNTL, Tmp or 1);
 
-      --  SDMA0 boot self-test: CONST_FILL(op=11, fillsize=2) 4 KiB at Scratch + 64-bit FENCE + 2-DW TRAP.
       declare
          Dst_MC    : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, FQ.Scratch_VRAM_Offset);
          Fence_MC  : constant Unsigned_64 := WB_MC + WB_Off_SDMA_Fence;
@@ -3513,49 +3685,129 @@ procedure Main is
             exit when Now_Ms >= Deadline;
          end loop;
       end;
+   end Bringup_SDMA0_Engine;
 
-      --  5. Program GC 10.3.6 MEC1 KIQ + Async GFX HQD/MQD via PACKET3_MAP_QUEUES
-      --     (exact Linux amdgpu_async_gfx_ring=1 sequence: golden_settings_gc_10_3_6 ->
-      --     constants_init -> kiq_resume -> cp_compute_enable -> kgq_init_queue ->
-      --     enable_kgq(MAP_QUEUES eng_sel=4) -> cp_gfx_start).
+   procedure Recover_SDMA0_Hang (Reason : String) is
+      Action          : PM4.Recovery_Action := PM4.Recovery_None;
+      Preserved_Fence : constant Unsigned_64 :=
+        Unsigned_64'Max (SDMA_Ring.Submitted_Fence, SDMA_Ring.Completed_Fence);
+   begin
+      SDMA_Online := False;
+      PM4.Note_Engine_Hang (SDMA_Recovery, Now_Ms, Action);
+      if Action = PM4.Recovery_Soft_Reset_Engine and then VRAM_Mapped and then Doorbell_Mapped then
+         Log ("radeon-gpu: SDMA0 hang (" & Reason & ") - attempting bounded soft-reset #" &
+              Img64 (SDMA_Recovery.Total_Resets), CuBit.Log_Records.Warning);
+         Bringup_SDMA0_Engine (Preserved_Fence);
+         PM4.Record_Reset_Outcome (SDMA_Recovery, SDMA_Online);
+         if SDMA_Online then
+            Log ("radeon-gpu: SDMA0 soft-reset recovery SUCCEEDED (fence=" &
+                 Img64 (SDMA_Ring.Completed_Fence) & ")");
+         else
+            Scanout_SDMA_Copy := False;
+            Log ("radeon-gpu: SDMA0 soft-reset FAILED; degrading scanout blit to CPU/WC",
+                 CuBit.Log_Records.Warning);
+         end if;
+      else
+         Scanout_SDMA_Copy := False;
+         Log ("radeon-gpu: SDMA0 reset budget exhausted (" & Reason &
+              "); degrading scanout blit to CPU/WC", CuBit.Log_Records.Warning);
+      end if;
+   end Recover_SDMA0_Hang;
+
+   procedure Bringup_GFX_Engine
+     (Preserved_Fence : Unsigned_64;
+      Soft_Reset      : Boolean := False)
+   is
+      GFX_Ring_MC  : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, FQ.GFX_Ring_VRAM_Offset);
+      WB_MC        : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, FQ.WB_VRAM_Offset);
+      Start_W      : Unsigned_64;
+      Doorbell_W   : Unsigned_64;
+      Fence_Val    : Unsigned_64;
+      Deadline     : Unsigned_64;
+      Tmp          : Unsigned_32;
+      CP_ME_Bef    : Unsigned_32;
+      CP_ME_Aft    : Unsigned_32;
+      CP_ME_Pre    : Unsigned_32;
+      Pre_Stat     : Unsigned_32;
+      Pre_PFP      : Unsigned_32;
+      Pre_Fault    : Unsigned_32;
+      Pre_FAddr    : Unsigned_64;
+      Scratch_R0   : Unsigned_32;
+      KIQ_Fence    : Unsigned_32 := 0;
+      KIQ_RPTR     : Unsigned_32 := 0;
+      MQD_Off      : constant Unsigned_64 := FQ.Scratch_VRAM_Offset + 32_768;
+      MQD_MC       : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, MQD_Off);
+      KIQ_MQD_Off  : constant Unsigned_64 := FQ.Scratch_VRAM_Offset + 36_864;
+      KIQ_MQD_MC   : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, KIQ_MQD_Off);
+      KIQ_EOP_Off  : constant Unsigned_64 := FQ.Scratch_VRAM_Offset + 40_960;
+      KIQ_EOP_MC   : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, KIQ_EOP_Off);
+      KIQ_Ring_Off : constant Unsigned_64 := FQ.Scratch_VRAM_Offset + 49_152;
+      KIQ_Ring_MC  : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, KIQ_Ring_Off);
+      MQD_Ctrl     : Unsigned_32;
+      HQD_Quant    : Unsigned_32;
+      HQD_Cntl     : Unsigned_32;
+      DB_Cntl      : Unsigned_32;
+      RB_Base_Lo   : constant Unsigned_32 :=
+        Unsigned_32 (Shift_Right (GFX_Ring_MC, 8) and 16#FFFF_FFFF#);
+      RB_Base_Hi   : constant Unsigned_32 :=
+        Unsigned_32 (Shift_Right (GFX_Ring_MC, 40) and 16#FFFF_FFFF#);
+      RPTR_Lo      : constant Unsigned_32 :=
+        Unsigned_32 ((WB_MC + WB_Off_GFX_RPTR) and 16#FFFF_FFFC#);
+      RPTR_Hi      : constant Unsigned_32 :=
+        Unsigned_32 (Shift_Right (WB_MC + WB_Off_GFX_RPTR, 32) and 16#FFFF#);
+      WPTR_Lo      : constant Unsigned_32 :=
+        Unsigned_32 ((WB_MC + WB_Off_GFX_WPTR) and 16#FFFF_FFFC#);
+      WPTR_Hi      : constant Unsigned_32 :=
+        Unsigned_32 (Shift_Right (WB_MC + WB_Off_GFX_WPTR, 32) and 16#FFFF#);
+   begin
+      GFX_Online := False;
+
+      --  On hang recovery, halt CP/MEC and pulse GRBM_SOFT_RESET (CP|GFX|CPF|CPC|CPG)
+      --  before reprogramming KIQ + Async GFX HQD/MQD and preserving monotonic fences.
+      if Soft_Reset then
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_MEC_CNTL, 16#5000_0000#);
+         Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_ME_CNTL);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_ME_CNTL, Tmp or 16#1500_0000#);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_ACTIVE, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_MAPPED, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 16#0000_0004#);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_CP_HQD_ACTIVE, 0);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_GFX_CNTL, 0);
+
+         Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET, Tmp or PM4.GRBM_Soft_Reset_GFX_Mask);
+         Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
+         Deadline := Now_Us + 500;
+         while Now_Us < Deadline loop
+            null;
+         end loop;
+         MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET, Tmp and not PM4.GRBM_Soft_Reset_GFX_Mask);
+         Tmp := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_SOFT_RESET);
+         Deadline := Now_Us + 500;
+         while Now_Us < Deadline loop
+            null;
+         end loop;
+      end if;
+
+      MMIO.Fill_32 (Boot.VRAM_Virtual + FQ.GFX_Ring_VRAM_Offset, FQ.GFX_Ring_Bytes, 0);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_GFX_WPTR, 0);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_GFX_RPTR, 0);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_GFX_Fence, Preserved_Fence);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_GFX_Test, 0);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_KIQ_WPTR, 0);
+      MMIO.Write_VRAM_U64 (FQ.WB_VRAM_Offset + WB_Off_KIQ_RPTR, 0);
+      MMIO.Write_VRAM_U32 (FQ.WB_VRAM_Offset + WB_Off_KIQ_Fence, 0);
+      Flush_HDP_Write;
+
+      if Preserved_Fence = 0 then
+         PM4.Init_Ring (GFX_Ring, PM4.Engine_GFX);
+      else
+         PM4.Reset_Ring_After_Hang (GFX_Ring, Preserved_Fence);
+      end if;
+
+      --  Full golden_settings_gc_10_3_6 table (upstream Linux gfx_v10_0.c).
       declare
-         CP_ME_Bef    : Unsigned_32;
-         CP_ME_Aft    : Unsigned_32;
-         CP_ME_Pre    : Unsigned_32;
-         Pre_Stat     : Unsigned_32;
-         Pre_PFP      : Unsigned_32;
-         Pre_Fault    : Unsigned_32;
-         Pre_FAddr    : Unsigned_64;
-         Scratch_R0   : Unsigned_32;
-         KIQ_Fence    : Unsigned_32 := 0;
-         KIQ_RPTR     : Unsigned_32 := 0;
-         MQD_Off      : constant Unsigned_64 := FQ.Scratch_VRAM_Offset + 32_768;
-         MQD_MC       : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, MQD_Off);
-         KIQ_MQD_Off  : constant Unsigned_64 := FQ.Scratch_VRAM_Offset + 36_864;
-         KIQ_MQD_MC   : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, KIQ_MQD_Off);
-         KIQ_EOP_Off  : constant Unsigned_64 := FQ.Scratch_VRAM_Offset + 40_960;
-         KIQ_EOP_MC   : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, KIQ_EOP_Off);
-         KIQ_Ring_Off : constant Unsigned_64 := FQ.Scratch_VRAM_Offset + 49_152;
-         KIQ_Ring_MC  : constant Unsigned_64 := FQ.VRAM_MC_Address (FB_MC_Base, KIQ_Ring_Off);
-         MQD_Ctrl     : Unsigned_32;
-         HQD_Quant    : Unsigned_32;
-         HQD_Cntl     : Unsigned_32;
-         DB_Cntl      : Unsigned_32;
-         RB_Base_Lo   : constant Unsigned_32 :=
-           Unsigned_32 (Shift_Right (GFX_Ring_MC, 8) and 16#FFFF_FFFF#);
-         RB_Base_Hi   : constant Unsigned_32 :=
-           Unsigned_32 (Shift_Right (GFX_Ring_MC, 40) and 16#FFFF_FFFF#);
-         RPTR_Lo      : constant Unsigned_32 :=
-           Unsigned_32 ((WB_MC + WB_Off_GFX_RPTR) and 16#FFFF_FFFC#);
-         RPTR_Hi      : constant Unsigned_32 :=
-           Unsigned_32 (Shift_Right (WB_MC + WB_Off_GFX_RPTR, 32) and 16#FFFF#);
-         WPTR_Lo      : constant Unsigned_32 :=
-           Unsigned_32 ((WB_MC + WB_Off_GFX_WPTR) and 16#FFFF_FFFC#);
-         WPTR_Hi      : constant Unsigned_32 :=
-           Unsigned_32 (Shift_Right (WB_MC + WB_Off_GFX_WPTR, 32) and 16#FFFF#);
-      begin
-         --  Full golden_settings_gc_10_3_6 table (upstream Linux gfx_v10_0.c).
-         declare
             procedure Apply_Golden
               (Seg_Base : Unsigned_32;
                Reg_Off  : Unsigned_32;
@@ -3890,7 +4142,46 @@ procedure Main is
                  " flt=" & Hex (Unsigned_64 (Pre_Fault), 8) & "/" & Hex (Unsigned_64 (F_Stat), 8) &
                  " fva=" & Hex (Pre_FAddr) & "/" & Hex (F_Addr));
          end;
-      end;
+   end Bringup_GFX_Engine;
+
+   procedure Init_SDMA0_And_GFX_Rings is
+      DB_Aper : Unsigned_32;
+      RLC_Val : Unsigned_32;
+   begin
+      SDMA_Online := False;
+      GFX_Online  := False;
+      PM4.Init_Ring (GFX_Ring, PM4.Engine_GFX);
+      PM4.Init_Ring (SDMA_Ring, PM4.Engine_SDMA0);
+      PM4.Init_Hang_Recovery (GFX_Recovery, PM4.Engine_GFX);
+      PM4.Init_Hang_Recovery (SDMA_Recovery, PM4.Engine_SDMA0);
+
+      if not VRAM_Mapped or else not Doorbell_Mapped or else FB_MC_Base = 0
+        or else FB_MC_Base > Unsigned_64'Last - Boot.VRAM_Aperture_Bytes
+      then
+         return;
+      end if;
+
+      --  1. Enable NBIO 7.3.0 BAR2 Doorbell Aperture (nbio_v7_2_enable_doorbell_aperture).
+      DB_Aper := MMIO.Read_Reg (NBIO_Base_2, PM4.NBIO_Reg_Doorbell_Aper_En);
+      if (DB_Aper and 1) = 0 then
+         MMIO.Write_Reg (NBIO_Base_2, PM4.NBIO_Reg_Doorbell_Aper_En, DB_Aper or 1);
+         DB_Aper := MMIO.Read_Reg (NBIO_Base_2, PM4.NBIO_Reg_Doorbell_Aper_En);
+      end if;
+
+      --  2. Ensure RLC is running (RLC_CNTL lives in GC segment 1 = 0xA000).
+      RLC_Val := MMIO.Read_Reg (GC_Base_1, PM4.GC_Reg_RLC_CNTL);
+      if (RLC_Val and 1) = 0 then
+         MMIO.Write_Reg (GC_Base_1, PM4.GC_Reg_RLC_CNTL, RLC_Val or 1);
+         RLC_Val := MMIO.Read_Reg (GC_Base_1, PM4.GC_Reg_RLC_CNTL);
+      end if;
+
+      --  Zero writeback page & scratch buffer once before engine bring-up.
+      MMIO.Fill_32 (Boot.VRAM_Virtual + FQ.WB_VRAM_Offset, FQ.WB_VRAM_Bytes, 0);
+      MMIO.Fill_32 (Boot.VRAM_Virtual + FQ.Scratch_VRAM_Offset, 8_192, 0);
+      Flush_HDP_Write;
+
+      Bringup_SDMA0_Engine (Preserved_Fence => 0);
+      Bringup_GFX_Engine (Preserved_Fence => 0, Soft_Reset => False);
    end Init_SDMA0_And_GFX_Rings;
 
    procedure Init_Stage_6_Firmware_SMU_And_Queues is
@@ -4188,6 +4479,20 @@ procedure Main is
       return Snap;
    end Capture_Pipe_Snapshot;
 
+   function Effective_HUBP_Pitch
+     (Pipe       : Regs.Pipe_Index;
+      Base_Pitch : Unsigned_32) return Unsigned_32
+   is
+      Meta_Bits : Unsigned_32 := 0;
+   begin
+      if Active_Scanout_DCC then
+         Meta_Bits :=
+           MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_SURFACE_PITCH))
+           and 16#3FFF_0000#;
+      end if;
+      return (Base_Pitch and 16#0000_3FFF#) or Meta_Bits;
+   end Effective_HUBP_Pitch;
+
    procedure Write_OTG_And_HUBP
      (Pipe            : Regs.Pipe_Index;
       OTG             : MS.OTG_Timing_Regs;
@@ -4196,7 +4501,8 @@ procedure Main is
       HUBP_Dim        : Unsigned_32;
       V_Total_Control : Unsigned_32 := 0)
    is
-      Lock_Reg : constant Unsigned_32 := Regs.OTG_Reg (Pipe, MS.Reg_OTG0_MASTER_UPDATE_LOCK);
+      Lock_Reg  : constant Unsigned_32 := Regs.OTG_Reg (Pipe, MS.Reg_OTG0_MASTER_UPDATE_LOCK);
+      Eff_Pitch : constant Unsigned_32 := Effective_HUBP_Pitch (Pipe, HUBP_Pitch);
    begin
       MMIO.Write_Reg (DMU_Base_2, Lock_Reg, MS.OTG_LOCK_BIT);
       MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (Pipe, Regs.OTG0_H_TOTAL), OTG.H_Total);
@@ -4210,7 +4516,7 @@ procedure Main is
       MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (Pipe, Regs.OTG0_V_BLANK_START_END), OTG.V_Blank);
       MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (Pipe, MS.Reg_OTG0_V_SYNC_A), OTG.V_Sync);
       MMIO.Write_Reg (DMU_Base_2, Regs.OTG_Reg (Pipe, MS.Reg_OTG0_V_SYNC_A_CNTL), OTG.V_Sync_Cntl);
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_SURFACE_PITCH), HUBP_Pitch);
+      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, Regs.HUBPREQ0_SURFACE_PITCH), Eff_Pitch);
       MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, MS.Reg_HUBP0_PRI_VIEWPORT_START), HUBP_Start);
       MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (Pipe, MS.Reg_HUBP0_PRI_VIEWPORT_DIM), HUBP_Dim);
       MMIO.Write_Reg (DMU_Base_2, Lock_Reg, 0);
@@ -4577,13 +4883,24 @@ procedure Main is
       MMIO.Write_Reg (DMU_Base_2, Regs.HUBP0_DCHUBP_CNTL,
                       HUBP0_Ctl and not (Regs.HUBP_BLANK_EN_Bit or MS.HUBP_Unbounded_Req_Bit));
 
-      --  HUBP0 (left half 0..Half-1) & HUBP1 (right half Half..Width-1) share the same VRAM buffer.
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.HUBPREQ0_SURFACE_PITCH), HUBP_Pitch);
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, MS.Reg_HUBP0_PRI_VIEWPORT_START), ODM.HUBP0_Start);
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, MS.Reg_HUBP0_PRI_VIEWPORT_DIM), ODM.HUBP0_Dim);
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_SURFACE_PITCH), HUBP_Pitch);
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBP0_PRI_VIEWPORT_START), ODM.HUBP1_Start);
-      MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBP0_PRI_VIEWPORT_DIM), ODM.HUBP1_Dim);
+      --  HUBP0 (left half 0..Half-1) & HUBP1 (right half Half..Width-1) share the same VRAM buffer
+      --  and Display-DCC metadata surface when active.
+      declare
+         Eff_Pitch : constant Unsigned_32 := Effective_HUBP_Pitch (0, HUBP_Pitch);
+      begin
+         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.HUBPREQ0_SURFACE_PITCH), Eff_Pitch);
+         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, MS.Reg_HUBP0_PRI_VIEWPORT_START), ODM.HUBP0_Start);
+         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (0, MS.Reg_HUBP0_PRI_VIEWPORT_DIM), ODM.HUBP0_Dim);
+         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_SURFACE_PITCH), Eff_Pitch);
+         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBP0_PRI_VIEWPORT_START), ODM.HUBP1_Start);
+         MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, MS.Reg_HUBP0_PRI_VIEWPORT_DIM), ODM.HUBP1_Dim);
+         if Active_Scanout_DCC then
+            MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_PRIMARY_META_ADDR_HI),
+                            MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.HUBPREQ0_PRIMARY_META_ADDR_HI)));
+            MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_PRIMARY_META_ADDR),
+                            MMIO.Read_Reg (DMU_Base_2, Regs.HUBP_Reg (0, Regs.HUBPREQ0_PRIMARY_META_ADDR)));
+         end if;
+      end;
       MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_PRIMARY_SURF_ADDR_HI),
                       Unsigned_32 (Shift_Right (Live_MC, 32) and 16#FFFF#));
       MMIO.Write_Reg (DMU_Base_2, Regs.HUBP_Reg (1, Regs.HUBPREQ0_PRIMARY_SURF_ADDR),
@@ -4754,6 +5071,10 @@ procedure Main is
       --  LTS:1 — Clear any previous FRL_RATE, read SCDC sink version, set source version = 1.
       if Read_SCDC_Byte (Engine, MS.SCDC_Config_1_Reg, Cfg1_Prev) and then (Cfg1_Prev and 16#0F#) /= 0 then
          OK_IO := Write_SCDC_Byte (Engine, MS.SCDC_Config_1_Reg, 0);
+         Wait_End := Now_Us + 5_000;
+         while Now_Us < Wait_End loop
+            null;
+         end loop;
       end if;
       if not Read_SCDC_Byte (Engine, MS.SCDC_Sink_Version_Reg, Sink_Ver) or else Sink_Ver = 0 then
          Log ("radeon-gpu: SCDC FRL" & Img (Rate) & " abort: sink_ver=" & Hex (Unsigned_64 (Sink_Ver), 2),
@@ -4937,6 +5258,48 @@ procedure Main is
       return False;
    end Submit_DMCUB_Cmd;
 
+   --  Blank the active HDMI transmitter/link encoder cleanly on monitor
+   --  disconnect, DPMS Power_Off, or before FRL/TMDS re-training, while
+   --  leaving OTG0's internal clock alive so compositor VSync flips never stall.
+   procedure Blank_Active_HDMI_TX is
+      F0      : Unsigned_32;
+      TB      : Unsigned_32;
+      GC      : Unsigned_32;
+      BE_En   : Unsigned_32;
+      Ignored : Boolean;
+      pragma Unreferenced (Ignored);
+   begin
+      if Active_Transport = MS.HDMI_FRL then
+         F0 := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0,
+                         F0 and not (DMC.HDMI_FIFO_Enable_Bit or 16#0000_3000#));
+         TB := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL,
+                         TB and not DMC.HDMI_TB_Enc_En_Bit);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG, 16#0000_0002#);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CONTROL, 0);
+      else
+         GC := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC);
+         MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC, GC or DMC.HDMI_GC_AVMute_Bit);
+         BE_En := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_EN_CNTL);
+         MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_EN_CNTL, BE_En and not DMC.DIG_BE_Enable_Bit);
+      end if;
+
+      --  Reset sink SCDC FRL/TMDS link config before turning off ComboPHY lanes
+      --  so monitors and KVM switches enter DPMS standby cleanly without stale
+      --  FRL state (harmless NACK if cable was already physically unplugged).
+      Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_Config_1_Reg, 0);
+      Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, 0);
+
+      if DMCUB_DAL_Ready then
+         Ignored := Submit_DMCUB_Cmd
+           (DMC.Build_DIG_Transmitter_Cmd
+              (Action => DMC.ATOM_TX_Action_Disable, Transmitter => 0,
+               Lane_Count => 4, Link_Gbps => 0, FRL_Mode => False,
+               SymClk_10kHz => 0, HPD_Sel => 1, DIG_FE_Mask => 0));
+      end if;
+   end Blank_Active_HDMI_TX;
+
    function Program_HDMI_FRL_Link
      (Pipe : Regs.Pipe_Index;
       Plan : MS.Mode_Plan;
@@ -4988,17 +5351,37 @@ procedure Main is
          end if;
       end;
 
-      --  2. Disable old ComboPHY UNIPHYA output & clear legacy TMDS SCDC[0x20].
+      --  2. If re-training an already active HPO FRL link, blank stream/TB/link
+      --     encoders first so HDMISTREAMCLK switching to REFCLK stays clean, then
+      --     disable ComboPHY UNIPHYA output & clear legacy TMDS SCDC[0x20].
+      if Active_Transport = MS.HDMI_FRL then
+         Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_STREAM_ENC_FIFO_CTRL0,
+                         Reg_Val and not (DMC.HDMI_FIFO_Enable_Bit or 16#0000_3000#));
+         Reg_Val := MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_TB_ENC_CONTROL,
+                         Reg_Val and not DMC.HDMI_TB_Enc_En_Bit);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG, 16#0000_0002#);
+         MMIO.Write_Reg (DMU_Base_3, DMC.Reg_HDMI_LINK_ENC_CONTROL, 0);
+      end if;
       OK := Submit_DMCUB_Cmd
         (DMC.Build_DIG_Transmitter_Cmd
            (Action => DMC.ATOM_TX_Action_Disable, Transmitter => 0,
             Lane_Count => 4, Link_Gbps => 0, FRL_Mode => False,
             SymClk_10kHz => 0, HPD_Sel => 1, DIG_FE_Mask => 0));
       declare
-         Ignored : Boolean;
+         Ignored    : Boolean;
+         Settle_End : constant Unsigned_64 := Now_Us + 5_000;
          pragma Unreferenced (Ignored);
       begin
+         --  Explicitly clear both SCDC[0x31] (FRL_Rate) and SCDC[0x20]
+         --  (TMDS_Config) with a brief settle so KVM switches and waking sinks
+         --  reset any stale FRL state machine before training begins.
+         Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_Config_1_Reg, 0);
          Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, 0);
+         while Now_Us < Settle_End loop
+            null;
+         end loop;
       end;
 
       --  3. Ungate HPO top clocks, enable HPO IO, and route DIO_LINKA -> HPO HDMI0.
@@ -5195,6 +5578,7 @@ procedure Main is
            " frl_cfg=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG)), 8) &
            " rate=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_1, DMC.Reg_OTG0_PIXEL_RATE_CNTL)), 8));
       Active_Transport := MS.HDMI_FRL;
+      Active_FRL_Lanes := (if FRL_Plan.Four_Lanes then 4 else 3);
       return True;
    end Program_HDMI_FRL_Link;
 
@@ -5254,8 +5638,10 @@ procedure Main is
             Lane_Count => 4, Link_Gbps => 0, FRL_Mode => False,
             SymClk_10kHz => 0, HPD_Sel => 1, DIG_FE_Mask => 0));
 
-      --  3. Program monitor SCDC[0x20] TMDS_CONFIG (scrambling + 1/40x clock for >340 MHz;
+      --  3. Reset any stale SCDC[0x31] FRL_Rate before programming monitor
+      --     SCDC[0x20] TMDS_CONFIG (scrambling + 1/40x clock for >340 MHz;
       --     clear to 0x00 for <=340 MHz) per Linux enable_link_hdmi.
+      SCDC_OK := Write_SCDC_Byte (Active_DDC, MS.SCDC_Config_1_Reg, 0);
       SCDC_OK := Write_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, SCDC_Cfg);
 
       --  4. Select PHYPLLA as OTG0 pixel clock source (dcn31_program_pix_clk: PIPE0_DTO_SRC_SEL=0),
@@ -5478,7 +5864,14 @@ procedure Main is
       MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_FE_CNTL, Snap.DIG0_FE_Cntl);
       MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_CONTROL, Snap.HDMI0_Control);
       MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_VBI_PACKET_CNTL, Snap.HDMI0_VBI_Cntl);
-      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC, Snap.HDMI0_GC);
+      MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_HDMI_GC,
+                      Snap.HDMI0_GC and not DMC.HDMI_GC_AVMute_Bit);
+      declare
+         BE_En : constant Unsigned_32 := MMIO.Read_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_EN_CNTL);
+      begin
+         MMIO.Write_Reg (DMU_Base_2, DMC.Reg_DIG0_BE_EN_CNTL,
+                         BE_En or DMC.DIG_BE_Enable_Bit or DMC.DIG_BE_Symclk_On_Bit);
+      end;
       if Snap.SCDC_Valid then
          Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_Config_1_Reg, Snap.SCDC_Config_1);
          Ignored := Write_SCDC_Byte (Active_DDC, MS.SCDC_TMDS_Config_Reg, Snap.SCDC_TMDS_Config);
@@ -5520,8 +5913,9 @@ procedure Main is
    end Program_DCCG_And_Link;
 
    procedure Try_Set_Mode
-     (Req    : OM.Mode_Request;
-      Status : out DP.Status_Code)
+     (Req           : OM.Mode_Request;
+      Status        : out DP.Status_Code;
+      Force_Retrain : Boolean := False)
    is
       Match_Idx : Natural := 0;
    begin
@@ -5560,17 +5954,18 @@ procedure Main is
          return;
       end if;
 
-      if Match_Idx = Live_Mode_Idx then
+      if Match_Idx = Live_Mode_Idx and then not Force_Retrain then
          Status := DP.Success;
          return;
       end if;
 
       declare
-         Plan      : MS.Mode_Plan renames Mode_Plans (Match_Idx);
-         T         : EDID.Timing  renames Mode_List.Items (Match_Idx).Timing;
-         Snap      : constant MS.Pipe_Snapshot := Capture_Pipe_Snapshot;
-         Link_Snap : constant Link_Snapshot    := Capture_Link_Snapshot (Active_Pipe);
-         Link_OK   : Boolean := True;
+         Plan         : MS.Mode_Plan renames Mode_Plans (Match_Idx);
+         T            : EDID.Timing  renames Mode_List.Items (Match_Idx).Timing;
+         Snap         : constant MS.Pipe_Snapshot := Capture_Pipe_Snapshot;
+         Link_Snap    : constant Link_Snapshot    := Capture_Link_Snapshot (Active_Pipe);
+         Link_OK      : Boolean := True;
+         Is_Boot_Mode : Boolean := False;
       begin
          if not Snap.Valid then
             Status := DP.Bad_State;
@@ -5580,19 +5975,63 @@ procedure Main is
          --  Preserve the exact firmware UEFI GOP baseline before the first
          --  modeset so reverting (via Try timeout or Escape) restores it bit-for-bit.
          if not Boot_Snap_Captured then
-            Boot_Snap_Captured := True;
-            Boot_Mode_Idx      := Live_Mode_Idx;
-            Boot_Pipe_Snap     := Snap;
-            Boot_Link_Snap     := Link_Snap;
+            Boot_Snap_Captured    := True;
+            Boot_Mode_Width       := Snap.Width;
+            Boot_Mode_Height      := Snap.Height;
+            Boot_Mode_Clock_10kHz := Live_Clock_10kHz;
+            Boot_Pipe_Snap        := Snap;
+            Boot_Link_Snap        := Link_Snap;
          end if;
 
-         --  DSC 1.2a modes (e.g. 4K@240Hz) are not yet wired; uncompressed HDMI 2.1
-         --  FRL (e.g. 4K@120Hz FRL5 + ODM 2:1 combine) is supported end-to-end.
+         Is_Boot_Mode :=
+           Boot_Snap_Captured
+           and then Boot_Mode_Clock_10kHz > 0
+           and then Natural (T.Width) = Boot_Mode_Width
+           and then Natural (T.Height) = Boot_Mode_Height
+           and then Natural (T.Clock) = Boot_Mode_Clock_10kHz;
+
+         --  DSC 1.2a modes (e.g. 4K@240Hz): compute and log the proved VESA DSC 1.2a
+         --  PPS + Tri-Byte plan, while keeping hardware DSC encoder activation gated
+         --  until DCN 3.1.5 DSCC0/DSCC1 block offsets are Chungus-verified.
          if Plan.Use_DSC or else Plan.ODM_Segments > 2 then
-            Log ("radeon-gpu: Set_Mode " & Img (Natural (T.Width)) & "x" &
-                 Img (Natural (T.Height)) & "@" & Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) &
-                 "Hz refused: requires DCN 3.1.5 DSC 1.2a (keeping live mode)",
-                 CuBit.Log_Records.Warning);
+            if Plan.Use_DSC
+              and then Natural (T.Width) in DSC_HDR.DSC_Width_Px
+              and then Natural (T.Height) in DSC_HDR.DSC_Height_Px
+              and then Plan.DSC_Slices in DSC_HDR.DSC_Slice_Count
+              and then Plan.DSC_BPP in DSC_HDR.DSC_Target_BPP
+              and then Natural (T.Width) mod Plan.DSC_Slices = 0
+              and then Natural (T.Width) / Plan.DSC_Slices >= 64
+              and then Plan.FRL_Rate in 1 .. 6
+            then
+               declare
+                  Cfg : constant DSC_HDR.DSC_Config :=
+                    DSC_HDR.Compute_DSC_Config
+                      (Pic_Width  => Natural (T.Width),
+                       Pic_Height => Natural (T.Height),
+                       Slices     => Plan.DSC_Slices,
+                       Target_BPP => Plan.DSC_BPP);
+                  TB  : constant DSC_HDR.DSC_TriByte_Timing :=
+                    DSC_HDR.Compute_DSC_TriByte_Timing
+                      (Cfg      => Cfg,
+                       H_Blank  => Natural (T.Horizontal_Blank),
+                       FRL_Rate => Plan.FRL_Rate);
+               begin
+                  Log ("radeon-gpu: Set_Mode " & Img (Natural (T.Width)) & "x" &
+                       Img (Natural (T.Height)) & "@" & Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) &
+                       "Hz DSC1.2a plan ready (slices=" & Img (Cfg.Slices_Per_Line) &
+                       " bpp=" & Img (Cfg.Target_BPP) &
+                       " chunk=" & Img (Cfg.Chunk_Size) &
+                       " hc_act=" & Img (Natural (TB.HC_Active_TB)) &
+                       " hc_blk=" & Img (Natural (TB.HC_Blank_TB)) &
+                       "); hardware DSCC bringup gated pending Chungus offset audit",
+                       CuBit.Log_Records.Warning);
+               end;
+            else
+               Log ("radeon-gpu: Set_Mode " & Img (Natural (T.Width)) & "x" &
+                    Img (Natural (T.Height)) & "@" & Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) &
+                    "Hz refused: requires DCN 3.1.5 DSC 1.2a (keeping live mode)",
+                    CuBit.Log_Records.Warning);
+            end if;
             Status := DP.Unsupported;
             return;
          end if;
@@ -5620,32 +6059,39 @@ procedure Main is
 
          --  Reverting back to the exact UEFI GOP firmware baseline mode restores
          --  the captured hardware DCCG/OPTC/SCDC/OTG/HUBP registers directly.
-         if Boot_Snap_Captured and then Match_Idx = Boot_Mode_Idx and then Boot_Mode_Idx /= 0 then
+         if Is_Boot_Mode then
             Restore_Link_Snapshot (Boot_Link_Snap);
             Write_OTG_And_HUBP
               (Boot_Pipe_Snap.Pipe, Boot_Pipe_Snap.OTG, Boot_Pipe_Snap.HUBP_Pitch,
                Boot_Pipe_Snap.HUBP_Start, Boot_Pipe_Snap.HUBP_Dim,
                Boot_Pipe_Snap.V_Total_Control);
-            Live_Mode_Idx    := Boot_Mode_Idx;
-            Live_Clock_10kHz := Natural (T.Clock);
+            Live_Mode_Idx       := Match_Idx;
+            Live_Clock_10kHz    := Natural (T.Clock);
+            Desired_Width       := Boot_Pipe_Snap.Width;
+            Desired_Height      := Boot_Pipe_Snap.Height;
+            Desired_Refresh_mHz := Plan.Refresh_mHz;
             if Plan.Refresh_mHz > 0 then
                Nominal_Period_Us := 1_000_000_000 / Unsigned_64 (Plan.Refresh_mHz);
                Last_Period_Us    := Nominal_Period_Us;
                Last_Latch_Us     := 0;
             end if;
-            Screen_Width     := Boot_Pipe_Snap.Width;
+            Screen_Width  := Boot_Pipe_Snap.Width;
             Screen_Height := Boot_Pipe_Snap.Height;
             Screen_Pitch  := Boot_Pipe_Snap.Pitch_Bytes;
             Frame_Bytes   := Plan.HUBP.Frame_Bytes;
             Frame_Pages   := (Frame_Bytes + Page_Bytes - 1) / Page_Bytes;
+            Activate_Live_FreeSync;
             Log ("radeon-gpu: Set_Mode restored firmware baseline " &
                  Img (Screen_Width) & "x" & Img (Screen_Height) & "@" &
-                 Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) & "Hz");
+                 Img64 (Unsigned_64 (Plan.Refresh_mHz / 1_000)) & "Hz" &
+                 (if Force_Retrain then " (hotplug retrain)" else ""));
             Status := DP.Success;
             return;
          end if;
 
-         if Plan.Requires_PHY_Link or else Plan.Transport /= Active_Transport
+         if Force_Retrain
+           or else Plan.Requires_PHY_Link
+           or else Plan.Transport /= Active_Transport
            or else Plan.ODM_Segments /= Active_ODM_Segments
          then
             if not DMCUB_DAL_Ready then
@@ -5668,15 +6114,22 @@ procedure Main is
                   else "TMDS") &
                  " odm=" & Img (Plan.ODM_Segments) &
                  " clk_khz=" & Img64 (Unsigned_64 (Plan.PixClk_kHz)) &
-                 " scram=" & Boolean'Image (Plan.TMDS_Scrambling));
+                 " scram=" & Boolean'Image (Plan.TMDS_Scrambling) &
+                 (if Force_Retrain then " (retrain)" else ""));
             Program_DCCG_And_Link (Active_Pipe, Plan, T, Link_OK);
             if not Link_OK then
-               Log ("radeon-gpu: Set_Mode link training failed; restoring live pipe & link",
-                    CuBit.Log_Records.Warning);
-               Restore_Link_Snapshot (Link_Snap);
-               Write_OTG_And_HUBP
-                 (Snap.Pipe, Snap.OTG, Snap.HUBP_Pitch, Snap.HUBP_Start, Snap.HUBP_Dim,
-                  Snap.V_Total_Control);
+               if Force_Retrain then
+                  Log ("radeon-gpu: Set_Mode retrain link training failed; keeping TX blanked for retry",
+                       CuBit.Log_Records.Warning);
+                  Blank_Active_HDMI_TX;
+               else
+                  Log ("radeon-gpu: Set_Mode link training failed; restoring live pipe & link",
+                       CuBit.Log_Records.Warning);
+                  Restore_Link_Snapshot (Link_Snap);
+                  Write_OTG_And_HUBP
+                    (Snap.Pipe, Snap.OTG, Snap.HUBP_Pitch, Snap.HUBP_Start, Snap.HUBP_Dim,
+                     Snap.V_Total_Control);
+               end if;
                Status := DP.Bad_State;
                return;
             end if;
@@ -5700,7 +6153,7 @@ procedure Main is
          MS.Enter_Verify (Modeset_State);
 
          declare
-            Deadline   : constant Unsigned_64 := Now_Ms + 100;
+            Deadline    : constant Unsigned_64 := Now_Ms + 100;
             Do_Rollback : Boolean := False;
          begin
             loop
@@ -5714,18 +6167,25 @@ procedure Main is
             end loop;
 
             if Do_Rollback then
-               Restore_Link_Snapshot (Link_Snap);
-               Write_OTG_And_HUBP
-                 (Snap.Pipe, Snap.OTG, Snap.HUBP_Pitch, Snap.HUBP_Start, Snap.HUBP_Dim,
-                  Snap.V_Total_Control);
+               if Force_Retrain then
+                  Blank_Active_HDMI_TX;
+               else
+                  Restore_Link_Snapshot (Link_Snap);
+                  Write_OTG_And_HUBP
+                    (Snap.Pipe, Snap.OTG, Snap.HUBP_Pitch, Snap.HUBP_Start, Snap.HUBP_Dim,
+                     Snap.V_Total_Control);
+               end if;
                MS.Mark_Rolled_Back (Modeset_State);
                Log ("radeon-gpu: Set_Mode failed to latch; rolled back to " &
                     Img (Snap.Width) & "x" & Img (Snap.Height),
                     CuBit.Log_Records.Warning);
                Status := DP.Bad_State;
             else
-               Live_Mode_Idx    := Match_Idx;
-               Live_Clock_10kHz := Natural (T.Clock);
+               Live_Mode_Idx       := Match_Idx;
+               Live_Clock_10kHz    := Natural (T.Clock);
+               Desired_Width       := Natural (T.Width);
+               Desired_Height      := Natural (T.Height);
+               Desired_Refresh_mHz := Plan.Refresh_mHz;
                if Plan.Refresh_mHz > 0 then
                   Nominal_Period_Us := 1_000_000_000 / Unsigned_64 (Plan.Refresh_mHz);
                   Last_Period_Us    := Nominal_Period_Us;
@@ -5737,11 +6197,11 @@ procedure Main is
                     or else Screen_Height /= Natural (T.Height)
                     or else Screen_Pitch /= Plan.HUBP.Pitch_Bytes;
                begin
-                  Screen_Width     := Natural (T.Width);
-                  Screen_Height    := Natural (T.Height);
-                  Screen_Pitch     := Plan.HUBP.Pitch_Bytes;
-                  Frame_Bytes      := Plan.HUBP.Frame_Bytes;
-                  Frame_Pages      := (Frame_Bytes + Page_Bytes - 1) / Page_Bytes;
+                  Screen_Width  := Natural (T.Width);
+                  Screen_Height := Natural (T.Height);
+                  Screen_Pitch  := Plan.HUBP.Pitch_Bytes;
+                  Frame_Bytes   := Plan.HUBP.Frame_Bytes;
+                  Frame_Pages   := (Frame_Bytes + Page_Bytes - 1) / Page_Bytes;
                   if Geom_Changed then
                      Rotate_Scanout_Secret;
                   end if;
@@ -5878,17 +6338,358 @@ procedure Main is
       end if;
    end Service_MSI_Bringup;
 
-   procedure Service_Hotplug is
+   procedure Bump_Catalog_And_Notify is
    begin
-      if not HPD_Reprobe_Due then
-         return;
-      end if;
-      HPD_Reprobe_Due := False;
-      Refresh_EDID_Catalog;
       if Output_Rev < OD.Catalog_Revision'Last then
          Output_Rev := Output_Rev + 1;
       end if;
       Notify_Watchers;
+   end Bump_Catalog_And_Notify;
+
+   procedure Handle_Monitor_Disconnect (Pin : DDC.HPD_Index) is
+   begin
+      if Live_Mode_Idx in 1 .. Mode_List.Count then
+         Desired_Width       := Natural (Mode_List.Items (Live_Mode_Idx).Timing.Width);
+         Desired_Height      := Natural (Mode_List.Items (Live_Mode_Idx).Timing.Height);
+         Desired_Refresh_mHz := Mode_Plans (Live_Mode_Idx).Refresh_mHz;
+      elsif Desired_Width = 0 and then Pipe_Found then
+         Desired_Width  := Screen_Width;
+         Desired_Height := Screen_Height;
+      end if;
+
+      Log ("radeon-gpu: HPD" & Img (Pin) & " DISCONNECTED - " &
+           (if Link_Recovery.DPMS_Blanked
+            then "already DPMS_Off"
+            else "blanking HDMI TX") &
+           " (keeping OTG" & Img (Active_Pipe) & " alive; saved target " &
+           Img (Desired_Width) & "x" & Img (Desired_Height) & "@" &
+           Img64 (Unsigned_64 (Desired_Refresh_mHz / 1_000)) & "Hz)");
+
+      if Pipe_Found and then not Link_Recovery.DPMS_Blanked then
+         Blank_Active_HDMI_TX;
+      end if;
+      FreeSync_Active := False;
+      EDID_Valid      := False;
+      EDID_Ext_Count  := 0;
+      Mode_List.Count := 0;
+      Live_Mode_Idx   := 0;
+      DDC.Note_Link_Disconnect (Link_Recovery);
+      Bump_Catalog_And_Notify;
+   end Handle_Monitor_Disconnect;
+
+   procedure Attempt_Reconnect_Lightup (Now : Unsigned_64) is
+      Stat       : constant Unsigned_32 :=
+        MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Active_HPD));
+      Conn       : constant Boolean := DDC.HPD_Connected (Stat);
+      Lit_OK     : Boolean := False;
+      Exhausted  : Boolean := False;
+      Status     : DP.Status_Code := DP.Bad_State;
+      Allow_Fallback : constant Boolean := Link_Recovery.Retries_Used >= 2;
+
+      procedure Try_Mode_Index (Idx : Positive; OK : out Boolean) is
+         T : EDID.Timing  renames Mode_List.Items (Idx).Timing;
+         P : MS.Mode_Plan renames Mode_Plans (Idx);
+      begin
+         OK := False;
+         Try_Set_Mode
+           (Req           => (Size    => (OD.Extent (T.Width), OD.Extent (T.Height)),
+                              Rate    => OM.Exact_Rate,
+                              Refresh => P.Refresh_mHz),
+            Status        => Status,
+            Force_Retrain => True);
+         OK := (Status = DP.Success);
+      end Try_Mode_Index;
+
+      Best_Idx     : Natural := 0;
+      Best_mHz     : Unsigned_32 := 0;
+      Desired_Idx  : Natural := 0;
+   begin
+      if not Pipe_Found or else Link_Recovery.DPMS_Blanked then
+         return;
+      end if;
+
+      if not Conn then
+         Log ("radeon-gpu: HPD" & Img (Active_HPD) & " dropped before light-up; returning to disconnected");
+         Handle_Monitor_Disconnect (Active_HPD);
+         return;
+      end if;
+
+      Refresh_EDID_Catalog (Allow_Retry_Wait => False);
+
+      if EDID_Valid and then Mode_List.Count > 0 then
+         --  Prefer the previously active mode (e.g. 4K@120Hz FRL4), otherwise
+         --  the highest admitted non-DSC mode at the active raster geometry.
+         for I in 1 .. Mode_List.Count loop
+            declare
+               T : EDID.Timing  renames Mode_List.Items (I).Timing;
+               P : MS.Mode_Plan renames Mode_Plans (I);
+            begin
+               if P.Verdict = MS.Admitted
+                 and then not P.Use_DSC
+                 and then P.ODM_Segments <= 2
+                 and then Natural (T.Width) = Screen_Width
+                 and then Natural (T.Height) = Screen_Height
+               then
+                  if Desired_Refresh_mHz > 0
+                    and then Natural (T.Width) = Desired_Width
+                    and then Natural (T.Height) = Desired_Height
+                    and then P.Refresh_mHz = Desired_Refresh_mHz
+                  then
+                     Desired_Idx := I;
+                  end if;
+                  if P.Refresh_mHz > Best_mHz then
+                     Best_mHz := P.Refresh_mHz;
+                     Best_Idx := I;
+                  end if;
+               end if;
+            end;
+         end loop;
+
+         if Desired_Idx > 0 then
+            Try_Mode_Index (Desired_Idx, Lit_OK);
+         elsif Best_Idx > 0 then
+            Try_Mode_Index (Best_Idx, Lit_OK);
+         end if;
+
+         --  If the preferred/FRL mode did not come up after initial retries,
+         --  fall back across lower admitted refresh rates (e.g. 4K@60Hz / 30Hz
+         --  TMDS) in descending order so light-up succeeds on any cable/sink.
+         if not Lit_OK and then Allow_Fallback then
+            declare
+               Ceiling_mHz : Unsigned_32 := Unsigned_32'Last;
+               Next_Idx    : Natural;
+               Next_mHz    : Unsigned_32;
+            begin
+               for Step in 1 .. 4 loop
+                  Next_Idx := 0;
+                  Next_mHz := 0;
+                  for I in 1 .. Mode_List.Count loop
+                     declare
+                        T : EDID.Timing  renames Mode_List.Items (I).Timing;
+                        P : MS.Mode_Plan renames Mode_Plans (I);
+                     begin
+                        if I /= Desired_Idx
+                          and then not (Desired_Idx = 0 and then I = Best_Idx)
+                          and then P.Verdict = MS.Admitted
+                          and then not P.Use_DSC
+                          and then P.ODM_Segments <= 2
+                          and then Natural (T.Width) = Screen_Width
+                          and then Natural (T.Height) = Screen_Height
+                          and then P.Refresh_mHz < Ceiling_mHz
+                          and then P.Refresh_mHz > Next_mHz
+                        then
+                           Next_Idx := I;
+                           Next_mHz := P.Refresh_mHz;
+                        end if;
+                     end;
+                  end loop;
+                  exit when Next_Idx = 0;
+                  Ceiling_mHz := Next_mHz;
+                  Try_Mode_Index (Next_Idx, Lit_OK);
+                  exit when Lit_OK;
+               end loop;
+            end;
+         end if;
+      elsif not EDID_Valid
+        and then Link_Recovery.Retries_Used >= 4
+        and then Boot_Link_Snap.Valid
+        and then Boot_Pipe_Snap.Valid
+      then
+         --  Last-resort KVM wake fallback: HPD is high, but the switch/sink
+         --  refused DDC/EDID across repeated retries. Restore the captured
+         --  firmware TMDS baseline so the display still lights up.
+         Restore_Link_Snapshot (Boot_Link_Snap);
+         Write_OTG_And_HUBP
+           (Boot_Pipe_Snap.Pipe, Boot_Pipe_Snap.OTG, Boot_Pipe_Snap.HUBP_Pitch,
+            Boot_Pipe_Snap.HUBP_Start, Boot_Pipe_Snap.HUBP_Dim,
+            Boot_Pipe_Snap.V_Total_Control);
+         Live_Clock_10kHz := Boot_Mode_Clock_10kHz;
+         FreeSync_Active  := False;
+         Lit_OK           := True;
+         Log ("radeon-gpu: HPD" & Img (Active_HPD) &
+              " EDID unreadable after retries; restored safe baseline TMDS link",
+              CuBit.Log_Records.Warning);
+      end if;
+
+      DDC.Record_Lightup_Result (Link_Recovery, Lit_OK, Now, Exhausted);
+      if Lit_OK then
+         Last_FRL_OPTC  := 0;
+         Last_FRL_TBErr := 0;
+         Last_FRL_RSED  := 0;
+         Last_Link_Health_Ms := Now;
+         Log ("radeon-gpu: HPD" & Img (Active_HPD) & " LIGHT-UP SUCCEEDED " &
+              Img (Screen_Width) & "x" & Img (Screen_Height) & "@" &
+              Img64 (Unsigned_64 (Desired_Refresh_mHz / 1_000)) & "Hz" &
+              (if Active_Transport = MS.HDMI_FRL then " FRL" else " TMDS") &
+              " odm=" & Img (Active_ODM_Segments) &
+              " fs=" & Boolean'Image (FreeSync_Active) &
+              " ok_total=" & Img64 (Link_Recovery.Lightup_Successes));
+         Bump_Catalog_And_Notify;
+      elsif Exhausted then
+         Log ("radeon-gpu: HPD" & Img (Active_HPD) & " light-up FAILED after " &
+              Img (DDC.Max_Lightup_Retries) & " retries (edid=" &
+              Boolean'Image (EDID_Valid) & " modes=" & Img (Mode_List.Count) &
+              (if EDID_Valid and then Mode_List.Count > 0 and then Best_Idx = 0
+               then " no admitted " & Img (Screen_Width) & "x" & Img (Screen_Height) & " mode"
+               else "") &
+              "); awaiting next HPD edge or Set_Power",
+              CuBit.Log_Records.Warning);
+         Bump_Catalog_And_Notify;
+      else
+         Log ("radeon-gpu: HPD" & Img (Active_HPD) & " light-up attempt " &
+              Img (Link_Recovery.Retries_Used) & "/" & Img (DDC.Max_Lightup_Retries) &
+              " deferred (edid=" & Boolean'Image (EDID_Valid) &
+              (if EDID_Valid and then Mode_List.Count > 0 and then Best_Idx = 0
+               then " no-matching-raster"
+               else "") &
+              "); retrying in " & Img64 (DDC.Lightup_Retry_Delay_Ms) & " ms");
+      end if;
+   end Attempt_Reconnect_Lightup;
+
+   procedure Check_Idle_SCDC_Link_Health (Now : Unsigned_64) is
+      S_Stat, S_Upd   : Unsigned_8 := 0;
+      OK_1, OK_2      : Boolean;
+      Healthy         : Boolean;
+      Trigger_Retrain : Boolean := False;
+   begin
+      if not Pipe_Found
+        or else not EDID_Valid
+        or else Link_Recovery.DPMS_Blanked
+        or else Link_Recovery.Phase /= DDC.Link_Lit
+        or else Flip_State.Owed
+        or else GFX_Flight_Count > 0
+        or else Now < Last_Link_Health_Ms + 5_000
+      then
+         return;
+      end if;
+      Last_Link_Health_Ms := Now;
+
+      --  Only probe SCDC when actively driving HDMI 2.1 FRL or HDMI 2.0b (>340 MHz) TMDS.
+      if Active_Transport /= MS.HDMI_FRL and then Live_Clock_10kHz <= 34_000 then
+         return;
+      end if;
+
+      OK_1 := Read_SCDC_Byte (Active_DDC, MS.SCDC_Status_Flags_0_Reg, S_Stat);
+      OK_2 := Read_SCDC_Byte (Active_DDC, MS.SCDC_Update_0_Reg, S_Upd);
+      Healthy := MS.SCDC_Link_Is_Healthy
+        (Transport      => Active_Transport,
+         FRL_Lanes      => Active_FRL_Lanes,
+         High_Rate_TMDS => Live_Clock_10kHz > 34_000,
+         SCDC_OK        => OK_1 and then OK_2,
+         Status0        => S_Stat,
+         Update0        => S_Upd);
+      DDC.Note_SCDC_Link_Health (Link_Recovery, Healthy, Now, Trigger_Retrain);
+      if Trigger_Retrain then
+         Log ("radeon-gpu: SCDC link loss detected while HPD" & Img (Active_HPD) &
+              " high (ok=" & Boolean'Image (OK_1 and then OK_2) &
+              " s0=" & Hex (Unsigned_64 (S_Stat), 2) &
+              " upd0=" & Hex (Unsigned_64 (S_Upd), 2) & ") - scheduling retrain",
+              CuBit.Log_Records.Warning);
+      end if;
+   end Check_Idle_SCDC_Link_Health;
+
+   procedure Service_Hotplug is
+      Now            : constant Unsigned_64 := Now_Ms;
+      Any_Pending    : Boolean := HPD_Reprobe_Due;
+      Should_Poll    : Boolean := False;
+   begin
+      if not MMIO_Mapped or else not HPD_Initialized then
+         return;
+      end if;
+
+      for Pin in DDC.HPD_Index loop
+         if HPD_States (Pin).Pending_Settle or else HPD_States (Pin).Masked then
+            Any_Pending := True;
+            exit;
+         end if;
+      end loop;
+
+      Should_Poll :=
+        Any_Pending
+        or else Now >= Last_HPD_Poll_Ms + DDC.HPD_Poll_Interval_Ms;
+
+      if Should_Poll then
+         HPD_Reprobe_Due  := False;
+         Last_HPD_Poll_Ms := Now;
+
+         for Pin in DDC.HPD_Index loop
+            declare
+               Stat       : constant Unsigned_32 :=
+                 MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Pin));
+               Conn       : constant Boolean := DDC.HPD_Connected (Stat);
+               Unmask_IRQ : Boolean := False;
+               Rearm_IRQ  : Boolean := False;
+               Action     : DDC.HPD_Settled_Action := DDC.HPD_None;
+            begin
+               DDC.Poll_HPD_Pin (HPD_States (Pin), Conn, Now, Unmask_IRQ, Rearm_IRQ, Action);
+               if Unmask_IRQ then
+                  Log ("radeon-gpu: HPD" & Img (Pin) & " storm cooldown complete; unmasking IRQ");
+               end if;
+               if Unmask_IRQ or else Rearm_IRQ then
+                  Program_HPD_Pin_IRQ (Pin, Conn);
+               end if;
+
+               case Action is
+                  when DDC.HPD_None =>
+                     null;
+                  when DDC.HPD_Disconnected =>
+                     if Pin = Active_HPD then
+                        Handle_Monitor_Disconnect (Pin);
+                     else
+                        Probe_Secondary_Port (Pin, False);
+                        Log ("radeon-gpu: secondary HPD" & Img (Pin) & " disconnected");
+                        Bump_Catalog_And_Notify;
+                     end if;
+                  when DDC.HPD_Connected =>
+                     if Pin = Active_HPD or else Link_Recovery.Phase = DDC.Link_Disconnected then
+                        if Pin /= Active_HPD then
+                           Active_HPD := Pin;
+                           Secondary_Ports (Pin) := (Connected => False, others => <>);
+                        end if;
+                        if Link_Recovery.DPMS_Blanked then
+                           Refresh_EDID_Catalog (Allow_Retry_Wait => False);
+                           Log ("radeon-gpu: HPD" & Img (Pin) &
+                                " connected while DPMS_Off - refreshed EDID only (keeping TX off)");
+                           Bump_Catalog_And_Notify;
+                        else
+                           Log ("radeon-gpu: HPD" & Img (Pin) & " CONNECTED - scheduling HDMI light-up");
+                           DDC.Schedule_Lightup (Link_Recovery, Now);
+                        end if;
+                     else
+                        Probe_Secondary_Port (Pin, True);
+                        Log ("radeon-gpu: secondary HPD" & Img (Pin) & " connected edid=" &
+                             Boolean'Image (Secondary_Ports (Pin).EDID_Valid) & " best=" &
+                             Img (Natural (Secondary_Ports (Pin).Best_W)) & "x" &
+                             Img (Natural (Secondary_Ports (Pin).Best_H)));
+                        Bump_Catalog_And_Notify;
+                     end if;
+                  when DDC.HPD_Reconnected_Pulse =>
+                     if Pin = Active_HPD then
+                        if Link_Recovery.DPMS_Blanked then
+                           Refresh_EDID_Catalog (Allow_Retry_Wait => False);
+                           Log ("radeon-gpu: HPD" & Img (Pin) &
+                                " pulse while DPMS_Off - refreshed EDID only (keeping TX off)");
+                           Bump_Catalog_And_Notify;
+                        else
+                           Log ("radeon-gpu: HPD" & Img (Pin) & " RECONNECT PULSE - scheduling HDMI light-up");
+                           DDC.Schedule_Lightup (Link_Recovery, Now);
+                        end if;
+                     else
+                        Probe_Secondary_Port (Pin, True);
+                        Log ("radeon-gpu: secondary HPD" & Img (Pin) & " pulse edid=" &
+                             Boolean'Image (Secondary_Ports (Pin).EDID_Valid));
+                        Bump_Catalog_And_Notify;
+                     end if;
+               end case;
+            end;
+         end loop;
+      end if;
+
+      if DDC.Lightup_Attempt_Due (Link_Recovery, Now) then
+         Attempt_Reconnect_Lightup (Now);
+      else
+         Check_Idle_SCDC_Link_Health (Now);
+      end if;
    end Service_Hotplug;
 
    ---------------------------------------------------------------------------
@@ -5974,31 +6775,68 @@ procedure Main is
          else
             declare
                HPD : constant DDC.HPD_IRQ_Match := DDC.Decode_HPD_IRQ (Entry_IV);
+
+               procedure Dispatch_HPD_Pin (Pin : DDC.HPD_Index) is
+                  Stat : constant Unsigned_32 :=
+                    MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Pin));
+                  Conn : constant Boolean := DDC.HPD_Connected (Stat);
+                  Filt : DDC.HPD_Filter_Result;
+               begin
+                  HPD_IRQs := HPD_IRQs + 1;
+                  DDC.Note_HPD_Event (HPD_States (Pin), Conn, Now_Ms, Filt);
+                  Program_HPD_Pin_IRQ (Pin, Conn);
+                  if Filt.Storm_Mask then
+                     Log ("radeon-gpu: HPD" & Img (Pin) & " storm detected; masking IRQ for 60 s",
+                          CuBit.Log_Records.Warning);
+                  elsif Filt.Changed then
+                     Log ("radeon-gpu: HPD" & Img (Pin) & " IRQ edge connected=" &
+                          Boolean'Image (Conn));
+                     HPD_Reprobe_Due := True;
+                  end if;
+               end Dispatch_HPD_Pin;
+
+               Handled_Fallback : Boolean := False;
             begin
                if HPD.Matched and then not HPD.Is_RX then
+                  Dispatch_HPD_Pin (HPD.Pin);
+               elsif HPD.Matched and then HPD.Is_RX then
+                  --  Ack HPD RX short pulse (DP AUX / HPD_RX) cleanly so it never re-fires.
                   declare
                      Stat : constant Unsigned_32 :=
                        MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, HPD.Pin));
                      Conn : constant Boolean := DDC.HPD_Connected (Stat);
-                     Filt : DDC.HPD_Filter_Result;
                   begin
-                     HPD_IRQs := HPD_IRQs + 1;
-                     DDC.Note_HPD_Event (HPD_States (HPD.Pin), Conn, Now_Ms, Filt);
                      MMIO.Write_Reg
                        (0, DDC.HPD_Int_Control_Reg (DMU_Base_2, HPD.Pin),
                         DDC.Encode_HPD_Int_Control
                           (Currently_Connected => Conn,
                            Enable_IRQ          => not HPD_States (HPD.Pin).Masked,
-                           Ack                 => True));
-                     if Filt.Storm_Mask then
-                        Log ("radeon-gpu: HPD" & Img (HPD.Pin) & " storm detected; masking IRQ",
-                             CuBit.Log_Records.Warning);
-                     elsif Filt.Changed then
-                        Log ("radeon-gpu: HPD" & Img (HPD.Pin) & " edge connected=" &
-                             Boolean'Image (Conn));
-                        HPD_Reprobe_Due := True;
-                     end if;
+                           Ack                 => False)
+                        or DDC.HPD_RX_Int_Ack_Bit);
                   end;
+               elsif Entry_IV.Client_ID = Regs.SOC15_IH_CLIENTID_DCE then
+                  --  Fallback: scan HPD_INT_STATUS across all pins in case a DCN
+                  --  variant reports HPD under a different SRCID.
+                  for Pin in DDC.HPD_Index loop
+                     if DDC.HPD_Int_Pending (MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Pin))) then
+                        if not HPD_Fallback_Logged then
+                           HPD_Fallback_Logged := True;
+                           Log ("radeon-gpu: HPD IRQ matched via status scan src=" &
+                                Hex (Unsigned_64 (Entry_IV.Src_ID), 2) &
+                                " ctx=" & Hex (Unsigned_64 (Entry_IV.Src_Data_0), 8));
+                        end if;
+                        Dispatch_HPD_Pin (Pin);
+                        Handled_Fallback := True;
+                     end if;
+                  end loop;
+                  if not Handled_Fallback and then IH_Unmatched_Logs < 4 then
+                     IH_Unmatched_Logs := IH_Unmatched_Logs + 1;
+                     Log ("radeon-gpu: [stage 3] IH IV client=" & Hex (Unsigned_64 (Entry_IV.Client_ID), 2) &
+                          " src=" & Hex (Unsigned_64 (Entry_IV.Src_ID), 2) &
+                          " ring=" & Hex (Unsigned_64 (Entry_IV.Ring_ID), 2) &
+                          " dw0=" & Hex (Unsigned_64 (DW (0)), 8) &
+                          " dw4=" & Hex (Unsigned_64 (DW (4)), 8));
+                  end if;
                elsif IH_Unmatched_Logs < 4 then
                   IH_Unmatched_Logs := IH_Unmatched_Logs + 1;
                   Log ("radeon-gpu: [stage 3] IH IV client=" & Hex (Unsigned_64 (Entry_IV.Client_ID), 2) &
@@ -6320,6 +7158,16 @@ procedure Main is
          declare
             Owed_Us : constant Unsigned_64 := Now - Flip_State.Submitted_Us;
          begin
+            --  While the monitor is disconnected or retraining, never let a
+            --  paused OTG trip the 1 s stall timeout and fault display.svc.
+            if Link_Recovery.Phase /= DDC.Link_Lit
+              and then Owed_Us >= Unsigned_64'Max (Nominal_Period_Us * 2, 33_334)
+            then
+               FQ.Complete (Flip_State, From_IRQ => False, Latched => Latched_Id);
+               Last_Latch_Us := Now;
+               Answer_Present (GPU_Status_OK);
+               return;
+            end if;
             if Owed_Us >= Present_Deadline_Us then
                Log ("radeon-gpu: flip STALLED > 1s slot=" & Img (Flip_State.Armed_Slot) &
                     " target_mc=" & Hex (Target_MC) &
@@ -6351,7 +7199,7 @@ procedure Main is
       --  Lightweight HPO FRL5 error-delta watchdog: pure MMIO check every 5 s,
       --  plus 4-byte idle-only SCDC check every 60 s so any silent black flash
       --  immediately reveals OPTC/TB underflow vs RS-FEC/CED cable errors.
-      if Active_Transport = MS.HDMI_FRL then
+      if Active_Transport = MS.HDMI_FRL and then Link_Recovery.Phase = DDC.Link_Lit then
          declare
             Optc_Val  : constant Unsigned_32 :=
               MMIO.Read_Reg (DMU_Base_2, MS.Reg_OPTC0_INPUT_GLOBAL_CNTL);
@@ -6462,7 +7310,7 @@ procedure Main is
                GFX_Win_Max_Us   := 0;
                --  Pure MMIO link health only: never run blocking DDC/I2C SCDC
                --  reads on the hot loop (12 I2C transactions stall ~20 ms).
-               if Active_Transport = MS.HDMI_FRL then
+               if Active_Transport = MS.HDMI_FRL and then Link_Recovery.Phase = DDC.Link_Lit then
                   Log ("radeon-gpu: HPO FRL live" &
                        " f2=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_CONFIG2)), 8) &
                        " mb=" & Hex (Unsigned_64 (MMIO.Read_Reg (DMU_Base_3, DMC.Reg_HDMI_FRL_ENC_METER_STATUS)), 4) &
@@ -6504,6 +7352,24 @@ procedure Main is
             Connector         => OD.HDMI,
             Current_Width     => OD.Extent (Screen_Width),
             Current_Height    => OD.Extent (Screen_Height));
+         for Pin in DDC.HPD_Index loop
+            if Pin /= Active_HPD
+              and then Secondary_Ports (Pin).Connected
+              and then C.Count < OD.Output_Count'Last
+            then
+               C.Count := C.Count + 1;
+               C.Items (C.Count) :=
+                 (Role              => OD.Detected_Only,
+                  Source            => OD.Radeon_Display,
+                  Native_Number     => OD.Native_Output_Number (Pin + 1),
+                  Advertised_Width  => Secondary_Ports (Pin).Best_W,
+                  Advertised_Height => Secondary_Ports (Pin).Best_H,
+                  Width_MM          => Secondary_Ports (Pin).Width_MM,
+                  Height_MM         => Secondary_Ports (Pin).Height_MM,
+                  Connection        => OD.Connected_Not_Lit,
+                  Connector         => Secondary_Ports (Pin).Connector);
+            end if;
+         end loop;
       end if;
       return C;
    end Current_Catalog;
@@ -6511,7 +7377,30 @@ procedure Main is
    ---------------------------------------------------------------------------
    --  3D Render Service (0x0A20..0x0A32 + CuBit.Channels / CuBit.GPU_Queues)
    ---------------------------------------------------------------------------
-   procedure Release_BO_Backing (BO_Idx : RS.BO_Slot) is
+   --  Cross-session zero-copy surface export token counter (mixed via SplitMix64).
+   Export_Token_Seq   : Unsigned_64 := 0;
+
+   procedure Mint_Export_Token (Tok_Lo, Tok_Hi : out Unsigned_64) is
+      function Mix64 (X : Unsigned_64) return Unsigned_64 is
+         Z : Unsigned_64 := X + 16#9E37_79B9_7F4A_7C15#;
+      begin
+         Z := (Z xor Shift_Right (Z, 30)) * 16#BF58_476D_1CE4_E5B9#;
+         Z := (Z xor Shift_Right (Z, 27)) * 16#94D0_49BB_1331_11EB#;
+         return Z xor Shift_Right (Z, 31);
+      end Mix64;
+   begin
+      Export_Token_Seq := Export_Token_Seq + 1;
+      Tok_Lo := Mix64 (Scanout_Secret_Lo xor Now_Us xor Export_Token_Seq);
+      Tok_Hi := Mix64 (Scanout_Secret_Hi xor Shift_Left (Export_Token_Seq, 17) xor Tok_Lo);
+      if Tok_Lo = 0 and then Tok_Hi = 0 then
+         Tok_Lo := 16#5241_4445_4F4E_5346#;
+      end if;
+   end Mint_Export_Token;
+
+   procedure Release_BO_Backing
+     (BO_Idx      : RS.BO_Slot;
+      Free_Sysmem : Boolean := True)
+   is
       Ignore   : Boolean;
       Ignore_O : MO_A.Outcome;
       pragma Unreferenced (Ignore, Ignore_O);
@@ -6523,7 +7412,7 @@ procedure Main is
          Ignore := MO.Close (BO_Mem (BO_Idx));
          BO_Mem (BO_Idx) := MO.No_Memory;
       end if;
-      if BO_Sysmem (BO_Idx) and then BO_Page_Count (BO_Idx) in SP.Alloc_Pages
+      if Free_Sysmem and then BO_Sysmem (BO_Idx) and then BO_Page_Count (BO_Idx) in SP.Alloc_Pages
         and then BO_Start_Page (BO_Idx) <= SP.Total_Pages - BO_Page_Count (BO_Idx)
       then
          SP.Free_Run (Sysmem, BO_Start_Page (BO_Idx), BO_Page_Count (BO_Idx));
@@ -6803,10 +7692,115 @@ procedure Main is
       return False;
    end Start_GFX_Burst_Async;
 
+   procedure Post_GFX_Job_Completion
+     (Job     : In_Flight_GFX_State;
+      Done_OK : Boolean)
+   is
+      Sig_R : Ch.Signal_Result;
+   begin
+      if Job.Post_To_Queue
+        and then not Job.Orphaned
+        and then Job.Item_Count in Burst_Item_Index
+        and then Queue_Links (Job.Slot).Chan.Active
+        and then Queue_Links (Job.Slot).Chan.Own_Base /= 0
+      then
+         declare
+            Link     : Session_Queue_Link renames Queue_Links (Job.Slot);
+            Comp_Out : Unsigned_32 with Import, Volatile,
+              Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completed_At));
+            type Cmp_Array is array (0 .. GQ.Slots - 1) of GQ.Queues.Completion;
+            Cmps     : Cmp_Array with Import, Volatile,
+              Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completions_At));
+         begin
+            if Done_OK then
+               Link.Completed_Val (Job.Ctx) := Job.Items (Job.Item_Count).Signal_Val;
+            else
+               Link.Faulted (Job.Ctx) := True;
+            end if;
+            Write_Queue_Status_Line (Job.Slot, Job.Ctx);
+            for K in 1 .. Job.Item_Count loop
+               declare
+                  Cmp_Idx : constant Natural :=
+                    Natural ((Link.Completed + Unsigned_32 (K - 1)) mod Unsigned_32 (GQ.Slots));
+                  Ans     : GQ.Answer := (others => <>);
+               begin
+                  Ans.Context := Unsigned_32 (Job.Ctx);
+                  Ans.Value   := Job.Items (K).Signal_Val;
+                  if Done_OK then
+                     Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Completed);
+                  else
+                     Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Device_Lost);
+                     Ans.Detail := GQ.Fault_Reason'Enum_Rep (GQ.Hang);
+                  end if;
+                  Cmps (Cmp_Idx) := (Tag => Job.Items (K).Sub_Tag, Answer => Ans);
+               end;
+            end loop;
+            MMIO.Write_Fence;
+            Link.Completed := Link.Completed + Unsigned_32 (Job.Item_Count);
+            Comp_Out       := Link.Completed;
+            if Wake_Owed and then Wake_Session = Job.Slot then
+               if Link.Faulted (Wake_Context)
+                 or else Link.Completed_Val (Wake_Context) >= Wake_Target
+               then
+                  Answer_Held_Wake (GQ.Woken);
+               end if;
+            end if;
+            Ch.Signal (Link.Chan, Sync => False, Result => Sig_R);
+            if Sig_R = Ch.Ended then
+               Cleanup_Session_Runtime (Job.Slot);
+            end if;
+         end;
+      end if;
+   end Post_GFX_Job_Completion;
+
+   procedure Recover_GFX_Hang (Reason : String) is
+      Action          : PM4.Recovery_Action := PM4.Recovery_None;
+      Preserved_Fence : constant Unsigned_64 :=
+        Unsigned_64'Max (GFX_Ring.Submitted_Fence, GFX_Ring.Completed_Fence);
+      FC              : Unsigned_32;
+   begin
+      --  Drain any remaining queued GFX jobs cleanly before resetting the CP
+      --  so no VMID stays pinned and waiting clients receive Device_Lost/Hang.
+      while GFX_Flight_Count > 0 loop
+         declare
+            Job : constant In_Flight_GFX_State := GFX_Flights (GFX_Flight_Head);
+         begin
+            GFX_Flights (GFX_Flight_Head).Active := False;
+            GFX_Flight_Head  := (GFX_Flight_Head + 1) mod Max_GFX_In_Flight;
+            GFX_Flight_Count := GFX_Flight_Count - 1;
+            VM.Complete_Job (VMID_Pool, Job.VMID);
+            Post_GFX_Job_Completion (Job, Done_OK => False);
+         end;
+      end loop;
+
+      --  Clear any latched GCVM L2 page-fault status before soft-reset.
+      FC := MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GCVM_L2_FAULT_CNTL);
+      MMIO.Write_Reg (GC_Base_0, PM4.GC_Reg_GCVM_L2_FAULT_CNTL, FC or PM4.GCVM_L2_Fault_Clear_Bit);
+
+      GFX_Online := False;
+      PM4.Note_Engine_Hang (GFX_Recovery, Now_Ms, Action);
+      if Action = PM4.Recovery_Soft_Reset_Engine and then VRAM_Mapped and then Doorbell_Mapped then
+         Log ("radeon-gpu: GFX hang (" & Reason & ") - attempting bounded soft-reset #" &
+              Img64 (GFX_Recovery.Total_Resets), CuBit.Log_Records.Warning);
+         Bringup_GFX_Engine (Preserved_Fence => Preserved_Fence, Soft_Reset => True);
+         PM4.Record_Reset_Outcome (GFX_Recovery, GFX_Online);
+         if GFX_Online then
+            Log ("radeon-gpu: GFX soft-reset recovery SUCCEEDED (fence=" &
+                 Img64 (GFX_Ring.Completed_Fence) & ")");
+         else
+            Log ("radeon-gpu: GFX soft-reset FAILED; degrading 3D GFX offline (display/SDMA preserved)",
+                 CuBit.Log_Records.Warning);
+         end if;
+      else
+         Log ("radeon-gpu: GFX reset budget exhausted (" & Reason &
+              "); degrading 3D GFX offline (display/SDMA preserved)", CuBit.Log_Records.Warning);
+      end if;
+   end Recover_GFX_Hang;
+
    procedure Service_In_Flight_GFX is
-      Obs_Fence : Unsigned_64;
-      Now       : Unsigned_64;
-      Sig_R     : Ch.Signal_Result;
+      Obs_Fence         : Unsigned_64;
+      Now               : Unsigned_64;
+      Need_GFX_Recovery : Boolean := False;
    begin
       if GFX_Flight_Count = 0 then
          return;
@@ -6818,17 +7812,18 @@ procedure Main is
 
       while GFX_Flight_Count > 0 loop
          declare
-            Job       : constant In_Flight_GFX_State := GFX_Flights (GFX_Flight_Head);
-            Done_OK   : Boolean := False;
-            Timed_Out : Boolean := False;
+            Job              : constant In_Flight_GFX_State := GFX_Flights (GFX_Flight_Head);
+            Done_OK          : Boolean := False;
+            Watchdog_Tripped : Boolean := False;
          begin
             if Obs_Fence >= Job.Fence_Val then
                PM4.Observe_Progress (GFX_Ring, Obs_Fence, Job.Doorbell_W, Now);
                Done_OK := True;
-            elsif Now_Ms >= Job.Deadline_Ms then
-               Timed_Out := True;
             else
-               exit;
+               PM4.Check_Watchdog (GFX_Ring, Now, Watchdog_Tripped);
+               if not Watchdog_Tripped and then Now_Ms < Job.Deadline_Ms then
+                  exit;
+               end if;
             end if;
 
             GFX_Flights (GFX_Flight_Head).Active := False;
@@ -6852,6 +7847,7 @@ procedure Main is
                        " ibs=" & Img (Job.Item_Count) &
                        " va=" & Hex (Job.Items (1).GPU_VA) &
                        " bytes=" & Img64 (Job.Items (1).Batch_Bytes) &
+                       " wd=" & Boolean'Image (Watchdog_Tripped) &
                        " hqd_rptr=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_GFX_HQD_RPTR)), 8) &
                        " cp_stat=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_CP_STAT)), 8) &
                        " grbm=" & Hex (Unsigned_64 (MMIO.Read_Reg (GC_Base_0, PM4.GC_Reg_GRBM_STATUS)), 8) &
@@ -6859,6 +7855,9 @@ procedure Main is
                        " fault_va=" & Hex (F_Addr),
                        CuBit.Log_Records.Warning);
                end;
+               Post_GFX_Job_Completion (Job, Done_OK => False);
+               Need_GFX_Recovery := True;
+               exit;
             else
                MMIO.Read_Fence;
                declare
@@ -6931,64 +7930,14 @@ procedure Main is
                      end if;
                   end;
                end if;
+               Post_GFX_Job_Completion (Job, Done_OK => True);
             end if;
-
-            if Job.Post_To_Queue
-              and then not Job.Orphaned
-              and then Job.Item_Count in Burst_Item_Index
-              and then Queue_Links (Job.Slot).Chan.Active
-              and then Queue_Links (Job.Slot).Chan.Own_Base /= 0
-            then
-               declare
-                  Link     : Session_Queue_Link renames Queue_Links (Job.Slot);
-                  Comp_Out : Unsigned_32 with Import, Volatile,
-                    Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completed_At));
-                  type Cmp_Array is array (0 .. GQ.Slots - 1) of GQ.Queues.Completion;
-                  Cmps     : Cmp_Array with Import, Volatile,
-                    Address => To_Address (Integer_Address (Link.Chan.Own_Base + GQ.Server_Completions_At));
-               begin
-                  if Done_OK then
-                     Link.Completed_Val (Job.Ctx) := Job.Items (Job.Item_Count).Signal_Val;
-                  else
-                     Link.Faulted (Job.Ctx) := True;
-                  end if;
-                  Write_Queue_Status_Line (Job.Slot, Job.Ctx);
-                  for K in 1 .. Job.Item_Count loop
-                     declare
-                        Cmp_Idx : constant Natural :=
-                          Natural ((Link.Completed + Unsigned_32 (K - 1)) mod Unsigned_32 (GQ.Slots));
-                        Ans     : GQ.Answer := (others => <>);
-                     begin
-                        Ans.Context := Unsigned_32 (Job.Ctx);
-                        Ans.Value   := Job.Items (K).Signal_Val;
-                        if Done_OK then
-                           Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Completed);
-                        else
-                           Ans.Status := GQ.Completion_Status'Enum_Rep (GQ.Device_Lost);
-                           Ans.Detail := GQ.Fault_Reason'Enum_Rep (GQ.Hang);
-                        end if;
-                        Cmps (Cmp_Idx) := (Tag => Job.Items (K).Sub_Tag, Answer => Ans);
-                     end;
-                  end loop;
-                  MMIO.Write_Fence;
-                  Link.Completed := Link.Completed + Unsigned_32 (Job.Item_Count);
-                  Comp_Out       := Link.Completed;
-                  if Wake_Owed and then Wake_Session = Job.Slot then
-                     if Link.Faulted (Wake_Context)
-                       or else Link.Completed_Val (Wake_Context) >= Wake_Target
-                     then
-                        Answer_Held_Wake (GQ.Woken);
-                     end if;
-                  end if;
-                  Ch.Signal (Link.Chan, Sync => False, Result => Sig_R);
-                  if Sig_R = Ch.Ended then
-                     Cleanup_Session_Runtime (Job.Slot);
-                  end if;
-               end;
-            end if;
-            pragma Unreferenced (Timed_Out);
          end;
       end loop;
+
+      if Need_GFX_Recovery then
+         Recover_GFX_Hang ("GFX IB timeout / watchdog");
+      end if;
    end Service_In_Flight_GFX;
 
    function Execute_GFX_Batch_Sync
@@ -7525,6 +8474,7 @@ procedure Main is
                elsif Op = 1 and then Val in 1 .. Unsigned_64 (Unsigned_32'Last) then
                   declare
                      Closing_Scanout : Natural := 0;
+                     Reclaim         : RS.Reclaim_Info;
                   begin
                      for B in RS.BO_Slot loop
                         if Render_Svc.BOs (B).In_Use
@@ -7535,9 +8485,21 @@ procedure Main is
                            exit;
                         end if;
                      end loop;
-                     RS.Close_BO (Render_Svc, Tag, Unsigned_32 (Val), Slot_Idx, Status);
+                     RS.Close_BO_Refcounted
+                       (Render_Svc, Tag, Unsigned_32 (Val), Slot_Idx, Reclaim, Status);
                      if Status = RS.Status_OK and then Slot_Idx in RS.BO_Slot then
-                        Release_BO_Backing (Slot_Idx);
+                        Release_BO_Backing (Slot_Idx, Free_Sysmem => Reclaim.Free_Backing);
+                        if Reclaim.Free_Backing
+                          and then Reclaim.Free_Sysmem_Pages in SP.Alloc_Pages
+                          and then Reclaim.Free_Sysmem_Start <= SP.Total_Pages - Reclaim.Free_Sysmem_Pages
+                          and then not BO_Sysmem (Slot_Idx)
+                        then
+                           --  Reclaim sysmem pages pinned by an earlier exporter after last importer closed.
+                           SP.Free_Run
+                             (Sysmem,
+                              SP.Page_Index (Reclaim.Free_Sysmem_Start),
+                              SP.Alloc_Pages (Reclaim.Free_Sysmem_Pages));
+                        end if;
                         if Closing_Scanout in 1 .. 3 then
                            Scanout_ZC_Bound (FQ.Buffer_Index (Closing_Scanout - 1)) := False;
                            Scanout_ZC_Tiled (FQ.Buffer_Index (Closing_Scanout - 1)) := False;
@@ -7648,6 +8610,156 @@ procedure Main is
                 (if Status = RS.Status_OK then Unsigned_64 (Handle) else 0),
                 (if Status = RS.Status_OK and then BO_Idx in RS.BO_Slot
                  then Render_Svc.BOs (BO_Idx).Bytes else 0)]);
+         end;
+         return True;
+      elsif Label = RS.Op_Export_Surface then
+         --  Word 0: Ver=1 (low 32) | BO_Handle (high 32)
+         --  Word 1: Width (15:0) | Height (31:16) | Pitch_Bytes (63:32)
+         --  Word 2: Format_Code (15:0) | Tiling (23:16)
+         --  Word 3: Reserved (0)
+         declare
+            Ver       : constant Unsigned_64 := Req_W (0) and 16#FFFF_FFFF#;
+            BO_H      : constant Unsigned_32 := Unsigned_32 (Shift_Right (Req_W (0), 32));
+            Width     : constant Unsigned_16 := Unsigned_16 (Req_W (1) and 16#FFFF#);
+            Height    : constant Unsigned_16 := Unsigned_16 (Shift_Right (Req_W (1), 16) and 16#FFFF#);
+            Pitch     : constant Unsigned_32 := Unsigned_32 (Shift_Right (Req_W (1), 32));
+            Fmt       : constant Unsigned_16 := Unsigned_16 (Req_W (2) and 16#FFFF#);
+            Tiling    : constant Unsigned_8  := Unsigned_8 (Shift_Right (Req_W (2), 16) and 16#FF#);
+            Tok_Lo    : Unsigned_64 := 0;
+            Tok_Hi    : Unsigned_64 := 0;
+            Sys_Start : Natural := 0;
+            Sys_Pages : Natural := 0;
+            Exp_Slot  : Natural := 0;
+            Exp_ID    : Unsigned_32 := 0;
+            Status    : Unsigned_64 := RS.Status_Bad_Request;
+         begin
+            if Request.tag.length = 4 and then Ver = 1 and then Req_W (3) = 0 then
+               for B in RS.BO_Slot loop
+                  if Render_Svc.BOs (B).In_Use
+                    and then Render_Svc.BOs (B).Owner_Tag = Tag
+                    and then Render_Svc.BOs (B).Handle = BO_H
+                  then
+                     if BO_Sysmem (B) then
+                        Sys_Start := Natural (BO_Start_Page (B));
+                        Sys_Pages := BO_Page_Count (B);
+                     end if;
+                     exit;
+                  end if;
+               end loop;
+               Mint_Export_Token (Tok_Lo, Tok_Hi);
+               RS.Export_Surface
+                 (S            => Render_Svc,
+                  Session_Tag  => Tag,
+                  BO_Handle    => BO_H,
+                  Width        => Width,
+                  Height       => Height,
+                  Pitch_Bytes  => Pitch,
+                  Format_Code  => Fmt,
+                  Tiling       => Tiling,
+                  Signal_Fence => GFX_Ring.Submitted_Fence,
+                  Token_Lo     => Tok_Lo,
+                  Token_Hi     => Tok_Hi,
+                  Sysmem_Start => Sys_Start,
+                  Sysmem_Pages => Sys_Pages,
+                  Exp_Slot     => Exp_Slot,
+                  Export_ID    => Exp_ID,
+                  Status       => Status);
+               if Status = RS.Status_OK and then Exp_Slot in RS.Export_Slot then
+                  Tok_Lo := Render_Svc.Exports (Exp_Slot).Token_Lo;
+                  Tok_Hi := Render_Svc.Exports (Exp_Slot).Token_Hi;
+               else
+                  Tok_Lo := 0;
+                  Tok_Hi := 0;
+               end if;
+            end if;
+            --  Reply: W0 = Status | (Export_ID << 32), W1 = 1, W2 = Token_Lo, W3 = Token_Hi.
+            Reply_4Words
+              (Sender, Label,
+               [Status or (if Status = RS.Status_OK
+                           then Shift_Left (Unsigned_64 (Exp_ID), 32) else 0),
+                1, Tok_Lo, Tok_Hi]);
+         end;
+         return True;
+      elsif Label = RS.Op_Import_Surface then
+         --  Word 0: Ver=1 (low 32) | Export_ID (high 32)
+         --  Word 1: Token_Lo
+         --  Word 2: Token_Hi
+         --  Word 3: Reserved (0)
+         declare
+            Ver      : constant Unsigned_64 := Req_W (0) and 16#FFFF_FFFF#;
+            Exp_ID   : constant Unsigned_32 := Unsigned_32 (Shift_Right (Req_W (0), 32));
+            Tok_Lo   : constant Unsigned_64 := Req_W (1);
+            Tok_Hi   : constant Unsigned_64 := Req_W (2);
+            BO_Idx   : Natural := 0;
+            Exp_Slot : Natural := 0;
+            Handle   : Unsigned_32 := 0;
+            Bytes    : Unsigned_64 := 0;
+            Meta     : Unsigned_64 := 0;
+            Status   : Unsigned_64 := RS.Status_Bad_Request;
+         begin
+            if Request.tag.length = 4 and then Ver = 1 and then Req_W (3) = 0 then
+               RS.Import_Surface
+                 (S           => Render_Svc,
+                  Session_Tag => Tag,
+                  Export_ID   => Exp_ID,
+                  Token_Lo    => Tok_Lo,
+                  Token_Hi    => Tok_Hi,
+                  BO_Idx      => BO_Idx,
+                  Exp_Slot    => Exp_Slot,
+                  Handle      => Handle,
+                  Bytes       => Bytes,
+                  Status      => Status);
+               if Status = RS.Status_OK
+                 and then BO_Idx in RS.BO_Slot
+                 and then Exp_Slot in RS.Export_Slot
+               then
+                  declare
+                     E : RS.Export_Record renames Render_Svc.Exports (Exp_Slot);
+                  begin
+                     BO_Mem (BO_Idx)           := MO.No_Memory;
+                     BO_VRAM_Dirty (BO_Idx)    := False;
+                     BO_GPU_Written (BO_Idx)   := False;
+                     BO_DCC_Split_Off (BO_Idx) := 0;
+                     BO_DCC_VRAM_Off (BO_Idx)  := 0;
+                     if not E.VRAM_Backed and then E.Sysmem_Pages in SP.Alloc_Pages
+                       and then E.Sysmem_Start <= SP.Total_Pages - E.Sysmem_Pages
+                     then
+                        BO_Sysmem (BO_Idx)     := True;
+                        BO_Start_Page (BO_Idx) := SP.Page_Index (E.Sysmem_Start);
+                        BO_Page_Count (BO_Idx) := E.Sysmem_Pages;
+                        BO_VA (BO_Idx)         := SP.Page_Virtual (SP.Page_Index (E.Sysmem_Start));
+                     else
+                        BO_Sysmem (BO_Idx)     := False;
+                        BO_Start_Page (BO_Idx) := 0;
+                        BO_Page_Count (BO_Idx) := 0;
+                        BO_VA (BO_Idx)         := 0;
+                     end if;
+                     Meta := RS.Pack_Surface_Meta (E.Format_Code, E.Tiling);
+                  end;
+               end if;
+            end if;
+            --  Reply: W0 = Status | (Handle << 32), W1 = 1, W2 = Bytes, W3 = Meta.
+            Reply_4Words
+              (Sender, Label,
+               [Status or (if Status = RS.Status_OK
+                           then Shift_Left (Unsigned_64 (Handle), 32) else 0),
+                1,
+                (if Status = RS.Status_OK then Bytes else 0),
+                (if Status = RS.Status_OK then Meta else 0)]);
+         end;
+         return True;
+      elsif Label = RS.Op_Release_Export then
+         declare
+            Ver    : constant Unsigned_64 := Req_W (0) and 16#FFFF_FFFF#;
+            Exp_ID : constant Unsigned_32 := Unsigned_32 (Shift_Right (Req_W (0), 32));
+            Status : Unsigned_64 := RS.Status_Bad_Request;
+         begin
+            if Request.tag.length = 4 and then Ver = 1
+              and then Req_W (1) = 0 and then Req_W (2) = 0 and then Req_W (3) = 0
+            then
+               RS.Release_Export (Render_Svc, Tag, Exp_ID, Status);
+            end if;
+            Reply_4Words (Sender, Label, [Status, 1, 0, 0]);
          end;
          return True;
       elsif Label = RS.Op_Buffer_Map then
@@ -8283,10 +9395,124 @@ procedure Main is
             Resp   : DP.Wire_Message;
          begin
             if Wanted.Valid then
-               Try_Set_Mode (Wanted.Value, Status);
+               declare
+                  Force_Recover : constant Boolean :=
+                    (Link_Recovery.Phase /= DDC.Link_Lit or else Link_Recovery.DPMS_Blanked)
+                    and then HPD_States (Active_HPD).Connected;
+                  Ignored_Ex    : Boolean;
+               begin
+                  Try_Set_Mode (Wanted.Value, Status, Force_Retrain => Force_Recover);
+                  if Status = DP.Success and then Force_Recover then
+                     if Link_Recovery.DPMS_Blanked then
+                        DDC.Exit_DPMS_Off (Link_Recovery, True, Now_Ms);
+                     end if;
+                     DDC.Record_Lightup_Result (Link_Recovery, True, Now_Ms, Ignored_Ex);
+                     Bump_Catalog_And_Notify;
+                  end if;
+               end;
             end if;
             Resp := OM.Encode_Result
               (OD.GPU_Backend, (Status, (OD.Extent (Screen_Width), OD.Extent (Screen_Height))));
+            Ignored := HIPC.Answer_Current (Sender, CuBit.Desktop_Messages.From_Wire (Resp));
+         end;
+         return;
+      elsif Label = OM.Code (OD.GPU_Backend, OM.Set_Power) then
+         declare
+            use type OM.Power_Action, DSP.Output_Number;
+            Routed : constant DP.Wire_Message := CuBit.Desktop_Messages.To_Wire (Request);
+            Out_Id : constant DSP.Output_Number :=
+              (if DSP.Valid_Output (Routed) then DSP.Output_Of (Routed) else 0);
+            Wire   : constant DP.Wire_Message := DSP.Without_Output (Routed);
+            Wanted : constant OM.Power_Request_Decoding :=
+              OM.Decode_Set_Power (OD.GPU_Backend, Wire);
+            Res    : OM.Power_Result :=
+              (Status     => DP.Invalid_Request,
+               Connection => OD.Disconnected,
+               Current    => (OD.Extent (Screen_Width), OD.Extent (Screen_Height)));
+            Resp   : DP.Wire_Message;
+         begin
+            if Out_Id /= 0 then
+               Res.Status := DP.Unsupported;
+            elsif not Pipe_Found then
+               Res.Status := DP.Bad_State;
+            elsif Wanted.Valid then
+               declare
+                  Conn         : constant Boolean :=
+                    DDC.HPD_Connected (MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Active_HPD)));
+                  Now          : constant Unsigned_64 := Now_Ms;
+                  Was_DPMS_Off : constant Boolean := Link_Recovery.DPMS_Blanked;
+                  Mode_Status  : DP.Status_Code := DP.Bad_State;
+                  Ignored_Ex   : Boolean;
+               begin
+                  case Wanted.Value.Action is
+                     when OM.Power_Off =>
+                        if not Was_DPMS_Off then
+                           Blank_Active_HDMI_TX;
+                        end if;
+                        FreeSync_Active := False;
+                        DDC.Enter_DPMS_Off (Link_Recovery);
+                        Log ("radeon-gpu: DPMS Power_Off on HPD" & Img (Active_HPD) &
+                             " (TX disabled; OTG" & Img (Active_Pipe) & " alive)");
+                        Bump_Catalog_And_Notify;
+                        Res.Status     := DP.Success;
+                        Res.Connection := (if Conn then OD.Connected_Not_Lit else OD.Disconnected);
+                     when OM.Power_On | OM.Power_Retrain =>
+                        if Was_DPMS_Off then
+                           DDC.Exit_DPMS_Off (Link_Recovery, Conn, Now);
+                        end if;
+                        if not Conn then
+                           Log ("radeon-gpu: Set_Power wake deferred (HPD" & Img (Active_HPD) &
+                                " disconnected; armed for auto light-up)");
+                           Res.Status     := DP.Bad_State;
+                           Res.Connection := OD.Disconnected;
+                        elsif Wanted.Value.Action = OM.Power_On
+                          and then not Wanted.Value.With_Mode
+                          and then not Was_DPMS_Off
+                          and then Link_Recovery.Phase = DDC.Link_Lit
+                        then
+                           Res.Status     := DP.Success;
+                           Res.Connection := OD.Lit;
+                        elsif Wanted.Value.With_Mode then
+                           if not EDID_Valid or else Was_DPMS_Off then
+                              Refresh_EDID_Catalog (Allow_Retry_Wait => False);
+                           end if;
+                           Try_Set_Mode (Wanted.Value.Target, Mode_Status, Force_Retrain => True);
+                           if Mode_Status = DP.Success then
+                              DDC.Record_Lightup_Result (Link_Recovery, True, Now, Ignored_Ex);
+                              Bump_Catalog_And_Notify;
+                              Res.Status     := DP.Success;
+                              Res.Connection := OD.Lit;
+                           else
+                              --  Keep background retry loop armed so slow-waking
+                              --  KVM switches or monitors recover automatically.
+                              DDC.Schedule_Lightup (Link_Recovery, Now);
+                              DDC.Record_Lightup_Result (Link_Recovery, False, Now, Ignored_Ex);
+                              Res.Status     := Mode_Status;
+                              Res.Connection := OD.Connected_Not_Lit;
+                           end if;
+                        else
+                           DDC.Schedule_Lightup (Link_Recovery, Now);
+                           Attempt_Reconnect_Lightup (Now);
+                           if Link_Recovery.Phase = DDC.Link_Lit then
+                              Res.Status     := DP.Success;
+                              Res.Connection := OD.Lit;
+                           else
+                              Res.Status     := DP.Bad_State;
+                              Res.Connection := OD.Connected_Not_Lit;
+                           end if;
+                        end if;
+                     when OM.Power_Mirror | OM.Power_Extend =>
+                        --  Single active output on radeon-gpu today; multi-pipe
+                        --  mirror/extend topology switching is reserved for secondary outputs.
+                        Res.Status     := DP.Unsupported;
+                        Res.Connection := (if Link_Recovery.Phase = DDC.Link_Lit then OD.Lit
+                                           elsif Conn then OD.Connected_Not_Lit
+                                           else OD.Disconnected);
+                  end case;
+                  Res.Current := (OD.Extent (Screen_Width), OD.Extent (Screen_Height));
+               end;
+            end if;
+            Resp := OM.Encode_Power_Result (OD.GPU_Backend, Res);
             Ignored := HIPC.Answer_Current (Sender, CuBit.Desktop_Messages.From_Wire (Resp));
          end;
          return;

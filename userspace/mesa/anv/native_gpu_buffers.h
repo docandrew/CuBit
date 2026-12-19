@@ -82,3 +82,14 @@ uint32_t cubit_intel_map_presentation(cubit_endpoint endpoint, uint32_t handle,
  * 0 success; 1 denied; 2 bad request; 3 unavailable; 4 invalid transport/reply. */
 uint32_t cubit_intel_import_scanout(cubit_endpoint endpoint, uint32_t slot,
    uint64_t secret_lo, uint64_t secret_hi, uint32_t *handle, uint64_t *bytes);
+/* Cross-session zero-copy Vulkan client surface sharing (0x0A34..0x0A36).
+ * Export mints a 128-bit capability token; Import creates a read-only GPUVM
+ * alias BO in the compositor session referencing the same physical pages. */
+uint32_t cubit_radeon_export_surface(cubit_endpoint endpoint, uint32_t handle,
+   uint16_t width, uint16_t height, uint32_t pitch_bytes,
+   uint16_t format_code, uint8_t tiling, uint32_t *export_id,
+   uint64_t *token_lo, uint64_t *token_hi);
+uint32_t cubit_radeon_import_surface(cubit_endpoint endpoint, uint32_t export_id,
+   uint64_t token_lo, uint64_t token_hi, uint32_t *handle,
+   uint64_t *bytes, uint64_t *meta);
+uint32_t cubit_radeon_release_export(cubit_endpoint endpoint, uint32_t export_id);

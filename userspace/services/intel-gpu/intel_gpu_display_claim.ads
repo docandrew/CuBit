@@ -15,6 +15,11 @@ package Intel_GPU_Display_Claim with SPARK_Mode is
         Caller = Designated and Badge_Valid and Device_Valid)) and
      (not Allowed or Owner (Object) = Caller) and
      (Allowed or Owner (Object) = Owner (Object)'Old);
+   --  Trusted supervisor hot-swap boundary only: called by devmgr after the
+   --  previous intel-gpu.drv incarnation has quiesced and exited so the
+   --  successor can claim display ownership cleanly.
+   procedure Reset (Object : out Claim)
+   with Post => Owner (Object) = 0;
 private
    type Claim is limited record
       Holder : Unsigned_64 := 0;

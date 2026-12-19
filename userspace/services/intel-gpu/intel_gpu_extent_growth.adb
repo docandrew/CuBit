@@ -1,4 +1,5 @@
 with Intel_GPU_Record_Growth;
+with Intel_GPU_Record_Growth.Releasing;
 package body Intel_GPU_Extent_Growth is
    function Capacity return Positive is (Allocator.Extent_Capacity (Pool));
    procedure Publish (Base, Bytes : Unsigned_64; Accepted : out Boolean) is
@@ -39,4 +40,11 @@ package body Intel_GPU_Extent_Growth is
       end if;
       Allocator.Step_Buffer (Pool, Arena_ID, Index, Pages, Generation, Buffer, Success, Pending);
    end Step;
+   procedure Reset (Released : out Boolean) is
+      package Rel is new Growth.Releasing (Release_Arena);
+   begin
+      Rel.Release (Controller, Released);
+      Configured := False;
+      Failed := False;
+   end Reset;
 end Intel_GPU_Extent_Growth;

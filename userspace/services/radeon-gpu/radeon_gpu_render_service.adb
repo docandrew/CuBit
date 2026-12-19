@@ -37,12 +37,16 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
       for I in Map_Slot loop
          S.Maps (I) := (others => <>);
       end loop;
+      for I in Export_Slot loop
+         S.Exports (I) := (others => <>);
+      end loop;
       for I in VRAM_Chunk_Index loop
          S.VRAM_Used (I) := False;
       end loop;
       S.Next_Tag        := Tag_Base + 1;
       S.Next_BO_Handle  := 1;
       S.Next_Map_Token  := 1;
+      S.Next_Export_ID  := 1;
       S.Total_Charged   := 0;
       S.BO_Count        := 0;
       S.Active_Sessions := 0;
@@ -148,20 +152,50 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
       end loop;
       for I in BO_Slot loop
          if S.BOs (I).In_Use and then S.BOs (I).Owner_Tag = Tag then
-            if S.BOs (I).VRAM_Allocated and then S.BOs (I).Scanout_Slot = 0 then
-               Free_VRAM_Range (S, S.BOs (I).VRAM_First, S.BOs (I).VRAM_Chunks);
-            end if;
-            if S.BOs (I).Scanout_Slot = 0 then
-               if S.Total_Charged >= S.BOs (I).Bytes then
-                  S.Total_Charged := S.Total_Charged - S.BOs (I).Bytes;
-               else
-                  S.Total_Charged := 0;
+            declare
+               Exp_S : constant Natural := S.BOs (I).Exported_Slot;
+               Imp_S : constant Natural := S.BOs (I).Imported_Slot;
+               Keep_VRAM : Boolean := False;
+            begin
+               if Exp_S in Export_Slot and then S.Exports (Exp_S).In_Use then
+                  S.Exports (Exp_S).Exporter_Alive := False;
+                  if S.Exports (Exp_S).Active_Imports > 0 then
+                     Keep_VRAM := True;
+                  else
+                     S.Exports (Exp_S) := (others => <>);
+                  end if;
+               elsif Imp_S in Export_Slot and then S.Exports (Imp_S).In_Use then
+                  if S.Exports (Imp_S).Active_Imports > 0 then
+                     S.Exports (Imp_S).Active_Imports := S.Exports (Imp_S).Active_Imports - 1;
+                  end if;
+                  if not S.Exports (Imp_S).Exporter_Alive
+                    and then S.Exports (Imp_S).Active_Imports = 0
+                  then
+                     if S.Exports (Imp_S).VRAM_Backed then
+                        Free_VRAM_Range
+                          (S, S.Exports (Imp_S).VRAM_First, S.Exports (Imp_S).VRAM_Chunks);
+                     end if;
+                     S.Exports (Imp_S) := (others => <>);
+                  end if;
+                  Keep_VRAM := True;
                end if;
-            end if;
-            if S.BO_Count > 0 then
-               S.BO_Count := S.BO_Count - 1;
-            end if;
-            S.BOs (I) := (others => <>);
+               if not Keep_VRAM and then S.BOs (I).VRAM_Allocated
+                 and then S.BOs (I).Scanout_Slot = 0
+               then
+                  Free_VRAM_Range (S, S.BOs (I).VRAM_First, S.BOs (I).VRAM_Chunks);
+               end if;
+               if S.BOs (I).Scanout_Slot = 0 and then Imp_S = 0 then
+                  if S.Total_Charged >= S.BOs (I).Bytes then
+                     S.Total_Charged := S.Total_Charged - S.BOs (I).Bytes;
+                  else
+                     S.Total_Charged := 0;
+                  end if;
+               end if;
+               if S.BO_Count > 0 then
+                  S.BO_Count := S.BO_Count - 1;
+               end if;
+               S.BOs (I) := (others => <>);
+            end;
          end if;
       end loop;
    end Purge_Session_Resources;
@@ -489,6 +523,8 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
             then FQ.BO_Heap_VRAM_Offset + Unsigned_64 (VRAM_First) * VRAM_Chunk_Bytes
             else 0),
          Scanout_Slot   => 0,
+         Exported_Slot  => 0,
+         Imported_Slot  => 0,
          Map_Count      => 0);
       S.Sessions (Sess).Charged_Bytes := S.Sessions (Sess).Charged_Bytes + Bytes;
       S.Total_Charged                 := S.Total_Charged + Bytes;
@@ -560,22 +596,26 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
          VRAM_Chunks    => 0,
          VRAM_Offset    => FQ.Slot_VRAM_Offset (Scanout_Index),
          Scanout_Slot   => Natural (Scanout_Index) + 1,
+         Exported_Slot  => 0,
+         Imported_Slot  => 0,
          Map_Count      => 0);
       S.BO_Count := S.BO_Count + 1;
       Slot_Idx   := Free;
       Status     := Status_OK;
    end Create_Scanout_BO;
 
-   procedure Close_BO
+   procedure Close_BO_Refcounted
      (S           : in out Service_State;
       Session_Tag : Unsigned_64;
       Handle      : Unsigned_32;
       Slot_Idx    : out Natural;
+      Reclaim     : out Reclaim_Info;
       Status      : out Unsigned_64)
    is
       Sess : constant Natural := Find_Active_Session (S, Session_Tag);
    begin
       Slot_Idx := 0;
+      Reclaim  := (others => <>);
       if Sess = 0 then
          Status := Status_Denied;
          return;
@@ -606,21 +646,65 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
                   end if;
                end if;
             end loop;
-            if S.BOs (I).VRAM_Allocated and then S.BOs (I).Scanout_Slot = 0 then
-               Free_VRAM_Range (S, S.BOs (I).VRAM_First, S.BOs (I).VRAM_Chunks);
-            end if;
-            if S.BOs (I).Scanout_Slot = 0 then
-               if S.Sessions (Sess).Charged_Bytes >= S.BOs (I).Bytes then
-                  S.Sessions (Sess).Charged_Bytes := S.Sessions (Sess).Charged_Bytes - S.BOs (I).Bytes;
+
+            declare
+               Exp_S : constant Natural := S.BOs (I).Exported_Slot;
+               Imp_S : constant Natural := S.BOs (I).Imported_Slot;
+            begin
+               if Exp_S in Export_Slot and then S.Exports (Exp_S).In_Use then
+                  S.Exports (Exp_S).Exporter_Alive := False;
+                  if S.Exports (Exp_S).Active_Imports = 0 then
+                     if S.BOs (I).VRAM_Allocated and then S.BOs (I).Scanout_Slot = 0 then
+                        Free_VRAM_Range (S, S.BOs (I).VRAM_First, S.BOs (I).VRAM_Chunks);
+                     end if;
+                     Reclaim :=
+                       (Free_Backing      => S.BOs (I).Scanout_Slot = 0,
+                        Free_Sysmem_Start => S.Exports (Exp_S).Sysmem_Start,
+                        Free_Sysmem_Pages => S.Exports (Exp_S).Sysmem_Pages);
+                     S.Exports (Exp_S) := (others => <>);
+                  else
+                     --  Importers still hold active references; defer backing free.
+                     Reclaim.Free_Backing := False;
+                  end if;
+               elsif Imp_S in Export_Slot and then S.Exports (Imp_S).In_Use then
+                  if S.Exports (Imp_S).Active_Imports > 0 then
+                     S.Exports (Imp_S).Active_Imports := S.Exports (Imp_S).Active_Imports - 1;
+                  end if;
+                  if not S.Exports (Imp_S).Exporter_Alive
+                    and then S.Exports (Imp_S).Active_Imports = 0
+                  then
+                     if S.Exports (Imp_S).VRAM_Backed then
+                        Free_VRAM_Range
+                          (S, S.Exports (Imp_S).VRAM_First, S.Exports (Imp_S).VRAM_Chunks);
+                     end if;
+                     Reclaim :=
+                       (Free_Backing      => True,
+                        Free_Sysmem_Start => S.Exports (Imp_S).Sysmem_Start,
+                        Free_Sysmem_Pages => S.Exports (Imp_S).Sysmem_Pages);
+                     S.Exports (Imp_S) := (others => <>);
+                  else
+                     Reclaim.Free_Backing := False;
+                  end if;
                else
-                  S.Sessions (Sess).Charged_Bytes := 0;
+                  if S.BOs (I).VRAM_Allocated and then S.BOs (I).Scanout_Slot = 0 then
+                     Free_VRAM_Range (S, S.BOs (I).VRAM_First, S.BOs (I).VRAM_Chunks);
+                  end if;
+                  Reclaim.Free_Backing := S.BOs (I).Scanout_Slot = 0;
                end if;
-               if S.Total_Charged >= S.BOs (I).Bytes then
-                  S.Total_Charged := S.Total_Charged - S.BOs (I).Bytes;
-               else
-                  S.Total_Charged := 0;
+
+               if S.BOs (I).Scanout_Slot = 0 and then Imp_S = 0 then
+                  if S.Sessions (Sess).Charged_Bytes >= S.BOs (I).Bytes then
+                     S.Sessions (Sess).Charged_Bytes := S.Sessions (Sess).Charged_Bytes - S.BOs (I).Bytes;
+                  else
+                     S.Sessions (Sess).Charged_Bytes := 0;
+                  end if;
+                  if S.Total_Charged >= S.BOs (I).Bytes then
+                     S.Total_Charged := S.Total_Charged - S.BOs (I).Bytes;
+                  else
+                     S.Total_Charged := 0;
+                  end if;
                end if;
-            end if;
+            end;
             if S.BO_Count > 0 then
                S.BO_Count := S.BO_Count - 1;
             end if;
@@ -631,6 +715,18 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
          end if;
       end loop;
       Status := Status_Bad_Request;
+   end Close_BO_Refcounted;
+
+   procedure Close_BO
+     (S           : in out Service_State;
+      Session_Tag : Unsigned_64;
+      Handle      : Unsigned_32;
+      Slot_Idx    : out Natural;
+      Status      : out Unsigned_64)
+   is
+      Ignored_Reclaim : Reclaim_Info;
+   begin
+      Close_BO_Refcounted (S, Session_Tag, Handle, Slot_Idx, Ignored_Reclaim, Status);
    end Close_BO;
 
    procedure Register_Map
@@ -664,7 +760,9 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
          if S.BOs (I).In_Use and then S.BOs (I).Owner_Tag = Session_Tag
            and then S.BOs (I).Handle = Handle
          then
-            if S.BOs (I).Scanout_Slot /= 0 then
+            if S.BOs (I).Scanout_Slot /= 0
+              or else (S.BOs (I).Imported_Slot /= 0 and then Writable)
+            then
                Status := Status_Denied;
                return;
             end if;
@@ -929,4 +1027,260 @@ package body Radeon_GPU_Render_Service with SPARK_Mode is
          end if;
       end loop;
    end Lookup_Bound_Batch;
+
+   procedure Export_Surface
+     (S            : in out Service_State;
+      Session_Tag  : Unsigned_64;
+      BO_Handle    : Unsigned_32;
+      Width        : Unsigned_16;
+      Height       : Unsigned_16;
+      Pitch_Bytes  : Unsigned_32;
+      Format_Code  : Unsigned_16;
+      Tiling       : Unsigned_8;
+      Signal_Fence : Unsigned_64;
+      Token_Lo     : Unsigned_64;
+      Token_Hi     : Unsigned_64;
+      Sysmem_Start : Natural;
+      Sysmem_Pages : Natural;
+      Exp_Slot     : out Natural;
+      Export_ID    : out Unsigned_32;
+      Status       : out Unsigned_64)
+   is
+      Sess   : constant Natural := Find_Active_Session (S, Session_Tag);
+      Src_BO : Natural := 0;
+      Free_E : Natural := 0;
+   begin
+      Exp_Slot  := 0;
+      Export_ID := 0;
+      if Sess = 0 then
+         Status := Status_Denied;
+         return;
+      end if;
+      if not S.Info.Ready then
+         Status := Status_Unavailable;
+         return;
+      end if;
+      if BO_Handle = 0 or else Width = 0 or else Height = 0
+        or else Pitch_Bytes = 0 or else Tiling > Surface_Tiling_64KB_R_X_DCC
+        or else (Token_Lo = 0 and then Token_Hi = 0)
+      then
+         Status := Status_Bad_Request;
+         return;
+      end if;
+
+      for I in BO_Slot loop
+         if S.BOs (I).In_Use and then S.BOs (I).Owner_Tag = Session_Tag
+           and then S.BOs (I).Handle = BO_Handle
+         then
+            Src_BO := I;
+            exit;
+         end if;
+      end loop;
+      if Src_BO = 0 then
+         Status := Status_Bad_Request;
+         return;
+      end if;
+      --  Cannot re-export a scanout slot or an imported alias BO.
+      if S.BOs (Src_BO).Scanout_Slot /= 0 or else S.BOs (Src_BO).Imported_Slot /= 0 then
+         Status := Status_Denied;
+         return;
+      end if;
+
+      --  If this BO is already exported, refresh its metadata & fence in-place.
+      if S.BOs (Src_BO).Exported_Slot in Export_Slot then
+         declare
+            E : constant Export_Slot := S.BOs (Src_BO).Exported_Slot;
+         begin
+            if S.Exports (E).In_Use and then S.Exports (E).Owner_Tag = Session_Tag
+              and then S.Exports (E).Source_BO_Handle = BO_Handle
+              and then S.Exports (E).Export_ID /= 0
+            then
+               S.Exports (E).Width          := Width;
+               S.Exports (E).Height         := Height;
+               S.Exports (E).Pitch_Bytes    := Pitch_Bytes;
+               S.Exports (E).Format_Code    := Format_Code;
+               S.Exports (E).Tiling         := Tiling;
+               S.Exports (E).Signal_Fence   := Signal_Fence;
+               S.Exports (E).Exporter_Alive := True;
+               Exp_Slot  := E;
+               Export_ID := S.Exports (E).Export_ID;
+               Status    := Status_OK;
+               return;
+            end if;
+         end;
+      end if;
+
+      for E in Export_Slot loop
+         if not S.Exports (E).In_Use then
+            Free_E := E;
+            exit;
+         end if;
+      end loop;
+      if Free_E = 0 then
+         Status := Status_Unavailable;
+         return;
+      end if;
+
+      if S.Next_Export_ID = 0 then
+         S.Next_Export_ID := 1;
+      end if;
+      Export_ID := S.Next_Export_ID;
+      if S.Next_Export_ID < Unsigned_32'Last then
+         S.Next_Export_ID := S.Next_Export_ID + 1;
+      else
+         S.Next_Export_ID := 1;
+      end if;
+
+      S.Exports (Free_E) :=
+        (In_Use           => True,
+         Export_ID        => Export_ID,
+         Owner_Tag        => Session_Tag,
+         Source_BO_Handle => BO_Handle,
+         Token_Lo         => Token_Lo,
+         Token_Hi         => Token_Hi,
+         Bytes            => S.BOs (Src_BO).Bytes,
+         Width            => Width,
+         Height           => Height,
+         Pitch_Bytes      => Pitch_Bytes,
+         Format_Code      => Format_Code,
+         Tiling           => Tiling,
+         Signal_Fence     => Signal_Fence,
+         VRAM_Backed      => S.BOs (Src_BO).VRAM_Allocated,
+         VRAM_First       => S.BOs (Src_BO).VRAM_First,
+         VRAM_Chunks      => S.BOs (Src_BO).VRAM_Chunks,
+         VRAM_Offset      => S.BOs (Src_BO).VRAM_Offset,
+         Sysmem_Start     => Sysmem_Start,
+         Sysmem_Pages     => Sysmem_Pages,
+         Active_Imports   => 0,
+         Exporter_Alive   => True);
+      S.BOs (Src_BO).Exported_Slot := Free_E;
+      Exp_Slot := Free_E;
+      Status   := Status_OK;
+   end Export_Surface;
+
+   procedure Import_Surface
+     (S            : in out Service_State;
+      Session_Tag  : Unsigned_64;
+      Export_ID    : Unsigned_32;
+      Token_Lo     : Unsigned_64;
+      Token_Hi     : Unsigned_64;
+      BO_Idx       : out Natural;
+      Exp_Slot     : out Natural;
+      Handle       : out Unsigned_32;
+      Bytes        : out Unsigned_64;
+      Status       : out Unsigned_64)
+   is
+      Sess   : constant Natural := Find_Active_Session (S, Session_Tag);
+      Found  : Natural := 0;
+      Free_B : Natural := 0;
+   begin
+      BO_Idx   := 0;
+      Exp_Slot := 0;
+      Handle   := 0;
+      Bytes    := 0;
+      if Sess = 0 then
+         Status := Status_Denied;
+         return;
+      end if;
+      if not S.Info.Ready then
+         Status := Status_Unavailable;
+         return;
+      end if;
+      if Export_ID = 0 or else (Token_Lo = 0 and then Token_Hi = 0) then
+         Status := Status_Bad_Request;
+         return;
+      end if;
+
+      for E in Export_Slot loop
+         if S.Exports (E).In_Use and then S.Exports (E).Export_ID = Export_ID then
+            Found := E;
+            exit;
+         end if;
+      end loop;
+      if Found = 0
+        or else not S.Exports (Found).Exporter_Alive
+        or else S.Exports (Found).Token_Lo /= Token_Lo
+        or else S.Exports (Found).Token_Hi /= Token_Hi
+      then
+         Status := Status_Denied;
+         return;
+      end if;
+      if S.BO_Count = Max_BOs or else S.Exports (Found).Active_Imports = Natural'Last then
+         Status := Status_Unavailable;
+         return;
+      end if;
+      for I in BO_Slot loop
+         if not S.BOs (I).In_Use then
+            Free_B := I;
+            exit;
+         end if;
+      end loop;
+      if Free_B = 0 then
+         Status := Status_Unavailable;
+         return;
+      end if;
+
+      if S.Next_BO_Handle = 0 then
+         S.Next_BO_Handle := 1;
+      end if;
+      Handle := S.Next_BO_Handle;
+      if S.Next_BO_Handle < Unsigned_32'Last then
+         S.Next_BO_Handle := S.Next_BO_Handle + 1;
+      else
+         S.Next_BO_Handle := 1;
+      end if;
+
+      S.BOs (Free_B) :=
+        (In_Use         => True,
+         Handle         => Handle,
+         Owner_Tag      => Session_Tag,
+         Bytes          => S.Exports (Found).Bytes,
+         VRAM_Allocated => S.Exports (Found).VRAM_Backed,
+         VRAM_First     => 0,
+         VRAM_Chunks    => 0,
+         VRAM_Offset    => S.Exports (Found).VRAM_Offset,
+         Scanout_Slot   => 0,
+         Exported_Slot  => 0,
+         Imported_Slot  => Found,
+         Map_Count      => 0);
+      S.BO_Count := S.BO_Count + 1;
+      S.Exports (Found).Active_Imports := S.Exports (Found).Active_Imports + 1;
+      BO_Idx   := Free_B;
+      Exp_Slot := Found;
+      Bytes    := S.Exports (Found).Bytes;
+      Status   := Status_OK;
+   end Import_Surface;
+
+   procedure Release_Export
+     (S           : in out Service_State;
+      Session_Tag : Unsigned_64;
+      Export_ID   : Unsigned_32;
+      Status      : out Unsigned_64)
+   is
+      Sess : constant Natural := Find_Active_Session (S, Session_Tag);
+   begin
+      if Sess = 0 then
+         Status := Status_Denied;
+         return;
+      end if;
+      if Export_ID = 0 then
+         Status := Status_Bad_Request;
+         return;
+      end if;
+      for E in Export_Slot loop
+         if S.Exports (E).In_Use
+           and then S.Exports (E).Export_ID = Export_ID
+           and then S.Exports (E).Owner_Tag = Session_Tag
+         then
+            --  Zero the 128-bit capability token so no future Import_Surface
+            --  call can attach, while keeping Exporter_Alive intact until the
+            --  exporter closes its BO.
+            S.Exports (E).Token_Lo := 0;
+            S.Exports (E).Token_Hi := 0;
+            Status := Status_OK;
+            return;
+         end if;
+      end loop;
+      Status := Status_Bad_Request;
+   end Release_Export;
 end Radeon_GPU_Render_Service;

@@ -23,6 +23,7 @@ with Intel_GPU_Primary_Flip;
 with Intel_GPU_Vblank_Clock;
 with CuBit.Present_Timing;
 with CuBit.Monotonic;
+with CuBit.Waits;
 with Intel_GPU_Display_Topology;
 with Intel_GPU_DMA_Cache;
 with Intel_GPU_GGTT;
@@ -37,6 +38,7 @@ with CuBit.Monitor_EDID.Catalog;
 with CuBit.Output_Discovery;
 with CuBit.Output_Modes;
 with Intel_GPU_Display_Registers;
+with Intel_GPU_Dekel_PLL;
 with Intel_GPU_Display_Decode;
 with Intel_GPU_Display_Readout;
 with Intel_GPU_Display_Mapping;
@@ -164,13 +166,10 @@ package body Intel_GPU_Display_Executor is
 
    function Clock_Ms return Unsigned_64 is (CuBit.Monotonic.Milliseconds);
    procedure Pause_One_Ms is
-      Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
-      Activity : Activity_Result;
-      pragma Unreferenced (Activity);
+      Ignored : Unsigned_64;
+      pragma Unreferenced (Ignored);
    begin
-      if Now /= Unsigned_64'Last then
-         Activity := Wait_For_Activity_Until (Now + 1);
-      end if;
+      Ignored := CuBit.Waits.Sleep_For (1);
    end Pause_One_Ms;
    package Cursor is new Intel_GPU_Cursor_Plane
      (Program_Cursor, Move_Cursor, Read_Register, Write_Register,
@@ -324,6 +323,7 @@ package body Intel_GPU_Display_Executor is
    --  before the request loop (the page grants poll the broker).
    ---------------------------------------------------------------------------
    package R renames Intel_GPU_Display_Registers;
+   package DKL renames Intel_GPU_Dekel_PLL;
    package DD renames Intel_GPU_Display_Decode;
    package C renames CuBit.Monitor_EDID.Catalog;
    package MA renames Intel_GPU_Mode_Admission;
@@ -341,6 +341,8 @@ package body Intel_GPU_Display_Executor is
      (R.Transcoder'Val (Topology.Pipe'Pos (Item)));
    function Modeset_Page_Of (Item : R.Transcoder) return MPages.Transcoder_Page is
      (MPages.Page'Val (MPages.Page'Pos (MPages.Transcoder_A) + R.Transcoder'Pos (Item)));
+   function Dekel_Page_Of (TC : R.TC_Index) return MPages.Dekel_Page is
+     (MPages.Page'Val (MPages.Page'Pos (MPages.Dekel_TC1) + TC));
 
    --  A register through one of the modeset pages, when it is mapped.
    function Modeset_Address (Item : MPages.Page; Offset : Unsigned_32) return Unsigned_64 is
@@ -487,7 +489,8 @@ package body Intel_GPU_Display_Executor is
    end Log_Block;
 
    package PD renames Intel_GPU_Port_Detection;
-   use type PD.Port_State, PD.Sense, PD.EDID_Outcome, PD.EDID_Channel, PD.Connector;
+   use type PD.Port_State, PD.Sense, PD.EDID_Outcome, PD.EDID_Channel, PD.Connector,
+            PD.PHY_Kind, PD.Sink_Path, PD.Port;
 
    --  The typed outcome of one GMBUS or AUX block read.
    function Outcome_Of is new Intel_GPU_GMBUS_Outcome (DDC);
@@ -651,7 +654,8 @@ package body Intel_GPU_Display_Executor is
                            when DD.DP_SST | DD.DP_MST => MA.DisplayPort_Link,
                            when others => MA.TMDS_Link (Sink)),
                 Sink => Sink,
-                CDCLK => Natural'Min (Display_State.CDCLK_kHz, MA.CD_Clock_kHz'Last));
+                CDCLK => Natural'Min (Display_State.CDCLK_kHz, MA.CD_Clock_kHz'Last),
+                Legacy_Type_C => False);
       Verdicts := new MA.Verdict_Array'(MA.Judge_All (Modes.all, Facts));
       for I in 1 .. Modes.Count loop
          Log ("intel-gpu: mode " & Image (I) & " " & Mode_Text (Modes.Items (I).Timing) & " " &
@@ -702,6 +706,7 @@ package body Intel_GPU_Display_Executor is
       Kind : PD.Connector := PD.Unknown_Connector;
       Identity : C.Identity;
       Size : C.Physical_Size;
+      Sink : C.Sink_Limits;
       Modes : Mode_List_Access;
       Verdicts : Verdict_Array_Access;
       --  The mode to advertise: the best admitted one, else the monitor's
@@ -772,6 +777,7 @@ package body Intel_GPU_Display_Executor is
       Entry_Of.Identity := C.Identify (Base);
       Entry_Of.Size := C.Size_Of (Base);
       Sink_Of := C.Limits (Base, Extensions (1 .. Read_Count));
+      Entry_Of.Sink := Sink_Of;
       Entry_Of.Kind := PD.Connector_Of
         (Entry_Of.Sense, Entry_Of.Outcome,
          PD.Interface_Of (Base (PD.EDID_Revision_Byte), Base (PD.EDID_Video_Input_Byte)), Sink_Of.HDMI);
@@ -780,7 +786,10 @@ package body Intel_GPU_Display_Executor is
       Entry_Of.Verdicts := new MA.Verdict_Array'(MA.Judge_All
         (Entry_Of.Modes.all,
          (Port => PD.DDI_Of (Item), Link => MA.TMDS_Link (Sink_Of), Sink => Sink_Of,
-          CDCLK => Natural'Min (Display_State.CDCLK_kHz, MA.CD_Clock_kHz'Last))));
+          CDCLK => Natural'Min (Display_State.CDCLK_kHz, MA.CD_Clock_kHz'Last),
+          Legacy_Type_C => PD.PHY_Of (Item) = PD.Type_C_PHY
+                           and then Entry_Of.Sense.Live = PD.Sink
+                           and then Entry_Of.Sense.Path = PD.Legacy)));
       Entry_Of.Advertised := MA.Best (Entry_Of.Modes.all, Entry_Of.Verdicts.all);
       if Entry_Of.Advertised = 0 and then Entry_Of.Modes.Count > 0 then
          Entry_Of.Advertised := 1;
@@ -1010,8 +1019,9 @@ package body Intel_GPU_Display_Executor is
    OP_Set_Mode : constant Unsigned_32 := OM.Code (OD.GPU_Backend, OM.Set_Mode);
    OP_List_Mode : constant Unsigned_32 := OM.Code (OD.GPU_Backend, OM.List_Mode);
    OP_Identify : constant Unsigned_32 := OM.Code (OD.GPU_Backend, OM.Identify);
+   OP_Set_Power : constant Unsigned_32 := OM.Code (OD.GPU_Backend, OM.Set_Power);
    function Mode_Label (Label : Unsigned_32) return Boolean is
-     (Label in OP_Catalog | OP_Description | OP_Watch | OP_Set_Mode | OP_List_Mode | OP_Identify);
+     (Label in OP_Catalog | OP_Description | OP_Watch | OP_Set_Mode | OP_List_Mode | OP_Identify | OP_Set_Power);
 
    --  The EDID identity as Identify carries it (the catalog already maps a
    --  bad vendor letter or a non-printable name character to '?').
@@ -1039,6 +1049,70 @@ package body Intel_GPU_Display_Executor is
    --  Bytes each scanout buffer holds (frame plus guard), fixed at boot.
    Scanout_Buffer_Bytes : Unsigned_64 := 0;
 
+   ---------------------------------------------------------------------------
+   --  DISP-010: External Legacy Type-C HDMI (Dekel PHY + DKL PLL + free pipe)
+   --  light-up, teardown, hardware mirror fallback, and independent Output 1
+   --  scanout + hardware cursor for extended desktop.
+   ---------------------------------------------------------------------------
+   type External_State is record
+      Active          : Boolean        := False;
+      Port            : PD.Port        := PD.DDI_TC2;
+      Pipe            : Topology.Pipe  := Topology.B;
+      Transcoder      : R.Transcoder   := R.B;
+      Width           : Positive       := 1920;
+      Height          : Positive       := 1080;
+      Refresh_mHz     : Unsigned_32    := 60_000;
+      Write_SCDC      : Boolean        := False;
+      TMDS_Config     : Unsigned_8     := 0;
+      Mirrors_Primary : Boolean        := False;
+      Cursor_Mirrored : Boolean        := False;
+      Plane_DDB       : Unsigned_32    := 0;
+      Cursor_DDB      : Unsigned_32    := 0;
+   end record;
+   Ext          : External_State;
+   Ext_User_Off : Boolean := False;
+
+   --  Output 1 independent scanout & cursor backing (published once at boot).
+   --  Exact 1920x1080x4 + 1 guard page (2026 pages = 7.91 MiB per buffer,
+   --  24 MiB total for 3 buffers) to keep below-4-GiB order-9 DMA usage compact.
+   Ext_Max_Scanout_Pages : constant Natural := 2_026;
+   Ext_Scanout_Ready     : Boolean := False;
+   Ext_Scanout_Bases     : Flip.GGTT_Bases := [others => 0];
+   Ext_Scanout_CPU       : Flip.CPU_Addresses := [others => 0];
+   Ext_Scanout_Bytes     : Unsigned_64 := 0;
+   Ext_Scanout_Attempts  : array (Flip.Index) of Surface_Publication.Attempt;
+   Ext_Scanout_Mem       : array (Flip.Index) of MO.Memory := [others => MO.No_Memory];
+   Ext_Lent_Mem          : array (Flip.Index) of MO.Memory := [others => MO.No_Memory];
+   Ext_Cursor_Ready      : Boolean := False;
+   Ext_Cursor_Attempt    : Surface_Publication.Attempt;
+   Ext_Cursor_Staging    : Intel_GPU_Buffer_Reply.Backing;
+   Ext_Cursor_Surf_CPU   : Unsigned_64 := 0;
+   Ext_Cursor_Bases      : CS.Bases := [others => 0];
+   Ext_Cursor_Armed      : Unsigned_32 := 0;
+   Ext_Cursor_Img        : CP.Image := (CP.Width_64, 64, CP.VTd_Base_Alignment);
+   Ext_Cursor_Defined    : Boolean := False;
+   Ext_Cursor_Empty      : Boolean := False;
+   Ext_Cursor_Enabled    : Boolean := False;
+   Ext_Cursor_X          : Integer := 0;
+   Ext_Cursor_Y          : Integer := 0;
+   Ext_Cursor_Mem        : MO.Memory := MO.No_Memory;
+   Ext_Present_Reply     : Intel_GPU_Replies.Owed;
+   Ext_Present_Owed      : Boolean := False;
+   Ext_Armed_Base        : Unsigned_32 := 0;
+   Ext_Armed_At_Us       : Unsigned_64 := 0;
+   --  True once display.svc has claimed Output 1 for independent extended
+   --  desktop scanout; preserved across HDMI unplug/replug / KVM switches so
+   --  re-plugging restores Pipe B straight into Extend mode (not mirror).
+   Ext_Claimed           : Boolean := False;
+   Ext_Last_Buf          : Flip.Index := 0;
+   --  True when the user or display scene explicitly chose hardware Mirror
+   --  mode on the external output (Pipe B scans out Pipe A with zero copy and
+   --  is reported as Detected_Only + Lit so desktop.svc uses 1 viewport).
+   Ext_Mirror_Mode       : Boolean := False;
+
+   procedure Answer_Watch;
+   procedure Answer_Ext_Present (Code : Unsigned_64);
+
    function Catalog_Now return OD.Catalog is
       Result : OD.Catalog;
       Advertised_W : OD.Extent := OD.Extent (Flip.Width);
@@ -1061,12 +1135,48 @@ package body Intel_GPU_Display_Executor is
          else (OD.Detected_Only, OD.Intel_Display, 0, Advertised_W, Advertised_H,
                OD.Millimetres (Monitor_Size.Width_MM), OD.Millimetres (Monitor_Size.Height_MM),
                OD.Lit, To_Connector (Lit_Connector)));
-      --  DISP-009/010: the attached monitors no pipe drives, after it.
+      --  Output 1: lit external HDMI with independent Pipe B scanout buffers
+      --  (Extend mode). In Mirror mode, Pipe B scans out Pipe A directly and
+      --  is reported below as Detected_Only + Lit so desktop.svc uses 1 viewport
+      --  while Settings can still identify it and switch back to Extend.
+      if Ext.Active and then not Ext_Mirror_Mode and then Ext_Scanout_Ready
+        and then Result.Count < OD.Output_Count'Last
+      then
+         declare
+            Item : Port_Record renames Ports (Ext.Port);
+            Adv_W : OD.Extent := OD.Extent (Natural'Min (Ext.Width, OD.Extent'Last));
+            Adv_H : OD.Extent := OD.Extent (Natural'Min (Ext.Height, OD.Extent'Last));
+         begin
+            if Item.Advertised /= 0 and then Item.Modes /= null
+              and then Item.Advertised <= Item.Modes.Count
+            then
+               Adv_W := OD.Extent (Natural'Min (Item.Modes.Items (Item.Advertised).Timing.Width,
+                                                OD.Extent'Last));
+               Adv_H := OD.Extent (Natural'Min (Item.Modes.Items (Item.Advertised).Timing.Height,
+                                                OD.Extent'Last));
+            end if;
+            Result.Count := Result.Count + 1;
+            Result.Items (Result.Count) :=
+              (OD.Backend_Ready, OD.Intel_Display, 1, Adv_W, Adv_H,
+               OD.Millimetres (Item.Size.Width_MM), OD.Millimetres (Item.Size.Height_MM),
+               OD.Lit, To_Connector (Item.Kind),
+               OD.Extent (Natural'Min (Ext.Width, OD.Extent'Last)),
+               OD.Extent (Natural'Min (Ext.Height, OD.Extent'Last)));
+         end;
+      end if;
+      --  DISP-009/010: attached monitors not driving an independent desktop
+      --  output (either Connected_Not_Lit or hardware-mirrored Detected_Only + Lit).
       for P in PD.Port loop
-         if Ports (P).State = PD.Connected_Not_Lit and then Result.Count < OD.Output_Count'Last then
+         if Ports (P).State = PD.Connected_Not_Lit
+           and then not (Ext.Active and then not Ext_Mirror_Mode and then Ext_Scanout_Ready and then P = Ext.Port)
+           and then Result.Count < OD.Output_Count'Last
+         then
             declare
                Item : Port_Record renames Ports (P);
                Width, Height : OD.Extent := OD.Extent'First;
+               Conn : constant OD.Connection_State :=
+                 (if Ext.Active and then Ext_Mirror_Mode and then P = Ext.Port
+                  then OD.Lit else OD.Connected_Not_Lit);
             begin
                if Item.Advertised /= 0 then
                   Width := OD.Extent (Natural'Min (Item.Modes.Items (Item.Advertised).Timing.Width,
@@ -1078,7 +1188,7 @@ package body Intel_GPU_Display_Executor is
                Result.Items (Result.Count) :=
                  (OD.Detected_Only, OD.Intel_Display, Native_Of (P), Width, Height,
                   OD.Millimetres (Item.Size.Width_MM), OD.Millimetres (Item.Size.Height_MM),
-                  OD.Connected_Not_Lit, To_Connector (Item.Kind));
+                  Conn, To_Connector (Item.Kind));
             end;
          end if;
       end loop;
@@ -1301,6 +1411,11 @@ package body Intel_GPU_Display_Executor is
    end record;
    function Route (Output : CuBit.Display_Protocol.Output_Number) return Routed_Port is
    begin
+      if Natural (Output) = 1 and then Ext.Active and then not Ext_Mirror_Mode
+        and then Ext_Scanout_Ready
+      then
+         return (True, Ext.Port);
+      end if;
       for P in PD.Port loop
          if Natural (Output) = Native_Of (P) and then Ports (P).State = PD.Connected_Not_Lit then
             return (True, P);
@@ -1309,9 +1424,882 @@ package body Intel_GPU_Display_Executor is
       return (Found => False);
    end Route;
 
-   --  DISP-009/010: an attached monitor no pipe drives answers Identify and
-   --  List_Mode (its EDID modes with this engine's verdicts, none current);
-   --  Set_Mode is refused until lighting a port exists (DISP-010).
+   --  GGTT bases of the primary pipe's three scanout buffers (populated by
+   --  Setup_Scanout) and the most recently armed buffer index, so an active
+   --  mirrored external HDMI pipe tracks every primary flip with zero copy.
+   Scanout_Bases    : Flip.GGTT_Bases := [others => 0];
+   Current_Flip_Idx : Flip.Index := 0;
+
+   function Ext_Display_Address (Offset : Unsigned_32) return Unsigned_64 is
+      Page_Off : constant Unsigned_32 := Offset and not Unsigned_32'(Page_Bytes - 1);
+      In_Page  : constant Unsigned_32 := Offset mod Page_Bytes;
+   begin
+      if not Display_Owner or else not Intel_GPU_Display_Mapping.Ready or else Offset mod 4 /= 0 then
+         return 0;
+      end if;
+      for Slot in Intel_GPU_Display_Pages.Page_Index loop
+         if Intel_GPU_Display_Pages.Offset (Slot) = Unsigned_64 (Page_Off) then
+            return Intel_GPU_Display_Mapping.Virtual_Base
+                   + Unsigned_64 (Slot) * Page_Bytes
+                   + Unsigned_64 (In_Page);
+         end if;
+      end loop;
+      return 0;
+   end Ext_Display_Address;
+
+   procedure Ext_Write_Display (Offset, Value : Unsigned_32; OK : out Boolean) is
+   begin
+      Store (Ext_Display_Address (Offset), Value, OK);
+   end Ext_Write_Display;
+
+   procedure Ext_Write_Pipe (P : Topology.Pipe; Off_In_Pipe, Value : Unsigned_32; OK : out Boolean) is
+      Idx : constant PP.Page_Index := Topology.Pipe'Pos (P);
+   begin
+      if not Display_Owner or else not Intel_GPU_Pipe_Mapping.Ready (Idx)
+        or else Off_In_Pipe >= Page_Bytes or else Off_In_Pipe mod 4 /= 0
+      then
+         OK := False;
+         return;
+      end if;
+      Store (PP.Address (Idx) + Unsigned_64 (Off_In_Pipe), Value, OK);
+   end Ext_Write_Pipe;
+
+   procedure Ext_Write_Trans (X : R.Transcoder; Off_In_Trans, Value : Unsigned_32; OK : out Boolean) is
+      MP_Page : constant MPages.Transcoder_Page := Modeset_Page_Of (X);
+      Abs_Off : constant Unsigned_32 := R.Transcoder_Base (X) + Off_In_Trans;
+   begin
+      Store (Modeset_Address (MP_Page, Abs_Off), Value, OK);
+   end Ext_Write_Trans;
+
+   procedure Ext_Write_DDI_Buf (Port : R.DDI_Port; Value : Unsigned_32; OK : out Boolean) is
+      Off : constant Unsigned_32 := R.DDI_Buffer_Control (Port);
+   begin
+      if not Display_Owner or else not Intel_GPU_PHY_Mapping.Ready then
+         OK := False;
+         return;
+      end if;
+      Store (Intel_GPU_PHY_Pages.Virtual_Base + Unsigned_64 (Off - R.DDI_BUF_CTL_A), Value, OK);
+   end Ext_Write_DDI_Buf;
+
+   procedure DKL_Read_Reg (TC : R.TC_Index; Reg : DKL.Reg_Address; Value : out Unsigned_32; OK : out Boolean) is
+      W_OK : Boolean;
+   begin
+      Value := 0;
+      OK := False;
+      Store (Modeset_Address (MPages.HIP_Index, R.HIP_INDEX_REG0), DKL.HIP_Value (TC, Reg.Bank), W_OK);
+      if not W_OK then
+         return;
+      end if;
+      Value := Read_MMIO (DKL.MMIO_Offset (TC, Reg));
+      OK := True;
+   end DKL_Read_Reg;
+
+   procedure DKL_Write_Reg (TC : R.TC_Index; Reg : DKL.Reg_Address; Value : Unsigned_32; OK : out Boolean) is
+      W_OK : Boolean;
+   begin
+      OK := False;
+      Store (Modeset_Address (MPages.HIP_Index, R.HIP_INDEX_REG0), DKL.HIP_Value (TC, Reg.Bank), W_OK);
+      if not W_OK then
+         return;
+      end if;
+      Store (Modeset_Address (Dekel_Page_Of (TC), DKL.MMIO_Offset (TC, Reg)), Value, OK);
+   end DKL_Write_Reg;
+
+   procedure DKL_RMW_Reg
+     (TC : R.TC_Index; Reg : DKL.Reg_Address; Clear_Mask, Set_Bits : Unsigned_32; OK : out Boolean)
+   is
+      Cur : Unsigned_32;
+      R_OK : Boolean;
+   begin
+      DKL_Read_Reg (TC, Reg, Cur, R_OK);
+      if not R_OK then
+         OK := False;
+         return;
+      end if;
+      DKL_Write_Reg (TC, Reg, (Cur and not Clear_Mask) or (Set_Bits and Clear_Mask), OK);
+   end DKL_RMW_Reg;
+
+   function Wait_MMIO_Mask
+     (Offset, Mask : Unsigned_32; Want_Set : Boolean; Budget_Ms : Positive) return Boolean
+   is
+      Start : constant Unsigned_64 := Monotonic_Us;
+      Limit : constant Unsigned_64 := Unsigned_64 (Budget_Ms) * 1_000;
+      Now   : Unsigned_64;
+   begin
+      loop
+         if ((Read_MMIO (Offset) and Mask) /= 0) = Want_Set then
+            return True;
+         end if;
+         Now := Monotonic_Us;
+         if Start = Unsigned_64'Last or else Now = Unsigned_64'Last
+           or else Now < Start or else Now - Start >= Limit
+         then
+            return False;
+         end if;
+         Pause_One_Ms;
+      end loop;
+   end Wait_MMIO_Mask;
+
+   procedure Sync_External_Flip (Surface_GGTT : Unsigned_32) is
+      OK : Boolean := True;
+   begin
+      if Ext.Active and then Ext.Mirrors_Primary and then Surface_GGTT /= 0 then
+         Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Surface_GGTT, OK);
+         if not OK then
+            null;
+         end if;
+      end if;
+   end Sync_External_Flip;
+
+   procedure Sync_External_Cursor is
+      Prim_Base : constant Unsigned_32 :=
+        16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Selection.Pipe);
+      OK : Boolean := True;
+   begin
+      if not Ext.Active or else not Ext.Cursor_Mirrored or else not Cursor.Ready then
+         return;
+      end if;
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.FBC_Control), 0, OK);
+      Ext_Write_Pipe
+        (Ext.Pipe, CP.Page_Offset (CP.Control),
+         Read_MMIO (Prim_Base + CP.Page_Offset (CP.Control)) and not 16#0500_0000#, OK);
+      Ext_Write_Pipe
+        (Ext.Pipe, CP.Page_Offset (CP.Position_Field),
+         Read_MMIO (Prim_Base + CP.Page_Offset (CP.Position_Field)), OK);
+      Ext_Write_Pipe
+        (Ext.Pipe, CP.Page_Offset (CP.Base),
+         Read_MMIO (Prim_Base + CP.Page_Offset (CP.Base)), OK);
+      if not OK then
+         null;
+      end if;
+   end Sync_External_Cursor;
+
+   procedure Tear_Down_External_HDMI is
+      DDI_Port : constant R.DDI_Port := PD.DDI_Of (Ext.Port);
+      TC       : R.TC_Index;
+      P_Base   : constant Unsigned_32 := 16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Ext.Pipe);
+      T_Base   : constant Unsigned_32 := R.Transcoder_Base (Ext.Transcoder);
+      OK       : Boolean := True;
+      Done     : Boolean := True;
+      S_Stat   : DDC.Status := DDC.OK;
+      Cur_Val  : Unsigned_32;
+   begin
+      if not Ext.Active or else not R.Is_Type_C (DDI_Port) then
+         Ext.Active := False;
+         return;
+      end if;
+      TC := R.TC_Of (DDI_Port);
+      Log ("intel-gpu: tearing down external HDMI on port " & PD.Port_Name (Ext.Port) &
+           " pipe " & FO.Pipe_Name (Ext.Pipe));
+
+      --  1. Disable cursor and primary plane on external pipe, wait 1 vblank.
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Control), 0, OK);
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Base), 0, OK);
+      Cur_Val := Read_MMIO (P_Base + MP.PLANE_CTL);
+      Ext_Write_Pipe (Ext.Pipe, MP.PLANE_CTL, Cur_Val and not MP.Plane_Enable, OK);
+      Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Read_MMIO (P_Base + MP.PLANE_SURF), OK);
+      for Wait_I in 1 .. 25 loop
+         Pause_One_Ms;
+      end loop;
+
+      --  2. Disable transcoder, wait for pipe state to clear, disable DDI function.
+      Cur_Val := Read_MMIO (P_Base + (R.TRANSCONF - 16#7_0000#));
+      Ext_Write_Pipe (Ext.Pipe, R.TRANSCONF - 16#7_0000#, Cur_Val and not R.Transcoder_Enable, OK);
+      Done := Wait_MMIO_Mask (P_Base + (R.TRANSCONF - 16#7_0000#), R.Transcoder_State, False, 100);
+      Cur_Val := Read_MMIO (T_Base + R.TRANS_DDI_FUNC_CTL);
+      Ext_Write_Trans
+        (Ext.Transcoder, R.TRANS_DDI_FUNC_CTL,
+         Cur_Val and not (R.DDI_Function_Enable
+                          or Shift_Left (R.DDI_Select_Mask, R.DDI_Select_Shift)
+                          or Shift_Left (R.DDI_Mode_Mask, R.DDI_Mode_Shift)),
+         OK);
+
+      --  3. Clear SCDC scrambling if active, disable DIP infoframes, disable DDI buffer.
+      if Ext.Write_SCDC and then Ext.TMDS_Config /= 0 then
+         DDC.Write_Bytes (Pin_Of (DDI_Port), DDC.SCDC, [Unsigned_8 (MP.SCDC_TMDS_Config), 0], S_Stat);
+      end if;
+      Ext_Write_Trans (Ext.Transcoder, MP.VIDEO_DIP_CTL, 0, OK);
+      Cur_Val := Read_MMIO (R.DDI_Buffer_Control (DDI_Port));
+      Ext_Write_DDI_Buf (DDI_Port, Cur_Val and not R.DDI_Buffer_Enable, OK);
+      Done := Wait_MMIO_Mask (R.DDI_Buffer_Control (DDI_Port), R.DDI_Buffer_Idle, True, 20);
+
+      --  4. Disconnect transcoder clock, disable DDI_IO, gate DPCLKA TC clock, clear DDI_CLK_SEL.
+      Ext_Write_Display
+        (R.TRANS_CLK_SEL_A + R.Clock_Select_Stride * R.Transcoder'Pos (Ext.Transcoder), 0, OK);
+      Cur_Val := Read_MMIO (R.ICL_PWR_WELL_CTL_DDI2);
+      Ext_Write_Display (R.ICL_PWR_WELL_CTL_DDI2, Cur_Val and not R.TC_Power_Well_Request (TC), OK);
+      Done := Wait_MMIO_Mask (R.ICL_PWR_WELL_CTL_DDI2, R.TC_Power_Well_State (TC), False, 20);
+      Store (Modeset_Address (MPages.PLL_Configuration, R.ICL_DPCLKA_CFGCR0),
+             Read_MMIO (R.ICL_DPCLKA_CFGCR0) or R.DPCLKA_TC_Clock_Off (TC), OK);
+      Ext_Write_Display (R.DDI_Clock_Select (DDI_Port), R.DDI_CLK_SEL_None, OK);
+
+      --  5. Disable and power off Dekel PLL, clear FIA TX lane enable.
+      Cur_Val := Read_MMIO (R.ADLP_TC_PLL_Enable (TC));
+      Ext_Write_Display (R.ADLP_TC_PLL_Enable (TC), Cur_Val and not R.PLL_Enable, OK);
+      Done := Wait_MMIO_Mask (R.ADLP_TC_PLL_Enable (TC), R.PLL_Lock, False, 10);
+      Cur_Val := Read_MMIO (R.ADLP_TC_PLL_Enable (TC));
+      Ext_Write_Display (R.ADLP_TC_PLL_Enable (TC), Cur_Val and not R.PLL_Power_Enable, OK);
+      Done := Wait_MMIO_Mask (R.ADLP_TC_PLL_Enable (TC), R.PLL_Power_State, False, 10);
+      declare
+         Modular  : constant Boolean :=
+           (Read_MMIO (R.FIA1_Base + R.FIA_DFLEXDPSP_Offset) and R.MODULAR_FIA_Mask) /= 0;
+         FIA_Page : constant MPages.Page :=
+           (if Modular and then TC >= 2 then MPages.FIA2 else MPages.FIA1);
+         FIA_Base : constant Unsigned_32 :=
+           (if Modular and then TC >= 2 then R.FIA2_Base else R.FIA1_Base);
+         FIA_Idx  : constant R.TC_Index := (if Modular then TC mod 2 else TC);
+         DPMLE1   : constant Unsigned_32 := FIA_Base + R.FIA_DFLEXDPMLE1_Offset;
+      begin
+         if Intel_GPU_Modeset_Mapping.Ready (FIA_Page) then
+            Store (Modeset_Address (FIA_Page, DPMLE1),
+                   Read_MMIO (DPMLE1) and not R.DFLEXDPMLE1_Mask (FIA_Idx), OK);
+         end if;
+      end;
+
+      --  6. Release AUX_USBC power well and TC PHY ownership (matching adlp_tc_phy_disconnect).
+      Cur_Val := Read_MMIO (R.ICL_PWR_WELL_CTL_AUX2);
+      Ext_Write_Display (R.ICL_PWR_WELL_CTL_AUX2, Cur_Val and not R.TC_Power_Well_Request (TC), OK);
+      Cur_Val := Read_MMIO (R.DDI_Buffer_Control (DDI_Port));
+      Ext_Write_DDI_Buf (DDI_Port, Cur_Val and not R.DDI_Buffer_TC_PHY_Ownership, OK);
+
+      Ext.Active          := False;
+      Ext.Mirrors_Primary := False;
+      Ext.Cursor_Mirrored := False;
+      if not OK or else not Done or else S_Stat /= DDC.OK then
+         null;
+      end if;
+   end Tear_Down_External_HDMI;
+
+   procedure Light_Up_External_HDMI
+     (Item      : PD.Port;
+      With_Mode : Boolean;
+      Target    : OM.Mode_Request;
+      Success   : out Boolean)
+   is
+      Port_Of   : Port_Record renames Ports (Item);
+      DDI_Port  : constant R.DDI_Port := PD.DDI_Of (Item);
+      TC        : R.TC_Index;
+      Free_Pipe : Topology.Pipe;
+      Have_Pipe : Boolean := False;
+      Mode_Idx  : Natural := 0;
+      Crystal   : DKL.Crystal_kHz;
+   begin
+      Success := False;
+      if not Display_Owner or else not Output_Selected or else not Flip.Ready
+        or else not R.Is_Type_C (DDI_Port)
+        or else Port_Of.State /= PD.Connected_Not_Lit
+        or else Port_Of.Outcome /= PD.Read_Valid
+        or else Port_Of.Sense.Path /= PD.Legacy
+        or else Port_Of.Modes = null or else Port_Of.Verdicts = null
+        or else Display_State.Crystal = DD.Unknown
+      then
+         Log ("intel-gpu: external HDMI light-up refused on " & PD.Port_Name (Item) &
+              " (precondition not met)");
+         return;
+      end if;
+
+      TC := R.TC_Of (DDI_Port);
+      case Display_State.Crystal is
+         when DD.Crystal_19_2_MHz => Crystal := DKL.Ref_19_200;
+         when DD.Crystal_24_MHz   => Crystal := DKL.Ref_24_000;
+         when DD.Crystal_38_4_MHz => Crystal := DKL.Ref_38_400;
+         when DD.Unknown          => return;
+      end case;
+
+      --  Pick a held display pipe other than the primary pipe (Pipe B on ADL-N eDP).
+      if Selection.Pipe /= Topology.B and then Pipe_B_Held then
+         Free_Pipe := Topology.B;
+         Have_Pipe := True;
+      elsif Selection.Pipe /= Topology.C and then Pipe_C_Held then
+         Free_Pipe := Topology.C;
+         Have_Pipe := True;
+      elsif Selection.Pipe /= Topology.A and then Pipe_A_Held then
+         Free_Pipe := Topology.A;
+         Have_Pipe := True;
+      end if;
+      if not Have_Pipe then
+         Log ("intel-gpu: external HDMI light-up refused: no free held pipe");
+         return;
+      end if;
+
+      --  Select an admitted mode: explicit Target if requested, otherwise prefer
+      --  an exact match to the primary scanout geometry closest to 60 Hz for 1:1
+      --  hardware mirroring, falling back to any larger admitted mode (centered).
+      declare
+         Best_Diff : Unsigned_32 := Unsigned_32'Last;
+         Best_Area : Unsigned_64 := Unsigned_64'Last;
+      begin
+         if With_Mode then
+            for I in 1 .. Port_Of.Modes.Count loop
+               declare
+                  M : CuBit.Monitor_EDID.Timing renames Port_Of.Modes.Items (I).Timing;
+                  R_mHz : constant Unsigned_32 := Listed_Refresh (M);
+               begin
+                  if Port_Of.Verdicts (I) = MA.Admitted
+                    and then M.Width = Natural (Target.Size.Width)
+                    and then M.Height = Natural (Target.Size.Height)
+                    and then (Target.Rate = OM.Best_Rate or else R_mHz = Target.Refresh)
+                  then
+                     if Mode_Idx = 0 or else R_mHz > Listed_Refresh (Port_Of.Modes.Items (Mode_Idx).Timing) then
+                        Mode_Idx := I;
+                     end if;
+                  end if;
+               end;
+            end loop;
+         else
+            --  Pass 1: exact 1:1 geometry match with primary scanout, closest to 60 Hz.
+            for I in 1 .. Port_Of.Modes.Count loop
+               declare
+                  M     : CuBit.Monitor_EDID.Timing renames Port_Of.Modes.Items (I).Timing;
+                  R_mHz : constant Unsigned_32 := Listed_Refresh (M);
+                  Diff  : constant Unsigned_32 :=
+                    (if R_mHz >= 60_000 then R_mHz - 60_000 else 60_000 - R_mHz);
+               begin
+                  if Port_Of.Verdicts (I) = MA.Admitted
+                    and then M.Width = Flip.Width and then M.Height = Flip.Height
+                    and then Diff < Best_Diff
+                  then
+                     Best_Diff := Diff;
+                     Mode_Idx  := I;
+                  end if;
+               end;
+            end loop;
+            --  Pass 2: smallest admitted mode >= primary scanout (centered mirror).
+            if Mode_Idx = 0 then
+               for I in 1 .. Port_Of.Modes.Count loop
+                  declare
+                     M    : CuBit.Monitor_EDID.Timing renames Port_Of.Modes.Items (I).Timing;
+                     Area : constant Unsigned_64 := Unsigned_64 (M.Width) * Unsigned_64 (M.Height);
+                  begin
+                     if Port_Of.Verdicts (I) = MA.Admitted
+                       and then M.Width >= Flip.Width and then M.Height >= Flip.Height
+                       and then Area < Best_Area
+                     then
+                        Best_Area := Area;
+                        Mode_Idx  := I;
+                     end if;
+                  end;
+               end loop;
+            end if;
+            --  Pass 3: best admitted mode overall.
+            if Mode_Idx = 0 and then Port_Of.Advertised in 1 .. Port_Of.Modes.Count
+              and then Port_Of.Verdicts (Port_Of.Advertised) = MA.Admitted
+            then
+               Mode_Idx := Port_Of.Advertised;
+            end if;
+         end if;
+      end;
+
+      if Mode_Idx = 0 then
+         Log ("intel-gpu: external HDMI light-up refused on " & PD.Port_Name (Item) &
+              ": no admitted mode");
+         return;
+      end if;
+
+      if Ext.Active then
+         Tear_Down_External_HDMI;
+      end if;
+
+      declare
+         M          : CuBit.Monitor_EDID.Timing renames Port_Of.Modes.Items (Mode_Idx).Timing;
+         Clock_kHz  : constant Natural := MA.Pixel_kHz (M);
+         Trans      : constant R.Transcoder := Transcoder_Of (Free_Pipe);
+         Pipe_Idx   : constant PP.Page_Index := Topology.Pipe'Pos (Free_Pipe);
+         T_Page     : constant MPages.Transcoder_Page := Modeset_Page_Of (Trans);
+         D_Page     : constant MPages.Dekel_Page := Dekel_Page_Of (TC);
+         Prim_Base  : constant Unsigned_32 :=
+           16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Selection.Pipe);
+         Ext_P_Base : constant Unsigned_32 :=
+           16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Free_Pipe);
+         DE_Pipe_IIR : constant Unsigned_32 :=
+           16#4_4408# + 16#10# * R.Transcoder'Pos (Trans);
+         FIFO_Underrun : constant Unsigned_32 := 16#8000_0000#;
+         PLL_Calc   : DKL.Compute_Result;
+         Prim_P_DDB : constant DDB.Range_Decoding := DDB.Decode (Read_MMIO (Prim_Base + MP.PLANE_BUF_CFG));
+         Prim_C_DDB : constant DDB.Range_Decoding := DDB.Decode (Read_MMIO (Prim_Base + CS.Buffer_Config_Offset));
+         Prim_Stop  : DDB.Block := 0;
+         Plane_DDB_R : DDB.Entry_Range := (0, 0);
+         Cur_DDB_R   : DDB.Entry_Range := (0, 0);
+         Plane_W     : constant Positive := Positive'Min (Flip.Width, M.Width);
+         Plane_H     : constant Positive := Positive'Min (Flip.Height, M.Height);
+         Off_X       : constant Natural := (if M.Width > Plane_W then (M.Width - Plane_W) / 2 else 0);
+         Off_Y       : constant Natural := (if M.Height > Plane_H then (M.Height - Plane_H) / 2 else 0);
+         Timing_W    : constant TT.Words := TT.Encode (TT.From_EDID (M));
+         Scrambled   : constant Boolean := Clock_kHz > MA.Scrambling_Threshold;
+         Func_Rec    : DD.DDI_Function :=
+           (Enabled        => True,
+            Port           => (Selected => True, Port => DDI_Port),
+            Mode           => (if Port_Of.Sink.HDMI then DD.HDMI else DD.DVI),
+            Depth          => DD.BPC_8,
+            Hsync_High     => M.Sync.Horizontal_Positive,
+            Vsync_High     => M.Sync.Vertical_Positive,
+            High_TMDS_Rate => Scrambled,
+            Scrambling     => Scrambled,
+            Lanes          => 1);
+         Surf_GGTT   : constant Unsigned_32 :=
+           (if Scanout_Bases (Current_Flip_Idx) /= 0
+            then Scanout_Bases (Current_Flip_Idx)
+            else Selection.Surface);
+         Plane_Ctl_W : constant Unsigned_32 :=
+           Read_MMIO (Prim_Base + MP.PLANE_CTL) or MP.Plane_Enable;
+         OK          : Boolean := True;
+         W_OK        : Boolean;
+         Cur_Val     : Unsigned_32;
+         S_Stat      : DDC.Status;
+         Frm_Before  : Unsigned_32;
+         DSL_Before  : Unsigned_32;
+         DSL_After   : Unsigned_32;
+         PLL_W       : DKL.PLL_Words;
+      begin
+         if Clock_kHz not in DKL.HDMI_Clock_kHz then
+            Log ("intel-gpu: external HDMI light-up refused: clock out of range");
+            return;
+         end if;
+
+         PLL_Calc := DKL.Compute_HDMI (Clock_kHz, Crystal);
+         if not PLL_Calc.Found then
+            Log ("intel-gpu: external HDMI light-up refused: no Dekel PLL dividers for " &
+                 Image (Clock_kHz) & " kHz");
+            return;
+         end if;
+         PLL_W := PLL_Calc.Value;
+
+         --  Ensure Pipe B, Transcoder B, PLL_Configuration, HIP_Index, Dekel_TC, FIA, GMBUS are mapped.
+         if not Intel_GPU_Pipe_Mapping.Ready (Pipe_Idx) then
+            Log ("intel-gpu: pipe " & FO.Pipe_Name (Free_Pipe) & " register page " &
+                 Intel_GPU_Pipe_Mapping.Prepare (Display_Owner, Scan_Register_Base, Pipe_Idx));
+         end if;
+         if not Intel_GPU_Modeset_Mapping.Ready (T_Page) then
+            Log ("intel-gpu: transcoder " & R.Transcoder'Image (Trans) & " page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, T_Page));
+         end if;
+         if not Intel_GPU_Modeset_Mapping.Ready (MPages.PLL_Configuration) then
+            Log ("intel-gpu: PLL_Configuration page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, MPages.PLL_Configuration));
+         end if;
+         if not Intel_GPU_Modeset_Mapping.Ready (MPages.HIP_Index) then
+            Log ("intel-gpu: HIP_Index page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, MPages.HIP_Index));
+         end if;
+         if not Intel_GPU_Modeset_Mapping.Ready (D_Page) then
+            Log ("intel-gpu: Dekel TC page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, D_Page));
+         end if;
+         if not Intel_GPU_Modeset_Mapping.Ready (MPages.FIA1) then
+            Log ("intel-gpu: FIA1 page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, MPages.FIA1));
+         end if;
+         if TC >= 2 and then not Intel_GPU_Modeset_Mapping.Ready (MPages.FIA2) then
+            Log ("intel-gpu: FIA2 page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, MPages.FIA2));
+         end if;
+         if not Intel_GPU_Modeset_Mapping.Ready (MPages.GMBUS) then
+            Log ("intel-gpu: GMBUS page " &
+                 Intel_GPU_Modeset_Mapping.Prepare (Display_Owner, Scan_Register_Base, MPages.GMBUS));
+         end if;
+
+         if not Intel_GPU_Pipe_Mapping.Ready (Pipe_Idx)
+           or else not Intel_GPU_Modeset_Mapping.Ready (T_Page)
+           or else not Intel_GPU_Modeset_Mapping.Ready (MPages.PLL_Configuration)
+           or else not Intel_GPU_Modeset_Mapping.Ready (MPages.HIP_Index)
+           or else not Intel_GPU_Modeset_Mapping.Ready (D_Page)
+           or else not Intel_GPU_Modeset_Mapping.Ready (MPages.FIA1)
+           or else (TC >= 2 and then not Intel_GPU_Modeset_Mapping.Ready (MPages.FIA2))
+           or else not Intel_GPU_Display_Mapping.Ready
+           or else not Intel_GPU_PHY_Mapping.Ready
+         then
+            Log ("intel-gpu: external HDMI light-up refused: required MMIO pages not mapped");
+            return;
+         end if;
+
+         --  On ADL-P/N (Display v13, Linux v6.16 skl_watermark.c adlp_allowed_dbufs +
+         --  mbus_ddb_offset), 2 active pipes split into two independent MBUS banks:
+         --    Pipe A -> MBUS1 (DBUF S0+S1, hardware PLANE_BUF_CFG 0..2047)
+         --    Pipe B/C -> MBUS2 (DBUF S2+S3, hardware PLANE_BUF_CFG ALSO 0..2047,
+         --                       MBUS-relative to S2!).
+         --  Verify Pipe A stays inside MBUS1 (<= 2048 blocks) and S2 is powered.
+         if Prim_P_DDB.Valid and then Prim_P_DDB.Value.Stop > Prim_Stop then
+            Prim_Stop := Prim_P_DDB.Value.Stop;
+         end if;
+         if Prim_C_DDB.Valid and then Prim_C_DDB.Value.Stop > Prim_Stop then
+            Prim_Stop := Prim_C_DDB.Value.Stop;
+         end if;
+         if Prim_Stop <= 2_048
+           and then (Read_MMIO (R.DBUF_CTL_S2) and R.DBUF_Power_State) /= 0
+         then
+            if (Read_MMIO (R.DBUF_CTL_S3) and R.DBUF_Power_State) /= 0 then
+               Plane_DDB_R := (0, 1_984);
+               Cur_DDB_R   := (1_984, 2_048);
+            else
+               Plane_DDB_R := (0, 960);
+               Cur_DDB_R   := (960, 1_024);
+            end if;
+         else
+            Log ("intel-gpu: external HDMI light-up refused: MBUS2 DBUF unavailable" &
+                 " (primary stop=" & Image (Prim_Stop) &
+                 " s2=" & Readout.Hex (Read_MMIO (R.DBUF_CTL_S2)) & ")");
+            return;
+         end if;
+
+         Log ("intel-gpu: lighting up external HDMI " & PD.Port_Name (Item) &
+              " on pipe " & FO.Pipe_Name (Free_Pipe) & " " & Mode_Text (M) &
+              " dco=" & Unsigned_32'Image (PLL_W.DCO_kHz) &
+              "kHz div=" & Image (PLL_W.Div1) & "x" & Image (PLL_W.Div2) &
+              " ddb=" & Image (Plane_DDB_R.First) & ".." & Image (Plane_DDB_R.Stop - 1));
+
+         --  Mark Ext active early with chosen Pipe/Port so Tear_Down cleans up on any error.
+         --  If display.svc already claimed Output 1 (extended desktop), keep
+         --  Mirrors_Primary = False so unplug/replug or KVM switch restores the
+         --  extended desktop directly instead of reverting to mirror mode.
+         declare
+            Ext_Pitch_M  : constant Positive := Pitch_For (M.Width);
+            Use_Ext_Buf  : constant Boolean :=
+              (not Ext_Mirror_Mode) and then Ext_Claimed and then Ext_Scanout_Ready
+              and then Unsigned_64 (Ext_Pitch_M) * Unsigned_64 (M.Height) + Guard_Bytes <= Ext_Scanout_Bytes;
+         begin
+         Ext :=
+           (Active          => True,
+            Port            => Item,
+            Pipe            => Free_Pipe,
+            Transcoder      => Trans,
+            Width           => M.Width,
+            Height          => M.Height,
+            Refresh_mHz     => Listed_Refresh (M),
+            Write_SCDC      => Port_Of.Sink.SCDC,
+            TMDS_Config     => (if Scrambled then MP.TMDS_Ratio_1_40 or MP.TMDS_Scrambling else 0),
+            Mirrors_Primary => not Use_Ext_Buf,
+            Cursor_Mirrored => (not Use_Ext_Buf) and then
+                               (Off_X = 0 and then Off_Y = 0 and then Plane_W = Flip.Width and then Plane_H = Flip.Height),
+            Plane_DDB       => DDB.Encode (Plane_DDB_R),
+            Cursor_DDB      => DDB.Encode (Cur_DDB_R));
+
+         --  Step 1 (adlp_tc_phy_connect): Take TC PHY ownership via DDI_BUF_CTL bit 6,
+         --          verify TCSS_DDI_STATUS ready, enable AUX_USBC (blocks TC-Cold, WA_14017248603),
+         --          wait for Dekel PHY uC health (DKL_CMN_UC_DW_27), and enable 4 FIA TX lanes
+         --          in PORT_TX_DFLEXDPMLE1 (intel_tc_port_set_fia_lane_count).
+         Cur_Val := Read_MMIO (R.DDI_Buffer_Control (DDI_Port));
+         Ext_Write_DDI_Buf (DDI_Port, Cur_Val or R.DDI_Buffer_TC_PHY_Ownership, W_OK);
+         Cur_Val := Read_MMIO (R.TCSS_DDI_Status (TC));
+         Log ("intel-gpu: external HDMI TCSS_DDI_STATUS=" & Readout.Hex (Cur_Val) &
+              " ready=" & Boolean'Image ((Cur_Val and R.TCSS_DDI_Status_Ready) /= 0));
+
+         Cur_Val := Read_MMIO (R.ICL_PWR_WELL_CTL_AUX2);
+         Ext_Write_Display (R.ICL_PWR_WELL_CTL_AUX2, Cur_Val or R.TC_Power_Well_Request (TC), W_OK);
+         OK := W_OK and then Wait_MMIO_Mask (R.ICL_PWR_WELL_CTL_AUX2, R.TC_Power_Well_State (TC), True, 500);
+         if not OK then
+            Log ("intel-gpu: external HDMI failed: AUX_USBC power well timeout ctl=" &
+                 Readout.Hex (Read_MMIO (R.ICL_PWR_WELL_CTL_AUX2)));
+            Tear_Down_External_HDMI;
+            return;
+         end if;
+
+         --  Wait for Dekel PHY microcontroller health (icl_tc_phy_aux_power_well_enable).
+         declare
+            UC_Val : Unsigned_32 := 0;
+         begin
+            for Wait_I in 1 .. 10 loop
+               DKL_Read_Reg (TC, DKL.DKL_CMN_UC_DW_27, UC_Val, W_OK);
+               exit when W_OK and then (UC_Val and DKL.UC_Health_Bit) /= 0;
+               Pause_One_Ms;
+            end loop;
+            Log ("intel-gpu: external HDMI DKL_CMN_UC_DW_27=" & Readout.Hex (UC_Val) &
+                 " healthy=" & Boolean'Image ((UC_Val and DKL.UC_Health_Bit) /= 0));
+         end;
+
+         --  Step 2 (intel_ddi_pre_pll_enable -> intel_tc_port_set_fia_lane_count):
+         --          Enable all 4 TX data lanes (ML3..0) in Modular FIA PORT_TX_DFLEXDPMLE1.
+         declare
+            DPSP     : constant Unsigned_32 := Read_MMIO (R.FIA1_Base + R.FIA_DFLEXDPSP_Offset);
+            Modular  : constant Boolean := (DPSP and R.MODULAR_FIA_Mask) /= 0;
+            FIA_Page : constant MPages.Page :=
+              (if Modular and then TC >= 2 then MPages.FIA2 else MPages.FIA1);
+            FIA_Base : constant Unsigned_32 :=
+              (if Modular and then TC >= 2 then R.FIA2_Base else R.FIA1_Base);
+            FIA_Idx  : constant R.TC_Index := (if Modular then TC mod 2 else TC);
+            DPMLE1   : constant Unsigned_32 := FIA_Base + R.FIA_DFLEXDPMLE1_Offset;
+            Before   : constant Unsigned_32 := Read_MMIO (DPMLE1);
+         begin
+            Store (Modeset_Address (FIA_Page, DPMLE1),
+                   Before or R.DFLEXDPMLE1_Mask (FIA_Idx), W_OK);
+            Log ("intel-gpu: external HDMI FIA dpsp=" & Readout.Hex (DPSP) &
+                 " modular=" & Boolean'Image (Modular) &
+                 " dpmle1=" & Readout.Hex (Before) & "->" & Readout.Hex (Read_MMIO (DPMLE1)));
+            if not W_OK then
+               Log ("intel-gpu: external HDMI failed: FIA DFLEXDPMLE1 write refused");
+               Tear_Down_External_HDMI;
+               return;
+            end if;
+         end;
+
+         --  Step 3: Power on Dekel PLL, write all 8 Dekel PLL registers, enable and wait lock.
+         Cur_Val := Read_MMIO (R.ADLP_TC_PLL_Enable (TC));
+         Ext_Write_Display (R.ADLP_TC_PLL_Enable (TC), Cur_Val or R.PLL_Power_Enable, W_OK);
+         OK := W_OK and then Wait_MMIO_Mask (R.ADLP_TC_PLL_Enable (TC), R.PLL_Power_State, True, 20);
+         if OK then
+            DKL_RMW_Reg (TC, DKL.DKL_REFCLKIN_CTL, DKL.REFCLKIN_CTL_Mask, PLL_W.Refclkin_Ctl, W_OK);
+            OK := OK and then W_OK;
+            DKL_RMW_Reg (TC, DKL.DKL_CLKTOP2_CORECLKCTL1, DKL.CORECLKCTL1_Mask, PLL_W.Coreclkctl1, W_OK);
+            OK := OK and then W_OK;
+            DKL_RMW_Reg (TC, DKL.DKL_CLKTOP2_HSCLKCTL, DKL.HSCLKCTL_Mask, PLL_W.Hsclkctl, W_OK);
+            OK := OK and then W_OK;
+            DKL_RMW_Reg (TC, DKL.DKL_PLL_DIV0, DKL.PLL_DIV0_Mask, PLL_W.PLL_Div0, W_OK);
+            OK := OK and then W_OK;
+            DKL_RMW_Reg (TC, DKL.DKL_PLL_DIV1, DKL.PLL_DIV1_Mask, PLL_W.PLL_Div1, W_OK);
+            OK := OK and then W_OK;
+            DKL_RMW_Reg (TC, DKL.DKL_PLL_SSC, DKL.PLL_SSC_Mask, PLL_W.PLL_SSC, W_OK);
+            OK := OK and then W_OK;
+            DKL_RMW_Reg (TC, DKL.DKL_PLL_BIAS, DKL.PLL_BIAS_Mask, PLL_W.PLL_Bias, W_OK);
+            OK := OK and then W_OK;
+            DKL_RMW_Reg (TC, DKL.DKL_PLL_TDC_COLDST_BIAS, DKL.PLL_TDC_COLDST_Mask, PLL_W.PLL_TDC_Coldst, W_OK);
+            OK := OK and then W_OK;
+            --  Posting read before enabling PLL.
+            DKL_Read_Reg (TC, DKL.DKL_PLL_TDC_COLDST_BIAS, Cur_Val, W_OK);
+            Cur_Val := Read_MMIO (R.ADLP_TC_PLL_Enable (TC));
+            Ext_Write_Display (R.ADLP_TC_PLL_Enable (TC), Cur_Val or R.PLL_Enable, W_OK);
+            OK := OK and then W_OK and then Wait_MMIO_Mask (R.ADLP_TC_PLL_Enable (TC), R.PLL_Lock, True, 20);
+         end if;
+         if not OK then
+            Log ("intel-gpu: external HDMI failed: Dekel PLL did not lock en=" &
+                 Readout.Hex (Read_MMIO (R.ADLP_TC_PLL_Enable (TC))));
+            Tear_Down_External_HDMI;
+            return;
+         end if;
+         Log ("intel-gpu: external HDMI Dekel PLL locked en=" &
+              Readout.Hex (Read_MMIO (R.ADLP_TC_PLL_Enable (TC))));
+
+         --  Step 4: Route MG/Dekel clock to DDI, ungate DPCLKA TC clock, power DDI_IO,
+         --          clear PCS softreset WA, configure Dekel DP_MODE (4-lane legacy X2),
+         --          and route transcoder clock.
+         Ext_Write_Display (R.DDI_Clock_Select (DDI_Port), R.DDI_CLK_SEL_MG, W_OK);
+         OK := OK and then W_OK;
+         Store (Modeset_Address (MPages.PLL_Configuration, R.ICL_DPCLKA_CFGCR0),
+                Read_MMIO (R.ICL_DPCLKA_CFGCR0) and not R.DPCLKA_TC_Clock_Off (TC), W_OK);
+         OK := OK and then W_OK;
+         Cur_Val := Read_MMIO (R.ICL_PWR_WELL_CTL_DDI2);
+         Ext_Write_Display (R.ICL_PWR_WELL_CTL_DDI2, Cur_Val or R.TC_Power_Well_Request (TC), W_OK);
+         OK := OK and then W_OK;
+         if not Wait_MMIO_Mask (R.ICL_PWR_WELL_CTL_DDI2, R.TC_Power_Well_State (TC), True, 50) then
+            --  Match Linux v6.16 hsw_wait_for_power_well_enable: log full diagnostics and
+            --  continue; Steps 6-8 still validate TRANSCONF, DDI_BUF_CTL, and scanlines.
+            Log ("intel-gpu: external HDMI warning: DDI_IO state timeout ddi2=" &
+                 Readout.Hex (Read_MMIO (R.ICL_PWR_WELL_CTL_DDI2)) &
+                 " aux2=" & Readout.Hex (Read_MMIO (R.ICL_PWR_WELL_CTL_AUX2)) &
+                 " dpclka=" & Readout.Hex (Read_MMIO (R.ICL_DPCLKA_CFGCR0)) &
+                 " ddi_clk=" & Readout.Hex (Read_MMIO (R.DDI_Clock_Select (DDI_Port))));
+         else
+            Log ("intel-gpu: external HDMI DDI_IO enabled ddi2=" &
+                 Readout.Hex (Read_MMIO (R.ICL_PWR_WELL_CTL_DDI2)) &
+                 " dpclka=" & Readout.Hex (Read_MMIO (R.ICL_DPCLKA_CFGCR0)));
+         end if;
+         for Ln in DKL.Lane_Index loop
+            DKL_RMW_Reg (TC, DKL.DKL_PCS_DW5 (Ln), DKL.PCS_DW5_Core_Softreset, 0, W_OK);
+            OK := OK and then W_OK;
+            DKL_RMW_Reg (TC, DKL.DKL_DP_MODE (Ln), DKL.DP_MODE_Mask, DKL.DP_MODE_X2_Bit, W_OK);
+            OK := OK and then W_OK;
+         end loop;
+         Ext_Write_Display
+           (R.TRANS_CLK_SEL_A + R.Clock_Select_Stride * R.Transcoder'Pos (Trans),
+            Shift_Left (R.ADLP_Transcoder_Clock_Code (DDI_Port), R.Transcoder_Clock_Shift), W_OK);
+         OK := OK and then W_OK;
+         if not OK then
+            Log ("intel-gpu: external HDMI failed: port/DDI_IO clock setup");
+            Tear_Down_External_HDMI;
+            return;
+         end if;
+
+         --  Step 5: Unjoin MBUS if BIOS left MBUS_JOIN=1 for single-pipe Pipe A,
+         --          update PIPE_MBUS_DBOX_CTL on both pipes to ADL-P unjoined credits,
+         --          and program transcoder timings, PIPE_MISC, plane 1, cursor.
+         Cur_Val := Read_MMIO (R.MBUS_CTL);
+         if (Cur_Val and R.MBUS_Join) /= 0 then
+            declare
+               Unjoined : constant Unsigned_32 :=
+                 (Cur_Val and not (R.MBUS_Join or R.MBUS_Hashing_1x4 or R.MBUS_Join_Pipe_Mask))
+                 or R.MBUS_Join_Pipe_None;
+            begin
+               Ext_Write_Display (R.MBUS_CTL, Unjoined, W_OK);
+               Ext_Write_Pipe (Selection.Pipe, R.PIPE_MBUS_DBOX_CTL - 16#7_0000#,
+                               R.ADLP_MBUS_DBOX_Unjoined, W_OK);
+               Log ("intel-gpu: unjoined MBUS_CTL " & Readout.Hex (Cur_Val) &
+                    " -> " & Readout.Hex (Read_MMIO (R.MBUS_CTL)));
+            end;
+         end if;
+         Ext_Write_Pipe (Free_Pipe, R.PIPE_MBUS_DBOX_CTL - 16#7_0000#,
+                         R.ADLP_MBUS_DBOX_Unjoined, W_OK);
+         Ext_Write_Trans (Trans, MP.VIDEO_DIP_CTL, 0, W_OK);
+         Ext_Write_Trans (Trans, R.PIPESRC, Timing_W.Source, W_OK);
+         Ext_Write_Trans (Trans, R.TRANS_HTOTAL, Timing_W.H_Total, W_OK);
+         Ext_Write_Trans (Trans, R.TRANS_HBLANK, Timing_W.H_Blank, W_OK);
+         Ext_Write_Trans (Trans, R.TRANS_HSYNC, Timing_W.H_Sync, W_OK);
+         Ext_Write_Trans (Trans, R.TRANS_VTOTAL, Timing_W.V_Total, W_OK);
+         Ext_Write_Trans (Trans, R.TRANS_VBLANK, Timing_W.V_Blank, W_OK);
+         Ext_Write_Trans (Trans, R.TRANS_VSYNC, Timing_W.V_Sync, W_OK);
+         Ext_Write_Pipe (Free_Pipe, R.PIPE_MISC - 16#7_0000#, 0, W_OK);
+
+         --  Plane 1 DDB, conservative watermarks, stride/pos/size/ctl/surface.
+         Ext_Write_Pipe (Free_Pipe, MP.PLANE_BUF_CFG, Ext.Plane_DDB, W_OK);
+         declare
+            Pitch_Use : constant Positive := (if Use_Ext_Buf then Ext_Pitch_M else Flip.Pitch);
+            WMs : constant MP.Watermarks :=
+              MP.Conservative_Watermarks (Ext.Plane_DDB, Pitch_Use);
+         begin
+            for Slot in MP.Watermark_Slot loop
+               Ext_Write_Pipe (Free_Pipe, MP.Watermark_Offset (Slot), WMs (Slot), W_OK);
+            end loop;
+            Ext_Write_Pipe (Free_Pipe, MP.PLANE_STRIDE, Unsigned_32 (Pitch_Use / MP.Stride_Unit), W_OK);
+         end;
+         if Use_Ext_Buf then
+            Ext_Write_Pipe (Free_Pipe, MP.PLANE_POS, 0, W_OK);
+            Ext_Write_Pipe (Free_Pipe, MP.PLANE_SIZE,
+                            Shift_Left (Unsigned_32 (M.Height - 1), 16) or Unsigned_32 (M.Width - 1), W_OK);
+         else
+            Ext_Write_Pipe (Free_Pipe, MP.PLANE_POS,
+                            Shift_Left (Unsigned_32 (Off_Y), 16) or Unsigned_32 (Off_X), W_OK);
+            Ext_Write_Pipe (Free_Pipe, MP.PLANE_SIZE,
+                            Shift_Left (Unsigned_32 (Plane_H - 1), 16) or Unsigned_32 (Plane_W - 1), W_OK);
+         end if;
+         Ext_Write_Pipe (Free_Pipe, MP.PLANE_OFFSET, 0, W_OK);
+         --  Disable Pipe B per-plane gamma & CSC (skl_universal_plane_regs.h:
+         --  PLANE_COLOR_CTL at +0x1CC resets to 0 = per-plane gamma ENABLED on
+         --  uninitialized LUT SRAM; bit 13 = PLANE_COLOR_PLANE_GAMMA_DISABLE).
+         Ext_Write_Pipe (Free_Pipe, 16#1C0#, 0, W_OK);
+         Ext_Write_Pipe (Free_Pipe, 16#1CC#, 16#0000_2000#, W_OK);
+         Ext_Write_Pipe (Free_Pipe, MP.PLANE_CTL, Plane_Ctl_W, W_OK);
+         Ext_Write_Pipe (Free_Pipe, MP.PLANE_SURF,
+                         (if Use_Ext_Buf then Ext_Scanout_Bases (Ext_Last_Buf) else Surf_GGTT), W_OK);
+
+         --  Cursor DDB and watermarks on Pipe B (mirroring Pipe A cursor if 1:1,
+         --  or restoring Output 1's independent hardware cursor on reconnect).
+         Ext_Write_Pipe (Free_Pipe, CS.Buffer_Config_Offset, Ext.Cursor_DDB, W_OK);
+         for Lvl in 0 .. 5 loop
+            Ext_Write_Pipe
+              (Free_Pipe, CS.Watermark_Offset + 4 * Unsigned_32 (Lvl),
+               Read_MMIO (Prim_Base + CS.Watermark_Offset + 4 * Unsigned_32 (Lvl)), W_OK);
+         end loop;
+         Ext_Write_Pipe (Free_Pipe, 16#158#, Read_MMIO (Prim_Base + 16#158#), W_OK);
+         Ext_Write_Pipe (Free_Pipe, 16#15C#, Read_MMIO (Prim_Base + 16#15C#), W_OK);
+         Ext_Write_Pipe (Free_Pipe, 16#168#, Read_MMIO (Prim_Base + 16#168#), W_OK);
+         if Ext.Cursor_Mirrored then
+            Sync_External_Cursor;
+         elsif Use_Ext_Buf and then Ext_Cursor_Enabled and then Ext_Cursor_Defined
+           and then not Ext_Cursor_Empty
+           and then Ext_Cursor_X in Integer (CP.Position'First) .. Integer (CP.Position'Last)
+           and then Ext_Cursor_Y in Integer (CP.Position'First) .. Integer (CP.Position'Last)
+           and then CP.Valid_Position (Ext_Cursor_Img, CP.Position (Ext_Cursor_X),
+                                       CP.Position (Ext_Cursor_Y), M.Width, M.Height)
+         then
+            declare
+               V : constant CP.Register_Values :=
+                 CP.Encode (Ext_Cursor_Img, CP.Position (Ext_Cursor_X),
+                            CP.Position (Ext_Cursor_Y), 13, True);
+            begin
+               Ext_Write_Pipe (Free_Pipe, CP.Page_Offset (CP.FBC_Control), V.FBC_Control, W_OK);
+               Ext_Write_Pipe (Free_Pipe, CP.Page_Offset (CP.Control), V.Control, W_OK);
+               Ext_Write_Pipe (Free_Pipe, CP.Page_Offset (CP.Position_Field), V.Position_Word, W_OK);
+               Ext_Write_Pipe (Free_Pipe, CP.Page_Offset (CP.Base), V.Base, W_OK);
+            end;
+         else
+            Ext_Write_Pipe (Free_Pipe, CP.Page_Offset (CP.Control), 0, W_OK);
+            Ext_Write_Pipe (Free_Pipe, CP.Page_Offset (CP.Base), 0, W_OK);
+         end if;
+
+         --  Step 6: Enable TRANS_DDI_FUNC_CTL and TRANSCONF (clearing stale underrun first).
+         Ext_Write_Trans (Trans, R.TRANS_DDI_FUNC_CTL2, 0, W_OK);
+         Ext_Write_Trans (Trans, R.TRANS_DDI_FUNC_CTL, DD.Encode_Function (Func_Rec), W_OK);
+         Ext_Write_Display (DE_Pipe_IIR, FIFO_Underrun, W_OK);
+         Ext_Write_Pipe (Free_Pipe, R.TRANSCONF - 16#7_0000#, R.Transcoder_Enable, W_OK);
+         OK := W_OK and then Wait_MMIO_Mask (Ext_P_Base + (R.TRANSCONF - 16#7_0000#), R.Transcoder_State, True, 100);
+         if not OK then
+            Log ("intel-gpu: external HDMI failed: TRANSCONF did not start val=" &
+                 Readout.Hex (Read_MMIO (Ext_P_Base + (R.TRANSCONF - 16#7_0000#))));
+            Tear_Down_External_HDMI;
+            return;
+         end if;
+
+         --  Step 7: Write sink SCDC TMDS_Config, program Dekel TX signal levels (ADL-P HDMI),
+         --          and enable DDI_BUF_CTL with TC_PHY_OWNERSHIP preserved.
+         if Ext.Write_SCDC then
+            DDC.Write_Bytes
+              (Pin_Of (DDI_Port), DDC.SCDC,
+               [Unsigned_8 (MP.SCDC_TMDS_Config), Ext.TMDS_Config], S_Stat);
+            Log ("intel-gpu: external HDMI SCDC tmds_config=" & Unsigned_8'Image (Ext.TMDS_Config) &
+                 " status=" & DDC.Name (S_Stat));
+            Pause_One_Ms;
+            Pause_One_Ms;
+         end if;
+
+         for Ln in DKL.Lane_Index loop
+            DKL_Write_Reg (TC, DKL.DKL_TX_PMD_LANE_SUS (Ln), 0, W_OK);
+            DKL_RMW_Reg (TC, DKL.DKL_TX_DPCNTL0 (Ln), DKL.TX_DPCNTL01_Mask, DKL.TX_DPCNTL01_HDMI_Default, W_OK);
+            DKL_RMW_Reg (TC, DKL.DKL_TX_DPCNTL1 (Ln), DKL.TX_DPCNTL01_Mask, DKL.TX_DPCNTL01_HDMI_Default, W_OK);
+            DKL_RMW_Reg
+              (TC, DKL.DKL_TX_DPCNTL2 (Ln),
+               DKL.TX_DPCNTL2_DP20_Bit or DKL.TX_DPCNTL2_Loadgen_Mask,
+               DKL.TX_DPCNTL2_HDMI_ADLP (Ln), W_OK);
+         end loop;
+
+         Ext_Write_DDI_Buf (DDI_Port, R.DDI_Buffer_Enable or R.DDI_Buffer_TC_PHY_Ownership, W_OK);
+         OK := W_OK and then Wait_MMIO_Mask (R.DDI_Buffer_Control (DDI_Port), R.DDI_Buffer_Idle, False, 20);
+         if not OK then
+            Log ("intel-gpu: external HDMI failed: DDI_BUF_CTL stayed idle val=" &
+                 Readout.Hex (Read_MMIO (R.DDI_Buffer_Control (DDI_Port))));
+            Tear_Down_External_HDMI;
+            return;
+         end if;
+
+         --  Step 8: Verify frame counter and scanline advance cleanly.
+         Frm_Before := Read_MMIO (Ext_P_Base + MP.PIPE_FRMCOUNT);
+         for Wait_I in 1 .. 80 loop
+            exit when Read_MMIO (Ext_P_Base + MP.PIPE_FRMCOUNT) - Frm_Before >= 2;
+            Pause_One_Ms;
+         end loop;
+         DSL_Before := Read_MMIO (Ext_P_Base + MP.PIPEDSL);
+         Pause_One_Ms;
+         DSL_After := Read_MMIO (Ext_P_Base + MP.PIPEDSL);
+         if Read_MMIO (Ext_P_Base + MP.PIPE_FRMCOUNT) - Frm_Before < 1 or else DSL_Before = DSL_After then
+            Log ("intel-gpu: external HDMI failed: pipe not scanning frm=" &
+                 Readout.Hex (Read_MMIO (Ext_P_Base + MP.PIPE_FRMCOUNT)) &
+                 " dsl=" & Readout.Hex (DSL_Before) & "->" & Readout.Hex (DSL_After));
+            Tear_Down_External_HDMI;
+            return;
+         end if;
+
+         Log ("intel-gpu: external HDMI LIVE on " & PD.Port_Name (Item) &
+              " pipe " & FO.Pipe_Name (Free_Pipe) & " " & Mode_Text (M) &
+              " mirror=" & Boolean'Image (Ext.Mirrors_Primary) &
+              " cursor=" & Boolean'Image (Ext.Cursor_Mirrored) &
+              " surf=" & Readout.Hex (Read_MMIO (Ext_P_Base + MP.PLANE_SURFLIVE)) &
+              " dsl=" & Readout.Hex (DSL_Before) & "->" & Readout.Hex (DSL_After) &
+              " underrun=" & Boolean'Image ((Read_MMIO (DE_Pipe_IIR) and FIFO_Underrun) /= 0));
+         Success := True;
+         end;
+      end;
+   end Light_Up_External_HDMI;
+
+   procedure Maybe_Auto_Light_Up_External is
+      Lit_OK : Boolean;
+      Dummy  : constant OM.Mode_Request := (Rate => OM.Best_Rate, Size => (1, 1));
+   begin
+      if Ext.Active and then Ports (Ext.Port).State = PD.Disconnected then
+         Tear_Down_External_HDMI;
+      end if;
+      if Ext.Active or else Ext_User_Off or else not Flip.Ready then
+         return;
+      end if;
+      for P in PD.Type_C_Port loop
+         if Ports (P).State = PD.Connected_Not_Lit
+           and then Ports (P).Outcome = PD.Read_Valid
+           and then Ports (P).Sense.Live = PD.Sink
+           and then Ports (P).Sense.Path = PD.Legacy
+         then
+            Light_Up_External_HDMI (P, With_Mode => False, Target => Dummy, Success => Lit_OK);
+            exit when Lit_OK;
+         end if;
+      end loop;
+   end Maybe_Auto_Light_Up_External;
+
+   --  DISP-009/010: an attached monitor no pipe drives answers Identify,
+   --  List_Mode, and Set_Power (lighting up Legacy Type-C HDMI via Dekel PHY).
    procedure Answer_Unlit
      (Item : PD.Port; Label : Unsigned_32; Wire : CuBit.Display_Protocol.Wire_Message;
       Result : out CuBit.Display_Protocol.Wire_Message)
@@ -1346,7 +2334,9 @@ package body Intel_GPU_Display_Executor is
                                Unsigned_32 (M.Clock) * 10,
                                To_Admission (Port_Of.Verdicts (Natural (Wanted.Value))),
                                Port_Of.Modes.Items (Natural (Wanted.Value)).Preferred,
-                               False)));
+                               Ext.Active and then Ext.Port = Item
+                               and then M.Width = Ext.Width and then M.Height = Ext.Height
+                               and then Listed_Refresh (M) = Ext.Refresh_mHz)));
                end;
             else
                Result := (Label => Label, Length => 1,
@@ -1354,8 +2344,169 @@ package body Intel_GPU_Display_Executor is
             end if;
          end;
       elsif Label = OP_Set_Mode then
-         Log ("intel-gpu: mode change refused on port " & PD.Port_Name (Item) &
-              ": connected but not lit (lighting an output is DISP-010)");
+         Log ("intel-gpu: mode change on port " & PD.Port_Name (Item) &
+              ": use Set_Power with target mode");
+      elsif Label = OP_Set_Power then
+         declare
+            use type OM.Power_Action;
+            Wanted : constant OM.Power_Request_Decoding := OM.Decode_Set_Power (OD.GPU_Backend, Wire);
+            Best   : constant OM.Mode :=
+              (if Ext.Active and then Ext.Port = Item
+               then (OD.Extent (Ext.Width), OD.Extent (Ext.Height))
+               elsif Port_Of.Modes /= null and then Port_Of.Advertised in 1 .. Port_Of.Modes.Count
+               then (OD.Extent (Port_Of.Modes.Items (Port_Of.Advertised).Timing.Width),
+                     OD.Extent (Port_Of.Modes.Items (Port_Of.Advertised).Timing.Height))
+               else (1, 1));
+            Res    : OM.Power_Result :=
+              (Status     => DP.Invalid_Request,
+               Connection => (if Ext.Active and then Ext.Port = Item then OD.Lit else OD.Connected_Not_Lit),
+               Current    => Best);
+            Lit_OK : Boolean := False;
+            Dummy  : constant OM.Mode_Request := (Rate => OM.Best_Rate, Size => (1, 1));
+         begin
+            if Wanted.Valid then
+               declare
+                  Bump : Boolean := False;
+                  W_OK : Boolean := False;
+               begin
+                  case Wanted.Value.Action is
+                     when OM.Power_Off =>
+                        Ext_User_Off := True;
+                        if Ext.Active and then Ext.Port = Item then
+                           Tear_Down_External_HDMI;
+                           Bump := True;
+                        end if;
+                        Res.Status     := DP.Success;
+                        Res.Connection := OD.Connected_Not_Lit;
+                     when OM.Power_On =>
+                        Ext_User_Off := False;
+                        if Ext.Active and then Ext.Port = Item and then not Wanted.Value.With_Mode then
+                           Res.Status     := DP.Success;
+                           Res.Connection := OD.Lit;
+                        else
+                           Light_Up_External_HDMI
+                             (Item,
+                              With_Mode => Wanted.Value.With_Mode,
+                              Target    => (if Wanted.Value.With_Mode then Wanted.Value.Target else Dummy),
+                              Success   => Lit_OK);
+                           Res.Status     := (if Lit_OK then DP.Success else DP.Bad_State);
+                           Res.Connection := (if Lit_OK then OD.Lit else OD.Connected_Not_Lit);
+                           Bump := Lit_OK;
+                        end if;
+                     when OM.Power_Retrain =>
+                        Ext_User_Off := False;
+                        if Ext.Active and then Ext.Port = Item then
+                           Tear_Down_External_HDMI;
+                        end if;
+                        Light_Up_External_HDMI
+                          (Item,
+                           With_Mode => Wanted.Value.With_Mode,
+                           Target    => (if Wanted.Value.With_Mode then Wanted.Value.Target else Dummy),
+                           Success   => Lit_OK);
+                        Res.Status     := (if Lit_OK then DP.Success else DP.Bad_State);
+                        Res.Connection := (if Lit_OK then OD.Lit else OD.Connected_Not_Lit);
+                        Bump := True;
+                     when OM.Power_Mirror =>
+                        Ext_User_Off := False;
+                        if not Ext_Mirror_Mode then
+                           Bump := True;
+                        end if;
+                        Ext_Mirror_Mode := True;
+                        if Ext.Active and then Ext.Port = Item then
+                           declare
+                              Plane_W : constant Positive := Positive'Min (Flip.Width, Ext.Width);
+                              Plane_H : constant Positive := Positive'Min (Flip.Height, Ext.Height);
+                              Off_X   : constant Natural := (Ext.Width - Plane_W) / 2;
+                              Off_Y   : constant Natural := (Ext.Height - Plane_H) / 2;
+                              Surf    : constant Unsigned_32 :=
+                                (if Scanout_Bases (Current_Flip_Idx) /= 0
+                                 then Scanout_Bases (Current_Flip_Idx) else Selection.Surface);
+                           begin
+                              if Ext_Present_Owed then
+                                 Answer_Ext_Present (GPU_Status_OK);
+                              end if;
+                              Ext.Mirrors_Primary := True;
+                              Ext.Cursor_Mirrored :=
+                                (Off_X = 0 and then Off_Y = 0
+                                 and then Plane_W = Flip.Width and then Plane_H = Flip.Height);
+                              Ext_Write_Pipe (Ext.Pipe, MP.PLANE_STRIDE,
+                                              Unsigned_32 (Flip.Pitch / MP.Stride_Unit), W_OK);
+                              Ext_Write_Pipe (Ext.Pipe, MP.PLANE_POS,
+                                              Shift_Left (Unsigned_32 (Off_Y), 16) or Unsigned_32 (Off_X), W_OK);
+                              Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SIZE,
+                                              Shift_Left (Unsigned_32 (Plane_H - 1), 16) or Unsigned_32 (Plane_W - 1), W_OK);
+                              Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Surf, W_OK);
+                              if Ext.Cursor_Mirrored then
+                                 Sync_External_Cursor;
+                              else
+                                 Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Control), 0, W_OK);
+                                 Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Base), 0, W_OK);
+                              end if;
+                           end;
+                           Log ("intel-gpu: output 1 pipe B switched to hardware mirror mode");
+                           Res.Status     := DP.Success;
+                           Res.Connection := OD.Lit;
+                        else
+                           Light_Up_External_HDMI
+                             (Item,
+                              With_Mode => Wanted.Value.With_Mode,
+                              Target    => (if Wanted.Value.With_Mode then Wanted.Value.Target else Dummy),
+                              Success   => Lit_OK);
+                           Res.Status     := (if Lit_OK then DP.Success else DP.Bad_State);
+                           Res.Connection := (if Lit_OK then OD.Lit else OD.Connected_Not_Lit);
+                           Bump := Bump or else Lit_OK;
+                        end if;
+                     when OM.Power_Extend =>
+                        Ext_User_Off := False;
+                        if not Ext_Scanout_Ready then
+                           Res.Status := DP.Unsupported;
+                        else
+                           if Ext_Mirror_Mode then
+                              Bump := True;
+                           end if;
+                           Ext_Mirror_Mode := False;
+                           if Ext.Active and then Ext.Port = Item then
+                              if Ext_Claimed then
+                                 declare
+                                    Ext_Pitch_M : constant Positive := Pitch_For (Ext.Width);
+                                 begin
+                                    Ext.Mirrors_Primary := False;
+                                    Ext.Cursor_Mirrored := False;
+                                    Ext_Write_Pipe (Ext.Pipe, MP.PLANE_POS, 0, W_OK);
+                                    Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SIZE,
+                                                    Unsigned_32 (Ext.Width - 1) or Shift_Left (Unsigned_32 (Ext.Height - 1), 16), W_OK);
+                                    Ext_Write_Pipe (Ext.Pipe, MP.PLANE_STRIDE, Unsigned_32 (Ext_Pitch_M / MP.Stride_Unit), W_OK);
+                                    Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Ext_Scanout_Bases (Ext_Last_Buf), W_OK);
+                                 end;
+                              end if;
+                              Log ("intel-gpu: output 1 pipe B switched to extended desktop mode");
+                              Res.Status     := DP.Success;
+                              Res.Connection := OD.Lit;
+                           else
+                              Light_Up_External_HDMI
+                                (Item,
+                                 With_Mode => Wanted.Value.With_Mode,
+                                 Target    => (if Wanted.Value.With_Mode then Wanted.Value.Target else Dummy),
+                                 Success   => Lit_OK);
+                              Res.Status     := (if Lit_OK then DP.Success else DP.Bad_State);
+                              Res.Connection := (if Lit_OK then OD.Lit else OD.Connected_Not_Lit);
+                              Bump := Bump or else Lit_OK;
+                           end if;
+                        end if;
+                  end case;
+                  if Bump then
+                     if Output_Revision < OD.Catalog_Revision'Last then
+                        Output_Revision := Output_Revision + 1;
+                     end if;
+                     Answer_Watch;
+                  end if;
+                  if Ext.Active and then Ext.Port = Item then
+                     Res.Current := (OD.Extent (Ext.Width), OD.Extent (Ext.Height));
+                  end if;
+               end;
+            end if;
+            Result := OM.Encode_Power_Result (OD.GPU_Backend, Res);
+         end;
       end if;
    end Answer_Unlit;
 
@@ -1516,6 +2667,7 @@ package body Intel_GPU_Display_Executor is
          Free_Verdicts (Ports (P).Verdicts);
       end loop;
       Detect_Ports (Scan_Register_Base);
+      Maybe_Auto_Light_Up_External;
       After := Catalog_Now;
       Changed := After.Count /= Before.Count or else
         (for some I in 1 .. After.Count => After.Items (I) /= Before.Items (I));
@@ -1568,7 +2720,7 @@ package body Intel_GPU_Display_Executor is
       Delivered : Unsigned_64;
       pragma Unreferenced (Delivered);
    begin
-      if Unlit.Found and then Request.tag.label in OP_Identify | OP_List_Mode | OP_Set_Mode then
+      if Unlit.Found and then Request.tag.label in OP_Identify | OP_List_Mode | OP_Set_Mode | OP_Set_Power then
          Answer_Unlit (Unlit.Port, Request.tag.label, Wire, Result);
       elsif Request.tag.label in OP_Catalog | OP_Description then
          Result := OD.Respond (OD.GPU_Backend, Catalog_Now, Output_Revision, Wire);
@@ -1614,6 +2766,29 @@ package body Intel_GPU_Display_Executor is
             end if;
             Result := OM.Encode_Result
               (OD.GPU_Backend, (Status, (OD.Extent (Flip.Width), OD.Extent (Flip.Height))));
+         end;
+      elsif Request.tag.label = OP_Set_Power then
+         declare
+            use type OM.Power_Action;
+            Wanted : constant OM.Power_Request_Decoding := OM.Decode_Set_Power (OD.GPU_Backend, Wire);
+            Cur    : constant OM.Mode :=
+              (if Flip.Width in OD.Extent and then Flip.Height in OD.Extent
+               then (OD.Extent (Flip.Width), OD.Extent (Flip.Height))
+               else (1, 1));
+            Status : DP.Status_Code := DP.Invalid_Request;
+         begin
+            if Wanted.Valid then
+               if Wanted.Value.Action = OM.Power_On and then not Wanted.Value.With_Mode and then Flip.Ready then
+                  Status := DP.Success;
+               else
+                  Status := DP.Unsupported;
+               end if;
+            end if;
+            Result := OM.Encode_Power_Result
+              (OD.GPU_Backend,
+               (Status     => Status,
+                Connection => (if Flip.Ready then OD.Lit else OD.Disconnected),
+                Current    => Cur));
          end;
       elsif Request.tag.label = OP_Watch then
          --  DISP-009: the back-flow of display.svc's catalog reads. Answered
@@ -1709,6 +2884,8 @@ package body Intel_GPU_Display_Executor is
          Bases (I) := Unsigned_32 (GPU);
          CPU (I) := Backings (Integer (I)).CPU_Address;
       end loop;
+      Scanout_Bases := Bases;
+      Current_Flip_Idx := 0;
       Scanout_Memory := Backings;
       Scanout_Buffer_Bytes := Unsigned_64 (Pages) * Page_Bytes;
       Flip.Configure (Bases, CPU, Selection.Shape.Width, Selection.Shape.Height,
@@ -1726,6 +2903,541 @@ package body Intel_GPU_Display_Executor is
               "; firmware surface re-armed, display keeps the firmware framebuffer");
       end if;
    end Setup_Scanout;
+
+   function External_Scanout_Pages return Natural is
+     (if Output_Selected then Ext_Max_Scanout_Pages else 0);
+
+   procedure Setup_External_Scanout
+     (Ledger   : in out Intel_GPU_GGTT_Reservations.Ledger;
+      Backings : Scanout_Backings;
+      Cursor_B : Intel_GPU_Buffer_Reply.Backing)
+   is
+      GPU    : Unsigned_64;
+      Status : Surface_Publication.Result;
+      Pages  : constant Natural := External_Scanout_Pages;
+      All_OK : Boolean := Pages > 0;
+   begin
+      if not Output_Selected then
+         return;
+      end if;
+      --  Publish Output 1 cursor surfaces into GGTT.
+      if Cursor_B.Ready and then Cursor_B.Bytes = Staging_Bytes + Surfaces_Bytes + Guard_Bytes then
+         declare
+            Surfaces : constant Intel_GPU_Buffer_Reply.Backing :=
+              Intel_GPU_Buffer_Reply.Slice (Cursor_B, Staging_Bytes, Surfaces_Bytes + Guard_Bytes);
+         begin
+            Publish (Ext_Cursor_Attempt, Ledger, Surfaces, GPU, Status);
+            if Status = Surface_Publication.Published
+              and then GPU <= Unsigned_64 (Unsigned_32'Last)
+              and then GPU mod CP.VTd_Base_Alignment = 0
+              and then GPU <= Unsigned_64 (Unsigned_32'Last) - Unsigned_64 (CS.Surface_Count) * CS.Surface_Bytes
+            then
+               Ext_Cursor_Staging := Intel_GPU_Buffer_Reply.Slice (Cursor_B, 0, Staging_Bytes);
+               Ext_Cursor_Surf_CPU := Cursor_B.CPU_Address + Staging_Bytes;
+               for I in CS.Surface_Index loop
+                  Ext_Cursor_Bases (I) := Unsigned_32 (GPU) +
+                    Unsigned_32 (CS.Surface_Index'Pos (I) - CS.Surface_Index'Pos (CS.Surface_Index'First))
+                    * CS.Surface_Bytes;
+               end loop;
+               Ext_Cursor_Ready := True;
+               Log ("intel-gpu: output 1 cursor surfaces PUBLISHED gpu=" & Hex (GPU));
+            end if;
+         end;
+      end if;
+      --  Publish Output 1's three independent scanout buffers into GGTT.
+      for I in Flip.Index loop
+         if not Backings (Integer (I)).Ready
+           or else Backings (Integer (I)).Bytes /= Unsigned_64 (Pages) * Page_Bytes
+         then
+            All_OK := False;
+            exit;
+         end if;
+         Publish (Ext_Scanout_Attempts (I), Ledger, Backings (Integer (I)), GPU, Status);
+         if Status /= Surface_Publication.Published or else GPU > Unsigned_64 (Unsigned_32'Last) then
+            All_OK := False;
+            exit;
+         end if;
+         Ext_Scanout_Bases (I) := Unsigned_32 (GPU);
+         Ext_Scanout_CPU (I) := Backings (Integer (I)).CPU_Address;
+      end loop;
+      if All_OK then
+         Ext_Scanout_Bytes := Unsigned_64 (Pages) * Page_Bytes;
+         Ext_Scanout_Ready := True;
+         Log ("intel-gpu: output 1 independent scanout PUBLISHED (3 buffers, " &
+              Image (Pages) & " pages each, bases=" &
+              Hex (Unsigned_64 (Ext_Scanout_Bases (0))) & "/" &
+              Hex (Unsigned_64 (Ext_Scanout_Bases (1))) & "/" &
+              Hex (Unsigned_64 (Ext_Scanout_Bases (2))) & ")");
+      end if;
+      if Scanout_Status = Flip.Taken then
+         Maybe_Auto_Light_Up_External;
+      end if;
+   end Setup_External_Scanout;
+
+   procedure Answer_Ext_Present (Code : Unsigned_64) is
+      Reply_Message : Message := NULL_MESSAGE;
+      Replied : Unsigned_64;
+      pragma Unreferenced (Replied);
+   begin
+      if not Ext_Present_Owed then
+         return;
+      end if;
+      Reply_Message.tag := (label => OP_GPU_Present_Buffer, length => 1,
+                            protocol => 0, ipc => <>, reserved => 0);
+      Reply_Message.words := [Code, 0, 0, 0];
+      Replied := Intel_GPU_Replies.Answer (Ext_Present_Reply, Reply_Message);
+      Ext_Present_Owed := False;
+   end Answer_Ext_Present;
+
+   procedure Handle_Ext_Scanout (Sender : Process_ID; Request : Message) is
+      Reply_Message : Message := NULL_MESSAGE;
+      Delivered     : Unsigned_64;
+      pragma Unreferenced (Delivered);
+      W          : constant Unsigned_64 := Unsigned_64 (Ext.Width);
+      H          : constant Unsigned_64 := Unsigned_64 (Ext.Height);
+      Ext_Pitch  : constant Positive := Pitch_For (Ext.Width);
+      Frame_Bytes : constant Unsigned_64 := Unsigned_64 (Ext_Pitch) * Unsigned_64 (Ext.Height);
+      Ext_P_Base : constant Unsigned_32 :=
+        16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Ext.Pipe);
+      procedure Answer (Code : Unsigned_64) is
+      begin
+         Reply_Message.tag := (label => Request.tag.label, length => 1,
+                               protocol => 0, ipc => <>, reserved => 0);
+         Reply_Message.words := [Code, 0, 0, 0];
+         Delivered := Intel_GPU_Replies.Respond (Sender, Reply_Message);
+      end Answer;
+   begin
+      if Request.tag.label = OP_GPU_Get_Status then
+         Reply_Message.tag := (label => OP_GPU_Get_Status, length => 4,
+                               protocol => 0, ipc => <>, reserved => 0);
+         Reply_Message.words :=
+           [GPU_Status_OK,
+            (if Ext.Active and then Ext_Scanout_Ready and then Frame_Bytes + Guard_Bytes <= Ext_Scanout_Bytes
+             then 1 else 0),
+            W, H];
+         Delivered := Intel_GPU_Replies.Respond (Sender, Reply_Message);
+      elsif not ((Ext.Active or else Ext_Claimed) and then Ext_Scanout_Ready
+                 and then Frame_Bytes + Guard_Bytes <= Ext_Scanout_Bytes)
+      then
+         Answer (GPU_Error_Unsupported);
+      elsif Request.tag.label = OP_GPU_Map_Framebuffer then
+         declare
+            Item        : constant Unsigned_64 := Request.words (0);
+            Granted     : Boolean := False;
+            Forwardable : constant Boolean := Request.words (1) = Map_Forwardable;
+            Pages       : constant Unsigned_64 := (Frame_Bytes + Page_Bytes - 1) / Page_Bytes;
+            Root        : MO.Memory := MO.No_Memory;
+            Ignore_Rev  : MO_ABI.Outcome;
+            Ignore_Close : Boolean;
+            pragma Unreferenced (Ignore_Rev, Ignore_Close);
+         begin
+            if Item <= Unsigned_64 (Flip.Index'Last) and then Request.tag.length = 4
+              and then Request.words (1) in 0 | Map_Forwardable
+              and then Request.words (2 .. 3) = [0, 0]
+            then
+               declare
+                  Idx : constant Flip.Index := Flip.Index (Item);
+               begin
+                  if Forwardable then
+                     if MO.Valid (Ext_Lent_Mem (Idx)) then
+                        Ignore_Rev := MO.Revoke (Ext_Lent_Mem (Idx));
+                        Ignore_Close := MO.Close (Ext_Lent_Mem (Idx));
+                        Ext_Lent_Mem (Idx) := MO.No_Memory;
+                     end if;
+                     if MO.Wrap_Owned
+                       (MO.Own_Process,
+                        To_Address (Integer_Address (Ext_Scanout_CPU (Idx))),
+                        Pages, Writable => True, Item => Ext_Lent_Mem (Idx), Grant => True) = MO_ABI.Done
+                     then
+                        Root := Ext_Lent_Mem (Idx);
+                        Granted := True;
+                     end if;
+                  else
+                     if not MO.Valid (Ext_Scanout_Mem (Idx)) then
+                        if MO.Wrap_Owned
+                          (MO.Own_Process,
+                           To_Address (Integer_Address (Ext_Scanout_CPU (Idx))),
+                           Pages, Writable => True, Item => Ext_Scanout_Mem (Idx), Grant => True) /= MO_ABI.Done
+                        then
+                           Ext_Scanout_Mem (Idx) := MO.No_Memory;
+                        end if;
+                     end if;
+                     if MO.Valid (Ext_Scanout_Mem (Idx)) then
+                        Root := Ext_Scanout_Mem (Idx);
+                        Granted := True;
+                     end if;
+                  end if;
+               end;
+            end if;
+            if Granted then
+               Ext_Claimed := True;
+               if Ext.Mirrors_Primary then
+                  Ext.Mirrors_Primary := False;
+                  Ext.Cursor_Mirrored := False;
+                  Log ("intel-gpu: output 1 pipe " & FO.Pipe_Name (Ext.Pipe) &
+                       " switched from mirror to independent extended desktop (" &
+                       Image (Ext.Width) & "x" & Image (Ext.Height) & " pitch=" & Image (Ext_Pitch) & ")");
+               end if;
+               Reply_Message.tag := (label => OP_GPU_Map_Framebuffer, length => 4,
+                                     protocol => 0, ipc => <>, reserved => 0);
+               Reply_Message.words :=
+                 [Item + 1, 0, W + H * Half_Word, Unsigned_64 (Ext_Pitch)];
+               Delivered := Intel_GPU_Replies.Respond_With_Derivation
+                 (Sender, Reply_Message,
+                  MO.Copy (Root,
+                           (if Forwardable
+                            then (Read => True, Write => True, Grant => True, others => False)
+                            else CuBit.Handles.Read_Write)));
+            else
+               Answer (GPU_Error_Bad_State);
+            end if;
+         end;
+      elsif Request.tag.label = OP_GPU_Clear then
+         declare
+            Color   : constant Unsigned_32 := Unsigned_32 (Request.words (0) and 16#FFFF_FFFF#);
+            Words_N : constant Natural := Natural (Frame_Bytes / 4);
+            W1, W2, W3, W4, W5 : Boolean := False;
+            Flush_OK : Boolean := True;
+         begin
+            if Request.tag.length = 4 and then Request.words (0) <= Unsigned_64 (Unsigned_32'Last) then
+               for I in Flip.Index loop
+                  declare
+                     type Pixel_Arr is array (0 .. Words_N - 1) of Unsigned_32;
+                     Buf : Pixel_Arr with Import, Address => To_Address (Integer_Address (Ext_Scanout_CPU (I)));
+                  begin
+                     Buf := [others => Color];
+                  end;
+                  Flush_OK := Flush_OK and then Intel_GPU_DMA_Cache.Flush_Range (Ext_Scanout_CPU (I), Frame_Bytes);
+               end loop;
+               Ext_Claimed := True;
+               Ext_Last_Buf := 0;
+               Ext.Mirrors_Primary := False;
+               Ext.Cursor_Mirrored := False;
+               if Ext.Active then
+                  Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Control), 0, W1);
+                  Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Base), 0, W2);
+                  Ext_Write_Pipe (Ext.Pipe, MP.PLANE_POS, 0, W3);
+                  Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SIZE,
+                                  Unsigned_32 (Ext.Width - 1) or Shift_Left (Unsigned_32 (Ext.Height - 1), 16), W4);
+                  Ext_Write_Pipe (Ext.Pipe, MP.PLANE_STRIDE, Unsigned_32 (Ext_Pitch / MP.Stride_Unit), W5);
+                  Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Ext_Scanout_Bases (0), W1);
+                  for Wait_I in 1 .. 40 loop
+                     exit when (Read_MMIO (Ext_P_Base + Flip.Live_Surface_Offset) and Flip.Surface_Page_Mask) =
+                       (Ext_Scanout_Bases (0) and Flip.Surface_Page_Mask);
+                     Pause_One_Ms;
+                  end loop;
+                  Answer (if Flush_OK and then W1 and then W2 and then W3 and then W4 and then W5
+                          then GPU_Status_OK else GPU_Error_Bad_State);
+               else
+                  Answer (if Flush_OK then GPU_Status_OK else GPU_Error_Bad_State);
+               end if;
+            else
+               Answer (GPU_Error_Bad_State);
+            end if;
+         end;
+      elsif Request.tag.label = OP_GPU_Present_Buffer then
+         declare
+            Item : constant Unsigned_64 := Request.words (0);
+            XY   : constant Unsigned_64 := Request.words (1);
+            WH   : constant Unsigned_64 := Request.words (2);
+            Y    : constant Unsigned_64 := XY / Half_Word;
+            Rows : constant Unsigned_64 := WH / Half_Word;
+            Clamped_Rows : Unsigned_64;
+            W1, W2, W3, W4 : Boolean := False;
+            Flush_OK : Boolean := False;
+         begin
+            if Request.tag.length /= 4 or else Item > Unsigned_64 (Flip.Index'Last)
+              or else Request.words (3) not in 0 | 1
+              or else XY mod Half_Word >= W or else Y >= H
+              or else WH mod Half_Word not in 1 .. W or else Rows not in 1 .. H
+            then
+               Answer (GPU_Error_Unsupported);
+               return;
+            end if;
+            Clamped_Rows := Unsigned_64'Min (Rows, H - Y);
+            Flush_OK := Intel_GPU_DMA_Cache.Flush_Range
+              (Ext_Scanout_CPU (Flip.Index (Item)) + Y * Unsigned_64 (Ext_Pitch),
+               Clamped_Rows * Unsigned_64 (Ext_Pitch));
+            if not Flush_OK then
+               Answer (GPU_Error_Bad_State);
+               return;
+            end if;
+            Ext_Claimed := True;
+            Ext_Last_Buf := Flip.Index (Item);
+            if not Ext.Active or else Ext_Mirror_Mode then
+               --  Monitor temporarily unplugged / KVM switched away or in
+               --  hardware mirror mode: buffer is updated & flushed so Pipe B
+               --  restores it immediately on replug or switch back to Extend.
+               Answer (GPU_Status_OK);
+               return;
+            end if;
+            Ext.Mirrors_Primary := False;
+            Ext.Cursor_Mirrored := False;
+            Ext_Write_Pipe (Ext.Pipe, MP.PLANE_POS, 0, W1);
+            Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SIZE,
+                            Unsigned_32 (Ext.Width - 1) or Shift_Left (Unsigned_32 (Ext.Height - 1), 16), W2);
+            Ext_Write_Pipe (Ext.Pipe, MP.PLANE_STRIDE, Unsigned_32 (Ext_Pitch / MP.Stride_Unit), W3);
+            Ext_Write_Pipe (Ext.Pipe, MP.PLANE_SURF, Ext_Scanout_Bases (Flip.Index (Item)), W4);
+            if not (W1 and then W2 and then W3 and then W4) then
+               Answer (GPU_Error_Bad_State);
+               return;
+            end if;
+            if Ext_Present_Owed then
+               Answer_Ext_Present (GPU_Status_Superseded);
+            end if;
+            Ext_Armed_Base := Ext_Scanout_Bases (Flip.Index (Item));
+            Ext_Armed_At_Us := Monotonic_Us;
+            Ext_Present_Owed := Intel_GPU_Replies.Keep (Ext_Present_Reply);
+            if not Ext_Present_Owed then
+               Answer (GPU_Status_OK);
+            end if;
+         end;
+      else
+         Answer (GPU_Error_Unsupported);
+      end if;
+   end Handle_Ext_Scanout;
+
+   procedure Ext_Program_Cursor (Values : CP.Register_Values; OK : out Boolean) is
+      W1, W2, W3, W4 : Boolean := False;
+   begin
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.FBC_Control), Values.FBC_Control, W1);
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Control), Values.Control, W2);
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Position_Field), Values.Position_Word, W3);
+      Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Base), Values.Base, W4);
+      OK := W1 and then W2 and then W3 and then W4;
+   end Ext_Program_Cursor;
+
+   procedure Handle_Ext_Plane (Sender : Process_ID; Request : Message) is
+      Plain : constant CuBit.Display_Protocol.Wire_Message :=
+        CuBit.Display_Protocol.Without_Output (CuBit.Desktop_Messages.To_Wire (Request));
+      Result : CuBit.Display_Protocol.Wire_Message;
+      Delivered : Unsigned_64;
+      pragma Unreferenced (Delivered);
+      Ext_Pitch : constant Positive := Pitch_For (Ext.Width);
+      Ext_P_Base : constant Unsigned_32 :=
+        16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Ext.Pipe);
+      function Status (Kind : GP.Operation; Item : GP.Status)
+        return CuBit.Display_Protocol.Wire_Message renames GP.Encode_Status;
+      function Ext_On_Pipe (X, Y : Integer) return Boolean is
+        (X in Integer (CP.Position'First) .. Integer (CP.Position'Last) and then
+         Y in Integer (CP.Position'First) .. Integer (CP.Position'Last) and then
+         CP.Valid_Position (Ext_Cursor_Img, CP.Position (X), CP.Position (Y), Ext.Width, Ext.Height));
+   begin
+      if Plain = GP.Describe_Request then
+         Result := (if Ext.Active and then Ext_Scanout_Ready
+                    then GP.Encode (GP.Scanout'(GP.Driver_Output,
+                                    CuBit.Display_Protocol.DP.Positive_Extent (Ext.Width),
+                                    CuBit.Display_Protocol.DP.Positive_Extent (Ext.Height),
+                                    Ext_Pitch))
+                    else Status (GP.Describe_Scanout, GP.Unsupported));
+      elsif Request.tag.label = GP.Code (GP.Query) then
+         declare
+            D : constant GP.Plane_Decoding := GP.Decode_Plane (GP.Query, Plain);
+         begin
+            if D.Valid and then D.Value = Cursor_Plane_Number and then Ext.Active and then Ext_Cursor_Ready then
+               Result := GP.Encode (GP.Description'
+                 (Count => Cursor_Planes,
+                  Descriptor =>
+                    (Kinds => [DPL.Cursor => True, others => False],
+                     Formats => [DPL.ARGB8888 => True, others => False],
+                     Max_Width => CS.Edge, Max_Height => CS.Edge,
+                     Scaler => False, Z => Cursor_Z,
+                     Host_Pointer => False)));
+            else
+               Result := Status (GP.Query, GP.Unsupported);
+            end if;
+         end;
+      elsif Request.tag.label = GP.Code (GP.Map_Plane) then
+         declare
+            D : constant GP.Plane_Decoding := GP.Decode_Plane (GP.Map_Plane, Plain);
+            Granted : Boolean := False;
+         begin
+            if D.Valid and then D.Value = Cursor_Plane_Number and then Ext.Active
+              and then Ext_Cursor_Ready and then Ext_Cursor_Staging.Ready
+            then
+               if not MO.Valid (Ext_Cursor_Mem) then
+                  if MO.Wrap_Owned
+                    (MO.Own_Process,
+                     To_Address (Integer_Address (Ext_Cursor_Staging.CPU_Address)),
+                     Unsigned_64 (Staging_Bytes / Page_Bytes),
+                     Writable => True, Item => Ext_Cursor_Mem, Grant => True) /= MO_ABI.Done
+                  then
+                     Ext_Cursor_Mem := MO.No_Memory;
+                  end if;
+               end if;
+               Granted := MO.Valid (Ext_Cursor_Mem);
+            end if;
+            if Granted then
+               Result := GP.Encode (GP.Buffer'(CS.Edge, CS.Edge));
+               Delivered := Intel_GPU_Replies.Respond_With_Derivation
+                 (Sender, CuBit.Desktop_Messages.From_Wire (Result),
+                  MO.Copy (Ext_Cursor_Mem, CuBit.Handles.Read_Write));
+               return;
+            end if;
+            Result := Status (GP.Map_Plane, GP.Bad_State);
+         end;
+      elsif Request.tag.label = GP.Code (GP.Show_Plane) then
+         declare
+            D : constant GP.Show_Decoding := GP.Decode_Show (Plain);
+            type Staged_Pixels is array (0 .. CS.Edge * CS.Edge - 1) of Unsigned_32;
+            Bounds : CS.Extent;
+            Live   : Unsigned_32;
+            Target : CS.Surface_Index;
+            Next   : CP.Image;
+            OK     : Boolean := False;
+         begin
+            if D.Valid and then D.Value.Plane = Cursor_Plane_Number
+              and then (Ext.Active or else Ext_Claimed) and then Ext_Cursor_Ready
+            then
+               declare
+                  Staged : Staged_Pixels with Import, Volatile,
+                    Address => To_Address (Integer_Address (Ext_Cursor_Staging.CPU_Address));
+               begin
+                  for Row in 0 .. CS.Edge - 1 loop
+                     for Col in 0 .. CS.Edge - 1 loop
+                        if Staged (Row * CS.Edge + Col) /= 0 then
+                           Bounds.Width := Integer'Max (Bounds.Width, Col + 1);
+                           Bounds.Height := Integer'Max (Bounds.Height, Row + 1);
+                        end if;
+                     end loop;
+                  end loop;
+                  Ext_Cursor_X := Integer (D.Value.At_Position.X);
+                  Ext_Cursor_Y := Integer (D.Value.At_Position.Y);
+                  if Bounds.Width = 0 or else Bounds.Height = 0 then
+                     if Ext.Active then
+                        Ext_Program_Cursor (CP.Disabled, OK);
+                     else
+                        OK := True;
+                     end if;
+                     if OK then
+                        Ext_Cursor_Defined := True;
+                        Ext_Cursor_Empty := True;
+                        Ext_Cursor_Enabled := False;
+                        Ext_Cursor_Armed := 0;
+                     end if;
+                  else
+                     Live := (if Ext.Active then Read_MMIO (Ext_P_Base + CS.Live_Base_Offset) else 0);
+                     if Live /= Unsigned_32'Last then
+                        Target := CS.Pick (Ext_Cursor_Bases, Ext_Cursor_Armed, Live);
+                        Next := CS.Fit (Bounds);
+                        Next.Base := Ext_Cursor_Bases (Target);
+                        declare
+                           Pitch : constant Natural := CP.Pixels (Next.Width);
+                           First : constant Unsigned_64 := Ext_Cursor_Surf_CPU +
+                             Unsigned_64 (CS.Surface_Index'Pos (Target) -
+                                          CS.Surface_Index'Pos (CS.Surface_Index'First)) * CS.Surface_Bytes;
+                           type Surface_Pixels is array (0 .. Pitch * Next.Height - 1) of Unsigned_32;
+                           Surface : Surface_Pixels with Import, Volatile,
+                             Address => To_Address (Integer_Address (First));
+                        begin
+                           for Row in 0 .. Next.Height - 1 loop
+                              for Col in 0 .. Pitch - 1 loop
+                                 Surface (Row * Pitch + Col) := Staged (Row * CS.Edge + Col);
+                              end loop;
+                           end loop;
+                           if Intel_GPU_DMA_Cache.Flush_Range
+                             (First, Unsigned_64 (Surface_Pixels'Length) * CS.Bytes_Per_Pixel)
+                           then
+                              Ext_Cursor_Img := Next;
+                              Ext_Cursor_Defined := True;
+                              Ext_Cursor_Empty := False;
+                              if not Ext.Active then
+                                 Ext_Cursor_Enabled := Ext_On_Pipe (Ext_Cursor_X, Ext_Cursor_Y);
+                                 Ext_Cursor_Armed := (if Ext_Cursor_Enabled then Ext_Cursor_Img.Base else 0);
+                                 OK := True;
+                              elsif Ext_On_Pipe (Ext_Cursor_X, Ext_Cursor_Y) then
+                                 Ext_Program_Cursor
+                                   (CP.Encode (Ext_Cursor_Img, CP.Position (Ext_Cursor_X),
+                                               CP.Position (Ext_Cursor_Y), 13, True), OK);
+                                 if OK then
+                                    Ext_Cursor_Enabled := True;
+                                    Ext_Cursor_Armed := Ext_Cursor_Img.Base;
+                                 end if;
+                              else
+                                 Ext_Program_Cursor (CP.Disabled, OK);
+                                 if OK then
+                                    Ext_Cursor_Enabled := False;
+                                    Ext_Cursor_Armed := 0;
+                                 end if;
+                              end if;
+                           end if;
+                        end;
+                     end if;
+                  end if;
+               end;
+            end if;
+            Result := Status (GP.Show_Plane, (if OK then GP.Accepted else GP.Bad_State));
+         end;
+      elsif Request.tag.label = GP.Code (GP.Move_Plane) then
+         declare
+            D  : constant GP.Move_Decoding := GP.Decode_Move (Plain);
+            OK : Boolean := False;
+         begin
+            if D.Valid and then D.Value.Plane = Cursor_Plane_Number
+              and then (Ext.Active or else Ext_Claimed) and then Ext_Cursor_Ready and then Ext_Cursor_Defined
+            then
+               Ext_Cursor_X := Integer (D.Value.At_Position.X);
+               Ext_Cursor_Y := Integer (D.Value.At_Position.Y);
+               if not Ext.Active then
+                  Ext_Cursor_Enabled := (not Ext_Cursor_Empty) and then Ext_On_Pipe (Ext_Cursor_X, Ext_Cursor_Y);
+                  OK := True;
+               elsif Ext_Cursor_Empty or else not Ext_On_Pipe (Ext_Cursor_X, Ext_Cursor_Y) then
+                  if Ext_Cursor_Enabled then
+                     Ext_Program_Cursor (CP.Disabled, OK);
+                     if OK then
+                        Ext_Cursor_Enabled := False;
+                        Ext_Cursor_Armed := 0;
+                     end if;
+                  else
+                     OK := True;
+                  end if;
+               elsif Ext_Cursor_Enabled then
+                  declare
+                     V : constant CP.Register_Values :=
+                       CP.Encode (Ext_Cursor_Img, CP.Position (Ext_Cursor_X),
+                                  CP.Position (Ext_Cursor_Y), 13, True);
+                     W1, W2 : Boolean := False;
+                  begin
+                     Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Position_Field), V.Position_Word, W1);
+                     Ext_Write_Pipe (Ext.Pipe, CP.Page_Offset (CP.Base), V.Base, W2);
+                     OK := W1 and then W2;
+                  end;
+               else
+                  Ext_Program_Cursor
+                    (CP.Encode (Ext_Cursor_Img, CP.Position (Ext_Cursor_X),
+                                CP.Position (Ext_Cursor_Y), 13, True), OK);
+                  if OK then
+                     Ext_Cursor_Enabled := True;
+                     Ext_Cursor_Armed := Ext_Cursor_Img.Base;
+                  end if;
+               end if;
+            end if;
+            Result := Status (GP.Move_Plane, (if OK then GP.Accepted else GP.Bad_State));
+         end;
+      elsif Request.tag.label = GP.Code (GP.Hide_Plane) then
+         declare
+            D  : constant GP.Plane_Decoding := GP.Decode_Plane (GP.Hide_Plane, Plain);
+            OK : Boolean := False;
+         begin
+            if D.Valid and then D.Value = Cursor_Plane_Number and then (Ext.Active or else Ext_Claimed) and then Ext_Cursor_Ready then
+               if Ext.Active then
+                  Ext_Program_Cursor (CP.Disabled, OK);
+               else
+                  OK := True;
+               end if;
+               if OK then
+                  Ext_Cursor_Enabled := False;
+                  Ext_Cursor_Armed := 0;
+               end if;
+            end if;
+            Result := Status (GP.Hide_Plane, (if OK then GP.Accepted else GP.Bad_State));
+         end;
+      else
+         Result := Status (GP.Query, GP.Unsupported);
+         Result.Label := Request.tag.label;
+      end if;
+      Delivered := Intel_GPU_Replies.Respond (Sender, CuBit.Desktop_Messages.From_Wire (Result));
+   end Handle_Ext_Plane;
 
    procedure Handle_Scanout (Sender : Process_ID; Request : Message) is
       Reply_Message : Message := NULL_MESSAGE;
@@ -1854,6 +3566,8 @@ package body Intel_GPU_Display_Executor is
                Answer (GPU_Error_Bad_State);
                return;
             end if;
+            Current_Flip_Idx := Flip.Index (Item);
+            Sync_External_Flip (Scanout_Bases (Current_Flip_Idx));
             if Superseded and then Present_Reply_Owed then
                --  Mailbox: the replaced frame is answered now, never lost.
                Reply_Message.tag := (label => OP_GPU_Present_Buffer, length => 1,
@@ -1929,6 +3643,27 @@ package body Intel_GPU_Display_Executor is
       if Latched and then Present_Reply_Owed then
          Answer_Present (GPU_Status_OK, Flip.Last_Latch);
       end if;
+      --  Output 1 (Pipe B) independent flip latch completion.
+      if Ext_Present_Owed then
+         if not Ext.Active then
+            Answer_Ext_Present (if Ext_Claimed then GPU_Status_OK else GPU_Error_Bad_State);
+         else
+            declare
+               Ext_P_Base : constant Unsigned_32 :=
+                 16#7_0000# + R.Pipe_Stride * Topology.Pipe'Pos (Ext.Pipe);
+               Live_B : constant Unsigned_32 := Read_MMIO (Ext_P_Base + Flip.Live_Surface_Offset);
+            begin
+               if (Live_B and Flip.Surface_Page_Mask) = (Ext_Armed_Base and Flip.Surface_Page_Mask) then
+                  Answer_Ext_Present (GPU_Status_OK);
+               elsif Now /= Unsigned_64'Last and then Ext_Armed_At_Us /= Unsigned_64'Last
+                 and then Now >= Ext_Armed_At_Us
+                 and then Now - Ext_Armed_At_Us >= Flip.Latch_Deadline_Us
+               then
+                  Answer_Ext_Present (GPU_Status_OK);
+               end if;
+            end;
+         end if;
+      end if;
       if not Present_Reply_Owed or else Now = Unsigned_64'Last then
          return;
       end if;
@@ -1956,13 +3691,17 @@ package body Intel_GPU_Display_Executor is
       Now : constant Unsigned_64 := Monotonic_Us;
       --  A debounced hot-plug detection or a storm re-enable due.
       Hotplug : constant Unsigned_64 := Debounce.Next_Wake (Hotplug_State);
+      Best : Unsigned_64 := Hotplug;
    begin
+      if Ext_Present_Owed and then Now_Ms <= Unsigned_64'Last - 2 then
+         Best := Unsigned_64'Min (Best, Now_Ms + 2);
+      end if;
       if Poll = Unsigned_64'Last or else Now = Unsigned_64'Last or else
         Now_Ms > Unsigned_64'Last - 1_000
       then
-         return Hotplug;
+         return Best;
       end if;
-      return Unsigned_64'Min (Hotplug, Now_Ms + (if Poll <= Now then 0 else (Poll - Now + 999) / 1_000));
+      return Unsigned_64'Min (Best, Now_Ms + (if Poll <= Now then 0 else (Poll - Now + 999) / 1_000));
    end Wake_Ms;
 
    function Owns_Label (Label : Unsigned_32) return Boolean is
@@ -1983,12 +3722,13 @@ package body Intel_GPU_Display_Executor is
       function Plane_Status (Kind : GP.Operation) return CuBit.Display_Protocol.Wire_Message is
         (Status (Kind, (if Outcome = Cursor.Accepted then GP.Accepted else GP.Bad_State)));
    begin
-      --  The display executor serves display.svc alone, for output zero;
-      --  Identify, List_Mode and Set_Mode may also name an attached unlit
-      --  port (DISP-009/010, Route).
+      --  The display executor serves display.svc alone, for output 0 (primary
+      --  pipe), output 1 (active external HDMI pipe with independent scanout),
+      --  and attached unlit ports (Identify/List_Mode/Set_Mode/Set_Power).
       if Display_Process = No_Process or else Sender /= Display_Process or else
         (Request.tag.reserved /= 0 and then
-         not (Request.tag.label in OP_Identify | OP_List_Mode | OP_Set_Mode and then
+         not (Request.tag.reserved = 1 and then (Ext.Active or else Ext_Claimed) and then Ext_Scanout_Ready) and then
+         not (Request.tag.label in OP_Identify | OP_List_Mode | OP_Set_Mode | OP_Set_Power and then
               CuBit.Display_Protocol.Valid_Output (Wire) and then
               Route (CuBit.Display_Protocol.Output_Of (Wire)).Found))
       then
@@ -2004,6 +3744,14 @@ package body Intel_GPU_Display_Executor is
       end if;
       if Mode_Label (Request.tag.label) then
          Handle_Modes (Sender, Request);
+         return;
+      end if;
+      if Request.tag.reserved = 1 then
+         if Request.tag.label in Scanout_First .. Scanout_Last then
+            Handle_Ext_Scanout (Sender, Request);
+         else
+            Handle_Ext_Plane (Sender, Request);
+         end if;
          return;
       end if;
       if Request.tag.label in Scanout_First .. Scanout_Last then
@@ -2072,6 +3820,9 @@ package body Intel_GPU_Display_Executor is
             if D.Valid and then D.Value.Plane = Cursor_Plane_Number then
                Cursor.Show (Integer (D.Value.At_Position.X), Integer (D.Value.At_Position.Y),
                             Outcome);
+               if Outcome = Cursor.Accepted then
+                  Sync_External_Cursor;
+               end if;
                if Outcome = Cursor.Accepted and then not Cursor_Active_Logged then
                   Cursor_Active_Logged := True;
                   Log ("intel-gpu: hardware cursor active pipe " & FO.Pipe_Name (Selection.Pipe) &
@@ -2092,6 +3843,9 @@ package body Intel_GPU_Display_Executor is
             if D.Valid and then D.Value.Plane = Cursor_Plane_Number then
                Cursor.Move_To (Integer (D.Value.At_Position.X), Integer (D.Value.At_Position.Y),
                                Outcome);
+               if Outcome = Cursor.Accepted then
+                  Sync_External_Cursor;
+               end if;
             end if;
             Result := Plane_Status (GP.Move_Plane);
          end;
@@ -2102,6 +3856,9 @@ package body Intel_GPU_Display_Executor is
             Outcome := Cursor.Bad_State;
             if D.Valid and then D.Value = Cursor_Plane_Number then
                Cursor.Hide (Outcome);
+               if Outcome = Cursor.Accepted then
+                  Sync_External_Cursor;
+               end if;
             end if;
             Result := Plane_Status (GP.Hide_Plane);
          end;
@@ -2162,4 +3919,58 @@ package body Intel_GPU_Display_Executor is
            " off-pipe=" & Natural'Image (Item.Off_Pipe) &
            " failures=" & Natural'Image (Item.Failures));
    end Report;
+
+   procedure Prepare_Hot_Swap is
+      W_Ctl, W_Base, W_Surf, Quiet : Boolean := False;
+      Latched   : Boolean := False;
+      Live_Surf : Unsigned_32 := 0;
+   begin
+      if Present_Reply_Owed then
+         Answer_Present (GPU_Error_Bad_State);
+      end if;
+      if Ext_Present_Owed then
+         Answer_Ext_Present (GPU_Error_Bad_State);
+      end if;
+      if Ext.Active then
+         Tear_Down_External_HDMI;
+      end if;
+      if Output_Selected and then Page_Ready then
+         --  Park hardware cursor on the primary pipe so it stops reading
+         --  this process's DMA cursor buffers before exit.
+         Write_Register (CP.Page_Offset (CP.Control), 0, W_Ctl);
+         Write_Register (CP.Page_Offset (CP.Base), 0, W_Base);
+         --  Restore primary plane PLANE_SURF back to the persistent UEFI GOP
+         --  framebuffer surface so Pipe A never scans out freed DMA buffers
+         --  while the successor intel-gpu.drv boots.
+         if Flip.Ready then
+            Write_Register (Flip.Surface_Offset, Selection.Surface, W_Surf);
+            for Wait_I in 1 .. 80 loop
+               Live_Surf := Read_Register (Flip.Live_Surface_Offset);
+               if (Live_Surf and Flip.Surface_Page_Mask) =
+                 (Selection.Surface and Flip.Surface_Page_Mask)
+               then
+                  Latched := True;
+                  exit;
+               end if;
+               Pause_One_Ms;
+            end loop;
+         end if;
+         --  One extra vblank margin so cursor-disable is guaranteed latched.
+         for Wait_I in 1 .. 25 loop
+            Pause_One_Ms;
+         end loop;
+         Log ("intel-gpu: hot-swap display quiesced (primary surf=" &
+              Hex (Unsigned_64 (Live_Surf)) & " expected=" &
+              Hex (Unsigned_64 (Selection.Surface)) &
+              " latched=" & Boolean'Image (Latched) &
+              " writes=" & Boolean'Image (W_Ctl and W_Base and W_Surf) & ")");
+      end if;
+      Hotplug_Armed := False;
+      if Scan_Register_Base /= 0 and then Display_Owner then
+         Quiesce_Interrupts (Quiet);
+         if not Quiet then
+            Log ("intel-gpu: hot-swap interrupt quiesce incomplete");
+         end if;
+      end if;
+   end Prepare_Hot_Swap;
 end Intel_GPU_Display_Executor;

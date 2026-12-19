@@ -374,4 +374,115 @@ package body Native_GPU_Buffers is
       Bytes.all := Msg.words (3);
       return 0;
    end Import_Scanout;
+
+   function Export_Surface
+     (Endpoint : Native_GPU_Calls.C_Endpoint; Handle : Unsigned_32;
+      Width, Height : Unsigned_16; Pitch_Bytes : Unsigned_32;
+      Format_Code : Unsigned_16; Tiling : Unsigned_8;
+      Export_ID : access Unsigned_32;
+      Token_Lo, Token_Hi : access Unsigned_64) return Unsigned_32
+   is
+      Export_Tag : constant MessageTag :=
+        (label => 16#0A34#, length => 4, protocol => 0, ipc => (others => False), reserved => 0);
+      Msg      : Message := NULL_MESSAGE;
+      Returned : MessageTag;
+      Status   : Unsigned_64;
+      ID_Word  : Unsigned_64;
+   begin
+      if Export_ID /= null then Export_ID.all := 0; end if;
+      if Token_Lo /= null then Token_Lo.all := 0; end if;
+      if Token_Hi /= null then Token_Hi.all := 0; end if;
+      if Export_ID = null or else Token_Lo = null or else Token_Hi = null then return 4; end if;
+      if Handle = 0 or else Width = 0 or else Height = 0 or else Pitch_Bytes = 0 or else Tiling > 2 then
+         return 2;
+      end if;
+      if not Native_GPU_Calls.Present (Endpoint) then return 4; end if;
+      Msg.tag := Export_Tag;
+      Msg.words :=
+        [1 or Shift_Left (Unsigned_64 (Handle), 32),
+         Unsigned_64 (Width)
+         or Shift_Left (Unsigned_64 (Height), 16)
+         or Shift_Left (Unsigned_64 (Pitch_Bytes), 32),
+         Unsigned_64 (Format_Code) or Shift_Left (Unsigned_64 (Tiling), 16),
+         0];
+      Returned := Native_GPU_Calls.Call (Native_GPU_Calls.Target_Of (Endpoint), Msg);
+      Status  := Msg.words (0) and 16#FFFF_FFFF#;
+      ID_Word := Shift_Right (Msg.words (0), 32);
+      if Returned /= Export_Tag or else Msg.tag /= Export_Tag
+        or else Status > 3 or else Msg.words (1) /= 1
+      then
+         return 4;
+      end if;
+      if Status /= 0 then
+         return Unsigned_32 (Status);
+      end if;
+      if ID_Word = 0 or else (Msg.words (2) = 0 and then Msg.words (3) = 0) then
+         return 4;
+      end if;
+      Export_ID.all := Unsigned_32 (ID_Word);
+      Token_Lo.all  := Msg.words (2);
+      Token_Hi.all  := Msg.words (3);
+      return 0;
+   end Export_Surface;
+
+   function Import_Surface
+     (Endpoint : Native_GPU_Calls.C_Endpoint; Export_ID : Unsigned_32;
+      Token_Lo, Token_Hi : Unsigned_64;
+      Handle : access Unsigned_32; Bytes, Meta : access Unsigned_64) return Unsigned_32
+   is
+      Import_Tag : constant MessageTag :=
+        (label => 16#0A35#, length => 4, protocol => 0, ipc => (others => False), reserved => 0);
+      Msg      : Message := NULL_MESSAGE;
+      Returned : MessageTag;
+      Status   : Unsigned_64;
+      H_Word   : Unsigned_64;
+   begin
+      if Handle /= null then Handle.all := 0; end if;
+      if Bytes /= null then Bytes.all := 0; end if;
+      if Meta /= null then Meta.all := 0; end if;
+      if Handle = null or else Bytes = null or else Meta = null then return 4; end if;
+      if Export_ID = 0 or else (Token_Lo = 0 and then Token_Hi = 0) then return 2; end if;
+      if not Native_GPU_Calls.Present (Endpoint) then return 4; end if;
+      Msg.tag := Import_Tag;
+      Msg.words := [1 or Shift_Left (Unsigned_64 (Export_ID), 32), Token_Lo, Token_Hi, 0];
+      Returned := Native_GPU_Calls.Call (Native_GPU_Calls.Target_Of (Endpoint), Msg);
+      Status := Msg.words (0) and 16#FFFF_FFFF#;
+      H_Word := Shift_Right (Msg.words (0), 32);
+      if Returned /= Import_Tag or else Msg.tag /= Import_Tag
+        or else Status > 3 or else Msg.words (1) /= 1
+      then
+         return 4;
+      end if;
+      if Status /= 0 then
+         return Unsigned_32 (Status);
+      end if;
+      if H_Word = 0 or else Msg.words (2) = 0 or else Msg.words (2) mod 4096 /= 0 then
+         return 4;
+      end if;
+      Handle.all := Unsigned_32 (H_Word);
+      Bytes.all  := Msg.words (2);
+      Meta.all   := Msg.words (3);
+      return 0;
+   end Import_Surface;
+
+   function Release_Export
+     (Endpoint : Native_GPU_Calls.C_Endpoint; Export_ID : Unsigned_32) return Unsigned_32
+   is
+      Rel_Tag : constant MessageTag :=
+        (label => 16#0A36#, length => 4, protocol => 0, ipc => (others => False), reserved => 0);
+      Msg      : Message := NULL_MESSAGE;
+      Returned : MessageTag;
+   begin
+      if Export_ID = 0 then return 2; end if;
+      if not Native_GPU_Calls.Present (Endpoint) then return 4; end if;
+      Msg.tag := Rel_Tag;
+      Msg.words := [1 or Shift_Left (Unsigned_64 (Export_ID), 32), 0, 0, 0];
+      Returned := Native_GPU_Calls.Call (Native_GPU_Calls.Target_Of (Endpoint), Msg);
+      if Returned /= Rel_Tag or else Msg.tag /= Rel_Tag
+        or else Msg.words (0) > 3 or else Msg.words (1) /= 1
+      then
+         return 4;
+      end if;
+      return Unsigned_32 (Msg.words (0));
+   end Release_Export;
 end Native_GPU_Buffers;

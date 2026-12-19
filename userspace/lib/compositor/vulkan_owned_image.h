@@ -11,6 +11,7 @@
  * release. A successful release means Vulkan API destruction, not proof of
  * physical page reclamation. No reset/reuse of a quarantined record. */
 #define CUBIT_SCANOUT_IMPORT_MAGIC UINT64_C(0x4355425453434E31)
+#define CUBIT_SURFACE_IMPORT_MAGIC UINT64_C(0x4355425453524631)
 
 struct cubit_scanout_import_desc {
     uint64_t magic;
@@ -18,6 +19,15 @@ struct cubit_scanout_import_desc {
     uint64_t secret_lo;
     uint64_t secret_hi;
     uint64_t pitch;
+};
+
+struct cubit_surface_import_desc {
+    uint64_t magic;
+    uint64_t export_id;
+    uint64_t token_lo;
+    uint64_t token_hi;
+    uint64_t width_height_pitch;
+    uint64_t format_tiling;
 };
 
 struct cubit_vulkan_owned_image {

@@ -106,7 +106,7 @@ done
 compile_ada "$root/userspace/lib/input/cubit-keys.adb"
 # The runtime units the platform layer needs that libc.a does not hold
 # (it holds the startup table, clock and system facts units).
-for unit in audio messages waits monotonic readiness channel_bells process_ids desktop_protocol desktop_messages \
+for unit in atomics futex_locks audio messages waits monotonic readiness channel_bells process_ids desktop_protocol desktop_messages \
     handles-kernel handles-ipc handles-memory_objects handles-notifications handles-control handles-devices; do
     unit_path="$runtime/cubit-$unit.adb"
     if [ "$arch" = aarch64 ] && [ -f "$runtime_arch/cubit-$unit.adb" ]; then

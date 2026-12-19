@@ -147,4 +147,15 @@ package body Intel_GPU_Extent_Directory is
       return Resolve (Object.Owner.all,
         (Root => Object.Owner.all'Address, Count => Object.Count), Offset, Bytes);
    end Resolve;
+   procedure Reset (Object : in out Directory) is
+   begin
+      Object.Started := False;
+      Object.Failed := False;
+      Object.Quota := 0;
+      Object.Limit := 0;
+      Object.Count := 0;
+      Object.Root := 0;
+      Object.Probes := 0;
+      Entries.Reset (Object.Items);
+   end Reset;
 end Intel_GPU_Extent_Directory;

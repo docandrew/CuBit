@@ -221,8 +221,12 @@ package Radeon_GPU_DCN315_DDC with SPARK_Mode, Pure is
      or (500 * 16#0001_0000#)  -- RX_INT_TIMER = 500
      or 500;                   -- CONNECTION_TIMER = 500
 
-   --  IH 5.2.1 HPD IRQ source decoding (DCN client 0x0A, SRCID 9, CTXID 0..4).
-   DCN_Src_HPD : constant Unsigned_8 := 9;
+   --  IH 5.2.1 HPD IRQ source decoding (DCN client 0x04, SRCID 0x42 =
+   --  DCN_1_0__SRCID__DC_HPD1_INT, CTXID 0..4 = HPD0..4, 6..10 = HPD0..4 RX).
+   DCN_Src_HPD : constant Unsigned_8 := 16#42#;
+
+   --  DC_HPD_INT_CONTROL RX interrupt ack bit (bit 20).
+   HPD_RX_Int_Ack_Bit : constant Unsigned_32 := 16#0010_0000#;
 
    type HPD_IRQ_Match is record
       Matched : Boolean   := False;
@@ -232,16 +236,27 @@ package Radeon_GPU_DCN315_DDC with SPARK_Mode, Pure is
 
    function Decode_HPD_IRQ (IV : Regs.IH_IV_Entry) return HPD_IRQ_Match;
 
-   --  Per-pin HPD storm & debounce tracker.
-   Storm_Window_Ms   : constant Unsigned_64 := 1_000;
-   Storm_Burst_Limit : constant Natural     := 10;
+   --  Per-pin HPD debounce, storm filter, and periodic sense fallback tracker.
+   Storm_Window_Ms        : constant Unsigned_64 := 1_000;
+   Storm_Burst_Limit      : constant Natural     := 10;
+   Storm_Reenable_Ms      : constant Unsigned_64 := 60_000;
+   Settle_Disconnect_Ms   : constant Unsigned_64 := 100;
+   Settle_Connect_Ms      : constant Unsigned_64 := 250;
+   HPD_Poll_Interval_Ms   : constant Unsigned_64 := 250;
+   Lightup_Retry_Delay_Ms : constant Unsigned_64 := 500;
+   Max_Lightup_Retries    : constant Natural     := 6;
 
    type HPD_Pin_State is record
-      Connected     : Boolean     := False;
-      Masked        : Boolean     := False;
-      Window_Start  : Unsigned_64 := 0;
-      Window_Events : Natural     := 0;
-      Total_Events  : Unsigned_64 := 0;
+      Connected            : Boolean     := False; -- last settled state
+      Raw_Connected        : Boolean     := False; -- latest observed HW sense
+      Pending_Settle       : Boolean     := False;
+      Saw_Disconnect_Pulse : Boolean     := False; -- low edge while settled connected
+      Last_Edge_Ms         : Unsigned_64 := 0;
+      Masked               : Boolean     := False;
+      Masked_At_Ms         : Unsigned_64 := 0;
+      Window_Start         : Unsigned_64 := 0;
+      Window_Events        : Natural     := 0;
+      Total_Events         : Unsigned_64 := 0;
    end record;
 
    type HPD_Filter_Result is record
@@ -249,9 +264,148 @@ package Radeon_GPU_DCN315_DDC with SPARK_Mode, Pure is
       Storm_Mask : Boolean := False;
    end record;
 
+   type HPD_Settled_Action is
+     (HPD_None,
+      HPD_Disconnected,
+      HPD_Connected,
+      HPD_Reconnected_Pulse);
+
+   procedure Init_HPD_Pin
+     (State             : out HPD_Pin_State;
+      Initial_Connected : Boolean)
+     with Post => State.Connected = Initial_Connected and then
+                  State.Raw_Connected = Initial_Connected and then
+                  not State.Pending_Settle and then
+                  not State.Saw_Disconnect_Pulse and then
+                  not State.Masked;
+
    procedure Note_HPD_Event
      (State         : in out HPD_Pin_State;
       Now_Connected : Boolean;
       Now_Ms        : Unsigned_64;
-      Result        : out HPD_Filter_Result);
+      Result        : out HPD_Filter_Result)
+     with Post => State.Raw_Connected = Now_Connected and then
+                  (if Result.Storm_Mask then State.Masked);
+
+   --  Periodic MMIO sense poll & settle evaluation: catches missed IRQ edges,
+   --  re-enables storm-masked pins after Storm_Reenable_Ms, and emits debounced
+   --  disconnect/connect/pulse actions once the cable sense has settled.
+   procedure Poll_HPD_Pin
+     (State         : in out HPD_Pin_State;
+      Now_Connected : Boolean;
+      Now_Ms        : Unsigned_64;
+      Unmask_IRQ    : out Boolean;
+      Rearm_IRQ     : out Boolean;
+      Action        : out HPD_Settled_Action)
+     with Post =>
+       State.Raw_Connected = Now_Connected and then
+       (if Action = HPD_Disconnected then not State.Connected and then not State.Pending_Settle) and then
+       (if Action = HPD_Connected then State.Connected and then not State.Pending_Settle) and then
+       (if Action = HPD_Reconnected_Pulse then State.Connected and then not State.Pending_Settle);
+
+   ---------------------------------------------------------------------------
+   --  Primary-output disconnect / reconnect & HDMI light-up recovery tracker
+   ---------------------------------------------------------------------------
+   type Output_Link_Phase is
+     (Link_Lit,
+      Link_Disconnected,
+      Link_DPMS_Off,
+      Link_Awaiting_Lightup,
+      Link_Failed);
+
+   type Link_Recovery_State is record
+      Phase             : Output_Link_Phase := Link_Lit;
+      DPMS_Blanked      : Boolean           := False;
+      Retries_Used      : Natural range 0 .. Max_Lightup_Retries := 0;
+      Next_Attempt_Ms   : Unsigned_64 := 0;
+      SCDC_Loss_Streak  : Natural range 0 .. 4 := 0;
+      Disconnect_Count  : Unsigned_64 := 0;
+      DPMS_Cycle_Count  : Unsigned_64 := 0;
+      Lightup_Successes : Unsigned_64 := 0;
+      Lightup_Failures  : Unsigned_64 := 0;
+   end record;
+
+   function Link_Recovery_Invariant (State : Link_Recovery_State) return Boolean is
+     (not State.DPMS_Blanked or else State.Phase = Link_DPMS_Off);
+
+   --  Intentional display low-power / DPMS standby: suppresses automatic HPD
+   --  bounce or SCDC light-ups until Exit_DPMS_Off is explicitly requested.
+   procedure Enter_DPMS_Off (State : in out Link_Recovery_State)
+     with Post => State.DPMS_Blanked and then
+                  State.Phase = Link_DPMS_Off and then
+                  State.Retries_Used = 0 and then
+                  State.Next_Attempt_Ms = 0 and then
+                  State.SCDC_Loss_Streak = 0 and then
+                  Link_Recovery_Invariant (State);
+
+   --  Leave intentional DPMS standby: if a monitor is currently attached, arm
+   --  immediate light-up (with retries if a KVM/sink wakes slowly); otherwise
+   --  transition to Link_Disconnected so the next HPD connect lights it up.
+   procedure Exit_DPMS_Off
+     (State     : in out Link_Recovery_State;
+      Connected : Boolean;
+      Now_Ms    : Unsigned_64)
+     with Post => not State.DPMS_Blanked and then
+                  State.Retries_Used = 0 and then
+                  State.SCDC_Loss_Streak = 0 and then
+                  Link_Recovery_Invariant (State) and then
+                  (if Connected
+                   then State.Phase = Link_Awaiting_Lightup
+                        and then State.Next_Attempt_Ms = Now_Ms
+                   else State.Phase = Link_Disconnected
+                        and then State.Next_Attempt_Ms = 0);
+
+   procedure Note_Link_Disconnect (State : in out Link_Recovery_State)
+     with Post => State.Retries_Used = 0 and then
+                  State.SCDC_Loss_Streak = 0 and then
+                  State.DPMS_Blanked = State.DPMS_Blanked'Old and then
+                  State.Phase = (if State.DPMS_Blanked then Link_DPMS_Off else Link_Disconnected) and then
+                  Link_Recovery_Invariant (State);
+
+   procedure Schedule_Lightup
+     (State  : in out Link_Recovery_State;
+      Now_Ms : Unsigned_64)
+     with Post => State.DPMS_Blanked = State.DPMS_Blanked'Old and then
+                  State.Retries_Used = 0 and then
+                  State.SCDC_Loss_Streak = 0 and then
+                  Link_Recovery_Invariant (State) and then
+                  (if State.DPMS_Blanked
+                   then State.Phase = Link_DPMS_Off and then State.Next_Attempt_Ms = 0
+                   else State.Phase = Link_Awaiting_Lightup and then State.Next_Attempt_Ms = Now_Ms);
+
+   function Lightup_Attempt_Due
+     (State  : Link_Recovery_State;
+      Now_Ms : Unsigned_64) return Boolean is
+     (not State.DPMS_Blanked
+      and then State.Phase = Link_Awaiting_Lightup
+      and then Now_Ms >= State.Next_Attempt_Ms);
+
+   procedure Record_Lightup_Result
+     (State     : in out Link_Recovery_State;
+      Succeeded : Boolean;
+      Now_Ms    : Unsigned_64;
+      Exhausted : out Boolean)
+     with Pre  => not State.DPMS_Blanked,
+          Post => not State.DPMS_Blanked and then
+                  Link_Recovery_Invariant (State) and then
+                  (if Succeeded
+                   then State.Phase = Link_Lit and then State.Retries_Used = 0 and then not Exhausted
+                   elsif Exhausted
+                   then State.Phase = Link_Failed
+                   else State.Phase = Link_Awaiting_Lightup);
+
+   --  Track periodic idle SCDC link-health reads while Link_Lit: two consecutive
+   --  unhealthy reads trigger an automatic link retrain without waiting for HPD.
+   procedure Note_SCDC_Link_Health
+     (State           : in out Link_Recovery_State;
+      Link_Healthy    : Boolean;
+      Now_Ms          : Unsigned_64;
+      Trigger_Retrain : out Boolean)
+     with Pre  => Link_Recovery_Invariant (State),
+          Post => Link_Recovery_Invariant (State) and then
+                  (if State.DPMS_Blanked then not Trigger_Retrain) and then
+                  (if Trigger_Retrain
+                   then not State.DPMS_Blanked
+                        and then State.Phase = Link_Awaiting_Lightup
+                        and then State.Next_Attempt_Ms = Now_Ms);
 end Radeon_GPU_DCN315_DDC;

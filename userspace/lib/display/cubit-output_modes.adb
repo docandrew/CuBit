@@ -233,6 +233,139 @@ package body CuBit.Output_Modes with SPARK_Mode is
       return (True, Item);
    end Decode_Identity;
 
+   function Decode_Set_Power (Service : OD.Provider; Wire : DP.Wire_Message)
+      return Power_Request_Decoding
+   is
+      W0 : constant Unsigned_64 := Wire.Words (0);
+      Has_Mode : Boolean;
+      Is_Exact : Boolean := False;
+      Action : Power_Action;
+   begin
+      if Wire.Label /= Code (Service, Set_Power) or else Wire.Length /= 4 or else
+        Wire.Flags /= 0 or else Wire.Reserved /= 0
+      then
+         return (Valid => False);
+      end if;
+
+      --  Only 15 canonical header encodings exist: 5 actions x (no mode,
+      --  Best_Rate mode, Exact_Rate mode). Matching them directly keeps both
+      --  validation and SMT canonicality proofs trivial.
+      case W0 is
+         when 16#0000_0000# =>
+            Action := Power_Off;     Has_Mode := False;
+         when 16#0000_0001# =>
+            Action := Power_On;      Has_Mode := False;
+         when 16#0000_0002# =>
+            Action := Power_Retrain; Has_Mode := False;
+         when 16#0000_0003# =>
+            Action := Power_Mirror;  Has_Mode := False;
+         when 16#0000_0004# =>
+            Action := Power_Extend;  Has_Mode := False;
+         when 16#0000_0100# =>
+            Action := Power_Off;     Has_Mode := True; Is_Exact := False;
+         when 16#0000_0101# =>
+            Action := Power_On;      Has_Mode := True; Is_Exact := False;
+         when 16#0000_0102# =>
+            Action := Power_Retrain; Has_Mode := True; Is_Exact := False;
+         when 16#0000_0103# =>
+            Action := Power_Mirror;  Has_Mode := True; Is_Exact := False;
+         when 16#0000_0104# =>
+            Action := Power_Extend;  Has_Mode := True; Is_Exact := False;
+         when 16#0001_0100# =>
+            Action := Power_Off;     Has_Mode := True; Is_Exact := True;
+         when 16#0001_0101# =>
+            Action := Power_On;      Has_Mode := True; Is_Exact := True;
+         when 16#0001_0102# =>
+            Action := Power_Retrain; Has_Mode := True; Is_Exact := True;
+         when 16#0001_0103# =>
+            Action := Power_Mirror;  Has_Mode := True; Is_Exact := True;
+         when 16#0001_0104# =>
+            Action := Power_Extend;  Has_Mode := True; Is_Exact := True;
+         when others =>
+            return (Valid => False);
+      end case;
+
+      if not Has_Mode then
+         if Wire.Words (1) /= 0 or else Wire.Words (2) /= 0 or else Wire.Words (3) /= 0 then
+            return (Valid => False);
+         end if;
+         declare
+            Item : constant Power_Request := (With_Mode => False, Action => Action);
+            Back : constant DP.Wire_Message := Encode_Set_Power (Service, Item);
+         begin
+            pragma Assert (Back.Words (0) = Wire.Words (0));
+            pragma Assert (Back.Words (1) = Wire.Words (1));
+            pragma Assert (Back.Words (2) = Wire.Words (2));
+            pragma Assert (Back.Words (3) = Wire.Words (3));
+            pragma Assert (Back.Words = Wire.Words);
+            pragma Assert (Back = Wire);
+            return (True, Item);
+         end;
+      end if;
+
+      if Wire.Words (1) not in 1 .. Unsigned_64 (OD.Extent'Last) or else
+        Wire.Words (2) not in 1 .. Unsigned_64 (OD.Extent'Last) or else
+        not ((not Is_Exact and then Wire.Words (3) = 0) or else
+             (Is_Exact and then
+              Wire.Words (3) in Unsigned_64 (Millihertz'First) .. Unsigned_64 (Millihertz'Last)))
+      then
+         return (Valid => False);
+      end if;
+
+      declare
+         Size : constant Mode := (OD.Extent (Wire.Words (1)), OD.Extent (Wire.Words (2)));
+         Req  : constant Mode_Request :=
+           (if not Is_Exact then (Best_Rate, Size)
+            else (Exact_Rate, Size, Millihertz (Wire.Words (3))));
+         Item : constant Power_Request := (With_Mode => True, Action => Action, Target => Req);
+         Back : constant DP.Wire_Message := Encode_Set_Power (Service, Item);
+      begin
+         pragma Assert (Back.Words (0) = Wire.Words (0));
+         pragma Assert (Back.Words (1) = Wire.Words (1));
+         pragma Assert (Back.Words (2) = Wire.Words (2));
+         pragma Assert (Back.Words (3) = Wire.Words (3));
+         pragma Assert (Back.Words = Wire.Words);
+         pragma Assert (Back = Wire);
+         return (True, Item);
+      end;
+   end Decode_Set_Power;
+
+   function Decode_Power_Result (Service : OD.Provider; Wire : DP.Wire_Message)
+      return Power_Result_Decoding
+   is
+      Conn : OD.Connection_State;
+   begin
+      if Wire.Label /= Code (Service, Set_Power) or else Wire.Length /= 4 or else
+        Wire.Flags /= 0 or else Wire.Reserved /= 0 or else
+        Wire.Words (0) > DP.Status_Code'Enum_Rep (DP.Status_Code'Last) or else
+        Wire.Words (1) > OD.Connection_State'Enum_Rep (OD.Connection_State'Last) or else
+        Wire.Words (2) not in 1 .. Unsigned_64 (OD.Extent'Last) or else
+        Wire.Words (3) not in 1 .. Unsigned_64 (OD.Extent'Last)
+      then
+         return (Valid => False);
+      end if;
+      Conn :=
+        (case Wire.Words (1) is
+           when 0 => OD.Lit,
+           when 1 => OD.Connected_Not_Lit,
+           when others => OD.Disconnected);
+      declare
+         Item : constant Power_Result :=
+           (Status     => Status_Of (Wire.Words (0)),
+            Connection => Conn,
+            Current    => (OD.Extent (Wire.Words (2)), OD.Extent (Wire.Words (3))));
+         Back : constant DP.Wire_Message := Encode_Power_Result (Service, Item);
+      begin
+         pragma Assert (Back.Words (0) = Wire.Words (0));
+         pragma Assert (Back.Words (1) = Wire.Words (1));
+         pragma Assert (Back.Words (2) = Wire.Words (2));
+         pragma Assert (Back.Words (3) = Wire.Words (3));
+         pragma Assert (Back.Words = Wire.Words);
+         pragma Assert (Back = Wire);
+         return (True, Item);
+      end;
+   end Decode_Power_Result;
+
    function Fit (Requested, Minimum : Mode; Budget : Byte_Count) return Mode is
       Raised : constant Mode :=
         (OD.Extent'Max (Requested.Width, Minimum.Width),

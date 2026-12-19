@@ -44,6 +44,9 @@ package Intel_GPU_Mode_Admission with SPARK_Mode, Pure is
       --  The CD clock now; modes needing more are refused (CuBit does not
       --  change CDCLK yet).
       CDCLK : CD_Clock_kHz := 0;
+      --  True when Port is a Type-C / Dekel PHY wired as a static Legacy HDMI
+      --  port (e.g. IdeaPad ADL-N DDI-TC2) with Dekel PLL support enabled.
+      Legacy_Type_C : Boolean := False;
    end record;
 
    type Verdict is
@@ -82,13 +85,18 @@ package Intel_GPU_Mode_Admission with SPARK_Mode, Pure is
       elsif Item.Sink.Max_TMDS = 0 then HDMI_Default_Max_TMDS
       else Item.Sink.Max_TMDS);
 
+   function Port_Supported (Item : Facts) return Boolean is
+     (R.Is_Combo (Item.Port) or else (R.Is_Type_C (Item.Port) and then Item.Legacy_Type_C));
+
    function Judge (Mode : E.Timing; Item : Facts) return Verdict is
      (if Mode.Sync.Kind /= E.Digital_Separate then Not_Digital_Separate_Sync
-      elsif not R.Is_Combo (Item.Port) then Type_C_Port
+      elsif not Port_Supported (Item) then Type_C_Port
       elsif Item.Link = DisplayPort_Link then DisplayPort_Link_Unsupported
       elsif Pixel_kHz (Mode) > Source_Max_TMDS then Above_Source_TMDS
       elsif Pixel_kHz (Mode) > Sink_Max_TMDS (Item) then Above_Sink_TMDS
-      elsif Pixel_kHz (Mode) > Combo_Hole_Low and then Pixel_kHz (Mode) < Combo_Hole_High
+      elsif R.Is_Combo (Item.Port)
+        and then Pixel_kHz (Mode) > Combo_Hole_Low
+        and then Pixel_kHz (Mode) < Combo_Hole_High
       then In_Combo_Clock_Hole
       elsif Pixel_kHz (Mode) > Scrambling_Threshold and then not Item.Sink.SCDC
       then Needs_Scrambling_Without_SCDC
@@ -99,9 +107,10 @@ package Intel_GPU_Mode_Admission with SPARK_Mode, Pure is
           Pixel_kHz (Mode) <= Source_Max_TMDS and then
           Pixel_kHz (Mode) <= Sink_Max_TMDS (Item) and then
           Pixel_kHz (Mode) <= Pixels_Per_CDCLK * Item.CDCLK and then
-          not (Pixel_kHz (Mode) > Combo_Hole_Low and then Pixel_kHz (Mode) < Combo_Hole_High) and then
+          (not R.Is_Combo (Item.Port) or else
+           not (Pixel_kHz (Mode) > Combo_Hole_Low and then Pixel_kHz (Mode) < Combo_Hole_High)) and then
           (Pixel_kHz (Mode) <= Scrambling_Threshold or else Item.Sink.SCDC) and then
-          R.Is_Combo (Item.Port) and then Item.Link /= DisplayPort_Link and then
+          Port_Supported (Item) and then Item.Link /= DisplayPort_Link and then
           Mode.Sync.Kind = E.Digital_Separate);
 
    --  One verdict per mode of a catalog list.

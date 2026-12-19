@@ -16,4 +16,9 @@ package Intel_GPU_Extent_Growth is
      (Arena_ID : Unsigned_64; Index : Positive;
       Pages : Intel_GPU_Buffer_Reply.Layout.Page_Count; Generation : Unsigned_32;
       Buffer : out Intel_GPU_Buffer_Reply.Extent_View; Success, Pending : out Boolean);
+   --  Trusted supervisor hot-swap boundary only: release the extent-directory
+   --  metadata reservation and return the adapter to unconfigured state.
+   generic
+      with procedure Release_Arena (Object : in out Storage.Arena; Accepted : out Boolean);
+   procedure Reset (Released : out Boolean);
 end Intel_GPU_Extent_Growth;
