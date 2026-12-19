@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
-"""CuBit Precision Workstation desktop icons (CVIF + SVG + PNG source).
+"""CuBit Precision Workstation desktop icons (CVIF v1 generator).
 
 Every icon is authored once in CuBit's lightweight, script-free CVIF geometry
 IR (bounded polygons <= 16 vertices, rounded rectangles, circles, polylines,
-solid or 2-stop linear gradients, and a deep-slate silhouette underlay).
-
-Design grammar:
-  - Unified 2:1 CAD isometric (26.57 deg) for 3D volumetric hardware/objects
-  - Clean front-elevation machined slabs (uniform bottom extrusion + top
-    specular bevel) for planar instruments and glyphs
-  - Silhouette underlay strictly behind fills (#18222C); internal 3D ridges
-    use clean tonal facet contrast and razor top-left specular highlights
-  - Harmonized with CuBit Machined Alloy Light and Dark palettes
+Bezier paths, solid or 2-stop linear gradients, and a deep-slate silhouette
+underlay).
 
 Outputs:
-  1. assets/desktop-icons/svg/<name>.svg              (plain zero-script SVG)
-  2. assets/desktop-icons/png/<name>-{16..64}.png     (atlas PNG exports)
-  3. userspace/lib/ui/cubit-ui-desktop_vector_icons.ads (native Ada CVIF IR)
+  1. assets/desktop-icons/cvif/<name>.cvif            (standalone .cvif v1 files)
+  2. userspace/lib/ui/cubit-ui-desktop_vector_icons.ads (native Ada CVIF IR)
 
 Run from the repository root inside nix develop:
   python3 assets/desktop-icons/make.py
@@ -24,14 +16,15 @@ Run from the repository root inside nix develop:
 """
 import math
 from pathlib import Path
-import subprocess
+import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SIZES = (16, 24, 32, 48, 64)
+sys.path.insert(0, str(ROOT / "tools"))
+import cvif  # noqa: E402
 VIEW = 48
 INK = "#18222C"
-UNIT_SCALE = 8  # 1/8-unit fixed-point for CVIF Ada export
+UNIT_SCALE = 8  # 1/8-unit fixed-point for CVIF export
 
 # Precision Workstation Palette: (light, mid, dark, deep)
 PAL = {
@@ -117,6 +110,13 @@ class Icon:
             step = (len(pts) - 1) / 15.0
             pts = [pts[int(round(k * step))] for k in range(16)]
         self.cvif.append(("Shape_Polyline", pts, 0, 0, 0, 0, 0, width, color, color, "s", alpha, sil_w if silhouette else 0.0))
+
+    def bezier_fill(self, x, y, segs, c0, c1=None, grad_dir="v", alpha=255, silhouette=True, sil_w=2.4):
+        c1 = c1 or c0
+        self.cvif.append(("Shape_Bezier_Fill", segs, x, y, 0, 0, 0, 0, c0, c1, grad_dir, alpha, sil_w if silhouette else 0.0))
+
+    def bezier_stroke(self, x, y, segs, color, width=1.6, alpha=255, silhouette=False, sil_w=3.2):
+        self.cvif.append(("Shape_Bezier_Stroke", segs, x, y, 0, 0, 0, width, color, color, "s", alpha, sil_w if silhouette else 0.0))
 
     def iso_box(self, x0, y0, z0, dx, dy, dz, top_c, left_c, right_c, ox=24.0, oy=24.0, s=1.0,
                 silhouette=True, highlight=True, sil_w=2.5):
@@ -287,41 +287,71 @@ def console():
 
 
 def files():
+    """Direction A: Angled 2:1 isometric brass portfolio folder with peeking sheets."""
     i = Icon("files")
-    b, p = PAL["brass"], PAL["paper"]
-    back = [(6, 11), (18, 11), (21, 15), (42, 15), (42, 39), (6, 39)]
-    i.poly(back, b[2], b[3], "v", sil_w=2.5)
-    i.rrect(10, 15.5, 28, 10, 1.5, p[0], p[1], "v", silhouette=False)
-    i.line([(13, 18.5), (27, 18.5)], PAL["teal"][1], 1.2, alpha=160)
-    i.rrect(6, 19.5, 36, 19.5, 2.5, b[0], b[1], "v", silhouette=True, sil_w=2.0)
-    i.line([(8.5, 20.8), (39.5, 20.8)], "#FFFFFF", 1.2, alpha=180)
-    i.line([(8.5, 37.8), (39.5, 37.8)], b[3], 1.1, alpha=130)
+    b, p, t = PAL["brass"], PAL["paper"], PAL["teal"]
+    # Wide folder facing front-right on 2:1 isometric plane (tab on upper-left)
+    # Rear brass backing with upper-left index tab
+    back = [
+        (7.5, 13.5), (17.5, 9.2), (21.5, 11.2), (34.5, 6.5),
+        (34.5, 29.0), (10.5, 39.5), (7.5, 37.5),
+    ]
+    i.poly(back, b[2], b[3], "v", sil_w=2.6)
+    # Two crisp paper + cyan-tabbed sheets fanned neatly inside the folder
+    sheet1 = [(11.5, 15.8), (36.0, 8.2), (36.0, 27.5), (11.5, 37.0)]
+    i.poly(sheet1, t[0], t[1], "v", sil_w=1.7)
+    sheet2 = [(13.0, 18.0), (38.0, 10.5), (38.0, 29.0), (13.0, 38.2)]
+    i.poly(sheet2, p[0], p[1], "v", sil_w=1.7)
+    # Wide angled brass front flap leaning slightly open toward viewer-right
+    front = [(10.5, 39.5), (38.2, 28.8), (41.2, 13.8), (14.2, 22.8)]
+    i.poly(front, b[0], b[2], "d", sil_w=2.6)
+    # Dark brass spine edge along bottom-left fold
+    spine = [(7.5, 13.5), (10.5, 39.5), (7.5, 37.5)]
+    i.poly(spine, b[3], b[3], "v", silhouette=False)
+    # Crisp white top-rim highlight along the front flap lip
+    i.line([(14.8, 23.2), (40.2, 14.6)], "#FFFFFF", 1.35, alpha=195)
     return i
 
 
 def settings():
+    """Direction A: Angled 3/4 isometric machined steel gear with cyan jewel hub."""
     i = Icon("settings")
-    a, t = PAL["alloy"], PAL["teal"]
-    cx, cy = 24.0, 23.0
+    a, t, s = PAL["alloy"], PAL["teal"], PAL["slate"]
+    cx, cy = 24.0, 24.0
     teeth = 8
-    # Draw gear as base circular disc + 8 machined teeth so CVIF stays <= 16 verts per poly!
-    for dy_e, col0, col1, sw in ((2.5, a[2], a[3], 2.4), (0.0, a[0], a[2], 2.1)):
+
+    # 3/4 tilted ellipse mapping (facing upper-left-front like Direction A)
+    def gear_pt(ang, r, dx_off=0.0, dy_off=0.0):
+        ca, sa = math.cos(ang), math.sin(ang)
+        # Subtle 3/4 tilt foreshortening along 30-deg axis
+        u = ca * r * 0.86 - sa * r * 0.18
+        v = ca * r * 0.18 + sa * r * 0.96
+        return (cx + dx_off + u, cy + dy_off + v)
+
+    # Rear machined extrusion layer (deep steel depth)
+    for dx_e, dy_e, col0, col1, sw in ((2.6, 1.8, a[2], a[3], 2.5), (0.0, 0.0, a[0], a[2], 2.1)):
         for k in range(teeth):
-            ang = k * (2 * math.pi / teeth)
-            ca, sa = math.cos(ang), math.sin(ang)
-            tx, ty = -sa * 3.1, ca * 3.1
-            r0, r1 = 11.5, 17.6
+            a0 = k * (2 * math.pi / teeth) - 0.20
+            a1 = k * (2 * math.pi / teeth) - 0.13
+            a2 = k * (2 * math.pi / teeth) + 0.13
+            a3 = k * (2 * math.pi / teeth) + 0.20
             tooth = [
-                (cx + ca * r0 - tx, cy + dy_e + sa * r0 - ty),
-                (cx + ca * r1 - tx * 0.78, cy + dy_e + sa * r1 - ty * 0.78),
-                (cx + ca * r1 + tx * 0.78, cy + dy_e + sa * r1 + ty * 0.78),
-                (cx + ca * r0 + tx, cy + dy_e + sa * r0 + ty),
+                gear_pt(a0, 11.4, dx_e, dy_e),
+                gear_pt(a1, 17.6, dx_e, dy_e),
+                gear_pt(a2, 17.6, dx_e, dy_e),
+                gear_pt(a3, 11.4, dx_e, dy_e),
             ]
             i.poly(tooth, col0, col1, "d", sil_w=sw)
-        i.circle(cx, cy + dy_e, 13.4, col0, col1, "d", sil_w=sw)
-    i.circle(cx, cy, 8.8, a[2], a[3], "v", silhouette=False)
-    i.circle(cx, cy, 7.2, t[0], t[2], "d", silhouette=False)
-    i.circle(cx, cy, 3.6, PAL["slate"][2], PAL["slate"][3], "v", silhouette=False)
+        rim = [gear_pt(k * (2 * math.pi / 16), 13.0, dx_e, dy_e) for k in range(16)]
+        i.poly(rim, col0, col1, "d", sil_w=sw)
+
+    # Recessed dark steel bearing well + glowing cyan jewel center
+    well = [gear_pt(k * (2 * math.pi / 16), 8.2) for k in range(16)]
+    i.poly(well, s[1], s[3], "d", silhouette=False)
+    jewel = [gear_pt(k * (2 * math.pi / 16), 5.8) for k in range(16)]
+    i.poly(jewel, t[0], t[2], "d", sil_w=1.3)
+    core = [gear_pt(k * (2 * math.pi / 12), 2.8) for k in range(12)]
+    i.poly(core, "#FFFFFF", t[0], "d", alpha=210, silhouette=False)
     return i
 
 
@@ -352,14 +382,26 @@ def logs():
 
 
 def trace():
+    """Direction A: Angled 2:1 isometric oscilloscope wedge with live cyan trace."""
     i = Icon("trace")
-    i.machined_slab(6, 9, 36, 28, 3.5, "slate", depth=2.6)
-    i.rrect(9, 12, 30, 22, 2.0, "#101820", "#0B1117", "v", silhouette=False)
-    i.line([(9.5, 23), (38.5, 23)], PAL["teal"][2], 0.8, alpha=110)
-    i.line([(24, 12.5), (24, 33.5)], PAL["teal"][2], 0.8, alpha=110)
-    wave = [(10.5, 24), (15, 24), (18, 16.5), (22, 30), (26.5, 19.5), (30, 24), (37.5, 24)]
-    i.line(wave, PAL["teal"][0], 2.1)
-    i.circle(26.5, 19.5, 2.0, PAL["emerald"][0], silhouette=False)
+    s, a, t, e, b = PAL["slate"], PAL["alloy"], PAL["teal"], PAL["emerald"], PAL["brass"]
+    i.iso_box(-12, -10, -8, 24, 20, 14, (a[0], a[2]), (s[1], s[3]), (s[2], s[3]), ox=24, oy=25)
+    # Recessed dark oscilloscope screen on left-front face
+    LF = lambda u, v: left_face(-12, 10, -8, u, v, 24, 25)
+    i.poly([LF(2.2, 2.2), LF(21.8, 2.2), LF(21.8, 11.8), LF(2.2, 11.8)], "#0D151D", "#080D13", "v", silhouette=False)
+    i.line([LF(2.5, 7.0), LF(21.5, 7.0)], t[2], 0.9, alpha=120)
+    # Crisp glowing oscilloscope spike trace
+    wave = [
+        LF(3.2, 7.0), LF(7.0, 7.0), LF(9.6, 10.8),
+        LF(12.6, 3.4), LF(15.6, 9.6), LF(18.0, 7.0), LF(20.8, 7.0),
+    ]
+    i.line(wave, t[0], 2.0)
+    pt = LF(15.6, 9.6)
+    i.circle(pt[0], pt[1], 1.7, e[0], e[1], silhouette=False)
+    # Brass tuning dial on right side face
+    RF = lambda u, v: right_face(12, -10, -8, u, v, 24, 25)
+    knob = RF(10.0, 7.0)
+    i.circle(knob[0], knob[1], 2.6, b[0], b[2], "d", sil_w=1.4)
     return i
 
 
@@ -498,40 +540,32 @@ def clip_value():
 
 
 def clip_mask():
-    """A secret: precision masquerade eyemask in deep anodized violet with brass trim."""
+    """Direction A: Brushed-alloy privacy shield with frosted violet-cyan visor band."""
     i = Icon("clip-mask")
-    b = PAL["brass"]
-    # Sleek brass handle stick extending cleanly below the nose bridge
-    i.line([(24.0, 27.5), (24.0, 41.0)], b[0], 1.85, silhouette=True, sil_w=3.4)
-    # Sleek, wide 14-vertex domino eyemask silhouette (fits CVIF <= 16 vertex bound)
-    mask = [
-        (3.5, 17.5), (9.5, 13.5), (17.0, 13.5), (24.0, 16.5),
-        (31.0, 13.5), (38.5, 13.5), (44.5, 17.5), (43.2, 24.5),
-        (37.5, 30.2), (30.2, 30.5), (24.0, 26.2), (17.8, 30.5),
-        (10.5, 30.2), (4.8, 24.5),
+    a, v, t = PAL["alloy"], PAL["violet"], PAL["teal"]
+    # Clean Bezier-curved machined alloy shield silhouette
+    shield_segs = [
+        {"kind": "Line_To", "x": 38.0, "y": 10.5},
+        {"kind": "Cubic_To", "cx1": 38.0, "cy1": 24.0, "cx2": 33.5, "cy2": 34.5, "x": 24.0, "y": 42.5},
+        {"kind": "Cubic_To", "cx1": 14.5, "cy1": 34.5, "cx2": 10.0, "cy2": 24.0, "x": 10.0, "y": 10.5},
+        {"kind": "Close"},
     ]
-    i.poly(mask, "#8352EC", "#421D8F", "v", sil_w=2.8)
-    # Crisp gold/brass brow trim tracing the upper cat-eye arches
-    brow = [
-        (6.2, 17.6), (10.8, 15.2), (17.0, 15.2), (24.0, 18.2),
-        (31.0, 15.2), (37.2, 15.2), (41.8, 17.6),
+    i.bezier_fill(24.0, 5.5, shield_segs, a[0], a[2], "d", sil_w=2.6)
+    # Right-half subtle bevel shade for 3D faceted shield ridge
+    right_half = [
+        {"kind": "Line_To", "x": 36.2, "y": 11.4},
+        {"kind": "Cubic_To", "cx1": 36.2, "cy1": 23.6, "cx2": 32.2, "cy2": 33.2, "x": 24.0, "y": 40.2},
+        {"kind": "Close"},
     ]
-    i.line(brow, "#FFD559", 1.75)
-    # Wide almond eye cutouts with crisp gold rims
-    def eye_poly(cx, cy, rx, ry):
-        return [
-            (cx - rx, cy),
-            (cx - rx * 0.55, cy - ry * 0.85),
-            (cx, cy - ry),
-            (cx + rx * 0.55, cy - ry * 0.85),
-            (cx + rx, cy),
-            (cx + rx * 0.55, cy + ry * 0.85),
-            (cx, cy + ry),
-            (cx - rx * 0.55, cy + ry * 0.85),
-        ]
-    for ex in (14.6, 33.4):
-        i.poly(eye_poly(ex, 22.8, 5.9, 3.6), "#FFD559", "#C88B14", "v", silhouette=False)
-        i.poly(eye_poly(ex, 22.8, 4.6, 2.5), "#120824", "#090414", "v", silhouette=False)
+    i.bezier_fill(24.0, 7.2, right_half, a[1], a[3], "v", alpha=145, silhouette=False)
+    # Sleek angled frosted violet-cyan privacy redaction visor wrapping across front
+    visor = [
+        (6.0, 17.5), (41.5, 22.8), (41.5, 30.8), (6.0, 25.5),
+    ]
+    i.poly(visor, v[0], t[1], "h", alpha=235, sil_w=2.4)
+    # Inner glowing cyan-white optical slit highlight along top of visor
+    i.line([(7.5, 19.6), (39.8, 24.4)], "#FFFFFF", 1.6, alpha=215)
+    i.line([(7.5, 23.8), (39.8, 28.6)], t[0], 1.4, alpha=190)
     return i
 
 
@@ -574,25 +608,66 @@ def mesa():
 
 
 def web():
+    """Direction A: Translucent cyan-teal glass globe with curved Bezier meridians & brass orbit."""
     i = Icon("web")
-    c, e = PAL["cobalt"], PAL["emerald"]
-    i.circle(24, 24, 16.8, c[0], c[2], "d", sil_w=2.4)
-    i.poly([(13, 15), (22, 12), (25, 19), (19, 26), (12, 22)], e[0], e[1], "v", alpha=230, silhouette=False)
-    i.poly([(26, 22), (36, 20), (37, 30), (29, 35), (25, 29)], e[0], e[2], "v", alpha=220, silhouette=False)
-    # Crisp precision latitude & longitude arcs
-    i.line([(8.5, 24), (39.5, 24)], "#FFFFFF", 1.1, alpha=150)
-    i.line([(12, 16.5), (36, 16.5)], "#FFFFFF", 0.9, alpha=110)
-    i.line([(12, 31.5), (36, 31.5)], "#FFFFFF", 0.9, alpha=110)
-    i.line([(24, 8.5), (24, 39.5)], "#FFFFFF", 1.1, alpha=150)
+    t, c, b = PAL["teal"], PAL["cobalt"], PAL["brass"]
+    # Rear half of angled brass orbital ring (behind globe)
+    i.bezier_stroke(
+        7.5, 30.2,
+        [{"kind": "Cubic_To", "cx1": 4.2, "cy1": 23.0, "cx2": 32.5, "cy2": 10.5, "x": 40.5, "y": 17.8}],
+        b[2], width=2.8, silhouette=True, sil_w=5.0,
+    )
+    # Translucent teal-cobalt glass sphere
+    i.circle(24.0, 24.0, 15.2, t[0], c[2], "d", sil_w=2.6)
+    # Soft top-left glass specular crescent
+    i.circle(19.2, 18.2, 6.8, "#FFFFFF", t[0], "d", alpha=95, silhouette=False)
+    # Curved Bezier latitude & longitude meridian arcs across sphere
+    i.bezier_stroke(
+        24.0, 9.2,
+        [{"kind": "Cubic_To", "cx1": 15.2, "cy1": 15.5, "cx2": 15.2, "cy2": 32.5, "x": 24.0, "y": 38.8}],
+        "#FFFFFF", width=1.25, alpha=180,
+    )
+    i.bezier_stroke(
+        24.0, 9.2,
+        [{"kind": "Cubic_To", "cx1": 32.8, "cy1": 15.5, "cx2": 32.8, "cy2": 32.5, "x": 24.0, "y": 38.8}],
+        "#FFFFFF", width=1.25, alpha=160,
+    )
+    i.bezier_stroke(
+        9.4, 23.5,
+        [{"kind": "Quad_To", "cx1": 24.0, "cy1": 28.5, "x": 38.6, "y": 23.5}],
+        "#FFFFFF", width=1.25, alpha=180,
+    )
+    i.bezier_stroke(
+        11.8, 16.5,
+        [{"kind": "Quad_To", "cx1": 24.0, "cy1": 20.5, "x": 36.2, "y": 16.5}],
+        "#FFFFFF", width=1.0, alpha=130,
+    )
+    # Front half of gleaming angled brass orbital ring sweeping in front of globe
+    i.bezier_stroke(
+        40.5, 17.8,
+        [{"kind": "Cubic_To", "cx1": 43.8, "cy1": 25.0, "cx2": 15.5, "cy2": 37.5, "x": 7.5, "y": 30.2}],
+        b[0], width=3.0, silhouette=True, sil_w=5.2,
+    )
     return i
 
 
 def media():
+    """Direction A: Angled 3D isometric dark-slate play prism with glowing cyan triangle."""
     i = Icon("media")
-    i.machined_slab(7, 9, 34, 28, 3.5, "slate", depth=2.6)
-    i.rrect(10, 12, 28, 22, 2.0, PAL["slate"][2], PAL["slate"][3], "v", silhouette=False)
-    play = [(19.5, 16.5), (32.0, 23.0), (19.5, 29.5)]
-    i.poly(play, PAL["teal"][0], PAL["teal"][2], "v", sil_w=1.8)
+    s, a, t = PAL["slate"], PAL["alloy"], PAL["teal"]
+    # Bold 3D extruded isometric play-button prism (thick anodized slate body + cyan face)
+    # Rear extruded depth sides
+    depth_top = [(11.0, 11.0), (15.5, 8.2), (40.5, 21.5), (36.0, 24.5)]
+    depth_bot = [(36.0, 24.5), (40.5, 21.5), (40.5, 25.0), (15.5, 39.2), (11.0, 36.8)]
+    i.poly(depth_top, a[1], s[0], "h", sil_w=2.5)
+    i.poly(depth_bot, s[2], s[3], "v", sil_w=2.5)
+    # Main front luminous cyan-teal bevelled play triangle
+    front = [(11.0, 11.0), (36.5, 24.0), (11.0, 36.8)]
+    i.poly(front, t[0], t[2], "d", sil_w=2.6)
+    # Inner bevelled highlight facet
+    inner = [(14.5, 16.0), (30.5, 24.0), (14.5, 32.0)]
+    i.poly(inner, "#FFFFFF", t[0], "d", alpha=95, silhouette=False)
+    i.line([(12.5, 12.6), (34.5, 23.8)], "#FFFFFF", 1.4, alpha=205)
     return i
 
 
@@ -640,48 +715,129 @@ def gameboy():
 
 
 def doom():
+    """Direction A: Isometric 3/4 space-marine armored helmet with glowing amber-crimson visor."""
     i = Icon("doom")
-    c, s, b = PAL["crimson"], PAL["slate"], PAL["brass"]
-    helm = [(24, 6), (38, 12), (40, 28), (33, 39), (24, 42), (15, 39), (8, 28), (10, 12)]
-    i.poly(helm, c[0], c[2], "v", sil_w=2.4)
-    i.poly([(11, 24), (24, 30), (37, 24), (33, 37), (24, 40), (15, 37)], s[1], s[3], "v", silhouette=False)
-    visor = [(13, 17.5), (24, 21.5), (35, 17.5), (33.5, 24.5), (24, 27), (14.5, 24.5)]
-    i.poly(visor, b[0], b[1], "v", sil_w=1.5)
+    s, b, c = PAL["slate"], PAL["brass"], PAL["crimson"]
+    olive_hi, olive_mid, olive_dk = "#8D9B84", "#5F6E59", "#3B4737"
+    # Curved armored helmet dome (3/4 facing lower-right)
+    dome = [
+        {"kind": "Cubic_To", "cx1": 10.5, "cy1": 9.0, "cx2": 24.5, "cy2": 5.5, "x": 35.5, "y": 11.5},
+        {"kind": "Cubic_To", "cx1": 40.5, "cy1": 15.0, "cx2": 41.5, "cy2": 24.0, "x": 39.2, "y": 31.5},
+        {"kind": "Line_To", "x": 34.0, "y": 39.5},
+        {"kind": "Line_To", "x": 23.0, "y": 41.5},
+        {"kind": "Line_To", "x": 11.5, "y": 34.5},
+        {"kind": "Cubic_To", "cx1": 8.0, "cy1": 28.0, "cx2": 8.0, "cy2": 18.0, "x": 11.5, "y": 13.0},
+        {"kind": "Close"},
+    ]
+    i.bezier_fill(11.5, 13.0, dome, olive_hi, olive_dk, "d", sil_w=2.8)
+    # Central armored mohawk crest ridge
+    crest = [(17.5, 9.2), (24.5, 7.6), (34.5, 13.5), (30.0, 17.0), (19.0, 12.8)]
+    i.poly(crest, olive_hi, olive_mid, "d", silhouette=False)
+    i.line([(18.8, 10.2), (31.5, 15.2)], "#D4E0CD", 1.3, alpha=170)
+    # Lower dark-slate armored jaw & respirator chin guard
+    jaw = [(18.5, 29.5), (30.5, 32.0), (39.0, 28.5), (34.2, 39.2), (23.2, 41.0), (16.2, 35.8)]
+    i.poly(jaw, s[0], s[3], "v", silhouette=False)
+    # Respirator grille slits
+    for gx in (24.5, 28.2, 31.8):
+        i.line([(gx, 34.2), (gx, 38.5)], "#0E141A", 1.5)
+    # Angular glowing amber-crimson combat visor
+    visor = [(18.8, 20.5), (29.8, 22.8), (38.8, 19.8), (37.4, 27.6), (29.8, 30.8), (19.6, 27.4)]
+    i.poly(visor, b[0], c[1], "v", sil_w=1.8)
+    # Razor hot specular gleam inside visor
+    i.line([(21.2, 22.4), (29.5, 24.4), (36.8, 22.0)], "#FFF6CC", 1.4, alpha=210)
     return i
 
 
 def teapots():
+    """Direction A: Smooth cubic-Bezier porcelain Utah teapot with teal accent band."""
     i = Icon("teapots")
-    a, t = PAL["alloy"], PAL["teal"]
-    i.line([(33, 21), (41, 21), (41, 29), (33, 31)], a[1], 3.2, silhouette=True, sil_w=5.6)
-    i.line([(14, 28), (7.5, 22), (6.5, 19)], a[1], 3.4, silhouette=True, sil_w=5.8)
-    i.rrect(16, 34, 16, 4.5, 2.0, a[2], a[3], "v", sil_w=2.2)
-    i.circle(24, 26.5, 10.5, a[0], a[2], "d", sil_w=2.4)
-    i.rrect(16, 14.5, 16, 4.0, 2.0, a[0], a[1], "v", sil_w=2.0)
-    i.circle(24, 12.5, 2.6, t[0], t[2], "d", sil_w=1.8)
-    i.line([(18.5, 22), (21.5, 19.5)], "#FFFFFF", 1.8, alpha=210)
+    a, p, t = PAL["alloy"], PAL["paper"], PAL["teal"]
+    # Curved Bezier ear handle (right)
+    i.bezier_stroke(
+        33.5, 19.8,
+        [{"kind": "Cubic_To", "cx1": 43.2, "cy1": 18.2, "cx2": 43.5, "cy2": 32.2, "x": 32.2, "y": 32.2}],
+        a[1], width=3.2, silhouette=True, sil_w=5.6,
+    )
+    # Curved Bezier S-spout (left)
+    i.bezier_stroke(
+        14.2, 29.5,
+        [{"kind": "Cubic_To", "cx1": 8.0, "cy1": 28.0, "cx2": 10.2, "cy2": 19.5, "x": 6.2, "y": 17.8}],
+        a[1], width=3.4, silhouette=True, sil_w=5.8,
+    )
+    # Subtle pedestal foot ring
+    i.rrect(16.2, 34.8, 15.6, 4.4, 2.2, a[2], a[3], "v", sil_w=2.2)
+    # Plump smooth cubic-Bezier porcelain teapot body
+    body = [
+        {"kind": "Cubic_To", "cx1": 33.5, "cy1": 16.5, "cx2": 37.8, "cy2": 22.5, "x": 35.8, "y": 30.0},
+        {"kind": "Cubic_To", "cx1": 34.4, "cy1": 35.2, "cx2": 29.8, "cy2": 37.2, "x": 24.0, "y": 37.2},
+        {"kind": "Cubic_To", "cx1": 18.2, "cy1": 37.2, "cx2": 13.6, "cy2": 35.2, "x": 12.2, "y": 30.0},
+        {"kind": "Cubic_To", "cx1": 10.2, "cy1": 22.5, "cx2": 14.5, "cy2": 16.5, "x": 24.0, "y": 16.5},
+        {"kind": "Close"},
+    ]
+    i.bezier_fill(24.0, 16.5, body, p[0], a[2], "d", sil_w=2.6)
+    # Delicate curved teal porcelain collar stripe
+    i.bezier_stroke(
+        14.6, 20.6,
+        [{"kind": "Quad_To", "cx1": 24.0, "cy1": 23.6, "x": 33.4, "y": 20.6}],
+        t[0], width=2.3,
+    )
+    # Domed lid + finial knob
+    lid = [
+        {"kind": "Cubic_To", "cx1": 17.5, "cy1": 13.0, "cx2": 30.5, "cy2": 13.0, "x": 31.8, "y": 17.6},
+        {"kind": "Quad_To", "cx1": 24.0, "cy1": 19.6, "x": 16.2, "y": 17.6},
+        {"kind": "Close"},
+    ]
+    i.bezier_fill(16.2, 17.6, lid, p[0], a[1], "d", sil_w=2.0)
+    i.circle(24.0, 12.4, 2.6, a[0], a[2], "d", sil_w=2.0)
+    # Soft glossy porcelain highlight on upper-left belly
+    i.bezier_stroke(
+        16.2, 24.0,
+        [{"kind": "Quad_To", "cx1": 15.2, "cy1": 28.5, "x": 18.2, "y": 32.0}],
+        "#FFFFFF", width=2.0, alpha=215,
+    )
     return i
 
 
 def book(name, fam, emblem_kind):
+    """Direction A: Angled 2:1 isometric leather hardcover book with cream pages & brass clasps."""
     i = Icon(name)
     c, p, b = PAL[fam], PAL["paper"], PAL["brass"]
-    i.rrect(11, 35, 26, 6.5, 2.0, p[1], p[2], "v", sil_w=2.3)
-    i.rrect(10, 6.5, 28, 31.5, 2.5, c[0], c[2], "d", sil_w=2.4)
-    i.rrect(10, 6.5, 6.5, 31.5, 2.0, c[2], c[3], "v", silhouette=False)
-    i.line([(16.8, 7.5), (16.8, 37.0)], "#FFFFFF", 1.0, alpha=125)
-    cx, cy = 27.0, 21.0
+    P = lambda x, y, z: iso(x, y, z, 24.0, 25.5)
+
+    # Bottom leather back-cover lip + cream page block + top leather cover
+    i.iso_box(-10, -13, -6.5, 20, 26, 2.2, (c[2], c[3]), (c[2], c[3]), (c[3], c[3]),
+              ox=24.0, oy=25.5, highlight=False, sil_w=2.6)
+    # Recessed cream page block (visible along front-left and right fore-edge)
+    i.iso_box(-9.2, -12.0, -4.5, 18.4, 24.4, 6.2, (p[0], p[1]), (p[1], p[2]), (p[0], p[2]),
+              ox=24.0, oy=25.5, highlight=False, sil_w=2.0)
+    # Crisp page edge lines along right fore-edge
+    for pz in (-2.5, -0.5, 1.5):
+        i.line([P(9.2, -11.2, pz), P(9.2, 11.4, pz)], p[3], 0.8, alpha=145)
+    # Rounded dark leather spine along back-left (x=-10)
+    i.iso_box(-10.5, -13.0, -6.5, 3.2, 26.0, 10.2, (c[1], c[2]), (c[2], c[3]), (c[2], c[3]),
+              ox=24.0, oy=25.5, highlight=False, sil_w=2.2)
+    # Main upper leather front cover slab
+    i.iso_box(-10.0, -13.0, 1.5, 20.4, 26.2, 2.4, (c[0], c[2]), (c[1], c[2]), (c[2], c[3]),
+              ox=24.0, oy=25.5, sil_w=2.4)
+
+    # Brass corner clasps on front-right cover corners
+    for cx_b, cy_b in ((10.4, 13.2), (10.4, -13.0)):
+        clasp = P(cx_b - 1.2, cy_b + (-1.2 if cy_b > 0 else 1.2), 3.9)
+        i.circle(clasp[0], clasp[1], 1.7, b[0], b[2], "d", silhouette=False)
+
+    # Projected gold/brass emblem on the top cover face (z = 4.0)
+    T = lambda u, v: top_face(-10.0, -13.0, 4.0, u, v, 24.0, 25.5)
     if emblem_kind == "cross":
-        i.line([(cx, cy - 6.5), (cx, cy + 6.5)], b[0], 2.4)
-        i.line([(cx - 4.5, cy - 2.0), (cx + 4.5, cy - 2.0)], b[0], 2.4)
+        i.line([T(11.0, 6.0), T(11.0, 20.0)], b[0], 2.5)
+        i.line([T(6.0, 10.5), T(16.0, 10.5)], b[0], 2.5)
     elif emblem_kind == "A":
-        i.line([(cx - 4.5, cy + 5.0), (cx, cy - 5.5), (cx + 4.5, cy + 5.0)], b[0], 2.2)
-        i.line([(cx - 2.6, cy + 1.5), (cx + 2.6, cy + 1.5)], b[0], 1.8)
+        i.line([T(6.5, 19.5), T(11.0, 6.5), T(15.5, 19.5)], b[0], 2.3)
+        i.line([T(8.2, 15.0), T(13.8, 15.0)], b[0], 1.8)
     elif emblem_kind == "arrows":
-        i.line([(cx - 4.5, cy - 2.5), (cx + 4.5, cy - 2.5)], b[0], 2.0)
-        i.line([(cx + 2.0, cy - 5.0), (cx + 4.5, cy - 2.5), (cx + 2.0, cy)], b[0], 2.0)
-        i.line([(cx + 4.5, cy + 3.0), (cx - 4.5, cy + 3.0)], b[0], 2.0)
-        i.line([(cx - 2.0, cy + 0.5), (cx - 4.5, cy + 3.0), (cx - 2.0, cy + 5.5)], b[0], 2.0)
+        i.line([T(6.5, 10.2), T(15.5, 10.2)], b[0], 2.1)
+        i.line([T(13.0, 7.8), T(15.5, 10.2), T(13.0, 12.6)], b[0], 2.0)
+        i.line([T(15.5, 16.5), T(6.5, 16.5)], b[0], 2.1)
+        i.line([T(9.0, 14.1), T(6.5, 16.5), T(9.0, 18.9)], b[0], 2.0)
     return i
 
 
@@ -758,123 +914,107 @@ def volume_muted():
 
 
 def zones():
-    """Machined multi-compartment Trust Zones security shield."""
+    """Direction A: Faceted 3D alloy & deep cyan-teal security shield with glowing core crystal."""
     i = Icon("zones")
-    a, s, t, c, v = PAL["alloy"], PAL["slate"], PAL["teal"], PAL["cobalt"], PAL["violet"]
-
-    # Outer machined alloy armor shield (8-vertex architectural escutcheon)
+    a, s, t = PAL["alloy"], PAL["slate"], PAL["teal"]
+    # Outer brushed-alloy Bezier shield frame
     outer = [
-        (24.0, 4.5), (40.5, 10.0), (39.5, 25.0), (33.5, 36.0),
-        (24.0, 43.5), (14.5, 36.0), (8.5, 25.0), (7.5, 10.0),
+        {"kind": "Line_To", "x": 39.2, "y": 10.2},
+        {"kind": "Cubic_To", "cx1": 39.2, "cy1": 24.8, "cx2": 34.4, "cy2": 35.5, "x": 24.0, "y": 43.2},
+        {"kind": "Cubic_To", "cx1": 13.6, "cy1": 35.5, "cx2": 8.8, "cy2": 24.8, "x": 8.8, "y": 10.2},
+        {"kind": "Close"},
     ]
-    i.poly(outer, a[0], a[2], "d", sil_w=3.0)
-
-    # Recessed dark anodized containment membrane
-    inner = [
-        (24.0, 8.2), (36.8, 12.6), (36.0, 24.4), (31.0, 33.4),
-        (24.0, 39.2), (17.0, 33.4), (12.0, 24.4), (11.2, 12.6),
+    i.bezier_fill(24.0, 4.8, outer, a[0], a[2], "d", sil_w=2.8)
+    # Recessed dark-teal inner shield cavity (left lit half + right deep facet)
+    inner_l = [
+        {"kind": "Line_To", "x": 12.2, "y": 12.4},
+        {"kind": "Cubic_To", "cx1": 12.2, "cy1": 23.8, "cx2": 16.0, "cy2": 32.8, "x": 24.0, "y": 39.2},
+        {"kind": "Close"},
     ]
-    i.poly(inner, s[1], s[3], "v", silhouette=False)
-
-    # Three sealed compartment cells separated by dark security bulkheads
-    # Top-left compartment: luminous teal (primary trusted zone)
-    cell_tl = [
-        (23.0, 9.8), (12.8, 13.4), (13.4, 22.8), (23.0, 22.8),
+    i.bezier_fill(24.0, 8.4, inner_l, t[0], t[2], "v", silhouette=False)
+    inner_r = [
+        {"kind": "Line_To", "x": 35.8, "y": 12.4},
+        {"kind": "Cubic_To", "cx1": 35.8, "cy1": 23.8, "cx2": 32.0, "cy2": 32.8, "x": 24.0, "y": 39.2},
+        {"kind": "Close"},
     ]
-    i.poly(cell_tl, t[0], t[1], "v", silhouette=False)
-
-    # Top-right compartment: precision cobalt (isolated work/network zone)
-    cell_tr = [
-        (25.0, 9.8), (35.2, 13.4), (34.6, 22.8), (25.0, 22.8),
-    ]
-    i.poly(cell_tr, c[0], c[1], "v", silhouette=False)
-
-    # Bottom compartment: deep anodized teal-violet (sealed vault/sandbox zone)
-    cell_bot = [
-        (13.6, 24.8), (34.4, 24.8), (29.8, 32.6), (24.0, 37.3), (18.2, 32.6),
-    ]
-    i.poly(cell_bot, t[1], t[2], "v", silhouette=False)
-
-    # Subtle bottom-right facet tint for 3D volumetric shield curvature
-    cell_bot_r = [
-        (25.0, 24.8), (34.4, 24.8), (29.8, 32.6), (24.0, 37.3), (24.0, 24.8),
-    ]
-    i.poly(cell_bot_r, v[1], v[2], "v", alpha=110, silhouette=False)
-
-    # Machined center security bulkhead node (hub linking the 3 isolated cells)
-    i.circle(24.0, 23.8, 3.6, s[3], s[3], silhouette=False)
-    i.circle(24.0, 23.8, 2.3, a[0], a[2], "d", silhouette=False)
-
-    # Razor top-left shield specular bevel
-    i.line([(8.8, 10.6), (24.0, 5.4), (39.2, 10.6)], "#FFFFFF", 1.3, alpha=185)
+    i.bezier_fill(24.0, 8.4, inner_r, t[2], t[3], "v", silhouette=False)
+    # Faceted glowing cyan-white core crystal emblem
+    crystal_outer = [(24.0, 15.2), (31.0, 21.8), (28.4, 30.2), (24.0, 32.8), (19.6, 30.2), (17.0, 21.8)]
+    i.poly(crystal_outer, "#FFFFFF", t[0], "d", sil_w=1.8)
+    i.poly([(24.0, 15.2), (31.0, 21.8), (28.4, 30.2), (24.0, 32.8)], t[0], t[1], "v", alpha=165, silhouette=False)
+    i.poly([(24.0, 17.8), (27.8, 22.0), (24.0, 28.8), (20.2, 22.0)], "#FFFFFF", t[0], "d", alpha=210, silhouette=False)
+    # Top shield rim specular highlight
+    i.line([(10.5, 10.6), (24.0, 5.8), (37.5, 10.6)], "#FFFFFF", 1.3, alpha=190)
     return i
 
 
 def secrets():
-    """CNC-machined brass and hardened steel high-security vault padlock."""
+    """Direction A: Isometric 3D machined brass & dark-slate vault padlock with cyan LEDs."""
     i = Icon("secrets")
-    a, b, s = PAL["alloy"], PAL["brass"], PAL["slate"]
+    a, b, s, t = PAL["alloy"], PAL["brass"], PAL["slate"], PAL["teal"]
+    P = lambda x, y, z: iso(x, y, z, 24.0, 28.0)
 
-    # Hardened brushed-steel U-shackle (semicircular arch + straight shoulders)
-    shackle = [(15.2, 22.5), (15.2, 15.5)]
-    for deg in range(180, -1, -20):
-        rad = math.radians(deg)
-        shackle.append((24.0 + 8.8 * math.cos(rad), 15.5 - 8.8 * math.sin(rad)))
-    shackle.append((32.8, 22.5))
-    i.line(shackle, a[1], 5.0, silhouette=True, sil_w=8.2)
-    # Brushed steel specular gleam along top-left arch
-    gleam = [
-        (24.0 + 9.4 * math.cos(math.radians(deg)), 15.3 - 9.4 * math.sin(math.radians(deg)))
-        for deg in range(165, 55, -18)
-    ]
-    i.line(gleam, "#FFFFFF", 1.5, alpha=205)
+    # Hardened brushed-steel U-shackle rising from top isometric face
+    p_l_bot = P(-5.0, 0.0, 7.5)
+    p_l_top = P(-5.0, 0.0, 16.5)
+    p_r_top = P(5.0, 0.0, 16.5)
+    p_r_bot = P(5.0, 0.0, 7.5)
+    i.bezier_stroke(
+        p_l_bot[0], p_l_bot[1],
+        [
+            {"kind": "Line_To", "x": p_l_top[0], "y": p_l_top[1]},
+            {"kind": "Cubic_To",
+             "cx1": p_l_top[0], "cy1": p_l_top[1] - 8.5,
+             "cx2": p_r_top[0], "cy2": p_r_top[1] - 8.5,
+             "x": p_r_top[0], "y": p_r_top[1]},
+            {"kind": "Line_To", "x": p_r_bot[0], "y": p_r_bot[1]},
+        ],
+        a[1], width=4.6, silhouette=True, sil_w=7.6,
+    )
+    # Brushed steel top arch highlight
+    i.bezier_stroke(
+        p_l_top[0] + 0.5, p_l_top[1] - 1.0,
+        [{"kind": "Cubic_To",
+          "cx1": p_l_top[0] + 0.5, "cy1": p_l_top[1] - 7.8,
+          "cx2": p_r_top[0] - 0.5, "cy2": p_r_top[1] - 7.8,
+          "x": p_r_top[0] - 0.5, "y": p_r_top[1] - 1.0}],
+        "#FFFFFF", width=1.4, alpha=195,
+    )
 
-    # Heavy chamfered brass lock body extrusion (3D bottom depth)
-    i.rrect(8.5, 22.0, 31.0, 21.0, 3.8, b[2], b[3], "v", sil_w=2.8)
-    # Main CNC-machined satin brass faceplate
-    i.rrect(8.5, 19.5, 31.0, 20.5, 3.8, b[0], b[1], "d", sil_w=2.6)
-    # Subtle lower bevel step along bottom of faceplate
-    i.rrect(10.0, 37.5, 28.0, 2.2, 1.0, b[2], b[3], "v", alpha=160, silhouette=False)
+    # Isometric machined brass vault body
+    i.iso_box(-10, -7, -10, 20, 14, 18, (b[0], b[1]), (b[0], b[2]), (b[1], b[3]), ox=24.0, oy=28.0)
 
-    # Machined side grip grooves (left & right precision milling)
-    for gy in (25.0, 29.0, 33.0):
-        i.line([(10.8, gy), (14.2, gy)], b[3], 1.3, alpha=165)
-        i.line([(33.8, gy), (37.2, gy)], b[3], 1.3, alpha=165)
+    # Dark anodized slate middle armor band wrapping left and right faces
+    LF = lambda u, v: left_face(-10, 7, -10, u, v, 24.0, 28.0)
+    RF = lambda u, v: right_face(10, -7, -10, u, v, 24.0, 28.0)
+    i.poly([LF(0.0, 4.0), LF(6.0, 4.0), LF(6.0, 13.0), LF(0.0, 13.0)], s[1], s[3], "v", silhouette=False)
+    i.poly([RF(8.0, 4.0), RF(14.0, 4.0), RF(14.0, 13.0), RF(8.0, 13.0)], s[2], s[3], "v", silhouette=False)
 
-    # Recessed anodized keyhole escutcheon plate
-    i.circle(24.0, 29.8, 6.2, s[1], s[3], "v", silhouette=False)
-    i.circle(24.0, 29.8, 5.2, s[2], s[3], "v", silhouette=False)
+    # Crisp keyhole bore on front-left brass faceplate
+    kh = LF(11.5, 10.5)
+    i.circle(kh[0], kh[1], 2.2, "#0E141A", "#0E141A", silhouette=False)
+    i.poly([LF(10.4, 9.8), LF(12.6, 9.8), LF(13.2, 4.5), LF(9.8, 4.5)], "#0E141A", "#0E141A", silhouette=False)
 
-    # Crisp keyhole bore (upper cylinder + tapered ward slot)
-    i.circle(24.0, 28.2, 2.5, "#0D1218", "#0D1218", silhouette=False)
-    slot = [(22.4, 29.0), (25.6, 29.0), (26.4, 34.4), (21.6, 34.4)]
-    i.poly(slot, "#0D1218", "#0D1218", silhouette=False)
-
-    # Razor top specular edge on brass housing
-    i.line([(11.5, 20.6), (36.5, 20.6)], "#FFFFFF", 1.3, alpha=185)
+    # Two glowing cyan security LEDs on right slate armor band
+    for lz in (10.5, 6.8):
+        led = RF(11.0, lz)
+        i.circle(led[0], led[1], 1.35, t[0], t[1], silhouette=False)
     return i
 
 
 def tasks():
-    """Machined Task Manager telemetry chassis with utilization bars & live pulse."""
+    """Direction A: Angled isometric telemetry meter deck with 3D rising utilization bars."""
     i = Icon("tasks")
-    s, t, e, b, c = PAL["slate"], PAL["teal"], PAL["emerald"], PAL["brass"], PAL["cobalt"]
-    i.machined_slab(5.5, 6.5, 37.0, 33.5, 3.6, "alloy", depth=2.6)
-    # Recessed dark telemetry viewport
-    i.rrect(8.5, 9.5, 31.0, 27.5, 2.2, s[1], s[3], "v", silhouette=False)
-    # Subtle horizontal grid lines
-    for gy in (16.0, 22.5, 29.0):
-        i.line([(10.0, gy), (38.0, gy)], s[0], 0.8, alpha=90)
-    # Live ECG / CPU activity trace across upper half
-    pulse = [
-        (10.0, 17.5), (15.0, 17.5), (17.5, 12.2), (20.2, 20.8),
-        (22.8, 14.5), (25.5, 17.5), (31.5, 17.5), (34.0, 13.5), (37.5, 17.5),
-    ]
-    i.line(pulse, t[0], 2.0)
-    # Three vertical utilization gauges (CPU / Mem / I/O) along lower half
-    i.rrect(11.0, 25.0, 6.5, 9.8, 1.2, e[0], e[2], "v", silhouette=False)
-    i.rrect(20.8, 22.0, 6.5, 12.8, 1.2, c[0], c[2], "v", silhouette=False)
-    i.rrect(30.5, 26.8, 6.5, 8.0, 1.2, b[0], b[2], "v", silhouette=False)
+    a, s, e, t, b = PAL["alloy"], PAL["slate"], PAL["emerald"], PAL["teal"], PAL["brass"]
+    # Machined alloy base plinth
+    i.iso_box(-13, -11, -10, 26, 22, 4.5, (a[0], a[2]), (a[1], a[2]), (s[1], s[2]), ox=24, oy=27)
+    # Recessed dark meter well on top face
+    T = lambda u, v: top_face(-13, -11, -5.5, u, v, 24, 27)
+    i.poly([T(2.5, 2.5), T(23.5, 2.5), T(23.5, 19.5), T(2.5, 19.5)], "#101820", "#1A2530", "d", silhouette=False)
+    # Three rising 3D isometric utilization columns (CPU emerald, Mem teal, I/O brass)
+    i.iso_box(-9.5, -3.5, -5.5, 5.2, 7.0, 11.5, (e[0], e[1]), (e[1], e[2]), (e[2], e[3]), ox=24, oy=27, sil_w=1.8)
+    i.iso_box(-2.2, -3.5, -5.5, 5.2, 7.0, 16.5, (t[0], t[1]), (t[1], t[2]), (t[2], t[3]), ox=24, oy=27, sil_w=1.8)
+    i.iso_box(5.1, -3.5, -5.5, 5.2, 7.0, 8.5, (b[0], b[1]), (b[1], b[2]), (b[2], b[3]), ox=24, oy=27, sil_w=1.8)
     return i
 
 
@@ -930,32 +1070,29 @@ def clock():
 
 
 def weather():
-    """Golden sun rising behind a sculpted 3D cumulus cloud."""
+    """Direction A: Glowing golden brass sun peeking behind a smooth cubic-Bezier cloud."""
     i = Icon("weather")
-    b, a, c = PAL["brass"], PAL["alloy"], PAL["cobalt"]
-    # Radiant sun disc (upper-right)
-    i.circle(31.2, 16.5, 8.6, b[0], b[2], "d", sil_w=2.4)
-    # Clean sun rays (short, crisp ticks)
-    for deg in (-90, -45, 0, -135, 45):
-        rad = math.radians(deg)
-        i.line(
-            [(31.2 + 10.6 * math.cos(rad), 16.5 + 10.6 * math.sin(rad)),
-             (31.2 + 13.0 * math.cos(rad), 16.5 + 13.0 * math.sin(rad))],
-            b[0], 2.1, silhouette=True, sil_w=4.0,
-        )
-    # Sculpted 3D cloud base (lower-left foreground)
-    i.circle(16.0, 27.2, 8.2, a[0], a[2], "v", sil_w=2.4)
-    i.circle(25.2, 24.5, 9.4, a[0], a[1], "v", sil_w=2.4)
-    i.circle(33.2, 28.6, 6.8, a[0], a[2], "v", sil_w=2.4)
-    i.rrect(11.0, 26.5, 27.2, 9.4, 4.5, a[0], a[2], "v", sil_w=2.2)
-    # Clean cloud interior fill to unify lobes
-    i.circle(16.2, 27.2, 7.6, "#FFFFFF", a[1], "v", silhouette=False)
-    i.circle(25.2, 24.5, 8.8, "#FFFFFF", a[1], "v", silhouette=False)
-    i.circle(33.0, 28.6, 6.2, a[0], a[1], "v", silhouette=False)
-    i.rrect(11.5, 26.8, 26.2, 8.5, 4.0, a[0], a[2], "v", silhouette=False)
-    # Three crisp cobalt rain streaks beneath cloud
-    for rx in (16.5, 23.5, 30.5):
-        i.line([(rx, 38.2), (rx - 2.0, 42.2)], c[0], 2.4, silhouette=True, sil_w=4.4)
+    b, p, a = PAL["brass"], PAL["paper"], PAL["alloy"]
+    # Warm golden sun disk peeking behind upper-right of cloud
+    i.circle(31.8, 16.8, 8.8, b[0], b[2], "d", sil_w=2.5)
+    i.circle(30.0, 14.8, 4.2, "#FFF6D1", b[0], "d", alpha=165, silhouette=False)
+    # Single unified smooth cubic-Bezier cumulus cloud (zero lumpy circle seams!)
+    cloud = [
+        {"kind": "Cubic_To", "cx1": 6.2, "cy1": 35.8, "cx2": 6.2, "cy2": 23.6, "x": 13.2, "y": 23.0},
+        {"kind": "Cubic_To", "cx1": 13.8, "cy1": 15.2, "cx2": 25.5, "cy2": 13.5, "x": 29.8, "y": 20.2},
+        {"kind": "Cubic_To", "cx1": 37.5, "cy1": 19.5, "cx2": 42.2, "cy2": 24.8, "x": 40.5, "y": 31.2},
+        {"kind": "Cubic_To", "cx1": 39.6, "cy1": 34.5, "cx2": 36.8, "cy2": 35.8, "x": 33.0, "y": 35.8},
+        {"kind": "Line_To", "x": 12.0, "y": 35.8},
+        {"kind": "Close"},
+    ]
+    i.bezier_fill(12.0, 35.8, cloud, p[0], a[2], "v", sil_w=2.6)
+    # Soft white upper billow sheen
+    sheen = [
+        {"kind": "Cubic_To", "cx1": 16.5, "cy1": 17.2, "cx2": 24.8, "cy2": 16.8, "x": 28.0, "y": 21.2},
+        {"kind": "Quad_To", "cx1": 21.5, "cy1": 20.5, "x": 15.2, "y": 23.2},
+        {"kind": "Close"},
+    ]
+    i.bezier_fill(15.2, 23.2, sheen, "#FFFFFF", "#FFFFFF", "v", alpha=190, silhouette=False)
     return i
 
 
@@ -986,29 +1123,30 @@ def calendar():
 
 
 def screenshot():
-    """Precision viewfinder crop brackets with central capture lens & markup accent."""
+    """Direction A: Isometric brushed-alloy rangefinder camera with centered cyan optic."""
     i = Icon("screenshot")
-    s, t, b, a = PAL["slate"], PAL["teal"], PAL["brass"], PAL["alloy"]
-    # Recessed dark viewfinder canvas
-    i.rrect(8.5, 8.5, 31.0, 31.0, 2.5, s[1], s[3], "d", sil_w=2.4)
-    # Subtle rule-of-thirds reticle crosshairs
-    i.line([(18.8, 10.5), (18.8, 37.5)], s[0], 0.9, alpha=110)
-    i.line([(29.2, 10.5), (29.2, 37.5)], s[0], 0.9, alpha=110)
-    i.line([(10.5, 18.8), (37.5, 18.8)], s[0], 0.9, alpha=110)
-    i.line([(10.5, 29.2), (37.5, 29.2)], s[0], 0.9, alpha=110)
-    # Central machined capture target aperture
-    i.circle(24.0, 24.0, 7.6, a[0], a[2], "d", sil_w=2.0)
-    i.circle(24.0, 24.0, 4.6, t[0], t[2], "d", silhouette=False)
-    i.circle(22.5, 22.5, 1.4, "#FFFFFF", "#FFFFFF", alpha=220, silhouette=False)
-    # Four bold bright teal crop-corner L-brackets
-    corners = [
-        [(6.0, 15.0), (6.0, 6.0), (15.0, 6.0)],
-        [(33.0, 6.0), (42.0, 6.0), (42.0, 15.0)],
-        [(6.0, 33.0), (6.0, 42.0), (15.0, 42.0)],
-        [(33.0, 42.0), (42.0, 42.0), (42.0, 33.0)],
-    ]
-    for pts in corners:
-        i.line(pts, b[0], 3.4, silhouette=True, sil_w=5.8)
+    a, s, t = PAL["alloy"], PAL["slate"], PAL["teal"]
+    # Wide isometric rangefinder camera facing front-right (y spans wide, x is body depth)
+    # Lower dark leatherette body + brushed-alloy upper top deck
+    i.iso_box(-6, -12, -8, 12, 24, 10.5, (s[0], s[1]), (s[2], s[3]), (s[1], s[3]), ox=23.0, oy=26.5)
+    i.iso_box(-6, -12, 2.2, 12, 24, 4.8, (a[0], a[1]), (a[1], a[2]), (a[0], a[2]), ox=23.0, oy=26.5, sil_w=2.2)
+    # Shutter release & dial on top-left of alloy deck
+    T = lambda u, v: top_face(-6, -12, 7.0, u, v, 23.0, 26.5)
+    sh = T(6.0, 19.0)
+    i.circle(sh[0], sh[1], 2.1, a[0], a[2], "d", sil_w=1.5)
+    dial = T(6.0, 6.0)
+    i.circle(dial[0], dial[1], 2.3, a[1], a[3], "d", sil_w=1.4)
+    # Small optical viewfinder window on upper-right of wide right-front face
+    RF = lambda u, v: right_face(6, -12, -8, u, v, 23.0, 26.5)
+    i.poly([RF(16.5, 11.2), RF(21.2, 11.2), RF(21.2, 14.0), RF(16.5, 14.0)], s[2], s[3], "v", silhouette=False)
+    # Protruding isometric camera lens barrel centered on the wide front-right face
+    lens_back = RF(10.5, 6.5)
+    lens_front = (lens_back[0] + 3.2, lens_back[1] + 1.8)
+    i.circle(lens_back[0], lens_back[1], 8.2, a[2], s[2], "d", sil_w=2.5)
+    i.circle(lens_front[0], lens_front[1], 7.8, a[0], a[2], "d", sil_w=2.3)
+    i.circle(lens_front[0], lens_front[1], 5.6, s[2], s[3], "d", silhouette=False)
+    i.circle(lens_front[0], lens_front[1], 4.0, t[0], t[2], "d", silhouette=False)
+    i.circle(lens_front[0] - 1.3, lens_front[1] - 1.3, 1.4, "#FFFFFF", "#FFFFFF", alpha=225, silhouette=False)
     return i
 
 
@@ -1034,27 +1172,30 @@ def photos():
 
 
 def music():
-    """CuBit Amp: dark machined audio deck with neon EQ bars & brass eighth-note."""
+    """Direction A: Isometric brushed-slate desktop mini hi-fi amp with EQ bars & brass knob."""
     i = Icon("music")
-    s, t, e, b, v = PAL["slate"], PAL["teal"], PAL["emerald"], PAL["brass"], PAL["violet"]
-    # Brushed slate WinAmp-inspired chassis
-    i.machined_slab(5.5, 7.5, 37.0, 32.0, 3.6, "slate", depth=2.6)
-    # Recessed black LCD display
-    i.rrect(8.5, 10.5, 31.0, 15.5, 1.8, "#0F161E", "#1A2530", "v", silhouette=False)
-    # Glowing equalizer spectrum bars inside LCD
-    eq_bars = [
-        (10.8, 7.5, e), (15.0, 11.5, t), (19.2, 9.0, t),
-        (23.4, 12.2, b), (27.6, 8.2, e), (31.8, 10.4, v),
-    ]
-    for bx, bh, fam in eq_bars:
-        i.rrect(bx, 24.2 - bh, 3.0, bh, 0.8, fam[0], fam[1], "v", silhouette=False)
-    # Metallic transport bar on lower half
-    i.rrect(9.0, 29.0, 16.5, 7.2, 1.6, PAL["alloy"][0], PAL["alloy"][2], "v", silhouette=False)
-    # Play triangle inside transport bar
-    i.poly([(15.0, 30.6), (20.2, 32.6), (15.0, 34.6)], s[2], s[3], "v", silhouette=False)
-    # Gleaming brass music note emblem at bottom-right
-    i.circle(32.5, 34.6, 2.8, b[0], b[2], "d", sil_w=1.8)
-    i.line([(34.8, 34.0), (34.8, 27.0), (38.8, 26.0)], b[0], 2.2, silhouette=True, sil_w=4.0)
+    s, a, t, e, b = PAL["slate"], PAL["alloy"], PAL["teal"], PAL["emerald"], PAL["brass"]
+    # Isometric desktop amplifier chassis
+    i.iso_box(-13, -10, -7, 26, 20, 11.5, (a[1], s[0]), (s[2], s[3]), (s[1], s[2]), ox=24, oy=26)
+    # Top ventilation louver slots on left half of top deck
+    T = lambda u, v: top_face(-13, -10, 4.5, u, v, 24, 26)
+    for idx in range(4):
+        vx = 4.0 + idx * 3.0
+        i.line([T(vx, 3.5), T(vx, 12.0)], s[3], 1.2, alpha=185)
+    # Gleaming machined brass volume knob on top-right
+    knob = T(19.5, 7.0)
+    i.circle(knob[0], knob[1] + 1.2, 3.4, b[2], b[3], "v", sil_w=1.8)
+    i.circle(knob[0], knob[1], 3.2, b[0], b[2], "d", sil_w=1.6)
+    # Dark recessed front EQ display on right-front face (facing viewer-right)
+    RF = lambda u, v: right_face(13, -10, -7, u, v, 24, 26)
+    i.poly([RF(2.0, 2.0), RF(15.5, 2.0), RF(15.5, 9.2), RF(2.0, 9.2)], "#0B1117", "#141D26", "v", silhouette=False)
+    # 5 glowing equalizer spectrum bars (teal / emerald / brass)
+    bars = [(3.4, 5.0, e[0]), (6.0, 7.2, t[0]), (8.6, 5.8, t[0]), (11.2, 7.8, b[0]), (13.8, 4.6, e[0])]
+    for bu, bh, col in bars:
+        i.line([RF(bu, 2.8), RF(bu, 2.8 + bh)], col, 1.8)
+    # Mini chrome jack on far-right face
+    jk = RF(17.8, 5.5)
+    i.circle(jk[0], jk[1], 1.4, a[0], a[2], silhouette=False)
     return i
 
 
@@ -1150,47 +1291,73 @@ def video():
 
 
 def signal():
-    """Deep cobalt encrypted speech bubble with precision dashed outer ring."""
+    """Direction A: Sleek 3D extruded cobalt-cyan speech bubble prism with emerald dot."""
     i = Icon("signal")
-    c, a, t = PAL["cobalt"], PAL["alloy"], PAL["teal"]
-    # Outer precision dashed security halo (6 crisp alloy arc segments)
-    for start in range(-20, 340, 60):
-        if 110 <= start <= 160:
-            continue  # leave clean space for bubble tail
-        arc = [
-            (24.0 + 18.8 * math.cos(math.radians(d)), 23.0 + 18.8 * math.sin(math.radians(d)))
-            for d in range(start, start + 36, 12)
-        ]
-        i.line(arc, a[0], 2.5, silhouette=True, sil_w=4.8)
-    # Solid cobalt speech bubble body + bottom-left tail
-    tail = [(11.5, 31.0), (8.2, 40.2), (19.2, 36.2)]
-    i.poly(tail, c[1], c[2], "d", sil_w=2.5)
-    i.circle(24.0, 23.0, 14.2, c[0], c[2], "d", sil_w=2.6)
-    # Unify tail fill cleanly inside bubble
-    i.poly([(13.0, 29.8), (9.8, 38.0), (19.0, 34.4)], c[1], c[2], "d", silhouette=False)
-    # Crisp white/teal encrypted message bars inside bubble
-    i.line([(16.5, 20.2), (31.5, 20.2)], "#FFFFFF", 2.6, alpha=235)
-    i.line([(16.5, 25.8), (27.0, 25.8)], t[0], 2.6, alpha=235)
+    c, t, e = PAL["cobalt"], PAL["teal"], PAL["emerald"]
+    # 3D extruded rear-left depth bevel (angled in isometric-right plane)
+    depth_segs = [
+        {"kind": "Line_To", "x": 36.2, "y": 8.0},
+        {"kind": "Quad_To", "cx1": 40.2, "cy1": 6.5, "x": 40.2, "y": 11.5},
+        {"kind": "Line_To", "x": 40.2, "y": 27.5},
+        {"kind": "Quad_To", "cx1": 40.2, "cy1": 31.5, "x": 36.5, "y": 33.2},
+        {"kind": "Line_To", "x": 20.5, "y": 38.8},
+        {"kind": "Line_To", "x": 13.0, "y": 42.5},
+        {"kind": "Line_To", "x": 14.5, "y": 36.5},
+        {"kind": "Line_To", "x": 10.5, "y": 37.8},
+        {"kind": "Quad_To", "cx1": 7.5, "cy1": 38.8, "x": 7.5, "y": 34.8},
+        {"kind": "Line_To", "x": 7.5, "y": 20.2},
+        {"kind": "Quad_To", "cx1": 7.5, "cy1": 16.5, "x": 11.0, "y": 15.2},
+        {"kind": "Close"},
+    ]
+    i.bezier_fill(11.0, 15.2, depth_segs, c[2], c[3], "v", sil_w=2.6)
+    # Front luminous cobalt-cyan face shifted slightly right
+    front_segs = [
+        {"kind": "Line_To", "x": 37.5, "y": 8.6},
+        {"kind": "Quad_To", "cx1": 40.4, "cy1": 7.6, "x": 40.4, "y": 11.4},
+        {"kind": "Line_To", "x": 40.4, "y": 26.8},
+        {"kind": "Quad_To", "cx1": 40.4, "cy1": 30.6, "x": 37.2, "y": 31.8},
+        {"kind": "Line_To", "x": 21.5, "y": 37.4},
+        {"kind": "Line_To", "x": 14.5, "y": 41.2},
+        {"kind": "Line_To", "x": 16.0, "y": 35.2},
+        {"kind": "Line_To", "x": 13.5, "y": 36.0},
+        {"kind": "Quad_To", "cx1": 10.6, "cy1": 37.0, "x": 10.6, "y": 33.4},
+        {"kind": "Line_To", "x": 10.6, "y": 19.8},
+        {"kind": "Quad_To", "cx1": 10.6, "cy1": 16.4, "x": 13.8, "y": 15.2},
+        {"kind": "Close"},
+    ]
+    i.bezier_fill(13.8, 15.2, front_segs, t[0], c[1], "v", sil_w=2.0)
+    # Three crisp angled white encrypted message lines
+    i.line([(16.0, 21.5), (31.5, 16.2)], "#FFFFFF", 2.2, alpha=235)
+    i.line([(16.0, 26.5), (34.5, 20.2)], "#FFFFFF", 2.2, alpha=220)
+    i.line([(16.0, 31.5), (27.5, 27.6)], "#FFFFFF", 2.2, alpha=205)
+    # Crisp emerald verified dot in upper-right corner
+    i.circle(35.8, 13.4, 2.3, e[0], e[2], "d", sil_w=1.2)
     return i
 
 
 def mail():
-    """Machined crisp envelope with sculpted V-flap and emerald shield seal."""
+    """Direction A: Angled 2:1 isometric folded crisp envelope with glowing teal wax seal."""
     i = Icon("mail")
-    p, c, e, a = PAL["paper"], PAL["cobalt"], PAL["emerald"], PAL["alloy"]
-    # Envelope 3D extrusion + body
-    i.rrect(5.5, 13.0, 37.0, 25.5, 3.0, p[2], p[3], "v", sil_w=2.5)
-    i.rrect(5.5, 10.8, 37.0, 25.2, 3.0, p[0], p[1], "v", sil_w=2.4)
-    # Subtle lower envelope fold creases
-    i.line([(7.2, 34.2), (19.5, 23.8)], p[3], 1.5, alpha=170)
-    i.line([(40.8, 34.2), (28.5, 23.8)], p[3], 1.5, alpha=170)
-    # Cobalt-tinted upper triangular flap
-    flap = [(6.4, 11.6), (41.6, 11.6), (24.0, 26.2)]
-    i.poly(flap, c[0], c[2], "v", sil_w=2.0)
-    i.line([(8.0, 12.2), (40.0, 12.2)], "#FFFFFF", 1.2, alpha=185)
-    # Emerald security seal at flap apex
-    i.circle(24.0, 25.5, 4.4, e[0], e[2], "d", sil_w=2.0)
-    i.line([(22.2, 25.6), (23.5, 27.0), (26.0, 24.0)], "#FFFFFF", 1.5)
+    p, a, t = PAL["paper"], PAL["alloy"], PAL["teal"]
+    # Standing isometric envelope leaning right-forward
+    # Rear open envelope flap + peeking letter
+    rear = [(9.5, 19.0), (24.5, 8.2), (38.8, 14.2), (38.8, 30.8), (9.5, 38.0)]
+    i.poly(rear, a[1], a[2], "v", sil_w=2.6)
+    letter = [(13.5, 19.2), (34.5, 11.5), (34.5, 24.5), (13.5, 31.5)]
+    i.poly(letter, "#FFFFFF", p[1], "v", sil_w=1.6)
+    # Front envelope face with crisp diagonal fold creases
+    front = [(9.5, 19.0), (38.8, 14.2), (38.8, 30.8), (9.5, 38.0)]
+    i.poly(front, p[0], p[2], "v", sil_w=2.4)
+    # Left & bottom fold facets
+    i.poly([(9.5, 38.0), (24.5, 24.5), (38.8, 30.8)], p[1], a[2], "v", silhouette=False)
+    i.line([(9.8, 37.5), (24.5, 24.5), (38.4, 30.6)], a[3], 1.2, alpha=160)
+    # Upper triangular folded flap meeting at center
+    flap = [(9.5, 19.0), (38.8, 14.2), (24.5, 25.4)]
+    i.poly(flap, "#FFFFFF", p[2], "v", sil_w=1.6)
+    # Faceted glowing teal prism/wax seal centered on flap tip
+    seal = [(24.5, 20.5), (28.5, 23.8), (27.2, 28.6), (22.2, 29.4), (20.5, 25.0)]
+    i.poly(seal, t[0], t[2], "d", sil_w=1.8)
+    i.poly([(24.5, 22.4), (26.6, 24.4), (24.5, 27.2), (22.4, 24.8)], "#FFFFFF", t[0], "d", alpha=190, silhouette=False)
     return i
 
 
@@ -1239,46 +1406,57 @@ def osk():
 
 
 def cussh():
-    """Anodized dark SSH terminal slab with emerald prompt & brass lock badge."""
+    """Direction A: Isometric dark-slate terminal cube with emerald prompt & docked brass key."""
     i = Icon("cussh")
-    s, e, b, a = PAL["slate"], PAL["emerald"], PAL["brass"], PAL["alloy"]
-    i.machined_slab(5.0, 7.5, 36.0, 29.0, 3.4, "slate", depth=2.6)
-    # Subtle window title bar strip
-    i.rrect(7.5, 10.0, 31.0, 4.2, 1.2, s[0], s[1], "v", silhouette=False)
-    # Emerald ">_" shell prompt
-    i.line([(10.5, 18.8), (16.5, 22.8), (10.5, 26.8)], e[0], 2.8)
-    i.line([(18.8, 26.8), (24.5, 26.8)], e[0], 2.6)
-    # Docked satin-brass security padlock badge at bottom-right
-    shackle = [
-        (31.2, 29.0), (31.2, 25.5), (33.0, 23.8), (36.0, 23.8), (37.8, 25.5), (37.8, 29.0),
+    s, a, e, b = PAL["slate"], PAL["alloy"], PAL["emerald"], PAL["brass"]
+    # Isometric terminal cube (matches console DNA, shifted slightly left for docked key)
+    i.iso_box(-10, -10, -9, 19, 19, 18, (s[0], s[1]), (s[2], s[3]), (s[1], s[2]), ox=21.5, oy=24.5)
+    # Recessed dark screen on front-left face with glowing emerald ">_" prompt
+    LF = lambda u, v: left_face(-10, 9, -9, u, v, 21.5, 24.5)
+    i.poly([LF(2.0, 3.2), LF(17.0, 3.2), LF(17.0, 15.8), LF(2.0, 15.8)], "#0D141A", "#080D12", "v", silhouette=False)
+    i.line([LF(4.2, 12.6), LF(8.5, 9.6), LF(4.2, 6.6)], e[0], 2.0)
+    i.line([LF(10.0, 6.4), LF(14.8, 6.4)], e[0], 1.9)
+    # Tiny emerald status LED below screen
+    led = LF(14.8, 1.5)
+    i.circle(led[0], led[1], 1.2, e[0], e[1], silhouette=False)
+
+    # Gleaming machined brass security key docked into the right face of the terminal cube
+    RF = lambda u, v: right_face(9, -10, -9, u, v, 21.5, 24.5)
+    port = RF(9.5, 8.5)
+    i.circle(port[0], port[1], 2.4, "#0C1218", "#0C1218", silhouette=False)
+    # Key shaft + tooth extending right-downward from keyhole
+    shaft = [
+        (port[0] - 0.5, port[1] - 1.4), (port[0] + 6.5, port[1] + 2.2),
+        (port[0] + 5.5, port[1] + 4.8), (port[0] - 1.2, port[1] + 1.2),
     ]
-    i.line(shackle, a[0], 2.6, silhouette=True, sil_w=5.0)
-    i.rrect(28.0, 28.2, 13.0, 11.8, 2.2, b[0], b[2], "d", sil_w=2.2)
-    i.circle(34.5, 33.8, 1.7, s[3], s[3], silhouette=False)
+    i.poly(shaft, b[0], b[2], "v", sil_w=2.0)
+    # Key bow (machined brass oval ring)
+    bx, by = port[0] + 9.8, port[1] + 5.0
+    i.circle(bx, by, 5.4, b[0], b[2], "d", sil_w=2.4)
+    i.circle(bx + 0.8, by + 0.4, 2.0, "#18222C", "#18222C", silhouette=False)
     return i
 
 
 def neon_blast():
-    """Vaporwave arcade arena starfighter over a glowing synth-grid horizon."""
+    """Direction A: Isometric synthwave delta-wing starfighter with glowing violet-cyan trail."""
     i = Icon("neon-blast")
-    s, v, r, t, b = PAL["slate"], PAL["violet"], PAL["crimson"], PAL["teal"], PAL["brass"]
-    # Deep midnight arcade bezel
-    i.machined_slab(5.5, 5.5, 37.0, 37.0, 4.0, "slate", depth=2.4)
-    # Retro sunset glow behind horizon
-    i.circle(24.0, 24.0, 11.5, r[0], v[1], "v", silhouette=False)
-    # Dark lower synth-grid plane
-    i.rrect(7.8, 26.8, 32.4, 13.4, 1.8, "#161128", "#231742", "v", silhouette=False)
-    # Glowing teal perspective grid lines
-    i.line([(8.0, 27.0), (40.0, 27.0)], t[0], 1.4)
-    i.line([(8.0, 32.5), (40.0, 32.5)], v[0], 1.0, alpha=180)
-    for gx in (13.0, 24.0, 35.0):
-        i.line([(24.0 + (gx - 24.0) * 0.45, 27.0), (gx, 39.8)], t[0], 1.1, alpha=200)
-    # Crisp angular delta starfighter in center-top
-    ship = [(24.0, 10.5), (34.5, 28.5), (24.0, 24.2), (13.5, 28.5)]
-    i.poly(ship, "#FFFFFF", t[0], "v", sil_w=2.2)
-    i.poly([(24.0, 10.5), (34.5, 28.5), (24.0, 24.2)], v[0], v[2], "v", alpha=165, silhouette=False)
-    # Laser thruster flare
-    i.line([(24.0, 25.5), (24.0, 32.5)], b[0], 2.4)
+    v, t, c, b, a = PAL["violet"], PAL["teal"], PAL["crimson"], PAL["brass"], PAL["alloy"]
+    # Twin glowing synthwave laser exhaust ribbons trailing down-left
+    i.poly([(14.0, 29.0), (18.5, 32.5), (10.5, 42.0), (6.0, 38.5)], c[0], v[1], "v", alpha=215, sil_w=1.8)
+    i.poly([(20.0, 32.0), (24.0, 34.5), (16.5, 42.5), (12.5, 40.0)], t[0], v[0], "v", alpha=215, sil_w=1.8)
+    # Sleek angled isometric delta-wing starfighter
+    left_wing = [(38.5, 8.5), (19.0, 25.5), (8.0, 22.5), (24.0, 14.0)]
+    right_wing = [(38.5, 8.5), (34.0, 24.0), (24.5, 38.5), (21.5, 27.5)]
+    fuselage = [(38.5, 8.5), (26.5, 29.0), (17.5, 31.5), (19.0, 23.0)]
+    i.poly(left_wing, v[0], v[2], "d", sil_w=2.5)
+    i.poly(right_wing, v[1], v[3], "d", sil_w=2.5)
+    i.poly(fuselage, a[0], a[2], "d", sil_w=2.4)
+    # Glowing cyan canopy cockpit
+    canopy = [(32.5, 14.2), (27.8, 21.5), (23.2, 22.8), (25.5, 17.8)]
+    i.poly(canopy, t[0], t[2], "d", sil_w=1.5)
+    # Hot brass nose accent + specular leading edge
+    i.line([(37.2, 9.8), (11.0, 22.2)], "#FFFFFF", 1.3, alpha=190)
+    i.circle(17.5, 30.8, 2.2, b[0], c[0], "d", silhouette=False)
     return i
 
 
@@ -1316,8 +1494,11 @@ def emit_cvif_ada(icons, target_path):
     ]
     for ic in icons:
         ident = ada_ident(ic.name)
+        ada_cmds = [c for c in ic.cvif if c[0] not in ("Shape_Bezier_Fill", "Shape_Bezier_Stroke")]
+        if not ada_cmds:
+            ada_cmds = [("Shape_Circle", [], 24.0, 24.0, 0, 0, 8.0, 0, PAL["alloy"][0], PAL["alloy"][2], "d", 255, 2.0)]
         lines.append(f"   {ident} : constant Command_Array := [")
-        for idx, cmd in enumerate(ic.cvif):
+        for idx, cmd in enumerate(ada_cmds):
             kind, pts, x, y, w, h, r, sw, c0, c1, gdir, alpha, sil_w = cmd
             axis = "Solid" if c0 == c1 else axis_map[gdir]
             parts = [f"Kind => {kind}"]
@@ -1339,7 +1520,7 @@ def emit_cvif_ada(icons, target_path):
             if sil_w > 0:
                 parts.append(f"Silhouette => {fix(sil_w)}")
             parts.append("others => <>")
-            comma = "," if idx + 1 < len(ic.cvif) else ""
+            comma = "," if idx + 1 < len(ada_cmds) else ""
             lines.append("     (" + ", ".join(parts) + ")" + comma)
         lines.append("   ];")
     lines.append("end CuBit.UI.Desktop_Vector_Icons;")
@@ -1347,25 +1528,53 @@ def emit_cvif_ada(icons, target_path):
     print(f"wrote {target_path} ({len(icons)} native CVIF vector icon programs)")
 
 
+def icon_to_cvif_commands(ic):
+    """Convert an Icon's internal command tuples into tools/cvif.py dicts."""
+    cmds = []
+    for cmd in ic.cvif:
+        kind, pts, x, y, w, h, r, sw, c0, c1, gdir, alpha, sil_w = cmd
+        d = {
+            "kind": kind,
+            "c0": c0,
+            "c1": c1,
+            "axis": gdir,
+            "alpha": alpha,
+            "silhouette": sil_w,
+            "width": sw,
+        }
+        if kind in ("Shape_Bezier_Fill", "Shape_Bezier_Stroke"):
+            d["x"] = x
+            d["y"] = y
+            d["segs"] = pts
+        elif pts:
+            d["pts"] = pts
+        else:
+            d["x"] = x
+            d["y"] = y
+            if kind == "Shape_RRect":
+                d["w"] = w
+                d["h"] = h
+                d["r"] = r
+            elif kind == "Shape_Circle":
+                d["r"] = r
+        cmds.append(d)
+    return cmds
+
+
 def main():
-    svg_dir = HERE / "svg"
-    png_dir = HERE / "png"
-    svg_dir.mkdir(exist_ok=True)
-    png_dir.mkdir(exist_ok=True)
+    cvif_dir = HERE / "cvif"
+    cvif_dir.mkdir(exist_ok=True)
 
     icons = [build() for build in BUILDERS]
+    total_bytes = 0
     for icon in icons:
-        svg_path = svg_dir / f"{icon.name}.svg"
-        svg_path.write_text(icon.svg())
-        for size in SIZES:
-            out = png_dir / f"{icon.name}-{size}.png"
-            subprocess.run(
-                ["rsvg-convert", "-w", str(size), "-h", str(size), str(svg_path), "-o", str(out)],
-                check=True,
-            )
+        blob = cvif.encode_single_icon(icon_to_cvif_commands(icon), ink=INK, tintable=False)
+        out = cvif_dir / f"{icon.name}.cvif"
+        out.write_bytes(blob)
+        total_bytes += len(blob)
 
     emit_cvif_ada(icons, ROOT / "userspace/lib/ui/cubit-ui-desktop_vector_icons.ads")
-    print(f"wrote {len(icons)} Precision Workstation SVGs and {len(icons) * len(SIZES)} PNGs")
+    print(f"wrote {len(icons)} standalone .cvif icons to {cvif_dir} ({total_bytes} bytes total)")
 
 
 if __name__ == "__main__":

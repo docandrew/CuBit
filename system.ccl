@@ -130,6 +130,9 @@
   (setting "desktop.launch.70-settings"
     (Launch_Entry label => "Settings" action => (Launch_Action.Program "settings.app") icon => (Launch_Icon "Settings") category => App_Category.System single_instance => true
       color => (App_Color.RGB (RGB_Color red => 61 green => 124 blue => 201))))
+  (setting "desktop.launch.75-icon-studio"
+    (Launch_Entry label => "Icon Studio" action => (Launch_Action.Program "icon-studio.app") icon => (Launch_Icon "Category_Tools") category => App_Category.Development single_instance => true
+      color => (App_Color.RGB (RGB_Color red => 38 green => 147 blue => 168))))
   (setting "desktop.launch.80-config-inspector"
     (Launch_Entry label => "Config Inspector" action => (Launch_Action.Program "config-inspector.app") icon => (Launch_Icon "Inspector") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 123 green => 63 blue => 214))))

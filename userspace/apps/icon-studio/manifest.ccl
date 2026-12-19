@@ -1,0 +1,17 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# CuBit Icon Studio (icon-studio.app, CVIF-001.3): .cvif v1 vector icon viewer,
+# Bezier curve editor, and icon pack browser.
+(Executable_Manifest
+  identity => "com.cubit-os.icon-studio"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Icon Studio"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "filesystem" "filesystem")]
+  optional => ["filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read] "@system/Assets/cubit-icons/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Icons/")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)])
