@@ -1,0 +1,10 @@
+# models-fetch.app: Strictly network-scoped HTTPS weight downloader for CuBit.
+# Holds tls scope ONLY to huggingface.co:443 and write scope ONLY to
+# @system/models/. Streams GGUFs with incremental FIPS 140-3 SHA-256 verification
+# against SPARK-proved Models.Catalog before atomic rename — keeping models.svc
+# and models.app strictly zero-network and zero-write.
+(Component name => "models-fetch" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/models"]
+    libraries => ["sparknacl" "sparktlscrypto"]
+    language => Ada_Language.Ada_2022)))

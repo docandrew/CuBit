@@ -17,7 +17,7 @@
   # The in-CuBit agent (AGENT-002): Diagnose missions through llm.svc; the
   # API key goes into secrets.svc from its masked entry.
   (setting "desktop.launch.13-agent"
-    (Launch_Entry label => "Agent" action => (Launch_Action.Program "agent.app") icon => (Launch_Icon "Agent") category => App_Category.Development
+    (Launch_Entry label => "Agent" action => (Launch_Action.Program "agent.app") icon => (Launch_Icon "Agent") category => App_Category.AI
       color => (App_Color.RGB (RGB_Color red => 122 green => 72 blue => 196))))
   (setting "desktop.launch.14-logs"
     (Launch_Entry label => "Logs" action => (Launch_Action.Program "logs.app") icon => (Launch_Icon "Logs") category => App_Category.System
@@ -55,6 +55,9 @@
   (setting "desktop.launch.33-secrets"
     (Launch_Entry label => "Secrets" action => (Launch_Action.Program "secrets.app") icon => (Launch_Icon "Secrets") category => App_Category.System
       color => (App_Color.RGB (RGB_Color red => 180 green => 130 blue => 32))))
+  (setting "desktop.launch.34-models"
+    (Launch_Entry label => "Models" action => (Launch_Action.Program "models.app") icon => (Launch_Icon "Inspector") category => App_Category.AI
+      color => (App_Color.RGB (RGB_Color red => 38 green => 152 blue => 168))))
   # Ladybird (WEB-006), from its bundle at @system/ladybird when one is
   # installed (cubit-ladybird: scripts/stage-frontend.sh); the window's
   # manifest gives every parameter a default (UI-062 stopgap).

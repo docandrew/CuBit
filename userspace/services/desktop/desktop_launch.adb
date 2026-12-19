@@ -15,7 +15,8 @@ package body Desktop_Launch is
    --  The schema's categories are App_Category's, one to one.
    function Group_Of (Member : Codec.App_Category_Value) return DL.App_Category is
      (case Member is
-         when Codec.System => DL.System, when Codec.Development => DL.Development, when Codec.Web => DL.Web,
+         when Codec.System => DL.System, when Codec.AI => DL.AI,
+         when Codec.Development => DL.Development, when Codec.Web => DL.Web,
          when Codec.Games => DL.Games, when Codec.Media => DL.Media, when Codec.Tools => DL.Tools,
          when Codec.Reference => DL.Reference);
 

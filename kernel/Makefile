@@ -2793,7 +2793,7 @@ $(eval $(call ccl_program,../userspace/apps/config-inspector,config-inspector.ap
 devices: isodir/boot/devices.app
 $(eval $(call ccl_program,../userspace/apps/devices,devices.app,ui-fonts-native))
 
-.PHONY : power-app zones-app secrets-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app
+.PHONY : power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app
 power-app: isodir/boot/power.app
 $(eval $(call ccl_program,../userspace/apps/power,power.app,ui-fonts-native))
 zones-app: isodir/boot/zones.app
@@ -2837,6 +2837,10 @@ $(eval $(call ccl_program,../userspace/apps/feeds,feeds.app,ui-fonts-native))
 
 settings-app: isodir/boot/settings.app
 $(eval $(call ccl_program,../userspace/apps/settings,settings.app,ui-fonts-native time-zones))
+models-app: isodir/boot/models.app
+$(eval $(call ccl_program,../userspace/apps/models,models.app,ui-fonts-native))
+models-fetch: isodir/boot/models-fetch.app
+$(eval $(call ccl_program,../userspace/apps/models-fetch,models-fetch.app,))
 
 install-app: isodir/boot/install.app
 $(eval $(call ccl_program,../userspace/apps/install,install.app,ui-fonts-native))
@@ -3469,7 +3473,7 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
 	isodir/boot/hwkey.svc \
 	isodir/boot/usb-audio.svc \
-	isodir/boot/models.svc \
+	isodir/boot/models.svc isodir/boot/models.app isodir/boot/models-fetch.app \
 	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app \
 	build/tls-roots.der \
 	../init.ccl ../userspace/motd.txt $(DOOM_WAD) \
@@ -3497,7 +3501,7 @@ DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/m
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app \
 	isodir/boot/hwkey.svc isodir/boot/secrets.svc isodir/boot/ccl-remote.app \
 	isodir/boot/usb-audio.svc \
-	isodir/boot/models.svc \
+	isodir/boot/models.svc isodir/boot/models.app isodir/boot/models-fetch.app \
 	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app
 DESKTOP_SAMPLE_ARGS = $(foreach sample,$(DESKTOP_CONFIG_SAMPLES),--file "work/$(notdir $(sample))=$(sample)") \
 	--file "Documents/synth-demo.ccl=../userspace/ccl/samples/synth-demo.ccl"
@@ -3575,7 +3579,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
-	desktop-shell devices power-app zones-app secrets-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
+	desktop-shell devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets ccl-remote usb-audio models vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
@@ -3658,8 +3662,8 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
 	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
-LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files config-inspector boot-logs \
-	storage-check doom sameboy tls timesync secrets hwkey usb-audio vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
+LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app models-app models-fetch tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files config-inspector boot-logs \
+	storage-check doom sameboy tls timesync secrets hwkey usb-audio models vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
 # also requires matching explicit optical placements in the CCL profile.
@@ -3925,6 +3929,12 @@ comma := ,
 desktop-stage: desktop-session-content isodir/boot/cubit_kernel nvme_disk.img isodir/boot/initrd.img \
 		$(BOOT_IMG) desktop-disk-reset
 run-desktop: desktop-stage
+	@if [ -f "$${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then \
+		debugfs -w -R "mkdir models" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true; \
+		debugfs -w -R "rm models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1 || true; \
+		debugfs -w -R "write $${MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf} models/smollm2-135m-q8_0.gguf" $(DESKTOP_SCRATCH_DISK) >/dev/null && \
+		echo "run-desktop: staged @system/models/smollm2-135m-q8_0.gguf"; \
+	fi
 	$(if $(filter 1,$(CONSOLE_MIRROR)),$(MAKE) logstore-test && \
 		debugfs -w -R "rm logstore.svc" $(DESKTOP_SCRATCH_DISK) >/dev/null 2>&1; \
 		debugfs -w -R "write isodir/boot/logstore-test.svc logstore.svc" $(DESKTOP_SCRATCH_DISK) && \

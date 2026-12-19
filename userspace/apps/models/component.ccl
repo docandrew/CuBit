@@ -1,0 +1,7 @@
+# models.app: CuBit native desktop GUI for typed model bindings, curated
+# GGUF weight catalog loading, and live least-privilege Playground testing.
+(Component name => "models" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/ccl/src" "userspace/lib/heap" "userspace/lib/models"]
+    libraries => ["ui-toolkit" "sparknacl" "sparktlscrypto"]
+    language => Ada_Language.Ada_2022)))
