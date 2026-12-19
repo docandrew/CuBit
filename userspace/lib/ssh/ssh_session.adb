@@ -59,9 +59,14 @@ package body SSH_Session is
       Pad_Rand : Bytes_16;
       Pkt_Out  : Byte_Seq (0 .. Max_Packet_Bytes - 1);
       Pkt_Len  : N32;
+      RBG_OK   : Boolean := False;
       OK       : Boolean;
    begin
-      SPARKTLS.RBG.Random (Pad_Rand);
+      SPARKTLS.RBG.Random (Pad_Rand, RBG_OK);
+      if not RBG_OK then
+         Set_Error (S, "RBG unavailable for SSH packet padding");
+         return;
+      end if;
       Build_Packet
         (S.C2S_Cipher, Payload (0 .. Max_Packet_Bytes - 1), Payload_Len,
          Pad_Rand, Pkt_Out, Pkt_Len, OK);
@@ -243,6 +248,7 @@ package body SSH_Session is
       Banner_Wire : constant String := Client_Banner & ASCII.CR & ASCII.LF;
       B_Bytes     : Byte_Seq (0 .. N32 (Banner_Wire'Length) - 1);
       Cookie      : Bytes_16;
+      RBG_OK      : Boolean := False;
       KEX_Pkt     : Byte_Seq (0 .. Max_Packet_Bytes - 1);
       KEX_Len     : N32;
    begin
@@ -253,7 +259,11 @@ package body SSH_Session is
       Queue_TX_Raw (S, B_Bytes);
 
       --  Send our KEXINIT immediately (pipelined per RFC 4253).
-      SPARKTLS.RBG.Random (Cookie);
+      SPARKTLS.RBG.Random (Cookie, RBG_OK);
+      if not RBG_OK then
+         Set_Error (S, "RBG unavailable for KEXINIT cookie");
+         return;
+      end if;
       Build_KEXINIT (Cookie, KEX_Pkt, KEX_Len);
       if KEX_Len = 0 or else KEX_Len > S.Client_KEXINIT'Length then
          Set_Error (S, "KEXINIT build failed");

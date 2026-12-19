@@ -50,10 +50,11 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
          return;
       end if;
       declare
-         Raw : Byte_Seq (0 .. N32 (Buf'Length) - 1) := [others => 0];
+         Raw    : Byte_Seq (0 .. N32 (Buf'Length) - 1) := [others => 0];
+         RBG_OK : Boolean := False;
       begin
-         SPARKTLS.RBG.Random (Raw);
-         OK := (SPARKTLS.RBG.Status = SPARKTLS.RBG.Ready);
+         SPARKTLS.RBG.Random (Raw, RBG_OK);
+         OK := RBG_OK and then (SPARKTLS.RBG.Status = SPARKTLS.RBG.Ready);
          if OK then
             for I in 0 .. Buf'Length - 1 loop
                Buf (Buf'First + FIDO2.Index (I)) := FIDO2.Byte (Raw (N32 (I)));
@@ -286,6 +287,7 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
       Blind   : Byte_Seq (0 .. 39) := [others => 0];
       Pt      : SPARKTLSCrypto.P256.Point.P256_Jacobian;
       Encoded : Byte_Seq (0 .. 64) := [others => 0];
+      RBG_OK  : Boolean := False;
    begin
       Priv := [others => 0];
       Pub_X := [others => 0];
@@ -297,11 +299,11 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
       end if;
 
       for Attempt in 1 .. 16 loop
-         SPARKTLS.RBG.Random (K);
-         exit when SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready;
+         SPARKTLS.RBG.Random (K, RBG_OK);
+         exit when not RBG_OK or else SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready;
          if Scalar_In_Range (K) then
-            SPARKTLS.RBG.Random (Blind);
-            exit when SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready;
+            SPARKTLS.RBG.Random (Blind, RBG_OK);
+            exit when not RBG_OK or else SPARKTLS.RBG.Status /= SPARKTLS.RBG.Ready;
             SPARKTLSCrypto.P256.Point.P256_Mulgen_Blinded (Pt, K, Blind);
             SPARKTLSCrypto.P256.Point.P256_To_Affine (Pt);
             SPARKTLSCrypto.P256.Point.P256_Encode (Encoded, Pt);
@@ -336,6 +338,7 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
       Pt       : SPARKTLSCrypto.P256.Point.P256_Jacobian;
       Valid    : U32 := 0;
       Out_Buf  : Byte_Seq (0 .. 64) := [others => 0];
+      RBG_OK   : Boolean := False;
    begin
       Shared_X := [others => 0];
       OK := False;
@@ -361,8 +364,8 @@ package body HWKey_FIDO2 with SPARK_Mode => Off is
          return;
       end if;
 
-      SPARKTLS.RBG.Random (Blind);
-      if SPARKTLS.RBG.Status = SPARKTLS.RBG.Ready then
+      SPARKTLS.RBG.Random (Blind, RBG_OK);
+      if RBG_OK and then SPARKTLS.RBG.Status = SPARKTLS.RBG.Ready then
          SPARKTLSCrypto.P256.Point.P256_Mul_Blinded (Pt, K, Blind);
          SPARKTLSCrypto.P256.Point.P256_To_Affine (Pt);
          SPARKTLSCrypto.P256.Point.P256_Encode (Out_Buf, Pt);

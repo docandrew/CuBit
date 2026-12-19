@@ -5,13 +5,15 @@
 --
 --  @summary
 --  Native entry point for CuBit Mail & Contacts (mail.app, APP-010.16).
---  Zero-exec sandbox (no may_launch), 0% idle CPU (`Activity_Wait => True`),
---  real toggleable Desktop Notifications (`CuBit.UI.App.Post_Notification`),
---  and `com.cubit-os.mail.events` + `com.cubit-os.notes.todos` CCL outlets.
+--  Zero-exec sandbox (no may_launch), scoped IMAPS (993) + SMTPS (465) over
+--  tls.svc (SPARKTLS), secrets.svc credential storage, AES-256-GCM encrypted
+--  @home/Mail/ persistence, isolated Per_Caller docs.app attachment previews,
+--  real Desktop Clipboard copy/paste, and 0% idle CPU (`Activity_Wait => True`).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with CuBit.Console_Route;
+with CuBit.Deadlines;
 with CuBit.Desktop_Protocol;
 with CuBit.Handles;
 with CuBit.Handles.IPC;
@@ -21,19 +23,25 @@ with CuBit.Interface_Client;
 with CuBit.Kernel_ABI;
 with CuBit.Keys;
 with CuBit.Logging;
+with CuBit.Mail;
 with CuBit.Memory_Loans;
 with CuBit.Messages; use CuBit.Messages;
 with CuBit.Metrics;
 with CuBit.Monotonic;
 with CuBit.Process_Calls;
+with CuBit.Secrets_Protocol;
 with CuBit.Streams;
 with CuBit.UI;
 with CuBit.UI.App;
+with CuBit.UI.Clipboard;
 with CuBit.UI.Controls;
 with CuBit.UI.Input;
 with CuBit.UI.State;
+with CuBit.UI.Tooltips;
+with CuBit.Zone_Storage;
 with Mail_CCL;
 with Mail_Model;
+with Mail_Net;
 with Mail_View;
 with Startup;
 
@@ -41,12 +49,18 @@ procedure Main is
    use ASCII;
    package MM   renames Mail_Model;
    package MV   renames Mail_View;
+   package CM   renames CuBit.Mail;
    package H    renames CuBit.Handles;
    package HIPC renames CuBit.Handles.IPC;
    package IA   renames CuBit.Interface_Activation;
    package ABI  renames CuBit.Kernel_ABI;
-   use type CuBit.Streams.StreamId, MV.Host_Action, CuBit.UI.App.Open_Result,
-            IA.Activation_Status, CuBit.Keys.Key;
+   package SP   renames CuBit.Secrets_Protocol;
+   package ZS   renames CuBit.Zone_Storage;
+   package CB   renames CuBit.UI.Clipboard;
+   package TT   renames CuBit.UI.Tooltips;
+   use type CuBit.Streams.StreamId, MV.Host_Action, MV.Focus_Field, CuBit.UI.App.Open_Result,
+            IA.Activation_Status, CuBit.Keys.Key, CB.Outcome,
+            MM.Account_Count_Type;
 
    OP_DOCS_RENDER_PREVIEW : constant Unsigned_32 := 16#0250#;
    FAULT_PROBE_MAGIC      : constant Unsigned_64 := 16#DEAD_FA17#;
@@ -57,10 +71,10 @@ procedure Main is
      "# Q4 Architecture Review" & LF & LF
      & "Zero-cap Per_Caller worker rendering attachment bytes strictly over lent RAM." & LF;
 
-   INITIAL_WIDTH  : constant Positive := 980;
-   INITIAL_HEIGHT : constant Positive := 640;
-   MIN_WIDTH      : constant Positive := 760;
-   MIN_HEIGHT     : constant Positive := 480;
+   INITIAL_WIDTH  : constant Positive := 1020;
+   INITIAL_HEIGHT : constant Positive := 660;
+   MIN_WIDTH      : constant Positive := 780;
+   MIN_HEIGHT     : constant Positive := 500;
 
    Render_Series : constant CuBit.Metrics.Series :=
      CuBit.Metrics.Series_Named
@@ -76,12 +90,223 @@ procedure Main is
    Pending_Action : MV.Host_Action := MV.Action_None;
 
    Procmgr_EP     : H.Endpoint := H.No_Endpoint;
+   FS_EP          : H.Endpoint := H.No_Endpoint;
+   Secrets_EP     : H.Endpoint := H.No_Endpoint;
+   TLS_EP         : H.Endpoint := H.No_Endpoint;
    Docs_EP        : H.Endpoint := H.No_Endpoint;
    Docs_PID       : Unsigned_64 := 0;
    Docs_Loan      : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
-   Preview_Done   : Boolean := False;
-   Preview_Due_Ms : Unsigned_64 := 0;
+   Secrets_Loan   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Net_Ready      : Boolean := False;
+   Nonce_Counter  : Natural := 1;
+   Last_Sync_Ms   : Unsigned_64 := 0;
 
+   --  Reusable off-stack I/O buffers (zero stack bloat)
+   Storage_Buf : String (1 .. ZS.Max_File_Bytes) := [others => ' '];
+   Vault_Blob  : CM.Octet_Array (1 .. ZS.Max_File_Bytes) := [others => 0];
+   Vault_Key   : CM.Vault_Key := MM.Derive_Zone_Vault_Key ("cubit-mail-zone-default-v1");
+
+   ---------------------------------------------------------------------------
+   --  secrets.svc helpers (FIPS 140-3 encrypted Safe Deposit Box)
+   ---------------------------------------------------------------------------
+   procedure Ensure_Secrets_Loan (Ready : out Boolean) is
+   begin
+      if CuBit.Memory_Loans.Ready (Secrets_Loan) then
+         Ready := True;
+         return;
+      end if;
+      CuBit.Memory_Loans.Create_Mapped (1, Secrets_Loan, Ready);
+   end Ensure_Secrets_Loan;
+
+   procedure Wipe_Secrets_Loan is
+   begin
+      if CuBit.Memory_Loans.Ready (Secrets_Loan) then
+         declare
+            Page : array (1 .. 4_096) of Unsigned_8 with Import, Address => Secrets_Loan.Base;
+         begin
+            Page := [others => 0];
+         end;
+      end if;
+   end Wipe_Secrets_Loan;
+
+   procedure Store_Secret (Name_Str, Val_Str : String; OK : out Boolean) is
+      Ready : Boolean := False;
+      Msg   : Message := NULL_MESSAGE;
+      Tag   : MessageTag;
+      DL    : constant Unsigned_64 :=
+        CuBit.Deadlines.Kernel_Word
+          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 2_000));
+   begin
+      OK := False;
+      if not H.Valid (Secrets_EP)
+        or else not SP.Valid_Name (Name_Str)
+        or else not SP.Valid_Value (Val_Str)
+      then
+         return;
+      end if;
+      Ensure_Secrets_Loan (Ready);
+      if not Ready then
+         return;
+      end if;
+      Wipe_Secrets_Loan;
+      declare
+         Page : String (1 .. 4_096) with Import, Address => Secrets_Loan.Base;
+      begin
+         Page (1 .. Name_Str'Length) := Name_Str;
+         Page (Name_Str'Length + 1 .. Name_Str'Length + Val_Str'Length) := Val_Str;
+      end;
+      Msg.tag := (label => SP.Store_Operation, length => 4, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := SP.Tier_Default;
+      Msg.words (1) := 0;
+      Msg.words (2) := Unsigned_64 (Name_Str'Length);
+      Msg.words (3) := Unsigned_64 (Val_Str'Length);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Secrets_EP, Msg, Secrets_Loan, Writable => False, Deadline => DL);
+      Wipe_Secrets_Loan;
+      OK := Tag.label = SP.Reply_OK;
+   end Store_Secret;
+
+   procedure Fetch_Secret (Name_Str : String; Val_Out : out String; Val_Len : out Natural; OK : out Boolean) is
+      Ready : Boolean := False;
+      Msg   : Message := NULL_MESSAGE;
+      Tag   : MessageTag;
+      DL    : constant Unsigned_64 :=
+        CuBit.Deadlines.Kernel_Word
+          (CuBit.Deadlines.At_Monotonic (CuBit.Monotonic.Milliseconds + 2_000));
+   begin
+      Val_Out := [others => ' '];
+      Val_Len := 0;
+      OK := False;
+      if not H.Valid (Secrets_EP) or else not SP.Valid_Name (Name_Str) then
+         return;
+      end if;
+      Ensure_Secrets_Loan (Ready);
+      if not Ready then
+         return;
+      end if;
+      Wipe_Secrets_Loan;
+      declare
+         Page : String (1 .. 4_096) with Import, Address => Secrets_Loan.Base;
+      begin
+         Page (1 .. Name_Str'Length) := Name_Str;
+      end;
+      Msg.tag := (label => SP.Use_Operation, length => 3, protocol => 0, ipc => <>, reserved => 0);
+      Msg.words (0) := SP.Tier_Default;
+      Msg.words (1) := 0;
+      Msg.words (2) := Unsigned_64 (Name_Str'Length);
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (Secrets_EP, Msg, Secrets_Loan, Writable => True, Deadline => DL);
+      if Tag.label = SP.Reply_OK then
+         declare
+            N    : constant Natural :=
+              Natural'Min (Val_Out'Length, Natural (Unsigned_64'Min (Msg.words (0), 256)));
+            Page : String (1 .. 4_096) with Import, Address => Secrets_Loan.Base;
+         begin
+            if N > 0 then
+               Val_Out (Val_Out'First .. Val_Out'First + N - 1) := Page (1 .. N);
+               Val_Len := N;
+               OK := True;
+            end if;
+         end;
+      end if;
+      Wipe_Secrets_Loan;
+   end Fetch_Secret;
+
+   ---------------------------------------------------------------------------
+   --  @home/Mail/ Zone Storage Persistence (AES-256-GCM encrypted cache)
+   ---------------------------------------------------------------------------
+   procedure Save_Zone_State is
+      Len   : Natural := 0;
+      OK    : Boolean := False;
+      Nonce : CM.Vault_Nonce;
+   begin
+      if not H.Valid (FS_EP) then
+         return;
+      end if;
+      ZS.Ensure_Dir (FS_EP, "@home/Mail");
+
+      --  1. Non-secret account config (credentials stay in secrets.svc!)
+      MM.Format_Accounts_Config (View.Model, Storage_Buf, Len);
+      if Len > 0 then
+         ZS.Write_Text_File (FS_EP, "@home/Mail/accounts.cfg", Storage_Buf (1 .. Len), OK);
+      end if;
+
+      --  2. RFC 6350 vCard 4.0 contacts
+      MM.Format_Contacts_VCard (View.Model, Storage_Buf, Len);
+      ZS.Write_Text_File (FS_EP, "@home/Mail/contacts.vcf", Storage_Buf (1 .. Len), OK);
+
+      --  3. FIPS 140-3 AES-256-GCM sealed mail cache
+      Nonce_Counter := Nonce_Counter + 1;
+      Nonce := MM.Make_Nonce (CuBit.Monotonic.Microseconds, Nonce_Counter);
+      MM.Seal_Cache_Blob (View.Model, Vault_Key, Nonce, Vault_Blob, Len, OK);
+      if OK and then Len > 0 and then Len <= Storage_Buf'Length then
+         for I in 1 .. Len loop
+            Storage_Buf (I) := Character'Val (Natural (Vault_Blob (I)));
+         end loop;
+         ZS.Write_Text_File (FS_EP, "@home/Mail/cache.enc", Storage_Buf (1 .. Len), OK);
+         if OK then
+            View.Model.Vault_Sealed := True;
+         end if;
+      end if;
+   end Save_Zone_State;
+
+   procedure Load_Zone_State is
+      Len : Natural := 0;
+      OK  : Boolean := False;
+      Sec_Val : String (1 .. 256);
+      Sec_Len : Natural := 0;
+   begin
+      --  Derive per-zone cache vault key from secrets.svc if stored
+      Fetch_Secret ("mail/vault-seed", Sec_Val, Sec_Len, OK);
+      if OK and then Sec_Len > 0 then
+         Vault_Key := MM.Derive_Zone_Vault_Key (Sec_Val (1 .. Sec_Len));
+         Sec_Val := [others => ' '];
+      end if;
+
+      if not H.Valid (FS_EP) then
+         return;
+      end if;
+
+      ZS.Read_Text_File (FS_EP, "@home/Mail/accounts.cfg", Storage_Buf, Len, OK);
+      if OK and then Len > 0 then
+         MM.Parse_Accounts_Config (View.Model, Storage_Buf (1 .. Len));
+         for I in 1 .. View.Model.Account_Count loop
+            declare
+               Key_S : constant String :=
+                 View.Model.Accounts (I).Secret_Key (1 .. View.Model.Accounts (I).Secret_Len);
+            begin
+               if Key_S'Length > 0 then
+                  Fetch_Secret (Key_S, Sec_Val, Sec_Len, OK);
+                  if OK and then Sec_Len > 0 then
+                     MM.Set_Account_Password (View.Model, I, Sec_Val (1 .. Sec_Len));
+                     Sec_Val := [others => ' '];
+                  end if;
+               end if;
+            end;
+         end loop;
+      end if;
+
+      ZS.Read_Text_File (FS_EP, "@home/Mail/contacts.vcf", Storage_Buf, Len, OK);
+      if OK and then Len > 0 then
+         MM.Parse_Contacts_VCard (View.Model, Storage_Buf (1 .. Len));
+      end if;
+
+      ZS.Read_Text_File (FS_EP, "@home/Mail/cache.enc", Storage_Buf, Len, OK);
+      if OK and then Len > 32 and then Len <= Vault_Blob'Length then
+         for I in 1 .. Len loop
+            Vault_Blob (I) := Unsigned_8 (Character'Pos (Storage_Buf (I)));
+         end loop;
+         MM.Open_Cache_Blob (View.Model, Vault_Key, Vault_Blob (1 .. Len), OK);
+         if OK then
+            debugPrint ("mail-app: loaded" & MM.Email_Count'Image (View.Model.Thread_Count) &
+                        " decrypted message(s) from @home/Mail/cache.enc" & LF);
+         end if;
+      end if;
+   end Load_Zone_State;
+
+   ---------------------------------------------------------------------------
+   --  Isolated zero-cap Per_Caller docs.app attachment preview worker
+   ---------------------------------------------------------------------------
    procedure Close_Docs_Worker_EP is
       Ign : HIPC.Close_Result;
       pragma Unreferenced (Ign);
@@ -115,8 +340,6 @@ procedure Main is
          Ready := True;
       else
          Close_Docs_Worker_EP;
-         debugPrint ("mail-app: bind " & DOCS_RENDER_CONTRACT & " failed (status=" &
-                     IA.Activation_Status'Image (St) & ")" & LF);
       end if;
    end Ensure_Docs_Worker;
 
@@ -176,7 +399,7 @@ procedure Main is
       end if;
    end Call_Docs_Preview;
 
-   procedure Run_Attachment_Preview (Fault_Probe : Boolean) is
+   procedure Run_Attachment_Preview (Payload : String; Title : String; Fault_Probe : Boolean) is
       Ready     : Boolean := False;
       Pages     : Natural := 0;
       Out_Bytes : Natural := 0;
@@ -185,51 +408,103 @@ procedure Main is
    begin
       Ensure_Docs_Worker (Ready);
       if not Ready then
+         MM.Set_Attachment_Preview (View.Model, Title, Payload);
          return;
       end if;
       Old_PID := Docs_PID;
       Call_Docs_Preview
-        (Payload     => (if Fault_Probe then "%PDF-FAULT-PROBE" else SAMPLE_ATTACHMENT),
+        (Payload     => (if Fault_Probe then "%PDF-FAULT-PROBE" else Payload),
          Fault_Probe => Fault_Probe,
          Pages_Out   => Pages,
          Bytes_Out   => Out_Bytes,
          OK          => OK);
-      if OK then
+      if OK and then Out_Bytes > 0 then
          declare
             Buf    : array (1 .. WORKER_LOAN_BYTES) of Unsigned_8
               with Import, Address => Docs_Loan.Base;
-            Show_N : constant Natural := Natural'Min (Out_Bytes, 96);
+            Show_N : constant Natural := Natural'Min (Out_Bytes, 1024);
             Text   : String (1 .. Show_N);
          begin
             for I in 1 .. Show_N loop
                Text (I) := Character'Val (Buf (I));
             end loop;
-            debugPrint ("mail-app: previewed attachment via Per_Caller docs.app worker (pid=" &
-                        Unsigned_64'Image (Docs_PID) & ", pages=" & Natural'Image (Pages) &
-                        ", bytes=" & Natural'Image (Out_Bytes) & "): " & Text & LF);
+            MM.Set_Attachment_Preview (View.Model, Title, Text);
          end;
       else
-         --  Worker faulted or exited mid-call: isolate, discard dead endpoint,
-         --  verify caller health, and transparently re-bind a fresh worker!
          Close_Docs_Worker_EP;
          debugPrint ("mail-app: Per_Caller docs.app worker faulted (pid=" &
                      Unsigned_64'Image (Old_PID) & "); caller healthy" & LF);
          Ensure_Docs_Worker (Ready);
          if Ready then
-            Call_Docs_Preview
-              (Payload     => SAMPLE_ATTACHMENT,
-               Fault_Probe => False,
-               Pages_Out   => Pages,
-               Bytes_Out   => Out_Bytes,
-               OK          => OK);
-            if OK then
-               debugPrint ("mail-app: recovered with fresh Per_Caller docs.app worker (pid=" &
-                           Unsigned_64'Image (Docs_PID) & ", pages=" & Natural'Image (Pages) &
-                           ", bytes=" & Natural'Image (Out_Bytes) & ")" & LF);
+            Call_Docs_Preview (Payload, False, Pages, Out_Bytes, OK);
+            if OK and then Out_Bytes > 0 then
+               declare
+                  Buf    : array (1 .. WORKER_LOAN_BYTES) of Unsigned_8
+                    with Import, Address => Docs_Loan.Base;
+                  Show_N : constant Natural := Natural'Min (Out_Bytes, 1024);
+                  Text   : String (1 .. Show_N);
+               begin
+                  for I in 1 .. Show_N loop
+                     Text (I) := Character'Val (Buf (I));
+                  end loop;
+                  MM.Set_Attachment_Preview (View.Model, Title, Text);
+               end;
             end if;
          end if;
       end if;
    end Run_Attachment_Preview;
+
+   ---------------------------------------------------------------------------
+   --  Async IMAPS Sync & SMTPS Send triggers
+   ---------------------------------------------------------------------------
+   procedure Trigger_Sync_All is
+      Submitted : Natural := 0;
+      Acc_OK    : Boolean := False;
+   begin
+      if View.Model.Account_Count = 0 then
+         MV.Open_Account_Modal (View, MM.No_Account);
+         return;
+      end if;
+      if not Net_Ready then
+         MM.Set_Status (View.Model, "Network TLS service (tls.svc) unavailable");
+         return;
+      end if;
+      for I in 1 .. View.Model.Account_Count loop
+         if View.Model.Accounts (I).Pass_Len > 0 then
+            Mail_Net.Request_Sync (I, View.Model.Accounts (I), Acc_OK);
+            if Acc_OK then
+               View.Model.Accounts (I).Syncing := True;
+               Submitted := Submitted + 1;
+            end if;
+         end if;
+      end loop;
+      if Submitted > 0 then
+         View.Model.Sync_In_Flight := True;
+         MM.Set_Status (View.Model, "Syncing IMAPS inbox over SPARKTLS...");
+      else
+         MM.Set_Status (View.Model, "Enter your App Password in Accounts to sync");
+         MV.Open_Account_Modal (View, (if View.Model.Active_Account > 0 then View.Model.Active_Account else 1));
+      end if;
+   end Trigger_Sync_All;
+
+   procedure Flush_Pending_Send is
+      Item : MM.Pending_Send_Item;
+      OK   : Boolean := False;
+   begin
+      MM.Consume_Pending_Send (View.Model, Item);
+      if Item.Ready and then Net_Ready and then Item.Account_Idx in 1 .. View.Model.Account_Count then
+         Mail_Net.Request_Send
+           (Account_Idx => Item.Account_Idx,
+            Acc         => View.Model.Accounts (Item.Account_Idx),
+            To_Addr     => Item.To_Addr (1 .. Item.To_Len),
+            Subject     => Item.Subject (1 .. Item.Subj_Len),
+            Body_Text   => Item.Body_Text (1 .. Item.Body_Len),
+            Accepted    => OK);
+         if not OK then
+            MM.Set_Status (View.Model, "SMTPS queue busy or password missing");
+         end if;
+      end if;
+   end Flush_Pending_Send;
 
    procedure Flush_Desktop_Alerts is
       Alert : MM.Pending_Alert;
@@ -265,6 +540,62 @@ procedure Main is
          when MV.Action_State_Changed =>
             Flush_Desktop_Alerts;
             Flush_Outlets;
+         when MV.Action_Save_State =>
+            Save_Zone_State;
+            Flush_Desktop_Alerts;
+            Flush_Outlets;
+         when MV.Action_Save_Account =>
+            if View.Last_Saved_Slot in 1 .. View.Model.Account_Count then
+               declare
+                  A  : MM.Account_Info renames View.Model.Accounts (View.Last_Saved_Slot);
+                  OK : Boolean := False;
+               begin
+                  if A.Pass_Len > 0 and then A.Secret_Len > 0 then
+                     Store_Secret (A.Secret_Key (1 .. A.Secret_Len), A.Password (1 .. A.Pass_Len), OK);
+                     pragma Unreferenced (OK);
+                  end if;
+               end;
+            end if;
+            Save_Zone_State;
+            Trigger_Sync_All;
+            Flush_Outlets;
+         when MV.Action_Sync =>
+            Trigger_Sync_All;
+         when MV.Action_Send_Pending =>
+            Flush_Pending_Send;
+            Save_Zone_State;
+            Flush_Outlets;
+         when MV.Action_Copy_URL =>
+            if View.Model.Copied_URL_Len > 0 then
+               declare
+                  Res : CB.Outcome;
+               begin
+                  CB.Copy_Text
+                    (CuBit.UI.App.Surface_ID (Win),
+                     View.Model.Copied_URL (1 .. View.Model.Copied_URL_Len),
+                     CB.Ordinary, Res);
+                  if Res = CB.Done then
+                     MM.Set_Status (View.Model, "URL copied to Desktop clipboard");
+                  end if;
+               end;
+            end if;
+         when MV.Action_Preview_Attachment =>
+            if View.Model.Selected_Thread in 1 .. View.Model.Thread_Count
+              and then View.Preview_Attach_Idx in 1 .. View.Model.Threads (View.Model.Selected_Thread).Parsed.Attachment_Count
+            then
+               declare
+                  T   : MM.Thread_Item renames View.Model.Threads (View.Model.Selected_Thread);
+                  Att : CM.Attachment_Info renames T.Parsed.Attachments (View.Preview_Attach_Idx);
+                  Pay : String (1 .. 2048);
+                  PL  : Natural := 0;
+               begin
+                  MM.Extract_Attachment_Payload (T, View.Preview_Attach_Idx, Pay, PL);
+                  Run_Attachment_Preview
+                    (Payload     => (if PL > 0 then Pay (1 .. PL) else SAMPLE_ATTACHMENT),
+                     Title       => Att.Name (1 .. Att.Name_Len),
+                     Fault_Probe => False);
+               end;
+            end if;
          when MV.Action_Close =>
             null;
       end case;
@@ -277,6 +608,10 @@ procedure Main is
       Colors : constant CuBit.UI.Theme := CuBit.UI.Current_Theme;
       Act    : MV.Host_Action := MV.Action_None;
    begin
+      if Last_Sync_Ms > 0 then
+         View.Model.Synced_Secs_Ago :=
+           Natural (Unsigned_64'Min ((CuBit.Monotonic.Milliseconds - Last_Sync_Ms) / 1000, 9999));
+      end if;
       CuBit.UI.State.Begin_Frame (UI_St);
       CuBit.UI.Controls.Clear (Controls);
       MV.Render (View, C, UI_St, Controls, Bounds, Bounds, Colors, Act);
@@ -296,16 +631,57 @@ procedure Main is
       Changed : Boolean := False;
       Handled : Boolean := False;
       Act     : MV.Host_Action := MV.Action_None;
+      Tip_Dmg : CuBit.UI.Rect := (others => 0);
    begin
       if Event.kind = CuBit.UI.Input.INPUT_CLOSE_REQUEST then
          Running := False;
          return;
       elsif Event.kind = CuBit.UI.App.INPUT_KEY_DOWN then
+         TT.Dismiss (View.Tip, Tip_Dmg);
+         if Tip_Dmg.w > 0 and then Tip_Dmg.h > 0 then Changed := True; end if;
          declare
             Ch : constant CuBit.Keys.Chord := CuBit.UI.Input.Chord_Of (Event);
          begin
-            if Ch.Modifiers (CuBit.Keys.Shift) and then Ch.Pressed = CuBit.Keys.F9 then
-               Run_Attachment_Preview (Fault_Probe => True);
+            --  Real Desktop Clipboard paste (Ctrl+V) & copy (Ctrl+C)
+            if Ch.Modifiers (CuBit.Keys.Ctrl) and then not Ch.Modifiers (CuBit.Keys.Alt)
+              and then Ch.Pressed = CuBit.Keys.V and then View.Focus /= MV.Focus_None
+            then
+               declare
+                  Buf  : String (1 .. 512);
+                  Last : Natural := 0;
+                  Kind : CB.Sensitivity := CB.Ordinary;
+                  Res  : CB.Outcome := CB.Empty;
+                  Tgt  : constant CB.Sensitivity :=
+                    (if View.Focus = MV.Focus_Acc_Pass then CB.Sensitive else CB.Ordinary);
+               begin
+                  CB.Paste_Text (CuBit.UI.App.Surface_ID (Win_Arg), Tgt, Buf, Last, Kind, Res);
+                  pragma Unreferenced (Kind);
+                  if Res = CB.Done and then Last > 0 then
+                     MV.Paste_Text (View, Buf (1 .. Last), Handled);
+                     Buf := [others => ' '];
+                     if Handled then Changed := True; end if;
+                  end if;
+               end;
+            elsif Ch.Modifiers (CuBit.Keys.Ctrl) and then not Ch.Modifiers (CuBit.Keys.Alt)
+              and then Ch.Pressed = CuBit.Keys.C and then View.Focus = MV.Focus_None
+            then
+               MM.Copy_Selected_Link (View.Model);
+               if View.Model.Copied_URL_Len > 0 then
+                  declare
+                     Res : CB.Outcome;
+                  begin
+                     CB.Copy_Text
+                       (CuBit.UI.App.Surface_ID (Win_Arg),
+                        View.Model.Copied_URL (1 .. View.Model.Copied_URL_Len),
+                        CB.Ordinary, Res);
+                     if Res = CB.Done then
+                        MM.Set_Status (View.Model, "URL copied to Desktop clipboard");
+                     end if;
+                  end;
+                  Changed := True;
+               end if;
+            elsif Ch.Modifiers (CuBit.Keys.Shift) and then Ch.Pressed = CuBit.Keys.F9 then
+               Run_Attachment_Preview (SAMPLE_ATTACHMENT, "Fault Probe", Fault_Probe => True);
                Handled := True;
                Changed := True;
             else
@@ -322,6 +698,18 @@ procedure Main is
                Changed := True;
             end if;
          end if;
+      elsif Event.kind = CuBit.UI.App.INPUT_POINTER_WHEEL then
+         TT.Dismiss (View.Tip, Tip_Dmg);
+         if Tip_Dmg.w > 0 and then Tip_Dmg.h > 0 then Changed := True; end if;
+         MV.Handle_Wheel
+           (View,
+            CuBit.UI.Input.Pointer_X (Event),
+            CuBit.UI.Input.Pointer_Y (Event),
+            CuBit.UI.Input.Pointer_Wheel_Delta (Event),
+            Handled);
+         if Handled then
+            Changed := True;
+         end if;
       elsif Event.kind in CuBit.UI.App.INPUT_POINTER_MOVE
                         | CuBit.UI.App.INPUT_POINTER_DOWN
                         | CuBit.UI.App.INPUT_POINTER_UP
@@ -337,6 +725,14 @@ procedure Main is
                   when CuBit.UI.App.INPUT_POINTER_UP   => CuBit.UI.Controls.Pointer_Release,
                   when others                          => CuBit.UI.Controls.Pointer_Move);
          begin
+            if Event.kind = CuBit.UI.App.INPUT_POINTER_MOVE then
+               TT.Pointer_At (View.Tip, View.Tips, Controls, X, Y, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+            else
+               TT.Dismiss (View.Tip, Tip_Dmg);
+            end if;
+            if Tip_Dmg.w > 0 and then Tip_Dmg.h > 0 then
+               Changed := True;
+            end if;
             MV.Handle_Pointer (View, Controls, Hit, PA, X, Y, Handled, Act);
             if Handled then
                Changed := True;
@@ -369,14 +765,96 @@ procedure Main is
       end if;
    end Handle_Event;
 
+   procedure On_Activity
+     (Win_Arg : in out CuBit.UI.App.Window;
+      Dirty   : in out CuBit.UI.Rect;
+      Running : in out Boolean)
+   is
+      pragma Unreferenced (Running);
+      Any_Update : Boolean := False;
+      Need_Save  : Boolean := False;
+   begin
+      --  1. Drain fetched IMAPS messages into Mail_Model
+      loop
+         declare
+            Acc_Idx : MM.Account_Index := 1;
+            UID_V   : MM.IMAP_UID := 1;
+            Unread  : Boolean := True;
+            Raw_Buf : String (1 .. MM.Max_Raw_Len);
+            Raw_Len : Natural := 0;
+            Avail   : Boolean := False;
+            Added   : Boolean := False;
+         begin
+            Mail_Net.Drain_Synced_Message (Acc_Idx, UID_V, Unread, Raw_Buf, Raw_Len, Avail);
+            exit when not Avail;
+            if Raw_Len > 0 then
+               MM.Ingest_Synced_Message
+                 (View.Model, Acc_Idx, MM.Box_Inbox, UID_V, Unread,
+                  Raw_Buf (1 .. Raw_Len), Added);
+               Any_Update := True;
+               if Added then Need_Save := True; end if;
+            end if;
+         end;
+      end loop;
+
+      --  2. Drain completed async Mail_Net jobs
+      loop
+         declare
+            Res   : Mail_Net.Net_Result;
+            Avail : Boolean := False;
+         begin
+            Mail_Net.Poll_Result (Res, Avail);
+            exit when not Avail;
+            Any_Update := True;
+            if Res.Account_Idx in 1 .. View.Model.Account_Count then
+               declare
+                  A : MM.Account_Info renames View.Model.Accounts (Res.Account_Idx);
+               begin
+                  A.Syncing := False;
+                  if Res.OK then
+                     A.Connected := True;
+                     A.Err_Len := 0;
+                     Last_Sync_Ms := CuBit.Monotonic.Milliseconds;
+                     View.Model.Synced_Secs_Ago := 0;
+                     Need_Save := True;
+                  else
+                     declare
+                        N : constant Natural := Natural'Min (A.Last_Error'Length, Res.Summary_Len);
+                     begin
+                        A.Last_Error := [others => ' '];
+                        if N > 0 then
+                           A.Last_Error (1 .. N) := Res.Summary (1 .. N);
+                        end if;
+                        A.Err_Len := N;
+                     end;
+                  end if;
+               end;
+            end if;
+            MM.Set_Status (View.Model, Res.Summary (1 .. Res.Summary_Len));
+         end;
+      end loop;
+
+      View.Model.Sync_In_Flight := Mail_Net.Is_Busy;
+
+      if Need_Save then
+         Save_Zone_State;
+      end if;
+      if Any_Update then
+         Flush_Desktop_Alerts;
+         Flush_Outlets;
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
+      end if;
+   end On_Activity;
+
    function Next_Deadline return Unsigned_64 is
+      Tip_DL : constant Unsigned_64 := TT.Next_Deadline (View.Tip);
    begin
       if Pending_Action /= MV.Action_None then
          return 1;
-      elsif not Preview_Done and then Preview_Due_Ms > 0 then
-         return Preview_Due_Ms;
+      elsif Tip_DL > 0 then
+         return Tip_DL;
       else
-         return 0;  --  0% idle CPU when waiting for user input / incoming mail!
+         return 0;  --  0% idle CPU when waiting for user input or Mail_Net completion!
       end if;
    end Next_Deadline;
 
@@ -385,12 +863,11 @@ procedure Main is
       Dirty   : in out CuBit.UI.Rect;
       Running : in out Boolean)
    is
+      Tip_Dmg : CuBit.UI.Rect := (others => 0);
    begin
-      if not Preview_Done and then Preview_Due_Ms > 0
-        and then CuBit.Monotonic.Milliseconds >= Preview_Due_Ms
-      then
-         Preview_Done := True;
-         Run_Attachment_Preview (Fault_Probe => False);
+      TT.Tick (View.Tip, View.Tips, CuBit.Monotonic.Milliseconds, Tip_Dmg);
+      if Tip_Dmg.w > 0 and then Tip_Dmg.h > 0 then
+         Dirty := CuBit.UI.App.Full_Rect (Win_Arg);
       end if;
       if Pending_Action = MV.Action_Close then
          Pending_Action := MV.Action_None;
@@ -414,6 +891,7 @@ procedure Main is
       Handle_Event  => Handle_Event,
       Next_Deadline => Next_Deadline,
       On_Deadline   => On_Deadline,
+      On_Activity   => On_Activity,
       Activity_Wait => True);
 
    Announced    : Boolean;
@@ -430,10 +908,26 @@ begin
    if Startup.Procmgr.Present then
       Procmgr_EP := CuBit.Handles.Services.Process_Manager.Handle (Startup.Procmgr.Value);
    end if;
-   debugPrint ("mail-app: starting CuBit Mail (zero-exec sandbox, AES-256-GCM vault)" & LF);
+   if Startup.Filesystem.Present then
+      FS_EP := Startup.Filesystem.Value;
+   end if;
+   if Startup.Secrets.Present then
+      Secrets_EP := Startup.Secrets.Value;
+   end if;
+   if Startup.Tls.Present then
+      TLS_EP := Startup.Tls.Value;
+   end if;
+
+   debugPrint ("mail-app: starting CuBit Mail (zero-exec sandbox, IMAPS/SMTPS over SPARKTLS)" & LF);
    CuBit.Logging.Announce ("mail-app: started", Announced, Startup.Logstore);
 
-   MV.Initialize (View);
+   MV.Initialize (View, Seed_Demo => False);
+   Load_Zone_State;
+
+   if H.Valid (TLS_EP) then
+      Mail_Net.Start (TLS_EP, Net_Ready);
+   end if;
+
    Events_Outlet := CuBit.Streams.Open_Outlet ("com.cubit-os.mail.events");
    Todos_Outlet  := CuBit.Streams.Open_Outlet ("com.cubit-os.notes.todos");
    Flush_Outlets;
@@ -449,10 +943,27 @@ begin
       CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Failure);
    end if;
 
-   Preview_Due_Ms := CuBit.Monotonic.Milliseconds + 250;
+   --  If accounts with saved credentials loaded from @home/Mail + secrets.svc, sync on startup!
+   if View.Model.Account_Count > 0 and then Net_Ready then
+      for I in 1 .. View.Model.Account_Count loop
+         if View.Model.Accounts (I).Pass_Len > 0 then
+            Trigger_Sync_All;
+            exit;
+         end if;
+      end loop;
+   end if;
+
    Run_UI (Win);
+
+   Save_Zone_State;
+   MM.Wipe_Passwords (View.Model);
+   Mail_Net.Stop;
    Close_Docs_Worker_EP;
    CuBit.Memory_Loans.Close (Docs_Loan);
+   if CuBit.Memory_Loans.Ready (Secrets_Loan) then
+      Wipe_Secrets_Loan;
+      CuBit.Memory_Loans.Close (Secrets_Loan);
+   end if;
    CuBit.UI.App.Close (Win);
    CuBit.Process_Calls.Exit_Process (CuBit.Process_Calls.Success);
 end Main;

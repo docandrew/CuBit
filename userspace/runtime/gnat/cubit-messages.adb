@@ -98,7 +98,7 @@ package body CuBit.Messages is
    --  Bound-notification root badges from Wait_For_Activity_Or_Event let
    --  subsystems (launch notices, display GPU watch) poll their leaf
    --  notification only when its badge actually fired.
-   Event_State_Lock     : CuBit.Futex_Locks.Mutex;
+   Event_State_Lock     : aliased CuBit.Futex_Locks.Word := 0;
    Drain_Kernel_Events  : Boolean := False;
    Last_Events_Produced : CuBit.Readiness.Count := 0;
    Pending_Wake_Badges  : Unsigned_64 := 0;
@@ -107,13 +107,13 @@ package body CuBit.Messages is
    procedure Lock_Event_State;
    procedure Lock_Event_State is
    begin
-      CuBit.Futex_Locks.Lock (Event_State_Lock);
+      CuBit.Futex_Locks.Lock_Word (Event_State_Lock'Address);
    end Lock_Event_State;
 
    procedure Unlock_Event_State;
    procedure Unlock_Event_State is
    begin
-      CuBit.Futex_Locks.Unlock (Event_State_Lock);
+      CuBit.Futex_Locks.Unlock_Word (Event_State_Lock'Address);
    end Unlock_Event_State;
 
    function Take_Wake_Badge (Mask : Unsigned_64) return Boolean is
