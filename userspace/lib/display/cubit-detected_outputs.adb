@@ -11,8 +11,8 @@ package body CuBit.Detected_Outputs with SPARK_Mode is
          pragma Loop_Invariant (Result.Count < I and then Well_Formed (Result));
          pragma Loop_Invariant
            (for all K in 1 .. Result.Count =>
-              not (Result.Items (K).Source = Source and then Not_Lit (Result.Items (K))));
-         if not (Before.Items (I).Source = Source and then Not_Lit (Before.Items (I))) then
+              not (Result.Items (K).Source = Source and then Is_Passive (Result.Items (K))));
+         if not (Before.Items (I).Source = Source and then Is_Passive (Before.Items (I))) then
             Result.Count := Result.Count + 1;
             Result.Items (Result.Count) := Before.Items (I);
          end if;
@@ -21,10 +21,10 @@ package body CuBit.Detected_Outputs with SPARK_Mode is
          pragma Loop_Invariant (Well_Formed (Result));
          pragma Loop_Invariant
            (for all K in 1 .. Result.Count =>
-              (if Result.Items (K).Source = Source and then Not_Lit (Result.Items (K))
+              (if Result.Items (K).Source = Source and then Is_Passive (Result.Items (K))
                then (for some L in 1 .. Fresh.Count => Fresh.Items (L) = Result.Items (K))));
          exit when Result.Count = OD.Output_Count'Last;
-         if Fresh.Items (J).Source = Source and then Not_Lit (Fresh.Items (J)) then
+         if Fresh.Items (J).Source = Source and then Is_Passive (Fresh.Items (J)) then
             Result.Count := Result.Count + 1;
             Result.Items (Result.Count) := Fresh.Items (J);
          end if;
@@ -39,7 +39,7 @@ package body CuBit.Detected_Outputs with SPARK_Mode is
    is
    begin
       for I in 1 .. Data.Count loop
-         if Not_Lit (Data.Items (I)) and then Data.Items (I).Source = Source and then
+         if Is_Passive (Data.Items (I)) and then Data.Items (I).Source = Source and then
            Data.Items (I).Native_Number = Native
          then
             return I;

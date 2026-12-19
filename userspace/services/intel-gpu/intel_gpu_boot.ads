@@ -2,6 +2,7 @@ with Interfaces; use Interfaces;
 with Intel_GPU_Resources;
 package Intel_GPU_Boot with SPARK_Mode is
    Configure_Label : constant := 16#4947#;
+   Stop_Label      : constant := 16#4948#;
    Protocol_Version : constant Unsigned_64 := 4;
    -- Kernel-stamped startup broker authority, distinct from render-session
    -- and read-only probe tags. Only the trusted supervisor retains GRANT.

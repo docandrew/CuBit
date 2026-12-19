@@ -28,4 +28,7 @@ package Intel_GPU_PCI_IRQ_Disable is
    -- PCI_Disabled does not block other devices or drain pending CPU interrupts.
    -- Native caller must separately retain ownership, source masks and IRQ state.
    procedure Execute (Owner_Ready : Boolean; Status : out Result);
+   --  Trusted supervisor hot-swap boundary only: reset phase after the
+   --  previous driver incarnation has exited and MSI has been closed.
+   procedure Reset;
 end Intel_GPU_PCI_IRQ_Disable;

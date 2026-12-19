@@ -501,4 +501,66 @@ package Radeon_GPU_PM4_Ring with SPARK_Mode, Pure is
      (R       : in out Ring_State;
       Now_Us  : Unsigned_64;
       Tripped : out Boolean);
+
+   ---------------------------------------------------------------------------
+   --  GC 10.3.6 / SDMA 5.2.6 Bounded Soft-Reset & Hang Recovery State Machine
+   ---------------------------------------------------------------------------
+   --  GRBM_SOFT_RESET bits (gc_10_3_0_sh_mask.h):
+   --    bit 0 = CP, bit 1 = GFX, bit 2 = CPF, bit 3 = CPC, bit 4 = CPG,
+   --    bit 23 = SDMA0 (0x0080_0000, verified on Chungus GC 10.3.6).
+   GRBM_Soft_Reset_GFX_Mask   : constant Unsigned_32 := 16#0000_001F#;
+   GRBM_Soft_Reset_SDMA0_Bit  : constant Unsigned_32 := 16#0080_0000#;
+   GCVM_L2_Fault_Clear_Bit    : constant Unsigned_32 := 16#0000_0001#;
+
+   Max_Soft_Resets_Per_Window : constant Natural     := 3;
+   Reset_Window_Ms            : constant Unsigned_64 := 60_000;
+
+   type Recovery_Action is
+     (Recovery_None,
+      Recovery_Soft_Reset_Engine,
+      Recovery_Degrade_Engine);
+
+   type Hang_Recovery_State is record
+      Engine          : Engine_Kind := Engine_GFX;
+      Total_Hangs     : Unsigned_64 := 0;
+      Total_Resets    : Unsigned_64 := 0;
+      Reset_Successes : Unsigned_64 := 0;
+      Reset_Failures  : Unsigned_64 := 0;
+      Window_Start_Ms : Unsigned_64 := 0;
+      Window_Resets   : Natural range 0 .. Max_Soft_Resets_Per_Window := 0;
+      Last_Reset_Ms   : Unsigned_64 := 0;
+      Degraded        : Boolean     := False;
+   end record;
+
+   procedure Init_Hang_Recovery
+     (State  : out Hang_Recovery_State;
+      Engine : Engine_Kind)
+     with Post => State.Engine = Engine and then not State.Degraded
+                  and then State.Window_Resets = 0;
+
+   --  Record an engine hang and decide whether a bounded soft reset is
+   --  permitted within the current 60 s window or the engine must degrade.
+   procedure Note_Engine_Hang
+     (State  : in out Hang_Recovery_State;
+      Now_Ms : Unsigned_64;
+      Action : out Recovery_Action)
+     with Post =>
+       (if Action = Recovery_Degrade_Engine then State.Degraded) and then
+       (if Action = Recovery_Soft_Reset_Engine then not State.Degraded);
+
+   procedure Record_Reset_Outcome
+     (State     : in out Hang_Recovery_State;
+      Succeeded : Boolean)
+     with Post => State.Degraded = not Succeeded;
+
+   --  Reset ring WPTR/RPTR after hardware soft-reset while preserving
+   --  monotonic fence numbering so no client fence ever moves backwards.
+   procedure Reset_Ring_After_Hang
+     (R               : in out Ring_State;
+      Preserved_Fence : Unsigned_64)
+     with Pre  => Preserved_Fence >= R.Completed_Fence,
+          Post => R.Initialized and then not R.Faulted
+                  and then R.WPTR_Dwords = 0 and then R.RPTR_Dwords = 0
+                  and then R.Submitted_Fence = Preserved_Fence
+                  and then R.Completed_Fence = Preserved_Fence;
 end Radeon_GPU_PM4_Ring;

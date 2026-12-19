@@ -25,11 +25,22 @@ package body Intel_GPU_Modeset_Mapping is
       then return "owner-or-BAR-invalid"; end if;
       Msg.tag := (label => PP.Request_Label, length => 1, protocol => 0, ipc => <>, reserved => 0);
       Msg.words := [PP.Index (Item), 0, 0, 0];
-      if not Intel_GPU_Supervisor.Call_Region (Msg, Region, Grant_Deadline_Ms)
-        or else Msg.tag /= (label => Granted_Label, length => 0, protocol => 0, ipc => <>, reserved => 0)
-        or else Msg.words /= [0, 0, 0, 0]
-        or else not CuBit.Handles.Valid (Region)
-      then return "grant-denied"; end if;
+      declare
+         Call_OK : constant Boolean :=
+           Intel_GPU_Supervisor.Call_Region (Msg, Region, Grant_Deadline_Ms);
+      begin
+         if not Call_OK
+           or else Msg.tag /= (label => Granted_Label, length => 0, protocol => 0, ipc => <>, reserved => 0)
+           or else Msg.words /= [0, 0, 0, 0]
+           or else not CuBit.Handles.Valid (Region)
+         then
+            return "grant-denied idx=" & Unsigned_64'Image (PP.Index (Item)) &
+              " ok=" & Boolean'Image (Call_OK) &
+              " lbl=" & Unsigned_32'Image (Msg.tag.label) &
+              " len=" & Unsigned_8'Image (Msg.tag.length) &
+              " valid=" & Boolean'Image (CuBit.Handles.Valid (Region));
+         end if;
+      end;
       if not CuBit.Handles.Devices.Map_Device
            (Region, Register_Base + PP.Offset (Item),
             PP.Address (Item), 1, Read_Only => False)

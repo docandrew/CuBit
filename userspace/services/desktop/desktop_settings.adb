@@ -656,7 +656,7 @@ package body Desktop_Settings is
    function Label (Item : Control) return String is
      (case Item is when Appearance_Tab => "Appearance", when Displays_Tab => "Displays",
       when Input_Tab => "Input",
-      when Date_Time_Tab => "Region & Time", when Monitor_Tab => "Monitor", when Power_Tab => "Power",
+      when Date_Time_Tab => "Region & Time", when Power_Tab => "Power",
       when Security_Tab => "Security", when Snapshots_Tab => "Snapshots",
       when Light => "Alloy Light", when Dark => "Alloy Dark",
       when Slate => "Slate", when Ocean => "Ocean",
@@ -664,6 +664,14 @@ package body Desktop_Settings is
       when Center => "Center", when Apply => "Apply", when Revert => "Revert",
       when Make_Primary => "Make primary",
       when Scale_Down => "-", when Scale_Up => "+", when Scale_Auto => "Auto",
+      when Mode_Extend => "Extend", when Mode_Mirror => "Mirror",
+      when Subtab_Arrange => "Arrangement & Scenes",
+      when Subtab_Modes => "Resolution & Refresh",
+      when Select_Disp_1 => "Display 1",
+      when Select_Disp_2 => "Display 2",
+      when Forget_Scene => "Forget Scene",
+      when Disp_Retrain => "Retrain Link",
+      when Disp_Toggle_Power => "Turn Off",
       when Keep_Mode => "Keep these settings", when Revert_Mode => "Revert",
       when Profile_Efficiency => "Efficiency",
       when Profile_Balanced => "Balanced",
@@ -691,7 +699,7 @@ package body Desktop_Settings is
      (case View.Current_Page is
         when Appearance => "Appearance", when Displays => "Displays",
         when Input => "Input",
-        when Date_Time => "Region & Time", when Monitor => "Monitor",
+        when Date_Time => "Region & Time",
         when Power => "Power & Performance",
         when Security => "Security", when Snapshots => "System Snapshots");
 
@@ -747,14 +755,33 @@ package body Desktop_Settings is
                     elsif View.Status = Session_Only then "Applied / Config unavailable"
                     else "Tab to navigate; Enter to choose");
          when Displays =>
+            if View.Displays_Sub = Monitor_Subtab then
+               if View.Trial_Open then
+                  return "Keep these settings? Reverting in " & Img (View.Trial_Seconds) &
+                    (if View.Trial_Seconds = 1 then " second." else " seconds.");
+               end if;
+               return (case View.Monitor_Status is
+                         when Mode_Ready =>
+                           (if View.Monitor_View.Modes = null then "This output lists no modes"
+                            else "Choose a mode and Try (reverts in 10s unless kept); refused modes show why"),
+                         when Mode_Switching => "Switching the display mode...",
+                         when Mode_Refused => "The display driver refused that mode",
+                         when Mode_Kept =>
+                           (if View.Monitor_View.Identified then "Kept per monitor in Config (EDID identity)"
+                            else "Kept for this session"),
+                         when Mode_Saved_Session_Only => "Kept; Config refused to save it",
+                         when Mode_Reverted => "Reverted to the previous mode",
+                         when Mode_Timed_Out => "No answer: reverted to the previous mode");
+            end if;
             return (if View.Layout_Status = Scale_Rejected then "Scale needs 800 x 480 logical pixels"
                     elsif View.Layout_Status = Rejected then "Could not apply arrangement"
                     elsif View.Pending_Layout /= View.Applied_Layout or
                       View.Pending_Primary /= View.Applied_Primary or
-                      View.Pending_Auto /= View.Applied_Auto then "Unapplied arrangement"
-                    elsif View.Layout_Status = Saved_In_Config then "Applied / scale kept in Config until reboot"
-                    elsif View.Layout_Status = Session_Only then "Applied / this session"
-                    else "Resolutions stay unchanged");
+                      View.Pending_Auto /= View.Applied_Auto or
+                      View.Pending_Mirror /= View.Applied_Mirror then "Unapplied arrangement"
+                    elsif View.Layout_Status = Saved_In_Config then "Applied / scene & scale saved in Config"
+                    elsif View.Layout_Status = Session_Only then "Applied / scene kept this session"
+                    else "Drag tiles, pick Extend or Mirror, or switch to Resolution & Refresh");
          when Input =>
             return (if View.Pending_Input /= View.Applied_Input then "Unapplied input settings"
                     elsif View.Input_Status = Saved_In_Config then "Applied / kept in Config until reboot"
@@ -774,23 +801,6 @@ package body Desktop_Settings is
                        elsif View.Zone_Status = Rejected then "Config refused the region or location"
                        else "Tab to navigate; Enter to choose");
             end;
-         when Monitor =>
-            if View.Trial_Open then
-               return "Keep these settings? Reverting in " & Img (View.Trial_Seconds) &
-                 (if View.Trial_Seconds = 1 then " second." else " seconds.");
-            end if;
-            return (case View.Monitor_Status is
-                      when Mode_Ready =>
-                        (if View.Monitor_View.Modes = null then "This output lists no modes"
-                         else "Choose a mode and Try (reverts in 10s unless kept); refused modes show why"),
-                      when Mode_Switching => "Switching the display mode...",
-                      when Mode_Refused => "The display driver refused that mode",
-                      when Mode_Kept =>
-                        (if View.Monitor_View.Identified then "Kept for this monitor until reboot"
-                         else "Kept for this session"),
-                      when Mode_Saved_Session_Only => "Kept; Config refused to save it",
-                      when Mode_Reverted => "Reverted to the previous mode",
-                      when Mode_Timed_Out => "No answer: reverted to the previous mode");
          when Power =>
             if not View.Power_View.Available then
                return "power.svc is not available";
@@ -842,7 +852,7 @@ package body Desktop_Settings is
       if Info.Attached_Used = 0 then
          return;
       end if;
-      B.Add_Label (T, "Also connected, not in use:");
+      B.Add_Label (T, (if View.Applied_Mirror then "Mirrored display:" else "Also connected, not in use:"));
       B.Begin_Grid (T, Columns => Attached_Columns, Margin => M.Space_S);
       for Line in 1 .. Info.Attached_Used loop
          B.Add_Label (T, Text_Of (Info.Attached (Line).Connector));
@@ -857,7 +867,8 @@ package body Desktop_Settings is
    --  inside a grounded footer strip separated from the page sections.
    procedure Add_Actions (T : in out Layout_Tree; View : State; First, Second : Control) is
       First_Label : constant String :=
-        (if View.Current_Page = Monitor and then First = Apply then "Try" else Label (First));
+        (if View.Current_Page = Displays and then View.Displays_Sub = Monitor_Subtab
+            and then First = Apply then "Try" else Label (First));
    begin
       B.Begin_Column (T, Id (Footer_Part), Spacing => M.Space_S, Margin => 0, Width_Growth => B.Fill);
       B.Add_Gap (T, M.Space_XS);
@@ -952,52 +963,115 @@ package body Desktop_Settings is
 
             Add_Actions (T, View, Apply, Revert);
          when Displays =>
-            --  Section 1: Screen Arrangement Stage
-            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
-                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
-            B.Add_Wrapping_Label (T, "Drag a display tile to match your physical desk arrangement.");
-            B.Add_Block (T, Id (Diagram_Part),
-              (Diagram_Minimum_Width, Diagram_Width, BD.Expanding, 1),
-              (Diagram_Minimum_Height, Diagram_Height, BD.Expanding, 1));
-            if View.Selected in 1 .. View.Pending_Layout.Count then
-               declare Screen : G.Output renames View.Pending_Layout.Items (View.Selected).Geometry; begin
-                  B.Add_Wrapping_Label
-                    (T, "Display " & Img (View.Selected) & ": " & Img (Natural (Screen.Width)) & " x " &
-                        Img (Natural (Screen.Height)) & " px  |  origin " & Signed_Img (Integer (Screen.X)) &
-                        ", " & Signed_Img (Integer (Screen.Y)));
-               end;
-            end if;
-            B.Add_Wrapping_Label
-              (T, "Edges snap automatically. The top bar marks the primary display.", B.Muted_Text);
-            B.End_Box (T);
-
-            --  Section 2: Primary & Display Scale
-            B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_S, Margin => M.Space_M,
-                            Width_Growth => B.Fill);
-            B.Begin_Row (T);
-            B.Add_Button (T, Label (Make_Primary), Id (Make_Primary));
+            --  Unified Displays sub-tab bar (3D beveled buttons).
+            B.Begin_Row (T, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+            B.Add_Button (T, Label (Subtab_Arrange), Id (Subtab_Arrange));
+            B.Add_Button (T, Label (Subtab_Modes), Id (Subtab_Modes));
             B.Add_Glue (T);
-            if View.Selected in 1 .. View.Pending_Layout.Count then
-               declare Screen : G.Output renames View.Pending_Layout.Items (View.Selected).Geometry; begin
-                  B.Add_Label
-                    (T, "Scale " &
-                        Img (100 * Natural (Screen.Scale.Numerator) / Natural (Screen.Scale.Denominator)) & "%" &
-                        (if View.Pending_Auto then " (auto)" else ""));
-               end;
-            end if;
-            B.Add_Button (T, Label (Scale_Down), Id (Scale_Down));
-            B.Add_Button (T, Label (Scale_Up), Id (Scale_Up));
-            B.Add_Button (T, Label (Scale_Auto), Id (Scale_Auto));
-            B.End_Box (T);
             B.End_Box (T);
 
-            if View.Monitor_View.Attached_Used > 0 then
+            if View.Displays_Sub = Arrange_Tab then
+               --  Section 1: Screen Arrangement Stage
+               B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                               Width_Growth => B.Fill, Height_Growth => B.From_Content);
+               B.Add_Wrapping_Label (T, "Drag a display tile to match your physical desk arrangement.");
+               B.Add_Block (T, Id (Diagram_Part),
+                 (Diagram_Minimum_Width, Diagram_Width, BD.Expanding, 1),
+                 (Diagram_Minimum_Height, Diagram_Height, BD.Expanding, 1));
+               if View.Selected in 1 .. View.Pending_Layout.Count then
+                  declare Screen : G.Output renames View.Pending_Layout.Items (View.Selected).Geometry; begin
+                     B.Add_Wrapping_Label
+                       (T, "Display " & Img (View.Selected) & ": " & Img (Natural (Screen.Width)) & " x " &
+                           Img (Natural (Screen.Height)) & " px  |  origin " & Signed_Img (Integer (Screen.X)) &
+                           ", " & Signed_Img (Integer (Screen.Y)));
+                  end;
+               end if;
+               B.Add_Wrapping_Label
+                 (T, "Edges snap automatically. The top bar marks the primary display.", B.Muted_Text);
+               B.End_Box (T);
+
+               --  Section 2: Primary, Display Scale & Multi-Display Mode
+               B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                               Width_Growth => B.Fill);
+               B.Begin_Row (T);
+               B.Add_Button (T, Label (Make_Primary), Id (Make_Primary));
+               B.Add_Glue (T);
+               if View.Selected in 1 .. View.Pending_Layout.Count then
+                  declare Screen : G.Output renames View.Pending_Layout.Items (View.Selected).Geometry; begin
+                     B.Add_Label
+                       (T, "Scale " &
+                           Img (100 * Natural (Screen.Scale.Numerator) / Natural (Screen.Scale.Denominator)) & "%" &
+                           (if View.Pending_Auto then " (auto)" else ""));
+                  end;
+               end if;
+               B.Add_Button (T, Label (Scale_Down), Id (Scale_Down));
+               B.Add_Button (T, Label (Scale_Up), Id (Scale_Up));
+               B.Add_Button (T, Label (Scale_Auto), Id (Scale_Auto));
+               B.End_Box (T);
+               if View.Has_Secondary_Monitor then
+                  B.Begin_Row (T);
+                  B.Add_Label (T, "Multi-display mode:");
+                  B.Add_Glue (T);
+                  B.Add_Button (T, Label (Mode_Extend), Id (Mode_Extend));
+                  B.Add_Button (T, Label (Mode_Mirror), Id (Mode_Mirror));
+                  B.End_Box (T);
+               end if;
+               B.End_Box (T);
+
+               --  Section 3: Display Scene Memory & Passive/Mirrored Monitors
                B.Begin_Column (T, Id (Section_3_Part), Spacing => M.Space_XS, Margin => M.Space_M,
                                Width_Growth => B.Fill);
-               Add_Attached (T, View);
+               B.Begin_Row (T, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+               B.Add_Label (T, "Display scene memory", B.Heading_Text);
+               B.Add_Glue (T);
+               if View.Scene_Saved then
+                  B.Add_Button (T, Label (Forget_Scene), Id (Forget_Scene));
+               end if;
                B.End_Box (T);
+               if View.Scene_Summary.Length > 0 then
+                  B.Add_Wrapping_Label (T, Text_Of (View.Scene_Summary), B.Muted_Text);
+               else
+                  B.Add_Wrapping_Label
+                    (T, "Arrangement, primary display, scale, and Extend/Mirror save per monitor set.",
+                     B.Muted_Text);
+               end if;
+               if View.Monitor_View.Attached_Used > 0 then
+                  Add_Attached (T, View);
+               end if;
+               B.End_Box (T);
+               Add_Actions (T, View, Apply, Revert);
+            else
+               --  Sub-tab 2: Resolution, Refresh & External Link Controls
+               B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
+                               Width_Growth => B.Fill, Height_Growth => B.From_Content);
+               if View.Has_Secondary_Monitor or else View.Applied_Layout.Count > 1 then
+                  B.Begin_Row (T, Spacing => M.Space_S, Align => B.Align_Center, Width_Growth => B.Fill);
+                  B.Add_Label (T, "Monitor:");
+                  B.Add_Button (T, Label (Select_Disp_1), Id (Select_Disp_1));
+                  B.Add_Button (T, Label (Select_Disp_2), Id (Select_Disp_2));
+                  B.Add_Glue (T);
+                  if View.Monitor_Target = 2 and then View.Has_Secondary_Monitor then
+                     B.Add_Button (T, Label (Disp_Retrain), Id (Disp_Retrain));
+                     B.Add_Button
+                       (T, (if View.External_Powered_Off then "Wake Display" else "Turn Off"),
+                        Id (Disp_Toggle_Power));
+                  end if;
+                  B.End_Box (T);
+               end if;
+               B.Add_Wrapping_Label (T, Text_Of (View.Monitor_View.Summary), B.Heading_Text);
+               B.Add_Wrapping_Label (T, Text_Of (View.Monitor_View.Detail), B.Muted_Text);
+               Add_List (T, Mode_List, Mode_List_Width (View), Mode_Rows,
+                         Grow => True, Header => Row_Height);
+               B.Add_Wrapping_Label
+                 (T, (if View.Monitor_View.Identified then "Kept per monitor in Config (EDID identity)"
+                      else "No EDID identity: choices last this session"), B.Muted_Text);
+               B.End_Box (T);
+               if View.Trial_Open then
+                  Add_Actions (T, View, Keep_Mode, Revert_Mode);
+               else
+                  Add_Actions (T, View, Apply, Revert);
+               end if;
             end if;
-            Add_Actions (T, View, Apply, Revert);
          when Input =>
             --  Section 1: Mouse
             B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
@@ -1112,28 +1186,6 @@ package body Desktop_Settings is
             B.End_Box (T);
             B.End_Box (T);
             Add_Actions (T, View, Apply, Revert);
-         when Monitor =>
-            B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
-                            Width_Growth => B.Fill, Height_Growth => B.From_Content);
-            B.Add_Wrapping_Label (T, Text_Of (View.Monitor_View.Summary), B.Heading_Text);
-            B.Add_Wrapping_Label (T, Text_Of (View.Monitor_View.Detail), B.Muted_Text);
-            Add_List (T, Mode_List, Mode_List_Width (View), Mode_Rows,
-                      Grow => True, Header => Row_Height);
-            B.Add_Wrapping_Label
-              (T, (if View.Monitor_View.Identified then "Kept per monitor until reboot (EDID identity)"
-                   else "No EDID identity: choices last this session"), B.Muted_Text);
-            B.End_Box (T);
-            if View.Monitor_View.Attached_Used > 0 then
-               B.Begin_Column (T, Id (Section_2_Part), Spacing => M.Space_XS, Margin => M.Space_M,
-                               Width_Growth => B.Fill);
-               Add_Attached (T, View);
-               B.End_Box (T);
-            end if;
-            if View.Trial_Open then
-               Add_Actions (T, View, Keep_Mode, Revert_Mode);
-            else
-               Add_Actions (T, View, Apply, Revert);
-            end if;
          when Power =>
             B.Begin_Column (T, Id (Section_1_Part), Spacing => M.Space_S, Margin => M.Space_M,
                             Width_Growth => B.Fill);
@@ -1283,15 +1335,30 @@ package body Desktop_Settings is
       --  Shown shares View's mode list (a copy of the access, not freed).
       for P in Page loop
          Shown.Current_Page := P;
-         Describe (Shown, T);
-         declare
-            Least, Wanted : B.Size;
-         begin
-            B.Measure (T, Least, Wanted);
-            Minimum := (Natural'Max (Minimum.Width, Least.Width), Natural'Max (Minimum.Height, Least.Height));
-            Natural_Size := (Natural'Max (Natural_Size.Width, Wanted.Width),
-                             Natural'Max (Natural_Size.Height, Wanted.Height));
-         end;
+         if P = Displays then
+            for Sub in Displays_Subtab loop
+               Shown.Displays_Sub := Sub;
+               Describe (Shown, T);
+               declare
+                  Least, Wanted : B.Size;
+               begin
+                  B.Measure (T, Least, Wanted);
+                  Minimum := (Natural'Max (Minimum.Width, Least.Width), Natural'Max (Minimum.Height, Least.Height));
+                  Natural_Size := (Natural'Max (Natural_Size.Width, Wanted.Width),
+                                   Natural'Max (Natural_Size.Height, Wanted.Height));
+               end;
+            end loop;
+         else
+            Describe (Shown, T);
+            declare
+               Least, Wanted : B.Size;
+            begin
+               B.Measure (T, Least, Wanted);
+               Minimum := (Natural'Max (Minimum.Width, Least.Width), Natural'Max (Minimum.Height, Least.Height));
+               Natural_Size := (Natural'Max (Natural_Size.Width, Wanted.Width),
+                                Natural'Max (Natural_Size.Height, Wanted.Height));
+            end;
+         end if;
       end loop;
    end Measure;
 
@@ -1352,12 +1419,14 @@ package body Desktop_Settings is
          when Appearance =>
             View.Places.Wallpaper_Width  := B.Bounds (T, Id (Wallpaper_List)).w;
             View.Places.Wallpaper_Height := B.Bounds (T, Id (Wallpaper_List)).h;
-         when Monitor =>
-            View.Places.Mode_Height := B.Bounds (T, Id (Mode_List)).h;
-            View.Places.Status_Width := Status_Width_Of (View, Mode_List, B.Bounds (T, Id (Mode_List)));
+         when Displays =>
+            if View.Displays_Sub = Monitor_Subtab then
+               View.Places.Mode_Height := B.Bounds (T, Id (Mode_List)).h;
+               View.Places.Status_Width := Status_Width_Of (View, Mode_List, B.Bounds (T, Id (Mode_List)));
+            end if;
          when Snapshots =>
             View.Places.Snap_Height := B.Bounds (T, Id (Snap_List)).h;
-         when Displays | Input | Power | Security => null;
+         when Input | Power | Security => null;
       end case;
    end Place;
 
@@ -1501,12 +1570,18 @@ package body Desktop_Settings is
      (case Item is
         when None => "NONE", when Appearance_Tab => "APPEARANCE_TAB", when Displays_Tab => "DISPLAYS_TAB",
         when Input_Tab => "INPUT_TAB",
-        when Date_Time_Tab => "DATE_TIME_TAB", when Monitor_Tab => "MONITOR_TAB", when Power_Tab => "POWER_TAB",
+        when Date_Time_Tab => "DATE_TIME_TAB", when Power_Tab => "POWER_TAB",
         when Security_Tab => "SECURITY_TAB", when Snapshots_Tab => "SNAPSHOTS_TAB", when Light => "LIGHT",
         when Dark => "DARK", when Slate => "SLATE", when Ocean => "OCEAN", when Wallpaper_List => "WALLPAPER_LIST",
         when Fill => "FILL", when Fit => "FIT", when Center => "CENTER", when Apply => "APPLY",
         when Revert => "REVERT", when Make_Primary => "MAKE_PRIMARY", when Scale_Down => "SCALE_DOWN",
-        when Scale_Up => "SCALE_UP", when Scale_Auto => "SCALE_AUTO", when Zone_List => "ZONE_LIST",
+        when Scale_Up => "SCALE_UP", when Scale_Auto => "SCALE_AUTO",
+        when Mode_Extend => "MODE_EXTEND", when Mode_Mirror => "MODE_MIRROR",
+        when Subtab_Arrange => "SUBTAB_ARRANGE", when Subtab_Modes => "SUBTAB_MODES",
+        when Select_Disp_1 => "SELECT_DISP_1", when Select_Disp_2 => "SELECT_DISP_2",
+        when Forget_Scene => "FORGET_SCENE", when Disp_Retrain => "DISP_RETRAIN",
+        when Disp_Toggle_Power => "DISP_TOGGLE_POWER",
+        when Zone_List => "ZONE_LIST",
         when Location_Input => "LOCATION_INPUT", when Location_Set => "LOCATION_SET",
         when Auto_TZ_Off => "AUTO_TZ_OFF",
         when Auto_TZ_On => "AUTO_TZ_ON",
@@ -1671,7 +1746,6 @@ package body Desktop_Settings is
            when Displays   => Displays_Tab,
            when Input      => Input_Tab,
            when Date_Time  => Date_Time_Tab,
-           when Monitor    => Monitor_Tab,
            when Power      => Power_Tab,
            when Security   => Security_Tab,
            when Snapshots  => Snapshots_Tab);
@@ -1690,20 +1764,30 @@ package body Desktop_Settings is
      (Item in Tab_Control or else
        (Item in Apply .. Revert
         and then View.Current_Page not in Security | Snapshots
-        and then not (View.Current_Page = Monitor and then View.Trial_Open)) or else
+        and then not (View.Current_Page = Displays and then View.Displays_Sub = Monitor_Subtab
+                      and then View.Trial_Open)) or else
        (View.Current_Page = Security
          and then Item in Pair_OS_Seal | Init_Builder_Key | Toggle_Trust_Details) or else
        (View.Current_Page = Snapshots and then
           (Item = Snap_List
            or else Item in Snap_Record .. Snap_GC
            or else (View.Snap_Try_Active and then Item in Snap_Keep .. Snap_Revert_Try))) or else
-       (View.Current_Page = Monitor and then
-          (if View.Trial_Open then Item in Keep_Mode .. Revert_Mode else Item = Mode_List)) or else
        (View.Current_Page = Date_Time
         and then Item in Zone_List | Location_Input | Location_Set
                        | Auto_TZ_Off | Auto_TZ_On
                        | Locale_Prev | Locale_Next | Keyboard_Prev | Keyboard_Next) or else
-       (View.Current_Page = Displays and then Item in Make_Primary .. Scale_Auto) or else
+       (View.Current_Page = Displays and then
+          (Item in Subtab_Arrange .. Subtab_Modes
+           or else (View.Displays_Sub = Arrange_Tab and then
+                      (Item in Make_Primary .. Scale_Auto
+                       or else (View.Has_Secondary_Monitor and then Item in Mode_Extend .. Mode_Mirror)
+                       or else (View.Scene_Saved and then Item = Forget_Scene)))
+           or else (View.Displays_Sub = Monitor_Subtab and then
+                      ((if View.Trial_Open then Item in Keep_Mode .. Revert_Mode else Item = Mode_List)
+                       or else ((View.Has_Secondary_Monitor or else View.Applied_Layout.Count > 1)
+                                and then Item in Select_Disp_1 .. Select_Disp_2)
+                       or else (View.Monitor_Target = 2 and then View.Has_Secondary_Monitor
+                                and then Item in Disp_Retrain .. Disp_Toggle_Power))))) or else
        (View.Current_Page = Input and then Item in Mouse_Sens_Down .. Repeat_Rate_Up) or else
        (View.Current_Page = Power and then Item in Profile_Efficiency .. Profile_Performance) or else
        (View.Current_Page = Appearance and then Item in Light .. Revert));
@@ -1737,7 +1821,6 @@ package body Desktop_Settings is
          when Displays_Tab => View.Current_Page = Displays,
          when Input_Tab => View.Current_Page = Input,
          when Date_Time_Tab => View.Current_Page = Date_Time,
-         when Monitor_Tab => View.Current_Page = Monitor,
          when Power_Tab => View.Current_Page = Power,
          when Security_Tab => View.Current_Page = Security,
          when Snapshots_Tab => View.Current_Page = Snapshots,
@@ -1760,6 +1843,12 @@ package body Desktop_Settings is
          when Fit => View.Pending.Position = A.Fit,
          when Center => View.Pending.Position = A.Center,
          when Scale_Auto => View.Pending_Auto,
+         when Mode_Extend => not View.Pending_Mirror,
+         when Mode_Mirror => View.Pending_Mirror,
+         when Subtab_Arrange => View.Displays_Sub = Arrange_Tab,
+         when Subtab_Modes => View.Displays_Sub = Monitor_Subtab,
+         when Select_Disp_1 => View.Monitor_Target = 1,
+         when Select_Disp_2 => View.Monitor_Target = 2,
          when others => False);
       procedure Focus_Ring (R : Rect; Inset : Natural) is
       begin
@@ -2001,61 +2090,6 @@ package body Desktop_Settings is
 
       Draw_Labels_And_Buttons (T);
       case View.Current_Page is
-         when Monitor =>
-            declare
-               List : constant Rect := B.Bounds (T, Id (Mode_List));
-               Spans : constant BD.Span_Array := Mode_Spans (View, List);
-               Status_Width : constant Natural := Spans (Column_Index (Status_Column)).Length;
-               Clip : constant Canvas := With_Clip (C, List);
-               function Height_Of (Line : Natural) return Positive is
-                 (Mode_Line_Height (View, View.Mode_Top + Line, Status_Width));
-               function Row_Of (Line : Natural) return Mode_Row is (View.Mode_Top + Line);
-               function Chosen (Line : Natural) return Boolean is (Row_Of (Line) = View.Mode_Choice);
-               function Muted (Line : Natural) return Boolean is (not Selectable (View, Row_Of (Line)));
-               procedure Paint (Line : Natural; Row : Rect; Ink, Back : Color) is
-                  Mode : constant Mode_Row := Row_Of (Line);
-               begin
-                  if Mode = Auto_Row then
-                     Draw_UI_Text (Clip, Row.x + List_Inset, Text_Top (Row.y), Auto_Text, Ink, Back);
-                  else
-                     for Column in Mode_Column range Size_Column .. Clock_Column loop
-                        Draw_UI_Text (Clip, Spans (Column_Index (Column)).Offset, Text_Top (Row.y),
-                                      Cell_Text (View, Mode, Column), Ink, Back);
-                     end loop;
-                     --  The status wraps within its column; the row is as
-                     --  tall as its lines.
-                     declare
-                        Notes : constant String := Notes_Text (View, Mode);
-                        Shown : Natural := 0;
-                        procedure Status_Line (First, Last : Natural) is
-                        begin
-                           Draw_UI_Text (Clip, Spans (Column_Index (Status_Column)).Offset,
-                                         Text_Top (Row.y) + Shown * M.Line_Height, Notes (First .. Last), Ink, Back);
-                           Shown := Shown + 1;
-                        end Status_Line;
-                        procedure Status_Lines is new B.Wrap (Status_Line);
-                     begin
-                        Status_Lines (Notes, B.Body_Text, Status_Width);
-                     end;
-                  end if;
-               end Paint;
-               procedure Mode_Field is new List_Field
-                 (Mode_List, Last_Row (View) - View.Mode_Top + 1, Chosen, Muted, Height_Of, Paint);
-            begin
-               Mode_Field;
-               --  Machined satin column header bar for the mode list.
-               if List.w > 2 and then List.h > Row_Height then
-                  Fill_Vertical_Gradient (Clip, (List.x + 1, List.y + 1, List.w - 2, Row_Height - 2),
-                    (if Is_Dark then 16#2D3746# else 16#E5ECF4#),
-                    (if Is_Dark then 16#212A36# else 16#D4DFEC#));
-                  Fill_Rect (Clip, (List.x + 1, List.y + Row_Height - 1, List.w - 2, 1), Section_Edge);
-               end if;
-               for Column in Mode_Column loop
-                  Draw_UI_Text (Clip, Spans (Column_Index (Column)).Offset, Text_Top (List.y),
-                                Column_Title (Column), Colors.text,
-                                (if Is_Dark then 16#27313F# else 16#DDE6F0#));
-               end loop;
-            end;
          when Date_Time =>
             declare
                Inp  : constant Rect := B.Bounds (T, Id (Location_Input));
@@ -2099,30 +2133,84 @@ package body Desktop_Settings is
                Zone_Field;
             end;
          when Displays =>
-            declare
-               Area : constant Rect := B.Bounds (T, Id (Diagram_Part));
-               Clipped : constant Canvas := With_Clip (C, Area);
-            begin
-               --  Recessed machined arrangement stage
-               Fill_Rect (C, Area, (if Is_Dark then 16#141A22# else 16#D4DCE6#));
-               Stroke_Rect (C, Area, Section_Edge, Section_Hi);
-               for I in 1 .. View.Pending_Layout.Count loop
-                  declare
-                     R : constant Rect := Tile (View, Area, I);
-                     Chosen : constant Boolean := I = View.Selected;
+            if View.Displays_Sub = Arrange_Tab then
+               declare
+                  Area : constant Rect := B.Bounds (T, Id (Diagram_Part));
+                  Clipped : constant Canvas := With_Clip (C, Area);
+               begin
+                  --  Recessed machined arrangement stage
+                  Fill_Rect (C, Area, (if Is_Dark then 16#141A22# else 16#D4DCE6#));
+                  Stroke_Rect (C, Area, Section_Edge, Section_Hi);
+                  for I in 1 .. View.Pending_Layout.Count loop
+                     declare
+                        R : constant Rect := Tile (View, Area, I);
+                        Chosen : constant Boolean := I = View.Selected;
+                     begin
+                        Fill_Vertical_Gradient (Clipped, R, Colors.activeTitleTop, Colors.activeTitleBottom);
+                        Stroke_Rect (Clipped, R, (if Chosen then Colors.highlight else Colors.face), Colors.shadow);
+                        if View.Pending_Layout.Items (I).Display = View.Pending_Primary then
+                           Fill_Rect (Clipped, (R.x + Primary_Bar_Inset, R.y + Primary_Bar_Inset,
+                                                Natural'Max (R.w, 2 * Primary_Bar_Inset) - 2 * Primary_Bar_Inset,
+                                                Primary_Bar_Height), Colors.highlight);
+                        end if;
+                        Draw_UI_Text (Clipped, R.x + M.Text_Inset, R.y + M.Space_M + Primary_Bar_Height,
+                                      "Display " & Img (I), Colors.selectionText, Colors.activeTitleTop);
+                     end;
+                  end loop;
+               end;
+            else
+               declare
+                  List : constant Rect := B.Bounds (T, Id (Mode_List));
+                  Spans : constant BD.Span_Array := Mode_Spans (View, List);
+                  Status_Width : constant Natural := Spans (Column_Index (Status_Column)).Length;
+                  Clip : constant Canvas := With_Clip (C, List);
+                  function Height_Of (Line : Natural) return Positive is
+                    (Mode_Line_Height (View, View.Mode_Top + Line, Status_Width));
+                  function Row_Of (Line : Natural) return Mode_Row is (View.Mode_Top + Line);
+                  function Chosen (Line : Natural) return Boolean is (Row_Of (Line) = View.Mode_Choice);
+                  function Muted (Line : Natural) return Boolean is (not Selectable (View, Row_Of (Line)));
+                  procedure Paint (Line : Natural; Row : Rect; Ink, Back : Color) is
+                     Mode : constant Mode_Row := Row_Of (Line);
                   begin
-                     Fill_Vertical_Gradient (Clipped, R, Colors.activeTitleTop, Colors.activeTitleBottom);
-                     Stroke_Rect (Clipped, R, (if Chosen then Colors.highlight else Colors.face), Colors.shadow);
-                     if View.Pending_Layout.Items (I).Display = View.Pending_Primary then
-                        Fill_Rect (Clipped, (R.x + Primary_Bar_Inset, R.y + Primary_Bar_Inset,
-                                             Natural'Max (R.w, 2 * Primary_Bar_Inset) - 2 * Primary_Bar_Inset,
-                                             Primary_Bar_Height), Colors.highlight);
+                     if Mode = Auto_Row then
+                        Draw_UI_Text (Clip, Row.x + List_Inset, Text_Top (Row.y), Auto_Text, Ink, Back);
+                     else
+                        for Column in Mode_Column range Size_Column .. Clock_Column loop
+                           Draw_UI_Text (Clip, Spans (Column_Index (Column)).Offset, Text_Top (Row.y),
+                                         Cell_Text (View, Mode, Column), Ink, Back);
+                        end loop;
+                        declare
+                           Notes : constant String := Notes_Text (View, Mode);
+                           Shown : Natural := 0;
+                           procedure Status_Line (First, Last : Natural) is
+                           begin
+                              Draw_UI_Text (Clip, Spans (Column_Index (Status_Column)).Offset,
+                                            Text_Top (Row.y) + Shown * M.Line_Height, Notes (First .. Last), Ink, Back);
+                              Shown := Shown + 1;
+                           end Status_Line;
+                           procedure Status_Lines is new B.Wrap (Status_Line);
+                        begin
+                           Status_Lines (Notes, B.Body_Text, Status_Width);
+                        end;
                      end if;
-                     Draw_UI_Text (Clipped, R.x + M.Text_Inset, R.y + M.Space_M + Primary_Bar_Height,
-                                   "Display " & Img (I), Colors.selectionText, Colors.activeTitleTop);
-                  end;
-               end loop;
-            end;
+                  end Paint;
+                  procedure Mode_Field is new List_Field
+                    (Mode_List, Last_Row (View) - View.Mode_Top + 1, Chosen, Muted, Height_Of, Paint);
+               begin
+                  Mode_Field;
+                  if List.w > 2 and then List.h > Row_Height then
+                     Fill_Vertical_Gradient (Clip, (List.x + 1, List.y + 1, List.w - 2, Row_Height - 2),
+                       (if Is_Dark then 16#2D3746# else 16#E5ECF4#),
+                       (if Is_Dark then 16#212A36# else 16#D4DFEC#));
+                     Fill_Rect (Clip, (List.x + 1, List.y + Row_Height - 1, List.w - 2, 1), Section_Edge);
+                  end if;
+                  for Column in Mode_Column loop
+                     Draw_UI_Text (Clip, Spans (Column_Index (Column)).Offset, Text_Top (List.y),
+                                   Column_Title (Column), Colors.text,
+                                   (if Is_Dark then 16#27313F# else 16#DDE6F0#));
+                  end loop;
+               end;
+            end if;
          when Appearance =>
             declare
                Preview    : constant Rect := B.Bounds (T, Id (Preview_Part));
@@ -2377,7 +2465,6 @@ package body Desktop_Settings is
          when Displays_Tab => View.Current_Page := Displays;
          when Input_Tab => View.Current_Page := Input;
          when Date_Time_Tab => View.Current_Page := Date_Time;
-         when Monitor_Tab => View.Current_Page := Monitor;
          when Power_Tab => View.Current_Page := Power;
          when Security_Tab => View.Current_Page := Security;
          when Snapshots_Tab =>
@@ -2642,6 +2729,39 @@ package body Desktop_Settings is
                View.Pending_Auto := True;
                View.Layout_Status := Unchanged;
             end;
+         when Mode_Extend =>
+            View.Pending_Mirror := False;
+            View.Layout_Status := Unchanged;
+         when Mode_Mirror =>
+            View.Pending_Mirror := True;
+            View.Layout_Status := Unchanged;
+         when Subtab_Arrange =>
+            View.Displays_Sub := Arrange_Tab;
+         when Subtab_Modes =>
+            View.Displays_Sub := Monitor_Subtab;
+            if View.Selected in 1 .. 2 then
+               View.Monitor_Target := View.Selected;
+            end if;
+            View.Pending_Display_Action := Disp_Action_Select_Target;
+            Apply_Requested := True;
+         when Select_Disp_1 =>
+            View.Monitor_Target := 1;
+            View.Pending_Display_Action := Disp_Action_Select_Target;
+            Apply_Requested := True;
+         when Select_Disp_2 =>
+            View.Monitor_Target := 2;
+            View.Pending_Display_Action := Disp_Action_Select_Target;
+            Apply_Requested := True;
+         when Forget_Scene =>
+            View.Pending_Display_Action := Disp_Action_Forget_Scene;
+            Apply_Requested := True;
+         when Disp_Retrain =>
+            View.Pending_Display_Action := Disp_Action_Retrain_Link;
+            Apply_Requested := True;
+         when Disp_Toggle_Power =>
+            View.Pending_Display_Action :=
+              (if View.External_Powered_Off then Disp_Action_Power_On else Disp_Action_Power_Off);
+            Apply_Requested := True;
          when Revert =>
             if View.Current_Page = Date_Time then
                Choose_Zone (View, View.Applied_Zone);
@@ -2663,12 +2783,13 @@ package body Desktop_Settings is
                   end if;
                   View.Location_Query_Len := N;
                end;
-            elsif View.Current_Page = Monitor then
+            elsif View.Current_Page = Displays and then View.Displays_Sub = Monitor_Subtab then
                Choose_Mode (View, (if View.Monitor_View.Saved_Auto then Auto_Row else View.Monitor_View.Saved_Row));
             elsif View.Current_Page = Displays then
                View.Pending_Layout := View.Applied_Layout;
                View.Pending_Primary := View.Applied_Primary;
                View.Pending_Auto := View.Applied_Auto;
+               View.Pending_Mirror := View.Applied_Mirror;
                View.Layout_Status := Unchanged;
             elsif View.Current_Page = Input then
                View.Pending_Input := View.Applied_Input;
@@ -2796,7 +2917,9 @@ package body Desktop_Settings is
          return;
       elsif View.Current_Page = Appearance and then Handle_List_Scrollbar (Wallpaper_List) then
          return;
-      elsif View.Current_Page = Monitor and then not View.Trial_Open and then Handle_List_Scrollbar (Mode_List) then
+      elsif View.Current_Page = Displays and then View.Displays_Sub = Monitor_Subtab
+        and then not View.Trial_Open and then Handle_List_Scrollbar (Mode_List)
+      then
          return;
       elsif View.Current_Page = Snapshots and then Handle_List_Scrollbar (Snap_List) then
          return;
@@ -2848,7 +2971,8 @@ package body Desktop_Settings is
             end if;
          end;
       end if;
-      if View.Current_Page = Monitor and then not View.Trial_Open and then Pointer.pressed and then
+      if View.Current_Page = Displays and then View.Displays_Sub = Monitor_Subtab
+        and then not View.Trial_Open and then Pointer.pressed and then
         Point_In_Rect (Pointer.x, Pointer.y, B.Bounds (T, Id (Mode_List)))
       then
          if Over (Mode_List) then
@@ -2879,7 +3003,7 @@ package body Desktop_Settings is
             return;
          end;
       end if;
-      if View.Current_Page = Displays then
+      if View.Current_Page = Displays and then View.Displays_Sub = Arrange_Tab then
          declare
             Area : constant Rect := B.Bounds (T, Id (Diagram_Part));
          begin
@@ -2937,16 +3061,28 @@ package body Desktop_Settings is
       Apply_Requested : out Boolean) is
    begin
       Apply_Requested := False;
-      if Pressed = Keys.Escape and then View.Current_Page = Monitor and then View.Trial_Open then
+      if Pressed = Keys.Escape and then View.Current_Page = Displays
+        and then View.Displays_Sub = Monitor_Subtab and then View.Trial_Open
+      then
          View.Answer := Revert_Response;
       elsif Pressed = Keys.Escape and then View.Dragging then
          View.Pending_Layout := View.Drag_Original;
          View.Dragging := False;
-      elsif View.Current_Page = Monitor and then View.Trial_Open
+      elsif View.Current_Page = Displays and then View.Displays_Sub = Monitor_Subtab
+        and then View.Trial_Open
         and then View.Focused in Keep_Mode .. Revert_Mode
         and then Pressed in Keys.Left | Keys.Right
       then
          View.Focused := (if Pressed = Keys.Left then Keep_Mode else Revert_Mode);
+      elsif View.Focused in Subtab_Arrange .. Subtab_Modes and then Pressed in Keys.Left | Keys.Right then
+         View.Focused := (if Pressed = Keys.Left then Subtab_Arrange else Subtab_Modes);
+         Activate (View, View.Focused, Apply_Requested);
+      elsif View.Focused in Mode_Extend .. Mode_Mirror and then Pressed in Keys.Left | Keys.Right then
+         View.Focused := (if Pressed = Keys.Left then Mode_Extend else Mode_Mirror);
+         Activate (View, View.Focused, Apply_Requested);
+      elsif View.Focused in Select_Disp_1 .. Select_Disp_2 and then Pressed in Keys.Left | Keys.Right then
+         View.Focused := (if Pressed = Keys.Left then Select_Disp_1 else Select_Disp_2);
+         Activate (View, View.Focused, Apply_Requested);
       elsif View.Focused in Tab_Control and then Pressed in Keys.Up | Keys.Down then
          View.Focused :=
            (if Pressed = Keys.Up

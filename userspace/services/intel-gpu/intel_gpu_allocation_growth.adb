@@ -83,4 +83,17 @@ package body Intel_GPU_Allocation_Growth is
       Object.Active := False;
       Respond (Object.Index, Object.Generation, Buffer, Granted);
    end Step;
+   procedure Reset (Object : in out Dispatcher; Released : out Boolean) is
+   begin
+      Release_Controller (Object.Controller, Released);
+      Object.Configured := False;
+      Object.Active := False;
+      Object.Reject := False;
+      Object.Revoked := False;
+      Object.Limit := 1;
+      Object.Metadata_Limit := 0;
+      Object.Index := 1;
+      Object.Pages := 1;
+      Object.Generation := 0;
+   end Reset;
 end Intel_GPU_Allocation_Growth;

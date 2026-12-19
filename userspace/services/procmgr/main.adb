@@ -13083,14 +13083,18 @@ procedure main is
                Ignore_U := reply (sender, K_Reply);
                return;
             end;
-         elsif Service = "radeon-gpu.drv" then
+         elsif Service = "radeon-gpu.drv" or else Service = "intel-gpu.drv" then
             if Stage then
-               Refuse (SR.Not_Replaceable, "radeon-gpu.drv uses live hot-swap, not boot staging");
+               Refuse (SR.Not_Replaceable, Service & " uses live hot-swap, not boot staging");
                return;
             end if;
             declare
                use type SR.Signature_Verdict;
                package MO renames CuBit.Handles.Memory_Objects;
+               Swap_Op : constant Unsigned_32 :=
+                 (if Service = "intel-gpu.drv"
+                  then SR.Handoff_Swap_Intel_GPU_Operation
+                  else SR.Handoff_Swap_Radeon_GPU_Operation);
                Req_Stages : constant Boolean :=
                  admitLaunch (Launcher, Staging_Probe) in Staged | Staged_Switch_Off
                  and then (Program'Length = 0 or else launcherReads (Launcher, Program));
@@ -13105,11 +13109,14 @@ procedure main is
                Desktop_Num : Natural := 0;
                Display_Num : Natural := 0;
                New_GPU_PID : Process_ID := No_Process;
+               Final_PID   : Process_ID := No_Process;
                GPU_Ready   : Boolean := False;
                Rolled_Back : Boolean := False;
+               Swap_Reply  : H.Reply := H.No_Reply;
                R_Reply     : Message := NULL_MESSAGE;
                Ignore_U    : Unsigned_64;
-               pragma Unreferenced (Ignore_U);
+               Ignore_B    : Boolean;
+               pragma Unreferenced (Ignore_U, Ignore_B);
 
                procedure Stop_Entry_Sync (Num : Natural; Role : Service_Role) is
                   PID   : Process_ID;
@@ -13223,15 +13230,15 @@ procedure main is
                   return;
                end if;
                if not Req_Stages then
-                  Refuse (SR.Not_Granted, "radeon-gpu.drv -> " & Program);
+                  Refuse (SR.Not_Granted, Service & " -> " & Program);
                   return;
                end if;
                if not Allow_Switch then
-                  Refuse (SR.Switch_Off, "radeon-gpu.drv (turn on Allow app replacement in Desktop)");
+                  Refuse (SR.Switch_Off, Service & " (turn on Allow app replacement in Desktop)");
                   return;
                end if;
                if SS.Active (Switch) or else Plan_Running then
-                  Refuse (SR.Busy, "radeon-gpu.drv");
+                  Refuse (SR.Busy, Service);
                   return;
                end if;
 
@@ -13239,7 +13246,7 @@ procedure main is
                   loadTrustList;
                   ELF_Bytes := readFileFromFS (Program, File_Request_Deadline_Ms);
                   if ELF_Bytes < 64 or else ELF_Bytes > Unsigned_64 (Natural'Last / 4) then
-                     Refuse (SR.Program_Unreadable, "radeon-gpu.drv -> " & Program);
+                     Refuse (SR.Program_Unreadable, Service & " -> " & Program);
                      return;
                   end if;
                   declare
@@ -13253,12 +13260,12 @@ procedure main is
                   end;
                   if Sig_Verdict /= SR.Signed_Valid then
                      Refuse (SR.Unsigned_Refused,
-                             "radeon-gpu.drv (SIGN-001: " & Sig_Detail (1 .. Sig_Det_Len) & ")");
+                             Service & " (SIGN-001: " & Sig_Detail (1 .. Sig_Det_Len) & ")");
                      return;
                   end if;
                   CuBit.Memory_Loans.Create_Mapped ((ELF_Bytes + 4095) / 4096, ELF_Buf, ELF_OK);
                   if not ELF_OK then
-                     Refuse (SR.Busy, "out of memory staging radeon-gpu.drv ELF");
+                     Refuse (SR.Busy, "out of memory staging " & Service & " ELF");
                      return;
                   end if;
                   declare
@@ -13282,7 +13289,24 @@ procedure main is
                   end;
                end loop;
 
-               Warnings.Inform ("procmgr: live hot-swap radeon-gpu.drv -> " &
+               --  Save caller's reply capability BEFORE Pump_Swap_IPC calls
+               --  Poll_Service_Request (Receive_Request overwrites the thread's
+               --  implicit current reply slot, which previously caused the final
+               --  reply(sender, R_Reply) to miss the caller -> refused Malformed).
+               declare
+                  Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+               begin
+                  if not Saved.Saved then
+                     if ELF_OK then
+                        CuBit.Memory_Loans.Close (ELF_Buf);
+                     end if;
+                     Refuse (SR.Busy, Service & " reply could not be kept");
+                     return;
+                  end if;
+                  Swap_Reply := Saved.Handle;
+               end;
+
+               Warnings.Inform ("procmgr: live hot-swap " & Service & " -> " &
                                 (if Program'Length = 0 then "boot image" else Program) &
                                 " (exporting desktop.svc capsule, stopping desktop.svc + display.svc)");
                --  HOTSWAP-001.4: Export desktop.svc's SHA-384 compositor capsule
@@ -13315,7 +13339,7 @@ procedure main is
                                  Switch_Handoff_Cap_Bytes := Exp_Req.words (0);
                                  Switch_Handoff_Role      := DRIVER_DESKTOP;
                                  Warnings.Inform
-                                   ("procmgr: radeon-gpu swap: exported desktop.svc SHA-384 capsule (" &
+                                   ("procmgr: " & Service & " swap: exported desktop.svc SHA-384 capsule (" &
                                     Unsigned_64'Image (Switch_Handoff_Cap_Bytes) & " B, windows=" &
                                     Unsigned_64'Image (Exp_Req.words (1)) & ")");
                               else
@@ -13339,7 +13363,7 @@ procedure main is
                   No_Handles : constant HIPC.Sent_Handles (1 .. 0) := [others => <>];
                   Res        : HIPC.Call_Result;
                begin
-                  Swap_Req.tag := (label => SR.Handoff_Swap_Radeon_GPU_Operation,
+                  Swap_Req.tag := (label => Swap_Op,
                                    length => 2, protocol => 0, ipc => <>, reserved => 0);
                   Swap_Req.words (0) := ELF_Bytes;
                   Swap_Req.words (1) := Grace;
@@ -13365,6 +13389,7 @@ procedure main is
                      while CuBit.Monotonic.Milliseconds < Dead loop
                         if Registered_Driver (DRIVER_GPU) = New_GPU_PID then
                            GPU_Ready := True;
+                           Final_PID := New_GPU_PID;
                            exit;
                         end if;
                         Ignore_U := CuBit.Waits.Sleep_For (15);
@@ -13373,7 +13398,7 @@ procedure main is
                end if;
 
                if not GPU_Ready and then Program'Length > 0 then
-                  Warnings.Warn ("procmgr: live radeon-gpu.drv failed health window; rolling back to boot image");
+                  Warnings.Warn ("procmgr: live " & Service & " failed health window; rolling back to boot image");
                   Rolled_Back := True;
                   declare
                      RB_Req     : Message := NULL_MESSAGE;
@@ -13382,7 +13407,7 @@ procedure main is
                      RB_PID     : Process_ID := No_Process;
                      Dead       : Unsigned_64;
                   begin
-                     RB_Req.tag := (label => SR.Handoff_Swap_Radeon_GPU_Operation,
+                     RB_Req.tag := (label => Swap_Op,
                                     length => 2, protocol => 0, ipc => <>, reserved => 0);
                      RB_Req.words (0) := 0;
                      RB_Req.words (1) := Grace;
@@ -13393,7 +13418,10 @@ procedure main is
                         RB_PID := From_Word (RB_Req.words (0));
                         Dead := CuBit.Monotonic.Milliseconds + 8_000;
                         while RB_PID /= No_Process and then CuBit.Monotonic.Milliseconds < Dead loop
-                           exit when Registered_Driver (DRIVER_GPU) = RB_PID;
+                           if Registered_Driver (DRIVER_GPU) = RB_PID then
+                              Final_PID := RB_PID;
+                              exit;
+                           end if;
                            Ignore_U := CuBit.Waits.Sleep_For (15);
                         end loop;
                      end if;
@@ -13422,7 +13450,7 @@ procedure main is
                            [1 => HIPC.Copied (MO.Copy (Switch_Handoff_Capsule, H.Read_Only))], 0);
                         if Adp_Res.Answered and then Adp_Res.Tag.label = REPLY_OK then
                            Warnings.Inform
-                             ("procmgr: radeon-gpu swap: desktop.svc adopted SHA-384 capsule (windows=" &
+                             ("procmgr: " & Service & " swap: desktop.svc adopted SHA-384 capsule (windows=" &
                               Unsigned_64'Image (Adp_Req.words (0)) & ")");
                         end if;
                      end if;
@@ -13438,7 +13466,7 @@ procedure main is
                   Introduce_When_Registered (DRIVER_DESKTOP) := False;
                   introduceAll (DRIVER_DESKTOP, providerFor (DRIVER_DESKTOP));
                end if;
-               Warnings.Inform ("procmgr: live radeon-gpu.drv swap " &
+               Warnings.Inform ("procmgr: live " & Service & " swap " &
                                 (if GPU_Ready then "COMPLETE pid=" & Image (New_GPU_PID)
                                  else "ROLLED BACK"));
 
@@ -13449,8 +13477,10 @@ procedure main is
                   else SR.Rollback_Failed);
                R_Reply.words (1) := SR.Health_Failure'Enum_Rep
                  (if GPU_Ready then SR.Healthy else SR.Not_Registered);
-               R_Reply.words (2) := 0;
-               Ignore_U := reply (sender, R_Reply);
+               R_Reply.words (2) := To_Word (Final_PID);
+               if H.Valid (Swap_Reply) then
+                  Ignore_B := HIPC.Answer (Swap_Reply, R_Reply);
+               end if;
                return;
             end;
          end if;

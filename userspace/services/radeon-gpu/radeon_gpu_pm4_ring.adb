@@ -496,4 +496,89 @@ package body Radeon_GPU_PM4_Ring with SPARK_Mode is
          Tripped := True;
       end if;
    end Check_Watchdog;
+
+   procedure Init_Hang_Recovery
+     (State  : out Hang_Recovery_State;
+      Engine : Engine_Kind)
+   is
+   begin
+      State :=
+        (Engine          => Engine,
+         Total_Hangs     => 0,
+         Total_Resets    => 0,
+         Reset_Successes => 0,
+         Reset_Failures  => 0,
+         Window_Start_Ms => 0,
+         Window_Resets   => 0,
+         Last_Reset_Ms   => 0,
+         Degraded        => False);
+   end Init_Hang_Recovery;
+
+   procedure Note_Engine_Hang
+     (State  : in out Hang_Recovery_State;
+      Now_Ms : Unsigned_64;
+      Action : out Recovery_Action)
+   is
+   begin
+      if State.Total_Hangs < Unsigned_64'Last then
+         State.Total_Hangs := State.Total_Hangs + 1;
+      end if;
+
+      if State.Degraded then
+         Action := Recovery_Degrade_Engine;
+         return;
+      end if;
+
+      if State.Window_Resets = 0
+        or else Now_Ms < State.Window_Start_Ms
+        or else Now_Ms - State.Window_Start_Ms >= Reset_Window_Ms
+      then
+         State.Window_Start_Ms := Now_Ms;
+         State.Window_Resets   := 0;
+      end if;
+
+      if State.Window_Resets < Max_Soft_Resets_Per_Window then
+         State.Window_Resets := State.Window_Resets + 1;
+         State.Last_Reset_Ms := Now_Ms;
+         if State.Total_Resets < Unsigned_64'Last then
+            State.Total_Resets := State.Total_Resets + 1;
+         end if;
+         Action := Recovery_Soft_Reset_Engine;
+      else
+         State.Degraded := True;
+         Action         := Recovery_Degrade_Engine;
+      end if;
+   end Note_Engine_Hang;
+
+   procedure Record_Reset_Outcome
+     (State     : in out Hang_Recovery_State;
+      Succeeded : Boolean)
+   is
+   begin
+      if Succeeded then
+         State.Degraded := False;
+         if State.Reset_Successes < Unsigned_64'Last then
+            State.Reset_Successes := State.Reset_Successes + 1;
+         end if;
+      else
+         State.Degraded := True;
+         if State.Reset_Failures < Unsigned_64'Last then
+            State.Reset_Failures := State.Reset_Failures + 1;
+         end if;
+      end if;
+   end Record_Reset_Outcome;
+
+   procedure Reset_Ring_After_Hang
+     (R               : in out Ring_State;
+      Preserved_Fence : Unsigned_64)
+   is
+   begin
+      R.Initialized      := True;
+      R.Faulted          := False;
+      R.WPTR_Dwords      := 0;
+      R.RPTR_Dwords      := 0;
+      R.Submitted_Fence  := Preserved_Fence;
+      R.Completed_Fence  := Preserved_Fence;
+      R.Oldest_Submit_Us := 0;
+   end Reset_Ring_After_Hang;
 end Radeon_GPU_PM4_Ring;

@@ -20,17 +20,17 @@ package CuBit.Output_Modes with SPARK_Mode, Pure is
    package OD renames CuBit.Output_Discovery;
    use type DP.Wire_Message, DP.Status_Code;
 
-   type Operation is (Watch, Set_Mode, List_Mode, Identify);
+   type Operation is (Watch, Set_Mode, List_Mode, Identify, Set_Power);
    function Code (Service : OD.Provider; Action : Operation) return Unsigned_32 is
      (case Service is
         when OD.Display_Broker =>
           (case Action is
              when Watch => 16#0914#, when Set_Mode => 16#0915#, when List_Mode => 16#092B#,
-             when Identify => 16#092C#),
+             when Identify => 16#092C#, when Set_Power => 16#092D#),
         when OD.GPU_Backend =>
           (case Action is
              when Watch => 16#0A0A#, when Set_Mode => 16#0A0B#, when List_Mode => 16#0A0C#,
-             when Identify => 16#0A0D#));
+             when Identify => 16#0A0D#, when Set_Power => 16#0A0F#));
 
    subtype Revision is OD.Catalog_Revision;
 
@@ -302,4 +302,77 @@ package CuBit.Output_Modes with SPARK_Mode, Pure is
      with Post =>
        (if Decode_Identity'Result.Valid then Canonical (Decode_Identity'Result.Value));
    --  Canonical too: tested against every single-bit change of every word.
+
+   ---------------------------------------------------------------------------
+   --  Set_Power: standard output light-up, DPMS blanking, link retrain, and
+   --  Mirror/Extend topology switching for primary and external outputs.
+   --  Routed by output number (CuBit.Display_Protocol.With_Output).
+   ---------------------------------------------------------------------------
+   type Power_Action is (Power_Off, Power_On, Power_Retrain, Power_Mirror, Power_Extend);
+   for Power_Action use
+     (Power_Off => 0, Power_On => 1, Power_Retrain => 2,
+      Power_Mirror => 3, Power_Extend => 4);
+
+   type Power_Request (With_Mode : Boolean := False) is record
+      Action : Power_Action := Power_On;
+      case With_Mode is
+         when True  => Target : Mode_Request := (Best_Rate, (1, 1));
+         when False => null;
+      end case;
+   end record;
+
+   type Power_Result is record
+      Status     : DP.Status_Code      := DP.Bad_State;
+      Connection : OD.Connection_State := OD.Disconnected;
+      Current    : Mode                := (1, 1);
+   end record;
+
+   type Power_Request_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True  => Value : Power_Request;
+         when False => null;
+      end case;
+   end record;
+
+   type Power_Result_Decoding (Valid : Boolean := False) is record
+      case Valid is
+         when True  => Value : Power_Result;
+         when False => null;
+      end case;
+   end record;
+
+   --  Words: [action | with_mode << 8 | rate_choice << 16],
+   --         [width or 0], [height or 0], [refresh mHz (Exact_Rate) or 0].
+   function Encode_Set_Power (Service : OD.Provider; Item : Power_Request)
+      return DP.Wire_Message is
+     ((Label => Code (Service, Set_Power), Length => 4, Flags => 0, Reserved => 0,
+       Words =>
+         [Power_Action'Enum_Rep (Item.Action)
+          or (if Item.With_Mode
+              then 16#0000_0100# or Shift_Left (Rate_Choice'Enum_Rep (Item.Target.Rate), 16)
+              else 0),
+          (if Item.With_Mode then Unsigned_64 (Item.Target.Size.Width) else 0),
+          (if Item.With_Mode then Unsigned_64 (Item.Target.Size.Height) else 0),
+          (if Item.With_Mode and then Item.Target.Rate = Exact_Rate
+           then Unsigned_64 (Item.Target.Refresh) else 0)]));
+   --  Routing already removed (Without_Output) by the receiver.
+   function Decode_Set_Power (Service : OD.Provider; Wire : DP.Wire_Message)
+      return Power_Request_Decoding
+     with Post =>
+       (if Decode_Set_Power'Result.Valid then
+          Encode_Set_Power (Service, Decode_Set_Power'Result.Value) = Wire);
+
+   --  Words: [status], [connection_state], [current width], [current height].
+   function Encode_Power_Result (Service : OD.Provider; Item : Power_Result)
+      return DP.Wire_Message is
+     ((Label => Code (Service, Set_Power), Length => 4, Flags => 0, Reserved => 0,
+       Words => [DP.Status_Code'Enum_Rep (Item.Status),
+                 OD.Connection_State'Enum_Rep (Item.Connection),
+                 Unsigned_64 (Item.Current.Width),
+                 Unsigned_64 (Item.Current.Height)]));
+   function Decode_Power_Result (Service : OD.Provider; Wire : DP.Wire_Message)
+      return Power_Result_Decoding
+     with Post =>
+       (if Decode_Power_Result'Result.Valid then
+          Encode_Power_Result (Service, Decode_Power_Result'Result.Value) = Wire);
 end CuBit.Output_Modes;

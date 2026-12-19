@@ -106,4 +106,25 @@ package Native_GPU_Buffers is
       Secret_Lo, Secret_Hi : Unsigned_64;
       Handle : access Unsigned_32; Bytes : access Unsigned_64) return Unsigned_32
      with Export, Convention => C, External_Name => "cubit_intel_import_scanout";
+
+   --  Cross-session zero-copy Vulkan client surface sharing (0x0A34..0x0A36):
+   --  Exporter mints a 128-bit capability token; importer (desktop.svc) creates
+   --  a read-only GPUVM alias BO referencing the exact same backing pages.
+   function Export_Surface
+     (Endpoint : Native_GPU_Calls.C_Endpoint; Handle : Unsigned_32;
+      Width, Height : Unsigned_16; Pitch_Bytes : Unsigned_32;
+      Format_Code : Unsigned_16; Tiling : Unsigned_8;
+      Export_ID : access Unsigned_32;
+      Token_Lo, Token_Hi : access Unsigned_64) return Unsigned_32
+     with Export, Convention => C, External_Name => "cubit_radeon_export_surface";
+
+   function Import_Surface
+     (Endpoint : Native_GPU_Calls.C_Endpoint; Export_ID : Unsigned_32;
+      Token_Lo, Token_Hi : Unsigned_64;
+      Handle : access Unsigned_32; Bytes, Meta : access Unsigned_64) return Unsigned_32
+     with Export, Convention => C, External_Name => "cubit_radeon_import_surface";
+
+   function Release_Export
+     (Endpoint : Native_GPU_Calls.C_Endpoint; Export_ID : Unsigned_32) return Unsigned_32
+     with Export, Convention => C, External_Name => "cubit_radeon_release_export";
 end Native_GPU_Buffers;

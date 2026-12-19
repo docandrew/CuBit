@@ -73,6 +73,15 @@ package Intel_GPU_Display_Executor is
      (Ledger : in out Intel_GPU_GGTT_Reservations.Ledger;
       Backings : Scanout_Backings);
 
+   --  Boot, after Setup_Scanout: independent scanout and cursor backing for
+   --  Output 1 (external HDMI on Pipe B) so display.svc/desktop.svc can extend
+   --  the desktop across both displays.
+   function External_Scanout_Pages return Natural;
+   procedure Setup_External_Scanout
+     (Ledger   : in out Intel_GPU_GGTT_Reservations.Ledger;
+      Backings : Scanout_Backings;
+      Cursor_B : Intel_GPU_Buffer_Reply.Backing);
+
    function Owns_Label (Label : Unsigned_32) return Boolean;
    --  Answers every request it owns; the reply is sent here.
    procedure Handle (Sender : CuBit.Messages.Process_ID;
@@ -98,4 +107,9 @@ package Intel_GPU_Display_Executor is
    --  The device interrupt (doorbell): handled in i915 order; each pulse
    --  goes to Note_Hotplug.
    procedure Hotplug_Interrupt (Now_Ms : Unsigned_64);
+
+   --  Live hot-swap quiesce: tear down external Pipe B HDMI, disable Pipe A
+   --  cursor, restore Pipe A PLANE_SURF to the persistent UEFI GOP framebuffer
+   --  and wait for latch, then mask all GT/display/hotplug interrupts.
+   procedure Prepare_Hot_Swap;
 end Intel_GPU_Display_Executor;

@@ -477,7 +477,7 @@ package body CuBit.Handles.Control is
    function Bind_Reports_Notification (Waker_Word : Unsigned_64) return Boolean is
      (Bind_Process_Notification (Process_Event_ABI.Bind_Reports_Notification_Label, Waker_Word));
 
-   Notice_Lock          : CuBit.Futex_Locks.Mutex;
+   Notice_Lock          : aliased CuBit.Futex_Locks.Word := 0;
    Notice_Service       : Endpoint := No_Endpoint;
    Notice_Waitable      : CuBit.Handles.Notifications.Waitable :=
      CuBit.Handles.Notifications.No_Waitable;
@@ -489,13 +489,13 @@ package body CuBit.Handles.Control is
    procedure Lock_Notice_State;
    procedure Lock_Notice_State is
    begin
-      CuBit.Futex_Locks.Lock (Notice_Lock);
+      CuBit.Futex_Locks.Lock_Word (Notice_Lock'Address);
    end Lock_Notice_State;
 
    procedure Unlock_Notice_State;
    procedure Unlock_Notice_State is
    begin
-      CuBit.Futex_Locks.Unlock (Notice_Lock);
+      CuBit.Futex_Locks.Unlock_Word (Notice_Lock'Address);
    end Unlock_Notice_State;
 
    procedure Resolve_Notice_Service_Locked;

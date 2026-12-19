@@ -15,8 +15,12 @@ cp "$root/userspace/services/radeon-gpu/radeon_gpu_boot.ads" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_ddc.adb" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_dmcub.ads" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_dmcub.adb" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_dsc_hdr.ads" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_dsc_hdr.adb" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_modeset.ads" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_dcn315_modeset.adb" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_family.ads" \
+   "$root/userspace/services/radeon-gpu/radeon_gpu_family.adb" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_flip_queue.ads" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_flip_queue.adb" \
    "$root/userspace/services/radeon-gpu/radeon_gpu_psp_smu.ads" \
@@ -47,7 +51,9 @@ if [[ ${1:-} == --prove ]]; then
            radeon_gpu_dcn315_regs.adb \
            radeon_gpu_dcn315_ddc.adb \
            radeon_gpu_dcn315_dmcub.adb \
+           radeon_gpu_dcn315_dsc_hdr.adb \
            radeon_gpu_dcn315_modeset.adb \
+           radeon_gpu_family.adb \
            radeon_gpu_flip_queue.adb \
            radeon_gpu_psp_smu.adb \
            radeon_gpu_gpuvm.adb \

@@ -29,6 +29,7 @@
   (Setting "desktop.display.mode." Shape.Family
     (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Display.MODE_TYPE_SOURCE" "Display_Mode"))
     Class.Application_State "Desktop_Display_Mode_Settings")
+  (Setting "desktop.display.scene." Shape.Family Value.Text Class.Application_State "")
   (Setting "desktop.display.modeset" Shape.Key
     (Value.Typed (CCL_Type "CCL.Interfaces.Desktop_Display.MODESET_TYPE_SOURCE" "Display_Modeset"))
     Class.Declaration_Managed "Desktop_Display_Modeset_Settings")

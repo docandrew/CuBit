@@ -117,5 +117,24 @@ begin
              Detected.Find (Broker, Radeon_Display, 1) = 2 and then
              Detected.Find (Broker, Intel_Display, 1) = 0, "radeon detected output");
    end;
+   --  Hardware-mirrored external output (Detected_Only + Lit) is tracked as a
+   --  passive secondary output so desktop sees 1 viewport while Settings can
+   --  still identify it and switch back to Extend.
+   declare
+      Mirrored_HDMI : constant Description :=
+        (Detected_Only, Intel_Display, 4, 1920, 1080, 600, 340, Lit, HDMI);
+      Mirror_Fresh : Catalog;
+   begin
+      Broker.Count := 1;
+      Broker.Items (1) := Panel;
+      Mirror_Fresh.Count := 2;
+      Mirror_Fresh.Items (1) := (Backend_Ready, Intel_Display, 0, 1920, 1080, 344, 193, Lit, Embedded_DisplayPort,
+                                 1920, 1080);
+      Mirror_Fresh.Items (2) := Mirrored_HDMI;
+      Detected.Replace (Broker, Intel_Display, Mirror_Fresh, Changed);
+      Check (Changed and then Broker.Count = 2 and then
+             Detected.Is_Mirrored (Broker.Items (2)) and then
+             Detected.Find (Broker, Intel_Display, 4) = 2, "mirrored passive output");
+   end;
    Put_Line ("PASS detected outputs:" & Checks'Image & " checks");
 end Detected_Tests;

@@ -85,6 +85,7 @@
     # the modeset soak gate is the operator's (read only).
     (config [File_Right.Read File_Right.Write] "desktop.display.scale")
     (config [File_Right.Read File_Right.Write] "desktop.display.mode.")
+    (config [File_Right.Read File_Right.Write] "desktop.display.scene.")
     (config [File_Right.Read] "desktop.display.modeset")
     # The GPU's waitboost policy Desktop sends the driver (Desktop_GPU_Power_
     # Settings); without this scope the read was denied and taken as the

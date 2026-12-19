@@ -20,10 +20,13 @@ with Time_Zones;
 --  so Settings can only store a wallpaper the desktop can show. Uses shared
 --  toolkit drawing/hit semantics, separate from compositor state.
 package Desktop_Settings is
-   type Control is (None, Appearance_Tab, Displays_Tab, Input_Tab, Date_Time_Tab, Monitor_Tab, Power_Tab, Security_Tab, Snapshots_Tab,
+   type Control is (None, Appearance_Tab, Displays_Tab, Input_Tab, Date_Time_Tab, Power_Tab, Security_Tab, Snapshots_Tab,
                     Light, Dark, Slate, Ocean,
                     Wallpaper_List,
                     Fill, Fit, Center, Apply, Revert, Make_Primary, Scale_Down, Scale_Up, Scale_Auto,
+                    Mode_Extend, Mode_Mirror,
+                    Subtab_Arrange, Subtab_Modes, Select_Disp_1, Select_Disp_2,
+                    Forget_Scene, Disp_Retrain, Disp_Toggle_Power,
                     Zone_List, Location_Input, Location_Set, Auto_TZ_Off, Auto_TZ_On,
                     Locale_Prev, Locale_Next, Keyboard_Prev, Keyboard_Next, Mode_List,
                     Keep_Mode, Revert_Mode, Pair_OS_Seal, Init_Builder_Key, Toggle_Trust_Details,
@@ -37,7 +40,15 @@ package Desktop_Settings is
                     Snap_Record, Snap_Rollback, Snap_Try, Snap_Switch,
                     Snap_Star, Snap_Export, Snap_GC);
    subtype Tab_Control is Control range Appearance_Tab .. Snapshots_Tab;
-   type Page is (Appearance, Displays, Input, Date_Time, Monitor, Power, Security, Snapshots);
+   type Page is (Appearance, Displays, Input, Date_Time, Power, Security, Snapshots);
+   type Displays_Subtab is (Arrange_Tab, Monitor_Subtab);
+   type Display_Action is
+     (Disp_No_Action,
+      Disp_Action_Select_Target,
+      Disp_Action_Forget_Scene,
+      Disp_Action_Retrain_Link,
+      Disp_Action_Power_Off,
+      Disp_Action_Power_On);
    --  The Appearance page's wallpaper list: a row per catalog wallpaper
    --  (Desktop_Wallpaper_Catalog.Count of them), labelled from the catalog.
    subtype Wallpaper_Row is Desktop_Wallpaper_Catalog.Wallpaper_Count;
@@ -215,6 +226,17 @@ package Desktop_Settings is
       --  The display scale follows each output's size (desktop.display.scale
       --  = Auto) until the user picks one with Scale_Down / Scale_Up.
       Pending_Auto, Applied_Auto : Boolean := True;
+      --  Multi-display topology (Extend vs hardware Mirror) when a secondary
+      --  monitor is connected, plus unified Displays sub-tab & scene memory.
+      Displays_Sub : Displays_Subtab := Arrange_Tab;
+      Monitor_Target : Positive range 1 .. 2 := 1;
+      Has_Secondary_Monitor : Boolean := False;
+      Pending_Mirror, Applied_Mirror : Boolean := False;
+      External_Powered_Off : Boolean := False;
+      Scene_Saved : Boolean := False;
+      Scene_In_Config : Boolean := False;
+      Scene_Summary : Monitor_Line;
+      Pending_Display_Action : Display_Action := Disp_No_Action;
       --  clock.time-zone & system.location: chosen location, auto-TZ policy,
       --  IANA time zone, and language/keyboard.
       Pending_Location, Applied_Location   : CuBit.Location.Location_Record := CuBit.Location.Default_Location;

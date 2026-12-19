@@ -137,4 +137,10 @@ package body Intel_GPU_PCI_IRQ_Disable is
       Value := PCI_Disabled;
       Status := Complete;
    end Execute;
+   procedure Reset is
+   begin
+      Value := Fresh;
+      Mismatch := (others => <>);
+      Volatile := (others => <>);
+   end Reset;
 end Intel_GPU_PCI_IRQ_Disable;

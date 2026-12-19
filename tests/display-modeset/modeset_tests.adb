@@ -9,10 +9,14 @@ with CuBit.Monitor_EDID.Catalog;
 with EDID_Fixtures;
 with Modeset_Model; use Modeset_Model;
 with Intel_GPU_Display_Registers;
+with Intel_GPU_Dekel_PLL;
+with Intel_GPU_Mode_Admission;
 with Intel_GPU_Modeset_Plan;
 with Intel_GPU_HDMI_Modeset;
 procedure Modeset_Tests is
    package R renames Intel_GPU_Display_Registers;
+   package DKL renames Intel_GPU_Dekel_PLL;
+   package MA renames Intel_GPU_Mode_Admission;
    package P renames Intel_GPU_Modeset_Plan;
    package C renames CuBit.Monitor_EDID.Catalog;
    package M is new Intel_GPU_HDMI_Modeset
@@ -120,9 +124,56 @@ procedure Modeset_Tests is
       M.Change (Output, Current, Wanted.Value, Result, Failed);
       pragma Assert (Result /= M.Applied and then Failed = M.Underrun);
    end Check_Rollback;
+
+   procedure Check_Dekel_PLL_And_Legacy_TC is
+      use type MA.Verdict;
+      R_1080 : constant DKL.Compute_Result := DKL.Compute_HDMI (148_500, DKL.Ref_38_400);
+      R_4K30 : constant DKL.Compute_Result := DKL.Compute_HDMI (297_000, DKL.Ref_38_400);
+      R_4K60 : constant DKL.Compute_Result := DKL.Compute_HDMI (594_000, DKL.Ref_38_400);
+      R_720  : constant DKL.Compute_Result := DKL.Compute_HDMI (74_250, DKL.Ref_24_000);
+      R_VGA  : constant DKL.Compute_Result := DKL.Compute_HDMI (25_175, DKL.Ref_19_200);
+      UHD_60 : constant CuBit.Monitor_EDID.Timing := UHD.Items (1).Timing;
+      Sink   : constant C.Sink_Limits := (HDMI => True, Max_TMDS => 600_000, SCDC => True, others => <>);
+      V_DPAlt : constant MA.Verdict := MA.Judge
+        (UHD_60, (Port => R.Port_TC2, Link => MA.HDMI_Link, Sink => Sink,
+                  CDCLK => 307_200, Legacy_Type_C => False));
+      V_Leg   : constant MA.Verdict := MA.Judge
+        (UHD_60, (Port => R.Port_TC2, Link => MA.HDMI_Link, Sink => Sink,
+                  CDCLK => 307_200, Legacy_Type_C => True));
+      V_CDCLK : constant MA.Verdict := MA.Judge
+        (UHD_60, (Port => R.Port_TC2, Link => MA.HDMI_Link, Sink => Sink,
+                  CDCLK => 179_200, Legacy_Type_C => True));
+   begin
+      pragma Assert (R_1080.Found and then R_1080.Value.DCO_kHz = 8_910_000
+                     and then R_1080.Value.Div1 = 3 and then R_1080.Value.Div2 = 4);
+      pragma Assert ((R_1080.Value.PLL_Div0 and 16#FF#) = 116);
+      pragma Assert (R_4K30.Found and then R_4K30.Value.DCO_kHz = 8_910_000
+                     and then R_4K30.Value.Div1 = 3 and then R_4K30.Value.Div2 = 2);
+      pragma Assert (R_4K60.Found and then R_4K60.Value.DCO_kHz = 8_910_000
+                     and then R_4K60.Value.Div1 = 3 and then R_4K60.Value.Div2 = 1);
+      pragma Assert (R_720.Found and then R_VGA.Found);
+      pragma Assert (R.ADLP_TC_PLL_Enable (R.TC_Of (R.Port_TC2)) = 16#4_6040#);
+      pragma Assert (R.DDI_Clock_Select (R.Port_TC2) = 16#4_6110#);
+      pragma Assert (R.DDI_Buffer_Control (R.Port_TC2) = 16#6_4400#);
+      pragma Assert (R.ADLP_Transcoder_Clock_Code (R.Port_A) = 1);
+      pragma Assert (R.ADLP_Transcoder_Clock_Code (R.Port_TC1) = 6);
+      pragma Assert (R.ADLP_Transcoder_Clock_Code (R.Port_TC2) = 7);
+      pragma Assert (R.ADLP_Transcoder_Clock_Code (R.Port_TC3) = 8);
+      pragma Assert (R.ADLP_Transcoder_Clock_Code (R.Port_TC4) = 9);
+      pragma Assert (R.TC_Power_Well_Request (R.TC_Of (R.Port_TC2)) = 16#0000_0200#);
+      pragma Assert (R.TC_Power_Well_State (R.TC_Of (R.Port_TC2)) = 16#0000_0100#);
+      pragma Assert (R.DPCLKA_TC_Clock_Off (R.TC_Of (R.Port_TC2)) = 16#0000_2000#);
+      pragma Assert (DKL.HIP_Value (R.TC_Of (R.Port_TC2), 2) = 16#0000_0200#);
+      pragma Assert (DKL.MMIO_Offset (R.TC_Of (R.Port_TC2), DKL.DKL_PLL_DIV0) = 16#16_9200#);
+      pragma Assert (V_DPAlt = MA.Type_C_Port);
+      pragma Assert (V_Leg = MA.Admitted);
+      pragma Assert (V_CDCLK = MA.Needs_Higher_CDCLK);
+      Put_Line ("PASS: Dekel PLL HDMI dividers (1080p60/4K30/4K60/720p/VGA) and ADL-N Legacy TC2 admission");
+   end Check_Dekel_PLL_And_Legacy_TC;
 begin
    Check_Applied;
    Check_Link_Mode;
    Check_Rollback;
+   Check_Dekel_PLL_And_Legacy_TC;
    Put_Line ("PASS: HDMI modeset 1080p60 -> 2160p60 -> 1080p60, ordering rules, rollback on failure");
 end Modeset_Tests;

@@ -60,21 +60,98 @@ package Intel_GPU_Display_Registers with SPARK_Mode, Pure is
    --  Dekel Type-C PHYs (i915 PORT_TC1 = PORT_D).
    ---------------------------------------------------------------------------
    type DDI_Port is (Port_A, Port_B, Port_C, Port_TC1, Port_TC2, Port_TC3, Port_TC4);
+   subtype Type_C_DDI_Port is DDI_Port range Port_TC1 .. Port_TC4;
+   subtype TC_Index is Natural range 0 .. 3;
    function Is_Combo (Port : DDI_Port) return Boolean is (Port in Port_A .. Port_B);
+   function Is_Type_C (Port : DDI_Port) return Boolean is (Port in Type_C_DDI_Port);
+   function TC_Of (Port : Type_C_DDI_Port) return TC_Index is
+     (DDI_Port'Pos (Port) - DDI_Port'Pos (Port_TC1));
    DDI_BUF_CTL_A : constant := 16#6_4000#;
    DDI_Stride : constant := 16#100#;
    function DDI_Buffer_Control (Port : DDI_Port) return Register_Offset is
      (DDI_BUF_CTL_A + DDI_Stride * DDI_Port'Pos (Port));
    DDI_Buffer_Enable : constant Unsigned_32 := 16#8000_0000#;
    DDI_Buffer_Idle : constant Unsigned_32 := 16#80#;
+   DDI_Buffer_TC_PHY_Ownership : constant Unsigned_32 := 16#40#;
    DDI_Buffer_Width_Shift : constant := 1;
    DDI_Buffer_Width_Mask : constant Unsigned_32 := 7;
 
+   --  DDI_CLK_SEL (same offsets as PORT_CLK_SEL, display page 0x46000):
+   --  bits 31:28 select MG/Dekel PLL (0x8) or None (0x0) for Type-C ports.
+   DDI_CLK_SEL_A : constant := 16#4_6100#;
+   function DDI_Clock_Select (Port : DDI_Port) return Register_Offset is
+     (DDI_CLK_SEL_A + 4 * DDI_Port'Pos (Port));
+   DDI_CLK_SEL_None : constant Unsigned_32 := 16#0000_0000#;
+   DDI_CLK_SEL_MG   : constant Unsigned_32 := 16#8000_0000#;
+
+   --  ADL-P/ADL-N Type-C / Dekel PLL enable registers (0x46038 + 8 * tc_port).
+   ADLP_PORTTC1_PLL_ENABLE : constant := 16#4_6038#;
+   function ADLP_TC_PLL_Enable (TC : TC_Index) return Register_Offset is
+     (ADLP_PORTTC1_PLL_ENABLE + 8 * Unsigned_32 (TC));
+
+   --  TCSS_DDI_STATUS (0x161500 + 4 * tc_port): bit 2 = READY (IOM ready).
+   TCSS_DDI_STATUS_1 : constant := 16#16_1500#;
+   function TCSS_DDI_Status (TC : TC_Index) return Register_Offset is
+     (TCSS_DDI_STATUS_1 + 4 * Unsigned_32 (TC));
+   TCSS_DDI_Status_Ready : constant Unsigned_32 := 16#4#;
+
+   --  ICL_DPCLKA_CFGCR0 Type-C port clock-off bits (i915 i915_reg.h).
+   function DPCLKA_TC_Clock_Off (TC : TC_Index) return Unsigned_32 is
+     (Shift_Left (Unsigned_32'(1), (if TC < 3 then TC + 12 else 21)));
+
+   --  DDI IO and AUX driver power-well controls (display page 0x45000).
+   --  TGL/ADL-P/N TC1..TC4 use well indices 3..6 (request bit 2*idx+1, state bit 2*idx).
+   ICL_PWR_WELL_CTL_AUX2 : constant := 16#4_5444#;
+   ICL_PWR_WELL_CTL_DDI2 : constant := 16#4_5454#;
+   function TC_Power_Well_Request (TC : TC_Index) return Unsigned_32 is
+     (Shift_Left (Unsigned_32'(1), 2 * (TC + 3) + 1));
+   function TC_Power_Well_State (TC : TC_Index) return Unsigned_32 is
+     (Shift_Left (Unsigned_32'(1), 2 * (TC + 3)));
+
+   --  Dekel PHY indirect 4 KiB bank selector (HIP_INDEX_REG0 at 0x1010A0),
+   --  per-TC-port 4 KiB apertures (0x168000 .. 0x16B000), and Modular FIA
+   --  TX lane enable / scratchpad (FIA1 = 0x163000, FIA2 = 0x16E000).
+   HIP_INDEX_REG0 : constant := 16#10_10A0#;
+   DKL_PHY1_Base  : constant := 16#16_8000#;
+   function DKL_PHY_Base (TC : TC_Index) return Register_Offset is
+     (DKL_PHY1_Base + 16#1000# * Unsigned_32 (TC));
+   FIA1_Base                : constant := 16#16_3000#;
+   FIA2_Base                : constant := 16#16_E000#;
+   FIA_DFLEXDPSP_Offset     : constant := 16#8A0#;
+   FIA_DFLEXDPMLE1_Offset   : constant := 16#8C0#;
+   MODULAR_FIA_Mask         : constant Unsigned_32 := 16#0000_0010#;
+   function DFLEXDPMLE1_Mask (Idx : TC_Index) return Unsigned_32 is
+     (Shift_Left (Unsigned_32'(16#F#), 4 * Idx));
+
+   --  DBUF slice power controls and MBUS configuration (display pages 0x44000 / 0x45000)
+   --  plus per-pipe MBUS DBOX credits (pipe page 0x70000 + pipe*0x1000 + 0x3C).
+   DBUF_CTL_S0 : constant := 16#4_5008#;
+   DBUF_CTL_S1 : constant := 16#4_4FE8#;
+   DBUF_CTL_S2 : constant := 16#4_4300#;
+   DBUF_CTL_S3 : constant := 16#4_4304#;
+   DBUF_Power_Request : constant Unsigned_32 := 16#8000_0000#;
+   DBUF_Power_State   : constant Unsigned_32 := 16#4000_0000#;
+   MBUS_CTL           : constant := 16#4_438C#;
+   MBUS_Join          : constant Unsigned_32 := 16#8000_0000#;
+   MBUS_Hashing_1x4   : constant Unsigned_32 := 16#4000_0000#;
+   MBUS_Join_Pipe_Mask : constant Unsigned_32 := 16#1C00_0000#;
+   MBUS_Join_Pipe_None : constant Unsigned_32 := 16#1C00_0000#;
+   PIPE_MBUS_DBOX_CTL : constant := 16#7_003C#;
+   --  ADL-P/N unjoined (2+ active pipes) PIPE_MBUS_DBOX_CTL value from Linux v6.16
+   --  skl_watermark.c pipe_mbus_dbox_ctl(): B2B_MAX=16 | B2B_DELAY=1 |
+   --  REGULATE_B2B_EN | BW_CREDIT=2 | B_CREDIT=8 | A_CREDIT=4.
+   ADLP_MBUS_DBOX_Unjoined : constant Unsigned_32 := 16#0103_8804#;
+
    --  TRANS_CLK_SEL (one per transcoder, display page 0x46000): bits 31:28
-   --  select the DDI clock as port number + 1.
+   --  select the DDI clock. On Display v13 (ADL-P/N, intel_ddi.c
+   --  intel_ddi_enable_transcoder_clock), TC ports encode PHY + 1 where
+   --  PORT_TC1..TC4 map to PHY_F..PHY_I (5..8), so TC1..TC4 encode 6..9.
    TRANS_CLK_SEL_A : constant := 16#4_6140#;
    Clock_Select_Stride : constant := 4;
    Transcoder_Clock_Shift : constant := 28;
+   function ADLP_Transcoder_Clock_Code (Port : DDI_Port) return Unsigned_32 is
+     (if Is_Type_C (Port) then Unsigned_32 (6 + TC_Of (Port))
+      else Unsigned_32 (DDI_Port'Pos (Port) + 1));
 
    ---------------------------------------------------------------------------
    --  Combo PLLs DPLL0/DPLL1 (intel_dpll_mgr.c icl_dpll_write, TGL regs).

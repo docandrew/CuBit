@@ -99,6 +99,9 @@ package Intel_GPU_Extent_Allocator is
      (Object : in out Pool; Arena_ID : Unsigned_64;
       Index : Positive; Generation : Unsigned_32;
       All_References_Retired : Boolean; Success : out Boolean);
+   --  Trusted supervisor hot-swap boundary only: reset after the previous
+   --  driver incarnation has exited and its metadata arenas are being released.
+   procedure Reset (Object : in out Pool);
 private
    type Entry_Record is record
       Offset, Bytes : Unsigned_64 := 0;

@@ -397,22 +397,21 @@ begin
          Info.Attached (2) := Bare;
       end;
       S.Open (View, A.Default, Layout, 1, Auto_Scale => True, Zone => Time_Zones.Zone_UTC);
-      View.Current_Page := S.Monitor;
+      View.Current_Page := S.Displays;
+      View.Displays_Sub := S.Monitor_Subtab;
       S.Set_Monitor (View, Info);
       S.Measure (View, Least, Natural_Size);
       Window := (100, 100, Natural_Size.Width, Natural_Size.Height);
       pragma Assert (View.Mode_Choice = 7, "the saved mode is chosen");
       pragma Assert (View.Mode_Top <= 7 and then 7 < View.Mode_Top + 11, "and visible");
+      Check_Page (Window, "Displays Resolution & Refresh");
+      --  Also at the window's minimum size, and on Arrangement sub-tab.
+      Check_Page ((100, 100, Least.Width, Least.Height), "Displays Resolution & Refresh, smallest");
+      View.Displays_Sub := S.Arrange_Tab;
       Attached_Drawn := 0;
-      Check_Page (Window, "Monitor");
-      pragma Assert (Attached_Drawn = 1, "the attached monitor's row is drawn");
-      --  Also at the window's minimum size, and on Displays.
-      Check_Page ((100, 100, Least.Width, Least.Height), "Monitor, smallest");
-      View.Current_Page := S.Displays;
-      Attached_Drawn := 0;
-      Check_Page (Window, "Displays");
-      pragma Assert (Attached_Drawn = 1, "Displays names the attached monitor too");
-      View.Current_Page := S.Monitor;
+      Check_Page (Window, "Displays Arrangement");
+      pragma Assert (Attached_Drawn = 1, "Displays names the attached monitor");
+      View.Displays_Sub := S.Monitor_Subtab;
       Render_Controls (View, C, Window);
       View.Focused := S.Mode_List;
       S.Key (View, Scan_Up, False, Apply);
@@ -424,7 +423,7 @@ begin
       S.Key (View, Scan_End, False, Apply);
       pragma Assert (View.Mode_Choice = Count - 1 and View.Mode_Top = Count - 11, "End: the last admitted row");
       --  A pointer on a refused row changes nothing; on an admitted row it chooses it.
-      View.Focused := S.Monitor_Tab;
+      View.Focused := S.Displays_Tab;
       S.Key (View, Scan_Home, False, Apply);
       View.Mode_Top := S.Auto_Row;
       View.Mode_Choice := 3;
@@ -610,7 +609,8 @@ begin
           Verdict => Verdict, Preferred => True, Current => True));
    begin
       S.Open (View, A.Default, Layout, 1, Auto_Scale => True, Zone => Time_Zones.Zone_UTC);
-      View.Current_Page := S.Monitor;
+      View.Current_Page := S.Displays;
+      View.Displays_Sub := S.Monitor_Subtab;
       Info.Modes := new S.Monitor_Modes'[1 => Mode (OM.Admitted)];
       S.Set_Monitor (View, Info);
       S.Measure (View, Short_Least, Short_Natural);

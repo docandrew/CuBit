@@ -37,6 +37,12 @@ package Intel_GPU_Allocation_Growth is
    -- One metadata phase OR one bounded backing step per service turn. Pending
    -- backing retains the saved reply and request; only a terminal step responds.
    procedure Step (Object : in out Dispatcher);
+   --  Trusted supervisor hot-swap boundary only: release the record-growth
+   --  controller and return the dispatcher to unconfigured state.
+   generic
+      with procedure Release_Controller
+        (Object : in out Growth.Controller; Accepted : out Boolean);
+   procedure Reset (Object : in out Dispatcher; Released : out Boolean);
 private
    type Dispatcher is limited record
       Controller : Growth.Controller;

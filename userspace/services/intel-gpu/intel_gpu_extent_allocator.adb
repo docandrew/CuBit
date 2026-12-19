@@ -385,4 +385,29 @@ package body Intel_GPU_Extent_Allocator is
       Success := Directory.Valid (Backing);
       if Success then Object.Allocation_Check := Ready; end if;
    end Acquire;
+   procedure Reset (Object : in out Pool) is
+   begin
+      Object.Allocation_Check := Not_Attempted;
+      Object.Attempted := False;
+      Object.Broken := False;
+      Object.Configured := False;
+      Object.Limit := Default_Heap.Byte_Quota;
+      Object.DMA_Limit := Default_Heap.DMA_Limit;
+      Object.CPU := 0;
+      Directory.Reset (Object.Directory);
+      Object.Metadata_Required := 0;
+      Object.Identity := 0;
+      Object.Used := 0;
+      Object.First_Extent := 0;
+      Object.Scan_Active := False;
+      Object.Scan_Found := False;
+      Object.Scan_Bytes := 0;
+      Object.Scan_Position := 0;
+      Object.Scan_Cursor := 0;
+      Object.Scan_Previous := 0;
+      Object.Scan_Visits := 0;
+      Object.Scan_Probes := 0;
+      Object.Unassigned := Bootstrap_Slots;
+      Records.Reset (Object.Items);
+   end Reset;
 end Intel_GPU_Extent_Allocator;

@@ -9,4 +9,8 @@ package body Intel_GPU_Display_Claim with SPARK_Mode is
         Caller = Designated and Badge_Valid and Device_Valid;
       if Allowed then Object.Holder := Caller; end if;
    end Take;
+   procedure Reset (Object : out Claim) is
+   begin
+      Object.Holder := 0;
+   end Reset;
 end Intel_GPU_Display_Claim;

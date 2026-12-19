@@ -251,6 +251,27 @@ package Radeon_GPU_DCN315_Modeset with SPARK_Mode, Pure is
    ---------------------------------------------------------------------------
    type Link_Transport is (HDMI_TMDS, HDMI_FRL);
 
+   --  Evaluate sink SCDC[0x40] status & SCDC[0x10] update flags for live link
+   --  health. For HDMI 2.1 FRL, all active lanes must remain locked and
+   --  FLT_UPDATE must be clear; for HDMI 2.0b (>340 MHz) TMDS, clock + 3
+   --  channels must remain locked. Any SCDC I2C failure reports unhealthy.
+   function SCDC_Link_Is_Healthy
+     (Transport      : Link_Transport;
+      FRL_Lanes      : Natural;
+      High_Rate_TMDS : Boolean;
+      SCDC_OK        : Boolean;
+      Status0        : Unsigned_8;
+      Update0        : Unsigned_8) return Boolean
+   is
+     (SCDC_OK
+      and then
+        (case Transport is
+           when HDMI_FRL =>
+              SCDC_Lanes_Locked (Status0, FRL_Lanes)
+              and then (Update0 and SCDC_Update_FLT_Update_Bit) = 0,
+           when HDMI_TMDS =>
+              (if High_Rate_TMDS then (Status0 and 16#0F#) = 16#0F# else True)));
+
    type Admission_Verdict is
      (Admitted,
       Invalid_Timing,

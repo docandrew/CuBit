@@ -160,20 +160,20 @@ procedure Intel_Tests is
       UHD : constant C.Mode_List := C.Modes (EDID_Fixtures.UHD_HDMI_Base, EDID_Fixtures.UHD_HDMI_Extensions);
       Sink : constant C.Sink_Limits := C.Limits (EDID_Fixtures.UHD_HDMI_Base, EDID_Fixtures.UHD_HDMI_Extensions);
       Old : constant C.Sink_Limits := C.Limits (EDID_Fixtures.UHD_HDMI14_Base, EDID_Fixtures.UHD_HDMI14_Extensions);
-      Fast : constant A.Facts := (R.Port_B, A.HDMI_Link, Sink, 307_200);
-      Slow : constant A.Facts := (R.Port_B, A.HDMI_Link, Sink, 192_000);
+      Fast : constant A.Facts := (R.Port_B, A.HDMI_Link, Sink, 307_200, False);
+      Slow : constant A.Facts := (R.Port_B, A.HDMI_Link, Sink, 192_000, False);
       V : constant A.Verdict_Array := A.Judge_All (UHD, Fast);
       Modes_1080 : E.Timing := UHD.Items (1).Timing;
    begin
       pragma Assert (V (1) = A.Admitted and then A.Best (UHD, V) = 1);
       pragma Assert (A.Judge (UHD.Items (1).Timing, Slow) = A.Needs_Higher_CDCLK);
-      pragma Assert (A.Judge (UHD.Items (1).Timing, (R.Port_B, A.HDMI_Link, Old, 307_200)) = A.Above_Sink_TMDS);
-      pragma Assert (A.Judge (UHD.Items (1).Timing, (R.Port_TC1, A.HDMI_Link, Sink, 307_200)) = A.Type_C_Port);
-      pragma Assert (A.Judge (UHD.Items (1).Timing, (R.Port_A, A.DVI_Link, Sink, 307_200)) = A.Above_Sink_TMDS);
+      pragma Assert (A.Judge (UHD.Items (1).Timing, (R.Port_B, A.HDMI_Link, Old, 307_200, False)) = A.Above_Sink_TMDS);
+      pragma Assert (A.Judge (UHD.Items (1).Timing, (R.Port_TC1, A.HDMI_Link, Sink, 307_200, False)) = A.Type_C_Port);
+      pragma Assert (A.Judge (UHD.Items (1).Timing, (R.Port_A, A.DVI_Link, Sink, 307_200, False)) = A.Above_Sink_TMDS);
       --  Firmware left an HDMI monitor in DVI mode (NUC, 2026-10-19): the
       --  link follows the sink, so 4K60 is admitted; a DVI sink stays DVI.
       pragma Assert (A.TMDS_Link (Sink) = A.HDMI_Link);
-      pragma Assert (A.Judge (UHD.Items (1).Timing, (R.Port_B, A.TMDS_Link (Sink), Sink, 307_200)) = A.Admitted);
+      pragma Assert (A.Judge (UHD.Items (1).Timing, (R.Port_B, A.TMDS_Link (Sink), Sink, 307_200, False)) = A.Admitted);
       pragma Assert
         (A.TMDS_Link (C.Limits (EDID_Fixtures.DVI_1080_Base, EDID_Fixtures.DVI_1080_Extensions)) = A.DVI_Link);
       --  The combo PHY hole: 510 MHz is refused, 533.25 MHz is not a hole.
@@ -183,7 +183,7 @@ procedure Intel_Tests is
       pragma Assert (A.Judge (Modes_1080, Fast) = A.Admitted);
       --  Above 340 MHz without SCDC: refused.
       pragma Assert (A.Judge (UHD.Items (1).Timing,
-                     (R.Port_B, A.HDMI_Link, (Sink with delta SCDC => False), 307_200))
+                     (R.Port_B, A.HDMI_Link, (Sink with delta SCDC => False), 307_200, False))
                      = A.Needs_Scrambling_Without_SCDC);
       --  With a slow CDCLK the best admitted mode is the largest that fits.
       declare

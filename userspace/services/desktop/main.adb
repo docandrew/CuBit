@@ -118,6 +118,7 @@ with CuBit.Display_Protocol;
 with CuBit.Display_Capture;
 with CuBit.Display_Layouts;
 with CuBit.Display_Arrangement;
+with CuBit.Display_Scenes;
 with CuBit.Desktop_Messages;
 with CuBit.Input;
 with CuBit.Channel_Protocol;
@@ -266,6 +267,7 @@ procedure main is
    package DSP renames CuBit.Display_Protocol;
    package DL renames CuBit.Display_Layouts;
    package DG renames DL.G;
+   package DS renames CuBit.Display_Scenes;
    use type DSP.Output_Number, DL.Admission_Status;
    use type DG.Pixel_Edge;
    use type DG.Logical_Coordinate;
@@ -513,6 +515,8 @@ procedure main is
    Diagnostic_Pipeline_Result : Integer_32 := 0;
    backBufferReady : Boolean := False;
    outputDrainRequested, outputReopenPending, shutdownRequested : Boolean := False;
+   shutdownDeadlineMs : Unsigned_64 := 0;
+   shutdownDrainTimedOut : Boolean := False;
    drawingBackBuffer : Boolean := False;
 
    type Rect is record
@@ -651,6 +655,17 @@ procedure main is
    catalogRefreshPending : Boolean := False;
    actedPreference : array (Output_Index) of OM.Mode;
    modeChangePending : Boolean := False;
+   topologyReloadPending : Boolean := False;
+   mirrorActive : Boolean := False;
+   hasSecondaryMonitor : Boolean := False;
+   secondaryNativeNum : DSP.Output_Number := 0;
+   displayScenes : DS.Scene_Store;
+   type Output_Monitor_Key_Array is array (Output_Index) of DS.Monitor_Key;
+   outputMonitorKeys : Output_Monitor_Key_Array := [others => DS.Unknown_Monitor];
+   prevOutputMonitorKeys : Output_Monitor_Key_Array := [others => DS.Unknown_Monitor];
+   desiredDisplay : DS.Desired_State;
+   observedDisplay : DS.Observed_State;
+   displayDrift : Boolean := True;
    --  False once Display (or its GPU) answered that it has no mode watch.
    outputWatchUsable : Boolean := True;
    -- Bounded process-lifetime diagnostics, independent of output reconfiguration.
@@ -894,6 +909,7 @@ procedure main is
       restoreY  : Natural := 0;
       restoreW  : Natural := 0;
       restoreH  : Natural := 0;
+      homeRecall : DS.Window_Home;
       minW      : Natural := 120;
       minH      : Natural := 80;
       maxW      : Natural := 0;
@@ -2190,6 +2206,7 @@ procedure main is
 
    --  The Settings Monitor page's contents (body after callDisplay).
    function monitorInfo return Desktop_Settings.Monitor_Info;
+   procedure refreshSceneSummary;
    --  Settings > Monitor: switch the primary output to the chosen row
    --  (then ask "Keep this display mode?"), and take the answer.
    procedure applyMonitorChoice;
@@ -13513,6 +13530,11 @@ procedure main is
                Desktop_Settings.Open (settingsView, appearance, desktopLayout,
                  desktopLayout.Items (Natural (primaryOutput) + 1).Display, displayScale.Auto, Zone);
                Desktop_Settings.Set_Location (settingsView, Sys_Loc, Auto_TZ);
+               settingsView.Has_Secondary_Monitor := hasSecondaryMonitor;
+               settingsView.Applied_Mirror := mirrorActive;
+               settingsView.Pending_Mirror := mirrorActive;
+               settingsView.Monitor_Target := 1;
+               refreshSceneSummary;
                settingsView.Pending_Locale := Loc;
                settingsView.Applied_Locale := Loc;
                settingsView.Pending_Keyboard := KB;
@@ -14587,6 +14609,8 @@ procedure main is
 
    procedure setupDisplayBuffer (ok : out Boolean; Wait_For_Owner : Boolean := True);
    procedure releaseDisplayBuffer;
+   procedure saveCurrentScene (Forced_Mirror : Boolean);
+   procedure forgetCurrentScene;
    procedure activateInternalSession (ok : out Boolean);
 
    function currentPublicationConfiguration
@@ -17602,6 +17626,22 @@ procedure main is
       end Translate;
    begin
       settingsView.Layout_Status := Desktop_Settings.Rejected;
+      --  Multi-display Extend <-> hardware Mirror switch: update desired state,
+      --  persist the scene, and let reconcileDisplayState converge hardware.
+      if settingsView.Pending_Mirror /= settingsView.Applied_Mirror then
+         if hasSecondaryMonitor and then secondaryNativeNum /= 0 then
+            desiredDisplay.Has_Scene := True;
+            desiredDisplay.Key := observedDisplay.Key;
+            desiredDisplay.Topology :=
+              (if settingsView.Pending_Mirror then DS.Mirror else DS.Extend);
+            desiredDisplay.Modified := True;
+            saveCurrentScene (Forced_Mirror => settingsView.Pending_Mirror);
+            settingsView.Layout_Status := Desktop_Settings.Session_Only;
+            displayDrift := True;
+            scheduleRedraw;
+         end if;
+         return;
+      end if;
       -- Logical layout changes do not write or resize the retained targets.
       -- Keep accepting them while draining; reopening restores this layout.
       if not backBufferReady or else Candidate.Count /= desktopLayout.Count or else
@@ -17764,6 +17804,7 @@ procedure main is
          end if;
          debugPrint ("desktop: display scale " & Text & LF);
       end;
+      saveCurrentScene (Forced_Mirror => False);
       damage := (0, 0, fbWidth, fbHeight);
       scheduleRedraw;
       debugPrint ("desktop: arrangement applied" & LF);
@@ -17918,15 +17959,64 @@ procedure main is
    begin
       case settingsView.Current_Page is
          when Desktop_Settings.Appearance => Apply_Appearance (damage);
-         when Desktop_Settings.Displays => Apply_Arrangement (damage);
+         when Desktop_Settings.Displays =>
+            declare
+               use type Desktop_Settings.Display_Action, Desktop_Settings.Displays_Subtab;
+               Act : constant Desktop_Settings.Display_Action := settingsView.Pending_Display_Action;
+            begin
+               settingsView.Pending_Display_Action := Desktop_Settings.Disp_No_Action;
+               case Act is
+                  when Desktop_Settings.Disp_Action_Select_Target =>
+                     Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
+                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+                  when Desktop_Settings.Disp_Action_Forget_Scene =>
+                     forgetCurrentScene;
+                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+                  when Desktop_Settings.Disp_Action_Retrain_Link |
+                       Desktop_Settings.Disp_Action_Power_Off |
+                       Desktop_Settings.Disp_Action_Power_On =>
+                     if hasSecondaryMonitor and then secondaryNativeNum /= 0 then
+                        declare
+                           P_Act : constant OM.Power_Action :=
+                             (case Act is
+                                when Desktop_Settings.Disp_Action_Power_Off => OM.Power_Off,
+                                when Desktop_Settings.Disp_Action_Power_On  => OM.Power_On,
+                                when others => OM.Power_Retrain);
+                           W : constant DP.Wire_Message :=
+                             OM.Encode_Set_Power (CuBit.Output_Discovery.Display_Broker,
+                                                  (With_Mode => False, Action => P_Act));
+                           Reply : constant Message :=
+                             callDisplay (W.Label, W.Words (0), W.Words (1), W.Words (2), W.Words (3),
+                                          Output => secondaryNativeNum);
+                           Dec : constant OM.Power_Result_Decoding :=
+                             OM.Decode_Power_Result (CuBit.Output_Discovery.Display_Broker,
+                                                     CuBit.Desktop_Messages.To_Wire (Reply));
+                        begin
+                           if Dec.Valid and then Dec.Value.Status = DP.Success then
+                              settingsView.External_Powered_Off := (Act = Desktop_Settings.Disp_Action_Power_Off);
+                              outputChangeNoticed := True;
+                              debugPrint ("desktop: external display power action " &
+                                OM.Power_Action'Image (P_Act) & " ok" & LF);
+                           else
+                              debugPrint ("desktop: external display power action refused" & LF);
+                           end if;
+                        end;
+                     end if;
+                     damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+                  when Desktop_Settings.Disp_No_Action =>
+                     if settingsView.Displays_Sub = Desktop_Settings.Monitor_Subtab then
+                        applyMonitorChoice;
+                        damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
+                     else
+                        Apply_Arrangement (damage);
+                     end if;
+               end case;
+            end;
          when Desktop_Settings.Input =>
             Apply_Input_Settings;
             damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
          when Desktop_Settings.Date_Time =>
             Apply_Time_Zone;
-            damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
-         when Desktop_Settings.Monitor =>
-            applyMonitorChoice;
             damage := unionRect (damage, surfaceRect (store.Surfaces (Index)));
          when Desktop_Settings.Power =>
             Apply_Power_Profile;
@@ -20957,6 +21047,9 @@ procedure main is
                store.Surfaces (SurfaceIndex (idx)).y := newBounds.y;
                store.Surfaces (SurfaceIndex (idx)).w := newBounds.w;
                store.Surfaces (SurfaceIndex (idx)).h := newBounds.h;
+               if dragMode = DRAG_MOVE then
+                  DS.Note_User_Moved (store.Surfaces (SurfaceIndex (idx)).homeRecall);
+               end if;
                store.Surfaces (SurfaceIndex (idx)).serial :=
                   store.Surfaces (SurfaceIndex (idx)).serial + 1;
                if dragMode /= DRAG_MOVE and then
@@ -22633,6 +22726,178 @@ procedure main is
       return W (W'First + 1 .. W'Last) & "x" & H (H'First + 1 .. H'Last);
    end Dimensions;
 
+   function keyForNative (Native : DSP.Output_Number) return DS.Monitor_Key is
+      Dec : constant OM.Identity_Decoding :=
+        OM.Decode_Identity (CuBit.Output_Discovery.Display_Broker, CuBit.Desktop_Messages.To_Wire
+          (callDisplay (OM.Code (CuBit.Output_Discovery.Display_Broker, OM.Identify),
+                        Output => Native)));
+   begin
+      if Dec.Valid then
+         return DS.Make_Monitor_Key (Dec.Value);
+      elsif Natural (Native) <= 9 then
+         return DS.Slot_Monitor_Key (Natural (Native));
+      else
+         return DS.Unknown_Monitor;
+      end if;
+   end keyForNative;
+
+   function currentConnectedSceneKey return DS.Scene_Key is
+      Keys  : DS.Monitor_Key_Array := [others => DS.Unknown_Monitor];
+      Count : DS.Scene_Output_Count := 0;
+   begin
+      for Output in Output_Index loop
+         if presentations (Output).Enabled and then Count < DS.Max_Scene_Outputs then
+            Count := Count + 1;
+            Keys (Count) := outputMonitorKeys (Output);
+         end if;
+      end loop;
+      if not presentations (1).Enabled and then hasSecondaryMonitor and then
+        secondaryNativeNum /= 0 and then Count < DS.Max_Scene_Outputs
+      then
+         Count := Count + 1;
+         Keys (Count) := keyForNative (secondaryNativeNum);
+      end if;
+      return DS.Make_Scene_Key (Keys, Count);
+   end currentConnectedSceneKey;
+
+   procedure loadScene
+     (Key         : DS.Scene_Key;
+      Value       : out DS.Scene;
+      Found       : out Boolean;
+      From_Config : out Boolean)
+   is
+      use all type CuBit.Settings.Outcome;
+   begin
+      From_Config := False;
+      DS.Lookup (displayScenes, Key, Value, Found);
+      if Found then
+         return;
+      end if;
+      if Key.Len = 0 then
+         return;
+      end if;
+      declare
+         Stored : constant Startup.Settings.Desktop_Display_Scene.Reading :=
+           Startup.Settings.Desktop_Display_Scene.Read (DS.Key_Text (Key));
+         Valid : Boolean := False;
+      begin
+         if Stored.Kind = Present then
+            DS.Decode (CuBit.Settings.Image (Stored.Item), Value, Valid);
+            if Valid then
+               DS.Save (displayScenes, Key, Value);
+               Found := True;
+               From_Config := True;
+               debugPrint ("desktop: loaded display scene from Config key=" & DS.Key_Text (Key) & LF);
+            end if;
+         end if;
+      end;
+   end loadScene;
+
+   procedure refreshSceneSummary is
+      Key : constant DS.Scene_Key := currentConnectedSceneKey;
+      Saved : DS.Scene;
+      Found, From_Cfg : Boolean := False;
+      use type DS.Topology_Kind;
+   begin
+      if Key.Len = 0 then
+         settingsView.Scene_Saved := False;
+         settingsView.Scene_In_Config := False;
+         settingsView.Scene_Summary := Desktop_Settings.Line_Of ("No display EDID identity detected");
+         return;
+      end if;
+      loadScene (Key, Saved, Found, From_Cfg);
+      settingsView.Scene_Saved := Found;
+      if From_Cfg then
+         settingsView.Scene_In_Config := True;
+      elsif not Found then
+         settingsView.Scene_In_Config := False;
+      end if;
+      declare
+         Topo : constant String :=
+           (if Found then (if Saved.Topology = DS.Mirror then "Mirror" else "Extend")
+            elsif mirrorActive then "Mirror" else "Extend");
+      begin
+         if Found then
+            settingsView.Scene_Summary := Desktop_Settings.Line_Of
+              ("Saved (" & Topo & (if settingsView.Scene_In_Config then ", Config" else ", session") &
+               "): " & DS.Key_Text (Key));
+         else
+            settingsView.Scene_Summary := Desktop_Settings.Line_Of
+              ("Active (" & Topo & ", unsaved): " & DS.Key_Text (Key));
+         end if;
+      end;
+   end refreshSceneSummary;
+
+   procedure saveCurrentScene (Forced_Mirror : Boolean) is
+      use all type CuBit.Settings.Change_Outcome;
+      Key   : constant DS.Scene_Key := currentConnectedSceneKey;
+      Scene : DS.Scene :=
+        (Topology => (if Forced_Mirror then DS.Mirror else DS.Extend),
+         Count    => 0,
+         Outputs  => [others => <>]);
+      Buf    : DS.Encoded_Buffer;
+      Last   : Natural := 0;
+      Status : CuBit.Settings.Change_Outcome;
+   begin
+      if Key.Len = 0 then
+         return;
+      end if;
+      for I in 1 .. desktopLayout.Count loop
+         if Scene.Count < DS.Max_Scene_Outputs and then I - 1 <= Natural (Output_Index'Last) then
+            declare
+               G : DG.Output renames desktopLayout.Items (I).Geometry;
+               Out_Idx : constant Output_Index := Output_Index (I - 1);
+               SN : constant Positive := Positive'Max (1, Positive'Min (8, Positive (G.Scale.Numerator)));
+               SD : constant Positive := Positive'Max (1, Positive'Min (4, Positive (G.Scale.Denominator)));
+               CX : constant Integer := Integer'Max (-32_768, Integer'Min (32_767, Integer (G.X)));
+               CY : constant Integer := Integer'Max (-32_768, Integer'Min (32_767, Integer (G.Y)));
+            begin
+               Scene.Count := Scene.Count + 1;
+               Scene.Outputs (Scene.Count) :=
+                 (Key       => outputMonitorKeys (Out_Idx),
+                  X         => CX,
+                  Y         => CY,
+                  Primary   => Out_Idx = primaryOutput,
+                  Scale_Num => SN,
+                  Scale_Den => SD);
+            end;
+         end if;
+      end loop;
+      DS.Save (displayScenes, Key, Scene);
+      DS.Encode (Scene, Buf, Last);
+      Startup.Settings.Desktop_Display_Scene.Write
+        (DS.Key_Text (Key), CuBit.Settings.To_Text (Buf (1 .. Last)), Status);
+      settingsView.Scene_Saved := True;
+      settingsView.Scene_In_Config := (Status = Done);
+      if Status = Done then
+         settingsView.Layout_Status := Desktop_Settings.Saved_In_Config;
+      end if;
+      refreshSceneSummary;
+      debugPrint ("desktop: display scene saved key=" & DS.Key_Text (Key) &
+        " topology=" & (if Forced_Mirror then "mirror" else "extend") &
+        " config=" & (if Status = Done then "saved" else "session-only") & LF);
+   end saveCurrentScene;
+
+   procedure forgetCurrentScene is
+      Key : constant DS.Scene_Key := currentConnectedSceneKey;
+      Status : CuBit.Settings.Change_Outcome;
+   begin
+      if Key.Len = 0 then
+         return;
+      end if;
+      DS.Delete (displayScenes, Key);
+      Startup.Settings.Desktop_Display_Scene.Delete (DS.Key_Text (Key), Status);
+      desiredDisplay.Has_Scene := False;
+      desiredDisplay.Modified := False;
+      displayDrift := True;
+      settingsView.Scene_Saved := False;
+      settingsView.Scene_In_Config := False;
+      settingsView.Layout_Status := Desktop_Settings.Unchanged;
+      refreshSceneSummary;
+      debugPrint ("desktop: display scene forgotten key=" & DS.Key_Text (Key) &
+        " config=" & CuBit.Settings.Change_Outcome'Image (Status) & LF);
+   end forgetCurrentScene;
+
    procedure relayoutAfterModeChange (Old : DL.Layout) is
       function Translate (Value : Natural; Old_Origin, New_Origin : DG.Output_Origin;
                           Extent, Object_Extent : Natural) return Natural is
@@ -22642,6 +22907,13 @@ procedure main is
          return Natural (Integer'Max (Low, Integer'Min (High,
            Integer (Value) - Integer (Old_Origin) + Low)));
       end Translate;
+      function Clamp_Origin (Origin : DG.Output_Origin; Local : Integer;
+                             Extent, Object_Extent : Natural) return Natural is
+         Low  : constant Integer := Integer (Origin);
+         High : constant Integer := Low + Integer'Max (0, Integer (Extent) - Integer (Object_Extent));
+      begin
+         return Natural (Integer'Max (Low, Integer'Min (High, Low + Local)));
+      end Clamp_Origin;
       Pointer : DL.Pointer_Position;
    begin
       if Old.Count = 0 or else desktopLayout.Count = 0 then return; end if;
@@ -22651,49 +22923,137 @@ procedure main is
                Owner : constant DL.Pointer_Position := DL.Confine (Old,
                  (DG.Logical_Coordinate (S.x + Natural'Min (S.w / 2, 64)),
                   DG.Logical_Coordinate (S.y + Natural'Min (S.h / 2, 12))));
-               Screen : constant DL.Viewport_Index :=
-                 (if Owner.Screen <= desktopLayout.Count then Owner.Screen else 1);
-               Old_G : DG.Output renames Old.Items (Owner.Screen).Geometry;
-               New_G : DG.Output renames desktopLayout.Items (Screen).Geometry;
-               B : constant Rect := logicalBounds (New_G);
-               Work_Height : constant Natural := B.h -
-                 (if Screen = Natural (primaryOutput) + 1 then Natural'Min (B.h, TASKBAR_H) else 0);
+               Restoring : Boolean := False;
+               Restore_Screen : DL.Viewport_Index := 1;
             begin
-               if S.maximized then
-                  declare
-                     Area : constant Rect := windowWorkArea (B);
-                     W : Natural := Area.w;
-                     H : Natural := Area.h;
-                  begin
-                     clampSurfaceSize (S, W, H);
-                     S.x := Area.x; S.y := Area.y;
-                     if S.w /= W or S.h /= H then
-                        S.w := W; S.h := H; S.serial := S.serial + 1;
-                        if S.owner /= No_Process then
-                           queueConfigure (S.id, Unsigned_64 (W), Unsigned_64 (H));
-                        end if;
+               --  1. If this window was temporarily displaced when its monitor
+               --     disappeared and the user did not manually move it, check
+               --     whether its home monitor just returned.
+               if S.homeRecall.Displaced then
+                  for K in 1 .. desktopLayout.Count loop
+                     if K - 1 <= Natural (Output_Index'Last) and then
+                       DS.Should_Restore (S.homeRecall, outputMonitorKeys (Output_Index (K - 1)), K)
+                     then
+                        Restoring := True;
+                        Restore_Screen := K;
+                        exit;
                      end if;
+                  end loop;
+               end if;
+               if Restoring then
+                  declare
+                     New_G : DG.Output renames desktopLayout.Items (Restore_Screen).Geometry;
+                     B : constant Rect := logicalBounds (New_G);
+                     Work_Height : constant Natural := B.h -
+                       (if Restore_Screen = Natural (primaryOutput) + 1
+                        then Natural'Min (B.h, TASKBAR_H) else 0);
+                  begin
+                     if S.homeRecall.Was_Maximized or else S.maximized then
+                        declare
+                           Area : constant Rect := windowWorkArea (B);
+                           W : Natural := Area.w;
+                           H : Natural := Area.h;
+                        begin
+                           clampSurfaceSize (S, W, H);
+                           S.x := Area.x; S.y := Area.y;
+                           S.maximized := True;
+                           if S.w /= W or S.h /= H then
+                              S.w := W; S.h := H; S.serial := S.serial + 1;
+                              if S.owner /= No_Process then
+                                 queueConfigure (S.id, Unsigned_64 (W), Unsigned_64 (H));
+                              end if;
+                           end if;
+                        end;
+                     else
+                        declare
+                           W : Natural := Natural'Min (S.w, B.w);
+                           H : Natural := Natural'Min (S.h, Work_Height);
+                        begin
+                           clampSurfaceSize (S, W, H);
+                           if W /= S.w or H /= S.h then
+                              S.w := W; S.h := H; S.serial := S.serial + 1;
+                              if S.owner /= No_Process then
+                                 queueConfigure (S.id, Unsigned_64 (W), Unsigned_64 (H));
+                              end if;
+                           end if;
+                        end;
+                        S.x := Clamp_Origin (New_G.X, S.homeRecall.Local_X, B.w, S.w);
+                        S.y := Clamp_Origin (New_G.Y, S.homeRecall.Local_Y, Work_Height,
+                                             Natural'Min (S.h, Work_Height));
+                     end if;
+                     S.restoreX := S.x;
+                     S.restoreY := S.y;
+                     DS.Mark_Restored (S.homeRecall);
+                     S.dirty := True;
+                     debugPrint ("desktop: restored displaced window id=" & S.id'Image &
+                       " to display" & Restore_Screen'Image & LF);
                   end;
                else
                   declare
-                     W : Natural := Natural'Min (S.w, B.w);
-                     H : Natural := Natural'Min (S.h, Work_Height);
+                     Screen : constant DL.Viewport_Index :=
+                       (if Owner.Screen <= desktopLayout.Count then Owner.Screen else 1);
+                     Old_G : DG.Output renames Old.Items (Owner.Screen).Geometry;
+                     New_G : DG.Output renames desktopLayout.Items (Screen).Geometry;
+                     B : constant Rect := logicalBounds (New_G);
+                     Work_Height : constant Natural := B.h -
+                       (if Screen = Natural (primaryOutput) + 1 then Natural'Min (B.h, TASKBAR_H) else 0);
                   begin
-                     clampSurfaceSize (S, W, H);
-                     if W /= S.w or H /= S.h then
-                        S.w := W; S.h := H; S.serial := S.serial + 1;
-                        if S.owner /= No_Process then
-                           queueConfigure (S.id, Unsigned_64 (W), Unsigned_64 (H));
-                        end if;
+                     --  2. If this window's display just disappeared, record
+                     --     its original home before reparenting to Screen 1.
+                     if Owner.Screen > desktopLayout.Count and then
+                       Owner.Screen - 1 <= Natural (Output_Index'Last)
+                     then
+                        declare
+                           LX : constant Integer :=
+                             Integer'Max (-32_768, Integer'Min (32_767, Integer (S.x) - Integer (Old_G.X)));
+                           LY : constant Integer :=
+                             Integer'Max (-32_768, Integer'Min (32_767, Integer (S.y) - Integer (Old_G.Y)));
+                        begin
+                           DS.Note_Displaced
+                             (S.homeRecall,
+                              prevOutputMonitorKeys (Output_Index (Owner.Screen - 1)),
+                              Owner.Screen, LX, LY, S.maximized);
+                           debugPrint ("desktop: reparented window id=" & S.id'Image &
+                             " from vanished display" & Owner.Screen'Image & " to display 1" & LF);
+                        end;
                      end if;
+                     if S.maximized then
+                        declare
+                           Area : constant Rect := windowWorkArea (B);
+                           W : Natural := Area.w;
+                           H : Natural := Area.h;
+                        begin
+                           clampSurfaceSize (S, W, H);
+                           S.x := Area.x; S.y := Area.y;
+                           if S.w /= W or S.h /= H then
+                              S.w := W; S.h := H; S.serial := S.serial + 1;
+                              if S.owner /= No_Process then
+                                 queueConfigure (S.id, Unsigned_64 (W), Unsigned_64 (H));
+                              end if;
+                           end if;
+                        end;
+                     else
+                        declare
+                           W : Natural := Natural'Min (S.w, B.w);
+                           H : Natural := Natural'Min (S.h, Work_Height);
+                        begin
+                           clampSurfaceSize (S, W, H);
+                           if W /= S.w or H /= S.h then
+                              S.w := W; S.h := H; S.serial := S.serial + 1;
+                              if S.owner /= No_Process then
+                                 queueConfigure (S.id, Unsigned_64 (W), Unsigned_64 (H));
+                              end if;
+                           end if;
+                        end;
+                        S.x := Translate (S.x, Old_G.X, New_G.X, B.w, S.w);
+                        S.y := Translate (S.y, Old_G.Y, New_G.Y, Work_Height, Natural'Min (S.h, Work_Height));
+                     end if;
+                     S.restoreX := Translate (S.restoreX, Old_G.X, New_G.X, B.w, S.restoreW);
+                     S.restoreY := Translate (S.restoreY, Old_G.Y, New_G.Y, Work_Height,
+                                              Natural'Min (S.restoreH, TITLE_HEIGHT));
+                     S.dirty := True;
                   end;
-                  S.x := Translate (S.x, Old_G.X, New_G.X, B.w, S.w);
-                  S.y := Translate (S.y, Old_G.Y, New_G.Y, Work_Height, Natural'Min (S.h, Work_Height));
                end if;
-               S.restoreX := Translate (S.restoreX, Old_G.X, New_G.X, B.w, S.restoreW);
-               S.restoreY := Translate (S.restoreY, Old_G.Y, New_G.Y, Work_Height,
-                                        Natural'Min (S.restoreH, TITLE_HEIGHT));
-               S.dirty := True;
             end;
          elsif S.used and then (S.flags and SURFACE_FLAG_SHELL) /= 0 then
             S.x := 0; S.y := 0; S.w := fbWidth; S.h := fbHeight;
@@ -22709,6 +23069,16 @@ procedure main is
       groupListOpen := False;
       settingsView.Applied_Layout := desktopLayout;
       settingsView.Pending_Layout := desktopLayout;
+      if desktopLayout.Count > 0 then
+         settingsView.Applied_Primary := desktopLayout.Items (Natural (primaryOutput) + 1).Display;
+         settingsView.Pending_Primary := settingsView.Applied_Primary;
+         if settingsView.Selected > desktopLayout.Count or else settingsView.Selected = 0 then
+            settingsView.Selected := 1;
+         end if;
+      end if;
+      settingsView.Has_Secondary_Monitor := hasSecondaryMonitor;
+      settingsView.Applied_Mirror := mirrorActive;
+      settingsView.Pending_Mirror := mirrorActive;
       for I in 1 .. desktopLayout.Count loop
          declare
             B : constant Rect := logicalBounds (desktopLayout.Items (I).Geometry);
@@ -22763,13 +23133,63 @@ procedure main is
          end if;
       end if;
       Candidate.Count := (if presentations (1).Enabled then 2 else 1);
+      prevOutputMonitorKeys := outputMonitorKeys;
       for Output in Output_Index loop
          if presentations (Output).Enabled then
+            outputMonitorKeys (Output) := keyForNative (Output);
             Candidate.Items (Natural (Output) + 1) :=
               (DL.Named_Display_ID (Natural (Output) + 1),
                presentations (Output).Geometry);
+         else
+            outputMonitorKeys (Output) := DS.Unknown_Monitor;
          end if;
       end loop;
+      --  Restore a previously saved Display Scene arrangement (origins,
+      --  primary preference, and scales) when this monitor set reconnects.
+      if Candidate.Count > 1 then
+         declare
+            use type DS.Topology_Kind;
+            Keys  : DS.Monitor_Key_Array := [others => DS.Unknown_Monitor];
+            Saved : DS.Scene;
+            Found, From_Cfg : Boolean;
+            Scene_Layout : DL.Layout := Candidate;
+            Scene_Primary : DL.Named_Display_ID := preferredPrimary;
+            Matched : Natural := 0;
+         begin
+            for Output in Output_Index loop
+               Keys (Natural (Output) + 1) := outputMonitorKeys (Output);
+            end loop;
+            loadScene (DS.Make_Scene_Key (Keys, Candidate.Count), Saved, Found, From_Cfg);
+            if Found and then Saved.Topology = DS.Extend then
+               for I in 1 .. Candidate.Count loop
+                  declare
+                     Pos : constant DS.Scene_Output_Count :=
+                       DS.Find_Output (Saved, outputMonitorKeys (Output_Index (I - 1)));
+                  begin
+                     if Pos /= 0 then
+                        declare
+                           P : DS.Output_Placement renames Saved.Outputs (Pos);
+                        begin
+                           if P.X >= 0 and then P.Y >= 0 then
+                              Scene_Layout.Items (I).Geometry.X := DG.Output_Origin (P.X);
+                              Scene_Layout.Items (I).Geometry.Y := DG.Output_Origin (P.Y);
+                              if P.Primary then
+                                 Scene_Primary := Scene_Layout.Items (I).Display;
+                              end if;
+                              Matched := Matched + 1;
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end loop;
+               if Matched = Candidate.Count and then DL.Validate (Scene_Layout).Status = DL.Accepted then
+                  Candidate := Scene_Layout;
+                  preferredPrimary := Scene_Primary;
+                  debugPrint ("desktop: restored saved display scene arrangement" & LF);
+               end if;
+            end if;
+         end;
+      end if;
       if outputReopenPending then
          --  New modes (a resized VM window): carry the scale over and pack
          --  the outputs again; otherwise restore the arrangement exactly.
@@ -22903,7 +23323,8 @@ procedure main is
       debugPrint ("desktop: active outputs=" & Candidate.Count'Image &
         " primary=" & primaryOutput'Image & LF);
       desktopLayout := Candidate;
-      if Modes_Changed then
+      if Modes_Changed or else topologyReloadPending or else Previous.Count /= Candidate.Count then
+         topologyReloadPending := False;
          relayoutAfterModeChange (Previous);
       end if;
       syncPointerPlane;
@@ -23021,9 +23442,15 @@ procedure main is
    --  mode) stays off.
    procedure handleOutputChange is
       package OD renames CuBit.Output_Discovery;
-      use type OD.Output_Source, OD.Output_Role;
+      use type OD.Output_Source, OD.Output_Role, OD.Connection_State;
       Summary : OD.Summary_Decoding;
       Item : OD.Description_Decoding;
+      Has_Sec_Active : Boolean := False;
+      Has_Passive_Sec : Boolean := False;
+      Passive_Is_Mirrored : Boolean := False;
+      Passive_Native : DSP.Output_Number := 0;
+      Conn_Keys : DS.Monitor_Key_Array := [others => DS.Unknown_Monitor];
+      Conn_Count : DS.Scene_Output_Count := 0;
    begin
       outputChangeNoticed := False;
       Summary := OD.Decode_Summary (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
@@ -23038,68 +23465,192 @@ procedure main is
          declare
             D : constant OD.Description := Item.Value.Item;
          begin
-            if (D.Source = OD.Virtio_GPU or else OD.Native_GPU_Display (D.Source))
-              and then D.Role /= OD.Detected_Only and then
-              D.Native_Number <= Natural (Output_Index'Last) and then
-              presentations (Output_Index (D.Native_Number)).Enabled
+            if D.Role = OD.Detected_Only and then
+              D.Connection in OD.Connected_Not_Lit | OD.Lit
             then
-               declare
-                  Output : constant Output_Index := Output_Index (D.Native_Number);
-                  Preferred : constant OM.Mode := (D.Advertised_Width, D.Advertised_Height);
-                  Current : constant OM.Mode := (D.Current_Width, D.Current_Height);
-                  Monitor : constant OM.Identity_Decoding :=
-                    (if firstOutputPass then monitorIdentity (Output) else (Valid => False));
-                  Saved : constant Desktop_Display_Mode_Settings.Preference :=
-                    (if Monitor.Valid then savedMode (Monitor.Value) else Desktop_Display_Mode_Settings.Default);
-               begin
-                  if not Saved.Auto then
-                     --  A refusal (a mode the monitor no longer lists) is
-                     --  fine: the reopen uses whatever the output has.
-                     actedPreference (Output) := Preferred;
-                     wantedModes (Output) := (True, Desktop_Display_Mode_Settings.Request_Of (Saved));
-                     modeChangePending := True;
-                     debugPrint ("desktop: output" & Output'Image & " saved mode " &
-                       Request_Text (wantedModes (Output).Mode) & LF);
-                  elsif (firstOutputPass and then D.Source = OD.Virtio_GPU) or else
-                    (OD.Native_GPU_Display (D.Source) and then not displayModeset)
-                  then
-                     --  At startup a virtio-gpu host preference is only
-                     --  recorded; it is followed when the host changes it.
-                     --  A native GPU output's best mode (advertised) waits
-                     --  for desktop.display.modeset.
-                     actedPreference (Output) := Preferred;
-                  elsif Preferred /= actedPreference (Output) and then Preferred /= Current then
-                     actedPreference (Output) := Preferred;
-                     wantedModes (Output) := (True, (OM.Best_Rate, Preferred));
-                     modeChangePending := True;
-                     debugPrint ("desktop: output" & Output'Image & " host mode" &
-                       " " & Dimensions (Preferred.Width, Preferred.Height) & LF);
-                  else
-                     actedPreference (Output) := Preferred;
-                  end if;
-               end;
+               if not Has_Passive_Sec then
+                  Has_Passive_Sec := True;
+                  Passive_Is_Mirrored := D.Connection = OD.Lit;
+                  Passive_Native := DSP.Output_Number (D.Native_Number);
+               end if;
+               if Conn_Count < DS.Max_Scene_Outputs then
+                  Conn_Count := Conn_Count + 1;
+                  Conn_Keys (Conn_Count) := keyForNative (DSP.Output_Number (D.Native_Number));
+               end if;
+            elsif (D.Source = OD.Virtio_GPU or else OD.Native_GPU_Display (D.Source))
+              and then D.Role /= OD.Detected_Only and then
+              D.Native_Number <= Natural (Output_Index'Last)
+            then
+               if D.Native_Number = 1 then
+                  Has_Sec_Active := True;
+               end if;
+               if Conn_Count < DS.Max_Scene_Outputs then
+                  Conn_Count := Conn_Count + 1;
+                  Conn_Keys (Conn_Count) := keyForNative (DSP.Output_Number (D.Native_Number));
+               end if;
+               if presentations (Output_Index (D.Native_Number)).Enabled then
+                  declare
+                     Output : constant Output_Index := Output_Index (D.Native_Number);
+                     Preferred : constant OM.Mode := (D.Advertised_Width, D.Advertised_Height);
+                     Current : constant OM.Mode := (D.Current_Width, D.Current_Height);
+                     Monitor : constant OM.Identity_Decoding :=
+                       (if firstOutputPass then monitorIdentity (Output) else (Valid => False));
+                     Saved : constant Desktop_Display_Mode_Settings.Preference :=
+                       (if Monitor.Valid then savedMode (Monitor.Value) else Desktop_Display_Mode_Settings.Default);
+                  begin
+                     if not Saved.Auto then
+                        actedPreference (Output) := Preferred;
+                        wantedModes (Output) := (True, Desktop_Display_Mode_Settings.Request_Of (Saved));
+                        modeChangePending := True;
+                        debugPrint ("desktop: output" & Output'Image & " saved mode " &
+                          Request_Text (wantedModes (Output).Mode) & LF);
+                     elsif (firstOutputPass and then D.Source = OD.Virtio_GPU) or else
+                       (OD.Native_GPU_Display (D.Source) and then not displayModeset)
+                     then
+                        actedPreference (Output) := Preferred;
+                     elsif Preferred /= actedPreference (Output) and then Preferred /= Current then
+                        actedPreference (Output) := Preferred;
+                        wantedModes (Output) := (True, (OM.Best_Rate, Preferred));
+                        modeChangePending := True;
+                        debugPrint ("desktop: output" & Output'Image & " host mode" &
+                          " " & Dimensions (Preferred.Width, Preferred.Height) & LF);
+                     else
+                        actedPreference (Output) := Preferred;
+                     end if;
+                  end;
+               end if;
             end if;
          end;
       end loop;
+      hasSecondaryMonitor := Has_Sec_Active or else Has_Passive_Sec;
+      mirrorActive := (not Has_Sec_Active) and then Passive_Is_Mirrored;
+      secondaryNativeNum :=
+        (if Has_Sec_Active then 1 elsif Has_Passive_Sec then Passive_Native else 0);
+      settingsView.Has_Secondary_Monitor := hasSecondaryMonitor;
+      settingsView.Applied_Mirror := mirrorActive;
+      settingsView.Pending_Mirror := mirrorActive;
+      settingsView.External_Powered_Off :=
+        Has_Passive_Sec and then not Passive_Is_Mirrored and then not Has_Sec_Active;
+      if not hasSecondaryMonitor then
+         settingsView.Monitor_Target := 1;
+      end if;
+
+      observedDisplay :=
+        (Key                   => DS.Make_Scene_Key (Conn_Keys, Conn_Count),
+         Busy                  => outputDrainRequested or else outputReopenPending,
+         Secondary_Connected   => hasSecondaryMonitor,
+         Secondary_Active      => Has_Sec_Active,
+         Secondary_Mirrored    => mirrorActive,
+         Secondary_Powered_Off => settingsView.External_Powered_Off,
+         Compositor_Has_Two    => presentations (1).Enabled,
+         Mode_Change_Pending   => modeChangePending);
+      displayDrift := True;
       firstOutputPass := False;
       catalogRefreshPending := True;
-      if modeChangePending then
-         releaseDisplayBuffer;
-      end if;
+      refreshSceneSummary;
    end handleOutputChange;
 
-   --  DISP-005/016: the primary output's monitor (display.svc catalog: EDID
-   --  size, best admitted mode; Identify: its name) and its modes with the
-   --  GPU's verdicts (List_Mode), sorted for Settings > Monitor, with the
-   --  choice saved for it.
+   procedure reconcileDisplayState is
+      package OD renames CuBit.Output_Discovery;
+      Action : DS.Reconcile_Action;
+   begin
+      if not displayDrift or else shutdownRequested then
+         return;
+      end if;
+      for Step in 1 .. 2 loop
+         observedDisplay.Busy := outputDrainRequested or else outputReopenPending;
+         observedDisplay.Compositor_Has_Two := presentations (1).Enabled;
+         observedDisplay.Mode_Change_Pending := modeChangePending;
+         Action := DS.Reconcile (desiredDisplay, observedDisplay);
+         case Action is
+            when DS.Wait_Until_Ready =>
+               return;
+            when DS.Load_Scene =>
+               declare
+                  Saved_S : DS.Scene;
+                  Found_S, From_Cfg : Boolean;
+               begin
+                  loadScene (observedDisplay.Key, Saved_S, Found_S, From_Cfg);
+                  desiredDisplay :=
+                    (Has_Scene => True,
+                     Key       => observedDisplay.Key,
+                     Topology  => (if Found_S then Saved_S.Topology else DS.Extend),
+                     Modified  => False);
+               end;
+            when DS.Switch_To_Mirror | DS.Switch_To_Extend =>
+               declare
+                  use type DS.Reconcile_Action;
+                  To_Mirror : constant Boolean := Action = DS.Switch_To_Mirror;
+                  Target    : constant DSP.Output_Number :=
+                    (if To_Mirror then 1 else secondaryNativeNum);
+                  W : constant DP.Wire_Message :=
+                    OM.Encode_Set_Power
+                      (OD.Display_Broker,
+                       (With_Mode => False,
+                        Action    => (if To_Mirror then OM.Power_Mirror else OM.Power_Extend)));
+                  Reply : Message;
+                  Dec   : OM.Power_Result_Decoding;
+               begin
+                  if Target /= 0 then
+                     Reply := callDisplay (W.Label, W.Words (0), W.Words (1), W.Words (2), W.Words (3),
+                                           Output => Target);
+                     Dec := OM.Decode_Power_Result (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire (Reply));
+                     if Dec.Valid and then Dec.Value.Status = DP.Success then
+                        outputChangeNoticed := True;
+                        debugPrint ("desktop: display reconcile switched to " &
+                          (if To_Mirror then "mirror" else "extend") &
+                          " for " & DS.Key_Text (desiredDisplay.Key) & LF);
+                     else
+                        desiredDisplay.Topology := (if To_Mirror then DS.Extend else DS.Mirror);
+                        desiredDisplay.Modified := False;
+                        displayDrift := False;
+                        debugPrint ("desktop: display reconcile topology switch refused" & LF);
+                     end if;
+                  else
+                     displayDrift := False;
+                  end if;
+               end;
+               return;
+            when DS.Reload_Outputs =>
+               if observedDisplay.Secondary_Active /= observedDisplay.Compositor_Has_Two then
+                  topologyReloadPending := True;
+                  debugPrint ("desktop: secondary output " &
+                    (if observedDisplay.Secondary_Active then "attached" else "detached") &
+                    " (reconcile); relayout pending" & LF);
+               end if;
+               releaseDisplayBuffer;
+               return;
+            when DS.Converged =>
+               desiredDisplay.Modified := False;
+               displayDrift := False;
+               return;
+         end case;
+      end loop;
+   end reconcileDisplayState;
+
+   function selectedMonitorOutput return DSP.Output_Number is
+   begin
+      if settingsView.Monitor_Target = 2 and then hasSecondaryMonitor and then secondaryNativeNum /= 0 then
+         return secondaryNativeNum;
+      end if;
+      return 0;
+   end selectedMonitorOutput;
+
+   --  DISP-005/016: the selected monitor (Display 1 or Display 2) from
+   --  display.svc's catalog (EDID size, best admitted mode, Identify name)
+   --  and its modes with the GPU's verdicts (List_Mode), sorted for
+   --  Settings > Displays > Resolution & Refresh, with the saved choice.
    function monitorInfo return Desktop_Settings.Monitor_Info is
       package OD renames CuBit.Output_Discovery;
       package S renames Desktop_Display_Mode_Settings;
-      use type OD.Output_Role, OD.Output_Source;
+      use type OD.Output_Role;
+      Target_Out : constant DSP.Output_Number := selectedMonitorOutput;
       Info : Desktop_Settings.Monitor_Info;
       Summary : OD.Summary_Decoding;
       Item : OD.Description_Decoding;
-      Monitor : constant OM.Identity_Decoding := monitorIdentity (primaryOutput);
+      Monitor : constant OM.Identity_Decoding :=
+        OM.Decode_Identity (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
+          (callDisplay (OM.Code (OD.Display_Broker, OM.Identify), Output => Target_Out)));
       Count : OM.Mode_Count := 0;
       function Img (Value : Natural) return String is
          T : constant String := Value'Image;
@@ -23126,7 +23677,7 @@ procedure main is
       function Listed (Index : OM.Mode_Index) return OM.Listing_Decoding is
         (OM.Decode_Listing (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
            (callDisplay (OM.Code (OD.Display_Broker, OM.List_Mode), Unsigned_64 (Index),
-                         Output => DSP.Output_Number (primaryOutput)))));
+                         Output => Target_Out))));
    begin
       Info.Summary := Desktop_Settings.Line_Of ("No monitor information (firmware output without EDID)");
       Summary := OD.Decode_Summary (OD.Display_Broker, CuBit.Desktop_Messages.To_Wire
@@ -23141,8 +23692,10 @@ procedure main is
                D : constant OD.Description := Item.Value.Item;
                use type OD.Connection_State;
             begin
-               --  DISP-009/010: a monitor attached where no pipe drives it.
-               if D.Role = OD.Detected_Only and then D.Connection = OD.Connected_Not_Lit and then
+               --  DISP-009/010: a monitor attached where no independent desktop
+               --  pipe drives it (either Connected_Not_Lit or hardware-mirrored).
+               if D.Role = OD.Detected_Only and then
+                 D.Connection in OD.Connected_Not_Lit | OD.Lit and then
                  Info.Attached_Used < Desktop_Settings.Attached_Lines
                then
                   declare
@@ -23166,28 +23719,41 @@ procedure main is
                      end;
                   end;
                end if;
-               if D.Native_Number = Natural (primaryOutput) and then D.Role /= OD.Detected_Only then
-                  if D.Width_MM /= 0 and then D.Height_MM /= 0 then
-                     declare
-                        Diagonal_MM : constant Natural := Root (D.Width_MM * D.Width_MM + D.Height_MM * D.Height_MM);
-                        Diagonal_Tenths : constant Natural := (Diagonal_MM * 100 + 127) / 254;
-                        DPI : constant Natural :=
-                          (Natural (D.Current_Width) * 254 + D.Width_MM * 5) / (D.Width_MM * 10);
-                     begin
-                        Info.Summary := Desktop_Settings.Line_Of
-                          (Name & Img (D.Width_MM) & " x " & Img (D.Height_MM) & " mm (" &
-                           Img (Diagonal_Tenths / 10) & "." & Img (Diagonal_Tenths mod 10) & " in), " &
-                           Img (DPI) & " dpi at " & Img (D.Current_Width) & " x " & Img (D.Current_Height));
-                     end;
-                  else
-                     Info.Summary := Desktop_Settings.Line_Of (Name & "size not stated by its EDID");
-                  end if;
-                  Info.Detail := Desktop_Settings.Line_Of
-                    ("Best mode " & Img (D.Advertised_Width) & " x " & Img (D.Advertised_Height) &
-                     (if OD.Native_GPU_Display (D.Source)
-                      then (if displayModeset then "; Auto applies it at startup (desktop.display.modeset on)"
-                            else "; Auto keeps the firmware mode at startup (desktop.display.modeset off)")
-                      else ""));
+               if D.Native_Number = Natural (Target_Out) and then
+                 (if Target_Out = 0 then D.Role /= OD.Detected_Only else True)
+               then
+                  declare
+                     Cur_W : constant Natural :=
+                       (if D.Role = OD.Detected_Only then D.Advertised_Width else D.Current_Width);
+                     Cur_H : constant Natural :=
+                       (if D.Role = OD.Detected_Only then D.Advertised_Height else D.Current_Height);
+                  begin
+                     if D.Width_MM /= 0 and then D.Height_MM /= 0 then
+                        declare
+                           Diagonal_MM : constant Natural := Root (D.Width_MM * D.Width_MM + D.Height_MM * D.Height_MM);
+                           Diagonal_Tenths : constant Natural := (Diagonal_MM * 100 + 127) / 254;
+                           DPI : constant Natural :=
+                             (Cur_W * 254 + D.Width_MM * 5) / (D.Width_MM * 10);
+                        begin
+                           Info.Summary := Desktop_Settings.Line_Of
+                             (Name & Img (D.Width_MM) & " x " & Img (D.Height_MM) & " mm (" &
+                              Img (Diagonal_Tenths / 10) & "." & Img (Diagonal_Tenths mod 10) & " in), " &
+                              Img (DPI) & " dpi at " & Img (Cur_W) & " x " & Img (Cur_H));
+                        end;
+                     else
+                        Info.Summary := Desktop_Settings.Line_Of (Name & "size not stated by its EDID");
+                     end if;
+                     Info.Detail := Desktop_Settings.Line_Of
+                       ("Best mode " & Img (D.Advertised_Width) & " x " & Img (D.Advertised_Height) &
+                        (if Target_Out /= 0
+                         then (if mirrorActive then "; currently hardware-mirrored"
+                               elsif settingsView.External_Powered_Off then "; currently powered off"
+                               else "; external extended display")
+                         elsif OD.Native_GPU_Display (D.Source)
+                         then (if displayModeset then "; Auto applies it at startup (desktop.display.modeset on)"
+                               else "; Auto keeps the firmware mode at startup (desktop.display.modeset off)")
+                         else ""));
+                  end;
                end if;
             end;
          end loop;
@@ -23330,6 +23896,7 @@ procedure main is
    end switchMode;
 
    procedure applyMonitorChoice is
+      Target_Out : constant DSP.Output_Number := selectedMonitorOutput;
       Info : Desktop_Settings.Monitor_Info renames settingsView.Monitor_View;
       Choice : constant Desktop_Settings.Mode_Row := settingsView.Mode_Choice;
       Auto : constant Boolean := Choice = Desktop_Settings.Auto_Row;
@@ -23337,15 +23904,63 @@ procedure main is
       Running : constant Desktop_Settings.Mode_Row := currentRow (Info);
       Previous : constant OM.Mode_Request :=
         (if Running /= Desktop_Settings.Auto_Row then OM.Request_For (Info.Modes (Running))
-         else (OM.Best_Rate, (CuBit.Output_Discovery.Extent (presentations (primaryOutput).Geometry.Width),
-                              CuBit.Output_Discovery.Extent (presentations (primaryOutput).Geometry.Height))));
+         else (OM.Best_Rate, (CuBit.Output_Discovery.Extent (presentations (0).Geometry.Width),
+                              CuBit.Output_Discovery.Extent (presentations (0).Geometry.Height))));
    begin
       if modeSwitch.Kind /= No_Switch or else modeTrial.Current = Desktop_Mode_Trial.Asking or else
         Info.Modes = null or else Target = Desktop_Settings.Auto_Row or else Target > Info.Modes'Last
       then
          return;
       end if;
-      modeSwitch := (Trial_Switch, primaryOutput, Previous, OM.Request_For (Info.Modes (Target)), Auto, False);
+      --  External secondary display: retrain link directly to the chosen mode
+      --  via OM.Set_Power and persist per-monitor preference in Config.
+      if Target_Out /= 0 then
+         declare
+            package S renames Desktop_Display_Mode_Settings;
+            use all type CuBit.Settings.Change_Outcome;
+            Req : constant OM.Mode_Request := OM.Request_For (Info.Modes (Target));
+            W : constant DP.Wire_Message :=
+              OM.Encode_Set_Power (CuBit.Output_Discovery.Display_Broker,
+                                   (With_Mode => True, Action => OM.Power_Retrain, Target => Req));
+            Reply : constant Message :=
+              callDisplay (W.Label, W.Words (0), W.Words (1), W.Words (2), W.Words (3),
+                           Output => Target_Out);
+            Dec : constant OM.Power_Result_Decoding :=
+              OM.Decode_Power_Result (CuBit.Output_Discovery.Display_Broker,
+                                      CuBit.Desktop_Messages.To_Wire (Reply));
+            Mon : constant OM.Identity_Decoding :=
+              OM.Decode_Identity (CuBit.Output_Discovery.Display_Broker, CuBit.Desktop_Messages.To_Wire
+                (callDisplay (OM.Code (CuBit.Output_Discovery.Display_Broker, OM.Identify),
+                              Output => Target_Out)));
+            Status : CuBit.Settings.Change_Outcome;
+         begin
+            if Dec.Valid and then Dec.Value.Status = DP.Success then
+               settingsView.External_Powered_Off := False;
+               settingsView.Monitor_Status := Desktop_Settings.Mode_Kept;
+               if Mon.Valid and then (Auto or else Req.Rate = OM.Exact_Rate) then
+                  declare
+                     Pref : constant S.Preference :=
+                       (if Auto then S.Default
+                        else (Auto => False, Size => Req.Size, Refresh => Req.Refresh));
+                  begin
+                     Startup.Settings.Desktop_Display_Mode.Write (S.Member_For (Mon.Value), Pref, Status);
+                     if Status /= Done then
+                        settingsView.Monitor_Status := Desktop_Settings.Mode_Saved_Session_Only;
+                     end if;
+                  end;
+               end if;
+               outputChangeNoticed := True;
+               Desktop_Settings.Set_Monitor (settingsView, monitorInfo);
+               debugPrint ("desktop: external display mode switched to " & Request_Text (Req) & LF);
+            else
+               settingsView.Monitor_Status := Desktop_Settings.Mode_Refused;
+               debugPrint ("desktop: external display mode refused " & Request_Text (Req) & LF);
+            end if;
+            damageSettings;
+         end;
+         return;
+      end if;
+      modeSwitch := (Trial_Switch, 0, Previous, OM.Request_For (Info.Modes (Target)), Auto, False);
       if Target = Running then
          --  Already there: nothing to try, only the choice to keep.
          storeModeChoice (Auto, modeSwitch.Trial);
@@ -23358,7 +23973,7 @@ procedure main is
         (if Auto then " (Auto)" else "") & " from " & Request_Text (Previous) & LF);
       settingsView.Monitor_Status := Desktop_Settings.Mode_Switching;
       damageSettings;
-      switchMode (primaryOutput, modeSwitch.Trial);
+      switchMode (0, modeSwitch.Trial);
    end applyMonitorChoice;
 
    --  Go back to the mode before the trial (Revert, or no answer in time).
@@ -23888,7 +24503,9 @@ begin
             or else Desktop_Config_Sync.Has_Ready));
    begin
 
-   while running or else not shutdownRequested or else outputDrainRequested or else sourceRetirementPending loop
+   while running or else not shutdownRequested
+     or else (not shutdownDrainTimedOut and then (outputDrainRequested or else sourceRetirementPending))
+   loop
       declare
          eventMsg   : Message;
          eventPublisher : Process_ID := No_Process;
@@ -24289,6 +24906,7 @@ begin
          then
             handleOutputChange;
          end if;
+         reconcileDisplayState;
          armOutputWatch;
          if Desktop_Launch_Refresh.Can_Take (launchMenuOpen) then
             declare
@@ -24395,6 +25013,7 @@ begin
          end if;
          if not running and then not shutdownRequested then
             shutdownRequested := True;
+            shutdownDeadlineMs := nowMs + 2_000;
             outputReopenPending := False;
             for S of store.Surfaces loop
                if S.used then releaseSurfaceBuffer (S); end if;
@@ -24402,6 +25021,13 @@ begin
             releaseDisplayBuffer;
          end if;
          pumpOutputRetirements;
+         if shutdownRequested and then (outputDrainRequested or else sourceRetirementPending)
+           and then shutdownDeadlineMs /= 0 and then nowMs >= shutdownDeadlineMs
+         then
+            Desktop_Logs.Write ("desktop: shutdown drain deadline reached; exiting cleanly" & LF);
+            shutdownDrainTimedOut := True;
+            outputDrainRequested := False;
+         end if;
          if outputReopenPending and then not outputDrainRequested and then not shutdownRequested then
             declare Ready : Boolean;
             begin
@@ -24760,7 +25386,7 @@ begin
    end loop;
    end;
 
-   if fbBpp = 32 then
+   if fbBpp = 32 and then not shutdownDrainTimedOut then
       declare
          cleared : constant Message :=
             callDisplay (OP_DISPLAY_CLEAR, Unsigned_64 (C_BG), 0, 0, 0);

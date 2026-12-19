@@ -19,7 +19,9 @@ with Radeon_GPU_IP_Discovery;
 with Radeon_GPU_DCN315_Regs;
 with Radeon_GPU_DCN315_DDC;
 with Radeon_GPU_DCN315_DMCUB;
+with Radeon_GPU_DCN315_DSC_HDR;
 with Radeon_GPU_DCN315_Modeset;
+with Radeon_GPU_Family;
 with Radeon_GPU_Flip_Queue;
 with Radeon_GPU_PSP_SMU;
 with Radeon_GPU_GPUVM;
@@ -37,9 +39,11 @@ procedure Radeon_GPU_Tests is
    package IPD  renames Radeon_GPU_IP_Discovery;
    package Regs renames Radeon_GPU_DCN315_Regs;
    package DDC  renames Radeon_GPU_DCN315_DDC;
-   package DMC  renames Radeon_GPU_DCN315_DMCUB;
-   package MS   renames Radeon_GPU_DCN315_Modeset;
-   package FQ   renames Radeon_GPU_Flip_Queue;
+   package DMC     renames Radeon_GPU_DCN315_DMCUB;
+   package DSC_HDR renames Radeon_GPU_DCN315_DSC_HDR;
+   package MS      renames Radeon_GPU_DCN315_Modeset;
+   package Fam     renames Radeon_GPU_Family;
+   package FQ      renames Radeon_GPU_Flip_Queue;
    package PSP  renames Radeon_GPU_PSP_SMU;
    package VM   renames Radeon_GPU_GPUVM;
    package PM4  renames Radeon_GPU_PM4_Ring;
@@ -323,13 +327,20 @@ procedure Radeon_GPU_Tests is
    end Test_Flip_Queue;
 
    procedure Test_DDC_And_HPD is
-      P0    : constant DDC.EDID_Chunk_Plan := DDC.Plan_EDID_Read (0, 16);
-      P1    : constant DDC.EDID_Chunk_Plan := DDC.Plan_EDID_Read (256, 16);
-      SCDC  : constant DDC.EDID_Chunk_Plan := DDC.Plan_SCDC_Write (MS.SCDC_TMDS_Config_Reg, 16#03#);
-      IV    : Regs.IH_IV_Entry;
-      Match : DDC.HPD_IRQ_Match;
-      H_St  : DDC.HPD_Pin_State;
-      Filt  : DDC.HPD_Filter_Result;
+      use type DDC.HPD_Settled_Action, DDC.Output_Link_Phase;
+      P0        : constant DDC.EDID_Chunk_Plan := DDC.Plan_EDID_Read (0, 16);
+      P1        : constant DDC.EDID_Chunk_Plan := DDC.Plan_EDID_Read (256, 16);
+      SCDC      : constant DDC.EDID_Chunk_Plan := DDC.Plan_SCDC_Write (MS.SCDC_TMDS_Config_Reg, 16#03#);
+      IV        : Regs.IH_IV_Entry;
+      Match     : DDC.HPD_IRQ_Match;
+      H_St      : DDC.HPD_Pin_State;
+      Filt      : DDC.HPD_Filter_Result;
+      Unmask    : Boolean;
+      Rearm     : Boolean;
+      Action    : DDC.HPD_Settled_Action;
+      Rec       : DDC.Link_Recovery_State;
+      Exhausted : Boolean;
+      Retrain   : Boolean;
    begin
       Check (DDC.Compute_Prescale = 480, "48 MHz / 100 kHz prescale = 480");
       Check (DDC.Compute_Prescale (48_000, 400) = 120, "48 MHz / 400 kHz prescale = 120");
@@ -346,22 +357,158 @@ procedure Radeon_GPU_Tests is
       Check (DDC.Decode_SW_Status (16#0000_0104#) = DDC.NACK, "I2C SW_DONE NACK");
       Check (DDC.Decode_SW_Status (16#0000_0000#) = DDC.Busy, "I2C busy");
 
-      --  HPD IH IV decoding (DCN client 0x04, SRCID 9, CTXID 0 = HPD0, CTXID 6 = HPD0 RX).
-      IV := Regs.Decode_IH_IV ([16#0000_0904#, 0, 0, 0, 0, 0, 0, 0]);
+      --  HPD IH IV decoding (DCN client 0x04, SRCID 0x42 = DC_HPD1_INT,
+      --  CTXID 0..4 = HPD0..4, CTXID 6..10 = HPD0..4 RX).
+      IV := Regs.Decode_IH_IV ([16#0000_4204#, 0, 0, 0, 0, 0, 0, 0]);
       Match := DDC.Decode_HPD_IRQ (IV);
       Check (Match.Matched and then Match.Pin = 0 and then not Match.Is_RX, "HPD0 IRQ decoded");
-      IV := Regs.Decode_IH_IV ([16#0000_0904#, 0, 0, 0, 7, 0, 0, 0]);
+      IV := Regs.Decode_IH_IV ([16#0000_4204#, 0, 0, 0, 7, 0, 0, 0]);
       Match := DDC.Decode_HPD_IRQ (IV);
       Check (Match.Matched and then Match.Pin = 1 and then Match.Is_RX, "HPD1 RX IRQ decoded");
+      IV := Regs.Decode_IH_IV ([16#0000_0904#, 0, 0, 0, 0, 0, 0, 0]);
+      Match := DDC.Decode_HPD_IRQ (IV);
+      Check (not Match.Matched, "Non-HPD SRCID 0x09 rejected");
 
-      --  HPD storm detection triggers after > 10 events inside 1000 ms window.
-      DDC.Note_HPD_Event (H_St, Now_Connected => True, Now_Ms => 1_000, Result => Filt);
-      Check (Filt.Changed and then not Filt.Storm_Mask and then H_St.Connected, "HPD connect edge");
+      --  Clean disconnect debounce (100 ms settle) and reconnect debounce (250 ms settle).
+      DDC.Init_HPD_Pin (H_St, Initial_Connected => True);
+      DDC.Note_HPD_Event (H_St, Now_Connected => False, Now_Ms => 1_000, Result => Filt);
+      Check (Filt.Changed and then not Filt.Storm_Mask and then H_St.Pending_Settle
+             and then H_St.Connected and then not H_St.Raw_Connected,
+             "HPD disconnect edge armed settle");
+      DDC.Poll_HPD_Pin (H_St, Now_Connected => False, Now_Ms => 1_050,
+                        Unmask_IRQ => Unmask, Rearm_IRQ => Rearm, Action => Action);
+      Check (Action = DDC.HPD_None and then H_St.Connected, "Disconnect waits for 100 ms settle");
+      DDC.Poll_HPD_Pin (H_St, Now_Connected => False, Now_Ms => 1_100,
+                        Unmask_IRQ => Unmask, Rearm_IRQ => Rearm, Action => Action);
+      Check (Action = DDC.HPD_Disconnected and then not H_St.Connected and then not H_St.Pending_Settle,
+             "Disconnect fires after 100 ms settle");
+
+      --  Reconnect with cable bounce resets settle window and emits single HPD_Connected.
+      DDC.Note_HPD_Event (H_St, Now_Connected => True, Now_Ms => 2_000, Result => Filt);
+      DDC.Note_HPD_Event (H_St, Now_Connected => False, Now_Ms => 2_030, Result => Filt);
+      DDC.Note_HPD_Event (H_St, Now_Connected => True, Now_Ms => 2_060, Result => Filt);
+      DDC.Poll_HPD_Pin (H_St, Now_Connected => True, Now_Ms => 2_250,
+                        Unmask_IRQ => Unmask, Rearm_IRQ => Rearm, Action => Action);
+      Check (Action = DDC.HPD_None and then not H_St.Connected, "Connect bounce resets 250 ms settle");
+      DDC.Poll_HPD_Pin (H_St, Now_Connected => True, Now_Ms => 2_310,
+                        Unmask_IRQ => Unmask, Rearm_IRQ => Rearm, Action => Action);
+      Check (Action = DDC.HPD_Connected and then H_St.Connected, "Reconnect fires cleanly after settle");
+
+      --  Short sink-initiated HPD low pulse (connected -> low -> high before settle)
+      --  must still emit HPD_Reconnected_Pulse so link training re-runs.
+      DDC.Note_HPD_Event (H_St, Now_Connected => False, Now_Ms => 3_000, Result => Filt);
+      DDC.Note_HPD_Event (H_St, Now_Connected => True, Now_Ms => 3_080, Result => Filt);
+      DDC.Poll_HPD_Pin (H_St, Now_Connected => True, Now_Ms => 3_330,
+                        Unmask_IRQ => Unmask, Rearm_IRQ => Rearm, Action => Action);
+      Check (Action = DDC.HPD_Reconnected_Pulse and then H_St.Connected,
+             "Short HPD low pulse triggers reconnect light-up");
+
+      --  Missed IRQ edge caught by periodic MMIO poll.
+      DDC.Poll_HPD_Pin (H_St, Now_Connected => False, Now_Ms => 4_000,
+                        Unmask_IRQ => Unmask, Rearm_IRQ => Rearm, Action => Action);
+      Check (Rearm and then Action = DDC.HPD_None and then H_St.Pending_Settle,
+             "Poll catches missed disconnect edge and rearms IRQ");
+      DDC.Poll_HPD_Pin (H_St, Now_Connected => False, Now_Ms => 4_100,
+                        Unmask_IRQ => Unmask, Rearm_IRQ => Rearm, Action => Action);
+      Check (Action = DDC.HPD_Disconnected and then not H_St.Connected,
+             "Polled disconnect settles cleanly");
+
+      --  HPD storm detection triggers after > 10 events inside 1000 ms window
+      --  and auto-unmasks after Storm_Reenable_Ms.
+      DDC.Init_HPD_Pin (H_St, Initial_Connected => False);
       for I in 1 .. 11 loop
-         DDC.Note_HPD_Event (H_St, Now_Connected => (I mod 2 = 0),
-                             Now_Ms => 1_000 + Unsigned_64 (I) * 10, Result => Filt);
+         DDC.Note_HPD_Event (H_St, Now_Connected => (I mod 2 = 1),
+                             Now_Ms => 10_000 + Unsigned_64 (I) * 10, Result => Filt);
       end loop;
       Check (Filt.Storm_Mask and then H_St.Masked, "HPD storm filter masks flapping pin");
+      DDC.Poll_HPD_Pin (H_St, Now_Connected => True, Now_Ms => 10_110 + DDC.Storm_Reenable_Ms,
+                        Unmask_IRQ => Unmask, Rearm_IRQ => Rearm, Action => Action);
+      Check (Unmask and then Rearm and then not H_St.Masked,
+             "HPD storm cooldown unmasks pin and rearms IRQ");
+
+      --  Primary output link recovery state machine: disconnect -> retries -> light-up.
+      DDC.Note_Link_Disconnect (Rec);
+      Check (Rec.Phase = DDC.Link_Disconnected and then Rec.Disconnect_Count = 1,
+             "Link recovery records disconnect");
+      DDC.Schedule_Lightup (Rec, Now_Ms => 5_000);
+      Check (DDC.Lightup_Attempt_Due (Rec, 5_000), "Light-up immediately due after schedule");
+      DDC.Record_Lightup_Result (Rec, Succeeded => False, Now_Ms => 5_000, Exhausted => Exhausted);
+      Check (not Exhausted and then Rec.Phase = DDC.Link_Awaiting_Lightup
+             and then not DDC.Lightup_Attempt_Due (Rec, 5_400)
+             and then DDC.Lightup_Attempt_Due (Rec, 5_500),
+             "Transient light-up failure backs off 500 ms");
+      DDC.Record_Lightup_Result (Rec, Succeeded => True, Now_Ms => 5_500, Exhausted => Exhausted);
+      Check (not Exhausted and then Rec.Phase = DDC.Link_Lit and then Rec.Lightup_Successes = 1,
+             "Light-up success returns to Link_Lit");
+
+      --  SCDC idle link-health watchdog triggers retrain on 2 consecutive failures.
+      Check (MS.SCDC_Link_Is_Healthy (MS.HDMI_FRL, 4, False, True, 16#1E#, 16#00#),
+             "FRL4 4-lane locked SCDC is healthy");
+      Check (not MS.SCDC_Link_Is_Healthy (MS.HDMI_FRL, 4, False, True, 16#16#, 16#00#),
+             "FRL4 lane-lock loss detected");
+      Check (not MS.SCDC_Link_Is_Healthy (MS.HDMI_FRL, 4, False, True, 16#1E#, 16#20#),
+             "FRL4 FLT_UPDATE request detected");
+      Check (not MS.SCDC_Link_Is_Healthy (MS.HDMI_TMDS, 0, True, True, 16#01#, 16#00#),
+             "HDMI 2.0b TMDS channel-lock loss detected");
+      Check (MS.SCDC_Link_Is_Healthy (MS.HDMI_TMDS, 0, False, True, 16#00#, 16#00#),
+             "HDMI 1.4 TMDS does not require SCDC lock flags");
+
+      DDC.Note_SCDC_Link_Health (Rec, Link_Healthy => False, Now_Ms => 20_000, Trigger_Retrain => Retrain);
+      Check (not Retrain and then Rec.Phase = DDC.Link_Lit, "Single SCDC glitch does not retrain");
+      DDC.Note_SCDC_Link_Health (Rec, Link_Healthy => False, Now_Ms => 25_000, Trigger_Retrain => Retrain);
+      Check (Retrain and then Rec.Phase = DDC.Link_Awaiting_Lightup
+             and then DDC.Lightup_Attempt_Due (Rec, 25_000),
+             "Two consecutive SCDC failures schedule link retrain");
+
+      --  Exhausting Max_Lightup_Retries moves to Link_Failed cleanly without looping forever.
+      for Retry in 0 .. DDC.Max_Lightup_Retries loop
+         DDC.Record_Lightup_Result (Rec, Succeeded => False,
+                                    Now_Ms => 30_000 + Unsigned_64 (Retry) * 500,
+                                    Exhausted => Exhausted);
+      end loop;
+      Check (Exhausted and then Rec.Phase = DDC.Link_Failed,
+             "Light-up retry budget bounds failure cleanly");
+
+      --  Intentional DPMS standby suppresses spurious HPD/SCDC wakeups until Exit_DPMS_Off.
+      DDC.Enter_DPMS_Off (Rec);
+      Check (Rec.DPMS_Blanked and then Rec.Phase = DDC.Link_DPMS_Off
+             and then Rec.DPMS_Cycle_Count = 1
+             and then not DDC.Lightup_Attempt_Due (Rec, 40_000),
+             "Enter_DPMS_Off enters Link_DPMS_Off cleanly");
+      DDC.Note_Link_Disconnect (Rec);
+      Check (Rec.DPMS_Blanked and then Rec.Phase = DDC.Link_DPMS_Off,
+             "HPD disconnect during DPMS_Off preserves blanked state");
+      DDC.Schedule_Lightup (Rec, Now_Ms => 41_000);
+      Check (Rec.DPMS_Blanked and then Rec.Phase = DDC.Link_DPMS_Off
+             and then not DDC.Lightup_Attempt_Due (Rec, 41_000),
+             "HPD bounce during DPMS_Off cannot wake display");
+      DDC.Note_SCDC_Link_Health (Rec, Link_Healthy => False, Now_Ms => 42_000, Trigger_Retrain => Retrain);
+      DDC.Note_SCDC_Link_Health (Rec, Link_Healthy => False, Now_Ms => 43_000, Trigger_Retrain => Retrain);
+      Check (not Retrain and then Rec.DPMS_Blanked and then Rec.Phase = DDC.Link_DPMS_Off,
+             "Idle SCDC poll during DPMS_Off never triggers retrain");
+
+      --  Wake while KVM switched away (HPD low): clears DPMS_Blanked so later HPD connect lights up.
+      DDC.Exit_DPMS_Off (Rec, Connected => False, Now_Ms => 45_000);
+      Check (not Rec.DPMS_Blanked and then Rec.Phase = DDC.Link_Disconnected
+             and then not DDC.Lightup_Attempt_Due (Rec, 45_000),
+             "Exit_DPMS_Off while disconnected moves to Link_Disconnected");
+      DDC.Schedule_Lightup (Rec, Now_Ms => 46_000);
+      Check (Rec.Phase = DDC.Link_Awaiting_Lightup and then DDC.Lightup_Attempt_Due (Rec, 46_000),
+             "Subsequent KVM HPD connect lights up immediately after Exit_DPMS_Off");
+
+      --  Wake while connected: arms immediate light-up and retries cleanly if KVM wakes slowly.
+      DDC.Enter_DPMS_Off (Rec);
+      DDC.Exit_DPMS_Off (Rec, Connected => True, Now_Ms => 50_000);
+      Check (not Rec.DPMS_Blanked and then Rec.Phase = DDC.Link_Awaiting_Lightup
+             and then DDC.Lightup_Attempt_Due (Rec, 50_000),
+             "Exit_DPMS_Off while connected arms immediate light-up");
+      DDC.Record_Lightup_Result (Rec, Succeeded => False, Now_Ms => 50_000, Exhausted => Exhausted);
+      Check (not Exhausted and then Rec.Phase = DDC.Link_Awaiting_Lightup
+             and then DDC.Lightup_Attempt_Due (Rec, 50_500),
+             "Slow KVM wake backs off 500 ms and retries");
+      DDC.Record_Lightup_Result (Rec, Succeeded => True, Now_Ms => 50_500, Exhausted => Exhausted);
+      Check (not Exhausted and then Rec.Phase = DDC.Link_Lit and then not Rec.DPMS_Blanked,
+             "KVM wake retry succeeds back into Link_Lit");
    end Test_DDC_And_HPD;
 
    procedure Test_HDMI21_Modeset_And_Rollback is
@@ -744,6 +891,61 @@ procedure Radeon_GPU_Tests is
       PM4.Check_Watchdog (Ring, Now_Us => 4_000_000, Tripped => Tripped);
       Check (Tripped and then Ring.Faulted and then Ring.Watchdog_Trips = 1,
              "hung GPU job trips 2s watchdog cleanly");
+
+      declare
+         use type PM4.Recovery_Action;
+         Rec : PM4.Hang_Recovery_State;
+         Act : PM4.Recovery_Action;
+      begin
+         PM4.Init_Hang_Recovery (Rec, PM4.Engine_GFX);
+         Check (not Rec.Degraded and then Rec.Window_Resets = 0,
+                "hang recovery starts clean with zero window resets");
+
+         --  3 hangs within 60 s window are permitted to soft-reset.
+         PM4.Note_Engine_Hang (Rec, Now_Ms => 10_000, Action => Act);
+         Check (Act = PM4.Recovery_Soft_Reset_Engine and then Rec.Window_Resets = 1,
+                "first hang permits bounded soft-reset");
+         PM4.Reset_Ring_After_Hang (Ring, Preserved_Fence => Fence);
+         Check (Ring.Initialized and then not Ring.Faulted
+                and then Ring.WPTR_Dwords = 0 and then Ring.RPTR_Dwords = 0
+                and then Ring.Submitted_Fence = Fence and then Ring.Completed_Fence = Fence,
+                "ring reset preserves monotonic fence and clears fault");
+         PM4.Record_Reset_Outcome (Rec, Succeeded => True);
+         Check (not Rec.Degraded and then Rec.Reset_Successes = 1,
+                "successful reset keeps engine online");
+
+         PM4.Note_Engine_Hang (Rec, Now_Ms => 20_000, Action => Act);
+         Check (Act = PM4.Recovery_Soft_Reset_Engine and then Rec.Window_Resets = 2,
+                "second hang within 60 s permits soft-reset");
+         PM4.Record_Reset_Outcome (Rec, Succeeded => True);
+
+         PM4.Note_Engine_Hang (Rec, Now_Ms => 30_000, Action => Act);
+         Check (Act = PM4.Recovery_Soft_Reset_Engine and then Rec.Window_Resets = 3,
+                "third hang within 60 s permits soft-reset");
+         PM4.Record_Reset_Outcome (Rec, Succeeded => True);
+
+         --  Fourth hang inside the same 60 s window must degrade cleanly.
+         PM4.Note_Engine_Hang (Rec, Now_Ms => 40_000, Action => Act);
+         Check (Act = PM4.Recovery_Degrade_Engine and then Rec.Degraded,
+                "fourth hang inside 60 s window degrades engine instead of reset loop");
+
+         --  After resetting recovery state, a fresh 60 s window resets budget.
+         PM4.Init_Hang_Recovery (Rec, PM4.Engine_SDMA0);
+         PM4.Note_Engine_Hang (Rec, Now_Ms => 1_000, Action => Act);
+         PM4.Record_Reset_Outcome (Rec, Succeeded => True);
+         PM4.Note_Engine_Hang (Rec, Now_Ms => 2_000, Action => Act);
+         PM4.Record_Reset_Outcome (Rec, Succeeded => True);
+         PM4.Note_Engine_Hang (Rec, Now_Ms => 3_000, Action => Act);
+         PM4.Record_Reset_Outcome (Rec, Succeeded => True);
+         PM4.Note_Engine_Hang (Rec, Now_Ms => 70_000, Action => Act);
+         Check (Act = PM4.Recovery_Soft_Reset_Engine and then Rec.Window_Resets = 1,
+                "expired 60 s window refreshes soft-reset budget");
+
+         --  Failed hardware reset degrades immediately.
+         PM4.Record_Reset_Outcome (Rec, Succeeded => False);
+         Check (Rec.Degraded and then Rec.Reset_Failures = 1,
+                "failed hardware soft-reset marks engine degraded");
+      end;
    end Test_PM4_And_SDMA_Rings;
 
    procedure Test_Render_Service_And_FRL is
@@ -816,6 +1018,88 @@ procedure Radeon_GPU_Tests is
       Check (Batch_BO = BO_Slot_Idx and then Batch_Off = 4_096, "Lookup_Bound_Batch resolves GPU VA");
       RS.Retire_Map (Svc, Tag, Map_Tok, Status);
       Check (Status = RS.Status_OK, "Retire_Map retires token");
+
+      --  Cross-session zero-copy Vulkan client surface sharing (0x0A34..0x0A36):
+      declare
+         Tag2       : Unsigned_64;
+         Exp_Slot   : Natural;
+         Exp_ID     : Unsigned_32;
+         Imp_BO     : Natural;
+         Imp_Exp    : Natural;
+         Imp_Handle : Unsigned_32;
+         Imp_Bytes  : Unsigned_64;
+         Close_Slot : Natural;
+         Reclaim    : RS.Reclaim_Info;
+         Bad_Map    : Natural;
+         Bad_Tok    : Unsigned_32;
+      begin
+         --  Open a second authorized session (compositor) alongside the client.
+         RS.Handle_Control (Svc, [1, 16#0001_0000_0000_0099#, 0, RS.Ctrl_Reserve], Resp);
+         Tag2 := Resp (2);
+         RS.Handle_Control (Svc, [1, 16#0001_0000_0000_0099#, Tag2, RS.Ctrl_Activate], Resp);
+         Check (Resp (0) = RS.Status_OK, "second session (compositor) activated");
+
+         --  Client exports its 64 KiB BO with a 128-bit capability token.
+         RS.Export_Surface
+           (S            => Svc,
+            Session_Tag  => Tag,
+            BO_Handle    => Handle,
+            Width        => 1_280,
+            Height       => 720,
+            Pitch_Bytes  => 5_120,
+            Format_Code  => 44, -- VK_FORMAT_B8G8R8A8_UNORM
+            Tiling       => RS.Surface_Tiling_64KB_R_X,
+            Signal_Fence => 7,
+            Token_Lo     => 16#DEAD_BEEF_1122_3344#,
+            Token_Hi     => 16#CAFE_BABE_5566_7788#,
+            Sysmem_Start => 32,
+            Sysmem_Pages => 16,
+            Exp_Slot     => Exp_Slot,
+            Export_ID    => Exp_ID,
+            Status       => Status);
+         Check (Status = RS.Status_OK and then Exp_Slot in RS.Export_Slot and then Exp_ID = 1,
+                "Export_Surface creates authenticated cross-session export");
+
+         --  Forged 128-bit token MUST be denied.
+         RS.Import_Surface
+           (Svc, Tag2, Exp_ID, 16#DEAD_BEEF_1122_3345#, 16#CAFE_BABE_5566_7788#,
+            Imp_BO, Imp_Exp, Imp_Handle, Imp_Bytes, Status);
+         Check (Status = RS.Status_Denied and then Imp_Handle = 0,
+                "Import_Surface denies single-bit forged token");
+
+         --  Authentic token creates a read-only aliased BO in compositor session.
+         RS.Import_Surface
+           (Svc, Tag2, Exp_ID, 16#DEAD_BEEF_1122_3344#, 16#CAFE_BABE_5566_7788#,
+            Imp_BO, Imp_Exp, Imp_Handle, Imp_Bytes, Status);
+         Check (Status = RS.Status_OK and then Imp_BO in RS.BO_Slot
+                and then Imp_Exp = Exp_Slot and then Imp_Bytes = 65_536
+                and then Svc.Exports (Exp_Slot).Active_Imports = 1,
+                "Import_Surface creates aliased BO referencing exporter backing");
+
+         --  Writable CPU map on an imported alias BO must be denied.
+         RS.Register_Map (Svc, Tag2, Imp_Handle, 0, 65_536, True, Bad_Map, Bad_Tok, Status);
+         Check (Status = RS.Status_Denied and then Bad_Tok = 0,
+                "Register_Map denies writable map on imported client surface");
+
+         --  Closing exporter BO while compositor still holds alias defers backing free!
+         RS.Close_BO_Refcounted (Svc, Tag, Handle, Close_Slot, Reclaim, Status);
+         Check (Status = RS.Status_OK and then not Reclaim.Free_Backing
+                and then Svc.Exports (Exp_Slot).In_Use
+                and then not Svc.Exports (Exp_Slot).Exporter_Alive,
+                "Close_BO_Refcounted pins shared backing while importer is live");
+
+         --  Closing the last importer BO now triggers deferred backing reclamation!
+         RS.Close_BO_Refcounted (Svc, Tag2, Imp_Handle, Close_Slot, Reclaim, Status);
+         Check (Status = RS.Status_OK and then Reclaim.Free_Backing
+                and then Reclaim.Free_Sysmem_Start = 32
+                and then Reclaim.Free_Sysmem_Pages = 16
+                and then not Svc.Exports (Exp_Slot).In_Use,
+                "Last importer close reclaims deferred shared surface backing cleanly");
+
+         RS.Handle_Close_Own (Svc, Tag2, [1, 0, 0, 0], Resp);
+         Check (Resp (0) = RS.Status_OK, "second session closed cleanly");
+      end;
+
       RS.Handle_Close_Own (Svc, Tag, [1, 0, 0, 0], Resp);
       Check (Resp (0) = RS.Status_OK and then Svc.Active_Sessions = 0 and then Svc.BO_Count = 0,
              "Close_Own retires session and frees all BOs & VRAM chunks");
@@ -991,6 +1275,148 @@ procedure Radeon_GPU_Tests is
       SP.Free_Run (Pool, P3, 16);
       Check (Pool.Used_Pages = 0, "Sysmem pool coalesces back to 0 used pages");
    end Test_Sysmem_Pool;
+
+   procedure Test_DSC_And_HDR_Pipeline is
+      Cfg8  : constant DSC_HDR.DSC_Config :=
+        DSC_HDR.Compute_DSC_Config (3_840, 2_160, Slices => 4, Target_BPP => 12,
+                                    Depth => DSC_HDR.Depth_8_BPC);
+      Cfg10 : constant DSC_HDR.DSC_Config :=
+        DSC_HDR.Compute_DSC_Config (3_840, 2_160, Slices => 4, Target_BPP => 8,
+                                    Depth => DSC_HDR.Depth_10_BPC);
+      PPS8  : constant DSC_HDR.PPS_Bytes := DSC_HDR.Encode_DSC_PPS (Cfg8);
+      PPS10 : constant DSC_HDR.PPS_Bytes := DSC_HDR.Encode_DSC_PPS (Cfg10);
+      EMP   : constant DSC_HDR.CVTEM_EMP_Packets :=
+        DSC_HDR.Build_HDMI_CVTEM_EMP (PPS8, H_Front => 176, H_Sync => 88, H_Back => 296);
+      TB    : constant DSC_HDR.DSC_TriByte_Timing :=
+        DSC_HDR.Compute_DSC_TriByte_Timing (Cfg8, H_Blank => 560, FRL_Rate => 6);
+      DRM   : constant MS.HDMI_InfoFrame_Words :=
+        DSC_HDR.Build_HDMI_DRM_InfoFrame (DSC_HDR.BT2020_D65_PQ_1000Nit_Default);
+      AVI_HDR : constant MS.HDMI_InfoFrame_Words :=
+        DSC_HDR.Build_HDMI_AVI_InfoFrame_Ex (VIC => 118, BT2020_RGB => True);
+      AVI_SDR : constant MS.HDMI_InfoFrame_Words :=
+        DSC_HDR.Build_HDMI_AVI_InfoFrame_Ex (VIC => 118, BT2020_RGB => False);
+   begin
+      Check (Cfg8.Slice_Width = 960 and then Cfg8.Slice_Height = 108
+             and then Cfg8.Chunk_Size = 1_440 and then Cfg8.Bits_Per_Pixel_x16 = 192,
+             "4K 4-slice 12bpp DSC config yields 960x108 slices and 1440-byte chunks");
+      Check (PPS8 (0) = 16#12# and then PPS8 (3) = 16#89#
+             and then DSC_HDR.Decode_PPS_U16 (PPS8, 8) = 3_840
+             and then DSC_HDR.Decode_PPS_U16 (PPS8, 6) = 2_160
+             and then DSC_HDR.Decode_PPS_U16 (PPS8, 14) = 1_440,
+             "VESA DSC 1.2a 8-bpc PPS header and geometry round-trip accurately");
+      Check (PPS10 (0) = 16#12# and then PPS10 (3) = 16#AB#
+             and then Cfg10.Chunk_Size = 960 and then Cfg10.Bits_Per_Pixel_x16 = 128,
+             "VESA DSC 1.2a 10-bpc 8bpp PPS sets 10-bit depth, 11-bit linebuf, 960B chunks");
+
+      --  Verify byte-for-byte round-trip of all 128 PPS bytes through the 6-packet CVTEM EMP.
+      for I in DSC_HDR.PPS_Bytes'Range loop
+         Check (DSC_HDR.Extract_PPS_Byte_From_CVTEM (EMP, I) = PPS8 (I),
+                "CVTEM EMP byte round-trip matches DSC PPS byte");
+      end loop;
+
+      Check (TB.HC_Active_TB = 1_920 and then TB.HC_Blank_TB >= 24
+             and then (TB.TB_Pixel_Format_Reg and 16#100#) = 16#100#
+             and then (TB.OPTC_Format_Reg and 16#07#) = 2,
+             "4K 4-slice 12bpp compressed Tri-Byte timing = 1920 HC_Active TB + OPTC multi-slice DSC");
+
+      Check ((DSC_HDR.Encode_HUBP_Surface_Pixel_Format (16#1234_0008#, DSC_HDR.Fmt_ARGB2101010)
+              and 16#FFFF_FFFF#) = 16#1234_000A#
+             and then (DSC_HDR.Encode_HUBP_Surface_Pixel_Format (0, DSC_HDR.Fmt_ABGR2101010)
+                       and 16#7F#) = 11,
+             "10-bpc HUBP surface format preserves upper bits and selects ARGB/ABGR2101010");
+
+      Check ((DRM (0) and 16#00FF_FFFF#) = 16#001A_0187#
+             and then DSC_HDR.InfoFrame_Checksum_Valid (DRM)
+             and then Unsigned_8 (Shift_Right (DRM (1), 8) and 16#FF#) = 2,
+             "CTA-861.3 HDR DRM InfoFrame carries EOTF=2 (SMPTE ST 2084 PQ) and valid checksum");
+      Check (DSC_HDR.InfoFrame_Checksum_Valid (AVI_HDR)
+             and then DSC_HDR.InfoFrame_Checksum_Valid (AVI_SDR)
+             and then Unsigned_8 (Shift_Right (AVI_HDR (1), 24) and 16#FF#) = 16#68#
+             and then Unsigned_8 (Shift_Right (AVI_SDR (1), 24) and 16#FF#) = 16#08#,
+             "AVI InfoFrame switches cleanly between BT.2020 RGB (EC=6) and BT.709 full-range RGB");
+
+      for E in DSC_HDR.HDR_EOTF loop
+         declare
+            L : constant DSC_HDR.Transfer_LUT_33 := DSC_HDR.Build_HDR_Transfer_LUT (E);
+         begin
+            Check (DSC_HDR.Is_Monotonic_LUT (L),
+                   "33-point HDR transfer LUT is monotonic from 0 to 65535");
+         end;
+      end loop;
+   end Test_DSC_And_HDR_Pipeline;
+
+   procedure Test_Discrete_GPU_Foundation is
+      use type Fam.GPU_Architecture;
+      use type Fam.DCN_Generation;
+      use type Fam.BO_Placement;
+      GR_Table : constant IPD.Discovery_Table := IPD.Default_Granite_Ridge_Table;
+      GR_Prof  : constant Fam.GPU_Profile :=
+        Fam.Identify_GPU (Boot.AMD_Vendor_ID, Boot.Granite_Ridge_Device_ID, GR_Table);
+      GR_Aper  : constant Fam.VRAM_Aperture_Plan :=
+        Fam.Plan_VRAM_Aperture (Total_VRAM_MiB => 512, BAR0_Bytes => 256 * 1_048_576);
+      --  Synthetic RDNA 3 (Navi 31) and RDNA 4 (Navi 48) tables:
+      N31_Tbl  : IPD.Discovery_Table := (Status => IPD.Parsed, Count => 3, others => <>);
+      N48_Tbl  : IPD.Discovery_Table := (Status => IPD.Parsed, Count => 3, others => <>);
+      N31_Prof : Fam.GPU_Profile;
+      N48_Prof : Fam.GPU_Profile;
+      ReBAR_16G : constant Fam.VRAM_Aperture_Plan :=
+        Fam.Plan_VRAM_Aperture (Total_VRAM_MiB => 16_384, BAR0_Bytes => 16 * 1_073_741_824);
+      NoReBAR_16G : constant Fam.VRAM_Aperture_Plan :=
+        Fam.Plan_VRAM_Aperture (Total_VRAM_MiB => 16_384, BAR0_Bytes => 256 * 1_048_576);
+      Frame_4K : constant Unsigned_64 := 3_840 * 2_160 * 4;
+   begin
+      Check (GR_Prof.Arch = Fam.Arch_RDNA2_APU and then not GR_Prof.Is_Discrete
+             and then GR_Prof.DCN.Gen = Fam.DCN_3_1_5 and then GR_Prof.Live_Driver_Supported,
+             "Granite Ridge 1002:13C0 identifies as supported RDNA2 APU + DCN 3.1.5");
+      Check (GR_Aper.Valid and then not GR_Aper.Has_Full_ReBAR
+             and then GR_Aper.CPU_Visible_VRAM_Bytes = 256 * 1_048_576
+             and then GR_Aper.Invisible_VRAM_Bytes = 256 * 1_048_576
+             and then GR_Aper.TMR_Needs_Indirect_IO,
+             "Granite Ridge 512 MiB VRAM / 256 MiB BAR0 plans indirect TMR access");
+
+      --  Verify UMA placement preserves exact Chungus behavior.
+      Check (Fam.Choose_BO_Placement (GR_Prof, GR_Aper, Frame_4K, Fam.Usage_Scanout, Frame_4K)
+             = Fam.Place_VRAM_Visible
+             and then Fam.Choose_BO_Placement (GR_Prof, GR_Aper, 35_000_000, Fam.Usage_Shader_Texture, Frame_4K)
+             = Fam.Place_VRAM_Visible
+             and then Fam.Choose_BO_Placement (GR_Prof, GR_Aper, 4 * 1_048_576, Fam.Usage_Render_Target, Frame_4K)
+             = Fam.Place_GTT_Coherent,
+             "Granite Ridge UMA BO placement preserves VRAM scanout/large textures + coherent GTT");
+
+      N31_Tbl.Entries (1) := (HW_ID => IPD.HWID_GC, Major => 11, Minor => 0, Revision => 0, others => <>);
+      N31_Tbl.Entries (2) := (HW_ID => IPD.HWID_DMU, Major => 3, Minor => 2, Revision => 0, others => <>);
+      N31_Tbl.Entries (3) := (HW_ID => IPD.HWID_SDMA0, Major => 6, Minor => 0, Revision => 0, others => <>);
+      N31_Prof := Fam.Identify_GPU (Boot.AMD_Vendor_ID, Fam.Navi31_XTX_Device_ID, N31_Tbl);
+      Check (N31_Prof.Arch = Fam.Arch_RDNA3_dGPU and then N31_Prof.Is_Discrete
+             and then N31_Prof.Requires_MES and then N31_Prof.DCN.Gen = Fam.DCN_3_2
+             and then not N31_Prof.Live_Driver_Supported,
+             "Navi 31 identifies as RDNA3 dGPU (MES + DCN 3.2) gated safely until HW verified");
+
+      N48_Tbl.Entries (1) := (HW_ID => IPD.HWID_GC, Major => 12, Minor => 0, Revision => 1, others => <>);
+      N48_Tbl.Entries (2) := (HW_ID => IPD.HWID_DMU, Major => 4, Minor => 0, Revision => 1, others => <>);
+      N48_Tbl.Entries (3) := (HW_ID => IPD.HWID_SDMA0, Major => 7, Minor => 0, Revision => 0, others => <>);
+      N48_Prof := Fam.Identify_GPU (Boot.AMD_Vendor_ID, Fam.Navi48_XT_Device_ID, N48_Tbl);
+      Check (N48_Prof.Arch = Fam.Arch_RDNA4_dGPU and then N48_Prof.DCN.Gen = Fam.DCN_4_0_1
+             and then N48_Prof.DCN.Max_DTBCLK_kHz = 1_560_000,
+             "Navi 48 identifies as RDNA4 dGPU + DCN 4.0.1 (1560 MHz DTBCLK)");
+
+      --  Verify Full ReBAR vs 256 MiB non-ReBAR dGPU placement policy.
+      Check (ReBAR_16G.Valid and then ReBAR_16G.Has_Full_ReBAR
+             and then ReBAR_16G.Invisible_VRAM_Bytes = 0
+             and then not ReBAR_16G.TMR_Needs_Indirect_IO
+             and then Fam.Choose_BO_Placement (N31_Prof, ReBAR_16G, 16 * 1_048_576, Fam.Usage_Render_Target, Frame_4K)
+             = Fam.Place_VRAM_Visible
+             and then Fam.Choose_BO_Placement (N31_Prof, ReBAR_16G, 16 * 1_048_576, Fam.Usage_CPU_Readback_Staging, Frame_4K)
+             = Fam.Place_GTT_Coherent,
+             "Full ReBAR 16 GiB dGPU places render targets in visible VRAM and readback in GTT");
+      Check (NoReBAR_16G.Valid and then not NoReBAR_16G.Has_Full_ReBAR
+             and then NoReBAR_16G.TMR_Needs_Indirect_IO
+             and then Fam.Choose_BO_Placement (N31_Prof, NoReBAR_16G, 16 * 1_048_576, Fam.Usage_Render_Target, Frame_4K)
+             = Fam.Place_VRAM_Invisible
+             and then Fam.Choose_BO_Placement (N31_Prof, NoReBAR_16G, Frame_4K, Fam.Usage_Scanout, Frame_4K)
+             = Fam.Place_VRAM_Visible,
+             "Non-ReBAR 256 MiB BAR0 dGPU routes render targets to invisible VRAM and scanout to visible BAR0");
+   end Test_Discrete_GPU_Foundation;
 begin
    Test_Boot_Codec;
    Test_IP_Discovery;
@@ -1006,5 +1432,7 @@ begin
    Test_DMCUB_And_HPO_FRL;
    Test_GFX10_Clear_State_Buffer;
    Test_Sysmem_Pool;
+   Test_DSC_And_HDR_Pipeline;
+   Test_Discrete_GPU_Foundation;
    Put_Line ("PASS radeon-gpu hosted suite:" & Checks'Image & " checks");
 end Radeon_GPU_Tests;
