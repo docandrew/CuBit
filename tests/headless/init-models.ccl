@@ -1,4 +1,4 @@
-# Live models.svc integration profile: boots models.svc (Role 61) alongside
+# Live models.svc integration profile: boots models.svc (Role 62) alongside
 # ccl-console.app so the headless test drives real CCL-over-IPC model calls,
 # live hot-swapping, and SPARK-proved Trust Domain policy probes.
 (startup v1

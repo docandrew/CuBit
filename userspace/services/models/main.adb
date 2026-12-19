@@ -1,5 +1,5 @@
 ------------------------------------------------------------------------------
---  CuBit models.svc (Role 61, com.cubit.models)
+--  CuBit models.svc (Role 62, com.cubit.models)
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
@@ -1517,7 +1517,7 @@ begin
    Cubit_MatVec_Pool.Init (4);
    Init_Builtin_Models;
 
-   --  1. Initialize multi-role self-describing CCL.IPC.Server (Role 61).
+   --  1. Initialize multi-role self-describing CCL.IPC.Server (Role 62).
    CCL_Srv := new CCL.IPC.Server.Instance;
    CCL.IPC.Server.Initialize (CCL_Srv.all);
 
@@ -1644,14 +1644,14 @@ begin
    end if;
    pragma Unreferenced (Op_Ord);
 
-   --  2. Register service role 61 ("models") with procmgr.
+   --  2. Register service role 62 ("models") with procmgr.
    Reg_Res := registerDriver (MC.MODELS_SERVICE_ROLE, Startup.Registration);
    if Reg_Res = Unsigned_64'Last then
-      CuBit.Log.Warning ("models: service role 61 registration failed");
+      CuBit.Log.Warning ("models: service role 62 registration failed");
       return;
    end if;
    HIPC.Accept_Handles (4);
-   CuBit.Log.Info ("models: ready (role 61, 5 scoped roles, verified GGUFs=" & Trim_Img (Svc.Artifacts_Ok) & ")");
+   CuBit.Log.Info ("models: ready (role 62, 5 scoped roles, verified GGUFs=" & Trim_Img (Svc.Artifacts_Ok) & ")");
 
    --  3. Main IPC service loop.
    loop

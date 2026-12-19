@@ -864,14 +864,14 @@ with open(sys.argv[1], "wb") as f:
         QEMU_MEMORY="${QEMU_MEMORY:-512M}"
         ;;
     models)
-        # Live models.svc (Role 61) exercised via self-describing CCL.IPC
+        # Live models.svc (Role 62) exercised via self-describing CCL.IPC
         # endpoints from ccl-console.app, including real external GGUF loading
         # into a hardware-sealed read-only Memory Object and 4-core generation.
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-models.ccl"
         QEMU_MEMORY="${QEMU_MEMORY:-1G}"
         ;;
     models-app)
-        # Live models.app Machined Alloy GUI connected to models.svc (Role 61).
+        # Live models.app Machined Alloy GUI connected to models.svc (Role 62).
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-models-app.ccl"
         QEMU_MEMORY="${QEMU_MEMORY:-1G}"
         ;;
@@ -7411,7 +7411,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
                 echo "headless: did not see: $1" >&2
                 exit 1
             }
-            models_wait "models: ready (role 61, 5 scoped roles, verified GGUFs=3)"
+            models_wait "models: ready (role 62, 5 scoped roles, verified GGUFs=3)"
             models_wait "ccl-console: first frame presented"
             sleep 0.5
             for entry in \
@@ -7489,7 +7489,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
                 printf 'screendump "%s"\n' "${SERIAL_LOG%.log}-$1.ppm" | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null 2>&1
                 sleep 0.4
             }
-            models_app_wait "models: ready (role 61, 5 scoped roles, verified GGUFs=3)"
+            models_app_wait "models: ready (role 62, 5 scoped roles, verified GGUFs=3)"
             models_app_wait "models-app: connected ("
             models_app_wait "models-app: native window ready"
             sleep 0.8
@@ -13015,7 +13015,7 @@ ccl-console: REPL completed: Image: (Image 320 120
         ;;
     models)
         required_markers="
-models: ready (role 61, 5 scoped roles, verified GGUFs=3)
+models: ready (role 62, 5 scoped roles, verified GGUFs=3)
 ccl-console: first frame presented
 Model_Status: (Model_Status true 3
 Model_Info
@@ -13044,7 +13044,7 @@ DENY_LOCALITY_EXCEEDS_CEILING
         ;;
     models-app)
         required_markers="
-models: ready (role 61, 5 scoped roles, verified GGUFs=3)
+models: ready (role 62, 5 scoped roles, verified GGUFs=3)
 models-app: starting Models GUI
 models-app: connected (bindings=
 models-app: native window ready

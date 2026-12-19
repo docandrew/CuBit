@@ -1,4 +1,4 @@
-# models.svc: CuBit typed model broker & pure-Ada inference service (Role 61).
+# models.svc: CuBit typed model broker & pure-Ada inference service (Role 62).
 # Holds ZERO filesystem write authority, ZERO raw network, ZERO secrets, and
 # ZERO desktop/display authority. Read-only access is strictly scoped to
 # @system/models/ for verified GGUF weight loading into read-only Memory Objects,

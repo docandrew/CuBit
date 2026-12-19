@@ -1,10 +1,10 @@
 ------------------------------------------------------------------------------
---  CuBit CCL-over-IPC Models Service Contract (models.svc, Role 61)
+--  CuBit CCL-over-IPC Models Service Contract (models.svc, Role 62)
 --  Copyright (C) 2026 Jon Andrew
 --  SPDX-License-Identifier: GPL-3.0-or-later
 --
 --  @summary
---  Multi-role least-privilege pure-CCL contracts for models.svc (Role 61):
+--  Multi-role least-privilege pure-CCL contracts for models.svc (Role 62):
 --    - Role 0 (MODELS_ROLE_BADGE):    com.cubit-os.models (Control Plane ONLY)
 --    - Role 1 (SPAM_ROLE_BADGE):      com.cubit-os.model.email-spam-classifier
 --    - Role 2 (URGENCY_ROLE_BADGE):   com.cubit-os.model.email-urgency
@@ -20,7 +20,7 @@ pragma Ada_2022;
 package CCL.IPC.Models_Contract with
    SPARK_Mode => On
 is
-   MODELS_SERVICE_ROLE : constant Unsigned_64 := 61;
+   MODELS_SERVICE_ROLE : constant Unsigned_64 := 62;
 
    --  IPC message label to mint a kernel-badged send capability for one
    --  scoped model interface (Role 1..4). Only callers holding MODELS_ROLE_BADGE

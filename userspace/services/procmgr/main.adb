@@ -2475,7 +2475,7 @@ procedure main is
       Role = CuBit.File_Picker_Protocol.Service_Role or else
       Role = CuBit.Snapshot_Protocol.Service_Role or else
       Role = 60 or else
-      Role = 61);
+      Role = Unsigned_64 (Domain_Policy.Role_Models));
 
    --  For each launched-service role: the live process procmgr started with
    --  its registration, until that process exits.
@@ -5511,7 +5511,7 @@ procedure main is
             Issued_Tag := CuBit.Audio_Control.Playback_Authority_Tag;
          elsif Role = 60 then
             Issued_Tag := 16#5553_4241_5544_0001#;
-         elsif Role = 61 then
+         elsif Role = Unsigned_64 (Domain_Policy.Role_Models) then
             Issued_Tag := 16#4D4F_4445_4C53_0001#;
          elsif isClockControl then
             Issued_Tag := CuBit.Clock_Control.Authority_Tag;
