@@ -298,7 +298,7 @@ package body CuBit.UI.Button_Bars is
                   Cap : constant Natural :=
                     (if Key_Only then Key_Cap_Width (B.Buttons (K).Key) else Caps.Width (Caps.Persistent (Chord)));
                   Cap_Y : constant Natural := Box.y + (if Box.h > Caps.Height then (Box.h - Caps.Height) / 2 else 0);
-                  Text_Y : constant Natural := Box.y + (if Box.h > UI_Text_Height then (Box.h - UI_Text_Height) / 2 else 0);
+                  Text_Y : constant Natural := Center_Text_Y (Box);
                   Text_X, Cap_X : Natural;
                   On : constant Boolean := Is_Live and then Checked (Item);
                   Look : constant Caps.Look :=

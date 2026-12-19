@@ -8,8 +8,6 @@ package body CuBit.UI.Menus is
       return Controls.Control_ID is (Base + Max_Menus + Index - 1);
    function Is_Menu_Control (Base : ID_Base; Target : Controls.Control_ID)
       return Boolean is (Target >= Base and then Target <= Base + 72);
-   function Center_Text_Y (R : Rect) return Natural is
-     (R.y + (if R.h > UI_Text_Height then (R.h - UI_Text_Height) / 2 else 0));
    function Value (S : Text) return String is
      (if S = null then "" else S.all);
    function Lower (C : Character) return Character is

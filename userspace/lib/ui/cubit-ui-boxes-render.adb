@@ -250,8 +250,7 @@ package body CuBit.UI.Boxes.Render is
 
          when Label =>
             declare
-               Text_Y : constant Natural :=
-                 Item.Box.y + (if Item.Box.h > UI_Text_Height then (Item.Box.h - UI_Text_Height) / 2 else 0);
+               Text_Y : constant Natural := Center_Text_Y (Item.Box);
             begin
                Draw_Styled_Line
                  (With_Clip (C, Item.Box), Item.Box.x, Text_Y, Item.Box.w,
@@ -330,8 +329,7 @@ package body CuBit.UI.Boxes.Render is
                      Gap : constant Natural := M.Space_S;
                      VX : constant Natural := R.x + KW + (if R.w > KW + Gap then Gap else 0);
                      VW : constant Natural := (if R.x + R.w > VX then R.x + R.w - VX else 0);
-                     TY : constant Natural :=
-                       R.y + (if R.h > UI_Text_Height then (R.h - UI_Text_Height) / 2 else 0);
+                     TY : constant Natural := Center_Text_Y (R);
                   begin
                      Draw_UI_Text_Transparent
                        (With_Clip (C, (R.x, R.y, KW, R.h)), R.x, TY,

@@ -794,16 +794,16 @@ package body Weather_View is
          Unit_W     : constant Natural := 168;
          Status_Txt : constant String :=
            (case City.Freshness is
-               when M.Fresh_Live     => "Live  " & Int_Img (City.Age_Minutes) & "m ago",
-               when M.Fresh_Cached   => "Cached  " & Int_Img (City.Age_Minutes) & "m ago",
+               when M.Fresh_Live     => "Live " & Int_Img (City.Age_Minutes) & "m ago",
+               when M.Fresh_Cached   => "Cached " & Int_Img (City.Age_Minutes) & "m ago",
                when M.Fresh_Updating => "Updating...",
                when M.Fresh_Error    => "Offline Cache");
-         Status_Style : constant Widgets.Badge_Style :=
+         Status_Dot : constant UI.Color :=
            (case City.Freshness is
-               when M.Fresh_Live | M.Fresh_Cached => Widgets.Badge_Good,
-               when M.Fresh_Updating              => Widgets.Badge_Neutral,
-               when M.Fresh_Error                 => Widgets.Badge_Danger);
-         Badge_W : constant Natural := Widgets.Badge_Width (Status_Txt);
+               when M.Fresh_Live | M.Fresh_Cached => Colors.good,
+               when M.Fresh_Updating              => Colors.accent,
+               when M.Fresh_Error                 => Colors.danger);
+         Badge_W : constant Natural := Widgets.Metadata_Width (Status_Txt, with_dot => True) + 4;
          Slot    : Stacks.Box;
          Add_Res, Ref_Res : UI.Widget_Result;
          Unit_Idx     : Natural := (if V.Model.Units = M.Units_Imperial then 0 else 1);
@@ -837,9 +837,11 @@ package body Weather_View is
          Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Badge_W), Slot);
          declare
             B_Rect : constant UI.Rect := Stacks.To_Rect (Slot);
-            BY     : constant Natural := B_Rect.y + (if B_Rect.h > 22 then (B_Rect.h - 22) / 2 else 0);
          begin
-            Widgets.Badge (C, (B_Rect.x, BY, B_Rect.w, 22), Colors, Status_Txt, Status_Style);
+            Widgets.Metadata_Item
+              (C, B_Rect, Colors, Status_Txt,
+               dot_color => Status_Dot, with_dot => True,
+               muted => City.Freshness = M.Fresh_Updating);
          end;
 
          Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Unit_W), Slot);
@@ -915,27 +917,39 @@ package body Weather_View is
                      PR_T  : constant String := "Precip " & Int_Img (City.Precip_Pct) & "%";
                      AQ_T  : constant String := M.AQI_Label (City.AQI);
                      AV_T  : constant String := City.Aviation.ICAO & " " & M.Flight_Cat_Label (City.Aviation.Flight_Cat);
-                     W1    : constant Natural := Widgets.Badge_Width (UV_T);
-                     W2    : constant Natural := Widgets.Badge_Width (PR_T);
-                     W3    : constant Natural := Widgets.Badge_Width (AQ_T);
-                     W4    : constant Natural := Widgets.Badge_Width (AV_T);
+                     Av_Danger : constant Boolean :=
+                       Widgets."=" (Flight_Badge_Style (City.Aviation.Flight_Cat), Widgets.Badge_Danger);
+                     W1    : constant Natural := Widgets.Metadata_Width (UV_T);
+                     W2    : constant Natural := Widgets.Metadata_Width (PR_T);
+                     W3    : constant Natural := Widgets.Metadata_Width (AQ_T, with_dot => True);
+                     W4    : constant Natural :=
+                       (if Av_Danger then Widgets.Badge_Width (AV_T)
+                        else Widgets.Metadata_Width (AV_T, with_dot => True));
                   begin
                      UI.Fill_Rect (C, (L_In.x + 4, Sep_Y, (if L_In.w > 8 then L_In.w - 8 else 0), 1),
                                    UI.Blend (Colors.edge, Colors.panel, 95));
                      if BX + W1 <= L_In.x + L_In.w then
-                        Widgets.Badge (C, (BX, BY, W1, 20), Colors, UV_T, Widgets.Badge_Neutral);
-                        BX := BX + W1 + 8;
+                        Widgets.Metadata_Item (C, (BX, BY, W1, 20), Colors, UV_T, muted => True);
+                        BX := BX + W1 + 12;
                      end if;
                      if BX + W2 <= L_In.x + L_In.w then
-                        Widgets.Badge (C, (BX, BY, W2, 20), Colors, PR_T, Widgets.Badge_Neutral);
-                        BX := BX + W2 + 8;
+                        Widgets.Metadata_Item (C, (BX, BY, W2, 20), Colors, PR_T, muted => True);
+                        BX := BX + W2 + 12;
                      end if;
                      if BX + W3 <= L_In.x + L_In.w then
-                        Widgets.Badge (C, (BX, BY, W3, 20), Colors, AQ_T, Widgets.Badge_Good);
-                        BX := BX + W3 + 8;
+                        Widgets.Metadata_Item
+                          (C, (BX, BY, W3, 20), Colors, AQ_T,
+                           dot_color => Colors.good, with_dot => True, muted => False);
+                        BX := BX + W3 + 12;
                      end if;
                      if BX + W4 <= L_In.x + L_In.w then
-                        Widgets.Badge (C, (BX, BY, W4, 20), Colors, AV_T, Flight_Badge_Style (City.Aviation.Flight_Cat));
+                        if Av_Danger then
+                           Widgets.Badge (C, (BX, BY, W4, 20), Colors, AV_T, Widgets.Badge_Danger);
+                        else
+                           Widgets.Metadata_Item
+                             (C, (BX, BY, W4, 20), Colors, AV_T,
+                              dot_color => Colors.good, with_dot => True, muted => False);
+                        end if;
                      end if;
                   end;
                end if;
