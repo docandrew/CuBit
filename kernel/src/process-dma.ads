@@ -24,6 +24,12 @@ package Process.DMA is
    procedure Retire_Step
      (PID : ProcessID; CPU_And_Grants_Retired : Boolean; Complete : out Boolean);
 
+   -- Reclaim retained DMA allocations belonging to a driver incarnation that
+   -- gracefully quiesced hardware before exiting (e.g. live GPU driver swap).
+   -- Only clears Retained / frees orphans matching the exact (PID, Generation).
+   procedure Release_Quiesced
+     (PID : ProcessID; Generation : Unsigned_64; Reclaimed : out Unsigned_64);
+
    -- Hot-swap state snapshot (SEC_DMA_RECORDS): preserves all live DMA arenas,
    -- owned allocations, retained orphans, and poison lists in place.
    function Hot_Swap_State_Bytes return Unsigned_64;

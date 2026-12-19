@@ -202,6 +202,20 @@ begin
       Check (Handled and then View.Text_Focus = V.Focus_None, "Escape clears text focus");
    end;
 
+   --  Saved Display Scenes model & label checks (desktop.display.scene.*)
+   M.Clear_Display_Scenes (View.Model);
+   M.Add_Display_Scene
+     (View.Model,
+      "BOE-0A2F-00000000+GSM-5C4F-00012345",
+      "v1 extend 2 BOE-0A2F-00000000,0,0,0,1/1;GSM-5C4F-00012345,1920,0,1,1/1");
+   M.Add_Display_Scene (View.Model, "BAD-KEY", "garbage-payload");
+   Check (View.Model.Scene_Total = 1, "valid display scene added; invalid rejected");
+   Check (View.Model.Scene_Selected = 1, "first display scene auto-selected");
+   Check
+     (M.Scene_Row_Label (View.Model.Scene_Rows (1)) =
+        "2 disp | Extend | Primary #2 | BOE-0A2F-00000000+GSM-5C4F-00012345",
+      "display scene row label formatted cleanly");
+
    --  Render every page onto an offscreen canvas to verify zero Constraint_Error / clipping crash
    declare
       W      : constant Positive := 920;

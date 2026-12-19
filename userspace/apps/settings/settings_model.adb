@@ -583,4 +583,63 @@ package body Settings_Model is
       M.Status_Message := Make_Line (Text);
       M.Status_Is_Error := Is_Error;
    end Set_Status;
+
+   procedure Clear_Display_Scenes (M : in out Model_State) is
+   begin
+      M.Scene_Total := 0;
+      M.Scene_Selected := 0;
+      M.Scene_Scroll := 0;
+   end Clear_Display_Scenes;
+
+   procedure Add_Display_Scene
+     (M     : in out Model_State;
+      Key   : String;
+      Value : String)
+   is
+      package DS renames CuBit.Display_Scenes;
+      Parsed : DS.Scene;
+      Valid  : Boolean := False;
+      K      : DS.Scene_Key := DS.Empty_Scene_Key;
+   begin
+      if M.Scene_Total = Max_Display_Scenes
+        or else Key'Length = 0
+        or else Key'Length > DS.Max_Scene_Key_Length
+      then
+         return;
+      end if;
+      DS.Decode (Value, Parsed, Valid);
+      if not Valid then
+         return;
+      end if;
+      K.Len := Key'Length;
+      K.Data (1 .. K.Len) := Key;
+      M.Scene_Total := M.Scene_Total + 1;
+      M.Scene_Rows (M.Scene_Total) := (Key => K, Scene => Parsed);
+      if M.Scene_Selected = 0 then
+         M.Scene_Selected := 1;
+      end if;
+   end Add_Display_Scene;
+
+   function Scene_Row_Label (Row : Display_Scene_Row) return String is
+      package DS renames CuBit.Display_Scenes;
+      use type DS.Topology_Kind;
+      Cnt_Img : constant String := Natural'Image (Row.Scene.Count);
+      Cnt_Str : constant String := Cnt_Img (Cnt_Img'First + 1 .. Cnt_Img'Last);
+      Topo    : constant String := (if Row.Scene.Topology = DS.Mirror then "Mirror" else "Extend");
+      Prim_Ix : Natural := 0;
+   begin
+      for I in 1 .. Row.Scene.Count loop
+         if Row.Scene.Outputs (I).Primary then
+            Prim_Ix := I;
+            exit;
+         end if;
+      end loop;
+      declare
+         Prim_Img : constant String := Natural'Image (Prim_Ix);
+         Prim_Str : constant String :=
+           (if Prim_Ix > 0 then " | Primary #" & Prim_Img (Prim_Img'First + 1 .. Prim_Img'Last) else "");
+      begin
+         return Cnt_Str & " disp | " & Topo & Prim_Str & " | " & DS.Key_Text (Row.Key);
+      end;
+   end Scene_Row_Label;
 end Settings_Model;

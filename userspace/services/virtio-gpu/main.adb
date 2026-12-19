@@ -1926,7 +1926,8 @@ procedure main is
                     (OD.GPU_Backend,
                      (Index => Wanted.Value, Count => OM.Mode_Count (M.Modes.Count),
                       Item => ((OD.Extent (Item.Timing.Width), OD.Extent (Item.Timing.Height)),
-                               Listed_Refresh (Item.Timing), Unsigned_32 (Item.Timing.Clock) * 10,
+                               Listed_Refresh (Item.Timing),
+                               OM.Kilohertz (Unsigned_32 (Item.Timing.Clock) * 10),
                                Verdict_Of (Item.Timing), Item.Preferred,
                                Natural (Wanted.Value) = Current_Mode (selectedHead)))));
                end;

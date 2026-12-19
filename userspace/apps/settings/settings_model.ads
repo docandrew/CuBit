@@ -10,6 +10,7 @@
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with CuBit.Appearance;
+with CuBit.Display_Scenes;
 with CuBit.Locale;
 with CuBit.Location;
 with Desktop_Display_Scale_Settings;
@@ -46,6 +47,18 @@ package Settings_Model is
    function Scale_Label (Preset : Scale_Preset) return String;
    function To_Scale_Pref (Preset : Scale_Preset) return Desktop_Display_Scale_Settings.Preference;
    function From_Scale_Pref (Pref : Desktop_Display_Scale_Settings.Preference) return Scale_Preset;
+
+   --  Saved Display Scenes (desktop.display.scene.<sorted-EDID-keys>).
+   Max_Display_Scenes : constant := 16;
+   subtype Display_Scene_Count is Natural range 0 .. Max_Display_Scenes;
+   subtype Display_Scene_Index is Positive range 1 .. Max_Display_Scenes;
+
+   type Display_Scene_Row is record
+      Key   : CuBit.Display_Scenes.Scene_Key := CuBit.Display_Scenes.Empty_Scene_Key;
+      Scene : CuBit.Display_Scenes.Scene;
+   end record;
+
+   type Display_Scene_Array is array (Display_Scene_Index) of Display_Scene_Row;
 
    --  Input bounds matching Desktop.
    Sensitivity_Min      : constant := 25;
@@ -173,9 +186,13 @@ package Settings_Model is
       Applied_Appearance : CuBit.Appearance.Preferences := CuBit.Appearance.Default;
       Wallpaper_Scroll   : Natural := 0;
 
-      --  Page 2: Display Scale
-      Pending_Scale : Scale_Preset := Scale_Auto;
-      Applied_Scale : Scale_Preset := Scale_Auto;
+      --  Page 2: Display Scale & Saved Display Scenes
+      Pending_Scale  : Scale_Preset := Scale_Auto;
+      Applied_Scale  : Scale_Preset := Scale_Auto;
+      Scene_Rows     : Display_Scene_Array;
+      Scene_Total    : Display_Scene_Count := 0;
+      Scene_Selected : Display_Scene_Count := 0;
+      Scene_Scroll   : Natural := 0;
 
       --  Page 3: Input
       Pending_Input : Input_Prefs := (others => <>);
@@ -281,4 +298,12 @@ package Settings_Model is
       OK       : out Boolean);
 
    procedure Set_Status (M : in out Model_State; Text : String; Is_Error : Boolean := False);
+
+   --  Saved Display Scene helpers
+   procedure Clear_Display_Scenes (M : in out Model_State);
+   procedure Add_Display_Scene
+     (M     : in out Model_State;
+      Key   : String;
+      Value : String);
+   function Scene_Row_Label (Row : Display_Scene_Row) return String;
 end Settings_Model;

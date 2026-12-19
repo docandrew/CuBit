@@ -34,6 +34,7 @@ with CuBit.UI.Controls;
 with CuBit.UI.Input;
 with CuBit.UI.State;
 with Desktop_Display_Scale_Settings;
+with CuBit.Display_Scenes;
 with Key_Repeat;
 with Settings_Model;
 with Settings_View;
@@ -82,6 +83,24 @@ procedure Main is
       return S (S'First + 1 .. S'Last);
    end Img;
 
+   procedure Refresh_Display_Scenes is
+      Outcome : CuBit.Settings.Outcome;
+      procedure Visit_Scene (Member : String) is
+         R : constant Startup.Settings.Desktop_Display_Scene.Reading :=
+           Startup.Settings.Desktop_Display_Scene.Read (Member);
+      begin
+         if R.Kind = Present then
+            M.Add_Display_Scene (View.Model, Member, CuBit.Settings.Image (R.Item));
+         end if;
+      end Visit_Scene;
+      procedure Enumerate_Scenes is new Startup.Settings.Desktop_Display_Scene.Members.For_Each
+        (Visit => Visit_Scene);
+   begin
+      M.Clear_Display_Scenes (View.Model);
+      Enumerate_Scenes (Outcome);
+      pragma Unreferenced (Outcome);
+   end Refresh_Display_Scenes;
+
    procedure Load_Initial_Settings is
    begin
       --  1. Appearance (desktop.appearance.v2)
@@ -95,7 +114,7 @@ procedure Main is
          end if;
       end;
 
-      --  2. Display Scale (desktop.display.scale)
+      --  2. Display Scale (desktop.display.scale) & Saved Display Scenes
       declare
          R : constant Startup.Settings.Desktop_Display_Scale.Reading :=
            Startup.Settings.Desktop_Display_Scale.Read;
@@ -105,6 +124,7 @@ procedure Main is
             View.Model.Applied_Scale := View.Model.Pending_Scale;
          end if;
       end;
+      Refresh_Display_Scenes;
 
       --  3. Input (desktop.input.*)
       declare
@@ -550,6 +570,54 @@ procedure Main is
             Refresh_Interfaces (Force_Rescan => True);
          when V.Action_Set_Default_Provider =>
             Set_Default_Selected_Provider;
+         when V.Action_Refresh_Scenes =>
+            Refresh_Display_Scenes;
+            M.Set_Status (View.Model, "Refreshed saved display scenes (" & Img (View.Model.Scene_Total) & ")");
+         when V.Action_Toggle_Scene_Topology =>
+            if View.Model.Scene_Selected in 1 .. View.Model.Scene_Total then
+               declare
+                  package DS renames CuBit.Display_Scenes;
+                  use type DS.Topology_Kind;
+                  Row  : M.Display_Scene_Row := View.Model.Scene_Rows (View.Model.Scene_Selected);
+                  Buf  : DS.Encoded_Buffer;
+                  Last : Natural := 0;
+                  Out1 : CuBit.Settings.Change_Outcome;
+               begin
+                  Row.Scene.Topology :=
+                    (if Row.Scene.Topology = DS.Mirror then DS.Extend else DS.Mirror);
+                  DS.Encode (Row.Scene, Buf, Last);
+                  if Last > 0 then
+                     Startup.Settings.Desktop_Display_Scene.Write
+                       (DS.Key_Text (Row.Key), CuBit.Settings.To_Text (Buf (1 .. Last)), Out1);
+                     if Out1 = Done then
+                        View.Model.Scene_Rows (View.Model.Scene_Selected) := Row;
+                        M.Set_Status
+                          (View.Model,
+                           "Scene topology set to " &
+                           (if Row.Scene.Topology = DS.Mirror then "Mirror" else "Extend"));
+                     else
+                        M.Set_Status (View.Model, "Could not update saved display scene", Is_Error => True);
+                     end if;
+                  end if;
+               end;
+            end if;
+         when V.Action_Forget_Scene =>
+            if View.Model.Scene_Selected in 1 .. View.Model.Scene_Total then
+               declare
+                  package DS renames CuBit.Display_Scenes;
+                  Key_Str : constant String :=
+                    DS.Key_Text (View.Model.Scene_Rows (View.Model.Scene_Selected).Key);
+                  Out1    : CuBit.Settings.Change_Outcome;
+               begin
+                  Startup.Settings.Desktop_Display_Scene.Delete (Key_Str, Out1);
+                  if Out1 = Done then
+                     Refresh_Display_Scenes;
+                     M.Set_Status (View.Model, "Forgot saved display scene " & Key_Str);
+                  else
+                     M.Set_Status (View.Model, "Could not delete saved display scene", Is_Error => True);
+                  end if;
+               end;
+            end if;
       end case;
    end Dispatch_Action;
 

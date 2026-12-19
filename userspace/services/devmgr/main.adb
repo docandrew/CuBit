@@ -12957,14 +12957,23 @@ begin
                                    protocol => 0, ipc => <>, reserved => 0),
                            authorityTag => 0, words => [others => 0], senderDomain => <>);
                         Stop_Tag : MessageTag;
-                        pragma Unreferenced (Stop_Tag);
+                        Reclaimed : Unsigned_64;
                      begin
                         Stop_Tag := capCall (Radeon_Broker, Stop_Req, CuBit.Monotonic.Milliseconds + 2_000);
+                        for Wait_Try in 1 .. 150 loop
+                           exit when Registered_Driver (DRIVER_GPU) /= Old_PID;
+                           Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                        end loop;
+                        if Stop_Tag /= NULL_TAG and then Registered_Driver (DRIVER_GPU) /= Old_PID
+                          and then H.Valid (Radeon_Control)
+                        then
+                           Reclaimed := HC.Release_Quiesced_DMA (Old_PID, Radeon_Control);
+                           if Reclaimed /= Unsigned_64'Last then
+                              debugPrint ("devmgr: reclaimed" & Reclaimed'Image &
+                                " quiesced radeon retained DMA block(s)" & LF);
+                           end if;
+                        end if;
                      end;
-                     for Wait_Try in 1 .. 150 loop
-                        exit when Registered_Driver (DRIVER_GPU) /= Old_PID;
-                        Ignore_Sleep := CuBit.Waits.Sleep_For (10);
-                     end loop;
                   end if;
                   if H.Valid (Radeon_Broker) then
                      declare
@@ -13114,24 +13123,33 @@ begin
                                    protocol => 0, ipc => <>, reserved => 0),
                            authorityTag => 0, words => [others => 0], senderDomain => <>);
                         Stop_Tag : MessageTag;
-                        pragma Unreferenced (Stop_Tag);
+                        Reclaimed : Unsigned_64;
                      begin
                         Stop_Tag := capCall (Intel_Broker, Stop_Req, CuBit.Monotonic.Milliseconds + 2_500);
-                     end;
-                     for Wait_Try in 1 .. 150 loop
-                        exit when Registered_Driver (DRIVER_GPU) /= Old_PID;
-                        Ignore_Sleep := CuBit.Waits.Sleep_For (10);
-                     end loop;
-                     if Registered_Driver (DRIVER_GPU) = Old_PID and then H.Valid (Intel_Control) then
-                        Ignore_Sleep := HC.Send_Control
-                          (Old_PID,
-                           CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
-                           Intel_Control);
-                        for Wait_Try in 1 .. 50 loop
+                        for Wait_Try in 1 .. 150 loop
                            exit when Registered_Driver (DRIVER_GPU) /= Old_PID;
                            Ignore_Sleep := CuBit.Waits.Sleep_For (10);
                         end loop;
-                     end if;
+                        if Registered_Driver (DRIVER_GPU) = Old_PID and then H.Valid (Intel_Control) then
+                           Ignore_Sleep := HC.Send_Control
+                             (Old_PID,
+                              CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
+                              Intel_Control);
+                           for Wait_Try in 1 .. 50 loop
+                              exit when Registered_Driver (DRIVER_GPU) /= Old_PID;
+                              Ignore_Sleep := CuBit.Waits.Sleep_For (10);
+                           end loop;
+                        end if;
+                        if Stop_Tag /= NULL_TAG and then Registered_Driver (DRIVER_GPU) /= Old_PID
+                          and then H.Valid (Intel_Control)
+                        then
+                           Reclaimed := HC.Release_Quiesced_DMA (Old_PID, Intel_Control);
+                           if Reclaimed /= Unsigned_64'Last then
+                              debugPrint ("devmgr: reclaimed" & Reclaimed'Image &
+                                " quiesced intel retained DMA block(s)" & LF);
+                           end if;
+                        end if;
+                     end;
                   end if;
                   if H.Valid (Intel_Broker) then
                      declare

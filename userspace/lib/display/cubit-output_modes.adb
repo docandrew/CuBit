@@ -126,7 +126,7 @@ package body CuBit.Output_Modes with SPARK_Mode is
         Width not in 1 .. Unsigned_64 (OD.Extent'Last) or else
         Height not in 1 .. Unsigned_64 (OD.Extent'Last) or else
         Wire.Words (2) > Unsigned_64 (Unsigned_32'Last) or else
-        Wire.Words (3) > Unsigned_64 (Unsigned_32'Last)
+        Wire.Words (3) > Unsigned_64 (Kilohertz'Last)
       then
          return (Valid => False);
       end if;
@@ -135,7 +135,7 @@ package body CuBit.Output_Modes with SPARK_Mode is
            (Index => Mode_Index (Index), Count => Mode_Count (Count),
             Item => (Size => (OD.Extent (Width), OD.Extent (Height)),
                      Refresh_Millihertz => Unsigned_32 (Wire.Words (2)),
-                     Pixel_kHz => Unsigned_32 (Wire.Words (3)),
+                     Pixel_kHz => Kilohertz (Wire.Words (3)),
                      Verdict => (case Verdict is
                                    when 0 => Admitted, when 1 => Sync_Unsupported,
                                    when 2 => Port_Unsupported, when 3 => Link_Unsupported,

@@ -86,6 +86,13 @@ package body Settings_View is
    ID_IF_SCROLL        : constant CuBit.UI.Controls.Control_ID := 273;
    ID_IF_ITEM_FIRST    : constant CuBit.UI.Controls.Control_ID := 280; -- 280..311
 
+   --  Saved Display Scenes controls (desktop.display.scene.*)
+   ID_SCENE_REFRESH    : constant CuBit.UI.Controls.Control_ID := 320;
+   ID_SCENE_TOGGLE     : constant CuBit.UI.Controls.Control_ID := 321;
+   ID_SCENE_FORGET     : constant CuBit.UI.Controls.Control_ID := 322;
+   ID_SCENE_SCROLL     : constant CuBit.UI.Controls.Control_ID := 323;
+   ID_SCENE_ITEM_FIRST : constant CuBit.UI.Controls.Control_ID := 330; -- 330..345
+
    --  Static labels for Segmented_Control.
    LBL_LIGHT    : aliased constant String := "Alloy Light";
    LBL_DARK     : aliased constant String := "Alloy Dark";
@@ -333,7 +340,8 @@ package body Settings_View is
       Map    : in out CuBit.UI.Controls.Control_Map;
       Area   : CuBit.UI.Rect;
       Damage : CuBit.UI.Rect;
-      Colors : CuBit.UI.Theme)
+      Colors : CuBit.UI.Theme;
+      Action : in out Host_Action)
    is
       Box1    : constant CuBit.UI.Rect := (Area.x, Area.y, Area.w, 128);
       Box2    : constant CuBit.UI.Rect :=
@@ -341,6 +349,7 @@ package body Settings_View is
       Inner   : CuBit.UI.Rect;
       Sc_Ix   : Natural := M.Scale_Preset'Pos (V.Model.Pending_Scale);
       Changed : Boolean := False;
+      Res     : CuBit.UI.Widget_Result;
    begin
       W.Group_Box (C, Box1, Colors, "Interface Scale", Inner, Padding => 10);
       if Inner.w > 120 and then Inner.h >= 64 then
@@ -358,15 +367,102 @@ package body Settings_View is
                       "Saved scale:", M.Scale_Label (V.Model.Applied_Scale));
       end if;
 
-      if Box2.h >= 90 then
-         W.Group_Box (C, Box2, Colors, "Compositor Sync & Multi-Monitor Note", Inner, Padding => 10);
-         if Inner.w > 100 and then Inner.h >= 40 then
-            W.Label (C, (Inner.x, Inner.y, Inner.w, 22), Colors,
-                     "Changes to desktop.display.scale are applied live by desktop.svc.",
-                     Muted => False);
-            W.Label (C, (Inner.x, Inner.y + 26, Inner.w, 22), Colors,
-                     "Display hardware modesets and scanout loans remain isolated inside display.svc.",
-                     Muted => True);
+      if Box2.h >= 120 then
+         W.Group_Box (C, Box2, Colors, "Saved Display Scenes (desktop.display.scene.*)", Inner, Padding => 10);
+         if Inner.w > 140 and then Inner.h >= 84 then
+            declare
+               Btn_Row_H : constant Natural := 30;
+               Note_H    : constant Natural := 20;
+               List_H    : constant Natural :=
+                 (if Inner.h > Btn_Row_H + Note_H + 12 then Inner.h - Btn_Row_H - Note_H - 12 else 28);
+               Row_H     : constant Natural := 24;
+               Vis_Rows  : constant Natural := Natural'Max (1, List_H / Row_H);
+               Max_Top   : constant Natural :=
+                 (if V.Model.Scene_Total > Vis_Rows then V.Model.Scene_Total - Vis_Rows else 0);
+               Has_Sel   : constant Boolean :=
+                 V.Model.Scene_Selected in 1 .. V.Model.Scene_Total;
+               Need_SB   : constant Boolean := V.Model.Scene_Total > Vis_Rows;
+               SB_W      : constant Natural := (if Need_SB then 16 else 0);
+               List_W    : constant Natural := (if Inner.w > SB_W + 4 then Inner.w - SB_W - 2 else Inner.w);
+               List_R    : constant CuBit.UI.Rect := (Inner.x, Inner.y, List_W, List_H);
+               Btn_Y     : constant Natural := Inner.y + List_H + 6;
+               Note_Y    : constant Natural := Btn_Y + Btn_Row_H + 2;
+               BX        : Natural := Inner.x;
+               BW        : Natural;
+            begin
+               if V.Model.Scene_Scroll > Max_Top then
+                  V.Model.Scene_Scroll := Max_Top;
+               end if;
+               if V.Model.Scene_Total = 0 then
+                  W.Label (C, (Inner.x, Inner.y + 4, Inner.w, 22), Colors,
+                           "No saved multi-monitor scenes yet. Arrange or Mirror displays in Desktop Settings to save one.",
+                           Muted => True);
+               else
+                  for Row in 0 .. Vis_Rows - 1 loop
+                     declare
+                        Idx     : constant Natural := V.Model.Scene_Scroll + Row + 1;
+                        RY      : constant Natural := Inner.y + Row * Row_H;
+                        Cur_Sel : Natural :=
+                          (if V.Model.Scene_Selected > 0 then V.Model.Scene_Selected - 1 else Natural'Last);
+                     begin
+                        exit when Idx > V.Model.Scene_Total or else RY + Row_H > Inner.y + List_H;
+                        W.List_Item
+                          (C, UI_St, Map,
+                           CuBit.UI.Controls.Control_ID (Natural (ID_SCENE_ITEM_FIRST) + Row),
+                           (Inner.x, RY, List_W, Row_H - 2), Damage, Colors,
+                           M.Scene_Row_Label (V.Model.Scene_Rows (Idx)),
+                           ItemIndex => Idx - 1,
+                           SelectedIndex => Cur_Sel,
+                           Result => Res);
+                        if Res.activated then
+                           V.Model.Scene_Selected := Idx;
+                        end if;
+                     end;
+                  end loop;
+                  if Need_SB then
+                     W.Vertical_Scrollbar
+                       (C, UI_St, Map, ID_SCENE_SCROLL,
+                        (Inner.x + List_W + 2, Inner.y, SB_W - 2, List_H),
+                        Damage, Colors, 0, Max_Top, V.Model.Scene_Scroll, Res,
+                        PageSize => Vis_Rows, WheelArea => List_R, WheelStep => 1);
+                  end if;
+               end if;
+
+               BW := W.Button_Width ("Toggle Extend / Mirror");
+               if Has_Sel then
+                  W.Button (C, UI_St, Map, ID_SCENE_TOGGLE, (BX, Btn_Y, BW, 26),
+                            Damage, Colors, "Toggle Extend / Mirror", Res);
+                  if Res.activated then
+                     Action := Action_Toggle_Scene_Topology;
+                  end if;
+               else
+                  W.Disabled_Button (C, (BX, Btn_Y, BW, 26), Colors, "Toggle Extend / Mirror");
+               end if;
+               BX := BX + BW + UM.Space_S;
+
+               BW := W.Button_Width ("Forget Scene");
+               if Has_Sel then
+                  W.Button (C, UI_St, Map, ID_SCENE_FORGET, (BX, Btn_Y, BW, 26),
+                            Damage, Colors, "Forget Scene", Res);
+                  if Res.activated then
+                     Action := Action_Forget_Scene;
+                  end if;
+               else
+                  W.Disabled_Button (C, (BX, Btn_Y, BW, 26), Colors, "Forget Scene");
+               end if;
+               BX := BX + BW + UM.Space_S;
+
+               BW := W.Button_Width ("Refresh");
+               W.Button (C, UI_St, Map, ID_SCENE_REFRESH, (BX, Btn_Y, BW, 26),
+                         Damage, Colors, "Refresh", Res);
+               if Res.activated then
+                  Action := Action_Refresh_Scenes;
+               end if;
+
+               W.Label (C, (Inner.x, Note_Y, Inner.w, 18), Colors,
+                        "Live modesets and scanout loans stay isolated in display.svc; Desktop recalls saved scenes automatically.",
+                        Muted => True);
+            end;
          end if;
       end if;
    end Render_Display;
@@ -1190,7 +1286,7 @@ package body Settings_View is
             when M.Page_Appearance =>
                Render_Appearance (V, C, UI_St, Map, Work_R, Damage, Colors);
             when M.Page_Display =>
-               Render_Display (V, C, UI_St, Map, Work_R, Damage, Colors);
+               Render_Display (V, C, UI_St, Map, Work_R, Damage, Colors, Action);
             when M.Page_Input =>
                Render_Input (V, C, UI_St, Map, Work_R, Damage, Colors);
             when M.Page_Region =>

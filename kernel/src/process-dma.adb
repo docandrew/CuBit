@@ -192,6 +192,93 @@ package body Process.DMA is
       Spinlocks.exitCriticalSection (Registry_Lock);
    end Retire_Step;
 
+   procedure Release_Quiesced
+     (PID : ProcessID; Generation : Unsigned_64; Reclaimed : out Unsigned_64) is
+      type Freed_Block is record
+         Physical : Unsigned_64 := 0;
+         Order    : Natural     := 0;
+      end record;
+      Batch_Max : constant := 64;
+      Batch     : array (1 .. Batch_Max) of Freed_Block;
+      Count     : Natural;
+      More      : Boolean;
+   begin
+      Reclaimed := 0;
+      if PID = NO_PROCESS or else Generation = 0 then
+         return;
+      end if;
+      --  1. Flip Retained => False on any live Owned blocks for this exact
+      --  incarnation so Retire_Step frees them upon exit.
+      Spinlocks.enterCriticalSection (Registry_Lock);
+      declare
+         Keep : Records.List;
+         Node : Records.Reference;
+      begin
+         loop
+            Records.Pop (Owned (PID), Node);
+            exit when Node = null;
+            declare
+               Data : Retirement.Allocation := Records.Value (Node);
+            begin
+               if Data.Retained and then Data.Owner = Unsigned_64 (PID)
+                 and then Data.Generation = Generation
+               then
+                  Data.Retained := False;
+                  Records.Set_Value (Node, Data);
+                  Reclaimed := Reclaimed + 1;
+               end if;
+            end;
+            Records.Push (Keep, Node);
+         end loop;
+         Records.Move (Keep, Owned (PID));
+      end;
+      Spinlocks.exitCriticalSection (Registry_Lock);
+
+      --  2. Reclaim any blocks already retired into Orphans for this exact
+      --  quiesced incarnation (whose page owner tags were already released by
+      --  Retire_Step). Free physical runs outside Registry_Lock.
+      loop
+         Count := 0;
+         More  := False;
+         Spinlocks.enterCriticalSection (Registry_Lock);
+         declare
+            Keep : Records.List;
+            Node : Records.Reference;
+         begin
+            loop
+               Records.Pop (Orphans, Node);
+               exit when Node = null;
+               declare
+                  Data : constant Retirement.Allocation := Records.Value (Node);
+               begin
+                  if Data.Retained and then Data.Domain = 0
+                    and then Data.Owner = Unsigned_64 (PID)
+                    and then Data.Generation = Generation
+                  then
+                     if Count < Batch_Max then
+                        Count := Count + 1;
+                        Batch (Count) := (Physical => Data.Physical, Order => Data.Order);
+                        Records.Release (Node);
+                        Reclaimed := Reclaimed + 1;
+                     else
+                        More := True;
+                        Records.Push (Keep, Node);
+                     end if;
+                  else
+                     Records.Push (Keep, Node);
+                  end if;
+               end;
+            end loop;
+            Records.Move (Keep, Orphans);
+         end;
+         Spinlocks.exitCriticalSection (Registry_Lock);
+         for I in 1 .. Count loop
+            Free_Block (Batch (I).Physical, Batch (I).Order);
+         end loop;
+         exit when not More or else Count = 0;
+      end loop;
+   end Release_Quiesced;
+
    Arena_Bytes    : constant Storage_Count :=
      Storage_Count ((Arenas'Size + System.Storage_Unit - 1) / System.Storage_Unit);
    Owned_Bytes    : constant Storage_Count :=
