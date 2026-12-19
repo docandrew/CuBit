@@ -104,6 +104,30 @@ is
        Parent_Domain   => (if Length >= 3 and then DI.From_Word (Words (2)) /= DI.No_Domain
                            then DI.From_Word (Words (2)) else DI.No_Domain)));
 
+   function Raw_To_Model_Locality (Raw : Unsigned_64) return Wire_Model_Locality is
+     (case Raw is
+         when 0      => Locality_Local_Shielded,
+         when 1      => Locality_Local_Standard,
+         when 2      => Locality_Remote_LAN,
+         when 3      => Locality_Remote_Cloud,
+         when others => Locality_Local_Shielded);
+
+   function Valid_Models_Ceiling (Words : Wire_Words; Length : Natural) return Boolean is
+     (Length >= 3
+      and then Is_Restricted_Domain (DI.From_Word (Words (0)))
+      and then (Words (1) and not Mask_Mod_Valid) = 0
+      and then (Words (2) and 16#FFFF#) <= 3
+      and then Shift_Right (Words (2), 32) = 0);
+
+   function Extract_Models_Ceiling (Words : Wire_Words) return Models_Ceiling_Spec is
+     ((Domain                   => DI.From_Word (Words (0)),
+       Shielded                 => (Words (1) and Bit_Mod_Shielded) /= 0,
+       Network_Allowed          => (Words (1) and Bit_Mod_Network) /= 0,
+       LAN_Allowed              => (Words (1) and Bit_Mod_LAN) /= 0,
+       Allow_Open_Text_To_Agent => (Words (1) and Bit_Mod_Open_Text) /= 0,
+       Max_Locality             => Raw_To_Model_Locality (Words (2) and 16#FFFF#),
+       Ram_Ceiling_MiB          => Unsigned_16 (Shift_Right (Words (2), 16) and 16#FFFF#)));
+
    function Valid_Spawn_Sub (Words : Wire_Words; Length : Natural) return Boolean is
      (Length >= 4
       and then Net_Bits_Valid (Words (1))
@@ -218,6 +242,22 @@ is
       end if;
    end Decode_Config_Ceiling;
 
+   procedure Decode_Models_Ceiling
+     (Words  : Wire_Words;
+      Length : Natural;
+      Spec   : out Models_Ceiling_Spec;
+      Valid  : out Boolean)
+   is
+   begin
+      if Valid_Models_Ceiling (Words, Length) then
+         Spec := Extract_Models_Ceiling (Words);
+         Valid := True;
+      else
+         Spec := (others => <>);
+         Valid := False;
+      end if;
+   end Decode_Models_Ceiling;
+
    procedure Decode_Spawn_Sub
      (Words  : Wire_Words;
       Length : Natural;
@@ -308,6 +348,14 @@ is
       pragma Assert (Valid_Config_Ceiling (Enc.Words, Enc.Length));
       pragma Assert (Extract_Config_Ceiling (Enc.Words, Enc.Length) = Spec);
    end Lemma_Config_Ceiling_Roundtrip;
+
+   procedure Lemma_Models_Ceiling_Roundtrip (Spec : Models_Ceiling_Spec) is
+      Enc : constant Encoded_Control := Encode_Models_Ceiling (Spec);
+   begin
+      DI.Lemma_From_To_Word (Spec.Domain);
+      pragma Assert (Valid_Models_Ceiling (Enc.Words, Enc.Length));
+      pragma Assert (Extract_Models_Ceiling (Enc.Words) = Spec);
+   end Lemma_Models_Ceiling_Roundtrip;
 
    procedure Lemma_Spawn_Sub_Roundtrip (Spec : Spawn_Sub_Spec) is
       Enc : constant Encoded_Control := Encode_Spawn_Sub (Spec);

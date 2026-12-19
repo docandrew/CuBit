@@ -10,4 +10,5 @@
     (Value.Typed (CCL_Type "CCL.Interfaces.Log_Retention.TYPE_SOURCE" "Log_Retention"))
     Class.Declaration_Managed "Logstore_Retention_Settings")
   (Setting "cubit.config.storage.database" Shape.Key Value.Text Class.Declaration_Managed "")
-  (Setting "storage.system-volume" Shape.Key Value.Text Class.Declaration_Managed "")])
+  (Setting "storage.system-volume" Shape.Key Value.Text Class.Declaration_Managed "")
+  (Setting "models.slot." Shape.Family Value.Text Class.Application_State "")])

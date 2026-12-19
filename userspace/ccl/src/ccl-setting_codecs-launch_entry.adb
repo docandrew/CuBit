@@ -77,6 +77,9 @@ package body CCL.Setting_Codecs.Launch_Entry with SPARK_Mode is
       elsif R.Next_Is_Word (Source, Position, "App_Category.Reference") then
          R.Expect_Word (Source, Position, OK, "App_Category.Reference");
          Item := Reference;
+      elsif R.Next_Is_Word (Source, Position, "App_Category.AI") then
+         R.Expect_Word (Source, Position, OK, "App_Category.AI");
+         Item := AI;
       else
          OK := False;
       end if;

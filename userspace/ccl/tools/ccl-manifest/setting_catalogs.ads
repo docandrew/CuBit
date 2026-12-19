@@ -14,7 +14,7 @@ with CuBit.Failures;
 
 package Setting_Catalogs is
 
-   Maximum_Settings : constant := 64;
+   Maximum_Settings : constant := 128;
    Maximum_Text     : constant := 96;
 
    subtype Text_Length is Natural range 0 .. Maximum_Text;

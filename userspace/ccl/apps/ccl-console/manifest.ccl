@@ -69,12 +69,14 @@
     # Live self-describing audio mixer endpoint (`mixer.in`, `mixer.latency`).
     (service "mixer" "mixer")
     # Live USB Audio (UAC1/UAC2) & USB MIDI 1.0 stream gateway (`usb-audio.audio`, `usb-audio.midi`).
-    (service "usb-audio" "usb-audio")]
+    (service "usb-audio" "usb-audio")
+    # Typed model broker & pure-Ada neural engine (`models.status`, `models.classify-email`, `models.bind`).
+    (service "models" "models")]
   # Without these the console runs; lexicon.*, system.*, wifi.*, llm.*,
   # secrets.*, net.* and machine.* say why not (machine.*, power.* and
   # graphics.* are then absent).
   optional => ["series" "lexicon" "installer" "network-stack" "wifi" "llm" "secrets" "tls" "resolver" "power" "power-sources"
-               "power-profile" "graphics-observer" "debug-session" "snapshots-observer" "snapshots-control" "domain-control" "mixer" "usb-audio"]
+               "power-profile" "graphics-observer" "debug-session" "snapshots-observer" "snapshots-control" "domain-control" "mixer" "usb-audio" "models"]
   scopes => [
     (config-all [File_Right.Read])
     # Every series, read only.

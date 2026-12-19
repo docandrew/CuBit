@@ -8037,6 +8037,7 @@ procedure main is
    function categoryIcon (group : Desktop_Launch.Category) return Desktop_Icons.Icon_ID is
      (case group is
          when CCL.Interfaces.Desktop_Launch.System => Desktop_Icons.Category_System,
+         when CCL.Interfaces.Desktop_Launch.AI => Desktop_Icons.Agent,
          when CCL.Interfaces.Desktop_Launch.Development => Desktop_Icons.Category_Development,
          when CCL.Interfaces.Desktop_Launch.Web => Desktop_Icons.Category_Web,
          when CCL.Interfaces.Desktop_Launch.Games => Desktop_Icons.Category_Games,
@@ -18149,6 +18150,7 @@ procedure main is
    begin
       case Group is
          when DL_Cat.System      => return "System";
+         when DL_Cat.AI          => return "AI";
          when DL_Cat.Development => return "Development";
          when DL_Cat.Web         => return "Web";
          when DL_Cat.Games       => return "Games";

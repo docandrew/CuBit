@@ -1,0 +1,393 @@
+-------------------------------------------------------------------------------
+--  CuBit models.svc — Read-Only GGUF Loader into Sealed CuBit Memory Objects
+--  Copyright (C) 2026 Jon Andrew
+--  SPDX-License-Identifier: GPL-3.0-or-later
+-------------------------------------------------------------------------------
+pragma Ada_2022;
+with Ada.Unchecked_Deallocation;
+with System; use System;
+with System.Storage_Elements; use System.Storage_Elements;
+with CuBit.Filesystem_Queues;
+with CuBit.Filesystem_Sessions;
+with CuBit.Filesystems;
+with CuBit.Messages;
+with CuBit.Monotonic;
+with Memory_Object_ABI;
+with Models.Broker;
+with Startup;
+
+package body GGUF_Loader is
+   package FS   renames CuBit.Filesystem_Sessions;
+   package FQ   renames CuBit.Filesystem_Queues;
+   package MABI renames Memory_Object_ABI;
+   use type FS.Token;
+   use type FS.Wait_Result;
+   use type MABI.Outcome;
+   use type Models.GGUF.Parse_Status;
+
+   ARENA_PAGES : constant := 256;
+   PATH_AT     : constant := 0;
+   DATA_AT     : constant := FQ.Page_Bytes;
+   CHUNK_BYTES : constant := (ARENA_PAGES - 1) * FQ.Page_Bytes;
+
+   DEFAULT_ROOT : constant String := "@system/models/";
+
+   procedure Free_Parsed is new Ada.Unchecked_Deallocation
+     (Models.GGUF.Parsed_GGUF, Parsed_GGUF_Access);
+
+   Session : FS.Session;
+
+   function Call
+     (Item     : FQ.Request;
+      Deadline : Unsigned_64;
+      Value    : out Unsigned_64) return Unsigned_32
+   is
+      Tag    : FS.Token;
+      Answer : FQ.Queues.Completion;
+      Got    : Boolean;
+      Waited : FS.Wait_Result;
+   begin
+      Value := 0;
+      if not FS.Can_Submit (Session) then
+         return CuBit.Filesystems.REPLY_ERR;
+      end if;
+      FS.Submit (Session, Item, Tag);
+      if Tag = 0 then
+         return CuBit.Filesystems.REPLY_ERR;
+      end if;
+      FS.Wait_Answer (Session, Deadline, Waited);
+      if Waited /= FS.Answer_Waiting then
+         return CuBit.Messages.REPLY_TIMEOUT;
+      end if;
+      FS.Reap (Session, Answer, Got);
+      if not Got or else Answer.Tag /= Tag then
+         return CuBit.Filesystems.REPLY_ERR;
+      end if;
+      Value := Answer.Answer.Value;
+      return Answer.Answer.Status;
+   end Call;
+
+   function Is_Safe_Path (S : String) return Boolean is
+   begin
+      if S'Length = 0 or else S'Length > 200 then
+         return False;
+      end if;
+      for C of S loop
+         if C not in '!' .. '~' then
+            return False;
+         end if;
+      end loop;
+      for I in S'First .. S'Last - 1 loop
+         if S (I .. I + 1) = ".." then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end Is_Safe_Path;
+
+   function Full_Path_For (Name : String) return String is
+   begin
+      if Name'Length >= DEFAULT_ROOT'Length
+        and then Name (Name'First .. Name'First + DEFAULT_ROOT'Length - 1) = DEFAULT_ROOT
+      then
+         return Name;
+      else
+         return DEFAULT_ROOT & Name;
+      end if;
+   end Full_Path_For;
+
+   procedure Release (Item : in out Loaded_GGUF) is
+      Ignore_O : MABI.Outcome;
+      Ignore_B : Boolean;
+      pragma Unreferenced (Ignore_O, Ignore_B);
+   begin
+      if Item.Parsed /= null then
+         Free_Parsed (Item.Parsed);
+      end if;
+      if MO.Valid (Item.Mem_Obj) then
+         if Item.RO_Address /= System.Null_Address then
+            Ignore_O := MO.Unmap (Item.Mem_Obj);
+         end if;
+         Ignore_B := MO.Close (Item.Mem_Obj);
+      end if;
+      Item.Mem_Obj    := MO.No_Memory;
+      Item.RO_Address := System.Null_Address;
+      Item.Byte_Len   := 0;
+      Item.Digest     := Models.Zero_Digest;
+      Item.Elapsed_Ms := 0;
+   end Release;
+
+   procedure Load_From_FS
+     (Name      : String;
+      Budget_Ms : Natural := 60_000;
+      Item      : in out Loaded_GGUF;
+      Status    : out Load_Status)
+   is
+      Started      : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Deadline     : constant Unsigned_64 :=
+        CuBit.Messages.Deadline_After (Unsigned_64 (Budget_Ms));
+      Queue_Opened : Boolean := False;
+      Handle       : Unsigned_64 := 0;
+      Ignore_U     : Unsigned_64 := 0;
+      Ignore_St    : Unsigned_32;
+      pragma Unreferenced (Ignore_St);
+      Inspect_St   : Unsigned_32;
+      File_Bytes   : Unsigned_64 := 0;
+      Pages_Need   : Unsigned_64 := 0;
+      RW_Addr      : System.Address := System.Null_Address;
+      MO_Obj       : MO.Memory := MO.No_Memory;
+      MO_Res       : MABI.Outcome;
+      Ignore_B     : Boolean;
+      pragma Unreferenced (Ignore_B);
+      At_Byte      : Natural := 0;
+      Count        : Unsigned_64 := 0;
+      Read_St      : Unsigned_32;
+      Parse_Res    : Models.GGUF.Parse_Status;
+   begin
+      Status := Err_Invalid_Path;
+      if not Is_Safe_Path (Name) then
+         return;
+      end if;
+
+      declare
+         Path : constant String := Full_Path_For (Name);
+      begin
+         if not Is_Safe_Path (Path) then
+            return;
+         end if;
+
+         Release (Item);
+
+         FS.Open (Session, Startup.Filesystem, ARENA_PAGES, Queue_Opened);
+         if not Queue_Opened then
+            Status := Err_No_Filesystem;
+            return;
+         end if;
+
+         declare
+            Path_Buf : String (1 .. Path'Length)
+              with Import, Address => FS.Arena (Session) + Storage_Offset (PATH_AT);
+         begin
+            Path_Buf := Path;
+            if Call ((Operation => FQ.Queue_Open,
+                      Options => Unsigned_32 (CuBit.Filesystems.OPEN_READ_ONLY),
+                      Length => Unsigned_64 (Path'Length),
+                      Arena_Offset => PATH_AT, others => <>),
+                     Deadline, Handle) /= CuBit.Filesystems.REPLY_OK
+            then
+               FS.Close (Session);
+               Status := Err_Open_Failed;
+               return;
+            end if;
+         end;
+
+         --  1. Query exact byte size via Queue_Describe (Directory.Inspection.V1).
+         Inspect_St := Call
+           ((Operation => FQ.Queue_Describe, Handle => Handle,
+             Length => CuBit.Filesystems.DIRECTORY_INSPECTION_BYTES,
+             Arena_Offset => DATA_AT, others => <>),
+            Deadline, Ignore_U);
+         if Inspect_St /= CuBit.Filesystems.REPLY_OK then
+            Ignore_St := Call ((Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+                               Deadline, Ignore_U);
+            FS.Close (Session);
+            Status := Err_Describe_Failed;
+            return;
+         end if;
+
+         declare
+            Info : CuBit.Filesystems.Entry_Inspection
+              with Import, Address => FS.Arena (Session) + Storage_Offset (DATA_AT);
+         begin
+            File_Bytes := Info.sizeBytes;
+         end;
+
+         if File_Bytes < 24
+           or else File_Bytes > Unsigned_64 (Models.GGUF.Max_Buffer_Bytes)
+           or else (File_Bytes + 4095) / 4096 > Unsigned_64 (MABI.Maximum_Pages)
+         then
+            Ignore_St := Call ((Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+                               Deadline, Ignore_U);
+            FS.Close (Session);
+            Status := Err_File_Too_Large;
+            return;
+         end if;
+
+         --  2. Allocate CuBit Memory Object and map Writable for streaming load.
+         Pages_Need := (File_Bytes + 4095) / 4096;
+         MO_Res := MO.Create
+           (Self => MO.Own_Process,
+            Pages => MABI.Page_Count (Pages_Need),
+            Writable => True,
+            Item => MO_Obj,
+            Grant => False);
+         if MO_Res /= MABI.Done then
+            Ignore_St := Call ((Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+                               Deadline, Ignore_U);
+            FS.Close (Session);
+            Status := Err_Memory_Object;
+            return;
+         end if;
+
+         MO_Res := MO.Map (MO_Obj, Writable => True, Address => RW_Addr);
+         if MO_Res /= MABI.Done or else RW_Addr = System.Null_Address then
+            Ignore_B := MO.Close (MO_Obj);
+            Ignore_St := Call ((Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+                               Deadline, Ignore_U);
+            FS.Close (Session);
+            Status := Err_Memory_Object;
+            return;
+         end if;
+
+         --  3. Stream 1 MiB chunks directly from filesystem arena into Memory Object.
+         declare
+            Dst : Models.Byte_Array (0 .. Natural (File_Bytes) - 1)
+              with Import, Address => RW_Addr;
+         begin
+            while At_Byte < Natural (File_Bytes) loop
+               Read_St := Call
+                 ((Operation => FQ.Queue_Read_At, Handle => Handle,
+                   Position => Unsigned_64 (At_Byte), Length => CHUNK_BYTES,
+                   Arena_Offset => DATA_AT, others => <>),
+                  Deadline, Count);
+               if Read_St /= CuBit.Filesystems.REPLY_OK or else Count > CHUNK_BYTES then
+                  MO_Res := MO.Unmap (MO_Obj);
+                  Ignore_B := MO.Close (MO_Obj);
+                  Ignore_St := Call ((Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+                                     Deadline, Ignore_U);
+                  FS.Close (Session);
+                  Status := Err_Read_Failed;
+                  return;
+               end if;
+               exit when Count = 0;
+               declare
+                  Take : constant Natural :=
+                    Natural'Min (Natural (Count), Natural (File_Bytes) - At_Byte);
+                  Src  : Models.Byte_Array (0 .. Take - 1)
+                    with Import, Address => FS.Arena (Session) + Storage_Offset (DATA_AT);
+               begin
+                  Dst (At_Byte .. At_Byte + Take - 1) := Src;
+                  At_Byte := At_Byte + Take;
+               end;
+            end loop;
+         end;
+
+         Ignore_St := Call ((Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+                            Deadline, Ignore_U);
+         FS.Close (Session);
+
+         if At_Byte /= Natural (File_Bytes) then
+            MO_Res := MO.Unmap (MO_Obj);
+            Ignore_B := MO.Close (MO_Obj);
+            Status := Err_Read_Failed;
+            return;
+         end if;
+
+         --  4. Seal the Memory Object READ-ONLY in hardware page tables!
+         MO_Res := MO.Unmap (MO_Obj);
+         if MO_Res /= MABI.Done then
+            Ignore_B := MO.Close (MO_Obj);
+            Status := Err_Seal_RO_Failed;
+            return;
+         end if;
+
+         MO_Res := MO.Map (MO_Obj, Writable => False, Address => Item.RO_Address);
+         if MO_Res /= MABI.Done or else Item.RO_Address = System.Null_Address then
+            Ignore_B := MO.Close (MO_Obj);
+            Status := Err_Seal_RO_Failed;
+            return;
+         end if;
+
+         Item.Mem_Obj  := MO_Obj;
+         Item.Byte_Len := Natural (File_Bytes);
+
+         --  5. FIPS 140-3 approved SHA-256 + SPARK-proved Models.GGUF.Parse
+         --     directly over the read-only sealed Memory Object pages!
+         Item.Parsed := new Models.GGUF.Parsed_GGUF;
+         declare
+            RO_Data : Models.Byte_Array (0 .. Item.Byte_Len - 1)
+              with Import, Address => Item.RO_Address;
+         begin
+            Item.Digest := Models.Broker.Compute_SHA256 (RO_Data);
+            Models.GGUF.Parse (RO_Data, Item.Parsed.all, Parse_Res);
+         end;
+
+         if Parse_Res /= Models.GGUF.Parse_Ok or else not Item.Parsed.Valid then
+            Release (Item);
+            Status := Err_Invalid_GGUF;
+            return;
+         end if;
+
+         Item.Elapsed_Ms := CuBit.Monotonic.Milliseconds - Started;
+         Status := Load_Ok;
+      end;
+   end Load_From_FS;
+
+   procedure Probe_Catalog_Downloaded
+     (Downloaded : out Models.Catalog.Downloaded_Map;
+      Budget_Ms  : Natural := 3_000)
+   is
+      Deadline     : constant Unsigned_64 :=
+        CuBit.Messages.Deadline_After (Unsigned_64 (Budget_Ms));
+      Queue_Opened : Boolean := False;
+      Handle       : Unsigned_64 := 0;
+      Ignore_U     : Unsigned_64 := 0;
+      Ignore_St    : Unsigned_32;
+      pragma Unreferenced (Ignore_St);
+   begin
+      for I in Models.Catalog.Entry_Index loop
+         Downloaded (I) := Models.Catalog.Entry_Is_Builtin (I);
+      end loop;
+
+      FS.Open (Session, Startup.Filesystem, 2, Queue_Opened);
+      if not Queue_Opened then
+         return;
+      end if;
+
+      for I in Models.Catalog.Entry_Index loop
+         if Models.Catalog.Entry_Is_GGUF (I) then
+            declare
+               Path : constant String := Full_Path_For (Models.Catalog.Entry_Id (I));
+            begin
+               if Is_Safe_Path (Path) and then Path'Length <= FQ.Page_Bytes then
+                  declare
+                     Path_Buf : String (1 .. Path'Length)
+                       with Import, Address => FS.Arena (Session) + Storage_Offset (PATH_AT);
+                  begin
+                     Path_Buf := Path;
+                     if Call ((Operation => FQ.Queue_Open,
+                               Options => Unsigned_32 (CuBit.Filesystems.OPEN_READ_ONLY),
+                               Length => Unsigned_64 (Path'Length),
+                               Arena_Offset => PATH_AT, others => <>),
+                              Deadline, Handle) = CuBit.Filesystems.REPLY_OK
+                     then
+                        Downloaded (I) := True;
+                        Ignore_St := Call
+                          ((Operation => FQ.Queue_Close, Handle => Handle, others => <>),
+                           Deadline, Ignore_U);
+                     end if;
+                  end;
+               end if;
+            end;
+         end if;
+      end loop;
+
+      FS.Close (Session);
+   end Probe_Catalog_Downloaded;
+
+   function Digest_Prefix_Hex (D : Models.Digest_256) return String is
+      Hex : constant String (1 .. 16) := "0123456789abcdef";
+      Out_S : String (1 .. 16);
+   begin
+      for I in 0 .. 7 loop
+         declare
+            B : constant Models.Byte := D (I);
+         begin
+            Out_S (I * 2 + 1) := Hex (Integer (Shift_Right (B, 4)) + 1);
+            Out_S (I * 2 + 2) := Hex (Integer (B and 16#0F#) + 1);
+         end;
+      end loop;
+      return Out_S;
+   end Digest_Prefix_Hex;
+
+end GGUF_Loader;

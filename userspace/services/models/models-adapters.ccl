@@ -1,0 +1,66 @@
+# CuBit Declarative Model Adapter Recipes (v1)
+#
+# Disambiguates strongly-typed model interfaces into two explicit binding modes:
+#   - Binding_Mode.Direct_Native : classical ML / fine-tuned / purpose-built
+#       models (linear TF-IDF, Whisper, embeddings, vision classifiers).
+#       NO system prompt, NO template, NO token projection.
+#   - Binding_Mode.LLM_Adapted   : general-purpose autoregressive LLMs (local
+#       GGUF or cloud llm.svc) adapted to a typed COMP-001 contract via a
+#       data-only Model_Adapter recipe below.
+#
+# Security properties enforced by SPARK-proved Models.Adapter + Models.Policy:
+#   1. Callers supply ONLY typed data fields, never system prompts.
+#   2. Models.Adapter.Render_Template neutralizes chat-template delimiters
+#      ("<|", "|>") and control characters inside untrusted caller fields.
+#   3. Constrained_Enum projections lock the output channel to Closed_Narrow
+#      and score ONLY K LM-head rows (local GGUF) or strictly validate exact
+#      enum variant labels (cloud llm.svc).
+(Model_Adapter_Catalog v1
+  adapters => [
+    (Model_Adapter
+      interface => "com.cubit-os.model.email-spam-classifier@1"
+      model_hint => "*"
+      binding_mode => Binding_Mode.LLM_Adapted
+      channel => Output_Channel.Closed_Narrow
+      system_prompt => "You classify emails strictly as Spam or Ham. Reply ONLY with Probably_Spam or Probably_Not_Spam."
+      input_template => "Classify this email as Spam or Ham.\nFrom: {sender}\nSubject: {subject}\nBody: {body}\nLabel:"
+      projection => (Constrained_Enum
+        variants => [
+          (Enum_Variant label => "Probably_Spam"     primary => "Spam" fallback => "Yes")
+          (Enum_Variant label => "Probably_Not_Spam" primary => "Ham"  fallback => "No")]))
+
+    # Compact model-specific override tuned for SmolLM2-135M (short prompt, crisp cue)
+    (Model_Adapter
+      interface => "com.cubit-os.model.email-spam-classifier@1"
+      model_hint => "smollm2-135m-q8_0.gguf"
+      binding_mode => Binding_Mode.LLM_Adapted
+      channel => Output_Channel.Closed_Narrow
+      system_prompt => "Classify email as Spam or Ham."
+      input_template => "Email triage (Spam or Ham).\nFrom: {sender}\nSubject: {subject}\nBody: {body}\nClass:"
+      projection => (Constrained_Enum
+        variants => [
+          (Enum_Variant label => "Probably_Spam"     primary => "Spam" fallback => "Yes")
+          (Enum_Variant label => "Probably_Not_Spam" primary => "Ham"  fallback => "No")]))
+
+    (Model_Adapter
+      interface => "com.cubit-os.model.text-summarizer@1"
+      model_hint => "*"
+      binding_mode => Binding_Mode.LLM_Adapted
+      channel => Output_Channel.Open_Text
+      system_prompt => "Summarize the text in one concise sentence."
+      input_template => "Summarize: {text}"
+      projection => (Bounded_Text max_tokens => 24))
+
+    # 3-way typed enum interface — zero custom Ada inference code required!
+    (Model_Adapter
+      interface => "com.cubit-os.model.email-urgency@1"
+      model_hint => "*"
+      binding_mode => Binding_Mode.LLM_Adapted
+      channel => Output_Channel.Closed_Narrow
+      system_prompt => "Rate email urgency strictly as Urgent, Normal, or Low_Priority."
+      input_template => "Rate urgency (Urgent, Normal, Low).\nFrom: {sender}\nSubject: {subject}\nBody: {body}\nUrgency:"
+      projection => (Constrained_Enum
+        variants => [
+          (Enum_Variant label => "Urgent"       primary => "Urgent" fallback => "High")
+          (Enum_Variant label => "Normal"       primary => "Normal" fallback => "Medium")
+          (Enum_Variant label => "Low_Priority" primary => "Low"    fallback => "Later")]))])

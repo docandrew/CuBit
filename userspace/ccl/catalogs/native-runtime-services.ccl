@@ -107,6 +107,8 @@
   (service usb-audio 60 read-write)
   # Read-only hardware inventory inspection via devmgr's untagged Device_Inspection endpoint.
   (service device-observer 61 read-write (tier admin))
+  # Typed model broker & pure-Ada neural inference gateway (models.svc).
+  (service models 62 read-write)
   (notification keyboard 1 publish-and-manage)
   (notification mouse 10 publish-and-manage)
   (notification ipc-test-registration 14 publish-and-manage)
@@ -130,4 +132,5 @@
   (notification file-picker 53 publish-and-manage)
   (notification hwkey 54 publish-and-manage)
   (notification snapshots 56 publish-and-manage)
-  (notification usb-audio 60 publish-and-manage))
+  (notification usb-audio 60 publish-and-manage)
+  (notification models 62 publish-and-manage))

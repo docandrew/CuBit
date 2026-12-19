@@ -1,0 +1,20 @@
+# models.svc: CuBit typed model broker & pure-Ada inference service (Role 62).
+# Holds ZERO filesystem write authority, ZERO raw network, ZERO secrets, and
+# ZERO desktop/display authority. Read-only access is strictly scoped to
+# @system/models/ for verified GGUF weight loading into read-only Memory Objects,
+# and config access is strictly scoped to models.slot.* slot bindings.
+# Optional llm.svc link is only reachable for non-Shielded domains admitted by
+# SPARK-proved Models.Policy.
+(Executable_Manifest
+  identity => "com.cubit.models"
+  version => "0.3.0"
+  requests => [
+    (service "logstore" "logstore")
+    (service "config" "config")
+    (service "filesystem" "filesystem")
+    (service "llm" "llm")
+    (notification "models" Notify_Access.Manage "registration")]
+  optional => ["logstore" "llm"]
+  scopes => [
+    (config [File_Right.Read File_Right.Write] "models.slot.")
+    (filesystem [File_Right.Read] "@system/models/")])

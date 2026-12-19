@@ -2474,7 +2474,8 @@ procedure main is
       Role = CuBit.Power_Requests.Service_Role or else
       Role = CuBit.File_Picker_Protocol.Service_Role or else
       Role = CuBit.Snapshot_Protocol.Service_Role or else
-      Role = 60);
+      Role = 60 or else
+      Role = Unsigned_64 (Domain_Policy.Role_Models));
 
    --  For each launched-service role: the live process procmgr started with
    --  its registration, until that process exits.
@@ -3168,6 +3169,9 @@ procedure main is
       elsif Role = 60 then
          --  USB Audio (UAC1/UAC2) & USB MIDI 1.0 stream gateway, System-domain startup only.
          return systemStartup and then Identity = "com.cubit.usb-audio";
+      elsif Role = Unsigned_64 (Domain_Policy.Role_Models) then
+         --  Typed model broker & pure-Ada neural engine (models.svc), System-domain startup only.
+         return systemStartup and then Identity = "com.cubit.models";
       end if;
       return False;
    end registrationAllowed;
@@ -3376,6 +3380,7 @@ procedure main is
 
    Domains_State       : DR.Registry;
    Secrets_Synced      : Boolean := False;
+   Models_Synced       : Boolean := False;
    pendingTargetDomain : DI.Domain_Identity := DI.No_Domain;
    pendingCallerDomain : DI.Domain_Identity := DI.No_Domain;
 
@@ -3737,6 +3742,8 @@ procedure main is
    procedure Broadcast_Domain_Lifecycle
      (Op : Unsigned_32;
       Id : DI.Domain_Identity);
+
+   procedure Sync_Models_Broker_If_Ready;
 
    --  Single System-service broker grant funnel: every shared System_Domain
    --  service endpoint handed to a non-System Trust Domain MUST be marked
@@ -5507,6 +5514,8 @@ procedure main is
             Issued_Tag := CuBit.Audio_Control.Playback_Authority_Tag;
          elsif Role = 60 then
             Issued_Tag := 16#5553_4241_5544_0001#;
+         elsif Role = Unsigned_64 (Domain_Policy.Role_Models) then
+            Issued_Tag := 16#4D4F_4445_4C53_0001#;
          elsif isClockControl then
             Issued_Tag := CuBit.Clock_Control.Authority_Tag;
          elsif isDiskInstall then
@@ -5610,6 +5619,9 @@ procedure main is
                   return;
                end if;
             end;
+            if Provider_Role = Unsigned_64 (DP.Role_Models) then
+               Sync_Models_Broker_If_Ready;
+            end if;
          end if;
          if Builder_Secrets and then Issued_Tag = 0 then
             Issued_Tag := CuBit.Secrets_Protocol.Builder_Authority_Tag;
@@ -5700,6 +5712,7 @@ procedure main is
                            or else Role = CuBit.Installer_Protocol.Service_Role
                            or else Role = CuBit.Llm_Protocol.Service_Role
                            or else Role = CuBit.Snapshot_Protocol.Service_Role
+                           or else Role = Unsigned_64 (DP.Role_Models)
                            or else Role = DRIVER_ACPI)
                then
                   declare
@@ -15148,6 +15161,15 @@ procedure main is
       return H.No_Endpoint;
    end Secrets_Endpoint;
 
+   function Models_Endpoint return H.Endpoint is
+      Pid : constant Process_ID := Registrants (Unsigned_64 (DP.Role_Models));
+   begin
+      if Pid /= No_Process then
+         return mailboxOf (Pid);
+      end if;
+      return H.No_Endpoint;
+   end Models_Endpoint;
+
    procedure Write_FS_Ceiling_Entry
      (Buf    : in out Storage_Array;
       Slot   : Natural;
@@ -15260,6 +15282,72 @@ procedure main is
       end loop;
       Secrets_Synced := True;
    end Sync_Secrets_Broker_If_Ready;
+
+   procedure Push_Models_Domain_Ceiling
+     (Id   : DI.Domain_Identity;
+      Spec : DP.Domain_Spec)
+   is
+      use type DP.Network_Profile;
+      use type DP.Principal_Kind;
+      Ep     : constant H.Endpoint := Models_Endpoint;
+      Found  : Boolean := False;
+      Rec    : DR.Domain_Record;
+      P_Kind : DP.Principal_Kind := DP.Standard_User;
+      Net_OK : Boolean;
+      LAN_OK : Boolean;
+      Max_L  : DCA.Wire_Model_Locality;
+      Req    : Message;
+      Ignore : MessageTag;
+   begin
+      if not Valid (Ep) or else not DCA.Is_Restricted_Domain (Id) then
+         return;
+      end if;
+      DR.Lookup (Domains_State, Id, Found, Rec);
+      if Found then
+         P_Kind := Rec.Kind;
+      end if;
+      Net_OK := not Spec.Shielded and then Spec.Envelope.Network.Profile /= DP.No_Network;
+      LAN_OK := Net_OK and then Spec.Envelope.Network.Allow_LAN;
+      if Spec.Shielded then
+         Max_L := DCA.Locality_Local_Shielded;
+      elsif not Net_OK then
+         Max_L := DCA.Locality_Local_Standard;
+      else
+         Max_L := DCA.Locality_Remote_Cloud;
+      end if;
+      Req := DCI.To_Message
+        (DCA.Encode_Models_Ceiling
+           ((Domain                   => Id,
+             Shielded                 => Spec.Shielded,
+             Network_Allowed          => Net_OK,
+             LAN_Allowed              => LAN_OK,
+             Allow_Open_Text_To_Agent => P_Kind not in DP.Autonomous_Agent | DP.Ephemeral_Guest,
+             Max_Locality             => Max_L,
+             Ram_Ceiling_MiB          => (if P_Kind = DP.Ephemeral_Guest then 512 else 2048))));
+      Ignore := capCall (Ep, Req, Deadline_After (500));
+   end Push_Models_Domain_Ceiling;
+
+   procedure Sync_Models_Broker_If_Ready is
+      Ep        : constant H.Endpoint := Models_Endpoint;
+      Broker_OK : Boolean := False;
+   begin
+      if Models_Synced or else not Valid (Ep) or else not H.Valid (PH.Domain_Authority) then
+         return;
+      end if;
+      Ensure_System_Broker_Endpoint (Ep, "models.svc", Broker_OK);
+      if not Broker_OK then
+         return;
+      end if;
+      for I in DR.Domain_Index loop
+         if Domains_State.Slots (I).Used and then
+            Domains_State.Slots (I).Identity /= DI.System_Domain
+         then
+            Push_Models_Domain_Ceiling
+              (Domains_State.Slots (I).Identity, Domains_State.Slots (I).Spec);
+         end if;
+      end loop;
+      Models_Synced := True;
+   end Sync_Models_Broker_If_Ready;
 
    procedure Push_Broker_Ceilings
      (Id                  : DI.Domain_Identity;
@@ -15452,6 +15540,9 @@ procedure main is
 
       --  4. Secrets broker_partitioned policy (if already registered)
       Push_Secrets_Domain_Ceiling (Id, Spec);
+
+      --  5. Models broker Trust Domain locality & privacy ceiling (if registered)
+      Push_Models_Domain_Ceiling (Id, Spec);
    end Push_Broker_Ceilings;
 
    procedure Broadcast_Domain_Lifecycle
@@ -15460,6 +15551,7 @@ procedure main is
    is
       Req    : Message := DCI.To_Message (DCA.Encode_Domain_Target (Op, Id));
       Ep     : constant H.Endpoint := Secrets_Endpoint;
+      Mod_Ep : constant H.Endpoint := Models_Endpoint;
       Ignore : MessageTag;
    begin
       if Valid (PH.Filesystem) then
@@ -15473,6 +15565,9 @@ procedure main is
       end if;
       if Valid (Ep) then
          Ignore := capCall (Ep, Req, Deadline_After (500));
+      end if;
+      if Valid (Mod_Ep) then
+         Ignore := capCall (Mod_Ep, Req, Deadline_After (500));
       end if;
    end Broadcast_Domain_Lifecycle;
 
@@ -16212,6 +16307,7 @@ procedure main is
         Is_Domain_Controller or else PO.Is_Observer (Msg.authorityTag);
    begin
       Sync_Secrets_Broker_If_Ready;
+      Sync_Models_Broker_If_Ready;
 
       case Msg.tag.label is
          when DCA.Op_Domain_List =>
@@ -18890,6 +18986,9 @@ begin
                      end if;
                      if not Valid (Secrets_Endpoint) then
                         Secrets_Synced := False;
+                     end if;
+                     if not Valid (Models_Endpoint) then
+                        Models_Synced := False;
                      end if;
                      --  GPU-014: what it posted to the renderer report, and
                      --  its own entry, turn stale (devmgr keeps them).

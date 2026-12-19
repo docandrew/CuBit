@@ -1,0 +1,13 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Models desktop GUI: talks to models.svc over strongly-typed CCL.Objects IPC
+# and mints least-privilege scoped capabilities for its Playground tab.
+# Holds ZERO raw network authority and ZERO filesystem write authority.
+(Executable_Manifest
+  identity => "com.cubit.models-app"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Models"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "models" "models")]
+  optional => ["logstore" "models"])

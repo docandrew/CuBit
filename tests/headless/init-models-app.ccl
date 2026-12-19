@@ -1,0 +1,12 @@
+# Live models.app GUI integration profile: boots models.svc (Role 62) alongside
+# the native Machined Alloy Models desktop app (models.app) so headless tests
+# exercise strongly-typed CCL.Objects IPC, catalog GGUF loading into RO memory,
+# and least-privilege kernel-badged Playground inference from inside the GUI.
+(startup v1
+  (start "logstore.svc" (test-console approve-declared))
+  (start "clock.svc")
+  (start "models.svc")
+  (start "display.svc")
+  (start "desktop.svc")
+  (start "models.app")
+)

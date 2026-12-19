@@ -77,6 +77,9 @@
   (file optical "timesync" "apps/timesync.svc")
   (file optical "secrets" "apps/secrets.svc")
   (file optical "llm" "apps/llm.svc")
+  (file optical "models" "apps/models.svc")
+  (file optical "models-app" "apps/models.app")
+  (file optical "models-fetch" "apps/models-fetch.app")
   (file optical "agent" "apps/agent.app")
   (file optical "tls-roots" "apps/tls/roots.der")
   # The LAN remote session, listening with builds granted, and the

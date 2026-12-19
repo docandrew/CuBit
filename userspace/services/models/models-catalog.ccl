@@ -1,0 +1,74 @@
+# CuBit Curated Model Catalog (v1)
+# Vetted local GGUF weights and cloud flagship entries with pinned FIPS 140-3
+# SHA-256 digests, RAM ceilings, and COMP-001 typed interface compatibility
+# (com.cubit-os.model.*@1).
+#
+# A network-scoped installer downloads external GGUF files, verifies SHA-256
+# against this signed catalog, and stages them into read-only @system/models/.
+# models.svc never holds network write or filesystem write authority; it
+# re-verifies SHA-256 and SPARK-proved Models.GGUF bounds on every load.
+(Model_Catalog v1
+  models => [
+    (Model_Entry
+      id => "ada.linear.spam-f32"
+      kind => Model_Kind.Builtin_Linear
+      locality => Model_Locality.Local_Standard
+      quant => "F32"
+      size_mib => 1
+      ram_mib => 1
+      interfaces => ["com.cubit-os.model.email-spam-classifier@1"])
+    (Model_Entry
+      id => "ada.transformer.spam-q8"
+      kind => Model_Kind.Builtin_Transformer
+      locality => Model_Locality.Local_Standard
+      quant => "Q8_0"
+      size_mib => 1
+      ram_mib => 4
+      interfaces => ["com.cubit-os.model.email-spam-classifier@1"])
+    (Model_Entry
+      id => "ada.transformer.spam-q4-shld"
+      kind => Model_Kind.Builtin_Transformer
+      locality => Model_Locality.Local_Shielded
+      quant => "Q4_0"
+      size_mib => 1
+      ram_mib => 2
+      interfaces => ["com.cubit-os.model.email-spam-classifier@1"])
+    (Model_Entry
+      id => "smollm2-135m-q8_0"
+      kind => Model_Kind.External_GGUF
+      locality => Model_Locality.Local_Standard
+      file => "smollm2-135m-q8_0.gguf"
+      quant => "Q8_0"
+      size_mib => 138
+      ram_mib => 320
+      sha256 => "5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83"
+      url => "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf"
+      interfaces => [
+        "com.cubit-os.model.email-spam-classifier@1"
+        "com.cubit-os.model.text-summarizer@1"
+        "com.cubit-os.model.generate@1"])
+    (Model_Entry
+      id => "qwen2.5-1.5b-q4_k_m"
+      kind => Model_Kind.External_GGUF
+      locality => Model_Locality.Local_Standard
+      file => "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+      quant => "Q4_K_M"
+      size_mib => 1066
+      ram_mib => 1536
+      sha256 => "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
+      url => "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+      interfaces => [
+        "com.cubit-os.model.email-spam-classifier@1"
+        "com.cubit-os.model.text-summarizer@1"
+        "com.cubit-os.model.generate@1"])
+    (Model_Entry
+      id => "cloud.llm-flagship"
+      kind => Model_Kind.Cloud_Llm_Service
+      locality => Model_Locality.Remote_Cloud
+      quant => "Cloud"
+      size_mib => 0
+      ram_mib => 0
+      interfaces => [
+        "com.cubit-os.model.email-spam-classifier@1"
+        "com.cubit-os.model.text-summarizer@1"
+        "com.cubit-os.model.generate@1"])])

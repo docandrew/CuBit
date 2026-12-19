@@ -225,6 +225,38 @@ is
                  and then (if Spec.Has_Parent then Spec.Parent_Domain /= DI.No_Domain
                            else Spec.Parent_Domain = DI.No_Domain));
 
+   --  3d2. Models Op_Set_Domain_Ceiling (Trust Domain locality & privacy ceiling)
+   type Wire_Model_Locality is
+     (Locality_Local_Shielded,
+      Locality_Local_Standard,
+      Locality_Remote_LAN,
+      Locality_Remote_Cloud);
+
+   type Models_Ceiling_Spec is record
+      Domain                   : DI.Domain_Identity  := DI.No_Domain;
+      Shielded                 : Boolean             := True;
+      Network_Allowed          : Boolean             := False;
+      LAN_Allowed              : Boolean             := False;
+      Allow_Open_Text_To_Agent : Boolean             := False;
+      Max_Locality             : Wire_Model_Locality := Locality_Local_Shielded;
+      Ram_Ceiling_MiB          : Unsigned_16         := 512;
+   end record;
+
+   function Encode_Models_Ceiling (Spec : Models_Ceiling_Spec) return Encoded_Control
+   with
+      Global => null,
+      Post   => Encode_Models_Ceiling'Result.Label = Op_Set_Domain_Ceiling
+                and then Encode_Models_Ceiling'Result.Length = 3;
+
+   procedure Decode_Models_Ceiling
+     (Words  : Wire_Words;
+      Length : Natural;
+      Spec   : out Models_Ceiling_Spec;
+      Valid  : out Boolean)
+   with
+      Global => null,
+      Post   => (if Valid then Is_Restricted_Domain (Spec.Domain));
+
    --  3e. procmgr Op_Domain_Spawn_Sub (new Principal Root or Sub-Domain)
    type Storage_Spawn_Policy is record
       Has_Root          : Boolean     := False;
@@ -364,6 +396,12 @@ is
       Pre    => Is_Restricted_Domain (Spec.Domain)
                 and then (if Spec.Has_Parent then Spec.Parent_Domain /= DI.No_Domain
                           else Spec.Parent_Domain = DI.No_Domain);
+
+   procedure Lemma_Models_Ceiling_Roundtrip (Spec : Models_Ceiling_Spec)
+   with
+      Ghost,
+      Global => null,
+      Pre    => Is_Restricted_Domain (Spec.Domain);
 
    procedure Lemma_Spawn_Sub_Roundtrip (Spec : Spawn_Sub_Spec)
    with
@@ -634,6 +672,20 @@ private
    Bit_Cfg_System_RO : constant Unsigned_64 := 2;
    Mask_Cfg_Valid    : constant Unsigned_64 := Bit_Cfg_Isolated or Bit_Cfg_System_RO;
 
+   Bit_Mod_Shielded  : constant Unsigned_64 := 1;
+   Bit_Mod_Network   : constant Unsigned_64 := 2;
+   Bit_Mod_LAN       : constant Unsigned_64 := 4;
+   Bit_Mod_Open_Text : constant Unsigned_64 := 8;
+   Mask_Mod_Valid    : constant Unsigned_64 :=
+     Bit_Mod_Shielded or Bit_Mod_Network or Bit_Mod_LAN or Bit_Mod_Open_Text;
+
+   function Encode_Model_Locality (L : Wire_Model_Locality) return Unsigned_64 is
+     (case L is
+         when Locality_Local_Shielded => 0,
+         when Locality_Local_Standard => 1,
+         when Locality_Remote_LAN     => 2,
+         when Locality_Remote_Cloud   => 3);
+
    Bit_Sto_Has_Root     : constant Unsigned_64 := 1;
    Bit_Sto_Allow_Write  : constant Unsigned_64 := 2;
    Bit_Sto_System_RO    : constant Unsigned_64 := 4;
@@ -733,6 +785,19 @@ private
           1 => (if Spec.Isolated_RW then Bit_Cfg_Isolated else 0)
                or (if Spec.Allow_System_RO then Bit_Cfg_System_RO else 0),
           2 => (if Spec.Has_Parent then DI.To_Word (Spec.Parent_Domain) else 0),
+          3 => 0]));
+
+   function Encode_Models_Ceiling (Spec : Models_Ceiling_Spec) return Encoded_Control is
+     ((Label  => Op_Set_Domain_Ceiling,
+       Length => 3,
+       Words  =>
+         [0 => DI.To_Word (Spec.Domain),
+          1 => (if Spec.Shielded then Bit_Mod_Shielded else 0)
+               or (if Spec.Network_Allowed then Bit_Mod_Network else 0)
+               or (if Spec.LAN_Allowed then Bit_Mod_LAN else 0)
+               or (if Spec.Allow_Open_Text_To_Agent then Bit_Mod_Open_Text else 0),
+          2 => Encode_Model_Locality (Spec.Max_Locality)
+               or Shift_Left (Unsigned_64 (Spec.Ram_Ceiling_MiB), 16),
           3 => 0]));
 
    function Encode_Spawn_Sub (Spec : Spawn_Sub_Spec) return Encoded_Control is

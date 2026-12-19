@@ -104,6 +104,7 @@ is
    Role_Printer            : constant Service_Role_Index := 59;
    Role_USB_Audio          : constant Service_Role_Index := 60;
    Role_Device_Observer    : constant Service_Role_Index := 61;
+   Role_Models             : constant Service_Role_Index := 62;
 
    function Roles_Covered (Child, Parent : Role_Set) return Boolean is
      (for all R in Service_Role_Index => (if Child (R) then Parent (R)));
@@ -602,7 +603,7 @@ is
    App_Sandbox_Allowed_Roles : constant Role_Set :=
      [Role_Desktop | Role_Display | Role_GPU | Role_Filesystem | Role_Netstack
       | Role_TLS | Role_Mixer | Role_Config | Role_Logstore | Role_Clock
-      | Role_Lexicon | Role_File_Picker | Role_Printer => True,
+      | Role_Lexicon | Role_File_Picker | Role_Printer | Role_Models => True,
       others => False];
 
    function Attenuate_For_App_Isolation

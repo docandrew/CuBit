@@ -56,4 +56,6 @@ package CCL_Native_Bindings is
    function Mixer              return CuBit.Handles.Endpoint; --  "mixer"
    --  usb-audio.svc: live USB Audio (UAC1/UAC2) & USB MIDI 1.0 stream gateway.
    function USB_Audio          return CuBit.Handles.Endpoint; --  "usb-audio"
+   --  models.svc: self-describing typed model broker & pure-Ada neural engine.
+   function Models             return CuBit.Handles.Endpoint; --  "models"
 end CCL_Native_Bindings;

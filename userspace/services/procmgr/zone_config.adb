@@ -144,7 +144,7 @@ is
             end loop;
 
             if Text (Start .. Stop) = "*" then
-               for R in DP.Service_Role_Index range 1 .. DP.Role_Device_Observer loop
+               for R in DP.Service_Role_Index range 1 .. DP.Role_Models loop
                   pragma Loop_Invariant
                     (for all K in DP.Service_Role_Index =>
                        (if SR.Catalog_Tier_Of (Unsigned_32 (K)) = SR.TCB_Hardware then
@@ -266,7 +266,7 @@ is
         or else Roles (DP.Role_Snapshots_Observer)
         or else Roles (DP.Role_Snapshots_Control)
         or else Roles (DP.Role_Device_Observer)
-        or else (for some R in 62 .. DP.Service_Role_Index'Last => Roles (R))
+        or else (for some R in 63 .. DP.Service_Role_Index'Last => Roles (R))
       then
          Kinds (SL.Observation) := True;
       end if;

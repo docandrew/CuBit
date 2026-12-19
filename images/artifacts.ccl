@@ -18,6 +18,7 @@
   (artifact "hid-i2c" repository "kernel/isodir/boot/hid-i2c.drv")
   (artifact "mixer" repository "kernel/isodir/boot/mixer.svc")
   (artifact "usb-audio" repository "kernel/isodir/boot/usb-audio.svc")
+  (artifact "models" repository "kernel/isodir/boot/models.svc")
   (artifact "vst-osc" repository "kernel/isodir/boot/vst-osc.app")
   (artifact "vst-filter" repository "kernel/isodir/boot/vst-filter.app")
   (artifact "vst-fx" repository "kernel/isodir/boot/vst-fx.app")
@@ -61,6 +62,8 @@
   (artifact "zones-app" repository "kernel/isodir/boot/zones.app")
   (artifact "secrets-app" repository "kernel/isodir/boot/secrets.app")
   (artifact "osk" repository "kernel/isodir/boot/osk.app")
+  (artifact "models-app" repository "kernel/isodir/boot/models.app")
+  (artifact "models-fetch" repository "kernel/isodir/boot/models-fetch.app")
   (artifact "config-inspector" repository "kernel/isodir/boot/config-inspector.app")
   (artifact "boot-logs" repository "kernel/isodir/boot/boot-logs.app")
   # The Debugger (DBG-001) and its Ada and Rust demo targets.
