@@ -135,3 +135,169 @@ fonts-native-aarch64:
 
 fonts-test:
 	$(CARGO) test --locked --offline --release --target $(HOST_RUST_TARGET) -p cubit-fonts
+
+.PHONY: video-host video-native video-test
+VIDEO_KEEP_SYMS := \
+	--keep-global-symbol=cubit_video_codecs_caps \
+	--keep-global-symbol=cubit_video_decode_h264 \
+	--keep-global-symbol=cubit_video_decode_av1 \
+	--keep-global-symbol=cubit_h264_open \
+	--keep-global-symbol=cubit_h264_decode_au \
+	--keep-global-symbol=cubit_h264_close \
+	--keep-global-symbol=cubit_av1_open \
+	--keep-global-symbol=cubit_av1_open_mt \
+	--keep-global-symbol=cubit_av1_send_tu \
+	--keep-global-symbol=cubit_av1_decode_tu \
+	--keep-global-symbol=cubit_av1_drain \
+	--keep-global-symbol=cubit_av1_flush \
+	--keep-global-symbol=cubit_av1_close
+VIDEO_ENTRY_U := \
+	-u cubit_video_codecs_caps \
+	-u cubit_video_decode_h264 \
+	-u cubit_video_decode_av1 \
+	-u cubit_h264_open -u cubit_h264_decode_au -u cubit_h264_close \
+	-u cubit_av1_open -u cubit_av1_open_mt -u cubit_av1_send_tu -u cubit_av1_decode_tu -u cubit_av1_drain -u cubit_av1_flush -u cubit_av1_close
+
+video-host:
+	$(CARGO) --config 'target.x86_64-unknown-linux-gnu.rustflags=["-C","target-cpu=x86-64-v3"]' \
+	  build --locked --offline --profile video --target x86_64-unknown-linux-gnu -p cubit-video-codecs
+	mkdir -p build/video-host
+	ld -r $(VIDEO_ENTRY_U) --start-group build/cargo/x86_64-unknown-linux-gnu/video/libcubit_video_codecs.a --end-group -o build/video-host/codecs.o
+	objcopy $(VIDEO_KEEP_SYMS) --keep-global-symbol=DW.ref.rust_eh_personality build/video-host/codecs.o build/video-host/codecs_clean.o
+	rm -f build/video-host/libcubit_video_codecs.a.new
+	ar rcs build/video-host/libcubit_video_codecs.a.new build/video-host/codecs_clean.o
+	rm -f build/video-host/codecs.o build/video-host/codecs_clean.o
+	if cmp -s build/video-host/libcubit_video_codecs.a.new build/video-host/libcubit_video_codecs.a; then \
+	  rm build/video-host/libcubit_video_codecs.a.new; \
+	else mv build/video-host/libcubit_video_codecs.a.new build/video-host/libcubit_video_codecs.a; fi
+
+video-native:
+	python3 video/prepare-native-vendor.py "$(CUBIT_RUST_VENDOR)" build/video-native-vendor
+	bash std/cargo-cubit.sh cargo \
+	  --config 'source.crates-io.replace-with="cubit-vendor"' \
+	  --config 'source.cubit-vendor.directory="$(abspath build/video-native-vendor)"' \
+	  --config 'target.x86_64-unknown-cubit.rustflags=["--remap-path-prefix=$(REPO_ROOT)=."]' \
+	  build --locked --offline --profile video -p cubit-video-codecs --features native \
+	  --target $(FONT_TARGET) -Zjson-target-spec -Zbuild-std=std,panic_abort \
+	  --target-dir build/cargo-video-native
+	mkdir -p build/video-native
+	ld -r $(VIDEO_ENTRY_U) -u cubit_std_allocate -u cubit_std_release \
+	  --start-group build/cargo-video-native/x86_64-unknown-cubit/video/libcubit_video_codecs.a --end-group \
+	  -o build/video-native/codecs.o
+	objcopy $(VIDEO_KEEP_SYMS) build/video-native/codecs.o build/video-native/codecs_clean.o
+	rm -f build/video-native/libcubit_video_codecs.a.new
+	ar rcs build/video-native/libcubit_video_codecs.a.new build/video-native/codecs_clean.o
+	rm -f build/video-native/codecs.o build/video-native/codecs_clean.o
+	python3 ../../tools/check_archive_overlap.py --runtime ../runtime/adalib/libgnat-user.a \
+	  build/video-native/libcubit_video_codecs.a.new
+	if cmp -s build/video-native/libcubit_video_codecs.a.new build/video-native/libcubit_video_codecs.a; then \
+	  rm build/video-native/libcubit_video_codecs.a.new; \
+	else mv build/video-native/libcubit_video_codecs.a.new build/video-native/libcubit_video_codecs.a; fi
+
+video-test:
+	$(CARGO) test --locked --offline --release --target x86_64-unknown-linux-gnu -p cubit-video-codecs
+
+.PHONY: signal-host signal-native signal-test
+SIGNAL_KEEP_SYMS := \
+	--keep-global-symbol=cubit_signal_version \
+	--keep-global-symbol=cubit_signal_account_open \
+	--keep-global-symbol=cubit_signal_account_close \
+	--keep-global-symbol=cubit_signal_identity_key \
+	--keep-global-symbol=cubit_signal_export_prekey_bundle \
+	--keep-global-symbol=cubit_signal_establish_pqxdh \
+	--keep-global-symbol=cubit_signal_encrypt \
+	--keep-global-symbol=cubit_signal_decrypt \
+	--keep-global-symbol=cubit_signal_safety_number \
+	--keep-global-symbol=cubit_signal_link_uri \
+	--keep-global-symbol=cubit_signal_vault_seal \
+	--keep-global-symbol=cubit_signal_vault_open
+SIGNAL_ENTRY_U := \
+	-u cubit_signal_version \
+	-u cubit_signal_account_open -u cubit_signal_account_close \
+	-u cubit_signal_identity_key -u cubit_signal_export_prekey_bundle \
+	-u cubit_signal_establish_pqxdh \
+	-u cubit_signal_encrypt -u cubit_signal_decrypt \
+	-u cubit_signal_safety_number -u cubit_signal_link_uri \
+	-u cubit_signal_vault_seal -u cubit_signal_vault_open
+
+signal-host:
+	$(CARGO) build --locked --offline --release --target x86_64-unknown-linux-gnu -p cubit-signal-core
+	mkdir -p build/signal-host
+	ld -r $(SIGNAL_ENTRY_U) --start-group build/cargo/x86_64-unknown-linux-gnu/release/libcubit_signal_core.a --end-group -o build/signal-host/signal.o
+	objcopy $(SIGNAL_KEEP_SYMS) --keep-global-symbol=DW.ref.rust_eh_personality build/signal-host/signal.o build/signal-host/signal_clean.o
+	rm -f build/signal-host/libcubit_signal_core.a.new
+	ar rcs build/signal-host/libcubit_signal_core.a.new build/signal-host/signal_clean.o
+	rm -f build/signal-host/signal.o build/signal-host/signal_clean.o
+	if cmp -s build/signal-host/libcubit_signal_core.a.new build/signal-host/libcubit_signal_core.a; then \
+	  rm build/signal-host/libcubit_signal_core.a.new; \
+	else mv build/signal-host/libcubit_signal_core.a.new build/signal-host/libcubit_signal_core.a; fi
+
+signal-native:
+	bash std/cargo-cubit.sh cargo \
+	  --config 'source.crates-io.replace-with="cubit-vendor"' \
+	  --config 'source.cubit-vendor.directory="$(CUBIT_RUST_VENDOR)"' \
+	  --config 'target.x86_64-unknown-cubit.rustflags=["--remap-path-prefix=$(REPO_ROOT)=.","--cfg","getrandom_backend=\"rdrand\""]' \
+	  build --locked --offline --release -p cubit-signal-core --features native \
+	  --target $(FONT_TARGET) -Zjson-target-spec -Zbuild-std=std,panic_abort \
+	  --target-dir build/cargo-signal-native
+	mkdir -p build/signal-native
+	ld -r $(SIGNAL_ENTRY_U) -u cubit_std_allocate -u cubit_std_release \
+	  --start-group build/cargo-signal-native/x86_64-unknown-cubit/release/libcubit_signal_core.a --end-group \
+	  -o build/signal-native/signal.o
+	objcopy $(SIGNAL_KEEP_SYMS) build/signal-native/signal.o build/signal-native/signal_clean.o
+	rm -f build/signal-native/libcubit_signal_core.a.new
+	ar rcs build/signal-native/libcubit_signal_core.a.new build/signal-native/signal_clean.o
+	rm -f build/signal-native/signal.o build/signal-native/signal_clean.o
+	python3 ../../tools/check_archive_overlap.py --runtime ../runtime/adalib/libgnat-user.a \
+	  build/signal-native/libcubit_signal_core.a.new
+	if cmp -s build/signal-native/libcubit_signal_core.a.new build/signal-native/libcubit_signal_core.a; then \
+	  rm build/signal-native/libcubit_signal_core.a.new; \
+	else mv build/signal-native/libcubit_signal_core.a.new build/signal-native/libcubit_signal_core.a; fi
+
+signal-test:
+	$(CARGO) test --locked --offline --release --target x86_64-unknown-linux-gnu -p cubit-signal-core
+
+.PHONY: audio-host audio-native audio-test
+AUDIO_KEEP_SYMS := \
+	--keep-global-symbol=cubit_mp3_caps \
+	--keep-global-symbol=cubit_mp3_reset \
+	--keep-global-symbol=cubit_mp3_decode_frame
+AUDIO_ENTRY_U := \
+	-u cubit_mp3_caps \
+	-u cubit_mp3_reset \
+	-u cubit_mp3_decode_frame
+
+audio-host:
+	$(CARGO) build --locked --offline --release --target x86_64-unknown-linux-gnu -p cubit-audio-codecs
+	mkdir -p build/audio-host
+	ld -r $(AUDIO_ENTRY_U) --start-group build/cargo/x86_64-unknown-linux-gnu/release/libcubit_audio_codecs.a --end-group -o build/audio-host/audio.o
+	objcopy $(AUDIO_KEEP_SYMS) build/audio-host/audio.o build/audio-host/audio_clean.o
+	rm -f build/audio-host/libcubit_audio_codecs.a.new
+	ar rcs build/audio-host/libcubit_audio_codecs.a.new build/audio-host/audio_clean.o
+	rm -f build/audio-host/audio.o build/audio-host/audio_clean.o
+	if cmp -s build/audio-host/libcubit_audio_codecs.a.new build/audio-host/libcubit_audio_codecs.a; then \
+	  rm build/audio-host/libcubit_audio_codecs.a.new; \
+	else mv build/audio-host/libcubit_audio_codecs.a.new build/audio-host/libcubit_audio_codecs.a; fi
+
+audio-native:
+	RUSTC_BOOTSTRAP=1 $(CARGO) \
+	  --config 'target.x86_64-unknown-cubit.rustflags=["--remap-path-prefix=$(REPO_ROOT)=."]' \
+	  build --locked --offline --profile fonts -p cubit-audio-codecs --features native \
+	  --target $(FONT_TARGET) -Zjson-target-spec -Zbuild-std=core \
+	  --target-dir build/cargo-audio-native
+	mkdir -p build/audio-native
+	ld -r $(AUDIO_ENTRY_U) \
+	  --start-group build/cargo-audio-native/x86_64-unknown-cubit/fonts/libcubit_audio_codecs.a --end-group \
+	  -o build/audio-native/audio.o
+	objcopy $(AUDIO_KEEP_SYMS) build/audio-native/audio.o build/audio-native/audio_clean.o
+	rm -f build/audio-native/libcubit_audio_codecs.a.new
+	ar rcs build/audio-native/libcubit_audio_codecs.a.new build/audio-native/audio_clean.o
+	rm -f build/audio-native/audio.o build/audio-native/audio_clean.o
+	python3 ../../tools/check_archive_overlap.py --runtime ../runtime/adalib/libgnat-user.a \
+	  build/audio-native/libcubit_audio_codecs.a.new
+	if cmp -s build/audio-native/libcubit_audio_codecs.a.new build/audio-native/libcubit_audio_codecs.a; then \
+	  rm build/audio-native/libcubit_audio_codecs.a.new; \
+	else mv build/audio-native/libcubit_audio_codecs.a.new build/audio-native/libcubit_audio_codecs.a; fi
+
+audio-test:
+	$(CARGO) test --locked --offline --release --target x86_64-unknown-linux-gnu -p cubit-audio-codecs

@@ -159,6 +159,11 @@ with CuBit.Net_Manager_Control;
 with CuBit.Display_Capture;
 with CuBit.Child_Specs;
 with Class_Launch_Checks;
+with CuBit.Interface_Declarations;
+with CuBit.Interface_Activation;
+with CuBit.Directory_Pages;
+with Interface_Catalog;
+with Activation_Table;
 with Launch_Attenuation;
 with Session_Launch;
 with Handle_Admission;
@@ -477,10 +482,11 @@ procedure main is
    --  netstack's tag for each: a child's scope is installed within it
    --  (Network_Grants.Install_Within), so a chain reserves only once.
    type Held_Network_Tags is array (1 .. MAXIMUM_HELD_NETWORK) of Unsigned_64;
+   type Launch_Table_Access is access LAuth.Table_Bytes;
+   procedure Free_Launch_Table is new Ada.Unchecked_Deallocation
+     (LAuth.Table_Bytes, Launch_Table_Access);
    type Launch_State is record
-      Table        : LAuth.Table_Bytes (1 .. LAuth.Maximum_Table_Bytes) :=
-                       [others => 0];
-      Table_Length : LAuth.Table_Length := 0;
+      Table        : Launch_Table_Access := null;
       Services     : Role_Holdings := [others => LAtt.None_Held];
       --  Render approved for it, for its declared render request: a child
       --  it launches may then ask devmgr for a render session too.
@@ -574,7 +580,7 @@ procedure main is
       I : constant Launches.Index := Launches.Find (pid);
    begin
       if I /= 0 then
-         Launches.Values (I).Table_Length := 0;
+         Free_Launch_Table (Launches.Values (I).Table);
          Launches.Values (I).Services := [others => LAtt.None_Held];
          Launches.Values (I).Render_Approved := False;
          Launches.Values (I).Network_Count := 0;
@@ -589,6 +595,7 @@ procedure main is
       I : constant Launches.Index := Launches.Find (pid);
    begin
       if I /= 0 then
+         Free_Launch_Table (Launches.Values (I).Table);
          Free_Held_Scopes (Launches.Values (I).Scopes);
          Launches.Values (I).Scope_Count := 0;
       end if;
@@ -789,13 +796,16 @@ procedure main is
       --  Declared stream bitmask (returned in OP_LAUNCH reply word 3).
       Stream_Mask : Unsigned_64 := 0;
       --  Effective Trust Domain bound for this process (CTX-002.6).
-      Domain         : Domain_Identities.Domain_Identity := Domain_Identities.System_Domain;
-      Domain_Counted : Boolean := False;
+      Domain           : Domain_Identities.Domain_Identity := Domain_Identities.System_Domain;
+      Domain_Counted   : Boolean := False;
       --  HOTSWAP-001.4: Process was granted an untagged DRIVER_DESKTOP
       --  endpoint at launch, so it may call LI.Refresh_Desktop_Request over
       --  its introducer endpoint after a desktop.svc or GPU hot-swap.
-      Desktop_Client : Boolean := False;
-      Desktop_Rights : Unsigned_64 := 0;
+      Desktop_Client   : Boolean := False;
+      Desktop_Rights   : Unsigned_64 := 0;
+      --  COMP-001: transitive-authority summary & on-demand activation depth.
+      Has_Network      : Boolean := False;
+      Activation_Depth : Natural := 0;
    end record;
    Empty_Process_Record : constant Process_Record := (others => <>);
    package Records is new CuBit.Identity_Tables
@@ -944,7 +954,9 @@ procedure main is
                              Domain => Domain_Identities.System_Domain,
                              Domain_Counted => False,
                              Desktop_Client => False,
-                             Desktop_Rights => 0);
+                             Desktop_Rights => 0,
+                             Has_Network => False,
+                             Activation_Depth => 0);
       if Next_Launch_Sequence < Unsigned_64'Last then
          Next_Launch_Sequence := Next_Launch_Sequence + 1;
       end if;
@@ -2077,6 +2089,10 @@ procedure main is
       --  platform power, VM creation). Any service role registered by such a
       --  process is automatically promoted to TCB_Hardware in Live_Role_Tiers.
       Has_Hardware : Boolean := False;
+      --  COMP-001: .cubit.interfaces offers/needs and network capability summary.
+      Interfaces       : CuBit.Interface_Declarations.Table;
+      Interfaces_Found : Boolean := False;
+      Has_Network      : Boolean := False;
    end record;
 
    --  The startup kinds whose requests are in .cubit.caps.
@@ -2216,6 +2232,29 @@ procedure main is
                         return;
                      end if;
                   end;
+               elsif not View.Interfaces_Found
+                 and then readU32 (sh_offset) = CuBit.Interface_Declarations.Magic
+               then
+                  View.Interfaces_Found := True;
+                  if sh_size > CuBit.Interface_Declarations.Maximum_Table_Bytes then
+                     reading := Startup_Table_Invalid;
+                     return;
+                  end if;
+                  declare
+                     package ID renames CuBit.Interface_Declarations;
+                     Length  : constant ID.Table_Length := Natural (sh_size);
+                     Source  : constant ID.Bytes (1 .. Length)
+                       with Import, Address => imageBuf + Storage_Offset (sh_offset);
+                     Copy    : constant ID.Bytes (1 .. Length) := Source;
+                     Outcome : ID.Decode_Result;
+                     use type ID.Decode_Result;
+                  begin
+                     ID.Decode (Copy, View.Interfaces, Outcome);
+                     if Outcome /= ID.Decoded then
+                        reading := Startup_Table_Invalid;
+                        return;
+                     end if;
+                  end;
                end if;
             end if;
          end;
@@ -2243,7 +2282,9 @@ procedure main is
                begin
                   if (case View.Declared.Entries (I).Kind is
                         when ST.Endpoint     =>
-                          Kind not in REQ_SERVICE | CuBit.Self_Offers.Manifest_Request,
+                          Kind not in REQ_SERVICE
+                                      | CuBit.Self_Offers.Manifest_Request
+                                      | CuBit.Interface_Declarations.Manifest_Request,
                         when ST.Notification => Kind /= REQ_NOTIFICATION,
                         when ST.Framebuffer  => Kind /= REQ_FRAMEBUFFER,
                         when ST.Render       => Kind /= CuBit.Render_Authority.Manifest_Request,
@@ -2300,6 +2341,30 @@ procedure main is
             reading := Requests_Disagree;
          end if;
       end;
+      --  COMP-001: interface requests name .cubit.interfaces needs 0, 1, ...
+      --  in order, each exactly once.
+      if reading = Manifest_Read then
+         declare
+            Need_Ord : CuBit.Interface_Declarations.Need_Count := 0;
+         begin
+            for J in 1 .. View.Caps_Count loop
+               if View.Caps (J).Kind = CuBit.Interface_Declarations.Manifest_Request then
+                  if not View.Interfaces_Found
+                    or else Need_Ord = View.Interfaces.Need_Total
+                    or else View.Caps (J).Param0 /= Unsigned_32 (Need_Ord)
+                  then
+                     reading := Requests_Disagree;
+                     return;
+                  end if;
+                  Need_Ord := Need_Ord + 1;
+               end if;
+            end loop;
+            if View.Interfaces_Found and then Need_Ord /= View.Interfaces.Need_Total then
+               reading := Requests_Disagree;
+               return;
+            end if;
+         end;
+      end if;
       -- CMOS is a typed device resource, never a fabricated .caps request.
       -- Copy each canonical section once, after ordinary request-map validation.
       if reading = Manifest_Read and then Startup_Found then
@@ -2350,6 +2415,17 @@ procedure main is
               | ST.Firmware_Snapshot | ST.ACPI_Hardware | ST.Platform_Power | ST.VM_Create
             then
                View.Has_Hardware := True;
+               exit;
+            end if;
+         end loop;
+         for J in 1 .. View.Caps_Count loop
+            if View.Caps (J).Kind = CuBit.Network_Authority.Manifest_Request
+              or else (View.Caps (J).Kind = REQ_SERVICE
+                       and then (Unsigned_64 (View.Caps (J).Param0) = DRIVER_NETSTACK
+                                 or else Unsigned_64 (View.Caps (J).Param0) =
+                                           CuBit.TLS_Protocol.Service_Role))
+            then
+               View.Has_Network := True;
                exit;
             end if;
          end loop;
@@ -2630,6 +2706,8 @@ procedure main is
          return SLK.Service;
       elsif reqType = CuBit.Self_Offers.Manifest_Request then
          return SLK.Offerable_Self;
+      elsif reqType = CuBit.Interface_Declarations.Manifest_Request then
+         return SLK.Service;
       elsif reqType = CuBit.Render_Authority.Manifest_Request then
          return SLK.Render;
       elsif reqType = CuBit.Network_Authority.Manifest_Request then
@@ -3287,7 +3365,7 @@ procedure main is
    end placeDelegated;
 
    ---------------------------------------------------------------------------
-   --  Trust Domain state, @zone home registry & monotonic launch context
+   --  Trust Domain state, @home home registry & monotonic launch context
    ---------------------------------------------------------------------------
    package Dom renames CuBit.Handles.Domains;
    package DI  renames Domain_Identities;
@@ -3300,6 +3378,121 @@ procedure main is
    Secrets_Synced      : Boolean := False;
    pendingTargetDomain : DI.Domain_Identity := DI.No_Domain;
    pendingCallerDomain : DI.Domain_Identity := DI.No_Domain;
+
+   ---------------------------------------------------------------------------
+   --  COMP-001: Interface Catalog & On-Demand Component Activation Pool
+   ---------------------------------------------------------------------------
+   package ID   renames CuBit.Interface_Declarations;
+   package IA   renames CuBit.Interface_Activation;
+   package IC   renames Interface_Catalog;
+   package ATab renames Activation_Table;
+
+   On_Demand_Catalog : IC.Catalog;
+   On_Demand_Pool    : ATab.Pool;
+   Catalog_Scanned   : Boolean := False;
+
+   --  COMP-001.4: Activation telemetry counters exported via OP_INTERFACE_QUERY.
+   Act_Spawns      : Unsigned_64 := 0;
+   Act_Promotions  : Unsigned_64 := 0;
+   Act_Demotions   : Unsigned_64 := 0;
+   Act_Idle_Reaps  : Unsigned_64 := 0;
+   Act_Force_Reaps : Unsigned_64 := 0;
+   Act_Evictions   : Unsigned_64 := 0;
+   Act_Faults      : Unsigned_64 := 0;
+
+   Query_Catalog_Entry      : constant Unsigned_64 := 3;
+   Query_Activation_Metrics : constant Unsigned_64 := 4;
+
+   --  Per-spawn modifiers set exclusively by spawnOnDemandProvider and cleared
+   --  immediately upon return from spawnByName.
+   pendingStripNetwork       : Boolean := False;
+   pendingHeadlessActivation : Boolean := False;
+   pendingPureWorker         : Boolean := False;
+   pendingActivationDepth    : Natural := 0;
+
+   type Provider_Program_Name is record
+      Length : Natural range 0 .. 128 := 0;
+      Text   : String (1 .. 128) := [others => ' '];
+   end record;
+   Provider_Programs : array (IC.Component_Index) of Provider_Program_Name;
+
+   --  Dedicated 16 KiB loan for fast header-only ELF scanning (never touches elfBuf).
+   Catalog_Read_Buf   : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+   Catalog_Read_Ready : Boolean := False;
+
+   --  Async single-flight waiters parked while an on-demand provider is spawning.
+   Max_Bind_Waiters : constant := 32;
+   type Bind_Waiter is record
+      Active     : Boolean := False;
+      Slot_Idx   : ATab.Slot_Index := 1;
+      Caller_PID : Process_ID := No_Process;
+      Reply      : H.Reply := H.No_Reply;
+   end record;
+   Bind_Waiters : array (1 .. Max_Bind_Waiters) of Bind_Waiter;
+
+   function Is_Domain_Offline (Dom : DI.Domain_Identity) return Boolean is
+      use type DP.Network_Profile;
+      Found : Boolean := False;
+      Rec   : DR.Domain_Record;
+   begin
+      if Dom = DI.No_Domain or else Dom = DI.System_Domain then
+         return False;
+      end if;
+      DR.Lookup (Domains_State, Dom, Found, Rec);
+      return Found and then Rec.Spec.Envelope.Network.Profile = DP.No_Network;
+   end Is_Domain_Offline;
+
+   function Sanitize_Identity (Raw : String) return ID.Interface_Name is
+      Out_Name : ID.Interface_Name;
+      N        : Natural := 0;
+   begin
+      for C of Raw loop
+         exit when N = ID.Maximum_Name_Bytes;
+         if ID.Interface_Character (C) then
+            N := N + 1;
+            Out_Name.Text (N) := C;
+         elsif C = '/' or else C = ' ' then
+            N := N + 1;
+            Out_Name.Text (N) := '.';
+         end if;
+      end loop;
+      Out_Name.Length := N;
+      return Out_Name;
+   end Sanitize_Identity;
+
+   procedure Register_Catalog_Entry
+     (Pkg_Name  : String;
+      File_Name : String;
+      Decls     : ID.Table;
+      Has_Net   : Boolean)
+   is
+      use type IC.Register_Status;
+      Comp   : IC.Component_Entry;
+      Status : IC.Register_Status;
+      Ident  : constant String := (if Pkg_Name'Length > 0 then Pkg_Name else File_Name);
+   begin
+      if Decls.Offer_Total = 0 or else not ID.Valid_Table (Decls) then
+         return;
+      end if;
+      Comp.Identity := Sanitize_Identity (Ident);
+      if not ID.Valid_Interface_Name (Comp.Identity) then
+         return;
+      end if;
+      Comp.Has_Network := Has_Net;
+      Comp.Decls := Decls;
+      IC.Register_Component (On_Demand_Catalog, Comp, Status);
+      if Status = IC.Registered then
+         declare
+            Idx : constant IC.Component_Index := On_Demand_Catalog.Count;
+            Len : constant Natural := Natural'Min (File_Name'Length, Provider_Programs (Idx).Text'Length);
+         begin
+            Provider_Programs (Idx).Length := Len;
+            Provider_Programs (Idx).Text (1 .. Len) := File_Name (File_Name'First .. File_Name'First + Len - 1);
+         end;
+         debugPrint ("procmgr: interface catalog registered " & File_Name &
+                     " (" & Natural'Image (Decls.Offer_Total) & " offer(s))" & LF);
+      end if;
+   end Register_Catalog_Entry;
 
    --  Policy-configured Principal Claims floor for Admin_Control delegation
    --  (`trust.policy` in config.svc; defaults to Password_Admin_Policy so a
@@ -3628,36 +3821,44 @@ procedure main is
       end;
    end handleRefreshDesktop;
 
-   --  Resolve logical "@zone" / "@zone/<subpath>" manifest scopes against the
-   --  target Trust Domain's canonical home root. Only System_Domain maps @zone
-   --  to @system; any non-System domain with an empty home fails closed (""),
-   --  which Valid_Path rejects (SEC-027.2).
-   function Resolve_Zone_Prefix
+   --  Resolve logical "@home" / "@home/<subpath>" manifest scopes against the
+   --  target Trust Domain's canonical home root (CTX-003.1/2). Only
+   --  System_Domain maps @home to @system; any non-System domain with an empty
+   --  home fails closed (""), which Valid_Path rejects (SEC-027.2).
+   function Resolve_Home_Prefix
      (Raw    : String;
       Target : DI.Domain_Identity) return String
    is
       Home : constant String := Domain_Home_Of (Target);
+      function Trim_Trailing_Slash (S : String) return String is
+        (if S'Length > 1 and then S (S'Last) = '/'
+         then S (S'First .. S'Last - 1)
+         else S);
    begin
-      if Raw = "@zone" then
+      if Raw = "@home" or else Raw = "@home/" then
          if Home'Length > 0 then
-            return Home;
+            return Trim_Trailing_Slash (Home);
          elsif Target = DI.System_Domain then
             return "@system";
          else
             return "";
          end if;
-      elsif Raw'Length >= 6 and then Raw (Raw'First .. Raw'First + 5) = "@zone/" then
-         if Home'Length > 0 then
-            return Home & Raw (Raw'First + 5 .. Raw'Last);
-         elsif Target = DI.System_Domain then
-            return "@system" & Raw (Raw'First + 5 .. Raw'Last);
-         else
-            return "";
-         end if;
+      elsif Raw'Length > 6 and then Raw (Raw'First .. Raw'First + 5) = "@home/" then
+         declare
+            Tail : constant String := Trim_Trailing_Slash (Raw (Raw'First + 5 .. Raw'Last));
+         begin
+            if Home'Length > 0 then
+               return Trim_Trailing_Slash (Home) & Tail;
+            elsif Target = DI.System_Domain then
+               return "@system" & Tail;
+            else
+               return "";
+            end if;
+         end;
       else
          return Raw;
       end if;
-   end Resolve_Zone_Prefix;
+   end Resolve_Home_Prefix;
 
    ---------------------------------------------------------------------------
    --  parseAccessIsolation
@@ -3903,7 +4104,7 @@ procedure main is
                            if locals (j).service = SERVICE_FS then
                               declare
                                  Resolved : constant String :=
-                                   Resolve_Zone_Prefix
+                                   Resolve_Home_Prefix
                                      (locals (j).prefix (1 .. pLen), targetDomain);
                               begin
                                  if Resolved'Length <= locals (j).prefix'Length then
@@ -4008,7 +4209,7 @@ procedure main is
                                      Rights => locals (j).rights,
                                      Length => Natural (locals (j).prefixLen),
                                      --  A manifest prefix (up to 128 bytes
-                                     --  after @zone expansion), padded.
+                                     --  after @home expansion), padded.
                                      Prefix => locals (j).prefix &
                                        [1 .. LAuth.Maximum_Prefix_Bytes -
                                              locals (j).prefix'Length => ' '],
@@ -4017,18 +4218,21 @@ procedure main is
                            end if;
                         end loop;
 
-                        --  Count entries per service
-                        for j in 0 .. Natural (count) - 1 loop
-                           if locals (j).service = SERVICE_CONFIG then
-                              configCount := configCount + 1;
-                           elsif locals (j).service = SERVICE_TLS then
-                              tlsCount := tlsCount + 1;
-                           elsif locals (j).service = SERVICE_METRICS then
-                              metricsCount := metricsCount + 1;
-                           elsif locals (j).service = SERVICE_FS then
-                              fsCount := fsCount + 1;
-                           end if;
-                        end loop;
+                        --  Count entries per service (Pure_Worker gets zero
+                        --  filesystem, config, or TLS scopes).
+                        if not pendingPureWorker then
+                           for j in 0 .. Natural (count) - 1 loop
+                              if locals (j).service = SERVICE_CONFIG then
+                                 configCount := configCount + 1;
+                              elsif locals (j).service = SERVICE_TLS then
+                                 tlsCount := tlsCount + 1;
+                              elsif locals (j).service = SERVICE_METRICS then
+                                 metricsCount := metricsCount + 1;
+                              elsif locals (j).service = SERVICE_FS then
+                                 fsCount := fsCount + 1;
+                              end if;
+                           end loop;
+                        end if;
 
                         --  Pass 1: Write FS entries (the manifest's, then any
                         --  the launcher delegates) to FS_Buf and send
@@ -4503,20 +4707,21 @@ procedure main is
               and then sh_size >= LAuth.Header_Bytes
               and then sh_offset <= elfSize
               and then sh_size <= elfSize - sh_offset
+              and then sh_size < Unsigned_64 (Positive'Last)
               and then readU32 (sh_offset) = LAuth.Magic
             then
-               if sh_size > LAuth.Maximum_Table_Bytes then
-                  debugPrint ("procmgr: launch table too large" & LF);
-                  return;
-               end if;
                declare
-                  Length : constant LAuth.Table_Length := Natural (sh_size);
+                  Length : constant Positive := Positive (sh_size);
                   Source : constant LAuth.Table_Bytes (1 .. Length)
                     with Import, Address => imageBuf + Storage_Offset (sh_offset);
                begin
                   if LAuth.Valid (Source) then
-                     Launches.Values (launchIndex (pid)).Table (1 .. Length) := Source;
-                     Launches.Values (launchIndex (pid)).Table_Length := Length;
+                     declare
+                        Idx : constant Launches.Index := launchIndex (pid);
+                     begin
+                        Free_Launch_Table (Launches.Values (Idx).Table);
+                        Launches.Values (Idx).Table := new LAuth.Table_Bytes'(Source);
+                     end;
                   else
                      debugPrint ("procmgr: invalid launch table" & LF);
                   end if;
@@ -5193,6 +5398,46 @@ procedure main is
             Outcome := SB.Not_Available;
             return;
          end if;
+         --  COMP-001.5: Pure_Worker activation strips EVERY service except
+         --  procmgr and logstore (zero desktop, filesystem, mixer, config,
+         --  secrets, netstack, tls) so untrusted parsers execute zero-cap.
+         if pendingPureWorker
+           and then Provider_Role /= DRIVER_PROCMGR
+           and then Provider_Role /= DRIVER_LOGSTORE
+         then
+            Outcome := SB.Not_Available;
+            recordAuthority
+              (newPID, Index, AUTH_SOURCE_CONFIG_POLICY, AUTH_REASON_MANIFEST_REQUEST,
+               CAP_TYPE_ENDPOINT, True, False, Mask (Kept), Role, 0);
+            debugPrint ("procmgr: " & name & ": service role" &
+                        Unsigned_64'Image (Provider_Role) &
+                        " stripped for Pure_Worker activation" & LF);
+            return;
+         end if;
+         --  COMP-001: Headless activation withholds desktop until Attach_UI;
+         --  Offline/Vault Read_Only_Feed strips network services strictly.
+         if pendingHeadlessActivation and then Provider_Role = DRIVER_DESKTOP then
+            Outcome := SB.Not_Available;
+            recordAuthority
+              (newPID, Index, AUTH_SOURCE_CONFIG_POLICY, AUTH_REASON_MANIFEST_REQUEST,
+               CAP_TYPE_ENDPOINT, True, False, Mask (Kept), Role, 0);
+            debugPrint ("procmgr: " & name & ": desktop withheld for headless activation" & LF);
+            return;
+         end if;
+         if pendingStripNetwork
+           and then (Provider_Role = CuBit.TLS_Protocol.Service_Role
+                     or else Provider_Role = DRIVER_NETSTACK)
+         then
+            Outcome := (if Item.Requirement = ST.Required
+                        then SB.Refused_By_Policy else SB.Not_Available);
+            recordAuthority
+              (newPID, Index, AUTH_SOURCE_CONFIG_POLICY, AUTH_REASON_MANIFEST_REQUEST,
+               CAP_TYPE_ENDPOINT, True, False, Mask (Kept), Role, 0);
+            Warnings.Inform ("procmgr: " & name & ": network role" &
+                             Unsigned_64'Image (Provider_Role) &
+                             " stripped for Offline/Vault activation");
+            return;
+         end if;
          --  A Start_Child binding from the device manager (SUP-001): this
          --  request's label badged as the device it admitted says (an I2C
          --  target, a GPIO input), on the endpoint of the provider it names
@@ -5513,6 +5758,19 @@ procedure main is
       begin
          Handle := ST.No_Handle;
          Outcome := SB.Refused_By_Policy;
+         if pendingStripNetwork then
+            declare
+               use type ST.Need;
+            begin
+               Outcome := (if View.Declared.Entries (Index).Requirement = ST.Required
+                           then SB.Refused_By_Policy else SB.Not_Available);
+            end;
+            recordAuthority
+              (newPID, Index, AUTH_SOURCE_CONFIG_POLICY, AUTH_REASON_MANIFEST_REQUEST,
+               CAP_TYPE_ENDPOINT, True, False, Mask (Kept), 0, 0);
+            Warnings.Inform ("procmgr: " & name & ": raw network scope stripped for Offline/Vault activation");
+            return;
+         end if;
          --  Decoded by readManifest (Denied_Scope, never valid, if it was not).
          scope := R.Network;
          valid_Scope := CuBit.Network_Authority.Valid (scope);
@@ -6317,6 +6575,132 @@ procedure main is
             CAP_TYPE_ENDPOINT, True, Outcome = SB.Granted, Mask (Kept), To_Word (newPID), 0);
       end Mint_Self_Offer;
 
+      --  COMP-001: An interface-bound endpoint (Request.Service with
+      --  Role_Tier.Interface -> .cubit.interfaces need ordinal in Param0).
+      --  If a ready provider for (Target_Domain, Contract) is already live in
+      --  On_Demand_Pool and permitted by 4-tier purity policy, install a copy
+      --  of its mailbox immediately; otherwise leave Absent (Not_Available) so
+      --  the client binds on-demand via OP_INTERFACE_BIND without recursive
+      --  spawning inside Spawn_Attempt.
+      procedure Mint_Interface
+        (R : Caps_Request; Index : ST.Entry_Index; Item : ST.Startup_Entry;
+         Handle : out Unsigned_64; Outcome : out SB.Mint_Outcome)
+      is
+         use type IC.Resolve_Status, IC.Bind_Outcome, ID.Activation_Kind, ATab.Bind_Action;
+         use type ID.Interface_Name;
+         Kept      : constant H.Rights := Manifest_Rights (Unsigned_64 (R.Rights));
+         Need_Ord  : constant Natural := Natural (R.Param0) + 1;
+         Dom_Word  : constant IC.Domain_Word :=
+           (if Target_Domain = DI.No_Domain then IC.Default_Domain
+            else DI.To_Word (Target_Domain));
+         Res_Stat  : IC.Resolve_Status;
+         Prov_Comp : Natural := 0;
+         Offer_Idx : Natural := 0;
+      begin
+         Handle := ST.No_Handle;
+         Outcome := SB.Not_Available;
+         if not View.Interfaces_Found
+           or else Need_Ord not in 1 .. View.Interfaces.Need_Total
+         then
+            Outcome := SB.Refused_By_Policy;
+            return;
+         end if;
+         declare
+            Need : constant ID.Need := View.Interfaces.Needs (Need_Ord);
+         begin
+            if not ID.Valid_Interface_Name (Need.Contract) then
+               Outcome := SB.Refused_By_Policy;
+               return;
+            end if;
+            IC.Resolve_Provider
+              (On_Demand_Catalog, Dom_Word, Need.Contract, Res_Stat, Prov_Comp, Offer_Idx);
+            if Res_Stat /= IC.Resolved then
+               recordAuthority
+                 (newPID, Index, AUTH_SOURCE_MANIFEST, AUTH_REASON_SERVICE_MISSING,
+                  CAP_TYPE_ENDPOINT, True, False, Mask (Kept), 0, 0);
+               return;
+            end if;
+            declare
+               Caller_Comp : IC.Component_Entry;
+               Prov_Entry  : IC.Component_Entry renames On_Demand_Catalog.Items (Prov_Comp);
+               Offer       : constant ID.Offer := Prov_Entry.Decls.Offers (Offer_Idx);
+               Decision    : IC.Bind_Decision;
+               Found_Ready : Boolean := False;
+            begin
+               Caller_Comp.Has_Network := View.Has_Network and then not pendingStripNetwork;
+               Decision := IC.Evaluate_Bind
+                 (Caller                  => Caller_Comp,
+                  Provider                => Prov_Entry,
+                  Offer_Idx               => Offer_Idx,
+                  Zone_Offline            => Is_Domain_Offline (Target_Domain),
+                  Explicit_Proxy_Approved => False);
+               if Decision.Outcome /= IC.Allowed then
+                  Outcome := SB.Refused_By_Policy;
+                  recordAuthority
+                    (newPID, Index, AUTH_SOURCE_CONFIG_POLICY, AUTH_REASON_MANIFEST_REQUEST,
+                     CAP_TYPE_ENDPOINT, True, False, Mask (Kept), 0, 0);
+                  Warnings.Warn ("procmgr: " & name & ": interface """ &
+                                 String (Need.Contract.Text (1 .. Need.Contract.Length)) &
+                                 """ denied (" & IC.Bind_Outcome'Image (Decision.Outcome) & ")");
+                  return;
+               end if;
+               if Offer.Activation /= ID.Per_Caller then
+                  for S in ATab.Slot_Index loop
+                     if On_Demand_Pool.Slots (S).State in ATab.Ready_Headless | ATab.Ready_GUI
+                       and then On_Demand_Pool.Slots (S).Domain = Dom_Word
+                       and then On_Demand_Pool.Slots (S).Contract = Offer.Contract
+                     then
+                        Found_Ready := True;
+                        exit;
+                     end if;
+                  end loop;
+               end if;
+               if Found_Ready then
+                  declare
+                     Action     : ATab.Bind_Action;
+                     Slot_Idx   : Natural := 0;
+                     Evict_Slot : Natural := 0;
+                     Evict_PID  : ATab.Process_Word := ATab.No_Process;
+                     pragma Unreferenced (Evict_Slot, Evict_PID);
+                  begin
+                     ATab.Request_Bind
+                       (P             => On_Demand_Pool,
+                        Domain        => Dom_Word,
+                        Provider_Comp => Prov_Comp,
+                        Offer         => Offer,
+                        Caller_PID    => To_Word (newPID),
+                        Depth         => pendingActivationDepth + 1,
+                        Strip_Network => Decision.Strip_Network,
+                        Now_Ms        => CuBit.Monotonic.Milliseconds,
+                        Action        => Action,
+                        Slot_Idx      => Slot_Idx,
+                        Evict_Slot    => Evict_Slot,
+                        Evict_PID     => Evict_PID);
+                     if Action = ATab.Bind_Existing_Ready and then Slot_Idx in ATab.Slot_Index then
+                        declare
+                           Prov_PID : constant Process_ID :=
+                             From_Word (On_Demand_Pool.Slots (Slot_Idx).Provider_PID);
+                           Prov_EP  : constant CuBit.Handles.Endpoint := mailboxOf (Prov_PID);
+                        begin
+                           if Valid (Prov_EP) then
+                              Install (Copy (Prov_EP, Kept), Handle, Outcome);
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end if;
+            end;
+         end;
+         recordAuthority
+           (newPID, Index, AUTH_SOURCE_MANIFEST,
+            (if Outcome = SB.Granted then AUTH_REASON_MANIFEST_REQUEST else AUTH_REASON_SERVICE_MISSING),
+            CAP_TYPE_ENDPOINT, True, Outcome = SB.Granted, Mask (Kept), 0, Unsigned_64 (R.Param0));
+         if Outcome = SB.Granted then
+            debugPrint ("procmgr: " & name & " pid" & Image (newPID) & ": warm interface """ &
+                        String (Item.Label.Text (1 .. Item.Label.Length)) & """ bound" & LF);
+         end if;
+      end Mint_Interface;
+
       procedure Mint
         (Into : in out Build_Context; Item : ST.Startup_Entry; Index : ST.Entry_Index;
          Handle : out Unsigned_64; Outcome : out SB.Mint_Outcome)
@@ -6351,6 +6735,8 @@ procedure main is
             when ST.Endpoint     =>
                if R.Kind = CuBit.Self_Offers.Manifest_Request then
                   Mint_Self_Offer (R, Index, Item, Handle, Outcome);
+               elsif R.Kind = CuBit.Interface_Declarations.Manifest_Request then
+                  Mint_Interface (R, Index, Item, Handle, Outcome);
                else
                   Mint_Service (R, Index, Item, Handle, Outcome, Into.Logged);
                end if;
@@ -7137,15 +7523,28 @@ procedure main is
                Req_Kind  : constant Session_Launch.Request_Kind :=
                  sessionKind (R.Kind, R.Param0, R.Network);
                Domain_OK : constant Boolean :=
-                 Domain_Role_Admitted
-                   (Target_Domain => Target_Domain,
-                    Kind          => Req_Kind,
-                    Param0        => R.Param0,
-                    Rights        => R.Rights,
-                    Is_Boot_Plan  => attenuateFor = No_Process,
-                    Manifest_Tier => R.Tier);
+                 (if R.Kind = CuBit.Interface_Declarations.Manifest_Request
+                    or else (R.Kind = REQ_SERVICE
+                             and then Unsigned_64 (R.Param0) = DRIVER_PROCMGR
+                             and then (View.Interfaces_Found
+                                       or else pkgId (1 .. pkgIdLen) = "com.cubit-os.tasks"
+                                       or else pkgId (1 .. pkgIdLen) = "com.cubit-os.settings"))
+                  then
+                    Target_Domain = DI.System_Domain
+                    or else (DR.Contains (Domains_State, Target_Domain)
+                             and then not DR.Any_Ancestor_Frozen (Domains_State, Target_Domain))
+                  else
+                    Domain_Role_Admitted
+                      (Target_Domain => Target_Domain,
+                       Kind          => Req_Kind,
+                       Param0        => R.Param0,
+                       Rights        => R.Rights,
+                       Is_Boot_Plan  => attenuateFor = No_Process,
+                       Manifest_Tier => R.Tier));
                Launch_OK : constant Boolean :=
-                 (if attenuateFor = No_Process then True
+                 (if attenuateFor = No_Process
+                    or else R.Kind = CuBit.Interface_Declarations.Manifest_Request
+                  then True
                   elsif Session_Launch."=" (Req_Kind, Session_Launch.Startup_Only_Control)
                     and then Domain_OK
                     and then Domain_Delegates_Admin_Role
@@ -7796,6 +8195,8 @@ procedure main is
             Records.Values (Known).Domain := Eff_Domain;
             Records.Values (Known).Desktop_Client := Desktop_Client_Granted;
             Records.Values (Known).Desktop_Rights := Desktop_Client_Rights;
+            Records.Values (Known).Has_Network := View.Has_Network and then not pendingStripNetwork;
+            Records.Values (Known).Activation_Depth := pendingActivationDepth;
             if not pendingHold then
                Records.Values (Known).Resumed := True;
             end if;
@@ -7803,6 +8204,13 @@ procedure main is
                DR.Note_Process_Delta (Domains_State, Eff_Domain, Increment => True);
                Records.Values (Known).Domain_Counted := True;
             end if;
+         end if;
+         if View.Interfaces_Found and then View.Interfaces.Offer_Total > 0 then
+            Register_Catalog_Entry
+              (Pkg_Name  => (if pkgIdLen > 0 then pkgId (1 .. pkgIdLen) else ""),
+               File_Name => name,
+               Decls     => View.Interfaces,
+               Has_Net   => View.Has_Network);
          end if;
       end;
 
@@ -8026,11 +8434,11 @@ procedure main is
    function admitLaunch (Launcher : Launch_State; Name : String) return Launch_Admission is
       Readable : Boolean := False;
    begin
-      if Launcher.Table_Length = 0 then
+      if Launcher.Table = null then
          return Not_Admitted;
-      elsif LAuth.Contains (Launcher.Table (1 .. Launcher.Table_Length), Name) then
+      elsif LAuth.Contains (Launcher.Table.all, Name) then
          return Named;
-      elsif not LAuth.Admits_Staged (Launcher.Table (1 .. Launcher.Table_Length), Name) then
+      elsif not LAuth.Admits_Staged (Launcher.Table.all, Name) then
          return Not_Admitted;
       end if;
       for h in 1 .. Launcher.Scope_Count loop
@@ -8575,12 +8983,35 @@ procedure main is
                elsif not Has_Control then
                   answerHandle (sender, LH.Failed);
                elsif LH.To_Control (msg.words (0)) = LH.End_Now then
-                  Warnings.Inform ("procmgr: ending " & processName (Item.Child) & " pid" &
-                                   Image (Item.Child) & " for its launch handle's holder " &
-                                   processName (sender) & " pid" & Image (sender));
-                  answerHandle
-                    (sender, (if killProcess (Item.Child, Records.Values (Known).Control) = 0
-                              then LH.Done else LH.Failed));
+                  declare
+                     Keep_Headless : Boolean := False;
+                     use type ATab.Slot_State;
+                  begin
+                     if sender = Registered_Driver (DRIVER_DESKTOP) then
+                        for S in ATab.Slot_Index loop
+                           if On_Demand_Pool.Slots (S).State = ATab.Ready_Headless
+                             and then On_Demand_Pool.Slots (S).Provider_PID = To_Word (Item.Child)
+                             and then On_Demand_Pool.Slots (S).Num_Clients > 0
+                           then
+                              Keep_Headless := True;
+                              exit;
+                           end if;
+                        end loop;
+                     end if;
+                     if Keep_Headless then
+                        debugPrint ("procmgr: preserving demoted headless provider " &
+                                    processName (Item.Child) & " pid" & Image (Item.Child) &
+                                    " for active on-demand clients" & LF);
+                        answerHandle (sender, LH.Done);
+                     else
+                        Warnings.Inform ("procmgr: ending " & processName (Item.Child) & " pid" &
+                                         Image (Item.Child) & " for its launch handle's holder " &
+                                         processName (sender) & " pid" & Image (sender));
+                        answerHandle
+                          (sender, (if killProcess (Item.Child, Records.Values (Known).Control) = 0
+                                    then LH.Done else LH.Failed));
+                     end if;
+                  end;
                else
                   declare
                      Kind : constant CuBit.Control_Events.Control_Kind :=
@@ -8967,6 +9398,100 @@ procedure main is
       loadEnrolledBuilders;
    end loadTrustList;
 
+   --  COMP-001.3: If a headless on-demand instance of Program_Name is already
+   --  active in Target_Dom (Ready_Headless), promote it to Ready_GUI and hand
+   --  it a policy-checked desktop endpoint via OP_ATTACH_UI so the user gets
+   --  the warm native window with zero duplicate process spawn.
+   function Try_Promote_Headless_App
+     (Program_Name : String;
+      Target_Dom   : DI.Domain_Identity;
+      Promoted_PID : out Process_ID) return Boolean
+   is
+      use type ATab.Slot_State, ID.Activation_Kind;
+      Dom_Word   : constant IC.Domain_Word :=
+        (if Target_Dom = DI.No_Domain then IC.Default_Domain else DI.To_Word (Target_Dom));
+      Desktop_EP : constant CuBit.Handles.Endpoint := providerFor (DRIVER_DESKTOP);
+   begin
+      Promoted_PID := No_Process;
+      if not Valid (Desktop_EP) or else Program_Name'Length = 0 then
+         return False;
+      end if;
+      for S in ATab.Slot_Index loop
+         if On_Demand_Pool.Slots (S).State = ATab.Ready_Headless
+           and then On_Demand_Pool.Slots (S).Activation /= ID.Per_Caller
+           and then On_Demand_Pool.Slots (S).Domain = Dom_Word
+           and then On_Demand_Pool.Slots (S).Provider_PID /= ATab.No_Process
+         then
+            declare
+               Comp_Idx : constant IC.Component_Index := On_Demand_Pool.Slots (S).Provider_Comp;
+               PLen     : constant Natural := Provider_Programs (Comp_Idx).Length;
+            begin
+               if PLen = Program_Name'Length
+                 and then Provider_Programs (Comp_Idx).Text (1 .. PLen) = Program_Name
+               then
+                  declare
+                     Contract  : constant ID.Interface_Name := On_Demand_Pool.Slots (S).Contract;
+                     Prov_PID  : constant Process_ID :=
+                       From_Word (On_Demand_Pool.Slots (S).Provider_PID);
+                     Prov_EP   : constant CuBit.Handles.Endpoint := mailboxOf (Prov_PID);
+                     Found     : Boolean := False;
+                     Slot_Out  : Natural := 0;
+                     Prov_W    : ATab.Process_Word := ATab.No_Process;
+                     Broker_OK : Boolean := True;
+                     Attach    : Message := NULL_MESSAGE;
+                     Call_Res  : HIPC.Call_Result;
+                  begin
+                     if not Valid (Prov_EP) then
+                        return False;
+                     end if;
+                     if Target_Dom /= DI.No_Domain
+                       and then Target_Dom /= DI.System_Domain
+                       and then H.Valid (PH.Domain_Authority)
+                     then
+                        Ensure_System_Broker_Endpoint
+                          (Desktop_EP, "Attach_UI desktop for " & Program_Name, Broker_OK);
+                        if not Broker_OK then
+                           return False;
+                        end if;
+                     end if;
+                     ATab.Promote_To_GUI
+                       (On_Demand_Pool, Dom_Word, Contract, Found, Slot_Out, Prov_W);
+                     if not Found then
+                        return False;
+                     end if;
+                     Attach.tag := (label => IA.OP_ATTACH_UI, length => 1,
+                                    protocol => 0, ipc => <>, reserved => 0);
+                     Attach.words (0) := Unsigned_64 (Slot_Out);
+                     Call_Res := HIPC.Call_With
+                       (Prov_EP, Attach, Deadline_After (1_500),
+                        [1 => HIPC.Copied (Copy (Desktop_EP, H.Read_Write))], Capacity => 0);
+                     if Call_Res.Tag.label = REPLY_OK then
+                        Act_Promotions := Act_Promotions + 1;
+                        Promoted_PID := Prov_PID;
+                        Warnings.Inform
+                          ("procmgr: warm-promoted headless " & Program_Name &
+                           " pid" & Image (Prov_PID) & " -> Ready_GUI (Attach_UI)");
+                        return True;
+                     else
+                        declare
+                           Dem_Found : Boolean := False;
+                           Dem_Drain : Boolean := False;
+                           Dem_Slot  : Natural := 0;
+                        begin
+                           ATab.Demote_From_GUI
+                             (On_Demand_Pool, To_Word (Prov_PID), CuBit.Monotonic.Milliseconds,
+                              Dem_Found, Dem_Drain, Dem_Slot);
+                        end;
+                        return False;
+                     end if;
+                  end;
+               end if;
+            end;
+         end if;
+      end loop;
+      return False;
+   end Try_Promote_Headless_App;
+
    procedure handleLaunch (sender : Process_ID; msg : Message) is
       package LA renames CuBit.Launch_Arguments;
       use type LA.Validation;
@@ -9261,12 +9786,39 @@ procedure main is
          attenuationRefused := False;
          directoryRefused := False;
          pendingParameters := Given_Value;
-         newPID := spawnByName
-           (Name, sender,
-            approveRender => Session_Launch.Within
-              (Session_Launch.User_Session, Session_Launch.Render, 0),
-            readyDeadlineMs => Unplanned_Ready_Deadline,
-            mayWait => not servingDeferred, Waits => Waits, Failure => Failure);
+         --  COMP-001.3: Check if a headless on-demand instance of Name is
+         --  already warm in the target Trust Domain; if so, promote it to GUI
+         --  via OP_ATTACH_UI instead of spawning a duplicate process.
+         newPID := No_Process;
+         if Arguments_Length = 0 and then Grant_Bytes = 0
+           and then Ring_Bytes = 0 and then Parameter_Bytes = 0
+         then
+            declare
+               Vetted : DR.Vetted_Launch_Target;
+               Promo  : Process_ID := No_Process;
+            begin
+               DR.Resolve_Launch
+                 (R                  => Domains_State,
+                  Caller_Domain      => pendingCallerDomain,
+                  Requested_Domain   => pendingTargetDomain,
+                  Active_Seat_Domain => Active_Seat_Domain,
+                  System_Startup     => False,
+                  Result             => Vetted);
+               if DR.Is_Allowed (Vetted)
+                 and then Try_Promote_Headless_App (Name, DR.Target_Of (Vetted), Promo)
+               then
+                  newPID := Promo;
+               end if;
+            end;
+         end if;
+         if newPID = No_Process then
+            newPID := spawnByName
+              (Name, sender,
+               approveRender => Session_Launch.Within
+                 (Session_Launch.User_Session, Session_Launch.Render, 0),
+               readyDeadlineMs => Unplanned_Ready_Deadline,
+               mayWait => not servingDeferred, Waits => Waits, Failure => Failure);
+         end if;
          pendingTargetDomain := DI.No_Domain;
          pendingCallerDomain := DI.No_Domain;
          pendingArgumentBytes := 0;
@@ -9353,7 +9905,7 @@ procedure main is
          return;
       end if;
       CuBit.Memory_Loans.Map_Offered
-        (sender, LAuth.Maximum_Table_Bytes, True, Loan, Mapped, Mapped_Bytes, Ok);
+        (sender, 1, True, Loan, Mapped, Mapped_Bytes, Ok);
       if not Ok then
          sendReply (sender, REPLY_ERR, CuBit.Launch_Arguments.Launch_Failure'Enum_Rep
                       (CuBit.Launch_Arguments.Grant_Unavailable));
@@ -9361,12 +9913,19 @@ procedure main is
       end if;
       declare
          Launcher : Launch_State renames Launches.Values (launchIndex (sender));
-         Target : LAuth.Table_Bytes (1 .. LAuth.Maximum_Table_Bytes)
-           with Import, Address => Mapped;
+         Table_Len : constant Natural :=
+           (if Launcher.Table = null then 0 else Launcher.Table'Length);
       begin
-         Target (1 .. Launcher.Table_Length) := Launcher.Table (1 .. Launcher.Table_Length);
+         if Table_Len > 0 and then Unsigned_64 (Table_Len) <= Mapped_Bytes then
+            declare
+               Target : LAuth.Table_Bytes (1 .. Table_Len)
+                 with Import, Address => Mapped;
+            begin
+               Target := Launcher.Table.all;
+            end;
+         end if;
          CuBit.Memory_Loans.Close_Mapped (Loan);
-         sendReply (sender, REPLY_OK, Unsigned_64 (Launcher.Table_Length));
+         sendReply (sender, REPLY_OK, Unsigned_64 (Table_Len));
       end;
    end handleLaunchTable;
 
@@ -14691,7 +15250,7 @@ procedure main is
 
       --  1. Filesystem two-tier ceiling: unbounded chunked streaming over
       --     FS_Buf (248 entries/chunk; words (2) = 1 appends additional chunks).
-      --     App-blind and Zone-blind: every Zone gets its configured @zone home
+      --     App-blind and Zone-blind: every Zone gets its configured @home home
       --     plus its config-declared RW/RO union places (Extra_RW / Extra_RO),
       --     plus uniform read-only system assets when Allow_System_RO is True.
       if Valid (PH.Filesystem) then
@@ -14701,6 +15260,8 @@ procedure main is
               with Import, Address => FS_Buf.Base;
             Count     : Natural := 0;
             Sent_Any  : Boolean := False;
+            Has_Home  : constant Boolean :=
+              Spec.Envelope.Storage.Has_Root and then Storage_Prefix'Length > 0;
             Root_Rights : constant Unsigned_8 :=
               (if Spec.Envelope.Storage.Allow_Write then 11 else 1);
 
@@ -14711,12 +15272,12 @@ procedure main is
                end if;
                Req := NULL_MESSAGE;
                Req.tag := (label    => DCA.Op_Set_Domain_Ceiling,
-                           length   => (if Sent_Any then 3 else 2),
+                           length   => 4,
                            protocol => 0, ipc => <>, reserved => 0);
                Req.words := [0 => DI.To_Word (Id),
                              1 => Unsigned_64 (Count),
                              2 => (if Sent_Any then 1 else 0),
-                             3 => 0];
+                             3 => (if not Sent_Any and then Has_Home then 1 else 0)];
                if Count > 0 then
                   Ignore := CuBit.Memory_Loans.Call_Lending
                     (PH.Filesystem, Req, FS_Buf, Writable => False,
@@ -14804,7 +15365,7 @@ procedure main is
                end if;
             end Emit_Uniform_System_RO;
          begin
-            --  Canonical @zone home root first.
+            --  Canonical @home home root first.
             if Spec.Envelope.Storage.Has_Root and then Storage_Prefix'Length > 0 then
                Emit_Place (Root_Rights, Storage_Prefix);
             end if;
@@ -15289,6 +15850,9 @@ procedure main is
                                     if M_OK then
                                        if Cfg.default or else Default_Zone_Home_Len = 0 then
                                           Copy_Fixed (Default_Zone_Home, Default_Zone_Home_Len, Home);
+                                       end if;
+                                       if Cfg.default or else Active_Seat_Domain = DI.No_Domain then
+                                          Active_Seat_Domain := Created.Domain;
                                        end if;
                                        Push_Broker_Ceilings
                                          (Created.Domain, Spec, Home,
@@ -16372,6 +16936,1313 @@ procedure main is
    end Handle_Domain_Control;
 
    ---------------------------------------------------------------------------
+   --  COMP-001.2: On-Demand Component Catalog Scanner, Activation Engine,
+   --  Async Single-Flight Coalescer, Idle/Caller-Death Reaper & IPC Handlers
+   ---------------------------------------------------------------------------
+
+   procedure Read_U16_LE (Buf : Storage_Array; Off : Storage_Offset; Val : out Unsigned_16) is
+      B0 : constant Unsigned_16 := Unsigned_16 (Buf (Buf'First + Off));
+      B1 : constant Unsigned_16 := Unsigned_16 (Buf (Buf'First + Off + 1));
+   begin
+      Val := B0 or Shift_Left (B1, 8);
+   end Read_U16_LE;
+
+   procedure Read_U32_LE (Buf : Storage_Array; Off : Storage_Offset; Val : out Unsigned_32) is
+      B0 : constant Unsigned_32 := Unsigned_32 (Buf (Buf'First + Off));
+      B1 : constant Unsigned_32 := Unsigned_32 (Buf (Buf'First + Off + 1));
+      B2 : constant Unsigned_32 := Unsigned_32 (Buf (Buf'First + Off + 2));
+      B3 : constant Unsigned_32 := Unsigned_32 (Buf (Buf'First + Off + 3));
+   begin
+      Val := B0 or Shift_Left (B1, 8) or Shift_Left (B2, 16) or Shift_Left (B3, 24);
+   end Read_U32_LE;
+
+   procedure Read_U64_LE (Buf : Storage_Array; Off : Storage_Offset; Val : out Unsigned_64) is
+      Lo, Hi : Unsigned_32;
+   begin
+      Read_U32_LE (Buf, Off, Lo);
+      Read_U32_LE (Buf, Off + 4, Hi);
+      Val := Unsigned_64 (Lo) or Shift_Left (Unsigned_64 (Hi), 32);
+   end Read_U64_LE;
+
+   function Ends_With (S, Suffix : String) return Boolean is
+   begin
+      if S'Length < Suffix'Length then
+         return False;
+      end if;
+      return S (S'Last - Suffix'Length + 1 .. S'Last) = Suffix;
+   end Ends_With;
+
+   procedure Scan_ELF_Interfaces (File_Name : String) is
+      package FS renames CuBit.Filesystems;
+      use type FS.File_Handle;
+      Msg    : Message;
+      Tag    : MessageTag;
+      Handle : FS.File_Handle := FS.INVALID_FILE_HANDLE;
+      FSize  : Unsigned_64 := 0;
+      IO_Ms  : constant Unsigned_64 := 2_000;
+
+      function Read_Chunk (Off : Unsigned_64; Count : Natural) return Boolean is
+      begin
+         if Count = 0 or else Count > 16_384 or else Off > FSize or else Unsigned_64 (Count) > FSize - Off then
+            return False;
+         end if;
+         Msg := FS.Read_At_Request (Handle, Unsigned_64 (Count), Off);
+         Tag := CuBit.Memory_Loans.Call_Lending
+           (PH.Filesystem, Msg, Catalog_Read_Buf, Writable => True,
+            Deadline => Deadline_After (IO_Ms));
+         CuBit.Memory_Loans.Revoke_Peers (Catalog_Read_Buf);
+         return Tag.label = FS.REPLY_OK and then Msg.words (0) = Unsigned_64 (Count);
+      end Read_Chunk;
+
+      procedure Close_File is
+         C_Msg : Message := FS.Close_Request (Handle);
+         C_Tag : MessageTag;
+         pragma Unreferenced (C_Tag);
+      begin
+         if Handle /= FS.INVALID_FILE_HANDLE then
+            C_Tag := capCall (PH.Filesystem, C_Msg, Deadline_After (IO_Ms));
+            Handle := FS.INVALID_FILE_HANDLE;
+         end if;
+      end Close_File;
+   begin
+      if File_Name'Length = 0 or else File_Name'Length > FS.MAXIMUM_PATH_BYTES then
+         return;
+      end if;
+      if not Catalog_Read_Ready then
+         CuBit.Memory_Loans.Create_Mapped (4, Catalog_Read_Buf, Catalog_Read_Ready);
+         if not Catalog_Read_Ready then
+            return;
+         end if;
+      end if;
+
+      declare
+         Path_Buf : array (0 .. File_Name'Length - 1) of Unsigned_8
+           with Import, Address => FS_Buf.Base;
+      begin
+         for I in 0 .. File_Name'Length - 1 loop
+            Path_Buf (I) := Unsigned_8 (Character'Pos (File_Name (File_Name'First + I)));
+         end loop;
+      end;
+
+      Msg := FS.Open_Request (FS.Nonempty_Path_Byte_Count (File_Name'Length));
+      Tag := CuBit.Memory_Loans.Call_Lending
+        (PH.Filesystem, Msg, FS_Buf, Writable => False, Deadline => Deadline_After (IO_Ms));
+      CuBit.Memory_Loans.Revoke_Peers (FS_Buf);
+      if Tag.label /= FS.REPLY_OK then
+         return;
+      end if;
+      Handle := FS.File_Handle (Msg.words (0));
+      FSize := Msg.words (1);
+      if FSize < ELF_HEADER_BYTES then
+         Close_File;
+         return;
+      end if;
+
+      if not Read_Chunk (0, Natural (ELF_HEADER_BYTES)) then
+         Close_File;
+         return;
+      end if;
+
+      declare
+         Hdr_View : constant Storage_Array (1 .. Storage_Offset (ELF_HEADER_BYTES))
+           with Import, Address => Catalog_Read_Buf.Base;
+         Hdr      : constant Storage_Array (1 .. Storage_Offset (ELF_HEADER_BYTES)) := Hdr_View;
+         E_Shoff  : Unsigned_64;
+         E_Shent  : Unsigned_16;
+         E_Shnum  : Unsigned_16;
+      begin
+         if Hdr (1) /= 16#7F#
+           or else Hdr (2) /= Character'Pos ('E')
+           or else Hdr (3) /= Character'Pos ('L')
+           or else Hdr (4) /= Character'Pos ('F')
+         then
+            Close_File;
+            return;
+         end if;
+         Read_U64_LE (Hdr, Storage_Offset (E_SHOFF_AT), E_Shoff);
+         Read_U16_LE (Hdr, Storage_Offset (E_SHENTSIZE_AT), E_Shent);
+         Read_U16_LE (Hdr, Storage_Offset (E_SHNUM_AT), E_Shnum);
+         if E_Shent /= SECTION_HEADER_BYTES
+           or else E_Shoff = 0
+           or else E_Shnum = 0
+           or else E_Shnum > 255
+         then
+            Close_File;
+            return;
+         end if;
+
+         declare
+            SH_Bytes : constant Natural := Natural (E_Shnum) * Natural (SECTION_HEADER_BYTES);
+         begin
+            if SH_Bytes > 16_384 or else not Read_Chunk (E_Shoff, SH_Bytes) then
+               Close_File;
+               return;
+            end if;
+            declare
+               SH_View : constant Storage_Array (1 .. Storage_Offset (SH_Bytes))
+                 with Import, Address => Catalog_Read_Buf.Base;
+               SH_Copy : constant Storage_Array (1 .. Storage_Offset (SH_Bytes)) := SH_View;
+               Found_If  : Boolean := False;
+               Decls     : ID.Table;
+               Has_Net   : Boolean := False;
+               Pkg_Buf   : String (1 .. 64) := [others => ' '];
+               Pkg_Len   : Natural := 0;
+            begin
+               for S in 0 .. Natural (E_Shnum) - 1 loop
+                  declare
+                     Base      : constant Storage_Offset := Storage_Offset (S * Natural (SECTION_HEADER_BYTES));
+                     Sh_Type   : Unsigned_32;
+                     Sh_Offset : Unsigned_64;
+                     Sh_Size   : Unsigned_64;
+                  begin
+                     Read_U32_LE (SH_Copy, Base + Storage_Offset (SH_TYPE_AT), Sh_Type);
+                     Read_U64_LE (SH_Copy, Base + Storage_Offset (SH_OFFSET_AT), Sh_Offset);
+                     Read_U64_LE (SH_Copy, Base + Storage_Offset (SH_SIZE_AT), Sh_Size);
+                     if Sh_Type = SHT_PROGBITS
+                       and then Sh_Size >= 8
+                       and then Sh_Size <= 4_096
+                       and then Read_Chunk (Sh_Offset, Natural (Sh_Size))
+                     then
+                        declare
+                           Sec_Len  : constant Natural := Natural (Sh_Size);
+                           Sec_View : constant Storage_Array (1 .. Storage_Offset (Sec_Len))
+                             with Import, Address => Catalog_Read_Buf.Base;
+                           Sec_Copy : constant Storage_Array (1 .. Storage_Offset (Sec_Len)) := Sec_View;
+                           Magic_W  : Unsigned_32;
+                        begin
+                           Read_U32_LE (Sec_Copy, 0, Magic_W);
+                           if not Found_If and then Magic_W = ID.Magic
+                             and then Sec_Len <= ID.Maximum_Table_Bytes
+                           then
+                              declare
+                                 Raw_Bytes : ID.Bytes (1 .. Sec_Len);
+                                 Dec_Res   : ID.Decode_Result;
+                                 use type ID.Decode_Result;
+                              begin
+                                 for K in 1 .. Sec_Len loop
+                                    Raw_Bytes (K) := Unsigned_8 (Sec_Copy (Storage_Offset (K)));
+                                 end loop;
+                                 ID.Decode (Raw_Bytes, Decls, Dec_Res);
+                                 if Dec_Res = ID.Decoded then
+                                    Found_If := True;
+                                 end if;
+                              end;
+                           elsif Magic_W = MANIFEST_MAGIC then
+                              declare
+                                 Ver, Cnt : Unsigned_16;
+                              begin
+                                 Read_U16_LE (Sec_Copy, 4, Ver);
+                                 Read_U16_LE (Sec_Copy, 6, Cnt);
+                                 if Ver = 1
+                                   and then Natural (Cnt) <= ST.Maximum_Entries
+                                   and then Sec_Len >= Natural (CAPS_HEADER_BYTES) +
+                                                       Natural (Cnt) * Natural (CAPS_ENTRY_BYTES)
+                                 then
+                                    for J in 0 .. Natural (Cnt) - 1 loop
+                                       declare
+                                          Off  : constant Storage_Offset :=
+                                            Storage_Offset (Natural (CAPS_HEADER_BYTES) +
+                                                            J * Natural (CAPS_ENTRY_BYTES));
+                                          Kind : constant Unsigned_8 := Unsigned_8 (Sec_Copy (1 + Off));
+                                          P0   : Unsigned_32;
+                                       begin
+                                          Read_U32_LE (Sec_Copy, Off + 4, P0);
+                                          if Kind = CuBit.Network_Authority.Manifest_Request
+                                            or else (Kind = REQ_SERVICE
+                                                     and then (Unsigned_64 (P0) = DRIVER_NETSTACK
+                                                               or else Unsigned_64 (P0) =
+                                                                         CuBit.TLS_Protocol.Service_Role))
+                                          then
+                                             Has_Net := True;
+                                          end if;
+                                       end;
+                                    end loop;
+                                 end if;
+                              end;
+                           elsif Magic_W = ID_MAGIC and then Pkg_Len = 0 then
+                              declare
+                                 Ver, Cnt : Unsigned_16;
+                                 Pos      : Storage_Offset := 8;
+                              begin
+                                 Read_U16_LE (Sec_Copy, 4, Ver);
+                                 Read_U16_LE (Sec_Copy, 6, Cnt);
+                                 if Ver = 1 and then Cnt > 0 then
+                                    for J in 1 .. Natural (Cnt) loop
+                                       exit when Pos + 3 > Storage_Offset (Sec_Len);
+                                       declare
+                                          KLen : constant Natural := Natural (Sec_Copy (1 + Pos));
+                                          VLen : Unsigned_16;
+                                       begin
+                                          Read_U16_LE (Sec_Copy, Pos + 1, VLen);
+                                          Pos := Pos + 3;
+                                          exit when Pos + Storage_Offset (KLen) + Storage_Offset (VLen)
+                                                    > Storage_Offset (Sec_Len);
+                                          if KLen = 2
+                                            and then Sec_Copy (1 + Pos) = Character'Pos ('i')
+                                            and then Sec_Copy (2 + Pos) = Character'Pos ('d')
+                                          then
+                                             Pkg_Len := Natural'Min (Natural (VLen), Pkg_Buf'Length);
+                                             for C in 1 .. Pkg_Len loop
+                                                Pkg_Buf (C) := Character'Val
+                                                  (Sec_Copy (1 + Pos + Storage_Offset (KLen + C - 1)));
+                                             end loop;
+                                             exit;
+                                          end if;
+                                          Pos := Pos + Storage_Offset (KLen) + Storage_Offset (VLen);
+                                       end;
+                                    end loop;
+                                 end if;
+                              end;
+                           end if;
+                        end;
+                     end if;
+                  end;
+               end loop;
+               if Found_If and then Decls.Offer_Total > 0 then
+                  Register_Catalog_Entry
+                    (Pkg_Name  => (if Pkg_Len > 0 then Pkg_Buf (1 .. Pkg_Len) else ""),
+                     File_Name => File_Name,
+                     Decls     => Decls,
+                     Has_Net   => Has_Net);
+               end if;
+            end;
+         end;
+      end;
+      Close_File;
+   end Scan_ELF_Interfaces;
+
+   procedure Ensure_Interface_Catalog (Force_Rescan : Boolean := False) is
+      package FS  renames CuBit.Filesystems;
+      package DPg renames CuBit.Directory_Pages;
+      IO_Ms  : constant Unsigned_64 := 2_000;
+      Report : IC.Graph_Report;
+
+      procedure Scan_Directory (Dir_Path : String) is
+         Msg : Message;
+         Tag : MessageTag;
+         Dir : FS.Directory_Handle := FS.INVALID_DIRECTORY_HANDLE;
+      begin
+         if Dir_Path'Length > 0 then
+            declare
+               Path_Buf : array (0 .. Dir_Path'Length - 1) of Unsigned_8
+                 with Import, Address => FS_Buf.Base;
+            begin
+               for I in 0 .. Dir_Path'Length - 1 loop
+                  Path_Buf (I) := Unsigned_8 (Character'Pos (Dir_Path (Dir_Path'First + I)));
+               end loop;
+            end;
+            Msg := FS.Open_Directory_Request (FS.Path_Byte_Count (Dir_Path'Length));
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (PH.Filesystem, Msg, FS_Buf, Writable => False, Deadline => Deadline_After (IO_Ms));
+            CuBit.Memory_Loans.Revoke_Peers (FS_Buf);
+         else
+            Msg := FS.Open_Directory_Request (0);
+            Tag := capCall (PH.Filesystem, Msg, Deadline_After (IO_Ms));
+         end if;
+         if Tag.label /= FS.REPLY_OK then
+            debugPrint ("procmgr: interface catalog could not open dir """ &
+                        Dir_Path & """ (label=" & Unsigned_32'Image (Tag.label) & ")" & LF);
+            return;
+         end if;
+         Dir := FS.Directory_Handle (Msg.words (0));
+         for Page_No in 1 .. 16 loop
+            Msg := FS.Read_Directory_Page_Request (Dir);
+            Tag := CuBit.Memory_Loans.Call_Lending
+              (PH.Filesystem, Msg, FS_Buf, Writable => True, Deadline => Deadline_After (IO_Ms));
+            CuBit.Memory_Loans.Revoke_Peers (FS_Buf);
+            exit when Tag.label /= FS.REPLY_OK;
+            declare
+               Shared   : constant DPg.Page with Import, Address => FS_Buf.Base;
+               Copy     : constant DPg.Page := Shared;
+               Is_Valid : Boolean := False;
+               Ended    : Boolean := False;
+               Count    : DPg.Entry_Count := 0;
+               Used     : DPg.Used_Bytes := DPg.Header_Bytes;
+               Resume   : Unsigned_64 := 0;
+               Stamp    : Unsigned_64 := 0;
+               Offset   : Natural := DPg.Header_Bytes;
+               Obj      : Unsigned_64 := 0;
+               Kind     : Unsigned_8 := 0;
+               Name_Off : Natural := 0;
+               Name_Len : DPg.Name_Length := 0;
+               Next_Off : Natural := 0;
+               Got_It   : Boolean := False;
+               pragma Unreferenced (Resume, Stamp, Obj);
+            begin
+               DPg.Check (Copy, Is_Valid, Count, Used, Ended, Resume, Stamp);
+               exit when not Is_Valid;
+               for E in 1 .. Count loop
+                  DPg.Get_Entry_Meta (Copy, Offset, Used, Obj, Kind, Name_Off, Name_Len, Next_Off, Got_It);
+                  exit when not Got_It;
+                  if Kind = DPg.Kind_File and then Name_Len in 5 .. 128 then
+                     declare
+                        Entry_Name : String (1 .. Name_Len);
+                     begin
+                        for C in 1 .. Name_Len loop
+                           Entry_Name (C) := Character'Val (Copy (Name_Off + C - 1));
+                        end loop;
+                        if Ends_With (Entry_Name, ".app") or else Ends_With (Entry_Name, ".svc") then
+                           Scan_ELF_Interfaces (Entry_Name);
+                        end if;
+                     end;
+                  end if;
+                  Offset := Next_Off;
+               end loop;
+               exit when Ended;
+            end;
+         end loop;
+         declare
+            C_Msg : Message := FS.Close_Directory_Request (Dir);
+            C_Tag : MessageTag;
+            pragma Unreferenced (C_Tag);
+         begin
+            C_Tag := capCall (PH.Filesystem, C_Msg, Deadline_After (IO_Ms));
+         end;
+      end Scan_Directory;
+   begin
+      if Catalog_Scanned and then not Force_Rescan then
+         return;
+      end if;
+      Catalog_Scanned := True;
+      if not Valid (PH.Filesystem) then
+         return;
+      end if;
+      --  Scan @system (ext2 volume holding installed .app/.svc binaries) and
+      --  the boot archive ("") so all installed interface providers are indexed.
+      Scan_Directory ("@system/");
+      Scan_Directory ("");
+      IC.Validate_Graph (On_Demand_Catalog, IC.Default_Domain, On_Demand_Pool.RAM_Budget_MB, Report);
+      debugPrint ("procmgr: interface catalog scan complete:" &
+                  Natural'Image (On_Demand_Catalog.Count) & " provider(s), graph=" &
+                  IC.Graph_Status'Image (Report.Status) & LF);
+   end Ensure_Interface_Catalog;
+
+   procedure stopActivationProcess (PID : Process_ID; Force_Kill : Boolean) is
+      Known : constant Records.Index := Records.Find (PID);
+      Ans   : Unsigned_64;
+      pragma Unreferenced (Ans);
+   begin
+      if PID = No_Process or else Known = 0 or else not Records.Values (Known).Valid then
+         return;
+      end if;
+      if Force_Kill then
+         if Valid (Records.Values (Known).Control) then
+            Ans := killProcess (PID, Records.Values (Known).Control);
+         end if;
+      else
+         Ans := HC.Send_Control
+           (PID,
+            CuBit.Control_Events.Control_Kind'Enum_Rep (CuBit.Control_Events.Stop),
+            Records.Values (Known).Control);
+      end if;
+   end stopActivationProcess;
+
+   procedure answerWaitersForSlot
+     (Slot_Idx     : ATab.Slot_Index;
+      Succeed      : Boolean;
+      Provider_PID : Process_ID;
+      Err_Status   : IA.Activation_Status)
+   is
+      Prov_EP : constant CuBit.Handles.Endpoint :=
+        (if Succeed and then Provider_PID /= No_Process then mailboxOf (Provider_PID)
+         else H.No_Endpoint);
+   begin
+      for W in Bind_Waiters'Range loop
+         if Bind_Waiters (W).Active and then Bind_Waiters (W).Slot_Idx = Slot_Idx then
+            declare
+               Ans   : Message := NULL_MESSAGE;
+               R_Res : HIPC.Reply_Result;
+               Ok    : Boolean;
+               pragma Unreferenced (R_Res, Ok);
+            begin
+               if Succeed and then Valid (Prov_EP) and then H.Valid (Bind_Waiters (W).Reply) then
+                  Ans.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
+                  Ans.words (0) := To_Word (Provider_PID);
+                  Ans.words (1) := Unsigned_64 (Slot_Idx);
+                  R_Res := HIPC.Reply_Saved_With
+                    (Bind_Waiters (W).Reply, Ans, [HIPC.Copied (Copy (Prov_EP, H.Read_Write))]);
+               elsif H.Valid (Bind_Waiters (W).Reply) then
+                  Ans.tag := (label => REPLY_ERR, length => 1, protocol => 0, ipc => <>, reserved => 0);
+                  Ans.words (0) := IA.Activation_Status'Enum_Rep (Err_Status);
+                  Ok := HIPC.Answer (Bind_Waiters (W).Reply, Ans);
+               end if;
+            end;
+            Bind_Waiters (W).Active := False;
+            Bind_Waiters (W).Caller_PID := No_Process;
+            Bind_Waiters (W).Reply := H.No_Reply;
+         end if;
+      end loop;
+   end answerWaitersForSlot;
+
+   function spawnOnDemandProvider
+     (Program_Name : String;
+      Target_Dom   : DI.Domain_Identity;
+      Strip_Net    : Boolean;
+      Depth        : Natural;
+      Pure_Worker  : Boolean := False) return Process_ID
+   is
+      Waits   : Awaited_Access := null;
+      Failure : CuBit.Launch_Arguments.Launch_Failure := CuBit.Launch_Arguments.Spawn_Failed;
+      New_PID : Process_ID := No_Process;
+      pragma Unreferenced (Failure);
+   begin
+      if Target_Dom = DI.System_Domain then
+         pendingTargetDomain := DI.No_Domain;
+         pendingCallerDomain := DI.System_Domain;
+      else
+         pendingTargetDomain := Target_Dom;
+         pendingCallerDomain := Target_Dom;
+      end if;
+      pendingArgumentBytes      := 0;
+      pendingGrantBytes         := 0;
+      pendingRings              := (others => <>);
+      pendingParameters         := (others => <>);
+      attenuateFor              := No_Process;
+      launchSession             := False;
+      withheldLength            := 0;
+      attenuationRefused        := False;
+      directoryRefused          := False;
+      pendingStripNetwork       := Strip_Net or else Pure_Worker;
+      pendingHeadlessActivation := True;
+      pendingPureWorker         := Pure_Worker;
+      pendingActivationDepth    := Depth;
+
+      New_PID := spawnByName
+        (name            => Program_Name,
+         requester       => No_Process,
+         approveNetwork  => (if Strip_Net or else Pure_Worker then No_Network else Declared_Network),
+         approveRender   => False,
+         systemStartup   => False,
+         readyDeadlineMs => Unplanned_Ready_Deadline,
+         mayWait         => False,
+         Waits           => Waits,
+         Failure         => Failure);
+
+      pendingTargetDomain       := DI.No_Domain;
+      pendingCallerDomain       := DI.No_Domain;
+      pendingStripNetwork       := False;
+      pendingHeadlessActivation := False;
+      pendingPureWorker         := False;
+      pendingActivationDepth    := 0;
+      if Waits /= null then
+         Free (Waits);
+      end if;
+      return New_PID;
+   end spawnOnDemandProvider;
+
+   function Read_Contract_From_Loan
+     (Sender : Process_ID;
+      Len_W  : Unsigned_64;
+      Name   : out ID.Interface_Name) return Boolean
+   is
+      Loan         : MO.Memory := MO.No_Memory;
+      Mapped       : System.Address := System.Null_Address;
+      Mapped_Bytes : Unsigned_64 := 0;
+      Ok           : Boolean := False;
+   begin
+      Name := (others => <>);
+      if Len_W = 0 or else Len_W > Unsigned_64 (ID.Maximum_Name_Bytes) then
+         return False;
+      end if;
+      CuBit.Memory_Loans.Map_Offered (Sender, Len_W, False, Loan, Mapped, Mapped_Bytes, Ok);
+      if not Ok then
+         return False;
+      end if;
+      declare
+         Src : constant array (1 .. Natural (Len_W)) of Unsigned_8 with Import, Address => Mapped;
+      begin
+         Name.Length := Natural (Len_W);
+         for I in 1 .. Name.Length loop
+            Name.Text (I) := Character'Val (Src (I));
+         end loop;
+      end;
+      CuBit.Memory_Loans.Close_Mapped (Loan);
+      return ID.Valid_Interface_Name (Name);
+   end Read_Contract_From_Loan;
+
+   function Is_Activation_Admin (Sender : Process_ID; Sender_Dom : DI.Domain_Identity) return Boolean is
+      Found : Boolean := False;
+      Rec   : DR.Domain_Record;
+   begin
+      if Sender = No_Process then
+         return False;
+      end if;
+      if Sender_Dom = DI.System_Domain or else Sender = Registered_Driver (DRIVER_DESKTOP) then
+         return True;
+      end if;
+      DR.Lookup (Domains_State, Sender_Dom, Found, Rec);
+      return Found and then not Rec.Frozen
+        and then DP.Can_Delegate_Admin_Roles (Rec.Kind, Rec.Spec, System_Auth_Floor);
+   end Is_Activation_Admin;
+
+   procedure handleInterfaceReady (sender : Process_ID; msg : Message) is
+      As_GUI   : constant Boolean := (msg.tag.length >= 1 and then msg.words (0) /= 0);
+      Found    : Boolean := False;
+      Slot_Idx : Natural := 0;
+      Ans      : Message := NULL_MESSAGE;
+      Ignore   : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if sender = No_Process then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Malformed_Request));
+         return;
+      end if;
+      ATab.Mark_Ready
+        (P            => On_Demand_Pool,
+         Provider_PID => To_Word (sender),
+         As_GUI       => As_GUI,
+         Now_Ms       => CuBit.Monotonic.Milliseconds,
+         Found        => Found,
+         Slot_Idx     => Slot_Idx);
+      --  COMP-001.3: If a user-launched GUI app providing an On_Demand offer
+      --  announces Ready (As_GUI => True) before any client bound it, register
+      --  its live Ready_GUI slot so subsequent OP_INTERFACE_BIND callers reuse
+      --  the open GUI process instead of spawning a duplicate headless copy.
+      if not Found and then As_GUI then
+         declare
+            use type ID.Interface_Name, ID.Activation_Kind, ATab.Bind_Action;
+            Known : constant Records.Index := Records.Find (sender);
+         begin
+            if Known /= 0 and then Records.Values (Known).Valid then
+               declare
+                  Ident    : constant ID.Interface_Name := Sanitize_Identity
+                    (Records.Values (Known).Identity (1 .. Records.Values (Known).Identity_Length));
+                  Dom_Word : constant IC.Domain_Word := DI.To_Word (Records.Values (Known).Domain);
+                  Now_Ms   : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+               begin
+                  for C in 1 .. On_Demand_Catalog.Count loop
+                     if On_Demand_Catalog.Items (C).Identity = Ident then
+                        for O in 1 .. On_Demand_Catalog.Items (C).Decls.Offer_Total loop
+                           declare
+                              Offer      : constant ID.Offer := On_Demand_Catalog.Items (C).Decls.Offers (O);
+                              Action     : ATab.Bind_Action;
+                              New_Slot   : Natural := 0;
+                              Ev_Slot    : Natural := 0;
+                              Ev_PID     : ATab.Process_Word := ATab.No_Process;
+                              Reap_PIDs  : ATab.PID_List;
+                              Reap_Cnt   : ATab.Slot_Count := 0;
+                              pragma Warnings (Off, Ev_Slot);
+                              pragma Warnings (Off, Ev_PID);
+                              pragma Warnings (Off, Reap_PIDs);
+                              pragma Warnings (Off, Reap_Cnt);
+                           begin
+                              if Offer.Activation = ID.On_Demand then
+                                 ATab.Request_Bind
+                                   (P             => On_Demand_Pool,
+                                    Domain        => Dom_Word,
+                                    Provider_Comp => C,
+                                    Offer         => Offer,
+                                    Caller_PID    => To_Word (sender),
+                                    Depth         => 1,
+                                    Strip_Network => Is_Domain_Offline (Records.Values (Known).Domain),
+                                    Now_Ms        => Now_Ms,
+                                    Action        => Action,
+                                    Slot_Idx      => New_Slot,
+                                    Evict_Slot    => Ev_Slot,
+                                    Evict_PID     => Ev_PID);
+                                 if Action = ATab.Spawn_New and then New_Slot in ATab.Slot_Index then
+                                    ATab.Mark_Spawned (On_Demand_Pool, New_Slot, To_Word (sender));
+                                    ATab.Mark_Ready
+                                      (On_Demand_Pool, To_Word (sender), As_GUI => True,
+                                       Now_Ms => Now_Ms, Found => Found, Slot_Idx => Slot_Idx);
+                                    ATab.Disconnect_Client
+                                      (On_Demand_Pool, To_Word (sender), Now_Ms, Reap_PIDs, Reap_Cnt);
+                                 end if;
+                                 exit;
+                              end if;
+                           end;
+                        end loop;
+                        exit;
+                     end if;
+                  end loop;
+               end;
+            end if;
+         end;
+      end if;
+      if not Found or else Slot_Idx not in ATab.Slot_Index then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+         return;
+      end if;
+      Ans.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Ans.words (0) := Unsigned_64 (Slot_Idx);
+      Ans.words (1) := (if On_Demand_Pool.Slots (Slot_Idx).Strip_Network then 1 else 0);
+      Ignore := reply (sender, Ans);
+      answerWaitersForSlot (Slot_Idx, True, sender, IA.Status_OK);
+      debugPrint ("procmgr: on-demand provider pid" & Image (sender) &
+                  " ready in slot" & Natural'Image (Slot_Idx) & LF);
+   end handleInterfaceReady;
+
+   procedure handleInterfaceQuery (sender : Process_ID; msg : Message) is
+      use type ATab.Slot_State, IC.Resolve_Status, ID.Interface_Name;
+      Q_Kind : constant Unsigned_64 := (if msg.tag.length >= 1 then msg.words (0) else 0);
+      Ans    : Message := NULL_MESSAGE;
+      Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
+      Is_Sys : constant Boolean := (msg.senderDomain = DI.System_Domain
+                                    or else sender = Registered_Driver (DRIVER_DESKTOP)
+                                    or else Is_Activation_Admin (sender, msg.senderDomain));
+      My_Dom : constant IC.Domain_Word :=
+        (if msg.senderDomain = DI.No_Domain then IC.Default_Domain
+         else DI.To_Word (msg.senderDomain));
+   begin
+      if Q_Kind = IA.Query_Pool_Summary then
+         Ensure_Interface_Catalog (Force_Rescan => False);
+         declare
+            Active_Cnt : Unsigned_64 := 0;
+         begin
+            for S in ATab.Slot_Index loop
+               if On_Demand_Pool.Slots (S).State /= ATab.Dormant
+                 and then (Is_Sys or else On_Demand_Pool.Slots (S).Domain = My_Dom)
+               then
+                  Active_Cnt := Active_Cnt + 1;
+               end if;
+            end loop;
+            Ans.tag := (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0);
+            Ans.words (0) := Active_Cnt;
+            Ans.words (1) := Unsigned_64 (On_Demand_Pool.Reserved_RAM_MB);
+            Ans.words (2) := Unsigned_64 (On_Demand_Pool.RAM_Budget_MB);
+            Ans.words (3) := Unsigned_64 (On_Demand_Catalog.Count);
+            Ignore := reply (sender, Ans);
+         end;
+      elsif Q_Kind = IA.Query_Slot_Detail and then msg.tag.length >= 2 then
+         declare
+            Req_Idx : constant Unsigned_64 := msg.words (1);
+         begin
+            if Req_Idx not in 1 .. Unsigned_64 (ATab.Max_Slots) then
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+               return;
+            end if;
+            declare
+               S   : ATab.Slot renames On_Demand_Pool.Slots (ATab.Slot_Index (Req_Idx));
+               Now : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+               Rem_Ms : Unsigned_64 := 0;
+            begin
+               if S.State = ATab.Dormant or else (not Is_Sys and then S.Domain /= My_Dom) then
+                  sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+                  return;
+               end if;
+               if S.Deadline_Ms > Now then
+                  Rem_Ms := S.Deadline_Ms - Now;
+               end if;
+               --  COMP-001.4: Optional 1-page writable loan returns Contract (0..63),
+               --  Program_Name (64..127), Contract_Len (128), Program_Len (129).
+               if msg.tag.length >= 3 and then msg.words (2) /= 0 then
+                  declare
+                     Loan   : MO.Memory := MO.No_Memory;
+                     Mapped : System.Address := System.Null_Address;
+                     MBytes : Unsigned_64 := 0;
+                     Ok     : Boolean := False;
+                  begin
+                     CuBit.Memory_Loans.Map_Offered (sender, 4_096, True, Loan, Mapped, MBytes, Ok);
+                     if Ok and then MBytes >= 130 then
+                        declare
+                           Out_Buf : array (0 .. 195) of Unsigned_8 with Import, Address => Mapped;
+                           CLen    : constant Natural := Natural'Min (S.Contract.Length, 64);
+                           Comp_I  : constant IC.Component_Index := S.Provider_Comp;
+                           PLen    : constant Natural :=
+                             Natural'Min (Provider_Programs (Comp_I).Length, 64);
+                        begin
+                           Out_Buf := [others => 0];
+                           for K in 1 .. CLen loop
+                              Out_Buf (K - 1) := Unsigned_8 (Character'Pos (S.Contract.Text (K)));
+                           end loop;
+                           for K in 1 .. PLen loop
+                              Out_Buf (64 + K - 1) :=
+                                Unsigned_8 (Character'Pos (Provider_Programs (Comp_I).Text (K)));
+                           end loop;
+                           Out_Buf (128) := Unsigned_8 (CLen);
+                           Out_Buf (129) := Unsigned_8 (PLen);
+                        end;
+                        CuBit.Memory_Loans.Close_Mapped (Loan);
+                     elsif Ok then
+                        CuBit.Memory_Loans.Close_Mapped (Loan);
+                     end if;
+                  end;
+               end if;
+               Ans.tag := (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0);
+               Ans.words (0) := IA.Pack_Slot_Meta
+                 (State_Code     => Unsigned_8 (ATab.Slot_State'Pos (S.State)),
+                  Activation_Val => Unsigned_8 (ID.Activation_Kind'Enum_Rep (S.Activation)),
+                  Purity_Val     => Unsigned_8 (ID.Purity_Class'Enum_Rep (S.Purity)),
+                  Num_Clients    => Unsigned_8 (S.Num_Clients),
+                  RAM_Ceiling_MB => Unsigned_16 (S.RAM_Ceiling_MB),
+                  Max_Clients    => Unsigned_8 (S.Max_Clients),
+                  Strip_Network  => S.Strip_Network);
+               Ans.words (1) := S.Provider_PID;
+               Ans.words (2) := S.Domain;
+               Ans.words (3) := Rem_Ms;
+               Ignore := reply (sender, Ans);
+            end;
+         end;
+      elsif Q_Kind = IA.Query_Catalog_Summary then
+         Ensure_Interface_Catalog (Force_Rescan => False);
+         Ans.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := Unsigned_64 (On_Demand_Catalog.Count);
+         Ans.words (1) := Unsigned_64 (On_Demand_Catalog.Default_Count);
+         Ignore := reply (sender, Ans);
+      elsif Q_Kind = Query_Catalog_Entry and then msg.tag.length >= 3 then
+         Ensure_Interface_Catalog (Force_Rescan => False);
+         declare
+            Comp_W : constant Unsigned_64 := msg.words (1);
+            Off_W  : constant Unsigned_64 := msg.words (2);
+         begin
+            if Comp_W not in 1 .. Unsigned_64 (On_Demand_Catalog.Count) then
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+               return;
+            end if;
+            declare
+               Comp_I : constant IC.Component_Index := IC.Component_Index (Comp_W);
+               Comp   : IC.Component_Entry renames On_Demand_Catalog.Items (Comp_I);
+            begin
+               if Off_W not in 1 .. Unsigned_64 (Comp.Decls.Offer_Total) then
+                  sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+                  return;
+               end if;
+               declare
+                  Offer      : constant ID.Offer := Comp.Decls.Offers (Positive (Off_W));
+                  R_Stat     : IC.Resolve_Status;
+                  R_Prov     : Natural := 0;
+                  R_Off      : Natural := 0;
+                  Is_Default : Boolean := False;
+                  Is_Active  : Boolean := False;
+                  Zone_Off   : constant Boolean := Is_Domain_Offline (msg.senderDomain);
+                  Flags      : Unsigned_64 := 0;
+                  Loan       : MO.Memory := MO.No_Memory;
+                  Mapped     : System.Address := System.Null_Address;
+                  MBytes     : Unsigned_64 := 0;
+                  Ok         : Boolean := False;
+                  pragma Unreferenced (R_Off);
+               begin
+                  IC.Resolve_Provider (On_Demand_Catalog, My_Dom, Offer.Contract, R_Stat, R_Prov, R_Off);
+                  Is_Default := (R_Stat = IC.Resolved and then R_Prov = Comp_I);
+                  for S in ATab.Slot_Index loop
+                     if On_Demand_Pool.Slots (S).State /= ATab.Dormant
+                       and then On_Demand_Pool.Slots (S).Provider_Comp = Comp_I
+                       and then On_Demand_Pool.Slots (S).Contract = Offer.Contract
+                       and then (Is_Sys or else On_Demand_Pool.Slots (S).Domain = My_Dom)
+                     then
+                        Is_Active := True;
+                        exit;
+                     end if;
+                  end loop;
+                  if Comp.Has_Network then
+                     Flags := Flags or 1;
+                  end if;
+                  if Is_Default then
+                     Flags := Flags or 2;
+                  end if;
+                  if Zone_Off then
+                     Flags := Flags or 4;
+                  end if;
+                  if Is_Active then
+                     Flags := Flags or 8;
+                  end if;
+
+                  CuBit.Memory_Loans.Map_Offered (sender, 4_096, True, Loan, Mapped, MBytes, Ok);
+                  if Ok and then MBytes >= 196 then
+                     declare
+                        Out_Buf : array (0 .. 195) of Unsigned_8 with Import, Address => Mapped;
+                        CLen    : constant Natural := Natural'Min (Offer.Contract.Length, 64);
+                        PLen    : constant Natural := Natural'Min (Provider_Programs (Comp_I).Length, 64);
+                        ILen    : constant Natural := Natural'Min (Comp.Identity.Length, 64);
+                     begin
+                        Out_Buf := [others => 0];
+                        for K in 1 .. CLen loop
+                           Out_Buf (K - 1) := Unsigned_8 (Character'Pos (Offer.Contract.Text (K)));
+                        end loop;
+                        for K in 1 .. PLen loop
+                           Out_Buf (64 + K - 1) :=
+                             Unsigned_8 (Character'Pos (Provider_Programs (Comp_I).Text (K)));
+                        end loop;
+                        for K in 1 .. ILen loop
+                           Out_Buf (128 + K - 1) := Unsigned_8 (Character'Pos (Comp.Identity.Text (K)));
+                        end loop;
+                        Out_Buf (192) := Unsigned_8 (CLen);
+                        Out_Buf (193) := Unsigned_8 (PLen);
+                        Out_Buf (194) := Unsigned_8 (ILen);
+                     end;
+                     CuBit.Memory_Loans.Close_Mapped (Loan);
+                  elsif Ok then
+                     CuBit.Memory_Loans.Close_Mapped (Loan);
+                  end if;
+
+                  Ans.tag := (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0);
+                  Ans.words (0) :=
+                    Unsigned_64 (Comp.Decls.Offer_Total)
+                    or Shift_Left (Unsigned_64 (ID.Activation_Kind'Enum_Rep (Offer.Activation)), 8)
+                    or Shift_Left (Unsigned_64 (ID.Purity_Class'Enum_Rep (Offer.Purity)), 16)
+                    or Shift_Left (Unsigned_64 (Offer.Max_Clients), 24)
+                    or Shift_Left (Unsigned_64 (Offer.RAM_Ceiling_MB), 32)
+                    or Shift_Left (Flags, 48);
+                  Ans.words (1) := Unsigned_64 (Offer.Idle_Seconds);
+                  Ans.words (2) := Comp_W;
+                  Ans.words (3) := Off_W;
+                  Ignore := reply (sender, Ans);
+               end;
+            end;
+         end;
+      elsif Q_Kind = Query_Activation_Metrics then
+         Ans.tag := (label => REPLY_OK, length => 4, protocol => 0, ipc => <>, reserved => 0);
+         Ans.words (0) := (Act_Spawns and 16#FFFF_FFFF#) or Shift_Left (Act_Promotions and 16#FFFF_FFFF#, 32);
+         Ans.words (1) := (Act_Demotions and 16#FFFF_FFFF#) or Shift_Left (Act_Idle_Reaps and 16#FFFF_FFFF#, 32);
+         Ans.words (2) := (Act_Force_Reaps and 16#FFFF_FFFF#) or Shift_Left (Act_Evictions and 16#FFFF_FFFF#, 32);
+         Ans.words (3) := Act_Faults;
+         Ignore := reply (sender, Ans);
+      else
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Malformed_Request));
+      end if;
+   end handleInterfaceQuery;
+
+   procedure handleInterfacePromoteGUI (sender : Process_ID; msg : Message) is
+      Contract : ID.Interface_Name;
+      Dom_Word : IC.Domain_Word := IC.Default_Domain;
+      Found    : Boolean := False;
+      Slot_Idx : Natural := 0;
+      Prov_W   : ATab.Process_Word := ATab.No_Process;
+      Ans      : Message := NULL_MESSAGE;
+      Ignore   : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if not Is_Activation_Admin (sender, msg.senderDomain) then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Denied));
+         return;
+      end if;
+      if msg.tag.length < 1 or else not Read_Contract_From_Loan (sender, msg.words (0), Contract) then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Malformed_Request));
+         return;
+      end if;
+      if msg.tag.length >= 2 and then msg.words (1) /= 0 then
+         Dom_Word := msg.words (1);
+      elsif msg.senderDomain /= DI.No_Domain then
+         Dom_Word := DI.To_Word (msg.senderDomain);
+      end if;
+      ATab.Promote_To_GUI (On_Demand_Pool, Dom_Word, Contract, Found, Slot_Idx, Prov_W);
+      if not Found or else Prov_W = ATab.No_Process then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+         return;
+      end if;
+      Act_Promotions := Act_Promotions + 1;
+      Ans.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Ans.words (0) := Prov_W;
+      Ans.words (1) := Unsigned_64 (Slot_Idx);
+      declare
+         Prov_EP : constant CuBit.Handles.Endpoint := mailboxOf (From_Word (Prov_W));
+      begin
+         if msg.tag.ipc.Accepts_Capability and then Valid (Prov_EP) then
+            declare
+               R_Res : constant HIPC.Reply_Result := HIPC.Reply_With
+                 (sender, Ans, [HIPC.Copied (Copy (Prov_EP, H.Read_Write))]);
+               pragma Unreferenced (R_Res);
+            begin
+               null;
+            end;
+         else
+            Ignore := reply (sender, Ans);
+         end if;
+      end;
+      debugPrint ("procmgr: promoted headless provider pid" & Image (From_Word (Prov_W)) &
+                  " to Ready_GUI (slot" & Natural'Image (Slot_Idx) & ")" & LF);
+   end handleInterfacePromoteGUI;
+
+   procedure handleInterfaceDemoteGUI (sender : Process_ID; msg : Message) is
+      pragma Unreferenced (msg);
+      Found        : Boolean := False;
+      Should_Drain : Boolean := False;
+      Slot_Idx     : Natural := 0;
+      Ans          : Message := NULL_MESSAGE;
+      Ignore       : Unsigned_64;
+      pragma Unreferenced (Ignore);
+   begin
+      if sender = No_Process then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Malformed_Request));
+         return;
+      end if;
+      ATab.Demote_From_GUI
+        (P            => On_Demand_Pool,
+         Provider_PID => To_Word (sender),
+         Now_Ms       => CuBit.Monotonic.Milliseconds,
+         Found        => Found,
+         Should_Drain => Should_Drain,
+         Slot_Idx     => Slot_Idx);
+      if not Found or else Slot_Idx not in ATab.Slot_Index then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+         return;
+      end if;
+      Act_Demotions := Act_Demotions + 1;
+      Ans.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
+      Ans.words (0) := (if Should_Drain then 1 else 0);
+      Ans.words (1) := Unsigned_64 (On_Demand_Pool.Slots (Slot_Idx).Idle_Seconds);
+      Ignore := reply (sender, Ans);
+      debugPrint ("procmgr: demoted GUI provider pid" & Image (sender) &
+                  (if Should_Drain then " -> Draining" else " -> Ready_Headless") & LF);
+   end handleInterfaceDemoteGUI;
+
+   procedure handleInterfaceForceReap (sender : Process_ID; msg : Message) is
+      use type ATab.Slot_State;
+      Target_PID : Process_ID := No_Process;
+   begin
+      if not Is_Activation_Admin (sender, msg.senderDomain) then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Denied));
+         return;
+      end if;
+      if msg.tag.length >= 1 and then msg.words (0) /= 0 then
+         Target_PID := From_Word (msg.words (0));
+      elsif msg.tag.length >= 2 and then msg.words (1) in 1 .. Unsigned_64 (ATab.Max_Slots) then
+         declare
+            S : ATab.Slot renames On_Demand_Pool.Slots (ATab.Slot_Index (msg.words (1)));
+         begin
+            if S.State /= ATab.Dormant and then S.Provider_PID /= ATab.No_Process then
+               Target_PID := From_Word (S.Provider_PID);
+            end if;
+         end;
+      end if;
+      if Target_PID = No_Process then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+         return;
+      end if;
+      stopActivationProcess (Target_PID, Force_Kill => False);
+      Act_Force_Reaps := Act_Force_Reaps + 1;
+      sendReply (sender, REPLY_OK, To_Word (Target_PID));
+      Warnings.Inform ("procmgr: force-reap requested for on-demand pid" & Image (Target_PID));
+   end handleInterfaceForceReap;
+
+   procedure handleInterfaceSetDefault (sender : Process_ID; msg : Message) is
+      use type IC.Default_Status;
+      Contract : ID.Interface_Name;
+      Dom_Word : IC.Domain_Word := IC.Default_Domain;
+      Prov_Idx : Unsigned_64 := 0;
+      Status   : IC.Default_Status;
+   begin
+      if not Is_Activation_Admin (sender, msg.senderDomain) then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Denied));
+         return;
+      end if;
+      Ensure_Interface_Catalog (Force_Rescan => False);
+      if msg.tag.length < 3 or else not Read_Contract_From_Loan (sender, msg.words (0), Contract) then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Malformed_Request));
+         return;
+      end if;
+      Dom_Word :=
+        (if msg.words (1) /= 0 then msg.words (1)
+         elsif msg.senderDomain /= DI.No_Domain then DI.To_Word (msg.senderDomain)
+         else IC.Default_Domain);
+      Prov_Idx := msg.words (2);
+      if Prov_Idx not in 1 .. Unsigned_64 (On_Demand_Catalog.Count) then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Found));
+         return;
+      end if;
+      IC.Set_Default_Provider
+        (On_Demand_Catalog, Dom_Word, Contract, IC.Component_Index (Prov_Idx), Status);
+      if Status = IC.Set_OK then
+         sendReply (sender, REPLY_OK, Prov_Idx);
+      else
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Malformed_Request));
+      end if;
+   end handleInterfaceSetDefault;
+
+   procedure handleInterfaceScanCatalog (sender : Process_ID; msg : Message) is
+      pragma Unreferenced (msg);
+   begin
+      if not Is_Activation_Admin (sender, msg.senderDomain) then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Denied));
+         return;
+      end if;
+      Ensure_Interface_Catalog (Force_Rescan => True);
+      sendReply (sender, REPLY_OK, Unsigned_64 (On_Demand_Catalog.Count));
+   end handleInterfaceScanCatalog;
+
+   procedure handleInterfaceBind (sender : Process_ID; msg : Message) is
+      use type IC.Resolve_Status, IC.Bind_Outcome, ATab.Bind_Action;
+      Contract  : ID.Interface_Name;
+      Known     : constant Records.Index := Records.Find (sender);
+      Caller_Dom : constant DI.Domain_Identity :=
+        (if Known /= 0 and then Records.Values (Known).Valid then Records.Values (Known).Domain
+         elsif msg.senderDomain /= DI.No_Domain then msg.senderDomain
+         else DI.System_Domain);
+      Dom_Word  : constant IC.Domain_Word := DI.To_Word (Caller_Dom);
+      Res_Stat  : IC.Resolve_Status;
+      Prov_Comp : Natural := 0;
+      Offer_Idx : Natural := 0;
+
+      procedure Park_Waiter (Slot_Idx : ATab.Slot_Index; Parked : out Boolean) is
+         Saved : constant HIPC.Saved_Reply := HIPC.Save_Reply;
+      begin
+         Parked := False;
+         if not Saved.Saved then
+            return;
+         end if;
+         for W in Bind_Waiters'Range loop
+            if not Bind_Waiters (W).Active then
+               Bind_Waiters (W) :=
+                 (Active => True, Slot_Idx => Slot_Idx, Caller_PID => sender, Reply => Saved.Handle);
+               Parked := True;
+               return;
+            end if;
+         end loop;
+         declare
+            Ans : Message := NULL_MESSAGE;
+            Ok  : Boolean;
+            pragma Unreferenced (Ok);
+         begin
+            Ans.tag := (label => REPLY_ERR, length => 1, protocol => 0, ipc => <>, reserved => 0);
+            Ans.words (0) := IA.Activation_Status'Enum_Rep (IA.Status_Refused_Slot_Full);
+            Ok := HIPC.Answer (Saved.Handle, Ans);
+         end;
+      end Park_Waiter;
+   begin
+      if sender = No_Process or else msg.tag.length < 1
+        or else not Read_Contract_From_Loan (sender, msg.words (0), Contract)
+      then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Malformed_Request));
+         return;
+      end if;
+
+      Ensure_Interface_Catalog (Force_Rescan => False);
+      IC.Resolve_Provider (On_Demand_Catalog, Dom_Word, Contract, Res_Stat, Prov_Comp, Offer_Idx);
+      if Res_Stat = IC.Not_Available then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Available));
+         return;
+      elsif Res_Stat = IC.Ambiguous then
+         sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Ambiguous_Provider));
+         return;
+      end if;
+
+      declare
+         Caller_Comp  : IC.Component_Entry;
+         Prov_Entry   : IC.Component_Entry renames On_Demand_Catalog.Items (Prov_Comp);
+         Offer        : constant ID.Offer := Prov_Entry.Decls.Offers (Offer_Idx);
+         Caller_Depth : constant Natural :=
+           (if Known /= 0 and then Records.Values (Known).Valid
+            then Records.Values (Known).Activation_Depth else 0);
+         Decision     : IC.Bind_Decision;
+         Action       : ATab.Bind_Action;
+         Slot_Idx     : Natural := 0;
+         Evict_Slot   : Natural := 0;
+         Evict_PID    : ATab.Process_Word := ATab.No_Process;
+         pragma Unreferenced (Evict_Slot);
+      begin
+         Caller_Comp.Has_Network :=
+           (Known /= 0 and then Records.Values (Known).Valid and then Records.Values (Known).Has_Network);
+         Decision := IC.Evaluate_Bind
+           (Caller                  => Caller_Comp,
+            Provider                => Prov_Entry,
+            Offer_Idx               => Offer_Idx,
+            Zone_Offline            => Is_Domain_Offline (Caller_Dom),
+            Explicit_Proxy_Approved => False);
+         if Decision.Outcome = IC.Denied_Offline_Zone then
+            Warnings.Warn ("procmgr: interface bind denied (Offline Zone) for " &
+                           String (Contract.Text (1 .. Contract.Length)));
+            sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Denied_Offline_Zone));
+            return;
+         elsif Decision.Outcome = IC.Denied_Authority_Amplification then
+            Warnings.Warn ("procmgr: interface bind denied (Authority Amplification) for " &
+                           String (Contract.Text (1 .. Contract.Length)));
+            sendReply (sender, REPLY_ERR,
+                       IA.Activation_Status'Enum_Rep (IA.Status_Denied_Authority_Amplification));
+            return;
+         end if;
+
+         ATab.Request_Bind
+           (P             => On_Demand_Pool,
+            Domain        => Dom_Word,
+            Provider_Comp => Prov_Comp,
+            Offer         => Offer,
+            Caller_PID    => To_Word (sender),
+            Depth         => Caller_Depth + 1,
+            Strip_Network => Decision.Strip_Network,
+            Now_Ms        => CuBit.Monotonic.Milliseconds,
+            Action        => Action,
+            Slot_Idx      => Slot_Idx,
+            Evict_Slot    => Evict_Slot,
+            Evict_PID     => Evict_PID);
+
+         case Action is
+            when ATab.Bind_Existing_Ready =>
+               declare
+                  Prov_PID : constant Process_ID := From_Word (On_Demand_Pool.Slots (Slot_Idx).Provider_PID);
+                  Prov_EP  : constant CuBit.Handles.Endpoint := mailboxOf (Prov_PID);
+                  Ans      : Message := NULL_MESSAGE;
+               begin
+                  if Valid (Prov_EP) and then msg.tag.ipc.Accepts_Capability then
+                     Ans.tag := (label => REPLY_OK, length => 2, protocol => 0, ipc => <>, reserved => 0);
+                     Ans.words (0) := To_Word (Prov_PID);
+                     Ans.words (1) := Unsigned_64 (Slot_Idx);
+                     declare
+                        R_Res : constant HIPC.Reply_Result := HIPC.Reply_With
+                          (sender, Ans, [HIPC.Copied (Copy (Prov_EP, H.Read_Write))]);
+                        pragma Unreferenced (R_Res);
+                     begin
+                        null;
+                     end;
+                  else
+                     sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Not_Available));
+                  end if;
+               end;
+
+            when ATab.Coalesce_Spawning =>
+               declare
+                  Parked : Boolean := False;
+               begin
+                  Park_Waiter (Slot_Idx, Parked);
+                  if not Parked then
+                     sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Refused_Slot_Full));
+                  end if;
+               end;
+
+            when ATab.Spawn_New =>
+               declare
+                  Prog_Len : constant Natural := Provider_Programs (Prov_Comp).Length;
+                  Prov_PID : Process_ID := No_Process;
+                  Parked   : Boolean := False;
+               begin
+                  if Prog_Len > 0 then
+                     Prov_PID := spawnOnDemandProvider
+                       (Program_Name => Provider_Programs (Prov_Comp).Text (1 .. Prog_Len),
+                        Target_Dom   => Caller_Dom,
+                        Strip_Net    => Decision.Strip_Network,
+                        Depth        => Caller_Depth + 1,
+                        Pure_Worker  => ID."=" (Offer.Purity, ID.Pure_Worker));
+                  end if;
+                  if Prov_PID = No_Process then
+                     --  Roll back slot cleanly by clearing via Note_Provider_Exit fallback.
+                     On_Demand_Pool.Reserved_RAM_MB :=
+                       On_Demand_Pool.Reserved_RAM_MB - On_Demand_Pool.Slots (Slot_Idx).RAM_Ceiling_MB;
+                     On_Demand_Pool.Slots (Slot_Idx) := (others => <>);
+                     sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Spawn_Failed));
+                     return;
+                  end if;
+                  ATab.Mark_Spawned (On_Demand_Pool, Slot_Idx, To_Word (Prov_PID));
+                  Act_Spawns := Act_Spawns + 1;
+                  Park_Waiter (Slot_Idx, Parked);
+                  if not Parked then
+                     sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Refused_Slot_Full));
+                  end if;
+               end;
+
+            when ATab.Evict_Idle_First =>
+               if Evict_PID /= ATab.No_Process then
+                  Act_Evictions := Act_Evictions + 1;
+                  stopActivationProcess (From_Word (Evict_PID), Force_Kill => False);
+               end if;
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Retry_Evicting));
+
+            when ATab.Refused_Depth_Limit =>
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Refused_Depth_Limit));
+            when ATab.Refused_Domain_Cap =>
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Refused_Domain_Cap));
+            when ATab.Refused_Slot_Full =>
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Refused_Slot_Full));
+            when ATab.Refused_RAM_Budget =>
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Refused_RAM_Budget));
+            when ATab.Refused_Max_Clients =>
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Refused_Max_Clients));
+            when ATab.Refused_Invalid =>
+               sendReply (sender, REPLY_ERR, IA.Activation_Status'Enum_Rep (IA.Status_Malformed_Request));
+         end case;
+      end;
+   end handleInterfaceBind;
+
+   procedure activationExited (Exited : Process_ID) is
+      Now        : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Reap_PIDs  : ATab.PID_List;
+      Reap_Count : ATab.Slot_Count := 0;
+      Tracked    : Boolean := False;
+      Had_Wait   : Boolean := False;
+      Waiters    : ATab.Client_Array;
+      Wait_Cnt   : ATab.Client_Count := 0;
+      Slot_Of    : Natural := 0;
+      use type ATab.Slot_State, ID.Activation_Kind;
+      pragma Unreferenced (Had_Wait, Waiters, Wait_Cnt);
+   begin
+      if Exited = No_Process then
+         return;
+      end if;
+      --  Drop any parked waiter owned by the exited caller.
+      for W in Bind_Waiters'Range loop
+         if Bind_Waiters (W).Active and then Bind_Waiters (W).Caller_PID = Exited then
+            if H.Valid (Bind_Waiters (W).Reply) then
+               declare
+                  Ignore_C : constant HIPC.Close_Result := HIPC.Close (Bind_Waiters (W).Reply);
+                  pragma Unreferenced (Ignore_C);
+               begin
+                  null;
+               end;
+            end if;
+            Bind_Waiters (W).Active := False;
+            Bind_Waiters (W).Caller_PID := No_Process;
+            Bind_Waiters (W).Reply := H.No_Reply;
+         end if;
+      end loop;
+      --  Remember slot index before Note_Provider_Exit clears it so we can wake waiters.
+      for S in ATab.Slot_Index loop
+         if On_Demand_Pool.Slots (S).State /= ATab.Dormant
+           and then On_Demand_Pool.Slots (S).Provider_PID = To_Word (Exited)
+         then
+            Slot_Of := S;
+            if On_Demand_Pool.Slots (S).State = ATab.Spawning
+              or else (On_Demand_Pool.Slots (S).Activation = ID.Per_Caller
+                       and then On_Demand_Pool.Slots (S).State = ATab.Ready_Headless
+                       and then On_Demand_Pool.Slots (S).Num_Clients > 0)
+            then
+               Act_Faults := Act_Faults + 1;
+            end if;
+            exit;
+         end if;
+      end loop;
+      ATab.Disconnect_Client (On_Demand_Pool, To_Word (Exited), Now, Reap_PIDs, Reap_Count);
+      for I in 1 .. Reap_Count loop
+         if Reap_PIDs (I) /= ATab.No_Process then
+            stopActivationProcess (From_Word (Reap_PIDs (I)), Force_Kill => False);
+         end if;
+      end loop;
+      ATab.Note_Provider_Exit (On_Demand_Pool, To_Word (Exited), Tracked, Had_Wait, Waiters, Wait_Cnt);
+      if Tracked and then Slot_Of in ATab.Slot_Index then
+         answerWaitersForSlot (Slot_Of, False, No_Process, IA.Status_Provider_Exited);
+      end if;
+   end activationExited;
+
+   procedure activationTick is
+      use type ATab.Tick_Action;
+      Now    : constant Unsigned_64 := CuBit.Monotonic.Milliseconds;
+      Action : ATab.Tick_Action := ATab.Tick_None;
+      Slot_I : Natural := 0;
+      Prov_W : ATab.Process_Word := ATab.No_Process;
+   begin
+      for Step in 1 .. ATab.Max_Slots loop
+         ATab.Tick (On_Demand_Pool, Now, Action, Slot_I, Prov_W);
+         exit when Action = ATab.Tick_None;
+         case Action is
+            when ATab.Tick_None =>
+               exit;
+            when ATab.Tick_Idle_Shutdown =>
+               if Prov_W /= ATab.No_Process then
+                  Act_Idle_Reaps := Act_Idle_Reaps + 1;
+                  debugPrint ("procmgr: idle-reaping on-demand provider pid" &
+                              Image (From_Word (Prov_W)) & LF);
+                  stopActivationProcess (From_Word (Prov_W), Force_Kill => False);
+               end if;
+            when ATab.Tick_Force_Reap =>
+               if Prov_W /= ATab.No_Process then
+                  Act_Force_Reaps := Act_Force_Reaps + 1;
+                  Warnings.Warn ("procmgr: force-killing unresponsive on-demand provider pid" &
+                                 Image (From_Word (Prov_W)));
+                  stopActivationProcess (From_Word (Prov_W), Force_Kill => True);
+               end if;
+            when ATab.Tick_Spawn_Timeout =>
+               Act_Faults := Act_Faults + 1;
+               if Slot_I in ATab.Slot_Index then
+                  answerWaitersForSlot (Slot_I, False, No_Process, IA.Status_Timed_Out);
+               end if;
+               if Prov_W /= ATab.No_Process then
+                  Warnings.Warn ("procmgr: on-demand provider pid" & Image (From_Word (Prov_W)) &
+                                 " timed out before Ready; killing");
+                  stopActivationProcess (From_Word (Prov_W), Force_Kill => True);
+               end if;
+         end case;
+      end loop;
+   end activationTick;
+
+   ---------------------------------------------------------------------------
    --  Main variables
    ---------------------------------------------------------------------------
    sender : Process_ID;
@@ -16538,6 +18409,7 @@ begin
    end if;
 
    Initialize_Trust_Domains;
+   ATab.Init (On_Demand_Pool, RAM_Budget_MB => 128);
 
    --  Process init.ccl to spawn Stage 2 programs
    debugPrint ("procmgr: bootstrap 4/4 reading startup profile" & LF);
@@ -16650,6 +18522,13 @@ begin
             if SQ.Wake_At (Stop_Sequence) /= 0 then
                Deadline := Unsigned_64'Min (Deadline, SQ.Wake_At (Stop_Sequence));
             end if;
+            declare
+               Act_Deadline : constant Unsigned_64 := ATab.Next_Deadline (On_Demand_Pool);
+            begin
+               if Act_Deadline /= 0 then
+                  Deadline := Unsigned_64'Min (Deadline, Act_Deadline);
+               end if;
+            end;
             Activity := Wait_For_Activity_Until (Deadline);
             Poll_Service_Request (sender, msg, received);
             if not received and then Poll_Event (msg) then
@@ -16820,6 +18699,22 @@ begin
                  DCA.Op_Domain_Create_Bridge | DCA.Op_Domain_Update_Claims |
                  DCA.Op_Domain_Authority =>
                Handle_Domain_Control (sender, msg);
+            when IA.OP_INTERFACE_READY =>
+               handleInterfaceReady (sender, msg);
+            when IA.OP_INTERFACE_QUERY =>
+               handleInterfaceQuery (sender, msg);
+            when IA.OP_INTERFACE_PROMOTE_GUI =>
+               handleInterfacePromoteGUI (sender, msg);
+            when IA.OP_INTERFACE_DEMOTE_GUI =>
+               handleInterfaceDemoteGUI (sender, msg);
+            when IA.OP_INTERFACE_FORCE_REAP =>
+               handleInterfaceForceReap (sender, msg);
+            when IA.OP_INTERFACE_SET_DEFAULT =>
+               handleInterfaceSetDefault (sender, msg);
+            when IA.OP_INTERFACE_BIND =>
+               handleInterfaceBind (sender, msg);
+            when IA.OP_INTERFACE_SCAN_CATALOG =>
+               handleInterfaceScanCatalog (sender, msg);
             when EVENT_CHILD_EXIT =>
                --  A process retired (the kernel tells procmgr of each; only the
                --  kernel posts this label, with no sender). Act only if it is
@@ -16981,6 +18876,7 @@ begin
                        (Exited, Report.Kind = CuBit.Child_Exits.Stopped or else Report.Code /= 0);
                      switchExited
                        (Exited, Report.Kind /= CuBit.Child_Exits.Stopped and then Report.Code = 0);
+                     activationExited (Exited);
                      --  Last: its filesystem owner was released above, so
                      --  a commit this starts sees its writes (PWR-003).
                      shutdownExited
@@ -17006,6 +18902,7 @@ begin
       end if;
       restartDue;
       switchTick;
+      activationTick;
       shutdownTick;
    end loop;
 end main;

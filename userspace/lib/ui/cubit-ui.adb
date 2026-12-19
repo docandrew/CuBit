@@ -1728,6 +1728,50 @@ package body CuBit.UI is
    package UI_Fit is new Text_Fit (Sans_Width, Sans_Boundary_At);
    package Code_Fit is new Text_Fit (Mono_Width, Mono_Boundary_At);
 
+   --  Opt-in text truncation observer (enabled only by hosted layout audits).
+   Truncation_Audit_Enabled : Boolean := False;
+   Truncation_Total         : Natural := 0;
+   subtype Trunc_Text is String (1 .. 96);
+   type Trunc_Entry is record
+      Text : Trunc_Text := [others => ' '];
+      Len  : Natural range 0 .. 96 := 0;
+   end record;
+   Truncation_Samples : array (1 .. Max_Tracked_Truncations) of Trunc_Entry;
+   Truncation_Stored  : Natural range 0 .. Max_Tracked_Truncations := 0;
+
+   procedure Reset_Truncation_Audit (Enable : Boolean := True) is
+   begin
+      Truncation_Audit_Enabled := Enable;
+      Truncation_Total := 0;
+      Truncation_Stored := 0;
+   end Reset_Truncation_Audit;
+
+   function Truncation_Count return Natural is (Truncation_Total);
+
+   function Truncation_Sample (Index : Positive) return String is
+   begin
+      if Index <= Truncation_Stored then
+         return Truncation_Samples (Index).Text (1 .. Truncation_Samples (Index).Len);
+      end if;
+      return "";
+   end Truncation_Sample;
+
+   procedure Note_Truncation (Original, Fitted : String) is
+      Entry_Str : constant String := Original & " -> " & Fitted;
+      L         : constant Natural := Natural'Min (Entry_Str'Length, Trunc_Text'Length);
+   begin
+      Truncation_Total := Truncation_Total + 1;
+      if Truncation_Stored < Max_Tracked_Truncations then
+         Truncation_Stored := Truncation_Stored + 1;
+         Truncation_Samples (Truncation_Stored).Text := [others => ' '];
+         if L > 0 then
+            Truncation_Samples (Truncation_Stored).Text (1 .. L) :=
+              Entry_Str (Entry_Str'First .. Entry_Str'First + L - 1);
+         end if;
+         Truncation_Samples (Truncation_Stored).Len := L;
+      end if;
+   end Note_Truncation;
+
    --  The fitted label: text, a prefix of whole characters and "...", or
    --  "". Text past Last_Index (no room to append the ellipsis) is left
    --  whole for the clip; no label comes near it.
@@ -1740,10 +1784,21 @@ package body CuBit.UI is
       if Shown'Last > Fit.Last_Index or else Shown'Length = 0 or else Fit.Width (Shown) <= width then
          return text;
       elsif not Fit.Prefix_Fits (Shown, Fit.Kept (Shown, width), width) then
+         if Truncation_Audit_Enabled then
+            Note_Truncation (text, "");
+         end if;
          return "";
       end if;
-      return text (text'First .. text'First + Client_Text_Encoding.Source_Count (text, Fit.Kept (Shown, width)) - 1)
-        & Fit.Ellipsis;
+      declare
+         Fitted : constant String :=
+           text (text'First .. text'First + Client_Text_Encoding.Source_Count (text, Fit.Kept (Shown, width)) - 1)
+           & Fit.Ellipsis;
+      begin
+         if Truncation_Audit_Enabled then
+            Note_Truncation (text, Fitted);
+         end if;
+         return Fitted;
+      end;
    end Fit_Bytes;
    function Fit_UI_Text_Bytes is new Fit_Bytes (UI_Fit);
    function Fit_Code_Text_Bytes is new Fit_Bytes (Code_Fit);
@@ -2527,7 +2582,10 @@ package body CuBit.UI is
       --  The title starts PANE_TITLE_INSET in and ends as far from the right.
       shown : constant String :=
         Fit_UI_Text (title, (if r.w > 2 * PANE_TITLE_INSET then r.w - 2 * PANE_TITLE_INSET else 0));
-      titleW : constant Natural := UI_Text_Width (shown);
+      titleW : constant Natural :=
+        Natural'Min
+          (Emphasis_Text_Width (shown),
+           (if r.w > 2 * PANE_TITLE_INSET then r.w - 2 * PANE_TITLE_INSET else 0));
       frameY : constant Natural := r.y + UI_Text_Height / 2;
       frame : constant Rect :=
         (x => r.x + 2, y => frameY,
@@ -2551,9 +2609,9 @@ package body CuBit.UI is
       end if;
       if shown'Length > 0 then
          Fill_Rect (With_Clip (pc, Content_Rect (r, 8, 0)), titleRect, colors.panel);
-         Draw_UI_Text_Transparent
+         Draw_Emphasis_Text_Transparent
            (With_Clip (pc, Content_Rect (r, PANE_TITLE_INSET, 0)),
-            titleRect.x + 4, titleRect.y, shown, colors.muted);
+            titleRect.x + 4, titleRect.y, shown, colors.text);
       end if;
    end Draw_Pane;
 
@@ -3668,6 +3726,116 @@ package body CuBit.UI is
          end if;
       end if;
    end Draw_Horizontal_Slider;
+
+   function Layout_Vertical_Slider
+      (r : Rect;
+       minValue, maxValue, value : Natural) return Vertical_Slider_Layout
+   is
+      result : Vertical_Slider_Layout;
+      trackW : Natural;
+      thumbW : Natural;
+      thumbH : Natural;
+      clamped : Natural;
+      span : Natural := 1;
+      travel : Natural := 0;
+   begin
+      if Is_Empty (r) then
+         return result;
+      end if;
+      trackW := Natural'Min (r.w, 6);
+      thumbW := Natural'Min (r.w, 16);
+      thumbH := Natural'Min (r.h, 12);
+      result.track :=
+        (x => r.x + (r.w - trackW) / 2,
+         y => r.y + thumbH / 2,
+         w => trackW,
+         h => (if r.h > thumbH then r.h - thumbH else r.h));
+      result.minimumThumbY := r.y;
+      result.maximumThumbY := r.y + (if r.h > thumbH then r.h - thumbH else 0);
+      clamped := Natural'Max (minValue, Natural'Min (maxValue, value));
+      if maxValue > minValue then
+         span := maxValue - minValue;
+      end if;
+      travel := result.maximumThumbY - result.minimumThumbY;
+      --  Vertical slider: maxValue at top (minimumThumbY), minValue at bottom (maximumThumbY).
+      result.thumb :=
+        (x => r.x + (r.w - thumbW) / 2,
+         y => (if maxValue > minValue
+               then result.maximumThumbY - ((clamped - minValue) * travel) / span
+               else result.maximumThumbY),
+         w => thumbW,
+         h => thumbH);
+      return result;
+   end Layout_Vertical_Slider;
+
+   procedure Draw_Vertical_Slider
+      (c : Canvas; r : Rect; colors : Theme;
+       minValue, maxValue, value : Natural;
+       hot : Boolean; active : Boolean;
+       transparentBg : Boolean := False)
+   is
+      Dark : constant Boolean := Is_Dark_Theme (colors);
+      layout : constant Vertical_Slider_Layout :=
+        Layout_Vertical_Slider (r, minValue, maxValue, value);
+      fillColor : constant Color := (if active then colors.good else colors.accent);
+      Track_Bg : constant Color :=
+        (if transparentBg then Color (16#0C1218#)
+         else Blend (colors.shadow, colors.panel, (if Dark then 95 else 42)));
+      Thumb_Top : constant Color :=
+        (if active then Blend (colors.shadow, colors.face, 45)
+         elsif hot then colors.highlight
+         else Blend (colors.highlight, colors.face, (if Dark then 70 else 155)));
+      Thumb_Bot : constant Color :=
+        (if active then colors.face
+         else Blend (colors.shadow, colors.face, (if Dark then 55 else 42)));
+      Thumb_Border : constant Color :=
+        (if hot or else active then colors.accent
+         elsif Dark then colors.darkShadow else colors.shadow);
+   begin
+      if Is_Empty (r) then return; end if;
+      if not transparentBg then
+         Fill_Rect (c, r, colors.panel);
+      end if;
+      if not Is_Empty (layout.track) then
+         Draw_Machined_Box
+           (c, layout.track, Track_Bg, Track_Bg,
+            (if Dark or else transparentBg then colors.darkShadow else colors.shadow),
+            (if Dark or else transparentBg then colors.edge else Blend (colors.shadow, colors.panel, 110)),
+            innerTop => Track_Bg, hasInnerTop => False,
+            radius => 2);
+         declare
+            Thumb_Mid_Y : constant Natural := layout.thumb.y + layout.thumb.h / 2;
+            Track_Bot_Y : constant Natural := layout.track.y + layout.track.h;
+            Fill_H : constant Natural :=
+              (if Track_Bot_Y > Thumb_Mid_Y then Track_Bot_Y - Thumb_Mid_Y else 0);
+         begin
+            if Fill_H > 1 and then layout.track.w > 2 then
+               Fill_Rect
+                 (c, (x => layout.track.x + 1,
+                      y => Natural'Max (layout.track.y + 1, Thumb_Mid_Y),
+                      w => layout.track.w - 2,
+                      h => Natural'Min (Fill_H, (if Track_Bot_Y > Thumb_Mid_Y + 1 then Track_Bot_Y - Thumb_Mid_Y - 1 else 0))),
+                  fillColor);
+            end if;
+         end;
+      end if;
+      if not Is_Empty (layout.thumb) then
+         Draw_Machined_Box
+           (c, layout.thumb, Thumb_Top, Thumb_Bot,
+            Thumb_Border, colors.darkShadow,
+            innerTop => colors.highlight, hasInnerTop => not active,
+            radius => 2);
+         --  Machined horizontal center precision pip.
+         if layout.thumb.w >= 10 and then layout.thumb.h >= 8 then
+            Fill_Rect
+              (c, (x => layout.thumb.x + 3,
+                   y => layout.thumb.y + layout.thumb.h / 2 - 1,
+                   w => layout.thumb.w - 6,
+                   h => 2),
+               fillColor);
+         end if;
+      end if;
+   end Draw_Vertical_Slider;
 
    function Layout_Vertical_Scrollbar
       (r : Rect;

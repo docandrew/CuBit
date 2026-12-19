@@ -5,13 +5,16 @@
 --  @summary
 --  Read-only Trust Map cache for Desktop trusted chrome, capture masking,
 --  domain-aware clipboard metadata, and ambient cross-domain paste flashes
---  (CTX-001, Slice 4).
+--  (CTX-001, Slice 4). All background refreshes and async interactive IPC run
+--  on Desktop_Async_Worker signaling Desktop_Async_Worker.Worker_Wake_Badge
+--  (16#0100#).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces; use Interfaces;
 with Domain_Control_ABI;
 with Domain_Identities;
 with Clipboard_Domain_Policy;
+with Desktop_Async_Worker;
 with Desktop_Seat_Policy;
 
 package Desktop_Trust_Domains with SPARK_Mode => Off is
@@ -19,6 +22,9 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
    package DI  renames Domain_Identities;
    package CDP renames Clipboard_Domain_Policy;
    package DSP renames Desktop_Seat_Policy;
+
+   Worker_Wake_Badge : constant Unsigned_64 :=
+     Desktop_Async_Worker.Worker_Wake_Badge;
 
    Max_Cached_Domains : constant := 64;
    subtype Cached_Count is Natural range 0 .. Max_Cached_Domains;
@@ -40,8 +46,12 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
 
    subtype Monotonic_Ms is DCA.Monotonic_Ms;
 
-   --  Refresh cached Trust Map from procmgr (Op_Domain_List) at most every
-   --  Refresh_Interval_Ms, or immediately when Force = True.
+   procedure Start_Worker;
+   procedure Stop_Worker;
+   function Has_Ready return Boolean;
+   function Take_Update return Boolean;
+
+   --  Queue an asynchronous Trust Map / HWKey refresh (non-blocking on caller).
    procedure Refresh (Now_Ms : Monotonic_Ms; Force : Boolean := False);
 
    function Info_Of (Id : DI.Domain_Identity) return Domain_Info;
@@ -97,7 +107,10 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
 
    procedure Lock_Seat;
    procedure Unlock_Owner (Now_Ms : Monotonic_Ms);
-   procedure Enter_Guest (Now_Ms : Monotonic_Ms; OK : out Boolean);
+    procedure Enter_Guest (Now_Ms : Monotonic_Ms; OK : out Boolean);
+   procedure Request_Enter_Guest (Now_Ms : Monotonic_Ms);
+   function Enter_Guest_Ready return Boolean;
+   procedure Take_Enter_Guest (OK : out Boolean);
    procedure Exit_Guest (Now_Ms : Monotonic_Ms);
 
    --  Slice C: Live hwkey.svc status, PIN unlock, & Reverse-TOTP OS proof
@@ -123,6 +136,14 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
       Outcome      : out PIN_Unlock_Outcome;
       Retries_Left : out Natural);
 
+   procedure Request_Unlock_Owner_With_PIN
+     (Now_Ms : Monotonic_Ms;
+      PIN    : String);
+   function Unlock_Owner_Ready return Boolean;
+   procedure Take_Unlock_Owner
+     (Outcome      : out PIN_Unlock_Outcome;
+      Retries_Left : out Natural);
+
    --  Mutual OS -> User anti-phishing verification (Reverse-TOTP from hwkey.svc).
    procedure Refresh_OS_Verify (Now_Ms : Monotonic_Ms; Force : Boolean := False);
    function OS_Verify_Available return Boolean;
@@ -136,11 +157,20 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
       Base32_Seed : out String;
       Seed_Len    : out Natural;
       OK          : out Boolean);
+   procedure Request_Begin_OS_Seal_Pair (Use_SHA1 : Boolean);
+   function Begin_OS_Seal_Pair_Ready return Boolean;
+   procedure Take_Begin_OS_Seal_Pair
+     (Base32_Seed : out String;
+      Seed_Len    : out Natural;
+      OK          : out Boolean);
    procedure Refresh_Pending_OS_Seal (Now_Ms : Monotonic_Ms; Force : Boolean := False);
    function Pending_OS_Seal_Available return Boolean;
    function Pending_OS_Seal_Code_Text return String;
    function Pending_OS_Seal_Seconds_Left return Natural;
    procedure Confirm_OS_Seal_Pair (Now_Ms : Monotonic_Ms; OK : out Boolean);
+   procedure Request_Confirm_OS_Seal_Pair (Now_Ms : Monotonic_Ms);
+   function Confirm_OS_Seal_Pair_Ready return Boolean;
+   procedure Take_Confirm_OS_Seal_Pair (OK : out Boolean);
    procedure Cancel_OS_Seal_Pair;
 
    --  5-W Effective Authority inspection (CTX-002.6): query procmgr for any
@@ -150,6 +180,14 @@ package Desktop_Trust_Domains with SPARK_Mode => Off is
       Domain : DI.Domain_Identity;
       Snap   : out DCA.Authority_Snapshot;
       OK     : out Boolean);
+
+   procedure Request_Query_Authority
+     (PID    : Unsigned_64;
+      Domain : DI.Domain_Identity);
+   function Query_Authority_Ready return Boolean;
+   procedure Take_Authority
+     (Snap : out DCA.Authority_Snapshot;
+      OK   : out Boolean);
 
    function Principal_Name (Kind : Unsigned_8) return String;
    function Auth_Level_Name (Level : Unsigned_8) return String;

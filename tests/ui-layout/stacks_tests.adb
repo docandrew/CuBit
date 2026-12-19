@@ -58,6 +58,27 @@ begin
    pragma Assert (Btn_Cancel.X + Btn_Cancel.W + 8 = Btn_OK.X);
    pragma Assert (RemH.X + RemH.W = Btn_Cancel.X);
 
+   --  Gap-aware Fill_V / Fill_H (symmetric gaps without underflow).
+   declare
+      FV : constant Box := Fill_V (VS);
+      FH : constant Box := Fill_H (HS);
+      HS2 : HStack := Make_HStack (Row3, Gap => 8);
+      L1, R1, FH2 : Box;
+      Tiny_HS : HStack := Make_HStack ((0, 0, 10, 20), Gap => 8);
+      Tiny_L, Tiny_R, Tiny_F : Box;
+   begin
+      pragma Assert (FV.Y = Row3.Y + Row3.H + 8 and then FV.Y + FV.H = VS.Bottom_Y);
+      pragma Assert (FH.X = HS.Left_X and then FH.X + FH.W + 8 = Btn_Cancel.X);
+      Take_Left (HS2, 60, L1);
+      Take_Right (HS2, 60, R1);
+      FH2 := Fill_H (HS2);
+      pragma Assert (FH2.X = L1.X + L1.W + 8 and then FH2.X + FH2.W + 8 = R1.X);
+      Take_Left (Tiny_HS, 6, Tiny_L);
+      Take_Right (Tiny_HS, 6, Tiny_R);
+      Tiny_F := Fill_H (Tiny_HS);
+      pragma Assert (Tiny_F.W = 0);
+   end;
+
    --  Repair_Region round-trip check.
    declare
       RR : constant CuBit.UI.Repair_Region := (10, 20, 30, 40);

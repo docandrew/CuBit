@@ -139,13 +139,16 @@ package body CCL_File_Bindings is
                      Has_Alias : constant Boolean := Zone_Home'Length > 0 or else Sys_Vol'Length > 0;
                   begin
                      if Has_Alias then
-                        Append_Str ("Aliases:" & ASCII.LF);
+                        Append_Str ("Aliases (active Trust Domain):" & ASCII.LF);
                         if Zone_Home'Length > 0 then
-                           Append_Str ("  @zone   -> " & Zone_Home & ASCII.LF);
+                           Append_Str ("  @home/      -> " & Zone_Home & ASCII.LF);
                         end if;
                         if Sys_Vol'Length > 0 then
-                           Append_Str ("  @system -> " & Sys_Vol & ASCII.LF);
+                           Append_Str ("  @system/    -> " & Sys_Vol & ASCII.LF);
                         end if;
+                        Append_Str ("  @config:    -> active domain config scope" & ASCII.LF);
+                        Append_Str ("  @secrets:   -> active domain vault room" & ASCII.LF);
+                        Append_Str ("  @interface: -> active domain default CCL provider" & ASCII.LF);
                         Append_Str ("Places:" & ASCII.LF);
                      end if;
                      if Count = 0 then

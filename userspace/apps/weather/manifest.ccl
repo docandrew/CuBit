@@ -1,0 +1,35 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Weather (weather.app, APP-010.3): instant cached forecasts, non-blocking
+# Open-Meteo + NOAA AWC METAR/TAF over tls.svc, native CVIF vector weather
+# icons, and typed com.cubit-os.weather.forecast outlet for calendar.app.
+(Executable_Manifest
+  identity => "com.cubit-os.weather"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation
+    name => "Weather"
+    provides => [
+      (Interface_Offer
+        interface => "com.cubit-os.weather.forecast@1"
+        activation => (Activation_Mode.On_Demand 60)
+        purity => Purity_Class.Read_Only_Feed
+        ram_ceiling_mb => 24
+        max_clients => 8)]))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "process-manager" "procmgr")
+    (service "config" "config")
+    (service "tls" "tls")]
+  optional => ["tls" "desktop" "procmgr"]
+  scopes => [
+    (config [File_Right.Read File_Right.Write] "weather-app.units")
+    (config [File_Right.Read File_Right.Write] "weather-app.city")
+    (config [File_Right.Read File_Right.Write] "system.location")
+    (config [File_Right.Read] "system.location.auto-tz")
+    (config [File_Right.Read File_Right.Write] "clock.time-zone")
+    (tls "api.open-meteo.com:443")
+    (tls "aviationweather.gov:443")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
+    (Outlet "com.cubit-os.weather.forecast" Element.Text pages => 4)
+    (Outlet "com.cubit-os.weather.events" Element.Text pages => 4)])

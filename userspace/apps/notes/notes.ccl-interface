@@ -1,0 +1,134 @@
+CCL-INTERFACE-DESCRIPTOR 1
+name 5:notes
+version 1 0
+operations 10
+operation 0
+name 4:list
+parameters 0
+argument integer
+result string 2048
+authority observe
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 1
+name 6:search
+parameters 1
+argument string 64
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 2
+name 3:get
+parameters 1
+argument string 32
+result string 4096
+authority observe
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 3
+name 6:create
+parameters 1
+argument string 96
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 4
+name 6:append
+parameters 1
+argument string 256
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 5
+name 5:todos
+parameters 0
+argument integer
+result string 4096
+authority observe
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 6
+name 11:toggle-todo
+parameters 1
+argument string 16
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 7
+name 6:delete
+parameters 1
+argument string 16
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 8
+name 13:from-template
+parameters 1
+argument string 32
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 9
+name 13:clear-checked
+parameters 0
+argument integer
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation

@@ -1,5 +1,6 @@
 pragma Ada_2022;
 with Ada.Unchecked_Deallocation;
+with CuBit.Atomics;
 with CuBit.Console_Lines;
 with CuBit.Futex_Locks;
 with CuBit.Logging;
@@ -16,16 +17,20 @@ package body CuBit.Console_Route is
    type Route_State is (Off, Awaiting, Bound);
    State : Route_State := Off;
 
-   Writer : CuBit.Logging.Publisher := CuBit.Logging.Awaiting_Grant;
-   Framer : Lines.Framer;
-   Guard  : CuBit.Futex_Locks.Mutex;
-   --  This thread is inside the route (holding Guard): a debugPrint it
-   --  causes now is counted, not published (it would wait on Guard).
+   Writer      : CuBit.Logging.Publisher := CuBit.Logging.Awaiting_Grant;
+   Framer      : Lines.Framer;
+   --  Lock order DAG: Writer_Lock -> Guard (only in Attach when moving
+   --  queued records out of Guard). Guard is never held across Logging IPC.
+   Guard       : CuBit.Futex_Locks.Mutex;
+   Writer_Lock : CuBit.Futex_Locks.Mutex;
+   --  This thread is inside the route: a debugPrint it causes now is counted,
+   --  not published.
    Inside : Boolean := False with Thread_Local_Storage;
 
    --  Records lost here (the ring's own sheds are the Writer's), and those
    --  of them lost while queued, reported as a gap when the queue drains.
-   Losses, Queue_Losses : Unsigned_64 := 0;
+   Losses       : aliased Unsigned_64 := 0;
+   Queue_Losses : Unsigned_64 := 0;
 
    --  The queue: encoded records, oldest first.
    type Node;
@@ -36,14 +41,13 @@ package body CuBit.Console_Route is
       Bytes : Byte_Array (1 .. Used);
    end record;
    procedure Free is new Ada.Unchecked_Deallocation (Node, Node_Access);
-   Head, Tail : Node_Access;
+   Head, Tail   : Node_Access;
    Queued_Bytes : Natural := 0;
 
    procedure Lose (Queued : Boolean := False);
    procedure Enqueue (Value : Logs.Log_Record);
-   procedure Put (Value : Logs.Log_Record; Accepted : out Boolean);
-   procedure Drain_Queue;
-   procedure Publish_Line;
+   procedure Drain_Detached (Q_Head : in out Node_Access; Q_Losses : Unsigned_64);
+   procedure Emit_Line_Text (Text : String; State_Snapshot : Route_State);
    procedure Sink (Text : String);
    procedure Attach_Introduced (Value : CuBit.Handles.Endpoint);
    --  CuBit.Logging's announcements through the route (Set_Route).
@@ -52,10 +56,13 @@ package body CuBit.Console_Route is
    function Logging_Minimum return Logs.Severity;
 
    procedure Lose (Queued : Boolean := False) is
+      Old_Val : Unsigned_64 := CuBit.Atomics.Load_64 (Losses'Address, CuBit.Atomics.Relaxed);
    begin
-      if Losses < Unsigned_64'Last then
-         Losses := Losses + 1;
-      end if;
+      while Old_Val < Unsigned_64'Last loop
+         exit when CuBit.Atomics.Compare_Exchange_64
+           (Losses'Address, Old_Val, Old_Val + 1,
+            CuBit.Atomics.Relaxed, CuBit.Atomics.Relaxed);
+      end loop;
       if Queued and then Queue_Losses < Unsigned_64'Last then
          Queue_Losses := Queue_Losses + 1;
       end if;
@@ -67,8 +74,8 @@ package body CuBit.Console_Route is
    --  Under Guard.
    procedure Enqueue (Value : Logs.Log_Record) is
       Bytes : Logs.Wire_Buffer;
-      Used : Logs.Wire_Count;
-      Item : Node_Access;
+      Used  : Logs.Wire_Count;
+      Item  : Node_Access;
    begin
       Logs.Encode (Value, Bytes, Used);
       if Used > Maximum_Queued_Bytes - Queued_Bytes then
@@ -96,33 +103,18 @@ package body CuBit.Console_Route is
       Queued_Bytes := Queued_Bytes + Used;
    end Enqueue;
 
-   --  Under Guard.
-   procedure Put (Value : Logs.Log_Record; Accepted : out Boolean) is
-   begin
-      Accepted := False;
-      case State is
-         when Off =>
-            Lose;
-         when Awaiting =>
-            Enqueue (Value);
-            Accepted := True;
-         when Bound =>
-            CuBit.Logging.Emit (Writer, Value, Accepted);
-      end case;
-   end Put;
-
    --  "console: N records lost before logging started (queue full)", made
    --  in a fixed buffer (no secondary stack: netstack and libc use this).
    procedure Gap_Line (Count : Unsigned_64; Made : out Logs.Decoded);
    procedure Gap_Line (Count : Unsigned_64; Made : out Logs.Decoded) is
       Before : constant String := "console: ";
-      After : constant String := " records lost before logging started (queue full)";
+      After  : constant String := " records lost before logging started (queue full)";
       Digits_Of_Count : constant := 20;   --  Unsigned_64'Last has 20
       Number : String (1 .. Digits_Of_Count);
-      First : Positive range 1 .. Digits_Of_Count := Digits_Of_Count;
-      Value : Unsigned_64 := Count;
-      Text : Lines.Line_Buffer;
-      Used : Natural := 0;
+      First  : Positive range 1 .. Digits_Of_Count := Digits_Of_Count;
+      Value  : Unsigned_64 := Count;
+      Text   : Lines.Line_Buffer;
+      Used   : Natural := 0;
    begin
       for I in reverse Number'Range loop
          Number (I) := Character'Val (Character'Pos ('0') + Natural (Value mod 10));
@@ -139,14 +131,15 @@ package body CuBit.Console_Route is
       Made := Logs.Make (Text (1 .. Used), Logs.Warning);
    end Gap_Line;
 
-   --  Under Guard: the queue into the ring, then the gap, if any.
-   procedure Drain_Queue is
-      Item : Node_Access := Head;
-      Next : Node_Access;
-      Decoded : Logs.Decoded;
+   --  Under Writer_Lock (Guard unlocked): drain detached queue nodes, then gap.
+   procedure Drain_Detached (Q_Head : in out Node_Access; Q_Losses : Unsigned_64) is
+      Item     : Node_Access := Q_Head;
+      Next     : Node_Access;
+      Decoded  : Logs.Decoded;
       Accepted : Boolean;
-      Bytes : Logs.Wire_Buffer := [others => 0];
+      Bytes    : Logs.Wire_Buffer := [others => 0];
    begin
+      Q_Head := null;
       while Item /= null loop
          Next := Item.Next;
          for I in 1 .. Item.Used loop
@@ -161,65 +154,105 @@ package body CuBit.Console_Route is
          Free (Item);
          Item := Next;
       end loop;
-      Head := null;
-      Tail := null;
-      Queued_Bytes := 0;
-      if Queue_Losses > 0 then
+      if Q_Losses > 0 then
          declare
             Gap : Logs.Decoded;
          begin
-            Gap_Line (Queue_Losses, Gap);
+            Gap_Line (Q_Losses, Gap);
             if Gap.Success then
-               Gap := Logs.With_Field (Gap.Value, "lost", Logs.Unsigned_Integer, Queue_Losses);
+               Gap := Logs.With_Field (Gap.Value, "lost", Logs.Unsigned_Integer, Q_Losses);
             end if;
             if Gap.Success then
                CuBit.Logging.Emit (Writer, Gap.Value, Accepted);
             end if;
          end;
-         Queue_Losses := 0;
       end if;
-   end Drain_Queue;
+   end Drain_Detached;
 
-   --  Under Guard: the framer's completed line as a Debug console record.
-   procedure Publish_Line is
-      Text : Lines.Line_Buffer;
-      Used : Lines.Line_Length;
-      Made : Logs.Decoded;
-      Accepted : Boolean;
+   procedure Emit_Line_Text (Text : String; State_Snapshot : Route_State) is
+      Local_Text : String (1 .. Text'Length) := Text;
+      Made       : Logs.Decoded;
+      Accepted   : Boolean;
    begin
-      if Lines.Length (Framer) = 0 or else not CuBit.Logging.Wanted (Writer, Logs.Debug) then
+      if Local_Text'Length = 0 then
          return;
       end if;
-      Lines.Line (Framer, Text, Used);
-      Lines.Plain (Text (1 .. Used));
-      Made := Logs.Make (Text (1 .. Used), Logs.Debug);
+      if State_Snapshot = Bound
+        and then not CuBit.Logging.Wanted (Writer, Logs.Debug)
+      then
+         return;
+      end if;
+      Lines.Plain (Local_Text);
+      Made := Logs.Make (Local_Text, Logs.Debug);
       if Made.Success then
          Made := Mark (Made.Value);
       end if;
-      if Made.Success then
-         Put (Made.Value, Accepted);
+      if not Made.Success then
+         Lose;
+         return;
+      end if;
+      if State_Snapshot = Bound then
+         CuBit.Futex_Locks.Lock (Writer_Lock);
+         CuBit.Logging.Emit (Writer, Made.Value, Accepted);
+         CuBit.Futex_Locks.Unlock (Writer_Lock);
       else
          Lose;
       end if;
-   end Publish_Line;
+   end Emit_Line_Text;
 
    procedure Sink (Text : String) is
-      Complete : Boolean;
+      Idx            : Positive := Text'First;
+      Complete       : Boolean;
+      Text_Copy      : Lines.Line_Buffer;
+      Used           : Lines.Line_Length;
+      State_Snapshot : Route_State;
    begin
       if Inside then
          Lose;
          return;
       end if;
       Inside := True;
-      CuBit.Futex_Locks.Lock (Guard);
-      for C of Text loop
-         Lines.Feed (Framer, C, Complete);
-         if Complete then
-            Publish_Line;
-            Lines.Clear (Framer);
+      while Idx <= Text'Last loop
+         Complete := False;
+         Used := 0;
+         CuBit.Futex_Locks.Lock (Guard);
+         while Idx <= Text'Last loop
+            Lines.Feed (Framer, Text (Idx), Complete);
+            Idx := Idx + 1;
+            if Complete then
+               State_Snapshot := State;
+               Used := Lines.Length (Framer);
+               if Used > 0 then
+                  Lines.Line (Framer, Text_Copy, Used);
+               end if;
+               Lines.Clear (Framer);
+               if State_Snapshot = Awaiting and then Used > 0 then
+                  declare
+                     Made : Logs.Decoded;
+                  begin
+                     Lines.Plain (Text_Copy (1 .. Used));
+                     Made := Logs.Make (Text_Copy (1 .. Used), Logs.Debug);
+                     if Made.Success then
+                        Made := Mark (Made.Value);
+                     end if;
+                     if Made.Success then
+                        Enqueue (Made.Value);
+                     else
+                        Lose;
+                     end if;
+                  end;
+               elsif State_Snapshot = Off and then Used > 0 then
+                  Lose;
+               end if;
+               exit;
+            end if;
+         end loop;
+         CuBit.Futex_Locks.Unlock (Guard);
+
+         if Complete and then Used > 0 and then State_Snapshot = Bound then
+            Emit_Line_Text (Text_Copy (1 .. Used), State_Snapshot);
          end if;
       end loop;
-      CuBit.Futex_Locks.Unlock (Guard);
       Inside := False;
    end Sink;
 
@@ -230,9 +263,13 @@ package body CuBit.Console_Route is
    end Route_To;
 
    procedure Route_To (Target : Logstore_Handles.Optional_Endpoint) is
-      Started : Boolean;
+      Started        : Boolean;
+      State_Snapshot : Route_State;
    begin
-      if State /= Off then
+      CuBit.Futex_Locks.Lock (Guard);
+      State_Snapshot := State;
+      CuBit.Futex_Locks.Unlock (Guard);
+      if State_Snapshot /= Off then
          return;
       elsif Target.Present then
          Route_To (Target.Value);
@@ -291,9 +328,15 @@ package body CuBit.Console_Route is
    end Flush;
 
    procedure Route_Awaiting is
+      Activate : Boolean := False;
    begin
+      CuBit.Futex_Locks.Lock (Guard);
       if State = Off then
          State := Awaiting;
+         Activate := True;
+      end if;
+      CuBit.Futex_Locks.Unlock (Guard);
+      if Activate then
          CuBit.Messages.Set_Console_Sink (Sink'Access);
          --  One channel per program: CuBit.Logging's announcements (and
          --  last words) go through this one, never a second open, which
@@ -306,59 +349,87 @@ package body CuBit.Console_Route is
    end Route_Awaiting;
 
    procedure Attach (Target : Logstore_Handles.Endpoint) is
-      Binding : Boolean;
-      Opened : Boolean;
+      Binding  : Boolean;
+      Opened   : Boolean;
+      Q_Head   : Node_Access := null;
+      Q_Losses : Unsigned_64 := 0;
    begin
       Inside := True;
       CuBit.Futex_Locks.Lock (Guard);
       Binding := State = Awaiting;
-      if Binding then
-         --  Each attempt takes the caller's endpoint of now (an earlier,
-         --  refused attempt's may have been closed since).
-         CuBit.Logging.Retarget (Writer, Target);
-      end if;
       CuBit.Futex_Locks.Unlock (Guard);
       if Binding then
-         --  Opening the channel is a call to logstore: made outside the
-         --  lock, so the program's other threads go on printing (queued,
-         --  still Awaiting) and serving meanwhile. logstore may be calling
-         --  this very program (filesystem.svc: its persistent log) and need
-         --  an answer before it takes the open (IPC DAG). Only this thread
-         --  touches Writer until State is Bound.
-         CuBit.Logging.Open (Writer, Opened);
+         CuBit.Futex_Locks.Lock (Writer_Lock);
          CuBit.Futex_Locks.Lock (Guard);
-         if Opened then
-            State := Bound;
-            Drain_Queue;
+         Binding := State = Awaiting;
+         if Binding then
+            CuBit.Logging.Retarget (Writer, Target);
          end if;
-         --  Otherwise refused (logstore's ring pages: memory exhausted):
-         --  still Awaiting, so the caller may Attach again (the open is
-         --  tried again); nothing queued is lost.
          CuBit.Futex_Locks.Unlock (Guard);
+
+         if Binding then
+            --  Opening the channel is a call to logstore: made outside Guard,
+            --  so other threads go on printing (queued, still Awaiting) and
+            --  serving meanwhile.
+            CuBit.Logging.Open (Writer, Opened);
+            if Opened then
+               CuBit.Futex_Locks.Lock (Guard);
+               Q_Head := Head;
+               Head := null;
+               Tail := null;
+               Queued_Bytes := 0;
+               Q_Losses := Queue_Losses;
+               Queue_Losses := 0;
+               State := Bound;
+               CuBit.Futex_Locks.Unlock (Guard);
+               Drain_Detached (Q_Head, Q_Losses);
+            end if;
+         end if;
+         CuBit.Futex_Locks.Unlock (Writer_Lock);
       end if;
       Inside := False;
    end Attach;
 
-   function Routed return Boolean is (State /= Off);
-   function Awaiting return Boolean is (State = Awaiting);
+   function Routed return Boolean is
+      Result : Boolean;
+   begin
+      CuBit.Futex_Locks.Lock (Guard);
+      Result := State /= Off;
+      CuBit.Futex_Locks.Unlock (Guard);
+      return Result;
+   end Routed;
+
+   function Awaiting return Boolean is
+      Result : Boolean;
+   begin
+      CuBit.Futex_Locks.Lock (Guard);
+      Result := State = Awaiting;
+      CuBit.Futex_Locks.Unlock (Guard);
+      return Result;
+   end Awaiting;
 
    --  On the introduction's own thread (CuBit.Introductions).
    procedure Attach_Introduced (Value : CuBit.Handles.Endpoint) is
       Ignore : Unsigned_64;
+      pragma Unreferenced (Ignore);
    begin
       for Attempt in 1 .. Attach_Attempts loop
          Attach (Logstore_Handles.Granted (Value));
-         exit when State /= Awaiting;
+         exit when not Awaiting;
          Ignore := CuBit.Waits.Sleep_For (Attach_Retry_Ms);
       end loop;
    end Attach_Introduced;
 
    procedure Route_Named (Label : String) is
-      Now : constant CuBit.Handles.Startup.Optional_Endpoint :=
+      Now            : constant CuBit.Handles.Startup.Optional_Endpoint :=
         CuBit.Handles.Startup.Optional_Endpoint_Named (Label);
-      Started : Boolean;
+      Started        : Boolean;
+      State_Snapshot : Route_State;
    begin
-      if State /= Off then
+      CuBit.Futex_Locks.Lock (Guard);
+      State_Snapshot := State;
+      CuBit.Futex_Locks.Unlock (Guard);
+      if State_Snapshot /= Off then
          return;
       elsif Now.Present then
          Route_To (Logstore_Handles.Granted (Now.Value));
@@ -372,10 +443,18 @@ package body CuBit.Console_Route is
    end Route_Named;
 
    function Wanted (Level : Logs.Severity) return Boolean is
-     (State /= Bound or else CuBit.Logging.Wanted (Writer, Level));
+      State_Snapshot : Route_State;
+   begin
+      CuBit.Futex_Locks.Lock (Guard);
+      State_Snapshot := State;
+      CuBit.Futex_Locks.Unlock (Guard);
+      return State_Snapshot /= Bound or else CuBit.Logging.Wanted (Writer, Level);
+   end Wanted;
 
    procedure Emit (Value : Logs.Log_Record; Console : Boolean; Accepted : out Boolean) is
-      Made : Logs.Decoded := (Success => True, Value => Value);
+      Made           : Logs.Decoded := (Success => True, Value => Value);
+      Local_Record   : Logs.Log_Record;
+      State_Snapshot : Route_State;
    begin
       Accepted := False;
       if Inside then
@@ -385,29 +464,47 @@ package body CuBit.Console_Route is
       if Console then
          Made := Mark (Value);
       end if;
+      if not Made.Success then
+         Lose;
+         return;
+      end if;
+      Local_Record := Made.Value;
       Inside := True;
       CuBit.Futex_Locks.Lock (Guard);
-      if Made.Success then
-         Put (Made.Value, Accepted);
-      else
-         Lose;
-      end if;
-      CuBit.Futex_Locks.Unlock (Guard);
+      State_Snapshot := State;
+      case State_Snapshot is
+         when Off =>
+            CuBit.Futex_Locks.Unlock (Guard);
+            Lose;
+         when Awaiting =>
+            Enqueue (Local_Record);
+            CuBit.Futex_Locks.Unlock (Guard);
+            Accepted := True;
+         when Bound =>
+            CuBit.Futex_Locks.Unlock (Guard);
+            CuBit.Futex_Locks.Lock (Writer_Lock);
+            CuBit.Logging.Emit (Writer, Local_Record, Accepted);
+            CuBit.Futex_Locks.Unlock (Writer_Lock);
+      end case;
       Inside := False;
    end Emit;
 
    procedure Flush is
-      Drained : Boolean;
+      Drained        : Boolean;
+      State_Snapshot : Route_State;
    begin
       if Inside then
          return;
       end if;
       Inside := True;
       CuBit.Futex_Locks.Lock (Guard);
-      if State = Bound then
-         CuBit.Logging.Flush (Writer, Drained);
-      end if;
+      State_Snapshot := State;
       CuBit.Futex_Locks.Unlock (Guard);
+      if State_Snapshot = Bound then
+         CuBit.Futex_Locks.Lock (Writer_Lock);
+         CuBit.Logging.Flush (Writer, Drained);
+         CuBit.Futex_Locks.Unlock (Writer_Lock);
+      end if;
       Inside := False;
    end Flush;
 
@@ -417,6 +514,7 @@ package body CuBit.Console_Route is
    end Logging_Emit;
 
    procedure Logging_Flush (Drained : out Boolean) is
+      State_Snapshot : Route_State;
    begin
       Drained := False;
       if Inside then
@@ -424,19 +522,36 @@ package body CuBit.Console_Route is
       end if;
       Inside := True;
       CuBit.Futex_Locks.Lock (Guard);
-      if State = Bound then
-         CuBit.Logging.Flush (Writer, Drained);
-      end if;
+      State_Snapshot := State;
       CuBit.Futex_Locks.Unlock (Guard);
+      if State_Snapshot = Bound then
+         CuBit.Futex_Locks.Lock (Writer_Lock);
+         CuBit.Logging.Flush (Writer, Drained);
+         CuBit.Futex_Locks.Unlock (Writer_Lock);
+      end if;
       Inside := False;
    end Logging_Flush;
 
    function Logging_Minimum return Logs.Severity is
-     (if State = Bound then CuBit.Logging.Minimum (Writer) else Logs.Trace);
+      State_Snapshot : Route_State;
+   begin
+      CuBit.Futex_Locks.Lock (Guard);
+      State_Snapshot := State;
+      CuBit.Futex_Locks.Unlock (Guard);
+      return (if State_Snapshot = Bound then CuBit.Logging.Minimum (Writer) else Logs.Trace);
+   end Logging_Minimum;
 
    function Lost return Unsigned_64 is
-     (if Unsigned_64'Last - Losses < CuBit.Logging.Dropped (Writer) then Unsigned_64'Last
-      else Losses + CuBit.Logging.Dropped (Writer));
+      L : constant Unsigned_64 :=
+        CuBit.Atomics.Load_64 (Losses'Address, CuBit.Atomics.Relaxed);
+      D : Unsigned_64;
+   begin
+      CuBit.Futex_Locks.Lock (Writer_Lock);
+      D := CuBit.Logging.Dropped (Writer);
+      CuBit.Futex_Locks.Unlock (Writer_Lock);
+      return (if Unsigned_64'Last - L < D then Unsigned_64'Last else L + D);
+   end Lost;
+
    procedure Program_End is
    begin
       if Routed then

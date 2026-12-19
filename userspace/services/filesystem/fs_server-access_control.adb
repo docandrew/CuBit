@@ -2,6 +2,7 @@ with Ada.Unchecked_Deallocation;
 with CuBit.Broker_Domains;
 with CuBit.Domain_Control_IPC;
 with Domain_Control_ABI;
+with Fs_Home_Alias;
 with Fs_Server.Client_Queues; use Fs_Server.Client_Queues;
 with Fs_Server.Delegations; use Fs_Server.Delegations;
 with Fs_Server.Handles; use Fs_Server.Handles;
@@ -39,11 +40,14 @@ package body Fs_Server.Access_Control is
      (Ceiling_Entry_Array, Ceiling_Entry_Array_Access);
 
    type Dynamic_Ceiling is record
-      Entries : Ceiling_Entry_Array_Access := null;
-      Count   : Natural := 0;
+      Entries       : Ceiling_Entry_Array_Access := null;
+      Count         : Natural := 0;
+      Home_Root     : String (1 .. CuBit.File_Access.Maximum_Prefix_Bytes) := [others => ' '];
+      Home_Root_Len : Natural range 0 .. CuBit.File_Access.Maximum_Prefix_Bytes := 0;
    end record;
 
-   Empty_Dynamic_Ceiling : constant Dynamic_Ceiling := (Entries => null, Count => 0);
+   Empty_Dynamic_Ceiling : constant Dynamic_Ceiling :=
+     (Entries => null, Count => 0, Home_Root => [others => ' '], Home_Root_Len => 0);
 
    procedure Free_Ceiling (C : in out Dynamic_Ceiling) is
    begin
@@ -51,6 +55,7 @@ package body Fs_Server.Access_Control is
          Free_Ceiling_Entries (C.Entries);
       end if;
       C.Count := 0;
+      C.Home_Root_Len := 0;
    end Free_Ceiling;
 
    type ACLProfile is record
@@ -409,6 +414,54 @@ package body Fs_Server.Access_Control is
       end loop;
       return False;
    end checkAccess;
+
+   procedure Canonicalize_Path
+     (sender   : Process_ID;
+      Raw_Path : String;
+      Out_Buf  : out String;
+      Out_Len  : out Natural;
+      OK       : out Boolean)
+   is
+      permitted : Boolean := False;
+      isSystem  : Boolean := False;
+      pol       : Dynamic_Ceiling;
+   begin
+      Out_Buf := [others => ' '];
+      Out_Len := 0;
+      OK := False;
+
+      if Raw_Path'Last = Positive'Last or else Out_Buf'Last = Positive'Last then
+         return;
+      end if;
+
+      if not Fs_Home_Alias.Is_Home_Path (Raw_Path) then
+         Fs_Home_Alias.Expand_Home_Path
+           (Path      => Raw_Path,
+            Home_Root => "",
+            Is_System => False,
+            Out_Buf   => Out_Buf,
+            Out_Len   => Out_Len,
+            OK        => OK);
+         return;
+      end if;
+
+      for profile of aclProfiles loop
+         if profile.active and then profile.pid = sender then
+            Domain_Ceilings.Lookup_Active (domainCeilings, profile.domain, permitted, isSystem, pol);
+            if not permitted then
+               return;
+            end if;
+            Fs_Home_Alias.Expand_Home_Path
+              (Path      => Raw_Path,
+               Home_Root => pol.Home_Root (1 .. pol.Home_Root_Len),
+               Is_System => isSystem,
+               Out_Buf   => Out_Buf,
+               Out_Len   => Out_Len,
+               OK        => OK);
+            return;
+         end if;
+      end loop;
+   end Canonicalize_Path;
 
    function enclosesScope (sender : Process_ID; path : String) return Boolean is
    begin
@@ -837,6 +890,8 @@ package body Fs_Server.Access_Control is
       targetDomain  : constant DI.Domain_Identity := DI.From_Word (msg.words (0));
       entryCountRaw : constant Unsigned_64 := msg.words (1);
       appendMode    : constant Boolean := msg.tag.length >= 3 and then msg.words (2) = 1;
+      hasHomeRoot   : constant Boolean :=
+        not appendMode and then msg.tag.length >= 4 and then msg.words (3) = 1;
       entryCount    : Natural := 0;
       grantAddr     : System.Address := System.Null_Address;
       grantOk       : Boolean := False;
@@ -893,6 +948,8 @@ package body Fs_Server.Access_Control is
             candidate.Count := Total_Count;
             if appendMode and then existing.Entries /= null and then existing.Count > 0 then
                candidate.Entries (1 .. existing.Count) := existing.Entries (1 .. existing.Count);
+               candidate.Home_Root := existing.Home_Root;
+               candidate.Home_Root_Len := existing.Home_Root_Len;
             end if;
          end if;
 
@@ -951,6 +1008,23 @@ package body Fs_Server.Access_Control is
                Free_Ceiling (candidate);
                sendReply (sender, DCA.Reply_Broker_Invalid, 0);
                return;
+            end if;
+            if hasHomeRoot and then entryCount >= 1 then
+               declare
+                  HLen : Natural := candidate.Entries (1).Length;
+               begin
+                  if HLen > 1 and then candidate.Entries (1).Prefix (HLen) = '/' then
+                     HLen := HLen - 1;
+                  end if;
+                  if HLen > 0
+                    and then Fs_Home_Alias.Valid_Home_Root
+                               (candidate.Entries (1).Prefix (1 .. HLen))
+                  then
+                     candidate.Home_Root := [others => ' '];
+                     candidate.Home_Root (1 .. HLen) := candidate.Entries (1).Prefix (1 .. HLen);
+                     candidate.Home_Root_Len := HLen;
+                  end if;
+               end;
             end if;
          end if;
       end;

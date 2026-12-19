@@ -24,6 +24,11 @@ package CuBit.UI is
       h : Natural := 0;
    end record;
 
+   --  Saturating Natural subtraction for crash-proof layout math (never raises
+   --  Constraint_Error when panes or windows shrink below nominal sizes).
+   function Sub_Clamp (A, B : Natural) return Natural is
+     (if A > B then A - B else 0) with Inline;
+
    --  Distinct type for incoming partial-repaint repair regions so callers
    --  cannot accidentally pass a repair clip as a control's hit/invalidation
    --  area (UI-064.4).
@@ -315,6 +320,12 @@ package CuBit.UI is
    --  measured with UI_Text_Width / Code_Text_Width, ellipsis in context).
    function Fit_UI_Text (text : String; width : Natural) return String;
    function Fit_Code_Text (text : String; width : Natural) return String;
+   --  Opt-in text truncation telemetry for UI layout audits (disabled by
+   --  default in production: single boolean check on truncation).
+   Max_Tracked_Truncations : constant := 32;
+   procedure Reset_Truncation_Audit (Enable : Boolean := True);
+   function Truncation_Count return Natural;
+   function Truncation_Sample (Index : Positive) return String;
    --  How many characters of text Fit_Code_Text shows (before its "...").
    function Kept_Code_Text (text : String; width : Natural) return Natural;
    --  The same keeping the end instead ("..." first): paths.
@@ -584,6 +595,20 @@ package CuBit.UI is
    function Layout_Horizontal_Slider
       (r : Rect;
        minValue, maxValue, value : Natural) return Horizontal_Slider_Layout;
+   type Vertical_Slider_Layout is record
+      track         : Rect := (others => 0);
+      thumb         : Rect := (others => 0);
+      minimumThumbY : Natural := 0; -- top (maxValue)
+      maximumThumbY : Natural := 0; -- bottom (minValue)
+   end record;
+   function Layout_Vertical_Slider
+      (r : Rect;
+       minValue, maxValue, value : Natural) return Vertical_Slider_Layout;
+   procedure Draw_Vertical_Slider
+      (c : Canvas; r : Rect; colors : Theme;
+       minValue, maxValue, value : Natural;
+       hot : Boolean; active : Boolean;
+       transparentBg : Boolean := False);
    type Scrollbar_Part is
      (Scrollbar_None, Scrollbar_Decrement, Scrollbar_Thumb,
       Scrollbar_Increment, Scrollbar_Track);

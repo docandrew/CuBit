@@ -6,14 +6,18 @@
 --  @summary
 --  Desktop Settings IPC adapter for snapshots.svc (CuBit.Snapshot_Client)
 --  and secrets.svc local builder key status/init (CuBit.Secrets_Protocol).
---  Keeps Desktop_Settings pure UI with zero IPC/filesystem coupling.
+--  All blocking IPC runs asynchronously on Desktop_Async_Worker
+--  signaling Desktop_Async_Worker.Worker_Wake_Badge (16#0100#).
 ------------------------------------------------------------------------------
 pragma Ada_2022;
 with Interfaces;
 with CuBit.Handles.Startup;
+with Desktop_Async_Worker;
 with Desktop_Settings;
 
 package Desktop_Snapshots is
+   Worker_Wake_Badge : constant Interfaces.Unsigned_64 :=
+     Desktop_Async_Worker.Worker_Wake_Badge;
 
    procedure Initialize
      (Observer : CuBit.Handles.Startup.Optional_Endpoint;
@@ -43,5 +47,13 @@ package Desktop_Snapshots is
      (View    : in out Desktop_Settings.State;
       Now_Ms  : Interfaces.Unsigned_64;
       Changed : out Boolean);
+
+   function Has_Ready return Boolean;
+
+   procedure Apply_Ready
+     (View    : in out Desktop_Settings.State;
+      Changed : out Boolean);
+
+   procedure Stop;
 
 end Desktop_Snapshots;

@@ -1,0 +1,37 @@
+# CuBit Amp — WinAmp-Inspired Music Player & Internet Radio (music.app, APP-010.11).
+#
+# Local FLAC, MP3, Ogg Vorbis, and WAV playback + Icecast/SHOUTcast Internet
+# Radio with ICY StreamTitle metadata, 10-band Graphic Equalizer DSP, .m3u/.pls
+# playlists, and com.cubit-os.music.now-playing typed outlet.
+
+(Interface
+  name => "com.cubit-os.music"
+  version => "1.0.0"
+  operations => [
+    (Operation name => "music.play"
+      summary => "Start or resume playback (optionally pass 1-based track index)")
+    (Operation name => "music.pause"
+      summary => "Pause playback cleanly")
+    (Operation name => "music.stop"
+      summary => "Stop playback and reset elapsed timer to 00:00")
+    (Operation name => "music.next"
+      summary => "Advance to the next track (respects Shuffle & Repeat)")
+    (Operation name => "music.prev"
+      summary => "Return to the previous track")
+    (Operation name => "music.seek"
+      summary => "Seek active track to elapsed seconds")
+    (Operation name => "music.volume"
+      summary => "Set volume 0..100 or 'mute'/'unmute'")
+    (Operation name => "music.eq"
+      summary => "Control 10-band EQ: 'on', 'off', 'reset', 'preset <flat|rock|electronic|jazz|classical|bass>', or 'band <1..10> <0..24>'")
+    (Operation name => "music.stream"
+      summary => "Tune curated Internet Radio station by 1-based index or inject ICY metadata ('icy:StreamTitle=...')")
+    (Operation name => "music.playlist"
+      summary => "List visible playlist tracks or export '#EXTM3U' ('m3u')")
+    (Operation name => "music.now-playing"
+      summary => "Return current state, artist, title, format, bitrate, elapsed/duration, and EQ preset")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.music.now-playing"
+      summary => "Structured now-playing metadata stream for Deskbar, media keys, and CLI tools")
+  ])

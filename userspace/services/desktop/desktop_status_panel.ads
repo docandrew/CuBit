@@ -114,7 +114,9 @@ package Desktop_Status_Panel is
       --  "Allow screen capture" (Flag: the new state).
       Set_Capture,
       --  "Allow app replacement" (Flag: the new state).
-      Set_Replacement);
+      Set_Replacement,
+      --  Quick settings: launch Screenshot & Markup (screenshot.app, APP-010.5).
+      Launch_Screenshot);
 
    type Action is record
       Kind   : Action_Kind := Set_Volume;

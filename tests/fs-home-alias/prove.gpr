@@ -1,0 +1,21 @@
+--  SPARK proof (level 2) over CTX-003.1 pure units:
+--    * Fs_Path_Checks (".." traversal detection)
+--    * Fs_Home_Alias (native "@home" / "@home/..." alias canonicalization)
+--    * Volume_Lists (Home_Name reservation & volume selection)
+project Prove is
+   for Source_Dirs use ("build/links");
+   for Source_Files use
+     ("fs_path_checks.ads",
+      "fs_path_checks.adb",
+      "fs_home_alias.ads",
+      "fs_home_alias.adb",
+      "volume_lists.ads",
+      "volume_lists.adb");
+   for Object_Dir use "build/prove";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnatwa", "-gnatwe");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("-j0", "--level=2", "--checks-as-errors=on");
+   end Prove;
+end Prove;

@@ -1,0 +1,33 @@
+# Calendar (calendar.app, APP-010.4) CCL RPC interface and typed outlets.
+#
+# Consumes com.cubit-os.weather.forecast (weather.app) and com.cubit-os.notes.todos
+# (notes.app), manages local RFC 5545 (.ics) events with recurrence expansion,
+# and publishes reminders & event updates.
+
+(Interface
+  name => "com.cubit-os.calendar"
+  version => "1.0.0"
+  operations => [
+    (Operation name => "calendar.list"
+      summary => "List active calendar events with dates, times, categories, and recurrence")
+    (Operation name => "calendar.today"
+      summary => "Return today's combined schedule, due Note To-Dos, and synced weather summary")
+    (Operation name => "calendar.day"
+      summary => "Return events, due Note To-Dos, and weather forecast for YYYY-MM-DD")
+    (Operation name => "calendar.add"
+      summary => "Add an event: 'YYYY-MM-DD|HH:MM|HH:MM|Category|Title|Location'")
+    (Operation name => "calendar.delete"
+      summary => "Delete an event by numeric ID")
+    (Operation name => "calendar.toggle-todo"
+      summary => "Toggle a synced Note To-Do by 1-based index and emit sync event")
+    (Operation name => "calendar.import-ics"
+      summary => "Import RFC 5545 VEVENT records from an .ics payload")
+    (Operation name => "calendar.export-ics"
+      summary => "Export all active calendar events as RFC 5545 VCALENDAR text")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.calendar.reminders"
+      summary => "Typed upcoming event & due-todo reminder records for desktop alerts")
+    (Outlet name => "com.cubit-os.calendar.events"
+      summary => "Structured calendar change and todo-toggle sync event stream")
+  ])

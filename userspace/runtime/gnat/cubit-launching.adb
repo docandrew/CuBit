@@ -1,8 +1,11 @@
 pragma Ada_2022;
 
+with Ada.Unchecked_Deallocation;
 with Capability_ABI;
 with Notification_ABI;
 with System.Storage_Elements;
+
+with CuBit.Memory_Loans;
 
 with CuBit.Process_Events;
 with CuBit.Process_Result_Buffers;
@@ -455,12 +458,21 @@ package body CuBit.Launching is
       end loop;
    end Wait;
 
-   Table_Pages : constant := (CuBit.Launch_Authority.Maximum_Table_Bytes + Page_Bytes - 1) / Page_Bytes;
-   type Table_Area is array (1 .. Table_Pages * Page_Bytes) of Unsigned_8;
+   --  Fast-path reusable 1-page buffer for OP_LAUNCH_TABLE; larger tables
+   --  allocate a right-sized temporary CAP_MEMORY loan on demand.
+   type Table_Area is array (1 .. Page_Bytes) of Unsigned_8;
    --  Wrapped as a CAP_MEMORY object on first use and lent RW per call.
    Table_Answer : Table_Area with Alignment => Page_Bytes;
    Table_Lent : Boolean := False;
    Table_Mem : MO.Memory := MO.No_Memory;
+
+   procedure Unchecked_Free_Table is new Ada.Unchecked_Deallocation
+     (CuBit.Launch_Authority.Table_Bytes, Launch_Table_Access);
+
+   procedure Free_Launch_Table (Table : in out Launch_Table_Access) is
+   begin
+      Unchecked_Free_Table (Table);
+   end Free_Launch_Table;
 
    function Set_Staged_Launches (Allowed : Boolean) return CuBit.Messages.Message is
       Msg : Message := NULL_MESSAGE;
@@ -476,26 +488,24 @@ package body CuBit.Launching is
      (Reply.tag.label = CuBit.Kernel_ABI.Reply_OK);
 
    procedure Launch_Table
-     (Through   : Launcher;
-      Table  : out CuBit.Launch_Authority.Table_Bytes;
-      Length : out CuBit.Launch_Authority.Table_Length;
-      Result : out Launch_Result)
+     (Through : Launcher;
+      Table   : out Launch_Table_Access;
+      Result  : out Launch_Result)
    is
-      Service : CuBit.Handles.Endpoint renames Through.Service;
-      Msg : Message := NULL_MESSAGE;
+      Service  : CuBit.Handles.Endpoint renames Through.Service;
+      Msg      : Message := NULL_MESSAGE;
       Call_Res : HIPC.Call_Result;
-      Reply : MessageTag;
+      Reply    : MessageTag;
       Wrap_Res : MO.ABI.Outcome;
    begin
-      Table := [others => 0];
-      Length := 0;
+      Table := null;
       if not CuBit.Handles.Valid (Service) then
          Result := No_Process_Manager;
          return;
       end if;
       if not Table_Lent then
          Wrap_Res := MO.Wrap_Owned
-           (MO.Own_Process, Table_Answer'Address, Table_Pages, True, Table_Mem, Grant => True);
+           (MO.Own_Process, Table_Answer'Address, 1, True, Table_Mem, Grant => True);
          if Wrap_Res /= MO.ABI.Done or else not MO.Valid (Table_Mem) then
             Result := No_Process_Manager;
             return;
@@ -509,17 +519,65 @@ package body CuBit.Launching is
         (Service, Msg, CuBit.Messages.Wait_Forever,
          [1 => HIPC.Copied (MO.Copy (Table_Mem, CuBit.Handles.Read_Write))], Capacity => 0);
       Reply := Call_Res.Tag;
-      if Reply.label = CuBit.Kernel_ABI.Reply_OK
-        and then Msg.words (0) <= CuBit.Launch_Authority.Maximum_Table_Bytes
-      then
-         Length := Natural (Msg.words (0));
-         for I in 1 .. Length loop
-            Table (I) := Table_Answer (I);
-         end loop;
-         Result := Launched;
-      else
+      if Reply.label /= CuBit.Kernel_ABI.Reply_OK then
          Result := Refused;
+         return;
       end if;
+      if Msg.words (0) = 0 then
+         Result := Launched;
+         return;
+      end if;
+      if Msg.words (0) > Unsigned_64 (Positive'Last - 1) then
+         Result := Refused;
+         return;
+      end if;
+      declare
+         Needed : constant Positive := Positive (Msg.words (0));
+      begin
+         if Needed <= Table_Area'Length then
+            Table := new CuBit.Launch_Authority.Table_Bytes (1 .. Needed);
+            for I in 1 .. Needed loop
+               Table (I) := Table_Answer (I);
+            end loop;
+            Result := Launched;
+            return;
+         end if;
+         --  Table exceeds 1 page: lend a temporary right-sized CAP_MEMORY loan.
+         declare
+            Pages : constant Unsigned_64 :=
+              (Unsigned_64 (Needed) + Page_Bytes - 1) / Page_Bytes;
+            Loan  : CuBit.Memory_Loans.Buffer := CuBit.Memory_Loans.Empty_Buffer;
+            OK    : Boolean := False;
+            Retry : Message := NULL_MESSAGE;
+         begin
+            CuBit.Memory_Loans.Create_Mapped (Pages, Loan, OK);
+            if not OK then
+               Result := Refused;
+               return;
+            end if;
+            Retry.tag := (label => CuBit.Launch_Authority.Table_Operation,
+                          length => CuBit.Launch_Authority.Table_Request_Words,
+                          protocol => 0, ipc => <>, reserved => 0);
+            Retry.words (0) := 1;
+            Call_Res := HIPC.Call_With
+              (Service, Retry, CuBit.Messages.Wait_Forever,
+               [1 => CuBit.Memory_Loans.Lend (Loan, Writable => True)], Capacity => 0);
+            if Call_Res.Tag.label = CuBit.Kernel_ABI.Reply_OK
+              and then Retry.words (0) = Unsigned_64 (Needed)
+            then
+               declare
+                  Raw : CuBit.Launch_Authority.Table_Bytes (1 .. Needed)
+                    with Import, Address => Loan.Base;
+               begin
+                  Table := new CuBit.Launch_Authority.Table_Bytes'(Raw);
+               end;
+               Result := Launched;
+            else
+               Result := Refused;
+            end if;
+            CuBit.Memory_Loans.Close (Loan);
+         end;
+      end;
    end Launch_Table;
 
    Places_Pages : constant :=

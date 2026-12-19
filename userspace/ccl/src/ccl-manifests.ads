@@ -3,6 +3,8 @@ with CCL.Language;
 with CuBit.Failures;
 with CuBit.Startup_Tables;
 with CuBit.Channel_Declarations;
+with CuBit.Interface_Declarations;
+with CuBit.Launch_Authority;
 with CuBit.Parameter_Signatures;
 
 --  Pure executable-declaration frontend. This emits requests, never grants.
@@ -43,6 +45,7 @@ package CCL.Manifests with SPARK_Mode => On is
    type Binding_Array is array (Positive range 1 .. MAX_BINDINGS) of Named_Binding;
    type Byte_Array is array (Positive range 1 .. MAX_SECTION_BYTES)
      of Interfaces.Unsigned_8;
+   type Launch_Section_Access is access CuBit.Launch_Authority.Table_Bytes;
    type Section is record
       Length : Natural range 0 .. MAX_SECTION_BYTES := 0;
       Data : Byte_Array := [others => 0];
@@ -63,6 +66,8 @@ package CCL.Manifests with SPARK_Mode => On is
       --  Startup capabilities (CAP-002).
       Invalid_Handle_Limit, Invalid_Channel_Limit, Unknown_Optional_Name,
       Reserved_Binding_Name, Not_Yet_Supported,
+      --  On-demand interface offers and requests (COMP-001.1).
+      Invalid_Interface_Offer, Invalid_Interface_Request,
       --  A catalog (client …) that is not a Service_Client (CAP-003).
       Unknown_Client,
       --  (request-publication NAME) naming no kernel publication (KERN-002).
@@ -83,8 +88,9 @@ package CCL.Manifests with SPARK_Mode => On is
       --  .cubit.network: the networks of its network requests
       --  (CuBit.Network_Authority).
       Network : Section;
-      --  .cubit.launch: the programs this executable may start (CuBit.Launch_Authority).
-      Launch : Section;
+      --  .cubit.launch: the programs this executable may start
+      --  (CuBit.Launch_Authority), dynamically sized to its entries.
+      Launch : Launch_Section_Access := null;
       --  .cubit.description: typed parameters and their argv, ports and the
       --  descriptor map (CuBit.Program_Descriptions).
       Description : Section;
@@ -96,6 +102,10 @@ package CCL.Manifests with SPARK_Mode => On is
       --  generated Startup package; empty when it declares none.
       Channels : Section;
       Channel_Offers : CuBit.Channel_Declarations.Table;
+      --  .cubit.interfaces: declared interface offers and interface requests
+      --  (CuBit.Interface_Declarations, COMP-001.1); empty when none.
+      Interfaces : Section;
+      Interface_Table : CuBit.Interface_Declarations.Table;
       Handles : CuBit.Startup_Tables.Handle_Limit;
       Binding_Count : Natural range 0 .. MAX_BINDINGS := 0;
       Bindings : Binding_Array := [others => (others => <>)];

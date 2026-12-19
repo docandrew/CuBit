@@ -1,0 +1,34 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Calendar (calendar.app, APP-010.4): Month/Week/Agenda views built on
+# CuBit.UI.Calendar_Grids with live weather.app + notes.app IPC integration.
+(Executable_Manifest
+  identity => "com.cubit-os.calendar"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Calendar"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "clock" "clock")
+    (service "config" "config")
+    (service "filesystem" "filesystem")
+    (service "process-manager" "procmgr")
+    (Request.Service (Service_Request
+      service => "com.cubit-os.weather.forecast@1"
+      binding => "weather"
+      tier => Role_Tier.Interface))
+    (Request.Service (Service_Request
+      service => "com.cubit-os.notes.todos@1"
+      binding => "notes"
+      tier => Role_Tier.Interface))]
+  optional => ["clock" "filesystem" "procmgr" "weather" "notes"]
+  scopes => [
+    (config [File_Right.Read] "system.locale")
+    (config [File_Right.Read] "clock.time-zone")
+    (config [File_Right.Read] "system.location")
+    (config [File_Right.Read] "weather-app.units")
+    (config [File_Right.Read File_Right.Write] "calendar-app.holidays")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Calendar/")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
+    (Outlet "com.cubit-os.calendar.reminders" Element.Text pages => 4)
+    (Outlet "com.cubit-os.calendar.events" Element.Text pages => 4)])

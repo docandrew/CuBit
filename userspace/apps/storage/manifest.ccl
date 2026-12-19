@@ -1,0 +1,18 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Storage, Snapshots & Storehouse Manager (storage.app, APP-010.12).
+(Executable_Manifest
+  identity => "com.cubit-os.storage"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation name => "Storage & Snapshots"))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "snapshots-observer" "snapshots-observer")
+    (service "snapshots-control" "snapshots-control")
+    (service "filesystem" "filesystem")]
+  optional => ["snapshots-observer" "snapshots-control" "filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read] "@home/")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
+    (Outlet "com.cubit-os.storage.usage" Element.Text pages => 4)])

@@ -1,0 +1,21 @@
+with "../../userspace/allocator/allocator_runtime_host.gpr";
+with "../../userspace/lib/ui/fonts_host.gpr";
+project Storage_Tests is
+   for Source_Dirs use (".", "build/source", "../../userspace/apps/storage",
+                        "../../userspace/lib/system-snapshots",
+                        "../../userspace/lib/storehouse",
+                        "../../userspace/lib/input", "../../userspace/lib/ui",
+                        "../../userspace/lib/theme", "../../userspace/lib/compositor",
+                        "../../userspace/lib/display");
+   for Excluded_Source_Files use ("main.adb", "system_snapshots-reading.ads", "system_snapshots-reading.adb",
+                                  "storehouse-hashing.ads", "storehouse-hashing.adb",
+                                  "storehouse-canonical.ads", "storehouse-canonical.adb");
+   for Object_Dir use "build";
+   for Exec_Dir use "build";
+   for Main use ("storage_tests.adb");
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnata", "-gnatwa", "-gnatwJ");
+      for Switches ("client_glyph_blend.adb") use ("-O2", "-gnat2022", "-gnatwa");
+      for Switches ("client_raster.adb") use ("-O2", "-gnat2022", "-gnatwa");
+   end Compiler;
+end Storage_Tests;

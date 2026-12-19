@@ -11,7 +11,7 @@ project Settings_Renderer is
      "ccl.ads", "ccl-asset_codecs.ads", "ccl-asset_codecs-wallpaper.ads", "ccl-asset_codecs-wallpaper.adb",
      "cubit-canonical_readers.ads", "cubit-canonical_readers.adb", "cubit-launch_arguments.ads", "cubit-launch_arguments.adb",
      "cubit-qoi.ads", "cubit-qoi.adb", "cubit-keys.ads", "cubit-keys.adb", "cubit-keys-labels.ads", "cubit-keys-labels.adb",
-     "cubit-locale.ads", "cubit-locale.adb",
+     "cubit-locale.ads", "cubit-locale.adb", "cubit-location.ads", "cubit-location.adb",
      "desktop_settings.ads", "desktop_settings.adb", "desktop_gatekeeper.ads", "desktop_gatekeeper.adb",
      "cubit_gatekeeper_policy.ads", "cubit_gatekeeper_policy.adb",
      "cubit-ui-keycaps.ads", "cubit-ui-keycaps.adb", "cubit-ui-keycap_renderer.ads", "cubit-ui-keycap_renderer.adb",

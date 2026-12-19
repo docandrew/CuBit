@@ -1,0 +1,28 @@
+# CuBit Document & PDF Viewer (docs.app) CCL RPC Contract (APP-010.13)
+
+(Interface
+  name => "com.cubit-os.docs"
+  version => "1.0"
+  summary => "Read-only isolated PDF, EPUB, and Markdown document reader with outline/TOC, full-text search, and bookmarks"
+  operations => [
+    (Operation name => "open"      summary => "Switch or load a document (pdf / epub / md)")
+    (Operation name => "goto-page" summary => "Jump directly to a 1-based page number")
+    (Operation name => "next"      summary => "Advance to the next page")
+    (Operation name => "prev"      summary => "Step to the previous page")
+    (Operation name => "zoom"      summary => "Set zoom mode (fit-width, fit-page, 100, 125, 150)")
+    (Operation name => "search"    summary => "Run case-insensitive full-text search across all pages")
+    (Operation name => "bookmark"  summary => "Toggle a bookmark on the current page")
+    (Operation name => "outline"   summary => "List document Table of Contents / outline entries")
+    (Operation name => "info"      summary => "Return document title, format, page count, and reading state")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.docs.reading" summary => "Live reading-state stream (document, page, section, zoom, matches) for Notes citations, CLI pipelines, and workspace restore")
+  ]
+  model_slots => [
+    (Model_Slot name => "doc_summary"
+      signature => "com.cubit-os.ml.doc-summarize@1.0"
+      input     => "(Record (title String) (section_text String))"
+      output    => "(Record (summary String) (key_points (List String)))"
+      fallback  => "builtin.pure-ada.outline-search"
+      summary   => "Pure local document/section summarizer (zero side effects; Shielded-zone safe for sensitive PDFs)")
+  ])

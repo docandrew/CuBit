@@ -10,7 +10,7 @@
     (service "desktop" "desktop")
     (service "filesystem" "files-filesystem")]
   scopes => [
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/")
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/")
     (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@system/")
     (filesystem [File_Right.Read] "@mem:0/")
     (filesystem [File_Right.Read] "@boot/")

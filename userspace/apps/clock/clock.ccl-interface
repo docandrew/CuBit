@@ -1,0 +1,212 @@
+CCL-INTERFACE-DESCRIPTOR 1
+name 9:clock-app
+version 1 0
+operations 16
+operation 0
+name 3:now
+parameters 0
+argument integer
+result string 512
+authority observe
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 1
+name 10:world-list
+parameters 0
+argument integer
+result string 2048
+authority observe
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 2
+name 9:world-add
+parameters 1
+argument string 96
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 3
+name 10:timer-list
+parameters 0
+argument integer
+result string 2048
+authority observe
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 4
+name 9:timer-add
+parameters 1
+argument string 96
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 5
+name 11:timer-start
+parameters 1
+argument string 16
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 6
+name 11:timer-pause
+parameters 1
+argument string 16
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 7
+name 11:timer-reset
+parameters 1
+argument string 16
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 8
+name 16:stopwatch-status
+parameters 0
+argument integer
+result string 512
+authority observe
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 9
+name 16:stopwatch-toggle
+parameters 0
+argument integer
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 10
+name 13:stopwatch-lap
+parameters 0
+argument integer
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 11
+name 15:stopwatch-reset
+parameters 0
+argument integer
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 12
+name 10:alarm-list
+parameters 0
+argument integer
+result string 2048
+authority observe
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 13
+name 9:alarm-add
+parameters 1
+argument string 96
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 14
+name 12:alarm-toggle
+parameters 1
+argument string 16
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation
+operation 15
+name 10:format-24h
+parameters 1
+argument string 16
+result string 256
+authority control
+ownership-argument false
+transfer copy
+cancellation not-cancellable
+success-verb 0
+failure-verb 0
+cancel-verb 0
+end-operation

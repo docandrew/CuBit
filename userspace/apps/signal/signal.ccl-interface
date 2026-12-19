@@ -1,0 +1,42 @@
+# CuBit Signal Messenger (signal.app, APP-010.15) CCL Interface.
+# Uses official Signal Protocol (libsignal-protocol v0.99.4, AGPL-3.0-only):
+# PQXDH (ML-KEM-1024 + X25519), Double Ratchet, SPQR, and 60-digit Safety Numbers.
+
+(Interface name => "com.cubit-os.signal" version => 1
+  description => "End-to-end encrypted Signal Messenger with toggleable Desktop Notifications"
+
+  (Operation name => "signal.chats"
+    description => "List conversations with unread counts and mute state")
+
+  (Operation name => "signal.send"
+    description => "Encrypt and send a message via active libsignal PQXDH/Double Ratchet session")
+
+  (Operation name => "signal.receive"
+    description => "Decrypt an incoming message and emit a Desktop notification if alerts are enabled")
+
+  (Operation name => "signal.history"
+    description => "Return decrypted messages for the active conversation")
+
+  (Operation name => "signal.alerts"
+    description => "Toggle or set Desktop notifications (on | off)")
+
+  (Operation name => "signal.mute"
+    description => "Mute or unmute notifications for the active conversation")
+
+  (Operation name => "signal.verify"
+    description => "Return the official 60-digit Safety Number or mark the active contact verified")
+
+  (Operation name => "signal.timer"
+    description => "Set disappearing-message timer (off | 5m | 1h | 1d | 1w)")
+
+  (Operation name => "signal.link-uri"
+    description => "Return the Linked-Device provisioning URI (sgnl://linkdevice?...)")
+
+  (Operation name => "signal.status"
+    description => "Return connection, PQXDH session count, unread count, and alert settings")
+
+  (Outlet name => "com.cubit-os.signal.messages"
+    description => "Live summary of active thread, unread counts, and notification state")
+
+  (Outlet name => "com.cubit-os.alerts"
+    description => "Emits desktop alert notifications for incoming messages when Alerts are enabled"))

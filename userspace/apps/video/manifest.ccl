@@ -1,0 +1,26 @@
+# Generated ELF metadata is tied to this executable; requests are not grants.
+# Ultra-Low-Latency Video Player & Safe Media Pipeline (video.app, APP-010.14).
+(Executable_Manifest
+  identity => "com.cubit-os.video"
+  version => "0.1.0"
+  app => (App_Declaration.Declared (App_Presentation
+    name => "Video Player"
+    provides => [
+      (Interface_Offer
+        interface => "com.cubit-os.video.decode@1"
+        activation => Activation_Mode.Per_Caller
+        purity => Purity_Class.Pure_Worker
+        ram_ceiling_mb => 32
+        max_clients => 1)]))
+  requests => [
+    (service "logstore" "logstore")
+    (service "desktop" "desktop")
+    (service "process-manager" "procmgr")
+    (service "mixer" "mixer")
+    (service "filesystem" "filesystem")]
+  optional => ["desktop" "procmgr" "mixer" "filesystem"]
+  scopes => [
+    (filesystem [File_Right.Read] "@home/")]
+  outlets => [
+    (Outlet "com.cubit-os.stdmetric" Element.Metric_Records)
+    (Outlet "com.cubit-os.video.playback" Element.Text pages => 4)])

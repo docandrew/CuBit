@@ -146,6 +146,12 @@ package CuBit.UI.App is
 
    procedure Set_Title (win : Window; title : String);
 
+   --  Post a toast + Deskbar notification via the desktop endpoint.
+   procedure Post_Notification
+     (Title  : String;
+      Detail : String := "";
+      Level  : CuBit.Desktop_Protocol.Notification_Urgency := CuBit.Desktop_Protocol.Notify_Normal);
+
    function Is_Open (win : Window) return Boolean;
    function Surface_ID (win : Window) return Unsigned_64;
    function Width (win : Window) return Natural;

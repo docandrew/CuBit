@@ -4,7 +4,7 @@
 --  the freestanding protocol units Output_Modes needs (run.sh).
 with "../../userspace/ccl/cubit_shared.gpr";
 project Settings is
-   for Source_Dirs use (".", "../../userspace/services/desktop/", "../../userspace/ccl/src",
+   for Source_Dirs use (".", "../../userspace/services/desktop/", "../../userspace/lib/desktop-settings", "../../userspace/ccl/src",
      "../../userspace/lib/display", "build/protocol");
    for Excluded_Source_Files use ("main.adb", "auto_scale_tests.adb");
    for Object_Dir use "build/settings";

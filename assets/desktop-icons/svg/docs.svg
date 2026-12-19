@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+<defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#C6D0DC"/></linearGradient><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#C6D0DC"/><stop offset="1" stop-color="#8B99AA"/></linearGradient><linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF9B8F"/><stop offset="1" stop-color="#9D2B22"/></linearGradient><linearGradient id="g4" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE294"/><stop offset="1" stop-color="#B67617"/></linearGradient><linearGradient id="g5" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#FFE294"/></linearGradient></defs>
+<polygon points="10.00,6.00 29.50,6.00 38.00,14.50 38.00,42.00 10.00,42.00" fill="#18222C" stroke="#18222C" stroke-width="2.50" stroke-linejoin="round"/>
+<rect x="7.00" y="15.50" width="25.50" height="9.20" rx="2.00" ry="2.00" fill="#18222C" stroke="#18222C" stroke-width="2.20" stroke-linejoin="round"/>
+<circle cx="32.50" cy="35.50" r="4.40" fill="#18222C" stroke="#18222C" stroke-width="2.00"/>
+<polygon points="10.00,6.00 29.50,6.00 38.00,14.50 38.00,42.00 10.00,42.00" fill="url(#g1)"/>
+<polygon points="29.50,6.00 38.00,14.50 29.50,14.50" fill="url(#g2)"/>
+<rect x="7.00" y="15.50" width="25.50" height="9.20" rx="2.00" ry="2.00" fill="url(#g3)"/>
+<polyline points="10.00,20.10 29.00,20.10" fill="none" stroke="#FFFFFF" stroke-width="2.20" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.902"/>
+<polyline points="13.50,29.00 33.00,29.00" fill="none" stroke="#596878" stroke-width="1.80" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.686"/>
+<polyline points="13.50,33.50 27.50,33.50" fill="none" stroke="#596878" stroke-width="1.80" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.686"/>
+<polyline points="13.50,37.80 24.00,37.80" fill="none" stroke="#596878" stroke-width="1.80" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.686"/>
+<circle cx="32.50" cy="35.50" r="4.40" fill="url(#g4)"/>
+<circle cx="32.50" cy="35.50" r="2.00" fill="url(#g5)"/>
+</svg>

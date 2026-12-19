@@ -30,7 +30,7 @@ CCL_TARGET = ROOT / "userspace/ccl/src/ccl-interfaces-desktop_launch-icons.ads"
 SIZE = 24          # the design edge: Desktop's 1x icon (Deskbar, Apps menu)
 EDGES = (16, 24, 32, 48, 64)
 ICON_PACKAGE = "cubit-icons"
-ICON_PACKAGE_VERSION = 7
+ICON_PACKAGE_VERSION = 8
 ATLAS_FILE = "applications.qoi"
 
 # (Ada literal, PNG at SIZE, what it shows); the other edges are the same
@@ -77,6 +77,24 @@ ICONS = (
     ("Category_Reference", "assets/desktop-icons/png/reference-24.png", "Reference category"),
     ("Zones", "assets/desktop-icons/png/zones-24.png", "Trust Zones (CTX-002)"),
     ("Secrets", "assets/desktop-icons/png/secrets-24.png", "Secrets vault (CTX-002)"),
+    ("Tasks", "assets/desktop-icons/png/tasks-24.png", "Task Manager"),
+    ("Notes", "assets/desktop-icons/png/notes-24.png", "Notes"),
+    ("Clock", "assets/desktop-icons/png/clock-24.png", "Clock"),
+    ("Weather", "assets/desktop-icons/png/weather-24.png", "Weather"),
+    ("Calendar", "assets/desktop-icons/png/calendar-24.png", "Calendar"),
+    ("Screenshot", "assets/desktop-icons/png/screenshot-24.png", "Screenshot & Markup"),
+    ("Photos", "assets/desktop-icons/png/photos-24.png", "Photos"),
+    ("Music", "assets/desktop-icons/png/music-24.png", "CuBit Amp"),
+    ("Audio_Mixer", "assets/desktop-icons/png/audio-mixer-24.png", "Studio Recorder & Mixer"),
+    ("Storage", "assets/desktop-icons/png/storage-24.png", "Storage & Snapshots"),
+    ("Docs", "assets/desktop-icons/png/docs-24.png", "Document & PDF Viewer"),
+    ("Video", "assets/desktop-icons/png/video-24.png", "Video Player"),
+    ("Signal", "assets/desktop-icons/png/signal-24.png", "Signal"),
+    ("Mail", "assets/desktop-icons/png/mail-24.png", "Mail"),
+    ("Feeds", "assets/desktop-icons/png/feeds-24.png", "Daily Brief"),
+    ("OSK", "assets/desktop-icons/png/osk-24.png", "On-Screen Keyboard"),
+    ("CuSSH", "assets/desktop-icons/png/cussh-24.png", "CuSSH"),
+    ("Neon_Blast", "assets/desktop-icons/png/neon-blast-24.png", "Neon Blast"),
 )
 
 

@@ -14,7 +14,7 @@
 --
 --     0  u32  Magic ("LNCH")
 --     4  u16  Table_Version
---     6  u16  name count (0 .. Maximum_Names)
+--     6  u16  name count (0 .. 65_535)
 --     8  per name: u8 length (1 .. 255), then that many non-NUL bytes
 --
 --  and nothing after the last name. A child started with OP_LAUNCH holds
@@ -26,20 +26,16 @@ with Interfaces; use Interfaces;
 
 package CuBit.Launch_Authority with SPARK_Mode is
 
-   Magic         : constant Unsigned_32 := 16#48434E4C#;  --  "LNCH"
-   Table_Version : constant := 1;
-   Header_Bytes  : constant := 8;
-   Maximum_Names : constant := 32;
-   Maximum_Table_Bytes : constant := 512;
-   Maximum_Name_Bytes  : constant := 255;
+   Magic              : constant Unsigned_32 := 16#48434E4C#;  --  "LNCH"
+   Table_Version      : constant := 1;
+   Header_Bytes       : constant := 8;
+   Maximum_Name_Bytes : constant := 255;
 
    Version_Offset : constant := 4;
    Count_Offset   : constant := 6;
 
-   subtype Table_Length is Natural range 0 .. Maximum_Table_Bytes;
-   subtype Table_Index is Positive range 1 .. Maximum_Table_Bytes;
-   subtype Name_Count is Natural range 0 .. Maximum_Names;
-   type Table_Bytes is array (Table_Index range <>) of Unsigned_8;
+   subtype Name_Count is Natural range 0 .. Natural (Unsigned_16'Last);
+   type Table_Bytes is array (Positive range <>) of Unsigned_8;
 
    function U16_At (Item : Table_Bytes; Offset : Natural) return Unsigned_16
    is (Unsigned_16 (Item (Offset + 1)) or
@@ -70,35 +66,41 @@ package CuBit.Launch_Authority with SPARK_Mode is
             and then Names_Valid
               (Item, Position + 1 + Natural (Item (Position)), Remaining - 1))
    with Ghost,
-        Pre => Item'First = 1 and then Item'Length <= Maximum_Table_Bytes
+        Pre => Item'First = 1 and then Item'Last < Positive'Last
                and then Position <= Item'Last + 1,
         Subprogram_Variant => (Decreases => Remaining);
 
    function Header_Valid (Item : Table_Bytes) return Boolean is
-     (Item'Length in Header_Bytes .. Maximum_Table_Bytes
+     (Item'Length >= Header_Bytes
       and then U32_At (Item, 0) = Magic
-      and then U16_At (Item, Version_Offset) = Table_Version
-      and then U16_At (Item, Count_Offset) <= Maximum_Names)
-   with Pre => Item'First = 1;
+      and then U16_At (Item, Version_Offset) = Table_Version)
+   with Pre => Item'First = 1 and then Item'Last < Positive'Last;
 
    function Well_Formed (Item : Table_Bytes) return Boolean is
      (Header_Valid (Item)
       and then Names_Valid
         (Item, Header_Bytes + 1, Natural (U16_At (Item, Count_Offset))))
-   with Ghost, Pre => Item'First = 1;
+   with Ghost, Pre => Item'First = 1 and then Item'Last < Positive'Last;
 
    function Valid (Item : Table_Bytes) return Boolean
-   with Pre => Item'First = 1,
+   with Pre => Item'First = 1 and then Item'Last < Positive'Last,
         Post => Valid'Result = Well_Formed (Item);
+
+   function Count (Item : Table_Bytes) return Name_Count is
+     (Natural (U16_At (Item, Count_Offset)))
+   with Pre => Item'First = 1 and then Item'Last < Positive'Last
+               and then Valid (Item);
 
    ---------------------------------------------------------------------------
    --  OP_LAUNCH_TABLE: the requester's own launch table (what it may start;
    --  its manifest's may_launch), so a launcher such as the CCL console can
    --  offer exactly those programs. Seeing one's own grants needs no
-   --  authority. The requester lends procmgr a writable grant of
-   --  Maximum_Table_Bytes:
+   --  authority. The requester lends procmgr a writable CAP_MEMORY buffer:
    --    words (0) grant reference (CuBit.Grant_References wire form)
-   --  Reply OK: words (0) = the table's length written there (0: none).
+   --  Reply OK: words (0) = the table's total length in bytes (0: none).
+   --  If total length <= lent buffer size, procmgr writes the table there;
+   --  otherwise nothing is written and the requester retries with a larger
+   --  buffer sized to hold words (0) bytes.
    ---------------------------------------------------------------------------
    Table_Operation     : constant := 16#010A#;
    Table_Request_Words : constant := 1;
@@ -108,12 +110,14 @@ package CuBit.Launch_Authority with SPARK_Mode is
    procedure Name_At
      (Item : Table_Bytes; Index : Positive; First : out Positive; Last : out Natural;
       Found : out Boolean)
-   with Pre => Item'First = 1 and then Valid (Item),
+   with Pre => Item'First = 1 and then Item'Last < Positive'Last
+               and then Valid (Item),
         Post => (if Found then First <= Last + 1 and then Last <= Item'Last);
 
    --  Whether Name is one of the table's names (exact, byte for byte).
    function Contains (Item : Table_Bytes; Name : String) return Boolean
-   with Pre => Item'First = 1 and then Valid (Item);
+   with Pre => Item'First = 1 and then Item'Last < Positive'Last
+               and then Valid (Item);
 
    --  Staged programs (SELF-002, docs: device-build): a table name that is
    --  a directory, a CuBit name ending in '/' ("@system/work/generations/"),
@@ -134,7 +138,8 @@ package CuBit.Launch_Authority with SPARK_Mode is
    --  The filesystem read right (CuBit.File_Access wire bit 0).
    Read_Right : constant Unsigned_8 := 1;
    function Admits_Staged (Item : Table_Bytes; Name : String) return Boolean
-   with Pre => Item'First = 1 and then Valid (Item);
+   with Pre => Item'First = 1 and then Item'Last < Positive'Last
+               and then Valid (Item);
 
    ---------------------------------------------------------------------------
    --  Attenuation. Scopes are procmgr's access entries (service, rights

@@ -39,6 +39,8 @@ project CCL_Manifest_ABI is
       "cubit-program_descriptions.ads", "cubit-program_descriptions.adb",
       "cubit-startup_tables.ads", "cubit-startup_tables.adb",
       "cubit-channel_limits.ads", "cubit-channel_declarations.ads", "cubit-channel_declarations.adb",
+      --  On-demand interface offers and requests (.cubit.interfaces; COMP-001.1).
+      "cubit-interface_declarations.ads", "cubit-interface_declarations.adb",
       --  Config scopes against the setting catalog (CAP-003).
       "cubit-config_inspection.ads", "cubit-config_inspection.adb");
    --  The full Ada runtime the including tool runs on: the Linux host's,

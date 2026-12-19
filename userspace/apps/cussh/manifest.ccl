@@ -1,6 +1,6 @@
 # CuSSH — Native FIPS 140-3 & Post-Quantum ML-KEM-768 SSH Workstation.
 # Requested authority only: outbound TCP (netstack), Desktop surface,
-# optional Filesystem staging under @zone/Documents/ for live remote
+# optional Filesystem staging under @home/Documents/ for live remote
 # editing in CuBit Text, and optional Launch for starting text.app.
 (Executable_Manifest
   identity => "com.cubit.cussh"
@@ -15,5 +15,5 @@
     (service "hwkey" "hwkey")]
   optional => ["logstore" "network" "filesystem" "launch" "hwkey"]
   scopes => [
-    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@zone/Documents/")]
+    (filesystem [File_Right.Read File_Right.Write File_Right.Create] "@home/Documents/")]
   may_launch => [(Launch "text.app") (Launch "cussh.app")])

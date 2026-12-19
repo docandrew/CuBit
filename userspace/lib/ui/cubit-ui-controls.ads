@@ -14,7 +14,7 @@ package CuBit.UI.Controls is
 
    --  Room for a busy window (several file panes with their columns,
    --  toolbar, drawer and menus) without an application budgeting IDs.
-   MAX_CONTROLS : constant Natural := 256;
+   MAX_CONTROLS : constant Natural := 512;
    subtype Control_Index is Natural range 1 .. MAX_CONTROLS;
    subtype Control_Count is Natural range 0 .. MAX_CONTROLS;
 
@@ -74,9 +74,19 @@ package CuBit.UI.Controls is
       retainedEntries : Control_Entries := [others => (others => <>)];
       retainedCount : Control_Count := 0;
       valid : Boolean := True;
+      conflictId : Control_ID := NO_CONTROL;
+      overflowed : Boolean := False;
       --  Optional per-frame semantic accessibility recorder (null = zero cost).
       a11y : Accessibility_Sink := null;
    end record;
+
+   --  Lightweight monotonic allocator so views never collide on magic IDs.
+   type ID_Cursor is record
+      Next : Control_ID := 1;
+   end record;
+   procedure Reset_Cursor (C : out ID_Cursor; Start : Positive := 1);
+   procedure Allocate_ID (C : in out ID_Cursor; ID : out Control_ID);
+   procedure Reserve_IDs (C : in out ID_Cursor; Count : Positive; Base : out Control_ID);
 
    procedure Clear (m : in out Control_Map);
 
@@ -84,6 +94,8 @@ package CuBit.UI.Controls is
    --  controls claimed the same ID. Hit testing and damage lookup then fail
    --  inertly for the complete map rather than returning ambiguous results.
    function Is_Valid (m : Control_Map) return Boolean;
+   function Conflict_ID (m : Control_Map) return Control_ID;
+   function Overflowed (m : Control_Map) return Boolean;
 
    procedure Add
       (m : in out Control_Map;

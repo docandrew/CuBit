@@ -1,0 +1,8 @@
+# Ultra-Low-Latency Video Player (video.app, APP-010.14).
+# Links pure-Rust AV1 (rav1d, BSD-2) and H.264 (rusty_h264-decoder, BSD-2) decoders.
+(Component name => "video" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/video" "userspace/lib/image" "userspace/lib/compress"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022
+    link_extra => [(Link_Argument.File "userspace/rust/build/video-native/libcubit_video_codecs.a")])))

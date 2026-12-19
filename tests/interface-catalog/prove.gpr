@@ -1,0 +1,22 @@
+--  SPARK proof (level 2) over COMP-001.1 pure units:
+--    * CuBit.Interface_Declarations (.cubit.interfaces wire codec)
+--    * Interface_Catalog (per-domain provider resolution, DAG acyclicity &
+--      depth/RAM-budget validation, and 4-tier transitive-authority policy).
+project Prove is
+   for Source_Dirs use ("build/links");
+   for Source_Files use
+     ("cubit.ads",
+      "cubit-interface_declarations.ads",
+      "cubit-interface_declarations.adb",
+      "interface_catalog.ads",
+      "interface_catalog.adb",
+      "activation_table.ads",
+      "activation_table.adb");
+   for Object_Dir use "build/prove";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnatwa", "-gnatwe");
+   end Compiler;
+   package Prove is
+      for Proof_Switches ("Ada") use ("-j0", "--level=2", "--checks-as-errors=on");
+   end Prove;
+end Prove;

@@ -1,0 +1,9 @@
+library project Signal_Core_Host is
+   for Externally_Built use "true";
+   for Languages use ("C");
+   for Source_Dirs use ();
+   for Object_Dir use "../../rust/build/signal-host";
+   for Library_Dir use "../../rust/build/signal-host";
+   for Library_Name use "cubit_signal_core";
+   for Library_Kind use "static";
+end Signal_Core_Host;

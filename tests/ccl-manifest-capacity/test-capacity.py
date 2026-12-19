@@ -69,15 +69,24 @@ class Capacity(unittest.TestCase):
 
     def test_named_ceilings_refuse_with_their_capacity_error(self):
         source = LARGE.read_text()
-        # Two long program names more than the launch table's 512 bytes hold.
-        long_names = ' '.join(f'(Launch "lmp-child-with-a-long-name-for-the-launch-table-ceiling-{n}.app")'
-                              for n in (25, 26))
-        more = source.replace('(Launch "lmp-child-24.app")]', '(Launch "lmp-child-24.app") ' + long_names + ']')
-        self.assertNotEqual(more, source)
-        result = self.compile(more)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout, '', 'a refused manifest emitted metadata')
-        self.assertIn('over the 512 a launch table holds', result.stderr)
+        # Launch tables have no arbitrary 32-entry / 512-byte ceiling: 60 long
+        # program names (> 3 KiB) compile cleanly to a valid .cubit.launch section.
+        many_names = '\n    '.join(
+            f'(Launch "lmp-child-with-a-long-name-for-dynamic-launch-table-{n:03d}.app")'
+            for n in range(1, 61))
+        many_launch_manifest = (
+            '(Executable_Manifest\n'
+            '  identity => "com.cubit.test.many-launches"\n'
+            '  version => "0.1.0"\n'
+            '  requests => [(service "process-manager" "pm")]\n'
+            f'  may_launch => [\n    {many_names}])\n'
+        )
+        result = self.compile(many_launch_manifest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = sections(result.stdout)['.cubit.launch']
+        self.assertEqual(launch[:4], LAUNCH_MAGIC)
+        self.assertEqual(struct.unpack_from('<H', launch, 6)[0], 60)
+        self.assertGreater(len(launch), 3000)
         # A 17th scope now compiles cleanly (the old 16-scope cap is lifted).
         seventeen = source.replace('"@mem:0/large-manifest-probe/declared-read-only-area-number-16/")]',
                                    '"@mem:0/large-manifest-probe/declared-read-only-area-number-16/")\n'

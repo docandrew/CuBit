@@ -27,10 +27,6 @@ with CCL.Interfaces.Desktop_Launch;
 with Desktop_Icons;
 
 package Desktop_Launch is
-   --  The Apps menu's capacity. Keys past it are dropped from the listing
-   --  before they are sorted, so it must cover every entry configured:
-   --  system.ccl declares 15. Each entry is about 128 bytes.
-   Maximum_Entries : constant := 32;
    Maximum_Label   : constant := 32;
    Maximum_Program : constant := 64;
 
@@ -60,12 +56,13 @@ package Desktop_Launch is
       Color           : App_Color := Theme_Accent;
    end record;
 
-   subtype Entry_Index is Positive range 1 .. Maximum_Entries;
-   type Entry_Array is array (Entry_Index) of Entry_Info;
+   type Entry_Array is array (Positive range <>) of Entry_Info;
+   type Entry_Array_Access is access Entry_Array;
 
+   --  Dynamically grown Apps menu with no fixed entry ceiling.
    type Menu is record
-      Entries : Entry_Array;
-      Count   : Natural range 0 .. Maximum_Entries := 0;
+      Entries : Entry_Array_Access := null;
+      Count   : Natural := 0;
    end record;
 
    --  One entry from its stored value (a canonical Launch_Entry). Success
@@ -78,8 +75,14 @@ package Desktop_Launch is
    --  The built-in list (the menu before Config held it).
    function Defaults return Menu;
 
-   --  Add an entry if there is room.
+   --  Add an entry, growing the backing storage on demand.
    procedure Append (Items : in out Menu; Item : Entry_Info);
+
+   --  Release backing storage and reset Count to 0.
+   procedure Clear (Items : in out Menu);
+
+   --  Release Target's old storage, take ownership of Source, and empty Source.
+   procedure Replace (Target : in out Menu; Source : in out Menu);
 
    function Label_Of (Item : Entry_Info) return String is
      (Item.Label (1 .. Item.Label_Length));

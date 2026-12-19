@@ -238,9 +238,13 @@ package body CuBit.UI.State is
          st.textWordSelect := False;
       end if;
 
+      --  Preserve unconsumed press/release edges until Finish_Frame runs so a
+      --  sub-frame pointer jitter or fast tap while a swapchain frame is in
+      --  flight never drops a click before Render observes it.
       st.pointer := (x => x, y => y, down => down,
-                     pressed => pressed, released => released,
-                     enabled => enabled);
+                     pressed  => pressed or else st.pointer.pressed,
+                     released => released or else st.pointer.released,
+                     enabled  => enabled);
    end Set_Pointer;
 
    procedure Resynchronize_Pointer
@@ -703,6 +707,73 @@ package body CuBit.UI.State is
          active    => active,
         activated => hit and then st.pointer.released and then active);
    end Horizontal_Slider;
+
+   function Vertical_Slider
+      (st : in out UI_State;
+       bounds : CuBit.UI.Rect;
+       value : in out Natural;
+       minValue, maxValue : Natural;
+       widgetID : Widget_ID := NO_ITEM) return CuBit.UI.Widget_Result
+   is
+      id : constant Widget_ID := Resolve_ID (st, widgetID);
+      scope : constant Scope_ID := st.currentScope;
+      r : constant CuBit.UI.Rect := Offset_Rect (st, bounds);
+      layout : CuBit.UI.Vertical_Slider_Layout;
+      hit : constant Boolean :=
+         st.pointer.enabled and then
+         CuBit.UI.Point_In_Rect (st.pointer.x, st.pointer.y, r);
+      active : Boolean := False;
+      span : Natural := 0;
+      travel : Natural := 0;
+      desiredY : Natural := 0;
+   begin
+      if hit then
+         st.hotItem := id;
+         st.hotScope := scope;
+
+         if st.activeItem = NO_ITEM and then st.pointer.pressed then
+            st.activeItem := id;
+            st.activeScope := scope;
+            layout := CuBit.UI.Layout_Vertical_Slider (r, minValue, maxValue, value);
+            if CuBit.UI.Point_In_Rect (st.pointer.x, st.pointer.y, layout.thumb) then
+               st.sliderGrabOffset := st.pointer.y - layout.thumb.y;
+            else
+               st.sliderGrabOffset := layout.thumb.h / 2;
+            end if;
+         end if;
+      end if;
+
+      active := st.pointer.down and then
+                st.activeItem = id and then st.activeScope = scope;
+      if active and then st.pointer.down and then maxValue > minValue then
+         layout := CuBit.UI.Layout_Vertical_Slider (r, minValue, maxValue, value);
+         span := maxValue - minValue;
+         travel := layout.maximumThumbY - layout.minimumThumbY;
+         if st.pointer.y > st.sliderGrabOffset then
+            desiredY := st.pointer.y - st.sliderGrabOffset;
+         end if;
+         desiredY := Natural'Max
+           (layout.minimumThumbY,
+            Natural'Min (desiredY, layout.maximumThumbY));
+         if travel > 0 then
+            value := minValue +
+              ((layout.maximumThumbY - desiredY) * span) / travel;
+         end if;
+      end if;
+
+      if st.keyboardItem = NO_ITEM then
+         st.keyboardItem := id;
+         st.keyboardScope := scope;
+      end if;
+      if st.keyboardItem = id and then st.keyboardScope = scope then
+         st.keyboardHeartbeat := True;
+      end if;
+
+      return
+        (hot       => hit,
+         active    => active,
+         activated => hit and then st.pointer.released and then active);
+   end Vertical_Slider;
 
    function Vertical_Scrollbar
       (st : in out UI_State;

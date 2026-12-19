@@ -1,0 +1,37 @@
+# CuBit Ultra-Low-Latency Video Player & Safe Media Pipeline (video.app)
+# CCL RPC & Enterprise Media Streams Contract (APP-010.14)
+
+(Interface
+  name => "com.cubit-os.video"
+  version => "1.0"
+  summary => "Zero-bloat native video player + safe capability-confined ffprobe/frame-grab/subtitle-convert enterprise pipeline"
+  operations => [
+    (Operation name => "open"             summary => "Load a CBV1 / MP4 / MKV / WebM media container")
+    (Operation name => "play-pause"       summary => "Toggle playback state")
+    (Operation name => "seek"             summary => "Seek to exact timestamp in seconds (keyframe-indexed)")
+    (Operation name => "step"             summary => "Step forward one single video frame")
+    (Operation name => "speed"            summary => "Set playback speed (0.5x .. 2.0x)")
+    (Operation name => "volume"           summary => "Set audio volume percentage (0 .. 100)")
+    (Operation name => "subtitle"         summary => "Toggle subtitles on/off")
+    (Operation name => "chapters"         summary => "List chapter timestamps and titles")
+    (Operation name => "probe"            summary => "Safe ffprobe-style container, codec, fps, resolution, keyframe & audio inspection")
+    (Operation name => "extract-frame"    summary => "Safe ffmpeg-style lossless PNG frame extraction at current PTS")
+    (Operation name => "subtitles-export" summary => "Convert loaded SRT subtitle track to standard WebVTT")
+    (Operation name => "status"           summary => "Return live playback, A/V sync drift, and telemetry payload")
+  ]
+  inlets => [
+    (Inlet name => "com.cubit-os.video.in" summary => "Typed Stream<VideoFrame> input for live CCL media pipelines")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.video.playback" summary => "Live playback state, chapter, PTS, and A/V sync telemetry")
+    (Outlet name => "com.cubit-os.video.frames"   summary => "Decoded Stream<VideoFrame> output for capture, ML, or transcode pipelines")
+    (Outlet name => "com.cubit-os.video.audio"    summary => "48 kHz Stream<Audio48k> output pipeable directly to audio-mixer.app")
+  ]
+  model_slots => [
+    (Model_Slot name => "auto_captions"
+      signature => "com.cubit-os.ml.speech-to-text@1.0"
+      input     => "Stream<Audio48k>"
+      output    => "(List (Record (start_ms Integer) (end_ms Integer) (text String)))"
+      fallback  => "builtin.pure-ada.external-srt-vtt"
+      summary   => "Pure local subtitle generator consuming com.cubit-os.video.audio to emit WebVTT captions on demand")
+  ])

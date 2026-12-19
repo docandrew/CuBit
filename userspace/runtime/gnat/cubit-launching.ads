@@ -196,15 +196,16 @@ package CuBit.Launching is
    function Staged_Launches_Set (Reply : CuBit.Messages.Message) return Boolean;
 
    --  This process's own launch table (CuBit.Launch_Authority, procmgr's
-   --  OP_LAUNCH_TABLE): Table (1 .. Length), Length 0 when it may start
-   --  nothing, when Result = Launched (here: answered).
+   --  OP_LAUNCH_TABLE): dynamically sized to the table procmgr holds (null
+   --  when it may start nothing), when Result = Launched (here: answered).
+   --  Caller releases a non-null Table with Free_Launch_Table.
+   type Launch_Table_Access is access CuBit.Launch_Authority.Table_Bytes;
+   procedure Free_Launch_Table (Table : in out Launch_Table_Access);
+
    procedure Launch_Table
-     (Through   : Launcher;
-      Table  : out CuBit.Launch_Authority.Table_Bytes;
-      Length : out CuBit.Launch_Authority.Table_Length;
-      Result : out Launch_Result)
-   with Pre => Table'First = 1
-               and then Table'Length = CuBit.Launch_Authority.Maximum_Table_Bytes;
+     (Through : Launcher;
+      Table   : out Launch_Table_Access;
+      Result  : out Launch_Result);
 
    --  The places this process's launcher delegated to it
    --  (OP_DELEGATED_PLACES), as a Launch_Grants region to pass on to a child

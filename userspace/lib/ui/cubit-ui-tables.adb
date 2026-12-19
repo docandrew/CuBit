@@ -237,6 +237,15 @@ package body CuBit.UI.Tables is
       return Natural'Min (Wanted_Width (Layout, Column, Width), Width - Left);
    end Column_Width;
 
+   function Cell_Rect
+     (Layout : Column_Layout; Column : Column_Index; Row_Bounds : CuBit.UI.Rect) return CuBit.UI.Rect
+   is
+      Left : constant Natural := Column_Left (Layout, Column, Row_Bounds.w);
+      W    : constant Natural := Column_Width (Layout, Column, Row_Bounds.w);
+   begin
+      return (x => Row_Bounds.x + Left, y => Row_Bounds.y, w => W, h => Row_Bounds.h);
+   end Cell_Rect;
+
    procedure Toggle_Sort (Layout : in out Column_Layout; Column : Column_Index) is
    begin
       if Layout.Sort_Column = Column then
@@ -467,7 +476,8 @@ package body CuBit.UI.Tables is
        textStyle : CuBit.UI.Table_Text_Style := CuBit.UI.Table_Interface_Text;
        Right_Aligned : Column_Flags := NO_COLUMNS;
        First_Indent : Natural := 0;
-       Tips : access CuBit.UI.Tooltips.Tip_Table := null)
+       Tips : access CuBit.UI.Tooltips.Tip_Table := null;
+       Column_Indents : Column_Widths := NO_INDENTS)
    is
       Background : constant CuBit.UI.Color :=
         (if selected then colors.selection elsif hot then colors.panel else colors.field);
@@ -489,13 +499,14 @@ package body CuBit.UI.Tables is
             Text_Width : constant Natural :=
               (if textStyle = CuBit.UI.Table_Code_Text then CuBit.UI.Code_Text_Width (Text)
                else CuBit.UI.UI_Text_Width (Text));
-            --  Left at the padding, or ending at the right padding when the
-            --  column is right-aligned and the text fits. Text that does not
-            --  fit is elided to end at the right padding.
+            Indent : constant Natural :=
+              (if Column = 1 and then First_Indent > 0 then First_Indent else Column_Indents (Column));
+            --  Left at the padding + optional indent, or ending at the right
+            --  padding when the column is right-aligned and the text fits.
             Text_X : constant Natural :=
               (if Right_Aligned (Column) and then Width > 2 * Layout.Cell_Padding + Text_Width
                then Cell_Area.x + Width - Layout.Cell_Padding - Text_Width
-               else Cell_Area.x + Layout.Cell_Padding + (if Column = 1 then First_Indent else 0));
+               else Cell_Area.x + Layout.Cell_Padding + Indent);
          begin
             if Column < Layout.Count and then Width > 0 and then Left + Width < bounds.w then
                CuBit.UI.Fill_Rect (c, (bounds.x + Left + Width - 1, bounds.y, 1, bounds.h), colors.edge);
@@ -525,4 +536,38 @@ package body CuBit.UI.Tables is
          end;
       end loop;
    end Draw_Columns_Row;
+
+   procedure Draw_Columns_Row_Rich
+      (c : CuBit.UI.Canvas;
+       bounds : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       Layout : Column_Layout;
+       selected, hot : Boolean;
+       textStyle : CuBit.UI.Table_Text_Style := CuBit.UI.Table_Interface_Text;
+       Right_Aligned : Column_Flags := NO_COLUMNS;
+       First_Indent : Natural := 0;
+       Tips : access CuBit.UI.Tooltips.Tip_Table := null;
+       Column_Indents : Column_Widths := NO_INDENTS)
+   is
+      procedure Base_Row is new Draw_Columns_Row (Cell, Ink);
+   begin
+      if CuBit.UI.Is_Empty (bounds) then
+         return;
+      end if;
+      Base_Row
+        (c, bounds, colors, Layout, selected, hot, textStyle,
+         Right_Aligned, First_Indent, Tips, Column_Indents);
+      for Column in 1 .. Layout.Count loop
+         declare
+            Cell_Area : constant CuBit.UI.Rect := Cell_Rect (Layout, Column, bounds);
+            Inner_W   : constant Natural :=
+              (if Column < Layout.Count and then Cell_Area.w > 1 then Cell_Area.w - 1 else Cell_Area.w);
+            Clip_Area : constant CuBit.UI.Rect := (Cell_Area.x, Cell_Area.y, Inner_W, Cell_Area.h);
+         begin
+            if not CuBit.UI.Is_Empty (Clip_Area) then
+               Draw_Accessory (Column, CuBit.UI.With_Clip (c, Clip_Area), Clip_Area, selected);
+            end if;
+         end;
+      end loop;
+   end Draw_Columns_Row_Rich;
 end CuBit.UI.Tables;

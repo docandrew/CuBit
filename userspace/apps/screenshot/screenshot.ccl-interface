@@ -1,0 +1,38 @@
+# Screenshot, Preview & Quick Markup (screenshot.app, APP-010.5) CCL RPC interface.
+#
+# Provides instant desktop capture, non-destructive vector markup (Crop, Arrow,
+# Box, Highlight, irreversible Redact), Tier-A pure-Ada smart background cutout
+# (corner auto-cutout & magic wand flood-fill with edge feathering; future Tier-B
+# ML-001.2 backend pluggable), lossless QOI RGBA export, and typed capture outlet.
+
+(Interface
+  name => "com.cubit-os.screenshot"
+  version => "1.0.0"
+  operations => [
+    (Operation name => "screenshot.capture"
+      summary => "Trigger a capture ('region', 'window', or 'full') and refresh preview")
+    (Operation name => "screenshot.crop"
+      summary => "Set crop rect ('x|y|w|h') or commit active crop ('apply')")
+    (Operation name => "screenshot.annotate"
+      summary => "Add vector markup: 'arrow|box|highlight|redact|x0|y0|x1|y1[|color]'")
+    (Operation name => "screenshot.remove-bg"
+      summary => "Tier-A background removal: 'auto', 'x|y' magic wand, or 'restore'")
+    (Operation name => "screenshot.undo"
+      summary => "Undo the most recent non-destructive markup annotation")
+    (Operation name => "screenshot.save"
+      summary => "Bake annotations (incl. irreversible Redact) and encode lossless QOI RGBA")
+    (Operation name => "screenshot.list"
+      summary => "List recent captures in session history")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.screenshot.latest"
+      summary => "Structured metadata of the latest capture/export for desktop tools & agents")
+  ]
+  model_slots => [
+    (Model_Slot name => "bg_cutout"
+      signature => "com.cubit-os.ml.foreground-mask@1.0"
+      input     => "RGBA_Image"
+      output    => "Alpha_Mask_8bit"
+      fallback  => "builtin.pure-ada.corner-cutout"
+      summary   => "Pure foreground segmentation model for one-click background removal (swap lightweight vs. neural mask)")
+  ])

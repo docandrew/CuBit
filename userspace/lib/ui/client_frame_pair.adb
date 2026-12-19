@@ -175,7 +175,7 @@ package body Client_Frame_Pair is
    end Note_Answer;
 
    function Awaiting (O : Owner) return Boolean is
-     (Frames.Awaiting (O.Frames (1)) or else Frames.Awaiting (O.Frames (2)));
+     (Frames.Awaiting (O.Frames (O.Next)));
 
    procedure Close (O : in out Owner; Released : out Boolean) is
       OK : Boolean;

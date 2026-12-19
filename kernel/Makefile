@@ -960,6 +960,9 @@ build/ccl-build.args: FORCE
 ../userspace/allocator/build/native-objects-aarch64/%: user_runtime_aarch64 ;
 ../userspace/allocator/build/native-lib-aarch64/%: user_runtime_aarch64 ;
 ../userspace/rust/build-aarch64/font-native/%: ui-fonts-native-aarch64 ;
+../userspace/rust/build/video-native/%: video-codecs-native ;
+../userspace/rust/build/signal-native/%: signal-core-native ;
+../userspace/rust/build/audio-native/%: audio-codecs-native ;
 
 # gpr_component stamps (BLD-001 interim, until these move onto ccl-build):
 # the programs gprbuild still links run their recipe only when an input
@@ -1131,7 +1134,7 @@ test-qoi: wallpaper-assets icon-assets
 		--reference ../tests/qoi/build/reference >/dev/null
 	$(ALR) gprbuild -q -p -P ../tests/qoi/qoi.gpr
 	../tests/qoi/build/qoi_tests ../tests/qoi/build/fixtures ../tests/qoi/build/Assets ../tests/qoi/build/reference
-	python3 ../tools/build_icon_assets.py ../tests/qoi/build/Assets/cubit-icons/7 \
+	python3 ../tools/build_icon_assets.py ../tests/qoi/build/Assets/cubit-icons/8 \
 		--reference ../tests/qoi/build/reference >/dev/null
 	python3 ../tests/qoi/make_icon_fixtures.py ../tests/qoi/build/fixtures
 	$(ALR) gprbuild -q -p -P ../tests/qoi/icon_store.gpr
@@ -1400,7 +1403,7 @@ test-ccl-web-preview:
 	cd ../userspace/ccl/tools/ccl-observatory && npm test
 
 .PHONY : ccl-ui-preview
-.PHONY: ui-fonts-host ui-fonts-native
+.PHONY: ui-fonts-host ui-fonts-native video-codecs-native signal-core-native
 .PHONY: test-ui-fonts
 .PHONY: test-procmgr-reads
 .PHONY: prepare-display-geometry test-display-geometry prove-display-geometry
@@ -1538,6 +1541,30 @@ build/gate/ui-fonts-native.stamp: $(shell find ../userspace/rust ../userspace/al
 		\( -name 'build*' -o -name target \) -prune -o -type f -print) $(HOST_TOOL_INPUTS) \
 		../tools/check_archive_overlap.py $(wildcard ../userspace/runtime/adalib/libgnat-user.a) | user_runtime
 	$(MAKE) -C ../userspace/rust fonts-native
+	@mkdir -p $(@D) && touch $@
+
+video-codecs-native: build/gate/video-codecs-native.stamp
+build/gate/video-codecs-native.stamp: $(shell find ../userspace/rust/video ../userspace/rust/allocator ../userspace/rust/std \
+		-type d \( -name 'build*' -o -name target \) -prune -o -type f -print) \
+		../userspace/rust/Cargo.toml ../userspace/rust/Cargo.lock ../userspace/rust/Makefile \
+		$(HOST_TOOL_INPUTS) ../tools/check_archive_overlap.py $(wildcard ../userspace/runtime/adalib/libgnat-user.a) | user_runtime
+	$(MAKE) -C ../userspace/rust video-native
+	@mkdir -p $(@D) && touch $@
+
+signal-core-native: build/gate/signal-core-native.stamp
+build/gate/signal-core-native.stamp: $(shell find ../userspace/rust/signal ../userspace/rust/allocator ../userspace/rust/std \
+		-type d \( -name 'build*' -o -name target \) -prune -o -type f -print) \
+		../userspace/rust/Cargo.toml ../userspace/rust/Cargo.lock ../userspace/rust/Makefile \
+		$(HOST_TOOL_INPUTS) ../tools/check_archive_overlap.py $(wildcard ../userspace/runtime/adalib/libgnat-user.a) | user_runtime
+	$(MAKE) -C ../userspace/rust signal-native
+	@mkdir -p $(@D) && touch $@
+
+audio-codecs-native: build/gate/audio-codecs-native.stamp
+build/gate/audio-codecs-native.stamp: $(shell find ../userspace/rust/audio ../userspace/rust/std \
+		-type d \( -name 'build*' -o -name target \) -prune -o -type f -print) \
+		../userspace/rust/Cargo.toml ../userspace/rust/Cargo.lock ../userspace/rust/Makefile \
+		$(HOST_TOOL_INPUTS) ../tools/check_archive_overlap.py $(wildcard ../userspace/runtime/adalib/libgnat-user.a) | user_runtime
+	$(MAKE) -C ../userspace/rust audio-native
 	@mkdir -p $(@D) && touch $@
 
 ccl-ui-preview: ui-fonts-host
@@ -2763,13 +2790,50 @@ $(eval $(call ccl_program,../userspace/apps/config-inspector,config-inspector.ap
 devices: isodir/boot/devices.app
 $(eval $(call ccl_program,../userspace/apps/devices,devices.app,ui-fonts-native))
 
-.PHONY : power-app zones-app secrets-app
+.PHONY : power-app zones-app secrets-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app
 power-app: isodir/boot/power.app
 $(eval $(call ccl_program,../userspace/apps/power,power.app,ui-fonts-native))
 zones-app: isodir/boot/zones.app
 $(eval $(call ccl_program,../userspace/apps/zones,zones.app,ui-fonts-native))
 secrets-app: isodir/boot/secrets.app
 $(eval $(call ccl_program,../userspace/apps/secrets,secrets.app,ui-fonts-native))
+tasks-app: isodir/boot/tasks.app
+$(eval $(call ccl_program,../userspace/apps/tasks,tasks.app,ui-fonts-native))
+clock-app: isodir/boot/clock.app
+$(eval $(call ccl_program,../userspace/apps/clock,clock.app,ui-fonts-native time-zones))
+notes-app: isodir/boot/notes.app
+$(eval $(call ccl_program,../userspace/apps/notes,notes.app,ui-fonts-native))
+weather-app: isodir/boot/weather.app
+$(eval $(call ccl_program,../userspace/apps/weather,weather.app,ui-fonts-native))
+calendar-app: isodir/boot/calendar.app
+$(eval $(call ccl_program,../userspace/apps/calendar,calendar.app,ui-fonts-native))
+screenshot-app: isodir/boot/screenshot.app
+$(eval $(call ccl_program,../userspace/apps/screenshot,screenshot.app,ui-fonts-native))
+photos-app: isodir/boot/photos.app
+$(eval $(call ccl_program,../userspace/apps/photos,photos.app,ui-fonts-native))
+music-app: isodir/boot/music.app
+$(eval $(call ccl_program,../userspace/apps/music,music.app,ui-fonts-native))
+audio-mixer-app: isodir/boot/audio-mixer.app
+$(eval $(call ccl_program,../userspace/apps/audio-mixer,audio-mixer.app,ui-fonts-native))
+archives-app: isodir/boot/archives.app
+$(eval $(call ccl_program,../userspace/apps/archives,archives.app,ui-fonts-native))
+storage-app: isodir/boot/storage.app
+$(eval $(call ccl_program,../userspace/apps/storage,storage.app,ui-fonts-native))
+docs-app: isodir/boot/docs.app
+$(eval $(call ccl_program,../userspace/apps/docs,docs.app,ui-fonts-native))
+video-app: isodir/boot/video.app
+$(eval $(call ccl_program,../userspace/apps/video,video.app,ui-fonts-native video-codecs-native))
+signal-app: isodir/boot/signal.app
+$(eval $(call ccl_program,../userspace/apps/signal,signal.app,ui-fonts-native signal-core-native))
+
+mail-app: isodir/boot/mail.app
+$(eval $(call ccl_program,../userspace/apps/mail,mail.app,ui-fonts-native))
+
+feeds-app: isodir/boot/feeds.app
+$(eval $(call ccl_program,../userspace/apps/feeds,feeds.app,ui-fonts-native))
+
+settings-app: isodir/boot/settings.app
+$(eval $(call ccl_program,../userspace/apps/settings,settings.app,ui-fonts-native time-zones))
 
 install-app: isodir/boot/install.app
 $(eval $(call ccl_program,../userspace/apps/install,install.app,ui-fonts-native))
@@ -3240,7 +3304,7 @@ $(WALLPAPER_STAMP): $(WALLPAPER_SOURCES) ../tools/build_wallpaper_assets.py ../t
 # Desktop's application icon atlas (Desktop_Icon_Assets): the CuBit icon
 # PNGs at every exported edge, in Desktop_Icons.Icon_ID order, packed by
 # tools/build_icon_assets.py.
-ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/7
+ICON_PACKAGE := $(ASSET_ROOT)/cubit-icons/8
 ICON_ASSETS := build/$(ICON_PACKAGE)/applications.qoi
 ICON_SOURCES := $(wildcard ../assets/desktop-icons/png/*.png)
 ICON_DISK_FILES = --file "$(ICON_PACKAGE)/applications.qoi=$(ICON_ASSETS)"
@@ -3290,11 +3354,23 @@ build/$(BRIDGE_UI_PACKAGE)/%: $(BRIDGE_UI_SRC)/%
 	mkdir -p $(@D)
 	cp $< $@
 
+# CuBit Amp default Internet Radio station catalog (CCL asset, read on first run
+# before Config key music-app.stations is populated by the user).
+RADIO_PACKAGE := $(ASSET_ROOT)/cubit-radio/1
+RADIO_ASSETS := build/$(RADIO_PACKAGE)/stations.ccl
+RADIO_DISK_FILES = --file "$(RADIO_PACKAGE)/stations.ccl=$(RADIO_ASSETS)"
+
+.PHONY : radio-assets
+radio-assets: $(RADIO_ASSETS)
+build/$(RADIO_PACKAGE)/stations.ccl: ../assets/radio/stations.ccl
+	mkdir -p $(@D)
+	cp $< $@
+
 # Every asset package the desktop session reads (Desktop: wallpapers and
-# icons; lexicon.svc: the lexicon; bible.app: the Bible; ccl-remote: Bridge UI),
-# and their disk placements.
-DESKTOP_ASSETS = $(WALLPAPER_ASSETS) $(ICON_ASSETS) $(LEXICON_ASSETS) $(BIBLE_ASSETS) $(BRIDGE_UI_ASSETS)
-DESKTOP_ASSET_DISK_FILES = $(WALLPAPER_DISK_FILES) $(ICON_DISK_FILES) $(LEXICON_DISK_FILES) $(BIBLE_DISK_FILES) $(BRIDGE_UI_DISK_FILES)
+# icons; lexicon.svc: the lexicon; bible.app: the Bible; ccl-remote: Bridge UI;
+# music.app: default Internet Radio CCL catalog), and their disk placements.
+DESKTOP_ASSETS = $(WALLPAPER_ASSETS) $(ICON_ASSETS) $(LEXICON_ASSETS) $(BIBLE_ASSETS) $(BRIDGE_UI_ASSETS) $(RADIO_ASSETS)
+DESKTOP_ASSET_DISK_FILES = $(WALLPAPER_DISK_FILES) $(ICON_DISK_FILES) $(LEXICON_DISK_FILES) $(BIBLE_DISK_FILES) $(BRIDGE_UI_DISK_FILES) $(RADIO_DISK_FILES)
 
 # Build the userspace display scanout service prototype
 .PHONY : display
@@ -3378,7 +3454,7 @@ LADYBIRD_STAGE_APPS := $(if $(strip $(LADYBIRD_STAGE)),$(sort $(wildcard $(LADYB
 DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.app \
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb \
 	isodir/boot/capability-test.app \
-	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
+	isodir/boot/wget.app isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app \
 	isodir/boot/config-inspector.app isodir/boot/ccl-vm.app isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-test-host.svc \
@@ -3409,7 +3485,7 @@ DESKTOP_CONFIG_SAMPLES := ../userspace/ccl/samples/config-counter.ccl \
 	../userspace/ccl/samples/synth-demo.ccl
 DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/metrics.svc \
 	isodir/boot/netstack.svc isodir/boot/tls.svc isodir/boot/desktop-shell.app \
-	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
+	isodir/boot/devices.app isodir/boot/power.app isodir/boot/zones.app isodir/boot/secrets.app isodir/boot/tasks.app isodir/boot/clock.app isodir/boot/notes.app isodir/boot/weather.app isodir/boot/calendar.app isodir/boot/screenshot.app isodir/boot/photos.app isodir/boot/music.app isodir/boot/audio-mixer.app isodir/boot/archives.app isodir/boot/storage.app isodir/boot/docs.app isodir/boot/video.app isodir/boot/signal.app isodir/boot/mail.app isodir/boot/feeds.app isodir/boot/settings.app isodir/boot/config-inspector.app isodir/boot/files.app isodir/boot/text.app isodir/boot/cussh.app isodir/boot/ssh.app \
 	isodir/boot/calculator.app isodir/boot/osk.app isodir/boot/doom.elf isodir/boot/ccl-workbench.app \
 	isodir/boot/ccl-console.app isodir/boot/logs.app isodir/boot/metricsview.app isodir/boot/config-storage.svc \
 	isodir/boot/lexicon.svc isodir/boot/dictionary.app isodir/boot/bible.app \
@@ -3494,7 +3570,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 # rebuild the ext2 disk image from those freshly staged files.
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
-	desktop-shell devices power-app zones-app secrets-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
+	desktop-shell devices power-app zones-app secrets-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
 	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets ccl-remote usb-audio vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
@@ -3577,7 +3653,7 @@ isodir/boot/initrd.img: ../images/development-initrd.ccl $(CCL_IMAGE_CATALOG) ..
 LAPTOP_LIVE_STAGE1 := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hda \
 	mixer ps2 xhci virtio-input intel-gpu radeon-gpu ufs rtw89 igc config netmgr wifi procmgr devmgr \
 	gpio i2c-dw hid-i2c
-LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app files config-inspector boot-logs \
+LAPTOP_LIVE_STAGE2 := logstore clock display desktop power ccl-workbench ccl-console ccl-remote logs devices power-app zones-app secrets-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files config-inspector boot-logs \
 	storage-check doom sameboy tls timesync secrets hwkey usb-audio vst-osc vst-filter vst-fx vst-scope llm agent tls-roots
 LAPTOP_LIVE_RW_DISK := laptop_live_rw.img
 # All runnable examples belong in the live workspace. The image regression
@@ -3748,7 +3824,7 @@ build/gate/check-declarations.stamp: $(DECLARATION_INPUTS) $(wildcard isodir/boo
 test-console-shipped: world
 	python3 ../tests/test-console/check-shipped.py
 
-world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
+world: check-declarations test-programs frame-ticker task-card-check $(IMAGE_ONLY_BINARIES) cubit_kernel cubit-boot doom sameboy sleep thread-check futex-check wait-check notify-check endpoint-churn memory-objects-check readiness-writer secondary-stack-check ada-runtime-check firmware-check firmware-undeclared clock-check avx-check wifi-crypto-check devmem-check fault-check reap-check font-masks trap-flag-check nmi-check direction-flag-check alignment-flag-check kernel-map-probe mov-ss-check clock-keeper-check oom-check stall-check bench-spread capability-test storage-check ipctest-server ipctest-client bench-ipc-server bench-ipc-client ccl-test-host clock timesync tls ccl-vm ccl-workbench filesystem ata nvme ufs installer virtio-net virtio-gpu netstack wget devices power-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files text calculator lexicon dictionary bible config-inspector desktop-shell procmgr shell hda mixer ps2 xhci virtio-input config config-storage netmgr wifi logstore display desktop devmgr llm secrets power agent ccl-remote cpu-times-check boot-timeline rust-probe debug-demo-rs metricsvc metricsview debugger tlb-tags ccl-sign initrd ata_disk.img nvme_disk.img boot-img
 	$(SIGN_PROGRAMS)
 
 .PHONY : headless-test

@@ -1,0 +1,71 @@
+# CuBit Amp default Internet Radio station catalog (Assets/cubit-radio/1/stations.ccl).
+# Loaded on first launch when Config key `music-app.stations` is not yet set;
+# any stations added, imported, or removed in CuBit Amp are persisted to Config.
+# Adding or removing a default station is an edit here, not a code change.
+(Radio_Stations stations => [
+  (Radio_Station
+    name => "Radio Paradise - Main Mix"
+    genre => "Eclectic Lossless FLAC"
+    format => "FLAC"
+    bitrate => 1441
+    url => "https://stream.radioparadise.com/flacm")
+  (Radio_Station
+    name => "Radio Paradise - Mellow Mix"
+    genre => "Mellow & Acoustic FLAC"
+    format => "FLAC"
+    bitrate => 1441
+    url => "https://stream.radioparadise.com/mellow-flac")
+  (Radio_Station
+    name => "Radio Paradise - Rock Mix"
+    genre => "Modern & Classic Rock FLAC"
+    format => "FLAC"
+    bitrate => 1441
+    url => "https://stream.radioparadise.com/rock-flac")
+  (Radio_Station
+    name => "Radio Paradise - Global Mix"
+    genre => "World & Global Grooves FLAC"
+    format => "FLAC"
+    bitrate => 1441
+    url => "https://stream.radioparadise.com/global-flac")
+  (Radio_Station
+    name => "JB Radio-2"
+    genre => "Audiophile Eclectic FLAC"
+    format => "FLAC"
+    bitrate => 1441
+    url => "https://mediacp.jb-radio.net:8001/flac")
+  (Radio_Station
+    name => "SomaFM - Groove Salad"
+    genre => "Ambient / Downtempo"
+    format => "MP3"
+    bitrate => 256
+    url => "https://ice1.somafm.com/groovesalad-256-mp3")
+  (Radio_Station
+    name => "SomaFM - Drone Zone"
+    genre => "Atmospheric Ambient"
+    format => "MP3"
+    bitrate => 256
+    url => "https://ice1.somafm.com/dronezone-256-mp3")
+  (Radio_Station
+    name => "SomaFM - Space Station"
+    genre => "Space Electronica"
+    format => "MP3"
+    bitrate => 256
+    url => "https://ice1.somafm.com/spacestation-256-mp3")
+  (Radio_Station
+    name => "SomaFM - DEF CON Radio"
+    genre => "Hacker / Electronic"
+    format => "MP3"
+    bitrate => 256
+    url => "https://ice1.somafm.com/defcon-256-mp3")
+  (Radio_Station
+    name => "SomaFM - Secret Agent"
+    genre => "Spy Lounge / Soundtrack"
+    format => "MP3"
+    bitrate => 128
+    url => "https://ice1.somafm.com/secretagent-128-mp3")
+  (Radio_Station
+    name => "SomaFM - Underground 80s"
+    genre => "Early 80s UK Synthpop"
+    format => "MP3"
+    bitrate => 128
+    url => "https://ice1.somafm.com/u80s-128-mp3")])

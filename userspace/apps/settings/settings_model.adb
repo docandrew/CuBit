@@ -1,0 +1,586 @@
+------------------------------------------------------------------------------
+--  CuBit
+--  Copyright (C) 2026 Jon Andrew
+--  SPDX-License-Identifier: GPL-3.0-or-later
+------------------------------------------------------------------------------
+pragma Ada_2022;
+
+package body Settings_Model is
+   use type CuBit.Appearance.Preferences, CuBit.Appearance.Backdrop_Kind,
+            CuBit.Location.Location_Record,
+            CuBit.Locale.Locale_ID, CuBit.Locale.Keyboard_Layout,
+            Time_Zones.Time_Zone;
+
+   function Make_Line (S : String) return Short_Line is
+      Res : Short_Line;
+      N   : constant Natural := Natural'Min (S'Length, Max_Text_Len);
+   begin
+      Res.Len := N;
+      if N > 0 then
+         Res.Data (1 .. N) := S (S'First .. S'First + N - 1);
+      end if;
+      return Res;
+   end Make_Line;
+
+   function Wallpaper_Slug (Idx : Wallpaper_Index) return String is
+     (case Idx is
+        when 1  => "alloy-blueprint",
+        when 2  => "orbital-astrolabe",
+        when 3  => "solar-horizon",
+        when 4  => "machined-topo",
+        when 5  => "harmonic-wavefield",
+        when 6  => "anodized-lattice",
+        when 7  => "brushed-titanium",
+        when 8  => "drafting-mist",
+        when 9  => "drafting-topo",
+        when 10 => "daylight-meridian");
+
+   function Wallpaper_Label (Idx : Wallpaper_Index) return String is
+     (case Idx is
+        when 1  => "Alloy Blueprint",
+        when 2  => "Orbital Astrolabe",
+        when 3  => "Solar Horizon",
+        when 4  => "Machined Topo",
+        when 5  => "Harmonic Wavefield",
+        when 6  => "Anodized Lattice",
+        when 7  => "Brushed Titanium",
+        when 8  => "Drafting Mist",
+        when 9  => "Drafting Topo",
+        when 10 => "Daylight Meridian");
+
+   function Find_Wallpaper (Slug : String) return Natural is
+   begin
+      if Slug'Length = 0 then
+         return 1;
+      end if;
+      for I in Wallpaper_Index loop
+         if Wallpaper_Slug (I) = Slug then
+            return I;
+         end if;
+      end loop;
+      return 0;
+   end Find_Wallpaper;
+
+   function Scale_Label (Preset : Scale_Preset) return String is
+     (case Preset is
+        when Scale_Auto => "Auto",
+        when Scale_100  => "100%",
+        when Scale_125  => "125%",
+        when Scale_150  => "150%",
+        when Scale_175  => "175%",
+        when Scale_200  => "200%");
+
+   function To_Scale_Pref (Preset : Scale_Preset) return Desktop_Display_Scale_Settings.Preference is
+   begin
+      case Preset is
+         when Scale_Auto => return (Auto => True);
+         when Scale_100  => return (Auto => False, Scale => (1, 1));
+         when Scale_125  => return (Auto => False, Scale => (5, 4));
+         when Scale_150  => return (Auto => False, Scale => (3, 2));
+         when Scale_175  => return (Auto => False, Scale => (7, 4));
+         when Scale_200  => return (Auto => False, Scale => (2, 1));
+      end case;
+   end To_Scale_Pref;
+
+   function From_Scale_Pref (Pref : Desktop_Display_Scale_Settings.Preference) return Scale_Preset is
+      Pct : Natural;
+   begin
+      if Pref.Auto then
+         return Scale_Auto;
+      end if;
+      Pct := (Natural (Pref.Scale.Numerator) * 100) / Natural (Pref.Scale.Denominator);
+      if Pct <= 112 then
+         return Scale_100;
+      elsif Pct <= 137 then
+         return Scale_125;
+      elsif Pct <= 162 then
+         return Scale_150;
+      elsif Pct <= 187 then
+         return Scale_175;
+      else
+         return Scale_200;
+      end if;
+   end From_Scale_Pref;
+
+   function To_Key_Repeat (Prefs : Input_Prefs) return Key_Repeat.Settings is
+     ((Enabled       => Prefs.Key_Repeat_Enabled,
+       Initial_Delay => Key_Repeat.Delay_Ms (Prefs.Key_Repeat_Delay_Ms),
+       Rate          => Key_Repeat.Rate_Hz (Prefs.Key_Repeat_Rate_Hz)));
+
+   function Parse_Sensitivity (Raw : String; Default : Sensitivity_Percent) return Sensitivity_Percent is
+      Val : Natural := 0;
+   begin
+      if Raw'Length = 0 or else Raw'Length > 4 then
+         return Default;
+      end if;
+      for Ch of Raw loop
+         if Ch not in '0' .. '9' then
+            return Default;
+         end if;
+         Val := Val * 10 + (Character'Pos (Ch) - Character'Pos ('0'));
+      end loop;
+      if Val in Sensitivity_Percent then
+         return Sensitivity_Percent (Val);
+      end if;
+      return Default;
+   end Parse_Sensitivity;
+
+   function Profile_Tag (P : Power_Profile) return String is
+     (case P is
+        when Profile_Efficiency  => "efficiency",
+        when Profile_Balanced    => "balanced",
+        when Profile_Performance => "performance");
+
+   function Profile_Label (P : Power_Profile) return String is
+     (case P is
+        when Profile_Efficiency  => "Efficiency",
+        when Profile_Balanced    => "Balanced",
+        when Profile_Performance => "Performance");
+
+   function Parse_Profile (Raw : String) return Power_Profile is
+   begin
+      if Raw = "efficiency" or else Raw = "Efficiency" then
+         return Profile_Efficiency;
+      elsif Raw = "performance" or else Raw = "Performance" then
+         return Profile_Performance;
+      else
+         return Profile_Balanced;
+      end if;
+   end Parse_Profile;
+
+   procedure Init (M : out Model_State) is
+      Def_Loc : constant CuBit.Location.Location_Record := CuBit.Location.Default_Location;
+      Seed    : constant String := CuBit.Location.Postal_Text (Def_Loc);
+   begin
+      M := (others => <>);
+      M.Pending_Location := Def_Loc;
+      M.Applied_Location := Def_Loc;
+      if Seed'Length > 0 then
+         M.Location_Q_Len := Natural'Min (Seed'Length, Max_Query_Len);
+         M.Location_Query (1 .. M.Location_Q_Len) := Seed (Seed'First .. Seed'First + M.Location_Q_Len - 1);
+      end if;
+      M.Builder_Status := Make_Line ("Checking builder key...");
+      M.Status_Message := Make_Line ("Ready — changes save to Config and sync live to Desktop");
+   end Init;
+
+   function Page_Title (P : Page_Kind) return String is
+     (case P is
+        when Page_Appearance => "Appearance",
+        when Page_Display    => "Display",
+        when Page_Input      => "Input",
+        when Page_Region     => "Region & Time",
+        when Page_Power      => "Power",
+        when Page_System     => "System & Snapshots",
+        when Page_Interfaces => "Interfaces");
+
+   function Activation_Label (Act, Idle_S : Natural) return String is
+      Img_S : constant String := Natural'Image (Idle_S);
+      Secs  : constant String := Img_S (Img_S'First + 1 .. Img_S'Last);
+   begin
+      case Act is
+         when 0      => return "Eager";
+         when 1      => return "On-Demand (" & Secs & "s idle)";
+         when 2      => return "Per-Caller";
+         when others => return "Unknown";
+      end case;
+   end Activation_Label;
+
+   function Purity_Label (Purity : Natural; Has_Net, Zone_Off : Boolean) return String is
+   begin
+      case Purity is
+         when 0 => return "Pure Worker (Zero-Cap)";
+         when 1 => return "Domain Local";
+         when 2 =>
+            if Zone_Off then
+               return "Read-Only Feed (Offline — TLS Stripped)";
+            elsif Has_Net then
+               return "Read-Only Feed (Networked)";
+            else
+               return "Read-Only Feed (Local)";
+            end if;
+         when 3 => return "Parameterized Proxy";
+         when others => return "Unknown";
+      end case;
+   end Purity_Label;
+
+   function Authority_Diff_Summary (Purity : Natural; Has_Net, Zone_Off : Boolean) return String is
+   begin
+      case Purity is
+         when 0 =>
+            return "Zero external capabilities — pure computation only";
+         when 1 =>
+            return "Scoped to active Trust Domain — zero outbound network";
+         when 2 =>
+            if Zone_Off then
+               return "Offline zone policy — network/TLS stripped by procmgr";
+            elsif Has_Net then
+               return "Fixed upstream feed only — no caller-controlled URLs";
+            else
+               return "Local read-only feed — no outbound network";
+            end if;
+         when 3 =>
+            return "Parameterized external proxy — requires explicit approval";
+         when others =>
+            return "Unclassified provider authority";
+      end case;
+   end Authority_Diff_Summary;
+
+   function Page_Dirty (M : Model_State; P : Page_Kind) return Boolean is
+   begin
+      case P is
+         when Page_Appearance =>
+            return M.Pending_Appearance /= M.Applied_Appearance;
+         when Page_Display =>
+            return M.Pending_Scale /= M.Applied_Scale;
+         when Page_Input =>
+            return M.Pending_Input /= M.Applied_Input;
+         when Page_Region =>
+            return M.Pending_Location /= M.Applied_Location
+              or else M.Pending_Auto_TZ /= M.Applied_Auto_TZ
+              or else M.Pending_Zone /= M.Applied_Zone
+              or else M.Pending_Locale /= M.Applied_Locale
+              or else M.Pending_Keyboard /= M.Applied_Keyboard;
+         when Page_Power =>
+            return M.Pending_Profile /= M.Applied_Profile;
+         when Page_System | Page_Interfaces =>
+            return False;
+      end case;
+   end Page_Dirty;
+
+   function Any_Dirty (M : Model_State) return Boolean is
+   begin
+      for P in Page_Kind loop
+         if Page_Dirty (M, P) then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Any_Dirty;
+
+   procedure Revert_Page (M : in out Model_State; P : Page_Kind) is
+   begin
+      case P is
+         when Page_Appearance =>
+            M.Pending_Appearance := M.Applied_Appearance;
+         when Page_Display =>
+            M.Pending_Scale := M.Applied_Scale;
+         when Page_Input =>
+            M.Pending_Input := M.Applied_Input;
+         when Page_Region =>
+            declare
+               Saved_Loc : constant CuBit.Location.Location_Record := M.Applied_Location;
+               Saved_ATZ : constant Boolean := M.Applied_Auto_TZ;
+            begin
+               M.Pending_Zone := M.Applied_Zone;
+               M.Pending_Locale := M.Applied_Locale;
+               M.Pending_Keyboard := M.Applied_Keyboard;
+               Set_Location_From_Config (M, Saved_Loc, Saved_ATZ);
+            end;
+         when Page_Power =>
+            M.Pending_Profile := M.Applied_Profile;
+         when Page_System | Page_Interfaces =>
+            null;
+      end case;
+      Set_Status (M, "Reverted " & Page_Title (P) & " changes");
+   end Revert_Page;
+
+   procedure Select_Wallpaper (M : in out Model_State; Idx : Wallpaper_Index) is
+   begin
+      M.Pending_Appearance.Kind := CuBit.Appearance.Image;
+      M.Pending_Appearance.Image := CuBit.Appearance.To_Image_Name (Wallpaper_Slug (Idx));
+   end Select_Wallpaper;
+
+   procedure Select_Solid (M : in out Model_State; Color : CuBit.Appearance.Solid_Color) is
+   begin
+      M.Pending_Appearance.Kind := CuBit.Appearance.Solid;
+      M.Pending_Appearance.Color := Color;
+   end Select_Solid;
+
+   function Selected_Wallpaper_Index (M : Model_State) return Natural is
+   begin
+      if M.Pending_Appearance.Kind /= CuBit.Appearance.Image then
+         return 0;
+      end if;
+      return Find_Wallpaper (CuBit.Appearance.Name (M.Pending_Appearance.Image));
+   end Selected_Wallpaper_Index;
+
+   procedure Set_Location_From_Config
+     (M       : in out Model_State;
+      Loc     : CuBit.Location.Location_Record;
+      Auto_TZ : Boolean)
+   is
+      Seed : constant String :=
+        (if Loc.Postal_Len > 0 then CuBit.Location.Postal_Text (Loc)
+         else CuBit.Location.Name_Text (Loc));
+      N : constant Natural := Natural'Min (Seed'Length, Max_Query_Len);
+   begin
+      M.Pending_Location := Loc;
+      M.Applied_Location := Loc;
+      M.Pending_Auto_TZ := Auto_TZ;
+      M.Applied_Auto_TZ := Auto_TZ;
+      M.Location_Query := [others => ' '];
+      if N > 0 then
+         M.Location_Query (1 .. N) := Seed (Seed'First .. Seed'First + N - 1);
+      end if;
+      M.Location_Q_Len := N;
+      M.Location_Status := Make_Line ("");
+   end Set_Location_From_Config;
+
+   procedure Sync_Zone_To_Location (M : in out Model_State) is
+      Matched : Time_Zones.Time_Zone;
+      Found   : Boolean := False;
+   begin
+      if not M.Pending_Auto_TZ then
+         return;
+      end if;
+      Time_Zones.Find (CuBit.Location.TZ_Text (M.Pending_Location), Matched, Found);
+      if Found then
+         M.Pending_Zone := Matched;
+      end if;
+   end Sync_Zone_To_Location;
+
+   procedure Resolve_Location_Query (M : in out Model_State; OK : out Boolean) is
+      Query : constant String := M.Location_Query (1 .. M.Location_Q_Len);
+      Loc   : CuBit.Location.Location_Record;
+   begin
+      OK := False;
+      if Query'Length = 0 then
+         M.Location_Status := Make_Line ("Enter a 5-digit US ZIP, city name, or ICAO (e.g. KDEN)");
+         return;
+      end if;
+      CuBit.Location.Resolve_Query (Query, Loc, OK);
+      if OK then
+         M.Pending_Location := Loc;
+         Sync_Zone_To_Location (M);
+         M.Location_Status := Make_Line ("Resolved: " & CuBit.Location.Summary (Loc));
+      else
+         M.Location_Status := Make_Line ("Could not resolve '" & Query & "' - try a ZIP or major city");
+      end if;
+   end Resolve_Location_Query;
+
+   procedure Apply_GeoIP_Result
+     (M   : in out Model_State;
+      Loc : CuBit.Location.Location_Record;
+      OK  : Boolean)
+   is
+   begin
+      M.GeoIP_Busy := False;
+      if OK then
+         M.Pending_Location := Loc;
+         declare
+            Seed : constant String :=
+              (if Loc.Postal_Len > 0 then CuBit.Location.Postal_Text (Loc)
+               else CuBit.Location.Name_Text (Loc));
+            N : constant Natural := Natural'Min (Seed'Length, Max_Query_Len);
+         begin
+            M.Location_Query := [others => ' '];
+            if N > 0 then
+               M.Location_Query (1 .. N) := Seed (Seed'First .. Seed'First + N - 1);
+            end if;
+            M.Location_Q_Len := N;
+         end;
+         Sync_Zone_To_Location (M);
+         M.Location_Status := Make_Line ("Geo-IP detected: " & CuBit.Location.Summary (Loc));
+         Set_Status (M, "Detected " & CuBit.Location.Name_Text (Loc) & " via Geo-IP");
+      else
+         M.Location_Status := Make_Line ("Geo-IP unavailable (offline) - enter a ZIP code or city");
+         Set_Status (M, "Geo-IP lookup unavailable (offline)", Is_Error => True);
+      end if;
+   end Apply_GeoIP_Result;
+
+   procedure Set_Auto_TZ (M : in out Model_State; Enabled : Boolean) is
+   begin
+      M.Pending_Auto_TZ := Enabled;
+      if Enabled then
+         Sync_Zone_To_Location (M);
+      end if;
+   end Set_Auto_TZ;
+
+   function To_Lower (Ch : Character) return Character is
+     (if Ch in 'A' .. 'Z' then Character'Val (Character'Pos (Ch) + 32) else Ch);
+
+   function Zone_Matches_Filter (Zone : Time_Zones.Time_Zone; Filter : String) return Boolean is
+      Name : constant String := Time_Zones.Name (Zone);
+   begin
+      if Filter'Length = 0 then
+         return True;
+      end if;
+      if Filter'Length > Name'Length then
+         return False;
+      end if;
+      for Start in Name'First .. Name'Last - Filter'Length + 1 loop
+         declare
+            Match : Boolean := True;
+         begin
+            for Offset in 0 .. Filter'Length - 1 loop
+               if To_Lower (Name (Start + Offset)) /= To_Lower (Filter (Filter'First + Offset)) then
+                  Match := False;
+                  exit;
+               end if;
+            end loop;
+            if Match then
+               return True;
+            end if;
+         end;
+      end loop;
+      return False;
+   end Zone_Matches_Filter;
+
+   Zone_Total : constant Positive :=
+     Time_Zones.Time_Zone'Pos (Time_Zones.Time_Zone'Last) + 1;
+
+   function Filtered_Zone_Count (M : Model_State) return Natural is
+      Filter : constant String := M.Zone_Filter (1 .. M.Zone_Filter_Len);
+      Count  : Natural := 0;
+   begin
+      if Filter'Length = 0 then
+         return Zone_Total;
+      end if;
+      for Z in Time_Zones.Time_Zone loop
+         if Zone_Matches_Filter (Z, Filter) then
+            Count := Count + 1;
+         end if;
+      end loop;
+      return Count;
+   end Filtered_Zone_Count;
+
+   function Filtered_Zone_At (M : Model_State; Position : Positive) return Time_Zones.Time_Zone is
+      Filter : constant String := M.Zone_Filter (1 .. M.Zone_Filter_Len);
+      Seen   : Natural := 0;
+   begin
+      if Filter'Length = 0 then
+         if Position <= Zone_Total then
+            return Time_Zones.Time_Zone'Val (Position - 1);
+         end if;
+         return Time_Zones.Zone_UTC;
+      end if;
+      for Z in Time_Zones.Time_Zone loop
+         if Zone_Matches_Filter (Z, Filter) then
+            Seen := Seen + 1;
+            if Seen = Position then
+               return Z;
+            end if;
+         end if;
+      end loop;
+      return Time_Zones.Zone_UTC;
+   end Filtered_Zone_At;
+
+   function Filtered_Zone_Position (M : Model_State; Zone : Time_Zones.Time_Zone) return Natural is
+      Filter : constant String := M.Zone_Filter (1 .. M.Zone_Filter_Len);
+      Seen   : Natural := 0;
+   begin
+      if Filter'Length = 0 then
+         return Time_Zones.Time_Zone'Pos (Zone) + 1;
+      end if;
+      for Z in Time_Zones.Time_Zone loop
+         if Zone_Matches_Filter (Z, Filter) then
+            Seen := Seen + 1;
+            if Z = Zone then
+               return Seen;
+            end if;
+         end if;
+      end loop;
+      return 0;
+   end Filtered_Zone_Position;
+
+   procedure Set_Snapshots_Listing
+     (M       : in out Model_State;
+      Listing : String;
+      Current : Natural)
+   is
+      Pos   : Natural := Listing'First;
+      Count : Snap_Count := 0;
+   begin
+      M.Snap_Current := Current;
+      M.Snap_Total := 0;
+      while Pos <= Listing'Last and then Count < Max_Snapshots loop
+         declare
+            Line_Start : constant Natural := Pos;
+            Line_End   : Natural := Pos;
+         begin
+            while Line_End <= Listing'Last
+              and then Listing (Line_End) /= ASCII.LF
+              and then Listing (Line_End) /= ASCII.CR
+            loop
+               Line_End := Line_End + 1;
+            end loop;
+
+            if Line_End > Line_Start then
+               declare
+                  Line : constant String := Listing (Line_Start .. Line_End - 1);
+                  Num  : Natural := 0;
+                  I    : Natural := Line'First;
+               begin
+                  while I <= Line'Last and then Line (I) in ' ' | '#' loop
+                     I := I + 1;
+                  end loop;
+                  while I <= Line'Last and then Line (I) in '0' .. '9' loop
+                     if Num < 100_000 then
+                        Num := Num * 10 + (Character'Pos (Line (I)) - Character'Pos ('0'));
+                     end if;
+                     I := I + 1;
+                  end loop;
+                  if Num > 0 then
+                     Count := Count + 1;
+                     M.Snap_Rows (Count) := (Number => Num, Label => Make_Line (Line));
+                  end if;
+               end;
+            end if;
+
+            Pos := Line_End;
+            while Pos <= Listing'Last
+              and then (Listing (Pos) = ASCII.LF or else Listing (Pos) = ASCII.CR)
+            loop
+               Pos := Pos + 1;
+            end loop;
+         end;
+      end loop;
+
+      M.Snap_Total := Count;
+      if Count = 0 then
+         M.Snap_Selected := 0;
+         M.Snap_Scroll := 0;
+      elsif M.Snap_Selected = 0 or else M.Snap_Selected > Count then
+         M.Snap_Selected := 1;
+      end if;
+   end Set_Snapshots_Listing;
+
+   function Selected_Snapshot_Number (M : Model_State) return Natural is
+   begin
+      if M.Snap_Selected in 1 .. M.Snap_Total then
+         return M.Snap_Rows (M.Snap_Selected).Number;
+      end if;
+      return 0;
+   end Selected_Snapshot_Number;
+
+   procedure Parse_GeoIP_HTTP_Response
+     (Response : String;
+      Loc      : out CuBit.Location.Location_Record;
+      OK       : out Boolean)
+   is
+      Start : Natural := 0;
+   begin
+      Loc := CuBit.Location.Default_Location;
+      OK := False;
+      if Response'Length < 4 then
+         return;
+      end if;
+      for I in Response'First .. Response'Last - 3 loop
+         if Response (I) = ASCII.CR and then Response (I + 1) = ASCII.LF
+           and then Response (I + 2) = ASCII.CR and then Response (I + 3) = ASCII.LF
+         then
+            Start := I + 4;
+            exit;
+         end if;
+      end loop;
+      if Start > 0 and then Start <= Response'Last then
+         CuBit.Location.Parse_GeoIP_JSON (Response (Start .. Response'Last), Loc, OK);
+      end if;
+   end Parse_GeoIP_HTTP_Response;
+
+   procedure Set_Status (M : in out Model_State; Text : String; Is_Error : Boolean := False) is
+   begin
+      M.Status_Message := Make_Line (Text);
+      M.Status_Is_Error := Is_Error;
+   end Set_Status;
+end Settings_Model;

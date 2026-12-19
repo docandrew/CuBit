@@ -1,6 +1,7 @@
 with CuBit.Appearance;
 with CuBit.Keys;
 with CuBit.Locale;
+with CuBit.Location;
 with CuBit.UI;
 with CuBit.UI.Boxes;
 with CuBit.UI.Trust_Chain_View;
@@ -23,7 +24,8 @@ package Desktop_Settings is
                     Light, Dark, Slate, Ocean,
                     Wallpaper_List,
                     Fill, Fit, Center, Apply, Revert, Make_Primary, Scale_Down, Scale_Up, Scale_Auto,
-                    Zone_List, Locale_Prev, Locale_Next, Keyboard_Prev, Keyboard_Next, Mode_List,
+                    Zone_List, Location_Input, Location_Set, Auto_TZ_Off, Auto_TZ_On,
+                    Locale_Prev, Locale_Next, Keyboard_Prev, Keyboard_Next, Mode_List,
                     Keep_Mode, Revert_Mode, Pair_OS_Seal, Init_Builder_Key, Toggle_Trust_Details,
                     Profile_Efficiency, Profile_Balanced, Profile_Performance,
                     Mouse_Sens_Down, Mouse_Sens_Up, Scroll_Standard, Scroll_Inverted,
@@ -213,8 +215,13 @@ package Desktop_Settings is
       --  The display scale follows each output's size (desktop.display.scale
       --  = Auto) until the user picks one with Scale_Down / Scale_Up.
       Pending_Auto, Applied_Auto : Boolean := True;
-      --  clock.time-zone: the chosen zone, the one in Config, and the first
-      --  row the zone list shows.
+      --  clock.time-zone & system.location: chosen location, auto-TZ policy,
+      --  IANA time zone, and language/keyboard.
+      Pending_Location, Applied_Location   : CuBit.Location.Location_Record := CuBit.Location.Default_Location;
+      Pending_Auto_TZ, Applied_Auto_TZ     : Boolean := True;
+      Location_Query                       : String (1 .. 32) := [others => ' '];
+      Location_Query_Len                   : Natural range 0 .. 32 := 0;
+      Location_Feedback                    : Monitor_Line;
       Pending_Zone, Applied_Zone, Zone_Top : Time_Zones.Time_Zone := Time_Zones.Zone_UTC;
       Pending_Locale, Applied_Locale       : CuBit.Locale.Locale_ID := CuBit.Locale.Default_Locale;
       Pending_Keyboard, Applied_Keyboard   : CuBit.Locale.Keyboard_Layout := CuBit.Locale.Default_Keyboard;
@@ -363,6 +370,17 @@ package Desktop_Settings is
    --  Choose wallpaper Row (Pending shows it) and scroll it into view.
    procedure Choose_Wallpaper (View : in out State; Row : Desktop_Wallpaper_Catalog.Wallpaper_Index)
      with Pre => Row <= Wallpaper_Rows;
+   procedure Set_Location
+     (View    : in out State;
+      Loc     : CuBit.Location.Location_Record;
+      Auto_TZ : Boolean);
+
+   procedure Apply_Detected_Location
+     (View : in out State;
+      Loc  : CuBit.Location.Location_Record);
+
+   procedure Resolve_Pending_Location_Input (View : in out State);
+
    procedure Pointer
      (View : in out State; Bounds : CuBit.UI.Rect;
       Pointer : CuBit.UI.Pointer_State; Apply_Requested : out Boolean);

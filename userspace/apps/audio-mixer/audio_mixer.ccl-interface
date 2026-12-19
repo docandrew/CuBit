@@ -1,0 +1,43 @@
+# Studio Recorder & Audio Mixer (audio-mixer.app, APP-010.9) CCL RPC interface.
+#
+# Live 4-channel 48 kHz mixer (Master, Mic In, CCL Stream<Audio48k> Inlet,
+# CuBit Amp) + voice/audiobook/podcast recorder with High-Pass 80 Hz & Noise
+# Gate DSP, Chapter Markers, -5s Retake punch-in, and lossless WAV export.
+
+(Interface
+  name => "com.cubit-os.audio-mixer"
+  version => "1.0.0"
+  operations => [
+    (Operation name => "audio-mixer.list-streams"
+      summary => "List active mixer channel strips with volume, mute state, and live peak level")
+    (Operation name => "audio-mixer.set-volume"
+      summary => "Set channel volume: '<1..4>|<0..100>'")
+    (Operation name => "audio-mixer.set-mute"
+      summary => "Mute or unmute channel: '<1..4>|<on|off>'")
+    (Operation name => "audio-mixer.record-start"
+      summary => "Start or resume 48 kHz stereo PCM recording")
+    (Operation name => "audio-mixer.record-pause"
+      summary => "Toggle recording pause cleanly")
+    (Operation name => "audio-mixer.record-stop"
+      summary => "Stop recording or playback and finalize active take")
+    (Operation name => "audio-mixer.retake"
+      summary => "Rewind active recording by 5 seconds for punch-in retake")
+    (Operation name => "audio-mixer.add-marker"
+      summary => "Drop a timestamped chapter marker on the waveform timeline")
+    (Operation name => "audio-mixer.export-wav"
+      summary => "Encode recorded take as lossless 48 kHz 16-bit PCM WAV")
+    (Operation name => "audio-mixer.status"
+      summary => "Return current transport state, elapsed time, peak dB, markers, and active input")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.audio-mixer.levels"
+      summary => "Real-time stereo VU/peak levels, recording state, and chapter marker telemetry")
+  ]
+  model_slots => [
+    (Model_Slot name => "transcribe"
+      signature => "com.cubit-os.ml.speech-to-text@1.0"
+      input     => "Stream<Audio48k>"
+      output    => "(List (Record (start_ms Integer) (end_ms Integer) (text String)))"
+      fallback  => "builtin.none.manual-markers"
+      summary   => "Pure local speech-to-text transcriber for audiobook, podcast, and voice-note takes")
+  ])

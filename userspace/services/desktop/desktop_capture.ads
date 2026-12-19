@@ -59,13 +59,23 @@ package Desktop_Capture with SPARK_Mode => Off is
    No_Masks : constant Mask_List :=
      (Full_Redact => False, Count => 0, Items => [others => (others => 0)]);
 
-   --  Answer one request. Changed: what the status panel or the Deskbar
-   --  shows changed (a session announced, a capture's mark).
+   --  Answer one remote display-capture request (requires Authority_Tag and
+   --  the person's remote capture toggle). Changed: what the status panel or
+   --  the Deskbar shows changed (a session announced, a capture's mark).
    procedure Handle
      (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
       Frames : Frame_Array; Now : Unsigned_64;
       Reply : out CuBit.Messages.Message; Changed : out Boolean;
       Masks : Mask_List := No_Masks);
+
+   --  Answer one local interactive screenshot request (caller identity already
+   --  verified by Desktop as the signed local screenshot application). Applies
+   --  the same SEC-027.4 scanline Shielded redaction without altering remote
+   --  session policy state.
+   procedure Handle_Local
+     (From : CuBit.Messages.Process_ID; Request : CuBit.Messages.Message;
+      Frames : Frame_Array; Area_Override : DC.Area; Use_Override : Boolean;
+      Reply : out CuBit.Messages.Message; Masks : Mask_List := No_Masks);
 
    ---------------------------------------------------------------------------
    --  What the status panel and the Deskbar show

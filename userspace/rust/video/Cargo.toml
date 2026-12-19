@@ -1,0 +1,34 @@
+[package]
+name = "cubit-video-codecs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Pure-Rust AV1 (rav1d) and H.264 (rusty_h264-decoder) video decoders for CuBit video.app"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+# AV1 decoder: rav1d (BSD-2-Clause) — pure-Rust port of VideoLAN dav1d by ISRG / Prossimo.
+# Built with pure-Rust bitdepth_8 (no C/nasm assembly required) for full memory-safety
+# and clean cross-compilation to x86_64-unknown-cubit.
+rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8"] }
+
+# H.264 / AVC decoder: rusty_h264-decoder (BSD-2-Clause) — pure-Rust #![forbid(unsafe_code)]
+# Baseline + Main + High profile (CAVLC + CABAC), bit-exact vs openh264 / pixel-exact vs ffmpeg.
+rusty_h264-common = { version = "=0.17.4", default-features = false, features = ["libm"] }
+rusty_h264-decoder = { version = "=0.17.4", default-features = false, features = ["libm"] }
+
+[dev-dependencies]
+# Used solely in unit tests to synthesize spec-compliant H.264 bitstreams.
+rusty_h264-encoder = { version = "=0.17.4", default-features = false, features = ["libm"] }
+
+[features]
+default = []
+# Enabled for native x86_64-unknown-cubit builds to route Rust std heap
+# allocations through CuBit's shared CuAlloc runtime allocator.
+native = ["dep:cubit-allocator"]
+
+[dependencies.cubit-allocator]
+path = "../allocator"
+optional = true

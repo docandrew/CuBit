@@ -1,0 +1,9 @@
+# CuBit Amp — WinAmp-Inspired Music Player & Internet Radio (music.app, APP-010.11).
+# Links pure-Rust #![no_std] MP3 decoder (nanomp3-core, MIT/Apache-2.0) alongside
+# pure-Ada lossless Ogg-FLAC/WAV decoding.
+(Component name => "music" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/apps/music/native" "userspace/lib/audio"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022
+    link_extra => [(Link_Argument.File "userspace/rust/build/audio-native/libcubit_audio_codecs.a")])))

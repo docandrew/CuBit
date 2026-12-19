@@ -215,9 +215,10 @@ package body CuBit.UI.Widgets is
        style : Badge_Style := Badge_Neutral)
    is
       dark : constant Boolean := CuBit.UI.Is_Dark_Theme (colors);
-      --  A machined beveled status chip in either scheme: soft tinted alloy
-      --  gradient, crisp top specular highlight, and themed status edge.
-      TINT_PERCENT : constant := 18;
+      --  A flat, subtly recessed status tag — intentionally distinct from
+      --  raised 3D-beveled buttons so users never mistake status metadata
+      --  for a clickable control.
+      TINT_PERCENT : constant := 14;
       function Tint (Base, Toward : CuBit.UI.Color) return CuBit.UI.Color is
          Result : CuBit.UI.Color := 0;
       begin
@@ -235,8 +236,7 @@ package body CuBit.UI.Widgets is
       end Tint;
       fill : CuBit.UI.Color := colors.panel;
       edge : CuBit.UI.Color := colors.edge;
-      fg   : constant CuBit.UI.Color := colors.text;
-      topFill, botFill, innerHi : CuBit.UI.Color;
+      fg   : CuBit.UI.Color := colors.muted;
       inner : constant CuBit.UI.Rect :=
         (if bounds.w > 2 and then bounds.h > 2
          then (bounds.x + 1, bounds.y + 1, bounds.w - 2, bounds.h - 2)
@@ -255,31 +255,69 @@ package body CuBit.UI.Widgets is
 
       case style is
          when Badge_Neutral =>
-            fill := colors.panel;
-            edge := (if dark then colors.edge else colors.shadow);
+            fill := CuBit.UI.Blend (colors.shadow, colors.panel, (if dark then 28 else 14));
+            edge := CuBit.UI.Blend (colors.edge, colors.panel, 110);
+            fg   := colors.muted;
          when Badge_Good =>
-            fill := Tint (colors.face, colors.good);
-            edge := colors.good;
+            fill := Tint (colors.panel, colors.good);
+            edge := CuBit.UI.Blend (colors.good, colors.panel, 130);
+            fg   := (if dark then colors.text else CuBit.UI.Blend (colors.good, colors.text, 160));
          when Badge_Danger =>
-            fill := Tint (colors.face, colors.danger);
-            edge := colors.danger;
+            fill := Tint (colors.panel, colors.danger);
+            edge := CuBit.UI.Blend (colors.danger, colors.panel, 130);
+            fg   := (if dark then colors.text else CuBit.UI.Blend (colors.danger, colors.text, 160));
       end case;
-
-      topFill := CuBit.UI.Blend (colors.highlight, fill, (if dark then 26 else 95));
-      botFill := CuBit.UI.Blend (colors.shadow, fill, (if dark then 28 else 26));
-      innerHi := CuBit.UI.Blend (colors.highlight, topFill, (if dark then 48 else 160));
 
       if bounds.h > CuBit.UI.UI_Text_Height then
          textY := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
       end if;
 
-      CuBit.UI.Fill_Vertical_Gradient (c, bounds, topFill, botFill);
-      if bounds.w > 2 and then bounds.h > 2 then
-         CuBit.UI.Fill_Rect (c, (bounds.x + 1, bounds.y + 1, bounds.w - 2, 1), innerHi);
-      end if;
+      CuBit.UI.Fill_Rect (c, bounds, fill);
       CuBit.UI.Stroke_Rect (c, bounds, edge, edge);
       CuBit.UI.Draw_UI_Text_Transparent (tc, textX, textY, shown, fg);
    end Badge;
+
+   function Metadata_Width
+      (label    : String;
+       with_dot : Boolean := False) return Natural
+   is
+      (CuBit.UI.UI_Text_Width (label) + (if with_dot then 14 else 4));
+
+   procedure Metadata_Item
+      (c         : CuBit.UI.Canvas;
+       bounds    : CuBit.UI.Rect;
+       colors    : CuBit.UI.Theme;
+       label     : String;
+       dot_color : CuBit.UI.Color := 0;
+       with_dot  : Boolean := False;
+       muted     : Boolean := True)
+   is
+      fg     : constant CuBit.UI.Color := (if muted then colors.muted else colors.text);
+      textX  : Natural := bounds.x + 2;
+      textW  : Natural;
+      textY  : Natural := bounds.y;
+      dotY   : Natural;
+      tc     : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (c, bounds);
+   begin
+      if CuBit.UI.Is_Empty (bounds) then
+         return;
+      end if;
+      if with_dot and then bounds.w >= 10 and then bounds.h >= 8 then
+         dotY := bounds.y + (bounds.h - 6) / 2;
+         CuBit.UI.Fill_Rect (tc, (bounds.x + 2, dotY, 6, 6), dot_color);
+         CuBit.UI.Stroke_Rect
+           (tc, (bounds.x + 2, dotY, 6, 6), colors.shadow, colors.shadow);
+         textX := bounds.x + 12;
+      end if;
+      textW := CuBit.UI.Sub_Clamp (bounds.x + bounds.w, textX);
+      if bounds.h > CuBit.UI.UI_Text_Height then
+         textY := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
+      end if;
+      if textW > 0 then
+         CuBit.UI.Draw_UI_Text_Transparent
+           (tc, textX, textY, CuBit.UI.Fit_UI_Text (label, textW), fg);
+      end if;
+   end Metadata_Item;
 
    --  Room for keys like "Inventory source" before the value column.
    KEY_COLUMN_WIDTH : constant := 9 * CuBit.UI_Metrics.Base_Em;
@@ -665,6 +703,9 @@ package body CuBit.UI.Widgets is
          result := CuBit.UI.State.Button
            (st, CuBit.UI.Controls.Bounds (controls, id),
             CuBit.UI.State.Widget_ID (id));
+         if result.activated then
+            CuBit.UI.State.Request_Followup_Render (st);
+         end if;
       end if;
       style :=
          (if result.active then CuBit.UI.Button_Pressed
@@ -718,6 +759,77 @@ package body CuBit.UI.Widgets is
             colors.accent);
       end if;
    end Button;
+
+   function Toggle_Button_Width (label : String) return Natural is
+      (Natural'Max (36, CuBit.UI.UI_Text_Width (label) + 26));
+
+   procedure Toggle_Button
+      (c        : CuBit.UI.Canvas;
+       st       : in out CuBit.UI.State.UI_State;
+       controls : in out CuBit.UI.Controls.Control_Map;
+       id       : CuBit.UI.Controls.Control_ID;
+       bounds   : CuBit.UI.Rect;
+       damage   : CuBit.UI.Rect;
+       colors   : CuBit.UI.Theme;
+       label    : String;
+       active   : Boolean;
+       result   : out CuBit.UI.Widget_Result;
+       hint     : CuBit.Keys.Chord := CuBit.Keys.No_Chord)
+   is
+      pc    : constant CuBit.UI.Canvas := Parent_Canvas (c, damage);
+      style : CuBit.UI.Button_Style;
+      ledY  : Natural;
+      ledC  : constant CuBit.UI.Color :=
+        (if active then colors.good
+         else CuBit.UI.Blend (colors.shadow, colors.panel, 160));
+      tx    : Natural;
+      tw    : Natural;
+      ty    : Natural := bounds.y;
+      clip  : constant CuBit.UI.Canvas := CuBit.UI.With_Clip (pc, bounds);
+   begin
+      CuBit.UI.Controls.Add (controls, id, CuBit.UI.Input_Rect (pc, bounds), damage);
+      result := CuBit.UI.State.Button
+        (st, CuBit.UI.Controls.Bounds (controls, id),
+         CuBit.UI.State.Widget_ID (id));
+      if result.activated then
+         CuBit.UI.State.Request_Followup_Render (st);
+      end if;
+      style :=
+        (if result.active then CuBit.UI.Button_Pressed
+         elsif result.hot then CuBit.UI.Button_Hot
+         else CuBit.UI.Button_Normal);
+      CuBit.UI.Draw_Button_Frame (pc, bounds, colors, style);
+      if bounds.w >= 16 and then bounds.h >= 10 then
+         ledY := bounds.y + (bounds.h - 6) / 2;
+         CuBit.UI.Fill_Rect (clip, (bounds.x + 7, ledY, 6, 6), ledC);
+         CuBit.UI.Stroke_Rect
+           (clip, (bounds.x + 7, ledY, 6, 6),
+            (if active then colors.good else colors.shadow), colors.shadow);
+         tx := bounds.x + 17;
+      else
+         tx := bounds.x + 4;
+      end if;
+      tw := CuBit.UI.Sub_Clamp (bounds.x + bounds.w, tx + 4);
+      if bounds.h > CuBit.UI.UI_Text_Height then
+         ty := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
+      end if;
+      if tw > 0 then
+         CuBit.UI.Draw_UI_Text_Transparent
+           (clip, tx, ty, CuBit.UI.Fit_UI_Text (label, tw),
+            (if active then colors.text else colors.muted));
+      end if;
+      CuBit.UI.Controls.Set_Shortcut (controls, id, hint);
+      CuBit.UI.Controls.Record_Semantic
+        (controls, id, CuBit.UI.Accessibility.Role_Button, bounds, label,
+         state => (Checked => active,
+                   Focused => CuBit.UI.State.Is_Last_Widget_Focused (st),
+                   others  => False),
+         shortcut => hint);
+      if CuBit.UI.State.Is_Last_Widget_Focused (st) then
+         CuBit.UI.Stroke_Rect
+           (pc, CuBit.UI.Inflate_Rect (bounds, 1), colors.accent, colors.accent);
+      end if;
+   end Toggle_Button;
 
    procedure Navigation_Button
       (c : CuBit.UI.Canvas;
@@ -920,6 +1032,9 @@ package body CuBit.UI.Widgets is
       result := CuBit.UI.State.Button
         (st, CuBit.UI.Controls.Bounds (controls, id),
          CuBit.UI.State.Widget_ID (id));
+      if result.activated then
+         CuBit.UI.State.Request_Followup_Render (st);
+      end if;
       if result.activated and then value /= selectedValue then
          value := selectedValue;
          CuBit.UI.State.Request_Followup_Render (st);
@@ -954,6 +1069,9 @@ package body CuBit.UI.Widgets is
       result := CuBit.UI.State.Button
         (st, CuBit.UI.Controls.Bounds (controls, id),
          CuBit.UI.State.Widget_ID (id));
+      if result.activated then
+         CuBit.UI.State.Request_Followup_Render (st);
+      end if;
       if result.activated and then selectedIndex /= itemIndex then
          selectedIndex := itemIndex;
          CuBit.UI.State.Request_Followup_Render (st);
@@ -984,6 +1102,9 @@ package body CuBit.UI.Widgets is
          result := CuBit.UI.State.Button
            (st, CuBit.UI.Controls.Bounds (controls, id),
             CuBit.UI.State.Widget_ID (id));
+         if result.activated then
+            CuBit.UI.State.Request_Followup_Render (st);
+         end if;
       else
          result := (others => False);
       end if;
@@ -1012,6 +1133,9 @@ package body CuBit.UI.Widgets is
       result := CuBit.UI.State.Button
         (st, CuBit.UI.Controls.Bounds (controls, id),
          CuBit.UI.State.Widget_ID (id));
+      if result.activated then
+         CuBit.UI.State.Request_Followup_Render (st);
+      end if;
       CuBit.UI.Draw_Menu_Title
         (pc, bounds, colors, result.hot, open or else result.active, label);
    end Menu_Title;
@@ -1035,6 +1159,9 @@ package body CuBit.UI.Widgets is
       result := CuBit.UI.State.Button
         (st, CuBit.UI.Controls.Bounds (controls, id),
          CuBit.UI.State.Widget_ID (id));
+      if result.activated then
+         CuBit.UI.State.Request_Followup_Render (st);
+      end if;
       if result.activated and then selectedIndex /= rowIndex then
          selectedIndex := rowIndex;
          CuBit.UI.State.Request_Followup_Render (st);
@@ -1062,6 +1189,9 @@ package body CuBit.UI.Widgets is
       result := CuBit.UI.State.Button
         (st, CuBit.UI.Controls.Bounds (controls, id),
          CuBit.UI.State.Widget_ID (id));
+      if result.activated then
+         CuBit.UI.State.Request_Followup_Render (st);
+      end if;
       if result.activated and then selectedIndex /= tabIndex then
          selectedIndex := tabIndex;
          CuBit.UI.State.Request_Followup_Render (st);
@@ -1213,6 +1343,37 @@ package body CuBit.UI.Widgets is
         (controls, id, CuBit.UI.Accessibility.Role_Slider, bounds, "",
          hasNumeric => True, numericMin => minValue, numericVal => value, numericMax => maxValue);
    end Horizontal_Slider;
+
+   procedure Vertical_Slider
+      (c : CuBit.UI.Canvas;
+       st : in out CuBit.UI.State.UI_State;
+       controls : in out CuBit.UI.Controls.Control_Map;
+       id : CuBit.UI.Controls.Control_ID;
+       bounds : CuBit.UI.Rect;
+       damage : CuBit.UI.Rect;
+       colors : CuBit.UI.Theme;
+       minValue, maxValue : Natural;
+       value : in out Natural;
+       result : out CuBit.UI.Widget_Result;
+       transparentBg : Boolean := False)
+   is
+      fullDamage : constant CuBit.UI.Rect := CuBit.UI.Union_Rect (damage, bounds);
+      pc : constant CuBit.UI.Canvas := Parent_Canvas (c, fullDamage);
+   begin
+      CuBit.UI.Controls.Add
+        (controls, id, bounds, fullDamage, continuousAction => True);
+      result :=
+         CuBit.UI.State.Vertical_Slider
+           (st, CuBit.UI.Controls.Bounds (controls, id),
+            value, minValue, maxValue,
+            CuBit.UI.State.Widget_ID (id));
+      CuBit.UI.Draw_Vertical_Slider
+        (pc, bounds, colors, minValue, maxValue, value,
+         result.hot, result.active, transparentBg => transparentBg);
+      CuBit.UI.Controls.Record_Semantic
+        (controls, id, CuBit.UI.Accessibility.Role_Slider, bounds, "",
+         hasNumeric => True, numericMin => minValue, numericVal => value, numericMax => maxValue);
+   end Vertical_Slider;
 
    procedure Vertical_Scrollbar
       (c : CuBit.UI.Canvas;

@@ -23,6 +23,10 @@ with System; use System;
 with System.Storage_Elements; use System.Storage_Elements;
 
 with CuBit.Settings.Inspection;
+with CuBit.File_Access;
+with CuBit.Filesystem_Places;
+with CuBit.Filesystem_Queues;
+with CuBit.Filesystem_Sessions;
 with CuBit.Filesystems;
 with CuBit.Directory_Pages;
 with CuBit.Messages; use CuBit.Messages;
@@ -755,6 +759,7 @@ procedure main is
       putStr ("  streams <pid>    - list process streams" & LF);
       putStr ("  sysinfo          - system information" & LF);
       putStr ("  trust            - show live kernel & boot trust chain diagram" & LF);
+      putStr ("  places           - show @home/@system aliases & accessible places" & LF);
       putStr ("  uptime           - time since boot" & LF);
       putStr ("  wc <path>        - line/word/byte counts" & LF);
       putStr ("  write <p> <text> - write text to file" & LF);
@@ -3405,6 +3410,95 @@ procedure main is
       CuBit.Logging.Close (Log_Reader, Result);
    end cmdLogs;
 
+   procedure cmdPlaces is
+      package FA  renames CuBit.File_Access;
+      package FP  renames CuBit.Filesystem_Places;
+      package FQ  renames CuBit.Filesystem_Queues;
+      package FSS renames CuBit.Filesystem_Sessions;
+      package FS  renames CuBit.Filesystems;
+      use type FSS.Token, FSS.Wait_Result;
+
+      Sess    : FSS.Session;
+      Opened  : Boolean := False;
+      Tag     : FSS.Token := 0;
+      WR      : FSS.Wait_Result := FSS.Deadline_Reached;
+      Comp    : FQ.Queues.Completion;
+      Got     : Boolean := False;
+      Max_B   : constant Natural := 4_096;
+      Found_H : Boolean := False;
+   begin
+      putStr ("Active Trust Domain @ Locators:" & LF);
+      putStr ("  @home/      -> active Trust Domain private home (filesystem.svc)" & LF);
+      putStr ("  @system/    -> system volume (ro/rw per policy)" & LF);
+      putStr ("  @config:    -> active Trust Domain config scope (config.svc)" & LF);
+      putStr ("  @secrets:   -> active Trust Domain vault room (secrets.svc)" & LF);
+      putStr ("  @interface: -> active Trust Domain default CCL provider (procmgr.svc)" & LF);
+      putStr ("Accessible File Places:" & LF);
+
+      FSS.Open (Sess, Startup.Filesystem, Arena_Pages => 2, Opened => Opened);
+      if not Opened then
+         putStr ("  (could not open filesystem session)" & LF);
+         return;
+      end if;
+
+      if FSS.Can_Submit (Sess) then
+         FSS.Submit
+           (Sess,
+            (Operation => FQ.Queue_List_Places, Length => Unsigned_64 (Max_B),
+             Arena_Offset => 0, others => <>),
+            Tag);
+         FSS.Wait_Answer (Sess, Deadline_After (2_000), WR);
+         if WR = FSS.Answer_Waiting then
+            FSS.Reap (Sess, Comp, Got);
+            if Got and then Comp.Tag = Tag
+              and then Comp.Answer.Status = FS.REPLY_OK
+              and then Comp.Answer.Value > 0
+            then
+               declare
+                  Cnt : constant Natural := Natural (Unsigned_64'Min
+                    (Comp.Answer.Value, Unsigned_64 (Max_B / FA.Wire_Entry_Bytes)));
+                  type Buf_T is array (1 .. Max_B) of Unsigned_8;
+                  Shared : Buf_T with Import, Address => FSS.Arena (Sess);
+                  Copy   : constant Buf_T := Shared;
+               begin
+                  for I in 1 .. Cnt loop
+                     declare
+                        Base   : constant Positive := (I - 1) * FA.Wire_Entry_Bytes + 1;
+                        Rights : constant Unsigned_8 := Copy (Base + FP.Rights_At);
+                        Len    : constant Natural := Natural'Min
+                          (Natural (Copy (Base + FP.Prefix_Length_At))
+                           + FP.Byte_Radix * Natural (Copy (Base + FP.Prefix_Length_At + 1)),
+                           FA.Maximum_Prefix_Bytes);
+                        Pfx    : String (1 .. Len);
+                        R_Read : constant Boolean := (Rights and 1) /= 0;
+                        R_Wrt  : constant Boolean := (Rights and 2) /= 0;
+                     begin
+                        for K in Pfx'Range loop
+                           Pfx (K) := Character'Val (Copy (Base + FP.Prefix_At + K - 1));
+                        end loop;
+                        if R_Read and then R_Wrt then
+                           putStr ("  rw  ");
+                        elsif R_Wrt then
+                           putStr ("  wo  ");
+                        elsif R_Read then
+                           putStr ("  ro  ");
+                        else
+                           putStr ("  --  ");
+                        end if;
+                        putStr (Pfx & LF);
+                        Found_H := True;
+                     end;
+                  end loop;
+               end;
+            end if;
+         end if;
+      end if;
+      FSS.Close (Sess);
+      if not Found_H then
+         putStr ("  (none)" & LF);
+      end if;
+   end cmdPlaces;
+
    procedure dispatchCommand is
       line : String renames lineBuf (1 .. lineLen);
    begin
@@ -3450,6 +3544,8 @@ procedure main is
          cmdLs ("");
       elsif strEqual (line, "logs") then
          cmdLogs;
+      elsif strEqual (line, "places") or else strEqual (line, "authorities") then
+         cmdPlaces;
       elsif strEqual (line, "uptime") then
          cmdUptime;
       elsif strEqual (line, "kernel") or else strEqual (line, "uname") then

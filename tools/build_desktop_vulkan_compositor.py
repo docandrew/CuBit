@@ -190,7 +190,7 @@ def main():
         for header in sorted((mesa / 'include').rglob('*.h')):
             record(header)
         for directory in ('userspace/services/desktop', 'userspace/lib/compositor',
-                          'userspace/lib/display', 'userspace/lib/image', 'userspace/lib/theme', 'userspace/lib/ui',
+                          'userspace/lib/display', 'userspace/lib/desktop-settings', 'userspace/lib/image', 'userspace/lib/theme', 'userspace/lib/ui',
                           'userspace/lib/input', 'userspace/lib/time', 'userspace/lib/auth',
                           'userspace/lib/system-snapshots/client',
                           'userspace/ccl/src', 'userspace/allocator/src',

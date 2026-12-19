@@ -1,0 +1,18 @@
+project Tests is
+   for Source_Dirs use (".", "build/links");
+   for Source_Files use
+     ("cubit.ads",
+      "cubit-interface_declarations.ads",
+      "cubit-interface_declarations.adb",
+      "interface_catalog.ads",
+      "interface_catalog.adb",
+      "activation_table.ads",
+      "activation_table.adb",
+      "interface_catalog_tests.adb");
+   for Main use ("interface_catalog_tests.adb");
+   for Object_Dir use "build/obj";
+   for Exec_Dir use "build";
+   package Compiler is
+      for Default_Switches ("Ada") use ("-O2", "-gnat2022", "-gnatwa", "-gnatwe", "-gnata");
+   end Compiler;
+end Tests;

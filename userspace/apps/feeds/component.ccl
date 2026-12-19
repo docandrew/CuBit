@@ -1,0 +1,9 @@
+# CuBit Daily Brief & Feeds (feeds.app, APP-010.17).
+# Unified OS morning newspaper (RSS/Atom/Podcasts + Mail/Signal/Notes/Weather
+# CCL outlets), private on-device interest learning, Newspaper Reader mode,
+# and printable US-Letter PDF 1.4 export (readable in docs.app).
+(Component name => "feeds" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/feeds" "userspace/lib/audio"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

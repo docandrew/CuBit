@@ -201,6 +201,26 @@ begin
       LM.Click_Row (S, Items, LM.Restart_Row (Items), Result);
       Check (Result = LM.Restart and then LM.Restart_Enabled, "Restart... is enabled: a click chooses it");
    end;
+   --  No fixed entry limit: dynamically grow well past the old 32-entry cap.
+   declare
+      Big : Menu;
+      E   : Entry_Info;
+   begin
+      Check (Decodes (Ladybird, E), "decode template for unbounded menu test");
+      for K in 1 .. 100 loop
+         Append (Big, E);
+      end loop;
+      Check (Big.Count = 100 and then Program_Of (Big.Entries (100)) = "ladybird-browser.app",
+             "Desktop_Launch.Menu grows dynamically past 32 entries (100 entries)");
+      --  Menu swap used by Desktop_Launch_Refresh.Take: Replace transfers
+      --  ownership from the staged menu and frees the previous menu cleanly.
+      Replace (Items, Big);
+      Check (Items.Count = 100 and then Big.Count = 0 and then Big.Entries = null,
+             "Desktop_Launch.Replace transfers staged entries and empties source");
+      Clear (Big);
+      Check (Big.Count = 0 and then Big.Entries = null, "Clear frees dynamic menu");
+   end;
+   Clear (Items);
    if Failures > 0 then
       Ada.Command_Line.Set_Exit_Status (Ada.Command_Line.Failure);
    end if;

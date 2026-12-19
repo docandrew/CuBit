@@ -55,6 +55,7 @@ package body Desktop_Status_Panel is
    ID_Passphrase : constant := 68;
    ID_Capture    : constant := 69;
    ID_Replacement : constant := 70;
+   ID_Screenshot : constant := 71;
    pragma Compile_Time_Error
      (ID_Note_Base + DBS.Panel_Visible_Notes >= ID_Row_Base
       or else ID_Row_Base + DNR.Maximum_Rows >= ID_Forget_Base
@@ -140,7 +141,7 @@ package body Desktop_Status_Panel is
 
    function Height (Net : DNR.Layout; Note_Rows : Natural; System_Shown, Remote_Shown, Power_Shown : Boolean)
      return Natural is
-     (DBS.Panel_Stripe + DBS.Panel_Header + 2 * DBS.Panel_Section + 2 * DBS.Panel_Row
+     (DBS.Panel_Stripe + DBS.Panel_Header + 2 * DBS.Panel_Section + 3 * DBS.Panel_Row
       + (if Remote_Shown then DBS.Panel_Section + Remote_Rows * DBS.Panel_Row else 0)
       + (if Power_Shown then DBS.Panel_Section + DBS.Panel_Row else 0)
       + (if System_Shown then DBS.Panel_Section + 2 * DBS.Panel_Row else 0)
@@ -359,6 +360,24 @@ package body Desktop_Status_Panel is
                Add (Acts, (Kind => Set_Quiet, Flag => Quiet, others => <>));
             end if;
             Ring (C, (B.x - 4, B.y - 4, B.w + 8, B.h + 8), ID_Quiet, Colors);
+         end;
+         Y := Y + DBS.Panel_Row;
+         R := Row_Rect (DBS.Panel_Row);
+         Line (R);
+         declare
+            Cap_W : constant Natural := W.Button_Width ("Capture");
+            B     : constant Rect := (Width - Pad - Cap_W, R.y + (R.h - DBS.Toggle_Height - 4) / 2,
+                                      Cap_W, DBS.Toggle_Height + 4);
+         begin
+            Draw_UI_Text_Transparent (C, Pad, Text_Y (R), "Screenshot", Colors.text);
+            Draw_UI_Text_Transparent
+              (C, Pad + UI_Text_Width ("Screenshot") + DBS.Status_Item_Gap, Text_Y (R),
+               "PrtSc", Colors.muted);
+            W.Button (C, UI, Map, ID_Screenshot, B, Full, Colors, "Capture", Result);
+            if Result.activated or else Keyed (ID_Screenshot) then
+               Add (Acts, (Kind => Launch_Screenshot, others => <>));
+            end if;
+            Ring (C, B, ID_Screenshot, Colors);
          end;
          Y := Y + DBS.Panel_Row;
       end Quick_Settings;

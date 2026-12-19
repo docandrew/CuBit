@@ -1,0 +1,8 @@
+# Task Manager (tasks.app, APP-001.11): live process, service, Trust Zone,
+# per-core CPU, system Power, and stdmetric latency monitor built strictly
+# with CuBit.UI 3D-beveled widgets and CCL RPC/outlet contracts.
+(Component name => "tasks" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["shared/capabilities"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))

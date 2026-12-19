@@ -1,0 +1,44 @@
+# Photos & Media Folder Viewer (photos.app, APP-010.7) CCL RPC interface.
+#
+# Folder-at-a-time photo & media viewer over CuBit.Image (APP-010.6) with
+# instant Grid preview, neighbor-prefetched Left/Right swiping, live search
+# across filename/EXIF/tags (ready for ML-001.5 local object tagging), lossless
+# 90-degree rotation, PNG export, and selection outlet.
+
+(Interface
+  name => "com.cubit-os.photos"
+  version => "1.0.0"
+  operations => [
+    (Operation name => "photos.list"
+      summary => "List visible items in the active folder with index, filename, format, and tags")
+    (Operation name => "photos.search"
+      summary => "Filter active folder instantaneously by filename, EXIF camera/lens/date (supports '2026-10', 'YYYY-MM..YYYY-MM', 'after:...', 'before:...'), or object tags (e.g. 'dog', 'boats')")
+    (Operation name => "photos.sort"
+      summary => "Sort active folder by EXIF date or file attributes ('newest', 'oldest', 'name', 'size')")
+    (Operation name => "photos.open"
+      summary => "Select a photo by 1-based index or filename substring and switch to Photo view")
+    (Operation name => "photos.next"
+      summary => "Step to the next photo using the prefetched cache")
+    (Operation name => "photos.prev"
+      summary => "Step to the previous photo using the prefetched cache")
+    (Operation name => "photos.zoom"
+      summary => "Set zoom mode ('fit', '100', '200') or view mode ('photo', 'grid')")
+    (Operation name => "photos.rotate"
+      summary => "Losslessly rotate active photo 90 degrees ('cw' or 'ccw')")
+    (Operation name => "photos.info"
+      summary => "Return full dimensions, EXIF camera/exposure/lens metadata, and tags for active photo")
+    (Operation name => "photos.export-png"
+      summary => "Encode active photo to lossless RGBA PNG via CuBit.Image and report size")
+  ]
+  outlets => [
+    (Outlet name => "com.cubit-os.photos.selection"
+      summary => "Structured metadata of the currently viewed photo/media item")
+  ]
+  model_slots => [
+    (Model_Slot name => "object_tagger"
+      signature => "com.cubit-os.ml.image-tags@1.0"
+      input     => "RGBA_Image"
+      output    => "(List (Record (label String) (confidence_pct Integer)))"
+      fallback  => "builtin.pure-ada.exif-filename-index"
+      summary   => "Pure on-device image object/scene tagger enabling instant local searches ('dog', 'boats', 'receipts')")
+  ])

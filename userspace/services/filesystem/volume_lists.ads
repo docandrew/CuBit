@@ -45,6 +45,10 @@ package Volume_Lists with SPARK_Mode is
    --  lifetime: a running program's "/" never moves to another device
    --  under it.
    System_Name : constant String := "system";
+   --  "@home" is the active Trust Domain's canonical home root alias (CTX-003.1),
+   --  expanded per caller Trust Domain in Fs_Server.Access_Control before
+   --  policy checks and Select_Path; never registered as a physical volume.
+   Home_Name   : constant String := "home";
    type System_Rank is (No_System, Development_Disk, Live_Root, Installed_Root);
    type Path_Selection is
      (Unqualified, Known_Volume, Boot_Archive, Optical_Volume, Unknown_Volume,
@@ -60,7 +64,7 @@ package Volume_Lists with SPARK_Mode is
      (List : in out State; Name : String; Device : Device_Binding;
       Volume : out Volume_Reference; Result : out Registration_Result)
      with Post => (if Name = Boot_Archive_Name or else Name = Optical_Name
-                     or else Name = System_Name
+                     or else Name = System_Name or else Name = Home_Name
                    then Result = Invalid_Name);
 
    --  The system volume (No_Volume until one is chosen) and its rank.

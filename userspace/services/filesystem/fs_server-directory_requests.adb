@@ -19,6 +19,9 @@ package body Fs_Server.Directory_Requests is
       grantOk : Boolean := False;
       returned : Boolean := False;
       pathBuffer : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+      canonBuf   : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+      canonLen   : Natural := 0;
+      canonOk    : Boolean := False;
       selection : Path_Selection := Unqualified;
       reference : Volume_Reference;
       selectedVolume : Volume_Index := Volume_Index'First;
@@ -58,11 +61,20 @@ package body Fs_Server.Directory_Requests is
          end if;
       end if;
 
+      if pathLen > 0 then
+         Canonicalize_Path
+           (sender, pathBuffer (1 .. Natural (pathLen)), canonBuf, canonLen, canonOk);
+         if not canonOk or else canonLen = 0 then
+            sendReply (sender, REPLY_ACCESS_DENIED, 0);
+            return;
+         end if;
+      end if;
+
       declare
-         path : String renames pathBuffer (1 .. Natural (pathLen));
+         path : String renames canonBuf (1 .. canonLen);
          onlySeparators : Boolean := True;
       begin
-         if pathLen > 0 then
+         if canonLen > 0 then
             if Fs_Path_Checks.Has_Traversal (path) then
                sendReply (sender, REPLY_ERR, 0);
                return;
@@ -85,7 +97,7 @@ package body Fs_Server.Directory_Requests is
             return;
          end if;
 
-         if pathLen = 0 or else
+         if canonLen = 0 or else
            (selection = Unqualified and then onlySeparators) or else
            (selection = Boot_Archive and then
               (for all index in relStart .. path'Last => path (index) = '/'))
@@ -158,7 +170,7 @@ package body Fs_Server.Directory_Requests is
       files (handleSlot).openRights := ACL_READ;
       files (handleSlot).objectKind := DIRECTORY_OBJECT;
       CuBit.Directory_Paths.Set_Root
-        (pathBuffer (1 .. Natural (pathLen)),
+        (canonBuf (1 .. canonLen),
          extras (handleSlot).directoryPath, allocated);
 
       declare

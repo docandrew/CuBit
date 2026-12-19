@@ -1,0 +1,18 @@
+[package]
+name = "cubit-audio-codecs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Pure-Rust no_std allocation-free MP3 (MPEG-1/2 Layer I-III) decoder for CuBit Amp"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+# nanomp3-core (MIT OR Apache-2.0): bit-exact, #![no_std], #![forbid(unsafe_code)],
+# zero-allocation pure-Rust port of minimp3 with zero transitive dependencies.
+nanomp3-core = { version = "=0.2.0", default-features = false, features = ["layer12"] }
+
+[features]
+default = []
+native = []

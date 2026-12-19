@@ -12,6 +12,8 @@ with Desktop_Renderer_Startup;
 --  Abandoned work is never touched again: the device it may still create
 --  stays with that thread, and Desktop runs in software.
 package Desktop_Renderer_Worker with SPARK_Mode => Off is
+   Worker_Wake_Badge : constant Interfaces.Unsigned_64 := 16#0200#;
+
    --  Start the worker. Started = False: no thread (nothing was run).
    procedure Start
      (Configuration : Boolean; Policy : Compositor_Backend_Selection.Composition;

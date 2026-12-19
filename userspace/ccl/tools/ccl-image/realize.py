@@ -56,7 +56,7 @@ MAX_FILE = 512 * 1024 * 1024
 MAX_TOTAL = 2 * 1024 * 1024 * 1024
 MAX_FILES = 512
 # A catalog or profile document: CCL.Declarations.MAX_SOURCE.
-MAX_SOURCE = 16 * 1024
+MAX_SOURCE = 64 * 1024
 
 
 @dataclass(frozen=True)

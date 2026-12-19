@@ -165,7 +165,9 @@ package body Files_Places with SPARK_Mode is
       function Has_Slash (S : String) return Boolean is
         (for some C of S => C = ROOT_END);
    begin
-      if Prefix = "@system" or else Prefix = "@system/" then
+      if Prefix = "@home" or else Prefix = "@home/" then
+         return "Home (@home)";
+      elsif Prefix = "@system" or else Prefix = "@system/" then
          return "System (@system)";
       elsif Has_Prefix (Prefix, Zone_Head) then
          declare

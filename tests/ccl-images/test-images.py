@@ -123,7 +123,7 @@ class Images(unittest.TestCase):
                                                             "tls.svc", "timesync.svc", "secrets.svc", "llm.svc",
                                                             "agent.app", "tls/roots.der",
                                                             "Assets/cubit-wallpapers/2",
-                                                            "Assets/cubit-icons/7/applications.qoi",
+                                                            "Assets/cubit-icons/8/applications.qoi",
                                                             "Assets/cubit-lexicon/1/english.lexicon",
                                                             "Assets/cubit-lexicon/1/LEXICON-NOTICE",
                                                             "Assets/cubit-bible/1"})

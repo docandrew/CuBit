@@ -7,6 +7,7 @@
 pragma Ada_2022;
 with System.Storage_Elements;
 with Bootstrap_ABI;
+with CuBit.Futex_Locks;
 with CuBit.Handles.IPC;
 with CuBit.Handles.Kernel;
 with CuBit.Handles.Memory_Objects;
@@ -341,7 +342,7 @@ package body CuBit.Handles.Control is
         and then Msg.words (0) = 0;
    end Kill;
 
-   Cached_Self_Word : Unsigned_64 := Capability_ABI.No_Handle;
+   Cached_Self_Word : Unsigned_64 := Capability_ABI.No_Handle with Atomic;
 
    procedure Use_Self_Process (Authority : Process) is
    begin
@@ -476,53 +477,29 @@ package body CuBit.Handles.Control is
    function Bind_Reports_Notification (Waker_Word : Unsigned_64) return Boolean is
      (Bind_Process_Notification (Process_Event_ABI.Bind_Reports_Notification_Label, Waker_Word));
 
+   Notice_Lock          : CuBit.Futex_Locks.Mutex;
    Notice_Service       : Endpoint := No_Endpoint;
    Notice_Waitable      : CuBit.Handles.Notifications.Waitable :=
      CuBit.Handles.Notifications.No_Waitable;
    Notice_Wake_Bound    : Boolean := False;
+   Notice_Binding       : Boolean := False;
    Notice_Drain_Pending : Boolean := False;
    Notice_Deferred      : Boolean := False;
 
-   procedure Bind_Launch_Notices (Service : Endpoint; With_Wake : Boolean := False) is
-      package N renames CuBit.Handles.Notifications;
-      package LH renames CuBit.Launch_Handles;
-      use type N.ABI.Outcome;
+   procedure Lock_Notice_State;
+   procedure Lock_Notice_State is
    begin
-      if not Valid (Service) then
-         return;
-      end if;
-      Notice_Service := Service;
-      Notice_Drain_Pending := True;
-      if With_Wake and then not Notice_Wake_Bound then
-         declare
-            Self_P : constant Process := K.To_Process (Self_Process_Word);
-            Waker  : N.Waker := N.No_Waker;
-            Msg    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-            Res    : CuBit.Handles.IPC.Call_Result;
-            OK     : Boolean;
-         begin
-            if Valid (Self_P)
-              and then N.Create (Self_P, Notice_Waitable) = N.ABI.Ok
-              and then N.Bind_Leaf_To_Thread (Notice_Waitable, N.Notice_Root_Badge) = N.ABI.Ok
-              and then N.Mint_Waker (Notice_Waitable, 1, Grant => False, Result => Waker) = N.ABI.Ok
-            then
-               Msg.tag := (label => LH.Bind_Notice_Wake_Op, length => 0, protocol => 0,
-                           ipc => CuBit.Messages.No_IPC_Flags, reserved => 0);
-               Res := CuBit.Handles.IPC.Call_With
-                 (Service, Msg, CuBit.Messages.Deadline_After (2_000),
-                  [CuBit.Handles.IPC.Moved (Waker)], 0);
-               if Res.Tag.label = CuBit.Kernel_ABI.Reply_OK then
-                  Notice_Wake_Bound := True;
-               else
-                  OK := N.Close (Waker);
-                  pragma Unreferenced (OK);
-               end if;
-            end if;
-         end;
-      end if;
-   end Bind_Launch_Notices;
+      CuBit.Futex_Locks.Lock (Notice_Lock);
+   end Lock_Notice_State;
 
-   function Has_Launch_Notices return Boolean is
+   procedure Unlock_Notice_State;
+   procedure Unlock_Notice_State is
+   begin
+      CuBit.Futex_Locks.Unlock (Notice_Lock);
+   end Unlock_Notice_State;
+
+   procedure Resolve_Notice_Service_Locked;
+   procedure Resolve_Notice_Service_Locked is
    begin
       if not Valid (Notice_Service) then
          declare
@@ -537,19 +514,120 @@ package body CuBit.Handles.Control is
             end if;
          end;
       end if;
-      return Valid (Notice_Service);
+   end Resolve_Notice_Service_Locked;
+
+   procedure Bind_Launch_Notices (Service : Endpoint; With_Wake : Boolean := False) is
+      package N renames CuBit.Handles.Notifications;
+      package LH renames CuBit.Launch_Handles;
+      use type N.ABI.Outcome;
+      Should_Bind    : Boolean := False;
+      Local_Waitable : N.Waitable := N.No_Waitable;
+   begin
+      if not Valid (Service) then
+         return;
+      end if;
+      Lock_Notice_State;
+      Notice_Service := Service;
+      Notice_Drain_Pending := True;
+      if With_Wake and then not Notice_Wake_Bound and then not Notice_Binding then
+         Notice_Binding := True;
+         Should_Bind := True;
+         Local_Waitable := Notice_Waitable;
+      end if;
+      Unlock_Notice_State;
+
+      if Should_Bind then
+         declare
+            Self_P       : constant Process := K.To_Process (Self_Process_Word);
+            Waker        : N.Waker := N.No_Waker;
+            Msg          : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+            Res          : CuBit.Handles.IPC.Call_Result;
+            Bound_OK     : Boolean := False;
+            Created_Here : Boolean := False;
+            OK           : Boolean;
+            pragma Unreferenced (OK);
+         begin
+            if Valid (Self_P) then
+               if not N.Valid (Local_Waitable) then
+                  if N.Create (Self_P, Local_Waitable) = N.ABI.Ok then
+                     Created_Here := True;
+                  end if;
+               end if;
+               if N.Valid (Local_Waitable)
+                 and then N.Bind_Leaf_To_Thread (Local_Waitable, N.Notice_Root_Badge) = N.ABI.Ok
+                 and then N.Mint_Waker (Local_Waitable, 1, Grant => False, Result => Waker) = N.ABI.Ok
+               then
+                  Msg.tag := (label => LH.Bind_Notice_Wake_Op, length => 0, protocol => 0,
+                              ipc => CuBit.Messages.No_IPC_Flags, reserved => 0);
+                  Res := CuBit.Handles.IPC.Call_With
+                    (Service, Msg, CuBit.Messages.Deadline_After (2_000),
+                     [CuBit.Handles.IPC.Moved (Waker)], 0);
+                  if Res.Tag.label = CuBit.Kernel_ABI.Reply_OK then
+                     Bound_OK := True;
+                  elsif not Res.Sent_Taken then
+                     OK := N.Close (Waker);
+                  end if;
+               elsif N.Valid (Waker) then
+                  OK := N.Close (Waker);
+               end if;
+            end if;
+
+            Lock_Notice_State;
+            if Bound_OK then
+               Notice_Waitable := Local_Waitable;
+               Notice_Wake_Bound := True;
+            elsif Created_Here and then N.Valid (Local_Waitable) then
+               OK := N.Close (Local_Waitable);
+            end if;
+            Notice_Binding := False;
+            Unlock_Notice_State;
+         end;
+      end if;
+   end Bind_Launch_Notices;
+
+   function Has_Launch_Notices return Boolean is
+      Result : Boolean;
+   begin
+      Lock_Notice_State;
+      Resolve_Notice_Service_Locked;
+      Result := Valid (Notice_Service);
+      Unlock_Notice_State;
+      return Result;
    end Has_Launch_Notices;
 
-   function Launch_Notice_Wake_Bound return Boolean is (Notice_Wake_Bound);
+   function Launch_Notice_Wake_Bound return Boolean is
+      Result : Boolean;
+   begin
+      Lock_Notice_State;
+      Result := Notice_Wake_Bound;
+      Unlock_Notice_State;
+      return Result;
+   end Launch_Notice_Wake_Bound;
 
-   function Launch_Notice_Drain_Pending return Boolean is (Notice_Drain_Pending);
+   function Launch_Notice_Drain_Pending return Boolean is
+      Result : Boolean;
+   begin
+      Lock_Notice_State;
+      Result := Notice_Drain_Pending;
+      Unlock_Notice_State;
+      return Result;
+   end Launch_Notice_Drain_Pending;
 
    procedure Defer_Launch_Notices (Defer : Boolean) is
    begin
+      Lock_Notice_State;
       Notice_Deferred := Defer;
+      Unlock_Notice_State;
    end Defer_Launch_Notices;
 
-   function Launch_Notices_Deferred return Boolean is (Notice_Deferred);
+   function Launch_Notices_Deferred return Boolean is
+      Result : Boolean;
+   begin
+      Lock_Notice_State;
+      Result := Notice_Deferred;
+      Unlock_Notice_State;
+      return Result;
+   end Launch_Notices_Deferred;
 
    procedure Take_Exit_Notice
      (Label           : out Unsigned_32;
@@ -561,26 +639,38 @@ package body CuBit.Handles.Control is
    is
       package N renames CuBit.Handles.Notifications;
       package LH renames CuBit.Launch_Handles;
-      Msg    : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
-      Reply  : CuBit.Messages.MessageTag;
-      Bits   : Unsigned_64;
+      Msg                : CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Reply              : CuBit.Messages.MessageTag;
+      Bits               : Unsigned_64;
+      Service_Copy       : Endpoint;
+      Waitable_Copy      : N.Waitable;
+      Wake_Bound_Copy    : Boolean;
+      Drain_Pending_Copy : Boolean;
    begin
       Label := 0; Length := 0; Tag := 0; W0 := 0; W1 := 0; W2 := 0;
       Found := False;
-      if not Has_Launch_Notices then
+      Lock_Notice_State;
+      Resolve_Notice_Service_Locked;
+      Service_Copy       := Notice_Service;
+      Waitable_Copy      := Notice_Waitable;
+      Wake_Bound_Copy    := Notice_Wake_Bound;
+      Drain_Pending_Copy := Notice_Drain_Pending;
+      Unlock_Notice_State;
+
+      if not Valid (Service_Copy) then
          return;
       end if;
-      if Notice_Wake_Bound and then N.Valid (Notice_Waitable) then
+      if Wake_Bound_Copy and then N.Valid (Waitable_Copy) then
          if From_Wake_Badge then
             --  Drain the leaf notification so future signals re-ring, then fetch.
             declare
-               Drained : constant Unsigned_64 := N.Wait (Notice_Waitable, N.Now);
+               Drained : constant Unsigned_64 := N.Wait (Waitable_Copy, N.Now);
                pragma Unreferenced (Drained);
             begin
                null;
             end;
-         elsif not Notice_Drain_Pending then
-            Bits := N.Wait (Notice_Waitable, N.Now);
+         elsif not Drain_Pending_Copy then
+            Bits := N.Wait (Waitable_Copy, N.Now);
             if Bits = 0 then
                return;
             end if;
@@ -589,7 +679,8 @@ package body CuBit.Handles.Control is
       Msg.tag := (label => LH.Take_Exit_Notice_Op, length => 0, protocol => 0,
                   ipc => CuBit.Messages.No_IPC_Flags, reserved => 0);
       Reply := CuBit.Handles.IPC.Call
-        (Notice_Service, Msg, CuBit.Messages.Deadline_After (2_000));
+        (Service_Copy, Msg, CuBit.Messages.Deadline_After (2_000));
+      Lock_Notice_State;
       if Reply.label = CuBit.Kernel_ABI.Reply_OK and then Msg.words (0) = 1 then
          Label := LH.Exit_Notice_Label;
          Length := 3;
@@ -602,6 +693,7 @@ package body CuBit.Handles.Control is
       else
          Notice_Drain_Pending := False;
       end if;
+      Unlock_Notice_State;
    end Take_Exit_Notice;
 
    function Allocate_DMA_Call

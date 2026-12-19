@@ -181,16 +181,22 @@ package body CCL_Launcher is
       end if;
    end Describe_Into;
 
-   --  The launch table procmgr holds for this process (Valid False: none).
+   --  The launch table procmgr holds for this process (Table = null: none).
    procedure Read_Table
-     (Table : out LAuth.Table_Bytes; Length : out LAuth.Table_Length; Valid : out Boolean)
-   with Pre => Table'First = 1 and then Table'Length = LAuth.Maximum_Table_Bytes
+     (Table : out CuBit.Launching.Launch_Table_Access; Valid : out Boolean)
    is
+      use type CuBit.Launching.Launch_Table_Access;
       Answered : CuBit.Launching.Launch_Result;
    begin
-      CuBit.Launching.Launch_Table (Launcher, Table, Length, Answered);
-      Valid := Answered = CuBit.Launching.Launched and then Length > 0
-        and then LAuth.Valid (Table (1 .. Length));
+      CuBit.Launching.Launch_Table (Launcher, Table, Answered);
+      Valid := Answered = CuBit.Launching.Launched
+        and then Table /= null
+        and then Table'Length > 0
+        and then Table'Last < Positive'Last
+        and then LAuth.Valid (Table.all);
+      if not Valid and then Table /= null then
+         CuBit.Launching.Free_Launch_Table (Table);
+      end if;
    end Read_Table;
 
    function Ends_With (Text, Suffix : String) return Boolean is
@@ -205,8 +211,7 @@ package body CCL_Launcher is
    Listing : CCL_Places.Listing;
 
    procedure Programs (Items : out Program_Array; Count : out Program_Count; More : out Boolean) is
-      Table : LAuth.Table_Bytes (1 .. LAuth.Maximum_Table_Bytes);
-      Length : LAuth.Table_Length;
+      Table : CuBit.Launching.Launch_Table_Access := null;
       Valid : Boolean;
 
       --  Directories still to walk, breadth first, with their depth below
@@ -247,17 +252,17 @@ package body CCL_Launcher is
       Items := [others => (others => <>)];
       Count := 0;
       More := False;
-      Read_Table (Table, Length, Valid);
+      Read_Table (Table, Valid);
       if not Valid then
          return;
       end if;
-      for Index in 1 .. LAuth.Maximum_Names loop
+      for Index in 1 .. LAuth.Count (Table.all) loop
          declare
             First : Positive;
             Last : Natural;
             Found : Boolean;
          begin
-            LAuth.Name_At (Table (1 .. Length), Index, First, Last, Found);
+            LAuth.Name_At (Table.all, Index, First, Last, Found);
             exit when not Found;
             if Last - First + 1 in 1 .. MAXIMUM_NAME then
                declare
@@ -281,6 +286,7 @@ package body CCL_Launcher is
             end if;
          end;
       end loop;
+      CuBit.Launching.Free_Launch_Table (Table);
       while Walked < Queued loop
          Walked := Walked + 1;
          declare
@@ -338,8 +344,7 @@ package body CCL_Launcher is
    end Programs;
 
    procedure Check (Name : String; Item : out Program) is
-      Table : LAuth.Table_Bytes (1 .. LAuth.Maximum_Table_Bytes);
-      Length : LAuth.Table_Length;
+      Table : CuBit.Launching.Launch_Table_Access := null;
       Valid : Boolean;
       Named, Staged : Boolean := False;
    begin
@@ -349,10 +354,11 @@ package body CCL_Launcher is
          Set_Why (Item, "that is not a program name (1 to" & MAXIMUM_NAME'Image & " bytes)");
          return;
       end if;
-      Read_Table (Table, Length, Valid);
+      Read_Table (Table, Valid);
       if Valid then
-         Named := LAuth.Contains (Table (1 .. Length), Name);
-         Staged := not Named and then LAuth.Admits_Staged (Table (1 .. Length), Name);
+         Named := LAuth.Contains (Table.all, Name);
+         Staged := not Named and then LAuth.Admits_Staged (Table.all, Name);
+         CuBit.Launching.Free_Launch_Table (Table);
       end if;
       --  procmgr decides either way; only the sentence is this process's.
       Describe_Into (Name, Staged, Item);

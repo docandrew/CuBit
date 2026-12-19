@@ -2,6 +2,7 @@
 --  CuBit
 --  Copyright (C) 2026 Jon Andrew
 ------------------------------------------------------------------------------
+with Ada.Unchecked_Deallocation;
 with CuBit.Canonical_Readers;
 with CCL.Setting_Codecs.Launch_Entry;
 
@@ -35,12 +36,41 @@ package body Desktop_Launch is
    Settings_Color  : constant RGB := 16#3D7CC9#;
    Inspector_Color : constant RGB := 16#7B3FD6#;
 
-   procedure Append (Items : in out Menu; Item : Entry_Info) is
+   procedure Free_Entries is new Ada.Unchecked_Deallocation
+     (Entry_Array, Entry_Array_Access);
+
+   procedure Clear (Items : in out Menu) is
    begin
-      if Items.Count < Maximum_Entries then
-         Items.Count := Items.Count + 1;
-         Items.Entries (Items.Count) := Item;
+      Free_Entries (Items.Entries);
+      Items.Count := 0;
+   end Clear;
+
+   procedure Replace (Target : in out Menu; Source : in out Menu) is
+   begin
+      if Target.Entries /= Source.Entries then
+         Free_Entries (Target.Entries);
       end if;
+      Target.Entries := Source.Entries;
+      Target.Count := Source.Count;
+      Source.Entries := null;
+      Source.Count := 0;
+   end Replace;
+
+   procedure Append (Items : in out Menu; Item : Entry_Info) is
+      Next_Cap : Positive;
+      Grown    : Entry_Array_Access;
+   begin
+      if Items.Entries = null then
+         Items.Entries := new Entry_Array (1 .. 16);
+      elsif Items.Count >= Items.Entries'Last then
+         Next_Cap := Items.Entries'Length * 2;
+         Grown := new Entry_Array (1 .. Next_Cap);
+         Grown (1 .. Items.Count) := Items.Entries (1 .. Items.Count);
+         Free_Entries (Items.Entries);
+         Items.Entries := Grown;
+      end if;
+      Items.Count := Items.Count + 1;
+      Items.Entries (Items.Count) := Item;
    end Append;
 
    function Make

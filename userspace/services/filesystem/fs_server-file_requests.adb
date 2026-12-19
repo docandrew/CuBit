@@ -26,6 +26,9 @@ package body Fs_Server.File_Requests is
       grantOk   : Boolean := False;
       returned  : Boolean := False;
       pathBuffer : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+      canonBuf   : String (1 .. Natural (MAXIMUM_PATH_BYTES));
+      canonLen   : Natural := 0;
+      canonOk    : Boolean := False;
 
       handle     : Integer;
       handleId   : Unsigned_64;
@@ -74,9 +77,18 @@ package body Fs_Server.File_Requests is
          return;
       end if;
 
+      --  CTX-003.1: Canonicalize @home/... against sender's active Trust Domain
+      --  home root BEFORE traversal, ACL, Domain Ceiling, and Select_Path checks.
+      Canonicalize_Path
+        (sender, pathBuffer (1 .. Natural (pathLen)), canonBuf, canonLen, canonOk);
+      if not canonOk or else canonLen = 0 then
+         sendReply (sender, REPLY_ACCESS_DENIED, Unsigned_64'Last);
+         return;
+      end if;
+
       --  Read the path and select an authorized volume binding.
       declare
-         pathStr : String renames pathBuffer (1 .. Natural (pathLen));
+         pathStr : String renames canonBuf (1 .. canonLen);
 
       begin
          if Fs_Path_Checks.Has_Traversal (pathStr) then
@@ -258,11 +270,11 @@ package body Fs_Server.File_Requests is
          then
             declare
                pathStr : String renames
-                 pathBuffer (1 .. Natural (pathLen));
+                 canonBuf (1 .. canonLen);
 
                --  Select_Path already removed the complete volume name.
                relPath   : String renames
-                 pathStr (relStart .. Natural (pathLen));
+                 pathStr (relStart .. canonLen);
                fileStart : constant Natural := relPath'First;
                dirEnd    : Natural := 0;
                nameFirst : Natural;
@@ -440,7 +452,7 @@ package body Fs_Server.File_Requests is
          --  Watches see what it writes (Modified at close, flush, park or
          --  the commit), a truncation included.
          if Requests_Write (openFlags) then
-            keepNoticePath (handle, pathBuffer (relStart .. Natural (pathLen)),
+            keepNoticePath (handle, canonBuf (relStart .. canonLen),
                             pending => (openFlags and OPEN_TRUNCATE) /= 0);
          end if;
       end if;

@@ -1,0 +1,6 @@
+# Archive Manager (archives.app, APP-010.8).
+(Component name => "archives" kind => Kind.Application
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/lib/archive" "userspace/lib/compress"]
+    libraries => ["ui-toolkit"]
+    language => Ada_Language.Ada_2022)))
