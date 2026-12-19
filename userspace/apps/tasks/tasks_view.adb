@@ -811,19 +811,17 @@ package body Tasks_View is
                Zone_Sys   : constant Boolean := M.Zone_Is_System (V.Model, P.Zone_Slot);
                Zone_Froz  : constant Boolean := M.Zone_Is_Frozen (V.Model, P.Zone_Slot);
                State_Txt  : constant String := M.State_Label (P.State);
-               State_Sty  : constant Widgets.Badge_Style :=
-                 (if P.State = M.State_Running then Widgets.Badge_Good
-                  elsif P.State = M.State_Suspended then Widgets.Badge_Danger
-                  else Widgets.Badge_Neutral);
-               Zone_Sty   : constant Widgets.Badge_Style :=
-                 (if Zone_Froz then Widgets.Badge_Danger
-                  elsif Zone_Sys then Widgets.Badge_Neutral
-                  else Widgets.Badge_Good);
+               State_Bad  : constant Boolean := P.State = M.State_Suspended;
+               Zone_Bad   : constant Boolean := Zone_Froz;
                Header_Box : Stacks.Box;
                Header_H   : Stacks.HStack;
                Badge_Box  : Stacks.Box;
-               Z_BW       : constant Natural := Widgets.Badge_Width (Zone_Name);
-               S_BW       : constant Natural := Widgets.Badge_Width (State_Txt);
+               Z_BW       : constant Natural :=
+                 (if Zone_Bad then Widgets.Badge_Width (Zone_Name)
+                  else Widgets.Metadata_Width (Zone_Name, with_dot => not Zone_Sys));
+               S_BW       : constant Natural :=
+                 (if State_Bad then Widgets.Badge_Width (State_Txt)
+                  else Widgets.Metadata_Width (State_Txt, with_dot => True));
                Btn_Row    : UI.Rect;
                Btn_H      : Stacks.HStack;
                B_Box      : Stacks.Box;
@@ -833,15 +831,28 @@ package body Tasks_View is
                Freeze_W   : constant Natural := Widgets.Button_Width (Freeze_Lbl, CHORD_FREEZE);
                Btn_Res    : UI.Widget_Result;
             begin
-               --  Process title + Zone & State badges.
+               --  Process title + clean Zone & State indicators.
                Stacks.Take_Top (Insp_V, Stacks.Layout_Coord (Metrics.Default_Badge_Height + 4), Header_Box);
                Header_H := Stacks.Make_HStack (Header_Box, Gap => Metrics.Space_S);
 
                Stacks.Take_Right (Header_H, Stacks.Layout_Coord (S_BW), Badge_Box);
-               Widgets.Badge (C, Stacks.To_Rect (Badge_Box), Colors, State_Txt, State_Sty);
+               if State_Bad then
+                  Widgets.Badge (C, Stacks.To_Rect (Badge_Box), Colors, State_Txt, Widgets.Badge_Danger);
+               else
+                  Widgets.Metadata_Item
+                    (C, Stacks.To_Rect (Badge_Box), Colors, State_Txt,
+                     dot_color => (if P.State = M.State_Running then Colors.good else Colors.muted),
+                     with_dot => True, muted => P.State /= M.State_Running);
+               end if;
 
                Stacks.Take_Right (Header_H, Stacks.Layout_Coord (Z_BW), Badge_Box);
-               Widgets.Badge (C, Stacks.To_Rect (Badge_Box), Colors, Zone_Name, Zone_Sty);
+               if Zone_Bad then
+                  Widgets.Badge (C, Stacks.To_Rect (Badge_Box), Colors, Zone_Name, Widgets.Badge_Danger);
+               else
+                  Widgets.Metadata_Item
+                    (C, Stacks.To_Rect (Badge_Box), Colors, Zone_Name,
+                     dot_color => Colors.good, with_dot => not Zone_Sys, muted => Zone_Sys);
+               end if;
 
                Badge_Box := Stacks.Remaining_H (Header_H);
                Widgets.Label (C, Stacks.To_Rect (Badge_Box), Colors, M.Process_Name (P));
@@ -896,16 +907,22 @@ package body Tasks_View is
                      Comp_H    : Stacks.HStack;
                      Mode_Box  : Stacks.Box;
                      Mode_Lbl  : constant String := M.Component_Mode_Label (P);
-                     Mode_Sty  : constant Widgets.Badge_Style :=
-                       (if P.Comp_State_Code = 3 then Widgets.Badge_Good
-                        elsif P.Comp_State_Code = 4 then Widgets.Badge_Danger
-                        else Widgets.Badge_Neutral);
-                     Mode_W    : constant Natural := Widgets.Badge_Width (Mode_Lbl);
+                     Mode_Bad  : constant Boolean := P.Comp_State_Code = 4;
+                     Mode_W    : constant Natural :=
+                       (if Mode_Bad then Widgets.Badge_Width (Mode_Lbl)
+                        else Widgets.Metadata_Width (Mode_Lbl, with_dot => True));
                   begin
                      Stacks.Take_Top (Insp_V, Stacks.Layout_Coord (Metrics.Default_Badge_Height + 2), Comp_Hdr);
                      Comp_H := Stacks.Make_HStack (Comp_Hdr, Gap => Metrics.Space_S);
                      Stacks.Take_Right (Comp_H, Stacks.Layout_Coord (Mode_W), Mode_Box);
-                     Widgets.Badge (C, Stacks.To_Rect (Mode_Box), Colors, Mode_Lbl, Mode_Sty);
+                     if Mode_Bad then
+                        Widgets.Badge (C, Stacks.To_Rect (Mode_Box), Colors, Mode_Lbl, Widgets.Badge_Danger);
+                     else
+                        Widgets.Metadata_Item
+                          (C, Stacks.To_Rect (Mode_Box), Colors, Mode_Lbl,
+                           dot_color => (if P.Comp_State_Code = 3 then Colors.good else Colors.muted),
+                           with_dot => True, muted => P.Comp_State_Code /= 3);
+                     end if;
                      Mode_Box := Stacks.Remaining_H (Comp_H);
                      Widgets.Label (C, Stacks.To_Rect (Mode_Box), Colors, "On-Demand Component", muted => True);
                   end;

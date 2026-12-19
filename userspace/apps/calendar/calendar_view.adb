@@ -721,7 +721,6 @@ package body Calendar_View is
            (if V.Model.City_Len > 0
             then V.Model.City_Name (1 .. V.Model.City_Len)
             else "Local Calendar");
-         Sync_W   : constant Natural := Widgets.Badge_Width (Sync_S);
          Mode_Idx : Natural := M.View_Mode'Pos (V.Model.Mode);
          Mode_Chg : Boolean := False;
       begin
@@ -769,15 +768,15 @@ package body Calendar_View is
               (C, ER.x + 6, ER.y + (if ER.h > 16 then (ER.h - 16) / 2 else 0), CuBit.UI.Icons.Add);
          end;
 
-         Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Sync_W), Slot);
+         Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Widgets.Metadata_Width (Sync_S, with_dot => True) + 4), Slot);
          declare
-            BR : constant UI.Rect := Stacks.To_Rect (Slot);
-            BY : constant Natural := BR.y + (if BR.h > 22 then (BR.h - 22) / 2 else 0);
+            BR     : constant UI.Rect := Stacks.To_Rect (Slot);
+            Synced : constant Boolean := V.Model.Weather_Synced or else V.Model.Notes_Synced;
          begin
-            Widgets.Badge
-              (C, (BR.x, BY, BR.w, 22), Colors, Sync_S,
-               (if V.Model.Weather_Synced or else V.Model.Notes_Synced
-                then Widgets.Badge_Good else Widgets.Badge_Neutral));
+            Widgets.Metadata_Item
+              (C, BR, Colors, Sync_S,
+               dot_color => (if Synced then Colors.good else Colors.muted),
+               with_dot => True, muted => not Synced);
          end;
 
          Stacks.Take_Right (TB_H, Stacks.Layout_Coord (Seg_W), Slot);
@@ -987,7 +986,7 @@ package body Calendar_View is
                     "Precip " & Int_Img (W.Precip_Pct) & "%  |  "
                     & M.Format_Wind_Short (W.Wind_Kph10, W.Wind_Deg, V.Model.Use_Metric);
                   Av_Tag : constant String := V.Model.ICAO & " " & V.Model.Flight_Cat (1 .. V.Model.Flight_Cat_Len);
-                  BW : constant Natural := Widgets.Badge_Width (Av_Tag);
+                  BW : constant Natural := Widgets.Metadata_Width (Av_Tag, with_dot => True);
                begin
                   Calendar_Icons.Draw_Card_Icon (C, V.Icons, W_In.x + 4, W_In.y + 4, W.Icon);
                   UI.Draw_Emphasis_Text_Transparent
@@ -996,11 +995,13 @@ package body Calendar_View is
                     (C, TX, W_In.y + 21, UI.Fit_UI_Text (L1, AW), Colors.muted);
                   UI.Draw_UI_Text_Transparent
                     (C, TX, W_In.y + 39, UI.Fit_UI_Text (L2, AW), Colors.muted);
-                  Widgets.Badge (C, (TX, W_In.y + 60, BW, 20), Colors, Av_Tag, Widgets.Badge_Good);
+                  Widgets.Metadata_Item
+                    (C, (TX, W_In.y + 60, BW, 20), Colors, Av_Tag,
+                     dot_color => Colors.good, with_dot => True, muted => False);
                   if AW > BW + 18 then
-                     UI.Draw_UI_Text_Transparent
-                       (C, TX + BW + 8, W_In.y + 63,
-                        UI.Fit_UI_Text ("Region & Time", AW - BW - 8), Colors.muted);
+                     Widgets.Metadata_Item
+                       (C, (TX + BW + 10, W_In.y + 60, AW - BW - 10, 20), Colors,
+                        "Region & Time", muted => True);
                   end if;
                end;
             else

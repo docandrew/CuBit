@@ -1030,15 +1030,11 @@ package body Settings_View is
                declare
                   R        : M.Interface_Offer_Row renames V.Model.If_Rows (V.Model.If_Selected);
                   Def_Lbl  : constant String := (if R.Is_Default then "Default Provider" else "Alternate");
-                  Def_Sty  : constant W.Badge_Style :=
-                    (if R.Is_Default then W.Badge_Good else W.Badge_Neutral);
                   Act_Lbl  : constant String := (if R.Is_Active then "Active" else "Dormant");
-                  Act_Sty  : constant W.Badge_Style :=
-                    (if R.Is_Active then W.Badge_Good else W.Badge_Neutral);
-                  Def_BW   : constant Natural := W.Badge_Width (Def_Lbl);
-                  Act_BW   : constant Natural := W.Badge_Width (Act_Lbl);
+                  Def_BW   : constant Natural := W.Metadata_Width (Def_Lbl);
+                  Act_BW   : constant Natural := W.Metadata_Width (Act_Lbl, with_dot => True);
                   Act_BX   : constant Natural := Inner.x + Inner.w - Act_BW;
-                  Def_BX   : constant Natural := (if Act_BX > Def_BW + 6 then Act_BX - Def_BW - 6 else Inner.x);
+                  Def_BX   : constant Natural := (if Act_BX > Def_BW + 10 then Act_BX - Def_BW - 10 else Inner.x);
                   Title_W  : constant Natural := (if Def_BX > Inner.x + 8 then Def_BX - Inner.x - 8 else Inner.w);
                   Btn_Lbl  : constant String :=
                     (if R.Is_Default then "Current Default Provider" else "Set as Default Provider");
@@ -1046,8 +1042,11 @@ package body Settings_View is
                begin
                   W.Label (C, (Inner.x, Inner.y + 2, Title_W, 20), Colors,
                            M.Line_Text (R.Program) & "  (" & M.Line_Text (R.Identity) & ")");
-                  W.Badge (C, (Def_BX, Inner.y, Def_BW, 20), Colors, Def_Lbl, Def_Sty);
-                  W.Badge (C, (Act_BX, Inner.y, Act_BW, 20), Colors, Act_Lbl, Act_Sty);
+                  W.Metadata_Item (C, (Def_BX, Inner.y + 2, Def_BW, 20), Colors, Def_Lbl,
+                                   muted => not R.Is_Default);
+                  W.Metadata_Item (C, (Act_BX, Inner.y + 2, Act_BW, 20), Colors, Act_Lbl,
+                                   dot_color => (if R.Is_Active then Colors.good else Colors.muted),
+                                   with_dot => True, muted => not R.Is_Active);
 
                   W.Key_Value (C, (Inner.x, Inner.y + 26, Inner.w, 20), Colors,
                                "Contract:", M.Line_Text (R.Contract));

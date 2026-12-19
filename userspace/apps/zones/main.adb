@@ -2013,8 +2013,14 @@ procedure Main is
 
          if Current_View = Floorplan_View then
             Push_Vec (CTL_ZOOM_OUT, Vec_Zoom_Out, "Zoom Out", +Keys.Minus);
-            CuBit.UI.Widgets.Badge (C, (TX, TY + 2, 44, 22), Colors, M.Format_Natural (Natural (Graph_View.Zoom)) & "%",
-                                    style => CuBit.UI.Widgets.Badge_Neutral);
+            declare
+               Zoom_S : constant String := M.Format_Natural (Natural (Graph_View.Zoom)) & "%";
+               ZW     : constant Natural := CuBit.UI.UI_Text_Width (Zoom_S);
+               ZX     : constant Natural := TX + (if 44 > ZW then (44 - ZW) / 2 else 0);
+            begin
+               CuBit.UI.Widgets.Label (C, (ZX, TY, (if TX + 44 > ZX then TX + 44 - ZX else 0), Btn_H),
+                                       Colors, Zoom_S, muted => True);
+            end;
             TX := TX + 44 + Gap;
             Push_Vec (CTL_ZOOM_IN, Vec_Zoom_In, "Zoom In", +Keys.Equals);
             TX := TX + 2;
@@ -2386,13 +2392,18 @@ procedure Main is
                Mem_Pct : constant Natural :=
                  Natural'Min (100, (if Z.Memory_KiB = 0 then 0 else Natural'Max (8, Natural (((Z.Memory_KiB / 1_024) * 100) / 512))));
             begin
-               CuBit.UI.Widgets.Badge
-                 (C, (Right_In.x, Y, Right_In.w, Metrics.Default_Badge_Height), Colors,
-                  (if Frozen then "Paused" elsif Is_Sys then "System Core"
-                   elsif M.Is_Shielded (Z) then "Active - Extra Isolation" else "Active"),
-                  style => (if Frozen then CuBit.UI.Widgets.Badge_Danger
-                            elsif M.Is_Shielded (Z) or else not Is_Sys then CuBit.UI.Widgets.Badge_Good
-                            else CuBit.UI.Widgets.Badge_Neutral));
+               if Frozen then
+                  CuBit.UI.Widgets.Badge
+                    (C, (Right_In.x, Y, Right_In.w, Metrics.Default_Badge_Height), Colors,
+                     "Paused", style => CuBit.UI.Widgets.Badge_Danger);
+               else
+                  CuBit.UI.Widgets.Metadata_Item
+                    (C, (Right_In.x, Y, Right_In.w, Metrics.Default_Badge_Height), Colors,
+                     (if Is_Sys then "System Core"
+                      elsif M.Is_Shielded (Z) then "Active - Extra Isolation" else "Active"),
+                     dot_color => (if Is_Sys then Colors.muted else Colors.good),
+                     with_dot => True, muted => Is_Sys);
+               end if;
                Y := Y + Metrics.Default_Badge_Height + 6;
                Draw_Info_Card ("Access",  M.Access_Summary (Z));
                Draw_Info_Card ("Network", M.Network_Summary (Z));

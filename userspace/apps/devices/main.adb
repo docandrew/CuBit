@@ -714,7 +714,7 @@ procedure main is
             BR.Add_Button (Layout, "Refresh", CONTROL_REFRESH,
                            Shortcut => CuBit.Keys."+" (CuBit.Keys.F5));
             B.Add_Label (Layout, "Hardware inventory", B.Muted_Text, Fill => True);
-            B.Add_Badge (Layout, "Inspect only", B.Badge_Neutral);
+            B.Add_Label (Layout, "Inspect only", B.Muted_Text);
          B.End_Box (Layout);
 
          B.Begin_Split (Layout, CONTROL_SPLITTER, Position => splitPosition,

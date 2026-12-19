@@ -1508,10 +1508,10 @@ procedure Main is
             CuBit.UI.Draw_Emphasis_Text_Transparent (C, MX, Y + (Badge_H - Text_H) / 2, "Zone Locks", Colors.text);
             if Policy_Len > 0 then
                declare
-                  PW : constant Natural := CuBit.UI.Widgets.Badge_Width (Policy_Text (1 .. Policy_Len));
+                  PW : constant Natural := CuBit.UI.Widgets.Metadata_Width (Policy_Text (1 .. Policy_Len));
                begin
-                  CuBit.UI.Widgets.Badge (C, (MX + MW - PW, Y, PW, Badge_H), Colors, Policy_Text (1 .. Policy_Len),
-                                          style => CuBit.UI.Widgets.Badge_Neutral);
+                  CuBit.UI.Widgets.Metadata_Item
+                    (C, (MX + MW - PW, Y, PW, Badge_H), Colors, Policy_Text (1 .. Policy_Len), muted => True);
                end;
             end if;
             Y := Y + Badge_H + 6;
@@ -1568,10 +1568,12 @@ procedure Main is
             CuBit.UI.Draw_Emphasis_Text_Transparent (C, MX, Y + (Badge_H - Text_H) / 2, "Saved Secrets", Colors.text);
             declare
                Cnt_Txt : constant String := (if Unlocked then M.Format_Natural (Entry_Count) & " saved" else "Locked");
-               CW      : constant Natural := CuBit.UI.Widgets.Badge_Width (Cnt_Txt);
+               CW      : constant Natural := CuBit.UI.Widgets.Metadata_Width (Cnt_Txt, with_dot => True);
             begin
-               CuBit.UI.Widgets.Badge (C, (MX + MW - CW, Y, CW, Badge_H), Colors, Cnt_Txt,
-                                       style => (if Unlocked then CuBit.UI.Widgets.Badge_Good else CuBit.UI.Widgets.Badge_Neutral));
+               CuBit.UI.Widgets.Metadata_Item
+                 (C, (MX + MW - CW, Y, CW, Badge_H), Colors, Cnt_Txt,
+                  dot_color => (if Unlocked then Colors.good else Colors.muted),
+                  with_dot => True, muted => not Unlocked);
             end;
             Y := Y + Badge_H + 6;
 

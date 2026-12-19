@@ -15,15 +15,12 @@ package body CuBit.UI.Labels is
    is
       fg : constant CuBit.UI.Color :=
          (if muted then colors.muted else colors.text);
-      y : Natural := bounds.y;
+      y : constant Natural := CuBit.UI.Center_Text_Y (bounds);
    begin
       if CuBit.UI.Is_Empty (bounds) then
          return;
       end if;
 
-      if bounds.h > CuBit.UI.UI_Text_Height then
-         y := bounds.y + (bounds.h - CuBit.UI.UI_Text_Height) / 2;
-      end if;
       CuBit.UI.Draw_UI_Text_Transparent
         (CuBit.UI.With_Clip (c, bounds), bounds.x, y,
          CuBit.UI.Fit_UI_Text (text, bounds.w), fg);
