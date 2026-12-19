@@ -174,6 +174,9 @@ package body CCL.Service_Roles with SPARK_Mode is
       elsif Name = "device-observer" then
          ID := 61;
          Tier := Admin_Control;
+      elsif Name = "models" then
+         ID := 62;
+         Tier := Standard_Role;
       else
          Found := False;
       end if;

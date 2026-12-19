@@ -1288,6 +1288,9 @@ bench-audio-ccl: isodir/boot/bench-audio-ccl.app
 $(eval $(call ccl_program,../userspace/apps/bench-audio-ccl,bench-audio-ccl.app,))
 usb-audio: isodir/boot/usb-audio.svc
 $(eval $(call ccl_program,../userspace/services/usb-audio,usb-audio.svc,))
+.PHONY : models
+models: isodir/boot/models.svc
+$(eval $(call ccl_program,../userspace/services/models,models.svc,))
 vst-audio: mixer usb-audio vst-osc vst-filter vst-fx vst-scope bench-audio-ccl
 
 .PHONY : bench-input
@@ -3466,6 +3469,7 @@ DISK_CONTENTS := isodir/boot/shell.app isodir/boot/doom.elf isodir/boot/sleep.ap
 	isodir/boot/logstore.svc isodir/boot/display.svc isodir/boot/desktop.svc \
 	isodir/boot/hwkey.svc \
 	isodir/boot/usb-audio.svc \
+	isodir/boot/models.svc \
 	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app \
 	build/tls-roots.der \
 	../init.ccl ../userspace/motd.txt $(DOOM_WAD) \
@@ -3493,6 +3497,7 @@ DESKTOP_OVERLAY := isodir/boot/desktop.svc isodir/boot/display.svc isodir/boot/m
 	isodir/boot/sameboy.app ../userspace/ports/sameboy/build/test.gb isodir/boot/agent.app \
 	isodir/boot/hwkey.svc isodir/boot/secrets.svc isodir/boot/ccl-remote.app \
 	isodir/boot/usb-audio.svc \
+	isodir/boot/models.svc \
 	isodir/boot/vst-osc.app isodir/boot/vst-filter.app isodir/boot/vst-fx.app isodir/boot/vst-scope.app
 DESKTOP_SAMPLE_ARGS = $(foreach sample,$(DESKTOP_CONFIG_SAMPLES),--file "work/$(notdir $(sample))=$(sample)") \
 	--file "Documents/synth-demo.ccl=../userspace/ccl/samples/synth-demo.ccl"
@@ -3571,7 +3576,7 @@ INITRD_SERVICES := filesystem ramdisk ata nvme netstack virtio-net virtio-gpu hd
 .PHONY : desktop-session-content
 desktop-session-content: $(INITRD_SERVICES) desktop metricsvc display logstore \
 	desktop-shell devices power-app zones-app secrets-app tasks-app clock-app notes-app weather-app calendar-app screenshot-app photos-app music-app audio-mixer-app archives-app storage-app docs-app video-app signal-app mail-app feeds-app settings-app files text cussh ssh-cli calculator osk config-inspector ccl-workbench ccl-console logs config-storage clock timesync tls doom sameboy \
-	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets ccl-remote usb-audio vst-osc vst-filter vst-fx vst-scope
+	lexicon dictionary bible neon-blast debugger teapots agent hwkey secrets ccl-remote usb-audio models vst-osc vst-filter vst-fx vst-scope
 
 # Create ext2 ATA disk image containing doom1.wad, doom.elf, init.ccl, shell.app
 # Requires: mke2fs, debugfs (from e2fsprogs)

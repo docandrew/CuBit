@@ -347,7 +347,7 @@ done
 
 if [ -z "$TIMEOUT_SECONDS" ]; then
     case "$TEST_NAME" in
-        desktop-display|desktop-session|desktop-session-no-invtsc|desktop-protocol|files|text|calculator|task-cards|ui-latency|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|clipboard|key-repeat|input-stream|launch-failure|startup-health|desktop-restart|desktop-reap|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down)
+        desktop-display|desktop-session|desktop-session-no-invtsc|desktop-protocol|files|text|calculator|task-cards|ui-latency|lexicon|models|dictionary|bible|debugger-gui|debugger-gui-rs|clipboard|key-repeat|input-stream|launch-failure|startup-health|desktop-restart|desktop-reap|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down)
             TIMEOUT_SECONDS=$DESKTOP_TIMEOUT_SECONDS ;;
         desktop-launch)
             # Five launches and three closes; the driver quits when done.
@@ -410,7 +410,7 @@ case "$TEST_NAME" in
         ;;
     grant-forward|grant-forward-intermediary-exit|grant-forward-owner-exit|grant-forward-desktop|config-tree|config-inspection|log-authority|log-fields|log-retention|console-route|late-introduction|metrics|rust-native|turso-native-std|turso-native|virtio-gpu-multi-output|display-discovery-multi-output|display-discovery-boot-only|desktop-dual-output)
         ;;
-    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|user-flows|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
+    boot-shell-nvme|boot-memory-8g|boot-memory-16g|boot-memory-32g|boot-large-module|async-ipc|bench-ipc|bench-audio|bench-audio-ccl|bench-storage|bench-input|bench-scheduler|ccl-vm|ccl-workbench|ccl-workbench-virtio-vga|ccl-workspace|ccl-console|lexicon|models|dictionary|bible|debugger-gui|debugger-gui-rs|logs|metricsview|ccl-remote|capability-security|network-authority|net-chain|c-udp|bench-net|bench-fs|bench-fs-ada|bench-cualloc|kern014-bench|threads|futex|wait|memory-objects|secondary-stacks|ada-runtime|exit-status|clock|avx|rust-std|libc|stdin-inlet|c-parameters|c-channels|image-share|ladybird-js|ladybird-ipc|ladybird-page|ladybird-sandbox|ladybird-test262|processes|control-events|binutils|gcc|gnat|ccl-build-native|servo|bench-spread|timesync|tls-probe|tls-service|ssh-pqc|httpd-bench|wget-https|storage-grants|audio-grants|desktop-display|desktop-protocol|display-grants|display-grants-virtio-vga|display-dual-output|input-stream|devices|managed-ui|files|text|calculator|task-cards|neon-blast|ui-latency|clipboard|key-repeat|desktop-doom|desktop-virtio-vga|desktop-vm|display-latency|metrics-latency|virtio-gpu|virtio-vga-primary|bench-latency|boot-timeline|devmem-denials|process-kill|oom-reclaim|scanout-repair|launch-failure|fs-coherence-*|bench-fairness-*|startup-health|generic-launch|ufs|ufs-write|net-link|net-multi|firmware-snapshot|acpi-hardware|acpi-pci-config|acpi-firmware-data|platform-pool|gpio-launch|acpi-one-service|acpi-sci|acpi-shutdown|multi-instance|fat32-volume|usb-disk|usb-eject|program-parameters|supervision|shutdown|shutdown-console|shutdown-text|shutdown-desktop|shutdown-desktop-cancel|startup-wait|large-manifest|usb-hotplug|usb-slots|wifi-crypto|trap-flag|nmi|direction-flag|alignment-flag|kernel-map-probe|mov-ss-debug|llm-mock|agent-mock|agent-app|llm-live|ccl-remote-session|cpu-times|desktop-restart|desktop-reap|font-masks|remote-screenshot|ccl-remote-mtls|device-build|service-switch|service-switch-reboot|acpi-live-replace|desktop-live-replace|console-run-staged|bench-build|nvme-timeout|nvme-stuck|mailbox-self|mailbox-mutual|debug-engine|debug-engine-rs|cpu-refusal|tlb-tags|spawn-rules|domain-membrane|domain-ceilings|domain-slice4|debug-observe|launch-gate|debug-kernel|debug-gate-disabled|debug-gate-production|debug-gate-development|virt-report|virt-report-none|vm-hello|vm-linux|vm-desktop|desktop-session|desktop-session-no-invtsc|desktop-launch|user-flows|power-sources|graphics-report-nodriver|graphics-report-failing|graphics-report-desktop-down|clock-keeper|xhci-bringup|tsc-sync|tsc-skew|tsc-skew-noadjust|net-fetch|dns-console|screen-settle|display-timing|ladybird-browser|ladybird-menu|ladybird-https|mkdir-scopes|file-locks|grant-forwarding|last-words|wake-handoff)
         ;;
     *)
         echo "headless: unknown test: $TEST_NAME" >&2
@@ -862,6 +862,13 @@ with open(sys.argv[1], "wb") as f:
         # holds the 22 MB lexicon image.
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-lexicon.ccl"
         QEMU_MEMORY="${QEMU_MEMORY:-512M}"
+        ;;
+    models)
+        # Live models.svc (Role 61) exercised via self-describing CCL.IPC
+        # endpoints from ccl-console.app, including real external GGUF loading
+        # into a hardware-sealed read-only Memory Object and 4-core generation.
+        INIT_PROFILE="$ROOT_DIR/tests/headless/init-models.ccl"
+        QEMU_MEMORY="${QEMU_MEMORY:-1G}"
         ;;
     dictionary)
         INIT_PROFILE="$ROOT_DIR/tests/headless/init-dictionary.ccl"
@@ -2315,6 +2322,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
        [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
        [ "$TEST_NAME" = "lexicon" ] ||
+       [ "$TEST_NAME" = "models" ] ||
        [ "$TEST_NAME" = "dictionary" ] ||
        [ "$TEST_NAME" = "bible" ] ||
        [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ] ||
@@ -2512,7 +2520,7 @@ if [ -n "$INIT_PROFILE" ]; then
        [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
        [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
        [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
-       [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
+       [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
        [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "metricsview" ] || [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ]; then
         if [ "$TEST_NAME" = "ccl-vm" ]; then
             CCL_IMAGES="ccl-vm.app ccl-test-host.svc clock.svc"
@@ -2574,6 +2582,16 @@ if [ -n "$INIT_PROFILE" ]; then
             CCL_IMAGES="metricsview.app metrics.svc clock.svc desktop.svc display.svc logstore.svc"
         elif [ "$TEST_NAME" = "lexicon" ]; then
             CCL_IMAGES="ccl-console.app lexicon.svc clock.svc desktop.svc display.svc logstore.svc"
+        elif [ "$TEST_NAME" = "models" ]; then
+            CCL_IMAGES="ccl-console.app models.svc clock.svc desktop.svc display.svc logstore.svc"
+            MODELS_GGUF_SRC="${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}"
+            if [ -f "$MODELS_GGUF_SRC" ]; then
+                debugfs -w -R "mkdir models" "$TEMP_DISK" >/dev/null 2>&1 || true
+                debugfs -w -R "write $MODELS_GGUF_SRC models/smollm2-135m-q8_0.gguf" "$TEMP_DISK" >/dev/null 2>&1 || {
+                    echo "headless: failed to stage $MODELS_GGUF_SRC onto $TEMP_DISK" >&2
+                    exit 1
+                }
+            fi
         elif [ "$TEST_NAME" = "dictionary" ]; then
             CCL_IMAGES="dictionary.app lexicon.svc clock.svc desktop.svc display.svc logstore.svc"
         elif [ "$TEST_NAME" = "bible" ]; then
@@ -5548,7 +5566,7 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
    [ "$TEST_NAME" = "ccl-workspace" ] || [ "$TEST_NAME" = "ccl-console" ] ||
    [ "$TEST_NAME" = "llm-mock" ] || [ "$TEST_NAME" = "agent-mock" ] || [ "$TEST_NAME" = "agent-app" ] || [ "$TEST_NAME" = "llm-live" ] ||
        [ "$TEST_NAME" = "net-fetch" ] || [ "$TEST_NAME" = "dns-console" ] ||
-   [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
+   [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "models" ] || [ "$TEST_NAME" = "dictionary" ] || [ "$TEST_NAME" = "bible" ] ||
    [ "$TEST_NAME" = "debugger-gui" ] || [ "$TEST_NAME" = "debugger-gui-rs" ] ||
    [ "$TEST_NAME" = "logs" ] || [ "$TEST_NAME" = "scanout-repair" ] || [ "$TEST_NAME" = "metricsview" ] ||
    [ "$TEST_NAME" = "desktop-doom" ] || [ "$TEST_NAME" = "boot-timeline" ] ||
@@ -7373,6 +7391,49 @@ if [ "$TEST_NAME" = "desktop-display" ] || [ "$TEST_NAME" = "files" ] || [ "$TES
             # F10 quits through the view; the window closes cleanly.
             files_keys f10
             files_wait "files: closed"
+        elif [ "$TEST_NAME" = "models" ]; then
+            models_wait() {
+                local attempt
+                for ((attempt = 0; attempt < 300; attempt++)); do
+                    grep -aF "$1" "$SERIAL_LOG" >/dev/null 2>&1 && return 0
+                    sleep 0.1
+                done
+                echo "headless: did not see: $1" >&2
+                exit 1
+            }
+            models_wait "models: ready (role 61, verified GGUFs=3)"
+            models_wait "ccl-console: first frame presented"
+            sleep 0.5
+            for entry in \
+                '(models.status)' \
+                '(models.list)' \
+                '(models.classify-email "URGENT verify bank password|phish@evil.org|Click now to claim prize money")' \
+                '(models.classify-email "Re: Kernel review|alice@cubit.org|Please review the Ada SPARK proof patch")' \
+                '(models.bind "mail.spam_triage|ada.linear.spam-f32")' \
+                '(models.classify-email "URGENT verify bank password|phish@evil.org|Click now")' \
+                '(models.bind "mail.spam_triage|ada.transformer.spam-q4-shld")' \
+                '(models.classify-email "URGENT verify bank password|phish@evil.org|Click now")' \
+                '(models.policy-probe "shielded|remote-cloud")' \
+                '(models.policy-probe "agent-tool|open-text")'; do
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" "$entry" 0.03
+                sleep 0.6
+            done
+            models_wait "DENY_OPEN_TEXT_BLOCKED"
+            if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.load-gguf "smollm2-135m-q8_0.gguf")' 0.03
+                models_wait "loaded smollm2-135m-q8_0.gguf"
+                sleep 0.5
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate "What is a capability microkernel?")' 0.03
+                models_wait "models: gen["
+                sleep 0.5
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate "shielded|What is 2 plus 2?")' 0.03
+                models_wait "/zeroized=true]:"
+                sleep 0.5
+                python3 "$ROOT_DIR/tests/ccl-console/send-text.py" "$MONITOR_SOCKET" '(models.generate "cloud|Hello flagship")' 0.03
+                models_wait "DENY_LOCALITY_EXCEEDS_CEILING"
+            fi
+            sleep 0.5
+            printf 'quit\n' | nc -U -q 1 "$MONITOR_SOCKET" >/dev/null 2>&1
         elif [ "$TEST_NAME" = "lexicon" ] || [ "$TEST_NAME" = "dictionary" ]; then
             # The lexicon (docs/lexicon.md): its CCL commands in the console
             # (lexicon), or the Dictionary app by keyboard (dictionary).
@@ -12871,6 +12932,30 @@ ccl-console: REPL completed: Boolean: true
 ccl-console: REPL completed: List<LogItem>: [(LogItem.Logged (LogEntry
 ccl-console: REPL completed: Image: (Image 160 100
 ccl-console: REPL completed: Image: (Image 320 120
+"
+        fi
+        ;;
+    models)
+        required_markers="
+models: ready (role 61, verified GGUFs=3)
+ccl-console: first frame presented
+ccl-console: REPL completed: String: models.svc ready | gguf_verified=3 | mail.spam_triage=ada.transformer.spam-q8
+ccl-console: REPL completed: String: 1) ada.linear.spam-f32
+ccl-console: REPL completed: String: verdict=PROBABLY_SPAM confidence=100% provider=ada.transformer.spam-q8 domain_slot=1 zeroized=false
+ccl-console: REPL completed: String: verdict=PROBABLY_NOT_SPAM confidence=100% provider=ada.transformer.spam-q8 domain_slot=1 zeroized=false
+ccl-console: REPL completed: String: bound mail.spam_triage -> ada.linear.spam-f32
+ccl-console: REPL completed: String: verdict=PROBABLY_SPAM confidence=94% provider=ada.linear.spam-f32 domain_slot=1 zeroized=false
+ccl-console: REPL completed: String: bound mail.spam_triage -> ada.transformer.spam-q4-shld
+ccl-console: REPL completed: String: verdict=PROBABLY_SPAM confidence=81% provider=ada.transformer.spam-q4-shld domain_slot=1 zeroized=true
+ccl-console: REPL completed: String: probe=shielded|remote-cloud -> DENY_SHIELDED_REQUIRES_LOCAL
+ccl-console: REPL completed: String: probe=agent-tool|open-text -> DENY_OPEN_TEXT_BLOCKED
+"
+        if [ -f "${CUBIT_MODELS_GGUF:-/home/doc/cubit-build-tmp/models-cache/SmolLM2-135M-Instruct-Q8_0.gguf}" ]; then
+            required_markers="$required_markers
+ccl-console: REPL completed: String: loaded smollm2-135m-q8_0.gguf bytes=144811360 arch=llama layers=30 dim=576 vocab=49152 sha256=5a1395716f791374 ro=true threads=4
+ccl-console: REPL completed: String: gen[
+/zeroized=true]:
+ccl-console: REPL completed: String: denied cloud provider reason=DENY_LOCALITY_EXCEEDS_CEILING
 "
         fi
         ;;

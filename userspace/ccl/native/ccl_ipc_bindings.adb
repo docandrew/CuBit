@@ -353,6 +353,7 @@ package body CCL_IPC_Bindings is
       Probe_Endpoint (CCL_Native_Bindings.Log_Control, Catalog, Grants);
       Probe_Endpoint (CCL_Native_Bindings.Mixer, Catalog, Grants, Override_Name => "mixer");
       Probe_Endpoint (CCL_Native_Bindings.USB_Audio, Catalog, Grants, Override_Name => "usb-audio");
+      Probe_Endpoint (CCL_Native_Bindings.Models, Catalog, Grants, Override_Name => "models");
 
       --  Re-attach all spawned child processes from their cached DESCRIBE replies.
       for I in Start_Index loop

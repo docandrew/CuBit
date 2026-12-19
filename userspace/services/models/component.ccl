@@ -1,0 +1,10 @@
+# models.svc: CuBit typed model broker & pure-Ada neural inference service.
+# Runs SPARK-proved Models.Policy + Models.GGUF + Models.Broker + pure-Ada
+# classical & Transformer GGUF engines behind a self-describing CCL.IPC role.
+(Component name => "models" kind => (Kind.Service Launcher.Process_Manager)
+  source => (Source.Ada (Ada_Source
+    sources => ["userspace/ccl/src" "userspace/lib/heap" "userspace/lib/models"]
+    libraries => ["sparknacl" "sparktlscrypto"]
+    language => Ada_Language.Ada_2022
+    optimization => Optimization.Maximum
+    checks => Checks.Suppressed)))
