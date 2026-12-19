@@ -343,14 +343,29 @@ procedure Main is
    Last_Link_Health_Ms : Unsigned_64 := 0;
    Link_Recovery       : DDC.Link_Recovery_State;
 
+   Max_Secondary_Modes : constant := 16;
+   type Secondary_Mode_Entry is record
+      Width       : OD.Extent          := 1920;
+      Height      : OD.Extent          := 1080;
+      Refresh_mHz : OM.Millihertz'Base := 60_000;
+      PixClk_kHz  : OM.Kilohertz       := 148_500;
+      Verdict     : OM.Admission       := OM.Admitted;
+      Preferred   : Boolean            := False;
+   end record;
+   type Secondary_Mode_Array is array (1 .. Max_Secondary_Modes) of Secondary_Mode_Entry;
+
    type Secondary_Port_Info is record
       Connected  : Boolean           := False;
       EDID_Valid : Boolean           := False;
+      DPMS_Off   : Boolean           := False;
+      ID         : Cat.Identity;
       Width_MM   : OD.Millimetres    := 0;
       Height_MM  : OD.Millimetres    := 0;
       Best_W     : OD.Extent         := 1920;
       Best_H     : OD.Extent         := 1080;
       Connector  : OD.Connector_Kind := OD.HDMI;
+      Mode_Count : Natural range 0 .. Max_Secondary_Modes := 0;
+      Modes      : Secondary_Mode_Array := [others => <>];
    end record;
    Secondary_Ports     : array (DDC.HPD_Index) of Secondary_Port_Info := [others => <>];
    EDID_Valid          : Boolean := False;
@@ -1750,27 +1765,64 @@ procedure Main is
          Sz := Cat.Size_Of (Blk);
          Cat.Collect (Blk, Empty_Exts, Sec_List);
          Info.EDID_Valid := True;
+         Info.ID         := Cat.Identify (Blk);
          Info.Width_MM   := OD.Millimetres (Sz.Width_MM);
          Info.Height_MM  := OD.Millimetres (Sz.Height_MM);
          Info.Connector  := OD.HDMI;
-         for I in 1 .. Sec_List.Count loop
-            declare
-               T    : EDID.Timing renames Sec_List.Items (I).Timing;
-               Area : constant Unsigned_64 := Unsigned_64 (T.Width) * Unsigned_64 (T.Height);
-            begin
-               if Natural (T.Width) in OD.Extent and then Natural (T.Height) in OD.Extent then
+         declare
+            Limits : constant Cat.Sink_Limits := Cat.Limits (Blk, Empty_Exts);
+         begin
+            for I in 1 .. Sec_List.Count loop
+               declare
+                  T    : EDID.Timing renames Sec_List.Items (I).Timing;
+                  Area : constant Unsigned_64 := Unsigned_64 (T.Width) * Unsigned_64 (T.Height);
+                  Plan : constant MS.Mode_Plan := MS.Plan_Mode
+                    (T                => T,
+                     HDMI             => Limits,
+                     Live_Width       => 0,
+                     Live_Height      => 0,
+                     Live_Clock_10kHz => 0);
+               begin
+                  if Info.Mode_Count < Max_Secondary_Modes then
+                     Info.Mode_Count := Info.Mode_Count + 1;
+                     Info.Modes (Info.Mode_Count) :=
+                       (Width       => OD.Extent (T.Width),
+                        Height      => OD.Extent (T.Height),
+                        Refresh_mHz => Plan.Refresh_mHz,
+                        PixClk_kHz  => OM.Kilohertz (Plan.PixClk_kHz),
+                        Verdict     => To_OM_Admission (Plan.Verdict),
+                        Preferred   => Sec_List.Items (I).Preferred);
+                  end if;
                   if Sec_List.Items (I).Preferred or else Area > Best_Area then
                      Info.Best_W := OD.Extent (T.Width);
                      Info.Best_H := OD.Extent (T.Height);
                      Best_Area   := Area;
-                     exit when Sec_List.Items (I).Preferred;
                   end if;
-               end if;
-            end;
-         end loop;
+               end;
+            end loop;
+         end;
       end if;
       Secondary_Ports (Pin) := Info;
    end Probe_Secondary_Port;
+
+   function Find_Secondary_Pin
+     (Out_Id : DSP.Output_Number;
+      Pin    : out DDC.HPD_Index) return Boolean
+   is
+   begin
+      Pin := DDC.HPD_Index'First;
+      if Natural (Out_Id) >= 1 and then Natural (Out_Id) - 1 <= Natural (DDC.HPD_Index'Last) then
+         declare
+            Candidate : constant DDC.HPD_Index := DDC.HPD_Index (Natural (Out_Id) - 1);
+         begin
+            if Candidate /= Active_HPD and then Secondary_Ports (Candidate).Connected then
+               Pin := Candidate;
+               return True;
+            end if;
+         end;
+      end if;
+      return False;
+   end Find_Secondary_Pin;
 
    procedure Arm_HPD_Interrupts is
       Now : constant Unsigned_64 := Now_Ms;
@@ -9336,12 +9388,16 @@ procedure Main is
          end;
       elsif Label = OM.Code (OD.GPU_Backend, OM.List_Mode) then
          declare
-            Wire   : constant DP.Wire_Message :=
-              DSP.Without_Output (CuBit.Desktop_Messages.To_Wire (Request));
+            use type DSP.Output_Number;
+            Routed : constant DP.Wire_Message := CuBit.Desktop_Messages.To_Wire (Request);
+            Out_Id : constant DSP.Output_Number :=
+              (if DSP.Valid_Output (Routed) then DSP.Output_Of (Routed) else 0);
+            Wire   : constant DP.Wire_Message := DSP.Without_Output (Routed);
             Wanted : constant OM.Index_Decoding := OM.Decode_List_Request (OD.GPU_Backend, Wire);
+            Sec_Pin : DDC.HPD_Index := DDC.HPD_Index'First;
             Resp   : DP.Wire_Message;
          begin
-            if Wanted.Valid and then EDID_Valid
+            if Out_Id = 0 and then Wanted.Valid and then EDID_Valid
               and then Natural (Wanted.Value) <= Mode_List.Count
               and then Mode_List.Count <= Natural (OM.Mode_Count'Last)
             then
@@ -9357,10 +9413,31 @@ procedure Main is
                       Item  =>
                         (Size               => (OD.Extent (M.Width), OD.Extent (M.Height)),
                          Refresh_Millihertz => P.Refresh_mHz,
-                         Pixel_kHz          => P.PixClk_kHz,
+                         Pixel_kHz          => OM.Kilohertz (P.PixClk_kHz),
                          Verdict            => To_OM_Admission (P.Verdict),
                          Preferred          => Mode_List.Items (Idx).Preferred,
                          Current            => Idx = Live_Mode_Idx)));
+               end;
+            elsif Out_Id /= 0 and then Wanted.Valid
+              and then Find_Secondary_Pin (Out_Id, Sec_Pin)
+              and then Secondary_Ports (Sec_Pin).EDID_Valid
+              and then Natural (Wanted.Value) <= Secondary_Ports (Sec_Pin).Mode_Count
+            then
+               declare
+                  Idx : constant Positive := Natural (Wanted.Value);
+                  M   : Secondary_Mode_Entry renames Secondary_Ports (Sec_Pin).Modes (Idx);
+               begin
+                  Resp := OM.Encode_Listing
+                    (OD.GPU_Backend,
+                     (Index => Wanted.Value,
+                      Count => OM.Mode_Count (Secondary_Ports (Sec_Pin).Mode_Count),
+                      Item  =>
+                        (Size               => (M.Width, M.Height),
+                         Refresh_Millihertz => M.Refresh_mHz,
+                         Pixel_kHz          => M.PixClk_kHz,
+                         Verdict            => M.Verdict,
+                         Preferred          => M.Preferred,
+                         Current            => False)));
                end;
             else
                Resp := (Label => Label, Length => 1,
@@ -9372,12 +9449,21 @@ procedure Main is
          return;
       elsif Label = OM.Code (OD.GPU_Backend, OM.Identify) then
          declare
-            Wire : constant DP.Wire_Message :=
-              DSP.Without_Output (CuBit.Desktop_Messages.To_Wire (Request));
-            Resp : DP.Wire_Message;
+            use type DSP.Output_Number;
+            Routed  : constant DP.Wire_Message := CuBit.Desktop_Messages.To_Wire (Request);
+            Out_Id  : constant DSP.Output_Number :=
+              (if DSP.Valid_Output (Routed) then DSP.Output_Of (Routed) else 0);
+            Wire    : constant DP.Wire_Message := DSP.Without_Output (Routed);
+            Sec_Pin : DDC.HPD_Index := DDC.HPD_Index'First;
+            Resp    : DP.Wire_Message;
          begin
-            if EDID_Valid and then Wire = OM.Identify_Request (OD.GPU_Backend) then
+            if Out_Id = 0 and then EDID_Valid and then Wire = OM.Identify_Request (OD.GPU_Backend) then
                Resp := OM.Encode_Identity (OD.GPU_Backend, To_OM_Identity (Monitor_ID));
+            elsif Out_Id /= 0 and then Wire = OM.Identify_Request (OD.GPU_Backend)
+              and then Find_Secondary_Pin (Out_Id, Sec_Pin)
+              and then Secondary_Ports (Sec_Pin).EDID_Valid
+            then
+               Resp := OM.Encode_Identity (OD.GPU_Backend, To_OM_Identity (Secondary_Ports (Sec_Pin).ID));
             else
                Resp := (Label => Label, Length => 1,
                         Words => [DP.Status_Code'Enum_Rep (DP.Unsupported), 0, 0, 0],
@@ -9432,7 +9518,40 @@ procedure Main is
             Resp   : DP.Wire_Message;
          begin
             if Out_Id /= 0 then
-               Res.Status := DP.Unsupported;
+               declare
+                  Sec_Pin : DDC.HPD_Index := DDC.HPD_Index'First;
+               begin
+                  if Wanted.Valid and then Find_Secondary_Pin (Out_Id, Sec_Pin) then
+                     declare
+                        Conn : constant Boolean :=
+                          DDC.HPD_Connected
+                            (MMIO.Read_Reg (0, DDC.HPD_Int_Status_Reg (DMU_Base_2, Sec_Pin)));
+                     begin
+                        case Wanted.Value.Action is
+                           when OM.Power_Off =>
+                              Secondary_Ports (Sec_Pin).DPMS_Off := True;
+                              Bump_Catalog_And_Notify;
+                              Res.Status     := DP.Success;
+                              Res.Connection := (if Conn then OD.Connected_Not_Lit else OD.Disconnected);
+                           when OM.Power_On | OM.Power_Retrain =>
+                              Secondary_Ports (Sec_Pin).DPMS_Off := False;
+                              Probe_Secondary_Port (Sec_Pin, Conn);
+                              Bump_Catalog_And_Notify;
+                              Res.Status     := (if Conn then DP.Success else DP.Bad_State);
+                              Res.Connection := (if Conn then OD.Connected_Not_Lit else OD.Disconnected);
+                           when OM.Power_Mirror | OM.Power_Extend =>
+                              --  DCN 3.1.5 Pipe 1 hardware modeset awaiting dual-monitor
+                              --  bare-metal verification; report live state cleanly.
+                              Res.Status     := DP.Unsupported;
+                              Res.Connection := (if Conn then OD.Connected_Not_Lit else OD.Disconnected);
+                        end case;
+                        Res.Current :=
+                          (Secondary_Ports (Sec_Pin).Best_W, Secondary_Ports (Sec_Pin).Best_H);
+                     end;
+                  else
+                     Res.Status := DP.Unsupported;
+                  end if;
+               end;
             elsif not Pipe_Found then
                Res.Status := DP.Bad_State;
             elsif Wanted.Valid then

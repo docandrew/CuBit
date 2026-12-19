@@ -3468,20 +3468,64 @@ procedure main is
       then
          --  When Output 1 just detached (hotplug unplug or switch to Mirror),
          --  desktop.svc may still have an in-flight frame, cursor update, or
-         --  OP_DISPLAY_RELEASE while processing catalogChanged. Answering those
-         --  as benignly completed prevents false presentation quarantine;
+         --  OP_DISPLAY_RELEASE while processing catalogChanged. Answer pooled
+         --  frame submits with a valid dropped Pool_Wire.Completion so
+         --  desktop.svc satisfies CP.Drops (never quarantining mid-frame);
          --  OP_DISPLAY_GET_INFO continues returning DISPLAY_ERR_BAD_OBJECT.
-         if request.tag.reserved = 1 and then
-           (request.tag.label = OP_DISPLAY_RELEASE or else
-            request.tag.label = OP_SUBMIT_FRAME or else
-            request.tag.label = Pool_Wire.Submit_Frame or else
-            request.tag.label = PP.Submit_Plan_Frame or else
-            PP.Decode_Operation (request.tag.label).Valid)
-         then
-            replyMsg.tag := (label => request.tag.label, length => 1,
-                             protocol => 0, ipc => <>, reserved => 0);
-            replyMsg.words := [DISPLAY_OK, 0, 0, 0];
-            return;
+         if request.tag.reserved = 1 then
+            if request.tag.label = Pool_Wire.Submit_Frame or else
+              request.tag.label = PP.Submit_Plan_Frame
+            then
+               declare
+                  Plain : constant DSP.Wire_Message :=
+                    DSP.Without_Output (CuBit.Desktop_Messages.To_Wire (request));
+                  Pool_Decoded : Pool_Wire.Frame_Decoding := (Valid => False);
+                  Plan_Decoded : PP.Plan_Frame_Decoding;
+               begin
+                  if request.tag.label = PP.Submit_Plan_Frame then
+                     Plan_Decoded := PP.Decode_Plan_Frame (Plain);
+                     if Plan_Decoded.Valid then
+                        Pool_Decoded := (Valid => True, Value => Plan_Decoded.Value.Item);
+                     end if;
+                  else
+                     Pool_Decoded := Pool_Wire.Decode_Frame (Plain);
+                  end if;
+                  if Pool_Decoded.Valid then
+                     replyMsg := frameResponse
+                       ((Session      => Pool_Decoded.Value.Request.Session,
+                         Frame        => Pool_Decoded.Value.Request.Frame,
+                         Outcome      => DSP.Rejected,
+                         Buffer_State => DSP.Released,
+                         others       => <>),
+                        Pool_Decoded.Value.Buffer);
+                     return;
+                  end if;
+               end;
+            elsif request.tag.label = OP_SUBMIT_FRAME then
+               declare
+                  Plain : constant DSP.Wire_Message :=
+                    DSP.Without_Output (CuBit.Desktop_Messages.To_Wire (request));
+                  Dec : constant DSP.Frame_Decoding := DSP.Decode_Frame (Plain);
+               begin
+                  if Dec.Valid then
+                     replyMsg := frameResponse
+                       ((Session      => Dec.Value.Session,
+                         Frame        => Dec.Value.Frame,
+                         Outcome      => DSP.Rejected,
+                         Buffer_State => DSP.Released,
+                         others       => <>),
+                        0);
+                     return;
+                  end if;
+               end;
+            elsif request.tag.label = OP_DISPLAY_RELEASE or else
+              PP.Decode_Operation (request.tag.label).Valid
+            then
+               replyMsg.tag := (label => request.tag.label, length => 1,
+                                protocol => 0, ipc => <>, reserved => 0);
+               replyMsg.words := [DISPLAY_OK, 0, 0, 0];
+               return;
+            end if;
          end if;
          replyMsg.tag := (label => request.tag.label, length => 1,
                           protocol => 0, ipc => <>, reserved => 0);

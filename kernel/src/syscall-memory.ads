@@ -41,4 +41,12 @@ is
     procedure handleMapFB (callerPID : Process.ProcessID;
                            arg0      : Unsigned_64;
                            retval    : out Unsigned_64);
+
+    -- RELEASE_QUIESCED_DMA: arg0 = Target process identity, arg1 = CAP_PROCESS
+    -- handle with RIGHT_GRANT for Target. Reclaims retained DMA allocations
+    -- owned by a gracefully quiesced driver incarnation.
+    procedure handleReleaseQuiescedDma
+      (callerPID : Process.ProcessID;
+       arg0, arg1 : Unsigned_64;
+       retval     : out Unsigned_64);
 end Syscall.Memory;

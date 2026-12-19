@@ -408,10 +408,11 @@ package Capability_ABI with Pure, SPARK_Mode is
    --      words(2)=pages | (flags << 32), words(3)=refusal_addr)
    --    CAP_PROCESS: Allocate_DMA_Label (words(0)=DMA_Request -> words(0)=phys|-1)
    --    CAP_PROCESS: Map_Into_Label (words(0)=Map_Into_Request -> words(0)=0|-1)
-   Spawn_Process_Label   : constant Unsigned_32 := 16#140B#;
-   Map_Device_Label      : constant Unsigned_32 := 16#140C#;
-   Allocate_DMA_Label    : constant Unsigned_32 := 16#140D#;
-   Map_Into_Label        : constant Unsigned_32 := 16#140E#;
+   Spawn_Process_Label        : constant Unsigned_32 := 16#140B#;
+   Map_Device_Label           : constant Unsigned_32 := 16#140C#;
+   Allocate_DMA_Label         : constant Unsigned_32 := 16#140D#;
+   Map_Into_Label             : constant Unsigned_32 := 16#140E#;
+   Release_Quiesced_DMA_Label : constant Unsigned_32 := 16#140F#;
 
    --  Map_Device_Label flags (high 32 bits of words(2)):
    Map_Device_Read_Only       : constant Unsigned_64 := 16#01#;

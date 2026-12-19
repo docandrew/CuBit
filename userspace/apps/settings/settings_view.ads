@@ -29,6 +29,9 @@ package Settings_View is
       Action_Refresh_Interfaces,
       Action_Rescan_Interfaces,
       Action_Set_Default_Provider,
+      Action_Refresh_Scenes,
+      Action_Toggle_Scene_Topology,
+      Action_Forget_Scene,
       Action_Close);
 
    type Text_Focus_Kind is (Focus_None, Focus_Location_Query, Focus_Zone_Filter);

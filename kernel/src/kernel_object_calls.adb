@@ -464,6 +464,23 @@ package body Kernel_Object_Calls is
                         return;
                     end;
                 end if;
+                if Request.tag.label = Capability_ABI.Release_Quiesced_DMA_Label then
+                    declare
+                        Status : Unsigned_64 := Unsigned_64'Last;
+                    begin
+                        Syscall.Memory.handleReleaseQuiescedDma
+                          (Caller, Request.words (0), Handle, Status);
+                        Reply :=
+                          (tag          => (label    => Request.tag.label, length => 4,
+                                            protocol => 0, ipc => Capability_ABI.No_IPC_Flags,
+                                            reserved => 0),
+                           authorityTag => 0,
+                           words        => [Status, 0, 0, 0],
+                           senderDomain => <>);
+                        Result := Answered;
+                        return;
+                    end;
+                end if;
                 if (Build.Kernel_Map_Probe
                     or else Build.Debug_Register_Probe
                     or else Build.Clock_Stall_Probe)

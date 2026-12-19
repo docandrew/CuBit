@@ -1128,4 +1128,42 @@ package body Syscall.Memory is
         end if;
     end handleMapFB;
 
+    procedure handleReleaseQuiescedDma
+      (callerPID  : Process.ProcessID;
+       arg0, arg1 : Unsigned_64;
+       retval     : out Unsigned_64) with SPARK_Mode => Off
+    is
+        Ident      : constant Process_Identities.Identity := Process_Identities.From_Word (arg0);
+        Slot_Word  : constant Process_Identities.Slot := Process_Identities.Slot_Of (Ident);
+        Gen_Word   : constant Process_Identities.Generation := Process_Identities.Generation_Of (Ident);
+        Target_PID : Process.ProcessID;
+        Found      : Process_Capabilities.Found;
+        Authorized : Boolean := False;
+        Reclaimed  : Unsigned_64 := 0;
+    begin
+        retval := reterr;
+        if callerPID = Process.NO_PROCESS
+          or else Slot_Word = 0
+          or else Slot_Word > Unsigned_64 (Process.ProcessID'Last)
+          or else Gen_Word = 0
+        then
+            return;
+        end if;
+        Target_PID := Process.ProcessID (Slot_Word);
+        Spinlocks.enterCriticalSection (Process.tableLock (callerPID));
+        Found := Process_Capabilities.Find
+          (Process.proctab (callerPID).caps, arg1, Capabilities.CAP_PROCESS,
+           onlyRight (Capabilities.RIGHT_GRANT));
+        Authorized := Found.OK and then
+          (Found.Cap.object.ref = 0 or else
+           (Found.Cap.object.ref = Unsigned_64 (Target_PID) and then
+            Unsigned_64 (Found.Cap.gen) = Unsigned_64 (Gen_Word)));
+        Spinlocks.exitCriticalSection (Process.tableLock (callerPID));
+        if not Authorized then
+            return;
+        end if;
+        Process.DMA.Release_Quiesced (Target_PID, Unsigned_64 (Gen_Word), Reclaimed);
+        retval := Reclaimed;
+    end handleReleaseQuiescedDma;
+
 end Syscall.Memory;

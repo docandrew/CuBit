@@ -20,6 +20,12 @@
   states) and raised shortcut keycaps rather than flat colored boxes or
   plain-text shortcut hints. Modals must dynamically resize to fit their
   widgets and support keyboard navigation (arrow keys / Tab / Enter).
+- Use unique, strong Ada types wherever possible (distinct derived scalar/modular
+  types, tight range subtypes, enumerations, and discriminated records for
+  physical units, identifiers, handles, and protocol values — e.g., `Kilohertz`,
+  `Millihertz`, `Extent`, `Millimetres`, `Process_ID` rather than raw
+  `Unsigned_32`, `Unsigned_64`, or `Integer`). Let the compiler and SPARK
+  enforce unit and domain boundaries rather than relying on naming conventions.
 - Use FIPS 140-3 approved cryptographic algorithms and **crypto agility** by
   default across CuBit (including `secrets.svc` at-rest encryption, key
   derivation, mTLS, SSH, and signing — e.g., AES-256-GCM, SHA-256/384/512,

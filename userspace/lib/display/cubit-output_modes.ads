@@ -66,6 +66,9 @@ package CuBit.Output_Modes with SPARK_Mode, Pure is
    --  A refresh rate as List_Mode reports it.
    subtype Millihertz is Unsigned_32 range 1 .. Unsigned_32'Last;
 
+   --  A pixel clock frequency in kHz (0 when unspecified, e.g. virtual outputs).
+   type Kilohertz is new Unsigned_32;
+
    --  What Set_Mode asks for (DISP-016): a size, and how to pick its rate.
    --  Best_Rate lets the provider choose (its preferred mode of that size,
    --  else the highest pixel clock; a virtual output fits the size to its
@@ -193,7 +196,7 @@ package CuBit.Output_Modes with SPARK_Mode, Pure is
    type Listed_Mode is record
       Size : Mode;
       Refresh_Millihertz : Unsigned_32 := 0;
-      Pixel_kHz : Unsigned_32 := 0;
+      Pixel_kHz : Kilohertz := 0;
       Verdict : Admission := Admitted;
       Preferred, Current : Boolean := False;
    end record;

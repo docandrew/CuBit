@@ -747,6 +747,24 @@ package body CuBit.Handles.Control is
       return Allocate_DMA_Call (Authority, Address_Word (Req'Address));
    end Allocate_Device_DMA;
 
+   function Release_Quiesced_DMA
+     (Target : Process_ID; Authority : Process) return Unsigned_64
+   is
+      Msg    : aliased CuBit.Messages.Message := CuBit.Messages.NULL_MESSAGE;
+      Result : Unsigned_64;
+   begin
+      Msg.tag.label := ABI.Release_Quiesced_DMA_Label;
+      Msg.tag.length := 1;
+      Msg.words := [CuBit.Process_IDs.To_Word (Target), 0, 0, 0];
+      Result := K.Call_Registers (K.Word (Authority), Msg'Address);
+      if Result = 0 or else Result = Unsigned_64'Last
+        or else Msg.tag.label /= ABI.Release_Quiesced_DMA_Label
+      then
+         return Unsigned_64'Last;
+      end if;
+      return Msg.words (0);
+   end Release_Quiesced_DMA;
+
    function Map_Into
      (Target : Process_ID; Authority : Process; Region : Device_Memory;
       Source, Virtual, Pages, Kind : Unsigned_64) return Boolean

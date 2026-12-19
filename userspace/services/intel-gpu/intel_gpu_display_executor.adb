@@ -2331,7 +2331,7 @@ package body Intel_GPU_Display_Executor is
                      (Index => Wanted.Value, Count => OM.Mode_Count (Port_Of.Modes.Count),
                       Item => ((OD.Extent (M.Width), OD.Extent (M.Height)),
                                Listed_Refresh (M),
-                               Unsigned_32 (M.Clock) * 10,
+                               OM.Kilohertz (Unsigned_32 (M.Clock) * 10),
                                To_Admission (Port_Of.Verdicts (Natural (Wanted.Value))),
                                Port_Of.Modes.Items (Natural (Wanted.Value)).Preferred,
                                Ext.Active and then Ext.Port = Item
@@ -2739,7 +2739,7 @@ package body Intel_GPU_Display_Executor is
                      (Index => Wanted.Value, Count => OM.Mode_Count (Modes.Count),
                       Item => ((OD.Extent (M.Width), OD.Extent (M.Height)),
                                Listed_Refresh (M),
-                               Unsigned_32 (M.Clock) * 10,
+                               OM.Kilohertz (Unsigned_32 (M.Clock) * 10),
                                To_Admission (Verdicts (Natural (Wanted.Value))),
                                Modes.Items (Natural (Wanted.Value)).Preferred,
                                Natural (Wanted.Value) = Live_Mode)));

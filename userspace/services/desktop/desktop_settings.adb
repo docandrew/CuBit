@@ -376,7 +376,7 @@ package body Desktop_Settings is
    --  listed mode, in measured columns (size, refresh rate, pixel clock,
    --  status), Mode_Rows rows shown.
    package OM renames CuBit.Output_Modes;
-   use type OM.Admission, Interfaces.Unsigned_32;
+   use type OM.Admission, OM.Kilohertz, Interfaces.Unsigned_32;
    Mode_Rows : constant := 11;
    --  The status column's least width: reasons wrap within it.
    Status_Minimum_Width : constant := 10 * M.Base_Em;

@@ -194,6 +194,12 @@ package CuBit.Handles.Control is
       Order, Virtual, Mode, Ceiling : Unsigned_64;
       Requester : Unsigned_16; Config : IO_Ports) return Unsigned_64;
 
+   --  Reclaim retained DMA allocations belonging to a driver incarnation that
+   --  gracefully quiesced hardware before exiting (live GPU hot-swap).
+   --  Returns the number of reclaimed blocks, or Unsigned_64'Last on refusal.
+   function Release_Quiesced_DMA
+     (Target : Process_ID; Authority : Process) return Unsigned_64;
+
    --  Map pages into Target: boot-image pages (Kind_Boot_Image, Source a
    --  byte offset; Region unused) or device pages Region covers
    --  (Kind_Device / Kind_Device_WC / Kind_Device_WC_Large, Source a physical
